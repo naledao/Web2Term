@@ -21,7 +21,7 @@ function load(path) {
   const source = ts.transpileModule(readFileSync(target, 'utf8'), {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS }
   }).outputText
-  new Script(source, { filename: target }).runInNewContext({ exports, process, Buffer, TextDecoder, URL, AbortController,
+  new Script(source, { filename: target }).runInNewContext({ exports, process, Buffer, TextDecoder, URL, AbortController, AbortSignal,
     require(name) {
       if (name.startsWith('node:')) return nativeRequire(name)
       assert.ok(name.startsWith('.'), 'Unexpected runtime dependency: ' + name)
@@ -30,9 +30,11 @@ function load(path) {
   return exports
 }
 
-const { reviewComposerInput, reviewRevisions, reviewRepairIds } = load('src/shared/focus-review.ts')
+const { reviewComposerInput, reviewRevisions, reviewRepairIds, validReviewReport } = load('src/shared/focus-review.ts')
+const { buildFocusTurnTimeline } = load('src/shared/focus-history.ts')
 const { reviewComparisons, FocusReviewGit, prepareReviewRepair, applyReviewRepair } = load('src/main/focus-review-git.ts')
-const { ConversationReview, reviewReply, reviewTool } = load('src/main/focus-review.ts')
+const { ConversationReview, reviewReply } = load('src/main/focus-review.ts')
+const { parseReviewCommand } = load('src/main/focus-review-command.ts')
 const plain = x => JSON.parse(JSON.stringify(x))
 const patch = ['diff --git a/main.js b/main.js', '--- a/main.js', '+++ b/main.js',
   '@@ -1,2 +1,2 @@', " import { helper } from './caller.js'", '-export const result = helper(1)',
@@ -63,9 +65,7 @@ test('composer accepts explicit SHA input and repair actions, while model output
   assert.throws(() => reviewRevisions('HEAD --all'), /无效/)
   assert.deepEqual(plain(reviewRepairIds('修复 F01、f03')), ['F01', 'F03'])
   assert.equal(reviewRepairIds('修复 F01 要注意什么'), null)
-  assert.equal(reviewTool({ op: 'read', comparison: 'C1', side: 'new', path: '../settings', from: 1, to: 3 }), null)
-  assert.equal(reviewTool({ op: 'command', comparison: 'C1' }), null)
-  assert.equal(reviewReply('{"turn":"old","type":"review_tools"}', 'new'), null)
+  assert.equal(reviewReply('{"turn":"old","type":"review_report"}', 'new'), null)
   assert.equal(reviewReply('引用\n{"turn":"new"}', 'new'), null)
   assert.equal(reviewReply('{"turn":"new","type":"review_report"}', 'new').type, 'review_report')
 })
@@ -110,14 +110,16 @@ test('repair patch validation refuses changed baselines and out-of-scope or newl
 })
 
 test('the same conversation stays read-only until a confirmed repair turn grants one patch', async t => {
-  const { cwd, head, git } = repository(t)
+  const { cwd, head, initial, git } = repository(t)
   const owner = { sessionId: 'workspace', platformId: 'gemini', conversationId: 'existing-chat' }
   const store = new Map()
   const service = new ConversationReview({ getSetting: key => store.get(key), setSetting: (key, value) => store.set(key, value) }, owner.sessionId)
-  const payloads = [], answers = [], observations = []
+  const payloads = [], answers = [], reports = [], observations = [], commands = []
   const location = { comparison: 'C1', side: 'new', path: 'main.js', from: 2, to: 2 }
   const start = await service.prepare(owner, head, true, cwd)
   assert.ok(start.prompt.includes(head))
+  assert.ok(start.prompt.includes('"command"'))
+  assert.ok(!start.prompt.includes('review_tools'))
   assert.ok(!start.prompt.includes('export const result'))
   assert.equal(service.turn(owner, start.token), null)
   service.arm(start)
@@ -126,27 +128,62 @@ test('the same conversation stays read-only until a confirmed repair turn grants
   assert.equal(service.acknowledge(owner, start.token, head, 'turn-review'), true)
   const respond = async (turn, id, result) => {
     assert.equal(service.turn(owner, turn.token), turn)
+    const command = typeof result.command === 'string' ? { messageId: id, command: result.command,
+      description: '', timeoutSeconds: 30, live: true, background: result.background } : undefined
     await service.reply(turn, id, JSON.stringify({ ...result, turn: turn.token }), {
       current: () => service.turn(owner, turn.token) === turn,
-      finish: answer => answers.push(answer),
+      finish: (answer, report) => { answers.push(answer); reports.push(report) },
       observe: request => update => observations.push({ request, ...update }),
+      command: async (_request, _signal, _current, run) => {
+        const result = await run()
+        commands.push(result)
+        payloads.push(result.output)
+        return 'ok'
+      },
       send: async text => { payloads.push(text); return 'sent' },
       cwd: () => cwd
-    })
+    }, command)
   }
   await respond(start, 'unauthorized-patch', { type: 'repair_patch', patch })
   assert.equal(git('status', '--porcelain'), '')
-  await respond(start, 'assistant-changes', { type: 'review_tools', calls: [{ op: 'changes', comparison: 'C1' }] })
-  await respond(start, 'assistant-diff', { type: 'review_tools', calls: [
-    { op: 'diff', comparison: 'C1', file: 'D1' },
-    { op: 'search', comparison: 'C1', side: 'new', query: 'const helper' }
+  await respond(start, 'blocked-write', { command: 'git reset --hard ' + initial })
+  await respond(start, 'blocked-background', { command: 'git show --stat ' + head, background: true })
+  assert.ok(commands.every(result => result.rejected))
+  assert.equal(git('status', '--porcelain'), '')
+  assert.equal(git('rev-parse', 'HEAD'), head)
+  await respond(start, 'assistant-changes', { command: 'git show --stat ' + head })
+  await respond(start, 'assistant-diff', { command: 'git diff ' + initial + ' ' + head + ' -- main.js' })
+  await respond(start, 'assistant-search', { command: 'rg -n -F "const helper" caller.js' })
+  assert.match(commands.at(-2).output, /\+export const result = helper\(1\)/)
+  assert.match(commands.at(-1).output, /caller\.js:1:export const helper/)
+  await respond(start, 'assistant-report', { type: 'review_report', summary: '发现一个调用回归。', findings: [
+    { priority: 'P3', title: '检查调用方边界', trigger: '调用 helper', impact: '可能产生空结果', suggestion: '复核输入边界',
+      location: { ...location, path: 'caller.js', from: 1, to: 1 } },
+    { priority: 'P1', title: '无效的调用参数', trigger: '正常路径调用 helper', impact: '结果恒为 false', suggestion: '保留有效输入', location },
+    { priority: 'P2', title: '位置尚不明确', trigger: '重复调用', impact: '可能重复处理', suggestion: '检查相关分支' }
   ] })
-  await respond(start, 'assistant-report', { type: 'review_report', summary: '发现一个调用回归。', findings: [{
-    priority: 'P1', title: '无效的调用参数', trigger: '正常路径调用 helper', impact: '结果恒为 false', suggestion: '保留有效输入', location
-  }] })
   assert.match(answers[0], /\[P1\] F01/)
+  assert.match(answers[0], /\[P3\] F03[\s\S]+待核实/)
+  const report = reports[0]
+  assert.equal(validReviewReport(plain(report)), true)
+  assert.equal(report.comparisons[0].head, head)
+  assert.deepEqual(plain(report.findings.map(item => [item.id, item.priority, !!item.evidenceGap, item.repairAvailable])),
+    [['F01', 'P1', false, true], ['F02', 'P2', true, false], ['F03', 'P3', true, false]])
+  assert.match(report.findings[1].evidenceGap, /缺少有效/)
+  assert.match(report.findings[2].evidenceGap, /未与已读取的变更行对应/)
+  const restored = plain({ status: 'answered', executionIds: [], segments: [{
+    cycle: 0, sourceMessageId: 'assistant-report', settled: true, parts: [], answer: answers[0], reviewReport: report
+  }] })
+  const [block] = buildFocusTurnTimeline(restored, new Map(), owner.platformId, new Map([['assistant-report', '原网页渲染内容']]))
+  assert.deepEqual(plain(block.answer.reviewReport), plain(report))
+  assert.equal(block.answer.text, answers[0])
+  assert.equal(await service.source(report, 'F02', cwd), null)
+  writeFileSync(join(cwd, 'caller.js'), '// worktree draft\n')
+  assert.match((await service.source(report, 'F03', cwd))[0].text, /const helper/)
+  git('restore', '--', 'caller.js')
+  await assert.rejects(service.prepare(owner, '修复 F03', false, cwd), /无法直接修复/)
   assert.ok(payloads.some(item => item.includes('caller.js')))
-  assert.equal(observations.filter(item => item.status === 'done').length, 2)
+  assert.equal(observations.length, 0)
   assert.equal(git('status', '--porcelain'), '')
   assert.equal(service.working(owner), false)
   const follow = await service.prepare(owner, 'F01 怎么修', false, cwd)
@@ -155,7 +192,8 @@ test('the same conversation stays read-only until a confirmed repair turn grants
   const fix = await service.prepare(owner, '修复 F01', false, cwd)
   service.arm(fix)
   assert.equal(service.acknowledge(owner, fix.token, '修复 F01', 'turn-repair'), true)
-  await respond(fix, 'repair-inspect', { type: 'review_tools', calls: [{ op: 'read', comparison: 'FIX', side: 'new', path: 'main.js', from: 1, to: 2 }] })
+  await respond(fix, 'repair-inspect', { command: 'git show ' + head + ':main.js | Select-Object -Skip 1 -First 1' })
+  assert.match(commands.at(-1).output, /^2\texport const result/)
   await respond(fix, 'repair-patch', { type: 'repair_patch', patch })
   assert.equal(fix.phase, 'verification')
   assert.match(readFileSync(join(cwd, 'main.js'), 'utf8'), /helper\(2\)/)
@@ -165,4 +203,19 @@ test('the same conversation stays read-only until a confirmed repair turn grants
   service.stop(owner)
   assert.equal(service.turn(owner, fix.token), null)
   assert.equal(git('rev-parse', 'HEAD'), head)
+})
+
+test('review command arguments never grant general shell or repository access', async t => {
+  const { cwd, head } = repository(t)
+  const reader = new FocusReviewGit(cwd, await reviewComparisons(cwd, [head]))
+  for (const command of [
+    'git show --stat ' + head + ' ; git reset --hard',
+    'git show ' + head + ':main.js | Out-File changed.txt',
+    'git show ' + head + ':../notes',
+    'git show --ext-diff ' + head,
+    'git show HEAD:main.js',
+    'git show ' + head + ':main.js | sed -n "1,161p"'
+  ]) assert.throws(() => parseReviewCommand(command, reader), undefined, command)
+  assert.deepEqual(plain(parseReviewCommand('git show ' + head + ':main.js | sed -n "2p"', reader)),
+    { op: 'read', comparison: 'C1', side: 'new', path: 'main.js', from: 2, to: 2 })
 })

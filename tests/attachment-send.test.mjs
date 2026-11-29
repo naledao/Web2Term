@@ -519,6 +519,50 @@ test('Gemini confirms the first unkeyed attachment message on home and after the
   }
 })
 
+test('Gemini confirms a keyless Focus image follow-up only after the previous tail and with matching send evidence', () => {
+  const file = { fileName: 'image.png', mimeType: 'image/png', sizeBytes: 2048 }
+  const text = '请检查这张图中的设置'
+  const path = '/app/0123456789abcdef'
+  const image = (attrs) => Object.assign(element('img', attrs),
+    { src: 'https://example.test/picture.png', naturalWidth: 400, naturalHeight: 300 })
+  for (const scenario of ['appended', 'old-row', 'before-tail', 'draft-retained', 'missing-image', 'other-caption']) {
+    const app = fixture([file], { ...platformExports.GEMINI_PAGE, fileComposerRootSelector: 'form' }, 'div', '', path)
+    app.controller.releaseFileSend(token)
+    app.controller.configure({ prefix: 'SYSTEM\n\n' })
+    const row = (attrs, query) => element('div', { class: 'conversation-container', ...attrs }, [query])
+    const query = (caption, hasImage = true) => element('user-query', {}, [
+      ...(hasImage ? [element('user-query-file-preview', {}, [image({ 'data-test-id': 'uploaded-img' })])] : []),
+      element('p', {}, caption)
+    ])
+    const previous = row({ id: 'existing-tail' }, query(text))
+    app.body.replaceChildren(previous, app.root)
+    assert.equal(app.controller.beginFocusFileSend(token, [file], text, path), 'ok')
+    app.controller.fileSelectionApplied(token)
+    app.cards.replaceChildren(element('uploader-file-preview', {}, [
+      image({ class: 'gem-attachment-style-img', alt: file.fileName }), element('span', {}, file.fileName)
+    ]))
+    assert.equal(app.controller.prepareFocusFileSendCaption(token), true)
+    app.send.onClick = () => {
+      if (scenario !== 'draft-retained') app.composer.replaceChildren()
+      app.cards.replaceChildren()
+      const next = row({}, query(scenario === 'other-caption' ? '另一条消息' : text, scenario !== 'missing-image'))
+      if (scenario === 'before-tail') app.body.replaceChildren(next, previous, app.root)
+      else if (scenario !== 'old-row') app.body.replaceChildren(previous, next, app.root)
+    }
+    assert.equal(app.submit(), true, scenario)
+    const expected = scenario === 'appended' ? 'sent' : 'confirming'
+    assert.equal(app.status().status, expected, scenario)
+    assert.equal(app.status().status, expected, scenario)
+    const messages = app.reports.filter(report => report.event === 'user-message')
+    assert.equal(messages.length, scenario === 'appended' ? 1 : 0, scenario)
+    if (messages.length) {
+      assert.equal(messages[0].text, text)
+      assert.equal(messages[0].focusFiles[0].fileName, file.fileName)
+    }
+    assert.equal(app.send.clicks, 1, scenario)
+  }
+})
+
 test('Claude identifies prose and code-only answers and confirms the file and question in the same native user row', () => {
   for (const mode of ['sent', 'missing-caption', 'split-turns']) {
     const file = { fileName: 'claude-context.md', mimeType: 'text/markdown', sizeBytes: 100 }

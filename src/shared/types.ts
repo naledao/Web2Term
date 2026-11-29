@@ -18,6 +18,7 @@ import type { SelectionQuestionPlatform } from './deepseek-question'
 import type { FocusUiRequest } from './focus-smart-ui'
 import type { FocusCitationRequest, FocusCitationResult, FocusCitationOpenRequest } from './focus-citations'
 import type { FocusFileLinkRequest, FocusFilePreviewRequest, FocusFilePreviewResult, FocusFilePreviewHandle } from './focus-file-links'
+import type { ReviewSourceLine, ReviewSourceRequest } from './focus-review'
 import type { FocusHtmlPreviewRequest, FocusHtmlPreviewOutcome } from './focus-html-preview'
 import type { GeminiUsageResult } from './gemini-usage'
 import type { RemoteRipgrepState, RemoteRipgrepRequest, RemoteRipgrepTaskResult } from './remote-ripgrep'
@@ -86,6 +87,7 @@ export const IpcChannels = {
   focusChatCitation: 'focus-chat:citation',
   focusChatCitationOpen: 'focus-chat:citation-open',
   focusChatFileLink: 'focus-chat:file-link',
+  focusChatReviewSource: 'focus-chat:review-source',
   focusChatFilePreview: 'focus-chat:file-preview',
   focusChatFileSave: 'focus-chat:file-save',
   focusChatFileRelease: 'focus-chat:file-release',
@@ -1783,7 +1785,7 @@ export interface ExecutionRecord {
   /** Epoch milliseconds when the command actually started running. */
   startedAt: number | null
   finishedAt: number | null
-  /** Durable provenance only; restored records do not grant live task execution. null means corrupt provenance. */
+  /** Durable provenance only. Null means execution requires a live review scope or its stored task provenance is invalid. */
   taskContext?: import('./autonomous-task').TaskToolContext | null
 }
 
@@ -2527,6 +2529,7 @@ export interface AppApi {
   readFocusCitation(request: FocusCitationRequest): Promise<FocusCitationResult>
   openFocusCitationSource(request: FocusCitationOpenRequest): Promise<FocusCitationResult['outcome']>
   openFocusFileLink(request: FocusFileLinkRequest): Promise<FocusSendOutcome>
+  readFocusReviewSource(request: ReviewSourceRequest): Promise<ReviewSourceLine[] | null>
   previewFocusFile(request: FocusFilePreviewRequest): Promise<FocusFilePreviewResult>
   saveFocusFilePreview(owner: FocusFilePreviewHandle): Promise<FocusSendOutcome>
   releaseFocusFilePreview(owner: FocusFilePreviewHandle): Promise<void>

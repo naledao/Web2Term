@@ -1761,6 +1761,8 @@ function registerIpcHandlers(): void {
     focusRuntime(event, request)?.openFocusCitationSource(request) ?? 'unavailable')
   ipcMain.handle(IpcChannels.focusChatFileLink, (event, request) =>
     focusRuntime(event, request)?.openFocusFileLink(request) ?? 'unavailable')
+  ipcMain.handle(IpcChannels.focusChatReviewSource, (event, request) =>
+    focusRuntime(event, request)?.readFocusReviewSource(request) ?? null)
   ipcMain.handle(IpcChannels.focusChatFilePreview, (event, request) =>
     focusRuntime(event, request)?.previewFocusFile(request) ?? { outcome: 'unavailable' })
   ipcMain.handle(IpcChannels.focusChatFileSave, (event, request) =>

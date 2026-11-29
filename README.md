@@ -119,7 +119,7 @@ flowchart LR
 4. **交给下一个号工作**：
    - 当当前账号额度紧张时，自动选择同平台下一个标为“有额度”的账号在后台生成交接文档并打开承接会话，将原账号尚未发出的输入草稿、已选技能和待发附件迁移到新账号，并在原工作区无缝切到新账号继续对话，历史中插入“已交接至「账号名」继续会话”提示。
 5. **审查 Git 提交**（[使用说明](docs/focus-git-review-design.md)）：
-   - 在本机 Git 仓库的专注对话中选择技能并发送一个或多个提交 SHA。模型主动查阅差异和相关代码，在当前对话给出 P0–P3 审查报告，并自动结束本轮。可以接着追问，发送「修复 F01」等明确指令后才修改代码。
+   - 在本机 Git 仓库的专注对话中选择技能并发送一个或多个提交 SHA。模型通过终端 `command` 只读查阅提交差异和相关代码，在当前对话逐条展示 P0–P3 发现。可展开报告中的文件行号查看对应提交的代码，证据不足的发现标为「待核实」。审查自动结束本轮，可以接着追问，发送「修复 F01」等明确指令后才修改代码。
 
 Gemini 在会话压缩或跨账号交接后，以「任务」模式创建承接会话。
 
@@ -508,7 +508,7 @@ In **Focus view** on any of the four platforms, type `//` at the start of the co
 2. **Compact conversation (`压缩会话`):** Available once the chat has a website URL and no active response/send/tool is running. Exports `source.md`, checks the context budget (at least 1,000 estimated tokens and net savings; summary + handoff overhead ≤ 70% of current context), generates `summary.md` on an isolated background page, and imports it into a continuation chat while preserving the workspace entry, terminal connection, scroll position, and local display history chain with a `✓ 会话已压缩` divider. Files live under `exports/compactions/<job-id>/`. See [conversation compaction details](docs/conversation-compaction.md).
 3. **Export task handoff (`生成任务交接文档`):** Pick any supported platform (and specific account on multi-account platforms) to generate an independent Markdown handoff document and export it locally (`任务交接-*.md`).
 4. **Handoff to next account (`交给下一个号工作`):** Uses the next account marked **有额度** on the same platform to summarize and open a continuation chat on that account, migrating unsent drafts, skills, and pending attachments into the same workspace and inserting an account-handoff divider.
-5. **Review Git commits (`审查 Git 提交`).** Select the skill in a Focus conversation connected to a local Git repository and send one or more commit SHAs. The model inspects diffs and related code, posts P0–P3 findings in the same conversation, and ends the review turn automatically. You can follow up in the same conversation and explicitly authorize a fix. See the [Git review guide](docs/focus-git-review-design.md).
+5. **Review Git commits (`审查 Git 提交`).** Select the skill in a Focus conversation connected to a local Git repository and send one or more commit SHAs. The model uses read-only terminal `command` requests to inspect diffs and related code, then shows individual P0–P3 findings in the same conversation. Expand a file location to see the code at the reviewed commit. Findings with insufficient evidence are marked as pending verification. The review turn ends automatically, and you can follow up in the same conversation to explicitly authorize a fix. See the [Git review guide](docs/focus-git-review-design.md).
 
 Gemini opens the continuation chat in Tasks mode after compaction or an account handoff.
 

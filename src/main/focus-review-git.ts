@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { lstat, readFile, realpath } from 'node:fs/promises'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
-import type { ReviewComparison, ReviewLocation, ReviewSide } from '../shared/focus-review'
+import type { ReviewComparison, ReviewLocation, ReviewSide, ReviewSourceLine } from '../shared/focus-review'
 
 const gitEnvironment = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)))
 const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
@@ -269,16 +269,31 @@ export class FocusReviewGit {
       return { value: { ...source, ...selected }, evidence: selected.items.map(match =>
         ({ comparison: comparison.id, side: tool.side, path: match.path, from: match.line, to: match.line })) }
     }
-    const blob = await this.blob(revision, tool.path, signal)
-    if (blob.length > textLimit || blob.includes(0)) throw new Error('文件过大或不是可读取的文本。')
-    const text = new TextDecoder('utf-8', { fatal: true }).decode(blob)
-    const lines = text.split(/\r?\n/)
-    if (lines.at(-1) === '') lines.pop()
+    const lines = await this.textLines(revision, tool.path, signal)
     const requested = lines.slice(tool.from - 1, tool.to).map((line, index) => ({ line: tool.from + index, text: line }))
     const selected = page(requested, 0)
     const next = selected.next !== null ? tool.from + selected.next : tool.to < lines.length ? tool.to + 1 : null
     const evidence = spans({ comparison: comparison.id, side: tool.side, path: tool.path }, selected.items.map(line => line.line))
     return { value: { ...source, path: tool.path, ...selected, next, total: lines.length }, evidence, gap: selected.omitted }
+  }
+
+  async readSource(location: ReviewLocation): Promise<ReviewSourceLine[] | null> {
+    const comparison = this.comparisons.find(item => item.id === location.comparison)
+    const revision = location.side === 'old' ? comparison?.base : comparison?.head
+    if (!revision) return null
+    const lines = await this.textLines(revision, location.path)
+    if (location.from > lines.length) return null
+    const first = Math.max(1, location.from - 3)
+    return lines.slice(first - 1, location.to + 3).map((text, index) =>
+      ({ line: first + index, text: text.length > 1000 ? text.slice(0, 1000) + '…' : text }))
+  }
+
+  private async textLines(revision: string, path: string, signal?: AbortSignal): Promise<string[]> {
+    const blob = await this.blob(revision, path, signal)
+    if (blob.length > textLimit || blob.includes(0)) throw new Error('文件过大或不是可读取的文本。')
+    const lines = new TextDecoder('utf-8', { fatal: true }).decode(blob).split(/\r?\n/)
+    if (lines.at(-1) === '') lines.pop()
+    return lines
   }
 
   async blob(revision: string, path: string, signal?: AbortSignal): Promise<Buffer> {

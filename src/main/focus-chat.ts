@@ -51,12 +51,14 @@ export class FocusChat {
     this.entries.set(platformId, entry)
     return entry
   }
-  begin(platformId: string, conversationId: string | null, text: string, files: FocusAttachmentInfo[] = [], userSkills: FocusToolSkill[] = []): string | undefined {
+  begin(platformId: string, conversationId: string | null, text: string, files: FocusAttachmentInfo[] = [],
+    userSkills: FocusToolSkill[] = [], reviewCommandScope?: true): string | undefined {
     if (!supportsFocusView(platformId)) return undefined
     const entry = this.context(platformId, conversationId)
     this.stop(platformId)
     const turn: FocusTurn = { id: randomUUID(), userMessageId: null, userText: cleanFocusUserText(text), createdAt: Date.now(),
       userAttachments: files, userSkills: [...userSkills],
+      ...(reviewCommandScope ? { reviewCommandScope } : {}),
       updatedAt: Date.now(), status: 'working', segments: [], executionIds: [], executionCycles: {}, deliveries: {} }
     entry.turns.push(turn)
     entry.current = turn.id
@@ -251,7 +253,9 @@ export class FocusChat {
     }
     if (changed) this.persist('gemini', entry, true)
   }
-  settled(platformId: string, messageId: string, text: string, options?: { fallback?: boolean }): void {
+  settled(platformId: string, messageId: string, text: string, options?: {
+    fallback?: boolean; reviewReport?: import('../shared/focus-review').ReviewReport
+  }): void {
     const current = this.live(platformId)
     if (!current || current.turn.status === 'stopped') return
     const { entry, turn } = current
@@ -260,6 +264,8 @@ export class FocusChat {
     segment.parts = focusReplyParts(text, platformId, segment.parts)
     segment.answer = cleanFocusAnswer(text, platformId)
     segment.settled = true
+    if (options?.reviewReport) segment.reviewReport = options.reviewReport
+    else delete segment.reviewReport
     if (options?.fallback) segment.fallback = true
     else delete segment.fallback
     delete turn.notice
@@ -282,7 +288,7 @@ export class FocusChat {
     let changed = false
     for (const turn of entry.turns) {
       for (const segment of turn.segments) {
-        if (segment.sourceMessageId !== messageId || !segment.settled || !segment.answer) continue
+        if (segment.sourceMessageId !== messageId || !segment.settled || !segment.answer || segment.reviewReport) continue
         const parts = focusReplyParts(text, platformId, segment.parts)
         if (segment.answer === answer && !segment.fallback && JSON.stringify(segment.parts) === JSON.stringify(parts)) continue
         segment.answer = answer

@@ -107,6 +107,8 @@ test('task tool provenance survives SQL and corrupt or conflicting provenance st
     assert.equal(store.createExecution({ ...record('owned', false), taskContext }), true)
     assert.deepEqual(JSON.parse(JSON.stringify(store.read('owned').taskContext)), taskContext)
     assert.equal(store.createExecution(record('unbound', false)), true); assert.equal(store.read('unbound').taskContext, undefined)
+    assert.equal(store.createExecution({ ...record('scoped-review', false), taskContext: null }), true)
+    assert.equal(store.read('scoped-review').taskContext, null)
     db.prepare('UPDATE executions SET task_context = ? WHERE message_id = ?').run('{bad', 'owned')
     assert.equal(store.read('owned').taskContext, null)
     db.prepare('UPDATE executions SET task_context = ? WHERE message_id = ?').run(JSON.stringify({ ...taskContext, conversationId: 'other-chat' }), 'owned')

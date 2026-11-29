@@ -1,0 +1,185 @@
+.focus-review {
+  --review-secondary: color-mix(in srgb, var(--fc-text) 75%, var(--fc-bg));
+  --review-link: color-mix(in srgb, var(--fc-accent) 78%, var(--fc-text));
+  min-width: 0;
+  margin-top: 16px;
+}
+
+.focus-review__header, .focus-review__commits, .focus-review__heading {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 5px 10px;
+}
+
+.focus-review__header h2, .focus-review__heading h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.55;
+}
+
+.focus-review__header h2 {
+  font-size: 18px;
+}
+
+.focus-review__commits code, .focus-review__priority {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--fc-soft);
+  font-size: 12px;
+}
+
+.focus-review__summary {
+  margin: 10px 0 0;
+  white-space: pre-wrap;
+}
+
+.focus-review__findings {
+  display: grid;
+  gap: 20px;
+  margin: 18px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.focus-review__finding {
+  min-width: 0;
+}
+
+.focus-review__priority {
+  flex: none;
+  color: var(--review-secondary);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.focus-review__priority[data-priority=P0], .focus-review__priority[data-priority=P1] {
+  color: color-mix(in srgb, var(--fc-danger) 76%, var(--fc-text));
+}
+
+.focus-review__priority[data-priority=P2] {
+  color: var(--review-link);
+}
+
+.focus-chat .focus-review__location {
+  max-width: 100%;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--review-link);
+  font: 12px/1.65 ui-monospace, Consolas, monospace;
+  text-align: start;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  overflow-wrap: anywhere;
+}
+
+.focus-chat .focus-review__location:hover {
+  color: var(--fc-text);
+}
+
+.focus-review__comment {
+  margin-top: 5px;
+  border: 1px solid var(--fc-border);
+  border-radius: 12px;
+  background: var(--fc-soft);
+}
+
+.focus-review__comment > header {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--fc-border);
+  color: var(--review-secondary);
+  font-size: 12px;
+}
+
+.focus-review__comment > header code {
+  margin-inline-start: 4px;
+  color: var(--fc-text);
+}
+
+.focus-review__pending {
+  color: var(--review-link);
+}
+
+.focus-review__comment dl {
+  display: grid;
+  gap: 5px;
+  margin: 0;
+  padding: 9px 12px;
+}
+
+.focus-review__comment dl > div {
+  display: grid;
+  grid-template-columns: 5em minmax(0, 1fr);
+  gap: 6px;
+}
+
+.focus-review__comment dt {
+  color: var(--review-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  padding-top: 2px;
+}
+
+.focus-review__comment dd {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.focus-review__gap {
+  margin: 0;
+  padding: 8px 12px;
+  color: var(--review-secondary);
+}
+
+.focus-review__source {
+  max-height: 300px;
+  overflow: auto;
+  margin-top: 6px;
+  padding: 6px 0;
+  border: 1px solid var(--fc-border);
+  border-radius: 8px;
+  background: var(--fc-bg);
+}
+
+.focus-review__source p {
+  margin: 0;
+  padding: 4px 12px;
+  color: var(--review-secondary);
+}
+
+.focus-review__line {
+  display: flex;
+  gap: 10px;
+  width: max-content;
+  min-width: 100%;
+  padding-inline: 10px;
+  box-sizing: border-box;
+  white-space: pre;
+  font: 12px/1.65 ui-monospace, Consolas, monospace;
+}
+
+.focus-review__line[data-selected=true] {
+  background: color-mix(in srgb, var(--fc-accent) 16%, var(--fc-bg));
+}
+
+.focus-review__line > span {
+  min-width: 5ch;
+  color: var(--review-secondary);
+  text-align: end;
+  user-select: none;
+}
+
+.focus-review__notes {
+  margin: 16px 0 0;
+  padding-inline-start: 20px;
+  color: var(--review-secondary);
+  font-size: 13px;
+}

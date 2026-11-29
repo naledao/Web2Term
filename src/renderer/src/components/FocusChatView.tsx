@@ -16,6 +16,7 @@ import { rehypeFocusFileLinks, cleanFocusFileLinkCopy } from '@shared/focus-file
 import FocusFilePreviewProvider from './FocusFilePreview'
 import FocusComposerModes from './FocusComposerModes'
 import FocusCompaction, { useConversationCompaction } from './FocusCompaction'
+import FocusReviewReport from './FocusReviewReport'
 import { reviewComposerInput, reviewRevisions } from '@shared/focus-review'
 import PlatformAccountPicker from './PlatformAccountPicker'
 import { ACCOUNT_PLATFORMS, accountHasQuota, DEFAULT_PLATFORM_ACCOUNT_ID, nextAvailablePlatformAccount, supportsPlatformAccounts } from '@shared/platform-accounts'
@@ -1392,7 +1393,10 @@ function FocusChatView(props: Props): JSX.Element {
             </div>
           )
           if (answer) items.push(
-            <div className="focus-answer" key={'answer:' + answer.cycle} data-question-answer={turn.archived ? undefined : answer.sourceMessageId ?? ''}><Markdown text={answer.text} theme={theme} platformId={owner.platformId} onOriginal={props.onOriginal} /></div>
+            <div className="focus-answer" key={'answer:' + answer.cycle} data-question-answer={turn.archived ? undefined : answer.sourceMessageId ?? ''}>
+              {answer.reviewReport ? <FocusReviewReport report={answer.reviewReport} owner={owner} turnId={turn.id} cycle={answer.cycle} /> :
+                <Markdown text={answer.text} theme={theme} platformId={owner.platformId} onOriginal={props.onOriginal} />}
+            </div>
           )
           return items
         })}

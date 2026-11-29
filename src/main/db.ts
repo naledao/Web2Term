@@ -21,6 +21,7 @@ import type { StoredFileReadRequest, FileDeliveryStatus } from '../shared/file-r
 import { isRecentCommandPayload, recentToolKind } from '../shared/types'
 import type { FocusTurn } from '../shared/focus-chat'
 import { validGeminiFocusProgress } from '../shared/focus-chat'
+import { validReviewReport } from '../shared/focus-review'
 import type { AccountPlatformId, PlatformAccount } from '../shared/platform-accounts'
 import type {
   Conversation,
@@ -1030,7 +1031,7 @@ export class ConversationStore {
     background?: boolean
     backgroundOptions?: BackgroundCommandOptions
     fileRequest?: StoredFileReadRequest
-    taskContext?: TaskToolContext
+    taskContext?: TaskToolContext | null
     description: string
     timeoutSeconds: number
     status: ExecutionStatus
@@ -1064,7 +1065,7 @@ export class ConversationStore {
         record.fileRequest ? 'pending' : null,
         record.background === true ? 1 : 0,
         record.backgroundOptions ? JSON.stringify(record.backgroundOptions) : null,
-        record.taskContext ? JSON.stringify(record.taskContext) : null
+        record.taskContext === undefined ? null : JSON.stringify(record.taskContext)
       )
     this.touchExecutions(record.conversationId)
     return true
@@ -1242,6 +1243,9 @@ export class ConversationStore {
               (part.progress !== undefined && (part.kind !== 'reasoning' || !validGeminiFocusProgress(part.progress))) ||
               (part.url !== undefined && (typeof part.url !== 'string' || !/^https?:\/\//.test(part.url)))))) return []
         turn.executionCycles ??= {}
+        for (const segment of turn.segments) {
+          if (segment.reviewReport && !validReviewReport(segment.reviewReport)) delete segment.reviewReport
+        }
         return [turn]
       } catch { return [] }
     })

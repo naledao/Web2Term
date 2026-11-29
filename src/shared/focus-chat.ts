@@ -3,6 +3,7 @@ import type { FocusPromptInjectionState } from './focus-token-usage'
 import type { ContextUsageSummary } from './context-usage'
 import type { TaskToolStep } from './autonomous-task'
 import type { ComputerUseToolResult } from './computer-use'
+import type { ReviewReport } from './focus-review'
 
 export type ChatView = 'original' | 'local' | 'focus'
 export const DEFAULT_CHAT_VIEW: ChatView = 'focus'
@@ -82,6 +83,7 @@ export interface FocusSegment {
   parts: FocusPart[]
   answer: string
   settled: boolean
+  reviewReport?: ReviewReport
   /** True when settled from plain-text fallback because readReplyMarkdown was temporarily empty. */
   fallback?: boolean
 }
@@ -164,6 +166,8 @@ export interface FocusTurn {
   userText: string
   /** Skills explicitly referenced by this human message; display metadata only. */
   userSkills?: import('./focus-skills').FocusToolSkill[]
+  /** Commands belonging to this turn may only run in the live review scope. */
+  reviewCommandScope?: true
   userAttachments?: FocusAttachmentInfo[]
   createdAt: number
   updatedAt: number

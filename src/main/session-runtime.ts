@@ -5,6 +5,7 @@ import type { StoredCompaction } from './conversation-compaction'
 import { CompactionPage } from './compaction-page'
 import { ConversationReview } from './focus-review'
 import type { ReviewTurn } from './focus-review'
+import type { ReviewSourceLine, ReviewSourceRequest } from '../shared/focus-review'
 import { applyChatPartitionProxy, listPlatformAccounts, platformConversationLocation, platformForAccount, restorePlatformWorkspace, savePlatformAccount, setPlatformAccountQuota } from './platform-accounts'
 import { blockGeminiWebNotifications } from './embed-permissions'
 import { ACCOUNT_PLATFORMS, ACCOUNT_PLATFORM_IDS, DEFAULT_PLATFORM_ACCOUNT_ID, isPlatformAccountId, nextAvailablePlatformAccount, supportsPlatformAccounts } from '../shared/platform-accounts'
@@ -848,6 +849,7 @@ export class SessionRuntime {
       prepareFiles: (request, signal) => prepareFiles(request, signal, (path, limit, abort) => this.ssh.readFileForModel(path, request.context.hostId, limit, abort), fileReadingPlatform(this.activePlatform.id)?.id),
       sendFilesToPage: (result, token, current, signal) => this.enqueueFileResult(result, token, current, signal),
       executionAllowed: () => !this.stoppingTask,
+      reviewProtected: conversationId => this.conversationReview.protected(this.reviewOwner(this.activePlatformId, conversationId)),
       terminalModeEnabled: () => !this.disposed && this.embed.getInterceptorStatus().enabled,
       remoteShell: () => this.web2term ?? this.remoteShell,
       terminalTransport: () => this.web2term?.transport,
@@ -1220,7 +1222,7 @@ export class SessionRuntime {
           ? this.focusChat.turns(platform.id, revision.conversationId).find(turn => turn.userMessageId === revision.messageIds[0])?.userSkills : undefined)
         const turnId = editToken && revision
           ? this.focusChat.revise(platform.id, revision.conversationId, text, revision.turnIds, revision.messageIds, referencedSkills)
-          : this.focusChat.begin(platform.id, entry.conversationId, text, files, referencedSkills)
+          : this.focusChat.begin(platform.id, entry.conversationId, text, files, referencedSkills, ...(reviewToken ? [true as const] : []))
         if (editToken && revision) revision.acknowledged = true
         if (reviewToken) {
           if (controlsCurrent && this.conversationReview.acknowledge(
@@ -1313,7 +1315,7 @@ export class SessionRuntime {
         this.focusChat.settled(platform.id, messageId, text, fallback ? { fallback: true } : undefined)
         this.noteAutonomousReply(platform.id, messageId, 'response')
       },
-      onReviewReply: (messageId, text, token, pageCurrent) => {
+      onReviewReply: (messageId, text, token, pageCurrent, command) => {
         const embed = entry.embed
         if (!embed || !isActive() || !this.active) return
         const owner = this.reviewOwner(platform.id, entry.conversationId)
@@ -1325,17 +1327,25 @@ export class SessionRuntime {
           current, cwd: () => this.reviewDirectory(),
           observe: request => this.focusChat.observeTool(platform.id, owner.conversationId!, messageId, 'git_review',
             { title: 'Git 审查', request }, turn.turnId),
-          finish: answer => {
+          command: (request, signal, owns, run) => {
+            this.focusChat.command(platform.id, request.messageId, true)
+            return this.runner.enqueueReviewCommand(request, owner.conversationId!, {
+              signal, current: owns, run,
+              send: body => this.enqueueTaskResult(body, owner, signal, owns, 'review-command:' + token + ':' + messageId, token)
+            })
+          },
+          finish: (answer, report) => {
             if (!current()) return
             this.captureConversationMessage(platform.id, 'assistant', answer, messageId)
-            this.focusChat.settled(platform.id, messageId, answer)
+            if (report) this.focusChat.settled(platform.id, messageId, answer, { reviewReport: report })
+            else this.focusChat.settled(platform.id, messageId, answer)
             embed.completeTask()
           },
           send: async (body, signal, owns) => {
             const outcome = await this.enqueueTaskResult(body, owner, signal, owns, 'review:' + token + ':' + messageId, token)
             return outcome === 'ok' ? 'sent' : outcome === 'unknown' || outcome === 'stuck' ? 'unknown' : 'failed'
           }
-        })
+        }, command)
       },
       onAssistantHistoryMarkdown: (messageId, text) => {
         if (!isCurrent()) return
@@ -1446,6 +1456,7 @@ export class SessionRuntime {
           )
           return
         }
+        if (!command.live && this.focusChat.turns(platform.id, entry.conversationId).at(-1)?.reviewCommandScope) return
         console.info(
           `[session] command accepted ${JSON.stringify({
             messageId: command.messageId,
@@ -2176,6 +2187,23 @@ export class SessionRuntime {
     return this.runner.getLocalWorkingDirectory() || this.environment.workingDirectory || this.lastPersistedLocalCwd
   }
 
+  async readFocusReviewSource(request: ReviewSourceRequest): Promise<ReviewSourceLine[] | null> {
+    if (!this.active || !this.ownsFocus(request) || !request.conversationId ||
+      typeof request.turnId !== 'string' || request.turnId.length > 512 ||
+      !Number.isSafeInteger(request.cycle) || request.cycle < 0 ||
+      typeof request.findingId !== 'string' || !/^F\d{2}$/.test(request.findingId)) return null
+    const { conversationId, platformId, turnId, cycle, findingId } = request
+    try {
+      const turn = this.focusChat.turns(platformId, conversationId).find(item => item.id === turnId) ??
+        this.continuity.history(platformId, conversationId).turns.find(item => item.id === turnId)
+      const report = turn?.segments.find(segment => segment.cycle === cycle && segment.settled)?.reviewReport
+      if (!report) return null
+      const directory = this.reviewDirectory()
+      const lines = await this.conversationReview.source(report, findingId, directory)
+      return this.active && this.ownsFocus(request) && this.reviewDirectory() === directory ? lines : null
+    } catch { return null }
+  }
+
   private decorateEmbedState(state: EmbedState): EmbedState {
     return {
       ...this.continuity.decorate(state, this.activePlatformId),
@@ -2779,10 +2807,14 @@ export class SessionRuntime {
     if (!this.ownsFocus(owner)) return 'unavailable'
     const reviewing = this.conversationReview?.working(owner)
     this.conversationReview?.stop(owner)
-    if (reviewing) this.focusChat.stop(owner.platformId)
     const embed = this.embed
+    if (reviewing) {
+      this.focusChat.stop(owner.platformId)
+      const status = await embed.endTask()
+      return !this.ownsFocus(owner) || this.embed !== embed ? 'cancelled' : status.stopRequestAcknowledged ? 'ok' : 'unknown'
+    }
     const outcome = await embed.stopFocusGeneration()
-    return this.ownsFocus(owner) && this.embed === embed ? reviewing && outcome === 'unavailable' ? 'ok' : outcome : 'cancelled'
+    return this.ownsFocus(owner) && this.embed === embed ? outcome : 'cancelled'
   }
 
   private enqueueTaskResult(text: string, owner: AiOutboundOwner, signal: AbortSignal, current: () => boolean,
@@ -2917,13 +2949,19 @@ export class SessionRuntime {
     const protectedReview = this.conversationReview?.protected(request)
     if (!reviewing && protectedReview && request.text.trim() === '结束审查' && !request.files?.length) {
       this.conversationReview.end(request)
-      return 'ok'
+      this.focusChat.stop(request.platformId)
+      const ended = await this.embed.endTask()
+      return ended.stopRequestAcknowledged ? 'ok' : 'unknown'
     }
     let review: ReviewTurn | null = null
     let reviewDirectory = ''
     if (reviewing || protectedReview) {
       if ((!reviewing && skills.length) || request.files?.length) return 'invalid'
       if (this.runner.hasInFlightWork() || this.conversationReview.working(request)) return 'busy'
+      if (!this.embed.getInterceptorStatus().enabled) {
+        this.reviewError = { ownerKey: focusOwnerKey(request), message: '请开启当前对话的终端模式，再发送 Git 审查消息。' }
+        return 'invalid'
+      }
       try {
         reviewDirectory = this.reviewDirectory()
         review = await this.conversationReview.prepare(this.reviewOwner(request.platformId, request.conversationId), request.text, reviewing, reviewDirectory)

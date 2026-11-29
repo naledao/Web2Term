@@ -136,7 +136,7 @@ test('auxiliary replies before any human task only synchronize the prompt bounda
 })
 
 test('a review report with zero findings finishes the task and a late report cannot finish the next turn', () => {
-  const f = fixture('gemini'), persisted = [], settled = []
+  const f = fixture('gemini'), persisted = [], settled = [], commands = []
   const owner = { sessionId: 'workspace', platformId: 'gemini', conversationId: 'chat-a' }
   const entry = { platform: f.embed.platform, embed: f.embed, conversationId: owner.conversationId }
   const turn = { turnId: 'focus-review-turn' }
@@ -145,7 +145,8 @@ test('a review report with zero findings finishes the task and a late report can
     active: true, activePlatformId: owner.platformId, embeds: new Map([[owner.platformId, entry]]), reviewOwner: () => owner,
     conversationReview: {
       turn: (_owner, token) => token === activeToken ? turn : null,
-      reply(_turn, _messageId, text, handlers) {
+      reply(_turn, _messageId, text, handlers, command) {
+        if (command) commands.push(command.command)
         if (JSON.parse(text).type === 'review_report') finishReview = () => handlers.finish('未发现需要修复的问题。')
       }
     },
@@ -163,7 +164,9 @@ test('a review report with zero findings finishes the task and a late report can
 
   activeToken = 'W2T_REVIEW_' + 'a'.repeat(32)
   submit('b779b2c', activeToken)
-  reply('review_tools')
+  reply('command', { command: 'git show --stat b779b2c', live: true })
+  reply('command', { command: 'git show --stat b779b2c', live: true, taskPromptGeneration: 2 })
+  assert.deepEqual(commands, ['git show --stat b779b2c'])
   assert.equal(embed.interceptor.taskFinishedAt, null)
   assert.equal(embed.taskPromptGeneration, 3)
   reply('review_report', { computerPageEpoch: 'different-page' })

@@ -1,6 +1,7 @@
 import { cleanFocusAnswer, focusOwnerKey, focusReplyParts } from './focus-chat'
 import type { FocusChatState, FocusChatUpdate, FocusPart, FocusTurn, FocusToolCall } from './focus-chat'
 import type { ExecutionRecord } from './types'
+import type { ReviewReport } from './focus-review'
 
 /** Keep history references stable when only live page metadata changed. Never mix owners. */
 export function mergeFocusChatUpdate(previous: FocusChatState | null, update: FocusChatUpdate): FocusChatState | null {
@@ -85,6 +86,7 @@ export interface FocusTimelineAnswer {
   sourceMessageId: string | null
   text: string
   settled: boolean
+  reviewReport?: ReviewReport
 }
 export interface FocusTimelineBlock {
   process: FocusTimelineProcess
@@ -128,18 +130,20 @@ export function buildFocusTurnTimeline(
 ): FocusTimelineBlock[] {
   const executionIds = new Set(turn.executionIds)
   const toolSources = new Set((turn.toolCalls ?? []).map(call => call.sourceMessageId))
-  const segmentsByCycle = new Map<number, { sourceMessageId: string | null; parts: FocusPart[]; answerText: string; settled: boolean }>()
+  const segmentsByCycle = new Map<number, FocusTimelineAnswer & { parts: FocusPart[] }>()
   for (const segment of turn.segments) {
-    const rawAnswer = (!turn.archived && segment.sourceMessageId ? richAnswers.get(segment.sourceMessageId) : '') || segment.answer
+    const rawAnswer = (!turn.archived && !segment.reviewReport && segment.sourceMessageId ? richAnswers.get(segment.sourceMessageId) : '') || segment.answer
     const baseParts = focusReplyParts(segment.answer, platformId, segment.parts)
     const parts = rawAnswer === segment.answer ? baseParts : focusReplyParts(rawAnswer, platformId, baseParts)
     const protocolOwned = !!segment.sourceMessageId && (executionIds.has(segment.sourceMessageId) || toolSources.has(segment.sourceMessageId))
     const cleaned = !segment.answer.trim() || protocolOwned ? '' : cleanFocusAnswer(rawAnswer, platformId)
     segmentsByCycle.set(segment.cycle, {
+      cycle: segment.cycle,
       sourceMessageId: segment.sourceMessageId,
       parts,
-      answerText: cleaned.trim() ? cleaned : '',
-      settled: segment.settled
+      text: cleaned.trim() ? cleaned : '',
+      settled: segment.settled,
+      ...(segment.reviewReport ? { reviewReport: segment.reviewReport } : {})
     })
   }
   const executionsByCycle = new Map<number, ExecutionRecord[]>(), unassignedExecutions: ExecutionRecord[] = []
@@ -174,10 +178,11 @@ export function buildFocusTurnTimeline(
       current.parseFailures.push(...parseFailures)
       current.hasProcess = true
     }
-    if (segment?.answerText) {
+    if (segment?.text) {
       blocks.push({
         process: current,
-        answer: { cycle, sourceMessageId: segment.sourceMessageId, text: segment.answerText, settled: segment.settled }
+        answer: { cycle, sourceMessageId: segment.sourceMessageId, text: segment.text, settled: segment.settled,
+          ...(segment.reviewReport ? { reviewReport: segment.reviewReport } : {}) }
       })
       current = emptyTimelineProcess()
     }

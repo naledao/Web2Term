@@ -66,6 +66,7 @@ import type {
   TerminalPromptParts,
   PendingQuestionItem,
   ParsedAction,
+  ParsedCommand,
   ScrapedConversation
 } from '../shared/types'
 
@@ -478,7 +479,7 @@ export interface EmbedHandlers {
   onContextTraffic?(chars: number): void
   /** An assistant message that belongs in the app's conversation transcript. */
   onAssistantMessage(messageId: string, text: string, fallback?: boolean): void
-  onReviewReply?(messageId: string, text: string, token: string, pageCurrent: () => boolean): void
+  onReviewReply?(messageId: string, text: string, token: string, pageCurrent: () => boolean, command?: ParsedCommand): void
   /** Re-read Markdown for an already stored assistant turn in restored history. */
   onAssistantHistoryMarkdown(messageId: string, text: string): void
   /** The model's reply contained a command. */
@@ -2612,7 +2613,13 @@ export class ChatGptEmbed {
             return this.platform.allowedOriginPattern.test(url.href) && url.pathname === pagePath
           } catch { return false }
         }
-        if (pageCurrent()) this.handlers.onReviewReply?.(messageId, text, reviewToken, pageCurrent)
+        if (!pageCurrent()) break
+        const command: ParsedCommand | undefined = payload.live === true && typeof payload.command === 'string' ?
+          { messageId, command: payload.command.slice(0, 130_000), description: typeof payload.description === 'string' ? payload.description.slice(0, 1000) : '',
+            timeoutSeconds: Math.max(1, Math.min(Math.floor(Number(payload.timeoutSeconds) || 30), 120)),
+            background: payload.background === true, backgroundOptions: payload.backgroundOptions, live: true } : undefined
+        if (command) this.contextUsage?.confirmed(command.command, 'tool-request', messageId, messageId)
+        this.handlers.onReviewReply?.(messageId, text, reviewToken, pageCurrent, command)
         break
       }
       case 'assistant-history-markdown':

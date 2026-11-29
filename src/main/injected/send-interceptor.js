@@ -5332,12 +5332,14 @@
       if (handleSafetyLeak(messageId, text, latest)) return
       const { markdown, fallback } = readSettledReply(latest, text)
       if (focusReviewToken) {
+        const command = state.enabled ? extractCommand(readCommandText(latest).text) : null
         replyScanSnapshot = snapshotReplyScan(latest, nodes)
         state.lastCommandMessageId = messageId
         setReplyWaiting(0, 'review-reply', messageId)
         state.taskActive = false
         report({ event: 'focus-review-reply', messageId, text: markdown.slice(0, 250000), reviewToken: focusReviewToken,
-          taskPromptGeneration: completion.generation, pagePath: completion.path, computerPageEpoch })
+          taskPromptGeneration: completion.generation, pagePath: completion.path, computerPageEpoch,
+          ...(command ? { ...command, live: true } : {}) })
         return
       }
       // Claude's plain-text read can flatten the thinking caption and the first
@@ -6326,14 +6328,23 @@
         const prefix = expectedCaption.length > FILE_CAPTION_PREFIX && !text.includes(expectedCaption) && text.includes(expectedCaption.slice(0, FILE_CAPTION_PREFIX))
         return { text, prefix, seen: !captionToMatch || (!!turn && (text.includes(expectedCaption) || prefix)) }
       }
-      const isNew = (turn) => isNewFileUserTurn(turn, turns, fileSend.baselineUser)
+      // Gemini can append a follow-up user query without assigning a row id. Correlate
+      // the single new tail row against the previous tail, full caption and visible files.
+      const baseline = fileSend.baselineUser
+      const tail = turns.at(-1), previousTail = turns.at(-2)
+      const draftCleared = composerMatches(composer, '') && !draftAttachmentEvidence()
+      const keylessTail = PAGE.fileUserTurnSelector === 'user-query' && baseline.count > 0 && turns.length === baseline.count + 1 &&
+        tail && previousTail && !fileUserTurnKey(tail) && isVisibleElement(tail) &&
+        (baseline.tailKey ? fileUserTurnKey(previousTail) === baseline.tailKey : previousTail === baseline.node) &&
+        draftCleared && expectedCaption && captionIn(tail).text.includes(expectedCaption) && turnShowsFiles(tail, fileSend.files)
+        ? tail : null
+      const isNew = (turn) => (keylessTail !== null && turn === keylessTail) || isNewFileUserTurn(turn, turns, baseline)
       // Prefer the new user row carrying the attachments and this caption, not a nested text node, an
       // assistant placeholder without an answer marker yet, or older history rendered after the send.
       const newest = turns.find((turn) => isNew(turn) && turnShowsFiles(turn, fileSend.files) && captionIn(turn).seen) ||
         turns.find((turn) => isNew(turn) && turnShowsFiles(turn, fileSend.files)) || turns.find(isNew) || turns.at(-1)
       fileSend.lastCheckedTurn = newest
       // Keep correlation in local state; never add a marker or status text to the message.
-      const draftCleared = composerMatches(composer, '') && !draftAttachmentEvidence()
       const newTurnSeen = isNew(newest)
       const turnFilesSeen = turnShowsFiles(newest, fileSend.files)
       const { text: turnText, prefix: captionPrefixSeen, seen: captionSeen } = captionIn(newest)
@@ -6893,7 +6904,7 @@
       const turns = fileUserTurns()
       const positions = turns.map(fileUserTurnPosition).filter((position) => position !== null)
       fileSend.baselineUser = {
-        node: turns.at(-1) || null, count: turns.length, keys: new Set(turns.map(fileUserTurnKey).filter(Boolean)),
+        node: turns.at(-1) || null, tailKey: fileUserTurnKey(turns.at(-1)), count: turns.length, keys: new Set(turns.map(fileUserTurnKey).filter(Boolean)),
         turnIds: new Set(turns.map(fileUserTurnId).filter(Boolean)),
         maxPosition: positions.length ? Math.max(...positions) : turns.length ? null : -1
       }

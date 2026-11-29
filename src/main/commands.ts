@@ -21,6 +21,19 @@ import type { CommandDiagnostic } from './command-log'
 import type { TaskToolContext, TaskToolEvent } from '../shared/autonomous-task'
 import { BACKGROUND_TASK_MARKER, parseBackgroundOptions } from '../shared/background-tasks'
 import { TerminalTranscriptBuffer } from './terminal-transcript-buffer'
+import type { TaskResultSendOutcome } from './task-progression'
+
+interface ReviewCommandScope {
+  signal: AbortSignal
+  current(): boolean
+  run(): Promise<ShellResult>
+  send(text: string): Promise<TaskResultSendOutcome>
+}
+
+interface PendingReviewCommand extends ReviewCommandScope {
+  finish(outcome: TaskResultSendOutcome): void
+  outcome?: TaskResultSendOutcome
+}
 
 /**
  * Commands that get a loud warning line. They still RUN in auto mode — this is an
@@ -181,6 +194,8 @@ export interface CommandRunnerDeps {
   onTaskStarted?: () => void
   /** Application-wide or user-ended task latch; checked for detected, queued and manual runs. */
   executionAllowed?: () => boolean
+  /** While reviewing a conversation, only its explicitly scoped command records may run. */
+  reviewProtected?: (conversationId: string) => boolean
   /** Notify the host application when the model explicitly reports that the task is complete. */
   onTaskCompleted: (description: string) => void
 }
@@ -302,14 +317,14 @@ function describeOutcome(result: ShellResult): string {
  * current directory and output without echoing the command into the chat again.
  * A history replay includes its command, since it need not match the last reply.
  */
-function buildResultMessage(result: ShellResult, replayedCommand?: string): string {
+function buildResultMessage(result: ShellResult, replayedCommand?: string, boundedOutput = false): string {
   // Interactive tools such as git write carriage returns and ANSI erase codes
   // to redraw progress in a terminal. They are not useful in a chat message and
   // can make a browser textarea normalize the text after insertion.
   const readableOutput = result.output
     .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
     .replace(/\r\n?/g, '\n')
-  const body = readableOutput.trim() === '' ? '(命令没有任何输出)' : truncateOutput(readableOutput)
+  const body = readableOutput.trim() === '' ? '(命令没有任何输出)' : boundedOutput ? readableOutput : truncateOutput(readableOutput)
   const header = [
     replayedCommand === undefined ? '【上一条命令执行结果】' : '【历史指令重新执行结果】',
     `结果: ${describeOutcome(result)}`,
@@ -389,6 +404,7 @@ export class CommandRunner {
   private pushTimer: NodeJS.Timeout | null = null
   /** Message ids currently executing, so a double click cannot run one twice. */
   private readonly inFlight = new Set<string>()
+  private readonly reviewCommands = new Map<string, PendingReviewCommand>()
   private readonly commandAdmissions = new Map<string, { record: ExecutionRecord; controller: AbortController; confirmed: boolean; started: boolean }>()
   /** The exact backend whose run() promise is currently in flight. */
   private activeShell: ExecutionShell | null = null
@@ -770,9 +786,35 @@ export class CommandRunner {
     return true
   }
 
+  enqueueReviewCommand(parsed: ParsedCommand, conversationId: string, scope: ReviewCommandScope): Promise<TaskResultSendOutcome> {
+    if (!this.terminalModeOn() || !parsed.live || scope.signal.aborted || !scope.current()) return Promise.resolve('stale')
+    const messageId = executionKeyOf(parsed, conversationId)
+    // A scoped command must never become an interactive shell command when restored from history.
+    if (!this.deps.store.createExecution({ messageId, conversationId, command: parsed.command,
+      description: parsed.description, timeoutSeconds: parsed.timeoutSeconds, status: 'pending', createdAt: Date.now(),
+      taskContext: null })) return Promise.resolve('stale')
+    return new Promise(resolve => {
+      const abort = (): void => {
+        if (!this.inFlight.has(messageId)) this.skipExecution(messageId)
+      }
+      const entry: PendingReviewCommand = { ...scope, finish: outcome => {
+        scope.signal.removeEventListener('abort', abort)
+        if (this.reviewCommands.get(messageId) === entry) this.reviewCommands.delete(messageId)
+        resolve(outcome)
+      } }
+      this.reviewCommands.set(messageId, entry)
+      scope.signal.addEventListener('abort', abort, { once: true })
+      this.appendLine({ kind: 'notice', text: '检测到 Git 审查只读命令' })
+      this.broadcastExecutions(conversationId)
+      if (scope.signal.aborted) abort()
+      else if (this.automation.mode === 'auto' && !this.automation.paused) void this.execute(messageId).catch(() => {})
+    })
+  }
+
   /** Replay a saved terminal command or file read as a new execution. */
   runRecentCommand(conversationId: string, messageId: string): RecentCommandRunResult {
     if (this.disposed || this.deps.currentConversationId() !== conversationId) return 'unavailable'
+    if (this.deps.reviewProtected?.(conversationId)) return 'unavailable'
     if (this.deps.terminalModeEnabled?.() === false) return 'terminal-mode-off'
     // A task can still be shutting down while the terminal-mode switch remains on.
     // Report that as busy instead of telling the user to enable an already enabled switch.
@@ -783,7 +825,7 @@ export class CommandRunner {
     const selected = this.deps.store.listRecentCommandJson(conversationId).find((item) => item.messageId === messageId)
     if (!selected || (selected.tool && selected.tool !== 'read_files')) return 'unavailable'
     const original = this.deps.store.getExecution(selected.messageId)
-    if (!original || original.conversationId !== conversationId ||
+    if (!original || original.taskContext === null || original.conversationId !== conversationId ||
       original.kind !== (selected.tool === 'read_files' ? 'read_files' : 'command')) return 'unavailable'
     let fileRequest: StoredFileReadRequest | undefined
     if (original.kind === 'read_files') {
@@ -858,6 +900,7 @@ export class CommandRunner {
     if (!record) return
     if (record.status !== 'pending' && record.status !== 'blocked' && !(record.kind === 'read_files' && ['pending', 'failed'].includes(record.deliveryStatus ?? ''))) return
     this.commandAdmissions.get(messageId)?.controller.abort()
+    this.reviewCommands.get(messageId)?.finish('stale')
     if (record.kind === 'read_files') {
       this.deps.store.setFileDeliveryStatus(messageId, 'cancelled')
       const result = this.fileResults.get(messageId)
@@ -908,6 +951,30 @@ export class CommandRunner {
       this.diagnostic({ event: 'skipped', reason: 'execution-status', messageId, ownerConversationId: record.conversationId, status: record.status })
       return
     }
+
+    const review = this.reviewCommands.get(messageId)
+    if (review) {
+      if (this.automation.paused || !this.terminalModeOn()) return
+      if (review.signal.aborted || !review.current() || this.deps.currentConversationId() !== record.conversationId) {
+        this.skipExecution(messageId)
+        return
+      }
+      this.inFlight.add(messageId)
+      try { await this.runRecord(record, ++this.executionRequest, undefined, review) }
+      catch {
+        const latest = this.deps.store.getExecution(messageId)
+        if (latest?.status === 'running') this.deps.store.finishExecution(messageId, {
+          status: 'failed', exitCode: null, output: 'Git 审查命令异常结束。', finishedAt: Date.now()
+        })
+        this.broadcastExecutions(record.conversationId)
+      } finally {
+        this.inFlight.delete(messageId)
+        review.finish(review.outcome ?? 'stale')
+        this.deps.onIdle?.()
+      }
+      return
+    }
+    if (this.deps.reviewProtected?.(record.conversationId)) return
 
     if (!this.taskCurrent(record)) {
       if (record.status === 'pending' || record.status === 'blocked') this.deps.store.setExecutionStatus(messageId, 'skipped')
@@ -1105,18 +1172,20 @@ export class CommandRunner {
     }
   }
 
-  private async runRecord(record: ExecutionRecord, request: number, observed?: (shell: ExecutionShell) => void): Promise<void> {
+  private async runRecord(record: ExecutionRecord, request: number, observed?: (shell: ExecutionShell) => void,
+    review?: PendingReviewCommand): Promise<void> {
     const conversationId = record.conversationId
     const messageId = record.messageId
     this.diagnostic({ event: 'preparing', messageId, ownerConversationId: conversationId, requestId: request })
-    if (!this.taskCurrent(record)) return
-    const shell = await this.prepareExecutionShell()
+    const current = (): boolean => review ? !review.signal.aborted && review.current() : this.taskCurrent(record)
+    if (!current()) return
+    const shell = review ? null : await this.prepareExecutionShell()
     if (shell) observed?.(shell)
     if (this.disposed) {
       this.diagnostic({ event: 'skipped', reason: 'disposed', messageId, ownerConversationId: conversationId })
       return
     }
-    if (!shell) {
+    if (!shell && !review) {
       /*
        * No backend could be prepared — an SSH attach that failed, a shell that would not start.
        * The record stays `pending` forever and nothing else says so.
@@ -1125,7 +1194,7 @@ export class CommandRunner {
       this.diagnostic({ event: 'skipped', reason: 'no-shell', messageId, ownerConversationId: conversationId })
       return
     }
-    if (!this.taskCurrent(record, shell)) {
+    if (shell && !this.taskCurrent(record, shell)) {
       this.taskEvent(record, { stage: 'cancelled', execution: 'not_executed', message: '准备期间原任务或本机后端已变化，未执行命令。' })
       return
     }
@@ -1138,26 +1207,27 @@ export class CommandRunner {
     }
 
     const timeoutSeconds = record.timeoutSeconds
-    if (!this.taskEvent(record, { stage: 'executing' })) return
+    if (!review && !this.taskEvent(record, { stage: 'executing' })) return
     this.deps.store.setExecutionStatus(messageId, 'running')
     this.diagnostic({
       event: 'started', messageId, ownerConversationId: conversationId, requestId: request,
-      shellKind: shell.kind, shellAlive: shell.alive, shellRunning: shell.running
+      shellKind: shell?.kind, shellAlive: shell?.alive, shellRunning: shell?.running
     })
     this.appendLine({ kind: 'command', text: record.command })
     this.broadcastExecutions(conversationId)
 
-    const registerBackgroundTasks = record.background ? undefined : this.deps.captureBackgroundTasks?.(record, shell)
-    const startup = record.background && this.deps.startBackgroundTask
+    const registerBackgroundTasks = !shell || record.background ? undefined : this.deps.captureBackgroundTasks?.(record, shell)
+    const startup = shell && record.background && this.deps.startBackgroundTask
       ? await this.deps.startBackgroundTask(record, shell, async command => {
         this.backgroundStartupOutput += 1
         try { return await this.runOnShell(shell, command, Math.min(timeoutSeconds || 30, 30)) }
         finally { this.backgroundStartupOutput -= 1 }
       }) : null
-    const result: ShellResult = startup?.result ?? (record.background
-      ? { output: '软件后台任务启动器不可用，任务未启动。', exitCode: 1, cwd: shell.cwd,
+    const result: ShellResult = review ? await review.run() : startup?.result ?? (record.background
+      ? { output: '软件后台任务启动器不可用，任务未启动。', exitCode: 1, cwd: shell!.cwd,
         rejected: true, interrupted: false, sessionLost: false, timedOut: false }
-      : await this.runOnShell(shell, record.command, timeoutSeconds))
+      : await this.runOnShell(shell!, record.command, timeoutSeconds))
+    if (review && result.output) this.appendLine({ kind: 'output', text: result.output })
     this.diagnostic({
       event: 'finished', messageId, ownerConversationId: conversationId, exitCode: result.exitCode,
       powerShellExit: result.powerShellExit,
@@ -1210,7 +1280,7 @@ export class CommandRunner {
     this.taskEvent(record, { stage: 'result-ready', timedOut: Boolean(result.timedOut),
       ...(!record.background ? { commandResult: { exitCode: result.exitCode, output: result.output, timedOut: !!result.timedOut, interrupted: !!result.interrupted, rejected: !!result.rejected, sessionLost: !!result.sessionLost } } : {}), execution: result.rejected || startup?.reused ? 'not_executed' : result.interrupted || result.sessionLost ? 'unknown' : 'executed',
       message: '命令实际结果已记录，等待原对话回传。', resultText: buildResultMessage(result) })
-    if (!this.taskCurrent(record)) return
+    if (!current()) return
 
     if (request !== this.executionRequest) {
       this.diagnostic({ event: 'delivery', reason: 'superseded', messageId, ownerConversationId: conversationId })
@@ -1219,7 +1289,7 @@ export class CommandRunner {
     }
 
     // A command that never ran has no result to hand back.
-    if (result.rejected || result.interrupted) {
+    if (!review && (result.rejected || result.interrupted)) {
       this.taskEvent(record, { stage: 'cancelled', message: '命令被拒绝或中断，未自动重做。' })
       this.diagnostic({ event: 'delivery', reason: result.rejected ? 'rejected' : 'interrupted', messageId, ownerConversationId: conversationId })
       return
@@ -1315,11 +1385,12 @@ export class CommandRunner {
       this.flushTerminal()
       return
     }
-    if (!this.taskCurrent(record) || !this.taskEvent(record, { stage: 'sending' })) return
-    const message = buildResultMessage(result, messageId.startsWith('rerun:') ? record.command : undefined)
+    if (!current() || !review && !this.taskEvent(record, { stage: 'sending' })) return
+    const message = buildResultMessage(result, messageId.startsWith('rerun:') ? record.command : undefined, !!review)
     this.appendLine({ kind: 'notice', text: '正在发送...' })
-    const outcome = record.taskContext ? await this.deliverTaskText(record, message) :
+    const outcome = review ? await review.send(message) : record.taskContext ? await this.deliverTaskText(record, message) :
       await this.deps.sendRawToPage(message, undefined, messageId.startsWith('rerun:') ? undefined : conversationId)
+    if (review) review.outcome = outcome
     this.diagnostic({ event: 'delivery', messageId, ownerConversationId: conversationId, deliveryOutcome: outcome })
     if (this.disposed) return
     if (outcome === 'ok') {

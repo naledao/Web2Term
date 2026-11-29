@@ -13,6 +13,7 @@ import type { FocusOwner, FocusChatState, FocusChatUpdate, FocusHistoryCursor, F
 import type { FocusUiRequest } from '../shared/focus-smart-ui'
 import type { FocusCitationRequest, FocusCitationResult, FocusCitationOpenRequest } from '../shared/focus-citations'
 import type { FocusFileLinkRequest, FocusFilePreviewRequest, FocusFilePreviewResult, FocusFilePreviewHandle } from '../shared/focus-file-links'
+import type { ReviewSourceLine, ReviewSourceRequest } from '../shared/focus-review'
 import type { FocusHtmlPreviewRequest, FocusHtmlPreviewOutcome } from '../shared/focus-html-preview'
 import type { RemoteRipgrepRequest, RemoteRipgrepState, RemoteRipgrepTaskResult } from '../shared/remote-ripgrep'
 import { contextBridge, ipcRenderer } from 'electron'
@@ -274,6 +275,7 @@ const api: AppApi = {
   readFocusCitation: (request: FocusCitationRequest): Promise<FocusCitationResult> => ipcRenderer.invoke(IpcChannels.focusChatCitation, request),
   openFocusCitationSource: (request: FocusCitationOpenRequest): Promise<FocusCitationResult['outcome']> => ipcRenderer.invoke(IpcChannels.focusChatCitationOpen, request),
   openFocusFileLink: (request: FocusFileLinkRequest): Promise<FocusSendOutcome> => ipcRenderer.invoke(IpcChannels.focusChatFileLink, request),
+  readFocusReviewSource: (request: ReviewSourceRequest): Promise<ReviewSourceLine[] | null> => ipcRenderer.invoke(IpcChannels.focusChatReviewSource, request),
   previewFocusFile: (request: FocusFilePreviewRequest): Promise<FocusFilePreviewResult> => ipcRenderer.invoke(IpcChannels.focusChatFilePreview, request),
   saveFocusFilePreview: (owner: FocusFilePreviewHandle): Promise<FocusSendOutcome> => ipcRenderer.invoke(IpcChannels.focusChatFileSave, owner),
   releaseFocusFilePreview: (owner: FocusFilePreviewHandle): Promise<void> => ipcRenderer.invoke(IpcChannels.focusChatFileRelease, owner),
