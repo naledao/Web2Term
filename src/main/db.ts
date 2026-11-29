@@ -1862,6 +1862,11 @@ export class ConversationStore {
     }
   }
 
+  conversationTitle(id: string): string {
+    const row = this.db.prepare('SELECT title FROM conversations WHERE id = ?').get(id) as { title: string } | undefined
+    return row?.title ?? ''
+  }
+
   listManagedSessions(): ManagedSessionRecord[] {
     const rows = this.db
       .prepare(

@@ -16,7 +16,8 @@ const Runtime = new Script(ts.transpileModule(`class Runtime { ${body} }; Runtim
 }).outputText).runInNewContext({ AbortController, Date, console, process: { platform: 'win32', arch: 'x64' },
   taskPausedByInput: task => task?.paused === true, computerUseSendBlock: () => null,
   sameScheduledTarget: (left, right) => JSON.stringify(left) === JSON.stringify(right),
-  supportsFocusView: () => false, writeFocusDiagnostic() {} })
+  supportsPlatformAccounts: () => true, focusOwnerAccountId: owner => owner.accountId,
+  supportsFocusView: () => false, cleanFocusUserText: text => text, writeFocusDiagnostic() {} })
 
 function fixture() {
   const owner = { sessionId: 'workspace-a', platformId: 'chatgpt', conversationId: 'chat-a' }
@@ -25,12 +26,14 @@ function fixture() {
   const run = { id: 'run-a', kind: 'task', plannedAt: 10000, missedSince: null }
   const state = { conversationId: owner.conversationId, desktop: false, paused: false, human: false, interrupted: 0, wakes: 0, submissions: 0 }
   const cancellations = [], turns = [], sent = [], notes = []
-  const embed = { getState: () => ({ conversationId: state.conversationId }), getComputerUsePageEpoch: () => 'page-a',
-    getInterceptorStatus: () => ({ enabled: true, installed: true, promptInjectionEnabled: true, pendingQuestion: null }) }
+  const embed = { getState: () => ({ conversationId: state.conversationId, isLoading: !!state.loading }), getComputerUsePageEpoch: () => 'page-a',
+    getInterceptorStatus: () => ({ enabled: true, installed: !state.loading, promptInjectionEnabled: true, pendingQuestion: null }) }
+  const entry = { platform: { id: owner.platformId }, conversationId: owner.conversationId, embed }
   const runtime = Object.assign(new Runtime(), { id: owner.sessionId, active: true, activePlatformId: owner.platformId,
-    disposed: false, taskEnded: false, stoppingTask: false, focusSending: false, environment: {}, embed,
+    disposed: false, taskEnded: false, stoppingTask: false, focusSending: false, promptInjectionEnabled: true, environment: {}, embed,
     lastSubmissions: new Map([[owner.platformId, 'user:first']]),
-    embeds: new Map([[owner.platformId, { conversationId: owner.conversationId, embed }]]),
+    embeds: new Map([[owner.platformId, entry]]), activeEmbed: () => entry, accountScope: () => state.accountId,
+    loadEmbed() { state.loads = (state.loads ?? 0) + 1; return embed },
     getComputerUseCapability: () => ({ scopeSupported: state.desktop, computerUseEnabled: true }),
     scheduledTarget: () => target, toolPreferences: () => ({ scheduledTasksEnabled: true, mailNotificationsEnabled: true }),
     options: { localMachineId: target.machineId, scheduledTasks: { wake: () => { state.wakes++ }, store: { get: () => task } },
@@ -48,12 +51,31 @@ function fixture() {
     assert.equal(current(), true)
     sent.push({ text, conversationId, runId })
     assert.equal(signal.aborted, false)
-    const intake = runtime.embedHandlers({ id: owner.platformId }).onUserStarted
+    const intake = runtime.embedHandlers(entry).onUserStarted
     assert.equal(intake(text, [], undefined, { id: 'user:scheduled:' + runId, kind: 'goal' }, runId), 'turn-a')
     return 'ok'
   }
+  runtime.enqueueUserTask = (text, owner, options) => embed.sendScheduledUser(text, owner.conversationId, options.runId, options.signal, options.current)
   return { runtime, owner, target, task, run, state, cancellations, turns, sent, notes }
 }
+
+test('a due run wakes the original page only after owner and host checks and waits for it to be ready', () => {
+  const f = fixture()
+  f.runtime.active = false
+  f.state.accountId = 'different-account'
+  assert.match(f.runtime.scheduledTaskReady(f.task, f.run), /账号/)
+  f.state.accountId = undefined
+  f.runtime.scheduledTarget = () => ({ ...f.target, cwd: '/other' })
+  assert.match(f.runtime.scheduledTaskReady(f.task, f.run), /目录/)
+  assert.equal(f.state.loads, undefined)
+  f.runtime.scheduledTarget = () => f.target
+  f.state.loading = true
+  assert.match(f.runtime.scheduledTaskReady(f.task, f.run), /页面就绪/)
+  assert.equal(f.state.loads, 1)
+  assert.deepEqual(f.sent, [])
+  f.state.loading = false
+  assert.equal(f.runtime.scheduledTaskReady(f.task, f.run), null)
+})
 
 test('switching workspace preserves a terminal send and its tool replies without changing their owner', async () => {
   const f = fixture(), abort = new AbortController()

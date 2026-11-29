@@ -240,17 +240,17 @@ test('reselecting a workspace invalidates an in-flight idle result even after an
 function lazyPlatformFixture(windowReady = true) {
   const attach = declaration.members.find(node => node.name?.getText(ast) === 'attach')
   const startup = attach.body.statements.filter(node => node.getText(ast) === 'this.applyBounds()' ||
-    node.getText(ast).startsWith('void contents.loadURL('))
-  assert.equal(startup.length, 2, 'actual attach sizing/navigation boundary')
-  const startNavigation = new Script('(function () { const contents = this.view.webContents;\n' +
+    node.getText(ast).startsWith('void contents.loadURL(') || node.getText(ast).includes('parent.getContentBounds()'))
+  assert.equal(startup.length, 3, 'actual attach sizing/navigation boundary')
+  const startNavigation = new Script('(function (parent) { const view = this.view, contents = view.webContents;\n' +
     startup.map(node => node.getText(ast)).join('\n') + '\n})').runInNewContext({})
   const base = {}
   new Script(code).runInNewContext({ exports: base })
   const loads = [], views = []
-  const parent = { isDestroyed: () => false, createView() {
+  const parent = { isDestroyed: () => false, getContentBounds: () => ({ width: 1440, height: 900 }), createView() {
     const native = { visible: true, bounds: { width: 0, height: 0 }, viewport: { width: 0, height: 0 } }
     const view = { webContents: { isDestroyed: () => false, setBackgroundThrottling() {},
-      loadURL(url) { loads.push({ url, visible: native.visible, viewport: { ...native.viewport } }) } },
+      loadURL(url) { loads.push({ url, visible: native.visible, viewport: { ...native.viewport } }); return Promise.resolve() } },
       setBounds(bounds) {
         native.bounds = { ...bounds }
         if (native.visible) native.viewport = { width: bounds.width, height: bounds.height }
@@ -270,9 +270,10 @@ function lazyPlatformFixture(windowReady = true) {
     attach(window) {
       if (this.view) return
       this.view = window.createView()
-      startNavigation.call(this)
+      startNavigation.call(this, window)
     }
     liveContents() { return this.view?.webContents ?? null }
+    contents() { return this.liveContents() }
     dismissSelectionQuestion() {}
     setPromptInjectionEnabled() {}
     setComputerUseRecognitionEnabled() {}
@@ -282,14 +283,14 @@ function lazyPlatformFixture(windowReady = true) {
     setTheme() {}
   }
   const exports = {}
-  new Script(compile('export class Runtime {' + runtimeMethod('ensureEmbed') + '}')).runInNewContext({ exports,
+  new Script(compile('export class Runtime {' + runtimeMethod('ensureEmbed') + '\n' + runtimeMethod('loadEmbed') + '}')).runInNewContext({ exports,
     ChatGptEmbed: LazyEmbed, computerUseSendBlock: () => null, buildTerminalPromptParts: () => ({ prefix: 'synthetic' }) })
   const bounds = { x: 261, y: 127, width: 1248, height: 785 }
   const runtime = Object.assign(new exports.Runtime(), { embeds: new Map([
     ['chatgpt', { platform: { id: 'chatgpt' }, embed: { retained: true } }],
     ['deepseek', { platform: { id: 'deepseek', homeUrl: 'https://chat.deepseek.com/' } }]
-  ]), lastBounds: bounds, window: windowReady ? parent : null, environment: {},
-  options: { settings: () => ({ theme: 'light' }) }, runner: { getAutomation: () => ({ mode: 'auto' }) },
+  ]), lastBounds: bounds, window: windowReady ? parent : null, environment: {}, pageLifecycleEpoch: 0,
+  options: { settings: () => ({ theme: 'light' }), onSummaryChanged() {} }, runner: { getAutomation: () => ({ mode: 'auto' }) },
   embedHandlers() { return {} }, getComputerUseCapability() { return {} }, toolPrompt() { return '' }, refreshComputerUseStepContext() {} })
   return { runtime, parent, loads, views, bounds }
 }
@@ -297,11 +298,11 @@ function lazyPlatformFixture(windowReady = true) {
 test('ChatGPT to a lazy DeepSeek platform has a nonzero hidden viewport at its first navigation', () => {
   const f = lazyPlatformFixture()
   const chatgpt = f.runtime.embeds.get('chatgpt').embed
-  const created = f.runtime.ensureEmbed('deepseek')
+  const created = f.runtime.loadEmbed('deepseek')
   assert.deepEqual(f.loads, [{ url: 'https://chat.deepseek.com/', visible: false, viewport: { width: 1248, height: 785 } }])
   assert.equal(f.views[0].native.visible, false)
   assert.equal(f.runtime.embeds.get('chatgpt').embed, chatgpt, 'retain the original platform')
-  assert.equal(f.runtime.ensureEmbed('deepseek'), created)
+  assert.equal(f.runtime.loadEmbed('deepseek'), created)
   assert.equal(f.loads.length, 1, 'switching to an existing platform must not reload or recreate it')
 })
 
@@ -309,6 +310,14 @@ test('a platform prepared before its parent exists keeps geometry for its later 
   const f = lazyPlatformFixture(false)
   const created = f.runtime.ensureEmbed('deepseek')
   assert.equal(f.loads.length, 0)
-  created.embed.attach(f.parent)
+  f.runtime.window = f.parent
+  assert.equal(f.runtime.loadEmbed('deepseek'), created.embed)
   assert.deepEqual(f.loads, [{ url: 'https://chat.deepseek.com/', visible: false, viewport: { width: 1248, height: 785 } }])
+})
+
+test('a background page starts with a hidden nonzero viewport before the first slot measurement', () => {
+  const f = lazyPlatformFixture()
+  f.runtime.lastBounds = null
+  f.runtime.loadEmbed('deepseek')
+  assert.deepEqual(f.loads, [{ url: 'https://chat.deepseek.com/', visible: false, viewport: { width: 1440, height: 900 } }])
 })

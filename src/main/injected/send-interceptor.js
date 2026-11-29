@@ -8043,6 +8043,14 @@
       return { visibility: document.visibilityState, idle: !!getComposer() && !focusEditing && !focusModeChanging && !fileSend &&
         !state.programmatic && !state.awaitingReplySince && !state.pendingQuestion && focusGenerationState() === 'idle' }
     },
+    canUnloadPage() {
+      const composer = getComposer()
+      const editor = PAGE.focus?.edit?.editorSelector ?? PAGE.nativeEdit?.editorSelector
+      return !!composer && !focusEditing && !focusModeChanging && !fileSend && !safetyLeak.busy &&
+        !state.taskActive && !state.programmatic && !state.awaitingReplySince && !state.pendingQuestion &&
+        focusGenerationState() === 'idle' && !collapse(readComposer(composer)) && !draftAttachmentEvidence() &&
+        !hasDraftImageAttachment() && !focusSendFailureOf() && !(editor && queryAll([editor]).some(isVisibleElement))
+    },
     focusSnapshot(savedGeminiMode) {
       // Every page-specific read below comes from the platform's measured focus rules.
       const rules = PAGE.focus || { reasoningSelectors: [] }

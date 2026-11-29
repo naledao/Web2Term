@@ -126,7 +126,7 @@ export interface StoredBackgroundTask {
   /** The process start identity read while it ran, so a reused PID is not mistaken for it. */
   identity: string
   settled: boolean
-  owner: { platformId: string; conversationId: string }
+  owner: { platformId: string; conversationId: string; accountId?: string }
 }
 
 const STATUSES: readonly BackgroundTaskStatus[] = ['checking', 'running', 'completed', 'failed', 'exited', 'stopped', 'unknown']
@@ -141,6 +141,7 @@ export function parseStoredBackgroundTask(raw: string): StoredBackgroundTask | n
     const text = (item: unknown, max = 4096): item is string => typeof item === 'string' && item.length <= max
     if (!task || !target || !owner || !text(value.messageId, 512) || !text(value.identity, 1024) || typeof value.settled !== 'boolean') return null
     if (!text(owner.platformId, 32) || !text(owner.conversationId, 512) || !owner.conversationId) return null
+    if (owner.accountId !== undefined && (!text(owner.accountId, 64) || !owner.accountId)) return null
     if (!['local', 'ssh', 'web2term'].includes(target.transport) || !['windows', 'posix'].includes(target.kind) ||
       !text(target.key, 512) || !text(target.label, 500) || !text(target.cwd)) return null
     if (target.transport === 'ssh' && (!target.ssh || !text(target.ssh.hostId, 512) || !text(target.ssh.address, 1024))) return null

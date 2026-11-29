@@ -123,6 +123,8 @@ export default function WorkspaceNavigation({ sessions, projects, activeId, them
         {trigger => <>
           <Menu.Item onClick={() => rename(item)}>重命名</Menu.Item>
           <Menu.Item onClick={() => onMoveSession(item)}>移动到项目…</Menu.Item>
+          {item.id !== activeId && item.hasLoadedChatPages &&
+            <Menu.Item onClick={() => void run(() => window.api.unloadManagedSessionPages(item.id))}>释放网页内存</Menu.Item>}
           <Menu.Item className="is-danger" onClick={() => onDeleteSession(item, trigger.current)}>删除对话…</Menu.Item>
         </>}
       </Actions>

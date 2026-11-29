@@ -671,6 +671,7 @@ export default function App({ sessionId, sessionKind, initialSshDialogOpen = fal
   const [updateProxyDraft, setUpdateProxyDraft] = useState('')
   const [defaultPlatformDraft, setDefaultPlatformDraft] = useState('')
   const [defaultChatViewDraft, setDefaultChatViewDraft] = useState<ChatView>(DEFAULT_CHAT_VIEW)
+  const [loadAllSessionPagesDraft, setLoadAllSessionPagesDraft] = useState(false)
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null)
   /** True between clicking download and the first progress event. */
   const [preparingDownload, setPreparingDownload] = useState(false)
@@ -1905,6 +1906,7 @@ export default function App({ sessionId, sessionKind, initialSshDialogOpen = fal
         setUpdateProxyDraft(value.updateProxy)
         setDefaultPlatformDraft(value.defaultPlatformId)
         setDefaultChatViewDraft(value.defaultChatView ?? DEFAULT_CHAT_VIEW)
+        setLoadAllSessionPagesDraft(value.loadAllSessionPagesOnStartup)
         setUserAvatarDraft(value.userAvatarDataUrl)
         setUserAvatarSourceDraft(value.userAvatarSourceDataUrl || value.userAvatarDataUrl)
         setUserAvatarPositionXDraft(value.userAvatarPositionX)
@@ -2260,6 +2262,7 @@ export default function App({ sessionId, sessionKind, initialSshDialogOpen = fal
         updateProxy: updateProxyDraft,
         defaultPlatformId: defaultPlatformDraft,
         defaultChatView: defaultChatViewDraft,
+        loadAllSessionPagesOnStartup: loadAllSessionPagesDraft,
         userAvatarDataUrl: avatarDataUrl,
         userAvatarSourceDataUrl: userAvatarSourceDraft,
         userAvatarPositionX: userAvatarPositionXDraft,
@@ -2277,6 +2280,7 @@ export default function App({ sessionId, sessionKind, initialSshDialogOpen = fal
       setUpdateProxyDraft(next.updateProxy)
       setDefaultPlatformDraft(next.defaultPlatformId)
       setDefaultChatViewDraft(next.defaultChatView ?? DEFAULT_CHAT_VIEW)
+      setLoadAllSessionPagesDraft(next.loadAllSessionPagesOnStartup)
       setUserAvatarDraft(next.userAvatarDataUrl)
       setUserAvatarSourceDraft(next.userAvatarSourceDataUrl || next.userAvatarDataUrl)
       setUserAvatarPositionXDraft(next.userAvatarPositionX)
@@ -2289,7 +2293,7 @@ export default function App({ sessionId, sessionKind, initialSshDialogOpen = fal
     } finally {
       setSavingSettings(false)
     }
-  }, [onThemeChange, backendUrlDraft, forceDefaultBackendUrlDraft, savingSettings, backendLoginBusy, settingsOperationBusy, settings, settingsLoading, settingsLoadFailed, proxyDrafts, sshProxyDraft, softwareProxyDraft, themeDraft, updateProxyDraft, defaultPlatformDraft, defaultChatViewDraft, userAvatarDraft, userAvatarSourceDraft, userAvatarPositionXDraft, userAvatarPositionYDraft, userAvatarScaleDraft])
+  }, [onThemeChange, backendUrlDraft, forceDefaultBackendUrlDraft, savingSettings, backendLoginBusy, settingsOperationBusy, settings, settingsLoading, settingsLoadFailed, proxyDrafts, sshProxyDraft, softwareProxyDraft, themeDraft, updateProxyDraft, defaultPlatformDraft, defaultChatViewDraft, loadAllSessionPagesDraft, userAvatarDraft, userAvatarSourceDraft, userAvatarPositionXDraft, userAvatarPositionYDraft, userAvatarScaleDraft])
 
   /** Drag the shared sidebar's left edge to resize it. */
   const startPanelResize = useCallback(
@@ -3755,6 +3759,19 @@ ${record.command}`
                       <option value="original">原始页面</option>
                       <option value="local">会话摘要</option>
                       <option value="focus">专注对话</option>
+                    </select>
+                  </div>
+                  <div className="settings-appearance-row">
+                    <div className="settings-proxy-row__label">启动时加载对话网页</div>
+                    <select
+                      className="settings-theme-select"
+                      aria-label="启动时加载对话网页"
+                      title="下次启动时生效。按需加载会在打开对话或后台任务需要时加载网页。"
+                      value={loadAllSessionPagesDraft ? 'all' : 'on-demand'}
+                      onChange={event => setLoadAllSessionPagesDraft(event.target.value === 'all')}
+                    >
+                      <option value="on-demand">按需加载</option>
+                      <option value="all">全部加载</option>
                     </select>
                   </div>
                 </section>

@@ -264,6 +264,7 @@ export const IpcChannels = {
   managerSessionCreate: 'manager:session-create',
   managerSessionOpen: 'manager:session-open',
   managerSessionRename: 'manager:session-rename',
+  managerSessionUnloadPages: 'manager:session-unload-pages',
   managerSessionDestroy: 'manager:session-destroy',
   managerSessionsChanged: 'manager:sessions-changed',
   managerSessionMove: 'manager:session-move',
@@ -369,6 +370,7 @@ export interface ManagedSessionSummary {
   platformId: string
   /** True while this session has an unfinished model task. */
   taskRunning: boolean
+  hasLoadedChatPages: boolean
   /** A compaction is running or waiting to adopt its prepared context, including in the background. */
   compacting?: boolean
   generatingHandoff?: boolean
@@ -598,6 +600,7 @@ export interface AppSettings extends ComputerUsePreferences {
   defaultPlatformId: string
   /** View a newly opened conversation starts on: original page, local transcript, or focus chat. */
   defaultChatView: 'original' | 'local' | 'focus'
+  loadAllSessionPagesOnStartup: boolean
 }
 
 /** Everything the renderer may change; every field is optional. */
@@ -2464,6 +2467,7 @@ export interface AppApi {
   onWorkspaceProjectsChanged(listener: (items: WorkspaceProject[]) => void): () => void
   openManagedSession(id: string): Promise<boolean>
   renameManagedSession(id: string, title: string): Promise<boolean>
+  unloadManagedSessionPages(id: string): Promise<void>
   destroyManagedSession(id: string): Promise<boolean>
   /**
    * Show a different chat platform inside the CURRENT session.

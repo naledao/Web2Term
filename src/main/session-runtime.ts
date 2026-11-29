@@ -232,10 +232,12 @@ function isRestorableUrl(raw: string): boolean {
  */
 interface PlatformEmbed {
   readonly platform: ChatPlatform
-  /** Created on first use; see `ensureEmbed`. */
+  /** The controller can exist before its WebContents is loaded. */
   embed: ChatGptEmbed | null
   conversationId: string | null
   url: string
+  title: string
+  terminalModeEnabled?: boolean
 }
 
 export const EMPTY_SSH_STATE: SshState = {
@@ -437,15 +439,22 @@ export class SessionRuntime {
       if (this.focusSending || this.mailNotifications?.busy || this.toolPromptReads?.busy || this.scheduledTaskTools?.busy || this.runner.hasInFlightWork()) return false
       if (task.taskContext && ((!this.active && !this.canRunConversationInBackground(owner.platformId)) || !this.getComputerUseCapability(owner.platformId).scopeSupported ||
         !['waiting-model', 'responded'].includes(this.taskCoordinator.current(owner.platformId)?.progress?.phase ?? ''))) return false
-      const embed = this.embeds.get(owner.platformId)?.embed
-      return Boolean(embed && embed.getState().conversationId === owner.conversationId
-        && embed.getInterceptorStatus().enabled && !embed.getInterceptorStatus().pendingQuestion)
+      if (owner.accountId !== undefined && (!supportsPlatformAccounts(owner.platformId) || this.accountIdFor(owner.platformId) !== owner.accountId)) return false
+      const entry = this.activeEmbed()
+      if (!entry.embed?.contents() && entry.conversationId === owner.conversationId) this.loadEmbed(entry.platform.id)
+      const embed = entry.embed
+      const status = embed?.getInterceptorStatus(), page = embed?.getState()
+      return Boolean(page?.conversationId === owner.conversationId && !page.isLoading &&
+        status?.installed && status.enabled && !status.pendingQuestion)
     },
-    send: (text, owner, task, signal) => task.taskContext
-      ? this.enqueueTaskResult(text, { ...owner, sessionId: this.id }, signal,
-        () => (this.active || this.canRunConversationInBackground(owner.platformId)) && !this.taskEnded && this.activePlatformId === owner.platformId && this.backgroundNotificationCurrent(task, owner),
-        task.id + ':' + (task.deliveryStatus ?? 'finished'))
-      : this.enqueueRawResult(text, { ...owner, sessionId: this.id }, { conversationId: owner.conversationId, requireIdle: true }, signal),
+    send: (text, owner, task, signal) => {
+      const route = { sessionId: this.id, platformId: owner.platformId, conversationId: owner.conversationId }
+      return task.taskContext
+        ? this.enqueueTaskResult(text, route, signal,
+          () => (this.active || this.canRunConversationInBackground(owner.platformId)) && !this.taskEnded && this.activePlatformId === owner.platformId && this.backgroundNotificationCurrent(task, owner),
+          task.id + ':' + (task.deliveryStatus ?? 'finished'))
+        : this.enqueueRawResult(text, route, { conversationId: owner.conversationId, requireIdle: true }, signal)
+    },
     onStatus: (id, status, message, kind) => this.backgroundTasks.setDelivery(id, status, message, kind),
     onOutcome: (task, outcome) => {
       try {
@@ -507,6 +516,7 @@ export class SessionRuntime {
   private unsubscribeWindowsHelper: (() => void) | null = null
   private unregisterComputerUseTools: (() => void) | null = null
   private active = false
+  private pageLifecycleEpoch = 0
   private chatGptIdleTimer?: ReturnType<typeof setTimeout>
   private chatGptIdleCheck?: { invalidated: boolean }
   // The developer A/B measures the original policy and temporarily controls the same setting.
@@ -748,14 +758,7 @@ export class SessionRuntime {
     })
 
     for (const platform of CHAT_PLATFORMS) {
-      /*
-       * Every platform gets a slot, but only the one being restored gets a live view. The
-       * other is created on first switch (`ensureEmbed`) and stays alive from then on â€” which
-       * is what preserves its conversation and scroll position across later switches.
-       *
-       * Not created up front because a session sitting in the manager would otherwise load two
-       * sites nobody is looking at, which also means two sets of background beacons.
-       */
+      // Restore platform locations independently of their live views.
       const isStarting = platform.id === options.platform.id
       if (supportsPlatformAccounts(platform.id)) {
         this.embeds.set(platform.id, this.accountEmbedEntry(platform.id, this.accountIdFor(platform.id)))
@@ -765,7 +768,8 @@ export class SessionRuntime {
         platform,
         embed: null,
         conversationId: isStarting ? options.initialConversationId ?? null : null,
-        url: isStarting ? options.initialUrl ?? '' : ''
+        url: isStarting ? options.initialUrl ?? '' : '',
+        title: isStarting && options.initialConversationId ? options.store.conversationTitle(options.initialConversationId) : ''
       })
     }
     this.ensureEmbed(options.platform.id)
@@ -848,7 +852,7 @@ export class SessionRuntime {
       captureBackgroundTasks: (record, shell) => {
         if (!this.conversationTools.read(this.activePlatformId, record.conversationId).backgroundTasksEnabled) return () => 0
         const target = this.backgroundTaskTarget(shell)
-        const owner = { platformId: this.activePlatformId, conversationId: record.conversationId }
+        const owner = this.backgroundTaskOwner(record.conversationId)
         const ready = (): boolean => this.backgroundTargetCurrent(target)
         const settled = this.backgroundTaskResults.capture(owner, ready)
         const registered = this.backgroundTaskResults.capture(owner, ready, 'created')
@@ -865,7 +869,7 @@ export class SessionRuntime {
             exitCode: 0, cwd: shell.cwd, rejected: false, interrupted: false, sessionLost: false, timedOut: false } }
         }
         const target = this.backgroundTaskTarget(shell)
-        const owner = { platformId: this.activePlatformId, conversationId: record.conversationId }
+        const owner = this.backgroundTaskOwner(record.conversationId)
         const ready = (): boolean => this.backgroundTargetCurrent(target)
         const settled = this.backgroundTaskResults.capture(owner, ready)
         const created = this.backgroundTaskResults.capture(owner, ready, 'created')
@@ -974,6 +978,8 @@ export class SessionRuntime {
       }
     }
     if (this.refreshChatGptBackgroundRendering) this.aiOutboundQueue.onChanged(this.refreshChatGptBackgroundRendering)
+    const restoredConversation = this.activeEmbed().conversationId
+    if (restoredConversation) this.syncAutonomousTask(this.activePlatformId, restoredConversation)
     this.restoreBackgroundTasks()
     this.unsubscribeWindowsHelper = options.windowsHelper?.subscribe(() => this.refreshComputerUseCapabilities()) ?? null
     this.unregisterComputerUseTools = options.registerComputerUseTools?.(this.computerUseTool) ?? null
@@ -983,6 +989,11 @@ export class SessionRuntime {
   private persistBackgroundTask(stored: StoredBackgroundTask): void {
     const active = !stored.settled || [stored.task.deliveryStatus, stored.task.creationDeliveryStatus, stored.task.readinessDeliveryStatus, stored.task.timeoutDeliveryStatus].some(status => status === 'pending' || status === 'sending')
     this.options.store.saveBackgroundTask(this.id, stored.task.id, stored.task.createdAt, JSON.stringify(stored), active)
+  }
+
+  private backgroundTaskOwner(conversationId: string): BackgroundTaskOwner {
+    const platformId = this.activePlatformId
+    return { platformId, conversationId, ...(supportsPlatformAccounts(platformId) ? { accountId: this.accountIdFor(platformId) } : {}) }
   }
 
   private backgroundNotificationCurrent(task: BackgroundTask, owner: BackgroundTaskOwner): boolean {
@@ -1038,6 +1049,7 @@ export class SessionRuntime {
    */
   private embedHandlers(entry: PlatformEmbed): EmbedHandlers {
     const platform = entry.platform
+    let pageReady = false
     // An account switch replaces the Claude slot. Reports already queued by the old
     // webContents must be dropped before they can touch the new account's task state.
     const isCurrent = (): boolean => !this.disposed && this.embeds.get(platform.id) === entry
@@ -1065,7 +1077,9 @@ export class SessionRuntime {
         return { conversationId, title: conversation.title, messages: this.options.store.listConversationMessages(conversationId) }
       },
       onState: (state) => {
-        if (!isCurrent()) return
+        // The initial did-start-loading can still describe the empty document. It must
+        // not replace a restored conversation or invalidate its pending deliveries.
+        if (!isCurrent() || (state.conversationId === null && (!state.url || state.url === 'about:blank'))) return
         if (platform.id === 'chatgpt') this.refreshChatGptBackgroundRendering?.()
         if (isActive() && this.pendingCompaction && state.conversationId !== this.pendingCompaction.conversationId) {
           if (isActive()) this.send(IpcChannels.embedState, this.getEmbedState())
@@ -1105,6 +1119,7 @@ export class SessionRuntime {
         if (isActive()) this.send(IpcChannels.embedState, this.decorateEmbedState(state))
 
         if (state.conversationId !== entry.conversationId) {
+          entry.title = ''
           const previousConversationId = entry.conversationId
           const createdNewChat = previousConversationId === null && state.conversationId !== null
           if (createdNewChat) this.aiOutboundQueue.bindUnassigned(platform.id, state.conversationId!)
@@ -1129,6 +1144,7 @@ export class SessionRuntime {
             void entry.embed?.armCommandBaseline()
           }
         }
+        if (state.conversationId && state.title) entry.title = state.title
         this.options.onSummaryChanged()
       },
       onReady: () => {
@@ -1138,7 +1154,7 @@ export class SessionRuntime {
          * is over. A background platform finishing its load says nothing about the page
          * the user is looking at.
          */
-        if (isActive()) this.options.onEmbedReady?.()
+        if (isActive() && this.active) this.options.onEmbedReady?.()
       },
       onConversation: (conversation) => {
         if (!isCurrent()) return
@@ -1309,6 +1325,10 @@ export class SessionRuntime {
           this.options.onSummaryChanged()
         }
         if (isActive()) this.send(IpcChannels.interceptorEvent, status)
+        if (isActive() && status.installed && !pageReady) {
+          pageReady = true
+          this.options.scheduledTasks?.wake()
+        }
         this.options.desktopCoordinator?.reconcile()
         void this.taskProgression?.wake()
       },
@@ -1389,6 +1409,7 @@ export class SessionRuntime {
       },
       onComputerDocumentChanged: () => {
         if (!isCurrent()) return
+        pageReady = false
         this.interruptTaskControl(platform.id)
       },
       onParseFailed: (payload) => {
@@ -1433,23 +1454,17 @@ export class SessionRuntime {
     return fallback
   }
 
-  /**
-   * Create one platform's view if it does not exist yet, and keep it from then on.
-   *
-   * Idempotent, because it is called from every path that needs the view to exist (construction,
-   * attach, switch) and a second call must never create a second page for one platform â€” that
-   * would put two views on the same partition and make `getState()` ambiguous.
-   */
+  /** Prepare the controller without opening a page. Reading state must never start navigation. */
   private ensureEmbed(platformId: string): PlatformEmbed {
     const entry = this.embeds.get(platformId) as PlatformEmbed
     if (entry.embed) return entry
 
-    if (platformId === 'gemini') blockGeminiWebNotifications(entry.platform.partition)
     entry.embed = new ChatGptEmbed(
       entry.platform,
       this.embedHandlers(entry),
       entry.url || entry.platform.homeUrl
     )
+    if (entry.terminalModeEnabled === false) entry.embed.setInterceptorEnabled(false)
     entry.embed.setPromptInjectionEnabled(this.promptInjectionEnabled)
     const capability = this.getComputerUseCapability(platformId)
     entry.embed.setComputerUseRecognitionEnabled(capability.scopeSupported && capability.computerUseEnabled && !this.options.computerUseBlocked?.())
@@ -1459,9 +1474,6 @@ export class SessionRuntime {
     // content host retains a 0x0 viewport; showing the original page then appears to fix it.
     if (this.lastBounds) entry.embed.setBounds(this.lastBounds)
     entry.embed.setVisible(false)
-    if (this.window && !this.window.isDestroyed()) {
-      entry.embed.attach(this.window)
-    }
     entry.embed.setBaselinePolicy(this.runner?.getAutomation().mode === 'auto')
     /*
      * A NEW EMBED STARTS WITH THE FALLBACK PROMPT, so the runtime's real one has to be pushed
@@ -1484,24 +1496,33 @@ export class SessionRuntime {
     return entry
   }
 
-  /** The view the user is looking at. Kept for the many call sites that mean "the chat". */
+  /** The current platform's controller. It may be available before its page is loaded. */
   get embed(): ChatGptEmbed {
     const entry = this.activeEmbed()
     return entry.embed ?? this.ensureEmbed(entry.platform.id).embed!
   }
 
-  attach(parent: BrowserWindow): void {
+  private loadEmbed(platformId: string): ChatGptEmbed {
+    const entry = this.ensureEmbed(platformId)
+    const embed = entry.embed!
+    const window = this.window
+    if (!this.disposed && window && !window.isDestroyed() && !embed.contents()) {
+      if (platformId === 'gemini') blockGeminiWebNotifications(entry.platform.partition)
+      this.pageLifecycleEpoch++
+      embed.attach(window)
+      this.options.onSummaryChanged()
+    }
+    return embed
+  }
+
+  reloadLoadedPage(): void {
+    this.activeEmbed().embed?.reload()
+  }
+
+  attach(parent: BrowserWindow, loadPage = false): void {
     if (this.window === parent && !parent.isDestroyed()) return
     this.window = parent
-    /*
-     * Only the view already in use is attached here. The other platform's view is created when
-     * it is first switched to (`ensureEmbed` attaches it then), so a session that is never
-     * switched loads exactly one site â€” attaching every platform here would put both sites on
-     * the wire for every session the app restores.
-     */
-    this.ensureEmbed(this.activePlatformId)
-    this.embed.attach(parent)
-    this.embed.setVisible(false)
+    if (loadPage || this.active) this.loadEmbed(this.activePlatformId)
     this.options.onSummaryChanged()
     if (!this.web2term && this.ssh.getState().status !== 'connecting') void this.probeEnvironment()
   }
@@ -1517,7 +1538,9 @@ export class SessionRuntime {
       this.scheduledSendAbort?.abort()
       if (this.active) this.interruptTaskControl(this.activePlatformId)
     }
+    if (this.active !== active) this.pageLifecycleEpoch++
     this.active = active
+    if (active) this.loadEmbed(this.activePlatformId)
     this.refreshChatGptBackgroundRendering?.()
     this.syncWindowsHelperDemand()
     this.taskProgression?.reconcile()
@@ -1560,9 +1583,7 @@ export class SessionRuntime {
     this.syncWindowsHelperDemand()
     if (!this.sendDelayCustomized) this.preferredSendDelaySeconds = defaultTerminalSendDelaySeconds(platformId)
     this.runner.setSendDelay(this.preferredSendDelaySeconds)
-    // Created here on first switch, and kept alive after that so its conversation survives.
-    const created = this.ensureEmbed(platformId)
-    const embed = created.embed as ChatGptEmbed
+    const embed = this.loadEmbed(platformId)
     /*
      * Re-pushed on every switch, not just at creation: this view may have been created before
      * the last environment probe or SSH handover, in which case its copy of the prompt is stale
@@ -1603,12 +1624,13 @@ export class SessionRuntime {
   private accountEmbedEntry(platformId: AccountPlatformId, accountId: string): PlatformEmbed {
     const platform = platformForAccount(platformId, accountId)
     const location = platformConversationLocation(platformId, this.accountLocations(platformId).get(accountId) ?? '')
-    return { platform, embed: null, ...(location ?? { url: platform.homeUrl, conversationId: null }) }
+    return { platform, embed: null, title: location?.conversationId ? this.options.store.conversationTitle(location.conversationId) : '',
+      ...(location ?? { url: platform.homeUrl, conversationId: null }) }
   }
 
   private hasActiveRuntimeWork(): boolean {
     return this.taskRunning() || Boolean(this.stoppingTask) || Boolean(this.focusRevision) || this.runner.hasInFlightWork() ||
-      Boolean(this.embed.getInterceptorStatus().pendingQuestion) || this.backgroundTaskResults.isSending ||
+      Boolean(this.activeEmbed().embed?.getInterceptorStatus().pendingQuestion) || this.backgroundTaskResults.isSending ||
       this.mailNotifications.busy || this.toolPromptReads.busy || this.scheduledTaskTools.busy ||
       Boolean(this.scheduledSendAbort) || [...this.pageQueues.values()].some(queue => queue.state().pending > 0)
   }
@@ -1780,7 +1802,7 @@ export class SessionRuntime {
       this.deferredCommands.clear()
       this.lastSummaryTaskRunning = false
       this.focusChat.context(platformId, next.conversationId)
-      const embed = this.ensureEmbed(platformId).embed!
+      const embed = this.loadEmbed(platformId)
       this.applyVisibility()
       this.syncAutonomousTask(platformId, next.conversationId)
       this.refreshComputerUseCapabilities()
@@ -1865,7 +1887,7 @@ export class SessionRuntime {
     if (target.platformId !== this.activePlatformId) {
       if (this.taskRunning() || !this.switchPlatform(target.platformId)) return false
     }
-    if (target.conversationId && this.embed.getState().conversationId !== target.conversationId) {
+    if (target.conversationId && this.getEmbedState().conversationId !== target.conversationId) {
       // A stale notification must not replace a different conversation's running task.
       if (this.taskRunning()) return false
       this.navigateEmbed(this.activePlatform.conversationUrl(target.conversationId))
@@ -1958,23 +1980,66 @@ export class SessionRuntime {
   }
 
   summary(): ManagedSessionSummary {
-    const state = this.embed.getState()
+    const entry = this.activeEmbed()
     const sshState = this.ssh.getState()
     const usingSsh = sshState.attached
     return {
       id: this.id,
       projectId: this.projectId,
-      title: this.customTitle || (state.conversationId ? state.title : '') || (this.web2term ? '远程对话' : usingSsh ? 'SSH 对话' : '本地'),
+      title: this.customTitle || entry.title || (this.web2term ? '远程对话' : usingSsh ? 'SSH 对话' : '本地'),
       kind: this.web2term ? 'web2term' : usingSsh ? 'ssh' : 'local',
       target: this.web2term ? this.web2term.binding.deviceName || this.web2term.binding.agentId : usingSsh ? sshState.name || sshState.target || 'SSH' : '本机',
-      conversationId: state.conversationId,
-      platformId: this.activeEmbed().platform.id,
+      conversationId: entry.conversationId,
+      platformId: entry.platform.id,
       taskRunning: this.taskRunning(),
+      hasLoadedChatPages: [...this.embeds.values()].some(page => !!page.embed?.contents()),
       compacting: [...this.compactions.values()].some(task => task.inProgress && !task.isExport && !task.isAccountHandoff),
       generatingHandoff: [...this.compactions.values()].some(task => task.inProgress && task.isExport && !task.isAccountHandoff),
       handingOffAccount: [...this.compactions.values()].some(task => task.inProgress && task.isAccountHandoff),
       createdAt: this.createdAt
     }
+  }
+
+  private canUnloadChatPages(): boolean {
+    if (this.disposed || this.active || this.switchingAccountPlatform || this.pendingCompaction || this.focusUploadAbort ||
+      this.hasActiveRuntimeWork() || this.aiOutboundQueue.state().pending > 0 ||
+      [...this.compactions.values()].some(task => task.busy || task.inProgress)) return false
+    if (this.backgroundTasks.getState().tasks.some(task => ['checking', 'running'].includes(task.status) ||
+      [task.deliveryStatus, task.creationDeliveryStatus, task.readinessDeliveryStatus, task.timeoutDeliveryStatus]
+        .some(status => status === 'pending' || status === 'sending'))) return false
+    return [...this.embeds.values()].every(entry => {
+      const status = entry.embed?.getInterceptorStatus()
+      return !(status?.pendingQuestion || (status && status.taskStartedAt !== null && status.taskFinishedAt === null) ||
+        this.taskCoordinator.current(entry.platform.id))
+    })
+  }
+
+  async unloadChatPages(): Promise<void> {
+    const window = this.window
+    if (!window || window.isDestroyed() || this.disposed) throw new Error('对话已关闭，请重新选择。')
+    if (this.active) throw new Error('请先切换到其他对话，再释放网页内存。')
+    const pages = [...this.embeds.values()].flatMap(entry => {
+      const embed = entry.embed, contents = embed?.contents()
+      return embed && contents ? [{ entry, embed, contents, url: contents.getURL(), epoch: embed.getComputerUsePageEpoch() }] : []
+    })
+    if (!pages.length) return
+    const busy = '网页尚未确认空闲。请等待回复和任务结束，并处理未发送的草稿、附件或待回答问题。'
+    if (!this.canUnloadChatPages()) throw new Error(busy)
+    const epoch = this.pageLifecycleEpoch
+    const idle = await Promise.all(pages.map(({ embed }) => embed.canUnloadPage()))
+    if (epoch !== this.pageLifecycleEpoch || this.window !== window || window.isDestroyed() || !this.canUnloadChatPages() ||
+      idle.some(canUnload => !canUnload) || pages.some(page => this.embeds.get(page.entry.platform.id) !== page.entry ||
+        page.embed.contents() !== page.contents || page.contents.isLoadingMainFrame() || page.contents.getURL() !== page.url ||
+        page.embed.getComputerUsePageEpoch() !== page.epoch)) throw new Error(busy)
+
+    this.pageLifecycleEpoch++
+    for (const { entry, embed } of pages) {
+      // Replace the entry first so late callbacks from the closed page lose ownership.
+      this.embeds.set(entry.platform.id, { ...entry, embed: null, terminalModeEnabled: embed.getInterceptorStatus().enabled })
+      embed.destroy(window)
+    }
+    this.refreshChatGptBackgroundRendering?.()
+    this.options.onSummaryChanged()
   }
 
   setEmbedBounds(bounds: EmbedBounds): void {
@@ -1983,7 +2048,7 @@ export class SessionRuntime {
      * has no view yet; and once created, `ensureEmbed` gives it the slot rectangle the first
      * time it is shown â€” so a stale rectangle cannot be applied to a view that is not there.
      */
-    this.embed.setBounds(bounds)
+    this.activeEmbed().embed?.setBounds(bounds)
     this.lastBounds = bounds
   }
 
@@ -2016,8 +2081,8 @@ export class SessionRuntime {
 
   private taskRunning(): boolean {
     if (this.focusSending) return true
-    const status = this.embed.getInterceptorStatus()
-    return status.taskStartedAt !== null && status.taskFinishedAt === null
+    const status = this.activeEmbed().embed?.getInterceptorStatus()
+    return !!status && status.taskStartedAt !== null && status.taskFinishedAt === null
   }
 
   sendEmbedCommand(command: EmbedCommand): void {
@@ -2053,7 +2118,13 @@ export class SessionRuntime {
   }
 
   getEmbedState(): EmbedState {
+    const entry = this.activeEmbed()
     const state = this.embed.getState()
+    if (!state.url || state.url === 'about:blank') {
+      state.url = entry.url || entry.platform.homeUrl
+      state.title = entry.title
+      state.conversationId = entry.conversationId
+    }
     return this.decorateEmbedState(this.pendingCompaction ? { ...state, ...this.pendingCompaction, isLoading: true } : state)
   }
   visibleConversationMessages(conversationId: string): import('../shared/types').ConversationMessage[] {
@@ -3434,7 +3505,7 @@ export class SessionRuntime {
 
   getAutonomousTask(): AutonomousTaskState | null {
     if (this.disposed) return null
-    return this.syncAutonomousTask(this.activePlatformId, this.embed.getState().conversationId)
+    return this.syncAutonomousTask(this.activePlatformId, this.activeEmbed().conversationId)
   }
 
   /** Display-only read: never restores tasks, issues tokens, observes the desktop or wakes execution. */
@@ -3931,7 +4002,9 @@ export class SessionRuntime {
   scheduledTaskReady(task: ScheduledTask, run: ScheduledTaskRun): string | null {
     if (this.disposed) return '等待原工作区恢复。'
     if (!this.active && !this.canRunConversationInBackground(task.owner.platformId)) return '等待选中原工作区以继续桌面操作任务。'
-    if (this.activePlatformId !== task.owner.platformId || this.embed.getState().conversationId !== task.owner.conversationId) return '等待回到原 AI 平台和对话。'
+    const entry = this.activeEmbed()
+    if (task.owner.sessionId !== this.id || this.activePlatformId !== task.owner.platformId || entry.conversationId !== task.owner.conversationId ||
+      (supportsPlatformAccounts(task.owner.platformId) && focusOwnerAccountId(task.owner) !== this.accountScope(task.owner.platformId))) return '等待回到原 AI 账号和对话。'
     if (run.kind === 'receipt' && (this.taskEnded || task.receiptSubmissionId !== this.lastSubmissions.get(task.owner.platformId))) return 'cancel:原任务已切换或结束，创建确认不再自动回传；计划仍已保存。'
     if (this.runner.getAutomation().paused || this.options.desktopCoordinator?.getState().humanControl || taskPausedByInput(this.taskCoordinator.latest(task.owner.platformId))) return '自动化已暂停或由用户接管，等待用户继续。'
     if (!this.toolPreferences().scheduledTasksEnabled) return '当前对话已关闭定时任务工具。'
@@ -3940,9 +4013,12 @@ export class SessionRuntime {
       if (!sameScheduledTarget(current, task.target)) return '等待恢复计划绑定的执行主机和工作目录。'
     } catch (error) { return error instanceof Error ? error.message : '执行目标不可用。' }
     if (this.focusSending || this.focusRevision || this.stoppingTask || this.mailNotifications?.busy || this.toolPromptReads?.busy || this.scheduledTaskTools?.busy || this.runner.hasInFlightWork() || this.backgroundTaskResults.isSending) return '等待当前发送或工具执行结束。'
-    const status = this.embed.getInterceptorStatus()
-    if (!status.enabled || !status.installed || !status.promptInjectionEnabled) return '等待启用原对话的终端模式和提示词注入。'
-    if (status.pendingQuestion || this.taskCoordinator.waitingForUser(task.owner.platformId)) return '等待用户回答原任务的问题。'
+    if (!this.promptInjectionEnabled || entry.embed?.getInterceptorStatus().enabled === false || entry.terminalModeEnabled === false) return '等待启用原对话的终端模式和提示词注入。'
+    if (this.taskCoordinator.waitingForUser(task.owner.platformId)) return '等待用户回答原任务的问题。'
+    const embed = this.loadEmbed(entry.platform.id)
+    const page = embed.getState(), status = embed.getInterceptorStatus()
+    if (page.isLoading || !status.installed || page.conversationId !== task.owner.conversationId) return '等待原对话页面就绪。'
+    if (status.pendingQuestion) return '等待用户回答原任务的问题。'
     // An unfinished AI task does not block delivery; the scheduler retries busy sends.
     return null
   }

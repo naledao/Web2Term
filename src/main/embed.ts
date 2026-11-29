@@ -696,6 +696,12 @@ export class ChatGptEmbed {
      * — the value is the renderer's own `--bg-elevated` in each theme.
      */
     view.setBackgroundColor(this.backgroundColor())
+    if (this.bounds.width < 1 || this.bounds.height < 1) {
+      // A background wake may happen before this workspace has ever reported a chat slot.
+      // Lay out its document at a usable size; applyBounds below still keeps the view hidden.
+      const { width, height } = parent.getContentBounds()
+      view.setBounds({ x: 0, y: 0, width: Math.max(1, width), height: Math.max(1, height) })
+    }
     parent.contentView.addChildView(view)
 
     const contents = view.webContents
@@ -761,7 +767,10 @@ export class ChatGptEmbed {
     contents.on('did-start-navigation', (details) => {
       if (!details.isMainFrame) return
       this.setIdleBackgroundThrottling(false)
-      if (!details.isSameDocument) this.invalidateComputerDocument()
+      if (!details.isSameDocument) {
+        this.interceptor.installed = false
+        this.invalidateComputerDocument()
+      }
       followGoogleAuthIdentity(details.url, details.isSameDocument, 'navigation')
     })
     contents.on('did-redirect-navigation', (details) => {
@@ -888,7 +897,7 @@ export class ChatGptEmbed {
     // then apply the requested visibility BEFORE any third-party page is loaded.
     // Loading first and setting bounds only after hiding leaves a lazy platform at 0x0.
     this.applyBounds()
-    void contents.loadURL(this.initialUrl || this.platform.homeUrl)
+    void contents.loadURL(this.initialUrl || this.platform.homeUrl).catch(() => { /* did-fail-load records the error. */ })
   }
 
   setBounds(bounds: EmbedBounds): void {
@@ -1274,6 +1283,23 @@ export class ChatGptEmbed {
       ]) as { idle?: unknown } | null
       return state?.idle === true && !contents.isDestroyed() && contents.getURL() === url &&
         this.computerPageEpoch === epoch && this.focusPage() === contents
+    } catch { return false }
+    finally { clearTimeout(timer) }
+  }
+
+  async canUnloadPage(): Promise<boolean> {
+    const contents = this.focusPage()
+    if (!contents || !this.firstLoadDone || contents.isLoadingMainFrame() || this.botCheckSince !== null ||
+      this.selectionQuestion?.getState()) return false
+    const url = contents.getURL(), epoch = this.computerPageEpoch
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      const idle: unknown = await Promise.race([
+        contents.executeJavaScript('window.__cmdTerminalInterceptor?.canUnloadPage?.() === true'),
+        new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), 1600) })
+      ])
+      return idle === true && this.focusPage() === contents && !contents.isLoadingMainFrame() &&
+        contents.getURL() === url && this.computerPageEpoch === epoch
     } catch { return false }
     finally { clearTimeout(timer) }
   }

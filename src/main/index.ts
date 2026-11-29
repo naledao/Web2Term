@@ -176,6 +176,7 @@ const SETTING_SOFTWARE_PROXY = 'softwareProxy'
 const SETTING_UPDATE_PROXY = 'updateProxy'
 const SETTING_DEFAULT_PLATFORM = 'defaultPlatformId'
 const SETTING_DEFAULT_CHAT_VIEW = 'defaultChatView'
+const SETTING_LOAD_ALL_SESSION_PAGES = 'loadAllSessionPagesOnStartup'
 const SETTING_USER_AVATAR = 'userAvatarDataUrl'
 const SETTING_USER_AVATAR_SOURCE = 'userAvatarSourceDataUrl'
 const SETTING_USER_AVATAR_POSITION_X = 'userAvatarPositionX'
@@ -216,7 +217,7 @@ let qqMail: QqMailService | null = null
 let web2termConnection: Web2termConnection | null = null
 let windowsAgent: WindowsAgent | null = null
 let localMachineId = ''
-let settings: AppSettings = { ...DEFAULT_COMPUTER_USE_PREFERENCES, theme: 'light', backendUrl: DEFAULT_BACKEND_URL, forceDefaultBackendUrl: true, softwareProxy: DEFAULT_SOFTWARE_PROXY, embedProxy: {}, sshProxy: '', updateProxy: '', userAvatarDataUrl: '', userAvatarSourceDataUrl: '', userAvatarPositionX: 50, userAvatarPositionY: 50, userAvatarScale: 1, defaultPlatformId: DEFAULT_PLATFORM_ID, defaultChatView: DEFAULT_CHAT_VIEW }
+let settings: AppSettings = { ...DEFAULT_COMPUTER_USE_PREFERENCES, theme: 'light', backendUrl: DEFAULT_BACKEND_URL, forceDefaultBackendUrl: true, softwareProxy: DEFAULT_SOFTWARE_PROXY, embedProxy: {}, sshProxy: '', updateProxy: '', userAvatarDataUrl: '', userAvatarSourceDataUrl: '', userAvatarPositionX: 50, userAvatarPositionY: 50, userAvatarScale: 1, defaultPlatformId: DEFAULT_PLATFORM_ID, defaultChatView: DEFAULT_CHAT_VIEW, loadAllSessionPagesOnStartup: false }
 const runtimes = new Map<string, SessionRuntime>()
 const notificationActivations = new NotificationActivationRouter(notificationProtocol(app.isPackaged),
   target => runtimes.get(target.sessionId)?.focusNotification(target) ?? false,
@@ -1141,7 +1142,7 @@ function createSession(
   console.info(
     `[session] created ${runtime.id.slice(0, 8)} platform=${platform.id} url=${restored?.url || platform.homeUrl}`
   )
-  if (managerWindow && !managerWindow.isDestroyed()) runtime.attach(managerWindow)
+  if (managerWindow && !managerWindow.isDestroyed()) runtime.attach(managerWindow, !!restored && settings.loadAllSessionPagesOnStartup)
   broadcastManagedSessions()
   if (activate) selectSession(runtime.id, kind === 'ssh')
   return runtime
@@ -1564,6 +1565,12 @@ function registerIpcHandlers(): void {
     if (!runtime) return false
     runtime.setTitle(String(title))
     return true
+  })
+  ipcMain.handle(IpcChannels.managerSessionUnloadPages, async (event, id: string): Promise<void> => {
+    if (!fromManager(event) || typeof id !== 'string') return
+    const runtime = runtimes.get(id)
+    if (!runtime) throw new Error('对话已关闭，请重新选择。')
+    await runtime.unloadChatPages()
   })
   ipcMain.handle(IpcChannels.managerSessionDestroy, (event, id: string): boolean => {
     if (!fromManager(event)) return false
@@ -2302,7 +2309,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IpcChannels.qqMailVerify, (event, draft: QqMailSettingsDraft) => requireQqMailClient(event).verify(draft))
   ipcMain.handle(IpcChannels.qqMailRecipientSave, (event, recipientEmail: unknown) => updateQqMail(event, service => service.saveRecipient(recipientEmail)))
   ipcMain.handle(IpcChannels.qqMailRecipientClear, event => updateQqMail(event, service => service.clearRecipient()))
-  ipcMain.handle(IpcChannels.settingsGet, (event): AppSettings => isManagerEvent(event) ? { ...settings } : { ...DEFAULT_COMPUTER_USE_PREFERENCES, theme: 'light', backendUrl: '', forceDefaultBackendUrl: true, softwareProxy: '', embedProxy: {}, sshProxy: '', updateProxy: '', userAvatarDataUrl: '', userAvatarSourceDataUrl: '', userAvatarPositionX: 50, userAvatarPositionY: 50, userAvatarScale: 1, defaultPlatformId: DEFAULT_PLATFORM_ID, defaultChatView: DEFAULT_CHAT_VIEW })
+  ipcMain.handle(IpcChannels.settingsGet, (event): AppSettings => isManagerEvent(event) ? { ...settings } : { ...DEFAULT_COMPUTER_USE_PREFERENCES, theme: 'light', backendUrl: '', forceDefaultBackendUrl: true, softwareProxy: '', embedProxy: {}, sshProxy: '', updateProxy: '', userAvatarDataUrl: '', userAvatarSourceDataUrl: '', userAvatarPositionX: 50, userAvatarPositionY: 50, userAvatarScale: 1, defaultPlatformId: DEFAULT_PLATFORM_ID, defaultChatView: DEFAULT_CHAT_VIEW, loadAllSessionPagesOnStartup: false })
   const deniedReleaseNotes = { ok: false as const, source: '', message: '更新说明仅供主窗口访问。' }
   ipcMain.handle(IpcChannels.releaseNotesList, (event, request) => isManagerEvent(event) ? releaseNotes.list(request) : deniedReleaseNotes)
   ipcMain.handle(IpcChannels.releaseNotesDetail, (event, request) => isManagerEvent(event) ? releaseNotes.detail(request) : deniedReleaseNotes)
@@ -2387,7 +2394,7 @@ function registerIpcHandlers(): void {
       if (changed) {
         settings = { ...settings, embedProxy: next }
         await applyEmbedProxy(next)
-        for (const runtime of runtimes.values()) runtime.embed.reload()
+        for (const runtime of runtimes.values()) runtime.reloadLoadedPage()
       }
     }
     if (typeof patch?.sshProxy === 'string') {
@@ -2410,6 +2417,10 @@ function registerIpcHandlers(): void {
     if (patch?.defaultChatView === 'original' || patch?.defaultChatView === 'local' || patch?.defaultChatView === 'focus') {
       settings = { ...settings, defaultChatView: patch.defaultChatView }
       store.setSetting(SETTING_DEFAULT_CHAT_VIEW, patch.defaultChatView)
+    }
+    if (typeof patch?.loadAllSessionPagesOnStartup === 'boolean') {
+      settings = { ...settings, loadAllSessionPagesOnStartup: patch.loadAllSessionPagesOnStartup }
+      store.setSetting(SETTING_LOAD_ALL_SESSION_PAGES, patch.loadAllSessionPagesOnStartup ? '1' : '0')
     }
     if (typeof patch?.userAvatarDataUrl === 'string') {
       settings = { ...settings, userAvatarDataUrl: patch.userAvatarDataUrl }
@@ -2622,7 +2633,8 @@ async function initializeApplication(): Promise<void> {
       userAvatarPositionY: readAvatarPosition(conversationStore.getSetting(SETTING_USER_AVATAR_POSITION_Y)),
       userAvatarScale: readAvatarScale(conversationStore.getSetting(SETTING_USER_AVATAR_SCALE)),
       defaultPlatformId: platformById(conversationStore.getSetting(SETTING_DEFAULT_PLATFORM) ?? '')?.id ?? DEFAULT_PLATFORM_ID,
-      defaultChatView: readDefaultChatView(conversationStore.getSetting(SETTING_DEFAULT_CHAT_VIEW))
+      defaultChatView: readDefaultChatView(conversationStore.getSetting(SETTING_DEFAULT_CHAT_VIEW)),
+      loadAllSessionPagesOnStartup: conversationStore.getSetting(SETTING_LOAD_ALL_SESSION_PAGES) === '1'
     }
     await applySoftwareProxy(settings.softwareProxy)
     if (quitting) return

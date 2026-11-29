@@ -404,14 +404,17 @@ test('scheduled transport restores confirmed conversation prompt history without
 
 test('runtime checks send availability and owner controls without waiting for AI task completion', () => {
   const Runtime = methods('../src/main/session-runtime.ts', 'SessionRuntime', ['scheduledTaskReady', 'canRunConversationInBackground'], {
-    taskPausedByInput: task => task?.paused === true, computerUseSendBlock: () => null, sameScheduledTarget: targets.sameScheduledTarget
+    taskPausedByInput: task => task?.paused === true, computerUseSendBlock: () => null, sameScheduledTarget: targets.sameScheduledTarget,
+    supportsPlatformAccounts: () => false
   })
   const task = { ...request, owner, target }, run = { kind: 'task' }
-  const subject = Object.assign(new Runtime(), { id: owner.sessionId, active: true, activePlatformId: owner.platformId, taskEnded: true,
+  const subject = Object.assign(new Runtime(), { id: owner.sessionId, active: true, activePlatformId: owner.platformId, taskEnded: true, promptInjectionEnabled: true,
     embed: { getState: () => ({ conversationId: owner.conversationId }), getInterceptorStatus: () => ({ enabled: true, installed: true, promptInjectionEnabled: true, taskStartedAt: begin, taskFinishedAt: null }) },
     runner: { getAutomation: () => ({ paused: false }), hasInFlightWork: () => false }, backgroundTaskResults: { isSending: false },
     taskCoordinator: { latest: () => null, waitingForUser: () => false }, options: {}, toolPreferences: () => ({ scheduledTasksEnabled: true }),
-    scheduledTarget: () => target, getComputerUseCapability: () => ({}), taskRunning: () => false })
+    scheduledTarget: () => target, getComputerUseCapability: () => ({}), taskRunning: () => false,
+    activeEmbed: () => ({ platform: { id: owner.platformId }, conversationId: owner.conversationId, embed: subject.embed }),
+    loadEmbed: () => subject.embed })
   assert.equal(subject.scheduledTaskReady(task, run), null)
   subject.active = false; assert.equal(subject.scheduledTaskReady(task, run), null, 'terminal schedules run without selecting their workspace')
   subject.getComputerUseCapability = () => ({ scopeSupported: true, computerUseEnabled: true })
@@ -432,18 +435,19 @@ test('runtime checks send availability and owner controls without waiting for AI
 test('a confirmed scheduled goal starts a fresh task without releasing human control; unowned acknowledgements are ignored', () => {
   let released = 0, submissions = 0
   const Runtime = methods('../src/main/session-runtime.ts', 'SessionRuntime', ['embedHandlers', 'refreshRemoteRipgrep'], {
-    process: { platform: 'win32', arch: 'x64' }, supportsFocusView: () => false, taskPausedByInput: () => false
+    process: { platform: 'win32', arch: 'x64' }, supportsFocusView: () => false, taskPausedByInput: () => false, cleanFocusUserText: text => text
   })
   const marker = { task: { ...request, owner, target }, runId: 'run-a', text: 'scheduled goal', autonomousTaskId: null }
+  const entry = { platform: { id: owner.platformId }, conversationId: owner.conversationId }
   const subject = Object.assign(new Runtime(), { active: true, disposed: false, taskEnded: true, activePlatformId: owner.platformId,
     scheduledSubmission: marker, scheduledOwnerCurrent: () => true, lastSubmissions: new Map(),
-    embeds: new Map([[owner.platformId, { conversationId: owner.conversationId }]]), focusChat: { begin: () => 'turn-a' }, environment: {},
+    embeds: new Map([[owner.platformId, entry]]), focusChat: { begin: () => 'turn-a' }, environment: {},
     taskCoordinator: { context: () => ({ task: null }), waitingForUser: () => false,
       submit(input) { submissions++; assert.equal(input.resume, undefined); return { id: 'new-task-a', status: 'recorded' } }, fail() { throw new Error('unexpected failure') } },
     getComputerUseCapability: () => ({}), runner: { getTerminalState: () => ({ cwd: target.cwd }) },
     options: { localMachineId: target.machineId, desktopCoordinator: { canReleaseHumanControl: () => true, releaseHumanControl() { released++ } } }
   })
-  const intake = subject.embedHandlers({ id: owner.platformId }).onUserStarted
+  const intake = subject.embedHandlers(entry).onUserStarted
   assert.equal(intake(marker.text, [], undefined, { id: 'user:scheduled:run-a', kind: 'goal' }, 'run-a'), 'turn-a')
   assert.equal(submissions, 1); assert.equal(released, 0); assert.equal(subject.taskEnded, false)
   assert.equal(marker.autonomousTaskId, 'new-task-a')

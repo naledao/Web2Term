@@ -20,7 +20,7 @@ function actualClass(path, name, names, globals = {}, helpers = []) {
 }
 const Runtime = actualClass('../src/main/session-runtime.ts', 'SessionRuntime', [
   'stopAutonomousTask', 'interruptTaskControl', 'canRunConversationInBackground', 'setActive', 'switchPlatform', 'embedHandlers', 'refreshRemoteRipgrep'
-], { supportsFocusView: () => false, buildTerminalPromptParts: () => ({ prefix: 'unchanged', suffix: '' }),
+], { supportsFocusView: () => false, supportsPlatformAccounts: () => false, buildTerminalPromptParts: () => ({ prefix: 'unchanged', suffix: '' }),
   DEEPSEEK_PLATFORM: { id: 'deepseek' }, IpcChannels: { embedState: 'embed', interceptorEvent: 'interceptor', questionChatState: 'question' },
   process: { platform: 'win32', arch: 'x64' } }, ['defaultTerminalSendDelaySeconds'])
 
@@ -43,8 +43,9 @@ function runtime(f) {
     focusChat: { begin: () => 'original-history-turn' }, syncWindowsHelperDemand() {}, applyVisibility() {}, flushTaskTools() {}, send() {}, toolPrompt: () => 'original tools',
     syncAutonomousTask: (platform, conversation) => f.coordinator.context(platform, conversation), taskRunning: () => true,
     getComputerUseCapability: platform => ({ scopeSupported: true, computerUseEnabled: true, context: { sessionId: f.first.sessionId, platformId: platform } }),
-    ensureEmbed: platform => runtime.embeds.get(platform) })
-  return { runtime, calls, mutable, embed, handlers: runtime.embedHandlers(deepseek) }
+    decorateEmbedState: state => state, refreshComputerUseCapabilities() {}, aiOutboundQueue: { bindUnassigned() {} }, conversationTools: { bind() {} },
+    loadEmbed: platform => runtime.embeds.get(platform).embed })
+  return { runtime, calls, mutable, embed, handlers: runtime.embedHandlers(runtime.embeds.get('deepseek')) }
 }
 
 test('session handover cancels the owned queues, input bindings and page generation without resuming on return', t => {

@@ -176,6 +176,8 @@ const api: AppApi = {
 
   renameManagedSession: (id: string, title: string): Promise<boolean> =>
     ipcRenderer.invoke(IpcChannels.managerSessionRename, id, title),
+  unloadManagedSessionPages: (id: string): Promise<void> =>
+    ipcRenderer.invoke(IpcChannels.managerSessionUnloadPages, id),
 
   destroyManagedSession: (id: string): Promise<boolean> =>
     ipcRenderer.invoke(IpcChannels.managerSessionDestroy, id),

@@ -3,6 +3,7 @@ import type { BackgroundTask, BackgroundTaskDeliveryStatus, BackgroundTaskNotifi
 export interface BackgroundTaskResultOwner {
   platformId: string
   conversationId: string
+  accountId?: string
 }
 
 type SendOutcome = 'ok' | 'busy' | 'stuck' | 'no-composer' | 'insert-failed' | 'unknown' | 'stale'

@@ -57,7 +57,7 @@ function fixture(platformId = 'deepseek', initialSendDelaySeconds, initialSendDe
     activeEmbed: () => embeds.get(runtime.activePlatformId),
     environment: {}, options: { onSummaryChanged() { summaries++ } },
     taskRunning: () => false, interruptTaskControl() {}, syncWindowsHelperDemand() {},
-    ensureEmbed: id => embeds.get(id), toolPrompt: () => '', applyVisibility() {},
+    loadEmbed: id => embeds.get(id).embed, toolPrompt: () => '', applyVisibility() {},
     send() {}, syncAutonomousTask() {}
   })
   return { runtime, state: () => state, summaries: () => summaries }
