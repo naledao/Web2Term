@@ -10,7 +10,7 @@ import * as util from 'node:util'
 import { test } from 'node:test'
 import { Script } from 'node:vm'
 import ts from 'typescript'
-import { terminalTranscriptModule } from './fixtures/terminal-transcript-module.mjs'
+import { terminalLimitsModule, terminalTranscriptModule } from './fixtures/terminal-transcript-module.mjs'
 
 function load(relative, dependencies = {}) {
   const exports = {}
@@ -200,7 +200,9 @@ test('SshManager stops through a separate control channel and reopens only its c
 })
 
 test('Up recalls submitted input while SSH prompt echoes remain visible', async (t) => {
-  const { TerminalCommandHistory, navigateCommandHistory } = load('../src/renderer/src/terminal-command-history.ts')
+  const { TerminalCommandHistory, navigateCommandHistory } = load('../src/renderer/src/terminal-command-history.ts', {
+    '@shared/terminal-limits': terminalLimitsModule
+  })
   for (const splitPrompt of [false, true]) {
     await t.test(splitPrompt ? 'prompt and echo arrive in separate packets' : 'complete prompt echo arrives together', async (t) => {
       const manager = new SshManager(() => {}, () => {}, () => {})

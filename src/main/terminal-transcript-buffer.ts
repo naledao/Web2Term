@@ -1,4 +1,5 @@
 import type { TerminalLine } from '../shared/types'
+import { MAX_TERMINAL_COMMAND_HISTORY_CHARS } from '../shared/terminal-limits'
 
 // Count UTF-16 code units, matching String.length and the renderer's output window.
 export const MAX_TERMINAL_LINE_CHARS = 128 * 1024
@@ -49,8 +50,10 @@ export class TerminalTranscriptBuffer {
 
   /** Replace a live PTY line in place in the transcript, or append it if it has been evicted. */
   append(line: TerminalLine, previous: TerminalLine | null = null): TerminalLine {
-    const text = retainTextTail(line.text, MAX_TERMINAL_LINE_CHARS)
-    const stored = text.length < line.text.length ? { ...line, text, truncated: true } : { ...line }
+    const recallable = line.kind === 'command' && !line.inputEcho
+    const original = recallable ? line.text.replace(/\r\n?/g, '\n') : line.text
+    const text = retainTextTail(original, recallable ? MAX_TERMINAL_COMMAND_HISTORY_CHARS : MAX_TERMINAL_LINE_CHARS)
+    const stored = { ...line, text, ...(text.length < original.length ? { truncated: true } : {}) }
     const index = previous ? this.lines.lastIndexOf(previous) : -1
     if (index === -1) {
       this.lines.push(stored)

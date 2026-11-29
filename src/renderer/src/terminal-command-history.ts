@@ -1,7 +1,7 @@
 import type { TerminalLine } from '@shared/types'
+import { MAX_TERMINAL_COMMAND_HISTORY_CHARS } from '@shared/terminal-limits'
 
 const MAX_ENTRIES = 200
-const MAX_CHARACTERS = 200_000
 const MAX_SCOPES = 100
 
 /** In memory only: terminal input may contain credentials, so never persist it to disk. */
@@ -11,10 +11,10 @@ export class TerminalCommandHistory {
 
   remember(text: string): void {
     const command = text.replace(/\r\n?/g, '\n')
-    if (!command.trim() || command.length > MAX_CHARACTERS || this.entries.at(-1) === command) return
+    if (!command.trim() || command.length > MAX_TERMINAL_COMMAND_HISTORY_CHARS || this.entries.at(-1) === command) return
     this.entries.push(command)
     let characters = this.entries.reduce((total, entry) => total + entry.length, 0)
-    while (this.entries.length > MAX_ENTRIES || characters > MAX_CHARACTERS) {
+    while (this.entries.length > MAX_ENTRIES || characters > MAX_TERMINAL_COMMAND_HISTORY_CHARS) {
       characters -= this.entries.shift()!.length
     }
   }

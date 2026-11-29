@@ -5,12 +5,16 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { Script } from 'node:vm'
 import ts from 'typescript'
+import { terminalLimitsModule, terminalTranscriptModule } from './fixtures/terminal-transcript-module.mjs'
 
 const exports = {}
 const source = readFileSync(new URL('../src/renderer/src/terminal-command-history.ts', import.meta.url), 'utf8')
 new Script(ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
-}).outputText).runInNewContext({ exports })
+}).outputText).runInNewContext({ exports, require(name) {
+  assert.equal(name, '@shared/terminal-limits')
+  return terminalLimitsModule
+} })
 const { TerminalCommandHistory, terminalCommandHistory, navigateCommandHistory, canNavigateCommandHistory } = exports
 const commands = (...texts) => texts.map((text) => ({ kind: 'command', text }))
 
@@ -75,6 +79,28 @@ test('cropped transcript text never becomes a replayable command', () => {
   history.remember('full command')
   history.observe([{ kind: 'command', text: 'command', truncated: true }, ...commands('pwd')])
   assert.deepEqual(Array.from(history.snapshot()), ['full command', 'pwd'])
+})
+
+test('recalls a complete model command from a terminal snapshot up to the history budget', () => {
+  const { MAX_TERMINAL_COMMAND_HISTORY_CHARS } = terminalLimitsModule
+  const { TerminalTranscriptBuffer, MAX_TERMINAL_LINE_CHARS } = terminalTranscriptModule
+  const transcript = new TerminalTranscriptBuffer()
+  const history = new TerminalCommandHistory()
+  const normalized = 'echo hello\n' + 'x'.repeat(MAX_TERMINAL_COMMAND_HISTORY_CHARS - 'echo hello\n'.length)
+  transcript.append({ kind: 'command', text: normalized.replaceAll('\n', '\r\n') })
+  transcript.appendOutput('x'.repeat(MAX_TERMINAL_LINE_CHARS + 1))
+
+  const [command, output] = transcript.snapshot()
+  assert.equal(command.truncated, undefined)
+  assert.equal(output.truncated, true)
+  assert.equal(output.text.length, MAX_TERMINAL_LINE_CHARS)
+  history.observe(transcript.snapshot())
+  assert.equal(navigateCommandHistory(null, history.snapshot(), '', 'up').value, normalized)
+
+  transcript.append({ kind: 'command', text: normalized + 'y' })
+  assert.equal(transcript.snapshot().at(-1).truncated, true)
+  history.observe(transcript.snapshot())
+  assert.deepEqual(Array.from(history.snapshot()), [normalized])
 })
 
 test('bounds retained input by count and characters', () => {

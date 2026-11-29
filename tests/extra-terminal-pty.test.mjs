@@ -174,6 +174,26 @@ test('SSH snapshots bound partial lines and retain the prompt after an oversized
   f.terminals.disposeAll()
 })
 
+test('SSH discards oversized ANSI strings across packets before counting visible text', async () => {
+  const f = fixture()
+  const id = f.terminals.create().id
+  const channel = await f.open(0)
+  const payload = 'hidden title '.repeat(Math.ceil(MAX_TERMINAL_LINE_CHARS / 13))
+
+  channel.emit('data', Buffer.from('before \x1b'))
+  channel.emit('data', Buffer.from(']0;' + payload.slice(0, MAX_TERMINAL_LINE_CHARS / 2)))
+  channel.emit('data', Buffer.from(payload.slice(MAX_TERMINAL_LINE_CHARS / 2) + '\x1b'))
+  assert.deepEqual(f.state(id).lines.at(-1), { kind: 'output', text: 'before ' })
+  channel.emit('data', Buffer.from('\\\x1b[32'))
+  channel.emit('data', Buffer.from('mafter\x1b[0m\r\n'))
+  assert.deepEqual(f.state(id).lines.at(-1), { kind: 'output', text: 'before after' })
+
+  channel.emit('data', Buffer.from('\x1b]0;' + payload + '\x07tester@host:~/next$ '))
+  assert.deepEqual(f.state(id).lines.at(-1), { kind: 'output', text: 'tester@host:~/next$ ' })
+  assert.equal(f.state(id).cwd, '/home/tester/next')
+  f.terminals.disposeAll()
+})
+
 test('SSH model output uses both text budgets and marks evictions in fresh snapshots', () => {
   const ssh = new transcript.SshPtyTranscript(() => '', () => {})
   const chunk = 'x'.repeat(MAX_TERMINAL_LINE_CHARS)

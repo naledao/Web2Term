@@ -1,9 +1,11 @@
 import type { TerminalLine } from '../shared/types'
 import { appendTerminalText, TerminalTranscriptBuffer } from './terminal-transcript-buffer'
 
-const ANSI_RE = /\u001B(?:\][^\u0007]*(?:\u0007|\u001B\\)|[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g
+const ESC = '\x1b'
+const BRACKETED_PASTE_PARAMETER = '?2004'
 const SHELL_COMMAND_RE = /(?:^|[~./\w:[\]@()-]+)\s*[$#]\s+\S/
 const MAX_LINES = 500
+type AnsiState = 'text' | 'escape' | 'csi' | 'osc' | 'osc-escape'
 
 /** Line-based display and manual input for one SSH shell channel. */
 export class SshPtyTranscript {
@@ -13,7 +15,8 @@ export class SshPtyTranscript {
   private partial: TerminalLine | null = null
   private manualInputPending = false
   private bracketedPaste = false
-  private pasteModeTail = ''
+  private ansiState: AnsiState = 'text'
+  private pasteParameterMatched = 0
 
   constructor(
     private readonly homeDir: () => string,
@@ -31,7 +34,8 @@ export class SshPtyTranscript {
     this.partial = null
     this.manualInputPending = false
     this.bracketedPaste = false
-    this.pasteModeTail = ''
+    this.ansiState = 'text'
+    this.pasteParameterMatched = 0
   }
 
   append(kind: TerminalLine['kind'], text: string): void {
@@ -73,13 +77,9 @@ export class SshPtyTranscript {
     write('\x03')
   }
 
-  consume(text: string): void {
-    // A bracketed-paste control sequence can span SSH packets.
-    const modeText = this.pasteModeTail + text
-    for (const match of modeText.matchAll(/\x1b\[\?2004([hl])/g)) {
-      this.bracketedPaste = match[1] === 'h'
-    }
-    this.pasteModeTail = modeText.slice(-7)
+  consume(chunk: string): void {
+    const text = this.stripAnsi(chunk)
+    if (text === '') return
     // A bare carriage return also ends a displayed line.
     let start = 0
     for (const match of text.matchAll(/\r\n|[\r\n]/g)) {
@@ -92,9 +92,9 @@ export class SshPtyTranscript {
     this.appendBuffer(text.slice(start))
 
     // Show password prompts before a newline. Only the remote echo is displayed.
-    const partialText = this.clean(this.buffer)
-    if (partialText === '') return
-    const partial = this.transcript.append({ kind: 'output', text: partialText,
+    if (this.buffer === '') return
+    this.updatePromptCwd(this.buffer)
+    const partial = this.transcript.append({ kind: 'output', text: this.buffer,
       ...(this.bufferTruncated ? { truncated: true } : {}) }, this.partial)
     this.partial = this.transcript.includes(partial) ? partial : null
   }
@@ -106,7 +106,8 @@ export class SshPtyTranscript {
   }
 
   private complete(): void {
-    const text = this.clean(this.buffer)
+    const text = this.buffer
+    this.updatePromptCwd(text)
     const line = this.partial
     this.partial = null
     if (!this.bufferTruncated && text.trim() === '') return
@@ -117,8 +118,64 @@ export class SshPtyTranscript {
     this.transcript.append(complete, line)
   }
 
-  private clean(raw: string): string {
-    const text = raw.replace(ANSI_RE, '').replace(/\r/g, '')
+  /** Keep control-sequence state across packets without storing the control payload. */
+  private stripAnsi(text: string): string {
+    if (this.ansiState === 'text' && !text.includes(ESC)) return text
+
+    const visible: string[] = []
+    let start = 0
+    for (let index = 0; index < text.length; index++) {
+      const char = text[index]
+      switch (this.ansiState) {
+        case 'text':
+          if (char !== ESC) continue
+          if (start < index) visible.push(text.slice(start, index))
+          this.ansiState = 'escape'
+          continue
+        case 'escape':
+          if (char === ESC) continue
+          if (char === '[') {
+            this.ansiState = 'csi'
+            this.pasteParameterMatched = 0
+            continue
+          }
+          if (char === ']') {
+            this.ansiState = 'osc'
+            continue
+          }
+          start = char >= '@' && char <= '_' ? index + 1 : index
+          break
+        case 'csi':
+          if (char >= ' ' && char <= '?') {
+            this.pasteParameterMatched = char === BRACKETED_PASTE_PARAMETER[this.pasteParameterMatched]
+              ? this.pasteParameterMatched + 1 : -1
+            continue
+          }
+          if (char === ESC) {
+            this.ansiState = 'escape'
+            continue
+          }
+          if (this.pasteParameterMatched === BRACKETED_PASTE_PARAMETER.length && (char === 'h' || char === 'l')) {
+            this.bracketedPaste = char === 'h'
+          }
+          start = char >= '@' && char <= '~' ? index + 1 : index
+          break
+        case 'osc':
+        case 'osc-escape':
+          if (char === '\x07' || (this.ansiState === 'osc-escape' && char === '\\') || char === '\x18' || char === '\x1a') {
+            start = index + 1
+            break
+          }
+          this.ansiState = char === ESC ? 'osc-escape' : 'osc'
+          continue
+      }
+      this.ansiState = 'text'
+    }
+    if (this.ansiState === 'text' && start < text.length) visible.push(text.slice(start))
+    return visible.join('')
+  }
+
+  private updatePromptCwd(text: string): void {
     const match = /:([~][^\s$#]*|[^\s:$#][^\s$#]*)[$#]\s*$/.exec(text.trim())
     if (match) {
       const path = match[1]
@@ -129,6 +186,5 @@ export class SshPtyTranscript {
         this.onPromptCwd(path)
       }
     }
-    return text
   }
 }
