@@ -3068,6 +3068,7 @@
    * `done` is only supplied for programmatic sends, so the caller can report the
    * real outcome instead of assuming success.
    */
+  let focusReviewToken = null
   const submitWithRetry = (
     text,
     attempt,
@@ -3114,6 +3115,7 @@
         state.replyActionDetected = false
         confirmPromptInjection(sendContext)
         if (!isRaw) {
+          focusReviewToken = sendContext.reviewToken || null
           draftRejected = false
           state.failedCommand = null
           state.commandRecoveryUsed = false
@@ -3134,6 +3136,7 @@
       }
       if (ok && !isRaw) report({ event: 'user-message', text: userTextOf(text), attachmentToken: attachmentToken || undefined,
         ...(sendContext.userSkills ? { userSkills: sendContext.userSkills } : {}),
+        ...(sendContext.reviewToken ? { reviewToken: sendContext.reviewToken, taskPromptGeneration: sendContext.taskPromptGeneration } : {}),
         ...(sendContext.scheduledRunId ? { scheduledRunId: sendContext.scheduledRunId, submissionId: 'user:scheduled:' + sendContext.scheduledRunId } : {}),
         submissionKind: clarification ? 'clarification' : 'goal', ...(clarification ? {
           answeredQuestionId: sendContext.question.messageId, questionSource: sendContext.question.source,
@@ -4877,6 +4880,9 @@
   const looksLikeScheduledReply = (text) => /"type"\s*:\s*"scheduled_task"/.test(String(text || ''))
   const looksLikeMailReply = (text) => /"type"\s*:\s*"send_email"/.test(String(text || ''))
   const looksLikeToolPromptReadReply = (text) => /"type"\s*:\s*"read_tool_prompt"/.test(String(text || ''))
+  const looksLikeReviewReply = (text) => /^\s*(?:\x60{3}(?:json)?\s*)?\{/.test(text) &&
+    /"type"\s*:\s*"(?:review_tools|review_report|repair_patch)"/.test(text) &&
+    /"turn"\s*:\s*"W2T_REVIEW_[a-f0-9]{32}"/.test(text)
   const looksLikeCommandReply = (text) => /\{\s*["']command["']\s*:\s*["']/s.test(String(text || '')) || looksLikeReadFilesReply(text) || looksLikeScheduledReply(text) || looksLikeMailReply(text) || looksLikeToolPromptReadReply(text)
 
   // Reading a tool definition has no side effect, so a request inside a short explanation is
@@ -4959,7 +4965,8 @@
       const messageId = messageIdOf(node)
       if (!messageId) continue
       const text = readReplyMarkdown(node)
-      if (!text || looksLikeCommandReply(text) || looksLikeQuestionReply(text) || looksLikeComputerReply(text) || looksLikeDsmlToolCall(text) || reportedHistoryMarkdown.get(messageId) === text) continue
+      if (!text || looksLikeCommandReply(text) || looksLikeQuestionReply(text) || looksLikeComputerReply(text) || looksLikeReviewReply(text) ||
+        looksLikeDsmlToolCall(text) || reportedHistoryMarkdown.get(messageId) === text) continue
       reportedHistoryMarkdown.set(messageId, text)
       report({ event: 'assistant-history-markdown', messageId, text })
     }
@@ -5317,13 +5324,22 @@
       const nodes = queryAllAssistant()
       const latest = latestReplyNode(nodes)
       if (!latest || !isAssistantTurn(latest) || !latest.isConnected) return
-      if (continueCutOffReply(latest)) return
+      if (!focusReviewToken && continueCutOffReply(latest)) return
       if (replyIsGenerating(latest) || turnKeyOf(latest) !== messageId || readReplyText(latest) !== text) {
         scheduleCheck()
         return
       }
       if (handleSafetyLeak(messageId, text, latest)) return
       const { markdown, fallback } = readSettledReply(latest, text)
+      if (focusReviewToken) {
+        replyScanSnapshot = snapshotReplyScan(latest, nodes)
+        state.lastCommandMessageId = messageId
+        setReplyWaiting(0, 'review-reply', messageId)
+        state.taskActive = false
+        report({ event: 'focus-review-reply', messageId, text: markdown.slice(0, 250000), reviewToken: focusReviewToken,
+          taskPromptGeneration: completion.generation, pagePath: completion.path, computerPageEpoch })
+        return
+      }
       // Claude's plain-text read can flatten the thinking caption and the first
       // answer line. The settled Markdown preserves that boundary.
       const completed = /^(?:#{1,6}\s*)?(?:\*\*)?(?:【任务完成】|任务完成(?=$|[\s。！!：:]))/.test(text.trimStart()) ||
@@ -5395,8 +5411,8 @@
       return
     }
     // Before the role check: a turn cut off while thinking may have no answer marker yet.
-    if (continueCutOffReply(node)) return
-    if (continueStoppedReply(node)) return
+    if (!focusReviewToken && continueCutOffReply(node)) return
+    if (!focusReviewToken && continueStoppedReply(node)) return
 
     /*
      * Only assistant turns count, and this is checked FIRST.
@@ -5465,6 +5481,10 @@
     const text = readReplyText(node)
     if (replyIsGenerating(node)) {
       noteScan(messageId, 'still-generating')
+      return
+    }
+    if (focusReviewToken && state.awaitingReplySince !== 0) {
+      settleAssistantReply(messageId, text)
       return
     }
     // DeepSeek can leak an analysis recap containing old command JSON or placeholders.
@@ -5710,6 +5730,7 @@
    * creates the conversation, so that URL change must not land here.
    */
   const armBaseline = () => {
+    focusReviewToken = null
     pendingCommandFailure = null
     failedCommandReply = null
     clearFallbackMarkdown()
@@ -6955,6 +6976,7 @@
           (!taskPromptConfigured || config.taskPromptGeneration > state.taskPromptGeneration)) {
         if (config.taskPromptGeneration > state.taskPromptGeneration) {
           releaseCompletionBoundary()
+          if (!state.awaitingReplySince) focusReviewToken = null
           computerReplyWait = null
           computerSourceSubmissionId = null
           mailSourceSubmissionId = null
@@ -6996,6 +7018,7 @@
       // A freshly (re)loaded page has no message of ours outstanding, so nothing
       // it renders can be a reply to us.
       if (config.armBaseline === true) {
+        focusReviewToken = null
         if (focusModelCache) delete focusModelCache.firstSendGeneration
         setReplyWaiting(0, 'configured-baseline')
         state.lastCommandMessageId = null
@@ -7094,6 +7117,7 @@
 
       if (stop && typeof stop.click === 'function') stop.click()
       state.programmatic = false
+      focusReviewToken = null
       setReplyWaiting(0, 'task-ended')
       state.taskActive = false
       resetTaskPrompt(generation === null ? state.taskPromptGeneration + 1 : generation)
@@ -7192,11 +7216,12 @@
       })
       if (hasDraftImageAttachment()) return busy('image-draft')
       const conversationPromptInjected = !!options?.scheduledRunId && options.conversationPromptInjected === true
-      const injection = userPromptInjection(conversationPromptInjected)
+      const injection = options?.reviewToken ? { prefix: '', metadata: { promptInjected: false } } : userPromptInjection(conversationPromptInjected)
       if (injection.metadata.promptInjected && !state.prefix) return Promise.resolve('unavailable')
       const payload = injection.prefix ? injection.prefix + USER_TEXT_SENTINEL + normalizeLineEndings(text) : normalizeLineEndings(text)
       const sendContext = { taskPromptGeneration: state.taskPromptGeneration, ...injection.metadata, conversationPromptInjected,
         ...(options?.userSkills ? { userSkills: options.userSkills } : {}),
+        ...(options?.reviewToken ? { reviewToken: options.reviewToken } : {}),
         ...(options?.scope ? { scope: options.scope, ...(!options.scope.allowNewConversation ? { path: expectedPath } : {}) } : {}),
         ...(options?.scheduledRunId ? { scheduledRunId: options.scheduledRunId, computerResultToken: options.computerResultToken, path: expectedPath } : {}) }
       state.programmatic = true
@@ -8071,7 +8096,7 @@
         return rendered.get(node)
       }
       // Unreadable DSML is a failed tool call (edit-and-resend replaces it), not an answer to show.
-      const protocolReply = (raw, node) => looksLikeCommandReply(raw) || looksLikeQuestionReply(raw) || extractCommand(raw) || dsmlInProse(raw, node) ||
+      const protocolReply = (raw, node) => looksLikeCommandReply(raw) || looksLikeQuestionReply(raw) || looksLikeReviewReply(raw) || extractCommand(raw) || dsmlInProse(raw, node) ||
         (state.enabled && state.awaitingReplySince !== 0 &&
           (raw.trim().startsWith('{') || raw.trim().startsWith(String.fromCharCode(96).repeat(3) + 'json')))
       const smartReplies = rules.smartUi ? queryAllAssistant().filter(node => isVisibleElement(node) &&
@@ -8270,6 +8295,7 @@
       if (options?.computerResultToken !== undefined && options.computerResultToken !== computerResultToken) return blocked('computer-result-cancelled')
       if (options?.generation !== undefined && options.generation !== state.taskPromptGeneration) return blocked('task-changed')
       if (options?.path !== undefined && options.path !== location.pathname) return blocked('conversation-changed')
+      if (options?.reviewToken !== undefined && options.reviewToken !== focusReviewToken) return blocked('review-changed')
       if (options?.requireIdle && ((state.awaitingReplySince !== 0 && !state.replyActionDetected) || state.pendingQuestion)) return blocked('awaiting-reply')
       if (findStopButton()) return blocked('model-generating', { stopButtonFound: true })
       if (hasDraftImageAttachment()) return blocked('image-draft')
@@ -8289,7 +8315,8 @@
 
       const resultText = normalizeLineEndings(text)
       const toolResult = options?.commandResult === true || !!options?.computerResultToken
-      const injection = options?.injection || userPromptInjection(false, true, toolResult)
+      const injection = options?.reviewToken ? { prefix: '', metadata: { promptInjected: false } }
+        : options?.injection || userPromptInjection(false, true, toolResult)
       const payload = injection.prefix ? injection.prefix + USER_TEXT_SENTINEL + resultText : resultText
       const taskPromptGeneration = state.taskPromptGeneration
 

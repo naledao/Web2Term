@@ -24,19 +24,27 @@ const Embed = new Script(ts.transpileModule(`class Actual { ${methods} }; Actual
   console: { info() {}, warn() {} }, writeReplyDiagnostic(_platform, payload, context) { traces.push({ payload, context }) }, writePromptDiagnostic() {},
   conversationIdOf: (_platform, url) => new URL(url).pathname
 })
+const runtimeSource = ts.createSourceFile('session-runtime.ts', readFileSync(new URL('../src/main/session-runtime.ts', import.meta.url), 'utf8'),
+  ts.ScriptTarget.ES2022, true)
+const runtimeClass = runtimeSource.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'SessionRuntime')
+const embedHandlers = runtimeClass.members.find(node => node.name?.getText(runtimeSource) === 'embedHandlers')
+const Runtime = new Script(ts.transpileModule(`class Actual { ${embedHandlers.getText(runtimeSource)} }; Actual`, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+}).outputText).runInNewContext({})
 
 function fixture(platformId = 'chatgpt') {
   now = 1000
   const sends = [], configurations = []
   const traceStart = traces.length
   let notifications = 0
+  const contents = { getURL: () => 'https://chat.example/c/chat-a' }
   const embed = Object.assign(new Embed(), {
     taskPromptGeneration: 3, computerPageEpoch: 'document-a', taskPromptInjected: true,
     computerUseRecognitionEnabled: false, userSubmissions: new Set(), focusSendImages: new Map(),
     platform: { id: platformId, page: { computerUseRequests: false }, allowedOriginPattern: /^https:\/\/chat\.example\// },
     interceptor: { enabled: true, promptInjectionEnabled: true, injectedCount: 4,
       taskStartedAt: 100, taskFinishedAt: null, pendingQuestion: null, lastSentText: '帮我启动一下', prefix: 'SYSTEM' },
-    liveContents: () => ({ getURL: () => 'https://chat.example/c/chat-a' }),
+    liveContents: () => contents,
     getInterceptorStatus() { return { ...this.interceptor } },
     installInterceptor: async () => { configurations.push(embed.taskPromptGeneration) },
     taskActionSource: () => undefined, confirmInjection() { this.taskPromptInjected = true },
@@ -125,6 +133,59 @@ test('auxiliary replies before any human task only synchronize the prompt bounda
   assert.equal(f.embed.interceptor.taskStartedAt, null)
   assert.equal(f.embed.interceptor.taskFinishedAt, null)
   assert.equal(f.notifications(), 0)
+})
+
+test('a review report with zero findings finishes the task and a late report cannot finish the next turn', () => {
+  const f = fixture('gemini'), persisted = [], settled = []
+  const owner = { sessionId: 'workspace', platformId: 'gemini', conversationId: 'chat-a' }
+  const entry = { platform: f.embed.platform, embed: f.embed, conversationId: owner.conversationId }
+  const turn = { turnId: 'focus-review-turn' }
+  let activeToken, finishReview
+  const runtime = Object.assign(new Runtime(), {
+    active: true, activePlatformId: owner.platformId, embeds: new Map([[owner.platformId, entry]]), reviewOwner: () => owner,
+    conversationReview: {
+      turn: (_owner, token) => token === activeToken ? turn : null,
+      reply(_turn, _messageId, text, handlers) {
+        if (JSON.parse(text).type === 'review_report') finishReview = () => handlers.finish('未发现需要修复的问题。')
+      }
+    },
+    captureConversationMessage: (...args) => persisted.push(args),
+    focusChat: { settled: (...args) => settled.push(args) }
+  })
+  f.embed.handlers.onReviewReply = runtime.embedHandlers(entry).onReviewReply
+  const { embed } = f
+  const submit = (text, reviewToken) => {
+    f.report({ event: 'user-message', text, reviewToken })
+    f.report({ event: 'sent', text })
+  }
+  const reply = (type, patch = {}) => f.report({ event: 'focus-review-reply', messageId: type, reviewToken: activeToken,
+    text: JSON.stringify({ type, findings: [] }), ...patch })
+
+  activeToken = 'W2T_REVIEW_' + 'a'.repeat(32)
+  submit('b779b2c', activeToken)
+  reply('review_tools')
+  assert.equal(embed.interceptor.taskFinishedAt, null)
+  assert.equal(embed.taskPromptGeneration, 3)
+  reply('review_report', { computerPageEpoch: 'different-page' })
+  assert.equal(finishReview, undefined)
+  reply('review_report')
+  now = 5000
+  finishReview()
+  assert.equal(embed.interceptor.taskFinishedAt, 5000)
+  assert.equal(embed.taskPromptGeneration, 4)
+  assert.deepEqual(persisted, [['gemini', 'assistant', '未发现需要修复的问题。', 'review_report']])
+  assert.deepEqual(settled, [['gemini', 'review_report', '未发现需要修复的问题。']])
+
+  now = 6000
+  activeToken = 'W2T_REVIEW_' + 'b'.repeat(32)
+  submit('请说明覆盖范围', activeToken)
+  assert.equal(embed.interceptor.taskStartedAt, 6000)
+  reply('review_report')
+  submit('新的消息')
+  finishReview()
+  assert.equal(embed.interceptor.taskFinishedAt, null)
+  assert.equal(embed.taskPromptGeneration, 4)
+  assert.equal(settled.length, 1)
 })
 
 test('coordinator completion that already resets the embed advances the boundary once', () => {

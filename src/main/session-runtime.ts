@@ -3,6 +3,8 @@ import { join } from 'node:path'
 import { ConversationCompaction, compactionStorageKey, savedCompactionUsesAccount } from './conversation-compaction'
 import type { StoredCompaction } from './conversation-compaction'
 import { CompactionPage } from './compaction-page'
+import { ConversationReview } from './focus-review'
+import type { ReviewTurn } from './focus-review'
 import { applyChatPartitionProxy, listPlatformAccounts, platformConversationLocation, platformForAccount, restorePlatformWorkspace, savePlatformAccount, setPlatformAccountQuota } from './platform-accounts'
 import { blockGeminiWebNotifications } from './embed-permissions'
 import { ACCOUNT_PLATFORMS, ACCOUNT_PLATFORM_IDS, DEFAULT_PLATFORM_ACCOUNT_ID, isPlatformAccountId, nextAvailablePlatformAccount, supportsPlatformAccounts } from '../shared/platform-accounts'
@@ -549,6 +551,8 @@ export class SessionRuntime {
    */
   private pendingGoal = ''
   private readonly focusChat: FocusChat
+  private readonly conversationReview: ConversationReview
+  private reviewError: { ownerKey: string; message: string } | null = null
   private taskEnded = false
   private stoppingTask: Promise<InterceptorStatus> | null = null
   private computerUseStop: Promise<void> | null = null
@@ -651,6 +655,7 @@ export class SessionRuntime {
     }
     this.computerUseTool = new ComputerUseTool(() => this.refreshComputerUseCapabilities(), options.desktopCoordinator)
     this.focusChat = new FocusChat(this.id, options.store)
+    this.conversationReview = new ConversationReview(options.store, this.id)
     this.taskCoordinator = new TaskCoordinator(this.id, options.store, (state, completedNow) => {
       this.refreshChatGptBackgroundRendering?.()
       this.recordFocusComputer(state)
@@ -1186,7 +1191,7 @@ export class SessionRuntime {
         this.options.store.upsertMany(scraped)
         this.broadcastConversations()
       },
-      onUserStarted: (text, files, editToken, submission, scheduledRunId, userSkills) => {
+      onUserStarted: (text, files, editToken, submission, scheduledRunId, userSkills, reviewToken) => {
         if (!isCurrent()) return undefined
         const controlsCurrent = !this.disposed && isActive() && (this.active || this.canRunConversationInBackground(platform.id))
         const automatic = scheduledRunId !== undefined || submission?.id.startsWith('user:scheduled:') === true
@@ -1217,6 +1222,18 @@ export class SessionRuntime {
           ? this.focusChat.revise(platform.id, revision.conversationId, text, revision.turnIds, revision.messageIds, referencedSkills)
           : this.focusChat.begin(platform.id, entry.conversationId, text, files, referencedSkills)
         if (editToken && revision) revision.acknowledged = true
+        if (reviewToken) {
+          if (controlsCurrent && this.conversationReview.acknowledge(
+            this.reviewOwner(platform.id, entry.conversationId), reviewToken, cleanFocusUserText(text), turnId)) {
+            this.stopAutonomousTask(platform.id, 'interrupted')
+          }
+          return turnId
+        }
+        const reviewOwner = this.reviewOwner(platform.id, entry.conversationId)
+        if (this.conversationReview?.protected(reviewOwner)) {
+          if (controlsCurrent && this.conversationReview.working(reviewOwner)) this.conversationReview.stop(reviewOwner)
+          return turnId
+        }
         // A late send may remain in its original history, but cannot reopen task authority after handover.
         if (submission && !controlsCurrent) return turnId
         if (submission && this.taskEnded) return turnId
@@ -1275,18 +1292,18 @@ export class SessionRuntime {
       },
       onContextTraffic: chars => { if (isCurrent()) this.updateInjectionLedger(platform.id, ledger => addInjectionTraffic(ledger, chars)) },
       onScheduledTask: call => {
-        if (!isActive()) return
+        if (!isActive() || this.conversationReview?.protected(this.reviewOwner(platform.id, call.conversationId))) return
         this.recordRecentToolInstruction('scheduled_task', call.conversationId, call.messageId, call.rawJson)
         this.receiveScheduledTask(call)
       },
       onMailNotification: call => {
-        if (!isActive()) return
+        if (!isActive() || this.conversationReview?.protected(this.reviewOwner(platform.id, call.conversationId))) return
         this.recordRecentToolInstruction('send_email', call.conversationId, call.messageId, call.rawJson)
         this.mailNotifications.receive(call,
           JSON.stringify([this.id, platform.id, call.conversationId, call.sourceSubmissionId, call.messageId]))
       },
       onToolPromptRead: call => {
-        if (!isActive()) return
+        if (!isActive() || this.conversationReview?.protected(this.reviewOwner(platform.id, call.conversationId))) return
         this.recordRecentToolInstruction('read_tool_prompt', call.conversationId, call.messageId, call.rawJson)
         this.toolPromptReads.receive(call)
       },
@@ -1295,6 +1312,30 @@ export class SessionRuntime {
         this.captureConversationMessage(platform.id, 'assistant', text, messageId)
         this.focusChat.settled(platform.id, messageId, text, fallback ? { fallback: true } : undefined)
         this.noteAutonomousReply(platform.id, messageId, 'response')
+      },
+      onReviewReply: (messageId, text, token, pageCurrent) => {
+        const embed = entry.embed
+        if (!embed || !isActive() || !this.active) return
+        const owner = this.reviewOwner(platform.id, entry.conversationId)
+        const turn = this.conversationReview.turn(owner, token)
+        if (!turn || !owner.conversationId) return
+        const current = (): boolean => this.active && isActive() && entry.embed === embed && pageCurrent() &&
+          entry.conversationId === owner.conversationId && this.conversationReview.turn(owner, token) === turn
+        void this.conversationReview.reply(turn, messageId, text, {
+          current, cwd: () => this.reviewDirectory(),
+          observe: request => this.focusChat.observeTool(platform.id, owner.conversationId!, messageId, 'git_review',
+            { title: 'Git 审查', request }, turn.turnId),
+          finish: answer => {
+            if (!current()) return
+            this.captureConversationMessage(platform.id, 'assistant', answer, messageId)
+            this.focusChat.settled(platform.id, messageId, answer)
+            embed.completeTask()
+          },
+          send: async (body, signal, owns) => {
+            const outcome = await this.enqueueTaskResult(body, owner, signal, owns, 'review:' + token + ':' + messageId, token)
+            return outcome === 'ok' ? 'sent' : outcome === 'unknown' || outcome === 'stuck' ? 'unknown' : 'failed'
+          }
+        })
       },
       onAssistantHistoryMarkdown: (messageId, text) => {
         if (!isCurrent()) return
@@ -1381,6 +1422,7 @@ export class SessionRuntime {
        */
       onCommand: (command) => {
         if (!isCurrent()) return
+        if (this.conversationReview?.protected(this.reviewOwner(platform.id, entry.conversationId))) return
         this.traceCommand(platform, {
           event: 'received', messageId: command.messageId, active: isActive(), live: command.live,
           commandLength: 'command' in command ? command.command.length : undefined, taskSourcePresent: Boolean(command.taskSource)
@@ -1415,6 +1457,7 @@ export class SessionRuntime {
       },
       onComputerRequest: request => {
         if (!isCurrent()) return false
+        if (this.conversationReview?.protected(this.reviewOwner(platform.id, entry.conversationId))) return false
         const accepted = this.receiveComputerUseRequest(platform.id, request)
         const conversationId = platform.conversationIdFromPath(request.pagePath)
         if (accepted && request.outcome === 'candidate' && conversationId) {
@@ -1543,6 +1586,7 @@ export class SessionRuntime {
   }
 
   setActive(active: boolean): void {
+    if (!active) this.conversationReview?.stop()
     if (!active) this.compaction?.hide()
     if (!active) this.remoteRipgrepSend?.controller.abort()
     if (!active) { this.focusFileRequest = null; this.focusFileCache = null }
@@ -2123,6 +2167,15 @@ export class SessionRuntime {
       this.embed.getState().conversationId === owner.conversationId
   }
 
+  private reviewOwner(platformId: string, conversationId: string | null): FocusOwner {
+    return { sessionId: this.id, platformId, conversationId, accountId: this.accountScope(platformId) }
+  }
+
+  private reviewDirectory(): string {
+    if (this.web2term || this.remoteShell || this.ssh.getState().attached) throw new Error('Git 审查需要当前对话连接本机终端。')
+    return this.runner.getLocalWorkingDirectory() || this.environment.workingDirectory || this.lastPersistedLocalCwd
+  }
+
   private decorateEmbedState(state: EmbedState): EmbedState {
     return {
       ...this.continuity.decorate(state, this.activePlatformId),
@@ -2537,6 +2590,8 @@ export class SessionRuntime {
       promptInjection: focusPromptInjectionState(owner.platformId,
         this.conversationTools.injectionLedger(owner.platformId, owner.conversationId), this.embed.getInterceptorStatus()),
       contextUsage,
+      ...(this.conversationReview?.protected(owner) ? { reviewActive: true, reviewWorking: this.conversationReview.working(owner) } : {}),
+      ...(this.reviewError?.ownerKey === focusOwnerKey(owner) ? { reviewError: this.reviewError.message } : {}),
       sendBlock: this.options.computerUseBlocked?.() ? '' : computerUseSendBlock(this.getComputerUseCapability(owner.platformId)),
       outboundQueue: this.focusOutboundQueueState(owner),
       executions: sameExecutions ? undefined : [...(inherited?.executions ?? []), ...(owner.conversationId ? this.options.store.listExecutions(owner.conversationId, false).filter(record => !archivedExecutions.has(record.messageId)) : [])] }
@@ -2722,18 +2777,22 @@ export class SessionRuntime {
 
   async stopFocusGeneration(owner: FocusOwner): Promise<FocusSendOutcome> {
     if (!this.ownsFocus(owner)) return 'unavailable'
+    const reviewing = this.conversationReview?.working(owner)
+    this.conversationReview?.stop(owner)
+    if (reviewing) this.focusChat.stop(owner.platformId)
     const embed = this.embed
     const outcome = await embed.stopFocusGeneration()
-    return this.ownsFocus(owner) && this.embed === embed ? outcome : 'cancelled'
+    return this.ownsFocus(owner) && this.embed === embed ? reviewing && outcome === 'unavailable' ? 'ok' : outcome : 'cancelled'
   }
 
-  private enqueueTaskResult(text: string, owner: AiOutboundOwner, signal: AbortSignal, current: () => boolean, sourceId?: string): Promise<Exclude<TaskResultSendOutcome, 'failed'>> {
+  private enqueueTaskResult(text: string, owner: AiOutboundOwner, signal: AbortSignal, current: () => boolean,
+    sourceId?: string, reviewToken?: string): Promise<Exclude<TaskResultSendOutcome, 'failed'>> {
     return this.queueSend<Exclude<TaskResultSendOutcome, 'failed'>>({
       kind: 'tool-result', owner, sourceId, text,
       execute: (queueSignal, item) => {
         const embed = this.embeds.get(item.owner.platformId)?.embed
         if (!embed || !current() || queueSignal.aborted) return Promise.resolve('stale')
-        return embed.sendTaskResult(text, item.owner.conversationId ?? '', queueSignal, current)
+        return embed.sendTaskResult(text, item.owner.conversationId ?? '', queueSignal, current, reviewToken)
       },
       describeFailure: () => '发送结果可能已经提交，请先核对原始对话，再决定是否跳过队首消息。',
       cancelled: () => 'stale', signal,
@@ -2853,7 +2912,27 @@ export class SessionRuntime {
       !validFocusToolSkills(request.skills ?? []) ||
       !validFocusFiles(request.files ?? []) || (!request.text.trim() && !request.files?.length)) return 'invalid'
     const skills = [...(request.skills ?? [])]
-    if (skills.length) {
+    const reviewing = skills.includes('git_review')
+    this.reviewError = null
+    const protectedReview = this.conversationReview?.protected(request)
+    if (!reviewing && protectedReview && request.text.trim() === '结束审查' && !request.files?.length) {
+      this.conversationReview.end(request)
+      return 'ok'
+    }
+    let review: ReviewTurn | null = null
+    let reviewDirectory = ''
+    if (reviewing || protectedReview) {
+      if ((!reviewing && skills.length) || request.files?.length) return 'invalid'
+      if (this.runner.hasInFlightWork() || this.conversationReview.working(request)) return 'busy'
+      try {
+        reviewDirectory = this.reviewDirectory()
+        review = await this.conversationReview.prepare(this.reviewOwner(request.platformId, request.conversationId), request.text, reviewing, reviewDirectory)
+      } catch (error) {
+        this.reviewError = { ownerKey: focusOwnerKey(request), message: error instanceof Error ? error.message : '无法开始 Git 审查。' }
+        return 'invalid'
+      }
+      if (!this.ownsFocus(request)) return 'cancelled'
+    } else if (skills.length) {
       const status = this.embed.getInterceptorStatus()
       if (!status.installed || !status.enabled || !status.promptInjectionEnabled) return 'unavailable'
       const tools = this.getConversationTools(request)
@@ -2861,7 +2940,7 @@ export class SessionRuntime {
     }
     if (skills.includes('computer') && !this.options.computerUseBlocked?.() && computerUseSendBlock(this.getComputerUseCapability(request.platformId))) return 'helper-not-ready'
     writeFocusDiagnostic(request, { event: 'send-request', inputLength: request.text.length, attachmentCount: request.files?.length ?? 0 })
-    const text = focusSkillMessage(request.text, skills)
+    const text = review?.prompt ?? focusSkillMessage(request.text, skills)
     const skillUsageId = 'skill:' + randomUUID()
     const files = (request.files ?? []).map(file => ({ ...file }))
     const requestId = typeof request.clientRequestId === 'string' && /^[\w-]{1,128}$/.test(request.clientRequestId)
@@ -2877,6 +2956,12 @@ export class SessionRuntime {
         if (!embed) return 'unavailable'
         // Composed for a chat that does not exist yet, but the page has since moved to another conversation.
         if (item.owner.conversationId === null && embed.getState().conversationId !== null) return 'unavailable'
+        if (review) {
+          if (!this.active || this.runner.hasInFlightWork()) return 'cancelled'
+          try { if (this.reviewDirectory() !== reviewDirectory) return 'cancelled' }
+          catch { return 'cancelled' }
+          if (!this.conversationReview.arm(review)) return 'cancelled'
+        }
         let staged: Awaited<ReturnType<typeof stageFocusAttachments>> | undefined
         try { staged = files.length ? await stageFocusAttachments(files) : undefined }
         catch {
@@ -2895,13 +2980,14 @@ export class SessionRuntime {
           const outcome = staged
             ? await embed.sendFocusFiles(text, staged.attachments, 'focus:' + item.id, uploadCurrent, controller.signal,
               files.filter(file => file.mimeType.startsWith('image/')).map(file => ({ ...file, width: null, height: null })), skills)
-            : await embed.sendFocusUser(text, skills)
+            : await embed.sendFocusUser(text, skills, review?.token)
+          if (review) this.conversationReview.sendFinished(review, outcome)
           if (skills.length && ['ok', 'unknown', 'stuck'].includes(outcome)) {
             const conversationId = item.owner.conversationId ?? embed.getState().conversationId
             this.recordContextUsage(item.owner.platformId, { id: skillUsageId, conversationId,
               turnId: this.focusChat.contextUsageTurnId(item.owner.platformId, conversationId) ?? null,
               sourceMessageId: null, category: 'injection', state: outcome === 'ok' ? 'sent' : 'unknown',
-              ...estimateContextText(focusSkillPrefix(skills)), images: 0, files: 0, createdAt: Date.now() })
+              ...estimateContextText(review ? review.prompt.slice(0, -(request.text.length + 2)) : focusSkillPrefix(skills)), images: 0, files: 0, createdAt: Date.now() })
           }
           writeFocusDiagnostic(owner, { event: 'send-outcome', outcome })
           return outcome
@@ -3164,6 +3250,7 @@ export class SessionRuntime {
   }
 
   async editFocusMessage(request: FocusEditRequest): Promise<FocusSendOutcome> {
+    if (this.conversationReview?.protected(request)) return 'unavailable'
     if (!this.ownsFocus(request)) return 'unavailable'
     const key = `focus-edit:${this.id}:${request.platformId}:${request.conversationId}:${request.messageId}:${request.text}`
     return this.queueSend<FocusSendOutcome>({ kind: 'user', owner: request, sourceId: request.messageId, text: request.text,
@@ -3226,6 +3313,7 @@ export class SessionRuntime {
     this.refreshComputerUseCapabilities()
   }
   private stopAutomation(reason: TaskStopReason, allPlatforms: boolean): Promise<InterceptorStatus> {
+    this.conversationReview?.stop()
     this.remoteRipgrepSend?.controller.abort()
     this.mailNotifications?.cancel()
     this.toolPromptReads?.cancel(); this.scheduledTaskTools?.cancel()
@@ -3319,6 +3407,7 @@ export class SessionRuntime {
 
   /** A tagged reply is never downgraded to an unowned command when its task is stale or busy; only one no task ever owned. */
   private routeTaskCommand(command: ParsedAction, conversationIdOverride?: string): boolean {
+    if (this.conversationReview?.protected(this.reviewOwner(this.activePlatformId, conversationIdOverride ?? this.embed.getState().conversationId))) return true
     const trace = (event: 'skipped' | 'deferred', reason: NonNullable<CommandDiagnostic['reason']>): true => {
       const task = this.taskCoordinator.current(this.activePlatformId)
       this.traceCommand(this.activePlatform, { event, reason, messageId: command.messageId,
@@ -3824,6 +3913,7 @@ export class SessionRuntime {
 
   /** Control-page handover revokes authority; switching a business window never calls this. */
   private interruptTaskControl(platformId: string): void {
+    if (platformId === this.activePlatformId) this.conversationReview?.stop()
     this.mailNotifications?.cancel()
     this.toolPromptReads?.cancel(); this.scheduledTaskTools?.cancel()
     this.scheduledSendAbort?.abort()
@@ -3909,6 +3999,7 @@ export class SessionRuntime {
   }
 
   private scheduledOwnerCurrent(task: ScheduledTask): boolean {
+    if (this.conversationReview?.protected(task.owner)) return false
     if (this.disposed || (!this.active && !this.canRunConversationInBackground(task.owner.platformId)) || task.owner.sessionId !== this.id || this.activePlatformId !== task.owner.platformId ||
       this.embed.getState().conversationId !== task.owner.conversationId || this.stoppingTask ||
       (supportsPlatformAccounts(task.owner.platformId) && focusOwnerAccountId(task.owner) !== this.accountScope(task.owner.platformId)) ||
@@ -5264,6 +5355,7 @@ export class SessionRuntime {
   }
 
   dispose(): void {
+    this.conversationReview.stop()
     for (const compaction of this.compactions.values()) compaction.dispose()
     this.compactions.clear()
     this.focusFileRequest = null; this.focusFileCache = null

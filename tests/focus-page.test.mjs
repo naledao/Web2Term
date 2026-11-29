@@ -39,7 +39,7 @@ function fixture() {
       replyProtocolPrefix: 'SHORT\n\n', replyProtocolVersion: 1, prefixIncludesReplyProtocol: true, replyProtocolFullLength: 6,
       injectedCount: 0, taskPromptGeneration: 1, programmatic: false, awaitingReplySince: 0, pendingQuestion: null },
     USER_TEXT_SENTINEL, SEND_TIMEOUT_MS: 6000, SEND_BUTTON_GRACE_MS: 500,
-    fileSend: null, computerResultToken: null, scopedUserSend: null, userTurns: () => [], focusEditing: null, focusModeChanging: null,
+    fileSend: null, computerResultToken: null, scopedUserSend: null, userTurns: () => [], focusEditing: null, focusModeChanging: null, focusReviewToken: null,
     nativeEditRetry: null, safetyLeak: { busy: false }, focusEditExcludedIds: new Set(), focusReplyBaseline: null, focusBaselinePosition: null, focusReplyPosition: null,
     getComposer: () => composer, collapse: text => String(text).replace(/\s+/g, ' ').trim(),
     readComposer: node => node.draft, findStopButton: () => null,
@@ -61,7 +61,7 @@ function fixture() {
     queryAll: () => [], isVisibleElement: () => true, focusSendFailureOf: () => null
   })
   context.confirmedInjectionPlans = new Set()
-  for (const name of ['looksLikeReadFilesReply', 'looksLikeQuestionReply', 'looksLikeCommandReply', 'messageIdAttrs', 'messageIdOf', 'focusRowPosition', 'focusReplyAnchor', 'replyIsGenerating', 'focusGenerationState', 'focusGeminiProgressOf', 'conversationPromptInHistory', 'userPromptInjection', 'reportUserInjection', 'confirmPromptInjection']) context[name] = arrow(name, context)
+  for (const name of ['looksLikeReadFilesReply', 'looksLikeQuestionReply', 'looksLikeCommandReply', 'looksLikeReviewReply', 'messageIdAttrs', 'messageIdOf', 'focusRowPosition', 'focusReplyAnchor', 'replyIsGenerating', 'focusGenerationState', 'focusGeminiProgressOf', 'conversationPromptInHistory', 'userPromptInjection', 'reportUserInjection', 'confirmPromptInjection']) context[name] = arrow(name, context)
   return { context, composer, calls, reports, send: method('sendUser', context), snapshot: method('focusSnapshot', context) }
 }
 
@@ -88,6 +88,20 @@ function resultInjectionFixture() {
     failInsert(value) { insert = !value },
     confirm() { for (const [id, timer] of [...timers]) if (timer.delay === 120) { timers.delete(id); timer.callback() } } }
 }
+
+test('an active Git review receives its raw query result without the terminal prompt', async () => {
+  const f = resultInjectionFixture()
+  const reviewToken = 'W2T_REVIEW_' + 'a'.repeat(32)
+  f.context.focusReviewToken = reviewToken
+  assert.equal(await f.send('旧的查询结果', { reviewToken: 'W2T_REVIEW_' + 'b'.repeat(32) }), 'busy')
+  assert.deepEqual(f.submitted, [])
+  const body = '【Git 审查查询结果】\n[]'
+  const sent = f.send(body, { reviewToken })
+  f.confirm()
+  assert.equal(await sent, 'ok')
+  assert.deepEqual(f.submitted, [body])
+  assert.equal(f.reports.some(event => event.event === 'injected'), false)
+})
 
 const geminiRefusals = [
   '我无法提供这方面的帮助，因为我只是一个语言模型。',

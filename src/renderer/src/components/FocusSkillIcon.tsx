@@ -16,6 +16,10 @@ const FOCUS_SKILL_ICON_PATHS: Readonly<Record<FocusSkillId, readonly string[]>> 
     'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z',
     'M16 8h6m-3-3 3 3-3 3'
   ],
+  git_review: [
+    'M8 3h6l4 4v5M8 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h6m2-18v4h4M8 9h4m-4 4h3',
+    'M20 16a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0Zm-1 2.5 3 3'
+  ],
   scheduled_task: [
     'M10 21H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v2',
     'M7 3v4m8-4v4M3 10h9',

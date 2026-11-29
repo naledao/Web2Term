@@ -468,7 +468,7 @@ export interface EmbedHandlers {
   /** An edit-and-resend drops later turns, possibly the one that held the prompt. */
   onConversationBranched?(conversationId: string | null): void
   /** Clean user text, with the injected system prefix already removed. */
-  onUserStarted?(text: string, files?: FocusAttachmentInfo[], editToken?: string, submission?: TaskSubmission, scheduledRunId?: string, userSkills?: FocusToolSkill[]): string | undefined
+  onUserStarted?(text: string, files?: FocusAttachmentInfo[], editToken?: string, submission?: TaskSubmission, scheduledRunId?: string, userSkills?: FocusToolSkill[], reviewToken?: string): string | undefined
   onScheduledTask?(request: ScheduledToolCall): void
   onMailNotification?(request: MailNotificationCall): void
   onToolPromptRead?(request: ToolPromptReadCall): void
@@ -478,6 +478,7 @@ export interface EmbedHandlers {
   onContextTraffic?(chars: number): void
   /** An assistant message that belongs in the app's conversation transcript. */
   onAssistantMessage(messageId: string, text: string, fallback?: boolean): void
+  onReviewReply?(messageId: string, text: string, token: string, pageCurrent: () => boolean): void
   /** Re-read Markdown for an already stored assistant turn in restored history. */
   onAssistantHistoryMarkdown(messageId: string, text: string): void
   /** The model's reply contained a command. */
@@ -579,6 +580,7 @@ export class ChatGptEmbed {
   private replyDiagnosticLogPath: string | null = null
   private readonly focusSendImages = new Map<string, ConversationImageAttachmentInput[]>()
   private readonly userSubmissions = new Set<string>()
+  private reviewSubmissionToken: string | undefined
   /** One prompt-boundary acknowledgement per reply/document, including refused task completions. */
   private completedReplyBoundaries?: Set<string>
 
@@ -1386,6 +1388,7 @@ export class ChatGptEmbed {
   }
   /** A completed task or a different conversation needs a fresh prompt on its next send. */
   resetTaskPrompt(): void {
+    this.reviewSubmissionToken = undefined
     this.taskQuestion = null
     this.taskQuestionBindings?.clear()
     this.taskQuestionContext = null
@@ -1781,9 +1784,9 @@ export class ChatGptEmbed {
     finally { if (timer) clearTimeout(timer); if (this.focusModelNativeClick?.token === token) this.focusModelNativeClick = null }
   }
 
-  async sendFocusUser(text: string, userSkills: FocusToolSkill[] = []): Promise<FocusSendOutcome> {
+  async sendFocusUser(text: string, userSkills: FocusToolSkill[] = [], reviewToken?: string): Promise<FocusSendOutcome> {
     if (!supportsFocusView(this.platform.id)) return 'unavailable'
-    return this.sendUserTask(text, false, { fromFocus: true, userSkills })
+    return this.sendUserTask(text, false, { fromFocus: true, userSkills, reviewToken })
   }
 
   /** Press only this page's native Stop control; terminal task cancellation is separate. */
@@ -1990,7 +1993,7 @@ export class ChatGptEmbed {
   }
 
   /** force: an explicit 继续原任务 — the page stops a streaming reply and ends a stale wait first. */
-  async sendUserTask(text: string, force = false, options?: { fromFocus: boolean; userSkills?: FocusToolSkill[] }): Promise<FocusSendOutcome> {
+  async sendUserTask(text: string, force = false, options?: { fromFocus: boolean; userSkills?: FocusToolSkill[]; reviewToken?: string }): Promise<FocusSendOutcome> {
     const contents = this.liveContents()
     if (!contents) return 'unavailable'
     let attempted = false
@@ -1999,7 +2002,8 @@ export class ChatGptEmbed {
       if (url.origin !== new URL(this.platform.homeUrl).origin) return 'unavailable'
       attempted = true
       const sendOptions = { ...(force ? { force: true } : {}), ...(options?.fromFocus ? { fromFocus: true } : {}),
-        ...(options?.userSkills ? { userSkills: options.userSkills } : {}) }
+        ...(options?.userSkills ? { userSkills: options.userSkills } : {}),
+        ...(options?.reviewToken ? { reviewToken: options.reviewToken } : {}) }
       const result = await contents.executeJavaScript(
         'window.__cmdTerminalInterceptor?.sendUser(' + JSON.stringify(text) + ', ' + JSON.stringify(url.pathname) + (Object.keys(sendOptions).length ? ', ' + JSON.stringify(sendOptions) : '') + ') ?? "unavailable"'
       )
@@ -2165,7 +2169,8 @@ export class ChatGptEmbed {
     return outcome === 'busy' || outcome === 'no-composer' ? outcome : 'unknown'
   }
 
-  async sendTaskResult(text: string, conversationId: string, signal: AbortSignal, isCurrent: () => boolean = () => true): Promise<Exclude<TaskResultSendOutcome, 'failed'>> {
+  async sendTaskResult(text: string, conversationId: string, signal: AbortSignal, isCurrent: () => boolean = () => true,
+    reviewToken?: string): Promise<Exclude<TaskResultSendOutcome, 'failed'>> {
     const contents = this.liveContents()
     if (!contents) return 'no-composer'
     const generation = this.taskPromptGeneration, pageEpoch = this.computerPageEpoch
@@ -2188,7 +2193,7 @@ export class ChatGptEmbed {
     try {
       const path = new URL(contents.getURL()).pathname
       if (!current()) return 'stale'
-      const options = { path, generation, requireIdle: true, computerResultToken: token }
+      const options = { path, generation, requireIdle: true, computerResultToken: token, reviewToken }
       usageOutcome = 'unknown'
       const outcome: unknown = await contents.executeJavaScript(
         `window.__cmdTerminalInterceptor?.sendComputerResult
@@ -2565,8 +2570,10 @@ export class ChatGptEmbed {
             typeof file.mimeType === 'string' && file.mimeType.length <= 160 && Number.isSafeInteger(file.sizeBytes) && file.sizeBytes > 0) : []
           const scheduledRunId = typeof payload.scheduledRunId === 'string' && payload.scheduledRunId.length <= 128 ? payload.scheduledRunId : undefined
           const userSkills = payload.userSkills !== undefined && validFocusToolSkills(payload.userSkills) ? [...payload.userSkills] : undefined
-          const turnId = this.handlers.onUserStarted?.(text, files, editToken, submission, scheduledRunId, userSkills)
+          const reviewToken = typeof payload.reviewToken === 'string' && /^W2T_REVIEW_[0-9a-f]{32}$/.test(payload.reviewToken) ? payload.reviewToken : undefined
+          const turnId = this.handlers.onUserStarted?.(text, files, editToken, submission, scheduledRunId, userSkills, ...(reviewToken ? [reviewToken] : []))
           if (editToken && !turnId) break
+          this.reviewSubmissionToken = reviewToken
           if (payload.contextUsage) this.contextUsage?.confirmedUsage(payload.contextUsage, 'injection', 'prefix:' + payload.contextUsage.id)
           if (submission) {
             this.userSubmissions.add(submission.id)
@@ -2590,6 +2597,24 @@ export class ChatGptEmbed {
           this.handlers.onAssistantMessage(payload.messageId, payload.text, payload.fallback === true)
         }
         break
+      case 'focus-review-reply': {
+        const { reviewToken, messageId, text, taskPromptGeneration, computerPageEpoch, pagePath } = payload
+        if (typeof reviewToken !== 'string' || reviewToken !== this.reviewSubmissionToken ||
+          typeof messageId !== 'string' || !messageId || messageId.length > 512 ||
+          typeof text !== 'string' || text.length > 250000 || !text.trim()) break
+        const contents = this.liveContents()
+        if (!contents) break
+        const pageCurrent = (): boolean => {
+          if (this.liveContents() !== contents || reviewToken !== this.reviewSubmissionToken ||
+            taskPromptGeneration !== this.taskPromptGeneration || computerPageEpoch !== this.computerPageEpoch) return false
+          try {
+            const url = new URL(contents.getURL())
+            return this.platform.allowedOriginPattern.test(url.href) && url.pathname === pagePath
+          } catch { return false }
+        }
+        if (pageCurrent()) this.handlers.onReviewReply?.(messageId, text, reviewToken, pageCurrent)
+        break
+      }
       case 'assistant-history-markdown':
         if (payload.messageId && typeof payload.text === 'string' && payload.text.trim() !== '') {
           this.handlers.onAssistantHistoryMarkdown(payload.messageId, payload.text)

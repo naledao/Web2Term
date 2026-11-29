@@ -32,10 +32,10 @@ const plain = value => JSON.parse(JSON.stringify(value))
 const tools = () => ({ owner, tools: ['scheduled', 'mail', 'computer'].map(id => ({ id, enabled: true, available: true, message: '' })) })
 
 test('picker finds chat workflows and tool skills without matching URLs', () => {
-  assert.deepEqual(Array.from(skills.focusSkillQuery('//', 2).ids), ['compact', 'task_handoff', 'account_handoff', 'scheduled_task', 'send_email', 'computer'])
+  assert.deepEqual(Array.from(skills.focusSkillQuery('//', 2).ids), ['compact', 'task_handoff', 'account_handoff', 'git_review', 'scheduled_task', 'send_email', 'computer'])
   for (const [query, expected] of [['//定时', 'scheduled_task'], ['//email', 'send_email'], ['//电脑', 'computer'],
     ['//压缩', 'compact'], ['//compress conversation', 'compact'], ['//markdown', 'task_handoff'],
-    ['//交给下一个号', 'account_handoff'], ['//下一个号', 'account_handoff'], ['//额度', 'account_handoff']]) {
+    ['//交给下一个号', 'account_handoff'], ['//下一个号', 'account_handoff'], ['//额度', 'account_handoff'], ['//review', 'git_review']]) {
     assert.deepEqual(Array.from(skills.focusSkillQuery(query, query.length).ids), [expected])
   }
   assert.deepEqual(Array.from(skills.focusSkillQuery('//交接', '//交接'.length).ids), ['task_handoff', 'account_handoff'])
@@ -50,6 +50,9 @@ test('picker finds chat workflows and tool skills without matching URLs', () => 
 
 test('only supported, unique selections are accepted; configuration and environment remain authoritative', () => {
   assert.equal(skills.validFocusToolSkills([]), true)
+  assert.equal(skills.validFocusToolSkills(['git_review']), true)
+  assert.equal(skills.validFocusToolSkills(['git_review', 'computer']), false)
+  assert.equal(skills.focusSkillPrefix(['git_review']), '')
   assert.equal(skills.validFocusToolSkills(['scheduled_task', 'send_email', 'computer']), true)
   for (const value of [null, 'computer', ['compact'], ['task_handoff'], ['account_handoff'], ['computer', 'computer'], ['read_files'], [1]]) assert.equal(skills.validFocusToolSkills(value), false)
   assert.match(skills.focusSkillUnavailable('computer', null), /读取工具状态/)
@@ -123,9 +126,16 @@ function sender() {
     validFocusFiles: () => true, computerUseSendBlock: capability => capability.block || null,
     stageFocusAttachments: async () => ({ attachments: [{}], cleanup: async () => {} }) })
   const runtime = new Runtime()
-  let capabilityReads = 0, toolReads = 0, outcome = 'ok'
+  let capabilityReads = 0, toolReads = 0, outcome = 'ok', completion
   Object.assign(runtime, { ownsFocus: request => request.sessionId === owner.sessionId && request.conversationId === owner.conversationId,
     activePlatformId: owner.platformId, focusSending: false,
+    embeds: new Map(), aiOutboundQueue: { findByDedupeKey: () => null }, pendingFocusSends: new Map(),
+    withFocusSending: async work => work(), recordFocusQueueFailure() {},
+    queueSend: request => {
+      const item = { id: 'owned', owner: request.owner }
+      completion = Promise.resolve().then(() => request.execute(new AbortController().signal, item))
+      return { item, completion }
+    },
     getConversationTools: () => { toolReads++; return state },
     getComputerUseCapability: () => { capabilityReads++; return { block: '尚未就绪' } },
     recordContextUsage: (_platform, entry) => recorded.push(entry),
@@ -134,6 +144,12 @@ function sender() {
       getInterceptorStatus: () => ({ installed: true, enabled: true, promptInjectionEnabled: true }),
       sendFocusUser: async (text, skills) => { sent.push(text); referenced.push(plain(skills)); return outcome },
       sendFocusFiles: async (text, _files, _token, _current, _signal, _images, skills) => { sent.push(text); referenced.push(plain(skills)); return outcome } } })
+  runtime.embeds.set(owner.platformId, { embed: runtime.embed })
+  const send = runtime.sendFocusMessage.bind(runtime)
+  runtime.sendFocusMessage = async request => {
+    const queued = await send(request)
+    return queued === 'queued' ? await completion : queued
+  }
   return { runtime, sent, referenced, recorded, state, reads: () => ({ capabilityReads, toolReads }), outcome: next => { outcome = next } }
 }
 

@@ -2485,6 +2485,7 @@ export default function App({ sessionId, sessionKind, initialSshDialogOpen = fal
               dialogContainer={appContainer?.closest<HTMLElement>('.workspace') ?? appContainer}
               needsAnswer={!!pendingQuestion}
               taskRunning={taskRunning}
+              reviewLocal={!sshActive && !web2termActive}
               accountIds={accountIds}
               platformAccounts={platformAccounts}
               onAccountSelect={selectPlatformAccount}

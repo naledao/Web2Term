@@ -85,7 +85,7 @@ export interface FocusSegment {
   /** True when settled from plain-text fallback because readReplyMarkdown was temporarily empty. */
   fallback?: boolean
 }
-export type FocusToolKind = 'read_tool_prompt' | 'scheduled_task' | 'send_email' | 'computer'
+export type FocusToolKind = 'read_tool_prompt' | 'scheduled_task' | 'send_email' | 'computer' | 'git_review'
 export type FocusToolStatus = 'running' | 'done' | 'failed' | 'blocked' | 'cancelled' | 'unknown'
 export type FocusToolDelivery = 'pending' | 'sent' | 'blocked' | 'failed' | 'unknown'
 /** Display history only. It never grants permission to dispatch or retry a tool. */
@@ -105,7 +105,7 @@ export interface FocusToolCall {
 export type FocusToolUpdate = Partial<Pick<FocusToolCall, 'status' | 'delivery' | 'result'>>
 export type FocusToolObserver = (update: FocusToolUpdate) => void
 export const FOCUS_TOOL_LABELS: Readonly<Record<FocusToolKind, string>> = {
-  read_tool_prompt: '读取工具说明', scheduled_task: '定时任务', send_email: '发送邮件通知', computer: '电脑操作'
+  read_tool_prompt: '读取工具说明', scheduled_task: '定时任务', send_email: '发送邮件通知', computer: '电脑操作', git_review: 'Git 审查'
 }
 export function focusToolInfo(tool: FocusToolKind, rawJson: string): { title: string; request: string } {
   let value: Record<string, unknown> = {}
@@ -307,6 +307,9 @@ export interface FocusPageSnapshot {
   modelSettingsReady?: boolean
 }
 export interface FocusChatState extends FocusOwner {
+  reviewActive?: boolean
+  reviewWorking?: boolean
+  reviewError?: string
   /** Persistent local compression boundaries, excluded from the model context. */
   compactions?: import('./conversation-compaction').CompactionBoundary[]
   historyCursor?: FocusHistoryCursor
@@ -530,9 +533,10 @@ export function cleanFocusAnswer(text: string, platformId?: string): string {
   try { value = JSON.parse(body) }
   catch {
     // Never flash an unfinished transport request while its code block streams.
-    return /^\{\s*(?:"command"\s*:|"type"\s*:\s*"(?:questions?|read_files|scheduled_task|send_email|read_tool_prompt|computer)"(?:\s*[,}]|\s*$))/.test(body) ? '' : answer
+    return /^\{\s*(?:"command"\s*:|"type"\s*:\s*"(?:questions?|read_files|scheduled_task|send_email|read_tool_prompt|computer|review_tools|review_report|repair_patch)"(?:\s*[,}]|\s*$))/.test(body) ? '' : answer
   }
   if (!value || typeof value !== 'object' || Array.isArray(value)) return answer
+  if (value.type === 'review_tools' || value.type === 'review_report' || value.type === 'repair_patch') return ''
   if (typeof value.command === 'string' || value.type === 'read_files' || value.type === 'send_email' || value.type === 'computer') return ''
   if (value.type === 'read_tool_prompt') {
     const tools = Array.isArray(value.tools) ? value.tools.filter((name): name is string => typeof name === 'string' && /^[a-z_]{1,40}$/.test(name)) : []

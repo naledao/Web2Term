@@ -1,21 +1,23 @@
 import type { ConversationToolsState, ConversationToolId } from './conversation-tools'
 
-export type FocusToolSkill = 'scheduled_task' | 'send_email' | 'computer'
+export type FocusToolSkill = 'scheduled_task' | 'send_email' | 'computer' | 'git_review'
 export type FocusSkillId = 'compact' | 'task_handoff' | 'account_handoff' | FocusToolSkill
-export function focusSkillToolId(id: FocusToolSkill): ConversationToolId {
-  return id === 'scheduled_task' ? 'scheduled' : id === 'send_email' ? 'mail' : 'computer'
+export function focusSkillToolId(id: FocusToolSkill): ConversationToolId | null {
+  return id === 'git_review' ? null : id === 'scheduled_task' ? 'scheduled' : id === 'send_email' ? 'mail' : 'computer'
 }
 export const FOCUS_SKILLS: readonly { id: FocusSkillId; name: string; description: string; keywords: string }[] = [
   { id: 'compact', name: '压缩会话', description: '精简当前上下文，继续原对话', keywords: '压缩 compress compact conversation' },
   { id: 'task_handoff', name: '生成任务交接文档', description: '选择生成平台，把交接文档保存到本机', keywords: '交接 导出 markdown summary handoff export' },
   { id: 'account_handoff', name: '交给下一个号工作', description: '用下一个有额度的账号生成交接文档并继续会话', keywords: '交接 换号 下一个号 额度 账号 handoff account next quota' },
+  { id: 'git_review', name: '审查 Git 提交', description: '输入本机提交 SHA，查看 P0–P3 审查报告', keywords: '审查 代码 review git commit sha' },
   { id: 'scheduled_task', name: '定时任务', description: '按指定周期创建或管理当前对话的计划', keywords: '定时 计划 schedule scheduled task' },
   { id: 'send_email', name: '邮件通知', description: '向已配置的收件邮箱发送任务通知', keywords: '邮件 通知 email mail notification' },
   { id: 'computer', name: '电脑操作', description: '使用本机桌面应用完成本次任务', keywords: '电脑 桌面 computer desktop' }
 ]
 export function validFocusToolSkills(value: unknown): value is FocusToolSkill[] {
   return Array.isArray(value) && value.length <= 3 && new Set(value).size === value.length &&
-    value.every(id => id === 'scheduled_task' || id === 'send_email' || id === 'computer')
+    value.every(id => id === 'scheduled_task' || id === 'send_email' || id === 'computer' || id === 'git_review') &&
+    (!value.includes('git_review') || value.length === 1)
 }
 export function focusSkillQuery(text: string, caret: number): { start: number; end: number; query: string; ids: FocusSkillId[] } | null {
   if (!Number.isInteger(caret) || caret < 0 || caret > text.length) return null
@@ -27,6 +29,7 @@ export function focusSkillQuery(text: string, caret: number): { start: number; e
     (skill.name + ' ' + skill.keywords).includes(word))).map(skill => skill.id) }
 }
 export function focusSkillUnavailable(id: FocusToolSkill, state: ConversationToolsState | null): string {
+  if (id === 'git_review') return ''
   if (!state) return '正在读取工具状态…'
   const entry = state.tools.find(tool => tool.id === focusSkillToolId(id))
   if (!entry || !entry.available) return entry?.message || '当前环境暂不支持此技能。'
@@ -36,6 +39,7 @@ export function focusSkillUnavailable(id: FocusToolSkill, state: ConversationToo
 /** Only selected tool names travel with this human task. Fresh definitions and desktop
  * step tokens are obtained through the existing, task-bound tool-description receipt. */
 export function focusSkillPrefix(skills: readonly FocusToolSkill[]): string {
+  skills = skills.filter(skill => skill !== 'git_review')
   if (!skills.length) return ''
   return ['【本次按需技能】',
     '用户为本次任务选择：' + skills.map(id => FOCUS_SKILLS.find(skill => skill.id === id)!.name).join('、') + '。',

@@ -1406,6 +1406,7 @@ export interface InterceptorPageEvent {
     | 'user-message'
     | 'user-image-capture'
     | 'assistant-message'
+    | 'focus-review-reply'
     | 'assistant-history-markdown'
     | 'question'
     /** An old (not live) question reply, reported only so it can be recorded for replay. */
@@ -1450,6 +1451,7 @@ export interface InterceptorPageEvent {
   focusFiles?: FocusAttachmentInfo[]
   /** Display-only skill references carried by a confirmed focus send. */
   userSkills?: import('./focus-skills').FocusToolSkill[]
+  reviewToken?: string
   focusSendToken?: string
   /** Correlation and origin of a confirmed human send, never an automatic result. */
   submissionId?: string
