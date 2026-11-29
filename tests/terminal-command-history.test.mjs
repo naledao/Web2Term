@@ -70,6 +70,13 @@ test('multiline input and literal prompt-like command text are preserved verbati
   assert.deepEqual(Array.from(history.snapshot()), [multiline, literal])
 })
 
+test('cropped transcript text never becomes a replayable command', () => {
+  const history = new TerminalCommandHistory()
+  history.remember('full command')
+  history.observe([{ kind: 'command', text: 'command', truncated: true }, ...commands('pwd')])
+  assert.deepEqual(Array.from(history.snapshot()), ['full command', 'pwd'])
+})
+
 test('bounds retained input by count and characters', () => {
   const history = new TerminalCommandHistory()
   for (let index = 0; index < 205; index++) history.remember(`command ${index}`)

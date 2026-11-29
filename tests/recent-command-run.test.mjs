@@ -7,6 +7,7 @@ import { test } from 'node:test'
 import { Script } from 'node:vm'
 import ts from 'typescript'
 import { taskContextModule } from './fixtures/task-context-module.mjs'
+import { terminalTranscriptModule } from './fixtures/terminal-transcript-module.mjs'
 
 const source = readFileSync(new URL('../src/main/commands.ts', import.meta.url), 'utf8')
 const compiled = ts.transpileModule(source, {
@@ -77,6 +78,7 @@ function fixture(t, options = {}) {
       if (id === './shell') return { ConversationShell: FakeShell, IDLE_TIMEOUT_MS: 300000, MAX_RUNTIME_MS: 1800000 }
       if (id === '../shared/file-requests') return { parseReadFilesRequest: () => assert.fail('no file request expected') }
       if (id === '../shared/background-tasks') return protocol
+      if (id === './terminal-transcript-buffer') return terminalTranscriptModule
       assert.fail(`unexpected dependency: ${id}`)
     }
   })
@@ -137,6 +139,23 @@ function fixture(t, options = {}) {
     }
   }
 }
+
+test('terminal state returns a bounded snapshot and reset clears its truncation marker', t => {
+  const { runner } = fixture(t)
+  const { MAX_TERMINAL_LINE_CHARS } = terminalTranscriptModule
+  runner.pushRemoteOutput('x'.repeat(MAX_TERMINAL_LINE_CHARS * 2) + '\r\nlast line')
+  const [output] = runner.getTerminalState().lines
+  assert.equal(output.kind, 'output')
+  assert.equal(output.text.length, MAX_TERMINAL_LINE_CHARS)
+  assert.ok(output.text.endsWith('\nlast line'))
+  assert.equal(output.truncated, true)
+
+  runner.resetTerminal()
+  const [reset] = runner.getTerminalState().lines
+  assert.equal(reset.kind, 'notice')
+  assert.equal(reset.truncated, undefined)
+  assert.equal(reset.historyTruncated, undefined)
+})
 
 test('unknown stored tools cannot run or replay through terminal controls', async t => {
   const f = fixture(t, { original: { kind: 'invalid', status: 'pending' } })

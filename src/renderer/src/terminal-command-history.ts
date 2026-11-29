@@ -22,8 +22,8 @@ export class TerminalCommandHistory {
   /** Only ingest appended commands; output updates and trimmed transcripts must not reorder history. */
   observe(lines: readonly TerminalLine[]): void {
     // SSH echoes include user@host:path$; manual input was remembered at submit.
-    // Ignore these display lines rather than stripping prompt-like text from commands.
-    const commands = lines.filter((line) => line.kind === 'command' && !line.inputEcho)
+    // Ignore display-only echoes and cropped commands, which cannot be replayed as shown.
+    const commands = lines.filter((line) => line.kind === 'command' && !line.inputEcho && !line.truncated)
       .map((line) => line.text.replace(/\r\n?/g, '\n'))
     let overlap = Math.min(this.observed.length, commands.length)
     while (overlap > 0 && !this.observed.slice(-overlap).every((text, index) => text === commands[index])) overlap--

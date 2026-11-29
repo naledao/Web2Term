@@ -1839,6 +1839,10 @@ export type TerminalLineKind = 'command' | 'output' | 'notice' | 'error'
 export interface TerminalLine {
   kind: TerminalLineKind
   text: string
+  /** This record retains only its most recent text. */
+  truncated?: boolean
+  /** On the first record of a snapshot when older records have been evicted. */
+  historyTruncated?: boolean
   /** Display-only PTY echo; history already records the original submitted input. */
   inputEcho?: boolean
 }

@@ -6,9 +6,9 @@ import { ConversationShell } from './shell'
 import type { ExecutionShell, ShellResult } from './shell'
 import type { Web2termShell } from './web2term-shell'
 import { SshPtyTranscript } from './ssh-pty-transcript'
+import { TerminalTranscriptBuffer } from './terminal-transcript-buffer'
 import type { ExtraTerminal, ExtraTerminalPtyRestart, ExtraTerminalPtySize, ExtraTerminalsState, TerminalLine } from '../shared/types'
 
-const MAX_TERMINAL_LINES = 400
 const PUSH_INTERVAL_MS = 150
 const PTY_INPUT_LIMIT = 1024 * 1024
 
@@ -41,7 +41,7 @@ interface Entry {
   shell: ExecutionShell | null
   ssh: SshPty | null
   message: string
-  lines: TerminalLine[]
+  transcript: TerminalTranscriptBuffer
 }
 
 /**
@@ -70,7 +70,7 @@ export class ExtraTerminals {
     const target = this.options.target()
     const entry: Entry = {
       id, title: `终端 ${this.nextNumber}`, transport: target.transport, label: '', shell: null,
-      message: '', ssh: null, lines: []
+      message: '', ssh: null, transcript: new TerminalTranscriptBuffer()
     }
     this.nextNumber += 1
     this.entries.set(id, entry)
@@ -278,10 +278,7 @@ export class ExtraTerminals {
     const entry = this.entries.get(id)
     if (!entry) return
     if (entry.ssh) entry.ssh.transcript.append(line.kind, line.text)
-    else {
-      entry.lines.push(line)
-      trim(entry.lines)
-    }
+    else entry.transcript.append(line)
     this.flush()
   }
 
@@ -290,10 +287,7 @@ export class ExtraTerminals {
     const entry = this.entries.get(id)
     const text = chunk.replace(/\r/g, '')
     if (!entry || text === '') return
-    const last = entry.lines[entry.lines.length - 1]
-    if (last && last.kind === 'output') last.text += text
-    else entry.lines.push({ kind: 'output', text })
-    trim(entry.lines)
+    entry.transcript.appendOutput(text)
     this.schedulePush()
   }
 
@@ -324,10 +318,6 @@ function release(entry: Entry): void {
   shell?.dispose()
 }
 
-function trim(lines: TerminalLine[]): void {
-  if (lines.length > MAX_TERMINAL_LINES) lines.splice(0, lines.length - MAX_TERMINAL_LINES)
-}
-
 function snapshot(entry: Entry): ExtraTerminal {
   return {
     id: entry.id,
@@ -340,7 +330,6 @@ function snapshot(entry: Entry): ExtraTerminal {
     ...(entry.ssh ? { opening: entry.ssh.opening, sshHostId: entry.ssh.hostId } : {}),
     running: entry.shell?.running ?? false,
     cwd: entry.ssh?.cwd || entry.shell?.cwd || '',
-    // Copied: the trailing output line is mutated in place while streaming.
-    lines: entry.ssh?.transcript.snapshot() ?? entry.lines.map((line) => ({ ...line }))
+    lines: entry.ssh?.transcript.snapshot() ?? entry.transcript.snapshot()
   }
 }

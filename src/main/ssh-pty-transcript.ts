@@ -1,4 +1,5 @@
 import type { TerminalLine } from '../shared/types'
+import { appendTerminalText, TerminalTranscriptBuffer } from './terminal-transcript-buffer'
 
 const ANSI_RE = /\u001B(?:\][^\u0007]*(?:\u0007|\u001B\\)|[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g
 const SHELL_COMMAND_RE = /(?:^|[~./\w:[\]@()-]+)\s*[$#]\s+\S/
@@ -6,8 +7,9 @@ const MAX_LINES = 500
 
 /** Line-based display and manual input for one SSH shell channel. */
 export class SshPtyTranscript {
-  private lines: TerminalLine[] = []
+  private readonly transcript = new TerminalTranscriptBuffer(MAX_LINES)
   private buffer = ''
+  private bufferTruncated = false
   private partial: TerminalLine | null = null
   private manualInputPending = false
   private bracketedPaste = false
@@ -19,12 +21,13 @@ export class SshPtyTranscript {
   ) {}
 
   snapshot(): TerminalLine[] {
-    return this.lines.map((line) => ({ ...line }))
+    return this.transcript.snapshot()
   }
 
   resetStream(clearOutput = false): void {
-    if (clearOutput) this.lines = []
+    if (clearOutput) this.transcript.clear()
     this.buffer = ''
+    this.bufferTruncated = false
     this.partial = null
     this.manualInputPending = false
     this.bracketedPaste = false
@@ -32,7 +35,8 @@ export class SshPtyTranscript {
   }
 
   append(kind: TerminalLine['kind'], text: string): void {
-    this.push({ kind, text })
+    this.transcript.append({ kind, text })
+    if (this.partial && !this.transcript.includes(this.partial)) this.partial = null
   }
 
   appendModelLine(line: TerminalLine): void {
@@ -43,9 +47,7 @@ export class SshPtyTranscript {
   appendModelOutput(chunk: string): boolean {
     const text = chunk.replace(/\r/g, '')
     if (text === '') return false
-    const last = this.lines.at(-1)
-    if (!this.partial && last?.kind === 'output') last.text += text
-    else this.append('output', text)
+    this.transcript.appendOutput(text, !this.partial)
     this.partial = null
     return true
   }
@@ -78,46 +80,41 @@ export class SshPtyTranscript {
       this.bracketedPaste = match[1] === 'h'
     }
     this.pasteModeTail = modeText.slice(-7)
-    this.buffer += text
-
     // A bare carriage return also ends a displayed line.
-    for (;;) {
-      const index = this.buffer.search(/[\r\n]/)
-      if (index === -1) break
-      const line = this.buffer.slice(0, index)
-      const crlf = this.buffer[index] === '\r' && this.buffer[index + 1] === '\n'
-      this.buffer = this.buffer.slice(index + (crlf ? 2 : 1))
-      this.complete(line)
+    let start = 0
+    for (const match of text.matchAll(/\r\n|[\r\n]/g)) {
+      this.appendBuffer(text.slice(start, match.index))
+      this.complete()
+      this.buffer = ''
+      this.bufferTruncated = false
+      start = match.index + match[0].length
     }
+    this.appendBuffer(text.slice(start))
 
     // Show password prompts before a newline. Only the remote echo is displayed.
     const partialText = this.clean(this.buffer)
     if (partialText === '') return
-    if (!this.partial) {
-      this.partial = { kind: 'output', text: partialText }
-      this.push(this.partial)
-    } else {
-      this.partial.text = partialText
-    }
+    const partial = this.transcript.append({ kind: 'output', text: partialText,
+      ...(this.bufferTruncated ? { truncated: true } : {}) }, this.partial)
+    this.partial = this.transcript.includes(partial) ? partial : null
   }
 
-  private push(line: TerminalLine): void {
-    this.lines.push(line)
-    if (this.lines.length <= MAX_LINES) return
-    const removed = this.lines.splice(0, this.lines.length - MAX_LINES)
-    if (this.partial && removed.includes(this.partial)) this.partial = null
+  private appendBuffer(text: string): void {
+    const length = this.buffer.length + text.length
+    this.buffer = appendTerminalText(this.buffer, text)
+    this.bufferTruncated ||= this.buffer.length < length
   }
 
-  private complete(raw: string): void {
-    const text = this.clean(raw)
+  private complete(): void {
+    const text = this.clean(this.buffer)
     const line = this.partial
     this.partial = null
-    if (text.trim() === '') return
+    if (!this.bufferTruncated && text.trim() === '') return
     const echo = this.manualInputPending && SHELL_COMMAND_RE.test(text)
     if (echo || !line) this.manualInputPending = false
     const complete: TerminalLine = echo ? { kind: 'command', text, inputEcho: true } : { kind: 'output', text }
-    if (line) Object.assign(line, complete)
-    else this.push(complete)
+    if (this.bufferTruncated) complete.truncated = true
+    this.transcript.append(complete, line)
   }
 
   private clean(raw: string): string {

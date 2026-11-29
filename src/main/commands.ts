@@ -20,6 +20,7 @@ import type { ParsedAction, ParsedReadFiles } from '../shared/types'
 import type { CommandDiagnostic } from './command-log'
 import type { TaskToolContext, TaskToolEvent } from '../shared/autonomous-task'
 import { BACKGROUND_TASK_MARKER, parseBackgroundOptions } from '../shared/background-tasks'
+import { TerminalTranscriptBuffer } from './terminal-transcript-buffer'
 
 /**
  * Commands that get a loud warning line. They still RUN in auto mode — this is an
@@ -125,7 +126,6 @@ function findDanger(command: string): DangerHit | null {
 /** Model output can be enormous; keep the context from being blown away. */
 const OUTPUT_HEAD = 4000
 const OUTPUT_TAIL = 2000
-const MAX_TERMINAL_LINES = 400
 const TERMINAL_PUSH_INTERVAL_MS = 150
 
 /** How long an interrupt may wait for its backend before the pane says it is still waiting. */
@@ -385,7 +385,7 @@ export class CommandRunner {
    * app restarts independently for each session.
    */
   private sendDelaySeconds = 0
-  private lines: TerminalLine[] = []
+  private readonly transcript = new TerminalTranscriptBuffer()
   private pushTimer: NodeJS.Timeout | null = null
   /** Message ids currently executing, so a double click cannot run one twice. */
   private readonly inFlight = new Set<string>()
@@ -1350,7 +1350,7 @@ export class CommandRunner {
       shellLabel: remote ? 'Shell' : this.localShell?.label ?? (process.platform === 'win32' ? 'PowerShell' : process.platform === 'darwin' ? 'zsh' : 'sh'),
       alive: remote ? remote.alive : this.localShell?.alive ?? false,
       cwd: remote ? remote.cwd : this.localShell?.cwd ?? this.localCwd,
-      lines: [...this.lines],
+      lines: this.transcript.snapshot(),
       sendDelaySeconds: this.sendDelaySeconds,
       ...(transport ? { transport } : {})
     }
@@ -1558,7 +1558,7 @@ export class CommandRunner {
     this.localShell = null
     shell?.dispose()
 
-    this.lines = []
+    this.transcript.clear()
     this.appendLine({ kind: 'notice', text: '终端已重置' })
     this.flushTerminal()
   }
@@ -1579,7 +1579,7 @@ export class CommandRunner {
     shell?.dispose()
 
     this.inFlight.clear()
-    this.lines = []
+    this.transcript.clear()
     if (this.pushTimer) {
       clearTimeout(this.pushTimer)
       this.pushTimer = null
@@ -1751,10 +1751,7 @@ export class CommandRunner {
   }
 
   private appendLine(line: TerminalLine): void {
-    this.lines.push(line)
-    if (this.lines.length > MAX_TERMINAL_LINES) {
-      this.lines.splice(0, this.lines.length - MAX_TERMINAL_LINES)
-    }
+    this.transcript.append(line)
     this.mirror(line)
     this.flushTerminal()
   }
@@ -1779,12 +1776,7 @@ export class CommandRunner {
     if (this.backgroundStartupOutput > 0) return
     const text = chunk.replace(/\r/g, '')
     if (text === '') return
-    const last = this.lines[this.lines.length - 1]
-    if (last && last.kind === 'output') last.text += text
-    else this.lines.push({ kind: 'output', text })
-    if (this.lines.length > MAX_TERMINAL_LINES) {
-      this.lines.splice(0, this.lines.length - MAX_TERMINAL_LINES)
-    }
+    this.transcript.appendOutput(text)
     if (this.deps.remoteShell() !== null) this.deps.onRemoteOutput(text)
     this.scheduleTerminalPush()
   }

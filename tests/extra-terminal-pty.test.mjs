@@ -7,6 +7,7 @@ import { StringDecoder } from 'node:string_decoder'
 import { test } from 'node:test'
 import { Script } from 'node:vm'
 import ts from 'typescript'
+import { terminalTranscriptModule } from './fixtures/terminal-transcript-module.mjs'
 
 function compile(relative) {
   const source = readFileSync(new URL(relative, import.meta.url), 'utf8')
@@ -16,8 +17,12 @@ function compile(relative) {
 }
 const compiled = compile('../src/main/extra-terminals.ts')
 const transcript = {}
-compile('../src/main/ssh-pty-transcript.ts').runInNewContext({ exports: transcript })
+compile('../src/main/ssh-pty-transcript.ts').runInNewContext({ exports: transcript, require(name) {
+  assert.equal(name, './terminal-transcript-buffer')
+  return terminalTranscriptModule
+} })
 const plain = value => JSON.parse(JSON.stringify(value))
+const { MAX_TERMINAL_LINE_CHARS, MAX_TERMINAL_TRANSCRIPT_CHARS } = terminalTranscriptModule
 
 class Channel extends EventEmitter {
   stderr = new EventEmitter()
@@ -33,7 +38,8 @@ function fixture() {
   const timers = new Set(), exports = {}
   const dependencies = {
     'node:crypto': { randomUUID }, 'node:string_decoder': { StringDecoder },
-    './commands': {}, './shell': {}, './ssh-pty-transcript': transcript
+    './commands': {}, './shell': {}, './ssh-pty-transcript': transcript,
+    './terminal-transcript-buffer': terminalTranscriptModule
   }
   compiled.runInNewContext({
     exports, Buffer,
@@ -146,4 +152,42 @@ test('reconnecting preserves output and resetting clears only the selected tab',
   assert.equal(f.state(sibling).lines.at(-1).text, 'other tab')
   assert.equal(other.closed, false)
   f.terminals.disposeAll()
+})
+
+test('SSH snapshots bound partial lines and retain the prompt after an oversized write', async () => {
+  const f = fixture()
+  const id = f.terminals.create().id
+  const channel = await f.open(0)
+  const chunk = Buffer.from('x'.repeat(MAX_TERMINAL_LINE_CHARS / 2))
+  for (let i = 0; i < 16; i++) channel.emit('data', chunk)
+
+  const partial = f.state(id).lines.at(-1)
+  assert.ok(partial.text.length <= MAX_TERMINAL_LINE_CHARS)
+  assert.equal(partial.truncated, true)
+  channel.emit('data', Buffer.from('end\r\ntester@host:~/next$ '))
+  const state = f.state(id)
+  assert.equal(state.lines.filter(line => line.kind === 'output').length, 2)
+  assert.equal(state.lines.at(-2).truncated, true)
+  assert.ok(state.lines.at(-2).text.endsWith('end'))
+  assert.equal(state.lines.at(-1).text, 'tester@host:~/next$ ')
+  assert.equal(state.cwd, '/home/tester/next')
+  f.terminals.disposeAll()
+})
+
+test('SSH model output uses both text budgets and marks evictions in fresh snapshots', () => {
+  const ssh = new transcript.SshPtyTranscript(() => '', () => {})
+  const chunk = 'x'.repeat(MAX_TERMINAL_LINE_CHARS)
+  for (let i = 0; i < 8; i++) {
+    ssh.appendModelLine({ kind: 'command', text: `cmd-${i}` })
+    ssh.appendModelOutput(chunk)
+    ssh.appendModelOutput(`end-${i}`)
+  }
+  const snapshot = ssh.snapshot()
+  assert.ok(snapshot.reduce((size, line) => size + line.text.length, 0) <= MAX_TERMINAL_TRANSCRIPT_CHARS)
+  assert.equal(snapshot[0].historyTruncated, true)
+  assert.equal(snapshot.at(-1).truncated, true)
+  assert.ok(snapshot.at(-1).text.endsWith('end-7'))
+  ssh.resetStream(true)
+  ssh.appendModelOutput('new session')
+  assert.deepEqual(plain(ssh.snapshot()), [{ kind: 'output', text: 'new session' }])
 })

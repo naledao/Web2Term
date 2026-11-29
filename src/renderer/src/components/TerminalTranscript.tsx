@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { Fragment, useEffect, useMemo, useRef } from 'react'
 import type { TerminalLine } from '@shared/types'
 import { OUTPUT_WINDOW_CHARS } from '@shared/output-window'
 import OutputText from './OutputText'
@@ -39,18 +39,25 @@ export default function TerminalTranscript({ lines = EMPTY_LINES, visible, posix
 
   return (
     <div className="terminal-pane__output" ref={outputRef}>
+      {lines[0]?.historyTruncated ? <p className="line line--notice">更早的终端记录已移除。</p> : null}
       {blocks.length === 0 ? <p className="terminal-pane__empty">{emptyMessage}</p> : blocks.map((block, index) => (
         <div
           key={`${index}-${block.command?.text ?? 'system'}`}
           className={block.command ? 'terminal-entry' : 'terminal-entry terminal-entry--system'}
         >
-          {block.command ? <pre className="line line--command">{formatCommand(block.command.text, posix)}</pre> : null}
+          {block.command ? <>
+            {block.command.truncated ? <p className="line line--notice">此条命令的开头已裁剪。</p> : null}
+            <pre className="line line--command">{formatCommand(block.command.text, posix)}</pre>
+          </> : null}
           {block.lines.length > 0 ? (
             <div className="terminal-entry__body">
               {block.lines.map((line, lineIndex) => (
-                line.kind === 'output' && line.text.length > OUTPUT_WINDOW_CHARS
-                  ? <OutputText key={`${lineIndex}-${line.kind}`} className="line line--output" text={line.text} />
-                  : <pre key={`${lineIndex}-${line.kind}`} className={`line line--${line.kind}`}>{line.text}</pre>
+                line.kind === 'output' && (line.truncated || line.text.length > OUTPUT_WINDOW_CHARS)
+                  ? <OutputText key={`${lineIndex}-${line.kind}`} className="line line--output" text={line.text} truncated={line.truncated} />
+                  : <Fragment key={`${lineIndex}-${line.kind}`}>
+                    {line.truncated ? <p className="line line--notice">此条记录的开头已裁剪。</p> : null}
+                    <pre className={`line line--${line.kind}`}>{line.text}</pre>
+                  </Fragment>
               ))}
             </div>
           ) : null}

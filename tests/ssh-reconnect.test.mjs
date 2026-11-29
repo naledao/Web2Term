@@ -9,6 +9,7 @@ import * as stringDecoder from 'node:string_decoder'
 import { test } from 'node:test'
 import { Script } from 'node:vm'
 import ts from 'typescript'
+import { terminalTranscriptModule } from './fixtures/terminal-transcript-module.mjs'
 
 const compile = source => ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
@@ -17,7 +18,10 @@ const plain = value => JSON.parse(JSON.stringify(value))
 const source = readFileSync(new URL('../src/main/ssh.ts', import.meta.url), 'utf8')
 const transcript = {}
 new Script(compile(readFileSync(new URL('../src/main/ssh-pty-transcript.ts', import.meta.url), 'utf8')))
-  .runInNewContext({ exports: transcript })
+  .runInNewContext({ exports: transcript, require(name) {
+    assert.equal(name, './terminal-transcript-buffer')
+    return terminalTranscriptModule
+  } })
 const target = { hostId: 'host-a', name: '测试主机', host: 'example.invalid', port: 2222,
   username: 'tester', password: 'memory-only-password', proxy: '' }
 const forbidden = () => assert.fail('real I/O is forbidden')

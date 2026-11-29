@@ -10,6 +10,7 @@ import * as util from 'node:util'
 import { test } from 'node:test'
 import { Script } from 'node:vm'
 import ts from 'typescript'
+import { terminalTranscriptModule } from './fixtures/terminal-transcript-module.mjs'
 
 function load(relative, dependencies = {}) {
   const exports = {}
@@ -49,7 +50,7 @@ const { SshManager } = load('../src/main/ssh.ts', {
   './ssh-command-stop': load('../src/main/ssh-command-stop.ts'),
   './git-diagnostic': { writeGitDiagnostic() {} },
   './ssh-pdf-preview': { SshPdfPreviewReader: class { cancel() {} } },
-  './ssh-pty-transcript': load('../src/main/ssh-pty-transcript.ts'),
+  './ssh-pty-transcript': load('../src/main/ssh-pty-transcript.ts', { './terminal-transcript-buffer': terminalTranscriptModule }),
   './ssh-file-edit': {},
   '../shared/ssh-directory': directory
 })

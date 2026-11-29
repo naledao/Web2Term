@@ -9,6 +9,7 @@ import { Script } from 'node:vm'
 import { test } from 'node:test'
 import ts from 'typescript'
 import { taskContextModule } from './fixtures/task-context-module.mjs'
+import { terminalTranscriptModule } from './fixtures/terminal-transcript-module.mjs'
 
 const compile = source => ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
 function load(path, dependencies = {}, globals = {}) {
@@ -97,7 +98,7 @@ function fixture(t, options = {}) {
     dispose() {}
   }
   const { CommandRunner } = load('../src/main/commands.ts', { 'node:crypto': crypto, './shell': { ConversationShell: Shell, IDLE_TIMEOUT_MS: 300000, MAX_RUNTIME_MS: 1800000 },
-    '../shared/file-requests': files, '../shared/background-tasks': background }, options.clock)
+    '../shared/file-requests': files, '../shared/background-tasks': background, './terminal-transcript-buffer': terminalTranscriptModule }, options.clock)
   runner = new CommandRunner({ store, currentConversationId: () => activeConversation, terminalModeEnabled: () => enabled, remoteShell: () => remote,
     toolEnabled: tool => tool === 'files' ? toolPreferences.fileReadingEnabled : toolPreferences.backgroundTasksEnabled,
     acquireLocalCommand: options.acquireLocalCommand,
