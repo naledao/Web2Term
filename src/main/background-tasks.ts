@@ -416,17 +416,25 @@ export class BackgroundTasks {
 
   /** Persist cancellation of future notifications as well as those already queued. */
   cancelAllNotifications(): void {
-    const owners = new Map<string, BackgroundTaskOwner>()
-    for (const entry of this.entries.values()) if (entry.owner) owners.set(JSON.stringify(entry.owner), entry.owner)
-    for (const owner of owners.values()) this.cancelNotifications(owner)
+    this.cancelMatchingNotifications(() => true, '任务已手动结束')
   }
 
   cancelNotifications(owner: BackgroundTaskOwner): void {
+    this.cancelMatchingNotifications(route => route.platformId === owner.platformId && route.conversationId === owner.conversationId, '任务已手动结束')
+  }
+
+  cancelAccountNotifications(platformId: string, accountId: string): void {
+    this.cancelMatchingNotifications(owner => owner.platformId === platformId && owner.accountId === accountId, '原 AI 账号已删除')
+  }
+
+  private cancelMatchingNotifications(matches: (owner: BackgroundTaskOwner) => boolean, reason: string): void {
     for (const entry of this.entries.values()) {
-      if (entry.owner?.platformId !== owner.platformId || entry.owner.conversationId !== owner.conversationId) continue
+      if (!entry.owner || !matches(entry.owner)) continue
       for (const kind of ['created', 'ready', 'startup-timeout', 'finished'] as const) {
         const key = kind === 'created' ? 'creationDeliveryStatus' : kind === 'ready' ? 'readinessDeliveryStatus' : kind === 'startup-timeout' ? 'timeoutDeliveryStatus' : 'deliveryStatus'
-        if (!['sent', 'superseded', 'needs-attention'].includes(entry.task[key] ?? '')) this.setDelivery(entry.task.id, entry.task[key] === 'sending' ? 'needs-attention' : 'cancelled', '任务已手动结束，自动回传已取消；提交中的结果需核对，后台进程和日志保留。', kind)
+        if (['sent', 'superseded', 'needs-attention', 'cancelled'].includes(entry.task[key] ?? '')) continue
+        const status = entry.task[key] === 'sending' ? 'needs-attention' : 'cancelled'
+        this.setDelivery(entry.task.id, status, `${reason}，自动回传已取消。提交中的结果需核对，后台进程和日志保留。`, kind)
       }
     }
   }

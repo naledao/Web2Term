@@ -10,11 +10,15 @@ const path = '../src/main/session-runtime.ts'
 const source = ts.createSourceFile(path, readFileSync(new URL(path, import.meta.url), 'utf8'), ts.ScriptTarget.ES2022, true)
 const declaration = source.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'SessionRuntime')
 const methods = ['activeEmbed', 'loadEmbed', 'attach', 'setActive', 'reloadLoadedPage', 'summary', 'taskRunning', 'getAutonomousTask',
-  'hasActiveRuntimeWork', 'canUnloadChatPages', 'unloadChatPages']
+  'hasActiveRuntimeWork', 'canUnloadChatPages', 'unloadChatPages', 'activateAccount', 'releaseAccount',
+  'restoreBackgroundTasks', 'cancelBackgroundAccountNotifications']
 const body = methods.map(name => declaration.members.find(node => node.name?.getText(source) === name).getText(source)).join('\n')
 const Runtime = new Script(ts.transpileModule(`class Runtime { ${body} }; Runtime`, {
   compilerOptions: { target: ts.ScriptTarget.ES2022 }
-}).outputText).runInNewContext()
+}).outputText).runInNewContext({
+  DEFAULT_PLATFORM_ACCOUNT_ID: 'default', IpcChannels: {}, parseStoredBackgroundTask: JSON.parse,
+  compactionStorageKey: (sessionId, accountId) => `compaction:${sessionId}:${accountId}`
+})
 
 function fixture() {
   const window = { isDestroyed: () => false }, events = []
@@ -101,4 +105,54 @@ test('a page with pending delivery, an unsafe draft state or a concurrent select
   await assert.rejects(unload, /网页尚未确认空闲/)
   assert.equal(f.runtime.summary().hasLoadedChatPages, true)
   assert.deepEqual(f.events, [['open', f.entry.url]])
+})
+
+test('deleting an account resets a cold workspace without opening its replacement page', async () => {
+  for (const previouslyLoaded of [false, true]) {
+    const f = fixture()
+    const account = { accountId: 'removed', locations: new Map([['removed', f.entry.url]]) }
+    const replacement = { ...f.entry, url: 'https://chatgpt.com/c/default-chat', conversationId: 'default-chat' }
+    const cancellations = []
+    Object.assign(f.runtime, {
+      accountWorkspace: () => account, accountLocations: () => account.locations,
+      accountIdFor: () => account.accountId, accountScope: () => undefined, accountEmbedEntry: () => replacement,
+      focusChat: { resetContext() {}, context() {} }, taskCoordinator: { ...f.runtime.taskCoordinator, clearContext() {} },
+      conversationTools: { setAccountScope() {}, clearPlatformAccountDraft() {} },
+      pendingConversationMessages: new Map(), pendingContextUsage: new Map(), lastSubmissions: new Map(), deferredCommands: new Map(),
+      refreshComputerUseCapabilities() {}, getEmbedState: () => ({}), send() {}
+    })
+    f.runtime.options.store = { setSetting() {} }
+    f.runtime.backgroundTaskResults.discardAccount = (...args) => cancellations.push(['queue', ...args])
+    f.runtime.backgroundTasks.cancelAccountNotifications = (...args) => cancellations.push(['store', ...args])
+    f.runtime.attach(f.window, previouslyLoaded)
+    if (previouslyLoaded) await f.runtime.unloadChatPages()
+    const beforeRemoval = f.events.slice()
+
+    f.runtime.releaseAccount('chatgpt', 'removed')
+    assert.deepEqual(cancellations, [['queue', 'chatgpt', 'removed'], ['store', 'chatgpt', 'removed']])
+    assert.equal(account.accountId, 'default')
+    assert.equal(f.runtime.summary().conversationId, 'default-chat')
+    assert.equal(f.runtime.summary().hasLoadedChatPages, false)
+    assert.deepEqual(f.events, beforeRemoval)
+
+    f.runtime.setActive(true)
+    assert.deepEqual(f.events.at(-1), ['open', replacement.url])
+  }
+})
+
+test('restoration cancels saved notifications with a deleted account and replays valid and legacy routes', () => {
+  const f = fixture(), cancelled = [], queued = []
+  const records = ['removed', 'removed', 'default', undefined].map((accountId, index) => ({
+    owner: { platformId: 'chatgpt', conversationId: 'chat', accountId }, settled: true,
+    task: { id: `task-${index}`, deliveryStatus: 'pending' }
+  }))
+  f.runtime.options.store = { listBackgroundTaskPayloads: () => records.map(record => JSON.stringify(record)) }
+  f.runtime.backgroundTasks.restore = () => {}
+  f.runtime.backgroundTasks.cancelAccountNotifications = (...args) => cancelled.push(['store', ...args])
+  f.runtime.backgroundTaskResults.discardAccount = (...args) => cancelled.push(['queue', ...args])
+  f.runtime.backgroundTaskResults.capture = () => task => queued.push(task.id)
+
+  f.runtime.restoreBackgroundTasks(new Map([['chatgpt', new Set(['default'])]]))
+  assert.deepEqual(cancelled, [['queue', 'chatgpt', 'removed'], ['store', 'chatgpt', 'removed']])
+  assert.deepEqual(queued, ['task-2', 'task-3'])
 })

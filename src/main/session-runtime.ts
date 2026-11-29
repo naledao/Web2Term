@@ -636,9 +636,12 @@ export class SessionRuntime {
       deepseek: options.initialDeepseekWorkspace,
       chatgpt: options.initialChatgptWorkspace
     }
+    const savedAccountIds = new Map<string, Set<string>>()
     for (const platformId of ACCOUNT_PLATFORM_IDS) {
       const raw = workspaceInputs[platformId]
-      const workspace = restorePlatformWorkspace(platformId, raw, listPlatformAccounts(options.store, platformId))
+      const accounts = listPlatformAccounts(options.store, platformId)
+      savedAccountIds.set(platformId, new Set(accounts.map(account => account.id)))
+      const workspace = restorePlatformWorkspace(platformId, raw, accounts)
       if (!raw && options.platform.id === platformId && options.initialUrl) {
         const legacyLocation = platformConversationLocation(platformId, options.initialUrl)
         if (legacyLocation) workspace.locations.set(workspace.accountId, legacyLocation.url)
@@ -980,7 +983,7 @@ export class SessionRuntime {
     if (this.refreshChatGptBackgroundRendering) this.aiOutboundQueue.onChanged(this.refreshChatGptBackgroundRendering)
     const restoredConversation = this.activeEmbed().conversationId
     if (restoredConversation) this.syncAutonomousTask(this.activePlatformId, restoredConversation)
-    this.restoreBackgroundTasks()
+    this.restoreBackgroundTasks(savedAccountIds)
     this.unsubscribeWindowsHelper = options.windowsHelper?.subscribe(() => this.refreshComputerUseCapabilities()) ?? null
     this.unregisterComputerUseTools = options.registerComputerUseTools?.(this.computerUseTool) ?? null
   }
@@ -1016,7 +1019,7 @@ export class SessionRuntime {
    * had not reached the AI is queued once more for its original conversation. A task that
    * settles from here on sends its result as usual.
    */
-  private restoreBackgroundTasks(): void {
+  private restoreBackgroundTasks(savedAccountIds: ReadonlyMap<string, ReadonlySet<string>>): void {
     let items: StoredBackgroundTask[] = []
     try { items = this.options.store.listBackgroundTaskPayloads(this.id).flatMap(raw => parseStoredBackgroundTask(raw) ?? []) }
     catch (error) { console.warn('[background] restore failed:', error instanceof Error ? error.name : 'Error') }
@@ -1030,13 +1033,25 @@ export class SessionRuntime {
     this.backgroundTasks.restore(items, descriptor => this.backgroundTargetFrom(descriptor),
       stored => stored.settled ? undefined
         : this.backgroundTaskResults.capture(stored.owner, () => this.backgroundTargetCurrent(targetFor(stored))))
+    const removedAccounts = new Map<string, { platformId: string; accountId: string }>()
     for (const stored of items) {
+      const { platformId, accountId } = stored.owner
+      if (accountId !== undefined && !savedAccountIds.get(platformId)?.has(accountId)) {
+        removedAccounts.set(JSON.stringify([platformId, accountId]), { platformId, accountId })
+        continue
+      }
       const ready = (): boolean => this.backgroundTargetCurrent(targetFor(stored))
       if (stored.task.creationDeliveryStatus === 'pending') this.backgroundTaskResults.capture(stored.owner, ready, 'created')({ ...stored.task })
       if (!stored.settled && stored.task.startup?.state === 'ready' && [undefined, 'pending'].includes(stored.task.readinessDeliveryStatus)) this.backgroundTaskResults.capture(stored.owner, ready, 'ready')({ ...stored.task })
       if (!stored.settled && stored.task.backgroundOptions?.kind === 'service' && stored.task.startup?.state === 'timeout' && [undefined, 'pending'].includes(stored.task.timeoutDeliveryStatus)) this.backgroundTaskResults.capture(stored.owner, ready, 'startup-timeout')({ ...stored.task })
       if (stored.settled && stored.task.deliveryStatus === 'pending') this.backgroundTaskResults.capture(stored.owner, ready)({ ...stored.task })
     }
+    for (const { platformId, accountId } of removedAccounts.values()) this.cancelBackgroundAccountNotifications(platformId, accountId)
+  }
+
+  private cancelBackgroundAccountNotifications(platformId: string, accountId: string): void {
+    this.backgroundTaskResults.discardAccount(platformId, accountId)
+    this.backgroundTasks.cancelAccountNotifications(platformId, accountId)
   }
 
   /**
@@ -1790,6 +1805,7 @@ export class SessionRuntime {
     const next = this.accountEmbedEntry(platformId, accountId)
     this.embeds.set(platformId, next)
     this.taskCoordinator.clearContext(platformId)
+    const loadPage = activeOnPlatform && (this.active || pendingCompaction !== null || !!previousEmbed?.contents())
     if (this.window) previousEmbed?.destroy(this.window)
     if (activeOnPlatform) {
       this.taskEnded = false
@@ -1802,18 +1818,21 @@ export class SessionRuntime {
       this.deferredCommands.clear()
       this.lastSummaryTaskRunning = false
       this.focusChat.context(platformId, next.conversationId)
-      const embed = this.loadEmbed(platformId)
+      const embed = loadPage ? this.loadEmbed(platformId) : null
       this.applyVisibility()
       this.syncAutonomousTask(platformId, next.conversationId)
       this.refreshComputerUseCapabilities()
-      this.send(IpcChannels.embedState, this.getEmbedState())
-      this.send(IpcChannels.interceptorEvent, embed.getInterceptorStatus())
-      this.send(IpcChannels.questionChatState, null)
+      if (embed) {
+        this.send(IpcChannels.embedState, this.getEmbedState())
+        this.send(IpcChannels.interceptorEvent, embed.getInterceptorStatus())
+        this.send(IpcChannels.questionChatState, null)
+      }
     }
     this.options.onSummaryChanged()
   }
 
   releaseAccount(platformId: AccountPlatformId, accountId: string): void {
+    this.cancelBackgroundAccountNotifications(platformId, accountId)
     const hadLocation = this.accountLocations(platformId).delete(accountId)
     this.conversationTools.clearPlatformAccountDraft(platformId, accountId)
     const accountCompaction = this.compactions.get(accountId)
@@ -4013,7 +4032,8 @@ export class SessionRuntime {
       if (!sameScheduledTarget(current, task.target)) return '等待恢复计划绑定的执行主机和工作目录。'
     } catch (error) { return error instanceof Error ? error.message : '执行目标不可用。' }
     if (this.focusSending || this.focusRevision || this.stoppingTask || this.mailNotifications?.busy || this.toolPromptReads?.busy || this.scheduledTaskTools?.busy || this.runner.hasInFlightWork() || this.backgroundTaskResults.isSending) return '等待当前发送或工具执行结束。'
-    if (!this.promptInjectionEnabled || entry.embed?.getInterceptorStatus().enabled === false || entry.terminalModeEnabled === false) return '等待启用原对话的终端模式和提示词注入。'
+    const terminalModeEnabled = entry.embed?.getInterceptorStatus().enabled ?? entry.terminalModeEnabled
+    if (!this.promptInjectionEnabled || terminalModeEnabled === false) return '等待启用原对话的终端模式和提示词注入。'
     if (this.taskCoordinator.waitingForUser(task.owner.platformId)) return '等待用户回答原任务的问题。'
     const embed = this.loadEmbed(entry.platform.id)
     const page = embed.getState(), status = embed.getInterceptorStatus()

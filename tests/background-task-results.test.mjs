@@ -105,6 +105,32 @@ test('restored cancelled or already confirmed ready notifications are never subm
   assert.equal(f.sends.length, 0)
 })
 
+test('removing an account aborts its submission and drops queued and future notifications for that account only', async t => {
+  const f = fixture(t)
+  const removed = { ...owner, accountId: 'removed-account' }
+  const retained = { ...owner, accountId: 'retained-account' }
+  const notifyRemoved = f.queue.capture(removed)
+  let finish
+  f.outcomes.push(() => new Promise(resolve => { finish = resolve }))
+  notifyRemoved(task({ id: 'sending' }))
+  await f.tick()
+
+  notifyRemoved(task({ id: 'pending' }))
+  f.queue.capture(retained)(task({ id: 'retained' }))
+  f.queue.capture(owner)(task({ id: 'legacy' }))
+  f.queue.discardAccount(removed.platformId, removed.accountId)
+  assert.equal(f.signals[0].aborted, true)
+  notifyRemoved(task({ id: 'late' }))
+  finish('busy')
+  await settle()
+  await f.tick()
+  await f.tick()
+
+  assert.deepEqual(f.sends.map(send => send.accountId), [removed.accountId, retained.accountId, undefined])
+  assert.deepEqual(f.statuses.filter(item => item.status === 'sent').map(item => item.id), ['retained', 'legacy'])
+  assert.deepEqual(f.statuses.filter(item => item.id === 'late').map(item => item.status), ['cancelled'])
+})
+
 test('a service that exits before delivery cannot send an obsolete ready notification', async t => {
   const f = fixture(t), current = readyService()
   f.latest.set(current.id, current)

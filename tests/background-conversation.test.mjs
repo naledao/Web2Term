@@ -27,7 +27,7 @@ function fixture() {
   const state = { conversationId: owner.conversationId, desktop: false, paused: false, human: false, interrupted: 0, wakes: 0, submissions: 0 }
   const cancellations = [], turns = [], sent = [], notes = []
   const embed = { getState: () => ({ conversationId: state.conversationId, isLoading: !!state.loading }), getComputerUsePageEpoch: () => 'page-a',
-    getInterceptorStatus: () => ({ enabled: true, installed: !state.loading, promptInjectionEnabled: true, pendingQuestion: null }) }
+    getInterceptorStatus: () => ({ enabled: state.terminalModeEnabled ?? true, installed: !state.loading, promptInjectionEnabled: true, pendingQuestion: null }) }
   const entry = { platform: { id: owner.platformId }, conversationId: owner.conversationId, embed }
   const runtime = Object.assign(new Runtime(), { id: owner.sessionId, active: true, activePlatformId: owner.platformId,
     disposed: false, taskEnded: false, stoppingTask: false, focusSending: false, promptInjectionEnabled: true, environment: {}, embed,
@@ -56,7 +56,7 @@ function fixture() {
     return 'ok'
   }
   runtime.enqueueUserTask = (text, owner, options) => embed.sendScheduledUser(text, owner.conversationId, options.runId, options.signal, options.current)
-  return { runtime, owner, target, task, run, state, cancellations, turns, sent, notes }
+  return { runtime, owner, target, task, run, state, entry, cancellations, turns, sent, notes }
 }
 
 test('a due run wakes the original page only after owner and host checks and waits for it to be ready', () => {
@@ -74,6 +74,21 @@ test('a due run wakes the original page only after owner and host checks and wai
   assert.equal(f.state.loads, 1)
   assert.deepEqual(f.sent, [])
   f.state.loading = false
+  assert.equal(f.runtime.scheduledTaskReady(f.task, f.run), null)
+})
+
+test('re-enabling terminal mode on a reopened page unblocks scheduled runs', () => {
+  const f = fixture()
+  const reopened = f.entry.embed
+  f.entry.terminalModeEnabled = false
+  f.entry.embed = null
+  assert.match(f.runtime.scheduledTaskReady(f.task, f.run), /终端模式/)
+  assert.equal(f.state.loads, undefined)
+
+  f.entry.embed = reopened
+  f.state.terminalModeEnabled = false
+  assert.match(f.runtime.scheduledTaskReady(f.task, f.run), /终端模式/)
+  f.state.terminalModeEnabled = true
   assert.equal(f.runtime.scheduledTaskReady(f.task, f.run), null)
 })
 

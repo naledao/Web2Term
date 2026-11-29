@@ -24,6 +24,7 @@ interface ResultDeliveryDeps {
 }
 
 const ownerKey = (owner: BackgroundTaskResultOwner): string => JSON.stringify([owner.platformId, owner.conversationId])
+const accountKey = (platformId: string, accountId: string): string => JSON.stringify([platformId, accountId])
 const logExcerpt = (text: string): string => text.length <= 6000 ? text
   : `${text.slice(0, 2000)}\n…[中间日志省略，完整内容见日志文件]…\n${text.slice(-4000)}`
 
@@ -94,6 +95,7 @@ export class BackgroundTaskResults {
   private readonly pending = new Map<string, PendingResult>()
   private readonly known = new Set<string>()
   private readonly generations = new Map<string, number>()
+  private readonly removedAccounts = new Set<string>()
   private timer: ReturnType<typeof setTimeout> | null = null
   private sending = false
   private sendingId: string | null = null
@@ -129,6 +131,7 @@ export class BackgroundTaskResults {
     kind: BackgroundTaskNotificationKind = 'finished'): (task: BackgroundTask) => void {
     const route = { ...owner }
     const key = ownerKey(route)
+    const account = route.accountId === undefined ? null : accountKey(route.platformId, route.accountId)
     const generation = this.generations.get(key) ?? 0
     const cancellationEpoch = this.cancellationEpoch
     return task => {
@@ -137,6 +140,10 @@ export class BackgroundTaskResults {
       const notificationId = `${kind}:${task.id}`
       if (this.disposed || this.known.has(notificationId)) return
       this.known.add(notificationId)
+      if (account !== null && this.removedAccounts.has(account)) {
+        this.deps.onStatus(task.id, 'cancelled', '原 AI 账号已删除，自动回传已取消。后台进程和日志保留。', kind)
+        return
+      }
       if (cancellationEpoch !== this.cancellationEpoch || generation !== (this.generations.get(key) ?? 0) || this.deps.current && !this.deps.current(task, route)) {
         this.report(task.id, kind, 'cancelled')
         return
@@ -160,13 +167,24 @@ export class BackgroundTaskResults {
   cancel(owner: BackgroundTaskResultOwner): void {
     const key = ownerKey(owner)
     this.generations.set(key, (this.generations.get(key) ?? 0) + 1)
-    const entries = [...this.pending].filter(([, entry]) => ownerKey(entry.owner) === key)
-    for (const [id] of entries) this.pending.delete(id)
-    if (entries.some(([id]) => id === this.sendingId)) this.sendAbort?.abort()
-    if (!this.pending.size && this.timer) { clearTimeout(this.timer); this.timer = null }
+    const entries = this.discardPending(route => ownerKey(route) === key)
     let failure: unknown
     for (const [id, entry] of entries) try { this.report(entry.task.id, entry.kind, this.sendingId === id ? 'needs-attention' : 'cancelled') } catch (error) { failure ??= error }
     if (failure) throw failure
+  }
+
+  /** The task manager persists the cancellation for the removed account. */
+  discardAccount(platformId: string, accountId: string): void {
+    this.removedAccounts.add(accountKey(platformId, accountId))
+    this.discardPending(owner => owner.platformId === platformId && owner.accountId === accountId)
+  }
+
+  private discardPending(matches: (owner: BackgroundTaskResultOwner) => boolean): [string, PendingResult][] {
+    const entries = [...this.pending].filter(([, entry]) => matches(entry.owner))
+    for (const [id] of entries) this.pending.delete(id)
+    if (entries.some(([id]) => id === this.sendingId)) this.sendAbort?.abort()
+    if (!this.pending.size && this.timer) { clearTimeout(this.timer); this.timer = null }
+    return entries
   }
 
   cancelAll(): void {

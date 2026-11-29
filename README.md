@@ -69,6 +69,7 @@ flowchart LR
 
 - **项目分组**：创建、编辑和移除项目，将对话拖拽或移动到项目；移除项目后，对话保留并移到“本电脑”列表。项目目录用于新建本机会话，不会把 SSH／Web2Term 目录改成本机路径。
 - **会话持久化**：保存对话名称、模型平台、账号绑定、对话地址、执行记录和远程设备绑定。切换模型保留当前终端及连接；任务执行中限制切换，避免把结果发到其他对话。
+- **网页按需加载**。启动时默认按需加载，打开会话或符合投递条件的后台任务需要时才加载网页。可在侧栏的会话菜单为未选中的空闲会话选择「释放网页内存」，保留登录态、会话记录和终端连接。「设置 → 对话 → 启动时加载对话网页」可改为下次启动时全部加载。
 - **三种视图**：“专注对话”（默认视图）在本地界面组织消息、思考／检索过程、执行记录与工具调用卡片；“原始”显示模型网站；“会话摘要”查看本地保存的对话内容。可在 **设置 → 对话** 中修改默认模型和默认对话视图。
 - **多账号管理、隔离与额度**：ChatGPT、DeepSeek、Gemini 和 Claude 均可在专注对话顶部打开账号管理弹窗，添加带备注的新账号、切换账号或删除非默认账号。每个账号使用独立的 Electron 浏览器分区（`persist:<platform>-<id>`），登录态与会话地址互不干扰；还可将账号标记为“有额度”或“无额度”，供跨账号交接使用。
 - **历史指令**：右侧「控制」面板可查看最近三条命令、问题和工具指令。文件读取支持在原主机重新读取并回传，其他新增的工具指令支持复制原始内容。
@@ -209,7 +210,7 @@ Windows 客户端可以在设备设置中把本机变成一台 PowerShell 远程
 可以直接让 AI 查询、修改或删除当前对话的已有计划，例如“把刚才的任务改为每 6 分钟检查一次，并在邮件里列出新增用户”。AI 查询真实任务编号和版本后修改原计划，不需要删除重建。管理页可暂停、恢复、编辑、删除、立即运行和查看最近运行记录。计划与每次投递记录保存在本机，关闭页签保留计划，重启客户端后恢复。
 
 - **客户端需保持运行。** 退出或休眠期间无法准时投递；重新启动或唤醒后，错过的多个周期合并为最近一次。
-- **投递绑定原工作区、平台、对话、执行主机和目录。** 回到原上下文并启用终端模式、提示词注入及定时任务工具后才可投递；断线、忙碌、未发送草稿或暂停时等待。全局急停只中断 Computer Use，不暂停定时任务投递。
+- **投递绑定原工作区、平台、账号、对话、执行主机和目录。** 符合条件的终端任务可在后台按需加载原网页并投递。涉及桌面操作的任务需选中原工作区。终端模式、提示词注入和定时任务工具须开启，断线、忙碌、有草稿或暂停时等待。全局急停只中断 Computer Use，不暂停定时任务投递。
 - **“已投递”表示任务消息已发送。** AI 的实际执行结果在原对话中查看；提交结果不确定时标记为需要核对，不自动重发。
 
 周期、运行记录和投递条件详见 [定时任务说明](docs/scheduled-tasks.md)。
@@ -359,7 +360,7 @@ web2term autostart disable  # 关闭自启并停止系统服务
 | 设备在线但终端不可用 | 设备是否启用、是否被其他客户端占用、3 个终端名额是否已满，以及终端是否真正创建成功。 |
 | 数据库地址可从远端访问、客户端却连不上 | 数据库工具从客户端电脑发起连接，检查该电脑到服务的网络路径。 |
 | 新版本小工具功能未生效 | 是否已替换二进制并重启旧后台进程／系统服务。 |
-| 定时任务到期未投递 | 客户端是否运行，是否已选中原工作区、平台、账号和对话并恢复原主机与目录；是否存在草稿、忙碌或暂停；查看运行记录中的等待原因。 |
+| 定时任务到期未投递 | 原工作区的平台、账号、对话、主机和目录是否匹配。涉及桌面操作时是否选中了原工作区。查看运行记录中的等待原因，检查是否有草稿、忙碌或暂停。 |
 | 邮件通知未完成 | 收发 QQ 邮箱与 SMTP 授权码是否已保存，是否在任务中启用并选择邮件通知；查看终端结果，并检查收件箱及垃圾邮件箱。结果不确定时先核对邮箱。 |
 
 客户端登录、连接及附件诊断日志写入系统临时目录的 `gpt-login-diag/`，Windows 为 `%TEMP%\gpt-login-diag\`，macOS 通常为 `$TMPDIR/gpt-login-diag/`；错误界面会给出具体路径。小工具登录时直接打印日志位置，运行日志通过 `web2term status` 查询，Linux 通常位于 `/tmp` 或 `TMPDIR` 指定目录。排查时提供相关日志，无需提供含 Token 的 `config.json`。
@@ -469,6 +470,7 @@ Projects group conversations and share supplementary Markdown instructions. Remo
 ### Views, accounts, and skills
 
 - **Three chat views:** **Focus view** (default), **Original** (embedded website), and **Local summary** (configured under **Settings → 对话**).
+- **On-demand page loading.** At startup, chat pages load as needed when you open a conversation or an eligible background task needs its page. Use **释放网页内存** in an inactive conversation’s sidebar menu to unload its idle pages while keeping sign-in, history, and terminal connections. To load all saved conversations on the next launch, choose **全部加载** under **Settings → 对话 → 启动时加载对话网页**.
 - **Multi-account management & isolation:** ChatGPT, DeepSeek, Gemini, and Claude each support adding labeled accounts (`1–40` characters) in Focus view. Each account uses an isolated Electron partition (`persist:<platform>-<id>`) with separate login cookies and session URLs, supports **有额度 / 无额度** (quota) tagging, and allows removing non-default accounts (wiping local storage/cache/auth).
 - **Instruction history:** The Control panel lists the three most recent commands, questions, and tool requests. File reads can be run again on the original host and sent back to the model. Other newly supported tool requests can be copied.
 - **Focus-view model & composer tools:** ChatGPT (model & reasoning effort Instant / Medium / High), Gemini (model & thinking level), and Claude (model incl. More models & effort) can be read and switched in the Focus header; DeepSeek shows fixed model info plus **深度思考** and **智能搜索** toggles beside the attachment button.
@@ -579,7 +581,7 @@ Open **＋ → 定时任务** to save a schedule and a natural-language task, or
 The AI can list, inspect, update, and delete existing plans in the current conversation. It uses the saved plan ID and revision to update the original plan without recreating it. The management tab supports pause/resume, editing, deletion, running immediately, and recent delivery records. Plans and delivery history persist locally across client restarts.
 
 - Keep the client running. After exit or sleep, missed occurrences merge into the latest one when the client resumes.
-- Delivery requires the original workspace, model platform, conversation, execution machine, and directory. Terminal mode, prompt injection, and the scheduled-task tool must be enabled. Busy pages, drafts, disconnections, and pauses hold delivery. A global emergency stop only interrupts Computer Use and does not hold scheduled task delivery.
+- Delivery requires the original workspace, model platform, account, conversation, execution machine, and directory. Eligible terminal tasks can load their chat page and deliver in the background. Tasks involving desktop interaction require the original workspace to be selected. Terminal mode, prompt injection, and the scheduled-task tool must be enabled. Busy pages, drafts, disconnections, and pauses hold delivery. A global emergency stop only interrupts Computer Use and does not hold scheduled task delivery.
 - A sent occurrence confirms delivery of the task message. Check the original conversation for the AI's actual work; uncertain submissions require review and are not automatically sent again.
 
 See the [scheduled-task guide](docs/scheduled-tasks.md) for calendar schedules, management, and delivery conditions.

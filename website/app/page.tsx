@@ -367,7 +367,7 @@ export default function Home() {
               <ArrowIcon />
             </article>
           ))}
-          <p className="model-deck__note"><span className="status-dot" /> 四个平台均默认支持专注对话、多账号独立分区与额度标记，也可随时切换原网页或本地会话摘要，Gemini 使用 Google 账号登录即可。</p>
+          <p className="model-deck__note"><span className="status-dot" /> 四个平台均默认支持专注对话、多账号独立分区与额度标记，也可切换原网页或本地会话摘要。Gemini 使用 Google 账号登录。对话网页默认按需加载，可从侧栏会话菜单释放空闲网页的内存并保留终端连接。</p>
         </div>
       </section>
 
@@ -529,6 +529,7 @@ export default function Home() {
               <li>支持分钟／小时／天间隔、每天、工作日、每周，以及带时区的五段 Cron。</li>
               <li>可暂停、恢复、编辑、删除或立即运行，查看下次时间与最近运行记录。</li>
               <li>计划在本机保存，关闭页签保留计划，重新启动客户端后恢复。</li>
+              <li>符合条件的终端任务可在后台加载原对话并投递。涉及桌面操作时需选中原工作区。</li>
             </ul>
             <a className="text-link" href={SCHEDULED_TASKS_GUIDE_URL} target="_blank" rel="noreferrer">查看定时任务说明 <ArrowIcon /></a>
           </article>

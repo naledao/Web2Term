@@ -198,3 +198,30 @@ test('confirmed readiness and cancelled notifications survive restoration withou
   assert.equal(uncertain.task.readinessDeliveryStatus, 'needs-attention')
   assert.match(uncertain.task.readinessDeliveryMessage, /不会自动重复提交/)
 })
+
+test('account removal persists delivery cancellation and retains logs and uncertain sends', t => {
+  const f = fixture(t)
+  const owners = [
+    { platformId: 'deepseek', conversationId: 'chat-a', accountId: 'removed-account' },
+    { platformId: 'deepseek', conversationId: 'chat-a', accountId: 'retained-account' },
+    { platformId: 'deepseek', conversationId: 'chat-a' },
+    { platformId: 'chatgpt', conversationId: 'chat-a', accountId: 'removed-account' }
+  ]
+  const records = owners.map((owner, index) => ({
+    owner, settled: true, target: f.target.descriptor, messageId: `command-${index}`, identity: '123456789',
+    task: { ...service(), id: `task-${index}`, status: 'completed', exitCode: 0, output: 'final log',
+      conversationId: owner.conversationId, deliveryStatus: 'pending', creationDeliveryStatus: 'sent', readinessDeliveryStatus: 'sending' }
+  }))
+  f.manager.restore(records, () => f.target, () => undefined)
+  f.manager.cancelAccountNotifications('deepseek', 'removed-account')
+
+  const tasks = f.manager.getState().tasks
+  const cancelled = tasks.find(task => task.id === 'task-0')
+  assert.equal(cancelled.deliveryStatus, 'cancelled')
+  assert.match(cancelled.deliveryMessage, /账号已删除/)
+  assert.equal(cancelled.creationDeliveryStatus, 'sent')
+  assert.equal(cancelled.readinessDeliveryStatus, 'needs-attention')
+  assert.equal(cancelled.output, 'final log')
+  assert.ok(tasks.filter(task => task.id !== 'task-0').every(task => task.deliveryStatus === 'pending'))
+  assert.equal(f.saved.at(-1).task.deliveryStatus, 'cancelled')
+})
