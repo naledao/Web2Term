@@ -176,6 +176,9 @@
 .focus-reasoning{margin:4px 0 10px}
 .focus-reasoning>summary{cursor:pointer;padding:3px 0;color:var(--fc-muted)}
 .focus-reasoning .wmde-markdown{font-size:11px;color:var(--fc-muted)}
+.focus-gemini-progress ol{list-style:none;margin:4px 0 0 5px;padding:0 0 0 12px;border-left:1px solid var(--fc-border);color:color-mix(in srgb,var(--fc-text) 76%,var(--fc-bg));line-height:1.55}
+.focus-gemini-progress li{padding:3px 0;overflow-wrap:anywhere}
+.focus-gemini-progress li[aria-current=step]{color:var(--fc-text);font-weight:600}
 .focus-search{margin:8px 0;display:flex;gap:8px;align-items:baseline}
 .focus-search>span{flex:none;font-size:10px}
 .focus-search a{color:var(--fc-accent);overflow-wrap:anywhere}
@@ -232,6 +235,7 @@
 .focus-composer__mode:hover:not(:disabled){border-color:var(--fc-accent)}
 .focus-composer__mode:focus-visible{outline:2px solid var(--fc-accent);outline-offset:2px}
 .focus-composer__mode:disabled{cursor:default;opacity:.6}
+.focus-composer__mode--readonly{background:var(--fc-soft);cursor:default}
 .focus-composer__mode[data-state="unknown"]{border-style:dashed}
 .focus-composer__mode-pending{min-width:1em;text-align:center}
 .focus-composer__modes[data-selection=single]{flex:none;flex-wrap:nowrap;gap:2px;padding:2px;border:1px solid var(--fc-border);border-radius:999px;background:var(--fc-soft)}

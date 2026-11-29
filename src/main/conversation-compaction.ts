@@ -41,11 +41,13 @@ export interface StoredCompaction {
   handoffDelivery: 'none' | 'uncertain' | 'sent'
   handoffAnswer: string | null
   handoffReplyId?: string
+  /** Native mode confirmed on the Gemini handoff page before its first submit. */
+  handoffComposerMode?: 'task'
   targetId: string
   budget?: CompactionBudget
 }
 interface SettingsStore { getSetting(key: string): string | null; setSetting(key: string, value: string): void }
-type Page = Pick<CompactionPage, 'url' | 'available' | 'setViewport' | 'setOwnerVisible' | 'setTheme' | 'read' | 'clearDraft' | 'send' | 'close'>
+type Page = Pick<CompactionPage, 'url' | 'available' | 'setViewport' | 'setOwnerVisible' | 'setTheme' | 'read' | 'clearDraft' | 'selectGeminiTaskMode' | 'send' | 'close'>
 interface Options {
   sessionId: string
   accountId?: string
@@ -120,7 +122,7 @@ function log(job: StoredCompaction): void {
     }
     appendFileSync(logPath, `${new Date().toISOString()} ${JSON.stringify({ jobId: job.state.id, platformId: job.state.owner.platformId,
       generationPlatformId: job.state.generationPlatformId, targetAccountId: job.state.targetAccountId, phase: job.state.phase,
-      sourceDelivery: job.sourceDelivery, handoffDelivery: job.handoffDelivery,
+      sourceDelivery: job.sourceDelivery, handoffDelivery: job.handoffDelivery, handoffComposerMode: job.handoffComposerMode,
       sourceMessages: job.state.sourceMessages, beforeTokens: job.budget?.beforeTokens,
       summaryTokens: job.state.summaryTokens, maxSummaryTokens: job.budget?.maxSummaryTokens,
       hasSummary: job.state.hasSummary, hasTarget: !!job.state.targetSessionId })}\n`, 'utf8')
@@ -162,6 +164,7 @@ export class ConversationCompaction {
           (job.state.phase !== 'ready-to-export' || !!job.state.generationPlatformId && job.state.hasSummary) &&
           typeof job.state.hasSource === 'boolean' && typeof job.state.hasSummary === 'boolean' &&
           ['none', 'uncertain', 'sent'].includes(job.sourceDelivery) && ['none', 'uncertain', 'sent'].includes(job.handoffDelivery) &&
+          (job.handoffComposerMode === undefined || job.handoffComposerMode === 'task' && job.state.owner.platformId === 'gemini' && job.handoffDelivery !== 'none') &&
           typeof job.sourceHash === 'string' && typeof job.summaryHash === 'string' && job.seed?.session?.id === options.sessionId &&
           job.seed.session.platformId === job.state.owner.platformId && job.seed.session.conversationId === job.state.owner.conversationId &&
           (job.sourceUrl === null || !!selectionQuestionConversation(job.state.generationPlatformId ?? job.state.owner.platformId, job.sourceUrl)) &&
@@ -410,11 +413,12 @@ export class ConversationCompaction {
     const deliveryKey = handoff ? 'handoffDelivery' : 'sourceDelivery'
     const urlKey = handoff ? 'handoffUrl' : 'sourceUrl'
     const name = handoff ? 'summary.md' : 'source.md'
+    const needsTaskMode = handoff && platform === 'gemini'
     const page = this.ensurePage(handoff)
     this.update(handoff ? 'importing' : 'opening', handoff
       ? (this.isAccountHandoff ? '正在新账号中创建承接会话…' : '正在压缩对话…')
       : (this.isAccountHandoff ? '正在打开下一个账号生成交接文档…' : this.isExport ? '正在打开生成平台…' : '正在压缩对话…'))
-    let activeMs = 0, readErrors = 0, last = '', stableSince = 0, draftClears = 0
+    let activeMs = 0, readErrors = 0, last = '', stableSince = 0, draftClears = 0, modeAttempts = 0
     for (;;) {
       await this.waitRunnable(signal)
       const started = this.now()
@@ -435,6 +439,15 @@ export class ConversationCompaction {
           } else if (snapshot.ready && snapshot.uploadReady && snapshot.generating === 'idle' && isQuestionChatHome(platform, page.url)) {
             await this.checkedFile(name, handoff ? job.summaryHash : job.sourceHash)
             this.current(signal)
+            if (needsTaskMode) {
+              const outcome = await page.selectGeminiTaskMode()
+              this.current(signal)
+              if (outcome !== 'ok') {
+                // These outcomes guarantee no native click happened. An ambiguous click is never retried here.
+                if ((outcome === 'busy' || outcome === 'unavailable') && ++modeAttempts < 8) { await this.pause(); continue }
+                throw new Error('未确认 Gemini 任务模式，交接摘要还未发送。请点“处理问题”，在新会话选择“任务”，再点“继续检查”。')
+              }
+            }
             this.update(handoff ? 'importing' : 'uploading', handoff
               ? '正在上传交接摘要并发送到新会话…'
               : (this.isAccountHandoff ? '正在向下一个账号发送会话快照…' : '正在向生成平台发送会话快照…'))
@@ -444,11 +457,12 @@ export class ConversationCompaction {
               () => this.canContinue(job), () => {
                 this.current(signal)
                 if (!this.canContinue(job)) throw new Error('原会话当前不可操作。')
+                if (needsTaskMode) job.handoffComposerMode = 'task'
                 job[deliveryKey] = 'uncertain'; this.save()
               }, this.options.sendPageMessage
                 ? (contents, chatPlatform, path, prompt, sendSignal, current, beforeSubmit) => this.options.sendPageMessage!(job.state.owner,
                   contents, chatPlatform, path, prompt, sendSignal, current, beforeSubmit)
-                : undefined)
+                : undefined, needsTaskMode)
             this.current(signal)
             if (result === 'ok') {
               const conversation = selectionQuestionConversation(platform, page.url)

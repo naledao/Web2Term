@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import type { FocusTurn, FocusSegment, FocusPageSnapshot, FocusDelivery, FocusAttachmentInfo, FocusToolCall, FocusToolKind, FocusToolObserver, FocusToolUpdate } from '../shared/focus-chat'
+import type { GeminiFocusProgressReply } from '../shared/focus-chat'
 import type { CommandRecoveryState, InterceptorPageEvent } from '../shared/types'
 import type { FocusToolSkill } from '../shared/focus-skills'
-import { cleanFocusAnswer, cleanFocusUserText, focusReplyParts, supportsFocusView, validFocusToolCall } from '../shared/focus-chat'
+import { cleanFocusAnswer, cleanFocusUserText, focusReplyParts, geminiProgressPart, supportsFocusView, validFocusToolCall } from '../shared/focus-chat'
 
 interface FocusStore {
   listFocusTurns(sessionId: string, platformId: string, conversationId: string): FocusTurn[]
@@ -183,7 +184,12 @@ export class FocusChat {
     if (page.reply.sourceMessageId && entry.turns.some(other =>
       other.segments.some(item => (other !== turn || item.cycle !== entry.cycle) && item.sourceMessageId === page.reply!.sourceMessageId))) return undefined
     const segment = this.segment(entry, turn)
-    const parts = focusReplyParts(page.reply.answer, platformId, page.reply.parts)
+    let parts = focusReplyParts(page.reply.answer, platformId, page.reply.parts)
+    if (platformId === 'gemini' && (!segment.sourceMessageId || segment.sourceMessageId === page.reply.sourceMessageId) &&
+      !parts.some(part => part.progress)) {
+      // The panel can briefly unmount when a response settles or the DOM redraws.
+      parts = [...segment.parts.filter(part => part.progress), ...parts]
+    }
     // A settled Markdown read is authoritative; a late streaming sample cannot replace it.
     if (segment.settled) {
       const settledParts = platformId === 'claude' && !parts.some(part => part.kind === 'reasoning')
@@ -218,6 +224,32 @@ export class FocusChat {
     this.changed(entry, turn)
     this.persist(platformId, entry)
     return undefined
+  }
+
+  /** Backfill completed page progress by native response ID, including after the tool advanced the cycle. */
+  refreshGeminiProgress(conversationId: string, replies: GeminiFocusProgressReply[]): void {
+    const entry = this.entries.get('gemini')
+    if (!entry || entry.conversationId !== conversationId || replies.length === 0) return
+    const byId = new Map(replies.map(reply => [reply.sourceMessageId, reply.progress]))
+    let changed = false
+    for (const turn of entry.turns) {
+      if (turn.supersededBy) continue
+      let turnChanged = false
+      for (const segment of turn.segments) {
+        const progress = segment.sourceMessageId && byId.get(segment.sourceMessageId)
+        if (!progress) continue
+        const previous = segment.parts.find(part => part.progress)
+        if (JSON.stringify(previous?.progress) === JSON.stringify(progress)) continue
+        const next = geminiProgressPart(progress)
+        segment.parts = previous ? segment.parts.map(part => part === previous ? next : part) : [next, ...segment.parts]
+        turnChanged = true
+      }
+      if (turnChanged) {
+        this.changed(entry, turn)
+        changed = true
+      }
+    }
+    if (changed) this.persist('gemini', entry, true)
   }
   settled(platformId: string, messageId: string, text: string, options?: { fallback?: boolean }): void {
     const current = this.live(platformId)

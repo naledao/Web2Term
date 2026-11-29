@@ -36,6 +36,7 @@ const computerUse = load('../src/shared/computer-use.ts', { './computer-use-prot
 const autonomousTasks = load('../src/shared/autonomous-task.ts')
 const notes = load('../src/main/terminal-notes.ts')
 const { ConversationStore } = load('../src/main/db.ts', {
+  '../shared/focus-chat': load('../src/shared/focus-chat.ts'),
   './context-usage-store': load('../src/main/context-usage-store.ts', { '../shared/context-usage': load('../src/shared/context-usage.ts') }),
   './scheduled-task-store': load('../src/main/scheduled-task-store.ts'),
   './computer-action-storage': load('../src/main/computer-action-storage.ts'),

@@ -27,6 +27,7 @@ interface FocusDiagnostic extends FocusEditDiagnostic {
   turnCount?: number
   executionCount?: number
   reasoningCount?: number
+  geminiProgressSteps?: number
   searchCount?: number
   answerLength?: number
   inputLength?: number
@@ -57,7 +58,7 @@ export function writeFocusDiagnostic(owner: FocusOwner, payload: FocusDiagnostic
     if (payload.setting && ['read', 'model', 'effort'].includes(payload.setting)) details.setting = payload.setting
     if (validFocusComposerModeId(payload.composerMode)) details.composerMode = payload.composerMode
     if (typeof payload.active === 'boolean') details.active = payload.active
-    for (const key of ['turnCount', 'executionCount', 'reasoningCount', 'searchCount', 'answerLength', 'inputLength', 'attachmentCount', 'savedAttachmentCount',
+    for (const key of ['turnCount', 'executionCount', 'reasoningCount', 'geminiProgressSteps', 'searchCount', 'answerLength', 'inputLength', 'attachmentCount', 'savedAttachmentCount',
       'groupCount', 'candidateCount', 'originalLength', 'pageTextLength', 'editorTextLength', 'editorStableReads',
       'settleMs', 'requestUserLength', 'requestCount', 'requestSnapshotCount', 'sourceIndex'] as const) {
       if (Number.isSafeInteger(payload[key]) && Number(payload[key]) >= 0) details[key] = Number(payload[key])

@@ -61,7 +61,7 @@ function fixture() {
     queryAll: () => [], isVisibleElement: () => true, focusSendFailureOf: () => null
   })
   context.confirmedInjectionPlans = new Set()
-  for (const name of ['looksLikeReadFilesReply', 'looksLikeQuestionReply', 'looksLikeCommandReply', 'messageIdAttrs', 'messageIdOf', 'focusRowPosition', 'focusReplyAnchor', 'replyIsGenerating', 'focusGenerationState', 'conversationPromptInHistory', 'userPromptInjection', 'reportUserInjection', 'confirmPromptInjection']) context[name] = arrow(name, context)
+  for (const name of ['looksLikeReadFilesReply', 'looksLikeQuestionReply', 'looksLikeCommandReply', 'messageIdAttrs', 'messageIdOf', 'focusRowPosition', 'focusReplyAnchor', 'replyIsGenerating', 'focusGenerationState', 'focusGeminiProgressOf', 'conversationPromptInHistory', 'userPromptInjection', 'reportUserInjection', 'confirmPromptInjection']) context[name] = arrow(name, context)
   return { context, composer, calls, reports, send: method('sendUser', context), snapshot: method('focusSnapshot', context) }
 }
 
@@ -839,6 +839,53 @@ test('Gemini reads thinking outside the answer and pins the reply by its native 
   assert.equal(finished.reply.sourceMessageId, newId)
   assert.equal(finished.reply.answer, '**新回答**')
   assert.deepEqual(Array.from(finished.reply.parts, part => part.text), ['正在整理资料'])
+})
+
+test('Gemini task progress starts before an answer and survives the native collapse', () => {
+  const f = fixture()
+  const rules = GEMINI_PAGE.focus.geminiProgress
+  f.context.PAGE = GEMINI_PAGE
+  f.context.replyRootOf = arrow('replyRootOf', f.context)
+  f.context.isVisibleElement = item => !!item && item.visible !== false
+  f.context.location = { pathname: '/app/0123456789abcdef', href: 'https://gemini.google.com/app/0123456789abcdef' }
+  let done = false
+  const makeStep = (textContent, previous) => ({ textContent, visible: true,
+    parentElement: { classList: { contains: name => name === 'is-history' && previous } } })
+  const steps = []
+  const header = { classList: { contains: name => name === 'done' && done } }
+  const panel = { ...node(3), querySelector: selector => selector === rules.header ? header : null,
+    querySelectorAll: selector => selector === rules.step ? steps : [] }
+  const rows = []
+  const group = { ...node(2), contains: row => rows.includes(row),
+    querySelectorAll: selector => selector === rules.panel ? [panel] : [] }
+  const id = 'message-content-id-r_2222222222222222'
+  const scope = { querySelectorAll: group.querySelectorAll, querySelector: selector => selector === 'message-content' ? rows[0] : null }
+  const answer = { ...node(4, '**最后答复**'), body: '最后答复', id, getAttribute: name => name === 'id' ? id : null,
+    closest: selector => selector === rules.responseScope ? scope : selector === 'model-response' ? group : null, querySelectorAll: () => [] }
+  f.context.queryAllAssistant = () => rows
+  f.context.queryAll = selectors => selectors.includes('model-response') ? [group] : selectors.includes('user-query') ? [node(1)] : []
+  f.context.findStopButton = () => ({})
+
+  const beforeAnswer = f.snapshot()
+  assert.equal(beforeAnswer.reply.sourceMessageId, '')
+  assert.equal(beforeAnswer.reply.parts[0].progress.active, true)
+  assert.equal(beforeAnswer.reply.parts[0].progress.steps.length, 0)
+  steps.push(makeStep('正在梳理计划', true), makeStep('检查布局', false))
+  rows.push(answer)
+  let live = f.snapshot()
+  assert.equal(live.reply.sourceMessageId, id)
+  assert.deepEqual(Array.from(live.reply.parts[0].progress.steps, step => [step.text, step.previous]), [['正在梳理计划', true], ['检查布局', false]])
+  assert.equal(live.geminiProgress.length, 0)
+
+  done = true
+  f.context.findStopButton = () => null
+  steps.forEach(step => { step.visible = false })
+  const settled = f.snapshot()
+  assert.equal(settled.reply.answer, '**最后答复**')
+  assert.equal(settled.geminiProgress[0].sourceMessageId, id)
+  assert.equal(settled.geminiProgress[0].progress.active, false)
+  assert.deepEqual(Array.from(settled.geminiProgress[0].progress.steps, step => step.text), ['正在梳理计划', '检查布局'])
+  assert.equal(f.calls.length, 0)
 })
 
 test('measured send and stop icons identify generation; an unknown spinner stays unknown', () => {

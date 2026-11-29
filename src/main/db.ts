@@ -20,6 +20,7 @@ import { interruptRunningCommands, recoverInterruptedExecutions } from './execut
 import type { StoredFileReadRequest, FileDeliveryStatus } from '../shared/file-requests'
 import { isRecentCommandPayload, recentToolKind } from '../shared/types'
 import type { FocusTurn } from '../shared/focus-chat'
+import { validGeminiFocusProgress } from '../shared/focus-chat'
 import type { AccountPlatformId, PlatformAccount } from '../shared/platform-accounts'
 import type {
   Conversation,
@@ -1238,6 +1239,7 @@ export class ConversationStore {
             typeof segment.answer !== 'string' || typeof segment.settled !== 'boolean' || !Array.isArray(segment.parts) ||
             (segment.fallback !== undefined && typeof segment.fallback !== 'boolean') ||
             segment.parts.some(part => !part || !['reasoning', 'search'].includes(part.kind) || typeof part.text !== 'string' ||
+              (part.progress !== undefined && (part.kind !== 'reasoning' || !validGeminiFocusProgress(part.progress))) ||
               (part.url !== undefined && (typeof part.url !== 'string' || !/^https?:\/\//.test(part.url)))))) return []
         turn.executionCycles ??= {}
         return [turn]

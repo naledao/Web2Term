@@ -115,7 +115,7 @@ export function estimateFocusConversation(input: {
       if (segment.sourceMessageId && counted.has(segment.sourceMessageId)) continue
       if (segment.sourceMessageId) counted.add(segment.sourceMessageId)
       for (const part of segment.parts) {
-        const usage = estimateFocusText(part.text)
+        const usage = estimateFocusText(part.progress ? part.progress.steps.map(step => step.text).join('\n') : part.text)
         visibleReasoning.estimatedTokens += usage.estimatedTokens; visibleReasoning.characters += usage.characters
       }
       if (!segment.sourceMessageId || !executions.has(segment.sourceMessageId) && !requests.has(segment.sourceMessageId)) {

@@ -27,7 +27,7 @@ import { supportsSelectionQuestion } from '../shared/deepseek-question'
 import type { QuestionChatAction, QuestionChatState, SelectionQuestionDraft } from '../shared/deepseek-question'
 import type { SavedQuestionContextReader } from '../shared/deepseek-context-markdown'
 import { validFocusModelSettingDiagnostic, type FocusPageSnapshot, type FocusSendOutcome, type FocusAttachmentInfo, type FocusComposerModeId, type FocusEditDiagnostic, type FocusModelSettingsRequest, type FocusModelSettingsResult, type GeminiComposerMode } from '../shared/focus-chat'
-import { focusInterceptorPage, supportsFocusView, validFocusComposerModes, validFocusModelSettings, validFocusSendFailure, validGeminiComposerMode } from '../shared/focus-chat'
+import { focusInterceptorPage, supportsFocusView, validFocusComposerModes, validFocusModelSettings, validFocusSendFailure, validGeminiComposerMode, validGeminiFocusProgress } from '../shared/focus-chat'
 import { sendPageFiles } from './page-files'
 import { sendQuestionChatAttachment } from './question-chat-send'
 import { writeRawSendDiagnostic } from './raw-send-log'
@@ -837,6 +837,7 @@ export class ChatGptEmbed {
      * long load, which on a cold start is the several seconds the splash is up.
      */
     contents.on('dom-ready', () => {
+      this.geminiFocusHome = { chosen: false }
       this.keepRenderingWhileHidden()
       void this.installTheme()
       void this.installSelectionQuestion()
@@ -863,7 +864,11 @@ export class ChatGptEmbed {
       this.publishState()
       this.captureCurrentConversation()
     })
-    contents.on('did-navigate-in-page', () => {
+    contents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
+      const choice = this.platform.page.focus?.composerModeChoice
+      if (isMainFrame && choice && !new RegExp(choice.pathPattern).test(new URL(url).pathname)) {
+        this.geminiFocusHome = { chosen: false }
+      }
       this.keepRenderingWhileHidden()
       this.publishState()
       this.captureCurrentConversation()
@@ -1627,9 +1632,13 @@ export class ChatGptEmbed {
         typeof raw.reply.answer !== 'string' || raw.reply.answer.length > 250000 || !Array.isArray(raw.reply.parts) ||
         raw.reply.parts.length > 50 || raw.reply.parts.some(part => !part || !['reasoning', 'search'].includes(part.kind) ||
           typeof part.text !== 'string' || part.text.length > 50000 ||
+          (part.progress !== undefined && (this.platform.id !== 'gemini' || part.kind !== 'reasoning' || !validGeminiFocusProgress(part.progress))) ||
           (part.url !== undefined && (typeof part.url !== 'string' || !/^https?:\/\//.test(part.url) || part.url.length > 2000))))) return null
       if (raw.smartReplies !== undefined && (!Array.isArray(raw.smartReplies) || raw.smartReplies.length > 8 || raw.smartReplies.some(reply =>
         !reply || typeof reply.sourceMessageId !== 'string' || reply.sourceMessageId.length > 160 || typeof reply.answer !== 'string' || reply.answer.length > 250000))) return null
+      if (raw.geminiProgress !== undefined && (this.platform.id !== 'gemini' || !Array.isArray(raw.geminiProgress) || raw.geminiProgress.length > 24 ||
+        raw.geminiProgress.some(reply => !reply || typeof reply.sourceMessageId !== 'string' || !reply.sourceMessageId ||
+          reply.sourceMessageId.length > 512 || !validGeminiFocusProgress(reply.progress) || reply.progress.active))) return null
       if (raw.composerModes !== undefined && !validFocusComposerModes(raw.composerModes)) return null
       if (raw.composerMode !== undefined && (this.platform.id !== 'gemini' || !validGeminiComposerMode(raw.composerMode))) return null
       if (raw.modelSettings !== undefined && !validFocusModelSettings(raw.modelSettings)) return null
@@ -1672,10 +1681,26 @@ export class ChatGptEmbed {
     }
   }
 
-  async setFocusComposerMode(id: FocusComposerModeId, active: boolean): Promise<FocusSendOutcome> {
+  /** One default selection per Gemini home visit, including across Focus/Original toggles. */
+  private geminiFocusHome = { chosen: false }
+
+  needsDefaultGeminiFocusMode(page: FocusPageSnapshot): boolean {
+    if (this.geminiFocusHome.chosen) return false
+    if (page.composerMode === 'task') {
+      this.geminiFocusHome.chosen = true
+      return false
+    }
+    return page.ready && !page.waiting && !page.nativeDraft && !page.sendFailure && page.generating === 'idle' &&
+      page.composerModes?.some(mode => mode.id === 'task' && !mode.disabled) === true
+  }
+
+  async setFocusComposerMode(id: FocusComposerModeId, active: boolean, automatic = false): Promise<FocusSendOutcome> {
     const contents = this.focusPage()
     if (!contents || !this.platform.page.focus?.composerModes || this.focusEditToken) return 'unavailable'
     const url = contents.getURL()
+    const geminiHome = this.platform.page.focus.composerModeChoice ? this.geminiFocusHome : null
+    if (automatic && (!geminiHome || geminiHome.chosen || contents.isLoadingMainFrame())) return 'unavailable'
+    if (geminiHome) geminiHome.chosen = true
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
       const result = await Promise.race([
@@ -1684,6 +1709,8 @@ export class ChatGptEmbed {
         new Promise<string>(resolve => { timer = setTimeout(() => resolve('unknown'), 3500) })
       ])
       if (contents.isDestroyed() || contents.getURL() !== url) return 'cancelled'
+      // Retry only when the native adapter reports that it did not click.
+      if (automatic && geminiHome && (result === 'busy' || result === 'unavailable')) geminiHome.chosen = false
       return ['ok', 'busy', 'unavailable', 'invalid', 'unknown', 'cancelled'].includes(result) ? result : 'unknown'
     } catch { return 'unknown' }
     finally { if (timer) clearTimeout(timer) }

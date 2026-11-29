@@ -2886,6 +2886,23 @@
     return focusModelCache?.path === location.pathname ? focusModelCache.composerMode : undefined
   }
 
+  const focusGeminiProgressOf = (scope, rules) => {
+    if (!scope) return null
+    const panels = [...scope.querySelectorAll(rules.panel)].filter(isVisibleElement)
+    if (panels.length !== 1) return null
+    const panel = panels[0], header = panel.querySelector(rules.header)
+    if (!isVisibleElement(header)) return null
+    const active = !header.classList.contains('done')
+    // Completed steps are present even behind Gemini's own disclosure. Read
+    // only that list, which the user can reveal, without opening its panel.
+    const steps = [...panel.querySelectorAll(rules.step)].slice(-40).flatMap(node => {
+      if (active && !isVisibleElement(node)) return []
+      const text = collapse(node.textContent).slice(0, 500)
+      return text ? [{ text, previous: node.parentElement.classList.contains('is-history') }] : []
+    })
+    return active || steps.length ? { panel, progress: { active, steps } } : null
+  }
+
   const findComposerControl = (selectors) => {
     // After returning home ChatGPT can retain an older disabled send button.
     // The user's 2026-10-06 failure found that button while the active toolbar's
@@ -8067,6 +8084,17 @@
       if (focusEditing) return { path: location.pathname, ready: !!composer, nativeDraft: false, waiting: true, generating: 'unknown', reply: null, smartReplies, composerModes, composerMode, modelSettings, modelSettingsReady }
       const generating = focusGenerationState()
       const rows = queryAllAssistant().filter(node => isAssistantTurn(node))
+      const progressRules = rules.geminiProgress
+      const progressByReply = new Map()
+      if (progressRules) {
+        for (const row of rows.slice(-24)) {
+          const scope = row.closest(progressRules.responseScope)
+          const id = messageIdOf(row)
+          if (!scope || !id || !isVisibleElement(row) || scope.querySelector('message-content') !== row) continue
+          const current = focusGeminiProgressOf(scope, progressRules)
+          if (current) progressByReply.set(id, current)
+        }
+      }
       let node = focusReplyPosition === null ? latestReplyNode(rows) :
         rows.find(item => focusReplyAnchor(item) === focusReplyPosition)
       if (!node || (focusReplyPosition === null && turnKeyOf(node) === focusReplyBaseline)) node = null
@@ -8111,15 +8139,19 @@
         const answer = node ? replyRootOf(node) : null
         // Reasoning may live beside the turn rather than in it (ChatGPT's activity block).
         const reasoningRoot = pending || (rules.reasoningScopeSelector ? node.closest(rules.reasoningScopeSelector) || node : node)
+        const progress = progressRules && (node ? progressByReply.get(messageIdOf(node)) : focusGeminiProgressOf(pending, progressRules))
         const thoughts = [...new Set(rules.reasoningSelectors.flatMap(selector => [...reasoningRoot.querySelectorAll(selector)]))]
-          .filter(thought => !answer || (thought !== answer && !answer.contains(thought) && !thought.contains(answer)))
+          .filter(thought => (!answer || (thought !== answer && !answer.contains(thought) && !thought.contains(answer))) &&
+            (!progress || (!progress.panel.contains(thought) && !thought.contains(progress.panel))))
         // A pending group also holds the user's own message: its links are not sources.
         const sources = node ? [...node.querySelectorAll('a[href]')].filter(link =>
           !answer?.contains(link) && !thoughts.some(thought => thought.contains(link))) : []
         const ordered = [...thoughts.map(element => ({ kind: 'reasoning', element })),
+          ...(progress ? [{ kind: 'reasoning', element: progress.panel, progress: progress.progress }] : []),
           ...sources.map(element => ({ kind: 'search', element }))]
           .sort((a, b) => a.element.compareDocumentPosition(b.element) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1)
         const parts = ordered.slice(0, 50).flatMap(part => {
+          if (part.progress) return [{ kind: 'reasoning', text: '思考进度', progress: part.progress }]
           const text = part.kind === 'reasoning' ? readReplyMarkdown(part.element) : String(part.element.innerText || '').trim()
           if (!text.trim()) return []
           if (part.kind === 'reasoning') return [{ kind: part.kind, text: text.slice(0, 50000) }]
@@ -8134,9 +8166,11 @@
         reply = { sourceMessageId: node ? turnKeyOf(node) : '', parts,
           answer: answerReady && !protocolReply(readReplyText(node), node) ? markdownOf(node).slice(0, 250000) : '' }
       }
+      const geminiProgress = progressRules ? [...progressByReply].flatMap(([sourceMessageId, { progress }]) =>
+        progress.active ? [] : [{ sourceMessageId, progress }]) : undefined
       const historyDraft = !!rules.edit && queryAll([rules.edit.editorSelector]).some(isVisibleElement)
       return { path: location.pathname, ready: !!composer, nativeDraft: historyDraft || (!!composer && collapse(readComposer(composer)) !== ''),
-        waiting: state.awaitingReplySince !== 0 || state.programmatic, generating, reply, smartReplies, composerModes, composerMode, modelSettings, modelSettingsReady, sendFailure }
+        waiting: state.awaitingReplySince !== 0 || state.programmatic, generating, reply, smartReplies, geminiProgress, composerModes, composerMode, modelSettings, modelSettingsReady, sendFailure }
     },
 
     async recoverCommand(token, generation, allowSend, manual = false, expectedMessageId = null) {

@@ -1,13 +1,20 @@
 import type { JSX } from 'react'
 import { FOCUS_COMPOSER_MODES, GEMINI_FOCUS_COMPOSER_MODES } from '@shared/focus-chat'
-import type { FocusComposerMode, FocusComposerModeId } from '@shared/focus-chat'
+import type { FocusComposerMode, FocusComposerModeId, GeminiComposerMode } from '@shared/focus-chat'
 
-export default function FocusComposerModes({ platformId, modes, disabled, pending, onChange }: {
+export default function FocusComposerModes({ platformId, modes, disabled, pending, lockedMode, onChange }: {
   platformId: 'deepseek' | 'gemini'
   modes: FocusComposerMode[]; disabled: boolean; pending: FocusComposerModeId | null
+  lockedMode?: GeminiComposerMode | null
   onChange(id: FocusComposerModeId, active: boolean): void
 }): JSX.Element {
   const choice = platformId === 'gemini'
+  if (choice && lockedMode !== undefined) {
+    const mode = GEMINI_FOCUS_COMPOSER_MODES.find(option => option.id === lockedMode)
+    return <span className="focus-composer__mode focus-composer__mode--readonly" title="发送第一条消息后，会话模式已锁定">
+      {mode ? `${mode.label}模式` : '模式待确认'}
+    </span>
+  }
   const options = choice ? GEMINI_FOCUS_COMPOSER_MODES : FOCUS_COMPOSER_MODES
   return <div className="focus-composer__modes" data-selection={choice ? 'single' : undefined}
     role="group" aria-label={choice ? 'Gemini 会话模式' : 'DeepSeek 回答模式'}>

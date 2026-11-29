@@ -160,7 +160,7 @@ function fixture(t, settings = new Map(), settingsOptions = {}) {
     (scopeAccountId ? ':' + scopeAccountId : '')
   const directory = mkdtempSync(join(tmpdir(), 'web2term-compaction-test-'))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
-  const calls = [], records = new Map(), created = [], pages = [], openings = []
+  const calls = [], modeSelections = [], records = new Map(), created = [], pages = [], openings = []
   let clock = settingsOptions.initialTime ?? 1_000, failTarget = settingsOptions.failTarget === true
   const options = { sessionId: owner.sessionId, directory, accountId: subjectOwner.accountId, claudeAccountId: subjectOwner.claudeAccountId,
     store: { getSetting: key => settings.get(key) ?? null,
@@ -176,6 +176,13 @@ function fixture(t, settings = new Map(), settingsOptions = {}) {
       const page = { url, visible: false, available: true, draft: !!settingsOptions.draft, clears: 0,
         close() { this.available = false; this.visible = false }, setTheme() {}, setOwnerVisible(value) { this.visible = value },
         async clearDraft() { this.clears++; if (settingsOptions.draft === 'stuck') return false; this.draft = false; return true },
+        async selectGeminiTaskMode() {
+          assert.equal(platform, 'gemini')
+          assert.equal(this.draft, false)
+          const result = settingsOptions.modeOutcome?.(modeSelections.length) ?? 'ok'
+          modeSelections.push({ page: this, result })
+          return result
+        },
         setViewport(_bounds, visible) { this.visible = visible },
         async read(marker) {
           if (pendingUrl && ++routeReads === settingsOptions.routeDelayReads) {
@@ -199,6 +206,11 @@ function fixture(t, settings = new Map(), settingsOptions = {}) {
           const stored = JSON.parse(settings.get(settingsKey))
           const delivery = handoff ? stored.handoffDelivery : stored.sourceDelivery
           assert.equal(delivery, 'uncertain', 'dispatch intent is durable before a page submit')
+          if (platform === 'gemini' && handoff) {
+            assert.equal(modeSelections.at(-1).page, this)
+            assert.equal(modeSelections.at(-1).result, 'ok')
+            assert.equal(stored.handoffComposerMode, 'task')
+          }
           calls.push({ handoff, content, prompt })
           const base = { deepseek: 'https://chat.deepseek.com/a/chat/s/', chatgpt: 'https://chatgpt.com/c/',
             gemini: 'https://gemini.google.com/app/', claude: 'https://claude.ai/chat/' }[platform]
@@ -225,7 +237,7 @@ function fixture(t, settings = new Map(), settingsOptions = {}) {
     } }
   let service = new ConversationCompaction(options)
   t.after(() => service.dispose())
-  return { directory, options, records, calls, settings, created, pages, openings, owner: subjectOwner, get service() { return service },
+  return { directory, options, records, calls, modeSelections, settings, created, pages, openings, owner: subjectOwner, get service() { return service },
     async start(generationPlatformId, generationAccountId, targetAccountId, targetOwner = subjectOwner) {
       const snapshot = source(), initial = seed()
       return service.start(targetOwner, async () => ({
@@ -620,10 +632,30 @@ test('Gemini compaction waits through late chat routes and their temporary unrea
   await f.start()
   assert.equal((await settled(f)).phase, 'completed')
   assert.deepEqual(f.calls.map(call => call.handoff), [false, true])
+  assert.equal(f.modeSelections.length, 1, 'only the continuation uses Task mode')
   assert.ok(f.options.now() - started > 90_000, 'each new chat URL arrived more than 30 seconds after submit')
   const stored = JSON.parse(f.settings.get('conversationCompaction:' + f.owner.sessionId))
   assert.equal(stored.sourceUrl, 'https://gemini.google.com/app/1111111111111111')
   assert.equal(stored.handoffUrl, 'https://gemini.google.com/app/2222222222222222')
+  assert.equal(stored.handoffComposerMode, 'task')
+})
+
+test('Gemini handoff waits for native mode controls and keeps the saved summary if selection is unconfirmed', async t => {
+  const f = fixture(t, new Map(), { platformId: 'gemini', conversationId: 'fedcba9876543210',
+    modeOutcome: index => ['unavailable', 'unknown', 'ok'][index] })
+  await f.start()
+  const failure = await settled(f)
+  assert.equal(failure.phase, 'failed')
+  assert.equal(failure.hasSummary, true)
+  assert.match(failure.message, /未确认 Gemini 任务模式/)
+  assert.deepEqual(f.modeSelections.map(selection => selection.result), ['unavailable', 'unknown'])
+  assert.deepEqual(f.calls.map(call => call.handoff), [false])
+  const stored = JSON.parse(f.settings.get('conversationCompaction:' + f.owner.sessionId))
+  assert.equal(stored.handoffDelivery, 'none')
+  assert.equal(stored.handoffComposerMode, undefined)
+  await f.service.resume(f.owner)
+  assert.equal((await settled(f)).phase, 'completed')
+  assert.deepEqual(f.calls.map(call => call.handoff), [false, true])
 })
 
 test('Gemini refusals wait for a corrected reply in the same phase without submitting again', async t => {

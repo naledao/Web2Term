@@ -180,7 +180,7 @@ const modelPlatforms = [
     id: 'gemini',
     name: 'Gemini',
     icon: '/models/gemini.svg',
-    detail: '专注对话 · 对话与任务模式 · 当前及每周用量 · 多账号隔离',
+    detail: '对话与任务模式 · 思考进度 · 当前及每周用量 · 多账号隔离',
     tone: 'violet',
   },
   {

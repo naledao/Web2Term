@@ -36,7 +36,7 @@ const turn = (id, userMessageId, userText = id) => ({ id, userMessageId, userTex
   segments: [{ cycle: 0, sourceMessageId: id + ':answer', answer: '回答', parts: [], settled: true }], executionIds: [], deliveries: {} })
 const job = (source = physicalA, target = physicalC, id = jobOne, platformId = 'chatgpt') => ({ version: 1,
   state: { id, owner: owner(source, platformId), hasSummary: true, createdAt: 200, targetSessionId: 'workspace' },
-  handoffUrl: platformId === 'chatgpt' ? 'https://chatgpt.com/c/' + target : 'https://chat.deepseek.com/a/chat/s/' + target,
+  handoffUrl: ({ chatgpt: 'https://chatgpt.com/c/', deepseek: 'https://chat.deepseek.com/a/chat/s/', gemini: 'https://gemini.google.com/app/' })[platformId] + target,
   handoffAnswer: '已接收，等待下一条消息。', handoffReplyId: 'native:' + id,
   seed: { session: { title: '原来的标题' }, preferences: { fileReadingEnabled: true } } })
 function fixture() {
@@ -205,7 +205,7 @@ test('account-handoff continuity retains source and target account metadata acro
 })
 
 // Exercise actual SessionRuntime adoption/output methods without constructing Electron.
-const { focusOwnerAccountId } = load('src/shared/focus-chat.ts')
+const { focusOwnerAccountId, geminiComposerModeKey } = load('src/shared/focus-chat.ts')
 const { DEFAULT_PLATFORM_ACCOUNT_ID, supportsPlatformAccounts } = load('src/shared/platform-accounts.ts')
 const runtimePath = resolve(root, 'src/main/session-runtime.ts'), runtimeText = readFileSync(runtimePath, 'utf8')
 const ast = ts.createSourceFile(runtimePath, runtimeText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
@@ -223,7 +223,7 @@ function runtimeFixture() {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
   }).outputText).runInNewContext({
     exports, selectionQuestionConversation, IpcChannels: { embedState: 'state' },
-    focusOwnerAccountId, supportsPlatformAccounts, DEFAULT_PLATFORM_ACCOUNT_ID,
+    focusOwnerAccountId, geminiComposerModeKey, supportsPlatformAccounts, DEFAULT_PLATFORM_ACCOUNT_ID,
     listPlatformAccounts: () => accounts.map(item => ({ ...item })),
     setPlatformAccountQuota: (_store, _platformId, id, hasQuota) => {
       const found = accounts.find(item => item.id === id)
@@ -270,6 +270,24 @@ test('runtime reuses the same workspace and persists target before navigation; p
   assert.equal(state.isLoading, true)
   assert.equal(f.runtime.adoptCompaction(job(), '# 摘要'), 'workspace')
   assert.equal(f.calls.filter(call => call[0] === 'navigate').length, 1)
+})
+
+test('adopting a Gemini handoff remembers confirmed Task mode for the target conversation and account', () => {
+  const source = 'aaaaaaaaaaaaaaaa', target = 'cccccccccccccccc'
+  for (const switchAccount of [false, true]) {
+    const f = runtimeFixture()
+    f.runtime.activePlatformId = 'gemini'
+    f.entry.conversationId = source
+    f.entry.url = 'https://gemini.google.com/app/' + source
+    const handoff = job(source, target, jobOne, 'gemini')
+    const accountId = switchAccount ? f.accounts[1].id : undefined
+    if (accountId) handoff.state.targetAccountId = accountId
+    handoff.handoffComposerMode = 'task'
+    assert.equal(f.runtime.adoptCompaction(handoff, '# 摘要'), 'workspace')
+    assert.equal(f.settings.get(geminiComposerModeKey(accountId, target)), 'task')
+    assert.equal(f.settings.has(geminiComposerModeKey(accountId, source)), false)
+    if (accountId) assert.equal(f.settings.has(geminiComposerModeKey(undefined, target)), false)
+  }
 })
 
 test('only trusted inherited execution outputs can be read through the new conversation', () => {

@@ -698,16 +698,19 @@ test('new documents and client-side navigation keep the hidden view painting wit
     ts.forEachChild(node, visit)
   }
   visit(file)
-  const settings = [], context = createContext({})
+  const settings = [], context = createContext({ URL })
   const keepRendering = actual('keepRenderingWhileHidden', context, true, path)
-  const embed = { liveContents: () => ({ setBackgroundThrottling: value => settings.push(value) }),
+  const embed = { platform: { page: GEMINI_PAGE }, geminiFocusHome: { chosen: true },
+    liveContents: () => ({ setBackgroundThrottling: value => settings.push(value) }),
     installInterceptor() {}, installTheme() {}, installSelectionQuestion() {}, publishState() {}, captureCurrentConversation() {},
     dismissSelectionQuestion() {} }
   embed.keepRenderingWhileHidden = () => keepRendering.call(embed)
   context.embed = embed
   for (const event of ['dom-ready', 'did-finish-load', 'did-navigate-in-page']) {
     assert.ok(handlers.has(event), event)
-    new Script('(function () { (' + handlers.get(event).getText(file) + ')() }).call(embed)').runInContext(context)
+    new Script('(function () { (' + handlers.get(event).getText(file) + ')(null, "https://gemini.google.com/app/0123456789abcdef", true) }).call(embed)').runInContext(context)
+    if (event === 'dom-ready' || event === 'did-navigate-in-page') assert.equal(embed.geminiFocusHome.chosen, false)
+    embed.geminiFocusHome.chosen = true
   }
   assert.deepEqual(settings, [false, false, false])
 })

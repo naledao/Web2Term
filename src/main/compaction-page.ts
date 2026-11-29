@@ -2,8 +2,9 @@ import { WebContentsView, shell } from 'electron'
 import type { BrowserWindow } from 'electron'
 import type { ChatPlatform } from '../shared/platforms'
 import { focusInterceptorPage } from '../shared/focus-chat'
+import type { FocusSendOutcome } from '../shared/focus-chat'
 import type { AppTheme, EmbedBounds } from '../shared/types'
-import { questionChatBounds } from '../shared/deepseek-question'
+import { isQuestionChatHome, questionChatBounds } from '../shared/deepseek-question'
 import { questionPageCall } from './question-chat-page'
 import { sendQuestionChatAttachment } from './question-chat-send'
 import interceptorSource from './injected/send-interceptor.js?raw'
@@ -119,13 +120,31 @@ export class CompactionPage {
     if (this.disposed || contents.isDestroyed() || this.configuredUrl !== this.url) return false
     return await questionPageCall<boolean>(contents, 'window.__cmdTerminalInterceptor?.compactionClearDraft() === true') === true
   }
+  async selectGeminiTaskMode(): Promise<FocusSendOutcome> {
+    const contents = this.view.webContents
+    const url = this.url
+    if (this.disposed || this.platform.id !== 'gemini' || this.configuredUrl !== url || !isQuestionChatHome('gemini', url)) return 'unavailable'
+    const path = new URL(url).pathname
+    try {
+      const result = await questionPageCall<unknown>(contents, `window.__cmdTerminalInterceptor?.setComposerMode('task', true, ${JSON.stringify(path)}) ?? 'unavailable'`)
+      if (this.disposed || this.url !== url || this.configuredUrl !== url) return 'cancelled'
+      return result === 'ok' || result === 'busy' || result === 'unavailable' || result === 'cancelled' ? result : 'unknown'
+    } catch { return 'unknown' }
+  }
   send(path: string, prompt: string, signal: AbortSignal, isCurrent: () => boolean, beforeSubmit: () => void,
     queuedSend?: (contents: Electron.WebContents, platform: ChatPlatform, path: string, prompt: string, signal: AbortSignal,
-      isCurrent: () => boolean, beforeSubmit: () => void) => ReturnType<typeof sendQuestionChatAttachment>): ReturnType<typeof sendQuestionChatAttachment> {
+      isCurrent: () => boolean, beforeSubmit: () => void) => ReturnType<typeof sendQuestionChatAttachment>,
+    taskModeConfirmed = false): ReturnType<typeof sendQuestionChatAttachment> {
+    const url = this.url
+    const submit = taskModeConfirmed ? () => {
+      // If the pending worker reloaded, its Gemini mode must be confirmed again before a new send.
+      if (this.disposed || this.url !== url || this.configuredUrl !== url) throw new Error('Gemini 承接页面已变化。')
+      beforeSubmit()
+    } : beforeSubmit
     if (queuedSend) return queuedSend(this.view.webContents, this.platform, path, prompt, signal,
-      () => this.available && isCurrent(), beforeSubmit)
+      () => this.available && isCurrent(), submit)
     return sendQuestionChatAttachment(this.view.webContents, this.platform, path, prompt, signal,
-      () => this.available && isCurrent(), beforeSubmit, 'unlimited', true)
+      () => this.available && isCurrent(), submit, 'unlimited', true)
   }
   close(): void {
     if (this.disposed) return

@@ -101,6 +101,26 @@ const page = (id, answer, parts = []) => ({ path: '/a/chat/s/chat-1', ready: tru
   waiting: true, generating: 'active', reply: { sourceMessageId: id, answer, parts } })
 const onlyTurn = chat => chat.turns('deepseek', 'chat-1')[0]
 
+test('Gemini progress stays with its response when the native panel disappears and the tool advances the cycle', () => {
+  const { chat, store } = fixture()
+  const turnId = chat.begin('gemini', 'chat-1', '检查布局')
+  const live = { active: true, steps: [{ text: '读取文件', previous: false }] }
+  const completed = { active: false, steps: [{ text: '读取文件', previous: true }, { text: '完成', previous: true }] }
+  const token = chat.token('gemini')
+  chat.snapshot('gemini', token, page('response-1', '', [shared.geminiProgressPart(live)]))
+  chat.snapshot('gemini', token, page('response-1', ''))
+  assert.deepEqual(clone(chat.turns('gemini', 'chat-1')[0].segments[0].parts[0].progress), live)
+  chat.command('gemini', 'response-1', true)
+  chat.rawSent('gemini')
+  chat.snapshot('gemini', chat.token('gemini'), page('response-2', '最终答复'))
+  chat.refreshGeminiProgress('other-chat', [{ sourceMessageId: 'response-1', progress: completed }])
+  assert.deepEqual(clone(chat.turns('gemini', 'chat-1')[0].segments[0].parts[0].progress), live)
+  chat.refreshGeminiProgress('chat-1', [{ sourceMessageId: 'response-1', progress: completed }])
+  const reopened = new FocusChat('workspace-1', store).turns('gemini', 'chat-1').find(turn => turn.id === turnId)
+  assert.deepEqual(clone(reopened.segments[0].parts[0].progress), completed)
+  assert.equal(reopened.segments[1].parts.length, 0)
+})
+
 test('unexecuted malformed requests are persisted outside the shell queue with actionable recovery state', () => {
   const { chat, store } = fixture()
   chat.begin('deepseek', 'chat-1', '登录 GitHub')

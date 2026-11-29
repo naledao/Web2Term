@@ -2477,7 +2477,7 @@ export default function App({ sessionId, sessionKind, initialSshDialogOpen = fal
             <div className={'stage__view' + (isFocusView ? '' : ' stage__view--leaving')}>
             <FocusChatView key={accountScope ? transcriptScrollKey + ':' + accountScope : transcriptScrollKey}
               owner={focusOwner} theme={theme} viewConversationId={embed.viewConversationId ?? conversationId}
-              visible={chatSurfaceVisible} messages={conversationMessages} messagesReady={conversationMessagesReady}
+              visible={isFocusView && chatSurfaceVisible} messages={conversationMessages} messagesReady={conversationMessagesReady}
               dialogContainer={appContainer?.closest<HTMLElement>('.workspace') ?? appContainer}
               needsAnswer={!!pendingQuestion}
               taskRunning={taskRunning}

@@ -74,7 +74,7 @@ flowchart LR
 - **历史指令**：右侧「控制」面板可查看最近三条命令、问题和工具指令。文件读取支持在原主机重新读取并回传，其他新增的工具指令支持复制原始内容。
 - **专注对话增强**：
   - **模型与回答设置**：ChatGPT（模型与推理强度 Instant / Medium / High）、Gemini（模型与思考等级 低 / 中 / 高）和 Claude（模型含更多模型子菜单与思考强度）支持在专注对话顶部读取与切换；DeepSeek 顶部展示固定模型信息，并在附件旁提供“深度思考”和“智能搜索”开关。
-  - **Gemini 模式与用量**：新会话可在输入框切换「对话」和「任务」。任务模式隐藏思考强度。专注对话顶部显示当前账号的当前用量、每周限额和重置时间，支持手动刷新。
+  - **Gemini 模式与用量**：专注视图的新会话默认使用「任务」，发送第一条消息前可在输入框切换到「对话」，之后在附件旁显示当前模式。任务模式隐藏思考强度，处理时可在专注视图查看思考进度，回复后也可展开回看。顶部显示当前账号的当前用量、每周限额和重置时间，支持手动刷新。
   - **有序发送队列**：输入框上方停靠“发送队列”，序列化发送用户消息、工具结果、定时任务投递与问题回复，显示等待原因（如等待页面空闲或网页输入框）和尝试次数；等待中的用户消息可编辑、删除或在空输入框按 `↑` 取回，发送中支持二次点击确认取消，队首未确认时可核对后跳过或恢复草稿。
   - **富媒体与交互**：支持添加最多 3 个附件与粘贴图片；渲染 KaTeX 数学公式、Mermaid 图表（图表／源码切换）、HTML 代码块独立沙箱窗口“运行预览”（桌面宽度、390px 手机宽度、源码查看与重新运行，单次上限 200 万字符）；顶部显示上下文估算明细与完整提示词注入倒计时。ChatGPT 另支持内联消息编辑、单选／多题智能交互卡片、原生柱状／折线图表、引用来源浮层与原生文件预览。
 - **补充说明与提示词预览**：在右侧“控制”面板的“说明”中编辑 Markdown，项目中的对话共享同一份说明，未归属项目的对话按机器和当前目录保存（子目录不自动继承）。“查看系统提示词”展示执行环境、补充说明和自动目录；“查看工具提示词”管理常驻自动目录中的 **文件读取（`read_files`）** 和 **后台任务（`background: true`）**。
@@ -117,6 +117,8 @@ flowchart LR
    - 选择任意受支持平台（多账号平台可同时指定生成账号），在后台基于 `source.md` 生成独立交接文档，结束后点击 **导出 Markdown** 保存到本地文件（`任务交接-*.md`）。
 4. **交给下一个号工作**：
    - 当当前账号额度紧张时，自动选择同平台下一个标为“有额度”的账号在后台生成交接文档并打开承接会话，将原账号尚未发出的输入草稿、已选技能和待发附件迁移到新账号，并在原工作区无缝切到新账号继续对话，历史中插入“已交接至「账号名」继续会话”提示。
+
+Gemini 在会话压缩或跨账号交接后，以「任务」模式创建承接会话。
 
 后台交接与压缩任务会在左侧会话栏显示状态徽标，输入框上方提供进度和“取消”；失败或暂停时可“重试”，必要时点击“处理问题”打开原生处理页完成登录、验证或通过“复制补全提示词”补全摘要。切换会话或平台时后台任务继续推进，结果确认前不覆盖正在查看的其他聊天；文件保存在用户数据目录的 `exports/compactions/<任务编号>/`。
 
@@ -470,7 +472,7 @@ Projects group conversations and share supplementary Markdown instructions. Remo
 - **Multi-account management & isolation:** ChatGPT, DeepSeek, Gemini, and Claude each support adding labeled accounts (`1–40` characters) in Focus view. Each account uses an isolated Electron partition (`persist:<platform>-<id>`) with separate login cookies and session URLs, supports **有额度 / 无额度** (quota) tagging, and allows removing non-default accounts (wiping local storage/cache/auth).
 - **Instruction history:** The Control panel lists the three most recent commands, questions, and tool requests. File reads can be run again on the original host and sent back to the model. Other newly supported tool requests can be copied.
 - **Focus-view model & composer tools:** ChatGPT (model & reasoning effort Instant / Medium / High), Gemini (model & thinking level), and Claude (model incl. More models & effort) can be read and switched in the Focus header; DeepSeek shows fixed model info plus **深度思考** and **智能搜索** toggles beside the attachment button.
-- **Gemini modes and usage:** In a new conversation, switch between Chat and Tasks in the composer. Tasks hides the thinking-level control. The Focus header shows the active account’s current and weekly usage, with reset times and manual refresh.
+- **Gemini modes and usage:** New conversations in Focus view default to Tasks. Switch to Chat in the composer before sending the first message. After that, the mode is shown beside the attachment button. Tasks hides the thinking-level control and shows thinking progress as it happens. You can expand the progress panel again after the reply. The Focus header shows the active account’s current and weekly usage, with reset times and manual refresh.
 - **Outbound send queue & rich rendering:** The send queue shows the active send, retry reason, and numbered waiting messages (waiting user items can be edited, deleted, or pulled back with `↑` in an empty composer; active sends take a two-click cancel). Answers render KaTeX math, Mermaid diagrams (diagram/source toggle), and an isolated sandbox **HTML live preview** window (`运行预览`: desktop, 390px mobile, source view, re-run; up to 2M characters), plus context token breakdown and full-prompt injection countdown. ChatGPT also supports inline message editing, single/multi-question interactive Smart UI radio cards, native charts, citation popovers, and native file previews.
 - **Selection questions & side chats:** Side chats open a separate conversation on the same platform without executing terminal commands. Selection questions (“询问 AI”) attach context exported from locally saved messages across all four platforms.
 
@@ -502,6 +504,8 @@ In **Focus view** on any of the four platforms, type `//` at the start of the co
 2. **Compact conversation (`压缩会话`):** Available once the chat has a website URL and no active response/send/tool is running. Exports `source.md`, checks the context budget (at least 1,000 estimated tokens and net savings; summary + handoff overhead ≤ 70% of current context), generates `summary.md` on an isolated background page, and imports it into a continuation chat while preserving the workspace entry, terminal connection, scroll position, and local display history chain with a `✓ 会话已压缩` divider. Files live under `exports/compactions/<job-id>/`. See [conversation compaction details](docs/conversation-compaction.md).
 3. **Export task handoff (`生成任务交接文档`):** Pick any supported platform (and specific account on multi-account platforms) to generate an independent Markdown handoff document and export it locally (`任务交接-*.md`).
 4. **Handoff to next account (`交给下一个号工作`):** Uses the next account marked **有额度** on the same platform to summarize and open a continuation chat on that account, migrating unsent drafts, skills, and pending attachments into the same workspace and inserting an account-handoff divider.
+
+Gemini opens the continuation chat in Tasks mode after compaction or an account handoff.
 
 ### Computer Use on Windows
 

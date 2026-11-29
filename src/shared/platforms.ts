@@ -368,6 +368,7 @@ export interface FocusPageRules {
    * turn's closest ancestor matching this. Absent: inside the turn element itself.
    */
   reasoningScopeSelector?: string
+  geminiProgress?: { responseScope: string; panel: string; header: string; step: string }
 }
 
 /**
@@ -1310,6 +1311,10 @@ export const GEMINI_PAGE: PageAdapter = {
     userTurnSelector: 'user-query',
     reasoningScopeSelector: 'model-response',
     reasoningSelectors: ['thinking-overlay'],
+    // User probe 2026-11-28, lines 10/14/19/25: the task timeline is mounted
+    // before the answer and remains in the same response when collapsed.
+    geminiProgress: { responseScope: '.response-content', panel: 'spark-thinking-steps',
+      header: '.thinking-header', step: '.steps-list > .step-row > .step-text' },
     composerModeChoice: {
       pathPattern: '^/app/?$', conversationPathPattern: '^/app/[0-9a-fA-F]{16}/?$',
       taskStatusLabels: ['完成', '已完成', '任务已完成', '任務已完成', 'Done', 'Completed', 'Task completed', 'Mark as done']

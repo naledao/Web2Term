@@ -56,10 +56,25 @@ export function validFocusFiles(files: unknown): files is FocusAttachmentInput[]
     return total <= FOCUS_MAX_BATCH_BYTES
   })
 }
+export interface GeminiFocusProgress {
+  active: boolean
+  steps: { text: string; previous: boolean }[]
+}
+export interface GeminiFocusProgressReply { sourceMessageId: string; progress: GeminiFocusProgress }
+export function validGeminiFocusProgress(value: unknown): value is GeminiFocusProgress {
+  if (!value || typeof value !== 'object') return false
+  const { active, steps } = value as GeminiFocusProgress
+  return typeof active === 'boolean' && Array.isArray(steps) && steps.length <= 40 && (active || steps.length > 0) &&
+    steps.every(step => !!step && typeof step.text === 'string' && step.text.length > 0 && step.text.length <= 500 && typeof step.previous === 'boolean')
+}
+export function geminiProgressPart(progress: GeminiFocusProgress): FocusPart {
+  return { kind: 'reasoning', text: '思考进度', progress }
+}
 export interface FocusPart {
   kind: 'reasoning' | 'search'
   text: string
   url?: string
+  progress?: GeminiFocusProgress
 }
 export interface FocusSegment {
   cycle: number
@@ -185,6 +200,9 @@ export type GeminiComposerMode = (typeof GEMINI_FOCUS_COMPOSER_MODES)[number]['i
 export function validGeminiComposerMode(value: unknown): value is GeminiComposerMode {
   return value === 'chat' || value === 'task'
 }
+export function geminiComposerModeKey(accountId: string | undefined, conversationId: string): string {
+  return 'geminiComposerMode:' + JSON.stringify([accountId ?? null, conversationId])
+}
 export type FocusComposerModeId = (typeof FOCUS_COMPOSER_MODES | typeof GEMINI_FOCUS_COMPOSER_MODES)[number]['id']
 export interface FocusComposerMode { id: FocusComposerModeId; active: boolean | null; disabled: boolean }
 export interface FocusComposerModeRequest extends FocusOwner { id: FocusComposerModeId; active: boolean }
@@ -280,6 +298,7 @@ export interface FocusPageSnapshot {
   generating: 'active' | 'idle' | 'unknown'
   reply: { sourceMessageId: string; parts: FocusPart[]; answer: string } | null
   smartReplies?: { sourceMessageId: string; answer: string }[]
+  geminiProgress?: GeminiFocusProgressReply[]
   composerModes?: FocusComposerMode[]
   /** Gemini mode can be known on a conversation page without switch controls. */
   composerMode?: GeminiComposerMode
@@ -300,6 +319,7 @@ export interface FocusChatState extends FocusOwner {
   executions: ExecutionRecord[]
   hiddenMessageIds?: string[]
   smartReplies?: { sourceMessageId: string; answer: string }[]
+  geminiProgress?: GeminiFocusProgressReply[]
   composerModes?: FocusComposerMode[]
   composerMode?: GeminiComposerMode
   modelSettings?: FocusModelSettings

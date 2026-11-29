@@ -314,6 +314,41 @@ test('Gemini runtime rejects mode changes with an active task, queued message or
   assert.deepEqual(calls, [['task', true]])
 })
 
+test('Gemini Focus defaults to Tasks once and preserves a manual Chat choice', async () => {
+  const context = createContext({ URL, setTimeout, clearTimeout })
+  const path = '../src/main/embed.ts'
+  const needsDefault = actual(path, 'needsDefaultGeminiFocusMode', context, true)
+  const changeMode = actual(path, 'setFocusComposerMode', context, true)
+  const scripts = []
+  let result = 'ok'
+  const contents = { getURL: () => 'https://gemini.google.com/app', isDestroyed: () => false, isLoadingMainFrame: () => false,
+    async executeJavaScript(script) { scripts.push(script); return result } }
+  const embed = { geminiFocusHome: { chosen: false }, platform: { page: GEMINI_PAGE }, focusPage: () => contents }
+  const snapshot = { ready: true, waiting: false, nativeDraft: false, generating: 'idle', composerMode: 'chat',
+    composerModes: [{ id: 'chat', active: true, disabled: false }, { id: 'task', active: false, disabled: false }] }
+  assert.equal(needsDefault.call(embed, { ...snapshot, nativeDraft: true }), false)
+  assert.equal(needsDefault.call(embed, { ...snapshot, composerModes: [] }), false)
+  assert.equal(needsDefault.call(embed, snapshot), true)
+  assert.equal(await changeMode.call(embed, 'task', true, true), 'ok')
+  assert.equal(needsDefault.call(embed, snapshot), false)
+  assert.equal(await changeMode.call(embed, 'chat', true), 'ok')
+  assert.equal(needsDefault.call(embed, snapshot), false)
+  assert.equal(await changeMode.call(embed, 'task', true, true), 'unavailable')
+  assert.deepEqual(scripts.map(script => /setComposerMode\("(\w+)"/.exec(script)?.[1]), ['task', 'chat'])
+
+  embed.geminiFocusHome = { chosen: false }
+  assert.equal(needsDefault.call(embed, { ...snapshot, composerMode: 'task' }), false)
+  assert.equal(needsDefault.call(embed, snapshot), false, 'accept the originally selected Tasks mode as the default')
+
+  embed.geminiFocusHome = { chosen: false }
+  result = 'busy'
+  assert.equal(await changeMode.call(embed, 'task', true, true), 'busy')
+  assert.equal(needsDefault.call(embed, snapshot), true, 'retry only when the page did not click')
+  result = 'unknown'
+  assert.equal(await changeMode.call(embed, 'task', true, true), 'unknown')
+  assert.equal(needsDefault.call(embed, snapshot), false, 'unconfirmed input must not be clicked again')
+})
+
 test('Gemini renders the two modes with the native selection while pending', () => {
   const html = renderToStaticMarkup(React.createElement(Modes, { platformId: 'gemini', modes: [
     { id: 'chat', active: false, disabled: false }, { id: 'task', active: true, disabled: false }
@@ -322,4 +357,13 @@ test('Gemini renders the two modes with the native selection while pending', () 
   assert.match(html, /aria-pressed="true"[^>]*>任务/)
   assert.equal((html.match(/aria-pressed="true"/g) ?? []).length, 1)
   assert.equal((html.match(/disabled=""/g) ?? []).length, 2)
+})
+
+test('Gemini shows the confirmed mode in a noninteractive label after the first message', () => {
+  for (const [lockedMode, label] of [['chat', '对话模式'], ['task', '任务模式'], [null, '模式待确认']]) {
+    const html = renderToStaticMarkup(React.createElement(Modes, { platformId: 'gemini', modes: [],
+      lockedMode, disabled: false, pending: null, onChange() {} }))
+    assert.ok(html.includes(`>${label}</span>`))
+    assert.doesNotMatch(html, /<button|aria-pressed/)
+  }
 })

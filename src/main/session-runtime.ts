@@ -58,7 +58,7 @@ import type { CapturedFocusFile } from './focus-file-preview'
 import type { FocusUiRequest } from '../shared/focus-smart-ui'
 import type { GeminiUsageResult } from '../shared/gemini-usage'
 import type { FocusComposerModeRequest, FocusModelSettingsRequest, FocusModelSettingsResult } from '../shared/focus-chat'
-import { focusOwnerAccountId, validFocusModelSettingsRequest, validGeminiComposerMode } from '../shared/focus-chat'
+import { focusOwnerAccountId, geminiComposerModeKey, validFocusModelSettingsRequest, validGeminiComposerMode } from '../shared/focus-chat'
 import { focusPromptInjectionState, estimateFocusConversation, estimateContextText } from '../shared/focus-token-usage'
 import { validFocusToolSkills, focusSkillUnavailable, focusSkillMessage, focusSkillPrefix } from '../shared/focus-skills'
 import type { ContextUsageEntry } from '../shared/context-usage'
@@ -2063,6 +2063,11 @@ export class SessionRuntime {
   adoptCompaction(job: StoredCompaction, summary: string): string {
     const owner = job.state.owner, target = job.handoffUrl && selectionQuestionConversation(owner.platformId, job.handoffUrl)
     const targetAccountId = job.state.targetAccountId
+    const rememberHandoffMode = (): void => {
+      if (owner.platformId === 'gemini' && job.handoffComposerMode === 'task' && target) {
+        this.options.store.setSetting(geminiComposerModeKey(targetAccountId ?? focusOwnerAccountId(owner), target.id), 'task')
+      }
+    }
     const entry = this.activeEmbed()
     if (this.disposed || owner.sessionId !== this.id || owner.platformId !== this.activePlatformId || !target) {
       throw new Error('来源会话已变化，暂未切换压缩上下文。')
@@ -2083,6 +2088,7 @@ export class SessionRuntime {
       const targetAccount = listPlatformAccounts(this.options.store, platformId).find(item => item.id === targetAccountId)
       if (!targetAccount) throw new Error('目标账号已不存在，请取消后重新交接。')
       this.options.store.upsert({ id: target.id, url: job.handoffUrl!, title: this.customTitle || job.seed.session.title })
+      rememberHandoffMode()
       this.continuity.install(job, summary, { targetAccountLabel: targetAccount.label })
       this.conversationTools.update(owner.platformId, target.id, job.seed.preferences)
       const sourceAccountId = focusOwnerAccountId(owner) ?? DEFAULT_PLATFORM_ACCOUNT_ID
@@ -2098,6 +2104,7 @@ export class SessionRuntime {
       return this.id
     }
     this.options.store.upsert({ id: target.id, url: job.handoffUrl!, title: this.customTitle || job.seed.session.title })
+    rememberHandoffMode()
     this.continuity.install(job, summary)
     this.conversationTools.update(owner.platformId, target.id, job.seed.preferences)
     if (entry.conversationId === target.id) return this.id
@@ -2360,17 +2367,29 @@ export class SessionRuntime {
     if (!this.ownsFocus(owner)) return null
     const token = this.focusChat.token(owner.platformId)
     const geminiModeKey = owner.platformId === 'gemini' && owner.conversationId
-      ? 'geminiComposerMode:' + JSON.stringify([focusOwnerAccountId(owner) ?? null, owner.conversationId]) : null
+      ? geminiComposerModeKey(focusOwnerAccountId(owner), owner.conversationId) : null
     const savedMode = geminiModeKey ? this.options.store.getSetting(geminiModeKey) : null
     const knownMode = geminiModeKey && validGeminiComposerMode(savedMode) ? savedMode : undefined
-    const page = await this.embed.readFocusSnapshot(knownMode && owner.conversationId
+    const embed = this.embed
+    let page = await embed.readFocusSnapshot(knownMode && owner.conversationId
       ? { conversationId: owner.conversationId, mode: knownMode } : undefined)
     if (!this.ownsFocus(owner)) return null
+    if (this.active && owner.platformId === 'gemini' && owner.conversationId === null && page && embed.needsDefaultGeminiFocusMode(page)) {
+      const outcome = await this.setFocusComposerMode({ ...owner, id: 'task', active: true }, true)
+      if (!this.ownsFocus(owner)) return null
+      if (outcome === 'ok' || outcome === 'unknown') {
+        page = await embed.readFocusSnapshot() ?? page
+        if (!this.ownsFocus(owner)) return null
+      }
+    }
     const composerMode = page?.composerMode ?? knownMode
     if (geminiModeKey && composerMode && composerMode !== knownMode) {
       try { this.options.store.setSetting(geminiModeKey, composerMode) } catch { /* Keep using the live mode if storage is unavailable. */ }
     }
     const upgradedMessageId = page ? this.focusChat.snapshot(owner.platformId, token, page) : undefined
+    if (owner.platformId === 'gemini' && owner.conversationId && page?.geminiProgress?.length) {
+      this.focusChat.refreshGeminiProgress(owner.conversationId, page.geminiProgress)
+    }
     if (upgradedMessageId && owner.conversationId && page?.reply?.answer) {
       this.options.store.refreshAssistantMessageMarkdown(owner.conversationId, upgradedMessageId, page.reply.answer)
     }
@@ -2397,6 +2416,7 @@ export class SessionRuntime {
       turnCount: this.focusChat.turns(owner.platformId, owner.conversationId).length,
       answerLength: page?.reply?.answer.length ?? 0,
       reasoningCount: page?.reply?.parts.filter(part => part.kind === 'reasoning').length ?? 0,
+      geminiProgressSteps: page?.reply?.parts.find(part => part.progress)?.progress?.steps.length,
       searchCount: page?.reply?.parts.filter(part => part.kind === 'search').length ?? 0 })
     const archivedExecutions = this.focusChat.supersededExecutionIds(owner.platformId, owner.conversationId)
     const inherited = owner.conversationId ? this.continuity.history(owner.platformId, owner.conversationId) : null
@@ -2419,6 +2439,7 @@ export class SessionRuntime {
       turns: sameTurns ? undefined : [...(inherited?.turns ?? []), ...this.continuity.visibleTurns(owner.platformId, owner.conversationId, this.focusChat.turns(owner.platformId, owner.conversationId))],
       hiddenMessageIds: sameTurns ? undefined : this.focusChat.hiddenMessageIds(owner.platformId, owner.conversationId),
       smartReplies: page?.smartReplies ?? [],
+      geminiProgress: page?.geminiProgress,
       composerModes: page?.composerModes ?? [],
       composerMode,
       modelSettings: page?.modelSettings,
@@ -2823,7 +2844,7 @@ export class SessionRuntime {
     return 'queued'
   }
 
-  async setFocusComposerMode(request: FocusComposerModeRequest): Promise<FocusSendOutcome> {
+  async setFocusComposerMode(request: FocusComposerModeRequest, automatic = false): Promise<FocusSendOutcome> {
     if (!this.active || !this.ownsFocus(request)) return 'unavailable'
     const rules = this.activePlatform.page.focus
     if (!rules?.composerModes || (rules.composerModeChoice && request.conversationId !== null)) return 'unavailable'
@@ -2835,7 +2856,7 @@ export class SessionRuntime {
     this.focusSending = true
     writeFocusDiagnostic(request, { event: 'composer-mode-request', composerMode: request.id, active: request.active })
     try {
-      const result = await embed.setFocusComposerMode(request.id, request.active)
+      const result = await embed.setFocusComposerMode(request.id, request.active, automatic)
       const outcome = this.active && this.embed === embed && this.ownsFocus(request) ? result : 'cancelled'
       writeFocusDiagnostic(request, { event: 'composer-mode-outcome', composerMode: request.id, active: request.active, outcome })
       return outcome

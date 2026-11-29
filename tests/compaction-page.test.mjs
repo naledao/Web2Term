@@ -7,7 +7,7 @@ import { Script } from 'node:vm'
 import { test } from 'node:test'
 import ts from 'typescript'
 
-function fixture() {
+function fixture(platformId = 'test') {
   const calls = [], sends = []
   class Contents extends EventEmitter {
     destroyed = false
@@ -48,8 +48,15 @@ function fixture() {
   const exports = {}, dependencies = {
     electron: { WebContentsView: View, shell: { openExternal() { throw new Error('No external browser in this test') } } },
     '../shared/focus-chat': { focusInterceptorPage: (_platformId, page) => page },
-    '../shared/deepseek-question': { questionChatBounds: raw => raw },
-    './question-chat-page': { questionPageCall() { throw new Error('No page execution in native-host tests') } },
+    '../shared/deepseek-question': { questionChatBounds: raw => raw,
+      isQuestionChatHome: (id, url) => id === 'gemini' && url === 'https://gemini.google.com/app' },
+    './question-chat-page': { async questionPageCall(_contents, source) {
+      if (platformId !== 'gemini') throw new Error('No page execution in native-host tests')
+      calls.push(['script', source])
+      if (source.includes('?.compactionSnapshot(')) return { path: '/app', ready: true }
+      if (source.includes('__questionChatReady(')) return { uploadReady: true }
+      return source.includes('?.setComposerMode(') ? 'ok' : true
+    } },
     './question-chat-send': { async sendQuestionChatAttachment(_contents, _platform, _path, _prompt, _signal, current, beforeSubmit, sizePolicy, background) {
       sends.push({ current: current(), sizePolicy, background })
       if (!current()) return 'cancelled'
@@ -62,13 +69,14 @@ function fixture() {
   }
   const source = readFileSync(new URL('../src/main/compaction-page.ts', import.meta.url), 'utf8')
   new Script(ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText)
-    .runInNewContext({ exports, require(name) { assert.ok(name in dependencies, name); return dependencies[name] } })
+    .runInNewContext({ exports, URL, require(name) { assert.ok(name in dependencies, name); return dependencies[name] } })
   const parent = new EventEmitter()
   parent.isDestroyed = () => false
   parent.getContentSize = () => [1440, 900]
   parent.contentView = { addChildView() {}, removeChildView() {} }
-  const page = new exports.CompactionPage(parent, { partition: 'persist:test', homeUrl: 'https://example.invalid/', page: {} },
-    'light', 'https://example.invalid/', () => {}, 'Test browser', { x: 50, y: 70, width: 1000, height: 700 })
+  const homeUrl = platformId === 'gemini' ? 'https://gemini.google.com/app' : 'https://example.invalid/'
+  const page = new exports.CompactionPage(parent, { id: platformId, partition: 'persist:test', homeUrl, page: {} },
+    'light', homeUrl, () => {}, 'Test browser', { x: 50, y: 70, width: 1000, height: 700 })
   return { page, host, calls, sends }
 }
 
@@ -92,6 +100,21 @@ test('a hidden worker can send while retaining its dispatch ownership check', as
   assert.equal(f.page.visible, false)
   assert.equal(submitted, 1)
   assert.equal(await f.page.send('source.md', 'prompt', signal, () => false, () => submitted++), 'cancelled')
+  assert.equal(submitted, 1)
+  f.page.close()
+})
+
+test('Gemini selects Task mode on the configured home before submitting a handoff', async () => {
+  const f = fixture('gemini'), signal = new AbortController().signal
+  assert.equal(await f.page.selectGeminiTaskMode(), 'unavailable')
+  await f.page.read('handoff-marker', 'summary.md')
+  assert.equal(await f.page.selectGeminiTaskMode(), 'ok')
+  assert.match(f.calls.at(-1)[1], /setComposerMode\('task', true, "\/app"\)/)
+  let submitted = 0
+  assert.equal(await f.page.send('summary.md', 'prompt', signal, () => true, () => submitted++, undefined, true), 'ok')
+  assert.equal(submitted, 1)
+  f.host.webContents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+  await assert.rejects(f.page.send('summary.md', 'prompt', signal, () => true, () => submitted++, undefined, true), /承接页面已变化/)
   assert.equal(submitted, 1)
   f.page.close()
 })

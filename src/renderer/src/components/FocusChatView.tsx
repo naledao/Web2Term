@@ -47,7 +47,7 @@ import claudeIcon from '../assets/Claude.svg'
 // The view's brand icon per focus platform (`FOCUS_PLATFORMS`); a platform without one shows its name.
 const FOCUS_ICONS: Readonly<Record<string, string>> = { deepseek: deepseekIcon, chatgpt: chatgptIcon, gemini: geminiIcon, claude: claudeIcon }
 import type { AppTheme, ConversationAttachment, ConversationMessage, ExecutionRecord } from '@shared/types'
-import type { FocusChatState, FocusChatUpdate, FocusOwner, FocusTurn, FocusDelivery, FocusToolCall } from '@shared/focus-chat'
+import type { FocusChatState, FocusChatUpdate, FocusOwner, FocusTurn, FocusDelivery, FocusToolCall, GeminiFocusProgress } from '@shared/focus-chat'
 import { cleanFocusAnswer, cleanFocusUserText, focusOwnerKey, focusDelivery, focusPlatformLabel, focusReplyParts, supportsFocusEdit } from '@shared/focus-chat'
 import { FOCUS_MAX_FILES, FOCUS_MAX_FILE_BYTES, FOCUS_MAX_BATCH_BYTES } from '@shared/focus-chat'
 import type { FocusAttachmentInput } from '@shared/focus-chat'
@@ -843,12 +843,13 @@ function FocusChatView(props: Props): JSX.Element {
   const nativeGenerating = state?.generating === 'active'
   const ready = state?.ready === true
   const composerModes = state?.composerModes ?? []
-  const geminiModesAvailable = owner.platformId === 'gemini' && composerModes.length > 0
-  const geminiMode = owner.platformId === 'gemini' ? state?.composerMode ?? null : null
+  const isGemini = owner.platformId === 'gemini'
+  const geminiMode = isGemini ? state?.composerMode ?? null : null
+  const geminiModeLocked = isGemini && owner.conversationId !== null
   const showEffort = geminiMode !== 'task' && state?.modelSettings?.effortSupported !== false &&
-    (owner.platformId !== 'gemini' || geminiMode === 'chat' || !!state?.modelSettings?.efforts.length)
+    (!isGemini || geminiMode === 'chat' || !!state?.modelSettings?.efforts.length)
   const modeChangeBlocked = sending || stopping || working || !!sendFailure || !!editingId || !ready || compaction.blocked || settingPending !== null ||
-    (geminiModesAvailable && (props.taskRunning || !!state?.nativeDraft || !!state?.outboundQueue?.pending))
+    (isGemini && (geminiModeLocked || props.taskRunning || !!state?.nativeDraft || !!state?.outboundQueue?.pending))
   // Computer use waits for its Windows helper; the composer keeps the draft meanwhile.
   const skillModeUnavailable = state?.promptInjection?.phase === 'disabled' ? '请先启用终端模式和提示词注入，再使用按需技能。' : ''
   const selectedUnavailable = selectedSkills.length ? skillModeUnavailable || selectedSkills.map(id => focusSkillUnavailable(id, toolState)).find(Boolean) || '' : ''
@@ -945,6 +946,7 @@ function FocusChatView(props: Props): JSX.Element {
     finally { sendLock.current = false; if (alive.current) setChangingMode(null) }
   }
   const richAnswers = useMemo(() => new Map((state?.smartReplies ?? []).map(reply => [reply.sourceMessageId, reply.answer])), [state?.smartReplies])
+  const geminiProgressByReply = useMemo(() => new Map((state?.geminiProgress ?? []).map(reply => [reply.sourceMessageId, reply.progress])), [state?.geminiProgress])
   const actOnUi = useCallback(async (action: FocusUiAction): Promise<FocusSendOutcome> => {
     if (sendLock.current || working || editingId || !ready || state?.nativeDraft) return 'busy'
     sendLock.current = true; setSending(true); readEpoch.current++
@@ -1299,6 +1301,15 @@ function FocusChatView(props: Props): JSX.Element {
       {() => <Markdown text={text} theme={theme} onOriginal={props.onOriginal} />}
     </FocusDetails>
   )
+  const renderGeminiProgress = (progress: GeminiFocusProgress, key: string, live: boolean): JSX.Element => {
+    const active = live && progress.active
+    return <FocusDetails className="focus-reasoning focus-gemini-progress" key={key} ownerKey={viewOwnerKey}
+      stateKey={'gemini-progress:' + key} summary={active ? '正在深入思考…' : '思考进度'} defaultOpen={active}>
+      {() => progress.steps.length > 0 ? <ol>
+        {progress.steps.map((step, index) => <li key={index} aria-current={active && !step.previous ? 'step' : undefined}>{step.text}</li>)}
+      </ol> : null}
+    </FocusDetails>
+  }
   const renderTurn = (turn: FocusTurn): JSX.Element => {
     const turnWorking = !turn.archived && turn.status === 'working'
     const sendBlocked = !!sendFailure && turn === lastTurn
@@ -1335,13 +1346,18 @@ function FocusChatView(props: Props): JSX.Element {
             isLastBlock && turn.status === 'stopped' ? '已停止 · 已有内容保留' : blockWorking ? '正在处理…' : '已回复'
           const statusIcon = blockSendBlocked ? '!' : blockWorking ? '' : isLastBlock && turn.status === 'blocked' ? '!' : isLastBlock && turn.status === 'stopped' ? '○' : '✓'
           const suffix = blockIndex === 0 ? '' : ':' + blockIndex
+          const liveCycle = blockWorking ? turn.segments.at(-1) : undefined
           const items: JSX.Element[] = [
             <FocusDetails className="focus-process" key={'process:' + blockIndex} ownerKey={viewOwnerKey} stateKey={'process:' + turn.id + suffix} defaultOpen
               summary={<><span className={blockWorking && !blockSendBlocked ? 'focus-chat__pulse' : 'focus-chat__status'} aria-hidden="true">{statusIcon}</span>{label}{proc.hasProcess ? <ProcessHint /> : null}</>}>{() =>
               <ProcessScroll scrollKey={viewOwnerKey + ':turn:' + turn.id + suffix} follow={blockWorking && !blockSendBlocked}>
                 {proc.cycles.map(cycle => <div className="focus-process__cycle" key={cycle.cycle}>
-                  {cycle.parts.map((part, index) => part.kind === 'reasoning' ? renderReasoning(part.text, turn.id + ':' + cycle.cycle + ':' + index) :
-                    <div className="focus-search" key={index}><span>检索资料</span>{part.url ? <a href={part.url} target="_blank" rel="noreferrer">{part.text}</a> : part.text}</div>)}
+                  {cycle.parts.map((part, index) => {
+                    const key = turn.id + ':' + cycle.cycle + ':' + index
+                    if (part.progress) return renderGeminiProgress(part.progress, key, liveCycle?.cycle === cycle.cycle && !liveCycle.settled)
+                    if (part.kind === 'reasoning') return renderReasoning(part.text, key)
+                    return <div className="focus-search" key={key}><span>检索资料</span>{part.url ? <a href={part.url} target="_blank" rel="noreferrer">{part.text}</a> : part.text}</div>
+                  })}
                   {cycle.executions.map(record => renderExecution(record, deliveryOf(record), !turn.archived))}
                   {cycle.toolCalls.map(renderToolCall)}
                   {cycle.parseFailures.map(renderParseFailure)}
@@ -1390,6 +1406,8 @@ function FocusChatView(props: Props): JSX.Element {
             {entry.message!.role === 'assistant' ? <div className="focus-assistant__head">{modelIcon ? <img src={modelIcon} alt="" /> : null}{modelLabel}</div> : null}
             {entry.message!.role === 'assistant' ? <>{entry.message!.attachments.map(props.renderAttachment)}
               {focusReplyParts(entry.message!.content, owner.platformId).map((part, index) => renderReasoning(part.text, entry.message!.id + ':' + index))}
+              {!entry.message!.archived && entry.message!.sourceMessageId && geminiProgressByReply.has(entry.message!.sourceMessageId)
+                ? renderGeminiProgress(geminiProgressByReply.get(entry.message!.sourceMessageId)!, entry.message!.id, false) : null}
               <div data-question-answer={entry.message!.archived ? undefined : entry.message!.sourceMessageId ?? ''}>
               <Markdown text={(!entry.message!.archived && richAnswers.get(entry.message!.sourceMessageId ?? '')) || entry.message!.content}
                 theme={theme} platformId={owner.platformId} onOriginal={props.onOriginal} />
@@ -1419,9 +1437,6 @@ function FocusChatView(props: Props): JSX.Element {
       {owner.platformId === 'deepseek' ? <dl className="focus-chat__model-info" aria-label="DeepSeek 固定模型信息" title="DeepSeek 网页端不提供模型和思考强度切换，此处固定显示。">
         <dt>当前模型</dt><dd className="focus-chat__model-name">DeepSeek-V4.1-Flash-1017</dd>
         <dt>思考强度</dt><dd>high</dd>
-      </dl> : null}
-      {owner.conversationId && geminiMode ? <dl className="focus-chat__model-info" aria-label="Gemini 会话模式">
-        <dt>模式</dt><dd>{geminiMode === 'task' ? '任务' : '对话'}</dd>
       </dl> : null}
       {modelSettingsKind ? <FocusModelSettings settings={state?.modelSettings ?? null} platformLabel={modelLabel}
         disabled={modelSettingsBlocked || sending} pending={settingPending} showEffort={showEffort}
@@ -1626,7 +1641,8 @@ function FocusChatView(props: Props): JSX.Element {
         <input ref={fileInput} type="file" multiple hidden onChange={event => { addFiles([...event.currentTarget.files ?? []]); event.currentTarget.value = '' }} />
         <div className="focus-composer__tools"><div className="focus-composer__left">
           <button type="button" className="focus-composer__attachment" disabled={sending || !!editingId || changingMode !== null || settingPending !== null || compaction.blocked} onClick={() => fileInput.current?.click()} title="添加附件，也可直接粘贴截图或文件">＋ 附件</button>
-          {owner.platformId === 'deepseek' || geminiModesAvailable ? <FocusComposerModes platformId={geminiModesAvailable ? 'gemini' : 'deepseek'} modes={composerModes}
+          {owner.platformId === 'deepseek' || isGemini ? <FocusComposerModes platformId={isGemini ? 'gemini' : 'deepseek'} modes={composerModes}
+            lockedMode={geminiModeLocked ? geminiMode : undefined}
             disabled={modeChangeBlocked} pending={changingMode} onChange={(id, active) => { void changeMode(id, active) }} /> : null}
         </div><span>{modelLabel}</span>
           {nativeGenerating || stopping ? <button type="button" className="focus-composer__send" disabled={stopping || sending || !ready} onClick={() => void stop()} aria-label="停止生成">{stopping ? <ComposerPendingIcon /> : <svg className="focus-composer__stop-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><rect x="3" y="3" width="10" height="10" rx="0.5" fill="currentColor" /></svg>}</button> :
