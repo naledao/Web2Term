@@ -997,3 +997,166 @@ test('Claude fallback plain-text settle recognizes completion with single glyph 
   app.tick(1000)
   assert.equal(app.events.filter((event) => event.event === 'assistant-history-markdown').length, 1)
 })
+
+test('Claude auto-expands single and nested thinking toggles after settle while isolating data-perf-reply-text answers', async () => {
+  const focusExports = {}
+  new Script(ts.transpileModule(readFileSync(new URL('../src/shared/focus-chat.ts', import.meta.url), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+  }).outputText).runInNewContext({ exports: focusExports })
+  const claudePage = focusExports.focusInterceptorPage('claude', CLAUDE_PAGE)
+
+  const makeToggle = (id, mountPanel) => {
+    const button = element('button', { type: 'button', 'data-cds-row-toggle': '', 'aria-expanded': 'false', 'aria-controls': id }, 'Toggle')
+    button.click = function () {
+      this.clicks += 1
+      this.attributes['aria-expanded'] = 'true'
+      mountPanel()
+    }
+    return button
+  }
+
+  let stepItem1, stepItem2
+  const outerItem = element('div', { 'data-item-key': 'item-outer', 'data-state': 'busy', class: 'group/status' }, [
+    element('div', { 'data-cds-row': '' }, [
+      element('span', { 'data-morph-key': 'k1' }, 'Analyzing requirements'),
+      element('span', { class: 'sr-only' }, 'running')
+    ]),
+    null
+  ])
+  outerItem.childNodes[1] = makeToggle('outer-panel', () => {
+    const innerPanel1 = element('div', { id: 'inner-panel-1', 'data-cds-row-panel': '' }, [
+      element('div', { class: 'standard-markdown' }, [element('p', {}, 'Detail paragraph one')])
+    ])
+    const innerPanel2 = element('div', { id: 'inner-panel-2', 'data-cds-row-panel': '' }, [
+      element('div', { class: 'standard-markdown' }, [element('p', {}, 'Detail paragraph two')])
+    ])
+    stepItem1 = element('div', { 'data-step-key': 'step-1', 'data-state': 'done' }, [
+      element('div', { 'data-cds-row': '' }, 'Read configuration'),
+      makeToggle('inner-panel-1', () => { innerPanel1.parentElement = stepItem1; stepItem1.childNodes.push(innerPanel1) })
+    ])
+    stepItem2 = element('div', { 'data-step-key': 'step-2', 'data-state': 'done' }, [
+      element('div', { 'data-cds-row': '' }, 'Verify edge cases'),
+      makeToggle('inner-panel-2', () => { innerPanel2.parentElement = stepItem2; stepItem2.childNodes.push(innerPanel2) })
+    ])
+    const outerPanel = element('div', { id: 'outer-panel', 'data-cds-row-panel': '' }, [stepItem1, stepItem2])
+    stepItem1.parentElement = outerPanel
+    stepItem2.parentElement = outerPanel
+    outerPanel.parentElement = outerItem
+    outerItem.childNodes.push(outerPanel)
+  })
+  outerItem.childNodes[1].parentElement = outerItem
+
+  const answerNode = element('div', { 'data-perf-reply-text': '', class: 'standard-markdown' }, [
+    element('p', {}, '这是干净的最终答复。')
+  ])
+  const footer = element('div', { 'data-testid': 'message-actions' }, [element('time', {}, '2026-11-30')])
+  const reply = element('div', { 'data-testid': 'assistant-message', 'data-is-streaming': 'true' }, [
+    element('h3', { class: 'sr-only' }, 'Claude responded:'),
+    outerItem,
+    element('div', { 'data-transcript-live': '' }, [answerNode]),
+    element('button', { 'data-testid': 'paper-finch-chip' }, 'Artifact'),
+    footer
+  ])
+
+  const app = fixture([reply], claudePage)
+  const streaming = app.controller.focusSnapshot()
+  assert.equal(streaming.generating, 'active')
+  assert.equal(streaming.reply.answer, '这是干净的最终答复。')
+  assert.equal(streaming.reply.parts[0].progress.active, true)
+  assert.equal(outerItem.childNodes[1].clicks, 0, 'never clicks before thinking finishes')
+
+  app.controller.checkNow()
+  reply.attributes['data-is-streaming'] = 'false'
+  outerItem.attributes['data-state'] = 'done'
+  app.mutate()
+  app.tick(250)
+  app.tick(250)
+
+  const sentMessage = app.events.find(event => event.event === 'assistant-message')
+  assert.equal(sentMessage?.text, '这是干净的最终答复。')
+  const preExpandId = sentMessage.messageId
+
+  app.tick(0)
+  for (let i = 0; i < 4; i += 1) {
+    await Promise.resolve()
+    app.tick(30)
+  }
+  await Promise.resolve()
+
+  assert.equal(outerItem.childNodes[1].attributes['aria-expanded'], 'true')
+  assert.equal(stepItem1.querySelector('button[data-cds-row-toggle]').attributes['aria-expanded'], 'true')
+  assert.equal(stepItem2.querySelector('button[data-cds-row-toggle]').attributes['aria-expanded'], 'true')
+
+  const reasoningEvent = app.events.find(event => event.event === 'assistant-reasoning')
+  assert.ok(reasoningEvent)
+  assert.equal(reasoningEvent.messageId, preExpandId, 'sourceMessageId stays identical across panel mount')
+  assert.ok(reasoningEvent.parts[0].text.includes('Detail paragraph one'))
+  assert.ok(reasoningEvent.parts[0].text.includes('Detail paragraph two'))
+
+  const after = app.controller.focusSnapshot()
+  assert.equal(after.reply.sourceMessageId, preExpandId)
+  assert.equal(after.reply.answer, '这是干净的最终答复。')
+  assert.equal(after.reply.parts.length, 1)
+  assert.equal(after.reply.parts[0].progress, undefined)
+
+  // Mutation from expanding does not re-emit assistant-message or re-click already open toggles.
+  app.mutate()
+  app.tick(250)
+  app.tick(120)
+  assert.equal(app.events.filter(event => event.event === 'assistant-message').length, 1)
+  assert.equal(outerItem.childNodes[1].clicks, 1)
+})
+
+test('Claude requests native main-process fallback click when synthetic toggle.click keeps panel collapsed', async () => {
+  const focusExports = {}
+  new Script(ts.transpileModule(readFileSync(new URL('../src/shared/focus-chat.ts', import.meta.url), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+  }).outputText).runInNewContext({ exports: focusExports })
+  const claudePage = focusExports.focusInterceptorPage('claude', CLAUDE_PAGE)
+
+  let expanded = false
+  const toggle = element('button', { type: 'button', 'data-cds-row-toggle': '', 'aria-expanded': 'false' }, 'Thinking')
+  toggle.getBoundingClientRect = () => ({ left: 40, top: 80, width: 120, height: 32 })
+  const item = element('div', { 'data-item-key': 'item-native', 'data-state': 'done' }, [
+    element('div', { 'data-cds-row': '' }, [element('span', { 'data-morph-key': 'm1' }, 'Thinking summary')]),
+    toggle
+  ])
+  const answer = element('div', { 'data-perf-reply-text': '', class: 'standard-markdown' }, [element('p', {}, '最终结论。')])
+  const reply = element('div', { 'data-testid': 'assistant-message', 'data-is-streaming': 'false' }, [item, answer])
+
+  const app = fixture([reply], claudePage)
+  app.controller.checkNow()
+  app.tick(250)
+  app.tick(0)
+  for (let i = 0; i < 8; i += 1) {
+    await Promise.resolve()
+    app.tick(30)
+  }
+  await Promise.resolve()
+
+  const fallbackRequests = app.events.filter(event => event.event === 'focus-thinking-expand')
+  assert.equal(fallbackRequests.length, 1)
+  assert.equal(fallbackRequests[0].action, 'click-needed')
+
+  const prepared = app.controller.prepareFocusThinkingClick('/chat/offline-fixture')
+  assert.equal(prepared.outcome, 'ok')
+  assert.equal(prepared.x, 100)
+  assert.equal(prepared.y, 96)
+
+  toggle.attributes['aria-expanded'] = 'true'
+  expanded = true
+  const panel = element('div', { 'data-cds-row-panel': '' }, [
+    element('div', { class: 'standard-markdown' }, [element('p', {}, 'Trusted native expand detail')])
+  ])
+  panel.parentElement = item
+  item.childNodes.push(panel)
+
+  const finishPromise = app.controller.finishFocusThinkingClick('/chat/offline-fixture', prepared.generation)
+  await Promise.resolve()
+  app.tick(30)
+  const finished = await finishPromise
+  assert.equal(expanded, true)
+  assert.equal(finished.outcome, 'done')
+  assert.equal(app.events.filter(event => event.event === 'assistant-reasoning').length, 1)
+  assert.ok(app.events.find(event => event.event === 'assistant-reasoning').parts[0].text.includes('Trusted native expand detail'))
+})

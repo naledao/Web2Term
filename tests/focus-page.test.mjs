@@ -13,7 +13,7 @@ const platformExports = {}
 new Script(ts.transpileModule(readFileSync(new URL('../src/shared/platforms.ts', import.meta.url), 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
 }).outputText).runInNewContext({ exports: platformExports, require: () => ({ isConversationId: () => true }) })
-const { CHATGPT_PAGE, DEEPSEEK_PAGE, GEMINI_PAGE } = platformExports
+const { CHATGPT_PAGE, CLAUDE_PAGE, DEEPSEEK_PAGE, GEMINI_PAGE } = platformExports
 const file = ts.createSourceFile('send-interceptor.js', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
 function find(predicate, node = file) {
   if (predicate(node)) return node
@@ -33,7 +33,7 @@ const USER_TEXT_SENTINEL = arrow('USER_TEXT_SENTINEL', createContext({}))
 function fixture() {
   const composer = { draft: '' }, calls = [], reports = []
   const context = createContext({
-    Date, URL, Promise, Node: { DOCUMENT_POSITION_FOLLOWING: 4 },
+    Date, URL, Promise, Node: { ELEMENT_NODE: 1, TEXT_NODE: 3, DOCUMENT_POSITION_FOLLOWING: 4 },
     location: { pathname: '/a/chat/s/one', href: 'https://chat.deepseek.com/a/chat/s/one' },
     state: { enabled: true, promptInjectionEnabled: true, prefix: 'SYSTEM\n\n', taskPromptInjected: false,
       replyProtocolPrefix: 'SHORT\n\n', replyProtocolVersion: 1, prefixIncludesReplyProtocol: true, replyProtocolFullLength: 6,
@@ -61,7 +61,7 @@ function fixture() {
     queryAll: () => [], isVisibleElement: () => true, focusSendFailureOf: () => null
   })
   context.confirmedInjectionPlans = new Set()
-  for (const name of ['looksLikeReadFilesReply', 'looksLikeQuestionReply', 'looksLikeCommandReply', 'looksLikeReviewReply', 'messageIdAttrs', 'messageIdOf', 'focusRowPosition', 'focusReplyAnchor', 'replyIsGenerating', 'focusGenerationState', 'focusGeminiProgressOf', 'conversationPromptInHistory', 'userPromptInjection', 'reportUserInjection', 'confirmPromptInjection']) context[name] = arrow(name, context)
+  for (const name of ['looksLikeReadFilesReply', 'looksLikeQuestionReply', 'looksLikeCommandReply', 'looksLikeReviewReply', 'messageIdAttrs', 'messageIdOf', 'focusRowPosition', 'focusReplyAnchor', 'replyIsGenerating', 'focusGenerationState', 'focusGeminiProgressOf', 'outermostElements', 'readVisibleReplyText', 'readDisclosureTitle', 'readThinkingPanelMarkdown', 'focusDisclosureProgressOf', 'buildReplyParts', 'conversationPromptInHistory', 'userPromptInjection', 'reportUserInjection', 'confirmPromptInjection']) context[name] = arrow(name, context)
   return { context, composer, calls, reports, send: method('sendUser', context), snapshot: method('focusSnapshot', context) }
 }
 
@@ -1099,4 +1099,134 @@ test('confirmed attachment upload reports one human message and never sent-raw',
   assert.equal(f.reports[0].focusSendToken, 'owned-file')
   assert.deepEqual(Array.from(f.reports[0].userSkills), ['computer'])
   assert.equal(f.context.state.taskPromptInjected, true)
+})
+
+test('Claude focus snapshot captures live morphing thinking titles and deduplicates nested expanded panels', () => {
+  const f = fixture()
+  f.context.PAGE = CLAUDE_PAGE
+  f.context.replyRootOf = arrow('replyRootOf', f.context)
+  f.context.location = { pathname: '/chat/claude-live', href: 'https://claude.ai/chat/claude-live' }
+  const makeNode = (order, tag, attrs, children = []) => {
+    const el = {
+      nodeType: 1, tagName: tag.toUpperCase(), order, attrs, childNodes: [],
+      get innerText() {
+        return this.childNodes.map(c => c.nodeType === 3 ? c.nodeValue : c.innerText).join('\n')
+      },
+      get markdown() {
+        return this.childNodes.map(c => c.nodeType === 3 ? c.nodeValue : c.markdown || c.innerText).join('\n\n')
+      },
+      getAttribute: name => attrs[name] ?? null,
+      matches: selector => selector.split(',').map(s => s.trim()).some(part => {
+        if (part === '.sr-only') return (attrs.class || '').split(/\s+/).includes('sr-only')
+        if (/^[a-z]+$/i.test(part)) return tag.toLowerCase() === part.toLowerCase()
+        const m = /^(\w+)?\[([\w-]+)(?:="([^"]*)")?\]$/.exec(part)
+        return !!m && (!m[1] || m[1].toLowerCase() === tag.toLowerCase()) &&
+          (m[3] === undefined ? m[2] in attrs : attrs[m[2]] === m[3])
+      }),
+      descendants() {
+        return this.childNodes.filter(c => c.nodeType === 1).flatMap(c => [c, ...c.descendants()])
+      },
+      querySelectorAll(selector) { return this.descendants().filter(c => c.matches(selector)) },
+      querySelector(selector) { return this.querySelectorAll(selector)[0] || null },
+      contains(other) { return this === other || this.descendants().includes(other) },
+      closest(selector) {
+        for (let cur = this; cur; cur = cur.parent) if (cur.matches?.(selector)) return cur
+        return null
+      },
+      compareDocumentPosition(other) { return this.order < other.order ? 4 : 2 }
+    }
+    el.childNodes = children.map(c => typeof c === 'string'
+      ? { nodeType: 3, nodeValue: c }
+      : (c.parent = el, c))
+    return el
+  }
+
+  let morphTitle = 'Checking workspace files'
+  let elapsed = '4s'
+  let streaming = 'true'
+  let itemState = 'busy'
+  const morphNode = makeNode(4, 'span', { 'data-morph-key': 'k1' }, [])
+  Object.defineProperty(morphNode, 'childNodes', {
+    get: () => [{ nodeType: 3, nodeValue: morphTitle }],
+    set: () => {}
+  })
+  const timerNode = makeNode(5, 'span', {}, [])
+  Object.defineProperty(timerNode, 'childNodes', {
+    get: () => [{ nodeType: 3, nodeValue: elapsed }],
+    set: () => {}
+  })
+  const itemNode = makeNode(3, 'div', { 'data-item-key': 'item-1', get 'data-state'() { return itemState } }, [
+    makeNode(3.5, 'div', { 'data-cds-row': '' }, [
+      morphNode, timerNode, makeNode(6, 'span', { class: 'sr-only' }, ['running'])
+    ])
+  ])
+  const answerBody = makeNode(20, 'div', { 'data-perf-reply-text': '', class: 'standard-markdown' }, [
+    makeNode(21, 'p', {}, ['正式回答内容'])
+  ])
+  const turn = makeNode(2, 'div', {
+    'data-testid': 'assistant-message',
+    get 'data-is-streaming'() { return streaming },
+    'data-rs-index': '2'
+  }, [itemNode, answerBody])
+  turn.id = 'claude-turn-1'
+  const rowWrapper = makeNode(1.5, 'div', { 'data-testid': 'transcript-row', 'data-rs-index': '2' }, [turn])
+  turn.parent = rowWrapper
+  const userTurn = makeNode(1, 'div', { class: 'group/message-row ms-auto' }, ['提问'])
+
+  f.context.queryAll = selectors => selectors.includes('group/message-row') || selectors.some(s => s.includes('ms-auto')) ? [userTurn] : []
+  f.context.queryAllAssistant = () => [turn]
+  f.context.findStopButton = () => streaming === 'true' ? {} : null
+  f.context.readReplyMarkdown = (node, rawRoot = false) => {
+    const root = rawRoot ? node : f.context.replyRootOf(node)
+    return root?.markdown || ''
+  }
+  f.context.readReplyText = node => arrow('readReplyText', Object.assign(f.context, {
+    assistantThinkingStatus: null, assistantThinkingPrefix: null,
+    replyAnnouncementOf: () => null, normalizeDsmlToolCalls: text => text
+  }))(node)
+
+  const step1 = f.snapshot()
+  assert.equal(step1.generating, 'active')
+  assert.equal(step1.reply.answer, '正式回答内容')
+  assert.equal(step1.reply.parts[0].progress.active, true)
+  assert.deepEqual(Array.from(step1.reply.parts[0].progress.steps, s => [s.text, s.previous]), [
+    ['Checking workspace files', false]
+  ])
+
+  morphTitle = 'Drafting implementation'
+  elapsed = '9s'
+  const step2 = f.snapshot()
+  assert.deepEqual(Array.from(step2.reply.parts[0].progress.steps, s => [s.text, s.previous]), [
+    ['Checking workspace files', true],
+    ['Drafting implementation', false]
+  ])
+
+  streaming = 'false'
+  itemState = 'done'
+  const outerPanel = makeNode(7, 'div', { 'data-cds-row-panel': '' }, [
+    makeNode(8, 'div', { 'data-step-key': 's1', 'data-state': 'done' }, [
+      makeNode(9, 'div', { 'data-cds-row': '' }, ['Step one analysis']),
+      makeNode(10, 'div', { 'data-cds-row-panel': '' }, [
+        makeNode(11, 'div', { class: 'standard-markdown' }, ['First detailed paragraph'])
+      ])
+    ]),
+    makeNode(12, 'div', { 'data-step-key': 's2', 'data-state': 'done' }, [
+      makeNode(13, 'div', { 'data-cds-row': '' }, ['Step two synthesis']),
+      makeNode(14, 'div', { 'data-cds-row-panel': '' }, [
+        makeNode(15, 'div', { class: 'standard-markdown' }, ['Second detailed paragraph'])
+      ])
+    ])
+  ])
+  outerPanel.parent = itemNode
+  itemNode.childNodes.push(outerPanel)
+
+  const settled = f.snapshot()
+  assert.equal(settled.generating, 'idle')
+  assert.equal(settled.reply.parts.length, 1, 'outer and nested panels deduplicate into one reasoning part')
+  assert.equal(settled.reply.parts[0].progress, undefined)
+  assert.ok(settled.reply.parts[0].text.includes('Drafting implementation'))
+  assert.ok(settled.reply.parts[0].text.includes('Step one analysis'))
+  assert.ok(settled.reply.parts[0].text.includes('First detailed paragraph'))
+  assert.ok(settled.reply.parts[0].text.includes('Second detailed paragraph'))
+  assert.equal(settled.reply.answer, '正式回答内容')
 })

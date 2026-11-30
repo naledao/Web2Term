@@ -1315,6 +1315,10 @@ export class SessionRuntime {
         this.focusChat.settled(platform.id, messageId, text, fallback ? { fallback: true } : undefined)
         this.noteAutonomousReply(platform.id, messageId, 'response')
       },
+      onAssistantReasoning: (messageId, parts) => {
+        if (!isCurrent() || !supportsFocusView(platform.id)) return
+        this.focusChat.refreshReasoning(platform.id, entry.conversationId, messageId, parts)
+      },
       onReviewReply: (messageId, text, token, pageCurrent, command) => {
         const embed = entry.embed
         if (!embed || !isActive() || !this.active) return

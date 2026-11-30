@@ -573,14 +573,14 @@
 
   let assistantThinkingPrefix = null
   let assistantThinkingStatus = null
-  const readVisibleReplyText = (root) => {
+  const readVisibleReplyText = (root, skipSelector = '.sr-only') => {
     const block = /^(?:p|div|section|article|blockquote|li|h[1-6]|tr|table|ul|ol|figure)$/
     const walk = (current) => {
       if (!current) return ''
       if (current.nodeType === Node.TEXT_NODE) return String(current.nodeValue || '')
       if (current.nodeType !== Node.ELEMENT_NODE) return ''
       const tag = String(current.tagName || '').toLowerCase()
-      if (tag === 'script' || tag === 'style' || current.matches?.('.sr-only')) return ''
+      if (tag === 'script' || tag === 'style' || (skipSelector && current.matches?.(skipSelector))) return ''
       if (tag === 'br') return '\n'
       if (tag === 'pre') return '\n' + String(current.innerText || '') + '\n'
       const body = [...(current.childNodes || [])].map(walk).join('')
@@ -1401,8 +1401,8 @@
     } catch { return unavailable('图表暂时无法提取，请切回原始页面查看。') }
   }
 
-  const readReplyMarkdown = (node) => {
-    const root = replyRootOf(node)
+  const readReplyMarkdown = (node, rawRoot = false) => {
+    const root = rawRoot ? node : replyRootOf(node)
     if (!root) return ''
     const announcement = PAGE.assistantReplyAnnouncementPrefix
       ? replyAnnouncementOf(root, String(root.innerText || '').trimStart())?.element : null
@@ -1806,7 +1806,27 @@
     return null
   }
 
-  const pageReplyAttrs = () => [...new Set([...messageIdAttrs(), PAGE.replyStreamingAttribute].filter(Boolean))]
+  const pageReplyAttrs = () => [...new Set([
+    ...messageIdAttrs(),
+    PAGE.replyStreamingAttribute,
+    ...(PAGE.focus?.thinkingDisclosure ? ['data-state', 'aria-expanded', 'data-open'] : [])
+  ].filter(Boolean))]
+
+  const preExpandTurnKeys = new WeakMap()
+  const expandedTurnKeyAliases = new Map()
+  const rawTurnKeyOf = (node) => {
+    const attribute = messageIdOf(node)
+    if (attribute) return attribute
+    const text = String(node.innerText || '')
+    if (text === '') return ''
+    // djb2: tiny, synchronous, and stable across reloads — unlike a counter, which would
+    // hand the same reply a new identity every time the page re-rendered.
+    let hash = 5381
+    for (let i = 0; i < text.length; i += 1) {
+      hash = ((hash << 5) + hash + text.charCodeAt(i)) | 0
+    }
+    return `text:${(hash >>> 0).toString(16)}:${text.length}`
+  }
 
   /**
    * Identity for one assistant turn — and it must NEVER be empty.
@@ -1829,15 +1849,17 @@
   const turnKeyOf = (node) => {
     const attribute = messageIdOf(node)
     if (attribute) return attribute
-    const text = String(node.innerText || '')
-    if (text === '') return ''
-    // djb2: tiny, synchronous, and stable across reloads — unlike a counter, which would
-    // hand the same reply a new identity every time the page re-rendered.
-    let hash = 5381
-    for (let i = 0; i < text.length; i += 1) {
-      hash = ((hash << 5) + hash + text.charCodeAt(i)) | 0
+    const raw = rawTurnKeyOf(node)
+    if (!raw) return ''
+    // Expanding a Claude thinking panel appends inner paragraphs to `node.innerText`; retain
+    // the pre-expand key while the actual reply text stays unchanged so focus/history match.
+    const replyText = readReplyText(node)
+    const pinned = preExpandTurnKeys.get(node)
+    if (pinned) {
+      if (pinned.replyText === replyText) return pinned.key
+      preExpandTurnKeys.delete(node)
     }
-    return `text:${(hash >>> 0).toString(16)}:${text.length}`
+    return expandedTurnKeyAliases.get(JSON.stringify([location.pathname, raw, replyText])) || raw
   }
 
   const userTurns = () => queryAllMessages().filter((node) => !isAssistantTurn(node))
@@ -2901,6 +2923,249 @@
       return text ? [{ text, previous: node.parentElement.classList.contains('is-history') }] : []
     })
     return active || steps.length ? { panel, progress: { active, steps } } : null
+  }
+
+  const outermostElements = (elements) => elements.filter((element, index) =>
+    elements.indexOf(element) === index && !elements.some(other => other !== element && other.contains?.(element)))
+
+  const readDisclosureTitle = (container, rules) => {
+    if (!container || !rules || typeof container.querySelectorAll !== 'function') return ''
+    const skip = ['.sr-only', 'svg', '[aria-hidden="true"]', rules.panelSelector].filter(Boolean).join(', ')
+    const selectors = String(rules.titleSelector || '').split(',').map(s => s.trim()).filter(Boolean)
+    for (const selector of selectors) {
+      const candidates = [...container.querySelectorAll(selector)].filter(el => {
+        const nestedStep = rules.stepSelector ? el.closest?.(rules.stepSelector) : null
+        const panel = el.closest?.(rules.panelSelector)
+        return (!nestedStep || nestedStep === container) && (!panel || !container.contains(panel))
+      })
+      for (const candidate of candidates) {
+        const raw = collapse(readVisibleReplyText(candidate, skip))
+        const text = raw.replace(/\s+\d+[smh](?:\s+\d+[smh])*$/, '').trim()
+        if (text && !/^\d+[smh](?:\s+\d+[smh])*$/.test(text)) return text.slice(0, 500)
+      }
+    }
+    return ''
+  }
+
+  const readThinkingPanelMarkdown = (panel, rules) => {
+    if (!panel) return ''
+    const steps = rules?.stepSelector && typeof panel.querySelectorAll === 'function'
+      ? [...panel.querySelectorAll(rules.stepSelector)] : []
+    let body = ''
+    if (steps.length > 0 && rules?.panelSelector) {
+      const chunks = []
+      for (const step of steps) {
+        const title = readDisclosureTitle(step, rules)
+        const inner = step.querySelector?.(rules.panelSelector)
+        const detail = inner ? readReplyMarkdown(inner, true) : ''
+        if (title && detail && !detail.startsWith(title)) chunks.push(`**${title}**\n\n${detail}`)
+        else if (detail) chunks.push(detail)
+        else if (title) chunks.push(`**${title}**`)
+      }
+      body = chunks.filter(Boolean).join('\n\n')
+    } else {
+      body = readReplyMarkdown(panel, true)
+    }
+    if (!body.trim()) return ''
+    const item = rules?.itemSelector ? panel.closest?.(rules.itemSelector) : null
+    const header = item ? readDisclosureTitle(item, rules) : ''
+    if (header && !/^Thinking(?:\.{3}|…)?$/i.test(header) && !body.startsWith(header) && !body.startsWith(`**${header}**`)) {
+      return `**${header}**\n\n${body}`
+    }
+    return body
+  }
+
+  const focusDisclosureProgressOf = (node, rules, generating) => {
+    if (!node || !rules || typeof node.querySelectorAll !== 'function') return null
+    const cache = focusDisclosureProgressOf._cache || (focusDisclosureProgressOf._cache = new Map())
+    const items = outermostElements([...node.querySelectorAll(rules.itemSelector)])
+    if (items.length === 0) return null
+    const pendingItems = items.filter(item => {
+      const panels = [...(item.querySelectorAll?.(rules.panelSelector) || [])]
+      return !panels.some(panel => readThinkingPanelMarkdown(panel, rules).trim())
+    })
+    if (pendingItems.length === 0) return null
+    let anyActive = false
+    const steps = []
+    for (let index = 0; index < pendingItems.length; index += 1) {
+      const item = pendingItems[index]
+      const stateAttr = item.getAttribute?.('data-state') || ''
+      const busy = rules.busyStates.includes(stateAttr)
+      if (!busy && !rules.doneStates.includes(stateAttr)) continue
+      if (busy) anyActive = true
+      const itemKey = item.getAttribute?.('data-item-key') || `${turnKeyOf(node) || 'live'}:${index}`
+      const cacheKey = JSON.stringify([location.pathname, itemKey])
+      const title = readDisclosureTitle(item, rules)
+      let recorded = cache.get(cacheKey)
+      if (!recorded) {
+        recorded = []
+        cache.set(cacheKey, recorded)
+        if (cache.size > 64) cache.delete(cache.keys().next().value)
+      }
+      if (title && recorded.at(-1) !== title) {
+        recorded.push(title)
+        if (recorded.length > 40) recorded.splice(0, recorded.length - 40)
+      }
+      for (const text of recorded) steps.push({ text, itemBusy: busy && text === recorded.at(-1) })
+    }
+    if (!anyActive && steps.length === 0) return null
+    const active = anyActive && generating !== 'idle'
+    return {
+      panel: pendingItems[0],
+      progress: {
+        active,
+        steps: steps.slice(-40).map((step, idx, arr) => ({
+          text: step.text,
+          previous: idx < arr.length - 1 ? true : !(active && step.itemBusy)
+        }))
+      }
+    }
+  }
+
+  const buildReplyParts = (node, answer, reasoningRoot, progress, rules) => {
+    const rawThoughts = [...new Set((rules.reasoningSelectors || []).flatMap(selector => [...(reasoningRoot.querySelectorAll?.(selector) || [])]))]
+      .filter(thought => (!answer || (thought !== answer && !answer.contains(thought) && !thought.contains(answer))) &&
+        (!progress || (!progress.panel.contains?.(thought) && !thought.contains?.(progress.panel))))
+    const thoughts = outermostElements(rawThoughts)
+    // A pending group also holds the user's own message: its links are not sources.
+    const sources = node ? [...(node.querySelectorAll?.('a[href]') || [])].filter(link =>
+      !answer?.contains(link) && !thoughts.some(thought => thought.contains(link))) : []
+    const ordered = [...thoughts.map(element => ({ kind: 'reasoning', element })),
+      ...(progress ? [{ kind: 'reasoning', element: progress.panel, progress: progress.progress }] : []),
+      ...sources.map(element => ({ kind: 'search', element }))]
+      .sort((a, b) => a.element.compareDocumentPosition(b.element) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1)
+    return ordered.slice(0, 50).flatMap(part => {
+      if (part.progress) return [{ kind: 'reasoning', text: '思考进度', progress: part.progress }]
+      const text = part.kind === 'reasoning'
+        ? (rules.thinkingDisclosure && part.element.matches?.(rules.thinkingDisclosure.panelSelector)
+          ? readThinkingPanelMarkdown(part.element, rules.thinkingDisclosure)
+          : readReplyMarkdown(part.element, true))
+        : String(part.element.innerText || '').trim()
+      if (!text.trim()) return []
+      if (part.kind === 'reasoning') return [{ kind: part.kind, text: text.slice(0, 50000) }]
+      try {
+        const url = new URL(part.element.getAttribute('href'), location.href)
+        return /^https?:$/.test(url.protocol) ? [{ kind: part.kind, text: text.slice(0, 500), url: url.href.slice(0, 2000) }] : []
+      } catch { return [] }
+    })
+  }
+
+  const attemptedThinkingToggles = new WeakSet()
+  const attemptedNativeThinkingToggles = new WeakSet()
+  let thinkingExpandTimer = null
+  let thinkingExpandInFlight = null
+  let pendingNativeExpand = null
+  let activeNativeExpand = null
+
+  const rememberPreExpandTurnKey = (node) => {
+    if (!node || messageIdOf(node)) return
+    const key = turnKeyOf(node)
+    const replyText = readReplyText(node)
+    if (key && replyText) preExpandTurnKeys.set(node, { replyText, key })
+  }
+
+  const recordExpandedTurnAlias = (node) => {
+    if (!node || messageIdOf(node)) return
+    const pinned = preExpandTurnKeys.get(node)
+    if (!pinned) return
+    const raw = rawTurnKeyOf(node)
+    if (raw && raw !== pinned.key && readReplyText(node) === pinned.replyText) {
+      expandedTurnKeyAliases.set(JSON.stringify([location.pathname, raw, pinned.replyText]), pinned.key)
+      if (expandedTurnKeyAliases.size > 128) expandedTurnKeyAliases.delete(expandedTurnKeyAliases.keys().next().value)
+    }
+  }
+
+  const findNextCollapsedThinkingToggle = (node, rules, attemptedSet = attemptedThinkingToggles) => {
+    if (!node || !rules || typeof node.querySelectorAll !== 'function') return null
+    const items = outermostElements([...node.querySelectorAll(rules.itemSelector)])
+    for (const item of items) {
+      if (!rules.doneStates.includes(item.getAttribute?.('data-state') || '')) continue
+      const outerToggle = [...item.querySelectorAll(rules.toggleSelector)].find(toggle => {
+        const panel = toggle.closest?.(rules.panelSelector)
+        return !panel || !item.contains(panel)
+      })
+      if (outerToggle && outerToggle.getAttribute?.('aria-expanded') === 'false' && !attemptedSet.has(outerToggle)) {
+        return outerToggle
+      }
+      if (rules.stepSelector) {
+        for (const step of [...item.querySelectorAll(rules.stepSelector)]) {
+          if (!rules.doneStates.includes(step.getAttribute?.('data-state') || '')) continue
+          const stepToggle = [...step.querySelectorAll(rules.toggleSelector)].find(toggle => {
+            const panel = toggle.closest?.(rules.panelSelector)
+            return !panel || !step.contains(panel)
+          })
+          if (stepToggle && stepToggle.getAttribute?.('aria-expanded') === 'false' && !attemptedSet.has(stepToggle)) {
+            return stepToggle
+          }
+        }
+      }
+    }
+    return null
+  }
+
+  const reportExpandedReasoning = (node) => {
+    const rules = PAGE.focus
+    if (!node || !node.isConnected || !rules?.thinkingDisclosure) return
+    const messageId = turnKeyOf(node)
+    if (!messageId) return
+    const parts = buildReplyParts(node, replyRootOf(node), node, null, rules)
+    if (!parts.some(part => part.kind === 'reasoning' && !part.progress)) return
+    report({ event: 'assistant-reasoning', messageId, parts, pagePath: location.pathname, computerPageEpoch })
+  }
+
+  const expandThinkingDisclosures = (node) => {
+    const rules = PAGE.focus?.thinkingDisclosure
+    if (!rules || !node || !node.isConnected || thinkingExpandInFlight) return Promise.resolve('skipped')
+    const generation = state.taskPromptGeneration, path = location.pathname
+    const current = () => node.isConnected && !replyIsGenerating(node) && location.pathname === path &&
+      state.taskPromptGeneration === generation && !focusEditing && !focusModeChanging && !nativeEditRetry &&
+      !safetyLeak.busy && focusGenerationState() === 'idle' && !findStopButton()
+    if (!current()) return Promise.resolve('busy')
+    const run = (async () => {
+      let expandedAny = false
+      let requestedNative = false
+      for (let step = 0; step < 24 && current(); step += 1) {
+        const toggle = findNextCollapsedThinkingToggle(node, rules)
+        if (!toggle) break
+        attemptedThinkingToggles.add(toggle)
+        rememberPreExpandTurnKey(node)
+        try { toggle.click() } catch (_) { /* try native fallback if toggle stays collapsed */ }
+        for (let wait = 0; wait < 6; wait += 1) {
+          if (!current() || !toggle.isConnected) break
+          const expanded = toggle.getAttribute?.('aria-expanded') === 'true'
+          if (expanded) {
+            await new Promise(resolve => setTimeout(resolve, 30))
+            break
+          }
+          await new Promise(resolve => setTimeout(resolve, 30))
+        }
+        recordExpandedTurnAlias(node)
+        if (!current()) break
+        if (toggle.isConnected && toggle.getAttribute?.('aria-expanded') === 'false') {
+          pendingNativeExpand = { node, toggle, path, generation }
+          requestedNative = true
+          report({ event: 'focus-thinking-expand', action: 'click-needed', pagePath: path, computerPageEpoch })
+          break
+        }
+        expandedAny = true
+      }
+      if (expandedAny && node.isConnected && location.pathname === path) reportExpandedReasoning(node)
+      return requestedNative ? 'native-needed' : expandedAny ? 'ok' : 'none'
+    })()
+    thinkingExpandInFlight = run
+    return run.finally(() => { if (thinkingExpandInFlight === run) thinkingExpandInFlight = null })
+  }
+
+  const scheduleAutoExpandThinking = (node, delayMs = 120) => {
+    const rules = PAGE.focus?.thinkingDisclosure
+    if (!rules || !node || !node.isConnected || thinkingExpandInFlight) return
+    if (replyIsGenerating(node) || findStopButton() || focusGenerationState() !== 'idle') return
+    if (!findNextCollapsedThinkingToggle(node, rules)) return
+    if (thinkingExpandTimer) clearTimeout(thinkingExpandTimer)
+    thinkingExpandTimer = setTimeout(() => {
+      thinkingExpandTimer = null
+      void expandThinkingDisclosures(node)
+    }, delayMs)
   }
 
   const findComposerControl = (selectors) => {
@@ -5306,7 +5571,12 @@
 
   /** Final prose and leaked analysis both settle without inspecting nested command examples. */
   const settleAssistantReply = (messageId, text) => {
-    if (!text.trim() || state.awaitingReplySince === 0 || pendingAssistantCompletion?.messageId === messageId) return
+    if (!text.trim() || pendingAssistantCompletion?.messageId === messageId) return
+    if (state.awaitingReplySince === 0) {
+      const latest = latestReplyNode(queryAllAssistant())
+      if (latest && isAssistantTurn(latest) && !replyIsGenerating(latest)) scheduleAutoExpandThinking(latest, 120)
+      return
+    }
     const completion = { messageId, path: location.pathname, generation: state.taskPromptGeneration }
     pendingAssistantCompletion = completion
     const settle = () => {
@@ -5374,6 +5644,7 @@
         report({ event: 'gemini-refusal', reason: 'gemini-refusal-matched', messageId,
           taskPromptGeneration: refusal.generation, pagePath: refusal.path, computerPageEpoch })
       }
+      scheduleAutoExpandThinking(latest, 0)
     }
     setTimeout(settle, 250)
   }
@@ -5470,6 +5741,7 @@
        * because this guard returns first, every time, silently. One note per turn is what makes
        * the two cases tellable apart.
        */
+      if (!replyIsGenerating(node)) scheduleAutoExpandThinking(node, 120)
       noteScan(messageId, 'already-handled')
       return
     }
@@ -5518,6 +5790,7 @@
       setReplyWaiting(0, 'scheduled-task-detected', messageId)
       report({ event: 'scheduled-task', messageId, rawJson: candidates[0], live: true,
         sourceSubmissionId, pagePath: location.pathname, computerPageEpoch })
+      scheduleAutoExpandThinking(node, 120)
       return
     }
     if (looksLikeReadFilesReply(text)) {
@@ -5536,6 +5809,7 @@
       state.commandRecoveryUsed = false
       if (state.enabled) report({ event: 'read-files', messageId, ...parsed, rawJson: text, live: state.awaitingReplySince !== 0,
         ...(state.awaitingReplySince !== 0 ? legacyTaskSource(node) : {}) })
+      scheduleAutoExpandThinking(node, 120)
       return
     }
     if (looksLikeQuestionReply(text)) {
@@ -5546,6 +5820,7 @@
         // Not asked again, but kept for 重新执行指令 — an old question can still be replayed.
         const history = extractQuestion(text)
         if (history) report({ event: 'question-history', messageId, rawJson: history.rawJson })
+        scheduleAutoExpandThinking(node, 120)
         return
       }
       const question = extractQuestion(text)
@@ -5568,6 +5843,7 @@
         messageId,
         text: question.questions.map((item, index) => `${index + 1}. ${item.question}`).join('\n')
       })
+      scheduleAutoExpandThinking(node, 120)
       return
     }
     if (state.pendingQuestion) return
@@ -5646,6 +5922,7 @@
     // Terminal mode is off: treat the reply as ordinary chat and never report it as a command.
     if (!state.enabled) {
       state.lastCommandMessageId = messageId
+      scheduleAutoExpandThinking(node, 120)
       noteScan(messageId, 'terminal-mode-off')
       return
     }
@@ -5699,6 +5976,7 @@
       live,
       ...(live ? legacyTaskSource(node) : {})
     })
+    scheduleAutoExpandThinking(node, 120)
   }
 
   /**
@@ -5736,6 +6014,11 @@
     pendingCommandFailure = null
     failedCommandReply = null
     clearFallbackMarkdown()
+    if (thinkingExpandTimer) { clearTimeout(thinkingExpandTimer); thinkingExpandTimer = null }
+    pendingNativeExpand = null
+    activeNativeExpand = null
+    expandedTurnKeyAliases.clear()
+    focusDisclosureProgressOf._cache?.clear()
     if (focusModelCache) delete focusModelCache.firstSendGeneration
     setReplyWaiting(0, 'history-baseline')
     state.lastCommandMessageId = null
@@ -5785,10 +6068,18 @@
   let historyPath = location.pathname
   const observer = new MutationObserver(() => {
     lastReplyMutationAt = Date.now()
+    if (PAGE.focus?.thinkingDisclosure) {
+      const latest = latestReplyNode(queryAllAssistant().filter(isAssistantTurn))
+      if (latest) focusDisclosureProgressOf(latest, PAGE.focus.thinkingDisclosure, focusGenerationState())
+    }
     scheduleCheck()
     if (location.pathname !== historyPath) {
       historyPath = location.pathname
       reportedHistoryMarkdown.clear()
+      pendingNativeExpand = null
+      activeNativeExpand = null
+      expandedTurnKeyAliases.clear()
+      focusDisclosureProgressOf._cache?.clear()
       scheduleRenderedAssistantHistory()
     }
   })
@@ -8041,6 +8332,64 @@
       }
       return !current() ? 'cancelled' : focusGenerationState() === 'idle' ? 'ok' : 'unknown'
     },
+
+    /** Measure one collapsed settled thinking toggle so main can deliver a trusted native click. */
+    prepareFocusThinkingClick(expectedPath) {
+      const rules = PAGE.focus?.thinkingDisclosure
+      if (!rules || location.pathname !== expectedPath) return { outcome: 'unavailable' }
+      if (focusEditing || focusModeChanging || nativeEditRetry || safetyLeak.busy ||
+          focusGenerationState() !== 'idle' || findStopButton()) return { outcome: 'busy' }
+      const pending = pendingNativeExpand
+      let node = pending && pending.path === expectedPath && pending.node?.isConnected ? pending.node : null
+      let toggle = pending && pending.path === expectedPath && pending.toggle?.isConnected &&
+        pending.toggle.getAttribute?.('aria-expanded') === 'false' &&
+        !attemptedNativeThinkingToggles.has(pending.toggle) ? pending.toggle : null
+      if (!node || !toggle) {
+        const latest = latestReplyNode(queryAllAssistant().filter(isAssistantTurn))
+        if (!latest || !latest.isConnected || replyIsGenerating(latest)) return { outcome: 'done' }
+        node = latest
+        toggle = findNextCollapsedThinkingToggle(node, rules, attemptedNativeThinkingToggles)
+      }
+      if (!toggle) { pendingNativeExpand = null; return { outcome: 'done' } }
+      attemptedNativeThinkingToggles.add(toggle)
+      rememberPreExpandTurnKey(node)
+      try { toggle.scrollIntoView({ block: 'nearest' }) } catch (_) { /* measure current coordinates */ }
+      const rect = toggle.getBoundingClientRect?.()
+      if (!rect || rect.width <= 0 || rect.height <= 0) return { outcome: 'unavailable' }
+      const x = Math.round(rect.left + rect.width / 2), y = Math.round(rect.top + rect.height / 2)
+      const hit = typeof document.elementFromPoint === 'function' ? document.elementFromPoint(x, y) : toggle
+      if (!hit || (hit !== toggle && !toggle.contains(hit))) return { outcome: 'unavailable' }
+      activeNativeExpand = { node, toggle, path: expectedPath, generation: state.taskPromptGeneration }
+      return { outcome: 'ok', x, y, generation: state.taskPromptGeneration }
+    },
+    async finishFocusThinkingClick(expectedPath, generation) {
+      const rules = PAGE.focus?.thinkingDisclosure
+      const currentExpand = activeNativeExpand
+      activeNativeExpand = null
+      const current = () => !!rules && location.pathname === expectedPath && state.taskPromptGeneration === generation &&
+        !!currentExpand?.node?.isConnected && !replyIsGenerating(currentExpand.node) &&
+        !focusEditing && !focusModeChanging && !nativeEditRetry && !safetyLeak.busy &&
+        focusGenerationState() === 'idle' && !findStopButton()
+      if (!current()) return { outcome: 'cancelled' }
+      const end = Date.now() + 360
+      while (current() && currentExpand.toggle.isConnected && currentExpand.toggle.getAttribute?.('aria-expanded') !== 'true' && Date.now() < end) {
+        await new Promise(resolve => setTimeout(resolve, 40))
+      }
+      if (!current()) return { outcome: 'cancelled' }
+      if (currentExpand.toggle.getAttribute?.('aria-expanded') === 'true') {
+        await new Promise(resolve => setTimeout(resolve, 30))
+      }
+      recordExpandedTurnAlias(currentExpand.node)
+      if (!current()) return { outcome: 'cancelled' }
+      reportExpandedReasoning(currentExpand.node)
+      const next = findNextCollapsedThinkingToggle(currentExpand.node, rules, attemptedNativeThinkingToggles)
+      if (next) {
+        pendingNativeExpand = { node: currentExpand.node, toggle: next, path: expectedPath, generation }
+        return { outcome: 'more' }
+      }
+      pendingNativeExpand = null
+      return { outcome: 'done' }
+    },
     /** Read-only view data. User text is exposed only through the scoped recovery read above. */
     compactionSnapshot(marker, fileName) {
       if (typeof marker !== 'string' || !/^W2T_(?:COMPACT|HANDOFF)_[0-9a-f]{32}$/.test(marker) ||
@@ -8183,32 +8532,18 @@
         const answer = node ? replyRootOf(node) : null
         // Reasoning may live beside the turn rather than in it (ChatGPT's activity block).
         const reasoningRoot = pending || (rules.reasoningScopeSelector ? node.closest(rules.reasoningScopeSelector) || node : node)
-        const progress = progressRules && (node ? progressByReply.get(messageIdOf(node)) : focusGeminiProgressOf(pending, progressRules))
-        const thoughts = [...new Set(rules.reasoningSelectors.flatMap(selector => [...reasoningRoot.querySelectorAll(selector)]))]
-          .filter(thought => (!answer || (thought !== answer && !answer.contains(thought) && !thought.contains(answer))) &&
-            (!progress || (!progress.panel.contains(thought) && !thought.contains(progress.panel))))
-        // A pending group also holds the user's own message: its links are not sources.
-        const sources = node ? [...node.querySelectorAll('a[href]')].filter(link =>
-          !answer?.contains(link) && !thoughts.some(thought => thought.contains(link))) : []
-        const ordered = [...thoughts.map(element => ({ kind: 'reasoning', element })),
-          ...(progress ? [{ kind: 'reasoning', element: progress.panel, progress: progress.progress }] : []),
-          ...sources.map(element => ({ kind: 'search', element }))]
-          .sort((a, b) => a.element.compareDocumentPosition(b.element) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1)
-        const parts = ordered.slice(0, 50).flatMap(part => {
-          if (part.progress) return [{ kind: 'reasoning', text: '思考进度', progress: part.progress }]
-          const text = part.kind === 'reasoning' ? readReplyMarkdown(part.element) : String(part.element.innerText || '').trim()
-          if (!text.trim()) return []
-          if (part.kind === 'reasoning') return [{ kind: part.kind, text: text.slice(0, 50000) }]
-          try {
-            const url = new URL(part.element.getAttribute('href'), location.href)
-            return /^https?:$/.test(url.protocol) ? [{ kind: part.kind, text: text.slice(0, 500), url: url.href.slice(0, 2000) }] : []
-          } catch { return [] }
-        })
+        const progress = (progressRules && (node ? progressByReply.get(messageIdOf(node)) : focusGeminiProgressOf(pending, progressRules))) ||
+          (node && rules.thinkingDisclosure && typeof focusDisclosureProgressOf === 'function'
+            ? focusDisclosureProgressOf(node, rules.thinkingDisclosure, generating) : null)
+        const parts = buildReplyParts(node, answer, reasoningRoot, progress, rules)
         // Claude's streaming turn can hold only thinking/search status before its answer mounts.
         // Once settled, the whole-turn fallback also covers replies consisting only of code.
         const answerReady = answer && (answer !== node || !PAGE.replyStreamingAttribute || generating !== 'active')
         reply = { sourceMessageId: node ? turnKeyOf(node) : '', parts,
           answer: answerReady && !protocolReply(readReplyText(node), node) ? markdownOf(node).slice(0, 250000) : '' }
+        if (generating === 'idle' && node && !pending && typeof scheduleAutoExpandThinking === 'function') {
+          scheduleAutoExpandThinking(node, 150)
+        }
       }
       const geminiProgress = progressRules ? [...progressByReply].flatMap(([sourceMessageId, { progress }]) =>
         progress.active ? [] : [{ sourceMessageId, progress }]) : undefined

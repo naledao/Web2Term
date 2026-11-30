@@ -369,6 +369,16 @@ export interface FocusPageRules {
    */
   reasoningScopeSelector?: string
   geminiProgress?: { responseScope: string; panel: string; header: string; step: string }
+  /** Collapsed thinking disclosures that capture live titles and expand once settled. */
+  thinkingDisclosure?: {
+    itemSelector: string
+    stepSelector: string
+    toggleSelector: string
+    panelSelector: string
+    titleSelector: string
+    busyStates: string[]
+    doneStates: string[]
+  }
 }
 
 /**
@@ -1107,11 +1117,12 @@ export const CLAUDE_PAGE: PageAdapter = {
   assistantRoleSelectors: ['[data-testid="assistant-message"]'],
   replyStreamingAttribute: 'data-is-streaming',
   /*
-   * Prefer the answer container to omit the screen-reader prefix. This is a text-extraction
-   * hint, not a role marker: code-only replies can lack it. The confirmed assistant turn is
-   * then read as a whole, with the separate accessibility announcement excluded.
+   * Prefer `[data-perf-reply-text]` on Claude's current DOM so status/thinking blocks
+   * (`.standard-markdown` inside `[data-cds-row-panel]`), sr-only announcements, and
+   * toolbar timestamps never enter answer extraction. Retain `font-claude-response` as a
+   * fallback for older fixtures/builds.
    */
-  assistantReplySelectors: ['[class*="font-claude-response"]'],
+  assistantReplySelectors: ['[data-perf-reply-text]', '[class*="font-claude-response"]'],
   assistantReplyAnnouncementPrefix: 'Claude responded:',
   messageSelectors: ['[data-testid="user-message"]', '[data-testid="assistant-message"]'],
   /*
@@ -1140,7 +1151,16 @@ export const CLAUDE_PAGE: PageAdapter = {
     rowPositionAttr: 'data-rs-index',
     rowPositionSelector: '[data-testid="transcript-row"]',
     userTurnSelector: '[class~="group/message-row"][class~="ms-auto"]',
-    reasoningSelectors: [],
+    reasoningSelectors: ['[data-cds-row-panel]'],
+    thinkingDisclosure: {
+      itemSelector: '[data-item-key]',
+      stepSelector: '[data-step-key]',
+      toggleSelector: 'button[data-cds-row-toggle]',
+      panelSelector: '[data-cds-row-panel]',
+      titleSelector: '[data-morph-key], [data-cds-row]',
+      busyStates: ['pending', 'busy'],
+      doneStates: ['done']
+    },
     // User-run model-settings probe 2026-11-18: Base UI menu trigger with
     // menuitemradio[data-model-id] options, More models submenu, and Effort submenu.
     modelSettings: {

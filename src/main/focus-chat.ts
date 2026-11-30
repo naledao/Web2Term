@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import type { FocusTurn, FocusSegment, FocusPageSnapshot, FocusDelivery, FocusAttachmentInfo, FocusToolCall, FocusToolKind, FocusToolObserver, FocusToolUpdate } from '../shared/focus-chat'
+import type { FocusTurn, FocusSegment, FocusPageSnapshot, FocusPart, FocusDelivery, FocusAttachmentInfo, FocusToolCall, FocusToolKind, FocusToolObserver, FocusToolUpdate } from '../shared/focus-chat'
 import type { GeminiFocusProgressReply } from '../shared/focus-chat'
 import type { CommandRecoveryState, InterceptorPageEvent } from '../shared/types'
 import type { FocusToolSkill } from '../shared/focus-skills'
-import { cleanFocusAnswer, cleanFocusUserText, focusReplyParts, geminiProgressPart, supportsFocusView, validFocusToolCall } from '../shared/focus-chat'
+import { cleanFocusAnswer, cleanFocusUserText, focusReplyParts, geminiProgressPart, mergeClaudeSettledParts, settleFocusParts, supportsFocusView, validFocusToolCall } from '../shared/focus-chat'
 
 interface FocusStore {
   listFocusTurns(sessionId: string, platformId: string, conversationId: string): FocusTurn[]
@@ -194,8 +194,8 @@ export class FocusChat {
     }
     // A settled Markdown read is authoritative; a late streaming sample cannot replace it.
     if (segment.settled) {
-      const settledParts = platformId === 'claude' && !parts.some(part => part.kind === 'reasoning')
-        ? [...segment.parts.filter(part => part.kind === 'reasoning'), ...parts] : parts
+      const settledParts = platformId === 'claude'
+        ? mergeClaudeSettledParts(segment.parts, parts) : parts
       if (segment.sourceMessageId === page.reply.sourceMessageId && JSON.stringify(segment.parts) !== JSON.stringify(settledParts)) {
         segment.parts = settledParts
         this.changed(entry, turn)
@@ -261,7 +261,7 @@ export class FocusChat {
     const { entry, turn } = current
     const segment = this.segment(entry, turn)
     segment.sourceMessageId = messageId
-    segment.parts = focusReplyParts(text, platformId, segment.parts)
+    segment.parts = settleFocusParts(focusReplyParts(text, platformId, segment.parts))
     segment.answer = cleanFocusAnswer(text, platformId)
     segment.settled = true
     if (options?.reviewReport) segment.reviewReport = options.reviewReport
@@ -300,6 +300,26 @@ export class FocusChat {
     }
     if (!changed) return
     this.persist(platformId, entry, true)
+  }
+  /** Backfill expanded thinking/search parts by source message id, including across advanced cycles. */
+  refreshReasoning(platformId: string, conversationId: string | null, messageId: string, incomingParts: FocusPart[]): void {
+    if (!messageId || !incomingParts.length) return
+    const entry = this.context(platformId, conversationId)
+    const nextParts = settleFocusParts(incomingParts)
+    let changed = false
+    for (const turn of entry.turns) {
+      if (turn.supersededBy) continue
+      for (const segment of turn.segments) {
+        if (segment.sourceMessageId !== messageId) continue
+        const merged = platformId === 'claude'
+          ? mergeClaudeSettledParts(segment.parts, nextParts) : nextParts
+        if (JSON.stringify(segment.parts) === JSON.stringify(merged)) continue
+        segment.parts = merged
+        this.changed(entry, turn)
+        changed = true
+      }
+    }
+    if (changed) this.persist(platformId, entry, true)
   }
   command(platformId: string, messageId: string, live: boolean): void {
     const current = live ? this.live(platformId) : null

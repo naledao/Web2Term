@@ -187,7 +187,7 @@ const modelPlatforms = [
     id: 'claude',
     name: 'Claude',
     icon: '/models/claude.svg',
-    detail: '专注对话 · 多账号隔离 · 模型与思考强度 · 独立登录态',
+    detail: '专注对话 · 思考过程展示 · 多账号隔离 · 模型与思考强度',
     tone: 'amber',
   },
 ]

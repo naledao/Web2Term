@@ -77,6 +77,48 @@ export interface FocusPart {
   url?: string
   progress?: GeminiFocusProgress
 }
+export function validFocusParts(value: unknown): FocusPart[] | null {
+  if (!Array.isArray(value) || value.length > 50) return null
+  const parts: FocusPart[] = []
+  for (const item of value) {
+    if (!item || typeof item !== 'object') return null
+    const part = item as FocusPart
+    if (part.kind === 'reasoning') {
+      if (part.url !== undefined || typeof part.text !== 'string' || !part.text.trim() || part.text.length > 50_000) return null
+      if (part.progress !== undefined && !validGeminiFocusProgress(part.progress)) return null
+      parts.push(part.progress ? { kind: 'reasoning', text: part.text, progress: part.progress } : { kind: 'reasoning', text: part.text })
+    } else if (part.kind === 'search') {
+      if (part.progress !== undefined || typeof part.text !== 'string' || !part.text.trim() || part.text.length > 500) return null
+      if (part.url !== undefined) {
+        if (typeof part.url !== 'string' || part.url.length > 2000) return null
+        try { if (!/^https?:$/.test(new URL(part.url).protocol)) return null } catch { return null }
+      }
+      parts.push(part.url ? { kind: 'search', text: part.text, url: part.url } : { kind: 'search', text: part.text })
+    } else return null
+  }
+  return parts
+}
+/** Freeze live step indicators once a reply segment has settled or expanded. */
+export function settleFocusParts(parts: FocusPart[]): FocusPart[] {
+  return parts.map(part => !part.progress ? part : {
+    ...part,
+    progress: { active: false, steps: part.progress.steps.map(step => step.previous ? step : { ...step, previous: true }) }
+  })
+}
+export function hasFullFocusReasoning(parts: FocusPart[]): boolean {
+  return parts.some(part => part.kind === 'reasoning' && !part.progress)
+}
+export function mergeClaudeSettledParts(existing: FocusPart[], next: FocusPart[]): FocusPart[] {
+  const settledNext = settleFocusParts(next)
+  if (hasFullFocusReasoning(settledNext)) return settledNext
+  if (hasFullFocusReasoning(existing)) {
+    return [...existing.filter(part => part.kind === 'reasoning' && !part.progress), ...settledNext.filter(part => part.kind !== 'reasoning')]
+  }
+  if (!settledNext.some(part => part.kind === 'reasoning')) {
+    return [...settleFocusParts(existing).filter(part => part.kind === 'reasoning'), ...settledNext]
+  }
+  return settledNext
+}
 export interface FocusSegment {
   cycle: number
   sourceMessageId: string | null

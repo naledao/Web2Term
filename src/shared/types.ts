@@ -1408,8 +1408,10 @@ export interface InterceptorPageEvent {
     | 'user-message'
     | 'user-image-capture'
     | 'assistant-message'
+    | 'assistant-reasoning'
     | 'focus-review-reply'
     | 'assistant-history-markdown'
+    | 'focus-thinking-expand'
     | 'question'
     /** An old (not live) question reply, reported only so it can be recorded for replay. */
     | 'question-history'
@@ -1451,6 +1453,8 @@ export interface InterceptorPageEvent {
   /** Token for a page-side batch of user image attachments, on user-message. */
   attachmentToken?: string
   focusFiles?: FocusAttachmentInfo[]
+  /** Display-only reasoning/search parts captured after deferred disclosure expansion. */
+  parts?: import('./focus-chat').FocusPart[]
   /** Display-only skill references carried by a confirmed focus send. */
   userSkills?: import('./focus-skills').FocusToolSkill[]
   reviewToken?: string

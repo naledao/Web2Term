@@ -26,8 +26,8 @@ import { writeQuestionLog } from './question-chat-page'
 import { supportsSelectionQuestion } from '../shared/deepseek-question'
 import type { QuestionChatAction, QuestionChatState, SelectionQuestionDraft } from '../shared/deepseek-question'
 import type { SavedQuestionContextReader } from '../shared/deepseek-context-markdown'
-import { validFocusModelSettingDiagnostic, type FocusPageSnapshot, type FocusSendOutcome, type FocusAttachmentInfo, type FocusComposerModeId, type FocusEditDiagnostic, type FocusModelSettingsRequest, type FocusModelSettingsResult, type GeminiComposerMode } from '../shared/focus-chat'
-import { focusInterceptorPage, supportsFocusView, validFocusComposerModes, validFocusModelSettings, validFocusSendFailure, validGeminiComposerMode, validGeminiFocusProgress } from '../shared/focus-chat'
+import { validFocusModelSettingDiagnostic, type FocusPageSnapshot, type FocusPart, type FocusSendOutcome, type FocusAttachmentInfo, type FocusComposerModeId, type FocusEditDiagnostic, type FocusModelSettingsRequest, type FocusModelSettingsResult, type GeminiComposerMode } from '../shared/focus-chat'
+import { focusInterceptorPage, supportsFocusView, validFocusComposerModes, validFocusModelSettings, validFocusParts, validFocusSendFailure, validGeminiComposerMode, validGeminiFocusProgress } from '../shared/focus-chat'
 import { sendPageFiles } from './page-files'
 import { sendQuestionChatAttachment } from './question-chat-send'
 import { writeRawSendDiagnostic } from './raw-send-log'
@@ -479,6 +479,8 @@ export interface EmbedHandlers {
   onContextTraffic?(chars: number): void
   /** An assistant message that belongs in the app's conversation transcript. */
   onAssistantMessage(messageId: string, text: string, fallback?: boolean): void
+  /** Expanded thinking/search parts captured after deferred disclosure expansion. */
+  onAssistantReasoning?(messageId: string, parts: FocusPart[]): void
   onReviewReply?(messageId: string, text: string, token: string, pageCurrent: () => boolean, command?: ParsedCommand): void
   /** Re-read Markdown for an already stored assistant turn in restored history. */
   onAssistantHistoryMarkdown(messageId: string, text: string): void
@@ -1658,12 +1660,12 @@ export class ChatGptEmbed {
       if (!raw || contents.isDestroyed() || contents.getURL() !== url || raw.path !== new URL(url).pathname ||
         typeof raw.ready !== 'boolean' || typeof raw.nativeDraft !== 'boolean' || typeof raw.waiting !== 'boolean' ||
         !['active', 'idle', 'unknown'].includes(raw.generating)) return null
-      if (raw.reply && (typeof raw.reply.sourceMessageId !== 'string' || raw.reply.sourceMessageId.length > 512 ||
-        typeof raw.reply.answer !== 'string' || raw.reply.answer.length > 250000 || !Array.isArray(raw.reply.parts) ||
-        raw.reply.parts.length > 50 || raw.reply.parts.some(part => !part || !['reasoning', 'search'].includes(part.kind) ||
-          typeof part.text !== 'string' || part.text.length > 50000 ||
-          (part.progress !== undefined && (this.platform.id !== 'gemini' || part.kind !== 'reasoning' || !validGeminiFocusProgress(part.progress))) ||
-          (part.url !== undefined && (typeof part.url !== 'string' || !/^https?:\/\//.test(part.url) || part.url.length > 2000))))) return null
+      if (raw.reply) {
+        const validParts = validFocusParts(raw.reply.parts)
+        if (typeof raw.reply.sourceMessageId !== 'string' || raw.reply.sourceMessageId.length > 512 ||
+          typeof raw.reply.answer !== 'string' || raw.reply.answer.length > 250000 || !validParts ||
+          validParts.some(part => part.progress !== undefined && !['gemini', 'claude'].includes(this.platform.id))) return null
+      }
       if (raw.smartReplies !== undefined && (!Array.isArray(raw.smartReplies) || raw.smartReplies.length > 8 || raw.smartReplies.some(reply =>
         !reply || typeof reply.sourceMessageId !== 'string' || reply.sourceMessageId.length > 160 || typeof reply.answer !== 'string' || reply.answer.length > 250000))) return null
       if (raw.geminiProgress !== undefined && (this.platform.id !== 'gemini' || !Array.isArray(raw.geminiProgress) || raw.geminiProgress.length > 24 ||
@@ -1674,6 +1676,11 @@ export class ChatGptEmbed {
       if (raw.modelSettings !== undefined && !validFocusModelSettings(raw.modelSettings)) return null
       if (raw.modelSettingsReady !== undefined && typeof raw.modelSettingsReady !== 'boolean') return null
       if (raw.sendFailure != null && !validFocusSendFailure(raw.sendFailure)) return null
+      if (this.deferredThinkingExpand && this.deferredThinkingExpand.path === raw.path &&
+        this.deferredThinkingExpand.pageEpoch === this.computerPageEpoch &&
+        !this.focusThinkingExpanding && !this.focusEditToken && !this.focusModelNativeClick && this.canDispatchNativeClick()) {
+        void this.expandFocusThinking()
+      }
       this.hiddenViewProbe?.active(raw.waiting && !raw.reply && !raw.sendFailure)
       return raw
     } catch { return null }
@@ -1814,6 +1821,56 @@ export class ChatGptEmbed {
   }
 
   private focusEditToken: string | null = null
+  private focusThinkingExpanding = false
+  private deferredThinkingExpand: { path: string; pageEpoch: string } | null = null
+  private canDispatchNativeClick(): boolean {
+    return !!this.view && (BrowserWindow.getFocusedWindow()?.contentView.children.includes(this.view) ?? false)
+  }
+  private allowedPagePath(contents: Electron.WebContents | null): { url: string; pathname: string } | null {
+    if (!contents || contents.isDestroyed()) return null
+    try {
+      const url = contents.getURL()
+      const parsed = new URL(url)
+      return this.platform.allowedOriginPattern.test(url) ? { url, pathname: parsed.pathname } : null
+    } catch { return null }
+  }
+  /** Fallback click loop when DOM `.click()` did not open a collapsed thinking disclosure. */
+  private async expandFocusThinking(): Promise<void> {
+    const contents = this.focusPage()
+    const location = this.allowedPagePath(contents)
+    if (!contents || !location || !this.platform.page.focus?.thinkingDisclosure ||
+      this.focusThinkingExpanding || this.focusEditToken || this.focusModelNativeClick) return
+    const epoch = this.computerPageEpoch
+    if (!this.canDispatchNativeClick()) {
+      this.deferredThinkingExpand = { path: location.pathname, pageEpoch: epoch }
+      return
+    }
+    this.deferredThinkingExpand = null
+    this.focusThinkingExpanding = true
+    try {
+      for (let step = 0; step < 24; step += 1) {
+        if (contents.isDestroyed() || contents.getURL() !== location.url || this.computerPageEpoch !== epoch ||
+          this.focusEditToken || this.focusModelNativeClick) break
+        if (!this.canDispatchNativeClick()) {
+          this.deferredThinkingExpand = { path: location.pathname, pageEpoch: epoch }
+          break
+        }
+        const point = await contents.executeJavaScript('window.__cmdTerminalInterceptor?.prepareFocusThinkingClick(' +
+          JSON.stringify(location.pathname) + ')')
+        if (!point || ['done', 'unavailable', 'busy'].includes(point.outcome)) break
+        if (point.outcome !== 'ok' || !Number.isFinite(point.x) || !Number.isFinite(point.y) || !Number.isSafeInteger(point.generation)) break
+        if (!this.canDispatchNativeClick()) {
+          this.deferredThinkingExpand = { path: location.pathname, pageEpoch: epoch }
+          break
+        }
+        this.clickAt(point.x, point.y)
+        const finished = await contents.executeJavaScript('window.__cmdTerminalInterceptor?.finishFocusThinkingClick(' +
+          JSON.stringify(location.pathname) + ',' + point.generation + ')')
+        if (!finished || finished.outcome !== 'more') break
+      }
+    } catch { /* Non-fatal UI expansion attempt; transcript and live stream continue normally. */ }
+    finally { this.focusThinkingExpanding = false }
+  }
   private focusCitationOutbound: { token: string; receive(url: string): void } | null = null
   async previewFocusFile(target: FocusFileLinkTarget, isCurrent: () => boolean,
     diagnose?: (details: FocusFileCaptureDiagnostic) => void): Promise<CapturedFocusFileResult> {
@@ -2598,6 +2655,23 @@ export class ChatGptEmbed {
           this.handlers.onAssistantMessage(payload.messageId, payload.text, payload.fallback === true)
         }
         break
+      case 'assistant-reasoning': {
+        const location = this.allowedPagePath(this.liveContents())
+        const parts = validFocusParts(payload.parts)
+        if (location && payload.computerPageEpoch === this.computerPageEpoch && payload.pagePath === location.pathname &&
+          typeof payload.messageId === 'string' && payload.messageId && payload.messageId.length <= 512 && parts?.length) {
+          this.handlers.onAssistantReasoning?.(payload.messageId, parts)
+        }
+        break
+      }
+      case 'focus-thinking-expand': {
+        const location = this.allowedPagePath(this.liveContents())
+        if (location && payload.action === 'click-needed' && payload.computerPageEpoch === this.computerPageEpoch &&
+          payload.pagePath === location.pathname) {
+          void this.expandFocusThinking()
+        }
+        break
+      }
       case 'focus-review-reply': {
         const { reviewToken, messageId, text, taskPromptGeneration, computerPageEpoch, pagePath } = payload
         if (typeof reviewToken !== 'string' || reviewToken !== this.reviewSubmissionToken ||

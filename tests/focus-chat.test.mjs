@@ -669,3 +669,31 @@ test('rawSent settles the leaving segment, records parse-failure cycles, and rej
   chat.parseFailed('gemini', { messageId: 'bad-cycle-1', text: '{"command":', parseErrorCode: 'invalid-json' })
   assert.equal(onlyTurn(chat).parseFailures[0].cycle, 1)
 })
+
+test('Claude settled progress upgrades to full expanded reasoning across snapshots and advanced cycles without downgrading', () => {
+  const { chat, store } = fixture()
+  const turnId = chat.begin('claude', 'chat-1', '分析并修改配置')
+  const liveProgress = { active: true, steps: [{ text: 'Checking config', previous: false }] }
+  const token = chat.token('claude')
+
+  chat.snapshot('claude', token, page('text:turn:1', '', [shared.geminiProgressPart(liveProgress)]))
+  assert.equal(chat.turns('claude', 'chat-1')[0].segments[0].parts[0].progress.active, true)
+
+  chat.command('claude', 'text:turn:1', true)
+  chat.rawSent('claude')
+  chat.settled('claude', 'text:turn:2', '已完成最终修改。')
+
+  const expanded = [{ kind: 'reasoning', text: 'Thought for 12s\n\nInspected the full config graph.' }]
+  chat.refreshReasoning('claude', 'chat-1', 'text:turn:1', expanded)
+  chat.snapshot('claude', chat.token('claude'), page('text:turn:2', '已完成最终修改。', [
+    { kind: 'reasoning', text: 'Thought for 4s\n\nVerified final answer.' }
+  ]))
+  // A subsequent collapsed snapshot on a settled segment never downgrades full reasoning back to progress-only.
+  chat.snapshot('claude', chat.token('claude'), page('text:turn:2', '已完成最终修改。', [
+    shared.geminiProgressPart({ active: false, steps: [{ text: 'Thinking', previous: true }] })
+  ]))
+
+  const reloaded = new FocusChat('workspace-1', store).turns('claude', 'chat-1').find(turn => turn.id === turnId)
+  assert.deepEqual(clone(reloaded.segments[0].parts), expanded)
+  assert.deepEqual(clone(reloaded.segments[1].parts), [{ kind: 'reasoning', text: 'Thought for 4s\n\nVerified final answer.' }])
+})
