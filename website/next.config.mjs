@@ -3,7 +3,10 @@ import { fileURLToPath } from 'node:url'
 
 const appRoot = path.dirname(fileURLToPath(import.meta.url))
 const basePath = (process.env.SITE_BASE ?? '').replace(/\/+$/, '')
-const isPagesBuild = Boolean(process.env.SITE_BASE)
+const isStaticExport =
+  Boolean(process.env.SITE_BASE) ||
+  process.env.SITE_EXPORT === '1' ||
+  process.env.SITE_EXPORT === 'true'
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
@@ -11,7 +14,7 @@ const nextConfig = {
   outputFileTracingRoot: appRoot,
   basePath,
   env: { NEXT_PUBLIC_BASE_PATH: basePath },
-  ...(isPagesBuild ? { output: 'export', distDir: 'dist', trailingSlash: true } : {}),
+  ...(isStaticExport ? { output: 'export', distDir: 'dist', trailingSlash: true } : {}),
   images: { unoptimized: true }
 }
 

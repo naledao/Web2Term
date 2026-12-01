@@ -11,22 +11,23 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
-  group: website-pages
-  cancel-in-progress: true
+  group: website-production
+  cancel-in-progress: false
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: website
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -38,27 +39,74 @@ jobs:
       - name: Install website dependencies
         run: npm ci
 
-      - name: Build website
+      - name: Build static website
         run: npm run build
         env:
-          SITE_BASE: /${{ github.event.repository.name }}
-          SITE_URL: https://naledao.github.io
+          SITE_EXPORT: '1'
+          SITE_URL: https://web2term.kangnasi.xyz
 
-      - name: Setup Pages
-        uses: actions/configure-pages@v5
+      - name: Package deployment bundle
+        run: |
+          set -euo pipefail
+          test -s dist/index.html
+          test -d dist/_next
+          stage="$(mktemp -d)"
+          trap 'rm -rf -- "$stage"' EXIT
+          tar -C dist -czf "$stage/site.tar.gz" .
+          (
+            cd "$stage"
+            sha256sum site.tar.gz > site.tar.gz.sha256
+            printf '%s-%s-%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > release-id
+            tar -czf website-deploy.tar.gz site.tar.gz site.tar.gz.sha256 release-id
+          )
+          mkdir -p .deploy-stage
+          mv "$stage/website-deploy.tar.gz" .deploy-stage/website-deploy.tar.gz
 
-      - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v4
+      - name: Upload deployment bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          path: website/dist
+          name: website-deploy
+          path: website/.deploy-stage/website-deploy.tar.gz
+          if-no-files-found: error
+          retention-days: 7
 
   deploy:
     needs: build
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+    timeout-minutes: 5
     steps:
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4
+      - name: Download deployment bundle
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: website-deploy
+          path: deploy
+
+      - name: Deploy over SSH
+        env:
+          DEPLOY_HOST: ${{ vars.WEBSITE_SSH_HOST }}
+          DEPLOY_PORT: ${{ vars.WEBSITE_SSH_PORT }}
+          DEPLOY_USER: ${{ vars.WEBSITE_SSH_USER }}
+          DEPLOY_KEY: ${{ secrets.WEBSITE_SSH_PRIVATE_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.WEBSITE_SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          : "${DEPLOY_HOST:?Missing WEBSITE_SSH_HOST variable}"
+          : "${DEPLOY_PORT:?Missing WEBSITE_SSH_PORT variable}"
+          : "${DEPLOY_USER:?Missing WEBSITE_SSH_USER variable}"
+          : "${DEPLOY_KEY:?Missing WEBSITE_SSH_PRIVATE_KEY secret}"
+          : "${DEPLOY_KNOWN_HOSTS:?Missing WEBSITE_SSH_KNOWN_HOSTS secret}"
+          [[ "$DEPLOY_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]]
+          [[ "$DEPLOY_PORT" =~ ^[0-9]+$ ]]
+          [[ "$DEPLOY_USER" =~ ^[a-z_][a-z0-9_-]*$ ]]
+          ssh_dir="$(mktemp -d)"
+          trap 'rm -f -- "$ssh_dir/id_ed25519" "$ssh_dir/known_hosts"; rmdir -- "$ssh_dir"' EXIT
+          umask 077
+          printf '%s\n' "$DEPLOY_KEY" > "$ssh_dir/id_ed25519"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          unset DEPLOY_KEY DEPLOY_KNOWN_HOSTS
+          ssh -T -p "$DEPLOY_PORT" -i "$ssh_dir/id_ed25519" \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$ssh_dir/known_hosts" -o ConnectTimeout=15 \
+            -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
+            "$DEPLOY_USER@$DEPLOY_HOST" deploy < deploy/website-deploy.tar.gz
