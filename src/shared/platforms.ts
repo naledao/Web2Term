@@ -135,6 +135,8 @@ export interface PageAdapter {
    * behaviour on a site that marks nothing at all. Neither platform ships empty today.
    */
   assistantReplySelectors: string[]
+  /** A terminal command can occupy a separate final section of the same assistant turn. */
+  assistantReplyHasSections?: boolean
   /** Page-generated prefix of the accessibility announcement preceding the actual reply. */
   assistantReplyAnnouncementPrefix?: string
   /** Recognize desktop requests only on the supported control conversation. */
@@ -1123,6 +1125,7 @@ export const CLAUDE_PAGE: PageAdapter = {
    * fallback for older fixtures/builds.
    */
   assistantReplySelectors: ['[data-perf-reply-text]', '[class*="font-claude-response"]'],
+  assistantReplyHasSections: true,
   assistantReplyAnnouncementPrefix: 'Claude responded:',
   messageSelectors: ['[data-testid="user-message"]', '[data-testid="assistant-message"]'],
   /*

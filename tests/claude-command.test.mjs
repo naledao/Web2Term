@@ -167,6 +167,66 @@ test('Claude code-only JSON is detected without its usual answer font class', ()
   assert.equal(app.commands().length, 1, 'repeated DOM scans must not report the command again')
 })
 
+test('Claude reports a command in the final answer section after the turn stops streaming', () => {
+  const command = String.raw`rg -n -F -- '搜索知识库' 'C:\codes\example'`
+  const payload = commandJson(command)
+  const reply = element('div', { 'data-testid': 'assistant-message', 'data-is-streaming': 'true' }, [
+    element('div', { 'data-perf-reply-text': '' }, '我先在项目里找到这个搜索页。'),
+    element('div', { 'data-cds-row-panel': '' }, 'No matches found'),
+    element('div', { 'data-perf-reply-text': '' }, [element('pre', {}, [element('code', {}, payload)])])
+  ])
+  const app = fixture([reply])
+  app.controller.checkNow()
+  assert.equal(app.commands().length, 0)
+  assert.ok(app.events.some(event => event.reason === 'still-generating'))
+
+  reply.attributes['data-is-streaming'] = 'false'
+  app.scan()
+  assert.equal(app.commands().length, 1)
+  assert.equal(app.commands()[0].command, command)
+  assert.equal(app.commands()[0].commandSource, 'code')
+  assert.equal(app.commands()[0].live, true)
+  app.scan()
+  assert.equal(app.commands().length, 1)
+})
+
+test('Claude excludes hidden, reasoning and quoted sections from trailing command detection', () => {
+  const code = command => element('pre', {}, [element('code', {}, commandJson(command))])
+  const section = (...children) => element('div', { 'data-perf-reply-text': '' }, children)
+  const excludedSections = () => [
+    element('div', { hidden: '' }, [section(code('hidden-command'))]),
+    element('div', { 'data-cds-row-panel': '' }, [section(code('reasoning-command'))]),
+    element('blockquote', {}, [section(code('quoted-command'))])
+  ]
+  const reply = (...children) => element('div', { 'data-testid': 'assistant-message' }, [
+    section('这是一段普通答复。'), ...children, ...excludedSections()
+  ])
+
+  const app = fixture([reply()])
+  app.controller.checkNow()
+  assert.equal(app.commands().length, 0)
+
+  const withCommand = fixture([reply(section(code('Get-Location'), element('blockquote', {}, [code('nested-quote')])))])
+  withCommand.controller.checkNow()
+  assert.deepEqual(withCommand.commands().map(event => event.command), ['Get-Location'])
+})
+
+test('Claude reports an invalid trailing command without running the earlier command', () => {
+  const section = payload => element('div', { 'data-perf-reply-text': '' }, [
+    element('pre', {}, [element('code', {}, payload)])
+  ])
+  const app = fixture([element('div', { 'data-testid': 'assistant-message' }, [
+    section(commandJson('old-command')),
+    section('{"command":"Get-Location","background":"true"}')
+  ])])
+  app.controller.checkNow()
+  app.tick(1000)
+  assert.equal(app.commands().length, 0)
+  const failure = app.events.find(event => event.event === 'parse-failed')
+  assert.equal(failure?.parseErrorCode, 'invalid-background')
+  assert.equal(failure?.live, true)
+})
+
 test('background commands retain their execution mode through the actual page parser', () => {
   const payload = JSON.stringify({ command: 'gh auth login --hostname github.com --web', description: '登录', background: true, timeout_seconds: 30 })
   const reply = element('div', { 'data-testid': 'assistant-message', class: 'group/message-row' }, [element('pre', {}, [element('code', {}, payload)])])

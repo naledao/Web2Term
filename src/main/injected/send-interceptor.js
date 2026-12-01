@@ -607,8 +607,24 @@
   // Read only the final-answer root, never the turn's reasoning or citations.
   const readCommandText = (node) => {
     const root = replyRootOf(node)
-    const rendered = readReplyText(node)
-    const blocks = root ? [...root.querySelectorAll('pre')] : []
+    let rendered = readReplyText(node)
+    let blocks = root ? [...root.querySelectorAll('pre')] : []
+    if (PAGE.assistantReplyHasSections && root && root !== node) {
+      const excluded = ['blockquote', 'q', 'cite', '.sr-only', '[hidden]', '[inert]', '[aria-hidden="true"]',
+        ...(PAGE.focus?.reasoningSelectors || [])].join(', ')
+      const section = [...node.querySelectorAll(PAGE.assistantReplySelectors.join(', '))]
+        .findLast(item => isVisibleElement(item) && !item.closest(excluded))
+      if (section && !root.contains(section) && (root.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING)) {
+        const lastBlock = [...section.querySelectorAll('pre')].findLast(item => isVisibleElement(item) && !item.closest(excluded))
+        const code = (lastBlock?.querySelector('code') || lastBlock)?.textContent || ''
+        // Claude can place narration first and the command in a later answer section.
+        // Extend the command read only when the section's last code block is command-shaped.
+        if (/^\s*\{\s*["']command["']\s*:/.test(code)) {
+          rendered = readVisibleReplyText(section, excluded)
+          blocks = [lastBlock]
+        }
+      }
+    }
     const block = blocks.findLast(item => /"command"\s*:/.test(String(item.textContent || '')))
     const visible = String(block?.innerText || '')
     const position = visible ? rendered.lastIndexOf(visible) : -1
@@ -5034,7 +5050,9 @@
           pending.actionDetected !== state.replyActionDetected) return
       const latest = latestReplyNode(queryAllAssistant())
       if (!latest || !latest.isConnected || !isAssistantTurn(latest)) return
-      const current = input.source === 'rendered' ? { text: readReplyText(latest), source: 'rendered' } : readCommandText(latest)
+      const current = input.issue?.reason === 'invalid-read-files'
+        ? { text: readReplyText(latest), source: 'rendered' }
+        : readCommandText(latest)
       if (replyIsGenerating(latest) || turnKeyOf(latest) !== messageId ||
           current.text !== input.text || current.source !== input.source) {
         scheduleCheck()
@@ -5859,7 +5877,7 @@
       // Do not persist an unparseable or still-streaming command as ordinary assistant prose.
       // Leaving it unhandled lets a later DOM mutation retry the parser; the DB guard prevents
       // the same class of leak if the page reports the turn by another route.
-      if (looksLikeCommandReply(text)) {
+      if (looksLikeCommandReply(text) || looksLikeCommandReply(commandInput.text)) {
         commandParseFailed(node, messageId, commandInput)
         return
       }
@@ -5867,11 +5885,11 @@
       // count means it is still streaming, and reporting then is a pure false
       // alarm: the very first fragment of a command is `{"command":"`, which
       // parses as nothing and looks exactly like a malformed reply.
-      const opens = (text.match(/\{/g) || []).length
-      const closes = (text.match(/\}/g) || []).length
+      const opens = (commandInput.text.match(/\{/g) || []).length
+      const closes = (commandInput.text.match(/\}/g) || []).length
       const finished = opens > 0 && opens === closes
 
-      if (finished && state.lastUnparsedMessageId !== messageId && /"command"\s*:/.test(text)) {
+      if (finished && state.lastUnparsedMessageId !== messageId && /"command"\s*:/.test(commandInput.text)) {
         /*
          * The WHOLE reply, not the first 300 characters.
          *
@@ -7312,7 +7330,7 @@
         // changes its composer still works without a descriptor update.
         const { composerKind: _kind, ...selectors } = config.page
         PAGE = { ...PAGE, computerUseRequests: false, conversationPathPattern: '', ignoreHiddenReplyNodes: false, assistantRoleSelectors: [], replyStreamingAttribute: '', messageIdAttrs: [], disabledControlSelectors: [], conversationLinkSelectors: [], continueButtonLabels: [], stoppedReplyLabels: [], focus: null, nativeEdit: null, answerCharts: null, fileTurnPositionAttr: '', fileTurnPositionSelector: '', fileAssistantSelectors: [], fileUserTurnSelector: '', fileUserTurnFallbackSelector: '', fileUserTurnKeyAttr: '', fileUserTurnIdAttr: '', fileImagesMayUseNames: false, fileDuplicateNameSuffix: false, fileSplitNameCards: false, fileAttachmentCardSelector: '', fileDraftCardSelector: '', fileDraftIgnoreSelector: '', fileDraftImageSelector: '', fileSentImageSelector: '', fileDraftNameReferenceAttribute: '', fileUploadProgressSelector: '', fileComposerRootSelector: '', fileUploadMenuSelectors: [], fileLocalUploadSelector: '', fileLocalUploadLabels: [],
-          assistantReplyAnnouncementPrefix: '', assistantThinkingPrefixPattern: '', assistantThinkingStatusPattern: '', ...selectors }
+          assistantReplyHasSections: false, assistantReplyAnnouncementPrefix: '', assistantThinkingPrefixPattern: '', assistantThinkingStatusPattern: '', ...selectors }
         assistantThinkingPrefix = selectors.assistantThinkingPrefixPattern ? new RegExp(selectors.assistantThinkingPrefixPattern) : null
         assistantThinkingStatus = selectors.assistantThinkingStatusPattern ? new RegExp(selectors.assistantThinkingStatusPattern) : null
         observeReplyMutations()

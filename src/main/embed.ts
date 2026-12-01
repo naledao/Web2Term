@@ -27,7 +27,7 @@ import { supportsSelectionQuestion } from '../shared/deepseek-question'
 import type { QuestionChatAction, QuestionChatState, SelectionQuestionDraft } from '../shared/deepseek-question'
 import type { SavedQuestionContextReader } from '../shared/deepseek-context-markdown'
 import { validFocusModelSettingDiagnostic, type FocusPageSnapshot, type FocusPart, type FocusSendOutcome, type FocusAttachmentInfo, type FocusComposerModeId, type FocusEditDiagnostic, type FocusModelSettingsRequest, type FocusModelSettingsResult, type GeminiComposerMode } from '../shared/focus-chat'
-import { focusInterceptorPage, supportsFocusView, validFocusComposerModes, validFocusModelSettings, validFocusParts, validFocusSendFailure, validGeminiComposerMode, validGeminiFocusProgress } from '../shared/focus-chat'
+import { cleanGeminiConversationTitle, focusInterceptorPage, supportsFocusView, validFocusComposerModes, validFocusModelSettings, validFocusParts, validFocusSendFailure, validGeminiComposerMode, validGeminiFocusProgress } from '../shared/focus-chat'
 import { sendPageFiles } from './page-files'
 import { sendQuestionChatAttachment } from './question-chat-send'
 import { writeRawSendDiagnostic } from './raw-send-log'
@@ -2438,13 +2438,15 @@ export class ChatGptEmbed {
     }
 
     const url = contents.getURL()
+    const conversationId = conversationIdOf(this.platform, url)
+    const title = contents.getTitle()
     return {
       url,
-      title: contents.getTitle(),
+      title: this.platform.id === 'gemini' && conversationId ? cleanGeminiConversationTitle(title) : title,
       isLoading: contents.isLoading(),
       canGoBack: contents.navigationHistory.canGoBack(),
       canGoForward: contents.navigationHistory.canGoForward(),
-      conversationId: conversationIdOf(this.platform, url),
+      conversationId,
       botCheckSince: this.botCheckSince
     }
   }

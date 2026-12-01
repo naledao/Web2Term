@@ -606,3 +606,19 @@ export function cleanFocusUserText(text: string): string {
   const index = Math.max(text.lastIndexOf(marker), text.lastIndexOf('\u0000\u0001'))
   return index < 0 ? text : text.slice(index + marker.length)
 }
+
+/** Gemini can use the submitted message, including its injected prefix, as the page title. */
+export function cleanGeminiConversationTitle(title: string): string {
+  const userText = cleanFocusUserText(title)
+  if (userText !== title) {
+    const subject = userText.replace(/\s+- Google Gemini\s*$/, '').replace(/\s+/g, ' ').trim()
+    const characters = [...subject]
+    return characters.length > 100 ? characters.slice(0, 99).join('').trimEnd() + '…' : subject
+  }
+  // A truncated title can lose the boundary. Treat recognizable prompt headers as missing titles.
+  const start = title.trimStart()
+  if (/^【角色】\s*(?:协助用户完成当前目标。|你是[^\n]{0,50}终端助手[。！])/.test(start) ||
+      /^【回复约定】\s*结合上下文判断目标。/.test(start) ||
+      /^【提示词更新】\s*以下分段替换本对话此前注入的同名分段/.test(start)) return ''
+  return title
+}

@@ -123,6 +123,44 @@ test('removing a project keeps its sessions, cwd and history, and detaches only 
   assert.equal(context.store.list().length, 1)
 }))
 
+test('Gemini history titles are cleaned when saved and when read from older databases', () => fixture(context => {
+  const id = '1111111111111111'
+  const url = 'https://gemini.google.com/app/' + id
+  const prefix = '【角色】 协助用户完成当前目标。 【工作协议】 【执行环境】 【工具目录】'
+  const title = prefix + '\u2063\u2063接入 OneDrive - Google Gemini'
+  const truncated = prefix + '…'
+
+  context.store.upsert({ id, url, title })
+  const db = new DatabaseSync(context.file)
+  try {
+    const select = db.prepare('SELECT title FROM conversations WHERE id = ?')
+    assert.equal(select.get(id).title, '接入 OneDrive')
+    db.prepare('UPDATE conversations SET title = ? WHERE id = ?').run(title, id)
+  } finally { db.close() }
+
+  context.reopen()
+  assert.equal(context.store.conversationTitle(id), '接入 OneDrive')
+  assert.equal(context.store.list()[0].title, '接入 OneDrive')
+
+  context.store.upsertMany([{ id, url, title: truncated }])
+  assert.equal(context.store.conversationTitle(id), '接入 OneDrive')
+
+  const normal = 'OneDrive 数据上传设计'
+  context.store.upsert({ id, url, title: normal })
+  assert.equal(context.store.conversationTitle(id), normal)
+
+  const unrecoverableId = '2222222222222222'
+  context.store.upsert({ id: unrecoverableId, url: 'https://gemini.google.com/app/' + unrecoverableId, title: truncated })
+  assert.equal(context.store.conversationTitle(unrecoverableId), '')
+
+  const otherId = randomUUID()
+  context.store.upsert({ id: otherId, url: 'https://chatgpt.com/c/' + otherId, title })
+  assert.equal(context.store.conversationTitle(otherId), title)
+
+  context.store.upsertManagedSession(session('gemini-custom', { url, conversationId: id, platformId: 'gemini', title: '手动标题' }))
+  assert.equal(context.store.listManagedSessions()[0].title, '手动标题')
+}))
+
 test('legacy databases gain explicit nullable membership without changing existing session or history data', () => fixture(context => {
   context.store.upsertManagedSession(session('legacy', { localCwd: context.directory, title: '旧会话' }))
   const db = new DatabaseSync(context.file)

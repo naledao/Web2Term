@@ -20,7 +20,7 @@ import { interruptRunningCommands, recoverInterruptedExecutions } from './execut
 import type { StoredFileReadRequest, FileDeliveryStatus } from '../shared/file-requests'
 import { isRecentCommandPayload, recentToolKind } from '../shared/types'
 import type { FocusTurn } from '../shared/focus-chat'
-import { validGeminiFocusProgress } from '../shared/focus-chat'
+import { cleanGeminiConversationTitle, validGeminiFocusProgress } from '../shared/focus-chat'
 import { validReviewReport } from '../shared/focus-review'
 import type { AccountPlatformId, PlatformAccount } from '../shared/platform-accounts'
 import type {
@@ -34,6 +34,10 @@ import type {
   WorkspaceProject,
   WorkspaceProjectDraft
 } from '../shared/types'
+
+function normalizeConversationTitle(url: string, title: string): string {
+  return /^https:\/\/gemini\.google\.com\/(?:u\/\d+\/)?app\//i.test(url) ? cleanGeminiConversationTitle(title) : title
+}
 
 const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
 
@@ -834,6 +838,7 @@ export class ConversationStore {
     } | null,
     now = Date.now()
   ): boolean {
+    const incomingTitle = normalizeConversationTitle(conversation.url, conversation.title)
     const existing = this.db
       .prepare('SELECT title, project_id FROM conversations WHERE id = ?')
       .get(conversation.id) as { title: string; project_id: string | null } | undefined
@@ -844,11 +849,11 @@ export class ConversationStore {
         .prepare(
           'INSERT INTO conversations (id, url, title, project_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
         )
-        .run(conversation.id, conversation.url, conversation.title, projectId, now, now)
+        .run(conversation.id, conversation.url, incomingTitle, projectId, now, now)
       return true
     }
 
-    const title = conversation.title.trim() === '' ? existing.title : conversation.title
+    const title = incomingTitle.trim() === '' ? normalizeConversationTitle(conversation.url, existing.title) : incomingTitle
     const projectId = existing.project_id ?? (project ? this.ensureProject(project, now) : null)
     this.db
       .prepare('UPDATE conversations SET url = ?, title = ?, project_id = ?, updated_at = ? WHERE id = ?')
@@ -905,7 +910,7 @@ export class ConversationStore {
     return rows.map((row) => ({
       id: row.id,
       url: row.url,
-      title: row.title,
+      title: normalizeConversationTitle(row.url, row.title),
       goal: row.goal ?? '',
       project:
         row.project_id && row.project_machine_scope && row.project_name && row.project_path
@@ -1867,8 +1872,8 @@ export class ConversationStore {
   }
 
   conversationTitle(id: string): string {
-    const row = this.db.prepare('SELECT title FROM conversations WHERE id = ?').get(id) as { title: string } | undefined
-    return row?.title ?? ''
+    const row = this.db.prepare('SELECT url, title FROM conversations WHERE id = ?').get(id) as { url: string; title: string } | undefined
+    return row ? normalizeConversationTitle(row.url, row.title) : ''
   }
 
   listManagedSessions(): ManagedSessionRecord[] {
