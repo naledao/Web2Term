@@ -4572,11 +4572,14 @@ export class SessionRuntime {
     if (!this.disposed && terminalNotesOwnerKey(this.notesTarget()) === terminalNotesOwnerKey(owner)) this.refreshDirectoryNotes()
   }
 
-  applyTerminalNotes(raw: string, expectedOwner: TerminalNotesOwner): TerminalNotes {
+  applyTerminalNotes(raw: string, expectedOwner: TerminalNotesOwner, expectedText?: string): TerminalNotes {
     const target = this.notesTarget()
     if (!canEditTerminalNotes(target)) throw new Error('当前机器或工作目录尚未确定，无法保存说明。')
     if (!expectedOwner || terminalNotesOwnerKey(expectedOwner) !== terminalNotesOwnerKey(target)) {
       throw new Error('所属项目或工作目录已变化，请确认后重新保存说明。')
+    }
+    if (expectedText !== undefined && this.currentNotes().text !== expectedText) {
+      throw new Error('目标说明有新修改，请确认后重新导入。')
     }
     const text = raw.trim() === '' ? '' : raw
     if (target.projectId) this.options.store.setWorkspaceProjectNote(target.projectId, text)

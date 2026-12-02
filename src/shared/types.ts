@@ -1,6 +1,9 @@
 import type { DesktopInputWarning, EmergencyStopState, EmergencyStopResetResult } from './emergency-stop'
 import type { ReleaseNoteDetail, ReleaseNoteRead, ReleaseNoteRequest, ReleaseNotesPage, ReleaseNotesPageRequest, ReleaseNotesReadAll, ReleaseNotesReadAllRequest, ReleaseNotesResult } from './release-notes'
 import type { FeedbackDraft, FeedbackItem, FeedbackPage, FeedbackPageRequest, FeedbackResult } from './feedback'
+import type {
+  AccountTerminalNote, AccountTerminalNoteCursor, AccountTerminalNoteSummary, AccountTerminalNotesPage, AccountTerminalNotesResult
+} from './account-terminal-notes'
 import type { AdminAccount, AdminFeedbackItem, AdminFeedbackPage, AdminFeedbackPatch, AdminFeedbackQuery, AdminMachinesPage, AdminMachinesQuery, AdminReleaseNote, AdminReleaseNoteInput, AdminReleaseNotesPage, AdminReleaseNotesQuery, AdminReleaseNoteUpdate, AdminResult, AdminRevokeResult, AdminStats, AdminUser, AdminUserDetail, AdminUserPatch, AdminUsersPage, AdminUsersQuery } from './admin'
 import type { QqMailResult, QqMailSettings, QqMailSettingsDraft } from './qq-mail'
 import type { ToolboxInvocation } from './toolbox'
@@ -236,6 +239,10 @@ export const IpcChannels = {
   terminalNotesGet: 'terminal-notes:get',
   terminalNotesSet: 'terminal-notes:set',
   terminalNotesChanged: 'terminal-notes:changed',
+  terminalNotesUpload: 'terminal-notes:upload',
+  terminalNotesAccountList: 'terminal-notes:account-list',
+  terminalNotesAccountGet: 'terminal-notes:account-get',
+  terminalNotesAccountChanged: 'terminal-notes:account-changed',
   sshGetState: 'ssh:get-state',
   sshListHosts: 'ssh:list-hosts',
   sshGetSavedPassword: 'ssh:get-saved-password',
@@ -2759,8 +2766,12 @@ export interface AppApi {
    * built from.
    */
   getTerminalNotes(): Promise<TerminalNotes>
-  setTerminalNotes(text: string, owner: TerminalNotesOwner): Promise<TerminalNotes>
+  setTerminalNotes(text: string, owner: TerminalNotesOwner, expectedText?: string): Promise<TerminalNotes>
   onTerminalNotesChanged(listener: (notes: TerminalNotes) => void): () => void
+  uploadTerminalNote(id: string, title: string, source: TerminalNotesOwner, text: string): Promise<AccountTerminalNotesResult<AccountTerminalNoteSummary>>
+  listAccountTerminalNotes(before?: AccountTerminalNoteCursor): Promise<AccountTerminalNotesResult<AccountTerminalNotesPage>>
+  getAccountTerminalNote(id: string): Promise<AccountTerminalNotesResult<AccountTerminalNote>>
+  onTerminalNotesAccountChanged(listener: () => void): () => void
 
   /** Every saved MySQL connection for whichever machine the terminal is driving. */
   listMysqlConnections(): Promise<MysqlConnectionsState>

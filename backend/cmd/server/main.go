@@ -49,7 +49,12 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	options := []httpapi.Option{httpapi.WithReleaseNotes(db, cfg.ReleaseNotesAdminToken), httpapi.WithFeedback(db), httpapi.WithAdmin(db)}
+	options := []httpapi.Option{
+		httpapi.WithReleaseNotes(db, cfg.ReleaseNotesAdminToken),
+		httpapi.WithFeedback(db),
+		httpapi.WithAdmin(db),
+		httpapi.WithTerminalNotes(db),
+	}
 	if cfg.SMTP.Host != "" {
 		options = append(options, httpapi.WithFeedbackNotifier(feedbacknotify.New(db, auth.SMTPMailer{Config: cfg.SMTP})))
 	}

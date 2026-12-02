@@ -35,14 +35,15 @@ type AuthService interface {
 }
 
 type Server struct {
-	devices      DeviceStore
-	users        AuthService
-	hub          *hub
-	log          *slog.Logger
-	limits       *loginLimits
-	releaseNotes http.Handler
-	feedback     *feedbackAPI
-	admin        *adminAPI
+	devices       DeviceStore
+	users         AuthService
+	hub           *hub
+	log           *slog.Logger
+	limits        *loginLimits
+	releaseNotes  http.Handler
+	feedback      *feedbackAPI
+	terminalNotes *store.Store
+	admin         *adminAPI
 	// Background feedback emails; Shutdown waits for them before the database closes.
 	feedbackNotifier FeedbackNotifier
 	notifications    sync.WaitGroup
@@ -91,6 +92,11 @@ func (s *Server) Handler() http.Handler {
 	if s.feedback != nil {
 		mux.HandleFunc("POST /api/v1/feedback", s.createFeedback)
 		mux.HandleFunc("GET /api/v1/feedback", s.listFeedback)
+	}
+	if s.terminalNotes != nil {
+		mux.HandleFunc("POST /api/v1/terminal-notes", s.uploadTerminalNote)
+		mux.HandleFunc("GET /api/v1/terminal-notes", s.listTerminalNotes)
+		mux.HandleFunc("GET /api/v1/terminal-notes/{id}", s.getTerminalNote)
 	}
 	if s.admin != nil {
 		mux.HandleFunc("GET /api/user/me", s.me)

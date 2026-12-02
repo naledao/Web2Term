@@ -35,6 +35,7 @@
 }
 
 .terminal-notes__error { flex: none; margin: 0 0 8px; color: var(--danger); font-size: 12px; overflow-wrap: anywhere; }
+.terminal-notes__notice { flex: none; margin: 0 0 8px; color: var(--text-muted); font-size: 12px; }
 
 .terminal-notes__modes {
   display: flex;
@@ -104,3 +105,47 @@
 .terminal-notes__spacer { flex: 1; }
 .terminal-notes .terminal-notes__save { border-color: var(--accent); background: var(--accent); color: #fff; }
 .terminal-notes .terminal-notes__save:hover:not(:disabled) { background: var(--accent); filter: brightness(1.08); }
+
+.terminal-notes-account__box { width: min(560px, calc(100vw - 48px)); min-height: 0; color: var(--text); }
+.terminal-notes-account__body { display: grid; align-content: start; gap: 10px; font-size: 13px; }
+.terminal-notes-account__body > p { margin: 0; }
+.terminal-notes-account__body > form { display: grid; gap: 6px; }
+.terminal-notes-account__body input {
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  color: var(--text);
+  font: inherit;
+  user-select: text;
+}
+.terminal-notes-account__list { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.terminal-notes-account button {
+  padding: 5px 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.terminal-notes-account button:hover:not(:disabled),
+.terminal-notes-account button[aria-pressed='true'] { border-color: var(--accent); background: var(--accent-soft); }
+.terminal-notes-account button:disabled { opacity: .45; cursor: default; }
+.terminal-notes-account :is(button, input):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.terminal-notes-account__list button { display: flex; width: 100%; align-items: baseline; justify-content: space-between; gap: 10px; text-align: left; }
+.terminal-notes-account__list span { min-width: 0; overflow-wrap: anywhere; }
+.terminal-notes-account__list time { flex: none; color: var(--text-muted); }
+.terminal-notes-account__preview {
+  margin: 0;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.terminal-notes-account__actions { justify-content: flex-end; }

@@ -24,14 +24,14 @@ func TestReleaseNotesMigrationPreservesAccountsDevicesAndReadState(t *testing.T)
 	path := filepath.Join(t.TempDir(), "backend.db")
 	old := legacyV2(t, path)
 	ctx := t.Context()
-	if err := old.ReserveCode(ctx, "fixture@example.invalid", []byte("fixture-hash"), 1000); err != nil {
+	const fixtureEmail = "fixture@example.invalid"
+	const fixturePublicID = "usr_fixture"
+	var userID int64
+	if err := old.db.QueryRowContext(ctx, `INSERT INTO user_account (public_id, email, nickname)
+		VALUES (?, ?, ?) RETURNING id`, fixturePublicID, fixtureEmail, fixtureEmail).Scan(&userID); err != nil {
 		t.Fatal(err)
 	}
-	user, err := old.LoginWithCode(ctx, "fixture@example.invalid", []byte("fixture-hash"), 1001, "usr_fixture")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if ok, err := old.Connect(ctx, user.ID, deviceID, "saved device"); err != nil || !ok {
+	if ok, err := old.Connect(ctx, userID, deviceID, "saved device"); err != nil || !ok {
 		t.Fatalf("old device: %v %v", ok, err)
 	}
 	if err := old.ReserveCode(ctx, "pending@example.invalid", []byte("pending-hash"), 1100); err != nil {
@@ -45,11 +45,11 @@ func TestReleaseNotesMigrationPreservesAccountsDevicesAndReadState(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	saved, err := db.UserByID(ctx, user.ID)
-	if err != nil || saved.PublicID != user.PublicID || saved.Email != user.Email {
+	saved, err := db.UserByID(ctx, userID)
+	if err != nil || saved.PublicID != fixturePublicID || saved.Email != fixtureEmail {
 		t.Fatalf("account lost: %+v %v", saved, err)
 	}
-	devices, err := db.List(ctx, user.ID)
+	devices, err := db.List(ctx, userID)
 	if err != nil || len(devices) != 1 || devices[0].DeviceName != "saved device" || devices[0].OnlineStatus != 0 {
 		t.Fatalf("devices lost: %+v %v", devices, err)
 	}
@@ -57,7 +57,7 @@ func TestReleaseNotesMigrationPreservesAccountsDevicesAndReadState(t *testing.T)
 		t.Fatalf("pending login code lost: %v", err)
 	}
 	var version int
-	if err := db.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 5 {
+	if err := db.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 6 {
 		t.Fatalf("schema version: %d %v", version, err)
 	}
 	status := Published
@@ -80,7 +80,7 @@ func TestReleaseNotesMigrationPreservesAccountsDevicesAndReadState(t *testing.T)
 	if err != nil || !detail.IsRead || detail.ReadAt == nil || *detail.ReadAt != 2001 {
 		t.Fatalf("read state lost on reopen: %+v %v", detail, err)
 	}
-	if _, err := db.UserByID(ctx, user.ID); err != nil {
+	if _, err := db.UserByID(ctx, userID); err != nil {
 		t.Fatal("account missing after reopen:", err)
 	}
 }

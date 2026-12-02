@@ -163,6 +163,19 @@ test('project notes survive cwd changes; moving a chat switches prompts and reje
   assert.throws(() => instance.applyTerminalNotes('过期保存', owner), /所属项目或工作目录已变化/)
 }))
 
+test('saving an imported draft rejects changes saved while the draft was open', () => fixture(({ store }) => {
+  const project = store.saveWorkspaceProject({ name: '项目', directory: '' })
+  const a = runtime(store, project.id)
+  const b = runtime(store, project.id)
+  store.setWorkspaceProjectNote(project.id, '原说明')
+  const destination = a.instance.currentNotes()
+  b.instance.applyTerminalNotes('其他会话刚保存的说明', b.instance.currentNotes())
+  assert.throws(() => a.instance.applyTerminalNotes('导入的说明', destination, destination.text), /目标说明有新修改/)
+  assert.equal(store.getWorkspaceProjectNote(project.id), '其他会话刚保存的说明')
+  const refreshed = a.instance.currentNotes()
+  assert.equal(a.instance.applyTerminalNotes('导入的说明', refreshed, refreshed.text).text, '导入的说明')
+}))
+
 test('directory notes discovered after reconnect update project chats that were already open', () => fixture(({ store }) => {
   const project = store.saveWorkspaceProject({ name: '项目', directory: '' })
   const offline = runtime(store, project.id, 'web2term', '')

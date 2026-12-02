@@ -20,11 +20,17 @@ interface Props {
   value: string
   saving: boolean
   error: string
+  notice: string
   onChange(value: string): void
+  onRestore(): void
   onSave(): void
+  onUpload(): void
+  onImport(): void
 }
 
-export default function TerminalNotesPanel({ theme, notes, value, saving, error, onChange, onSave }: Props): JSX.Element {
+export default function TerminalNotesPanel({
+  theme, notes, value, saving, error, notice, onChange, onRestore, onSave, onUpload, onImport
+}: Props): JSX.Element {
   const [preview, setPreview] = useState(false)
   const dirty = value !== (notes?.text ?? '')
   const editable = canEditTerminalNotes(notes)
@@ -48,6 +54,7 @@ export default function TerminalNotesPanel({ theme, notes, value, saving, error,
       <span className={'terminal-notes__status' + (dirty ? ' terminal-notes__status--dirty' : '')} role="status">{status}</span>
     </div>
     {error ? <p className="terminal-notes__error" role="alert">{error}</p> : null}
+    {notice ? <p className="terminal-notes__notice" role="status">{notice}</p> : null}
     <div className="terminal-notes__modes">
       <p className="terminal-notes__context" title={notes?.projectId ? '此项目内的对话共享，随提示词提供给 AI' : undefined}>{notes?.projectId ? '项目共享 · 随提示词发送' : '随提示词提供给 AI'}</p>
       <div role="group" aria-label="补充说明显示方式">
@@ -74,11 +81,13 @@ export default function TerminalNotesPanel({ theme, notes, value, saving, error,
       />
     </div>
     <div className="terminal-notes__foot">
+      <button type="button" disabled={locked} onClick={onUpload}>上传到账号</button>
+      <button type="button" disabled={locked} onClick={onImport}>从账号导入</button>
       <button type="button" disabled={locked || value === ''} onClick={() => onChange('')}>清空</button>
       {notes?.legacyText ? <button type="button" disabled={locked || value !== ''}
         title={notes.projectId ? '将原机器说明放入编辑区；保存后用于当前项目' : '将原机器说明放入编辑区；保存后仅用于当前目录'} onClick={() => onChange(notes.legacyText)}>导入原机器说明</button> : null}
       <span className="terminal-notes__spacer" />
-      <button type="button" disabled={locked || !dirty} onClick={() => onChange(notes?.text ?? '')}>还原</button>
+      <button type="button" disabled={locked || !dirty} onClick={onRestore}>还原</button>
       <button type="button" className="terminal-notes__save" disabled={locked || !dirty}
         title="保存补充说明（Ctrl/Cmd+S）" onClick={onSave}>{saving ? '保存中…' : '保存'}</button>
     </div>

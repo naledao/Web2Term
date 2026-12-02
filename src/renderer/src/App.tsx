@@ -26,6 +26,7 @@ import TerminalActionsMenu from './components/TerminalActionsMenu'
 import TerminalCommandInput from './components/TerminalCommandInput'
 import ToolboxPanel from './components/ToolboxPanel'
 import TerminalNotesPanel from './components/TerminalNotesPanel'
+import AccountTerminalNotesDialog from './components/AccountTerminalNotesDialog'
 import ExtraTerminalPane from './components/ExtraTerminalPane'
 import TerminalTranscript from './components/TerminalTranscript'
 import ExtraSshTerminalPane from './components/ExtraSshTerminalPane'
@@ -603,6 +604,10 @@ export default function App({ sessionId, sessionKind, initialSshDialogOpen = fal
   const [notesDraft, setNotesDraft] = useState('')
   const [notesSaving, setNotesSaving] = useState(false)
   const [notesError, setNotesError] = useState('')
+  const [notesNotice, setNotesNotice] = useState('')
+  const [notesAccountDialog, setNotesAccountDialog] = useState<{
+    mode: 'upload' | 'import'; source: TerminalNotes; draft: string
+  } | null>(null)
   const tools = useToolWindows()
   const toolWindowOpen = tools.windows.some((item) => item.sessionId === sessionId && !item.minimized)
   const [toolsOpen, setToolsOpen] = useState(false)
@@ -708,6 +713,7 @@ export default function App({ sessionId, sessionKind, initialSshDialogOpen = fal
   const promptCopyTimerRef = useRef<number | null>(null)
   const promptCopyGenerationRef = useRef(0)
   const notesSnapshotRef = useRef<TerminalNotes | null>(null)
+  const notesImportBaseRef = useRef<string | undefined>(undefined)
 
   // Persist the layout per session: switching sessions remounts App (WorkspaceApp keys it
   // by session id), so without this the sidebar would snap back to default, and
@@ -2020,7 +2026,7 @@ export default function App({ sessionId, sessionKind, initialSshDialogOpen = fal
   const remoteRipgrepVisible = remoteRipgrep?.availability === 'missing' && ['pending', 'sending', 'uncertain'].includes(remoteRipgrep.prompt) && remoteRipgrepDeferred !== remoteRipgrep.connectionId &&
     !settingsOpen && !sshDialogOpen && !terminalModalOpen && !pdfPreview && !sshTextEditor && !imagePreview && !globalModalOpen && !promptOpen && !toolsOpen && !toolWindowOpen && !commandPreviewOpen &&
     !(pendingQuestion && !questionMinimized && questionDialogVisible)
-  const chatSurfaceVisible = !settingsOpen && !sshDialogOpen && !terminalModalOpen && !pdfPreview && !sshTextEditor && !imagePreview && !globalModalOpen && !promptOpen && !toolsOpen && !toolWindowOpen && !commandPreviewOpen && !remoteRipgrepVisible
+  const chatSurfaceVisible = !settingsOpen && !sshDialogOpen && !terminalModalOpen && !pdfPreview && !sshTextEditor && !imagePreview && !globalModalOpen && !promptOpen && !toolsOpen && !toolWindowOpen && !commandPreviewOpen && !remoteRipgrepVisible && !notesAccountDialog
   const nativeEmbedVisible = !placeholderToggle && !isFocusView && !leavingView && chatSurfaceVisible
   useEffect(() => {
     window.api.setEmbedVisible(nativeEmbedVisible)
@@ -2071,6 +2077,10 @@ export default function App({ sessionId, sessionKind, initialSshDialogOpen = fal
   const applyNotes = useCallback((value: TerminalNotes): void => {
     const previous = notesSnapshotRef.current
     const ownerChanged = !previous || terminalNotesOwnerKey(previous) !== terminalNotesOwnerKey(value)
+    if (ownerChanged) {
+      notesImportBaseRef.current = undefined
+      setNotesNotice('')
+    }
     // Shared saves update a clean editor, while routine pushes preserve unsaved typing.
     setNotesDraft((draft) => ownerChanged || draft === previous?.text ? value.text : draft)
     notesSnapshotRef.current = value
@@ -2099,22 +2109,62 @@ export default function App({ sessionId, sessionKind, initialSshDialogOpen = fal
     }
   }, [applyNotes])
 
+  useEffect(() => window.api.onTerminalNotesAccountChanged(() => {
+    setNotesAccountDialog(null)
+    setNotesNotice('')
+  }), [])
+
   const saveNotes = useCallback(async (): Promise<void> => {
     const owner = notesSnapshotRef.current
     if (!owner || !canEditTerminalNotes(owner) || notesSaving) return
+    const expectedText = notesImportBaseRef.current
+    const conflict = '目标说明已有新修改。请还原后重新导入，确认如何合并。'
+    if (expectedText !== undefined && expectedText !== owner.text) {
+      setNotesError(conflict)
+      return
+    }
     setNotesSaving(true)
     setNotesError('')
+    setNotesNotice('')
     try {
-      const saved = await window.api.setTerminalNotes(notesDraft, owner)
+      const saved = await window.api.setTerminalNotes(notesDraft, owner, expectedText)
       if (notesSnapshotRef.current && terminalNotesOwnerKey(notesSnapshotRef.current) === terminalNotesOwnerKey(saved)) {
+        notesImportBaseRef.current = undefined
         applyNotes(saved)
       }
-    } catch {
-      setNotesError('说明未保存，请确认当前项目或工作目录后重试。')
+    } catch (error) {
+      setNotesError(error instanceof Error && error.message.includes('目标说明有新修改')
+        ? conflict : '说明未保存，请确认当前项目或工作目录后重试。')
     } finally {
       setNotesSaving(false)
     }
   }, [applyNotes, notesDraft, notesSaving])
+
+  const openNotesAccount = (mode: 'upload' | 'import'): void => {
+    if (!notes || !canEditTerminalNotes(notes) || notesSaving) return
+    setNotesNotice('')
+    const expectedText = notesImportBaseRef.current
+    if (mode === 'import' && expectedText !== undefined && expectedText !== notes.text) {
+      setNotesError('目标说明已有新修改。请还原后重新导入，确认如何合并。')
+      return
+    }
+    if (mode === 'upload') {
+      if (notesDraft !== notes.text) {
+        setNotesError('请先保存补充说明，再上传到账号。')
+        return
+      }
+      if (!notes.text.trim()) {
+        setNotesError('请先填写并保存补充说明。')
+        return
+      }
+    }
+    setNotesError('')
+    setNotesAccountDialog({ mode, source: notes, draft: notesDraft })
+  }
+  const notesDialogContainer = appContainer?.closest<HTMLElement>('.workspace') ?? appContainer
+  const notesDialogTargetMatches = Boolean(notes && notesAccountDialog &&
+    terminalNotesOwnerKey(notes) === terminalNotesOwnerKey(notesAccountDialog.source) &&
+    notes.text === notesAccountDialog.source.text && notesDraft === notesAccountDialog.draft && !notesSaving)
 
   useEffect(() => {
     if (settingsBodyRef.current) settingsBodyRef.current.scrollTop = 0
@@ -2851,9 +2901,41 @@ export default function App({ sessionId, sessionKind, initialSshDialogOpen = fal
           value={notesDraft}
           saving={notesSaving}
           error={notesError}
+          notice={notesNotice}
           onChange={setNotesDraft}
+          onRestore={() => {
+            notesImportBaseRef.current = undefined
+            setNotesDraft(notes?.text ?? '')
+            setNotesError('')
+            setNotesNotice('')
+          }}
           onSave={() => void saveNotes()}
+          onUpload={() => openNotesAccount('upload')}
+          onImport={() => openNotesAccount('import')}
         />
+        {notesAccountDialog && notesDialogContainer ? <AccountTerminalNotesDialog
+          mode={notesAccountDialog.mode}
+          source={notesAccountDialog.source}
+          targetLabel={notesAccountDialog.source.projectId ? '当前项目' : notesAccountDialog.source.directory}
+          draft={notesAccountDialog.draft}
+          current={notesDialogTargetMatches}
+          container={notesDialogContainer}
+          onClose={() => setNotesAccountDialog(null)}
+          onUploaded={() => {
+            setNotesAccountDialog(null)
+            setNotesNotice('补充说明已上传到账号。')
+          }}
+          onImport={content => {
+            const current = notesSnapshotRef.current
+            if (!notesDialogTargetMatches || !current ||
+              terminalNotesOwnerKey(current) !== terminalNotesOwnerKey(notesAccountDialog.source) ||
+              current.text !== notesAccountDialog.source.text) return
+            notesImportBaseRef.current = content === current.text ? undefined : current.text
+            setNotesDraft(content)
+            setNotesAccountDialog(null)
+            setNotesNotice(content === current.text ? '当前说明已包含相同正文。' : '已导入编辑区，保存后生效。')
+          }}
+        /> : null}
         </div>
 
         <div className="panel__view" hidden={panelTab !== 'toolbox'}>

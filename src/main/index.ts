@@ -32,7 +32,8 @@ import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron'
 import {
   EMBED_LOGIN_URL,
   IpcChannels,
-  isConversationId
+  isConversationId,
+  terminalNotesOwnerKey
 } from '../shared/types'
 import { readGitDiff, readGitLog } from './git'
 import { getGithubCliState, logoutGithubCli } from './github-cli'
@@ -48,6 +49,7 @@ import { resolveBackendSettingsPatch, saveBackendSettings } from './backend-sett
 import { BackendAuthService } from './backend-auth'
 import { ReleaseNotesService } from './release-notes'
 import { FeedbackService } from './feedback'
+import { AccountTerminalNotesService } from './account-terminal-notes'
 import { AdminService } from './admin'
 import { DEFAULT_SOFTWARE_PROXY, normalizeSoftwareProxy, readSoftwareProxy } from '../shared/software-proxy'
 import { applySoftwareProxy, createSoftwareSocket, softwareFetch } from './software-network'
@@ -228,6 +230,7 @@ const feedback = new FeedbackService(() => ({
   credentials: backendAuth?.getConnectionCredentials() ?? null,
   machineId: localMachineId, appVersion: app.getVersion(), platform: `${process.platform}-${process.arch}`
 }), softwareFetch)
+const accountTerminalNotes = new AccountTerminalNotesService(() => backendAuth?.getConnectionCredentials() ?? null, softwareFetch)
 const admin = new AdminService(() => backendAuth?.getConnectionCredentials() ?? null, softwareFetch, () => invalidateReleaseNotes(),
   () => { void backendAuth?.refreshProfile() })
 function invalidateReleaseNotes(): void {
@@ -2121,11 +2124,24 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IpcChannels.remoteRipgrepInstall, (event, request: unknown) => runtimeForEvent(event)?.requestRemoteRipgrepInstall(request)
     ?? { status: 'blocked', message: '当前会话不可用，请重新打开远端对话。' })
   ipcMain.handle(IpcChannels.terminalNotesGet, (event): TerminalNotes => runtimeForEvent(event)?.currentNotes() ?? EMPTY_NOTES)
-  ipcMain.handle(IpcChannels.terminalNotesSet, (event, text: string, owner: TerminalNotesOwner): TerminalNotes => {
+  ipcMain.handle(IpcChannels.terminalNotesSet, (event, text: string, owner: TerminalNotesOwner, expectedText?: string): TerminalNotes => {
     const runtime = runtimeForEvent(event)
-    if (!runtime || typeof text !== 'string') throw new Error('当前会话不可用。')
-    return runtime.applyTerminalNotes(text, owner)
+    if (!runtime || typeof text !== 'string' || (expectedText !== undefined && typeof expectedText !== 'string')) {
+      throw new Error('当前会话不可用。')
+    }
+    return runtime.applyTerminalNotes(text, owner, expectedText)
   })
+  const deniedNotes = { ok: false as const, message: '当前会话不可用，请重新打开对话。' }
+  ipcMain.handle(IpcChannels.terminalNotesUpload, (event, id, title, source: TerminalNotesOwner, text: string) => {
+    const current = runtimeForEvent(event)?.currentNotes()
+    if (!current) return deniedNotes
+    if (!source || terminalNotesOwnerKey(current) !== terminalNotesOwnerKey(source) || current.text !== text) {
+      return { ok: false, message: '来源项目、目录或说明已变化，请重新打开上传。' }
+    }
+    return accountTerminalNotes.upload(id, title, current.text)
+  })
+  ipcMain.handle(IpcChannels.terminalNotesAccountList, (event, before) => runtimeForEvent(event) ? accountTerminalNotes.list(before) : deniedNotes)
+  ipcMain.handle(IpcChannels.terminalNotesAccountGet, (event, id) => runtimeForEvent(event) ? accountTerminalNotes.get(id) : deniedNotes)
   tool('listMysqlConnections', (runtime) => runtime.listMysqlConnections())
   tool('saveMysqlConnection', (runtime, draft) => runtime.saveMysqlConnection(draft))
   tool('listMysqlDatabases', (runtime, draft) => runtime.listMysqlDatabases(draft))
@@ -2651,7 +2667,14 @@ async function initializeApplication(): Promise<void> {
         return safeStorage.decryptString(Buffer.from(value, 'base64'))
       },
       onBackendUrlSaved: setBackendUrlState,
-      onLoginChanged: () => { web2termConnection?.credentialsChanged(); windowsAgent?.credentialsChanged(); closeAdminWindow() }
+      onLoginChanged: () => {
+        web2termConnection?.credentialsChanged()
+        windowsAgent?.credentialsChanged()
+        closeAdminWindow()
+        if (managerWindow && !managerWindow.isDestroyed()) {
+          managerWindow.webContents.send(IpcChannels.terminalNotesAccountChanged)
+        }
+      }
     })
     web2termConnection = new Web2termConnection(conversationStore, backendAuth, {
       createSocket: createSoftwareSocket,

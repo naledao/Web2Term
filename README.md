@@ -79,7 +79,7 @@ flowchart LR
   - **Gemini 模式与用量**：专注视图的新会话默认使用「任务」，发送第一条消息前可在输入框切换到「对话」，之后在附件旁显示当前模式。任务模式隐藏思考强度，处理时可在专注视图查看思考进度，回复后也可展开回看。顶部显示当前账号的当前用量、每周限额和重置时间，支持手动刷新。
   - **有序发送队列**：输入框上方停靠“发送队列”，序列化发送用户消息、工具结果、定时任务投递与问题回复，显示等待原因（如等待页面空闲或网页输入框）和尝试次数；等待中的用户消息可编辑、删除或在空输入框按 `↑` 取回，发送中支持二次点击确认取消，队首未确认时可核对后跳过或恢复草稿。
   - **富媒体与交互**：支持添加最多 3 个附件与粘贴图片；渲染 KaTeX 数学公式、Mermaid 图表（图表／源码切换）、HTML 代码块独立沙箱窗口“运行预览”（桌面宽度、390px 手机宽度、源码查看与重新运行，单次上限 200 万字符）；顶部显示上下文估算明细与完整提示词注入倒计时。ChatGPT 另支持内联消息编辑、单选／多题智能交互卡片、原生柱状／折线图表、引用来源浮层与原生文件预览。
-- **补充说明与提示词预览**：在右侧“控制”面板的“说明”中编辑 Markdown，项目中的对话共享同一份说明，未归属项目的对话按机器和当前目录保存（子目录不自动继承）。“查看系统提示词”展示执行环境、补充说明和自动目录；“查看工具提示词”管理常驻自动目录中的 **文件读取（`read_files`）** 和 **后台任务（`background: true`）**。
+- **补充说明与提示词预览**：在右侧“控制”面板的“说明”中编辑 Markdown，项目中的对话共享同一份说明，未归属项目的对话按机器和当前目录保存（子目录不自动继承）。登录 Web2Term 后，可将已保存的说明上传到账号，在其他设备或项目中预览并导入，确认替换或追加后点“保存”生效。“查看系统提示词”展示执行环境、补充说明和自动目录；“查看工具提示词”管理常驻自动目录中的 **文件读取（`read_files`）** 和 **后台任务（`background: true`）**。
 
 平台开放范围按当前代码列示：
 
@@ -499,6 +499,8 @@ Projects group conversations and share supplementary Markdown instructions. Remo
 | Email notifications through `send_email` (`//` skill) | Integrated | Integrated | Integrated | Integrated |
 
 The right panel's **＋** menu adds personal terminals, background tasks, scheduled tasks, GitHub repository management, or a side chat. Personal terminals are independent shells whose output is not automatically sent to the model.
+
+In the right control panel, sign in to Web2Term to upload saved Markdown notes to your account. On another device or in another project, preview a note from the same account, replace or append to the editor contents, and save.
 
 “查看工具提示词” manages the always-available catalog: **file reading (`read_files`)** and **background tasks (`background: true`)**.
 

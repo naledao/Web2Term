@@ -2,17 +2,24 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"path/filepath"
 	"testing"
 )
 
 func TestLocalAccountsDoNotInheritExternalDeviceOwners(t *testing.T) {
-	s := openTestStore(t)
 	ctx := context.Background()
-	// Simulate schema 1 with an external user ID before the local-account migration.
-	if _, err := s.db.Exec("DROP TABLE app_release_note_read; DROP TABLE app_release_note; DROP TABLE login_code; DROP TABLE user_account; PRAGMA user_version = 1"); err != nil {
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "devices.db"))
+	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { db.Close() })
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(schema + "PRAGMA user_version = 1;"); err != nil {
+		t.Fatal(err)
+	}
+	s := &Store{db: db}
 	if _, err := s.Connect(ctx, 42, deviceID, "legacy device"); err != nil {
 		t.Fatal(err)
 	}
