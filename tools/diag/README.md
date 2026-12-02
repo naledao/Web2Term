@@ -1886,6 +1886,21 @@ the copy — a read-only open fails, because SQLite still needs to touch the WAL
 
 Log: `%TEMP%\gpt-login-diag\gemini-cookie-<timestamp>.log`
 
+## aistudio-focus-probe.cjs
+
+把 Google AI Studio（`aistudio.google.com/prompts/new_chat`）接入专注对话前的第一轮采集：
+能否在嵌入视图里进到对话页（登录、地区限制、条款、Drive 授权弹窗分别拦在哪一跳），
+以及专注对话需要的输入框、发送/停止、Enter 行为、轮次与 id、思考块、模型和运行设置、URL 形状。
+默认复用 `persist:gemini` 的 Google 登录态，身份补丁与 `src/main/embed.ts` 一致。
+第三轮起默认用 DevTools 协议的 Network 域抓 `GenerateContent` 和 `waa` 校验请求（只记请求头名字和长度、请求体结构、403 的错误正文），用来比较生成成功和 403 的请求差在哪；`PROBE_NET_CAPTURE=0` 关闭。
+步骤、环境变量和日志字段见同目录 [`aistudio-focus-probe.md`](aistudio-focus-probe.md)。
+
+```powershell
+.\node_modules\electron\dist\electron.exe .\tools\diag\aistudio-focus-probe.cjs
+```
+
+Log: `%TEMP%\gpt-login-diag\aistudio-focus-<timestamp>-<pid>.log`
+
 ## deepseek-probe.js
 
 Records what the embed needs to know about `chat.deepseek.com` before an adapter can be

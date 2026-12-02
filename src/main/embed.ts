@@ -27,7 +27,7 @@ import { supportsSelectionQuestion } from '../shared/deepseek-question'
 import type { QuestionChatAction, QuestionChatState, SelectionQuestionDraft } from '../shared/deepseek-question'
 import type { SavedQuestionContextReader } from '../shared/deepseek-context-markdown'
 import { validFocusModelSettingDiagnostic, type FocusPageSnapshot, type FocusPart, type FocusSendOutcome, type FocusAttachmentInfo, type FocusComposerModeId, type FocusEditDiagnostic, type FocusModelSettingsRequest, type FocusModelSettingsResult, type GeminiComposerMode } from '../shared/focus-chat'
-import { cleanGeminiConversationTitle, focusInterceptorPage, supportsFocusView, validFocusComposerModes, validFocusModelSettings, validFocusParts, validFocusSendFailure, validGeminiComposerMode, validGeminiFocusProgress } from '../shared/focus-chat'
+import { cleanGeminiConversationTitle, focusInterceptorPage, supportsFocusView, validFocusComposerModes, validFocusModelSettings, validFocusParts, validFocusReplyRetry, validFocusSendFailure, validGeminiComposerMode, validGeminiFocusProgress } from '../shared/focus-chat'
 import { sendPageFiles } from './page-files'
 import { sendQuestionChatAttachment } from './question-chat-send'
 import { writeRawSendDiagnostic } from './raw-send-log'
@@ -101,21 +101,6 @@ const INTERCEPTOR_LOG_TAG = '[cmd-terminal] '
  * challenge takes a minute does not get hammered with `executeJavaScript` calls.
  */
 const BOT_CHECK_POLL_MS = 2000
-
-/**
- * Conversation id of a URL, for whichever platform this view drives.
- *
- * A URL that will not parse is not an error worth reporting — the page navigates through
- * intermediate states constantly — so it answers "not a conversation", which is the safe
- * reading: nothing gets written to the database.
- */
-function conversationIdOf(platform: ChatPlatform, url: string): string | null {
-  try {
-    return platform.conversationIdFromPath(new URL(url).pathname)
-  } catch {
-    return null
-  }
-}
 
 /**
  * A stock Electron UA advertises `Electron/44.4.3`; Cloudflare's bot rules on
@@ -535,6 +520,9 @@ export class ChatGptEmbed {
   private botCheckSince: number | null = null
   /** Poll watching a bot check resolve itself; see `beginBotCheckWait`. */
   private botCheckTimer: NodeJS.Timeout | null = null
+  /** The current temporary chat's id (`ChatPlatform.ephemeralChat`), read from the page. */
+  private ephemeralConversationId: string | null = null
+  private ephemeralTimer: NodeJS.Timeout | null = null
   private lastSyncAt = 0
   /** Whether onReady has already been reported for this view. See EmbedHandlers.onReady. */
   private firstLoadDone = false
@@ -560,7 +548,7 @@ export class ChatGptEmbed {
   private taskPromptInjected = false
   private readonly contextUsage = new ContextUsageRecorder(() => {
     const contents = this.liveContents()
-    const conversationId = contents ? conversationIdOf(this.platform, contents.getURL()) : null
+    const conversationId = contents ? this.conversationIdAtUrl(contents.getURL()) : null
     return { conversationId, turnId: this.handlers.contextTurnId?.(conversationId) ?? null }
   }, entry => this.handlers.onContextUsage?.(entry))
   /** The plan behind the prefix last pushed to the page, and the length the page last injected. */
@@ -897,6 +885,7 @@ export class ChatGptEmbed {
       void this.reportLanding()
     })
     contents.on('render-process-gone', () => this.publishState())
+    this.watchEphemeralChat(contents)
 
     // Allocate the real native content viewport while the new view is still blank,
     // then apply the requested visibility BEFORE any third-party page is loaded.
@@ -1513,7 +1502,7 @@ export class ChatGptEmbed {
 
   /** The next human send or due automatic result carries this conversation's current plan. */
   private planPrefix(url: string): string {
-    const conversationId = conversationIdOf(this.platform, url)
+    const conversationId = this.conversationIdAtUrl(url)
     this.injectionPlan = this.handlers.planInjection?.(this.interceptor.prefix, conversationId) ?? null
     const prefix = withReplyProtocol(this.injectionPlan ? this.injectionPlan.prefix : this.interceptor.prefix, this.platform.id)
     // Commit the actual prefix (including a short contract on deltas/anchors), not an estimate.
@@ -1535,7 +1524,7 @@ export class ChatGptEmbed {
     if (payload.promptInjected !== true) return
     const contents = this.liveContents()
     if (!contents) return
-    const conversationId = conversationIdOf(this.platform, contents.getURL())
+    const conversationId = this.conversationIdAtUrl(contents.getURL())
     let plan: InjectionPlan | null = null
     if (payload.injectionPlanToken) {
       const snapshot = this.injectionPlans?.get(payload.injectionPlanToken)
@@ -1676,6 +1665,7 @@ export class ChatGptEmbed {
       if (raw.modelSettings !== undefined && !validFocusModelSettings(raw.modelSettings)) return null
       if (raw.modelSettingsReady !== undefined && typeof raw.modelSettingsReady !== 'boolean') return null
       if (raw.sendFailure != null && !validFocusSendFailure(raw.sendFailure)) return null
+      if (raw.replyRetry != null && !validFocusReplyRetry(raw.replyRetry)) return null
       if (this.deferredThinkingExpand && this.deferredThinkingExpand.path === raw.path &&
         this.deferredThinkingExpand.pageEpoch === this.computerPageEpoch &&
         !this.focusThinkingExpanding && !this.focusEditToken && !this.focusModelNativeClick && this.canDispatchNativeClick()) {
@@ -1957,7 +1947,7 @@ export class ChatGptEmbed {
     this.focusEditToken = request.token
     let stopObserving: (() => void) | undefined
     try {
-      const url = new URL(contents.getURL()), conversationId = this.platform.conversationIdFromPath(url.pathname)
+      const url = new URL(contents.getURL()), conversationId = this.conversationIdAtPath(url.pathname)
       if (!conversationId) return 'unavailable'
       let clickHandled = false, requestCount = 0
       const current = (): boolean => !contents.isDestroyed() && contents.getURL() === url.href && this.focusEditToken === request.token
@@ -2006,7 +1996,7 @@ export class ChatGptEmbed {
     try {
       const url = new URL(contents.getURL())
       const path = url.pathname
-      const conversationId = this.platform.conversationIdFromPath(path)
+      const conversationId = this.conversationIdAtPath(path)
       if (!conversationId) return 'unavailable'
       // The edit drops every later turn; the page must hold the full prompt before it resends.
       this.handlers.onConversationBranched?.(conversationId)
@@ -2086,7 +2076,7 @@ export class ChatGptEmbed {
       if (!current()) return 'cancelled'
       const url = new URL(contents.getURL())
       if (url.origin !== new URL(this.platform.homeUrl).origin) return 'unavailable'
-      const allowNewConversation = this.platform.conversationIdFromPath(url.pathname) === null
+      const allowNewConversation = this.conversationIdAtPath(url.pathname) === null
       attempted = true
       const outcome: unknown = await contents.executeJavaScript(
         `window.__cmdTerminalInterceptor?.sendScopedUser(${JSON.stringify(text)},${JSON.stringify(url.pathname)},${JSON.stringify(token)},${allowNewConversation}) ?? 'unavailable'`)
@@ -2106,7 +2096,7 @@ export class ChatGptEmbed {
       if (signal.aborted || !isCurrent() || contents.isDestroyed() || generation !== this.taskPromptGeneration || epoch !== this.computerPageEpoch) return false
       try {
         const url = new URL(contents.getURL())
-        return url.origin === new URL(this.platform.homeUrl).origin && this.platform.conversationIdFromPath(url.pathname) === conversationId
+        return url.origin === new URL(this.platform.homeUrl).origin && this.conversationIdAtPath(url.pathname) === conversationId
       } catch { return false }
     }
     if (!current()) return 'cancelled'
@@ -2135,9 +2125,12 @@ export class ChatGptEmbed {
     images: ConversationImageAttachmentInput[] = [], userSkills: FocusToolSkill[] = []): Promise<FocusSendOutcome> {
     const contents = this.focusPage()
     if (!contents) return 'unavailable'
+    // Attachments are wired only for platforms whose upload flow was measured (not AI Studio yet).
+    const filePlatform = fileReadingPlatform(this.platform.id)
+    if (!filePlatform) return 'upload-failed'
     try {
       this.focusSendImages.set(token, images)
-      const outcome = await sendPageFiles(contents, this.platform.id, files, token, current, signal, { userText: text, userSkills, allowNewConversation: true })
+      const outcome = await sendPageFiles(contents, filePlatform.id, files, token, current, signal, { userText: text, userSkills, allowNewConversation: true })
       if (outcome === 'ok') this.noteAttachmentTraffic(files)
       if (outcome === 'awaiting-conversation') return 'unknown'
       return outcome === 'not-submitted' ? 'upload-failed' : outcome
@@ -2156,7 +2149,7 @@ export class ChatGptEmbed {
 
     try {
       const path = new URL(contents.getURL()).pathname
-      if (options && this.platform.conversationIdFromPath(path) !== options.conversationId) return 'busy'
+      if (options && this.conversationIdAtPath(path) !== options.conversationId) return 'busy'
       const pageOptions = options ? { requireIdle: options.requireIdle, path,
         ...(options.commandResult === true && this.platform.id === 'gemini' ? { commandResult: true, generation: this.taskPromptGeneration } : {}) } : null
       usageOutcome = 'unknown'
@@ -2193,7 +2186,7 @@ export class ChatGptEmbed {
     signal.addEventListener('abort', cancel, { once: true })
     try {
       const url = new URL(contents.getURL())
-      if (url.origin !== new URL(this.platform.homeUrl).origin || !this.platform.conversationIdFromPath(url.pathname)) return 'stale'
+      if (url.origin !== new URL(this.platform.homeUrl).origin || !this.conversationIdAtPath(url.pathname)) return 'stale'
       const outcome: unknown = await contents.executeJavaScript(
         `window.__cmdTerminalInterceptor?.recoverGeminiRefusal(${JSON.stringify(url.pathname)},${generation},${JSON.stringify(messageId)},${JSON.stringify(token)}) ?? 'stale'`)
       return typeof outcome === 'string' && ['ok', 'stale', 'busy', 'no-composer', 'insert-failed', 'stuck'].includes(outcome) ? outcome : 'stuck'
@@ -2212,13 +2205,15 @@ export class ChatGptEmbed {
       if (signal.aborted || !isCurrent() || contents.isDestroyed() || generation !== this.taskPromptGeneration || pageEpoch !== this.computerPageEpoch) return false
       try {
         const url = new URL(contents.getURL())
-        return url.origin === new URL(this.platform.homeUrl).origin && this.platform.conversationIdFromPath(url.pathname) === conversationId
+        return url.origin === new URL(this.platform.homeUrl).origin && this.conversationIdAtPath(url.pathname) === conversationId
       } catch { return false }
     }
     if (!current()) return 'stale'
+    const filePlatform = fileReadingPlatform(this.platform.id)
+    if (!filePlatform) return 'failed'
     const usage = this.contextUsage?.begin(text, 'tool-result', 'observation:' + imageId, { images: 1, files: 0 })
     let outcome: import('../shared/file-requests').FileSendOutcome = 'unknown'
-    try { outcome = await sendPageFiles(contents, this.platform.id, attachments, 'computer-image:' + imageId, current, signal,
+    try { outcome = await sendPageFiles(contents, filePlatform.id, attachments, 'computer-image:' + imageId, current, signal,
       { caption: text, computerResult: { path: new URL(contents.getURL()).pathname, generation } }) }
     finally { this.contextUsage?.finish(usage, outcome) }
     if (outcome === 'ok') return 'ok'
@@ -2236,7 +2231,7 @@ export class ChatGptEmbed {
       if (signal.aborted || !isCurrent() || contents.isDestroyed() || generation !== this.taskPromptGeneration || pageEpoch !== this.computerPageEpoch) return false
       try {
         const url = new URL(contents.getURL())
-        return url.origin === new URL(this.platform.homeUrl).origin && this.platform.conversationIdFromPath(url.pathname) === conversationId
+        return url.origin === new URL(this.platform.homeUrl).origin && this.conversationIdAtPath(url.pathname) === conversationId
       } catch { return false }
     }
     if (!current()) return 'stale'
@@ -2423,6 +2418,81 @@ export class ChatGptEmbed {
    * created, i.e. before React has subscribed, so push-only updates would leave
    * the UI stuck on its initial "loading" state.
    */
+  /** The conversation on this path: the site's own id, else the temporary chat shown on it. */
+  private conversationIdAtPath(pathname: string): string | null {
+    const id = this.platform.conversationIdFromPath(pathname)
+    if (id) return id
+    const ephemeral = this.platform.ephemeralChat
+    return ephemeral && new RegExp(ephemeral.pathPattern).test(pathname) ? this.ephemeralConversationId : null
+  }
+
+  /**
+   * Conversation id of a URL. A URL that will not parse answers "not a conversation" — the page
+   * navigates through intermediate states constantly, and nothing gets written for those.
+   */
+  private conversationIdAtUrl(url: string): string | null {
+    try {
+      return this.conversationIdAtPath(new URL(url).pathname)
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * Follow a temporary chat's identity. Polled because nothing navigates: the route stays fixed
+   * while the chat starts, grows, and is replaced by a new one.
+   */
+  private watchEphemeralChat(contents: Electron.WebContents): void {
+    const rules = this.platform.ephemeralChat
+    if (!rules || this.ephemeralTimer !== null) return
+    const pathPattern = new RegExp(rules.pathPattern)
+    // Read-only: the marker text outside the conversation, and the first turn's element id.
+    const script = `(() => {
+      const markers = ${JSON.stringify(rules.markerTexts)}
+      const skip = 'ms-chat-turn, textarea, script, style, [contenteditable="true"]'
+      const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+        acceptNode: node => node.nodeType === 1 && node.matches(skip) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT
+      })
+      let marked = false
+      for (let node = walker.nextNode(), budget = 20000; node && budget > 0; node = walker.nextNode(), budget -= 1) {
+        if (node.nodeType === 3 && markers.includes(node.nodeValue.trim())) { marked = true; break }
+      }
+      if (!marked) return ''
+      const turn = document.querySelector(${JSON.stringify(rules.firstTurnSelector)})
+      return turn ? turn.id : ''
+    })()`
+    this.ephemeralTimer = setInterval(() => {
+      if (this.liveContents() !== contents || contents.isDestroyed()) {
+        this.stopEphemeralWatch()
+        return
+      }
+      let path = ''
+      try { path = new URL(contents.getURL()).pathname } catch { /* treated as another route */ }
+      if (!pathPattern.test(path)) {
+        this.setEphemeralConversation(null)
+        return
+      }
+      void contents.executeJavaScript(script).then((raw: unknown) => {
+        const value = typeof raw === 'string' ? raw : ''
+        const id = value.startsWith(rules.turnIdPrefix) ? value.slice(rules.turnIdPrefix.length).toLowerCase() : ''
+        this.setEphemeralConversation(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id) ? id : null)
+      }).catch(() => { /* a navigation during the read is normal; the next tick retries */ })
+    }, 1000)
+  }
+
+  private stopEphemeralWatch(): void {
+    if (this.ephemeralTimer !== null) clearInterval(this.ephemeralTimer)
+    this.ephemeralTimer = null
+  }
+
+  private setEphemeralConversation(id: string | null): void {
+    if (id === this.ephemeralConversationId) return
+    this.ephemeralConversationId = id
+    console.info(`[embed:${this.platform.id}] temporary chat ${id ? 'identified as ' + id : 'cleared'}`)
+    this.publishState()
+    this.captureCurrentConversation()
+  }
+
   getState(): EmbedState {
     const contents = this.liveContents()
     if (!contents) {
@@ -2438,7 +2508,7 @@ export class ChatGptEmbed {
     }
 
     const url = contents.getURL()
-    const conversationId = conversationIdOf(this.platform, url)
+    const conversationId = this.conversationIdAtUrl(url)
     const title = contents.getTitle()
     return {
       url,
@@ -2457,6 +2527,7 @@ export class ChatGptEmbed {
     // Stop watching for a bot check before the page goes away: the timer holds the contents, and
     // a tick after teardown would read a destroyed webContents.
     this.endBotCheckWait()
+    this.stopEphemeralWatch()
     this.hiddenViewProbe?.stop()
     this.hiddenViewProbe = null
     this.selectionQuestion?.destroy()
@@ -2516,7 +2587,7 @@ export class ChatGptEmbed {
       !/^user:[a-zA-Z0-9:-]{1,150}$/.test(payload.sourceSubmissionId)) return undefined
     try {
       const url = new URL(this.liveContents()!.getURL())
-      if (this.platform.allowedOriginPattern.test(url.href) && payload.pagePath === url.pathname && this.platform.conversationIdFromPath(url.pathname))
+      if (this.platform.allowedOriginPattern.test(url.href) && payload.pagePath === url.pathname && this.conversationIdAtPath(url.pathname))
         return { sourceSubmissionId: payload.sourceSubmissionId, taskPromptGeneration: payload.taskPromptGeneration, pagePath: url.pathname }
     } catch { /* Navigation or unavailable page cannot supply task provenance. */ }
     return undefined
@@ -2730,7 +2801,7 @@ export class ChatGptEmbed {
         if (payload.promptInjected === true) this.confirmInjection(payload)
         if (payload.conversationPromptInjected === true && payload.promptInjected !== true) {
           const contents = this.liveContents()
-          if (contents) this.handlers.onPromptInjected?.(conversationIdOf(this.platform, contents.getURL()))
+          if (contents) this.handlers.onPromptInjected?.(this.conversationIdAtUrl(contents.getURL()))
         }
         console.info(
           `[embed:${this.platform.id}] sent promptInjected=${payload.promptInjected === true} ` +
@@ -2893,7 +2964,7 @@ export class ChatGptEmbed {
         try {
           const url = new URL(contents.getURL())
           if (!this.platform.allowedOriginPattern.test(url.href) || payload.pagePath !== url.pathname ||
-            !this.platform.conversationIdFromPath(url.pathname)) break
+            !this.conversationIdAtPath(url.pathname)) break
         } catch { break }
         this.contextUsage?.confirmed(payload.rawJson, 'tool-request', payload.messageId, payload.messageId)
         computerAccepted = this.handlers.onComputerRequest?.({ messageId: payload.messageId, sourceSubmissionId: payload.sourceSubmissionId,
@@ -2953,7 +3024,7 @@ export class ChatGptEmbed {
         const contents = this.liveContents()
         if (!contents) break
         const url = new URL(contents.getURL())
-        const conversationId = this.platform.conversationIdFromPath(url.pathname)
+        const conversationId = this.conversationIdAtPath(url.pathname)
         if (url.origin !== new URL(this.platform.homeUrl).origin || !conversationId || payload.pagePath !== url.pathname) break
         this.contextUsage?.confirmed(payload.rawJson, 'tool-request', payload.messageId, payload.messageId)
         this.handlers.onMailNotification?.({ messageId: payload.messageId, rawJson: payload.rawJson, conversationId,
@@ -2968,7 +3039,7 @@ export class ChatGptEmbed {
         const contents = this.liveContents()
         if (!contents) break
         const url = new URL(contents.getURL())
-        const conversationId = this.platform.conversationIdFromPath(url.pathname)
+        const conversationId = this.conversationIdAtPath(url.pathname)
         if (url.origin !== new URL(this.platform.homeUrl).origin || !conversationId || payload.pagePath !== url.pathname) break
         this.contextUsage?.confirmed(payload.rawJson, 'tool-request', payload.messageId, payload.messageId)
         this.handlers.onToolPromptRead?.({ messageId: payload.messageId, rawJson: payload.rawJson, conversationId,
@@ -2981,7 +3052,7 @@ export class ChatGptEmbed {
         const contents = this.liveContents()
         if (!contents) break
         const url = new URL(contents.getURL())
-        const conversationId = this.platform.conversationIdFromPath(url.pathname)
+        const conversationId = this.conversationIdAtPath(url.pathname)
         if (url.origin !== new URL(this.platform.homeUrl).origin || !conversationId || payload.pagePath !== url.pathname) break
         this.contextUsage?.confirmed(payload.rawJson, 'tool-request', payload.messageId, payload.messageId)
         this.handlers.onScheduledTask?.({ messageId: payload.messageId, rawJson: payload.rawJson, conversationId,
@@ -3013,7 +3084,7 @@ export class ChatGptEmbed {
         const contents = this.liveContents()
         if (!contents) break
         const url = new URL(contents.getURL())
-        const conversationId = this.platform.conversationIdFromPath(url.pathname)
+        const conversationId = this.conversationIdAtPath(url.pathname)
         if (url.origin === new URL(this.platform.homeUrl).origin && conversationId && url.pathname === payload.pagePath) {
           this.handlers.onGeminiRefusal?.(conversationId, payload.messageId, this.taskPromptGeneration)
         }
@@ -3081,7 +3152,7 @@ export class ChatGptEmbed {
     const contents = this.liveContents()
     const replyLogPath = writeReplyDiagnostic(this.platform.id, payload, {
       viewId: contents?.id ?? null,
-      conversationId: contents ? conversationIdOf(this.platform, contents.getURL()) : null,
+      conversationId: contents ? this.conversationIdAtUrl(contents.getURL()) : null,
       mainPendingQuestion: this.interceptor.pendingQuestion !== null,
       mainTaskPromptGeneration: this.taskPromptGeneration,
       completionDisposition,
@@ -3159,7 +3230,7 @@ export class ChatGptEmbed {
     if (!contents) return
 
     const url = contents.getURL()
-    const id = conversationIdOf(this.platform, url)
+    const id = this.conversationIdAtUrl(url)
     if (!id) return
 
     /*

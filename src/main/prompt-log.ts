@@ -22,7 +22,7 @@ export function writePromptDiagnostic(
 ): string | null {
   const missingCompletion = payload.event === 'task-finished' && payload.completed === false && payload.live === true &&
     payload.taskPromptGeneration === mainState.taskPromptGeneration && mainState.taskActive === true && mainState.currentPage === true
-  if (!['chatgpt', 'deepseek', 'claude', 'gemini'].includes(platformId) || (!events.includes(payload.event) && !missingCompletion)) return null
+  if (!['chatgpt', 'deepseek', 'claude', 'gemini', 'aistudio'].includes(platformId) || (!events.includes(payload.event) && !missingCompletion)) return null
   // Observation only: settled prose is not proof that the user's goal has been fulfilled.
   const details: Record<string, string | number | boolean | null> = { event: missingCompletion ? 'reply-without-completion' : payload.event }
   if (missingCompletion) { details.completed = false; details.taskActive = true }
@@ -81,7 +81,7 @@ export function writeInjectionLedgerDiagnostic(
 }
 
 function appendPromptLog(platformId: ChatPlatform['id'], details: Record<string, string | number | boolean | null>): string | null {
-  if (!['chatgpt', 'deepseek', 'claude', 'gemini'].includes(platformId)) return null
+  if (!['chatgpt', 'deepseek', 'claude', 'gemini', 'aistudio'].includes(platformId)) return null
   try {
     let logPath = logPaths.get(platformId)
     if (!logPath) {

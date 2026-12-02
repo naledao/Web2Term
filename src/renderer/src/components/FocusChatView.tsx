@@ -47,7 +47,7 @@ import chatgptIcon from '../assets/ChatGPT.svg'
 import geminiIcon from '../assets/Gemini.svg'
 import claudeIcon from '../assets/Claude.svg'
 // The view's brand icon per focus platform (`FOCUS_PLATFORMS`); a platform without one shows its name.
-const FOCUS_ICONS: Readonly<Record<string, string>> = { deepseek: deepseekIcon, chatgpt: chatgptIcon, gemini: geminiIcon, claude: claudeIcon }
+const FOCUS_ICONS: Readonly<Record<string, string>> = { deepseek: deepseekIcon, chatgpt: chatgptIcon, gemini: geminiIcon, claude: claudeIcon, aistudio: geminiIcon }
 import type { AppTheme, ConversationAttachment, ConversationMessage, ExecutionRecord } from '@shared/types'
 import type { FocusChatState, FocusChatUpdate, FocusOwner, FocusTurn, FocusDelivery, FocusToolCall, GeminiFocusProgress } from '@shared/focus-chat'
 import { cleanFocusAnswer, cleanFocusUserText, focusOwnerKey, focusDelivery, focusPlatformLabel, focusReplyParts, supportsFocusEdit } from '@shared/focus-chat'
@@ -1498,6 +1498,12 @@ function FocusChatView(props: Props): JSX.Element {
       </div> : null}
       {!ready ? <div className="focus-chat__notice">网页尚未就绪。<button type="button" onClick={props.onOriginal}>切回原始视图完成登录或检查页面</button></div> : null}
       {state?.nativeDraft && !sending ? <div className="focus-chat__notice">原网页输入框中保留着内容，专注视图不会覆盖。<button type="button" onClick={props.onOriginal}>查看原始视图</button></div> : null}
+      {state?.replyRetry && !sendFailure ? <div className="focus-chat__notice" role="status">
+        网页拒绝了生成请求（权限遭拒，第 {state.replyRetry.refusals} 次），{state.replyRetry.delayMs > 0
+          ? `${(state.replyRetry.delayMs / 1000).toFixed(1).replace(/\.0$/, '')} 秒后自动重新运行。`
+          : '正在自动重新运行…'}
+        <button type="button" onClick={props.onOriginal}>查看原始视图</button>
+      </div> : null}
       {sendFailure ? <div className="focus-send-failure" role="alert" aria-busy={actionId === 'native-send-retry'}>
         <div className="focus-send-failure__text"><strong>消息未发送成功</strong><p>{sendFailure.message}</p>
           <small>{sendFailure.retryable ? '消息内容已保留，重试只发送这条消息。' : '原网页暂未提供可用的重试控件，请在原始视图中处理。'}</small></div>
@@ -1540,6 +1546,8 @@ function FocusChatView(props: Props): JSX.Element {
                     <button key={platform.id} type="button" disabled={!!compactionDisabled('task_handoff')}
                       aria-pressed={supportsPlatformAccounts(platform.id) ? handoffAccount?.platformId === platform.id : undefined}
                       onClick={() => {
+                        const platformId = platform.id
+                        if (!supportsCompaction(platformId)) return
                         if (supportsPlatformAccounts(platform.id)) {
                           const accounts = props.platformAccounts[platform.id] ?? []
                           const currentId = props.accountIds[platform.id] ?? DEFAULT_PLATFORM_ACCOUNT_ID
@@ -1551,7 +1559,7 @@ function FocusChatView(props: Props): JSX.Element {
                           return
                         }
                         setHandoffPickerOwner('')
-                        void startCompaction(platform.id)
+                        void startCompaction(platformId)
                       }}>
                       <img alt="" src={FOCUS_ICONS[platform.id]} />{platform.label}
                     </button>)}

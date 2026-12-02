@@ -62,7 +62,7 @@ function identifier(value: unknown): string | null {
 
 /** Explicit whitelist: no command, description, output, path, URL or error message. */
 export function commandDiagnosticMetadata(platformId: PlatformId, payload: CommandDiagnostic, context: CommandDiagnosticContext): Metadata | null {
-  if (!['chatgpt', 'deepseek', 'claude', 'gemini'].includes(platformId) || !events.includes(payload.event)) return null
+  if (!['chatgpt', 'deepseek', 'claude', 'gemini', 'aistudio'].includes(platformId) || !events.includes(payload.event)) return null
   let routeKind = platformId === 'chatgpt' ? 'other' : 'other-platform'
   try {
     const path = new URL(context.pageUrl).pathname

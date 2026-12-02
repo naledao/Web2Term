@@ -20,7 +20,8 @@ const FOCUS_PLATFORMS: Readonly<Record<string, { label: string }>> = {
   deepseek: { label: 'DeepSeek' },
   chatgpt: { label: 'ChatGPT' },
   gemini: { label: 'Gemini' },
-  claude: { label: 'Claude' }
+  claude: { label: 'Claude' },
+  aistudio: { label: 'AI Studio' }
 }
 export function supportsFocusView(platformId: string): boolean {
   return Object.prototype.hasOwnProperty.call(FOCUS_PLATFORMS, platformId)
@@ -335,12 +336,27 @@ export function validFocusSendFailure(value: unknown): value is FocusSendFailure
     typeof failure.message === 'string' && failure.message.trim().length > 0 && failure.message.length <= 500 &&
     typeof failure.retryable === 'boolean'
 }
+/**
+ * The page refused generation and the app is rerunning it automatically (AI Studio's attestation
+ * 403). `refusals` counts refusals in the current wait; `delayMs` is the wait before the next
+ * rerun, or 0 while a rerun is in flight.
+ */
+export interface FocusReplyRetry {
+  refusals: number
+  delayMs: number
+}
+export function validFocusReplyRetry(value: unknown): value is FocusReplyRetry {
+  if (!value || typeof value !== 'object') return false
+  const retry = value as FocusReplyRetry
+  return Number.isSafeInteger(retry.refusals) && retry.refusals > 0 && Number.isSafeInteger(retry.delayMs) && retry.delayMs >= 0
+}
 export interface FocusPageSnapshot {
   path: string
   ready: boolean
   nativeDraft: boolean
   waiting: boolean
   sendFailure?: FocusSendFailure | null
+  replyRetry?: FocusReplyRetry | null
   generating: 'active' | 'idle' | 'unknown'
   reply: { sourceMessageId: string; parts: FocusPart[]; answer: string } | null
   smartReplies?: { sourceMessageId: string; answer: string }[]
@@ -364,6 +380,7 @@ export interface FocusChatState extends FocusOwner {
   generating: FocusPageSnapshot['generating']
   waiting: boolean
   sendFailure?: FocusSendFailure | null
+  replyRetry?: FocusReplyRetry | null
   turns: FocusTurn[]
   executions: ExecutionRecord[]
   hiddenMessageIds?: string[]

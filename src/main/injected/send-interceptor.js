@@ -1610,8 +1610,12 @@
         return `\n\n${body}\n\n`
       }
       if (tag === 'ul' || tag === 'ol') {
-        const items = [...element.children]
-          .filter((child) => child.tagName.toLowerCase() === 'li')
+        // AI Studio wraps every <li> in its own `ms-cmark-node` element, so the list had no direct
+        // items and the whole list vanished from the focus view (user screenshot 2026-12-02). Only
+        // when there are no direct items, take the items that belong to THIS list, not a nested one.
+        const direct = [...element.children].filter((child) => child.tagName.toLowerCase() === 'li')
+        const owned = direct.length ? direct : [...element.querySelectorAll('li')].filter((item) => item.parentElement?.closest('ul, ol') === element)
+        const items = owned
           .map((child, index) => {
             const prefix = tag === 'ol' ? `${index + 1}. ` : '- '
             // Continuation paragraphs (including display math) belong to this item.
@@ -5442,6 +5446,90 @@
   }
 
   /**
+   * A reply the SERVER refused before generating anything (`PAGE.failedReplyRetry`).
+   *
+   * AI Studio rejects GenerateContent with a 403 intermittently; the turn then holds only an
+   * error line (`.model-error`). Measured on 2026-12-02 (tools/diag/aistudio-focus-probe.md,
+   * round 3): accepted and rejected requests are identical except for the page's per-request
+   * attestation token, and a rejected one can be followed by an accepted one seconds later.
+   * So the turn's own rerun control is pressed, which sends a fresh request with a fresh
+   * token. Typing the prompt again would not do: the page merges an unsent prompt into the
+   * next user turn, so the model would read it twice.
+   *
+   * Only while the app waits for its OWN reply, and only the newest assistant turn. There is NO
+   * cap (the user's choice, 2026-12-02): the n-th consecutive refusal is rerun n × `stepMs` after
+   * its error appears, so retries start fast and slow down the longer the server keeps refusing.
+   * A new wait (the next send, a command result) starts again from the first step; a stop pressed
+   * by the user ends automatic reruns for the current wait. Pressed from the page
+   * (`pressButton`): the control sits in a hover-only toolbar, and a trusted click would need the
+   * hidden embed to take focus away from the focus view. The page's own sends are pressed the same
+   * way and are accepted.
+   */
+  let failedReplyRetries = { since: 0, count: 0, pressedAt: 0, errorAt: 0, missing: false }
+  let failedReplyTimer = null
+  const failedReplyError = (node) => {
+    const rules = PAGE.failedReplyRetry
+    const error = rules && node ? node.querySelector(rules.errorSelector) : null
+    if (!error) return ''
+    const text = collapse(error.textContent)
+    const lower = text.toLowerCase()
+    return rules.retryTexts.some((pattern) => lower.includes(String(pattern).toLowerCase())) ? text : ''
+  }
+  /**
+   * For the focus view's notice: the current wait's refusals while one is on screen or a rerun was
+   * pressed moments ago. Gone once a rerun is accepted, a new wait starts or the user stopped.
+   */
+  const focusReplyRetryOf = () => {
+    const rules = PAGE.failedReplyRetry
+    const retry = failedReplyRetries
+    if (!rules || state.awaitingReplySince === 0 || retry.since !== state.awaitingReplySince ||
+      userStoppedAt >= state.awaitingReplySince || retry.missing) return null
+    const showing = !!failedReplyError(latestReplyNode(queryAllAssistant()))
+    if (showing && retry.errorAt > retry.pressedAt) {
+      return { refusals: retry.count + 1, delayMs: Math.max(0, Math.round(retry.errorAt + (retry.count + 1) * rules.stepMs - Date.now())) }
+    }
+    // A rerun in flight: the refusal comes back within about 0.4 s.
+    return retry.count > 0 && Date.now() - retry.pressedAt < 1500 ? { refusals: retry.count, delayMs: 0 } : null
+  }
+  /** @returns true while a refused reply is being rerun and must not be read as the answer. */
+  const retryFailedReply = (latest) => {
+    const rules = PAGE.failedReplyRetry
+    if (!rules || !latest || state.awaitingReplySince === 0 || state.pendingQuestion ||
+      userStoppedAt >= state.awaitingReplySince || replyIsGenerating(latest) || !isAssistantTurn(latest)) return false
+    const errorText = failedReplyError(latest)
+    if (!errorText) return false
+    if (failedReplyRetries.since !== state.awaitingReplySince) {
+      failedReplyRetries = { since: state.awaitingReplySince, count: 0, pressedAt: 0, errorAt: 0, missing: false }
+    }
+    if (failedReplyRetries.missing) return false
+    const now = Date.now()
+    // The delay runs from when this refusal's error appeared, not from the press before it.
+    if (failedReplyRetries.errorAt <= failedReplyRetries.pressedAt) failedReplyRetries.errorAt = now
+    const delay = (failedReplyRetries.count + 1) * rules.stepMs
+    const wait = failedReplyRetries.errorAt + delay - now
+    if (wait <= 0) {
+      const button = [...latest.querySelectorAll(rules.retrySelector)].find((element) => !controlDisabled(element)) || null
+      if (!button) {
+        // Without the control there is nothing to press; let the error end the wait as before.
+        failedReplyRetries.missing = true
+        report({ event: 'continue-generation', reason: 'failed-reply-retry-missing', text: errorText.slice(0, 120) })
+        return false
+      }
+      failedReplyRetries.count += 1
+      failedReplyRetries.pressedAt = now
+      pressButton(button)
+      report({ event: 'continue-generation', reason: 'failed-reply-retry', attempt: failedReplyRetries.count, delayMs: delay, text: errorText.slice(0, 120) })
+    }
+    // A rerun that is refused again may render the same error with no further mutation.
+    if (failedReplyTimer) clearTimeout(failedReplyTimer)
+    failedReplyTimer = setTimeout(() => {
+      failedReplyTimer = null
+      scheduleCheck()
+    }, wait > 0 ? wait : rules.stepMs)
+    return true
+  }
+
+  /**
    * A reply the SITE ended by itself mid-thinking: the reasoning header reads 已停止, no answer was
    * written and no 继续生成 control is offered. Without an answer marker the turn never passes the
    * role check below, so the wait for our own reply would hang until something else ends the task.
@@ -5612,7 +5700,7 @@
       const nodes = queryAllAssistant()
       const latest = latestReplyNode(nodes)
       if (!latest || !isAssistantTurn(latest) || !latest.isConnected) return
-      if (!focusReviewToken && continueCutOffReply(latest)) return
+      if (!focusReviewToken && (continueCutOffReply(latest) || retryFailedReply(latest))) return
       if (replyIsGenerating(latest) || turnKeyOf(latest) !== messageId || readReplyText(latest) !== text) {
         scheduleCheck()
         return
@@ -5703,6 +5791,8 @@
     }
     // Before the role check: a turn cut off while thinking may have no answer marker yet.
     if (!focusReviewToken && continueCutOffReply(node)) return
+    // Also before the role check's consequences: a refused turn's error line is not an answer.
+    if (!focusReviewToken && retryFailedReply(node)) return
     if (!focusReviewToken && continueStoppedReply(node)) return
 
     /*
@@ -7329,7 +7419,7 @@
         // read/write path decides from the ELEMENT (see readComposer), so a site that
         // changes its composer still works without a descriptor update.
         const { composerKind: _kind, ...selectors } = config.page
-        PAGE = { ...PAGE, computerUseRequests: false, conversationPathPattern: '', ignoreHiddenReplyNodes: false, assistantRoleSelectors: [], replyStreamingAttribute: '', messageIdAttrs: [], disabledControlSelectors: [], conversationLinkSelectors: [], continueButtonLabels: [], stoppedReplyLabels: [], focus: null, nativeEdit: null, answerCharts: null, fileTurnPositionAttr: '', fileTurnPositionSelector: '', fileAssistantSelectors: [], fileUserTurnSelector: '', fileUserTurnFallbackSelector: '', fileUserTurnKeyAttr: '', fileUserTurnIdAttr: '', fileImagesMayUseNames: false, fileDuplicateNameSuffix: false, fileSplitNameCards: false, fileAttachmentCardSelector: '', fileDraftCardSelector: '', fileDraftIgnoreSelector: '', fileDraftImageSelector: '', fileSentImageSelector: '', fileDraftNameReferenceAttribute: '', fileUploadProgressSelector: '', fileComposerRootSelector: '', fileUploadMenuSelectors: [], fileLocalUploadSelector: '', fileLocalUploadLabels: [],
+        PAGE = { ...PAGE, computerUseRequests: false, conversationPathPattern: '', ignoreHiddenReplyNodes: false, assistantRoleSelectors: [], replyStreamingAttribute: '', messageIdAttrs: [], disabledControlSelectors: [], conversationLinkSelectors: [], continueButtonLabels: [], stoppedReplyLabels: [], failedReplyRetry: null, focus: null, nativeEdit: null, answerCharts: null, fileTurnPositionAttr: '', fileTurnPositionSelector: '', fileAssistantSelectors: [], fileUserTurnSelector: '', fileUserTurnFallbackSelector: '', fileUserTurnKeyAttr: '', fileUserTurnIdAttr: '', fileImagesMayUseNames: false, fileDuplicateNameSuffix: false, fileSplitNameCards: false, fileAttachmentCardSelector: '', fileDraftCardSelector: '', fileDraftIgnoreSelector: '', fileDraftImageSelector: '', fileSentImageSelector: '', fileDraftNameReferenceAttribute: '', fileUploadProgressSelector: '', fileComposerRootSelector: '', fileUploadMenuSelectors: [], fileLocalUploadSelector: '', fileLocalUploadLabels: [],
           assistantReplyHasSections: false, assistantReplyAnnouncementPrefix: '', assistantThinkingPrefixPattern: '', assistantThinkingStatusPattern: '', ...selectors }
         assistantThinkingPrefix = selectors.assistantThinkingPrefixPattern ? new RegExp(selectors.assistantThinkingPrefixPattern) : null
         assistantThinkingStatus = selectors.assistantThinkingStatusPattern ? new RegExp(selectors.assistantThinkingStatusPattern) : null
@@ -8506,6 +8596,10 @@
           if (current) progressByReply.set(id, current)
         }
       }
+      // A separate reasoning turn starts as an ordinary empty model turn (AI Studio) and may have
+      // been pinned as this send's reply before it became a reasoning turn: unpin it.
+      if (focusReplyPosition !== null && rules.reasoningTurnSelector &&
+        queryAll([rules.reasoningTurnSelector]).some(item => focusReplyAnchor(item) === focusReplyPosition)) focusReplyPosition = null
       let node = focusReplyPosition === null ? latestReplyNode(rows) :
         rows.find(item => focusReplyAnchor(item) === focusReplyPosition)
       if (!node || (focusReplyPosition === null && turnKeyOf(node) === focusReplyBaseline)) node = null
@@ -8545,6 +8639,18 @@
         // Gemini also puts ordinary HTML ids on controls inside the group.
         if (last && followsNewestUser(last) && !rows.some(row => last.contains(row) && messageIdOf(row))) pending = last
       }
+      // Reasoning in turns of their own (AI Studio): the ones after the newest user row and before
+      // the reply belong to it; with no reply row yet, the newest one is the reply in progress.
+      const userRows = rules.reasoningTurnSelector && rules.userTurnSelector ? queryAll([rules.userTurnSelector]) : []
+      const reasoningTurnsBefore = (target) => {
+        const user = userRows.filter(row => row.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_FOLLOWING).at(-1)
+        return queryAll([rules.reasoningTurnSelector]).filter(turn => (turn.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_FOLLOWING) &&
+          (!user || (user.compareDocumentPosition(turn) & Node.DOCUMENT_POSITION_FOLLOWING)))
+      }
+      if (!node && !pending && focusReplyPosition === null && rules.reasoningTurnSelector) {
+        const last = queryAll([rules.reasoningTurnSelector]).filter(isVisibleElement).at(-1)
+        if (last && followsNewestUser(last)) pending = last
+      }
       let reply = null
       if (node || pending) {
         const answer = node ? replyRootOf(node) : null
@@ -8553,7 +8659,10 @@
         const progress = (progressRules && (node ? progressByReply.get(messageIdOf(node)) : focusGeminiProgressOf(pending, progressRules))) ||
           (node && rules.thinkingDisclosure && typeof focusDisclosureProgressOf === 'function'
             ? focusDisclosureProgressOf(node, rules.thinkingDisclosure, generating) : null)
-        const parts = buildReplyParts(node, answer, reasoningRoot, progress, rules)
+        const ownParts = buildReplyParts(node, answer, reasoningRoot, progress, rules)
+        const parts = node && rules.reasoningTurnSelector
+          ? [...reasoningTurnsBefore(node).flatMap(turn => buildReplyParts(null, null, turn, null, rules)), ...ownParts].slice(0, 50)
+          : ownParts
         // Claude's streaming turn can hold only thinking/search status before its answer mounts.
         // Once settled, the whole-turn fallback also covers replies consisting only of code.
         const answerReady = answer && (answer !== node || !PAGE.replyStreamingAttribute || generating !== 'active')
@@ -8567,7 +8676,8 @@
         progress.active ? [] : [{ sourceMessageId, progress }]) : undefined
       const historyDraft = !!rules.edit && queryAll([rules.edit.editorSelector]).some(isVisibleElement)
       return { path: location.pathname, ready: !!composer, nativeDraft: historyDraft || (!!composer && collapse(readComposer(composer)) !== ''),
-        waiting: state.awaitingReplySince !== 0 || state.programmatic, generating, reply, smartReplies, geminiProgress, composerModes, composerMode, modelSettings, modelSettingsReady, sendFailure }
+        waiting: state.awaitingReplySince !== 0 || state.programmatic, generating, reply, smartReplies, geminiProgress, composerModes, composerMode, modelSettings, modelSettingsReady, sendFailure,
+        replyRetry: focusReplyRetryOf() }
     },
 
     async recoverCommand(token, generation, allowSend, manual = false, expectedMessageId = null) {

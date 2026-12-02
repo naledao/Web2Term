@@ -2614,6 +2614,7 @@ export class SessionRuntime {
       compactions: inherited?.compactions ?? [],
       historyCursor,
       sendFailure: page?.sendFailure ?? null,
+      replyRetry: page?.replyRetry ?? null,
       generating: page?.generating ?? 'unknown', waiting: page?.waiting === true,
       turns: sameTurns ? undefined : [...(inherited?.turns ?? []), ...this.continuity.visibleTurns(owner.platformId, owner.conversationId, this.focusChat.turns(owner.platformId, owner.conversationId))],
       hiddenMessageIds: sameTurns ? undefined : this.focusChat.hiddenMessageIds(owner.platformId, owner.conversationId),

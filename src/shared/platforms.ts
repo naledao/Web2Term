@@ -199,6 +199,22 @@ export interface PageAdapter {
    */
   stoppedReplyLabels?: string[]
   /**
+   * A reply the SERVER refused before generating: the assistant turn holds only an error line.
+   * While the app waits for its own reply, the turn's own rerun control is pressed instead of
+   * accepting the error as the answer, with no cap: the n-th consecutive refusal is rerun
+   * n × `stepMs` after its error appears. A new wait starts again from the first step.
+   */
+  failedReplyRetry?: {
+    /** Inside the assistant turn: the error line. */
+    errorSelector: string
+    /** Case-insensitive substrings of the error line that are worth a rerun, in every UI language seen. */
+    retryTexts: string[]
+    /** Inside the assistant turn: the control that regenerates this turn. */
+    retrySelector: string
+    /** Delay added per consecutive refusal: 1 × step, 2 × step, … */
+    stepMs: number
+  }
+  /**
    * The site's own edit-and-resend on a sent user message, in the original page (not the focus
    * view). Lets an edit of the LAST user message continue the current computer task, and lets the
    * page resend that message unchanged when the reply is a leaked safety verdict. Absent: edits
@@ -370,6 +386,13 @@ export interface FocusPageRules {
    * turn's closest ancestor matching this. Absent: inside the turn element itself.
    */
   reasoningScopeSelector?: string
+  /**
+   * A turn of its OWN that holds only reasoning, rendered as a sibling row before the answer row
+   * (AI Studio). It must be left out of `assistantSelectors`; the focus view shows the reasoning
+   * turns after the newest user row as the 思考过程 of the reply that follows them, and as the
+   * reply in progress while no answer row exists yet.
+   */
+  reasoningTurnSelector?: string
   geminiProgress?: { responseScope: string; panel: string; header: string; step: string }
   /** Collapsed thinking disclosures that capture live titles and expand once settled. */
   thinkingDisclosure?: {
@@ -457,7 +480,7 @@ const DEEPSEEK_THEME: PageThemeRules = {
 
 /** Everything the main process needs to embed and drive one chat site. */
 export interface ChatPlatform {
-  id: 'chatgpt' | 'deepseek' | 'claude' | 'gemini'
+  id: 'chatgpt' | 'deepseek' | 'claude' | 'gemini' | 'aistudio'
   /** Shown in the UI. */
   label: string
   /** Loaded when the view has no conversation to restore. */
@@ -491,6 +514,14 @@ export interface ChatPlatform {
    * `/a/chat/s/<uuid>`), and passing the path keeps each pattern small enough to read.
    */
   conversationIdFromPath: (pathname: string) => string | null
+  /**
+   * A chat the site keeps on ONE fixed route with no id of its own (AI Studio's temporary chat).
+   * While the route matches, `marker` text is on the page and a first turn exists, the
+   * conversation is identified by that turn's element id with `turnIdPrefix` removed (a UUID).
+   * Requiring the marker keeps an ordinary new chat — which sits on the same route for a few
+   * seconds before the site saves it under a real id — from being split into two conversations.
+   */
+  ephemeralChat?: { pathPattern: string; markerTexts: string[]; firstTurnSelector: string; turnIdPrefix: string }
   /** Build the URL for a stored conversation id. */
   conversationUrl: (id: string) => string
   /**
@@ -1407,11 +1438,136 @@ export const GEMINI_PLATFORM: ChatPlatform = {
   page: GEMINI_PAGE
 }
 
+/**
+ * Google AI Studio's chat page — MEASURED, 2026-12-02, with `tools/diag/aistudio-focus-probe.cjs`
+ * (user-run, five logs). Text chat and the command loop only: attachments and model settings
+ * are not wired yet.
+ *
+ * THE THING TO KNOW FIRST: generation is gated by Google's web-app attestation, and inside the
+ * embed it is refused intermittently. `GenerateContent` answered 403 "permission denied" on a
+ * share of sends (2/8, 3/5, 3/4, then 2/2 accepted) while the same account in desktop Chrome was
+ * never refused. Rewriting the brand hints (also through CDP, so the page saw "Google Chrome")
+ * and filling in `window.chrome` changed nothing; the identity shipped here is the app's default.
+ * Round 3 (CDP capture) found accepted and refused requests identical except for the per-request
+ * attestation token; the 403 body is a bare `[7,"The caller does not have permission"]`.
+ * A refused send shows a toast and a model turn holding only `.model-error` ("Permission denied.
+ * Please check your account permissions and project settings." / 权限遭拒。…); `failedReplyRetry`
+ * presses that turn's rerun control, which sends a fresh request with a fresh token.
+ *
+ * WHAT THE PAGE LOOKS LIKE:
+ *
+ *   ms-prompt-box textarea                 the composer, a plain Angular textarea
+ *   ms-run-button button                   ONE control for both actions, no aria-label:
+ *     └ span.run-button-label "Run"          idle (aria-disabled="true" while the box is empty)
+ *     └ span.spin "progress_activity" Stop   generating
+ *   ms-chat-turn#turn-<uuid>               one per turn, either role; role on [data-turn-role]
+ *     ms-prompt-chunk > ms-thought-chunk   a thinking-only MODEL turn, mounted first (the turn
+ *                                          starts without the chunk, then becomes this)
+ *     ms-prompt-chunk > ms-text-chunk      the answer, in the NEXT model turn
+ *
+ * Plain Enter inserts a newline; Ctrl+Enter or the Run button sends. Turns scrolled out of view
+ * keep their element and role but unload their content (only "more_vert" stays), so a reply is
+ * read while it is on screen. The first send from `/prompts/new_chat` moves to
+ * `/prompts/<33-character id>` (briefly with `?save`).
+ */
+export const AISTUDIO_PAGE: PageAdapter = {
+  composerKind: 'textarea',
+  conversationPathPattern: '^/prompts/[A-Za-z0-9_-]{33}/?$',
+  composerSelectors: ['ms-prompt-box textarea', 'textarea[aria-label="Enter a prompt"]'],
+  // The same button changes content; `:has()` tells the two states apart.
+  sendButtonSelectors: ['ms-run-button button:has(.run-button-label)'],
+  stopButtonSelectors: ['ms-run-button button:has(.spin)'],
+  disabledControlSelectors: ['ms-run-button button[aria-disabled="true"]'],
+  /*
+   * Reply rows: model turns that hold an answer chunk, i.e. never a thinking-only turn and never
+   * the chunkless turn the page mounts first. Without an answer chunk `replyRootOf` falls back to
+   * the whole turn, so the focus view showed a thinking turn's thoughts plus its "9.4s" footer as
+   * the answer (2026-12-02 focus log: answerLength grew while reasoningCount stayed 0), and then a
+   * bare "3.9s" for a turn that had no chunk yet. The scan could also settle on such a turn in the
+   * idle gap before the answer mounts. Thoughts are read through `focus.reasoningTurnSelector`.
+   * A refused (403) turn still renders an empty answer chunk beside `.model-error`, so it counts.
+   */
+  assistantSelectors: ['ms-chat-turn:has([data-turn-role="Model"]):has(ms-prompt-chunk > ms-text-chunk)'],
+  // Matched against the turn element itself; the role attribute sits on a descendant div.
+  // A bare `[data-turn-role="Model"]` made every reply `not-assistant-turn` (2026-12-02 run).
+  assistantRoleSelectors: ['ms-chat-turn:has([data-turn-role="Model"])'],
+  // The answer chunk only; the thinking chunk nests its own ms-text-chunk deeper inside.
+  assistantReplySelectors: ['ms-prompt-chunk > ms-text-chunk'],
+  messageSelectors: ['ms-chat-turn'],
+  // `turn-<uuid>` on every turn, stable across reloads of the saved prompt.
+  messageIdAttr: 'id',
+  /*
+   * The draft-attachment check must stay inside the prompt box. Unbounded, it widened to the
+   * new-chat page and counted three page illustrations as a pending upload, so every focus send
+   * waited for an idle page forever (2026-12-02 raw-send log: attachment-draft, 0 cards, 3 images).
+   * The toolbar chips are controls, not attachment names.
+   */
+  fileComposerRootSelector: 'ms-prompt-box',
+  fileDraftIgnoreSelector: 'ms-prompt-box-tools, ms-horizontal-scroll, ms-run-button, ms-stt-button, ms-add-media-button, ms-paid-api-key-button',
+  /*
+   * The intermittent attestation 403 (about two in three requests refused in the 2026-12-02 runs).
+   * Rerun without a cap, 0.5 s, 1 s, 1.5 s, … apart (the user's choice). The error line reads in
+   * the page's UI language: English in `persist:aistudio`, Simplified Chinese in `persist:gemini`.
+   */
+  failedReplyRetry: {
+    errorSelector: '.model-error',
+    retryTexts: ['permission denied', '权限遭拒', '權限遭拒'],
+    retrySelector: 'button[name="rerun-button"], button.rerun-button',
+    stepMs: 500
+  },
+  focus: {
+    userTurnSelector: 'ms-chat-turn:has([data-turn-role="User"])',
+    reasoningSelectors: ['ms-thought-chunk .thought-content'],
+    // Model turns with a thought chunk and no answer chunk; never a row of `assistantSelectors`.
+    reasoningTurnSelector: 'ms-chat-turn:has([data-turn-role="Model"]):has(ms-thought-chunk):not(:has(ms-prompt-chunk > ms-text-chunk))'
+  },
+  theme: THEME_UNMEASURED
+}
+
+export const AISTUDIO_PLATFORM: ChatPlatform = {
+  id: 'aistudio',
+  label: 'AI Studio',
+  homeUrl: 'https://aistudio.google.com/prompts/new_chat',
+  partition: 'persist:aistudio',
+  // Same Google allowlist as Gemini: the sign-in hop stays inside the embed (Firefox identity).
+  allowedOriginPattern:
+    /^https:\/\/([a-z0-9-]+\.)*(aistudio\.google\.com|google\.com|googleusercontent\.com|gstatic\.com)(\/|$)/i,
+  cookieDomainSuffixes: ['google.com'],
+  conversationIdFromPath: (pathname) => {
+    const match = /^\/prompts\/([^/?#]+)/.exec(pathname)
+    if (!match) return null
+    try {
+      const id = decodeURIComponent(match[1])
+      return isConversationId(id) ? id : null
+    } catch { return null }
+  },
+  /*
+   * Temporary chat (header "Temporary chat", user screenshots 2026-12-02): the route stays
+   * `/prompts/new_chat` for the whole chat. Its id is the first turn's UUID; a saved prompt's id
+   * is 33 base64url characters, so the two never collide.
+   */
+  ephemeralChat: {
+    pathPattern: '^/prompts/new_chat/?$',
+    markerTexts: ['Temporary chat', '临时对话', '臨時對話'],
+    firstTurnSelector: 'ms-chat-turn[id^="turn-"]',
+    turnIdPrefix: 'turn-'
+  },
+  // A temporary chat cannot be reopened; its stored URL starts a new chat instead.
+  conversationUrl: (id) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
+    ? 'https://aistudio.google.com/prompts/new_chat'
+    : `https://aistudio.google.com/prompts/${id}`,
+  // History is a separate page; the chat page renders no prompt links to read.
+  sidebarScript: '',
+  unresolvableHosts: [],
+  page: AISTUDIO_PAGE
+}
+
 export const CHAT_PLATFORMS: ChatPlatform[] = [
   CHATGPT_PLATFORM,
   DEEPSEEK_PLATFORM,
   GEMINI_PLATFORM,
-  CLAUDE_PLATFORM
+  CLAUDE_PLATFORM,
+  AISTUDIO_PLATFORM
 ]
 
 /**

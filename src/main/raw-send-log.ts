@@ -10,7 +10,7 @@ const reasons = ['programmatic-send', 'model-generating', 'image-draft', 'attach
 
 /** Persist only raw-send guard metadata, even when the optional app log is off. */
 export function writeRawSendDiagnostic(platformId: ChatPlatform['id'], payload: InterceptorPageEvent): string | null {
-  if (!['chatgpt', 'deepseek', 'claude', 'gemini'].includes(platformId) || payload.event !== 'raw-busy') return null
+  if (!['chatgpt', 'deepseek', 'claude', 'gemini', 'aistudio'].includes(platformId) || payload.event !== 'raw-busy') return null
   const details: Record<string, string | number | boolean> = {
     event: 'raw-busy',
     reason: reasons.includes(payload.reason ?? '') ? payload.reason! : 'unknown'

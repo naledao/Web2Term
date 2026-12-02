@@ -39,7 +39,8 @@ const reasons = new Set([
   'analysis-leak-detected', 'analysis-leak-edit-click', 'analysis-leak-send-click', 'analysis-leak-limit', 'analysis-leak-failed',
   'dsml-leak-detected', 'dsml-leak-edit-click', 'dsml-leak-send-click', 'dsml-leak-limit', 'dsml-leak-failed',
   'native-edit-draft', 'stopped-retry-detected', 'stopped-retry-edit-click', 'stopped-retry-send-click',
-  'stopped-retry-limit', 'stopped-retry-failed', 'stopped-retry-abandoned', 'gemini-refusal-matched', 'gemini-refusal-send'
+  'stopped-retry-limit', 'stopped-retry-failed', 'stopped-retry-abandoned', 'gemini-refusal-matched', 'gemini-refusal-send',
+  'failed-reply-retry', 'failed-reply-retry-missing'
 ])
 
 function identifier(value: unknown): string | null {
@@ -52,7 +53,7 @@ export function replyDiagnosticMetadata(
   payload: InterceptorPageEvent,
   context: ReplyDiagnosticContext
 ): Metadata | null {
-  if (!['chatgpt', 'deepseek', 'claude', 'gemini'].includes(platformId) || !events.has(payload.event)) return null
+  if (!['chatgpt', 'deepseek', 'claude', 'gemini', 'aistudio'].includes(platformId) || !events.has(payload.event)) return null
   const details: Metadata = {
     platformId,
     event: payload.event,

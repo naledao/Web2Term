@@ -509,9 +509,17 @@ export const EMBED_PARTITION = 'persist:chatgpt'
 const CONVERSATION_ID_RE =
   /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16})$/i
 
+/**
+ * Third shape: AI Studio `/prompts/<id>`, 33 base64url characters (a Drive file id). Measured on
+ * three saved prompts (tools/diag/aistudio-focus-probe.cjs, 2026-12-02): length 33, alphabet
+ * `[A-Za-z0-9_-]`. A digit and a letter are both required so a 33-character word slug never
+ * passes; `/prompts/new_chat` is far shorter anyway.
+ */
+const DRIVE_ID_RE = /^(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{33}$/
+
 /** True when `value` is a genuine conversation id (a UUID), not a placeholder. */
 export function isConversationId(value: string): boolean {
-  return CONVERSATION_ID_RE.test(value)
+  return CONVERSATION_ID_RE.test(value) || DRIVE_ID_RE.test(value)
 }
 
 /** ChatGPT uses /c/<id> for ordinary chats and /g/<project-or-gpt>/c/<id> for nested chats. */
@@ -1444,7 +1452,7 @@ export interface InterceptorPageEvent {
     | 'scan'
     | 'reply-state'
     | 'reply-watchdog'
-    /** The page's own "continue" control was pressed on a reply the server cut off. */
+    /** The page's own "continue" control was pressed on a reply the server cut off, or its rerun control on a reply the server refused (`failed-reply-retry*`). */
     | 'continue-generation'
     /** The site's own edit-and-resend: a retry of the current task, or the page asking main to press edit/send. */
     | 'native-edit'
