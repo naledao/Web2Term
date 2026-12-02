@@ -32,6 +32,12 @@ var adminSchema string
 //go:embed terminal_notes_schema.sql
 var terminalNotesSchema string
 
+//go:embed terminal_notes_sync_schema.sql
+var terminalNotesSyncSchema string
+
+//go:embed terminal_notes_delete_schema.sql
+var terminalNotesDeleteSchema string
+
 const nowSQL = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
 
 type Store struct{ db *sql.DB }
@@ -101,7 +107,7 @@ func initialize(ctx context.Context, db *sql.DB) error {
 	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return errors.New("cannot read SQLite schema version")
 	}
-	if version > 6 {
+	if version > 8 {
 		return fmt.Errorf("SQLite schema version %d is newer than this backend supports", version)
 	}
 	if version == 0 {
@@ -143,6 +149,22 @@ func initialize(ctx context.Context, db *sql.DB) error {
 			return errors.New("cannot initialize terminal notes schema")
 		}
 		if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 6"); err != nil {
+			return errors.New("cannot save SQLite schema version")
+		}
+	}
+	if version < 7 {
+		if _, err := tx.ExecContext(ctx, terminalNotesSyncSchema); err != nil {
+			return errors.New("cannot initialize terminal note sync schema")
+		}
+		if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 7"); err != nil {
+			return errors.New("cannot save SQLite schema version")
+		}
+	}
+	if version < 8 {
+		if _, err := tx.ExecContext(ctx, terminalNotesDeleteSchema); err != nil {
+			return errors.New("cannot initialize terminal note deletion schema")
+		}
+		if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 8"); err != nil {
 			return errors.New("cannot save SQLite schema version")
 		}
 	}

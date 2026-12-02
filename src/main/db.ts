@@ -15,10 +15,13 @@ import { nativeImage } from 'electron'
 import { parseReadFilesRequest } from '../shared/file-requests'
 import { parseBackgroundOptions } from '../shared/background-tasks'
 import type { BackgroundCommandOptions } from '../shared/background-tasks'
-import { normalizeTerminalNotesDirectory } from './terminal-notes'
+import { normalizeTerminalNotesDirectory, terminalNoteContentError } from './terminal-notes'
+import type { TerminalNoteAccount, TerminalNoteLink } from './terminal-notes'
+import type { AccountTerminalNote } from '../shared/account-terminal-notes'
 import { interruptRunningCommands, recoverInterruptedExecutions } from './execution-recovery'
 import type { StoredFileReadRequest, FileDeliveryStatus } from '../shared/file-requests'
-import { isRecentCommandPayload, recentToolKind } from '../shared/types'
+import { isRecentCommandPayload, recentToolKind, terminalNotesOwnerKey } from '../shared/types'
+import type { TerminalNotesOwner } from '../shared/types'
 import type { FocusTurn } from '../shared/focus-chat'
 import { cleanGeminiConversationTitle, validGeminiFocusProgress } from '../shared/focus-chat'
 import { validReviewReport } from '../shared/focus-review'
@@ -370,6 +373,18 @@ CREATE TABLE IF NOT EXISTS terminal_directory_notes (
   PRIMARY KEY (machine_scope, host_id, directory_key)
 );
 
+CREATE TABLE IF NOT EXISTS terminal_note_account_links (
+  owner_key       TEXT NOT NULL,
+  backend_url     TEXT NOT NULL,
+  account_id      TEXT NOT NULL,
+  note_id         TEXT NOT NULL,
+  revision        INTEGER NOT NULL DEFAULT 0,
+  remote_revision INTEGER,
+  pending_content TEXT,
+  sending_content TEXT,
+  PRIMARY KEY (owner_key, backend_url, account_id)
+);
+
 CREATE TABLE IF NOT EXISTS platform_accounts (
   platform_id TEXT NOT NULL,
   id          TEXT NOT NULL,
@@ -604,6 +619,14 @@ export class ConversationStore {
     const workspaceProjectColumns = this.db.prepare('PRAGMA table_info(workspace_projects)').all() as unknown as Array<{ name: string }>
     if (!workspaceProjectColumns.some(column => column.name === 'terminal_notes')) {
       this.db.exec('ALTER TABLE workspace_projects ADD COLUMN terminal_notes TEXT')
+    }
+    const linkColumns = this.db.prepare('PRAGMA table_info(terminal_note_account_links)').all()
+    if (!linkColumns.some(column => column.name === 'remote_revision')) {
+      this.db.exec(`ALTER TABLE terminal_note_account_links ADD COLUMN remote_revision INTEGER;
+        UPDATE terminal_note_account_links SET remote_revision = revision WHERE pending_content IS NULL;`)
+    }
+    if (!linkColumns.some(column => column.name === 'sending_content')) {
+      this.db.exec('ALTER TABLE terminal_note_account_links ADD COLUMN sending_content TEXT')
     }
     const managedSessionColumns = this.db
       .prepare('PRAGMA table_info(managed_sessions)')
@@ -1601,6 +1624,8 @@ export class ConversationStore {
   }
 
   removeSshHost(id: string): void {
+    this.db.prepare(`DELETE FROM terminal_note_account_links
+      WHERE json_extract(owner_key, '$[0]') = 'ssh' AND json_extract(owner_key, '$[1]') = ?`).run(id)
     this.db.prepare("DELETE FROM terminal_directory_notes WHERE machine_scope = 'ssh' AND host_id = ?").run(id)
     this.db.prepare('DELETE FROM ssh_hosts WHERE id = ?').run(id)
   }
@@ -1621,6 +1646,105 @@ export class ConversationStore {
       VALUES (?, ?, ?, ?, ?) ON CONFLICT(machine_scope, host_id, directory_key)
       DO UPDATE SET note = excluded.note, updated_at = excluded.updated_at`)
       .run(scope, hostId, key, note, Date.now())
+  }
+
+  getSavedTerminalNote(owner: TerminalNotesOwner): string | null {
+    return owner.projectId ? this.getWorkspaceProjectNote(owner.projectId)
+      : this.getDirectoryNote(owner.scope, owner.hostId, owner.directoryKey)
+  }
+
+  terminalNoteLink(ownerKey: string, account: TerminalNoteAccount): TerminalNoteLink | undefined {
+    return this.db.prepare(`SELECT owner_key AS ownerKey, note_id AS noteId, revision, remote_revision AS remoteRevision,
+      pending_content AS pendingContent, sending_content AS sendingContent
+      FROM terminal_note_account_links WHERE owner_key = ? AND backend_url = ? AND account_id = ?`)
+      .get(ownerKey, account.backendUrl, account.accountId) as TerminalNoteLink | undefined
+  }
+
+  pendingTerminalNoteOwners(account: TerminalNoteAccount): string[] {
+    const rows = this.db.prepare(`SELECT owner_key FROM terminal_note_account_links
+      WHERE backend_url = ? AND account_id = ? AND pending_content IS NOT NULL`).all(account.backendUrl, account.accountId)
+    return rows.map(row => String(row.owner_key))
+  }
+
+  linkTerminalNote(owner: TerminalNotesOwner, account: TerminalNoteAccount, noteId: string, uploadedContent: string): boolean {
+    const current = this.getSavedTerminalNote(owner)
+    if (current === null) return false
+    const pending = current === uploadedContent ? null : current
+    const result = this.db.prepare(`INSERT INTO terminal_note_account_links
+      (owner_key, backend_url, account_id, note_id, revision, remote_revision, pending_content)
+      VALUES (?, ?, ?, ?, ?, 0, ?) ON CONFLICT(owner_key, backend_url, account_id) DO NOTHING`)
+      .run(terminalNotesOwnerKey(owner), account.backendUrl, account.accountId, noteId, pending === null ? 0 : 1, pending)
+    return Number(result.changes) === 1
+  }
+
+  unlinkTerminalNote(ownerKey: string, account: TerminalNoteAccount): boolean {
+    const deleted = this.db.prepare(`DELETE FROM terminal_note_account_links
+      WHERE owner_key = ? AND backend_url = ? AND account_id = ?`).run(ownerKey, account.backendUrl, account.accountId)
+    return Number(deleted.changes) === 1
+  }
+
+  unlinkDeletedTerminalNotes(noteId: string, account: TerminalNoteAccount): string[] {
+    const rows = this.db.prepare(`DELETE FROM terminal_note_account_links
+      WHERE note_id = ? AND backend_url = ? AND account_id = ? RETURNING owner_key`)
+      .all(noteId, account.backendUrl, account.accountId)
+    return rows.map(row => String(row.owner_key))
+  }
+
+  saveTerminalNote(owner: TerminalNotesOwner, text: string, account: TerminalNoteAccount | null, remote?: AccountTerminalNote): void {
+    const ownerKey = terminalNotesOwnerKey(owner)
+    const link = account && this.terminalNoteLink(ownerKey, account)
+    const save = (): void => {
+      if (owner.projectId) this.setWorkspaceProjectNote(owner.projectId, text)
+      else this.setDirectoryNote(owner.scope, owner.hostId, owner.directoryKey, text)
+    }
+    if (remote && !account) throw new Error('登录账号已变化，请重新导入补充说明。')
+    if (!account || (!link && !remote)) {
+      save()
+      return
+    }
+    const problem = terminalNoteContentError(text)
+    if (problem) throw new Error(problem)
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      save()
+      if (remote) {
+        this.db.prepare(`INSERT INTO terminal_note_account_links
+          (owner_key, backend_url, account_id, note_id, revision, remote_revision, pending_content)
+          VALUES (?, ?, ?, ?, 0, ?, ?)
+          ON CONFLICT(owner_key, backend_url, account_id) DO UPDATE SET
+            note_id = excluded.note_id, revision = terminal_note_account_links.revision + 1,
+            remote_revision = excluded.remote_revision, pending_content = excluded.pending_content, sending_content = NULL`)
+          .run(ownerKey, account.backendUrl, account.accountId, remote.id, remote.revision, text === remote.contentMd ? null : text)
+      } else {
+        this.db.prepare(`UPDATE terminal_note_account_links SET revision = revision + 1, pending_content = ?
+          WHERE owner_key = ? AND backend_url = ? AND account_id = ?`)
+          .run(text, ownerKey, account.backendUrl, account.accountId)
+      }
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  beginTerminalNoteSync(ownerKey: string, account: TerminalNoteAccount): TerminalNoteLink | undefined {
+    return this.db.prepare(`UPDATE terminal_note_account_links SET sending_content = COALESCE(sending_content, pending_content)
+      WHERE owner_key = ? AND backend_url = ? AND account_id = ? AND pending_content IS NOT NULL AND remote_revision IS NOT NULL
+      RETURNING owner_key AS ownerKey, note_id AS noteId, revision, remote_revision AS remoteRevision,
+        pending_content AS pendingContent, sending_content AS sendingContent`)
+      .get(ownerKey, account.backendUrl, account.accountId) as TerminalNoteLink | undefined
+  }
+
+  confirmTerminalNoteSync(link: TerminalNoteLink, account: TerminalNoteAccount): boolean {
+    // Clear the sent payload without dropping edits saved while it was in flight.
+    const result = this.db.prepare(`UPDATE terminal_note_account_links
+      SET remote_revision = remote_revision + 1,
+        pending_content = CASE WHEN pending_content = sending_content THEN NULL ELSE pending_content END,
+        sending_content = NULL
+      WHERE owner_key = ? AND backend_url = ? AND account_id = ? AND note_id = ?
+      AND remote_revision = ? AND sending_content = ?`)
+      .run(link.ownerKey, account.backendUrl, account.accountId, link.noteId, link.remoteRevision, link.sendingContent)
+    return Number(result.changes) === 1
   }
 
   /**
@@ -1862,6 +1986,7 @@ export class ConversationStore {
     this.db.exec('BEGIN IMMEDIATE')
     try {
       this.db.prepare('UPDATE managed_sessions SET workspace_project_id = NULL WHERE workspace_project_id = ?').run(id)
+      this.db.prepare('DELETE FROM terminal_note_account_links WHERE owner_key = ?').run(JSON.stringify(['project', id]))
       const result = this.db.prepare('DELETE FROM workspace_projects WHERE id = ?').run(id)
       this.db.exec('COMMIT')
       return Number(result.changes) > 0

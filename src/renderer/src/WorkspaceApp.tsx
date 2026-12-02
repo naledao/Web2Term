@@ -343,6 +343,8 @@ export default function WorkspaceApp(): ReactElement {
   const workspaceModalOpen = transfersOpen || newSessionOpen || web2termDeviceDialogOpen
     || projectEditor !== null || movingSession !== null || releaseNotesOpen || feedbackOpen
   const newSessionProject = projects.find(project => project.id === newSessionProjectId)
+  const activeSession = sessions.find(item => item.id === workspace.sessionId)
+  const activeProject = projects.find(project => project.id === activeSession?.projectId)
 
   return (
     <ToolWindowsProvider sessionIds={sessions.map((item) => item.id)}>
@@ -392,7 +394,8 @@ export default function WorkspaceApp(): ReactElement {
           <App
             key={workspace.sessionId}
             sessionId={workspace.sessionId}
-            sessionKind={sessions.find(item => item.id === workspace.sessionId)?.kind}
+            sessionKind={activeSession?.kind}
+            project={activeProject}
             theme={theme}
             onThemeChange={setTheme}
             onOpenWeb2termConnection={openWeb2termDeviceDialog}
@@ -403,9 +406,7 @@ export default function WorkspaceApp(): ReactElement {
              * republishes the list whenever a session changes, including on a platform switch,
              * so this stays right without a second copy to keep in sync.
              */
-            platformId={
-              sessions.find((item) => item.id === workspace.sessionId)?.platformId ?? ''
-            }
+            platformId={activeSession?.platformId}
           />
         ) : <div className="workspace-empty-state" role="region" aria-label="空白工作区">
           <img className="workspace-empty-state__mark" src={brandIcon} alt="" aria-hidden="true" />

@@ -2,7 +2,7 @@ import type { DesktopInputWarning, EmergencyStopState, EmergencyStopResetResult 
 import type { ReleaseNoteDetail, ReleaseNoteRead, ReleaseNoteRequest, ReleaseNotesPage, ReleaseNotesPageRequest, ReleaseNotesReadAll, ReleaseNotesReadAllRequest, ReleaseNotesResult } from './release-notes'
 import type { FeedbackDraft, FeedbackItem, FeedbackPage, FeedbackPageRequest, FeedbackResult } from './feedback'
 import type {
-  AccountTerminalNote, AccountTerminalNoteCursor, AccountTerminalNoteSummary, AccountTerminalNotesPage, AccountTerminalNotesResult
+  AccountTerminalNote, AccountTerminalNoteCursor, AccountTerminalNoteImport, AccountTerminalNoteSummary, AccountTerminalNotesPage, AccountTerminalNotesResult
 } from './account-terminal-notes'
 import type { AdminAccount, AdminFeedbackItem, AdminFeedbackPage, AdminFeedbackPatch, AdminFeedbackQuery, AdminMachinesPage, AdminMachinesQuery, AdminReleaseNote, AdminReleaseNoteInput, AdminReleaseNotesPage, AdminReleaseNotesQuery, AdminReleaseNoteUpdate, AdminResult, AdminRevokeResult, AdminStats, AdminUser, AdminUserDetail, AdminUserPatch, AdminUsersPage, AdminUsersQuery } from './admin'
 import type { QqMailResult, QqMailSettings, QqMailSettingsDraft } from './qq-mail'
@@ -242,7 +242,11 @@ export const IpcChannels = {
   terminalNotesUpload: 'terminal-notes:upload',
   terminalNotesAccountList: 'terminal-notes:account-list',
   terminalNotesAccountGet: 'terminal-notes:account-get',
+  terminalNotesAccountDelete: 'terminal-notes:account-delete',
   terminalNotesAccountChanged: 'terminal-notes:account-changed',
+  terminalNotesSyncRetry: 'terminal-notes:sync-retry',
+  terminalNotesUnlink: 'terminal-notes:unlink',
+  terminalNotesRefresh: 'terminal-notes:refresh',
   sshGetState: 'ssh:get-state',
   sshListHosts: 'ssh:list-hosts',
   sshGetSavedPassword: 'ssh:get-saved-password',
@@ -2117,6 +2121,8 @@ export interface TerminalNotes extends TerminalNotesOwner {
   text: string
   /** Retained old machine-level note, offered for explicit import into an unset directory. */
   legacyText: string
+  accountLink?: 'synced' | 'pending' | 'conflict'
+  accountNoteId?: string
 }
 
 /**
@@ -2766,12 +2772,16 @@ export interface AppApi {
    * built from.
    */
   getTerminalNotes(): Promise<TerminalNotes>
-  setTerminalNotes(text: string, owner: TerminalNotesOwner, expectedText?: string): Promise<TerminalNotes>
+  setTerminalNotes(text: string, owner: TerminalNotesOwner, expectedText?: string, from?: AccountTerminalNoteImport): Promise<TerminalNotes>
   onTerminalNotesChanged(listener: (notes: TerminalNotes) => void): () => void
   uploadTerminalNote(id: string, title: string, source: TerminalNotesOwner, text: string): Promise<AccountTerminalNotesResult<AccountTerminalNoteSummary>>
-  listAccountTerminalNotes(before?: AccountTerminalNoteCursor): Promise<AccountTerminalNotesResult<AccountTerminalNotesPage>>
-  getAccountTerminalNote(id: string): Promise<AccountTerminalNotesResult<AccountTerminalNote>>
+  listAccountTerminalNotes(before?: AccountTerminalNoteCursor): Promise<AccountTerminalNotesResult<AccountTerminalNotesPage & { accountKey: string }>>
+  getAccountTerminalNote(id: string): Promise<AccountTerminalNotesResult<AccountTerminalNote & { accountKey: string }>>
+  deleteAccountTerminalNote(id: string, accountKey: string): Promise<AccountTerminalNotesResult<null>>
   onTerminalNotesAccountChanged(listener: () => void): () => void
+  retryTerminalNoteSync(owner: TerminalNotesOwner): Promise<AccountTerminalNotesResult<null>>
+  unlinkTerminalNote(source: TerminalNotes): Promise<AccountTerminalNotesResult<null>>
+  refreshTerminalNote(source: TerminalNotes, discardPending: boolean, previewed?: AccountTerminalNoteImport): Promise<AccountTerminalNotesResult<TerminalNotes>>
 
   /** Every saved MySQL connection for whichever machine the terminal is driving. */
   listMysqlConnections(): Promise<MysqlConnectionsState>

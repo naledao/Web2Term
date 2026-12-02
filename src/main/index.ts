@@ -50,6 +50,9 @@ import { BackendAuthService } from './backend-auth'
 import { ReleaseNotesService } from './release-notes'
 import { FeedbackService } from './feedback'
 import { AccountTerminalNotesService } from './account-terminal-notes'
+import type { AccountTerminalNoteImport } from '../shared/account-terminal-notes'
+import { TerminalNoteSync } from './terminal-note-sync'
+import type { TerminalNoteAccount } from './terminal-notes'
 import { AdminService } from './admin'
 import { DEFAULT_SOFTWARE_PROXY, normalizeSoftwareProxy, readSoftwareProxy } from '../shared/software-proxy'
 import { applySoftwareProxy, createSoftwareSocket, softwareFetch } from './software-network'
@@ -231,6 +234,16 @@ const feedback = new FeedbackService(() => ({
   machineId: localMachineId, appVersion: app.getVersion(), platform: `${process.platform}-${process.arch}`
 }), softwareFetch)
 const accountTerminalNotes = new AccountTerminalNotesService(() => backendAuth?.getConnectionCredentials() ?? null, softwareFetch)
+function terminalNoteAccount(): TerminalNoteAccount | null {
+  const auth = backendAuth?.getState()
+  return auth?.user ? { backendUrl: auth.backendUrl, accountId: auth.user.publicId } : null
+}
+const terminalNoteSync = new TerminalNoteSync(() => store, terminalNoteAccount, accountTerminalNotes, ownerKey => {
+  for (const runtime of runtimes.values()) runtime.refreshTerminalNotesForOwner(ownerKey)
+})
+function resumeTerminalNoteSync(): void {
+  void terminalNoteSync.resumePending().catch(() => console.error('Could not read pending terminal note syncs'))
+}
 const admin = new AdminService(() => backendAuth?.getConnectionCredentials() ?? null, softwareFetch, () => invalidateReleaseNotes(),
   () => { void backendAuth?.refreshProfile() })
 function invalidateReleaseNotes(): void {
@@ -1117,8 +1130,11 @@ function createSession(
       broadcastManagedSessions()
     },
     onTransfersChanged: broadcastSshTransfers,
+    terminalNoteAccount,
+    terminalNoteHasConflict: (ownerKey, account, noteId, remoteRevision) => terminalNoteSync.hasConflict(ownerKey, account, noteId, remoteRevision),
     onTerminalNotesSaved: (owner) => {
       for (const other of runtimes.values()) other.refreshTerminalNotesForOwner(owner)
+      void terminalNoteSync.sync(terminalNotesOwnerKey(owner))
     },
     onPendingQuestionsChanged: recordPendingQuestions,
     onTaskCompleted: recordCompletedTask,
@@ -2124,12 +2140,22 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IpcChannels.remoteRipgrepInstall, (event, request: unknown) => runtimeForEvent(event)?.requestRemoteRipgrepInstall(request)
     ?? { status: 'blocked', message: '当前会话不可用，请重新打开远端对话。' })
   ipcMain.handle(IpcChannels.terminalNotesGet, (event): TerminalNotes => runtimeForEvent(event)?.currentNotes() ?? EMPTY_NOTES)
-  ipcMain.handle(IpcChannels.terminalNotesSet, (event, text: string, owner: TerminalNotesOwner, expectedText?: string): TerminalNotes => {
+  ipcMain.handle(IpcChannels.terminalNotesSet, async (event, text: string, owner: TerminalNotesOwner, expectedText?: string, from?: AccountTerminalNoteImport): Promise<TerminalNotes> => {
     const runtime = runtimeForEvent(event)
     if (!runtime || typeof text !== 'string' || (expectedText !== undefined && typeof expectedText !== 'string')) {
       throw new Error('当前会话不可用。')
     }
-    return runtime.applyTerminalNotes(text, owner, expectedText)
+    if (from === undefined) return runtime.applyTerminalNotes(text, owner, expectedText)
+    if (!from || !from.accountKey || terminalNoteSync.accountKey() !== from.accountKey || expectedText === undefined) {
+      throw new Error('登录账号已变化，请重新导入补充说明。')
+    }
+    const result = await accountTerminalNotes.get(from.id)
+    if (!result.ok) throw new Error(result.message)
+    if (runtimeForEvent(event) !== runtime || terminalNoteSync.accountKey() !== from.accountKey) {
+      throw new Error('当前会话或登录账号已变化，请重新导入补充说明。')
+    }
+    if (result.value.revision !== from.revision) throw new Error('远程补充说明已有更新，请重新导入。')
+    return runtime.applyTerminalNotes(text, owner, expectedText, result.value)
   })
   const deniedNotes = { ok: false as const, message: '当前会话不可用，请重新打开对话。' }
   ipcMain.handle(IpcChannels.terminalNotesUpload, (event, id, title, source: TerminalNotesOwner, text: string) => {
@@ -2138,10 +2164,58 @@ function registerIpcHandlers(): void {
     if (!source || terminalNotesOwnerKey(current) !== terminalNotesOwnerKey(source) || current.text !== text) {
       return { ok: false, message: '来源项目、目录或说明已变化，请重新打开上传。' }
     }
-    return accountTerminalNotes.upload(id, title, current.text)
+    return terminalNoteSync.upload(current, id, title)
   })
-  ipcMain.handle(IpcChannels.terminalNotesAccountList, (event, before) => runtimeForEvent(event) ? accountTerminalNotes.list(before) : deniedNotes)
-  ipcMain.handle(IpcChannels.terminalNotesAccountGet, (event, id) => runtimeForEvent(event) ? accountTerminalNotes.get(id) : deniedNotes)
+  ipcMain.handle(IpcChannels.terminalNotesSyncRetry, (event, owner: TerminalNotesOwner) => {
+    const current = runtimeForEvent(event)?.currentNotes()
+    if (!current || !owner || terminalNotesOwnerKey(current) !== terminalNotesOwnerKey(owner)) return deniedNotes
+    if (!current.accountLink) return { ok: false, message: '请登录此说明关联的 Web2Term 账号。' }
+    return terminalNoteSync.sync(terminalNotesOwnerKey(current))
+  })
+  ipcMain.handle(IpcChannels.terminalNotesUnlink, (event, source: TerminalNotes) => {
+    const current = runtimeForEvent(event)?.currentNotes()
+    if (!current?.accountNoteId || !source || current.accountNoteId !== source.accountNoteId ||
+      terminalNotesOwnerKey(current) !== terminalNotesOwnerKey(source)) return deniedNotes
+    return terminalNoteSync.unlink(current)
+  })
+  ipcMain.handle(IpcChannels.terminalNotesRefresh, async (event, source: TerminalNotes, discardPending: boolean, previewed?: AccountTerminalNoteImport) => {
+    const runtime = runtimeForEvent(event)
+    if (!runtime || !source?.accountNoteId) return deniedNotes
+    if (previewed !== undefined && (!previewed || !previewed.accountKey || previewed.id !== source.accountNoteId ||
+      !Number.isSafeInteger(previewed.revision) || previewed.revision < 0)) return deniedNotes
+    const targetCurrent = (): boolean => {
+      if (runtimeForEvent(event) !== runtime) return false
+      if (previewed && terminalNoteSync.accountKey() !== previewed.accountKey) return false
+      const current = runtime.currentNotes()
+      return current.accountNoteId === source.accountNoteId && current.text === source.text
+        && terminalNotesOwnerKey(current) === terminalNotesOwnerKey(source)
+    }
+    if (!targetCurrent()) return deniedNotes
+    const result = await terminalNoteSync.refresh(runtime.currentNotes(), discardPending === true, targetCurrent, previewed?.revision)
+    return result.ok ? { ok: true, value: runtime.currentNotes() } : result
+  })
+  ipcMain.handle(IpcChannels.terminalNotesAccountList, async (event, before) => {
+    if (!runtimeForEvent(event)) return deniedNotes
+    const accountKey = terminalNoteSync.accountKey()
+    if (!accountKey) return { ok: false, message: '请登录 Web2Term 账号后再查看上传列表。' }
+    const result = await accountTerminalNotes.list(before)
+    if (!result.ok) return result
+    if (terminalNoteSync.accountKey() !== accountKey) return { ok: false, message: '登录账号已变化，请重新打开上传列表。' }
+    return { ok: true, value: { ...result.value, accountKey } }
+  })
+  ipcMain.handle(IpcChannels.terminalNotesAccountDelete, (event, id: string, accountKey: string) => {
+    if (!runtimeForEvent(event)) return deniedNotes
+    return terminalNoteSync.delete(id, accountKey)
+  })
+  ipcMain.handle(IpcChannels.terminalNotesAccountGet, async (event, id) => {
+    if (!runtimeForEvent(event)) return deniedNotes
+    const accountKey = terminalNoteSync.accountKey()
+    if (!accountKey) return { ok: false, message: '请登录 Web2Term 账号后再导入。' }
+    const result = await accountTerminalNotes.get(id)
+    if (!result.ok) return result
+    if (terminalNoteSync.accountKey() !== accountKey) return { ok: false, message: '登录账号已变化，请重新导入。' }
+    return { ok: true, value: { ...result.value, accountKey } }
+  })
   tool('listMysqlConnections', (runtime) => runtime.listMysqlConnections())
   tool('saveMysqlConnection', (runtime, draft) => runtime.saveMysqlConnection(draft))
   tool('listMysqlDatabases', (runtime, draft) => runtime.listMysqlDatabases(draft))
@@ -2674,8 +2748,11 @@ async function initializeApplication(): Promise<void> {
         if (managerWindow && !managerWindow.isDestroyed()) {
           managerWindow.webContents.send(IpcChannels.terminalNotesAccountChanged)
         }
+        for (const runtime of runtimes.values()) runtime.refreshTerminalNotesForOwner()
+        resumeTerminalNoteSync()
       }
     })
+    resumeTerminalNoteSync()
     web2termConnection = new Web2termConnection(conversationStore, backendAuth, {
       createSocket: createSoftwareSocket,
       changed(state) {

@@ -1,4 +1,25 @@
 import { posix, win32 } from 'node:path'
+import { TERMINAL_NOTE_BYTE_LIMIT } from '../shared/account-terminal-notes'
+
+export interface TerminalNoteAccount {
+  backendUrl: string
+  accountId: string
+}
+
+export interface TerminalNoteLink {
+  ownerKey: string
+  noteId: string
+  revision: number
+  remoteRevision: number | null
+  pendingContent: string | null
+  sendingContent: string | null
+}
+
+export function terminalNoteContentError(content: string, requireNonEmpty = false): string | null {
+  if ((requireNonEmpty && !content.trim()) || content.includes('\0')) return '补充说明正文无效。'
+  if (Buffer.byteLength(content, 'utf8') > TERMINAL_NOTE_BYTE_LIMIT) return '补充说明不能超过 64 KiB。'
+  return null
+}
 
 /** Use the shell's absolute cwd; Windows aliases share a key, POSIX case remains significant. */
 export function normalizeTerminalNotesDirectory(scope: 'local' | 'ssh', directory: string, dialect?: 'windows' | 'posix'): string {

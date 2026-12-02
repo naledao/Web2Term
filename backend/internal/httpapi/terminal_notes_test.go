@@ -111,4 +111,45 @@ func TestTerminalNotesUploadReplayAndAccountIsolation(t *testing.T) {
 	if len(otherPage.Items) != 1 || otherPage.Items[0].ID != id {
 		t.Fatalf("unexpected other account page: %+v", otherPage)
 	}
+
+	update := map[string]any{"revision": 2, "contentMd": "最新保存的正文"}
+	call(http.MethodPut, "/"+secondID, "", update, http.StatusUnauthorized)
+	call(http.MethodPut, "/"+secondID, other, update, http.StatusNotFound)
+	call(http.MethodPut, "/"+id, owner, update, http.StatusConflict)
+	call(http.MethodPut, "/"+id, owner, map[string]any{"revision": 1, "contentMd": "首次同步"}, http.StatusNoContent)
+	call(http.MethodPut, "/"+id, owner, update, http.StatusNoContent)
+	call(http.MethodPut, "/"+id, owner, update, http.StatusNoContent)
+	call(http.MethodPut, "/"+id, owner, map[string]any{"revision": 1, "contentMd": "迟到的正文"}, http.StatusConflict)
+	call(http.MethodPut, "/"+id, owner, map[string]any{"revision": 2, "contentMd": "同版本不同正文"}, http.StatusConflict)
+	w = call(http.MethodGet, "/"+id, owner, nil, http.StatusOK)
+	if err := json.Unmarshal(w.Body.Bytes(), &detail); err != nil || detail.ContentMD != "最新保存的正文" ||
+		detail.Title != "项目说明" || detail.CreatedAt != second.Items[0].CreatedAt || detail.Revision != 2 {
+		t.Fatalf("update did not preserve record identity and metadata: %s, %v", w.Body, err)
+	}
+	w = call(http.MethodGet, "/"+id, other, nil, http.StatusOK)
+	if err := json.Unmarshal(w.Body.Bytes(), &detail); err != nil || detail.ContentMD != "另外一份正文" {
+		t.Fatalf("update leaked across accounts: %s, %v", w.Body, err)
+	}
+	call(http.MethodPut, "/"+id, owner, map[string]any{"revision": 3}, http.StatusBadRequest)
+	call(http.MethodPut, "/"+id, owner, map[string]any{"revision": 3, "contentMd": ""}, http.StatusNoContent)
+	w = call(http.MethodGet, "/"+id, owner, nil, http.StatusOK)
+	if err := json.Unmarshal(w.Body.Bytes(), &detail); err != nil || detail.ContentMD != "" {
+		t.Fatalf("clearing a linked note should store an empty body: %s, %v", w.Body, err)
+	}
+
+	call(http.MethodDelete, "/"+secondID, "", nil, http.StatusUnauthorized)
+	call(http.MethodDelete, "/"+secondID, other, nil, http.StatusNotFound)
+	call(http.MethodDelete, "/"+id, owner, nil, http.StatusNoContent)
+	call(http.MethodDelete, "/"+id, owner, nil, http.StatusNoContent)
+	call(http.MethodGet, "/"+id, owner, nil, http.StatusNotFound)
+	call(http.MethodPut, "/"+id, owner, map[string]any{"revision": 4, "contentMd": "过期同步"}, http.StatusNotFound)
+	call(http.MethodPost, "", owner, map[string]string{"id": id, "title": "项目说明", "contentMd": markdown}, http.StatusGone)
+	afterDelete := readPage(call(http.MethodGet, "", owner, nil, http.StatusOK))
+	if len(afterDelete.Items) != 1 || afterDelete.Items[0].ID != secondID {
+		t.Fatalf("deleted upload is still in the account list: %+v", afterDelete)
+	}
+	w = call(http.MethodGet, "/"+id, other, nil, http.StatusOK)
+	if err := json.Unmarshal(w.Body.Bytes(), &detail); err != nil || detail.ContentMD != "另外一份正文" {
+		t.Fatalf("deleting one account's upload changed another account's upload: %s, %v", w.Body, err)
+	}
 }

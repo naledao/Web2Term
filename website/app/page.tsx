@@ -60,7 +60,7 @@ const steps: Step[] = [
 const features: { title: string; body: string; tag: string; guideUrl?: string; guideLabel?: string }[] = [
   {
     title: '按项目组织对话，共享补充说明',
-    body: '为项目设置本机目录，将相关对话放在一起。项目内共享 Markdown 补充说明，新建本机会话从项目目录开始。登录 Web2Term 可上传说明，并在其他设备上从同一账号导入。',
+    body: '为项目设置本机目录，将相关对话放在一起。项目内共享 Markdown 补充说明，新建本机会话从项目目录开始。登录 Web2Term 后可在其他设备预览并导入同一份账号说明，建立关联后每次保存都会同步。',
     tag: 'PROJECT CONTEXT',
   },
   {

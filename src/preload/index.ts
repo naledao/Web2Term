@@ -671,8 +671,8 @@ removeConversation: (id: string): Promise<Conversation[]> =>
   getTerminalNotes: (): Promise<TerminalNotes> =>
     ipcRenderer.invoke(IpcChannels.terminalNotesGet),
 
-  setTerminalNotes: (text, owner, expectedText): Promise<TerminalNotes> =>
-    ipcRenderer.invoke(IpcChannels.terminalNotesSet, text, owner, expectedText),
+  setTerminalNotes: (text, owner, expectedText, from): Promise<TerminalNotes> =>
+    ipcRenderer.invoke(IpcChannels.terminalNotesSet, text, owner, expectedText, from),
 
   onTerminalNotesChanged: (listener: (notes: TerminalNotes) => void): (() => void) => {
     const handler = (_event: IpcRendererEvent, notes: TerminalNotes): void => listener(notes)
@@ -684,11 +684,15 @@ removeConversation: (id: string): Promise<Conversation[]> =>
   uploadTerminalNote: (id, title, source, text) => ipcRenderer.invoke(IpcChannels.terminalNotesUpload, id, title, source, text),
   listAccountTerminalNotes: before => ipcRenderer.invoke(IpcChannels.terminalNotesAccountList, before),
   getAccountTerminalNote: id => ipcRenderer.invoke(IpcChannels.terminalNotesAccountGet, id),
+  deleteAccountTerminalNote: (id, accountKey) => ipcRenderer.invoke(IpcChannels.terminalNotesAccountDelete, id, accountKey),
   onTerminalNotesAccountChanged: listener => {
     const handler = (): void => listener()
     ipcRenderer.on(IpcChannels.terminalNotesAccountChanged, handler)
     return () => ipcRenderer.removeListener(IpcChannels.terminalNotesAccountChanged, handler)
   },
+  retryTerminalNoteSync: owner => ipcRenderer.invoke(IpcChannels.terminalNotesSyncRetry, owner),
+  unlinkTerminalNote: source => ipcRenderer.invoke(IpcChannels.terminalNotesUnlink, source),
+  refreshTerminalNote: (source, discardPending, previewed) => ipcRenderer.invoke(IpcChannels.terminalNotesRefresh, source, discardPending, previewed),
   listMysqlConnections: (): Promise<MysqlConnectionsState> =>
     ipcRenderer.invoke(IpcChannels.mysqlConnList),
 

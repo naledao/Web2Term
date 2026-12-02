@@ -97,6 +97,8 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("POST /api/v1/terminal-notes", s.uploadTerminalNote)
 		mux.HandleFunc("GET /api/v1/terminal-notes", s.listTerminalNotes)
 		mux.HandleFunc("GET /api/v1/terminal-notes/{id}", s.getTerminalNote)
+		mux.HandleFunc("PUT /api/v1/terminal-notes/{id}", s.updateTerminalNote)
+		mux.HandleFunc("DELETE /api/v1/terminal-notes/{id}", s.deleteTerminalNote)
 	}
 	if s.admin != nil {
 		mux.HandleFunc("GET /api/user/me", s.me)

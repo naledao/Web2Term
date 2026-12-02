@@ -34,7 +34,10 @@ const platforms = load('../src/shared/platforms.ts', { './types': types })
 const protocol = load('../src/shared/computer-use-protocol.ts')
 const computerUse = load('../src/shared/computer-use.ts', { './computer-use-protocol': protocol })
 const autonomousTasks = load('../src/shared/autonomous-task.ts')
-const notes = load('../src/main/terminal-notes.ts')
+const notes = load('../src/main/terminal-notes.ts', {
+  '../shared/account-terminal-notes': load('../src/shared/account-terminal-notes.ts')
+})
+const { TerminalNoteSync } = load('../src/main/terminal-note-sync.ts', { '../shared/types': types })
 const { ConversationStore } = load('../src/main/db.ts', {
   '../shared/focus-chat': load('../src/shared/focus-chat.ts'),
   './context-usage-store': load('../src/main/context-usage-store.ts', { '../shared/context-usage': load('../src/shared/context-usage.ts') }),
@@ -75,12 +78,12 @@ assert.ok(migration)
 const inherit = new Script(compile(`${migration.getText(main)}\ninheritWorkspaceProjectNotes`))
   .runInNewContext({ localMachineId: 'desktop', ...web2term })
 
-function fixture(run) {
+async function fixture(run) {
   const directory = mkdtempSync(join(tmpdir(), 'gpt-project-notes-test-'))
   const path = join(directory, 'test.db')
   let store = new ConversationStore(path)
   const context = { path, get store() { return store }, reopen() { store.close(); store = new ConversationStore(path) } }
-  try { run(context) }
+  try { await run(context) }
   finally { store.close(); rmSync(directory, { recursive: true, force: true }) }
 }
 function runtime(store, projectId = null, transport = 'local', cwd = 'C:\\work\\project') {
@@ -175,6 +178,218 @@ test('saving an imported draft rejects changes saved while the draft was open', 
   const refreshed = a.instance.currentNotes()
   assert.equal(a.instance.applyTerminalNotes('导入的说明', refreshed, refreshed.text).text, '导入的说明')
 }))
+
+test('linked note saves retain the latest pending content across restarts and isolate accounts', () => fixture(context => {
+  const account = { backendUrl: 'https://backend.example', accountId: 'first' }
+  const other = { ...account, accountId: 'other' }
+  const project = context.store.saveWorkspaceProject({ name: '项目', directory: '' })
+  const { instance } = runtime(context.store, project.id)
+  instance.options.terminalNoteAccount = () => account
+  instance.applyTerminalNotes('首次上传', instance.currentNotes())
+  const original = instance.currentNotes()
+  const ownerKey = types.terminalNotesOwnerKey(original)
+  instance.applyTerminalNotes('上传期间保存', original)
+  assert.equal(context.store.linkTerminalNote(original, account, 'cloud-id', original.text), true)
+  assert.equal(instance.currentNotes().accountLink, 'pending')
+  const first = context.store.beginTerminalNoteSync(ownerKey, account)
+  assert.equal(first.sendingContent, '上传期间保存')
+
+  instance.applyTerminalNotes('', instance.currentNotes())
+  assert.equal(context.store.confirmTerminalNoteSync(first, account), true)
+  instance.options.terminalNoteAccount = () => other
+  assert.equal(instance.currentNotes().accountLink, undefined)
+  instance.applyTerminalNotes('另一个账号的本地正文', instance.currentNotes())
+  context.reopen()
+  assert.equal(context.store.getSavedTerminalNote(original), '另一个账号的本地正文')
+  const pending = context.store.terminalNoteLink(ownerKey, account)
+  assert.equal(pending.noteId, 'cloud-id')
+  assert.equal(pending.revision, 2)
+  assert.equal(pending.remoteRevision, 1)
+  assert.equal(pending.pendingContent, '')
+  assert.equal(context.store.terminalNoteLink(ownerKey, other), undefined)
+  assert.equal(context.store.confirmTerminalNoteSync(context.store.beginTerminalNoteSync(ownerKey, account), account), true)
+  assert.equal(context.store.terminalNoteLink(ownerKey, account).pendingContent, null)
+}))
+
+test('sync retries an unacknowledged payload before sending the next saved version', async () => {
+  const account = { backendUrl: 'https://backend.example', accountId: 'first' }
+  let link = { ownerKey: 'owner', noteId: 'cloud-id', revision: 1, remoteRevision: 0, pendingContent: '旧版本', sendingContent: null }
+  const store = {
+    terminalNoteLink() { return link },
+    beginTerminalNoteSync() {
+      if (link.pendingContent === null) return undefined
+      link = { ...link, sendingContent: link.sendingContent ?? link.pendingContent }
+      return link
+    },
+    confirmTerminalNoteSync(sent) {
+      if (sent.remoteRevision !== link.remoteRevision || sent.sendingContent !== link.sendingContent) return false
+      link = {
+        ...link, remoteRevision: link.remoteRevision + 1, sendingContent: null,
+        pendingContent: sent.sendingContent === link.pendingContent ? null : link.pendingContent
+      }
+      return true
+    }
+  }
+  let finishFirst
+  let firstStarted
+  const started = new Promise(resolve => { firstStarted = resolve })
+  const calls = []
+  const sync = new TerminalNoteSync(() => store, () => account, {
+    async update(id, revision, content) {
+      calls.push([id, revision, content])
+      if (calls.length === 1) return new Promise(resolve => { finishFirst = resolve; firstStarted() })
+      return { ok: true, value: null }
+    }
+  }, () => {})
+  const result = sync.sync(link.ownerKey)
+  await started
+  link = { ...link, revision: 2, pendingContent: '新版本' }
+  assert.equal(sync.sync(link.ownerKey), result)
+  finishFirst({ ok: false, message: 'timeout' })
+  assert.equal((await result).ok, true)
+  assert.deepEqual(calls, [['cloud-id', 1, '旧版本'], ['cloud-id', 1, '旧版本'], ['cloud-id', 2, '新版本']])
+  assert.equal(link.pendingContent, null)
+})
+
+test('import associates even identical content and unlink keeps the local note', () => fixture(({ store }) => {
+  const account = { backendUrl: 'https://backend.example', accountId: 'owner' }
+  const project = store.saveWorkspaceProject({ name: '项目', directory: '' })
+  const { instance } = runtime(store, project.id)
+  instance.options.terminalNoteAccount = () => account
+  const remote = { id: 'remote-id', revision: 7, title: '项目说明', contentMd: '同一段正文', createdAt: 1 }
+  instance.applyTerminalNotes(remote.contentMd, instance.currentNotes())
+  const imported = instance.applyTerminalNotes(remote.contentMd, instance.currentNotes(), remote.contentMd, remote)
+  assert.equal(imported.accountLink, 'synced')
+  assert.equal(imported.accountNoteId, remote.id)
+  const ownerKey = types.terminalNotesOwnerKey(imported)
+  assert.equal(store.terminalNoteLink(ownerKey, account).remoteRevision, 7)
+  instance.applyTerminalNotes('仅本地有的更新', imported)
+  assert.equal(instance.currentNotes().accountLink, 'pending')
+  const sync = new TerminalNoteSync(() => store, () => account, {}, () => {})
+  assert.equal(sync.unlink(instance.currentNotes()).ok, true)
+  assert.equal(instance.currentNotes().text, '仅本地有的更新')
+  assert.equal(instance.currentNotes().accountNoteId, undefined)
+  assert.equal(store.terminalNoteLink(ownerKey, account), undefined)
+}))
+
+test('deleting an upload unlinks every matching local note only in the original account', () => fixture(async ({ store }) => {
+  const account = { backendUrl: 'https://backend.example', accountId: 'owner' }
+  const otherAccount = { ...account, accountId: 'other' }
+  const otherBackend = { ...account, backendUrl: 'https://other.example' }
+  const remote = { id: 'remote-id', revision: 2, contentMd: '远程正文' }
+  const project = store.saveWorkspaceProject({ name: '项目', directory: '' })
+  const projectNote = { projectId: project.id }
+  const directoryNote = { scope: 'local', hostId: 'desktop', directoryKey: 'C:\\work' }
+  store.saveTerminalNote(projectNote, '本地项目说明', account, remote)
+  store.saveTerminalNote(directoryNote, '本地目录说明', account, remote)
+  store.saveTerminalNote(projectNote, '本地项目说明', otherAccount, remote)
+  store.saveTerminalNote(projectNote, '本地项目说明', otherBackend, remote)
+
+  const calls = [], changed = []
+  let deleted = false
+  const sync = new TerminalNoteSync(() => store, () => account, {
+    async delete(id) {
+      calls.push(id)
+      return deleted ? { ok: true, value: null } : { ok: false, message: 'offline' }
+    }
+  }, ownerKey => changed.push(ownerKey))
+  const projectKey = types.terminalNotesOwnerKey(projectNote)
+  const directoryKey = types.terminalNotesOwnerKey(directoryNote)
+  assert.equal((await sync.delete(remote.id, JSON.stringify([otherAccount.backendUrl, otherAccount.accountId]))).ok, false)
+  assert.equal(calls.length, 0)
+  assert.equal((await sync.delete(remote.id, sync.accountKey())).ok, false)
+  assert.equal(store.terminalNoteLink(projectKey, account).noteId, remote.id)
+  deleted = true
+  assert.equal((await sync.delete(remote.id, sync.accountKey())).ok, true)
+  assert.deepEqual(new Set(changed), new Set([projectKey, directoryKey]))
+  assert.equal(store.terminalNoteLink(projectKey, account), undefined)
+  assert.equal(store.terminalNoteLink(directoryKey, account), undefined)
+  assert.equal(store.terminalNoteLink(projectKey, otherAccount).noteId, remote.id)
+  assert.equal(store.terminalNoteLink(projectKey, otherBackend).noteId, remote.id)
+  assert.equal(store.getSavedTerminalNote(projectNote), '本地项目说明')
+  assert.equal(store.getSavedTerminalNote(directoryNote), '本地目录说明')
+}))
+
+test('refresh reads the linked remote record and protects pending and concurrent changes', async () => {
+  const account = { backendUrl: 'https://backend.example', accountId: 'owner' }
+  const notes = {
+    projectId: 'p', scope: 'local', hostId: 'desktop', directoryKey: '',
+    accountNoteId: 'remote-id', text: '本地正文'
+  }
+  const remote = { id: 'remote-id', revision: 9, title: '项目说明', contentMd: '远程正文', createdAt: 1 }
+  let link = { noteId: remote.id, revision: 3, pendingContent: '本地正文' }
+  let saved
+  let loading
+  let onRequest
+  const store = {
+    terminalNoteLink() { return link },
+    beginTerminalNoteSync() { return undefined },
+    saveTerminalNote(_owner, text, _account, from) { saved = [text, from]; link = { ...link, pendingContent: null } }
+  }
+  const api = {
+    get(id) {
+      assert.equal(id, remote.id)
+      return new Promise(resolve => {
+        loading = () => resolve({ ok: true, value: remote })
+        onRequest()
+      })
+    }
+  }
+  const sync = new TerminalNoteSync(() => store, () => account, api, () => {})
+  assert.equal((await sync.refresh(notes, false, () => true)).ok, false)
+  assert.equal(loading, undefined)
+  const staleStarted = new Promise(resolve => { onRequest = resolve })
+  const stale = sync.refresh(notes, true, () => true)
+  await staleStarted
+  link = { ...link, revision: 4 }
+  loading()
+  assert.equal((await stale).ok, false)
+  assert.equal(saved, undefined)
+  const changedRemoteStarted = new Promise(resolve => { onRequest = resolve })
+  const changedRemote = sync.refresh(notes, true, () => true, remote.revision - 1)
+  await changedRemoteStarted
+  loading()
+  const changedRemoteResult = await changedRemote
+  assert.equal(changedRemoteResult.ok, false)
+  assert.equal(changedRemoteResult.code, 'conflict')
+  assert.equal(saved, undefined)
+  assert.equal(link.pendingContent, notes.text)
+  const freshStarted = new Promise(resolve => { onRequest = resolve })
+  const fresh = sync.refresh(notes, true, () => true, remote.revision)
+  await freshStarted
+  loading()
+  assert.equal((await fresh).ok, true)
+  assert.deepEqual(saved, [remote.contentMd, remote])
+})
+
+test('sync conflicts stay scoped to the linked remote revision until refresh', async () => {
+  const account = { backendUrl: 'https://backend.example', accountId: 'owner' }
+  const notes = { projectId: 'p', scope: 'local', hostId: 'desktop', directoryKey: '', accountNoteId: 'remote-id' }
+  const ownerKey = types.terminalNotesOwnerKey(notes)
+  const remote = { id: notes.accountNoteId, revision: 4, title: '项目说明', contentMd: '远程正文', createdAt: 1 }
+  let link = { noteId: remote.id, revision: 2, remoteRevision: 3, pendingContent: '本地正文', sendingContent: '本地正文' }
+  const changes = []
+  const store = {
+    terminalNoteLink() { return link },
+    beginTerminalNoteSync() { return link },
+    saveTerminalNote(_owner, _text, _account, from) {
+      link = { ...link, remoteRevision: from.revision, pendingContent: null, sendingContent: null }
+    }
+  }
+  const api = {
+    async update() { return { ok: false, code: 'conflict', message: '远程已有更新' } },
+    async get() { return { ok: true, value: remote } }
+  }
+  const sync = new TerminalNoteSync(() => store, () => account, api, key => changes.push(key))
+  assert.equal((await sync.sync(ownerKey)).ok, false)
+  assert.equal(sync.hasConflict(ownerKey, account, remote.id, 3), true)
+  assert.equal(sync.hasConflict(ownerKey, account, remote.id, 4), false)
+  assert.equal(sync.hasConflict(ownerKey, { ...account, accountId: 'other' }, remote.id, 3), false)
+  assert.deepEqual(changes, [ownerKey])
+  assert.equal((await sync.refresh(notes, true, () => true, remote.revision)).ok, true)
+  assert.equal(sync.hasConflict(ownerKey, account, remote.id, 3), false)
+  assert.deepEqual(changes, [ownerKey, ownerKey])
+})
 
 test('directory notes discovered after reconnect update project chats that were already open', () => fixture(({ store }) => {
   const project = store.saveWorkspaceProject({ name: '项目', directory: '' })

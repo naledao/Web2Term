@@ -27,6 +27,7 @@ import TerminalCommandInput from './components/TerminalCommandInput'
 import ToolboxPanel from './components/ToolboxPanel'
 import TerminalNotesPanel from './components/TerminalNotesPanel'
 import AccountTerminalNotesDialog from './components/AccountTerminalNotesDialog'
+import type { AccountTerminalNoteImport, AccountTerminalNotesResult } from '@shared/account-terminal-notes'
 import ExtraTerminalPane from './components/ExtraTerminalPane'
 import TerminalTranscript from './components/TerminalTranscript'
 import ExtraSshTerminalPane from './components/ExtraSshTerminalPane'
@@ -66,6 +67,7 @@ import type {
   AppTheme,
   AppSettings,
   AutomationState,
+  BackendAuthState,
   Conversation,
   ConversationAttachment,
   ConversationMessage,
@@ -84,7 +86,8 @@ import type {
   TerminalNotes,
   TerminalState,
   ExtraTerminal,
-  UpdateStatus
+  UpdateStatus,
+  WorkspaceProject
 } from '@shared/types'
 
 const CommandViewer = lazy(() => import('./components/CommandViewer'))
@@ -345,6 +348,7 @@ function conversationMessagesEqual(left: ConversationMessage[], right: Conversat
 interface AppProps {
   sessionId: string
   sessionKind?: ManagedSessionSummary['kind']
+  project?: WorkspaceProject
   initialSshDialogOpen?: boolean
   /** Which chat platform this session is showing, from the main process's session list. */
   platformId?: string
@@ -391,7 +395,7 @@ function ConversationAttachmentImage({ attachment, onPreview }: { attachment: Co
     </>
   )
 }
-export default function App({ sessionId, sessionKind, initialSshDialogOpen = false, platformId = '', theme, globalModalOpen = false, onOpenWeb2termConnection, onThemeChange }: AppProps): JSX.Element {
+export default function App({ sessionId, sessionKind, project, initialSshDialogOpen = false, platformId = '', theme, globalModalOpen = false, onOpenWeb2termConnection, onThemeChange }: AppProps): JSX.Element {
   const [chatView, setChatView] = useState<ChatView>(() => readChatView(sessionId, platformId))
   const isFocusView = chatView === 'focus' && supportsFocusView(platformId)
   const placeholderToggle = chatView === 'local'
@@ -603,10 +607,14 @@ export default function App({ sessionId, sessionKind, initialSshDialogOpen = fal
   const [notes, setNotes] = useState<TerminalNotes | null>(null)
   const [notesDraft, setNotesDraft] = useState('')
   const [notesSaving, setNotesSaving] = useState(false)
+  const [notesRetrying, setNotesRetrying] = useState<string | null>(null)
   const [notesError, setNotesError] = useState('')
   const [notesNotice, setNotesNotice] = useState('')
+  const [notesImport, setNotesImport] = useState<{ expectedText: string; from: AccountTerminalNoteImport } | null>(null)
+  const [notesAccountStatus, setNotesAccountStatus] = useState<BackendAuthState['status'] | null>(null)
+  const notesAccountTrigger = useRef<HTMLButtonElement>(null)
   const [notesAccountDialog, setNotesAccountDialog] = useState<{
-    mode: 'upload' | 'import'; source: TerminalNotes; draft: string
+    mode: 'upload' | 'import' | 'refresh'; source: TerminalNotes; draft: string
   } | null>(null)
   const tools = useToolWindows()
   const toolWindowOpen = tools.windows.some((item) => item.sessionId === sessionId && !item.minimized)
@@ -713,7 +721,6 @@ export default function App({ sessionId, sessionKind, initialSshDialogOpen = fal
   const promptCopyTimerRef = useRef<number | null>(null)
   const promptCopyGenerationRef = useRef(0)
   const notesSnapshotRef = useRef<TerminalNotes | null>(null)
-  const notesImportBaseRef = useRef<string | undefined>(undefined)
 
   // Persist the layout per session: switching sessions remounts App (WorkspaceApp keys it
   // by session id), so without this the sidebar would snap back to default, and
@@ -2078,7 +2085,7 @@ export default function App({ sessionId, sessionKind, initialSshDialogOpen = fal
     const previous = notesSnapshotRef.current
     const ownerChanged = !previous || terminalNotesOwnerKey(previous) !== terminalNotesOwnerKey(value)
     if (ownerChanged) {
-      notesImportBaseRef.current = undefined
+      setNotesImport(null)
       setNotesNotice('')
     }
     // Shared saves update a clean editor, while routine pushes preserve unsaved typing.
@@ -2112,12 +2119,36 @@ export default function App({ sessionId, sessionKind, initialSshDialogOpen = fal
   useEffect(() => window.api.onTerminalNotesAccountChanged(() => {
     setNotesAccountDialog(null)
     setNotesNotice('')
-  }), [])
+    if (notesImport) {
+      setNotesImport(null)
+      setNotesDraft(notesSnapshotRef.current?.text ?? '')
+    }
+  }), [notesImport])
+
+  useEffect(() => {
+    let request = 0
+    const refreshStatus = (): void => {
+      const current = ++request
+      void window.api.getBackendAuthState().then(state => {
+        if (current === request) setNotesAccountStatus(state.status)
+      }).catch(() => {
+        if (current === request) setNotesAccountStatus(null)
+      })
+    }
+    refreshStatus()
+    const unsubscribe = window.api.onTerminalNotesAccountChanged(refreshStatus)
+    window.addEventListener('focus', refreshStatus)
+    return () => {
+      request++
+      unsubscribe()
+      window.removeEventListener('focus', refreshStatus)
+    }
+  }, [])
 
   const saveNotes = useCallback(async (): Promise<void> => {
     const owner = notesSnapshotRef.current
     if (!owner || !canEditTerminalNotes(owner) || notesSaving) return
-    const expectedText = notesImportBaseRef.current
+    const expectedText = notesImport?.expectedText
     const conflict = '目标说明已有新修改。请还原后重新导入，确认如何合并。'
     if (expectedText !== undefined && expectedText !== owner.text) {
       setNotesError(conflict)
@@ -2127,29 +2158,102 @@ export default function App({ sessionId, sessionKind, initialSshDialogOpen = fal
     setNotesError('')
     setNotesNotice('')
     try {
-      const saved = await window.api.setTerminalNotes(notesDraft, owner, expectedText)
+      const saved = await window.api.setTerminalNotes(notesDraft, owner, expectedText, notesImport?.from)
       if (notesSnapshotRef.current && terminalNotesOwnerKey(notesSnapshotRef.current) === terminalNotesOwnerKey(saved)) {
-        notesImportBaseRef.current = undefined
+        setNotesImport(null)
         applyNotes(saved)
       }
     } catch (error) {
-      setNotesError(error instanceof Error && error.message.includes('目标说明有新修改')
-        ? conflict : '说明未保存，请确认当前项目或工作目录后重试。')
+      const message = error instanceof Error ? error.message : ''
+      if (message.includes('目标说明有新修改')) setNotesError(conflict)
+      else if (message.includes('远程补充说明已有更新') || message.includes('请重新导入补充说明')) {
+        setNotesError(message.replace(/^Error invoking remote method '[^']+': Error: /, ''))
+      }
+      else if (message.includes('补充说明不能超过 64 KiB')) setNotesError('关联到账号的补充说明不能超过 64 KiB。')
+      else if (message.includes('补充说明正文无效')) setNotesError('补充说明正文包含无效字符。')
+      else setNotesError('说明未保存，请确认当前项目或工作目录后重试。')
     } finally {
       setNotesSaving(false)
     }
-  }, [applyNotes, notesDraft, notesSaving])
+  }, [applyNotes, notesDraft, notesImport, notesSaving])
 
-  const openNotesAccount = (mode: 'upload' | 'import'): void => {
-    if (!notes || !canEditTerminalNotes(notes) || notesSaving) return
-    setNotesNotice('')
-    const expectedText = notesImportBaseRef.current
-    if (mode === 'import' && expectedText !== undefined && expectedText !== notes.text) {
-      setNotesError('目标说明已有新修改。请还原后重新导入，确认如何合并。')
-      return
+  const retryNotesSync = async (): Promise<void> => {
+    const owner = notesSnapshotRef.current
+    if (owner?.accountLink !== 'pending') return
+    const key = terminalNotesOwnerKey(owner)
+    if (notesRetrying === key) return
+    setNotesRetrying(key)
+    setNotesError('')
+    let message = ''
+    try {
+      const result = await window.api.retryTerminalNoteSync(owner)
+      if (!result.ok && result.code !== 'conflict') message = result.message
+    } catch {
+      message = '补充说明同步失败，请重试。'
+    } finally {
+      setNotesRetrying(current => current === key ? null : current)
     }
+    const current = notesSnapshotRef.current
+    if (message && current?.accountLink === 'pending' && terminalNotesOwnerKey(current) === key) setNotesError(message)
+  }
+
+  const refreshNotesFromAccount = async (previewed?: AccountTerminalNoteImport): Promise<AccountTerminalNotesResult<null>> => {
+    const source = notesSnapshotRef.current
+    const changed = { ok: false, message: '当前项目、目录或关联说明已变化，请重新打开。' } as const
+    if (!source?.accountNoteId || notesSaving || (previewed && source.accountNoteId !== previewed.id)) return changed
+    setNotesSaving(true)
+    setNotesError('')
+    setNotesNotice('')
+    const stillCurrent = (): boolean => {
+      const current = notesSnapshotRef.current
+      return current !== null && current.accountNoteId === source.accountNoteId &&
+        terminalNotesOwnerKey(current) === terminalNotesOwnerKey(source)
+    }
+    try {
+      const result = await window.api.refreshTerminalNote(source, previewed !== undefined, previewed)
+      if (!stillCurrent()) return result.ok ? changed : result
+      if (!result.ok) {
+        if (!previewed) setNotesError(result.message)
+        return result
+      }
+      applyNotes(result.value)
+      setNotesDraft(result.value.text)
+      setNotesImport(null)
+      setNotesNotice('已从账号刷新。')
+      return { ok: true, value: null }
+    } catch {
+      const message = '刷新补充说明失败，请重试。'
+      if (!previewed && stillCurrent()) setNotesError(message)
+      return { ok: false, message }
+    } finally { setNotesSaving(false) }
+  }
+
+  const unlinkNotes = async (): Promise<void> => {
+    const source = notesSnapshotRef.current
+    if (!source?.accountNoteId || notesSaving) return
+    setNotesSaving(true)
+    setNotesError('')
+    setNotesNotice('')
+    try {
+      const result = await window.api.unlinkTerminalNote(source)
+      const current = notesSnapshotRef.current
+      if (!current || terminalNotesOwnerKey(current) !== terminalNotesOwnerKey(source)) return
+      if (result.ok) {
+        setNotesImport(null)
+        setNotesNotice('已取消关联。')
+      } else setNotesError(result.message)
+    } catch {
+      setNotesError('取消关联失败，请重试。')
+    } finally { setNotesSaving(false) }
+  }
+
+  const openNotesAccount = (mode: 'upload' | 'import' | 'refresh'): void => {
+    if (!notes || !canEditTerminalNotes(notes) || notesSaving) return
+    if (mode === 'refresh' && !notes.accountNoteId) return
+    setNotesNotice('')
     if (mode === 'upload') {
-      if (notesDraft !== notes.text) {
+      if (notes.accountLink) return
+      if (notesImport || notesDraft !== notes.text) {
         setNotesError('请先保存补充说明，再上传到账号。')
         return
       }
@@ -2164,7 +2268,8 @@ export default function App({ sessionId, sessionKind, initialSshDialogOpen = fal
   const notesDialogContainer = appContainer?.closest<HTMLElement>('.workspace') ?? appContainer
   const notesDialogTargetMatches = Boolean(notes && notesAccountDialog &&
     terminalNotesOwnerKey(notes) === terminalNotesOwnerKey(notesAccountDialog.source) &&
-    notes.text === notesAccountDialog.source.text && notesDraft === notesAccountDialog.draft && !notesSaving)
+    notes.text === notesAccountDialog.source.text && notesDraft === notesAccountDialog.draft &&
+    (notesAccountDialog.mode !== 'refresh' || notes.accountNoteId === notesAccountDialog.source.accountNoteId))
 
   useEffect(() => {
     if (settingsBodyRef.current) settingsBodyRef.current.scrollTop = 0
@@ -2898,13 +3003,19 @@ export default function App({ sessionId, sessionKind, initialSshDialogOpen = fal
         <TerminalNotesPanel
           theme={theme}
           notes={notes}
+          projectName={notes?.projectId === project?.id ? project?.name : undefined}
+          accountStatus={notesAccountStatus}
+          accountTrigger={notesAccountTrigger}
+          panelRef={panelRef}
           value={notesDraft}
           saving={notesSaving}
+          importStaged={notesImport !== null}
+          retrying={notes !== null && terminalNotesOwnerKey(notes) === notesRetrying}
           error={notesError}
           notice={notesNotice}
           onChange={setNotesDraft}
           onRestore={() => {
-            notesImportBaseRef.current = undefined
+            setNotesImport(null)
             setNotesDraft(notes?.text ?? '')
             setNotesError('')
             setNotesNotice('')
@@ -2912,28 +3023,31 @@ export default function App({ sessionId, sessionKind, initialSshDialogOpen = fal
           onSave={() => void saveNotes()}
           onUpload={() => openNotesAccount('upload')}
           onImport={() => openNotesAccount('import')}
+          onSignIn={() => { setSettingsSection('backend'); setSettingsOpen(true) }}
+          onRetrySync={() => void retryNotesSync()}
+          onUnlink={() => void unlinkNotes()}
+          onRefresh={review => { if (review) openNotesAccount('refresh'); else void refreshNotesFromAccount() }}
         />
         {notesAccountDialog && notesDialogContainer ? <AccountTerminalNotesDialog
           mode={notesAccountDialog.mode}
           source={notesAccountDialog.source}
-          targetLabel={notesAccountDialog.source.projectId ? '当前项目' : notesAccountDialog.source.directory}
+          projectName={notesAccountDialog.source.projectId === project?.id ? project?.name : undefined}
           draft={notesAccountDialog.draft}
           current={notesDialogTargetMatches}
           container={notesDialogContainer}
+          trigger={notesAccountTrigger}
           onClose={() => setNotesAccountDialog(null)}
-          onUploaded={() => {
-            setNotesAccountDialog(null)
-            setNotesNotice('补充说明已上传到账号。')
-          }}
-          onImport={content => {
+          onUploaded={() => { setNotesAccountDialog(null); setNotesNotice('已上传并关联到账号。') }}
+          onRefresh={refreshNotesFromAccount}
+          onImport={(content, from) => {
             const current = notesSnapshotRef.current
             if (!notesDialogTargetMatches || !current ||
               terminalNotesOwnerKey(current) !== terminalNotesOwnerKey(notesAccountDialog.source) ||
               current.text !== notesAccountDialog.source.text) return
-            notesImportBaseRef.current = content === current.text ? undefined : current.text
+            setNotesImport({ expectedText: current.text, from })
             setNotesDraft(content)
             setNotesAccountDialog(null)
-            setNotesNotice(content === current.text ? '当前说明已包含相同正文。' : '已导入编辑区，保存后生效。')
+            setNotesNotice('已导入到草稿。保存后将关联并同步到所选账号说明。')
           }}
         /> : null}
         </div>

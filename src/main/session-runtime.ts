@@ -176,6 +176,8 @@ import { Web2termShell } from './web2term-shell'
 import type { Web2termSessionBinding } from './web2term-shell'
 import type { Web2termConnection } from './web2term-connection'
 import { normalizeTerminalNotesDirectory } from './terminal-notes'
+import type { TerminalNoteAccount } from './terminal-notes'
+import type { AccountTerminalNote } from '../shared/account-terminal-notes'
 import { AiOutboundQueue, queuePreview } from './ai-outbound-queue'
 import type { AiOutboundEnqueue, AiOutboundKind, AiOutboundOwner, AiOutboundTicket } from './ai-outbound-queue'
 import { sendQuestionChatAttachment } from './question-chat-send'
@@ -315,6 +317,8 @@ export interface SessionRuntimeOptions {
   settings: () => { embedProxy: Record<string, string>; sshProxy: string; theme: AppTheme } & Partial<ComputerUsePreferences>
   onSummaryChanged: () => void
   onTransfersChanged: () => void
+  terminalNoteAccount?: () => TerminalNoteAccount | null
+  terminalNoteHasConflict?: (ownerKey: string, account: TerminalNoteAccount, noteId: string, remoteRevision: number | null) => boolean
   onTerminalNotesSaved: (owner: TerminalNotesOwner) => void
   onPendingQuestionsChanged: (id: string, platformId: string, count: number) => void
   onTaskCompleted: (id: string) => void
@@ -4538,12 +4542,20 @@ export class SessionRuntime {
   currentNotes(): TerminalNotes {
     const target = this.notesTarget()
     const store = this.options.store
-    const saved = target.projectId ? store.getWorkspaceProjectNote(target.projectId)
-      : store.getDirectoryNote(target.scope, target.hostId, target.directoryKey)
+    const saved = store.getSavedTerminalNote(target)
     const legacyText = saved === null
       ? target.scope === 'ssh' ? this.options.store.getSshNote(target.hostId) : this.options.store.getSetting(SETTING_LOCAL_NOTES) ?? ''
       : ''
-    return { ...target, text: saved ?? '', legacyText }
+    const account = this.options.terminalNoteAccount?.()
+    const ownerKey = terminalNotesOwnerKey(target)
+    const link = saved !== null && account && store.terminalNoteLink(ownerKey, account)
+    const notes: TerminalNotes = { ...target, text: saved ?? '', legacyText }
+    if (link && account) {
+      const conflict = this.options.terminalNoteHasConflict?.(ownerKey, account, link.noteId, link.remoteRevision)
+      notes.accountLink = link.pendingContent === null ? 'synced' : conflict ? 'conflict' : 'pending'
+      notes.accountNoteId = link.noteId
+    }
+    return notes
   }
 
   /** Called after target changes and after another session saves this same note. */
@@ -4556,6 +4568,8 @@ export class SessionRuntime {
     const previous = this.lastDirectoryNotes
     if (!force && !inherited && previous && terminalNotesOwnerKey(previous) === terminalNotesOwnerKey(notes)
       && previous.text === notes.text && previous.legacyText === notes.legacyText
+      && previous.accountLink === notes.accountLink
+      && previous.accountNoteId === notes.accountNoteId
       && previous.scope === notes.scope && previous.hostId === notes.hostId
       && previous.directory === notes.directory && previous.label === notes.label) return
     this.lastDirectoryNotes = notes
@@ -4568,11 +4582,12 @@ export class SessionRuntime {
     if (inherited) this.options.onTerminalNotesSaved(notes)
   }
 
-  refreshTerminalNotesForOwner(owner: TerminalNotesOwner): void {
-    if (!this.disposed && terminalNotesOwnerKey(this.notesTarget()) === terminalNotesOwnerKey(owner)) this.refreshDirectoryNotes()
+  refreshTerminalNotesForOwner(owner?: TerminalNotesOwner | string): void {
+    const ownerKey = typeof owner === 'string' ? owner : owner && terminalNotesOwnerKey(owner)
+    if (!this.disposed && (!ownerKey || terminalNotesOwnerKey(this.notesTarget()) === ownerKey)) this.refreshDirectoryNotes()
   }
 
-  applyTerminalNotes(raw: string, expectedOwner: TerminalNotesOwner, expectedText?: string): TerminalNotes {
+  applyTerminalNotes(raw: string, expectedOwner: TerminalNotesOwner, expectedText?: string, remote?: AccountTerminalNote): TerminalNotes {
     const target = this.notesTarget()
     if (!canEditTerminalNotes(target)) throw new Error('当前机器或工作目录尚未确定，无法保存说明。')
     if (!expectedOwner || terminalNotesOwnerKey(expectedOwner) !== terminalNotesOwnerKey(target)) {
@@ -4582,8 +4597,7 @@ export class SessionRuntime {
       throw new Error('目标说明有新修改，请确认后重新导入。')
     }
     const text = raw.trim() === '' ? '' : raw
-    if (target.projectId) this.options.store.setWorkspaceProjectNote(target.projectId, text)
-    else this.options.store.setDirectoryNote(target.scope, target.hostId, target.directoryKey, text)
+    this.options.store.saveTerminalNote(target, text, this.options.terminalNoteAccount?.() ?? null, remote)
     this.refreshDirectoryNotes()
     this.options.onTerminalNotesSaved(target)
     return this.currentNotes()
