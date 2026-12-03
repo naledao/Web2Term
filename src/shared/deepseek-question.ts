@@ -1,18 +1,21 @@
-export type SelectionQuestionPlatform = 'deepseek' | 'chatgpt' | 'gemini' | 'claude'
+import { isConversationId } from './types'
 
 const QUESTION_CHAT_TARGETS = {
   deepseek: { origin: 'https://chat.deepseek.com', homePath: '/', label: 'DeepSeek' },
   chatgpt: { origin: 'https://chatgpt.com', homePath: '/', label: 'ChatGPT' },
   gemini: { origin: 'https://gemini.google.com', homePath: '/app', label: 'Gemini' },
-  claude: { origin: 'https://claude.ai', homePath: '/new', label: 'Claude' }
+  claude: { origin: 'https://claude.ai', homePath: '/new', label: 'Claude' },
+  aistudio: { origin: 'https://aistudio.google.com', homePath: '/prompts/new_chat', label: 'AI Studio' }
 } as const
+
+export type SelectionQuestionPlatform = keyof typeof QUESTION_CHAT_TARGETS
 
 export function selectionQuestionTarget(platformId: SelectionQuestionPlatform): { origin: string; homePath: string; label: string } {
   return QUESTION_CHAT_TARGETS[platformId]
 }
 
 export function supportsSelectionQuestion(platformId: string): platformId is SelectionQuestionPlatform {
-  return platformId === 'deepseek' || platformId === 'chatgpt' || platformId === 'gemini' || platformId === 'claude'
+  return Object.hasOwn(QUESTION_CHAT_TARGETS, platformId)
 }
 
 /** The page identifies the selected answer; attachment content comes from SQLite. */
@@ -81,6 +84,12 @@ export function selectionQuestionConversation(platformId: string, raw: string): 
       const id = decodeURIComponent(match[1])
       return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
         ? { id, path: url.pathname } : null
+    }
+    if (platformId === 'aistudio') {
+      const match = /^\/prompts\/([^/?#]+)\/?$/.exec(url.pathname)
+      if (!match) return null
+      const id = decodeURIComponent(match[1])
+      return id.length === 33 && isConversationId(id) ? { id, path: url.pathname } : null
     }
     const match = /^\/a\/chat\/s\/([\w-]{1,128})\/?$/.exec(url.pathname)
     return match ? { id: match[1], path: url.pathname } : null

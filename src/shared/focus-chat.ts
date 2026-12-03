@@ -109,7 +109,7 @@ export function settleFocusParts(parts: FocusPart[]): FocusPart[] {
 export function hasFullFocusReasoning(parts: FocusPart[]): boolean {
   return parts.some(part => part.kind === 'reasoning' && !part.progress)
 }
-export function mergeClaudeSettledParts(existing: FocusPart[], next: FocusPart[]): FocusPart[] {
+export function mergeSettledFocusParts(existing: FocusPart[], next: FocusPart[]): FocusPart[] {
   const settledNext = settleFocusParts(next)
   if (hasFullFocusReasoning(settledNext)) return settledNext
   if (hasFullFocusReasoning(existing)) {
@@ -243,6 +243,7 @@ export function focusOwnerAccountId(owner: { accountId?: string; claudeAccountId
 }
 export const FOCUS_COMPOSER_MODES = [{ id: 'thinking', label: '深度思考' }, { id: 'search', label: '智能搜索' }] as const
 export const GEMINI_FOCUS_COMPOSER_MODES = [{ id: 'chat', label: '对话' }, { id: 'task', label: '任务' }] as const
+export const AISTUDIO_FOCUS_COMPOSER_MODES = [{ id: 'google-search', label: 'Google 搜索' }, { id: 'url-context', label: 'URL 上下文' }] as const
 export type GeminiComposerMode = (typeof GEMINI_FOCUS_COMPOSER_MODES)[number]['id']
 export function validGeminiComposerMode(value: unknown): value is GeminiComposerMode {
   return value === 'chat' || value === 'task'
@@ -250,11 +251,12 @@ export function validGeminiComposerMode(value: unknown): value is GeminiComposer
 export function geminiComposerModeKey(accountId: string | undefined, conversationId: string): string {
   return 'geminiComposerMode:' + JSON.stringify([accountId ?? null, conversationId])
 }
-export type FocusComposerModeId = (typeof FOCUS_COMPOSER_MODES | typeof GEMINI_FOCUS_COMPOSER_MODES)[number]['id']
+export type FocusComposerModeId = (typeof FOCUS_COMPOSER_MODES | typeof GEMINI_FOCUS_COMPOSER_MODES | typeof AISTUDIO_FOCUS_COMPOSER_MODES)[number]['id']
 export interface FocusComposerMode { id: FocusComposerModeId; active: boolean | null; disabled: boolean }
 export interface FocusComposerModeRequest extends FocusOwner { id: FocusComposerModeId; active: boolean }
 export function validFocusComposerModeId(value: unknown): value is FocusComposerModeId {
-  return FOCUS_COMPOSER_MODES.some(mode => mode.id === value) || GEMINI_FOCUS_COMPOSER_MODES.some(mode => mode.id === value)
+  return FOCUS_COMPOSER_MODES.some(mode => mode.id === value) || GEMINI_FOCUS_COMPOSER_MODES.some(mode => mode.id === value) ||
+    AISTUDIO_FOCUS_COMPOSER_MODES.some(mode => mode.id === value)
 }
 export function validFocusComposerModes(value: unknown): value is FocusComposerMode[] {
   return Array.isArray(value) && value.length <= 2 && new Set(value.map(mode => mode?.id)).size === value.length && value.every(mode =>
@@ -324,14 +326,14 @@ export function validFocusModelSettingsRequest(request: FocusModelSettingsReques
   return request.kind === 'read' ? request.value === undefined : ['model', 'effort'].includes(request.kind) &&
     typeof request.value === 'string' && /^[A-Za-z0-9][A-Za-z0-9 ._()+:/-]{0,79}$/.test(request.value)
 }
-export interface FocusSendFailure {
+export interface FocusPageFailure {
   id: string
   message: string
   retryable: boolean
 }
-export function validFocusSendFailure(value: unknown): value is FocusSendFailure {
+export function validFocusSendFailure(value: unknown): value is FocusPageFailure {
   if (!value || typeof value !== 'object') return false
-  const failure = value as FocusSendFailure
+  const failure = value as FocusPageFailure
   return typeof failure.id === 'string' && failure.id.length > 0 && failure.id.length <= 512 &&
     typeof failure.message === 'string' && failure.message.trim().length > 0 && failure.message.length <= 500 &&
     typeof failure.retryable === 'boolean'
@@ -355,12 +357,14 @@ export interface FocusPageSnapshot {
   ready: boolean
   nativeDraft: boolean
   waiting: boolean
-  sendFailure?: FocusSendFailure | null
+  sendFailure?: FocusPageFailure | null
+  replyError?: FocusPageFailure | null
   replyRetry?: FocusReplyRetry | null
   generating: 'active' | 'idle' | 'unknown'
   reply: { sourceMessageId: string; parts: FocusPart[]; answer: string } | null
   smartReplies?: { sourceMessageId: string; answer: string }[]
   geminiProgress?: GeminiFocusProgressReply[]
+  aiStudioReasoning?: { sourceMessageId: string; text: string }[]
   composerModes?: FocusComposerMode[]
   /** Gemini mode can be known on a conversation page without switch controls. */
   composerMode?: GeminiComposerMode
@@ -379,7 +383,8 @@ export interface FocusChatState extends FocusOwner {
   nativeDraft: boolean
   generating: FocusPageSnapshot['generating']
   waiting: boolean
-  sendFailure?: FocusSendFailure | null
+  sendFailure?: FocusPageFailure | null
+  replyError?: FocusPageFailure | null
   replyRetry?: FocusReplyRetry | null
   turns: FocusTurn[]
   executions: ExecutionRecord[]
@@ -422,7 +427,7 @@ export function focusDelivery(record: ExecutionRecord, delivery?: FocusDelivery)
     record.deliveryStatus === 'failed' || record.deliveryStatus === 'unknown' ? 'failed' :
       record.deliveryStatus === 'pending' || record.deliveryStatus === 'uploading' ? 'pending' : undefined
 }
-export type FocusSendOutcome = 'ok' | 'queued' | 'busy' | 'stuck' | 'no-composer' | 'insert-failed' | 'unavailable' | 'invalid' | 'upload-failed' | 'unsupported-file-type' | 'unknown' | 'cancelled' | 'helper-not-ready'
+export type FocusSendOutcome = 'ok' | 'queued' | 'busy' | 'stuck' | 'no-composer' | 'insert-failed' | 'unavailable' | 'invalid' | 'upload-failed' | 'attachment-approval-required' | 'unsupported-file-type' | 'unknown' | 'cancelled' | 'helper-not-ready'
 export interface FocusOutboundQueueItem {
   id: string
   kind: 'user' | 'tool-result' | 'scheduled' | 'question' | 'recovery' | 'auxiliary'
@@ -624,11 +629,10 @@ export function cleanFocusUserText(text: string): string {
   return index < 0 ? text : text.slice(index + marker.length)
 }
 
-/** Gemini can use the submitted message, including its injected prefix, as the page title. */
-export function cleanGeminiConversationTitle(title: string): string {
+function cleanInjectedConversationTitle(title: string, suffix: RegExp): string {
   const userText = cleanFocusUserText(title)
   if (userText !== title) {
-    const subject = userText.replace(/\s+- Google Gemini\s*$/, '').replace(/\s+/g, ' ').trim()
+    const subject = userText.replace(suffix, '').replace(/\s+/g, ' ').trim()
     const characters = [...subject]
     return characters.length > 100 ? characters.slice(0, 99).join('').trimEnd() + '…' : subject
   }
@@ -638,4 +642,15 @@ export function cleanGeminiConversationTitle(title: string): string {
       /^【回复约定】\s*结合上下文判断目标。/.test(start) ||
       /^【提示词更新】\s*以下分段替换本对话此前注入的同名分段/.test(start)) return ''
   return title
+}
+
+/** Gemini can use the submitted message, including its injected prefix, as the page title. */
+export function cleanGeminiConversationTitle(title: string): string {
+  return cleanInjectedConversationTitle(title, /\s+- Google Gemini\s*$/)
+}
+
+export function cleanAiStudioConversationTitle(title: string): string {
+  const productSuffix = /\s+\|\s+Google AI Studio\s*$/
+  if (title.trim() === 'Google AI Studio') return ''
+  return cleanInjectedConversationTitle(title.replace(productSuffix, '').trim(), productSuffix)
 }

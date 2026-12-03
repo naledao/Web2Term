@@ -3,7 +3,7 @@ import type { FocusTurn, FocusSegment, FocusPageSnapshot, FocusPart, FocusDelive
 import type { GeminiFocusProgressReply } from '../shared/focus-chat'
 import type { CommandRecoveryState, InterceptorPageEvent } from '../shared/types'
 import type { FocusToolSkill } from '../shared/focus-skills'
-import { cleanFocusAnswer, cleanFocusUserText, focusReplyParts, geminiProgressPart, mergeClaudeSettledParts, settleFocusParts, supportsFocusView, validFocusToolCall } from '../shared/focus-chat'
+import { cleanFocusAnswer, cleanFocusUserText, focusReplyParts, geminiProgressPart, mergeSettledFocusParts, settleFocusParts, supportsFocusView, validFocusToolCall } from '../shared/focus-chat'
 
 interface FocusStore {
   listFocusTurns(sessionId: string, platformId: string, conversationId: string): FocusTurn[]
@@ -194,8 +194,8 @@ export class FocusChat {
     }
     // A settled Markdown read is authoritative; a late streaming sample cannot replace it.
     if (segment.settled) {
-      const settledParts = platformId === 'claude'
-        ? mergeClaudeSettledParts(segment.parts, parts) : parts
+      const settledParts = platformId === 'claude' || platformId === 'aistudio'
+        ? mergeSettledFocusParts(segment.parts, parts) : parts
       if (segment.sourceMessageId === page.reply.sourceMessageId && JSON.stringify(segment.parts) !== JSON.stringify(settledParts)) {
         segment.parts = settledParts
         this.changed(entry, turn)
@@ -311,8 +311,15 @@ export class FocusChat {
       if (turn.supersededBy) continue
       for (const segment of turn.segments) {
         if (segment.sourceMessageId !== messageId) continue
-        const merged = platformId === 'claude'
-          ? mergeClaudeSettledParts(segment.parts, nextParts) : nextParts
+        let merged = nextParts
+        if (platformId === 'claude') merged = mergeSettledFocusParts(segment.parts, nextParts)
+        if (platformId === 'aistudio') {
+          const previous = segment.parts.filter(part => part.kind === 'reasoning')
+          const incoming = nextParts.filter(part => part.kind === 'reasoning')
+          const markdown = (parts: FocusPart[]): string => parts.map(part => part.text).join('\n\n').slice(0, 50_000)
+          if (!incoming.length || markdown(previous) === markdown(incoming)) continue
+          merged = [...incoming, ...segment.parts.filter(part => part.kind !== 'reasoning')]
+        }
         if (JSON.stringify(segment.parts) === JSON.stringify(merged)) continue
         segment.parts = merged
         this.changed(entry, turn)
@@ -433,6 +440,14 @@ export class FocusChat {
       if (call.status === 'running') call.status = 'unknown'
       if (call.delivery === 'pending') call.delivery = 'blocked'
     }
+    current.turn.updatedAt = Date.now()
+    this.changed(current.entry, current.turn)
+    this.persist(platformId, current.entry, true)
+  }
+  rerunReply(platformId: string): void {
+    const current = this.current(platformId)
+    if (!current || current.turn.status !== 'stopped') return
+    current.turn.status = 'working'
     current.turn.updatedAt = Date.now()
     this.changed(current.entry, current.turn)
     this.persist(platformId, current.entry, true)

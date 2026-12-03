@@ -2,7 +2,6 @@ import { cleanFocusAnswer, cleanFocusUserText, stripClaudeReplyFooter } from './
 import type { FocusOwner, FocusTurn } from './focus-chat'
 import type { ConversationMessage, ExecutionRecord } from './types'
 import { estimateContextText } from './focus-token-usage'
-import { supportsSelectionQuestion } from './deepseek-question'
 import type { SelectionQuestionPlatform } from './deepseek-question'
 
 export type CompactionPhase = 'preparing' | 'opening' | 'uploading' | 'summarizing' | 'saving' | 'importing' | 'ready-to-export' | 'completed' | 'paused' | 'failed' | 'cancelled' | 'uncertain'
@@ -52,7 +51,9 @@ export const COMPACTION_SECTIONS = ['当前目标', '用户约束', '已确认�
 export const compactionRequestMarker = (id: string, handoff = false): string => 'W2T_' + (handoff ? 'HANDOFF_' : 'COMPACT_') + id.replace(/-/g, '')
 /** Legacy: older handoff replies ended with this line; kept only to hide them in existing transcripts. */
 export const compactionHandoffMarker = (id: string): string => 'W2T_HANDOFF_READY_' + id.replace(/-/g, '')
-export const supportsCompaction = supportsSelectionQuestion
+export function supportsCompaction(platformId: string): platformId is SelectionQuestionPlatform {
+  return platformId === 'deepseek' || platformId === 'chatgpt' || platformId === 'gemini' || platformId === 'claude' || platformId === 'aistudio'
+}
 
 /** Budget against the current model context, not the log-heavy export file. */
 export function compactionBudget(beforeTokens: number): CompactionBudget {

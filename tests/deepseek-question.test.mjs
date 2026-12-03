@@ -18,7 +18,9 @@ function load(relative, dependencies = {}, globals = {}) {
       require(name) { assert.ok(name in dependencies, `Unexpected dependency ${name}`); return dependencies[name] }, ...globals })
   return exports
 }
-const shared = load('../src/shared/deepseek-question.ts')
+const fileRequests = load('../src/shared/file-requests.ts')
+const types = load('../src/shared/types.ts', { './file-requests': fileRequests })
+const shared = load('../src/shared/deepseek-question.ts', { './types': types })
 const markdown = load('../src/shared/deepseek-context-markdown.ts', { './deepseek-question': shared })
 const sourceId = 'test-conversation'
 const answer = '原计划 Kotlin + Compose，但无法访问 Maven，因此实际采用 Java 和原生 Android View。'
@@ -49,6 +51,24 @@ const savedContext = () => ({ conversationId: sourceId, title: '项目介绍', m
   savedMessage('user-later', 'user', '稍后的问题'), savedMessage('assistant-later', 'assistant', '稍后的回答')
 ] })
 const category = expected => error => error instanceof shared.DeepSeekQuestionError && error.category === expected
+
+test('AI Studio opens side chat at new_chat and follows up from a saved prompt only', () => {
+  const id = '1' + 'A'.repeat(32)
+  const origin = 'https://aistudio.google.com'
+  const path = '/prompts/' + id
+  const home = origin + '/prompts/new_chat'
+  assert.equal(shared.supportsSelectionQuestion('aistudio'), true)
+  assert.equal(shared.isQuestionChatHome('aistudio', home), true)
+  assert.equal(shared.selectionQuestionConversation('aistudio', home), null)
+  assert.equal(shared.selectionQuestionConversation('aistudio', origin + path + '?save')?.id, id)
+  assert.equal(shared.selectionQuestionConversation('aistudio', origin + path + '/unrelated'), null)
+  assert.equal(shared.selectionQuestionConversation('aistudio', origin + '/prompts/' + 'A'.repeat(33)), null)
+  const context = { ...savedContext(), conversationId: id,
+    messages: savedContext().messages.map(message => ({ ...message, conversationId: id })) }
+  const snapshot = markdown.savedQuestionSnapshot(context, id, { ...selection, sourcePath: path }, 'aistudio')
+  assert.equal(snapshot.messages.at(-1).content, answer)
+  assert.match(shared.selectionQuestionPrompt(selection, 'aistudio'), /aistudio-context\.md/)
+})
 
 test('exports only saved messages through the selected answer, preserving database reading order', () => {
   const snapshot = markdown.savedQuestionSnapshot(savedContext(), sourceId, selection)
@@ -517,10 +537,12 @@ test('unsupported Markdown, a changed chat and a failed snapshot never trigger a
 
 function uploadFixture({ nextUrl = 'https://chat.deepseek.com/a/chat/s/new-synthetic', allow = true, captionAccepted = true, changeBeforeSubmit = false, platformId = 'deepseek',
   confirmationUrls = [], confirmationStatuses = [], chooserStates = [true], nativeChooser = false, background = false, allowPendingConversation = false,
-  flattenedError = '', chooserDiagnostics = null, clickTarget = undefined } = {}) {
+  flattenedError = '', chooserDiagnostics = null, clickTarget = undefined, temporaryId = null } = {}) {
   let now = 10000, submitted = false, confirmationReads = 0, chooserReads = 0
   let chooserState
-  let url = fixtureHomes[platformId]
+  const studio = { homeUrl: 'https://aistudio.google.com/prompts/new_chat', ephemeralChat: { pathPattern: '^/prompts/new_chat/?$' },
+    conversationIdFromPath: pathname => /^\/prompts\/([A-Za-z0-9_-]{33})\/?$/.exec(pathname)?.[1] ?? null }
+  let url = platformId === 'aistudio' ? studio.homeUrl : fixtureHomes[platformId]
   const calls = [], logs = [], commands = [], inputEvents = []
   class Clock extends Date { static now() { return now } }
   const debuggerApi = new EventEmitter()
@@ -566,7 +588,9 @@ function uploadFixture({ nextUrl = 'https://chat.deepseek.com/a/chat/s/new-synth
   const api = load('../src/main/page-files.ts', {
     electron: { BrowserWindow: { fromWebContents: () => null } },
     'node:fs': { mkdirSync() {}, appendFileSync: (_path, line) => logs.push(line) },
-    'node:os': { tmpdir: () => '/synthetic-temp' }, 'node:path': path, '../shared/deepseek-question': shared
+    'node:os': { tmpdir: () => '/synthetic-temp' }, 'node:path': path, '../shared/deepseek-question': shared,
+    '../shared/platforms': { platformById: id => id === 'aistudio' ? studio : undefined,
+      isEphemeralConversation: (platform, id) => platform === studio && id === temporaryId }
   }, { Date: Clock, console: { warn() {} }, setTimeout: (callback, delay) => {
     // Advance only actual polling pauses, not unused CDP timeout races.
     const handle = { active: true }
@@ -575,7 +599,8 @@ function uploadFixture({ nextUrl = 'https://chat.deepseek.com/a/chat/s/new-synth
   }, clearTimeout: handle => { handle.active = false } })
   return { calls, logs, commands, inputEvents, send: () => api.sendPageFiles(wc, platformId, [{ path: '/staging/context.md', fileName: 'context.md', mimeType: 'text/markdown', sizeBytes: 100 }],
     'synthetic-upload', () => true, new AbortController().signal,
-    { caption: 'synthetic question', allowNewConversation: allow, background, allowPendingConversation }) }
+    { caption: 'synthetic question', allowNewConversation: allow, background, allowPendingConversation,
+      conversationIdAtPath: path => submitted && path === '/prompts/new_chat' ? temporaryId : null }) }
 }
 
 test('attachment caption is prepared before exactly one submit and the initial new-chat route is acknowledged', async () => {
@@ -585,6 +610,18 @@ test('attachment caption is prepared before exactly one submit and the initial n
   assert.equal(fixture.calls.filter(call => call === 'submitFileSend').length, 1)
   assert.equal(fixture.calls.at(-1), 'releaseFileSend')
   assert.equal(fixture.logs.join('').includes('synthetic question'), false)
+})
+
+test('AI Studio attaches to a saved prompt or a temporary conversation that keeps the home path', async () => {
+  for (const temporary of [false, true]) {
+    const fixture = uploadFixture({ platformId: 'aistudio',
+      nextUrl: 'https://aistudio.google.com/prompts/' + (temporary ? 'new_chat' : 'a'.repeat(31) + '01'),
+      temporaryId: temporary ? 'c50a730f-96b7-4cab-8fc0-1b1fa6a5cd82' : null })
+    assert.equal(await fixture.send(), 'ok')
+    assert.equal(fixture.calls.filter(call => call === 'submitFileSend').length, 1)
+    assert.equal(fixture.commands.filter(command => command.method === 'DOM.setFileInputFiles').length, 1)
+    assert.equal(fixture.calls.includes('openFileChooser'), false)
+  }
 })
 
 test('DeepSeek waits for a delayed first user row after its initial conversation binding', async () => {

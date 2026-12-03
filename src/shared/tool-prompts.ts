@@ -1,4 +1,4 @@
-import { fileReadingPlatform } from './types'
+import { supportsToolPrompts } from './types'
 
 /** Names accepted by tool-description reads, including explicitly selected skills. */
 export type ToolPromptName = 'read_files' | 'background_task' | 'scheduled_task' | 'send_email' | 'computer'
@@ -48,7 +48,7 @@ export interface ToolCatalogEntry {
  * `notes` carries what must stay inline because it changes with state (disabled tools, computer use status).
  */
 export function toolCatalogPrompt(platformId: string, entries: ToolCatalogEntry[], notes = ''): string {
-  if (!fileReadingPlatform(platformId)) return ''
+  if (!supportsToolPrompts(platformId)) return ''
   const tail = notes.trim()
   if (entries.length === 0) return tail
   return [

@@ -61,13 +61,14 @@ interface Options {
   onStateChanged?(): void
   isAdopted?(job: StoredCompaction): boolean
   now?: () => number
-  pause?: () => Promise<void>
+  pause?: (delayMs?: number) => Promise<void>
   sendPageMessage?(owner: FocusOwner, contents: WebContents, platform: import('../shared/platforms').ChatPlatform,
     path: string, prompt: string, signal: AbortSignal, current: () => boolean, beforeSubmit: () => void): Promise<import('../shared/file-requests').FileSendOutcome>
 }
 const sameOwner = (a: FocusOwner, b: FocusOwner): boolean => a.sessionId === b.sessionId && a.platformId === b.platformId &&
   a.conversationId === b.conversationId && focusOwnerAccountId(a) === focusOwnerAccountId(b)
 const COMPACTION_RESUMABLE: readonly CompactionPhase[] = [...COMPACTION_ACTIVE, 'paused', 'failed', 'uncertain']
+const COMPACTION_POLL_MS = 900
 export function compactionStorageKey(sessionId: string, accountId?: string): string {
   return 'conversationCompaction:' + sessionId + (accountId ? ':' + accountId : '')
 }
@@ -139,13 +140,13 @@ export class ConversationCompaction {
   private running = false
   private disposed = false
   private readonly now: () => number
-  private readonly pause: () => Promise<void>
+  private readonly pause: (delayMs?: number) => Promise<void>
   private get scopeAccountId(): string | undefined {
     return this.options.accountId ?? this.options.claudeAccountId
   }
   constructor(private readonly options: Options) {
     this.now = options.now ?? Date.now
-    this.pause = options.pause ?? (() => new Promise(resolve => setTimeout(resolve, 900)))
+    this.pause = options.pause ?? ((delayMs = COMPACTION_POLL_MS) => new Promise(resolve => setTimeout(resolve, delayMs)))
     const raw = options.store.getSetting(this.key)
     try {
       const job: StoredCompaction = raw ? JSON.parse(raw) : null
@@ -421,12 +422,22 @@ export class ConversationCompaction {
     let activeMs = 0, readErrors = 0, last = '', stableSince = 0, draftClears = 0, modeAttempts = 0
     for (;;) {
       await this.waitRunnable(signal)
+      this.current(signal)
       const started = this.now()
+      const retryConversation = platform === 'aistudio' && job[deliveryKey] !== 'none'
+        ? selectionQuestionConversation(platform, page.url) : null
+      const retryPath = retryConversation && (!job[urlKey] ||
+        selectionQuestionConversation(platform, job[urlKey]!)?.id === retryConversation.id) ? retryConversation.path : undefined
       let snapshot: CompactionPageSnapshot | null
-      try { snapshot = await page.read(compactionRequestMarker(id, handoff), name); readErrors = 0 }
-      catch (error) { if (++readErrors >= 5) { this.closePage(); throw error } await this.pause(); continue }
+      try { snapshot = await page.read(compactionRequestMarker(id, handoff), name, retryPath); readErrors = 0 }
+      catch (error) { this.current(signal); if (++readErrors >= 5) { this.closePage(); throw error } await this.pause(); continue }
       this.current(signal)
       if (snapshot) {
+        if (snapshot.temporaryChat) {
+          throw new Error(job[deliveryKey] === 'none'
+            ? 'AI Studio 处理页启用了临时对话。请点“处理问题”，关闭临时对话后继续。'
+            : 'AI Studio 将消息发到了临时对话，无法保存为处理会话。请保留原会话，取消任务后用已保存的对话模式重新开始。')
+        }
         const pinned = job[urlKey]
         const actual = selectionQuestionConversation(platform, page.url)
         if (pinned && actual?.id !== selectionQuestionConversation(platform, pinned)?.id) throw new Error('处理网页已切换到其他页面。请返回本次任务的会话后继续检查。')
@@ -464,6 +475,9 @@ export class ConversationCompaction {
                   contents, chatPlatform, path, prompt, sendSignal, current, beforeSubmit)
                 : undefined, needsTaskMode)
             this.current(signal)
+            if (result === 'attachment-approval-required') {
+              throw new Error('AI Studio 需要确认附件上传。请点“处理问题”完成确认，再继续检查。')
+            }
             if (result === 'ok') {
               const conversation = selectionQuestionConversation(platform, page.url)
               if (!conversation || job[urlKey] && selectionQuestionConversation(platform, job[urlKey]!)?.id !== conversation.id) throw new Error('消息已提交，但会话身份未确认，请先检查网页。')
@@ -483,7 +497,11 @@ export class ConversationCompaction {
         } else if ((snapshot.requestFound || job[deliveryKey] === 'sent' && !!pinned) && actual &&
             (!pinned || actual.id === selectionQuestionConversation(platform, pinned)?.id)) {
           if (job[deliveryKey] !== 'sent') { job[deliveryKey] = 'sent'; job[urlKey] = page.url; this.save() }
-          if (snapshot.sendFailure) throw new Error('网页报告消息发送失败。请在下方网页处理后继续检查；软件不会重复提交。')
+          if (snapshot.sendFailure) {
+            const detail = typeof snapshot.failureMessage === 'string' ? snapshot.failureMessage.trim().slice(0, 500) : ''
+            throw new Error(detail ? `网页报告错误「${detail}」。请在处理页检查后继续。`
+              : '网页报告消息发送失败。请在下方网页处理后继续检查；软件不会重复提交。')
+          }
           if (snapshot.oversized) throw new Error('网页回答超过可完整读取的范围，请在处理页重新生成较短的摘要。')
           const signature = snapshot.replyId + '\n' + snapshot.answer
           if (signature !== last || snapshot.generating !== 'idle') { last = signature; stableSince = this.now() }
@@ -499,7 +517,9 @@ export class ConversationCompaction {
           if (snapshot.cutOff && snapshot.generating === 'idle') throw new Error('回答被平台截断，请在下方点“继续生成”，结束后点“继续检查”。')
         }
       }
-      await this.pause()
+      const retryDelay = snapshot?.retryAfterMs
+      await this.pause(typeof retryDelay === 'number' && Number.isFinite(retryDelay)
+        ? Math.max(25, Math.min(COMPACTION_POLL_MS, retryDelay)) : undefined)
       activeMs += this.now() - started
       if (activeMs > 30_000 && job[deliveryKey] === 'none' && (!snapshot?.ready || !snapshot.uploadReady)) {
         throw new Error('处理页面尚未就绪，可能需要登录或完成验证。请点“处理问题”查看页面，处理后重试。')

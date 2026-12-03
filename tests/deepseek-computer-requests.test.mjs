@@ -174,6 +174,39 @@ test('legacy task provenance survives updates of a claimed reply without admitti
   assert.equal(f.helpers.legacyTaskSource(next).sourceSubmissionId, submission)
 })
 
+test('a configured new-chat route permits its first reply and generic ids only baseline their message elements', () => {
+  const page = { ...platforms.DEEPSEEK_PAGE, newChatPathPattern: '^/app/?$', conversationPathPattern: '^/app/[0-9a-f]{16}$',
+    messageIdAttr: 'id', messageSelectors: ['article'], assistantSelectors: ['article'], assistantReplySelectors: ['.answer'] }
+  const chrome = element('div', { id: 'toolbar' }, '')
+  const fresh = element('article', { id: 'reply-one' }, [element('span', { class: 'answer' }, '处理完成')])
+  for (const start of ['/app', '/unrecognized']) {
+    const f = pageFixture([chrome], page)
+    f.location.pathname = start
+    assert.equal(f.helpers.computerBaselineOf().ids.size, 0)
+    const submission = f.confirm()
+    f.location.pathname = '/app/0123456789abcdef'
+    f.replace([chrome, fresh])
+    assert.equal(f.helpers.legacyTaskSource(fresh).sourceSubmissionId, start === '/app' ? submission : undefined)
+  }
+})
+
+test('a message id takes precedence over its virtual position, which otherwise comes from the outer row', () => {
+  const page = { ...platforms.DEEPSEEK_PAGE, fileTurnPositionAttr: 'data-rs-index', fileTurnPositionSelector: '.row',
+    assistantSelectors: ['.assistant'], assistantReplySelectors: ['.answer'], messageSelectors: ['.row'] }
+  const row = (position, id) => {
+    const reply = element('div', { id, class: 'assistant' }, [element('span', { class: 'answer' }, '回复')])
+    return element('div', { 'data-rs-index': position, class: 'row' }, [reply])
+  }
+  for (const messageIdAttr of ['id', '']) {
+    const before = row('3', 'old-id')
+    const f = pageFixture([before], { ...page, messageIdAttr })
+    const submission = f.confirm()
+    const next = row(messageIdAttr ? '3' : '4', 'new-id')
+    f.replace([before, next])
+    assert.equal(f.helpers.legacyTaskSource(next.childNodes[0]).sourceSubmissionId, submission)
+  }
+})
+
 test('description completion and a remounted DeepSeek turn do not execute the same command twice', () => {
   const f = pageFixture(), submission = f.confirm()
   const command = 'Get-Content -LiteralPath C:\\work\\fixture.txt'
@@ -650,7 +683,7 @@ const Runtime = actualClass('../src/main/session-runtime.ts', 'SessionRuntime', 
   taskPresentationLease: load('../src/shared/task-presentation.ts').taskPresentationLease
 })
 const Embed = actualClass('../src/main/embed.ts', 'ChatGptEmbed', ['handlePageReport', 'confirmInjection', 'taskActionSource', 'invalidateComputerDocument', 'getComputerUsePageEpoch',
-  'endTask', 'completeTask', 'resetTaskPrompt'], {
+  'endTask', 'completeTask', 'resetTaskPrompt', 'conversationIdAtPath', 'conversationIdAtUrl'], {
   randomUUID,
   setTimeout, clearTimeout,
   INTERCEPTOR_LOG_TAG: '[cmd-terminal] ', console: { info() {}, warn() {} }, writeReplyDiagnostic() {}, writePromptDiagnostic() {},
@@ -680,7 +713,8 @@ function mainFixture(conversationId = 'chat-A') {
     machine: { id: 'machine-A', label: '本机', platform: 'win32', arch: 'x64', connection: 'local', workingDirectory: 'C:\\reports' }
   })
   const goal = submit()
-  const entry = { platform: platforms.DEEPSEEK_PLATFORM, conversationId, embed: { getState: () => ({ conversationId: 'chat-A' }), getComputerUsePageEpoch: () => 'document-a' } }
+  const entry = { platform: platforms.DEEPSEEK_PLATFORM, conversationId, embed: { getState: () => ({ conversationId: 'chat-A' }),
+    conversationIdAtPath: platforms.DEEPSEEK_PLATFORM.conversationIdFromPath, getComputerUsePageEpoch: () => 'document-a' } }
   const runtime = Object.assign(new Runtime(), { id: 'session-A', active: true, disposed: false, activePlatformId: 'deepseek',
     options: {}, runner: { refreshTerminal() {} },
     embeds: new Map([['deepseek', entry]]), taskCoordinator: coordinator, backgroundTaskResults: { isSending: false }, getComputerUseCapability: () => capability,

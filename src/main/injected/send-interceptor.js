@@ -237,6 +237,9 @@
   ])
   const replyScanEvents = new Set(['scan', 'question', 'command', 'read-files', 'computer-request', 'parse-failed', 'task-finished'])
   let replyScanSnapshot = {}
+  let focusReplyError = null
+  let focusReplyRerun = null
+  let replyErrorWait = 0
   let focusReplyBaseline = null
   let focusBaselinePosition = null
   let focusReplyPosition = null
@@ -434,9 +437,18 @@
     geminiRefusal = commandResult ? { path: location.pathname, generation: state.taskPromptGeneration, pageEpoch: computerPageEpoch, since } : null
     // Manual checkNow is allowed for legacy commands, but cannot re-arm desktop history.
     const confirmedSend = ['user-sent', 'result-sent', 'file-send-submitted', 'smart-ui-sent', 'user-edited'].includes(reason)
+    if (PAGE.replyError) {
+      replyErrorWait = confirmedSend || reason === 'reply-rerun' ? since : 0
+      if (since || ['history-baseline', 'configured-baseline', 'task-ended'].includes(reason)) focusReplyError = null
+      if (!since && focusReplyRerun) {
+        focusReplyRerun = null
+        state.programmatic = false
+      }
+    }
     // Only a new message starts a fresh retry budget; a resend of the same one keeps counting.
     if (confirmedSend && reason !== 'user-edited') safetyLeak = { count: 0, busy: false, failedKey: null }
-    computerReplyWait = since && confirmedSend && PAGE.computerUseRequests === true ? {
+    computerReplyWait = since && confirmedSend && PAGE.computerUseRequests === true &&
+      (!PAGE.focus?.composerModeChoice || sampleGeminiComputerMode(true) !== 'task') ? {
       serial: ++computerReplySerial, path: location.pathname, generation: state.taskPromptGeneration,
       sourceSubmissionId: computerSourceSubmissionId, baseline: computerBaseline || computerBaselineOf(), reported: false,
       pageEpoch: computerPageEpoch
@@ -636,15 +648,21 @@
 
   /** Capture before clicking Send. Virtual row positions are a per-send baseline, never durable IDs. */
   const computerBaselineOf = () => {
-    const nodes = queryAllAssistant()
-    const positions = nodes.map(node => PAGE.fileTurnPositionAttr ? node.getAttribute(PAGE.fileTurnPositionAttr) : null).filter(Boolean)
-    // Without row positions (ChatGPT) a reply is new by a message id absent before the send. Every id
-    // on the page counts, hidden cached turns included, so no earlier message can come back as new.
-    const ids = !PAGE.fileTurnPositionAttr && messageIdAttrs().length
-      ? messageIdAttrs().flatMap(attribute => [...document.querySelectorAll('[' + attribute + ']')]
-        .map(node => node.getAttribute(attribute))).filter(Boolean) : []
+    const attributes = messageIdAttrs()
+    const positions = !attributes.length && PAGE.fileTurnPositionAttr ? queryAllAssistant()
+      .map(node => fileTurnPositionNode(node)?.getAttribute(PAGE.fileTurnPositionAttr)).filter(Boolean) : []
+    // Native message attributes include hidden cached turns. A generic HTML id is
+    // only evidence on message elements.
+    const ids = attributes.flatMap(attribute => {
+      const nodes = attribute === 'id' ? queryAll([...PAGE.messageSelectors, ...PAGE.assistantSelectors])
+        : [...document.querySelectorAll('[' + attribute + ']')]
+      return nodes.map(node => node.getAttribute(attribute)).filter(Boolean)
+    })
+    const users = PAGE.computerUseRequests && PAGE.computerPositionUserBoundary
+      ? fileUserTurns().filter(isVisibleElement).map(fileUserTurnPosition).filter(position => position !== null) : []
     return { path: location.pathname, positions: new Set(positions), maxPosition: positions.length && positions.every(value => /^\d+$/.test(value))
-      ? Math.max(...positions.map(Number)) : null, ids: new Set(ids) }
+      ? Math.max(...positions.map(Number)) : null, ids: new Set(ids),
+      ...(PAGE.computerPositionUserBoundary ? { maxUserPosition: users.length ? Math.max(...users) : null } : {}) }
   }
 
   /**
@@ -655,9 +673,17 @@
    * visible reply and rejected as ambiguous, since a request with any extra text never runs.
    */
   const readComputerText = (node) => {
-    const root = PAGE.assistantReplySelectors.map(selector => node.matches(selector) ? node : node.querySelector(selector)).find(Boolean)
-    if (!root) return '' // Unlike legacy reads, there is no whole-turn fallback for desktop input.
+    const selectors = PAGE.assistantReplySelectors
+    // Gemini's measured message-content is already the answer. Its thinking
+    // panel is outside that element.
+    const root = selectors.length
+      ? selectors.map(selector => node.matches(selector) ? node : node.querySelector(selector)).find(Boolean)
+      : PAGE.assistantSelectors.some(selector => node.matches(selector)) ? node : null
+    const sectionExclusions = '[hidden], [inert], [aria-hidden="true"]'
+    const ignored = PAGE.computerReplyIgnoreSelectors || []
     const excluded = element => element.matches('blockquote, q, cite, script, style, button, [role="button"], svg') ||
+      ignored.some(selector => element.matches(selector)) ||
+      (PAGE.assistantReplyHasSections && (element.matches(sectionExclusions) || !isVisibleElement(element))) ||
       (PAGE.focus?.reasoningSelectors || []).some(selector => element.matches(selector))
     const visit = element => {
       if (element.nodeType === 3) {
@@ -671,7 +697,23 @@
       }
       return '\n' + [...element.childNodes].map(visit).join('') + '\n'
     }
-    return normalizeDsmlToolCalls(visit(root).trim())
+    const read = element => normalizeDsmlToolCalls(visit(element).trim())
+    if (!PAGE.assistantReplyHasSections) return root ? read(root) : ''
+    // Claude's later visible answer sections can follow a separate narration block.
+    const nonAnswer = ['blockquote', 'q', 'cite', sectionExclusions, ...ignored, ...(PAGE.focus?.reasoningSelectors || [])].join(', ')
+    const sections = selectors.map(selector => [...node.querySelectorAll(selector)].filter(section =>
+      isVisibleElement(section) && !section.closest(nonAnswer))).find(matches => matches.length > 0) || []
+    if (!sections.length) {
+      return !root && (PAGE.assistantRoleSelectors || []).some(selector => node.matches(selector)) ? read(node) : ''
+    }
+    const texts = sections.map(read)
+    const lastSection = sections.at(-1), last = texts.at(-1)
+    const lastBlock = [...lastSection.querySelectorAll('pre')].findLast(block => isVisibleElement(block) && !block.closest(nonAnswer))
+    if (lastBlock) {
+      const code = String((lastBlock.querySelector('code') || lastBlock).textContent || '').trim()
+      if (code && last.endsWith(code) && looksLikeComputerReply(code) && !texts.slice(0, -1).some(looksLikeComputerReply)) return last
+    }
+    return texts.filter(Boolean).join('\n')
   }
 
   /**
@@ -1829,7 +1871,10 @@
   const pageReplyAttrs = () => [...new Set([
     ...messageIdAttrs(),
     PAGE.replyStreamingAttribute,
-    ...(PAGE.focus?.thinkingDisclosure ? ['data-state', 'aria-expanded', 'data-open'] : [])
+    ...(PAGE.focus?.thinkingDisclosure ? ['data-state', 'aria-expanded', 'data-open'] : []),
+    ...(PAGE.syncVisibleConversationLinks ? ['href', 'hidden', 'aria-hidden'] : []),
+    ...(PAGE.computerUseRequests && PAGE.focus?.composerModeChoice
+      ? ['aria-pressed', 'aria-checked', 'aria-selected', 'data-state', 'data-selected', 'data-checked', 'aria-placeholder', 'data-placeholder', 'placeholder'] : [])
   ].filter(Boolean))]
 
   const preExpandTurnKeys = new WeakMap()
@@ -2590,9 +2635,72 @@
     return { ok: true, x, y }
   }
 
+  const focusAiStudioRunSettings = () => {
+    const settings = PAGE.focus?.runSettings
+    if (!settings) return null
+    const panels = queryAll([settings.panelSelector]).filter(isVisibleElement)
+    return panels.length === 1 ? panels[0] : null
+  }
+
+  const focusAiStudioControl = (selector, root = document) => {
+    const controls = [...root.querySelectorAll(selector)].filter(isVisibleElement)
+    return controls.length === 1 ? controls[0] : null
+  }
+
+  const focusAiStudioToolsRoot = () => focusAiStudioControl(PAGE.focus.runSettings.toolsDialogSelector) || focusAiStudioRunSettings()
+
+  const focusAiStudioModelMenu = () => focusAiStudioControl(PAGE.focus.modelSettings.menuSelector)
+
+  const focusAiStudioCategory = (menu, label) => {
+    const buttons = [...(menu?.querySelectorAll(PAGE.focus.modelSettings.categorySelector) || [])]
+      .filter(button => isVisibleElement(button) && collapse(button.textContent) === label)
+    return buttons.length === 1 ? buttons[0] : null
+  }
+
+  const focusAiStudioModelOptions = (menu, category) => {
+    if (focusAiStudioCategory(menu, category)?.getAttribute('aria-selected') !== 'true') return []
+    const rules = PAGE.focus.modelSettings
+    const options = [...menu.querySelectorAll(rules.modelOptionSelector)]
+      .filter(node => isVisibleElement(node) && !controlDisabled(node))
+      .map(node => {
+        const title = node.querySelector(rules.modelOptionLabelSelector)
+        const value = /^model-carousel-row-(?:models\/)?([a-z0-9][a-z0-9._-]{0,79})$/i.exec(node.id)?.[1]
+        return { node, title, value, label: collapse(title?.textContent) }
+      })
+      .filter(option => option.value && option.label && option.label.length <= 100 && isVisibleElement(option.title))
+    const counts = new Map()
+    for (const { value } of options) counts.set(value, (counts.get(value) || 0) + 1)
+    return options.filter(option => counts.get(option.value) === 1)
+  }
+
+  const focusAiStudioEffortOptions = menu => {
+    const rules = PAGE.focus.modelSettings.effort
+    const options = [...(menu?.querySelectorAll(rules.optionSelector) || [])].filter(isVisibleElement).map(node => {
+      const label = collapse(node.textContent)
+      return { node, label, value: label.toLowerCase().replace(/\s+/g, '-'),
+        selected: node.getAttribute('aria-selected') === 'true', disabled: controlDisabled(node) }
+    }).filter(option => /^[a-z0-9][a-z0-9-]{0,79}$/.test(option.value))
+    return options.length <= 20 && new Set(options.map(option => option.value)).size === options.length ? options : []
+  }
+
   const focusModelPickerParts = () => {
     const rules = PAGE.focus?.modelSettings
     if (!rules) return null
+    if (rules.kind === 'aistudio') {
+      const panel = focusAiStudioRunSettings()
+      const trigger = panel && queryFirstVisible([rules.triggerSelector], panel)
+      if (!trigger) return null
+      const effortTrigger = queryFirstVisible([rules.effort.triggerSelector], panel)
+      let effortMenu = null
+      if (effortTrigger?.getAttribute('aria-expanded') === 'true') {
+        // The measured Angular Material listbox uses the trigger ID plus "-panel".
+        // It may omit aria-controls even while expanded.
+        const menuId = effortTrigger.getAttribute('aria-controls') || (effortTrigger.id ? effortTrigger.id + '-panel' : null)
+        const menu = menuId && document.getElementById(menuId)
+        if (menu && menu.matches(rules.effort.menuSelector) && isVisibleElement(menu)) effortMenu = menu
+      }
+      return { rules, trigger, effortTrigger, effortMenu }
+    }
     const scope = rules.kind === 'gemini' ? getComposer()?.closest(rules.composerScopeSelector) : document
     if (!scope) return null
     const triggers = queryAll([rules.triggerSelector]).filter(node => isVisibleElement(node) && (scope === document || scope.contains(node)))
@@ -2715,7 +2823,7 @@
     const sending = state.programmatic || state.awaitingReplySince !== 0 || fileSend?.submitted
     const firstSend = focusModelCache &&
       (focusModelCache.path === rules.newChatPath ||
-        (rules.kind === 'gemini' && focusModelCache.path === rules.newChatPath + '/') ||
+        ((rules.kind === 'gemini' || rules.kind === 'aistudio') && focusModelCache.path === rules.newChatPath + '/') ||
         (rules.kind === 'claude' && focusModelCache.path === '/') ||
         focusModelCache.firstSendGeneration === state.taskPromptGeneration) && sending &&
       new RegExp(rules.conversationPathPattern).test(location.pathname)
@@ -2734,6 +2842,36 @@
     const parts = focusModelPickerParts()
     if (!parts) return { ...data, models: data.models.slice(), efforts: data.efforts.slice() }
     const { trigger, menu } = parts
+    if (rules.kind === 'aistudio') {
+      const model = collapse(trigger.querySelector(rules.modelIdSelector)?.textContent)
+      const label = collapse(trigger.querySelector(rules.modelLabelSelector)?.textContent)
+      if (!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,79}$/.test(model) || !label || label.length > 100) {
+        return { ...data, models: data.models.slice(), efforts: data.efforts.slice() }
+      }
+      if (data.model !== model) {
+        data.effort = null
+        data.efforts = []
+      }
+      data.model = model
+      data.models = [{ value: model, label }, ...(focusModelCache.aistudioModels || []).filter(option => option.value !== model)].slice(0, 20)
+      const { effortTrigger, effortMenu } = parts
+      data.effortSupported = !!effortTrigger
+      if (!effortTrigger) {
+        data.effort = null
+        data.efforts = []
+      } else if (effortMenu) {
+        const options = focusAiStudioEffortOptions(effortMenu)
+        const selected = options.find(option => option.selected)
+        data.efforts = options.filter(option => !option.disabled || option === selected).map(({ value, label }) => ({ value, label }))
+        data.effort = selected?.value ?? null
+      } else if (effortTrigger.getAttribute('aria-expanded') !== 'true') {
+        const label = collapse(effortTrigger.textContent)
+        const value = label.toLowerCase().replace(/\s+/g, '-')
+        data.effort = /^[a-z0-9][a-z0-9-]{0,79}$/.test(value) ? value : null
+        if (data.effort && !data.efforts.some(option => option.value === value)) data.efforts = [{ value, label }]
+      }
+      return { ...data, models: data.models.slice(), efforts: data.efforts.slice() }
+    }
     if (rules.kind === 'claude') {
       const [triggerModelLabel = '', triggerEffortLabel = ''] = focusVisibleTextNodes(trigger)
       let checkedModel = []
@@ -2844,6 +2982,7 @@
 
   const focusComposerModeMatches = (control, rule, choice) => {
     const text = collapse(control.textContent)
+    if (PAGE.focus?.runSettings) return rule.labels.includes(collapse(control.getAttribute('aria-label')))
     if (!choice) return rule.labels.includes(text)
     const labels = [text.toLowerCase(), collapse(control.getAttribute('aria-label')).toLowerCase()]
     return rule.labels.some(name => labels.includes(name.toLowerCase()))
@@ -2855,6 +2994,9 @@
     const choice = PAGE.focus.composerModeChoice
     if (choice && !new RegExp(choice.pathPattern).test(location.pathname)) return []
     const selector = PAGE.focus.composerModeControlSelector || CONTROL_SELECTOR
+    if (PAGE.focus.runSettings) {
+      return [...(focusAiStudioToolsRoot()?.querySelectorAll(selector) || [])].filter(isVisibleElement)
+    }
     let node = composer?.parentElement, partial = []
     for (let depth = 0; node && node !== document.body && depth < 10; depth++, node = node.parentElement) {
       const controls = [...node.querySelectorAll(selector)].filter(control => isVisibleElement(control) &&
@@ -2902,6 +3044,15 @@
     return modes
   }
 
+  const focusAiStudioToolState = () => {
+    const cache = focusModelCache?.path === location.pathname ? focusModelCache : null
+    const root = focusAiStudioToolsRoot()
+    if (!root && cache?.aistudioTools) return cache.aistudioTools
+    const tools = focusComposerModesOf().map(mode => mode.data)
+    if (root && cache) cache.aistudioTools = tools
+    return tools
+  }
+
   const focusGeminiConversationTask = (rules) => {
     const viewportWidth = document.documentElement?.clientWidth || window.innerWidth
     if (!viewportWidth) return false
@@ -2926,6 +3077,25 @@
     if (focusGeminiConversationTask(rules)) return 'task'
     if (savedMode === 'chat' || savedMode === 'task') return savedMode
     return focusModelCache?.path === location.pathname ? focusModelCache.composerMode : undefined
+  }
+
+  let geminiComputerMode = null
+  const sampleGeminiComputerMode = (confirmedSend = false) => {
+    const rules = PAGE.focus?.composerModeChoice
+    if (PAGE.computerUseRequests !== true || !rules) return undefined
+    const path = location.pathname
+    const home = new RegExp(rules.pathPattern)
+    const isHome = home.test(path)
+    const previous = geminiComputerMode?.epoch === computerPageEpoch ? geminiComputerMode : null
+    const followsHomeSend = previous && home.test(previous.path) && new RegExp(rules.conversationPathPattern).test(path) &&
+      (confirmedSend || state.programmatic || state.awaitingReplySince !== 0)
+    const remembered = previous && (previous.path === path || followsHomeSend) ? previous.mode : undefined
+    const mode = focusGeminiComposerMode(isHome ? focusComposerModesOf().map(({ data }) => data) : [], remembered) ?? remembered
+    if (mode && (previous?.path !== path || previous.mode !== mode)) {
+      geminiComputerMode = { path, mode, epoch: computerPageEpoch }
+      report({ event: 'gemini-composer-mode', geminiComposerMode: mode, pagePath: path, computerPageEpoch })
+    }
+    return mode
   }
 
   const focusGeminiProgressOf = (scope, rules) => {
@@ -3068,6 +3238,107 @@
         return /^https?:$/.test(url.protocol) ? [{ kind: part.kind, text: text.slice(0, 500), url: url.href.slice(0, 2000) }] : []
       } catch { return [] }
     })
+  }
+
+  const aiStudioFocusTurns = rules => queryAll([rules.userTurnSelector, rules.reasoningTurnSelector, ...PAGE.assistantSelectors])
+
+  const aiStudioReasoningRowsBefore = (node, rules, turns) => {
+    const reasoningRows = []
+    for (let index = turns.indexOf(node) - 1; index >= 0; index -= 1) {
+      const previous = turns[index]
+      // A prior assistant answer or native user row (including a command
+      // result) ends the current response's group of standalone thoughts.
+      if (!previous.matches(rules.reasoningTurnSelector)) break
+      if (isVisibleElement(previous)) reasoningRows.push(previous)
+    }
+    return reasoningRows.reverse()
+  }
+
+  const aiStudioReplyParts = (node, ownParts, rules, turns) => [
+    ...aiStudioReasoningRowsBefore(node, rules, turns).flatMap(row => buildReplyParts(null, null, row, null, rules)),
+    ...ownParts
+  ].slice(0, 50)
+
+  const focusReasoningMarkdown = parts => parts.filter(part => part.kind === 'reasoning' && !part.progress)
+    .map(part => part.text).join('\n\n').slice(0, 50000)
+
+  const reportAiStudioReasoning = (node, messageId) => {
+    try {
+      const rules = PAGE.focus
+      const ownParts = buildReplyParts(null, replyRootOf(node), node, null, rules)
+      const text = focusReasoningMarkdown(aiStudioReplyParts(node, ownParts, rules, aiStudioFocusTurns(rules)))
+      if (text) report({ event: 'assistant-reasoning', messageId, parts: [{ kind: 'reasoning', text }],
+        pagePath: location.pathname, computerPageEpoch })
+    } catch (_) {
+      // A changing thought panel must never delay command delivery or reply settlement.
+    }
+  }
+
+  const attemptedAiStudioThoughtGroups = new WeakSet()
+  const aiStudioThinkingByReply = new Map()
+  let aiStudioThinkingRead = null
+
+  const scheduleAiStudioThinkingRead = (rows, rules, turns) => {
+    const disclosure = rules.aiStudioThoughtDisclosure
+    if (!disclosure || aiStudioThinkingRead || state.programmatic || focusModeChanging || focusEditing) return
+    for (const reply of rows.toReversed()) {
+      const sourceMessageId = messageIdOf(reply)
+      if (!sourceMessageId || replyIsGenerating(reply) || !readReplyText(reply).trim()) continue
+      const key = JSON.stringify([location.pathname, sourceMessageId])
+      if (aiStudioThinkingByReply.has(key)) continue
+      const groups = [...aiStudioReasoningRowsBefore(reply, rules, turns), reply]
+        .flatMap(turn => [...turn.querySelectorAll(disclosure.groupSelector)])
+        .filter(group => !attemptedAiStudioThoughtGroups.has(group) && isVisibleElement(group))
+        .slice(0, 8)
+      if (groups.length === 0) continue
+      const pagePath = location.pathname
+      const pageEpoch = computerPageEpoch
+      const current = () => reply.isConnected && location.pathname === pagePath && pageEpoch === computerPageEpoch
+      const idle = () => current() && !state.programmatic && !focusModeChanging && !focusEditing && focusGenerationState() === 'idle'
+      const opened = []
+      const pause = () => new Promise(resolve => setTimeout(resolve, 50))
+      const open = async control => {
+        if (!idle() || !isVisibleElement(control) || controlDisabled(control) || control.getAttribute('aria-expanded') !== 'false') return
+        opened.push(control)
+        control.click()
+        for (let tries = 0; tries < 5 && idle(); tries += 1) {
+          await pause()
+          if (!control.isConnected || control.getAttribute('aria-expanded') === 'true') break
+        }
+      }
+      const run = async () => {
+        try {
+          for (const group of groups) {
+            if (!idle() || !group.isConnected) break
+            attemptedAiStudioThoughtGroups.add(group)
+            await open(group.querySelector(disclosure.headerSelector))
+            for (const step of [...group.querySelectorAll(disclosure.completedStepSelector)].slice(0, 12)) {
+              if (!step.closest(disclosure.stepSelector)?.querySelector(disclosure.contentSelector)?.textContent?.trim()) await open(step)
+            }
+          }
+          let text = ''
+          for (let tries = 0; tries < 10 && idle(); tries += 1) {
+            const own = buildReplyParts(null, replyRootOf(reply), reply, null, rules)
+            text = focusReasoningMarkdown(aiStudioReplyParts(reply, own, rules, aiStudioFocusTurns(rules)))
+            if (text) break
+            await pause()
+          }
+          if (!text) return
+          aiStudioThinkingByReply.set(key, text)
+          if (aiStudioThinkingByReply.size > 24) aiStudioThinkingByReply.delete(aiStudioThinkingByReply.keys().next().value)
+          report({ event: 'assistant-reasoning', messageId: sourceMessageId, parts: [{ kind: 'reasoning', text }],
+            pagePath, computerPageEpoch: pageEpoch })
+        } finally {
+          if (location.pathname === pagePath && pageEpoch === computerPageEpoch) {
+            for (const control of opened.reverse()) {
+              if (control.isConnected && control.getAttribute('aria-expanded') === 'true') control.click()
+            }
+          }
+        }
+      }
+      aiStudioThinkingRead = run().catch(() => {}).finally(() => { aiStudioThinkingRead = null })
+      return
+    }
   }
 
   const attemptedThinkingToggles = new WeakSet()
@@ -4590,13 +4861,15 @@
     } catch (_) { return { outcome: 'invalid', issue: 'invalid-json', rawJson: cleaned } }
   }
 
-  const computerWaitRebindable = (wait) => (wait.path === '/' || wait.baseline?.path === '/') && wait.path !== location.pathname &&
+  const isComputerNewChatPath = path => typeof path === 'string' && new RegExp(PAGE.newChatPathPattern || '^/$').test(path)
+  const computerWaitRebindable = (wait) => (isComputerNewChatPath(wait.path) || isComputerNewChatPath(wait.baseline?.path)) && wait.path !== location.pathname &&
     !!PAGE.conversationPathPattern && new RegExp(PAGE.conversationPathPattern).test(location.pathname)
   const computerWaitCurrent = (wait, allowReported = false) => {
     if (!wait || computerReplyWait !== wait || (wait.reported && !allowReported) || !state.enabled || !state.computerUseEnabled ||
       !wait.sourceSubmissionId || state.awaitingReplySince === 0 || state.pendingQuestion ||
       wait.pageEpoch !== computerPageEpoch ||
       wait.generation !== state.taskPromptGeneration) return false
+    if (PAGE.focus?.composerModeChoice && sampleGeminiComputerMode() === 'task') return false
     // The first confirmed send creates the SPA conversation route. ChatGPT can pass through an interim
     // /c/<uuid> before the real one (2026-10-27 reply log), so a send from the new-chat page follows the
     // current conversation route until its request is reported; main still requires the task's own conversation.
@@ -4608,17 +4881,24 @@
   }
   const computerTurnIsNew = (node, wait) => {
     if (!node?.isConnected || !isVisibleElement(node)) return false
-    if (!PAGE.fileTurnPositionAttr && messageIdAttrs().length) {
-      if (!wait.baseline.ids?.size && wait.baseline.path !== '/') return false
+    if (messageIdAttrs().length) {
+      if (!wait.baseline.ids?.size && !isComputerNewChatPath(wait.baseline.path)) return false
       const id = messageIdOf(node)
       // History rendered later lands above the newest turn; only the newest can be this send's reply.
       return !!id && !wait.baseline.ids.has(id) && latestReplyNode(queryAllAssistant()) === node
     }
     // An empty virtual list in an existing conversation proves no history boundary.
     // Only a new chat's home route may start from an empty baseline.
-    if (!wait.baseline.positions.size && wait.baseline.path !== '/') return false
-    const position = PAGE.fileTurnPositionAttr ? node.getAttribute(PAGE.fileTurnPositionAttr) : null
+    if (!wait.baseline.positions.size && !isComputerNewChatPath(wait.baseline.path)) return false
+    const position = PAGE.fileTurnPositionAttr ? fileTurnPositionNode(node)?.getAttribute(PAGE.fileTurnPositionAttr) : null
     if (!position || wait.baseline.positions.has(position)) return false
+    if (PAGE.computerPositionUserBoundary) {
+      const user = fileUserTurns().filter(isVisibleElement).at(-1)
+      const userPosition = fileUserTurnPosition(user)
+      const previous = Math.max(wait.baseline.maxUserPosition ?? -1, wait.baseline.maxPosition ?? -1)
+      if (userPosition === null || userPosition <= previous || !/^\d+$/.test(position) || Number(position) <= userPosition ||
+          latestReplyNode(queryAllAssistant()) !== node || !(user.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING)) return false
+    }
     return wait.baseline.maxPosition === null || (/^\d+$/.test(position) && Number(position) > wait.baseline.maxPosition)
   }
   /**
@@ -4633,7 +4913,8 @@
     if (!wait) return fail('no-wait')
     const bindable = computerWaitRebindable(wait)
     // Conversation ids already appear in the reply log; the rest of each path stays a shape.
-    const conversationOf = (path) => (/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16}/i.exec(String(path || '')) || [null])[0]
+    const conversationOf = path => String(path || '').split('/').find(segment =>
+      /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16}|[A-Za-z0-9_-]{33})$/i.test(segment)) ?? null
     Object.assign(info, {
       waitConversationId: conversationOf(wait.path), locationConversationId: conversationOf(location.pathname), bindCount: wait.bindCount || 0,
       reported: wait.reported, enabled: state.enabled, computerUseEnabled: state.computerUseEnabled,
@@ -4659,18 +4940,18 @@
       replyCandidateCount: candidates.length, latestIsNode: candidates[candidates.length - 1] === node
     })
     if (!info.nodeConnected || !info.nodeVisible) return fail('node-hidden')
-    if (!PAGE.fileTurnPositionAttr && messageIdAttrs().length) {
+    if (messageIdAttrs().length) {
       const id = messageIdOf(node)
       Object.assign(info, { idPresent: !!id, idInBaseline: !!id && !!wait.baseline.ids?.has(id) })
-      if (!wait.baseline.ids?.size && wait.baseline.path !== '/') return fail('empty-baseline')
+      if (!wait.baseline.ids?.size && !isComputerNewChatPath(wait.baseline.path)) return fail('empty-baseline')
       if (!id) return fail('no-id')
       if (info.idInBaseline) return fail('id-in-baseline')
       if (!info.latestIsNode) return fail('not-latest')
       return fail('none')
     }
-    const position = PAGE.fileTurnPositionAttr ? node.getAttribute(PAGE.fileTurnPositionAttr) : null
+    const position = PAGE.fileTurnPositionAttr ? fileTurnPositionNode(node)?.getAttribute(PAGE.fileTurnPositionAttr) : null
     Object.assign(info, { positionPresent: !!position, positionInBaseline: !!position && wait.baseline.positions.has(position) })
-    if (!wait.baseline.positions.size && wait.baseline.path !== '/') return fail('empty-baseline')
+    if (!wait.baseline.positions.size && !isComputerNewChatPath(wait.baseline.path)) return fail('empty-baseline')
     if (!position) return fail('no-position')
     if (info.positionInBaseline) return fail('position-in-baseline')
     return fail(computerTurnIsNew(node, wait) ? 'none' : 'position-not-after-baseline')
@@ -5492,33 +5773,40 @@
     return retry.count > 0 && Date.now() - retry.pressedAt < 1500 ? { refusals: retry.count, delayMs: 0 } : null
   }
   /** @returns true while a refused reply is being rerun and must not be read as the answer. */
-  const retryFailedReply = (latest) => {
+  const retryFailedReply = (latest, workerRetry = null) => {
     const rules = PAGE.failedReplyRetry
-    if (!rules || !latest || state.awaitingReplySince === 0 || state.pendingQuestion ||
-      userStoppedAt >= state.awaitingReplySince || replyIsGenerating(latest) || !isAssistantTurn(latest)) return false
+    if (!rules || !latest || replyIsGenerating(latest) || !isAssistantTurn(latest)) return false
+    if (!workerRetry && (state.compactionWorker || state.awaitingReplySince === 0 || state.pendingQuestion ||
+      userStoppedAt >= state.awaitingReplySince)) return false
     const errorText = failedReplyError(latest)
     if (!errorText) return false
-    if (failedReplyRetries.since !== state.awaitingReplySince) {
+    if (!workerRetry && failedReplyRetries.since !== state.awaitingReplySince) {
       failedReplyRetries = { since: state.awaitingReplySince, count: 0, pressedAt: 0, errorAt: 0, missing: false }
     }
-    if (failedReplyRetries.missing) return false
+    const retry = workerRetry ?? failedReplyRetries
+    if (retry.missing) return false
     const now = Date.now()
     // The delay runs from when this refusal's error appeared, not from the press before it.
-    if (failedReplyRetries.errorAt <= failedReplyRetries.pressedAt) failedReplyRetries.errorAt = now
-    const delay = (failedReplyRetries.count + 1) * rules.stepMs
-    const wait = failedReplyRetries.errorAt + delay - now
+    if (retry.errorAt <= retry.pressedAt) retry.errorAt = now
+    const delay = (retry.count + 1) * rules.stepMs
+    const wait = retry.errorAt + delay - now
     if (wait <= 0) {
-      const button = [...latest.querySelectorAll(rules.retrySelector)].find((element) => !controlDisabled(element)) || null
+      const button = replyRerunButton(latest)
       if (!button) {
-        // Without the control there is nothing to press; let the error end the wait as before.
-        failedReplyRetries.missing = true
+        // Without the control, surface the failure so the user can continue.
+        retry.missing = true
         report({ event: 'continue-generation', reason: 'failed-reply-retry-missing', text: errorText.slice(0, 120) })
         return false
       }
-      failedReplyRetries.count += 1
-      failedReplyRetries.pressedAt = now
+      retry.count += 1
+      retry.pressedAt = now
       pressButton(button)
-      report({ event: 'continue-generation', reason: 'failed-reply-retry', attempt: failedReplyRetries.count, delayMs: delay, text: errorText.slice(0, 120) })
+      report({ event: 'continue-generation', reason: 'failed-reply-retry', attempt: retry.count, delayMs: delay, text: errorText.slice(0, 120) })
+    }
+    if (workerRetry) {
+      // A compaction poll owns retries. No renderer timer may outlive its job.
+      workerRetry.delayMs = wait > 0 ? Math.min(wait, rules.stepMs) : rules.stepMs
+      return true
     }
     // A rerun that is refused again may render the same error with no further mutation.
     if (failedReplyTimer) clearTimeout(failedReplyTimer)
@@ -5526,6 +5814,49 @@
       failedReplyTimer = null
       scheduleCheck()
     }, wait > 0 ? wait : rules.stepMs)
+    return true
+  }
+
+  let compactionReplyRetry = null
+  const latestReplyError = () => {
+    const rules = PAGE.replyError
+    const node = queryAllMessages().filter(isVisibleElement).at(-1)
+    if (!isAssistantTurn(node) || replyIsGenerating(node)) return null
+    if (replyRootOf(node) !== node && readReplyText(node).trim()) return null
+    const error = [...node.querySelectorAll(rules.errorSelector)].find(isVisibleElement)
+    if (!error) return null
+    const text = String(error.innerText || '').trim()
+    const prefix = rules.errorIconPrefix
+    const message = prefix && text.startsWith(prefix) && (!text[prefix.length] || /\s/.test(text[prefix.length]))
+      ? text.slice(prefix.length).trimStart() : text
+    const id = messageIdOf(node)
+    return id && id.length <= 512 && message ? { node, id, message: message.slice(0, 500) } : null
+  }
+  const replyRerunButton = (node) => {
+    const selector = PAGE.failedReplyRetry?.retrySelector
+    return selector ? [...node.querySelectorAll(selector)].find(button => !controlDisabled(button)) : null
+  }
+  const focusReplyErrorOf = () => {
+    if (!PAGE.replyError || !focusReplyError || focusReplyError.path !== location.pathname) return null
+    const failure = latestReplyError()
+    if (!failure || failure.id !== focusReplyError.id) return null
+    return { id: failure.id, message: failure.message, retryable: focusReplyError.allowRerun && !!replyRerunButton(failure.node) }
+  }
+  const finishFailedReply = () => {
+    const since = state.awaitingReplySince
+    if (!since || replyErrorWait !== since || userStoppedAt >= since || state.pendingQuestion || state.programmatic) return false
+    const failure = latestReplyError()
+    if (!failure || failure.id === focusReplyBaseline || failure.id === state.lastCommandMessageId) return false
+    const { node, id } = failure
+    if (!focusReviewToken && retryFailedReply(node)) return true
+    focusReplyError = { path: location.pathname, id, allowRerun: !focusReviewToken }
+    focusReviewToken = null
+    state.lastCommandMessageId = id
+    setReplyWaiting(0, 'reply-error', id)
+    state.taskActive = false
+    waitForCompletionBoundary()
+    report({ event: 'reply-error', messageId: id, taskPromptGeneration: state.taskPromptGeneration,
+      pagePath: location.pathname, computerPageEpoch })
     return true
   }
 
@@ -5700,7 +6031,10 @@
       const nodes = queryAllAssistant()
       const latest = latestReplyNode(nodes)
       if (!latest || !isAssistantTurn(latest) || !latest.isConnected) return
-      if (!focusReviewToken && (continueCutOffReply(latest) || retryFailedReply(latest))) return
+      if (!focusReviewToken && continueCutOffReply(latest)) return
+      if (PAGE.replyError && replyErrorWait === state.awaitingReplySince) {
+        if (finishFailedReply()) return
+      } else if (!focusReviewToken && retryFailedReply(latest)) return
       if (replyIsGenerating(latest) || turnKeyOf(latest) !== messageId || readReplyText(latest) !== text) {
         scheduleCheck()
         return
@@ -5740,6 +6074,7 @@
       // A resend that gave up still ends the task, but its raw DSML never enters the transcript.
       if (!dsmlInProse(text, latest)) {
         report({ event: 'assistant-message', messageId, text: markdown, ...(fallback ? { fallback: true } : {}) })
+        if (PAGE.focus?.reasoningTurnSelector) reportAiStudioReasoning(latest, messageId)
         if (fallback) watchFallbackMarkdown(latest, messageId, completion.path)
       }
       report({ event: 'task-finished', messageId, completed, live: true,
@@ -5763,7 +6098,8 @@
   const checkForCommand = () => {
     lastReplyScanAt = Date.now()
     replyScanSnapshot = {}
-    if (focusEditing || focusModeChanging || nativeEditRetry || safetyLeak.busy) return
+    if (focusEditing || focusModeChanging || nativeEditRetry || safetyLeak.busy || (PAGE.replyError && focusReplyRerun)) return
+    if (PAGE.computerUseRequests && PAGE.focus?.composerModeChoice) sampleGeminiComputerMode()
     flushFallbackMarkdown()
     // Confirm our submitted user turn before accepting a fast next assistant action.
     if (fileSend?.submitted) {
@@ -5773,6 +6109,7 @@
     const nodes = queryAllAssistant()
     const node = latestReplyNode(nodes)
     replyScanSnapshot = snapshotReplyScan(node, nodes)
+    if (PAGE.replyError && finishFailedReply()) return
     if (nodes.length === 0) {
       noteScan('', 'no-turns', { selectors: PAGE.assistantSelectors })
       return
@@ -5792,7 +6129,7 @@
     // Before the role check: a turn cut off while thinking may have no answer marker yet.
     if (!focusReviewToken && continueCutOffReply(node)) return
     // Also before the role check's consequences: a refused turn's error line is not an answer.
-    if (!focusReviewToken && retryFailedReply(node)) return
+    if ((!PAGE.replyError || replyErrorWait !== state.awaitingReplySince) && !focusReviewToken && retryFailedReply(node)) return
     if (!focusReviewToken && continueStoppedReply(node)) return
 
     /*
@@ -6084,6 +6421,7 @@
       live,
       ...(live ? legacyTaskSource(node) : {})
     })
+    if (live && PAGE.focus?.reasoningTurnSelector) reportAiStudioReasoning(node, messageId)
     scheduleAutoExpandThinking(node, 120)
   }
 
@@ -6099,6 +6437,8 @@
    * would leave the real reply looking like something we had already handled.
    */
   const lastAssistantId = () => {
+    const lastError = PAGE.replyError ? latestReplyError() : null
+    if (lastError) return lastError.id
     const nodes = replyCandidatesOf(queryAllAssistant())
     for (let i = nodes.length - 1; i >= 0; i -= 1) {
       if (isAssistantTurn(nodes[i])) return turnKeyOf(nodes[i])
@@ -6174,6 +6514,23 @@
   )
 
   let historyPath = location.pathname
+  let visibleHistorySignature = ''
+  let visibleHistoryTimer = null
+  const scheduleVisibleHistorySync = () => {
+    if (!PAGE.syncVisibleConversationLinks || !computerPageEpoch || visibleHistoryTimer !== null) return
+    visibleHistoryTimer = setTimeout(() => {
+      visibleHistoryTimer = null
+      if (!PAGE.syncVisibleConversationLinks) return
+      const links = queryAll(PAGE.conversationLinkSelectors || []).filter(isVisibleElement)
+      const signature = links.length ? JSON.stringify([location.pathname, links.length,
+        links.slice(0, 200).map(link => [link.getAttribute('href'), collapse(link.getAttribute('aria-label') || link.textContent).slice(0, 200)])]) : ''
+      if (signature === visibleHistorySignature) return
+      visibleHistorySignature = signature
+      // Send only the notification. The main process reads the currently open
+      // list through the platform's scoped sidebar scraper.
+      if (signature) report({ event: 'sidebar-conversations-visible', pagePath: location.pathname, computerPageEpoch })
+    }, 350)
+  }
   const observer = new MutationObserver(() => {
     lastReplyMutationAt = Date.now()
     if (PAGE.focus?.thinkingDisclosure) {
@@ -6181,6 +6538,7 @@
       if (latest) focusDisclosureProgressOf(latest, PAGE.focus.thinkingDisclosure, focusGenerationState())
     }
     scheduleCheck()
+    scheduleVisibleHistorySync()
     if (location.pathname !== historyPath) {
       historyPath = location.pathname
       reportedHistoryMarkdown.clear()
@@ -6546,6 +6904,8 @@
     const text = snapshot.draftText ?? snapshot.text
     return /[^\s]+\.[a-z0-9]{1,10}(?:\s|$)/i.test(text) || /\S{12,}(?:…+|\.{3,})(?:\s|$)/.test(text)
   }
+  const fileApprovalRequired = () => !!PAGE.fileApprovalDialogSelector &&
+    [...document.querySelectorAll(PAGE.fileApprovalDialogSelector)].some(isVisibleElement)
   // ChatGPT exposes separate media/image inputs alongside a general attachment
   // input. A picture matches all three; prefer the unique unrestricted input.
   const chooseAttachmentInput = (files, nearbyInputs, allInputs) => {
@@ -6688,6 +7048,43 @@
     if (PAGE.fileImagesMayUseNames && names.every((name) => name.method !== 'missing')) return true
     return images.length >= imagesExpected && files.every((file, index) => file.mimeType.startsWith('image/') || names[index].method !== 'missing')
   }
+  const groupedFileCaption = (node, rules) => [...node.querySelectorAll(rules.captionSelector)]
+    .map(chunk => String(chunk.innerText || '').replace(/\s+/g, '')).join('')
+  const groupedFileBaseline = (turns, rules) => ({
+    captions: new Map(turns.map(turn => [fileUserTurnKey(turn), groupedFileCaption(turn, rules)])),
+    chunks: new Set(turns.flatMap(turn => [...turn.querySelectorAll(rules.chunkSelector)].map(chunk => chunk.id)).filter(Boolean))
+  })
+  // AI Studio puts each attachment before the caption in separate User rows.
+  // Stable chunk ids prove which cards were added by this submission even when
+  // a retry causes the page to reuse the last user row (December 3 probe).
+  const groupedFileConfirmation = (baseline, files, expectedCaption) => {
+    const rules = PAGE.fileGroupedUserTurns
+    const rows = queryAllMessages()
+    const user = node => node.matches(PAGE.fileUserTurnSelector)
+    const index = rows.findLastIndex(row => user(row) && isVisibleElement(row))
+    const turn = rows[index]
+    if (!turn) return { turn: null, newTurnSeen: false, turnFilesSeen: false, text: '', prefix: false, seen: false }
+    const text = groupedFileCaption(turn, rules)
+    const previous = baseline.captions.get(fileUserTurnKey(turn))
+    const added = previous && text.startsWith(previous) ? text.slice(previous.length) : text
+    const prefix = expectedCaption.length > FILE_CAPTION_PREFIX && !added.includes(expectedCaption) && added.includes(expectedCaption.slice(0, FILE_CAPTION_PREFIX))
+    const seen = expectedCaption ? added.includes(expectedCaption) || prefix : !text
+    let cards = 0, images = 0
+    for (let i = index; i >= 0 && index - i <= files.length; i--) {
+      const row = rows[i]
+      if (!user(row) || !isVisibleElement(row) || (i !== index && groupedFileCaption(row, rules))) break
+      const chunks = [...row.querySelectorAll(rules.chunkSelector)].filter(chunk => chunk.id && !baseline.chunks.has(chunk.id))
+      const newCards = new Set(chunks.flatMap(chunk => [...chunk.querySelectorAll(PAGE.fileAttachmentCardSelector)]))
+      // A text-only caption may have no attachment. A preceding, unchanged
+      // upload row is a boundary and cannot supply evidence for a later send.
+      if (i !== index && !newCards.size) break
+      cards += newCards.size
+      images += [...newCards].filter(card => card.matches(rules.imageCardSelector)).length
+    }
+    const imagesExpected = files.filter(file => file.mimeType.startsWith('image/')).length
+    return { turn, newTurnSeen: previous === undefined || added !== '' || cards > 0,
+      turnFilesSeen: cards === files.length && images === imagesExpected, text, prefix, seen }
+  }
   let fileSend = null
   const confirmedFileSends = new Set()
   /** Non-whitespace characters of a long caption that must appear in a folded user message. */
@@ -6707,6 +7104,7 @@
     if (scope && (scope.generation !== state.taskPromptGeneration || scope.path !== location.pathname)) return { status: 'busy' }
     if (fileSend.computer && (fileSend.computer.generation !== state.taskPromptGeneration || fileSend.computer.path !== location.pathname || !state.computerUseEnabled)) return { status: 'busy' }
     if (fileSend.focus && fileSend.focus.generation !== state.taskPromptGeneration) return { status: 'busy' }
+    if (!fileSend.submitted && fileApprovalRequired()) return { status: 'attachment-approval-required' }
     const composer = getComposer()
     if (!composer) return { status: 'no-composer' }
     const snapshot = attachmentSnapshot()
@@ -6738,15 +7136,16 @@
         draftCleared && expectedCaption && captionIn(tail).text.includes(expectedCaption) && turnShowsFiles(tail, fileSend.files)
         ? tail : null
       const isNew = (turn) => (keylessTail !== null && turn === keylessTail) || isNewFileUserTurn(turn, turns, baseline)
+      const grouped = PAGE.fileGroupedUserTurns && groupedFileConfirmation(baseline.grouped, fileSend.files, expectedCaption)
       // Prefer the new user row carrying the attachments and this caption, not a nested text node, an
       // assistant placeholder without an answer marker yet, or older history rendered after the send.
-      const newest = turns.find((turn) => isNew(turn) && turnShowsFiles(turn, fileSend.files) && captionIn(turn).seen) ||
+      const newest = grouped ? grouped.turn : turns.find((turn) => isNew(turn) && turnShowsFiles(turn, fileSend.files) && captionIn(turn).seen) ||
         turns.find((turn) => isNew(turn) && turnShowsFiles(turn, fileSend.files)) || turns.find(isNew) || turns.at(-1)
       fileSend.lastCheckedTurn = newest
       // Keep correlation in local state; never add a marker or status text to the message.
-      const newTurnSeen = isNew(newest)
-      const turnFilesSeen = turnShowsFiles(newest, fileSend.files)
-      const { text: turnText, prefix: captionPrefixSeen, seen: captionSeen } = captionIn(newest)
+      const newTurnSeen = grouped ? grouped.newTurnSeen : isNew(newest)
+      const turnFilesSeen = grouped ? grouped.turnFilesSeen : turnShowsFiles(newest, fileSend.files)
+      const { text: turnText, prefix: captionPrefixSeen, seen: captionSeen } = grouped || captionIn(newest)
       // ChatGPT may render a just-sent image only as a placeholder card while it re-uploads it for a newly
       // created conversation (2026-11-07: the turn, caption and cleared draft were all present, but the image
       // never rendered inside the 10 s window, so a sent message was reported as unconfirmed). Once the caption
@@ -6757,7 +7156,7 @@
       const captionedTurnSent = turnSent && !!captionToMatch
       if (captionedTurnSent && !turnFilesSeen) fileSend.textSentSince ||= Date.now()
       else fileSend.textSentSince = 0
-      const filesPending = captionedTurnSent && !turnFilesSeen && !!fileSend.textSentSince && Date.now() - fileSend.textSentSince >= FILE_RENDER_GRACE_MS
+      const filesPending = !grouped && captionedTurnSent && !turnFilesSeen && !!fileSend.textSentSince && Date.now() - fileSend.textSentSince >= FILE_RENDER_GRACE_MS
       const sent = turnSent && (turnFilesSeen || filesPending)
       if (sent) {
         const focus = fileSend.focus
@@ -6838,6 +7237,7 @@
     },
     beginFileSend(token, files) {
       if (!files.length) return 'no-files'
+      if (fileApprovalRequired()) return 'attachment-approval-required'
       const composer = getComposer()
       if (!composer) return 'no-composer'
       if (fileSend?.token === token && !fileSend.submitted && composerMatches(composer, '')) {
@@ -6868,8 +7268,11 @@
         options.path !== location.pathname || options.generation !== state.taskPromptGeneration || state.pendingQuestion ||
         (state.awaitingReplySince !== 0 && !state.replyActionDetected) || !Array.isArray(files) || files.length !== 1 ||
         files[0].mimeType !== 'image/png' || typeof token !== 'string' || !token.startsWith('computer-image:img_')) return 'busy'
+      if (PAGE.focus?.composerModeChoice && sampleGeminiComputerMode() === 'task') return 'busy'
       const result = this.beginFileSend(token, files)
-      if (result === 'ok' || result === 'resume') fileSend.computer = { path: options.path, generation: options.generation }
+      if (result === 'ok' || result === 'resume') {
+        fileSend.computer = { path: options.path, generation: options.generation, commandResult: options.commandResult === true }
+      }
       return result
     },
     beginFocusFileSend(token, files, text, expectedPath, userSkills = []) {
@@ -7305,7 +7708,8 @@
       fileSend.baselineUser = {
         node: turns.at(-1) || null, tailKey: fileUserTurnKey(turns.at(-1)), count: turns.length, keys: new Set(turns.map(fileUserTurnKey).filter(Boolean)),
         turnIds: new Set(turns.map(fileUserTurnId).filter(Boolean)),
-        maxPosition: positions.length ? Math.max(...positions) : turns.length ? null : -1
+        maxPosition: positions.length ? Math.max(...positions) : turns.length ? null : -1,
+        grouped: PAGE.fileGroupedUserTurns ? groupedFileBaseline(turns, PAGE.fileGroupedUserTurns) : null
       }
       fileSend.baselineAssistant = lastAssistantId()
       const focusBaselineNode = latestReplyNode(queryAllAssistant().filter(node => isAssistantTurn(node)))
@@ -7317,7 +7721,7 @@
       // The acknowledgement records those bytes, without scraping a thumbnail from the page.
       // Mark the reply before clicking: a synchronous new assistant turn must not be baselined.
       if (fileSend.computer) state.replyActionDetected = false
-      setReplyWaiting(Date.now(), 'file-send-submitted')
+      setReplyWaiting(Date.now(), 'file-send-submitted', null, null, fileSend.computer?.commandResult === true)
       state.taskActive = true
       state.lastCommandMessageId = fileSend.baselineAssistant
       pressButton(button)
@@ -7356,6 +7760,7 @@
           stepToken: typeof config.computerProtocol.stepToken === 'string' ? config.computerProtocol.stepToken : null }
       }
       if (typeof config.enabled === 'boolean') state.enabled = config.enabled
+      if (typeof config.compactionWorker === 'boolean') state.compactionWorker = config.compactionWorker
       if (typeof config.computerUseEnabled === 'boolean') {
         state.computerUseEnabled = config.computerUseEnabled
         if (!config.computerUseEnabled) { computerReplyWait = null; pendingComputerRecognition = null }
@@ -7419,7 +7824,8 @@
         // read/write path decides from the ELEMENT (see readComposer), so a site that
         // changes its composer still works without a descriptor update.
         const { composerKind: _kind, ...selectors } = config.page
-        PAGE = { ...PAGE, computerUseRequests: false, conversationPathPattern: '', ignoreHiddenReplyNodes: false, assistantRoleSelectors: [], replyStreamingAttribute: '', messageIdAttrs: [], disabledControlSelectors: [], conversationLinkSelectors: [], continueButtonLabels: [], stoppedReplyLabels: [], failedReplyRetry: null, focus: null, nativeEdit: null, answerCharts: null, fileTurnPositionAttr: '', fileTurnPositionSelector: '', fileAssistantSelectors: [], fileUserTurnSelector: '', fileUserTurnFallbackSelector: '', fileUserTurnKeyAttr: '', fileUserTurnIdAttr: '', fileImagesMayUseNames: false, fileDuplicateNameSuffix: false, fileSplitNameCards: false, fileAttachmentCardSelector: '', fileDraftCardSelector: '', fileDraftIgnoreSelector: '', fileDraftImageSelector: '', fileSentImageSelector: '', fileDraftNameReferenceAttribute: '', fileUploadProgressSelector: '', fileComposerRootSelector: '', fileUploadMenuSelectors: [], fileLocalUploadSelector: '', fileLocalUploadLabels: [],
+        PAGE = { ...PAGE, computerUseRequests: false, computerPositionUserBoundary: false, computerReplyIgnoreSelectors: [], conversationPathPattern: '', newChatPathPattern: '', ignoreHiddenReplyNodes: false, assistantRoleSelectors: [], replyStreamingAttribute: '', messageIdAttrs: [], disabledControlSelectors: [], conversationLinkSelectors: [], syncVisibleConversationLinks: false, continueButtonLabels: [], stoppedReplyLabels: [], replyError: null, failedReplyRetry: null, focus: null, nativeEdit: null, answerCharts: null, fileTurnPositionAttr: '', fileTurnPositionSelector: '', fileAssistantSelectors: [], fileUserTurnSelector: '', fileUserTurnFallbackSelector: '', fileUserTurnKeyAttr: '', fileUserTurnIdAttr: '', fileImagesMayUseNames: false, fileDuplicateNameSuffix: false, fileSplitNameCards: false, fileAttachmentCardSelector: '', fileDraftCardSelector: '', fileDraftIgnoreSelector: '', fileDraftImageSelector: '', fileSentImageSelector: '', fileDraftNameReferenceAttribute: '', fileUploadProgressSelector: '', fileComposerRootSelector: '', fileUploadMenuSelectors: [], fileLocalUploadSelector: '', fileLocalUploadLabels: [],
+          fileGroupedUserTurns: null, fileApprovalDialogSelector: '',
           assistantReplyHasSections: false, assistantReplyAnnouncementPrefix: '', assistantThinkingPrefixPattern: '', assistantThinkingStatusPattern: '', ...selectors }
         assistantThinkingPrefix = selectors.assistantThinkingPrefixPattern ? new RegExp(selectors.assistantThinkingPrefixPattern) : null
         assistantThinkingStatus = selectors.assistantThinkingStatusPattern ? new RegExp(selectors.assistantThinkingStatusPattern) : null
@@ -7446,6 +7852,8 @@
         taskPromptInjected: state.taskPromptInjected,
         taskPromptGeneration: state.taskPromptGeneration
       })
+      if (PAGE.computerUseRequests && PAGE.focus?.composerModeChoice) sampleGeminiComputerMode()
+      if (PAGE.syncVisibleConversationLinks) scheduleVisibleHistorySync()
       scheduleRenderedAssistantHistory()
       return { ...state }
     },
@@ -7592,6 +8000,45 @@
         }
         return !current() ? 'cancelled' : focusSendFailureOf() ? 'stuck' : 'unknown'
       } finally { releaseFocusSendRetry(pending) }
+    },
+    async retryFocusReply(id, path, generation) {
+      if (!PAGE.replyError || path !== location.pathname || generation !== state.taskPromptGeneration ||
+        focusReplyError?.path !== path || focusReplyError.id !== id || !focusReplyError.allowRerun) return 'unavailable'
+      const composer = getComposer()
+      if (!composer) return 'unavailable'
+      if (state.programmatic || state.taskActive || state.awaitingReplySince || state.pendingQuestion || focusEditing ||
+        fileSend || findStopButton() || collapse(readComposer(composer)) || draftAttachmentEvidence()) return 'busy'
+      const failure = latestReplyError()
+      const button = failure?.id === id ? replyRerunButton(failure.node) : null
+      if (!button) return 'unavailable'
+
+      const pending = { path, generation }
+      focusReplyRerun = pending
+      state.programmatic = true
+      try {
+        pressButton(button)
+        const deadline = Date.now() + 3000
+        while (Date.now() < deadline) {
+          if (focusReplyRerun !== pending || location.pathname !== path || state.taskPromptGeneration !== generation) return 'cancelled'
+          const current = latestReplyError()
+          if (!current || current.id !== id || current.message !== failure.message) {
+            state.lastCommandMessageId = null
+            state.replyActionDetected = false
+            setReplyWaiting(Date.now(), 'reply-rerun')
+            state.taskActive = true
+            report({ event: 'reply-rerun', messageId: id, taskPromptGeneration: generation, pagePath: path, computerPageEpoch })
+            scheduleCheck()
+            return 'ok'
+          }
+          await new Promise(resolve => setTimeout(resolve, 120))
+        }
+        return 'unknown'
+      } finally {
+        if (focusReplyRerun === pending) {
+          focusReplyRerun = null
+          state.programmatic = false
+        }
+      }
     },
     async sendUser(text, expectedPath, options = null) {
       lastUserSendBlock = null
@@ -7763,7 +8210,8 @@
       if (!rules || !['read', 'model', 'effort'].includes(kind) || typeof token !== 'string' ||
         !/^[a-zA-Z0-9-]{1,80}$/.test(token) || (kind === 'read' ? value !== null : typeof value !== 'string' || value.length > 80)) return result('invalid', 'invalid-request')
       const composer = getComposer()
-      if (location.pathname !== expectedPath || !composer) return result('unavailable', 'page-unavailable')
+      const existingAiStudioMenu = rules.kind === 'aistudio' ? focusAiStudioModelMenu() : null
+      if (location.pathname !== expectedPath || (!composer && !existingAiStudioMenu)) return result('unavailable', 'page-unavailable')
       if (focusModeChanging || focusEditing || fileSend || state.programmatic || state.awaitingReplySince || state.pendingQuestion || findStopButton()) {
         return { ...result('busy', 'page-busy'), diagnostic: { stage: 'prepare', target: 'trigger', detail: 'page-busy', stepCount: 0 } }
       }
@@ -7797,7 +8245,7 @@
         return [nextOutcome, nextReason]
       }
       const clickDetail = (click, fallback = 'native-input-failed') =>
-        operation.lastFailure || click?.reason || click?.detailReason || (click?.dispatched === false ? 'native-click-not-dispatched' : fallback)
+        operation.lastFailure || click?.detailReason || click?.reason || (click?.dispatched === false ? 'native-click-not-dispatched' : fallback)
       const nativeInput = async (target, { fraction = null, validate = () => true, dismiss = false, hover = false } = {}) => {
         if (!target || !operation.current() || Date.now() >= deadline || operation.step >= 10) {
           operation.lastFailure = !target ? 'control-missing' : !operation.current() ? 'conversation-changed' : operation.step >= 10 ? 'step-limit' : 'target-not-ready'
@@ -7861,12 +8309,189 @@
       }
       focusModeChanging = operation
       let openedHere = false, openedEffortHere = false, outcome = 'unknown', reason = 'selection-unconfirmed'
+      let openedAiStudioMenu = null, openedAiStudioSettings = null
+      let aiStudioMenuCloseRequested = false, aiStudioEffortCloseRequested = false
+      // The settings panel and model drawer mount before their buttons can receive native clicks.
+      const clickAiStudioControl = async (getTarget, allowOffscreen = false) => {
+        const { ready } = await settleClickTarget(getTarget)
+        const target = getTarget()
+        if (allowOffscreen && ready?.detail === 'target-offscreen' && target && operation.current() &&
+          isVisibleElement(target) && !controlDisabled(target)) {
+          // The drawer keeps its category chips mounted in a horizontal strip.
+          // This fallback runs before any native input has been sent to the control.
+          operation.lastFailure = null
+          target.click()
+          return operation.current()
+        }
+        if (!target || !ready?.ok) {
+          operation.lastFailure = ready?.detail || (target ? 'target-not-ready' : 'control-missing')
+          return false
+        }
+        return nativeInput(target, { validate: () => getTarget() === target })
+      }
+      const dismissAiStudioMenu = async () => {
+        const menu = openedAiStudioMenu
+        if (!menu || focusAiStudioModelMenu() !== menu) return true
+        if (aiStudioMenuCloseRequested) return false
+        aiStudioMenuCloseRequested = true
+        const dismissed = () => focusAiStudioModelMenu() !== menu
+        const clicked = await clickAiStudioControl(() => dismissed() ? null : focusAiStudioControl(rules.closeMenuSelector, menu), true)
+        return dismissed() || (clicked && await waitFor(dismissed))
+      }
+      const dismissAiStudioEffort = async () => {
+        if (!openedEffortHere) return true
+        const { effortTrigger, effortMenu } = focusModelPickerParts() || {}
+        if (!effortTrigger) return false
+        const expanded = () => effortTrigger.getAttribute('aria-expanded') === 'true'
+        const sameTrigger = () => focusModelPickerParts()?.effortTrigger === effortTrigger
+        const ownsKeyboardFocus = () => effortTrigger.contains(document.activeElement) || effortMenu?.contains(document.activeElement)
+        if (expanded()) {
+          if (aiStudioEffortCloseRequested || !operation.current()) return false
+          aiStudioEffortCloseRequested = true
+          if (ownsKeyboardFocus()) {
+            if (!await nativeInput(effortTrigger, { dismiss: true, validate: () => sameTrigger() && ownsKeyboardFocus() })) return false
+          } else if (sameTrigger() && isVisibleElement(effortTrigger) && !controlDisabled(effortTrigger)) {
+            // A programmatic open can leave keyboard focus outside the combobox.
+            effortTrigger.click()
+          }
+          if (!await waitFor(() => !expanded(), 500)) return false
+        }
+        openedEffortHere = false
+        return true
+      }
+      const readAiStudioEffort = async model => {
+        const trigger = focusModelPickerParts()?.effortTrigger
+        if (!trigger || controlDisabled(trigger)) {
+          return kind === 'read' && !trigger ? ['ok', 'settings-read'] :
+            fail('unavailable', 'option-unavailable', 'locate', 'effort-menu', trigger ? 'target-disabled' : 'toggle-missing')
+        }
+        const sameTrigger = () => focusModelPickerParts()?.effortTrigger === trigger && focusModelSettingsOf().model === model
+        if (trigger.getAttribute('aria-expanded') !== 'true') {
+          if (!await clickAiStudioControl(() => sameTrigger() && trigger.getAttribute('aria-expanded') !== 'true' ? trigger : null, true)) {
+            return fail('unavailable', 'native-input-failed', 'open', 'effort-menu', clickDetail(operation.click))
+          }
+          openedEffortHere = true
+        }
+        if (!await waitFor(() => !!focusModelPickerParts()?.effortMenu)) {
+          return fail('unknown', 'menu-unavailable', 'locate', 'effort-menu', 'menu-not-mounted')
+        }
+        const options = () => focusAiStudioEffortOptions(focusModelPickerParts()?.effortMenu)
+        if (!await waitFor(() => options().length > 0)) {
+          return fail('unknown', 'menu-unavailable', 'locate', 'effort-menu', 'options-empty')
+        }
+        focusModelSettingsOf()
+        if (kind === 'read') return ['ok', 'settings-read']
+        const locate = () => options().find(option => option.value === value && !option.disabled)
+        const selected = locate()
+        if (!selected) return fail('unavailable', 'option-unavailable', 'locate', 'effort-option', 'option-missing')
+        if (selected.selected) return ['ok', 'selection-confirmed']
+        if (!await clickAiStudioControl(() => sameTrigger() ? locate()?.node : null, true)) {
+          return fail('unknown', 'native-input-failed', 'verify', 'effort-option', clickDetail(operation.click))
+        }
+        return await confirmed(() => {
+          const settings = focusModelSettingsOf()
+          return focusModelPickerParts()?.effortTrigger?.getAttribute('aria-expanded') === 'false' &&
+            settings.model === model && settings.effort === value
+        }) ? ['ok', 'selection-confirmed'] : fail('unknown', 'selection-unconfirmed', 'verify', 'effort-option', 'selection-unconfirmed')
+      }
       try {
         const perform = async () => {
+          if (rules.kind === 'aistudio') {
+            if (existingAiStudioMenu) {
+              // The user's filter and dialog stay as they are during a read.
+              return kind === 'read' && focusModelSettingsOf().model ? ['ok', 'settings-read'] :
+                fail('unavailable', 'control-missing', 'prepare', 'root-menu', 'target-not-ready')
+            }
+            const settings = PAGE.focus.runSettings
+            if (!focusAiStudioRunSettings()) {
+              const open = focusAiStudioControl(settings.openSelector)
+              if (!await nativeInput(open, { validate: () => !focusAiStudioRunSettings() &&
+                !focusAiStudioModelMenu() && focusAiStudioControl(settings.openSelector) === open })) {
+                return fail('unavailable', 'control-missing', 'open', 'trigger', clickDetail(operation.click))
+              }
+              if (!await waitFor(() => !!focusAiStudioRunSettings())) {
+                return fail('unknown', 'menu-unavailable', 'open', 'trigger', 'menu-not-mounted')
+              }
+              openedAiStudioSettings = focusAiStudioRunSettings()
+            }
+            focusModelSettingsOf()
+            focusAiStudioToolState()
+          }
           await waitFor(() => !!focusModelPickerParts())
           let parts = focusModelPickerParts()
           if (!parts || controlDisabled(parts.trigger)) {
             return fail('unavailable', 'control-missing', 'prepare', 'trigger', parts ? 'target-disabled' : 'control-missing')
+          }
+          if (rules.kind === 'aistudio') {
+            const model = focusModelSettingsOf().model
+            if (!model) return fail('unavailable', 'option-unavailable', 'locate', 'trigger', 'active-model-missing')
+            if (kind === 'model' && value === model) return ['ok', 'already-selected']
+            if (kind === 'effort') return readAiStudioEffort(model)
+            const effortAlreadyOpen = parts.effortTrigger?.getAttribute('aria-expanded') === 'true'
+            if (kind === 'model' && effortAlreadyOpen) return fail('busy', 'page-busy', 'prepare', 'effort-menu', 'page-busy')
+            const effortRead = kind === 'read' ? await readAiStudioEffort(model) : null
+            if (effortAlreadyOpen) return effortRead
+            if (!await dismissAiStudioEffort()) {
+              return fail('unknown', 'menu-close-unconfirmed', 'confirm', 'effort-menu', clickDetail(operation.click, 'menu-close-unconfirmed'))
+            }
+            if (!await clickAiStudioControl(() => focusAiStudioModelMenu() ? null : focusModelPickerParts()?.trigger, true)) {
+              return fail('unknown', 'native-input-failed', 'open', 'root-menu', clickDetail(operation.click))
+            }
+            if (!await waitFor(() => !!focusAiStudioModelMenu())) {
+              return fail('unknown', 'menu-unavailable', 'locate', 'root-menu', 'menu-not-mounted')
+            }
+            const menu = openedAiStudioMenu = focusAiStudioModelMenu()
+            await waitFor(() => !!focusAiStudioCategory(menu, 'Gemini'))
+            const choices = category => focusAiStudioModelMenu() === menu ? focusAiStudioModelOptions(menu, category) : []
+            const catalog = new Map((kind === 'model' ? focusModelCache.aistudioModels || [] : []).map(option => [option.value, option]))
+            let selectedCategory = null, observedOptions = false
+            for (const label of ['Gemini', 'Gemma']) {
+              const categoryOf = () => focusAiStudioModelMenu() === menu ? focusAiStudioCategory(menu, label) : null
+              const category = categoryOf()
+              if (!category) continue
+              if (category.getAttribute('aria-selected') !== 'true' && !await clickAiStudioControl(categoryOf, true)) {
+                if (kind === 'model') return fail('unavailable', 'menu-unavailable', 'locate', 'root-menu', clickDetail(operation.click))
+                continue
+              }
+              // Category selection can update before the previous rows are replaced.
+              const optionsOfCategory = () => choices(label).filter(option => option.value.startsWith(label.toLowerCase() + '-'))
+              if (!await confirmed(() => optionsOfCategory().length > 0)) continue
+              const options = optionsOfCategory()
+              observedOptions = true
+              for (const { value: id, label: name } of options) catalog.set(id, { value: id, label: name })
+              if (kind === 'model' && options.some(option => option.value === value)) {
+                selectedCategory = label
+                break
+              }
+            }
+            if (!observedOptions) {
+              return fail('unavailable', 'model-options-missing', 'locate', 'root-menu', 'model-options-missing')
+            }
+            focusModelCache.aistudioModels = [...catalog.values()]
+            if (kind === 'model') {
+              if (!selectedCategory) {
+                return fail('unavailable', 'option-unavailable', 'locate', 'model-option', 'option-missing')
+              }
+              const locate = () => choices(selectedCategory).find(option => option.value === value)?.title
+              if (!await clickAiStudioControl(locate, true)) {
+                return fail('unknown', 'native-input-failed', 'confirm', 'model-option', clickDetail(operation.click))
+              }
+              if (!await waitFor(() => focusAiStudioModelMenu() !== menu, 500) && !await dismissAiStudioMenu()) {
+                return fail('unknown', 'menu-close-unconfirmed', 'confirm', 'root-menu', clickDetail(operation.click, 'menu-close-unconfirmed'))
+              }
+              openedAiStudioMenu = null
+              if (!await confirmed(() => !focusAiStudioModelMenu() && !!focusModelPickerParts() && focusModelSettingsOf().model === value)) {
+                return fail('unknown', 'selection-unconfirmed', 'verify', 'model-option', 'selection-unconfirmed')
+              }
+              focusAiStudioToolState()
+              return ['ok', 'selection-confirmed']
+            }
+            if (!await dismissAiStudioMenu() || !await waitFor(() => !!focusModelPickerParts())) {
+              return fail('unknown', 'menu-close-unconfirmed', 'confirm', 'root-menu', 'menu-close-unconfirmed')
+            }
+            openedAiStudioMenu = null
+            focusModelSettingsOf()
+            return effortRead
           }
           if (parts.trigger.getAttribute('aria-expanded') !== 'true') {
             if (!await nativeInput(parts.trigger, { validate: () => focusModelPickerParts()?.trigger === parts.trigger })) {
@@ -8074,6 +8699,25 @@
       }
       finally {
         let closed = true, closingTarget = 'root-menu'
+        if (rules.kind === 'aistudio' && openedEffortHere && operation.current()) {
+          closingTarget = 'effort-menu'
+          closed = await dismissAiStudioEffort()
+        }
+        if (rules.kind === 'aistudio' && operation.current()) {
+          if (openedAiStudioMenu) closed = await dismissAiStudioMenu() && closed
+          if (openedAiStudioSettings && closed) {
+            // Angular hides the page behind the modal while it animates out.
+            await waitFor(() => focusAiStudioRunSettings() === openedAiStudioSettings ||
+              !!focusAiStudioControl(PAGE.focus.runSettings.openSelector), 500)
+            if (focusAiStudioRunSettings() === openedAiStudioSettings) {
+              const closeControl = () => !focusAiStudioModelMenu() && focusAiStudioRunSettings() === openedAiStudioSettings
+                ? focusAiStudioControl(PAGE.focus.runSettings.closeSelector, openedAiStudioSettings) : null
+              closed = await clickAiStudioControl(closeControl, true) && await waitFor(() => !focusAiStudioRunSettings())
+            } else {
+              closed = !!focusAiStudioControl(PAGE.focus.runSettings.openSelector)
+            }
+          }
+        }
         if (rules.kind === 'gemini' && !geminiTaskMode && (openedHere || openedEffortHere) && operation.current()) {
           const effort = geminiEffortParts()
           if (effort?.expanded) {
@@ -8132,25 +8776,58 @@
       const current = () => focusModeChanging === operation && location.pathname === operation.path &&
         state.taskPromptGeneration === operation.generation
       const locate = () => focusComposerModesOf().find(mode => mode.data.id === id)
-      let mode = locate()
-      if (!mode?.control || (!choice && mode.data.active === null)) return 'unavailable'
-      if (mode.data.disabled) return 'busy'
-      if (mode.data.active === active) return 'ok'
       if (choice && (collapse(readComposer(composer)) || draftAttachmentEvidence())) return 'busy'
-      focusModeChanging = operation
-      try {
-        pressButton(mode.control)
-        const deadline = Date.now() + 2000
-        let stable = 0
+      const settings = PAGE.focus.runSettings
+      const waitFor = async (predicate, timeout) => {
+        const deadline = Date.now() + timeout
         while (current() && Date.now() < deadline) {
+          if (predicate()) return true
           await new Promise(resolve => setTimeout(resolve, 80))
-          if (!current()) return 'cancelled'
-          mode = locate()
-          stable = mode?.data.active === active ? stable + 1 : 0
-          if (stable >= 2) return 'ok'
         }
-        return current() ? 'unknown' : 'cancelled'
-      } finally { if (focusModeChanging === operation) focusModeChanging = null }
+        return false
+      }
+      focusModeChanging = operation
+      let openedSettings = null, restored = true, outcome
+      try {
+        const change = async () => {
+          if (settings && !focusAiStudioToolsRoot()) {
+            const open = focusAiStudioControl(settings.openSelector)
+            if (!focusModelClickPoint(open).ok || focusAiStudioModelMenu()) return 'unavailable'
+            pressButton(open)
+            if (!await waitFor(() => !!focusAiStudioRunSettings(), 650)) return 'unknown'
+            openedSettings = focusAiStudioRunSettings()
+          }
+          const mode = locate()
+          if (!mode?.control || (!choice && mode.data.active === null)) return 'unavailable'
+          if (mode.data.disabled) return 'busy'
+          if (mode.data.active === active) return 'ok'
+          if (settings && !focusModelClickPoint(mode.control).ok) return 'unavailable'
+          pressButton(mode.control)
+          let stable = 0
+          return await waitFor(() => {
+            stable = locate()?.data.active === active ? stable + 1 : 0
+            return stable >= 2
+          }, settings ? 1400 : 2000) ? 'ok' : 'unknown'
+        }
+        outcome = await change()
+      } finally {
+        if (current()) {
+          if (settings) {
+            focusModelSettingsOf()
+            focusAiStudioToolState()
+          }
+          if (openedSettings && focusAiStudioRunSettings() === openedSettings) {
+            const close = focusAiStudioControl(settings.closeSelector, openedSettings)
+            restored = focusModelClickPoint(close).ok
+            if (restored) {
+              pressButton(close)
+              restored = await waitFor(() => !focusAiStudioRunSettings(), 650)
+            }
+          }
+        } else outcome = 'cancelled'
+        if (focusModeChanging === operation) focusModeChanging = null
+      }
+      return outcome === 'ok' && !restored ? 'unknown' : outcome
     },
 
     /** Replay only the file link the user selected, through the page's existing authenticated handler. */
@@ -8498,8 +9175,8 @@
       pendingNativeExpand = null
       return { outcome: 'done' }
     },
-    /** Read-only view data. User text is exposed only through the scoped recovery read above. */
-    compactionSnapshot(marker, fileName) {
+    /** Read the worker reply, optionally rerunning a refused reply for the owned request. */
+    compactionSnapshot(marker, fileName, retryPath) {
       if (typeof marker !== 'string' || !/^W2T_(?:COMPACT|HANDOFF)_[0-9a-f]{32}$/.test(marker) ||
           !['source.md', 'summary.md'].includes(fileName)) return null
       const users = fileUserTurns().filter(isVisibleElement).sort((a, b) =>
@@ -8507,14 +9184,36 @@
       const user = users.at(-1)
       const latest = latestReplyNode(queryAllAssistant())
       const follows = !!latest && (!user || !!(user.compareDocumentPosition(latest) & Node.DOCUMENT_POSITION_FOLLOWING))
+      const files = [{ fileName, mimeType: 'text/markdown' }]
+      const rows = queryAllMessages()
+      const grouped = PAGE.fileGroupedUserTurns
       // A folded prompt can hide the marker visually while keeping it in its user row.
-      const requestFound = users.some(row => String(row.textContent || '').includes(marker) &&
-        turnShowsFiles(row, [{ fileName, mimeType: 'text/markdown' }]))
-      const answer = follows && isAssistantTurn(latest) ? readReplyMarkdown(latest) || readReplyText(latest) : ''
+      const hasMarker = row => !!row && String(row.textContent || '').includes(marker)
+      let requestFound = users.some(row => hasMarker(row) && turnShowsFiles(row, files))
+      if (grouped) {
+        // AI Studio stores the attachment and the caption in adjacent User rows.
+        const prior = rows[rows.indexOf(user) - 1]
+        requestFound = hasMarker(user) && (turnShowsFiles(user, files) ||
+          (!!prior?.matches(PAGE.fileUserTurnSelector) && isVisibleElement(prior) &&
+            !groupedFileCaption(prior, grouped) && turnShowsFiles(prior, files)))
+      }
+      const failure = PAGE.replyError && latestReplyError()
+      const ownedFailure = failure && (!user || !!(user.compareDocumentPosition(failure.node) & Node.DOCUMENT_POSITION_FOLLOWING))
+      let retryAfterMs
+      if (ownedFailure && grouped && requestFound && state.compactionWorker && retryPath === location.pathname && !state.programmatic) {
+        if (compactionReplyRetry?.marker !== marker || compactionReplyRetry?.path !== retryPath) {
+          compactionReplyRetry = { marker, path: retryPath, count: 0, errorAt: 0, pressedAt: 0, missing: false }
+        }
+        if (retryFailedReply(failure.node, compactionReplyRetry)) retryAfterMs = compactionReplyRetry.delayMs
+      }
+      const sendFailure = focusSendFailureOf()
+      const answer = !ownedFailure && follows && isAssistantTurn(latest) ? readReplyMarkdown(latest) || readReplyText(latest) : ''
       return { path: location.pathname, ready: !!getComposer(), nativeDraft: !!getComposer() && !!collapse(readComposer(getComposer())),
-        generating: focusGenerationState(), requestFound, hasHistory: queryAllMessages().length > 0,
+        generating: focusGenerationState(), requestFound, hasHistory: rows.length > 0,
         replyId: follows && latest ? turnKeyOf(latest) : '', answer: answer.slice(0, 250000),
-        cutOff: !!latest && !!findContinueButton(latest), sendFailure: !!focusSendFailureOf(),
+        cutOff: !!latest && !!findContinueButton(latest), sendFailure: !!sendFailure || (!!ownedFailure && retryAfterMs === undefined),
+        failureMessage: ownedFailure && retryAfterMs === undefined ? failure.message : sendFailure?.data?.message,
+        retryAfterMs,
         oversized: answer.length > 250000, geminiRefusal: !!answer && isGeminiRefusal(answer, latest) }
     },
     /** Empty the composer before the compaction request; true once it reads back empty. */
@@ -8544,20 +9243,23 @@
         focusGenerationState() === 'idle' && !collapse(readComposer(composer)) && !draftAttachmentEvidence() &&
         !hasDraftImageAttachment() && !focusSendFailureOf() && !(editor && queryAll([editor]).some(isVisibleElement))
     },
-    focusSnapshot(savedGeminiMode) {
+    focusSnapshot(savedGeminiMode, readAiStudioDisclosures = false) {
       // Every page-specific read below comes from the platform's measured focus rules.
       const rules = PAGE.focus || { reasoningSelectors: [] }
       const composer = getComposer()
       const sendFailure = focusSendFailureOf()?.data ?? null
-      const composerModes = rules.composerModes ? focusComposerModesOf(composer).map(mode => mode.data) : undefined
+      const pageModes = rules.composerModes && !rules.runSettings ? focusComposerModesOf(composer).map(mode => mode.data) : undefined
       const savedMode = savedGeminiMode && savedGeminiMode.conversationId === location.pathname.split('/')[2] ? savedGeminiMode.mode : undefined
-      const chosenMode = rules.composerModeChoice ? focusGeminiComposerMode(composerModes ?? [], savedMode) : undefined
+      const chosenMode = rules.composerModeChoice ? focusGeminiComposerMode(pageModes ?? [], savedMode) : undefined
       const modelSettings = rules.modelSettings ? focusModelSettingsOf(chosenMode) : undefined
+      const composerModes = rules.runSettings ? focusAiStudioToolState() : pageModes
       // The model cache can carry the confirmed home mode through the first send.
       const composerMode = chosenMode ?? (rules.composerModeChoice && new RegExp(rules.composerModeChoice.conversationPathPattern).test(location.pathname)
         ? focusModelCache?.composerMode : undefined)
       const modelControl = rules.modelSettings ? focusModelPickerParts() : null
-      const modelSettingsReady = rules.modelSettings ? !!modelControl && !controlDisabled(modelControl.trigger) : undefined
+      const settingsOpener = rules.runSettings && !modelControl ? focusAiStudioControl(rules.runSettings.openSelector) : null
+      const modelSettingsReady = rules.modelSettings ? (modelControl ? !controlDisabled(modelControl.trigger) :
+        !!settingsOpener && !controlDisabled(settingsOpener)) : undefined
       const rendered = new Map()
       const markdownOf = node => {
         if (!rendered.has(node)) rendered.set(node, readReplyMarkdown(node))
@@ -8639,14 +9341,7 @@
         // Gemini also puts ordinary HTML ids on controls inside the group.
         if (last && followsNewestUser(last) && !rows.some(row => last.contains(row) && messageIdOf(row))) pending = last
       }
-      // Reasoning in turns of their own (AI Studio): the ones after the newest user row and before
-      // the reply belong to it; with no reply row yet, the newest one is the reply in progress.
-      const userRows = rules.reasoningTurnSelector && rules.userTurnSelector ? queryAll([rules.userTurnSelector]) : []
-      const reasoningTurnsBefore = (target) => {
-        const user = userRows.filter(row => row.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_FOLLOWING).at(-1)
-        return queryAll([rules.reasoningTurnSelector]).filter(turn => (turn.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_FOLLOWING) &&
-          (!user || (user.compareDocumentPosition(turn) & Node.DOCUMENT_POSITION_FOLLOWING)))
-      }
+      const aiStudioTurns = rules.reasoningTurnSelector ? aiStudioFocusTurns(rules) : null
       if (!node && !pending && focusReplyPosition === null && rules.reasoningTurnSelector) {
         const last = queryAll([rules.reasoningTurnSelector]).filter(isVisibleElement).at(-1)
         if (last && followsNewestUser(last)) pending = last
@@ -8660,8 +9355,8 @@
           (node && rules.thinkingDisclosure && typeof focusDisclosureProgressOf === 'function'
             ? focusDisclosureProgressOf(node, rules.thinkingDisclosure, generating) : null)
         const ownParts = buildReplyParts(node, answer, reasoningRoot, progress, rules)
-        const parts = node && rules.reasoningTurnSelector
-          ? [...reasoningTurnsBefore(node).flatMap(turn => buildReplyParts(null, null, turn, null, rules)), ...ownParts].slice(0, 50)
+        const parts = aiStudioTurns
+          ? aiStudioReplyParts(node || pending, ownParts, rules, aiStudioTurns)
           : ownParts
         // Claude's streaming turn can hold only thinking/search status before its answer mounts.
         // Once settled, the whole-turn fallback also covers replies consisting only of code.
@@ -8672,12 +9367,30 @@
           scheduleAutoExpandThinking(node, 150)
         }
       }
+      // The latest reply may be a follow-up after a terminal command. Read
+      // rendered older responses by native ID so their thoughts can still be
+      // attached to the command cycle when the user opens the focus view later.
+      const aiStudioReplies = aiStudioTurns ? rows.filter(isVisibleElement).slice(-12) : null
+      const aiStudioReasoning = aiStudioReplies?.flatMap(row => {
+        const sourceMessageId = messageIdOf(row)
+        if (!sourceMessageId) return []
+        const parts = row === node ? reply?.parts || [] : aiStudioReplyParts(row,
+          buildReplyParts(null, replyRootOf(row), row, null, rules), rules, aiStudioTurns)
+        const renderedText = focusReasoningMarkdown(parts)
+        const cachedText = aiStudioThinkingByReply.get(JSON.stringify([location.pathname, sourceMessageId])) || ''
+        const text = renderedText.length >= cachedText.length ? renderedText : cachedText
+        return text ? [{ sourceMessageId, text }] : []
+      })
+      if (readAiStudioDisclosures && generating === 'idle' && aiStudioReplies?.length) {
+        scheduleAiStudioThinkingRead(aiStudioReplies, rules, aiStudioTurns)
+      }
       const geminiProgress = progressRules ? [...progressByReply].flatMap(([sourceMessageId, { progress }]) =>
         progress.active ? [] : [{ sourceMessageId, progress }]) : undefined
       const historyDraft = !!rules.edit && queryAll([rules.edit.editorSelector]).some(isVisibleElement)
       return { path: location.pathname, ready: !!composer, nativeDraft: historyDraft || (!!composer && collapse(readComposer(composer)) !== ''),
-        waiting: state.awaitingReplySince !== 0 || state.programmatic, generating, reply, smartReplies, geminiProgress, composerModes, composerMode, modelSettings, modelSettingsReady, sendFailure,
-        replyRetry: focusReplyRetryOf() }
+        waiting: state.awaitingReplySince !== 0 || state.programmatic, generating, reply, smartReplies, geminiProgress, aiStudioReasoning, composerModes, composerMode, modelSettings, modelSettingsReady, sendFailure,
+        ...(PAGE.replyError ? { replyError: focusReplyErrorOf() } : {}),
+        replyRetry: PAGE.failedReplyRetry ? focusReplyRetryOf() : null }
     },
 
     async recoverCommand(token, generation, allowSend, manual = false, expectedMessageId = null) {

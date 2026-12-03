@@ -109,7 +109,9 @@ function fixture(nodes, page = CLAUDE_PAGE) {
     querySelectorAll(selector) { refreshPositions(); return body.querySelectorAll(selector) },
     querySelector(selector) { return this.querySelectorAll(selector)[0] || null }
   }
-  new Script(interceptorSource).runInNewContext({
+  const instrumented = interceptorSource.replace('window[STATE_KEY] = {',
+    'window.__readComputer = { readComputerText, computerBaselineOf, computerTurnIsNew, extractComputerRequest };\nwindow[STATE_KEY] = {')
+  new Script(instrumented).runInNewContext({
     window, document,
     location,
     Element: ElementFixture,
@@ -126,7 +128,7 @@ function fixture(nodes, page = CLAUDE_PAGE) {
   const controller = window.__cmdTerminalInterceptor
   controller.configure({ enabled: true, page })
   return {
-    controller, events,
+    controller, events, computer: window.__readComputer,
     navigate(path) { location.pathname = path },
     observation: () => observationOptions,
     commands: () => events.filter((event) => event.event === 'command'),
@@ -153,6 +155,40 @@ function fixture(nodes, page = CLAUDE_PAGE) {
     }
   }
 }
+
+test('Claude separates preceding narration from the final desktop request and rejects multiple requests', () => {
+  const request = actions => JSON.stringify({ type: 'computer', version: 1, action: actions })
+  const code = raw => element('pre', {}, [element('code', {}, raw)])
+  const section = content => element('div', { 'data-perf-reply-text': '' }, content)
+  const reply = content => element('div', { 'data-testid': 'assistant-message' }, content)
+  const raw = request('list_windows')
+  const f = fixture([])
+  const input = f.computer.readComputerText(reply([section('查看桌面窗口'), section([code(raw)])]))
+  assert.equal(input, raw)
+  const multiple = f.computer.readComputerText(reply([section([code(raw)]), section([code(request('capture_screen'))])]))
+  assert.equal(f.computer.extractComputerRequest(multiple).issue, 'ambiguous-request')
+  const noSection = reply([element('span', { class: 'sr-only' }, 'Claude responded:'), code(raw)])
+  assert.equal(f.computer.readComputerText(noSection), raw)
+  const hidden = section([code(raw)])
+  hidden.rendered = false
+  assert.equal(f.computer.readComputerText(reply([hidden])), '')
+})
+
+test('Claude desktop requests require the newest assistant row after a user row created by this send', () => {
+  const row = (position, node) => element('div', { 'data-testid': 'transcript-row', 'data-rs-index': String(position) }, [node])
+  const oldUser = row(7, element('div', { 'data-testid': 'user-message' }, '先前问题'))
+  const previous = row(8, codeReply())
+  const f = fixture([oldUser, previous], { ...CLAUDE_PAGE, computerUseRequests: true })
+  const wait = { baseline: f.computer.computerBaselineOf() }
+  const reply = codeReply(), next = row(10, reply)
+  f.replaceNodes([previous, next])
+  assert.equal(f.computer.computerTurnIsNew(reply, wait), false, 'a recycled position alone is insufficient')
+  const newUser = row(9, element('div', { 'data-testid': 'user-message' }, '新问题'))
+  f.replaceNodes([previous, newUser, next])
+  assert.equal(f.computer.computerTurnIsNew(reply, wait), true)
+  f.replaceNodes([previous, newUser, next, row(11, codeReply())])
+  assert.equal(f.computer.computerTurnIsNew(reply, wait), false)
+})
 
 test('Claude code-only JSON is detected without its usual answer font class', () => {
   const command = "printf '%s\\n' 'hello'; uname -a"

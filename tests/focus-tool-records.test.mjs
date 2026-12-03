@@ -19,7 +19,7 @@ function load(path, dependencies = {}, globals = {}) {
   return exports
 }
 const shared = load('../src/shared/focus-chat.ts')
-const prompts = load('../src/shared/tool-prompts.ts', { './types': { fileReadingPlatform: () => ({}) } })
+const prompts = load('../src/shared/tool-prompts.ts', { './types': { supportsToolPrompts: () => true } })
 const scheduled = load('../src/shared/scheduled-tasks.ts')
 const { FocusChat } = load('../src/main/focus-chat.ts', { 'node:crypto': { randomUUID }, '../shared/focus-chat': shared })
 const { ToolPromptReads } = load('../src/main/tool-prompt-reads.ts', { '../shared/tool-prompts': prompts })

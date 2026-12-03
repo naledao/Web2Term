@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { DeepSeekQuestionError, selectionQuestionConversation, selectionQuestionPrompt, supportsSelectionQuestion } from '../shared/deepseek-question'
+import { DeepSeekQuestionError, isQuestionChatHome, selectionQuestionConversation, selectionQuestionPrompt, supportsSelectionQuestion } from '../shared/deepseek-question'
 import type { SelectionQuestionDraft, QuestionChatAction, QuestionChatState } from '../shared/deepseek-question'
 import { questionPageCall, writeQuestionLog } from './question-chat-page'
 import { QuestionChat } from './question-chat'
@@ -10,6 +10,8 @@ import type { AppTheme } from '../shared/types'
 import type { ChatPlatform } from '../shared/platforms'
 import type { BrowserWindow } from 'electron'
 import type { QuestionChatSender } from './question-chat'
+
+const TEMPORARY_SELECTION_MESSAGE = 'AI Studio 临时对话暂不支持选区追问。可从右侧打开侧边聊天后，手动粘贴选区提问。'
 
 export class SelectionQuestion {
   readonly reportTag: string
@@ -117,7 +119,9 @@ export class SelectionQuestion {
    */
   async askFromFocus(draft: Omit<SelectionQuestionDraft, 'sourcePath'>): Promise<string> {
     if (this.active) return '上一个提问仍在整理，请稍候。'
-    const source = selectionQuestionConversation(this.platform.id, this.contents.getURL())
+    const url = this.contents.getURL()
+    const source = selectionQuestionConversation(this.platform.id, url)
+    if (!source && this.platform.id === 'aistudio' && isQuestionChatHome(this.platform.id, url)) return TEMPORARY_SELECTION_MESSAGE
     if (!source) return '当前页面不是可追问的会话，请等待会话打开后重试。'
     let failure = ''
     const opened = await this.open(async () => ({ ...draft, sourcePath: source.path }), async (message, pending) => {
@@ -138,8 +142,12 @@ export class SelectionQuestion {
     let timedOut = false
     controller.signal.addEventListener('abort', () => { timedOut = this.active === controller }, { once: true })
     try {
-      const source = selectionQuestionConversation(platformId, this.contents.getURL())
+      const url = this.contents.getURL()
+      const source = selectionQuestionConversation(platformId, url)
       const draft = await readDraft()
+      if (draft && !source && platformId === 'aistudio' && isQuestionChatHome(platformId, url) && this.contents.getURL() === url) {
+        throw new DeepSeekQuestionError('temporary-source', TEMPORARY_SELECTION_MESSAGE)
+      }
       if (!source || !draft || draft.sourcePath !== source.path ||
           !['selectedText', 'question', 'answerText'].every(key => typeof draft[key as keyof SelectionQuestionDraft] === 'string') ||
           !draft.question.trim() || !draft.selectedText.trim() || draft.question.length > 20000 ||

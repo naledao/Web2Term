@@ -1,17 +1,8 @@
 /**
  * Google AI Studio 专注对话接入探针（用户运行、用户操作，智能体只读日志）。
  *
- * 要回答的问题，按顺序：
- *   1. 嵌入视图里能不能进到 aistudio.google.com 的对话页：登录跳转、地区限制、服务条款弹窗、
- *      Drive 授权弹窗分别落在哪一跳。真实应用不拦页面自己的导航，但 window.open 一律交给
- *      系统浏览器（src/main/embed.ts），所以 POPUP 行是要特别看的。
- *   2. 进得去之后，专注对话需要的每一块读什么：输入框、发送/停止控件、Enter 与 Ctrl+Enter
- *      哪个真正发送、每轮的元素和稳定 id、思考块、生成中信号、模型选择与运行设置、附件入口、
- *      主题、URL 形状（新对话 → 已保存对话的跳转）。
- *   3. 生成请求在网络层长什么样（只记主机、路径形状、状态码和次数）。
- *   4. 第三轮：GenerateContent 成功和 403 到底差在哪。用 DevTools 协议的 Network 域抓
- *      生成请求和 waa 校验请求：请求头名字和长度、请求体结构（类型和长度）、响应状态、
- *      403 的错误正文；页面记录发送前的鼠标/键盘活动次数和焦点。PROBE_NET_CAPTURE=0 关闭。
+ * 默认用 Web2Term 的嵌入方式采集附件、模型与工具、回答内容、历史与临时对话。
+ * 日志包含页面结构、请求状态和白名单内的上传协议字段。旧的登录和 403 对照模式仍可显式开启。
  *
  * 运行（项目根目录 PowerShell）：
  *   .\node_modules\electron\dist\electron.exe .\tools\diag\aistudio-focus-probe.cjs
@@ -23,13 +14,13 @@
  *   - 对话正文、输入内容、文件名一律不落日志；只记长度、结构和界面控件自身的短标签。
  *   - Cookie 只记名字、长度、过期类型；登录页 URL 只记 origin + path。
  *   - 对话 id 等长标识只记形状和本次运行内的编号（ref-N），不记原值。
- *   - 抓包时请求体、成功响应只记结构：字符串换成 <s 长度> / <tok 长度 字符集>，不记文字；
+ *   - 显式开启 PROBE_NET_CAPTURE=1 时，请求体、成功响应只记结构，字符串换成长度和字符集；
  *     Authorization 只记方案名和时间戳与本机时钟的差；Cookie 只记名字和长度。
  *     只有 4xx/5xx 的错误正文原样记（去掉邮箱和长令牌），那是服务端的报错，不是对话内容。
  *   - 每个 session 只注册一次 onBeforeSendHeaders（Electron 只有一个槽位）。
  *   - 日志用 appendFileSync 同步追加到 %TEMP%\gpt-login-diag\，不落仓库。
  */
-const { app, BrowserWindow, Menu, ipcMain, session } = require('electron')
+const { app, BrowserWindow, WebContentsView, Menu, ipcMain, session, shell } = require('electron')
 const fs = require('node:fs')
 const path = require('node:path')
 const vm = require('node:vm')
@@ -45,14 +36,26 @@ if (!profile || !fs.existsSync(profile)) throw new Error('未找到 Web2Term 资
 app.setPath('userData', profile)
 app.setPath('sessionData', profile)
 
-/*
- * 默认复用 Gemini 的分区：同一个 Google 账号，应用里 Gemini 已登录时这里通常直接是登录态，
- * 不必在嵌入视图里再走一次 Google 登录。要单独验证「新分区能否登录」，设
- * PROBE_PARTITION=persist:aistudio。
- */
-const PARTITION = process.env.PROBE_PARTITION || 'persist:gemini'
-// 默认直连，不走代理。需要时用 PROBE_PROXY 指定代理地址，或设为 system 使用系统代理。
-const PROXY = process.env.PROBE_PROXY || 'direct'
+const PARTITION = process.env.PROBE_PARTITION || 'persist:aistudio'
+const INLINE_GOOGLE_POPUPS = process.env.PROBE_INLINE_GOOGLE_POPUPS === '1'
+
+function loadProbeProxy() {
+  const override = process.env.PROBE_PROXY?.trim()
+  if (override) return { rules: override, source: 'override' }
+  const filename = path.join(profile, 'conversations.db')
+  if (!fs.existsSync(filename)) return { rules: 'direct', source: 'no-settings-db' }
+  // Same key precedence as Web2Term. This probe only reads the settings table.
+  const { DatabaseSync } = require('node:sqlite')
+  const db = new DatabaseSync(filename, { readOnly: true })
+  try {
+    const setting = db.prepare('SELECT value FROM settings WHERE key = ?')
+    const current = setting.get('embedProxy:aistudio')
+    if (current) return { rules: current.value || 'direct', source: 'aistudio-setting' }
+    const hasPlatformSettings = ['chatgpt', 'deepseek', 'gemini', 'claude'].some(id => setting.get(`embedProxy:${id}`))
+    const legacy = hasPlatformSettings ? undefined : setting.get('embedProxy')?.value
+    return { rules: legacy || 'direct', source: legacy ? 'legacy-setting' : 'default' }
+  } finally { db.close() }
+}
 /*
  * 默认与 embed.ts 一致，只在新导航时切换页面 UA。
  * PROBE_UA_ON_REDIRECT=1：重定向进 Google 登录主机时也切换，用来验证第一轮"首次登录被拒"的解释。
@@ -64,10 +67,9 @@ const UA_ON_REDIRECT = process.env.PROBE_UA_ON_REDIRECT === '1'
  */
 const CHROME_OBJECT = process.env.PROBE_CHROME_OBJECT === '1'
 /*
- * 第三轮：默认开着 CDP Network 抓包（只开 Network 域，不开 Runtime，页面脚本看不到调试器）。
- * PROBE_NET_CAPTURE=0 关掉，用来对照挂调试器本身会不会改变 403 的比例。
+ * 只有专门诊断 403 时才打开 CDP Network。日常结构采集用 Electron 的 webRequest 观察事件。
  */
-const NET_CAPTURE = process.env.PROBE_NET_CAPTURE !== '0'
+const NET_CAPTURE = process.env.PROBE_NET_CAPTURE === '1'
 
 app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled')
 
@@ -156,6 +158,7 @@ const chromeMajor = chromeVersion.split('.')[0]
 const osToken = process.platform === 'win32' ? 'Windows NT 10.0; Win64; x64'
   : process.platform === 'darwin' ? 'Macintosh; Intel Mac OS X 10_15_7' : 'X11; Linux x86_64'
 const CHROME_UA = `Mozilla/5.0 (${osToken}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromeVersion} Safari/537.36`
+const PAGE_CHROME_UA = process.env.EMBED_USER_AGENT ?? CHROME_UA
 const FIREFOX_UA = `Mozilla/5.0 (${process.platform === 'win32' ? 'Windows NT 10.0; Win64; x64' : process.platform === 'darwin' ? 'Macintosh; Intel Mac OS X 10.15' : 'X11; Linux x86_64'}; rv:140.0) Gecko/20100101 Firefox/140.0`
 const CHROME_BRANDS = `"Google Chrome";v="${chromeMajor}", "Chromium";v="${chromeMajor}", "Not(A:Brand";v="24"`
 const CHROME_FULL_VERSION_LIST = `"Google Chrome";v="${chromeVersion}", "Chromium";v="${chromeVersion}", "Not(A:Brand";v="24.0.0.0"`
@@ -240,14 +243,44 @@ function installIdentity(ses) {
       log('IDENTITY', { kind: 'chrome', mode: IDENTITY, host: hostOf(details.url), brands: IDENTITY === 'app' ? CHROME_BRANDS : '(not rewritten)' })
     }
     callback({ requestHeaders: headers })
+    observeUploadRequest(details, headers)
   })
 }
 
 /* ---------- 网络：只记主机、路径形状、状态、次数 ---------- */
 const netCounts = new Map()
+const pendingUploads = new Set()
+let uploadTraceCount = 0
+let assetTraceCount = 0
+
+function observeUploadRequest(details, headers) {
+  if (uploadTraceCount >= 100 || !['POST', 'PUT', 'PATCH'].includes(details.method) ||
+    !/(^|\.)(google\.com|googleapis\.com|googleusercontent\.com)$/.test(hostOf(details.url))) return
+  const names = Object.fromEntries(Object.entries(headers).map(([key, value]) => [key.toLowerCase(), value]))
+  const protocol = String(names['x-goog-upload-protocol'] || '').trim().toLowerCase()
+  const commands = String(names['x-goog-upload-command'] || '').toLowerCase().split(',').map(value => value.trim())
+    .filter(value => ['start', 'upload', 'finalize', 'query', 'cancel'].includes(value))
+  const supportedProtocol = ['resumable', 'multipart', 'raw'].includes(protocol) ? protocol : null
+  if (!supportedProtocol && !commands.length) return
+  uploadTraceCount += 1
+  pendingUploads.add(details.id)
+  log('UPLOAD-REQUEST', { request: details.id, method: details.method, protocol: supportedProtocol, commands, ...urlShape(details.url) })
+}
+
 function installNetwork(ses) {
   const filter = { urls: ['*://*.google.com/*', '*://*.googleapis.com/*', '*://*.gstatic.com/*', '*://*.googleusercontent.com/*'] }
+  const asset = (details, result) => {
+    if (!['script', 'stylesheet'].includes(details.resourceType)) return false
+    if (assetTraceCount < 100 || result.error || result.status >= 400) {
+      assetTraceCount += 1
+      const { origin, path: assetPath } = urlShape(details.url)
+      log('NET-ASSET', { origin, path: assetPath, type: details.resourceType, ...result })
+    }
+    return true
+  }
   ses.webRequest.onCompleted(filter, details => {
+    if (pendingUploads.delete(details.id)) log('UPLOAD-RESULT', { request: details.id, status: details.statusCode })
+    if (asset(details, { status: details.statusCode, fromCache: details.fromCache })) return
     const type = details.resourceType
     const interesting = type === 'mainFrame' || type === 'subFrame' || type === 'xhr' || details.statusCode >= 400
     if (!interesting) return
@@ -268,6 +301,8 @@ function installNetwork(ses) {
     }
   })
   ses.webRequest.onErrorOccurred(filter, details => {
+    if (pendingUploads.delete(details.id)) log('UPLOAD-RESULT', { request: details.id, error: details.error })
+    if (asset(details, { error: details.error })) return
     if (!['mainFrame', 'subFrame', 'xhr'].includes(details.resourceType)) return
     log('NET-ERROR', { host: hostOf(details.url), path: urlShape(details.url).path, type: details.resourceType, error: details.error })
   })
@@ -546,7 +581,7 @@ async function reportCookies(ses) {
 /** 被动记录用户操作。只记类型、修饰键、长度和控件自身的短标签。 */
 function installAiStudioRecorder() {
   if (globalThis.__w2tAiStudio) return false
-  const state = { events: [], seq: 0, mutations: 0, dropped: 0, lastInputPush: 0, lastMutations: -1, lastFull: 0 }
+  const state = { events: [], seq: 0, mutations: 0, dropped: 0, lastInputPush: 0, lastMutations: -1, lastFull: 0, fileNames: new Set() }
   globalThis.__w2tAiStudio = state
   const TOKEN = /^[a-z_][a-z0-9_-]{0,79}$/i
   const EDITOR = 'textarea, [contenteditable=""], [contenteditable="true"], [role="textbox"]'
@@ -554,13 +589,30 @@ function installAiStudioRecorder() {
   const TURN = 'ms-chat-turn, [data-turn-role], .chat-turn-container'
   const OVERLAY = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], mat-dialog-container, .cdk-overlay-pane'
   const squash = value => String(value == null ? '' : value).replace(/\s+/g, ' ').trim()
-  const short = (value, max) => { const text = squash(value); return !text ? '' : text.length <= max ? text : { chars: text.length } }
+  const rememberFiles = files => { for (const file of files || []) if (file.name && state.fileNames.size < 48) state.fileNames.add(file.name) }
+  const short = (value, max) => {
+    let text = squash(value)
+    for (const name of state.fileNames) {
+      const normalized = squash(name)
+      if (normalized) text = text.replaceAll(normalized, '«file»')
+    }
+    return !text ? '' : text.length <= max ? text : { chars: text.length }
+  }
   const push = (type, detail) => {
     if (state.events.length >= 200) { state.dropped += 1; return 0 }
     state.seq += 1
     state.events.push({ seq: state.seq, ms: Date.now(), type, ...detail })
     return state.seq
   }
+  addEventListener('error', event => {
+    const element = event.target
+    if (element instanceof Element && ['script', 'link'].includes(element.localName)) {
+      const source = element.getAttribute(element.localName === 'script' ? 'src' : 'href')
+      let host = null
+      try { if (source) host = new URL(source, location.href).hostname } catch {}
+      push('asset-error', { tag: element.localName, host })
+    }
+  }, true)
   const elementOf = node => node instanceof Element ? node : node && node.parentElement
   const region = el => !el ? 'none' : el.closest(OVERLAY) ? 'overlay' : el.closest(TURN) ? 'turn' : el.closest(EDITOR) ? 'editor'
     : el.closest('nav, [role="navigation"], aside') ? 'nav' : 'page'
@@ -610,7 +662,7 @@ function installAiStudioRecorder() {
     const el = elementOf(event.target)
     const hit = el && el.closest(CONTROL)
     if (!hit) return
-    push('click', control(hit))
+    push('click', { ...control(hit), trusted: event.isTrusted })
     if (hit.closest('ms-run-button')) pushActivity('run-button', event.isTrusted)
   }, true)
   addEventListener('input', event => {
@@ -623,6 +675,7 @@ function installAiStudioRecorder() {
     const el = elementOf(event.target)
     if (!el || !el.matches('input[type="file"]')) return
     const files = [...(el.files || [])]
+    rememberFiles(files)
     push('file-input', { count: files.length, totalBytes: files.reduce((sum, file) => sum + file.size, 0),
       exts: files.map(file => ((/\.[a-z0-9]{1,8}$/i.exec(file.name) || [''])[0]).toLowerCase()), accept: short(el.getAttribute('accept'), 80),
       host: host(el.parentElement) })
@@ -630,9 +683,11 @@ function installAiStudioRecorder() {
   addEventListener('paste', event => {
     const editor = elementOf(event.target) && elementOf(event.target).closest(EDITOR)
     const data = event.clipboardData
+    rememberFiles(data?.files)
     push('paste', { inEditor: !!editor, types: data ? [...data.types].slice(0, 6) : [], files: data ? data.files.length : 0 })
   }, true)
   addEventListener('drop', event => {
+    rememberFiles(event.dataTransfer?.files)
     push('drop', { files: event.dataTransfer ? event.dataTransfer.files.length : 0, region: region(elementOf(event.target)) })
   }, true)
   addEventListener('toggle', event => {
@@ -665,11 +720,16 @@ function aiStudioSnapshot(force) {
   const OVERLAY = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], mat-dialog-container, .cdk-overlay-pane'
   const LABEL_ATTRS = new Set(['aria-label', 'placeholder', 'title', 'mattooltip', 'aria-description'])
   const ATTRS = ['id', 'role', 'type', 'name', 'aria-label', 'placeholder', 'title', 'mattooltip', 'aria-expanded', 'aria-checked',
-    'aria-selected', 'aria-pressed', 'aria-disabled', 'aria-haspopup', 'aria-busy', 'aria-live', 'data-test-id', 'data-testid',
+    'aria-selected', 'aria-pressed', 'aria-disabled', 'aria-haspopup', 'aria-busy', 'aria-live', 'aria-controls', 'aria-labelledby', 'data-test-id', 'data-testid',
     'data-turn-role', 'data-turn-id', 'iconname', 'fonticon', 'disabled', 'contenteditable', 'tabindex', 'accept']
 
   const squash = value => String(value == null ? '' : value).replace(/\s+/g, ' ').trim()
-  const short = (value, max) => { const text = squash(value); return !text ? '' : text.length <= max ? text : { chars: text.length } }
+  const hideFileNames = value => {
+    let text = String(value ?? '')
+    for (const name of state.fileNames || []) text = text.replaceAll(name, '«file»')
+    return text
+  }
+  const short = (value, max) => { const text = squash(hideFileNames(value)); return !text ? '' : text.length <= max ? text : { chars: text.length } }
   const tokens = el => [...(el.classList || [])].filter(name => TOKEN.test(name)).slice(0, 12)
   const visible = el => !!el && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden' &&
     !el.closest('[aria-hidden="true"], [hidden], [inert]')
@@ -684,7 +744,7 @@ function aiStudioSnapshot(force) {
     for (const name of ATTRS) {
       const value = el.getAttribute(name)
       if (value === null) continue
-      if (name === 'id' || name === 'data-turn-id') attrs[name] = idValue(value)
+      if (name === 'id' || name === 'data-turn-id' || name === 'aria-controls' || name === 'aria-labelledby') attrs[name] = idValue(value)
       else if (LABEL_ATTRS.has(name)) attrs[name] = short(value, 60)
       else attrs[name] = TOKEN.test(value) || /^-?\d{0,4}$/.test(value) ? value : { chars: value.length }
     }
@@ -717,7 +777,7 @@ function aiStudioSnapshot(force) {
   }
 
   /** 结构标记：文本换成长度，长属性值换成长度，URL 和 id 抹掉，SVG 路径清空。 */
-  function sanitizeMarkup(root, max) {
+  function sanitizeMarkup(root, max, maskLabels = false) {
     if (!root) return ''
     const clone = root.cloneNode(true)
     const walker = document.createTreeWalker(clone, NodeFilter.SHOW_TEXT)
@@ -733,9 +793,13 @@ function aiStudioSnapshot(force) {
       // AI Studio 开了 Trusted Types：给 innerHTML 赋值会抛异常，所以逐个移除子节点。
       if (el.localName === 'svg') { while (el.firstChild) el.removeChild(el.firstChild); continue }
       for (const name of el.getAttributeNames()) {
-        const value = el.getAttribute(name)
+        const value = hideFileNames(el.getAttribute(name))
         if (name === 'style' || name === 'value' || name.startsWith('_ng') || name === 'd') el.removeAttribute(name)
         else if (/^(src|href|srcset|xlink:href|action|poster)$/.test(name)) el.setAttribute(name, '«url»')
+        else if (maskLabels && !['id', 'class', 'role', 'name', 'type', 'data-testid', 'data-test-id',
+          'data-turn-role', 'aria-hidden', 'aria-expanded', 'aria-disabled', 'aria-haspopup', 'aria-selected', 'disabled'].includes(name)) {
+          el.setAttribute(name, '«' + value.length + '»')
+        }
         else if (name !== 'class' && value.length > 60) el.setAttribute(name, '«' + value.length + '»')
         else el.setAttribute(name, value.replace(/[0-9a-f]{8,}[0-9a-f-]*/gi, '«hex»').replace(/[A-Za-z0-9_-]{20,}/g, '«id»'))
       }
@@ -746,6 +810,10 @@ function aiStudioSnapshot(force) {
   const all = [...document.querySelectorAll('*')]
   const bodyText = squash(document.body ? document.body.innerText : '')
   const msCount = all.filter(el => el.localName.startsWith('ms-')).length
+  const appRoot = document.querySelector('app-root')
+  const startup = { document: document.readyState, appRoot: !!appRoot, rootChildren: appRoot?.children.length ?? null,
+    studioElements: msCount, externalScripts: document.querySelectorAll('script[src]').length,
+    stylesheets: document.querySelectorAll('link[rel="stylesheet"]').length }
 
   const pageKind = document.querySelector('input[type="password"], input[name="Passwd"]') ? 'google-password'
     : document.querySelector('input[type="email"], input[name="identifier"]') && location.hostname !== 'aistudio.google.com' ? 'google-identifier'
@@ -789,7 +857,7 @@ function aiStudioSnapshot(force) {
     }))
     const errors = [...el.querySelectorAll('[class*="error" i], [class*="warning" i], .turn-information')]
       .filter(node => visible(node) && squash(node.innerText)).slice(0, 3)
-      .map(node => ({ tag: node.localName, cls: tokens(node).slice(0, 6), text: squash(node.innerText).slice(0, 200) }))
+      .map(node => ({ tag: node.localName, cls: tokens(node).slice(0, 6), text: squash(hideFileNames(node.innerText)).slice(0, 200) }))
     return {
       role, loaded: !!el.querySelector('ms-prompt-chunk'), chunks,
       thoughtLen: thought ? squash((thought.querySelector('.thought-content') || thought).innerText).length : null,
@@ -815,10 +883,30 @@ function aiStudioSnapshot(force) {
       .slice(0, 3)
       .map(node => ({ ...describe(node), textLen: squash(node.innerText).length,
         expanded: node.getAttribute('aria-expanded') || (node.classList.contains('mat-expanded') ? 'mat-expanded' : null) }))
+    const reply = turnInfo(el)
+    const answerShape = reply.loaded && /model/i.test(reply.role) ? (() => {
+      const answer = 'ms-prompt-chunk > ms-text-chunk'
+      const shape = item => ({
+        tag: item.localName,
+        insideAnswer: !!item.closest(answer) && !item.closest('ms-thought-chunk'),
+        inThought: !!item.closest('ms-thought-chunk'),
+        parents: chain(item, 4).map(({ tag, cls }) => ({ tag, cls }))
+      })
+      return {
+        textChunks: [...el.querySelectorAll(answer)].filter(item => !item.closest('ms-thought-chunk')).length,
+        sources: [...el.querySelectorAll('ms-grounding-sources, ms-search-entry-point')].slice(0, 6).map(shape),
+        codeBlocks: [...el.querySelectorAll('ms-code-block, pre')].slice(0, 8).map(item => ({
+          ...shape(item), hasPre: item.matches('pre') || !!item.querySelector('pre'), hasCode: !!item.querySelector('code'),
+          footerTags: [...item.children].slice(-4).map(child => child.localName)
+        })),
+        formulas: el.querySelectorAll('ms-katex').length
+      }
+    })() : undefined
     return {
       index: turnNodes.length - turnSlice.length + i,
       ...describe(el),
-      reply: turnInfo(el),
+      reply,
+      answerShape,
       inner: inner ? describe(inner) : null,
       textLen: squash(el.innerText).length,
       height: Math.round(el.getBoundingClientRect().height),
@@ -843,10 +931,10 @@ function aiStudioSnapshot(force) {
     })
 
   /* 弹层：服务条款、Drive 授权、模型列表、菜单。 */
-  const overlays = [...document.querySelectorAll(OVERLAY)].filter(visible)
+  const overlayRoots = [...document.querySelectorAll(OVERLAY)].filter(visible)
     .filter((el, i, list) => !list.some((other, j) => j !== i && other.contains(el) && other !== el))
     .slice(0, 6)
-    .map(el => ({ ...describe(el), host: hostTag(el),
+  const overlays = overlayRoots.map(el => ({ ...describe(el), host: hostTag(el),
       headings: [...el.querySelectorAll('h1, h2, h3, [role="heading"], .mat-mdc-dialog-title, [mat-dialog-title]')].slice(0, 4).map(node => short(node.innerText, 80)),
       controls: controlsIn(el, 40, 160) }))
 
@@ -858,15 +946,51 @@ function aiStudioSnapshot(force) {
 
   const routeSegments = location.pathname.split('/').filter(Boolean)
     .map(segment => segment.length >= 12 && /^[A-Za-z0-9_-]+$/.test(segment) && /\d/.test(segment) ? { __id: segment } : segment.slice(0, 48))
-  const promptLinks = [...document.querySelectorAll('a[href]')]
-    .map(a => { try { return new URL(a.getAttribute('href'), location.href) } catch { return null } })
-    .filter(url => url && url.hostname === 'aistudio.google.com' && /^\/prompts\/(?!new_chat)/.test(url.pathname))
+  const promptLinks = [...document.querySelectorAll('a[href]')].flatMap(el => {
+    try {
+      const url = new URL(el.getAttribute('href'), location.href)
+      return url.hostname === 'aistudio.google.com' && /^\/prompts\/(?!new_chat)/.test(url.pathname) ? [{ el, url }] : []
+    } catch { return [] }
+  })
+  const fileInputs = [...document.querySelectorAll('input[type="file"]')].slice(0, 6).map(el => {
+    const rawAccept = el.getAttribute('accept') || ''
+    const tokens = rawAccept.split(',').map(value => value.trim()).filter(Boolean)
+    const accept = tokens.filter(value => /^(?:\.[a-z0-9][a-z0-9_.+-]{0,31}|[a-z0-9][a-z0-9.+_-]{0,63}\/(?:\*|[a-z0-9][a-z0-9.+_-]{0,95}))$/i.test(value)).slice(0, 300)
+    return { host: hostTag(el), accept, acceptLength: rawAccept.length, omittedAcceptTokens: tokens.length - accept.length,
+      multiple: el.multiple, chain: chain(el, 5) }
+  })
+  const promptBox = composer?.closest('ms-prompt-box') || document.querySelector('ms-prompt-box')
+  const visiblePanel = el => visible(el) || [...el.querySelectorAll(CONTROL)].some(visible)
+  const settingsPanel = [...document.querySelectorAll('ms-right-side-panel ms-run-settings')].find(visiblePanel) || null
+  const modelCard = document.querySelector('ms-model-selector button.model-selector-card')
+  const thinking = settingsPanel?.querySelector('mat-select[aria-label="Thinking Level"], mat-select[aria-label*="Thinking" i]')
+  // The collapsed model card already mounts ms-sliding-right-panel hosts. Keep a
+  // dedicated capture for the content of a visible model panel.
+  const modelPanels = [...document.querySelectorAll('ms-model-selector ms-sliding-right-panel, ms-sliding-right-panel[title*="model" i]')]
+    .filter(el => el.childElementCount > 0 && visiblePanel(el)).slice(0, 3)
+  const settingsButtons = [...document.querySelectorAll('button, [role="button"]')].filter(el => {
+    if (!visible(el) || el.closest(TURN_ANY + ', ' + EDITOR)) return false
+    const attributes = ['aria-label', 'title', 'mattooltip', 'data-test-id', 'data-testid'].map(name => el.getAttribute(name) || '')
+    return /run.settings|prompt.settings|运行设置|執行設定/i.test(attributes.join(' ')) ||
+      /^(?:tune|settings|instant_mix)$/.test(squash(el.innerText))
+  }).slice(0, 12)
+  const temporaryLabels = new Set(['Temporary chat', '临时对话', '臨時對話'])
+  const temporaryMarkers = []
+  for (const el of all) {
+    const marker = [...el.childNodes].find(node => node.nodeType === Node.TEXT_NODE && temporaryLabels.has(squash(node.nodeValue)))
+    if (!marker || !visible(el) || el.closest(TURN_ANY + ', ' + EDITOR + ', ' + OVERLAY)) continue
+    temporaryMarkers.push({ label: squash(marker.nodeValue), tag: el.localName, cls: tokens(el), parents: chain(el, 4) })
+    if (temporaryMarkers.length >= 4) break
+  }
+  const library = /^\/library\/?$/.test(location.pathname)
+    ? document.querySelector('main, [role="main"]') || promptLinks[0]?.el.parentElement?.parentElement : null
   const bodyStyle = document.body ? getComputedStyle(document.body) : null
 
   return {
     kind: pageKind,
+    startup,
     route: { host: location.hostname, segments: routeSegments, params: [...new URL(location.href).searchParams.keys()].slice(0, 10) },
-    title: short(document.title, 60),
+    title: document.title === 'Google AI Studio' ? document.title : { chars: document.title.length, studioSuffix: document.title.endsWith(' | Google AI Studio') },
     // 只有在不是对话页时才带正文开头，用来认地区限制/错误页；登录页不带（账号选择器里有邮箱）。
     bodyHead: pageKind === 'unknown' || pageKind === 'region-unavailable' ? bodyText.slice(0, 160) : '',
     viewport: { width: innerWidth, height: innerHeight },
@@ -889,12 +1013,15 @@ function aiStudioSnapshot(force) {
     notices: [...document.querySelectorAll('ms-toast, mat-snack-bar-container, .mat-mdc-snack-bar-container, [role="alert"]')]
       .filter(el => visible(el) && !el.closest('.cdk-visually-hidden') && squash(el.innerText))
       .slice(0, 4).map(el => ({ tag: el.localName, host: hostTag(el.parentElement), cls: tokens(el).slice(0, 6), text: squash(el.innerText).slice(0, 200) })),
-    model: (() => {
-      const selector = document.querySelector('ms-model-selector')
-      const thinking = document.querySelector('mat-select[aria-label="Thinking Level"], mat-select[aria-label*="Thinking" i]')
-      return { selector: selector ? squash(selector.innerText).slice(0, 200) : null,
-        thinkingLevel: thinking ? squash(thinking.innerText).slice(0, 40) : null }
-    })(),
+    model: {
+      selector: modelCard ? short(modelCard.innerText, 200) : null,
+      name: short(modelCard?.querySelector('.title')?.innerText, 80),
+      id: short(modelCard?.querySelector('[data-test-id="model-name"]')?.innerText, 80),
+      thinkingLevel: visible(thinking) ? short(thinking.innerText, 40) : null
+    },
+    modelPanels: modelPanels.map(el => ({ ...describe(el), parents: chain(el, 4), controls: controlsIn(el, 50, 100) })),
+    settings: { open: !!settingsPanel, buttons: settingsButtons.map(el => ({ ...describe(el), parents: chain(el, 4) })) },
+    temporaryMarkers,
     scrollers,
     overlays,
     panels,
@@ -902,12 +1029,14 @@ function aiStudioSnapshot(force) {
       ariaBusy: document.querySelectorAll('[aria-busy="true"]').length,
       progress: [...document.querySelectorAll('mat-progress-spinner, mat-spinner, mat-progress-bar, [role="progressbar"]')].filter(visible).length
     },
-    files: { inputs: [...document.querySelectorAll('input[type="file"]')].slice(0, 6).map(el => ({ host: hostTag(el), accept: short(el.getAttribute('accept'), 120), multiple: el.multiple })) },
+    files: { inputs: fileInputs },
     theme: { html: tokens(document.documentElement), body: document.body ? tokens(document.body) : [],
       bg: bodyStyle ? bodyStyle.backgroundColor : '', colorScheme: bodyStyle ? bodyStyle.colorScheme : '',
       prefersDark: matchMedia('(prefers-color-scheme: dark)').matches },
-    promptLinks: { count: promptLinks.length, samples: promptLinks.slice(0, 5).map(url => url.pathname.split('/').filter(Boolean)
-      .map(segment => segment.length >= 12 && /\d/.test(segment) ? { __id: segment } : segment.slice(0, 48))) },
+    promptLinks: { count: promptLinks.length, samples: promptLinks.slice(0, 5).map(({ el, url }) => ({
+      route: url.pathname.split('/').filter(Boolean).map(segment => segment.length >= 12 && /\d/.test(segment) ? { __id: segment } : segment.slice(0, 48)),
+      cls: tokens(el), visible: visible(el),
+      chain: chain(el, 4) })) },
     events,
     mutations: state.mutations,
     dropped: state.dropped,
@@ -919,7 +1048,13 @@ function aiStudioSnapshot(force) {
         const top = all.filter(el => el.scrollHeight > el.clientHeight + 40 && el.clientHeight > 120 && visible(el)).sort((a, b) => b.scrollHeight - a.scrollHeight)[0]
         return top ? top.lastElementChild : null
       })(), 30000),
-      toolbar: sanitizeMarkup(toolbar, 20000)
+      toolbar: sanitizeMarkup(toolbar, 20000),
+      fileComposer: sanitizeMarkup(promptBox, 16000, true),
+      overlays: overlayRoots.slice(0, 3).map(root => sanitizeMarkup(root, 7000, true)).join('\n'),
+      modelPanels: modelPanels.map(root => sanitizeMarkup(root, 14000, true)).join('\n'),
+      runSettings: sanitizeMarkup(settingsPanel, 18000, true),
+      settingsButtons: settingsButtons.map(el => sanitizeMarkup(el, 1200, true)).join('\n'),
+      library: sanitizeMarkup(library, 16000, true)
     }
   }
   } catch (error) {
@@ -966,6 +1101,7 @@ const stable = snap => JSON.stringify(snap, (key, value) => VOLATILE.has(key) ? 
 const normalizeMarkup = html => html.replace(/«\d+»/g, '«»')
 
 let win = null
+let mainContents = null
 let lastKind = ''
 let lastTurns = 0
 /** 标题实时显示身份模式和生成请求的成败，方便边跑边看。 */
@@ -974,17 +1110,18 @@ function updateTitle() {
   const gen = Object.entries(facts.genStatus).map(([status, count]) => status + '×' + count).join(' ') || '无'
   win.setTitle(`AI Studio 探针 · 身份 ${IDENTITY}${CHROME_OBJECT ? ' + chrome 对象' : ''}${NET_CAPTURE ? ' · 抓包' : ''} · 生成 ${gen} · ${lastKind || '…'} · 快照 ${facts.snapshots} · 轮次 ${lastTurns}`)
 }
-let pending = false
+let pending = null
 let forceNext = false
 let lastKey = ''
 let lastProgress = ''
 let lastProgressAt = 0
 let lastForeign = ''
-const lastMarkup = { lastTurn: '', prevTurn: '', lastScrollChild: '', toolbar: '' }
-const candidateMarkup = { lastTurn: '', prevTurn: '', lastScrollChild: '', toolbar: '' }
+const lastMarkup = new Map()
+const candidateMarkup = new Map()
+const markupCounts = new Map()
 const keyEvents = new Map()
 
-function absorb(snap) {
+function absorb(snap, reason) {
   for (const event of snap.events || []) {
     log('PAGE-EVENT', event)
     if (event.type === 'key' && event.key === 'Enter' && event.inEditor) keyEvents.set(event.seq, { ...event })
@@ -1003,14 +1140,15 @@ function absorb(snap) {
   }
   if (snap.idle) return
   facts.kinds.add(snap.kind)
-  if (snap.kind !== 'aistudio' && snap.kind !== 'unknown') return void logSnapshot(snap)
+  if (snap.kind !== 'aistudio' && snap.kind !== 'unknown') return void logSnapshot(snap, reason)
   facts.maxTurns = Math.max(facts.maxTurns, (snap.turnGuess && snap.turnGuess.count) || 0)
   if (snap.turnGuess && snap.turnGuess.count > 0) facts.turnGuessHit = true
   if ((snap.turns || []).some(turn => turn.thoughts.length > 0)) facts.sawThought = true
   if (snap.busy && (snap.busy.ariaBusy > 0 || snap.busy.progress > 0)) facts.sawBusy = true
   if (snap.composerValueLen > 0) facts.sawComposerText = true
   for (const notice of snap.notices || []) facts.notices.add(notice.text)
-  if (snap.model && snap.model.selector) facts.models.add(snap.model.selector + (snap.model.thinkingLevel ? ' | thinking=' + snap.model.thinkingLevel : ''))
+  if (typeof snap.model?.selector === 'string') facts.models.add(snap.model.selector +
+    (typeof snap.model.thinkingLevel === 'string' ? ' | thinking=' + snap.model.thinkingLevel : ''))
   const map = snap.turnMap || []
   if (map.some(row => row[2] === 0)) facts.unloadedSeen = true
   // 一次回答拆成两轮：只有思考的 model 轮后面紧跟另一个 model 轮。
@@ -1023,17 +1161,19 @@ function absorb(snap) {
     facts.primaryLabels.add(label + (control.disabled ? ' [disabled]' : ''))
   }
   for (const overlay of snap.overlays || []) for (const heading of overlay.headings) if (typeof heading === 'string' && heading) facts.overlayHeadings.add(heading)
-  logSnapshot(snap)
+  logSnapshot(snap, reason)
 }
 
-function logSnapshot(snap) {
+function logSnapshot(snap, reason) {
   const { events, markup, ...rest } = snap
   const key = stable(rest)
   if (key !== lastKey) {
     lastKey = key
     facts.snapshots += 1
     log('SNAPSHOT', { n: facts.snapshots, ...rest })
-    lastKind = snap.kind
+    lastKind = snap.kind === 'unknown' && snap.startup?.appRoot && snap.startup.studioElements === 0
+      ? snap.startup.document === 'complete' ? '网页未初始化' : '正在加载网页'
+      : snap.kind
     lastTurns = (snap.turnGuess && snap.turnGuess.count) || 0
     updateTitle()
   }
@@ -1050,25 +1190,32 @@ function logSnapshot(snap) {
     log('PROGRESS', JSON.parse(progress))
   }
   // 结构标记要在连续两次完整快照里不变才记：流式输出时每一帧都在长，记下来的是半成品。
-  for (const which of Object.keys(markup || {})) {
-    const html = markup[which]
-    if (!html || facts.markups >= 60) continue
+  const manual = reason === 'F8' || reason === 'close'
+  for (const [which, html] of Object.entries(markup || {})) {
+    const count = markupCounts.get(which) || 0
+    if (!html || count >= 24) continue
     const normalized = normalizeMarkup(html)
-    const settled = normalized === candidateMarkup[which]
-    candidateMarkup[which] = normalized
-    if (!settled || normalized === lastMarkup[which]) continue
-    lastMarkup[which] = normalized
+    const settled = normalized === candidateMarkup.get(which)
+    candidateMarkup.set(which, normalized)
+    if (normalized === lastMarkup.get(which)) continue
+    if (!settled && !manual) { forceNext = true; continue }
+    lastMarkup.set(which, normalized)
+    markupCounts.set(which, count + 1)
     facts.markups += 1
-    log('MARKUP', { which, chars: html.length, html })
+    log('MARKUP', { which, settled, reason, chars: html.length, html })
   }
 }
 
-async function capture(reason) {
-  if (pending || !win || win.isDestroyed()) return
-  const contents = win.webContents
+function capture(reason) {
+  if (!mainContents || mainContents.isDestroyed()) return
+  if (pending) return reason === 'F8' || reason === 'close' ? pending.then(() => capture(reason)) : pending
+  pending = readSnapshot(mainContents, reason).finally(() => { pending = null })
+  return pending
+}
+
+async function readSnapshot(contents, reason) {
   let origin = ''
   try { origin = new URL(contents.getURL()).origin } catch { return }
-  pending = true
   let timeout
   try {
     const foreign = origin !== ORIGIN
@@ -1086,24 +1233,30 @@ async function capture(reason) {
       return
     }
     if (snap.recorderInstalled) log('RECORDER-INSTALLED', { reason })
-    if (reason === 'F8') log('MANUAL-CAPTURE', {})
-    absorb(snap)
+    if (reason === 'F8') {
+      const detail = { settingsOpen: snap.settings?.open ?? null, modelPanels: snap.modelPanels?.length ?? 0, overlays: snap.overlays?.length ?? 0,
+        settingsButtons: snap.settings?.buttons?.length ?? 0, snapshotError: !!snap.snapshotError }
+      log('MANUAL-CAPTURE', detail)
+      if (snap.kind === 'aistudio' && detail.settingsOpen !== null) {
+        console.log(`F8 已采集 · 运行设置${detail.settingsOpen ? '已打开' : '已关闭'} · 模型侧板 ${detail.modelPanels} · 弹层 ${detail.overlays}`)
+      }
+    }
+    absorb(snap, reason)
   } catch (error) {
     log('READ-FAILED', { reason, message: String(error && error.message).slice(0, 120) })
   } finally {
     clearTimeout(timeout)
-    pending = false
   }
 }
 
 function hookContents(contents, label) {
-  contents.setUserAgent(CHROME_UA)
+  contents.setUserAgent(PAGE_CHROME_UA)
   contents.on('did-start-navigation', details => {
     if (!details.isMainFrame || details.isSameDocument) return
     hop('START-NAV', details.url, { view: label })
     if (IDENTITY === 'cdp') { void applyCdpIdentity(contents, details.url, label); return }
     // 与 embed.ts 的 followGoogleAuthIdentity 相同：到 Google 登录主机时页面自身的 UA 也换成 Firefox。
-    const wanted = GOOGLE_AUTH_HOSTS.has(hostOf(details.url)) ? FIREFOX_UA : CHROME_UA
+    const wanted = GOOGLE_AUTH_HOSTS.has(hostOf(details.url)) ? FIREFOX_UA : PAGE_CHROME_UA
     if (contents.getUserAgent() !== wanted) {
       contents.setUserAgent(wanted)
       log('PAGE-IDENTITY', { view: label, ua: wanted === FIREFOX_UA ? 'firefox' : 'chrome', host: hostOf(details.url) })
@@ -1114,7 +1267,7 @@ function hookContents(contents, label) {
     hop('REDIRECT', details.url, { view: label })
     if (!UA_ON_REDIRECT) return
     if (IDENTITY === 'cdp') { void applyCdpIdentity(contents, details.url, label); return }
-    const wanted = GOOGLE_AUTH_HOSTS.has(hostOf(details.url)) ? FIREFOX_UA : CHROME_UA
+    const wanted = GOOGLE_AUTH_HOSTS.has(hostOf(details.url)) ? FIREFOX_UA : PAGE_CHROME_UA
     if (contents.getUserAgent() !== wanted) {
       contents.setUserAgent(wanted)
       log('PAGE-IDENTITY', { view: label, on: 'redirect', ua: wanted === FIREFOX_UA ? 'firefox' : 'chrome', host: hostOf(details.url) })
@@ -1135,12 +1288,17 @@ function hookContents(contents, label) {
 
 app.whenReady().then(async () => {
   const ses = session.fromPartition(PARTITION)
-  if (PROXY === 'direct') await ses.setProxy({ mode: 'direct' })
-  else if (PROXY !== 'system') await ses.setProxy({ mode: 'fixed_servers', proxyRules: PROXY })
+  const proxy = loadProbeProxy()
+  if (proxy.rules === 'direct') await ses.setProxy({ mode: 'direct' })
+  else if (proxy.rules === 'system') await ses.setProxy({ mode: 'system' })
+  else await ses.setProxy({ proxyRules: proxy.rules })
   ses.setUserAgent(CHROME_UA)
+  ses.setPermissionCheckHandler((_contents, permission) => permission !== 'notifications')
+  ses.setPermissionRequestHandler((_contents, permission, callback) => callback(permission !== 'notifications'))
   installIdentity(ses)
   if (CHROME_OBJECT) {
-    ipcMain.on('aistudio-probe:chrome-object', (_event, result) => {
+    ipcMain.on('aistudio-probe:chrome-object', (event, result) => {
+      if (event.sender.session !== ses || event.senderFrame !== event.sender.mainFrame) return
       log('CHROME-OBJECT', { result })
       if (result && Array.isArray(result.now)) facts.chromeObjectInjected += 1
     })
@@ -1151,69 +1309,80 @@ app.whenReady().then(async () => {
 
   log('START', {
     probe: 'aistudio-focus', electron: process.versions.electron, chrome: chromeVersion,
-    round: 3, partition: PARTITION, partitionIsDefault: !process.env.PROBE_PARTITION,
+    view: 'WebContentsView', partition: PARTITION, partitionIsDefault: !process.env.PROBE_PARTITION,
     uaOnRedirect: UA_ON_REDIRECT ? 'redirect-too' : 'app-behaviour', identity: IDENTITY, chromeObject: CHROME_OBJECT, netCapture: NET_CAPTURE,
-    proxy: PROXY === 'direct' ? 'direct' : PROXY === 'system' ? 'system' : /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/?$/i.test(PROXY) ? PROXY : 'explicit',
+    proxy: proxy.rules === 'direct' || proxy.rules === 'system' ? proxy.rules : 'fixed', proxySource: proxy.source,
+    popupMode: INLINE_GOOGLE_POPUPS ? 'inline-google' : 'external',
     start: urlShape(start.href), profile: path.basename(profile)
   })
   console.log('日志 ' + logFile)
   console.log('照 tools\\diag\\aistudio-focus-probe.md 的步骤操作；F8 立即采集一次，完成后直接关窗。')
 
-  win = new BrowserWindow({
-    width: 1360, height: 960, title: 'AI Studio 探针', backgroundColor: '#141922',
-    webPreferences: { session: ses, sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: false }
+  win = new BrowserWindow({ width: 1360, height: 960, title: 'AI Studio 探针', backgroundColor: '#141922' })
+  const view = new WebContentsView({
+    webPreferences: { session: ses, sandbox: true, contextIsolation: true, nodeIntegration: false,
+      webSecurity: true, spellcheck: false, backgroundThrottling: false }
   })
-  win.on('page-title-updated', event => event.preventDefault())
+  const contents = view.webContents
+  mainContents = contents
+  win.contentView.addChildView(view)
+  const resize = () => {
+    const { width, height } = win.getContentBounds()
+    view.setBounds({ x: 0, y: 0, width: Math.max(1, width), height: Math.max(1, height) })
+  }
+  resize()
+  win.on('resize', resize)
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: '诊断', submenu: [
       { label: '立即采集', accelerator: 'F8', click: () => { void capture('F8') } },
-      { role: 'reload', label: '重新加载页面' }
+      { label: '重新加载页面', accelerator: 'Ctrl+R', click: () => { if (!contents.isDestroyed()) contents.reload() } }
     ] },
     { role: 'editMenu', label: '编辑' }
   ]))
-  hookContents(win.webContents, 'main')
+  hookContents(contents, 'main')
   // cdp 身份和第三轮抓包都要在加载 AI Studio 之前就位：先给窗口一个空白页，调试接口才有目标可用。
-  if (IDENTITY === 'cdp' || NET_CAPTURE) await win.loadURL('about:blank').catch(() => {})
-  if (NET_CAPTURE) await installNetCapture(win.webContents, 'main')
-  if (IDENTITY === 'cdp') await applyCdpIdentity(win.webContents, start.href, 'main')
+  if (IDENTITY === 'cdp' || NET_CAPTURE) await contents.loadURL('about:blank').catch(() => {})
+  if (NET_CAPTURE) await installNetCapture(contents, 'main')
+  if (IDENTITY === 'cdp') await applyCdpIdentity(contents, start.href, 'main')
   updateTitle()
 
-  /*
-   * 弹窗：AI Studio 的 Drive 授权、账号切换可能走弹窗。Google 主机放行并沿用同一 session，
-   * 好让用户把流程走完；但真实应用会把它推到系统浏览器，所以任何必须走完的 POPUP
-   * 都是接入时要单独处理的一跳。其余主机拒绝并记录。
-   */
-  win.webContents.setWindowOpenHandler(details => {
+  contents.setWindowOpenHandler(details => {
     const category = classify(details.url)
     facts.popups += 1
-    // 真实应用对任何 window.open 都交给系统浏览器；这里放行 Google 主机只是为了把流程走完。
-    log('POPUP', { category, app: 'APP-OPENS-EXTERNAL', disposition: details.disposition,
-      ...urlShape(details.url), allowedHere: category !== 'EXTERNAL' })
-    if (category === 'EXTERNAL') return { action: 'deny' }
-    return { action: 'allow', overrideBrowserWindowOptions: { width: 620, height: 760, webPreferences: { session: ses, sandbox: true, contextIsolation: true } } }
+    const inline = INLINE_GOOGLE_POPUPS && category !== 'EXTERNAL' && /^https:\/\//i.test(details.url)
+    const external = !inline && /^https?:\/\//i.test(details.url)
+    log('POPUP', { category, disposition: details.disposition, ...urlShape(details.url),
+      action: inline ? 'inline' : external ? 'external' : 'deny' })
+    if (inline) return { action: 'allow', overrideBrowserWindowOptions: { width: 620, height: 760,
+      webPreferences: { session: ses, sandbox: true, contextIsolation: true, nodeIntegration: false } } }
+    if (external) void shell.openExternal(details.url).catch(() => log('POPUP-OPEN-FAILED', { category }))
+    return { action: 'deny' }
   })
-  win.webContents.on('did-create-window', child => {
+  contents.on('did-create-window', child => {
     hookContents(child.webContents, 'popup')
     child.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     child.on('closed', () => log('POPUP-CLOSED', {}))
   })
-  win.webContents.on('did-finish-load', () => {
+  contents.on('did-finish-load', () => {
     void capture('loaded')
-    if (hostOf(win.webContents.getURL()) !== 'aistudio.google.com') return
+    if (hostOf(contents.getURL()) !== 'aistudio.google.com') return
     // 只读：页面主世界里 window.chrome 有哪些成员。对照组应为空，注入组应为 loadTimes/csi/app。
-    win.webContents.executeJavaScript('Object.keys(window.chrome || {})')
+    contents.executeJavaScript('Object.keys(window.chrome || {})')
       .then(keys => { log('MAIN-WORLD-CHROME', { keys }); facts.mainWorldChrome.add(JSON.stringify(keys)) })
       .catch(error => log('MAIN-WORLD-CHROME-FAILED', { message: String(error && error.message).slice(0, 120) }))
   })
 
   let closing = false
   win.on('close', event => {
+    event.preventDefault()
     if (closing) return
     closing = true
-    event.preventDefault()
     clearInterval(poll)
-    const done = () => { writeVerdict(); if (win && !win.isDestroyed()) win.destroy() }
-    pending = false
+    const done = () => {
+      writeVerdict()
+      if (!contents.isDestroyed()) contents.close({ waitForBeforeUnload: false })
+      if (win && !win.isDestroyed()) win.destroy()
+    }
     Promise.race([capture('close'), new Promise(resolve => setTimeout(resolve, 3000))]).then(done, done)
   })
   win.on('closed', () => {
@@ -1222,7 +1391,8 @@ app.whenReady().then(async () => {
   })
 
   const poll = setInterval(() => { void capture('poll') }, 700)
-  await win.loadURL(start.href).catch(error => log('LOAD-REJECTED', { message: String(error && error.message).slice(0, 160) }))
+  contents.focus()
+  await contents.loadURL(start.href).catch(error => log('LOAD-REJECTED', { message: String(error && error.message).slice(0, 160) }))
 }).catch(error => {
   log('FATAL', { message: String(error && error.message).slice(0, 200) })
   console.log('日志 ' + logFile)

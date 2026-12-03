@@ -13,7 +13,7 @@ const platformExports = {}
 new Script(ts.transpileModule(readFileSync(new URL('../src/shared/platforms.ts', import.meta.url), 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
 }).outputText).runInNewContext({ exports: platformExports, require: () => ({ isConversationId: () => true }) })
-const { CHATGPT_PAGE, CLAUDE_PAGE, DEEPSEEK_PAGE, GEMINI_PAGE } = platformExports
+const { AISTUDIO_PAGE, CHATGPT_PAGE, CLAUDE_PAGE, DEEPSEEK_PAGE, GEMINI_PAGE } = platformExports
 const file = ts.createSourceFile('send-interceptor.js', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
 function find(predicate, node = file) {
   if (predicate(node)) return node
@@ -184,6 +184,76 @@ test('Gemini requires a fresh reply to a confirmed command result and keeps othe
     assert.equal(await f.recover(id), 'stale')
     assert.equal(f.submitted.length, 1)
   }
+})
+
+test('Gemini reads desktop JSON from the measured answer element without treating the user row as an answer', () => {
+  const raw = '{"type":"computer","version":1,"action":"list_windows"}'
+  const context = createContext({ PAGE: GEMINI_PAGE, normalizeDsmlToolCalls: text => text })
+  const read = arrow('readComputerText', context)
+  const code = { nodeType: 1, tagName: 'PRE', matches: () => false, querySelector: () => ({ textContent: raw }) }
+  const answer = {
+    nodeType: 1, tagName: 'MESSAGE-CONTENT', childNodes: [code], matches: selector => selector === 'message-content'
+  }
+  assert.equal(read(answer), raw)
+  assert.equal(read({ ...answer, tagName: 'USER-QUERY', matches: () => false }), '')
+})
+
+test('AI Studio scans visible history flyout links without opening any page control', () => {
+  const { AISTUDIO_PLATFORM } = platformExports
+  const id = '1' + 'A'.repeat(32)
+  const anchor = (path, visible = true) => ({
+    textContent: '已保存的对话', getAttribute: key => key === 'href' ? path : null,
+    getClientRects: () => visible ? [{}] : [], closest: () => null
+  })
+  const script = new Script(AISTUDIO_PLATFORM.sidebarScript)
+  const context = rows => createContext({
+    document: { querySelectorAll(selector) {
+      assert.equal(selector, AISTUDIO_PAGE.conversationLinkSelectors[0])
+      return rows
+    } }, getComputedStyle: () => ({ visibility: 'visible' })
+  })
+  assert.deepEqual(Array.from(script.runInContext(context([anchor('/prompts/' + id, false)]))), [])
+  const visible = script.runInContext(context([anchor('/prompts/' + id + '/?save'), anchor('/prompts/' + id), anchor('/prompts/new_chat')]))
+  assert.deepEqual(Array.from(visible, item => item.id), [id])
+})
+
+test('AI Studio announces a visible history flyout without needing a page load', () => {
+  const timers = [], reports = []
+  const link = { visible: false, textContent: '本地记录标题', getAttribute: key => key === 'href' ? '/prompts/1' + 'A'.repeat(32) : null }
+  const context = createContext({
+    PAGE: AISTUDIO_PAGE, location: { pathname: '/prompts/new_chat' }, computerPageEpoch: 'current-document',
+    visibleHistorySignature: '', visibleHistoryTimer: null,
+    queryAll: selectors => {
+      assert.equal(selectors, AISTUDIO_PAGE.conversationLinkSelectors)
+      return [link]
+    },
+    isVisibleElement: node => node.visible, collapse: value => String(value).trim(),
+    setTimeout(callback, delay) { assert.equal(delay, 350); return timers.push(callback) },
+    report: event => reports.push(event)
+  })
+  const schedule = arrow('scheduleVisibleHistorySync', context)
+  const flush = () => timers.shift()()
+  schedule()
+  flush()
+  assert.equal(reports.length, 0)
+  link.visible = true
+  schedule()
+  schedule()
+  assert.equal(timers.length, 1)
+  flush()
+  assert.equal(reports.length, 1)
+  assert.deepEqual(Object.keys(reports[0]).sort(), ['computerPageEpoch', 'event', 'pagePath'])
+  assert.equal(reports[0].event, 'sidebar-conversations-visible')
+  schedule()
+  flush()
+  assert.equal(reports.length, 1)
+  link.visible = false
+  schedule()
+  flush()
+  link.visible = true
+  schedule()
+  flush()
+  assert.equal(reports.length, 2, 'reopening refreshes the list again')
 })
 
 test('Gemini preserves an existing draft and never retries an unconfirmed continuation click', async () => {
@@ -568,6 +638,263 @@ function reply(id, position, body = '正文', thoughts = [], links = []) {
     querySelector: selector => selector === '.ds-assistant-message-main-content' ? answer : null,
     querySelectorAll: selector => selector === '.ds-think-content' ? thoughts : selector === 'a[href]' ? links : [] }
 }
+
+// Turn IDs, split reasoning rows, empty answer chunks and `.model-error` come from
+// the December 2 probe. Error messages other than the measured 403 are test inputs.
+function aiStudioTurn(order, role, { body, thinking, disclosure, failure, hidden, rerun } = {}) {
+  const id = `turn-00000000-0000-4000-8000-${String(order).padStart(12, '0')}`
+  const answer = body === undefined ? null : node(order, body)
+  const thought = thinking ? node(order, thinking) : null
+  const error = failure ? { innerText: failure, textContent: failure, visible: !hidden } : null
+  return { ...node(order, body ?? ''), id, body, answer, error, rerun, isConnected: true,
+    getAttribute: name => name === 'id' ? id : null,
+    matches: selector => (selector === AISTUDIO_PAGE.assistantRoleSelectors[0] && role === 'Model') ||
+      (selector === AISTUDIO_PAGE.fileUserTurnSelector && role === 'User') ||
+      (selector === AISTUDIO_PAGE.focus.reasoningTurnSelector && role === 'Model' && !!thought && !answer) ||
+      (selector === AISTUDIO_PAGE.assistantSelectors[0] && role === 'Model' && !!answer),
+    querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null },
+    querySelectorAll(selector) {
+      if (selector === AISTUDIO_PAGE.assistantReplySelectors[0] && this.answer) return [this.answer]
+      if (selector === AISTUDIO_PAGE.focus.aiStudioThoughtDisclosure.groupSelector && disclosure) return [disclosure.group]
+      if (selector === AISTUDIO_PAGE.focus.reasoningSelectors[disclosure ? 0 : 1] && thought &&
+        (!disclosure || disclosure.hasBody())) return [thought]
+      if (selector === AISTUDIO_PAGE.replyError.errorSelector && this.error) return [this.error]
+      if (selector === AISTUDIO_PAGE.failedReplyRetry.retrySelector && this.rerun) return [this.rerun]
+      return []
+    }
+  }
+}
+
+function aiStudioErrorFixture() {
+  const f = fixture(), rows = [], presses = [], timers = new Map()
+  let now = 10_000, sequence = 0
+  const path = '/prompts/new_chat'
+  Object.assign(f.context, {
+    PAGE: AISTUDIO_PAGE, Date: { now: () => now }, location: { pathname: path }, computerPageEpoch: 'studio-page',
+    focusReplyError: null, focusReplyRerun: null, replyErrorWait: 0, completionBoundaryTimer: null,
+    failedReplyRetries: { since: 0, count: 0, pressedAt: 0, errorAt: 0, missing: false }, failedReplyTimer: null,
+    userStoppedAt: 0, queryAllMessages: () => rows,
+    queryAllAssistant: () => rows.filter(row => row.answer),
+    isVisibleElement: element => !!element && element.visible !== false, controlDisabled: element => !!element.disabled,
+    pressButton(button) { presses.push(button); button.run?.() },
+    setTimeout(callback, delay) { const key = ++sequence; timers.set(key, { callback, delay }); return key },
+    clearTimeout(key) { timers.delete(key) }, scheduleCheck() {},
+    focusAiStudioToolState: () => [], focusAiStudioControl: () => null,
+    attemptedAiStudioThoughtGroups: new WeakSet(), aiStudioThinkingByReply: new Map(), aiStudioThinkingRead: null,
+    queryAll: selectors => rows.filter(row => selectors.some(selector => row.matches(selector)))
+  })
+  for (const name of ['isAssistantTurn', 'replyRootOf', 'aiStudioFocusTurns', 'aiStudioReasoningRowsBefore', 'aiStudioReplyParts',
+    'focusReasoningMarkdown', 'reportAiStudioReasoning', 'scheduleAiStudioThinkingRead',
+    'setReplyWaiting', 'failedReplyError', 'retryFailedReply', 'focusReplyRetryOf',
+    'latestReplyError', 'replyRerunButton', 'focusReplyErrorOf', 'finishFailedReply', 'releaseCompletionBoundary', 'waitForCompletionBoundary']) {
+    f.context[name] = arrow(name, f.context)
+  }
+  return { ...f, rows, presses, timers, path,
+    scan: f.context.finishFailedReply,
+    advance(ms) { now += ms },
+    sendConfirmed() {
+      f.context.setReplyWaiting(now, 'user-sent')
+      f.context.state.taskActive = true
+    },
+    rerun: method('retryFocusReply', f.context)
+  }
+}
+
+test('AI Studio merges separate reasoning rows into the answer and leaves an empty answer blank', () => {
+  const f = aiStudioErrorFixture()
+  f.rows.push(aiStudioTurn(1, 'User'), aiStudioTurn(2, 'Model', { thinking: '第一段思考' }),
+    aiStudioTurn(3, 'Model', { thinking: '第二段思考' }), aiStudioTurn(4, 'Model', { body: '' }))
+  assert.equal(f.snapshot().reply.answer, '')
+  f.rows[3] = aiStudioTurn(4, 'Model', { body: '回答正文' })
+  const reply = f.snapshot().reply
+  assert.equal(reply.answer, '回答正文')
+  assert.deepEqual(Array.from(reply.parts, part => [part.kind, part.text]), [['reasoning', '第一段思考'], ['reasoning', '第二段思考']])
+  assert.equal(f.scan(), false)
+})
+
+test('AI Studio backfills an earlier command’s thoughts without moving them into the follow-up', () => {
+  const f = aiStudioErrorFixture()
+  const command = aiStudioTurn(3, 'Model', { body: '命令块', thinking: '命令参数的思考' })
+  const followUp = aiStudioTurn(5, 'Model', { body: '结果正文', thinking: '整理结果的思考' })
+  f.rows.push(aiStudioTurn(1, 'User'), aiStudioTurn(2, 'Model', { thinking: '执行前的思考' }),
+    command, aiStudioTurn(4, 'User'), followUp)
+
+  const page = f.snapshot()
+  assert.equal(page.reply.sourceMessageId, followUp.id)
+  assert.deepEqual(Array.from(page.reply.parts, part => part.text), ['整理结果的思考'])
+  assert.deepEqual(Array.from(page.aiStudioReasoning, item => [item.sourceMessageId, item.text]), [
+    [command.id, '执行前的思考\n\n命令参数的思考'], [followUp.id, '整理结果的思考']
+  ])
+
+  f.context.reportAiStudioReasoning(command, command.id)
+  const event = f.reports.at(-1)
+  assert.equal(event.event, 'assistant-reasoning')
+  assert.equal(event.messageId, command.id)
+  assert.equal(event.parts[0].text, '执行前的思考\n\n命令参数的思考')
+})
+
+test('AI Studio briefly opens the measured Thought disclosures and keeps the summary after restoring both controls', async () => {
+  const f = aiStudioErrorFixture()
+  let outer = false, inner = false
+  const clicks = []
+  const { headerSelector, completedStepSelector, contentSelector, stepSelector } = AISTUDIO_PAGE.focus.aiStudioThoughtDisclosure
+  const hasBody = () => outer && inner
+  const header = { isConnected: true, getAttribute: () => String(outer), click: () => { outer = !outer; clicks.push('outer:' + outer) } }
+  const step = { querySelector: selector => selector === contentSelector && hasBody() ? { textContent: '查过终端版本。' } : null }
+  const button = {
+    isConnected: true, getAttribute: () => String(inner), closest: selector => selector === stepSelector ? step : null,
+    click: () => { inner = !inner; clicks.push('inner:' + inner) }
+  }
+  const group = {
+    isConnected: true, querySelector: selector => selector === headerSelector ? header : null,
+    querySelectorAll: selector => selector === completedStepSelector && outer ? [button] : []
+  }
+  const command = aiStudioTurn(3, 'Model', { body: '命令块' })
+  f.rows.push(aiStudioTurn(1, 'User'),
+    aiStudioTurn(2, 'Model', { thinking: '查过终端版本。', disclosure: { group, hasBody } }), command)
+  f.context.setTimeout = callback => { queueMicrotask(callback); return 1 }
+
+  f.snapshot()
+  assert.deepEqual(clicks, [])
+  f.snapshot(null, true)
+  assert.ok(f.context.aiStudioThinkingRead)
+  await f.context.aiStudioThinkingRead
+  assert.deepEqual(clicks, ['outer:true', 'inner:true', 'inner:false', 'outer:false'])
+  const event = f.reports.at(-1)
+  assert.equal(event.messageId, command.id)
+  assert.equal(event.parts[0].text, '查过终端版本。')
+  assert.deepEqual(Array.from(f.snapshot().aiStudioReasoning, item => [item.sourceMessageId, item.text]),
+    [[command.id, '查过终端版本。']])
+})
+
+test('AI Studio settles a visible non-403 error once and exposes only the current failure', () => {
+  for (const body of ['', undefined]) {
+    const f = aiStudioErrorFixture(), message = '暂时达到用量上限。\n' + '请稍后再试。'.repeat(100)
+    const turn = aiStudioTurn(2, 'Model', { body, failure: 'error\n' + message, rerun: {} })
+    f.rows.push(aiStudioTurn(1, 'User'), turn)
+    assert.equal(f.scan(), false, 'history cannot finish a task')
+    f.sendConfirmed()
+    assert.equal(f.scan(), true)
+    assert.equal(f.context.state.awaitingReplySince, 0)
+    assert.equal(f.context.state.taskActive, false)
+    assert.equal(f.snapshot().replyError.message, message.slice(0, 500))
+    assert.equal(f.snapshot().replyError.retryable, true)
+    assert.equal(f.scan(), false)
+    assert.equal(f.reports.filter(event => event.event === 'reply-error').length, 1)
+    assert.deepEqual(f.presses, [])
+    f.context.releaseCompletionBoundary()
+    f.advance(1)
+    f.sendConfirmed()
+    assert.equal(f.snapshot().replyError, null)
+    assert.equal(f.scan(), false, 'the handled error cannot end the next wait')
+  }
+})
+
+test('AI Studio ignores hidden, streaming, answered, and historical errors', () => {
+  for (const scenario of ['hidden', 'streaming', 'answered', 'baseline', 'before-user', 'stopped']) {
+    const f = aiStudioErrorFixture()
+    const turn = aiStudioTurn(2, 'Model', { failure: 'error Rate limited', hidden: scenario === 'hidden', body: scenario === 'answered' ? '仍有正文' : '' })
+    f.rows.push(aiStudioTurn(1, 'User'), turn)
+    f.sendConfirmed()
+    if (scenario === 'baseline') f.context.focusReplyBaseline = turn.id
+    if (scenario === 'before-user') f.rows.push(aiStudioTurn(3, 'User'))
+    if (scenario === 'streaming') f.context.findStopButton = () => ({})
+    if (scenario === 'stopped') f.context.userStoppedAt = f.context.state.awaitingReplySince
+    assert.equal(f.scan(), false, scenario)
+    assert.ok(f.context.state.awaitingReplySince > 0, scenario)
+  }
+})
+
+test('AI Studio keeps the 403 delay at 500 ms per refusal and reports a missing rerun button', () => {
+  const f = aiStudioErrorFixture(), button = {}
+  const turn = aiStudioTurn(2, 'Model', { body: '', failure: 'error 权限遭拒。', rerun: button })
+  f.rows.push(aiStudioTurn(1, 'User'), turn)
+  f.sendConfirmed()
+  for (let count = 1; count <= 6; count++) {
+    if (count > 1) f.advance(1)
+    assert.equal(f.scan(), true)
+    assert.equal(f.context.focusReplyRetryOf().delayMs, 500 * count)
+    f.advance(500 * count - 1)
+    assert.equal(f.scan(), true)
+    assert.equal(f.presses.length, count - 1)
+    f.advance(1)
+    assert.equal(f.scan(), true)
+    assert.equal(f.presses.length, count)
+    assert.ok(f.context.state.awaitingReplySince > 0)
+  }
+  delete turn.rerun
+  f.advance(1)
+  f.scan()
+  f.advance(3500)
+  assert.equal(f.scan(), true)
+  assert.equal(f.presses.length, 6)
+  assert.equal(f.snapshot().replyError.message, '权限遭拒。')
+  assert.equal(f.snapshot().replyError.retryable, false)
+  assert.equal(f.context.state.awaitingReplySince, 0)
+})
+
+test('compaction reruns only the refusal following its adjacent attachment and request, without a reply wait or timer', () => {
+  const f = aiStudioErrorFixture(), button = {}, marker = 'W2T_COMPACT_' + 'a'.repeat(32)
+  const path = '/prompts/1' + 'A'.repeat(32)
+  const file = aiStudioTurn(1, 'User'), request = aiStudioTurn(3, 'User'), failure = aiStudioTurn(4, 'Model', {
+    body: '', failure: 'error 权限遭拒。', rerun: button
+  })
+  request.textContent = '任务标识：' + marker
+  f.rows.push(file, request, failure)
+  Object.assign(f.context, { location: { pathname: path }, compactionReplyRetry: null,
+    fileUserTurns: () => f.rows.filter(row => row.matches(AISTUDIO_PAGE.fileUserTurnSelector)),
+    turnShowsFiles: (row, files) => row === file && files[0].fileName === 'source.md',
+    groupedFileCaption: row => row.textContent || '', findContinueButton: () => null })
+  f.context.state.compactionWorker = true
+  const read = method('compactionSnapshot', f.context)
+  assert.equal(read(marker, 'source.md').sendFailure, true, 'passive reads do not start a retry')
+  assert.equal(read(marker, 'source.md', path).retryAfterMs, 500)
+  f.advance(499)
+  assert.equal(read(marker, 'source.md', path).retryAfterMs, 1)
+  assert.equal(f.presses.length, 0)
+  f.advance(1)
+  assert.equal(read(marker, 'source.md', path).sendFailure, false)
+  assert.deepEqual(f.presses, [button])
+  f.advance(1)
+  read(marker, 'source.md', path)
+  f.advance(999)
+  assert.equal(read(marker, 'source.md', path).retryAfterMs, 1, 'the second refusal waits for one second')
+  f.advance(1)
+  read(marker, 'source.md', '/prompts/new_chat')
+  assert.equal(f.presses.length, 1, 'a stale route cannot rerun')
+  f.rows.splice(1, 0, aiStudioTurn(2, 'Model'))
+  assert.equal(read(marker, 'source.md', path).requestFound, false, 'the attachment must be adjacent')
+  assert.equal(f.presses.length, 1)
+  assert.equal(f.timers.size, 0)
+  failure.error.textContent = failure.error.innerText = 'error Rate limited'
+  const failed = read(marker, 'source.md', path)
+  assert.equal(failed.sendFailure, true)
+  assert.equal(failed.failureMessage, 'Rate limited')
+})
+
+test('AI Studio manually reruns only the failed model row and keeps the composer untouched', async () => {
+  const f = aiStudioErrorFixture(), otherButton = {}, button = { run: () => { failed.error = null } }
+  const failed = aiStudioTurn(4, 'Model', { body: '', failure: 'error Rate limited', rerun: button })
+  const earlier = aiStudioTurn(2, 'Model', { body: '', failure: 'error Rate limited', rerun: otherButton })
+  f.rows.push(aiStudioTurn(1, 'User'), earlier, aiStudioTurn(3, 'User'), failed)
+  f.sendConfirmed()
+  f.scan()
+  f.context.releaseCompletionBoundary()
+  f.context.state.taskPromptGeneration++
+  const generation = f.context.state.taskPromptGeneration
+  assert.equal(await f.rerun(earlier.id, f.path, generation), 'unavailable')
+  f.composer.draft = '保留这份草稿'
+  assert.equal(await f.rerun(failed.id, f.path, generation), 'busy')
+  assert.equal(f.composer.draft, '保留这份草稿')
+  f.composer.draft = ''
+  f.advance(1)
+  assert.equal(await f.rerun(failed.id, f.path, generation), 'ok')
+  assert.deepEqual(f.presses, [button])
+  assert.equal(f.calls.length, 0)
+  assert.equal(f.snapshot().replyError, null)
+  assert.ok(f.context.state.awaitingReplySince > 0)
+  assert.equal(f.reports.find(event => event.event === 'reply-rerun').messageId, failed.id)
+})
 
 test('ChatGPT rich refresh excludes transport code blocks instead of overwriting readable questions', () => {
   const f = fixture()

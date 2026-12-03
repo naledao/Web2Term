@@ -50,6 +50,7 @@ function fixture(platformId = 'test') {
     '../shared/focus-chat': { focusInterceptorPage: (_platformId, page) => page },
     '../shared/deepseek-question': { questionChatBounds: raw => raw,
       isQuestionChatHome: (id, url) => id === 'gemini' && url === 'https://gemini.google.com/app' },
+    './ephemeral-chat': { ephemeralChatScanSource: () => 'temporary-chat-marker' },
     './question-chat-page': { async questionPageCall(_contents, source) {
       if (platformId !== 'gemini') throw new Error('No page execution in native-host tests')
       calls.push(['script', source])

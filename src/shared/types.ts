@@ -14,7 +14,7 @@ import type { ScheduledTasksState, ScheduledTaskDraft, ScheduledTaskAction } fro
 import type { AutonomousTaskState, TaskResumeRequest } from './autonomous-task'
 import type { TaskLease } from './autonomous-task'
 import type { TaskActivity, TaskObservationRequest, TaskArtifactRequest } from './task-presentation'
-import type { FocusOwner, FocusChatState, FocusChatUpdate, FocusHistoryCursor, FocusSelectionRequest, FocusSendRequest, FocusEditRequest, FocusSendOutcome, FocusAttachmentInfo, FocusComposerModeRequest, FocusModelSettingsRequest, FocusModelSettingsResult } from './focus-chat'
+import type { FocusOwner, FocusChatState, FocusChatUpdate, FocusHistoryCursor, FocusSelectionRequest, FocusSendRequest, FocusEditRequest, FocusSendOutcome, FocusAttachmentInfo, FocusComposerModeRequest, FocusModelSettingsRequest, FocusModelSettingsResult, GeminiComposerMode } from './focus-chat'
 import type { CompactionAction, CompactionRequest, CompactionState } from './conversation-compaction'
 import type { AccountPlatformId, PlatformAccount } from './platform-accounts'
 import type { SelectionQuestionPlatform } from './deepseek-question'
@@ -778,6 +778,8 @@ export interface EmbedState {
   claudeAccountId?: string
   /** Stable local transcript identity across compaction; the page owner stays conversationId. */
   viewConversationId?: string | null
+  /** A closed temporary chat whose transcript is available only in the local view. */
+  localOnlyConversationId?: string
   url: string
   title: string
   isLoading: boolean
@@ -1107,17 +1109,22 @@ const ASK_USER_SECTION = [
 ].join('\n')
 
 export interface FileReadingPlatform {
-  id: 'chatgpt' | 'deepseek' | 'claude' | 'gemini'
+  id: 'chatgpt' | 'deepseek' | 'claude' | 'gemini' | 'aistudio'
   label: string
 }
 
-/** Shared gate for prompt injection, request handling and attachment delivery. */
+/** Platforms that can upload originals as conversation attachments. */
 export function fileReadingPlatform(platformId: string): FileReadingPlatform | null {
   if (platformId === 'chatgpt') return { id: 'chatgpt', label: 'ChatGPT' }
   if (platformId === 'deepseek') return { id: 'deepseek', label: 'DeepSeek' }
   if (platformId === 'claude') return { id: 'claude', label: 'Claude' }
   if (platformId === 'gemini') return { id: 'gemini', label: 'Gemini' }
+  if (platformId === 'aistudio') return { id: 'aistudio', label: 'AI Studio' }
   return null
+}
+
+export function supportsToolPrompts(platformId: string): boolean {
+  return ['chatgpt', 'deepseek', 'claude', 'gemini', 'aistudio'].includes(platformId)
 }
 
 /** Tool descriptions live alongside the system prompt, with a separate preview. */
@@ -1137,8 +1144,7 @@ export const readFilesToolPrompt = [
 
 /** Only expose tools that the selected platform can execute. */
 export function toolPromptForPlatform(platformId: string, fileReading = true, capabilityPrompt = '', backgroundTasks = true, scheduledPrompt = '', mailPrompt = ''): string {
-  const platform = fileReadingPlatform(platformId)
-  return platform ? [...(fileReading ? [readFilesToolPrompt] : []), ...(backgroundTasks ? [backgroundTaskToolPrompt] : []),
+  return supportsToolPrompts(platformId) ? [...(fileReading && fileReadingPlatform(platformId) ? [readFilesToolPrompt] : []), ...(backgroundTasks ? [backgroundTaskToolPrompt] : []),
     ...(scheduledPrompt ? [scheduledPrompt] : []), ...(mailPrompt ? [mailPrompt] : []), ...(capabilityPrompt ? [capabilityPrompt] : [])].join('\n\n') : ''
 }
 
@@ -1430,12 +1436,15 @@ export interface InterceptorPageEvent {
     | 'assistant-reasoning'
     | 'focus-review-reply'
     | 'assistant-history-markdown'
+    | 'sidebar-conversations-visible'
     | 'focus-thinking-expand'
     | 'question'
     /** An old (not live) question reply, reported only so it can be recorded for replay. */
     | 'question-history'
     | 'question-cleared'
     | 'task-finished'
+    | 'reply-error'
+    | 'reply-rerun'
     | 'send-failed'
     | 'send-recovery'
     | 'end-task'
@@ -1449,6 +1458,7 @@ export interface InterceptorPageEvent {
     | 'parse-failed'
     | 'command-recovery'
     | 'gemini-refusal'
+    | 'gemini-composer-mode'
     | 'scan'
     | 'reply-state'
     | 'reply-watchdog'
@@ -1466,6 +1476,7 @@ export interface InterceptorPageEvent {
   count?: number
   /** Outcome of Gemini's single continuation attempt. */
   geminiRefusalOutcome?: string
+  geminiComposerMode?: GeminiComposerMode
   text?: string
   /** True when assistant-message fell back to plain text because readReplyMarkdown returned empty. */
   fallback?: boolean
@@ -2548,7 +2559,7 @@ export interface AppApi {
   sendFocusMessage(request: FocusSendRequest): Promise<FocusSendOutcome>
   resolveFocusOutboundQueue(owner: FocusOwner, itemId: string, action: import('./focus-chat').FocusOutboundQueueAction): Promise<boolean>
   stopFocusGeneration(owner: FocusOwner): Promise<FocusSendOutcome>
-  retryFocusSend(owner: FocusOwner, failureId: string): Promise<FocusSendOutcome>
+  retryFocusSend(owner: FocusOwner, failureId: string, kind?: 'reply'): Promise<FocusSendOutcome>
   editFocusMessage(request: FocusEditRequest): Promise<FocusSendOutcome>
   actOnFocusUi(request: FocusUiRequest): Promise<FocusSendOutcome>
   readFocusCitation(request: FocusCitationRequest): Promise<FocusCitationResult>

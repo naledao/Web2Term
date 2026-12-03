@@ -195,7 +195,8 @@ const Runtime = new Script(ts.transpileModule(`class Runtime { ${methods} }; Run
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS }
 }).outputText).runInNewContext({ structuredClone, process: { platform: 'win32', arch: 'x64' }, setTimeout,
   console: { warn() {} }, computerRecoveryMessage: recovery.computerRecoveryMessage, recoverySendBlockedMessage: recovery.recoverySendBlockedMessage,
-  computerUseSendBlock: () => null, supportsFocusView: () => false })
+  computerUseSendBlock: () => null, supportsFocusView: () => false, supportsComputerUsePlatform: id => ['deepseek', 'aistudio'].includes(id),
+  isEphemeralConversation: (platform, id) => !!platform.ephemeralChat && /^[0-9a-f-]{36}$/.test(id) })
 function runtime(f, send, status = { enabled: true, promptInjectionEnabled: true, pendingQuestion: null }) {
   const owner = f.lease(); f.coordinator.stop('deepseek', 'interrupted')
   const capability = { available: true, scopeSupported: true, computerUseEnabled: true, context: { sessionId: 'session-a', platformId: 'deepseek' } }
@@ -258,6 +259,27 @@ test('stale task identities and other conversations cannot submit a recovery', a
     assert.ok(await subject.resumeAutonomousTask({ ...owner, ...patch }))
   }
   assert.equal(calls, 0)
+})
+
+test('an archived AI Studio temporary task follows the local record and never submits to a new chat', async t => {
+  const f = fixture(t), { subject, owner } = runtime(f, async () => { throw new Error('A temporary history entry cannot submit') })
+  const conversationId = '11111111-1111-4111-8111-111111111111'
+  subject.activePlatformId = 'aistudio'
+  subject.embeds.set('aistudio', {
+    platform: { id: 'aistudio', ephemeralChat: {} }, localOnlyConversationId: conversationId,
+    embed: { getState: () => ({ conversationId: null }) }
+  })
+  assert.match(await subject.resumeAutonomousTask({ ...owner, platformId: 'aistudio', conversationId }), /临时对话已无法在网页中打开/)
+  assert.equal(subject.taskRecoverySend, null)
+
+  const entry = subject.embeds.get('aistudio')
+  entry.localOnlyConversationId = undefined
+  entry.embed.getState = () => ({ conversationId })
+  subject.ownsFocus = request => request.conversationId === conversationId
+  let admitted = false
+  subject.resumeAutonomousTaskNow = async () => { admitted = true; return '' }
+  assert.equal(await subject.resumeAutonomousTask({ ...owner, platformId: 'aistudio', conversationId }), '')
+  assert.equal(admitted, true, 'the active temporary page can continue through normal recovery checks')
 })
 
 test("an explicit resume clears the app's own blockers: pause, terminal mode, prompt injection and an open question", async t => {

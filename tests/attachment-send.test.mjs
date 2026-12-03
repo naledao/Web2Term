@@ -40,6 +40,7 @@ class ElementFixture {
   get value() { return this.textContent }
   set value(value) { this.replaceChildren(value) }
   get type() { return this.getAttribute('type') || '' }
+  get id() { return this.getAttribute('id') || '' }
   get accept() { return this.getAttribute('accept') || '' }
   get multiple() { return this.getAttribute('multiple') !== null }
   getAttribute(name) { return this.attributes[name] ?? null }
@@ -69,6 +70,9 @@ class ElementFixture {
   }
   matches(selector) {
     if (selector.includes(',')) return selector.split(',').some((part) => this.matches(part.trim()))
+    const required = [...selector.matchAll(/:has\(([^()]*)\)/g)].map(match => match[1])
+    if (required.some(part => !this.querySelector(part))) return false
+    selector = selector.replace(/:has\([^()]*\)/g, '')
     const excluded = [...selector.matchAll(/:not\(([^()]*)\)/g)].map((match) => match[1])
     if (excluded.some((part) => this.matches(part))) return false
     selector = selector.replace(/:not\([^()]*\)/g, '')
@@ -123,8 +127,9 @@ function fixture(files = requestedFiles, pageOverrides = {}, composerTag = 'div'
   const send = element('button', { 'aria-label': '发送' })
   const input = element('input', { type: 'file', multiple: '', accept: inputAccept })
   const geminiFieldset = pageOverrides.fileComposerRootSelector === 'fieldset.input-area-fieldset'
-  const root = geminiFieldset ? element('fieldset', { class: 'input-area-fieldset' }, [cards, composer, add, send, input])
-    : element('form', {}, [cards, composer, add, send, input])
+  const rootTag = geminiFieldset ? 'fieldset' : pageOverrides.fileComposerRootSelector === 'ms-prompt-box' ? 'ms-prompt-box' : 'form'
+  const root = element(rootTag, geminiFieldset ? { class: 'input-area-fieldset' } : {}, [cards, composer, add, send, input])
+  if (rootTag === 'ms-prompt-box') composer.setAttribute('aria-label', 'Enter a prompt')
   const body = element('body', {}, [root])
   const listeners = new Map(), reports = []
   const document = {
@@ -156,7 +161,7 @@ function fixture(files = requestedFiles, pageOverrides = {}, composerTag = 'div'
   assert.equal(controller.beginFileSend(token, files), 'ok')
   controller.fileSelectionApplied(token)
   return {
-    controller, composer, cards, send, root, body, document, reports,
+    controller, composer, cards, send, root, body, document, reports, input,
     navigate(path) { location.pathname = path },
     render(names, attributes = []) {
       cards.replaceChildren(...names.map((name, index) => element('div', { 'data-fixture-card': '' }, [
@@ -184,6 +189,70 @@ function fixture(files = requestedFiles, pageOverrides = {}, composerTag = 'div'
     }
   }
 }
+
+const studioFiles = [
+  { fileName: 'example.jpg', mimeType: 'image/jpeg', sizeBytes: 100 },
+  { fileName: 'example.md', mimeType: 'text/markdown', sizeBytes: 100 },
+  { fileName: 'example.ts', mimeType: 'text/typescript', sizeBytes: 100 }
+]
+const studioFixture = () => fixture(studioFiles, { ...platformExports.AISTUDIO_PAGE, sendButtonSelectors: ['button[aria-label="发送"]'] },
+  'textarea', 'image/jpeg,.md,.ts', '/prompts/new_chat')
+const studioChunk = (id, tag, content = '') => element('ms-prompt-chunk', { id }, [element(tag, {}, content)])
+const studioTurn = (id, role, chunks) => element('ms-chat-turn', { id }, [element('div', { 'data-turn-role': role }, chunks)])
+
+test('AI Studio confirms split attachment rows and their next caption once', () => {
+  const app = studioFixture()
+  app.cards.replaceChildren(...studioFiles.map(({ fileName }) => element('ms-prompt-media', {}, fileName)))
+  assert.equal(app.controller.prepareFileSendCaption(token, '请读附件'), true)
+  const sentRows = [
+    studioTurn('turn-image', 'User', [studioChunk('image-one', 'ms-image-chunk')]),
+    studioTurn('turn-markdown', 'User', [studioChunk('file-one', 'ms-file-chunk')]),
+    studioTurn('turn-code', 'User', [studioChunk('file-two', 'ms-file-chunk')]),
+    studioTurn('turn-caption', 'User', [studioChunk('caption-one', 'ms-text-chunk', '请读附件')])
+  ]
+  app.send.onClick = () => {
+    app.composer.replaceChildren()
+    app.cards.replaceChildren()
+    app.body.replaceChildren(...sentRows.slice(0, 3), app.root)
+  }
+  assert.equal(app.submit(), true)
+  assert.equal(app.status().status, 'confirming', 'attachment rows alone cannot acknowledge a captioned send')
+  app.body.replaceChildren(...sentRows, studioTurn('turn-403', 'Model', [studioChunk('reply-403', 'ms-text-chunk')]), app.root)
+  assert.equal(app.status().status, 'sent')
+  assert.equal(app.submit(), false)
+  assert.equal(app.send.clicks, 1)
+})
+
+test('AI Studio can confirm a reused user row only with fresh attachment chunks and the added caption', () => {
+  for (const fresh of [true, false]) {
+    const app = studioFixture(), oldCaption = '原提示词', newCaption = '请读附件'
+    const fileChunks = [studioChunk('image-one', 'ms-image-chunk'), studioChunk('file-one', 'ms-file-chunk'), studioChunk('file-two', 'ms-file-chunk')]
+    app.body.replaceChildren(studioTurn('turn-user', 'User', [studioChunk('caption-old', 'ms-text-chunk', oldCaption), ...(fresh ? [] : fileChunks)]), app.root)
+    app.cards.replaceChildren(...studioFiles.map(({ fileName }) => element('ms-prompt-media', {}, fileName)))
+    assert.equal(app.controller.prepareFileSendCaption(token, newCaption), true)
+    app.send.onClick = () => {
+      app.composer.replaceChildren()
+      app.cards.replaceChildren()
+      app.body.replaceChildren(studioTurn('turn-user', 'User', [...fileChunks,
+        studioChunk('caption-old', 'ms-text-chunk', `${oldCaption}\n${newCaption}`)]), app.root)
+    }
+    assert.equal(app.submit(), true)
+    assert.equal(app.status().status, fresh ? 'sent' : 'confirming')
+    assert.equal(app.submit(), false)
+    assert.equal(app.send.clicks, 1)
+  }
+})
+
+test('AI Studio reports the upload approval dialog and rejects types outside the native accept list', () => {
+  const app = studioFixture()
+  app.body.replaceChildren(element('ms-copyright-acknowledgement-dialog'), app.root)
+  assert.equal(app.status().status, 'attachment-approval-required')
+  assert.equal(app.submit(), false)
+  assert.equal(app.send.clicks, 0)
+  app.controller.releaseFileSend(token)
+  app.body.replaceChildren(app.root)
+  assert.equal(app.controller.beginFileSend('unsupported', [{ fileName: 'example.exe', mimeType: 'application/octet-stream', sizeBytes: 100 }]), 'unsupported-file-type')
+})
 
 test('Markdown and its question are acknowledged only when both appear in the same user turn', () => {
   for (const includeCaption of [true, false]) {

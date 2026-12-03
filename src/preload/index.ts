@@ -269,7 +269,7 @@ const api: AppApi = {
   resolveFocusOutboundQueue: (owner: FocusOwner, itemId: string, action: FocusOutboundQueueAction): Promise<boolean> =>
     ipcRenderer.invoke(IpcChannels.focusChatQueueResolve, owner, itemId, action),
   stopFocusGeneration: (owner: FocusOwner): Promise<FocusSendOutcome> => ipcRenderer.invoke(IpcChannels.focusChatStopGeneration, owner),
-  retryFocusSend: (owner, failureId): Promise<FocusSendOutcome> => ipcRenderer.invoke(IpcChannels.focusChatRetrySend, owner, failureId),
+  retryFocusSend: (owner, failureId, kind): Promise<FocusSendOutcome> => ipcRenderer.invoke(IpcChannels.focusChatRetrySend, owner, failureId, kind),
   editFocusMessage: (request: FocusEditRequest): Promise<FocusSendOutcome> => ipcRenderer.invoke(IpcChannels.focusChatEdit, request),
   actOnFocusUi: (request: FocusUiRequest): Promise<FocusSendOutcome> => ipcRenderer.invoke(IpcChannels.focusChatUiAction, request),
   readFocusCitation: (request: FocusCitationRequest): Promise<FocusCitationResult> => ipcRenderer.invoke(IpcChannels.focusChatCitation, request),

@@ -5,6 +5,7 @@ import { focusInterceptorPage } from '../shared/focus-chat'
 import type { FocusSendOutcome } from '../shared/focus-chat'
 import type { AppTheme, EmbedBounds } from '../shared/types'
 import { isQuestionChatHome, questionChatBounds } from '../shared/deepseek-question'
+import { ephemeralChatScanSource } from './ephemeral-chat'
 import { questionPageCall } from './question-chat-page'
 import { sendQuestionChatAttachment } from './question-chat-send'
 import interceptorSource from './injected/send-interceptor.js?raw'
@@ -22,6 +23,9 @@ export interface CompactionPageSnapshot {
   answer: string
   cutOff: boolean
   sendFailure: boolean
+  failureMessage?: string
+  retryAfterMs?: number
+  temporaryChat?: boolean
   oversized: boolean
   geminiRefusal: boolean
   uploadReady: boolean
@@ -92,23 +96,33 @@ export class CompactionPage {
     try { this.view.webContents.setBackgroundThrottling(false) } catch { /* Closing. */ }
   }
   setTheme(theme: AppTheme): void { this.theme = theme; this.configuredUrl = '' }
-  async read(marker: string, fileName: 'source.md' | 'summary.md'): Promise<CompactionPageSnapshot | null> {
+  async read(marker: string, fileName: 'source.md' | 'summary.md', retryPath?: string): Promise<CompactionPageSnapshot | null> {
     const contents = this.view.webContents
     if (this.disposed || contents.isDestroyed()) throw new Error('处理网页已关闭，请点“重试”重新打开。')
     const url = this.url
-    try { if (new URL(url).origin !== new URL(this.platform.homeUrl).origin) return null } catch { return null }
+    let route: URL
+    try {
+      route = new URL(url)
+      if (route.origin !== new URL(this.platform.homeUrl).origin) return null
+    } catch { return null }
     if (this.configuredUrl !== url) {
       const theme = this.platform.page.theme
       await questionPageCall(contents, `${interceptorSource}\n;window.__cmdTerminalInterceptor.configure(${JSON.stringify({
-        enabled: false, computerUseEnabled: false, promptInjectionEnabled: false, prefix: '', armBaseline: true,
+        enabled: false, computerUseEnabled: false, promptInjectionEnabled: false, prefix: '', armBaseline: true, compactionWorker: true,
         page: focusInterceptorPage(this.platform.id, this.platform.page)
       })});${themeSource}\n;window.__cmdTerminalTheme.configure(${JSON.stringify({ theme: this.theme,
         dark: theme?.dark ?? [], light: theme?.light ?? [], storage: theme?.storage ?? [] })});true`)
       this.configuredUrl = url
     }
+    if (this.disposed || this.url !== url) return null
     const snapshot = await questionPageCall<CompactionPageSnapshot | null>(contents,
-      `window.__cmdTerminalInterceptor?.compactionSnapshot(${JSON.stringify(marker)},${JSON.stringify(fileName)}) ?? null`)
-    if (this.url !== url || !snapshot || snapshot.path !== new URL(url).pathname) return null
+      `window.__cmdTerminalInterceptor?.compactionSnapshot(${JSON.stringify(marker)},${JSON.stringify(fileName)},${JSON.stringify(retryPath === route.pathname ? retryPath : null)}) ?? null`)
+    if (this.url !== url || !snapshot || snapshot.path !== route.pathname) return null
+    const ephemeral = this.platform.ephemeralChat
+    const temporary = ephemeral && new RegExp(ephemeral.pathPattern).test(route.pathname)
+      ? await questionPageCall<{ marked?: boolean }>(contents, ephemeralChatScanSource(ephemeral)) : null
+    if (this.disposed || this.url !== url) return null
+    if (temporary?.marked === true) return { ...snapshot, uploadReady: false, temporaryChat: true }
     const ready = await questionPageCall<{ uploadReady: boolean }>(contents,
       `${readinessSource}\n;window.__questionChatReady(${JSON.stringify(this.platform.page)})`)
     if (this.url !== url) return null

@@ -101,6 +101,8 @@ export interface PageThemeRules {
  * a whole debugging round, because the app looks like it simply stopped working.
  */
 export interface PageAdapter {
+  /** Exact new-chat route permitted to start desktop recognition with an empty baseline. Defaults to `^/$`. */
+  newChatPathPattern?: string
   /** Which composer mechanism this site uses. */
   composerKind: ComposerKind
   composerSelectors: string[]
@@ -141,6 +143,10 @@ export interface PageAdapter {
   assistantReplyAnnouncementPrefix?: string
   /** Recognize desktop requests only on the supported control conversation. */
   computerUseRequests?: boolean
+  /** Position-only transcripts must also prove the reply follows a user row created by this send. */
+  computerPositionUserBoundary?: boolean
+  /** Measured UI chrome that must be excluded from the computer request body. */
+  computerReplyIgnoreSelectors?: string[]
   /**
    * Path of a saved conversation, as a RegExp source. A desktop task started on the new-chat page
    * (`/`) binds once to the route its first send creates; any other path change ends the wait.
@@ -168,6 +174,8 @@ export interface PageAdapter {
    * the message list renders, nothing else stops that walk short of the page shell.
    */
   conversationLinkSelectors?: string[]
+  /** Sync history when links appear in an already-open client-side flyout. */
+  syncVisibleConversationLinks?: boolean
   /**
    * What the focus view reads off this page. Present only on a platform listed in
    * `FOCUS_PLATFORMS` (shared/focus-chat.ts); measured like every selector here.
@@ -204,6 +212,10 @@ export interface PageAdapter {
    * accepting the error as the answer, with no cap: the n-th consecutive refusal is rerun
    * n × `stepMs` after its error appears. A new wait starts again from the first step.
    */
+  replyError?: {
+    errorSelector: string
+    errorIconPrefix?: string
+  }
   failedReplyRetry?: {
     /** Inside the assistant turn: the error line. */
     errorSelector: string
@@ -272,6 +284,10 @@ export interface PageAdapter {
   /** Read filename hints only through references on the current native card. */
   fileDraftNameReferenceAttribute?: string
   fileUploadProgressSelector?: string
+  /** Some pages render each submitted attachment and its caption as consecutive user rows. */
+  fileGroupedUserTurns?: { captionSelector: string; chunkSelector: string; imageCardSelector: string }
+  /** Visible permission or upload acknowledgement dialogs that require user action. */
+  fileApprovalDialogSelector?: string
   fileComposerRootSelector?: string
   /** Local upload creates a transient file chooser rather than a persistent input. */
   fileUploadMenuSelectors?: string[]
@@ -303,9 +319,9 @@ export interface FocusPageRules {
     newChatPath: string
     conversationPathPattern: string
     triggerSelector: string
-    modelSelector: string
   } & ({
     kind: 'chatgpt'
+    modelSelector: string
     viewToggleSelector: string
     effortAttribute: string
     sliderSelector: string
@@ -313,6 +329,7 @@ export interface FocusPageRules {
     efforts: Array<{ value: string; label: string; position: number }>
   } | {
     kind: 'gemini'
+    modelSelector: string
     composerScopeSelector: string
     modelLabelSelector: string
     triggerLabelSelector: string
@@ -326,13 +343,29 @@ export interface FocusPageRules {
     }
   } | {
     kind: 'claude'
+    modelSelector: string
     moreModelsLabels: string[]
     effortMenu: {
       toggleSelector: string
       toggleLabels: string[]
       optionSelector: string
     }
+  } | {
+    kind: 'aistudio'
+    modelIdSelector: string
+    modelLabelSelector: string
+    menuSelector: string
+    modelOptionSelector: string
+    modelOptionLabelSelector: string
+    categorySelector: string
+    closeMenuSelector: string
+    effort: {
+      triggerSelector: string
+      menuSelector: string
+      optionSelector: string
+    }
   })
+  runSettings?: { panelSelector: string; openSelector: string; closeSelector: string; toolsDialogSelector: string }
   composerModeControlSelector?: string
   composerModeChoice?: { pathPattern: string; conversationPathPattern: string; taskStatusLabels: string[] }
   composerModes?: Array<{ id: FocusComposerModeId; labels: string[]; placeholders?: string[]; activeSelector?: string; inactiveSelector?: string }>
@@ -393,6 +426,13 @@ export interface FocusPageRules {
    * reply in progress while no answer row exists yet.
    */
   reasoningTurnSelector?: string
+  aiStudioThoughtDisclosure?: {
+    groupSelector: string
+    headerSelector: string
+    completedStepSelector: string
+    stepSelector: string
+    contentSelector: string
+  }
   geminiProgress?: { responseScope: string; panel: string; header: string; step: string }
   /** Collapsed thinking disclosures that capture live titles and expand once settled. */
   thinkingDisclosure?: {
@@ -574,6 +614,12 @@ export interface ChatPlatform {
  */
 export { isConversationId } from './types'
 
+const EPHEMERAL_CONVERSATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+export function isEphemeralConversation(platform: Pick<ChatPlatform, 'ephemeralChat'>, id: string | null): boolean {
+  return !!platform.ephemeralChat && !!id && EPHEMERAL_CONVERSATION_ID.test(id)
+}
+
 /**
  * Sidebar scrapers for both sites, kept here so the descriptor can stay data.
  *
@@ -582,7 +628,7 @@ export { isConversationId } from './types'
  * stable, because it is what the address bar shows) and take the label from either the
  * aria-label or the text.
  */
-const SIDEBAR_SCRIPT_BY_DEFAULT = (linkSelector: string, pathPrefix: string): string => `(() => {
+const SIDEBAR_SCRIPT_BY_DEFAULT = (linkSelector: string, pathPrefix: string, visiblePathPattern?: string): string => `(() => {
   const found = []
   const seen = new Set()
   const anchors = document.querySelectorAll(${JSON.stringify(linkSelector)})
@@ -590,8 +636,11 @@ const SIDEBAR_SCRIPT_BY_DEFAULT = (linkSelector: string, pathPrefix: string): st
   for (const anchor of anchors) {
     const href = anchor.getAttribute('href') || ''
     if (!href.startsWith(${JSON.stringify(pathPrefix)})) continue
-
-    const id = href.slice(${pathPrefix.length}).split(/[?#]/)[0]
+    ${visiblePathPattern ? `if (!anchor.getClientRects().length || anchor.closest('[hidden], [inert], [aria-hidden="true"]') ||
+      ['hidden', 'collapse'].includes(getComputedStyle(anchor).visibility)) continue` : ''}
+    const path = href.split(/[?#]/)[0]
+    ${visiblePathPattern ? `if (!new RegExp(${JSON.stringify(visiblePathPattern)}).test(path)) continue` : ''}
+    const id = path.slice(${pathPrefix.length})${visiblePathPattern ? ".replace(/\\/$/, '')" : ''}
     if (id === '' || seen.has(id)) continue
 
     const title = ((anchor.getAttribute('aria-label') || '') || (anchor.textContent || '')).trim()
@@ -1120,6 +1169,9 @@ export const DEEPSEEK_PLATFORM: ChatPlatform = {
  */
 export const CLAUDE_PAGE: PageAdapter = {
   conversationPathPattern: `^/chat/${CONVERSATION_ID_PATTERN}/?$`,
+  newChatPathPattern: '^/new/?$',
+  computerPositionUserBoundary: true,
+  computerReplyIgnoreSelectors: ['.sr-only', '[role="toolbar"]'],
   composerKind: 'contenteditable',
   /*
    * The test id first, then the two structural restatements of the same element. It is TipTap
@@ -1299,6 +1351,7 @@ export const CLAUDE_PLATFORM: ChatPlatform = {
  *     recovery in submitWithRetry is what covers it.
  */
 export const GEMINI_PAGE: PageAdapter = {
+  newChatPathPattern: '^/app/?$',
   composerKind: 'contenteditable',
   conversationPathPattern: '^/app/[0-9a-fA-F]{16}/?$',
   composerSelectors: [
@@ -1470,9 +1523,16 @@ export const GEMINI_PLATFORM: ChatPlatform = {
  * read while it is on screen. The first send from `/prompts/new_chat` moves to
  * `/prompts/<33-character id>` (briefly with `?save`).
  */
+const AISTUDIO_CONVERSATION_PATH = '^/prompts/[A-Za-z0-9_-]{33}/?$'
+const AISTUDIO_HISTORY_LINK = 'a.flyout-item-link[href^="/prompts/"]'
+
 export const AISTUDIO_PAGE: PageAdapter = {
   composerKind: 'textarea',
-  conversationPathPattern: '^/prompts/[A-Za-z0-9_-]{33}/?$',
+  conversationPathPattern: AISTUDIO_CONVERSATION_PATH,
+  newChatPathPattern: '^/prompts/new_chat/?$',
+  // Observed in the open history flyout. The library page is measured separately.
+  conversationLinkSelectors: [AISTUDIO_HISTORY_LINK],
+  syncVisibleConversationLinks: true,
   composerSelectors: ['ms-prompt-box textarea', 'textarea[aria-label="Enter a prompt"]'],
   // The same button changes content; `:has()` tells the two states apart.
   sendButtonSelectors: ['ms-run-button button:has(.run-button-label)'],
@@ -1504,6 +1564,18 @@ export const AISTUDIO_PAGE: PageAdapter = {
    */
   fileComposerRootSelector: 'ms-prompt-box',
   fileDraftIgnoreSelector: 'ms-prompt-box-tools, ms-horizontal-scroll, ms-run-button, ms-stt-button, ms-add-media-button, ms-paid-api-key-button',
+  // 2026-12-03 AI Studio probe, fileComposer and snapshots 12/51: one chunk per image, file, and caption.
+  fileDraftCardSelector: 'ms-prompt-media',
+  fileDraftImageSelector: 'ms-prompt-image img.loaded-image',
+  fileAttachmentCardSelector: 'ms-image-chunk, ms-file-chunk',
+  fileUserTurnSelector: 'ms-chat-turn:has([data-turn-role="User"])',
+  fileUserTurnKeyAttr: 'id',
+  fileAssistantSelectors: ['[data-turn-role="Model"]'],
+  fileGroupedUserTurns: { captionSelector: 'ms-text-chunk', chunkSelector: 'ms-prompt-chunk[id]', imageCardSelector: 'ms-image-chunk' },
+  // The visible dialogs in the December 3 run. The background Drive nudge alone never blocks sending.
+  fileApprovalDialogSelector: 'ms-copyright-acknowledgement-dialog, ms-auth-request-dialog',
+  // 2026-12-02 AI Studio probe: `.model-error` starts with the icon ligature `error`.
+  replyError: { errorSelector: '.model-error', errorIconPrefix: 'error' },
   /*
    * The intermittent attestation 403 (about two in three requests refused in the 2026-12-02 runs).
    * Rerun without a cap, 0.5 s, 1 s, 1.5 s, … apart (the user's choice). The error line reads in
@@ -1517,9 +1589,48 @@ export const AISTUDIO_PAGE: PageAdapter = {
   },
   focus: {
     userTurnSelector: 'ms-chat-turn:has([data-turn-role="User"])',
-    reasoningSelectors: ['ms-thought-chunk .thought-content'],
-    // Model turns with a thought chunk and no answer chunk; never a row of `assistantSelectors`.
-    reasoningTurnSelector: 'ms-chat-turn:has([data-turn-role="Model"]):has(ms-thought-chunk):not(:has(ms-prompt-chunk > ms-text-chunk))'
+    reasoningSelectors: ['ms-agent-activity-steps .natural-trace ms-conversation-markdown.thought-detail-text',
+      'ms-thought-chunk .thought-content', 'ms-thought-chunk ms-text-chunk'],
+    // 2026-12-03 thinking probe, lines 74, 78, 79 and 84: the current trace is a separate
+    // Model row, and its detail Markdown mounts when the Thought header opens.
+    reasoningTurnSelector: 'ms-chat-turn:has([data-turn-role="Model"]):has(ms-thought-chunk, ms-agent-activity-steps .natural-trace):not(:has(ms-prompt-chunk > ms-text-chunk))',
+    aiStudioThoughtDisclosure: {
+      groupSelector: 'ms-agent-activity-steps .agent-activity-steps-container.natural-trace',
+      headerSelector: 'button.steps-header[aria-expanded]',
+      completedStepSelector: 'button.tool-summary-row[aria-expanded]:has(.step-status-completed)',
+      stepSelector: '.step-item',
+      contentSelector: 'ms-conversation-markdown.thought-detail-text'
+    },
+    // 2026-12-03 focus probe (06-58-27), lines 118, 123, 149-172.
+    runSettings: {
+      panelSelector: 'ms-right-side-panel ms-run-settings.expanded',
+      openSelector: 'button[aria-label="Toggle run settings panel"]',
+      closeSelector: 'button[aria-label="Close run settings panel"]',
+      toolsDialogSelector: '.cdk-overlay-pane xap-inline-dialog-container[role="dialog"][aria-label="Tools menu"]'
+    },
+    modelSettings: {
+      kind: 'aistudio',
+      newChatPath: '/prompts/new_chat',
+      conversationPathPattern: AISTUDIO_CONVERSATION_PATH,
+      triggerSelector: 'ms-model-selector button.model-selector-card',
+      modelIdSelector: '[data-test-id="model-name"]',
+      modelLabelSelector: '.title',
+      menuSelector: '.cdk-overlay-pane mat-dialog-container:has(ms-model-carousel.in-model-selector)',
+      modelOptionSelector: 'ms-model-carousel-row button.content-button[id^="model-carousel-row-"]',
+      modelOptionLabelSelector: '.model-title-text',
+      categorySelector: 'ms-model-carousel button[data-test-category-button]',
+      closeMenuSelector: 'button[data-test-close-button][aria-label="Close panel"]',
+      effort: {
+        triggerSelector: 'mat-select[role="combobox"][aria-label="Thinking Level"]',
+        menuSelector: '.cdk-overlay-pane [role="listbox"]',
+        optionSelector: 'mat-option[role="option"]'
+      }
+    },
+    composerModeControlSelector: 'mat-slide-toggle button[role="switch"]',
+    composerModes: [
+      { id: 'google-search', labels: ['Grounding with Google Search'] },
+      { id: 'url-context', labels: ['URL context', 'Browse the url context'] }
+    ]
   },
   theme: THEME_UNMEASURED
 }
@@ -1534,11 +1645,11 @@ export const AISTUDIO_PLATFORM: ChatPlatform = {
     /^https:\/\/([a-z0-9-]+\.)*(aistudio\.google\.com|google\.com|googleusercontent\.com|gstatic\.com)(\/|$)/i,
   cookieDomainSuffixes: ['google.com'],
   conversationIdFromPath: (pathname) => {
-    const match = /^\/prompts\/([^/?#]+)/.exec(pathname)
+    const match = /^\/prompts\/([^/?#]+)\/?$/.exec(pathname)
     if (!match) return null
     try {
       const id = decodeURIComponent(match[1])
-      return isConversationId(id) ? id : null
+      return id.length === 33 && isConversationId(id) ? id : null
     } catch { return null }
   },
   /*
@@ -1553,11 +1664,11 @@ export const AISTUDIO_PLATFORM: ChatPlatform = {
     turnIdPrefix: 'turn-'
   },
   // A temporary chat cannot be reopened; its stored URL starts a new chat instead.
-  conversationUrl: (id) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
+  conversationUrl: (id) => EPHEMERAL_CONVERSATION_ID.test(id)
     ? 'https://aistudio.google.com/prompts/new_chat'
     : `https://aistudio.google.com/prompts/${id}`,
-  // History is a separate page; the chat page renders no prompt links to read.
-  sidebarScript: '',
+  // Only scan links that the site's history flyout has already rendered.
+  sidebarScript: SIDEBAR_SCRIPT_BY_DEFAULT(AISTUDIO_HISTORY_LINK, '/prompts/', AISTUDIO_CONVERSATION_PATH),
   unresolvableHosts: [],
   page: AISTUDIO_PAGE
 }

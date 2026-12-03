@@ -36,7 +36,8 @@ const turn = (id, userMessageId, userText = id) => ({ id, userMessageId, userTex
   segments: [{ cycle: 0, sourceMessageId: id + ':answer', answer: '回答', parts: [], settled: true }], executionIds: [], deliveries: {} })
 const job = (source = physicalA, target = physicalC, id = jobOne, platformId = 'chatgpt') => ({ version: 1,
   state: { id, owner: owner(source, platformId), hasSummary: true, createdAt: 200, targetSessionId: 'workspace' },
-  handoffUrl: ({ chatgpt: 'https://chatgpt.com/c/', deepseek: 'https://chat.deepseek.com/a/chat/s/', gemini: 'https://gemini.google.com/app/' })[platformId] + target,
+  handoffUrl: ({ chatgpt: 'https://chatgpt.com/c/', deepseek: 'https://chat.deepseek.com/a/chat/s/', gemini: 'https://gemini.google.com/app/',
+    aistudio: 'https://aistudio.google.com/prompts/' })[platformId] + target,
   handoffAnswer: '已接收，等待下一条消息。', handoffReplyId: 'native:' + id,
   seed: { session: { title: '原来的标题' }, preferences: { fileReadingEnabled: true } } })
 function fixture() {
@@ -67,6 +68,14 @@ test('both supported platforms retain the original local view identity', () => {
     assert.deepEqual(Array.from(f.continuity.displayMessages(platform, physicalC), row => row.id), ['old-user', 'old-answer'])
     assert.equal(f.continuity.decorate({ conversationId: physicalC }, platform).viewConversationId, physicalA)
   }
+})
+
+test('AI Studio adopts a saved prompt without losing the local temporary transcript', () => {
+  const f = fixture(), promptId = '1' + 'A'.repeat(32)
+  f.continuity.install(job(physicalA, promptId, jobOne, 'aistudio'), '# 摘要')
+  const reopened = new ConversationContinuity('workspace', f.store)
+  assert.equal(reopened.root('aistudio', promptId), physicalA)
+  assert.deepEqual(Array.from(reopened.displayMessages('aistudio', promptId), row => row.id), ['old-user', 'old-answer'])
 })
 
 test('compression annotations are persistent local boundaries, once per successful handoff, never model messages', () => {

@@ -584,9 +584,9 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
    * different value: Gemini's session is a dozen cookies on `.google.com` with no chunking and
    * no single name that decides anything, so a "Cookie 名称" field would be meaningless.
    */
-  const [cookieSetDraft, setCookieSetDraft] = useState('')
-  const [cookieSetResult, setCookieSetResult] = useState<SessionImportResult | null>(null)
-  const [importingCookieSet, setImportingCookieSet] = useState(false)
+  const [cookieSetDrafts, setCookieSetDrafts] = useState({ gemini: '', aistudio: '' })
+  const [cookieSetResults, setCookieSetResults] = useState<Partial<Record<'gemini' | 'aistudio', SessionImportResult>>>({})
+  const [importingCookieSet, setImportingCookieSet] = useState<'gemini' | 'aistudio' | null>(null)
   // Keep the opened instruction stable while the runner moves on to another command.
   const [commandPreview, setCommandPreview] = useState<{ command: string; description: string; language: CommandLanguage } | null>(null)
   const commandPreviewOpen = commandPreview !== null
@@ -739,6 +739,10 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
   }, [sessionId, panelWidth, panelCollapsed, panelTab, backgroundTasksOpen, scheduledTasksOpen, githubRepositoriesOpen])
 
   const conversationId = embed.conversationId
+  const localOnlyConversationId = embed.localOnlyConversationId
+  useEffect(() => {
+    if (localOnlyConversationId) setChatView('local')
+  }, [localOnlyConversationId, sessionId])
   const [autonomousTaskState, setAutonomousTaskState] = useState<AutonomousTaskState | null>(null)
   const visibleAutonomousTask = autonomousTaskState?.sessionId === sessionId && autonomousTaskState.platformId === platformId &&
     autonomousTaskState.conversationId === conversationId ? autonomousTaskState : null
@@ -757,12 +761,14 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
     })
     return () => { cancelled = true; off() }
   }, [sessionId, platformId, conversationId])
-  const transcriptScrollKey = conversationScrollKey(sessionId, platformId, conversationId)
+  const transcriptConversationId = (showLocalView ? localOnlyConversationId : undefined) ?? conversationId
+  const transcriptScrollKey = conversationScrollKey(sessionId, platformId, transcriptConversationId)
   const accountIds = useMemo<Record<AccountPlatformId, string>>(() => ({
     claude: embed.accountIds?.claude ?? embed.claudeAccountId ?? DEFAULT_PLATFORM_ACCOUNT_ID,
     gemini: embed.accountIds?.gemini ?? DEFAULT_PLATFORM_ACCOUNT_ID,
     deepseek: embed.accountIds?.deepseek ?? DEFAULT_PLATFORM_ACCOUNT_ID,
-    chatgpt: embed.accountIds?.chatgpt ?? DEFAULT_PLATFORM_ACCOUNT_ID
+    chatgpt: embed.accountIds?.chatgpt ?? DEFAULT_PLATFORM_ACCOUNT_ID,
+    aistudio: embed.accountIds?.aistudio ?? DEFAULT_PLATFORM_ACCOUNT_ID
   }), [embed.accountIds, embed.claudeAccountId])
   const accountId = supportsPlatformAccounts(platformId) ? accountIds[platformId] : DEFAULT_PLATFORM_ACCOUNT_ID
   const accountScope = supportsPlatformAccounts(platformId) && accountId !== DEFAULT_PLATFORM_ACCOUNT_ID ? accountId : undefined
@@ -1084,19 +1090,19 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
 
   const refreshConversationMessages = useCallback(async (): Promise<void> => {
     const request = ++conversationRequestRef.current
-    if (!conversationId) {
+    if (!transcriptConversationId) {
       setConversationTranscript({ ownerKey: transcriptScrollKey, messages: [] })
       return
     }
     try {
-      const next = await window.api.listConversationMessages(conversationId)
+      const next = await window.api.listConversationMessages(transcriptConversationId)
       if (request !== conversationRequestRef.current) return
       setConversationTranscript((current) => (current.ownerKey === transcriptScrollKey && conversationMessagesEqual(current.messages, next)
         ? current : { ownerKey: transcriptScrollKey, messages: next }))
     } catch {
       /* leave the previous transcript in place */
     }
-  }, [conversationId, transcriptScrollKey])
+  }, [transcriptConversationId, transcriptScrollKey])
 
   useEffect(() => {
     void refreshConversationMessages()
@@ -1260,29 +1266,20 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
     }
   }, [settingsOpen, sessionCookieName, sessionCookieValue])
 
-  /**
-   * Import a pasted cookie set into the ACTIVE session's platform.
-   *
-   * No preview step, deliberately. The token route above previews because "which cookie did it
-   * recognise" is a real question when the input is one name among many; here every pair in the
-   * paste is written, so there is nothing to decide — and the outcome that matters (is the page
-   * signed in?) can only be answered by writing them and reloading.
-   */
-  const submitCookieSetImport = useCallback(async (): Promise<void> => {
-    if (cookieSetDraft.trim() === '') return
-    setImportingCookieSet(true)
+  const submitCookieSetImport = useCallback(async (platform: 'gemini' | 'aistudio'): Promise<void> => {
+    const draft = cookieSetDrafts[platform]
+    if (importingCookieSet || draft.trim() === '') return
+    setImportingCookieSet(platform)
     try {
-      const result = await window.api.importCookieSet('gemini', cookieSetDraft)
-      setCookieSetResult(result)
-      // Cleared on success only: a rejected paste is usually a wrong copy, and keeping it lets
-      // the user see what was tried instead of hunting for it again.
-      if (result.signedIn) setCookieSetDraft('')
+      const result = await window.api.importCookieSet(platform, draft)
+      setCookieSetResults(current => ({ ...current, [platform]: result }))
+      if (result.signedIn) setCookieSetDrafts(current => ({ ...current, [platform]: '' }))
     } catch {
-      setCookieSetResult({ ok: false, message: '导入调用失败，请看应用日志。', signedIn: false })
+      setCookieSetResults(current => ({ ...current, [platform]: { ok: false, message: '导入调用失败，请看应用日志。', signedIn: false } }))
     } finally {
-      setImportingCookieSet(false)
+      setImportingCookieSet(null)
     }
-  }, [cookieSetDraft])
+  }, [cookieSetDrafts, importingCookieSet])
 
   const toggleInterceptor = useCallback(async (): Promise<void> => {
     if (!interceptor) return
@@ -2636,7 +2633,8 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
             <div className={'stage__view' + (isFocusView ? '' : ' stage__view--leaving')}>
             <FocusChatView key={accountScope ? transcriptScrollKey + ':' + accountScope : transcriptScrollKey}
               owner={focusOwner} theme={theme} viewConversationId={embed.viewConversationId ?? conversationId}
-              visible={isFocusView && chatSurfaceVisible} messages={conversationMessages} messagesReady={conversationMessagesReady}
+              visible={isFocusView && chatSurfaceVisible} messages={transcriptConversationId === conversationId ? conversationMessages : EMPTY_MESSAGES}
+              messagesReady={transcriptConversationId === conversationId && conversationMessagesReady}
               dialogContainer={appContainer?.closest<HTMLElement>('.workspace') ?? appContainer}
               needsAnswer={!!pendingQuestion}
               taskRunning={taskRunning}
@@ -2660,7 +2658,9 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
           ) : null}
           {showLocalView ? (
             <div className={'stage__alternate-card' + (placeholderToggle ? '' : ' stage__alternate-card--leaving')} aria-label="会话摘要视图">
-              <ConversationTranscript key={transcriptScrollKey} scrollKey={conversationScrollKey(sessionId, platformId, embed.viewConversationId ?? conversationId)} ready={conversationMessagesReady}>
+              <ConversationTranscript key={transcriptScrollKey}
+                scrollKey={conversationScrollKey(sessionId, platformId, localOnlyConversationId ?? embed.viewConversationId ?? conversationId)} ready={conversationMessagesReady}>
+                {localOnlyConversationId ? <p className="focus-chat__notice" role="status">临时对话已无法在网页中打开，可查看本地记录。</p> : null}
                 {!conversationMessagesReady ? (
                   <div className="conversation-transcript__empty">正在加载对话记录…</div>
                 ) : conversationMessages.length === 0 ? (
@@ -4222,17 +4222,7 @@ ${record.command}`
                     <h2>浏览器登录态</h2>
                   </div>
 
-                  {/*
-                    One card, two named sections — and each section imports into ITS OWN platform,
-                    by id.
-
-                    NOT by "the current session", which is what this used to do and what a first
-                    draft of this comment wrongly justified with a disabled state. A partition
-                    belongs to a PLATFORM and every session of that platform shares it, so a login
-                    state is global: it has nothing to do with which session is in front. Routing by
-                    active session made the destination depend on the visible tab, and then needed a
-                    gate that told the user to switch sessions for a reason that was not true.
-                  */}
+                  {/* Import into the named platform's partition by id. */}
                   <div className="settings-session-group">
                     <div className="settings-session-group__title">
                       ChatGPT
@@ -4249,38 +4239,30 @@ ${record.command}`
                     {sessionImport ? <p className={sessionImport.signedIn || (sessionImportPhase === 'preview' && sessionImport.ok) ? 'settings-import-message' : 'settings-import-message settings-import-message--warn'}>{sessionImport.message}</p> : null}
                   </div>
 
-                  <div className="settings-session-group">
-                    <div className="settings-session-group__title">
-                      Gemini
+                  {(['gemini', 'aistudio'] as const).map(platform => {
+                    const label = platform === 'gemini' ? 'Gemini' : 'AI Studio'
+                    const result = cookieSetResults[platform]
+                    const fieldId = `${platform}-cookie-set`
+                    return <div key={platform} className="settings-session-group">
+                      <div className="settings-session-group__title">{label}</div>
+                      <div className="settings-session-row settings-session-row--value">
+                        <label htmlFor={fieldId}>整行 cookie</label>
+                        <textarea id={fieldId} className="address__input session-import__value settings-input"
+                          value={cookieSetDrafts[platform]} spellCheck={false} autoComplete="off" rows={3}
+                          disabled={importingCookieSet === platform}
+                          placeholder="DevTools → Network → 点任意一个 google.com 请求 → Headers → 复制整行 cookie"
+                          onChange={event => setCookieSetDrafts(current => ({ ...current, [platform]: event.target.value }))} />
+                        <button type="button" className="settings-outline-btn settings-import-btn"
+                          disabled={!!importingCookieSet || cookieSetDrafts[platform].trim() === ''}
+                          onClick={() => void submitCookieSetImport(platform)}>
+                          {importingCookieSet === platform ? '导入中…' : '导入全部 cookie'}
+                        </button>
+                      </div>
+                      {result ? <p className={result.ok ? 'settings-import-message' : 'settings-import-message settings-import-message--warn'}>
+                        {result.message}
+                      </p> : null}
                     </div>
-
-                    <div className="settings-session-row settings-session-row--value">
-                      <label>整行 cookie</label>
-                      <textarea
-                        className="address__input session-import__value settings-input"
-                        value={cookieSetDraft}
-                        spellCheck={false}
-                        autoComplete="off"
-                        rows={3}
-                        disabled={false}
-                        placeholder="DevTools → Network → 点任意一个 google.com 请求 → Headers → 复制整行 cookie:（「Copy as cURL」也可以）"
-                        onChange={(event) => setCookieSetDraft(event.target.value)}
-                      />
-                      <button
-                        type="button"
-                        className="settings-outline-btn settings-import-btn"
-                        disabled={importingCookieSet || cookieSetDraft.trim() === ''}
-                        onClick={() => void submitCookieSetImport()}
-                      >
-                        {importingCookieSet ? '导入中…' : '导入全部 cookie'}
-                      </button>
-                    </div>
-                    {cookieSetResult ? (
-                      <p className={cookieSetResult.signedIn ? 'settings-import-message' : 'settings-import-message settings-import-message--warn'}>
-                        {cookieSetResult.message}
-                      </p>
-                    ) : null}
-                  </div>
+                  })}
                 </section>
               </div>
             </div>

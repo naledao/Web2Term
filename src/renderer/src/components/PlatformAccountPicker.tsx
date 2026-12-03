@@ -9,13 +9,14 @@ interface Props {
   accountId: string
   disabled: boolean
   container: HTMLElement
+  temporaryConversation?: boolean
   onSelect(id: string): Promise<void>
   onAdd(label: string): Promise<void>
   onRemove(id: string): Promise<void>
   onSetQuota(id: string, hasQuota: boolean): Promise<void>
 }
 
-export default function PlatformAccountPicker({ platformId, accounts, accountId, disabled, container, onSelect, onAdd, onRemove, onSetQuota }: Props) {
+export default function PlatformAccountPicker({ platformId, accounts, accountId, disabled, container, temporaryConversation, onSelect, onAdd, onRemove, onSetQuota }: Props) {
   const { label: platformLabel, sampleLabel } = ACCOUNT_PLATFORMS[platformId]
   const [open, setOpen] = useState(false)
   const [label, setLabel] = useState('')
@@ -61,6 +62,7 @@ export default function PlatformAccountPicker({ platformId, accounts, accountId,
           <div className="modal__box focus-compaction__picker">
             <Dialog.Title className="modal__head">{platformLabel} 账号管理</Dialog.Title>
             <div className="modal__body focus-chat__accounts">
+              {temporaryConversation ? <Dialog.Description>切换账号会关闭当前临时对话。以后可在本地记录中查看这段对话。</Dialog.Description> : null}
               <ul>
                 {accounts.map(account => {
                   const isCurrent = account.id === accountId

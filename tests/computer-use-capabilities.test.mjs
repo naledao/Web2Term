@@ -28,6 +28,7 @@ const files = load('../src/shared/file-requests.ts')
 const background = load('../src/shared/background-tasks.ts', { './autonomous-task': taskContextModule })
 const types = load('../src/shared/types.ts', { './file-requests': files, './background-tasks': background })
 const toolPrompts = load('../src/shared/tool-prompts.ts', { './types': types })
+const focusChat = load('../src/shared/focus-chat.ts')
 const enabled = { computerUseEnabled: true, desktopControlEnabled: true }
 const local = { sessionId: 'task-session', platformId: 'deepseek', hostPlatform: 'win32', hostArch: 'x64', connection: 'local' }
 const resolve = (preferences = enabled, context = {}) => capability.resolveComputerUseCapability(preferences, { ...local, ...context })
@@ -125,6 +126,17 @@ test('only DeepSeek and ChatGPT on the Windows x64 local host are in scope', () 
     assert.equal(state.reason, reason)
     assert.equal(state.actions.length, 0)
   }
+})
+
+test('Gemini task mode exposes the mode-specific explanation and no desktop actions', () => {
+  const state = resolve(enabled, { platformId: 'gemini', geminiComposerMode: 'task' })
+  assert.equal(state.reason, 'gemini-task-mode')
+  assert.equal(state.scopeSupported, false)
+  assert.equal(state.enabled, false)
+  assert.equal(state.available, false)
+  assert.equal(state.actions.length, 0)
+  assert.match(state.message, /Gemini 任务模式.*「对话」/)
+  assert.equal(resolve(enabled, { platformId: 'gemini', geminiComposerMode: 'chat' }).reason, 'unsupported-platform')
 })
 
 test('both preferences must be real booleans and neither turns the other on', () => {
@@ -237,7 +249,26 @@ const methods = ['getComputerUseCapability', 'refreshComputerUseCapabilities', '
 const runtimeExports = {}
 new Script(compile(`class RuntimeFixture { ${methods.join('\n')} }\nexports.RuntimeFixture = RuntimeFixture`))
   .runInNewContext({ exports: runtimeExports, process: { platform: 'win32', arch: 'x64' },
-    ...capability, IpcChannels: types.IpcChannels, toolCatalogPrompt: toolPrompts.toolCatalogPrompt, buildTerminalPromptParts: types.buildTerminalPromptParts })
+    ...capability, IpcChannels: types.IpcChannels, fileReadingPlatform: types.fileReadingPlatform,
+    validGeminiComposerMode: focusChat.validGeminiComposerMode, geminiComposerModeKey: focusChat.geminiComposerModeKey,
+    toolCatalogPrompt: toolPrompts.toolCatalogPrompt, buildTerminalPromptParts: types.buildTerminalPromptParts })
+
+test('Gemini desktop capability uses the live mode and the saved mode of its current account', () => {
+  const conversationId = '0123456789abcdef'
+  const modes = new Map([[focusChat.geminiComposerModeKey('work', conversationId), 'task']])
+  let live, accountId = 'work'
+  const runtime = Object.assign(new runtimeExports.RuntimeFixture(), {
+    id: 'task-session', activePlatformId: 'gemini', options: { store: { getSetting: key => modes.get(key) } },
+    accountScope: () => accountId, toolPreferences: () => enabled, computerUseTool: { definitions: () => [] },
+    embeds: new Map([['gemini', { conversationId, embed: { liveGeminiComposerMode: () => live } }]])
+  })
+  assert.equal(runtime.getComputerUseCapability().reason, 'gemini-task-mode')
+  live = 'chat'
+  assert.equal(runtime.getComputerUseCapability().reason, 'unsupported-platform')
+  live = undefined
+  accountId = 'personal'
+  assert.equal(runtime.getComputerUseCapability().reason, 'unsupported-platform')
+})
 
 test('runtime uses the live connection and refreshes cached platform prompts without executing work', () => {
   let preferences = enabled

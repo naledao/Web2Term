@@ -4,9 +4,9 @@
 
 ## 中文
 
-Web2Term 把模型网页、项目对话和本机／远程终端放进同一个桌面工作区。使用 ChatGPT、DeepSeek、Gemini 或 Claude 的网页账号描述目标，由模型提出命令，客户端执行并把真实输出、退出码和工作目录回传，继续下一步。Windows x64 本机会话还可启用 **Computer Use**，让 ChatGPT 或 DeepSeek 通过截图和键鼠动作操作桌面应用。
+Web2Term 把模型网页、项目对话和本机／远程终端放进同一个桌面工作区。使用 ChatGPT、DeepSeek、Gemini、Claude 或 Google AI Studio 的网页账号描述目标，由模型提出命令，客户端执行并把真实输出、退出码和工作目录回传，继续下一步。Windows x64 本机会话还可启用 **Computer Use**，让 ChatGPT 或 DeepSeek 通过截图和键鼠动作操作桌面应用。
 
-四个平台全部支持默认的**专注对话**视图，保留原网页账号与登录态，提供**多账号管理与隔离**、**额度标记**、输入框 `//` **按需技能**、**会话压缩**、**任务交接文档导出**、**跨账号交接**、有序**发送队列**、**HTML 实时预览**、Mermaid 图表与 KaTeX 公式；还可以创建**定时任务**，配置 QQ 邮箱让模型调用**邮件通知**工具，并在 SSH 会话中直接通过 SFTP 编辑远端文本文件。
+五个平台都支持默认的**专注对话**视图，并保留原网页账号与登录态。ChatGPT、DeepSeek、Gemini 和 Claude 还支持**多账号管理与隔离**、**额度标记**、输入框 `//` **按需技能**、**会话压缩**、**任务交接文档导出**、**跨账号交接**、有序**发送队列**、**HTML 实时预览**、Mermaid 图表与 KaTeX 公式，并可使用**定时任务**与 **QQ 邮件通知**。SSH 会话可通过 SFTP 编辑远端文本文件。
 
 仓库包含两个面向使用者的程序：
 
@@ -38,7 +38,7 @@ Windows 支持应用内检查、下载和安装更新；macOS 检查到更新后
 ### 开始使用客户端
 
 1. 从左侧“本电脑”或项目旁的 **＋** 新建对话，选择“本地终端”“SSH 连接”或“web2term”。项目可设置本机目录，项目中新建的本机会话从该目录开始。
-2. 选择 ChatGPT、DeepSeek、Gemini 或 Claude，切到“原始”视图登录对应账号；也可在专注对话顶部账号选择器添加并登录多个隔离账号。
+2. 选择 ChatGPT、DeepSeek、Gemini、Claude 或 AI Studio，切到“原始”视图登录对应账号。Gemini 和 AI Studio 使用 Google 账号。ChatGPT、DeepSeek、Gemini 和 Claude 可在专注对话顶部添加隔离账号。
 3. 在右侧“控制”页签确认 **终端模式** 和 **提示词注入** 已开启，检查终端绑定的机器和当前目录。
 4. 选择 **手动执行** 或 **自动执行**，向模型描述目标。手动模式下，待处理请求需点击“运行”或“读取”；执行结果同样会回传到模型。专注对话的消息按序进入输入框上方的 **发送队列**。
 5. 自动执行可暂停和恢复；“结束任务”停止当前模型生成、前台命令和后续自动执行。后台进程有独立生命周期，见“后台任务”。
@@ -77,27 +77,28 @@ flowchart LR
   - **模型与回答设置**：ChatGPT（模型与推理强度 Instant / Medium / High）、Gemini（模型与思考等级 低 / 中 / 高）和 Claude（模型含更多模型子菜单与思考强度）支持在专注对话顶部读取与切换；DeepSeek 顶部展示固定模型信息，并在附件旁提供“深度思考”和“智能搜索”开关。
   - **Claude 思考展示**：在专注对话生成过程中实时展示思考步骤，回复完成后自动展开原页面思考栏（含多步嵌套子项）并同步完整思考过程，避免与正式回答混排。
   - **Gemini 模式与用量**：专注视图的新会话默认使用「任务」，发送第一条消息前可在输入框切换到「对话」，之后在附件旁显示当前模式。任务模式隐藏思考强度，处理时可在专注视图查看思考进度，回复后也可展开回看。顶部显示当前账号的当前用量、每周限额和重置时间，支持手动刷新。
+  - **AI Studio 思考与临时对话**：专注对话展示思考过程。网页显示「权限遭拒」（403）时，应用会重新运行该轮，重试间隔逐次增加 0.5 秒。离开临时对话后，无法通过历史链接重新打开原网页会话。
   - **有序发送队列**：输入框上方停靠“发送队列”，序列化发送用户消息、工具结果、定时任务投递与问题回复，显示等待原因（如等待页面空闲或网页输入框）和尝试次数；等待中的用户消息可编辑、删除或在空输入框按 `↑` 取回，发送中支持二次点击确认取消，队首未确认时可核对后跳过或恢复草稿。
   - **富媒体与交互**：支持添加最多 3 个附件与粘贴图片；渲染 KaTeX 数学公式、Mermaid 图表（图表／源码切换）、HTML 代码块独立沙箱窗口“运行预览”（桌面宽度、390px 手机宽度、源码查看与重新运行，单次上限 200 万字符）；顶部显示上下文估算明细与完整提示词注入倒计时。ChatGPT 另支持内联消息编辑、单选／多题智能交互卡片、原生柱状／折线图表、引用来源浮层与原生文件预览。
 - **补充说明与提示词预览**位于右侧「控制」面板。项目内对话共享 Markdown 说明，未归属项目的对话按机器和当前目录保存（子目录不自动继承）。「账号说明」支持上传并关联，也可预览账号里的说明，选择追加或替换到草稿。保存后，关联的说明会同步到 Web2Term 账号。面板分别显示本地保存与账号同步状态，遇到版本冲突时可先预览远程内容，再决定是否覆盖本地。「查看系统提示词」展示执行环境、补充说明和自动目录。「查看工具提示词」管理常驻自动目录中的 **文件读取（`read_files`）** 和 **后台任务（`background: true`）**。
 
-平台开放范围按当前代码列示：
+AI Studio 一列标注已验证的能力。
 
-| 能力 | ChatGPT | DeepSeek | Gemini | Claude |
-| --- | --- | --- | --- | --- |
-| 原始网页、终端命令与结果回传 | 支持 | 支持 | 支持 | 支持 |
-| 本地会话摘要 | 支持 | 支持 | 支持 | 支持 |
-| 专注对话（默认视图） | 支持 | 支持 | 支持 | 支持 |
-| 多账号管理与隔离、额度标记 | 支持 | 支持 | 支持 | 支持 |
-| 专注视图模型／思考控制 | 切换模型与推理强度 | 固定展示 + 深度思考／智能搜索开关 | 切换模型与思考等级 | 切换模型与思考强度 |
-| 会话压缩、交接导出与跨账号交接（`//`） | 支持 | 支持 | 支持 | 支持 |
-| 内联编辑、智能单选卡片、原生图表、引用浮层 | 支持 | — | — | — |
-| Computer Use（Windows x64 本机） | 支持 | 支持 | — | — |
-| 侧边聊天、选区追问（`询问 AI`） | 支持 | 支持 | 支持 | 支持 |
-| `read_files` 完整附件回传（本机／SSH） | 已接入 | 已接入 | 已接入，自动回传待用户验收 | 已接入 |
-| `background: true` 后台任务 | 支持 | 支持 | 支持 | 支持 |
-| `scheduled_task` 定时任务（`//` 按需技能） | 已接入 | 已接入 | 已接入 | 已接入 |
-| `send_email` 邮件通知（`//` 按需技能） | 已接入 | 已接入 | 已接入 | 已接入 |
+| 能力 | ChatGPT | DeepSeek | Gemini | Claude | AI Studio |
+| --- | --- | --- | --- | --- | --- |
+| 原始网页、终端命令与结果回传 | 支持 | 支持 | 支持 | 支持 | 支持 |
+| 本地会话摘要 | 支持 | 支持 | 支持 | 支持 | — |
+| 专注对话（默认视图） | 支持 | 支持 | 支持 | 支持 | 支持 |
+| 多账号管理与隔离、额度标记 | 支持 | 支持 | 支持 | 支持 | — |
+| 专注视图模型／思考控制 | 切换模型与推理强度 | 固定展示 + 深度思考／智能搜索开关 | 切换模型与思考等级 | 切换模型与思考强度 | — |
+| 会话压缩、交接导出与跨账号交接（`//`） | 支持 | 支持 | 支持 | 支持 | — |
+| 内联编辑、智能单选卡片、原生图表、引用浮层 | 支持 | — | — | — | — |
+| Computer Use（Windows x64 本机） | 支持 | 支持 | — | — | — |
+| 侧边聊天、选区追问（`询问 AI`） | 支持 | 支持 | 支持 | 支持 | — |
+| `read_files` 完整附件回传（本机／SSH） | 已接入 | 已接入 | 已接入，自动回传待用户验收 | 已接入 | — |
+| `background: true` 后台任务 | 支持 | 支持 | 支持 | 支持 | — |
+| `scheduled_task` 定时任务（`//` 按需技能） | 已接入 | 已接入 | 已接入 | 已接入 | — |
+| `send_email` 邮件通知（`//` 按需技能） | 已接入 | 已接入 | 已接入 | 已接入 | — |
 
 专注对话仍通过原模型网页发送消息和读取答复，沿用对应账号与登录态。第三方页面变化可能影响适配。
 
@@ -105,7 +106,7 @@ flowchart LR
 
 #### 按需技能、会话压缩与跨账号交接（`//`）
 
-在四个平台的**专注对话**输入框开头或新一行输入 `//`（支持中英文关键词过滤、上下键与 Enter 选择、Esc 关闭，输入法选字回车不误触），可使用以下技能：
+在 ChatGPT、DeepSeek、Gemini 或 Claude 的**专注对话**输入框开头或新一行输入 `//` 打开技能菜单。菜单支持中英文关键词过滤、上下键与 Enter 选择，以及 Esc 关闭。
 
 1. **按需工具技能（定时任务 / 邮件通知 / 电脑操作）**：
    - 新对话中默认启用，不再常驻占用每次系统提示词；选择后会作为可移除标签附在本次输入框上方，可组合选择。
@@ -440,9 +441,9 @@ MIT
 
 ## English
 
-Web2Term brings model websites, project conversations, and local or remote terminals into one desktop workspace. Describe a goal in ChatGPT, DeepSeek, Gemini, or Claude; the model proposes a command, the client runs it on the selected machine, and the actual output, exit code, and working directory return to the conversation. Local Windows x64 sessions can also enable **Computer Use**, allowing ChatGPT or DeepSeek to operate desktop applications through screenshots and mouse/keyboard actions.
+Web2Term brings model websites, project conversations, and local or remote terminals into one desktop workspace. Describe a goal in ChatGPT, DeepSeek, Gemini, Claude, or Google AI Studio. The client runs the model’s proposed command on the selected machine and sends the output, exit code, and working directory back to the conversation. Local Windows x64 sessions can also enable **Computer Use**, allowing ChatGPT or DeepSeek to operate desktop applications through screenshots and mouse and keyboard actions.
 
-All four platforms support the default **Focus conversation view** while retaining their own embedded web login state, alongside **multi-account isolation & quota tracking**, **`//` on-demand skills**, **conversation compaction**, **handoff document export**, **cross-account handoff**, a serialized **outbound send queue**, **HTML live preview**, Mermaid diagrams, and KaTeX math. **Scheduled tasks**, **QQ Mail notifications**, **managed background tasks**, **`read_files` full-file attachments**, and **SFTP remote text editing** are built in.
+All five platforms support the default **Focus conversation view** and retain their own embedded web sign-in. ChatGPT, DeepSeek, Gemini, and Claude also offer **isolated accounts with quota tracking**, **`//` on-demand skills**, **conversation compaction**, **handoff document export**, **cross-account handoff**, an **outbound send queue**, **HTML live preview**, Mermaid diagrams, and KaTeX math. These platforms support **scheduled tasks**, **QQ Mail notifications**, **managed background tasks**, and **`read_files` file attachments**. SSH sessions support **SFTP remote text editing**.
 
 The repository contains the Web2Term desktop client and a separate Linux device tool, `web2term`. The client uses your model website accounts without requiring model API keys. Web2Term backend login is needed for device connections; local and SSH use do not require it. This README describes the current source; features in a published installer depend on its release version.
 
@@ -463,7 +464,7 @@ On macOS, drag the app into Applications. The package uses **ad-hoc signing with
 ### Desktop workflow
 
 1. Use **＋** beside “本电脑” or a project to create a local, SSH, or Web2Term conversation. A project's optional local directory becomes the starting directory for new local sessions.
-2. Choose ChatGPT, DeepSeek, Gemini, or Claude; switch to Original view to sign in, or add isolated extra accounts via the Focus view's account picker.
+2. Choose ChatGPT, DeepSeek, Gemini, Claude, or AI Studio, then switch to Original view to sign in. Gemini and AI Studio use Google accounts. ChatGPT, DeepSeek, Gemini, and Claude can add isolated accounts from the Focus view account picker.
 3. In the right “控制” tab, enable terminal mode and prompt injection, then check the target machine and directory.
 4. Choose manual or automatic execution. Manual requests wait for “运行” or “读取”; both modes return results to the model. Focus-view messages flow through the serialized **send queue** docked above the composer.
 5. Pause and resume automatic execution as needed. Ending a task stops generation, the foreground command, and further automation. Background processes have their own lifecycle.
@@ -479,24 +480,27 @@ Projects group conversations and share supplementary Markdown instructions. Remo
 - **Focus-view model & composer tools:** ChatGPT (model & reasoning effort Instant / Medium / High), Gemini (model & thinking level), and Claude (model incl. More models & effort) can be read and switched in the Focus header; DeepSeek shows fixed model info plus **深度思考** and **智能搜索** toggles beside the attachment button.
 - **Claude thinking:** Focus view shows live thinking steps while generating, automatically expands the page's thinking disclosure (including nested sub-steps) once the reply settles, and syncs the full reasoning block separately from the final answer.
 - **Gemini modes and usage:** New conversations in Focus view default to Tasks. Switch to Chat in the composer before sending the first message. After that, the mode is shown beside the attachment button. Tasks hides the thinking-level control and shows thinking progress as it happens. You can expand the progress panel again after the reply. The Focus header shows the active account’s current and weekly usage, with reset times and manual refresh.
+- **AI Studio thinking and temporary chats.** Focus view displays thinking separately. When the website reports a permission denied error (403), Web2Term reruns that reply and increases the delay by 0.5 seconds on each retry. A temporary chat cannot be reopened from a history link after you leave it.
 - **Outbound send queue & rich rendering:** The send queue shows the active send, retry reason, and numbered waiting messages (waiting user items can be edited, deleted, or pulled back with `↑` in an empty composer; active sends take a two-click cancel). Answers render KaTeX math, Mermaid diagrams (diagram/source toggle), and an isolated sandbox **HTML live preview** window (`运行预览`: desktop, 390px mobile, source view, re-run; up to 2M characters), plus context token breakdown and full-prompt injection countdown. ChatGPT also supports inline message editing, single/multi-question interactive Smart UI radio cards, native charts, citation popovers, and native file previews.
 - **Selection questions & side chats:** Side chats open a separate conversation on the same platform without executing terminal commands. Selection questions (“询问 AI”) attach context exported from locally saved messages across all four platforms.
 
-| Feature | ChatGPT | DeepSeek | Gemini | Claude |
-| --- | --- | --- | --- | --- |
-| Original website, terminal execution, result delivery | Yes | Yes | Yes | Yes |
-| Locally saved conversation summary | Yes | Yes | Yes | Yes |
-| Focus conversation view (default) | Yes | Yes | Yes | Yes |
-| Multi-account isolation & quota flags | Yes | Yes | Yes | Yes |
-| Focus-view model / thinking controls | Model & effort | Fixed info + DeepThink / Search toggles | Model & thinking level | Model & effort |
-| Compaction, handoff export, account handoff (`//`) | Yes | Yes | Yes | Yes |
-| Inline message edit, Smart UI cards, native charts, citations | Yes | — | — | — |
-| Computer Use, local Windows x64 sessions | Yes | Yes | — | — |
-| Side chat & selection questions (`询问 AI`) | Yes | Yes | Yes | Yes |
-| Full-file attachments through `read_files`, local / SSH | Integrated | Integrated | Integrated; automatic delivery awaits user acceptance | Integrated |
-| Managed background commands | Yes | Yes | Yes | Yes |
-| Scheduled tasks through `scheduled_task` (`//` skill) | Integrated | Integrated | Integrated | Integrated |
-| Email notifications through `send_email` (`//` skill) | Integrated | Integrated | Integrated | Integrated |
+The AI Studio column lists verified capabilities.
+
+| Feature | ChatGPT | DeepSeek | Gemini | Claude | AI Studio |
+| --- | --- | --- | --- | --- | --- |
+| Original website, terminal execution, result delivery | Yes | Yes | Yes | Yes | Yes |
+| Locally saved conversation summary | Yes | Yes | Yes | Yes | — |
+| Focus conversation view (default) | Yes | Yes | Yes | Yes | Yes |
+| Multi-account isolation & quota flags | Yes | Yes | Yes | Yes | — |
+| Focus-view model / thinking controls | Model & effort | Fixed info + DeepThink / Search toggles | Model & thinking level | Model & effort | — |
+| Compaction, handoff export, account handoff (`//`) | Yes | Yes | Yes | Yes | — |
+| Inline message edit, Smart UI cards, native charts, citations | Yes | — | — | — | — |
+| Computer Use, local Windows x64 sessions | Yes | Yes | — | — | — |
+| Side chat & selection questions (`询问 AI`) | Yes | Yes | Yes | Yes | — |
+| Full-file attachments through `read_files`, local / SSH | Integrated | Integrated | Integrated; automatic delivery awaits user acceptance | Integrated | — |
+| Managed background commands | Yes | Yes | Yes | Yes | — |
+| Scheduled tasks through `scheduled_task` (`//` skill) | Integrated | Integrated | Integrated | Integrated | — |
+| Email notifications through `send_email` (`//` skill) | Integrated | Integrated | Integrated | Integrated | — |
 
 The right panel's **＋** menu adds personal terminals, background tasks, scheduled tasks, GitHub repository management, or a side chat. Personal terminals are independent shells whose output is not automatically sent to the model.
 
@@ -506,7 +510,7 @@ In the right control panel, sign in to Web2Term to upload saved Markdown notes t
 
 #### On-demand skills, compaction, and account handoff (`//`)
 
-In **Focus view** on any of the four platforms, type `//` at the start of the composer or on a new line to open the skill picker:
+In **Focus view** for ChatGPT, DeepSeek, Gemini, or Claude, type `//` at the start of the composer or on a new line to open the skill picker.
 
 1. **On-demand tool skills (`定时任务`, `邮件通知`, `电脑操作`):** Enabled by default for new conversations without occupying every system prompt. Selecting them attaches removable chips to the current message; on send, the model calls `read_tool_prompt` to fetch the latest definition (and live Computer Use `step_token`s). Click the slider button on any chip to toggle that tool per conversation, inspect/copy its full prompt, or set Computer Use's result delivery delay (`0–600` seconds).
 2. **Compact conversation (`压缩会话`):** Available once the chat has a website URL and no active response/send/tool is running. Exports `source.md`, checks the context budget (at least 1,000 estimated tokens and net savings; summary + handoff overhead ≤ 70% of current context), generates `summary.md` on an isolated background page, and imports it into a continuation chat while preserving the workspace entry, terminal connection, scroll position, and local display history chain with a `✓ 会话已压缩` divider. Files live under `exports/compactions/<job-id>/`. See [conversation compaction details](docs/conversation-compaction.md).

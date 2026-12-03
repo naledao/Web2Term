@@ -23,7 +23,7 @@ const fakeElectron = {
         partitionCalls.set(partition, record)
       }
       return {
-        async setProxy() {},
+        async setProxy(options) { record.proxy = options },
         async closeAllConnections() { record.closeAllConnections += 1 },
         async clearStorageData() { record.clearStorageData += 1 },
         async clearCache() { record.clearCache += 1 },
@@ -501,6 +501,32 @@ test('ChatGPT account scopes isolate drafts, owner keys, saved compaction checks
   assert.equal(taskStore.tasks('s1').length, 2)
 })
 
+test('AI Studio preserves its default login partition and restores saved prompts per account', async () => {
+  const store = memoryStore(), account = platformAccounts.newPlatformAccount('AI Studio 工作号')
+  const id = '1' + 'A'.repeat(32)
+  const home = 'https://aistudio.google.com/prompts/new_chat'
+  const saved = 'https://aistudio.google.com/prompts/' + id
+  platformAccounts.savePlatformAccount(store, 'aistudio', account)
+  const accounts = platformAccounts.setPlatformAccountQuota(store, 'aistudio', 'default', false)
+  assert.equal(sharedPlatformAccounts.nextAvailablePlatformAccount(accounts, 'default').id, account.id)
+  assert.equal(platformAccounts.platformForAccount('aistudio', 'default').partition, 'persist:aistudio')
+  const partition = platformAccounts.platformForAccount('aistudio', account.id).partition
+  assert.equal(partition, `persist:aistudio-${account.id}`)
+  const restored = platformAccounts.restorePlatformWorkspace('aistudio', JSON.stringify({
+    accountId: account.id, locations: { default: home, [account.id]: saved + '?save' }
+  }), accounts)
+  assert.equal(restored.accountId, account.id)
+  assert.equal(restored.locations.get(account.id), saved)
+  assert.equal(restored.locations.get('default'), home)
+  assert.equal(platformAccounts.platformConversationLocation('aistudio', home).conversationId, null)
+  await platformAccounts.applyChatPartitionProxy(partition, 'http://127.0.0.1:7897')
+  assert.equal(partitionCalls.get(partition).proxy.proxyRules, 'http://127.0.0.1:7897')
+  await platformAccounts.clearPlatformAccountPartition('aistudio', account.id)
+  assert.equal(partitionCalls.get(partition).clearStorageData, 1)
+  assert.equal(partitionCalls.has('persist:aistudio'), false)
+  assert.equal(platformAccounts.removePlatformAccount(store, 'aistudio', account.id).length, 1)
+})
+
 test('quota flags persist in SQLite platform_accounts and select the next available account', t => {
   const dir = mkdtempSync(join(tmpdir(), 'web2term-accounts-db-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
@@ -557,9 +583,18 @@ test('quota flags persist in SQLite platform_accounts and select the next availa
   assert.equal(sharedPlatformAccounts.nextAvailablePlatformAccount(accounts, sharedPlatformAccounts.DEFAULT_PLATFORM_ACCOUNT_ID).id, legacyB)
   assert.equal(sharedPlatformAccounts.nextAvailablePlatformAccount(accounts, legacyB), null)
 
+  const savedPrompt = 'https://aistudio.google.com/prompts/1' + 'A'.repeat(32)
+  const studioWorkspace = JSON.stringify({ accountId: 'default', locations: { default: savedPrompt } })
+  store.upsertManagedSession({
+    id: 'aistudio-workspace', title: 'AI Studio', url: savedPrompt, conversationId: '1' + 'A'.repeat(32),
+    platformId: 'aistudio', aistudioWorkspace: studioWorkspace, paused: false, promptInjectionEnabled: true,
+    localCwd: '', sshHostId: '', sshAttached: false, sshReconnect: false, sshCwd: '', sendDelaySeconds: 0, createdAt: 1
+  })
+
   store.close()
   store = new ConversationStore(dbPath)
   t.after(() => store.close())
+  assert.equal(store.listManagedSessions().find(row => row.id === 'aistudio-workspace')?.aistudioWorkspace, studioWorkspace)
   const reopened = platformAccounts.listPlatformAccounts(store, 'chatgpt')
   assert.deepEqual(reopened.map(item => [item.id, item.hasQuota]), [
     [sharedPlatformAccounts.DEFAULT_PLATFORM_ACCOUNT_ID, false],

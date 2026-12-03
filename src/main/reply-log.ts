@@ -40,7 +40,7 @@ const reasons = new Set([
   'dsml-leak-detected', 'dsml-leak-edit-click', 'dsml-leak-send-click', 'dsml-leak-limit', 'dsml-leak-failed',
   'native-edit-draft', 'stopped-retry-detected', 'stopped-retry-edit-click', 'stopped-retry-send-click',
   'stopped-retry-limit', 'stopped-retry-failed', 'stopped-retry-abandoned', 'gemini-refusal-matched', 'gemini-refusal-send',
-  'failed-reply-retry', 'failed-reply-retry-missing'
+  'failed-reply-retry', 'failed-reply-retry-missing', 'reply-error', 'reply-rerun'
 ])
 
 function identifier(value: unknown): string | null {

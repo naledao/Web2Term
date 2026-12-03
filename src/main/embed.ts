@@ -24,10 +24,11 @@ import selectionQuestionCss from './injected/selection-question.css?raw'
 import { SelectionQuestion } from './deepseek-question'
 import { writeQuestionLog } from './question-chat-page'
 import { supportsSelectionQuestion } from '../shared/deepseek-question'
+import { ephemeralChatScanSource } from './ephemeral-chat'
 import type { QuestionChatAction, QuestionChatState, SelectionQuestionDraft } from '../shared/deepseek-question'
 import type { SavedQuestionContextReader } from '../shared/deepseek-context-markdown'
-import { validFocusModelSettingDiagnostic, type FocusPageSnapshot, type FocusPart, type FocusSendOutcome, type FocusAttachmentInfo, type FocusComposerModeId, type FocusEditDiagnostic, type FocusModelSettingsRequest, type FocusModelSettingsResult, type GeminiComposerMode } from '../shared/focus-chat'
-import { cleanGeminiConversationTitle, focusInterceptorPage, supportsFocusView, validFocusComposerModes, validFocusModelSettings, validFocusParts, validFocusReplyRetry, validFocusSendFailure, validGeminiComposerMode, validGeminiFocusProgress } from '../shared/focus-chat'
+import { validFocusModelSettingDiagnostic, type FocusPageSnapshot, type FocusPart, type FocusSendOutcome, type FocusAttachmentInfo, type FocusComposerModeId, type FocusEditDiagnostic, type FocusModelSettingsRequest, type FocusModelSettingsResult, type FocusTurn, type GeminiComposerMode } from '../shared/focus-chat'
+import { cleanAiStudioConversationTitle, cleanGeminiConversationTitle, focusInterceptorPage, supportsFocusView, validFocusComposerModes, validFocusModelSettings, validFocusParts, validFocusReplyRetry, validFocusSendFailure, validGeminiComposerMode, validGeminiFocusProgress } from '../shared/focus-chat'
 import { sendPageFiles } from './page-files'
 import { sendQuestionChatAttachment } from './question-chat-send'
 import { writeRawSendDiagnostic } from './raw-send-log'
@@ -464,6 +465,8 @@ export interface EmbedHandlers {
   onContextTraffic?(chars: number): void
   /** An assistant message that belongs in the app's conversation transcript. */
   onAssistantMessage(messageId: string, text: string, fallback?: boolean): void
+  onReplyError?(): void
+  onReplyRerun?(): void
   /** Expanded thinking/search parts captured after deferred disclosure expansion. */
   onAssistantReasoning?(messageId: string, parts: FocusPart[]): void
   onReviewReply?(messageId: string, text: string, token: string, pageCurrent: () => boolean, command?: ParsedCommand): void
@@ -497,11 +500,18 @@ export interface EmbedHandlers {
   onParseFailed(payload: InterceptorPageEvent): void
   onCommandRecovery?(recovery: CommandRecoveryState): void
   onGeminiRefusal?(conversationId: string, messageId: string, generation: number): void
+  onGeminiComposerMode?(mode: GeminiComposerMode, path: string): void
 }
 
 export class ChatGptEmbed {
   private view: WebContentsView | null = null
   private hiddenViewProbe: { active(waiting?: boolean): void; note(reason: string): void; stop(): void } | null = null
+  private aiStudioThinkingProbe: {
+    read(page: FocusPageSnapshot | null): void
+    snapshot(page: FocusPageSnapshot | null, turns: FocusTurn[]): void
+    received(messageId: string, parts: FocusPart[]): void
+    stop(): void
+  } | null = null
   private idleBackgroundThrottled = false
   private interruptThrottleProbe?: (reason: string) => void
   private selectionQuestion: SelectionQuestion | null = null
@@ -524,6 +534,7 @@ export class ChatGptEmbed {
   private ephemeralConversationId: string | null = null
   private ephemeralTimer: NodeJS.Timeout | null = null
   private lastSyncAt = 0
+  private lastVisibleHistorySyncAt = 0
   /** Whether onReady has already been reported for this view. See EmbedHandlers.onReady. */
   private firstLoadDone = false
 
@@ -713,6 +724,15 @@ export class ChatGptEmbed {
             pageZoom: contents.getZoomFactor(), appZoom: parent.webContents.getZoomFactor() }
         } })
       } catch { console.warn('[embed:deepseek] hidden-view diagnostic could not be loaded') }
+    }
+    if (!app.isPackaged && process.env.WEB2TERM_AISTUDIO_THINKING_DIAG === '1' && this.platform.id === 'aistudio') {
+      try {
+        const probe = createRequire(join(app.getAppPath(), 'package.json'))(
+          join(app.getAppPath(), 'tools', 'diag', 'aistudio-thinking-probe.cjs'))
+        this.aiStudioThinkingProbe = probe.startAiStudioThinkingProbe({
+          native: contents, renderer: parent.webContents, isOriginalVisible: () => view.getVisible()
+        })
+      } catch { console.warn('[embed:aistudio] 思考探针加载失败') }
     }
     contents.setUserAgent(baseUserAgent)
     if (supportsSelectionQuestion(this.platform.id)) {
@@ -1635,17 +1655,21 @@ export class ChatGptEmbed {
     return contents ? readGeminiUsage(contents, force) : null
   }
 
-  async readFocusSnapshot(savedGeminiMode?: { conversationId: string; mode: GeminiComposerMode }): Promise<FocusPageSnapshot | null> {
+  async readFocusSnapshot(savedGeminiMode?: { conversationId: string; mode: GeminiComposerMode },
+    readAiStudioDisclosures = false): Promise<FocusPageSnapshot | null> {
     this.hiddenViewProbe?.active()
     const contents = this.focusPage()
     if (!contents) return null
+    const epoch = this.computerPageEpoch
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
       const url = contents.getURL()
       const raw = await Promise.race([
-        contents.executeJavaScript('window.__cmdTerminalInterceptor?.focusSnapshot(' + (savedGeminiMode ? JSON.stringify(savedGeminiMode) : '') + ') ?? null'),
+        contents.executeJavaScript('window.__cmdTerminalInterceptor?.focusSnapshot(' + JSON.stringify(savedGeminiMode ?? null) + ',' +
+          (readAiStudioDisclosures && this.platform.id === 'aistudio' && !this.visible) + ') ?? null'),
         new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), 2500) })
       ]) as FocusPageSnapshot | null
+      if (!contents.isDestroyed() && contents.getURL() === url) this.aiStudioThinkingProbe?.read(raw)
       if (!raw || contents.isDestroyed() || contents.getURL() !== url || raw.path !== new URL(url).pathname ||
         typeof raw.ready !== 'boolean' || typeof raw.nativeDraft !== 'boolean' || typeof raw.waiting !== 'boolean' ||
         !['active', 'idle', 'unknown'].includes(raw.generating)) return null
@@ -1660,11 +1684,16 @@ export class ChatGptEmbed {
       if (raw.geminiProgress !== undefined && (this.platform.id !== 'gemini' || !Array.isArray(raw.geminiProgress) || raw.geminiProgress.length > 24 ||
         raw.geminiProgress.some(reply => !reply || typeof reply.sourceMessageId !== 'string' || !reply.sourceMessageId ||
           reply.sourceMessageId.length > 512 || !validGeminiFocusProgress(reply.progress) || reply.progress.active))) return null
+      if (raw.aiStudioReasoning !== undefined && (this.platform.id !== 'aistudio' || epoch !== this.computerPageEpoch ||
+        !Array.isArray(raw.aiStudioReasoning) || raw.aiStudioReasoning.length > 12 || raw.aiStudioReasoning.some(reply =>
+          !reply || typeof reply.sourceMessageId !== 'string' || !/^turn-[a-f0-9-]{36}$/i.test(reply.sourceMessageId) ||
+          typeof reply.text !== 'string' || !reply.text.trim() || reply.text.length > 50_000))) return null
       if (raw.composerModes !== undefined && !validFocusComposerModes(raw.composerModes)) return null
       if (raw.composerMode !== undefined && (this.platform.id !== 'gemini' || !validGeminiComposerMode(raw.composerMode))) return null
       if (raw.modelSettings !== undefined && !validFocusModelSettings(raw.modelSettings)) return null
       if (raw.modelSettingsReady !== undefined && typeof raw.modelSettingsReady !== 'boolean') return null
       if (raw.sendFailure != null && !validFocusSendFailure(raw.sendFailure)) return null
+      if (raw.replyError != null && !validFocusSendFailure(raw.replyError)) return null
       if (raw.replyRetry != null && !validFocusReplyRetry(raw.replyRetry)) return null
       if (this.deferredThinkingExpand && this.deferredThinkingExpand.path === raw.path &&
         this.deferredThinkingExpand.pageEpoch === this.computerPageEpoch &&
@@ -1672,9 +1701,14 @@ export class ChatGptEmbed {
         void this.expandFocusThinking()
       }
       this.hiddenViewProbe?.active(raw.waiting && !raw.reply && !raw.sendFailure)
+      if (raw.composerMode !== undefined && epoch === this.computerPageEpoch) this.recordGeminiComposerMode(raw.composerMode, raw.path)
       return raw
     } catch { return null }
     finally { if (timer) clearTimeout(timer) }
+  }
+
+  recordAiStudioThinkingSnapshot(page: FocusPageSnapshot | null, turns: FocusTurn[]): void {
+    this.aiStudioThinkingProbe?.snapshot(page, turns)
   }
 
   async retryFocusSend(failureId: string, owns: () => boolean = () => true): Promise<FocusSendOutcome> {
@@ -1708,8 +1742,36 @@ export class ChatGptEmbed {
     }
   }
 
+  async retryFocusReply(failureId: string, owns: () => boolean): Promise<FocusSendOutcome> {
+    const contents = this.focusPage()
+    if (!owns() || !contents || !this.platform.page.replyError || this.focusEditToken) return 'unavailable'
+    const url = contents.getURL()
+    const generation = this.taskPromptGeneration
+    try {
+      const args = [failureId, new URL(url).pathname, generation].map(value => JSON.stringify(value)).join(',')
+      const outcome = await contents.executeJavaScript(`window.__cmdTerminalInterceptor?.retryFocusReply(${args})`)
+      if (!owns() || this.liveContents() !== contents || contents.getURL() !== url) return 'cancelled'
+      return ['ok', 'busy', 'unknown', 'cancelled', 'unavailable'].includes(outcome) ? outcome : 'unknown'
+    } catch { return 'unknown' }
+  }
+
   /** One default selection per Gemini home visit, including across Focus/Original toggles. */
   private geminiFocusHome = { chosen: false }
+  private geminiComposerMode: { mode: GeminiComposerMode; path: string; epoch: string } | null = null
+
+  liveGeminiComposerMode(): GeminiComposerMode | undefined {
+    const observed = this.geminiComposerMode
+    const page = observed && this.allowedPagePath(this.focusPage())
+    return observed && page && observed.epoch === this.computerPageEpoch && observed.path === page.pathname ? observed.mode : undefined
+  }
+
+  private recordGeminiComposerMode(mode: GeminiComposerMode, path: string): void {
+    const previous = this.geminiComposerMode
+    const epoch = this.computerPageEpoch
+    if (previous?.mode === mode && previous.path === path && previous.epoch === epoch) return
+    this.geminiComposerMode = { mode, path, epoch }
+    this.handlers.onGeminiComposerMode?.(mode, path)
+  }
 
   needsDefaultGeminiFocusMode(page: FocusPageSnapshot): boolean {
     if (this.geminiFocusHome.chosen) return false
@@ -1725,6 +1787,7 @@ export class ChatGptEmbed {
     const contents = this.focusPage()
     if (!contents || !this.platform.page.focus?.composerModes || this.focusEditToken) return 'unavailable'
     const url = contents.getURL()
+    const epoch = this.computerPageEpoch
     const geminiHome = this.platform.page.focus.composerModeChoice ? this.geminiFocusHome : null
     if (automatic && (!geminiHome || geminiHome.chosen || contents.isLoadingMainFrame())) return 'unavailable'
     if (geminiHome) geminiHome.chosen = true
@@ -1735,9 +1798,12 @@ export class ChatGptEmbed {
           JSON.stringify(active) + ',' + JSON.stringify(new URL(url).pathname) + ') ?? "unavailable"'),
         new Promise<string>(resolve => { timer = setTimeout(() => resolve('unknown'), 3500) })
       ])
-      if (contents.isDestroyed() || contents.getURL() !== url) return 'cancelled'
+      if (contents.isDestroyed() || contents.getURL() !== url || epoch !== this.computerPageEpoch) return 'cancelled'
       // Retry only when the native adapter reports that it did not click.
       if (automatic && geminiHome && (result === 'busy' || result === 'unavailable')) geminiHome.chosen = false
+      if (result === 'ok' && geminiHome && active && validGeminiComposerMode(id)) {
+        this.recordGeminiComposerMode(id, new URL(url).pathname)
+      }
       return ['ok', 'busy', 'unavailable', 'invalid', 'unknown', 'cancelled'].includes(result) ? result : 'unknown'
     } catch { return 'unknown' }
     finally { if (timer) clearTimeout(timer) }
@@ -2125,12 +2191,12 @@ export class ChatGptEmbed {
     images: ConversationImageAttachmentInput[] = [], userSkills: FocusToolSkill[] = []): Promise<FocusSendOutcome> {
     const contents = this.focusPage()
     if (!contents) return 'unavailable'
-    // Attachments are wired only for platforms whose upload flow was measured (not AI Studio yet).
     const filePlatform = fileReadingPlatform(this.platform.id)
     if (!filePlatform) return 'upload-failed'
     try {
       this.focusSendImages.set(token, images)
-      const outcome = await sendPageFiles(contents, filePlatform.id, files, token, current, signal, { userText: text, userSkills, allowNewConversation: true })
+      const outcome = await sendPageFiles(contents, filePlatform.id, files, token, current, signal,
+        { userText: text, userSkills, allowNewConversation: true, conversationIdAtPath: pathname => this.conversationIdAtPath(pathname) })
       if (outcome === 'ok') this.noteAttachmentTraffic(files)
       if (outcome === 'awaiting-conversation') return 'unknown'
       return outcome === 'not-submitted' ? 'upload-failed' : outcome
@@ -2214,16 +2280,17 @@ export class ChatGptEmbed {
     const usage = this.contextUsage?.begin(text, 'tool-result', 'observation:' + imageId, { images: 1, files: 0 })
     let outcome: import('../shared/file-requests').FileSendOutcome = 'unknown'
     try { outcome = await sendPageFiles(contents, filePlatform.id, attachments, 'computer-image:' + imageId, current, signal,
-      { caption: text, computerResult: { path: new URL(contents.getURL()).pathname, generation } }) }
+      { caption: text, computerResult: { path: new URL(contents.getURL()).pathname, generation,
+        ...(this.platform.id === 'gemini' ? { commandResult: true } : {}) } }) }
     finally { this.contextUsage?.finish(usage, outcome) }
     if (outcome === 'ok') return 'ok'
     if (signal.aborted || !current()) return 'stale'
-    if (outcome === 'not-submitted' || outcome === 'insert-failed' || outcome === 'unsupported-file-type') return 'failed'
+    if (outcome === 'not-submitted' || outcome === 'insert-failed' || outcome === 'unsupported-file-type' || outcome === 'attachment-approval-required') return 'failed'
     return outcome === 'busy' || outcome === 'no-composer' ? outcome : 'unknown'
   }
 
   async sendTaskResult(text: string, conversationId: string, signal: AbortSignal, isCurrent: () => boolean = () => true,
-    reviewToken?: string): Promise<Exclude<TaskResultSendOutcome, 'failed'>> {
+    resultOptions?: { reviewToken?: string; commandResult?: boolean }): Promise<Exclude<TaskResultSendOutcome, 'failed'>> {
     const contents = this.liveContents()
     if (!contents) return 'no-composer'
     const generation = this.taskPromptGeneration, pageEpoch = this.computerPageEpoch
@@ -2246,7 +2313,8 @@ export class ChatGptEmbed {
     try {
       const path = new URL(contents.getURL()).pathname
       if (!current()) return 'stale'
-      const options = { path, generation, requireIdle: true, computerResultToken: token, reviewToken }
+      const options = { path, generation, requireIdle: true, computerResultToken: token, reviewToken: resultOptions?.reviewToken,
+        ...(this.platform.id === 'gemini' && resultOptions?.commandResult ? { commandResult: true } : {}) }
       usageOutcome = 'unknown'
       const outcome: unknown = await contents.executeJavaScript(
         `window.__cmdTerminalInterceptor?.sendComputerResult
@@ -2389,8 +2457,9 @@ export class ChatGptEmbed {
     if (this.platform.sidebarScript === '') return []
 
     try {
+      const url = contents.getURL()
       const raw = (await contents.executeJavaScript(this.platform.sidebarScript)) as unknown
-      if (!Array.isArray(raw)) return []
+      if (!Array.isArray(raw) || this.liveContents() !== contents || contents.isDestroyed() || contents.getURL() !== url) return []
 
       return (raw as ScrapeResult[])
         .filter((item) => item && typeof item.id === 'string' && typeof item.title === 'string')
@@ -2419,7 +2488,7 @@ export class ChatGptEmbed {
    * the UI stuck on its initial "loading" state.
    */
   /** The conversation on this path: the site's own id, else the temporary chat shown on it. */
-  private conversationIdAtPath(pathname: string): string | null {
+  conversationIdAtPath(pathname: string): string | null {
     const id = this.platform.conversationIdFromPath(pathname)
     if (id) return id
     const ephemeral = this.platform.ephemeralChat
@@ -2446,37 +2515,31 @@ export class ChatGptEmbed {
     const rules = this.platform.ephemeralChat
     if (!rules || this.ephemeralTimer !== null) return
     const pathPattern = new RegExp(rules.pathPattern)
-    // Read-only: the marker text outside the conversation, and the first turn's element id.
-    const script = `(() => {
-      const markers = ${JSON.stringify(rules.markerTexts)}
-      const skip = 'ms-chat-turn, textarea, script, style, [contenteditable="true"]'
-      const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
-        acceptNode: node => node.nodeType === 1 && node.matches(skip) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT
-      })
-      let marked = false
-      for (let node = walker.nextNode(), budget = 20000; node && budget > 0; node = walker.nextNode(), budget -= 1) {
-        if (node.nodeType === 3 && markers.includes(node.nodeValue.trim())) { marked = true; break }
-      }
-      if (!marked) return ''
-      const turn = document.querySelector(${JSON.stringify(rules.firstTurnSelector)})
-      return turn ? turn.id : ''
-    })()`
+    const script = ephemeralChatScanSource(rules)
+    let reading = false
     this.ephemeralTimer = setInterval(() => {
       if (this.liveContents() !== contents || contents.isDestroyed()) {
         this.stopEphemeralWatch()
         return
       }
+      const url = contents.getURL(), epoch = this.computerPageEpoch
       let path = ''
-      try { path = new URL(contents.getURL()).pathname } catch { /* treated as another route */ }
+      try { path = new URL(url).pathname } catch { /* treated as another route */ }
       if (!pathPattern.test(path)) {
         this.setEphemeralConversation(null)
         return
       }
+      if (reading) return
+      reading = true
       void contents.executeJavaScript(script).then((raw: unknown) => {
-        const value = typeof raw === 'string' ? raw : ''
+        if (this.liveContents() !== contents || contents.isDestroyed() ||
+          this.computerPageEpoch !== epoch || contents.getURL() !== url) return
+        const snapshot = raw as { marked?: unknown; firstTurnId?: unknown } | null
+        const value = snapshot?.marked === true && typeof snapshot.firstTurnId === 'string' ? snapshot.firstTurnId : ''
         const id = value.startsWith(rules.turnIdPrefix) ? value.slice(rules.turnIdPrefix.length).toLowerCase() : ''
         this.setEphemeralConversation(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id) ? id : null)
       }).catch(() => { /* a navigation during the read is normal; the next tick retries */ })
+        .finally(() => { reading = false })
     }, 1000)
   }
 
@@ -2509,7 +2572,7 @@ export class ChatGptEmbed {
 
     const url = contents.getURL()
     const conversationId = this.conversationIdAtUrl(url)
-    const title = contents.getTitle()
+    const title = this.platform.id === 'aistudio' ? cleanAiStudioConversationTitle(contents.getTitle()) : contents.getTitle()
     return {
       url,
       title: this.platform.id === 'gemini' && conversationId ? cleanGeminiConversationTitle(title) : title,
@@ -2530,6 +2593,8 @@ export class ChatGptEmbed {
     this.stopEphemeralWatch()
     this.hiddenViewProbe?.stop()
     this.hiddenViewProbe = null
+    this.aiStudioThinkingProbe?.stop()
+    this.aiStudioThinkingProbe = null
     this.selectionQuestion?.destroy()
     this.selectionQuestion = null
 
@@ -2733,6 +2798,7 @@ export class ChatGptEmbed {
         const parts = validFocusParts(payload.parts)
         if (location && payload.computerPageEpoch === this.computerPageEpoch && payload.pagePath === location.pathname &&
           typeof payload.messageId === 'string' && payload.messageId && payload.messageId.length <= 512 && parts?.length) {
+          this.aiStudioThinkingProbe?.received(payload.messageId, parts)
           this.handlers.onAssistantReasoning?.(payload.messageId, parts)
         }
         break
@@ -2774,6 +2840,12 @@ export class ChatGptEmbed {
           this.handlers.onAssistantHistoryMarkdown(payload.messageId, payload.text)
         }
         break
+      case 'sidebar-conversations-visible': {
+        if (!this.platform.page.syncVisibleConversationLinks || payload.computerPageEpoch !== this.computerPageEpoch) break
+        const page = this.allowedPagePath(this.focusPage())
+        if (page && payload.pagePath === page.pathname) this.autoSync(true)
+        break
+      }
       case 'sent-raw':
         if (payload.taskPromptGeneration !== undefined && payload.taskPromptGeneration !== this.taskPromptGeneration) break
         if (payload.pagePath) {
@@ -2886,6 +2958,26 @@ export class ChatGptEmbed {
           this.handlers.onQuestionRecorded(payload.messageId, payload.rawJson)
         }
         break
+      case 'reply-error':
+      case 'reply-rerun': {
+        if (!this.platform.page.replyError || payload.taskPromptGeneration !== this.taskPromptGeneration ||
+          payload.computerPageEpoch !== this.computerPageEpoch || typeof payload.messageId !== 'string' ||
+          !payload.messageId || payload.messageId.length > 512) break
+        try {
+          const contents = this.liveContents()
+          if (!contents) break
+          const url = new URL(contents.getURL())
+          if (!this.platform.allowedOriginPattern.test(url.href) || payload.pagePath !== url.pathname) break
+        } catch { break }
+        if (payload.event === 'reply-error') {
+          this.handlers.onReplyError?.()
+          this.completeTask()
+        } else {
+          this.handlers.onReplyRerun?.()
+          this.startTerminalTask()
+        }
+        break
+      }
       case 'task-finished': {
         /*
          * Logged, because this is a STATE TRANSITION with teeth: it is what clears
@@ -3090,6 +3182,13 @@ export class ChatGptEmbed {
         }
         break
       }
+      case 'gemini-composer-mode': {
+        if (this.platform.id !== 'gemini' || payload.computerPageEpoch !== this.computerPageEpoch ||
+          !validGeminiComposerMode(payload.geminiComposerMode)) break
+        const page = this.allowedPagePath(this.focusPage())
+        if (page && page.pathname === payload.pagePath) this.recordGeminiComposerMode(payload.geminiComposerMode, page.pathname)
+        break
+      }
       case 'raw-busy': {
         const logPath = writeRawSendDiagnostic(this.platform.id, payload)
         console.warn(`[embed:${this.platform.id}] raw send blocked; log: ${logPath ?? 'unavailable'}`)
@@ -3239,7 +3338,7 @@ export class ChatGptEmbed {
      * product name as the conversation's title would then outrank the real one from the
      * sidebar scrape, because a non-empty title is never overwritten.
      */
-    const rawTitle = contents.getTitle()
+    const rawTitle = this.platform.id === 'aistudio' ? cleanAiStudioConversationTitle(contents.getTitle()) : contents.getTitle()
     const label = this.platform.label
     const title =
       rawTitle === label || rawTitle.startsWith(`${label}:`) || rawTitle.startsWith(`${label} -`)
@@ -3258,9 +3357,14 @@ export class ChatGptEmbed {
    * itself without the user pressing anything. Throttled: did-stop-loading can
    * fire repeatedly during ChatGPT's client-side routing.
    */
-  private autoSync(): void {
+  private autoSync(historyOpened = false): void {
     const now = Date.now()
-    if (now - this.lastSyncAt < 15000) return
+    // Opening a client-side flyout may be the first time history is present.
+    // Keep it independent of the normal page-load throttle.
+    if (historyOpened) {
+      if (now - this.lastVisibleHistorySyncAt < 250) return
+      this.lastVisibleHistorySyncAt = now
+    } else if (now - this.lastSyncAt < 15000) return
     this.lastSyncAt = now
 
     void this.scrapeConversations().then((conversations) => {

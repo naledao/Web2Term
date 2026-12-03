@@ -21,7 +21,7 @@ import { APP_NAME, configureAppIdentity } from './app-identity'
 import { registerDesktopNotifications } from './desktop-notifications'
 import { validSshTextFileTarget } from '../shared/ssh-file-edit'
 import type { SshTextFileTarget, SshTextFileSaveRequest } from '../shared/ssh-file-edit'
-import { blockGeminiWebNotifications } from './embed-permissions'
+import { blockPlatformWebNotifications } from './embed-permissions'
 import { openFocusHtmlPreview } from './focus-html-preview'
 import { configureWindowsAppDetails } from './windows-app-details'
 import { registerNotificationSound } from './notification-sound'
@@ -1112,6 +1112,7 @@ function createSession(
     initialGeminiWorkspace: restored?.geminiWorkspace,
     initialDeepseekWorkspace: restored?.deepseekWorkspace,
     initialChatgptWorkspace: restored?.chatgptWorkspace,
+    initialAistudioWorkspace: restored?.aistudioWorkspace,
     initialPaused: restored?.paused ?? false,
     initialPromptInjectionEnabled: restored?.promptInjectionEnabled ?? true,
     initialLocalCwd: restored?.localCwd ?? creation?.localCwd ?? '',
@@ -1750,9 +1751,9 @@ function registerIpcHandlers(): void {
   })
   ipcMain.handle(IpcChannels.focusExecutionOutput, (event, owner, messageId) =>
     focusRuntime(event, owner)?.readFocusExecutionOutput(owner, messageId) ?? null)
-  ipcMain.handle(IpcChannels.focusChatRetrySend, (event, owner, failureId) => {
-    if (typeof failureId !== 'string' || !failureId || failureId.length > 512) return 'invalid'
-    return focusRuntime(event, owner)?.retryFocusSend(owner, failureId) ?? 'unavailable'
+  ipcMain.handle(IpcChannels.focusChatRetrySend, (event, owner, failureId, kind) => {
+    if (typeof failureId !== 'string' || !failureId || failureId.length > 512 || (kind !== undefined && kind !== 'reply')) return 'invalid'
+    return focusRuntime(event, owner)?.retryFocusSend(owner, failureId, kind) ?? 'unavailable'
   })
   ipcMain.handle(IpcChannels.focusChatSend, (event, request) => {
     const runtime = focusRuntime(event, request)
@@ -2656,7 +2657,7 @@ function registerIpcHandlers(): void {
 }
 
 async function initializeApplication(): Promise<void> {
-    blockGeminiWebNotifications()
+    for (const platform of CHAT_PLATFORMS) blockPlatformWebNotifications(platform)
     registerPdfAssetHandler()
     await registerDesktopNotifications(await registerNotificationSound())
     if (quitting) return
@@ -2682,7 +2683,7 @@ async function initializeApplication(): Promise<void> {
     const conversationStore = new ConversationStore(join(app.getPath('userData'), 'conversations.db'))
     store = conversationStore
     for (const account of listPlatformAccounts(conversationStore, 'gemini')) {
-      blockGeminiWebNotifications(platformForAccount('gemini', account.id).partition)
+      blockPlatformWebNotifications(platformForAccount('gemini', account.id))
     }
     qqMail = new QqMailService(conversationStore, {
       encryptionAvailable: () => safeStorage.isEncryptionAvailable()

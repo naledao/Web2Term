@@ -160,7 +160,7 @@ function fixture(t, settings = new Map(), settingsOptions = {}) {
     (scopeAccountId ? ':' + scopeAccountId : '')
   const directory = mkdtempSync(join(tmpdir(), 'web2term-compaction-test-'))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
-  const calls = [], modeSelections = [], records = new Map(), created = [], pages = [], openings = []
+  const calls = [], modeSelections = [], records = new Map(), created = [], pages = [], openings = [], retryPaths = []
   let clock = settingsOptions.initialTime ?? 1_000, failTarget = settingsOptions.failTarget === true
   const options = { sessionId: owner.sessionId, directory, accountId: subjectOwner.accountId, claudeAccountId: subjectOwner.claudeAccountId,
     store: { getSetting: key => settings.get(key) ?? null,
@@ -184,7 +184,8 @@ function fixture(t, settings = new Map(), settingsOptions = {}) {
           return result
         },
         setViewport(_bounds, visible) { this.visible = visible },
-        async read(marker) {
+        async read(marker, _fileName, retryPath) {
+          if (retryPath) retryPaths.push(retryPath)
           if (pendingUrl && ++routeReads === settingsOptions.routeDelayReads) {
             this.url = pendingUrl
             pendingUrl = null
@@ -195,7 +196,8 @@ function fixture(t, settings = new Map(), settingsOptions = {}) {
           await settingsOptions.beforeRead?.({ record, page: this })
           return { ready: true, nativeDraft: this.draft, uploadReady: true, generating: pendingUrl ? 'active' : 'idle', hasHistory: !!record,
             requestFound: record?.marker === marker, answer: pendingUrl ? '' : record?.answer ?? '', replyId: record ? this.url : '',
-            cutOff: !!record?.cutOff, sendFailure: false, oversized: false, geminiRefusal: !!record?.geminiRefusal }
+            cutOff: !!record?.cutOff, sendFailure: false, oversized: false, geminiRefusal: !!record?.geminiRefusal,
+            temporaryChat: platform === 'aistudio' && !!settingsOptions.temporaryChat }
         }, async send(path, prompt, signal, current, beforeSubmit) {
           assert.equal(this.draft, false, 'a leftover composer draft is never sent with the request')
           const handoff = path.endsWith('summary.md')
@@ -213,8 +215,9 @@ function fixture(t, settings = new Map(), settingsOptions = {}) {
           }
           calls.push({ handoff, content, prompt })
           const base = { deepseek: 'https://chat.deepseek.com/a/chat/s/', chatgpt: 'https://chatgpt.com/c/',
-            gemini: 'https://gemini.google.com/app/', claude: 'https://claude.ai/chat/' }[platform]
+            gemini: 'https://gemini.google.com/app/', claude: 'https://claude.ai/chat/', aistudio: 'https://aistudio.google.com/prompts/' }[platform]
           const id = platform === 'gemini' ? (handoff ? '2222222222222222' : '1111111111111111')
+            : platform === 'aistudio' ? (handoff ? '2' : '1') + 'A'.repeat(32)
             : (handoff ? '22222222-2222-4222-8222-222222222222' : '11111111-1111-4111-8111-111111111111')
           const targetUrl = base + id
           const geminiRefusal = platform === 'gemini' && settingsOptions.refusal === (handoff ? 'handoff' : 'summary')
@@ -237,7 +240,7 @@ function fixture(t, settings = new Map(), settingsOptions = {}) {
     } }
   let service = new ConversationCompaction(options)
   t.after(() => service.dispose())
-  return { directory, options, records, calls, modeSelections, settings, created, pages, openings, owner: subjectOwner, get service() { return service },
+  return { directory, options, records, calls, modeSelections, settings, created, pages, openings, retryPaths, owner: subjectOwner, get service() { return service },
     async start(generationPlatformId, generationAccountId, targetAccountId, targetOwner = subjectOwner) {
       const snapshot = source(), initial = seed()
       return service.start(targetOwner, async () => ({
@@ -254,6 +257,26 @@ async function settled(f) {
   assert.equal(f.service.busy, false, 'workflow settles without real timers')
   return f.service.state(f.owner)
 }
+
+test('AI Studio compresses a local temporary source into saved prompts and only retries after navigation', async t => {
+  const f = fixture(t, new Map(), { platformId: 'aistudio', conversationId: '11111111-1111-4111-8111-111111111111', routeDelayReads: 2 })
+  await f.start()
+  const state = await settled(f)
+  assert.equal(state.phase, 'completed', state.message)
+  assert.equal(f.calls.length, 2)
+  assert.equal(f.created.length, 1)
+  assert.deepEqual([...new Set(f.retryPaths)], ['/prompts/1' + 'A'.repeat(32), '/prompts/2' + 'A'.repeat(32)])
+})
+
+test('an AI Studio worker with temporary mode enabled stops before dispatch', async t => {
+  const f = fixture(t, new Map(), { platformId: 'aistudio', temporaryChat: true })
+  await f.start()
+  const state = await settled(f)
+  assert.equal(state.phase, 'failed')
+  assert.match(state.message, /关闭临时对话/)
+  assert.deepEqual(f.calls, [])
+  assert.deepEqual(f.retryPaths, [])
+})
 
 // Use the actual runtime callbacks with the real workflow and synthetic pages.
 // A permanently-true canWork stub would miss the workspace-switch regression.

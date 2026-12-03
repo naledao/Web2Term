@@ -231,8 +231,8 @@ function fixture(options = {}) {
     machine: { id: 'machine-A', label: '本机', platform: 'win32', arch: 'x64', connection: 'local', workingDirectory: 'C:\\reports' } })
   const firstToken = coordinator.computerStepToken('deepseek')
   const first = submit()
-  const entry = { conversationId: 'chat-A', platform: { conversationIdFromPath: path => /^\/a\/chat\/s\/([^/]+)$/.exec(path)?.[1] ?? null },
-    embed: { getState: () => ({ conversationId: 'chat-A' }) } }
+  const entry = { conversationId: 'chat-A', embed: { conversationIdAtPath: path => /^\/a\/chat\/s\/([^/]+)$/.exec(path)?.[1] ?? null,
+    getState: () => ({ conversationId: 'chat-A' }) } }
   runtime = Object.assign(new Runtime(), { id: 'session-A', active: true, disposed: false, activePlatformId: 'deepseek',
     taskCoordinator: coordinator, getComputerUseCapability: capability, embeds: new Map([['deepseek', entry]]) })
   loop = new TaskProgression({ coordinator,

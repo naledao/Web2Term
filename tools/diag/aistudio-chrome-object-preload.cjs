@@ -1,5 +1,6 @@
 /**
- * aistudio-focus-probe.cjs 在 PROBE_CHROME_OBJECT=1 时注册的会话 preload。
+ * aistudio-focus-probe.cjs 在 PROBE_CHROME_OBJECT=1 时注册的独立对照用 preload。
+ * 默认采集模式和 Web2Term 均不加载此文件，只在探针的顶层页面运行。
  *
  * Electron 的页面里 window.chrome 是空对象，真 Chrome 里有 loadTimes / csi / app 三个成员。
  * maestrly-app#315 在 Electron 44 上测到：在页面自己的脚本运行之前补上这三个成员，
@@ -65,15 +66,13 @@ function installChromeObject() {
   return { host, existing, now: Object.keys(chrome), readyState: document.readyState, scriptsBefore: document.scripts.length }
 }
 
-let result
-try {
-  result = contextBridge.executeInMainWorld({ func: installChromeObject })
-} catch (error) {
-  result = { error: String((error && error.message) || error).slice(0, 160) }
-}
-// 只报主机名、注入前后的成员名和时机；探针主进程写日志。
-try {
-  ipcRenderer.send('aistudio-probe:chrome-object', result)
-} catch {
-  // 报不出去也不影响页面。
+if (process.isMainFrame) {
+  let result
+  try {
+    result = contextBridge.executeInMainWorld({ func: installChromeObject })
+  } catch (error) {
+    result = { error: String((error && error.message) || error).slice(0, 160) }
+  }
+  // 只报主机名、注入前后的成员名和时机；探针主进程写日志。
+  try { ipcRenderer.send('aistudio-probe:chrome-object', result) } catch { /* Recording can fail while a window closes. */ }
 }

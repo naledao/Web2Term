@@ -1,9 +1,9 @@
 import type { JSX } from 'react'
-import { FOCUS_COMPOSER_MODES, GEMINI_FOCUS_COMPOSER_MODES } from '@shared/focus-chat'
+import { AISTUDIO_FOCUS_COMPOSER_MODES, FOCUS_COMPOSER_MODES, GEMINI_FOCUS_COMPOSER_MODES } from '@shared/focus-chat'
 import type { FocusComposerMode, FocusComposerModeId, GeminiComposerMode } from '@shared/focus-chat'
 
 export default function FocusComposerModes({ platformId, modes, disabled, pending, lockedMode, onChange }: {
-  platformId: 'deepseek' | 'gemini'
+  platformId: keyof typeof optionsByPlatform
   modes: FocusComposerMode[]; disabled: boolean; pending: FocusComposerModeId | null
   lockedMode?: GeminiComposerMode | null
   onChange(id: FocusComposerModeId, active: boolean): void
@@ -15,9 +15,9 @@ export default function FocusComposerModes({ platformId, modes, disabled, pendin
       {mode ? `${mode.label}模式` : '模式待确认'}
     </span>
   }
-  const options = choice ? GEMINI_FOCUS_COMPOSER_MODES : FOCUS_COMPOSER_MODES
+  const { options, groupLabel } = optionsByPlatform[platformId]
   return <div className="focus-composer__modes" data-selection={choice ? 'single' : undefined}
-    role="group" aria-label={choice ? 'Gemini 会话模式' : 'DeepSeek 回答模式'}>
+    role="group" aria-label={groupLabel}>
     {options.map(({ id, label }) => {
       const mode = modes.find(item => item.id === id), active = mode?.active ?? null
       const title = pending === id ? (choice ? '正在同步 Gemini 网页模式' : '正在同步原网页的开关状态') :
@@ -28,7 +28,7 @@ export default function FocusComposerModes({ platformId, modes, disabled, pendin
         disabled={disabled || pending !== null || (!choice && active === null) || mode?.disabled !== false}
         title={title}
         onClick={() => { if (choice ? active !== true : active !== null) onChange(id, choice || !active) }}>
-        {id === 'search' ?
+        {id === 'search' || id === 'google-search' ?
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
             <circle cx="12" cy="12" r="9" /><ellipse cx="12" cy="12" rx="4" ry="9" /><path d="M3 12h18" />
           </svg> : id === 'thinking' ?
@@ -43,4 +43,10 @@ export default function FocusComposerModes({ platformId, modes, disabled, pendin
       </button>
     })}
   </div>
+}
+
+const optionsByPlatform = {
+  deepseek: { options: FOCUS_COMPOSER_MODES, groupLabel: 'DeepSeek 回答模式' },
+  gemini: { options: GEMINI_FOCUS_COMPOSER_MODES, groupLabel: 'Gemini 会话模式' },
+  aistudio: { options: AISTUDIO_FOCUS_COMPOSER_MODES, groupLabel: 'AI Studio 运行工具' }
 }

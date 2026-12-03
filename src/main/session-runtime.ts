@@ -7,7 +7,7 @@ import { ConversationReview } from './focus-review'
 import type { ReviewTurn } from './focus-review'
 import type { ReviewSourceLine, ReviewSourceRequest } from '../shared/focus-review'
 import { applyChatPartitionProxy, listPlatformAccounts, platformConversationLocation, platformForAccount, restorePlatformWorkspace, savePlatformAccount, setPlatformAccountQuota } from './platform-accounts'
-import { blockGeminiWebNotifications } from './embed-permissions'
+import { blockPlatformWebNotifications } from './embed-permissions'
 import { ACCOUNT_PLATFORMS, ACCOUNT_PLATFORM_IDS, DEFAULT_PLATFORM_ACCOUNT_ID, isPlatformAccountId, nextAvailablePlatformAccount, supportsPlatformAccounts } from '../shared/platform-accounts'
 import type { AccountPlatformId, PlatformAccount } from '../shared/platform-accounts'
 import { ConversationContinuity } from './conversation-continuity'
@@ -16,7 +16,7 @@ import { supportsCompaction } from '../shared/conversation-compaction'
 import type { ScheduledTasks } from './scheduled-tasks'
 import { sameScheduledTarget } from './scheduled-task-target'
 import type { ScheduledDelivery } from './scheduled-tasks'
-import { parseScheduledTaskToolRequest, scheduledTaskToolPrompt } from '../shared/scheduled-tasks'
+import { parseScheduledTaskToolRequest, scheduledTaskToolPrompt, TEMPORARY_CHAT_SCHEDULE_ERROR } from '../shared/scheduled-tasks'
 import { ScheduledTaskTools } from './scheduled-task-tools'
 import type { ScheduledTask, ScheduledTaskDraft, ScheduledTaskRun, ScheduledTaskTarget, ScheduledToolCall } from '../shared/scheduled-tasks'
 import { computerOverlaySnapshot, ComputerOverlayLifetime } from '../shared/computer-overlay'
@@ -81,11 +81,12 @@ import {
   readFilesToolPrompt,
   backgroundTaskToolPrompt,
   fileReadingPlatform,
+  supportsToolPrompts,
   recentToolKind,
   canEditTerminalNotes,
   terminalNotesOwnerKey
 } from '../shared/types'
-import { CHAT_PLATFORMS } from '../shared/platforms'
+import { CHAT_PLATFORMS, isEphemeralConversation } from '../shared/platforms'
 import { selectionQuestionConversation } from '../shared/deepseek-question'
 import { computerUseCapabilityPrompt, computerUseSendBlock, resolveComputerUseCapability, supportsComputerUsePlatform } from '../shared/computer-use'
 import { normalizeComputerResultDelay } from '../shared/computer-progress'
@@ -240,6 +241,7 @@ interface PlatformEmbed {
   /** The controller can exist before its WebContents is loaded. */
   embed: ChatGptEmbed | null
   conversationId: string | null
+  localOnlyConversationId?: string
   url: string
   title: string
   terminalModeEnabled?: boolean
@@ -294,6 +296,7 @@ export interface SessionRuntimeOptions {
   initialGeminiWorkspace?: string
   initialDeepseekWorkspace?: string
   initialChatgptWorkspace?: string
+  initialAistudioWorkspace?: string
   initialPaused?: boolean
   initialPromptInjectionEnabled?: boolean
   initialLocalCwd?: string
@@ -643,7 +646,8 @@ export class SessionRuntime {
       claude: options.initialClaudeWorkspace,
       gemini: options.initialGeminiWorkspace,
       deepseek: options.initialDeepseekWorkspace,
-      chatgpt: options.initialChatgptWorkspace
+      chatgpt: options.initialChatgptWorkspace,
+      aistudio: options.initialAistudioWorkspace
     }
     const savedAccountIds = new Map<string, Set<string>>()
     for (const platformId of ACCOUNT_PLATFORM_IDS) {
@@ -774,7 +778,12 @@ export class SessionRuntime {
       // Restore platform locations independently of their live views.
       const isStarting = platform.id === options.platform.id
       if (supportsPlatformAccounts(platform.id)) {
-        this.embeds.set(platform.id, this.accountEmbedEntry(platform.id, this.accountIdFor(platform.id)))
+        const entry = this.accountEmbedEntry(platform.id, this.accountIdFor(platform.id))
+        if (isStarting && !entry.conversationId && options.initialConversationId && isEphemeralConversation(platform, options.initialConversationId)) {
+          entry.localOnlyConversationId = options.initialConversationId
+          entry.title = options.store.conversationTitle(options.initialConversationId)
+        }
+        this.embeds.set(platform.id, entry)
         continue
       }
       this.embeds.set(platform.id, {
@@ -830,7 +839,8 @@ export class SessionRuntime {
         }
         if (!this.taskToolCurrent(context)) return 'stale'
         const operation = { context, abort: new AbortController() }; this.legacyToolSend = operation
-        try { return await this.enqueueTaskResult(text, context, operation.abort.signal, () => this.taskToolCurrent(context), context.stepId + ':' + context.sourceMessageId) }
+        try { return await this.enqueueTaskResult(text, context, operation.abort.signal, () => this.taskToolCurrent(context),
+          context.stepId + ':' + context.sourceMessageId, { commandResult: context.tool === 'command' }) }
         finally { if (this.legacyToolSend === operation) this.legacyToolSend = null }
       },
       taskTools: {
@@ -1142,6 +1152,7 @@ export class SessionRuntime {
          * `embed:state` would overwrite the address bar and status line of the view the
          * user is actually looking at.
          */
+        if (state.conversationId && state.conversationId !== entry.conversationId) entry.localOnlyConversationId = undefined
         if (isActive()) this.send(IpcChannels.embedState, this.decorateEmbedState(state))
 
         if (state.conversationId !== entry.conversationId) {
@@ -1319,6 +1330,14 @@ export class SessionRuntime {
         this.focusChat.settled(platform.id, messageId, text, fallback ? { fallback: true } : undefined)
         this.noteAutonomousReply(platform.id, messageId, 'response')
       },
+      onReplyError: () => {
+        if (!isCurrent()) return
+        this.conversationReview?.stop(this.reviewOwner(platform.id, entry.conversationId))
+        this.focusChat.stop(platform.id)
+      },
+      onReplyRerun: () => {
+        if (isCurrent()) this.focusChat.rerunReply(platform.id)
+      },
       onAssistantReasoning: (messageId, parts) => {
         if (!isCurrent() || !supportsFocusView(platform.id)) return
         this.focusChat.refreshReasoning(platform.id, entry.conversationId, messageId, parts)
@@ -1339,7 +1358,7 @@ export class SessionRuntime {
             this.focusChat.command(platform.id, request.messageId, true)
             return this.runner.enqueueReviewCommand(request, owner.conversationId!, {
               signal, current: owns, run,
-              send: body => this.enqueueTaskResult(body, owner, signal, owns, 'review-command:' + token + ':' + messageId, token)
+              send: body => this.enqueueTaskResult(body, owner, signal, owns, 'review-command:' + token + ':' + messageId, { reviewToken: token })
             })
           },
           finish: (answer, report) => {
@@ -1350,7 +1369,7 @@ export class SessionRuntime {
             embed.completeTask()
           },
           send: async (body, signal, owns) => {
-            const outcome = await this.enqueueTaskResult(body, owner, signal, owns, 'review:' + token + ':' + messageId, token)
+            const outcome = await this.enqueueTaskResult(body, owner, signal, owns, 'review:' + token + ':' + messageId, { reviewToken: token })
             return outcome === 'ok' ? 'sent' : outcome === 'unknown' || outcome === 'stuck' ? 'unknown' : 'failed'
           }
         }, command)
@@ -1478,7 +1497,7 @@ export class SessionRuntime {
         if (!isCurrent()) return false
         if (this.conversationReview?.protected(this.reviewOwner(platform.id, entry.conversationId))) return false
         const accepted = this.receiveComputerUseRequest(platform.id, request)
-        const conversationId = platform.conversationIdFromPath(request.pagePath)
+        const conversationId = entry.embed?.conversationIdAtPath(request.pagePath)
         if (accepted && request.outcome === 'candidate' && conversationId) {
           this.recordRecentToolInstruction('computer', conversationId, request.messageId, request.rawJson)
         }
@@ -1488,6 +1507,17 @@ export class SessionRuntime {
         if (!isCurrent()) return
         pageReady = false
         this.interruptTaskControl(platform.id)
+      },
+      onGeminiComposerMode: (mode, path) => {
+        if (!isCurrent()) return
+        const conversationId = platform.conversationIdFromPath(path)
+        if (conversationId) {
+          const key = geminiComposerModeKey(this.accountScope(platform.id), conversationId)
+          try {
+            if (this.options.store.getSetting(key) !== mode) this.options.store.setSetting(key, mode)
+          } catch { /* The live page's mode remains authoritative. */ }
+        }
+        this.refreshComputerUseCapabilities()
       },
       onParseFailed: (payload) => {
         if (!isActive()) return
@@ -1584,7 +1614,11 @@ export class SessionRuntime {
     const embed = entry.embed!
     const window = this.window
     if (!this.disposed && window && !window.isDestroyed() && !embed.contents()) {
-      if (platformId === 'gemini') blockGeminiWebNotifications(entry.platform.partition)
+      if (entry.conversationId && isEphemeralConversation(entry.platform, entry.conversationId)) {
+        entry.localOnlyConversationId = entry.conversationId
+        entry.conversationId = null
+      }
+      blockPlatformWebNotifications(entry.platform)
       this.pageLifecycleEpoch++
       embed.attach(window)
       this.options.onSummaryChanged()
@@ -1922,9 +1956,9 @@ export class SessionRuntime {
     this.switchingAccountPlatform = platformId
     try {
       if (adding) {
-        const partition = platformForAccount(platformId, account.id).partition
-        await applyChatPartitionProxy(partition, this.options.settings().embedProxy[platformId] ?? '')
-        if (platformId === 'gemini') blockGeminiWebNotifications(partition)
+        const platform = platformForAccount(platformId, account.id)
+        await applyChatPartitionProxy(platform.partition, this.options.settings().embedProxy[platformId] ?? '')
+        blockPlatformWebNotifications(platform)
       }
       const previous = this.activeEmbed()
       const [page, sideBusy] = await Promise.all([
@@ -1934,6 +1968,9 @@ export class SessionRuntime {
       if (this.activeEmbed() !== previous) throw new Error(`当前 ${label} 对话已切换。`)
       if (page?.generating === 'active' || page?.waiting || sideBusy) throw new Error(`${label} 仍在回答，请等待完成或停止生成。`)
       if (page?.nativeDraft) throw new Error(`${label} 原始页面有草稿，请先处理草稿再切换账号。`)
+      if (isEphemeralConversation(previous.platform, owner.conversationId)) {
+        this.accountLocations(platformId).set(this.accountIdFor(platformId), previous.platform.homeUrl)
+      }
       if (adding) savePlatformAccount(this.options.store, platformId, account)
       this.activateAccount(platformId, account.id, true, previous.embed)
     } finally { this.switchingAccountPlatform = null }
@@ -1972,6 +2009,11 @@ export class SessionRuntime {
     if (target.conversationId && this.getEmbedState().conversationId !== target.conversationId) {
       // A stale notification must not replace a different conversation's running task.
       if (this.taskRunning()) return false
+      if (isEphemeralConversation(this.activePlatform, target.conversationId)) {
+        this.activeEmbed().localOnlyConversationId = target.conversationId
+        this.send(IpcChannels.embedState, this.getEmbedState())
+        return true
+      }
       this.navigateEmbed(this.activePlatform.conversationUrl(target.conversationId))
     }
     return true
@@ -1999,6 +2041,7 @@ export class SessionRuntime {
     geminiWorkspace?: string
     deepseekWorkspace?: string
     chatgptWorkspace?: string
+    aistudioWorkspace?: string
     paused: boolean
     promptInjectionEnabled: boolean
     localCwd: string
@@ -2032,12 +2075,13 @@ export class SessionRuntime {
        * user had switched to DeepSeek and left it there.
        */
       url: active.url,
-      conversationId: active.conversationId,
+      conversationId: active.conversationId ?? active.localOnlyConversationId ?? null,
       platformId: active.platform.id,
       claudeWorkspace: serializeWorkspace('claude'),
       geminiWorkspace: serializeWorkspace('gemini'),
       deepseekWorkspace: serializeWorkspace('deepseek'),
       chatgptWorkspace: serializeWorkspace('chatgpt'),
+      aistudioWorkspace: serializeWorkspace('aistudio'),
       paused: automation.paused,
       promptInjectionEnabled: this.promptInjectionEnabled,
       localCwd: this.web2term ? '' : terminal.cwd,
@@ -2071,7 +2115,7 @@ export class SessionRuntime {
       title: this.customTitle || entry.title || (this.web2term ? '远程对话' : usingSsh ? 'SSH 对话' : '本地'),
       kind: this.web2term ? 'web2term' : usingSsh ? 'ssh' : 'local',
       target: this.web2term ? this.web2term.binding.deviceName || this.web2term.binding.agentId : usingSsh ? sshState.name || sshState.target || 'SSH' : '本机',
-      conversationId: entry.conversationId,
+      conversationId: entry.conversationId ?? entry.localOnlyConversationId ?? null,
       platformId: entry.platform.id,
       taskRunning: this.taskRunning(),
       hasLoadedChatPages: [...this.embeds.values()].some(page => !!page.embed?.contents()),
@@ -2215,12 +2259,14 @@ export class SessionRuntime {
   private decorateEmbedState(state: EmbedState): EmbedState {
     return {
       ...this.continuity.decorate(state, this.activePlatformId),
+      localOnlyConversationId: this.activeEmbed().localOnlyConversationId,
       claudeAccountId: this.accountIdFor('claude'),
       accountIds: {
         claude: this.accountIdFor('claude'),
         gemini: this.accountIdFor('gemini'),
         deepseek: this.accountIdFor('deepseek'),
-        chatgpt: this.accountIdFor('chatgpt')
+        chatgpt: this.accountIdFor('chatgpt'),
+        aistudio: this.accountIdFor('aistudio')
       }
     }
   }
@@ -2323,7 +2369,7 @@ export class SessionRuntime {
           ? listPlatformAccounts(this.options.store, platformId).some(account => account.id === id) && platformForAccount(platformId, id)
           : this.embeds.get(platformId)?.platform
         if (!platform) throw new Error('生成平台不可用。')
-        if (platformId === 'gemini') blockGeminiWebNotifications(platform.partition)
+        blockPlatformWebNotifications(platform)
         return new CompactionPage(this.window, platform, this.options.settings().theme, url, onUrl,
           prepareChatBrowserIdentity(platform.partition), this.lastBounds ?? undefined)
       },
@@ -2551,7 +2597,7 @@ export class SessionRuntime {
     const knownMode = geminiModeKey && validGeminiComposerMode(savedMode) ? savedMode : undefined
     const embed = this.embed
     let page = await embed.readFocusSnapshot(knownMode && owner.conversationId
-      ? { conversationId: owner.conversationId, mode: knownMode } : undefined)
+      ? { conversationId: owner.conversationId, mode: knownMode } : undefined, owner.platformId === 'aistudio' && this.active)
     if (!this.ownsFocus(owner)) return null
     if (this.active && owner.platformId === 'gemini' && owner.conversationId === null && page && embed.needsDefaultGeminiFocusMode(page)) {
       const outcome = await this.setFocusComposerMode({ ...owner, id: 'task', active: true }, true)
@@ -2562,12 +2608,14 @@ export class SessionRuntime {
       }
     }
     const composerMode = page?.composerMode ?? knownMode
-    if (geminiModeKey && composerMode && composerMode !== knownMode) {
-      try { this.options.store.setSetting(geminiModeKey, composerMode) } catch { /* Keep using the live mode if storage is unavailable. */ }
-    }
     const upgradedMessageId = page ? this.focusChat.snapshot(owner.platformId, token, page) : undefined
     if (owner.platformId === 'gemini' && owner.conversationId && page?.geminiProgress?.length) {
       this.focusChat.refreshGeminiProgress(owner.conversationId, page.geminiProgress)
+    }
+    if (owner.platformId === 'aistudio' && page?.aiStudioReasoning?.length) {
+      for (const { sourceMessageId, text } of page.aiStudioReasoning) {
+        this.focusChat.refreshReasoning(owner.platformId, owner.conversationId, sourceMessageId, [{ kind: 'reasoning', text }])
+      }
     }
     if (upgradedMessageId && owner.conversationId && page?.reply?.answer) {
       this.options.store.refreshAssistantMessageMarkdown(owner.conversationId, upgradedMessageId, page.reply.answer)
@@ -2586,13 +2634,15 @@ export class SessionRuntime {
     // must not consume the focus view's initialization attempts after compaction.
     const modelSettingsReady = page?.modelSettingsReady === undefined ? undefined :
       page.modelSettingsReady && this.active && !!this.window && !this.window.isDestroyed() && this.window.isFocused()
+    const focusTurns = this.focusChat.turns(owner.platformId, owner.conversationId)
+    if (owner.platformId === 'aistudio') embed.recordAiStudioThinkingSnapshot(page, focusTurns)
     writeFocusDiagnostic(owner, { event: 'view-state', ready: page?.ready === true,
       modelSettingsReady,
       composerModesAvailable: owner.platformId === 'gemini' && page ? !!page.composerModes?.length : undefined,
       composerMode,
       sendFailed: !!page?.sendFailure, retryable: page?.sendFailure?.retryable === true,
       nativeDraft: page?.nativeDraft === true, waiting: page?.waiting === true, generating: page?.generating ?? 'unknown',
-      turnCount: this.focusChat.turns(owner.platformId, owner.conversationId).length,
+      turnCount: focusTurns.length,
       answerLength: page?.reply?.answer.length ?? 0,
       reasoningCount: page?.reply?.parts.filter(part => part.kind === 'reasoning').length ?? 0,
       geminiProgressSteps: page?.reply?.parts.find(part => part.progress)?.progress?.steps.length,
@@ -2614,9 +2664,10 @@ export class SessionRuntime {
       compactions: inherited?.compactions ?? [],
       historyCursor,
       sendFailure: page?.sendFailure ?? null,
+      replyError: page?.replyError ?? null,
       replyRetry: page?.replyRetry ?? null,
       generating: page?.generating ?? 'unknown', waiting: page?.waiting === true,
-      turns: sameTurns ? undefined : [...(inherited?.turns ?? []), ...this.continuity.visibleTurns(owner.platformId, owner.conversationId, this.focusChat.turns(owner.platformId, owner.conversationId))],
+      turns: sameTurns ? undefined : [...(inherited?.turns ?? []), ...this.continuity.visibleTurns(owner.platformId, owner.conversationId, focusTurns)],
       hiddenMessageIds: sameTurns ? undefined : this.focusChat.hiddenMessageIds(owner.platformId, owner.conversationId),
       smartReplies: page?.smartReplies ?? [],
       geminiProgress: page?.geminiProgress,
@@ -2730,27 +2781,31 @@ export class SessionRuntime {
   }
 
   /** Retry the rejected native message; never run its associated shell command again. */
-  private async performRetryFocusSend(owner: FocusOwner, failureId: string): Promise<FocusSendOutcome> {
+  private async performRetryFocusSend(owner: FocusOwner, failureId: string, kind?: 'reply'): Promise<FocusSendOutcome> {
     if (!this.ownsFocus(owner)) return 'unavailable'
     if (this.focusSending || this.runner.hasInFlightWork()) return 'busy'
     this.focusSending = true
     writeFocusDiagnostic(owner, { event: 'send-retry-request' })
     try {
-      const outcome = await this.embed.retryFocusSend(failureId, () => this.ownsFocus(owner))
+      const owns = () => this.ownsFocus(owner)
+      const outcome = kind === 'reply'
+        ? await this.embed.retryFocusReply(failureId, owns)
+        : await this.embed.retryFocusSend(failureId, owns)
       writeFocusDiagnostic(owner, { event: 'send-retry-outcome', outcome })
       return outcome
     } finally { this.focusSending = false }
   }
 
-  async retryFocusSend(owner: FocusOwner, failureId: string): Promise<FocusSendOutcome> {
+  async retryFocusSend(owner: FocusOwner, failureId: string, kind?: 'reply'): Promise<FocusSendOutcome> {
     if (!this.ownsFocus(owner) || typeof failureId !== 'string' || !failureId || failureId.length > 512) return 'unavailable'
-    return this.queueSend<FocusSendOutcome>({ kind: 'user', owner, sourceId: 'retry:' + failureId,
+    const sourceId = (kind === 'reply' ? 'reply-rerun:' : 'retry:') + failureId
+    return this.queueSend<FocusSendOutcome>({ kind: 'user', owner, sourceId,
       // A user-clicked action reports 'busy' back at once. Retrying it here would spin on local locks
       // (focusSending, in-flight runner work) whose owners may themselves be queued behind it.
-      execute: () => this.performRetryFocusSend(owner, failureId), retryable: () => false,
-      describeFailure: () => '重发消息的结果未确认，请先核对原始对话，再决定是否跳过队首消息。',
+      execute: () => this.performRetryFocusSend(owner, failureId, kind), retryable: () => false,
+      describeFailure: () => kind === 'reply' ? '重新运行的结果未确认，请先核对原始对话。' : '重发消息的结果未确认，请先核对原始对话，再决定是否跳过队首消息。',
       cancelled: () => 'cancelled',
-      dedupeKey: `focus-retry:${this.id}:${owner.platformId}:${owner.conversationId}:${failureId}`
+      dedupeKey: `focus-retry:${this.id}:${owner.platformId}:${owner.conversationId}:${sourceId}`
     }).completion
   }
 
@@ -2827,13 +2882,13 @@ export class SessionRuntime {
   }
 
   private enqueueTaskResult(text: string, owner: AiOutboundOwner, signal: AbortSignal, current: () => boolean,
-    sourceId?: string, reviewToken?: string): Promise<Exclude<TaskResultSendOutcome, 'failed'>> {
+    sourceId?: string, resultOptions?: { reviewToken?: string; commandResult?: boolean }): Promise<Exclude<TaskResultSendOutcome, 'failed'>> {
     return this.queueSend<Exclude<TaskResultSendOutcome, 'failed'>>({
       kind: 'tool-result', owner, sourceId, text,
       execute: (queueSignal, item) => {
         const embed = this.embeds.get(item.owner.platformId)?.embed
         if (!embed || !current() || queueSignal.aborted) return Promise.resolve('stale')
-        return embed.sendTaskResult(text, item.owner.conversationId ?? '', queueSignal, current, reviewToken)
+        return embed.sendTaskResult(text, item.owner.conversationId ?? '', queueSignal, current, resultOptions)
       },
       describeFailure: () => '发送结果可能已经提交，请先核对原始对话，再决定是否跳过队首消息。',
       cancelled: () => 'stale', signal,
@@ -3074,7 +3129,8 @@ export class SessionRuntime {
     if (!rules.composerModes.some(mode => mode.id === request.id) || typeof request.active !== 'boolean' ||
       (rules.composerModeChoice && !request.active)) return 'invalid'
     if (this.focusSending || this.focusRevision || this.runner.hasInFlightWork() || this.embed.getInterceptorStatus().pendingQuestion) return 'busy'
-    if (rules.composerModeChoice && (this.taskRunning() || this.stoppingTask || this.aiOutboundQueue.stateFor(request).pending)) return 'busy'
+    if ((rules.composerModeChoice || rules.runSettings) &&
+        (this.taskRunning() || this.stoppingTask || this.aiOutboundQueue.stateFor(request).pending)) return 'busy'
     const embed = this.embed
     this.focusSending = true
     writeFocusDiagnostic(request, { event: 'composer-mode-request', composerMode: request.id, active: request.active })
@@ -3091,7 +3147,8 @@ export class SessionRuntime {
     const rules = this.activePlatform.page.focus?.modelSettings
     if (!rules) return { outcome: 'unavailable', settings: null }
     if (!validFocusModelSettingsRequest(request)) return { outcome: 'invalid', settings: null }
-    if (this.taskRunning() || this.stoppingTask || this.focusRevision || this.runner.hasInFlightWork() || this.embed.getInterceptorStatus().pendingQuestion) return { outcome: 'busy', settings: null }
+    if (this.focusSending || this.taskRunning() || this.stoppingTask || this.focusRevision ||
+        this.runner.hasInFlightWork() || this.embed.getInterceptorStatus().pendingQuestion) return { outcome: 'busy', settings: null }
     const embed = this.embed
     const current = (): boolean => this.active && this.embed === embed && this.ownsFocus(request)
     this.focusSending = true
@@ -3471,7 +3528,7 @@ export class SessionRuntime {
     const platformId = this.activePlatformId, entry = this.embeds.get(platformId), source = command.taskSource
     const capability = this.getComputerUseCapability(platformId, true)
     if (!command.live || this.disposed || (!this.active && !this.canRunConversationInBackground(platformId)) || !supportsComputerUsePlatform(platformId) || !entry?.embed || !capability.scopeSupported || !capability.computerUseEnabled) return trace('skipped', 'task-context-unavailable')
-    const conversationId = entry.platform.conversationIdFromPath(source.pagePath)
+    const conversationId = entry.embed.conversationIdAtPath(source.pagePath)
     let task = this.taskCoordinator.current(platformId)
     // Sent from a remote terminal, then switched back to local: no task owns this reply, so it is an
     // ordinary command. A finished, stopped or superseded task keeps its record and stays rejected.
@@ -3550,8 +3607,14 @@ export class SessionRuntime {
   getComputerUseCapability(platformId = this.activePlatformId, ignoreEmergencyStop = false): ComputerUseCapability {
     const connection = this.web2term ? 'web2term'
       : this.remoteShell || this.ssh?.getState().attached || (!this.ssh && this.options.initialSshAttached) ? 'ssh' : 'local'
+    const gemini = platformId === 'gemini' ? this.embeds.get(platformId) : undefined
+    const liveMode = gemini?.embed?.liveGeminiComposerMode()
+    const savedMode = !liveMode && gemini?.conversationId
+      ? this.options.store.getSetting(geminiComposerModeKey(this.accountScope(platformId), gemini.conversationId)) : undefined
+    const mode = gemini ? liveMode ?? (validGeminiComposerMode(savedMode) ? savedMode : undefined) : undefined
     const capability = resolveComputerUseCapability(this.toolPreferences(platformId), {
-      sessionId: this.id, platformId, hostPlatform: process.platform, hostArch: process.arch, connection
+      sessionId: this.id, platformId, hostPlatform: process.platform, hostArch: process.arch, connection,
+      ...(mode ? { geminiComposerMode: mode } : {})
     }, this.computerUseTool.definitions(), this.options.windowsHelper?.getState())
     return !ignoreEmergencyStop && this.options.computerUseBlocked?.() ? { ...capability, enabled: false, desktopControlEnabled: false, available: false, actions: [], actionDefinitions: [], reason: 'emergency-stopped', message: '全局急停已中断 Computer Use；解除急停后可开始新的桌面操作。' } : capability
   }
@@ -3600,7 +3663,7 @@ export class SessionRuntime {
     let task = this.taskCoordinator.current(platformId)
     if (!entry?.embed || !task || task.sourceSubmissionId !== request.sourceSubmissionId) return false
     if (request.pageEpoch !== undefined && request.pageEpoch !== entry.embed.getComputerUsePageEpoch()) return false
-    const conversationId = entry.platform.conversationIdFromPath(request.pagePath)
+    const conversationId = entry.embed.conversationIdAtPath(request.pagePath)
     if (!conversationId || entry.embed.getState().conversationId !== conversationId) return false
     // A first reply can beat the SPA's conversation notification. Bind the existing
     // confirmed goal once; do not restore a different conversation from a page event.
@@ -3680,7 +3743,7 @@ export class SessionRuntime {
   private completeComputerTaskFromModel(platformId: string, messageId?: string, source?: import('../shared/types').TaskActionSource): boolean {
     const entry = this.embeds.get(platformId), task = this.taskCoordinator.current(platformId)
     if (this.disposed || (!this.active && !this.canRunConversationInBackground(platformId)) || this.taskEnded || platformId !== this.activePlatformId || !task || !source || !messageId ||
-      task.sourceSubmissionId !== source.sourceSubmissionId || task.conversationId !== entry?.platform.conversationIdFromPath(source.pagePath) ||
+      task.sourceSubmissionId !== source.sourceSubmissionId || task.conversationId !== entry?.embed?.conversationIdAtPath(source.pagePath) ||
       task.conversationId !== entry?.embed?.getState().conversationId) return false
     const lease = taskPresentationLease(task)
     if (!lease) return false
@@ -3739,7 +3802,7 @@ export class SessionRuntime {
     const entry = this.embeds.get(platformId), capability = this.getComputerUseCapability(platformId, true)
     if (this.disposed || (!this.active && !this.canRunConversationInBackground(platformId)) || this.taskEnded || platformId !== this.activePlatformId ||
       !capability.scopeSupported || !capability.computerUseEnabled || !entry?.embed || entry.embed.getComputerUsePageEpoch() !== source.pageEpoch) return
-    const conversationId = entry.platform.conversationIdFromPath(source.pagePath)
+    const conversationId = entry.embed.conversationIdAtPath(source.pagePath)
     if (!conversationId) return
     try {
       const task = this.syncAutonomousTask(platformId, conversationId)?.task
@@ -3855,7 +3918,14 @@ export class SessionRuntime {
   async resumeAutonomousTask(request: TaskResumeRequest): Promise<string> {
     if (!request || typeof request !== 'object' || Array.isArray(request) || Object.keys(request).length !== 5 ||
       !['sessionId', 'platformId', 'conversationId', 'taskId', 'generation'].every(key => Object.hasOwn(request, key)) ||
-      !this.active || !this.ownsFocus(request) || !supportsComputerUsePlatform(request.platformId) || !request.conversationId) return '原会话已切换，请重新打开需要恢复的任务。'
+      !this.active || this.disposed || request.sessionId !== this.id || request.platformId !== this.activePlatformId ||
+      typeof request.conversationId !== 'string' || !request.conversationId) return '原会话已切换，请重新打开需要恢复的任务。'
+    const entry = this.embeds.get(request.platformId)
+    if (entry?.platform && isEphemeralConversation(entry.platform, request.conversationId) &&
+        (entry.localOnlyConversationId === request.conversationId || entry.embed?.getState().conversationId !== request.conversationId)) {
+      return '原临时对话已无法在网页中打开。可以查看本地记录，并在已保存的新对话中继续。'
+    }
+    if (!this.ownsFocus(request) || !supportsComputerUsePlatform(request.platformId)) return '原会话已切换，请重新打开需要恢复的任务。'
     if (this.resumingTask) return '正在恢复原任务，请稍候。'
     this.resumingTask = true
     try { return await this.resumeAutonomousTaskNow(request) }
@@ -3890,6 +3960,7 @@ export class SessionRuntime {
       ? '终端命令或结果回传仍在进行，请等它结束后再点继续原任务。' : '原操作仍在退出，请稍后再点继续原任务。'
     // A restarting helper is ready within seconds; wait for it rather than refuse.
     await until(() => !computerUseSendBlock(this.getComputerUseCapability(request.platformId)), 20_000)
+    if (!this.active || !this.ownsFocus(request)) return '原会话已切换，请重新打开需要恢复的任务。'
     const capability = this.getComputerUseCapability(request.platformId)
     if (!capability.available) return capability.message
     const state = this.getAutonomousTask(), task = state?.task
@@ -4111,8 +4182,11 @@ export class SessionRuntime {
       typeof draft.requestId !== 'string' || !/^[\w-]{1,128}$/.test(draft.requestId) || !this.options.scheduledTasks) throw new Error('当前对话已变化，请重新打开定时任务。')
     if (!this.toolPreferences().scheduledTasksEnabled) throw new Error('请先在 // 菜单的定时任务设置中启用该技能。')
     if (draft.id) this.options.scheduledTasks.edit(this.id, draft)
-    else this.options.scheduledTasks.create(draft.owner, this.scheduledTarget(), { type: 'scheduled_task', schedule: draft.schedule, prompt: draft.prompt },
-      JSON.stringify(['ui', this.id, draft.requestId]))
+    else {
+      if (isEphemeralConversation(this.activePlatform, draft.owner.conversationId)) throw new Error(TEMPORARY_CHAT_SCHEDULE_ERROR)
+      this.options.scheduledTasks.create(draft.owner, this.scheduledTarget(), { type: 'scheduled_task', schedule: draft.schedule, prompt: draft.prompt },
+        JSON.stringify(['ui', this.id, draft.requestId]))
+    }
   }
 
   private receiveScheduledTask(call: ScheduledToolCall): void {
@@ -4147,6 +4221,7 @@ export class SessionRuntime {
       const sourceKey = JSON.stringify(['model', this.id, this.activePlatformId, call.conversationId, call.sourceSubmissionId, call.messageId])
       if ('action' in request) this.scheduledTaskTools.receive(call, () => scheduledTasks.manage(owner, request, sourceKey))
       else {
+        if (isEphemeralConversation(this.activePlatform, owner.conversationId)) { refuse(TEMPORARY_CHAT_SCHEDULE_ERROR); return }
         observe = this.observeFocusTool('scheduled_task', call)
         const task = scheduledTasks.create(owner, this.scheduledTarget(), request, sourceKey, true, call.sourceSubmissionId)
         observe?.({ status: 'done', result: `定时任务已创建。\n任务编号：${task.id}\n下次触发：${new Date(task.nextRunAt).toISOString()}\n计划已保存，本次不立即执行。` })
@@ -4224,13 +4299,14 @@ export class SessionRuntime {
     const current = this.toolsOwner()
     if (owner !== undefined && (!owner || !sameConversationToolsOwner(owner, current))) throw new Error('当前对话已变化，请重新打开工具设置。')
     const preferences = this.toolPreferences(), capability = this.getComputerUseCapability()
-    const platformSupported = !!fileReadingPlatform(current.platformId)
+    const platformSupported = supportsToolPrompts(current.platformId)
+    const filesSupported = !!fileReadingPlatform(current.platformId)
     const preview = preferences.computerUseEnabled ? capability : resolveComputerUseCapability({ ...preferences,
       computerUseEnabled: true, desktopControlEnabled: true, desktopPointClickEnabled: true }, capability.context,
       this.computerUseTool.definitions(), capability.helper)
     return { owner: current, preferences, computerUseCapability: capability, tools: [
-      { id: 'files', name: '文件读取', enabled: preferences.fileReadingEnabled, available: platformSupported && !this.web2term,
-        message: this.web2term ? '当前远程设备暂不支持文件读取工具。' : platformSupported ? '' : '当前平台暂不支持文件读取工具。', summary: TOOL_PROMPT_SUMMARIES.read_files, prompt: readFilesToolPrompt },
+      { id: 'files', name: '文件读取', enabled: preferences.fileReadingEnabled, available: filesSupported && !this.web2term,
+        message: this.web2term ? '当前远程设备暂不支持文件读取工具。' : filesSupported ? '' : '当前平台暂不支持文件读取工具。', summary: TOOL_PROMPT_SUMMARIES.read_files, prompt: readFilesToolPrompt },
       { id: 'background', name: '后台任务', enabled: preferences.backgroundTasksEnabled, available: platformSupported,
         message: platformSupported ? '' : '当前平台暂不支持后台任务工具。', summary: TOOL_PROMPT_SUMMARIES.background_task, prompt: backgroundTaskToolPrompt },
       { id: 'scheduled', name: '定时任务', enabled: preferences.scheduledTasksEnabled, available: platformSupported,
@@ -4260,12 +4336,13 @@ export class SessionRuntime {
   /** The injected tool section: summaries only; full definitions are sent when the AI reads them. */
   private toolPrompt(platformId: string): string {
     const preferences = this.toolPreferences(platformId)
+    const filesSupported = !!fileReadingPlatform(platformId)
     const disabled = [
-      ...(!preferences.fileReadingEnabled ? ['当前对话已关闭文件读取工具，不要输出 read_files 请求。'] : []),
+      ...(filesSupported && !preferences.fileReadingEnabled ? ['当前对话已关闭文件读取工具，不要输出 read_files 请求。'] : []),
       ...(!preferences.backgroundTasksEnabled ? ['当前对话已关闭后台任务工具，不要输出 background:true 或后台登记标记。'] : []),
     ]
     const entries: ToolCatalogEntry[] = [
-      ...(!this.web2term && preferences.fileReadingEnabled ? [{ name: 'read_files' as const }] : []),
+      ...(!this.web2term && filesSupported && preferences.fileReadingEnabled ? [{ name: 'read_files' as const }] : []),
       ...(preferences.backgroundTasksEnabled ? [{ name: 'background_task' as const }] : []),
     ]
     return toolCatalogPrompt(platformId, entries, disabled.join('\n\n'))
@@ -4273,10 +4350,11 @@ export class SessionRuntime {
 
   /** One tool's full definition as it applies to this conversation right now. */
   private fullToolPrompt(name: ToolPromptName, platformId: string): ToolPromptLookup {
-    if (!fileReadingPlatform(platformId)) return { unavailable: '当前平台不支持该工具。' }
+    if (!supportsToolPrompts(platformId)) return { unavailable: '当前平台不支持该工具。' }
     const preferences = this.toolPreferences(platformId)
     switch (name) {
       case 'read_files':
+        if (!fileReadingPlatform(platformId)) return { unavailable: '当前平台不支持该工具。' }
         if (this.web2term) return { unavailable: '当前远程设备不支持文件读取工具。' }
         return preferences.fileReadingEnabled ? { prompt: readFilesToolPrompt } : { unavailable: '当前对话已关闭文件读取工具。' }
       case 'background_task':
@@ -4291,7 +4369,7 @@ export class SessionRuntime {
       }
       case 'computer': {
         const capability = this.getComputerUseCapability(platformId)
-        if (!capability.available) return { unavailable: '当前没有可调用的 computer 桌面动作。' }
+        if (!capability.available) return { unavailable: capability.reason === 'gemini-task-mode' ? capability.message : '当前没有可调用的 computer 桌面动作。' }
         return { prompt: computerUseCapabilityPrompt(capability, this.taskCoordinator?.computerStepToken?.(platformId) ?? null,
           taskPausedByInput(this.taskCoordinator?.latest(platformId))) }
       }

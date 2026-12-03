@@ -20,6 +20,7 @@ function load(path, dependencies = {}) {
   return exports
 }
 const shared = load('../src/shared/scheduled-tasks.ts')
+const platforms = load('../src/shared/platforms.ts', { './types': {} })
 const time = load('../src/main/scheduled-task-time.ts')
 const targets = load('../src/main/scheduled-task-target.ts')
 const storage = load('../src/main/scheduled-task-store.ts')
@@ -458,15 +459,17 @@ test('a confirmed scheduled goal starts a fresh task without releasing human con
 
 test('model-created plans take their owner from the live app and reject stale epochs, sources and injected owner fields', () => {
   const Runtime = methods('../src/main/session-runtime.ts', 'SessionRuntime', ['receiveScheduledTask'], {
-    parseScheduledTaskToolRequest: shared.parseScheduledTaskToolRequest, sameConversationToolsOwner: (a, b) => JSON.stringify(a) === JSON.stringify(b)
+    parseScheduledTaskToolRequest: shared.parseScheduledTaskToolRequest, sameConversationToolsOwner: (a, b) => JSON.stringify(a) === JSON.stringify(b),
+    isEphemeralConversation: platforms.isEphemeralConversation, AbortController
   })
   const calls = [], errors = [], notes = []
   let scheduledTasksEnabled = true
   const subject = Object.assign(new Runtime(), { active: true, disposed: false, taskEnded: false, activePlatformId: owner.platformId,
+    activePlatform: platforms.DEEPSEEK_PLATFORM,
     observeFocusTool: () => undefined,
     options: { scheduledTasks: { create(...args) { calls.push(args) } } }, lastSubmissions: new Map([[owner.platformId, 'user:first']]),
-    embed: { getComputerUsePageEpoch: () => 'epoch-a', getState: () => ({ conversationId: owner.conversationId }),
-      async sendTaskResult(text) { errors.push(text); return 'ok' } },
+    embed: { getComputerUsePageEpoch: () => 'epoch-a', getState: () => ({ conversationId: owner.conversationId }) },
+    async enqueueTaskResult(text) { errors.push(text); return 'ok' },
     runner: { getAutomation: () => ({ paused: false }), refreshTerminal: note => notes.push(note) },
     toolPreferences: () => ({ scheduledTasksEnabled }), scheduledTarget: () => target, toolsOwner: () => owner
   })
@@ -486,6 +489,32 @@ test('model-created plans take their owner from the live app and reject stale ep
   assert.equal(calls.length, 1); assert.equal(errors.length, 2)
   assert.match(errors[1], /已关闭定时任务工具/)
   assert.match(notes.at(-1), /^定时任务操作未完成：当前对话已关闭定时任务工具/)
+})
+
+test('AI Studio temporary chats reject scheduled task creation in the UI and model paths', () => {
+  const Runtime = methods('../src/main/session-runtime.ts', 'SessionRuntime', ['saveScheduledTask', 'receiveScheduledTask'], {
+    ...shared, isEphemeralConversation: platforms.isEphemeralConversation, AbortController,
+    sameConversationToolsOwner: (a, b) => JSON.stringify(a) === JSON.stringify(b)
+  })
+  const studio = { ...owner, platformId: 'aistudio', conversationId: 'c50a730f-96b7-4cab-8fc0-1b1fa6a5cd82' }
+  const notes = [], receipts = []
+  const runtime = Object.assign(new Runtime(), { id: studio.sessionId, active: true, disposed: false, taskEnded: false,
+    activePlatformId: 'aistudio', activePlatform: platforms.AISTUDIO_PLATFORM,
+    lastSubmissions: new Map([['aistudio', 'user:first']]), toolsOwner: () => studio,
+    toolPreferences: () => ({ scheduledTasksEnabled: true }), observeFocusTool: () => undefined,
+    embed: { getState: () => ({ conversationId: studio.conversationId }), getComputerUsePageEpoch: () => 'epoch' },
+    options: { scheduledTasks: { create() { assert.fail('temporary chat must not create a plan') } } },
+    runner: { getAutomation: () => ({ paused: false }), refreshTerminal: note => notes.push(note) },
+    async enqueueTaskResult(text) { receipts.push(text); return 'ok' }
+  })
+  assert.equal(platforms.isEphemeralConversation(platforms.DEEPSEEK_PLATFORM, studio.conversationId), false)
+  assert.equal(platforms.isEphemeralConversation(platforms.AISTUDIO_PLATFORM, 'a'.repeat(31) + '01'), false)
+  assert.throws(() => runtime.saveScheduledTask({ owner: studio, requestId: 'ui-one', schedule: request.schedule, prompt: request.prompt }),
+    { message: shared.TEMPORARY_CHAT_SCHEDULE_ERROR })
+  runtime.receiveScheduledTask({ conversationId: studio.conversationId, pageEpoch: 'epoch', messageId: 'reply',
+    sourceSubmissionId: 'user:first', rawJson: JSON.stringify(request) })
+  assert.deepEqual(notes, ['定时任务操作未完成：' + shared.TEMPORARY_CHAT_SCHEDULE_ERROR])
+  assert.deepEqual(receipts, ['【定时任务操作未完成】\n' + shared.TEMPORARY_CHAT_SCHEDULE_ERROR])
 })
 
 test('live model requests query, update and delete the saved plan and deliver deletion receipts independently', async t => {

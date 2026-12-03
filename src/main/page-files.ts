@@ -8,6 +8,7 @@ import type { FocusToolSkill } from '../shared/focus-skills'
 import type { FileSendOutcome } from '../shared/file-requests'
 import type { FileReadingPlatform } from '../shared/types'
 import { isQuestionChatHome, selectionQuestionConversation } from '../shared/deepseek-question'
+import { isEphemeralConversation, platformById } from '../shared/platforms'
 
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 const diagnosticLogPaths = new Map<FileReadingPlatform['id'], string>()
@@ -264,7 +265,7 @@ export async function sendPageFiles(
   token: string,
   isCurrent: () => boolean,
   signal: AbortSignal,
-  options: { caption?: string; allowNewConversation?: boolean; userText?: string; userSkills?: FocusToolSkill[]; computerResult?: { path: string; generation: number }; beforeSubmit?: () => void; background?: boolean; allowPendingConversation?: boolean } = {}
+  options: { caption?: string; allowNewConversation?: boolean; userText?: string; userSkills?: FocusToolSkill[]; computerResult?: { path: string; generation: number; commandResult?: boolean }; beforeSubmit?: () => void; background?: boolean; allowPendingConversation?: boolean; conversationIdAtPath?: (path: string) => string | null } = {}
 ): Promise<FileSendOutcome> {
   const debuggerApi = contents.debugger
   let attached = false
@@ -275,7 +276,12 @@ export async function sendPageFiles(
   let chooserIntercepted = false
   let chooser: { backendNodeId: number | null; mode: string } | null = null
   const ownerUrl = contents.getURL()
-  const createsConversation = options.allowNewConversation === true && isQuestionChatHome(platformId, ownerUrl)
+  const platform = options.allowNewConversation ? platformById(platformId) : undefined
+  const temporaryHome = platform?.ephemeralChat ? new RegExp(platform.ephemeralChat.pathPattern) : null
+  const isTemporaryHome = (url: URL): boolean => !!platform && !!temporaryHome &&
+    new URL(platform.homeUrl).origin === url.origin && temporaryHome.test(url.pathname)
+  const createsConversation = options.allowNewConversation === true && (isQuestionChatHome(platformId, ownerUrl) ||
+    (!!temporaryHome && isTemporaryHome(new URL(ownerUrl))))
   let acceptedConversationId: string | null = null
   const pageContext = (): { matches: boolean; transitioning: boolean; route: string; sameOrigin: boolean; conversationAccepted: boolean } => {
     const rejected = { matches: false, transitioning: false, route: 'other', sameOrigin: false, conversationAccepted: !!acceptedConversationId }
@@ -286,16 +292,19 @@ export async function sendPageFiles(
       const before = new URL(ownerUrl), after = new URL(url)
       if (!initialSend) return { ...rejected, matches: url === ownerUrl, route: url === ownerUrl ? 'owner' : 'changed', sameOrigin: after.origin === before.origin }
       if (after.origin !== before.origin) return rejected
-      const conversation = selectionQuestionConversation(platformId, url)
-      if (conversation) {
+      const savedId = selectionQuestionConversation(platformId, url)?.id ??
+        (temporaryHome ? platform?.conversationIdFromPath(after.pathname) : null)
+      const temporaryId = platform && isTemporaryHome(after) ? options.conversationIdAtPath?.(after.pathname) ?? null : null
+      const conversationId = temporaryId && platform && isEphemeralConversation(platform, temporaryId) ? temporaryId : savedId
+      if (conversationId) {
         // Query/hash normalization can follow creation of the new conversation.
         // Pin its identity rather than its first absolute URL, and never borrow
         // the acknowledgement from a different conversation.
-        const matches = !acceptedConversationId || acceptedConversationId === conversation.id
-        if (matches) acceptedConversationId = conversation.id
+        const matches = !acceptedConversationId || acceptedConversationId === conversationId
+        if (matches) acceptedConversationId = conversationId
         return { matches, transitioning: false, route: 'conversation', sameOrigin: true, conversationAccepted: true }
       }
-      if (isQuestionChatHome(platformId, url)) return { ...rejected, matches: !acceptedConversationId, route: 'home', sameOrigin: true }
+      if (isQuestionChatHome(platformId, url) || isTemporaryHome(after)) return { ...rejected, matches: !acceptedConversationId, route: 'home', sameOrigin: true }
       // A same-origin intermediate route may precede the final conversation.
       // Only read the owned send token while waiting; this route cannot confirm
       // success and does not authorize any upload, text insertion or submission.
@@ -476,7 +485,8 @@ export async function sendPageFiles(
     log('begin-result', { result: begin ?? 'missing-handler' })
     if (begin !== 'ok' && begin !== 'resume') {
       try { log('page-diagnostics', diagnosticSnapshot(await call('attachmentDiagnostics', attachments.map(({ fileName, mimeType, sizeBytes }) => ({ fileName, mimeType, sizeBytes }))))) } catch { log('page-diagnostics-unavailable') }
-      return finish(begin === 'busy' || begin === 'no-composer' || begin === 'insert-failed' || begin === 'unsupported-file-type' ? begin : 'upload-failed', typeof begin === 'string' ? begin : 'missing-handler')
+      return finish(begin === 'busy' || begin === 'no-composer' || begin === 'insert-failed' || begin === 'unsupported-file-type' ||
+        begin === 'attachment-approval-required' ? begin : 'upload-failed', typeof begin === 'string' ? begin : 'missing-handler')
     }
     if (attachments.length) {
       stage = 'debugger-attach'
@@ -635,6 +645,7 @@ export async function sendPageFiles(
         try { log('page-diagnostics-' + baseline, diagnosticSnapshot(await call('attachmentDiagnostics'))) } catch { log('page-diagnostics-unavailable') }
       }
       if (snapshot?.status === 'busy') return finish('busy', 'draft-changed')
+      if (snapshot?.status === 'attachment-approval-required') return finish('attachment-approval-required', snapshot.status)
       if (snapshot?.status === 'stale' || snapshot?.status === 'no-composer' || snapshot?.status === 'upload-failed') return finish('upload-failed', snapshot.status)
       if (snapshot?.status === 'ready' && pending.size === 0) {
         readySince ||= Date.now()
@@ -650,13 +661,18 @@ export async function sendPageFiles(
       const prepared = options.userText !== undefined
         ? await call('prepareFocusFileSendCaption', token)
         : await call('prepareFileSendCaption', token, options.caption ?? '')
-      if (prepared !== true) return finish('busy', 'caption-not-prepared')
+      if (prepared !== true) {
+        const status = await call('fileSendStatus', token) as { status?: string }
+        if (status?.status === 'attachment-approval-required') return finish('attachment-approval-required', status.status)
+        return finish('busy', 'caption-not-prepared')
+      }
       const captionDeadline = Date.now() + 5000
       let ready = false
       while (Date.now() < captionDeadline) {
         if (!current() || signal.aborted) return finish('cancelled', 'context-changed')
         const status = await call('fileSendStatus', token) as { status?: string; error?: boolean }
         if (status?.status === 'ready') { ready = true; break }
+        if (status?.status === 'attachment-approval-required') return finish('attachment-approval-required', status.status)
         if (status?.status !== 'uploading') {
           let details: unknown = null
           try { details = await call('fileSendCaptionDiagnostics', token) } catch (error) { details = { unavailable: (error as Error).message } }

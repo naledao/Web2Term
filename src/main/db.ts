@@ -23,8 +23,9 @@ import type { StoredFileReadRequest, FileDeliveryStatus } from '../shared/file-r
 import { isRecentCommandPayload, recentToolKind, terminalNotesOwnerKey } from '../shared/types'
 import type { TerminalNotesOwner } from '../shared/types'
 import type { FocusTurn } from '../shared/focus-chat'
-import { cleanGeminiConversationTitle, validGeminiFocusProgress } from '../shared/focus-chat'
+import { cleanAiStudioConversationTitle, cleanGeminiConversationTitle, validGeminiFocusProgress } from '../shared/focus-chat'
 import { validReviewReport } from '../shared/focus-review'
+import { ACCOUNT_PLATFORMS } from '../shared/platform-accounts'
 import type { AccountPlatformId, PlatformAccount } from '../shared/platform-accounts'
 import type {
   Conversation,
@@ -39,6 +40,7 @@ import type {
 } from '../shared/types'
 
 function normalizeConversationTitle(url: string, title: string): string {
+  if (/^https:\/\/aistudio\.google\.com\/prompts\/[^/?#]+(?:[/?#]|$)/i.test(url)) return cleanAiStudioConversationTitle(title)
   return /^https:\/\/gemini\.google\.com\/(?:u\/\d+\/)?app\//i.test(url) ? cleanGeminiConversationTitle(title) : title
 }
 
@@ -323,6 +325,7 @@ CREATE TABLE IF NOT EXISTS managed_sessions (
   gemini_workspace TEXT,
   deepseek_workspace TEXT,
   chatgpt_workspace TEXT,
+  aistudio_workspace TEXT,
   workspace_project_id TEXT,
   paused          INTEGER NOT NULL DEFAULT 0,
   prompt_injection_enabled INTEGER NOT NULL DEFAULT 1,
@@ -484,6 +487,7 @@ export interface ManagedSessionRecord {
   geminiWorkspace?: string
   deepseekWorkspace?: string
   chatgptWorkspace?: string
+  aistudioWorkspace?: string
   paused: boolean
   promptInjectionEnabled: boolean
   localCwd: string
@@ -645,7 +649,8 @@ export class ConversationStore {
       ['claude_workspace', 'TEXT'],
       ['gemini_workspace', 'TEXT'],
       ['deepseek_workspace', 'TEXT'],
-      ['chatgpt_workspace', 'TEXT']
+      ['chatgpt_workspace', 'TEXT'],
+      ['aistudio_workspace', 'TEXT']
     ]
     for (const [name, definition] of managedSessionMigrations) {
       if (!managedSessionColumns.some((column) => column.name === name)) {
@@ -715,7 +720,8 @@ export class ConversationStore {
       { id: 'claude', key: 'claudeAccounts' },
       { id: 'gemini', key: 'geminiAccounts' },
       { id: 'deepseek', key: 'deepseekAccounts' },
-      { id: 'chatgpt', key: 'chatgptAccounts' }
+      { id: 'chatgpt', key: 'chatgptAccounts' },
+      { id: 'aistudio', key: 'aistudioAccounts' }
     ]
     const now = Date.now()
     const uuidPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
@@ -2004,7 +2010,7 @@ export class ConversationStore {
   listManagedSessions(): ManagedSessionRecord[] {
     const rows = this.db
       .prepare(
-        `SELECT id, title, url, conversation_id, platform_id, claude_workspace, gemini_workspace, deepseek_workspace, chatgpt_workspace, workspace_project_id, paused, prompt_injection_enabled, local_cwd, ssh_host_id, ssh_attached, ssh_reconnect, ssh_cwd, send_delay_seconds, send_delay_customized, created_at, updated_at
+        `SELECT id, title, url, conversation_id, platform_id, claude_workspace, gemini_workspace, deepseek_workspace, chatgpt_workspace, aistudio_workspace, workspace_project_id, paused, prompt_injection_enabled, local_cwd, ssh_host_id, ssh_attached, ssh_reconnect, ssh_cwd, send_delay_seconds, send_delay_customized, created_at, updated_at
            FROM managed_sessions ORDER BY created_at ASC`
       )
       .all() as unknown as Array<{
@@ -2017,6 +2023,7 @@ export class ConversationStore {
       gemini_workspace: string | null
       deepseek_workspace: string | null
       chatgpt_workspace: string | null
+      aistudio_workspace: string | null
       workspace_project_id: string | null
       paused: number
       prompt_injection_enabled: number
@@ -2041,6 +2048,7 @@ export class ConversationStore {
       geminiWorkspace: row.gemini_workspace ?? undefined,
       deepseekWorkspace: row.deepseek_workspace ?? undefined,
       chatgptWorkspace: row.chatgpt_workspace ?? undefined,
+      aistudioWorkspace: row.aistudio_workspace ?? undefined,
       projectId: row.workspace_project_id,
       paused: row.paused !== 0,
       promptInjectionEnabled: row.prompt_injection_enabled !== 0,
@@ -2060,8 +2068,8 @@ export class ConversationStore {
     const now = Date.now()
     this.db
       .prepare(
-        `INSERT INTO managed_sessions (id, title, url, conversation_id, platform_id, claude_workspace, gemini_workspace, deepseek_workspace, chatgpt_workspace, workspace_project_id, paused, prompt_injection_enabled, local_cwd, ssh_host_id, ssh_attached, ssh_reconnect, ssh_cwd, send_delay_seconds, send_delay_customized, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO managed_sessions (id, title, url, conversation_id, platform_id, claude_workspace, gemini_workspace, deepseek_workspace, chatgpt_workspace, aistudio_workspace, workspace_project_id, paused, prompt_injection_enabled, local_cwd, ssh_host_id, ssh_attached, ssh_reconnect, ssh_cwd, send_delay_seconds, send_delay_customized, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            title = excluded.title,
            url = excluded.url,
@@ -2071,6 +2079,7 @@ export class ConversationStore {
            gemini_workspace = excluded.gemini_workspace,
            deepseek_workspace = excluded.deepseek_workspace,
            chatgpt_workspace = excluded.chatgpt_workspace,
+           aistudio_workspace = excluded.aistudio_workspace,
            workspace_project_id = excluded.workspace_project_id,
            paused = excluded.paused,
            prompt_injection_enabled = excluded.prompt_injection_enabled,
@@ -2093,6 +2102,7 @@ export class ConversationStore {
         record.geminiWorkspace ?? null,
         record.deepseekWorkspace ?? null,
         record.chatgptWorkspace ?? null,
+        record.aistudioWorkspace ?? null,
         record.projectId ?? null,
         record.paused ? 1 : 0,
         record.promptInjectionEnabled ? 1 : 0,
@@ -2120,7 +2130,7 @@ export class ConversationStore {
   /* ---------------- platform accounts ---------------- */
 
   private platformAccountLabel(platformId: AccountPlatformId): string {
-    return { claude: 'Claude', gemini: 'Gemini', deepseek: 'DeepSeek', chatgpt: 'ChatGPT' }[platformId]
+    return ACCOUNT_PLATFORMS[platformId].label
   }
 
   private ensureDefaultPlatformAccount(platformId: AccountPlatformId): void {

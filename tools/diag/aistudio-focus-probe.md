@@ -1,7 +1,41 @@
 # AI Studio 专注对话接入探针
 
-`aistudio-focus-probe.cjs` 为把 `https://aistudio.google.com/prompts/new_chat` 接进专注对话采集证据。
-由用户运行和操作，智能体只读日志。探针不点击、不输入、不发送、不改设置。
+`aistudio-focus-probe.cjs` 采集 AI Studio 网页里的附件、模型与工具、回答内容、历史和临时对话结构。用户在探针里操作网页，智能体读取日志。
+
+## 运行及本轮采集步骤
+
+先完全退出 Web2Term。探针与应用共享同一资料目录和 AI Studio 登录分区。在项目根目录的 PowerShell 中运行：
+
+```powershell
+.\node_modules\electron\dist\electron.exe .\tools\diag\aistudio-focus-probe.cjs
+```
+
+默认用 `WebContentsView` 显示网页、用 `app` 浏览器身份，并读取 Web2Term 的 AI Studio 代理设置和 `persist:aistudio` 分区。网页弹出新窗口时交给系统浏览器。探针独立启动，不加载 Web2Term 的专注对话和工具执行脚本。
+
+按需要采集 A、B、C、D 中的对应项。每个状态保持约 3 秒，可按 **F8** 即时采集。PowerShell 会显示当时的运行设置状态和模型侧板、弹层数量。遇到 403 时，点失败轮次自己的「重新运行」。
+
+1. **A 附件**。打开输入区的媒体菜单，停 3 秒后关闭。选一张临时 PNG，等上传完后停 3 秒，再发送并等答完。换一个临时 `.md` 和一个 `.ts` 再做一次。遇到 Drive 授权提示时，先停 3 秒采集现场，再自行决定是否授权。若文件选择器拒绝某种类型，记下扩展名即可。
+2. **B 模型与工具**。点右侧显示当前模型名的卡片，模型列表展开时按 F8。换到没有思考等级的聊天模型，按 F8 再换回来。打开 Thinking Level 列表，按 F8。按一次运行设置的关闭按钮，关闭后按 F8。重开运行设置，再按 F8。将窗口缩到约 900 像素宽后也可采一次。
+3. **C 回答内容**。开 Google 搜索，问一个一句话能回答的实时问题。开代码执行，提一个简短计算题。另发一条让模型输出一段短代码和一个公式。生成后向上滚到最早一条消息，再返回最新回复。短回复更容易保留完整结构。
+4. **D 历史与临时对话**。打开历史弹层，停 3 秒，再打开完整历史页并停 3 秒。开启临时对话发一条短消息，然后点新对话，观察临时模式是否保留。
+
+关闭探针窗口后出现「日志已保存」。告诉智能体完成了哪些项即可。日志位于 `%TEMP%\gpt-login-diag\aistudio-focus-*.log`。
+
+若窗口停在「网页未初始化」，日志会记录主页面、脚本与样式请求的结果，以及 `app-root` 下是否挂载了页面组件。直连时遇到这种情况，可关掉探针，用 Web2Term 同一登录分区经代理重开一轮。代理由 `PROBE_PROXY` 指定。
+
+### 运行选项
+
+| 变量 | 默认 | 作用 |
+| --- | --- | --- |
+| `PROBE_PROXY` | 读取 Web2Term 的 AI Studio 代理设置 | 可指定代理地址，或设为 `direct` / `system` 覆盖 |
+| `PROBE_PARTITION` | `persist:aistudio` | 诊断需要时选其他分区 |
+| `PROBE_START_URL` | `https://aistudio.google.com/prompts/new_chat` | 可指定 AI Studio 同源地址 |
+| `PROBE_USER_DATA` | 自动找 Web2Term 资料目录 | 可指定其他资料目录 |
+| `PROBE_INLINE_GOOGLE_POPUPS` | 关闭 | 设为 `1` 时让 Google 弹窗在探针内继续，便于单独观察 Drive 流程 |
+| `PROBE_UA_ON_REDIRECT` | 关闭 | 设为 `1` 时在重定向进 Google 登录主机时也切换 UA |
+| `PROBE_IDENTITY` | `app` | 浏览器身份对照可选 `chromium` 或 `cdp` |
+| `PROBE_CHROME_OBJECT` | 关闭 | 设为 `1` 时加载 `aistudio-chrome-object-preload.cjs`，单独观察 `window.chrome` 对照 |
+| `PROBE_NET_CAPTURE` | 关闭 | 专门诊断 403 时设为 `1` 开启 CDP Network。普通采集已有 `NET` 和上传协议事件 |
 
 ## 第一轮已经确定的（2026-12-02，不必再测）
 
@@ -15,7 +49,7 @@
 - 已保存对话的路由是 `/prompts/<33 位 base64url>`。
 - 生成请求是 `alkalimakersuite-pa.clients6.google.com/$rpc/.../GenerateContent`。
 
-## 第二轮要补的
+## 第二轮的历史采集目标
 
 1. **停止**：生成中点一次停止，按钮和轮次怎么变。（第一轮这次点击丢了：AI Studio 开了 Trusted Types，
    探针给 `innerHTML` 赋值就抛异常，整份快照连同其中的操作事件都没了。已修，并且以后快照失败也会保留事件。）
@@ -26,29 +60,6 @@
 6. **可选：首次登录被拒的原因。** 第一轮第一次登录被拒时，请求头已经是 Firefox，页面自身的 UA 却还是 Chrome。
    现在 `FOREIGN-PAGE.pageUa` 会记登录页实际看到的 UA。用全新的分区，再加 `PROBE_UA_ON_REDIRECT=1`，
    可以验证「重定向时也切换 UA」能不能让第一次登录就通过（见下文）。
-
-## 运行
-
-先完全退出 Web2Term（探针和应用共用同一个资料目录和分区，同时打开会互相锁文件）。在项目根目录的 PowerShell 运行：
-
-```powershell
-.\node_modules\electron\dist\electron.exe .\tools\diag\aistudio-focus-probe.cjs
-```
-
-终端会打印日志路径。这是用户运行的独立诊断入口；正常项目仍只通过 `npm run dev` 启动。
-
-可选环境变量（在同一个 PowerShell 里先设置）：
-
-| 变量 | 默认 | 作用 |
-| --- | --- | --- |
-| `PROBE_PROXY` | `direct`（直连，不走代理） | 需要时填代理地址，或设为 `system` 使用系统代理 |
-| `PROBE_PARTITION` | `persist:gemini` | 默认复用应用里 Gemini 的 Google 登录态。设为 `persist:aistudio` 可单独验证「新分区能否在嵌入视图里登录」 |
-| `PROBE_START_URL` | `https://aistudio.google.com/prompts/new_chat` | 只接受 AI Studio 同源地址，例如一个已有对话 |
-| `PROBE_USER_DATA` | 自动找 Web2Term 资料目录 | 指定别的资料目录 |
-| `PROBE_UA_ON_REDIRECT` | 不设置（与应用一致，只在新导航时切换页面 UA） | 设为 `1` 时，重定向进 Google 登录主机也切换页面 UA |
-| `PROBE_IDENTITY` | `app`（与应用一致） | 浏览器身份模式，`app` / `chromium` / `cdp`，见下文「身份对照」 |
-| `PROBE_CHROME_OBJECT` | 不设置 | 设为 `1` 时在页面脚本前给 `window.chrome` 补 `loadTimes` / `csi` / `app`，见下文 |
-| `PROBE_NET_CAPTURE` | 开（第三轮起） | 用 DevTools 协议的 Network 域抓生成请求，见下文「第三轮」。设为 `0` 关闭 |
 
 ## 身份对照：403 是不是浏览器身份造成的
 
@@ -139,7 +150,8 @@ $env:PROBE_CHROME_OBJECT = '1'
 先完全退出 Web2Term。在项目根目录的 PowerShell 运行（先清掉前几轮的变量）：
 
 ```powershell
-Remove-Item Env:PROBE_IDENTITY, Env:PROBE_CHROME_OBJECT, Env:PROBE_NET_CAPTURE -ErrorAction SilentlyContinue
+Remove-Item Env:PROBE_IDENTITY, Env:PROBE_CHROME_OBJECT -ErrorAction SilentlyContinue
+$env:PROBE_NET_CAPTURE = '1'
 ```
 
 ```powershell
@@ -190,7 +202,7 @@ $env:PROBE_NET_CAPTURE = '0'
 结论：放不放行完全由令牌内容决定，也就是 BotGuard 在页面里采集、打包进令牌的环境信号。请求的其他部分里找不到可以调整的差别。
 令牌是加密的，探针看不到里面的内容，也不应该去解或伪造它。
 
-## 操作步骤（第二轮）
+## 第二轮的历史操作步骤
 
 窗口标题会实时显示当前页面类型和快照数。菜单「诊断 → 立即采集」或 **F8** 可手动补一次快照。
 
@@ -228,15 +240,18 @@ $env:PROBE_UA_ON_REDIRECT = '1'
 | `START` / `COOKIES-AT-START` | 版本、分区、代理、身份模式；Google 会话 Cookie 的名字、长度、是否持久（不记值）。`missingCritical` 非空说明分区里没有 Google 登录态 |
 | `IDENTITY` / `PAGE-IDENTITY` | 请求头和页面 UA 的身份补丁已生效：Google 登录主机用 Firefox，其余用 Chrome，与 `embed.ts` 一致 |
 | `START-NAV` / `REDIRECT` / `NAVIGATE` / `IN-PAGE` | 主框架每一跳：`AISTUDIO` / `GOOGLE-AUTH` / `OTHER-GOOGLE` / `EXTERNAL`，只记 origin、路径形状和查询参数名 |
-| `POPUP` | 页面请求的新窗口。**真实应用一律交给系统浏览器**（`APP-OPENS-EXTERNAL`），这里只是为了把流程走完才放行 Google 主机 |
+| `POPUP` | 新窗口请求与处置方式。默认把 HTTP(S) 地址交给系统浏览器 |
 | `FOREIGN-PAGE` | 不在 AI Studio 上时停在什么页：`google-identifier` / `google-password` / `google-rejected` / `google-consent` / `other`；`pageUa` 是登录页自身看到的 UA |
 | `LOAD-FAILED` / `NET-ERROR` / `CONSOLE-ERROR` | 加载失败、请求失败、页面错误输出前 120 字 |
 | `NET` | Google 主机上的页面请求和 XHR，按「方法 主机 路径 状态」首次出现记一次；路径像生成请求的每次都记 |
+| `NET-ASSET` | Google 主机上脚本与样式资源的状态、缓存命中或网络错误，用于定位网页启动时的白屏 |
+| `UPLOAD-REQUEST` / `UPLOAD-RESULT` | 带上传协议或指令头的请求和结果。只记协议白名单、指令、路径形状、请求编号和状态 |
 | `SNAPSHOT` | 结构有变化时的完整快照，见下表 |
 | `PROGRESS` | `turnMap`（每一轮：序号、角色、是否已加载、思考长度、正文长度、是否生成中、耗时标签、是否在视口内）、页面提示文字、主按钮标签，变化时记，节流 1 秒 |
 | `SNAPSHOT-ERROR` | 页面脚本出错的消息（第 1 次和每 20 次记一行）。这一次的操作事件不会丢 |
 | `PAGE-EVENT` | 用户操作：`key`（只记 Enter/Escape/Tab 和修饰键、输入框字数）、`key-after`（页面是否拦截默认行为）、`key-after-600ms`（输入框是否清空）、`click`（控件短标签）、`input`、`file-input`（个数、扩展名、字节数）、`paste`、`drop`、`toggle` |
-| `MARKUP` | 最后两轮（`lastTurn` / `prevTurn`）、输入框工具栏的脱敏结构标记：文字换成 `«长度»`，长 id 换成 `«id»`，URL 换成 `«url»`。连续两次快照不变才记，最多 60 份 |
+| `MARKUP` | 最后两轮、输入框、弹层、模型选择侧板、运行设置面板及开关、历史页的脱敏结构。每类最多 24 份。自动记录需要结构连续两次一致。F8 可记录当前状态 |
+| `MANUAL-CAPTURE` | F8 当时的运行设置开关状态、模型侧板与弹层数量 |
 | `VERDICT` | 汇总：见过的页面类型、路由形状、Enter 是否发送、主按钮出现过的标签、思考块、弹窗标题、网络请求排行、缺失的证据 |
 
 `SNAPSHOT` 里最有用的字段：
@@ -244,16 +259,20 @@ $env:PROBE_UA_ON_REDIRECT = '1'
 | 字段 | 用途 |
 | --- | --- |
 | `kind` | `aistudio` / `google-password` / `google-identifier` / `region-unavailable` / `unknown`，由 DOM 判断而不是 URL |
+| `startup` | 文档加载状态、`app-root` 子元素数、网页脚本与样式引用数 |
 | `route.segments` | URL 形状。长 id 只记 `ref-N`、长度和字符集，用来写 `conversationIdFromPath`，并决定 `isConversationId` 要不要放宽 |
 | `customElements` / `dataAttrs` / `testIds` | 页面结构直方图。AI Studio 是 Angular，`ms-*` 组件标签通常比类名稳定 |
 | `editors` / `composer.chain` / `toolbar` / `primary` | 输入框候选、祖先链、工具栏控件；`primary` 是标签像 Run/Stop/Send 的控件，**生成前后对比它就是发送/停止按钮的证据** |
 | `turnGuess` / `turns` | 猜测的 `ms-chat-turn` 命中数，最后 8 轮的属性、内层元素、自定义标签、思考块、控件 |
 | `scrollers` | 最大的滚动容器及其首尾子元素。**猜测落空时就用这里写轮次选择器** |
 | `overlays` / `panels` | 弹层（条款、授权、模型列表、菜单）和模型/运行设置面板里的控件及当前值（控件文字最多 160 字） |
+| `modelPanels` / `settings` | 模型选择侧板、运行设置的可见状态、匹配的设置按钮及按钮祖先结构 |
 | `notices` / `model` | 页面提示（toast、snack bar、`role=alert`）的文字；模型选择器和 Thinking Level 的文字 |
 | `turns[].reply` | 最后 8 轮的回答结构：角色、`ms-prompt-chunk` 的 id 形状和子组件、思考/正文长度、是否生成中、耗时标签、思考块是否展开、轮内报错文字 |
+| `turns[].answerShape` | 已加载的 Model 轮里，正文块的数量，搜索来源在正文内外的位置，代码块的 `pre` 和 `code` 结构，以及公式数量 |
 | `busy` | `aria-busy` 和进度条个数，作为生成中的辅助信号 |
-| `files` / `theme` / `promptLinks` | 文件输入框、主题类名和背景色、历史对话链接的数量和形状 |
+| `files` / `theme` / `promptLinks` | 文件输入框的 `accept` 扩展名和 MIME 列表、主题信息、历史对话链接的形状和祖先结构 |
+| `temporaryMarkers` | 对话和弹层以外可见的临时对话标签及其祖先，可比较新建对话前后的状态 |
 
 ## 规则
 
@@ -265,4 +284,4 @@ $env:PROBE_UA_ON_REDIRECT = '1'
 - 页面脚本是自包含函数，经 `toString()` 注入隔离世界 1001，所以 `node --check` 能检查它们的语法。
 - AI Studio 开了 Trusted Types：页面脚本里不能给 `innerHTML` 之类赋值，连脱敏用的克隆节点也不行。
 - **猜测的选择器 MISS 不是证据。** 只有在元素应该存在的状态下（输入框有字、正在生成）没命中，才说明选错了。
-- 默认分区 `persist:gemini` 里的登录态是应用真实在用的；探针不导入、不清理 Cookie，但 Google 自己会照常轮换会话 Cookie。
+- 默认分区 `persist:aistudio` 复用应用的登录态。Google 网页会照常更新自身 Cookie。

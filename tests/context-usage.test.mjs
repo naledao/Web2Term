@@ -162,7 +162,7 @@ function embedFixture(fileSend = async () => 'ok') {
     if (outcome instanceof Error) throw outcome
     return outcome
   } }
-  const Embed = embedMethods(['sendRaw', 'sendTaskResult', 'sendFileResult', 'sendTaskObservation', 'handlePageReport', 'confirmInjection'], {
+  const Embed = embedMethods(['conversationIdAtPath', 'sendRaw', 'sendTaskResult', 'sendFileResult', 'sendTaskObservation', 'handlePageReport', 'confirmInjection'], {
     ...reportGlobals, fileReadingPlatform: id => ({ id }), sendPageFiles: fileSend
   })
   const embed = Object.assign(new Embed(), { liveContents: () => contents, taskPromptGeneration: 1, computerPageEpoch: 'page-a',
@@ -173,6 +173,21 @@ function embedFixture(fileSend = async () => 'ok') {
   return { embed, records, scripts, setOutcome: value => { outcome = value }, navigate: value => { url = value },
     report: payload => embed.handlePageReport('[cmd-terminal] ' + JSON.stringify(payload)) }
 }
+
+test('Gemini marks task command results and attached observations for reply recovery', async () => {
+  const uploads = []
+  const f = embedFixture(async (...args) => { uploads.push(args.at(-1)); return 'ok' })
+  f.embed.platform.id = 'gemini'
+  f.embed.platform.homeUrl = 'https://gemini.google.com/app'
+  f.navigate('https://gemini.google.com/app/chat-a')
+  const signal = new AbortController().signal
+  assert.equal(await f.embed.sendTaskResult('结果', 'chat-a', signal, () => true, { commandResult: true }), 'ok')
+  assert.match(f.scripts.at(-1), /"commandResult":true/)
+  assert.equal(await f.embed.sendTaskResult('普通工具结果', 'chat-a', signal), 'ok')
+  assert.doesNotMatch(f.scripts.at(-1), /"commandResult"/)
+  assert.equal(await f.embed.sendTaskObservation('桌面观察', 'chat-a', signal, [{}], 'img_test', () => true), 'ok')
+  assert.equal(uploads[0].computerResult.commandResult, true)
+})
 
 test('real send methods exclude blocked sends and preserve unknown outcomes without changing delivery behavior', async () => {
   const f = embedFixture(), signal = new AbortController().signal

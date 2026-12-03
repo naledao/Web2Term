@@ -101,6 +101,39 @@ const page = (id, answer, parts = []) => ({ path: '/a/chat/s/chat-1', ready: tru
   waiting: true, generating: 'active', reply: { sourceMessageId: id, answer, parts } })
 const onlyTurn = chat => chat.turns('deepseek', 'chat-1')[0]
 
+test('AI Studio resumes the same focus turn after a confirmed rerun', () => {
+  const { chat } = fixture()
+  const id = chat.begin('aistudio', 'studio-chat', '原提示词')
+  chat.stop('aistudio')
+  assert.equal(chat.turns('aistudio', 'studio-chat')[0].status, 'stopped')
+  chat.rerunReply('aistudio')
+  assert.equal(chat.turns('aistudio', 'studio-chat')[0].status, 'working')
+  chat.settled('aistudio', 'turn-answer', '重新运行成功')
+  const turns = chat.turns('aistudio', 'studio-chat')
+  assert.equal(turns.length, 1)
+  assert.equal(turns[0].id, id)
+  assert.equal(turns[0].status, 'answered')
+  assert.equal(turns[0].segments[0].answer, '重新运行成功')
+})
+
+test('AI Studio retry notices accept consecutive refusals and a nonnegative delay', () => {
+  assert.equal(shared.validFocusReplyRetry({ refusals: 1, delayMs: 0 }), true)
+  assert.equal(shared.validFocusReplyRetry({ refusals: 6, delayMs: 3000 }), true)
+  for (const [refusals, delayMs] of [[0, 500], [1.5, 500], [1, -1], [1, Infinity], [1, '500']]) {
+    assert.equal(shared.validFocusReplyRetry({ refusals, delayMs }), false)
+  }
+})
+
+test('AI Studio titles drop the product title, suffix and injected prompt', () => {
+  assert.equal(shared.cleanAiStudioConversationTitle(' Google AI Studio '), '')
+  assert.equal(shared.cleanAiStudioConversationTitle('排查构建 | Google AI Studio'), '排查构建')
+  assert.equal(shared.cleanAiStudioConversationTitle('【角色】协助用户完成当前目标。 | Google AI Studio'), '')
+  assert.equal(shared.cleanAiStudioConversationTitle('【角色】前缀\u2063\u2063排查\n 构建 | Google AI Studio'), '排查 构建')
+  assert.equal(shared.cleanAiStudioConversationTitle('Google AI Studio 的附件 | Google AI Studio'), 'Google AI Studio 的附件')
+  assert.equal(shared.cleanGeminiConversationTitle('排查构建 - Google Gemini'), '排查构建 - Google Gemini')
+  assert.equal(shared.cleanGeminiConversationTitle('【角色】前缀\u2063\u2063排查构建 - Google Gemini'), '排查构建')
+})
+
 test('Gemini progress stays with its response when the native panel disappears and the tool advances the cycle', () => {
   const { chat, store } = fixture()
   const turnId = chat.begin('gemini', 'chat-1', '检查布局')
@@ -696,4 +729,24 @@ test('Claude settled progress upgrades to full expanded reasoning across snapsho
   const reloaded = new FocusChat('workspace-1', store).turns('claude', 'chat-1').find(turn => turn.id === turnId)
   assert.deepEqual(clone(reloaded.segments[0].parts), expanded)
   assert.deepEqual(clone(reloaded.segments[1].parts), [{ kind: 'reasoning', text: 'Thought for 4s\n\nVerified final answer.' }])
+})
+
+test('AI Studio keeps backfilled thoughts with their command after the final reply replaces it on the page', () => {
+  const { chat, store } = fixture()
+  const id = chat.begin('aistudio', 'chat-1', '查看系统配置')
+  const reasoning = { kind: 'reasoning', text: '先读取系统配置，再整理结果。' }
+  const source = { kind: 'search', text: '已有来源', url: 'https://example.com/' }
+  chat.snapshot('aistudio', chat.token('aistudio'), page('command-1', '', [source]))
+  chat.command('aistudio', 'command-1', true)
+  chat.rawSent('aistudio')
+  chat.settled('aistudio', 'answer-1', '配置如下。')
+  chat.refreshReasoning('aistudio', 'chat-1', 'command-1', [reasoning])
+  chat.refreshReasoning('aistudio', 'chat-1', 'answer-1', [{ kind: 'reasoning', text: '按部件列出结果。' }])
+  chat.snapshot('aistudio', chat.token('aistudio'), page('answer-1', '配置如下。'))
+
+  const restored = new FocusChat('workspace-1', store).turns('aistudio', 'chat-1').find(turn => turn.id === id)
+  assert.deepEqual(restored.segments[0].parts, [reasoning, source])
+  assert.equal(restored.segments[0].answer, '')
+  assert.deepEqual(restored.segments[1].parts, [{ kind: 'reasoning', text: '按部件列出结果。' }])
+  assert.equal(restored.segments[1].answer, '配置如下。')
 })

@@ -1150,7 +1150,8 @@ export class CommandRunner {
         try { await result.cleanup() } catch (error) { console.warn('[files] staging cleanup:', (error as Error).message) }
       } else {
         const reason = delivery === 'unknown' ? '提交结果待确认。请检查网页；为避免重复发送，不会自动重试。' : outcome === 'busy' ? '输入框或附件草稿已被占用，未覆盖。清理草稿后可重试回传。' : outcome === 'cancelled' ? '回传已取消。' : outcome === 'unsupported-file-type' ? `${platform.label} 的附件入口不接受本次文件类型，尚未上传。诊断日志位于 %TEMP%\\gpt-login-diag\\${platform.id}-file-send-*.log。` : `附件入口、上传状态或发送未确认。可重试回传；诊断日志位于 %TEMP%\\gpt-login-diag\\${platform.id}-file-send-*.log。`
-        this.appendLine({ kind: 'error', text: reason })
+        this.appendLine({ kind: 'error', text: outcome === 'attachment-approval-required'
+          ? 'AI Studio 有附件使用确认或 Google Drive 授权弹窗。请到原始视图处理并检查上传草稿。' : reason })
       }
     } catch (error) {
       this.taskEvent(record, { stage: 'cancelled', message: '文件操作中断或失败，未确认交付。' })

@@ -29,7 +29,7 @@ function actual(path, name, context, method = false) {
   }
   const node = find(file)
   assert.ok(node, name)
-  const code = method ? '({' + node.getText(file) + '}).' + name : '(' + node.initializer.getText(file) + ')'
+  const code = method ? '({' + node.getText(file).replace(/^(?:private|public|protected)\s+/, '') + '}).' + name : '(' + node.initializer.getText(file) + ')'
   return new Script(ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText).runInContext(context)
 }
 const pagePath = '../src/main/injected/send-interceptor.js'
@@ -60,6 +60,61 @@ test('existing Gemini tasks use the conversation header and preserve mode withou
   assert.equal(read([]), undefined, 'the previous conversation does not supply the mode')
   context.location.pathname = '/app/'
   assert.equal(read([{ id: 'chat', active: true }, { id: 'task', active: false }], 'task'), 'chat')
+})
+
+test('desktop recognition keeps the confirmed Gemini mode through the first send and scopes it to the active page', () => {
+  const firstPath = '/app/0123456789abcdef', otherPath = '/app/9876543210abcdef'
+  const reports = []
+  let selected = 'task', nativeTask = false
+  const context = createContext({
+    PAGE: { ...GEMINI_PAGE, computerUseRequests: true }, location: { pathname: '/app' },
+    focusModelCache: null, geminiComputerMode: null, computerPageEpoch: 'first-page',
+    state: { awaitingReplySince: 0, programmatic: false }, focusGeminiConversationTask: () => nativeTask,
+    focusComposerModesOf: () => selected ? [{ data: { id: selected, active: true } }] : [],
+    report: event => reports.push(event)
+  })
+  context.focusGeminiComposerMode = actual(pagePath, 'focusGeminiComposerMode', context)
+  const sample = actual(pagePath, 'sampleGeminiComputerMode', context)
+  assert.equal(sample(), 'task')
+  assert.equal(sample(), 'task')
+  assert.equal(reports.length, 1)
+  context.location.pathname = firstPath
+  assert.equal(sample(true), 'task', 'the confirmed new-chat send binds the existing mode to its new URL')
+  assert.equal(reports.at(-1).pagePath, firstPath)
+  context.location.pathname = otherPath
+  assert.equal(sample(), undefined)
+  nativeTask = true
+  assert.equal(sample(), 'task')
+  assert.equal(reports.at(-1).pagePath, otherPath)
+  nativeTask = false
+  context.computerPageEpoch = 'second-page'
+  assert.equal(sample(), undefined, 'a reload cannot borrow the old document mode')
+  context.location.pathname = '/app/'
+  selected = 'chat'
+  assert.equal(sample(), 'chat')
+  context.PAGE = GEMINI_PAGE
+  assert.equal(sample(), undefined, 'the measured adapter flag still controls desktop recognition')
+})
+
+test('validated native mode readings cannot be reused for another route or document', () => {
+  const path = '../src/main/embed.ts', reports = [], context = createContext({})
+  const embed = {
+    computerPageEpoch: 'first', geminiComposerMode: null, path: '/app',
+    focusPage: () => ({}), allowedPagePath: () => ({ pathname: embed.path }),
+    handlers: { onGeminiComposerMode: (...args) => reports.push(args) }
+  }
+  const record = actual(path, 'recordGeminiComposerMode', context, true)
+  const live = actual(path, 'liveGeminiComposerMode', context, true)
+  record.call(embed, 'task', embed.path)
+  record.call(embed, 'task', embed.path)
+  assert.deepEqual(reports, [['task', '/app']])
+  assert.equal(live.call(embed), 'task')
+  embed.path = '/app/0123456789abcdef'
+  assert.equal(live.call(embed), undefined)
+  record.call(embed, 'chat', embed.path)
+  assert.equal(live.call(embed), 'chat')
+  embed.computerPageEpoch = 'second'
+  assert.equal(live.call(embed), undefined)
 })
 
 function fixture() {
@@ -315,7 +370,7 @@ test('Gemini runtime rejects mode changes with an active task, queued message or
 })
 
 test('Gemini Focus defaults to Tasks once and preserves a manual Chat choice', async () => {
-  const context = createContext({ URL, setTimeout, clearTimeout })
+  const context = createContext({ URL, setTimeout, clearTimeout, validGeminiComposerMode: shared.validGeminiComposerMode })
   const path = '../src/main/embed.ts'
   const needsDefault = actual(path, 'needsDefaultGeminiFocusMode', context, true)
   const changeMode = actual(path, 'setFocusComposerMode', context, true)
@@ -323,7 +378,8 @@ test('Gemini Focus defaults to Tasks once and preserves a manual Chat choice', a
   let result = 'ok'
   const contents = { getURL: () => 'https://gemini.google.com/app', isDestroyed: () => false, isLoadingMainFrame: () => false,
     async executeJavaScript(script) { scripts.push(script); return result } }
-  const embed = { geminiFocusHome: { chosen: false }, platform: { page: GEMINI_PAGE }, focusPage: () => contents }
+  const embed = { geminiFocusHome: { chosen: false }, platform: { page: GEMINI_PAGE }, focusPage: () => contents,
+    handlers: {}, recordGeminiComposerMode: actual(path, 'recordGeminiComposerMode', context, true) }
   const snapshot = { ready: true, waiting: false, nativeDraft: false, generating: 'idle', composerMode: 'chat',
     composerModes: [{ id: 'chat', active: true, disabled: false }, { id: 'task', active: false, disabled: false }] }
   assert.equal(needsDefault.call(embed, { ...snapshot, nativeDraft: true }), false)
@@ -332,6 +388,7 @@ test('Gemini Focus defaults to Tasks once and preserves a manual Chat choice', a
   assert.equal(await changeMode.call(embed, 'task', true, true), 'ok')
   assert.equal(needsDefault.call(embed, snapshot), false)
   assert.equal(await changeMode.call(embed, 'chat', true), 'ok')
+  assert.equal(embed.geminiComposerMode.mode, 'chat')
   assert.equal(needsDefault.call(embed, snapshot), false)
   assert.equal(await changeMode.call(embed, 'task', true, true), 'unavailable')
   assert.deepEqual(scripts.map(script => /setComposerMode\("(\w+)"/.exec(script)?.[1]), ['task', 'chat'])

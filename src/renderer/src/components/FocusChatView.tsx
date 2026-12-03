@@ -23,7 +23,8 @@ import { ACCOUNT_PLATFORMS, accountHasQuota, DEFAULT_PLATFORM_ACCOUNT_ID, nextAv
 import type { AccountPlatformId, PlatformAccount } from '@shared/platform-accounts'
 import { supportsCompaction } from '@shared/conversation-compaction'
 import type { SelectionQuestionPlatform } from '@shared/deepseek-question'
-import { CHAT_PLATFORMS, platformById } from '@shared/platforms'
+import { CHAT_PLATFORMS, isEphemeralConversation, platformById } from '@shared/platforms'
+import { fileReadingPlatform } from '@shared/types'
 import FocusSkillIcon from './FocusSkillIcon'
 import FocusMessageSkills from './FocusMessageSkills'
 import { FOCUS_SKILLS, focusSkillQuery, validFocusToolSkills, focusSkillUnavailable } from '@shared/focus-skills'
@@ -46,8 +47,9 @@ import deepseekIcon from '../assets/DeepSeek.svg'
 import chatgptIcon from '../assets/ChatGPT.svg'
 import geminiIcon from '../assets/Gemini.svg'
 import claudeIcon from '../assets/Claude.svg'
+import aiStudioIcon from '../../../../svg/AIStudio.svg'
 // The view's brand icon per focus platform (`FOCUS_PLATFORMS`); a platform without one shows its name.
-const FOCUS_ICONS: Readonly<Record<string, string>> = { deepseek: deepseekIcon, chatgpt: chatgptIcon, gemini: geminiIcon, claude: claudeIcon, aistudio: geminiIcon }
+const FOCUS_ICONS: Readonly<Record<string, string>> = { deepseek: deepseekIcon, chatgpt: chatgptIcon, gemini: geminiIcon, claude: claudeIcon, aistudio: aiStudioIcon }
 import type { AppTheme, ConversationAttachment, ConversationMessage, ExecutionRecord } from '@shared/types'
 import type { FocusChatState, FocusChatUpdate, FocusOwner, FocusTurn, FocusDelivery, FocusToolCall, GeminiFocusProgress } from '@shared/focus-chat'
 import { cleanFocusAnswer, cleanFocusUserText, focusOwnerKey, focusDelivery, focusPlatformLabel, focusReplyParts, supportsFocusEdit } from '@shared/focus-chat'
@@ -198,6 +200,7 @@ function sendOutcomeDescription(result: string, modelLabel: string): string {
     unavailable: '当前页面不可用或会话已切换，草稿已保留。',
     invalid: '请输入文字或添加附件；附件最多 3 个，单个 20 MB，合计 25 MB。',
     'upload-failed': '附件上传未完成，附件已保留。请到原始视图检查是否留有上传草稿后再重试。',
+    'attachment-approval-required': 'AI Studio 有附件使用确认或 Google Drive 授权弹窗。请到原始视图处理并检查上传草稿。',
     'unsupported-file-type': modelLabel + ' 当前输入区不接受该附件类型，附件已保留。',
     unknown: '附件消息是否发送成功尚未确认，附件已保留。请先到原始视图核对，避免重复发送。',
     cancelled: '发送已取消，文字和附件仍保留。',
@@ -671,7 +674,8 @@ function FocusChatView(props: Props): JSX.Element {
   const viewOwner = { ...owner, conversationId: props.viewConversationId ?? owner.conversationId }
   const viewOwnerKey = focusOwnerKey(viewOwner)
   const modelLabel = focusPlatformLabel(owner.platformId)
-  const modelSettingsKind = platformById(owner.platformId)?.page.focus?.modelSettings?.kind
+  const currentPlatform = platformById(owner.platformId)
+  const modelSettingsKind = currentPlatform?.page.focus?.modelSettings?.kind
   const modelIcon = FOCUS_ICONS[owner.platformId]
   const [state, setState] = useState<FocusChatState | null>(null)
   const [draft, setDraft] = useState(() => readDraft(viewOwner))
@@ -768,8 +772,10 @@ function FocusChatView(props: Props): JSX.Element {
     update()
     return () => { listeners.delete(update); if (!listeners.size) fileDraftListeners.delete(viewOwnerKey) }
   }, [viewOwnerKey])
+  const attachmentsUnavailable = owner.platformId === 'aistudio' && !fileReadingPlatform(owner.platformId)
   const addFiles = (incoming: File[]): void => {
     if (!incoming.length || sendLock.current) return
+    if (attachmentsUnavailable) { setError('AI Studio 暂不支持附件'); return }
     const current = filesRef.current
     if (current.length + incoming.length > FOCUS_MAX_FILES) { setError('每条消息最多添加 3 个附件。'); return }
     if (incoming.some(file => !file.size || file.size > FOCUS_MAX_FILE_BYTES)) { setError('附件不能为空，单个附件不能超过 20 MB。'); return }
@@ -842,17 +848,20 @@ function FocusChatView(props: Props): JSX.Element {
   }, [messages, represented, hiddenMessageIds, recordsById, turns, compactionBoundaries, owner.platformId])
   const lastTurn = turns.filter(turn => !turn.archived).at(-1)
   const sendFailure = state?.sendFailure
+  const replyError = state?.replyError
   const working = !sendFailure && (props.needsAnswer || state?.waiting === true || state?.generating === 'active' || lastTurn?.status === 'working')
   const nativeGenerating = state?.generating === 'active'
   const ready = state?.ready === true
   const composerModes = state?.composerModes ?? []
   const isGemini = owner.platformId === 'gemini'
+  const isAiStudio = owner.platformId === 'aistudio'
   const geminiMode = isGemini ? state?.composerMode ?? null : null
   const geminiModeLocked = isGemini && owner.conversationId !== null
   const showEffort = geminiMode !== 'task' && state?.modelSettings?.effortSupported !== false &&
     (!isGemini || geminiMode === 'chat' || !!state?.modelSettings?.efforts.length)
   const modeChangeBlocked = sending || stopping || working || !!sendFailure || !!editingId || !ready || compaction.blocked || settingPending !== null ||
-    (isGemini && (geminiModeLocked || props.taskRunning || !!state?.nativeDraft || !!state?.outboundQueue?.pending))
+    (isGemini && (geminiModeLocked || props.taskRunning || !!state?.nativeDraft || !!state?.outboundQueue?.pending)) ||
+    (isAiStudio && props.taskRunning)
   // Computer use waits for its Windows helper; the composer keeps the draft meanwhile.
   const skillModeUnavailable = state?.promptInjection?.phase === 'disabled' ? '请先启用终端模式和提示词注入，再使用按需技能。' : ''
   const reviewSelected = selectedSkills.includes('git_review') || reviewComposerInput(draft) !== null
@@ -895,7 +904,7 @@ function FocusChatView(props: Props): JSX.Element {
       geminiReadModel.current = null
       setSettingError('')
     }
-    if ((modelSettingsKind === 'gemini' || modelSettingsKind === 'claude') && settings?.model) {
+    if ((modelSettingsKind === 'gemini' || modelSettingsKind === 'claude' || modelSettingsKind === 'aistudio') && settings?.model) {
       // Strength availability follows the confirmed model. Read the new model once.
       if (geminiReadModel.current && geminiReadModel.current !== settings.model) {
         modelReadAttempted.current = false
@@ -907,7 +916,9 @@ function FocusChatView(props: Props): JSX.Element {
     // A new conversation id remounts this view after the first send. Its page
     // snapshot already carries the confirmed settings; do not reopen a hidden
     // native menu as soon as the task finishes.
-    if (settings?.model && (geminiMode === 'task' || settings.effortSupported === false || modelSettingsKind === 'chatgpt' || settings.efforts.length > 0)) { modelReadAttempted.current = true; return }
+    if (settings?.model && (modelSettingsKind !== 'aistudio' || settings.models.length > 1) &&
+      (geminiMode === 'task' || settings.effortSupported === false || modelSettingsKind === 'chatgpt' ||
+      settings.efforts.length > (modelSettingsKind === 'aistudio' ? 1 : 0))) { modelReadAttempted.current = true; return }
     // The home composer can mount well before its model trigger. Passive snapshots
     // wait for that control without consuming the one owned menu read or locking send.
     if (state?.modelSettingsReady !== true || settingPending !== null) return
@@ -1255,16 +1266,18 @@ function FocusChatView(props: Props): JSX.Element {
     try { await navigator.clipboard.writeText(cleanFocusFileLinkCopy(cleanFocusCitationCopy(cleanFocusAnswer(text, owner.platformId).replace(CHART_MARKER, '')))); setCopiedId(id); setTimeout(() => { if (alive.current) setCopiedId(current => current === id ? null : current) }, 2000) }
     catch { setError('复制失败，可以选择正文手动复制。') }
   }
-  const retrySend = async (): Promise<void> => {
-    if (!sendFailure?.retryable || sendLock.current || actionId || stopping || !ready || state?.nativeDraft) return
+  const retrySend = async (kind?: 'reply'): Promise<void> => {
+    const failure = kind === 'reply' ? replyError : sendFailure
+    if (!failure?.retryable || sendLock.current || actionId || stopping || !ready || state?.nativeDraft) return
     sendLock.current = true
-    setActionId('native-send-retry')
+    setActionId(kind === 'reply' ? 'native-reply-rerun' : 'native-send-retry')
     setError('')
     readEpoch.current++
     try {
-      const result = await window.api.retryFocusSend(owner, sendFailure.id)
+      const result = await window.api.retryFocusSend(owner, failure.id, kind)
       if (!alive.current) return
-      if (result !== 'ok') setError(result === 'stuck' ? '消息仍未发送成功，请稍后重试。'
+      if (result !== 'ok') setError(result === 'unknown' && kind === 'reply' ? '重新运行的结果尚未确认，请到原始视图核对。'
+        : result === 'stuck' ? '消息仍未发送成功，请稍后重试。'
         : result === 'busy' ? '网页正在处理或保留着草稿，请稍后重试。'
           : result === 'cancelled' ? '会话状态已变化，请核对当前消息。'
             : result === 'unknown' ? '重试发送的结果尚未确认，请到原始视图核对。'
@@ -1273,7 +1286,7 @@ function FocusChatView(props: Props): JSX.Element {
       if (alive.current && next && focusOwnerKey(next) === ownerKey) {
         applySnapshot(next)
       }
-    } catch { if (alive.current) setError('重试发送的结果尚未确认，请到原始视图核对。') }
+    } catch { if (alive.current) setError(kind === 'reply' ? '重新运行的结果尚未确认，请到原始视图核对。' : '重试发送的结果尚未确认，请到原始视图核对。') }
     finally { readEpoch.current++; sendLock.current = false; if (alive.current) setActionId(null) }
   }
   const retryFormat = async (token: number): Promise<void> => {
@@ -1443,6 +1456,7 @@ function FocusChatView(props: Props): JSX.Element {
         accountId={props.accountIds[owner.platformId] ?? DEFAULT_PLATFORM_ACCOUNT_ID}
         accounts={props.platformAccounts[owner.platformId] ?? []}
         container={props.dialogContainer}
+        temporaryConversation={!!currentPlatform && isEphemeralConversation(currentPlatform, owner.conversationId)}
         disabled={props.taskRunning || working || sending || stopping || !!editingId || compaction.blocked || !!outboundQueue?.pending}
         onSelect={props.onAccountSelect} onAdd={props.onAccountAdd} onRemove={props.onAccountRemove} onSetQuota={props.onAccountSetQuota} /> : null}
       <button type="button" className="focus-chat__new-chat" aria-label="新建对话" title="新建对话"
@@ -1510,6 +1524,14 @@ function FocusChatView(props: Props): JSX.Element {
         <div className="focus-send-failure__actions">
           <button type="button" disabled={!sendFailure.retryable || !!actionId || sending || stopping || !ready || !!state?.nativeDraft}
             onClick={() => void retrySend()}>{actionId === 'native-send-retry' ? '正在重试…' : '重试发送'}</button>
+          <button type="button" onClick={props.onOriginal}>查看原始视图</button>
+        </div>
+      </div> : null}
+      {replyError ? <div className="focus-send-failure" role="alert" aria-busy={actionId === 'native-reply-rerun'}>
+        <div className="focus-send-failure__text"><strong>回答生成失败</strong><p>{replyError.message}</p></div>
+        <div className="focus-send-failure__actions">
+          {replyError.retryable ? <button type="button" disabled={!!actionId || sending || stopping || working || !ready || !!state?.nativeDraft}
+            onClick={() => void retrySend('reply')}>{actionId === 'native-reply-rerun' ? '正在重新运行…' : '重新运行'}</button> : null}
           <button type="button" onClick={props.onOriginal}>查看原始视图</button>
         </div>
       </div> : null}
@@ -1668,8 +1690,8 @@ function FocusChatView(props: Props): JSX.Element {
           }} />
         <input ref={fileInput} type="file" multiple hidden onChange={event => { addFiles([...event.currentTarget.files ?? []]); event.currentTarget.value = '' }} />
         <div className="focus-composer__tools"><div className="focus-composer__left">
-          <button type="button" className="focus-composer__attachment" disabled={sending || !!editingId || changingMode !== null || settingPending !== null || compaction.blocked} onClick={() => fileInput.current?.click()} title="添加附件，也可直接粘贴截图或文件">＋ 附件</button>
-          {owner.platformId === 'deepseek' || isGemini ? <FocusComposerModes platformId={isGemini ? 'gemini' : 'deepseek'} modes={composerModes}
+          <button type="button" className="focus-composer__attachment" disabled={attachmentsUnavailable || sending || !!editingId || changingMode !== null || settingPending !== null || compaction.blocked} onClick={() => fileInput.current?.click()} title={attachmentsUnavailable ? 'AI Studio 暂不支持附件' : '添加附件，也可直接粘贴截图或文件'}>＋ 附件</button>
+          {owner.platformId === 'deepseek' || owner.platformId === 'gemini' || owner.platformId === 'aistudio' ? <FocusComposerModes platformId={owner.platformId} modes={composerModes}
             lockedMode={geminiModeLocked ? geminiMode : undefined}
             disabled={modeChangeBlocked} pending={changingMode} onChange={(id, active) => { void changeMode(id, active) }} /> : null}
         </div><span>{modelLabel}</span>

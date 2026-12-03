@@ -106,6 +106,23 @@ const SIGNED_IN_PROBE = `(() => {
   return Boolean(composer) && Boolean(sidebar || account) && !loginCta
 })()`
 
+function googleChatSignedInProbe(composer: string, account = ''): string {
+  return `(() => {
+    const visible = selector => [...document.querySelectorAll(selector)].some(node => node.getClientRects().length > 0)
+    if (!visible(${JSON.stringify(composer)}) || (${JSON.stringify(account)} && !visible(${JSON.stringify(account)}))) return false
+    return ![...document.querySelectorAll('a, button')].some(node => node.getClientRects().length > 0 &&
+      /^(sign in|log in|登录|登入|登錄)$/i.test((node.innerText || '').trim()))
+  })()`
+}
+
+const SIGNED_IN_PROBES: Readonly<Record<string, string>> = {
+  chatgpt: SIGNED_IN_PROBE,
+  // Gemini cookie probe: the signed-in app rendered the rich-text composer.
+  gemini: googleChatSignedInProbe('rich-textarea'),
+  // Dec 2 AI Studio logs: the prompt box and the signed-in account switcher.
+  aistudio: googleChatSignedInProbe('ms-prompt-box textarea', 'ms-account-switcher button.account-switcher-button')
+}
+
 /**
  * Normalize a cookie name, tolerating whatever the renderer actually sent.
  *
@@ -418,23 +435,20 @@ export function previewSessionImport(draft: SessionImportDraft): SessionImportRe
  * be reported as "signed in".
  */
 export async function isEmbedSignedIn(
+  platform: ChatPlatform,
   contents: Electron.WebContents | null,
   timeoutMs = 20000
 ): Promise<boolean> {
-  if (!contents || contents.isDestroyed()) return false
+  const probe = SIGNED_IN_PROBES[platform.id]
+  if (!probe || !contents || contents.isDestroyed()) return false
+  const origin = new URL(platform.homeUrl).origin
 
   const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    const url = contents.getURL()
-    // Only the app itself can answer this; on a Google or auth page the question is
-    // meaningless.
-    if (/^https:\/\/chatgpt\.com\//.test(url) && !/\/auth\//.test(url)) {
-      try {
-        if (await contents.executeJavaScript(SIGNED_IN_PROBE)) return true
-      } catch {
-        // Mid-navigation: try again until the deadline.
-      }
-    }
+  while (!contents.isDestroyed() && Date.now() < deadline) {
+    try {
+      const url = new URL(contents.getURL())
+      if (url.origin === origin && !url.pathname.includes('/auth/') && await contents.executeJavaScript(probe)) return true
+    } catch { /* A mid-navigation read can fail until the platform page loads. */ }
     await new Promise((resolve) => setTimeout(resolve, 1000))
   }
   return false
@@ -462,7 +476,7 @@ export async function embedAuthState(
         .map((cookie) => `${cookie.domain ?? '?'} ${cookie.name}`)
     )
   ]
-  return { signedIn: await isEmbedSignedIn(contents, 5000), cookieNames: names.sort() }
+  return { signedIn: await isEmbedSignedIn(platform, contents, 5000), cookieNames: names.sort() }
 }
 
 /**
@@ -548,7 +562,7 @@ export async function importSessionToken(
 
   await reloadAndWait()
 
-  const signedIn = await isEmbedSignedIn(contents, 25000)
+  const signedIn = await isEmbedSignedIn(platform, contents, 25000)
   const written =
     chunkCount > 1 ? `${chunkCount} 条分块（共 ${totalLength} 个字符）` : `${value.length} 个字符`
 
@@ -657,8 +671,12 @@ export async function importCookieSet(
   const present = new Set(pairs.map((pair) => pair.name))
   const missing = GOOGLE_CRITICAL_COOKIES.filter((name) => !present.has(name))
 
+  if (!contents || contents.isDestroyed()) {
+    return { ok: written > 0, signedIn: false,
+      message: `已写入 ${written}/${pairs.length} 条 cookie。请打开 ${platform.label} 检查登录状态。` }
+  }
   await reloadAndWait()
-  const signedIn = await isEmbedSignedIn(contents, 25000)
+  const signedIn = await isEmbedSignedIn(platform, contents, 25000)
 
   /*
    * Verified after writing, not assumed.

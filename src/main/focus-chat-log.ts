@@ -86,7 +86,7 @@ export function writeFocusDiagnostic(owner: FocusOwner, payload: FocusDiagnostic
     for (const key of ['turnId', 'messageId'] as const) if (payload[key] !== undefined) details[key] = identifier(payload[key] ?? null)
     if (payload.imageSource === 'provided' || payload.imageSource === 'page') details.imageSource = payload.imageSource
     if (['active', 'idle', 'unknown'].includes(payload.generating ?? '')) details.generating = payload.generating!
-    if (['ok', 'busy', 'stuck', 'no-composer', 'insert-failed', 'unavailable', 'invalid', 'upload-failed', 'unsupported-file-type', 'unknown', 'cancelled'].includes(payload.outcome ?? '')) details.outcome = payload.outcome!
+    if (['ok', 'busy', 'stuck', 'no-composer', 'insert-failed', 'unavailable', 'invalid', 'upload-failed', 'attachment-approval-required', 'unsupported-file-type', 'unknown', 'cancelled'].includes(payload.outcome ?? '')) details.outcome = payload.outcome!
     const signature = JSON.stringify(details)
     const ownerKey = owner.sessionId + ':' + owner.platformId
     if (payload.event === 'view-state') {

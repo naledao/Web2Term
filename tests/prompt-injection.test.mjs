@@ -300,7 +300,7 @@ test('one violation resends the reply contract, a second one or a used-up budget
   assert.equal(sent(noteInjectionViolation(ledger), reminder).violations, 0, 'the reminder clears the violation')
 
   assert.equal(planInjection(noteInjectionViolation(noteInjectionViolation(ledger)), prefix(), 'chatgpt').reason, 'violations')
-  for (const platformId of ['chatgpt', 'gemini']) {
+  for (const platformId of ['chatgpt', 'gemini', 'aistudio']) {
     assert.equal(injection.injectionBudget(platformId), 60_000)
     const belowBudget = addInjectionTraffic(ledger, 59_999)
     assert.equal(planInjection(belowBudget, prefix(), platformId).mode, 'none')

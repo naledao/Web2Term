@@ -194,6 +194,32 @@ const Runtime = methods('../src/main/session-runtime.ts', 'SessionRuntime', [
   'toolPreferences', 'toolsOwner', 'getConversationTools', 'updateConversationTools', 'getComputerUseCapability', 'toolPrompt', 'fullToolPrompt'
 ], { ...computer, ...shared, ...types, ...scheduled, ...mail, ...toolPrompts, process: { platform: 'win32', arch: 'x64' }, taskPausedByInput: () => false })
 
+test('AI Studio exposes attachment and non-file skills and preserves the other four platform catalogs', () => {
+  const runtime = Object.assign(new Runtime(), { toolPreferences: () => shared.DEFAULT_CONVERSATION_TOOLS })
+  const defaultCatalog = [
+    '【工具目录】',
+    '以下只列出当前对话可用工具的摘要，不含调用格式：',
+    '- read_files：将当前终端对应机器上的文件完整上传为当前会话附件，供查看源码、图片和文档。',
+    '- background_task：在当前终端对应机器启动非交互后台任务或常驻服务，自动回传就绪或结束结果。',
+    '',
+    '需要使用某个工具时，先单独输出一个 JSON 代码块读取它的完整说明，软件会把说明作为下一条消息发回，读完后严格按说明调用：',
+    '```json',
+    '{"type":"read_tool_prompt","tools":["read_files"]}',
+    '```',
+    'tools 为 1–5 个当前目录或用户本次明确选择的技能工具名，可一次读取多个；该请求与 command、questions 及其他工具请求互斥。不要凭摘要猜测调用格式。本次新选择的技能先读取最新说明，不沿用历史状态或步骤令牌；同一任务内已读过且格式未变时可继续使用，不确定时重新读取。'
+  ].join('\n')
+  for (const id of ['chatgpt', 'deepseek', 'gemini', 'claude']) {
+    assert.equal(runtime.toolPrompt(id), defaultCatalog)
+    assert.equal(types.toolPromptForPlatform(id), `${types.readFilesToolPrompt}\n\n${types.backgroundTaskToolPrompt}`)
+  }
+  assert.match(runtime.toolPrompt('aistudio'), /- background_task：/)
+  assert.equal(runtime.toolPrompt('aistudio'), defaultCatalog)
+  assert.equal(types.toolPromptForPlatform('aistudio'), `${types.readFilesToolPrompt}\n\n${types.backgroundTaskToolPrompt}`)
+  assert.equal(runtime.fullToolPrompt('scheduled_task', 'aistudio').prompt, scheduled.scheduledTaskToolPrompt)
+  assert.match(runtime.fullToolPrompt('send_email', 'aistudio').prompt, /【工具：send_email】/)
+  assert.equal(runtime.fullToolPrompt('read_files', 'aistudio').prompt, types.readFilesToolPrompt)
+})
+
 test('runtime rejects stale conversation/workspace writes and derives computer capability from this conversation', t => {
   const f = fixture(t), entry = { conversationId: 'chat-a' }, refreshes = []
   f.choices.update('deepseek', 'chat-a', { computerUseEnabled: false })

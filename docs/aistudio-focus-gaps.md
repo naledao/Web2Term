@@ -15,7 +15,8 @@
 ## 1. 现在已经有的（不要重做）
 
 - 平台描述 `AISTUDIO_PAGE` / `AISTUDIO_PLATFORM`（`src/shared/platforms.ts:1473`、`:1527`），独立分区 `persist:aistudio`。
-- 文字输入、发送、停止；回答识别；独立思考轮显示为「思考过程」（`reasoningTurnSelector`）。
+- 文字输入、发送、停止、回答识别。独立思考轮和同轮思考摘要都归入对应回复的「查看过程 → 思考过程」。命令回传后的补读按原网页消息 ID 归档。
+- 2026-12-03 思考探针第 74、78、79、84、89 行记录到新的 `ms-agent-activity-steps .natural-trace` 独立 Model 轮。展开 `button.steps-header` 后才挂载 `ms-conversation-markdown.thought-detail-text`，打开的两个摘要分别为 838 和 800 字符。专注对话会在页面空闲时临时展开、读取并恢复原网页的开合状态。旧 `ms-thought-chunk` 结构仍可读取。专注视图内的实际显示待实跑。
 - `command` 执行与结果回传、`questions` 提问。最近两次应用日志里 16 条命令全部走完 `received → delivery`。
 - 临时对话（`ephemeralChat`，用首轮 UUID 作标识）。
 - 403「权限遭拒」自动重新运行（`failedReplyRetry`），不设上限，间隔每次加 0.5 秒。**这是用户定的策略，不要改。**
@@ -61,7 +62,7 @@
 5. **Computer Use**：T16 → T17 → T18 → T19。前三项不依赖 AI Studio 的任何任务，可以先做；T19 要等 T1、T3、T4 完成。
 6. **推送前**：T15。
 
-每个任务单独可交付，`npm run build` 通过后停下来等用户测试，再做下一个。
+每个任务构建通过后记录待验证项。有足够证据的任务继续实施，缺真实网页数据时请用户操作探针。
 
 ## 4. 任务
 
@@ -130,10 +131,10 @@
 
 **已有证据【实测】**
 
-- 输入框内有常驻的 `ms-add-media-button input[type=file]`，`multiple`，`accept` 长 2165 字符（内容未记录）。
+- 输入框内有常驻的 `ms-add-media-button input[type=file]`，支持 `multiple`。12 月 3 日的采集记录了 241 个 `accept` 项，包含 `.md` 和 `.ts`。
 - 入口按钮：`button[data-test-id="add-media-button"]`，`aria-haspopup="menu"`，`aria-label="Insert images, videos, audio, or files"`。
 - 用户轮：`ms-chat-turn:has([data-turn-role="User"])`，稳定 `id="turn-<uuid>"`。
-- 页面上出现过 `ms-drive-permission-nudge`、`ms-drive-save-indicator`。附件很可能要先授权 Google Drive。
+- 12 月 3 日日志 `aistudio-focus-2026-12-03T06-45-11-820Z-27248.log` 的第 189、228、458、616 行记录了首次上传确认、图片和文件草稿，以及 Drive 授权弹窗。背景的 `ms-drive-permission-nudge` 也可能在回复之后出现。
 
 **要做**
 
@@ -147,19 +148,23 @@
 **必须核对的两个风险**
 
 - 【实测】被 403 拒绝的问题会和下一条合并到**同一个用户轮**。附件发送靠「出现新用户轮」确认，合并时会误判为未发送，接着重试就会重复发送。要有对应的确认规则和测试。
-- 【待测】附件和文字是在同一个用户轮，还是拆成两个。拆开时 `turnShowsFiles` 与 `captionIn` 必须能跨两个相邻用户轮。
+- 【实测】图片和文字拆成两个 User 轮。`.md`、`.ts` 和文字拆成三个连续的 User 轮，每个 `ms-prompt-chunk` 都有自己的 id（12 月 3 日日志第 274、487 行）。按连续轮次确认本次提交。
 
 **完成标准**：专注对话发送图片、`.md`、源码文件成功并留在本地记录；`read_files` 在本机和 SSH 会话都能回传；`accept` 不接受的类型返回 `unsupported-file-type`；403 重试后不重复上传。
 
 ### T5 模型与思考等级（P1，需要探针 B）
 
-**现状【代码】**：`AISTUDIO_PAGE.focus.modelSettings` 不存在，专注对话顶部没有控件，运行时也直接返回 `unavailable`。
+**实施进度【代码】**：专注对话可读取与切换模型及思考等级。模型列表使用原网页的 Gemini、Gemma 筛选，保留当前模型，最多展示 20 项。需要时临时打开运行设置，读完或切换完后恢复。已展开的用户弹层保留。专注视图内的切换、Gemma 列表及窄窗口仍待实跑验证。
 
 **已有证据【实测】**
 
 - 模型入口：`ms-model-selector button.model-selector-card`，文字形如 `Gemini 4 Hydrogen gemini-4-hydrogen <简介>`。
 - 思考等级：`mat-select[aria-label="Thinking Level"]`，`role="combobox"`，`aria-haspopup="listbox"`，见过 `High`、`Extra High`。
 - 两者都在 `ms-right-side-panel ms-run-settings` 内。面板可以关闭（`button[aria-label="Close run settings panel"]`）。`ms-thinking-level-setting` 在 217 次快照里出现 196 次，不是每个状态都有。
+- 2026-12-03 探针 B（`aistudio-focus-2026-12-03T06-58-27-042Z-16424.log`）第 123 行记录了模型卡片的 `.title` 与 `[data-test-id="model-name"]`。第 149–150 行记录 `mat-select-0` 及配对的 `mat-select-0-panel`，四项为 Low、Medium、High、Extra High；第 159–172 行记录了三次选项点击和当前值的变化。快照中的模型始终是 Gemini 4 Hydrogen，视口始终为 1347×925。
+- 补采 B（`aistudio-focus-2026-12-03T08-01-31-017Z-14920.log`）第 139–144 行记录模型选择卡片开启 `mat-dialog-container`，里面是 `ms-model-carousel.in-model-selector`。模型按钮为 `ms-model-carousel-row button.content-button`，用按钮 ID 的模型段和值域中的 `.model-title-text`。第 172–174 行记录切到 Gemini 4 Neon，URL 只增加 `model` 查询参数。第 193 行记录 Gemini 筛选激活，也看见 Gemma 等筛选入口。
+- 同一份补采第 232、246、249 行记录 `Close run settings panel`、`Toggle run settings panel` 的点击以及面板重开后的快照。第 284–291 行记录 Gemini 4 Neon 的思考等级切到 Extra High。
+- 17:07 的专注日志 `aistudio-focus-ui-2026-12-03T09-07-48-216Z-15636-1.log` 第 3 行记录模型菜单控件在可视区外。思考等级现在单独先读，模型筛选会在原生点击前处理移出可视区的控件。一个筛选失败时会保留另一个筛选读到的模型。
 
 **要做**
 
@@ -174,7 +179,7 @@
 
 ### T6 侧边聊天与选区「询问 AI」（P1，依赖 T4）
 
-**现状【代码】**：`SelectionQuestionPlatform`、`QUESTION_CHAT_TARGETS`、`supportsSelectionQuestion`、`selectionQuestionConversation`（`src/shared/deepseek-question.ts`）都没有 `aistudio`。选区追问要把上下文 Markdown 作为附件上传，所以依赖 T4。空白侧边聊天不发附件，可以先开。
+**实施进度【代码】**：已开放空白侧边聊天和已保存对话的选区追问，复用 T4 的 Markdown 附件发送。临时对话显示选区追问不可用的明确提示。侧边聊天的真实发送、附件确认及 403 恢复待用户验证。
 
 **要做**
 
@@ -187,7 +192,7 @@
 
 ### T7 会话压缩与交接文档（P1，依赖 T4、T6）
 
-**现状【代码】**：`supportsCompaction = supportsSelectionQuestion`（`conversation-compaction.ts:55`）。T6 一改，压缩、生成交接文档、生成平台列表会**同时打开**。T7 没做完时必须先把两者拆开，不能让它跟着 T6 半成品上线。
+**实施进度【代码】**：已开放 AI Studio 压缩、承接及交接文档生成。后台页根据相邻附件行和任务标识定位 403，只在当前任务持有的已保存地址重新运行原回答。后台页读取已有的临时对话标记，命中时给出处理提示。真实压缩、403 和临时模式是否跨新对话保留仍待用户验证。
 
 **要做**
 
@@ -200,6 +205,8 @@
 **完成标准**：AI Studio 会话能压缩并切到承接会话；AI Studio 能作为其他平台交接文档的生成平台；403 连续出现时能自动恢复；取消立即生效。
 
 ### T8 多账号（P1，依赖 T6、T7）
+
+**实施进度【代码】**：已接入账号增删、切换、额度标记、按分区代理、工作区恢复和跨账号交接入口。默认账号沿用 `persist:aistudio`。切离临时对话时保存新对话地址并保留本地记录，账号管理会提前提示。真实登录隔离和交接待用户验证。
 
 **要改的地方**（`Record<AccountPlatformId, …>` 的缺项会由类型检查报出；标 ★ 的文件里有类型检查报不出的部分，逐个核对）
 
@@ -216,23 +223,24 @@
 
 **完成标准**：添加、切换、删除、额度标记可用；登录态互不影响；重启后恢复账号和对话位置；代理对新账号分区生效；「交给下一个号工作」可用。
 
-### T9 工具开关（P2，部分需要探针 B）
+### T9 Google 搜索和 URL 上下文（P2）
 
-对应 DeepSeek 的「智能搜索」开关。【实测】的开关都在运行设置面板里，是 `mat-slide-toggle button[role="switch"]`，用 `aria-checked` 表示状态：
+**接入范围**：专注对话的 AI Studio 工具栏提供 Google 搜索和 URL 上下文两个开关。
 
-| `aria-label` | 外层类名 | 默认 |
+**实施进度【代码】**：优先使用已打开的网页「工具」菜单，也支持右侧运行设置。需要时临时打开运行设置，确认开关状态后恢复面板。菜单和面板都关闭时，显示当前会话最近确认的开关状态。专注视图内的实际切换仍待验证。
+
+两个入口均通过 `mat-slide-toggle button[role="switch"]` 的 `aria-checked` 读取状态。
+
+| 专注对话 | 网页「工具」菜单 `aria-label` | 运行设置 `aria-label` |
 | --- | --- | --- |
-| `Grounding with Google Search` | `search-as-a-tool-toggle` | 开 |
-| `Browse the url context` | 在 `ms-browse-as-a-tool` 内 | 关 |
-| `Code execution` | `code-execution-toggle` | 关 |
-| `Structured outputs` | `structured-output-toggle` | 关 |
-| `Function calling` | `function-calling-toggle` | 关（禁用） |
+| Google 搜索 | `Grounding with Google Search` | `Grounding with Google Search` |
+| URL 上下文 | `URL context` | `Browse the url context` |
 
-**要做**：专注对话只放「Google 搜索」和「URL 上下文」两个开关，走现有 `composerModes` 机制（扩展 `FocusComposerModeId`，标签和渲染看 `FocusComposerModes.tsx`，那里目前只认 `deepseek` / `gemini`）。面板关闭时的处理与 T5 共用。
-
-「结构化输出」开着时模型只会按 schema 回答，`command` 协议会失效【推断】。检测到开启时在专注对话提示用户，不要自动关闭。
+**已有证据【实测】**：`aistudio-focus-2026-12-03T08-15-45-229Z-37736.log` 第 137 行中，Google 搜索已开启、URL 上下文关闭。第 142–143 行记录从网页「工具」菜单开启 URL 上下文，两处控件随后都显示开启。
 
 ### T10 回答内容完整性（P2，需要探针 C）
+
+**采集进度【实测】**：12 月 3 日探针 A 的 24 份末轮及前一轮结构中，已加载的 Model 轮最多只有一个正文块，未采到代码块或搜索来源。探针已在 `turns[].answerShape` 增加正文块、来源、代码和公式的结构记录，等 C 轮采集。
 
 先核对，确认有问题再改：
 
@@ -244,7 +252,7 @@
 
 ### T11 历史对话同步（P2，需要探针 D）
 
-**现状【代码】**：`sidebarScript: ''`，`scrapeConversations()` 直接返回空。侧栏只有在应用里打开过的对话。
+**实施进度【代码】**：已接入可见的 `a.flyout-item-link` 历史条目和 `conversationLinkSelectors`。页内打开弹层会触发同步，条目变化时重新读取。弹层历史实际同步及完整历史页仍待探针 D 验证。
 
 **已有证据【实测】**：历史只在导航弹层里出现，`a.flyout-item-link`，`href` 为 `/prompts/<33 位>`，弹层关闭时页面上没有这些链接。
 
@@ -254,7 +262,7 @@
 
 1. `BUDGETS`（`prompt-injection.ts:66`）没有 `aistudio`，用默认 40,000。按 Gemini 设为 60,000。
 2. 网页通知：只有 Gemini 分区调用 `blockGeminiWebNotifications`。AI Studio 分区没有权限处理。改成按平台的通用函数并覆盖 `aistudio`，保留麦克风等其他权限的现状。
-3. 图标：`FOCUS_ICONS` 里 AI Studio 借用 Gemini 图标，两个平台在交接列表里分不清。需要用户提供 `AIStudio.svg`，没有素材时保持现状，不要自己画官方商标。
+3. 图标【代码】：`FOCUS_ICONS` 已为 AI Studio 接入用户提供的 `svg/AIStudio.svg`，用于专注对话和交接平台列表。
 4. 临时对话的侧栏入口：`conversationUrl` 对 UUID 返回新对话地址，点击旧临时对话会打开空白页而没有说明【代码】。提示「临时对话已无法在网页中打开，可查看本地记录」。
 
 ### T13 Cookie 导入（P3）
@@ -318,6 +326,8 @@
 
 ### T17 Computer Use：Gemini（P1，依赖 T16，需要探针 E）
 
+**实施进度【代码】**：已补上 `message-content` 正文读取、`/app` 新对话路径、命令结果及截图的拒答恢复标记。识别到「任务」模式时会提示切换到「对话」模式，并禁用电脑操作请求及截图回传。代码块外壳和桌面入口仍等探针 E。
+
 **已经具备【代码】**：附件上传已接好（`read_files` 在用），回答元素 `message-content` 自带消息 id，`conversationPathPattern` 已配置。
 
 **要做**
@@ -332,6 +342,8 @@
 **完成标准**：新对话第一条就能发起 `list_windows`；截图作为图片回到同一对话，模型能据此点击；连续 10 步不丢步、不重复执行；普通命令、提问、`read_files`、任务完成、拒答恢复与接入前一致。
 
 ### T18 Computer Use：Claude（P1，依赖 T16，需要探针 F）
+
+**实施进度【代码】**：已准备 `/new` 新对话路径、新用户行与最新回答的顺序校验、多段回答和纯代码回答读取。代码块外壳及实跑结果等探针 F，桌面入口仍待启用。
 
 **已经具备【代码】**：附件上传已接好，`conversationPathPattern` 已配置，流式状态 `data-is-streaming` 可靠。
 
@@ -349,6 +361,8 @@
 
 ### T19 Computer Use：AI Studio（P1，依赖 T1、T3、T4、T16）
 
+**实施进度【代码】**：已保存会话的网页地址只认 33 位 id。临时会话仍使用首轮 UUID，跨页面或文档的旧采样会被忽略。已关闭的临时会话提示查看本地记录并在已保存的新对话里继续，当前仍打开的同一个临时会话保留正常恢复路径。代码块结构和桌面入口待探针 C。
+
 **要做**
 
 1. **截图依赖 T4。** `sendTaskObservation` 在 `fileReadingPlatform` 为空时直接返回 `failed`（`embed.ts:2211`）。没有 T4 就只能发文字结果，模型看不到屏幕，**不要先上半成品**。
@@ -365,22 +379,19 @@
 
 ## 5. 需要用户采集的证据
 
-现有的 `tools/diag/aistudio-focus-probe.cjs` 已经能记录输入框工具栏（`MARKUP which=toolbar`）、弹层控件、设置面板、最后两轮结构和上传请求，**第一轮不用改探针**。由用户运行，Codex 只读日志。
+使用 `tools/diag/aistudio-focus-probe.cjs` 采集输入框工具栏、附件草稿与上传、弹层、设置面板、最后两轮和历史页的结构。由用户运行，Codex 读取日志。默认使用 Web2Term 的 AI Studio 登录分区和代理设置，具体选项见 [探针说明](../tools/diag/aistudio-focus-probe.md)。
 
 先完全退出 Web2Term，在项目根目录运行：
 
 ```powershell
-$env:PROBE_PARTITION = 'persist:aistudio'
 .\node_modules\electron\dist\electron.exe .\tools\diag\aistudio-focus-probe.cjs
 ```
 
-`persist:aistudio` 是应用现在用的分区。跑完执行 `Remove-Item Env:PROBE_PARTITION`。
-
-每一步完成后停 3 秒（结构要连续两次不变才会记下来），遇到 403 就点该轮的重新运行：
+每一步完成后停 3 秒（自动采集需要结构连续两次不变）。按 F8 会即时采集，PowerShell 会显示运行设置是否打开以及模型侧板、弹层数量。遇到 403 就点该轮的重新运行。
 
 - **A 附件（T4、T19）**：点开「＋」媒体菜单停 3 秒再关；选一张 PNG，等上传完停 3 秒；发送，等答完。换成一个 `.md` 加一个 `.ts` 再做一次。出现 Drive 授权提示时先停 3 秒再处理，由用户自己决定是否授权。
 - **B 模型与工具（T5、T9）**：点开模型选择停 3 秒；换一个没有思考等级的模型；换回来；点开 Thinking Level 停 3 秒；关闭再打开运行设置面板；把窗口缩窄到约 900 像素停 3 秒。
-- **C 回答内容（T10、T19）**：开着 Google 搜索问一个一句话能答完的实时问题（回答要短，单轮结构超过 40,000 字符会被截断）；开代码执行问一个需要算的问题；让它输出一段代码和一个公式；回答结束后向上滚到顶再滚回来。
+- **C 回答内容（T10、T19，暂缓）**：采集短回答里的 Google 搜索来源、代码块和公式，观察向上滚动前后的正文结构。
 - **D 历史与临时对话（T7、T11）**：打开历史弹层停 3 秒；进入完整历史页停 3 秒；开启临时对话发一条；再点新对话，看临时模式是否还开着。
 
 **Gemini、Claude 的代码块结构（T17、T18）** 用仓库里现有的探针，同样先完全退出 Web2Term。**一次只开一个**，关掉前一个窗口再开下一个，否则会抢同一个资料目录。应用里用的是非默认账号时，另设 `PROBE_PARTITION`。
@@ -409,7 +420,7 @@ $env:PROBE_USER_DATA = "$env:APPDATA\Web2Term"
 
 两个探针都是早先写的，页面改版后可能认不出轮次。日志里没有代码块结构时停下来告诉用户，**不要自己改探针**。文字被脱敏，看不到标签原文时，先按结构和属性排除，仍不够再向用户要。
 
-现有探针拿不到的：文件输入框 `accept` 的完整内容（只记了长度）。如果 T4 需要它，**先向用户说明并取得修改 `tools/` 的明确许可**。
+附件探针的 `SNAPSHOT.files.inputs` 记录 `accept` 的扩展名和 MIME 列表、原始长度与省略数。用 `UPLOAD-REQUEST` 和 `UPLOAD-RESULT` 对照上传指令和状态。
 
 ## 6. 给 Codex 的约束
 

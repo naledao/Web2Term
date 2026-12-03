@@ -18,7 +18,7 @@ export async function sendQuestionChatAttachment(
   const platformId = platform.id
   const ownerUrl = contents.getURL()
   if (!isQuestionChatHome(platformId, ownerUrl)) return 'cancelled'
-  const config = { enabled: false, promptInjectionEnabled: false, prefix: '', armBaseline: true, page: platform.page }
+  const config = { enabled: false, promptInjectionEnabled: false, prefix: '', armBaseline: true, compactionWorker: compaction, page: platform.page }
   // Reuse the measured file-input bridge, with terminal behavior disabled. This
   // WebContents has no console report handler that could execute commands.
   await questionPageCall(contents, `${interceptorSource}\n;window.__cmdTerminalInterceptor.configure(${JSON.stringify(config)});true`)
@@ -29,6 +29,6 @@ export async function sendQuestionChatAttachment(
     if (prepared.failed || prepared.attachments.length !== 1 || prepared.attachments[0].mimeType !== 'text/markdown') return 'upload-failed'
     return await sendPageFiles(contents, platformId, prepared.attachments, randomUUID(), isCurrent, signal,
       { caption: prompt, allowNewConversation: true, beforeSubmit, background: compaction,
-        allowPendingConversation: compaction && platformId === 'gemini' })
+        allowPendingConversation: compaction && (platformId === 'gemini' || platformId === 'aistudio') })
   } finally { await prepared.cleanup() }
 }

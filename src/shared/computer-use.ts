@@ -28,10 +28,11 @@ export interface ComputerUseContext {
   hostPlatform: string
   hostArch: string
   connection: ComputerUseConnection
+  geminiComposerMode?: 'chat' | 'task'
 }
 
 export type ComputerUseReason = 'emergency-stopped' | 'no-session' | 'remote-session' | 'unsupported-platform' | 'unsupported-os'
-  | 'unsupported-arch' | 'computer-use-disabled' | 'desktop-disabled' | 'runtime-not-ready' | 'ready'
+  | 'unsupported-arch' | 'gemini-task-mode' | 'computer-use-disabled' | 'desktop-disabled' | 'runtime-not-ready' | 'ready'
 
 export const COMPUTER_USE_PROTOCOL_VERSION = 1 as const
 
@@ -138,16 +139,21 @@ export function normalizeComputerUsePreferences(value: unknown): ComputerUsePref
  * Kept here rather than read from platforms.ts so this module stays dependency-free for the VM tests.
  */
 export const COMPUTER_USE_PLATFORM_IDS: readonly string[] = ['deepseek', 'chatgpt']
+const PLATFORM_NAMES: Record<string, string> = {
+  deepseek: 'DeepSeek', chatgpt: 'ChatGPT', gemini: 'Gemini', claude: 'Claude', aistudio: 'AI Studio'
+}
+const platformNames = COMPUTER_USE_PLATFORM_IDS.map(id => PLATFORM_NAMES[id])
 export const supportsComputerUsePlatform = (platformId: string | null | undefined): boolean =>
   typeof platformId === 'string' && COMPUTER_USE_PLATFORM_IDS.includes(platformId)
 
 const MESSAGES: Record<ComputerUseReason, string> = {
   'emergency-stopped': '全局急停已中断 Computer Use 桌面操作；解除急停后可开始新的桌面操作。',
-  'no-session': '请在 DeepSeek 或 ChatGPT 本机会话中查看桌面能力。',
-  'remote-session': '远程会话暂不提供本机桌面控制，请使用 DeepSeek 或 ChatGPT 本机会话。',
-  'unsupported-platform': '桌面能力目前仅适配 DeepSeek 和 ChatGPT，请切换到其中一个本机会话。',
+  'no-session': `请在 ${platformNames.join(' 或 ')} 本机会话中查看桌面能力。`,
+  'remote-session': `远程会话暂不提供本机桌面控制，请使用 ${platformNames.join(' 或 ')} 本机会话。`,
+  'unsupported-platform': `桌面能力目前仅适配 ${platformNames.join(' 和 ')}，请切换到其中一个本机会话。`,
   'unsupported-os': '桌面能力首版仅支持 Windows x64 本机环境。',
   'unsupported-arch': '当前客户端架构暂不支持桌面控制，首版仅支持 Windows x64。',
+  'gemini-task-mode': 'Gemini 任务模式暂不支持电脑操作。请在新的 Gemini 对话中选择「对话」模式。',
   'computer-use-disabled': 'computer use 已关闭。',
   'desktop-disabled': 'computer use 的桌面控制已关闭。',
   'runtime-not-ready': '当前版本已支持工具接入与任务记录，桌面执行器尚未接入。',
@@ -229,9 +235,10 @@ export function resolveComputerUseCapability(preferences: unknown, context: Comp
   const saved = normalizeComputerUsePreferences(preferences)
   const scopeReason: ComputerUseReason | null = context.connection === 'none' || !context.sessionId ? 'no-session'
     : context.connection !== 'local' ? 'remote-session'
-      : !supportsComputerUsePlatform(context.platformId) ? 'unsupported-platform'
-        : context.hostPlatform !== 'win32' ? 'unsupported-os'
-          : context.hostArch !== 'x64' ? 'unsupported-arch' : null
+      : context.platformId === 'gemini' && context.geminiComposerMode === 'task' ? 'gemini-task-mode'
+        : !supportsComputerUsePlatform(context.platformId) ? 'unsupported-platform'
+          : context.hostPlatform !== 'win32' ? 'unsupported-os'
+            : context.hostArch !== 'x64' ? 'unsupported-arch' : null
   const enabled = scopeReason === null && saved.computerUseEnabled && saved.desktopControlEnabled
   const actualActions = helper ? registeredActions.filter(value => value.action === 'complete_task' || helper.phase === 'ready' && helper.actions.includes(value.action)) : registeredActions
   const definitions = enabled ? actualActions.flatMap(value => normalizeComputerUseActionDefinition(value) ?? []) : []

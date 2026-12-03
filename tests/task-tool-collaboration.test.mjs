@@ -121,7 +121,8 @@ function fixture(t, options = {}) {
   }, 'C:\\work')
   runner.restoreMode(options.mode ?? 'auto')
   const platform = { id: 'deepseek', conversationIdFromPath: value => value === path ? 'chat-a' : null }
-  const embed = { getState: () => ({ conversationId: activeConversation }), getInterceptorStatus: () => ({ enabled }) }
+  const embed = { conversationIdAtPath: platform.conversationIdFromPath,
+    getState: () => ({ conversationId: activeConversation }), getInterceptorStatus: () => ({ enabled }) }
   runtime = Object.assign(new Runtime(), { id: 'session-a', active: true, disposed: false, activePlatformId: 'deepseek', options: { store, localMachineId: 'machine-a' },
     environment: { workingDirectory: 'C:\\work' }, lastPersistedLocalCwd: 'C:\\work', runner, taskCoordinator: coordinator, pendingTaskCommand: null, pendingTaskComputer: null, pendingTaskReply: null,
     deferredCommands: new Map(), backgroundTaskResults: { isSending: false, cancel() {} }, backgroundTasks: { cancelNotifications() {} },

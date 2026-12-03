@@ -1888,11 +1888,9 @@ Log: `%TEMP%\gpt-login-diag\gemini-cookie-<timestamp>.log`
 
 ## aistudio-focus-probe.cjs
 
-把 Google AI Studio（`aistudio.google.com/prompts/new_chat`）接入专注对话前的第一轮采集：
-能否在嵌入视图里进到对话页（登录、地区限制、条款、Drive 授权弹窗分别拦在哪一跳），
-以及专注对话需要的输入框、发送/停止、Enter 行为、轮次与 id、思考块、模型和运行设置、URL 形状。
-默认复用 `persist:gemini` 的 Google 登录态，身份补丁与 `src/main/embed.ts` 一致。
-第三轮起默认用 DevTools 协议的 Network 域抓 `GenerateContent` 和 `waa` 校验请求（只记请求头名字和长度、请求体结构、403 的错误正文），用来比较生成成功和 403 的请求差在哪；`PROBE_NET_CAPTURE=0` 关闭。
+用户在探针中采集 AI Studio 的附件、模型与工具、回答内容、历史和临时对话结构。
+默认用 `WebContentsView`、`app` 身份和 `persist:aistudio` 分区，并读取 Web2Term 的 AI Studio 代理设置。
+普通采集记录网络状态和上传协议字段。`PROBE_NET_CAPTURE=1` 用于单独开启 403 网络诊断。
 步骤、环境变量和日志字段见同目录 [`aistudio-focus-probe.md`](aistudio-focus-probe.md)。
 
 ```powershell
@@ -1900,6 +1898,28 @@ Log: `%TEMP%\gpt-login-diag\gemini-cookie-<timestamp>.log`
 ```
 
 Log: `%TEMP%\gpt-login-diag\aistudio-focus-<timestamp>-<pid>.log`
+
+## aistudio-thinking-probe.cjs
+
+用于诊断原始视图能展开 `Thought`，专注对话的「查看过程」却没有思考摘要。先从托盘退出运行中的 Web2Term，再从项目根目录启动开发版：
+
+```powershell
+$env:WEB2TERM_AISTUDIO_THINKING_DIAG = '1'
+npm run dev
+```
+
+1. 选 AI Studio，在「专注对话」里发一句「通过终端查询本机 PowerShell 版本，只查询一次，最后用一句话报告版本」。等命令结果回传和回复结束。
+2. 切到「原始」，滚到含 `Thought` 的回复。折叠和展开一次 `Thought`，如有内层步骤，也将步骤展开。每个状态留约 3 秒。
+3. 切回「专注对话」，打开「查看过程」。如果出现「思考过程」，也展开它。停约 3 秒，然后发启动终端里「正在采集」后面的日志路径。
+
+探针使用 Web2Term 当前的 AI Studio 页面、登录分区和代理设置，观察用户手动操作。日志同步追加到 `%TEMP%\gpt-login-diag\aistudio-thinking-<时间>-<PID>.log`，采完可以直接读取。单个视图最多采 8 分钟，整个日志最多 2 MiB。关闭后删除启动终端里的环境变量即可恢复普通启动。
+
+- `NATIVE` 记录原网页最近回合、思考区的节点层级、开合状态和文字长度。
+- `READER` 记录注入脚本实际返回的思考条数及长度，`REASONING-EVENT` 记录命令和回复处理时送到主进程的思考摘要。
+- `FOCUS` 记录专注对话状态里保存的段落及其与命令的对应关系。各阶段用同一组脱敏的回合标识对照。
+- `RENDERER` 记录专注对话实际挂载的「查看过程」和「思考过程」折叠块。
+
+日志不含聊天正文、思考正文、终端命令内容或输出、账号、Cookie 和网络请求。
 
 ## deepseek-probe.js
 

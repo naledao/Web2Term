@@ -6,7 +6,7 @@ import { Script } from 'node:vm'
 import { test } from 'node:test'
 import ts from 'typescript'
 
-function fixture(partitionArg) {
+function fixture(partitionArg, id = 'gemini') {
   const partitions = []
   let check, request
   const geminiSession = {
@@ -18,8 +18,7 @@ function fixture(partitionArg) {
       partitions.push(partition)
       assert.equal(partition, partitionArg ?? 'persist:gemini', 'other chat sessions must retain their permissions')
       return geminiSession
-    } } },
-    '../shared/platforms': { GEMINI_PLATFORM: { partition: 'persist:gemini' } }
+    } } }
   }
   const exports = {}
   const source = readFileSync(new URL('../src/main/embed-permissions.ts', import.meta.url), 'utf8')
@@ -29,8 +28,9 @@ function fixture(partitionArg) {
     assert.ok(Object.hasOwn(dependencies, name), `Unexpected dependency: ${name}`)
     return dependencies[name]
   } })
-  exports.blockGeminiWebNotifications(partitionArg)
-  return { partitions, check, request, block: exports.blockGeminiWebNotifications, blockReadOnly: exports.blockGeminiReadOnlyPagePermissions }
+  const block = (partition = partitionArg ?? 'persist:gemini', platformId = id) => exports.blockPlatformWebNotifications({ id: platformId, partition })
+  block()
+  return { partitions, check, request, block, blockReadOnly: exports.blockGeminiReadOnlyPagePermissions }
 }
 
 test('Gemini reply notifications are denied for pages and service workers', () => {
@@ -72,4 +72,16 @@ test('quota pages have no interactive permissions while the chat page in the sam
   assert.equal(f.check(chat, 'media'), true)
   f.request(usage, 'clipboard-read', granted => assert.equal(granted, false))
   f.request(chat, 'clipboard-read', granted => assert.equal(granted, true))
+})
+
+test('AI Studio denies notifications and preserves media permission', () => {
+  const f = fixture('persist:aistudio', 'aistudio')
+  f.block('persist:chatgpt', 'chatgpt')
+  assert.deepEqual(f.partitions, ['persist:aistudio'])
+  for (const contents of [null, {}]) {
+    assert.equal(f.check(contents, 'notifications'), false)
+    assert.equal(f.check(contents, 'media'), true)
+    f.request(contents, 'notifications', granted => assert.equal(granted, false))
+    f.request(contents, 'media', granted => assert.equal(granted, true))
+  }
 })

@@ -26,7 +26,8 @@ function load(relative, dependencies = {}) {
 const skills = load('src/shared/focus-skills.ts')
 const focus = load('src/shared/focus-chat.ts')
 const usage = load('src/shared/focus-token-usage.ts')
-const prompts = load('src/shared/tool-prompts.ts', { './types': { fileReadingPlatform: id => ['deepseek', 'chatgpt'].includes(id) } })
+const types = load('src/shared/types.ts')
+const prompts = load('src/shared/tool-prompts.ts', { './types': types })
 const owner = { sessionId: 'workspace', platformId: 'chatgpt', conversationId: 'chat' }
 const plain = value => JSON.parse(JSON.stringify(value))
 const tools = () => ({ owner, tools: ['scheduled', 'mail', 'computer'].map(id => ({ id, enabled: true, available: true, message: '' })) })
@@ -90,7 +91,7 @@ function runtimeClass(names, globals = {}) {
 }
 
 test('automatic prefixes exclude all three skill names, instructions, status and disabled notices', () => {
-  const Runtime = runtimeClass(['toolPrompt'], { toolCatalogPrompt: prompts.toolCatalogPrompt })
+  const Runtime = runtimeClass(['toolPrompt'], { fileReadingPlatform: types.fileReadingPlatform, toolCatalogPrompt: prompts.toolCatalogPrompt })
   const runtime = new Runtime()
   for (const enabled of [true, false]) {
     runtime.toolPreferences = () => ({ fileReadingEnabled: true, backgroundTasksEnabled: true, scheduledTasksEnabled: enabled,

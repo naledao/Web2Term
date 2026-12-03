@@ -98,6 +98,8 @@ export function parseScheduledTaskToolRequest(value: unknown): ScheduledTaskTool
 export function scheduleLabel(schedule: TaskSchedule): string {
   return schedule.kind === 'interval' ? `每 ${schedule.minutes} 分钟` : `${schedule.expression} · ${schedule.timeZone}`
 }
+export const TEMPORARY_CHAT_SCHEDULE_ERROR = '临时对话不能创建定时任务，请在已保存的对话中创建。'
+
 export const scheduledTaskToolPrompt = [
   '【工具：scheduled_task】',
   '按用户要求创建、查询、修改或删除当前对话的周期计划，到期向绑定的 AI 对话提交 prompt。会话、平台、主机和目录由软件绑定，创建时不立即执行。',

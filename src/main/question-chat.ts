@@ -114,8 +114,10 @@ export class QuestionChat {
   async hasActiveReply(): Promise<boolean> {
     const contents = this.view.webContents
     const selector = this.platform.page.stopButtonSelectors.join(',')
-    if (this.closed || contents.isDestroyed() || !selector ||
-        !selectionQuestionConversation(this.platform.id, contents.getURL())) return false
+    if (this.closed || contents.isDestroyed() || !selector) return false
+    const url = contents.getURL()
+    if (!selectionQuestionConversation(this.platform.id, url) &&
+        !(this.platform.id === 'aistudio' && isQuestionChatHome(this.platform.id, url))) return false
     return questionPageCall<boolean>(contents,
       `Array.from(document.querySelectorAll(${JSON.stringify(selector)})).some(button => button.getClientRects().length > 0)`, 2500)
       .catch(() => false)
@@ -224,6 +226,8 @@ export class QuestionChat {
         ? '已尝试发送，尚未确认附件和问题均已收到。请检查下方聊天，系统不会重复提交。'
         : result === 'unsupported-file-type'
           ? `${this.platform.label} 当前上传入口不接受 Markdown 文件。文件已保留，可打开检查；本次未自动发送问题。`
+          : result === 'attachment-approval-required'
+            ? `${this.platform.label} 需要确认附件上传。请在下方完成确认，再使用“定位文件”和“复制提问”手动发送。`
           : '附件和问题未能自动发送。请检查下方聊天；可用“定位文件”手动上传 Markdown，并用“复制提问”补充问题。')
     } catch {
       if (!this.closed && this.attempted) this.fail('send-interrupted', '发送时页面发生变化，请检查聊天是否已收到问题；系统不会重复发送。')

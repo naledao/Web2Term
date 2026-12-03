@@ -185,7 +185,7 @@ test('actual runtime question handling continues during global emergency for non
   const f = fixture(t), observed = [], owners = [], cancelled = []
   const Subject = actualClass('../src/main/session-runtime.ts', 'SessionRuntime', ['recordTaskQuestion'])
   const subject = Object.assign(new Subject(), { id: f.first.sessionId, disposed: false, active: true, taskEnded: false, activePlatformId: 'deepseek',
-    embeds: new Map([['deepseek', { platform: { conversationIdFromPath: () => 'chat-a' }, embed: {
+    embeds: new Map([['deepseek', { embed: { conversationIdAtPath: () => 'chat-a',
       getComputerUsePageEpoch: () => 'document-a', setTaskQuestionContext: (...args) => owners.push(args) } }]]),
     getComputerUseCapability: () => ({ scopeSupported: true, computerUseEnabled: true }), syncAutonomousTask: (...args) => f.coordinator.context(...args),
     taskCoordinator: f.coordinator, taskProgression: { cancel: () => { cancelled.push(true); f.loop.cancel() } },

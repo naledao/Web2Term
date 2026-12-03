@@ -16,7 +16,7 @@ function moduleAt(path, dependencies = {}) {
   return exports
 }
 const shared = moduleAt('../src/shared/focus-chat.ts')
-const { CHATGPT_PAGE, CLAUDE_PAGE, GEMINI_PAGE } = moduleAt('../src/shared/platforms.ts')
+const { AISTUDIO_PAGE, CHATGPT_PAGE, CLAUDE_PAGE, GEMINI_PAGE } = moduleAt('../src/shared/platforms.ts')
 const { dispatchFocusModelClick } = moduleAt('../src/main/focus-model-click.ts')
 const { default: Controls } = moduleAt('../src/renderer/src/components/FocusModelSettings.tsx', { 'react/jsx-runtime': jsxRuntime })
 const pagePath = '../src/main/injected/send-interceptor.js'
@@ -52,6 +52,226 @@ function automaticRead(context) {
   assert.ok(callback, 'automatic model-settings read effect')
   return new Script('(' + callback.getText(file) + ')').runInContext(context)
 }
+
+test('AI Studio reads and changes models and tools while restoring only the controls it opened', async () => {
+  const { modelSettings: rules, runSettings, composerModeControlSelector, composerModes } = AISTUDIO_PAGE.focus
+  let expanded = false, level = 'High', panelVisible = false, now = 0
+  let dialogOpen = false, toolsDialogOpen = false, category = 'Featured', model = 'gemini-4-hydrogen'
+  let categoryReadyAt = 0, closeReadyAt = 0, blockedCategory = null
+  let offscreenCategory = 'Gemma', blockAllCategories = false
+  let keepDialogOpenOnSelection = false
+  const clicks = []
+  const modelNames = new Map([
+    ['gemini-4-hydrogen', 'Gemini 4 Hydrogen'], ['gemini-4-neon', 'Gemini 4 Neon'],
+    ['gemma-fixture', 'Gemma'], ['image-fixture', 'Image']
+  ])
+  const trigger = {
+    querySelector(selector) {
+      const textContent = { [rules.modelIdSelector]: model, [rules.modelLabelSelector]: modelNames.get(model) }[selector]
+      return textContent ? { textContent } : null
+    }
+  }
+  const openSettings = {}, closeSettings = {}, closeDialog = {}
+  const categories = ['Featured', 'Gemini', 'Gemma'].map(textContent => ({
+    textContent, getAttribute: attr => attr === 'aria-selected' ? String(category === textContent) : null,
+    click() { press(this) }
+  }))
+  const clickPoint = target => {
+    if (!target) return { ok: false, detail: 'target-not-visible' }
+    if (target === blockedCategory || (categories.includes(target) && (now < categoryReadyAt || blockAllCategories)) ||
+      (target === closeDialog && now < closeReadyAt)) return { ok: false, detail: 'hit-test-missed' }
+    if (categories.includes(target) && target.textContent === offscreenCategory) return { ok: false, detail: 'target-offscreen' }
+    return { ok: true }
+  }
+  const rows = [...modelNames].map(([value, textContent]) => {
+    const title = { value, textContent }
+    return { id: 'model-carousel-row-models/' + value, title, querySelector: () => title }
+  })
+  const dialog = {
+    querySelectorAll(selector) {
+      if (selector === rules.closeMenuSelector) return [closeDialog]
+      if (selector === rules.categorySelector) return categories
+      if (selector === rules.modelOptionSelector) return category === 'Gemini' ? rows.slice(0, 2) :
+        category === 'Gemma' ? [rows[2]] : [rows[3]]
+      return []
+    }
+  }
+  const thinking = {
+    id: 'mat-select-0',
+    getAttribute: attr => attr === 'aria-expanded' ? String(expanded) : null,
+    get textContent() { return expanded ? level + ' Low Medium High Extra High' : level },
+    contains: node => node === thinking
+  }
+  const options = ['Low', 'Medium', 'High', 'Extra High'].map(textContent => ({
+    textContent, getAttribute: attr => attr === 'aria-selected' ? String(level === textContent) : null
+  }))
+  const menu = { matches: selector => selector === rules.effort.menuSelector, querySelectorAll: () => options, contains: node => options.includes(node) }
+  const switches = composerModes.map((mode, index) => ({
+    active: index === 0, textContent: '',
+    getAttribute(attr) {
+      return attr === 'aria-label' ? mode.labels.at(-1) : attr === 'aria-checked' ? String(this.active) : null
+    }
+  }))
+  const popupUrlSwitch = {
+    textContent: '',
+    getAttribute: attr => attr === 'aria-label' ? 'URL context' : switches[1].getAttribute(attr)
+  }
+  const extraSwitch = { textContent: '', getAttribute: attr => attr === 'aria-label' ? 'Code execution' : 'true' }
+  const toolsDialog = {
+    querySelectorAll: selector => selector === composerModeControlSelector ? [switches[0], popupUrlSwitch, extraSwitch] : []
+  }
+  const panel = {
+    querySelectorAll(selector) {
+      if (selector === rules.triggerSelector) return [trigger]
+      if (selector === rules.effort.triggerSelector) return model.startsWith('gemini-') ? [thinking] : []
+      if (selector === runSettings.closeSelector) return [closeSettings]
+      if (selector === composerModeControlSelector) return switches
+      return []
+    }
+  }
+  const document = {
+    activeElement: thinking, getElementById: id => expanded && id === 'mat-select-0-panel' ? menu : null,
+    querySelectorAll: selector => selector === rules.menuSelector && dialogOpen ? [dialog] :
+      selector === runSettings.toolsDialogSelector && toolsDialogOpen ? [toolsDialog] :
+      selector === runSettings.openSelector && !panelVisible && !dialogOpen ? [openSettings] : []
+  }
+  const press = target => {
+    if (target === openSettings) { clicks.push('open-settings'); panelVisible = true }
+    else if (target === closeSettings) { clicks.push('close-settings'); panelVisible = false }
+    else if (target === trigger) {
+      clicks.push('open-models'); dialogOpen = true; category = 'Featured'
+      categoryReadyAt = closeReadyAt = now + 160
+    }
+    else if (target === closeDialog) { clicks.push('close-models'); dialogOpen = false }
+    else if (categories.includes(target)) { category = target.textContent; clicks.push(category); closeReadyAt = now + 160 }
+    else if (target === popupUrlSwitch) { switches[1].active = !switches[1].active; clicks.push('URL context') }
+    else if (switches.includes(target)) { target.active = !target.active; clicks.push(target.getAttribute('aria-label')) }
+    else if (rows.some(row => row.title === target)) {
+      model = target.value; dialogOpen = keepDialogOpenOnSelection; level = 'High'; clicks.push(model)
+    }
+  }
+  const location = { pathname: rules.newChatPath }
+  const context = createContext({
+    PAGE: AISTUDIO_PAGE, document, location, focusModelCache: null, focusModeChanging: null, focusEditing: null, fileSend: null,
+    state: { taskPromptGeneration: 1, programmatic: false, awaitingReplySince: 0, pendingQuestion: false },
+    getComposer: () => dialogOpen ? null : {}, findStopButton: () => null, collapse: value => String(value ?? '').trim().replace(/\s+/g, ' '),
+    queryAll: selectors => panelVisible && !dialogOpen && selectors.includes(runSettings.panelSelector) ? [panel] : [],
+    queryFirstVisible: ([selector], root) => root.querySelectorAll(selector)[0] ?? null,
+    isVisibleElement: Boolean, controlDisabled: () => false, focusModelClickPoint: clickPoint, pressButton: press,
+    Date: { now: () => now }, setTimeout(callback, delay) { now += delay; queueMicrotask(callback) },
+    report() {
+      const { click } = context.focusModeChanging
+      queueMicrotask(() => {
+        const point = clickPoint(click.target)
+        click.dispatched = click.validate() && point.ok
+        if (!point.ok) click.detailReason = point.detail
+        if (!click.dispatched) return
+        if (click.target === thinking) {
+          clicks.push(click.dismiss ? 'dismiss' : 'open')
+          expanded = !click.dismiss
+        } else if (options.includes(click.target)) {
+          level = click.target.textContent
+          clicks.push(level)
+          expanded = false
+        } else press(click.target)
+      })
+    }
+  })
+  for (const name of ['focusAiStudioRunSettings', 'focusAiStudioControl', 'focusAiStudioToolsRoot', 'focusAiStudioModelMenu', 'focusAiStudioCategory',
+    'focusAiStudioModelOptions', 'focusAiStudioEffortOptions', 'focusModelPickerParts', 'focusModelSettingsOf',
+    'focusComposerModeMatches', 'focusComposerModeControls', 'focusComposerModesOf', 'focusAiStudioToolState']) {
+    context[name] = actual(name, context)
+  }
+  const update = actual('updateModelSettings', context, true)
+  const change = (kind, value = null) => update(kind, value, location.pathname, 'ai-studio-operation')
+  const read = await change('read')
+  assert.equal(read.outcome, 'ok')
+  assert.deepEqual(clicks, ['open-settings', 'open', 'dismiss', 'open-models', 'Gemini', 'Gemma', 'close-models', 'close-settings'])
+  assert.equal(read.settings.model, 'gemini-4-hydrogen')
+  assert.deepEqual(Array.from(read.settings.models, option => option.value), ['gemini-4-hydrogen', 'gemini-4-neon', 'gemma-fixture'])
+  assert.deepEqual(Array.from(read.settings.efforts, option => option.value), ['low', 'medium', 'high', 'extra-high'])
+  assert.equal(shared.validFocusModelSettings(read.settings), true)
+  offscreenCategory = null
+
+  clicks.length = 0
+  dialogOpen = true
+  category = 'Featured'
+  assert.equal((await change('read')).outcome, 'ok')
+  assert.equal(dialogOpen, true)
+  assert.equal(category, 'Featured')
+  dialogOpen = false
+  panelVisible = true
+  expanded = true
+  assert.equal((await change('read')).outcome, 'ok')
+  assert.deepEqual(clicks, [])
+  assert.equal(expanded, true)
+  assert.equal((await change('effort', 'extra-high')).settings.effort, 'extra-high')
+  assert.equal(expanded, false)
+
+  assert.equal((await change('model', 'gemini-4-neon')).settings.model, 'gemini-4-neon')
+  assert.equal(panelVisible, true)
+  assert.equal((await change('effort', 'extra-high')).settings.effort, 'extra-high')
+  assert.equal((await change('model', 'image-fixture')).outcome, 'unavailable')
+  panelVisible = false
+  clicks.length = 0
+  const setMode = actual('setComposerMode', context, true)
+  assert.equal(await setMode('url-context', true, location.pathname), 'ok')
+  assert.deepEqual(clicks, ['open-settings', 'Browse the url context', 'close-settings'])
+  assert.equal(context.focusAiStudioToolState().find(mode => mode.id === 'url-context')?.active, true)
+  toolsDialogOpen = true
+  clicks.length = 0
+  assert.equal(await setMode('code-execution', false, location.pathname), 'invalid')
+  assert.equal(await setMode('url-context', false, location.pathname), 'ok')
+  assert.deepEqual(clicks, ['URL context'])
+  assert.equal(toolsDialogOpen, true)
+  assert.equal(panelVisible, false)
+  const tools = context.focusAiStudioToolState()
+  assert.deepEqual(Array.from(tools, mode => mode.id), ['google-search', 'url-context'])
+  assert.equal(tools.find(mode => mode.id === 'url-context')?.active, false)
+  toolsDialogOpen = false
+
+  context.state.awaitingReplySince = 1
+  assert.equal((await change('model', 'gemma-fixture')).outcome, 'busy')
+  assert.equal(context.focusModelSettingsOf().effort, 'extra-high')
+  location.pathname = '/prompts/' + '1' + 'A'.repeat(32)
+  assert.equal(context.focusModelSettingsOf().effort, 'extra-high')
+  context.state.awaitingReplySince = 0
+  const { outcome, settings } = await change('model', 'gemma-fixture')
+  assert.equal(outcome, 'ok')
+  assert.equal(settings.model, 'gemma-fixture')
+  assert.equal(panelVisible, false)
+  assert.equal(settings.effortSupported, false)
+  assert.equal(settings.effort, null)
+  assert.equal(settings.efforts.length, 0)
+  assert.equal(shared.validFocusModelSettings(settings), true)
+
+  clicks.length = 0
+  blockedCategory = categories.find(button => button.textContent === 'Gemini')
+  const blocked = await change('model', 'gemini-4-hydrogen')
+  assert.equal(blocked.outcome, 'unavailable')
+  assert.equal(blocked.diagnostic?.detail, 'hit-test-missed')
+  assert.equal(blocked.settings.model, 'gemma-fixture')
+  assert.deepEqual(clicks, ['open-settings', 'open-models', 'close-models', 'close-settings'])
+  assert.equal(dialogOpen, false)
+  assert.equal(panelVisible, false)
+  blockedCategory = null
+  clicks.length = 0
+  keepDialogOpenOnSelection = true
+  const retried = await change('model', 'gemini-4-hydrogen')
+  assert.equal(retried.outcome, 'ok')
+  assert.equal(retried.settings.model, 'gemini-4-hydrogen')
+  assert.deepEqual(clicks, ['open-settings', 'open-models', 'Gemini', 'gemini-4-hydrogen', 'close-models', 'close-settings'])
+  assert.equal(dialogOpen, false)
+  assert.equal(panelVisible, false)
+
+  context.focusModelCache = null
+  blockAllCategories = true
+  const partial = await change('read')
+  assert.equal(partial.reason, 'model-options-missing')
+  assert.deepEqual(Array.from(partial.settings.efforts, option => option.value), ['low', 'medium', 'high', 'extra-high'])
+  assert.equal(dialogOpen, false)
+  assert.equal(panelVisible, false)
+})
 
 function geminiFixture() {
   const rules = GEMINI_PAGE.focus.modelSettings
