@@ -38,7 +38,7 @@ Windows 支持应用内检查、下载和安装更新；macOS 检查到更新后
 ### 开始使用客户端
 
 1. 从左侧“本电脑”或项目旁的 **＋** 新建对话，选择“本地终端”“SSH 连接”或“web2term”。项目可设置本机目录，项目中新建的本机会话从该目录开始。
-2. 选择 ChatGPT、DeepSeek、Gemini、Claude 或 AI Studio，切到“原始”视图登录对应账号。Gemini 和 AI Studio 使用 Google 账号。ChatGPT、DeepSeek、Gemini 和 Claude 可在专注对话顶部添加隔离账号。
+2. 选择 ChatGPT、DeepSeek、Gemini、Claude 或 AI Studio，切到“原始”视图登录对应账号。Gemini 和 AI Studio 使用 Google 账号。Google 登录受限时，可点网页上方提示条的「重新登录」。ChatGPT、DeepSeek、Gemini 和 Claude 可在专注对话顶部添加隔离账号。
 3. 在右侧“控制”页签确认 **终端模式** 和 **提示词注入** 已开启，检查终端绑定的机器和当前目录。
 4. 选择 **手动执行** 或 **自动执行**，向模型描述目标。手动模式下，待处理请求需点击“运行”或“读取”；执行结果同样会回传到模型。专注对话的消息按序进入输入框上方的 **发送队列**。
 5. 自动执行可暂停和恢复；“结束任务”停止当前模型生成、前台命令和后续自动执行。后台进程有独立生命周期，见“后台任务”。
@@ -464,7 +464,7 @@ On macOS, drag the app into Applications. The package uses **ad-hoc signing with
 ### Desktop workflow
 
 1. Use **＋** beside “本电脑” or a project to create a local, SSH, or Web2Term conversation. A project's optional local directory becomes the starting directory for new local sessions.
-2. Choose ChatGPT, DeepSeek, Gemini, Claude, or AI Studio, then switch to Original view to sign in. Gemini and AI Studio use Google accounts. ChatGPT, DeepSeek, Gemini, and Claude can add isolated accounts from the Focus view account picker.
+2. Choose ChatGPT, DeepSeek, Gemini, Claude, or AI Studio, then switch to Original view to sign in. Gemini and AI Studio use Google accounts. If Google blocks sign-in, use the sign-in retry button in the banner above the page. ChatGPT, DeepSeek, Gemini, and Claude can add isolated accounts from the Focus view account picker.
 3. In the right “控制” tab, enable terminal mode and prompt injection, then check the target machine and directory.
 4. Choose manual or automatic execution. Manual requests wait for “运行” or “读取”; both modes return results to the model. Focus-view messages flow through the serialized **send queue** docked above the composer.
 5. Pause and resume automatic execution as needed. Ending a task stops generation, the foreground command, and further automation. Background processes have their own lifecycle.

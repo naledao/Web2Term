@@ -167,6 +167,55 @@ body {
   padding: 10px;
 }
 
+.stage--with-sign-in-notice {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 8px;
+}
+
+.stage__sign-in-status {
+  flex: 1 1 280px;
+  margin: 0;
+}
+
+.stage__sign-in-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 8px 12px;
+  border: 1px solid #e8d2a9;
+  border-radius: 8px;
+  background: #fff7e8;
+  color: #694412;
+}
+
+.workspace[data-theme='dark'] .stage__sign-in-notice {
+  border-color: #6d5328;
+  background: #392c17;
+  color: #f3d7a0;
+}
+
+.stage__sign-in-retry {
+  padding: 4px 10px;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.stage__sign-in-retry:not(:disabled):hover {
+  background: rgba(210, 153, 34, .14);
+}
+
+.stage__sign-in-retry:disabled {
+  opacity: .6;
+  cursor: not-allowed;
+}
+
 /*
   The chatgpt.com WebContentsView is positioned by the main process to sit
   exactly on top of this element. Deliberately square: a native view cannot be

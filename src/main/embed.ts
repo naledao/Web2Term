@@ -2,6 +2,7 @@ import { app, BrowserWindow, WebContentsView, session, shell } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
+import { aiStudioSignInLogEnabled, logAiStudioSignInNavigation, logAiStudioSignInPage, logAiStudioSignInRequest } from './aistudio-signin-log'
 import { ContextUsageRecorder } from './context-usage-recorder'
 import type { ContextUsageEntry } from '../shared/context-usage'
 import { estimateAttachmentTokens, estimateContextText } from '../shared/focus-token-usage'
@@ -297,6 +298,7 @@ const googleAuthIdentityLogged = new Set<string>()
 function installChromeIdentity(partition: string): void {
   if (identityPatched.has(partition)) return
   identityPatched.add(partition)
+  const diagnoseSignIn = aiStudioSignInLogEnabled(partition)
 
   session.fromPartition(partition).webRequest.onBeforeSendHeaders(
     { urls: ['*://*/*'] },
@@ -367,6 +369,7 @@ function installChromeIdentity(partition: string): void {
         }
       }
 
+      if (diagnoseSignIn && googleAuth) logAiStudioSignInRequest(details, headers)
       return callback({ requestHeaders: headers })
     }
   )
@@ -709,6 +712,7 @@ export class ChatGptEmbed {
     parent.contentView.addChildView(view)
 
     const contents = view.webContents
+    const diagnoseSignIn = aiStudioSignInLogEnabled(this.platform.partition)
     // User-run, metadata-only diagnostics against THIS view, never a second Electron/page.
     // The tools file stays outside the product bundle and is loaded only by explicit dev opt-in.
     if (!app.isPackaged && process.env.WEB2TERM_HIDDEN_VIEW_DIAG === '1' && this.platform.id === 'deepseek') {
@@ -761,9 +765,10 @@ export class ChatGptEmbed {
      * sign-in steps are mostly in-page, and `/v3/signin/rejected` vs. a password or challenge
      * step is the whole answer to "was this sign-in admitted".
      */
-    const followGoogleAuthIdentity = (url: string, isSameDocument: boolean, kind: string): void => {
+    const followGoogleAuthIdentity = (url: string, isSameDocument: boolean, kind: 'navigation' | 'redirect'): void => {
       const googleAuth = isGoogleAuthUrl(url)
       if (googleAuth) {
+        if (diagnoseSignIn) logAiStudioSignInNavigation(contents.id, url, kind, isSameDocument)
         console.info(
           `[embed:${this.platform.id}] google auth ${kind}${isSameDocument ? ' (in-page)' : ''}: ${urlForLog(url)}`
         )
@@ -789,6 +794,17 @@ export class ChatGptEmbed {
     contents.on('did-redirect-navigation', (details) => {
       if (details.isMainFrame) followGoogleAuthIdentity(details.url, false, 'redirect')
     })
+
+    if (diagnoseSignIn) {
+      const recordSignInPage = (url: string, source: 'dom-ready' | 'in-page' | 'load-stopped'): void => {
+        if (isGoogleAuthUrl(url)) void logAiStudioSignInPage(contents, url, source)
+      }
+      contents.on('dom-ready', () => recordSignInPage(contents.getURL(), 'dom-ready'))
+      contents.on('did-stop-loading', () => recordSignInPage(contents.getURL(), 'load-stopped'))
+      contents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
+        if (isMainFrame) recordSignInPage(url, 'in-page')
+      })
+    }
 
     // Ordinary outbound links — a new window the page asks for — still go to the real browser.
     // Navigation the page performs ITSELF is no longer policed; see `isAllowedNavigation`.

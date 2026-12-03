@@ -103,6 +103,11 @@ const INITIAL_EMBED_STATE: EmbedState = {
   botCheckSince: null
 }
 
+function isGoogleSignInRejected(url: string): boolean {
+  const page = URL.parse(url)
+  return page?.origin === 'https://accounts.google.com' && /^\/(?:v\d+\/)?signin\/rejected\/?$/.test(page.pathname)
+}
+
 // A stable empty transcript keeps the memoized focus view from re-rendering while loading.
 const EMPTY_MESSAGES: ConversationMessage[] = []
 const PANEL_MIN_WIDTH = 380
@@ -2013,7 +2018,7 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
     const accounts = await window.api.setPlatformAccountQuota(targetPlatform, id, hasQuota)
     setPlatformAccounts(current => ({ ...current, [targetPlatform]: accounts }))
   }, [focusOwner.platformId])
-  const focusNewChat = useCallback(() => window.api.sendEmbedCommand('home'), [])
+  const openPlatformHome = useCallback(() => window.api.sendEmbedCommand('home'), [])
   const focusQuestion = useCallback(() => setQuestionMinimized(false), [])
   const focusOriginal = useCallback(() => selectChatView('original'), [selectChatView])
   const focusOpenTerminal = useCallback(() => { setPanelTab('terminal'); setPanelCollapsed(false) }, [])
@@ -2032,6 +2037,7 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
     !(pendingQuestion && !questionMinimized && questionDialogVisible)
   const chatSurfaceVisible = !settingsOpen && !sshDialogOpen && !terminalModalOpen && !pdfPreview && !sshTextEditor && !imagePreview && !globalModalOpen && !promptOpen && !toolsOpen && !toolWindowOpen && !commandPreviewOpen && !remoteRipgrepVisible && !notesAccountDialog
   const nativeEmbedVisible = !placeholderToggle && !isFocusView && !leavingView && chatSurfaceVisible
+  const showGoogleSignInNotice = !showFocusView && !showLocalView && !switchingPlatform && isGoogleSignInRejected(embed.url)
   useEffect(() => {
     window.api.setEmbedVisible(nativeEmbedVisible)
     window.api.setWorkspaceSshDialogOpen(sshDialogOpen)
@@ -2540,7 +2546,7 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
           >
             {embed.isLoading ? '✕' : '⟳'}
           </button>
-          <button type="button" title={activePlatformLabel ? `回到 ${activePlatformLabel} 首页` : '回到首页'} disabled={taskRunning} onClick={() => window.api.sendEmbedCommand('home')}>
+          <button type="button" title={activePlatformLabel ? `回到 ${activePlatformLabel} 首页` : '回到首页'} disabled={taskRunning} onClick={openPlatformHome}>
             ⌂
           </button>
 
@@ -2621,7 +2627,20 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
         </div>
       </header>
 
-      <main className="stage">
+      <main className={'stage' + (showGoogleSignInNotice ? ' stage--with-sign-in-notice' : '')}>
+        <div className={showGoogleSignInNotice ? 'stage__sign-in-notice' : undefined}>
+          <p className="stage__sign-in-status" role="status">
+            {showGoogleSignInNotice ? <>
+              <strong>Google 登录受限。</strong>
+              如果重试几次仍被拒，退出并重新打开 Web2Term 后再试。
+            </> : null}
+          </p>
+          {showGoogleSignInNotice ? (
+            <button type="button" className="stage__sign-in-retry" disabled={taskRunning} onClick={openPlatformHome}>
+              重新登录
+            </button>
+          ) : null}
+        </div>
         {/*
           The main process sizes the native chatgpt.com view to cover this box
           exactly, so nothing may overlap it — a native view always paints above
@@ -2646,7 +2665,7 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
               onAccountRemove={removePlatformAccount}
               onAccountSetQuota={setPlatformAccountQuota}
               newChatDisabled={taskRunning || embed.isLoading || switchingPlatform}
-              onNewChat={focusNewChat}
+              onNewChat={openPlatformHome}
               onQuestion={focusQuestion}
               onOriginal={focusOriginal}
               onOpenTerminal={focusOpenTerminal}
@@ -2715,10 +2734,16 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
             <img className="stage__snapshot" src={embedSnapshot} alt="" aria-hidden="true" draggable={false} />
           ) : !showFocusView && !showLocalView ? (
             <div className="stage__hint">
-              <p className="stage__hint-title">正在加载 {activePlatformHost || '站点'} …</p>
-              <p className="stage__hint-sub">
-                若长时间空白，通常是 Cloudflare 人机校验或该网络无法访问 {activePlatformHost || '该站点'}。
-              </p>
+              {showGoogleSignInNotice ? (
+                <p className="stage__hint-title">Google 登录页暂未显示</p>
+              ) : (
+                <>
+                  <p className="stage__hint-title">正在加载 {activePlatformHost || '站点'} …</p>
+                  <p className="stage__hint-sub">
+                    若长时间空白，通常是 Cloudflare 人机校验或该网络无法访问 {activePlatformHost || '该站点'}。
+                  </p>
+                </>
+              )}
             </div>
           ) : null}
         </div>
