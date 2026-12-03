@@ -2740,11 +2740,22 @@
     .filter(node => isVisibleElement(node) && !controlDisabled(node) && !node.closest('[data-locked="true"]') &&
       ![...node.querySelectorAll('mat-icon')].some(icon => /^(?:lock|lock_outline|lock_filled)$/.test(icon.getAttribute('fonticon') || collapse(icon.textContent))))
     .map(node => {
-      const id = [node.getAttribute('data-test-id'), node.getAttribute('data-testid')].find(value => value?.startsWith('bard-mode-option-'))
-      return { node, value: id?.slice('bard-mode-option-'.length) || '', label: focusGeminiModelLabel(node, rules.modelLabelSelector),
-        selected: ['aria-checked', 'aria-selected'].some(attr => node.getAttribute(attr) === 'true') }
+      const prefix = 'bard-mode-option-'
+      const testIds = [node.getAttribute('data-test-id'), node.getAttribute('data-testid')]
+      const id = testIds.find(testId => testId?.startsWith(prefix) && testId.length > prefix.length)?.slice(prefix.length)
+      const selected = ['aria-checked', 'aria-selected'].some(attr => node.getAttribute(attr) === 'true')
+      if (id) {
+        const value = /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(id) && !/^upsell(?:[_-]|$)/i.test(id) ? id : ''
+        return { node, value, label: focusGeminiModelLabel(node, rules.modelLabelSelector), selected }
+      }
+      // Gemini tasks can put an empty ID on a selectable row. Its model sublabel
+      // supplies a local key in a namespace separate from native model IDs.
+      const label = collapse(node.querySelector(rules.modelLabelSelector)?.textContent)
+      const key = 'label:' + label.toLowerCase()
+      const value = testIds.includes(prefix) && key.length <= 80 && /^[a-z0-9][a-z0-9 ._()+:/-]*$/i.test(label) ? key : ''
+      return { node, value, label, selected }
     })
-    .filter(({ value, label }) => /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(value) && !/^upsell(?:[_-]|$)/i.test(value) && label.length > 0 && label.length <= 100)
+    .filter(({ value, label }) => value && label.length > 0 && label.length <= 100)
 
   const focusGeminiEffortParts = (menu, rules) => {
     const settings = rules.effortMenu
