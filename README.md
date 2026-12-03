@@ -82,7 +82,7 @@ flowchart LR
   - **富媒体与交互**：支持添加最多 3 个附件与粘贴图片；渲染 KaTeX 数学公式、Mermaid 图表（图表／源码切换）、HTML 代码块独立沙箱窗口“运行预览”（桌面宽度、390px 手机宽度、源码查看与重新运行，单次上限 200 万字符）；顶部显示上下文估算明细与完整提示词注入倒计时。ChatGPT 另支持内联消息编辑、单选／多题智能交互卡片、原生柱状／折线图表、引用来源浮层与原生文件预览。
 - **补充说明与提示词预览**位于右侧「控制」面板。项目内对话共享 Markdown 说明，未归属项目的对话按机器和当前目录保存（子目录不自动继承）。「账号说明」支持上传并关联，也可预览账号里的说明，选择追加或替换到草稿。保存后，关联的说明会同步到 Web2Term 账号。面板分别显示本地保存与账号同步状态，遇到版本冲突时可先预览远程内容，再决定是否覆盖本地。「查看系统提示词」展示执行环境、补充说明和自动目录。「查看工具提示词」管理常驻自动目录中的 **文件读取（`read_files`）** 和 **后台任务（`background: true`）**。
 
-AI Studio 一列标注已验证的能力。
+标为「待实测」的 Computer Use 接入仍需验证真实网页与桌面操作。
 
 | 能力 | ChatGPT | DeepSeek | Gemini | Claude | AI Studio |
 | --- | --- | --- | --- | --- | --- |
@@ -484,7 +484,7 @@ Projects group conversations and share supplementary Markdown instructions. Remo
 - **Outbound send queue & rich rendering:** The send queue shows the active send, retry reason, and numbered waiting messages (waiting user items can be edited, deleted, or pulled back with `↑` in an empty composer; active sends take a two-click cancel). Answers render KaTeX math, Mermaid diagrams (diagram/source toggle), and an isolated sandbox **HTML live preview** window (`运行预览`: desktop, 390px mobile, source view, re-run; up to 2M characters), plus context token breakdown and full-prompt injection countdown. ChatGPT also supports inline message editing, single/multi-question interactive Smart UI radio cards, native charts, citation popovers, and native file previews.
 - **Selection questions & side chats:** Side chats open a separate conversation on the same platform without executing terminal commands. Selection questions (“询问 AI”) attach context exported from locally saved messages across all four platforms.
 
-The AI Studio column lists verified capabilities.
+Computer Use integrations marked “pending live testing” still need verification with the live website and desktop apps.
 
 | Feature | ChatGPT | DeepSeek | Gemini | Claude | AI Studio |
 | --- | --- | --- | --- | --- | --- |

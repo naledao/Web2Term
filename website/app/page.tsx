@@ -326,7 +326,7 @@ export default function Home() {
         <div className="hero-copy">
           <p className="hero-overline"><span className="live-dot" /> AI × 本机与远程终端</p>
           <h1>让对话<br /><em>抵达终端。</em></h1>
-          <p className="hero-lede">{PRODUCT_NAME} 把五个平台的模型网页和专注对话、多账号管理与本机、SSH、Linux 设备上的命令执行放进同一个工作区。支持 <code>//</code> 按需技能、会话压缩与跨账号交接、SFTP 远程文本编辑、定时任务与 AI 邮件通知。在 Windows 本机会话中，还能让 ChatGPT 或 DeepSeek 通过 Computer Use 查看界面、操作桌面应用。</p>
+          <p className="hero-lede">{PRODUCT_NAME} 把五个平台的模型网页和专注对话、多账号管理与本机、SSH、Linux 设备上的命令执行放进同一个工作区。支持 <code>//</code> 按需技能、会话压缩与跨账号交接、SFTP 远程文本编辑、定时任务与 AI 邮件通知。在 Windows x64 本机会话中，可以通过 Computer Use 查看界面和操作桌面应用。</p>
           <div className="hero-actions">
             <a className="button button--primary" href={WINDOWS_DOWNLOAD_URL} download>下载 Windows 版 <DownloadIcon /></a>
             <a className="button button--secondary" href={MACOS_DOWNLOAD_URL} download>下载 macOS 版 <DownloadIcon /></a>
@@ -398,15 +398,15 @@ export default function Home() {
       <section className="computer-use section" id="computer-use" aria-labelledby="computer-use-title">
         <div className="computer-use__intro">
           <h2 id="computer-use-title">Computer Use，<br /><span>从对话到桌面。</span></h2>
-          <p className="computer-use__scope">Windows x64 · 本机会话 · ChatGPT / DeepSeek</p>
+          <p className="computer-use__scope">Windows x64 · 本机会话</p>
           <p>把需要操作界面的步骤也交给模型。它可以发现和启动应用，查看真实窗口，再执行点击、输入、滚动或拖拽。截图与操作回执回到同一段对话，无需额外的视觉模型 API Key。</p>
           <ol className="computer-use__setup" aria-label="开启 Computer Use">
-            <li><strong>打开本机会话</strong><span>选择 ChatGPT 或 DeepSeek，登录网页账号，并在右侧「控制」保持终端模式与提示词注入开启。</span></li>
+            <li><strong>打开本机会话</strong><span>选择模型平台并登录，在右侧「控制」开启终端模式与提示词注入。Gemini 需在首条消息前选择「对话」。Google AI Studio 需关闭「Structured outputs」并选择接受图片的模型。</span></li>
             <li><strong>在专注对话选择「电脑操作」技能</strong><span>新本机会话默认启用电脑操作；输入 <code>//</code> 选择「电脑操作」加入本次任务，点标签上的滑杆可按对话开关或设置回传间隔。</span></li>
             <li><strong>描述目标，查看执行进度</strong><span>例如“打开 PowerPoint，新建一页标题为项目进度的幻灯片”。顶部居中浮层显示目标和当前动作。</span></li>
           </ol>
           <a className="text-link" href={COMPUTER_USE_GUIDE_URL} target="_blank" rel="noreferrer">阅读 Computer Use 使用说明 <ArrowIcon /></a>
-          <p className="computer-use__availability">桌面操作当前支持以上平台与本机连接。macOS、Claude、Gemini、SSH 和 Web2Term 设备连接仍使用各自已接入的终端能力。</p>
+          <p className="computer-use__availability">当前支持 ChatGPT 和 DeepSeek。Gemini「对话」模式、Claude 和 Google AI Studio 已接入，真实网页与桌面操作待实测。</p>
         </div>
         <div className="computer-use__guide">
           <figure className="computer-use__overlay-example">
@@ -597,7 +597,7 @@ export default function Home() {
           </div>
           <small>桌面端：Windows x64 / macOS arm64 · 设备工具：Linux x86_64 · 下载源：GitHub 最新 Release</small>
         </div>
-        <div className="download-terminal"><div className="download-terminal__head"><span>SESSION SETUP</span><span>工作区入口</span></div><dl className="download-environments"><div><dt>本机终端</dt><dd>Windows · PowerShell / macOS · zsh</dd></div><div><dt>Computer Use</dt><dd>Windows x64 · ChatGPT / DeepSeek · 本机</dd></div><div><dt>本机远程终端</dt><dd>Windows · PowerShell · ConPTY</dd></div><div><dt>远程连接与编辑</dt><dd>SSH（含 SFTP 文本编辑）/ web2term</dd></div><div><dt>工具箱</dt><dd>Git / MySQL / Redis / Nacos</dd></div><div><dt>模型平台</dt><dd>{modelPlatforms.map((model) => model.name).join(' / ')}</dd></div></dl></div>
+        <div className="download-terminal"><div className="download-terminal__head"><span>SESSION SETUP</span><span>工作区入口</span></div><dl className="download-environments"><div><dt>本机终端</dt><dd>Windows · PowerShell / macOS · zsh</dd></div><div><dt>Computer Use</dt><dd>Windows x64 · 本机会话</dd></div><div><dt>本机远程终端</dt><dd>Windows · PowerShell · ConPTY</dd></div><div><dt>远程连接与编辑</dt><dd>SSH（含 SFTP 文本编辑）/ web2term</dd></div><div><dt>工具箱</dt><dd>Git / MySQL / Redis / Nacos</dd></div><div><dt>模型平台</dt><dd>{modelPlatforms.map((model) => model.name).join(' / ')}</dd></div></dl></div>
       </section>
 
       <footer className="site-footer">
