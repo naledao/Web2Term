@@ -535,6 +535,7 @@ export class ChatGptEmbed {
   private botCheckTimer: NodeJS.Timeout | null = null
   /** The current temporary chat's id (`ChatPlatform.ephemeralChat`), read from the page. */
   private ephemeralConversationId: string | null = null
+  private sampleEphemeralChat: (() => Promise<void>) | null = null
   private ephemeralTimer: NodeJS.Timeout | null = null
   private lastSyncAt = 0
   private lastVisibleHistorySyncAt = 0
@@ -2532,8 +2533,8 @@ export class ChatGptEmbed {
     if (!rules || this.ephemeralTimer !== null) return
     const pathPattern = new RegExp(rules.pathPattern)
     const script = ephemeralChatScanSource(rules)
-    let reading = false
-    this.ephemeralTimer = setInterval(() => {
+    let reading: Promise<void> | null = null
+    const sample = async (): Promise<void> => {
       if (this.liveContents() !== contents || contents.isDestroyed()) {
         this.stopEphemeralWatch()
         return
@@ -2545,9 +2546,8 @@ export class ChatGptEmbed {
         this.setEphemeralConversation(null)
         return
       }
-      if (reading) return
-      reading = true
-      void contents.executeJavaScript(script).then((raw: unknown) => {
+      if (reading) return reading
+      reading = contents.executeJavaScript(script).then((raw: unknown) => {
         if (this.liveContents() !== contents || contents.isDestroyed() ||
           this.computerPageEpoch !== epoch || contents.getURL() !== url) return
         const snapshot = raw as { marked?: unknown; firstTurnId?: unknown } | null
@@ -2555,13 +2555,17 @@ export class ChatGptEmbed {
         const id = value.startsWith(rules.turnIdPrefix) ? value.slice(rules.turnIdPrefix.length).toLowerCase() : ''
         this.setEphemeralConversation(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id) ? id : null)
       }).catch(() => { /* a navigation during the read is normal; the next tick retries */ })
-        .finally(() => { reading = false })
-    }, 1000)
+        .finally(() => { reading = null })
+      return reading
+    }
+    this.sampleEphemeralChat = sample
+    this.ephemeralTimer = setInterval(() => { void sample() }, 1000)
   }
 
   private stopEphemeralWatch(): void {
     if (this.ephemeralTimer !== null) clearInterval(this.ephemeralTimer)
     this.ephemeralTimer = null
+    this.sampleEphemeralChat = null
   }
 
   private setEphemeralConversation(id: string | null): void {
@@ -2665,6 +2669,7 @@ export class ChatGptEmbed {
   private taskActionSource(payload: InterceptorPageEvent): import('../shared/types').TaskActionSource | undefined {
     if (this.platform.page.computerUseRequests !== true || !this.computerUseRecognitionEnabled || payload.live !== true ||
       payload.taskPromptGeneration !== this.taskPromptGeneration || typeof payload.sourceSubmissionId !== 'string' ||
+      (payload.computerPageEpoch !== undefined && payload.computerPageEpoch !== this.computerPageEpoch) ||
       !/^user:[a-zA-Z0-9:-]{1,150}$/.test(payload.sourceSubmissionId)) return undefined
     try {
       const url = new URL(this.liveContents()!.getURL())
@@ -2674,7 +2679,7 @@ export class ChatGptEmbed {
     return undefined
   }
 
-  private handlePageReport(message: string): void {
+  private handlePageReport(message: string, sampledEphemeralChat = false): void {
     if (typeof message !== 'string' || !message.startsWith(INTERCEPTOR_LOG_TAG)) return
 
     let payload: InterceptorPageEvent
@@ -2682,6 +2687,23 @@ export class ChatGptEmbed {
       payload = JSON.parse(message.slice(INTERCEPTOR_LOG_TAG.length)) as InterceptorPageEvent
     } catch {
       return
+    }
+
+    // A first task reply can beat the temporary chat's periodic first-turn scan.
+    // Resolve the conversation before handling a command, question, result, or completion.
+    const sample = this.sampleEphemeralChat
+    const source = payload.event === 'question' ? payload.questionSource : payload
+    const sourceEpoch = payload.event === 'question' ? payload.questionSource?.pageEpoch : payload.computerPageEpoch
+    if (!sampledEphemeralChat && sample && payload.live === true && typeof source?.sourceSubmissionId === 'string' &&
+      sourceEpoch === this.computerPageEpoch && source.taskPromptGeneration === this.taskPromptGeneration) {
+      const page = this.allowedPagePath(this.liveContents())
+      if (page && source.pagePath === page.pathname && !this.conversationIdAtPath(page.pathname)) {
+        void sample().then(() => {
+          if (sourceEpoch === this.computerPageEpoch && source.taskPromptGeneration === this.taskPromptGeneration &&
+            this.allowedPagePath(this.liveContents())?.url === page.url) this.handlePageReport(message, true)
+        })
+        return
+      }
     }
 
     let questionAccepted: boolean | undefined
@@ -2790,6 +2812,7 @@ export class ChatGptEmbed {
           if (submission) {
             this.userSubmissions.add(submission.id)
             if (this.userSubmissions.size > 1000) this.userSubmissions.delete(this.userSubmissions.values().next().value!)
+            void this.sampleEphemeralChat?.()
           }
           if (providedImages) {
             this.focusSendImages.delete(focusSendToken!)

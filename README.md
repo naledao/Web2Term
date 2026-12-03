@@ -4,7 +4,7 @@
 
 ## 中文
 
-Web2Term 把模型网页、项目对话和本机／远程终端放进同一个桌面工作区。使用 ChatGPT、DeepSeek、Gemini、Claude 或 Google AI Studio 的网页账号描述目标，由模型提出命令，客户端执行并把真实输出、退出码和工作目录回传，继续下一步。Windows x64 本机会话还可启用 **Computer Use**，让 ChatGPT 或 DeepSeek 通过截图和键鼠动作操作桌面应用。
+Web2Term 把模型网页、项目对话和本机／远程终端放进同一个桌面工作区。使用 ChatGPT、DeepSeek、Gemini、Claude 或 Google AI Studio 的网页账号描述目标，由模型提出命令，客户端执行并把真实输出、退出码和工作目录回传，继续下一步。Windows x64 本机会话还可启用 **Computer Use**，让模型通过截图和键鼠动作操作桌面应用。
 
 五个平台都支持默认的**专注对话**视图，并保留原网页账号与登录态。ChatGPT、DeepSeek、Gemini 和 Claude 还支持**多账号管理与隔离**、**额度标记**、输入框 `//` **按需技能**、**会话压缩**、**任务交接文档导出**、**跨账号交接**、有序**发送队列**、**HTML 实时预览**、Mermaid 图表与 KaTeX 公式，并可使用**定时任务**与 **QQ 邮件通知**。SSH 会话可通过 SFTP 编辑远端文本文件。
 
@@ -93,7 +93,7 @@ AI Studio 一列标注已验证的能力。
 | 专注视图模型／思考控制 | 切换模型与推理强度 | 固定展示 + 深度思考／智能搜索开关 | 切换模型与思考等级 | 切换模型与思考强度 | — |
 | 会话压缩、交接导出与跨账号交接（`//`） | 支持 | 支持 | 支持 | 支持 | — |
 | 内联编辑、智能单选卡片、原生图表、引用浮层 | 支持 | — | — | — | — |
-| Computer Use（Windows x64 本机） | 支持 | 支持 | — | — | — |
+| Computer Use（Windows x64 本机） | 支持 | 支持 | 对话模式，待实测 | 待实测 | 待实测 |
 | 侧边聊天、选区追问（`询问 AI`） | 支持 | 支持 | 支持 | 支持 | — |
 | `read_files` 完整附件回传（本机／SSH） | 已接入 | 已接入 | 已接入，自动回传待用户验收 | 已接入 | — |
 | `background: true` 后台任务 | 支持 | 支持 | 支持 | 支持 | — |
@@ -131,11 +131,11 @@ Gemini 在会话压缩或跨账号交接后，以「任务」模式创建承接�
 
 Computer Use 让模型在对话中发现和启动应用、查看真实窗口，并执行点击、输入、按键、滚动与拖拽。截图直接作为图片发送给当前网页端模型，操作回执与后续观察回到同一段对话，无需额外配置视觉模型 API Key。
 
-**当前支持 Windows x64 上的 ChatGPT、DeepSeek 本机会话。** macOS、SSH／Web2Term 远程会话及 Claude、Gemini 尚未接入这组桌面动作；它们仍可使用原有终端能力。Windows 安装包包含桌面执行器，源码开发的构建要求见下文。
+**Computer Use 适用于 Windows x64 本机会话。** 源码已接入 ChatGPT、DeepSeek、Gemini、Claude 和 Google AI Studio。Gemini 的「对话」模式、Claude 和 AI Studio 的真实网页与桌面操作仍待实测。Windows 安装包包含桌面执行器，源码开发的构建要求见下文。
 
 #### 开启与使用
 
-1. 新建或选择一个**本机会话**，切换到 ChatGPT 或 DeepSeek 并登录模型网页。
+1. 新建或选择一个**本机会话**，登录模型网页。使用 Gemini 时，在新会话发送第一条消息前选择「对话」。使用 Google AI Studio 时，在运行设置中关闭「Structured outputs」，并选择接受图片的模型。
 2. 在右侧“控制”页签确认终端模式与提示词注入已开启。
 3. 在专注对话输入框输入 `//` 选择 **电脑操作**（新对话默认启用；需要开关或修改结果回传间隔 `0–600` 秒时，点击 `电脑操作` 标签上的滑杆图标即可）。
 4. 描述目标并发送，例如“打开 PowerPoint，新建一页标题为项目进度的幻灯片”。模型可发现应用、观察窗口，再按实际界面执行后续步骤；屏幕顶部居中任务浮层会显示目标、当前动作、步骤数与完成提示。
@@ -359,7 +359,7 @@ web2term autostart disable  # 关闭自启并停止系统服务
 | 问题 | 先检查 |
 | --- | --- |
 | 模型网页无法加载／登录 | 当前网络、网页代理、对应账号分区的登录状态；真实页面行为由用户操作确认。 |
-| Computer Use 不可用 | 是否为 Windows x64、本机会话与 ChatGPT／DeepSeek；在专注对话 `//` 选用“电脑操作”并确认标签滑杆内的开关、终端模式与提示词注入已开启，且桌面执行器就绪。 |
+| Computer Use 不可用 | 确认使用 Windows x64 本机会话，且桌面执行器就绪。在专注对话 `//` 选用“电脑操作”，确认工具开关、终端模式与提示词注入已开启。Gemini 需要选择「对话」模式。 |
 | 设备列表为空 | 两端后端地址和账号是否一致；在设备运行 `web2term status`，确认心跳已获服务端确认。 |
 | 设备在线但终端不可用 | 设备是否启用、是否被其他客户端占用、3 个终端名额是否已满，以及终端是否真正创建成功。 |
 | 数据库地址可从远端访问、客户端却连不上 | 数据库工具从客户端电脑发起连接，检查该电脑到服务的网络路径。 |
@@ -441,7 +441,7 @@ MIT
 
 ## English
 
-Web2Term brings model websites, project conversations, and local or remote terminals into one desktop workspace. Describe a goal in ChatGPT, DeepSeek, Gemini, Claude, or Google AI Studio. The client runs the model’s proposed command on the selected machine and sends the output, exit code, and working directory back to the conversation. Local Windows x64 sessions can also enable **Computer Use**, allowing ChatGPT or DeepSeek to operate desktop applications through screenshots and mouse and keyboard actions.
+Web2Term brings model websites, project conversations, and local or remote terminals into one desktop workspace. Describe a goal in ChatGPT, DeepSeek, Gemini, Claude, or Google AI Studio. The client runs the model’s proposed command on the selected machine and sends the output, exit code, and working directory back to the conversation. Local Windows x64 sessions can also enable **Computer Use**, allowing the model to operate desktop applications through screenshots and mouse and keyboard actions.
 
 All five platforms support the default **Focus conversation view** and retain their own embedded web sign-in. ChatGPT, DeepSeek, Gemini, and Claude also offer **isolated accounts with quota tracking**, **`//` on-demand skills**, **conversation compaction**, **handoff document export**, **cross-account handoff**, an **outbound send queue**, **HTML live preview**, Mermaid diagrams, and KaTeX math. These platforms support **scheduled tasks**, **QQ Mail notifications**, **managed background tasks**, and **`read_files` file attachments**. SSH sessions support **SFTP remote text editing**.
 
@@ -495,7 +495,7 @@ The AI Studio column lists verified capabilities.
 | Focus-view model / thinking controls | Model & effort | Fixed info + DeepThink / Search toggles | Model & thinking level | Model & effort | — |
 | Compaction, handoff export, account handoff (`//`) | Yes | Yes | Yes | Yes | — |
 | Inline message edit, Smart UI cards, native charts, citations | Yes | — | — | — | — |
-| Computer Use, local Windows x64 sessions | Yes | Yes | — | — | — |
+| Computer Use, local Windows x64 sessions | Yes | Yes | Chat mode, pending live testing | Pending live testing | Pending live testing |
 | Side chat & selection questions (`询问 AI`) | Yes | Yes | Yes | Yes | — |
 | Full-file attachments through `read_files`, local / SSH | Integrated | Integrated | Integrated; automatic delivery awaits user acceptance | Integrated | — |
 | Managed background commands | Yes | Yes | Yes | Yes | — |
@@ -524,9 +524,9 @@ Gemini opens the continuation chat in Tasks mode after compaction or an account 
 
 Computer Use discovers and launches applications, observes real windows, and performs clicks, text entry, key combinations, scrolling, and dragging. Screenshots are uploaded as images to the current model website; operation receipts and subsequent observations return to the same conversation. No separate vision-model API key is required.
 
-**Desktop actions currently support ChatGPT and DeepSeek in local Windows x64 sessions.** They are not available on macOS, through SSH or Web2Term device connections, or with Claude and Gemini. Existing terminal features remain available on those platforms and connections. Windows installers include the desktop helper.
+**Desktop actions are available in local Windows x64 sessions.** The source integrates ChatGPT, DeepSeek, Gemini, Claude, and Google AI Studio. Live testing is pending for Gemini Chat mode, Claude, and AI Studio. Windows installers include the desktop helper.
 
-1. Open a **local session**, select ChatGPT or DeepSeek, and sign in to the model website.
+1. Open a **local session** and sign in to the model website. In Gemini, select Chat before sending the first message. In Google AI Studio, turn off Structured outputs in Run settings and choose a model that accepts images.
 2. Enable terminal mode and prompt injection in “控制”.
 3. In Focus view, type `//` and select **电脑操作** (enabled by default for new local sessions; click the slider button on its chip to toggle per conversation or configure result delivery delay `0–600` seconds).
 4. Describe a goal, such as opening PowerPoint and creating a slide. The model can discover the application, inspect its window, and operate the current interface while the top-center desktop overlay tracks goal, current action, step count, and completion.

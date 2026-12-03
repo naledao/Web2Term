@@ -683,7 +683,8 @@
     const ignored = PAGE.computerReplyIgnoreSelectors || []
     const excluded = element => element.matches('blockquote, q, cite, script, style, button, [role="button"], svg') ||
       ignored.some(selector => element.matches(selector)) ||
-      (PAGE.assistantReplyHasSections && (element.matches(sectionExclusions) || !isVisibleElement(element))) ||
+      element.matches(sectionExclusions) ||
+      ((PAGE.assistantReplyHasSections || PAGE.computerReplyAllRoots) && !isVisibleElement(element)) ||
       (PAGE.focus?.reasoningSelectors || []).some(selector => element.matches(selector))
     const visit = element => {
       if (element.nodeType === 3) {
@@ -693,16 +694,18 @@
       if (element.nodeType !== 1 || excluded(element)) return ''
       if (element.tagName === 'PRE') {
         const code = element.querySelector('code')
+        if (code && excluded(code)) return ''
         return '\n' + (code ? code.textContent : [...element.childNodes].map(visit).join('')) + '\n'
       }
       return '\n' + [...element.childNodes].map(visit).join('') + '\n'
     }
     const read = element => normalizeDsmlToolCalls(visit(element).trim())
-    if (!PAGE.assistantReplyHasSections) return root ? read(root) : ''
+    if (!PAGE.assistantReplyHasSections && !PAGE.computerReplyAllRoots) return root ? read(root) : ''
     // Claude's later visible answer sections can follow a separate narration block.
     const nonAnswer = ['blockquote', 'q', 'cite', sectionExclusions, ...ignored, ...(PAGE.focus?.reasoningSelectors || [])].join(', ')
     const sections = selectors.map(selector => [...node.querySelectorAll(selector)].filter(section =>
       isVisibleElement(section) && !section.closest(nonAnswer))).find(matches => matches.length > 0) || []
+    if (PAGE.computerReplyAllRoots) return sections.map(read).filter(Boolean).join('\n')
     if (!sections.length) {
       return !root && (PAGE.assistantRoleSelectors || []).some(selector => node.matches(selector)) ? read(node) : ''
     }
@@ -4974,7 +4977,8 @@
     // provenance here would bypass its busy/delivery gate as an ordinary command.
     if (PAGE.computerUseRequests !== true || !computerWaitCurrent(wait, true) || !computerTurnIsNew(node, wait)) return {}
     wait.reported = true
-    return { sourceSubmissionId: wait.sourceSubmissionId, taskPromptGeneration: wait.generation, pagePath: wait.path }
+    return { sourceSubmissionId: wait.sourceSubmissionId, taskPromptGeneration: wait.generation, pagePath: wait.path,
+      computerPageEpoch: wait.pageEpoch }
   }
   const checkComputerRequest = (node, messageId) => {
     if (PAGE.computerUseRequests !== true) return false
@@ -6288,8 +6292,8 @@
         return
       }
       state.lastCommandMessageId = messageId
-      const provenance = legacyTaskSource(node)
-      const taskSource = provenance.sourceSubmissionId ? { ...provenance, pageEpoch: computerPageEpoch } : null
+      const { sourceSubmissionId, taskPromptGeneration, pagePath, computerPageEpoch: pageEpoch } = legacyTaskSource(node)
+      const taskSource = sourceSubmissionId ? { sourceSubmissionId, taskPromptGeneration, pagePath, pageEpoch } : null
       setReplyWaiting(0, 'question-detected', messageId)
       state.pendingQuestion = { messageId, ...question, taskSource }
       report({ event: 'question', messageId, ...question, live: true, questionSource: taskSource })
@@ -7126,7 +7130,7 @@
       // markup, so their original bytes no longer occur in the submitted turn.
       // Correlate the human text, new user turn, attachments and cleared draft;
       // comparing the skill prefix strands an already-sent message as "confirming".
-      const captionToMatch = fileSend.focus ? userTextOf(fileSend.focus.text) : fileSend.caption
+      const captionToMatch = fileSend.focus ? userTextOf(fileSend.focus.text) : fileSend.computer?.caption ?? fileSend.caption
       const expectedCaption = captionToMatch ? captionToMatch.replace(/\s+/g, '') : ''
       // ChatGPT folds a long user message (… 显示更多) and keeps only its start in the DOM
       // (2026-10-27: an 11043-character result was sent but never confirmed). Its opening
@@ -7162,9 +7166,9 @@
       // never rendered inside the 10 s window, so a sent message was reported as unconfirmed). Once the caption
       // is in a new turn and the draft is empty, the message was submitted; resending would duplicate it. After
       // that state holds for FILE_RENDER_GRACE_MS, confirm it and flag the attachments as not yet visible.
-      // The fallback needs a caption to identify the turn: an attachment-only send keeps the strict check alone.
+      // A desktop step needs the observation image in the conversation before authorizing the next action.
       const turnSent = !fileSend.edited && draftCleared && newTurnSeen && captionSeen
-      const captionedTurnSent = turnSent && !!captionToMatch
+      const captionedTurnSent = turnSent && !!captionToMatch && !fileSend.computer
       if (captionedTurnSent && !turnFilesSeen) fileSend.textSentSince ||= Date.now()
       else fileSend.textSentSince = 0
       const filesPending = !grouped && captionedTurnSent && !turnFilesSeen && !!fileSend.textSentSince && Date.now() - fileSend.textSentSince >= FILE_RENDER_GRACE_MS
@@ -7668,6 +7672,8 @@
       const composer = getComposer()
       if (!composer || !composerMatches(composer, '') || fileSend.caption) return false
       const text = normalizeLineEndings(caption)
+      // A rendered prompt can lose Markdown fence delimiters. Match the result itself on the sent turn.
+      if (fileSend.computer) fileSend.computer.caption = text
       const injection = userPromptInjection(false, true, true)
       fileSend.resultInjection = injection
       fileSend.resultScope = { generation: state.taskPromptGeneration, path: location.pathname }
@@ -7835,7 +7841,7 @@
         // read/write path decides from the ELEMENT (see readComposer), so a site that
         // changes its composer still works without a descriptor update.
         const { composerKind: _kind, ...selectors } = config.page
-        PAGE = { ...PAGE, computerUseRequests: false, computerPositionUserBoundary: false, computerReplyIgnoreSelectors: [], conversationPathPattern: '', newChatPathPattern: '', ignoreHiddenReplyNodes: false, assistantRoleSelectors: [], replyStreamingAttribute: '', messageIdAttrs: [], disabledControlSelectors: [], conversationLinkSelectors: [], syncVisibleConversationLinks: false, continueButtonLabels: [], stoppedReplyLabels: [], replyError: null, failedReplyRetry: null, focus: null, nativeEdit: null, answerCharts: null, fileTurnPositionAttr: '', fileTurnPositionSelector: '', fileAssistantSelectors: [], fileUserTurnSelector: '', fileUserTurnFallbackSelector: '', fileUserTurnKeyAttr: '', fileUserTurnIdAttr: '', fileImagesMayUseNames: false, fileDuplicateNameSuffix: false, fileSplitNameCards: false, fileAttachmentCardSelector: '', fileDraftCardSelector: '', fileDraftIgnoreSelector: '', fileDraftImageSelector: '', fileSentImageSelector: '', fileDraftNameReferenceAttribute: '', fileUploadProgressSelector: '', fileComposerRootSelector: '', fileUploadMenuSelectors: [], fileLocalUploadSelector: '', fileLocalUploadLabels: [],
+        PAGE = { ...PAGE, computerUseRequests: false, computerPositionUserBoundary: false, computerReplyIgnoreSelectors: [], computerReplyAllRoots: false, conversationPathPattern: '', newChatPathPattern: '', ignoreHiddenReplyNodes: false, assistantRoleSelectors: [], replyStreamingAttribute: '', messageIdAttrs: [], disabledControlSelectors: [], conversationLinkSelectors: [], syncVisibleConversationLinks: false, continueButtonLabels: [], stoppedReplyLabels: [], replyError: null, failedReplyRetry: null, focus: null, nativeEdit: null, answerCharts: null, fileTurnPositionAttr: '', fileTurnPositionSelector: '', fileAssistantSelectors: [], fileUserTurnSelector: '', fileUserTurnFallbackSelector: '', fileUserTurnKeyAttr: '', fileUserTurnIdAttr: '', fileImagesMayUseNames: false, fileDuplicateNameSuffix: false, fileSplitNameCards: false, fileAttachmentCardSelector: '', fileDraftCardSelector: '', fileDraftIgnoreSelector: '', fileDraftImageSelector: '', fileSentImageSelector: '', fileDraftNameReferenceAttribute: '', fileUploadProgressSelector: '', fileComposerRootSelector: '', fileUploadMenuSelectors: [], fileLocalUploadSelector: '', fileLocalUploadLabels: [],
           fileGroupedUserTurns: null, fileApprovalDialogSelector: '',
           assistantReplyHasSections: false, assistantReplyAnnouncementPrefix: '', assistantThinkingPrefixPattern: '', assistantThinkingStatusPattern: '', ...selectors }
         assistantThinkingPrefix = selectors.assistantThinkingPrefixPattern ? new RegExp(selectors.assistantThinkingPrefixPattern) : null

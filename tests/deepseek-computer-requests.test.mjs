@@ -63,7 +63,11 @@ class ElementFixture {
   scrollIntoView() {}
   matches(selector) {
     if (selector.includes(',')) return selector.split(',').some(part => this.matches(part.trim()))
-    if (/^[a-z]+$/i.test(selector)) return this.tagName.toLowerCase() === selector.toLowerCase()
+    const has = /^([\w-]+)((?::has\([^()]+\))+)$/.exec(selector)
+    if (has) return this.matches(has[1]) && [...has[2].matchAll(/:has\(([^()]+)\)/g)].every(([, child]) => this.querySelector(child))
+    const child = selector.split(' > ')
+    if (child.length === 2) return this.matches(child[1]) && !!this.parentElement?.matches(child[0])
+    if (/^[a-z][\w-]*$/i.test(selector)) return this.tagName.toLowerCase() === selector.toLowerCase()
     if (/^\.[\w-]+$/.test(selector)) return this.className.split(/\s+/).includes(selector.slice(1))
     const match = /^(\w+)?\[([\w-]+)(?:([*^$]?=)"([^"]*)")?\]$/.exec(selector)
     if (!match || (match[1] && this.tagName.toLowerCase() !== match[1])) return false
@@ -166,6 +170,7 @@ test('legacy task provenance survives updates of a claimed reply without admitti
   const reply = turn('2', code('{"command":"prepare report","description":"prepare"}')); f.replace([reply])
   const source = f.helpers.legacyTaskSource(reply)
   assert.equal(source.sourceSubmissionId, submission); assert.equal(source.taskPromptGeneration, 3); assert.equal(source.pagePath, f.location.pathname)
+  assert.equal(source.computerPageEpoch, 'document-a')
   assert.equal(f.helpers.legacyTaskSource(reply).sourceSubmissionId, submission)
   f.location.pathname = '/a/chat/s/other-chat'
   assert.deepEqual(Object.keys(f.helpers.legacyTaskSource(reply)), [])
@@ -204,6 +209,92 @@ test('a message id takes precedence over its virtual position, which otherwise c
     const next = row(messageIdAttr ? '3' : '4', 'new-id')
     f.replace([before, next])
     assert.equal(f.helpers.legacyTaskSource(next.childNodes[0]).sourceSubmissionId, submission)
+  }
+})
+
+test('Gemini recognizes a new reply from /app and a fresh response after the result', () => {
+  const f = pageFixture([], platforms.GEMINI_PAGE)
+  f.location.pathname = '/app'
+  const submission = f.confirm()
+  f.location.pathname = '/app/0123456789abcdef'
+  const reply = (id, content) => element('model-response', {}, [element('message-content', { id }, content)])
+  const first = reply('message-content-id-r_first', [element('button', {}, '复制代码'), code(requestJson)])
+  f.replace([first])
+  f.settle()
+  assert.equal(f.requests().length, 1)
+  assert.equal(f.requests()[0].sourceSubmissionId, submission)
+  assert.equal(f.requests()[0].pagePath, f.location.pathname)
+  assert.equal(f.requests()[0].rawJson, requestJson)
+
+  f.result()
+  f.settle()
+  assert.equal(f.requests().length, 1)
+  f.replace([first, reply('message-content-id-r_next', code(requestJson))])
+  f.settle()
+  assert.equal(f.requests().length, 2)
+  assert.equal(f.requests()[1].sourceSubmissionId, submission)
+  assert.notEqual(f.requests()[1].messageId, f.requests()[0].messageId)
+})
+
+test('Claude takes the last answer section only after the current user row', () => {
+  const f = pageFixture([], platforms.CLAUDE_PAGE)
+  const row = (position, message) => element('div', { 'data-testid': 'transcript-row', 'data-rs-index': position }, message)
+  const user = (position, message) => row(position, element('div', { 'data-testid': 'user-message' }, message))
+  const assistant = (position, content) => row(position, element('div', { 'data-testid': 'assistant-message' }, content))
+  const section = content => element('div', { 'data-perf-reply-text': '' }, content)
+  f.location.pathname = '/new'
+  const submission = f.confirm()
+  f.location.pathname = '/chat/01234567-89ab-cdef-0123-456789abcdef'
+  const before = user('2', '当前请求')
+  const old = assistant('1', code(requestJson))
+  f.replace([old, before])
+  f.settle()
+  assert.equal(f.requests().length, 0)
+  const first = assistant('3', [section('我先检查当前窗口。'), section(code(requestJson))])
+  f.replace([old, before, first])
+  f.settle()
+  assert.equal(f.requests().length, 1)
+  assert.equal(f.requests()[0].sourceSubmissionId, submission)
+  assert.equal(f.requests()[0].rawJson, requestJson)
+
+  f.result()
+  f.replace([old, before, first, user('4', '检查结果'), assistant('5', [
+    element('span', { class: 'sr-only' }, 'Claude responded:'), code(requestJson)
+  ])])
+  f.settle()
+  assert.equal(f.requests().length, 2)
+  assert.equal(f.requests()[1].rawJson, requestJson)
+
+  f.result()
+  f.replace([old, before, first, user('6', '检查结果'), assistant('7', [section(code(requestJson)), section(code(requestJson))])])
+  f.settle()
+  assert.equal(f.requests().length, 3)
+  assert.equal(f.requests()[2].computerIssue, 'ambiguous-request')
+})
+
+test('AI Studio handles saved and temporary first replies and checks all visible answer chunks', () => {
+  const home = '/prompts/new_chat'
+  const reply = (id, ...content) => element('ms-chat-turn', { id }, [element('div', { 'data-turn-role': 'Model' },
+    content.map(chunk => element('ms-prompt-chunk', {}, element('ms-text-chunk', {}, chunk))))])
+  const header = element('mat-expansion-panel-header', { role: 'button' }, 'Download Copy Collapse')
+  for (const path of [home, '/prompts/' + 'a'.repeat(33)]) {
+    const f = pageFixture([], platforms.AISTUDIO_PAGE)
+    f.location.pathname = home
+    const submission = f.confirm()
+    f.location.pathname = path
+    f.replace([reply('turn-current', [header, code(requestJson)])])
+    f.settle()
+    assert.equal(f.requests().length, 1, path)
+    assert.equal(f.requests()[0].pagePath, path)
+    assert.equal(f.requests()[0].sourceSubmissionId, submission)
+    assert.equal(f.requests()[0].rawJson, requestJson)
+    const first = reply('turn-current', code(requestJson))
+    f.replace([first])
+    f.result()
+    f.replace([first, reply('turn-next', '另一个可见正文块', code(requestJson))])
+    f.settle()
+    assert.equal(f.requests().length, 2)
+    assert.equal(f.requests()[1].computerIssue, 'ambiguous-request')
   }
 })
 
@@ -682,7 +773,7 @@ const Runtime = actualClass('../src/main/session-runtime.ts', 'SessionRuntime', 
   }).supportsComputerUsePlatform,
   taskPresentationLease: load('../src/shared/task-presentation.ts').taskPresentationLease
 })
-const Embed = actualClass('../src/main/embed.ts', 'ChatGptEmbed', ['handlePageReport', 'confirmInjection', 'taskActionSource', 'invalidateComputerDocument', 'getComputerUsePageEpoch',
+const Embed = actualClass('../src/main/embed.ts', 'ChatGptEmbed', ['handlePageReport', 'allowedPagePath', 'confirmInjection', 'taskActionSource', 'invalidateComputerDocument', 'getComputerUsePageEpoch',
   'endTask', 'completeTask', 'resetTaskPrompt', 'conversationIdAtPath', 'conversationIdAtUrl'], {
   randomUUID,
   setTimeout, clearTimeout,
@@ -725,7 +816,8 @@ function mainFixture(conversationId = 'chat-A') {
   runtime.taskProgression = progression
   let url = 'https://chat.deepseek.com/a/chat/s/chat-A'
   const embed = Object.assign(new Embed(), { platform: platforms.DEEPSEEK_PLATFORM, computerUseRecognitionEnabled: true,
-    taskPromptGeneration: 3, computerPageEpoch: 'document-a', liveContents: () => ({ getURL: () => url, executeJavaScript: async () => false }), interceptor: { pendingQuestion: null },
+    taskPromptGeneration: 3, computerPageEpoch: 'document-a', liveContents: () => ({ getURL: () => url, isDestroyed: () => false,
+      executeJavaScript: async () => false }), interceptor: { pendingQuestion: null },
     getInterceptorStatus: () => ({}), handlers: {
       onComputerRequest(request) { receipts.push(request); return runtime.receiveComputerUseRequest('deepseek', request) }, onInterceptor() {}
     } })
@@ -960,6 +1052,48 @@ test('a full document change rejects late events from the previous document on t
   f.embed.invalidateComputerDocument(); assert.notEqual(f.embed.getComputerUsePageEpoch(), 'document-a')
   f.report(); assert.equal(f.receipts.length, 0); assert.equal(interrupted, 1)
   assert.equal(f.coordinator.current('deepseek'), null)
+})
+
+test('the first AI Studio desktop reply can precede the temporary chat identity poll', async () => {
+  for (const navigate of [false, true]) {
+    const f = mainFixture()
+    const path = '/prompts/new_chat'
+    f.setURL('https://aistudio.google.com' + path)
+    f.embed.platform = platforms.AISTUDIO_PLATFORM
+    const accepted = []
+    f.embed.handlers.onComputerRequest = request => { accepted.push(request); return true }
+    let resolveSample
+    f.embed.sampleEphemeralChat = () => new Promise(resolve => { resolveSample = resolve })
+    f.report({ pagePath: path })
+    assert.equal(accepted.length, 0)
+    if (navigate) f.embed.computerPageEpoch = 'document-b'
+    f.embed.ephemeralConversationId = '01234567-89ab-cdef-0123-456789abcdef'
+    resolveSample()
+    await Promise.resolve()
+    assert.equal(accepted.length, navigate ? 0 : 1)
+  }
+})
+
+test('AI Studio waits for the temporary chat identity before routing a first terminal command', async () => {
+  for (const boundary of ['current', 'new-generation', 'different-page']) {
+    const f = mainFixture()
+    const path = '/prompts/new_chat'
+    f.embed.platform = platforms.AISTUDIO_PLATFORM
+    f.setURL('https://aistudio.google.com' + path)
+    const accepted = []
+    f.embed.handlers.onCommand = command => accepted.push(command)
+    let resolveSample
+    f.embed.sampleEphemeralChat = () => new Promise(resolve => { resolveSample = resolve })
+    f.report({ event: 'command', messageId: 'reply-1', pagePath: path, command: 'Get-Location' })
+    assert.equal(accepted.length, 0)
+    if (boundary === 'new-generation') f.embed.taskPromptGeneration = 4
+    if (boundary === 'different-page') f.setURL('https://aistudio.google.com/prompts/' + 'a'.repeat(33))
+    f.embed.ephemeralConversationId = '01234567-89ab-cdef-0123-456789abcdef'
+    resolveSample()
+    await Promise.resolve()
+    assert.equal(accepted.length, boundary === 'current' ? 1 : 0)
+    if (boundary === 'current') assert.equal(accepted[0].taskSource.sourceSubmissionId, f.event.sourceSubmissionId)
+  }
 })
 
 test('the bridge rejects stale generations, routes, origins, history events and oversized data', () => {

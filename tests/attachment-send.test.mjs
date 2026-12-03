@@ -121,6 +121,8 @@ const token = 'files-offline-regression'
 
 function fixture(files = requestedFiles, pageOverrides = {}, composerTag = 'div', inputAccept = '', startPath = '/c/offline-fixture') {
   const location = { pathname: startPath }
+  let now = Date.now()
+  class Clock extends Date { static now() { return now } }
   const composer = element(composerTag, composerTag === 'textarea' ? { placeholder: '发送消息' } : { contenteditable: 'true', role: 'textbox' })
   const cards = element('div')
   const add = element('button', { 'aria-label': '添加文件等内容' })
@@ -145,7 +147,7 @@ function fixture(files = requestedFiles, pageOverrides = {}, composerTag = 'div'
   }
   const window = { getSelection: () => ({ removeAllRanges() {}, addRange() {} }) }
   new Script(interceptorSource).runInNewContext({
-    window, document, location,
+    window, document, location, Date: Clock,
     Element: ElementFixture, HTMLInputElement: ElementFixture, HTMLTextAreaElement: ElementFixture,
     Node: { ELEMENT_NODE: 1, TEXT_NODE: 3, DOCUMENT_POSITION_FOLLOWING: 4, DOCUMENT_POSITION_PRECEDING: 2 },
     MouseEvent: class { constructor(type) { this.type = type } },
@@ -162,6 +164,7 @@ function fixture(files = requestedFiles, pageOverrides = {}, composerTag = 'div'
   controller.fileSelectionApplied(token)
   return {
     controller, composer, cards, send, root, body, document, reports, input,
+    advanceTime(ms) { now += ms },
     navigate(path) { location.pathname = path },
     render(names, attributes = []) {
       cards.replaceChildren(...names.map((name, index) => element('div', { 'data-fixture-card': '' }, [
@@ -199,6 +202,68 @@ const studioFixture = () => fixture(studioFiles, { ...platformExports.AISTUDIO_P
   'textarea', 'image/jpeg,.md,.ts', '/prompts/new_chat')
 const studioChunk = (id, tag, content = '') => element('ms-prompt-chunk', { id }, [element(tag, {}, content)])
 const studioTurn = (id, role, chunks) => element('ms-chat-turn', { id }, [element('div', { 'data-turn-role': role }, chunks)])
+
+test('desktop screenshot acknowledgements on Gemini, Claude and AI Studio require both the result and the image', () => {
+  const file = { fileName: 'observation.png', mimeType: 'image/png', sizeBytes: 2048 }
+  const computerToken = 'computer-image:img_observation'
+  const caption = '{"type":"computer_result","action":"observe","next_step_token":"next"}'
+  const prefix = '【工作协议】\n```text\n工具结果回传\n```\n'
+  const makeGeminiRow = (attrs, content) => element('div', { class: 'conversation-container', ...attrs }, element('user-query', {}, content))
+  const makeClaudeRow = (position, content) => element('div', { 'data-testid': 'transcript-row', 'data-rs-index': position },
+    element('div', { class: 'group/message-row ms-auto' }, content))
+  const scenarios = [
+    {
+      page: platformExports.GEMINI_PAGE, path: '/app/0123456789abcdef', draft: element('uploader-file-preview', {}, file.fileName),
+      previous: makeGeminiRow({ id: 'previous-turn' }, '打开记事本'),
+      sent: (text, hasImage) => [makeGeminiRow({}, [element('p', {}, text), ...(hasImage ? [element('user-query-file-preview', {},
+        Object.assign(element('img', { 'data-test-id': 'uploaded-img' }), { src: 'blob:observation' }))] : [])])]
+    },
+    {
+      page: platformExports.CLAUDE_PAGE, path: '/chat/01234567-89ab-cdef-0123-456789abcdef',
+      draft: element('div', { 'data-testid': 'file-thumbnail' }, file.fileName),
+      previous: makeClaudeRow('0', element('div', { 'data-testid': 'user-message' }, '打开记事本')),
+      sent: (text, hasImage) => [makeClaudeRow('1', [element('div', { 'data-testid': 'user-message' }, text),
+        ...(hasImage ? [element('div', { 'data-testid': 'file-thumbnail' }, file.fileName)] : [])])]
+    },
+    {
+      page: platformExports.AISTUDIO_PAGE, path: '/prompts/new_chat', composerTag: 'textarea', draft: element('ms-prompt-media', {}, file.fileName),
+      previous: studioTurn('turn-old', 'User', [studioChunk('old-caption', 'ms-text-chunk', '打开记事本')]),
+      sent: (text, hasImage) => [
+        ...(hasImage ? [studioTurn('turn-image', 'User', [studioChunk('observation-image', 'ms-image-chunk')])] : []),
+        studioTurn('turn-caption', 'User', [studioChunk('observation-caption', 'ms-text-chunk', text)])
+      ]
+    }
+  ]
+  for (const { page, path, draft, previous, sent, composerTag } of scenarios) {
+    const app = fixture([file], { ...page, sendButtonSelectors: ['button[aria-label="发送"]'] }, composerTag, 'image/png', path)
+    app.controller.releaseFileSend(token)
+    app.controller.configure({ computerUseEnabled: true, taskPromptGeneration: 3, prefix,
+      promptInjectionEnabled: true, injectionMode: 'delta', injectionReason: 'changed', injectionPlanToken: 'task-3' })
+    app.body.replaceChildren(previous, app.root)
+    assert.equal(app.controller.beginComputerFileSend(computerToken, [file], { path, generation: 3 }), 'ok', path)
+    app.controller.fileSelectionApplied(computerToken)
+    app.cards.replaceChildren(draft)
+    assert.equal(app.controller.prepareFileSendCaption(computerToken, caption), true, path)
+    assert.ok(app.composer.textContent.includes('```text'), path)
+    const rendered = app.composer.textContent.replace(/```(?:text)?/g, '')
+    app.send.onClick = () => {
+      app.composer.replaceChildren()
+      app.cards.replaceChildren()
+      app.body.replaceChildren(previous, ...sent(rendered, false), app.root)
+    }
+    assert.equal(app.controller.submitFileSend(computerToken), true, path)
+    assert.equal(app.controller.fileSendStatus(computerToken).status, 'confirming', path)
+    app.advanceTime(5000)
+    assert.equal(app.controller.fileSendStatus(computerToken).status, 'confirming', path)
+    app.body.replaceChildren(previous, ...sent(rendered.replace(caption, '不同的结果'), true), app.root)
+    assert.equal(app.controller.fileSendStatus(computerToken).status, 'confirming', path)
+    app.body.replaceChildren(previous, ...sent(rendered, true), app.root)
+    assert.equal(app.controller.fileSendStatus(computerToken).status, 'sent', path)
+    assert.equal(app.controller.fileSendStatus(computerToken).status, 'sent', path)
+    assert.equal(app.send.clicks, 1, path)
+    assert.equal(app.reports.filter(event => event.event === 'sent-raw' && event.attachmentKind === 'computer').length, 1, path)
+  }
+})
 
 test('AI Studio confirms split attachment rows and their next caption once', () => {
   const app = studioFixture()

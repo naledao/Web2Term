@@ -310,17 +310,18 @@ test('legacy Claude completion headings and their reply markers are hidden toget
 
 test('Claude toolbar timestamps are removed from the end of a captured reply', () => {
   const body = '【任务完成】\n\n正文里引用 just now。\n\n```text\njust now\n```'
-  for (const timestamp of ['just now', '2 minutes ago', 'about an hour ago']) {
-    const captured = body + '\n\n' + timestamp
+  for (const footer of ['just now', '2 minutes ago', 'about an hour ago', 'just nowjust now', '2 minutes ago 2 minutes ago']) {
+    const captured = body + '\n\n' + footer
     assert.equal(shared.cleanFocusAnswer(captured, 'claude'), body.slice('【任务完成】\n\n'.length))
-    assert.ok(shared.cleanFocusAnswer(captured, 'chatgpt').endsWith(timestamp))
+    assert.ok(shared.cleanFocusAnswer(captured, 'chatgpt').endsWith(footer))
     const listEnding = '- 改完后需要实际构建并部署验证一次。'
-    assert.equal(shared.cleanFocusAnswer(`${listEnding}\n${timestamp}`, 'claude'), listEnding)
-    assert.equal(shared.cleanFocusAnswer(`${listEnding}\n  ${timestamp}`, 'claude'), listEnding)
-    assert.equal(shared.cleanFocusAnswer(`改完后需要实际构建并部署验证一次。 ${timestamp}`, 'claude'), '改完后需要实际构建并部署验证一次。')
+    assert.equal(shared.cleanFocusAnswer(`${listEnding}\n${footer}`, 'claude'), listEnding)
+    assert.equal(shared.cleanFocusAnswer(`${listEnding}\n  ${footer}`, 'claude'), listEnding)
+    assert.equal(shared.cleanFocusAnswer(`改完后需要实际构建并部署验证一次。 ${footer}`, 'claude'), '改完后需要实际构建并部署验证一次。')
   }
   for (const text of ['just now', '发生在 just now', '正文。\n\n> just now', '正文。\n> just now', '正文。\n\n`just now`',
-    '正文。\n\n````text\n```\n\njust now', '正文。\n````text\njust now']) {
+    '正文。\n\n````text\n```\n\njust now', '正文。\n````text\njust now', '正文。\n\n> just nowjust now',
+    '正文。\n\n```text\njust nowjust now\n```', '正文。\n\n```text\njust nowjust now']) {
     assert.equal(shared.cleanFocusAnswer(text, 'claude'), text)
   }
 })
@@ -328,7 +329,7 @@ test('Claude toolbar timestamps are removed from the end of a captured reply', (
 test('Claude promotion joined to a timestamp is removed as a reply footer', () => {
   const body = '保留 **回答正文**。'
   const promotion = 'Claude works directly with your codebase'
-  for (const footer of [promotion + 'just now', promotion + ' 4 minutes ago', promotion + '\r\nabout an hour ago']) {
+  for (const footer of [promotion + 'just now', promotion + 'just nowjust now', promotion + ' 4 minutes ago', promotion + '\r\nabout an hour ago']) {
     const captured = body + '\n\n' + footer
     assert.equal(shared.cleanFocusAnswer(captured, 'claude'), body)
     assert.equal(shared.cleanFocusAnswer(captured, 'chatgpt'), captured)

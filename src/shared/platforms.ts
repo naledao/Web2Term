@@ -147,6 +147,8 @@ export interface PageAdapter {
   computerPositionUserBoundary?: boolean
   /** Measured UI chrome that must be excluded from the computer request body. */
   computerReplyIgnoreSelectors?: string[]
+  /** Read all visible answer chunks together when a page splits a single reply across siblings. */
+  computerReplyAllRoots?: boolean
   /**
    * Path of a saved conversation, as a RegExp source. A desktop task started on the new-chat page
    * (`/`) binds once to the route its first send creates; any other path change ends the wait.
@@ -1168,6 +1170,7 @@ export const DEEPSEEK_PLATFORM: ChatPlatform = {
  *     controls there must tolerate duplicates rather than assume one of each.
  */
 export const CLAUDE_PAGE: PageAdapter = {
+  computerUseRequests: true,
   conversationPathPattern: `^/chat/${CONVERSATION_ID_PATTERN}/?$`,
   newChatPathPattern: '^/new/?$',
   computerPositionUserBoundary: true,
@@ -1351,6 +1354,7 @@ export const CLAUDE_PLATFORM: ChatPlatform = {
  *     recovery in submitWithRetry is what covers it.
  */
 export const GEMINI_PAGE: PageAdapter = {
+  computerUseRequests: true,
   newChatPathPattern: '^/app/?$',
   composerKind: 'contenteditable',
   conversationPathPattern: '^/app/[0-9a-fA-F]{16}/?$',
@@ -1527,6 +1531,8 @@ const AISTUDIO_CONVERSATION_PATH = '^/prompts/[A-Za-z0-9_-]{33}/?$'
 const AISTUDIO_HISTORY_LINK = 'a.flyout-item-link[href^="/prompts/"]'
 
 export const AISTUDIO_PAGE: PageAdapter = {
+  computerUseRequests: true,
+  computerReplyAllRoots: true,
   composerKind: 'textarea',
   conversationPathPattern: AISTUDIO_CONVERSATION_PATH,
   newChatPathPattern: '^/prompts/new_chat/?$',

@@ -27,6 +27,7 @@ const persistence = load('../src/main/computer-use-settings.ts')
 const files = load('../src/shared/file-requests.ts')
 const background = load('../src/shared/background-tasks.ts', { './autonomous-task': taskContextModule })
 const types = load('../src/shared/types.ts', { './file-requests': files, './background-tasks': background })
+const { CHAT_PLATFORMS } = load('../src/shared/platforms.ts', { './types': types })
 const toolPrompts = load('../src/shared/tool-prompts.ts', { './types': types })
 const focusChat = load('../src/shared/focus-chat.ts')
 const enabled = { computerUseEnabled: true, desktopControlEnabled: true }
@@ -101,15 +102,17 @@ test('saved intent never advertises a desktop driver or actions before they are 
   assert.match(state.message, /桌面执行器尚未接入/)
 })
 
-test('only DeepSeek and ChatGPT on the Windows x64 local host are in scope', () => {
-  for (const platformId of ['deepseek', 'chatgpt']) {
+test('every built-in Windows x64 local platform recognizes requests and can upload observation images', () => {
+  assert.deepEqual([...capability.COMPUTER_USE_PLATFORM_IDS].sort(), [...CHAT_PLATFORMS].map(platform => platform.id).sort())
+  for (const { id: platformId, page } of CHAT_PLATFORMS) {
     const state = resolve(enabled, { platformId })
     assert.equal(state.scopeSupported, true, platformId)
     assert.equal(state.enabled, true, platformId)
+    assert.equal(page.computerUseRequests, true, platformId)
+    assert.equal(types.fileReadingPlatform(platformId)?.id, platformId)
+    assert.equal(types.supportsToolPrompts(platformId), true, platformId)
   }
   for (const [context, reason] of [
-    [{ platformId: 'claude' }, 'unsupported-platform'],
-    [{ platformId: 'gemini' }, 'unsupported-platform'],
     [{ platformId: 'unknown' }, 'unsupported-platform'],
     [{ hostPlatform: 'darwin' }, 'unsupported-os'],
     [{ hostPlatform: 'linux' }, 'unsupported-os'],
@@ -136,7 +139,7 @@ test('Gemini task mode exposes the mode-specific explanation and no desktop acti
   assert.equal(state.available, false)
   assert.equal(state.actions.length, 0)
   assert.match(state.message, /Gemini 任务模式.*「对话」/)
-  assert.equal(resolve(enabled, { platformId: 'gemini', geminiComposerMode: 'chat' }).reason, 'unsupported-platform')
+  assert.equal(resolve(enabled, { platformId: 'gemini', geminiComposerMode: 'chat' }).reason, 'runtime-not-ready')
 })
 
 test('both preferences must be real booleans and neither turns the other on', () => {
@@ -264,10 +267,10 @@ test('Gemini desktop capability uses the live mode and the saved mode of its cur
   })
   assert.equal(runtime.getComputerUseCapability().reason, 'gemini-task-mode')
   live = 'chat'
-  assert.equal(runtime.getComputerUseCapability().reason, 'unsupported-platform')
+  assert.equal(runtime.getComputerUseCapability().reason, 'runtime-not-ready')
   live = undefined
   accountId = 'personal'
-  assert.equal(runtime.getComputerUseCapability().reason, 'unsupported-platform')
+  assert.equal(runtime.getComputerUseCapability().reason, 'runtime-not-ready')
 })
 
 test('runtime uses the live connection and refreshes cached platform prompts without executing work', () => {

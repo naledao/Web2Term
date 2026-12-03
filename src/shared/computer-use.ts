@@ -138,7 +138,7 @@ export function normalizeComputerUsePreferences(value: unknown): ComputerUsePref
  * Sites whose page adapter recognizes desktop requests (`PageAdapter.computerUseRequests`).
  * Kept here rather than read from platforms.ts so this module stays dependency-free for the VM tests.
  */
-export const COMPUTER_USE_PLATFORM_IDS: readonly string[] = ['deepseek', 'chatgpt']
+export const COMPUTER_USE_PLATFORM_IDS: readonly string[] = ['deepseek', 'chatgpt', 'gemini', 'claude', 'aistudio']
 const PLATFORM_NAMES: Record<string, string> = {
   deepseek: 'DeepSeek', chatgpt: 'ChatGPT', gemini: 'Gemini', claude: 'Claude', aistudio: 'AI Studio'
 }
@@ -150,7 +150,7 @@ const MESSAGES: Record<ComputerUseReason, string> = {
   'emergency-stopped': '全局急停已中断 Computer Use 桌面操作；解除急停后可开始新的桌面操作。',
   'no-session': `请在 ${platformNames.join(' 或 ')} 本机会话中查看桌面能力。`,
   'remote-session': `远程会话暂不提供本机桌面控制，请使用 ${platformNames.join(' 或 ')} 本机会话。`,
-  'unsupported-platform': `桌面能力目前仅适配 ${platformNames.join(' 和 ')}，请切换到其中一个本机会话。`,
+  'unsupported-platform': `桌面能力支持 ${platformNames.join('、')}，请切换到其中一个本机会话。`,
   'unsupported-os': '桌面能力首版仅支持 Windows x64 本机环境。',
   'unsupported-arch': '当前客户端架构暂不支持桌面控制，首版仅支持 Windows x64。',
   'gemini-task-mode': 'Gemini 任务模式暂不支持电脑操作。请在新的 Gemini 对话中选择「对话」模式。',

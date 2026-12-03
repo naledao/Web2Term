@@ -521,9 +521,16 @@ export function focusOwnerKey(owner: FocusOwner): string {
   return JSON.stringify(key)
 }
 
-/** Claude can append the toolbar timestamp alone or concatenate it with a promotion. */
+const CLAUDE_REPLY_FOOTER = new RegExp(
+  /(?:(?:\r?\n[ \t]*)+|[。！？][ \t]*)(?:Claude works directly with your codebase\s*)?/.source +
+  /(?<timestamp>just now|(?:about )?(?:\d+|an?) (?:seconds?|minutes?|hours?|days?|weeks?|months?|years?) ago)/.source +
+  String.raw`(?:[ \t]*\k<timestamp>)*[ \t]*(?:\r?\n[ \t]*)*$`,
+  'i'
+)
+
+/** Claude can capture the toolbar timestamp twice or concatenate it with a promotion. */
 export function stripClaudeReplyFooter(text: string): string {
-  const footer = /(?:(?:\r?\n[ \t]*)+|[。！？][ \t]*)(?:Claude works directly with your codebase\s*)?(?:just now|(?:about )?(?:\d+|an?) (?:seconds?|minutes?|hours?|days?|weeks?|months?|years?) ago)[ \t]*(?:\r?\n[ \t]*)*$/i.exec(text)
+  const footer = CLAUDE_REPLY_FOOTER.exec(text)
   if (!footer) return text
   const cut = /^[。！？]/.test(footer[0]) ? footer.index + 1 : footer.index
   const body = text.slice(0, cut)
