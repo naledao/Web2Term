@@ -53,7 +53,7 @@ function automaticRead(context) {
   return new Script('(' + callback.getText(file) + ')').runInContext(context)
 }
 
-function geminiFixture() {
+function geminiFixture({ emptyHydrogenId = false, taskModelMenu = false } = {}) {
   const rules = GEMINI_PAGE.focus.modelSettings
   let open = false, effortOpen = false, active = '56fdd199312815e2', activeEffort = 'high', now = 0, nextHit, reject = false, requireClick = false
   let composerMode = 'chat', nativeTask = false
@@ -63,21 +63,23 @@ function geminiFixture() {
     contains(node) { return node === this }, closest: () => null, querySelector: () => null, querySelectorAll: () => [],
     getBoundingClientRect: () => ({ left, right: left + 20, top: 10, bottom: 30, width: 20, height: 20 })
   })
-  const option = (value, label, model, shortName, left, disabled = false) => {
-    const row = element({ role: 'menuitemradio', 'data-test-id': `bard-mode-option-${value}`, 'aria-disabled': String(disabled) }, label, left, 'gem-menu-item')
+  const option = (value, label, model, shortName, left, disabled = false, testId = value) => {
+    const row = element({ role: 'menuitemradio', 'data-test-id': `bard-mode-option-${testId}`, 'aria-disabled': String(disabled) }, label, left, 'gem-menu-item')
     const getAttribute = row.getAttribute
     row.getAttribute = name => name === 'aria-checked' ? String(active === value) : getAttribute(name)
     row.querySelector = selector => selector === 'gem-menu-item-content .sublabel' ? { textContent: model } : null
     return { ...row, value, shortName }
   }
   const flash = option('8c46e95b1a07cecc', '快速解答', '3.5 Flash-Lite', 'Flash Lite', 40)
-  const hydrogen = option('56fdd199312815e2', '日常帮助', '4 Hydrogen', 'Hydrogen', 70)
+  const hydrogen = option('56fdd199312815e2', '日常帮助', '4 Hydrogen', 'Hydrogen', 70, false, emptyHydrogenId ? '' : undefined)
   const pro = option('e6fa609c3fa255c0', '深度研究', '3.1 Pro', 'Pro', 100)
   const argon = option('argon', '代码与分析', '4 Argon', 'Argon', 130)
-  const locked = option('upsell_MODE_CATEGORY_ULTRA', '高难任务', '4 Carbon', 'Carbon', 160)
+  const locked = taskModelMenu
+    ? option('upsell_MODE_CATEGORY_PRO', '升级', '4 Argon', 'Argon', 160)
+    : option('upsell_MODE_CATEGORY_ULTRA', '高难任务', '4 Carbon', 'Carbon', 160)
   locked.querySelectorAll = selector => selector === 'mat-icon' ? [element({ fonticon: 'lock' }, '', 0)] : []
   const disabled = option('unavailable', '不可用', '3.0 Pro', 'Pro', 190, true)
-  const options = [flash, hydrogen, pro, argon, locked, disabled]
+  const options = taskModelMenu ? [hydrogen, locked] : [flash, hydrogen, pro, argon, locked, disabled]
   const trigger = element({}, '', 10)
   const otherTrigger = element({}, '其他入口', 260)
   trigger.getAttribute = name => ({ 'aria-expanded': String(open), 'aria-controls': open ? 'angular-menu' : null })[name] ?? null
@@ -165,7 +167,7 @@ function geminiFixture() {
         assert.equal(open, false, 'the backdrop covers the trigger while the menu is open')
         clicks.push('open')
         open = true
-        document.activeElement = flash
+        document.activeElement = options[0]
       } else if (nextHit === thinking) {
         clicks.push('open-effort')
         effortOpen = true
@@ -264,6 +266,33 @@ test('Gemini task mode reads and changes models without reading or changing thin
   f.setComposerMode('chat')
   assert.equal((await f.change('read')).settings.effortSupported, undefined)
   assert.equal(f.read().effort, 'high')
+})
+
+test('Gemini task mode reads the checked Hydrogen option with an empty model ID and excludes the locked upgrade', async () => {
+  const f = geminiFixture({ emptyHydrogenId: true, taskModelMenu: true })
+  f.setComposerMode('task')
+
+  const read = await f.change('read')
+  assert.equal(read.outcome, 'ok')
+  assert.equal(read.settings.model, 'label:4 hydrogen')
+  assert.deepEqual(Array.from(read.settings.models, item => [item.value, item.label]), [['label:4 hydrogen', '4 Hydrogen']])
+  assert.equal(read.settings.effortSupported, false)
+  assert.equal(shared.validFocusModelSettings(read.settings), true)
+  assert.deepEqual(f.clicks, ['open', 'dismiss'])
+  assert.equal(f.read().model, 'label:4 hydrogen', 'the closed picker still displays the confirmed model')
+})
+
+test('Gemini can switch back to a model with an empty ID using its unique menu label', async () => {
+  const f = geminiFixture({ emptyHydrogenId: true })
+  f.setComposerMode('task')
+  assert.equal((await f.change('model', 'argon')).outcome, 'ok')
+
+  const value = 'label:4 hydrogen'
+  assert.equal(shared.validFocusModelSettingsRequest({ kind: 'model', value }), true)
+  const switched = await f.change('model', value)
+  assert.equal(switched.outcome, 'ok')
+  assert.equal(switched.settings.model, value)
+  assert.equal(f.read().model, value)
 })
 
 test('an existing Gemini task without home mode switches only reads the model picker', async () => {

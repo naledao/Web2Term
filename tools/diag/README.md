@@ -106,6 +106,26 @@ It reuses the application's existing profile and `persist:chatgpt`, defaults to 
 local proxy, and synchronously appends under `%TEMP%`. It never clicks, types,
 captures network/storage/cookies, or starts the application injection pipeline.
 
+## gemini-model-settings-probe.cjs
+
+用于排查 Gemini 原始页有模型名称、专注对话却显示「尚未读取」的情况。
+先从系统托盘退出 Web2Term，然后在仓库根目录的 PowerShell 中运行：
+
+```powershell
+.\node_modules\electron\dist\electron.exe .\tools\diag\gemini-model-settings-probe.cjs
+```
+
+1. 等 Gemini 首页加载，在「任务」模式展开 `Hydrogen` 所在的模型菜单。按一次 `F8`，让菜单保持展开约 2 秒。
+2. 关闭菜单并切到「对话」模式。展开该模式的模型菜单，再按一次 `F8`，保持展开约 2 秒。
+3. 关闭探针窗口。终端会打印日志路径，日志在 `%TEMP%\gpt-login-diag\gemini-model-settings-*.log`。
+
+探针复用已有的 Gemini 登录分区和本地代理。由用户打开菜单和切换模式，采集期间无需选其他模型或发送消息。
+如果只看到登录页，关闭探针并反馈该情况。`PROBE_USER_DATA`、`PROBE_PARTITION`、`PROBE_PROXY` 和 `PROBE_START_URL` 可覆盖本次运行设置。
+
+`SNAPSHOT` 的 `composerMode` 和 `reason: "F8"` 用于对照两次采集。`currentAdapter` 记录 v0.1.255 的识别规则在触发按钮、弹层关联、选项匹配或选中状态中的结果。
+`optionRead` 提供匹配数、合格数、重复 ID 数及选项被排除的原因。`popups` 保留额外的语义控件和弹层结构，帮助定位现有选择器遗漏的菜单项。
+日志同步追加，未知文本只记录长度，DOM ID 使用别名。采集范围排除输入框内容、对话正文、Cookie、存储和网络请求。
+
 ## deepseek-edit-probe.cjs
 
 User-run, passive capture of DeepSeek's native edit-and-resend: the unlabelled edit icon, the

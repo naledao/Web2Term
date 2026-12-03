@@ -1,4 +1,4 @@
-/** User-run Gemini model menu discovery. Open and select options by hand; sending a message is unnecessary. */
+/** User-run Gemini model menu discovery. Open the task and chat menus by hand. */
 const { app, BrowserWindow, Menu, session } = require('electron')
 const fs = require('node:fs')
 const path = require('node:path')
@@ -32,22 +32,35 @@ function inspectGeminiModelMenu() {
   const EDITOR = 'textarea, input, [contenteditable], [role="textbox"]'
   const EXCLUDED = 'user-query, model-response, message-content, thinking-overlay, nav, aside, [role="navigation"]'
   const CONTROL = 'button, [role="button"], [role="combobox"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"], [role="radio"], [aria-haspopup]'
-  const POPUP = '[role="menu"], [role="listbox"], [role="radiogroup"], .mat-mdc-menu-panel, .mat-menu-panel, [popover]:popover-open'
-  // Current adapter selectors are copied here so a snapshot pinpoints which gate misses.
+  const MENU_ROLES = '[role="menu"], [role="listbox"]'
+  const POPUP = MENU_ROLES + ', [role="radiogroup"], .mat-mdc-menu-panel, .mat-menu-panel, [popover]:popover-open'
+  // These selectors mirror the v0.1.255 adapter. Broader discovery below shows what they miss.
+  const COMPOSERS = ['div.ql-editor[contenteditable="true"]', 'rich-textarea div[contenteditable="true"]', 'div[contenteditable="true"]']
+  const SCOPE = 'input-area, fieldset.input-area-fieldset'
   const PICKER_ID = ':is([data-test-id="bard-mode-menu-button"], [data-testid="bard-mode-menu-button"])'
   const TRIGGER = ':is(button, [role="button"])' + PICKER_ID + ', ' + PICKER_ID + ' button[aria-haspopup]'
-  const OPTION = 'button:is([data-test-id^="bard-mode-option-"], [data-testid^="bard-mode-option-"])'
+  const OPTION_PREFIX = 'bard-mode-option-'
+  const OPTION = ':is(gem-menu-item[role="menuitemradio"], button):is([data-test-id^="bard-mode-option-"], [data-testid^="bard-mode-option-"])'
+  const TRIGGER_LABEL = '[data-test-id="logo-pill-label-container"] .picker-primary-text'
+  const OPTION_LABEL = 'gem-menu-item-content .sublabel'
+  const MODE = {
+    task: { labels: /^(?:任务|任務|tasks?)$/i, placeholder: /^(?:描述任务|描述任務|describe a task)$/i },
+    chat: { labels: /^(?:对话|對話|聊天|chat)$/i, placeholder: /^(?:问问\s?Gemini|詢問 Gemini|ask Gemini|message Gemini)$/i }
+  }
   const LABEL = /^(?:快速解答|日常帮助|深度研究|代码与分析|高难任务|思考等级|思考强度|选择模型|切换模型|当前模型|低|中|高|深度适中|超级详尽|自动|新|升级|快速|思考|专业版|quick answer(?:s)?|everyday help|deep research|code and analysis|complex tasks|thinking level|thinking effort|select (?:a )?model|switch model|fast(?: and efficient)?|low|medium|high|balanced|auto|new|upgrade|check(?:_small)?|done|lock(?:_outline|_filled)?|arrow_(?:drop_(?:down|up)|right)|expand_(?:more|less)|chevron_(?:right|left)|keyboard_arrow_(?:up|down|right|left))$/i
   const MODEL = /^(?:(?:Gemini\s+)?(?:\d{1,2}(?:\.\d{1,2})?\s+)?(?:Flash(?:[- ]Lite)?|Hydrogen|Pro|Argon|Carbon|Ultra)|Gemini)(?:\s+(?:低|中|高|Low|Medium|High))?$/i
   const token = /^[a-z_][a-z0-9_-]{0,79}$/i
+  const collapse = raw => (raw || '').trim().replace(/\s+/g, ' ')
   const safeText = raw => {
-    const text = raw.trim().replace(/\s+/g, ' ')
+    const text = collapse(raw)
     if (!text) return null
-    return LABEL.test(text) || MODEL.test(text) ? text : { chars: text.length }
+    return LABEL.test(text) || MODEL.test(text) || Object.values(MODE).some(mode => mode.labels.test(text)) ? text : { chars: text.length }
   }
   const excluded = node => !!node.closest(EXCLUDED)
-  const visible = node => !!node && !excluded(node) && node.getClientRects().length > 0 &&
+  const adapterVisible = node => !!node?.isConnected && node.getClientRects().length > 0 &&
     !node.closest('[hidden], [inert], [aria-hidden="true"]') && !['hidden', 'collapse'].includes(getComputedStyle(node).visibility)
+  const visible = node => adapterVisible(node) && !excluded(node)
+  const disabled = node => node.disabled === true || node.getAttribute('aria-disabled') === 'true'
   const refs = globalThis.geminiModelProbeRefs ??= new Map()
   const ref = id => {
     if (!refs.has(id) && refs.size < 400) refs.set(id, 'ref-' + (refs.size + 1))
@@ -63,7 +76,7 @@ function inspectGeminiModelMenu() {
       if (ids.length) attrs[name] = ids.map(ref)
     }
     for (const name of ['role', 'type', 'aria-haspopup', 'aria-expanded', 'aria-checked', 'aria-selected', 'aria-pressed',
-      'aria-disabled', 'aria-hidden', 'aria-current', 'data-state', 'data-selected', 'data-locked', 'data-highlighted',
+      'aria-disabled', 'aria-hidden', 'aria-current', 'data-state', 'data-selected', 'data-checked', 'data-locked', 'data-highlighted',
       'data-test-id', 'data-testid', 'fonticon', 'svgicon', 'data-icon', 'tabindex', 'disabled', 'contenteditable']) {
       const value = node.getAttribute(name)
       if (value !== null) attrs[name] = token.test(value) || /^-?\d{0,2}$/.test(value) ? value : { chars: value.length }
@@ -104,9 +117,71 @@ function inspectGeminiModelMenu() {
     return chain
   }
 
-  const composer = ['div.ql-editor[contenteditable="true"]', 'rich-textarea div[contenteditable="true"]', 'div[contenteditable="true"]']
-    .map(selector => [...document.querySelectorAll(selector)].find(visible)).find(Boolean)
-  const scope = composer?.closest('input-area, fieldset.input-area-fieldset')
+  function composerMode(composer) {
+    const modes = Object.entries(MODE)
+    const placeholders = [composer, composer?.closest('rich-textarea')].flatMap(node =>
+      ['aria-placeholder', 'data-placeholder', 'placeholder'].map(attr => collapse(node?.getAttribute(attr))))
+    const hinted = modes.filter(([, mode]) => placeholders.some(text => mode.placeholder.test(text)))
+    if (hinted.length === 1) return hinted[0][0]
+    let parent = composer?.parentElement
+    for (let depth = 0; parent && parent !== document.body && depth < 10; depth++, parent = parent.parentElement) {
+      const controls = [...parent.querySelectorAll('button, [role="button"], [role="radio"], [role="tab"]')].filter(visible)
+      const matches = modes.map(([, mode]) => controls.filter(node => !node.closest(EDITOR + ', header') && !node.querySelector(EDITOR + ', ' + EXCLUDED) &&
+        [node.getAttribute('aria-label'), node.textContent].some(text => mode.labels.test(collapse(text)))))
+      if (matches.some(rows => rows.length !== 1) || matches[0][0] === matches[1][0]) continue
+      const selected = modes.filter((_, index) => ['aria-pressed', 'aria-checked', 'aria-selected', 'data-state', 'data-selected', 'data-checked']
+        .some(attr => /^(?:true|on|checked|active|selected)$/.test(matches[index][0].getAttribute(attr))))
+      if (selected.length === 1) return selected[0][0]
+      break
+    }
+    return 'unknown'
+  }
+
+  function modelLabel(node, selector) {
+    const preferred = collapse(node.querySelector(selector)?.textContent)
+    if (preferred) return preferred
+    const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT)
+    for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+      if (text.parentElement?.closest('mat-icon, svg, [role="img"], [aria-hidden="true"], [hidden]')) continue
+      const label = collapse(text.nodeValue)
+      if (label) return label
+    }
+    return ''
+  }
+
+  function adapterOptions(menu, trigger) {
+    const rows = [...menu.querySelectorAll(OPTION)].map(node => {
+      const id = ['data-test-id', 'data-testid'].map(attr => node.getAttribute(attr)).find(value => value?.startsWith(OPTION_PREFIX))
+      const value = id?.slice(OPTION_PREFIX.length) || ''
+      const label = modelLabel(node, OPTION_LABEL)
+      const selected = ['aria-selected', 'aria-checked'].some(attr => node.getAttribute(attr) === 'true')
+      const rejected = []
+      if (!adapterVisible(node)) rejected.push('hidden')
+      if (disabled(node)) rejected.push('disabled')
+      if (node.closest('[data-locked="true"]') || [...node.querySelectorAll('mat-icon')].some(icon =>
+        /^(?:lock|lock_outline|lock_filled)$/.test(icon.getAttribute('fonticon') || collapse(icon.textContent)))) rejected.push('locked')
+      if (!/^[a-z0-9][a-z0-9_-]{0,63}$/i.test(value) || /^upsell(?:[_-]|$)/i.test(value)) rejected.push('invalid-model-id')
+      if (!label || label.length > 100) rejected.push('invalid-label')
+      return { node, value, label, selected, rejected }
+    })
+    const eligible = rows.filter(row => !row.rejected.length)
+    const duplicateValueCount = eligible.length - new Set(eligible.map(row => row.value)).size
+    const accepted = duplicateValueCount || eligible.length > 20 ? [] : eligible
+    const label = modelLabel(trigger, TRIGGER_LABEL)
+    const normalize = name => name.replace(/^(?:Gemini\s+)?\d+(?:\.\d+)*\s+/i, '').replace(/[\s-]+/g, '').toLowerCase()
+    const exact = accepted.filter(row => row.label.toLowerCase() === label.toLowerCase())
+    const matching = exact.length ? exact : accepted.filter(row => normalize(row.label) === normalize(label))
+    const checkedCount = accepted.filter(row => row.selected).length
+    return { matchedOptionCount: rows.length, eligibleOptionCount: eligible.length, duplicateValueCount,
+      acceptedOptionCount: accepted.length, checkedCount, matchingLabelCount: matching.length,
+      triggerLabel: safeText(label),
+      result: !accepted.length ? 'model-options-missing' : checkedCount === 1 || matching.length === 1 ? 'settings-read' : 'active-model-missing',
+      rows: rows.slice(0, 25).map(row => ({ control: describe(row.node), label: safeText(row.label), selected: row.selected, rejected: row.rejected })) }
+  }
+
+  const composer = COMPOSERS.map(selector => document.activeElement?.closest(selector)).find(visible) ||
+    COMPOSERS.map(selector => [...document.querySelectorAll(selector)].find(visible)).find(Boolean)
+  const scope = composer?.closest(SCOPE)
   // A tagged wrapper, a semantic toolbar control, and an ARIA-linked portal are independent evidence.
   const scopedControls = scope ? [...scope.querySelectorAll(CONTROL + ', ' + PICKER_ID)].filter(visible).slice(0, 24) : []
   const triggers = [...new Set([...document.querySelectorAll(PICKER_ID), ...scopedControls])].filter(visible).slice(0, 24)
@@ -124,13 +199,25 @@ function inspectGeminiModelMenu() {
   for (const pane of document.querySelectorAll('.cdk-overlay-pane')) {
     if (visible(pane) && ![...popups].some(popup => pane.contains(popup))) popups.add(pane)
   }
-  const nativeTriggers = [...document.querySelectorAll(TRIGGER)].filter(node => visible(node) && scope?.contains(node))
+  const nativeTriggers = scope ? [...scope.querySelectorAll(TRIGGER)].filter(adapterVisible) : []
+  const nativeTrigger = nativeTriggers.length === 1 ? nativeTriggers[0] : null
+  const expanded = nativeTrigger?.getAttribute('aria-expanded') === 'true'
+  const controlsId = nativeTrigger?.getAttribute('aria-controls')
+  const linked = controlsId ? document.getElementById(controlsId) : null
+  const menus = !expanded ? [] : linked ? [linked] : [...document.querySelectorAll(MENU_ROLES)]
+  const nativeMenus = menus.filter(node => adapterVisible(node) && node.matches(MENU_ROLES) && (node === linked || node.querySelector(OPTION)))
+  const nativeMenu = nativeMenus.length === 1 ? nativeMenus[0] : null
+  const optionRead = nativeMenu && !excluded(nativeMenu) && !nativeMenu.querySelector(EDITOR + ', ' + EXCLUDED)
+    ? adapterOptions(nativeMenu, nativeTrigger) : null
+  const result = !nativeTrigger || disabled(nativeTrigger) ? 'control-missing' : !expanded ? 'menu-closed' :
+    !nativeMenu ? 'menu-not-mounted' : optionRead?.result ?? 'menu-outside-probe-scope'
   const route = /^\/app\/[0-9a-f]{16}\/?$/i.test(location.pathname) ? 'conversation' : /^\/app\/?$/.test(location.pathname) ? 'home' : 'other'
-  const expanded = nativeTriggers[0]?.getAttribute('aria-expanded')
-  return { route, viewport: { width: innerWidth, height: innerHeight },
+  return { route, composerMode: composerMode(composer), viewport: { width: innerWidth, height: innerHeight },
     composer: composer ? { ...describe(composer), ancestors: ancestors(composer, 9) } : null,
-    currentAdapter: { scopedTriggerCount: nativeTriggers.length, triggerExpanded: ['true', 'false'].includes(expanded) ? expanded === 'true' : null,
-      optionCount: document.querySelectorAll(OPTION).length },
+    currentAdapter: { result, scope: scope ? describe(scope) : null, scopedTriggerCount: nativeTriggers.length,
+      trigger: nativeTrigger ? describe(nativeTrigger) : null, triggerExpanded: nativeTrigger ? expanded : null,
+      hasAriaControls: !!controlsId, linkedMenu: linked && !excluded(linked) ? describe(linked) : null, matchingMenuCount: nativeMenus.length,
+      optionRead },
     triggers: triggers.map(node => ({ ancestors: ancestors(node, 3), tree: tree(node, { left: 65 }) })),
     popups: [...popups].slice(0, 12).map(node => {
       const options = [...node.querySelectorAll(OPTION)]
@@ -142,9 +229,13 @@ function inspectGeminiModelMenu() {
 const source = '(' + inspectGeminiModelMenu.toString() + ')()'
 new vm.Script(source)
 
-let win, poll, pending = false, signature = '', sawPopup = false, readFailed = false
+let win, poll, pending = false, manualQueued = false, signature = '', sawPopup = false, readFailed = false
 async function capture(reason) {
-  if (pending || !win || win.isDestroyed()) return
+  if (!win || win.isDestroyed()) return
+  if (pending) {
+    if (reason === 'F8') manualQueued = true
+    return
+  }
   const contents = win.webContents
   try { if (new URL(contents.getURL()).origin !== ORIGIN) return } catch { return }
   pending = true
@@ -159,11 +250,18 @@ async function capture(reason) {
     signature = next
     sawPopup ||= snapshot.popups.length > 0
     log('SNAPSHOT', { sequence: ++sequence, reason, ...snapshot })
-    win.setTitle(`Gemini 模型探针 · 快照 ${sequence} · 当前弹层 ${snapshot.popups.length}`)
+    win.setTitle(`Gemini 模型探针 · 快照 ${sequence} · ${snapshot.composerMode} · ${snapshot.currentAdapter.result}`)
   } catch {
     if (!readFailed && !win.isDestroyed()) log('READ-FAILED', { reason })
     readFailed = true
-  } finally { clearTimeout(timeout); pending = false }
+  } finally {
+    clearTimeout(timeout)
+    pending = false
+    if (manualQueued) {
+      manualQueued = false
+      void capture('F8')
+    }
+  }
 }
 
 app.whenReady().then(async () => {
@@ -188,10 +286,11 @@ app.whenReady().then(async () => {
     log('FINAL', { snapshots: sequence, sawPopup })
     console.log('日志已保存 ' + logFile)
   })
-  log('START', { partition: partition === 'persist:gemini' ? partition : 'override', electron: process.versions.electron, chrome: process.versions.chrome })
+  log('START', { schema: 2, partition: partition === 'persist:gemini' ? partition : 'override', electron: process.versions.electron, chrome: process.versions.chrome })
   console.log('日志 ' + logFile)
-  console.log('等输入区加载后，展开模型菜单并停留 2 秒，再展开「思考等级」并停留 2 秒。可按 F8 采集。')
-  console.log('选一个未锁定的模型，等 2 秒后再切回原模型。无需发送消息。完成后关闭窗口。')
+  console.log('先在首页选「任务」，展开 Hydrogen 所在的模型菜单，按 F8 并保持菜单打开 2 秒。')
+  console.log('再关闭菜单，切到「对话」，同样展开模型菜单，按 F8 并保持打开 2 秒。')
+  console.log('采集期间无需切换模型或发消息。完成后关闭探针窗口。')
   poll = setInterval(() => { void capture('poll') }, 500)
   await win.loadURL(start.href)
 }).catch(() => {
