@@ -34,7 +34,7 @@ const steps: Step[] = [
   {
     eyebrow: '01 / INTENT',
     title: '把目标交给熟悉的模型。',
-    body: '继续使用 ChatGPT、Claude、Gemini 或 DeepSeek。对话留在你已经习惯的界面里，工作区负责把上下文带到下一步。',
+    body: '继续使用 ChatGPT、Claude、Gemini、DeepSeek 或 Google AI Studio。对话留在你已经习惯的界面里，工作区负责把上下文带到下一步。',
     command: '“检查这个项目为什么构建变慢。”',
     result: '模型读懂目标，开始提出可执行的检查。',
     tone: 'gold',
@@ -64,8 +64,8 @@ const features: { title: string; body: string; tag: string; guideUrl?: string; g
     tag: 'PROJECT CONTEXT',
   },
   {
-    title: '四平台默认专注对话，与有序发送队列',
-    body: 'ChatGPT、DeepSeek、Gemini 和 Claude 均支持专注对话与模型／思考设置，支持 HTML 代码块沙箱「运行预览」、Mermaid 图表与 KaTeX 公式。消息进入输入框上方发送队列，等待消息可编辑、删除或按 ↑ 取回，四个平台也支持侧边聊天和选区追问。',
+    title: '五个平台默认使用专注对话',
+    body: 'ChatGPT、DeepSeek、Gemini、Claude 和 Google AI Studio 均提供专注对话。ChatGPT、DeepSeek、Gemini 和 Claude 还支持发送队列、侧边聊天、选区追问，以及 HTML 代码块沙箱「运行预览」、Mermaid 图表与 KaTeX 公式。',
     tag: 'FOCUS + SEND QUEUE',
     guideUrl: HTML_PREVIEW_GUIDE_URL,
     guideLabel: '查看 HTML 预览说明',
@@ -77,7 +77,7 @@ const features: { title: string; body: string; tag: string; guideUrl?: string; g
   },
   {
     title: '会话压缩、交接导出与跨账号续聊',
-    body: '在四个平台的专注对话输入 //，选择「压缩会话」整理历史并接入新上下文，「生成任务交接文档」可任选平台与账号导出独立 Markdown，或选「交给下一个号工作」自动切换到同平台下一个有额度账号无缝续聊。',
+    body: '在 ChatGPT、DeepSeek、Gemini 或 Claude 的专注对话输入 //，选择「压缩会话」整理历史并接入新上下文，「生成任务交接文档」可选择目标平台和账号后导出 Markdown，或选「交给下一个号工作」切换到同平台下一个有额度的账号继续。',
     tag: 'COMPACTION + HANDOFF',
     guideUrl: CONVERSATION_COMPACTION_GUIDE_URL,
     guideLabel: '阅读会话压缩说明',
@@ -189,6 +189,13 @@ const modelPlatforms = [
     icon: '/models/claude.svg',
     detail: '专注对话 · 思考过程展示 · 多账号隔离 · 模型与思考强度',
     tone: 'amber',
+  },
+  {
+    id: 'aistudio',
+    name: 'Google AI Studio',
+    icon: '/models/aistudio.png',
+    detail: '专注对话 · 终端命令与结果回传 · 403 权限错误自动重试',
+    tone: 'violet',
   },
 ]
 
@@ -319,7 +326,7 @@ export default function Home() {
         <div className="hero-copy">
           <p className="hero-overline"><span className="live-dot" /> AI × 本机与远程终端</p>
           <h1>让对话<br /><em>抵达终端。</em></h1>
-          <p className="hero-lede">{PRODUCT_NAME} 把模型网页、四平台专注对话、多账号管理与本机、SSH、Linux 设备上的命令执行放进同一个工作区。支持 <code>//</code> 按需技能、会话压缩与跨账号交接、SFTP 远程文本编辑、定时任务与 AI 邮件通知；在 Windows 本机会话中，还能让 ChatGPT 或 DeepSeek 通过 Computer Use 查看界面、操作桌面应用。</p>
+          <p className="hero-lede">{PRODUCT_NAME} 把五个平台的模型网页和专注对话、多账号管理与本机、SSH、Linux 设备上的命令执行放进同一个工作区。支持 <code>//</code> 按需技能、会话压缩与跨账号交接、SFTP 远程文本编辑、定时任务与 AI 邮件通知。在 Windows 本机会话中，还能让 ChatGPT 或 DeepSeek 通过 Computer Use 查看界面、操作桌面应用。</p>
           <div className="hero-actions">
             <a className="button button--primary" href={WINDOWS_DOWNLOAD_URL} download>下载 Windows 版 <DownloadIcon /></a>
             <a className="button button--secondary" href={MACOS_DOWNLOAD_URL} download>下载 macOS 版 <DownloadIcon /></a>
@@ -356,7 +363,7 @@ export default function Home() {
           <p className="section-mark">MODEL ROUTES</p>
           <h2 id="models-title">你可以选择<br /><span>哪一个 AI。</span></h2>
           <p>不绑定单一模型。把你已经在用的 AI 带进同一个终端工作区，让对话、命令和结果沿着同一条线继续。</p>
-          <div className="model-deck__count"><strong>04</strong><span>可用 AI 平台</span></div>
+          <div className="model-deck__count"><strong>{String(modelPlatforms.length).padStart(2, '0')}</strong><span>可用 AI 平台</span></div>
         </div>
         <div className="model-deck__list">
           {modelPlatforms.map((model, index) => (
@@ -367,7 +374,7 @@ export default function Home() {
               <ArrowIcon />
             </article>
           ))}
-          <p className="model-deck__note"><span className="status-dot" /> 四个平台均默认支持专注对话、多账号独立分区与额度标记，也可切换原网页或本地会话摘要。Gemini 使用 Google 账号登录。对话网页默认按需加载，可从侧栏会话菜单释放空闲网页的内存并保留终端连接。</p>
+          <p className="model-deck__note"><span className="status-dot" /> Gemini 和 AI Studio 使用 Google 账号登录。离开 AI Studio 临时对话后，历史链接无法重新打开原网页会话。对话网页默认按需加载，可从侧栏会话菜单释放空闲网页的内存并保留终端连接。</p>
         </div>
       </section>
 
@@ -590,7 +597,7 @@ export default function Home() {
           </div>
           <small>桌面端：Windows x64 / macOS arm64 · 设备工具：Linux x86_64 · 下载源：GitHub 最新 Release</small>
         </div>
-        <div className="download-terminal"><div className="download-terminal__head"><span>SESSION SETUP</span><span>工作区入口</span></div><dl className="download-environments"><div><dt>本机终端</dt><dd>Windows · PowerShell / macOS · zsh</dd></div><div><dt>Computer Use</dt><dd>Windows x64 · ChatGPT / DeepSeek · 本机</dd></div><div><dt>本机远程终端</dt><dd>Windows · PowerShell · ConPTY</dd></div><div><dt>远程连接与编辑</dt><dd>SSH（含 SFTP 文本编辑）/ web2term</dd></div><div><dt>工具箱</dt><dd>Git / MySQL / Redis / Nacos</dd></div><div><dt>模型与多账号</dt><dd>ChatGPT / DeepSeek / Gemini / Claude</dd></div></dl></div>
+        <div className="download-terminal"><div className="download-terminal__head"><span>SESSION SETUP</span><span>工作区入口</span></div><dl className="download-environments"><div><dt>本机终端</dt><dd>Windows · PowerShell / macOS · zsh</dd></div><div><dt>Computer Use</dt><dd>Windows x64 · ChatGPT / DeepSeek · 本机</dd></div><div><dt>本机远程终端</dt><dd>Windows · PowerShell · ConPTY</dd></div><div><dt>远程连接与编辑</dt><dd>SSH（含 SFTP 文本编辑）/ web2term</dd></div><div><dt>工具箱</dt><dd>Git / MySQL / Redis / Nacos</dd></div><div><dt>模型平台</dt><dd>{modelPlatforms.map((model) => model.name).join(' / ')}</dd></div></dl></div>
       </section>
 
       <footer className="site-footer">
