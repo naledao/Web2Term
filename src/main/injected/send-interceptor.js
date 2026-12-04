@@ -605,7 +605,8 @@
     if (!root) return ''
     // Screen-reader badges lacking the announcement prefix (e.g. Claude's "running"
     // status) still appear in `innerText`; read non-sr text when `.sr-only` is present.
-    const text = root.querySelector?.('.sr-only') && root.childNodes ? readVisibleReplyText(root) : String(root.innerText || '')
+    const skip = ['.sr-only', PAGE.assistantReplyStatusSelector].filter(Boolean).join(', ')
+    const text = root.querySelector?.(skip) && root.childNodes ? readVisibleReplyText(root, skip) : String(root.innerText || '')
     const leadingText = PAGE.assistantReplyAnnouncementPrefix ? text.trimStart() : text
     const announcement = replyAnnouncementOf(root, leadingText)
     let reply = announcement ? leadingText.slice(announcement.length).trimStart() : text
@@ -1465,6 +1466,7 @@
   const readReplyMarkdown = (node, rawRoot = false) => {
     const root = rawRoot ? node : replyRootOf(node)
     if (!root) return ''
+    const statusSelector = rawRoot ? '' : PAGE.assistantReplyStatusSelector
     const announcement = PAGE.assistantReplyAnnouncementPrefix
       ? replyAnnouncementOf(root, String(root.innerText || '').trimStart())?.element : null
     const smartCards = PAGE.focus?.smartUi ? smartUiCardsOf(node) : []
@@ -1555,6 +1557,7 @@
       if (current.nodeType !== Node.ELEMENT_NODE) return ''
 
       const element = current
+      if (statusSelector && element.matches(statusSelector)) return ''
       const codeCard = codeCards.get(element)
       if (codeCard) return renderCode(codeCard.code, codeCard.language)
       // ChatGPT's writing blocks expose an authoritative Markdown copy. It avoids
@@ -5537,25 +5540,28 @@
     return true
   }
 
-  // Older transcript rows were saved before the page's inline-code marker was
-  // understood. Refresh only turns with a stable page id: the main process updates
-  // existing rows by that id, and never creates history rows from a page scan.
+  // Refresh existing history after Markdown extraction improves. Claude's status title
+  // can help match a previously saved answer when the whole-turn text hash changed.
   const reportedHistoryMarkdown = new Map()
   const syncRenderedAssistantHistory = () => {
-    if (!PAGE.messageIdAttr || findStopButton()) return
+    const statusSelector = PAGE.assistantReplyStatusSelector
+    if ((!PAGE.messageIdAttr && !statusSelector) || findStopButton()) return
     for (const node of queryAllAssistant()) {
       if (!isAssistantTurn(node) || replyIsGenerating(node)) continue
-      const messageId = messageIdOf(node)
+      const status = statusSelector && node.querySelector(statusSelector)
+      const replyStatusTitle = status && replyRootOf(node) !== node ? readDisclosureTitle(status, PAGE.focus?.thinkingDisclosure) : ''
+      const messageId = messageIdOf(node) || (replyStatusTitle && turnKeyOf(node))
       if (!messageId) continue
       const text = readReplyMarkdown(node)
       if (!text || looksLikeCommandReply(text) || looksLikeQuestionReply(text) || looksLikeComputerReply(text) || looksLikeReviewReply(text) ||
         looksLikeDsmlToolCall(text) || reportedHistoryMarkdown.get(messageId) === text) continue
       reportedHistoryMarkdown.set(messageId, text)
-      report({ event: 'assistant-history-markdown', messageId, text })
+      report({ event: 'assistant-history-markdown', messageId, text,
+        ...(replyStatusTitle ? { replyStatusTitle, pagePath: location.pathname, computerPageEpoch } : {}) })
     }
   }
   const scheduleRenderedAssistantHistory = () => {
-    if (!PAGE.messageIdAttr) return
+    if (!PAGE.messageIdAttr && !PAGE.assistantReplyStatusSelector) return
     setTimeout(syncRenderedAssistantHistory, 800)
     setTimeout(syncRenderedAssistantHistory, 2800)
   }
@@ -7843,7 +7849,7 @@
         const { composerKind: _kind, ...selectors } = config.page
         PAGE = { ...PAGE, computerUseRequests: false, computerPositionUserBoundary: false, computerReplyIgnoreSelectors: [], computerReplyAllRoots: false, conversationPathPattern: '', newChatPathPattern: '', ignoreHiddenReplyNodes: false, assistantRoleSelectors: [], replyStreamingAttribute: '', messageIdAttrs: [], disabledControlSelectors: [], conversationLinkSelectors: [], syncVisibleConversationLinks: false, continueButtonLabels: [], stoppedReplyLabels: [], replyError: null, failedReplyRetry: null, focus: null, nativeEdit: null, answerCharts: null, fileTurnPositionAttr: '', fileTurnPositionSelector: '', fileAssistantSelectors: [], fileUserTurnSelector: '', fileUserTurnFallbackSelector: '', fileUserTurnKeyAttr: '', fileUserTurnIdAttr: '', fileImagesMayUseNames: false, fileDuplicateNameSuffix: false, fileSplitNameCards: false, fileAttachmentCardSelector: '', fileDraftCardSelector: '', fileDraftIgnoreSelector: '', fileDraftImageSelector: '', fileSentImageSelector: '', fileDraftNameReferenceAttribute: '', fileUploadProgressSelector: '', fileComposerRootSelector: '', fileUploadMenuSelectors: [], fileLocalUploadSelector: '', fileLocalUploadLabels: [],
           fileGroupedUserTurns: null, fileApprovalDialogSelector: '',
-          assistantReplyHasSections: false, assistantReplyAnnouncementPrefix: '', assistantThinkingPrefixPattern: '', assistantThinkingStatusPattern: '', ...selectors }
+          assistantReplyHasSections: false, assistantReplyStatusSelector: '', assistantReplyAnnouncementPrefix: '', assistantThinkingPrefixPattern: '', assistantThinkingStatusPattern: '', ...selectors }
         assistantThinkingPrefix = selectors.assistantThinkingPrefixPattern ? new RegExp(selectors.assistantThinkingPrefixPattern) : null
         assistantThinkingStatus = selectors.assistantThinkingStatusPattern ? new RegExp(selectors.assistantThinkingStatusPattern) : null
         observeReplyMutations()

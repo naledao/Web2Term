@@ -474,7 +474,7 @@ export interface EmbedHandlers {
   onAssistantReasoning?(messageId: string, parts: FocusPart[]): void
   onReviewReply?(messageId: string, text: string, token: string, pageCurrent: () => boolean, command?: ParsedCommand): void
   /** Re-read Markdown for an already stored assistant turn in restored history. */
-  onAssistantHistoryMarkdown(messageId: string, text: string): void
+  onAssistantHistoryMarkdown(messageId: string, text: string, replyStatusTitle?: string): void
   /** The model's reply contained a command. */
   onCommand(command: ParsedAction): void
   /** Raw desktop envelope recognition, kept separate from all executable command types. */
@@ -2880,11 +2880,18 @@ export class ChatGptEmbed {
         this.handlers.onReviewReply?.(messageId, text, reviewToken, pageCurrent, command)
         break
       }
-      case 'assistant-history-markdown':
-        if (payload.messageId && typeof payload.text === 'string' && payload.text.trim() !== '') {
-          this.handlers.onAssistantHistoryMarkdown(payload.messageId, payload.text)
+      case 'assistant-history-markdown': {
+        const title = payload.replyStatusTitle
+        if (title !== undefined) {
+          const location = this.allowedPagePath(this.liveContents())
+          if (this.platform.id !== 'claude' || !location || payload.computerPageEpoch !== this.computerPageEpoch ||
+            payload.pagePath !== location.pathname || typeof title !== 'string' || !title.trim() || title.length > 500) break
+        }
+        if (typeof payload.messageId === 'string' && payload.messageId && typeof payload.text === 'string' && payload.text.trim() !== '') {
+          this.handlers.onAssistantHistoryMarkdown(payload.messageId, payload.text, title)
         }
         break
+      }
       case 'sidebar-conversations-visible': {
         if (!this.platform.page.syncVisibleConversationLinks || payload.computerPageEpoch !== this.computerPageEpoch) break
         const page = this.allowedPagePath(this.focusPage())

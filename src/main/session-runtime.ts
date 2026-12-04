@@ -1375,12 +1375,15 @@ export class SessionRuntime {
           }
         }, command)
       },
-      onAssistantHistoryMarkdown: (messageId, text) => {
+      onAssistantHistoryMarkdown: (messageId, text, replyStatusTitle) => {
         if (!isCurrent()) return
         const conversationId = entry.conversationId
-        if (conversationId) this.options.store.refreshAssistantMessageMarkdown(conversationId, messageId, text)
-        // The focus view keeps its own copy of each answer; refresh that one too.
-        if (conversationId && supportsFocusView(platform.id)) this.focusChat.refreshAnswer(platform.id, conversationId, messageId, text)
+        if (!conversationId) return
+        const savedId = platform.id === 'claude' && replyStatusTitle
+          ? this.focusChat.claudeHistoryAnswerId(conversationId, messageId, text, replyStatusTitle)
+          : messageId
+        this.options.store.refreshAssistantMessageMarkdown(conversationId, savedId, text)
+        if (supportsFocusView(platform.id)) this.focusChat.refreshAnswer(platform.id, conversationId, savedId, text)
       },
       hasConversationPrompt: conversationId => isCurrent() && this.conversationTools.hasInjectedPrompt(platform.id, conversationId),
       onPromptInjected: conversationId => {

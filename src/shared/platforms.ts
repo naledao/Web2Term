@@ -137,6 +137,8 @@ export interface PageAdapter {
    * behaviour on a site that marks nothing at all. Neither platform ships empty today.
    */
   assistantReplySelectors: string[]
+  /** Native activity outside the answer, including collapsed status headers. */
+  assistantReplyStatusSelector?: string
   /** A terminal command can occupy a separate final section of the same assistant turn. */
   assistantReplyHasSections?: boolean
   /** Page-generated prefix of the accessibility announcement preceding the actual reply. */
@@ -1205,12 +1207,11 @@ export const CLAUDE_PAGE: PageAdapter = {
   assistantRoleSelectors: ['[data-testid="assistant-message"]'],
   replyStreamingAttribute: 'data-is-streaming',
   /*
-   * Prefer `[data-perf-reply-text]` on Claude's current DOM so status/thinking blocks
-   * (`.standard-markdown` inside `[data-cds-row-panel]`), sr-only announcements, and
-   * toolbar timestamps never enter answer extraction. Retain `font-claude-response` as a
-   * fallback for older fixtures/builds.
+   * Claude now mounts the answer inside `[data-reply-words]`, beside `TurnStatus`.
+   * Older layouts use the performance marker or the response font class.
    */
-  assistantReplySelectors: ['[data-perf-reply-text]', '[class*="font-claude-response"]'],
+  assistantReplySelectors: ['[data-reply-words]', '[data-perf-reply-text]', '[class*="font-claude-response"]'],
+  assistantReplyStatusSelector: '[data-testid="TurnStatus"]',
   assistantReplyHasSections: true,
   assistantReplyAnnouncementPrefix: 'Claude responded:',
   messageSelectors: ['[data-testid="user-message"]', '[data-testid="assistant-message"]'],

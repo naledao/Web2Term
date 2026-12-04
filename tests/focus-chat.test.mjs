@@ -560,6 +560,27 @@ test('a re-rendered history answer replaces only the saved prose of that same an
   assert.equal(turns.length, 2)
 })
 
+test('a Claude search card is removed from saved prose even when the rendered text key changed', () => {
+  const { chat, store } = fixture()
+  const title = 'Searched the web, read 3 pages'
+  const answer = '结论见[引用](https://example.com/citation)。'
+  const legacy = `${title}Results[搜索结果](https://example.com/result)\n\n${answer}`
+  chat.begin('claude', 'chat-1', '联网查资料')
+  chat.settled('claude', 'text:before:100', legacy)
+  chat.begin('claude', 'chat-1', '另一轮')
+  chat.settled('claude', 'text:other:72', `普通回答。\n\n${answer}`)
+
+  const restarted = new FocusChat('workspace-1', store)
+  assert.equal(restarted.claudeHistoryAnswerId('chat-1', 'text:after:101', '截断的正文', title), 'text:after:101')
+  const savedId = restarted.claudeHistoryAnswerId('chat-1', 'text:after:101', answer, title)
+  assert.equal(savedId, 'text:before:100')
+  restarted.refreshAnswer('claude', 'chat-1', savedId, answer)
+  const turns = new FocusChat('workspace-1', store).turns('claude', 'chat-1')
+  assert.equal(turns[0].segments[0].answer, answer)
+  assert.equal(turns[0].segments[0].sourceMessageId, 'text:before:100')
+  assert.equal(turns[1].segments[0].answer, `普通回答。\n\n${answer}`)
+})
+
 test('persisted file-upload status takes precedence over shell delivery state', () => {
   assert.equal(shared.focusDelivery({ kind: 'read_files', deliveryStatus: 'sent' }, 'pending'), 'sent')
   assert.equal(shared.focusDelivery({ kind: 'read_files', deliveryStatus: 'unknown' }, 'pending'), 'failed')

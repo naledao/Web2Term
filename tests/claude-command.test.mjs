@@ -638,6 +638,40 @@ test('Claude streaming-state changes are observed after configuring the adapter,
   assert.ok(app.observation().attributeFilter.includes(CHATGPT_PAGE.messageIdAttr))
 })
 
+test('Claude reads the reply-words body separately from the native search card', () => {
+  const title = 'Searched the web, read 3 pages'
+  const searchPanel = element('div', { 'data-cds-row-panel': '', 'data-open': '' }, [
+    element('a', { 'data-testid': 'search-result-row', href: 'https://example.com/result' }, 'Search result')
+  ])
+  const status = element('div', { 'data-testid': 'TurnStatus', 'data-item-key': 'search' }, [
+    element('div', { 'data-cds-row': '' }, title)
+  ])
+  const body = element('div', { 'data-reply-words': '' }, [
+    element('div', { class: 'standard-markdown' }, [
+      element('p', {}, ['结论见', element('a', { href: 'https://example.com/citation' }, '引用')]),
+      element('pre', {}, [element('code', { class: 'language-text' }, 'sample')])
+    ])
+  ])
+  const reply = element('div', { 'data-testid': 'assistant-message', 'data-is-streaming': 'false' }, [status, body])
+  const row = element('div', { 'data-testid': 'transcript-row', 'data-rs-index': '1' }, [reply])
+  const app = fixture([row, element('div', { 'data-testid': 'chat-input', contenteditable: 'true' })])
+  const answer = '结论见[引用](https://example.com/citation)\n\n```text\nsample\n```'
+  assert.equal(app.controller.focusSnapshot().reply.answer, answer)
+
+  status.childNodes.push(searchPanel)
+  searchPanel.parentElement = status
+  const expanded = app.controller.focusSnapshot().reply
+  assert.equal(expanded.answer, answer)
+  assert.match(expanded.parts.find(part => part.kind === 'reasoning')?.text ?? '', /Search result/)
+  app.tick(800)
+  const refresh = app.events.find(event => event.event === 'assistant-history-markdown')
+  assert.equal(refresh?.text, answer)
+  assert.equal(refresh?.replyStatusTitle, title)
+
+  delete body.attributes['data-reply-words']
+  assert.equal(app.controller.focusSnapshot().reply.answer, answer, 'fallback also skips the search card')
+})
+
 test('a reply that resumes streaming during the delayed Markdown read never saves a partial turn', () => {
   const reply = element('div', { 'data-testid': 'assistant-message', 'data-is-streaming': 'false' }, '刚刚生成的片段')
   const app = fixture([reply])

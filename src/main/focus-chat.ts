@@ -275,6 +275,20 @@ export class FocusChat {
     this.changed(entry, turn)
     this.persist(platformId, entry, true)
   }
+  /** Match an existing source even if Claude's disclosure or timestamp changed its text key. */
+  claudeHistoryAnswerId(conversationId: string, messageId: string, text: string, statusTitle: string): string {
+    if (!messageId.startsWith('text:')) return messageId
+    const answer = cleanFocusAnswer(text, 'claude').trim()
+    if (!answer) return messageId
+    const segments = this.context('claude', conversationId).turns.filter(turn => !turn.supersededBy).flatMap(turn => turn.segments)
+    if (segments.some(segment => segment.sourceMessageId === messageId)) return messageId
+    const suffix = '\n\n' + answer
+    const matches = segments.filter(segment => segment.settled && !segment.reviewReport &&
+      segment.sourceMessageId?.startsWith('text:') && segment.answer.startsWith(statusTitle) &&
+      segment.answer.trimEnd().endsWith(suffix))
+    return matches.length === 1 ? matches[0].sourceMessageId! : messageId
+  }
+
   /**
    * Re-read text for an answer already saved in a turn — the page re-rendered its history and
    * the Markdown conversion has since improved (a ChatGPT chart saved as spelled-out SVG text

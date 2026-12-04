@@ -1548,6 +1548,8 @@ export interface InterceptorPageEvent {
   prefixHead?: string
   /** Present on `command` events. */
   messageId?: string
+  /** Native Claude status title accompanying a history Markdown refresh. */
+  replyStatusTitle?: string
   command?: string
   background?: boolean
   backgroundOptions?: BackgroundCommandOptions
