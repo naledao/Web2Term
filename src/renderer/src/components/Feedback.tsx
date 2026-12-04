@@ -20,13 +20,15 @@ interface History { items: FeedbackItem[]; total: number; loaded: boolean }
 const EMPTY_HISTORY: History = { items: [], total: 0, loaded: false }
 
 /** Text-only feedback entry in the title bar. Requires a backend login; the draft survives closing the panel until it is sent. */
-export default function Feedback({ open, onOpen, onClose, onSignedIn }: { open: boolean; onOpen(): void; onClose(): void; onSignedIn?(): void }) {
+export default function Feedback({ open, auth, accountError, onRetryAuth, onOpenSettings, onOpen, onClose }: {
+  open: boolean; auth: BackendAuthState | null; accountError: string
+  onRetryAuth(): void; onOpenSettings(section: 'account' | 'proxy'): void; onOpen(): void; onClose(): void
+}) {
   const trigger = useRef<HTMLButtonElement>(null)
   const textarea = useRef<HTMLTextAreaElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   const alive = useRef(true)
   const historyRequest = useRef(0)
-  const [auth, setAuth] = useState<BackendAuthState | null>(null)
   const [authError, setAuthError] = useState('')
   const [loginBusy, setLoginBusy] = useState(false)
   /** The backend rejected the saved token; stay on the login form until a new login, even if the local copy has not expired. */
@@ -43,14 +45,6 @@ export default function Feedback({ open, onOpen, onClose, onSignedIn }: { open: 
 
   const signedIn = auth?.status === 'signed-in' && !forceLogin
   const accountKey = signedIn ? `${auth?.backendUrl ?? ''}|${auth?.user?.publicId ?? ''}` : ''
-
-  const refreshAuth = useCallback(async (): Promise<void> => {
-    setAuthError('')
-    try {
-      const state = await window.api.getBackendAuthState()
-      if (alive.current) setAuth(state)
-    } catch { if (alive.current) { setAuth(null); setAuthError('读取登录状态失败，请重试。') } }
-  }, [])
 
   const loginExpired = useCallback((message: string): void => {
     setForceLogin(true)
@@ -79,9 +73,11 @@ export default function Feedback({ open, onOpen, onClose, onSignedIn }: { open: 
   // StrictMode remounts in development: set the flag on every mount, not only at creation.
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
   useEffect(() => {
-    if (open) void refreshAuth()
-    else { setError(''); setSent(false); setAuthError(''); setForceLogin(false); historyRequest.current++; setHistoryLoading(false) }
-  }, [open, refreshAuth])
+    if (!open) { setError(''); setSent(false); setAuthError(''); setForceLogin(false); historyRequest.current++; setHistoryLoading(false) }
+  }, [open])
+  useEffect(() => {
+    if (auth?.status === 'signed-in') { setForceLogin(false); setAuthError('') }
+  }, [auth?.status, auth?.backendUrl, auth?.expiresAt])
   // Another account must never see the previous account's list.
   useEffect(() => { historyRequest.current++; setHistory(EMPTY_HISTORY); setHistoryError(''); setHistoryLoading(false) }, [accountKey])
   useEffect(() => { if (open && signedIn && view === 'history' && !history.loaded && !historyLoading && !historyError) void loadHistory() },
@@ -114,19 +110,17 @@ export default function Feedback({ open, onOpen, onClose, onSignedIn }: { open: 
 
   const loginPanel = (): ReactElement => {
     if (!auth) {
-      return <div className="feedback__gate" role={authError ? 'alert' : 'status'}>
-        <p>{authError || '正在读取登录状态…'}</p>
-        {authError ? <div className="feedback__actions"><button type="button" onClick={() => void refreshAuth()}>重试</button></div> : null}
+      return <div className="feedback__gate" role={accountError ? 'alert' : 'status'}>
+        <p>{accountError || '正在读取登录状态…'}</p>
+        {accountError ? <div className="feedback__actions"><button type="button" onClick={onRetryAuth}>重试</button></div> : null}
       </div>
-    }
-    if (!auth.backendUrl) {
-      return <div className="feedback__gate" role="status"><p>请先在“设置 → 后端服务”中填写后端地址并登录，然后再提交反馈。</p></div>
     }
     return <div className="feedback__gate">
       <p className="feedback__gate-title">{forceLogin || auth.status === 'expired' ? '登录已失效，请重新登录' : '登录后即可提交反馈、查看自己的反馈记录'}</p>
       {authError ? <p className="feedback__error" role="alert">{authError}</p> : null}
-      <BackendLoginForm backendUrl={auth.backendUrl} open disabled={false} hideAccountStatus onCancel={onClose} onBusyChange={setLoginBusy}
-        onSignedIn={state => { setAuth(state); setAuthError(''); setForceLogin(false); onSignedIn?.(); window.setTimeout(() => textarea.current?.focus(), 0) }} />
+      <BackendLoginForm backendUrl={auth.backendUrl} initialEmail={auth.user?.email} open disabled={false} onCancel={onClose} onBusyChange={setLoginBusy}
+        onOpenSettings={onOpenSettings}
+        onSignedIn={() => { setAuthError(''); setForceLogin(false); window.setTimeout(() => textarea.current?.focus(), 0) }} />
     </div>
   }
 

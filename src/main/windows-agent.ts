@@ -86,7 +86,8 @@ export class WindowsAgent {
   private disposed = false
 
   constructor(private readonly store: Pick<ConversationStore, 'getSetting' | 'setSettings'>,
-    private readonly auth: Pick<BackendAuthService, 'getState' | 'getConnectionCredentials'>,
+    private readonly auth: Pick<BackendAuthService, 'getState' | 'getConnectionCredentials'> &
+      Partial<Pick<BackendAuthService, 'rejectCredentials'>>,
     private readonly dependencies: Dependencies) {
     const supported = dependencies.supported ?? (process.platform === 'win32' && Number(release().split('.')[2]) >= 17763)
     this.owner = store.getSetting(ENABLED_KEY) ?? ''
@@ -190,6 +191,7 @@ export class WindowsAgent {
           this.log.write({ event: 'handshake_rejected', status })
           if (status >= 500 || status === 429) this.retry('后端暂时不可用。')
           else this.stopWithError(status === 401 ? '登录凭据被拒绝，请重新登录。' : status === 403 ? '本机设备被禁用或不属于当前账号，请检查设备权限。' : '后端拒绝设备连接，请检查地址、部署路径和服务配置。')
+          if (status === 401) this.auth.rejectCredentials?.(credentials)
         }
         response.destroy(); request.destroy()
       })

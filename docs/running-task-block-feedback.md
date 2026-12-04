@@ -1,6 +1,6 @@
 # 任务进行中操作受限的提示改进
 
-状态：待实施。交给 Codex 执行。基于 `a2aa212`（v0.1.258），2026-12-03 阅读源码整理，未运行应用。行号会漂移，定位时以符号名为准。
+状态：已实现，等待用户测试。现状分析基于 `a2aa212`（v0.1.258）。文中旧行号用于说明原问题，定位新代码时以符号名为准。
 
 ## 1. 目标
 
@@ -225,6 +225,12 @@ export function operationBlock(
 - 各原因的文案、动作和优先级；没有原因时返回 `null`。
 - 组件静态渲染：受限时有 `aria-disabled="true"`，没有原生 `disabled`；自身条件不成立时相反。
 - `sendEmbedCommand` 在任务中返回 `busy` 且不调用页面；`stop` 仍可执行。
+
+在仓库根目录运行这些离线用例：
+
+```powershell
+node --test tests/operation-block.test.mjs tests/focus-composer-modes.test.mjs tests/focus-model-settings.test.mjs
+```
 
 修改时注意现有测试的写法：
 

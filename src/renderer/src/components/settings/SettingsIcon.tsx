@@ -1,0 +1,21 @@
+const paths = {
+  general: 'M4 7h3m4 0h9M4 17h9m4 0h3M9 5v4m6 6v4',
+  account: 'M15 8a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM5 20v-1.5a4 4 0 0 1 4-4h6a4 4 0 0 1 4 4V20',
+  devices: 'M6 4.5h12.5a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5.5a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2ZM9 20h6m-3-3.5V20',
+  proxy: 'M20.5 12a8.5 8.5 0 1 1-17 0 8.5 8.5 0 0 1 17 0ZM3.5 12h17M12 3.5c-4.5 4.6-4.5 12.4 0 17 4.5-4.6 4.5-12.4 0-17Z',
+  loginImport: 'M13 4h5a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-5M4 12h11m-4-4 4 4-4 4',
+  mail: 'M5.5 5.5h13a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2ZM4 7l8 6 8-6',
+  updates: 'M20 9a8.5 8.5 0 1 0 .2 5M20 4v5h-5m-3-.5v4l2.4 1.4',
+  search: 'M16 10.5a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0Zm-1 4.5 4.4 4.4',
+  close: 'm6 6 12 12M18 6 6 18',
+  light: 'M15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0ZM12 3v2m0 14v2M3 12h2m14 0h2M5.6 5.6 7 7m10 10 1.4 1.4m0-12.8L17 7M7 17l-1.4 1.4',
+  dark: 'M20.3 15.2A8.5 8.5 0 0 1 8.8 3.7a8.5 8.5 0 1 0 11.5 11.5Z',
+  next: 'm10 6 6 6-6 6',
+  warning: 'M10.3 4.5a2 2 0 0 1 3.4 0l7 12A2 2 0 0 1 19 19.5H5a2 2 0 0 1-1.7-3l7-12ZM12 9v4m0 3h.01'
+} as const
+
+export default function SettingsIcon({ name }: { name: keyof typeof paths }) {
+  return <svg className="preferences-icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+    <path d={paths[name]} />
+  </svg>
+}

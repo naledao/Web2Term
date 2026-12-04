@@ -478,7 +478,7 @@ export default function Home() {
           <h2 id="web2term-title">你的 Linux 设备，<br /><span>接进同一段对话。</span></h2>
           <p>{PRODUCT_NAME} 桌面客户端与 Linux 小工具主动连接同一后端，登录同一账号后即可选择设备。继续手动输入命令、让模型执行并接收结果，无需设备运行 SSH 服务。</p>
           <p className="connections-platform">Windows / macOS 桌面端 + Linux x86_64 设备工具 + Windows 本机远程终端</p>
-          <p>Windows 客户端也能把本机作为 PowerShell 远程设备开放给同一后端、同一账号的其他客户端，无需安装 sshd：在「设置 → web2term 设备」开启后，换一台客户端刷新设备列表即可连接。详见 <a className="text-link" href={WINDOWS_AGENT_GUIDE_URL} target="_blank" rel="noreferrer">Windows 本机远程终端说明 <ArrowIcon /></a>。</p>
+          <p>Windows 客户端也能把本机作为 PowerShell 远程设备开放给同一后端、同一账号的其他客户端，无需安装 sshd：在「设置 → 远程设备」开启后，换一台客户端刷新设备列表即可连接。详见 <a className="text-link" href={WINDOWS_AGENT_GUIDE_URL} target="_blank" rel="noreferrer">Windows 本机远程终端说明 <ArrowIcon /></a>。</p>
           <a className="text-link" href={WEB2TERM_GUIDE_URL} target="_blank" rel="noreferrer">查看桌面连接指南 <ArrowIcon /></a>
           <details className="connection-notes">
             <summary>连接前要知道</summary>
@@ -501,11 +501,11 @@ export default function Home() {
               <p>下载 Linux x86_64 工具与校验文件，确认 SHA-256 校验通过后安装到 PATH。配置后端地址并完成邮箱验证码登录，再用同一 Linux 用户启动后台进程。</p>
               <pre className="connection-commands" aria-label="Linux 设备校验、安装与启动命令"><code>{'sha256sum -c web2term-linux-amd64.sha256 &&\n  sudo install -m 0755 web2term-linux-amd64 /usr/local/bin/web2term\nweb2term set server\nweb2term login\nweb2term run\nweb2term status'}</code></pre>
               <p>当 <code>web2term status</code> 显示设备已在线、服务端已确认心跳时，再到桌面端连接。</p>
-              <p><code>run</code> 启动后返回，关闭终端或断开 SSH 后仍继续运行；使用 <code>web2term stop</code> 停止。客户端“设置 → web2term 设备”也提供带校验的工具下载。</p>
+              <p><code>run</code> 启动后返回，关闭终端或断开 SSH 后仍继续运行；使用 <code>web2term stop</code> 停止。客户端“设置 → 远程设备”也提供带校验的工具下载。</p>
               <div className="connection-actions"><a className="text-link" href={LINUX_AGENT_DOWNLOAD_URL} download>下载 Linux 工具 <DownloadIcon /></a><a className="text-link" href={LINUX_AGENT_CHECKSUM_URL} download>SHA-256 校验文件 <DownloadIcon /></a><a className="text-link" href={LINUX_AGENT_GUIDE_URL} target="_blank" rel="noreferrer">工具使用说明 <ArrowIcon /></a></div>
             </li>
-            <li><h3>在桌面端登录同一后端与账号</h3><p>打开 <strong>设置 → 后端服务</strong>，填写与设备工具一致的后端地址并登录。</p></li>
-            <li><h3>选择设备，等待终端就绪</h3><p>点击会话栏 <strong>＋ → web2term</strong>，在“我的设备”中选择在线且已启用的设备。终端就绪后，即可直接输入命令或让模型执行；“设置 → web2term 设备”可修改设备名称。</p></li>
+            <li><h3>在桌面端登录同一账号</h3><p>点击左下角的<strong>登录 Web2Term</strong>。使用自定义服务器时，先在「设置 → 账号与同步」保存与设备工具一致的服务器地址。</p></li>
+            <li><h3>选择设备，等待终端就绪</h3><p>点击会话栏 <strong>＋ → web2term</strong>，在“我的设备”中选择在线且已启用的设备。终端就绪后，即可直接输入命令或让模型执行；“设置 → 远程设备”可修改设备名称。</p></li>
             <li>
               <h3>需要开机上线？启用 systemd 自启</h3>
               <p>在已登录的同一 Linux 用户下执行，工具按需请求 sudo 权限，系统服务仍以原用户运行并沿用设备身份。</p>

@@ -74,10 +74,11 @@ export default function TerminalNotesPanel({
   const canUpload = !locked && !dirty && Boolean(notes?.text.trim())
   const status = saving ? '处理中…' : !notes ? error ? '读取失败' : '读取中…'
     : !editable ? '目录确定后即可编辑' : dirty ? '有未保存的修改' : notes.text ? '已保存到本地' : '暂无说明'
-  const syncStatus = link === 'conflict' ? '账号里有更新版本' : retrying ? '正在同步…'
+  const syncStatus = accountStatus === 'expired' ? '登录已过期' : signInRequired ? '登录 Web2Term 后可同步'
+    : link === 'conflict' ? '账号里有更新版本' : retrying ? '正在同步…'
     : link === 'pending' ? '上次保存尚未同步'
     : link === 'synced' ? dirty ? '已关联 · 保存后同步' : '已同步到账号'
-    : accountStatus === 'expired' ? '登录已过期' : signInRequired ? '登录 Web2Term 后可同步' : '仅保存在本机'
+    : '仅保存在本机'
   const scopeTitle = notes?.projectId ? projectName ?? '当前项目' : notes?.directory || '等待确定'
   const directoryName = notes?.directory.match(/[^\\/]+(?=[\\/]*$)/u)?.[0]
   const scopeName = !notes?.projectId && directoryName && !/^[A-Z]:$/iu.test(directoryName) ? directoryName : scopeTitle
@@ -154,7 +155,10 @@ export default function TerminalNotesPanel({
                   : dirty ? '保存草稿后可上传'
                   : canUpload ? '上传后可在其他设备导入' : '填写并保存后可上传'}</span>
               </div>
-              {signInRequired && !link ? <Menu.Item className="terminal-notes-menu__item" onClick={onSignIn}>前往后端服务设置</Menu.Item> : <>
+              {signInRequired ? <>
+                <Menu.Item className="terminal-notes-menu__item" onClick={onSignIn}>{accountStatus === 'expired' ? '重新登录 Web2Term' : '登录 Web2Term'}</Menu.Item>
+                {link ? <Menu.Item className="terminal-notes-menu__item" onClick={() => setUnlinkTarget(notes)}>取消关联</Menu.Item> : null}
+              </> : <>
                 {!link ? <Menu.Item className="terminal-notes-menu__item" disabled={!canUpload} onClick={onUpload}>上传并关联</Menu.Item> : null}
                 <Menu.Item className="terminal-notes-menu__item" onClick={onImport}>从账号导入</Menu.Item>
                 {link && notes ? <>

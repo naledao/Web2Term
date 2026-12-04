@@ -227,7 +227,7 @@ export default function AdminReleaseNotes({ theme, preset }: { theme: 'light' | 
     return <section className="admin-page admin-page--blocked" role="alert">
       <h1>{blocked.kind === 'login' ? '需要重新登录' : '没有管理员权限'}</h1>
       <p>{blocked.message}</p>
-      <p className="admin-muted">{blocked.kind === 'login' ? '请回到主窗口，在“设置 → 后端服务”中登录管理员账号后再打开管理后台。' : '请确认当前登录的账号已被设置为管理员（user_account.role = ADMIN），且后端已更新到支持账号管理更新说明的版本。'}</p>
+      <p className="admin-muted">{blocked.kind === 'login' ? '请回到主窗口，从左下角登录管理员账号后再打开管理后台。' : '请确认当前登录的账号已被设置为管理员（user_account.role = ADMIN），且后端已更新到支持账号管理更新说明的版本。'}</p>
       <button type="button" className="admin-btn" onClick={() => { setBlocked(null); void load(status, offset) }}>重试</button>
     </section>
   }

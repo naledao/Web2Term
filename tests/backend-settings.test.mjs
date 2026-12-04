@@ -88,14 +88,15 @@ function loginResponse() {
   return new Response(JSON.stringify({ accessToken: 'new-test-token', tokenType: 'Bearer', expiresInSeconds: 3600, user }), { status: 200 })
 }
 function authFixture(f, request) {
-  const changes = [], connections = [], encryptions = []
+  const changes = [], connections = [], encryptions = [], states = []
   const auth = new BackendAuthService(f.store, {
     request, now: () => Date.parse('2026-10-28T00:00:00Z'),
     encrypt(value) { encryptions.push(value); return value }, decrypt: value => value,
     onBackendUrlSaved: value => changes.push(value), onLoginChanged: () => connections.push('changed'),
+    onAuthStateChanged: state => states.push(state),
     log: { path: null, write() {} }
   })
-  return { auth, changes, connections, encryptions }
+  return { auth, changes, connections, encryptions, states }
 }
 
 test('forced mode rejects custom login and code requests before sending and allows login after saved opt-out', async () => {
@@ -152,4 +153,42 @@ test('a directly changed force preference cannot let an old custom login overwri
   assert.equal((await pending).ok, false)
   assert.equal(f.data.get('backendUrl'), DEFAULT)
   assert.equal(a.encryptions.length, 0)
+})
+
+test('local logout clears only credentials and cancels an in-flight login', async () => {
+  const f = fixture({ backendUrl: DEFAULT, backendAuth: 'old-test-token', theme: 'dark', windowsAgent: 'device-owner' })
+  let finish
+  const a = authFixture(f, () => new Promise(resolve => { finish = resolve }))
+  const login = a.auth.login({ backendUrl: DEFAULT, email: user.email, code: '123456' })
+  assert.equal(a.auth.logout().status, 'signed-out')
+  finish(loginResponse())
+  assert.equal((await login).ok, false)
+  assert.equal(f.data.get('backendAuth'), '')
+  assert.equal(f.data.get('backendUrl'), DEFAULT)
+  assert.equal(f.data.get('theme'), 'dark')
+  assert.equal(f.data.get('windowsAgent'), 'device-owner')
+  assert.equal(a.connections.length, 1)
+  assert.deepEqual(a.states.map(state => state.status), ['signed-out'])
+  assert.equal(a.encryptions.length, 0)
+})
+
+test('profile changes publish public data without disconnecting and rejection clears the saved login', async () => {
+  const f = fixture({ backendUrl: DEFAULT })
+  let rejected = false
+  const a = authFixture(f, async url => {
+    if (url.endsWith('/api/user/login')) return loginResponse()
+    if (rejected) return new Response(null, { status: 401 })
+    return new Response(JSON.stringify({ ...user, nickname: 'New name', role: 'ADMIN' }), { status: 200 })
+  })
+  assert.equal((await a.auth.login({ backendUrl: DEFAULT, email: user.email, code: '123456' })).ok, true)
+  assert.equal((await a.auth.refreshProfile()).user.role, 'ADMIN')
+  assert.equal(a.connections.length, 1, 'a profile update must leave the active connection intact')
+  assert.equal(a.states[1].user.nickname, 'New name')
+  assert.ok(a.states.every(state => !('accessToken' in state) && !JSON.stringify(state).includes('new-test-token')))
+  a.auth.rejectCredentials({ backendUrl: CUSTOM, accessToken: 'new-test-token', expiresAt: 0 })
+  assert.equal(a.auth.getState().status, 'signed-in', 'another server cannot revoke the active login')
+  rejected = true
+  assert.equal((await a.auth.refreshProfile()).status, 'signed-out')
+  assert.equal(a.states.at(-1).status, 'signed-out')
+  assert.equal(a.connections.length, 2)
 })

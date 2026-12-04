@@ -1154,17 +1154,19 @@ export class ChatGptEmbed {
     })
   }
 
-  command(command: EmbedCommand): void {
+  command(command: EmbedCommand): boolean {
     const contents = this.liveContents()
-    if (!contents) return
+    if (!contents) return false
 
     const history = contents.navigationHistory
     switch (command) {
       case 'back':
-        if (history.canGoBack()) history.goBack()
+        if (!history.canGoBack()) return false
+        history.goBack()
         break
       case 'forward':
-        if (history.canGoForward()) history.goForward()
+        if (!history.canGoForward()) return false
+        history.goForward()
         break
       case 'reload':
         contents.reload()
@@ -1173,16 +1175,20 @@ export class ChatGptEmbed {
         contents.stop()
         break
       case 'home':
-        void contents.loadURL(this.platform.homeUrl)
+        void contents.loadURL(this.platform.homeUrl).catch(() => {})
         break
+      default:
+        return false
     }
+    return true
   }
 
-  navigate(input: string): void {
+  navigate(input: string): boolean {
     const contents = this.liveContents()
     const url = normalizeUrl(input)
-    if (!contents || !url) return
-    void contents.loadURL(url)
+    if (!contents || !url) return false
+    void contents.loadURL(url).catch(() => {})
+    return true
   }
 
   getInterceptorStatus(): InterceptorStatus {

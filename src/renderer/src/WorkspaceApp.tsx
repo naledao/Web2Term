@@ -1,7 +1,7 @@
 import AppPopover from './components/AppPopover'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactElement } from 'react'
-import type { AppTheme, ManagedSessionSummary, SshTransferTask, UpdateStatus, WorkspaceState, WorkspaceProject } from '../../shared/types'
+import type { AppSettings, AppSettingsPatch, ManagedSessionSummary, SshTransferTask, UpdateStatus, WorkspaceState, WorkspaceProject } from '../../shared/types'
 import brandIcon from './assets/brand-icon.png'
 import WorkspaceNavigation from './components/WorkspaceNavigation'
 import WorkspaceProjectDialog from './components/WorkspaceProjectDialog'
@@ -13,6 +13,11 @@ import NewSessionPopover from './components/NewSessionPopover'
 import Web2termWordmark from './components/Web2termWordmark'
 import ReleaseNotes from './components/ReleaseNotes'
 import Feedback from './components/Feedback'
+import AccountEntry from './components/account/AccountEntry'
+import LoginDialog, { LogoutDialog } from './components/account/LoginDialog'
+import { useBackendAccount } from './components/account/useBackendAccount'
+import SettingsDialog from './components/settings/SettingsDialog'
+import type { SettingsSection } from './components/settings/SettingsRow'
 import './assets/workspace-empty.css'
 import './assets/workspace-brand.css'
 import './assets/workspace-updates.css'
@@ -26,6 +31,7 @@ const INITIAL_WORKSPACE: WorkspaceState = {
 
 const NAV_MIN_WIDTH = 240
 const NAV_MAX_WIDTH = 420
+type LoginOrigin = 'workspace' | 'devices' | 'settings'
 
 function formatBytes(bytes: number): string {
   const value = Math.max(0, bytes)
@@ -58,6 +64,7 @@ function formatTransferDuration(seconds: number): string {
 
 
 export default function WorkspaceApp(): ReactElement {
+  const workspaceRoot = useRef<HTMLDivElement>(null)
   const [workspace, setWorkspace] = useState<WorkspaceState>(INITIAL_WORKSPACE)
   const [sessions, setSessions] = useState<ManagedSessionSummary[]>([])
   const [projects, setProjects] = useState<WorkspaceProject[]>([])
@@ -83,34 +90,77 @@ export default function WorkspaceApp(): ReactElement {
   const [appVersion, setAppVersion] = useState('')
   const [releaseNotesOpen, setReleaseNotesOpen] = useState(false)
   const [feedbackOpen, setFeedbackOpen] = useState(false)
-  /** UI gate for the administration entry; the backend authorises every admin request itself. */
-  const [isAdmin, setIsAdmin] = useState(false)
+  const { auth, error: authError, refresh: refreshAuth } = useBackendAccount()
+  const isAdmin = auth?.status === 'signed-in' && auth.user?.role === 'ADMIN'
   const [adminOpening, setAdminOpening] = useState(false)
-  const lastProfileRefresh = useRef(0)
-  const refreshAdmin = useCallback((force = false): void => {
-    if (!force && Date.now() - lastProfileRefresh.current < 60_000) return
-    lastProfileRefresh.current = Date.now()
-    void window.api.refreshBackendProfile()
-      .then(state => setIsAdmin(state.status === 'signed-in' && state.user?.role === 'ADMIN'))
-      .catch(() => { /* Keep the previous state; a later focus retries. */ })
-  }, [])
-  useEffect(() => {
-    refreshAdmin(true)
-    const onFocus = (): void => refreshAdmin()
-    window.addEventListener('focus', onFocus)
-    return () => window.removeEventListener('focus', onFocus)
-  }, [refreshAdmin])
   const openAdmin = async (): Promise<void> => {
     if (adminOpening) return
     setAdminOpening(true)
-    try { setIsAdmin(await window.api.openAdminWindow()) } catch { /* The button stays; the next attempt retries. */ }
+    try { if (!await window.api.openAdminWindow()) void refreshAuth() }
+    catch { /* A subsequent click can retry opening the administration window. */ }
     finally { setAdminOpening(false) }
   }
+  const [settings, setSettings] = useState<AppSettings | null>(null)
+  const [settingsError, setSettingsError] = useState('')
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>('general')
+  const settingsTrigger = useRef<HTMLElement | null>(null)
+  const settingsQueue = useRef<Promise<void>>(Promise.resolve())
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false)
+  const [loginRequest, setLoginRequest] = useState<{ origin: LoginOrigin; trigger: HTMLElement | null; email?: string } | null>(null)
+  const [logoutRequest, setLogoutRequest] = useState<{ origin: 'workspace' | 'settings'; trigger: HTMLElement | null } | null>(null)
+  const theme = settings?.theme ?? 'light'
+
+  const refreshSettings = useCallback((): void => {
+    const request = settingsQueue.current.then(async () => {
+      try {
+        setSettings(await window.api.getSettings())
+        setSettingsError('')
+      } catch { setSettingsError('读取设置失败，请重试。') }
+    })
+    settingsQueue.current = request
+  }, [])
+  const saveSettings = useCallback((patch: AppSettingsPatch): Promise<AppSettings> => {
+    const request = settingsQueue.current.then(async () => {
+      const next = await window.api.updateSettings(patch)
+      setSettings(next)
+      return next
+    })
+    settingsQueue.current = request.then(() => {}, () => {})
+    return request
+  }, [])
+  useEffect(refreshSettings, [refreshSettings, auth?.status, auth?.backendUrl, auth?.expiresAt])
+
+  const openSettings = useCallback((section?: SettingsSection, trigger?: HTMLElement | null): void => {
+    window.api.setEmbedVisible(false)
+    if (!settingsOpen) settingsTrigger.current = trigger ?? document.getElementById('workspace-settings-trigger')
+    if (section) setSettingsSection(section)
+    setSettingsOpen(true)
+  }, [settingsOpen])
+  const openLogin = useCallback((trigger: HTMLElement | null, origin: LoginOrigin = 'workspace'): void => {
+    window.api.setEmbedVisible(false)
+    setLoginRequest({ trigger, origin, email: auth?.user?.email })
+  }, [auth?.user?.email])
+  const openLogout = useCallback((trigger: HTMLElement | null, origin: 'workspace' | 'settings'): void => {
+    window.api.setEmbedVisible(false)
+    setLogoutRequest({ trigger, origin })
+  }, [])
+  const toggleAccountMenu = useCallback((open: boolean): void => {
+    if (open) window.api.setEmbedVisible(false)
+    setAccountMenuOpen(open)
+  }, [])
+  useEffect(() => {
+    if (auth?.status !== 'signed-in') setAccountMenuOpen(false)
+  }, [auth?.status])
+  const openReleaseNotes = useCallback((): void => {
+    window.api.setEmbedVisible(false)
+    setFeedbackOpen(false)
+    setReleaseNotesOpen(true)
+  }, [])
   const [updateNotice, setUpdateNotice] = useState<{ version: string } | null>(null)
   const updateNoticeAnchor = useRef<HTMLSpanElement>(null)
   const [updateDownloading, setUpdateDownloading] = useState(false)
   const [updateLive, setUpdateLive] = useState<{ phase: UpdateStatus['phase']; percent: number }>({ phase: 'idle', percent: 0 })
-  const [theme, setTheme] = useState<AppTheme>('light')
   const navigationRef = useRef<HTMLElement>(null)
   const newSessionButton = useRef<HTMLButtonElement>(null)
   const web2termDeviceDialogTrigger = useRef<HTMLButtonElement | null>(null)
@@ -177,9 +227,6 @@ export default function WorkspaceApp(): ReactElement {
     const offSessions = window.api.onManagedSessionsChanged(items => { sessionsPushed = true; if (navigationCurrent) setSessions(items) })
     const offProjects = window.api.onWorkspaceProjectsChanged(items => { projectsPushed = true; if (navigationCurrent) setProjects(items) })
     void window.api.getWorkspaceState().then(setWorkspace)
-    void window.api.getSettings().then((value) => setTheme(value.theme)).catch(() => {
-      /* Light is the safe fallback when settings are unavailable during startup. */
-    })
     void window.api.listManagedSessions().then(items => { if (navigationCurrent && !sessionsPushed) setSessions(items) })
       .catch(() => { if (navigationCurrent) setNavigationError('读取对话失败，请重新打开应用。') })
     void window.api.listWorkspaceProjects().then(items => { if (navigationCurrent && !projectsPushed) setProjects(items) })
@@ -342,22 +389,40 @@ export default function WorkspaceApp(): ReactElement {
   // Sidebar confirmations and the corner update notice leave the chat and tool windows usable.
   const workspaceModalOpen = transfersOpen || newSessionOpen || web2termDeviceDialogOpen
     || projectEditor !== null || movingSession !== null || releaseNotesOpen || feedbackOpen
+    || settingsOpen || loginRequest !== null || logoutRequest !== null || accountMenuOpen
   const newSessionProject = projects.find(project => project.id === newSessionProjectId)
   const activeSession = sessions.find(item => item.id === workspace.sessionId)
   const activeProject = projects.find(project => project.id === activeSession?.projectId)
+  const accountTrigger = (): HTMLElement | null => document.getElementById('workspace-account-trigger')
+  const dialogReturn = (request: { trigger: HTMLElement | null; origin: LoginOrigin }): HTMLElement | null => {
+    if (request.trigger?.isConnected) return request.trigger
+    if (request.origin === 'devices') return document.getElementById('web2term-device-dialog-title')
+    if (request.origin === 'settings') {
+      const tab = document.getElementById(`preferences-tab-${settingsSection}`)
+      return tab?.offsetParent ? tab : document.getElementById('preferences-compact-nav')
+    }
+    return accountTrigger() ?? document.getElementById('workspace-settings-trigger')
+  }
+  const loginDialog = loginRequest ? <LoginDialog container={workspaceRoot}
+    initialEmail={loginRequest.email} backendUrl={auth?.backendUrl ?? settings?.backendUrl ?? ''}
+    returnFocus={() => dialogReturn(loginRequest)} onClose={() => setLoginRequest(null)}
+    onOpenSettings={section => { setLoginRequest(null); openSettings(section, loginRequest.trigger) }} /> : null
+  const logoutDialog = logoutRequest ? <LogoutDialog container={workspaceRoot}
+    returnFocus={() => dialogReturn(logoutRequest)} onClose={() => setLogoutRequest(null)} /> : null
 
   return (
     <ToolWindowsProvider sessionIds={sessions.map((item) => item.id)}>
-    <div className={'workspace workspace--titlebar' + (navCollapsed ? ' workspace--nav-collapsed' : '')} data-theme={theme} style={{ '--nav-width': `${navWidth}px` } as CSSProperties}>
+    <div ref={workspaceRoot} className={'workspace workspace--titlebar' + (navCollapsed ? ' workspace--nav-collapsed' : '')} data-theme={theme} style={{ '--nav-width': `${navWidth}px` } as CSSProperties}>
       <header className="workspace__titlebar">
         <div className="workspace__titlebar-content">
           <span className="workspace__window-title"><img src={brandIcon} alt="" aria-hidden="true" />Web2Term</span>
           {isAdmin ? <button type="button" className="workspace__release-notes-button workspace__admin-button" disabled={adminOpening}
             title="打开管理后台" onClick={() => void openAdmin()}>管理后台</button> : null}
-          <Feedback open={feedbackOpen} onSignedIn={() => refreshAdmin(true)}
+          <Feedback open={feedbackOpen} auth={auth} accountError={authError} onRetryAuth={refreshAuth}
+            onOpenSettings={section => { setFeedbackOpen(false); openSettings(section) }}
             onOpen={() => { window.api.setEmbedVisible(false); setReleaseNotesOpen(false); setFeedbackOpen(true) }} onClose={() => setFeedbackOpen(false)} />
           <ReleaseNotes open={releaseNotesOpen} theme={theme} appVersion={appVersion}
-            onOpen={() => { window.api.setEmbedVisible(false); setFeedbackOpen(false); setReleaseNotesOpen(true) }} onClose={() => setReleaseNotesOpen(false)} />
+            onOpen={openReleaseNotes} onClose={() => setReleaseNotesOpen(false)} />
         </div>
       </header>
       <nav ref={navigationRef} className="workspace__nav">
@@ -380,6 +445,11 @@ export default function WorkspaceApp(): ReactElement {
           onRemoveProject={(project, anchor) => { removeProjectTrigger.current = anchor; setNavigationError(''); setPendingProjectDelete(project) }}
           onMoveSession={item => { setNavigationError(''); window.api.setEmbedVisible(false); setMoveTarget(item.projectId ?? ''); setMovingSession(item) }}
           onDeleteSession={(item, anchor) => { deleteSessionTrigger.current = anchor; setPendingDelete(item) }} />
+        <AccountEntry auth={auth} error={authError} container={workspaceRoot} menuOpen={accountMenuOpen}
+          onMenuChange={toggleAccountMenu} onRetry={refreshAuth} onLogin={openLogin}
+          onSettings={trigger => openSettings(undefined, trigger)} onAccount={() => openSettings('account', accountTrigger())}
+          onDevices={() => openSettings('devices', accountTrigger())} onAdmin={isAdmin ? () => void openAdmin() : undefined}
+          onLogout={() => openLogout(accountTrigger(), 'workspace')} />
         <div
           className="workspace__nav-resizer"
           role="separator"
@@ -397,7 +467,10 @@ export default function WorkspaceApp(): ReactElement {
             sessionKind={activeSession?.kind}
             project={activeProject}
             theme={theme}
-            onThemeChange={setTheme}
+            settings={settings}
+            accountStatus={auth?.status ?? null}
+            onOpenSettings={trigger => openSettings(undefined, trigger)}
+            onOpenLogin={openLogin}
             onOpenWeb2termConnection={openWeb2termDeviceDialog}
             initialSshDialogOpen={workspace.openSshDialog}
             globalModalOpen={workspaceModalOpen}
@@ -416,6 +489,8 @@ export default function WorkspaceApp(): ReactElement {
             <button type="button" disabled={creating} onClick={() => requestNewChat(null)}>新建聊天</button>
             <button type="button" onClick={() => editProject(null)}>新建项目</button>
           </div>
+          {auth && auth.status !== 'signed-in' ? <button type="button" className="workspace-empty-state__login"
+            onClick={event => openLogin(event.currentTarget)}>已有账号？登录 Web2Term</button> : null}
         </div>}
       </section>
 
@@ -531,7 +606,23 @@ export default function WorkspaceApp(): ReactElement {
           onClose={closeNewSessionDialog} onCreate={kind => void createManagedSession(kind)}
           onWeb2term={trigger => openWeb2termDeviceDialog(trigger, { projectId: newSessionProjectId })} />
       ) : null}
-      {web2termDeviceDialogOpen ? <Web2termDeviceDialog onClose={closeWeb2termDeviceDialog} onConnected={openWeb2termConnection} /> : null}
+      {web2termDeviceDialogOpen ? <Web2termDeviceDialog auth={auth} authError={authError} onRetryAuth={refreshAuth}
+        onLogin={trigger => openLogin(trigger, 'devices')} onClose={closeWeb2termDeviceDialog} onConnected={openWeb2termConnection}
+        covered={settingsOpen}>
+        {loginRequest?.origin === 'devices' ? loginDialog : null}
+      </Web2termDeviceDialog> : null}
+      {settingsOpen ? <SettingsDialog container={workspaceRoot}
+        returnFocus={() => settingsTrigger.current?.isConnected ? settingsTrigger.current : document.getElementById('workspace-settings-trigger')}
+        section={settingsSection} onSelect={setSettingsSection} onClose={() => setSettingsOpen(false)}
+        settings={settings} loadError={settingsError} onRetry={refreshSettings} save={saveSettings}
+        auth={auth} authError={authError} onRetryAuth={refreshAuth}
+        onLogin={trigger => openLogin(trigger, 'settings')} onLogout={trigger => openLogout(trigger, 'settings')}
+        sessions={sessions} activeSession={activeSession} version={appVersion} onOpenNotes={openReleaseNotes}>
+        {loginRequest?.origin === 'settings' ? loginDialog : null}
+        {logoutRequest?.origin === 'settings' ? logoutDialog : null}
+      </SettingsDialog> : null}
+      {loginRequest?.origin === 'workspace' ? loginDialog : null}
+      {logoutRequest?.origin === 'workspace' ? logoutDialog : null}
       <span ref={updateNoticeAnchor} className="workspace__update-anchor" aria-hidden="true" />
       <ConfirmDialog
         open={updateNotice !== null}

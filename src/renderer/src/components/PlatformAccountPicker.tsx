@@ -2,12 +2,13 @@ import { useState } from 'react'
 import { Dialog } from '@base-ui/react/dialog'
 import { ACCOUNT_PLATFORMS, accountHasQuota, DEFAULT_PLATFORM_ACCOUNT_ID } from '@shared/platform-accounts'
 import type { AccountPlatformId, PlatformAccount } from '@shared/platform-accounts'
+import type { OperationBlock } from '@shared/operation-block'
 
 interface Props {
   platformId: AccountPlatformId
   accounts: PlatformAccount[]
   accountId: string
-  disabled: boolean
+  block: OperationBlock | null
   container: HTMLElement
   temporaryConversation?: boolean
   onSelect(id: string): Promise<void>
@@ -16,7 +17,7 @@ interface Props {
   onSetQuota(id: string, hasQuota: boolean): Promise<void>
 }
 
-export default function PlatformAccountPicker({ platformId, accounts, accountId, disabled, container, temporaryConversation, onSelect, onAdd, onRemove, onSetQuota }: Props) {
+export default function PlatformAccountPicker({ platformId, accounts, accountId, block, container, temporaryConversation, onSelect, onAdd, onRemove, onSetQuota }: Props) {
   const { label: platformLabel, sampleLabel } = ACCOUNT_PLATFORMS[platformId]
   const [open, setOpen] = useState(false)
   const [label, setLabel] = useState('')
@@ -48,9 +49,9 @@ export default function PlatformAccountPicker({ platformId, accounts, accountId,
 
   return (
     <Dialog.Root open={open} onOpenChange={updateOpen}>
-      <Dialog.Trigger className={'focus-chat__account' + (currentExhausted ? ' is-exhausted' : '')} disabled={disabled || pending}
-        aria-label={`切换 ${platformLabel} 账号，当前为${current?.label ?? platformLabel}${currentExhausted ? '（无额度）' : ''}`}
-        title={disabled ? `当前操作结束后可切换 ${platformLabel} 账号` : `管理或切换 ${platformLabel} 账号`}>
+      <Dialog.Trigger className={'focus-chat__account' + (currentExhausted ? ' is-exhausted' : '')} disabled={pending}
+        aria-label={`管理 ${platformLabel} 账号，当前为${current?.label ?? platformLabel}${currentExhausted ? '（无额度）' : ''}`}
+        title={block?.message ?? `管理或切换 ${platformLabel} 账号`}>
         <span>{current?.label ?? `${platformLabel} 账号`}</span>
         {currentExhausted ? <span className="focus-chat__account-badge is-exhausted">无额度</span> : null}
         <span aria-hidden="true">▾</span>
@@ -62,6 +63,9 @@ export default function PlatformAccountPicker({ platformId, accounts, accountId,
           <div className="modal__box focus-compaction__picker">
             <Dialog.Title className="modal__head">{platformLabel} 账号管理</Dialog.Title>
             <div className="modal__body focus-chat__accounts">
+              <div className={block ? 'focus-chat__notice' : undefined} role="status">
+                {block ? block.message + ' 可以查看账号和标记额度。' : null}
+              </div>
               {temporaryConversation ? <Dialog.Description>切换账号会关闭当前临时对话。以后可在本地记录中查看这段对话。</Dialog.Description> : null}
               <ul>
                 {accounts.map(account => {
@@ -72,7 +76,7 @@ export default function PlatformAccountPicker({ platformId, accounts, accountId,
                   return (
                     <li key={account.id}>
                       <button type="button" className="focus-chat__account-select" aria-current={isCurrent ? 'true' : undefined}
-                        disabled={disabled || pending || isCurrent}
+                        disabled={!!block || pending || isCurrent}
                         onClick={() => void run(() => onSelect(account.id), { close: true, clearLabel: true })}>
                         <span>{account.label}</span>
                         {isCurrent ? <span className="focus-chat__account-current">当前账号</span> : null}
@@ -87,7 +91,7 @@ export default function PlatformAccountPicker({ platformId, accounts, accountId,
                       {removable ? (
                         <button type="button" className="focus-chat__account-delete"
                           aria-label={`删除账号 ${account.label}`} aria-expanded={confirming}
-                          title={`删除账号 ${account.label}`} disabled={disabled || pending}
+                          title={`删除账号 ${account.label}`} disabled={!!block || pending}
                           onClick={() => { setError(''); setConfirmDeleteId(id => id === account.id ? null : account.id) }}>
                           删除
                         </button>
@@ -104,7 +108,7 @@ export default function PlatformAccountPicker({ platformId, accounts, accountId,
                   </p>
                   <div className="focus-chat__account-confirm-actions">
                     <button type="button" disabled={pending} onClick={() => { setConfirmDeleteId(null); setError('') }}>取消</button>
-                    <button type="button" className="focus-chat__account-confirm-danger" disabled={disabled || pending}
+                    <button type="button" className="focus-chat__account-confirm-danger" disabled={!!block || pending}
                       onClick={() => void run(() => onRemove(confirmAccount.id), { close: confirmAccount.id === accountId })}>
                       {pending ? '删除中…' : '确认删除'}
                     </button>
@@ -113,11 +117,11 @@ export default function PlatformAccountPicker({ platformId, accounts, accountId,
               ) : null}
               <form onSubmit={event => {
                 event.preventDefault()
-                if (!pending && !disabled && label.trim()) void run(() => onAdd(label), { close: true, clearLabel: true })
+                if (!pending && !block && label.trim()) void run(() => onAdd(label), { close: true, clearLabel: true })
               }}>
-                <label>新账号备注<input value={label} maxLength={40} disabled={disabled || pending}
+                <label>新账号备注<input value={label} maxLength={40} disabled={!!block || pending}
                   onChange={event => setLabel(event.target.value)} placeholder={sampleLabel} /></label>
-                <button type="submit" disabled={disabled || pending || !label.trim()}>添加并登录</button>
+                <button type="submit" disabled={!!block || pending || !label.trim()}>添加并登录</button>
               </form>
               {error ? <p className="focus-chat__error" role="alert">{error}</p> : null}
             </div>

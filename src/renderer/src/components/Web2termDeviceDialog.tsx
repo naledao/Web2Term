@@ -1,14 +1,19 @@
 import AppPopover from './AppPopover'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { ReactElement } from 'react'
-import { EMPTY_WEB2TERM_CONNECTION } from '@shared/types'
-import type { Web2termConnectionState, Web2termDevice } from '@shared/types'
+import type { ReactElement, ReactNode } from 'react'
+import type { BackendAuthState, Web2termDevice } from '@shared/types'
 import LinuxAgentDownload from './LinuxAgentDownload'
 import './Web2termDeviceDialog.css'
 
 interface Props {
+  auth: BackendAuthState | null
+  authError: string
+  onRetryAuth(): void
+  onLogin(trigger: HTMLElement): void
   onClose(): void
   onConnected(): Promise<void>
+  children?: ReactNode
+  covered?: boolean
 }
 interface Catalog {
   identity: string
@@ -19,9 +24,7 @@ interface Catalog {
 }
 const EMPTY_CATALOG: Catalog = { identity: '', phase: 'idle', devices: [], error: '', logPath: null }
 
-export default function Web2termDeviceDialog({ onClose, onConnected }: Props): ReactElement {
-  const [state, setState] = useState<Web2termConnectionState>(EMPTY_WEB2TERM_CONNECTION)
-  const [loading, setLoading] = useState(true)
+export default function Web2termDeviceDialog({ auth, authError, onRetryAuth, onLogin, onClose, onConnected, children, covered }: Props): ReactElement {
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
   const [catalog, setCatalog] = useState<Catalog>(EMPTY_CATALOG)
@@ -29,27 +32,11 @@ export default function Web2termDeviceDialog({ onClose, onConnected }: Props): R
   const request = useRef(0)
   const dialog = useRef<HTMLDivElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
+  const loading = !auth && !authError
   const locked = loading || pending
-  const identity = JSON.stringify([state.auth.backendUrl, state.auth.user?.publicId, state.auth.expiresAt])
-  const signedIn = state.auth.status === 'signed-in'
+  const identity = JSON.stringify([auth?.backendUrl, auth?.user?.publicId, auth?.expiresAt])
+  const signedIn = auth?.status === 'signed-in'
   const current = signedIn && catalog.identity === identity ? catalog : EMPTY_CATALOG
-
-  const accept = useCallback((next: Web2termConnectionState): void => {
-    if (!alive.current) return
-    setState((previous) => next.revision >= previous.revision ? next : previous)
-    setLoading(false)
-  }, [])
-
-  const refresh = useCallback(async (): Promise<void> => {
-    try {
-      const next = await window.api.getWeb2termConnection()
-      if (!alive.current) return
-      accept(next)
-      setError('')
-    } catch {
-      if (alive.current) { setLoading(false); setError('读取登录状态失败，请重试。') }
-    }
-  }, [accept])
 
   const refreshDevices = useCallback(async (): Promise<void> => {
     if (!signedIn) return
@@ -68,24 +55,14 @@ export default function Web2termDeviceDialog({ onClose, onConnected }: Props): R
 
   useEffect(() => {
     alive.current = true
-    let cancelled = false
-    let received = false
     const previousFocus = document.activeElement as HTMLElement | null
-    const off = window.api.onWeb2termConnectionChanged((next) => { received = true; accept(next) })
-    void window.api.getWeb2termConnection().then((next) => {
-      if (!cancelled) accept(next)
-    }).catch(() => {
-      if (!cancelled && !received) { setLoading(false); setError('读取登录状态失败，请重试。') }
-    })
     heading.current?.focus()
     return () => {
-      cancelled = true
       alive.current = false
       request.current++
-      off()
       if (previousFocus?.isConnected) previousFocus.focus()
     }
-  }, [accept])
+  }, [])
 
   useEffect(() => {
     if (!loading && signedIn) void refreshDevices()
@@ -100,7 +77,6 @@ export default function Web2termDeviceDialog({ onClose, onConnected }: Props): R
     try {
       const next = await window.api.connectWeb2term({ agentId: device.deviceId, deviceName: device.deviceName })
       if (!alive.current) return
-      accept(next)
       if (next.status === 'connecting' || next.status === 'connected') await onConnected()
       else setError(next.message || '连接未建立，请刷新设备后重试。')
     } catch (cause) {
@@ -110,7 +86,6 @@ export default function Web2termDeviceDialog({ onClose, onConnected }: Props): R
         // The handshake may fail between starting the socket and activating its workspace.
         const next = await window.api.getWeb2termConnection()
         if (next.agentId === device.deviceId && next.status === 'error') {
-          accept(next)
           message = next.message || message
         }
       } catch { /* Keep an actionable fallback if the connection state cannot be read. */ }
@@ -119,7 +94,7 @@ export default function Web2termDeviceDialog({ onClose, onConnected }: Props): R
   }
 
   return (
-    <AppPopover className="modal ssh-connect-overlay" aria-labelledby="web2term-device-dialog-title" onClose={onClose} busy={pending}>
+    <AppPopover className="modal ssh-connect-overlay" aria-labelledby="web2term-device-dialog-title" onClose={onClose} busy={pending || !!children || covered}>
       <div ref={dialog} className="ssh-connect-modal web2term-device-dialog">
         <header className="ssh-connect__head web2term-device-dialog__head">
           <h2 ref={heading} id="web2term-device-dialog-title" className="ssh-connect__title" tabIndex={-1}>我的设备{current.phase === 'ready' ? <span>（{current.devices.length}）</span> : null}</h2>
@@ -127,9 +102,17 @@ export default function Web2termDeviceDialog({ onClose, onConnected }: Props): R
           <button type="button" className="ssh-connect__close" disabled={pending} aria-label="关闭设备选择" onClick={onClose}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg></button>
         </header>
         <section className="web2term-device-dialog__body" aria-label="设备列表" aria-busy={loading || current.phase === 'loading'}>
-          {error ? <p className="web2term-connect__feedback web2term-connect__feedback--error" role="alert">{error} <button type="button" className="web2term-connect__retry" disabled={pending} onClick={() => void refresh()}>重新读取</button></p> : null}
+          {error || authError ? <p className="web2term-connect__feedback web2term-connect__feedback--error" role="alert">{error || authError} <button type="button" className="web2term-connect__retry" disabled={pending} onClick={() => {
+            setError('')
+            if (signedIn) void refreshDevices()
+            else onRetryAuth()
+          }}>重新读取</button></p> : null}
           {!error && (loading || (signedIn && (current.phase === 'idle' || current.phase === 'loading'))) ? <p className="web2term-connect__empty" role="status">正在读取设备列表…</p> : null}
-          {!loading && !signedIn && !error ? <p className="web2term-connect__empty">{state.auth.status === 'expired' ? '登录已过期，' : ''}请先在“设置 → 后端服务”中登录，再选择设备。</p> : null}
+          {auth && !signedIn && !error ? <div className="web2term-connect__empty">
+            <p>{auth.status === 'expired' ? '登录已过期。重新登录后可选择设备。' : '登录 Web2Term 后可选择设备。'}</p>
+            <button type="button" className="web2term-connect__button web2term-connect__button--primary"
+              onClick={event => onLogin(event.currentTarget)}>{auth.status === 'expired' ? '重新登录' : '登录 Web2Term'}</button>
+          </div> : null}
           {current.phase === 'error' ? <p className="web2term-connect__feedback web2term-connect__feedback--error" role="alert">{current.error} <button type="button" className="web2term-connect__retry" disabled={locked} onClick={() => void refreshDevices()}>重试</button></p> : null}
           {current.phase === 'ready' && !current.devices.length ? <div className="web2term-connect__empty"><strong>当前账号还没有设备</strong><p>在设备上登录同一账号并运行 web2term run，设备注册后点击“刷新设备”。</p><LinuxAgentDownload compact /></div> : null}
           {current.phase === 'ready' && current.devices.length > 0 ? (
@@ -145,6 +128,7 @@ export default function Web2termDeviceDialog({ onClose, onConnected }: Props): R
           ) : null}
         </section>
       </div>
+      {children}
     </AppPopover>
   )
 }

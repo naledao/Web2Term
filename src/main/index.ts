@@ -55,6 +55,8 @@ import { TerminalNoteSync } from './terminal-note-sync'
 import type { TerminalNoteAccount } from './terminal-notes'
 import { AdminService } from './admin'
 import { DEFAULT_SOFTWARE_PROXY, normalizeSoftwareProxy, readSoftwareProxy } from '../shared/software-proxy'
+import { normalizeConnectionProxy } from '../shared/connection-proxy'
+import { COOKIE_IMPORT_TASK_MESSAGE, MODEL_PROXY_TASK_MESSAGE } from '../shared/operation-block'
 import { applySoftwareProxy, createSoftwareSocket, softwareFetch } from './software-network'
 import { QqMailService } from './qq-mail'
 import { verifyQqMailConnection, sendQqMailNotification } from './qq-mail-transport'
@@ -232,8 +234,9 @@ const feedback = new FeedbackService(() => ({
   auth: backendAuth?.getState() ?? { backendUrl: '', status: 'signed-out', user: null, expiresAt: null },
   credentials: backendAuth?.getConnectionCredentials() ?? null,
   machineId: localMachineId, appVersion: app.getVersion(), platform: `${process.platform}-${process.arch}`
-}), softwareFetch)
-const accountTerminalNotes = new AccountTerminalNotesService(() => backendAuth?.getConnectionCredentials() ?? null, softwareFetch)
+}), softwareFetch, rejected => backendAuth?.rejectCredentials(rejected))
+const accountTerminalNotes = new AccountTerminalNotesService(() => backendAuth?.getConnectionCredentials() ?? null, softwareFetch,
+  rejected => backendAuth?.rejectCredentials(rejected))
 function terminalNoteAccount(): TerminalNoteAccount | null {
   const auth = backendAuth?.getState()
   return auth?.user ? { backendUrl: auth.backendUrl, accountId: auth.user.publicId } : null
@@ -777,12 +780,6 @@ const FALLBACK_TERMINAL_STATE: TerminalState = {
   alive: false, cwd: '', lines: [], sendDelaySeconds: 0
 }
 const EMPTY_NOTES: TerminalNotes = { scope: 'local', hostId: '', directoryKey: '', directory: '', label: '', text: '', legacyText: '' }
-
-function normalizeProxy(raw: string): string {
-  const trimmed = raw.trim()
-  if (trimmed === '') return ''
-  return /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`
-}
 
 /**
  * Read each platform's proxy, migrating a single-platform setting the first time.
@@ -1623,10 +1620,9 @@ function registerIpcHandlers(): void {
       })
   )
 
-  ipcMain.handle(IpcChannels.sessionSwitchPlatform, (event, platformId: string): boolean => {
-    if (!fromManager(event)) return false
-    const runtime = currentSessionId === null ? undefined : runtimes.get(currentSessionId)
-    if (!runtime) return false
+  ipcMain.handle(IpcChannels.sessionSwitchPlatform, (event, platformId: string, sessionId: string): boolean => {
+    const runtime = runtimeForEvent(event)
+    if (!runtime || runtime.id !== sessionId) return false
     /*
      * Only ids in the registry are accepted. Unlike session creation there is no sensible
      * fallback here: silently showing a different site than the one asked for would look like
@@ -1643,8 +1639,10 @@ function registerIpcHandlers(): void {
 
   ipcMain.on(IpcChannels.embedSetBounds, (event, bounds: EmbedBounds) => runtimeForEvent(event)?.setEmbedBounds(bounds))
   ipcMain.on(IpcChannels.embedSetVisible, (event, visible: boolean) => runtimeForEvent(event)?.setEmbedVisible(Boolean(visible)))
-  ipcMain.on(IpcChannels.embedCommand, (event, command: EmbedCommand) => runtimeForEvent(event)?.sendEmbedCommand(command))
-  ipcMain.on(IpcChannels.embedNavigate, (event, url: string) => runtimeForEvent(event)?.navigateEmbed(String(url)))
+  ipcMain.handle(IpcChannels.embedCommand, (event, command: EmbedCommand) =>
+    runtimeForEvent(event)?.sendEmbedCommand(command) ?? 'unavailable')
+  ipcMain.handle(IpcChannels.embedNavigate, (event, url: string) =>
+    runtimeForEvent(event)?.navigateEmbed(String(url)) ?? 'unavailable')
   ipcMain.handle(IpcChannels.embedGetState, (event): EmbedState => runtimeForEvent(event)?.getEmbedState() ?? EMPTY_EMBED_STATE)
   const questionRuntime = (event: IpcMainEvent | IpcMainInvokeEvent, sessionId: string): SessionRuntime | null => {
     if (event.senderFrame !== event.sender.mainFrame) return null
@@ -1812,6 +1810,7 @@ function registerIpcHandlers(): void {
   })
   ipcMain.on(IpcChannels.embedLoginWithEmail, (event) => runtimeForEvent(event)?.embed.navigate(EMBED_LOGIN_URL))
   ipcMain.handle(IpcChannels.embedImportSession, async (event, platformId: string, draft: SessionImportDraft): Promise<SessionImportResult> => {
+    if (!isManagerEvent(event)) return { ok: false, message: '请求不是来自应用主窗口。', signedIn: false }
     const runtime = runtimeForEvent(event)
     const requested = platformById(String(platformId ?? ''))
     const active = runtime?.chatPlatform
@@ -1828,19 +1827,22 @@ function registerIpcHandlers(): void {
      * matters; verification is a bonus that must not decide the routing.
      */
     const embed = runtime && platform === active ? runtime.embed : null
+    if (embed && runtime?.hasModelPageWork()) return { ok: false, message: COOKIE_IMPORT_TASK_MESSAGE, signedIn: false }
     return importSessionToken(platform, draft, embed?.contents() ?? null, () => embed?.reloadAndWait() ?? Promise.resolve())
   })
   ipcMain.handle(IpcChannels.embedImportCookieSet, async (event, platformId: string, raw: string): Promise<SessionImportResult> => {
+    if (!isManagerEvent(event)) return { ok: false, message: '请求不是来自应用主窗口。', signedIn: false }
     const runtime = runtimeForEvent(event)
     const requested = platformById(String(platformId ?? ''))
     const active = runtime?.chatPlatform
     const platform = active && (!requested || requested.id === active.id) ? active : requested
     if (!platform) return { ok: false, message: '请求不是来自应用窗口。', signedIn: false }
     const embed = runtime && platform === active ? runtime.embed : null
+    if (embed && runtime?.hasModelPageWork()) return { ok: false, message: COOKIE_IMPORT_TASK_MESSAGE, signedIn: false }
     return importCookieSet(platform, String(raw ?? ''), embed?.contents() ?? null, () => embed?.reloadAndWait() ?? Promise.resolve())
   })
   ipcMain.handle(IpcChannels.embedPreviewSession, (event, draft: SessionImportDraft): SessionImportResult => {
-    if (!runtimeForEvent(event)) return { ok: false, message: '请求不是来自应用窗口。', signedIn: false }
+    if (!isManagerEvent(event)) return { ok: false, message: '请求不是来自应用主窗口。', signedIn: false }
     return previewSessionImport(draft)
   })
   ipcMain.handle(IpcChannels.embedGetAuthState, async (event): Promise<EmbedAuthState> => {
@@ -2451,6 +2453,20 @@ function registerIpcHandlers(): void {
     const backendPatch = { backendUrl: patch?.backendUrl, forceDefaultBackendUrl: patch?.forceDefaultBackendUrl }
     const backendPlan = resolveBackendSettingsPatch(store, backendPatch)
     const softwareProxy = patch?.softwareProxy === undefined ? settings.softwareProxy : normalizeSoftwareProxy(patch.softwareProxy)
+    const sshProxy = typeof patch?.sshProxy === 'string' ? normalizeConnectionProxy(patch.sshProxy, 'ssh') : undefined
+    const updateProxy = typeof patch?.updateProxy === 'string' ? normalizeConnectionProxy(patch.updateProxy, 'chromium') : undefined
+    const pageProxyChanges: Record<string, string> = {}
+    if (patch?.embedProxy && typeof patch.embedProxy === 'object') {
+      for (const platform of CHAT_PLATFORMS) {
+        const raw = patch.embedProxy[platform.id]
+        if (typeof raw !== 'string') continue
+        const proxy = normalizeConnectionProxy(raw, 'chromium')
+        if ((settings.embedProxy[platform.id] ?? '') !== proxy) pageProxyChanges[platform.id] = proxy
+      }
+      if (Object.keys(pageProxyChanges).length && [...runtimes.values()].some(runtime => runtime.hasModelPageWork())) {
+        throw new Error(MODEL_PROXY_TASK_MESSAGE)
+      }
+    }
     if (softwareProxy !== settings.softwareProxy) {
       await applySoftwareProxy(softwareProxy)
       store.setSetting(SETTING_SOFTWARE_PROXY, softwareProxy)
@@ -2468,38 +2484,21 @@ function registerIpcHandlers(): void {
        */
       applyAppTheme(patch.theme)
     }
-    if (patch?.embedProxy && typeof patch.embedProxy === 'object') {
-      /*
-       * Partial by design: the UI sends the whole map, but only the platforms it actually
-       * mentions are touched, so a caller that knows about two sites cannot wipe the third.
-       */
-      const next: Record<string, string> = { ...settings.embedProxy }
-      let changed = false
-      for (const platform of CHAT_PLATFORMS) {
-        const raw = patch.embedProxy[platform.id]
-        if (typeof raw !== 'string') continue
-        const proxy = normalizeProxy(raw)
-        if (next[platform.id] === proxy) continue
-        next[platform.id] = proxy
-        store.setSetting(embedProxyKey(platform.id), proxy)
-        changed = true
-      }
-      if (changed) {
-        settings = { ...settings, embedProxy: next }
-        await applyEmbedProxy(next)
-        for (const runtime of runtimes.values()) runtime.reloadLoadedPage()
-      }
+    if (Object.keys(pageProxyChanges).length) {
+      const next = { ...settings.embedProxy, ...pageProxyChanges }
+      await applyEmbedProxy(next)
+      for (const [platformId, proxy] of Object.entries(pageProxyChanges)) store.setSetting(embedProxyKey(platformId), proxy)
+      settings = { ...settings, embedProxy: next }
+      for (const runtime of runtimes.values()) runtime.reloadLoadedPage()
     }
-    if (typeof patch?.sshProxy === 'string') {
-      const proxy = normalizeProxy(patch.sshProxy)
-      settings = { ...settings, sshProxy: proxy }
-      store.setSetting(SETTING_SSH_PROXY, proxy)
+    if (sshProxy !== undefined) {
+      settings = { ...settings, sshProxy }
+      store.setSetting(SETTING_SSH_PROXY, sshProxy)
     }
-    if (typeof patch?.updateProxy === 'string') {
-      const proxy = normalizeProxy(patch.updateProxy)
-      settings = { ...settings, updateProxy: proxy }
-      store.setSetting(SETTING_UPDATE_PROXY, proxy)
-      await applyUpdateProxy(proxy)
+    if (updateProxy !== undefined) {
+      settings = { ...settings, updateProxy }
+      store.setSetting(SETTING_UPDATE_PROXY, updateProxy)
+      await applyUpdateProxy(updateProxy)
     }
     // Only a known platform id is stored; anything else keeps the current choice.
     const defaultPlatform = typeof patch?.defaultPlatformId === 'string' ? platformById(patch.defaultPlatformId) : null
@@ -2559,6 +2558,10 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IpcChannels.backendAuthGet, (event) => {
     if (!canUseBackendAuth(event) || !backendAuth) return { backendUrl: '', status: 'signed-out', user: null, expiresAt: null }
     return backendAuth.getState()
+  })
+  ipcMain.handle(IpcChannels.backendAuthLogout, (event) => {
+    if (!canUseBackendAuth(event) || !backendAuth) throw new Error('请在 Web2Term 主窗口退出登录。')
+    return backendAuth.logout()
   })
   ipcMain.handle(IpcChannels.backendLoginCode, (event, draft: BackendLoginCodeDraft) => {
     if (!canUseBackendAuth(event) || !backendAuth) return { ok: false, message: '当前窗口无法发起后端登录。', logPath: null }
@@ -2742,6 +2745,11 @@ async function initializeApplication(): Promise<void> {
         return safeStorage.decryptString(Buffer.from(value, 'base64'))
       },
       onBackendUrlSaved: setBackendUrlState,
+      onAuthStateChanged: state => {
+        if (managerWindow && !managerWindow.isDestroyed()) {
+          managerWindow.webContents.send(IpcChannels.backendAuthChanged, state)
+        }
+      },
       onLoginChanged: () => {
         web2termConnection?.credentialsChanged()
         windowsAgent?.credentialsChanged()

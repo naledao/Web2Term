@@ -1,11 +1,14 @@
 import type { JSX } from 'react'
 import { AISTUDIO_FOCUS_COMPOSER_MODES, FOCUS_COMPOSER_MODES, GEMINI_FOCUS_COMPOSER_MODES } from '@shared/focus-chat'
 import type { FocusComposerMode, FocusComposerModeId, GeminiComposerMode } from '@shared/focus-chat'
+import type { OperationBlock } from '@shared/operation-block'
 
-export default function FocusComposerModes({ platformId, modes, disabled, pending, lockedMode, onChange }: {
+export default function FocusComposerModes({ platformId, modes, disabled, pending, lockedMode, block, onBlocked, onChange }: {
   platformId: keyof typeof optionsByPlatform
   modes: FocusComposerMode[]; disabled: boolean; pending: FocusComposerModeId | null
   lockedMode?: GeminiComposerMode | null
+  block?: OperationBlock | null
+  onBlocked?(block: OperationBlock): void
   onChange(id: FocusComposerModeId, active: boolean): void
 }): JSX.Element {
   const choice = platformId === 'gemini'
@@ -23,11 +26,17 @@ export default function FocusComposerModes({ platformId, modes, disabled, pendin
       const title = pending === id ? (choice ? '正在同步 Gemini 网页模式' : '正在同步原网页的开关状态') :
         choice ? (active ? '当前模式为' : '切换到') + label :
           active === null ? '尚未确认原网页的开关状态' : (active ? '关闭' : '开启') + label
+      const hardDisabled = pending !== null || (!choice && active === null) || mode?.disabled !== false
+      const softBlock = hardDisabled || active === null ? null : block
       return <button key={id} type="button" className="focus-composer__mode" aria-pressed={active ?? undefined}
         aria-busy={pending === id} data-state={active === null ? 'unknown' : active ? 'on' : 'off'}
-        disabled={disabled || pending !== null || (!choice && active === null) || mode?.disabled !== false}
-        title={title}
-        onClick={() => { if (choice ? active !== true : active !== null) onChange(id, choice || !active) }}>
+        disabled={hardDisabled || (disabled && !softBlock)}
+        aria-disabled={softBlock ? true : undefined}
+        title={softBlock?.message ?? title}
+        onClick={() => {
+          if (softBlock) onBlocked?.(softBlock)
+          else if (choice ? active !== true : active !== null) onChange(id, choice || !active)
+        }}>
         {id === 'search' || id === 'google-search' ?
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
             <circle cx="12" cy="12" r="9" /><ellipse cx="12" cy="12" rx="4" ry="9" /><path d="M3 12h18" />

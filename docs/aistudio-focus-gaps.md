@@ -267,7 +267,7 @@
 
 ### T13 Cookie 导入（P3）
 
-在设置的「浏览器登录态」加 AI Studio，调用现有 `importCookieSet('aistudio', …)`。嵌入页内直接登录已经可用，这只是备用入口。
+在设置的「网页登录导入」中选择 AI Studio，调用现有 `importCookieSet('aistudio', …)`。嵌入页内直接登录已经可用，这只是备用入口。
 
 顺带发现的旧问题【代码】：`isEmbedSignedIn`（`session-import.ts:420`）写死了 `https://chatgpt.com/`，所以 Gemini 导入后总是报告「仍未登录」，还要白等 25 秒。做 T13 时必须改成按平台判断，否则 AI Studio 同样误报。这会改变 Gemini 的提示，交付时说明。
 

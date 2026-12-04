@@ -50,7 +50,8 @@ async function readResponse(response: Response): Promise<unknown> {
 export class AccountTerminalNotesService {
   constructor(
     private readonly credentials: () => BackendConnectionCredentials | null,
-    private readonly fetcher: typeof fetch
+    private readonly fetcher: typeof fetch,
+    private readonly onAuthRejected?: (credentials: BackendConnectionCredentials) => void
   ) {}
 
   private async request<T>(
@@ -78,6 +79,7 @@ export class AccountTerminalNotesService {
       return { ok: false, message: '无法连接补充说明服务，请重试。' }
     }
     if (!response.ok) {
+      if (response.status === 401) this.onAuthRejected?.(credentials)
       if (response.status === 404) {
         try {
           if (object(await readResponse(response)).code === 'TERMINAL_NOTE_NOT_FOUND') {

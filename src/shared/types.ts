@@ -171,6 +171,8 @@ export const IpcChannels = {
   autonomousTaskQuestionReopen: 'autonomous-task:question-reopen',
   autonomousTaskChanged: 'autonomous-task:changed',
   backendAuthGet: 'backend-auth:get',
+  backendAuthChanged: 'backend-auth:changed',
+  backendAuthLogout: 'backend-auth:logout',
   backendLoginCode: 'backend-auth:send-code',
   backendLogin: 'backend-auth:login',
   web2termGetState: 'web2term:get-state',
@@ -727,7 +729,7 @@ export interface Web2termTerminalResult {
 
 export type BackendAuthResult<T> =
   | { ok: true; value: T; logPath: string | null }
-  | { ok: false; message: string; logPath: string | null; retryAfterSeconds?: number }
+  | { ok: false; message: string; logPath: string | null; retryAfterSeconds?: number; networkIssue?: boolean }
 
 /**
  * Where the embedded page should sit, in CSS pixels relative to the top-left of
@@ -742,6 +744,7 @@ export interface EmbedBounds {
 }
 
 export type EmbedCommand = 'back' | 'forward' | 'reload' | 'stop' | 'home'
+export type EmbedActionResult = 'ok' | 'busy' | 'unavailable'
 
 /**
  * Snapshot of the Nacos console view, pushed from main to the renderer.
@@ -2517,7 +2520,7 @@ export interface AppApi {
    * one site to the other — the sites have separate accounts and separate history, so each
    * keeps its own and switching is a change of which one is in front.
    */
-  switchSessionPlatform(platformId: string): Promise<boolean>
+  switchSessionPlatform(platformId: string, sessionId: string): Promise<boolean>
   /** Pop a native menu of the chat platforms; resolves to the chosen id, or null when dismissed. */
   showModelMenu(currentId: string, anchor?: { x: number; y: number }): Promise<string | null>
   onManagedSessionsChanged(listener: (items: ManagedSessionSummary[]) => void): () => void
@@ -2538,8 +2541,8 @@ export interface AppApi {
   setEmbedVisible(visible: boolean): void
   /** A still picture of the chat page, taken as a dialog hides it. */
   onEmbedSnapshot(listener: (dataUrl: string) => void): () => void
-  sendEmbedCommand(command: EmbedCommand): void
-  navigateEmbed(url: string): void
+  sendEmbedCommand(command: EmbedCommand): Promise<EmbedActionResult>
+  navigateEmbed(url: string): Promise<EmbedActionResult>
   /** Current embed snapshot; call once on mount to cover events fired before subscribing. */
   getEmbedState(): Promise<EmbedState>
   getFocusChat(owner: FocusOwner): Promise<FocusChatState | null>
@@ -2681,6 +2684,8 @@ export interface AppApi {
   reopenTaskQuestion(request: import('./task-clarification').TaskQuestionRequest): Promise<string>
   onAutonomousTaskChanged(listener: (state: AutonomousTaskState) => void): () => void
   getBackendAuthState(): Promise<BackendAuthState>
+  onBackendAuthChanged(listener: (state: BackendAuthState) => void): () => void
+  logoutBackend(): Promise<BackendAuthState>
   sendBackendLoginCode(draft: BackendLoginCodeDraft): Promise<BackendAuthResult<{ resendAfterSeconds: number }>>
   loginBackend(draft: BackendLoginDraft): Promise<BackendAuthResult<BackendAuthState>>
   getWeb2termConnection(): Promise<Web2termConnectionState>

@@ -69,8 +69,9 @@ flowchart LR
 
 - **项目分组**：创建、编辑和移除项目，将对话拖拽或移动到项目；移除项目后，对话保留并移到“本电脑”列表。项目目录用于新建本机会话，不会把 SSH／Web2Term 目录改成本机路径。
 - **会话持久化**：保存对话名称、模型平台、账号绑定、对话地址、执行记录和远程设备绑定。切换模型保留当前终端及连接；任务执行中限制切换，避免把结果发到其他对话。
-- **网页按需加载**。启动时默认按需加载，打开会话或符合投递条件的后台任务需要时才加载网页。可在侧栏的会话菜单为未选中的空闲会话选择「释放网页内存」，保留登录态、会话记录和终端连接。「设置 → 对话 → 启动时加载对话网页」可改为下次启动时全部加载。
-- **三种视图**：“专注对话”（默认视图）在本地界面组织消息、思考／检索过程、执行记录与工具调用卡片；“原始”显示模型网站；“会话摘要”查看本地保存的对话内容。可在 **设置 → 对话** 中修改默认模型和默认对话视图。
+- **网页按需加载**。启动时默认按需加载，打开会话或符合投递条件的后台任务需要时才加载网页。可在侧栏的会话菜单为未选中的空闲会话选择「释放网页内存」，保留登录态、会话记录和终端连接。「设置 → 通用 → 启动 → 对话网页加载方式」可改为下次启动时全部加载。
+- **三种视图**：“专注对话”（默认视图）在本地界面组织消息、思考／检索过程、执行记录与工具调用卡片；“原始”显示模型网站；“会话摘要”查看本地保存的对话内容。可在 **设置 → 通用** 中修改默认平台和默认对话视图。
+- **任务中操作提示**：刷新网页、切换平台或编辑消息等操作受限时，点击或按 Enter 可查看原因和下一步。提示可直接打开待回答问题或执行控制面板。
 - **多账号管理、隔离与额度**：ChatGPT、DeepSeek、Gemini 和 Claude 均可在专注对话顶部打开账号管理弹窗，添加带备注的新账号、切换账号或删除非默认账号。每个账号使用独立的 Electron 浏览器分区（`persist:<platform>-<id>`），登录态与会话地址互不干扰；还可将账号标记为“有额度”或“无额度”，供跨账号交接使用。
 - **历史指令**：右侧「控制」面板可查看最近三条命令、问题和工具指令。文件读取支持在原主机重新读取并回传，其他新增的工具指令支持复制原始内容。
 - **专注对话增强**：
@@ -175,7 +176,7 @@ SSH 文件浏览器入口位于终端菜单，所有会话的上传、下载进�
 
 Windows 客户端可以在设备设置中把本机变成一台 PowerShell 远程设备，供同一后端、同一账号下的其他客户端连接，无需安装 sshd 或额外工具。
 
-- **开启**：进入 **设置 → web2term 设备**，打开本机远程终端。首次开启生成绑定当前后端和账号的设备 ID，重启与重连保留同一 ID。
+- **开启**：进入 **设置 → 远程设备**，打开本机远程终端。首次开启生成绑定当前后端和账号的设备 ID，重启与重连保留同一 ID。
 - **连接**：在另一台运行 Web2Term 的电脑登录同一后端和账号，刷新设备列表，选择这台 Windows 电脑并连接。
 - **运行环境**：PowerShell 由 ConPTY 承载，优先使用 PowerShell 7，未安装时使用系统自带的 PowerShell 5.1。每台设备最多 3 个终端，各自保留独立的目录、变量和输出。
 - **权限与边界**：功能默认关闭；开启后以运行客户端的 Windows 用户权限执行。客户端隐藏到托盘后保持在线，完全退出、关闭开关、登录过期或更换登录凭据会回收终端。开启记录绑定后端和用户 ID，切换后端或账号需要重新开启。
@@ -297,11 +298,11 @@ sudo install -m 0755 web2term-linux-amd64 /usr/local/bin/web2term
 web2term --help
 ```
 
-也可在客户端 **设置 → web2term 设备 → Linux 设备工具 → 下载**，程序下载时会校验 SHA-256；下载完成后，需自行把文件传到 Linux 设备安装。小工具资产在桌面版本发布完成后的独立工作流中上传；新版本刚发布时若暂时下载不到，可稍后重试。
+也可在客户端 **设置 → 远程设备 → 添加 Linux 设备 → 下载**，程序下载时会校验 SHA-256；下载完成后，需自行把文件传到 Linux 设备安装。小工具资产在桌面版本发布完成后的独立工作流中上传；新版本刚发布时若暂时下载不到，可稍后重试。
 
 #### 2. 配置后端并登录
 
-客户端在 **设置 → 后端服务** 确认基础地址，用邮箱和 6 位验证码登录（默认登录令牌有效 120 年）。在 Linux 上用准备运行终端的用户执行：
+在客户端左下角点击 **登录 Web2Term**，用邮箱和 6 位验证码登录。使用自定义服务器时，先在 **设置 → 账号与同步 → 服务器 · 高级** 保存与设备一致的地址。在 Linux 上用准备运行终端的用户执行：
 
 ```bash
 web2term set server
@@ -310,13 +311,13 @@ web2term run
 web2term status
 ```
 
-`set server` 在交互提示中接收地址，不把地址作为命令参数。默认地址为 `https://web2term.kangnasi.xyz`。桌面端默认开启“强制覆盖后端地址”，启动时会覆盖以前保存的地址；使用自建后端前，在设置中将此选项设为“否”并保存，再让两端填写同一地址。地址必须包含 `http://` 或 `https://`，可包含端口和部署路径，例如 `https://example.com/backend`；不要追加 API 路径、WebSocket 路径、查询参数或 Token。`https://` 自动对应 `wss://`，部署路径保留。
+`set server` 在交互提示中接收地址，不把地址作为命令参数。默认地址为 `https://web2term.kangnasi.xyz`。桌面端默认使用官方服务器。使用自建服务时，在 **设置 → 账号与同步 → 服务器 · 高级** 选择自定义服务器并保存，让两端填写同一地址。地址必须包含 `http://` 或 `https://`，可包含端口和部署路径，例如 `https://example.com/backend`；不要追加 API 路径、WebSocket 路径、查询参数或 Token。`https://` 自动对应 `wss://`，部署路径保留。
 
 `run` 启动独立后台进程后返回，不需要 `&` 或 `nohup`，关闭终端或断开启动它的 SSH 后仍继续运行。**只有 `status` 显示“设备已在线，服务端已确认心跳”，才表示设备已成功上线。** 重复 `run` 不会另开一份进程。
 
 #### 3. 从客户端选择设备
 
-在左侧 **＋ → web2term**，或终端的 **切换 → web2term** 中打开“我的设备”，刷新后选择在线且已启用的设备。等待设备终端就绪后即可手动操作或让模型执行命令。**设置 → web2term 设备** 可查看设备列表并修改显示名称。
+在左侧 **＋ → web2term**，或终端的 **切换 → web2term** 中打开“我的设备”，刷新后选择在线且已启用的设备。等待设备终端就绪后即可手动操作或让模型执行命令。**设置 → 远程设备** 可查看设备列表并修改显示名称。
 
 模型网站登录、Web2Term 后端登录和 GitHub CLI 登录分别维护；桌面端与 Linux 小工具必须使用相同后端和同一账号。
 
@@ -352,7 +353,7 @@ web2term autostart disable  # 关闭自启并停止系统服务
 
 桌面端标题栏右侧提供 **版本更新说明** 入口及未读角标（`99+`）。打开面板可查看各版本说明，也可点 **全部已读** 将本机的所有未读说明标为已读。点击标题栏的 **反馈**，登录 Web2Term 账号后即可提交问题或建议，并在 **我的反馈** 中查看处理进度。反馈的联系邮箱自动使用登录邮箱。后端配置了 SMTP 时，每条新反馈都会邮件提醒所有启用中的管理员。管理员账号可通过标题栏的 **管理后台** 处理反馈、维护更新说明和管理账号。
 
-应用设置包含 **外观**（浅／深色主题、头像裁切）、**对话**（默认模型、默认对话视图）、**后端服务**、**web2term 设备**、**邮件通知**、**网络代理**、**应用更新** 和 **浏览器登录态**。模型网页、SSH 和更新下载可分别配置代理。未设置软件代理时，后端请求和 Linux 小工具下载默认直连。网页登录遇到限制时，可使用支持的平台登录态导入入口。
+左下角的齿轮打开 **设置**。七个页面包括 **通用**、**账号与同步**、**远程设备**、**网络代理**、**网页登录导入**、**邮件通知** 和 **更新与诊断**。顶部可搜索「SSH」「SMTP」或「日志」，选择结果后直接定位设置项。主题和默认项立即保存，填写项在各自区块保存。关闭设置时如有未保存的内容，会提示继续编辑或放弃。模型网页、Web2Term 服务、SSH 和更新下载可以分别配置代理，任务运行时需等任务结束后再保存模型网页代理。
 
 客户端在 Electron 用户数据目录的 `conversations.db` 中保存项目、对话、执行记录、任务、连接配置与设置；各平台与多账号使用持久网页分区保存各自登录态，Nacos 另用独立网页分区。数据库密码和邮箱授权码等凭据通过 Electron `safeStorage` 加密，导入的网页登录凭据仍需按密码保护。
 
@@ -624,9 +625,9 @@ sha256sum -c web2term-linux-amd64.sha256
 sudo install -m 0755 web2term-linux-amd64 /usr/local/bin/web2term
 ```
 
-The desktop client also offers a checksum-verified download under **设置 → web2term 设备**. Device assets are uploaded by a separate workflow after the desktop release, so they may appear later.
+The desktop client also offers a checksum-verified download under **设置 → 远程设备**. Device assets are uploaded by a separate workflow after the desktop release, so they may appear later.
 
-Sign in under **设置 → 后端服务** on the desktop (issued backend JWTs are valid for 120 years). With the Linux user who should own the terminal, run:
+Select **登录 Web2Term** at the bottom of the desktop sidebar and sign in with your email and a six-digit code. For a self-hosted server, first save the matching address under **设置 → 账号与同步 → 服务器 · 高级**. With the Linux user who should own the terminal, run:
 
 ```bash
 web2term set server
@@ -660,7 +661,7 @@ See the [Linux tool README](agents/linux/README.md) and [terminal protocol](agen
 
 The titlebar displays a **版本更新说明** (release notes) button with an unread count badge (`99+`). Open it and select **全部已读** (mark all as read) to clear the unread count for this machine. Select **反馈** (feedback) and sign in to Web2Term to report a problem, suggest an improvement, or track your submissions. Web2Term uses your sign-in email as the contact address for feedback. When the backend has SMTP configured, each new submission is emailed to every enabled administrator. Accounts with administrator access can open **管理后台** (admin console) to manage feedback, release notes, and accounts.
 
-Application Settings cover **外观** (light/dark theme, avatar cropping), **对话** (default model & default chat view), **后端服务**, **web2term 设备**, **邮件通知**, **网络代理** (web, SSH, software, and update download proxies), **应用更新**, and **浏览器登录态** (session cookie import/inspection). With no software proxy configured, the app connects directly to the backend and downloads the Linux tool directly.
+Open Settings from the gear at the bottom of the sidebar. The seven pages cover general preferences, account and sync, remote devices, network proxies, web sign-in import, email notifications, and updates and diagnostics. Search for a setting at the top of the window and select a result to jump to it. General choices save immediately. Each editable section has its own save action, and closing Settings with unsaved changes asks whether to keep editing or discard them. Model website, Web2Term service, SSH, and update download proxies are configured separately. Model website proxy changes wait until running tasks finish.
 
 ### Development and validation
 

@@ -1,11 +1,14 @@
 import AppPopover from './components/AppPopover'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import OperationBlockNotice from './components/OperationBlockNotice'
+import type { OperationNotice, OperationNoticeContent } from './components/OperationBlockNotice'
+import { operationBlock } from '@shared/operation-block'
+import type { OperationBlock, OperationBlockReason } from '@shared/operation-block'
+import type { EmbedActionResult, EmbedCommand } from '@shared/types'
 import { Filemanager, Willow } from '@svar-ui/react-filemanager'
 import MDEditor from '@uiw/react-md-editor'
 import { Menu } from '@base-ui/react/menu'
 import { Dialog } from '@base-ui/react/dialog'
-import AvatarEditor from 'react-avatar-editor'
-import type { AvatarEditorRef } from 'react-avatar-editor'
 import SshTerminalLocation from './components/SshTerminalLocation'
 import SshPasswordField from './components/SshPasswordField'
 import { canEditSshTextFile } from '@shared/ssh-file-edit'
@@ -16,9 +19,6 @@ import PdfPreviewDialog from './components/PdfPreviewDialog'
 import ImagePreviewDialog from './components/ImagePreviewDialog'
 import { useToolWindows, ToolWindowDock } from './components/ToolWindows'
 import type { PdfPreviewTarget } from './components/PdfPreviewDialog'
-import BackendLoginForm from './components/BackendLoginForm'
-import Web2termDevicesSettings from './components/Web2termDevicesSettings'
-import QqMailSettings from './components/QqMailSettings'
 import ToolPromptsDialog from './components/ToolPromptsDialog'
 import type { FocusToolSkill } from '@shared/focus-skills'
 import type { AutonomousTaskState } from '@shared/autonomous-task'
@@ -56,9 +56,7 @@ import { terminalCommandHistory } from './terminal-command-history'
 import brandIcon from './assets/brand-icon.png'
 import type { IApi as FilemanagerApi, IEntity as FilemanagerEntity } from '@svar-ui/react-filemanager'
 import type { CSSProperties, FormEvent, JSX, PointerEvent as ReactPointerEvent } from 'react'
-import { SESSION_COOKIE_NAME, isQuestionPayload, canEditTerminalNotes, terminalNotesOwnerKey } from '@shared/types'
-import { DEFAULT_BACKEND_URL, normalizeBackendUrl } from '@shared/backend-url'
-import { DEFAULT_SOFTWARE_PROXY, normalizeSoftwareProxy } from '@shared/software-proxy'
+import { isQuestionPayload, canEditTerminalNotes, terminalNotesOwnerKey } from '@shared/types'
 import { sshWorkingDirectory } from '@shared/ssh-directory'
 import { isPdfPath } from '@shared/pdf-preview'
 import './components/CommandViewer.css'
@@ -78,7 +76,6 @@ import type {
   ExecutionStatus,
   InterceptorStatus,
   ManagedSessionSummary,
-  SessionImportResult,
   SshHost,
   SshHostDraft,
   SshFileEntry,
@@ -86,7 +83,6 @@ import type {
   TerminalNotes,
   TerminalState,
   ExtraTerminal,
-  UpdateStatus,
   WorkspaceProject
 } from '@shared/types'
 
@@ -116,40 +112,26 @@ const PANEL_MAX_RESERVE = 520
 /** `extra:<id>` is a terminal the user added from the + menu. */
 type PanelTab = 'control' | 'terminal' | 'toolbox' | 'question' | 'background' | 'scheduled' | 'github' | `extra:${string}`
 
+interface ScopedOperationNotice extends OperationNotice {
+  scope: object
+  runtimeReason?: OperationBlockReason
+  navigation?: EmbedCommand | 'switch-platform'
+}
+
+const embedOperations: Record<EmbedCommand, string> = {
+  back: '后退',
+  forward: '前进',
+  reload: '刷新页面',
+  stop: '停止加载',
+  home: '回到首页'
+}
+
 function adjacentPanelTab(ids: PanelTab[], removed: PanelTab, remaining = ids.filter(id => id !== removed)): PanelTab {
   const index = ids.indexOf(removed)
   if (index < 0) return 'terminal'
   return ids.slice(index + 1).find(id => remaining.includes(id))
     ?? ids.slice(0, index).reverse().find(id => remaining.includes(id))
     ?? 'terminal'
-}
-
-const SETTINGS_SECTIONS = [
-  { id: 'appearance', label: '外观' },
-  { id: 'chat', label: '对话' },
-  { id: 'backend', label: '后端服务' },
-  { id: 'devices', label: 'web2term 设备' },
-  { id: 'qqMail', label: '邮件通知' },
-  { id: 'proxy', label: '网络代理' },
-  { id: 'updates', label: '应用更新' },
-  { id: 'session', label: '浏览器登录态' }
-] as const
-
-type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id']
-
-function SettingsSectionIcon({ section }: { section: SettingsSection }): JSX.Element {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      {section === 'appearance' ? <><circle cx="12" cy="12" r="8" /><path d="M12 4v16" /><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor" stroke="none" /></> : null}
-      {section === 'chat' ? <><path d="M4 5h16v11H9l-5 4V5z" /><path d="M8 9h8M8 12h5" /></> : null}
-      {section === 'backend' ? <><rect x="3" y="3" width="18" height="7" rx="2" /><rect x="3" y="14" width="18" height="7" rx="2" /><path d="M7 6.5h.01M7 17.5h.01M12 10v4" /></> : null}
-      {section === 'devices' ? <><rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8m-4-4v4M7 9l2 2-2 2m5 0h4" /></> : null}
-      {section === 'qqMail' ? <><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m3 6 9 7 9-7" /></> : null}
-      {section === 'proxy' ? <><circle cx="12" cy="12" r="9" /><ellipse cx="12" cy="12" rx="4" ry="9" /><path d="M3 12h18" /></> : null}
-      {section === 'updates' ? <><path d="M12 3v12m-5-5 5 5 5-5" /><path d="M4 16v4h16v-4" /></> : null}
-      {section === 'session' ? <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M3 8h18" /><circle cx="12" cy="12" r="2" /><path d="M8 18c0-2 1.8-3.5 4-3.5s4 1.5 4 3.5" /></> : null}
-    </svg>
-  )
 }
 
 /* Layout sizes live in localStorage so they survive the App remount that happens
@@ -363,8 +345,10 @@ interface AppProps {
   globalModalOpen?: boolean
   /** Opens the existing device picker and restores focus to this trigger on cancel. */
   onOpenWeb2termConnection: (trigger: HTMLButtonElement | null) => void
-  /** Called after settings are saved so the workspace shell changes immediately. */
-  onThemeChange: (theme: AppTheme) => void
+  settings: AppSettings | null
+  accountStatus: BackendAuthState['status'] | null
+  onOpenSettings(trigger: HTMLElement): void
+  onOpenLogin(trigger: HTMLElement | null): void
 }
 
 function ConversationAttachmentImage({ attachment, onPreview }: { attachment: ConversationAttachment; onPreview(source: string, name: string): void }): JSX.Element | null {
@@ -400,7 +384,7 @@ function ConversationAttachmentImage({ attachment, onPreview }: { attachment: Co
     </>
   )
 }
-export default function App({ sessionId, sessionKind, project, initialSshDialogOpen = false, platformId = '', theme, globalModalOpen = false, onOpenWeb2termConnection, onThemeChange }: AppProps): JSX.Element {
+export default function App({ sessionId, sessionKind, project, initialSshDialogOpen = false, platformId = '', theme, globalModalOpen = false, onOpenWeb2termConnection, settings, accountStatus, onOpenSettings, onOpenLogin }: AppProps): JSX.Element {
   const [chatView, setChatView] = useState<ChatView>(() => readChatView(sessionId, platformId))
   const isFocusView = chatView === 'focus' && supportsFocusView(platformId)
   const placeholderToggle = chatView === 'local'
@@ -537,61 +521,9 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
     return () => { alive = false; questionChatRequest.current += 1; unsubscribe() }
   }, [sessionId, platformId])
   const [switchingPlatform, setSwitchingPlatform] = useState(false)
-  const [settingsOpen, setSettingsOpen] = useState(false)
-  const [settingsSection, setSettingsSection] = useState<SettingsSection>('appearance')
-  const settingsBodyRef = useRef<HTMLDivElement>(null)
-  const [settings, setSettings] = useState<AppSettings | null>(null)
-  // After `settings` is declared: reading it earlier is a TDZ ReferenceError that blanks the window.
   useEffect(() => {
     setChatView(readChatView(sessionId, platformId, settings?.defaultChatView ?? DEFAULT_CHAT_VIEW))
   }, [sessionId, platformId, settings?.defaultChatView])
-  const [settingsLoading, setSettingsLoading] = useState(true)
-  const [settingsLoadFailed, setSettingsLoadFailed] = useState(false)
-  const [settingsError, setSettingsError] = useState('')
-  const [backendUrlDraft, setBackendUrlDraft] = useState('')
-  const [forceDefaultBackendUrlDraft, setForceDefaultBackendUrlDraft] = useState(true)
-  const [backendUrlError, setBackendUrlError] = useState('')
-  const backendUrlInputRef = useRef<HTMLInputElement>(null)
-  const backendLoginTriggerRef = useRef<HTMLButtonElement>(null)
-  const [backendLoginOpen, setBackendLoginOpen] = useState(false)
-  const [backendLoginBusy, setBackendLoginBusy] = useState(false)
-  const backendPolicyPending = settings !== null && forceDefaultBackendUrlDraft !== (settings.forceDefaultBackendUrl ?? true)
-  const [deviceSettingsBusy, setDeviceSettingsBusy] = useState(false)
-  const [mailSettingsBusy, setMailSettingsBusy] = useState(false)
-  const settingsOperationBusy = deviceSettingsBusy || mailSettingsBusy
-  const [userAvatarDraft, setUserAvatarDraft] = useState('')
-  const [userAvatarSourceDraft, setUserAvatarSourceDraft] = useState('')
-  const [userAvatarPositionXDraft, setUserAvatarPositionXDraft] = useState(50)
-  const [userAvatarPositionYDraft, setUserAvatarPositionYDraft] = useState(50)
-  const [userAvatarScaleDraft, setUserAvatarScaleDraft] = useState(1)
-  const [avatarEditorOpen, setAvatarEditorOpen] = useState(false)
-  const [proxyDrafts, setProxyDrafts] = useState<Record<string, string>>({})
-  const [themeDraft, setThemeDraft] = useState<AppTheme>('light')
-  const [savingSettings, setSavingSettings] = useState(false)
-  /**
-   * Session-import fields. The value never leaves this component except as the
-   * argument of one IPC call, and is cleared as soon as that call settles.
-   */
-  const [sessionCookieName, setSessionCookieName] = useState(SESSION_COOKIE_NAME)
-  const [sessionCookieValue, setSessionCookieValue] = useState('')
-  const [sessionImport, setSessionImport] = useState<SessionImportResult | null>(null)
-  /**
-   * Whether the message above is a preview of the current paste or the outcome of a
-   * real import. They must be styled differently: a preview saying "not signed in" is
-   * normal, and a finished import saying it is a problem.
-   */
-  const [sessionImportPhase, setSessionImportPhase] = useState<'preview' | 'result'>('preview')
-  const [importingSession, setImportingSession] = useState(false)
-  /**
-   * The cookie-SET route, for sites whose session is a set of cookies rather than one token.
-   *
-   * Kept separate from the token route above because the INPUT is a different shape, not a
-   * different value: Gemini's session is a dozen cookies on `.google.com` with no chunking and
-   * no single name that decides anything, so a "Cookie 名称" field would be meaningless.
-   */
-  const [cookieSetDrafts, setCookieSetDrafts] = useState({ gemini: '', aistudio: '' })
-  const [cookieSetResults, setCookieSetResults] = useState<Partial<Record<'gemini' | 'aistudio', SessionImportResult>>>({})
-  const [importingCookieSet, setImportingCookieSet] = useState<'gemini' | 'aistudio' | null>(null)
   // Keep the opened instruction stable while the runner moves on to another command.
   const [commandPreview, setCommandPreview] = useState<{ command: string; description: string; language: CommandLanguage } | null>(null)
   const commandPreviewOpen = commandPreview !== null
@@ -616,7 +548,6 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
   const [notesError, setNotesError] = useState('')
   const [notesNotice, setNotesNotice] = useState('')
   const [notesImport, setNotesImport] = useState<{ expectedText: string; from: AccountTerminalNoteImport } | null>(null)
-  const [notesAccountStatus, setNotesAccountStatus] = useState<BackendAuthState['status'] | null>(null)
   const notesAccountTrigger = useRef<HTMLButtonElement>(null)
   const [notesAccountDialog, setNotesAccountDialog] = useState<{
     mode: 'upload' | 'import' | 'refresh'; source: TerminalNotes; draft: string
@@ -682,19 +613,6 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
     proxy: ''
   })
   const sshPasswordHostId = sshHosts.find((host) => host.id === sshDraft.id && host.hasPassword)?.id ?? null
-  const [sshProxyDraft, setSshProxyDraft] = useState('')
-  const [softwareProxyDraft, setSoftwareProxyDraft] = useState(DEFAULT_SOFTWARE_PROXY)
-  const [softwareProxyError, setSoftwareProxyError] = useState('')
-  const softwareProxyInputRef = useRef<HTMLInputElement>(null)
-  const [updateProxyDraft, setUpdateProxyDraft] = useState('')
-  const [defaultPlatformDraft, setDefaultPlatformDraft] = useState('')
-  const [defaultChatViewDraft, setDefaultChatViewDraft] = useState<ChatView>(DEFAULT_CHAT_VIEW)
-  const [loadAllSessionPagesDraft, setLoadAllSessionPagesDraft] = useState(false)
-  const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null)
-  /** True between clicking download and the first progress event. */
-  const [preparingDownload, setPreparingDownload] = useState(false)
-  const [logExport, setLogExport] = useState<{ busy: boolean; message: string }>({ busy: false, message: '' })
-
   /** While an SSH transcript is on screen it replaces the local terminal. */
   const sshActive = ssh !== null && ssh.attached
   const web2termActive = sessionKind === 'web2term' || terminal?.transport?.kind === 'web2term'
@@ -713,8 +631,6 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
   const sshLive = sshActive && (ssh?.status === 'connected' || ssh?.status === 'connecting')
   const slotRef = useRef<HTMLDivElement>(null)
   const [appContainer, setAppContainer] = useState<HTMLDivElement | null>(null)
-  const userAvatarInputRef = useRef<HTMLInputElement>(null)
-  const userAvatarEditorRef = useRef<AvatarEditorRef>(null)
   /** Keep terminal popovers inside the sidebar, away from the native chat view. */
   const toolboxPaneRef = useRef<HTMLElement>(null)
   const panelRef = useRef<HTMLElement>(null)
@@ -782,6 +698,81 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
   const isAuto = automation?.mode === 'auto'
   const taskRunning = interceptor?.taskStartedAt != null && interceptor.taskFinishedAt == null
   const pendingQuestion = interceptor?.pendingQuestion ?? null
+  const runtimeBlocks = useMemo(() => ({
+    question: taskRunning && !!pendingQuestion,
+    paused: taskRunning && automation?.paused === true,
+    task: taskRunning
+  }), [taskRunning, pendingQuestion, automation?.paused])
+  const canSwitchDuringTask = visibleAutonomousTask?.task?.status === 'recorded'
+  const operationScope = useMemo(() => ({}), [sessionId, platformId, accountId, conversationId])
+  const operationContext = useRef({ scope: operationScope, runtimeBlocks, canSwitchDuringTask })
+  operationContext.current = { scope: operationScope, runtimeBlocks, canSwitchDuringTask }
+  const [stageOperationNotice, setStageOperationNotice] = useState<ScopedOperationNotice | null>(null)
+  const [controlOperationNotice, setControlOperationNotice] = useState<ScopedOperationNotice | null>(null)
+  const showOperationBlock = useCallback((content: OperationNoticeContent, runtimeReason?: OperationBlockReason, navigation?: ScopedOperationNotice['navigation']) => {
+    setStageOperationNotice({ content, scope: operationContext.current.scope, runtimeReason, navigation })
+  }, [])
+  const dismissStageOperation = useCallback((notice: OperationNotice) => {
+    setStageOperationNotice(current => current === notice ? null : current)
+  }, [])
+  const clearFocusOperationBlock = useCallback((content: OperationBlock) => {
+    setStageOperationNotice(current => current?.content === content ? null : current)
+  }, [])
+  const showControlOperation = useCallback((block: OperationBlock) => {
+    setControlOperationNotice({ content: block, scope: operationContext.current.scope, runtimeReason: block.reason })
+  }, [])
+  const dismissControlOperation = useCallback((notice: OperationNotice) => {
+    setControlOperationNotice(current => current === notice ? null : current)
+  }, [])
+  const runtimeReason = operationBlock(runtimeBlocks, '')?.reason
+  const scopedNotice = useCallback((notice: ScopedOperationNotice | null): ScopedOperationNotice | null => {
+    if (notice?.scope !== operationScope || (notice.runtimeReason && notice.runtimeReason !== runtimeReason)) return null
+    if (notice.navigation === 'switch-platform' && canSwitchDuringTask ||
+      notice.navigation === 'reload' && embed.isLoading ||
+      notice.navigation === 'back' && !embed.canGoBack ||
+      notice.navigation === 'forward' && !embed.canGoForward) return null
+    return notice
+  }, [operationScope, runtimeReason, canSwitchDuringTask, embed.isLoading, embed.canGoBack, embed.canGoForward])
+  useEffect(() => {
+    setStageOperationNotice(current => scopedNotice(current))
+    setControlOperationNotice(current => scopedNotice(current))
+  }, [scopedNotice])
+
+  const pageAction = useCallback(async (operation: string, run: () => Promise<EmbedActionResult>, command?: EmbedCommand) => {
+    const context = operationContext.current
+    const block = command === 'stop' ? null : operationBlock(context.runtimeBlocks, operation)
+    if (block) {
+      showOperationBlock(block, block.reason, command)
+      return
+    }
+    let result: EmbedActionResult
+    try {
+      result = await run()
+    } catch {
+      result = 'unavailable'
+    }
+    const latest = operationContext.current
+    if (latest.scope !== context.scope || result === 'ok') return
+    if (result === 'busy') {
+      const currentBlock = operationBlock(latest.runtimeBlocks, operation)
+      if (currentBlock) showOperationBlock(currentBlock, currentBlock.reason, command)
+      else showOperationBlock({ message: '当前有操作正在进行，请稍后再试。', action: null })
+    } else {
+      showOperationBlock({ message: '当前网页暂不可用，请稍后再试。', action: null })
+    }
+  }, [showOperationBlock])
+  const runEmbedCommand = useCallback((command: EmbedCommand, operation = embedOperations[command]) =>
+    pageAction(operation, () => window.api.sendEmbedCommand(command), command), [pageAction])
+  const openPlatformHome = useCallback((operation = '回到首页') => runEmbedCommand('home', operation), [runEmbedCommand])
+  const startFocusConversation = useCallback(() => { void openPlatformHome('新建对话') }, [openPlatformHome])
+  const backBlock = embed.canGoBack ? operationBlock(runtimeBlocks, '后退') : null
+  const forwardBlock = embed.canGoForward ? operationBlock(runtimeBlocks, '前进') : null
+  const reloadBlock = embed.isLoading ? null : operationBlock(runtimeBlocks, '刷新页面')
+  const homeBlock = operationBlock(runtimeBlocks, '回到首页')
+  const retryLoginBlock = operationBlock(runtimeBlocks, '重新登录')
+  const platformBlock = switchingPlatform || !platformId || canSwitchDuringTask ? null : operationBlock(runtimeBlocks, '切换模型平台')
+  const recentCommandBlock = !conversationId || recentCommandRunning !== null ? null : operationBlock(runtimeBlocks, '重新执行指令')
+  const canEndTask = taskRunning || canSwitchDuringTask
   const questionBusy = answeringQuestion || cancelingQuestion
   const questionCount = pendingQuestion?.questions.length ?? 0
   const currentQuestion = pendingQuestion?.questions[questionPage] ?? null
@@ -800,6 +791,20 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
   const questionFloats = isFocusView || placeholderToggle
   const questionDialogVisible = questionFloats || terminalVisible
   const showQuestionShortcut = Boolean(pendingQuestion && currentQuestion && (questionMinimized || !questionDialogVisible))
+  const focusQuestion = useCallback(() => {
+    if (!questionFloats) {
+      setPanelTab('terminal')
+      setPanelCollapsed(false)
+    }
+    setQuestionMinimized(false)
+  }, [questionFloats])
+  const operationNoticeAction = useCallback((action: NonNullable<OperationBlock['action']>) => {
+    if (action === 'question') focusQuestion()
+    else {
+      setPanelTab('control')
+      setPanelCollapsed(false)
+    }
+  }, [focusQuestion])
 
   const waiting = useMemo(
     () => executions.filter((record) => RUNNABLE.has(record.status) || canRetryFiles(record)),
@@ -1193,98 +1198,11 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
   const submitAddress = useCallback(
     (event: FormEvent<HTMLFormElement>): void => {
       event.preventDefault()
-      if (taskRunning) {
-        setEditing(false)
-        return
-      }
-      window.api.navigateEmbed(address)
+      void pageAction('刷新页面', () => window.api.navigateEmbed(address))
       setEditing(false)
     },
-    [address, taskRunning]
+    [address, pageAction]
   )
-
-  /**
-   * Hand the pasted token to the main process, then forget it here.
-   *
-   * The field is cleared in `finally` rather than on success: a failed import is
-   * exactly when the user is most likely to paste again, and leaving a live session
-   * token sitting in a DOM input is not worth the convenience.
-   */
-  const submitSessionImport = useCallback(async (): Promise<void> => {
-    setImportingSession(true)
-    setSessionImport(null)
-    // Claim the message before the value is cleared below: otherwise the preview
-    // effect sees an empty field, decides there is nothing to report, and wipes the
-    // import's own result off the screen the moment it arrives.
-    setSessionImportPhase('result')
-    try {
-      const result = await window.api.importSession('chatgpt', {
-        name: sessionCookieName,
-        value: sessionCookieValue
-      })
-      setSessionImport(result)
-    } catch (error) {
-      setSessionImport({
-        ok: false,
-        message: `导入调用失败：${(error as Error).message}`,
-        signedIn: false
-      })
-    } finally {
-      setSessionCookieValue('')
-      setImportingSession(false)
-    }
-  }, [sessionCookieName, sessionCookieValue])
-
-  /**
-   * Say what the paste WOULD import, before anything is written.
-   *
-   * Pasting the whole `cookie:` header is the reliable move, and this is what makes it
-   * trustworthy: the user sees which cookie was recognised and how big the reassembled
-   * token is, instead of having to guess whether they grabbed the right row out of
-   * DevTools. Debounced, because it runs on every keystroke.
-   */
-  useEffect(() => {
-    if (!settingsOpen) return
-    const value = sessionCookieValue.trim()
-    if (value === '') {
-      if (sessionImportPhase !== 'result') setSessionImport(null)
-      return
-    }
-
-    let cancelled = false
-    const timer = setTimeout(() => {
-      void window.api
-        .previewSessionImport({ name: sessionCookieName, value: sessionCookieValue })
-        .then((result) => {
-          if (cancelled) return
-          setSessionImportPhase('preview')
-          setSessionImport(result)
-        })
-        .catch(() => {
-          /* a preview that fails is not worth reporting — the import itself will */
-        })
-    }, 250)
-
-    return () => {
-      cancelled = true
-      clearTimeout(timer)
-    }
-  }, [settingsOpen, sessionCookieName, sessionCookieValue])
-
-  const submitCookieSetImport = useCallback(async (platform: 'gemini' | 'aistudio'): Promise<void> => {
-    const draft = cookieSetDrafts[platform]
-    if (importingCookieSet || draft.trim() === '') return
-    setImportingCookieSet(platform)
-    try {
-      const result = await window.api.importCookieSet(platform, draft)
-      setCookieSetResults(current => ({ ...current, [platform]: result }))
-      if (result.signedIn) setCookieSetDrafts(current => ({ ...current, [platform]: '' }))
-    } catch {
-      setCookieSetResults(current => ({ ...current, [platform]: { ok: false, message: '导入调用失败，请看应用日志。', signedIn: false } }))
-    } finally {
-      setImportingCookieSet(null)
-    }
-  }, [cookieSetDrafts, importingCookieSet])
 
   const toggleInterceptor = useCallback(async (): Promise<void> => {
     if (!interceptor) return
@@ -1327,15 +1245,22 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
    * updates the address bar and the conversation list.
    */
   const switchPlatform = useCallback(async (next: string): Promise<void> => {
+    const context = operationContext.current
     setSwitchingPlatform(true)
+    let changed = false
     try {
-      await window.api.switchSessionPlatform(next)
+      changed = await window.api.switchSessionPlatform(next, sessionId)
     } catch {
-      /* leave the previous state in place */
+      changed = false
     } finally {
       setSwitchingPlatform(false)
     }
-  }, [])
+    const latest = operationContext.current
+    if (changed || latest.scope !== context.scope) return
+    const block = latest.canSwitchDuringTask ? null : operationBlock(latest.runtimeBlocks, '切换模型平台')
+    if (block) showOperationBlock(block, block.reason, 'switch-platform')
+    else showOperationBlock({ message: '未能切换模型平台，请稍后再试。', action: null })
+  }, [sessionId, showOperationBlock])
 
   /** Open a picker without automatically re-running the last assistant reply. */
   const openRecentCommands = useCallback(async (): Promise<void> => {
@@ -1401,9 +1326,19 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
     setRecentCommandError('')
   }, [conversationId])
 
+  const recentCommandScope = useRef(operationScope)
   useEffect(() => {
-    if (taskRunning || panelTab !== 'control' || panelCollapsed) setRecentCommandOpen(false)
-  }, [taskRunning, panelTab, panelCollapsed])
+    const sameScope = recentCommandScope.current === operationScope
+    recentCommandScope.current = operationScope
+    if (!recentCommandOpen) return
+    if (!sameScope || panelTab !== 'control' || panelCollapsed) {
+      setRecentCommandOpen(false)
+    } else if (taskRunning) {
+      setRecentCommandOpen(false)
+      const block = operationBlock(runtimeBlocks, '重新执行指令')
+      if (block && recentCommandRunning === null) showControlOperation(block)
+    }
+  }, [recentCommandOpen, operationScope, taskRunning, panelTab, panelCollapsed, recentCommandRunning, runtimeBlocks, showControlOperation])
 
   const [taskStopError, setTaskStopError] = useState('')
   const endTask = useCallback(async (): Promise<void> => {
@@ -1897,81 +1832,6 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
     }
   }, [])
 
-  // Settings: load once, then mirror into the draft the dialog edits.
-  useEffect(() => {
-    let cancelled = false
-
-    setSettingsLoading(true)
-    setSettingsLoadFailed(false)
-    setSettingsError('')
-    setBackendUrlError('')
-    setBackendLoginOpen(false)
-    window.api
-      .getSettings()
-      .then((value) => {
-        if (cancelled) return
-        setSettings(value)
-        setBackendUrlDraft(value.backendUrl ?? '')
-        setForceDefaultBackendUrlDraft(value.forceDefaultBackendUrl ?? true)
-        setProxyDrafts(value.embedProxy ?? {})
-        setThemeDraft(value.theme)
-        setSshProxyDraft(value.sshProxy)
-        setSoftwareProxyDraft(value.softwareProxy ?? DEFAULT_SOFTWARE_PROXY)
-        setSoftwareProxyError('')
-        setUpdateProxyDraft(value.updateProxy)
-        setDefaultPlatformDraft(value.defaultPlatformId)
-        setDefaultChatViewDraft(value.defaultChatView ?? DEFAULT_CHAT_VIEW)
-        setLoadAllSessionPagesDraft(value.loadAllSessionPagesOnStartup)
-        setUserAvatarDraft(value.userAvatarDataUrl)
-        setUserAvatarSourceDraft(value.userAvatarSourceDataUrl || value.userAvatarDataUrl)
-        setUserAvatarPositionXDraft(value.userAvatarPositionX)
-        setUserAvatarPositionYDraft(value.userAvatarPositionY)
-        setUserAvatarScaleDraft(value.userAvatarScale)
-      })
-      .catch(() => {
-        if (cancelled) return
-        setSettingsLoadFailed(true)
-        setSettingsError('读取设置失败，请关闭设置后重新打开。')
-      })
-      .finally(() => {
-        if (!cancelled) setSettingsLoading(false)
-      })
-
-    return () => {
-      cancelled = true
-    }
-  }, [settingsOpen])
-
-  /*
-   * Updater state: seed once so the dialog has something to render, then keep
-   * it live. Main is the source of truth; this only mirrors what it pushes.
-   */
-  useEffect(() => {
-    let cancelled = false
-    window.api
-      .getUpdateStatus()
-      .then((value) => {
-        if (!cancelled) setUpdateStatus(value)
-      })
-      .catch(() => {
-        /* the section renders a placeholder */
-      })
-    const off = window.api.onUpdateChanged((value) => setUpdateStatus(value))
-    return () => {
-      cancelled = true
-      off()
-    }
-  }, [])
-
-  /*
-   * The spinner covers the gap between clicking download and the first
-   * progress event. Any phase other than 'available' means the wait is over.
-   */
-  useEffect(() => {
-    if (updateStatus?.phase !== 'available') setPreparingDownload(false)
-  }, [updateStatus?.phase])
-
-
   const selectChatView = useCallback((view: ChatView) => {
     if (view === 'focus' && !supportsFocusView(platformId)) return
     /*
@@ -2018,8 +1878,6 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
     const accounts = await window.api.setPlatformAccountQuota(targetPlatform, id, hasQuota)
     setPlatformAccounts(current => ({ ...current, [targetPlatform]: accounts }))
   }, [focusOwner.platformId])
-  const openPlatformHome = useCallback(() => window.api.sendEmbedCommand('home'), [])
-  const focusQuestion = useCallback(() => setQuestionMinimized(false), [])
   const focusOriginal = useCallback(() => selectChatView('original'), [selectChatView])
   const focusOpenTerminal = useCallback(() => { setPanelTab('terminal'); setPanelCollapsed(false) }, [])
   const focusAttachment = useCallback((attachment: ConversationAttachment) =>
@@ -2033,9 +1891,9 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
   const terminalModalOpen = terminalVisible && sshActive && sshFilesOpen
   const remoteRipgrepRetry = remoteRipgrep?.availability === 'missing' && remoteRipgrep.prompt === 'pending' && remoteRipgrepDeferred === remoteRipgrep.connectionId
   const remoteRipgrepVisible = remoteRipgrep?.availability === 'missing' && ['pending', 'sending', 'uncertain'].includes(remoteRipgrep.prompt) && remoteRipgrepDeferred !== remoteRipgrep.connectionId &&
-    !settingsOpen && !sshDialogOpen && !terminalModalOpen && !pdfPreview && !sshTextEditor && !imagePreview && !globalModalOpen && !promptOpen && !toolsOpen && !toolWindowOpen && !commandPreviewOpen &&
+    !sshDialogOpen && !terminalModalOpen && !pdfPreview && !sshTextEditor && !imagePreview && !globalModalOpen && !promptOpen && !toolsOpen && !toolWindowOpen && !commandPreviewOpen &&
     !(pendingQuestion && !questionMinimized && questionDialogVisible)
-  const chatSurfaceVisible = !settingsOpen && !sshDialogOpen && !terminalModalOpen && !pdfPreview && !sshTextEditor && !imagePreview && !globalModalOpen && !promptOpen && !toolsOpen && !toolWindowOpen && !commandPreviewOpen && !remoteRipgrepVisible && !notesAccountDialog
+  const chatSurfaceVisible = !sshDialogOpen && !terminalModalOpen && !pdfPreview && !sshTextEditor && !imagePreview && !globalModalOpen && !promptOpen && !toolsOpen && !toolWindowOpen && !commandPreviewOpen && !remoteRipgrepVisible && !notesAccountDialog
   const nativeEmbedVisible = !placeholderToggle && !isFocusView && !leavingView && chatSurfaceVisible
   const showGoogleSignInNotice = !showFocusView && !showLocalView && !switchingPlatform && isGoogleSignInRejected(embed.url)
   useEffect(() => {
@@ -2127,26 +1985,6 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
       setNotesDraft(notesSnapshotRef.current?.text ?? '')
     }
   }), [notesImport])
-
-  useEffect(() => {
-    let request = 0
-    const refreshStatus = (): void => {
-      const current = ++request
-      void window.api.getBackendAuthState().then(state => {
-        if (current === request) setNotesAccountStatus(state.status)
-      }).catch(() => {
-        if (current === request) setNotesAccountStatus(null)
-      })
-    }
-    refreshStatus()
-    const unsubscribe = window.api.onTerminalNotesAccountChanged(refreshStatus)
-    window.addEventListener('focus', refreshStatus)
-    return () => {
-      request++
-      unsubscribe()
-      window.removeEventListener('focus', refreshStatus)
-    }
-  }, [])
 
   const saveNotes = useCallback(async (): Promise<void> => {
     const owner = notesSnapshotRef.current
@@ -2274,19 +2112,6 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
     notes.text === notesAccountDialog.source.text && notesDraft === notesAccountDialog.draft &&
     (notesAccountDialog.mode !== 'refresh' || notes.accountNoteId === notesAccountDialog.source.accountNoteId))
 
-  useEffect(() => {
-    if (settingsBodyRef.current) settingsBodyRef.current.scrollTop = 0
-  }, [settingsOpen, settingsSection])
-
-  useEffect(() => {
-    if (!settingsOpen) return
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape' && !event.defaultPrevented && !savingSettings && !backendLoginBusy && !settingsOperationBusy) setSettingsOpen(false)
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [settingsOpen, savingSettings, backendLoginBusy, settingsOperationBusy])
-
   const clearPromptHighlights = useCallback((): void => {
     const registry = (CSS as unknown as { highlights?: { delete(name: string): boolean } }).highlights
     registry?.delete('prompt-search-match')
@@ -2380,79 +2205,6 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [promptOpen])
 
-  const saveSettings = useCallback(async (): Promise<void> => {
-    if (savingSettings || backendLoginBusy || settingsOperationBusy || settingsLoading || settingsLoadFailed || settings === null) return
-    let backendUrl: string
-    try {
-      backendUrl = forceDefaultBackendUrlDraft ? DEFAULT_BACKEND_URL : normalizeBackendUrl(backendUrlDraft)
-    } catch (error) {
-      setBackendUrlError(error instanceof Error ? error.message : '后端地址无效，请检查后重试。')
-      setSettingsSection('backend')
-      requestAnimationFrame(() => backendUrlInputRef.current?.focus())
-      return
-    }
-    setBackendUrlError('')
-    setSettingsError('')
-    let softwareProxy: string
-    try {
-      softwareProxy = normalizeSoftwareProxy(softwareProxyDraft)
-    } catch (error) {
-      setSoftwareProxyError(error instanceof Error ? error.message : '软件代理地址无效，请检查后重试。')
-      setSettingsSection('proxy')
-      requestAnimationFrame(() => softwareProxyInputRef.current?.focus())
-      return
-    }
-    setSoftwareProxyError('')
-    let avatarDataUrl = userAvatarDraft
-    if (!userAvatarSourceDraft) avatarDataUrl = ''
-    else if (userAvatarEditorRef.current) avatarDataUrl = userAvatarEditorRef.current.getImageScaledToCanvas().toDataURL('image/png')
-    setSavingSettings(true)
-    try {
-      // Show back what main actually stored — it normalises a bare "host:port"
-      // into a URL, and the user should see that rather than be surprised later.
-      const next = await window.api.updateSettings({
-        theme: themeDraft,
-        backendUrl,
-        forceDefaultBackendUrl: forceDefaultBackendUrlDraft,
-        embedProxy: proxyDrafts,
-        sshProxy: sshProxyDraft,
-        softwareProxy,
-        updateProxy: updateProxyDraft,
-        defaultPlatformId: defaultPlatformDraft,
-        defaultChatView: defaultChatViewDraft,
-        loadAllSessionPagesOnStartup: loadAllSessionPagesDraft,
-        userAvatarDataUrl: avatarDataUrl,
-        userAvatarSourceDataUrl: userAvatarSourceDraft,
-        userAvatarPositionX: userAvatarPositionXDraft,
-        userAvatarPositionY: userAvatarPositionYDraft,
-        userAvatarScale: userAvatarScaleDraft
-      })
-      setSettings(next)
-      setBackendUrlDraft(next.backendUrl)
-      setForceDefaultBackendUrlDraft(next.forceDefaultBackendUrl)
-      onThemeChange(next.theme)
-      setThemeDraft(next.theme)
-      setProxyDrafts(next.embedProxy ?? {})
-      setSshProxyDraft(next.sshProxy)
-      setSoftwareProxyDraft(next.softwareProxy)
-      setUpdateProxyDraft(next.updateProxy)
-      setDefaultPlatformDraft(next.defaultPlatformId)
-      setDefaultChatViewDraft(next.defaultChatView ?? DEFAULT_CHAT_VIEW)
-      setLoadAllSessionPagesDraft(next.loadAllSessionPagesOnStartup)
-      setUserAvatarDraft(next.userAvatarDataUrl)
-      setUserAvatarSourceDraft(next.userAvatarSourceDataUrl || next.userAvatarDataUrl)
-      setUserAvatarPositionXDraft(next.userAvatarPositionX)
-      setUserAvatarPositionYDraft(next.userAvatarPositionY)
-      setUserAvatarScaleDraft(next.userAvatarScale)
-      setAvatarEditorOpen(false)
-      setSettingsOpen(false)
-    } catch {
-      setSettingsError('设置保存失败，输入已保留，请重试。')
-    } finally {
-      setSavingSettings(false)
-    }
-  }, [onThemeChange, backendUrlDraft, forceDefaultBackendUrlDraft, savingSettings, backendLoginBusy, settingsOperationBusy, settings, settingsLoading, settingsLoadFailed, proxyDrafts, sshProxyDraft, softwareProxyDraft, themeDraft, updateProxyDraft, defaultPlatformDraft, defaultChatViewDraft, loadAllSessionPagesDraft, userAvatarDraft, userAvatarSourceDraft, userAvatarPositionXDraft, userAvatarPositionYDraft, userAvatarScaleDraft])
-
   /** Drag the shared sidebar's left edge to resize it. */
   const startPanelResize = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>): void => {
@@ -2524,29 +2276,36 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
         <div className="toolbar">
           <button
             type="button"
-            title="后退"
-            disabled={taskRunning || !embed.canGoBack}
-            onClick={() => window.api.sendEmbedCommand('back')}
+            aria-label="后退"
+            title={backBlock?.message ?? '后退'}
+            aria-disabled={backBlock ? true : undefined}
+            disabled={!embed.canGoBack}
+            onClick={() => void runEmbedCommand('back')}
           >
             ←
           </button>
           <button
             type="button"
-            title="前进"
-            disabled={taskRunning || !embed.canGoForward}
-            onClick={() => window.api.sendEmbedCommand('forward')}
+            aria-label="前进"
+            title={forwardBlock?.message ?? '前进'}
+            aria-disabled={forwardBlock ? true : undefined}
+            disabled={!embed.canGoForward}
+            onClick={() => void runEmbedCommand('forward')}
           >
             →
           </button>
           <button
             type="button"
-            title={embed.isLoading ? '停止加载' : '重新加载'}
-            disabled={taskRunning && !embed.isLoading}
-            onClick={() => window.api.sendEmbedCommand(embed.isLoading ? 'stop' : 'reload')}
+            aria-label={embed.isLoading ? '停止加载' : '重新加载'}
+            title={reloadBlock?.message ?? (embed.isLoading ? '停止加载' : '重新加载')}
+            aria-disabled={reloadBlock ? true : undefined}
+            onClick={() => void runEmbedCommand(embed.isLoading ? 'stop' : 'reload')}
           >
             {embed.isLoading ? '✕' : '⟳'}
           </button>
-          <button type="button" title={activePlatformLabel ? `回到 ${activePlatformLabel} 首页` : '回到首页'} disabled={taskRunning} onClick={openPlatformHome}>
+          <button type="button" aria-label="回到首页" aria-disabled={homeBlock ? true : undefined}
+            title={homeBlock?.message ?? (activePlatformLabel ? `回到 ${activePlatformLabel} 首页` : '回到首页')}
+            onClick={() => void openPlatformHome()}>
             ⌂
           </button>
 
@@ -2582,12 +2341,25 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
               className="model-picker__trigger"
               aria-label="模型"
               aria-haspopup="menu"
-              disabled={taskRunning && visibleAutonomousTask?.task?.status !== 'recorded' || switchingPlatform || platformId === ''}
-              title={taskRunning ? visibleAutonomousTask?.task?.status === 'recorded' ? '切换模型将中断当前 computer use 任务' : '任务运行中不能切换模型' : '切换模型'}
+              disabled={switchingPlatform || platformId === ''}
+              aria-disabled={platformBlock ? true : undefined}
+              title={platformBlock?.message ?? (taskRunning && canSwitchDuringTask ? '切换模型将中断当前 computer use 任务' : '切换模型')}
               onClick={(event) => {
-                const rect = event.currentTarget.getBoundingClientRect()
+                if (platformBlock) {
+                  showOperationBlock(platformBlock, platformBlock.reason, 'switch-platform')
+                  return
+                }
+                const anchor = event.currentTarget
+                const scope = operationScope
+                const rect = anchor.getBoundingClientRect()
                 void window.api.showModelMenu(platformId, { x: Math.round(rect.left), y: Math.round(rect.bottom) }).then((next) => {
-                  if (next && next !== platformId) void switchPlatform(next)
+                  if (next && next !== platformId && anchor.isConnected && operationContext.current.scope === scope) {
+                    void switchPlatform(next)
+                  }
+                }).catch(() => {
+                  if (anchor.isConnected && operationContext.current.scope === scope) {
+                    showOperationBlock({ message: '未能切换模型平台，请稍后再试。', action: null })
+                  }
                 })
               }}
             >
@@ -2620,14 +2392,14 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
             title="设置"
             aria-label="设置"
             className={Object.values(settings?.embedProxy ?? {}).some((value) => value.trim() !== '') ? 'toolbar__settings toolbar__settings--on' : 'toolbar__settings'}
-            onClick={() => setSettingsOpen((value) => !value)}
+            onClick={event => onOpenSettings(event.currentTarget)}
           >
             ⚙
           </button>
         </div>
       </header>
 
-      <main className={'stage' + (showGoogleSignInNotice ? ' stage--with-sign-in-notice' : '')}>
+      <main className="stage">
         <div className={showGoogleSignInNotice ? 'stage__sign-in-notice' : undefined}>
           <p className="stage__sign-in-status" role="status">
             {showGoogleSignInNotice ? <>
@@ -2636,11 +2408,14 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
             </> : null}
           </p>
           {showGoogleSignInNotice ? (
-            <button type="button" className="stage__sign-in-retry" disabled={taskRunning} onClick={openPlatformHome}>
+            <button type="button" className="stage__sign-in-retry" aria-disabled={retryLoginBlock ? true : undefined}
+              title={retryLoginBlock?.message} onClick={() => void openPlatformHome('重新登录')}>
               重新登录
             </button>
           ) : null}
         </div>
+        <OperationBlockNotice placement="stage" notice={scopedNotice(stageOperationNotice)}
+          onDismiss={dismissStageOperation} onAction={operationNoticeAction} />
         {/*
           The main process sizes the native chatgpt.com view to cover this box
           exactly, so nothing may overlap it — a native view always paints above
@@ -2664,9 +2439,13 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
               onAccountAdd={addPlatformAccount}
               onAccountRemove={removePlatformAccount}
               onAccountSetQuota={setPlatformAccountQuota}
-              newChatDisabled={taskRunning || embed.isLoading || switchingPlatform}
-              onNewChat={openPlatformHome}
+              newChatDisabled={embed.isLoading || switchingPlatform}
+              taskPaused={runtimeBlocks.paused}
+              onNewChat={startFocusConversation}
               onQuestion={focusQuestion}
+              onOperationNoticeAction={operationNoticeAction}
+              onOperationBlocked={showOperationBlock}
+              onOperationUnblocked={clearFocusOperationBlock}
               onOriginal={focusOriginal}
               onOpenTerminal={focusOpenTerminal}
               onSkillSettings={(skill, trigger) => { skillSettingsTriggerRef.current = trigger; setToolsSkill(skill); setToolsOpen(true) }}
@@ -2909,8 +2688,8 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
             <button
               type="button"
               className="btn btn--danger"
-              disabled={!taskRunning && visibleAutonomousTask?.task?.status !== 'recorded'}
-              title={`停止 ${activePlatformLabel || '模型'} 生成、computer use、终端命令和自动回传；后台进程保持独立运行`}
+              disabled={!canEndTask}
+              title={canEndTask ? `停止 ${activePlatformLabel || '模型'} 生成、computer use、终端命令和自动回传；后台进程保持独立运行` : '当前没有正在运行的任务'}
               onClick={() => void endTask()}
             >
               结束任务
@@ -2918,17 +2697,24 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
             <button
               type="button"
               className="btn"
-              disabled={!conversationId || taskRunning || recentCommandRunning !== null}
+              disabled={!conversationId || recentCommandRunning !== null}
+              aria-disabled={recentCommandBlock ? true : undefined}
               ref={recentCommandTriggerRef}
               aria-expanded={recentCommandOpen}
               aria-haspopup="dialog"
               aria-controls={recentCommandOpen ? `recent-command-picker-${sessionId}` : undefined}
-              title="查看最近三条指令，重跑命令、重新读取文件或复制工具指令"
-              onClick={() => void openRecentCommands()}
+              title={recentCommandBlock?.message ?? '查看最近三条指令，重跑命令、重新读取文件或复制工具指令'}
+              onClick={() => {
+                if (recentCommandBlock) showControlOperation(recentCommandBlock)
+                else void openRecentCommands()
+              }}
             >
               重新执行指令
             </button>
           </div>
+
+          <OperationBlockNotice placement="control" notice={scopedNotice(controlOperationNotice)}
+            onDismiss={dismissControlOperation} onAction={operationNoticeAction} />
 
           {recentCommandOpen && panelTab === 'control' && !panelCollapsed ? (
             <AppPopover
@@ -3029,7 +2815,7 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
           theme={theme}
           notes={notes}
           projectName={notes?.projectId === project?.id ? project?.name : undefined}
-          accountStatus={notesAccountStatus}
+          accountStatus={accountStatus}
           accountTrigger={notesAccountTrigger}
           panelRef={panelRef}
           value={notesDraft}
@@ -3048,7 +2834,7 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
           onSave={() => void saveNotes()}
           onUpload={() => openNotesAccount('upload')}
           onImport={() => openNotesAccount('import')}
-          onSignIn={() => { setSettingsSection('backend'); setSettingsOpen(true) }}
+          onSignIn={() => onOpenLogin(notesAccountTrigger.current)}
           onRetrySync={() => void retryNotesSync()}
           onUnlink={() => void unlinkNotes()}
           onRefresh={review => { if (review) openNotesAccount('refresh'); else void refreshNotesFromAccount() }}
@@ -3568,13 +3354,7 @@ ${record.command}`
             className="statusbar__question"
             title="展开待回答问题"
             aria-label={`展开待回答问题，第 ${questionPage + 1} 题，共 ${questionCount} 题`}
-            onClick={() => {
-              if (!questionFloats) {
-                setPanelTab('terminal')
-                setPanelCollapsed(false)
-              }
-              setQuestionMinimized(false)
-            }}
+            onClick={focusQuestion}
           >
             <span className="question-modal__icon" aria-hidden="true">?</span>
             <span>待回答 · {questionPage + 1}/{questionCount}</span>
@@ -3786,521 +3566,6 @@ ${record.command}`
           </Dialog.Portal>
           </Dialog.Root>
         ) : null}
-      {settingsOpen ? (
-        <div
-          className="modal modal--settings"
-          role="dialog"
-          aria-modal="true"
-          aria-label="设置"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget && !savingSettings && !backendLoginBusy && !settingsOperationBusy) setSettingsOpen(false)
-          }}
-        >
-          <div className="modal__box settings-modal">
-            <div className="settings-modal__head">
-              <div>
-                <div className="settings-modal__title">设置</div>
-              </div>
-              <span className="panel__spacer" />
-              <button type="button" className="settings-modal__close" aria-label="关闭" disabled={savingSettings || backendLoginBusy || settingsOperationBusy} onClick={() => setSettingsOpen(false)}>×</button>
-            </div>
-
-            <div className="settings-modal__layout">
-              <div
-                className="settings-nav"
-                role="tablist"
-                aria-label="设置项"
-                aria-orientation="vertical"
-                onKeyDown={(event) => {
-                  if (settingsOperationBusy) return
-                  const direction = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0
-                  if (!direction && event.key !== 'Home' && event.key !== 'End') return
-                  event.preventDefault()
-                  const currentIndex = SETTINGS_SECTIONS.findIndex((section) => section.id === settingsSection)
-                  const nextIndex = event.key === 'Home' ? 0 : event.key === 'End' ? SETTINGS_SECTIONS.length - 1 : (currentIndex + direction + SETTINGS_SECTIONS.length) % SETTINGS_SECTIONS.length
-                  setSettingsSection(SETTINGS_SECTIONS[nextIndex].id)
-                  event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[nextIndex]?.focus()
-                }}
-              >
-                {SETTINGS_SECTIONS.map((section) => (
-                  <button
-                    key={section.id}
-                    id={`settings-tab-${section.id}`}
-                    type="button"
-                    role="tab"
-                    disabled={settingsOperationBusy || savingSettings}
-                    className="settings-nav__item"
-                    aria-selected={settingsSection === section.id}
-                    aria-controls={`settings-panel-${section.id}`}
-                    tabIndex={settingsSection === section.id ? 0 : -1}
-                    onClick={() => setSettingsSection(section.id)}
-                  >
-                    <SettingsSectionIcon section={section.id} />
-                    <span>{section.label}</span>
-                  </button>
-                ))}
-              </div>
-              <div ref={settingsBodyRef} className="modal__body settings-modal__body">
-                {/* Keep panels mounted so changing sections preserves the avatar editor and drafts. */}
-                <section
-                  id="settings-panel-appearance"
-                  role="tabpanel"
-                  aria-labelledby="settings-tab-appearance"
-                  tabIndex={0}
-                  hidden={settingsSection !== 'appearance'}
-                  className="settings-card settings-appearance-card"
-                >
-                  <div className="settings-card__heading">
-                    <span className="settings-card__icon"><SettingsSectionIcon section="appearance" /></span>
-                    <h2>外观</h2>
-                  </div>
-                  <div className="settings-appearance-row">
-                    <div>
-                      <div className="settings-proxy-row__label">应用主题</div>
-                    </div>
-                    <select
-                      className="settings-theme-select"
-                      value={themeDraft}
-                      aria-label="应用主题"
-                      onChange={(event) => setThemeDraft(event.target.value as AppTheme)}
-                    >
-                      <option value="light">浅色</option>
-                      <option value="dark">深色</option>
-                    </select>
-                  </div>
-                  <div className="settings-avatar-row">
-                    <div>
-                      <div className="settings-proxy-row__label">用户头像</div>
-                    </div>
-                    <div className="settings-avatar-control">
-                      {userAvatarDraft ? <img className="settings-avatar-preview-img settings-avatar-preview-img--clickable" src={userAvatarDraft} alt="头像" onClick={() => userAvatarInputRef.current?.click()} /> : <span className="settings-avatar-preview-img settings-avatar-preview-img--empty" role="img" aria-label="未设置头像" onClick={() => userAvatarInputRef.current?.click()}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="8.5" r="3.5" /><path d="M5.5 19.5c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6" /></svg><span className="settings-avatar-badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M4 20h4l10-10-4-4L4 16v4z" /><path d="M13.5 6.5l4 4" /></svg></span></span>}
-                      <input
-                        ref={userAvatarInputRef}
-                        className="settings-avatar-input"
-                        type="file"
-                        accept="image/png,image/jpeg,image/webp,image/gif"
-                        onChange={(event) => {
-                          const file = event.currentTarget.files?.[0]
-                          event.currentTarget.value = ''
-                          if (!file) return
-                          const reader = new FileReader()
-                          reader.onload = () => {
-                            if (typeof reader.result === 'string') {
-                              setUserAvatarSourceDraft(reader.result)
-                              setUserAvatarDraft(reader.result)
-                              setUserAvatarPositionXDraft(50)
-                              setUserAvatarPositionYDraft(50)
-                              setUserAvatarScaleDraft(1)
-                              setAvatarEditorOpen(true)
-                            }
-                          }
-                          reader.readAsDataURL(file)
-                        }}
-                      />
-
-                    </div>
-                  </div>
-                  {userAvatarSourceDraft && avatarEditorOpen ? (
-                    <div className="settings-avatar-position"><div
-                            className="settings-avatar-editor"
-                            onWheel={(event) => {
-                              event.preventDefault()
-                              setUserAvatarScaleDraft((value) => Math.max(1, Math.min(4, Number((value + (event.deltaY < 0 ? 0.08 : -0.08)).toFixed(2)))))
-                            }}
-                          >
-                            <AvatarEditor
-                              key={userAvatarSourceDraft}
-                              ref={userAvatarEditorRef}
-                              image={userAvatarSourceDraft}
-                              width={220}
-                              height={220}
-                              border={18}
-                              borderRadius={110}
-                              scale={userAvatarScaleDraft}
-                              position={{ x: userAvatarPositionXDraft / 100, y: userAvatarPositionYDraft / 100 }}
-                              color={[24, 28, 36, 0.62]}
-                              onPositionChange={(position) => {
-                                setUserAvatarPositionXDraft(Math.max(0, Math.min(100, position.x * 100)))
-                                setUserAvatarPositionYDraft(Math.max(0, Math.min(100, position.y * 100)))
-                              }}
-                            />
-                          </div>
-                          <div className="settings-avatar-zoom">
-                            <span>缩放</span>
-                            <input
-                              type="range"
-                              min="1"
-                              max="4"
-                              step="0.01"
-                              value={userAvatarScaleDraft}
-                              onChange={(event) => setUserAvatarScaleDraft(Number(event.target.value))}
-                            />
-                            <span>{Math.round(userAvatarScaleDraft * 100)}%</span>
-                          </div>
-                          <div className="settings-avatar-hint">拖动图片调整位置，滚轮或滑块缩放；圆形框就是聊天头像的裁切范围。</div></div>
-                  ) : null}
-                </section>
-
-                <section
-                  id="settings-panel-chat"
-                  role="tabpanel"
-                  aria-labelledby="settings-tab-chat"
-                  tabIndex={0}
-                  hidden={settingsSection !== 'chat'}
-                  className="settings-card settings-appearance-card"
-                >
-                  <div className="settings-card__heading">
-                    <span className="settings-card__icon"><SettingsSectionIcon section="chat" /></span>
-                    <h2>对话</h2>
-                  </div>
-                  <div className="settings-appearance-row">
-                    <div>
-                      <div className="settings-proxy-row__label">默认模型</div>
-                    </div>
-                    <select
-                      className="settings-theme-select"
-                      value={defaultPlatformDraft}
-                      aria-label="默认模型"
-                      title="新建对话时打开的模型；已有对话不受影响，对话里仍可随时切换"
-                      onChange={(event) => setDefaultPlatformDraft(event.target.value)}
-                    >
-                      {CHAT_PLATFORMS.map((platform) => <option key={platform.id} value={platform.id}>{platform.label}</option>)}
-                    </select>
-                  </div>
-                  <div className="settings-appearance-row">
-                    <div>
-                      <div className="settings-proxy-row__label">默认对话视图</div>
-                    </div>
-                    <select
-                      className="settings-theme-select"
-                      value={defaultChatViewDraft}
-                      aria-label="默认对话视图"
-                      title={`打开对话时默认展示的视图；只能用于 ${focusPlatformLabels()} 模型的专注对话在其他模型下会回退为原始页面，对话里仍可随时切换`}
-                      onChange={(event) => setDefaultChatViewDraft(event.target.value as ChatView)}
-                    >
-                      <option value="original">原始页面</option>
-                      <option value="local">会话摘要</option>
-                      <option value="focus">专注对话</option>
-                    </select>
-                  </div>
-                  <div className="settings-appearance-row">
-                    <div className="settings-proxy-row__label">启动时加载对话网页</div>
-                    <select
-                      className="settings-theme-select"
-                      aria-label="启动时加载对话网页"
-                      title="下次启动时生效。按需加载会在打开对话或后台任务需要时加载网页。"
-                      value={loadAllSessionPagesDraft ? 'all' : 'on-demand'}
-                      onChange={event => setLoadAllSessionPagesDraft(event.target.value === 'all')}
-                    >
-                      <option value="on-demand">按需加载</option>
-                      <option value="all">全部加载</option>
-                    </select>
-                  </div>
-                </section>
-
-                <section
-                  id="settings-panel-backend"
-                  role="tabpanel"
-                  aria-labelledby="settings-tab-backend"
-                  tabIndex={0}
-                  hidden={settingsSection !== 'backend'}
-                  className="settings-card"
-                >
-                  <div className="settings-card__heading">
-                    <span className="settings-card__icon"><SettingsSectionIcon section="backend" /></span>
-                    <h2>后端服务</h2>
-                  </div>
-                  <div className="settings-backend-field">
-                    <label className="settings-proxy-row__label" htmlFor="web2term-force-default-backend">强制覆盖后端地址</label>
-                    <select id="web2term-force-default-backend" className="settings-input" value={forceDefaultBackendUrlDraft ? 'yes' : 'no'}
-                      disabled={settingsLoading || savingSettings || backendLoginBusy || settingsLoadFailed}
-                      aria-describedby="web2term-force-default-backend-hint"
-                      onChange={event => {
-                        const force = event.target.value === 'yes'
-                        setForceDefaultBackendUrlDraft(force)
-                        if (force) setBackendUrlDraft(DEFAULT_BACKEND_URL)
-                        setBackendUrlError(''); setBackendLoginOpen(false)
-                      }}>
-                      <option value="yes">是（默认）</option>
-                      <option value="no">否（使用自定义地址）</option>
-                    </select>
-                    <p id="web2term-force-default-backend-hint" className="settings-backend-hint">启用后，启动和保存设置时会将已保存的地址覆盖为 {DEFAULT_BACKEND_URL}。选择“否”可填写自定义地址。</p>
-                    <label className="settings-proxy-row__label" htmlFor="web2term-backend-url">后端地址</label>
-                    <input
-                      ref={backendUrlInputRef}
-                      id="web2term-backend-url"
-                      className="address__input settings-input"
-                      type="text"
-                      inputMode="url"
-                      autoComplete="off"
-                      spellCheck={false}
-                      placeholder={DEFAULT_BACKEND_URL}
-                      value={forceDefaultBackendUrlDraft ? DEFAULT_BACKEND_URL : backendUrlDraft}
-                      disabled={forceDefaultBackendUrlDraft || settingsLoading || savingSettings || backendLoginBusy || settingsLoadFailed}
-                      aria-invalid={Boolean(backendUrlError)}
-                      aria-describedby={backendUrlError ? 'web2term-backend-error' : undefined}
-                      onChange={(event) => { setBackendUrlDraft(event.target.value); setBackendUrlError(''); setBackendLoginOpen(false) }}
-                    />
-                    {backendUrlError ? <p id="web2term-backend-error" className="settings-feedback" role="alert">{backendUrlError}</p> : null}
-                    <div className="settings-backend-actions">
-                      <button
-                        type="button"
-                        className="settings-outline-btn"
-                        disabled={forceDefaultBackendUrlDraft || settingsLoading || savingSettings || backendLoginBusy || settingsLoadFailed || !backendUrlDraft}
-                        onClick={() => { setBackendUrlDraft(''); setBackendUrlError(''); setBackendLoginOpen(false); backendUrlInputRef.current?.focus() }}
-                      >清空地址</button>
-                      <button
-                        type="button"
-                        className="settings-outline-btn"
-                        disabled={backendPolicyPending || settingsLoading || savingSettings || backendLoginBusy || settingsLoadFailed}
-                        aria-expanded={backendLoginOpen}
-                        aria-controls={backendLoginOpen ? 'web2term-backend-login' : undefined}
-                        ref={backendLoginTriggerRef}
-                        onClick={() => {
-                          try {
-                            const value = normalizeBackendUrl(backendUrlDraft)
-                            if (!value) throw new Error('请先填写后端地址。')
-                            setBackendUrlDraft(value)
-                            setBackendUrlError('')
-                            setBackendLoginOpen((previous) => !previous)
-                          } catch (error) {
-                            setBackendUrlError(error instanceof Error ? error.message : '后端地址无效。')
-                            backendUrlInputRef.current?.focus()
-                          }
-                        }}
-                      >登录</button>
-                    </div>
-                    {backendPolicyPending ? <p className="settings-backend-hint" role="status">强制覆盖选项已修改，请先保存设置，再登录后端。</p> : null}
-                    <BackendLoginForm
-                      backendUrl={backendUrlDraft}
-                      open={backendLoginOpen}
-                      disabled={backendPolicyPending || settingsLoading || savingSettings || settingsLoadFailed}
-                      onCancel={() => {
-                        setBackendLoginOpen(false)
-                        requestAnimationFrame(() => backendLoginTriggerRef.current?.focus())
-                      }}
-                      onBusyChange={setBackendLoginBusy}
-                      onSignedIn={(state) => {
-                        setBackendUrlDraft(state.backendUrl)
-                        setSettings((previous) => previous ? { ...previous, backendUrl: state.backendUrl } : previous)
-                        setBackendLoginOpen(false)
-                        requestAnimationFrame(() => backendLoginTriggerRef.current?.focus())
-                      }}
-                    />
-                  </div>
-                </section>
-                <section
-                  id="settings-panel-devices"
-                  role="tabpanel"
-                  aria-labelledby="settings-tab-devices"
-                  tabIndex={0}
-                  hidden={settingsSection !== 'devices'}
-                  className="settings-card"
-                >
-                  <div className="settings-card__heading">
-                    <span className="settings-card__icon"><SettingsSectionIcon section="devices" /></span>
-                    <h2>web2term 设备</h2>
-                  </div>
-                  {settingsSection === 'devices' ? <Web2termDevicesSettings onOpenBackend={() => setSettingsSection('backend')} onBusyChange={setDeviceSettingsBusy} /> : null}
-                </section>
-                <section
-                  id="settings-panel-qqMail"
-                  role="tabpanel"
-                  aria-labelledby="settings-tab-qqMail"
-                  tabIndex={0}
-                  hidden={settingsSection !== 'qqMail'}
-                  className="settings-card"
-                >
-                  <div className="settings-card__heading">
-                    <span className="settings-card__icon"><SettingsSectionIcon section="qqMail" /></span>
-                    <h2>邮件通知设置</h2>
-                  </div>
-                  {settingsSection === 'qqMail' ? <QqMailSettings onBusyChange={setMailSettingsBusy} /> : null}
-                </section>
-                <section
-                  id="settings-panel-proxy"
-                  role="tabpanel"
-                  aria-labelledby="settings-tab-proxy"
-                  tabIndex={0}
-                  hidden={settingsSection !== 'proxy'}
-                  className="settings-card"
-                >
-                  <div className="settings-card__heading">
-                    <span className="settings-card__icon"><SettingsSectionIcon section="proxy" /></span>
-                    <h2>网络代理</h2>
-                  </div>
-
-                  <div className="settings-software-proxy">
-                    <div className="settings-proxy-row">
-                      <label className="settings-proxy-row__label" htmlFor="settings-software-proxy">软件代理</label>
-                      <input id="settings-software-proxy" ref={softwareProxyInputRef} className="address__input settings-input"
-                        value={softwareProxyDraft} spellCheck={false} placeholder="http://127.0.0.1:7897"
-                        aria-invalid={Boolean(softwareProxyError)} aria-describedby={`settings-software-proxy-hint${softwareProxyError ? ' settings-software-proxy-error' : ''}`}
-                        onChange={(event) => { setSoftwareProxyDraft(event.target.value); setSoftwareProxyError('') }} />
-                      <span className={`settings-state ${softwareProxyDraft.trim() ? 'settings-state--ok' : ''}`}><i />{softwareProxyDraft.trim() ? '已配置' : '直连'}</span>
-                      <button type="button" className="settings-copy" aria-label="复制软件代理" disabled={!softwareProxyDraft.trim()} onClick={() => void navigator.clipboard.writeText(softwareProxyDraft)}>
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M16 8V4H4v12h4" /></svg>
-                      </button>
-                    </div>
-                    <p id="settings-software-proxy-hint" className="settings-backend-hint">用于更新说明、后端登录、设备查询和连接。支持 HTTP / HTTPS，留空直连；保存后生效，已连接的设备在下次重连时使用新配置。</p>
-                    {softwareProxyError ? <p id="settings-software-proxy-error" className="settings-feedback" role="alert">{softwareProxyError}</p> : null}
-                  </div>
-
-                  {/*
-                    One row per platform, generated from the descriptor list rather than written
-                    out three times — a fourth site then needs no change here at all.
-                  */}
-                  {CHAT_PLATFORMS.map((platform) => {
-                    const value = proxyDrafts[platform.id] ?? ''
-                    const setValue = (next: string): void =>
-                      setProxyDrafts((current) => ({ ...current, [platform.id]: next }))
-                    return (
-                      <div className="settings-proxy-row" key={platform.id}>
-                        <label className="settings-proxy-row__label">
-                          {platform.label} 代理 <span className="settings-help">?</span>
-                        </label>
-                        <input
-                          className="address__input settings-input"
-                          value={value}
-                          spellCheck={false}
-                          placeholder="http://127.0.0.1:7897"
-                          onChange={(event) => setValue(event.target.value)}
-                        />
-                        <span className={`settings-state ${value.trim() ? 'settings-state--ok' : ''}`}>
-                          <i />
-                          {value.trim() ? '已配置' : '未配置'}
-                        </span>
-                        <button
-                          type="button"
-                          className="settings-copy"
-                          aria-label={`复制 ${platform.label} 代理`}
-                          disabled={!value.trim()}
-                          onClick={() => void navigator.clipboard.writeText(value)}
-                        >
-                          ⧉
-                        </button>
-                      </div>
-                    )
-                  })}
-
-                  <div className="settings-proxy-row settings-proxy-row--with-hint">
-                    <label className="settings-proxy-row__label">SSH 代理 <span className="settings-help">?</span></label>
-                    <input className="address__input settings-input" value={sshProxyDraft} spellCheck={false} placeholder="http://127.0.0.1:7897" onChange={(event) => setSshProxyDraft(event.target.value)} />
-                    <span className={`settings-state ${sshProxyDraft.trim() ? 'settings-state--ok' : ''}`}><i />{sshProxyDraft.trim() ? '已配置' : '未配置'}</span>
-                    <button type="button" className="settings-copy" aria-label="复制 SSH 代理" disabled={!sshProxyDraft.trim()} onClick={() => void navigator.clipboard.writeText(sshProxyDraft)}>⧉</button>
-                  </div>
-
-                  <div className="settings-proxy-row">
-                    <label className="settings-proxy-row__label">更新下载 <span className="settings-help">?</span></label>
-                    <input className="address__input settings-input" value={updateProxyDraft} spellCheck={false} placeholder="http://127.0.0.1:7897" onChange={(event) => setUpdateProxyDraft(event.target.value)} />
-                    <span className={`settings-state ${updateProxyDraft.trim() ? 'settings-state--ok' : ''}`}><i />{updateProxyDraft.trim() ? '已配置' : '未配置'}</span>
-                    <button type="button" className="settings-copy" aria-label="复制更新代理" disabled={!updateProxyDraft.trim()} onClick={() => void navigator.clipboard.writeText(updateProxyDraft)}>⧉</button>
-                  </div>
-                </section>
-
-                <section
-                  id="settings-panel-updates"
-                  role="tabpanel"
-                  aria-labelledby="settings-tab-updates"
-                  tabIndex={0}
-                  hidden={settingsSection !== 'updates'}
-                  className="settings-card settings-update-card"
-                >
-                  <div className="settings-card__heading">
-                    <span className="settings-card__icon"><SettingsSectionIcon section="updates" /></span>
-                    <h2>应用更新</h2>
-                  </div>
-                  <div className="settings-update-card__content">
-                    <div className={`settings-update-status ${updateStatus?.phase === 'error' ? 'settings-update-status--warn' : ''}`}>
-                      <span className="settings-update-check">✓</span>
-                      <span>{updateStatus === null ? '正在读取更新状态…' : updateStatus.phase === 'checking' ? '正在检查更新…' : updateStatus.phase === 'available' ? `发现新版本 ${updateStatus.version}` : updateStatus.phase === 'downloading' ? `正在下载 ${updateStatus.percent}%…` : updateStatus.phase === 'downloaded' ? `新版本 ${updateStatus.version} 已下载` : updateStatus.phase === 'error' ? `更新出错：${updateStatus.message}` : updateStatus.message || '已是最新版本'}</span>
-                    </div>
-                    <div className="settings-update-actions">
-                      <button type="button" className="settings-outline-btn" disabled={updateStatus !== null && (updateStatus.phase === 'checking' || updateStatus.phase === 'downloading')} onClick={() => void window.api.checkForUpdates()}>检查更新</button>
-                      {updateStatus?.phase === 'available' ? <button type="button" className="settings-outline-btn" disabled={preparingDownload} onClick={() => { setPreparingDownload(true); void window.api.downloadUpdate().finally(() => setPreparingDownload(false)) }}>{preparingDownload ? <><span className="btn-spinner" />正在准备下载…</> : '下载更新'}</button> : null}
-                      {updateStatus?.phase === 'downloaded' ? <button type="button" className="settings-outline-btn" onClick={() => void window.api.installUpdate()}>重启并安装</button> : null}
-                    </div>
-                    <div className="settings-log-export">
-                      <button type="button" className="settings-outline-btn" disabled={logExport.busy} onClick={() => {
-                        setLogExport({ busy: true, message: '' })
-                        void window.api.exportDiagnosticLogs().then(result => setLogExport({ busy: false,
-                          message: result.status === 'saved' ? `已导出 ${result.fileCount} 个日志文件（${(result.bytes / 1024 / 1024).toFixed(1)} MB）：${result.path}`
-                            : result.status === 'error' ? '导出失败：' + result.message : '' }),
-                        () => setLogExport({ busy: false, message: '导出失败，请重试。' }))
-                      }}>{logExport.busy ? <><span className="btn-spinner" />正在导出…</> : '导出诊断日志'}</button>
-                      <p className="settings-backend-hint">打包最近 7 天的诊断日志为 zip，用于排查问题。日志可能包含本机路径和对话片段，只发给信任的人。</p>
-                      {logExport.message ? <p className="settings-backend-hint">{logExport.message}</p> : null}
-                    </div>
-                  </div>
-                </section>
-
-                <section
-                  id="settings-panel-session"
-                  role="tabpanel"
-                  aria-labelledby="settings-tab-session"
-                  tabIndex={0}
-                  hidden={settingsSection !== 'session'}
-                  className="settings-card settings-session-card"
-                >
-                  <div className="settings-card__heading">
-                    <span className="settings-card__icon"><SettingsSectionIcon section="session" /></span>
-                    <h2>浏览器登录态</h2>
-                  </div>
-
-                  {/* Import into the named platform's partition by id. */}
-                  <div className="settings-session-group">
-                    <div className="settings-session-group__title">
-                      ChatGPT
-                    </div>
-                    <div className="settings-session-row">
-                      <label>Cookie 名称</label>
-                      <input className="address__input settings-input" value={sessionCookieName} spellCheck={false} disabled={false} onChange={(event) => setSessionCookieName(event.target.value)} />
-                    </div>
-                    <div className="settings-session-row settings-session-row--value">
-                      <label>Cookie 值 / 整行 cookie</label>
-                      <textarea className="address__input session-import__value settings-input" value={sessionCookieValue} spellCheck={false} autoComplete="off" rows={3} disabled={false} placeholder="粘贴整行 cookie，或只粘 Value 一列的内容" onChange={(event) => setSessionCookieValue(event.target.value)} />
-                      <button type="button" className="settings-outline-btn settings-import-btn" disabled={importingSession || sessionCookieValue.trim() === ''} onClick={() => void submitSessionImport()}>{importingSession ? '导入中…' : '导入并重新加载'}</button>
-                    </div>
-                    {sessionImport ? <p className={sessionImport.signedIn || (sessionImportPhase === 'preview' && sessionImport.ok) ? 'settings-import-message' : 'settings-import-message settings-import-message--warn'}>{sessionImport.message}</p> : null}
-                  </div>
-
-                  {(['gemini', 'aistudio'] as const).map(platform => {
-                    const label = platform === 'gemini' ? 'Gemini' : 'AI Studio'
-                    const result = cookieSetResults[platform]
-                    const fieldId = `${platform}-cookie-set`
-                    return <div key={platform} className="settings-session-group">
-                      <div className="settings-session-group__title">{label}</div>
-                      <div className="settings-session-row settings-session-row--value">
-                        <label htmlFor={fieldId}>整行 cookie</label>
-                        <textarea id={fieldId} className="address__input session-import__value settings-input"
-                          value={cookieSetDrafts[platform]} spellCheck={false} autoComplete="off" rows={3}
-                          disabled={importingCookieSet === platform}
-                          placeholder="DevTools → Network → 点任意一个 google.com 请求 → Headers → 复制整行 cookie"
-                          onChange={event => setCookieSetDrafts(current => ({ ...current, [platform]: event.target.value }))} />
-                        <button type="button" className="settings-outline-btn settings-import-btn"
-                          disabled={!!importingCookieSet || cookieSetDrafts[platform].trim() === ''}
-                          onClick={() => void submitCookieSetImport(platform)}>
-                          {importingCookieSet === platform ? '导入中…' : '导入全部 cookie'}
-                        </button>
-                      </div>
-                      {result ? <p className={result.ok ? 'settings-import-message' : 'settings-import-message settings-import-message--warn'}>
-                        {result.message}
-                      </p> : null}
-                    </div>
-                  })}
-                </section>
-              </div>
-            </div>
-
-            <div className="modal__foot settings-modal__foot">
-              {settingsError ? <p className="settings-feedback settings-feedback--save" role="alert">{settingsError}</p> : null}
-              <span className="panel__spacer" />
-              <button type="button" className="settings-cancel-btn" disabled={savingSettings || backendLoginBusy || settingsOperationBusy} onClick={() => { setBackendUrlDraft(settings?.backendUrl ?? ''); setForceDefaultBackendUrlDraft(settings?.forceDefaultBackendUrl ?? true); setBackendUrlError(''); setProxyDrafts(settings?.embedProxy ?? {}); setSshProxyDraft(settings?.sshProxy ?? ''); setSoftwareProxyDraft(settings?.softwareProxy ?? DEFAULT_SOFTWARE_PROXY); setSoftwareProxyError(''); setUpdateProxyDraft(settings?.updateProxy ?? ''); setDefaultPlatformDraft(settings?.defaultPlatformId ?? ''); setThemeDraft(settings?.theme ?? 'light'); setSettingsOpen(false) }}>{settingsSection === 'devices' || settingsSection === 'qqMail' ? '关闭' : '取消'}</button>
-              {settingsSection !== 'devices' && settingsSection !== 'qqMail' ? <button type="button" className="settings-save-btn" disabled={savingSettings || backendLoginBusy || settingsOperationBusy || settingsLoading || settingsLoadFailed || settings === null} onClick={() => void saveSettings()}>{savingSettings ? '保存中…' : settingsLoading ? '读取设置中…' : settingsSection === 'backend' || settingsSection === 'chat' ? '保存' : '保存并重新加载'}</button> : null}
-            </div>
-          </div>
-        </div>
-      ) : null}
       {remoteRipgrepVisible && remoteRipgrep && appContainer ? <RemoteRipgrepDialog
         key={`${remoteRipgrep.connectionId}:${platformId}:${conversationId ?? ''}`}
         state={remoteRipgrep} owner={focusOwner} container={appContainer}

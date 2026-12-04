@@ -47,7 +47,7 @@ export class ReleaseNotesService {
     try {
       const state = this.snapshot()
       source = state.source
-      if (!state.backendUrl) throw new Error('请先在“设置 → 后端服务”中填写后端地址。')
+      if (!state.backendUrl) throw new Error('请先在“设置 → 账号与同步”中填写服务器地址。')
       if (!UUID.test(state.machineId)) throw new Error('本机标识尚未就绪，请重新打开应用。')
       if (expectedSource !== undefined && expectedSource !== source) throw new Error('后端地址已切换，请刷新更新说明。')
       if (this.active.size >= 8) throw new Error('更新说明正在加载，请稍候。')

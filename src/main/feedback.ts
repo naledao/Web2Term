@@ -43,7 +43,8 @@ function item(value: unknown): FeedbackItem {
 export class FeedbackService {
   private sending = false
   private lastSentAt = 0
-  constructor(private readonly context: () => FeedbackContext, private readonly request: typeof fetch = fetch) {}
+  constructor(private readonly context: () => FeedbackContext, private readonly request: typeof fetch = fetch,
+    private readonly onAuthRejected?: (credentials: BackendConnectionCredentials) => void) {}
 
   private signedIn(): { state: FeedbackContext; credentials: BackendConnectionCredentials } {
     const state = this.context()
@@ -67,7 +68,10 @@ export class FeedbackService {
     if (response.status !== expected) {
       let message = ''
       try { const body = object(JSON.parse(text)); if (typeof body.message === 'string' && body.message.length <= 200) message = body.message } catch { /* status text below */ }
-      if (response.status === 401) throw new FeedbackError('登录已失效，请重新登录。', true)
+      if (response.status === 401) {
+        this.onAuthRejected?.(credentials)
+        throw new FeedbackError('登录已失效，请重新登录。', true)
+      }
       throw new FeedbackError(
         response.status >= 300 && response.status < 400 ? '后端返回了重定向，请在设置中填写最终服务地址。' :
           response.status === 404 || response.status === 405 ? '后端尚未提供反馈接口，请更新后端服务。' :

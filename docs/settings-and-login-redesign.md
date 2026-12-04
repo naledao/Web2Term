@@ -1,6 +1,6 @@
 # 设置页重新设计与登录入口前移
 
-状态：待实施。基于 `eda0d77`（v0.1.258 源码），2026-12-03 阅读源码整理，未运行应用。行号会漂移，定位以符号名为准。
+状态：已实现，等待用户测试。现状分析基于 `eda0d77`（v0.1.258）。文中旧行号用于说明原问题，定位新代码时以符号名为准。
 
 ## 1. 目标
 
@@ -368,6 +368,12 @@ SSH 连接        直连                          [编辑]
 - 账号区五种状态、登录两步流程、未保存判断的纯函数或静态渲染测试。
 - `tests/workspace-popovers.test.mjs` 会提取并独立执行 `workspaceModalOpen` 表达式。新增变量后，要同步补充测试上下文。
 - `tests/backend-settings.test.mjs` 和 `tests/web2term-device-management.test.mjs` 覆盖登录服务，原有断言应继续成立。
+
+在仓库根目录运行这些离线用例：
+
+```powershell
+node --test tests/settings-and-login.test.mjs tests/backend-settings.test.mjs tests/web2term-device-management.test.mjs tests/software-proxy.test.mjs tests/workspace-popovers.test.mjs
+```
 
 ### 10.2 用户手动验收
 

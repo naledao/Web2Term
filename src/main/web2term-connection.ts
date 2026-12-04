@@ -113,7 +113,8 @@ export class Web2termConnection {
 
   constructor(
     private readonly store: Pick<ConversationStore, 'getSetting' | 'setSettings'>,
-    private readonly auth: Pick<BackendAuthService, 'getState' | 'getConnectionCredentials'>,
+    private readonly auth: Pick<BackendAuthService, 'getState' | 'getConnectionCredentials'> &
+      Partial<Pick<BackendAuthService, 'rejectCredentials'>>,
     private readonly dependencies: Dependencies
   ) {
     this.now = dependencies.now ?? Date.now
@@ -214,6 +215,7 @@ export class Web2termConnection {
         if (current()) {
           this.log.write({ event: 'handshake_rejected', status })
           this.fail(handshakeMessage(status))
+          if (status === 401) this.auth.rejectCredentials?.(credentials)
         }
         response.destroy()
         request.destroy()

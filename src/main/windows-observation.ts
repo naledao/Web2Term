@@ -289,7 +289,7 @@ export class WindowsObservationService {
     // pixels around the point and the window under it, never a business-window binding.
     const desktopClick = action === 'click' && !saved.source.window_id
     if (desktopClick && context.capability().desktopPointClickEnabled !== true)
-      throw new ComputerUseActionError({ code: blocked, execution: 'not_executed', message: '桌面坐标点击未开启（设置 → computer use →「允许点击桌面任意位置」）。请发现、激活并观察业务窗口后再点击。' })
+      throw new ComputerUseActionError({ code: blocked, execution: 'not_executed', message: '桌面坐标点击未开启（会话的「查看工具提示词」→「电脑操作」→「允许点击桌面任意位置」）。请发现、激活并观察业务窗口后再点击。' })
     if (desktopClick && (p.element_id !== undefined || !['desktop', 'region'].includes(saved.data.target)))
       throw new ComputerUseActionError({ code: 'invalid_parameters', execution: 'not_executed', message: '桌面坐标点击只接受桌面或区域截图中的 x/y 像素点，不接受控件编号。' })
     if (!saved.source.window_id && !desktopClick) throw new ComputerUseActionError({ code: blocked, execution: 'not_executed', message: '显示器概览不能直接作为输入目标，请发现、激活并观察业务窗口。' })

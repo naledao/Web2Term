@@ -1,0 +1,74 @@
+.account-dialog__backdrop { position: fixed; z-index: 1310; inset: 0; background: rgb(15 21 34 / 48%); }
+.account-dialog {
+  position: fixed;
+  z-index: 1311;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(440px, calc(100vw - 32px));
+  max-height: calc(100dvh - 48px);
+  overflow: auto;
+  box-sizing: border-box;
+  padding: 22px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-elevated);
+  color: var(--text);
+  font-size: 14px;
+}
+.account-dialog__heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; }
+.account-dialog__heading h2 { margin: 0; font-size: 20px; }
+.account-dialog__close, .account-login__actions button, .account-login__form > button {
+  min-height: 34px;
+  padding: 4px 12px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  color: var(--text);
+  background: var(--bg);
+  font: inherit;
+  cursor: pointer;
+}
+.account-dialog__close { display: grid; place-items: center; width: 34px; padding: 0; }
+.account-dialog__close svg { width: 17px; height: 17px; stroke: currentColor; fill: none; stroke-width: 1.75; stroke-linecap: round; }
+.account-login__form { display: grid; gap: 10px; font-size: 14px; }
+.account-login__form label { font-weight: 600; }
+.account-login__form input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 38px;
+  padding: 6px 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+.account-login__form input[autocomplete='one-time-code'] { font-variant-numeric: tabular-nums; letter-spacing: .12em; }
+.account-dialog :is(button,input):focus-visible, .account-login__form :is(button,input,summary):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.account-login__description { margin: 0; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.account-login__email-destination, .account-login__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.account-login__actions { justify-content: flex-end; }
+.account-login__actions button:disabled, .account-login__link:disabled, .account-dialog__close:disabled { opacity: .56; cursor: default; }
+.account-login__actions .account-login__primary, .account-login__form > .account-login__primary {
+  color: color-mix(in srgb, var(--accent) 62%, var(--text));
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  font-weight: 650;
+}
+.account-login__actions .account-login__danger { color: color-mix(in srgb, var(--danger) 62%, var(--text)); border-color: var(--danger); }
+.account-login__link {
+  border: 0;
+  background: transparent;
+  color: color-mix(in srgb, var(--accent) 62%, var(--text));
+  padding: 0 2px;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.account-login__error { color: color-mix(in srgb, var(--danger) 62%, var(--text)); }
+.account-login__error p { margin: 0; overflow-wrap: anywhere; }
+.account-login__error details { margin-top: 5px; font-size: 12px; }

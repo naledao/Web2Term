@@ -46,6 +46,7 @@ import type {
   EmbedAuthState,
   EmbedBounds,
   EmbedCommand,
+  EmbedActionResult,
   EmbedState,
   EnvironmentInfo,
   ExecutionMode,
@@ -183,8 +184,8 @@ const api: AppApi = {
   destroyManagedSession: (id: string): Promise<boolean> =>
     ipcRenderer.invoke(IpcChannels.managerSessionDestroy, id),
 
-  switchSessionPlatform: (platformId: string): Promise<boolean> =>
-    ipcRenderer.invoke(IpcChannels.sessionSwitchPlatform, platformId),
+  switchSessionPlatform: (platformId: string, sessionId: string): Promise<boolean> =>
+    ipcRenderer.invoke(IpcChannels.sessionSwitchPlatform, platformId, sessionId),
 
   showModelMenu: (currentId: string, anchor?: { x: number; y: number }): Promise<string | null> =>
     ipcRenderer.invoke(IpcChannels.sessionShowModelMenu, currentId, anchor),
@@ -235,13 +236,11 @@ const api: AppApi = {
     return () => ipcRenderer.removeListener(IpcChannels.embedSnapshot, handler)
   },
 
-  sendEmbedCommand: (command: EmbedCommand): void => {
-    ipcRenderer.send(IpcChannels.embedCommand, command)
-  },
+  sendEmbedCommand: (command: EmbedCommand): Promise<EmbedActionResult> =>
+    ipcRenderer.invoke(IpcChannels.embedCommand, command),
 
-  navigateEmbed: (url: string): void => {
-    ipcRenderer.send(IpcChannels.embedNavigate, url)
-  },
+  navigateEmbed: (url: string): Promise<EmbedActionResult> =>
+    ipcRenderer.invoke(IpcChannels.embedNavigate, url),
 
   getEmbedState: (): Promise<EmbedState> => ipcRenderer.invoke(IpcChannels.embedGetState),
   getFocusChat: (owner: FocusOwner): Promise<FocusChatState | null> => ipcRenderer.invoke(IpcChannels.focusChatGet, owner),
@@ -426,6 +425,12 @@ removeConversation: (id: string): Promise<Conversation[]> =>
   },
 
   getBackendAuthState: (): Promise<BackendAuthState> => ipcRenderer.invoke(IpcChannels.backendAuthGet),
+  onBackendAuthChanged: (listener: (state: BackendAuthState) => void): (() => void) => {
+    const handler = (_event: IpcRendererEvent, state: BackendAuthState): void => listener(state)
+    ipcRenderer.on(IpcChannels.backendAuthChanged, handler)
+    return () => ipcRenderer.removeListener(IpcChannels.backendAuthChanged, handler)
+  },
+  logoutBackend: (): Promise<BackendAuthState> => ipcRenderer.invoke(IpcChannels.backendAuthLogout),
   sendBackendLoginCode: (draft: BackendLoginCodeDraft): Promise<BackendAuthResult<{ resendAfterSeconds: number }>> =>
     ipcRenderer.invoke(IpcChannels.backendLoginCode, draft),
   loginBackend: (draft: BackendLoginDraft): Promise<BackendAuthResult<BackendAuthState>> =>

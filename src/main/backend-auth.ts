@@ -39,6 +39,7 @@ interface AuthDependencies {
   decrypt(value: string): string
   onBackendUrlSaved(value: string): void
   onLoginChanged?(): void
+  onAuthStateChanged?(state: BackendAuthState): void
   request?: typeof fetch
   now?: () => number
   log?: LoginLog
@@ -211,6 +212,7 @@ export class BackendAuthService {
       this.log.write({ event: 'devices_response', endpoint, status: response.status, elapsedMs: this.now() - started })
       if (response.status !== 200) {
         await response.body?.cancel()
+        if (response.status === 401) this.rejectCredentials(credentials)
         const message = response.status === 401 ? '登录凭据被后端拒绝，请重新登录后刷新设备。' :
           response.status === 403 ? '当前账号没有查询设备的权限，请检查账号状态。' :
           response.status === 404 ? '设备列表接口不存在，请检查后端地址和部署路径。' :
@@ -261,7 +263,7 @@ export class BackendAuthService {
       }
       const credentials = this.getConnectionCredentials()
       const auth = this.getState()
-      if (!credentials) throw new AuthError('请先在“后端服务”中登录，再修改设备名称。', 'login_required')
+      if (!credentials) throw new AuthError('请先登录 Web2Term，再修改设备名称。', 'login_required')
       const endpoint = `/api/user/devices/${deviceId}`
       this.log.write({ event: 'device_rename_request_start', endpoint })
       const response = await this.request(credentials.backendUrl.replace(/\/$/u, '') + endpoint, {
@@ -271,6 +273,7 @@ export class BackendAuthService {
       this.log.write({ event: 'device_rename_response', status: response.status, elapsedMs: this.now() - started })
       await response.body?.cancel()
       if (response.status !== 204) {
+        if (response.status === 401) this.rejectCredentials(credentials)
         const message = response.status === 401 ? '登录已失效，请重新登录后修改设备名称。' :
           response.status === 403 ? '当前账号没有修改此设备的权限。' :
           response.status === 404 ? '设备不存在或后端尚未提供改名接口，请刷新列表并确认后端已更新。' :
@@ -310,7 +313,7 @@ export class BackendAuthService {
       if (response.status === 401) {
         // Revoked, disabled or otherwise rejected: forget the login so the app asks for a new one.
         await response.body?.cancel()
-        this.forgetLogin(credentials.accessToken)
+        this.rejectCredentials(credentials)
         return this.getState()
       }
       if (response.status !== 200) { await response.body?.cancel(); return this.getState() }
@@ -321,20 +324,31 @@ export class BackendAuthService {
       const previous = readUser(saved.user)
       if (previous.email === user.email && previous.nickname === user.nickname && previous.avatarUrl === user.avatarUrl && previous.role === user.role) return this.getState()
       const secret = this.dependencies.encrypt(JSON.stringify({ ...saved, user }))
-      if (secret) this.store.setSettings({ [AUTH_KEY]: secret })
+      if (secret) {
+        this.store.setSettings({ [AUTH_KEY]: secret })
+        this.dependencies.onAuthStateChanged?.(this.getState())
+      }
       return this.getState()
     } catch { return this.getState() }
   }
 
   /** Remove the saved login only if it is still the one the backend rejected. */
-  private forgetLogin(rejectedToken: string): void {
+  rejectCredentials(rejected: BackendConnectionCredentials): void {
     try {
       const saved = object(JSON.parse(this.dependencies.decrypt(this.store.getSetting(AUTH_KEY) ?? '')))
-      if (saved.accessToken !== rejectedToken) return
+      if (saved.accessToken !== rejected.accessToken || saved.backendUrl !== rejected.backendUrl) return
     } catch { return }
-    this.store.setSettings({ [AUTH_KEY]: '' })
+    this.logout()
     this.log.write({ event: 'login_rejected_by_backend' })
+  }
+
+  logout(): BackendAuthState {
+    this.generation++
+    this.store.setSettings({ [AUTH_KEY]: '' })
     this.dependencies.onLoginChanged?.()
+    const state = this.getState()
+    this.dependencies.onAuthStateChanged?.(state)
+    return state
   }
 
   /** A login for one server must never be reused after changing servers. */
@@ -349,6 +363,7 @@ export class BackendAuthService {
       this.generation++
       this.dependencies.onBackendUrlSaved(next.backendUrl)
       if (previous.backendUrl !== next.backendUrl) this.dependencies.onLoginChanged?.()
+      this.dependencies.onAuthStateChanged?.(this.getState())
     }
     return next
   }
@@ -356,7 +371,7 @@ export class BackendAuthService {
   private allowedBackendUrl(value: unknown): string {
     const backendUrl = requiredUrl(value)
     if (readBackendSettings(this.store).forceDefaultBackendUrl && backendUrl !== DEFAULT_BACKEND_URL) {
-      throw new AuthError('已开启强制覆盖后端地址；使用自定义地址前，请先将此选项设为“否”并保存。', 'forced_backend')
+      throw new AuthError('当前使用 Web2Term 官方服务器。请在「账号与同步」中保存自定义服务器地址后再登录。', 'forced_backend')
     }
     return backendUrl
   }
@@ -407,7 +422,10 @@ export class BackendAuthService {
     } catch (error) {
       const failure = error instanceof AuthError ? error : new AuthError('登录信息保存失败，请检查本地存储后重试。', 'storage')
       this.log.write({ event: `${name}_failed`, category: failure.category })
-      return { ok: false, message: failure.message, logPath: this.log.path, retryAfterSeconds: failure.retryAfterSeconds }
+      return {
+        ok: false, message: failure.message, logPath: this.log.path, retryAfterSeconds: failure.retryAfterSeconds,
+        ...(['network', 'timeout', 'connection_refused', 'dns', 'tls'].includes(failure.category) ? { networkIssue: true } : {})
+      }
     } finally { this.busy = false }
   }
 
@@ -439,9 +457,10 @@ export class BackendAuthService {
       if (!Number.isFinite(expiresAt) || expiresAt > 8.64e15) throw new AuthError('后端返回的登录有效期超出范围。', 'invalid_response')
       const saved: SavedLogin = { backendUrl, accessToken: data.accessToken, tokenType: 'Bearer', expiresAt: new Date(expiresAt).toISOString(), user: readUser(data.user) }
       if (saved.user.email.toLowerCase() !== email.toLowerCase()) throw new AuthError('后端返回的登录邮箱与请求不一致。', 'invalid_response')
-      if (generation !== this.generation || previousUrl !== (this.store.getSetting(URL_KEY) ?? '')) {
+      if (previousUrl !== (this.store.getSetting(URL_KEY) ?? '')) {
         throw new AuthError('后端地址已变更，请重新打开登录。', 'server_changed')
       }
+      if (generation !== this.generation) throw new AuthError('登录状态已变化，请重新打开登录。', 'login_changed')
       this.allowedBackendUrl(backendUrl)
       let secret: string
       try { secret = this.dependencies.encrypt(JSON.stringify(saved)) } catch {
@@ -451,7 +470,9 @@ export class BackendAuthService {
       this.store.setSettings({ [URL_KEY]: backendUrl, [AUTH_KEY]: secret })
       this.dependencies.onBackendUrlSaved(backendUrl)
       this.dependencies.onLoginChanged?.()
-      return { backendUrl, status: 'signed-in', user: saved.user, expiresAt: saved.expiresAt }
+      const state = this.getState()
+      this.dependencies.onAuthStateChanged?.(state)
+      return state
     })
   }
 }

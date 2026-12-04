@@ -104,6 +104,7 @@ import type {
   ConversationImageAttachmentInput,
   EmbedBounds,
   EmbedCommand,
+  EmbedActionResult,
   EmbedState,
   EnvironmentInfo,
   ExecutionMode,
@@ -2211,16 +2212,26 @@ export class SessionRuntime {
     return !!status && status.taskStartedAt !== null && status.taskFinishedAt === null
   }
 
-  sendEmbedCommand(command: EmbedCommand): void {
-    if (this.taskRunning() && command !== 'stop') return
-    if (command !== 'stop') this.pendingCompaction = null
-    this.embed.command(command)
+  hasModelPageWork(): boolean {
+    return this.taskRunning() || Boolean(this.stoppingTask || this.focusRevision || this.scheduledSendAbort) ||
+      this.backgroundTaskResults.isSending || [...this.embeds.values()].some(({ embed }) => {
+        const status = embed?.getInterceptorStatus()
+        return !!status && status.taskStartedAt !== null && status.taskFinishedAt === null
+      })
   }
 
-  navigateEmbed(url: string): void {
-    if (this.taskRunning()) return
+  sendEmbedCommand(command: EmbedCommand): EmbedActionResult {
+    if (this.disposed) return 'unavailable'
+    if (this.taskRunning() && command !== 'stop') return 'busy'
+    if (command !== 'stop') this.pendingCompaction = null
+    return this.embed.command(command) ? 'ok' : 'unavailable'
+  }
+
+  navigateEmbed(url: string): EmbedActionResult {
+    if (this.disposed) return 'unavailable'
+    if (this.taskRunning()) return 'busy'
     this.pendingCompaction = null
-    this.embed.navigate(url)
+    return this.embed.navigate(url) ? 'ok' : 'unavailable'
   }
 
   private ownsFocus(owner: FocusOwner): boolean {

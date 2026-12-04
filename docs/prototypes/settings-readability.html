@@ -1,0 +1,545 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Web2Term 设置设计稿</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --canvas: #e8edf5;
+      --panel: #fff;
+      --rail: #f4f7fc;
+      --surface: #f0f4fa;
+      --hover: #e9eff8;
+      --line: #d8e0ec;
+      --divider: #e4e9f1;
+      --control-line: #7e8ca3;
+      --text: #18253b;
+      --secondary: #52617a;
+      --accent: #245bc5;
+      --accent-fill: #e4edff;
+      --on-accent: #fff;
+      --ok: #206647;
+      --warning: #775006;
+      --warning-bg: #fff4d9;
+      --danger: #ac292c;
+      --danger-bg: #fff0ee;
+      --shadow: 0 22px 60px rgb(29 51 87 / 16%);
+      font: 16px/1.5 "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+    }
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --canvas: #101722;
+      --panel: #182231;
+      --rail: #141e2c;
+      --surface: #202d40;
+      --hover: #25344a;
+      --line: #39485e;
+      --divider: #2c3a4e;
+      --control-line: #72839e;
+      --text: #eef3fc;
+      --secondary: #aebbd1;
+      --accent: #a5c3ff;
+      --accent-fill: #233959;
+      --on-accent: #12223b;
+      --ok: #95e0ba;
+      --warning: #f9d792;
+      --warning-bg: #3d301e;
+      --danger: #ffb4b2;
+      --danger-bg: #452a31;
+      --shadow: 0 24px 65px rgb(0 0 0 / 34%);
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { margin: 0; background: var(--canvas); color: var(--text); }
+    button, select, input, textarea { font: inherit; color: inherit; }
+    button { cursor: pointer; }
+    button:disabled { cursor: default; color: var(--secondary); background: var(--surface); border-color: var(--line); }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    ::selection { background: var(--accent-fill); color: var(--text); }
+    svg { display: block; flex: none; width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; }
+    .sheet { width: min(1040px, calc(100% - 48px)); margin: 0 auto; }
+    .sheet-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 27px 1px 16px; color: var(--secondary); font-size: .8125rem; }
+    .sheet-head strong { color: var(--text); font-weight: 650; letter-spacing: .01em; }
+    .settings { display: grid; grid-template-rows: auto minmax(0, 1fr); height: min(700px, calc(100dvh - 92px)); min-height: 380px; overflow: hidden; border-radius: 14px; background: var(--panel); box-shadow: var(--shadow); }
+    .toolbar { display: flex; justify-content: space-between; align-items: center; gap: 22px; min-height: 65px; padding: 10px 20px 10px 23px; border-bottom: 1px solid var(--line); }
+    .window-title { display: flex; align-items: center; gap: 11px; margin: 0; font-size: 1.0625rem; font-weight: 700; white-space: nowrap; }
+    .brand { display: block; width: 25px; height: 25px; object-fit: contain; }
+    .toolbar-actions { display: flex; gap: 14px; align-items: center; min-width: 0; }
+    .search { display: flex; align-items: center; gap: 9px; width: clamp(200px, 27vw, 310px); min-height: 37px; padding: 0 9px 0 12px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--secondary); }
+    .search:focus-within { border-color: var(--accent); outline: 2px solid var(--accent); outline-offset: 2px; }
+    .search input { width: 100%; min-width: 0; outline: none; border: 0; padding: 7px 0; background: transparent; color: var(--text); font-size: .875rem; }
+    .search input::-webkit-search-cancel-button { display: none; }
+    ::placeholder { color: var(--secondary); opacity: 1; }
+    .icon-button { display: grid; place-items: center; flex: none; width: 34px; height: 34px; border: 0; border-radius: 6px; padding: 0; background: transparent; color: var(--secondary); }
+    .search .icon-button { width: 25px; height: 25px; }
+    .icon-button:hover, .quiet:hover, .nav-item:hover, summary:hover { background: var(--hover); color: var(--text); }
+    .layout { display: grid; grid-template-columns: 211px minmax(0, 1fr); min-height: 0; }
+    .navigation { overflow: auto; padding: 24px 12px; border-right: 1px solid var(--line); background: var(--rail); }
+    .nav-group + .nav-group { margin-top: 23px; }
+    .nav-label { margin: 0 0 7px; padding: 0 11px; color: var(--secondary); font-size: .8125rem; font-weight: 600; }
+    .nav-item { display: flex; align-items: center; gap: 11px; position: relative; width: 100%; min-height: 42px; border: 0; border-radius: 6px; padding: 9px 11px; background: transparent; text-align: left; font-size: .9375rem; white-space: nowrap; }
+    .nav-item + .nav-item { margin-top: 2px; }
+    .nav-item svg { color: var(--secondary); }
+    .nav-item[aria-current="page"] { color: var(--accent); background: var(--accent-fill); font-weight: 650; }
+    .nav-item[aria-current="page"] svg { color: inherit; }
+    .nav-item[aria-current="page"]::before { content: ""; position: absolute; left: 0; top: 10px; bottom: 10px; width: 2px; border-radius: 2px; background: currentColor; }
+    .nav-dirty { margin-left: auto; color: var(--warning); font-size: .75rem; font-weight: 650; }
+    .body { min-width: 0; overflow: auto; scrollbar-gutter: stable; scrollbar-color: var(--control-line) transparent; overscroll-behavior: contain; }
+    .page { max-width: 850px; margin: 0 auto; padding: 27px 32px 29px 34px; }
+    .page-header { margin-bottom: 25px; }
+    h1 { margin: 0; font-size: 1.875rem; font-weight: 700; line-height: 1.25; }
+    .page-header p { margin: 8px 0 0; color: var(--secondary); font-size: .9375rem; }
+    .group + .group { margin-top: 23px; }
+    .group-title { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+    h2 { margin: 0; font-size: 1rem; line-height: 1.45; font-weight: 700; }
+    .rows { border: 1px solid var(--line); border-radius: 12px; }
+    .row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px 22px; min-height: 60px; padding: 11px 15px 11px 17px; }
+    .row + .row, .proxy-entry + .proxy-entry { border-top: 1px solid var(--divider); }
+    .row-copy { min-width: 0; }
+    .row-title { display: block; font-size: .9375rem; font-weight: 650; line-height: 1.45; }
+    .help, .status { margin: 3px 0 0; color: var(--secondary); font-size: .875rem; line-height: 1.5; overflow-wrap: anywhere; }
+    .control, .actions { display: flex; align-items: center; justify-content: end; flex-wrap: wrap; gap: 8px; min-width: 0; }
+    .button, select, .field-input { min-height: 36px; padding: 6px 11px; border: 1px solid var(--control-line); border-radius: 7px; background: var(--panel); font-size: .875rem; line-height: 1.4; }
+    .button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; font-weight: 600; white-space: nowrap; }
+    .button:hover:not(:disabled), select:hover { border-color: var(--accent); }
+    .button.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+    .button.primary:hover:not(:disabled) { filter: brightness(.92); }
+    .button.primary:disabled { color: var(--secondary); background: var(--surface); border-color: var(--line); }
+    .button.quiet, .button.danger { border-color: transparent; background: transparent; }
+    .button.quiet:hover, .button.danger:hover { background: var(--hover); }
+    .button.danger { color: var(--danger); }
+    select { width: 176px; max-width: 100%; }
+    .select-wrap { position: relative; }
+    .select-wrap select { appearance: none; padding-right: 31px; }
+    .select-wrap svg { position: absolute; top: 9px; right: 9px; color: var(--secondary); pointer-events: none; }
+    .theme-picker { display: flex; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+    .theme-picker button { display: flex; align-items: center; justify-content: center; gap: 6px; min-width: 82px; min-height: 30px; padding: 4px 8px; border: 1px solid transparent; border-radius: 5px; background: transparent; color: var(--secondary); font-size: .875rem; font-weight: 600; }
+    .theme-picker button[aria-pressed="true"] { border-color: var(--accent); background: var(--panel); color: var(--accent); }
+    .theme-picker svg, .pill svg, .search svg { width: 16px; height: 16px; }
+    .avatar { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; color: var(--secondary); background: var(--surface); }
+    .pill { display: inline-flex; align-items: center; gap: 6px; color: var(--secondary); font-size: .8125rem; font-weight: 600; white-space: nowrap; }
+    .pill::before { content: ""; display: block; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+    .pill.ok, .status.ok { color: var(--ok); }
+    .pill.pending { color: var(--warning); }
+    .row-feedback { margin: 0; }
+    .row-feedback:empty { display: none; }
+    .proxy-entry .row { min-height: 49px; padding-top: 6px; padding-bottom: 6px; }
+    .proxy-entry .button { min-height: 32px; }
+    .proxy-entry .control { gap: 12px; }
+    .proxy-entry .current-value + .pill { margin-left: 2px; }
+    .saved-value { color: var(--secondary); font-size: .875rem; overflow-wrap: anywhere; }
+    .saved-value code { font-size: .8125rem; }
+    .editor { display: grid; gap: 8px; padding: 12px 15px 13px 17px; background: var(--surface); border-top: 1px solid var(--divider); }
+    .field { display: grid; gap: 6px; min-width: 0; font-size: .875rem; font-weight: 650; }
+    .field-input { width: 100%; min-width: 0; font-weight: 400; }
+    textarea.field-input { resize: vertical; }
+    .editor-foot { display: flex; gap: 8px 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+    .editor-foot .actions { margin-left: auto; }
+    .callout { display: flex; align-items: flex-start; gap: 8px; margin: 0; padding: 9px 11px; border-radius: 7px; background: var(--warning-bg); color: var(--warning); font-size: .875rem; }
+    .callout svg { width: 16px; height: 16px; margin-top: 2px; }
+    .callout.error { background: var(--danger-bg); color: var(--danger); }
+    .group > .callout, .group > .editor { margin-bottom: 8px; border-radius: 8px; }
+    .batch-save { padding: 10px 15px; border-top: 1px solid var(--divider); }
+    .form-block { display: grid; gap: 13px; padding: 15px 17px; }
+    .form-block > .help { margin: 0; }
+    .form-block > details { border: 0; border-top: 1px solid var(--divider); border-radius: 0; }
+    .form-block > details summary, .form-block > details .form-block { padding-inline: 0; }
+    details { border-radius: 10px; }
+    details > summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 16px; border-radius: inherit; cursor: pointer; font-size: .9375rem; font-weight: 650; list-style: none; }
+    details > summary::-webkit-details-marker { display: none; }
+    details[open] > summary svg { transform: rotate(180deg); }
+    details[open] > summary { border-bottom: 1px solid var(--divider); border-radius: 10px 10px 0 0; }
+    .search-result { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 58px; padding: 9px 15px 9px 17px; border: 0; background: transparent; text-align: left; }
+    .search-result + .search-result { border-top: 1px solid var(--divider); }
+    .search-result:first-child { border-radius: 11px 11px 0 0; }
+    .search-result:last-child { border-radius: 0 0 11px 11px; }
+    .search-result:only-child { border-radius: 11px; }
+    .search-result:hover { background: var(--surface); }
+    .search-result svg { color: var(--secondary); }
+    .attention { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 4px; }
+    .reopen { display: grid; place-items: center; min-height: 300px; }
+    dialog { max-width: min(440px, calc(100% - 36px)); padding: 22px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); color: var(--text); box-shadow: var(--shadow); }
+    dialog::backdrop { background: rgb(13 24 43 / 44%); }
+    dialog .actions { margin-top: 17px; }
+    .small-menu { display: none; }
+    .sr { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    @media (max-height: 720px) {
+      .sheet-head { padding-top: 12px; padding-bottom: 9px; }
+      .settings { height: min(700px, calc(100dvh - 51px)); }
+      .toolbar { min-height: 57px; padding-block: 8px; }
+      .page { padding-top: 20px; }
+      .page-header { margin-bottom: 18px; }
+      .group + .group { margin-top: 17px; }
+      .row { min-height: 55px; padding-block: 8px; }
+    }
+    @media (max-height: 660px) and (min-width: 591px) {
+      .page { padding-block: 16px 12px; }
+      h1 { font-size: 1.625rem; }
+      .page-header { margin-bottom: 15px; }
+      .page-header p { margin-top: 5px; }
+      .group + .group { margin-top: 13px; }
+      .group-title { margin-bottom: 6px; }
+      .row { min-height: 53px; padding-block: 5px; }
+    }
+    @media (max-width: 760px) {
+      .sheet { width: calc(100% - 28px); }
+      .layout { grid-template-columns: 165px minmax(0, 1fr); }
+      .navigation { padding-inline: 8px; }
+      .nav-item { gap: 7px; padding-inline: 8px; }
+      .page { padding-inline: 19px; }
+      .row { column-gap: 12px; }
+      select { width: 154px; }
+    }
+    @media (max-width: 590px) {
+      .sheet { width: calc(100% - 20px); }
+      .sheet-head { padding-top: 12px; }
+      .settings { height: min(800px, calc(100dvh - 62px)); }
+      .toolbar { flex-wrap: wrap; gap: 8px 14px; min-height: 0; padding: 11px 13px; }
+      .toolbar-actions { flex: 1; justify-content: end; gap: 6px; }
+      .search { flex: 1; width: 100%; }
+      .navigation { display: none; }
+      .layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+      .small-menu { display: flex; align-items: center; gap: 8px; padding: 8px 13px; background: var(--rail); border-bottom: 1px solid var(--line); }
+      .small-menu select { flex: 1; }
+      .page { padding: 20px 14px; }
+      .row { grid-template-columns: minmax(0, 1fr); }
+      .control { justify-content: start; }
+      .proxy-entry .row { grid-template-columns: minmax(0, 1fr) auto; }
+      .proxy-entry .control { justify-content: end; gap: 5px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="sheet">
+    <header class="sheet-head"><strong>Web2Term 设置设计稿</strong><span>交互原型 · 示例数据</span></header>
+    <section id="settings" class="settings" aria-labelledby="window-title">
+      <header class="toolbar">
+        <p id="window-title" class="window-title"><img class="brand" src="../../src/renderer/src/assets/brand-icon.png" alt="">设置</p>
+        <div class="toolbar-actions">
+          <div class="search" role="search"><span id="search-icon" aria-hidden="true"></span><input id="search" type="search" autocomplete="off" aria-label="搜索设置" placeholder="搜索设置，例如 SSH、邮件"><button id="clear-search" class="icon-button" type="button" aria-label="清空搜索" hidden></button></div>
+          <button id="close" class="icon-button" type="button" aria-label="关闭设置" title="关闭设置（Esc）"></button>
+        </div>
+      </header>
+      <div class="layout">
+        <nav id="navigation" class="navigation" aria-label="设置分类"></nav>
+        <label class="small-menu">设置分类<select id="compact-nav"></select></label>
+        <main id="content" class="body"></main>
+      </div>
+    </section>
+    <div id="reopen" class="reopen" hidden><button class="button primary" type="button">打开设置</button></div>
+  </div>
+  <dialog id="discard" aria-labelledby="discard-title" aria-describedby="discard-copy">
+    <h2 id="discard-title">放弃未保存的更改？</h2>
+    <p id="discard-copy" class="help"></p>
+    <form method="dialog" class="actions">
+      <button class="button" value="continue" autofocus>继续编辑</button>
+      <button class="button danger" value="discard">放弃并关闭</button>
+    </form>
+  </dialog>
+  <script>
+    const paths = {
+      general: '<path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2.5" fill="var(--rail)"/><circle cx="15" cy="17" r="2.5" fill="var(--rail)"/>',
+      account: '<circle cx="12" cy="8" r="3.1"/><path d="M5 20v-1.4a4.2 4.2 0 0 1 4.2-4.2h5.6a4.2 4.2 0 0 1 4.2 4.2V20"/>',
+      devices: '<rect x="3.5" y="4.5" width="17" height="12" rx="2"/><path d="M9 20h6m-3-3.5V20"/>',
+      proxy: '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c-4.5 4.6-4.5 12.4 0 17 4.5-4.6 4.5-12.4 0-17Z"/>',
+      login: '<path d="M13 4h5a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-5M4 12h11m-4-4 4 4-4 4"/>',
+      mail: '<rect x="3.5" y="5.5" width="17" height="13" rx="2"/><path d="m4 7 8 6 8-6"/>',
+      updates: '<path d="M20 9a8.5 8.5 0 1 0 .2 5M20 4v5h-5m-3-.5v4l2.4 1.4"/>',
+      search: '<circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4.4 4.4"/>',
+      close: '<path d="m6 6 12 12M18 6 6 18"/>',
+      sun: '<circle cx="12" cy="12" r="3.5"/><path d="M12 3v2m0 14v2M3 12h2m14 0h2M5.6 5.6 7 7m10 10 1.4 1.4m0-12.8L17 7M7 17l-1.4 1.4"/>',
+      moon: '<path d="M20.3 15.2A8.5 8.5 0 0 1 8.8 3.7a8.5 8.5 0 1 0 11.5 11.5Z"/>',
+      down: '<path d="m7 10 5 5 5-5"/>',
+      next: '<path d="m10 6 6 6-6 6"/>',
+      warning: '<path d="M10.3 4.5a2 2 0 0 1 3.4 0l7 12A2 2 0 0 1 19 19.5H5a2 2 0 0 1-1.7-3l7-12ZM12 9v4m0 3h.01"/>'
+    };
+    const icon = name => `<svg viewBox="0 0 24 24" aria-hidden="true">${paths[name]}</svg>`;
+    const get = id => document.getElementById(id);
+    const escapeHtml = value => String(value).replace(/[&<>"']/g, character => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' })[character]);
+    const groups = [
+      { title: '偏好', pages: [['general', '通用', 'general'], ['account', '账号与同步', 'account']] },
+      { title: '连接与通知', pages: [['devices', '远程设备', 'devices'], ['proxy', '网络代理', 'proxy'], ['import', '网页登录导入', 'login'], ['mail', '邮件通知', 'mail']] },
+      { title: '支持', pages: [['updates', '更新与诊断', 'updates']] }
+    ];
+    const labels = Object.fromEntries(groups.flatMap(group => group.pages.map(([id, label]) => [id, label])));
+    const query = new URLSearchParams(location.search);
+    let page = Object.hasOwn(labels, query.get('page')) ? query.get('page') : 'general';
+    const theme = query.get('theme') === 'dark' ? 'dark' : 'light';
+    document.documentElement.dataset.theme = theme;
+    const content = get('content');
+    const search = get('search');
+    const settings = get('settings');
+    const discard = get('discard');
+    const platforms = ['ChatGPT', 'DeepSeek', 'Claude', 'Gemini', 'AI Studio'];
+    const otherProxies = [
+      ['Web2Term 服务', '账号登录、同步、反馈和远程设备连接。'],
+      ['SSH 连接', '用于新建 SSH 连接，单台主机可以使用自己的代理。'],
+      ['更新下载', '用于检查和下载应用更新。']
+    ];
+    const savedProxy = new Map([['Gemini', 'http://127.0.0.1:7890']]);
+    const proxyDraft = new Map();
+    const taskRunning = query.get('state') === 'busy';
+    if (query.get('state') === 'edit' || taskRunning) proxyDraft.set('ChatGPT', 'http://127.0.0.1:7890');
+    const normal = { platform: 'ChatGPT', view: '专注对话', startup: '按需加载（推荐）' };
+    const row = (id, label, help = '', action = '', labelFor = '') => `<div class="row" id="${id}" tabindex="-1"><div class="row-copy">${labelFor
+      ? `<label class="row-title" for="${labelFor}">${label}</label>` : `<span class="row-title">${label}</span>`}${help ? `<p class="help">${help}</p>` : ''}<p class="status ok row-feedback" aria-live="polite"></p></div>${action ? `<div class="control">${action}</div>` : ''}</div>`;
+    const group = (title, rows, action = '', note = '') => `<section class="group"><div class="group-title"><h2>${title}</h2>${action}</div>${note}<div class="rows">${rows}</div></section>`;
+    const header = (title, description = '') => `<header class="page-header"><h1>${title}</h1>${description ? `<p>${description}</p>` : ''}</header>`;
+    const button = (title, kind = '', attributes = '') => `<button type="button" class="button ${kind}" ${attributes}>${title}</button>`;
+    const select = (id, items, selected, attributes = '') => `<span class="select-wrap"><select id="${id}" ${attributes}>${items.map(item => `<option${item === selected ? ' selected' : ''}>${item}</option>`).join('')}</select>${icon('down')}</span>`;
+    const details = (id, title, body) => `<details id="${id}" class="rows"><summary>${title}${icon('down')}</summary><div class="form-block">${body}</div></details>`;
+    const field = (title, attributes) => `<label class="field">${title}<input class="field-input" ${attributes}></label>`;
+    const pill = (title, variant = '') => `<span class="pill ${variant}">${title}</span>`;
+    const warning = title => `<p class="callout">${icon('warning')}<span>${title}</span></p>`;
+    const themeButton = (mode, label, symbol) => `<button type="button" data-theme-choice="${mode}" aria-pressed="${document.documentElement.dataset.theme === mode}">${icon(symbol)}${label}</button>`;
+    const general = () => header('通用', '管理界面外观、对话默认值和启动行为。') + group('外观',
+      row('theme', '界面主题', '切换后立即生效。', `<div class="theme-picker" role="group" aria-label="界面主题">${themeButton('light', '浅色', 'sun')}${themeButton('dark', '深色', 'moon')}</div>`) +
+      row('avatar', '对话头像', '显示在本机的对话中。', `<span class="avatar" aria-hidden="true">${icon('account')}</span>${button('更换头像', '', 'data-demo')}`)) + group('新对话',
+      row('platform', '默认平台', '新建对话时预选的平台。', select('default-platform', platforms, normal.platform, 'data-preference="platform"'), 'default-platform') +
+      row('view', '默认对话视图', '平台不支持专注对话时，会打开原始网页。', select('default-view', ['原始页面', '会话摘要', '专注对话'], normal.view, 'data-preference="view"'), 'default-view')) + group('启动',
+      row('startup', '对话网页加载方式', '按需加载会在打开对话时加载网页。下次启动时生效。', select('startup-mode', ['按需加载（推荐）', '全部加载'], normal.startup, 'data-preference="startup"'), 'startup-mode'));
+
+    const account = () => header('账号与同步', '管理 Web2Term 登录状态和服务连接。') + group('Web2Term 账号',
+      row('signin', '登录状态', '登录后可连接远程设备、同步补充说明和提交反馈。', `${pill('未登录')}${button('登录 Web2Term', 'primary', 'data-demo')}`) +
+      row('sync', '本机与 SSH 终端', '使用这两种终端无需登录。')) + `<section class="group">${details('server', '服务器 · 高级',
+        '<label class="help"><input type="radio" name="server" checked> Web2Term 官方服务器（推荐）</label><label class="help"><input type="radio" name="server"> 自定义服务器</label>' +
+        field('服务器地址', 'type="url" placeholder="https://server.example.com"') + warning('更换服务器会退出当前账号，并断开远程设备。') +
+        `<div class="actions">${button('还原', '', 'disabled')}${button('保存服务器', 'primary', 'disabled')}</div>`)}</section>`;
+
+    const devices = () => header('远程设备', '查看账号下的设备，或将这台电脑加入远程终端。') + group('我的设备',
+      row('device-list', '登录后查看设备', '登录 Web2Term 后，这里会显示设备名称和在线状态。', button('登录 Web2Term', 'primary', 'data-demo'))) + group('本机',
+      row('local-terminal', '本机远程终端', '开启后，可通过 Web2Term 远程连接这台 Windows 电脑。', pill('未开启') + button('开启', '', 'data-demo'))) +
+      `<section class="group">${details('linux', '添加 Linux 设备', '<p class="help">下载 Linux 工具并在目标设备用同一账号登录，然后返回设备列表刷新。</p>' + `<div class="actions">${button('下载 Linux 工具', '', 'data-demo')}</div>`)}</section>`;
+
+    const proxyKey = name => 'proxy-' + name.toLowerCase().replaceAll(' ', '-');
+    const proxyChanged = name => proxyDraft.has(name) && proxyDraft.get(name) !== (savedProxy.get(name) ?? '');
+    const modelDrafts = () => platforms.filter(proxyChanged);
+    const validProxy = value => !value || /^(https?|socks5):\/\/[^\s]+:\d+$/i.test(value);
+    const batchButton = () => modelDrafts().length > 1 ? `<div class="actions batch-save">${button(`保存 ${modelDrafts().length} 个平台的代理`, 'primary', `data-save-batch${taskRunning ? ' disabled' : ''}`)}</div>` : '';
+    function proxyEntry(name, description = '') {
+      const id = proxyKey(name);
+      const isModel = platforms.includes(name);
+      const value = savedProxy.get(name) ?? '';
+      const draft = proxyDraft.get(name);
+      const editing = draft !== undefined;
+      const status = `<span class="saved-value current-value">${value ? `<code>${escapeHtml(value)}</code>` : editing ? '当前直连' : '直连'}</span>${editing ? `<span data-edit-status>${proxyChanged(name) ? pill('未保存', 'pending') : ''}</span>` : ''}`;
+      const editor = `<form class="editor" data-proxy-form="${name}">${field(isModel ? `${name} 代理地址` : `${name}的代理地址`, `type="text" id="edit-${id}" value="${escapeHtml(draft ?? '')}" placeholder="留空使用直连" spellcheck="false" autocomplete="off"`)}
+        <p class="callout error" role="alert" hidden>请输入包含协议、主机和端口的代理地址，例如 http://127.0.0.1:7890。</p>
+        <div class="editor-foot">${isModel ? warning('保存后会重新加载所有已打开的模型网页。') : '<span></span>'}<div class="actions">${button('还原', '', `data-reset-proxy="${name}"`)}<button class="button primary" type="submit"${draft === value || (isModel && taskRunning) ? ' disabled' : ''}>保存代理</button></div></div></form>`;
+      const actions = `${status}${!editing && value ? button('复制', '', `data-copy-proxy="${name}"`) : ''}${!editing ? button('编辑', '', `data-edit-proxy="${name}" aria-label="编辑 ${name} 代理"`) : ''}`;
+      return `<div class="proxy-entry">${row(id, name, description, actions)}${editing ? editor : ''}</div>`;
+    }
+    const proxy = () => header('网络代理', '为模型网页、Web2Term 服务、SSH 和更新下载分别设置代理。') +
+      group('模型网页', platforms.map(name => proxyEntry(name)).join('') + `<div id="batch-actions">${batchButton()}</div>`, button('应用到全部平台', 'quiet', 'data-bulk-proxy'), taskRunning ? warning('有任务正在运行。任务结束后再保存，以免中断。') : '') +
+      group('其他连接', otherProxies.map(([name, description]) => proxyEntry(name, description)).join(''));
+
+    let importPlatform = 'ChatGPT';
+    const loginImport = () => header('网页登录导入', '网页登录受限时，可为指定平台导入已有登录状态。') + group('导入目标',
+      row('import-platform', '模型平台', '', select('import-platform-select', ['ChatGPT', 'Gemini', 'Google AI Studio'], importPlatform), 'import-platform-select') +
+      row('import-account', '目标账号', `${importPlatform} 的默认账号。`)) + group('登录凭据',
+      `<div class="form-block" id="cookie" tabindex="-1">${warning('Cookie 等同于登录凭据。请勿分享给他人。')}<label class="field">${importPlatform} Cookie<textarea class="field-input" rows="3" readonly placeholder="原型使用示例数据"></textarea></label>${importPlatform === 'ChatGPT' ? details('cookie-name', 'Cookie 名称 · 高级', field('自定义 Cookie 名称', 'readonly placeholder="使用默认名称"')) : ''}<div class="actions">${button('导入 Cookie', 'primary', 'disabled')}</div></div>`);
+
+    const mail = () => header('邮件通知', '设置任务通知的收件地址，以及用于发送通知的 QQ 邮箱。') + group('收件邮箱',
+      `<div class="form-block" id="recipient" tabindex="-1">${pill('未配置')}${field('收件地址', 'type="email" readonly placeholder="name@example.com"')}<div class="actions">${button('保存收件邮箱', 'primary', 'disabled')}</div></div>`) + group('发件邮箱',
+      `<div class="form-block" id="smtp" tabindex="-1">${field('QQ 邮箱', 'type="email" readonly placeholder="name@qq.com"')}${field('SMTP 授权码', 'type="password" readonly placeholder="填写 16 位 SMTP 授权码"')}${details('smtp-help', '如何获取 SMTP 授权码', '<p class="help">在 QQ 邮箱网页版的账号与安全设置中开启 SMTP 服务并生成授权码。</p>')}<div class="actions">${button('测试连接', '', 'disabled')}${button('保存发件配置', 'primary', 'disabled')}</div></div>`);
+
+    const updates = () => header('更新与诊断', '检查应用版本，查看更新说明，或导出诊断日志。') + group('应用更新',
+      row('version', '当前版本', 'Web2Term v0.1.258', button('检查更新', 'primary', 'data-demo')) +
+      row('notes', '版本更新说明', '', button('查看更新说明', '', 'data-demo')) +
+      row('update-proxy', '更新下载代理', '用于检查和下载应用更新。', button('前往网络代理', '', 'data-jump="proxy" data-target="update"'))) + group('诊断日志',
+      row('logs', '导出诊断日志', '导出最近 7 天的日志。文件可能包含本机路径和对话片段。', button('导出日志', '', 'data-demo')));
+
+    const pageContent = { general, account, devices, proxy, import: loginImport, mail, updates };
+    const index = [
+      ['general', 'theme', '界面主题', '外观 颜色 深色 浅色 dark light'], ['general', 'avatar', '对话头像', '外观 图片 avatar'],
+      ['general', 'platform', '默认平台', '新对话 模型'], ['general', 'view', '默认对话视图', '专注对话 原始页面 会话摘要'], ['general', 'startup', '对话网页加载方式', '启动 性能 按需加载'],
+      ['account', 'signin', 'Web2Term 登录', '账号 邮箱 同步 退出'], ['account', 'server', '服务器', '后端 服务地址 自定义'],
+      ['devices', 'device-list', '我的设备', '远程设备 在线'], ['devices', 'local-terminal', '本机远程终端', 'Windows 本机 设备'], ['devices', 'linux', '添加 Linux 设备', 'agent 工具'],
+      ...platforms.map(name => ['proxy', proxyKey(name), `${name} 代理`, '模型网页'] ), ['proxy', 'proxy-web2term-服务', 'Web2Term 服务代理', '后端 软件 登录 同步'], ['proxy', 'proxy-ssh-连接', 'SSH 连接代理', '远程 主机'], ['proxy', 'proxy-更新下载', '更新下载代理', '更新 下载'],
+      ['import', 'cookie', '导入网页登录', 'Cookie 浏览器 ChatGPT Gemini AI Studio'],
+      ['mail', 'recipient', '收件邮箱', '邮件 通知 收件人'], ['mail', 'smtp', '发件邮箱与 SMTP 授权码', '邮件 通知 qq'],
+      ['updates', 'version', '检查更新', '版本 下载'], ['updates', 'notes', '版本更新说明', 'Release Notes'], ['updates', 'logs', '导出诊断日志', '日志 排查 诊断 zip']
+    ];
+    function isDirty() {
+      return [...proxyDraft.keys()].some(proxyChanged);
+    }
+    function renderNav() {
+      get('navigation').innerHTML = groups.map(({ title, pages }) => `<div class="nav-group"><p class="nav-label">${title}</p>${pages.map(([id, label, symbol]) => `<button class="nav-item" type="button" data-page="${id}"${page === id && !search.value.trim() ? ' aria-current="page"' : ''}>${icon(symbol)}${label}${id === 'proxy' && isDirty() ? '<span class="nav-dirty">未保存</span>' : ''}</button>`).join('')}</div>`).join('');
+      get('compact-nav').innerHTML = Object.entries(labels).map(([id, title]) => `<option value="${id}"${id === page ? ' selected' : ''}>${title}${id === 'proxy' && isDirty() ? '（未保存）' : ''}</option>`).join('');
+    }
+    function render({ keepScroll = false } = {}) {
+      const scroll = content.scrollTop;
+      const text = search.value.trim().toLowerCase();
+      get('clear-search').hidden = !search.value;
+      renderNav();
+      if (text) {
+        const terms = text.split(/\s+/);
+        const results = index.filter(([id, , title, keywords]) => terms.every(term => `${labels[id]} ${title} ${keywords}`.toLowerCase().includes(term)));
+        content.innerHTML = `<div class="page">${header('搜索结果', results.length ? `找到 ${results.length} 项设置` : '没有找到匹配的设置。试试「主题」「SSH」或「日志」。')}${results.length ? `<div class="rows">${results.map(([id, target, title]) => `<button type="button" class="search-result" data-jump="${id}" data-target="${target}"><span><span class="row-title">${title}</span><span class="help">${labels[id]}</span></span>${icon('next')}</button>`).join('')}</div>` : ''}</div>`;
+      } else {
+        content.innerHTML = `<div class="page">${pageContent[page]()}</div>`;
+      }
+      content.scrollTop = keepScroll ? scroll : 0;
+    }
+    function navigate(id, target = '', focusNav = false) {
+      page = id;
+      search.value = '';
+      render();
+      if (target) {
+        const element = get(target === 'update' ? 'proxy-更新下载' : target);
+        if (element instanceof HTMLDetailsElement) element.open = true;
+        const focus = element?.matches('details') ? element.querySelector('summary') : element;
+        focus?.classList.add('attention');
+        focus?.focus();
+        element?.scrollIntoView({ block: 'center' });
+      } else if (focusNav) {
+        get('navigation').querySelector(`[data-page="${id}"]`)?.focus();
+      }
+    }
+    function closeSettings() {
+      if (isDirty()) {
+        get('discard-copy').textContent = '网络代理有未保存的更改。';
+        discard.returnValue = '';
+        discard.showModal();
+      } else {
+        proxyDraft.clear();
+        search.value = '';
+        settings.hidden = true;
+        get('reopen').hidden = false;
+        get('reopen').querySelector('button').focus();
+      }
+    }
+    function feedback(element, text) {
+      const message = element?.closest('.row')?.querySelector('.row-feedback');
+      if (message) message.textContent = text;
+    }
+    function saveProxies(names) {
+      const invalid = names.find(name => !validProxy(proxyDraft.get(name).trim()));
+      if (invalid) {
+        const input = get('edit-' + proxyKey(invalid));
+        input.setAttribute('aria-invalid', 'true');
+        input.closest('form').querySelector('[role=alert]').hidden = false;
+        input.focus();
+        return;
+      }
+      names.forEach(name => {
+        savedProxy.set(name, proxyDraft.get(name).trim());
+        proxyDraft.delete(name);
+      });
+      render({ keepScroll: true });
+      names.forEach(name => feedback(get(proxyKey(name)), '已保存'));
+      get(proxyKey(names[0]))?.querySelector('[data-edit-proxy]')?.focus();
+    }
+    get('search-icon').innerHTML = icon('search');
+    get('clear-search').innerHTML = icon('close');
+    get('close').innerHTML = icon('close');
+    get('close').addEventListener('click', closeSettings);
+    get('clear-search').addEventListener('click', () => { search.value = ''; render(); search.focus(); });
+    get('reopen').querySelector('button').addEventListener('click', () => { settings.hidden = false; get('reopen').hidden = true; render(); get('close').focus(); });
+    discard.addEventListener('close', () => { if (discard.returnValue === 'discard') { proxyDraft.clear(); closeSettings(); } });
+    search.addEventListener('input', () => render());
+    search.addEventListener('keydown', event => {
+      if (event.key === 'Enter' && !event.isComposing) content.querySelector('.search-result')?.click();
+    });
+    get('compact-nav').addEventListener('change', event => { navigate(event.target.value); get('compact-nav').focus(); });
+    get('navigation').addEventListener('keydown', event => {
+      const active = event.target.closest('[data-page]');
+      if (!active || !['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+      const ids = Object.keys(labels);
+      const current = ids.indexOf(active.dataset.page);
+      const target = event.key === 'Home' ? 0 : event.key === 'End' ? ids.length - 1 : (current + (event.key === 'ArrowUp' ? -1 : 1) + ids.length) % ids.length;
+      event.preventDefault();
+      navigate(ids[target], '', true);
+    });
+    document.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || event.isComposing || settings.hidden || discard.open) return;
+      event.preventDefault();
+      if (search.value) { search.value = ''; render(); search.focus(); }
+      else closeSettings();
+    });
+    settings.addEventListener('click', async event => {
+      const control = event.target.closest('button');
+      if (!control) return;
+      const data = control.dataset;
+      if (data.page) navigate(data.page, '', true);
+      if (data.jump) navigate(data.jump, data.target);
+      if (data.themeChoice) {
+        document.documentElement.dataset.theme = data.themeChoice;
+        content.querySelectorAll('[data-theme-choice]').forEach(button => button.setAttribute('aria-pressed', String(button === control)));
+        feedback(control, '已保存');
+      }
+      if (data.editProxy) {
+        proxyDraft.set(data.editProxy, savedProxy.get(data.editProxy) ?? '');
+        render({ keepScroll: true });
+        get('edit-' + proxyKey(data.editProxy))?.focus();
+      }
+      if (data.resetProxy) {
+        proxyDraft.delete(data.resetProxy);
+        render({ keepScroll: true });
+        get(proxyKey(data.resetProxy))?.querySelector('[data-edit-proxy]')?.focus();
+      }
+      if (data.copyProxy) {
+        try {
+          await navigator.clipboard.writeText(savedProxy.get(data.copyProxy));
+          feedback(control, '已复制');
+        } catch {
+          feedback(control, '无法复制，可选中地址手动复制。');
+        }
+      }
+      if (data.bulkProxy !== undefined) {
+        const group = control.closest('.group');
+        if (group.querySelector('[data-bulk-form]')) return;
+        group.querySelector('.group-title').insertAdjacentHTML('afterend', `<form class="editor" data-bulk-form>${field('所有模型网页的代理地址', 'type="text" placeholder="留空将所有平台设为直连" autocomplete="off"')}<div class="actions">${button('取消', '', 'data-cancel-bulk')}<button class="button primary">填入各平台</button></div></form>`);
+        group.querySelector('input').focus();
+      }
+      if (data.cancelBulk !== undefined) {
+        control.closest('form').remove();
+        content.querySelector('[data-bulk-proxy]')?.focus();
+      }
+      if (data.saveBatch !== undefined && !taskRunning) saveProxies(modelDrafts());
+      if (data.demo !== undefined) feedback(control, '此操作在原型中仅供预览。');
+    });
+    content.addEventListener('change', event => {
+      const control = event.target;
+      if (control.dataset.preference) {
+        normal[control.dataset.preference] = control.value;
+        feedback(control, '已保存');
+      }
+      if (control.id === 'import-platform-select') {
+        importPlatform = control.value;
+        render({ keepScroll: true });
+        get(control.id).focus();
+      }
+    });
+    content.addEventListener('input', event => {
+      const form = event.target.closest('[data-proxy-form]');
+      if (!form) return;
+      const name = form.dataset.proxyForm;
+      const value = event.target.value;
+      proxyDraft.set(name, value);
+      const dirty = proxyChanged(name);
+      form.querySelector('[type=submit]').disabled = !dirty || (taskRunning && platforms.includes(name));
+      form.querySelector('[role=alert]').hidden = true;
+      event.target.removeAttribute('aria-invalid');
+      form.previousElementSibling.querySelector('[data-edit-status]').innerHTML = dirty ? pill('未保存', 'pending') : '';
+      get('batch-actions').innerHTML = batchButton();
+      renderNav();
+    });
+    content.addEventListener('submit', event => {
+      event.preventDefault();
+      const form = event.target;
+      if (form.hasAttribute('data-bulk-form')) {
+        platforms.forEach(name => proxyDraft.set(name, form.querySelector('input').value));
+        render({ keepScroll: true });
+        get('edit-' + proxyKey(platforms[0]))?.focus();
+        return;
+      }
+      const name = form.dataset.proxyForm;
+      if (name && proxyChanged(name) && !(taskRunning && platforms.includes(name))) saveProxies([name]);
+    });
+    render();
+  </script>
+</body>
+</html>

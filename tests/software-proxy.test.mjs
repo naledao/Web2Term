@@ -131,7 +131,11 @@ test('settings validate before side effects, persist the normalized route and in
   assert.ok(handler)
   const effects = [], frame = {}, event = { senderFrame: frame, sender: { mainFrame: frame } }
   const context = {
-    settings: { softwareProxy: '' }, SETTING_SOFTWARE_PROXY: 'softwareProxy',
+    settings: { softwareProxy: '', embedProxy: { chatgpt: LOCAL_PROXY }, theme: 'light' },
+    SETTING_SOFTWARE_PROXY: 'softwareProxy', SETTING_THEME: 'theme',
+    CHAT_PLATFORMS: [{ id: 'chatgpt' }], runtimes: new Map([['busy', { hasModelPageWork: () => true }]]),
+    MODEL_PROXY_TASK_MESSAGE: '有任务正在运行。任务结束后再保存，以免中断。',
+    normalizeConnectionProxy(raw) { return raw.includes('://') ? raw : 'http://' + raw },
     isManagerEvent: value => value === event,
     store: { setSetting(key, value) { effects.push(['saved', key, value]) } },
     parseComputerUsePreferencesPatch: () => ({}), resolveBackendSettingsPatch: () => ({}),
@@ -144,7 +148,10 @@ test('settings validate before side effects, persist the normalized route and in
   }).outputText).runInNewContext(context)
   await assert.rejects(callback(event, { softwareProxy: 'socks5://localhost:1080', theme: 'dark' }))
   assert.deepEqual(effects, [])
-  const next = await callback(event, { softwareProxy: '127.0.0.1:7897' })
+  await assert.rejects(callback(event, { softwareProxy: '127.0.0.1:7897', embedProxy: { chatgpt: '' }, theme: 'dark' }), /任务正在运行/)
+  assert.deepEqual(effects, [])
+  assert.equal(context.settings.theme, 'light')
+  const next = await callback(event, { softwareProxy: '127.0.0.1:7897', embedProxy: { chatgpt: '127.0.0.1:7897' } })
   assert.equal(next.softwareProxy, LOCAL_PROXY)
   assert.deepEqual(effects, [
     ['applied', LOCAL_PROXY], ['saved', 'softwareProxy', LOCAL_PROXY], ['invalidated']

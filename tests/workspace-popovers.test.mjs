@@ -48,7 +48,8 @@ function fixture() {
   const visibilityCalls = []
   const context = {
     transfersOpen: false, newSessionOpen: false, web2termDeviceDialogOpen: false,
-    updateNotice: null, projectEditor: null, movingSession: null, releaseNotesOpen: false,
+    updateNotice: null, projectEditor: null, movingSession: null, releaseNotesOpen: false, feedbackOpen: false,
+    settingsOpen: false, loginRequest: null, logoutRequest: null, accountMenuOpen: false,
     noticedVersion: { current: '' }, updateLive: null,
     pendingDelete: null, pendingProjectDelete: null,
     deleteSessionTrigger: { current: null }, removeProjectTrigger: { current: null },
@@ -105,7 +106,8 @@ test('update notices and download progress leave the native chat and tool window
 test('workspace surfaces that overlap the native chat still hide it', () => {
   for (const [name, value] of [
     ['transfersOpen', true], ['newSessionOpen', true], ['web2termDeviceDialogOpen', true],
-    ['projectEditor', {}], ['movingSession', {}], ['releaseNotesOpen', true]
+    ['projectEditor', {}], ['movingSession', {}], ['releaseNotesOpen', true], ['feedbackOpen', true],
+    ['settingsOpen', true], ['loginRequest', {}], ['logoutRequest', {}], ['accountMenuOpen', true]
   ]) {
     const app = fixture()
     app.context.pendingDelete = { id: 'chat' }

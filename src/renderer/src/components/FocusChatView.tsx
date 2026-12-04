@@ -37,6 +37,10 @@ import OutputText from './OutputText'
 import { buildFocusTurnTimeline, mergeFocusChatUpdate } from '@shared/focus-history'
 import { estimateFocusConversation } from '@shared/focus-token-usage'
 import FocusModelSettings from './FocusModelSettings'
+import OperationBlockNotice from './OperationBlockNotice'
+import type { OperationNotice } from './OperationBlockNotice'
+import { operationBlock } from '@shared/operation-block'
+import type { OperationBlock } from '@shared/operation-block'
 import FocusGeminiUsage from './FocusGeminiUsage'
 import { parseFocusLayout } from '@shared/focus-layout'
 import type { FocusLayoutData } from '@shared/focus-layout'
@@ -67,6 +71,7 @@ interface Props {
   messagesReady: boolean
   needsAnswer: boolean
   taskRunning: boolean
+  taskPaused: boolean
   reviewLocal: boolean
   platformAccounts: Record<AccountPlatformId, PlatformAccount[]>
   accountIds: Record<AccountPlatformId, string>
@@ -77,6 +82,9 @@ interface Props {
   newChatDisabled: boolean
   onNewChat(): void
   onQuestion(): void
+  onOperationBlocked(block: OperationBlock): void
+  onOperationUnblocked(block: OperationBlock): void
+  onOperationNoticeAction(action: NonNullable<OperationBlock['action']>): void
   onOriginal(): void
   onOpenTerminal(): void
   onSkillSettings(skill: FocusToolSkill, trigger: HTMLButtonElement): void
@@ -606,8 +614,10 @@ function SelectionAsk({ owner, root }: { owner: FocusOwner; root: RefObject<HTML
 }
 
 /** Keep the inline draft local so typing does not rebuild every answer/process block. */
-function EditableUser({ text, children, editable, open, disabled, onOpen, onClose, onSend }: {
+function EditableUser({ text, children, editable, open, disabled, block, onBlocked, onOpen, onClose, onSend }: {
   text: string; children?: ReactNode; editable: boolean; open: boolean; disabled: boolean
+  block: OperationBlock | null
+  onBlocked(block: OperationBlock): void
   onOpen(): void; onClose(): void; onSend(text: string): Promise<string | null>
 }): JSX.Element {
   const [value, setValue] = useState(text)
@@ -631,7 +641,7 @@ function EditableUser({ text, children, editable, open, disabled, onOpen, onClos
   }
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault()
-    if (lock.current || disabled || !value.trim()) return
+    if (lock.current || disabled || block || !value.trim()) return
     lock.current = true
     setPending(true)
     setError('')
@@ -648,18 +658,24 @@ function EditableUser({ text, children, editable, open, disabled, onOpen, onClos
         if (event.key === 'Escape') { event.preventDefault(); cancel() }
         if (event.key === 'Enter' && !event.shiftKey) {
           event.preventDefault()
-          if (!event.repeat && !pending && !disabled) event.currentTarget.form?.requestSubmit()
+          if (!event.repeat && !pending && !disabled && !block) event.currentTarget.form?.requestSubmit()
         }
       }} />
     <p className="focus-message-edit__hint">重新发送后，后续消息将由新回复替换。Enter 发送 · Shift+Enter 换行</p>
+    {block && !pending ? <p className="focus-message-edit__hint" role="status">{block.message}</p> : null}
     {error ? <p className="focus-message-edit__error" role="alert">{error}</p> : null}
     <div className="focus-message-edit__actions">
       <button type="button" disabled={pending} onClick={cancel}>取消</button>
-      <button type="submit" disabled={pending || disabled || !value.trim()}>{pending ? '正在重新发送…' : '重新发送'}</button>
+      <button type="submit" disabled={pending || disabled || !!block || !value.trim()}>{pending ? '正在重新发送…' : '重新发送'}</button>
     </div>
   </form></div>
   return <><div className="focus-user__bubble">{text ? <p>{text}</p> : null}{children}</div>{editable ? <div className="focus-user__actions">
-    <button ref={trigger} type="button" className="focus-user__edit" aria-label="编辑消息" title="编辑消息" disabled={disabled} onClick={onOpen}>
+    <button ref={trigger} type="button" className="focus-user__edit" aria-label="编辑消息"
+      title={block?.message ?? '编辑消息'} aria-disabled={block ? true : undefined} disabled={disabled}
+      onClick={() => {
+        if (block) onBlocked(block)
+        else onOpen()
+      }}>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
         <path d="M16 3a2.12 2.12 0 0 1 3 3L9 16l-4 1 1-4Z" /><path d="M4 21h16" />
       </svg>
@@ -870,6 +886,71 @@ function FocusChatView(props: Props): JSX.Element {
     selectedSkills.length ? skillModeUnavailable || selectedSkills.map(id => focusSkillUnavailable(id, toolState)).find(Boolean) || '' : ''
   const sendBlock = selectedUnavailable || (selectedSkills.includes('computer') ? state?.sendBlock || '' : '')
   const modelSettingsBlocked = working || props.taskRunning || stopping || changingMode !== null || !!editingId || !ready || compaction.blocked
+  const activity = {
+    question: props.needsAnswer && (props.taskRunning || working),
+    editing: !!editingId,
+    sending,
+    stopping,
+    compaction: compaction.blocked,
+    paused: props.taskPaused,
+    task: props.taskRunning,
+    answering: working
+  }
+  const accountBlock = operationBlock({ ...activity, queue: !!state?.outboundQueue?.pending }, '切换账号')
+  const newChatHardDisabled = props.newChatDisabled || settingPending !== null
+  const newChatBlock = newChatHardDisabled ? null : operationBlock(activity, '新建对话')
+  const modelBlock = !ready || changingMode !== null || settingPending !== null ? null : operationBlock(activity, '调整模型设置')
+  const modeHardDisabled = !ready || !!sendFailure || settingPending !== null || (isGemini && (geminiModeLocked || !!state?.nativeDraft))
+  const modeBlockedByTask = props.taskRunning && (isGemini || isAiStudio || working)
+  const modeBlock = modeHardDisabled ? null : operationBlock({
+    ...activity,
+    task: modeBlockedByTask,
+    paused: modeBlockedByTask && props.taskPaused,
+    queue: isGemini && !!state?.outboundQueue?.pending
+  }, '切换回答模式')
+  const editHardDisabled = settingPending !== null || !ready || !!state?.nativeDraft
+  const editBlock = editHardDisabled ? null : operationBlock({
+    question: working && props.needsAnswer,
+    sending,
+    stopping,
+    task: working && props.taskRunning,
+    paused: working && props.taskPaused,
+    answering: working
+  }, '编辑消息')
+  const editResendBlock = editBlock ? operationBlock({ [editBlock.reason]: true }, '重新发送') : null
+  const { onOperationBlocked, onOperationUnblocked } = props
+  const stageBlock = useRef<{ block: OperationBlock; target: 'new-chat' | 'model'; owner: string } | null>(null)
+  const showStageBlock = (block: OperationBlock, target: 'new-chat' | 'model'): void => {
+    stageBlock.current = { block, target, owner: viewOwnerKey }
+    onOperationBlocked(block)
+  }
+  useEffect(() => {
+    const shown = stageBlock.current
+    if (!shown) return
+    const current = shown.target === 'new-chat' ? newChatBlock : modelBlock
+    if (visible && shown.owner === viewOwnerKey && current?.reason === shown.block.reason) return
+    onOperationUnblocked(shown.block)
+    stageBlock.current = null
+  }, [visible, viewOwnerKey, newChatBlock?.reason, modelBlock?.reason, onOperationUnblocked])
+  useEffect(() => () => {
+    if (stageBlock.current) onOperationUnblocked(stageBlock.current.block)
+  }, [onOperationUnblocked])
+  const [bottomBlock, setBottomBlock] = useState<(OperationNotice & {
+    content: OperationBlock
+    target: 'mode' | 'edit'
+    owner: string
+  }) | null>(null)
+  const showEditBlock = useCallback((content: OperationBlock) => {
+    setBottomBlock({ content, target: 'edit', owner: viewOwnerKey })
+  }, [viewOwnerKey])
+  const dismissBottomBlock = useCallback((notice: OperationNotice) => {
+    setBottomBlock(current => current === notice ? null : current)
+  }, [])
+  const activeBottomBlock = visible && bottomBlock?.owner === viewOwnerKey &&
+    (bottomBlock.target === 'mode' ? modeBlock : editBlock)?.reason === bottomBlock.content.reason ? bottomBlock : null
+  useEffect(() => {
+    if (bottomBlock && !activeBottomBlock) dismissBottomBlock(bottomBlock)
+  }, [bottomBlock, activeBottomBlock, dismissBottomBlock])
   const updateModelSettings = useCallback(async (kind: FocusModelSettingKind, value?: string, automatic = false): Promise<void> => {
     if (sendLock.current || modelSettingsBlocked || !visible) return
     sendLock.current = true; settingBusy.current = true; readEpoch.current++
@@ -1252,7 +1333,8 @@ function FocusChatView(props: Props): JSX.Element {
   const userContent = (messageId: string | null, text: string, attachments: boolean, children?: ReactNode, archived = false, skills?: FocusToolSkill[]): JSX.Element =>
     <><FocusMessageSkills skills={skills} /><EditableUser text={text} editable={!archived && supportsFocusEdit(owner.platformId) && !!owner.conversationId && !!messageId && !!text.trim() && !attachments &&
       !messagesById.get(messageId)?.sourceMessageId?.startsWith('compaction:')}
-      open={!!messageId && editingId === messageId} disabled={working || sending || stopping || settingPending !== null || !ready || !!state?.nativeDraft}
+      open={!!messageId && editingId === messageId} disabled={editHardDisabled}
+      block={editingId === messageId ? editResendBlock : editBlock} onBlocked={showEditBlock}
       onOpen={() => { if (!sendLock.current && messageId) setEditingId(messageId) }} onClose={() => setEditingId(null)}
       onSend={text => editMessage(messageId!, text)}>{children}</EditableUser></>
   const action = async (id: string, skip = false): Promise<void> => {
@@ -1446,7 +1528,7 @@ function FocusChatView(props: Props): JSX.Element {
               : userContent(entry.message!.id, cleanFocusUserText(entry.message!.content), entry.message!.attachments.length > 0, entry.message!.attachments.map(props.renderAttachment), entry.message!.archived)}
           </article>)}
       </ConversationTranscript>,
-  [state, messages, messagesReady, theme, ownerKey, viewOwnerKey, actionId, copiedId, working, sending, stopping, editingId, settingPending, props.renderAttachment, props.onOpenTerminal, props.onRun, props.onSkip])
+  [state, messages, messagesReady, theme, ownerKey, viewOwnerKey, actionId, copiedId, working, sending, stopping, editingId, editHardDisabled, editBlock?.reason, showEditBlock, props.renderAttachment, props.onOpenTerminal, props.onRun, props.onSkip])
   return <FocusCitationContext.Provider value={citationContext}><FocusSmartUiContext.Provider value={smartUiContext}><section ref={citationRoot} className="focus-chat" aria-label="专注对话" data-theme={theme}>
     <FocusFilePreviewProvider key={ownerKey} owner={owner} visible={visible}>
     <header className="focus-chat__header">
@@ -1457,10 +1539,14 @@ function FocusChatView(props: Props): JSX.Element {
         accounts={props.platformAccounts[owner.platformId] ?? []}
         container={props.dialogContainer}
         temporaryConversation={!!currentPlatform && isEphemeralConversation(currentPlatform, owner.conversationId)}
-        disabled={props.taskRunning || working || sending || stopping || !!editingId || compaction.blocked || !!outboundQueue?.pending}
+        block={accountBlock}
         onSelect={props.onAccountSelect} onAdd={props.onAccountAdd} onRemove={props.onAccountRemove} onSetQuota={props.onAccountSetQuota} /> : null}
-      <button type="button" className="focus-chat__new-chat" aria-label="新建对话" title="新建对话"
-        disabled={props.newChatDisabled || working || sending || stopping || !!editingId || settingPending !== null || compaction.blocked} onClick={startNewChat}>
+      <button type="button" className="focus-chat__new-chat" aria-label="新建对话" title={newChatBlock?.message ?? '新建对话'}
+        disabled={newChatHardDisabled} aria-disabled={newChatBlock ? true : undefined}
+        onClick={() => {
+          if (newChatBlock) showStageBlock(newChatBlock, 'new-chat')
+          else startNewChat()
+        }}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
           <path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
           <path d="M18.375 2.625a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4Z" />
@@ -1471,7 +1557,8 @@ function FocusChatView(props: Props): JSX.Element {
         <dt>思考强度</dt><dd>high</dd>
       </dl> : null}
       {modelSettingsKind ? <FocusModelSettings settings={state?.modelSettings ?? null} platformLabel={modelLabel}
-        disabled={modelSettingsBlocked || sending} pending={settingPending} showEffort={showEffort}
+        disabled={modelSettingsBlocked || sending} block={modelBlock} onBlocked={block => showStageBlock(block, 'model')}
+        pending={settingPending} showEffort={showEffort}
         waiting={ready && (modelSettingsKind === 'chatgpt' || state?.modelSettingsReady === true) && !state?.modelSettings?.model &&
           !modelReadAttempted.current && settingPending === null}
         onChange={(kind, value) => { void updateModelSettings(kind, value) }} onRefresh={() => { void updateModelSettings('read') }} /> : null}
@@ -1483,6 +1570,8 @@ function FocusChatView(props: Props): JSX.Element {
       <SelectionAsk owner={owner} root={transcriptRef} />
     </div>
     <div className="focus-chat__bottom">
+      <OperationBlockNotice placement="focus" notice={activeBottomBlock}
+        onDismiss={dismissBottomBlock} onAction={props.onOperationNoticeAction} />
       {props.needsAnswer ? <div className="focus-chat__notice" role="status">{modelLabel} 需要你的回答，任务正在等待。<button type="button" onClick={props.onQuestion}>回答问题</button></div> : null}
       {ready && sendBlock ? <div className="focus-chat__notice" role="status"><span className="focus-chat__pulse" aria-hidden="true" />{sendBlock} 可以先输入，草稿会保留。</div> : null}
       {promptQueueFailures.map(failure => {
@@ -1693,7 +1782,9 @@ function FocusChatView(props: Props): JSX.Element {
           <button type="button" className="focus-composer__attachment" disabled={attachmentsUnavailable || sending || !!editingId || changingMode !== null || settingPending !== null || compaction.blocked} onClick={() => fileInput.current?.click()} title={attachmentsUnavailable ? 'AI Studio 暂不支持附件' : '添加附件，也可直接粘贴截图或文件'}>＋ 附件</button>
           {owner.platformId === 'deepseek' || owner.platformId === 'gemini' || owner.platformId === 'aistudio' ? <FocusComposerModes platformId={owner.platformId} modes={composerModes}
             lockedMode={geminiModeLocked ? geminiMode : undefined}
-            disabled={modeChangeBlocked} pending={changingMode} onChange={(id, active) => { void changeMode(id, active) }} /> : null}
+            disabled={modeChangeBlocked} pending={changingMode} block={modeBlock}
+            onBlocked={content => setBottomBlock({ content, target: 'mode', owner: viewOwnerKey })}
+            onChange={(id, active) => { void changeMode(id, active) }} /> : null}
         </div><span>{modelLabel}</span>
           {nativeGenerating || stopping || state?.reviewWorking ? <button type="button" className="focus-composer__send" disabled={stopping || sending || !ready} onClick={() => void stop()} aria-label={state?.reviewWorking ? '停止 Git 审查' : '停止生成'}>{stopping ? <ComposerPendingIcon /> : <svg className="focus-composer__stop-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><rect x="3" y="3" width="10" height="10" rx="0.5" fill="currentColor" /></svg>}</button> :
             <button type="submit" className="focus-composer__send" disabled={sending || props.needsAnswer || !!sendFailure || changingMode !== null || settingPending !== null || !!editingId || !ready || !!state?.nativeDraft || !!sendBlock || compaction.blocked || skillsOpen || (!!state?.outboundQueue?.blocked) || (!draft.trim() && !draftFiles.length)} aria-label="发送消息" title={state?.outboundQueue?.blockedReason || sendBlock || undefined}>{sending ? <ComposerPendingIcon /> : '↑'}</button>}
