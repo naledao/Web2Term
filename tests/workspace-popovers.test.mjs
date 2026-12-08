@@ -49,7 +49,7 @@ function fixture() {
   const context = {
     transfersOpen: false, newSessionOpen: false, web2termDeviceDialogOpen: false,
     updateNotice: null, projectEditor: null, movingSession: null, releaseNotesOpen: false, feedbackOpen: false,
-    settingsOpen: false, loginRequest: null, logoutRequest: null, accountMenuOpen: false,
+    settingsOpen: false, loginRequest: null, logoutRequest: null, accountMenuOpen: false, portableRecovery: [],
     noticedVersion: { current: '' }, updateLive: null,
     pendingDelete: null, pendingProjectDelete: null,
     deleteSessionTrigger: { current: null }, removeProjectTrigger: { current: null },
@@ -107,7 +107,7 @@ test('workspace surfaces that overlap the native chat still hide it', () => {
   for (const [name, value] of [
     ['transfersOpen', true], ['newSessionOpen', true], ['web2termDeviceDialogOpen', true],
     ['projectEditor', {}], ['movingSession', {}], ['releaseNotesOpen', true], ['feedbackOpen', true],
-    ['settingsOpen', true], ['loginRequest', {}], ['logoutRequest', {}], ['accountMenuOpen', true]
+    ['settingsOpen', true], ['loginRequest', {}], ['logoutRequest', {}], ['accountMenuOpen', true], ['portableRecovery', [{}]]
   ]) {
     const app = fixture()
     app.context.pendingDelete = { id: 'chat' }

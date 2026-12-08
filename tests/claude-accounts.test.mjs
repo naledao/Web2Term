@@ -27,7 +27,8 @@ const fakeElectron = {
         async closeAllConnections() { record.closeAllConnections += 1 },
         async clearStorageData() { record.clearStorageData += 1 },
         async clearCache() { record.clearCache += 1 },
-        async clearAuthCache() { record.clearAuthCache += 1 }
+        async clearAuthCache() { record.clearAuthCache += 1 },
+        flushStorageData() {}
       }
     }
   }
@@ -202,6 +203,33 @@ test('ScheduledTasks.removeClaudeAccount deletes only scheduled tasks owned by t
   assert.equal(store.tasks('s1')[0].owner.conversationId, 'chat-3')
   assert.equal(store.tasks('s2').length, 1)
   assert.ok(changed.includes('s1'))
+})
+
+test('portable recovery preserves a saved conversation when a login redirect lands on the platform home page', () => {
+  const id = '1111222233334444'
+  const recover = platformAccounts.recoverPortableConversation
+  const opening = { conversationId: id, restoringConversationId: id }
+  const page = { conversationId: null, isLoading: false, botCheckSince: null }
+  const home = platformAccounts.platformConversationLocation('gemini', 'https://gemini.google.com/app')
+  assert.equal(home.conversationId, null)
+  const redirected = recover(opening, page, !!home)
+  assert.equal(redirected.localOnlyConversationId, id)
+  assert.equal(redirected.restoringConversationId, id)
+  assert.equal(redirected.rememberLocation, false)
+
+  const retry = { conversationId: null, ...redirected }
+  assert.equal(recover(retry, { ...page, conversationId: id, isLoading: true }, true).localOnlyConversationId, id)
+  assert.equal(recover(retry, { ...page, conversationId: id, botCheckSince: 1 }, true).rememberLocation, false)
+  const restored = recover(retry, { ...page, conversationId: id }, true)
+  assert.equal(restored.localOnlyConversationId, undefined)
+  assert.equal(restored.rememberLocation, true)
+  const clientSideRedirect = recover({ conversationId: id, ...restored }, page, true)
+  assert.equal(clientSideRedirect.localOnlyConversationId, id)
+  assert.equal(clientSideRedirect.rememberLocation, false)
+
+  const intentionalHome = recover({ conversationId: id }, page, true)
+  assert.equal(intentionalHome.localOnlyConversationId, undefined)
+  assert.equal(intentionalHome.rememberLocation, true)
 })
 
 test('Gemini accounts are stored, restored, cleared, and isolated independently from Claude', async () => {

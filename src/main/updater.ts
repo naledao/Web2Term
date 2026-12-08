@@ -1,6 +1,12 @@
-import { app, session, shell } from "electron"
+import { app, dialog, session, shell } from "electron"
+import { open, rename, rm } from "node:fs/promises"
+import { join } from "node:path"
+import { createHash, randomUUID } from "node:crypto"
+import { Readable, Transform } from "node:stream"
+import { pipeline } from "node:stream/promises"
 import { autoUpdater } from "electron-updater"
 import type { UpdateStatus } from "../shared/types"
+import { portableWorkspace } from "./app-identity"
 
 /**
  * Electron session partition the updater pins its network requests to.
@@ -15,6 +21,7 @@ const RELEASE_API_URL = "https://api.github.com/repos/naledao/Web2Term/releases/
 const MAC_DOWNLOAD_URL = "https://github.com/naledao/Web2Term/releases/latest/download/Web2Term.dmg"
 
 let broadcast: (status: UpdateStatus) => void = () => {}
+let portableAsset: { name: string; url: string; size: number; sha256?: string } | undefined
 
 let status: UpdateStatus = {
   phase: "idle",
@@ -25,11 +32,11 @@ let status: UpdateStatus = {
 
 function setStatus(patch: Partial<UpdateStatus>): void {
   status = { ...status, ...patch }
-  broadcast(status)
+  broadcast(getUpdateStatus())
 }
 
 export function getUpdateStatus(): UpdateStatus {
-  return { ...status }
+  return { ...status, ...(portableWorkspace() ? { portable: true } : {}) }
 }
 
 export function setUpdaterBroadcast(fn: (status: UpdateStatus) => void): void {
@@ -101,7 +108,9 @@ function compareVersions(left: string, right: string): number {
   return 0
 }
 
-async function checkUnsignedMacUpdate(): Promise<UpdateStatus> {
+async function checkManualUpdate(portable: boolean): Promise<UpdateStatus> {
+  if (status.phase === "checking" || status.phase === "downloading") return getUpdateStatus()
+  portableAsset = undefined
   setStatus({ phase: "checking", message: "" })
   try {
     const updaterSession = session.fromPartition(UPDATER_PARTITION)
@@ -113,12 +122,24 @@ async function checkUnsignedMacUpdate(): Promise<UpdateStatus> {
     })
     if (!response.ok) throw new Error(`GitHub 更新检查失败：HTTP ${response.status}`)
 
-    const release = (await response.json()) as { tag_name?: string }
+    const release = (await response.json()) as { tag_name?: string; assets?: { name: string; size: number; state?: string; digest?: string | null }[] }
     const latestVersion = release.tag_name?.replace(/^v/i, "") ?? ""
     if (!latestVersion) throw new Error("GitHub 最新 Release 缺少版本号")
 
     if (compareVersions(latestVersion, app.getVersion()) > 0) {
-      setStatus({ phase: "available", version: latestVersion, percent: 0, message: "macOS 版本需下载 DMG 手动覆盖安装" })
+      if (portable) {
+        if (!/^v?\d+\.\d+\.\d+$/.test(release.tag_name ?? "")) throw new Error("GitHub Release 版本格式无效")
+        const name = `Web2Term-Portable-win-x64-${latestVersion}.zip`
+        const asset = release.assets?.find(item => item.name === name && item.state === "uploaded" && Number.isSafeInteger(item.size) && item.size > 0)
+        if (!asset) throw new Error("最新 Release 暂未提供 Windows x64 便携包。")
+        const sha256 = typeof asset.digest === "string" ? /^sha256:([a-f0-9]{64})$/i.exec(asset.digest)?.[1].toLowerCase() : undefined
+        if (asset.digest != null && !sha256) throw new Error("GitHub Release 提供的便携包校验值无效。")
+        const url = `https://github.com/naledao/Web2Term/releases/download/${release.tag_name}/${name}`
+        portableAsset = { name, url, size: asset.size, sha256 }
+      }
+      setStatus({ phase: "available", version: latestVersion, percent: 0, message: portable
+        ? "退出旧版后，请将 Data 和 Projects 复制到解压后的新版目录。"
+        : "macOS 版本需下载 DMG 手动覆盖安装" })
     } else {
       setStatus({ phase: "idle", version: "", percent: 0, message: "已是最新版本" })
     }
@@ -137,7 +158,8 @@ export async function checkForUpdates(): Promise<UpdateStatus> {
   // This project intentionally ships unsigned macOS builds. Squirrel.Mac /
   // electron-updater cannot safely install an unsigned replacement, so macOS
   // only checks GitHub Releases and hands the DMG download to the browser.
-  if (process.platform === "darwin") return checkUnsignedMacUpdate()
+  if (portableWorkspace()) return checkManualUpdate(true)
+  if (process.platform === "darwin") return checkManualUpdate(false)
 
   wireEvents()
   try {
@@ -149,6 +171,54 @@ export async function checkForUpdates(): Promise<UpdateStatus> {
 }
 
 export async function downloadUpdate(): Promise<UpdateStatus> {
+  if (portableWorkspace()) {
+    const asset = portableAsset
+    if (!asset || status.phase === "downloading") return getUpdateStatus()
+    setStatus({ phase: "downloading", percent: 0 })
+    let partial: string | undefined
+    try {
+      const result = await dialog.showSaveDialog({ title: "下载便携版", defaultPath: join(app.getPath("downloads"), asset.name),
+        filters: [{ name: "ZIP", extensions: ["zip"] }] })
+      if (result.canceled || !result.filePath) {
+        setStatus({ phase: "available" })
+        return getUpdateStatus()
+      }
+      const temporary = `${result.filePath}.${randomUUID()}.part`
+      const output = await open(temporary, "wx")
+      partial = temporary
+      const hash = asset.sha256 ? createHash("sha256") : null
+      const sizeError = "便携包大小与 Release 记录不一致，请重试。"
+      let received = 0
+      const verify = new Transform({
+        transform(chunk: Buffer, _encoding, done) {
+          received += chunk.length
+          if (received > asset.size) { done(new Error(sizeError)); return }
+          hash?.update(chunk)
+          const percent = Math.min(99, Math.floor(received / asset.size * 100))
+          if (percent !== status.percent) setStatus({ percent })
+          done(null, chunk)
+        }
+      })
+      try {
+        const response = await updaterSession().fetch(asset.url)
+        if (!response.ok || !response.body) throw new Error(`便携包下载失败：HTTP ${response.status}`)
+        await pipeline(Readable.fromWeb(response.body), verify, output.createWriteStream())
+      } finally {
+        await output.close()
+      }
+      if (received !== asset.size) throw new Error(sizeError)
+      if (hash && hash.digest("hex") !== asset.sha256) throw new Error("便携包 SHA-256 校验失败，请重新下载。")
+      await rename(partial, result.filePath)
+      partial = undefined
+      shell.showItemInFolder(result.filePath)
+      setStatus({ phase: "idle", percent: 0, message: "便携包已下载。退出旧版后，请将 Data 和 Projects 复制到解压后的新版目录。" })
+    } catch (error) {
+      setStatus({ phase: "error", message: (error as Error).message })
+    } finally {
+      if (partial) await rm(partial, { force: true }).catch(() => {})
+    }
+    return getUpdateStatus()
+  }
   if (process.platform === "darwin") {
     try {
       await shell.openExternal(MAC_DOWNLOAD_URL)
@@ -173,6 +243,7 @@ export async function downloadUpdate(): Promise<UpdateStatus> {
 }
 
 export function installUpdate(): void {
+  if (portableWorkspace()) return
   if (process.platform === "darwin") {
     void shell.openExternal(MAC_DOWNLOAD_URL)
     return

@@ -12,7 +12,7 @@ Web2Term 把模型网页、项目对话和本机／远程终端放进同一个�
 
 | 程序 | 用途 | 当前发布目标 |
 | --- | --- | --- |
-| Web2Term 桌面客户端 | 管理项目与对话、嵌入模型网页、提供专注对话与多账号管理、执行命令、使用工具箱和连接远程设备；Windows x64 另支持 Computer Use。 | Windows x64 安装包、macOS Apple Silicon DMG。 |
+| Web2Term 桌面客户端 | 管理项目与对话、嵌入模型网页、提供专注对话与多账号管理、执行命令、使用工具箱和连接远程设备。Windows x64 另支持 Computer Use。 | Windows x64 安装包和便携 ZIP、macOS Apple Silicon DMG。 |
 | `web2term` 小工具 | 在 Linux 设备上保持后端连接，供桌面客户端打开远程终端；无需设备运行 sshd。 | Linux x86_64（amd64）单文件程序。 |
 
 Windows 客户端还可在设备设置中开启“本机远程终端”，将这台电脑作为 PowerShell 远程设备，供同一账号的其他客户端连接，最多同时运行 3 个终端。详见 [Windows 本机远程终端与验收说明](docs/windows-agent.md)。
@@ -26,6 +26,7 @@ Windows 客户端还可在设备设置中开启“本机远程终端”，将这
 | 平台 | 文件 | 安装方式 |
 | --- | --- | --- |
 | Windows x64 | [Web2Term Windows 安装包](https://github.com/naledao/Web2Term/releases/latest/download/Web2Term-Setup.exe) | 运行安装程序，可选择安装目录。 |
+| Windows x64 便携版 | [Release 资产中的 `Web2Term-Portable-win-x64.zip`](https://github.com/naledao/Web2Term/releases/latest) | 通过验收后开放下载。解压到可写的本地磁盘或移动盘，双击 `Web2Term.exe`。 |
 | macOS Apple Silicon | [Web2Term macOS DMG](https://github.com/naledao/Web2Term/releases/latest/download/Web2Term.dmg) | 打开 DMG，将应用拖入“应用程序”。 |
 | Linux 设备小工具 | [web2term-linux-amd64](https://github.com/naledao/Web2Term/releases/latest/download/web2term-linux-amd64) 和 [SHA-256 校验文件](https://github.com/naledao/Web2Term/releases/latest/download/web2term-linux-amd64.sha256) | 下载、校验并安装到 Linux 的 `PATH`，见下文。 |
 
@@ -33,7 +34,9 @@ Windows 客户端还可在设备设置中开启“本机远程终端”，将这
 
 macOS 包目前使用 **ad-hoc 签名，没有 Developer ID 签名或 Apple 公证**。首次打开遇到开发者验证或“已损坏”提示时，按 [macOS 安装说明](build/macos-installation.md) 处理。当前发布工作流不提供 Intel Mac 或 Linux 桌面安装包；Linux 小工具是独立的设备端程序。
 
-Windows 支持应用内检查、下载和安装更新；macOS 检查到更新后在浏览器下载 DMG，退出应用后手动覆盖安装。Linux 小工具需替换二进制并重启其进程。
+Windows 安装版支持应用内检查、下载和安装更新。便携版下载新版 ZIP 后，从托盘或「设置 → 更新与诊断」选择「退出并移走工作区」，将 `Data/` 和自带的 `Projects/` 复制到解压后的新版目录。保留旧目录，回退时使用旧程序和升级前的数据。macOS 检查到更新后在浏览器下载 DMG，退出应用后手动覆盖安装。Linux 小工具需替换二进制并重启其进程。
+
+便携版的工作区数据随目录携带。完整退出后再移动或复制整个文件夹，两台电脑轮流使用同一份目录。换机后可先查看已保存的本地历史、附件与草稿，再按需登录模型网站和 Web2Term、定位外部项目以及重新绑定任务。待发送的内存附件需重新选择。`Data/` 与备份含可直接读取的对话和文件，请妥善保管。已有安装版的用户可升级并打开安装版，完整退出后在空便携工作区预览复制导入。
 
 ### 开始使用客户端
 
@@ -394,6 +397,7 @@ npm run dev
 | `npm run build` | 类型检查并构建 main、preload、renderer，输出到 `out/`，不启动客户端。 |
 | `npm run helper:restore` | 联网恢复 Windows helper 的 NuGet 依赖（含 .NET 自包含运行时包）；仅打包前需要，`npm run build` 与 helper 发布本身不联网。 |
 | `npm run dist:win` | 构建 Windows x64 NSIS 安装包，输出到 `release/`；安装包内含自包含 helper，终端用户无需另装 .NET。需本机 .NET 8+ SDK，首次先运行 `npm run helper:restore`。 |
+| `npm run dist:portable` | 构建 Windows x64 便携 ZIP，输出到 `release/`。使用与安装包相同的 helper 构建要求。 |
 | `npm run dist:mac` | 在 macOS 上构建 Apple Silicon DMG，输出到 `release/`。 |
 | `npm run dist:linux` | 仓库保留的 Linux 桌面 AppImage 打包入口，当前自动发布流程未包含它。 |
 
@@ -455,12 +459,15 @@ Download from [GitHub Releases](https://github.com/naledao/Web2Term/releases/lat
 | Program | Release target | Download |
 | --- | --- | --- |
 | Web2Term desktop client | Windows x64, NSIS installer | [Web2Term Windows installer](https://github.com/naledao/Web2Term/releases/latest/download/Web2Term-Setup.exe) |
+| Web2Term desktop client | Windows x64, portable ZIP | [`Web2Term-Portable-win-x64.zip` in the release assets after acceptance](https://github.com/naledao/Web2Term/releases/latest) |
 | Web2Term desktop client | macOS Apple Silicon, arm64 DMG | [Web2Term macOS DMG](https://github.com/naledao/Web2Term/releases/latest/download/Web2Term.dmg) |
 | Linux device tool | Linux x86_64 / amd64 | [Binary](https://github.com/naledao/Web2Term/releases/latest/download/web2term-linux-amd64), [SHA-256 checksum](https://github.com/naledao/Web2Term/releases/latest/download/web2term-linux-amd64.sha256) |
 
 The desktop installer includes its runtime; Node.js and npm are needed for source development. External programs such as Git and GitHub CLI must be installed on the machine where they run.
 
-On macOS, drag the app into Applications. The package uses **ad-hoc signing without a Developer ID or Apple notarization**; see the [macOS installation guide](build/macos-installation.md) for first-launch issues. The release workflow currently provides neither an Intel Mac installer nor a Linux desktop installer. Windows supports downloading and installing updates in the app; macOS updates require downloading a DMG and replacing the app manually.
+On macOS, drag the app into Applications. The package uses **ad-hoc signing without a Developer ID or Apple notarization**. See the [macOS installation guide](build/macos-installation.md) for first-launch issues. The Windows installer can download and apply updates in the app. macOS updates require downloading a DMG and replacing the app manually.
+
+For the portable edition, extract the ZIP to a writable local or removable drive and open `Web2Term.exe`. Use **Exit and move workspace** in the tray or update settings before copying the folder. On the next PC, you can read saved local history, attachments, and drafts before signing in, locating external projects, or rebinding scheduled tasks. Select unsent files again. The `Data/` directory and its backups contain readable workspace history. To upgrade, extract the new ZIP into an empty directory, fully exit the old version, and copy `Data/` and your `Projects/` into the new directory. Keep the old directory for rollback. You can also preview and copy history from an updated, fully closed installation into an empty portable workspace.
 
 ### Desktop workflow
 

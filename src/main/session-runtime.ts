@@ -6,7 +6,7 @@ import { CompactionPage } from './compaction-page'
 import { ConversationReview } from './focus-review'
 import type { ReviewTurn } from './focus-review'
 import type { ReviewSourceLine, ReviewSourceRequest } from '../shared/focus-review'
-import { applyChatPartitionProxy, listPlatformAccounts, platformConversationLocation, platformForAccount, restorePlatformWorkspace, savePlatformAccount, setPlatformAccountQuota } from './platform-accounts'
+import { applyChatPartitionProxy, listPlatformAccounts, platformConversationLocation, platformForAccount, recoverPortableConversation, restorePlatformWorkspace, savePlatformAccount, setPlatformAccountQuota } from './platform-accounts'
 import { blockPlatformWebNotifications } from './embed-permissions'
 import { ACCOUNT_PLATFORMS, ACCOUNT_PLATFORM_IDS, DEFAULT_PLATFORM_ACCOUNT_ID, isPlatformAccountId, nextAvailablePlatformAccount, supportsPlatformAccounts } from '../shared/platform-accounts'
 import type { AccountPlatformId, PlatformAccount } from '../shared/platform-accounts'
@@ -14,11 +14,11 @@ import { ConversationContinuity } from './conversation-continuity'
 import type { CompactionAction, CompactionRequest, CompactionState } from '../shared/conversation-compaction'
 import { supportsCompaction } from '../shared/conversation-compaction'
 import type { ScheduledTasks } from './scheduled-tasks'
-import { sameScheduledTarget } from './scheduled-task-target'
+import { needsScheduledSshRebind, sameScheduledTarget } from './scheduled-task-target'
 import type { ScheduledDelivery } from './scheduled-tasks'
 import { parseScheduledTaskToolRequest, scheduledTaskToolPrompt, TEMPORARY_CHAT_SCHEDULE_ERROR } from '../shared/scheduled-tasks'
 import { ScheduledTaskTools } from './scheduled-task-tools'
-import type { ScheduledTask, ScheduledTaskDraft, ScheduledTaskRun, ScheduledTaskTarget, ScheduledToolCall } from '../shared/scheduled-tasks'
+import type { ScheduledTask, ScheduledTaskDraft, ScheduledTaskRun, ScheduledTaskTarget, ScheduledTasksState, ScheduledToolCall } from '../shared/scheduled-tasks'
 import { computerOverlaySnapshot, ComputerOverlayLifetime } from '../shared/computer-overlay'
 import type { ComputerOverlaySnapshot } from '../shared/computer-overlay'
 import { reportedArtifactEvidence, samePresentationLease, taskActivity, taskPresentationLease, validTaskPresentationRequest } from '../shared/task-presentation'
@@ -146,7 +146,7 @@ import { BackgroundTasks } from './background-tasks'
 import { backgroundLaunchPlan, startManagedBackground } from './background-launch'
 import { BackgroundTaskResults } from './background-task-results'
 import type { BackgroundTaskTarget, BackgroundTaskOwner } from './background-tasks'
-import { parseStoredBackgroundTask } from '../shared/background-tasks'
+import { matchesBackgroundSshTarget, parseStoredBackgroundTask } from '../shared/background-tasks'
 import type { BackgroundTaskTargetDescriptor, StoredBackgroundTask, BackgroundTask } from '../shared/background-tasks'
 import type { ExtraTerminalTarget } from './extra-terminals'
 import { ConversationStore } from './db'
@@ -173,6 +173,8 @@ import type { RemoteRipgrepState, RemoteRipgrepTaskResult } from '../shared/remo
 import { ConversationShell, resolvePowerShell } from './shell'
 import type { ExecutionShell } from './shell'
 import { SshManager } from './ssh'
+import { realDirectory } from './portable-paths'
+import { portableSshEndpointKey } from './portable-settings'
 import type { RemoteShell } from './remote-shell'
 import { Web2termShell } from './web2term-shell'
 import type { Web2termSessionBinding } from './web2term-shell'
@@ -243,6 +245,7 @@ interface PlatformEmbed {
   embed: ChatGptEmbed | null
   conversationId: string | null
   localOnlyConversationId?: string
+  restoringConversationId?: string
   url: string
   title: string
   terminalModeEnabled?: boolean
@@ -301,6 +304,7 @@ export interface SessionRuntimeOptions {
   initialPaused?: boolean
   initialPromptInjectionEnabled?: boolean
   initialLocalCwd?: string
+  portable?: { workspaceDirectory: string; localReference: string; awaitingDirectory: boolean; sshReconnectEndpoint?: string }
   initialSshHostId?: string
   initialSshAttached?: boolean
   initialSshReconnect?: boolean
@@ -522,6 +526,7 @@ export class SessionRuntime {
   private projectId: string | null
   private sshCwd: string
   private lastPersistedLocalCwd: string
+  private lastReportedLocalDirectoryMissing = false
   private lastDirectoryNotes: TerminalNotes | null = null
   private disposed = false
   private unsubscribeWindowsHelper: (() => void) | null = null
@@ -634,7 +639,7 @@ export class SessionRuntime {
   private readonly pendingContextUsage = new Map<string, Map<string, ContextUsageEntry>>()
 
   constructor(private readonly options: SessionRuntimeOptions) {
-    this.web2term = options.web2term ? new Web2termShell(options.web2term.binding, options.web2term.connection) : null
+    this.web2term = options.web2term ? new Web2termShell(options.web2term.binding, options.web2term.connection, !!options.portable) : null
     if (this.web2term) {
       const windows = this.web2term.kind === 'windows'
       this.environment = { ...FALLBACK_ENVIRONMENT, kind: windows ? 'windows' : 'posix', osCaption: windows ? 'Windows' : '', shellPath: windows ? '' : '/bin/sh', powerShellExe: windows ? 'PowerShell' : '', workingDirectory: '', remoteName: this.web2term.binding.deviceName, remoteTarget: this.web2term.binding.agentId }
@@ -791,6 +796,7 @@ export class SessionRuntime {
         platform,
         embed: null,
         conversationId: isStarting ? options.initialConversationId ?? null : null,
+        restoringConversationId: options.portable && isStarting ? options.initialConversationId ?? undefined : undefined,
         url: isStarting ? options.initialUrl ?? '' : '',
         title: isStarting && options.initialConversationId ? options.store.conversationTitle(options.initialConversationId) : ''
       })
@@ -863,10 +869,13 @@ export class SessionRuntime {
       filePlatform: () => this.web2term || !this.toolPreferences().fileReadingEnabled ? null : fileReadingPlatform(this.activePlatform.id),
       prepareFiles: (request, signal) => prepareFiles(request, signal, (path, limit, abort) => this.ssh.readFileForModel(path, request.context.hostId, limit, abort), fileReadingPlatform(this.activePlatform.id)?.id),
       sendFilesToPage: (result, token, current, signal) => this.enqueueFileResult(result, token, current, signal),
-      executionAllowed: () => !this.stoppingTask,
+      executionAllowed: () => !this.stoppingTask && (this.targetAvailableForExecution()),
       reviewProtected: conversationId => this.conversationReview.protected(this.reviewOwner(this.activePlatformId, conversationId)),
       terminalModeEnabled: () => !this.disposed && this.embed.getInterceptorStatus().enabled,
       remoteShell: () => this.web2term ?? this.remoteShell,
+      localUnavailable: () => this.portableLocalUnavailable(),
+      requireLocalWorkingDirectory: !!options.portable,
+      ownsExecution: options.portable ? messageId => options.store.getSetting(`executionHost:${messageId}`) === options.localMachineId : undefined,
       terminalTransport: () => this.web2term?.transport,
       onRemoteLine: (line) => { if (!this.web2term) this.ssh.pushModelLine(line) },
       onRemoteOutput: (chunk) => { if (!this.web2term) this.ssh.pushModelOutput(chunk) },
@@ -907,8 +916,10 @@ export class SessionRuntime {
       onTerminalChanged: (state) => {
         this.send(IpcChannels.terminalChanged, state)
         this.refreshDirectoryNotes()
-        if (state.cwd !== this.lastPersistedLocalCwd) {
+        const directoryMissing = !this.web2term && !this.ssh?.getState().attached && this.portableDirectoryNeedsLocation()
+        if (state.cwd !== this.lastPersistedLocalCwd || directoryMissing !== this.lastReportedLocalDirectoryMissing) {
           this.lastPersistedLocalCwd = state.cwd
+          this.lastReportedLocalDirectoryMissing = directoryMissing
           this.options.onSummaryChanged()
         }
       },
@@ -957,6 +968,10 @@ export class SessionRuntime {
       this.sshTerminalResetting = false
       if (next !== this.remoteShell) {
         this.remoteShell = next
+        if (this.options.portable) {
+          this.scheduledTasksChanged()
+          this.options.scheduledTasks?.wake()
+        }
         this.syncRemoteRipgrep()
         // Do not carry local/previous-host search capabilities across a target switch.
         this.environment = { ...this.environment, ripgrep: 'unknown' }
@@ -979,11 +994,14 @@ export class SessionRuntime {
 
     this.refreshDirectoryNotes()
     const restoredHostId = options.initialSshHostId?.trim() ?? ''
-    if (!this.web2term && options.initialSshAttached && restoredHostId !== '') {
+    if (!this.web2term && options.initialSshAttached && (restoredHostId || options.portable)) {
       const host = options.store.listSshHosts().find((item) => item.id === restoredHostId)
       if (host) {
         const target = { hostId: host.id, name: host.name, host: host.host, port: host.port }
-        const canReconnect = options.initialSshReconnect && decryptSecret(options.store.getSshSecret(host.id)) !== ''
+        const permitted = options.portable
+          ? options.portable.sshReconnectEndpoint === portableSshEndpointKey(host.id, host)
+          : options.initialSshReconnect
+        const canReconnect = permitted && decryptSecret(options.store.getSshSecret(host.id)) !== ''
         if (canReconnect) {
           this.connectSsh(
             {
@@ -1000,6 +1018,8 @@ export class SessionRuntime {
         } else {
           this.ssh.restoreAttachment(target)
         }
+      } else if (options.portable) {
+        this.ssh.restoreAttachment({ hostId: restoredHostId, name: '原 SSH 主机', host: '', port: 0 })
       }
     }
     if (this.refreshChatGptBackgroundRendering) this.aiOutboundQueue.onChanged(this.refreshChatGptBackgroundRendering)
@@ -1012,6 +1032,7 @@ export class SessionRuntime {
 
   /** Save one task; `active` rows (running, or a notification still owed) are never pruned. */
   private persistBackgroundTask(stored: StoredBackgroundTask): void {
+    if (this.options.portable && stored.target.workspaceHostId !== this.options.localMachineId) return
     const active = !stored.settled || [stored.task.deliveryStatus, stored.task.creationDeliveryStatus, stored.task.readinessDeliveryStatus, stored.task.timeoutDeliveryStatus].some(status => status === 'pending' || status === 'sending')
     this.options.store.saveBackgroundTask(this.id, stored.task.id, stored.task.createdAt, JSON.stringify(stored), active)
   }
@@ -1052,11 +1073,13 @@ export class SessionRuntime {
       if (!target) { target = this.backgroundTargetFrom(stored.target); targets.set(stored.task.id, target) }
       return target
     }
+    const waitingForHost = (stored: StoredBackgroundTask): boolean => !!this.options.portable && !!targetFor(stored).waitingForHost
     this.backgroundTasks.restore(items, descriptor => this.backgroundTargetFrom(descriptor),
-      stored => stored.settled ? undefined
+      stored => stored.settled || waitingForHost(stored) ? undefined
         : this.backgroundTaskResults.capture(stored.owner, () => this.backgroundTargetCurrent(targetFor(stored))))
     const removedAccounts = new Map<string, { platformId: string; accountId: string }>()
     for (const stored of items) {
+      if (waitingForHost(stored)) continue
       const { platformId, accountId } = stored.owner
       if (accountId !== undefined && !savedAccountIds.get(platformId)?.has(accountId)) {
         removedAccounts.set(JSON.stringify([platformId, accountId]), { platformId, accountId })
@@ -1139,13 +1162,20 @@ export class SessionRuntime {
          *
          * A persisted URL is a promise that reopening it is useful. A redirect dead end is not.
          */
-        if (supportsPlatformAccounts(platform.id)) {
-          const location = platformConversationLocation(platform.id, state.url)
-          if (location) {
+        const accountPlatformId = supportsPlatformAccounts(platform.id) ? platform.id : null
+        const location = accountPlatformId ? platformConversationLocation(accountPlatformId, state.url) : null
+        const restorableUrl = accountPlatformId ? !!location : state.url !== '' && isRestorableUrl(state.url)
+        const recovery = this.options.portable ? recoverPortableConversation(entry, state, restorableUrl) : null
+        if (recovery) {
+          entry.restoringConversationId = recovery.restoringConversationId
+          entry.localOnlyConversationId = recovery.localOnlyConversationId
+        } else if (state.conversationId && state.conversationId !== entry.conversationId) entry.localOnlyConversationId = undefined
+        if (recovery?.rememberLocation !== false) {
+          if (accountPlatformId && location) {
             entry.url = location.url
-            this.accountLocations(platform.id).set(this.accountIdFor(platform.id), location.url)
-          }
-        } else if (state.url !== '' && isRestorableUrl(state.url)) entry.url = state.url
+            this.accountLocations(accountPlatformId).set(this.accountIdFor(accountPlatformId), location.url)
+          } else if (!accountPlatformId && restorableUrl) entry.url = state.url
+        }
 
         /*
          * Only the visible view drives the UI. A background platform keeps its own state
@@ -1153,7 +1183,6 @@ export class SessionRuntime {
          * `embed:state` would overwrite the address bar and status line of the view the
          * user is actually looking at.
          */
-        if (state.conversationId && state.conversationId !== entry.conversationId) entry.localOnlyConversationId = undefined
         if (isActive()) this.send(IpcChannels.embedState, this.decorateEmbedState(state))
 
         if (state.conversationId !== entry.conversationId) {
@@ -1183,6 +1212,7 @@ export class SessionRuntime {
           }
         }
         if (state.conversationId && state.title) entry.title = state.title
+        else if (recovery?.localOnlyConversationId && !entry.title) entry.title = this.options.store.conversationTitle(recovery.localOnlyConversationId)
         this.options.onSummaryChanged()
       },
       onReady: () => {
@@ -1621,6 +1651,9 @@ export class SessionRuntime {
       if (entry.conversationId && isEphemeralConversation(entry.platform, entry.conversationId)) {
         entry.localOnlyConversationId = entry.conversationId
         entry.conversationId = null
+        entry.restoringConversationId = undefined
+      } else if (this.options.portable && entry.conversationId) {
+        entry.restoringConversationId = entry.conversationId
       }
       blockPlatformWebNotifications(entry.platform)
       this.pageLifecycleEpoch++
@@ -1741,6 +1774,7 @@ export class SessionRuntime {
     const platform = platformForAccount(platformId, accountId)
     const location = platformConversationLocation(platformId, this.accountLocations(platformId).get(accountId) ?? '')
     return { platform, embed: null, title: location?.conversationId ? this.options.store.conversationTitle(location.conversationId) : '',
+      restoringConversationId: this.options.portable ? location?.conversationId ?? undefined : undefined,
       ...(location ?? { url: platform.homeUrl, conversationId: null }) }
   }
 
@@ -2079,7 +2113,7 @@ export class SessionRuntime {
        * user had switched to DeepSeek and left it there.
        */
       url: active.url,
-      conversationId: active.conversationId ?? active.localOnlyConversationId ?? null,
+      conversationId: active.restoringConversationId ?? active.conversationId ?? active.localOnlyConversationId ?? null,
       platformId: active.platform.id,
       claudeWorkspace: serializeWorkspace('claude'),
       geminiWorkspace: serializeWorkspace('gemini'),
@@ -2116,6 +2150,8 @@ export class SessionRuntime {
     return {
       id: this.id,
       projectId: this.projectId,
+      ...(this.options.portable && !this.web2term && !usingSsh && this.portableDirectoryNeedsLocation() ? { needsLocalDirectory: true } : {}),
+      ...(this.options.portable && this.options.initialConversationId ? { portableHistory: true } : {}),
       title: this.customTitle || entry.title || (this.web2term ? '远程对话' : usingSsh ? 'SSH 对话' : '本地'),
       kind: this.web2term ? 'web2term' : usingSsh ? 'ssh' : 'local',
       target: this.web2term ? this.web2term.binding.deviceName || this.web2term.binding.agentId : usingSsh ? sshState.name || sshState.target || 'SSH' : '本机',
@@ -2227,14 +2263,29 @@ export class SessionRuntime {
     if (this.disposed) return 'unavailable'
     if (this.taskRunning() && command !== 'stop') return 'busy'
     if (command !== 'stop') this.pendingCompaction = null
-    return this.embed.command(command) ? 'ok' : 'unavailable'
+    if (!this.embed.command(command)) return 'unavailable'
+    if (this.options.portable) {
+      const entry = this.activeEmbed()
+      if (command === 'home') {
+        entry.restoringConversationId = undefined
+        entry.localOnlyConversationId = undefined
+      } else if (command === 'reload' && entry.conversationId) entry.restoringConversationId = entry.conversationId
+    }
+    return 'ok'
   }
 
   navigateEmbed(url: string): EmbedActionResult {
     if (this.disposed) return 'unavailable'
     if (this.taskRunning()) return 'busy'
     this.pendingCompaction = null
-    return this.embed.navigate(url) ? 'ok' : 'unavailable'
+    if (!this.embed.navigate(url)) return 'unavailable'
+    const entry = this.activeEmbed()
+    if (this.options.portable && supportsPlatformAccounts(entry.platform.id) &&
+        platformConversationLocation(entry.platform.id, url)?.conversationId === null) {
+      entry.restoringConversationId = undefined
+      entry.localOnlyConversationId = undefined
+    }
+    return 'ok'
   }
 
   private ownsFocus(owner: FocusOwner): boolean {
@@ -2249,6 +2300,8 @@ export class SessionRuntime {
   }
 
   private reviewDirectory(): string {
+    const unavailable = this.portableLocalUnavailable()
+    if (unavailable) throw new Error(unavailable)
     if (this.web2term || this.remoteShell || this.ssh.getState().attached) throw new Error('Git 审查需要当前对话连接本机终端。')
     return this.runner.getLocalWorkingDirectory() || this.environment.workingDirectory || this.lastPersistedLocalCwd
   }
@@ -2271,9 +2324,16 @@ export class SessionRuntime {
   }
 
   private decorateEmbedState(state: EmbedState): EmbedState {
+    const entry = this.activeEmbed()
+    const offlineId = this.options.portable ? entry.localOnlyConversationId : undefined
+    const draftConversationId = offlineId ? this.continuity.root(this.activePlatformId, offlineId) : null
+    const offlineLocation = offlineId && supportsPlatformAccounts(entry.platform.id)
+      ? platformConversationLocation(entry.platform.id, entry.url) : null
+    const offlineUrl = offlineLocation && offlineLocation.conversationId === offlineId ? offlineLocation.url : undefined
     return {
       ...this.continuity.decorate(state, this.activePlatformId),
-      localOnlyConversationId: this.activeEmbed().localOnlyConversationId,
+      localOnlyConversationId: entry.localOnlyConversationId,
+      ...(draftConversationId ? { portableOfflineConversation: { draftConversationId, ...(offlineUrl ? { url: offlineUrl } : {}) } } : {}),
       claudeAccountId: this.accountIdFor('claude'),
       accountIds: {
         claude: this.accountIdFor('claude'),
@@ -2296,7 +2356,8 @@ export class SessionRuntime {
     return this.decorateEmbedState(this.pendingCompaction ? { ...state, ...this.pendingCompaction, isLoading: true } : state)
   }
   visibleConversationMessages(conversationId: string): import('../shared/types').ConversationMessage[] {
-    return conversationId === this.activeEmbed().conversationId
+    const entry = this.activeEmbed()
+    return conversationId === entry.conversationId || (this.options.portable && conversationId === entry.localOnlyConversationId)
       ? this.continuity.displayMessages(this.activePlatformId, conversationId) : this.options.store.listConversationMessages(conversationId)
   }
   adoptCompaction(job: StoredCompaction, summary: string): string {
@@ -2369,7 +2430,7 @@ export class SessionRuntime {
     const scopeAccountId = scope === DEFAULT_PLATFORM_ACCOUNT_ID ? undefined : scope
     const service = new ConversationCompaction({
       sessionId: this.id, accountId: scopeAccountId, claudeAccountId: scopeAccountId,
-      directory: join(app.getPath('userData'), 'exports', 'compactions'), store: this.options.store,
+      directory: join(this.options.portable?.workspaceDirectory ?? app.getPath('userData'), 'exports', 'compactions'), store: this.options.store,
       // A compaction owns isolated pages, so selecting another workspace or
       // platform only hides its optional UI; it does not revoke the upload.
       canWork: owner => !this.disposed && owner.sessionId === this.id && !!owner.conversationId &&
@@ -3609,6 +3670,7 @@ export class SessionRuntime {
   }
 
   private fileReadContext(): FileReadContext {
+    if (!this.targetAvailableForExecution()) throw new Error('请先定位本机目录或连接原远程终端。')
     if (this.web2term) throw new Error('web2term 当前支持终端命令，read_files 文件传输尚未接入。请使用终端命令读取远端文件。')
     if (!fileReadingPlatform(this.activePlatform.id)) throw new Error('当前平台尚未适配 read_files。')
     const ssh = this.ssh.getState()
@@ -3630,6 +3692,10 @@ export class SessionRuntime {
       sessionId: this.id, platformId, hostPlatform: process.platform, hostArch: process.arch, connection,
       ...(mode ? { geminiComposerMode: mode } : {})
     }, this.computerUseTool.definitions(), this.options.windowsHelper?.getState())
+    if (this.options.portable && connection === 'local' && this.portableDirectoryNeedsLocation()) {
+      return { ...capability, scopeSupported: false, enabled: false, available: false, desktopControlEnabled: false,
+        actions: [], actionDefinitions: [], message: '请先定位此对话的本机目录。' }
+    }
     return !ignoreEmergencyStop && this.options.computerUseBlocked?.() ? { ...capability, enabled: false, desktopControlEnabled: false, available: false, actions: [], actionDefinitions: [], reason: 'emergency-stopped', message: '全局急停已中断 Computer Use；解除急停后可开始新的桌面操作。' } : capability
   }
 
@@ -4123,11 +4189,15 @@ export class SessionRuntime {
     const ssh = this.ssh.getState()
     if (ssh.attached) {
       if (ssh.status !== 'connected' || !this.remoteShell?.alive) throw new Error('等待原 SSH 主机重新连接。')
+      const sshEndpoint = this.options.portable ? this.portableSshReconnectEndpoint() : undefined
+      if (sshEndpoint === '') throw new Error('等待确认 SSH 执行目标。')
       return { machineId: this.options.localMachineId, transport: 'ssh', key: JSON.stringify([ssh.hostId, ssh.target]),
-        cwd: this.remoteShell.cwd, label: ssh.name || ssh.target || 'SSH' }
+        cwd: this.remoteShell.cwd, label: ssh.name || ssh.target || 'SSH', ...(sshEndpoint ? { sshEndpoint } : {}) }
     }
+    const unavailable = this.portableLocalUnavailable()
+    if (unavailable) throw new Error(unavailable)
     return { machineId: this.options.localMachineId, transport: 'local', key: this.options.localMachineId,
-      cwd: this.runner.getLocalWorkingDirectory() || this.lastPersistedLocalCwd || homedir(), label: '本机' }
+      cwd: this.options.store.localDirectoryReference(this.runner.getLocalWorkingDirectory() || this.lastPersistedLocalCwd || homedir()), label: '本机' }
   }
 
   private scheduledOwnerCurrent(task: ScheduledTask): boolean {
@@ -4145,8 +4215,31 @@ export class SessionRuntime {
     } catch { return false }
   }
 
+  scheduledTasksSnapshot(): ScheduledTasksState {
+    const snapshot = this.options.scheduledTasks?.snapshot(this.id) ?? { tasks: [], runs: [] }
+    if (!this.options.portable || this.ssh.getState().status !== 'connected' || !this.remoteShell?.alive) return snapshot
+    const target = this.scheduledTarget()
+    const rebindSshTaskIds = snapshot.tasks.filter(task => task.target.machineId === target.machineId &&
+      needsScheduledSshRebind(task.target, target)).map(task => task.id)
+    return { ...snapshot, rebindSshTaskIds }
+  }
+
   scheduledTasksChanged(): void {
-    if (this.options.scheduledTasks) this.send(IpcChannels.scheduledTasksChanged, this.options.scheduledTasks.store.snapshot(this.id))
+    if (this.options.scheduledTasks) this.send(IpcChannels.scheduledTasksChanged, this.scheduledTasksSnapshot())
+  }
+
+  rebindScheduledTask(id: string, startAfter?: number): void {
+    const scheduler = this.options.scheduledTasks
+    const task = typeof id === 'string' && scheduler?.store.get(id)
+    if (!this.options.portable || !scheduler || !task || !sameConversationToolsOwner(task.owner, this.toolsOwner())) {
+      throw new Error('请打开计划所属的模型账号和对话。')
+    }
+    const target = this.scheduledTarget()
+    if (target.transport !== task.target.transport || (target.transport !== 'local' && target.key !== task.target.key &&
+        !needsScheduledSshRebind(task.target, target))) {
+      throw new Error('请先连接计划所属的远程主机或设备。')
+    }
+    scheduler.rebind(this.id, id, target, startAfter)
   }
 
   /** Enabling a skill is not desktop activity. Only an actual desktop request requires selection. */
@@ -4544,7 +4637,7 @@ export class SessionRuntime {
 
   currentMachineConversations(): Conversation[] {
     const hostId = this.environmentScope.scope === 'local' ? this.options.localMachineId : this.environmentScope.hostId
-    return this.options.store.list(this.environmentScope.scope, hostId)
+    return this.options.store.list(this.environmentScope.scope, this.options.portable && this.environmentScope.scope === 'local' ? undefined : hostId)
   }
 
   async refreshFromSidebar(): Promise<Conversation[]> {
@@ -4583,6 +4676,10 @@ export class SessionRuntime {
 
   async setTerminalCwd(path: string): Promise<TerminalState> {
     const target = path.trim()
+    if (this.web2term?.transport.needsDirectory) {
+      await this.web2term.locateDirectory(target)
+      return this.runner.getTerminalState()
+    }
     const remote = this.remoteShell
     const previousRemoteCwd = remote?.cwd ?? ''
     const state = await this.runner.setTerminalCwd(path)
@@ -4598,6 +4695,69 @@ export class SessionRuntime {
 
     await this.probeEnvironment()
     return state
+  }
+
+  private portableDirectoryNeedsLocation(): boolean {
+    if (!this.options.portable) return false
+    if (this.options.portable.awaitingDirectory) return true
+    return !realDirectory(this.runner?.getLocalWorkingDirectory() ?? '')
+  }
+
+  private portableLocalUnavailable(): string | null {
+    if (!this.options.portable) return null
+    if (this.ssh?.getState().attached) return '请先重新连接原 SSH 主机。'
+    if (this.portableDirectoryNeedsLocation()) return '请先定位此对话的本机目录。'
+    return null
+  }
+
+  private targetAvailableForExecution(): boolean {
+    return !this.options.portable || (this.web2term ? this.web2term.alive : this.ssh?.getState().attached
+      ? !!this.remoteShell?.alive : !this.portableLocalUnavailable())
+  }
+
+  portableLocalState(): { reference: string; directory: string | null } | null {
+    const portable = this.options.portable
+    if (!portable) return null
+    return { reference: portable.localReference, directory: this.portableDirectoryNeedsLocation() ? null : this.runner.getLocalWorkingDirectory() }
+  }
+
+  setPortableLocalReference(reference: string): void {
+    if (this.options.portable) this.options.portable.localReference = reference
+  }
+
+  portableSshReconnectEndpoint(): string {
+    const endpoint = this.ssh.connectionEndpoint
+    return endpoint ? portableSshEndpointKey(endpoint.hostId, endpoint) : ''
+  }
+
+  bindPortableLocalDirectory(path: string): void {
+    if (!this.options.portable || this.web2term || this.ssh.getState().attached || !this.portableDirectoryNeedsLocation()) {
+      throw new Error('当前对话无需定位本机目录。')
+    }
+    if (this.runner.hasInFlightWork()) throw new Error('请等待当前命令结束后再定位目录。')
+    const directory = realDirectory(path)
+    if (!directory) throw new Error('所选目录已不可用，请重新选择。')
+    this.options.store.setSettings({
+      [`portableHost:directory:session:${this.id}`]: this.options.store.localDirectoryReference(directory),
+      [`portableHost:localEnabled:${this.id}`]: '1'
+    })
+    this.options.portable.awaitingDirectory = false
+    this.runner.bindLocalWorkingDirectory(directory)
+    this.refreshComputerUseCapabilities()
+    this.options.onSummaryChanged()
+    void this.probeEnvironment()
+  }
+
+  portableExitWork(): string[] {
+    const work: string[] = []
+    if (this.hasActiveRuntimeWork() || this.aiOutboundQueue.state().pending > 0) work.push('会话任务')
+    if ([...this.compactions.values()].some(item => item.inProgress || item.busy)) work.push('生成交接文档')
+    if (this.ssh.hasUnconfirmedPtyCommand) work.push('主终端（SSH 命令待确认）')
+    for (const task of this.backgroundTasks.getState().tasks) {
+      if (task.status === 'running' || task.status === 'checking') work.push(`后台任务：${task.name}`)
+    }
+    work.push(...this.extraTerminals.activeCommandTitles())
+    return work
   }
 
   /** Pace the loop without touching any stored state or the environment probe. */
@@ -4627,8 +4787,8 @@ export class SessionRuntime {
     }
     const directory = this.runner?.getTerminalState().cwd ?? this.lastPersistedLocalCwd
     return {
-      projectId: this.projectId, scope: 'local', hostId: this.options.localMachineId, label: '本机',
-      directory, directoryKey: normalizeTerminalNotesDirectory('local', directory)
+      projectId: this.projectId, scope: 'local', label: '本机', directory,
+      ...this.options.store.localNoteOrigin(this.options.localMachineId, directory)
     }
   }
 
@@ -4754,18 +4914,8 @@ export class SessionRuntime {
    * retyping its password.
    */
   async listMysqlDatabases(draft: MysqlConnectionDraft): Promise<MysqlDatabaseList> {
-    const machineKey = this.environmentScope.scope === 'local' ? this.options.localMachineId : this.environmentScope.hostId
     const host = String(draft?.host ?? '').trim()
     if (host === '') return { ok: false, databases: [], message: '请先填写主机地址。' }
-
-    const typed = String(draft?.password ?? '')
-    let password = typed
-    if (password === '' && typeof draft?.id === 'string' && draft.id.trim() !== '') {
-      const stored = this.options.store
-        .listMysqlConnections(this.environmentScope.scope, machineKey)
-        .find((row) => row.id === draft.id.trim())
-      password = stored && stored.secret !== '' ? decryptSecret(stored.secret) : ''
-    }
 
     const rawPort = Number(draft?.port)
     const port = Number.isFinite(rawPort) && rawPort > 0 ? Math.trunc(rawPort) : 3306
@@ -4775,7 +4925,7 @@ export class SessionRuntime {
         host,
         port,
         user: String(draft?.username ?? '').trim(),
-        password,
+        password: this.mysqlPasswordFor(draft),
         // No database: the point is to list them, and naming one that does not exist
         // would fail the connection outright.
         connectTimeout: 8000
@@ -4811,7 +4961,14 @@ export class SessionRuntime {
     const stored = this.options.store
       .listMysqlConnections(this.environmentScope.scope, machineKey)
       .find((row) => row.id === id)
-    return stored && stored.secret !== '' ? decryptSecret(stored.secret) : ''
+    if (!stored?.secret) return ''
+    if (this.options.portable) {
+      const rawPort = Number(draft?.port)
+      const port = Number.isFinite(rawPort) && rawPort > 0 ? Math.trunc(rawPort) : 3306
+      if (stored.host !== String(draft?.host ?? '').trim() || stored.port !== port ||
+          stored.username !== String(draft?.username ?? '').trim()) return ''
+    }
+    return decryptSecret(stored.secret)
   }
 
   /**
@@ -5201,10 +5358,13 @@ export class SessionRuntime {
     const hostId = this.environmentScope.scope === 'local' ? this.options.localMachineId : this.environmentScope.hostId
     const connections = this.options.store.listRedisConnections(this.environmentScope.scope, hostId).map(({ secret, ...row }) => {
       const password = decryptSecret(secret)
-      if (secret && !password) throw new Error('已保存的 Redis 密码无法解密，请检查系统加密服务。')
-      return { ...row, password, scope: this.environmentScope.scope, hostId }
+      if (secret && !password && !this.options.portable) throw new Error('已保存的 Redis 密码无法解密，请检查系统加密服务。')
+      const needsAuthorization = this.options.portable && !password && (secret ||
+        this.options.store.getSetting(`credentialRequired:redis:${row.id}`) === '1')
+      return { ...row, password, scope: this.environmentScope.scope, hostId, ...(needsAuthorization ? { needsAuthorization: true } : {}) }
     })
-    return { machineLabel: this.environmentScope.label, ownerKey: `${this.environmentScope.scope}:${hostId}`, connections }
+    return { machineLabel: this.environmentScope.label, ownerKey: `${this.environmentScope.scope}:${hostId}`, connections,
+      ...(this.options.portable ? { portable: true } : {}) }
   }
 
   testRedisConnection(draft: RedisConnectionDraft): Promise<RedisConnectionResult> {
@@ -5273,22 +5433,19 @@ export class SessionRuntime {
 
   private readMysqlConnectionsState(): MysqlConnectionsState {
     const machineKey = this.environmentScope.scope === 'local' ? this.options.localMachineId : this.environmentScope.hostId
-    const connections = this.options.store.listMysqlConnections(this.environmentScope.scope, machineKey).map((row) => ({
-      id: row.id,
-      scope: this.environmentScope.scope,
-      hostId: machineKey,
-      name: row.name,
-      host: row.host,
-      port: row.port,
-      username: row.username,
-      password: row.secret === '' ? '' : decryptSecret(row.secret),
-      database: row.database,
-      updatedAt: row.updatedAt
-    }))
-    return { machineLabel: this.environmentScope.label, connections }
+    const connections = this.options.store.listMysqlConnections(this.environmentScope.scope, machineKey).map(({ secret, ...row }) => {
+      const password = secret === '' ? '' : decryptSecret(secret)
+      const needsAuthorization = this.options.portable && !password && (secret ||
+        this.options.store.getSetting(`credentialRequired:mysql:${row.id}`) === '1')
+      return { ...row, scope: this.environmentScope.scope, hostId: machineKey,
+        password, ...(needsAuthorization ? { needsAuthorization: true } : {}) }
+    })
+    return { machineLabel: this.environmentScope.label, connections, ...(this.options.portable ? { portable: true } : {}) }
   }
   listSshHosts(): SshHost[] {
-    return this.options.store.listSshHosts()
+    const hosts = this.options.store.listSshHosts()
+    return this.options.portable ? hosts.map(host => ({ ...host,
+      hasPassword: host.hasPassword && !!decryptSecret(this.options.store.getSshSecret(host.id)) })) : hosts
   }
 
   getSavedSshPassword(id: string): string | null {
@@ -5343,17 +5500,7 @@ export class SessionRuntime {
 
     const id = typeof draft?.id === 'string' && draft.id !== '' ? draft.id : randomUUID()
     const previousSshState = this.ssh.getState()
-    this.options.store.upsertSshHost({
-      id,
-      name,
-      host,
-      port,
-      username,
-      proxy: String(draft?.proxy ?? ''),
-      secret: encryptSecret(typed)
-    })
-
-    const password = typed !== '' ? typed : decryptSecret(this.options.store.getSshSecret(id))
+    const password = typed || decryptSecret(this.options.store.getSshSecret(id, { host, port, username }))
     if (password === '') {
       const message = safeStorage.isEncryptionAvailable()
         ? '请输入密码（这台主机还没有保存过密码）'
@@ -5369,6 +5516,7 @@ export class SessionRuntime {
       }
     }
 
+    this.options.store.upsertSshHost({ id, name, host, port, username, proxy: String(draft?.proxy ?? ''), secret: encryptSecret(typed) })
     const requestedCwd = resumeCwd.trim()
     const reconnectCwd =
       requestedCwd !== '' ? requestedCwd : previousSshState.hostId === id ? this.sshCwd : ''
@@ -5453,7 +5601,7 @@ export class SessionRuntime {
   }
 
   async probeEnvironment(): Promise<EnvironmentInfo> {
-    if (this.web2term && !this.web2term.alive) return { ...this.environment }
+    if (!this.targetAvailableForExecution() || (this.web2term && !this.web2term.alive)) return { ...this.environment }
     // Match CommandRunner's execution target: a web2term probe is remote even
     // though there is no SSH exec channel. Never parse it with the desktop OS fallback.
     const backend = this.web2term ?? this.remoteShell
@@ -5554,19 +5702,22 @@ export class SessionRuntime {
 
   /** Where the model's shell runs right now, captured before the startup command. */
   private backgroundTaskTarget(shell: ExecutionShell): BackgroundTaskTarget {
+    const workspaceHostId = this.options.portable ? this.options.localMachineId : undefined
     const web2term = this.web2term
     if (shell === web2term && this.options.web2term) {
       const { agentId, deviceName, backendUrl, userId } = web2term.binding
-      return this.backgroundTargetFrom({ transport: 'web2term', key: web2term.hostId, label: deviceName || agentId,
+      return this.backgroundTargetFrom({ workspaceHostId, transport: 'web2term', key: web2term.hostId, label: deviceName || agentId,
         kind: shell.kind, cwd: shell.cwd, web2term: { agentId, deviceName, backendUrl, userId } })
     }
     if (shell === this.remoteShell) {
       const state = this.ssh.getState()
-      return this.backgroundTargetFrom({ transport: 'ssh', key: `ssh:${state.hostId}:${state.target}`,
+      const endpoint = this.options.portable ? this.portableSshReconnectEndpoint() : undefined
+      const key = endpoint ? `ssh:${endpoint}` : `ssh:${state.hostId}:${state.target}`
+      return this.backgroundTargetFrom({ workspaceHostId, transport: 'ssh', key,
         label: state.name || state.target || 'SSH', kind: shell.kind, cwd: shell.cwd,
-        ssh: { hostId: state.hostId, address: state.target } })
+        ssh: { hostId: state.hostId, address: state.target, ...(endpoint ? { endpoint } : {}) } })
     }
-    return this.backgroundTargetFrom({ transport: 'local', key: 'local', label: '本机', kind: shell.kind, cwd: shell.cwd })
+    return this.backgroundTargetFrom({ workspaceHostId, transport: 'local', key: 'local', label: '本机', kind: shell.kind, cwd: shell.cwd })
   }
 
   /**
@@ -5577,6 +5728,10 @@ export class SessionRuntime {
   private backgroundTargetFrom(descriptor: BackgroundTaskTargetDescriptor): BackgroundTaskTarget {
     const base = { key: descriptor.key, label: descriptor.label, transport: descriptor.transport, kind: descriptor.kind,
       cwd: descriptor.cwd, descriptor }
+    if (this.options.portable && (descriptor.workspaceHostId !== this.options.localMachineId ||
+        (descriptor.transport === 'ssh' && !descriptor.ssh?.endpoint))) {
+      return { ...base, waitingForHost: true, available: () => false, open: async () => { throw new Error('等待原主机。') } }
+    }
     const device = descriptor.web2term
     if (descriptor.transport === 'web2term' && device) {
       const web2termOptions = this.options.web2term
@@ -5592,7 +5747,7 @@ export class SessionRuntime {
         ...base, available,
         open: signal => new Promise((resolve, reject) => {
           if (!web2termOptions) { reject(new Error('任务所属的 Web2Term 设备不属于当前工作区。')); return }
-          const observer = new Web2termShell(binding, web2termOptions.connection)
+          const observer = new Web2termShell(binding, web2termOptions.connection, !!this.options.portable)
           let settled = false
           const finish = (error?: Error): void => {
             if (settled) return
@@ -5619,8 +5774,13 @@ export class SessionRuntime {
     }
     const host = descriptor.ssh
     if (descriptor.transport === 'ssh' && host) {
-      const available = (): boolean => !this.disposed && this.ssh.getState().status === 'connected'
-        && this.ssh.getState().hostId === host.hostId && this.ssh.getState().target === host.address
+      const available = (): boolean => {
+        const state = this.ssh.getState()
+        return !this.disposed && state.status === 'connected' && matchesBackgroundSshTarget(host, {
+          hostId: state.hostId, address: state.target,
+          endpoint: this.options.portable ? this.portableSshReconnectEndpoint() : undefined
+        })
+      }
       return {
         ...base, available,
         open: async () => {
@@ -5629,7 +5789,8 @@ export class SessionRuntime {
         }
       }
     }
-    return { ...base, available: () => !this.disposed, open: async () => new ConversationShell({ initialCwd: descriptor.cwd }) }
+    return { ...base, available: () => !this.disposed && !this.portableLocalUnavailable(),
+      open: async () => new ConversationShell({ initialCwd: descriptor.cwd, requireWorkingDirectory: !!this.options.portable }) }
   }
 
   /** Whether the session is on the task's own host, so a notification about it may go out now. */
@@ -5655,7 +5816,10 @@ export class SessionRuntime {
     if (ssh.attached && ssh.status === 'connected') {
       return { transport: 'ssh', label: ssh.name || ssh.target || 'SSH', hostId: ssh.hostId, cwd: sshWorkingDirectory(ssh) }
     }
-    return { transport: 'local', cwd: this.runner.getTerminalState().cwd || this.lastPersistedLocalCwd }
+    const unavailable = this.portableLocalUnavailable()
+    if (unavailable) throw new Error(unavailable)
+    return { transport: 'local', cwd: this.runner.getTerminalState().cwd || this.lastPersistedLocalCwd,
+      requireWorkingDirectory: !!this.options.portable }
   }
 
   private currentConversationProject(): {

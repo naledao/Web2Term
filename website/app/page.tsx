@@ -7,6 +7,7 @@ import {
   PRODUCT_NAME,
   LATEST_RELEASE_URL,
   WINDOWS_DOWNLOAD_URL,
+  WINDOWS_PORTABLE_DOWNLOAD_URL,
   MACOS_DOWNLOAD_URL,
   MACOS_INSTALLATION_GUIDE_URL,
   LINUX_AGENT_DOWNLOAD_URL,
@@ -328,7 +329,7 @@ export default function Home() {
           <h1>让对话<br /><em>抵达终端。</em></h1>
           <p className="hero-lede">{PRODUCT_NAME} 把五个平台的模型网页和专注对话、多账号管理与本机、SSH、Linux 设备上的命令执行放进同一个工作区。支持 <code>//</code> 按需技能、会话压缩与跨账号交接、SFTP 远程文本编辑、定时任务与 AI 邮件通知。在 Windows x64 本机会话中，可以通过 Computer Use 查看界面和操作桌面应用。</p>
           <div className="hero-actions">
-            <a className="button button--primary" href={WINDOWS_DOWNLOAD_URL} download>下载 Windows 版 <DownloadIcon /></a>
+            <a className="button button--primary" href={WINDOWS_DOWNLOAD_URL} download>Windows 安装版 <DownloadIcon /></a>
             <a className="button button--secondary" href={MACOS_DOWNLOAD_URL} download>下载 macOS 版 <DownloadIcon /></a>
             <button className="text-link" onClick={() => scrollTo('workflow')}>先看它怎么工作 <ArrowIcon /></button>
           </div>
@@ -590,11 +591,13 @@ export default function Home() {
           <h2>把下一次<br /><span>工作跑起来。</span></h2>
           <p>下载 Windows 或 macOS 桌面版，登录你已经在用的模型，选择本机、SSH 或 web2term 设备。需要连接 Linux 设备时，再安装配套的 web2term 工具。</p>
           <div className="download-actions">
-            <a className="button button--primary" href={WINDOWS_DOWNLOAD_URL} download>下载 Windows 版 <DownloadIcon /></a>
+            <a className="button button--primary" href={WINDOWS_DOWNLOAD_URL} download>Windows 安装版 <DownloadIcon /></a>
+            {WINDOWS_PORTABLE_DOWNLOAD_URL && <a className="button button--secondary" href={WINDOWS_PORTABLE_DOWNLOAD_URL} download>Windows 便携 ZIP <DownloadIcon /></a>}
             <a className="button button--secondary" href={MACOS_DOWNLOAD_URL} download>下载 macOS · Apple Silicon <DownloadIcon /></a>
             <a className="text-link" href={LATEST_RELEASE_URL} target="_blank" rel="noreferrer">查看 Release 说明 <ArrowIcon /></a>
             <a className="text-link" href={LINUX_AGENT_DOWNLOAD_URL} download>下载 web2term · Linux x86_64 <DownloadIcon /></a>
           </div>
+          {WINDOWS_PORTABLE_DOWNLOAD_URL && <small>便携版解压后双击 Web2Term.exe。完整退出后携带整个目录，换机时按需重新登录和定位项目。</small>}
           <small>桌面端：Windows x64 / macOS arm64 · 设备工具：Linux x86_64 · 下载源：GitHub 最新 Release</small>
         </div>
         <div className="download-terminal"><div className="download-terminal__head"><span>SESSION SETUP</span><span>工作区入口</span></div><dl className="download-environments"><div><dt>本机终端</dt><dd>Windows · PowerShell / macOS · zsh</dd></div><div><dt>Computer Use</dt><dd>Windows x64 · 本机会话</dd></div><div><dt>本机远程终端</dt><dd>Windows · PowerShell · ConPTY</dd></div><div><dt>远程连接与编辑</dt><dd>SSH（含 SFTP 文本编辑）/ web2term</dd></div><div><dt>工具箱</dt><dd>Git / MySQL / Redis / Nacos</dd></div><div><dt>模型平台</dt><dd>{modelPlatforms.map((model) => model.name).join(' / ')}</dd></div></dl></div>

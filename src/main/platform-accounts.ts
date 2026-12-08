@@ -10,6 +10,7 @@ import type { AccountPlatformId, PlatformAccount } from '../shared/platform-acco
 import { selectionQuestionConversation } from '../shared/deepseek-question'
 import { AISTUDIO_PLATFORM, CHATGPT_PLATFORM, CLAUDE_PLATFORM, DEEPSEEK_PLATFORM, GEMINI_PLATFORM } from '../shared/platforms'
 import type { ChatPlatform } from '../shared/platforms'
+import type { EmbedState } from '../shared/types'
 
 interface SettingsStore {
   getSetting(key: string): string | null
@@ -130,11 +131,12 @@ export async function clearPlatformAccountPartition(platformId: AccountPlatformI
   if (!isPlatformAccountId(accountId) || accountId === DEFAULT_PLATFORM_ACCOUNT_ID) return
   const browserSession = session.fromPartition(platformForAccount(platformId, accountId).partition)
   await browserSession.closeAllConnections().catch(() => {})
-  await Promise.allSettled([
+  await Promise.all([
     browserSession.clearStorageData(),
     browserSession.clearCache(),
     browserSession.clearAuthCache()
   ])
+  browserSession.flushStorageData()
 }
 
 export async function applyChatPartitionProxy(partition: string, proxy: string): Promise<void> {
@@ -159,6 +161,24 @@ export function platformConversationLocation(
     }
   } catch { /* Login redirects and malformed URLs are not saved chat locations. */ }
   return null
+}
+
+export function recoverPortableConversation(
+  previous: { conversationId: string | null; restoringConversationId?: string; localOnlyConversationId?: string },
+  page: Pick<EmbedState, 'conversationId' | 'isLoading' | 'botCheckSince'>,
+  restorableUrl: boolean
+): { restoringConversationId?: string; localOnlyConversationId?: string; rememberLocation: boolean } {
+  if (page.conversationId) {
+    if (previous.restoringConversationId && (page.isLoading || page.botCheckSince !== null)) {
+      return { restoringConversationId: previous.restoringConversationId,
+        localOnlyConversationId: previous.localOnlyConversationId, rememberLocation: false }
+    }
+    // A site may redirect from a settled document after its client-side login check.
+    return { restoringConversationId: page.conversationId, rememberLocation: true }
+  }
+  const pending = previous.restoringConversationId ?? (restorableUrl ? null : previous.conversationId)
+  return pending ? { restoringConversationId: pending, localOnlyConversationId: pending, rememberLocation: false }
+    : { localOnlyConversationId: previous.localOnlyConversationId, rememberLocation: true }
 }
 
 export function restorePlatformWorkspace(

@@ -147,13 +147,13 @@ export class RemoteShell implements ExecutionShell {
   noteCwd(path: string): void {
     if (path !== '') this.currentCwd = path
   }
-  async cd(path: string): Promise<boolean> {
+  async cd(path: string, timeoutMs?: number): Promise<boolean> {
     const target = path.trim()
     if (target === '') return false
     const command = this.kind === 'windows' ? "Set-Location -LiteralPath '" + target.replace(/'/g, "''") + "'"
       : "cd '" + target.replace(/'/g, "'\\''") + "'"
-    const result = await this.run(command, undefined, true)
-    return result.exitCode === 0 && !result.rejected && !result.sessionLost && !result.timedOut
+    const result = await this.run(command, timeoutMs, true)
+    return result.exitCode === 0 && !result.rejected && !result.sessionLost && !result.timedOut && !result.interrupted
   }
 
   run(command: string, timeoutMs?: number, silent = false): Promise<ShellResult> {

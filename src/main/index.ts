@@ -7,6 +7,7 @@ import { ToolboxRouter } from './toolbox-router'
 import { TOOLBOX_METHODS } from '../shared/toolbox'
 import { DEFAULT_CHAT_VIEW, focusOutboundQueueActions, supportsFocusView } from '../shared/focus-chat'
 import type { FocusOwner } from '../shared/focus-chat'
+import { validFocusDraftEntry } from '../shared/focus-drafts'
 import type { CompactionAction } from '../shared/conversation-compaction'
 import type { StoredCompaction } from './conversation-compaction'
 import type { ToolboxInvocation, ToolboxMethod } from '../shared/toolbox'
@@ -14,10 +15,14 @@ import type { AppApi } from '../shared/types'
 import type { BackgroundTasksState, BackgroundTaskStopResult } from '../shared/background-tasks'
 import { join, posix } from 'node:path'
 import { appendFileSync, mkdirSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerMonitor, safeStorage, screen, shell, Tray } from 'electron'
-import { APP_NAME, configureAppIdentity } from './app-identity'
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerMonitor, safeStorage, screen, shell, Tray, webContents } from 'electron'
+import { APP_NAME, configureAppIdentity, installedWorkspacePath, portableWorkspace, workspacePath } from './app-identity'
+import { acquireWorkspaceLock, INSTALLED_WORKSPACE_LOCK, markPortableWorkspaceInitialized } from './portable-workspace'
+import { importedWorkspaceReport, previewInstalledImport, stageInstalledImport } from './portable-import'
+import type { PortableLocalConfiguration, PortableRecoveryItem } from '../shared/portable-workspace'
 import { registerDesktopNotifications } from './desktop-notifications'
 import { validSshTextFileTarget } from '../shared/ssh-file-edit'
 import type { SshTextFileTarget, SshTextFileSaveRequest } from '../shared/ssh-file-edit'
@@ -72,7 +77,7 @@ import { WindowsWindowCatalog } from './windows-window-catalog'
 import { Web2termConnection } from './web2term-connection'
 import { WindowsAgent } from './windows-agent'
 import { EMPTY_WINDOWS_AGENT, WINDOWS_AGENT_GET, WINDOWS_AGENT_SET_ENABLED, WINDOWS_AGENT_CHANGED } from '../shared/windows-agent'
-import { disconnectUnusedWeb2term, parseWeb2termBinding, restoreWeb2termSessions, web2termHostId } from './web2term-shell'
+import { disconnectUnusedWeb2term, parseWeb2termBinding, restorePortableWeb2termBinding, restoreWeb2termSessions, web2termHostId } from './web2term-shell'
 import type { Web2termSessionBinding } from './web2term-shell'
 import { EMPTY_WEB2TERM_CONNECTION, EMPTY_WEB2TERM_TERMINALS } from '../shared/types'
 import { CHAT_PLATFORMS, CHATGPT_PLATFORM, DEFAULT_PLATFORM_ID, platformById } from '../shared/platforms'
@@ -125,6 +130,7 @@ import type { AccountPlatformId } from '../shared/platform-accounts'
 import { ConversationStore } from './db'
 import { readStartupTheme } from './startup-theme'
 import { workspaceProjectDraft, workspaceSessionOptions } from './workspace-projects'
+import { rebaseProjectDirectory } from './portable-paths'
 import { EMPTY_SSH_STATE, SessionRuntime } from './session-runtime'
 import { installAppLog, installNetLog } from './app-log'
 import { exportDiagnosticLogs } from './log-export'
@@ -132,7 +138,19 @@ import { EMPTY_NACOS_VIEW_STATE, isQuestionPayload } from '../shared/types'
 import { NacosView } from './nacos-view'
 import { applyUpdateProxy, checkForUpdates, downloadUpdate, getUpdateStatus, installUpdate, setUpdaterBroadcast, startUpdateSchedule } from './updater'
 
-configureAppIdentity()
+try {
+  configureAppIdentity()
+} catch (error) {
+  dialog.showErrorBox(`${APP_NAME} 启动失败`, (error as Error).message)
+  process.exit(1)
+}
+
+const portablePartitions = new Set<Electron.Session>()
+if (portableWorkspace()) {
+  app.on('session-created', partition => {
+    if (partition.storagePath) portablePartitions.add(partition)
+  })
+}
 
 /*
  * Before anything else, so a failure during startup is itself recorded.
@@ -217,6 +235,7 @@ const linuxAgentDownloader = new LinuxAgentDownloader((state) => {
 })
 let tray: Tray | null = null
 let quitting = false
+let portableImportBusy = false
 let store: ConversationStore | null = null
 let scheduledTasks: ScheduledTasks | null = null
 let backendAuth: BackendAuthService | null = null
@@ -1004,12 +1023,13 @@ function selectSession(id: string, openSshDialog = false): boolean {
 }
 
 function runtimeForEvent(event: IpcMainEvent | IpcMainInvokeEvent): SessionRuntime | null {
+  if (quitting) return null
   if (!managerWindow || managerWindow.isDestroyed() || event.sender !== managerWindow.webContents || event.senderFrame !== event.sender.mainFrame) return null
   return currentSessionId ? runtimes.get(currentSessionId) ?? null : null
 }
 
 function isManagerEvent(event: IpcMainEvent | IpcMainInvokeEvent): boolean {
-  return Boolean(managerWindow && !managerWindow.isDestroyed() && event.sender === managerWindow.webContents && event.senderFrame === event.sender.mainFrame)
+  return !quitting && Boolean(managerWindow && !managerWindow.isDestroyed() && event.sender === managerWindow.webContents && event.senderFrame === event.sender.mainFrame)
 }
 /**
  * One Nacos view per session, retained while that session's tool is minimized.
@@ -1037,8 +1057,23 @@ function persistManagedSession(runtime: SessionRuntime): void {
   // reach here with an already-torn-down runtime. Persisting it would read its cleared
   // embeds and throw, so drop the write instead.
   if (runtime.isDisposed()) return
-  store.upsertManagedSession(runtime.persistentState())
-  if (runtime.web2term) store.setSetting(`web2termSession:${runtime.id}`, JSON.stringify(runtime.web2term.persistentBinding()))
+  const state = runtime.persistentState()
+  const portable = runtime.portableLocalState()
+  if (portable) {
+    state.localCwd = store.portableSessionDirectoryReference(runtime.id, portable.reference, portable.directory)
+    runtime.setPortableLocalReference(state.localCwd)
+    store.setSettings({
+      [`portableHost:paused:${runtime.id}`]: state.paused ? '1' : '0',
+      [`portableHost:sshReconnect:${runtime.id}`]: state.sshReconnect ? runtime.portableSshReconnectEndpoint() : '',
+      [`portableHost:deviceReconnect:${runtime.id}`]: runtime.web2term?.reconnectOnStartup ? runtime.web2term.hostId : ''
+    })
+    state.sshReconnect = false
+  }
+  store.upsertManagedSession(state)
+  if (runtime.web2term) {
+    const binding = runtime.web2term.persistentBinding()
+    store.setSetting(`web2termSession:${runtime.id}`, JSON.stringify(portable ? { ...binding, reconnect: false } : binding))
+  }
 }
 /** The model a newly created chat starts on: the one picked in settings, else the registry default. */
 function newChatPlatform(): ChatPlatform {
@@ -1072,8 +1107,23 @@ function createSession(
   creation?: { projectId: string | null; localCwd: string }
 ): SessionRuntime | null {
   if (!store) return null
-  const binding = web2termBinding ?? (restored ? parseWeb2termBinding(store.getSetting(`web2termSession:${restored.id}`)) : null)
+  const portable = !!portableWorkspace()
+  const id = restored?.id ?? (portable ? randomUUID() : undefined)
+  const savedBinding = restored ? parseWeb2termBinding(store.getSetting(`web2termSession:${restored.id}`)) : null
+  const binding = web2termBinding ?? (savedBinding && portable
+    ? restorePortableWeb2termBinding(savedBinding, store.getSetting(`portableHost:deviceReconnect:${id}`)) : savedBinding)
   if (binding && !web2termConnection) return null
+  const preferredCwd = restored?.localCwd ?? creation?.localCwd ?? ''
+  const newLocal = !restored && kind === 'local'
+  const reference = restored?.localCwd ?? (newLocal ? store.localDirectoryReference(preferredCwd || homedir()) : '')
+  const authorized = newLocal || store.getSetting(`portableHost:localEnabled:${id}`) === '1'
+  if (portable && id && newLocal) {
+    store.bindLocalDirectory('session', id, preferredCwd || homedir())
+    store.setSetting(`portableHost:localEnabled:${id}`, '1')
+  }
+  const directory = portable && id ? store.resolveLocalDirectory('session', id, reference) : preferredCwd
+  const awaitingDirectory = !authorized || !directory
+  const paused = portable && restored ? store.getSetting(`portableHost:paused:${id}`) !== '0' : restored?.paused ?? false
   const savedMode = store.getSetting(SETTING_EXECUTION_MODE)
   const initialMode: ExecutionMode = savedMode === 'auto' ? 'auto' : 'manual'
   let runtime: SessionRuntime | null = null
@@ -1099,7 +1149,7 @@ function createSession(
     },
     web2term: binding && web2termConnection ? { binding, connection: web2termConnection } : undefined,
     platform,
-    id: restored?.id,
+    id,
     createdAt: restored?.createdAt,
     customTitle: restored?.title,
     projectId: restored?.projectId ?? creation?.projectId ?? null,
@@ -1110,9 +1160,11 @@ function createSession(
     initialDeepseekWorkspace: restored?.deepseekWorkspace,
     initialChatgptWorkspace: restored?.chatgptWorkspace,
     initialAistudioWorkspace: restored?.aistudioWorkspace,
-    initialPaused: restored?.paused ?? false,
+    initialPaused: paused,
     initialPromptInjectionEnabled: restored?.promptInjectionEnabled ?? true,
-    initialLocalCwd: restored?.localCwd ?? creation?.localCwd ?? '',
+    initialLocalCwd: directory ?? '',
+    portable: portable ? { workspaceDirectory: workspacePath(), localReference: reference, awaitingDirectory,
+      sshReconnectEndpoint: store.getSetting(`portableHost:sshReconnect:${id}`) ?? undefined } : undefined,
     initialSshHostId: restored?.sshHostId ?? '',
     initialSshAttached: restored?.sshAttached ?? false,
     initialSshReconnect: restored?.sshReconnect ?? false,
@@ -1241,17 +1293,72 @@ function createTray(): void {
     { label: '显示主窗口', click: () => createManagerWindow() },
     { type: 'separator' },
     {
-      label: '退出',
+      label: portableWorkspace() ? '退出并移走工作区' : '退出',
       click: () => {
-        quitting = true
-        app.quit()
+        if (portableWorkspace()) void exitPortableWorkspace()
+        else { quitting = true; app.quit() }
       }
     }
   ]))
   tray.on('click', () => createManagerWindow())
 }
 
+let confirmingPortableExit = false
+let portableAdminClose: { promise: Promise<boolean>; cancel: () => void } | undefined
+
+function closeAdminBeforePortableExit(): Promise<boolean> {
+  if (portableAdminClose) return portableAdminClose.promise
+  const window = adminWindow
+  if (!window || window.isDestroyed()) return Promise.resolve(true)
+  let complete!: (closed: boolean) => void
+  const promise = new Promise<boolean>(resolve => { complete = resolve })
+  const finish = (closed: boolean): void => {
+    window.removeListener('closed', onClosed)
+    portableAdminClose = undefined
+    complete(closed)
+  }
+  const onClosed = (): void => finish(true)
+  portableAdminClose = { promise, cancel: () => finish(false) }
+  window.once('closed', onClosed)
+  try { window.close() }
+  catch { finish(false) }
+  return promise
+}
+
+async function exitPortableWorkspace(): Promise<void> {
+  if (!portableWorkspace() || quitting || confirmingPortableExit) return
+  if (portableImportBusy) {
+    dialog.showErrorBox('正在导入工作区', '请等待导入完成后再移走便携目录。')
+    return
+  }
+  confirmingPortableExit = true
+  try {
+    const affected = [...runtimes.values()].flatMap(runtime => {
+      const work = runtime.portableExitWork()
+      if (!work.length) return []
+      const { title } = runtime.summary()
+      return work.map(item => `${title} · ${item}`)
+    })
+    for (const transfer of sshTransfers()) {
+      if (transfer.status === 'downloading' || transfer.status === 'uploading') affected.push(`传输：${transfer.name}`)
+    }
+    if (linuxAgentDownloader.busy) affected.push('下载：web2term Linux 工具')
+    if (getUpdateStatus().phase === 'downloading') affected.push('下载：Web2Term 便携版更新')
+    if (affected.length) {
+      const options = { type: 'warning' as const, buttons: ['返回处理', '仍然退出'], defaultId: 0, cancelId: 0,
+        message: '这些任务或文件传输仍在进行',
+        detail: affected.join('\n') }
+      const result = managerWindow ? await dialog.showMessageBox(managerWindow, options) : await dialog.showMessageBox(options)
+      if (result.response !== 1) return
+    }
+    if (await closeAdminBeforePortableExit() && !portableImportBusy) app.quit()
+  } finally {
+    confirmingPortableExit = false
+  }
+}
+
 function createManagerWindow(): void {
+  if (quitting) return
   if (managerWindow && !managerWindow.isDestroyed()) {
     if (managerWindow.isMinimized()) managerWindow.restore()
     managerWindow.show()
@@ -1283,7 +1390,7 @@ function createManagerWindow(): void {
       backgroundThrottling: false
     }
   })
-  configureWindowsAppDetails(window)
+  configureWindowsAppDetails(window, !!portableWorkspace())
   managerWindow = window
   createComputerUseOverlay(window)
   managerReadyToShow = false
@@ -1362,7 +1469,7 @@ function openAdminWindow(): void {
       nodeIntegration: false
     }
   })
-  configureWindowsAppDetails(window)
+  configureWindowsAppDetails(window, !!portableWorkspace())
   adminWindow = window
   window.once('ready-to-show', () => window.show())
   window.on('closed', () => { if (adminWindow === window) adminWindow = null })
@@ -1373,6 +1480,7 @@ function openAdminWindow(): void {
       title: '管理后台', message: '有未保存的修改', detail: '关闭后，编辑器中尚未保存的内容会丢失。'
     })
     if (choice === 0) event.preventDefault()
+    else portableAdminClose?.cancel()
   })
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', (event, url) => { if (url !== window.webContents.getURL()) event.preventDefault() })
@@ -1398,7 +1506,7 @@ function registerIpcHandlers(): void {
     positionComputerUseOverlay(window)
   })
   const fromManager = (event: IpcMainEvent | IpcMainInvokeEvent): boolean =>
-    managerWindow !== null && !managerWindow.isDestroyed() && event.sender === managerWindow.webContents
+    !quitting && managerWindow !== null && !managerWindow.isDestroyed() && event.sender === managerWindow.webContents
 
   const requireGithubSender = (event: IpcMainInvokeEvent): void => {
     if (!fromManager(event) || event.senderFrame !== event.sender.mainFrame) throw new Error('请求不是来自应用主窗口。')
@@ -1466,6 +1574,7 @@ function registerIpcHandlers(): void {
     return toolbox.invoke(request)
   })
   tool('getGitLog', async (runtime, cwd, mode) => {
+    if (runtime.summary().needsLocalDirectory) throw new Error('请先定位此对话的本机目录。')
     if (mode !== undefined && !['all', 'files', 'history', 'stats'].includes(mode)) throw new Error('Git 读取类型无效。')
     const ssh = runtime.ssh
     if (ssh.getState().attached) {
@@ -1476,6 +1585,7 @@ function registerIpcHandlers(): void {
     return readGitLog(cwd, undefined, mode)
   })
   tool('getGitDiff', async (runtime, cwd, path) => {
+    if (runtime.summary().needsLocalDirectory) throw new Error('请先定位此对话的本机目录。')
     const ssh = runtime.ssh
     if (ssh.getState().attached) {
       const remoteCwd = cwd || sshWorkingDirectory(ssh.getState())
@@ -1496,8 +1606,93 @@ function registerIpcHandlers(): void {
     arch: process.arch,
     isDev,
     usingDevServer: Boolean(rendererDevServerUrl),
-    userDataPath: app.getPath('userData')
+    userDataPath: portableWorkspace()?.data ?? workspacePath(),
+    distribution: portableWorkspace() ? 'portable' : isDev ? 'development' : 'installed'
   }))
+  ipcMain.handle(IpcChannels.appOpenData, event =>
+    fromManager(event) ? shell.openPath(portableWorkspace()?.data ?? workspacePath()) : '无法打开数据目录。')
+  ipcMain.handle(IpcChannels.portableExit, event => isManagerEvent(event) ? exitPortableWorkspace() : undefined)
+  ipcMain.handle(IpcChannels.portableImportState, event => {
+    const portable = portableWorkspace()
+    if (!isManagerEvent(event) || !portable || !store) return null
+    const report = importedWorkspaceReport(portable)
+    return { available: !report && store.canImportPortableWorkspace(), report }
+  })
+  ipcMain.handle(IpcChannels.portableImportPreview, event => {
+    const portable = portableWorkspace()
+    if (!isManagerEvent(event) || !portable || portableImportBusy || !store?.canImportPortableWorkspace()) {
+      throw new Error('请使用新解压的空便携目录导入。')
+    }
+    return previewInstalledImport(installedWorkspacePath(), portable)
+  })
+  ipcMain.handle(IpcChannels.portableImportConfirm, async (event, source: string) => {
+    const portable = portableWorkspace()
+    if (!isManagerEvent(event) || !portable || portableImportBusy || !store?.canImportPortableWorkspace()) {
+      throw new Error('请使用新解压的空便携目录导入。')
+    }
+    const installed = installedWorkspacePath()
+    const preview = previewInstalledImport(installed, portable)
+    if (source !== preview.source) throw new Error('源目录已变化，请重新预览。')
+    portableImportBusy = true
+    try {
+      if (!await closeAdminBeforePortableExit()) throw new Error('请先完成后台编辑，再导入工作区。')
+      await stageInstalledImport(installed, portable, () => !quitting && !!store?.canImportPortableWorkspace())
+      app.relaunch()
+      portableImportBusy = false
+      app.quit()
+    } finally { portableImportBusy = false }
+  })
+  ipcMain.handle(IpcChannels.portableLocalConfigurations, event => {
+    const runtime = runtimeForEvent(event)
+    const state = runtime?.summary()
+    if (!store || !runtime || state?.kind !== 'local' || !runtime.portableLocalState()?.directory) return []
+    return store.portableLocalConfigurations(localMachineId).filter(item => item.kind !== 'notes' || !state.projectId)
+  })
+  ipcMain.handle(IpcChannels.portablePendingRecovery, (event): PortableRecoveryItem[] => {
+    if (!isManagerEvent(event) || !portableWorkspace() || !store || store.getSetting('portableHost:recoverySeen') === '1') return []
+    const projects = store.listWorkspaceProjects().filter(project => project.needsDirectory)
+    const items: PortableRecoveryItem[] = projects.map(project => ({ kind: 'project', id: project.id, title: project.name }))
+    for (const runtime of runtimes.values()) {
+      const state = runtime.summary()
+      const { id, title } = state
+      if (state.needsLocalDirectory && !projects.some(project => project.id === state.projectId)) {
+        items.push({ kind: 'directory', id, title, sessionId: id })
+      } else if (state.kind === 'ssh' && !['connected', 'connecting'].includes(runtime.ssh.getState().status)) {
+        items.push({ kind: 'ssh', id, title, sessionId: id })
+      } else if (runtime.web2term && !runtime.web2term.alive && !runtime.web2term.reconnectOnStartup) {
+        items.push({ kind: 'device', id, title, sessionId: id })
+      }
+      for (const task of store.scheduledTasks.tasks(id)) {
+        if (task.target.machineId !== localMachineId && task.enabled) {
+          items.push({ kind: 'schedule', id: task.id, title: task.prompt.split('\n')[0].slice(0, 100), sessionId: id })
+        }
+      }
+    }
+    return items
+  })
+  ipcMain.handle(IpcChannels.portableDismissRecovery, event => {
+    if (isManagerEvent(event) && portableWorkspace()) store?.setSetting('portableHost:recoverySeen', '1')
+  })
+  ipcMain.handle(IpcChannels.portableLinkLocalConfiguration, (event, value: PortableLocalConfiguration) => {
+    const runtime = runtimeForEvent(event)
+    const state = runtime?.summary()
+    const directory = runtime?.portableLocalState()?.directory
+    if (!runtime || !store || state?.kind !== 'local' || !directory || !value || (value.kind === 'notes' && state.projectId)) {
+      throw new Error('请先选中已定位的本机会话。')
+    }
+    store.linkPortableLocalConfiguration(localMachineId, directory, value)
+    for (const item of runtimes.values()) item.refreshTerminalNotesForOwner()
+    return store.portableLocalConfigurations(localMachineId).filter(item => item.kind !== 'notes' || !state.projectId)
+  })
+  ipcMain.handle(IpcChannels.focusDraftsInit, (event, entries: unknown, scanned: unknown) => {
+    if (!isManagerEvent(event) || !store || typeof scanned !== 'boolean' || !Array.isArray(entries) || entries.length > 10000 ||
+        !entries.every(entry => Array.isArray(entry) && validFocusDraftEntry(entry[0], entry[1]))) throw new Error('草稿数据不可用。')
+    return store.initializeFocusDrafts(entries, scanned)
+  })
+  ipcMain.handle(IpcChannels.focusDraftWrite, (event, key: unknown, value: unknown) => {
+    if (!isManagerEvent(event) || !store || !validFocusDraftEntry(key, value) || typeof value !== 'string') throw new Error('草稿数据不可用。')
+    store.writeFocusDraft(key, value)
+  })
 
   ipcMain.handle(IpcChannels.managerSessionsList, (event): ManagedSessionSummary[] =>
     fromManager(event) ? managedSessions() : []
@@ -1557,9 +1752,34 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IpcChannels.workspaceProjectsList, event => fromManager(event) ? store?.listWorkspaceProjects() ?? [] : [])
   ipcMain.handle(IpcChannels.workspaceProjectSave, (event, draft: unknown) => {
     if (!fromManager(event) || !store) throw new Error('工作区不可用。')
-    const project = store.saveWorkspaceProject(workspaceProjectDraft(draft))
+    const validated = workspaceProjectDraft(draft)
+    const previous = store.listWorkspaceProjects().find(item => item.id === validated.id)
+    const project = store.saveWorkspaceProject(validated)
+    if (portableWorkspace() && previous?.needsDirectory && project.directory) {
+      const originalDirectory = store.projectDirectoryReference(project.id)
+      for (const runtime of runtimes.values()) {
+        const session = runtime.summary()
+        if (session.projectId !== project.id || !session.needsLocalDirectory || runtime.runner.hasInFlightWork()) continue
+        const reference = runtime.portableLocalState()?.reference ?? ''
+        const directory = rebaseProjectDirectory(originalDirectory, reference, project.directory)
+        if (directory) runtime.bindPortableLocalDirectory(directory)
+      }
+    }
     broadcastWorkspaceProjects()
     return project
+  })
+  ipcMain.handle(IpcChannels.portableLocateSession, async (event, id: string): Promise<boolean> => {
+    if (!isManagerEvent(event) || !managerWindow || !portableWorkspace() || !store) return false
+    const runtime = runtimes.get(id)
+    if (!runtime?.summary().needsLocalDirectory) return false
+    const project = store.listWorkspaceProjects().find(item => item.id === runtime.summary().projectId)
+    const state = runtime.portableLocalState()
+    const resolved = state && store.resolveLocalDirectory('session', id, state.reference)
+    const result = await dialog.showOpenDialog(managerWindow, { title: '定位对话目录', defaultPath: resolved || project?.directory || homedir(),
+      properties: ['openDirectory'] })
+    if (result.canceled || !result.filePaths[0] || !isManagerEvent(event) || !runtime.summary().needsLocalDirectory || quitting) return false
+    runtime.bindPortableLocalDirectory(result.filePaths[0])
+    return true
   })
   ipcMain.handle(IpcChannels.workspaceProjectRemove, (event, id: string): boolean => {
     if (!fromManager(event) || !store || typeof id !== 'string') return false
@@ -1715,7 +1935,10 @@ function registerIpcHandlers(): void {
     const remaining = removePlatformAccount(store!, platformId, accountId)
     scheduledTasks?.removePlatformAccount(platformId, accountId)
     for (const item of runtimes.values()) item.releaseAccount(platformId, accountId)
-    try { await clearPlatformAccountPartition(platformId, accountId) }
+    try {
+      await clearPlatformAccountPartition(platformId, accountId)
+      if (portableWorkspace()) store?.setSetting(`portableHost:accountCleared:${platformId}:${accountId}`, '1')
+    }
     catch (error) { console.warn(`[${platformId}-accounts] failed to clear partition:`, error instanceof Error ? error.message : String(error)) }
     broadcastPlatformAccounts(platformId)
     return remaining
@@ -2096,19 +2319,25 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IpcChannels.scheduledTasksGet, (event, sessionId: string) => {
     const runtime = runtimeForEvent(event)
     if (!runtime || runtime.id !== sessionId || !scheduledTasks) throw new Error('当前工作区不可用，请重新打开定时任务。')
-    return scheduledTasks.store.snapshot(runtime.id)
+    return runtime.scheduledTasksSnapshot()
   })
   ipcMain.handle(IpcChannels.scheduledTaskSave, (event, draft: ScheduledTaskDraft) => {
     const runtime = runtimeForEvent(event)
     if (!runtime || !scheduledTasks) throw new Error('当前工作区不可用。')
     runtime.saveScheduledTask(draft)
-    return scheduledTasks.store.snapshot(runtime.id)
+    return runtime.scheduledTasksSnapshot()
   })
   ipcMain.handle(IpcChannels.scheduledTaskAction, (event, sessionId: string, id: string, action: ScheduledTaskAction, runId?: string) => {
     const runtime = runtimeForEvent(event)
     if (!runtime || runtime.id !== sessionId || !scheduledTasks) throw new Error('当前工作区不可用。')
     scheduledTasks.act(runtime.id, id, action, runId)
-    return scheduledTasks.store.snapshot(runtime.id)
+    return runtime.scheduledTasksSnapshot()
+  })
+  ipcMain.handle(IpcChannels.portableRebindSchedule, (event, id: string, startAfter?: number) => {
+    const runtime = runtimeForEvent(event)
+    if (!runtime || !scheduledTasks) throw new Error('当前工作区不可用。')
+    runtime.rebindScheduledTask(id, startAfter)
+    return runtime.scheduledTasksSnapshot()
   })
   ipcMain.handle(IpcChannels.backgroundTaskStop, async (event, sessionId: string, taskId: string): Promise<BackgroundTaskStopResult> => {
     const runtime = runtimeForEvent(event)
@@ -2662,7 +2891,7 @@ function registerIpcHandlers(): void {
 async function initializeApplication(): Promise<void> {
     for (const platform of CHAT_PLATFORMS) blockPlatformWebNotifications(platform)
     registerPdfAssetHandler()
-    await registerDesktopNotifications(await registerNotificationSound())
+    if (!portableWorkspace()) await registerDesktopNotifications(await registerNotificationSound())
     if (quitting) return
 
     if (appLogFile) {
@@ -2683,8 +2912,17 @@ async function initializeApplication(): Promise<void> {
       )
     }
 
-    const conversationStore = new ConversationStore(join(app.getPath('userData'), 'conversations.db'))
+    const portable = portableWorkspace()
+    const conversationStore = new ConversationStore(join(workspacePath(), 'conversations.db'), portable)
     store = conversationStore
+    if (portable) markPortableWorkspaceInitialized(portable)
+    for (const { platformId, accountId } of conversationStore.deletedPlatformAccounts()) {
+      if (!supportsPlatformAccounts(platformId) || !isPlatformAccountId(accountId) || accountId === DEFAULT_PLATFORM_ACCOUNT_ID) continue
+      try {
+        await clearPlatformAccountPartition(platformId, accountId)
+        conversationStore.setSetting(`portableHost:accountCleared:${platformId}:${accountId}`, '1')
+      } catch { console.warn('[portable] deleted account partition cleanup will be retried on the next startup') }
+    }
     for (const account of listPlatformAccounts(conversationStore, 'gemini')) {
       blockPlatformWebNotifications(platformForAccount('gemini', account.id))
     }
@@ -2696,7 +2934,10 @@ async function initializeApplication(): Promise<void> {
       verify: verifyQqMailConnection,
       send: sendQqMailNotification
     })
+    localMachineId = conversationStore.getSetting(SETTING_LOCAL_MACHINE_ID) || randomUUID()
+    if (!conversationStore.getSetting(SETTING_LOCAL_MACHINE_ID)) conversationStore.setSetting(SETTING_LOCAL_MACHINE_ID, localMachineId)
     scheduledTasks = new ScheduledTasks(conversationStore.scheduledTasks, {
+      machineId: portableWorkspace() ? localMachineId : undefined,
       ready: (task, run) => {
         const runtime = runtimes.get(task.owner.sessionId)
         return runtime ? runtime.scheduledTaskReady(task, run) : '等待原工作区恢复。'
@@ -2705,11 +2946,6 @@ async function initializeApplication(): Promise<void> {
       changed: sessionId => runtimes.get(sessionId)?.scheduledTasksChanged()
     })
     powerMonitor.on('resume', () => scheduledTasks?.wake())
-    localMachineId = conversationStore.getSetting(SETTING_LOCAL_MACHINE_ID) ?? ''
-    if (localMachineId === '') {
-      localMachineId = randomUUID()
-      conversationStore.setSetting(SETTING_LOCAL_MACHINE_ID, localMachineId)
-    }
 
     const purged = conversationStore.purgeInvalidIds(isConversationId)
     if (purged > 0) console.info(`[db] removed ${purged} non-conversation row(s)`)
@@ -2836,6 +3072,11 @@ async function initializeApplication(): Promise<void> {
 }
 
 async function startApplication(): Promise<void> {
+  if (process.platform === 'win32' && app.isPackaged && !portableWorkspace()) {
+    const release = acquireWorkspaceLock(join(workspacePath(), INSTALLED_WORKSPACE_LOCK))
+    // Retain this connection until all installation data handles have closed.
+    app.once('quit', release)
+  }
   if (isDev && process.env.WEB2TERM_RENDERER_DIAG === '1') {
     try {
       const root = app.getAppPath()
@@ -2854,7 +3095,7 @@ async function startApplication(): Promise<void> {
     }
   }
   if (quitting) return
-  settings = { ...settings, theme: readStartupTheme(join(app.getPath('userData'), 'conversations.db')) }
+  settings = { ...settings, theme: readStartupTheme(join(workspacePath(), 'conversations.db')) }
   applyAppTheme(settings.theme)
   await createSplashWindow()
   if (quitting) return
@@ -2866,7 +3107,9 @@ function handleStartupFailure(error: unknown): void {
   if (quitting) return
   quitting = true
   destroySplashWindow()
-  dialog.showErrorBox(`${APP_NAME} 启动失败`, error instanceof Error ? error.message : String(error))
+  const data = portableWorkspace()?.data
+  const message = error instanceof Error ? error.message : String(error)
+  dialog.showErrorBox(`${APP_NAME} 启动失败`, data ? `${data}\n\n${message}` : message)
   app.quit()
 }
 
@@ -2882,7 +3125,11 @@ if (!app.requestSingleInstanceLock()) {
   void app.whenReady().then(startApplication).catch(handleStartupFailure)
 }
 
-app.on('before-quit', () => {
+app.on('before-quit', (event) => {
+  if (portableImportBusy) {
+    event.preventDefault()
+    return
+  }
   quitting = true
   scheduledTasks?.dispose()
   desktopCoordinator.dispose()
@@ -2893,6 +3140,15 @@ app.on('before-quit', () => {
   for (const runtime of runtimes.values()) persistManagedSession(runtime)
   web2termConnection?.dispose()
   windowsAgent?.dispose()
+  if (portableWorkspace()) {
+    for (const contents of webContents.getAllWebContents()) {
+      if (contents.session.storagePath) portablePartitions.add(contents.session)
+    }
+    for (const partition of portablePartitions) {
+      try { partition.flushStorageData() }
+      catch { console.warn('[portable] a browser partition could not flush its local storage') }
+    }
+  }
 })
 
 app.on('will-quit', () => {

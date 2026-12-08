@@ -108,13 +108,19 @@ export interface BackgroundTaskStopResult {
  * An SSH or Web2Term task is observed again only once that same host or device is back.
  */
 export interface BackgroundTaskTargetDescriptor {
+  workspaceHostId?: string
   transport: BackgroundTask['transport']
   key: string
   label: string
   kind: 'windows' | 'posix'
   cwd: string
-  ssh?: { hostId: string; address: string }
+  ssh?: { hostId: string; address: string; endpoint?: string }
   web2term?: { agentId: string; deviceName: string; backendUrl: string; userId: string }
+}
+
+export function matchesBackgroundSshTarget(saved: NonNullable<BackgroundTaskTargetDescriptor['ssh']>,
+  current: NonNullable<BackgroundTaskTargetDescriptor['ssh']>): boolean {
+  return saved.hostId === current.hostId && saved.address === current.address && saved.endpoint === current.endpoint
 }
 
 /** One persisted task: its last known state, where it runs, and where its notifications go. */
@@ -144,7 +150,9 @@ export function parseStoredBackgroundTask(raw: string): StoredBackgroundTask | n
     if (owner.accountId !== undefined && (!text(owner.accountId, 64) || !owner.accountId)) return null
     if (!['local', 'ssh', 'web2term'].includes(target.transport) || !['windows', 'posix'].includes(target.kind) ||
       !text(target.key, 512) || !text(target.label, 500) || !text(target.cwd)) return null
-    if (target.transport === 'ssh' && (!target.ssh || !text(target.ssh.hostId, 512) || !text(target.ssh.address, 1024))) return null
+    if (target.workspaceHostId !== undefined && !text(target.workspaceHostId, 64)) return null
+    if (target.transport === 'ssh' && (!target.ssh || !text(target.ssh.hostId, 512) || !text(target.ssh.address, 1024) ||
+        (target.ssh.endpoint !== undefined && (!text(target.ssh.endpoint, 64) || !/^[a-f0-9]{64}$/.test(target.ssh.endpoint))))) return null
     if (target.transport === 'web2term' && (!target.web2term ||
       !['agentId', 'deviceName', 'backendUrl', 'userId'].every(key => text(target.web2term![key as keyof typeof target.web2term], 2048)))) return null
     if (!text(task.id, 128) || !text(task.name, 200) || !Number.isSafeInteger(task.pid) || task.transport !== target.transport ||

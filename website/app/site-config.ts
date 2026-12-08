@@ -6,6 +6,8 @@ export const PRODUCT_NAME = 'Web2Term'
 export const REPOSITORY_URL = 'https://github.com/naledao/Web2Term'
 export const LATEST_RELEASE_URL = `${REPOSITORY_URL}/releases/latest`
 export const WINDOWS_DOWNLOAD_URL = `${LATEST_RELEASE_URL}/download/Web2Term-Setup.exe`
+export const WINDOWS_PORTABLE_DOWNLOAD_URL = process.env.NEXT_PUBLIC_WINDOWS_PORTABLE_AVAILABLE === 'true'
+  ? `${LATEST_RELEASE_URL}/download/Web2Term-Portable-win-x64.zip` : null
 export const MACOS_DOWNLOAD_URL = `${LATEST_RELEASE_URL}/download/Web2Term.dmg`
 export const MACOS_INSTALLATION_GUIDE_URL = `${REPOSITORY_URL}/blob/main/build/macos-installation.md`
 export const LINUX_AGENT_DOWNLOAD_URL = `${LATEST_RELEASE_URL}/download/web2term-linux-amd64`

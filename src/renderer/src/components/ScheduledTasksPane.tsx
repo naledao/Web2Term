@@ -28,6 +28,8 @@ export default function ScheduledTasksPane({ owner, visible }: { owner: Conversa
   const [prompt, setPrompt] = useState('')
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [deleteId, setDeleteId] = useState<string | null>(null)
+  const [rebindId, setRebindId] = useState<string | null>(null)
+  const [resumeAfter, setResumeAfter] = useState('')
   const locked = useRef(false)
   const scope = useRef({ active: true, owner: ownerKey(owner) })
   scope.current.owner = ownerKey(owner)
@@ -129,24 +131,40 @@ export default function ScheduledTasksPane({ owner, visible }: { owner: Conversa
       {!state && !error ? <p role="status" className="scheduled-tasks__notice">正在读取定时计划…</p> : null}
       <div className="scheduled-tasks__list">
         {state?.tasks.map(task => {
+          const foreign = state.foreignTaskIds?.includes(task.id)
+          const needsSshRebind = state.rebindSshTaskIds?.includes(task.id)
+          const needsRebind = foreign || needsSshRebind
           const runs = state.runs.filter(run => run.taskId === task.id)
           const latest = runs.find(run => run.kind === 'task')
           const outstanding = runs.some(run => run.kind === 'task' && ['pending', 'sending', 'needs-attention'].includes(run.status))
           const expanded = selectedId === task.id
           return <article className="scheduled-tasks__task" key={task.id}>
             <button type="button" className="scheduled-tasks__open" aria-expanded={expanded} onClick={() => setSelectedId(expanded ? null : task.id)}>
-              <span className="scheduled-tasks__title">{task.prompt.split('\n')[0].slice(0, 100)}{task.prompt.split('\n')[0].length > 100 ? '…' : ''}<span>{task.enabled ? '已启用' : '已暂停'}</span></span>
+              <span className="scheduled-tasks__title">{task.prompt.split('\n')[0].slice(0, 100)}{task.prompt.split('\n')[0].length > 100 ? '…' : ''}<span>{foreign ? '等待原主机' : needsSshRebind ? '待确认 SSH 目标' : task.enabled ? '已启用' : '已暂停'}</span></span>
               <span className="scheduled-tasks__meta">{scheduleLabel(task.schedule)}</span>
-              <span className="scheduled-tasks__meta">{task.enabled ? `下次：${formatTime(task.nextRunAt)}` : '恢复后重新计算下次时间'}</span>
+              <span className="scheduled-tasks__meta">{needsRebind ? '重新绑定后从下次触发开始' : task.enabled ? `下次：${formatTime(task.nextRunAt)}` : '恢复后重新计算下次时间'}</span>
               {latest ? <span className="scheduled-tasks__run-state" data-status={latest.status}>{STATUS[latest.status]} · {latest.message}</span> : null}
             </button>
             <div className="scheduled-tasks__actions">
-              <button type="button" disabled={busy} onClick={() => act(task, task.enabled ? 'pause' : 'resume')}>{task.enabled ? '暂停' : '恢复'}</button>
-              <button type="button" disabled={busy || !task.enabled || outstanding} title={outstanding ? '先处理已有运行' : '加入投递队列，不改变周期'} onClick={() => act(task, 'run')}>立即运行</button>
+              {needsRebind
+                ? <button type="button" disabled={busy || ownerKey(task.owner) !== ownerKey(owner)} onClick={() => { setRebindId(task.id); setResumeAfter('') }}>重新绑定…</button>
+                : <><button type="button" disabled={busy} onClick={() => act(task, task.enabled ? 'pause' : 'resume')}>{task.enabled ? '暂停' : '恢复'}</button>
+                  <button type="button" disabled={busy || !task.enabled || outstanding} title={outstanding ? '先处理已有运行' : '加入投递队列，不改变周期'} onClick={() => act(task, 'run')}>立即运行</button></>}
               <button type="button" disabled={busy} onClick={() => openEditor(task)}>编辑</button>
               {deleteId === task.id ? <><button type="button" className="scheduled-tasks__danger" disabled={busy} onClick={() => act(task, 'delete')}>确认删除</button><button type="button" disabled={busy} onClick={() => setDeleteId(null)}>取消</button></>
                 : <button type="button" disabled={busy} onClick={() => setDeleteId(task.id)}>删除</button>}
             </div>
+            {needsRebind && rebindId === task.id ? <div className="scheduled-tasks__detail">
+              <p>绑定到当前会话的执行目标。旧投递将取消，留空时从下次触发开始。</p>
+              <label>恢复时间（可选）<input type="datetime-local" value={resumeAfter} disabled={busy}
+                onChange={event => setResumeAfter(event.target.value)} /></label>
+              <div className="scheduled-tasks__actions">
+                <button type="button" disabled={busy} onClick={() => setRebindId(null)}>取消</button>
+                <button type="button" disabled={busy || ownerKey(task.owner) !== ownerKey(owner)} onClick={() => void operate(
+                  () => window.api.rebindPortableSchedule(task.id, resumeAfter ? new Date(resumeAfter).getTime() : undefined),
+                  () => setRebindId(null))}>确认绑定</button>
+              </div>
+            </div> : null}
             {expanded ? <div className="scheduled-tasks__detail">
               <p className="scheduled-tasks__full-prompt">{task.prompt}</p>
               <dl><dt>绑定对话</dt><dd>{task.owner.platformId} · {task.owner.conversationId}{ownerKey(task.owner) === ownerKey(owner) ? '（当前对话）' : ''}</dd>

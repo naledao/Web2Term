@@ -33,12 +33,13 @@ class Channel extends EventEmitter {
   close() { this.closed = true; this.emit('close') }
 }
 
-function fixture() {
+function fixture(target = () => ({ transport: 'ssh', hostId: 'remote-a', label: 'Test server', cwd: '/work' }), shellClass) {
   const requests = [], changes = []
   const timers = new Set(), exports = {}
   const dependencies = {
     'node:crypto': { randomUUID }, 'node:string_decoder': { StringDecoder },
-    './commands': {}, './shell': {}, './ssh-pty-transcript': transcript,
+    './commands': { summariseResult: () => ({ kind: 'notice', text: 'Done' }) },
+    './shell': { ConversationShell: shellClass }, './ssh-pty-transcript': transcript,
     './terminal-transcript-buffer': terminalTranscriptModule
   }
   compiled.runInNewContext({
@@ -48,7 +49,7 @@ function fixture() {
     clearTimeout(callback) { timers.delete(callback) }
   })
   const terminals = new exports.ExtraTerminals({
-    target: () => ({ transport: 'ssh', hostId: 'remote-a', label: 'Test server', cwd: '/work' }),
+    target,
     openSsh: (hostId, cwd, size) => new Promise(resolve => requests.push({ hostId, cwd, size, resolve })),
     sshHome: () => '/home/tester',
     onChanged: state => changes.push(plain(state))
@@ -65,6 +66,42 @@ function fixture() {
     }
   }
 }
+
+test('portable exit warnings include commands until their local shell returns a result', async () => {
+  let finish
+  class DeferredShell {
+    kind = 'windows'
+    label = 'Fixture shell'
+    cwd = '/selected'
+    run() { return new Promise(resolve => { finish = resolve }) }
+    dispose() {}
+  }
+  const f = fixture(() => ({ transport: 'local', cwd: '/selected' }), DeferredShell)
+  const { id } = f.terminals.create()
+  assert.deepEqual(plain(f.terminals.activeCommandTitles()), [])
+  const command = f.terminals.input(id, 'fixture')
+  assert.deepEqual(plain(f.terminals.activeCommandTitles()), ['终端 2'])
+  finish({ exitCode: 0 })
+  await command
+  assert.deepEqual(plain(f.terminals.activeCommandTitles()), [])
+  f.terminals.disposeAll()
+})
+
+test('SSH input remains unconfirmed until another recognizable prompt arrives', async () => {
+  const f = fixture()
+  const { id } = f.terminals.create()
+  const channel = await f.open(0)
+  channel.emit('data', Buffer.from('tester@host:/work$ '))
+  assert.deepEqual(plain(f.terminals.activeCommandTitles()), [])
+  await f.terminals.input(id, 'fixture')
+  channel.emit('data', Buffer.from('fixture\r\nPassword: '))
+  assert.deepEqual(plain(f.terminals.activeCommandTitles()), ['终端 2（SSH 命令待确认）'])
+  await f.terminals.interrupt(id)
+  assert.deepEqual(plain(f.terminals.activeCommandTitles()), ['终端 2（SSH 命令待确认）'])
+  channel.emit('data', Buffer.from('^C\r\ntester@host:/work$ '))
+  assert.deepEqual(plain(f.terminals.activeCommandTitles()), [])
+  f.terminals.disposeAll()
+})
 
 test('new SSH tabs display command echoes, split UTF-8 output and partial prompts separately', async () => {
   const f = fixture()

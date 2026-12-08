@@ -28,6 +28,8 @@ import { fileReadingPlatform } from '@shared/types'
 import FocusSkillIcon from './FocusSkillIcon'
 import FocusMessageSkills from './FocusMessageSkills'
 import { FOCUS_SKILLS, focusSkillQuery, validFocusToolSkills, focusSkillUnavailable } from '@shared/focus-skills'
+import { FOCUS_DRAFT_PREFIX, FOCUS_SKILLS_PREFIX } from '@shared/focus-drafts'
+import { readFocusDraft, writeFocusDraft } from '../focus-drafts'
 import type { FocusSkillId, FocusToolSkill } from '@shared/focus-skills'
 import type { ConversationToolsState } from '@shared/conversation-tools'
 import FocusCodeBlock, { FocusCodeThemeContext } from './FocusCodeBlock'
@@ -335,17 +337,16 @@ function encodeFile(file: File): Promise<FocusAttachmentInput> {
     reader.readAsDataURL(file)
   })
 }
-function draftKey(owner: FocusOwner): string { return 'focus-chat.draft.' + focusOwnerKey(owner) }
+function draftKey(owner: FocusOwner): string { return FOCUS_DRAFT_PREFIX + focusOwnerKey(owner) }
 function readSkillDraft(key: string): FocusToolSkill[] {
-  try { const value: unknown = JSON.parse(localStorage.getItem('focus-chat.skills.' + key) || '[]'); return validFocusToolSkills(value) ? value : [] }
+  try { const value: unknown = JSON.parse(readFocusDraft(FOCUS_SKILLS_PREFIX + key) || '[]'); return validFocusToolSkills(value) ? value : [] }
   catch { return [] }
 }
 function saveSkillDraft(key: string, skills: FocusToolSkill[]): void {
-  try { if (skills.length) localStorage.setItem('focus-chat.skills.' + key, JSON.stringify(skills)); else localStorage.removeItem('focus-chat.skills.' + key) }
-  catch { /* Keep the current input's selection in memory. */ }
+  void writeFocusDraft(FOCUS_SKILLS_PREFIX + key, JSON.stringify(skills)).catch(error => console.error('[focus] skill draft persistence failed', error))
 }
 function readDraft(owner: FocusOwner): string {
-  try { return (localStorage.getItem(draftKey(owner)) || '').slice(0, 20000) } catch { return '' }
+  return readFocusDraft(draftKey(owner)).slice(0, 20000)
 }
 function executionNeedsAction(record: ExecutionRecord, delivery?: FocusDelivery): boolean {
   return ['pending', 'blocked', 'failed', 'timeout', 'interrupted'].includes(record.status) ||
@@ -1066,7 +1067,7 @@ function FocusChatView(props: Props): JSX.Element {
   const setDraftText = (text: string): void => {
     draftRef.current = text
     setDraft(text)
-    try { localStorage.setItem(draftKey(viewOwner), text) } catch { /* Keep the in-memory draft. */ }
+    void writeFocusDraft(draftKey(viewOwner), text).catch(error => console.error('[focus] draft persistence failed', error))
   }
   /** Hands an unsent queued message back to the composer, after anything the user typed since. */
   const restoreQueuedDraft = (text: string, skills: FocusToolSkill[], files: DraftFile[]): void => {
@@ -1207,7 +1208,7 @@ function FocusChatView(props: Props): JSX.Element {
     if (sourceDraft.trim() && !draftRef.current) {
       setDraftText(sourceDraft)
       setSkillCaret(sourceDraft.length)
-      try { localStorage.removeItem(draftKey(sourceViewOwner)) } catch { /* Optional cleanup. */ }
+      void writeFocusDraft(draftKey(sourceViewOwner), '').catch(error => console.error('[focus] source draft cleanup failed', error))
     }
     const sourceSkills = readSkillDraft(sourceViewKey)
     if (sourceSkills.length && !selectedSkills.length) {
@@ -1280,8 +1281,10 @@ function FocusChatView(props: Props): JSX.Element {
         if (alive.current) setSelectedSkills([])
         const submittedIds = new Set(sourceFiles.map(item => item.id))
         saveFileDraft(viewOwnerKey, (fileDrafts.get(viewOwnerKey) ?? []).filter(item => !submittedIds.has(item.id)))
-        try { if (localStorage.getItem(draftKey(viewOwner)) === text) localStorage.removeItem(draftKey(viewOwner)) } catch { /* Optional draft persistence. */ }
         if (alive.current && draftRef.current === text) setDraftText('')
+        else if (readFocusDraft(draftKey(viewOwner)) === text) {
+          void writeFocusDraft(draftKey(viewOwner), '').catch(error => console.error('[focus] draft cleanup failed', error))
+        }
         if (alive.current) {
           filesRef.current = []
           setDraftFiles([])

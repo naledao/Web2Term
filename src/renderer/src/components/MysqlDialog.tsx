@@ -562,14 +562,17 @@ export default function MysqlDialog({ open, theme, onClose }: MysqlDialogProps):
       // user fixes the field reads as the fix not working.
       setError('')
       setTabs((current) =>
-        current.map((tab) =>
-          tab.kind === 'connection' && tab.key === activeKey
-            ? { ...tab, form: { ...tab.form, ...patch }, ddlExport: tab.ddlExport?.busy ? tab.ddlExport : undefined }
-            : tab
-        )
+        current.map((tab) => {
+          if (tab.kind !== 'connection' || tab.key !== activeKey) return tab
+          const form = { ...tab.form, ...patch }
+          if (state?.portable && (form.host !== tab.form.host || form.port !== tab.form.port || form.username !== tab.form.username)) {
+            form.password = ''
+          }
+          return { ...tab, form, ddlExport: tab.ddlExport?.busy ? tab.ddlExport : undefined }
+        })
       )
     },
-    [activeKey]
+    [activeKey, state?.portable]
   )
 
   /**
@@ -1631,7 +1634,7 @@ export default function MysqlDialog({ open, theme, onClose }: MysqlDialogProps):
                         value={activeForm.password}
                         spellCheck={false}
                         autoComplete="off"
-                        placeholder="留空则保留已保存的密码"
+                        placeholder={activeSaved?.needsAuthorization ? '需重新授权，请补录密码' : '留空则保留已保存的密码'}
                         onChange={(event) => updateForm({ password: event.target.value })}
                       />
                       <button

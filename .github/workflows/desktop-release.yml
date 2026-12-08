@@ -99,6 +99,9 @@ jobs:
       - name: Build Windows installer
         run: npm run dist:win
 
+      - name: Package Windows portable ZIP
+        run: npm run pack:portable
+
       - name: Check packaged Windows helper
         shell: pwsh
         run: |
@@ -127,6 +130,15 @@ jobs:
             release/Web2Term-Setup-${{ needs.prepare-release.outputs.version }}.exe.blockmap
             release/Web2Term-Setup.exe
             release/latest.yml
+
+      - name: Upload Windows portable assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-portable-assets
+          if-no-files-found: error
+          path: |
+            release/Web2Term-Portable-win-x64-${{ needs.prepare-release.outputs.version }}.zip
+            release/Web2Term-Portable-win-x64.zip
 
   build-macos:
     needs: prepare-release
@@ -199,6 +211,13 @@ jobs:
           pattern: '*-release-assets'
           path: release-assets
           merge-multiple: true
+
+      - name: Include Windows portable assets after user acceptance
+        if: vars.WEB2TERM_PORTABLE_PUBLIC == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-portable-assets
+          path: release-assets
 
       - name: Create GitHub Release
         env:

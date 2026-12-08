@@ -20,13 +20,21 @@ const modern = join(root, 'Web2Term')
 const legacyProduct = join(root, 'GPT Web to Codex Terminal')
 const legacyPackage = join(root, 'gpt-web-to-codex-terminal')
 
-function configure({ packaged = true, existing = [] } = {}) {
+function configure({ packaged = true, existing = [], portable = false, platform = 'win32' } = {}) {
   const module = { exports: {} }
   const paths = new Map()
   const calls = []
+  const portableData = join('portable', 'Data')
+  const portableProfile = join(portableData, 'hosts', 'test-host', 'profile')
+  let selectedPortable = false
   const electron = { app: {
     isPackaged: packaged,
-    getPath(name) { assert.equal(name, 'appData'); return root },
+    getAppPath: () => join('application', 'resources', 'app.asar'),
+    getPath(name) {
+      if (name === 'userData') return paths.get(name)
+      assert.equal(name, 'appData')
+      return root
+    },
     setName(name) { calls.push(['name', name]) },
     setPath(name, path) {
       assert.deepEqual(calls[0], ['mkdir', path, true])
@@ -37,24 +45,38 @@ function configure({ packaged = true, existing = [] } = {}) {
   const modules = {
     electron,
     '../shared/app-identity': identity,
+    './portable-workspace': { openPortableWorkspace(executable) {
+      assert.equal(executable, join('portable', 'Web2Term.exe'))
+      selectedPortable = true
+      return { data: portableData, profile: portableProfile, workspace: join(portableData, 'workspace') }
+    } },
     'node:path': { join },
     'node:fs': {
       existsSync(path) { return existing.includes(path) },
+      readFileSync: () => JSON.stringify(portable ? { web2termDistribution: 'portable' } : {}),
       mkdirSync(path, options) { calls.push(['mkdir', path, options.recursive]) }
     }
   }
-  new Script(code).runInNewContext({ module, exports: module.exports, require(name) {
+  new Script(code).runInNewContext({ module, exports: module.exports, process: { platform, execPath: join('portable', 'Web2Term.exe') }, require(name) {
     assert.ok(Object.hasOwn(modules, name), `Unexpected dependency: ${name}`)
     return modules[name]
   } })
   module.exports.configureAppIdentity()
-  assert.deepEqual(calls[1], ['name', packaged ? 'Web2Term' : 'Web2Term (Development)'])
-  assert.equal(paths.get('sessionData'), paths.get('userData'), 'cookies and the database must share the selected profile')
+  assert.deepEqual(calls[1], ['name', selectedPortable ? 'Web2Term Portable' : packaged ? 'Web2Term' : 'Web2Term (Development)'])
+  assert.equal(paths.get('sessionData'), paths.get('userData'))
+  assert.equal(module.exports.workspacePath(), selectedPortable ? join(portableData, 'workspace') : paths.get('userData'))
   return paths.get('userData')
 }
 
 test('a fresh installation uses the Web2Term profile', () => {
   assert.equal(configure(), modern)
+})
+
+test('only a packaged Windows distribution marker selects an independent portable profile', () => {
+  const existing = [join(modern, 'conversations.db')]
+  assert.equal(configure({ portable: true, existing }), join('portable', 'Data', 'hosts', 'test-host', 'profile'))
+  assert.equal(configure({ portable: true, packaged: false, existing }), modern)
+  assert.equal(configure({ portable: true, platform: 'darwin', existing }), modern)
 })
 
 test('an existing Web2Term database takes precedence over legacy databases', () => {

@@ -11,6 +11,7 @@ import { WINDOWS_PATH_REFRESH_SCRIPT } from './shell-path'
 import { parsePowerShellExitDiagnostic, powerShellExitInitialize, powerShellExitStatus, powerShellExitException, powerShellExitReport } from './powershell-terminal'
 import type { PowerShellExitDiagnostic } from './powershell-terminal'
 import { bundledRipgrepPath, withRipgrepPath } from './bundled-ripgrep'
+import { realDirectory } from './portable-paths'
 import type { EnvironmentKind } from '../shared/types'
 
 /**
@@ -226,6 +227,8 @@ interface PendingRun {
 export interface ConversationShellOptions {
   /** Working directory restored across app restarts; invalid paths fall back to the home directory. */
   initialCwd?: string
+  /** The caller requires the selected directory when launching or restarting the shell. */
+  requireWorkingDirectory?: boolean
   /** Called with decoded output as it arrives, for live display. */
   onOutput?: (chunk: string) => void
   /** Called when the session process goes away unexpectedly. */
@@ -283,6 +286,10 @@ export class ConversationShell implements ExecutionShell {
 
   constructor(private readonly options: ConversationShellOptions = {}) {
     const initialCwd = options.initialCwd?.trim() ?? ''
+    if (options.requireWorkingDirectory) {
+      this.currentCwd = initialCwd
+      return
+    }
     try {
       if (initialCwd !== '' && statSync(initialCwd).isDirectory()) this.currentCwd = initialCwd
     } catch { /* A removed directory falls back to the user's home. */ }
@@ -315,6 +322,9 @@ export class ConversationShell implements ExecutionShell {
       return { output: '', exitCode: 0, timedOut: false, interrupted: false, rejected: false, sessionLost: false, cwd: this.currentCwd }
     }
 
+    if (this.options.requireWorkingDirectory && !this.alive && !realDirectory(this.currentCwd)) {
+      return this.reject('所选的本机目录已不可用，请重新定位目录。')
+    }
     const ready = await this.ensureSession()
     if (!ready || this.disposed) return this.reject(`无法启动 ${this.label} 会话。`)
     // Two callers can both await the same startup; only one may own stdin.

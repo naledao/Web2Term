@@ -210,6 +210,14 @@ export class SshManager {
   /** Stable across command-channel reopenings, new after every SSH reconnect. */
   get connectionKey(): object | null { return this.client }
 
+  get hasUnconfirmedPtyCommand(): boolean { return this.stream !== null && this.transcript.hasUnconfirmedCommand }
+
+  get connectionEndpoint(): Pick<SshTarget, 'hostId' | 'host' | 'port' | 'username'> | null {
+    const target = this.connectionTarget
+    if (!target) return null
+    return { hostId: target.hostId, host: target.host, port: target.port, username: target.username }
+  }
+
   /**
    * Open a separate command shell on the live connection for background task monitoring.
    */
@@ -466,9 +474,9 @@ export class SshManager {
       status: 'disconnected',
       attached: true,
       name: target.name,
-      target: `${target.host}:${target.port}`,
+      target: target.host ? `${target.host}:${target.port}` : '',
       hostId: target.hostId,
-      message: '已断开',
+      message: target.host ? '已断开' : '原 SSH 主机配置已移除，请重新选择主机。',
       lines: []
     }
     this.emit()

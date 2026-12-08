@@ -3,6 +3,7 @@ import { focusOwnerAccountId } from '../shared/focus-chat'
 import type { AccountPlatformId } from '../shared/platform-accounts'
 import { parseScheduledTaskRequest, scheduleLabel } from '../shared/scheduled-tasks'
 import type { ScheduledTask, ScheduledTaskAction, ScheduledTaskDraft, ScheduledTaskManagementRequest, ScheduledTaskRequest, ScheduledTaskRun, ScheduledTaskTarget } from '../shared/scheduled-tasks'
+import { needsScheduledSshRebind } from './scheduled-task-target'
 import type { ConversationToolsOwner } from '../shared/conversation-tools'
 import { dueScheduledTime, nextScheduledTime } from './scheduled-task-time'
 import { ScheduledTaskStore } from './scheduled-task-store'
@@ -13,6 +14,7 @@ export interface ScheduledDelivery {
   message?: string
 }
 export interface ScheduledTasksDeps {
+  machineId?: string
   ready(task: ScheduledTask, run: ScheduledTaskRun): string | null
   send(task: ScheduledTask, run: ScheduledTaskRun, signal: AbortSignal): Promise<ScheduledDelivery>
   changed(sessionId: string): void
@@ -29,12 +31,13 @@ export class ScheduledTasks {
   private readonly sending = new Map<string, AbortController>()
   constructor(readonly store: ScheduledTaskStore, private readonly deps: ScheduledTasksDeps) {}
   private now(): number { return this.deps.now?.() ?? Date.now() }
+  snapshot(sessionId: string): ReturnType<ScheduledTaskStore['snapshot']> { return this.store.snapshot(sessionId, this.deps.machineId) }
 
   start(): void {
     if (this.started) return
     // A process exit during web submission cannot prove that the remote site rejected it.
     for (;;) {
-      const runs = this.store.runs('sending')
+      const runs = this.store.runs('sending', this.deps.machineId)
       if (!runs.length) break
       for (const run of runs) this.updateRun(run, 'needs-attention', '软件在投递期间退出，是否已发送需要核对原对话；不会自动重发。')
     }
@@ -62,8 +65,8 @@ export class ScheduledTasks {
   }
   private planNext(): void {
     if (!this.started) return
-    const next = this.store.nextTime()
-    const pending = this.store.runs('pending').length > 0
+    const next = this.store.nextTime(this.deps.machineId)
+    const pending = this.store.runs('pending', this.deps.machineId).length > 0
     this.arm(this.wakeAgain ? 1 : Math.min(60_000, pending ? 10_000 : 60_000, next === null ? 60_000 : Math.max(1, next - this.now())))
     this.wakeAgain = false
   }
@@ -154,6 +157,9 @@ export class ScheduledTasks {
   }
   act(sessionId: string, id: string, action: ScheduledTaskAction, runId?: string): void {
     const task = this.owned(sessionId, id), now = this.now()
+    if (this.deps.machineId && task.target.machineId !== this.deps.machineId && (action === 'resume' || action === 'run')) {
+      throw new Error('请先将计划绑定到此电脑的执行目标。')
+    }
     if (action === 'skip' || action === 'confirm-sent') {
       const run = runId ? this.store.run(runId) : undefined
       if (!run || run.taskId !== id || run.status !== 'needs-attention') throw new Error('这次运行已变化，请刷新后重试。')
@@ -171,6 +177,28 @@ export class ScheduledTasks {
     } else if (action === 'resume') {
       if (!task.enabled) this.store.save({ ...task, enabled: true, nextRunAt: nextScheduledTime(task.schedule, now), updatedAt: now })
     } else throw new Error('定时任务操作无效。')
+    this.deps.changed(sessionId); this.wake()
+  }
+  rebind(sessionId: string, id: string, target: ScheduledTaskTarget, startAfter?: number): void {
+    const task = this.owned(sessionId, id), now = this.now()
+    if (!this.deps.machineId || target.machineId !== this.deps.machineId ||
+        (task.target.machineId === target.machineId && !needsScheduledSshRebind(task.target, target))) {
+      throw new Error('定时计划已绑定当前执行目标。')
+    }
+    if ([...this.sending.keys()].some(runId => this.store.run(runId)?.taskId === id)) {
+      throw new Error('正在投递此计划，请等待投递结束后再重新绑定。')
+    }
+    if (startAfter !== undefined && (!Number.isSafeInteger(startAfter) || startAfter < now || startAfter > now + 365 * 86400000)) {
+      throw new Error('请选择未来一年内的恢复时间。')
+    }
+    const nextRunAt = nextScheduledTime(task.schedule, startAfter ?? now)
+    this.store.transaction(() => {
+      this.store.cancelPending(task.id, '执行目标已重新绑定，旧投递已取消。')
+      for (const run of this.store.taskRuns(task.id)) {
+        if (run.status === 'sending') this.store.saveRun({ ...run, status: 'needs-attention', message: '原主机的投递结果未确认，请核对原对话。' })
+      }
+      this.store.save({ ...task, target, enabled: true, revision: task.revision + 1, nextRunAt, updatedAt: now })
+    })
     this.deps.changed(sessionId); this.wake()
   }
   hasSendingPlatformAccount(platformId: AccountPlatformId, accountId: string): boolean {
@@ -213,7 +241,7 @@ export class ScheduledTasks {
     this.clearTimer(); this.pumping = true
     try {
       const now = this.now()
-      for (const task of this.store.due(now)) {
+      for (const task of this.store.due(now, this.deps.machineId)) {
         try {
           const due = dueScheduledTime(task.schedule, task.nextRunAt, now)
           this.store.transaction(() => {
@@ -231,7 +259,7 @@ export class ScheduledTasks {
         }
         this.deps.changed(task.owner.sessionId)
       }
-      const pending = this.store.runs('pending').sort((a, b) => Number(b.kind === 'receipt') - Number(a.kind === 'receipt') || a.createdAt - b.createdAt)
+      const pending = this.store.runs('pending', this.deps.machineId).sort((a, b) => Number(b.kind === 'receipt') - Number(a.kind === 'receipt') || a.createdAt - b.createdAt)
       const sentSessions = new Set<string>()
       for (const run of pending) {
         if (!this.started) break

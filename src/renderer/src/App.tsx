@@ -335,6 +335,7 @@ function conversationMessagesEqual(left: ConversationMessage[], right: Conversat
 interface AppProps {
   sessionId: string
   sessionKind?: ManagedSessionSummary['kind']
+  portableHistory?: boolean
   project?: WorkspaceProject
   initialSshDialogOpen?: boolean
   /** Which chat platform this session is showing, from the main process's session list. */
@@ -384,8 +385,9 @@ function ConversationAttachmentImage({ attachment, onPreview }: { attachment: Co
     </>
   )
 }
-export default function App({ sessionId, sessionKind, project, initialSshDialogOpen = false, platformId = '', theme, globalModalOpen = false, onOpenWeb2termConnection, settings, accountStatus, onOpenSettings, onOpenLogin }: AppProps): JSX.Element {
-  const [chatView, setChatView] = useState<ChatView>(() => readChatView(sessionId, platformId))
+export default function App({ sessionId, sessionKind, project, portableHistory = false, initialSshDialogOpen = false, platformId = '', theme, globalModalOpen = false, onOpenWeb2termConnection, settings, accountStatus, onOpenSettings, onOpenLogin }: AppProps): JSX.Element {
+  const defaultView = portableHistory ? 'local' : settings?.defaultChatView ?? DEFAULT_CHAT_VIEW
+  const [chatView, setChatView] = useState<ChatView>(() => readChatView(sessionId, platformId, defaultView))
   const isFocusView = chatView === 'focus' && supportsFocusView(platformId)
   const placeholderToggle = chatView === 'local'
   // The app-drawn view fading out after a switch (see selectChatView); null when none is.
@@ -522,8 +524,8 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
   }, [sessionId, platformId])
   const [switchingPlatform, setSwitchingPlatform] = useState(false)
   useEffect(() => {
-    setChatView(readChatView(sessionId, platformId, settings?.defaultChatView ?? DEFAULT_CHAT_VIEW))
-  }, [sessionId, platformId, settings?.defaultChatView])
+    setChatView(readChatView(sessionId, platformId, defaultView))
+  }, [sessionId, platformId, defaultView])
   // Keep the opened instruction stable while the runner moves on to another command.
   const [commandPreview, setCommandPreview] = useState<{ command: string; description: string; language: CommandLanguage } | null>(null)
   const commandPreviewOpen = commandPreview !== null
@@ -612,10 +614,13 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
     password: '',
     proxy: ''
   })
-  const sshPasswordHostId = sshHosts.find((host) => host.id === sshDraft.id && host.hasPassword)?.id ?? null
+  const sshPasswordHostId = sshHosts.find(host => host.id === sshDraft.id && host.hasPassword &&
+    host.host === sshDraft.host.trim() && host.port === Number(sshDraft.port) &&
+    host.username === sshDraft.username.trim())?.id ?? null
   /** While an SSH transcript is on screen it replaces the local terminal. */
   const sshActive = ssh !== null && ssh.attached
   const web2termActive = sessionKind === 'web2term' || terminal?.transport?.kind === 'web2term'
+  const canEditTerminalDirectory = !web2termActive || terminal?.alive || terminal?.transport?.needsDirectory
   const remoteTerminal = sshActive || web2termActive
   const commandHistoryTarget = sshActive
     ? `ssh:${ssh.hostId || ssh.target}`
@@ -661,9 +666,10 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
 
   const conversationId = embed.conversationId
   const localOnlyConversationId = embed.localOnlyConversationId
+  const offlineConversation = embed.portableOfflineConversation
   useEffect(() => {
-    if (localOnlyConversationId) setChatView('local')
-  }, [localOnlyConversationId, sessionId])
+    if (localOnlyConversationId && !offlineConversation) setChatView('local')
+  }, [localOnlyConversationId, !!offlineConversation, sessionId])
   const [autonomousTaskState, setAutonomousTaskState] = useState<AutonomousTaskState | null>(null)
   const visibleAutonomousTask = autonomousTaskState?.sessionId === sessionId && autonomousTaskState.platformId === platformId &&
     autonomousTaskState.conversationId === conversationId ? autonomousTaskState : null
@@ -682,7 +688,7 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
     })
     return () => { cancelled = true; off() }
   }, [sessionId, platformId, conversationId])
-  const transcriptConversationId = (showLocalView ? localOnlyConversationId : undefined) ?? conversationId
+  const transcriptConversationId = (showLocalView || (showFocusView && offlineConversation) ? localOnlyConversationId : undefined) ?? conversationId
   const transcriptScrollKey = conversationScrollKey(sessionId, platformId, transcriptConversationId)
   const accountIds = useMemo<Record<AccountPlatformId, string>>(() => ({
     claude: embed.accountIds?.claude ?? embed.claudeAccountId ?? DEFAULT_PLATFORM_ACCOUNT_ID,
@@ -1488,7 +1494,13 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
     setSshBusy(true)
     try {
       // Resolves with `connecting`; the outcome arrives over onSshChanged.
-      setSsh(await window.api.connectSsh(draft))
+      const next = await window.api.connectSsh(draft)
+      if (next.status === 'error' && !next.hostId) {
+        setTerminalActionError(next.message)
+        setSshAdvancedOpen(true)
+        return
+      }
+      setSsh(next)
       setSshHosts(await window.api.listSshHosts())
       setSshDialogOpen(false)
     } catch {
@@ -1879,6 +1891,15 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
     setPlatformAccounts(current => ({ ...current, [targetPlatform]: accounts }))
   }, [focusOwner.platformId])
   const focusOriginal = useCallback(() => selectChatView('original'), [selectChatView])
+  const openSavedConversation = useCallback(() => {
+    const url = offlineConversation?.url
+    if (!url) return
+    void pageAction('打开原对话', async () => {
+      const result = await window.api.navigateEmbed(url)
+      if (result === 'ok') selectChatView('original')
+      return result
+    })
+  }, [offlineConversation?.url, pageAction, selectChatView])
   const focusOpenTerminal = useCallback(() => { setPanelTab('terminal'); setPanelCollapsed(false) }, [])
   const focusAttachment = useCallback((attachment: ConversationAttachment) =>
     <ConversationAttachmentImage key={attachment.id} attachment={attachment} onPreview={openImagePreview} />, [openImagePreview])
@@ -2425,10 +2446,11 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
           aria-labelledby={'chat-view-tab-' + (isFocusView ? 'focus' : placeholderToggle ? 'local' : 'original')}>
           {showFocusView ? (
             <div className={'stage__view' + (isFocusView ? '' : ' stage__view--leaving')}>
-            <FocusChatView key={accountScope ? transcriptScrollKey + ':' + accountScope : transcriptScrollKey}
-              owner={focusOwner} theme={theme} viewConversationId={embed.viewConversationId ?? conversationId}
-              visible={isFocusView && chatSurfaceVisible} messages={transcriptConversationId === conversationId ? conversationMessages : EMPTY_MESSAGES}
-              messagesReady={transcriptConversationId === conversationId && conversationMessagesReady}
+            <FocusChatView key={JSON.stringify([transcriptScrollKey, accountScope, !!offlineConversation])}
+              owner={focusOwner} theme={theme} viewConversationId={offlineConversation?.draftConversationId ?? embed.viewConversationId ?? conversationId}
+              visible={isFocusView && chatSurfaceVisible && !offlineConversation}
+              messages={offlineConversation || transcriptConversationId === conversationId ? conversationMessages : EMPTY_MESSAGES}
+              messagesReady={!!(offlineConversation || transcriptConversationId === conversationId) && conversationMessagesReady}
               dialogContainer={appContainer?.closest<HTMLElement>('.workspace') ?? appContainer}
               needsAnswer={!!pendingQuestion}
               taskRunning={taskRunning}
@@ -2458,7 +2480,11 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
             <div className={'stage__alternate-card' + (placeholderToggle ? '' : ' stage__alternate-card--leaving')} aria-label="会话摘要视图">
               <ConversationTranscript key={transcriptScrollKey}
                 scrollKey={conversationScrollKey(sessionId, platformId, localOnlyConversationId ?? embed.viewConversationId ?? conversationId)} ready={conversationMessagesReady}>
-                {localOnlyConversationId ? <p className="focus-chat__notice" role="status">临时对话已无法在网页中打开，可查看本地记录。</p> : null}
+                {offlineConversation ? <div className="focus-chat__notice">
+                  <span role="status">当前显示已保存的本地记录。打开网页时可能需要登录对应的模型账号。</span>
+                  {supportsFocusView(platformId) ? <button type="button" onClick={() => selectChatView('focus')}>编辑草稿</button> : null}
+                  {offlineConversation.url ? <button type="button" onClick={openSavedConversation}>打开原对话</button> : null}
+                </div> : localOnlyConversationId ? <p className="focus-chat__notice" role="status">临时对话已无法在网页中打开，可查看本地记录。</p> : null}
                 {!conversationMessagesReady ? (
                   <div className="conversation-transcript__empty">正在加载对话记录…</div>
                 ) : conversationMessages.length === 0 ? (
@@ -2949,10 +2975,10 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
                   />
                 </form>
               ) : (
-                <span className={!web2termActive || terminal?.alive ? 'terminal-pane__directory terminal-pane__directory--editable' : 'terminal-pane__directory'}
-                  title={[terminal?.cwd, !web2termActive || terminal?.alive ? '双击编辑目录' : ''].filter(Boolean).join('\n')}
+                <span className={canEditTerminalDirectory ? 'terminal-pane__directory terminal-pane__directory--editable' : 'terminal-pane__directory'}
+                  title={[terminal?.cwd, canEditTerminalDirectory ? '双击编辑目录' : ''].filter(Boolean).join('\n')}
                   onDoubleClick={() => {
-                    if (!web2termActive || terminal?.alive) setCwdDraft(terminal?.cwd ?? '')
+                    if (canEditTerminalDirectory) setCwdDraft(terminal?.cwd ?? '')
                   }}>
                   {terminal?.cwd || '等待确定工作目录…'}
                 </span>
@@ -2964,7 +2990,7 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
             triggerRef={terminalSwitchRef}
             visible={terminalVisible && chatSurfaceVisible}
             mode={sshActive ? 'ssh' : web2termActive ? 'web2term' : 'local'}
-            connected={sshActive ? ssh?.status === 'connected' : web2termActive ? Boolean(terminal?.alive) : true}
+            connected={sshActive ? ssh?.status === 'connected' : Boolean(canEditTerminalDirectory)}
             reconnecting={sshActive ? ssh?.status === 'connecting' : terminal?.transport?.status === 'connecting'}
             resetDisabled={web2termActive
               ? terminal?.transport?.status === 'connecting' || terminal?.transport?.status === 'closing'
@@ -3694,6 +3720,7 @@ ${record.command}`
                   </div>
                 </div>
 
+                {terminalActionError ? <p className="terminal-actions__error" role="alert">{terminalActionError}</p> : null}
                 <div className="ssh-connect__foot">
                   <Dialog.Close type="button" className="ssh-connect__cancel" disabled={sshBusy}>取消</Dialog.Close>
                   <button type="submit" className="ssh-connect__submit" disabled={sshBusy || sshDraft.host.trim() === '' || sshDraft.username.trim() === ''}>

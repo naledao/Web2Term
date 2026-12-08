@@ -199,10 +199,14 @@ export default function RedisDialog({ open, theme, onClose }: {
 
   const updateForm = (patch: Partial<ConnectionForm>): void => {
     setError('')
-    setTabs((current) => current.map((tab) => tab.key === activeKey ? {
-      ...tab, form: { ...tab.form, ...patch }, ...EMPTY_BROWSER,
-      database: patch.database ?? tab.database, testing: false, testRequest: 0, testResult: null
-    } : tab))
+    setTabs((current) => current.map((tab) => {
+      if (tab.key !== activeKey) return tab
+      const form = { ...tab.form, ...patch }
+      if (state?.portable && (form.host !== tab.form.host || form.port !== tab.form.port || form.username !== tab.form.username || form.tls !== tab.form.tls)) {
+        form.password = ''
+      }
+      return { ...tab, form, ...EMPTY_BROWSER, database: patch.database ?? tab.database, testing: false, testRequest: 0, testResult: null }
+    }))
   }
 
   const save = async (tab: ConnectionTab): Promise<void> => {
@@ -320,7 +324,9 @@ export default function RedisDialog({ open, theme, onClose }: {
                 <label className="mysql-page__field"><span className="mysql-page__label">用户名（ACL，可选）</span>
                   <input className="mysql-page__input" placeholder="留空使用默认用户" autoComplete="off" value={activeTab.form.username} onChange={(event) => updateForm({ username: event.currentTarget.value })} /></label>
                 <label className="mysql-page__field"><span className="mysql-page__label">密码</span><span className="mysql-page__password">
-                  <input className="mysql-page__input" type={reveal ? 'text' : 'password'} autoComplete="new-password" value={activeTab.form.password} onChange={(event) => updateForm({ password: event.currentTarget.value })} />
+                  <input className="mysql-page__input" type={reveal ? 'text' : 'password'} autoComplete="new-password"
+                    placeholder={activeSaved?.needsAuthorization ? '需重新授权，请补录密码' : undefined}
+                    value={activeTab.form.password} onChange={(event) => updateForm({ password: event.currentTarget.value })} />
                   <button type="button" className="mysql-page__reveal" onClick={() => setReveal((value) => !value)}>{reveal ? '隐藏' : '显示'}</button></span></label>
                 <label className="mysql-page__field"><span className="mysql-page__label">默认数据库编号</span>
                   <input className="mysql-page__input" type="number" min={0} step={1} value={activeTab.form.database} onChange={(event) => updateForm({ database: event.currentTarget.value })} /></label>

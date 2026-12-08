@@ -197,6 +197,22 @@ test('disconnect retains retry settings, while dismiss and restore forget old cr
   assert.equal(f.clients.length, 2)
 })
 
+test('a removed SSH host stays attached for history but has no connection endpoint', t => {
+  const f = fixture(t)
+  f.manager.connect(target)
+  assert.deepEqual({ ...f.manager.connectionEndpoint }, {
+    hostId: target.hostId, host: target.host, port: target.port, username: target.username
+  })
+  const state = f.manager.restoreAttachment({ hostId: 'removed-host', name: '原 SSH 主机', host: '', port: 0 })
+  assert.equal(state.attached, true)
+  assert.equal(state.hostId, 'removed-host')
+  assert.equal(state.remoteExec, false)
+  assert.match(state.message, /已移除/)
+  assert.equal(f.manager.connectionEndpoint, null)
+  assert.equal(f.manager.reconnect(), null)
+  assert.equal(f.clients.length, 1)
+})
+
 const runtimeSource = ts.createSourceFile('session-runtime.ts', readFileSync(new URL('../src/main/session-runtime.ts', import.meta.url), 'utf8'), ts.ScriptTarget.ES2022, true)
 const runtime = runtimeSource.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'SessionRuntime')
 const reconnect = runtime.members.find(node => node.name?.getText(runtimeSource) === 'reconnectSsh')

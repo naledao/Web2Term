@@ -22,7 +22,7 @@ new Script(ts.transpileModule(source, {
 }).outputText).runInNewContext({ exports, Buffer, queueMicrotask, clearTimeout, setTimeout,
   require: (name) => { assert.ok(name in dependencies, `Unexpected import ${name}`); return dependencies[name] }
 })
-const { Web2termShell, parseWeb2termBinding, restoreWeb2termSessions } = exports
+const { Web2termShell, parseWeb2termBinding, restorePortableWeb2termBinding, restoreWeb2termSessions, web2termHostId } = exports
 const DEVICE_A = '00000000-1234-5678-9abc-0123456789ab'
 const DEVICE_B = '00000001-1234-5678-9abc-0123456789ab'
 const binding = (patch = {}) => ({ agentId: DEVICE_A, deviceName: 'Fixture device', backendUrl: 'https://example.invalid', userId: 'owner', ...patch })
@@ -34,11 +34,84 @@ function connection(patch = {}) {
     connect(draft) { calls.push(draft); state.agentId = draft.agentId; state.status = 'connecting'; return state },
     terminals: {
       subscribe: () => () => {}, getState: () => ({ connectionId: 'route', sessions: [] }),
+      recordShellEvent() {},
       open() { throw new Error('No ready transport exists in this fixture') },
       close() { throw new Error('No terminal was opened in this fixture') }
     }
   }
 }
+
+test('a portable desktop restores only the backend, account and device it previously authorized', () => {
+  const original = binding()
+  const grant = web2termHostId(original)
+  for (const [target, authorization] of [
+    [original, null], [original, '1'], [binding({ agentId: DEVICE_B }), grant],
+    [binding({ userId: 'different-owner' }), grant], [binding({ backendUrl: 'https://different.invalid' }), grant]
+  ]) {
+    const relay = connection({ auth: { status: 'signed-in', backendUrl: target.backendUrl, user: { publicId: target.userId } } })
+    const shell = new Web2termShell(restorePortableWeb2termBinding(target, authorization), relay)
+    assert.equal(restoreWeb2termSessions(relay, [shell]), 0)
+    assert.equal(relay.calls.length, 0)
+  }
+  const relay = connection()
+  const renamed = binding({ deviceName: 'Renamed fixture' })
+  const allowed = new Web2termShell(restorePortableWeb2termBinding(renamed, grant), relay)
+  assert.equal(restoreWeb2termSessions(relay, [allowed]), 1)
+  assert.equal(relay.calls[0].agentId, DEVICE_A)
+})
+
+function startingPortableShell(relay, remote) {
+  const workspace = new Web2termShell(binding({ cwd: '/saved/project' }), relay, true)
+  const channel = {}
+  Object.assign(workspace, { enabled: true, sessionId: 'fixture', shell: remote, channel })
+  return { workspace, channel }
+}
+
+test('a missing remote directory keeps the portable session disconnected from command execution until explicitly located', async () => {
+  const relay = connection({ status: 'connected' })
+  const attempted = []
+  let located = false
+  const remote = { cwd: '/device/default', alive: true, running: false,
+    async cd(path) {
+      attempted.push(path)
+      if (located) this.cwd = path
+      return located
+    }
+  }
+  const { workspace, channel } = startingPortableShell(relay, remote)
+  let readyCount = 0
+  workspace.onReady = () => { readyCount += 1 }
+  await workspace.finishBootstrap(remote, channel)
+  assert.equal(workspace.alive, false)
+  assert.equal(workspace.transport.needsDirectory, true)
+  assert.equal(workspace.persistentBinding().cwd, '/saved/project')
+  assert.equal((await workspace.run('fixture')).rejected, true)
+  await workspace.locateDirectory('relative')
+  assert.deepEqual(attempted, ['/saved/project'])
+  assert.equal(readyCount, 0)
+
+  located = true
+  await workspace.locateDirectory('/selected/project')
+  assert.deepEqual(attempted, ['/saved/project', '/selected/project'])
+  assert.equal(workspace.alive, true)
+  assert.equal(workspace.transport.needsDirectory, undefined)
+  assert.equal(workspace.persistentBinding().cwd, '/selected/project')
+  assert.equal(readyCount, 1)
+})
+
+test('a late directory reply after changing accounts cannot replace the portable saved directory', async () => {
+  const relay = connection({ status: 'connected' })
+  let complete
+  const remote = { cwd: '/device/default', alive: true, cd() { return new Promise(resolve => { complete = resolve }) } }
+  const { workspace, channel } = startingPortableShell(relay, remote)
+  const bootstrap = workspace.finishBootstrap(remote, channel)
+  relay.state.auth.user.publicId = 'different-owner'
+  remote.cwd = '/different/project'
+  complete(true)
+  await bootstrap
+  assert.equal(workspace.alive, false)
+  assert.equal(workspace.persistentBinding().cwd, '/saved/project')
+})
 
 test('restores the visible device first and at most three of its sessions on one route', () => {
   const relay = connection()

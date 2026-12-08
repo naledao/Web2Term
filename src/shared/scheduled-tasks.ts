@@ -9,7 +9,14 @@ export type ScheduledTaskManagementRequest = { type: 'scheduled_task'; action: '
   | { type: 'scheduled_task'; action: 'update'; id: string; revision: number; schedule?: TaskSchedule; prompt?: string }
   | { type: 'scheduled_task'; action: 'delete'; id: string; revision: number }
 export type ScheduledTaskToolRequest = ScheduledTaskRequest | ScheduledTaskManagementRequest
-export interface ScheduledTaskTarget { machineId: string; transport: 'local' | 'ssh' | 'web2term'; key: string; cwd: string; label: string }
+export interface ScheduledTaskTarget {
+  machineId: string
+  transport: 'local' | 'ssh' | 'web2term'
+  key: string
+  cwd: string
+  label: string
+  sshEndpoint?: string
+}
 export interface ScheduledTask extends ScheduledTaskRequest {
   id: string
   owner: ConversationToolsOwner & { conversationId: string }
@@ -39,7 +46,12 @@ export interface ScheduledTaskRun {
   sentAt: number | null
   autonomousTaskId: string | null
 }
-export interface ScheduledTasksState { tasks: ScheduledTask[]; runs: ScheduledTaskRun[] }
+export interface ScheduledTasksState {
+  tasks: ScheduledTask[]
+  runs: ScheduledTaskRun[]
+  foreignTaskIds?: string[]
+  rebindSshTaskIds?: string[]
+}
 export interface ScheduledToolCall { messageId: string; rawJson: string; conversationId: string; pageEpoch: string; sourceSubmissionId?: string }
 export interface ScheduledTaskDraft {
   owner: ConversationToolsOwner

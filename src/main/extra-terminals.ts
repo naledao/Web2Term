@@ -14,7 +14,7 @@ const PTY_INPUT_LIMIT = 1024 * 1024
 
 /** What the session terminal is connected to when the user adds a terminal. */
 export type ExtraTerminalTarget =
-  | { transport: 'local'; cwd: string }
+  | { transport: 'local'; cwd: string; requireWorkingDirectory?: boolean }
   | { transport: 'ssh'; label: string; hostId: string; cwd: string }
   | { transport: 'web2term'; label: string; create: () => Web2termShell }
 
@@ -41,6 +41,7 @@ interface Entry {
   shell: ExecutionShell | null
   ssh: SshPty | null
   message: string
+  pendingCommands: number
   transcript: TerminalTranscriptBuffer
 }
 
@@ -65,12 +66,20 @@ export class ExtraTerminals {
     return { terminals: [...this.entries.values()].map(snapshot) }
   }
 
+  activeCommandTitles(): string[] {
+    return [...this.entries.values()].flatMap(entry => {
+      if (entry.pendingCommands > 0) return [entry.title]
+      if (entry.ssh?.channel && entry.ssh.transcript.hasUnconfirmedCommand) return [`${entry.title}（SSH 命令待确认）`]
+      return []
+    })
+  }
+
   create(): { state: ExtraTerminalsState; id: string } {
     const id = randomUUID()
     const target = this.options.target()
     const entry: Entry = {
       id, title: `终端 ${this.nextNumber}`, transport: target.transport, label: '', shell: null,
-      message: '', ssh: null, transcript: new TerminalTranscriptBuffer()
+      message: '', ssh: null, pendingCommands: 0, transcript: new TerminalTranscriptBuffer()
     }
     this.nextNumber += 1
     this.entries.set(id, entry)
@@ -78,6 +87,7 @@ export class ExtraTerminals {
     if (target.transport === 'local') {
       const shell: ConversationShell = new ConversationShell({
         initialCwd: target.cwd,
+        requireWorkingDirectory: target.requireWorkingDirectory,
         onOutput: (chunk) => this.appendOutput(id, chunk),
         onExit: () => {
           if (this.entries.get(id)?.shell !== shell) return
@@ -270,8 +280,13 @@ export class ExtraTerminals {
       this.appendLine(entry.id, { kind: 'error', text: entry.message || '终端未就绪，命令没有执行。' })
       return null
     }
-    const result = await shell.run(command)
-    return this.entries.get(entry.id) === entry ? result : null
+    entry.pendingCommands += 1
+    try {
+      const result = await shell.run(command)
+      return this.entries.get(entry.id) === entry ? result : null
+    } finally {
+      entry.pendingCommands -= 1
+    }
   }
 
   private appendLine(id: string, line: TerminalLine): void {

@@ -30,5 +30,6 @@ export function workspaceSessionOptions(kind: 'local' | 'ssh' | 'web2term', proj
   if (projectId === undefined || projectId === null) return { projectId: null, localCwd: '' }
   const project = typeof projectId === 'string' ? projects.find(item => item.id === projectId) : null
   if (!project) throw new Error('项目不存在，请重新选择。')
+  if (kind === 'local' && project.needsDirectory) throw new Error('请先定位项目目录。')
   return { projectId: project.id, localCwd: kind === 'local' ? workspaceDirectory(project.directory) : '' }
 }

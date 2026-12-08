@@ -14,6 +14,7 @@ export class SshPtyTranscript {
   private bufferTruncated = false
   private partial: TerminalLine | null = null
   private manualInputPending = false
+  private waitingForPrompt = false
   private bracketedPaste = false
   private ansiState: AnsiState = 'text'
   private pasteParameterMatched = 0
@@ -27,12 +28,15 @@ export class SshPtyTranscript {
     return this.transcript.snapshot()
   }
 
+  get hasUnconfirmedCommand(): boolean { return this.waitingForPrompt }
+
   resetStream(clearOutput = false): void {
     if (clearOutput) this.transcript.clear()
     this.buffer = ''
     this.bufferTruncated = false
     this.partial = null
     this.manualInputPending = false
+    this.waitingForPrompt = false
     this.bracketedPaste = false
     this.ansiState = 'text'
     this.pasteParameterMatched = 0
@@ -65,6 +69,7 @@ export class SshPtyTranscript {
     this.manualInputPending = payload.trim() !== ''
     try {
       write(payload.endsWith('\r') ? payload : `${payload}\r`)
+      if (normalized.trim()) this.waitingForPrompt = true
     } catch (error) {
       this.manualInputPending = false
       throw error
@@ -93,7 +98,7 @@ export class SshPtyTranscript {
 
     // Show password prompts before a newline. Only the remote echo is displayed.
     if (this.buffer === '') return
-    this.updatePromptCwd(this.buffer)
+    if (this.updatePromptCwd(this.buffer) && !this.bufferTruncated) this.waitingForPrompt = false
     const partial = this.transcript.append({ kind: 'output', text: this.buffer,
       ...(this.bufferTruncated ? { truncated: true } : {}) }, this.partial)
     this.partial = this.transcript.includes(partial) ? partial : null
@@ -175,7 +180,7 @@ export class SshPtyTranscript {
     return visible.join('')
   }
 
-  private updatePromptCwd(text: string): void {
+  private updatePromptCwd(text: string): boolean {
     const match = /:([~][^\s$#]*|[^\s:$#][^\s$#]*)[$#]\s*$/.exec(text.trim())
     if (match) {
       const path = match[1]
@@ -186,5 +191,6 @@ export class SshPtyTranscript {
         this.onPromptCwd(path)
       }
     }
+    return !!match
   }
 }

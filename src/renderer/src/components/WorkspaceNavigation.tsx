@@ -122,6 +122,7 @@ export default function WorkspaceNavigation({ sessions, projects, activeId, them
       <Actions label={`${item.title}的操作`} theme={theme}>
         {trigger => <>
           <Menu.Item onClick={() => rename(item)}>重命名</Menu.Item>
+          {item.needsLocalDirectory ? <Menu.Item onClick={() => void run(() => window.api.locatePortableSession(item.id).then(() => {}))}>定位对话目录…</Menu.Item> : null}
           <Menu.Item onClick={() => onMoveSession(item)}>移动到项目…</Menu.Item>
           {item.id !== activeId && item.hasLoadedChatPages &&
             <Menu.Item onClick={() => void run(() => window.api.unloadManagedSessionPages(item.id))}>释放网页内存</Menu.Item>}
@@ -151,7 +152,7 @@ export default function WorkspaceNavigation({ sessions, projects, activeId, them
       </div>
       {projects.map(project => <section className="workspace-navigation__project" key={project.id} onDragOver={dragOver} onDrop={event => drop(event, project.id)}>
         <div className="workspace-navigation__project-head">
-          <button type="button" className="workspace-navigation__folder" title={project.directory ? `${project.name}\n${project.directory}` : `${project.name}\n默认目录`}
+          <button type="button" className="workspace-navigation__folder" title={project.needsDirectory ? '待定位项目目录' : project.directory ? `${project.name}\n${project.directory}` : `${project.name}\n默认目录`}
             aria-expanded={!collapsed[project.id]} aria-controls={`workspace-project-${project.id}`}
             onClick={() => setCollapsed(current => ({ ...current, [project.id]: !current[project.id] }))}>
             <Icon kind={collapsed[project.id] ? 'folder' : 'open'} /><span className="workspace-navigation__title">{project.name}</span>
@@ -161,7 +162,7 @@ export default function WorkspaceNavigation({ sessions, projects, activeId, them
           <Actions label={`${project.name}的项目操作`} theme={theme}>
             {trigger => <>
               <Menu.Item disabled={creating} onClick={() => onNewChat(project.id)}>新建对话</Menu.Item>
-              <Menu.Item onClick={() => onEditProject(project)}>编辑项目…</Menu.Item>
+              <Menu.Item onClick={() => onEditProject(project)}>{project.needsDirectory ? '定位项目目录…' : '编辑项目…'}</Menu.Item>
               <Menu.Item className="is-danger" onClick={() => onRemoveProject(project, trigger.current)}>移除项目…</Menu.Item>
             </>}
           </Actions>

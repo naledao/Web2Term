@@ -19,6 +19,7 @@ const ended = (task: BackgroundTask): boolean => ['completed', 'failed', 'exited
 
 /** Captured before the startup command runs; never follows a later host switch. */
 export interface BackgroundTaskTarget {
+  waitingForHost?: boolean
   key: string
   label: string
   transport: BackgroundTask['transport']
@@ -247,6 +248,7 @@ export class BackgroundTasks {
     if (this.disposed) return { ok: false, message: '后台任务观察已关闭。' }
     const entry = [...this.entries.values()].find(item => item.task.id === id)
     if (!entry) return { ok: false, message: '后台任务不存在。' }
+    if (entry.target.waitingForHost) return { ok: false, message: '等待原主机。' }
     const pending = this.stops.get(id)
     if (pending) return pending
     const operation = this.onTarget(entry.target.key, () => this.stopOnce(entry))
@@ -329,18 +331,20 @@ export class BackgroundTasks {
     for (const stored of items) {
       const key = JSON.stringify([stored.target.key, stored.messageId, stored.task.pid, stored.task.logPath])
       if (this.entries.has(key)) continue
-      const task: BackgroundTask = stored.settled ? { ...stored.task }
+      const restoredTarget = target(stored.target)
+      const waiting = restoredTarget.waitingForHost && !stored.settled
+      const task: BackgroundTask = waiting ? { ...stored.task, status: 'unknown', message: '等待原主机。' }
+        : stored.settled ? { ...stored.task }
         : { ...stored.task, status: 'checking', message: '软件重启后正在恢复观察…', output: '', errorOutput: '' }
-      if (!stored.settled && !task.startup && task.backgroundOptions?.kind !== 'job') {
+      if (!waiting && !stored.settled && !task.startup && task.backgroundOptions?.kind !== 'job') {
         if (!task.backgroundOptions && inferBackgroundService(task.command)) task.backgroundOptions = { kind: 'service' }
         // Old records get a fresh bounded observation period, keeping the original PID identity.
         task.startup = initialBackgroundStartup(Date.now(), task.backgroundOptions)
       }
-      const restoredTarget = target(stored.target)
       this.entries.set(key, { task, target: restoredTarget, identity: stored.identity, stdoutStamp: '', stderrStamp: '',
-        finalRead: false, settled: stored.settled, onSettled: onSettled(stored), messageId: stored.messageId, owner: stored.owner,
+        finalRead: false, settled: stored.settled || !!waiting, onSettled: onSettled(stored), messageId: stored.messageId, owner: stored.owner,
         onStartup: this.captureStartup?.(stored.owner, restoredTarget) })
-      resumed ||= !stored.settled
+      resumed ||= !stored.settled && !waiting
     }
     this.onChanged(this.getState())
     if (resumed) void this.poll()

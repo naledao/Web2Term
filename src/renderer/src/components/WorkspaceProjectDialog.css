@@ -15,3 +15,7 @@
 .workspace-project-dialog__error { margin: 12px 0 0; color: var(--danger); font-size: 12px; overflow-wrap: anywhere; }
 .workspace-project-dialog__footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 24px; }
 .workspace-project-dialog .is-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.workspace-recovery__items { display: grid; gap: 6px; max-block-size: min(45vh, 24rem); overflow-y: auto; padding: 0; list-style: none; }
+.workspace-recovery__items li { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.workspace-recovery__items span { min-width: 0; overflow-wrap: anywhere; }
+.workspace-recovery__items button { flex: none; }

@@ -9,9 +9,13 @@ import type { ComputerActionUpdate, ComputerActionRecord } from '../shared/compu
 import { insertComputerAction, writeComputerAction } from './computer-action-storage'
 import { recoverInterruptedComputerActions } from './computer-recovery'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, extname, join } from 'node:path'
-import { nativeImage } from 'electron'
+import { nativeImage, safeStorage } from 'electron'
+import { isPortableDirectoryReference, portableDirectoryReference, resolvePortableDirectory } from './portable-paths'
+import { isPortableHostSetting, isPortableProxySetting, portableCredentialTargetKey, portableNacosPublicUrl, portableSshEndpointKey } from './portable-settings'
+import type { PortableWorkspace } from './portable-workspace'
+import type { PortableLocalConfiguration } from '../shared/portable-workspace'
 import { parseReadFilesRequest } from '../shared/file-requests'
 import { parseBackgroundOptions } from '../shared/background-tasks'
 import type { BackgroundCommandOptions } from '../shared/background-tasks'
@@ -348,6 +352,17 @@ CREATE TABLE IF NOT EXISTS settings (
   value TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS focus_drafts (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS deleted_platform_accounts (
+  platform_id TEXT NOT NULL,
+  account_id TEXT NOT NULL,
+  PRIMARY KEY (platform_id, account_id)
+);
+
 -- SSH targets. The password never lands here in the clear: the secret column
 -- holds base64 of Electron's safeStorage ciphertext (DPAPI-backed on Windows),
 -- or an empty string when no password is stored.
@@ -554,22 +569,32 @@ export class ConversationStore {
   readonly scheduledTasks: ScheduledTaskStore
   private readonly attachmentsDir: string
 
-  constructor(filePath: string) {
+  constructor(filePath: string, private readonly portable?: Pick<PortableWorkspace, 'root' | 'hostDatabase'>, migrationOnly = false) {
     // userData exists once Electron is ready, but be defensive on first run.
     mkdirSync(dirname(filePath), { recursive: true })
     this.attachmentsDir = join(dirname(filePath), 'attachments')
     mkdirSync(this.attachmentsDir, { recursive: true })
     this.db = new DatabaseSync(filePath)
-    this.db.exec('PRAGMA journal_mode = WAL;')
-    this.db.exec(SCHEMA)
-    this.contextUsage = new ContextUsageStore(this.db)
-    this.scheduledTasks = new ScheduledTaskStore(this.db)
-    this.migrate()
-    const computerInterrupted = recoverInterruptedComputerActions(this.db)
-    if (computerInterrupted > 0) console.info(`[db] recovered ${computerInterrupted} interrupted computer action(s) from the previous run`)
-    const interrupted = recoverInterruptedExecutions(this.db)
-    if (interrupted > 0) console.info(`[db] recovered ${interrupted} interrupted execution(s) from the previous run`)
-    this.removeDuplicateMessageAttachments()
+    try {
+      if (portable) {
+        this.db.prepare('ATTACH DATABASE ? AS host').run(portable.hostDatabase)
+        this.db.exec('CREATE TABLE IF NOT EXISTS host.settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
+      }
+      this.db.exec('PRAGMA journal_mode = WAL;')
+      this.db.exec(SCHEMA)
+      this.contextUsage = new ContextUsageStore(this.db)
+      this.scheduledTasks = new ScheduledTaskStore(this.db)
+      this.migrate()
+      if (migrationOnly) return
+      const computerInterrupted = recoverInterruptedComputerActions(this.db)
+      if (computerInterrupted > 0) console.info(`[db] recovered ${computerInterrupted} interrupted computer action(s) from the previous run`)
+      const interrupted = recoverInterruptedExecutions(this.db)
+      if (interrupted > 0) console.info(`[db] recovered ${interrupted} interrupted execution(s) from the previous run`)
+      this.removeDuplicateMessageAttachments()
+    } catch (error) {
+      this.db.close()
+      throw error
+    }
   }
 
   /**
@@ -931,10 +956,12 @@ export class ConversationStore {
                 p.path AS project_path
            FROM conversations c
            LEFT JOIN projects p ON p.id = c.project_id
-          WHERE (? IS NULL OR (p.machine_scope = ? AND p.host_id = ?))
+          WHERE (? IS NULL OR (p.machine_scope = ? AND (? IS NULL OR p.host_id = ?))
+            OR (? = 1 AND c.project_id IS NULL))
           ORDER BY c.updated_at DESC`
       )
-      .all(machineScope ?? null, machineScope ?? null, hostId ?? '') as unknown as ConversationRow[]
+      .all(machineScope ?? null, machineScope ?? null, this.portable ? hostId ?? null : hostId ?? '', hostId ?? '',
+        Number(!!this.portable && machineScope === 'local' && hostId === undefined)) as unknown as ConversationRow[]
 
     return rows.map((row) => ({
       id: row.id,
@@ -1101,6 +1128,7 @@ export class ConversationStore {
         record.backgroundOptions ? JSON.stringify(record.backgroundOptions) : null,
         record.taskContext === undefined ? null : JSON.stringify(record.taskContext)
       )
+    if (this.portable) this.setSetting(`executionHost:${record.messageId}`, this.getSetting('localMachineId') ?? '')
     this.touchExecutions(record.conversationId)
     return true
   }
@@ -1555,11 +1583,11 @@ export class ConversationStore {
   /* ---------------- ssh hosts ---------------- */
 
   /** The stored ciphertext, or '' when none. Never sent to the renderer. */
-  getSshSecret(id: string): string {
-    const row = this.db.prepare('SELECT secret FROM ssh_hosts WHERE id = ?').get(id) as
-      | { secret: string }
-      | undefined
-    return row ? row.secret : ''
+  getSshSecret(id: string, endpoint?: Pick<SshHost, 'host' | 'port' | 'username'>): string {
+    const row = this.db.prepare('SELECT host, port, username, secret FROM ssh_hosts WHERE id = ?').get(id) as
+      | (Pick<SshHost, 'host' | 'port' | 'username'> & { secret: string }) | undefined
+    if (!row) return ''
+    return this.portable ? this.getSetting(`credential:ssh:${portableSshEndpointKey(id, endpoint ?? row)}`) ?? '' : row.secret
   }
 
   upsertSshHost(host: {
@@ -1572,6 +1600,12 @@ export class ConversationStore {
     secret: string
   }): void {
     const now = Date.now()
+    if (this.portable) {
+      const endpoint = portableSshEndpointKey(host.id, host)
+      const values: Record<string, string> = { [`credential:ssh-proxy:${endpoint}`]: host.proxy }
+      if (host.secret) values[`credential:ssh:${endpoint}`] = host.secret
+      this.setSettings(values)
+    }
     this.db
       .prepare(
         `INSERT INTO ssh_hosts (id, name, host, port, username, proxy, secret, created_at, updated_at)
@@ -1593,8 +1627,8 @@ export class ConversationStore {
         host.host,
         host.port,
         host.username,
-        host.proxy,
-        host.secret,
+        this.portable ? '' : host.proxy,
+        this.portable ? '' : host.secret,
         now,
         now
       )
@@ -1617,16 +1651,19 @@ export class ConversationStore {
       updated_at: number
     }>
 
-    return rows.map((row) => ({
-      id: row.id,
-      name: row.name,
-      host: row.host,
-      port: row.port,
-      username: row.username,
-      proxy: row.proxy,
-      hasPassword: row.secret !== '',
-      updatedAt: row.updated_at
-    }))
+    return rows.map((row) => {
+      const endpoint = this.portable ? portableSshEndpointKey(row.id, row) : null
+      return {
+        id: row.id,
+        name: row.name,
+        host: row.host,
+        port: row.port,
+        username: row.username,
+        proxy: endpoint ? this.getSetting(`credential:ssh-proxy:${endpoint}`) ?? '' : row.proxy,
+        hasPassword: endpoint ? !!this.getSetting(`credential:ssh:${endpoint}`) : row.secret !== '',
+        updatedAt: row.updated_at
+      }
+    })
   }
 
   removeSshHost(id: string): void {
@@ -1638,7 +1675,7 @@ export class ConversationStore {
 
   /** Null identifies an unset directory; an explicitly cleared note remains an empty row. */
   getDirectoryNote(scope: 'local' | 'ssh', hostId: string, directory: string): string | null {
-    const key = normalizeTerminalNotesDirectory(scope, directory)
+    const key = this.directoryNoteKey(scope, directory)
     if (!hostId || !key) return null
     const row = this.db.prepare('SELECT note FROM terminal_directory_notes WHERE machine_scope = ? AND host_id = ? AND directory_key = ?')
       .get(scope, hostId, key) as { note: string } | undefined
@@ -1646,12 +1683,74 @@ export class ConversationStore {
   }
 
   setDirectoryNote(scope: 'local' | 'ssh', hostId: string, directory: string, note: string): void {
-    const key = normalizeTerminalNotesDirectory(scope, directory)
+    const key = this.directoryNoteKey(scope, directory)
     if (!hostId || !key) throw new Error('当前机器或工作目录尚未确定，无法保存说明。')
     this.db.prepare(`INSERT INTO terminal_directory_notes (machine_scope, host_id, directory_key, note, updated_at)
       VALUES (?, ?, ?, ?, ?) ON CONFLICT(machine_scope, host_id, directory_key)
       DO UPDATE SET note = excluded.note, updated_at = excluded.updated_at`)
       .run(scope, hostId, key, note, Date.now())
+  }
+
+  directoryNoteKey(scope: 'local' | 'ssh', path: string): string {
+    if (scope !== 'local' || !this.portable) return normalizeTerminalNotesDirectory(scope, path)
+    const reference = path.startsWith('portable:') ? path : this.localDirectoryReference(path)
+    return reference.startsWith('portable:') ? reference.toLowerCase() : normalizeTerminalNotesDirectory(scope, reference)
+  }
+
+  localNoteOrigin(hostId: string, directory: string): { hostId: string; directoryKey: string } {
+    const directoryKey = this.directoryNoteKey('local', directory)
+    const raw = this.portable && directoryKey && this.getSetting(`portableHost:noteOrigin:${directoryKey}`)
+    return raw ? JSON.parse(raw) as { hostId: string; directoryKey: string } : { hostId, directoryKey }
+  }
+
+  portableLocalConfigurations(machineId: string): PortableLocalConfiguration[] {
+    if (!this.portable) return []
+    const notes = this.db.prepare(`SELECT directory_key AS id, host_id AS hostId, directory_key AS label
+      FROM terminal_directory_notes WHERE machine_scope='local' AND host_id<>? ORDER BY updated_at DESC`).all(machineId)
+      .map(row => ({ kind: 'notes' as const, id: String(row.id), hostId: String(row.hostId), label: String(row.label) }))
+    const connections = (['mysql', 'redis', 'nacos'] as const).flatMap(kind => this.db.prepare(`SELECT id, host_id AS hostId,
+      coalesce(nullif(name,''), ${kind === 'nacos' ? 'url' : 'host'}) AS label
+      FROM ${kind}_connections WHERE machine_scope='local' AND host_id<>? ORDER BY updated_at DESC`).all(machineId)
+      .map(row => ({ kind, id: String(row.id), hostId: String(row.hostId), label: String(row.label) }))
+      .filter(row => !this.getSetting(`portableHost:localConfig:${kind}:${row.id}`)))
+    return [...notes, ...connections]
+  }
+
+  linkPortableLocalConfiguration(machineId: string, directory: string, value: PortableLocalConfiguration): void {
+    const source = this.portableLocalConfigurations(machineId).find(item =>
+      item.kind === value.kind && item.id === value.id && item.hostId === value.hostId)
+    if (!source) throw new Error('原配置已变化，请重新选择。')
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      if (source.kind === 'notes') {
+        const directoryKey = this.directoryNoteKey('local', directory)
+        if (!directoryKey || this.getDirectoryNote('local', machineId, directoryKey) !== null ||
+            this.getSetting(`portableHost:noteOrigin:${directoryKey}`)) {
+          throw new Error('此目录已有说明，请在补充说明面板中查看。')
+        }
+        this.setSetting(`portableHost:noteOrigin:${directoryKey}`, JSON.stringify({ hostId: source.hostId, directoryKey: source.id }))
+      } else {
+        const id = randomUUID()
+        const table = `${source.kind}_connections`
+        const columns = this.db.prepare(`PRAGMA table_info(${table})`).all().map(row => String(row.name))
+        const values = columns.map(name => {
+          if (name === 'id' || name === 'host_id') return '?'
+          return name === 'secret' ? "''" : `"${name}"`
+        })
+        const orderedValues = columns.filter(name => name === 'id' || name === 'host_id')
+          .map(name => name === 'id' ? id : machineId)
+        this.db.prepare(`INSERT INTO ${table} (${columns.join(',')}) SELECT ${values.join(',')} FROM ${table} WHERE id=?`)
+          .run(...orderedValues, source.id)
+        if (this.getSetting(`credentialRequired:${source.kind}:${source.id}`) === '1') {
+          this.setSetting(`credentialRequired:${source.kind}:${id}`, '1')
+        }
+        this.setSetting(`portableHost:localConfig:${source.kind}:${source.id}`, id)
+      }
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
   }
 
   getSavedTerminalNote(owner: TerminalNotesOwner): string | null {
@@ -1803,16 +1902,10 @@ export class ConversationStore {
       database: string
       updated_at: number
     }>
-    return rows.map((row) => ({
-      id: row.id,
-      name: row.name,
-      host: row.host,
-      port: row.port,
-      username: row.username,
-      secret: row.secret,
-      database: row.database,
-      updatedAt: row.updated_at
-    }))
+    return rows.map(({ updated_at, secret, ...row }) => {
+      const endpoint = this.portable && portableCredentialTargetKey(row.id, scope, hostId, row.host, row.port, row.username)
+      return { ...row, secret: endpoint ? this.getSetting(`credential:mysql:${endpoint}`) ?? '' : secret, updatedAt: updated_at }
+    })
   }
 
   /**
@@ -1835,6 +1928,10 @@ export class ConversationStore {
     database: string
   }): void {
     const now = Date.now()
+    if (this.portable && record.secret) {
+      const endpoint = portableCredentialTargetKey(record.id, record.scope, record.hostId, record.host, record.port, record.username)
+      this.setSettings({ [`credential:mysql:${endpoint}`]: record.secret, [`credentialRequired:mysql:${record.id}`]: '1' })
+    }
     this.db
       .prepare(
         `INSERT INTO mysql_connections (id, machine_scope, host_id, name, host, port, username, secret, database, updated_at)
@@ -1848,7 +1945,8 @@ export class ConversationStore {
            database = excluded.database,
            updated_at = excluded.updated_at`
       )
-      .run(record.id, record.scope, record.hostId, record.name, record.host, record.port, record.username, record.secret, record.database, now)
+      .run(record.id, record.scope, record.hostId, record.name, record.host, record.port, record.username,
+        this.portable ? '' : record.secret, record.database, now)
   }
 
   removeMysqlConnection(id: string): void {
@@ -1863,12 +1961,19 @@ export class ConversationStore {
       tls: number
       updated_at: number
     }>
-    return rows.map(({ database_index, tls, updated_at, ...row }) => ({
-      ...row, database: database_index, tls: Boolean(tls), updatedAt: updated_at
-    }))
+    return rows.map(({ database_index, tls, updated_at, secret, ...row }) => {
+      const endpoint = this.portable && portableCredentialTargetKey(row.id, scope, hostId, row.host, row.port, row.username, Boolean(tls))
+      return { ...row, secret: endpoint ? this.getSetting(`credential:redis:${endpoint}`) ?? '' : secret,
+        database: database_index, tls: Boolean(tls), updatedAt: updated_at }
+    })
   }
 
   upsertRedisConnection(record: Omit<StoredRedisConnection, 'updatedAt'> & { scope: string; hostId: string }): void {
+    if (this.portable) {
+      const endpoint = portableCredentialTargetKey(record.id, record.scope, record.hostId, record.host, record.port, record.username, record.tls)
+      this.setSetting(`credential:redis:${endpoint}`, record.secret)
+      if (record.secret) this.setSetting(`credentialRequired:redis:${record.id}`, '1')
+    }
     this.db.prepare(
       `INSERT INTO redis_connections (id, machine_scope, host_id, name, host, port, username, secret, database_index, tls, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -1876,7 +1981,7 @@ export class ConversationStore {
          username = excluded.username, secret = excluded.secret, database_index = excluded.database_index,
          tls = excluded.tls, updated_at = excluded.updated_at`
     ).run(record.id, record.scope, record.hostId, record.name, record.host, record.port, record.username,
-      record.secret, record.database, record.tls ? 1 : 0, Date.now())
+      this.portable ? '' : record.secret, record.database, record.tls ? 1 : 0, Date.now())
   }
 
   removeRedisConnection(id: string, scope: string, hostId: string): void {
@@ -1904,13 +2009,10 @@ export class ConversationStore {
       namespace: string
       updated_at: number
     }>
-    return rows.map((row) => ({
-      id: row.id,
-      name: row.name,
-      url: row.url,
-      namespace: row.namespace,
-      updatedAt: row.updated_at
-    }))
+    return rows.map(({ updated_at, ...row }) => {
+      const endpoint = this.portable && portableCredentialTargetKey(row.id, scope, hostId, row.url)
+      return { ...row, url: (endpoint && this.getSetting(`credential:nacos-url:${endpoint}`)) || row.url, updatedAt: updated_at }
+    })
   }
 
   /** Insert or update one Nacos console. The caller always supplies the id. */
@@ -1923,6 +2025,11 @@ export class ConversationStore {
     namespace: string
   }): void {
     const now = Date.now()
+    const url = this.portable ? portableNacosPublicUrl(record.url) : record.url
+    if (this.portable) {
+      const endpoint = portableCredentialTargetKey(record.id, record.scope, record.hostId, url)
+      this.setSetting(`credential:nacos-url:${endpoint}`, url !== record.url ? record.url : '')
+    }
     this.db
       .prepare(
         `INSERT INTO nacos_connections (id, machine_scope, host_id, name, url, namespace, updated_at)
@@ -1933,7 +2040,7 @@ export class ConversationStore {
            namespace = excluded.namespace,
            updated_at = excluded.updated_at`
       )
-      .run(record.id, record.scope, record.hostId, record.name, record.url, record.namespace, now)
+      .run(record.id, record.scope, record.hostId, record.name, url, record.namespace, now)
   }
 
   removeNacosConnection(id: string): void {
@@ -1943,7 +2050,45 @@ export class ConversationStore {
   listWorkspaceProjects(): WorkspaceProject[] {
     return (this.db.prepare('SELECT id, name, directory, created_at FROM workspace_projects ORDER BY created_at ASC, rowid ASC').all() as unknown as Array<{
       id: string; name: string; directory: string; created_at: number
-    }>).map(row => ({ id: row.id, name: row.name, directory: row.directory, createdAt: row.created_at }))
+    }>).map(row => {
+      const directory = this.resolveLocalDirectory('project', row.id, row.directory)
+      return { id: row.id, name: row.name, directory: directory ?? '', createdAt: row.created_at,
+        ...(directory === null ? { needsDirectory: true } : {}) }
+    })
+  }
+
+  resolveLocalDirectory(kind: 'project' | 'session', id: string, reference: string): string | null {
+    if (!this.portable) return reference
+    return resolvePortableDirectory(this.portable.root, reference, this.getSetting(`portableHost:directory:${kind}:${id}`))
+  }
+
+  localDirectoryReference(path: string): string {
+    return this.portable ? portableDirectoryReference(this.portable.root, path) : path
+  }
+
+  projectDirectoryReference(id: string): string {
+    return (this.db.prepare('SELECT directory FROM workspace_projects WHERE id = ?').get(id) as { directory: string } | undefined)?.directory ?? ''
+  }
+
+  bindLocalDirectory(kind: 'project' | 'session', id: string, path: string): void {
+    if (this.portable) this.setSetting(`portableHost:directory:${kind}:${id}`, this.localDirectoryReference(path))
+  }
+
+  portableSessionDirectoryReference(id: string, reference: string, directory: string | null): string {
+    if (!this.portable || !directory) return reference
+    const key = `portableHost:directory:session:${id}`
+    const mapping = this.getSetting(key)
+    const next = this.localDirectoryReference(directory)
+    if (next === (mapping ?? reference)) return reference
+    // Share navigation within the portable tree when the host follows the saved directory.
+    // A directory explicitly relocated on this host remains a host-scoped choice.
+    if ((mapping === null || mapping === reference) &&
+        isPortableDirectoryReference(reference) && isPortableDirectoryReference(next)) {
+      if (mapping !== null) this.db.prepare('DELETE FROM host.settings WHERE key = ?').run(key)
+      return next
+    }
+    this.setSetting(key, next)
+    return reference
   }
 
   saveWorkspaceProject(draft: WorkspaceProjectDraft): WorkspaceProject {
@@ -1954,10 +2099,14 @@ export class ConversationStore {
     const project: WorkspaceProject = {
       id: previous?.id ?? randomUUID(), name, directory: draft.directory.trim(), createdAt: previous?.createdAt ?? Date.now()
     }
+    const reference = this.portable && previous
+      ? (this.db.prepare('SELECT directory FROM workspace_projects WHERE id = ?').get(project.id) as { directory: string }).directory
+      : this.localDirectoryReference(project.directory)
+    if (project.directory || !previous?.needsDirectory) this.bindLocalDirectory('project', project.id, project.directory)
     this.db.prepare(`INSERT INTO workspace_projects (id, name, directory, created_at) VALUES (?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET name = excluded.name, directory = excluded.directory`)
-      .run(project.id, project.name, project.directory, project.createdAt)
-    return project
+      .run(project.id, project.name, reference, project.createdAt)
+    return this.listWorkspaceProjects().find(item => item.id === project.id)!
   }
 
   /** Null means never saved; an explicitly cleared project note stays empty. */
@@ -1978,7 +2127,7 @@ export class ConversationStore {
     let latest: { note: string; updated_at: number } | undefined
     const lookup = this.db.prepare('SELECT note, updated_at FROM terminal_directory_notes WHERE machine_scope = ? AND host_id = ? AND directory_key = ?')
     for (const target of targets) {
-      const key = normalizeTerminalNotesDirectory(target.scope, target.directory)
+      const key = this.directoryNoteKey(target.scope, target.directory)
       if (!target.hostId || !key) continue
       const row = lookup.get(target.scope, target.hostId, key) as { note: string; updated_at: number } | undefined
       if (row && (!latest || row.updated_at > latest.updated_at)) latest = row
@@ -2167,9 +2316,24 @@ export class ConversationStore {
 
   removePlatformAccountRecord(platformId: AccountPlatformId, accountId: string): PlatformAccount[] {
     if (accountId === 'default') throw new Error('默认账号不能删除。')
-    const result = this.db.prepare('DELETE FROM platform_accounts WHERE platform_id = ? AND id = ?').run(platformId, accountId)
-    if (Number(result.changes) === 0) throw new Error(`${this.platformAccountLabel(platformId)} 账号不可用。`)
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const result = this.db.prepare('DELETE FROM platform_accounts WHERE platform_id = ? AND id = ?').run(platformId, accountId)
+      if (Number(result.changes) === 0) throw new Error(`${this.platformAccountLabel(platformId)} 账号不可用。`)
+      if (this.portable) this.db.prepare('INSERT OR IGNORE INTO deleted_platform_accounts VALUES (?, ?)').run(platformId, accountId)
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
     return this.listPlatformAccountRecords(platformId)
+  }
+
+  deletedPlatformAccounts(): Array<{ platformId: AccountPlatformId; accountId: string }> {
+    if (!this.portable) return []
+    const rows = this.db.prepare('SELECT platform_id AS platformId, account_id AS accountId FROM deleted_platform_accounts')
+      .all() as Array<{ platformId: AccountPlatformId; accountId: string }>
+    return rows.filter(({ platformId, accountId }) => this.getSetting(`portableHost:accountCleared:${platformId}:${accountId}`) !== '1')
   }
 
   setPlatformAccountQuotaRecord(platformId: AccountPlatformId, accountId: string, hasQuota: boolean): PlatformAccount[] {
@@ -2183,20 +2347,67 @@ export class ConversationStore {
 
   /* ---------------- settings ---------------- */
 
+  initializeFocusDrafts(entries: Array<[string, string]>, scanned = true): Array<[string, string]> {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const insert = this.db.prepare('INSERT OR IGNORE INTO focus_drafts (key, value) VALUES (?, ?)')
+      for (const [key, value] of entries) insert.run(key, value)
+      if (scanned) this.setSetting('focusDraftsMigrated', '1')
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+    return (this.db.prepare('SELECT key, value FROM focus_drafts').all() as Array<{ key: string; value: string }>)
+      .map(({ key, value }) => [key, value])
+  }
+
+  canImportPortableWorkspace(): boolean {
+    return !!this.portable && !this.db.prepare(`SELECT 1 FROM workspace_projects
+      UNION ALL SELECT 1 FROM managed_sessions UNION ALL SELECT 1 FROM conversations
+      UNION ALL SELECT 1 FROM focus_drafts WHERE value NOT IN ('', '[]')
+      UNION ALL SELECT 1 FROM platform_accounts WHERE id != 'default'
+      UNION ALL SELECT 1 FROM ssh_hosts UNION ALL SELECT 1 FROM mysql_connections
+      UNION ALL SELECT 1 FROM redis_connections UNION ALL SELECT 1 FROM nacos_connections
+      UNION ALL SELECT 1 FROM terminal_directory_notes UNION ALL SELECT 1 FROM scheduled_tasks
+      UNION ALL SELECT 1 FROM background_tasks UNION ALL SELECT 1 FROM deleted_platform_accounts LIMIT 1`).get() &&
+      readdirSync(this.attachmentsDir).length === 0 && readdirSync(join(dirname(this.attachmentsDir), 'exports')).length === 0
+  }
+
+  writeFocusDraft(key: string, value: string): void {
+    this.db.prepare(`INSERT INTO focus_drafts (key, value) VALUES (?, ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(key, value)
+  }
+
   getSetting(key: string): string | null {
-    const row = this.db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as
+    const table = this.portable && isPortableHostSetting(key) ? 'host.settings' : 'main.settings'
+    const row = this.db.prepare(`SELECT value FROM ${table} WHERE key = ?`).get(key) as
       | { value: string }
       | undefined
-    return row ? row.value : null
+    const value = row?.value ?? null
+    if (this.portable && (isPortableProxySetting(key) || key.startsWith('credential:nacos-url:')) && value?.startsWith('dpapi:')) {
+      try { return safeStorage.decryptString(Buffer.from(value.slice(6), 'base64')) }
+      catch {
+        console.warn('[portable] a connection needs reauthorization')
+        return null
+      }
+    }
+    return value
   }
 
   setSetting(key: string, value: string): void {
+    const table = this.portable && isPortableHostSetting(key) ? 'host.settings' : 'main.settings'
+    let stored = value
+    if (this.portable && ((isPortableProxySetting(key) && value.includes('@')) || (value && key.startsWith('credential:nacos-url:')))) {
+      if (!safeStorage.isEncryptionAvailable()) throw new Error('系统加密不可用，无法保存带凭据的地址。')
+      stored = 'dpapi:' + safeStorage.encryptString(value).toString('base64')
+    }
     this.db
       .prepare(
-        `INSERT INTO settings (key, value) VALUES (?, ?)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+        `INSERT INTO ${table} (key, value) VALUES (?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE value IS NOT excluded.value`
       )
-      .run(key, value)
+      .run(key, stored)
   }
 
   /** Keep a backend address and its encrypted login in the same commit. */

@@ -178,6 +178,9 @@ export interface CommandRunnerDeps {
    * can never disagree about which machine is in charge.
    */
   remoteShell: () => ExecutionShell | null
+  localUnavailable?: () => string | null
+  requireLocalWorkingDirectory?: boolean
+  ownsExecution?: (messageId: string) => boolean
   /** A web2term session renders its remote shell through the existing terminal state. */
   terminalTransport?: () => TerminalState['transport']
   /** Mirror one line into the SSH transcript while the remote backend is in use. */
@@ -814,6 +817,7 @@ export class CommandRunner {
   /** Replay a saved terminal command or file read as a new execution. */
   runRecentCommand(conversationId: string, messageId: string): RecentCommandRunResult {
     if (this.disposed || this.deps.currentConversationId() !== conversationId) return 'unavailable'
+    if (this.deps.ownsExecution?.(messageId) === false) return 'unavailable'
     if (this.deps.reviewProtected?.(conversationId)) return 'unavailable'
     if (this.deps.terminalModeEnabled?.() === false) return 'terminal-mode-off'
     // A task can still be shutting down while the terminal-mode switch remains on.
@@ -919,6 +923,10 @@ export class CommandRunner {
    */
   private async execute(messageId: string, confirmed = false): Promise<void> {
     if (this.deps.executionAllowed?.() === false) return
+    if (this.deps.ownsExecution?.(messageId) === false) {
+      this.refreshTerminal('这条执行记录属于原主机。')
+      return
+    }
     // Two fast clicks on 运行 would otherwise both pass the status check below
     // and run the command twice.
     if (this.inFlight.has(messageId)) {
@@ -1431,6 +1439,15 @@ export class CommandRunner {
   /** Native local pickers must never receive web2term's remote path. */
   getLocalWorkingDirectory(): string { return this.localShell?.cwd || this.localCwd }
 
+  bindLocalWorkingDirectory(path: string): void {
+    this.invalidateTerminalWork('已重新定位本机目录，原任务结果停止自动交付。')
+    const shell = this.localShell
+    this.localShell = null
+    shell?.dispose()
+    this.localCwd = path
+    this.flushTerminal()
+  }
+
   pushRemoteOutput(chunk: string): void { this.appendOutput(chunk) }
   refreshTerminal(message?: string): void {
     if (message) this.appendLine({ kind: this.deps.terminalTransport?.()?.status === 'error' ? 'error' : 'notice', text: message })
@@ -1531,6 +1548,11 @@ export class CommandRunner {
     if (this.disposed) return
     const command = text.trim()
     if (command === '') return
+    const unavailable = !this.deps.remoteShell() && this.deps.localUnavailable?.()
+    if (unavailable) {
+      this.refreshTerminal(unavailable)
+      return
+    }
 
     const shell = this.ensureShell()
     this.appendLine({ kind: 'command', text: command })
@@ -1801,12 +1823,15 @@ export class CommandRunner {
      */
     const remote = this.deps.remoteShell()
     if (remote) return remote
+    const unavailable = this.deps.localUnavailable?.()
+    if (unavailable) throw new Error(unavailable)
 
     if (!this.localShell) {
       // Captured so the exit handler can tell "my session died" from "the user
       // reset the terminal and this is the old session reporting in".
       const created = new ConversationShell({
         initialCwd: this.localCwd,
+        requireWorkingDirectory: this.deps.requireLocalWorkingDirectory,
         onOutput: (chunk) => this.appendOutput(chunk),
         onExit: () => {
           if (this.localShell !== created) return

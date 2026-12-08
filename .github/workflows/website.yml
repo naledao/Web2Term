@@ -39,11 +39,22 @@ jobs:
       - name: Install website dependencies
         run: npm ci
 
+      - name: Check the published Windows portable asset
+        id: portable-download
+        if: vars.WEB2TERM_PORTABLE_PUBLIC == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if count="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '[.assets[] | select(.name == "Web2Term-Portable-win-x64.zip" and .state == "uploaded" and .size > 0)] | length')" && [[ "$count" == 1 ]]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Build static website
         run: npm run build
         env:
           SITE_EXPORT: '1'
           SITE_URL: https://web2term.kangnasi.xyz
+          NEXT_PUBLIC_WINDOWS_PORTABLE_AVAILABLE: ${{ steps.portable-download.outputs.available }}
 
       - name: Package deployment bundle
         run: |

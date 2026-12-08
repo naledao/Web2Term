@@ -1,5 +1,6 @@
 // Shared actual modules for the user-run VM tests. No process, desktop or network IO.
 import * as crypto from 'node:crypto'
+import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { readFileSync } from 'node:fs'
 import { Script } from 'node:vm'
@@ -21,6 +22,8 @@ const clarification = load('../../src/shared/task-clarification.ts')
 const completionMain = load('../../src/main/task-completion.ts', { 'node:crypto': crypto, 'node:path': path,
   'node:fs/promises': { lstat: async () => { throw new Error('Synthetic fixture never reads actual artifacts') } } })
 export const progressVmModules = {
+  './portable-paths': load('../../src/main/portable-paths.ts', { 'node:fs': fs, 'node:path': path }),
+  './portable-settings': load('../../src/main/portable-settings.ts', { 'node:crypto': crypto }),
   '../shared/focus-citations': load('../../src/shared/focus-citations.ts'),
   '../shared/remote-ripgrep': load('../../src/shared/remote-ripgrep.ts'),
   './remote-ripgrep': load('../../src/main/remote-ripgrep.ts', { 'node:crypto': crypto }),

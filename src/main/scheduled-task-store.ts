@@ -60,14 +60,19 @@ export class ScheduledTaskStore {
       ON CONFLICT(id) DO UPDATE SET enabled=excluded.enabled,deleted=excluded.deleted,next_run_at=excluded.next_run_at,payload=excluded.payload`)
       .run(task.id, task.owner.sessionId, task.sourceKey, +task.enabled, +task.deleted, task.nextRunAt, JSON.stringify(task))
   }
-  due(now: number): ScheduledTask[] {
-    return this.taskRows('SELECT payload FROM scheduled_tasks WHERE enabled=1 AND deleted=0 AND next_run_at<=? ORDER BY next_run_at LIMIT 100', now)
+  due(now: number, machineId?: string): ScheduledTask[] {
+    return this.taskRows(`SELECT payload FROM scheduled_tasks WHERE enabled=1 AND deleted=0 AND next_run_at<=?
+      AND (?='' OR json_extract(payload, '$.target.machineId')=?) ORDER BY next_run_at LIMIT 100`, now, machineId ?? '', machineId ?? '')
   }
-  nextTime(): number | null {
-    const row = this.db.prepare('SELECT MIN(next_run_at) AS next FROM scheduled_tasks WHERE enabled=1 AND deleted=0').get() as { next: number | null }
+  nextTime(machineId?: string): number | null {
+    const row = this.db.prepare(`SELECT MIN(next_run_at) AS next FROM scheduled_tasks WHERE enabled=1 AND deleted=0
+      AND (?='' OR json_extract(payload, '$.target.machineId')=?)`).get(machineId ?? '', machineId ?? '') as { next: number | null }
     return row.next
   }
-  runs(status?: ScheduledRunStatus): ScheduledTaskRun[] {
+  runs(status?: ScheduledRunStatus, machineId?: string): ScheduledTaskRun[] {
+    if (status && machineId) return (this.db.prepare(`SELECT r.payload FROM scheduled_task_runs r
+      JOIN scheduled_tasks t ON t.id=r.task_id WHERE r.status=? AND json_extract(t.payload, '$.target.machineId')=? ORDER BY r.created_at`)
+      .all(status, machineId) as Array<{ payload: string }>).map(row => JSON.parse(row.payload) as ScheduledTaskRun)
     const sql = status ? 'SELECT payload FROM scheduled_task_runs WHERE status=? ORDER BY created_at'
       : 'SELECT payload FROM scheduled_task_runs ORDER BY created_at'
     return (this.db.prepare(sql).all(...(status ? [status] : [])) as Array<{ payload: string }>).map(row => JSON.parse(row.payload) as ScheduledTaskRun)
@@ -100,14 +105,14 @@ export class ScheduledTaskStore {
     return (this.db.prepare('SELECT payload FROM scheduled_task_runs WHERE task_id=? ORDER BY created_at DESC').all(id) as Array<{ payload: string }>)
       .map(row => JSON.parse(row.payload) as ScheduledTaskRun)
   }
-  snapshot(sessionId: string): ScheduledTasksState {
+  snapshot(sessionId: string, machineId?: string): ScheduledTasksState {
     const tasks = this.tasks(sessionId)
     const runs = (this.db.prepare(`SELECT r.payload FROM scheduled_task_runs r JOIN scheduled_tasks t ON t.id=r.task_id
       WHERE t.session_id=? AND t.deleted=0 AND (r.status IN ('pending','sending','needs-attention') OR r.id IN
         (SELECT recent.id FROM scheduled_task_runs recent WHERE recent.task_id=r.task_id ORDER BY recent.created_at DESC LIMIT 12))
       ORDER BY r.created_at DESC`).all(sessionId) as Array<{ payload: string }>)
       .map(row => JSON.parse(row.payload) as ScheduledTaskRun)
-    return { tasks, runs }
+    return { tasks, runs, ...(machineId ? { foreignTaskIds: tasks.filter(task => task.target.machineId !== machineId).map(task => task.id) } : {}) }
   }
   removeSession(sessionId: string): void {
     this.transaction(() => {

@@ -2,6 +2,7 @@ import AppPopover from './components/AppPopover'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactElement } from 'react'
 import type { AppSettings, AppSettingsPatch, ManagedSessionSummary, SshTransferTask, UpdateStatus, WorkspaceState, WorkspaceProject } from '../../shared/types'
+import type { PortableRecoveryItem } from '@shared/portable-workspace'
 import brandIcon from './assets/brand-icon.png'
 import WorkspaceNavigation from './components/WorkspaceNavigation'
 import WorkspaceProjectDialog from './components/WorkspaceProjectDialog'
@@ -160,7 +161,10 @@ export default function WorkspaceApp(): ReactElement {
   const [updateNotice, setUpdateNotice] = useState<{ version: string } | null>(null)
   const updateNoticeAnchor = useRef<HTMLSpanElement>(null)
   const [updateDownloading, setUpdateDownloading] = useState(false)
-  const [updateLive, setUpdateLive] = useState<{ phase: UpdateStatus['phase']; percent: number }>({ phase: 'idle', percent: 0 })
+  const [updateLive, setUpdateLive] = useState<Pick<UpdateStatus, 'phase' | 'percent' | 'message'>>({ phase: 'idle', percent: 0, message: '' })
+  const [portable, setPortable] = useState(false)
+  const [portableCanImport, setPortableCanImport] = useState(false)
+  const [portableRecovery, setPortableRecovery] = useState<PortableRecoveryItem[]>([])
   const navigationRef = useRef<HTMLElement>(null)
   const newSessionButton = useRef<HTMLButtonElement>(null)
   const web2termDeviceDialogTrigger = useRef<HTMLButtonElement | null>(null)
@@ -232,7 +236,19 @@ export default function WorkspaceApp(): ReactElement {
     void window.api.listWorkspaceProjects().then(items => { if (navigationCurrent && !projectsPushed) setProjects(items) })
       .catch(() => { if (navigationCurrent) setNavigationError('读取项目失败，请重新打开应用。') })
     void window.api.getSshTransfers().then(setTransfers)
-    void window.api.getAppInfo().then((info) => setAppVersion(info.version))
+    void window.api.getAppInfo().then((info) => {
+      setAppVersion(info.version)
+      setPortable(info.distribution === 'portable')
+      if (info.distribution === 'portable') void window.api.getPortableImportState().then(value => {
+        if (navigationCurrent) setPortableCanImport(!!value?.available)
+      }).catch(() => {})
+      if (info.distribution === 'portable') void window.api.getPortablePendingRecovery().then(items => {
+        if (navigationCurrent && items.length) {
+          window.api.setEmbedVisible(false)
+          setPortableRecovery(items)
+        }
+      }).catch(() => {})
+    })
     const offWorkspace = window.api.onWorkspaceChanged(setWorkspace)
     const offTransfers = window.api.onSshTransfersChanged(setTransfers)
     return () => {
@@ -247,7 +263,7 @@ export default function WorkspaceApp(): ReactElement {
 
   useEffect(() => {
     const notice = (status: UpdateStatus): void => {
-      setUpdateLive({ phase: status.phase, percent: status.percent })
+      setUpdateLive({ phase: status.phase, percent: status.percent, message: status.message })
       if (status.phase !== 'available' || !status.version) return
       if (noticedVersion.current === status.version) return
       noticedVersion.current = status.version
@@ -376,7 +392,11 @@ export default function WorkspaceApp(): ReactElement {
     if (updateDownloading) return
     setUpdateDownloading(true)
     try {
-      await window.api.downloadUpdate()
+      if (portable && updateLive.phase === 'error' && (await window.api.checkForUpdates()).phase !== 'available') return
+      const result = await window.api.downloadUpdate()
+      if (result.portable && result.phase === 'idle') setUpdateNotice(null)
+    } catch {
+      setUpdateLive({ phase: 'error', percent: 0, message: '更新操作未完成，请重试。' })
     } finally {
       setUpdateDownloading(false)
     }
@@ -389,7 +409,7 @@ export default function WorkspaceApp(): ReactElement {
   // Sidebar confirmations and the corner update notice leave the chat and tool windows usable.
   const workspaceModalOpen = transfersOpen || newSessionOpen || web2termDeviceDialogOpen
     || projectEditor !== null || movingSession !== null || releaseNotesOpen || feedbackOpen
-    || settingsOpen || loginRequest !== null || logoutRequest !== null || accountMenuOpen
+    || settingsOpen || loginRequest !== null || logoutRequest !== null || accountMenuOpen || portableRecovery.length > 0
   const newSessionProject = projects.find(project => project.id === newSessionProjectId)
   const activeSession = sessions.find(item => item.id === workspace.sessionId)
   const activeProject = projects.find(project => project.id === activeSession?.projectId)
@@ -445,6 +465,11 @@ export default function WorkspaceApp(): ReactElement {
           onRemoveProject={(project, anchor) => { removeProjectTrigger.current = anchor; setNavigationError(''); setPendingProjectDelete(project) }}
           onMoveSession={item => { setNavigationError(''); window.api.setEmbedVisible(false); setMoveTarget(item.projectId ?? ''); setMovingSession(item) }}
           onDeleteSession={(item, anchor) => { deleteSessionTrigger.current = anchor; setPendingDelete(item) }} />
+        {activeSession?.needsLocalDirectory ? <button type="button" className="workspace-navigation__portable-action"
+          onClick={() => activeProject?.needsDirectory ? editProject(activeProject)
+            : void window.api.locatePortableSession(activeSession.id).catch(() => setNavigationError('定位目录失败，请重试。'))}>
+          {activeProject?.needsDirectory ? '定位项目目录' : '定位对话目录'}
+        </button> : null}
         <AccountEntry auth={auth} error={authError} container={workspaceRoot} menuOpen={accountMenuOpen}
           onMenuChange={toggleAccountMenu} onRetry={refreshAuth} onLogin={openLogin}
           onSettings={trigger => openSettings(undefined, trigger)} onAccount={() => openSettings('account', accountTrigger())}
@@ -465,6 +490,7 @@ export default function WorkspaceApp(): ReactElement {
             key={workspace.sessionId}
             sessionId={workspace.sessionId}
             sessionKind={activeSession?.kind}
+            portableHistory={activeSession?.portableHistory}
             project={activeProject}
             theme={theme}
             settings={settings}
@@ -488,6 +514,7 @@ export default function WorkspaceApp(): ReactElement {
           <div className="workspace-empty-state__actions">
             <button type="button" disabled={creating} onClick={() => requestNewChat(null)}>新建聊天</button>
             <button type="button" onClick={() => editProject(null)}>新建项目</button>
+            {portableCanImport ? <button type="button" onClick={event => openSettings('updates', event.currentTarget)}>从本机安装版导入</button> : null}
           </div>
           {auth && auth.status !== 'signed-in' ? <button type="button" className="workspace-empty-state__login"
             onClick={event => openLogin(event.currentTarget)}>已有账号？登录 Web2Term</button> : null}
@@ -579,6 +606,27 @@ export default function WorkspaceApp(): ReactElement {
         </AppPopover>
       ) : null}
 
+      {portableRecovery.length ? <AppPopover className="modal workspace-project-dialog" aria-labelledby="workspace-recovery-heading"
+        onClose={() => { setPortableRecovery([]); void window.api.dismissPortableRecovery() }}>
+        <div className="workspace-project-dialog__box">
+          <h2 id="workspace-recovery-heading">在此电脑继续工作</h2>
+          <ul className="workspace-recovery__items">{portableRecovery.map(item => <li key={item.kind + item.id}>
+            <span>{({ project: '待定位项目', directory: '待定位对话', ssh: '待连接 SSH', device: '待连接远程设备', schedule: '待绑定定时任务' })[item.kind]} · {item.title}</span>
+            <button type="button" onClick={() => {
+              setPortableRecovery([])
+              void window.api.dismissPortableRecovery()
+              if (item.kind === 'project') {
+                const project = projects.find(project => project.id === item.id)
+                if (project) editProject(project)
+              } else if (item.kind === 'directory') {
+                void window.api.locatePortableSession(item.id).catch(() => setNavigationError('定位目录失败，请重试。'))
+              } else if (item.sessionId) void window.api.openManagedSession(item.sessionId)
+            }}>{item.kind === 'project' || item.kind === 'directory' ? '定位目录' : '打开对话'}</button>
+          </li>)}</ul>
+          <div className="workspace-project-dialog__footer"><button type="button" className="is-primary"
+            onClick={() => { setPortableRecovery([]); void window.api.dismissPortableRecovery() }}>稍后处理，先看历史</button></div>
+        </div>
+      </AppPopover> : null}
       {projectEditor ? <WorkspaceProjectDialog project={projectEditor.project} onClose={() => setProjectEditor(null)}
         onSaved={project => {
           setProjects(current => current.some(item => item.id === project.id) ? current.map(item => item.id === project.id ? project : item) : [...current, project])
@@ -628,9 +676,12 @@ export default function WorkspaceApp(): ReactElement {
         open={updateNotice !== null}
         anchor={updateNoticeAnchor.current}
         title={updateLive.phase === 'downloaded' ? `新版本 v${updateNotice?.version ?? ''} 已下载` : `发现新版本 v${updateNotice?.version ?? ''}`}
-        description={updateLive.phase === 'downloading' ? `正在下载更新… ${updateLive.percent}%` : updateLive.phase === 'downloaded' ? '下载完成，点击“重启并安装”即可升级，不会丢失当前会话。' : '新版本已可下载。下载完成后重启即可安装，不会打断当前任务。'}
+        description={updateLive.phase === 'downloading' ? `正在下载更新… ${updateLive.percent}%`
+          : updateLive.phase === 'error' ? updateLive.message
+          : portable ? '下载 ZIP 后完整退出旧版，将 Data 和 Projects 复制到解压后的新版目录。'
+          : updateLive.phase === 'downloaded' ? '下载完成，点击“重启并安装”即可升级，不会丢失当前会话。' : '新版本已可下载。下载完成后重启即可安装，不会打断当前任务。'}
         icon="⬆"
-        confirmLabel={updateLive.phase === 'downloaded' ? '重启并安装' : updateLive.phase === 'downloading' ? '下载中…' : '下载更新'}
+        confirmLabel={updateLive.phase === 'downloaded' ? '重启并安装' : updateLive.phase === 'downloading' ? '下载中…' : portable ? '下载便携版' : '下载更新'}
         cancelLabel="稍后"
         busy={updateDownloading || updateLive.phase === 'downloading'}
         dismissOnBackdrop={false}

@@ -24,16 +24,24 @@ export function web2termHostId(binding: Pick<Web2termSessionBinding, 'backendUrl
   return 'web2term:' + createHash('sha256').update(JSON.stringify([binding.backendUrl, binding.userId, binding.agentId])).digest('hex')
 }
 
+export function restorePortableWeb2termBinding(binding: Web2termSessionBinding, authorizedDevice: string | null): Web2termSessionBinding {
+  return { ...binding, reconnect: authorizedDevice === web2termHostId(binding) }
+}
+
+function validWorkingDirectory(kind: EnvironmentKind, value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 32768 && !value.includes('\0') &&
+    (value.startsWith('/') || (kind === 'windows' && /^(?:[A-Za-z]:[\\/]|\\\\)/u.test(value)))
+}
+
 export function parseWeb2termBinding(value: string | null): Web2termSessionBinding | null {
   try {
     const item = JSON.parse(value ?? 'null')
     if (item && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(item.agentId)
       && typeof item.deviceName === 'string' && typeof item.backendUrl === 'string'
       && typeof item.userId === 'string' && item.userId) {
+      const shellKind = item.shellKind === 'windows' ? 'windows' : 'posix'
       return { agentId: item.agentId, deviceName: item.deviceName, backendUrl: item.backendUrl, userId: item.userId,
-        reconnect: item.reconnect !== false,
-        shellKind: item.shellKind === 'windows' ? 'windows' : 'posix',
-        cwd: typeof item.cwd === 'string' && (item.cwd.startsWith('/') || (item.shellKind === 'windows' && /^(?:[A-Za-z]:[\\/]|\\\\)/u.test(item.cwd))) && item.cwd.length <= 32768 && !item.cwd.includes('\0') ? item.cwd : '' }
+        reconnect: item.reconnect !== false, shellKind, cwd: validWorkingDirectory(shellKind, item.cwd) ? item.cwd : '' }
     }
   } catch { /* Ignore invalid settings rather than treating them as local sessions. */ }
   return null
@@ -110,6 +118,7 @@ export class Web2termShell implements ExecutionShell {
   private bootBuffer = Buffer.alloc(0)
   private bootTimer: ReturnType<typeof setTimeout> | null = null
   private lastCwd = ''
+  private needsDirectory = false
   private resumeAfterRestart: boolean
   private state: NonNullable<TerminalState['transport']>['status'] = 'disconnected'
   private message = '尚未连接设备，请点击重新连接。'
@@ -119,7 +128,8 @@ export class Web2termShell implements ExecutionShell {
   onReady: () => void = () => {}
   onClosed: (unconfirmed: boolean) => void = () => {}
 
-  constructor(readonly binding: Web2termSessionBinding, private readonly connection: Web2termConnection) {
+  constructor(readonly binding: Web2termSessionBinding, private readonly connection: Web2termConnection,
+    private readonly requireSavedDirectory = false) {
     this.resumeAfterRestart = binding.reconnect !== false
     this.lastCwd = binding.cwd ?? ''
     this.hostId = web2termHostId(binding)
@@ -132,10 +142,13 @@ export class Web2termShell implements ExecutionShell {
   get needsConnection(): boolean { return !this.disposed && this.enabled && (this.wantOpen || Boolean(this.sessionId)) }
   get reconnectOnStartup(): boolean { return !this.disposed && this.resumeAfterRestart }
   persistentBinding(): Web2termSessionBinding { return { ...this.binding, reconnect: this.resumeAfterRestart, cwd: this.cwd } }
-  get cwd(): string { return this.shell?.cwd || this.lastCwd }
+  get cwd(): string {
+    return this.requireSavedDirectory && this.state !== 'ready' ? this.lastCwd : this.shell?.cwd || this.lastCwd
+  }
   get transport(): NonNullable<TerminalState['transport']> {
     return { kind: 'web2term', deviceId: this.binding.agentId, deviceName: this.binding.deviceName,
       status: this.state, canClose: !this.disposed && (this.enabled || Boolean(this.sessionId)),
+      ...(this.needsDirectory ? { needsDirectory: true } : {}),
       message: this.message, logPath: this.connection.getState().logPath }
   }
 
@@ -148,6 +161,7 @@ export class Web2termShell implements ExecutionShell {
     this.enabled = true
     this.closeRequested = false
     this.wantOpen = true
+    this.needsDirectory = false
     this.update('connecting', '正在重新连接设备终端…')
     if (this.sessionId) {
       if (this.channel && this.shell?.alive) this.channel.close()
@@ -166,6 +180,7 @@ export class Web2termShell implements ExecutionShell {
     this.enabled = false; this.wantOpen = false
     this.closeRequested = true; this.closeReported = false; this.closeUnconfirmed = false
     this.lastCwd = this.cwd
+    this.needsDirectory = false
     this.clearBootTimer()
     this.update('closing', '正在关闭设备终端…')
     // Mark an active command interrupted before finishing the channel; it must not reopen this PTY.
@@ -185,6 +200,7 @@ export class Web2termShell implements ExecutionShell {
         this.lastCwd = this.cwd
         this.channel?.finish()
         this.channel = null; this.shell = null; this.sessionId = null
+        this.needsDirectory = false
         this.clearBootTimer()
         if (this.closeRequested && !this.enabled && entry?.status !== 'closed') this.closeUnconfirmed = true
         if (!this.wantOpen && !this.closeRequested) this.update(entry?.status === 'error' ? 'error' : 'disconnected', entry?.message || '设备终端已断开，请重新连接。')
@@ -231,6 +247,7 @@ export class Web2termShell implements ExecutionShell {
     if (!this.alive || !this.shell) return this.reject(this.message || '设备终端未就绪，请重新连接。')
     const shell = this.shell
     const result = await shell.run(command, timeoutMs)
+    if (this.disposed || this.shell !== shell || !this.matches()) return result
     this.lastCwd = result.cwd
     // A killed/expired shell is replaced only after the tool releases its slot.
     if (this.enabled && !this.disposed && (result.interrupted || result.timedOut || result.sessionLost)) {
@@ -341,14 +358,42 @@ export class Web2termShell implements ExecutionShell {
     }
   }
 
-  private async finishBootstrap(shell: RemoteShell, channel: RelayChannel): Promise<void> {
-    if (this.lastCwd) {
-      const command = this.kind === 'windows' ? "Set-Location -LiteralPath '" + this.lastCwd.replace(/'/g, "''") + "'"
-        : "cd '" + this.lastCwd.replace(/'/g, "'\\''") + "'"
-      const result = await shell.run(command, 10_000, true)
-      this.lastCwd = result.cwd
+  async locateDirectory(path: string): Promise<void> {
+    const shell = this.shell, channel = this.channel
+    if (!this.needsDirectory || !shell || !channel || !this.currentShell(shell, channel) || shell.running) return
+    if (!validWorkingDirectory(this.kind, path)) {
+      this.update('error', '请输入远程设备上的完整目录。')
+      return
     }
-    if (this.disposed || !this.enabled || this.shell !== shell || this.channel !== channel || !shell.alive) return
+    if (await this.restoreDirectory(shell, channel, path)) this.markReady(shell, channel)
+  }
+
+  private currentShell(shell: RemoteShell, channel: RelayChannel): boolean {
+    return !this.disposed && this.enabled && this.shell === shell && this.channel === channel && shell.alive &&
+      this.matches() && this.connection.getState().status === 'connected'
+  }
+
+  private async restoreDirectory(shell: RemoteShell, channel: RelayChannel, path: string): Promise<boolean> {
+    if (!this.currentShell(shell, channel)) return false
+    const located = await shell.cd(path, 10_000)
+    if (!this.currentShell(shell, channel)) return false
+    if (this.requireSavedDirectory && (!located || !validWorkingDirectory(this.kind, shell.cwd))) {
+      this.needsDirectory = true
+      this.update('error', '设备上的工作目录已不可用，请在终端标题栏重新定位。')
+      return false
+    }
+    this.lastCwd = shell.cwd
+    return true
+  }
+
+  private async finishBootstrap(shell: RemoteShell, channel: RelayChannel): Promise<void> {
+    if (this.lastCwd && !await this.restoreDirectory(shell, channel, this.lastCwd)) return
+    this.markReady(shell, channel)
+  }
+
+  private markReady(shell: RemoteShell, channel: RelayChannel): void {
+    if (!this.currentShell(shell, channel)) return
+    this.needsDirectory = false
     this.connection.terminals.recordShellEvent(this.sessionId!, 'shell_ready')
     this.update('ready', '设备终端已就绪。')
     this.onReady()

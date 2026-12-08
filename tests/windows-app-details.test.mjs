@@ -15,14 +15,14 @@ function load(file, dependencies = {}, globals = {}) {
 }
 const identity = load('../src/shared/app-identity.ts')
 const quoting = load('../src/shared/windows-command-line.ts')
-function fixture(packaged = false, platform = 'win32') {
+function fixture(packaged = false, platform = 'win32', portable = false) {
   const calls = [], executable = packaged ? 'C:\\Program Files\\Web2Term\\Web2Term.exe'
     : 'C:\\开发 目录\\.cache\\windows-dev-runtime\\fixture\\electron.exe'
   const { configureWindowsAppDetails } = load('../src/main/windows-app-details.ts', {
     electron: { app: { isPackaged: packaged, getAppPath: () => 'C:\\开发 目录\\Web2Term' } },
     './app-identity': identity, '../shared/windows-command-line': quoting
   }, { process: { platform, execPath: executable } })
-  configureWindowsAppDetails({ setAppDetails: options => calls.push(JSON.parse(JSON.stringify(options))) })
+  configureWindowsAppDetails({ setAppDetails: options => calls.push(JSON.parse(JSON.stringify(options))) }, portable)
   return { calls, executable }
 }
 
@@ -38,6 +38,9 @@ test('installed taskbar identity retains the stable installed AUMID and launches
 })
 test('other operating systems do not receive Windows taskbar properties', () => {
   for (const platform of ['darwin', 'linux']) assert.deepEqual(fixture(false, platform).calls, [])
+})
+test('portable windows do not register the installed taskbar identity or executable relaunch path', () => {
+  assert.deepEqual(fixture(true, 'win32', true).calls, [])
 })
 test('Windows relaunch arguments preserve spaces, Unicode, shell metacharacters and trailing backslashes', () => {
   assert.equal(quoting.quoteWindowsArgument('C:\\目录 & test\\app.exe'), '"C:\\目录 & test\\app.exe"')

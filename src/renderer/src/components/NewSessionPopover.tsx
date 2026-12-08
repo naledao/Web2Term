@@ -6,7 +6,7 @@ import AppPopover from './AppPopover'
 import './NewSessionPopover.css'
 
 interface Props {
-  project?: Pick<WorkspaceProject, 'directory'>
+  project?: Pick<WorkspaceProject, 'directory' | 'needsDirectory'>
   anchor: HTMLElement | null
   busy: boolean
   error: string
@@ -40,9 +40,9 @@ export default function NewSessionPopover({ project, anchor, busy, error, onClos
         </button>
       </div>
       <div className="new-chat-picker__options">
-        <button type="button" ref={localButton} disabled={busy} className="new-chat-picker__option" title={project?.directory || '使用默认目录'} onClick={() => onCreate('local')}>
+        <button type="button" ref={localButton} disabled={busy || project?.needsDirectory} className="new-chat-picker__option" title={project?.needsDirectory ? '请先定位项目目录' : project?.directory || '使用默认目录'} onClick={() => onCreate('local')}>
           <TerminalIcon kind="local" />
-          <span className="new-chat-picker__label"><strong>本地终端</strong><small>{project?.directory ? '使用项目目录' : '使用默认目录'}</small></span>
+          <span className="new-chat-picker__label"><strong>本地终端</strong><small>{project?.needsDirectory ? '请先定位项目目录' : project?.directory ? '使用项目目录' : '使用默认目录'}</small></span>
         </button>
         <button type="button" disabled={busy} className="new-chat-picker__option" onClick={() => onCreate('ssh')}>
           <TerminalIcon kind="ssh" />

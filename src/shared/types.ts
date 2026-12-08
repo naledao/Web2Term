@@ -1,4 +1,5 @@
 import type { DesktopInputWarning, EmergencyStopState, EmergencyStopResetResult } from './emergency-stop'
+import type { PortableImportPreview, PortableImportReport, PortableLocalConfiguration, PortableRecoveryItem } from './portable-workspace'
 import type { ReleaseNoteDetail, ReleaseNoteRead, ReleaseNoteRequest, ReleaseNotesPage, ReleaseNotesPageRequest, ReleaseNotesReadAll, ReleaseNotesReadAllRequest, ReleaseNotesResult } from './release-notes'
 import type { FeedbackDraft, FeedbackItem, FeedbackPage, FeedbackPageRequest, FeedbackResult } from './feedback'
 import type {
@@ -39,6 +40,19 @@ import { MAX_READ_FILES } from './file-requests'
 export const IpcChannels = {
   toolboxInvoke: 'toolbox:invoke',
   getAppInfo: 'app:get-info',
+  appOpenData: 'app:open-data',
+  portableLocateSession: 'portable:locate-session',
+  portableExit: 'portable:exit',
+  portableRebindSchedule: 'portable:rebind-schedule',
+  portableImportState: 'portable:import-state',
+  portableImportPreview: 'portable:import-preview',
+  portableImportConfirm: 'portable:import-confirm',
+  portableLocalConfigurations: 'portable:local-configurations',
+  portableLinkLocalConfiguration: 'portable:link-local-configuration',
+  portablePendingRecovery: 'portable:pending-recovery',
+  portableDismissRecovery: 'portable:dismiss-recovery',
+  focusDraftsInit: 'focus:drafts-init',
+  focusDraftWrite: 'focus:draft-write',
   releaseNotesList: 'release-notes:list',
   releaseNotesDetail: 'release-notes:detail',
   releaseNotesRead: 'release-notes:read',
@@ -344,6 +358,7 @@ export type IpcChannel = (typeof IpcChannels)[keyof typeof IpcChannels]
  *   error     — see `message`
  */
 export interface UpdateStatus {
+  portable?: boolean
   phase: 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'error'
   /** Version offered by the server, when known. */
   version: string
@@ -367,6 +382,8 @@ export interface WorkspaceState {
 }
 
 export interface ManagedSessionSummary {
+  needsLocalDirectory?: boolean
+  portableHistory?: boolean
   id: string
   /** Explicit sidebar membership; independent of the terminal's current directory. */
   projectId: string | null
@@ -397,6 +414,7 @@ export interface ManagedSessionSummary {
 }
 
 export interface WorkspaceProject {
+  needsDirectory?: boolean
   id: string
   name: string
   /** Empty means use the application's normal default directory for new local chats. */
@@ -551,6 +569,7 @@ export function conversationIdFromUrl(url: string): string | null {
 
 /** Payload returned by the `app:get-info` IPC handler. */
 export interface AppInfo {
+  distribution: 'portable' | 'installed' | 'development'
   name: string
   version: string
   electron: string
@@ -781,8 +800,9 @@ export interface EmbedState {
   claudeAccountId?: string
   /** Stable local transcript identity across compaction; the page owner stays conversationId. */
   viewConversationId?: string | null
-  /** A closed temporary chat whose transcript is available only in the local view. */
+  /** A saved chat whose current web page does not expose its transcript. */
   localOnlyConversationId?: string
+  portableOfflineConversation?: { draftConversationId: string; url?: string }
   url: string
   title: string
   isLoading: boolean
@@ -1910,6 +1930,7 @@ export interface TerminalState {
     status: 'connecting' | 'ready' | 'closing' | 'disconnected' | 'error'
     /** Closing can be retried if the tool has not acknowledged it. */
     canClose: boolean
+    needsDirectory?: boolean
     message: string
     logPath: string | null
   }
@@ -2160,6 +2181,7 @@ export interface TerminalNotes extends TerminalNotesOwner {
  * is what the dialog tabs are keyed by.
  */
 export interface MysqlConnection {
+  needsAuthorization?: boolean
   /** Stable row id. */
   id: string
   /** Which machine this connection belongs to. */
@@ -2294,6 +2316,7 @@ export interface MysqlDdlExportResult {
 export interface MysqlConnectionsState {
   /** Display name of the machine these belong to, for the dialog header. */
   machineLabel: string
+  portable?: boolean
   connections: MysqlConnection[]
 }
 
@@ -2316,6 +2339,7 @@ export interface RedisConnectionDraft {
 }
 
 export interface RedisConnection extends RedisConnectionDraft {
+  needsAuthorization?: boolean
   scope: 'local' | 'ssh'
   hostId: string
   updatedAt: number
@@ -2323,6 +2347,7 @@ export interface RedisConnection extends RedisConnectionDraft {
 
 export interface RedisConnectionsState {
   machineLabel: string
+  portable?: boolean
   /** Discards pages when the session switches machines. */
   ownerKey: string
   connections: RedisConnection[]
@@ -2481,6 +2506,19 @@ export interface AppApi {
   listAdminMachines(query: AdminMachinesQuery): Promise<AdminResult<AdminMachinesPage>>
   invokeToolbox(request: ToolboxInvocation): Promise<unknown>
   getAppInfo(): Promise<AppInfo>
+  openDataDirectory(): Promise<string>
+  locatePortableSession(id: string): Promise<boolean>
+  exitPortableWorkspace(): Promise<void>
+  rebindPortableSchedule(id: string, startAfter?: number): Promise<ScheduledTasksState>
+  getPortableImportState(): Promise<{ available: boolean; report: PortableImportReport | null } | null>
+  previewPortableImport(): Promise<PortableImportPreview>
+  importInstalledWorkspace(source: string): Promise<void>
+  listPortableLocalConfigurations(): Promise<PortableLocalConfiguration[]>
+  linkPortableLocalConfiguration(config: PortableLocalConfiguration): Promise<PortableLocalConfiguration[]>
+  getPortablePendingRecovery(): Promise<PortableRecoveryItem[]>
+  dismissPortableRecovery(): Promise<void>
+  initializeFocusDrafts(entries: Array<[string, string]>, scanned: boolean): Promise<Array<[string, string]>>
+  writeFocusDraft(key: string, value: string): Promise<void>
   /** Check the local desktop's GitHub CLI installation and active github.com account. */
   getGithubCliState(): Promise<GithubCliState>
   openGithubCliInstall(): Promise<void>

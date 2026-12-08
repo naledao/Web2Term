@@ -23,9 +23,11 @@ const shared = load('../src/shared/scheduled-tasks.ts')
 const platforms = load('../src/shared/platforms.ts', { './types': {} })
 const time = load('../src/main/scheduled-task-time.ts')
 const targets = load('../src/main/scheduled-task-target.ts')
-const storage = load('../src/main/scheduled-task-store.ts')
+const focusChat = load('../src/shared/focus-chat.ts')
+const storage = load('../src/main/scheduled-task-store.ts', { '../shared/focus-chat': focusChat })
 const { ScheduledTasks } = load('../src/main/scheduled-tasks.ts', {
-  '../shared/scheduled-tasks': shared, './scheduled-task-time': time, './scheduled-task-store': storage
+  '../shared/focus-chat': focusChat, '../shared/scheduled-tasks': shared,
+  './scheduled-task-time': time, './scheduled-task-store': storage, './scheduled-task-target': targets
 })
 const { ScheduledTaskTools } = load('../src/main/scheduled-task-tools.ts')
 const plain = value => JSON.parse(JSON.stringify(value))

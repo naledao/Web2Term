@@ -1,4 +1,4 @@
-import { app } from 'electron'
+import { workspacePath } from './app-identity'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -11,7 +11,7 @@ export async function saveQuestionContextMarkdown(snapshot: QuestionContextSnaps
   const document = questionContextMarkdown(snapshot)
   if (Buffer.byteLength(document) > 20 * 1024 * 1024) throw new DeepSeekQuestionError('context-size', '本地对话超过 20 MiB 附件上限，无法发送完整上下文。')
   const platformId = snapshot.platformId ?? 'deepseek'
-  const directory = join(app.getPath('userData'), 'exports', platformId, `context-${randomUUID()}`)
+  const directory = join(workspacePath(), 'exports', platformId, `context-${randomUUID()}`)
   const path = join(directory, questionContextFileName(platformId))
   try {
     await mkdir(directory, { recursive: true })
