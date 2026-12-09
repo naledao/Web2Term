@@ -88,7 +88,7 @@ export interface AdminUser {
   enabled: boolean
   createdAt: number
   updatedAt: number
-  lastLoginAt: number | null
+  lastOnlineAt: number | null
   deviceCount: number
   feedbackCount: number
 }
@@ -110,12 +110,12 @@ export interface AdminRevokeResult { user: AdminUser; disconnectedConnections: n
 export interface AdminDailyCount { date: string; count: number }
 export interface AdminNoteReach { id: string; version: string; title: string; publishedAt: number; readCount: number }
 export interface AdminStats {
-  users: { total: number; new7d: number; active7d: number; disabled: number; admins: number }
+  users: { total: number; new7d: number; online7d: number; disabled: number; admins: number }
   feedback: { pending: number; inProgress: number; new7d: number; total: number }
   releaseNotes: { published: number; scheduled: number; drafts: number; offline: number }
   /** Derived only from release-note read records: machines that opened the release notes. */
   machines: { total: number; read7d: number; read30d: number; dailyNew: AdminDailyCount[]; noteReach: AdminNoteReach[] }
-  onlineDevices: number
+  onlineDesktopDevices: number | null
 }
 export interface AdminMachine { machineId: string; firstReadAt: number; lastReadAt: number; readCount: number; feedbackCount: number }
 export interface AdminMachinesQuery { q?: string; limit?: number; offset?: number }

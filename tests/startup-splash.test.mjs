@@ -21,6 +21,49 @@ const code = names.map(name => {
 }).join('\n')
 const compiled = ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
 
+test('startup leaves account confirmation to the workspace', () => {
+  const initialize = ast.statements.find(statement => ts.isFunctionDeclaration(statement) && statement.name?.text === 'initializeApplication')
+  assert.ok(initialize)
+  assert.doesNotMatch(initialize.getText(ast), /\bbackendAuth(?:\.|\?\.)refreshProfile\s*\(/u)
+})
+
+test('desktop presence survives a cancelled quit and disconnects when windows finish closing', () => {
+  const handlers = ast.statements.filter(statement => {
+    if (!ts.isExpressionStatement(statement) || !ts.isCallExpression(statement.expression)) return false
+    const call = statement.expression
+    const eventName = call.arguments[0]
+    return call.expression.getText(ast) === 'app.on' && eventName && ts.isStringLiteral(eventName) &&
+      ['before-quit', 'will-quit'].includes(eventName.text)
+  })
+  assert.equal(handlers.length, 2)
+  const app = new EventEmitter()
+  const inactiveService = { dispose() {} }
+  let disconnected = 0
+  const desktopPresence = { dispose() { disconnected++ } }
+  const context = {
+    app, desktopPresence, quitting: false, portableImportBusy: true, scheduledTasks: null, runtimes: new Map(),
+    desktopCoordinator: inactiveService, desktopWindows: inactiveService, desktopObservations: inactiveService,
+    windowsApps: inactiveService, windowsHelper: inactiveService, web2termConnection: null, windowsAgent: null,
+    portableWorkspace: () => ({}), webContents: { getAllWebContents: () => [] }, portablePartitions: new Set(),
+    destroySplashWindow() {}, tray: null, store: null
+  }
+  const code = handlers.map(handler => handler.getText(ast)).join('\n')
+  new Script(ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText).runInNewContext(context)
+
+  let prevented = false
+  app.emit('before-quit', { preventDefault() { prevented = true } })
+  assert.equal(prevented, true)
+  assert.equal(disconnected, 0)
+  assert.equal(context.desktopPresence, desktopPresence)
+
+  context.portableImportBusy = false
+  app.emit('before-quit')
+  assert.equal(disconnected, 0)
+  app.emit('will-quit')
+  assert.equal(disconnected, 1)
+  assert.equal(context.desktopPresence, null)
+})
+
 function fixture({ packaged = false, dark = false, savedTheme = 'light' } = {}) {
   const events = []
   const themeReads = []
@@ -70,10 +113,8 @@ function fixture({ packaged = false, dark = false, savedTheme = 'light' } = {}) 
     nativeTheme: { themeSource: dark ? 'dark' : 'light', get shouldUseDarkColors() { return this.themeSource === 'dark' } },
     settings: { theme: 'light' },
     readStartupTheme: path => { themeReads.push(path); return savedTheme },
-    app: { getAppPath: () => '/app', getPath: name => {
-      assert.equal(name, 'userData')
-      return '/profile'
-    }, quit: () => events.push('quit') },
+    app: { getAppPath: () => '/app', quit: () => events.push('quit') },
+    workspacePath: () => '/profile', portableWorkspace: () => null,
     screen: { getPrimaryDisplay: () => ({ workAreaSize: { width: 1920, height: 1080 } }) },
     console: { info() {}, warn: (...args) => events.push(['warning', ...args]), error: (...args) => events.push(['error', ...args]) },
     dialog: { showErrorBox: (...args) => events.push(['dialog', ...args]) },

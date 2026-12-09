@@ -64,6 +64,7 @@ import { DEFAULT_SOFTWARE_PROXY, normalizeSoftwareProxy, readSoftwareProxy } fro
 import { normalizeConnectionProxy } from '../shared/connection-proxy'
 import { COOKIE_IMPORT_TASK_MESSAGE, MODEL_PROXY_TASK_MESSAGE } from '../shared/operation-block'
 import { applySoftwareProxy, createSoftwareSocket, softwareFetch } from './software-network'
+import { DesktopPresence } from './desktop-presence'
 import { QqMailService } from './qq-mail'
 import { verifyQqMailConnection, sendQqMailNotification } from './qq-mail-transport'
 import type { QqMailSettingsDraft, QqMailResult } from '../shared/qq-mail'
@@ -240,6 +241,7 @@ let portableImportBusy = false
 let store: ConversationStore | null = null
 let scheduledTasks: ScheduledTasks | null = null
 let backendAuth: BackendAuthService | null = null
+let desktopPresence: DesktopPresence | null = null
 let qqMail: QqMailService | null = null
 let web2termConnection: Web2termConnection | null = null
 let windowsAgent: WindowsAgent | null = null
@@ -276,7 +278,10 @@ function invalidateReleaseNotes(): void {
 function setBackendUrlState(backendUrl: string): void {
   const changed = settings.backendUrl !== backendUrl
   settings = { ...settings, backendUrl }
-  if (changed) invalidateReleaseNotes()
+  if (changed) {
+    desktopPresence?.setBackendUrl(backendUrl)
+    invalidateReleaseNotes()
+  }
 }
 // Installed: self-contained Windows-only extraResource outside app.asar. Development: `npm run build` output.
 const windowsHelper = new WindowsHelperManager({ packaged: app.isPackaged, executablePath: app.isPackaged
@@ -2710,6 +2715,7 @@ function registerIpcHandlers(): void {
       await applySoftwareProxy(softwareProxy)
       store.setSetting(SETTING_SOFTWARE_PROXY, softwareProxy)
       settings = { ...settings, softwareProxy }
+      desktopPresence?.reconnect()
       invalidateReleaseNotes()
     }
     if (patch?.theme === 'light' || patch?.theme === 'dark') {
@@ -3079,6 +3085,8 @@ async function initializeApplication(): Promise<void> {
       createManagerWindow()
     })
     applicationReady = true
+    desktopPresence = new DesktopPresence(localMachineId)
+    desktopPresence.setBackendUrl(settings.backendUrl)
 }
 
 async function startApplication(): Promise<void> {
@@ -3162,6 +3170,8 @@ app.on('before-quit', (event) => {
 })
 
 app.on('will-quit', () => {
+  desktopPresence?.dispose()
+  desktopPresence = null
   destroySplashWindow()
   tray?.destroy()
   tray = null

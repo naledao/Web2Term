@@ -31,6 +31,33 @@ test('account entry distinguishes all five states and settings list only dirty p
   })), ['网络代理', '邮件通知'])
 })
 
+test('the workspace confirms a saved login once when opening and receiving focus', async () => {
+  const account = { status: 'signed-in' }
+  const profileRequests = []
+  const listeners = new Map()
+  const react = {
+    ...localHooks(),
+    useCallback: callback => callback,
+    useEffect: effect => effect()
+  }
+  const { useBackendAccount } = load('../src/renderer/src/components/account/useBackendAccount.ts', { react }, {
+    window: {
+      api: {
+        getBackendAuthState: async () => account,
+        onBackendAuthChanged: () => () => {},
+        async refreshBackendProfile() { profileRequests.push('confirm'); return account }
+      },
+      addEventListener: (event, listener) => listeners.set(event, listener)
+    }
+  })
+  useBackendAccount()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(profileRequests.length, 1)
+  listeners.get('focus')()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(profileRequests.length, 1)
+})
+
 function find(root, match) {
   if (Array.isArray(root)) return root.map(child => find(child, match)).find(Boolean)
   if (!root || typeof root !== 'object') return undefined

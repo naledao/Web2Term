@@ -88,6 +88,8 @@ import type {
 
 const CommandViewer = lazy(() => import('./components/CommandViewer'))
 const SshFileEditor = lazy(() => import('./components/SshFileEditor'))
+const PRIMARY_SHORTCUT_MODIFIER = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent)
+  ? '⌘' : 'Ctrl'
 
 const INITIAL_EMBED_STATE: EmbedState = {
   url: '',
@@ -390,6 +392,10 @@ export default function App({ sessionId, sessionKind, project, portableHistory =
   const [chatView, setChatView] = useState<ChatView>(() => readChatView(sessionId, platformId, defaultView))
   const isFocusView = chatView === 'focus' && supportsFocusView(platformId)
   const placeholderToggle = chatView === 'local'
+  const chatGptSidebarShortcut = `${PRIMARY_SHORTCUT_MODIFIER} + Shift + S`
+  const chatGptSidebarHint = platformId === 'chatgpt' && chatView === 'original'
+    ? `先点击 ChatGPT 网页，再按 ${chatGptSidebarShortcut} 展开或收起侧栏`
+    : undefined
   // The app-drawn view fading out after a switch (see selectChatView); null when none is.
   const [leavingView, setLeavingView] = useState<ChatView | null>(null)
   const leavingTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -2391,6 +2397,11 @@ export default function App({ sessionId, sessionKind, project, portableHistory =
             </button>
           </div>
 
+          {chatGptSidebarHint ? (
+            <span className="toolbar__sidebar-shortcut" title={chatGptSidebarHint}>
+              网页侧栏 <kbd>{chatGptSidebarShortcut}</kbd>
+            </span>
+          ) : null}
           <div className="chat-view-switch" role="tablist" aria-label="聊天视图"
             onKeyDown={event => {
               if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
@@ -2407,7 +2418,9 @@ export default function App({ sessionId, sessionKind, project, portableHistory =
                 aria-selected={view.id === (isFocusView ? 'focus' : placeholderToggle ? 'local' : 'original')}
                 tabIndex={view.id === (isFocusView ? 'focus' : placeholderToggle ? 'local' : 'original') ? 0 : -1}
                 aria-controls="chat-view-panel" disabled={view.id === 'focus' && !supportsFocusView(platformId)}
-                title={view.id === 'focus' && !supportsFocusView(platformId) ? `专注对话当前支持 ${focusPlatformLabels()}` : view.label}
+                title={view.id === 'focus' && !supportsFocusView(platformId)
+                  ? `专注对话当前支持 ${focusPlatformLabels()}`
+                  : (view.id === 'original' ? chatGptSidebarHint : undefined) ?? view.label}
                 onClick={() => selectChatView(view.id)}>{view.label}</button>)}
           </div>
           <button
@@ -3473,7 +3486,7 @@ ${record.command}`
                   <button type="button" className="question-modal__cancel" disabled={questionBusy} onClick={() => void cancelQuestion()}>取消</button>
                   <span className="panel__spacer" />
                   <button type="button" className="question-modal__back" disabled={questionBusy || questionPage === 0} onClick={previousQuestion}>上一题</button>
-                  <span className="question-modal__hint">{typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent) ? '⌘' : 'Ctrl'} + Enter {questionPage + 1 < questionCount ? '下一题' : '发送'}</span>
+                  <span className="question-modal__hint">{PRIMARY_SHORTCUT_MODIFIER} + Enter {questionPage + 1 < questionCount ? '下一题' : '发送'}</span>
                   <button
                     type="button"
                     className="question-modal__confirm"
