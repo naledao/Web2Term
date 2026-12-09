@@ -14,6 +14,11 @@ export function sameScheduledTarget(a: ScheduledTaskTarget, b: ScheduledTaskTarg
     a.sshEndpoint === b.sshEndpoint && directoryKey(a.cwd) === directoryKey(b.cwd)
 }
 
+export function needsScheduledDirectoryRebind(saved: ScheduledTaskTarget, current: ScheduledTaskTarget): boolean {
+  return !!current.cwd && saved.machineId === current.machineId && saved.transport === current.transport &&
+    saved.key === current.key && saved.sshEndpoint === current.sshEndpoint && !sameScheduledTarget(saved, current)
+}
+
 export function needsScheduledSshRebind(saved: ScheduledTaskTarget, current: ScheduledTaskTarget): boolean {
   if (saved.transport !== 'ssh' || current.transport !== 'ssh' || !current.sshEndpoint ||
       saved.sshEndpoint === current.sshEndpoint) return false

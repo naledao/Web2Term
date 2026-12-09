@@ -40,7 +40,7 @@ const { INSTALLED_IMPORT_SNAPSHOT, previewInstalledImport, stageInstalledImport,
 const { createImportStage, commitPortableImport, IMPORT_READY, IMPORT_RESULT, IMPORT_STAGE } = main('portable-import-state')
 const { ScheduledTasks } = main('scheduled-tasks')
 const { ScheduledTaskStore } = main('scheduled-task-store')
-const { sameScheduledTarget } = main('scheduled-task-target')
+const { needsScheduledDirectoryRebind, sameScheduledTarget } = main('scheduled-task-target')
 const { portableSshEndpointKey } = main('portable-settings')
 const { matchesBackgroundSshTarget } = load(resolve('src/shared/background-tasks.ts'))
 
@@ -169,17 +169,47 @@ test('projects can use the default directory and session subdirectories travel w
     const cleared = store.saveWorkspaceProject({ ...edited, directory: '' })
     assert.equal(cleared.directory, '')
     assert.equal(cleared.needsDirectory, undefined)
+    store.saveWorkspaceProject({ ...cleared, directory: project })
     store.bindLocalDirectory('session', 'chat', project)
     return store.portableSessionDirectoryReference('chat', 'portable:Projects/demo', sub)
   })
   assert.equal(reference, 'portable:Projects/demo/src')
   withHost('B', store => {
+    assert.equal(store.listWorkspaceProjects()[0].directory, project)
     assert.equal(store.resolveLocalDirectory('session', 'chat', reference), sub)
     store.bindLocalDirectory('session', 'chat', replacement)
     assert.equal(store.portableSessionDirectoryReference('chat', reference, project), reference)
     assert.equal(store.resolveLocalDirectory('session', 'chat', reference), project)
   })
   withHost('A', store => assert.equal(store.resolveLocalDirectory('session', 'chat', reference), sub))
+})
+
+test('moving a local project on the same host lets its schedule bind the replacement directory', async t => {
+  const db = new DatabaseSync(':memory:')
+  t.after(() => db.close())
+  const store = new ScheduledTaskStore(db)
+  const original = { machineId: 'A', transport: 'local', key: 'A', cwd: 'C:\\original', label: '本机' }
+  const replacement = { ...original, cwd: 'D:\\replacement' }
+  const start = 60_000
+  let now = start
+  const scheduler = new ScheduledTasks(store, { machineId: 'A', now: () => now, changed() {},
+    ready: () => '等待重新绑定目录', send: async () => assert.fail('must not send an overdue run'),
+    schedule: () => ({ unref() {} }), cancel() {} })
+  t.after(() => scheduler.dispose())
+  const task = scheduler.create({ sessionId: 'session', conversationId: 'conversation', platformId: 'chatgpt' }, original,
+    { type: 'scheduled_task', schedule: { kind: 'interval', minutes: 1 }, prompt: 'Run' }, 'same-host-directory')
+  assert.equal(needsScheduledDirectoryRebind(original, replacement), true)
+  assert.equal(needsScheduledDirectoryRebind(original, { ...original, cwd: 'c:\\ORIGINAL\\' }), false)
+  assert.throws(() => scheduler.rebind('session', task.id, original), /已绑定/)
+
+  now = start + 120_000
+  scheduler.start()
+  await scheduler.tick()
+  assert.equal(store.runs('pending').length, 1)
+  scheduler.rebind('session', task.id, replacement)
+  assert.equal(store.runs('pending').length, 0)
+  assert.equal(store.get(task.id).target.cwd, replacement.cwd)
+  assert.equal(store.get(task.id).nextRunAt, now + 60_000)
 })
 
 test('an import interrupted during commit resumes without rewriting the report', t => {
@@ -427,6 +457,9 @@ test('import keeps WAL history, conversation lineage, attachments and Markdown e
     const save = install.prepare('INSERT INTO settings (key,value) VALUES (?,?)')
     save.run('backendAuth', 'fixture ciphertext')
     save.run('localMachineId', 'old host')
+    const toolsKey = 'conversationTools:["conversation","claude","target"]'
+    save.run(toolsKey, JSON.stringify({ fileReadingEnabled: false, computerUseEnabled: false, scheduledTasksEnabled: true }))
+    save.run(toolsKey + ':promptInjected', '1')
     const job = 'a9d137e8-5205-4d94-8402-a24be9a35a32'
     const oldJob = 'c9bbac08-e4a4-4fb2-aaa6-a31708aa5b53'
     const lineageKey = 'conversationContinuation:["claude","target"]'
@@ -500,6 +533,8 @@ test('import keeps WAL history, conversation lineage, attachments and Markdown e
       try {
         assert.equal(store.getSetting('backendAuth'), null)
         assert.equal(store.getSetting('localMachineId'), null)
+        assert.deepEqual(JSON.parse(store.getSetting(toolsKey)), { fileReadingEnabled: false, computerUseEnabled: false })
+        assert.equal(store.getSetting(toolsKey + ':promptInjected'), null)
         assert.equal(store.getSetting(lineageKey), lineage)
         assert.equal(store.listWorkspaceProjects()[0].needsDirectory, true)
       } finally { store.close() }

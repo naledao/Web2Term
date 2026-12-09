@@ -2099,13 +2099,27 @@ export class ConversationStore {
     const project: WorkspaceProject = {
       id: previous?.id ?? randomUUID(), name, directory: draft.directory.trim(), createdAt: previous?.createdAt ?? Date.now()
     }
-    const reference = this.portable && previous
-      ? (this.db.prepare('SELECT directory FROM workspace_projects WHERE id = ?').get(project.id) as { directory: string }).directory
-      : this.localDirectoryReference(project.directory)
-    if (project.directory || !previous?.needsDirectory) this.bindLocalDirectory('project', project.id, project.directory)
-    this.db.prepare(`INSERT INTO workspace_projects (id, name, directory, created_at) VALUES (?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET name = excluded.name, directory = excluded.directory`)
-      .run(project.id, project.name, reference, project.createdAt)
+    const directory = this.localDirectoryReference(project.directory)
+    const previousReference = previous ? this.projectDirectoryReference(project.id) : ''
+    const changedDirectory = !previous || project.directory !== previous.directory
+    const updateReference = !this.portable || !previous || (changedDirectory && !previous.needsDirectory &&
+      (!directory || isPortableDirectoryReference(directory)))
+    const reference = updateReference ? directory : previousReference
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      if (this.portable && changedDirectory) {
+        const key = `portableHost:directory:project:${project.id}`
+        if (directory !== reference || (directory && !isPortableDirectoryReference(directory))) this.setSetting(key, directory)
+        else this.db.prepare('DELETE FROM host.settings WHERE key = ?').run(key)
+      }
+      this.db.prepare(`INSERT INTO workspace_projects (id, name, directory, created_at) VALUES (?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET name = excluded.name, directory = excluded.directory`)
+        .run(project.id, project.name, reference, project.createdAt)
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
     return this.listWorkspaceProjects().find(item => item.id === project.id)!
   }
 

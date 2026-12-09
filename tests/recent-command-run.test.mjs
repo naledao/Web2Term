@@ -105,6 +105,7 @@ function fixture(t, options = {}) {
     currentConversationId: () => currentConversationId,
     onCommandDiagnostic: details => diagnostics.push(details),
     executionAllowed: () => options.executionAllowed !== false,
+    ownsExecution: options.ownsExecution,
     terminalModeEnabled: () => terminalMode,
     toolEnabled: options.toolEnabled,
     fileContext: options.fileContext ?? (() => ({ scope: 'local', hostId: '', cwd: 'C:\\current-workspace' })),
@@ -162,6 +163,23 @@ test('unknown stored tools cannot run or replay through terminal controls', asyn
   await f.runner.runExecution('original'); await f.settled()
   assert.equal(f.calls.length, 0); assert.equal(f.localShell, undefined)
   assert.equal(f.runner.runRecentCommand('chat-a', 'original'), 'unavailable')
+})
+
+test('portable execution controls leave another host’s pending command intact', async t => {
+  const f = fixture(t, { original: { status: 'pending' }, ownsExecution: id => id !== 'original' })
+  f.runner.skipExecution('original')
+  await f.runner.runExecution('original')
+  assert.equal(f.runner.runRecentCommand('chat-a', 'original'), 'unavailable')
+  assert.equal(f.original.status, 'pending')
+
+  f.records.clear()
+  const owned = { ...f.original, messageId: 'owned', command: 'owned command' }
+  f.records.set(owned.messageId, owned)
+  f.records.set(f.original.messageId, f.original)
+  f.runner.setMode('auto')
+  await f.settled()
+  assert.equal(f.original.status, 'pending')
+  assert.deepEqual(f.calls.map(call => call.command), ['owned command'])
 })
 
 test('replays a history file read using its original directory and a separate execution record', async t => {

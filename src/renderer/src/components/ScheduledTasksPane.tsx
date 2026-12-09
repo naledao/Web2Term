@@ -133,14 +133,17 @@ export default function ScheduledTasksPane({ owner, visible }: { owner: Conversa
         {state?.tasks.map(task => {
           const foreign = state.foreignTaskIds?.includes(task.id)
           const needsSshRebind = state.rebindSshTaskIds?.includes(task.id)
-          const needsRebind = foreign || needsSshRebind
+          const needsDirectoryRebind = state.rebindDirectoryTaskIds?.includes(task.id)
+          const needsRebind = foreign || needsSshRebind || needsDirectoryRebind
+          const targetStatus = foreign ? '等待原主机' : needsSshRebind ? '待确认 SSH 目标'
+            : needsDirectoryRebind ? '待确认工作目录' : task.enabled ? '已启用' : '已暂停'
           const runs = state.runs.filter(run => run.taskId === task.id)
           const latest = runs.find(run => run.kind === 'task')
           const outstanding = runs.some(run => run.kind === 'task' && ['pending', 'sending', 'needs-attention'].includes(run.status))
           const expanded = selectedId === task.id
           return <article className="scheduled-tasks__task" key={task.id}>
             <button type="button" className="scheduled-tasks__open" aria-expanded={expanded} onClick={() => setSelectedId(expanded ? null : task.id)}>
-              <span className="scheduled-tasks__title">{task.prompt.split('\n')[0].slice(0, 100)}{task.prompt.split('\n')[0].length > 100 ? '…' : ''}<span>{foreign ? '等待原主机' : needsSshRebind ? '待确认 SSH 目标' : task.enabled ? '已启用' : '已暂停'}</span></span>
+              <span className="scheduled-tasks__title">{task.prompt.split('\n')[0].slice(0, 100)}{task.prompt.split('\n')[0].length > 100 ? '…' : ''}<span>{targetStatus}</span></span>
               <span className="scheduled-tasks__meta">{scheduleLabel(task.schedule)}</span>
               <span className="scheduled-tasks__meta">{needsRebind ? '重新绑定后从下次触发开始' : task.enabled ? `下次：${formatTime(task.nextRunAt)}` : '恢复后重新计算下次时间'}</span>
               {latest ? <span className="scheduled-tasks__run-state" data-status={latest.status}>{STATUS[latest.status]} · {latest.message}</span> : null}

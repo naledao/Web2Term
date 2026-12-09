@@ -1,28 +1,79 @@
 import { FOCUS_DRAFT_PREFIX, FOCUS_SKILLS_PREFIX, validFocusDraftEntry } from '@shared/focus-drafts'
 
-const drafts = new Map<string, string>()
+const PENDING_PREFIX = 'pending-focus-draft:'
+type PendingDraft = { base: string | null; value: string }
+
+const savedDrafts = new Map<string, string>()
+const pendingDrafts = new Map<string, PendingDraft>()
+const savingDrafts = new Map<string, Promise<void>>()
+
+function rememberPending(key: string, pending: PendingDraft): void {
+  pendingDrafts.set(key, pending)
+  try { localStorage.setItem(PENDING_PREFIX + key, JSON.stringify(pending)) }
+  catch { /* The edit is still available in memory and can be written to SQLite. */ }
+}
+
+function clearPending(key: string): void {
+  pendingDrafts.delete(key)
+  try { localStorage.removeItem(PENDING_PREFIX + key) }
+  catch { /* The next startup can recognize the already saved value. */ }
+}
+
+async function savePendingDraft(key: string): Promise<void> {
+  for (let pending = pendingDrafts.get(key); pending; pending = pendingDrafts.get(key)) {
+    await window.api.writeFocusDraft(key, pending.value)
+    savedDrafts.set(key, pending.value)
+    const latest = pendingDrafts.get(key)
+    if (latest === pending) clearPending(key)
+    else if (latest) rememberPending(key, { base: pending.value, value: latest.value })
+  }
+}
 
 export async function initializeFocusDrafts(): Promise<void> {
   const entries: Array<[string, string]> = []
   let scanned = false
   try {
     for (const key of Object.keys(localStorage)) {
-      if (!key.startsWith(FOCUS_DRAFT_PREFIX) && !key.startsWith(FOCUS_SKILLS_PREFIX)) continue
-      const value = localStorage.getItem(key)
-      if (value !== null && validFocusDraftEntry(key, value)) entries.push([key, value])
+      if (key.startsWith(PENDING_PREFIX)) {
+        const draftKey = key.slice(PENDING_PREFIX.length)
+        try {
+          const pending = JSON.parse(localStorage.getItem(key) ?? 'null') as PendingDraft | null
+          if (pending && (pending.base === null || typeof pending.base === 'string') && validFocusDraftEntry(draftKey, pending.value)) {
+            pendingDrafts.set(draftKey, pending)
+          }
+        } catch { /* A malformed recovery entry does not prevent reading other drafts. */ }
+      } else if (key.startsWith(FOCUS_DRAFT_PREFIX) || key.startsWith(FOCUS_SKILLS_PREFIX)) {
+        const value = localStorage.getItem(key)
+        if (value !== null && validFocusDraftEntry(key, value)) entries.push([key, value])
+      }
     }
     scanned = true
   } catch { /* The workspace database can still supply existing drafts. */ }
-  for (const [key, value] of await window.api.initializeFocusDrafts(entries, scanned)) drafts.set(key, value)
+  const legacyEntries = entries.filter(([key]) => !pendingDrafts.has(key))
+  for (const [key, value] of await window.api.initializeFocusDrafts(legacyEntries, scanned)) savedDrafts.set(key, value)
+  for (const [key, pending] of pendingDrafts) {
+    const saved = savedDrafts.get(key) ?? null
+    if (saved === pending.value) clearPending(key)
+    else if (saved === pending.base) {
+      try { await savePendingDraft(key) }
+      catch (error) { console.error('[focus] draft recovery failed', error) }
+    }
+    // Preserve a local edit when another host has also changed the shared draft.
+  }
 }
 
 export function readFocusDraft(key: string): string {
-  try { return drafts.get(key) ?? localStorage.getItem(key) ?? '' }
-  catch { return drafts.get(key) ?? '' }
+  const value = pendingDrafts.get(key)?.value ?? savedDrafts.get(key)
+  if (value !== undefined) return value
+  try { return localStorage.getItem(key) ?? '' }
+  catch { return '' }
 }
 
 export function writeFocusDraft(key: string, value: string): Promise<void> {
-  drafts.set(key, value)
-  try { localStorage.setItem(key, value) } catch { /* The host can still save to SQLite. */ }
-  return window.api.writeFocusDraft(key, value)
+  rememberPending(key, { base: savedDrafts.get(key) ?? null, value })
+  const saving = savingDrafts.get(key)
+  if (saving) return saving
+  const operation = savePendingDraft(key).finally(() => savingDrafts.delete(key))
+  savingDrafts.set(key, operation)
+  return operation
 }

@@ -117,7 +117,7 @@ test('Markdown is a clean transcript with preserved code and tables, without HTM
 test('Markdown export writes a unique UTF-8 file and rejects oversized or cancelled exports', async () => {
   const writes = []
   const api = load('../src/main/deepseek-context-markdown.ts', {
-    electron: { app: { getPath: name => { assert.equal(name, 'userData'); return '/synthetic-data' } } },
+    './app-identity': { workspacePath: () => '/synthetic-data' },
     'node:fs/promises': { mkdir: async () => {}, writeFile: async (...args) => writes.push(args) },
     'node:path': path, 'node:crypto': { randomUUID }, '../shared/deepseek-context-markdown': markdown, '../shared/deepseek-question': shared
   })

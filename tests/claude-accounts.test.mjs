@@ -227,9 +227,11 @@ test('portable recovery preserves a saved conversation when a login redirect lan
   assert.equal(clientSideRedirect.localOnlyConversationId, id)
   assert.equal(clientSideRedirect.rememberLocation, false)
 
-  const intentionalHome = recover({ conversationId: id }, page, true)
+  const intentionalHome = recover({ conversationId: id, ...restored }, page, true, true)
   assert.equal(intentionalHome.localOnlyConversationId, undefined)
+  assert.equal(intentionalHome.restoringConversationId, undefined)
   assert.equal(intentionalHome.rememberLocation, true)
+  assert.equal(recover({ conversationId: id, ...restored }, page, false, true).localOnlyConversationId, id)
 })
 
 test('Gemini accounts are stored, restored, cleared, and isolated independently from Claude', async () => {

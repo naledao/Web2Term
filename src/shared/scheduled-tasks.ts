@@ -51,6 +51,7 @@ export interface ScheduledTasksState {
   runs: ScheduledTaskRun[]
   foreignTaskIds?: string[]
   rebindSshTaskIds?: string[]
+  rebindDirectoryTaskIds?: string[]
 }
 export interface ScheduledToolCall { messageId: string; rawJson: string; conversationId: string; pageEpoch: string; sourceSubmissionId?: string }
 export interface ScheduledTaskDraft {

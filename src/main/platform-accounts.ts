@@ -166,7 +166,8 @@ export function platformConversationLocation(
 export function recoverPortableConversation(
   previous: { conversationId: string | null; restoringConversationId?: string; localOnlyConversationId?: string },
   page: Pick<EmbedState, 'conversationId' | 'isLoading' | 'botCheckSince'>,
-  restorableUrl: boolean
+  restorableUrl: boolean,
+  userNavigation = false
 ): { restoringConversationId?: string; localOnlyConversationId?: string; rememberLocation: boolean } {
   if (page.conversationId) {
     if (previous.restoringConversationId && (page.isLoading || page.botCheckSince !== null)) {
@@ -176,6 +177,7 @@ export function recoverPortableConversation(
     // A site may redirect from a settled document after its client-side login check.
     return { restoringConversationId: page.conversationId, rememberLocation: true }
   }
+  if (userNavigation && restorableUrl && page.botCheckSince === null) return { rememberLocation: true }
   const pending = previous.restoringConversationId ?? (restorableUrl ? null : previous.conversationId)
   return pending ? { restoringConversationId: pending, localOnlyConversationId: pending, rememberLocation: false }
     : { localOnlyConversationId: previous.localOnlyConversationId, rememberLocation: true }

@@ -25,6 +25,8 @@ const SAFE_SETTINGS = new Set([
   'platformAccountsMigrated'
 ])
 const SAFE_PREFIXES = ['conversationCompaction:', 'conversationContinuation:', 'web2termSession:', 'compactionView:', 'geminiComposerMode:']
+const CONVERSATION_TOOL_FLAGS = ['fileReadingEnabled', 'backgroundTasksEnabled', 'scheduledTasksEnabled',
+  'mailNotificationsEnabled', 'computerUseEnabled'] as const
 const UUID = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i
 export const INSTALLED_IMPORT_SNAPSHOT = '.web2term-portable-snapshot'
 const SNAPSHOT_OWNER = '.owner'
@@ -152,6 +154,15 @@ function copyBusinessRows(db: DatabaseSync, snapshot: string): void {
     const save = db.prepare('INSERT OR REPLACE INTO main.settings (key, value) VALUES (?, ?)')
     for (const row of db.prepare('SELECT key, value FROM source.settings').all()) {
       const key = String(row.key)
+      if (key.startsWith('conversationTools:') && key.endsWith(']')) {
+        // Carry explicit restrictions across the import without copying prompt state or grants.
+        let preferences: Record<string, unknown> | null
+        try { preferences = JSON.parse(String(row.value)) }
+        catch { continue }
+        const disabled = CONVERSATION_TOOL_FLAGS.filter(flag => preferences?.[flag] === false)
+        if (disabled.length) save.run(key, JSON.stringify(Object.fromEntries(disabled.map(flag => [flag, false]))))
+        continue
+      }
       if (!SAFE_SETTINGS.has(key) && !SAFE_PREFIXES.some(prefix => key.startsWith(prefix))) continue
       let value = String(row.value)
       if (key.startsWith('web2termSession:') && value) value = JSON.stringify({ ...JSON.parse(value), reconnect: false })

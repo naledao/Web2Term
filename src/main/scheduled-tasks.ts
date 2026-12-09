@@ -3,7 +3,7 @@ import { focusOwnerAccountId } from '../shared/focus-chat'
 import type { AccountPlatformId } from '../shared/platform-accounts'
 import { parseScheduledTaskRequest, scheduleLabel } from '../shared/scheduled-tasks'
 import type { ScheduledTask, ScheduledTaskAction, ScheduledTaskDraft, ScheduledTaskManagementRequest, ScheduledTaskRequest, ScheduledTaskRun, ScheduledTaskTarget } from '../shared/scheduled-tasks'
-import { needsScheduledSshRebind } from './scheduled-task-target'
+import { needsScheduledDirectoryRebind, needsScheduledSshRebind } from './scheduled-task-target'
 import type { ConversationToolsOwner } from '../shared/conversation-tools'
 import { dueScheduledTime, nextScheduledTime } from './scheduled-task-time'
 import { ScheduledTaskStore } from './scheduled-task-store'
@@ -182,7 +182,8 @@ export class ScheduledTasks {
   rebind(sessionId: string, id: string, target: ScheduledTaskTarget, startAfter?: number): void {
     const task = this.owned(sessionId, id), now = this.now()
     if (!this.deps.machineId || target.machineId !== this.deps.machineId ||
-        (task.target.machineId === target.machineId && !needsScheduledSshRebind(task.target, target))) {
+        (task.target.machineId === target.machineId && !needsScheduledSshRebind(task.target, target) &&
+          !needsScheduledDirectoryRebind(task.target, target))) {
       throw new Error('定时计划已绑定当前执行目标。')
     }
     if ([...this.sending.keys()].some(runId => this.store.run(runId)?.taskId === id)) {

@@ -437,7 +437,8 @@ interface ScrapeResult {
 export interface EmbedHandlers {
   contextTurnId?(conversationId: string | null): string | undefined
   onContextUsage?(entry: ContextUsageEntry): void
-  onState(state: EmbedState): void
+  trackUserNavigation?: boolean
+  onState(state: EmbedState, userNavigation?: boolean): void
   onQuestionChat?(state: QuestionChatState | null): void
   sendQuestionChat?(platform: ChatPlatform, contents: Electron.WebContents, contextPath: string, prompt: string,
     signal: AbortSignal, isCurrent: () => boolean, beforeSubmit?: () => void): Promise<FileSendOutcome>
@@ -573,6 +574,7 @@ export class ChatGptEmbed {
   private pushedPrefix: string | null = null
   private pushedInjectionPlanToken: string | null = null
   private injectedPrefixLength: number | null = null
+  private requestedNavigationUrl: string | null = null
   private toolPromptRevision = 0
   private taskPromptGeneration = 0
   private computerUseRecognitionEnabled = false
@@ -783,8 +785,33 @@ export class ChatGptEmbed {
         `[embed:${this.platform.id}] page identity -> ${googleAuth ? 'firefox' : 'chrome'} for ${urlForLog(url)}`
       )
     }
+    let navigationInputAt = 0
+    let requestedUrl: string | null = null
+    const noteNavigationInput = (): void => {
+      const state = this.getState()
+      if (state.conversationId && !state.isLoading && state.botCheckSince === null) navigationInputAt = Date.now()
+    }
+    const userNavigation = (url: string): boolean => {
+      const requested = requestedUrl === url
+      requestedUrl = null
+      return requested
+    }
+    if (this.handlers.trackUserNavigation) {
+      contents.on('before-mouse-event', (_event, mouse) => {
+        if (mouse.type === 'mouseUp' && mouse.button === 'left') noteNavigationInput()
+      })
+      contents.on('before-input-event', (_event, input) => {
+        if (input.type === 'keyDown' && (input.key === 'Enter' || input.key === ' ' || input.control || input.meta || input.alt)) noteNavigationInput()
+      })
+    }
     contents.on('did-start-navigation', (details) => {
       if (!details.isMainFrame) return
+      // Match the navigation which consumed the input, then verify the committed URL below.
+      const requested = this.requestedNavigationUrl === details.url ||
+        (navigationInputAt > 0 && Date.now() - navigationInputAt < 1000)
+      requestedUrl = requested ? details.url : null
+      this.requestedNavigationUrl = null
+      navigationInputAt = 0
       this.setIdleBackgroundThrottling(false)
       if (!details.isSameDocument) {
         this.interceptor.installed = false
@@ -793,7 +820,10 @@ export class ChatGptEmbed {
       followGoogleAuthIdentity(details.url, details.isSameDocument, 'navigation')
     })
     contents.on('did-redirect-navigation', (details) => {
-      if (details.isMainFrame) followGoogleAuthIdentity(details.url, false, 'redirect')
+      if (details.isMainFrame) {
+        requestedUrl = null
+        followGoogleAuthIdentity(details.url, false, 'redirect')
+      }
     })
 
     if (diagnoseSignIn) {
@@ -899,8 +929,8 @@ export class ChatGptEmbed {
         this.handlers.onReady?.()
       }
     })
-    contents.on('did-navigate', () => {
-      this.publishState()
+    contents.on('did-navigate', (_event, url) => {
+      this.publishState(userNavigation(url))
       this.captureCurrentConversation()
     })
     contents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
@@ -909,7 +939,7 @@ export class ChatGptEmbed {
         this.geminiFocusHome = { chosen: false }
       }
       this.keepRenderingWhileHidden()
-      this.publishState()
+      this.publishState(isMainFrame && userNavigation(url))
       this.captureCurrentConversation()
       this.dismissSelectionQuestion()
       void this.installSelectionQuestion()
@@ -1162,10 +1192,12 @@ export class ChatGptEmbed {
     switch (command) {
       case 'back':
         if (!history.canGoBack()) return false
+        if (this.handlers.trackUserNavigation) this.requestedNavigationUrl = history.getEntryAtIndex(history.getActiveIndex() - 1)?.url ?? null
         history.goBack()
         break
       case 'forward':
         if (!history.canGoForward()) return false
+        if (this.handlers.trackUserNavigation) this.requestedNavigationUrl = history.getEntryAtIndex(history.getActiveIndex() + 1)?.url ?? null
         history.goForward()
         break
       case 'reload':
@@ -1175,6 +1207,7 @@ export class ChatGptEmbed {
         contents.stop()
         break
       case 'home':
+        if (this.handlers.trackUserNavigation) this.requestedNavigationUrl = this.platform.homeUrl
         void contents.loadURL(this.platform.homeUrl).catch(() => {})
         break
       default:
@@ -1187,6 +1220,7 @@ export class ChatGptEmbed {
     const contents = this.liveContents()
     const url = normalizeUrl(input)
     if (!contents || !url) return false
+    if (this.handlers.trackUserNavigation) this.requestedNavigationUrl = url
     void contents.loadURL(url).catch(() => {})
     return true
   }
@@ -3476,8 +3510,8 @@ export class ChatGptEmbed {
     this.hiddenViewProbe?.note(this.visible ? 'shown' : 'hidden')
   }
 
-  private publishState(): void {
+  private publishState(userNavigation = false): void {
     if (!this.liveContents()) return
-    this.handlers.onState(this.getState())
+    this.handlers.onState(this.getState(), userNavigation)
   }
 }

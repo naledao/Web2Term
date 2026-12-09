@@ -608,6 +608,7 @@ export class CommandRunner {
     const newest = this.deps.store
       .listExecutions(conversationId, false)
       .filter((record) => record.status === 'pending' || (record.kind === 'read_files' && record.deliveryStatus === 'pending' && (record.status === 'done' || record.status === 'failed')))
+      .filter(record => this.deps.ownsExecution?.(record.messageId) !== false)
       .pop()
 
     if (newest) {
@@ -900,6 +901,10 @@ export class CommandRunner {
   }
 
   skipExecution(messageId: string): void {
+    if (this.deps.ownsExecution?.(messageId) === false) {
+      this.refreshTerminal('这条执行记录属于原主机。')
+      return
+    }
     const record = this.deps.store.getExecution(messageId)
     if (!record) return
     if (record.status !== 'pending' && record.status !== 'blocked' && !(record.kind === 'read_files' && ['pending', 'failed'].includes(record.deliveryStatus ?? ''))) return

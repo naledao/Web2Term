@@ -14,7 +14,7 @@ import { ConversationContinuity } from './conversation-continuity'
 import type { CompactionAction, CompactionRequest, CompactionState } from '../shared/conversation-compaction'
 import { supportsCompaction } from '../shared/conversation-compaction'
 import type { ScheduledTasks } from './scheduled-tasks'
-import { needsScheduledSshRebind, sameScheduledTarget } from './scheduled-task-target'
+import { needsScheduledDirectoryRebind, needsScheduledSshRebind, sameScheduledTarget } from './scheduled-task-target'
 import type { ScheduledDelivery } from './scheduled-tasks'
 import { parseScheduledTaskToolRequest, scheduledTaskToolPrompt, TEMPORARY_CHAT_SCHEDULE_ERROR } from '../shared/scheduled-tasks'
 import { ScheduledTaskTools } from './scheduled-task-tools'
@@ -921,6 +921,7 @@ export class SessionRuntime {
           this.lastPersistedLocalCwd = state.cwd
           this.lastReportedLocalDirectoryMissing = directoryMissing
           this.options.onSummaryChanged()
+          if (this.options.portable && this.ssh) this.scheduledTasksChanged()
         }
       },
       onTaskCompleted: (description) => {
@@ -957,6 +958,7 @@ export class SessionRuntime {
       if (this.web2term) return
       this.syncRemoteRipgrep()
       this.send(IpcChannels.sshChanged, state)
+      const directoryChanged = state.modelCwd !== '' && state.modelCwd !== this.sshCwd
       if (state.modelCwd !== '') this.sshCwd = state.modelCwd
       this.options.onSummaryChanged()
 
@@ -966,12 +968,13 @@ export class SessionRuntime {
       // fall through to the local shell between the old and new SSH channels.
       if (resetting && next === null && state.attached) return
       this.sshTerminalResetting = false
-      if (next !== this.remoteShell) {
-        this.remoteShell = next
-        if (this.options.portable) {
-          this.scheduledTasksChanged()
-          this.options.scheduledTasks?.wake()
-        }
+      const shellChanged = next !== this.remoteShell
+      this.remoteShell = next
+      if (this.options.portable && (shellChanged || directoryChanged)) {
+        this.scheduledTasksChanged()
+        this.options.scheduledTasks?.wake()
+      }
+      if (shellChanged) {
         this.syncRemoteRipgrep()
         // Do not carry local/previous-host search capabilities across a target switch.
         this.environment = { ...this.environment, ripgrep: 'unknown' }
@@ -1123,6 +1126,7 @@ export class SessionRuntime {
     return {
       contextTurnId: conversationId => isCurrent() ? this.focusChat?.contextUsageTurnId(platform.id, conversationId) : undefined,
       onContextUsage: usage => { if (isCurrent()) this.recordContextUsage(platform.id, usage) },
+      trackUserNavigation: !!this.options.portable,
       onQuestionChat: state => {
         if (isActive()) this.send(IpcChannels.questionChatState, state)
       },
@@ -1136,7 +1140,7 @@ export class SessionRuntime {
         if (!conversation || selectionQuestionConversation(platform.id, conversation.url)?.id !== conversationId) return null
         return { conversationId, title: conversation.title, messages: this.options.store.listConversationMessages(conversationId) }
       },
-      onState: (state) => {
+      onState: (state, userNavigation) => {
         // The initial did-start-loading can still describe the empty document. It must
         // not replace a restored conversation or invalidate its pending deliveries.
         if (!isCurrent() || (state.conversationId === null && (!state.url || state.url === 'about:blank'))) return
@@ -1165,7 +1169,7 @@ export class SessionRuntime {
         const accountPlatformId = supportsPlatformAccounts(platform.id) ? platform.id : null
         const location = accountPlatformId ? platformConversationLocation(accountPlatformId, state.url) : null
         const restorableUrl = accountPlatformId ? !!location : state.url !== '' && isRestorableUrl(state.url)
-        const recovery = this.options.portable ? recoverPortableConversation(entry, state, restorableUrl) : null
+        const recovery = this.options.portable ? recoverPortableConversation(entry, state, restorableUrl, userNavigation) : null
         if (recovery) {
           entry.restoringConversationId = recovery.restoringConversationId
           entry.localOnlyConversationId = recovery.localOnlyConversationId
@@ -2264,12 +2268,9 @@ export class SessionRuntime {
     if (this.taskRunning() && command !== 'stop') return 'busy'
     if (command !== 'stop') this.pendingCompaction = null
     if (!this.embed.command(command)) return 'unavailable'
-    if (this.options.portable) {
+    if (this.options.portable && command === 'reload') {
       const entry = this.activeEmbed()
-      if (command === 'home') {
-        entry.restoringConversationId = undefined
-        entry.localOnlyConversationId = undefined
-      } else if (command === 'reload' && entry.conversationId) entry.restoringConversationId = entry.conversationId
+      if (entry.conversationId) entry.restoringConversationId = entry.conversationId
     }
     return 'ok'
   }
@@ -2278,14 +2279,7 @@ export class SessionRuntime {
     if (this.disposed) return 'unavailable'
     if (this.taskRunning()) return 'busy'
     this.pendingCompaction = null
-    if (!this.embed.navigate(url)) return 'unavailable'
-    const entry = this.activeEmbed()
-    if (this.options.portable && supportsPlatformAccounts(entry.platform.id) &&
-        platformConversationLocation(entry.platform.id, url)?.conversationId === null) {
-      entry.restoringConversationId = undefined
-      entry.localOnlyConversationId = undefined
-    }
-    return 'ok'
+    return this.embed.navigate(url) ? 'ok' : 'unavailable'
   }
 
   private ownsFocus(owner: FocusOwner): boolean {
@@ -4217,11 +4211,14 @@ export class SessionRuntime {
 
   scheduledTasksSnapshot(): ScheduledTasksState {
     const snapshot = this.options.scheduledTasks?.snapshot(this.id) ?? { tasks: [], runs: [] }
-    if (!this.options.portable || this.ssh.getState().status !== 'connected' || !this.remoteShell?.alive) return snapshot
-    const target = this.scheduledTarget()
+    if (!this.options.portable || !snapshot.tasks.length) return snapshot
+    let target: ScheduledTaskTarget
+    try { target = this.scheduledTarget() }
+    catch { return snapshot }
     const rebindSshTaskIds = snapshot.tasks.filter(task => task.target.machineId === target.machineId &&
       needsScheduledSshRebind(task.target, target)).map(task => task.id)
-    return { ...snapshot, rebindSshTaskIds }
+    const rebindDirectoryTaskIds = snapshot.tasks.filter(task => needsScheduledDirectoryRebind(task.target, target)).map(task => task.id)
+    return { ...snapshot, rebindSshTaskIds, rebindDirectoryTaskIds }
   }
 
   scheduledTasksChanged(): void {
@@ -4745,6 +4742,7 @@ export class SessionRuntime {
     this.runner.bindLocalWorkingDirectory(directory)
     this.refreshComputerUseCapabilities()
     this.options.onSummaryChanged()
+    this.options.scheduledTasks?.wake()
     void this.probeEnvironment()
   }
 
