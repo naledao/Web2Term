@@ -32,7 +32,7 @@ npm run dev
 
 交付标准是**「构建通过，等待测试」**，不是「已验证」。构建通过 ≠ 功能可用。
 
-## 只在 main 分支上开发
+## 默认在 main 分支上开发
 
 **默认直接在 `main` 分支上开发和提交。除非用户明确允许，否则不要创建任何其他分支**
 （包括 `git switch -c`、`git checkout -b`、worktree，以及为了「先隔离一下」而开的临时分支）。
@@ -69,6 +69,14 @@ npm run dist:win     # 打 Windows 安装包
 ## 推送前检查 README 和网站
 
 每次推送前，都要根据本次改动检查根目录的 `README.md` 和 `website/` 是否需要更新。如有需要，在本次推送中一并更新。
+
+## 推送 main 后同步便携分支
+
+每次按用户要求推送 `main` 后，派出一名 `gpt-6.2-sol` 子代理，推理强度设为 `xhigh`（`fork_turns: "none"`）。把仓库路径、本次推送前后的提交 SHA 和下面的要求交给子代理。
+
+1. 子代理切换到已有的 `portable-workspace` 分支，根据本次推送的提交范围同步便携版需要的改动，保留该分支的便携版实现和只构建、上传 Windows 便携 ZIP 的工作流。修改代码后运行 `npm run build`。
+2. 子代理提交同步改动并推送 `portable-workspace`。如果本次 `main` 推送会发桌面新版，等该版 GitHub Release 和对应的 Windows 安装包发布后再推送便携分支，使 ZIP 上传到同一版本的 Release。
+3. 共用同一检出目录时，由子代理完成分支切换和提交推送，结束后切回 `main`。
 
 ## 推送后写更新说明
 
