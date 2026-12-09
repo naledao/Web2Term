@@ -152,28 +152,34 @@ func (s *Service) Login(ctx context.Context, raw, code string) (LoginResponse, e
 }
 
 func (s *Service) Introspect(ctx context.Context, authorization string) (int64, error) {
+	user, err := s.Authenticate(ctx, authorization)
+	return user.ID, err
+}
+
+// Authenticate returns the account snapshot whose identity and token version were verified.
+func (s *Service) Authenticate(ctx context.Context, authorization string) (store.User, error) {
 	deny := &Failure{401, "UNAUTHORIZED", "当前请求尚未认证"}
 	parts := strings.Fields(authorization)
 	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") || len(parts[1]) > 16384 {
-		return 0, deny
+		return store.User{}, deny
 	}
 	var c claims
 	token, err := jwt.ParseWithClaims(parts[1], &c, func(*jwt.Token) (any, error) { return s.key, nil },
 		jwt.WithValidMethods([]string{"HS256"}), jwt.WithIssuer("web2term"), jwt.WithAudience("web2term"),
 		jwt.WithExpirationRequired(), jwt.WithIssuedAt(), jwt.WithTimeFunc(s.now))
 	if err != nil || !token.Valid {
-		return 0, deny
+		return store.User{}, deny
 	}
 	id, err := strconv.ParseInt(c.Subject, 10, 64)
 	if err != nil || id <= 0 {
-		return 0, deny
+		return store.User{}, deny
 	}
 	u, err := s.accounts.UserByID(ctx, id)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return 0, err
+		return store.User{}, err
 	}
 	if err != nil || !u.Enabled || u.PublicID != c.PublicID || u.TokenVersion != c.Version {
-		return 0, deny
+		return store.User{}, deny
 	}
-	return u.ID, nil
+	return u, nil
 }

@@ -130,12 +130,16 @@ func (s *Store) UserByID(ctx context.Context, id int64) (User, error) {
 	return scanUser(s.db.QueryRowContext(ctx, "SELECT "+userColumns+" FROM user_account WHERE id = ?", id))
 }
 
-// RecordUserOnline advances the time when a client confirms an existing login.
-func (s *Store) RecordUserOnline(ctx context.Context, user User, now int64) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE user_account SET last_online_at = ?
-		WHERE id = ? AND enabled = 1 AND token_version = ? AND (last_online_at IS NULL OR last_online_at < ?)`,
-		now, user.ID, user.TokenVersion, now)
-	return err
+// RecordUserOnline advances the online time if the authenticated login is still current.
+func (s *Store) RecordUserOnline(ctx context.Context, user User, now int64) (bool, error) {
+	var id int64
+	err := s.db.QueryRowContext(ctx, `UPDATE user_account SET last_online_at = MAX(COALESCE(last_online_at, 0), ?)
+		WHERE id = ? AND public_id = ? AND enabled = 1 AND token_version = ? RETURNING id`,
+		now, user.ID, user.PublicID, user.TokenVersion).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // AdminEmails lists the login emails of enabled administrators, oldest account first.

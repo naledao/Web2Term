@@ -39,6 +39,11 @@ func (fixtureUsers) Introspect(_ context.Context, authorization string) (int64, 
 	}
 }
 
+func (f fixtureUsers) Authenticate(ctx context.Context, authorization string) (store.User, error) {
+	id, err := f.Introspect(ctx, authorization)
+	return store.User{ID: id, Enabled: err == nil}, err
+}
+
 func (fixtureUsers) SendCode(context.Context, string) error { return nil }
 func (fixtureUsers) Login(context.Context, string, string) (auth.LoginResponse, error) {
 	return auth.LoginResponse{}, &auth.Failure{Status: 400, Code: "LOGIN_CODE_INCORRECT"}

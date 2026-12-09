@@ -9,10 +9,10 @@
 UPDATE user_account SET role = 'ADMIN' WHERE email = 'admin@example.com';
 ```
 
-## 数据库（schema 9）
+## 数据库（schema 8）
 
-- `user_account.last_login_at`：最后一次成功登录的 Unix 毫秒时间；升级前登录的账号为空，下次登录后才有值。
-- `user_account.last_online_at` 记录客户端最近一次成功登录或通过 `GET /api/user/me` 确认账号的 Unix 毫秒时间。已登录的客户端启动时会确认账号。迁移时以已记录的最后登录时间初始化。
+- `user_account.last_login_at` 记录最后一次成功登录的 Unix 毫秒时间。没有登录记录时为空。
+- `user_account.last_online_at` 记录客户端最近一次成功登录或通过 `GET /api/user/me` 确认账号的 Unix 毫秒时间。已登录的客户端启动时会确认账号。后端启动时会用更新的最后登录时间回填此列，包括回退期间由旧版后端记录的登录。新增列兼容上一版后端，数据库版本保持为 8。
 - `admin_audit_log`：管理员对账号的操作记录（操作人、目标账号、动作、改动前后的值、时间），不设外键，账号行即使被删也保留记录。
 
 ## 用户

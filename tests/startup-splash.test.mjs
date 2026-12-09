@@ -21,6 +21,12 @@ const code = names.map(name => {
 }).join('\n')
 const compiled = ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
 
+test('startup leaves account confirmation to the workspace', () => {
+  const initialize = ast.statements.find(statement => ts.isFunctionDeclaration(statement) && statement.name?.text === 'initializeApplication')
+  assert.ok(initialize)
+  assert.doesNotMatch(initialize.getText(ast), /\bbackendAuth(?:\.|\?\.)refreshProfile\s*\(/u)
+})
+
 function fixture({ packaged = false, dark = false, savedTheme = 'light' } = {}) {
   const events = []
   const themeReads = []

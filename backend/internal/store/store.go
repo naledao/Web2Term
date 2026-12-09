@@ -171,13 +171,8 @@ func initialize(ctx context.Context, db *sql.DB) error {
 			return errors.New("cannot save SQLite schema version")
 		}
 	}
-	if version < 9 {
-		if _, err := tx.ExecContext(ctx, accountOnlineSchema); err != nil {
-			return errors.New("cannot initialize account online time schema")
-		}
-		if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 9"); err != nil {
-			return errors.New("cannot save SQLite schema version")
-		}
+	if err := initializeAccountOnline(ctx, tx, version); err != nil {
+		return err
 	}
 	// Live connections belong to this process; a restart invalidates previous status.
 	if _, err := tx.ExecContext(ctx, `UPDATE user_device SET online_status = 0,
@@ -186,6 +181,36 @@ func initialize(ctx context.Context, db *sql.DB) error {
 	}
 	if err := tx.Commit(); err != nil {
 		return errors.New("cannot commit SQLite initialization")
+	}
+	return nil
+}
+
+func initializeAccountOnline(ctx context.Context, tx *sql.Tx, version int) error {
+	// The column is additive. Keeping user_version at 8 lets the previous binary open
+	// the database during deployment rollback. Version 9 was used only by the first
+	// implementation of this column. The next numbered migration must use 10 or later.
+	var hasOnlineColumn bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM pragma_table_info('user_account') WHERE name = 'last_online_at')`).Scan(&hasOnlineColumn); err != nil {
+		return fmt.Errorf("cannot inspect account online time schema: %w", err)
+	}
+	if version == 9 && !hasOnlineColumn {
+		return errors.New("SQLite schema 9 is missing the account online time column")
+	}
+	if !hasOnlineColumn {
+		if _, err := tx.ExecContext(ctx, accountOnlineSchema); err != nil {
+			return fmt.Errorf("cannot initialize account online time schema: %w", err)
+		}
+	}
+	// Also pick up logins recorded by the previous binary while it was rolled back.
+	if _, err := tx.ExecContext(ctx, `UPDATE user_account SET last_online_at = last_login_at
+		WHERE last_login_at IS NOT NULL AND (last_online_at IS NULL OR last_online_at < last_login_at)`); err != nil {
+		return fmt.Errorf("cannot backfill account online time: %w", err)
+	}
+	if version == 9 {
+		if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 8"); err != nil {
+			return fmt.Errorf("cannot restore SQLite schema version for rollback: %w", err)
+		}
 	}
 	return nil
 }

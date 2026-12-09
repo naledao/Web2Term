@@ -2833,7 +2833,6 @@ async function initializeApplication(): Promise<void> {
       createManagerWindow()
     })
     applicationReady = true
-    void backendAuth.refreshProfile().catch(() => undefined)
 }
 
 async function startApplication(): Promise<void> {

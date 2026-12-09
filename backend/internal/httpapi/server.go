@@ -32,6 +32,7 @@ type AuthService interface {
 	SendCode(context.Context, string) error
 	Login(context.Context, string, string) (auth.LoginResponse, error)
 	Introspect(context.Context, string) (int64, error)
+	Authenticate(context.Context, string) (store.User, error)
 }
 
 type Server struct {
@@ -58,7 +59,7 @@ type Option func(*Server)
 func WithReleaseNotes(database *store.Store, adminToken string) Option {
 	return func(s *Server) {
 		accounts := func(ctx context.Context, authorization string) error {
-			user, err := lookupAccount(ctx, s.users, database.UserByID, authorization)
+			user, err := lookupAccount(ctx, s.users, authorization)
 			switch {
 			case errors.Is(err, errUnauthenticated):
 				return releasenotes.ErrUnauthenticated

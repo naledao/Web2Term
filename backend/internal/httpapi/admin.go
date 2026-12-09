@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"net/http"
 	"strconv"
@@ -17,8 +16,7 @@ import (
 
 // AdminStore is the account and feedback data the administration API needs.
 type AdminStore interface {
-	UserByID(context.Context, int64) (store.User, error)
-	RecordUserOnline(context.Context, store.User, int64) error
+	RecordUserOnline(context.Context, store.User, int64) (bool, error)
 	ListAdminFeedback(context.Context, store.AdminFeedbackFilter, int, int) ([]store.AdminFeedback, int, map[int]int, error)
 	GetAdminFeedback(context.Context, int64) (store.AdminFeedback, error)
 	UpdateAdminFeedback(context.Context, int64, store.AdminFeedbackUpdate, int64) (store.AdminFeedback, error)
@@ -52,16 +50,9 @@ var errUnauthenticated = errors.New("not authenticated")
 // lookupAccount resolves a bearer token to a live, enabled account. It returns
 // errUnauthenticated for a missing, invalid or revoked login, the auth service's
 // own failure when it is unavailable, or a database error.
-func lookupAccount(ctx context.Context, users AuthService, byID func(context.Context, int64) (store.User, error), authorization string) (store.User, error) {
-	userID, err := users.Introspect(ctx, authorization)
-	if err != nil {
-		if auth.FailureOf(err).Status == http.StatusUnauthorized {
-			return store.User{}, errUnauthenticated
-		}
-		return store.User{}, err
-	}
-	user, err := byID(ctx, userID)
-	if errors.Is(err, sql.ErrNoRows) {
+func lookupAccount(ctx context.Context, users AuthService, authorization string) (store.User, error) {
+	user, err := users.Authenticate(ctx, authorization)
+	if err != nil && auth.FailureOf(err).Status == http.StatusUnauthorized {
 		return store.User{}, errUnauthenticated
 	}
 	return user, err
@@ -69,7 +60,7 @@ func lookupAccount(ctx context.Context, users AuthService, byID func(context.Con
 
 // currentUser resolves the bearer token to a live, enabled account.
 func (s *Server) currentUser(w http.ResponseWriter, r *http.Request) (store.User, bool) {
-	user, err := lookupAccount(r.Context(), s.users, s.admin.store.UserByID, r.Header.Get("Authorization"))
+	user, err := lookupAccount(r.Context(), s.users, r.Header.Get("Authorization"))
 	switch {
 	case errors.Is(err, errUnauthenticated):
 		feedbackFailure(w, http.StatusUnauthorized, "UNAUTHORIZED", "当前请求尚未认证")
@@ -107,8 +98,12 @@ func (s *Server) requireAdminUser(w http.ResponseWriter, r *http.Request) (store
 
 func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	if user, ok := s.currentUser(w, r); ok {
-		if err := s.admin.store.RecordUserOnline(r.Context(), user, s.admin.now().UnixMilli()); err != nil {
+		current, err := s.admin.store.RecordUserOnline(r.Context(), user, s.admin.now().UnixMilli())
+		if err != nil {
 			s.log.Warn("account online time could not be recorded", "error", err)
+		} else if !current {
+			feedbackFailure(w, http.StatusUnauthorized, "UNAUTHORIZED", "当前请求尚未认证")
+			return
 		}
 		writeJSON(w, http.StatusOK, user)
 	}

@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -110,6 +111,54 @@ func TestAdminOnlineTimeUpdatesWhenClientRestoresLogin(t *testing.T) {
 	}
 	if stats.Users.Online7d != 1 || stats.Users.Active7d != 0 {
 		t.Fatalf("online and login counts: %+v", stats.Users)
+	}
+	if w := f.call("GET", "/api/user/me", "", member); w.Code != 200 {
+		t.Fatalf("confirm again at the same time: %d %s", w.Code, w.Body.String())
+	}
+}
+
+type authAfterVerification struct {
+	AuthService
+	after func(context.Context, store.User) error
+}
+
+func (a authAfterVerification) Authenticate(ctx context.Context, authorization string) (store.User, error) {
+	user, err := a.AuthService.Authenticate(ctx, authorization)
+	if err == nil {
+		err = a.after(ctx, user)
+	}
+	return user, err
+}
+
+func TestAdminOnlineTimeRejectsLoginRevokedAfterVerification(t *testing.T) {
+	f := newAdminFixture(t)
+	admin, adminID := f.login("admin@example.invalid")
+	member, memberID := f.login("member@example.invalid")
+	if err := f.db.SetUserRole(t.Context(), adminID, store.RoleAdmin); err != nil {
+		t.Fatal(err)
+	}
+	user, err := f.db.UserByID(t.Context(), memberID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, _ := f.user(admin, user.PublicID)
+	if before.LastOnlineAt == nil {
+		t.Fatal("login did not record online time")
+	}
+	now := *before.LastOnlineAt + 60_000
+	f.api.admin.now = func() time.Time { return time.UnixMilli(now) }
+	f.api.users = authAfterVerification{AuthService: f.accounts, after: func(ctx context.Context, verified store.User) error {
+		_, err := f.db.RevokeUserSessions(ctx, adminID, verified.PublicID, now)
+		return err
+	}}
+	w := f.call("GET", "/api/user/me", "", member)
+	f.api.users = f.accounts
+	if w.Code != 401 {
+		t.Fatalf("revoked login confirmed: %d %s", w.Code, w.Body.String())
+	}
+	after, _ := f.user(admin, user.PublicID)
+	if after.LastOnlineAt == nil || *after.LastOnlineAt != *before.LastOnlineAt {
+		t.Fatalf("revoked login changed online time: before %d, after %+v", *before.LastOnlineAt, after.LastOnlineAt)
 	}
 }
 
