@@ -3,13 +3,14 @@ import type { JSX } from 'react'
 import type { AppInfo, UpdateStatus } from '@shared/types'
 import { portableImportBlockerMessage } from '@shared/portable-workspace'
 import type { PortableImportPreview, PortableImportState, PortableLocalConfiguration } from '@shared/portable-workspace'
+import PortableZipDownloadRow from './PortableZipDownloadRow'
 import SettingsRow, { SettingsGroup, useSettingsActivity } from './SettingsRow'
 import type { SectionProps } from './SettingsRow'
 
 const CONFIG_LABELS = { notes: '目录说明', mysql: 'MySQL', redis: 'Redis', nacos: 'Nacos' } as const
 
-export default function UpdatesSection({ version, report, onOpenNotes, onOpenProxy }: {
-  version: string; report: SectionProps['report']; onOpenNotes(): void; onOpenProxy(): void
+export default function UpdatesSection({ version, report, canDownloadPortableZip, onOpenNotes, onOpenProxy }: {
+  version: string; report: SectionProps['report']; canDownloadPortableZip: boolean; onOpenNotes(): void; onOpenProxy(): void
 }): JSX.Element {
   const [status, setStatus] = useState<UpdateStatus | null>(null)
   const [action, setAction] = useState(false)
@@ -128,6 +129,7 @@ export default function UpdatesSection({ version, report, onOpenNotes, onOpenPro
       </div>}>
         <button type="button" className="preferences-primary" disabled={busy} onClick={() => void checkUpdate()}>{updateLabel}</button>
       </SettingsRow>
+      {canDownloadPortableZip ? <PortableZipDownloadRow /> : null}
       <SettingsRow title="版本更新说明" target="notes">
         <button type="button" disabled={action || exporting} onClick={onOpenNotes}>查看更新说明</button>
       </SettingsRow>

@@ -42,16 +42,19 @@ const entries: Record<SettingsSection, Entry[]> = {
   ],
   updates: [
     ['version', '检查更新', '当前版本 应用 下载'],
+    ['portable-zip', 'Windows x64 便携版', '下载 绿色版 免安装 portable zip'],
     ['notes', '版本更新说明', 'release notes'],
     ['update-proxy', '更新下载代理入口', '下载 网络代理'],
     ['logs', '导出诊断日志', '日志 排查 zip']
   ]
 }
 
-export function searchSettings(query: string, sections: readonly { id: SettingsSection; label: string }[]): SettingsSearchResult[] {
+export function searchSettings(query: string, sections: readonly { id: SettingsSection; label: string }[],
+  canDownloadPortableZip = false): SettingsSearchResult[] {
   const terms = query.normalize('NFKC').toLowerCase().trim().split(/\s+/).filter(Boolean)
   if (!terms.length) return []
   return sections.flatMap(({ id, label }) => entries[id].flatMap(([target, title, keywords]) => {
+    if (target === 'portable-zip' && !canDownloadPortableZip) return []
     const text = `${label} ${title} ${keywords}`.toLowerCase()
     return terms.every(term => text.includes(term)) ? [{ section: id, target, title }] : []
   }))

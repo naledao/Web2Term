@@ -319,6 +319,10 @@ export const IpcChannels = {
   updateDownload: 'update:download',
   updateInstall: 'update:install',
   updateChanged: 'update:changed',
+  portableZipGet: 'portable-zip:get',
+  portableZipDownload: 'portable-zip:download',
+  portableZipReveal: 'portable-zip:reveal',
+  portableZipChanged: 'portable-zip:changed',
   diagnosticLogsExport: 'diagnostics:export-logs',
   gitLog: 'git:log',
   gitDiff: 'git:diff',
@@ -370,6 +374,12 @@ export interface UpdateStatus {
   /** Human-readable detail for the error phase. */
   message: string
 }
+
+export type PortableZipDownloadState =
+  | { phase: 'idle' | 'checking' | 'selecting' }
+  | { phase: 'downloading'; version: string; percent: number }
+  | { phase: 'done'; version: string; path: string }
+  | { phase: 'error'; message: string }
 
 /** Outcome of saving recent diagnostic logs as one zip. */
 export type DiagnosticLogsExportResult =
@@ -581,6 +591,7 @@ export interface AppInfo {
   v8: string
   platform: string
   arch: string
+  canDownloadPortableZip: boolean
   /** True when the app is running unpackaged (`app.isPackaged === false`). */
   isDev: boolean
   /** True only when the renderer was served by the Vite dev server (HMR active). */
@@ -2956,6 +2967,10 @@ export interface AppApi {
   installUpdate(): Promise<void>
   /** Fires on every updater phase/progress change. */
   onUpdateChanged(listener: (status: UpdateStatus) => void): () => void
+  getPortableZipDownload(): Promise<PortableZipDownloadState | null>
+  downloadPortableZip(): Promise<void>
+  revealPortableZip(): Promise<void>
+  onPortableZipDownloadChanged(listener: (state: PortableZipDownloadState) => void): () => void
   /** Ask where to save, then zip the last few days of diagnostic logs there. */
   exportDiagnosticLogs(): Promise<DiagnosticLogsExportResult>
 }

@@ -40,6 +40,8 @@ Windows 安装版支持应用内更新。带启动器的便携版可在「设置
 
 便携版的工作区数据随目录携带。完整退出后再移动或复制整个文件夹，两台电脑轮流使用同一份目录。换机后可先查看已保存的本地历史、附件与草稿，再按需登录模型网站和 Web2Term、定位外部项目以及重新绑定任务。待发送的内存附件需重新选择。`Data/` 与备份含可直接读取的对话和文件，请妥善保管。已有安装版的用户可升级并打开安装版，完整退出后在空便携工作区预览复制导入。
 
+在 Windows 安装版中，打开「设置 → 更新与诊断 → Windows x64 便携版」，点击「下载 ZIP」即可将最新发布的便携包保存到本机。解压后运行 `Web2Term.exe`。
+
 ### 开始使用客户端
 
 1. 从左侧“本电脑”或项目旁的 **＋** 新建对话，选择“本地终端”“SSH 连接”或“web2term”。项目可设置本机目录，项目中新建的本机会话从该目录开始。
@@ -473,6 +475,8 @@ On macOS, drag the app into Applications. The package uses **ad-hoc signing with
 For the portable edition, extract the ZIP to a writable local or removable drive and open `Web2Term.exe`. Use **Exit and move workspace** in the tray or update settings before copying the folder. On the next PC, you can read saved local history, attachments, and drafts before signing in, locating external projects, or rebinding scheduled tasks. Select unsent files again. The `Data/` directory and its backups contain readable workspace history. You can also preview and copy history from an updated, fully closed installation into an empty portable workspace.
 
 For the first upgrade from a portable edition without the launcher, extract the new ZIP into an empty directory. Fully exit the old version and copy `Data/` and your `Projects/` next to the new `Web2Term.exe`. Keep the old directory for rollback. For later upgrades, choose **Download and update**. The app waits for current work to finish before switching versions and restarting, preserving `Data/` and `Projects/`. If the new version fails its startup check, the launcher restores the previous program and workspace snapshot.
+
+In the installed Windows client, open **Settings → Updates & Diagnostics → Windows x64 Portable** and choose **Download ZIP** to save the portable package from the latest release. Extract it and run `Web2Term.exe`.
 
 ### Desktop workflow
 
