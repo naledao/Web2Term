@@ -102,9 +102,11 @@ export default function UpdatesSection({ version, report, onOpenNotes, onOpenPro
   const { phase, version: offeredVersion, percent = 0 } = status ?? {}
   const failed = !!updateError || phase === 'error'
   const finished = !failed && (phase === 'downloaded' || (phase === 'idle' && !!status?.message))
-  const busy = action || phase === 'checking' || phase === 'downloading'
+  const busy = action || phase === 'checking' || phase === 'downloading' || phase === 'waiting' || phase === 'installing'
   const updateLabel = action ? '正在处理…' : phase === 'checking' ? '检查中…' : phase === 'downloading' ? '下载中…' :
-    phase === 'available' ? portable ? '下载便携版' : '下载更新' : phase === 'downloaded' ? '重启并安装' : '检查更新'
+    phase === 'waiting' ? '等待更新…' : phase === 'installing' ? '正在更新…' :
+    phase === 'available' ? status?.portableAutomatic ? '下载并更新' : portable ? '下载便携版' : '下载更新' :
+    phase === 'downloaded' ? '重启并安装' : '检查更新'
   const message = updateError || (phase === 'checking' ? '正在检查更新…' : phase === 'available' ? `发现新版本 ${offeredVersion}` :
     phase === 'downloading' ? `正在下载 ${percent}%` : phase === 'downloaded' ? `新版本 ${offeredVersion} 已下载` :
     status?.message || (status ? '可以检查是否有新版本。' : '正在读取更新状态…'))
@@ -149,7 +151,9 @@ export default function UpdatesSection({ version, report, onOpenNotes, onOpenPro
             onClick={() => void importWorkspace()}>{importing ? '正在处理…' : importPreview ? '确认复制并重启' : '预览导入'}</button>
         </SettingsRow>
         {importState?.report ? <SettingsRow title="导入完成" description={`已复制 ${importState.report.projects} 个项目、${importState.report.sessions} 个对话、${importState.report.attachments} 条附件引用、${importState.report.tasks} 个任务${importState.report.exportFiles === undefined ? '' : `及 ${importState.report.exportFiles} 份导出文档`}。请在侧栏定位项目，并在使用相应账号或连接时重新授权。`} /> : null}
-        <SettingsRow title="退出并移走工作区" description="完整退出后可以复制整个文件夹。升级时将 Data 和 Projects 复制到解压后的新版目录，并保留旧目录。">
+        <SettingsRow title="退出并移走工作区" description={status?.portableAutomatic
+          ? '完整退出后可以复制整个文件夹。应用内更新会保留 Data 和 Projects。'
+          : '完整退出后可以复制整个文件夹。升级时将 Data 和 Projects 复制到解压后的新版目录，并保留旧目录。'}>
           <button type="button" disabled={importing} onClick={() => void window.api.exitPortableWorkspace().catch(() => setDataError('退出未完成，请重试。'))}>退出应用</button>
         </SettingsRow>
       </> : null}

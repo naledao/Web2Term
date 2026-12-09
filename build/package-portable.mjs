@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs'
+import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { extractFile } from '@electron/asar'
@@ -7,11 +7,14 @@ import { Arch, build, Platform } from 'electron-builder'
 
 if (process.platform !== 'win32') throw new Error('Build the portable ZIP on Windows.')
 const { version } = JSON.parse(readFileSync('package.json', 'utf8'))
+if (!/^\d{1,9}\.\d{1,9}\.\d{1,9}$/.test(version)) throw new Error('Invalid Windows portable version.')
 const release = resolve('release')
 mkdirSync(release, { recursive: true })
 const stage = mkdtempSync(join(realpathSync.native(release), '.portable-build-'))
 const packaged = join(stage, 'win-unpacked')
 const root = join(stage, 'Web2Term')
+const apps = join(root, 'App')
+const runtime = join(apps, version)
 const asset = join(release, `Web2Term-Portable-win-x64-${version}.zip`)
 const temporary = join(stage, 'Web2Term.zip')
 
@@ -37,14 +40,19 @@ try {
   const electronDist = installedWindowsRuntime()
   await build({
     targets: Platform.WINDOWS.createTarget('dir', Arch.x64),
-    config: { directories: { output: stage }, extraMetadata: { web2termDistribution: 'portable' }, ...(electronDist ? { electronDist } : {}) },
+    config: { directories: { output: stage }, extraMetadata: { web2termDistribution: 'portable', web2termPortableLayout: 1 }, ...(electronDist ? { electronDist } : {}) },
     publish: 'never'
   })
-  renameSync(packaged, root)
-  if (existsSync(join(root, 'Data')) || existsSync(join(root, 'Projects'))) throw new Error('Portable package contains workspace data.')
-  if (!existsSync(join(root, 'Web2Term.exe'))) throw new Error('Portable package is missing Web2Term.exe.')
-  const metadata = JSON.parse(extractFile(join(root, 'resources', 'app.asar'), 'package.json').toString('utf8'))
-  if (metadata.web2termDistribution !== 'portable' || metadata.version !== version) throw new Error('Portable package metadata does not match the build.')
+  mkdirSync(apps, { recursive: true })
+  renameSync(packaged, runtime)
+  if (existsSync(join(runtime, 'Data')) || existsSync(join(runtime, 'Projects'))) throw new Error('Portable package contains workspace data.')
+  if (!existsSync(join(runtime, 'Web2Term.exe'))) throw new Error('Portable package is missing the desktop runtime.')
+  const metadata = JSON.parse(extractFile(join(runtime, 'resources', 'app.asar'), 'package.json').toString('utf8'))
+  if (metadata.web2termDistribution !== 'portable' || metadata.web2termPortableLayout !== 1 || metadata.version !== version) {
+    throw new Error('Portable package metadata does not match the build.')
+  }
+  copyFileSync(join('out', 'portable-launcher', 'Web2Term.exe'), join(root, 'Web2Term.exe'))
+  writeFileSync(join(apps, 'current.json'), JSON.stringify({ format: 1, version }) + '\n')
   execFileSync('tar.exe', ['-a', '-c', '-f', temporary, '-C', stage, 'Web2Term'], { stdio: 'inherit' })
   const listing = execFileSync('tar.exe', ['-tf', temporary], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
   const archived = new Set(listing.trimEnd().split(/\r?\n/).filter(path => !path.endsWith('/')))

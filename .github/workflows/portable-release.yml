@@ -60,6 +60,12 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Setup Go for the portable launcher
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: native/portable-launcher/go.mod
+          cache: false
+
       - name: Setup .NET SDK
         uses: actions/setup-dotnet@v4
         with:

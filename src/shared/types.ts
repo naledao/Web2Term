@@ -356,11 +356,13 @@ export type IpcChannel = (typeof IpcChannels)[keyof typeof IpcChannels]
  *   available — a newer version exists and can be downloaded
  *   downloading — download in progress (`percent` is 0..100)
  *   downloaded — ready to install; `install()` restarts into it
+ *   waiting, installing — portable update waiting for work or preparing to restart
  *   error     — see `message`
  */
 export interface UpdateStatus {
   portable?: boolean
-  phase: 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'error'
+  portableAutomatic?: boolean
+  phase: 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'waiting' | 'installing' | 'error'
   /** Version offered by the server, when known. */
   version: string
   /** Download progress, 0..100. Only meaningful while downloading. */

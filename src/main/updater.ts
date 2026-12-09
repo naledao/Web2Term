@@ -1,5 +1,5 @@
 import { app, dialog, session, shell } from "electron"
-import { open, rename, rm } from "node:fs/promises"
+import { lstat, open, rename, rm } from "node:fs/promises"
 import { join } from "node:path"
 import { createHash, randomUUID } from "node:crypto"
 import { Readable, Transform } from "node:stream"
@@ -7,6 +7,8 @@ import { pipeline } from "node:stream/promises"
 import { autoUpdater } from "electron-updater"
 import type { UpdateStatus } from "../shared/types"
 import { portableWorkspace } from "./app-identity"
+import { portableUpdateArchive, requestPortableRestart } from "./portable-update"
+import type { PortableUpdatePackage } from "./portable-update"
 
 /**
  * Electron session partition the updater pins its network requests to.
@@ -22,6 +24,7 @@ const MAC_DOWNLOAD_URL = "https://github.com/naledao/Web2Term/releases/latest/do
 
 let broadcast: (status: UpdateStatus) => void = () => {}
 let portableAsset: { name: string; url: string; size: number; sha256?: string } | undefined
+let pendingPortableUpdate: PortableUpdatePackage | undefined
 
 let status: UpdateStatus = {
   phase: "idle",
@@ -36,7 +39,21 @@ function setStatus(patch: Partial<UpdateStatus>): void {
 }
 
 export function getUpdateStatus(): UpdateStatus {
-  return { ...status, ...(portableWorkspace() ? { portable: true } : {}) }
+  const workspace = portableWorkspace()
+  return { ...status, ...(workspace ? { portable: true, ...(workspace.launch ? { portableAutomatic: true } : {}) } : {}) }
+}
+
+export function applyPortableUpdate(): boolean {
+  const workspace = portableWorkspace()
+  if (!workspace?.launch || status.phase !== "waiting" || !pendingPortableUpdate) return false
+  try {
+    requestPortableRestart(workspace, pendingPortableUpdate)
+    setStatus({ phase: "installing", message: "正在退出并应用便携更新…" })
+    return true
+  } catch (error) {
+    setStatus({ phase: "error", message: `无法启动便携更新：${(error as Error).message}` })
+    return false
+  }
 }
 
 export function setUpdaterBroadcast(fn: (status: UpdateStatus) => void): void {
@@ -134,11 +151,12 @@ async function checkManualUpdate(portable: boolean): Promise<UpdateStatus> {
         if (!asset) throw new Error("最新 Release 暂未提供 Windows x64 便携包。")
         const sha256 = typeof asset.digest === "string" ? /^sha256:([a-f0-9]{64})$/i.exec(asset.digest)?.[1].toLowerCase() : undefined
         if (asset.digest != null && !sha256) throw new Error("GitHub Release 提供的便携包校验值无效。")
+        if (portableWorkspace()?.launch && !sha256) throw new Error("新版便携包缺少 SHA-256，无法自动更新。")
         const url = `https://github.com/naledao/Web2Term/releases/download/${release.tag_name}/${name}`
         portableAsset = { name, url, size: asset.size, sha256 }
       }
       setStatus({ phase: "available", version: latestVersion, percent: 0, message: portable
-        ? "退出旧版后，请将 Data 和 Projects 复制到解压后的新版目录。"
+        ? portableWorkspace()?.launch ? "下载完成后会等待任务结束，再自动更新并重启。" : "退出旧版后，请将 Data 和 Projects 复制到解压后的新版目录。"
         : "macOS 版本需下载 DMG 手动覆盖安装" })
     } else {
       setStatus({ phase: "idle", version: "", percent: 0, message: "已是最新版本" })
@@ -150,6 +168,7 @@ async function checkManualUpdate(portable: boolean): Promise<UpdateStatus> {
 }
 
 export async function checkForUpdates(): Promise<UpdateStatus> {
+  if (status.phase === "waiting" || status.phase === "installing") return getUpdateStatus()
   if (!app.isPackaged) {
     setStatus({ phase: "error", message: "开发模式下不检查更新，请用打包后的应用测试。" })
     return getUpdateStatus()
@@ -171,19 +190,31 @@ export async function checkForUpdates(): Promise<UpdateStatus> {
 }
 
 export async function downloadUpdate(): Promise<UpdateStatus> {
-  if (portableWorkspace()) {
+  const workspace = portableWorkspace()
+  if (workspace) {
     const asset = portableAsset
-    if (!asset || status.phase === "downloading") return getUpdateStatus()
+    if (!asset || status.phase !== "available") return getUpdateStatus()
     setStatus({ phase: "downloading", percent: 0 })
     let partial: string | undefined
     try {
-      const result = await dialog.showSaveDialog({ title: "下载便携版", defaultPath: join(app.getPath("downloads"), asset.name),
-        filters: [{ name: "ZIP", extensions: ["zip"] }] })
-      if (result.canceled || !result.filePath) {
-        setStatus({ phase: "available" })
-        return getUpdateStatus()
+      let target: string
+      if (workspace.launch) {
+        if (!asset.sha256) throw new Error("新版便携包缺少 SHA-256，无法自动更新。")
+        target = portableUpdateArchive(workspace)
+        const previous = await lstat(target).catch(error => {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+        })
+        if (previous && !previous.isFile()) throw new Error("便携更新下载位置无效。")
+      } else {
+        const result = await dialog.showSaveDialog({ title: "下载便携版", defaultPath: join(app.getPath("downloads"), asset.name),
+          filters: [{ name: "ZIP", extensions: ["zip"] }] })
+        if (result.canceled || !result.filePath) {
+          setStatus({ phase: "available" })
+          return getUpdateStatus()
+        }
+        target = result.filePath
       }
-      const temporary = `${result.filePath}.${randomUUID()}.part`
+      const temporary = `${target}.${randomUUID()}.part`
       const output = await open(temporary, "wx")
       partial = temporary
       const hash = asset.sha256 ? createHash("sha256") : null
@@ -208,10 +239,15 @@ export async function downloadUpdate(): Promise<UpdateStatus> {
       }
       if (received !== asset.size) throw new Error(sizeError)
       if (hash && hash.digest("hex") !== asset.sha256) throw new Error("便携包 SHA-256 校验失败，请重新下载。")
-      await rename(partial, result.filePath)
+      await rename(partial, target)
       partial = undefined
-      shell.showItemInFolder(result.filePath)
-      setStatus({ phase: "idle", percent: 0, message: "便携包已下载。退出旧版后，请将 Data 和 Projects 复制到解压后的新版目录。" })
+      if (workspace.launch && asset.sha256) {
+        pendingPortableUpdate = { version: status.version, size: asset.size, sha256: asset.sha256 }
+        setStatus({ phase: "waiting", percent: 100, message: "已下载。待当前任务和文件传输结束后，将自动更新并重启。" })
+      } else {
+        shell.showItemInFolder(target)
+        setStatus({ phase: "idle", percent: 0, message: "便携包已下载。退出旧版后，请将 Data 和 Projects 复制到解压后的新版目录。" })
+      }
     } catch (error) {
       setStatus({ phase: "error", message: (error as Error).message })
     } finally {

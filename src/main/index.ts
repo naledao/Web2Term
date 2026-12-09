@@ -21,6 +21,7 @@ import { createRequire } from 'node:module'
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerMonitor, safeStorage, screen, shell, Tray, webContents } from 'electron'
 import { APP_NAME, configureAppIdentity, installedWorkspacePath, portableWorkspace, workspacePath } from './app-identity'
 import { acquireWorkspaceLock, INSTALLED_WORKSPACE_LOCK, markPortableWorkspaceInitialized } from './portable-workspace'
+import { confirmPortableUpdateStartup, requestPortableRestart } from './portable-update'
 import { importedWorkspaceReport, previewInstalledImport, stageInstalledImport } from './portable-import'
 import type { PortableLocalConfiguration, PortableRecoveryItem } from '../shared/portable-workspace'
 import { portableImportBlockerMessage } from '../shared/portable-workspace'
@@ -138,14 +139,17 @@ import { installAppLog, installNetLog } from './app-log'
 import { exportDiagnosticLogs } from './log-export'
 import { EMPTY_NACOS_VIEW_STATE, isQuestionPayload } from '../shared/types'
 import { NacosView } from './nacos-view'
-import { applyUpdateProxy, checkForUpdates, downloadUpdate, getUpdateStatus, installUpdate, setUpdaterBroadcast, startUpdateSchedule } from './updater'
+import { applyPortableUpdate, applyUpdateProxy, checkForUpdates, downloadUpdate, getUpdateStatus, installUpdate, setUpdaterBroadcast, startUpdateSchedule } from './updater'
 
 try {
   configureAppIdentity()
 } catch (error) {
-  dialog.showErrorBox(`${APP_NAME} 启动失败`, (error as Error).message)
+  if (process.env.WEB2TERM_PORTABLE_TRIAL !== 'true') dialog.showErrorBox(`${APP_NAME} 启动失败`, (error as Error).message)
   process.exit(1)
 }
+
+let portableTrialStarting = portableWorkspace()?.launch?.trial === true
+const portableTrialDeadline = portableTrialStarting ? setTimeout(() => app.exit(1), 95_000) : undefined
 
 const portablePartitions = new Set<Electron.Session>()
 if (portableWorkspace()) {
@@ -554,7 +558,7 @@ function createComputerUseOverlay(parent: BrowserWindow): void {
 }
 
 function showManagerWhenReady(): void {
-  if (quitting || !managerReadyToShow || !managerWindow || managerWindow.isDestroyed()) return
+  if (quitting || portableTrialStarting || !managerReadyToShow || !managerWindow || managerWindow.isDestroyed()) return
   /*
    * The splash is still up, so the main window must stay hidden. Do NOT clear
    * managerReadyToShow here: the flag is the record that the window is ready to be
@@ -1310,6 +1314,52 @@ function createTray(): void {
 
 let confirmingPortableExit = false
 let portableAdminClose: { promise: Promise<boolean>; cancel: () => void } | undefined
+let portableUpdateTimer: ReturnType<typeof setInterval> | undefined
+let portableUpdateClosingAdmin = false
+let portableUpdateDeferredAdmin: BrowserWindow | null = null
+
+function portableExitWork(): string[] {
+  const affected = [...runtimes.values()].flatMap(runtime => {
+    const work = runtime.portableExitWork()
+    if (!work.length) return []
+    const { title } = runtime.summary()
+    return work.map(item => `${title} · ${item}`)
+  })
+  for (const transfer of sshTransfers()) {
+    if (transfer.status === 'downloading' || transfer.status === 'uploading') affected.push(`传输：${transfer.name}`)
+  }
+  if (linuxAgentDownloader.busy) affected.push('下载：web2term Linux 工具')
+  if (getUpdateStatus().phase === 'downloading') affected.push('下载：Web2Term 便携版更新')
+  return affected
+}
+
+function waitForPortableUpdate(): void {
+  if (portableUpdateTimer) return
+  portableUpdateTimer = setInterval(() => {
+    if (quitting || getUpdateStatus().phase !== 'waiting') {
+      clearInterval(portableUpdateTimer)
+      portableUpdateTimer = undefined
+      return
+    }
+    void restartForPortableUpdate()
+  }, 1000)
+  portableUpdateTimer.unref()
+}
+
+async function restartForPortableUpdate(): Promise<void> {
+  if (!applicationReady || portableImportBusy || confirmingPortableExit || portableUpdateClosingAdmin || portableExitWork().length) return
+  if (adminWindow && !adminWindow.isDestroyed()) {
+    if (portableUpdateDeferredAdmin === adminWindow) return
+    const window = adminWindow
+    portableUpdateClosingAdmin = true
+    try {
+      if (!await closeAdminBeforePortableExit()) { portableUpdateDeferredAdmin = window; return }
+    } finally { portableUpdateClosingAdmin = false }
+  }
+  if (quitting || portableImportBusy || confirmingPortableExit || adminWindow || portableExitWork().length) return
+  // Publish the request before quit. The launcher waits for a successful process exit.
+  if (applyPortableUpdate()) app.quit()
+}
 
 function closeAdminBeforePortableExit(): Promise<boolean> {
   if (portableAdminClose) return portableAdminClose.promise
@@ -1338,17 +1388,7 @@ async function exitPortableWorkspace(): Promise<void> {
   }
   confirmingPortableExit = true
   try {
-    const affected = [...runtimes.values()].flatMap(runtime => {
-      const work = runtime.portableExitWork()
-      if (!work.length) return []
-      const { title } = runtime.summary()
-      return work.map(item => `${title} · ${item}`)
-    })
-    for (const transfer of sshTransfers()) {
-      if (transfer.status === 'downloading' || transfer.status === 'uploading') affected.push(`传输：${transfer.name}`)
-    }
-    if (linuxAgentDownloader.busy) affected.push('下载：web2term Linux 工具')
-    if (getUpdateStatus().phase === 'downloading') affected.push('下载：Web2Term 便携版更新')
+    const affected = portableExitWork()
     if (affected.length) {
       const options = { type: 'warning' as const, buttons: ['返回处理', '仍然退出'], defaultId: 0, cancelId: 0,
         message: '这些任务或文件传输仍在进行',
@@ -1652,7 +1692,8 @@ function registerIpcHandlers(): void {
         if (blocker) throw new Error(portableImportBlockerMessage(blocker))
         return true
       })
-      app.relaunch()
+      if (portable.launch) requestPortableRestart(portable)
+      else app.relaunch()
       portableImportBusy = false
       app.quit()
     } finally { portableImportBusy = false }
@@ -2867,7 +2908,8 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(IpcChannels.updateGetState, (): UpdateStatus => getUpdateStatus())
   ipcMain.handle(IpcChannels.updateCheck, (): Promise<UpdateStatus> => checkForUpdates())
-  ipcMain.handle(IpcChannels.updateDownload, (): Promise<UpdateStatus> => downloadUpdate())
+  ipcMain.handle(IpcChannels.updateDownload, (event): Promise<UpdateStatus> | UpdateStatus =>
+    isManagerEvent(event) ? downloadUpdate() : getUpdateStatus())
   ipcMain.handle(IpcChannels.linuxAgentDownloadGet, (event): LinuxAgentDownloadState | null =>
     isManagerEvent(event) ? linuxAgentDownloader.getState() : null)
   ipcMain.handle(IpcChannels.linuxAgentDownloadStart, async (event): Promise<LinuxAgentDownloadState | null> => {
@@ -3013,7 +3055,7 @@ async function initializeApplication(): Promise<void> {
         resumeTerminalNoteSync()
       }
     })
-    resumeTerminalNoteSync()
+    if (!portableTrialStarting) resumeTerminalNoteSync()
     web2termConnection = new Web2termConnection(conversationStore, backendAuth, {
       createSocket: createSoftwareSocket,
       changed(state) {
@@ -3033,7 +3075,7 @@ async function initializeApplication(): Promise<void> {
         if (managerWindow && !managerWindow.isDestroyed()) managerWindow.webContents.send(WINDOWS_AGENT_CHANGED, state)
       }
     })
-    windowsAgent.start()
+    if (!portableTrialStarting) windowsAgent.start()
     /*
      * Before workspace windows or embedded views exist, so their first paint has
      * the saved theme. The already-visible splash follows the same media change.
@@ -3041,6 +3083,7 @@ async function initializeApplication(): Promise<void> {
     applyAppTheme(settings.theme)
     await applyEmbedProxy(settings.embedProxy)
     setUpdaterBroadcast((status) => {
+      if (status.phase === 'waiting') waitForPortableUpdate()
       if (managerWindow && !managerWindow.isDestroyed()) {
         managerWindow.webContents.send(IpcChannels.updateChanged, status)
       }
@@ -3049,12 +3092,22 @@ async function initializeApplication(): Promise<void> {
     if (quitting) return
 
     registerIpcHandlers()
-    createTray()
+    if (!portableTrialStarting) createTray()
     /*
      * The splash is already visible. Keep the workspace hidden while it paints
      * and restores sessions, then release it when the visible chat finishes loading.
      */
     createManagerWindow()
+    if (portableTrialStarting && portable) {
+      const window = managerWindow as BrowserWindow | null
+      if (!window) throw new Error('无法创建新版便携工作区窗口。')
+      await confirmPortableUpdateStartup(portable, app.getVersion(), window)
+      clearTimeout(portableTrialDeadline)
+      portableTrialStarting = false
+      resumeTerminalNoteSync()
+      windowsAgent.start()
+      createTray()
+    }
     armSplashFallback()
     // First check fires immediately, then every 30 minutes (packaged builds only).
     startUpdateSchedule()
@@ -3087,6 +3140,9 @@ async function initializeApplication(): Promise<void> {
     applicationReady = true
     desktopPresence = new DesktopPresence(localMachineId)
     desktopPresence.setBackendUrl(settings.backendUrl)
+    if (portable?.launch?.notice) {
+      void dialog.showMessageBox({ type: 'warning', title: '便携版更新', message: portable.launch.notice }).catch(() => {})
+    }
 }
 
 async function startApplication(): Promise<void> {
@@ -3123,6 +3179,7 @@ async function startApplication(): Promise<void> {
 function handleStartupFailure(error: unknown): void {
   console.error('[startup] initialization failed:', error)
   if (quitting) return
+  if (portableTrialStarting) { app.exit(1); return }
   quitting = true
   destroySplashWindow()
   const data = portableWorkspace()?.data

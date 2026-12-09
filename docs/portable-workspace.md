@@ -28,8 +28,11 @@
 
 ```text
 Web2Term/
-  Web2Term.exe                双击启动
-  resources/ …                Electron 运行文件、应用、rg 和 Windows helper
+  Web2Term.exe                固定的启动入口
+  App/
+    current.json              当前程序版本
+    <版本>/                    Electron 程序、应用资源、rg 和 Windows helper
+    .update/                  下载、启动检查和回退所需的暂存数据
   Data/                       首次启动创建
     workspace.json            格式版本、随机工作区 ID
     workspace/
@@ -83,7 +86,8 @@ Web2Term/
 ## 6. 打包、更新和 Windows 集成
 
 - **打包。** 复用现有 Windows x64 编译、helper 发布和资源校验。用独立输出目录执行便携版的 `electron-builder --dir`，仅此产物带便携发行标识。归档完整运行目录，包括 `app.asar.unpacked` 中的 node-pty、ripgrep、Windows helper 和 Electron 资源。ZIP 内不附带用户的 `Data/` 或任何测试资料。CI 额外上传拟定的 `Web2Term-Portable-win-x64-<版本>.zip` 和固定下载名 `Web2Term-Portable-win-x64.zip`，保留 NSIS 专用的 `latest.yml` 和 blockmap。
-- **更新。** 便携版复用已有 GitHub Release 版本比较和更新代理，确认指定版本的 ZIP 已上传后显示「下载便携版」。下载时显示进度，按 Release 记录校验大小，并在 GitHub 提供 SHA-256 时校验文件内容。主进程同时区分自动检查、下载和安装三个入口。首版手动升级：退出旧版，解压新版到空目录，把已关闭的 `Data/` 和自带的 `Projects/` 完整复制过去，再启动新版。旧目录保留为升级前快照。首次打开更高格式前做备份，旧程序遇到高于支持范围的便携格式时，在取得写锁前停止启动。回退时成对使用旧程序和升级前数据。
+- **更新。** 带启动器的便携版在「下载并更新」后使用应用的更新代理下载指定版本 ZIP，验证文件大小和 SHA-256。主进程等待会话任务、终端命令和传输结束，再正常退出。根目录的启动器将新版解压到 `App/` 下独立的版本目录，备份退出后的 `Data/`，确认新版打开数据库并载入工作区界面后再切换当前版本。失败时恢复升级前程序和 `Data/`，中断的回退在下次打开启动器时继续。`Projects/` 继续留在根目录。升级要给解压和 `Data/` 快照预留空间。
+- **首次迁移。** 旧便携版下载 ZIP 后，完全退出并将 `Data/` 和自带的 `Projects/` 完整复制到新版根目录，再运行外层 `Web2Term.exe`。保留原目录用于此次迁移的回退。后续启动器版本支持直接在应用内下载并更新。
 - **系统集成。** 便携模式跳过安装版的开始菜单修复、默认通知协议注册和 HKCU 声音事件注册。首版完成提醒使用应用内未读标记；用户在便携版中不依赖指向固定 exe 路径的系统通知回跳。需在调用 `registerNotificationSound()` 之前分流，防止其作为参数先执行。[快捷方式修复](../src/main/windows-notification-shortcuts.ts) · [通知声音](../src/main/notification-sound.ts)
 - **产品入口。** 「设置 → 更新与诊断」显示发行类型、工作区数据目录、「打开数据目录」和对应更新动作。新主机首次打开已有工作区时，仅列出确实需要处理的项目、远程连接或任务，可跳过并先看历史。官网和中英文 README 的下载区并列 Windows 安装版与便携 ZIP，说明完整退出、携带目录及首次换机登录流程。[当前设置页](../src/renderer/src/components/settings/UpdatesSection.tsx) · [官网下载区](../website/app/page.tsx)
 
@@ -126,7 +130,8 @@ Web2Term/
 
 ## 8. 构建与用户验收
 
-- 在 Windows x64 构建机运行 `npm run dist:portable`，从 `release/` 取出带版本号的 ZIP。构建流程会校验包内的发行标识、Windows helper、ripgrep、node-pty 和归档文件列表。发布时另提供固定下载名。
+- 在装有 Go 1.27 的 Windows x64 构建机运行 `npm run dist:portable`，从 `release/` 取出带版本号的 ZIP。构建流程会校验包内的发行标识、Windows helper、ripgrep、node-pty 和归档文件列表。发布时另提供固定下载名。
+- 使用两版带启动器的便携包验收升级。在旧版运行一个可控的前台任务，下载新版后确认界面显示等待，任务结束后再退出并重启。检查版本号、历史会话及 `Projects/`。在备份过的试验工作区模拟新版启动失败，确认旧程序及升级前数据恢复。
 - 用支持离线快照的安装版打开原工作区，等待主界面显示，再从托盘完整退出。打开独立解压的便携版，在空白页选择「从本机安装版导入」，核对预览后复制。导入完成会重启便携版并显示实际迁移数量。安装版仍可打开原资料。
 - 使用两个 Windows 用户或两台电脑执行第 7 节。复制或移动前从托盘或设置完整退出。验证换机后外部目录与任务需要分别确认，再返回原主机核对登录与运行状态。
 - 使用 Node.js 22.16 或更新版本，在仓库根目录运行下列离线回归。测试使用临时目录和合成记录，无需启动 Electron。[Node.js SQLite API](https://nodejs.org/download/release/v22.18.0/docs/api/sqlite.html#sqlitebackup-sourcedb-destination-options)
@@ -134,6 +139,9 @@ Web2Term/
 ```powershell
 node --test tests/portable-workspace.test.mjs tests/portable-updater.test.mjs tests/app-identity.test.mjs tests/windows-app-details.test.mjs tests/workspace-projects.test.mjs tests/workspace-popovers.test.mjs tests/claude-accounts.test.mjs tests/ssh-reconnect.test.mjs tests/extra-terminal-pty.test.mjs tests/web2term-reconnect.test.mjs
 node --test tests/portable-file-requests.test.mjs tests/portable-credentials.test.mjs tests/focus-drafts.test.mjs
+Push-Location native/portable-launcher
+go test ./...
+Pop-Location
 ```
 
 推送 `portable-workspace` 分支时，[便携版工作流](../.github/workflows/portable-release.yml)只构建 Windows x64 便携 ZIP。它从最新已发布的桌面 Release 读取标签并确认该版本的 Windows 安装包已上传，使用同一版本号构建便携版，再将带版本号的 ZIP 和 `Web2Term-Portable-win-x64.zip` 上传到该 Release。同一版本再次构建时，会更新这两个 ZIP。

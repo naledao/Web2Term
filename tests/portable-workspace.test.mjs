@@ -103,6 +103,31 @@ test('an empty workspace lock left by a failed first start permits initializatio
   } finally { workspace.release() }
 })
 
+test('a managed runtime uses the original Data rather than creating a version-local workspace', t => {
+  const { root, exe } = fixture(t)
+  const original = openPortableWorkspace(exe, () => 'host-a')
+  original.release()
+  const version = '0.1.262'
+  const directory = join(root, 'App', version)
+  mkdirSync(directory, { recursive: true })
+  const runtime = join(directory, 'Web2Term.exe')
+  writeFileSync(runtime, 'fixture')
+  const oldSession = process.env.WEB2TERM_PORTABLE_SESSION
+  t.after(() => {
+    if (oldSession === undefined) delete process.env.WEB2TERM_PORTABLE_SESSION
+    else process.env.WEB2TERM_PORTABLE_SESSION = oldSession
+  })
+  delete process.env.WEB2TERM_PORTABLE_SESSION
+  assert.throws(() => openPortableWorkspace(runtime, () => 'host-a', version), /根目录/)
+  process.env.WEB2TERM_PORTABLE_SESSION = 'a'.repeat(32)
+  const upgraded = openPortableWorkspace(runtime, () => 'host-a', version)
+  try {
+    assert.equal(upgraded.data, original.data)
+    assert.equal(upgraded.profile, original.profile)
+    assert.equal(existsSync(join(directory, 'Data')), false)
+  } finally { upgraded.release() }
+})
+
 test('missing and newer metadata fail before accessing an existing database', t => {
   const { exe, root } = fixture(t)
   const data = join(root, 'Data')

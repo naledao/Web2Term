@@ -19,15 +19,15 @@ const apiUrl = 'https://api.github.com/repos/naledao/Web2Term/releases/latest'
 const bytes = Buffer.from('portable fixture')
 const digest = 'sha256:' + createHash('sha256').update(bytes).digest('hex')
 
-function fixture(t, assets, download = bytes) {
+function fixture(t, assets, download = bytes, automatic = false) {
   const parent = realpathSync.native(tmpdir())
   const directory = mkdtempSync(join(parent, 'web2term-portable-updater-'))
   t.after(() => {
     assert.equal(dirname(realpathSync.native(directory)), parent)
     rmSync(directory, { recursive: true })
   })
-  const target = join(directory, zip)
-  const requests = [], revealed = [], updates = []
+  const target = join(directory, automatic ? 'download.zip' : zip)
+  const requests = [], revealed = [], updates = [], restarts = []
   const partition = { async fetch(url) {
     requests.push(url)
     if (url === apiUrl) return { ok: true, async json() { return { tag_name: 'v0.1.261', assets } } }
@@ -46,12 +46,13 @@ function fixture(t, assets, download = bytes) {
       shell: { showItemInFolder: path => revealed.push(path) }
     },
     'electron-updater': { autoUpdater: { quitAndInstall() { assert.fail('The portable ZIP uses manual installation') } } },
-    './app-identity': { portableWorkspace: () => ({ data: directory }) }
+    './app-identity': { portableWorkspace: () => ({ data: directory, launch: automatic ? { session: 'fixture' } : undefined }) },
+    './portable-update': { portableUpdateArchive: () => target, requestPortableRestart: (_workspace, request) => restarts.push(request) }
   }
   const api = {}
   compiled.runInNewContext({ exports: api, require: name => dependencies[name] ?? require(name) })
   api.setUpdaterBroadcast(status => updates.push(status))
-  return { api, target, directory, requests, revealed, updates }
+  return { api, target, directory, requests, revealed, updates, restarts }
 }
 
 test('only an uploaded ZIP for the selected Windows portable version is offered', async t => {
@@ -90,4 +91,27 @@ test('a same-size digest mismatch leaves the previous ZIP and removes its partia
   assert.equal(readFileSync(f.target, 'utf8'), 'previous archive')
   assert.deepEqual(f.revealed, [])
   assert.deepEqual(readdirSync(f.directory), [zip])
+})
+
+test('an automatic update waits for the idle coordinator and pins the exact verified package', async t => {
+  const f = fixture(t, [{ name: zip, state: 'uploaded', size: bytes.length, digest }], bytes, true)
+  const offer = await f.api.checkForUpdates()
+  assert.equal(offer.portableAutomatic, true)
+  assert.equal((await f.api.downloadUpdate()).phase, 'waiting')
+  assert.equal((await f.api.checkForUpdates()).phase, 'waiting')
+  assert.deepEqual(f.restarts, [])
+  assert.deepEqual(f.revealed, [])
+  assert.deepEqual(readFileSync(f.target), bytes)
+  assert.equal(f.api.applyPortableUpdate(), true)
+  assert.equal(f.api.applyPortableUpdate(), false)
+  assert.equal(f.api.getUpdateStatus().phase, 'installing')
+  assert.equal(JSON.stringify(f.restarts[0]), JSON.stringify({ version: '0.1.261', size: bytes.length, sha256: digest.slice(7) }))
+})
+
+test('an automatic update cannot schedule a package without SHA-256', async t => {
+  const f = fixture(t, [{ name: zip, state: 'uploaded', size: bytes.length }], bytes, true)
+  assert.equal((await f.api.checkForUpdates()).phase, 'error')
+  assert.equal((await f.api.downloadUpdate()).phase, 'error')
+  assert.equal(f.api.applyPortableUpdate(), false)
+  assert.deepEqual(f.requests, [apiUrl])
 })

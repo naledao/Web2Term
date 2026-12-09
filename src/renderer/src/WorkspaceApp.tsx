@@ -162,7 +162,7 @@ export default function WorkspaceApp(): ReactElement {
   const [updateNotice, setUpdateNotice] = useState<{ version: string } | null>(null)
   const updateNoticeAnchor = useRef<HTMLSpanElement>(null)
   const [updateDownloading, setUpdateDownloading] = useState(false)
-  const [updateLive, setUpdateLive] = useState<Pick<UpdateStatus, 'phase' | 'percent' | 'message'>>({ phase: 'idle', percent: 0, message: '' })
+  const [updateLive, setUpdateLive] = useState<Pick<UpdateStatus, 'phase' | 'percent' | 'message' | 'portableAutomatic'>>({ phase: 'idle', percent: 0, message: '' })
   const [portable, setPortable] = useState(false)
   const [portableCanImport, setPortableCanImport] = useState(false)
   const [portableRecovery, setPortableRecovery] = useState<PortableRecoveryItem[]>([])
@@ -261,7 +261,7 @@ export default function WorkspaceApp(): ReactElement {
 
   useEffect(() => {
     const notice = (status: UpdateStatus): void => {
-      setUpdateLive({ phase: status.phase, percent: status.percent, message: status.message })
+      setUpdateLive(status)
       if (status.phase !== 'available' || !status.version) return
       if (noticedVersion.current === status.version) return
       noticedVersion.current = status.version
@@ -404,7 +404,7 @@ export default function WorkspaceApp(): ReactElement {
     try {
       if (portable && updateLive.phase === 'error' && (await window.api.checkForUpdates()).phase !== 'available') return
       const result = await window.api.downloadUpdate()
-      if (result.portable && result.phase === 'idle') setUpdateNotice(null)
+      if (result.portable && (result.phase === 'idle' || result.phase === 'waiting')) setUpdateNotice(null)
     } catch {
       setUpdateLive({ phase: 'error', percent: 0, message: '更新操作未完成，请重试。' })
     } finally {
@@ -688,10 +688,12 @@ export default function WorkspaceApp(): ReactElement {
         title={updateLive.phase === 'downloaded' ? `新版本 v${updateNotice?.version ?? ''} 已下载` : `发现新版本 v${updateNotice?.version ?? ''}`}
         description={updateLive.phase === 'downloading' ? `正在下载更新… ${updateLive.percent}%`
           : updateLive.phase === 'error' ? updateLive.message
+          : updateLive.portableAutomatic ? '下载完成后会等待任务结束，再自动更新并重启。'
           : portable ? '下载 ZIP 后完整退出旧版，将 Data 和 Projects 复制到解压后的新版目录。'
           : updateLive.phase === 'downloaded' ? '下载完成，点击“重启并安装”即可升级，不会丢失当前会话。' : '新版本已可下载。下载完成后重启即可安装，不会打断当前任务。'}
         icon="⬆"
-        confirmLabel={updateLive.phase === 'downloaded' ? '重启并安装' : updateLive.phase === 'downloading' ? '下载中…' : portable ? '下载便携版' : '下载更新'}
+        confirmLabel={updateLive.phase === 'downloaded' ? '重启并安装' : updateLive.phase === 'downloading' ? '下载中…'
+          : updateLive.portableAutomatic ? '下载并更新' : portable ? '下载便携版' : '下载更新'}
         cancelLabel="稍后"
         busy={updateDownloading || updateLive.phase === 'downloading'}
         dismissOnBackdrop={false}

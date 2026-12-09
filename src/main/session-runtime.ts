@@ -4756,7 +4756,7 @@ export class SessionRuntime {
 
   portableExitWork(): string[] {
     const work: string[] = []
-    if (this.hasActiveRuntimeWork() || this.aiOutboundQueue.state().pending > 0) work.push('会话任务')
+    if (this.hasActiveRuntimeWork() || this.hasModelPageWork() || this.aiOutboundQueue.state().pending > 0) work.push('会话任务')
     if ([...this.compactions.values()].some(item => item.inProgress || item.busy)) work.push('生成交接文档')
     if (this.ssh.hasUnconfirmedPtyCommand) work.push('主终端（SSH 命令待确认）')
     for (const task of this.backgroundTasks.getState().tasks) {

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync, statfsSync, writeFileSync } from 'node:fs'
-import { dirname, join, parse } from 'node:path'
+import { basename, dirname, join, parse } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { commitPortableImport } from './portable-import-state'
 
@@ -19,6 +19,7 @@ export interface PortableWorkspace {
   workspace: string
   profile: string
   hostDatabase: string
+  launch?: { session: string; trial: boolean; notice: string }
   release(): void
 }
 
@@ -121,11 +122,23 @@ function checkWorkspaceDatabase(data: string, workspace: string, hosts: string):
   if (initialized || hasHostDatabase) throw new Error(`工作区数据库缺失或为空。请从备份恢复完整的 Data 目录。\n${path}`)
 }
 
-export function openPortableWorkspace(executable: string, identifyHost = windowsHost): PortableWorkspace {
+export function openPortableWorkspace(executable: string, identifyHost = windowsHost, managedVersion?: string): PortableWorkspace {
   let data = join(dirname(executable), 'Data')
   let release: (() => void) | undefined
   try {
-    const root = dirname(realpathSync.native(executable))
+    const executableDirectory = dirname(realpathSync.native(executable))
+    let root = executableDirectory
+    let launch: PortableWorkspace['launch']
+    if (managedVersion !== undefined) {
+      const apps = dirname(executableDirectory)
+      root = dirname(apps)
+      const session = process.env.WEB2TERM_PORTABLE_SESSION ?? ''
+      if (basename(apps) !== 'App' || basename(executableDirectory) !== managedVersion ||
+          !/^[a-f0-9]{32}$/.test(session) || !ordinaryFile(join(root, 'Web2Term.exe'))) {
+        throw new Error('请从便携工作区根目录的 Web2Term.exe 启动。')
+      }
+      launch = { session, trial: process.env.WEB2TERM_PORTABLE_TRIAL === 'true', notice: process.env.WEB2TERM_PORTABLE_NOTICE ?? '' }
+    }
     data = join(root, 'Data')
     const identity = identifyHost(root)
     directory(data)
@@ -160,7 +173,7 @@ export function openPortableWorkspace(executable: string, identifyHost = windows
     for (const path of [join(workspace, 'conversations.db'), hostDatabase]) {
       for (const suffix of ['', '-wal', '-shm', '-journal']) ordinaryFile(path + suffix)
     }
-    return { root, data, workspace, profile, hostDatabase, release }
+    return { root, data, workspace, profile, hostDatabase, release, ...(launch ? { launch } : {}) }
   } catch (error) {
     release?.()
     throw new Error(`${data}\n\n${(error as Error).message}\n请检查该目录可写且可创建和重命名文件。`)

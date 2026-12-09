@@ -38,7 +38,12 @@ export function installedWorkspacePath(): string {
 export function configureAppIdentity(): void {
   if (app.isPackaged && process.platform === 'win32') {
     const metadata = JSON.parse(readFileSync(join(app.getAppPath(), 'package.json'), 'utf8'))
-    if (metadata.web2termDistribution === 'portable') portable = openPortableWorkspace(process.execPath)
+    if (metadata.web2termDistribution === 'portable') {
+      if (metadata.web2termPortableLayout !== undefined && metadata.web2termPortableLayout !== 1) {
+        throw new Error('此程序使用较新的便携版目录格式，请从对应版本的启动器打开。')
+      }
+      portable = openPortableWorkspace(process.execPath, undefined, metadata.web2termPortableLayout === 1 ? app.getVersion() : undefined)
+    }
   }
   const userData = portable?.profile ?? installedWorkspacePath()
   mkdirSync(userData, { recursive: true })
