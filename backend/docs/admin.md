@@ -46,7 +46,10 @@ UPDATE user_account SET role = 'ADMIN' WHERE email = 'admin@example.com';
 | `feedback` | `pending`、`inProgress`、`new7d`、`total` |
 | `releaseNotes` | `published`（已到发布时间）、`scheduled`（预约中）、`drafts`、`offline` |
 | `machines` | `total`、`read7d`、`read30d`、`dailyNew`（近 30 天每日新增，北京时间）、`noteReach`（最近 10 条已发布说明的已读机器数） |
-| `onlineDevices` | 当前连接到后端的设备数 |
+| `onlineDesktopDevices` | 正在运行并连接到后端的 Web2Term 桌面端设备数。按客户端随机设备 ID 去重 |
+| `onlineDevices` | 连接到后端的远程终端 Agent 数，供旧客户端使用 |
+
+桌面端运行期间通过 `/ws/client-presence` 维持在线连接，关闭到托盘时继续在线。该连接只需要随机设备 ID，无需账号密码或登录凭据。后端每 20 秒发送一次 WebSocket Ping，等待 Pong 最多 10 秒。检测到连接关闭或心跳超时后，设备从在线统计中移除。同一设备 ID 有多个连接时，任一连接仍在线即计为一台。
 
 ## 机器
 

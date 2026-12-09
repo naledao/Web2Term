@@ -170,6 +170,7 @@ func (s *Server) adminStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	stats.OnlineDevices = s.hub.onlineCount()
+	stats.OnlineDesktopDevices = s.hub.desktopOnlineCount()
 	writeJSON(w, http.StatusOK, stats)
 }
 

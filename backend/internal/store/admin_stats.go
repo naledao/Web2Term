@@ -56,7 +56,8 @@ type AdminStats struct {
 		DailyNew  []DailyCount `json:"dailyNew"`
 		NoteReach []NoteReach  `json:"noteReach"`
 	} `json:"machines"`
-	OnlineDevices int `json:"onlineDevices"`
+	OnlineDevices        int `json:"onlineDevices"`
+	OnlineDesktopDevices int `json:"onlineDesktopDevices"`
 }
 
 func statsDate(millis int64) string { return time.UnixMilli(millis).In(statsZone).Format("2006-01-02") }

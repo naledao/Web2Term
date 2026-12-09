@@ -115,7 +115,7 @@ export interface AdminStats {
   releaseNotes: { published: number; scheduled: number; drafts: number; offline: number }
   /** Derived only from release-note read records: machines that opened the release notes. */
   machines: { total: number; read7d: number; read30d: number; dailyNew: AdminDailyCount[]; noteReach: AdminNoteReach[] }
-  onlineDevices: number
+  onlineDesktopDevices: number | null
 }
 export interface AdminMachine { machineId: string; firstReadAt: number; lastReadAt: number; readCount: number; feedbackCount: number }
 export interface AdminMachinesQuery { q?: string; limit?: number; offset?: number }

@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
 
 	"web2term/backend/internal/auth"
 	"web2term/backend/internal/store"
@@ -78,6 +81,68 @@ func (f *adminFixture) user(token, publicID string) (store.AdminUserDetail, []st
 		f.t.Fatalf("user detail: %d %s", w.Code, w.Body.String())
 	}
 	return body.User, body.Online
+}
+
+func TestAdminCountsRunningDesktopClientsWithoutRemoteTerminal(t *testing.T) {
+	f := newAdminFixture(t)
+	admin, adminID := f.login("admin@example.invalid")
+	if err := f.db.SetUserRole(t.Context(), adminID, store.RoleAdmin); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(f.api.Handler())
+	t.Cleanup(server.Close)
+	baseURL := "ws" + strings.TrimPrefix(server.URL, "http")
+	openDesktop := func(id string) *websocket.Conn {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		conn, _, err := websocket.Dial(ctx, baseURL+"/ws/client-presence", &websocket.DialOptions{
+			HTTPHeader: http.Header{"X-Device-Id": {id}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.CloseNow() })
+		conn.CloseRead(t.Context())
+		// The backend starts reading after it has registered the device.
+		if err := conn.Ping(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return conn
+	}
+	counts := func(desktops, agents int) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for {
+			var stats store.AdminStats
+			w := f.call("GET", "/api/v1/admin/stats", "", admin)
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &stats) != nil {
+				t.Fatalf("admin stats: %d %s", w.Code, w.Body.String())
+			}
+			if stats.OnlineDesktopDevices == desktops && stats.OnlineDevices == agents {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("want %d desktops and %d agents, got %d and %d", desktops, agents, stats.OnlineDesktopDevices, stats.OnlineDevices)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+
+	agent := dial(t, baseURL, "agent", testDevice, "Bearer "+admin)
+	heartbeat(t, agent)
+	counts(0, 1)
+	first := openDesktop(testDesktop)
+	counts(1, 1)
+	duplicate := openDesktop(strings.ToUpper(testDesktop))
+	other := openDesktop(testDevice)
+	counts(2, 1)
+	_ = first.Close(websocket.StatusNormalClosure, "app exited")
+	counts(2, 1)
+	_ = duplicate.CloseNow()
+	counts(1, 1)
+	_ = other.CloseNow()
+	counts(0, 1)
 }
 
 func TestAdminOnlineTimeUpdatesWhenClientRestoresLogin(t *testing.T) {

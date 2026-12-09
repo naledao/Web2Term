@@ -123,7 +123,7 @@ function adminStats(value: unknown): AdminStats {
         return { id: positiveId(reach.id), version: reach.version, title: reach.title, publishedAt: count(reach.publishedAt), readCount: count(reach.readCount) }
       })
     },
-    onlineDevices: count(row.onlineDevices)
+    onlineDesktopDevices: row.onlineDesktopDevices === undefined ? null : count(row.onlineDesktopDevices)
   }
 }
 

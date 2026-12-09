@@ -115,6 +115,7 @@ HTTP 层额外限制同一来源 IP 每 10 分钟最多发送 5 次验证码、�
 | `PATCH` | `/api/user/devices/{deviceId}` | 修改设备名称，成功 `204` |
 | WebSocket | `/ws/agent` | `Authorization`、`X-Device-Id`、可选 `X-Device-Name` |
 | WebSocket | `/ws/desktop` | `Authorization`、`X-Desktop-Client-Id`、`X-Agent-Id` |
+| WebSocket | `/ws/client-presence` | 桌面端运行状态，握手使用客户端随机生成的 `X-Device-Id` |
 | `GET` | `/healthz` | 返回 `{"status":"ok"}` |
 
 设备归属、禁用设备、心跳、连接替换和单设备桌面占用规则继续保留；消息按服务端绑定双向原样转发。单条消息上限 64 KiB，非法 JSON/二进制/缺少 `type` 时关闭。Agent 90 秒无消息时断开，程序启动时清理遗留在线状态。详细登录协议见 [登录 API](docs/user_login_api.md)。

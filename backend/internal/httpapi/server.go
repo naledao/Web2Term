@@ -119,6 +119,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /api/user/devices/{deviceId}", s.renameDevice)
 	mux.HandleFunc("GET /ws/agent", s.agent)
 	mux.HandleFunc("GET /ws/desktop", s.desktop)
+	mux.HandleFunc("GET /ws/client-presence", s.desktopPresence)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})

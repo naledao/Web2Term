@@ -20,18 +20,20 @@ type peer struct {
 // All registry changes and device presence writes share one lock. In particular,
 // an old agent's deferred cleanup cannot mark its replacement offline.
 type hub struct {
-	mu       sync.Mutex
-	wg       sync.WaitGroup
-	devices  DeviceStore
-	agents   map[string]*peer
-	desktops map[string]*peer
-	bindings map[string]*peer
-	closing  bool
+	mu             sync.Mutex
+	wg             sync.WaitGroup
+	devices        DeviceStore
+	agents         map[string]*peer
+	desktops       map[string]*peer
+	bindings       map[string]*peer
+	desktopClients map[string]map[*websocket.Conn]struct{}
+	closing        bool
 }
 
 func newHub(devices DeviceStore) *hub {
 	return &hub{devices: devices, agents: make(map[string]*peer),
-		desktops: make(map[string]*peer), bindings: make(map[string]*peer)}
+		desktops: make(map[string]*peer), bindings: make(map[string]*peer),
+		desktopClients: make(map[string]map[*websocket.Conn]struct{})}
 }
 
 func (h *hub) enterAgent() bool {
@@ -248,6 +250,11 @@ func (h *hub) shutdown() {
 	for _, p := range h.desktops {
 		if p.conn != nil {
 			connections = append(connections, p.conn)
+		}
+	}
+	for _, clients := range h.desktopClients {
+		for conn := range clients {
+			connections = append(connections, conn)
 		}
 	}
 	h.mu.Unlock()

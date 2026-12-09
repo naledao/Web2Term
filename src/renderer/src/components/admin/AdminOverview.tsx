@@ -10,16 +10,16 @@ export type AdminJump =
 const time = (value: number): string => new Date(value).toLocaleDateString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' })
 const percent = (part: number, total: number): string => total ? `${Math.round((part / total) * 1000) / 10}%` : '—'
 
-interface Tile { label: string; value: number; hint?: string; jump?: AdminJump; tone?: 'attention' }
+interface Tile { label: string; value: number | null; hint?: string; jump?: AdminJump; tone?: 'attention' }
 
 function TileGroup({ title, tiles, onJump }: { title: string; tiles: Tile[]; onJump(jump: AdminJump): void }) {
   return <section className="admin-overview__group" aria-label={title}>
     <h2>{title}</h2>
     <div className="admin-overview__tiles">{tiles.map(tile => {
-      const body = <><span className="admin-tile__label">{tile.label}</span><strong className="admin-tile__value">{tile.value.toLocaleString('zh-CN')}</strong>
+      const body = <><span className="admin-tile__label">{tile.label}</span><strong className="admin-tile__value">{tile.value?.toLocaleString('zh-CN') ?? '—'}</strong>
         {tile.hint ? <span className="admin-tile__hint">{tile.hint}</span> : null}</>
       return tile.jump
-        ? <button key={tile.label} type="button" className={`admin-tile is-link${tile.tone === 'attention' && tile.value > 0 ? ' is-attention' : ''}`} onClick={() => onJump(tile.jump!)}>{body}</button>
+        ? <button key={tile.label} type="button" className={`admin-tile is-link${tile.tone === 'attention' && (tile.value ?? 0) > 0 ? ' is-attention' : ''}`} onClick={() => onJump(tile.jump!)}>{body}</button>
         : <div key={tile.label} className="admin-tile">{body}</div>
     })}</div>
   </section>
@@ -128,7 +128,8 @@ export default function AdminOverview({ active, onJump }: { active: boolean; onJ
         { label: '近 7 天新增', value: stats.users.new7d },
         { label: '近 7 天上线', value: stats.users.online7d, hint: '按最近上线时间统计' },
         { label: '已禁用', value: stats.users.disabled, jump: { section: 'users', enabled: false } },
-        { label: '在线设备', value: stats.onlineDevices, hint: '当前连接到后端的设备' }
+        { label: '在线设备', value: stats.onlineDesktopDevices,
+          hint: stats.onlineDesktopDevices === null ? '当前后端版本不支持此统计' : '正在运行并连接到后端的 Web2Term 桌面设备' }
       ]} />
       <TileGroup title="更新说明" onJump={onJump} tiles={[
         { label: '已发布', value: stats.releaseNotes.published, jump: { section: 'release-notes', status: 1 } },
