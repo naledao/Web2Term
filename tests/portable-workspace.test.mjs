@@ -89,12 +89,27 @@ test('workspace identity survives relocation, uses distinct Windows hosts and ex
   moved.release()
 })
 
+test('an empty workspace lock left by a failed first start permits initialization', t => {
+  const { exe, root } = fixture(t)
+  const data = join(root, 'Data')
+  mkdirSync(data)
+  writeFileSync(join(data, '.workspace-lock'), '')
+
+  const workspace = openPortableWorkspace(exe, () => 'host-a')
+  try {
+    const metadata = JSON.parse(readFileSync(join(data, 'workspace.json'), 'utf8'))
+    assert.equal(metadata.format, 1)
+    assert.match(metadata.id, /^[0-9a-f-]{36}$/)
+  } finally { workspace.release() }
+})
+
 test('missing and newer metadata fail before accessing an existing database', t => {
   const { exe, root } = fixture(t)
   const data = join(root, 'Data')
   mkdirSync(join(data, 'workspace'), { recursive: true })
   writeFileSync(join(data, 'workspace', 'conversations.db'), 'old bytes')
   assert.throws(() => openPortableWorkspace(exe, () => 'host-a'), /缺少工作区信息/)
+  assert.equal(existsSync(join(data, 'workspace.json')), false)
   writeFileSync(join(data, 'workspace.json'), '{"format":999,"id":"new"}')
   assert.throws(() => openPortableWorkspace(exe, () => 'host-a'), /较新版/)
   assert.equal(readFileSync(join(data, 'workspace', 'conversations.db'), 'utf8'), 'old bytes')

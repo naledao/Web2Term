@@ -10,6 +10,7 @@ const METADATA = 'workspace.json'
 const PENDING_METADATA = '.workspace.json.new'
 const INITIALIZED = '.workspace-initialized'
 const LOCK = '.workspace-lock'
+const LOCK_JOURNAL = `${LOCK}-journal`
 export const INSTALLED_WORKSPACE_LOCK = '.web2term-workspace-lock'
 
 export interface PortableWorkspace {
@@ -78,7 +79,8 @@ function workspaceId(data: string): string {
   const existing = readWorkspaceId(data)
   if (existing) return existing
   const pending = join(data, PENDING_METADATA)
-  if (readdirSync(data).some(name => name !== LOCK && name !== PENDING_METADATA)) {
+  // Opening an exclusive transaction on a new SQLite lock can create a rollback journal.
+  if (readdirSync(data).some(name => name !== LOCK && name !== LOCK_JOURNAL && name !== PENDING_METADATA)) {
     throw new Error('缺少工作区信息。请从备份恢复完整的 Data 目录。')
   }
   if (ordinaryFile(pending)) rmSync(pending)
