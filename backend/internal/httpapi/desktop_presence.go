@@ -3,10 +3,23 @@ package httpapi
 import (
 	"context"
 	"net/http"
+	"net/netip"
 	"time"
 
 	"github.com/coder/websocket"
 )
+
+const (
+	maxDesktopPresenceConnections = 512
+	maxDesktopPresencePerSource   = 128
+)
+
+type desktopPresencePeer struct {
+	id     string
+	source netip.Addr
+	conn   *websocket.Conn
+	online bool
+}
 
 func (s *Server) desktopPresence(w http.ResponseWriter, r *http.Request) {
 	id := normalizeUUID(r.Header.Get("X-Device-Id"))
@@ -14,64 +27,110 @@ func (s *Server) desktopPresence(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid device id")
 		return
 	}
+	p := &desktopPresencePeer{id: id, source: desktopPresenceSource(r.RemoteAddr)}
+	if status := s.hub.reserveDesktopPresence(p); status != 0 {
+		writeError(w, status, http.StatusText(status))
+		return
+	}
+	defer s.hub.leaveDesktopPresence(p)
+
 	conn, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return
 	}
 	defer conn.CloseNow()
-	if !s.hub.joinDesktopPresence(id, conn) {
+	if !s.hub.attachDesktopPresence(p, conn) {
 		return
 	}
-	defer s.hub.leaveDesktopPresence(id, conn)
 
-	// Only WebSocket control frames are needed. CloseRead processes pongs and
-	// signals a closed connection without keeping the HTTP request alive.
+	// CloseRead handles control frames independently of the hijacked HTTP request.
 	conn.SetReadLimit(1024)
 	ctx := conn.CloseRead(context.Background())
 	ticker := time.NewTicker(20 * time.Second)
 	defer ticker.Stop()
+	if !pingDesktopPresence(ctx, conn) {
+		return
+	}
+	s.hub.markDesktopPresenceOnline(p)
 	for {
-		pingCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		err := conn.Ping(pingCtx)
-		cancel()
-		if err != nil {
-			return
-		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			if !pingDesktopPresence(ctx, conn) {
+				return
+			}
 		}
 	}
 }
 
-func (h *hub) joinDesktopPresence(id string, conn *websocket.Conn) bool {
+func pingDesktopPresence(ctx context.Context, conn *websocket.Conn) bool {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return conn.Ping(ctx) == nil
+}
+
+func desktopPresenceSource(remoteAddr string) netip.Addr {
+	// Use the TCP peer. Client-supplied forwarding headers cannot change its quota.
+	addr, _ := netip.ParseAddrPort(remoteAddr)
+	ip := addr.Addr().Unmap()
+	if ip.Is6() {
+		return netip.PrefixFrom(ip, 64).Masked().Addr()
+	}
+	return ip
+}
+
+func (h *hub) reserveDesktopPresence(p *desktopPresencePeer) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closing || len(h.desktopPresence) >= maxDesktopPresenceConnections {
+		return http.StatusServiceUnavailable
+	}
+	if h.desktopPresenceBySource[p.source] >= maxDesktopPresencePerSource {
+		return http.StatusTooManyRequests
+	}
+	h.desktopPresence[p] = struct{}{}
+	h.desktopPresenceBySource[p.source]++
+	h.wg.Add(1)
+	return 0
+}
+
+func (h *hub) attachDesktopPresence(p *desktopPresencePeer, conn *websocket.Conn) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closing {
 		return false
 	}
-	if h.desktopClients[id] == nil {
-		h.desktopClients[id] = make(map[*websocket.Conn]struct{})
-	}
-	h.desktopClients[id][conn] = struct{}{}
-	h.wg.Add(1)
+	p.conn = conn
 	return true
 }
 
-func (h *hub) leaveDesktopPresence(id string, conn *websocket.Conn) {
+func (h *hub) markDesktopPresenceOnline(p *desktopPresencePeer) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	p.online = true
+	h.onlineDesktops[p.id]++
+}
+
+func (h *hub) leaveDesktopPresence(p *desktopPresencePeer) {
 	defer h.wg.Done()
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	connections := h.desktopClients[id]
-	delete(connections, conn)
-	if len(connections) == 0 {
-		delete(h.desktopClients, id)
+	delete(h.desktopPresence, p)
+	h.desktopPresenceBySource[p.source]--
+	if h.desktopPresenceBySource[p.source] == 0 {
+		delete(h.desktopPresenceBySource, p.source)
+	}
+	if p.online {
+		h.onlineDesktops[p.id]--
+		if h.onlineDesktops[p.id] == 0 {
+			delete(h.onlineDesktops, p.id)
+		}
 	}
 }
 
 func (h *hub) desktopOnlineCount() int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return len(h.desktopClients)
+	return len(h.onlineDesktops)
 }

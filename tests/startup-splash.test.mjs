@@ -27,6 +27,38 @@ test('startup leaves account confirmation to the workspace', () => {
   assert.doesNotMatch(initialize.getText(ast), /\bbackendAuth(?:\.|\?\.)refreshProfile\s*\(/u)
 })
 
+test('desktop presence survives a cancelled quit and disconnects when windows finish closing', () => {
+  const handlers = ast.statements.filter(statement => {
+    if (!ts.isExpressionStatement(statement) || !ts.isCallExpression(statement.expression)) return false
+    const call = statement.expression
+    const eventName = call.arguments[0]
+    return call.expression.getText(ast) === 'app.on' && eventName && ts.isStringLiteral(eventName) &&
+      ['before-quit', 'will-quit'].includes(eventName.text)
+  })
+  assert.equal(handlers.length, 2)
+  const app = new EventEmitter()
+  const inactiveService = { dispose() {} }
+  let disconnected = 0
+  const desktopPresence = { dispose() { disconnected++ } }
+  const context = {
+    app, desktopPresence, quitting: false, scheduledTasks: null, runtimes: new Map(),
+    desktopCoordinator: inactiveService, desktopWindows: inactiveService, desktopObservations: inactiveService,
+    windowsApps: inactiveService, windowsHelper: inactiveService, web2termConnection: null, windowsAgent: null,
+    destroySplashWindow() {}, tray: null, store: null
+  }
+  const code = handlers.map(handler => handler.getText(ast)).join('\n')
+  new Script(ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText).runInNewContext(context)
+
+  app.emit('before-quit')
+  assert.equal(disconnected, 0)
+  assert.equal(context.desktopPresence, desktopPresence)
+
+  app.emit('before-quit')
+  app.emit('will-quit')
+  assert.equal(disconnected, 1)
+  assert.equal(context.desktopPresence, null)
+})
+
 function fixture({ packaged = false, dark = false, savedTheme = 'light' } = {}) {
   const events = []
   const themeReads = []

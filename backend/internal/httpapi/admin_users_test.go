@@ -104,7 +104,7 @@ func TestAdminCountsRunningDesktopClientsWithoutRemoteTerminal(t *testing.T) {
 		}
 		t.Cleanup(func() { conn.CloseNow() })
 		conn.CloseRead(t.Context())
-		// The backend starts reading after it has registered the device.
+		// Wait for the backend to start processing control frames.
 		if err := conn.Ping(ctx); err != nil {
 			t.Fatal(err)
 		}

@@ -2892,8 +2892,6 @@ if (!app.requestSingleInstanceLock()) {
 
 app.on('before-quit', () => {
   quitting = true
-  desktopPresence?.dispose()
-  desktopPresence = null
   scheduledTasks?.dispose()
   desktopCoordinator.dispose()
   desktopWindows.dispose()
@@ -2906,6 +2904,8 @@ app.on('before-quit', () => {
 })
 
 app.on('will-quit', () => {
+  desktopPresence?.dispose()
+  desktopPresence = null
   destroySplashWindow()
   tray?.destroy()
   tray = null

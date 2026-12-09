@@ -141,6 +141,7 @@ test('settings validate before side effects, persist the normalized route and in
     parseComputerUsePreferencesPatch: () => ({}), resolveBackendSettingsPatch: () => ({}),
     normalizeSoftwareProxy: policy.normalizeSoftwareProxy,
     async applySoftwareProxy(value) { effects.push(['applied', value]) },
+    desktopPresence: { reconnect() { effects.push(['presence reconnected']) } },
     invalidateReleaseNotes() { effects.push(['invalidated']) }
   }
   const callback = new Script(ts.transpileModule(`(${handler.getText(file)})`, {
@@ -154,6 +155,6 @@ test('settings validate before side effects, persist the normalized route and in
   const next = await callback(event, { softwareProxy: '127.0.0.1:7897', embedProxy: { chatgpt: '127.0.0.1:7897' } })
   assert.equal(next.softwareProxy, LOCAL_PROXY)
   assert.deepEqual(effects, [
-    ['applied', LOCAL_PROXY], ['saved', 'softwareProxy', LOCAL_PROXY], ['invalidated']
+    ['applied', LOCAL_PROXY], ['saved', 'softwareProxy', LOCAL_PROXY], ['presence reconnected'], ['invalidated']
   ])
 })
