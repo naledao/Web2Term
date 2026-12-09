@@ -1,4 +1,4 @@
-import { FOCUS_DRAFT_PREFIX, FOCUS_SKILLS_PREFIX, validFocusDraftEntry } from '@shared/focus-drafts'
+import { FOCUS_DRAFT_PREFIX, FOCUS_SKILLS_PREFIX, focusDraftSessionId, validFocusDraftEntry } from '@shared/focus-drafts'
 
 const PENDING_PREFIX = 'pending-focus-draft:'
 type PendingDraft = { base: string | null; value: string }
@@ -21,11 +21,16 @@ function clearPending(key: string): void {
 
 async function savePendingDraft(key: string): Promise<void> {
   for (let pending = pendingDrafts.get(key); pending; pending = pendingDrafts.get(key)) {
-    await window.api.writeFocusDraft(key, pending.value)
-    savedDrafts.set(key, pending.value)
+    if (!await window.api.writeFocusDraft(key, pending.value)) {
+      savedDrafts.delete(key)
+      clearPending(key)
+      return
+    }
     const latest = pendingDrafts.get(key)
+    if (!latest) return
+    savedDrafts.set(key, pending.value)
     if (latest === pending) clearPending(key)
-    else if (latest) rememberPending(key, { base: pending.value, value: latest.value })
+    else rememberPending(key, { base: pending.value, value: latest.value })
   }
 }
 
@@ -50,8 +55,18 @@ export async function initializeFocusDrafts(): Promise<void> {
     scanned = true
   } catch { /* The workspace database can still supply existing drafts. */ }
   const legacyEntries = entries.filter(([key]) => !pendingDrafts.has(key))
-  for (const [key, value] of await window.api.initializeFocusDrafts(legacyEntries, scanned)) savedDrafts.set(key, value)
+  const snapshot = await window.api.initializeFocusDrafts(legacyEntries, scanned)
+  const sessions = new Set(snapshot.sessionIds)
+  for (const [key, value] of snapshot.entries) savedDrafts.set(key, value)
+  for (const [key] of entries) {
+    try { localStorage.removeItem(key) }
+    catch { /* Migration remains safe to retry when local storage is writable. */ }
+  }
   for (const [key, pending] of pendingDrafts) {
+    if (!sessions.has(focusDraftSessionId(key) ?? '')) {
+      clearPending(key)
+      continue
+    }
     const saved = savedDrafts.get(key) ?? null
     if (saved === pending.value) clearPending(key)
     else if (saved === pending.base) {
@@ -60,6 +75,11 @@ export async function initializeFocusDrafts(): Promise<void> {
     }
     // Preserve a local edit when another host has also changed the shared draft.
   }
+}
+
+export function discardSessionFocusDrafts(sessionId: string): void {
+  for (const key of savedDrafts.keys()) if (focusDraftSessionId(key) === sessionId) savedDrafts.delete(key)
+  for (const key of pendingDrafts.keys()) if (focusDraftSessionId(key) === sessionId) clearPending(key)
 }
 
 export function readFocusDraft(key: string): string {

@@ -15,6 +15,20 @@ export interface PortableImportReport extends PortableImportPreview {
   exportFiles?: number
 }
 
+export type PortableImportBlocker = 'content' | 'settings'
+
+export interface PortableImportState {
+  available: boolean
+  blocker: PortableImportBlocker | null
+  report: PortableImportReport | null
+}
+
+export function portableImportBlockerMessage(blocker: PortableImportBlocker): string {
+  return blocker === 'settings'
+    ? '当前工作区已保存共享设置。请使用新解压的便携目录导入，以保留这里的设置。'
+    : '当前工作区已有数据。请使用新解压的空便携目录导入。'
+}
+
 export interface PortableLocalConfiguration {
   kind: 'notes' | 'mysql' | 'redis' | 'nacos'
   id: string

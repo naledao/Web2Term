@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import type { JSX } from 'react'
 import type { AppInfo, UpdateStatus } from '@shared/types'
-import type { PortableImportPreview, PortableImportReport, PortableLocalConfiguration } from '@shared/portable-workspace'
+import { portableImportBlockerMessage } from '@shared/portable-workspace'
+import type { PortableImportPreview, PortableImportState, PortableLocalConfiguration } from '@shared/portable-workspace'
 import SettingsRow, { SettingsGroup, useSettingsActivity } from './SettingsRow'
 import type { SectionProps } from './SettingsRow'
 
@@ -17,7 +18,7 @@ export default function UpdatesSection({ version, report, onOpenNotes, onOpenPro
   const [logResult, setLogResult] = useState<{ error: boolean; message: string } | null>(null)
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null)
   const [dataError, setDataError] = useState('')
-  const [importState, setImportState] = useState<{ available: boolean; report: PortableImportReport | null } | null>(null)
+  const [importState, setImportState] = useState<PortableImportState | null>(null)
   const [importPreview, setImportPreview] = useState<PortableImportPreview | null>(null)
   const [importing, setImporting] = useState(false)
   const [localConfigs, setLocalConfigs] = useState<PortableLocalConfiguration[]>([])
@@ -56,6 +57,11 @@ export default function UpdatesSection({ version, report, onOpenNotes, onOpenPro
       else setImportPreview(await window.api.previewPortableImport())
     } catch (error) {
       setDataError(error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') : '导入未完成，请重试。')
+      const current = await window.api.getPortableImportState().catch(() => null)
+      if (current) {
+        setImportState(current)
+        if (!current.available) setImportPreview(null)
+      }
     } finally { setImporting(false) }
   }
   const linkLocal = async (configuration: PortableLocalConfiguration): Promise<void> => {
@@ -103,6 +109,10 @@ export default function UpdatesSection({ version, report, onOpenNotes, onOpenPro
     phase === 'downloading' ? `正在下载 ${percent}%` : phase === 'downloaded' ? `新版本 ${offeredVersion} 已下载` :
     status?.message || (status ? '可以检查是否有新版本。' : '正在读取更新状态…'))
 
+  const importDescription = importState?.report ? '此便携目录已完成安装版导入。'
+    : importState?.blocker ? portableImportBlockerMessage(importState.blocker)
+      : importState?.available ? '先从托盘完整退出安装版，再预览并复制历史。' : '正在读取工作区状态…'
+
   return <>
     <SettingsGroup title="应用更新">
       <SettingsRow title="当前版本" target="version" description={version ? `Web2Term v${version}` : '正在读取版本…'}
@@ -131,7 +141,7 @@ export default function UpdatesSection({ version, report, onOpenNotes, onOpenPro
       {portable ? <>
         <SettingsRow title="从本机安装版导入" description={importPreview
           ? `${importPreview.source} · ${importPreview.projects} 个项目 · ${importPreview.sessions} 个对话 · ${(importPreview.attachmentBytes / 1048576).toFixed(1)} MB 附件`
-          : importState?.available ? '先从托盘完整退出安装版，再预览并复制历史。' : '请使用新解压的空便携目录导入。'}
+          : importDescription}
           status={importPreview ? <p className="preferences-description">{importPreview.draftsMigrated ? '已保存的文字草稿和技能选择会随历史复制。' : '源安装版尚未迁移网页本地存储中的文字草稿。'}
             {' '}模型网站、Nacos、Web2Term 和需要凭据的工具将在首次使用时要求重新授权。导入完成后应用会重启。</p> : null}>
           {importPreview ? <button type="button" disabled={importing} onClick={() => setImportPreview(null)}>取消</button> : null}

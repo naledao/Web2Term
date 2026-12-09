@@ -20,7 +20,15 @@ function load(path, overrides = {}) {
   }).outputText
   new Script(code, { filename: path }).runInNewContext({
     module, exports: module.exports, Buffer, console,
-    require(name) { if (Object.hasOwn(progressVmModules, name)) return progressVmModules[name]; if (Object.hasOwn(overrides, name)) return overrides[name]; return require(name) }
+    require(name) {
+      if (Object.hasOwn(progressVmModules, name)) return progressVmModules[name]
+      if (Object.hasOwn(overrides, name)) return overrides[name]
+      if (name.startsWith('.')) {
+        const dependency = new URL(name + '.ts', new URL(path, import.meta.url))
+        if (dependency.href.startsWith(new URL('../src/shared/', import.meta.url).href)) return load(dependency.href)
+      }
+      return require(name)
+    }
   })
   return module.exports
 }

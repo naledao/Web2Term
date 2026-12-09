@@ -21,9 +21,11 @@ const completion = load('../../src/shared/task-completion.ts')
 const clarification = load('../../src/shared/task-clarification.ts')
 const completionMain = load('../../src/main/task-completion.ts', { 'node:crypto': crypto, 'node:path': path,
   'node:fs/promises': { lstat: async () => { throw new Error('Synthetic fixture never reads actual artifacts') } } })
+const portableSettings = load('../../src/main/portable-settings.ts', { 'node:crypto': crypto })
 export const progressVmModules = {
   './portable-paths': load('../../src/main/portable-paths.ts', { 'node:fs': fs, 'node:path': path }),
-  './portable-settings': load('../../src/main/portable-settings.ts', { 'node:crypto': crypto }),
+  './portable-settings': portableSettings,
+  './portable-credentials': load('../../src/main/portable-credentials.ts', { './portable-settings': portableSettings }),
   '../shared/focus-citations': load('../../src/shared/focus-citations.ts'),
   '../shared/remote-ripgrep': load('../../src/shared/remote-ripgrep.ts'),
   './remote-ripgrep': load('../../src/main/remote-ripgrep.ts', { 'node:crypto': crypto }),

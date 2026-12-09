@@ -2,7 +2,7 @@
 // Real attachment preparation with synthetic files and mocked filesystem/SSH.
 // No Electron, user files, disk writes or network.
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, realpathSync, statSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import * as path from 'node:path'
@@ -24,6 +24,7 @@ function load(relative, dependencies = {}) {
 }
 
 const requests = load('../src/shared/file-requests.ts')
+const portablePaths = load('../src/main/portable-paths.ts', { 'node:fs': { realpathSync, statSync }, 'node:path': path })
 const configBytes = Buffer.from('\ufeff{\r\n  // 保留注释、换行和尾逗号\r\n  "provider": { "example": {} },\r\n}\r\n')
 
 function fixture(files) {
@@ -32,6 +33,7 @@ function fixture(files) {
   const writes = new Map(), removals = [], reads = []
   const api = load('../src/main/file-access.ts', {
     '../shared/file-requests': requests,
+    './portable-paths': portablePaths,
     'node:path': path, 'node:os': { tmpdir }, 'node:crypto': { createHash },
     'node:fs/promises': {
       async open(filename, mode) {

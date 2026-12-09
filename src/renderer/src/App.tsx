@@ -1307,7 +1307,9 @@ export default function App({ sessionId, sessionKind, project, portableHistory =
           paused: '当前已暂停，请先恢复后再执行历史指令。',
           'terminal-mode-off': '请先开启终端模式，再执行历史指令。',
           'file-tool-unavailable': '当前文件读取工具不可用，请检查工具设置和终端连接。',
-          'file-host-changed': '请切回原指令使用的本机或 SSH 主机，再重新读取文件。'
+          'file-host-changed': '请切回原指令使用的本机终端或原 SSH 连接，再重新读取文件。',
+          'file-origin-unknown': '历史文件请求缺少原位置或 SSH 连接记录，请重新发起读取。',
+          'file-path-changed': '便携工作区已移动，请重新发起对外部路径的读取。'
         }
         setRecentCommandError(errors[result])
       }

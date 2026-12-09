@@ -58,6 +58,20 @@ function fixture(t) {
   return { base, root, exe }
 }
 
+function withPortableHost(exe, host, run) {
+  const workspace = openPortableWorkspace(exe, () => host)
+  const store = new ConversationStore(join(workspace.workspace, 'conversations.db'), workspace)
+  try { return run(store, workspace) } finally { store.close(); workspace.release() }
+}
+
+function saveFixtureSession(store, id, localCwd = '', projectId = null) {
+  store.upsertManagedSession({
+    id, title: id, url: '', conversationId: null, platformId: 'claude', projectId,
+    paused: false, promptInjectionEnabled: true, localCwd, sshHostId: '', sshAttached: false,
+    sshReconnect: false, sshCwd: '', sendDelaySeconds: 0, createdAt: 1
+  })
+}
+
 test('workspace identity survives relocation, uses distinct Windows hosts and excludes another writer', t => {
   const { base, exe, root } = fixture(t)
   const a = openPortableWorkspace(exe, () => 'host-a')
@@ -170,18 +184,73 @@ test('projects can use the default directory and session subdirectories travel w
     assert.equal(cleared.directory, '')
     assert.equal(cleared.needsDirectory, undefined)
     store.saveWorkspaceProject({ ...cleared, directory: project })
-    store.bindLocalDirectory('session', 'chat', project)
+    store.bindPortableSessionDirectory('chat', 'portable:Projects/demo', project)
     return store.portableSessionDirectoryReference('chat', 'portable:Projects/demo', sub)
   })
   assert.equal(reference, 'portable:Projects/demo/src')
   withHost('B', store => {
     assert.equal(store.listWorkspaceProjects()[0].directory, project)
     assert.equal(store.resolveLocalDirectory('session', 'chat', reference), sub)
-    store.bindLocalDirectory('session', 'chat', replacement)
+    store.bindPortableSessionDirectory('chat', reference, replacement)
     assert.equal(store.portableSessionDirectoryReference('chat', reference, project), reference)
     assert.equal(store.resolveLocalDirectory('session', 'chat', reference), project)
   })
   withHost('A', store => assert.equal(store.resolveLocalDirectory('session', 'chat', reference), sub))
+})
+
+test('first and repeated location follow the shared portable cwd across hosts while explicit overrides stay local', t => {
+  const { exe, root, base } = fixture(t)
+  const project = join(root, 'Projects', 'demo')
+  const subdir = join(project, 'src')
+  const alternate = join(project, 'other')
+  const external = join(base, 'external')
+  mkdirSync(subdir, { recursive: true })
+  mkdirSync(alternate)
+  mkdirSync(external)
+  const initial = 'portable:Projects/demo'
+  const sessions = ['follows', 'legacy', 'external', 'portable-override', 'legacy-override']
+  const mapping = id => `portableHost:directoryOverride:session:${id}`
+  const legacy = id => `portableHost:directory:session:${id}`
+  const enabled = id => `portableHost:localEnabled:${id}`
+  const projectId = withPortableHost(exe, 'A', store => {
+    const { id } = store.saveWorkspaceProject({ name: 'Project', directory: project })
+    for (const session of sessions) saveFixtureSession(store, session, initial, id)
+    store.bindPortableSessionDirectory('follows', initial, project)
+    assert.equal(store.getSetting(enabled('follows')), '1')
+    assert.equal(store.getSetting(mapping('follows')), null)
+    assert.equal(store.getSetting(legacy('follows')), null)
+    store.setSettings({ [legacy('legacy')]: initial, [enabled('legacy')]: '1', [legacy('external')]: external })
+    store.bindPortableSessionDirectory('portable-override', initial, alternate)
+    store.setSetting(legacy('legacy-override'), 'portable:Projects/demo/other')
+    assert.equal(store.resolveLocalDirectory('session', 'legacy-override', initial), alternate)
+    return id
+  })
+
+  withPortableHost(exe, 'B', store => {
+    assert.equal(store.getSetting(enabled('follows')), null)
+    for (const id of sessions) {
+      store.bindPortableSessionDirectory(id, initial, project)
+      assert.equal(store.getSetting(mapping(id)), null)
+      const middle = store.portableSessionDirectoryReference(id, initial, alternate)
+      saveFixtureSession(store, id, middle, projectId)
+      saveFixtureSession(store, id, store.portableSessionDirectoryReference(id, middle, subdir), projectId)
+    }
+  })
+
+  withPortableHost(exe, 'A', store => {
+    for (const { id, localCwd } of store.listManagedSessions()) assert.equal(localCwd, 'portable:Projects/demo/src', id)
+    assert.equal(store.resolveLocalDirectory('session', 'follows', 'portable:Projects/demo/src'), subdir)
+    assert.equal(store.resolveLocalDirectory('session', 'legacy', 'portable:Projects/demo/src'), subdir)
+    assert.equal(store.getSetting(legacy('legacy')), null)
+    assert.equal(store.resolveLocalDirectory('session', 'external', 'portable:Projects/demo/src'), external)
+    assert.equal(store.resolveLocalDirectory('session', 'portable-override', 'portable:Projects/demo/src'), alternate)
+    assert.equal(store.resolveLocalDirectory('session', 'legacy-override', 'portable:Projects/demo/src'), alternate)
+
+    // Re-locating a prior override at the shared path enables following navigation again.
+    store.bindPortableSessionDirectory('portable-override', 'portable:Projects/demo/src', subdir)
+    assert.equal(store.getSetting(mapping('portable-override')), null)
+    assert.equal(store.portableSessionDirectoryReference('portable-override', 'portable:Projects/demo/src', project), initial)
+  })
 })
 
 test('moving a local project on the same host lets its schedule bind the replacement directory', async t => {
@@ -277,6 +346,7 @@ test('A → B → A preserves credentials, project mappings, drafts and account 
   const project = withHost('A', store => {
     store.setSettings({ localMachineId: 'A', windowsAgentEnabledFor: 'owner-A', backendAuth: 'secret-A' })
     store.savePlatformAccountRecord('claude', { id: accountId, label: '测试', hasQuota: false })
+    saveFixtureSession(store, 'session')
     store.writeFocusDraft(key, 'portable draft')
     return store.saveWorkspaceProject({ name: 'Test', directory: external })
   })
@@ -285,12 +355,12 @@ test('A → B → A preserves credentials, project mappings, drafts and account 
     assert.equal(store.getSetting('windowsAgentEnabledFor'), null)
     assert.equal(store.getSetting('backendAuth'), null)
     assert.equal(store.listWorkspaceProjects()[0].needsDirectory, true)
-    assert.deepEqual(store.initializeFocusDrafts([[key, 'old host migration']]), [[key, 'portable draft']])
+    assert.deepEqual(store.initializeFocusDrafts([[key, 'old host migration']]), { entries: [[key, 'portable draft']], sessionIds: ['session'] })
     assert.equal(store.listPlatformAccountRecords('claude').find(row => row.id === accountId).hasQuota, false)
     store.removePlatformAccountRecord('claude', accountId)
     store.setSetting(`portableHost:accountCleared:claude:${accountId}`, '1')
     store.setSettings({ localMachineId: 'B', backendAuth: 'secret-B' })
-    store.bindLocalDirectory('project', project.id, base)
+    store.saveWorkspaceProject({ ...project, directory: base })
     assert.equal(store.listWorkspaceProjects()[0].directory, base)
   })
   withHost('A', store => {
@@ -299,6 +369,74 @@ test('A → B → A preserves credentials, project mappings, drafts and account 
     assert.equal(store.listWorkspaceProjects()[0].directory, external)
     assert.equal(store.listPlatformAccountRecords('claude').length, 1)
     assert.equal(store.deletedPlatformAccounts()[0].accountId, accountId)
+  })
+})
+
+test('deleting a session clears its text and skills and rejects orphaned migration or late writes', t => {
+  const { exe } = fixture(t)
+  const draft = 'focus-chat.draft.["removed","claude",null]'
+  const skills = 'focus-chat.skills.["removed","claude","conversation","default"]'
+  const kept = 'focus-chat.draft.["kept","chatgpt",null]'
+  withPortableHost(exe, 'A', store => {
+    saveFixtureSession(store, 'removed')
+    saveFixtureSession(store, 'kept')
+    assert.equal(store.writeFocusDraft(draft, 'delete this text'), true)
+    assert.equal(store.writeFocusDraft(skills, '["git_review"]'), true)
+    assert.equal(store.writeFocusDraft(kept, 'keep this text'), true)
+
+    store.removeManagedSession('removed')
+    assert.equal(store.writeFocusDraft(draft, 'late text'), false)
+    assert.equal(store.writeFocusDraft(skills, '["scheduled_task"]'), false)
+    assert.deepEqual(store.initializeFocusDrafts([[draft, 'old host text'], [skills, '["git_review"]']]),
+      { entries: [[kept, 'keep this text']], sessionIds: ['kept'] })
+    store.removeManagedSession('kept')
+    assert.equal(store.canImportPortableWorkspace(), true)
+  })
+
+  // A pre-release database can already contain orphaned rows, including malformed keys.
+  withPortableHost(exe, 'B', (store, workspace) => {
+    const oldDb = new DatabaseSync(join(workspace.workspace, 'conversations.db'))
+    try {
+      const insert = oldDb.prepare('INSERT INTO focus_drafts (key, value) VALUES (?, ?)')
+      insert.run(draft, 'orphaned text')
+      insert.run(skills, '["git_review"]')
+      insert.run('focus-chat.draft.not-json', 'malformed')
+    } finally { oldDb.close() }
+  })
+  withPortableHost(exe, 'B', store => {
+    assert.deepEqual(store.initializeFocusDrafts([[draft, 'stale localStorage']]), { entries: [], sessionIds: [] })
+    assert.equal(store.canImportPortableWorkspace(), true)
+  })
+})
+
+for (const [key, value] of [['theme', 'dark'], ['defaultPlatformId', 'claude'], ['userAvatarDataUrl', ''],
+  ['defaultChatView', 'focus'], ['computerUseEnabled', '0']]) {
+  test(`portable import protects the saved shared preference ${key}`, t => {
+    const { exe } = fixture(t)
+    withPortableHost(exe, 'A', store => {
+      store.initializeFocusDrafts([])
+      store.setSettings({ localMachineId: 'host id', backendUrl: 'https://host.invalid/', workspaceSessionId: '',
+        'web2termSession:deleted': '', 'conversationCompaction:deleted': '' })
+      assert.equal(store.portableImportBlocker(), null)
+      store.setSetting(key, value)
+      assert.equal(store.portableImportBlocker(), 'settings')
+      assert.equal(store.canImportPortableWorkspace(), false)
+    })
+    withPortableHost(exe, 'B', store => {
+      assert.equal(store.getSetting(key), value)
+      assert.equal(store.portableImportBlocker(), 'settings')
+    })
+  })
+}
+
+test('portable import accepts seeded accounts and protects a changed default account', t => {
+  const { exe } = fixture(t)
+  withPortableHost(exe, 'A', store => {
+    assert.equal(store.portableImportBlocker(), null)
+    store.setPlatformAccountQuotaRecord('claude', 'default', false)
+    assert.equal(store.portableImportBlocker(), 'settings')
+    saveFixtureSession(store, 'session')
+    assert.equal(store.portableImportBlocker(), 'content')
   })
 })
 
@@ -481,6 +619,13 @@ test('import keeps WAL history, conversation lineage, attachments and Markdown e
     }
     writeFileSync(join(source, 'exports', 'compactions', oldJob, 'summary-interrupted.tmp'), 'incomplete temporary export')
     install.prepare('INSERT INTO workspace_projects (id,name,directory,created_at) VALUES (?,?,?,?)').run('project', 'WAL project', source, 1)
+    install.exec("INSERT INTO managed_sessions (id, created_at, updated_at) VALUES ('session', 1, 1)")
+    const draft = 'focus-chat.draft.["session","chatgpt",null]'
+    const skill = 'focus-chat.skills.["session","chatgpt",null]'
+    const insertDraft = install.prepare('INSERT INTO focus_drafts (key, value) VALUES (?, ?)')
+    insertDraft.run(draft, '[]')
+    insertDraft.run(skill, '[]')
+    insertDraft.run('focus-chat.draft.["deleted","chatgpt",null]', 'orphan')
     const image = Buffer.from('fixture image')
     const digest = createHash('sha256').update(image).digest('hex')
     const name = digest + '.png'
@@ -517,6 +662,7 @@ test('import keeps WAL history, conversation lineage, attachments and Markdown e
     assert.equal(existsSync(join(portable.data, IMPORT_STAGE)), false)
     const report = await stageInstalledImport(source, portable, () => true)
     assert.equal(report.attachments, 1)
+    assert.equal(report.drafts, 1)
     assert.equal(report.exportFiles, exports.length)
     assert.equal(existsSync(join(portable.workspace, 'attachments', name)), false)
     assert.equal(existsSync(scratch), false)
@@ -537,6 +683,7 @@ test('import keeps WAL history, conversation lineage, attachments and Markdown e
         assert.equal(store.getSetting(toolsKey + ':promptInjected'), null)
         assert.equal(store.getSetting(lineageKey), lineage)
         assert.equal(store.listWorkspaceProjects()[0].needsDirectory, true)
+        assert.deepEqual(new Map(store.initializeFocusDrafts([]).entries), new Map([[draft, '[]'], [skill, '[]']]))
       } finally { store.close() }
     } finally { reopened.release() }
   } finally { install.close() }

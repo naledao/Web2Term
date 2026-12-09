@@ -5,6 +5,7 @@ import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { backup, DatabaseSync } from 'node:sqlite'
 import { ConversationStore } from './db'
 import { createImportStage, discardImportStage, IMPORT_READY, IMPORT_RESULT } from './portable-import-state'
+import { stagePortableConnectionDeletions } from './portable-credentials'
 import { acquireWorkspaceLock, INSTALLED_WORKSPACE_LOCK } from './portable-workspace'
 import { portableNacosPublicUrl } from './portable-settings'
 import { questionContextFileName, supportsSelectionQuestion } from '../shared/deepseek-question'
@@ -300,7 +301,8 @@ async function buildImportedWorkspace(path: string, portable: PortableWorkspace,
     const exportFiles = await copyExports(db, installed.source, target)
     const report: PortableImportReport = { ...preview(db, installed.source), format: 1,
       accounts: count(db, 'platform_accounts'), attachments: count(db, 'message_attachments'),
-      drafts: count(db, 'focus_drafts', "WHERE value NOT IN ('','[]')"), tasks: count(db, 'scheduled_tasks', 'WHERE deleted=0'), exportFiles }
+      drafts: count(db, 'focus_drafts', "WHERE value <> '' AND (value <> '[]' OR key NOT GLOB 'focus-chat.skills.*')"),
+      tasks: count(db, 'scheduled_tasks', 'WHERE deleted=0'), exportFiles }
     db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
     return report
   } finally {
@@ -312,6 +314,25 @@ async function buildImportedWorkspace(path: string, portable: PortableWorkspace,
   }
 }
 
+function stageTargetConnectionDeletions(portable: PortableWorkspace, stage: string): void {
+  const current = join(portable.workspace, 'conversations.db')
+  const staged = join(stage, 'workspace', 'conversations.db')
+  const currentStat = lstatSync(current, { throwIfNoEntry: false })
+  if ((currentStat && !currentStat.isFile()) || !lstatSync(staged).isFile()) throw new Error('无法保留连接凭据的清理记录。')
+  const previous = currentStat ? new DatabaseSync(current, { readOnly: true }) : undefined
+  let destination: DatabaseSync | undefined
+  try {
+    destination = new DatabaseSync(staged)
+    destination.exec('PRAGMA synchronous=FULL')
+    stagePortableConnectionDeletions(previous, destination)
+    if (destination.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get()?.busy !== 0) {
+      throw new Error('无法保存连接凭据的清理记录。')
+    }
+  } finally {
+    try { destination?.close() } finally { previous?.close() }
+  }
+}
+
 /** Build a sanitized workspace on the target volume. The running application keeps its empty database until restart. */
 export async function stageInstalledImport(path: string, portable: PortableWorkspace, stillEmpty: () => boolean): Promise<PortableImportReport> {
   if (!stillEmpty()) throw new Error('当前工作区已有内容，请使用新解压的空便携目录。')
@@ -320,6 +341,7 @@ export async function stageInstalledImport(path: string, portable: PortableWorks
   try {
     const report = await buildImportedWorkspace(path, portable, stage)
     if (!stillEmpty()) throw new Error('导入期间工作区新增了内容，请使用新解压的空便携目录。')
+    stageTargetConnectionDeletions(portable, stage)
     const manifest = join(stage, IMPORT_READY)
     writeFileSync(manifest + '.new', JSON.stringify(report), { flag: 'wx', flush: true })
     renameSync(manifest + '.new', manifest)

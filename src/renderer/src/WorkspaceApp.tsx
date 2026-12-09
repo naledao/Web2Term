@@ -19,6 +19,7 @@ import LoginDialog, { LogoutDialog } from './components/account/LoginDialog'
 import { useBackendAccount } from './components/account/useBackendAccount'
 import SettingsDialog from './components/settings/SettingsDialog'
 import type { SettingsSection } from './components/settings/SettingsRow'
+import { discardSessionFocusDrafts } from './focus-drafts'
 import './assets/workspace-empty.css'
 import './assets/workspace-brand.css'
 import './assets/workspace-updates.css'
@@ -239,9 +240,6 @@ export default function WorkspaceApp(): ReactElement {
     void window.api.getAppInfo().then((info) => {
       setAppVersion(info.version)
       setPortable(info.distribution === 'portable')
-      if (info.distribution === 'portable') void window.api.getPortableImportState().then(value => {
-        if (navigationCurrent) setPortableCanImport(!!value?.available)
-      }).catch(() => {})
       if (info.distribution === 'portable') void window.api.getPortablePendingRecovery().then(items => {
         if (navigationCurrent && items.length) {
           window.api.setEmbedVisible(false)
@@ -274,11 +272,23 @@ export default function WorkspaceApp(): ReactElement {
     return off
   }, [])
 
+  useEffect(() => {
+    if (!portable || sessions.length || projects.length) {
+      setPortableCanImport(false)
+      return
+    }
+    let current = true
+    void window.api.getPortableImportState().then(value => {
+      if (current) setPortableCanImport(!!value?.available)
+    }).catch(() => {})
+    return () => { current = false }
+  }, [portable, sessions.length, projects.length, settingsOpen])
+
   const deleteSession = async (item: ManagedSessionSummary): Promise<void> => {
     if (deletingId !== null) return
     setDeletingId(item.id)
     try {
-      await window.api.destroyManagedSession(item.id)
+      if (await window.api.destroyManagedSession(item.id)) discardSessionFocusDrafts(item.id)
       setPendingDelete(null)
     } finally {
       setDeletingId(null)

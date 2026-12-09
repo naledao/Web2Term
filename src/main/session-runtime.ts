@@ -94,7 +94,7 @@ import { computerUseProtocol } from '../shared/computer-use-protocol'
 import type { ComputerUseProtocolError } from '../shared/computer-use-protocol'
 import type { ComputerUseCapability, ComputerUsePageRequest, ComputerUsePreferences, ComputerUseToolCall, ComputerUseToolResult } from '../shared/computer-use'
 import type { FileReadContext, FileSendOutcome } from '../shared/file-requests'
-import { prepareFiles } from './file-access'
+import { bindPortableFilePaths, portableFileRequestIssue, prepareFiles } from './file-access'
 import { homedir } from 'node:os'
 import type { ChatPlatform } from '../shared/platforms'
 import type {
@@ -304,7 +304,7 @@ export interface SessionRuntimeOptions {
   initialPaused?: boolean
   initialPromptInjectionEnabled?: boolean
   initialLocalCwd?: string
-  portable?: { workspaceDirectory: string; localReference: string; awaitingDirectory: boolean; sshReconnectEndpoint?: string }
+  portable?: { root: string; workspaceDirectory: string; localReference: string; awaitingDirectory: boolean; sshReconnectEndpoint?: string }
   initialSshHostId?: string
   initialSshAttached?: boolean
   initialSshReconnect?: boolean
@@ -803,6 +803,7 @@ export class SessionRuntime {
     }
     this.ensureEmbed(options.platform.id)
 
+    const portableRoot = options.portable?.root
     this.runner = new CommandRunner({
       store: options.store,
       onAdmissionChanged: () => options.desktopCoordinator?.reconcile(),
@@ -835,7 +836,7 @@ export class SessionRuntime {
               details.deliveryOutcome === 'busy' ? 'blocked' : details.reason === 'superseded' ? 'superseded' : 'failed')
         }
       },
-      sendRawToPage: async (text, context, commandResultConversationId) => {
+      sendRawToPage: async (text, context, commandResultConversationId, current) => {
         // Bind Gemini command deliveries to their source chat so only their replies can trigger recovery.
         if (!context) {
           const platformId = this.activePlatformId
@@ -844,9 +845,10 @@ export class SessionRuntime {
           const owner = { sessionId: this.id, platformId, conversationId: rawOptions?.conversationId ?? this.embed.getState().conversationId }
           return this.enqueueRawResult(text, owner, rawOptions)
         }
-        if (!this.taskToolCurrent(context)) return 'stale'
+        const eligible = (): boolean => this.taskToolCurrent(context) && current?.() !== false
+        if (!eligible()) return 'stale'
         const operation = { context, abort: new AbortController() }; this.legacyToolSend = operation
-        try { return await this.enqueueTaskResult(text, context, operation.abort.signal, () => this.taskToolCurrent(context),
+        try { return await this.enqueueTaskResult(text, context, operation.abort.signal, eligible,
           context.stepId + ':' + context.sourceMessageId, { commandResult: context.tool === 'command' }) }
         finally { if (this.legacyToolSend === operation) this.legacyToolSend = null }
       },
@@ -866,8 +868,15 @@ export class SessionRuntime {
       },
       onIdle: () => { options.desktopCoordinator?.reconcile(); this.flushTaskTools(); void this.taskProgression.wake(); this.refreshRemoteRipgrep() },
       fileContext: () => this.fileReadContext(),
+      bindPortableFilePaths: portableRoot ? request => bindPortableFilePaths(portableRoot, request) : undefined,
+      portableFileRequestIssue: portableRoot ? request => portableFileRequestIssue(portableRoot, request) : undefined,
       filePlatform: () => this.web2term || !this.toolPreferences().fileReadingEnabled ? null : fileReadingPlatform(this.activePlatform.id),
-      prepareFiles: (request, signal) => prepareFiles(request, signal, (path, limit, abort) => this.ssh.readFileForModel(path, request.context.hostId, limit, abort), fileReadingPlatform(this.activePlatform.id)?.id),
+      prepareFiles: (request, signal) => prepareFiles(request, signal, (path, limit, abort) => {
+        const { endpoint, hostId } = request.context
+        // The whole file batch can outlive a reconnect. Check again before opening each SFTP channel.
+        if (endpoint !== undefined && endpoint !== this.portableSshReconnectEndpoint()) throw new Error('原 SSH 连接已切换，未读取文件。')
+        return this.ssh.readFileForModel(path, hostId, limit, abort)
+      }, fileReadingPlatform(this.activePlatform.id)?.id, 'default', portableRoot),
       sendFilesToPage: (result, token, current, signal) => this.enqueueFileResult(result, token, current, signal),
       executionAllowed: () => !this.stoppingTask && (this.targetAvailableForExecution()),
       reviewProtected: conversationId => this.conversationReview.protected(this.reviewOwner(this.activePlatformId, conversationId)),
@@ -3669,9 +3678,11 @@ export class SessionRuntime {
     if (!fileReadingPlatform(this.activePlatform.id)) throw new Error('当前平台尚未适配 read_files。')
     const ssh = this.ssh.getState()
     if (ssh.attached) {
-      return { scope: 'ssh', hostId: ssh.hostId ?? '', cwd: this.remoteShell?.cwd || this.sshCwd }
+      const endpoint = this.portableSshReconnectEndpoint()
+      if (this.options.portable && !endpoint) throw new Error('未能确认原 SSH 连接，请重新连接后读取。')
+      return { scope: 'ssh', hostId: ssh.hostId ?? '', cwd: this.remoteShell?.cwd || this.sshCwd, ...(endpoint ? { endpoint } : {}) }
     }
-    return { scope: 'local', hostId: '', cwd: this.runner.getTerminalState().cwd || homedir() }
+    return { scope: 'local', hostId: '', cwd: this.options.portable ? this.runner.getLocalWorkingDirectory() : this.runner.getTerminalState().cwd || homedir() }
   }
 
   getComputerUseCapability(platformId = this.activePlatformId, ignoreEmergencyStop = false): ComputerUseCapability {
@@ -4734,10 +4745,7 @@ export class SessionRuntime {
     if (this.runner.hasInFlightWork()) throw new Error('请等待当前命令结束后再定位目录。')
     const directory = realDirectory(path)
     if (!directory) throw new Error('所选目录已不可用，请重新选择。')
-    this.options.store.setSettings({
-      [`portableHost:directory:session:${this.id}`]: this.options.store.localDirectoryReference(directory),
-      [`portableHost:localEnabled:${this.id}`]: '1'
-    })
+    this.options.store.bindPortableSessionDirectory(this.id, this.options.portable.localReference, directory)
     this.options.portable.awaitingDirectory = false
     this.runner.bindLocalWorkingDirectory(directory)
     this.refreshComputerUseCapabilities()

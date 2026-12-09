@@ -144,6 +144,14 @@ const TERMINAL_PUSH_INTERVAL_MS = 150
 /** How long an interrupt may wait for its backend before the pane says it is still waiting. */
 const INTERRUPT_NOTICE_MS = 5000
 
+type FileRequestIssue = 'file-tool-unavailable' | 'file-host-changed' | 'file-origin-unknown' | 'file-path-changed'
+const FILE_REQUEST_ERRORS: Record<FileRequestIssue, string> = {
+  'file-tool-unavailable': '文件读取环境暂不可用，请检查原终端连接和工具设置。',
+  'file-host-changed': '请切回原本机终端或原 SSH 连接后重试文件请求。',
+  'file-origin-unknown': '历史文件请求缺少原位置或 SSH 连接记录，请重新发起读取。',
+  'file-path-changed': '便携工作区已移动，请重新发起对外部路径的读取。'
+}
+
 export interface CommandRunnerDeps {
   acquireLocalCommand?(record: ExecutionRecord, signal: AbortSignal, conditions: { current(): boolean; eligible(): boolean; waiting(): void }): Promise<import('./desktop-coordinator').DesktopPermit>
   onAdmissionChanged?: () => void
@@ -155,7 +163,7 @@ export interface CommandRunnerDeps {
   onCommandDiagnostic?: (details: CommandDiagnostic) => void
   /** Push text into the composer and submit it without the system prompt. */
   sendRawToPage: (
-    text: string, task?: TaskToolContext, commandResultConversationId?: string
+    text: string, task?: TaskToolContext, commandResultConversationId?: string, current?: () => boolean
   ) => Promise<'ok' | 'busy' | 'stuck' | 'no-composer' | 'insert-failed' | 'unknown' | 'stale'>
   taskTools?: {
     current(context: TaskToolContext): boolean
@@ -164,6 +172,8 @@ export interface CommandRunnerDeps {
   }
   onIdle?: () => void
   fileContext: () => FileReadContext
+  bindPortableFilePaths?: (request: StoredFileReadRequest) => StoredFileReadRequest
+  portableFileRequestIssue?: (request: StoredFileReadRequest) => 'file-origin-unknown' | 'file-path-changed' | null
   filePlatform: () => FileReadingPlatform | null
   prepareFiles: (request: StoredFileReadRequest, signal: AbortSignal) => Promise<PreparedFileResult>
   sendFilesToPage: (result: PreparedFileResult, token: string, current: () => boolean, signal: AbortSignal) => Promise<FileSendOutcome>
@@ -480,6 +490,16 @@ export class CommandRunner {
     const tool = record.kind === 'read_files' ? 'files' : record.background ? 'background' : null
     return tool === null || this.deps.toolEnabled?.(tool, record.conversationId) !== false
   }
+  private fileRequestIssue(request: StoredFileReadRequest): FileRequestIssue | null {
+    const issue = this.deps.portableFileRequestIssue?.(request)
+    if (issue) return issue
+    const source = request.context
+    try {
+      const current = this.deps.fileContext()
+      return source.scope !== current.scope || source.hostId !== current.hostId ||
+        (source.endpoint !== undefined && source.endpoint !== current.endpoint) ? 'file-host-changed' : null
+    } catch { return 'file-tool-unavailable' }
+  }
   private taskEvent(record: Pick<ExecutionRecord, 'taskContext'>, event: TaskToolEvent): boolean {
     return record.taskContext === undefined || !!record.taskContext && !!this.deps.taskTools?.event(record.taskContext, event)
   }
@@ -506,6 +526,12 @@ export class CommandRunner {
     if (!pending || this.disposed) return
     if (!this.taskCurrent(pending.record)) { this.clearTaskResults(); return }
     if (this.automation.paused || !this.terminalModeOn() || this.hasInFlightWork()) { this.scheduleTaskResults(); return }
+    const issue = pending.record.fileRequest && this.fileRequestIssue(pending.record.fileRequest)
+    if (issue) {
+      this.clearTaskResults()
+      this.appendLine({ kind: 'notice', text: FILE_REQUEST_ERRORS[issue] })
+      return
+    }
     try {
       if (pending.text !== null) await this.deliverTaskText(pending.record, pending.text)
       else {
@@ -519,13 +545,15 @@ export class CommandRunner {
   }
   /** Retry only a saved, definitely unsubmitted text result. Never calls runRecord/prepareFiles. */
   private async deliverTaskText(record: ExecutionRecord, text: string): Promise<'ok' | 'busy' | 'stuck' | 'no-composer' | 'insert-failed' | 'unknown' | 'stale'> {
-    if (!record.taskContext || !this.taskCurrent(record)) return 'stale'
+    const request = record.fileRequest
+    const fileCurrent = request ? () => !this.fileRequestIssue(request) : undefined
+    if (!record.taskContext || !this.taskCurrent(record) || fileCurrent?.() === false) return 'stale'
     this.taskTextResult = { record: structuredClone(record), text }
     this.taskTextSending = true
     try {
       if (!this.taskEvent(record, { stage: 'sending' })) { this.clearTaskResults(); return 'stale' }
       let outcome: Awaited<ReturnType<CommandRunnerDeps['sendRawToPage']>>
-      try { outcome = await this.deps.sendRawToPage(text, record.taskContext) } catch { outcome = 'unknown' }
+      try { outcome = await this.deps.sendRawToPage(text, record.taskContext, undefined, fileCurrent) } catch { outcome = 'unknown' }
       if (outcome === 'busy' || outcome === 'no-composer') {
         this.taskEvent(record, { stage: 'pending', message: '原结果已保存，等待页面空闲后仅重试交付，不重跑工具。' })
         if (record.kind === 'read_files') this.deps.store.setFileDeliveryStatus(record.messageId, 'pending')
@@ -818,7 +846,12 @@ export class CommandRunner {
   /** Replay a saved terminal command or file read as a new execution. */
   runRecentCommand(conversationId: string, messageId: string): RecentCommandRunResult {
     if (this.disposed || this.deps.currentConversationId() !== conversationId) return 'unavailable'
-    if (this.deps.ownsExecution?.(messageId) === false) return 'unavailable'
+    const owned = this.deps.ownsExecution?.(messageId) !== false
+    if (!owned) {
+      const source = this.deps.store.getExecution(messageId)
+      return source?.conversationId === conversationId && source.fileRequest &&
+        this.deps.portableFileRequestIssue?.(source.fileRequest) === 'file-origin-unknown' ? 'file-origin-unknown' : 'unavailable'
+    }
     if (this.deps.reviewProtected?.(conversationId)) return 'unavailable'
     if (this.deps.terminalModeEnabled?.() === false) return 'terminal-mode-off'
     // A task can still be shutting down while the terminal-mode switch remains on.
@@ -836,10 +869,8 @@ export class CommandRunner {
     if (original.kind === 'read_files') {
       if (!original.fileRequest) return 'invalid'
       if (!this.toolEnabled(original) || !this.deps.filePlatform()) return 'file-tool-unavailable'
-      let current: FileReadContext
-      try { current = this.deps.fileContext() } catch { return 'file-tool-unavailable' }
-      const source = original.fileRequest.context
-      if (source.scope !== current.scope || source.hostId !== current.hostId) return 'file-host-changed'
+      const issue = this.fileRequestIssue(original.fileRequest)
+      if (issue) return issue
       // Relative paths stay bound to the directory where the original request was recorded.
       fileRequest = original.fileRequest
     } else if (original.command.trim() === '' || isPlaceholderCommand(original.command)) return 'invalid'
@@ -929,7 +960,9 @@ export class CommandRunner {
   private async execute(messageId: string, confirmed = false): Promise<void> {
     if (this.deps.executionAllowed?.() === false) return
     if (this.deps.ownsExecution?.(messageId) === false) {
-      this.refreshTerminal('这条执行记录属于原主机。')
+      const file = this.deps.store.getExecution(messageId)?.fileRequest
+      this.refreshTerminal(file && this.deps.portableFileRequestIssue?.(file) === 'file-origin-unknown'
+        ? FILE_REQUEST_ERRORS['file-origin-unknown'] : '这条执行记录属于原主机。')
       return
     }
     // Two fast clicks on 运行 would otherwise both pass the status check below
@@ -1054,16 +1087,27 @@ export class CommandRunner {
     }
     const validated = parseReadFilesRequest(parsed)
     if (!validated) { this.noteParseFailure('read_files 参数无效'); this.taskEvent({ taskContext }, { stage: 'skipped', message: '文件请求无效，未读取。' }); return true }
-    let context: FileReadContext
-    try { context = this.deps.fileContext() } catch (error) {
+    let fileRequest: StoredFileReadRequest
+    const historical = !!this.deps.bindPortableFilePaths && !parsed.live
+    try {
+      // Rescanning a page cannot establish where its old request originated.
+      const context: FileReadContext = historical ? { scope: 'local', hostId: '', cwd: '' } : this.deps.fileContext()
+      fileRequest = { ...validated, context }
+      if (!historical && this.deps.bindPortableFilePaths) fileRequest = this.deps.bindPortableFilePaths(fileRequest)
+    } catch (error) {
       this.appendLine({ kind: 'error', text: (error as Error).message })
       this.taskEvent({ taskContext }, { stage: 'skipped', message: '文件执行环境不可用，未读取。' })
       return true
     }
     const key = parsed.messageId.trim() || `files:${createHash('sha256').update(conversationId + JSON.stringify(validated)).digest('hex')}`
-    const created = this.deps.store.createExecution({ messageId: key, conversationId, command: `读取文件：\n${validated.files.map((file) => file.path).join('\n')}`, description: validated.description, timeoutSeconds: 180, status: 'pending', createdAt: Date.now(), fileRequest: { ...validated, context }, ...(taskContext ? { taskContext } : {}) })
+    const created = this.deps.store.createExecution({ messageId: key, conversationId, command: `读取文件：\n${validated.files.map((file) => file.path).join('\n')}`, description: validated.description, timeoutSeconds: 180, status: 'pending', createdAt: Date.now(), fileRequest, ...(taskContext ? { taskContext } : {}) })
     if (!created) return true
-    this.appendLine({ kind: 'notice', text: `检测到文件读取请求（${validated.files.length} 个文件，${context.scope === 'ssh' ? 'SSH' : '本机'}）` })
+    if (historical) {
+      this.deps.store.finishExecution(key, { status: 'failed', exitCode: null, output: FILE_REQUEST_ERRORS['file-origin-unknown'], finishedAt: Date.now() })
+      this.deps.store.setFileDeliveryStatus(key, 'cancelled')
+    }
+    this.appendLine({ kind: 'notice', text: historical ? FILE_REQUEST_ERRORS['file-origin-unknown']
+      : `检测到文件读取请求（${validated.files.length} 个文件，${fileRequest.context.scope === 'ssh' ? 'SSH' : '本机'}）` })
     this.broadcastExecutions(conversationId)
     // Restored history must never silently upload files to a third-party page.
     if (parsed.live && this.automation.mode === 'auto' && !this.automation.paused) void this.execute(key)
@@ -1084,10 +1128,7 @@ export class CommandRunner {
     const platform = this.deps.filePlatform()
     const current = (): boolean => {
       if (!this.taskCurrent(record) || !platform || this.deps.filePlatform()?.id !== platform.id || controller.signal.aborted || requestId !== this.executionRequest || this.deps.currentConversationId() !== record.conversationId || !this.terminalModeOn() || this.automation.paused) return false
-      try {
-        const context = this.deps.fileContext()
-        return context.scope === stored.context.scope && context.hostId === stored.context.hostId
-      } catch { return false }
+      return !this.fileRequestIssue(stored)
     }
     const token = `files-${createHash('sha256').update(record.conversationId + record.messageId).digest('hex').slice(0, 24)}`
     const timeout = setTimeout(() => controller.abort(), 180000)
@@ -1095,7 +1136,15 @@ export class CommandRunner {
     const reused = !!result
     try {
       if (!platform || !current()) {
-        this.appendLine({ kind: 'error', text: '文件读取未执行：原会话／主机已切换，或任务已暂停。' })
+        const issue = this.fileRequestIssue(stored)
+        if (issue === 'file-origin-unknown') {
+          if (record.status === 'pending' || record.status === 'blocked') this.deps.store.finishExecution(record.messageId, {
+            status: 'failed', exitCode: null, output: FILE_REQUEST_ERRORS[issue], finishedAt: Date.now()
+          })
+          this.deps.store.setFileDeliveryStatus(record.messageId, 'cancelled')
+          this.taskEvent(record, { stage: 'skipped', execution: 'not_executed', message: FILE_REQUEST_ERRORS[issue] })
+        }
+        this.appendLine({ kind: 'error', text: issue ? FILE_REQUEST_ERRORS[issue] : '文件读取未执行：原会话已切换，或任务已暂停。' })
         return
       }
       if (this.activeShell?.running) {
@@ -1119,7 +1168,7 @@ export class CommandRunner {
         this.deps.store.setFileDeliveryStatus(record.messageId, 'cancelled')
         this.appendLine({ kind: 'error', text: '没有可发送的附件。读取错误已保留在本地执行记录。' })
         if (record.taskContext && current()) { await this.deliverTaskText(record, result.text); return }
-        if (record.taskContext && this.taskCurrent(record) && !controller.signal.aborted && requestId === this.executionRequest) {
+        if (record.taskContext && this.taskCurrent(record) && !this.fileRequestIssue(stored) && !controller.signal.aborted && requestId === this.executionRequest) {
           this.taskTextResult = { record: structuredClone(record), text: result.text }
           this.deps.store.setFileDeliveryStatus(record.messageId, 'pending')
           this.taskEvent(record, { stage: 'pending', message: '读取错误文字已保存，恢复后仅回传结果。' }); this.scheduleTaskResults()
@@ -1133,11 +1182,12 @@ export class CommandRunner {
       this.broadcastExecutions(record.conversationId)
       if (this.sendDelaySeconds) await new Promise<void>((resolve) => setTimeout(resolve, this.sendDelaySeconds * 1000))
       if (!current()) {
-        if (record.taskContext && this.taskCurrent(record) && !controller.signal.aborted && requestId === this.executionRequest) {
+        const issue = this.fileRequestIssue(stored)
+        if (record.taskContext && this.taskCurrent(record) && !issue && !controller.signal.aborted && requestId === this.executionRequest) {
           this.taskFileResult = structuredClone(record); this.scheduleTaskResults()
           this.taskEvent(record, { stage: 'pending', message: '附件已准备，恢复后仅重试交付。' })
         }
-        this.appendLine({ kind: 'notice', text: '文件已读取，结果暂未回传。恢复后可重试回传。' }); return
+        this.appendLine({ kind: 'notice', text: issue ? FILE_REQUEST_ERRORS[issue] : '文件已读取，结果暂未回传。恢复后可重试回传。' }); return
       }
       this.deps.store.setFileDeliveryStatus(record.messageId, 'uploading')
       this.broadcastExecutions(record.conversationId)
@@ -1175,10 +1225,10 @@ export class CommandRunner {
       clearTimeout(timeout)
       if (this.fileAbort === controller) this.fileAbort = null
       if (this.fileTaskContext === record.taskContext) this.fileTaskContext = null
-      if (!this.taskCurrent(record)) {
+      const delivery = this.deps.store.getExecution(record.messageId)?.deliveryStatus
+      if (delivery === 'cancelled' || !this.taskCurrent(record)) {
         const stale = this.fileResults.get(record.messageId); this.fileResults.delete(record.messageId)
-        const delivery = this.deps.store.getExecution(record.messageId)?.deliveryStatus
-        if (delivery !== 'sent' && delivery !== 'unknown') this.deps.store.setFileDeliveryStatus(record.messageId, 'cancelled')
+        if (delivery !== 'cancelled' && delivery !== 'sent' && delivery !== 'unknown') this.deps.store.setFileDeliveryStatus(record.messageId, 'cancelled')
         if (stale) void stale.cleanup().catch(() => {})
       }
       this.broadcastExecutions(record.conversationId)

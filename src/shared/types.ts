@@ -1,5 +1,6 @@
 import type { DesktopInputWarning, EmergencyStopState, EmergencyStopResetResult } from './emergency-stop'
-import type { PortableImportPreview, PortableImportReport, PortableLocalConfiguration, PortableRecoveryItem } from './portable-workspace'
+import type { PortableImportPreview, PortableImportState, PortableLocalConfiguration, PortableRecoveryItem } from './portable-workspace'
+import type { FocusDraftSnapshot } from './focus-drafts'
 import type { ReleaseNoteDetail, ReleaseNoteRead, ReleaseNoteRequest, ReleaseNotesPage, ReleaseNotesPageRequest, ReleaseNotesReadAll, ReleaseNotesReadAllRequest, ReleaseNotesResult } from './release-notes'
 import type { FeedbackDraft, FeedbackItem, FeedbackPage, FeedbackPageRequest, FeedbackResult } from './feedback'
 import type {
@@ -1784,7 +1785,7 @@ export interface RecentCommandJson {
 
 export type RecentToolKind = 'read_files' | 'read_tool_prompt' | 'scheduled_task' | 'send_email' | 'computer'
 
-export type RecentCommandRunResult = 'ok' | 'busy' | 'unavailable' | 'invalid' | 'paused' | 'terminal-mode-off' | 'file-tool-unavailable' | 'file-host-changed'
+export type RecentCommandRunResult = 'ok' | 'busy' | 'unavailable' | 'invalid' | 'paused' | 'terminal-mode-off' | 'file-tool-unavailable' | 'file-host-changed' | 'file-origin-unknown' | 'file-path-changed'
 
 /** Progress of downloading the web2term Linux tool from the client. */
 export interface LinuxAgentDownloadState {
@@ -2510,15 +2511,15 @@ export interface AppApi {
   locatePortableSession(id: string): Promise<boolean>
   exitPortableWorkspace(): Promise<void>
   rebindPortableSchedule(id: string, startAfter?: number): Promise<ScheduledTasksState>
-  getPortableImportState(): Promise<{ available: boolean; report: PortableImportReport | null } | null>
+  getPortableImportState(): Promise<PortableImportState | null>
   previewPortableImport(): Promise<PortableImportPreview>
   importInstalledWorkspace(source: string): Promise<void>
   listPortableLocalConfigurations(): Promise<PortableLocalConfiguration[]>
   linkPortableLocalConfiguration(config: PortableLocalConfiguration): Promise<PortableLocalConfiguration[]>
   getPortablePendingRecovery(): Promise<PortableRecoveryItem[]>
   dismissPortableRecovery(): Promise<void>
-  initializeFocusDrafts(entries: Array<[string, string]>, scanned: boolean): Promise<Array<[string, string]>>
-  writeFocusDraft(key: string, value: string): Promise<void>
+  initializeFocusDrafts(entries: Array<[string, string]>, scanned: boolean): Promise<FocusDraftSnapshot>
+  writeFocusDraft(key: string, value: string): Promise<boolean>
   /** Check the local desktop's GitHub CLI installation and active github.com account. */
   getGithubCliState(): Promise<GithubCliState>
   openGithubCliInstall(): Promise<void>

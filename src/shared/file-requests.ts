@@ -15,6 +15,13 @@ export interface FileReadContext {
   scope: 'local' | 'ssh'
   hostId: string
   cwd: string
+  /** Address, port and username of the actual SSH connection, bound to hostId. */
+  endpoint?: string
+  /** Local portable records keep the captured cwd and file locations separate from the original request JSON. */
+  portablePaths?: {
+    rootAtCapture: string
+    files: Array<string | null>
+  }
 }
 
 export interface StoredFileReadRequest extends ReadFilesRequest {

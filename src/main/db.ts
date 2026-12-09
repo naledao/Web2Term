@@ -12,10 +12,14 @@ import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, extname, join } from 'node:path'
 import { nativeImage, safeStorage } from 'electron'
+import { PortableConnectionCredentials } from './portable-credentials'
 import { isPortableDirectoryReference, portableDirectoryReference, resolvePortableDirectory } from './portable-paths'
+import { focusDraftSessionId } from '../shared/focus-drafts'
+import type { FocusDraftSnapshot } from '../shared/focus-drafts'
 import { isPortableHostSetting, isPortableProxySetting, portableCredentialTargetKey, portableNacosPublicUrl, portableSshEndpointKey } from './portable-settings'
+import type { PortableConnectionKind } from './portable-settings'
 import type { PortableWorkspace } from './portable-workspace'
-import type { PortableLocalConfiguration } from '../shared/portable-workspace'
+import type { PortableImportBlocker, PortableLocalConfiguration } from '../shared/portable-workspace'
 import { parseReadFilesRequest } from '../shared/file-requests'
 import { parseBackgroundOptions } from '../shared/background-tasks'
 import type { BackgroundCommandOptions } from '../shared/background-tasks'
@@ -345,6 +349,20 @@ CREATE TABLE IF NOT EXISTS managed_sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_managed_sessions_created_at
   ON managed_sessions (created_at ASC);
+
+-- References previously followed by this session help recognize host bindings from older builds.
+CREATE TABLE IF NOT EXISTS portable_session_directory_history (
+  session_id TEXT NOT NULL REFERENCES managed_sessions(id) ON DELETE CASCADE,
+  reference TEXT NOT NULL,
+  PRIMARY KEY (session_id, reference)
+);
+CREATE TRIGGER IF NOT EXISTS remember_portable_session_directory
+  AFTER UPDATE OF local_cwd ON managed_sessions
+  WHEN old.local_cwd != new.local_cwd AND old.local_cwd GLOB 'portable:*' AND new.local_cwd GLOB 'portable:*'
+BEGIN
+  INSERT OR IGNORE INTO portable_session_directory_history (session_id, reference) VALUES (old.id, old.local_cwd);
+END;
+
 -- Small key/value store for app settings that must survive a restart
 -- (currently just the execution mode).
 CREATE TABLE IF NOT EXISTS settings (
@@ -568,6 +586,7 @@ export class ConversationStore {
   readonly contextUsage: ContextUsageStore
   readonly scheduledTasks: ScheduledTaskStore
   private readonly attachmentsDir: string
+  private readonly portableCredentials?: PortableConnectionCredentials
 
   constructor(filePath: string, private readonly portable?: Pick<PortableWorkspace, 'root' | 'hostDatabase'>, migrationOnly = false) {
     // userData exists once Electron is ready, but be defensive on first run.
@@ -576,6 +595,7 @@ export class ConversationStore {
     mkdirSync(this.attachmentsDir, { recursive: true })
     this.db = new DatabaseSync(filePath)
     try {
+      this.db.function('focus_draft_session_id', { deterministic: true }, focusDraftSessionId)
       if (portable) {
         this.db.prepare('ATTACH DATABASE ? AS host').run(portable.hostDatabase)
         this.db.exec('CREATE TABLE IF NOT EXISTS host.settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
@@ -586,6 +606,10 @@ export class ConversationStore {
       this.scheduledTasks = new ScheduledTaskStore(this.db)
       this.migrate()
       if (migrationOnly) return
+      if (portable) {
+        this.portableCredentials = new PortableConnectionCredentials(this.db)
+        this.portableCredentials.initialize()
+      }
       const computerInterrupted = recoverInterruptedComputerActions(this.db)
       if (computerInterrupted > 0) console.info(`[db] recovered ${computerInterrupted} interrupted computer action(s) from the previous run`)
       const interrupted = recoverInterruptedExecutions(this.db)
@@ -738,6 +762,8 @@ export class ConversationStore {
       console.info(`[db] removed ${removedCommandReplies} assistant command reply record(s)`)
     }
     this.migratePlatformAccounts()
+    this.db.exec(`DELETE FROM focus_drafts WHERE NOT EXISTS
+      (SELECT 1 FROM managed_sessions WHERE id = focus_draft_session_id(focus_drafts.key))`)
   }
 
   private migratePlatformAccounts(): void {
@@ -1582,6 +1608,16 @@ export class ConversationStore {
 
   /* ---------------- ssh hosts ---------------- */
 
+  private writeConnection(kind: PortableConnectionKind, id: string, endpoint: string | null, write: () => void): void {
+    if (this.portableCredentials && endpoint) this.portableCredentials.save(kind, id, endpoint, write)
+    else write()
+  }
+
+  private deleteConnection(kind: PortableConnectionKind, id: string, remove: () => boolean): void {
+    if (this.portableCredentials) this.portableCredentials.remove(kind, id, remove)
+    else remove()
+  }
+
   /** The stored ciphertext, or '' when none. Never sent to the renderer. */
   getSshSecret(id: string, endpoint?: Pick<SshHost, 'host' | 'port' | 'username'>): string {
     const row = this.db.prepare('SELECT host, port, username, secret FROM ssh_hosts WHERE id = ?').get(id) as
@@ -1599,15 +1635,14 @@ export class ConversationStore {
     proxy: string
     secret: string
   }): void {
-    const now = Date.now()
-    if (this.portable) {
-      const endpoint = portableSshEndpointKey(host.id, host)
-      const values: Record<string, string> = { [`credential:ssh-proxy:${endpoint}`]: host.proxy }
-      if (host.secret) values[`credential:ssh:${endpoint}`] = host.secret
-      this.setSettings(values)
-    }
-    this.db
-      .prepare(
+    const endpoint = this.portable ? portableSshEndpointKey(host.id, host) : null
+    this.writeConnection('ssh', host.id, endpoint, () => {
+      if (endpoint) {
+        this.setSetting(`credential:ssh-proxy:${endpoint}`, host.proxy)
+        if (host.secret) this.setSetting(`credential:ssh:${endpoint}`, host.secret)
+      }
+      const now = Date.now()
+      this.db.prepare(
         `INSERT INTO ssh_hosts (id, name, host, port, username, proxy, secret, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
@@ -1620,8 +1655,7 @@ export class ConversationStore {
            -- reconnecting without retyping the password does not erase it.
            secret = CASE WHEN excluded.secret = '' THEN ssh_hosts.secret ELSE excluded.secret END,
            updated_at = excluded.updated_at`
-      )
-      .run(
+      ).run(
         host.id,
         host.name,
         host.host,
@@ -1632,6 +1666,7 @@ export class ConversationStore {
         now,
         now
       )
+    })
   }
 
   listSshHosts(): SshHost[] {
@@ -1667,10 +1702,12 @@ export class ConversationStore {
   }
 
   removeSshHost(id: string): void {
-    this.db.prepare(`DELETE FROM terminal_note_account_links
-      WHERE json_extract(owner_key, '$[0]') = 'ssh' AND json_extract(owner_key, '$[1]') = ?`).run(id)
-    this.db.prepare("DELETE FROM terminal_directory_notes WHERE machine_scope = 'ssh' AND host_id = ?").run(id)
-    this.db.prepare('DELETE FROM ssh_hosts WHERE id = ?').run(id)
+    this.deleteConnection('ssh', id, () => {
+      this.db.prepare(`DELETE FROM terminal_note_account_links
+        WHERE json_extract(owner_key, '$[0]') = 'ssh' AND json_extract(owner_key, '$[1]') = ?`).run(id)
+      this.db.prepare("DELETE FROM terminal_directory_notes WHERE machine_scope = 'ssh' AND host_id = ?").run(id)
+      return Number(this.db.prepare('DELETE FROM ssh_hosts WHERE id = ?').run(id).changes) > 0
+    })
   }
 
   /** Null identifies an unset directory; an explicitly cleared note remains an empty row. */
@@ -1927,13 +1964,14 @@ export class ConversationStore {
     secret: string
     database: string
   }): void {
-    const now = Date.now()
-    if (this.portable && record.secret) {
-      const endpoint = portableCredentialTargetKey(record.id, record.scope, record.hostId, record.host, record.port, record.username)
-      this.setSettings({ [`credential:mysql:${endpoint}`]: record.secret, [`credentialRequired:mysql:${record.id}`]: '1' })
-    }
-    this.db
-      .prepare(
+    const endpoint = this.portable
+      ? portableCredentialTargetKey(record.id, record.scope, record.hostId, record.host, record.port, record.username) : null
+    this.writeConnection('mysql', record.id, endpoint, () => {
+      if (endpoint && record.secret) {
+        this.setSetting(`credential:mysql:${endpoint}`, record.secret)
+        this.setSetting(`credentialRequired:mysql:${record.id}`, '1')
+      }
+      this.db.prepare(
         `INSERT INTO mysql_connections (id, machine_scope, host_id, name, host, port, username, secret, database, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
@@ -1944,13 +1982,13 @@ export class ConversationStore {
            secret = CASE WHEN excluded.secret = '' THEN mysql_connections.secret ELSE excluded.secret END,
            database = excluded.database,
            updated_at = excluded.updated_at`
-      )
-      .run(record.id, record.scope, record.hostId, record.name, record.host, record.port, record.username,
-        this.portable ? '' : record.secret, record.database, now)
+      ).run(record.id, record.scope, record.hostId, record.name, record.host, record.port, record.username,
+        this.portable ? '' : record.secret, record.database, Date.now())
+    })
   }
 
   removeMysqlConnection(id: string): void {
-    this.db.prepare('DELETE FROM mysql_connections WHERE id = ?').run(id)
+    this.deleteConnection('mysql', id, () => Number(this.db.prepare('DELETE FROM mysql_connections WHERE id = ?').run(id).changes) > 0)
   }
 
   listRedisConnections(scope: string, hostId: string): StoredRedisConnection[] {
@@ -1969,23 +2007,28 @@ export class ConversationStore {
   }
 
   upsertRedisConnection(record: Omit<StoredRedisConnection, 'updatedAt'> & { scope: string; hostId: string }): void {
-    if (this.portable) {
-      const endpoint = portableCredentialTargetKey(record.id, record.scope, record.hostId, record.host, record.port, record.username, record.tls)
-      this.setSetting(`credential:redis:${endpoint}`, record.secret)
-      if (record.secret) this.setSetting(`credentialRequired:redis:${record.id}`, '1')
-    }
-    this.db.prepare(
-      `INSERT INTO redis_connections (id, machine_scope, host_id, name, host, port, username, secret, database_index, tls, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET name = excluded.name, host = excluded.host, port = excluded.port,
-         username = excluded.username, secret = excluded.secret, database_index = excluded.database_index,
-         tls = excluded.tls, updated_at = excluded.updated_at`
-    ).run(record.id, record.scope, record.hostId, record.name, record.host, record.port, record.username,
-      this.portable ? '' : record.secret, record.database, record.tls ? 1 : 0, Date.now())
+    const endpoint = this.portable
+      ? portableCredentialTargetKey(record.id, record.scope, record.hostId, record.host, record.port, record.username, record.tls) : null
+    this.writeConnection('redis', record.id, endpoint, () => {
+      if (endpoint) {
+        this.setSetting(`credential:redis:${endpoint}`, record.secret)
+        if (record.secret) this.setSetting(`credentialRequired:redis:${record.id}`, '1')
+      }
+      this.db.prepare(
+        `INSERT INTO redis_connections (id, machine_scope, host_id, name, host, port, username, secret, database_index, tls, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET name = excluded.name, host = excluded.host, port = excluded.port,
+           username = excluded.username, secret = excluded.secret, database_index = excluded.database_index,
+           tls = excluded.tls, updated_at = excluded.updated_at`
+      ).run(record.id, record.scope, record.hostId, record.name, record.host, record.port, record.username,
+        this.portable ? '' : record.secret, record.database, record.tls ? 1 : 0, Date.now())
+    })
   }
 
   removeRedisConnection(id: string, scope: string, hostId: string): void {
-    this.db.prepare('DELETE FROM redis_connections WHERE id = ? AND machine_scope = ? AND host_id = ?').run(id, scope, hostId)
+    this.deleteConnection('redis', id, () => Number(this.db.prepare(
+      'DELETE FROM redis_connections WHERE id = ? AND machine_scope = ? AND host_id = ?'
+    ).run(id, scope, hostId).changes) > 0)
   }
 
   /* ---------------- nacos connections ---------------- */
@@ -2024,14 +2067,11 @@ export class ConversationStore {
     url: string
     namespace: string
   }): void {
-    const now = Date.now()
     const url = this.portable ? portableNacosPublicUrl(record.url) : record.url
-    if (this.portable) {
-      const endpoint = portableCredentialTargetKey(record.id, record.scope, record.hostId, url)
-      this.setSetting(`credential:nacos-url:${endpoint}`, url !== record.url ? record.url : '')
-    }
-    this.db
-      .prepare(
+    const endpoint = this.portable ? portableCredentialTargetKey(record.id, record.scope, record.hostId, url) : null
+    this.writeConnection('nacos', record.id, endpoint, () => {
+      if (endpoint) this.setSetting(`credential:nacos-url:${endpoint}`, url === record.url ? '' : record.url)
+      this.db.prepare(
         `INSERT INTO nacos_connections (id, machine_scope, host_id, name, url, namespace, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
@@ -2039,12 +2079,12 @@ export class ConversationStore {
            url = excluded.url,
            namespace = excluded.namespace,
            updated_at = excluded.updated_at`
-      )
-      .run(record.id, record.scope, record.hostId, record.name, url, record.namespace, now)
+      ).run(record.id, record.scope, record.hostId, record.name, url, record.namespace, Date.now())
+    })
   }
 
   removeNacosConnection(id: string): void {
-    this.db.prepare('DELETE FROM nacos_connections WHERE id = ?').run(id)
+    this.deleteConnection('nacos', id, () => Number(this.db.prepare('DELETE FROM nacos_connections WHERE id = ?').run(id).changes) > 0)
   }
 
   listWorkspaceProjects(): WorkspaceProject[] {
@@ -2059,7 +2099,9 @@ export class ConversationStore {
 
   resolveLocalDirectory(kind: 'project' | 'session', id: string, reference: string): string | null {
     if (!this.portable) return reference
-    return resolvePortableDirectory(this.portable.root, reference, this.getSetting(`portableHost:directory:${kind}:${id}`))
+    const mapping = kind === 'session' ? this.portableSessionDirectoryMapping(id, reference)
+      : this.getSetting(`portableHost:directory:project:${id}`)
+    return resolvePortableDirectory(this.portable.root, reference, mapping)
   }
 
   localDirectoryReference(path: string): string {
@@ -2070,24 +2112,50 @@ export class ConversationStore {
     return (this.db.prepare('SELECT directory FROM workspace_projects WHERE id = ?').get(id) as { directory: string } | undefined)?.directory ?? ''
   }
 
-  bindLocalDirectory(kind: 'project' | 'session', id: string, path: string): void {
-    if (this.portable) this.setSetting(`portableHost:directory:${kind}:${id}`, this.localDirectoryReference(path))
+  private portableSessionDirectoryMapping(id: string, reference: string): string | null {
+    const overrideKey = `portableHost:directoryOverride:session:${id}`
+    const override = this.getSetting(overrideKey)
+    if (override !== null) return override
+    const legacyKey = `portableHost:directory:session:${id}`
+    const mapping = this.getSetting(legacyKey)
+    if (mapping === null) return null
+    // Older builds wrote a host binding even when authorization followed the shared reference.
+    const followsShared = isPortableDirectoryReference(mapping) && (mapping === reference || !!this.db.prepare(
+      'SELECT 1 FROM portable_session_directory_history WHERE session_id = ? AND reference = ?').get(id, mapping))
+    if (!followsShared) this.setSetting(overrideKey, mapping)
+    this.db.prepare('DELETE FROM host.settings WHERE key = ?').run(legacyKey)
+    return followsShared ? null : mapping
+  }
+
+  bindPortableSessionDirectory(id: string, reference: string, directory: string): void {
+    if (!this.portable) return
+    const overrideKey = `portableHost:directoryOverride:session:${id}`
+    const selected = this.localDirectoryReference(directory)
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const remove = this.db.prepare('DELETE FROM host.settings WHERE key = ?')
+      remove.run(`portableHost:directory:session:${id}`)
+      if (isPortableDirectoryReference(reference) && selected === reference) remove.run(overrideKey)
+      else this.setSetting(overrideKey, selected)
+      this.setSetting(`portableHost:localEnabled:${id}`, '1')
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
   }
 
   portableSessionDirectoryReference(id: string, reference: string, directory: string | null): string {
     if (!this.portable || !directory) return reference
-    const key = `portableHost:directory:session:${id}`
-    const mapping = this.getSetting(key)
+    const mapping = this.portableSessionDirectoryMapping(id, reference)
     const next = this.localDirectoryReference(directory)
     if (next === (mapping ?? reference)) return reference
     // Share navigation within the portable tree when the host follows the saved directory.
     // A directory explicitly relocated on this host remains a host-scoped choice.
-    if ((mapping === null || mapping === reference) &&
-        isPortableDirectoryReference(reference) && isPortableDirectoryReference(next)) {
-      if (mapping !== null) this.db.prepare('DELETE FROM host.settings WHERE key = ?').run(key)
+    if (mapping === null && isPortableDirectoryReference(reference) && isPortableDirectoryReference(next)) {
       return next
     }
-    this.setSetting(key, next)
+    this.setSetting(`portableHost:directoryOverride:session:${id}`, next)
     return reference
   }
 
@@ -2283,12 +2351,20 @@ export class ConversationStore {
 
   removeManagedSession(id: string): void {
     this.scheduledTasks.removeSession(id)
-    this.db.prepare('DELETE FROM focus_turns WHERE session_id = ?').run(id)
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      this.db.prepare('DELETE FROM focus_turns WHERE session_id = ?').run(id)
+      this.db.prepare('DELETE FROM focus_drafts WHERE focus_draft_session_id(key) = ?').run(id)
+      this.db.prepare('DELETE FROM background_tasks WHERE session_id = ?').run(id)
+      this.db.prepare('DELETE FROM managed_sessions WHERE id = ?').run(id)
+      this.db.prepare('DELETE FROM settings WHERE key = ?').run(`unseenCompletedCount:${id}`)
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
     // Removing superseded turns re-includes their statistics in any conversation.
     this.contextUsage.invalidate()
-    this.db.prepare('DELETE FROM background_tasks WHERE session_id = ?').run(id)
-    this.db.prepare('DELETE FROM managed_sessions WHERE id = ?').run(id)
-    this.db.prepare('DELETE FROM settings WHERE key = ?').run(`unseenCompletedCount:${id}`)
   }
   /* ---------------- platform accounts ---------------- */
 
@@ -2361,36 +2437,52 @@ export class ConversationStore {
 
   /* ---------------- settings ---------------- */
 
-  initializeFocusDrafts(entries: Array<[string, string]>, scanned = true): Array<[string, string]> {
+  initializeFocusDrafts(entries: Array<[string, string]>, scanned = true): FocusDraftSnapshot {
     this.db.exec('BEGIN IMMEDIATE')
     try {
+      const sessionIds = (this.db.prepare('SELECT id FROM managed_sessions').all() as Array<{ id: string }>).map(row => row.id)
+      const sessions = new Set(sessionIds)
       const insert = this.db.prepare('INSERT OR IGNORE INTO focus_drafts (key, value) VALUES (?, ?)')
-      for (const [key, value] of entries) insert.run(key, value)
+      for (const [key, value] of entries) {
+        const sessionId = focusDraftSessionId(key)
+        if (sessionId && sessions.has(sessionId)) insert.run(key, value)
+      }
       if (scanned) this.setSetting('focusDraftsMigrated', '1')
+      const saved = this.db.prepare('SELECT key, value FROM focus_drafts').all() as Array<{ key: string; value: string }>
       this.db.exec('COMMIT')
+      return { entries: saved.map(({ key, value }) => [key, value]), sessionIds }
     } catch (error) {
       this.db.exec('ROLLBACK')
       throw error
     }
-    return (this.db.prepare('SELECT key, value FROM focus_drafts').all() as Array<{ key: string; value: string }>)
-      .map(({ key, value }) => [key, value])
   }
 
-  canImportPortableWorkspace(): boolean {
-    return !!this.portable && !this.db.prepare(`SELECT 1 FROM workspace_projects
+  portableImportBlocker(): PortableImportBlocker | null {
+    if (!this.portable || this.db.prepare(`SELECT 1 FROM workspace_projects
       UNION ALL SELECT 1 FROM managed_sessions UNION ALL SELECT 1 FROM conversations
-      UNION ALL SELECT 1 FROM focus_drafts WHERE value NOT IN ('', '[]')
+      UNION ALL SELECT 1 FROM focus_drafts WHERE value <> '' AND (value <> '[]' OR key NOT GLOB 'focus-chat.skills.*')
       UNION ALL SELECT 1 FROM platform_accounts WHERE id != 'default'
       UNION ALL SELECT 1 FROM ssh_hosts UNION ALL SELECT 1 FROM mysql_connections
       UNION ALL SELECT 1 FROM redis_connections UNION ALL SELECT 1 FROM nacos_connections
       UNION ALL SELECT 1 FROM terminal_directory_notes UNION ALL SELECT 1 FROM scheduled_tasks
-      UNION ALL SELECT 1 FROM background_tasks UNION ALL SELECT 1 FROM deleted_platform_accounts LIMIT 1`).get() &&
-      readdirSync(this.attachmentsDir).length === 0 && readdirSync(join(dirname(this.attachmentsDir), 'exports')).length === 0
+      UNION ALL SELECT 1 FROM background_tasks UNION ALL SELECT 1 FROM deleted_platform_accounts LIMIT 1`).get() ||
+        readdirSync(this.attachmentsDir).length || readdirSync(join(dirname(this.attachmentsDir), 'exports')).length) return 'content'
+    // Startup creates migration markers and default accounts. Explicit preferences live in main.settings.
+    if (this.db.prepare(`SELECT 1 FROM main.settings
+      WHERE key NOT IN ('platformAccountsMigrated', 'focusDraftsMigrated', 'workspaceSessionId')
+        AND NOT (value = '' AND (key GLOB 'web2termSession:*' OR key GLOB 'conversationCompaction:*'))
+      UNION ALL SELECT 1 FROM platform_accounts WHERE id = 'default' AND (label <> '默认账号' OR has_quota <> 1) LIMIT 1`).get()) return 'settings'
+    return null
   }
 
-  writeFocusDraft(key: string, value: string): void {
-    this.db.prepare(`INSERT INTO focus_drafts (key, value) VALUES (?, ?)
-      ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(key, value)
+  canImportPortableWorkspace(): boolean {
+    return this.portableImportBlocker() === null
+  }
+
+  writeFocusDraft(key: string, value: string): boolean {
+    return Number(this.db.prepare(`INSERT INTO focus_drafts (key, value)
+      SELECT ?, ? FROM managed_sessions WHERE id = focus_draft_session_id(?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(key, value, key).changes) !== 0
   }
 
   getSetting(key: string): string | null {

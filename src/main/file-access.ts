@@ -1,9 +1,10 @@
 import { open, mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
-import { basename, dirname, extname, isAbsolute, join, posix, resolve } from 'node:path'
+import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
 import { MAX_READ_FILES, type StoredFileReadRequest } from '../shared/file-requests'
 import type { ConversationImageAttachmentInput, FileReadingPlatform } from '../shared/types'
+import { isPortableDirectoryReference, portableDirectoryReference, portablePathReference, realDirectory, resolvePortableDirectory, resolvePortableFile } from './portable-paths'
 
 export const MAX_FILE_BYTES = 20 * 1024 * 1024
 const MAX_BATCH_BYTES = 25 * 1024 * 1024
@@ -68,6 +69,28 @@ export function resolveFilePath(request: StoredFileReadRequest, path: string): s
   return resolve(request.context.cwd, path)
 }
 
+/** Capture the original locations without replacing the path text in the model's request. */
+export function bindPortableFilePaths(root: string, request: StoredFileReadRequest): StoredFileReadRequest {
+  if (request.context.scope !== 'local') return request
+  const cwd = portableDirectoryReference(root, request.context.cwd)
+  const files = request.files.map(file => {
+    try { return portablePathReference(root, resolveFilePath(request, file.path)) }
+    catch { return null }
+  })
+  return { ...request, context: { ...request.context, cwd, portablePaths: { rootAtCapture: root, files } } }
+}
+
+export function portableFileRequestIssue(root: string, request: StoredFileReadRequest): 'file-origin-unknown' | 'file-path-changed' | null {
+  if (request.context.scope === 'ssh') return /^[a-f\d]{64}$/.test(request.context.endpoint ?? '') ? null : 'file-origin-unknown'
+  const { cwd, portablePaths } = request.context
+  const isLocation = (value: unknown): value is string => typeof value === 'string' && (isPortableDirectoryReference(value) || isAbsolute(value))
+  if (!portablePaths || typeof portablePaths.rootAtCapture !== 'string' || !isAbsolute(portablePaths.rootAtCapture) ||
+      !isLocation(cwd) || !Array.isArray(portablePaths.files) || portablePaths.files.length !== request.files.length ||
+      !portablePaths.files.every(path => path === null || isLocation(path))) return 'file-origin-unknown'
+  const usesExternalPath = [cwd, ...portablePaths.files].some(path => path !== null && !isPortableDirectoryReference(path))
+  return usesExternalPath && relative(root, portablePaths.rootAtCapture) !== '' ? 'file-path-changed' : null
+}
+
 async function readLocalFile(path: string, maxBytes: number, signal: AbortSignal): Promise<Buffer> {
   signal.throwIfAborted()
   const handle = await open(path, 'r')
@@ -95,9 +118,19 @@ async function readLocalFile(path: string, maxBytes: number, signal: AbortSignal
 
 /** Read snapshots; staging never modifies the user's source files. */
 export async function prepareFiles(request: StoredFileReadRequest, signal: AbortSignal, remoteRead?: RemoteFileReader,
-  platformId?: FileReadingPlatform['id'], sizePolicy: FileReadSizePolicy = 'default'): Promise<PreparedFileResult> {
+  platformId?: FileReadingPlatform['id'], sizePolicy: FileReadSizePolicy = 'default', portableRoot?: string): Promise<PreparedFileResult> {
   if (request.files.length < 1 || request.files.length > MAX_READ_FILES) {
     throw new Error(`每次最多读取 ${MAX_READ_FILES} 个文件，请分批调用。`)
+  }
+  const issue = portableRoot && portableFileRequestIssue(portableRoot, request)
+  if (issue === 'file-origin-unknown') throw new Error('缺少原文件位置或 SSH 连接的记录，请重新发起读取。')
+  if (issue === 'file-path-changed') throw new Error('便携工作区已移动，请重新发起对外部路径的读取。')
+  const portablePaths = portableRoot && request.context.scope === 'local' ? request.context.portablePaths : undefined
+  let cwd = request.context.cwd
+  if (portableRoot && portablePaths) {
+    const directory = isPortableDirectoryReference(cwd) ? resolvePortableDirectory(portableRoot, cwd) : realDirectory(cwd)
+    if (!directory) throw new Error('原工作目录已不可用，请重新发起读取。')
+    cwd = directory
   }
   const attachments: PreparedAttachment[] = []
   const sources: PreparedFileSource[] = []
@@ -119,7 +152,13 @@ export async function prepareFiles(request: StoredFileReadRequest, signal: Abort
       signal.throwIfAborted()
       let path = spec.path
       try {
-        path = resolveFilePath(request, spec.path)
+        if (portableRoot && portablePaths) {
+          const saved = portablePaths.files[index]
+          if (saved === null) throw new Error('请使用普通文件的完整路径或相对工作目录的路径。')
+          const resolved = isPortableDirectoryReference(saved) ? resolvePortableFile(portableRoot, saved) : saved
+          if (!resolved) throw new Error('原文件在便携工作区内已不可用。')
+          path = resolved
+        } else path = resolveFilePath(request, spec.path)
         const extension = extname(path).toLowerCase()
         const limit = sizePolicy === 'unlimited' ? Infinity : Math.min(MAX_FILE_BYTES, MAX_BATCH_BYTES - totalBytes)
         if (limit <= 0) throw new Error('本次附件合计超过 25 MiB。')
@@ -156,7 +195,7 @@ export async function prepareFiles(request: StoredFileReadRequest, signal: Abort
       }
     }
     signal.throwIfAborted()
-    return { text: `【read_files 结果】\n主机: ${request.context.scope === 'ssh' ? request.context.hostId : '本机'}\n目录: ${request.context.cwd}\n\n${sections.join('\n\n')}`, attachments, images, sources, summary: `AI 读取文件：\n${request.files.map((item) => item.path).join('\n')}`, failed, cleanup }
+    return { text: `【read_files 结果】\n主机: ${request.context.scope === 'ssh' ? request.context.hostId : '本机'}\n目录: ${cwd}\n\n${sections.join('\n\n')}`, attachments, images, sources, summary: `AI 读取文件：\n${request.files.map((item) => item.path).join('\n')}`, failed, cleanup }
   } catch (error) {
     await cleanup()
     throw error

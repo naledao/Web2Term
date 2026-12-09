@@ -22,6 +22,10 @@ function load(path, dependencies = {}) {
   new Script(compile(readFileSync(new URL(path, import.meta.url), 'utf8')), { filename: path })
     .runInNewContext({ exports, Buffer, URL, console, require(name) { if (Object.hasOwn(progressVmModules, name)) return progressVmModules[name];
       if (name.startsWith('node:')) return nodeRequire(name)
+      if (!Object.hasOwn(dependencies, name) && name.startsWith('.')) {
+        const dependency = new URL(name + '.ts', new URL(path, import.meta.url))
+        if (dependency.href.startsWith(new URL('../src/shared/', import.meta.url).href)) return load(dependency.href)
+      }
       assert.ok(Object.hasOwn(dependencies, name), `Unexpected dependency: ${name}`)
       return dependencies[name]
     } })

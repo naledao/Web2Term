@@ -29,8 +29,21 @@ export function realDirectory(path: string): string | null {
 export function portableDirectoryReference(root: string, path: string): string {
   if (!path) return ''
   const real = realDirectory(path)
-  const child = real && within(root, real)
-  return child === null ? real ?? path : PORTABLE + child.split(sep).join('/')
+  return real ? portablePathReference(root, real) : path
+}
+
+export function portablePathReference(root: string, path: string): string {
+  const child = within(root, path)
+  return child === null ? path : PORTABLE + child.split(sep).join('/')
+}
+
+export function resolvePortableFile(root: string, reference: string): string | null {
+  const child = portableChild(reference)
+  if (!child) return null
+  try {
+    const real = realpathSync.native(join(root, child))
+    return within(root, real) !== null ? real : null
+  } catch { return null }
 }
 
 /** External paths require a value supplied by this host, even if the old absolute path exists. */

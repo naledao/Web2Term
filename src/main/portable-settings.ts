@@ -27,6 +27,15 @@ export function portableCredentialTargetKey(...parts: Array<string | number | bo
   return createHash('sha256').update(JSON.stringify(parts)).digest('hex')
 }
 
+export const PORTABLE_CONNECTION_CREDENTIAL_PREFIXES = {
+  ssh: ['credential:ssh:', 'credential:ssh-proxy:'],
+  mysql: ['credential:mysql:'],
+  redis: ['credential:redis:'],
+  nacos: ['credential:nacos-url:']
+} as const
+
+export type PortableConnectionKind = keyof typeof PORTABLE_CONNECTION_CREDENTIAL_PREFIXES
+
 export function portableNacosPublicUrl(value: string): string {
   if (!value) return ''
   try {
@@ -41,4 +50,3 @@ export function portableNacosPublicUrl(value: string): string {
     return url.toString()
   } catch { return '' }
 }
-

@@ -23,6 +23,7 @@ import { APP_NAME, configureAppIdentity, installedWorkspacePath, portableWorkspa
 import { acquireWorkspaceLock, INSTALLED_WORKSPACE_LOCK, markPortableWorkspaceInitialized } from './portable-workspace'
 import { importedWorkspaceReport, previewInstalledImport, stageInstalledImport } from './portable-import'
 import type { PortableLocalConfiguration, PortableRecoveryItem } from '../shared/portable-workspace'
+import { portableImportBlockerMessage } from '../shared/portable-workspace'
 import { registerDesktopNotifications } from './desktop-notifications'
 import { validSshTextFileTarget } from '../shared/ssh-file-edit'
 import type { SshTextFileTarget, SshTextFileSaveRequest } from '../shared/ssh-file-edit'
@@ -1107,7 +1108,7 @@ function createSession(
   creation?: { projectId: string | null; localCwd: string }
 ): SessionRuntime | null {
   if (!store) return null
-  const portable = !!portableWorkspace()
+  const portable = portableWorkspace()
   const id = restored?.id ?? (portable ? randomUUID() : undefined)
   const savedBinding = restored ? parseWeb2termBinding(store.getSetting(`web2termSession:${restored.id}`)) : null
   const binding = web2termBinding ?? (savedBinding && portable
@@ -1118,8 +1119,7 @@ function createSession(
   const reference = restored?.localCwd ?? (newLocal ? store.localDirectoryReference(preferredCwd || homedir()) : '')
   const authorized = newLocal || store.getSetting(`portableHost:localEnabled:${id}`) === '1'
   if (portable && id && newLocal) {
-    store.bindLocalDirectory('session', id, preferredCwd || homedir())
-    store.setSetting(`portableHost:localEnabled:${id}`, '1')
+    store.bindPortableSessionDirectory(id, reference, preferredCwd || homedir())
   }
   const directory = portable && id ? store.resolveLocalDirectory('session', id, reference) : preferredCwd
   const awaitingDirectory = !authorized || !directory
@@ -1163,7 +1163,7 @@ function createSession(
     initialPaused: paused,
     initialPromptInjectionEnabled: restored?.promptInjectionEnabled ?? true,
     initialLocalCwd: directory ?? '',
-    portable: portable ? { workspaceDirectory: workspacePath(), localReference: reference, awaitingDirectory,
+    portable: portable ? { root: portable.root, workspaceDirectory: portable.workspace, localReference: reference, awaitingDirectory,
       sshReconnectEndpoint: store.getSetting(`portableHost:sshReconnect:${id}`) ?? undefined } : undefined,
     initialSshHostId: restored?.sshHostId ?? '',
     initialSshAttached: restored?.sshAttached ?? false,
@@ -1616,27 +1616,37 @@ function registerIpcHandlers(): void {
     const portable = portableWorkspace()
     if (!isManagerEvent(event) || !portable || !store) return null
     const report = importedWorkspaceReport(portable)
-    return { available: !report && store.canImportPortableWorkspace(), report }
+    const blocker = report ? null : store.portableImportBlocker()
+    return { available: !report && blocker === null, blocker, report }
   })
-  ipcMain.handle(IpcChannels.portableImportPreview, event => {
+  const requirePortableImportTarget = (event: IpcMainInvokeEvent) => {
     const portable = portableWorkspace()
-    if (!isManagerEvent(event) || !portable || portableImportBusy || !store?.canImportPortableWorkspace()) {
-      throw new Error('请使用新解压的空便携目录导入。')
+    if (!isManagerEvent(event) || !portable || !store || portableImportBusy) {
+      throw new Error('当前无法导入工作区。')
     }
+    if (importedWorkspaceReport(portable)) throw new Error('此便携目录已经导入过工作区。')
+    const blocker = store.portableImportBlocker()
+    if (blocker) throw new Error(portableImportBlockerMessage(blocker))
+    return { portable, importStore: store }
+  }
+  ipcMain.handle(IpcChannels.portableImportPreview, event => {
+    const { portable } = requirePortableImportTarget(event)
     return previewInstalledImport(installedWorkspacePath(), portable)
   })
   ipcMain.handle(IpcChannels.portableImportConfirm, async (event, source: string) => {
-    const portable = portableWorkspace()
-    if (!isManagerEvent(event) || !portable || portableImportBusy || !store?.canImportPortableWorkspace()) {
-      throw new Error('请使用新解压的空便携目录导入。')
-    }
+    const { portable, importStore } = requirePortableImportTarget(event)
     const installed = installedWorkspacePath()
     const preview = previewInstalledImport(installed, portable)
     if (source !== preview.source) throw new Error('源目录已变化，请重新预览。')
     portableImportBusy = true
     try {
       if (!await closeAdminBeforePortableExit()) throw new Error('请先完成后台编辑，再导入工作区。')
-      await stageInstalledImport(installed, portable, () => !quitting && !!store?.canImportPortableWorkspace())
+      await stageInstalledImport(installed, portable, () => {
+        if (quitting) return false
+        const blocker = importStore.portableImportBlocker()
+        if (blocker) throw new Error(portableImportBlockerMessage(blocker))
+        return true
+      })
       app.relaunch()
       portableImportBusy = false
       app.quit()
@@ -1691,7 +1701,7 @@ function registerIpcHandlers(): void {
   })
   ipcMain.handle(IpcChannels.focusDraftWrite, (event, key: unknown, value: unknown) => {
     if (!isManagerEvent(event) || !store || !validFocusDraftEntry(key, value) || typeof value !== 'string') throw new Error('草稿数据不可用。')
-    store.writeFocusDraft(key, value)
+    return store.writeFocusDraft(key, value)
   })
 
   ipcMain.handle(IpcChannels.managerSessionsList, (event): ManagedSessionSummary[] =>
