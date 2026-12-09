@@ -119,6 +119,28 @@ body {
   cursor: default;
 }
 
+.toolbar__sidebar-shortcut {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding-inline: 4px;
+  color: var(--text);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.toolbar__sidebar-shortcut kbd {
+  font: inherit;
+  font-weight: 600;
+}
+
+@media (max-width: 1150px) {
+  .toolbar__sidebar-shortcut {
+    display: none;
+  }
+}
+
 .address {
   /*
    * The ONLY growing item in the bar, so it fills the space between the navigation buttons on
