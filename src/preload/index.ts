@@ -98,6 +98,7 @@ import type {
   ExtraTerminalPtyRestart,
   ExtraTerminalsState,
   LinuxAgentDownloadState,
+  PortableZipDownloadState,
   UpdateStatus,
   DiagnosticLogsExportResult,
   NacosConnectionDraft,
@@ -825,6 +826,14 @@ removeConversation: (id: string): Promise<Conversation[]> =>
   checkForUpdates: (): Promise<UpdateStatus> => ipcRenderer.invoke(IpcChannels.updateCheck),
   downloadUpdate: (): Promise<UpdateStatus> => ipcRenderer.invoke(IpcChannels.updateDownload),
   installUpdate: (): Promise<void> => ipcRenderer.invoke(IpcChannels.updateInstall),
+  getPortableZipDownload: (): Promise<PortableZipDownloadState | null> => ipcRenderer.invoke(IpcChannels.portableZipGet),
+  downloadPortableZip: (): Promise<void> => ipcRenderer.invoke(IpcChannels.portableZipDownload),
+  revealPortableZip: (): Promise<void> => ipcRenderer.invoke(IpcChannels.portableZipReveal),
+  onPortableZipDownloadChanged: (listener: (state: PortableZipDownloadState) => void): (() => void) => {
+    const handler = (_event: IpcRendererEvent, state: PortableZipDownloadState): void => listener(state)
+    ipcRenderer.on(IpcChannels.portableZipChanged, handler)
+    return () => ipcRenderer.removeListener(IpcChannels.portableZipChanged, handler)
+  },
   exportDiagnosticLogs: (): Promise<DiagnosticLogsExportResult> => ipcRenderer.invoke(IpcChannels.diagnosticLogsExport),
 
   onUpdateChanged: (listener: (status: UpdateStatus) => void): (() => void) => {

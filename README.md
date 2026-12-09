@@ -35,6 +35,8 @@ macOS 包目前使用 **ad-hoc 签名，没有 Developer ID 签名或 Apple 公�
 
 Windows 支持应用内检查、下载和安装更新；macOS 检查到更新后在浏览器下载 DMG，退出应用后手动覆盖安装。Linux 小工具需替换二进制并重启其进程。
 
+在 Windows 安装版中，打开「设置 → 更新与诊断 → Windows x64 便携版」，点击「下载 ZIP」即可将最新发布的便携包保存到本机。解压后运行 `Web2Term.exe`。
+
 ### 开始使用客户端
 
 1. 从左侧“本电脑”或项目旁的 **＋** 新建对话，选择“本地终端”“SSH 连接”或“web2term”。项目可设置本机目录，项目中新建的本机会话从该目录开始。
@@ -462,6 +464,8 @@ Download from [GitHub Releases](https://github.com/naledao/Web2Term/releases/lat
 The desktop installer includes its runtime; Node.js and npm are needed for source development. External programs such as Git and GitHub CLI must be installed on the machine where they run.
 
 On macOS, drag the app into Applications. The package uses **ad-hoc signing without a Developer ID or Apple notarization**; see the [macOS installation guide](build/macos-installation.md) for first-launch issues. The release workflow currently provides neither an Intel Mac installer nor a Linux desktop installer. Windows supports downloading and installing updates in the app; macOS updates require downloading a DMG and replacing the app manually.
+
+In the installed Windows client, open **Settings → Updates & Diagnostics → Windows x64 Portable** and choose **Download ZIP** to save the portable package from the latest release. Extract it and run `Web2Term.exe`.
 
 ### Desktop workflow
 

@@ -39,7 +39,7 @@ export function unsavedSections(activity: Partial<Record<SettingsSection, Settin
 }
 
 export default function SettingsDialog({ container, returnFocus, section, onSelect, onClose, settings, loadError, onRetry,
-  save, auth, authError, onRetryAuth, onLogin, onLogout, sessions, activeSession, version, onOpenNotes, children }: {
+  save, auth, authError, onRetryAuth, onLogin, onLogout, sessions, activeSession, version, canDownloadPortableZip, onOpenNotes, children }: {
   container: RefObject<HTMLDivElement | null>
   returnFocus(): HTMLElement | null
   section: SettingsSection
@@ -57,6 +57,7 @@ export default function SettingsDialog({ container, returnFocus, section, onSele
   sessions: ManagedSessionSummary[]
   activeSession?: ManagedSessionSummary
   version: string
+  canDownloadPortableZip: boolean
   onOpenNotes(): void
   children?: ReactNode
 }): JSX.Element {
@@ -73,7 +74,7 @@ export default function SettingsDialog({ container, returnFocus, section, onSele
   const dirtyPages = unsavedSections(activity)
   const ready = !!settings && !loadError
   const searching = !!query.trim()
-  const results = useMemo(() => searchSettings(query, sections), [query])
+  const results = useMemo(() => searchSettings(query, sections, canDownloadPortableZip), [query, canDownloadPortableZip])
   const reporters = useMemo(() => Object.fromEntries(sections.map(({ id }) => [id, (next: SettingsActivity) => {
     setActivity(previous => {
       const before = previous[id] ?? emptyActivity
@@ -149,7 +150,7 @@ export default function SettingsDialog({ container, returnFocus, section, onSele
       case 'proxy': return <ProxySection {...props} taskRunning={sessions.some(session => session.taskRunning)} />
       case 'loginImport': return <LoginImportSection report={reporters.loginImport} session={activeSession} />
       case 'mail': return <QqMailSettings report={reporters.mail} />
-      case 'updates': return <UpdatesSection version={version} report={reporters.updates}
+      case 'updates': return <UpdatesSection version={version} report={reporters.updates} canDownloadPortableZip={canDownloadPortableZip}
         onOpenNotes={() => requestClose(onOpenNotes)} onOpenProxy={() => select('proxy', 'proxy-updateProxy')} />
     }
   }

@@ -1,7 +1,7 @@
 import AppPopover from './components/AppPopover'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactElement } from 'react'
-import type { AppSettings, AppSettingsPatch, ManagedSessionSummary, SshTransferTask, UpdateStatus, WorkspaceState, WorkspaceProject } from '../../shared/types'
+import type { AppInfo, AppSettings, AppSettingsPatch, ManagedSessionSummary, SshTransferTask, UpdateStatus, WorkspaceState, WorkspaceProject } from '../../shared/types'
 import brandIcon from './assets/brand-icon.png'
 import WorkspaceNavigation from './components/WorkspaceNavigation'
 import WorkspaceProjectDialog from './components/WorkspaceProjectDialog'
@@ -87,7 +87,8 @@ export default function WorkspaceApp(): ReactElement {
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const [pendingDelete, setPendingDelete] = useState<ManagedSessionSummary | null>(null)
   const deleteSessionTrigger = useRef<HTMLButtonElement | null>(null)
-  const [appVersion, setAppVersion] = useState('')
+  const [appInfo, setAppInfo] = useState<AppInfo | null>(null)
+  const appVersion = appInfo?.version ?? ''
   const [releaseNotesOpen, setReleaseNotesOpen] = useState(false)
   const [feedbackOpen, setFeedbackOpen] = useState(false)
   const { auth, error: authError, refresh: refreshAuth } = useBackendAccount()
@@ -232,7 +233,7 @@ export default function WorkspaceApp(): ReactElement {
     void window.api.listWorkspaceProjects().then(items => { if (navigationCurrent && !projectsPushed) setProjects(items) })
       .catch(() => { if (navigationCurrent) setNavigationError('读取项目失败，请重新打开应用。') })
     void window.api.getSshTransfers().then(setTransfers)
-    void window.api.getAppInfo().then((info) => setAppVersion(info.version))
+    void window.api.getAppInfo().then(info => { if (navigationCurrent) setAppInfo(info) }).catch(() => {})
     const offWorkspace = window.api.onWorkspaceChanged(setWorkspace)
     const offTransfers = window.api.onSshTransfersChanged(setTransfers)
     return () => {
@@ -617,7 +618,8 @@ export default function WorkspaceApp(): ReactElement {
         settings={settings} loadError={settingsError} onRetry={refreshSettings} save={saveSettings}
         auth={auth} authError={authError} onRetryAuth={refreshAuth}
         onLogin={trigger => openLogin(trigger, 'settings')} onLogout={trigger => openLogout(trigger, 'settings')}
-        sessions={sessions} activeSession={activeSession} version={appVersion} onOpenNotes={openReleaseNotes}>
+        sessions={sessions} activeSession={activeSession} version={appVersion}
+        canDownloadPortableZip={appInfo?.canDownloadPortableZip ?? false} onOpenNotes={openReleaseNotes}>
         {loginRequest?.origin === 'settings' ? loginDialog : null}
         {logoutRequest?.origin === 'settings' ? logoutDialog : null}
       </SettingsDialog> : null}

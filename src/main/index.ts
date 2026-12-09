@@ -28,6 +28,7 @@ import { registerNotificationSound } from './notification-sound'
 import { NotificationActivationRouter, notificationProtocol } from './notification-target'
 import { taskbarCountIcon } from './taskbar-badge'
 import { LINUX_AGENT_FILE_NAME, LinuxAgentDownloader } from './linux-agent-download'
+import { PortableZipDownloader } from './portable-zip-download'
 import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron'
 import {
   EMBED_LOGIN_URL,
@@ -215,6 +216,10 @@ let applicationReady = false
 let computerUseOverlayWindow: BrowserWindow | null = null
 const linuxAgentDownloader = new LinuxAgentDownloader((state) => {
   if (managerWindow && !managerWindow.isDestroyed()) managerWindow.webContents.send(IpcChannels.linuxAgentDownloadChanged, state)
+})
+const canDownloadPortableZip = process.platform === 'win32' && process.arch === 'x64'
+const portableZipDownloader = new PortableZipDownloader(state => {
+  if (managerWindow && !managerWindow.isDestroyed()) managerWindow.webContents.send(IpcChannels.portableZipChanged, state)
 })
 let tray: Tray | null = null
 let quitting = false
@@ -1499,6 +1504,7 @@ function registerIpcHandlers(): void {
     v8: process.versions.v8,
     platform: process.platform,
     arch: process.arch,
+    canDownloadPortableZip,
     isDev,
     usingDevServer: Boolean(rendererDevServerUrl),
     userDataPath: app.getPath('userData')
@@ -2648,6 +2654,27 @@ function registerIpcHandlers(): void {
     if (isManagerEvent(event) && state.phase === 'done' && state.path) shell.showItemInFolder(state.path)
   })
   ipcMain.handle(IpcChannels.updateInstall, (): void => installUpdate())
+  ipcMain.handle(IpcChannels.portableZipGet, event =>
+    canDownloadPortableZip && isManagerEvent(event) ? portableZipDownloader.getState() : null)
+  ipcMain.handle(IpcChannels.portableZipDownload, async event => {
+    if (!canDownloadPortableZip || !isManagerEvent(event)) return
+    const window = BrowserWindow.fromWebContents(event.sender)
+    if (!window) return
+    await portableZipDownloader.download(async fileName => {
+      if (window.isDestroyed()) return
+      const result = await dialog.showSaveDialog(window, {
+        title: '保存 Windows 便携版 ZIP',
+        defaultPath: join(app.getPath('downloads'), fileName),
+        filters: [{ name: 'ZIP', extensions: ['zip'] }]
+      })
+      return result.canceled ? undefined : result.filePath
+    })
+  })
+  ipcMain.handle(IpcChannels.portableZipReveal, event => {
+    if (!canDownloadPortableZip || !isManagerEvent(event)) return
+    const state = portableZipDownloader.getState()
+    if (state.phase === 'done') shell.showItemInFolder(state.path)
+  })
   ipcMain.handle(IpcChannels.diagnosticLogsExport, async (event): Promise<DiagnosticLogsExportResult> => {
     const window = BrowserWindow.fromWebContents(event.sender)
     const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '')

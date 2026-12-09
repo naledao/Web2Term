@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react'
 import type { JSX } from 'react'
 import type { UpdateStatus } from '@shared/types'
+import PortableZipDownloadRow from './PortableZipDownloadRow'
 import SettingsRow, { SettingsGroup, useSettingsActivity } from './SettingsRow'
 import type { SectionProps } from './SettingsRow'
 
-export default function UpdatesSection({ version, report, onOpenNotes, onOpenProxy }: {
-  version: string; report: SectionProps['report']; onOpenNotes(): void; onOpenProxy(): void
+export default function UpdatesSection({ version, report, canDownloadPortableZip, onOpenNotes, onOpenProxy }: {
+  version: string; report: SectionProps['report']; canDownloadPortableZip: boolean; onOpenNotes(): void; onOpenProxy(): void
 }): JSX.Element {
   const [status, setStatus] = useState<UpdateStatus | null>(null)
   const [action, setAction] = useState(false)
@@ -69,6 +70,7 @@ export default function UpdatesSection({ version, report, onOpenNotes, onOpenPro
       </div>}>
         <button type="button" className="preferences-primary" disabled={busy} onClick={() => void checkUpdate()}>{updateLabel}</button>
       </SettingsRow>
+      {canDownloadPortableZip ? <PortableZipDownloadRow /> : null}
       <SettingsRow title="版本更新说明" target="notes">
         <button type="button" disabled={action || exporting} onClick={onOpenNotes}>查看更新说明</button>
       </SettingsRow>
