@@ -136,4 +136,6 @@ node --test tests/portable-workspace.test.mjs tests/portable-updater.test.mjs te
 node --test tests/portable-file-requests.test.mjs tests/portable-credentials.test.mjs tests/focus-drafts.test.mjs
 ```
 
-Windows 构建会把便携 ZIP 存入该次 Actions 运行的 `windows-portable-assets`，供验收下载。第 7 节验收通过后，将仓库变量 `WEB2TERM_PORTABLE_PUBLIC` 设为 `true`，后续桌面 Release 会附上版本化 ZIP 和固定下载名。官网构建时检查最新 Release 的固定下载资产，可在 Release 出现后手动运行现有的官网部署 workflow 更新下载入口。
+推送 `portable-workspace` 分支时，[便携版工作流](../.github/workflows/portable-release.yml)只构建 Windows x64 便携 ZIP。它从最新已发布的桌面 Release 读取标签并确认该版本的 Windows 安装包已上传，使用同一版本号构建便携版，再将带版本号的 ZIP 和 `Web2Term-Portable-win-x64.zip` 上传到该 Release。同一版本再次构建时，会更新这两个 ZIP。
+
+桌面发版工作流会把便携 ZIP 存入该次 Actions 运行的 `windows-portable-assets`，供验收下载。第 7 节验收通过后，可将仓库变量 `WEB2TERM_PORTABLE_PUBLIC` 设为 `true`，让桌面发版时直接附带便携 ZIP，并在官网构建时检查最新 Release 的固定下载资产。ZIP 上传后可手动运行现有的官网部署 workflow 更新下载入口。

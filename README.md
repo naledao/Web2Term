@@ -26,7 +26,7 @@ Windows 客户端还可在设备设置中开启“本机远程终端”，将这
 | 平台 | 文件 | 安装方式 |
 | --- | --- | --- |
 | Windows x64 | [Web2Term Windows 安装包](https://github.com/naledao/Web2Term/releases/latest/download/Web2Term-Setup.exe) | 运行安装程序，可选择安装目录。 |
-| Windows x64 便携版 | [Release 资产中的 `Web2Term-Portable-win-x64.zip`](https://github.com/naledao/Web2Term/releases/latest) | 通过验收后开放下载。解压到可写的本地磁盘或移动盘，双击 `Web2Term.exe`。 |
+| Windows x64 便携版 | [Release 资产中的 `Web2Term-Portable-win-x64.zip`（如已上传）](https://github.com/naledao/Web2Term/releases/latest) | 解压到可写的本地磁盘或移动盘，双击 `Web2Term.exe`。 |
 | macOS Apple Silicon | [Web2Term macOS DMG](https://github.com/naledao/Web2Term/releases/latest/download/Web2Term.dmg) | 打开 DMG，将应用拖入“应用程序”。 |
 | Linux 设备小工具 | [web2term-linux-amd64](https://github.com/naledao/Web2Term/releases/latest/download/web2term-linux-amd64) 和 [SHA-256 校验文件](https://github.com/naledao/Web2Term/releases/latest/download/web2term-linux-amd64.sha256) | 下载、校验并安装到 Linux 的 `PATH`，见下文。 |
 
@@ -459,7 +459,7 @@ Download from [GitHub Releases](https://github.com/naledao/Web2Term/releases/lat
 | Program | Release target | Download |
 | --- | --- | --- |
 | Web2Term desktop client | Windows x64, NSIS installer | [Web2Term Windows installer](https://github.com/naledao/Web2Term/releases/latest/download/Web2Term-Setup.exe) |
-| Web2Term desktop client | Windows x64, portable ZIP | [`Web2Term-Portable-win-x64.zip` in the release assets after acceptance](https://github.com/naledao/Web2Term/releases/latest) |
+| Web2Term desktop client | Windows x64, portable ZIP | [`Web2Term-Portable-win-x64.zip` in the release assets, when available](https://github.com/naledao/Web2Term/releases/latest) |
 | Web2Term desktop client | macOS Apple Silicon, arm64 DMG | [Web2Term macOS DMG](https://github.com/naledao/Web2Term/releases/latest/download/Web2Term.dmg) |
 | Linux device tool | Linux x86_64 / amd64 | [Binary](https://github.com/naledao/Web2Term/releases/latest/download/web2term-linux-amd64), [SHA-256 checksum](https://github.com/naledao/Web2Term/releases/latest/download/web2term-linux-amd64.sha256) |
 

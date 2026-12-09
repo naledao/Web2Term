@@ -1,0 +1,89 @@
+name: Build and Upload Windows Portable ZIP
+
+on:
+  push:
+    branches:
+      - portable-workspace
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-portable-release
+  cancel-in-progress: false
+
+jobs:
+  publish-portable:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Find the published Windows installer version
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $releaseJson = gh api "repos/$env:GITHUB_REPOSITORY/releases/latest"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not read the latest published desktop release.' }
+          $release = $releaseJson | ConvertFrom-Json
+          $tag = $release.tag_name
+          if ($tag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') { throw "Invalid desktop release tag: $tag" }
+          if ($release.immutable) { throw "Release $tag is immutable and cannot accept the ZIP files." }
+          $version = $tag.Substring(1)
+          $installer = "Web2Term-Setup-$version.exe"
+          $uploadedInstaller = $release.assets | Where-Object {
+            $_.name -ceq $installer -and $_.state -eq 'uploaded' -and $_.size -gt 0
+          }
+          if (-not $uploadedInstaller) { throw "Release $tag is missing the uploaded installer $installer." }
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "version=$version" >> $env:GITHUB_OUTPUT
+          Write-Host "Building the portable ZIP for $($release.html_url)"
+
+      - name: Checkout portable-workspace
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Set the package version for this build
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: npm version "$env:VERSION" --no-git-tag-version --allow-same-version --ignore-scripts
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('native/computer-use/windows/*.csproj') }}
+
+      - name: Restore Windows helper dependencies
+        run: npm run helper:restore
+
+      - name: Build Windows x64 portable ZIP
+        run: npm run dist:portable
+
+      - name: Upload portable ZIPs to the installer release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          gh release upload "$env:RELEASE_TAG" `
+            "release/Web2Term-Portable-win-x64-$env:VERSION.zip" `
+            "release/Web2Term-Portable-win-x64.zip" `
+            --repo "$env:GITHUB_REPOSITORY" --clobber
