@@ -9,9 +9,10 @@
 UPDATE user_account SET role = 'ADMIN' WHERE email = 'admin@example.com';
 ```
 
-## 数据库（schema 5）
+## 数据库（schema 9）
 
 - `user_account.last_login_at`：最后一次成功登录的 Unix 毫秒时间；升级前登录的账号为空，下次登录后才有值。
+- `user_account.last_online_at` 记录客户端最近一次成功登录或通过 `GET /api/user/me` 确认账号的 Unix 毫秒时间。已登录的客户端启动时会确认账号。迁移时以已记录的最后登录时间初始化。
 - `admin_audit_log`：管理员对账号的操作记录（操作人、目标账号、动作、改动前后的值、时间），不设外键，账号行即使被删也保留记录。
 
 ## 用户
@@ -25,7 +26,7 @@ UPDATE user_account SET role = 'ADMIN' WHERE email = 'admin@example.com';
 
 - 账号用 `publicId` 标识，内部数字 ID 和 `token_version` 不会出现在响应里。
 - `q` 模糊匹配邮箱或昵称（也可以是完整的 `publicId`）；`role` 为 `USER` / `ADMIN`；`enabled` 为 `1` / `0`。
-- 列表每项包含 `publicId`、`email`、`nickname`、`role`、`enabled`、`createdAt`、`updatedAt`、`lastLoginAt`、`deviceCount`、`feedbackCount`，时间均为 Unix 毫秒。
+- 列表每项包含 `publicId`、`email`、`nickname`、`role`、`enabled`、`createdAt`、`updatedAt`、`lastLoginAt`、`lastOnlineAt`、`deviceCount`、`feedbackCount`，时间均为 Unix 毫秒。
 - 详情响应为 `{"user": {...列表字段, "devices": [...], "recentFeedback": [...], "audit": [...]}, "onlineDeviceIds": [...]}`，在线状态以当前 WebSocket 连接为准。
 - `PATCH` 请求体如 `{"enabled": false}` 或 `{"role": "ADMIN"}`。**禁用账号会同时让它的所有登录失效**，重新启用后也必须重新登录。
 - 保护规则（违反时返回 `409`）：
@@ -41,7 +42,7 @@ UPDATE user_account SET role = 'ADMIN' WHERE email = 'admin@example.com';
 
 | 字段 | 内容 |
 | --- | --- |
-| `users` | `total`、`new7d`（近 7 天注册）、`active7d`（近 7 天登录，依赖 `last_login_at`）、`disabled`、`admins` |
+| `users` | `total`、`new7d`（近 7 天注册）、`online7d`（近 7 天上线）、`active7d`（近 7 天登录，供旧客户端使用）、`disabled`、`admins` |
 | `feedback` | `pending`、`inProgress`、`new7d`、`total` |
 | `releaseNotes` | `published`（已到发布时间）、`scheduled`（预约中）、`drafts`、`offline` |
 | `machines` | `total`、`read7d`、`read30d`、`dailyNew`（近 30 天每日新增，北京时间）、`noteReach`（最近 10 条已发布说明的已读机器数） |

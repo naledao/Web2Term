@@ -17,6 +17,7 @@ import (
 type adminFixture struct {
 	t        *testing.T
 	db       *store.Store
+	api      *Server
 	accounts *auth.Service
 	mailer   *releaseNotesMail
 	call     func(method, path, body, token string) *httptest.ResponseRecorder
@@ -45,7 +46,7 @@ func newAdminFixture(t *testing.T) *adminFixture {
 		h.ServeHTTP(w, r)
 		return w
 	}
-	return &adminFixture{t: t, db: db, accounts: accounts, mailer: mailer, call: call}
+	return &adminFixture{t: t, db: db, api: api, accounts: accounts, mailer: mailer, call: call}
 }
 
 func (f *adminFixture) login(email string) (string, int64) {
@@ -76,6 +77,40 @@ func (f *adminFixture) user(token, publicID string) (store.AdminUserDetail, []st
 		f.t.Fatalf("user detail: %d %s", w.Code, w.Body.String())
 	}
 	return body.User, body.Online
+}
+
+func TestAdminOnlineTimeUpdatesWhenClientRestoresLogin(t *testing.T) {
+	f := newAdminFixture(t)
+	admin, adminID := f.login("admin@example.invalid")
+	member, memberID := f.login("member@example.invalid")
+	if err := f.db.SetUserRole(t.Context(), adminID, store.RoleAdmin); err != nil {
+		t.Fatal(err)
+	}
+	user, err := f.db.UserByID(t.Context(), memberID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, _ := f.user(admin, user.PublicID)
+	if before.LastLoginAt == nil || before.LastOnlineAt == nil || *before.LastOnlineAt != *before.LastLoginAt {
+		t.Fatalf("login should record the initial online time: %+v", before)
+	}
+	now := time.UnixMilli(*before.LastLoginAt).Add(8 * 24 * time.Hour)
+	f.api.admin.now = func() time.Time { return now }
+	if w := f.call("GET", "/api/user/me", "", member); w.Code != 200 {
+		t.Fatalf("confirm saved login: %d %s", w.Code, w.Body.String())
+	}
+	after, _ := f.user(admin, user.PublicID)
+	if after.LastOnlineAt == nil || *after.LastOnlineAt != now.UnixMilli() ||
+		after.LastLoginAt == nil || *after.LastLoginAt != *before.LastLoginAt {
+		t.Fatalf("account activity: %+v", after)
+	}
+	var stats store.AdminStats
+	if w := f.call("GET", "/api/v1/admin/stats", "", admin); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &stats) != nil {
+		t.Fatalf("admin stats: %d %s", w.Code, w.Body.String())
+	}
+	if stats.Users.Online7d != 1 || stats.Users.Active7d != 0 {
+		t.Fatalf("online and login counts: %+v", stats.Users)
+	}
 }
 
 func TestAdminUserManagementAndRevocation(t *testing.T) {

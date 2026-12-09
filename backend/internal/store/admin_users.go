@@ -31,6 +31,7 @@ type AdminUser struct {
 	CreatedAt     int64   `json:"createdAt"`
 	UpdatedAt     int64   `json:"updatedAt"`
 	LastLoginAt   *int64  `json:"lastLoginAt"`
+	LastOnlineAt  *int64  `json:"lastOnlineAt"`
 	DeviceCount   int     `json:"deviceCount"`
 	FeedbackCount int     `json:"feedbackCount"`
 	AvatarURL     *string `json:"avatarUrl"`
@@ -91,16 +92,16 @@ func optionalISOMillis(value sql.NullString) *int64 {
 	return &millis
 }
 
-const adminUserColumns = `u.id, u.public_id, u.email, u.nickname, u.role, u.enabled, u.created_at, u.updated_at, u.last_login_at, u.avatar_url,
+const adminUserColumns = `u.id, u.public_id, u.email, u.nickname, u.role, u.enabled, u.created_at, u.updated_at, u.last_login_at, u.last_online_at, u.avatar_url,
 	(SELECT COUNT(*) FROM user_device d WHERE d.user_id = u.id),
 	(SELECT COUNT(*) FROM app_feedback f WHERE f.user_id = u.id)`
 
 func scanAdminUser(row scanner) (AdminUser, error) {
 	var user AdminUser
 	var created, updated string
-	var lastLogin sql.NullInt64
+	var lastLogin, lastOnline sql.NullInt64
 	err := row.Scan(&user.ID, &user.PublicID, &user.Email, &user.Nickname, &user.Role, &user.Enabled, &created, &updated,
-		&lastLogin, &user.AvatarURL, &user.DeviceCount, &user.FeedbackCount)
+		&lastLogin, &lastOnline, &user.AvatarURL, &user.DeviceCount, &user.FeedbackCount)
 	if errors.Is(err, sql.ErrNoRows) {
 		return user, ErrNotFound
 	}
@@ -110,6 +111,9 @@ func scanAdminUser(row scanner) (AdminUser, error) {
 	user.CreatedAt, user.UpdatedAt = isoMillis(created), isoMillis(updated)
 	if lastLogin.Valid {
 		user.LastLoginAt = &lastLogin.Int64
+	}
+	if lastOnline.Valid {
+		user.LastOnlineAt = &lastOnline.Int64
 	}
 	return user, nil
 }

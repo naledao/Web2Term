@@ -18,6 +18,7 @@ import (
 // AdminStore is the account and feedback data the administration API needs.
 type AdminStore interface {
 	UserByID(context.Context, int64) (store.User, error)
+	RecordUserOnline(context.Context, store.User, int64) error
 	ListAdminFeedback(context.Context, store.AdminFeedbackFilter, int, int) ([]store.AdminFeedback, int, map[int]int, error)
 	GetAdminFeedback(context.Context, int64) (store.AdminFeedback, error)
 	UpdateAdminFeedback(context.Context, int64, store.AdminFeedbackUpdate, int64) (store.AdminFeedback, error)
@@ -106,6 +107,9 @@ func (s *Server) requireAdminUser(w http.ResponseWriter, r *http.Request) (store
 
 func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	if user, ok := s.currentUser(w, r); ok {
+		if err := s.admin.store.RecordUserOnline(r.Context(), user, s.admin.now().UnixMilli()); err != nil {
+			s.log.Warn("account online time could not be recorded", "error", err)
+		}
 		writeJSON(w, http.StatusOK, user)
 	}
 }

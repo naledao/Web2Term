@@ -33,6 +33,7 @@ type AdminStats struct {
 		Total    int `json:"total"`
 		New7d    int `json:"new7d"`
 		Active7d int `json:"active7d"`
+		Online7d int `json:"online7d"`
 		Disabled int `json:"disabled"`
 		Admins   int `json:"admins"`
 	} `json:"users"`
@@ -77,6 +78,7 @@ func (s *Store) AdminStats(ctx context.Context, now int64) (AdminStats, error) {
 		{"SELECT COUNT(*) FROM user_account", nil, &stats.Users.Total},
 		{"SELECT COUNT(*) FROM user_account WHERE created_at >= ?", []any{weekISO}, &stats.Users.New7d},
 		{"SELECT COUNT(*) FROM user_account WHERE last_login_at >= ?", []any{week}, &stats.Users.Active7d},
+		{"SELECT COUNT(*) FROM user_account WHERE last_online_at >= ?", []any{week}, &stats.Users.Online7d},
 		{"SELECT COUNT(*) FROM user_account WHERE enabled = 0", nil, &stats.Users.Disabled},
 		{"SELECT COUNT(*) FROM user_account WHERE role = 'ADMIN' AND enabled = 1", nil, &stats.Users.Admins},
 		{"SELECT COUNT(*) FROM app_feedback WHERE status = 0", nil, &stats.Feedback.Pending},

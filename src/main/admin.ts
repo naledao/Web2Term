@@ -69,7 +69,7 @@ function adminUser(value: unknown): AdminUser {
     typeof row.enabled !== 'boolean' || !integer(row.createdAt) || !integer(row.updatedAt) || !integer(row.deviceCount) || !integer(row.feedbackCount)) return invalid()
   return {
     publicId: row.publicId, email: row.email, nickname: row.nickname, role: row.role, enabled: row.enabled, createdAt: row.createdAt,
-    updatedAt: row.updatedAt, lastLoginAt: optionalTime(row.lastLoginAt), deviceCount: row.deviceCount, feedbackCount: row.feedbackCount
+    updatedAt: row.updatedAt, lastOnlineAt: optionalTime(row.lastOnlineAt ?? row.lastLoginAt), deviceCount: row.deviceCount, feedbackCount: row.feedbackCount
   }
 }
 
@@ -107,7 +107,7 @@ function adminStats(value: unknown): AdminStats {
   const users = object(row.users), feedback = object(row.feedback), notes = object(row.releaseNotes), machines = object(row.machines)
   if (!Array.isArray(machines.dailyNew) || !Array.isArray(machines.noteReach)) return invalid()
   return {
-    users: { total: count(users.total), new7d: count(users.new7d), active7d: count(users.active7d), disabled: count(users.disabled), admins: count(users.admins) },
+    users: { total: count(users.total), new7d: count(users.new7d), online7d: count(users.online7d ?? users.active7d), disabled: count(users.disabled), admins: count(users.admins) },
     feedback: { pending: count(feedback.pending), inProgress: count(feedback.inProgress), new7d: count(feedback.new7d), total: count(feedback.total) },
     releaseNotes: { published: count(notes.published), scheduled: count(notes.scheduled), drafts: count(notes.drafts), offline: count(notes.offline) },
     machines: {

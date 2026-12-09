@@ -126,7 +126,7 @@ export default function AdminOverview({ active, onJump }: { active: boolean; onJ
       <TileGroup title="用户" onJump={onJump} tiles={[
         { label: '用户总数', value: stats.users.total, jump: { section: 'users', enabled: null } },
         { label: '近 7 天新增', value: stats.users.new7d },
-        { label: '近 7 天登录', value: stats.users.active7d, hint: '按最后登录时间统计' },
+        { label: '近 7 天上线', value: stats.users.online7d, hint: '按最近上线时间统计' },
         { label: '已禁用', value: stats.users.disabled, jump: { section: 'users', enabled: false } },
         { label: '在线设备', value: stats.onlineDevices, hint: '当前连接到后端的设备' }
       ]} />

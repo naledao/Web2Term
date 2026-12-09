@@ -162,7 +162,7 @@ export default function AdminUsers({ selfEmail, preset, onShowFeedback }: {
             <span className="admin-row__meta">
               {user.role === 'ADMIN' ? <span className="admin-tag">管理员</span> : null}
               {!user.enabled ? <span className="admin-user-disabled">已禁用</span> : null}
-              <time>{user.lastLoginAt ? `最后登录 ${time(user.lastLoginAt)}` : '从未记录登录'}</time>
+              <time>{user.lastOnlineAt === null ? '未记录上线时间' : `最近上线 ${time(user.lastOnlineAt)}`}</time>
             </span>
             <span className="admin-row__content">{user.email}</span>
             <span className="admin-row__user">{user.deviceCount} 台设备 · {user.feedbackCount} 条反馈 · 注册于 {time(user.createdAt)}</span>
@@ -186,7 +186,7 @@ export default function AdminUsers({ selfEmail, preset, onShowFeedback }: {
             <dt>昵称</dt><dd>{detail.nickname}</dd>
             <dt>用户 ID</dt><dd className="admin-mono">{detail.publicId}</dd>
             <dt>注册时间</dt><dd>{time(detail.createdAt)}</dd>
-            <dt>最后登录</dt><dd>{detail.lastLoginAt ? time(detail.lastLoginAt) : '未记录（此功能上线前登录的账号）'}</dd>
+            <dt>最近上线时间</dt><dd>{time(detail.lastOnlineAt)}</dd>
             <dt>最后修改</dt><dd>{time(detail.updatedAt)}</dd>
           </dl>
           <div className="admin-user__actions">

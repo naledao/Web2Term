@@ -102,7 +102,10 @@ func (s *Store) LoginWithCode(ctx context.Context, email string, hash []byte, no
 		return User{}, err
 	}
 	if u.Enabled {
-		if _, err := tx.ExecContext(ctx, "UPDATE user_account SET last_login_at = ? WHERE id = ?", now*1000, u.ID); err != nil {
+		millis := now * 1000
+		if _, err := tx.ExecContext(ctx, `UPDATE user_account
+			SET last_login_at = ?, last_online_at = MAX(COALESCE(last_online_at, 0), ?)
+			WHERE id = ?`, millis, millis, u.ID); err != nil {
 			return User{}, err
 		}
 	}
@@ -125,6 +128,14 @@ func scanUser(row *sql.Row) (User, error) {
 
 func (s *Store) UserByID(ctx context.Context, id int64) (User, error) {
 	return scanUser(s.db.QueryRowContext(ctx, "SELECT "+userColumns+" FROM user_account WHERE id = ?", id))
+}
+
+// RecordUserOnline advances the time when a client confirms an existing login.
+func (s *Store) RecordUserOnline(ctx context.Context, user User, now int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE user_account SET last_online_at = ?
+		WHERE id = ? AND enabled = 1 AND token_version = ? AND (last_online_at IS NULL OR last_online_at < ?)`,
+		now, user.ID, user.TokenVersion, now)
+	return err
 }
 
 // AdminEmails lists the login emails of enabled administrators, oldest account first.
