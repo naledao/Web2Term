@@ -1415,7 +1415,7 @@ export const GEMINI_PAGE: PageAdapter = {
   fileAssistantSelectors: ['model-response', 'message-content'],
   fileTurnPositionSelector: '[class~="conversation-container"]',
   fileTurnPositionAttr: 'id',
-  fileUploadMenuSelectors: ['button[aria-label="上传和工具"]', 'button[aria-label="Upload files"]'],
+  fileUploadMenuSelectors: ['button[aria-label="上传和工具"]', 'button[aria-label="Upload & tools"]', 'button[aria-label="Upload files"]'],
   fileLocalUploadSelector: 'button[data-test-id="local-images-files-uploader-button"]',
   // The visible gem-menu-item can say “上传文件” while the legacy button is hidden.
   fileLocalUploadLabels: ['文件', 'Files', '上传文件', 'Upload files'],
