@@ -10,6 +10,7 @@ import type { AccountPlatformId, PlatformAccount } from '../shared/platform-acco
 import { selectionQuestionConversation } from '../shared/deepseek-question'
 import { AISTUDIO_PLATFORM, CHATGPT_PLATFORM, CLAUDE_PLATFORM, DEEPSEEK_PLATFORM, GEMINI_PLATFORM } from '../shared/platforms'
 import type { ChatPlatform } from '../shared/platforms'
+import { isChatgptDotUrl } from '../shared/types'
 import type { EmbedState } from '../shared/types'
 
 interface SettingsStore {
@@ -151,9 +152,12 @@ export function platformConversationLocation(
 ): { url: string; conversationId: string | null } | null {
   const base = PLATFORM_CONFIG[platformId].platform
   const conversation = selectionQuestionConversation(platformId, url)
-  if (conversation) return { url: base.conversationUrl(conversation.id), conversationId: conversation.id }
   try {
     const page = new URL(url)
+    if (platformId === 'chatgpt' && isChatgptDotUrl(page.href)) {
+      if (conversation || /^\/dots(?:\/home)?\/?$/.test(page.pathname)) return { url: page.href, conversationId: conversation?.id ?? null }
+    }
+    if (conversation) return { url: base.conversationUrl(conversation.id), conversationId: conversation.id }
     const home = new URL(base.homeUrl)
     if (page.origin === home.origin && (page.pathname === home.pathname ||
         (home.pathname !== '/' && page.pathname === home.pathname + '/'))) {

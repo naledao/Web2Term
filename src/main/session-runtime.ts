@@ -63,7 +63,7 @@ import type { GeminiUsageResult } from '../shared/gemini-usage'
 import type { FocusComposerModeRequest, FocusModelSettingsRequest, FocusModelSettingsResult } from '../shared/focus-chat'
 import { focusOwnerAccountId, geminiComposerModeKey, validFocusModelSettingsRequest, validGeminiComposerMode } from '../shared/focus-chat'
 import { focusPromptInjectionState, estimateFocusConversation, estimateContextText } from '../shared/focus-token-usage'
-import { validFocusToolSkills, focusSkillUnavailable, focusSkillMessage, focusSkillPrefix } from '../shared/focus-skills'
+import { validFocusToolSkills, focusSkillUnavailable, focusSkillMessage, focusSkillPrefix, supportsDotFocusSkill } from '../shared/focus-skills'
 import type { ContextUsageEntry } from '../shared/context-usage'
 import { writeFile } from 'node:fs/promises'
 import { createConnection } from 'mysql2/promise'
@@ -277,6 +277,7 @@ export interface SessionRuntimeOptions {
   windowsHelper?: WindowsHelperManager
   computerUseObservations?: WindowsObservationService
   computerUseBlocked?: () => boolean
+  onComputerOverlayChanged?: () => void
   desktopCoordinator?: DesktopCoordinator
   registerComputerUseTools?: (tool: ComputerUseTool) => () => void
   web2term?: { binding: Web2termSessionBinding; connection: Web2termConnection }
@@ -463,7 +464,14 @@ export class SessionRuntime {
         status?.installed && status.enabled && !status.pendingQuestion)
     },
     send: (text, owner, task, signal) => {
-      const route = { sessionId: this.id, platformId: owner.platformId, conversationId: owner.conversationId }
+      const route = { sessionId: this.id, platformId: owner.platformId, conversationId: owner.conversationId, accountId: owner.accountId }
+      if (owner.platformId === 'chatgpt' && owner.conversationId.startsWith('dot:')) {
+        const messageId = this.backgroundTasks.sourceMessageId(task.id, owner)
+        if (!messageId) return Promise.resolve('stale')
+        return this.enqueueTaskResult(text, route, signal,
+          () => this.activePlatformId === 'chatgpt' && (owner.accountId === undefined || this.accountIdFor('chatgpt') === owner.accountId) &&
+            this.backgroundNotificationCurrent(task, owner), undefined, { dotToolMessageId: messageId, dotBackgroundResult: true })
+      }
       return task.taskContext
         ? this.enqueueTaskResult(text, route, signal,
           () => (this.active || this.canRunConversationInBackground(owner.platformId)) && !this.taskEnded && this.activePlatformId === owner.platformId && this.backgroundNotificationCurrent(task, owner),
@@ -595,14 +603,19 @@ export class SessionRuntime {
     observe: call => this.observeFocusTool('send_email', call),
     mail: () => this.options.qqMail,
     current: call => this.mailNotificationCurrent(call),
-    send: (text, call, signal, current) => this.enqueueTaskResult(text, { sessionId: this.id, platformId: this.activePlatformId, conversationId: call.conversationId }, signal, current, 'send_email:' + call.messageId),
+    send: (text, call, signal, current) => this.enqueueTaskResult(text,
+      { sessionId: this.id, platformId: this.activePlatformId, conversationId: call.conversationId }, signal, current, 'send_email:' + call.messageId,
+      call.conversationId.startsWith('dot:') ? { dotToolMessageId: call.messageId } : undefined),
     note: message => this.runner.refreshTerminal(message)
   })
   private readonly toolPromptReads = new ToolPromptReads({
     observe: call => this.observeFocusTool('read_tool_prompt', call),
     current: call => this.toolPromptReadCurrent(call),
     lookup: name => this.fullToolPrompt(name, this.activePlatformId),
-    send: (text, call, signal, current) => this.enqueueTaskResult(text, { sessionId: this.id, platformId: this.activePlatformId, conversationId: call.conversationId }, signal, current, 'read_tool_prompt:' + call.messageId),
+    send: (text, call, signal, current) => this.enqueueTaskResult(text,
+      { sessionId: this.id, platformId: this.activePlatformId, conversationId: call.conversationId },
+      signal, current, 'read_tool_prompt:' + call.messageId,
+      call.conversationId.startsWith('dot:') ? { dotToolMessageId: call.messageId } : undefined),
     note: message => this.runner.refreshTerminal(message)
   })
   private readonly scheduledTaskTools = new ScheduledTaskTools({
@@ -611,7 +624,8 @@ export class SessionRuntime {
       this.toolPromptReadCurrent({ ...call, sourceSubmissionId: call.sourceSubmissionId }),
     // A deferred scheduled run waits for this tool reply; wake the scheduler once it settles.
     send: (text, call, signal, current) => this.enqueueTaskResult(text,
-      { sessionId: this.id, platformId: this.activePlatformId, conversationId: call.conversationId }, signal, current, 'scheduled_task:' + call.messageId)
+      { sessionId: this.id, platformId: this.activePlatformId, conversationId: call.conversationId }, signal, current, 'scheduled_task:' + call.messageId,
+      call.conversationId.startsWith('dot:') ? { dotToolMessageId: call.messageId } : undefined)
       .finally(() => this.options.scheduledTasks?.wake()),
     note: message => this.runner.refreshTerminal(message)
   })
@@ -687,7 +701,10 @@ export class SessionRuntime {
         void this.embeds.get(state.platformId)?.embed?.endTask()
         if (completedNow && state.platformId === this.activePlatformId) this.notifyTaskCompleted(state.task.modelCompletion ? '任务已完成' : state.task.completion?.report?.summary ?? '任务已完成')
       }
-      if (state.platformId === this.activePlatformId) this.send(IpcChannels.autonomousTaskChanged, state)
+      if (state.platformId === this.activePlatformId) {
+        this.send(IpcChannels.autonomousTaskChanged, state)
+        if (this.active) options.onComputerOverlayChanged?.()
+      }
     })
     this.taskBackgroundWait = new TaskBackgroundWait({ coordinator: this.taskCoordinator,
       tasks: () => this.backgroundTasks.getState().tasks, consume: (id, kinds) => this.backgroundTaskResults.consume(id, kinds) })
@@ -740,13 +757,18 @@ export class SessionRuntime {
         const current = (): boolean => !signal.aborted && !this.disposed && !this.taskEnded && this.active && this.activePlatformId === lease.platformId &&
           this.taskCoordinator.owns(lease) && this.embeds.get(lease.platformId)?.embed === embed && embed.getState().conversationId === lease.conversationId
         if (!current()) return 'stale'
-        if (!references?.length) return this.enqueueTaskResult(text, lease, signal, current, lease.taskId + ':' + lease.generation + ':' + stepId)
+        const dot = embed.isDotPage()
+        const step = dot ? this.taskCoordinator.current(lease.platformId)?.progress?.currentStep : null
+        if (dot && step?.id !== stepId) return 'stale'
+        const dotToolMessageId = step?.sourceMessageId
+        const sourceId = lease.taskId + ':' + lease.generation + ':' + stepId
+        if (!references?.length) return this.enqueueTaskResult(text, lease, signal, current, sourceId, { dotToolMessageId })
         if (!options.computerUseObservations) return 'failed'
         let attachments: Awaited<ReturnType<NonNullable<typeof options.computerUseObservations>['prepare']>>
         try { attachments = await options.computerUseObservations.prepare(references, lease) }
         catch { return signal.aborted || !this.taskCoordinator.owns(lease) ? 'stale' : 'failed' }
         return this.enqueueTaskObservation(text, lease, signal, attachments, references[0].id, () =>
-          current() && this.getComputerUseCapability(lease.platformId).enabled, lease.taskId + ':' + lease.generation + ':' + stepId)
+          current() && this.getComputerUseCapability(lease.platformId).enabled, sourceId, dotToolMessageId)
       },
       resultDelaySeconds: () => normalizeComputerResultDelay(this.toolPreferences().computerResultDelaySeconds),
       release: (references, lease) => options.computerUseObservations?.release(references, lease),
@@ -836,12 +858,14 @@ export class SessionRuntime {
               details.deliveryOutcome === 'busy' ? 'blocked' : details.reason === 'superseded' ? 'superseded' : 'failed')
         }
       },
-      sendRawToPage: async (text, context, commandResultConversationId, current) => {
-        // Bind Gemini command deliveries to their source chat so only their replies can trigger recovery.
+      sendRawToPage: async (text, context, commandResultConversationId, commandMessageId, current) => {
+        // Both adapters bind the delivery to its source chat. Dot also pins the request bubble.
         if (!context) {
           const platformId = this.activePlatformId
-          const rawOptions = platformId === 'gemini' && commandResultConversationId
-            ? { conversationId: commandResultConversationId, requireIdle: false, commandResult: true } : undefined
+          const dot = platformId === 'chatgpt' && this.embed.isDotPage()
+          const rawOptions = (platformId === 'gemini' || dot) && commandResultConversationId
+            ? { conversationId: commandResultConversationId, requireIdle: false, commandResult: true,
+                ...(dot ? { dotToolMessageId: commandMessageId } : {}) } : undefined
           const owner = { sessionId: this.id, platformId, conversationId: rawOptions?.conversationId ?? this.embed.getState().conversationId }
           return this.enqueueRawResult(text, owner, rawOptions)
         }
@@ -849,7 +873,7 @@ export class SessionRuntime {
         if (!eligible()) return 'stale'
         const operation = { context, abort: new AbortController() }; this.legacyToolSend = operation
         try { return await this.enqueueTaskResult(text, context, operation.abort.signal, eligible,
-          context.stepId + ':' + context.sourceMessageId, { commandResult: context.tool === 'command' }) }
+          context.stepId + ':' + context.sourceMessageId, { commandResult: context.tool === 'command', dotToolMessageId: context.sourceMessageId }) }
         finally { if (this.legacyToolSend === operation) this.legacyToolSend = null }
       },
       taskTools: {
@@ -877,7 +901,7 @@ export class SessionRuntime {
         if (endpoint !== undefined && endpoint !== this.portableSshReconnectEndpoint()) throw new Error('原 SSH 连接已切换，未读取文件。')
         return this.ssh.readFileForModel(path, hostId, limit, abort)
       }, fileReadingPlatform(this.activePlatform.id)?.id, 'default', portableRoot),
-      sendFilesToPage: (result, token, current, signal) => this.enqueueFileResult(result, token, current, signal),
+      sendFilesToPage: (result, token, current, signal, messageId) => this.enqueueFileResult(result, token, current, signal, messageId),
       executionAllowed: () => !this.stoppingTask && (this.targetAvailableForExecution()),
       reviewProtected: conversationId => this.conversationReview.protected(this.reviewOwner(this.activePlatformId, conversationId)),
       terminalModeEnabled: () => !this.disposed && this.embed.getInterceptorStatus().enabled,
@@ -1254,6 +1278,9 @@ export class SessionRuntime {
       },
       onUserStarted: (text, files, editToken, submission, scheduledRunId, userSkills, reviewToken) => {
         if (!isCurrent()) return undefined
+        if (platform.id === 'chatgpt' && entry.conversationId?.startsWith('dot:') && !entry.embed?.getInterceptorStatus().enabled) {
+          return this.focusChat.begin(platform.id, entry.conversationId, text, files)
+        }
         const controlsCurrent = !this.disposed && isActive() && (this.active || this.canRunConversationInBackground(platform.id))
         const automatic = scheduledRunId !== undefined || submission?.id.startsWith('user:scheduled:') === true
         const scheduled = this.scheduledSubmission
@@ -1368,11 +1395,20 @@ export class SessionRuntime {
         this.recordRecentToolInstruction('read_tool_prompt', call.conversationId, call.messageId, call.rawJson)
         this.toolPromptReads.receive(call)
       },
-      onAssistantMessage: (messageId, text, fallback) => {
+      onAssistantMessage: (messageId, text, fallback, dotReplyAnchor) => {
         if (!isCurrent()) return
+        if (platform.id === 'chatgpt' && entry.conversationId?.startsWith('dot:')) {
+          if (this.focusChat.settled(platform.id, messageId, text, { appendReply: true, anchorMessageId: dotReplyAnchor })) {
+            this.captureConversationMessage(platform.id, 'assistant', text, messageId)
+          }
+          return
+        }
         this.captureConversationMessage(platform.id, 'assistant', text, messageId)
         this.focusChat.settled(platform.id, messageId, text, fallback ? { fallback: true } : undefined)
         this.noteAutonomousReply(platform.id, messageId, 'response')
+      },
+      onDotReplySettled: messageId => {
+        if (isActive()) this.noteAutonomousReply(platform.id, messageId, 'response')
       },
       onReplyError: () => {
         if (!isCurrent()) return
@@ -1392,6 +1428,7 @@ export class SessionRuntime {
         const owner = this.reviewOwner(platform.id, entry.conversationId)
         const turn = this.conversationReview.turn(owner, token)
         if (!turn || !owner.conversationId) return
+        const resultOptions = { reviewToken: token, dotToolMessageId: messageId }
         const current = (): boolean => this.active && isActive() && entry.embed === embed && pageCurrent() &&
           entry.conversationId === owner.conversationId && this.conversationReview.turn(owner, token) === turn
         void this.conversationReview.reply(turn, messageId, text, {
@@ -1402,7 +1439,7 @@ export class SessionRuntime {
             this.focusChat.command(platform.id, request.messageId, true)
             return this.runner.enqueueReviewCommand(request, owner.conversationId!, {
               signal, current: owns, run,
-              send: body => this.enqueueTaskResult(body, owner, signal, owns, 'review-command:' + token + ':' + messageId, { reviewToken: token })
+              send: body => this.enqueueTaskResult(body, owner, signal, owns, 'review-command:' + token + ':' + messageId, resultOptions)
             })
           },
           finish: (answer, report) => {
@@ -1413,7 +1450,7 @@ export class SessionRuntime {
             embed.completeTask()
           },
           send: async (body, signal, owns) => {
-            const outcome = await this.enqueueTaskResult(body, owner, signal, owns, 'review:' + token + ':' + messageId, { reviewToken: token })
+            const outcome = await this.enqueueTaskResult(body, owner, signal, owns, 'review:' + token + ':' + messageId, resultOptions)
             return outcome === 'ok' ? 'sent' : outcome === 'unknown' || outcome === 'stuck' ? 'unknown' : 'failed'
           }
         }, command)
@@ -1538,7 +1575,8 @@ export class SessionRuntime {
           })}`
         )
         this.handleDetectedCommand(command)
-        this.focusChat.command(platform.id, command.messageId, command.live)
+        this.focusChat.command(platform.id, command.messageId, command.live,
+          platform.id === 'chatgpt' && entry.conversationId?.startsWith('dot:') === true)
       },
       onComputerRequest: request => {
         if (!isCurrent()) return false
@@ -2641,14 +2679,18 @@ export class SessionRuntime {
     } catch { /* Late receipts update display history only, never the current task. */ }
   }
 
-  private recordFocusScheduledReceipt(task: ScheduledTask, outcome: string): void {
+  private scheduledReceiptMessageId(task: ScheduledTask): string | undefined {
     try {
       const source = JSON.parse(task.sourceKey)
       if (Array.isArray(source) && source[0] === 'model' && source[1] === this.id && source[2] === task.owner.platformId &&
-        source[3] === task.owner.conversationId && typeof source[5] === 'string') {
-        this.focusChat.updateTool(task.owner.platformId, task.owner.conversationId, source[5], { delivery: focusToolDelivery(outcome) })
-      }
+        source[3] === task.owner.conversationId && source[4] === task.receiptSubmissionId &&
+        typeof source[5] === 'string' && source[5].length > 0 && source[5].length <= 512) return source[5]
     } catch { /* Legacy/UI-created plans do not carry a model tool-call association. */ }
+  }
+
+  private recordFocusScheduledReceipt(task: ScheduledTask, outcome: string): void {
+    const messageId = this.scheduledReceiptMessageId(task)
+    if (messageId) this.focusChat.updateTool(task.owner.platformId, task.owner.conversationId, messageId, { delivery: focusToolDelivery(outcome) })
   }
 
   async getFocusGeminiUsage(owner: FocusOwner, force: boolean): Promise<GeminiUsageResult | null> {
@@ -2674,8 +2716,10 @@ export class SessionRuntime {
     const savedMode = geminiModeKey ? this.options.store.getSetting(geminiModeKey) : null
     const knownMode = geminiModeKey && validGeminiComposerMode(savedMode) ? savedMode : undefined
     const embed = this.embed
+    const dotReplyAnchor = owner.platformId === 'chatgpt' && owner.conversationId?.startsWith('dot:')
+      ? this.focusChat.dotReplyAnchor(owner.conversationId, messageId => this.options.store.getExecution(messageId)) : undefined
     let page = await embed.readFocusSnapshot(knownMode && owner.conversationId
-      ? { conversationId: owner.conversationId, mode: knownMode } : undefined, owner.platformId === 'aistudio' && this.active)
+      ? { conversationId: owner.conversationId, mode: knownMode } : undefined, owner.platformId === 'aistudio' && this.active, dotReplyAnchor)
     if (!this.ownsFocus(owner)) return null
     if (this.active && owner.platformId === 'gemini' && owner.conversationId === null && page && embed.needsDefaultGeminiFocusMode(page)) {
       const outcome = await this.setFocusComposerMode({ ...owner, id: 'task', active: true }, true)
@@ -2748,6 +2792,7 @@ export class SessionRuntime {
       turns: sameTurns ? undefined : [...(inherited?.turns ?? []), ...this.continuity.visibleTurns(owner.platformId, owner.conversationId, focusTurns)],
       hiddenMessageIds: sameTurns ? undefined : this.focusChat.hiddenMessageIds(owner.platformId, owner.conversationId),
       smartReplies: page?.smartReplies ?? [],
+      dotChoice: page?.dotChoice,
       geminiProgress: page?.geminiProgress,
       composerModes: page?.composerModes ?? [],
       composerMode,
@@ -2756,7 +2801,7 @@ export class SessionRuntime {
       promptInjection: focusPromptInjectionState(owner.platformId,
         this.conversationTools.injectionLedger(owner.platformId, owner.conversationId), this.embed.getInterceptorStatus()),
       contextUsage,
-      ...(this.conversationReview?.protected(owner) ? { reviewActive: true, reviewWorking: this.conversationReview.working(owner) } : {}),
+      reviewWorking: this.conversationReview.working(owner),
       ...(this.reviewError?.ownerKey === focusOwnerKey(owner) ? { reviewError: this.reviewError.message } : {}),
       sendBlock: this.options.computerUseBlocked?.() ? '' : computerUseSendBlock(this.getComputerUseCapability(owner.platformId)),
       outboundQueue: this.focusOutboundQueueState(owner),
@@ -2960,7 +3005,7 @@ export class SessionRuntime {
   }
 
   private enqueueTaskResult(text: string, owner: AiOutboundOwner, signal: AbortSignal, current: () => boolean,
-    sourceId?: string, resultOptions?: { reviewToken?: string; commandResult?: boolean }): Promise<Exclude<TaskResultSendOutcome, 'failed'>> {
+    sourceId?: string, resultOptions?: { reviewToken?: string; commandResult?: boolean; dotToolMessageId?: string; dotBackgroundResult?: boolean }): Promise<Exclude<TaskResultSendOutcome, 'failed'>> {
     return this.queueSend<Exclude<TaskResultSendOutcome, 'failed'>>({
       kind: 'tool-result', owner, sourceId, text,
       execute: (queueSignal, item) => {
@@ -2968,6 +3013,8 @@ export class SessionRuntime {
         if (!embed || !current() || queueSignal.aborted) return Promise.resolve('stale')
         return embed.sendTaskResult(text, item.owner.conversationId ?? '', queueSignal, current, resultOptions)
       },
+      // Let the background monitor retry a busy page after the foreground result has a chance to send.
+      ...(resultOptions?.dotBackgroundResult ? { retryable: () => false } : {}),
       describeFailure: () => '发送结果可能已经提交，请先核对原始对话，再决定是否跳过队首消息。',
       cancelled: () => 'stale', signal,
       ...(sourceId ? { dedupeKey: `result:${owner.sessionId}:${owner.platformId}:${owner.conversationId}:${sourceId}` } : {})
@@ -2991,17 +3038,22 @@ export class SessionRuntime {
    */
   private enqueueUserTask(text: string, owner: AiOutboundOwner, options: { force?: boolean; runId?: string; scoped?: boolean; signal?: AbortSignal;
     kind?: AiOutboundKind; current: () => boolean; sourceId: string }): Promise<FocusSendOutcome> {
+    const dotScheduled = !!options.runId && owner.platformId === 'chatgpt' && owner.conversationId?.startsWith('dot:')
     return this.queueSend<FocusSendOutcome>({ kind: options.kind ?? (options.runId ? 'scheduled' : 'recovery'), owner, sourceId: options.sourceId, text,
       execute: async (signal, item) => {
         const embed = this.embeds.get(item.owner.platformId)?.embed
         if (!embed || signal.aborted) return 'unavailable'
         if (!options.current()) return 'cancelled'
-        if (options.runId) return embed.sendScheduledUser(text, item.owner.conversationId ?? '', options.runId, signal, options.current)
+        if (options.runId) {
+          const outcome = await embed.sendScheduledUser(text, item.owner.conversationId ?? '', options.runId, signal, options.current)
+          return dotScheduled && outcome === 'insert-failed' ? 'busy' : outcome
+        }
         return this.withFocusSending(() => options.scoped
           ? embed.sendScopedUserTask(text, signal, options.current)
           : embed.sendUserTask(text, options.force === true))
       },
-      retryable: outcome => outcome === 'busy' || outcome === 'no-composer' || outcome === 'insert-failed',
+      // The scheduler can preserve a known pre-send blockage as pending before its delivery deadline.
+      retryable: outcome => !dotScheduled && (outcome === 'busy' || outcome === 'no-composer' || outcome === 'insert-failed'),
       // Only a possibly-submitted message pauses the lane; known pre-submit failures go back to the caller.
       describeFailure: () => '消息可能已经提交，请先核对原始对话。',
       cancelled: () => 'cancelled', signal: options.signal,
@@ -3010,7 +3062,9 @@ export class SessionRuntime {
   }
 
   /** `rawOptions` is passed to `sendRaw` unchanged, so each caller keeps its own conversation/idle requirement. */
-  private enqueueRawResult(text: string, owner: AiOutboundOwner, rawOptions: { conversationId: string; requireIdle: boolean; commandResult?: boolean } | undefined,
+  private enqueueRawResult(text: string, owner: AiOutboundOwner, rawOptions: {
+    conversationId: string; requireIdle: boolean; commandResult?: boolean; dotToolMessageId?: string
+  } | undefined,
     signal?: AbortSignal, sourceId?: string): Promise<'ok' | 'busy' | 'stuck' | 'no-composer' | 'insert-failed' | 'unknown' | 'stale'> {
     return this.queueSend<'ok' | 'busy' | 'stuck' | 'no-composer' | 'insert-failed' | 'unknown' | 'stale'>({
       kind: 'auxiliary', owner, sourceId, text,
@@ -3030,20 +3084,21 @@ export class SessionRuntime {
   }
 
   private enqueueTaskObservation(text: string, owner: AiOutboundOwner, signal: AbortSignal, attachments: import('./file-access').PreparedAttachment[], imageId: string,
-    current: () => boolean, sourceId?: string): Promise<TaskResultSendOutcome> {
+    current: () => boolean, sourceId?: string, dotToolMessageId?: string): Promise<TaskResultSendOutcome> {
     return this.queueSend<TaskResultSendOutcome>({ kind: 'tool-result', owner, sourceId, text,
       attachments: attachments.map(file => ({ name: file.fileName, size: file.sizeBytes })),
       execute: (queueSignal, item) => {
         const embed = this.embeds.get(item.owner.platformId)?.embed
         if (!embed || !current() || queueSignal.aborted) return Promise.resolve('stale')
-        return embed.sendTaskObservation(text, item.owner.conversationId ?? '', queueSignal, attachments, imageId, current)
+        return embed.sendTaskObservation(text, item.owner.conversationId ?? '', queueSignal, attachments, imageId, current, dotToolMessageId)
       },
       describeFailure: () => '截图结果可能已经提交，请先核对原始对话。', cancelled: () => 'stale', signal,
       ...(sourceId ? { dedupeKey: `observation:${owner.sessionId}:${owner.platformId}:${owner.conversationId}:${sourceId}` } : {})
     }).completion
   }
 
-  private enqueueFileResult(result: import('./file-access').PreparedFileResult, token: string, current: () => boolean, signal: AbortSignal): Promise<FileSendOutcome> {
+  private enqueueFileResult(result: import('./file-access').PreparedFileResult, token: string, current: () => boolean, signal: AbortSignal,
+    messageId: string): Promise<FileSendOutcome> {
     const owner: AiOutboundOwner = { sessionId: this.id, platformId: this.activePlatformId, conversationId: this.embed.getState().conversationId }
     return this.queueSend<FileSendOutcome>({
       kind: 'tool-result', owner, sourceId: token, text: result.text,
@@ -3051,7 +3106,7 @@ export class SessionRuntime {
       execute: (queueSignal, item) => {
         const embed = this.embeds.get(item.owner.platformId)?.embed
         if (!embed || queueSignal.aborted || !current()) return Promise.resolve('cancelled')
-        return embed.sendFileResult(result, token, current, queueSignal)
+        return embed.sendFileResult(result, token, current, queueSignal, messageId)
       },
       describeFailure: () => '文件结果可能已经提交，请先核对原始对话，再决定是否跳过队首消息。',
       cancelled: () => 'cancelled', aborted: result => result === 'unknown' || result === 'stuck' || result === 'upload-failed' ? result : 'cancelled', signal,
@@ -3086,20 +3141,16 @@ export class SessionRuntime {
       !validFocusToolSkills(request.skills ?? []) ||
       !validFocusFiles(request.files ?? []) || (!request.text.trim() && !request.files?.length)) return 'invalid'
     const skills = [...(request.skills ?? [])]
+    if (request.platformId === 'chatgpt' && request.conversationId?.startsWith('dot:') && skills.some(id => !supportsDotFocusSkill(id))) return 'unavailable'
     const reviewing = skills.includes('git_review')
     this.reviewError = null
-    const protectedReview = this.conversationReview?.protected(request)
-    if (!reviewing && protectedReview && request.text.trim() === '结束审查' && !request.files?.length) {
-      this.conversationReview.end(request)
-      this.focusChat.stop(request.platformId)
-      const ended = await this.embed.endTask()
-      return ended.stopRequestAcknowledged ? 'ok' : 'unknown'
-    }
+    if (this.conversationReview.protected(request)) return 'busy'
+    const reviewFollowUp = !skills.length && !request.files?.length && this.conversationReview.isFollowUp(request, request.text)
     let review: ReviewTurn | null = null
     let reviewDirectory = ''
-    if (reviewing || protectedReview) {
-      if ((!reviewing && skills.length) || request.files?.length) return 'invalid'
-      if (this.runner.hasInFlightWork() || this.conversationReview.working(request)) return 'busy'
+    if (reviewing || reviewFollowUp) {
+      if (request.files?.length) return 'invalid'
+      if (this.runner.hasInFlightWork()) return 'busy'
       if (!this.embed.getInterceptorStatus().enabled) {
         this.reviewError = { ownerKey: focusOwnerKey(request), message: '请开启当前对话的终端模式，再发送 Git 审查消息。' }
         return 'invalid'
@@ -3172,6 +3223,7 @@ export class SessionRuntime {
           writeFocusDiagnostic(owner, { event: 'send-outcome', outcome })
           return outcome
         } catch {
+          if (review) this.conversationReview.sendFinished(review, 'upload-failed')
           writeFocusDiagnostic(owner, { event: 'send-outcome', outcome: 'upload-failed' })
           return 'upload-failed'
         } finally {
@@ -3349,6 +3401,14 @@ export class SessionRuntime {
     if (busyReason) {
       writeFocusDiagnostic(request, { event: 'smart-ui-outcome', action: request.kind, outcome: 'busy', stage: 'prepare', reason: busyReason })
       return 'busy'
+    }
+    if (request.conversationId.startsWith('dot:')) {
+      if (request.kind !== 'choose' || !this.embed.isDotPage()) return 'unavailable'
+      this.focusSending = true
+      try {
+        return await this.embed.actOnFocusUi({ ...request, token: randomUUID() }, details =>
+          writeFocusDiagnostic(request, { ...details, event: 'smart-ui-page', action: request.kind }))
+      } finally { this.focusSending = false }
     }
     const hidden = new Set(this.focusChat.hiddenMessageIds(request.platformId, request.conversationId))
     const messages = this.options.store.listConversationMessages(request.conversationId).filter(message => !hidden.has(message.id))
@@ -3814,15 +3874,17 @@ export class SessionRuntime {
   /** Display-only read: never restores tasks, issues tokens, observes the desktop or wakes execution. */
   getComputerOverlaySnapshot(): ComputerOverlaySnapshot | null {
     if (this.disposed || !this.active || !this.getComputerUseCapability().computerUseEnabled) return null
-    const conversationId = this.embed.getState().conversationId
-    if (!conversationId) return null
-    const task = this.options.store.latestAutonomousTask(this.id, this.activePlatformId, conversationId)
-    const lease = task && taskPresentationLease(task)
+    const task = this.taskCoordinator.latest(this.activePlatformId)
+    if (!task?.conversationId || task.conversationId !== this.embed.getState().conversationId) return null
     // A live completion stays visible briefly as a notice, then leaves the native window hidden.
     // Reading history cannot create this lifetime or renew it on each 500 ms refresh.
     // Chat, command and file tasks share progress; only the lifetime opened by a computer step may display.
-    if (!task || !lease || !this.computerOverlayLifetime.visible(task)) return null
-    return computerOverlaySnapshot(task, this.getTaskActivity(lease), this.runner.getAutomation().paused)
+    if (!this.computerOverlayLifetime.visible(task)) return null
+    const lease = taskPresentationLease(task)
+    let activity: TaskActivity | null = null
+    try { if (lease) activity = this.getTaskActivity(lease) }
+    catch { /* Optional action history and observation details must not hide live status. */ }
+    return computerOverlaySnapshot(task, activity, this.runner.getAutomation().paused)
   }
 
   private completeComputerTaskFromModel(platformId: string, messageId?: string, source?: import('../shared/types').TaskActionSource): boolean {
@@ -4325,7 +4387,7 @@ export class SessionRuntime {
         { sessionId: this.id, platformId: owner.platformId, conversationId: call.conversationId }, new AbortController().signal,
         () => !this.disposed && (this.active || this.canRunConversationInBackground(owner.platformId)) && sameConversationToolsOwner(owner, this.toolsOwner()) &&
           epoch === this.embeds.get(owner.platformId)?.embed?.getComputerUsePageEpoch() && this.lastSubmissions.get(owner.platformId) === call.sourceSubmissionId,
-        call.messageId + ':scheduled-refusal')
+        call.messageId + ':scheduled-refusal', call.conversationId.startsWith('dot:') ? { dotToolMessageId: call.messageId } : undefined)
         .then(outcome => observe?.({ delivery: focusToolDelivery(outcome) })).catch(() => observe?.({ delivery: 'unknown' }))
     }
     if (!this.toolPreferences().scheduledTasksEnabled) { refuse('当前对话已关闭定时任务工具，不要再输出 scheduled_task 请求。'); return }
@@ -4382,7 +4444,11 @@ export class SessionRuntime {
     try {
       if (!current()) return { outcome: 'cancelled' }
       if (run.kind === 'receipt') {
-        const outcome = await this.enqueueTaskResult(run.text, task.owner, controller.signal, current, task.id + ':' + run.id)
+        const dot = task.owner.platformId === 'chatgpt' && task.owner.conversationId?.startsWith('dot:')
+        const dotToolMessageId = dot ? this.scheduledReceiptMessageId(task) : undefined
+        if (dot && !dotToolMessageId) return { outcome: 'cancelled' }
+        const outcome = await this.enqueueTaskResult(run.text, task.owner, controller.signal, current, task.id + ':' + run.id,
+          dotToolMessageId ? { dotToolMessageId } : undefined)
         this.recordFocusScheduledReceipt(task, outcome)
         return { outcome }
       }

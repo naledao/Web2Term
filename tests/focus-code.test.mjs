@@ -42,11 +42,14 @@ class Element {
       part = part.trim()
       if (part === '*') return true
       if (part.startsWith('.')) return this.className.split(' ').includes(part.slice(1))
+      const presence = /^\[([\w-]+)\]$/.exec(part)
+      if (presence) return this.getAttribute(presence[1]) !== null
       const attribute = /^(\w+)?\[([\w-]+)="([^"]+)"\]$/.exec(part)
       if (attribute) return (!attribute[1] || this.matches(attribute[1])) && this.getAttribute(attribute[2]) === attribute[3]
       return this.tagName.toLowerCase() === part
     })
   }
+  closest(selector) { return this.matches(selector) ? this : this.parentElement?.closest(selector) || null }
   querySelectorAll(selector) { return this.children.flatMap(child => [...(child.matches(selector) ? [child] : []), ...child.querySelectorAll(selector)]) }
   querySelector(selector) { return this.querySelectorAll(selector)[0] || null }
 }
@@ -94,6 +97,17 @@ const render = markdown => renderToStaticMarkup(React.createElement(ReactMarkdow
 }, markdown))
 const java = 'public class MyJob implements Job {\n    @Override\n    public void execute(JobExecutionContext context) {\n        System.out.println("执行定时任务");\n    }\n}'
 const header = language => el('div', [el('span', [language]), el('button', ['复制代码']), el('button', ['自动换行'])])
+
+test('Dot collects the fitted completion line and its sibling native code card', () => {
+  const context = { ...extractionContext, PAGE: { dotChat: true, assistantReplySelectors: ['.message-text'] } }
+  context.replyRootOf = new Script('(' + initializer(source, 'replyRootOf') + ')').runInNewContext(context)
+  const readDot = new Script('(' + initializer(source, 'readReplyMarkdown') + ')').runInNewContext(context)
+  const code = 'Web2Term Dot attachment diagnostic sample.'
+  const row = el('article', [el('div', [el('div', ['【任务完成】'], { 'data-fitted-message-text': '' }),
+    el('div', [header('纯文本'), el('div', [el('code', [code], { 'data-language': 'plain text' })], { 'data-code-block-source': '' })],
+      { 'data-code-block': '' })], { class: 'message-text' })])
+  assert.equal(readDot(row), '【任务完成】\n\n```text\n' + code + '\n```')
+})
 
 test('a toolbar language label becomes the fence language and is not duplicated in prose or copied code', () => {
   const markdown = extract(el('article', [el('p', ['定义任务：']), el('div', [header('Java'), el('pre', [el('code', [java])])]), el('p', ['继续配置触发器。'])]))

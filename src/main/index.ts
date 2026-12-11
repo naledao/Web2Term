@@ -38,9 +38,10 @@ import { LINUX_AGENT_FILE_NAME, LinuxAgentDownloader } from './linux-agent-downl
 import { PortableZipDownloader } from './portable-zip-download'
 import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron'
 import {
+  CHATGPT_DOT_MENU_ID,
   EMBED_LOGIN_URL,
   IpcChannels,
-  isConversationId,
+  isSavedConversationId,
   terminalNotesOwnerKey
 } from '../shared/types'
 import { readGitDiff, readGitLog } from './git'
@@ -446,6 +447,7 @@ const COMPUTER_USE_OVERLAY_MARGIN = 24
 let computerUseOverlayWidth = COMPUTER_USE_OVERLAY_WIDTH
 let computerUseOverlayHeight = COMPUTER_USE_OVERLAY_HEIGHT
 let lastActiveComputerOverlaySnapshot: ComputerOverlaySnapshot | null = null
+let refreshComputerUseOverlay: (() => void) | null = null
 
 function positionComputerUseOverlay(window: BrowserWindow): void {
   if (!managerWindow || managerWindow.isDestroyed()) return
@@ -466,7 +468,7 @@ function positionComputerUseOverlay(window: BrowserWindow): void {
 function showComputerUseOverlay(): void {
   if (!computerUseOverlayWindow || computerUseOverlayWindow.isDestroyed()) return
   positionComputerUseOverlay(computerUseOverlayWindow)
-  computerUseOverlayWindow.showInactive()
+  if (!computerUseOverlayWindow.isVisible()) computerUseOverlayWindow.showInactive()
   computerUseOverlayWindow.setAlwaysOnTop(true, 'screen-saver')
   // A topmost fullscreen window created later (a PowerPoint slide show) stacks above us; showInactive
   // on an already visible window does not change z-order. moveTop re-asserts it without activation.
@@ -520,26 +522,36 @@ function createComputerUseOverlay(parent: BrowserWindow): void {
     clearInterval(refreshTimer)
     screen.removeListener('display-metrics-changed', reposition)
     screen.removeListener('display-removed', reposition)
-    if (computerUseOverlayWindow === window) computerUseOverlayWindow = null
+    if (computerUseOverlayWindow === window) {
+      computerUseOverlayWindow = null
+      refreshComputerUseOverlay = null
+    }
   })
   // Pull once via the narrow preload bridge; then push only changed display snapshots.
   let previousSnapshot = ''
+  let refreshFailed = false
   const refresh = (): void => {
-    if (window.isDestroyed() || window.webContents.isLoading()) return
+    if (window.isDestroyed() || window.webContents.isLoadingMainFrame()) return
+    let operation = 'read snapshot'
     try {
       const snapshot = readComputerOverlaySnapshot()
       const encoded = JSON.stringify(snapshot)
+      operation = 'publish snapshot'
+      if (encoded !== previousSnapshot) {
+        window.webContents.send(COMPUTER_OVERLAY_CHANGED, snapshot)
+        previousSnapshot = encoded
+      }
+      operation = 'update window visibility'
       if (snapshot) showComputerUseOverlay()
       else hideComputerUseOverlay()
-      if (encoded !== previousSnapshot) {
-        previousSnapshot = encoded
-        window.webContents.send(COMPUTER_OVERLAY_CHANGED, snapshot)
-      }
+      refreshFailed = false
     } catch {
-      previousSnapshot = ''
-      window.webContents.send(COMPUTER_OVERLAY_CHANGED, null)
+      if (!refreshFailed) console.warn(`[computer-overlay] failed to ${operation}`)
+      refreshFailed = true
     }
   }
+  refreshComputerUseOverlay = refresh
+  // Periodic refresh also expires the brief completion and emergency-stop notices.
   const refreshTimer = setInterval(refresh, 500)
   refreshTimer.unref()
   const reposition = (): void => { if (!window.isDestroyed()) positionComputerUseOverlay(window) }
@@ -548,8 +560,9 @@ function createComputerUseOverlay(parent: BrowserWindow): void {
   window.webContents.on('did-finish-load', () => { previousSnapshot = ''; refresh() })
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', event => event.preventDefault())
+  window.webContents.on('preload-error', () => console.warn('[computer-overlay] preload failed'))
+  window.webContents.on('render-process-gone', (_event, detail) => console.warn(`[computer-overlay] renderer exited: ${detail.reason}`))
   window.once('ready-to-show', refresh)
-  window.webContents.once('did-finish-load', refresh)
 
   const overlayUrl = rendererDevServerUrl ? `${rendererDevServerUrl.replace(/\/$/, '')}/overlay.html` : null
   const loaded = overlayUrl ? window.loadURL(overlayUrl) : window.loadFile(join(__dirname, '../renderer/overlay.html'))
@@ -1150,6 +1163,9 @@ function createSession(
     windowsHelper,
     computerUseBlocked: () => emergencyStop.isActive(),
     computerUseObservations: desktopObservations,
+    onComputerOverlayChanged: () => {
+      if (runtime?.id === currentSessionId && refreshComputerUseOverlay) queueMicrotask(refreshComputerUseOverlay)
+    },
     desktopCoordinator,
     registerComputerUseTools: tool => {
       const unregisterApps = windowsApps.register(tool)
@@ -1890,14 +1906,16 @@ function registerIpcHandlers(): void {
           settled = true
           resolve(value)
         }
-        const menu = Menu.buildFromTemplate(
-          CHAT_PLATFORMS.map((platform) => ({
-            label: platform.label,
-            type: 'radio' as const,
-            checked: platform.id === currentId,
-            click: () => settle(platform.id)
-          }))
-        )
+        const showDot = currentId === 'chatgpt' || currentId === CHATGPT_DOT_MENU_ID
+        const choices = CHAT_PLATFORMS.flatMap(({ id, label }) => id === 'chatgpt' && showDot
+          ? [{ id, label }, { id: CHATGPT_DOT_MENU_ID, label: 'ChatGPT Dot' }]
+          : [{ id, label }])
+        const menu = Menu.buildFromTemplate(choices.map(({ id, label }) => ({
+          label,
+          type: 'radio' as const,
+          checked: id === currentId,
+          click: () => settle(id)
+        })))
         menu.popup({ window: win, ...(anchor && Number.isFinite(anchor.x) && Number.isFinite(anchor.y) ? { x: Math.round(anchor.x), y: Math.round(anchor.y) } : {}), callback: () => settle(null) })
       })
   )
@@ -3032,7 +3050,7 @@ async function initializeApplication(): Promise<void> {
     })
     powerMonitor.on('resume', () => scheduledTasks?.wake())
 
-    const purged = conversationStore.purgeInvalidIds(isConversationId)
+    const purged = conversationStore.purgeInvalidIds(isSavedConversationId)
     if (purged > 0) console.info(`[db] removed ${purged} non-conversation row(s)`)
 
     const backendSettings = saveBackendSettings(conversationStore)

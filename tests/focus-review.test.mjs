@@ -109,7 +109,7 @@ test('repair patch validation refuses changed baselines and out-of-scope or newl
   await assert.rejects(applyReviewRepair(reader, baseline, patch, signal, failWrite), /本地改动|基线/)
 })
 
-test('the same conversation stays read-only until a confirmed repair turn grants one patch', async t => {
+test('review protection ends with the report and an explicit repair grants one patch', async t => {
   const { cwd, head, initial, git } = repository(t)
   const owner = { sessionId: 'workspace', platformId: 'gemini', conversationId: 'existing-chat' }
   const store = new Map()
@@ -186,6 +186,10 @@ test('the same conversation stays read-only until a confirmed repair turn grants
   assert.equal(observations.length, 0)
   assert.equal(git('status', '--porcelain'), '')
   assert.equal(service.working(owner), false)
+  assert.equal(service.protected(owner), false)
+  assert.equal(service.turn(owner, start.token), null)
+  assert.equal(await service.prepare(owner, '请用电脑操作观察记事本窗口', false, cwd), null)
+  assert.equal(await service.prepare(owner, '这是新的普通消息', false, cwd), null)
   const follow = await service.prepare(owner, 'F01 怎么修', false, cwd)
   assert.equal(follow.phase, 'question')
 
@@ -198,11 +202,24 @@ test('the same conversation stays read-only until a confirmed repair turn grants
   assert.equal(fix.phase, 'verification')
   assert.match(readFileSync(join(cwd, 'main.js'), 'utf8'), /helper\(2\)/)
   const guard = new ConversationReview({ getSetting: key => store.get(key), setSetting: () => {} }, owner.sessionId)
-  assert.equal(guard.protected(owner), true)
+  assert.equal(guard.protected(owner), false)
+  assert.equal(guard.isFollowUp(owner, 'F01 怎么修'), true)
+  assert.equal(await guard.prepare(owner, '请运行下一项普通任务', false, cwd), null)
   assert.equal(guard.turn(owner, fix.token), null)
   service.stop(owner)
   assert.equal(service.turn(owner, fix.token), null)
   assert.equal(git('rev-parse', 'HEAD'), head)
+})
+
+test('an unconfirmed review send releases its reservation and cannot grant late authority', async t => {
+  const { cwd, head } = repository(t)
+  const owner = { sessionId: 'workspace', platformId: 'chatgpt', conversationId: 'existing-chat' }
+  const service = new ConversationReview({ getSetting: () => null, setSetting: () => {} }, owner.sessionId)
+  const turn = await service.prepare(owner, head, true, cwd)
+  assert.equal(service.arm(turn), true)
+  service.sendFinished(turn, 'stuck')
+  assert.equal(service.protected(owner), false)
+  assert.equal(service.acknowledge(owner, turn.token, head), false)
 })
 
 test('review command arguments never grant general shell or repository access', async t => {

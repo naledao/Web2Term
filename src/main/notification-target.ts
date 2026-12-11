@@ -1,4 +1,4 @@
-import { isConversationId } from '../shared/types'
+import { isSavedConversationId } from '../shared/types'
 import { platformById } from '../shared/platforms'
 
 export interface NotificationTarget {
@@ -33,7 +33,7 @@ export function parseNotificationTarget(value: string, protocol: string): Notifi
     const platformId = url.searchParams.get('platform') ?? ''
     const conversationId = url.searchParams.get('conversation')
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(sessionId) ||
-      !platformById(platformId) || conversationId !== null && !isConversationId(conversationId)) return null
+      !platformById(platformId) || conversationId !== null && !isSavedConversationId(conversationId)) return null
     return { sessionId, platformId, conversationId }
   } catch { return null }
 }

@@ -22,7 +22,7 @@ const groups = [
     { id: 'account', label: '账号与同步', description: '管理 Web2Term 登录状态和服务连接。' }
   ] },
   { title: '连接与通知', sections: [
-    { id: 'devices', label: '远程设备', description: '查看账号下的设备，或将这台电脑加入远程终端。' },
+    { id: 'devices', label: '远程设备', description: '查看和管理同一 Web2Term 账号下的设备。' },
     { id: 'proxy', label: '网络代理', description: '为模型网页、Web2Term 服务、SSH 和更新下载分别设置代理。' },
     { id: 'loginImport', label: '网页登录导入', description: '网页登录受限时，可为指定平台导入已有登录状态。' },
     { id: 'mail', label: '邮件通知', description: '设置任务通知的收件地址，以及用于发送通知的 QQ 邮箱。' }
@@ -65,6 +65,7 @@ export default function SettingsDialog({ container, returnFocus, section, onSele
   const search = useRef<HTMLInputElement>(null)
   const compactNav = useRef<HTMLSelectElement>(null)
   const body = useRef<HTMLDivElement>(null)
+  const popup = useRef<HTMLDivElement>(null)
   const [query, setQuery] = useState('')
   const [destination, setDestination] = useState<Pick<SettingsSearchResult, 'section' | 'target'> | null>(null)
   const [visited, setVisited] = useState(() => new Set<SettingsSection>([section]))
@@ -145,8 +146,8 @@ export default function SettingsDialog({ container, returnFocus, section, onSele
       case 'account': return <AccountSection {...props} auth={auth} authError={authError}
         onRetryAuth={onRetryAuth} onLogin={onLogin} onLogout={onLogout} />
       case 'general': return <GeneralSection {...props} />
-      case 'devices': return <Web2termDevicesSettings auth={auth} authError={authError} active={section === id && !loadError}
-        onRetryAuth={onRetryAuth} onLogin={onLogin} report={reporters.devices} />
+      case 'devices': return <Web2termDevicesSettings auth={auth} authError={authError} active={section === id && !searching && !loadError}
+        onRetryAuth={onRetryAuth} onLogin={onLogin} report={reporters.devices} menuContainer={popup} />
       case 'proxy': return <ProxySection {...props} taskRunning={sessions.some(session => session.taskRunning)} />
       case 'loginImport': return <LoginImportSection report={reporters.loginImport} session={activeSession} />
       case 'mail': return <QqMailSettings report={reporters.mail} />
@@ -167,7 +168,7 @@ export default function SettingsDialog({ container, returnFocus, section, onSele
   }}>
     <Dialog.Portal container={container}>
       <Dialog.Backdrop className="preferences-backdrop" />
-      <Dialog.Popup className="preferences-dialog" finalFocus={returnFocus}
+      <Dialog.Popup ref={popup} className="preferences-dialog" finalFocus={returnFocus}
         initialFocus={() => tabs.current[section]?.offsetParent ? tabs.current[section] : compactNav.current}>
         <div className="preferences-dialog__header">
           <Dialog.Title><img src={brandIcon} alt="" />设置</Dialog.Title>

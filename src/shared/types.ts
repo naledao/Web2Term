@@ -506,6 +506,37 @@ export interface EmbedAuthState {
 
 /** Origin used to turn the sidebar's relative `href` values into absolute URLs. */
 export const CHATGPT_ORIGIN = 'https://chatgpt.com'
+export const CHATGPT_DOT_HOME = `${CHATGPT_ORIGIN}/dots`
+export const CHATGPT_DOT_MENU_ID = 'chatgpt-dot'
+export const CHATGPT_DOT_SURFACE = /^\/dots(?:\/|$)/.source
+export const CHATGPT_DOT_THREAD = /^\/dots\/(?!home(?:\/|$))([^/\\?#\s]+)\/?$/.source
+
+const dotThreadPath = new RegExp(CHATGPT_DOT_THREAD)
+const dotSurfacePath = new RegExp(CHATGPT_DOT_SURFACE)
+
+export function isChatgptDotUrl(url: string): boolean {
+  try {
+    const page = new URL(url)
+    return page.origin === CHATGPT_ORIGIN && dotSurfacePath.test(page.pathname)
+  } catch { return false }
+}
+
+/** Keep the opaque URL segment in a separate namespace from regular ChatGPT IDs. */
+export function chatgptDotConversationIdFromPath(pathname: string): string | null {
+  const segment = dotThreadPath.exec(pathname)?.[1]
+  if (!segment) return null
+  try {
+    const decoded = decodeURIComponent(segment)
+    if (decoded === 'home' || decoded === '.' || decoded === '..' || /[/\\?#\s\x00-\x1f\x7f]/.test(decoded)) return null
+    return `dot:${segment}`
+  } catch { return null }
+}
+
+export function chatgptDotConversationPath(id: string): string | null {
+  if (!id.startsWith('dot:')) return null
+  const pathname = `/dots/${id.slice(4)}`
+  return chatgptDotConversationIdFromPath(pathname) === id ? pathname : null
+}
 
 /**
  * Session partition for the embedded page.
@@ -530,7 +561,7 @@ export const EMBED_PARTITION = 'persist:chatgpt'
  * (tools/diag/gemini-dom-probe.js, 2026-09-29).
  *
  * WHY WIDENING THIS IS NOT COSMETIC. It is not only `conversationIdFromPath` that consults it:
- * `purgeInvalidIds(isConversationId)` runs at startup and DELETES rows that fail it, and the
+ * `purgeInvalidIds(isSavedConversationId)` runs at startup and DELETES rows that fail it, and the
  * sidebar scrape filters with it. A Gemini id rejected here would therefore have its stored
  * conversations removed on the next launch, and every scraped one silently dropped — which looks
  * like a broken sync rather than a validation rule.
@@ -555,8 +586,14 @@ export function isConversationId(value: string): boolean {
   return CONVERSATION_ID_RE.test(value) || DRIVE_ID_RE.test(value)
 }
 
+export function isSavedConversationId(value: string): boolean {
+  return isConversationId(value) || chatgptDotConversationPath(value) !== null
+}
+
 /** ChatGPT uses /c/<id> for ordinary chats and /g/<project-or-gpt>/c/<id> for nested chats. */
 export function chatgptConversationIdFromPath(pathname: string): string | null {
+  const dot = chatgptDotConversationIdFromPath(pathname)
+  if (dot) return dot
   const match = /^\/(?:g\/[^/?#]+\/)?c\/([^/?#]+)/.exec(pathname)
   if (!match) return null
   try {
@@ -577,6 +614,7 @@ export function conversationIdFromUrl(url: string): string | null {
   const host = parsed.hostname.toLowerCase()
   if (host !== 'chatgpt.com' && !host.endsWith('.chatgpt.com')) return null
 
+  if (dotSurfacePath.test(parsed.pathname) && parsed.origin !== CHATGPT_ORIGIN) return null
   return chatgptConversationIdFromPath(parsed.pathname)
 }
 
@@ -1459,6 +1497,9 @@ export interface InterceptorControl {
 
 /** Events reported by the injected page script (over the console bridge). */
 export interface InterceptorPageEvent {
+  /** A saved native Dot reply anchoring later bubbles from the same user turn. */
+  dotReplyAnchor?: string
+  dotTerminal?: boolean
   /** Complete JSON payload of a detected command or question. */
   rawJson?: string
   event:
@@ -1470,6 +1511,7 @@ export interface InterceptorPageEvent {
     | 'user-message'
     | 'user-image-capture'
     | 'assistant-message'
+    | 'dot-reply-settled'
     | 'assistant-reasoning'
     | 'focus-review-reply'
     | 'assistant-history-markdown'
@@ -1483,6 +1525,7 @@ export interface InterceptorPageEvent {
     | 'reply-error'
     | 'reply-rerun'
     | 'send-failed'
+    | 'dot-send-failed'
     | 'send-recovery'
     | 'end-task'
     | 'inject-failed'
@@ -1631,6 +1674,7 @@ export interface InterceptorPageEvent {
   composerKind?: string | null
   /** Content-free raw-send guard diagnostics. No draft text or toolbar labels. */
   composerTextLength?: number
+  dotDraftMismatchAt?: number
   attachmentRootFound?: boolean
   attachmentCards?: number
   attachmentInputFiles?: number

@@ -265,7 +265,13 @@ export async function sendPageFiles(
   token: string,
   isCurrent: () => boolean,
   signal: AbortSignal,
-  options: { caption?: string; allowNewConversation?: boolean; userText?: string; userSkills?: FocusToolSkill[]; computerResult?: { path: string; generation: number; commandResult?: boolean }; beforeSubmit?: () => void; background?: boolean; allowPendingConversation?: boolean; conversationIdAtPath?: (path: string) => string | null } = {}
+  options: {
+    caption?: string; allowNewConversation?: boolean; userText?: string; userSkills?: FocusToolSkill[]
+    computerResult?: { path: string; generation: number; commandResult?: boolean }
+    dotResult?: { path: string; epoch: string; generation: number; messageId: string; computer?: boolean }
+    beforeSubmit?: () => void; background?: boolean; allowPendingConversation?: boolean
+    conversationIdAtPath?: (path: string) => string | null
+  } = {}
 ): Promise<FileSendOutcome> {
   const debuggerApi = contents.debugger
   let attached = false
@@ -477,15 +483,17 @@ export async function sendPageFiles(
     if (!attachments.length) return finish('upload-failed', 'no-attachments')
     if (attachments.length && debuggerApi.isAttached()) return finish('upload-failed', 'debugger-already-attached')
     const fileInfo = attachments.map(({ fileName, mimeType, sizeBytes }) => ({ fileName, mimeType, sizeBytes }))
-    const begin = options.computerResult
-      ? await call('beginComputerFileSend', token, fileInfo, options.computerResult)
-      : options.userText !== undefined
-      ? await call('beginFocusFileSend', token, fileInfo, options.userText, new URL(ownerUrl).pathname, options.userSkills ?? [])
-      : await call('beginFileSend', token, fileInfo)
+    const begin = options.dotResult
+      ? await call('beginDotFileSend', token, fileInfo, options.dotResult)
+      : options.computerResult
+        ? await call('beginComputerFileSend', token, fileInfo, options.computerResult)
+        : options.userText !== undefined
+          ? await call('beginFocusFileSend', token, fileInfo, options.userText, new URL(ownerUrl).pathname, options.userSkills ?? [])
+          : await call('beginFileSend', token, fileInfo)
     log('begin-result', { result: begin ?? 'missing-handler' })
     if (begin !== 'ok' && begin !== 'resume') {
       try { log('page-diagnostics', diagnosticSnapshot(await call('attachmentDiagnostics', attachments.map(({ fileName, mimeType, sizeBytes }) => ({ fileName, mimeType, sizeBytes }))))) } catch { log('page-diagnostics-unavailable') }
-      return finish(begin === 'busy' || begin === 'no-composer' || begin === 'insert-failed' || begin === 'unsupported-file-type' ||
+      return finish(begin === 'cancelled' || begin === 'busy' || begin === 'no-composer' || begin === 'insert-failed' || begin === 'unsupported-file-type' ||
         begin === 'attachment-approval-required' ? begin : 'upload-failed', typeof begin === 'string' ? begin : 'missing-handler')
     }
     if (attachments.length) {

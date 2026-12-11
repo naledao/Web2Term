@@ -22,7 +22,7 @@ const entries: Record<SettingsSection, Entry[]> = {
     ['server', '服务器', '后端 服务地址 自定义']
   ],
   devices: [
-    ['device-list', '我的设备', '在线 离线 刷新 重命名'],
+    ['device-list', '我的设备', '在线 离线 已禁用 刷新 重命名 复制设备 ID'],
     ['local-terminal', '本机远程终端', 'Windows 设备'],
     ['linux', '添加 Linux 设备', 'agent 工具']
   ],

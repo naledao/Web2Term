@@ -40,6 +40,517 @@ function fixture(sessionId = 'workspace-1') {
   return { chat: new FocusChat(sessionId, store), store, rows }
 }
 
+test('Dot preserves each native reply and its source ID within the same turn', () => {
+  const { chat, store } = fixture()
+  const conversation = 'dot:fixture'
+  const files = [{ fileName: 'sample.txt', mimeType: 'text/plain', sizeBytes: 42 }]
+  chat.begin('chatgpt', conversation, '请读取测试附件', files)
+  chat.settled('chatgpt', 'dot-first', '我来读取附件。', { appendReply: true })
+
+  const restored = new FocusChat('workspace-1', store)
+  restored.context('chatgpt', conversation)
+  assert.equal(restored.settled('chatgpt', 'unrelated', '别的会话', { appendReply: true, anchorMessageId: 'other' }), false)
+  assert.equal(restored.settled('chatgpt', 'dot-second', '附件正文。', { appendReply: true, anchorMessageId: 'dot-first' }), true)
+  restored.refreshAnswer('chatgpt', conversation, 'dot-first', '已读取附件。')
+  const [turn] = restored.turns('chatgpt', conversation)
+  assert.deepEqual(clone(turn.userAttachments), files)
+  assert.deepEqual(clone(turn.segments.map(part => [part.cycle, part.sourceMessageId, part.answer])), [
+    [0, 'dot-first', '已读取附件。'],
+    [1, 'dot-second', '附件正文。']
+  ])
+})
+
+test('a Dot command and its result preserve the preceding reply bubble', () => {
+  const { chat } = fixture()
+  const conversation = 'dot:fixture'
+  chat.begin('chatgpt', conversation, '运行测试')
+  chat.settled('chatgpt', 'dot-progress', '我来检查。', { appendReply: true })
+  chat.command('chatgpt', 'dot-request', true, true)
+  chat.rawSent('chatgpt')
+  chat.settled('chatgpt', 'dot-final', '检查完成。', { appendReply: true })
+  const [turn] = chat.turns('chatgpt', conversation)
+  assert.equal(turn.executionCycles['dot-request'], 1)
+  assert.deepEqual(clone(turn.segments.map(part => [part.cycle, part.sourceMessageId, part.answer])), [
+    [0, 'dot-progress', '我来检查。'],
+    [1, 'dot-request', ''],
+    [2, 'dot-final', '检查完成。']
+  ])
+})
+
+test('Dot restores the answer after a previously saved empty completion line', () => {
+  const { chat, store } = fixture()
+  const conversation = 'dot:fixture'
+  const turnId = chat.begin('chatgpt', conversation, '请读文件')
+  chat.observeTool('chatgpt', conversation, 'tool-instructions', 'read_tool_prompt',
+    { title: '读取工具说明', request: 'read_files' }, turnId)
+  chat.rawSent('chatgpt')
+  chat.command('chatgpt', 'file-request', true, true)
+  chat.rawSent('chatgpt')
+  chat.settled('chatgpt', 'dot-marker', '【任务完成】', { appendReply: true })
+
+  const restored = new FocusChat('workspace-1', store)
+  const anchor = restored.dotReplyAnchor(conversation, () => null)
+  assert.deepEqual(clone(anchor), { conversationId: conversation, messageId: 'dot-marker', includeAnchor: true })
+  const answer = '```text\n附件正文。\n```'
+  assert.equal(restored.settled('chatgpt', 'dot-body', answer, { appendReply: true, anchorMessageId: anchor.messageId }), true)
+  const [turn] = restored.turns('chatgpt', conversation)
+  assert.deepEqual(clone(turn.executionIds), ['file-request'])
+  assert.equal(turn.toolCalls[0].sourceMessageId, 'tool-instructions')
+  assert.equal(turn.segments.at(-1).answer, answer)
+  assert.equal(restored.dotReplyAnchor(conversation, () => null).messageId, 'dot-body')
+})
+
+test('Dot recovers the reply to a delivered read_files request after restart', () => {
+  const { chat, store } = fixture()
+  const conversation = 'dot:fixture'
+  chat.begin('chatgpt', conversation, '请读文件')
+  chat.command('chatgpt', 'file-request', true, true)
+  chat.rawSent('chatgpt')
+  const restored = new FocusChat('workspace-1', store)
+  const execution = { conversationId: conversation, kind: 'read_files', deliveryStatus: 'sent', output: '【read_files 结果】\n已附上文件' }
+  assert.equal(restored.dotReplyAnchor(conversation, () => ({ ...execution, deliveryStatus: 'pending' })), undefined)
+  const anchor = restored.dotReplyAnchor(conversation, messageId => messageId === 'file-request' ? execution : null)
+  assert.deepEqual(clone(anchor), { conversationId: conversation, messageId: 'file-request', fileResult: '【read_files 结果】 已附上文件' })
+  assert.equal(restored.settled('chatgpt', 'dot-body', '附件正文。', { appendReply: true, anchorMessageId: anchor.messageId }), true)
+  assert.equal(restored.turns('chatgpt', conversation)[0].status, 'answered')
+})
+
+function dotPageSource(kind, name) {
+  const path = '../src/main/injected/send-interceptor.js'
+  const source = ts.createSourceFile(path, readFileSync(new URL(path, import.meta.url), 'utf8'), ts.ScriptTarget.ES2022, true)
+  function find(node) {
+    return node.kind === kind && node.name?.text === name ? node : ts.forEachChild(node, find)
+  }
+  return find(source).getText(source)
+}
+
+function dotReplyObserver({ recovery = null, scheduled = false, reviewToken, computerUseEnabled = false } = {}) {
+  const rows = [{ id: 'user', matches: selector => selector === '.self' }]
+  const events = []
+  const pending = { terminal: !recovery, userId: 'user', replies: new Map(), scheduled, reviewToken, ...recovery }
+  const state = { enabled: true, computerUseEnabled, taskActive: true, awaitingReplySince: 1000 }
+  let typing = false, now = 1000
+  const observe = new Script(`${dotPageSource(ts.SyntaxKind.FunctionDeclaration, 'observeDotReply')}\nobserveDotReply`).runInNewContext({
+    PAGE: { focus: { userTurnSelector: '.self' } }, dotReply: pending, dotSend: null, mailSourceSubmissionId: 'submission', state,
+    userSubmissionScope: 'test', dotComputerSerial: 0, lastLiveComputer: null,
+    Date: { now: () => now }, REPLY_SETTLE_MS: 800, scheduleCheck() {},
+    dotDocumentCurrent: () => true, isVisibleElement: () => true, queryAllMessages: () => rows,
+    dotUserRows: () => rows.filter(row => row.matches('.self')), messageIdOf: row => row?.id,
+    isAssistantTurn: row => !row.matches('.self'), replyRootOf: row => row.root, readReplyMarkdown: row => row.markdown,
+    dotTyping: () => typing, dotReplacingActivity: () => false, setReplyWaiting: since => { state.awaitingReplySince = since },
+    dotUserRowConfirmed: row => !!row.id, userTextOf: value => value || '', collapse: value => value.replace(/\s+/g, ' ').trim(),
+    dotToolRequest: (root, allowComputer) => root.request?.event === 'computer-request' && !allowComputer ? null : root.request,
+    dotReport: (event, _, data) => events.push({ event, ...data })
+  })
+  return { events, pending, observe, state, advance: ms => { now += ms }, setTyping: value => { typing = value },
+    appendUser: (id, innerText) => rows.push({ id, matches: selector => selector === '.self', querySelector: () => ({ innerText }) }),
+    append: (id, markdown, request) => rows.push({ id, markdown, matches: () => false, root: { innerText: markdown, request } }) }
+}
+
+test('ending a Dot task retires its reply and pending clarification without guessing a native control', () => {
+  const state = { enabled: true, taskActive: true, taskPromptGeneration: 3, awaitingReplySince: 1000,
+    pendingQuestion: { messageId: 'question' }, answerDraft: { text: '草稿' }, programmatic: true }
+  const globals = { state, onDotSurface: () => true, dotTyping: () => true, dotReplacingActivity: () => false,
+    pendingCommandFailure: null, failedCommandReply: null, fileSend: {}, settleTimer: null, focusReviewToken: null,
+    draftRejected: false, computerResultToken: 'pending-result', dotSend: {}, dotReply: { generation: 3 },
+    findStopButton: () => null, clickPrimaryWhileWaiting() { assert.fail('an unmeasured Dot control must not be clicked') },
+    setReplyWaiting: since => { state.awaitingReplySince = since }, resetTaskPrompt: generation => { state.taskPromptGeneration = generation },
+    dotDocumentScope: () => ({ path: '/dots/chat-a', generation: state.taskPromptGeneration }) }
+  const api = new Script(`({${dotPageSource(ts.SyntaxKind.MethodDeclaration, 'endTask')}})`).runInNewContext(globals)
+  assert.equal(api.endTask(2), false)
+  assert.equal(state.taskActive, true)
+  assert.equal(api.endTask(4), true)
+  assert.equal(state.taskPromptGeneration, 4)
+  assert.equal(state.awaitingReplySince, 0)
+  assert.equal(state.taskActive, false)
+  assert.equal(state.pendingQuestion, null)
+  assert.equal(state.answerDraft, null)
+  assert.equal(globals.fileSend, null)
+  assert.equal(globals.computerResultToken, null)
+  assert.equal(globals.dotSend.cancelled, true)
+  const f = dotReplyObserver({ recovery: { stopped: true } })
+  f.append('late', '迟到的工具请求')
+  f.observe()
+  assert.deepEqual(f.events, [])
+})
+
+test('cancelling an undispatched Dot send restores only its unchanged native draft', async () => {
+  const original = '用户的草稿'
+  const prepared = '提示词\u2063\u2063' + original
+  for (const edited of [false, true]) {
+    let resume, generation = 3, draft = prepared
+    const composer = {}
+    const observe = new Script(`${dotPageSource(ts.SyntaxKind.FunctionDeclaration, 'observeDotSend')}\nobserveDotSend`).runInNewContext({
+      dotSend: null, dotThread: () => true, dotUserRows: () => [], messageIdOf: row => row.id,
+      location: { pathname: '/dots/chat-a' }, computerPageEpoch: 'epoch', dotDocumentScope: () => ({ path: '/dots/chat-a', epoch: 'epoch', generation }),
+      dotDocumentCurrent: operation => operation.generation === generation, SEND_TIMEOUT_MS: 8000, SEND_CONFIRM_POLL_MS: 100,
+      getComposer: () => composer, composerMatches: (_composer, text) => draft === text,
+      insertText: (_composer, text) => { draft = text }, setTimeout: callback => { resume = callback }
+    })
+    const sending = observe(prepared, () => false, { nativeDraft: true, text: original })
+    generation++
+    if (edited) draft = '已编辑的草稿'
+    resume()
+    assert.equal(await sending, 'stale')
+    assert.equal(draft, edited ? '已编辑的草稿' : original)
+  }
+})
+
+test('Dot confirms a background result once when the composer escapes CLIXML and links its namespace', async () => {
+  const url = 'http://schemas.microsoft.com/powershell/2004/04'
+  const header = String.raw`【后台任务执行结果】
+退出码: 0
+日志: C:\logs\#run\stdout.log
+
+标准输出:
+W2T_DOT_BACKGROUND_OK
+
+错误输出:
+`
+  const payload = header + `#< CLIXML
+<Objs Version="1.1.0.1" xmlns="${url}"><Obj S="progress" RefId="0"><TN RefId="0"><T>System.Management.Automation.PSCustomObject</T><T>System.Object</T></TN><MS><I64 N="SourceId">1</I64><PR N="Record"><AV>Preparing modules for first use.</AV><AI>0</AI><Nil /><PI>-1</PI><PC>-1</PC><T>Completed</T><SR>-1</SR><SD> </SD></PR></MS></Obj></Objs>`
+  const formatted = header + String.raw`\#< CLIXML
+\<Objs Version="1.1.0.1" xmlns="[${url}](${url})">\<Obj S="progress" RefId="0">\<TN RefId="0">\<T>System.Management.Automation.PSCustomObject\</T>\<T>System.Object\</T>\</TN>\<MS>\<I64 N="SourceId">1\</I64>\<PR N="Record">\<AV>Preparing modules for first use.\</AV>\<AI>0\</AI>\<Nil />\<PI>-1\</PI>\<PC>-1\</PC>\<T>Completed\</T>\<SR>-1\</SR>\<SD> \</SD>\</PR>\</MS>\</Obj>\</Objs>`
+  let composer = { text: payload }, sent = 0, confirmed = 0, resume
+  const rows = []
+  const observe = new Script(`${dotPageSource(ts.SyntaxKind.FunctionDeclaration, 'dotResultTextMismatchAt')}
+${dotPageSource(ts.SyntaxKind.FunctionDeclaration, 'dotResultDraftMatches')}
+${dotPageSource(ts.SyntaxKind.FunctionDeclaration, 'observeDotSend')}\nobserveDotSend`).runInNewContext({
+    dotSend: null, dotThread: () => true, dotUserRows: () => rows, messageIdOf: row => row.id,
+    dotDocumentScope: () => ({}), dotDocumentCurrent: () => true, SEND_TIMEOUT_MS: 8000, SEND_CONFIRM_POLL_MS: 100,
+    getComposer: () => composer, composerMatches: (element, text) => element.text === text,
+    readComposer: element => element.text, collapse: text => (text || '').replace(/\s+/g, ' ').trim(),
+    dotUserRowConfirmed: row => !row.pending, confirmDotUserMessage: () => { confirmed++ },
+    setTimeout: callback => { resume = callback }
+  })
+  const advance = async () => { resume(); await Promise.resolve() }
+  const sending = observe(payload, editor => {
+    assert.equal(editor, composer)
+    sent++
+    return true
+  }, { backgroundReplyAnchor: 'background-command' })
+  composer = null
+  await advance()
+  composer = { text: formatted.replace(`(${url})`, `(${url}/changed)`) }
+  await advance()
+  await advance()
+  assert.equal(sent, 0)
+  composer = { text: formatted.replace('退出码: 0', '退出码: 1') }
+  await advance()
+  await advance()
+  assert.equal(sent, 0)
+  composer = { text: formatted.replace(String.raw`\#run`, '#run') }
+  await advance()
+  await advance()
+  assert.equal(sent, 0)
+  composer = { text: formatted }
+  await advance()
+  assert.equal(sent, 0)
+  await advance()
+  assert.equal(sent, 1)
+  composer.text = ''
+  const rendered = payload.replace(url, `\n\u200b${url}\u2060\n`)
+  const row = { id: 'background-result', pending: true, querySelector: () => ({ innerText: rendered }) }
+  rows.push(row)
+  await advance()
+  assert.equal(confirmed, 0)
+  row.pending = false
+  await advance()
+  assert.equal(await sending, 'ok')
+  assert.equal(sent, 1)
+  assert.equal(confirmed, 1)
+})
+
+test('Dot confirms a formatted computer result only in a new, settled user row for that step', async () => {
+  const stepId = 'd376594a-96df-4fa8-994e-3d077f167b11'
+  const payload = JSON.stringify({ type: 'computer_result', action: 'list_windows', directories: [String.raw`C:\workspace\notes`], step_id: stepId })
+  const rendered = payload.replaceAll('\\\\', '\\').replace('"step_id":', '"step_id":\n\u200b')
+  const composer = { text: payload }
+  const row = (id, text, pending = false) => ({ id, pending, querySelector: () => ({ innerText: text, textContent: text }) })
+  const rows = [row('older-result', rendered)]
+  let resume, dispatched = 0, confirmed = ''
+  const source = ['dotResultTextMismatchAt', 'dotResultDraftMatches', 'dotComputerResultReceipt', 'dotComputerResultVisible',
+    'dotComputerComposerCleared', 'observeDotSend'].map(name => dotPageSource(ts.SyntaxKind.FunctionDeclaration, name)).join('\n')
+  const observe = new Script(`${source}\nobserveDotSend`).runInNewContext({
+    dotSend: null, dotThread: () => true, dotUserRows: () => rows, messageIdOf: entry => entry.id,
+    dotDocumentScope: () => ({}), dotDocumentCurrent: () => true, SEND_TIMEOUT_MS: 8000, SEND_CONFIRM_POLL_MS: 100,
+    getComposer: () => composer, composerMatches: (element, text) => element.text === text,
+    readComposer: element => element.text, collapse: text => (text || '').replace(/\s+/g, ' ').trim(),
+    dotUserRowConfirmed: entry => !entry.pending, readReplyMarkdown: body => body.innerText,
+    confirmDotUserMessage: (_operation, entry) => { confirmed = entry.id },
+    setTimeout: callback => { resume = callback }
+  })
+  const advance = async () => { resume(); await Promise.resolve() }
+  const sending = observe(payload, () => { dispatched++; return true }, { text: payload, computerResult: true })
+  await advance()
+  assert.equal(dispatched, 1)
+
+  composer.text = '\u200b'
+  rows.push(row('wrong-step', rendered.replace(stepId, '597a800d-7f5e-467d-b1ad-13ea9d2491bd')))
+  const delivered = row('new-result', rendered, true)
+  rows.push(delivered)
+  await advance()
+  assert.equal(confirmed, '')
+
+  delivered.pending = false
+  await advance()
+  assert.equal(await sending, 'ok')
+  assert.equal(confirmed, 'new-result')
+  assert.equal(dispatched, 1)
+})
+
+test('Dot can read the verified link from the draft structure when rendered text contains decoration', () => {
+  const url = 'http://schemas.microsoft.com/powershell/2004/04'
+  const payload = `<Objs xmlns="${url}">`
+  const draft = { text: payload.replace(url, `🌐 ${url}`), querySelector: selector => selector === 'a[href]' ? {} : null }
+  let markdown = payload.replace(url, `[${url}](${url})`)
+  const matches = new Script(`${dotPageSource(ts.SyntaxKind.FunctionDeclaration, 'dotResultTextMismatchAt')}
+${dotPageSource(ts.SyntaxKind.FunctionDeclaration, 'dotResultDraftMatches')}\ndotResultDraftMatches`).runInNewContext({
+    readComposer: composer => composer.text,
+    collapse: text => (text || '').replace(/\s+/g, ' ').trim(),
+    readReplyMarkdown: (composer, useRoot) => {
+      assert.equal(composer, draft)
+      assert.equal(useRoot, true)
+      return markdown
+    }
+  })
+  assert.equal(matches(draft, payload), true)
+  markdown = markdown.replace(`(${url})`, `(${url}/changed)`)
+  assert.equal(matches(draft, payload), false)
+})
+
+test('Dot preserves a user-edited result draft even when normalized text still matches', async () => {
+  const payload = '【后台任务执行结果】\n退出码: 0'
+  const composer = { text: payload }
+  const operation = {}, events = []
+  let resume
+  const observe = new Script(`${dotPageSource(ts.SyntaxKind.FunctionDeclaration, 'dotResultTextMismatchAt')}
+${dotPageSource(ts.SyntaxKind.FunctionDeclaration, 'dotResultDraftMatches')}
+${dotPageSource(ts.SyntaxKind.FunctionDeclaration, 'observeDotSend')}\nobserveDotSend`).runInNewContext({
+    dotSend: null, dotThread: () => true, dotUserRows: () => [], dotDocumentScope: () => operation,
+    dotDocumentCurrent: () => true, SEND_TIMEOUT_MS: 8000, SEND_CONFIRM_POLL_MS: 100,
+    getComposer: () => composer, composerMatches: (element, text) => element.text === text,
+    dotReport: (_, _scope, data) => events.push(data.reason), setTimeout: callback => { resume = callback }
+  })
+  const sending = observe(payload, () => assert.fail('the edited draft must stay unsent'), { backgroundReplyAnchor: 'background-command' })
+  composer.text = payload.replace(': ', ':  ')
+  operation.edited = true
+  resume()
+  assert.equal(await sending, 'stuck')
+  assert.equal(composer.text, '【后台任务执行结果】\n退出码:  0')
+  assert.deepEqual(events, ['dot-draft-edited'])
+})
+
+test('a settled Dot answer without a completion marker clears the wait for the next scheduled turn', () => {
+  const f = dotReplyObserver()
+  f.setTyping(true)
+  f.append('answer', 'W2T_DOT_SCHEDULE_OK')
+  f.observe()
+  f.setTyping(false)
+  f.observe()
+  assert.equal(f.state.awaitingReplySince, 1000)
+  f.advance(800)
+  f.observe()
+  assert.equal(f.state.awaitingReplySince, 0)
+  assert.equal(f.state.taskActive, true)
+  assert.deepEqual(f.events.map(event => event.event), ['assistant-message'])
+})
+
+test('a plain Dot scheduled answer closes that run without claiming a successful goal', () => {
+  const f = dotReplyObserver({ scheduled: true })
+  f.append('answer', 'W2T_DOT_SCHEDULE_OK')
+  f.observe()
+  f.advance(800)
+  f.observe()
+  f.observe()
+  assert.equal(f.state.awaitingReplySince, 0)
+  assert.equal(f.state.taskActive, false)
+  assert.deepEqual(f.events.map(event => [event.event, event.completed]), [['assistant-message', undefined], ['task-finished', false]])
+})
+
+test('Dot routes settled Git requests only to the active review', () => {
+  const token = 'W2T_REVIEW_' + 'a'.repeat(32)
+  const f = dotReplyObserver({ reviewToken: token })
+  f.append('progress', '正在查看本次提交。')
+  f.append('query', '```json\n{"command":"git diff --stat"}\n```', {
+    event: 'command', data: { command: 'git diff --stat' }
+  })
+  f.setTyping(true)
+  f.observe()
+  f.advance(900)
+  f.setTyping(false)
+  f.observe()
+  assert.equal(f.events.length, 0)
+  f.advance(800)
+  f.observe()
+  f.observe()
+  assert.equal(f.pending.toolMessageId, 'query')
+  assert.equal(f.state.awaitingReplySince, 0)
+  assert.deepEqual(f.events.map(event => [event.event, event.reviewToken, event.messageId, event.command, event.sourceSubmissionId]),
+    [['focus-review-reply', token, 'query', 'git diff --stat', 'submission']])
+})
+
+test('Dot delivers a desktop request once, after the current native reply settles', () => {
+  const f = dotReplyObserver({ computerUseEnabled: true })
+  const rawJson = '{"type":"computer","action":"observe"}'
+  f.append('native-request', rawJson, { event: 'computer-request', data: { rawJson, computerOutcome: 'candidate', computerIssue: null } })
+  f.setTyping(true)
+  f.observe()
+  f.advance(800)
+  f.setTyping(false)
+  f.observe()
+  assert.equal(f.events.length, 0)
+  f.advance(800)
+  f.observe()
+  f.observe()
+  assert.equal(f.pending.toolMessageId, 'native-request')
+  assert.deepEqual(f.events.map(event => [event.event, event.messageId, event.sourceSubmissionId]),
+    [['computer-request', 'computer:test:dot:1', 'submission']])
+})
+
+test('Dot sends an explicit email request but leaves quoted examples as chat text', () => {
+  const parse = new Script(`${dotPageSource(ts.SyntaxKind.FunctionDeclaration, 'dotToolRequest')}\ndotToolRequest`).runInNewContext({
+    isVisibleElement: node => node.visible !== false, readVisibleReplyText: root => root.outsideCard || ''
+  })
+  const rawJson = JSON.stringify({ type: 'send_email', subject: 'Dot 测试', body: '仅测试一封。' })
+  const card = { querySelector: () => ({ textContent: rawJson }) }
+  const root = ({ quotedAncestor = false, quotes = [], cards = [], outsideCard } = {}) => ({
+    innerText: rawJson, outsideCard, closest: selector => selector.includes('blockquote') && quotedAncestor,
+    querySelectorAll: selector => selector === '[data-code-block]' ? cards : quotes
+  })
+
+  for (const reply of [root(), root({ cards: [card] }), root({ cards: [card], quotes: [{ textContent: rawJson, visible: false }] })]) {
+    assert.deepEqual(clone(parse(reply)), { event: 'mail-notification', data: { rawJson } })
+  }
+  for (const reply of [root({ quotedAncestor: true }), root({ quotes: [{ textContent: rawJson }] }),
+    root({ cards: [card], quotes: [{ textContent: rawJson }] }), root({ cards: [card], outsideCard: '下面是格式示例' })]) {
+    assert.equal(parse(reply), null)
+  }
+})
+
+test('Dot routes later background results without granting an unrelated or completed task tool authority', async () => {
+  const path = '/dots/chat-a', sourceId = 'background-command', deliveries = []
+  const state = { enabled: true, taskPromptGeneration: 3, awaitingReplySince: 1000 }
+  const currentReply = { terminal: true, toolMessageId: sourceId, userId: 'user-a' }
+  const context = { state, location: { pathname: path }, onDotSurface: () => true, dotThread: () => true,
+    getComposer: () => ({}), dotReply: currentReply, dotDocumentCurrent: () => true,
+    dotUserRows: () => [{ id: 'user-a' }], messageIdOf: row => row?.id, normalizeLineEndings: value => value,
+    submitDotText: (_composer, _text, options) => { deliveries.push(clone(options)); return Promise.resolve('ok') } }
+  const api = new Script(`({${dotPageSource(ts.SyntaxKind.MethodDeclaration, 'sendRaw')}})`).runInNewContext(context)
+  const options = { dotToolMessageId: sourceId, dotBackgroundResult: true, path, generation: 3 }
+  assert.equal(await api.sendRaw('created', null, options), 'ok')
+  currentReply.toolMessageId = 'unrelated-tool'
+  assert.equal(await api.sendRaw('finished', null, options), 'busy')
+  context.dotReply = null
+  state.awaitingReplySince = 0
+  assert.equal(await api.sendRaw('finished', null, { ...options, dotBackgroundResult: false }), 'stale')
+  assert.equal(await api.sendRaw('finished', null, { ...options, path: '/dots/other' }), 'stale')
+  assert.equal(await api.sendRaw('finished', null, options), 'ok')
+  assert.deepEqual(deliveries, [
+    { result: true, backgroundMessageId: sourceId }, { result: true, backgroundReplyAnchor: sourceId }
+  ])
+
+  const f = dotReplyObserver({ recovery: { backgroundReplyAnchor: sourceId } })
+  f.append('marker', '【任务完成】')
+  f.append('answer', '后台任务已退出。')
+  f.observe()
+  f.advance(800)
+  f.observe()
+  assert.equal(f.state.awaitingReplySince, 0)
+  assert.deepEqual(f.events.map(event => [event.event, event.dotReplyAnchor]), [['assistant-message', sourceId]])
+})
+
+test('Dot only returns review results to the request and token that own the current review', async () => {
+  const path = '/dots/chat-a', token = 'W2T_REVIEW_' + 'a'.repeat(32), deliveries = []
+  const currentReply = { terminal: true, toolMessageId: 'git-request', userId: 'user-a', reviewToken: token }
+  const context = { state: { enabled: true, taskPromptGeneration: 3, awaitingReplySince: 0 },
+    location: { pathname: path }, onDotSurface: () => true, dotThread: () => true,
+    getComposer: () => ({}), dotReply: currentReply, dotDocumentCurrent: () => true,
+    dotUserRows: () => [{ id: 'user-a' }], messageIdOf: row => row?.id, normalizeLineEndings: value => value,
+    submitDotText: (_composer, _text, options) => { deliveries.push(clone(options)); return Promise.resolve('ok') } }
+  const api = new Script(`({${dotPageSource(ts.SyntaxKind.MethodDeclaration, 'sendRaw')}})`).runInNewContext(context)
+  const options = { dotToolMessageId: 'git-request', path, generation: 3 }
+  assert.equal(await api.sendRaw('Git 结果', null, options), 'stale')
+  assert.equal(await api.sendRaw('Git 结果', null, { ...options, reviewToken: 'different-review' }), 'stale')
+  assert.equal(await api.sendRaw('Git 结果', null, { ...options, dotToolMessageId: 'unrelated-request', reviewToken: token }), 'stale')
+  assert.equal(await api.sendRaw('后台结果', null, { ...options, dotBackgroundResult: true }), 'busy')
+  assert.equal(await api.sendRaw('Git 结果', null, { ...options, reviewToken: token }), 'ok')
+  assert.deepEqual(deliveries, [{ result: true, reviewToken: token }])
+})
+
+test('Dot requires the desktop request ID and enabled desktop recognition for a text result', async () => {
+  const path = '/dots/chat-a', id = 'computer:test:dot:1', results = []
+  const state = { enabled: true, computerUseEnabled: true, taskPromptGeneration: 3, awaitingReplySince: 1000 }
+  const context = { state, location: { pathname: path }, onDotSurface: () => true, dotThread: () => true,
+    getComposer: () => ({}), dotReply: { terminal: true, userId: 'user-a', toolMessageId: 'native-request', computerRequestId: id },
+    dotDocumentCurrent: () => true, dotUserRows: () => [{ id: 'user-a' }], messageIdOf: row => row?.id, normalizeLineEndings: value => value,
+    submitDotText: (_composer, _text, options) => { results.push(clone(options)); return Promise.resolve('ok') } }
+  const api = new Script(`({${dotPageSource(ts.SyntaxKind.MethodDeclaration, 'sendRaw')}})`).runInNewContext(context)
+  const options = { dotToolMessageId: id, path, generation: 3 }
+  assert.equal(await api.sendRaw('观察结果', null, { ...options, dotToolMessageId: 'native-request' }), 'stale')
+  assert.equal(await api.sendRaw('观察结果', null, options), 'ok')
+  state.computerUseEnabled = false
+  assert.equal(await api.sendRaw('观察结果', null, options), 'stale')
+  assert.deepEqual(results, [{ result: true, computerResult: true }])
+})
+
+test('Dot history recovery crosses only the already delivered file caption', () => {
+  const recovery = { anchorId: 'file-request', fileResult: '【read_files 结果】 已附上文件' }
+  const f = dotReplyObserver({ recovery })
+  f.append('file-request', '请求文件')
+  f.appendUser('file-result', '【read_files 结果】\n已附上文件')
+  f.append('marker', '【任务完成】')
+  f.append('answer', '```text\n附件正文。\n```')
+  f.appendUser('next-user', '新一轮')
+  f.append('next-answer', '其他回复')
+  f.observe()
+  assert.deepEqual(f.events.map(event => [event.event, event.messageId]), [['assistant-message', 'answer']])
+
+  const mismatch = dotReplyObserver({ recovery })
+  mismatch.append('file-request', '请求文件')
+  mismatch.appendUser('unrelated-user', '另一条消息')
+  mismatch.append('unrelated-answer', '其他回复')
+  mismatch.observe()
+  assert.equal(mismatch.events.length, 0)
+})
+
+test('Dot waits for the body after a standalone completion line even if typing briefly stops', () => {
+  const f = dotReplyObserver()
+  f.append('marker', '【任务完成】')
+  f.observe()
+  assert.equal(f.events.length, 0)
+  assert.equal(f.pending.waitingForCompletionBody, true)
+
+  f.setTyping(true)
+  f.append('answer', '```text\n附件正文。\n```')
+  f.observe()
+  assert.equal(f.events.length, 1)
+  f.setTyping(false)
+  f.observe()
+  f.observe()
+  assert.deepEqual(f.events.map(event => [event.event, event.messageId]), [
+    ['assistant-message', 'answer'], ['task-finished', 'answer']
+  ])
+  assert.equal(f.pending.waitingForCompletionBody, false)
+})
+
+test('Dot handles a completion and its body in one scan, including a JSON example', () => {
+  const f = dotReplyObserver()
+  f.append('marker', '【任务完成】')
+  f.append('answer', '```json\n{"type":"read_files"}\n```', { event: 'read-files', data: {} })
+  f.observe()
+  assert.deepEqual(f.events.map(event => [event.event, event.messageId]), [
+    ['assistant-message', 'answer'], ['task-finished', 'answer']
+  ])
+
+  const combined = dotReplyObserver()
+  combined.append('answer', '**【任务完成】**\n\n附件正文。')
+  combined.observe()
+  assert.deepEqual(combined.events.map(event => [event.event, event.messageId]), [
+    ['assistant-message', 'answer'], ['task-finished', 'answer']
+  ])
+})
+
 test('skill references belong to one confirmed message and survive storage, edits and conversation switches', () => {
   const { chat, store } = fixture(), skills = ['scheduled_task', 'send_email']
   const id = chat.begin('chatgpt', 'chat-1', '激活说明\u2063\u2063创建计划并通知我', [], skills)

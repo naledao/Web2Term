@@ -163,7 +163,8 @@ export interface CommandRunnerDeps {
   onCommandDiagnostic?: (details: CommandDiagnostic) => void
   /** Push text into the composer and submit it without the system prompt. */
   sendRawToPage: (
-    text: string, task?: TaskToolContext, commandResultConversationId?: string, current?: () => boolean
+    text: string, task?: TaskToolContext, commandResultConversationId?: string, commandMessageId?: string,
+    current?: () => boolean
   ) => Promise<'ok' | 'busy' | 'stuck' | 'no-composer' | 'insert-failed' | 'unknown' | 'stale'>
   taskTools?: {
     current(context: TaskToolContext): boolean
@@ -176,7 +177,7 @@ export interface CommandRunnerDeps {
   portableFileRequestIssue?: (request: StoredFileReadRequest) => 'file-origin-unknown' | 'file-path-changed' | null
   filePlatform: () => FileReadingPlatform | null
   prepareFiles: (request: StoredFileReadRequest, signal: AbortSignal) => Promise<PreparedFileResult>
-  sendFilesToPage: (result: PreparedFileResult, token: string, current: () => boolean, signal: AbortSignal) => Promise<FileSendOutcome>
+  sendFilesToPage: (result: PreparedFileResult, token: string, current: () => boolean, signal: AbortSignal, messageId: string) => Promise<FileSendOutcome>
   /** Whether terminal mode is on. Off: commands are not detected and results are not sent back. */
   terminalModeEnabled?: () => boolean
   /**
@@ -553,7 +554,7 @@ export class CommandRunner {
     try {
       if (!this.taskEvent(record, { stage: 'sending' })) { this.clearTaskResults(); return 'stale' }
       let outcome: Awaited<ReturnType<CommandRunnerDeps['sendRawToPage']>>
-      try { outcome = await this.deps.sendRawToPage(text, record.taskContext, undefined, fileCurrent) } catch { outcome = 'unknown' }
+      try { outcome = await this.deps.sendRawToPage(text, record.taskContext, undefined, undefined, fileCurrent) } catch { outcome = 'unknown' }
       if (outcome === 'busy' || outcome === 'no-composer') {
         this.taskEvent(record, { stage: 'pending', message: '原结果已保存，等待页面空闲后仅重试交付，不重跑工具。' })
         if (record.kind === 'read_files') this.deps.store.setFileDeliveryStatus(record.messageId, 'pending')
@@ -1193,7 +1194,7 @@ export class CommandRunner {
       this.broadcastExecutions(record.conversationId)
       this.appendLine({ kind: 'notice', text: `正在向 ${platform.label} 上传 ${result.attachments.length} 个附件…` })
       if (!this.taskEvent(record, { stage: 'sending' })) return
-      const outcome = await this.deps.sendFilesToPage(result, token, current, controller.signal)
+      const outcome = await this.deps.sendFilesToPage(result, token, current, controller.signal, record.messageId)
       const pausedDelivery = outcome === 'cancelled' && this.automation.paused && !controller.signal.aborted && requestId === this.executionRequest
       const delivery = outcome === 'ok' ? 'sent' : outcome === 'unknown' || outcome === 'stuck' ? 'unknown' : pausedDelivery || outcome === 'busy' ? 'pending' : outcome === 'cancelled' ? 'cancelled' : 'failed'
       this.deps.store.setFileDeliveryStatus(record.messageId, delivery)
@@ -1453,7 +1454,7 @@ export class CommandRunner {
     const message = buildResultMessage(result, messageId.startsWith('rerun:') ? record.command : undefined, !!review)
     this.appendLine({ kind: 'notice', text: '正在发送...' })
     const outcome = review ? await review.send(message) : record.taskContext ? await this.deliverTaskText(record, message) :
-      await this.deps.sendRawToPage(message, undefined, messageId.startsWith('rerun:') ? undefined : conversationId)
+      await this.deps.sendRawToPage(message, undefined, messageId.startsWith('rerun:') ? undefined : conversationId, messageId)
     if (review) review.outcome = outcome
     this.diagnostic({ event: 'delivery', messageId, ownerConversationId: conversationId, deliveryOutcome: outcome })
     if (this.disposed) return

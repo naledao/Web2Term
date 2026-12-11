@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react'
 import type { ReactElement } from 'react'
 import type { LinuxAgentDownloadState } from '@shared/types'
+import SettingsIcon from './settings/SettingsIcon'
 import './LinuxAgentDownload.css'
 
 /** Download the web2term Linux tool from inside the client. */
-export default function LinuxAgentDownload({ compact = false }: { compact?: boolean }): ReactElement {
+export default function LinuxAgentDownload({ compact = false, inSettings = false }: { compact?: boolean; inSettings?: boolean }): ReactElement {
   const [state, setState] = useState<LinuxAgentDownloadState | null>(null)
 
   useEffect(() => {
@@ -27,15 +28,16 @@ export default function LinuxAgentDownload({ compact = false }: { compact?: bool
   return (
     <div className={compact ? 'linux-agent-download linux-agent-download--compact' : 'linux-agent-download'}>
       <div className="linux-agent-download__head">
-        <div className="linux-agent-download__info">
+        {!inSettings ? <div className="linux-agent-download__info">
           <strong>Linux 设备工具</strong>
-        </div>
+        </div> : null}
         <div className="linux-agent-download__actions">
           {phase === 'done' ? (
             <button type="button" className="settings-outline-btn" onClick={() => void window.api.revealLinuxAgentDownload()}>在文件夹中显示</button>
           ) : null}
           <button type="button" className="settings-outline-btn" disabled={phase === 'downloading'} onClick={start}>
-            {phase === 'downloading' ? `下载中 ${state?.percent ?? 0}%` : phase === 'done' ? '重新下载' : phase === 'error' ? '重试' : '下载'}
+            {inSettings ? <SettingsIcon name="download" /> : null}
+            {phase === 'downloading' ? `下载中 ${state?.percent ?? 0}%` : phase === 'done' ? '重新下载' : phase === 'error' ? '重试' : inSettings ? '下载 Linux 工具' : '下载'}
           </button>
         </div>
       </div>

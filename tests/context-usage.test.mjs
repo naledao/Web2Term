@@ -166,6 +166,7 @@ function embedFixture(fileSend = async () => 'ok') {
     ...reportGlobals, fileReadingPlatform: id => ({ id }), sendPageFiles: fileSend
   })
   const embed = Object.assign(new Embed(), { liveContents: () => contents, taskPromptGeneration: 1, computerPageEpoch: 'page-a',
+    interceptorOnDot: false, isDotPage: () => new URL(url).pathname.startsWith('/dots/'),
     platform: { id: 'chatgpt', page: { computerUseRequests: true }, homeUrl: 'https://chatgpt.com/', conversationIdFromPath: path => path.split('/').at(-1) },
     interceptor: { injectedCount: 0, pendingQuestion: null, taskStartedAt: null, taskFinishedAt: null },
     handlers: { onInterceptor() {}, onInjectionSent() {}, onPromptInjected() {} }, getInterceptorStatus: () => ({}), noteAttachmentTraffic() {} })
@@ -239,6 +240,45 @@ test('image/file results count only submitted captions and attachment metadata, 
   outcome = Error('upload IPC interrupted')
   await assert.rejects(f.embed.sendFileResult({ attachments }, 'files-c', () => true, signal))
   assert.equal(f.records.at(-1).state, 'unknown')
+})
+
+test('Dot file results carry the originating request and stop on a different submission', async () => {
+  let guard, options
+  const f = embedFixture(async (_contents, _platform, _files, _token, current, _signal, sendOptions) => {
+    guard = current
+    options = sendOptions
+    return 'ok'
+  })
+  f.navigate('https://chatgpt.com/dots/thread')
+  f.embed.interceptorOnDot = true
+  f.embed.interceptor.enabled = true
+  f.embed.dotTerminalSubmissionId = 'user:original:1'
+  const result = { text: '读取完成', attachments: [{ mimeType: 'text/plain' }] }
+  const signal = new AbortController().signal
+  assert.equal(await f.embed.sendFileResult(result, 'dot-files', () => true, signal), 'cancelled')
+  assert.equal(await f.embed.sendFileResult(result, 'dot-files', () => true, signal, 'dot-read-1'), 'ok')
+  assert.equal(f.records[0].characters, result.text.length)
+  assert.deepEqual(JSON.parse(JSON.stringify(options)), {
+    dotResult: { path: '/dots/thread', epoch: 'page-a', generation: 1, messageId: 'dot-read-1' },
+    caption: '读取完成'
+  })
+  assert.equal(guard(), true)
+  f.embed.dotTerminalSubmissionId = 'user:another:2'
+  assert.equal(guard(), false)
+})
+
+test('Dot tool prompt replies carry the originating message and preserve stale outcomes', async () => {
+  const f = embedFixture()
+  f.embed.interceptorOnDot = true
+  f.embed.platform.conversationIdFromPath = () => 'dot:thread'
+  f.navigate('https://chatgpt.com/dots/thread')
+  const signal = new AbortController().signal
+  assert.equal(await f.embed.sendTaskResult('工具说明', 'dot:thread', signal, () => true, { dotToolMessageId: 'prompt-a' }), 'ok')
+  assert.match(f.scripts.at(-1), /"dotToolMessageId":"prompt-a"/)
+  assert.match(f.scripts.at(-1), /"generation":1/)
+  f.setOutcome('stale')
+  assert.equal(await f.embed.sendTaskResult('旧工具说明', 'dot:thread', signal, () => true, { dotToolMessageId: 'prompt-a' }), 'stale')
+  assert.equal(f.records.length, 1)
 })
 
 test('confirmed sends use the prefix snapshot carried by that submission, without counting prepared or stale injections', () => {

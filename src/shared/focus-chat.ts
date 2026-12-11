@@ -353,6 +353,7 @@ export function validFocusReplyRetry(value: unknown): value is FocusReplyRetry {
   return Number.isSafeInteger(retry.refusals) && retry.refusals > 0 && Number.isSafeInteger(retry.delayMs) && retry.delayMs >= 0
 }
 export interface FocusPageSnapshot {
+  dotChoice?: import('./focus-smart-ui').FocusUiWidget
   path: string
   ready: boolean
   nativeDraft: boolean
@@ -373,7 +374,7 @@ export interface FocusPageSnapshot {
   modelSettingsReady?: boolean
 }
 export interface FocusChatState extends FocusOwner {
-  reviewActive?: boolean
+  dotChoice?: import('./focus-smart-ui').FocusUiWidget
   reviewWorking?: boolean
   reviewError?: string
   /** Persistent local compression boundaries, excluded from the model context. */

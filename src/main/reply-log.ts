@@ -23,8 +23,8 @@ export interface ReplyDiagnosticContext {
 
 const events = new Set([
   'installed', 'configured', 'sent', 'sent-raw', 'scan', 'reply-state', 'question',
-  'question-cleared', 'command', 'read-files', 'computer-request', 'parse-failed', 'task-finished', 'end-task', 'reply-watchdog',
-  'continue-generation', 'command-recovery', 'native-edit', 'gemini-refusal'
+  'question-cleared', 'command', 'read-files', 'tool-prompt-read', 'computer-request', 'parse-failed', 'task-finished', 'end-task', 'reply-watchdog',
+  'continue-generation', 'command-recovery', 'native-edit', 'gemini-refusal', 'dot-send-failed', 'focus-review-reply'
 ])
 const reasons = new Set([
   'no-turns', 'no-visible-turns', 'not-assistant-turn', 'no-key', 'already-handled', 'completed-reply-history', 'question-still-generating',
@@ -40,7 +40,8 @@ const reasons = new Set([
   'dsml-leak-detected', 'dsml-leak-edit-click', 'dsml-leak-send-click', 'dsml-leak-limit', 'dsml-leak-failed',
   'native-edit-draft', 'stopped-retry-detected', 'stopped-retry-edit-click', 'stopped-retry-send-click',
   'stopped-retry-limit', 'stopped-retry-failed', 'stopped-retry-abandoned', 'gemini-refusal-matched', 'gemini-refusal-send',
-  'failed-reply-retry', 'failed-reply-retry-missing', 'reply-error', 'reply-rerun'
+  'failed-reply-retry', 'failed-reply-retry-missing', 'reply-error', 'reply-rerun',
+  'dot-insert-failed', 'dot-editor-unavailable', 'dot-draft-mismatch', 'dot-draft-edited', 'dot-send-not-ready', 'dot-send-unconfirmed'
 ])
 
 function identifier(value: unknown): string | null {
@@ -80,7 +81,7 @@ export function replyDiagnosticMetadata(
     'selectedNodeTextLength', 'replyTextContentLength', 'visibleAssistantTurnCount', 'lastVisibleReplyTextLength',
     'lastVisibleReplyCodeBlockCount', 'visibleAnswerMarkerCount', 'visibleAnswerTextLength',
     'visibleAnswerCodeBlockCount', 'visibleCodeBlockCount', 'lastScanAgeMs', 'lastMutationAgeMs', 'attempt', 'parseErrorOffset', 'parseFailureToken',
-    'nativeEditWaitMs'
+    'nativeEditWaitMs', 'composerTextLength', 'dotDraftMismatchAt'
   ] as const) {
     const value = payload[key]
     if (Number.isSafeInteger(value) && Number(value) >= 0) details[key] = Number(value)

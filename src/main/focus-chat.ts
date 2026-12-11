@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { FocusTurn, FocusSegment, FocusPageSnapshot, FocusPart, FocusDelivery, FocusAttachmentInfo, FocusToolCall, FocusToolKind, FocusToolObserver, FocusToolUpdate } from '../shared/focus-chat'
 import type { GeminiFocusProgressReply } from '../shared/focus-chat'
-import type { CommandRecoveryState, InterceptorPageEvent } from '../shared/types'
+import type { CommandRecoveryState, ExecutionRecord, InterceptorPageEvent } from '../shared/types'
 import type { FocusToolSkill } from '../shared/focus-skills'
 import { cleanFocusAnswer, cleanFocusUserText, focusReplyParts, geminiProgressPart, mergeSettledFocusParts, settleFocusParts, supportsFocusView, validFocusToolCall } from '../shared/focus-chat'
 
@@ -19,6 +19,12 @@ interface Entry {
   lastSave: number
   /** The newest turn that was still working when this entry was restored, until the task shows it is alive. */
   resumable: string | null
+}
+export interface DotReplyRecovery {
+  conversationId: string
+  messageId: string
+  includeAnchor?: boolean
+  fileResult?: string
 }
 export class FocusChat {
   private readonly entries = new Map<string, Entry>()
@@ -254,12 +260,31 @@ export class FocusChat {
     if (changed) this.persist('gemini', entry, true)
   }
   settled(platformId: string, messageId: string, text: string, options?: {
-    fallback?: boolean; reviewReport?: import('../shared/focus-review').ReviewReport
-  }): void {
-    const current = this.live(platformId)
-    if (!current || current.turn.status === 'stopped') return
+    fallback?: boolean; reviewReport?: import('../shared/focus-review').ReviewReport; appendReply?: boolean; anchorMessageId?: string
+  }): boolean {
+    const active = this.entries.get(platformId)
+    const anchor = options?.anchorMessageId
+    const anchored = anchor && active?.turns.find(turn => !turn.supersededBy &&
+      turn.segments.some(segment => segment.sourceMessageId === anchor))
+    const current = anchor ? (active && anchored ? { entry: active, turn: anchored } : null) : this.live(platformId)
+    if (!current || (current.turn.status === 'stopped' &&
+      !(options?.appendReply && anchor && current.entry.resumable === current.turn.id))) return false
     const { entry, turn } = current
-    const segment = this.segment(entry, turn)
+    if (anchor && entry.resumable === turn.id) entry.resumable = null
+    let segment: FocusSegment
+    if (options?.appendReply) {
+      const existing = turn.segments.find(item => item.sourceMessageId === messageId)
+      const nextCycle = Math.max(entry.current === turn.id ? entry.cycle : 0,
+        Math.max(-1, ...turn.segments.map(item => item.cycle)) + 1)
+      segment = existing ?? { cycle: nextCycle,
+        sourceMessageId: null, parts: [], answer: '', settled: false }
+      if (!existing) {
+        turn.segments.push(segment)
+        if (entry.current === turn.id) entry.cycle = nextCycle
+      }
+    } else {
+      segment = this.segment(entry, turn)
+    }
     segment.sourceMessageId = messageId
     segment.parts = settleFocusParts(focusReplyParts(text, platformId, segment.parts))
     segment.answer = cleanFocusAnswer(text, platformId)
@@ -274,6 +299,7 @@ export class FocusChat {
     turn.updatedAt = Date.now()
     this.changed(entry, turn)
     this.persist(platformId, entry, true)
+    return true
   }
   /** Match an existing source even if Claude's disclosure or timestamp changed its text key. */
   claudeHistoryAnswerId(conversationId: string, messageId: string, text: string, statusTitle: string): string {
@@ -342,17 +368,21 @@ export class FocusChat {
     }
     if (changed) this.persist(platformId, entry, true)
   }
-  command(platformId: string, messageId: string, live: boolean): void {
+  command(platformId: string, messageId: string, live: boolean, appendReply = false): void {
     const current = live ? this.live(platformId) : null
     if (!current || current.turn.status === 'stopped') return
     const { entry, turn } = current
     if (!turn.executionIds.includes(messageId)) {
+      if (appendReply && turn.segments.some(item => item.cycle === entry.cycle && item.sourceMessageId !== null)) {
+        entry.cycle = Math.max(...turn.segments.map(item => item.cycle)) + 1
+      }
       turn.executionIds.push(messageId)
       turn.executionCycles[messageId] = entry.cycle
       turn.deliveries[messageId] = 'pending'
     }
     // A protocol response is represented by its execution, never rendered as prose.
-    const segment = this.segment(entry, turn)
+    const segment = (appendReply ? turn.segments.find(item => item.cycle === turn.executionCycles[messageId]) : undefined)
+      ?? this.segment(entry, turn)
     segment.sourceMessageId = messageId
     segment.answer = ''
     segment.settled = true
@@ -470,6 +500,26 @@ export class FocusChat {
     const entry = this.context(platformId, conversationId)
     this.persist(platformId, entry)
     return entry.turns.filter(turn => !turn.supersededBy)
+  }
+  dotReplyAnchor(conversationId: string, getExecution: (messageId: string) => ExecutionRecord | null): DotReplyRecovery | undefined {
+    const turn = this.turns('chatgpt', conversationId).at(-1)
+    const resumable = !!turn && this.entries.get('chatgpt')?.resumable === turn.id
+    if (!turn || (turn.status === 'stopped' && !resumable)) return undefined
+    const messageId = turn.segments.at(-1)?.sourceMessageId
+    if (messageId && turn.executionIds.includes(messageId)) {
+      const record = getExecution(messageId)
+      if (record?.conversationId === conversationId && record.kind === 'read_files' && record.deliveryStatus === 'sent' &&
+        record.output.startsWith('【read_files 结果】\n') && record.output.length <= 10_000) {
+        return { conversationId, messageId, fileResult: record.output.replace(/\s+/g, ' ').trim() }
+      }
+    }
+    // Older Dot turns may have saved the completion line as an empty answer.
+    const anchor = turn.segments.findLast(segment => {
+      const id = segment.sourceMessageId
+      return id && segment.settled && (segment.answer || turn.status === 'answered') && !turn.executionIds.includes(id) &&
+        !turn.toolCalls?.some(call => call.sourceMessageId === id)
+    })
+    if (anchor?.sourceMessageId) return { conversationId, messageId: anchor.sourceMessageId, includeAnchor: !anchor.answer }
   }
   flush(platformId?: string): void {
     for (const [id, entry] of this.entries) if (!platformId || platformId === id) this.persist(id, entry, true)

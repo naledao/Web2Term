@@ -1,4 +1,4 @@
-import { isConversationId } from './types'
+import { chatgptDotConversationIdFromPath, isConversationId } from './types'
 
 const QUESTION_CHAT_TARGETS = {
   deepseek: { origin: 'https://chat.deepseek.com', homePath: '/', label: 'DeepSeek' },
@@ -65,6 +65,8 @@ export function selectionQuestionConversation(platformId: string, raw: string): 
     const url = new URL(raw)
     if (url.origin !== selectionQuestionTarget(platformId).origin) return null
     if (platformId === 'chatgpt') {
+      const dotId = chatgptDotConversationIdFromPath(url.pathname)
+      if (dotId) return { id: dotId, path: url.pathname }
       const match = /^\/(?:g\/[^/?#]+\/)?c\/([^/?#]+)\/?$/.exec(url.pathname)
       if (!match) return null
       const id = decodeURIComponent(match[1])

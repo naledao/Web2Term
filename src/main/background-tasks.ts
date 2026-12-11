@@ -243,6 +243,11 @@ export class BackgroundTasks {
       ...(entry.task.startup ? { startup: { ...entry.task.startup } } : {}) })) }
   }
 
+  sourceMessageId(id: string, owner: BackgroundTaskOwner): string | undefined {
+    return [...this.entries.values()].find(entry => entry.task.id === id && entry.owner?.platformId === owner.platformId &&
+      entry.owner.conversationId === owner.conversationId && entry.owner.accountId === owner.accountId)?.messageId
+  }
+
   /** Serialize control and observation on the same target, including repeated clicks. */
   async stop(id: string): Promise<BackgroundTaskStopResult> {
     if (this.disposed) return { ok: false, message: '后台任务观察已关闭。' }

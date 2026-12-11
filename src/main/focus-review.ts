@@ -177,8 +177,7 @@ export class ConversationReview {
   }
 
   protected(owner: FocusOwner): boolean {
-    if (this.contexts.has(scope(owner))) return true
-    return [this.armed, this.active].some(turn => turn && sameAccount(turn.owner, owner) &&
+    return [this.armed, this.active].some(turn => turn && !turn.controller.signal.aborted && sameAccount(turn.owner, owner) &&
       (turn.owner.conversationId === null || turn.owner.conversationId === owner.conversationId))
   }
 
@@ -197,9 +196,17 @@ export class ConversationReview {
     this.store.setSetting(this.storageKey, JSON.stringify([...this.contexts.values()].reverse()))
   }
 
+  isFollowUp(owner: FocusOwner, text: string): boolean {
+    const report = this.contexts.get(scope(owner))?.report
+    if (!report) return false
+    if (reviewRepairIds(text) !== null) return true
+    const findingId = /^F\d{2}(?![A-Za-z0-9_])/i.exec(text.trimStart())?.[0].toUpperCase()
+    return !!findingId && report.findings.some(finding => finding.id === findingId)
+  }
+
   async prepare(owner: FocusOwner, text: string, selected: boolean, cwd: string): Promise<ReviewTurn | null> {
     const existing = this.contexts.get(scope(owner))
-    if (!selected && !existing) return null
+    if (!selected && !this.isFollowUp(owner, text)) return null
     const controller = new AbortController(), token = 'W2T_REVIEW_' + randomUUID().replaceAll('-', '')
     let context = existing, phase: ReviewTurn['phase'] = 'question', fix: ReviewTurn['fix']
     let instructions: string
@@ -259,13 +266,7 @@ export class ConversationReview {
   }
 
   sendFinished(turn: ReviewTurn, outcome: FocusSendOutcome): void {
-    if (this.armed === turn && !['ok', 'unknown', 'stuck'].includes(outcome)) this.armed = null
-  }
-
-  end(owner: FocusOwner): void {
-    this.stop(owner)
-    this.contexts.delete(scope(owner))
-    this.store.setSetting(this.storageKey, JSON.stringify([...this.contexts.values()].reverse()))
+    if (this.armed === turn && outcome !== 'ok') this.armed = null
   }
 
   stop(owner?: FocusOwner): void {
@@ -303,9 +304,8 @@ export class ConversationReview {
     const signal = controller.signal
     const finish = (answer: string, report?: ReviewReport): void => {
       if (!handlers.current()) return
-      if (report) handlers.finish(answer, report)
-      else handlers.finish(answer)
-      if (this.active === turn) this.active = null
+      try { handlers.finish(answer, report) }
+      finally { if (this.active === turn) this.active = null }
     }
     try {
       const parsed = reviewReply(text, turn.token)

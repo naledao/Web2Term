@@ -27,7 +27,7 @@ import { CHAT_PLATFORMS, isEphemeralConversation, platformById } from '@shared/p
 import { fileReadingPlatform } from '@shared/types'
 import FocusSkillIcon from './FocusSkillIcon'
 import FocusMessageSkills from './FocusMessageSkills'
-import { FOCUS_SKILLS, focusSkillQuery, validFocusToolSkills, focusSkillUnavailable } from '@shared/focus-skills'
+import { FOCUS_SKILLS, focusSkillQuery, validFocusToolSkills, focusSkillUnavailable, supportsDotFocusSkill } from '@shared/focus-skills'
 import { FOCUS_DRAFT_PREFIX, FOCUS_SKILLS_PREFIX } from '@shared/focus-drafts'
 import { readFocusDraft, writeFocusDraft } from '../focus-drafts'
 import type { FocusSkillId, FocusToolSkill } from '@shared/focus-skills'
@@ -65,6 +65,7 @@ import './FocusChatView.css'
 
 interface Props {
   owner: FocusOwner
+  dotChat: boolean
   viewConversationId?: string | null
   theme: AppTheme
   visible: boolean
@@ -685,14 +686,14 @@ function EditableUser({ text, children, editable, open, disabled, block, onBlock
 }
 
 function FocusChatView(props: Props): JSX.Element {
-  const { owner, visible, theme, messages, messagesReady } = props
+  const { owner, dotChat, visible, theme, messages, messagesReady } = props
   const ownerKey = focusOwnerKey(owner)
   // UI state follows the continuous chat; API calls retain the physical page owner.
   const viewOwner = { ...owner, conversationId: props.viewConversationId ?? owner.conversationId }
   const viewOwnerKey = focusOwnerKey(viewOwner)
-  const modelLabel = focusPlatformLabel(owner.platformId)
+  const modelLabel = dotChat ? 'Dot' : focusPlatformLabel(owner.platformId)
   const currentPlatform = platformById(owner.platformId)
-  const modelSettingsKind = currentPlatform?.page.focus?.modelSettings?.kind
+  const modelSettingsKind = dotChat ? undefined : currentPlatform?.page.focus?.modelSettings?.kind
   const modelIcon = FOCUS_ICONS[owner.platformId]
   const [state, setState] = useState<FocusChatState | null>(null)
   const [draft, setDraft] = useState(() => readDraft(viewOwner))
@@ -716,6 +717,7 @@ function FocusChatView(props: Props): JSX.Element {
     : null
   const accountHandoffSupported = compactionSupported && supportsPlatformAccounts(owner.platformId)
   const matchingSkills = FOCUS_SKILLS.filter(skill => skillQuery?.ids.includes(skill.id) &&
+    (!dotChat || supportsDotFocusSkill(skill.id)) &&
     (compactionSupported || (skill.id !== 'compact' && skill.id !== 'task_handoff')) &&
     (accountHandoffSupported || skill.id !== 'account_handoff'))
   const activeSkill = matchingSkills[Math.min(skillIndex, Math.max(0, matchingSkills.length - 1))]
@@ -789,10 +791,10 @@ function FocusChatView(props: Props): JSX.Element {
     update()
     return () => { listeners.delete(update); if (!listeners.size) fileDraftListeners.delete(viewOwnerKey) }
   }, [viewOwnerKey])
-  const attachmentsUnavailable = owner.platformId === 'aistudio' && !fileReadingPlatform(owner.platformId)
+  const attachmentRestriction = owner.platformId === 'aistudio' && !fileReadingPlatform(owner.platformId) ? 'AI Studio 暂不支持附件' : ''
   const addFiles = (incoming: File[]): void => {
     if (!incoming.length || sendLock.current) return
-    if (attachmentsUnavailable) { setError('AI Studio 暂不支持附件'); return }
+    if (attachmentRestriction) { setError(attachmentRestriction); return }
     const current = filesRef.current
     if (current.length + incoming.length > FOCUS_MAX_FILES) { setError('每条消息最多添加 3 个附件。'); return }
     if (incoming.some(file => !file.size || file.size > FOCUS_MAX_FILE_BYTES)) { setError('附件不能为空，单个附件不能超过 20 MB。'); return }
@@ -867,7 +869,11 @@ function FocusChatView(props: Props): JSX.Element {
   const sendFailure = state?.sendFailure
   const replyError = state?.replyError
   const working = !sendFailure && (props.needsAnswer || state?.waiting === true || state?.generating === 'active' || lastTurn?.status === 'working')
-  const nativeGenerating = state?.generating === 'active'
+  const nativeGenerating = !dotChat && state?.generating === 'active'
+  const dotChoice = dotChat ? state?.dotChoice : undefined
+  const dotNeedsChoice = !!dotChoice && !dotChoice.disabled
+  const dotRunning = dotChat && !dotNeedsChoice && !props.taskPaused && !props.needsAnswer && !sendFailure && !replyError && (working || props.taskRunning)
+  const hasDraft = !!draft.trim() || draftFiles.length > 0
   const ready = state?.ready === true
   const composerModes = state?.composerModes ?? []
   const isGemini = owner.platformId === 'gemini'
@@ -886,7 +892,7 @@ function FocusChatView(props: Props): JSX.Element {
     draftFiles.length ? 'Git 审查请只发送提交修订号。' : '' :
     selectedSkills.length ? skillModeUnavailable || selectedSkills.map(id => focusSkillUnavailable(id, toolState)).find(Boolean) || '' : ''
   const sendBlock = selectedUnavailable || (selectedSkills.includes('computer') ? state?.sendBlock || '' : '')
-  const modelSettingsBlocked = working || props.taskRunning || stopping || changingMode !== null || !!editingId || !ready || compaction.blocked
+  const modelSettingsBlocked = !modelSettingsKind || working || props.taskRunning || stopping || changingMode !== null || !!editingId || !ready || compaction.blocked
   const activity = {
     question: props.needsAnswer && (props.taskRunning || working),
     editing: !!editingId,
@@ -898,9 +904,9 @@ function FocusChatView(props: Props): JSX.Element {
     answering: working
   }
   const accountBlock = operationBlock({ ...activity, queue: !!state?.outboundQueue?.pending }, '切换账号')
-  const newChatHardDisabled = props.newChatDisabled || settingPending !== null
+  const newChatHardDisabled = dotChat || props.newChatDisabled || settingPending !== null
   const newChatBlock = newChatHardDisabled ? null : operationBlock(activity, '新建对话')
-  const modelBlock = !ready || changingMode !== null || settingPending !== null ? null : operationBlock(activity, '调整模型设置')
+  const modelBlock = !modelSettingsKind || !ready || changingMode !== null || settingPending !== null ? null : operationBlock(activity, '调整模型设置')
   const modeHardDisabled = !ready || !!sendFailure || settingPending !== null || (isGemini && (geminiModeLocked || !!state?.nativeDraft))
   const modeBlockedByTask = props.taskRunning && (isGemini || isAiStudio || working)
   const modeBlock = modeHardDisabled ? null : operationBlock({
@@ -977,7 +983,13 @@ function FocusChatView(props: Props): JSX.Element {
     finally { sendLock.current = false; settingBusy.current = false; if (alive.current) setSettingPending(null) }
   }, [ownerKey, modelSettingsBlocked, visible])
   useEffect(() => {
-    if (!modelSettingsKind || !visible || modelSettingsBlocked || sendLock.current) return
+    if (!modelSettingsKind) {
+      modelReadAttempted.current = false
+      modelReadAttempts.current = 0
+      setSettingError('')
+      return
+    }
+    if (!visible || modelSettingsBlocked || sendLock.current) return
     const settings = state?.modelSettings
     if (geminiMode && geminiReadMode.current !== geminiMode) {
       geminiReadMode.current = geminiMode
@@ -1047,7 +1059,8 @@ function FocusChatView(props: Props): JSX.Element {
   const richAnswers = useMemo(() => new Map((state?.smartReplies ?? []).map(reply => [reply.sourceMessageId, reply.answer])), [state?.smartReplies])
   const geminiProgressByReply = useMemo(() => new Map((state?.geminiProgress ?? []).map(reply => [reply.sourceMessageId, reply.progress])), [state?.geminiProgress])
   const actOnUi = useCallback(async (action: FocusUiAction): Promise<FocusSendOutcome> => {
-    if (sendLock.current || working || editingId || !ready || state?.nativeDraft) return 'busy'
+    if (sendLock.current || (working && (!dotNeedsChoice || action.sourceMessageId !== dotChoice?.sourceMessageId)) ||
+      editingId || !ready || state?.nativeDraft) return 'busy'
     sendLock.current = true; setSending(true); readEpoch.current++
     try {
       const result = await window.api.actOnFocusUi({ ...owner, ...action })
@@ -1058,10 +1071,11 @@ function FocusChatView(props: Props): JSX.Element {
       }
       return result
     } finally { sendLock.current = false; if (alive.current) setSending(false) }
-  }, [ownerKey, working, editingId, ready, state?.nativeDraft])
-  const smartUiContext = useMemo(() => ({ disabled: working || sending || stopping || !!editingId || !ready || !!state?.nativeDraft,
-    liveSources: new Set((state?.smartReplies ?? []).map(reply => reply.sourceMessageId)), act: actOnUi, onOriginal: props.onOriginal }),
-  [working, sending, stopping, editingId, ready, state?.nativeDraft, state?.smartReplies, actOnUi, props.onOriginal])
+  }, [ownerKey, working, editingId, ready, state?.nativeDraft, dotNeedsChoice, dotChoice?.sourceMessageId])
+  const smartUiContext = useMemo(() => ({ disabled: (working && !dotNeedsChoice) || sending || stopping || !!editingId || !ready || !!state?.nativeDraft,
+    liveSources: new Set([...(state?.smartReplies ?? []).map(reply => reply.sourceMessageId), ...(dotChoice ? [dotChoice.sourceMessageId] : [])]),
+    act: actOnUi, onOriginal: props.onOriginal }),
+  [working, sending, stopping, editingId, ready, state?.nativeDraft, state?.smartReplies, actOnUi, props.onOriginal, dotNeedsChoice, dotChoice?.sourceMessageId])
   const citationContext = useMemo(() => ({ owner, ownerKey, visible, containerRef: citationRoot, onOriginal: props.onOriginal }),
     [ownerKey, visible, props.onOriginal])
   const setDraftText = (text: string): void => {
@@ -1258,7 +1272,7 @@ function FocusChatView(props: Props): JSX.Element {
     const outboundText = alias ?? text
     const submittedSkills: FocusToolSkill[] = alias === null ? [...selectedSkills] : ['git_review']
     const sourceFiles = filesRef.current
-    if ((!text.trim() && !sourceFiles.length) || sendLock.current || editingId || props.needsAnswer || sendFailure || !ready || state?.nativeDraft || sendBlock || compaction.blocked || state?.reviewWorking) return
+    if ((!text.trim() && !sourceFiles.length) || sendLock.current || editingId || props.needsAnswer || dotNeedsChoice || sendFailure || !ready || state?.nativeDraft || sendBlock || compaction.blocked || state?.reviewWorking) return
     if (submittedSkills.includes('git_review')) {
       try { reviewRevisions(outboundText) }
       catch (error) { setError(error instanceof Error ? error.message : '请输入提交修订号。'); return }
@@ -1456,7 +1470,8 @@ function FocusChatView(props: Props): JSX.Element {
           const deliveryPending = blockWorking && (proc.executions.some(record => record.status === 'done' && deliveryOf(record) === 'pending') ||
             proc.toolCalls.some(call => call.status === 'done' && call.delivery === 'pending'))
           const label = blockSendBlocked ? '消息发送失败 · 等待重试' : blockRecovery ? (blockWorking ? '正在修正指令…' : '指令未执行 · 等待处理') : pending ? '等待你确认下一步' : running ? '正在执行命令…' : toolRunning ? '正在调用工具…' : deliveryPending ? '正在回传执行结果…' :
-            isLastBlock && turn.status === 'stopped' ? '已停止 · 已有内容保留' : blockWorking ? '正在处理…' : '已回复'
+            isLastBlock && turn.status === 'stopped' ? '已停止 · 已有内容保留' : blockWorking ?
+              dotNeedsChoice && turn === lastTurn ? '等待你的选择' : '正在处理…' : '已回复'
           const statusIcon = blockSendBlocked ? '!' : blockWorking ? '' : isLastBlock && turn.status === 'blocked' ? '!' : isLastBlock && turn.status === 'stopped' ? '○' : '✓'
           const suffix = blockIndex === 0 ? '' : ':' + blockIndex
           const liveCycle = blockWorking ? turn.segments.at(-1) : undefined
@@ -1544,7 +1559,7 @@ function FocusChatView(props: Props): JSX.Element {
         temporaryConversation={!!currentPlatform && isEphemeralConversation(currentPlatform, owner.conversationId)}
         block={accountBlock}
         onSelect={props.onAccountSelect} onAdd={props.onAccountAdd} onRemove={props.onAccountRemove} onSetQuota={props.onAccountSetQuota} /> : null}
-      <button type="button" className="focus-chat__new-chat" aria-label="新建对话" title={newChatBlock?.message ?? '新建对话'}
+      {!dotChat ? <button type="button" className="focus-chat__new-chat" aria-label="新建对话" title={newChatBlock?.message ?? '新建对话'}
         disabled={newChatHardDisabled} aria-disabled={newChatBlock ? true : undefined}
         onClick={() => {
           if (newChatBlock) showStageBlock(newChatBlock, 'new-chat')
@@ -1554,7 +1569,7 @@ function FocusChatView(props: Props): JSX.Element {
           <path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
           <path d="M18.375 2.625a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4Z" />
         </svg>
-      </button>
+      </button> : null}
       {owner.platformId === 'deepseek' ? <dl className="focus-chat__model-info" aria-label="DeepSeek 固定模型信息" title="DeepSeek 网页端不提供模型和思考强度切换，此处固定显示。">
         <dt>当前模型</dt><dd className="focus-chat__model-name">DeepSeek-V4.1-Flash-1017</dd>
         <dt>思考强度</dt><dd>high</dd>
@@ -1570,7 +1585,7 @@ function FocusChatView(props: Props): JSX.Element {
     </header>
     <div className="focus-chat__transcript" ref={transcriptRef}>
       {transcript}
-      <SelectionAsk owner={owner} root={transcriptRef} />
+      {!dotChat && <SelectionAsk owner={owner} root={transcriptRef} />}
     </div>
     <div className="focus-chat__bottom">
       <OperationBlockNotice placement="focus" notice={activeBottomBlock}
@@ -1627,7 +1642,7 @@ function FocusChatView(props: Props): JSX.Element {
           <button type="button" onClick={props.onOriginal}>查看原始视图</button>
         </div>
       </div> : null}
-      {settingError ? <div className="focus-chat__error" role="alert">{settingError}<button type="button" onClick={props.onOriginal}>查看原始视图</button></div> : null}
+      {modelSettingsKind && settingError ? <div className="focus-chat__error" role="alert">{settingError}<button type="button" onClick={props.onOriginal}>查看原始视图</button></div> : null}
       {state?.reviewError ? <div className="focus-chat__error" role="alert">{state.reviewError}</div> :
         error ? <div className="focus-chat__error" role="alert">{error}<button type="button" onClick={props.onOriginal}>查看原始视图</button></div> : null}
       <FocusCompaction owner={owner} visible={visible} state={compaction.state} pending={compaction.pending}
@@ -1704,6 +1719,7 @@ function FocusChatView(props: Props): JSX.Element {
       </Dialog.Root> : null}
       {queueTrayVisible ? <OutboundQueueTray queue={outboundQueue!} collapsed={queueCollapsed} onToggle={toggleQueue}
         onCancelActive={cancelActiveQueued} onEdit={item => void pullQueued(item, 'edit')} onDelete={item => void pullQueued(item, 'discard')} /> : null}
+      {dotChoice ? <FocusSmartUi key={dotChoice.sourceMessageId + ':' + dotChoice.signature} data={dotChoice} /> : null}
       <form className={'focus-composer' + (queueTrayVisible ? ' has-queue' : '')} onSubmit={event => void submit(event)}>
         {skillsOpen ? <div className="focus-skills" id={'focus-skills-' + owner.sessionId} role="listbox" aria-label="选择技能">
           <div className="focus-skills__label">技能 · ↑↓ 选择 · Enter 确定 · Esc 关闭</div>
@@ -1732,7 +1748,7 @@ function FocusChatView(props: Props): JSX.Element {
             <button type="button" disabled={sending} aria-label={'移除附件 ' + item.file.name} onClick={() => removeFile(item.id)}>×</button>
           </div>)}</div> : null}
         <textarea ref={composerInput} value={draft} disabled={!!editingId || compaction.blocked} maxLength={20000} rows={2} aria-label="消息"
-          placeholder={reviewSelected ? '输入一个或多个 Git 提交 SHA…' : state?.reviewActive ? '追问审查结果，或输入「修复 F01」…' :
+          placeholder={reviewSelected ? '输入一个或多个 Git 提交 SHA…' :
             queueTrayVisible ? '继续输入，新消息会排在队列后按顺序发送… 输入 // 选择技能' :
             (owner.platformId === 'gemini' && owner.conversationId ? '接着提问…' :
               geminiMode === 'chat' ? '给 Gemini 发消息…' : geminiMode === 'task' ? '描述任务…' : '描述你想完成的任务…') + ' 输入 // 选择技能'}
@@ -1782,17 +1798,22 @@ function FocusChatView(props: Props): JSX.Element {
           }} />
         <input ref={fileInput} type="file" multiple hidden onChange={event => { addFiles([...event.currentTarget.files ?? []]); event.currentTarget.value = '' }} />
         <div className="focus-composer__tools"><div className="focus-composer__left">
-          <button type="button" className="focus-composer__attachment" disabled={attachmentsUnavailable || sending || !!editingId || changingMode !== null || settingPending !== null || compaction.blocked} onClick={() => fileInput.current?.click()} title={attachmentsUnavailable ? 'AI Studio 暂不支持附件' : '添加附件，也可直接粘贴截图或文件'}>＋ 附件</button>
+          <button type="button" className="focus-composer__attachment" disabled={!!attachmentRestriction || sending || !!editingId || changingMode !== null || settingPending !== null || compaction.blocked} onClick={() => fileInput.current?.click()} title={attachmentRestriction || '添加附件，也可直接粘贴截图或文件'}>＋ 附件</button>
           {owner.platformId === 'deepseek' || owner.platformId === 'gemini' || owner.platformId === 'aistudio' ? <FocusComposerModes platformId={owner.platformId} modes={composerModes}
             lockedMode={geminiModeLocked ? geminiMode : undefined}
             disabled={modeChangeBlocked} pending={changingMode} block={modeBlock}
             onBlocked={content => setBottomBlock({ content, target: 'mode', owner: viewOwnerKey })}
             onChange={(id, active) => { void changeMode(id, active) }} /> : null}
-        </div><span>{modelLabel}</span>
+        </div><span role={dotChat ? 'status' : undefined}>{dotNeedsChoice ? '等待你的选择' : dotRunning ? '运行中' : modelLabel}</span>
           {nativeGenerating || stopping || state?.reviewWorking ? <button type="button" className="focus-composer__send" disabled={stopping || sending || !ready} onClick={() => void stop()} aria-label={state?.reviewWorking ? '停止 Git 审查' : '停止生成'}>{stopping ? <ComposerPendingIcon /> : <svg className="focus-composer__stop-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><rect x="3" y="3" width="10" height="10" rx="0.5" fill="currentColor" /></svg>}</button> :
-            <button type="submit" className="focus-composer__send" disabled={sending || props.needsAnswer || !!sendFailure || changingMode !== null || settingPending !== null || !!editingId || !ready || !!state?.nativeDraft || !!sendBlock || compaction.blocked || skillsOpen || (!!state?.outboundQueue?.blocked) || (!draft.trim() && !draftFiles.length)} aria-label="发送消息" title={state?.outboundQueue?.blockedReason || sendBlock || undefined}>{sending ? <ComposerPendingIcon /> : '↑'}</button>}
+            <button type="submit" className="focus-composer__send" data-running={dotRunning && !hasDraft ? true : undefined}
+              disabled={sending || props.needsAnswer || dotNeedsChoice || !!sendFailure || changingMode !== null || settingPending !== null || !!editingId || !ready || !!state?.nativeDraft || !!sendBlock || compaction.blocked || skillsOpen || !!state?.outboundQueue?.blocked || !hasDraft}
+              aria-label={sending ? '正在发送' : dotRunning && !hasDraft ? '运行中' : '发送消息'}
+              title={state?.outboundQueue?.blockedReason || sendBlock || (dotRunning && !hasDraft ? '运行中' : undefined)}>
+              {sending || (dotRunning && !hasDraft) ? <ComposerPendingIcon /> : '↑'}
+            </button>}
         </div>
-      </form><p className="focus-composer__hint">Enter 发送 · Shift+Enter 换行{lastEditableQueued ? ' · ↑ 编辑排队的消息' : ''}{state?.reviewActive ? ' · 输入「结束审查」退出审查' : ''}</p>
+      </form><p className="focus-composer__hint">Enter 发送 · Shift+Enter 换行{lastEditableQueued ? ' · ↑ 编辑排队的消息' : ''}</p>
     </div>
     </FocusFilePreviewProvider></section></FocusSmartUiContext.Provider></FocusCitationContext.Provider>
 }

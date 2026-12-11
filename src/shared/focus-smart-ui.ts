@@ -8,7 +8,7 @@ export interface FocusUiGroup { label: string; disabled: boolean; options: Focus
  * as top-level `label`/`options`; `parseFocusUi` folds them into `groups`.
  */
 export interface FocusUiWidget {
-  version: 1 | 2
+  version: 1 | 2 | 3
   sourceMessageId: string
   index: number
   signature: string
@@ -53,6 +53,15 @@ const validOptions = (options: unknown): options is FocusUiOption[] => Array.isA
   !options.some(option => !option || !text(option.value, 500) || !option.value || !text(option.label, 3000) || !option.label ||
     !text(option.title, 500) || !text(option.description, 3000) || typeof option.selected !== 'boolean' || typeof option.disabled !== 'boolean') &&
   new Set(options.map(option => option.value)).size === options.length && options.filter(option => option.selected).length <= 1
+export function validDotFocusChoice(value: unknown): value is FocusUiWidget {
+  const item = value as FocusUiWidget | null
+  return !!item && item.version === 3 && item.index === 0 && validFocusUiAction({ ...item, kind: 'choose', selectedValue: '', optionValue: '0' }) &&
+    item.title === '' && text(item.description, 3000) && typeof item.disabled === 'boolean' &&
+    Array.isArray(item.buttons) && item.buttons.length === 0 && Array.isArray(item.groups) && item.groups.length === 1 &&
+    !!item.groups[0] && item.groups[0].label === '' && item.groups[0].disabled === item.disabled && validOptions(item.groups[0].options) &&
+    item.groups[0].options.every((option, index) => option.value === String(index) && text(option.label, 500)) &&
+    item.disabled === item.groups[0].options.every(option => option.disabled)
+}
 export function parseFocusUi(json: string): FocusUiWidget | null {
   if (json.length > 100000) return null
   try {

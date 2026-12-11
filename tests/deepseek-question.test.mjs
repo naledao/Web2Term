@@ -160,6 +160,7 @@ function controllerFixture(local = savedContext(), { platformId = 'deepseek', dr
   const chats = [], snapshots = [], diagnostics = [], instances = [], states = []
   const dependencies = {
     'node:crypto': { randomUUID }, '../shared/deepseek-question': shared,
+    '../shared/types': types,
     './question-chat-page': {
       questionPageCall: (webContents, source) => webContents.executeJavaScript(source),
       writeQuestionLog(event, details) { diagnostics.push({ event, details }); return '' }
@@ -686,6 +687,20 @@ test('changing the ChatGPT source while local history loads prevents a late side
     fixture.resolve(); await flush()
     assert.equal(fixture.chats.length, 0)
     assert.equal(fixture.snapshots.length, 0)
+  } finally { fixture.controller.destroy() }
+})
+
+test('Dot rejects selection submissions from both the original page and focus view', async () => {
+  const draft = { ...chatgptSelection, sourcePath: '/dots/profile~thread' }
+  const fixture = controllerFixture(null, { platformId: 'chatgpt', draft, id: 'dot:profile~thread' })
+  try {
+    fixture.enter(); await flush()
+    assert.ok(fixture.statuses.some(status => status.includes('Dot 未开启选区追问')))
+    const { sourcePath: _path, ...focusDraft } = draft
+    assert.match(await fixture.controller.askFromFocus(focusDraft), /Dot 未开启选区追问/)
+    assert.equal(fixture.readCalls(), 0)
+    assert.equal(fixture.snapshots.length, 0)
+    assert.equal(fixture.chats.length, 0)
   } finally { fixture.controller.destroy() }
 })
 
