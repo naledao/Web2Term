@@ -1162,6 +1162,26 @@ test('native draft-card scope and card-linked filename tooltips remain supported
   assert.equal(app.status().namesSeen, false, 'an unreferenced tooltip must not stand in for a removed card')
 })
 
+test('Gemini targets the closed upload menu for current and legacy button labels', () => {
+  for (const label of ['Upload & tools', '上传和工具', 'Upload files']) {
+    const app = fixture(requestedFiles, platformExports.GEMINI_PAGE, 'div', '', '/app')
+    app.controller.releaseFileSend(token)
+    const trigger = element('button', { 'aria-label': label, 'aria-haspopup': 'menu', 'aria-expanded': 'false' })
+    trigger.getBoundingClientRect = () => ({ left: 36, top: 1036, width: 40, height: 40 })
+    app.document.elementFromPoint = (x, y) => x === 56 && y === 1056 ? trigger : null
+    app.root.replaceChildren(app.composer, trigger, app.send)
+    assert.equal(app.controller.beginFileSend(token, requestedFiles), 'ok')
+    const click = app.controller.openFileChooser(token)
+    assert.equal(click.kind, 'menu', label)
+    assert.equal(click.status, 'waiting')
+    assert.equal(click.x, 56)
+    assert.equal(click.y, 1056)
+    assert.equal(click.target.ariaExpanded, 'false')
+    assert.equal(trigger.clicks, 0, 'the main process performs the trusted click')
+    assert.equal(app.controller.openFileChooser(token), 'waiting', 'the trigger is only targeted once')
+  }
+})
+
 test('Gemini targets the visible Upload files item when the legacy button is hidden and redacts diagnostic text', () => {
   const secretFiles = [{ fileName: 'secret-notes.md', mimeType: 'text/markdown', sizeBytes: 120 }]
   const app = fixture(secretFiles, platformExports.GEMINI_PAGE, 'div', '', '/app')
