@@ -501,6 +501,11 @@ export class FocusChat {
     this.persist(platformId, entry)
     return entry.turns.filter(turn => !turn.supersededBy)
   }
+  pendingDotChoiceText(conversationId: string): string | undefined {
+    const entry = this.context('chatgpt', conversationId)
+    const turn = entry.turns.findLast(item => !item.supersededBy)
+    if (turn && (turn.id === entry.resumable || turn.id === entry.current && turn.status === 'working')) return turn.userText
+  }
   dotReplyAnchor(conversationId: string, getExecution: (messageId: string) => ExecutionRecord | null): DotReplyRecovery | undefined {
     const turn = this.turns('chatgpt', conversationId).at(-1)
     const resumable = !!turn && this.entries.get('chatgpt')?.resumable === turn.id

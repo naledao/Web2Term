@@ -352,8 +352,12 @@ export function validFocusReplyRetry(value: unknown): value is FocusReplyRetry {
   const retry = value as FocusReplyRetry
   return Number.isSafeInteger(retry.refusals) && retry.refusals > 0 && Number.isSafeInteger(retry.delayMs) && retry.delayMs >= 0
 }
+export type DotAvatarStatus = 'header-missing' | 'image-unavailable' | 'capture-failed' | 'invalid-image' | 'ready'
+
 export interface FocusPageSnapshot {
   dotChoice?: import('./focus-smart-ui').FocusUiWidget
+  dotAvatar?: string
+  dotAvatarStatus?: DotAvatarStatus
   path: string
   ready: boolean
   nativeDraft: boolean
@@ -375,6 +379,8 @@ export interface FocusPageSnapshot {
 }
 export interface FocusChatState extends FocusOwner {
   dotChoice?: import('./focus-smart-ui').FocusUiWidget
+  /** An omitted avatar keeps the last image for this owner while Dot loads it. Null clears it. */
+  dotAvatar?: string | null
   reviewWorking?: boolean
   reviewError?: string
   /** Persistent local compression boundaries, excluded from the model context. */

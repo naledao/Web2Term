@@ -4107,7 +4107,17 @@
               const rows = queryAllMessages().filter(isVisibleElement), position = rows.indexOf(dotSourceRow)
               const following = position >= 0 ? rows[position + 1] : null
               if (card.data.disabled && following && isAssistantTurn(following) && messageIdOf(following) &&
-                !following.matches('.pending, [data-message-render-skipped]')) return finish('ok', 'option-confirmed')
+                !following.matches('.pending, [data-message-render-skipped]')) {
+                if (typeof request.dotResumeText === 'string') {
+                  const user = dotUserRows().at(-1)
+                  const text = userTextOf(user?.querySelector('.message-text')?.innerText || '')
+                  if (dotUserRowConfirmed(user) && collapse(text) === collapse(request.dotResumeText)) {
+                    dotChoiceContinuation = { ...dotScope, token: request.token, userId: messageIdOf(user), cardId: request.sourceMessageId }
+                    diagnostic.dotContinuationReady = true
+                  }
+                }
+                return finish('ok', 'option-confirmed')
+              }
               continue
             }
             // Native Radix/React state gets a turn to settle before enabling submit.
@@ -4379,7 +4389,9 @@
   let dotSurfacePattern = null
   let dotSend = null
   let dotReply = null
+  let dotChoiceContinuation = null
   let dotComputerSerial = 0
+  let dotAvatarCache = null
   const onDotSurface = () => location.origin === 'https://chatgpt.com' && dotSurfacePattern?.test(location.pathname) === true
   const dotThread = () => onDotSurface() && PAGE.dotChat && new RegExp(PAGE.conversationPathPattern).test(location.pathname)
   const dotDocumentScope = () => ({ path: location.pathname, epoch: computerPageEpoch, generation: state.taskPromptGeneration })
@@ -4391,10 +4403,46 @@
   const dotReplacingActivity = () => !!document.querySelector('[data-activity-inline][data-replacing="true"]')
   const latestDotMessage = () => queryAllMessages().filter(isVisibleElement).at(-1)
 
+  function readDotAvatar() {
+    const avatar = document.querySelector(PAGE.dotAvatarSelector)
+    if (!avatar) return { dotAvatarStatus: 'header-missing' }
+    const frame = avatar.getBoundingClientRect()
+    const loaded = [...avatar.querySelectorAll('img')].filter(node =>
+      node.complete && node.naturalWidth && node.naturalHeight && node.currentSrc)
+    const matching = frame.width && frame.height ? loaded.filter(node => {
+      const box = node.getBoundingClientRect()
+      // Dot lays a second, twice-sized image behind the avatar itself.
+      return box.width >= frame.width * 0.7 && box.width <= frame.width * 1.4 &&
+        box.height >= frame.height * 0.7 && box.height <= frame.height * 1.4
+    }) : []
+    // The native crossfade can leave the replacement temporarily transparent when
+    // Focus hides the original view. Opacity is a preference between loaded images.
+    const image = matching.find(node => node.checkVisibility({ opacityProperty: true, visibilityProperty: true })) ??
+      matching.at(-1) ?? loaded.find(node => node.currentSrc.startsWith('blob:'))
+    if (!image) return { dotAvatarStatus: 'image-unavailable' }
+    if (dotAvatarCache?.image === image && dotAvatarCache.src === image.currentSrc) {
+      return { dotAvatarStatus: 'ready', dotAvatar: dotAvatarCache.png }
+    }
+    const canvas = document.createElement('canvas')
+    const scale = Math.min(1, 96 / Math.max(image.naturalWidth, image.naturalHeight))
+    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale))
+    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale))
+    const context = canvas.getContext('2d')
+    if (!context) return { dotAvatarStatus: 'capture-failed' }
+    try {
+      context.drawImage(image, 0, 0, canvas.width, canvas.height)
+      const png = canvas.toDataURL('image/png')
+      if (!png.startsWith('data:image/png;base64,')) return { dotAvatarStatus: 'capture-failed' }
+      dotAvatarCache = { image, src: image.currentSrc, png }
+      return { dotAvatarStatus: 'ready', dotAvatar: png }
+    } catch { return { dotAvatarStatus: 'capture-failed' } }
+  }
+
   function dotChoiceCardOf(row) {
     if (!row || !isAssistantTurn(row) || row.matches('.pending, [data-message-render-skipped]')) return null
     const sourceMessageId = messageIdOf(row)
-    if (!sourceMessageId || !/^[a-zA-Z0-9_:-]{1,160}$/.test(sourceMessageId)) return null
+    // Dot message identifiers can include a room prefix separated by a tilde.
+    if (!sourceMessageId || !/^[a-zA-Z0-9_~:-]{1,160}$/.test(sourceMessageId)) return null
     const cards = [...row.querySelectorAll('[data-dot-request-card="true"]')].filter(isVisibleElement)
     if (cards.length !== 1) return null
     const element = cards[0]
@@ -4686,7 +4734,7 @@
     const pending = dotReply
     if (!pending || pending.stopped || !dotDocumentCurrent(pending)) return
     const rows = queryAllMessages().filter(isVisibleElement)
-    const anchorIndex = rows.findIndex(node => messageIdOf(node) === (pending.anchorId ?? pending.userId))
+    const anchorIndex = rows.findIndex(node => messageIdOf(node) === (pending.afterChoiceId ?? pending.anchorId ?? pending.userId))
     if (anchorIndex < 0) return
     let replyStart = anchorIndex + (pending.includeAnchor ? 0 : 1)
     if (pending.fileResult) {
@@ -8298,6 +8346,7 @@
         mailSourceSubmissionId = null
         dotSend = null
         dotReply = null
+        dotChoiceContinuation = null
         if (state.pendingQuestion?.dot) {
           state.pendingQuestion = null
           state.answerDraft = null
@@ -8723,6 +8772,23 @@
       const diagnostic = {}
       const outcome = await actOnSmartUi(request, expectedPath, diagnostic)
       return { outcome, diagnostic }
+    },
+    resumeDotChoice(token, submissionId) {
+      const pending = dotChoiceContinuation
+      if (!pending || pending.token !== token) return false
+      dotChoiceContinuation = null
+      if (!state.enabled || !state.promptInjectionEnabled || !dotDocumentCurrent(pending) || dotSend || state.pendingQuestion ||
+        dotReply?.terminal || messageIdOf(dotUserRows().at(-1)) !== pending.userId || submissionId !== 'user:dot-choice:' + token) return false
+      const rows = queryAllMessages().filter(isVisibleElement)
+      const card = rows.find(row => messageIdOf(row) === pending.cardId)
+      if (!dotChoiceCardOf(card)?.data.disabled) return false
+      dotReply = { ...dotDocumentScope(), userId: pending.userId, afterChoiceId: pending.cardId, terminal: true, replies: new Map() }
+      mailSourceSubmissionId = submissionId
+      state.taskActive = true
+      state.replyActionDetected = false
+      setReplyWaiting(Date.now(), 'dot-choice-confirmed')
+      scheduleCheck()
+      return true
     },
     prepareSmartUiClick(token) {
       if (!focusEditing || focusEditing.token !== token || focusEditing.generation !== state.taskPromptGeneration) return null
@@ -9841,6 +9907,7 @@
         const typing = dotTyping()
         return { path: location.pathname, ready: !!composer && dotThread(),
           dotChoice: dotChoiceCardOf(latestDotMessage())?.data,
+          ...(PAGE.dotAvatarSelector ? readDotAvatar() : {}),
           nativeDraft: !!composer && !dotUpload && (collapse(readComposer(composer)) !== '' || draftAttachmentEvidence()),
           generating: typing ? 'active' : 'unknown',
           waiting: !!dotSend || !!(dotReply && !dotReply.stopped && dotDocumentCurrent(dotReply) &&

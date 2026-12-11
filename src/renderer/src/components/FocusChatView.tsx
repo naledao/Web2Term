@@ -693,8 +693,9 @@ function FocusChatView(props: Props): JSX.Element {
   const modelLabel = dotChat ? 'Dot' : focusPlatformLabel(owner.platformId)
   const currentPlatform = platformById(owner.platformId)
   const modelSettingsKind = dotChat ? undefined : currentPlatform?.page.focus?.modelSettings?.kind
-  const modelIcon = FOCUS_ICONS[owner.platformId]
   const [state, setState] = useState<FocusChatState | null>(null)
+  const dotAvatar = state && focusOwnerKey(state) === ownerKey ? state.dotAvatar : undefined
+  const modelIcon = dotChat ? dotAvatar : FOCUS_ICONS[owner.platformId]
   const [draft, setDraft] = useState(() => readDraft(viewOwner))
   const compactionSupported = supportsCompaction(owner.platformId)
   const compaction = useConversationCompaction(owner, visible && compactionSupported)

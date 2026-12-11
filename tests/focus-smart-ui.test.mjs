@@ -151,6 +151,7 @@ function actionFixture({ dot = false, dotReplies = true } = {}) {
   const state = { taskPromptGeneration: 4, programmatic: false, awaitingReplySince: 0, pendingQuestion: null }
   const composer = { draft: '' }
   const sourceNode = { id: data.sourceMessageId }, rows = [sourceNode]
+  const precedingUser = { id: 'before-card', querySelector: () => ({ innerText: '测试任务' }) }
   const card = () => ({ element: {}, data: { ...data, disabled: data.options.every(option => option.disabled),
     groups: [{ label: data.label, disabled: false, options: data.options }] }, controls: [controls], buttons: [button] })
   const context = createContext({ PAGE: { ...PAGE, dotChat: dot }, state, fileSend: null, focusEditing: null, focusEditExcludedIds: new Set(),
@@ -161,6 +162,8 @@ function actionFixture({ dot = false, dotReplies = true } = {}) {
     queryAllAssistant: () => [sourceNode], messageIdOf: node => node.id, isVisibleElement: () => true,
     smartUiCardsOf: () => [card()], queryAll: selectors => selectors.includes(PAGE.focus.edit.turnSelector) ? [{ getAttribute: () => newId }] : [],
     dotThread: () => dot, dotTyping: () => false, dotReplacingActivity: () => false, dotChoiceCardOf: card,
+    dotUserRows: () => [precedingUser], dotUserRowConfirmed: row => row === precedingUser,
+    userTextOf: text => text, dotChoiceContinuation: null, dotSend: null, dotReply: null, mailSourceSubmissionId: null,
     dotReport: (event, _scope, details) => context.report({ event, ...details }), dotDocumentScope: () => ({}), dotDocumentCurrent: () => true,
     latestDotMessage: () => rows.at(-1), queryAllMessages: () => rows, isAssistantTurn: node => node.assistant === true,
     controlDisabled: () => false,
@@ -218,6 +221,25 @@ test('Dot forwards one native choice while awaiting a reply and verifies the loc
   assert.deepEqual(superseded.calls, [])
 })
 
+test('Dot reopens the matching saved task only after a confirmed native choice', async () => {
+  for (const text of ['测试任务', '另一个任务']) {
+    const f = actionFixture({ dot: true })
+    Object.assign(f.state, { enabled: true, promptInjectionEnabled: true })
+    const resume = method('resumeDotChoice', f.context)
+    const submission = 'user:dot-choice:token'
+    assert.equal(resume('token', submission), false, 'a loaded card does not establish authorization')
+    const diagnostic = {}
+    const action = { ...f.action, kind: 'choose', optionValue: '业务流', dotResumeText: text }
+    assert.equal(await f.act(action, '/c/one', diagnostic), 'ok')
+    assert.equal(resume('wrong-token', 'user:dot-choice:wrong-token'), false)
+    const matchesSavedTask = text === '测试任务'
+    assert.equal(resume('token', submission), matchesSavedTask)
+    assert.equal(f.context.dotReply?.afterChoiceId, matchesSavedTask ? f.action.sourceMessageId : undefined)
+    assert.equal(f.context.mailSourceSubmissionId, matchesSavedTask ? submission : null)
+    assert.equal(resume('token', submission), false, 'confirmed continuation is consumed once')
+  }
+})
+
 test('Dot accepts only single-step option cards at the page boundary', () => {
   const original = widget()
   const item = { version: 3, sourceMessageId: original.sourceMessageId, index: 0, signature: original.signature,
@@ -227,6 +249,24 @@ test('Dot accepts only single-step option cards at the page boundary', () => {
   assert.equal(validDotFocusChoice({ ...item, buttons: original.buttons }), false)
   assert.equal(validDotFocusChoice({ ...item, groups: [...item.groups, ...item.groups] }), false)
   assert.equal(parseFocusUi(JSON.stringify(item)), null, 'assistant Markdown cannot declare a live Dot choice')
+})
+
+test('Dot confirmation cards and their click requests accept a native room-prefixed message ID', () => {
+  const sourceMessageId = 'a'.repeat(64) + '~' + 'b'.repeat(30) + '_' + 'c'.repeat(26)
+  const options = ['发送', '取消'].map(innerText => ({ innerText, getAttribute: () => null }))
+  const group = { querySelector: () => options[0], querySelectorAll: () => options }
+  const card = { querySelectorAll: () => [group] }
+  const row = { matches: () => false, querySelectorAll: () => [card] }
+  const node = find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'dotChoiceCardOf')
+  const read = new Script('(' + node.getText(ast) + ')').runInNewContext({
+    isAssistantTurn: () => true, messageIdOf: () => sourceMessageId, isVisibleElement: () => true,
+    readVisibleReplyText: () => '要发送吗？', collapse, controlDisabled: () => false
+  })
+  const { data } = read(row)
+  assert.equal(validDotFocusChoice(data), true)
+  assert.deepEqual(Array.from(data.groups[0].options, option => option.label), ['发送', '取消'])
+  assert.equal(validFocusUiAction({ ...data, kind: 'choose', optionValue: '1', selectedValue: '' }), true)
+  assert.equal(validFocusUiAction({ ...data, sourceMessageId: sourceMessageId + '/', kind: 'choose', optionValue: '1', selectedValue: '' }), false)
 })
 test('choice forwards once, confirms native aria state and never starts a user turn', async () => {
   const f = actionFixture()

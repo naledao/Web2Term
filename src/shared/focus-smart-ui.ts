@@ -39,7 +39,7 @@ export interface FocusUiRecovery { sourceMessageId: string; userMessageId: strin
 const text = (value: unknown, max: number): value is string => typeof value === 'string' && value.length <= max
 export function validFocusUiAction(value: unknown): value is FocusUiAction {
   const item = value as FocusUiAction | null
-  if (!item || !text(item.sourceMessageId, 160) || !/^[a-zA-Z0-9_:-]+$/.test(item.sourceMessageId) ||
+  if (!item || !text(item.sourceMessageId, 160) || !/^[a-zA-Z0-9_~:-]+$/.test(item.sourceMessageId) ||
     !Number.isSafeInteger(item.index) || item.index < 0 || item.index >= 8 ||
     typeof item.signature !== 'string' || !/^[a-f0-9]{8}$/.test(item.signature) || !text(item.selectedValue, 500)) return false
   if (item.selectedValues !== undefined && (!Array.isArray(item.selectedValues) || item.selectedValues.length < 1 ||

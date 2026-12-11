@@ -45,7 +45,7 @@ Windows 支持应用内检查、下载和安装更新；macOS 检查到更新后
 4. 选择 **手动执行** 或 **自动执行**，向模型描述目标。手动模式下，待处理请求需点击“运行”或“读取”；执行结果同样会回传到模型。专注对话的消息按序进入输入框上方的 **发送队列**。
 5. 自动执行可暂停和恢复；“结束任务”停止当前模型生成、前台命令和后续自动执行。后台进程有独立生命周期，见“后台任务”。
 
-使用 **ChatGPT Dot** 时，从顶部的 ChatGPT 下拉菜单选择「ChatGPT Dot」，沿用当前 ChatGPT 账号打开已有 Dot 对话。Dot 的「专注对话」支持终端执行、附件和执行结果回传，也可以直接点选 Dot 的原生确认卡。Dot 网页没有独立新建对话、模型设置、停止生成和编辑重发入口。Dot 中的「结束任务」会停止 Web2Term 的任务流程。
+使用 **ChatGPT Dot** 时，从顶部的 ChatGPT 下拉菜单选择「ChatGPT Dot」，沿用当前 ChatGPT 账号打开已有 Dot 对话。Dot 的「专注对话」支持终端执行、附件和执行结果回传，也可以直接点选 Dot 的原生确认卡。在「原始」视图修改 Dot 的头像后，专注对话的顶部和回复旁会同步显示新头像。Dot 网页没有独立新建对话、模型设置、停止生成和编辑重发入口。Dot 中的「结束任务」会停止 Web2Term 的任务流程。
 
 ```mermaid
 flowchart LR
@@ -477,7 +477,7 @@ In the installed Windows client, open **Settings → Updates & Diagnostics → W
 4. Choose manual or automatic execution. Manual requests wait for “运行” or “读取”; both modes return results to the model. Focus-view messages flow through the serialized **send queue** docked above the composer.
 5. Pause and resume automatic execution as needed. Ending a task stops generation, the foreground command, and further automation. Background processes have their own lifecycle.
 
-To use **ChatGPT Dot**, select it from the ChatGPT dropdown in the toolbar. Open your existing Dot conversation with the same ChatGPT account. Dot's Focus view supports terminal execution, attachments, returned results, and Dot's native confirmation cards. Dot's website currently offers a single conversation and has no model settings, stop-generation control, or message editing and resending. Ending a Dot task stops the Web2Term workflow.
+To use **ChatGPT Dot**, select it from the ChatGPT dropdown in the toolbar. Open your existing Dot conversation with the same ChatGPT account. Dot's Focus view supports terminal execution, attachments, returned results, and Dot's native confirmation cards. Changing Dot's avatar in Original view updates the icon in the Focus header and beside replies. Dot's website currently offers a single conversation and has no model settings, stop-generation control, or message editing and resending. Ending a Dot task stops the Web2Term workflow.
 
 Projects group conversations and share supplementary Markdown instructions. Removing a project preserves its conversations under “本电脑”. Conversations outside projects store instructions per machine and working directory, without automatic inheritance by subdirectories.
 

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { FOCUS_MODEL_SETTING_DETAILS, FOCUS_MODEL_SETTING_TARGETS, validFocusComposerModeId, type FocusComposerModeId, type FocusOwner, type FocusSendOutcome, type FocusEditDiagnostic, type FocusModelSettingDetail, type FocusModelSettingTarget } from '../shared/focus-chat'
 import type { FocusFilePreviewStage } from '../shared/focus-file-links'
+import type { DotAvatarStatus } from '../shared/focus-chat'
 
 interface FocusDiagnostic extends FocusEditDiagnostic {
   target?: FocusModelSettingTarget
@@ -21,6 +22,8 @@ interface FocusDiagnostic extends FocusEditDiagnostic {
   taskOpen?: boolean
   ready?: boolean
   modelSettingsReady?: boolean
+  dotAvatarStatus?: DotAvatarStatus
+  dotChoiceReady?: boolean
   nativeDraft?: boolean
   waiting?: boolean
   generating?: 'active' | 'idle' | 'unknown'
@@ -50,13 +53,16 @@ export function writeFocusDiagnostic(owner: FocusOwner, payload: FocusDiagnostic
     const details: Record<string, string | number | boolean | null> = {
       event: payload.event, sessionId: identifier(owner.sessionId), conversationId: identifier(owner.conversationId)
     }
-    for (const key of ['ready', 'modelSettingsReady', 'composerModesAvailable', 'nativeDraft', 'waiting', 'sendFailed', 'retryable', 'taskOpen', 'anchored', 'submitted', 'originalMatches', 'draftMatches',
+    for (const key of ['ready', 'modelSettingsReady', 'dotChoiceReady', 'composerModesAvailable', 'nativeDraft', 'waiting', 'sendFailed', 'retryable', 'taskOpen', 'anchored', 'submitted', 'originalMatches', 'draftMatches',
       'requestBodyReadable', 'requestTextMatches', 'requestOriginalMatches', 'requestStateMatches', 'requestStatePresent', 'requestPathMatches',
       'nativeClickReceived', 'clickTrusted', 'clickPrevented'] as const) if (typeof payload[key] === 'boolean') details[key] = payload[key]!
     if (payload.action === 'choose' || payload.action === 'submit') details.action = payload.action
     if (payload.fileStage && ['prepare', 'open', 'viewer', 'download', 'read'].includes(payload.fileStage)) details.fileStage = payload.fileStage
     if (payload.setting && ['read', 'model', 'effort'].includes(payload.setting)) details.setting = payload.setting
     if (validFocusComposerModeId(payload.composerMode)) details.composerMode = payload.composerMode
+    if (payload.dotAvatarStatus && ['header-missing', 'image-unavailable', 'capture-failed', 'invalid-image', 'ready'].includes(payload.dotAvatarStatus)) {
+      details.dotAvatarStatus = payload.dotAvatarStatus
+    }
     if (typeof payload.active === 'boolean') details.active = payload.active
     for (const key of ['turnCount', 'executionCount', 'reasoningCount', 'geminiProgressSteps', 'searchCount', 'answerLength', 'inputLength', 'attachmentCount', 'savedAttachmentCount',
       'groupCount', 'candidateCount', 'originalLength', 'pageTextLength', 'editorTextLength', 'editorStableReads',

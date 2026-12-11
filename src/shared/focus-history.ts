@@ -12,6 +12,7 @@ export function mergeFocusChatUpdate(previous: FocusChatState | null, update: Fo
   const sameExecutions = samePresentation && !!current?.historyCursor && current.historyCursor.executions === update.historyCursor?.executions
   const { turns, executions, hiddenMessageIds, ...metadata } = update
   const next: FocusChatState = { ...metadata,
+    dotAvatar: update.dotAvatar === undefined ? current?.dotAvatar : update.dotAvatar,
     turns: sameTurns ? current!.turns : turns ?? current!.turns,
     executions: sameExecutions ? current!.executions : executions ?? current!.executions,
     hiddenMessageIds: sameTurns ? current!.hiddenMessageIds : hiddenMessageIds ?? current?.hiddenMessageIds }
