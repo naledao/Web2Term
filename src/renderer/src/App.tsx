@@ -56,7 +56,7 @@ import { terminalCommandHistory } from './terminal-command-history'
 import brandIcon from './assets/brand-icon.png'
 import type { IApi as FilemanagerApi, IEntity as FilemanagerEntity } from '@svar-ui/react-filemanager'
 import type { CSSProperties, FormEvent, JSX, PointerEvent as ReactPointerEvent } from 'react'
-import { isQuestionPayload, canEditTerminalNotes, terminalNotesOwnerKey } from '@shared/types'
+import { CHATGPT_DOT_HOME, CHATGPT_DOT_MENU_ID, CHATGPT_ORIGIN, isChatgptDotUrl, isQuestionPayload, canEditTerminalNotes, terminalNotesOwnerKey } from '@shared/types'
 import { sshWorkingDirectory } from '@shared/ssh-directory'
 import { isPdfPath } from '@shared/pdf-preview'
 import './components/CommandViewer.css'
@@ -401,6 +401,7 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
   const showFocusView = isFocusView || (leavingView === 'focus' && supportsFocusView(platformId))
   const showLocalView = placeholderToggle || leavingView === 'local'
   const [embed, setEmbed] = useState<EmbedState>(INITIAL_EMBED_STATE)
+  const onDot = platformId === 'chatgpt' && isChatgptDotUrl(embed.url)
   const [platformAccounts, setPlatformAccounts] = useState<Record<AccountPlatformId, PlatformAccount[]>>(() =>
     Object.fromEntries(ACCOUNT_PLATFORM_IDS.map(id => [id, [{ ...DEFAULT_PLATFORM_ACCOUNT }]])) as Record<AccountPlatformId, PlatformAccount[]>)
   useEffect(() => {
@@ -426,6 +427,7 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
    */
   const activePlatform = CHAT_PLATFORMS.find((platform) => platform.id === platformId) ?? null
   const activePlatformLabel = activePlatform?.label ?? ''
+  const chatTargetLabel = onDot ? 'Dot' : activePlatformLabel || '模型'
   const activePlatformHost = activePlatform
     ? activePlatform.homeUrl.replace(/^https?:\/\//, '').replace(/\/+$/, '')
     : ''
@@ -2310,18 +2312,17 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
             {embed.isLoading ? '✕' : '⟳'}
           </button>
           <button type="button" aria-label="回到首页" aria-disabled={homeBlock ? true : undefined}
-            title={homeBlock?.message ?? (activePlatformLabel ? `回到 ${activePlatformLabel} 首页` : '回到首页')}
+            title={homeBlock?.message ?? (activePlatformLabel ? `回到 ${chatTargetLabel} 首页` : '回到首页')}
             onClick={() => void openPlatformHome()}>
             ⌂
           </button>
-
           <form className="address" onSubmit={submitAddress}>
             <input
               className="address__input"
               value={address}
               spellCheck={false}
               readOnly
-              placeholder={activePlatform ? activePlatform.homeUrl : 'https://'}
+              placeholder={onDot ? CHATGPT_DOT_HOME : activePlatform?.homeUrl ?? 'https://'}
               aria-label="地址"
               onChange={(event) => setAddress(event.target.value)}
               onFocus={() => setEditing(true)}
@@ -2329,15 +2330,6 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
             />
           </form>
 
-          {/*
-            Which model this session is talking to, sitting immediately left of the gear so the
-            gear stays the last thing in the bar. Both platforms' pages stay loaded, so this is
-            a change of which one is in front — the SSH connection and the terminal are NOT
-            rebuilt, and each site keeps its own conversation.
-
-            A dropdown rather than a row of buttons: one-of-N is what a select is for, and the
-            list is expected to grow.
-          */}
           {remoteRipgrepRetry ? <button type="button" className="remote-rg-retry"
             title="处理网页草稿、登录或终端设置后，点击重新打开安装提示"
             onClick={() => setRemoteRipgrepDeferred(null)}>重试安装 rg</button> : null}
@@ -2345,7 +2337,7 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
             <button
               type="button"
               className="model-picker__trigger"
-              aria-label="模型"
+              aria-label={`切换对话平台，当前 ${chatTargetLabel}`}
               aria-haspopup="menu"
               disabled={switchingPlatform || platformId === ''}
               aria-disabled={platformBlock ? true : undefined}
@@ -2358,8 +2350,14 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
                 const anchor = event.currentTarget
                 const scope = operationScope
                 const rect = anchor.getBoundingClientRect()
-                void window.api.showModelMenu(platformId, { x: Math.round(rect.left), y: Math.round(rect.bottom) }).then((next) => {
-                  if (next && next !== platformId && anchor.isConnected && operationContext.current.scope === scope) {
+                const current = onDot ? CHATGPT_DOT_MENU_ID : platformId
+                void window.api.showModelMenu(current, { x: Math.round(rect.left), y: Math.round(rect.bottom) }).then((next) => {
+                  if (!next || next === current || !anchor.isConnected || operationContext.current.scope !== scope) return
+                  if (platformId === 'chatgpt' && next === CHATGPT_DOT_MENU_ID) {
+                    void pageAction('打开 Dot', () => window.api.navigateEmbed(CHATGPT_DOT_HOME))
+                  } else if (onDot && next === 'chatgpt') {
+                    void pageAction('切换到 ChatGPT', () => window.api.navigateEmbed(CHATGPT_ORIGIN))
+                  } else {
                     void switchPlatform(next)
                   }
                 }).catch(() => {
@@ -2369,7 +2367,7 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
                 })
               }}
             >
-              <span>{CHAT_PLATFORMS.find((platform) => platform.id === platformId)?.label || '模型'}</span>
+              <span>{chatTargetLabel}</span>
               <svg viewBox="0 0 10 6" aria-hidden="true"><path d="M1 1l4 4 4-4" /></svg>
             </button>
           </div>
@@ -2440,6 +2438,7 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
             <div className={'stage__view' + (isFocusView ? '' : ' stage__view--leaving')}>
             <FocusChatView key={accountScope ? transcriptScrollKey + ':' + accountScope : transcriptScrollKey}
               owner={focusOwner} theme={theme} viewConversationId={embed.viewConversationId ?? conversationId}
+              dotChat={onDot}
               visible={isFocusView && chatSurfaceVisible} messages={transcriptConversationId === conversationId ? conversationMessages : EMPTY_MESSAGES}
               messagesReady={transcriptConversationId === conversationId && conversationMessagesReady}
               dialogContainer={appContainer?.closest<HTMLElement>('.workspace') ?? appContainer}

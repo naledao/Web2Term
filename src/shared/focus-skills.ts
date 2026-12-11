@@ -2,6 +2,9 @@ import type { ConversationToolsState, ConversationToolId } from './conversation-
 
 export type FocusToolSkill = 'scheduled_task' | 'send_email' | 'computer' | 'git_review'
 export type FocusSkillId = 'compact' | 'task_handoff' | 'account_handoff' | FocusToolSkill
+export function supportsDotFocusSkill(id: FocusSkillId): boolean {
+  return id === 'scheduled_task' || id === 'send_email' || id === 'task_handoff' || id === 'git_review' || id === 'computer'
+}
 export function focusSkillToolId(id: FocusToolSkill): ConversationToolId | null {
   return id === 'git_review' ? null : id === 'scheduled_task' ? 'scheduled' : id === 'send_email' ? 'mail' : 'computer'
 }

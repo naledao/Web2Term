@@ -118,6 +118,9 @@
 .focus-smart-ui{margin:16px 0;padding:14px;border:1px solid var(--fc-border);border-radius:14px;background:var(--fc-bg);color:var(--fc-text);font-size:15px;line-height:1.65;overflow-wrap:anywhere}
 .focus-smart-ui h3{margin:0 0 8px;font-size:16px;line-height:1.5;font-weight:650}
 .focus-smart-ui__description{margin:0 0 10px}
+.focus-smart-ui--dot{width:100%;max-width:900px;max-height:36vh;overflow:auto;margin:0 0 10px;box-sizing:border-box}
+.focus-smart-ui--dot .focus-smart-ui__description{white-space:pre-line}
+.focus-smart-ui--dot .focus-smart-ui__actions button[aria-pressed="true"]{outline:2px solid var(--fc-accent);outline-offset:-2px}
 .focus-smart-ui fieldset{min-width:0;margin:0;padding:0;border:0}
 .focus-smart-ui__group+.focus-smart-ui__group{margin-top:10px;padding-top:12px;border-top:1px solid var(--fc-border)}
 .focus-smart-ui__question{padding:0;margin:0 0 2px;font-size:14px;line-height:1.6;color:var(--fc-text);opacity:.8}
@@ -250,6 +253,10 @@
 .focus-composer__tools>span{margin-left:auto;color:var(--fc-muted);font-size:11px}
 .focus-composer__tools .focus-composer__send{width:34px;height:34px;border:0;border-radius:50%;display:grid;place-items:center;padding:0;background:var(--fc-accent);color:var(--fc-bg);font-size:19px;line-height:1}
 .focus-composer__send .focus-composer__stop-icon,.focus-composer__send .focus-composer__pending-icon{display:block;width:16px;height:16px}
+.focus-composer__send[data-running] .focus-composer__pending-icon circle{animation:focus-chat-pulse 600ms ease-in-out infinite alternate}
+.focus-composer__send[data-running] .focus-composer__pending-icon circle:nth-child(2){animation-delay:140ms}
+.focus-composer__send[data-running] .focus-composer__pending-icon circle:nth-child(3){animation-delay:280ms}
+@media(prefers-reduced-motion:reduce){.focus-composer__send[data-running] .focus-composer__pending-icon circle{animation:none}}
 .focus-send-failure__actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 /* AI outbound queue: a tray docked to the top edge of the composer. */
 .focus-queue{width:100%;max-width:900px;box-sizing:border-box;border:1px solid var(--fc-border);border-bottom:0;border-radius:20px 20px 0 0;background:var(--fc-soft);font-size:12px;color:var(--fc-muted)}

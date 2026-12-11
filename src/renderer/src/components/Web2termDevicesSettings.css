@@ -1,21 +1,280 @@
-.settings-devices__card-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
-.settings-devices__count, .settings-devices__empty, .settings-devices__local-status { margin: 0; color: var(--preferences-secondary); }
-.settings-devices__list { display: grid; margin: 0; padding: 0; list-style: none; }
-.settings-devices__device { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 14px; padding: 10px 0; border-top: 1px solid var(--preferences-divider); }
-.settings-devices__device:last-child { padding-bottom: 0; }
-.settings-devices__info { display: flex; align-items: center; flex: 1 1 230px; flex-wrap: wrap; gap: 6px 10px; min-width: 0; overflow-wrap: anywhere; }
-.settings-devices__info strong { font-size: 15px; font-weight: 650; }
-.settings-devices__info code, .settings-devices__log { color: var(--preferences-secondary); user-select: text; }
-.settings-devices__log { margin: 0; overflow-wrap: anywhere; font-size: 13px; }
-.settings-devices__state, .settings-devices__actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.settings-devices__status { display: inline-flex; align-items: center; gap: 6px; color: var(--preferences-secondary); font-size: 13px; white-space: nowrap; }
-.settings-devices__status i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
-.settings-devices__status--online { color: var(--preferences-ok); }
-.settings-devices__disabled { padding: 2px 7px; border-radius: 5px; background: var(--preferences-warning-bg); color: var(--preferences-warning); font-size: 13px; }
-.settings-devices__rename { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; flex-basis: 100%; min-width: 0; }
-.settings-devices__rename input { flex: 1 1 200px; }
-.settings-devices__local-details { border-top: 1px solid var(--preferences-divider); }
-.preferences-dialog .settings-devices__icon-btn { display: grid; place-items: center; width: 34px; min-height: 34px; padding: 0; }
-.settings-devices__icon-btn-spin { animation: settings-devices-spin .8s linear infinite; }
+.settings-devices {
+  container: remote-devices / inline-size;
+}
+
+.settings-devices__catalog-title {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
+.settings-devices__count, .settings-devices__local-status {
+  color: var(--preferences-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.preferences-dialog :is(.settings-devices__refresh, .settings-devices__jump, .settings-devices__linux-body .settings-outline-btn) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.preferences-dialog .settings-devices__refresh {
+  min-height: 32px;
+  padding: 3px 8px;
+  color: var(--preferences-secondary);
+  font-size: 13px;
+}
+
+.settings-devices__refreshing { animation: settings-devices-spin .8s linear infinite; }
 @keyframes settings-devices-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .settings-devices__icon-btn-spin { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .settings-devices__refreshing { animation: none; } }
+
+.settings-devices__table {
+  width: 100%;
+  border-spacing: 0;
+  table-layout: fixed;
+  text-align: start;
+}
+
+.settings-devices__status-column { width: 120px; }
+.settings-devices__action-column { width: 53px; }
+
+.settings-devices__table thead th {
+  padding: 7px 0;
+  background: var(--preferences-surface);
+  color: var(--preferences-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: start;
+}
+
+.settings-devices__table thead th:first-child { padding-inline-start: 14px; }
+.settings-devices__table:first-child thead th:first-child { border-start-start-radius: 11px; }
+.settings-devices__table:first-child thead th:last-child { border-start-end-radius: 11px; }
+
+.settings-devices__table tbody :is(th, td) {
+  padding: 8px 0;
+  border-top: 1px solid var(--preferences-divider);
+  vertical-align: middle;
+}
+
+.settings-devices__table tbody th { padding-inline: 14px 12px; text-align: start; }
+.settings-devices__actions-cell { text-align: center; }
+
+.settings-devices__identity, .settings-devices__device-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.settings-devices__device-icon, .settings-devices__setup-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 7px;
+  background: var(--preferences-surface);
+  color: var(--preferences-secondary);
+}
+
+.settings-devices__setup-icon { background: var(--preferences-accent-fill); color: var(--preferences-accent); }
+.settings-devices__info { min-width: 0; }
+.settings-devices__device-name { flex-wrap: wrap; gap: 2px 7px; }
+.settings-devices__device-name strong { font-size: 14px; font-weight: 650; line-height: 1.3; overflow-wrap: anywhere; }
+
+.settings-devices__info code {
+  display: block;
+  margin-top: 2px;
+  color: var(--preferences-secondary);
+  font-size: 11px;
+  font-weight: 400;
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+
+.settings-devices__local-badge {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--preferences-accent-fill);
+  color: var(--preferences-accent);
+  font-size: 11px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.settings-devices__status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--preferences-secondary);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.settings-devices__status::before {
+  box-sizing: border-box;
+  width: 7px;
+  height: 7px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  content: '';
+}
+
+.settings-devices__status[data-state='online'] { color: var(--preferences-ok); }
+.settings-devices__status[data-state='online']::before { background: currentColor; }
+.settings-devices__status[data-state='disabled'] { color: var(--preferences-warning); }
+.settings-devices__status[data-state='disabled']::before { height: 2px; border-radius: 1px; background: currentColor; }
+
+.preferences-dialog .settings-devices__menu-trigger {
+  display: inline-grid;
+  place-items: center;
+  width: 34px;
+  min-height: 32px;
+  padding: 0;
+  color: var(--preferences-secondary);
+}
+
+.preferences-dialog .settings-devices__menu-trigger[aria-expanded='true'] {
+  background: var(--preferences-accent-fill);
+  color: var(--preferences-accent);
+}
+
+.settings-devices__menu-positioner { z-index: 2; }
+.settings-devices__menu-positioner[data-anchor-hidden] { visibility: hidden; pointer-events: none; }
+
+.settings-devices__menu {
+  min-width: 144px;
+  padding: 4px;
+  border: 1px solid var(--preferences-line);
+  border-radius: 8px;
+  background: var(--preferences-panel);
+  box-shadow: 0 6px 20px rgb(16 30 58 / 20%);
+  color: var(--preferences-text);
+}
+
+.settings-devices__menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 5px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.settings-devices__menu-item[data-highlighted] { outline: none; background: var(--preferences-hover); }
+.settings-devices__menu-item[data-disabled] { color: var(--preferences-secondary); opacity: .6; cursor: default; }
+
+.settings-devices__table .settings-devices__edit-row td { padding: 10px 14px; background: var(--preferences-surface); }
+.settings-devices__edit-row:last-child td { border-radius: 0 0 11px 11px; }
+.settings-devices__rename { display: grid; gap: 5px; }
+.settings-devices__rename label { font-size: 12px; font-weight: 600; }
+.settings-devices__edit-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.settings-devices__edit-controls input { flex: 1 1 160px; }
+
+.settings-devices__message {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 26px 16px;
+  text-align: center;
+}
+
+.settings-devices__message h4 { margin: 3px 0 0; font-size: 16px; }
+.settings-devices__message button { margin-top: 8px; }
+
+.settings-devices__list-error {
+  display: flex;
+  gap: 9px;
+  padding: 11px 14px;
+  border-radius: 11px;
+  background: var(--preferences-warning-bg);
+  color: var(--preferences-warning);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.settings-devices__list-error[data-with-devices='true'] { border-radius: 11px 11px 0 0; }
+.settings-devices__list-error p { margin: 2px 0 0; }
+.settings-devices__log { margin-top: 5px; font-size: 12px; overflow-wrap: anywhere; }
+.settings-devices__log summary { cursor: pointer; width: fit-content; }
+.settings-devices__log code { user-select: text; }
+.settings-devices__notice { margin: 6px 0 0; color: var(--preferences-secondary); font-size: 12px; }
+.settings-devices__notice:empty { position: absolute; margin: 0; }
+
+.settings-devices__setup-row {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+}
+
+.settings-devices__setup-text { display: grid; gap: 3px; }
+.settings-devices__setup-text :is(h4, strong) { margin: 0; font-size: 14px; font-weight: 650; line-height: 1.35; }
+.settings-devices__setup-text :is(p, span) { margin: 0; color: var(--preferences-secondary); font-size: 12px; }
+.settings-devices__setup-controls { display: flex; align-items: center; justify-content: end; gap: 9px; text-align: end; }
+.preferences-dialog .settings-devices__setup-controls button { min-height: 32px; padding-block: 3px; white-space: nowrap; }
+
+.settings-devices__confirm { margin: 0 14px 10px; }
+.settings-devices__confirm p { margin: 2px 0 8px; }
+.settings-devices__confirm .preferences-actions { justify-content: flex-start; }
+
+.settings-devices__local-message, .settings-devices__local-details { margin: 0 14px 9px 56px; font-size: 12px; }
+.settings-devices__local-details { color: var(--preferences-secondary); }
+.settings-devices__local-details[open] > summary { margin-bottom: 3px; }
+
+.settings-devices__linux { border-top: 1px solid var(--preferences-divider); }
+.settings-devices__linux > summary { border-radius: 0 0 11px 11px; list-style: none; cursor: pointer; }
+.settings-devices__linux > summary::-webkit-details-marker { display: none; }
+.settings-devices__linux > summary:hover { background: var(--preferences-surface); }
+.settings-devices__disclosure { display: grid; place-items: center; width: 34px; color: var(--preferences-secondary); }
+.settings-devices__linux[open] .settings-devices__disclosure { transform: rotate(180deg); }
+
+.settings-devices__linux-body {
+  display: grid;
+  gap: 10px;
+  padding: 0 14px 13px 56px;
+  color: var(--preferences-secondary);
+  font-size: 13px;
+}
+
+.settings-devices__linux-body ol { margin: 0; padding-inline-start: 20px; }
+.settings-devices__linux-body li + li { margin-top: 4px; }
+.settings-devices__linux-body code { color: var(--preferences-text); overflow-wrap: anywhere; user-select: text; }
+
+.preferences-dialog .settings-devices__linux-body .linux-agent-download {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.preferences-dialog .settings-devices__linux-body button.settings-outline-btn {
+  background: var(--preferences-panel);
+  color: var(--preferences-text);
+  border-color: var(--preferences-line);
+  font-size: 13px;
+}
+
+.preferences-dialog .settings-devices__linux-body button.settings-outline-btn:hover:not(:disabled) { border-color: var(--preferences-accent); }
+
+@container remote-devices (max-width: 420px) {
+  .settings-devices__status-column { width: 70px; }
+  .settings-devices__action-column { width: 44px; }
+  .settings-devices__device-icon { display: none; }
+  .settings-devices__table tbody th { padding-inline: 10px 6px; }
+  .settings-devices__table thead th:first-child { padding-inline-start: 10px; }
+  .settings-devices__status { gap: 5px; font-size: 12px; }
+  .settings-devices__setup-row { padding-inline: 10px; }
+  .settings-devices__setup-controls { flex-direction: column; align-items: flex-end; gap: 4px; }
+  .settings-devices__local-status { max-width: 10ch; }
+  .settings-devices__local-message, .settings-devices__local-details { margin-inline: 10px; }
+  .settings-devices__linux-body { padding-inline: 10px; }
+}

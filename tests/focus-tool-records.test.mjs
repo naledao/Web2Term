@@ -397,17 +397,21 @@ for (const tool of ['read_tool_prompt', 'send_email', 'scheduled_task']) {
 
 test('runtime records plan creation and matches its later receipt by the original model source key', () => {
   const f = fixture()
-  const names = ['observeFocusTool', 'recordFocusScheduledReceipt', 'receiveScheduledTask']
+  const names = ['observeFocusTool', 'scheduledReceiptMessageId', 'recordFocusScheduledReceipt', 'receiveScheduledTask']
   let task
   const instance = Object.assign(runtimeMethods(names), { id: 'session-a', active: true, disposed: false, activePlatformId: 'chatgpt', taskEnded: false,
     focusChat: f.chat, lastSubmissions: new Map([['chatgpt', 'user-a']]),
-    options: { scheduledTasks: { create(owner, target, input, sourceKey) { return task = { id: 'plan', nextRunAt: Date.now() + 60000, owner, sourceKey } } } },
+    options: { scheduledTasks: { create(owner, target, input, sourceKey, receipt, receiptSubmissionId) {
+      return task = { id: 'plan', nextRunAt: Date.now() + 60000, owner, sourceKey, receiptSubmissionId }
+    } } },
     embed: { getState: () => ({ conversationId: 'chat-a' }), getComputerUsePageEpoch: () => 'epoch-a' },
     runner: { getAutomation: () => ({ paused: false }), refreshTerminal() {} }, toolPreferences: () => ({ scheduledTasksEnabled: true }),
     scheduledTarget: () => ({}), toolsOwner: () => ({ sessionId: 'session-a', platformId: 'chatgpt', conversationId: 'chat-a' }) })
   instance.receiveScheduledTask(call('create', { type: 'scheduled_task', schedule: { kind: 'interval', minutes: 5 }, prompt: '检查状态' }))
   assert.equal(f.turn().toolCalls[0].status, 'done')
   assert.equal(f.turn().toolCalls[0].delivery, 'pending')
+  assert.equal(instance.scheduledReceiptMessageId(task), 'create')
+  assert.equal(instance.scheduledReceiptMessageId({ ...task, receiptSubmissionId: 'other-user' }), undefined)
   instance.recordFocusScheduledReceipt(task, 'ok')
   assert.equal(f.turn().toolCalls[0].delivery, 'sent')
 })

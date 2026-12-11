@@ -183,7 +183,7 @@ test('the native window snapshot stays null for mail/terminal work with computer
     let activityReads = 0
     const runtime = { id: t.sessionId, active: true, disposed: false, activePlatformId: platformId,
       getComputerUseCapability: () => ({ computerUseEnabled: true }), embed: { getState: () => ({ conversationId: t.conversationId }) },
-      options: { store: { latestAutonomousTask: () => t } }, computerOverlayLifetime: lifetime,
+      taskCoordinator: { latest: () => t }, computerOverlayLifetime: lifetime,
       getTaskActivity() { activityReads++; return null }, runner: { getAutomation: () => ({ paused: false }) } }
     assert.equal(readSnapshot.call(runtime), null)
     assert.equal(activityReads, 0)
@@ -192,6 +192,32 @@ test('the native window snapshot stays null for mail/terminal work with computer
     assert.equal(readSnapshot.call(runtime).action, '观察界面')
     assert.equal(activityReads, 1)
   }
+})
+
+test('Dot projects live desktop progress even if action history cannot be read', () => {
+  const t = { ...task(), platformId: 'chatgpt', conversationId: `dot:${'a'.repeat(64)}~${'b'.repeat(32)}` }
+  const lifetime = new ComputerOverlayLifetime()
+  let currentConversation = t.conversationId
+  Object.assign(t.progress.currentStep, { tool: 'computer', action: 'observe', description: undefined, status: 'executing' })
+  t.progress.phase = 'executing-tool'
+  t.progress.stepCount = 1
+  lifetime.update(t)
+  const runtime = { active: true, disposed: false, activePlatformId: 'chatgpt',
+    getComputerUseCapability: () => ({ computerUseEnabled: true }), embed: { getState: () => ({ conversationId: currentConversation }) },
+    taskCoordinator: { latest: () => t }, computerOverlayLifetime: lifetime,
+    getTaskActivity() { throw new Error('activity read failed') }, runner: { getAutomation: () => ({ paused: false }) } }
+
+  const live = readSnapshot.call(runtime)
+  assert.equal(live.action, '观察界面')
+  assert.equal(live.status, '执行中')
+  assert.equal(live.steps, 1)
+
+  currentConversation = 'another-conversation'
+  assert.equal(readSnapshot.call(runtime), null)
+  currentConversation = t.conversationId
+  t.status = 'completed'
+  lifetime.update(t)
+  assert.equal(readSnapshot.call(runtime).status, '任务已完成')
 })
 
 test('live completion expires once; polling and repeated completed events never renew it', () => {

@@ -6,6 +6,7 @@ import { QuestionChat } from './question-chat'
 import { saveQuestionContextMarkdown } from './deepseek-context-markdown'
 import { savedQuestionSnapshot } from '../shared/deepseek-context-markdown'
 import type { SavedQuestionContextReader } from '../shared/deepseek-context-markdown'
+import { isChatgptDotUrl } from '../shared/types'
 import type { AppTheme } from '../shared/types'
 import type { ChatPlatform } from '../shared/platforms'
 import type { BrowserWindow } from 'electron'
@@ -143,6 +144,10 @@ export class SelectionQuestion {
     controller.signal.addEventListener('abort', () => { timedOut = this.active === controller }, { once: true })
     try {
       const url = this.contents.getURL()
+      if (platformId === 'chatgpt' && isChatgptDotUrl(url)) {
+        await status('Dot 未开启选区追问。')
+        return false
+      }
       const source = selectionQuestionConversation(platformId, url)
       const draft = await readDraft()
       if (draft && !source && platformId === 'aistudio' && isQuestionChatHome(platformId, url) && this.contents.getURL() === url) {

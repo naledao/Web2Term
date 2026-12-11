@@ -233,6 +233,23 @@ test('actual page answer code captures provenance before the sender clears the p
   assert.equal(stale.calls.length, 0)
 })
 
+test('Dot answers use the confirmed-message sender with the original question', async () => {
+  const composer = {}, calls = []
+  const f = nativeQuestionApi({ getComposer: () => composer,
+    submitDotText: (element, text, options) => { calls.push({ element, text, options }); return 'ok' } })
+  const pending = f.state.pendingQuestion
+  pending.taskSource = null
+  pending.dot = { path: '/dots/example', epoch: 'document-a', generation: 3, userId: 'user-a' }
+  assert.equal(await f.api.answerQuestion('unrelated', '忽略'), 'stale')
+  assert.equal(await f.api.answerQuestion('question:a', '第一行\r\n第二行'), 'ok')
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].element, composer)
+  assert.equal(calls[0].text, '第一行\n第二行')
+  assert.equal(calls[0].options.question, pending)
+  assert.equal(f.calls.length, 0)
+  assert.equal(f.events.length, 0, 'the Dot sender reports confirmation after its native user row appears')
+})
+
 test('question replies honor the injection switch and retain only their own failed prefixed draft for retry', async () => {
   const off = nativeQuestionApi()
   off.state.promptInjectionEnabled = false

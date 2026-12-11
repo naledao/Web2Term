@@ -30,6 +30,7 @@ import type { QuestionChatAction, QuestionChatState, SelectionQuestionDraft } fr
 import type { SavedQuestionContextReader } from '../shared/deepseek-context-markdown'
 import { validFocusModelSettingDiagnostic, type FocusPageSnapshot, type FocusPart, type FocusSendOutcome, type FocusAttachmentInfo, type FocusComposerModeId, type FocusEditDiagnostic, type FocusModelSettingsRequest, type FocusModelSettingsResult, type FocusTurn, type GeminiComposerMode } from '../shared/focus-chat'
 import { cleanAiStudioConversationTitle, cleanGeminiConversationTitle, focusInterceptorPage, supportsFocusView, validFocusComposerModes, validFocusModelSettings, validFocusParts, validFocusReplyRetry, validFocusSendFailure, validGeminiComposerMode, validGeminiFocusProgress } from '../shared/focus-chat'
+import type { DotReplyRecovery } from './focus-chat'
 import { sendPageFiles } from './page-files'
 import { sendQuestionChatAttachment } from './question-chat-send'
 import { writeRawSendDiagnostic } from './raw-send-log'
@@ -50,11 +51,13 @@ import { dispatchFocusModelClick } from './focus-model-click'
 import { readGeminiUsage } from './gemini-usage'
 import type { GeminiUsageResult } from '../shared/gemini-usage'
 import type { FocusUiAction, FocusUiRecovery } from '../shared/focus-smart-ui'
+import { validDotFocusChoice } from '../shared/focus-smart-ui'
 import { parseReadFilesRequest } from '../shared/file-requests'
 import type { FileSendOutcome } from '../shared/file-requests'
 import type { PreparedFileResult, PreparedAttachment } from './file-access'
-import { FALLBACK_ENVIRONMENT, buildTerminalPromptParts, fileReadingPlatform, isConversationId,
+import { CHATGPT_DOT_HOME, CHATGPT_DOT_SURFACE, FALLBACK_ENVIRONMENT, buildTerminalPromptParts, fileReadingPlatform, isChatgptDotUrl, isConversationId,
   REPLY_PROTOCOL_VERSION, REPLY_PROTOCOL_SECTION, replyProtocolReminderFor, withReplyProtocol } from '../shared/types'
+import { CHATGPT_DOT_PAGE } from '../shared/platforms'
 import type { ChatPlatform } from '../shared/platforms'
 import type {
   AppTheme,
@@ -467,12 +470,13 @@ export interface EmbedHandlers {
   /** Attachments the page sent, as an estimate of the context they take, in characters. */
   onContextTraffic?(chars: number): void
   /** An assistant message that belongs in the app's conversation transcript. */
-  onAssistantMessage(messageId: string, text: string, fallback?: boolean): void
+  onAssistantMessage(messageId: string, text: string, fallback?: boolean, dotReplyAnchor?: string): void
   onReplyError?(): void
   onReplyRerun?(): void
   /** Expanded thinking/search parts captured after deferred disclosure expansion. */
   onAssistantReasoning?(messageId: string, parts: FocusPart[]): void
   onReviewReply?(messageId: string, text: string, token: string, pageCurrent: () => boolean, command?: ParsedCommand): void
+  onDotReplySettled?(messageId: string): void
   /** Re-read Markdown for an already stored assistant turn in restored history. */
   onAssistantHistoryMarkdown(messageId: string, text: string, replyStatusTitle?: string): void
   /** The model's reply contained a command. */
@@ -522,6 +526,8 @@ export class ChatGptEmbed {
   private visible = true
   /** Dedupe key of the last conversation handed to the store. */
   private lastCaptured = ''
+  private interceptorOnDot = false
+  private dotTerminalSubmissionId: string | null = null
   /** Dedupe key of the last `reportLanding` line, so a re-titling page cannot flood the log. */
   private lastLanding = ''
   /**
@@ -904,8 +910,14 @@ export class ChatGptEmbed {
       this.captureCurrentConversation()
     })
     contents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
+      if (!isMainFrame) return
+      const changedChatSurface = this.platform.id === 'chatgpt' && isChatgptDotUrl(url) !== this.interceptorOnDot
+      if (changedChatSurface) {
+        this.interceptor.installed = false
+        this.invalidateComputerDocument()
+      }
       const choice = this.platform.page.focus?.composerModeChoice
-      if (isMainFrame && choice && !new RegExp(choice.pathPattern).test(new URL(url).pathname)) {
+      if (choice && !new RegExp(choice.pathPattern).test(new URL(url).pathname)) {
         this.geminiFocusHome = { chosen: false }
       }
       this.keepRenderingWhileHidden()
@@ -913,6 +925,7 @@ export class ChatGptEmbed {
       this.captureCurrentConversation()
       this.dismissSelectionQuestion()
       void this.installSelectionQuestion()
+      if (changedChatSurface) void this.installInterceptor(true)
     })
     contents.on('page-title-updated', () => {
       this.publishState()
@@ -1175,7 +1188,7 @@ export class ChatGptEmbed {
         contents.stop()
         break
       case 'home':
-        void contents.loadURL(this.platform.homeUrl).catch(() => {})
+        void contents.loadURL(this.isDotPage() ? CHATGPT_DOT_HOME : this.platform.homeUrl).catch(() => {})
         break
       default:
         return false
@@ -1386,6 +1399,7 @@ export class ChatGptEmbed {
    */
   setInterceptorEnabled(enabled: boolean): InterceptorStatus {
     this.interceptor.enabled = enabled
+    if (!enabled) this.dotTerminalSubmissionId = null
     // Terminal mode controls command execution, not an already-open question.
     void this.installInterceptor(false)
     const status = this.getInterceptorStatus()
@@ -1428,6 +1442,10 @@ export class ChatGptEmbed {
     this.taskQuestionBindings?.clear()
     this.taskQuestionContext = null
     this.interceptor.commandRecovery = null
+    if (this.interceptorOnDot) {
+      this.dotTerminalSubmissionId = null
+      this.interceptor.pendingQuestion = null
+    }
     this.taskPromptInjected = false
     this.taskPromptGeneration += 1
     // Only update the prompt boundary: a fast next user send may already be awaiting
@@ -1475,6 +1493,8 @@ export class ChatGptEmbed {
 
   private invalidateComputerDocument(): void {
     this.computerPageEpoch = randomUUID()
+    this.dotTerminalSubmissionId = null
+    if (this.interceptorOnDot) this.interceptor.pendingQuestion = null
     this.taskQuestion = null
     this.taskQuestionBindings?.clear()
     this.taskQuestionContext = null
@@ -1493,6 +1513,9 @@ export class ChatGptEmbed {
     const contents = this.liveContents()
     if (!contents) return
 
+    const dot = this.isDotPage()
+    this.interceptorOnDot = dot
+    const page = dot ? CHATGPT_DOT_PAGE : this.platform.page
     const prefix = this.planPrefix(contents.getURL())
     const reminder = replyProtocolReminderFor(this.platform.id)
     if (prefix !== this.pushedPrefix) writeInjectionPlanDiagnostic(this.platform.id, this.injectionPlan, prefix.length)
@@ -1501,7 +1524,7 @@ export class ChatGptEmbed {
     const config = JSON.stringify({
       enabled: this.interceptor.enabled,
       promptInjectionEnabled: this.interceptor.promptInjectionEnabled,
-      computerUseEnabled: this.platform.page.computerUseRequests === true && this.computerUseRecognitionEnabled,
+      computerUseEnabled: page.computerUseRequests === true && this.computerUseRecognitionEnabled,
       computerPageEpoch: this.computerPageEpoch,
       computerProtocol: this.computerUseProtocolContext,
       sendBlock: this.sendBlock,
@@ -1524,7 +1547,8 @@ export class ChatGptEmbed {
       armBaseline,
       // Which site's DOM to work against. The injected script is source text, so the
       // platform cannot be imported there — this is the only route it has.
-      page: focusInterceptorPage(this.platform.id, this.platform.page)
+      dotSurfacePattern: this.platform.id === 'chatgpt' ? CHATGPT_DOT_SURFACE : null,
+      page: focusInterceptorPage(this.platform.id, page)
     })
 
     try {
@@ -1534,7 +1558,7 @@ export class ChatGptEmbed {
       await contents.executeJavaScript(
         `window.__computerUseProtocol = (${createComputerUseProtocol.toString()})();\n${interceptorSource}\n;` +
           `window.__cmdTerminalInterceptor && window.__cmdTerminalInterceptor.configure(${config});\n` +
-          `${responsePreferenceSource}\n;window.__cmdTerminalResponsePreference.configure(${JSON.stringify(this.platform.page.responsePreference ?? null)});true` +
+          `${responsePreferenceSource}\n;window.__cmdTerminalResponsePreference.configure(${JSON.stringify(page.responsePreference ?? null)});true` +
           diagnosticSource
       )
     } catch (error) {
@@ -1600,15 +1624,21 @@ export class ChatGptEmbed {
     if (!contents) return
     try {
       if (new URL(contents.getURL()).origin !== new URL(this.platform.homeUrl).origin) return
+      if (this.isDotPage()) {
+        this.selectionQuestion?.cancel()
+        // A same-document transition can retain the normal ChatGPT selection widget.
+        await contents.executeJavaScript('window.__cmdTerminalSelectionQuestion?.dismiss();window.__cmdTerminalSelectionQuestion?.configure({});true')
+        return
+      }
+      const page = this.platform.page
       const config = JSON.stringify({
         theme: this.theme,
         reportTag: this.selectionQuestion?.reportTag ?? '',
         // Gemini's measured assistant turn is already the answer root.
-        answerSelectors: this.platform.page.assistantReplySelectors.length
-          ? this.platform.page.assistantReplySelectors : this.platform.page.assistantSelectors,
+        answerSelectors: page.assistantReplySelectors.length ? page.assistantReplySelectors : page.assistantSelectors,
         // Claude code-only replies can omit the answer font container. Only an
         // explicit assistant role may serve as the fallback, as in replyRootOf.
-        answerFallbackSelectors: this.platform.page.assistantRoleSelectors ?? [],
+        answerFallbackSelectors: page.assistantRoleSelectors ?? [],
         css: selectionQuestionCss
       })
       await contents.executeJavaScript(
@@ -1679,7 +1709,7 @@ export class ChatGptEmbed {
   }
 
   async readFocusSnapshot(savedGeminiMode?: { conversationId: string; mode: GeminiComposerMode },
-    readAiStudioDisclosures = false): Promise<FocusPageSnapshot | null> {
+    readAiStudioDisclosures = false, dotReplyAnchor?: DotReplyRecovery): Promise<FocusPageSnapshot | null> {
     this.hiddenViewProbe?.active()
     const contents = this.focusPage()
     if (!contents) return null
@@ -1687,9 +1717,13 @@ export class ChatGptEmbed {
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
       const url = contents.getURL()
+      const path = new URL(url).pathname
+      const recovery = this.interceptorOnDot && dotReplyAnchor && this.conversationIdAtPath(path) === dotReplyAnchor.conversationId
+        ? { ...dotReplyAnchor, path } : null
       const raw = await Promise.race([
         contents.executeJavaScript('window.__cmdTerminalInterceptor?.focusSnapshot(' + JSON.stringify(savedGeminiMode ?? null) + ',' +
-          (readAiStudioDisclosures && this.platform.id === 'aistudio' && !this.visible) + ') ?? null'),
+          (readAiStudioDisclosures && this.platform.id === 'aistudio' && !this.visible) + ',' +
+          JSON.stringify(recovery) + ') ?? null'),
         new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), 2500) })
       ]) as FocusPageSnapshot | null
       if (!contents.isDestroyed() && contents.getURL() === url) this.aiStudioThinkingProbe?.read(raw)
@@ -1704,6 +1738,7 @@ export class ChatGptEmbed {
       }
       if (raw.smartReplies !== undefined && (!Array.isArray(raw.smartReplies) || raw.smartReplies.length > 8 || raw.smartReplies.some(reply =>
         !reply || typeof reply.sourceMessageId !== 'string' || reply.sourceMessageId.length > 160 || typeof reply.answer !== 'string' || reply.answer.length > 250000))) return null
+      if (raw.dotChoice !== undefined && (!this.interceptorOnDot || epoch !== this.computerPageEpoch || !validDotFocusChoice(raw.dotChoice))) return null
       if (raw.geminiProgress !== undefined && (this.platform.id !== 'gemini' || !Array.isArray(raw.geminiProgress) || raw.geminiProgress.length > 24 ||
         raw.geminiProgress.some(reply => !reply || typeof reply.sourceMessageId !== 'string' || !reply.sourceMessageId ||
           reply.sourceMessageId.length > 512 || !validGeminiFocusProgress(reply.progress) || reply.progress.active))) return null
@@ -1835,7 +1870,7 @@ export class ChatGptEmbed {
   private focusModelNativeClick: { token: string; dispatch(step: number): void } | null = null
   async updateFocusModelSettings(request: FocusModelSettingsRequest, token: string, owns: () => boolean): Promise<FocusModelSettingsResult> {
     const contents = this.focusPage()
-    if (!contents || !this.platform.page.focus?.modelSettings || this.focusEditToken || this.focusModelNativeClick) return { outcome: 'unavailable', settings: null }
+    if (!contents || this.interceptorOnDot || !this.platform.page.focus?.modelSettings || this.focusEditToken || this.focusModelNativeClick) return { outcome: 'unavailable', settings: null }
     const focused = (): boolean => !!this.view && (BrowserWindow.getFocusedWindow()?.contentView.children.includes(this.view) ?? false)
     if (!focused()) return { outcome: 'unavailable', settings: null, reason: 'native-click-window-unfocused' }
     const url = contents.getURL()
@@ -1878,6 +1913,7 @@ export class ChatGptEmbed {
 
   /** Press only this page's native Stop control; terminal task cancellation is separate. */
   async stopFocusGeneration(): Promise<FocusSendOutcome> {
+    if (this.interceptorOnDot) return 'unavailable'
     const contents = this.focusPage()
     if (!contents) return 'unavailable'
     let clicked = false
@@ -2029,8 +2065,9 @@ export class ChatGptEmbed {
   private focusUiNativeClick: { token: string; dispatch(): void } | null = null
   async actOnFocusUi(request: FocusUiAction & { token: string }, diagnose: (details: FocusEditDiagnostic) => void): Promise<FocusSendOutcome> {
     const contents = this.focusPage(), rules = this.platform.page.focus?.smartUi
-    if (!contents || !rules || this.focusEditToken) {
-      diagnose({ stage: 'prepare', reason: !contents ? 'page-unavailable' : !rules ? 'rules-missing' : 'edit-in-progress' })
+    const dot = this.interceptorOnDot && this.isDotPage()
+    if (!contents || (!rules && !dot) || this.focusEditToken || (dot && request.kind !== 'choose')) {
+      diagnose({ stage: 'prepare', reason: !contents ? 'page-unavailable' : this.focusEditToken ? 'edit-in-progress' : 'rules-missing' })
       return 'unavailable'
     }
     this.focusEditToken = request.token
@@ -2046,7 +2083,7 @@ export class ChatGptEmbed {
         void dispatchFocusUiClick(contents, request.token, current,
           () => !!this.view && (BrowserWindow.getFocusedWindow()?.contentView.children.includes(this.view) ?? false), diagnose)
       } }
-      if (request.kind === 'submit') stopObserving = observeFocusPageRequest(contents, url.origin, details => {
+      if (!dot && rules && request.kind === 'submit') stopObserving = observeFocusPageRequest(contents, url.origin, details => {
         if (!current() || details.method !== 'POST') return
         const summary = smartUiSubmission(details, { origin: url.origin, path: rules.submissionPath, conversationId,
           sourceMessageId: request.sourceMessageId, selectedValues: request.selectedValues ?? [request.selectedValue] })
@@ -2219,7 +2256,7 @@ export class ChatGptEmbed {
     try {
       this.focusSendImages.set(token, images)
       const outcome = await sendPageFiles(contents, filePlatform.id, files, token, current, signal,
-        { userText: text, userSkills, allowNewConversation: true, conversationIdAtPath: pathname => this.conversationIdAtPath(pathname) })
+        { userText: text, userSkills, allowNewConversation: !this.interceptorOnDot, conversationIdAtPath: pathname => this.conversationIdAtPath(pathname) })
       if (outcome === 'ok') this.noteAttachmentTraffic(files)
       if (outcome === 'awaiting-conversation') return 'unknown'
       return outcome === 'not-submitted' ? 'upload-failed' : outcome
@@ -2229,8 +2266,9 @@ export class ChatGptEmbed {
 
   async sendRaw(
     text: string,
-    options?: { conversationId: string; requireIdle: boolean; commandResult?: boolean }
-  ): Promise<'ok' | 'busy' | 'stuck' | 'no-composer' | 'insert-failed'> {
+    options?: { conversationId: string; requireIdle: boolean; commandResult?: boolean; dotToolMessageId?: string }
+  ): Promise<'ok' | 'busy' | 'stuck' | 'no-composer' | 'insert-failed' | 'stale'> {
+    if (this.interceptorOnDot && (!this.interceptor.enabled || !this.dotTerminalSubmissionId || !options?.dotToolMessageId)) return 'stale'
     const contents = this.liveContents()
     if (!contents) return 'no-composer'
     const usage = this.contextUsage?.begin(text, 'tool-result')
@@ -2240,6 +2278,7 @@ export class ChatGptEmbed {
       const path = new URL(contents.getURL()).pathname
       if (options && this.conversationIdAtPath(path) !== options.conversationId) return 'busy'
       const pageOptions = options ? { requireIdle: options.requireIdle, path,
+        ...(this.interceptorOnDot ? { dotToolMessageId: options.dotToolMessageId, generation: this.taskPromptGeneration } : {}),
         ...(options.commandResult === true && this.platform.id === 'gemini' ? { commandResult: true, generation: this.taskPromptGeneration } : {}) } : null
       usageOutcome = 'unknown'
       const outcome = (await contents.executeJavaScript(
@@ -2247,13 +2286,14 @@ export class ChatGptEmbed {
            ? window.__cmdTerminalInterceptor.sendRaw(${JSON.stringify(text)}, null, ${JSON.stringify(pageOptions)})
            : 'no-composer'`
       )) as unknown
-      usageOutcome = ['ok', 'busy', 'stuck', 'no-composer', 'insert-failed'].includes(String(outcome)) ? outcome : 'unknown'
+      usageOutcome = outcome === 'stale' ? 'not-sent' : ['ok', 'busy', 'stuck', 'no-composer', 'insert-failed'].includes(String(outcome)) ? outcome : 'unknown'
 
       if (
         outcome === 'ok' ||
         outcome === 'busy' ||
         outcome === 'stuck' ||
-        outcome === 'insert-failed'
+        outcome === 'insert-failed' ||
+        outcome === 'stale'
       ) {
         return outcome
       }
@@ -2284,7 +2324,8 @@ export class ChatGptEmbed {
   }
 
   /** Strict outcome semantics for automatic desktop results; legacy sendRaw stays unchanged. */
-  async sendTaskObservation(text: string, conversationId: string, signal: AbortSignal, attachments: PreparedAttachment[], imageId: string, isCurrent: () => boolean): Promise<TaskResultSendOutcome> {
+  async sendTaskObservation(text: string, conversationId: string, signal: AbortSignal, attachments: PreparedAttachment[], imageId: string, isCurrent: () => boolean,
+    dotToolMessageId?: string): Promise<TaskResultSendOutcome> {
     const contents = this.liveContents()
     if (!contents) return 'no-composer'
     if (this.platform.page.computerUseRequests !== true || attachments.length !== 1) return 'unknown'
@@ -2297,14 +2338,18 @@ export class ChatGptEmbed {
         return url.origin === new URL(this.platform.homeUrl).origin && this.conversationIdAtPath(url.pathname) === conversationId
       } catch { return false }
     }
-    if (!current()) return 'stale'
+    if (!current() || (this.interceptorOnDot && !dotToolMessageId)) return 'stale'
     const filePlatform = fileReadingPlatform(this.platform.id)
     if (!filePlatform) return 'failed'
     const usage = this.contextUsage?.begin(text, 'tool-result', 'observation:' + imageId, { images: 1, files: 0 })
     let outcome: import('../shared/file-requests').FileSendOutcome = 'unknown'
-    try { outcome = await sendPageFiles(contents, filePlatform.id, attachments, 'computer-image:' + imageId, current, signal,
-      { caption: text, computerResult: { path: new URL(contents.getURL()).pathname, generation,
-        ...(this.platform.id === 'gemini' ? { commandResult: true } : {}) } }) }
+    try {
+      const path = new URL(contents.getURL()).pathname
+      outcome = await sendPageFiles(contents, filePlatform.id, attachments, 'computer-image:' + imageId, current, signal,
+        { caption: text, ...(this.interceptorOnDot && dotToolMessageId
+          ? { dotResult: { path, generation, epoch: pageEpoch, messageId: dotToolMessageId, computer: true } }
+          : { computerResult: { path, generation, ...(this.platform.id === 'gemini' ? { commandResult: true } : {}) } }) })
+    }
     finally { this.contextUsage?.finish(usage, outcome) }
     if (outcome === 'ok') return 'ok'
     if (signal.aborted || !current()) return 'stale'
@@ -2313,7 +2358,7 @@ export class ChatGptEmbed {
   }
 
   async sendTaskResult(text: string, conversationId: string, signal: AbortSignal, isCurrent: () => boolean = () => true,
-    resultOptions?: { reviewToken?: string; commandResult?: boolean }): Promise<Exclude<TaskResultSendOutcome, 'failed'>> {
+    resultOptions?: { reviewToken?: string; commandResult?: boolean; dotToolMessageId?: string; dotBackgroundResult?: boolean }): Promise<Exclude<TaskResultSendOutcome, 'failed'>> {
     const contents = this.liveContents()
     if (!contents) return 'no-composer'
     const generation = this.taskPromptGeneration, pageEpoch = this.computerPageEpoch
@@ -2337,15 +2382,16 @@ export class ChatGptEmbed {
       const path = new URL(contents.getURL()).pathname
       if (!current()) return 'stale'
       const options = { path, generation, requireIdle: true, computerResultToken: token, reviewToken: resultOptions?.reviewToken,
+        ...(this.interceptorOnDot ? { dotToolMessageId: resultOptions?.dotToolMessageId, dotBackgroundResult: resultOptions?.dotBackgroundResult } : {}),
         ...(this.platform.id === 'gemini' && resultOptions?.commandResult ? { commandResult: true } : {}) }
       usageOutcome = 'unknown'
       const outcome: unknown = await contents.executeJavaScript(
         `window.__cmdTerminalInterceptor?.sendComputerResult
           ? window.__cmdTerminalInterceptor.sendComputerResult(${JSON.stringify(text)}, ${JSON.stringify(options)})
           : 'no-composer'`)
-      usageOutcome = ['ok', 'busy', 'stuck', 'no-composer', 'insert-failed'].includes(String(outcome)) ? outcome : 'unknown'
+      usageOutcome = outcome === 'stale' ? 'not-sent' : ['ok', 'busy', 'stuck', 'no-composer', 'insert-failed'].includes(String(outcome)) ? outcome : 'unknown'
       if (!current()) return 'stale'
-      if (outcome === 'ok' || outcome === 'busy' || outcome === 'no-composer' || outcome === 'stuck' || outcome === 'insert-failed') return outcome
+      if (outcome === 'ok' || outcome === 'busy' || outcome === 'no-composer' || outcome === 'stuck' || outcome === 'insert-failed' || outcome === 'stale') return outcome
       return 'unknown'
     } catch {
       // IPC/navigation can fail after clicking Send. It is unsafe to assume nothing was sent.
@@ -2392,21 +2438,33 @@ export class ChatGptEmbed {
     this.handlers.onInterceptor(this.getInterceptorStatus())
   }
 
-  async sendFileResult(result: PreparedFileResult, token: string, current: () => boolean, signal: AbortSignal): Promise<FileSendOutcome> {
+  async sendFileResult(result: PreparedFileResult, token: string, current: () => boolean, signal: AbortSignal, messageId?: string): Promise<FileSendOutcome> {
     const contents = this.liveContents()
     const platform = fileReadingPlatform(this.platform.id)
     if (!contents || !platform) return 'no-composer'
+    const dot = this.isDotPage()
+    const submissionId = this.dotTerminalSubmissionId
+    if (dot !== this.interceptorOnDot || (dot && (!submissionId || !messageId || !this.interceptor.enabled))) return 'cancelled'
+    const dotResult = dot && messageId
+      ? { path: new URL(contents.getURL()).pathname, epoch: this.computerPageEpoch, generation: this.taskPromptGeneration, messageId }
+      : undefined
     const guard = (): boolean => {
       if (!current() || contents.isDestroyed()) return false
-      try { return new URL(contents.getURL()).origin === new URL(this.platform.homeUrl).origin } catch { return false }
+      try {
+        const url = new URL(contents.getURL())
+        return url.origin === new URL(this.platform.homeUrl).origin && (!dotResult ||
+          (url.pathname === dotResult.path && this.computerPageEpoch === dotResult.epoch &&
+            this.taskPromptGeneration === dotResult.generation && this.dotTerminalSubmissionId === submissionId && this.interceptor.enabled))
+      } catch { return false }
     }
     if (!guard()) return 'cancelled'
-    const usage = this.contextUsage?.begin('', 'attachment', token, {
+    const usage = this.contextUsage?.begin(dotResult ? result.text : '', 'attachment', token, {
       images: result.attachments.filter(file => file.mimeType.startsWith('image/')).length,
       files: result.attachments.filter(file => !file.mimeType.startsWith('image/')).length,
       estimatedTokens: result.attachments.reduce((sum, file) => sum + estimateAttachmentTokens(file), 0) })
     let outcome: FileSendOutcome = 'unknown'
-    try { outcome = await sendPageFiles(contents, platform.id, result.attachments, token, guard, signal) }
+    try { outcome = await sendPageFiles(contents, platform.id, result.attachments, token, guard, signal,
+      dotResult ? { dotResult, caption: result.text } : undefined) }
     finally { this.contextUsage?.finish(usage, outcome) }
     if (outcome === 'ok') this.noteAttachmentTraffic(result.attachments)
     return outcome
@@ -2524,7 +2582,9 @@ export class ChatGptEmbed {
    */
   private conversationIdAtUrl(url: string): string | null {
     try {
-      return this.conversationIdAtPath(new URL(url).pathname)
+      const { pathname } = new URL(url)
+      if (this.platform.id === 'chatgpt' && pathname.startsWith('/dots/') && !isChatgptDotUrl(url)) return null
+      return this.conversationIdAtPath(pathname)
     } catch {
       return null
     }
@@ -2695,6 +2755,24 @@ export class ChatGptEmbed {
       return
     }
 
+    const dotReport = this.platform.id === 'chatgpt' && typeof payload.pagePath === 'string' && payload.pagePath.startsWith('/dots/')
+    if (this.interceptorOnDot || dotReport) {
+      if (!this.interceptorOnDot || !this.isDotPage()) return
+      if (payload.event !== 'installed' && payload.event !== 'configured') {
+        const location = this.allowedPagePath(this.liveContents())
+        if (!location || payload.pagePath !== location.pathname || payload.computerPageEpoch !== this.computerPageEpoch ||
+          payload.taskPromptGeneration !== this.taskPromptGeneration) return
+        const chatEvent = ['user-message', 'assistant-message', 'assistant-history-markdown', 'question-cleared', 'dot-send-failed', 'focus-ui-click'].includes(payload.event)
+        if (!chatEvent) {
+          const taskEvents = ['command', 'read-files', 'task-finished', 'question', 'tool-prompt-read', 'scheduled-task', 'mail-notification',
+            'focus-review-reply', 'computer-request', 'dot-reply-settled']
+          if (!this.interceptor.enabled || !['injected', 'sent', 'sent-raw', ...taskEvents].includes(payload.event)) return
+          if (taskEvents.includes(payload.event) &&
+            (payload.live !== true || !this.dotTerminalSubmissionId || payload.sourceSubmissionId !== this.dotTerminalSubmissionId)) return
+        }
+      }
+    }
+
     // A first task reply can beat the temporary chat's periodic first-turn scan.
     // Resolve the conversation before handling a command, question, result, or completion.
     const sample = this.sampleEphemeralChat
@@ -2804,6 +2882,7 @@ export class ChatGptEmbed {
             `attachmentToken=${attachmentToken ? 'yes' : 'no'}`
         )
         if (text.trim() !== '' || attachmentToken || providedImages) {
+          if (dotReport) this.dotTerminalSubmissionId = submission && this.interceptor.enabled && payload.dotTerminal === true ? submission.id : null
           if (submission?.kind === 'goal') { this.taskQuestion = null; this.taskQuestionBindings?.clear(); this.taskQuestionContext = null }
           const files = Array.isArray(payload.focusFiles) ? payload.focusFiles.slice(0, 3).filter(file =>
             file && typeof file.fileName === 'string' && file.fileName.length <= 240 &&
@@ -2834,9 +2913,15 @@ export class ChatGptEmbed {
         )
         break
       case 'assistant-message':
+        if (payload.dotReplyAnchor !== undefined && (!this.interceptorOnDot || typeof payload.dotReplyAnchor !== 'string' ||
+          !payload.dotReplyAnchor || payload.dotReplyAnchor.length > 512)) break
         if (payload.messageId && typeof payload.text === 'string' && payload.text.trim() !== '') {
-          this.handlers.onAssistantMessage(payload.messageId, payload.text, payload.fallback === true)
+          this.handlers.onAssistantMessage(payload.messageId, payload.text, payload.fallback === true, payload.dotReplyAnchor)
         }
+        break
+      case 'dot-reply-settled':
+        if (dotReport && this.taskActionSource(payload) && typeof payload.messageId === 'string' && payload.messageId && payload.messageId.length <= 512)
+          this.handlers.onDotReplySettled?.(payload.messageId)
         break
       case 'assistant-reasoning': {
         const location = this.allowedPagePath(this.liveContents())
@@ -2913,7 +2998,9 @@ export class ChatGptEmbed {
           this.handlers.onContextTraffic?.(payload.replyProtocolLength)
         }
         // A computer observation's screenshot counts as a fixed amount of context, like noteAttachmentTraffic's images.
-        this.handlers.onRawSent?.((Number.isSafeInteger(payload.textLength) ? payload.textLength! : 0) + (payload.attachmentKind === 'computer' ? 1500 : 0))
+        const textLength = (Number.isSafeInteger(payload.textLength) ? payload.textLength! : 0) + (payload.attachmentKind === 'computer' ? 1500 : 0)
+        if (this.interceptorOnDot && typeof payload.dotReplyAnchor === 'string') this.handlers.onContextTraffic?.(textLength)
+        else this.handlers.onRawSent?.(textLength)
         break
       case 'sent':
         if (payload.taskPromptGeneration !== this.taskPromptGeneration) break
@@ -3041,7 +3128,8 @@ export class ChatGptEmbed {
           `[embed:${this.platform.id}] task-finished completed=${payload.completed === true} ` +
             `messageId=${payload.messageId ?? '?'}`
         )
-        if (payload.completed === true) {
+        const dotScheduledReply = dotReport && payload.completed === false && payload.sourceSubmissionId?.startsWith('user:scheduled:')
+        if (payload.completed === true || dotScheduledReply) {
           if (payload.live !== true || typeof payload.messageId !== 'string' || !payload.messageId.trim() || payload.messageId.length > 512) {
             completionDisposition = 'invalid-event'
             break
@@ -3075,7 +3163,7 @@ export class ChatGptEmbed {
               completionDisposition = 'missing-source'
               break
             }
-            if (this.handlers.onTaskCompleted(payload.messageId, source) === false) {
+            if (payload.completed === true && this.handlers.onTaskCompleted(payload.messageId, source) === false) {
               completionDisposition = 'coordinator-rejected'
               break
             }
@@ -3119,7 +3207,7 @@ export class ChatGptEmbed {
       }
       case 'command': {
         const taskSource = this.taskActionSource(payload)
-        if (payload.sourceSubmissionId !== undefined && !taskSource) break
+        if (!dotReport && payload.sourceSubmissionId !== undefined && !taskSource) break
         if (payload.live === true) this.interceptor.commandRecovery = null
         console.info(
           `[embed:${this.platform.id}] command detected live=${payload.live === true} ` +
@@ -3150,7 +3238,7 @@ export class ChatGptEmbed {
       }
       case 'read-files': {
         const taskSource = this.taskActionSource(payload)
-        if (payload.sourceSubmissionId !== undefined && !taskSource) break
+        if (!dotReport && payload.sourceSubmissionId !== undefined && !taskSource) break
         const request = parseReadFilesRequest({ type: 'read_files', files: payload.files, description: payload.description })
         if (fileReadingPlatform(this.platform.id) && request && typeof payload.messageId === 'string' && payload.messageId) {
           if (payload.live === true) this.interceptor.commandRecovery = null
@@ -3372,6 +3460,10 @@ export class ChatGptEmbed {
     return view.webContents
   }
 
+  isDotPage(): boolean {
+    return this.platform.id === 'chatgpt' && isChatgptDotUrl(this.liveContents()?.getURL() ?? '')
+  }
+
   /**
    * Persist the conversation currently on screen, if the URL is one.
    * Deduped so the many navigation/title events do not cause repeated writes.
@@ -3397,11 +3489,12 @@ export class ChatGptEmbed {
         ? ''
         : rawTitle
 
-    const key = `${id}\u0000${title}`
+    const savedUrl = this.isDotPage() ? url : this.platform.conversationUrl(id)
+    const key = `${id}\u0000${title}\u0000${savedUrl}`
     if (key === this.lastCaptured) return
     this.lastCaptured = key
 
-    this.handlers.onConversation({ id, url: this.platform.conversationUrl(id), title })
+    this.handlers.onConversation({ id, url: savedUrl, title })
   }
 
   /**

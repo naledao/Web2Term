@@ -10,7 +10,7 @@ export const FocusSmartUiContext = createContext<{
   onOriginal(): void
 } | null>(null)
 
-/** Safe local controls backed by the corresponding native DIL card. No HTML replay. */
+/** Local controls backed by the corresponding native card. */
 export default function FocusSmartUi({ data }: { data: FocusUiWidget }): JSX.Element {
   const context = useContext(FocusSmartUiContext)
   const id = useId()
@@ -18,6 +18,7 @@ export default function FocusSmartUi({ data }: { data: FocusUiWidget }): JSX.Ele
   const [pending, setPending] = useState<'choose' | 'submit' | null>(null)
   const [error, setError] = useState('')
   const live = context?.liveSources.has(data.sourceMessageId) === true
+  const directChoice = data.version === 3
   const disabled = !live || !context || context.disabled || data.disabled || pending !== null
   const multiple = data.groups.length > 1
   const selectedValues = data.groups.map(group => group.options.find(option => option.selected)?.value ?? '')
@@ -36,9 +37,13 @@ export default function FocusSmartUi({ data }: { data: FocusUiWidget }): JSX.Ele
     } catch { setError('操作结果尚未确认，请先到原始视图核对。') }
     finally { lock.current = false; setPending(null) }
   }
-  return <section className="focus-smart-ui" aria-busy={pending !== null} aria-label={data.title || data.groups[0].label || '可交互选项'}>
+  return <section className={'focus-smart-ui' + (directChoice ? ' focus-smart-ui--dot' : '')}
+    aria-busy={pending !== null} aria-label={data.title || data.groups[0].label || '可交互选项'}>
     {data.title ? <h3>{data.title}</h3> : null}
     {data.description ? <p className="focus-smart-ui__description">{data.description}</p> : null}
+    {directChoice ? <div className="focus-smart-ui__actions">{data.groups[0].options.map(option =>
+      <button key={option.value} type="button" aria-pressed={option.selected} disabled={disabled || option.disabled}
+        onClick={() => void act('choose', option.value)}>{option.label}</button>)}</div> :
     <form onSubmit={event => { event.preventDefault(); void act('submit', 0) }}>
       {data.groups.map((group, groupIndex) => <fieldset key={groupIndex} disabled={disabled || group.disabled}
         className={multiple ? 'focus-smart-ui__group' : undefined}>
@@ -55,7 +60,7 @@ export default function FocusSmartUi({ data }: { data: FocusUiWidget }): JSX.Ele
         disabled={disabled || button.disabled || !complete} onClick={index === 0 ? undefined : () => void act('submit', index)}>
         {pending === 'submit' ? '正在提交…' : button.label}
       </button>)}</div>
-    </form>
+    </form>}
     {pending === 'choose' ? <p className="focus-smart-ui__status" role="status">正在切换选项…</p> : null}
     {error ? <p className="focus-smart-ui__error" role="alert">{error} <button type="button" onClick={context?.onOriginal}>查看原始组件</button></p> : null}
     {!live && !error ? <p className="focus-smart-ui__status">这组选项尚未在原网页中载入。{context ? <button type="button" onClick={context.onOriginal}>查看原始组件</button> : null}</p> : null}

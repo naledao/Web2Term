@@ -65,7 +65,7 @@ const features: { title: string; body: string; tag: string; guideUrl?: string; g
   },
   {
     title: '五个平台默认使用专注对话',
-    body: 'ChatGPT、DeepSeek、Gemini、Claude 和 Google AI Studio 均提供专注对话。ChatGPT、DeepSeek、Gemini 和 Claude 还支持发送队列、侧边聊天、选区追问，以及 HTML 代码块沙箱「运行预览」、Mermaid 图表与 KaTeX 公式。',
+    body: 'ChatGPT、DeepSeek、Gemini、Claude 和 Google AI Studio 均提供专注对话。ChatGPT 下拉菜单也可打开 Dot，在专注对话中执行终端命令、发送附件和点选确认卡。专注对话还支持 HTML 沙箱预览、Mermaid 图表与 KaTeX 公式。',
     tag: 'FOCUS + SEND QUEUE',
     guideUrl: HTML_PREVIEW_GUIDE_URL,
     guideLabel: '查看 HTML 预览说明',
@@ -505,7 +505,7 @@ export default function Home() {
               <div className="connection-actions"><a className="text-link" href={LINUX_AGENT_DOWNLOAD_URL} download>下载 Linux 工具 <DownloadIcon /></a><a className="text-link" href={LINUX_AGENT_CHECKSUM_URL} download>SHA-256 校验文件 <DownloadIcon /></a><a className="text-link" href={LINUX_AGENT_GUIDE_URL} target="_blank" rel="noreferrer">工具使用说明 <ArrowIcon /></a></div>
             </li>
             <li><h3>在桌面端登录同一账号</h3><p>点击左下角的<strong>登录 Web2Term</strong>。使用自定义服务器时，先在「设置 → 账号与同步」保存与设备工具一致的服务器地址。</p></li>
-            <li><h3>选择设备，等待终端就绪</h3><p>点击会话栏 <strong>＋ → web2term</strong>，在“我的设备”中选择在线且已启用的设备。终端就绪后，即可直接输入命令或让模型执行；“设置 → 远程设备”可修改设备名称。</p></li>
+            <li><h3>选择设备，等待终端就绪</h3><p>点击会话栏 <strong>＋ → web2term</strong>，在“我的设备”中选择在线且已启用的设备。终端就绪后，即可输入命令或让模型执行。打开「设置 → 远程设备 → 我的设备」，可查看设备状态、修改名称或复制设备 ID。</p></li>
             <li>
               <h3>需要开机上线？启用 systemd 自启</h3>
               <p>在已登录的同一 Linux 用户下执行，工具按需请求 sudo 权限，系统服务仍以原用户运行并沿用设备身份。</p>

@@ -620,6 +620,7 @@ test('the page preserves user drafts and scheduled identities; automatic task so
   const ast = ts.createSourceFile('page.js', readFileSync(new URL('../src/main/injected/send-interceptor.js', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
   function find(node, predicate) { if (predicate(node)) return node; return ts.forEachChild(node, child => find(child, predicate)) }
   const context = createContext({ computerResultToken: null, state: { enabled: true, prefix: 'system', promptInjectionEnabled: true, taskPromptGeneration: 1, taskPromptInjected: false, awaitingReplySince: 0 },
+    PAGE: { dotChat: false }, onDotSurface: () => false,
     getComposer: () => ({}), location: { pathname: '/a/chat/s/chat-a' }, fileSend: null, lastUserSendBlock: null,
     findStopButton: () => null, collapse: value => value.trim(), readComposer: () => 'user draft', report() {} })
   const sendNode = find(ast, node => ts.isMethodDeclaration(node) && node.name.getText(ast) === 'sendUser')
@@ -632,4 +633,35 @@ test('the page preserves user drafts and scheduled identities; automatic task so
     liveContents: () => ({ getURL: () => 'https://chat.deepseek.com/a/chat/s/chat-a' }) })
   assert.equal(embed.taskActionSource({ live: true, taskPromptGeneration: 1, sourceSubmissionId: 'user:scheduled:run-a', pagePath: '/a/chat/s/chat-a' }).sourceSubmissionId,
     'user:scheduled:run-a')
+})
+
+test('Dot routes confirmed scheduled sends through their cancellable native scope', async () => {
+  const ast = ts.createSourceFile('page.js', readFileSync(new URL('../src/main/injected/send-interceptor.js', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
+  function find(node, name) {
+    return ts.isMethodDeclaration(node) && node.name.getText(ast) === name ? node : ts.forEachChild(node, child => find(child, name))
+  }
+  const sent = []
+  const path = '/dots/thread-a'
+  const context = createContext({ computerResultToken: null, state: { enabled: true, promptInjectionEnabled: true, awaitingReplySince: 0 },
+    onDotSurface: () => true, dotThread: () => true, dotSkillsReady: () => true, normalizeLineEndings: text => text,
+    conversationPromptInHistory: () => false, getComposer: () => ({}), location: { pathname: path }, lastUserSendBlock: null,
+    submitDotText: (_element, text, options) => { sent.push(plain({ text, ...options })); return Promise.resolve('ok') } })
+  const methods = ['sendUser', 'sendScheduledUser'].map(name => find(ast, name).getText(ast)).join(',')
+  const api = new Script('({' + methods + '})').runInContext(context)
+  assert.equal(await api.sendScheduledUser('检查状态', '/dots/other', 'run-a'), 'unavailable')
+  assert.equal(await api.sendUser('检查状态', path, { scheduledRunId: 'run-a' }), 'busy')
+  assert.equal(await api.sendScheduledUser('检查状态', path, 'run-a', true), 'ok')
+  assert.deepEqual(sent, [{ text: '检查状态', scheduledRunId: 'run-a', resultToken: 'scheduled:run-a', conversationPromptInjected: true }])
+  assert.equal(context.computerResultToken, null)
+})
+
+test('a blocked Dot schedule returns a known busy outcome to the scheduler before its delivery deadline', async () => {
+  const Runtime = methods('../src/main/session-runtime.ts', 'SessionRuntime', ['enqueueUserTask'])
+  const dot = { sessionId: 'workspace-a', platformId: 'chatgpt', conversationId: 'dot:chat-a' }
+  let queued
+  const instance = Object.assign(new Runtime(), { id: dot.sessionId, embeds: new Map([['chatgpt', {
+    embed: { sendScheduledUser: async () => 'insert-failed' }
+  }]]), queueSend(request) { queued = request; return { completion: request.execute(new AbortController().signal, { owner: dot }) } } })
+  assert.equal(await instance.enqueueUserTask('检查状态', dot, { runId: 'run-a', sourceId: 'run-a', current: () => true }), 'busy')
+  assert.equal(queued.retryable('busy'), false)
 })

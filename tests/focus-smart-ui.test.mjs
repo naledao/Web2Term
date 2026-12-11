@@ -15,7 +15,7 @@ function moduleAt(path, dependencies = {}) {
 }
 const { CHATGPT_PAGE: PAGE, DEEPSEEK_PAGE } = moduleAt('../src/shared/platforms.ts')
 const rules = PAGE.focus.smartUi
-const { parseFocusUi, validFocusUiAction } = moduleAt('../src/shared/focus-smart-ui.ts')
+const { parseFocusUi, validFocusUiAction, validDotFocusChoice } = moduleAt('../src/shared/focus-smart-ui.ts')
 const { smartUiSubmission } = moduleAt('../src/main/focus-ui-request.ts')
 const { dispatchFocusUiClick } = moduleAt('../src/main/focus-ui-click.ts')
 const source = readFileSync(new URL('../src/main/injected/send-interceptor.js', import.meta.url), 'utf8')
@@ -141,7 +141,7 @@ test('multi-question cards keep one group per radiogroup and submit every select
   assert.equal(smartUiSubmission(request(body), { ...expected, selectedValues: ['两者结合', '中国大陆'] }).requestStateMatches, false)
 })
 
-function actionFixture() {
+function actionFixture({ dot = false, dotReplies = true } = {}) {
   const data = widget(), calls = [], reports = [], listeners = new Map()
   let now = 100, observed = true, matched = true, newId = 'new-user', cancel = false, receipt
   let hit, deliverInput = true, trusted = true, covered = false, wrongTarget = false
@@ -150,15 +150,19 @@ function actionFixture() {
   const controls = data.options.map((_, index) => control({ kind: 'radio', index })), button = control({ kind: 'submit' })
   const state = { taskPromptGeneration: 4, programmatic: false, awaitingReplySince: 0, pendingQuestion: null }
   const composer = { draft: '' }
-  const sourceNode = { id: data.sourceMessageId }
-  const card = () => ({ element: {}, data: { ...data, groups: [{ label: data.label, disabled: false, options: data.options }] }, controls: [controls], buttons: [button] })
-  const context = createContext({ PAGE, state, fileSend: null, focusEditing: null, focusEditExcludedIds: new Set(),
+  const sourceNode = { id: data.sourceMessageId }, rows = [sourceNode]
+  const card = () => ({ element: {}, data: { ...data, disabled: data.options.every(option => option.disabled),
+    groups: [{ label: data.label, disabled: false, options: data.options }] }, controls: [controls], buttons: [button] })
+  const context = createContext({ PAGE: { ...PAGE, dotChat: dot }, state, fileSend: null, focusEditing: null, focusEditExcludedIds: new Set(),
     focusReplyBaseline: null, focusBaselinePosition: null, focusReplyPosition: null, draftRejected: false,
     Date: { now: () => now }, Promise, queueMicrotask, SEND_TIMEOUT_MS: 600, location: { pathname: '/c/one' }, collapse,
     getComposer: () => composer, readComposer: node => node.draft, findStopButton: () => null,
     attachmentSnapshot: () => ({}), draftAttachmentEvidence: () => false, hasDraftImageAttachment: () => false,
     queryAllAssistant: () => [sourceNode], messageIdOf: node => node.id, isVisibleElement: () => true,
     smartUiCardsOf: () => [card()], queryAll: selectors => selectors.includes(PAGE.focus.edit.turnSelector) ? [{ getAttribute: () => newId }] : [],
+    dotThread: () => dot, dotTyping: () => false, dotReplacingActivity: () => false, dotChoiceCardOf: card,
+    dotReport: (event, _scope, details) => context.report({ event, ...details }), dotDocumentScope: () => ({}), dotDocumentCurrent: () => true,
+    latestDotMessage: () => rows.at(-1), queryAllMessages: () => rows, isAssistantTurn: node => node.assistant === true,
     controlDisabled: () => false,
     document: { elementFromPoint: () => covered ? {} : hit,
       addEventListener(type, callback) { listeners.set(type, callback) }, removeEventListener(type) { listeners.delete(type) } },
@@ -175,7 +179,10 @@ function actionFixture() {
         listeners.get(type)?.(event)
         if (type !== 'click' || event.defaultPrevented || !trusted) continue
         calls.push(hit.kind)
-        if (hit.kind === 'radio') data.options.forEach((option, index) => { option.selected = index === hit.index })
+        if (hit.kind === 'radio') {
+          data.options.forEach((option, index) => { option.selected = index === hit.index; if (dot) option.disabled = true })
+          if (dot && dotReplies) rows.push({ id: 'new-dot-reply', assistant: true, matches: () => false })
+        }
         else if (observed) context.noteSmartUiSubmission('token', receipt ?? { matched, messageId: 'new-user', text: matched ? '实际原生新消息' : '' })
       }
     },
@@ -187,11 +194,40 @@ function actionFixture() {
   context.failSmartUiClick = method('failSmartUiClick', context)
   const act = helper('actOnSmartUi', context)
   const action = { sourceMessageId: data.sourceMessageId, index: 0, signature: data.signature, kind: 'submit', buttonIndex: 0, selectedValue: '两者结合', token: 'token' }
-  return { context, data, composer, state, calls, reports, listeners, act, action,
+  return { context, data, composer, state, calls, reports, listeners, act, action, rows,
     submission(value) { receipt = value },
     noInput() { deliverInput = false }, untrusted() { trusted = false }, covered() { covered = true }, wrongTarget() { wrongTarget = true },
     omit() { observed = false }, mismatch() { matched = false }, wrongId() { newId = 'unrelated-user' }, cancel() { cancel = true } }
 }
+test('Dot forwards one native choice while awaiting a reply and verifies the locked selection and next assistant row', async () => {
+  const f = actionFixture({ dot: true })
+  f.state.awaitingReplySince = 100
+  assert.equal(await f.act({ ...f.action, kind: 'choose', optionValue: '业务流' }, '/c/one'), 'ok')
+  assert.deepEqual(f.calls, ['radio'])
+  assert.deepEqual(f.reports, [], 'Dot does not synthesize a user row or start a new task')
+  assert.equal(await f.act({ ...f.action, kind: 'choose', optionValue: '两者结合' }, '/c/one'), 'unavailable')
+  assert.deepEqual(f.calls, ['radio'])
+
+  const unconfirmed = actionFixture({ dot: true, dotReplies: false })
+  assert.equal(await unconfirmed.act({ ...unconfirmed.action, kind: 'choose', optionValue: '业务流' }, '/c/one'), 'stuck')
+  assert.deepEqual(unconfirmed.calls, ['radio'])
+
+  const superseded = actionFixture({ dot: true })
+  superseded.rows.push({ id: 'newer', assistant: true })
+  assert.equal(await superseded.act({ ...superseded.action, kind: 'choose', optionValue: '业务流' }, '/c/one'), 'unavailable')
+  assert.deepEqual(superseded.calls, [])
+})
+
+test('Dot accepts only single-step option cards at the page boundary', () => {
+  const original = widget()
+  const item = { version: 3, sourceMessageId: original.sourceMessageId, index: 0, signature: original.signature,
+    title: '', description: '请确认', disabled: false, buttons: [], groups: [{ label: '', disabled: false,
+      options: original.options.map((option, index) => ({ ...option, value: String(index) })) }] }
+  assert.equal(validDotFocusChoice(item), true)
+  assert.equal(validDotFocusChoice({ ...item, buttons: original.buttons }), false)
+  assert.equal(validDotFocusChoice({ ...item, groups: [...item.groups, ...item.groups] }), false)
+  assert.equal(parseFocusUi(JSON.stringify(item)), null, 'assistant Markdown cannot declare a live Dot choice')
+})
 test('choice forwards once, confirms native aria state and never starts a user turn', async () => {
   const f = actionFixture()
   assert.equal(await f.act({ ...f.action, kind: 'choose', optionValue: '业务流' }, '/c/one'), 'ok')

@@ -1,4 +1,4 @@
-import { chatgptConversationIdFromPath, isConversationId } from './types'
+import { CHATGPT_DOT_THREAD, CHATGPT_ORIGIN, chatgptConversationIdFromPath, chatgptDotConversationPath, isConversationId } from './types'
 import type { EnvironmentKind } from './types'
 import type { FocusComposerModeId } from './focus-chat'
 
@@ -101,6 +101,8 @@ export interface PageThemeRules {
  * a whole debugging round, because the app looks like it simply stopped working.
  */
 export interface PageAdapter {
+  /** Dot supports plain conversation messages while its task lifecycle is unmeasured. */
+  dotChat?: boolean
   /** Exact new-chat route permitted to start desktop recognition with an empty baseline. Defaults to `^/$`. */
   newChatPathPattern?: string
   /** Which composer mechanism this site uses. */
@@ -293,6 +295,7 @@ export interface PageAdapter {
   /** Visible permission or upload acknowledgement dialogs that require user action. */
   fileApprovalDialogSelector?: string
   fileComposerRootSelector?: string
+  fileInputSelector?: string
   /** Local upload creates a transient file chooser rather than a persistent input. */
   fileUploadMenuSelectors?: string[]
   fileLocalUploadSelector?: string
@@ -947,6 +950,37 @@ export const CHATGPT_PAGE: PageAdapter = {
   theme: THEME_UNMEASURED
 }
 
+const DOT_MESSAGE = '.messages-scroll article.message-row[data-message-id]'
+const DOT_USER_MESSAGE = `${DOT_MESSAGE}.self`
+
+/** Measured by the user in chatgpt-dot-2026-12-10T12-25-00-992Z-35776.log. */
+export const CHATGPT_DOT_PAGE: PageAdapter = {
+  dotChat: true,
+  computerUseRequests: true,
+  conversationPathPattern: CHATGPT_DOT_THREAD,
+  composerKind: 'contenteditable',
+  composerSelectors: ['[data-composer-input] div[contenteditable="true"][data-composer-markdown]'],
+  sendButtonSelectors: CHATGPT_PAGE.sendButtonSelectors,
+  stopButtonSelectors: [],
+  assistantSelectors: [DOT_MESSAGE],
+  assistantRoleSelectors: [`${DOT_MESSAGE}[data-dot-message="true"]:not(.self)`],
+  // A fitted prose bubble and a native code card can occupy different parts of one message.
+  assistantReplySelectors: ['.message-text'],
+  ignoreHiddenReplyNodes: true,
+  messageSelectors: [DOT_MESSAGE],
+  messageIdAttr: 'data-message-id',
+  // Dot's file input and rendered draft cards live in different composer branches.
+  fileComposerRootSelector: '[data-composer-body]',
+  fileInputSelector: '.composer-wrap input[type="file"]',
+  fileDraftCardSelector: '[data-composer-attachments-row] > [class~="group/composer-attachment"]',
+  fileAttachmentCardSelector: '[data-attachment-id], [data-dot-file-card="true"]',
+  fileSplitNameCards: true,
+  fileUserTurnSelector: DOT_USER_MESSAGE,
+  fileUserTurnIdAttr: 'data-message-id',
+  focus: { reasoningSelectors: [], userTurnSelector: DOT_USER_MESSAGE },
+  theme: THEME_UNMEASURED
+}
+
 export const CHATGPT_PLATFORM: ChatPlatform = {
   id: 'chatgpt',
   label: 'ChatGPT',
@@ -956,7 +990,7 @@ export const CHATGPT_PLATFORM: ChatPlatform = {
     /^https:\/\/([a-z0-9-]+\.)*(chatgpt\.com|openai\.com|oaistatic\.com|oaiusercontent\.com)(\/|$)/i,
   cookieDomainSuffixes: ['chatgpt.com', 'openai.com'],
   conversationIdFromPath: chatgptConversationIdFromPath,
-  conversationUrl: (id) => `https://chatgpt.com/c/${id}`,
+  conversationUrl: (id) => CHATGPT_ORIGIN + (chatgptDotConversationPath(id) ?? `/c/${id}`),
   sidebarScript: SIDEBAR_SCRIPT_BY_DEFAULT(
     'a[data-sidebar-item][href^="/c/"], a[href^="/c/"]',
     '/c/'
