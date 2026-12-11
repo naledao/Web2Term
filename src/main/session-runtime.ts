@@ -2716,7 +2716,8 @@ export class SessionRuntime {
     const savedMode = geminiModeKey ? this.options.store.getSetting(geminiModeKey) : null
     const knownMode = geminiModeKey && validGeminiComposerMode(savedMode) ? savedMode : undefined
     const embed = this.embed
-    const dotReplyAnchor = owner.platformId === 'chatgpt' && owner.conversationId?.startsWith('dot:')
+    const dotOwner = owner.platformId === 'chatgpt' && owner.conversationId?.startsWith('dot:')
+    const dotReplyAnchor = dotOwner && owner.conversationId
       ? this.focusChat.dotReplyAnchor(owner.conversationId, messageId => this.options.store.getExecution(messageId)) : undefined
     let page = await embed.readFocusSnapshot(knownMode && owner.conversationId
       ? { conversationId: owner.conversationId, mode: knownMode } : undefined, owner.platformId === 'aistudio' && this.active, dotReplyAnchor)
@@ -2760,6 +2761,8 @@ export class SessionRuntime {
     if (owner.platformId === 'aistudio') embed.recordAiStudioThinkingSnapshot(page, focusTurns)
     writeFocusDiagnostic(owner, { event: 'view-state', ready: page?.ready === true,
       modelSettingsReady,
+      dotAvatarStatus: page?.dotAvatarStatus,
+      dotChoiceReady: dotOwner ? !!page?.dotChoice : undefined,
       composerModesAvailable: owner.platformId === 'gemini' && page ? !!page.composerModes?.length : undefined,
       composerMode,
       sendFailed: !!page?.sendFailure, retryable: page?.sendFailure?.retryable === true,
@@ -2793,6 +2796,7 @@ export class SessionRuntime {
       hiddenMessageIds: sameTurns ? undefined : this.focusChat.hiddenMessageIds(owner.platformId, owner.conversationId),
       smartReplies: page?.smartReplies ?? [],
       dotChoice: page?.dotChoice,
+      dotAvatar: dotOwner ? page?.dotAvatar : page?.dotAvatar ?? null,
       geminiProgress: page?.geminiProgress,
       composerModes: page?.composerModes ?? [],
       composerMode,
@@ -3404,10 +3408,27 @@ export class SessionRuntime {
     }
     if (request.conversationId.startsWith('dot:')) {
       if (request.kind !== 'choose' || !this.embed.isDotPage()) return 'unavailable'
+      const embed = this.embed
+      const userText = this.focusChat.pendingDotChoiceText(request.conversationId)
       this.focusSending = true
       try {
-        return await this.embed.actOnFocusUi({ ...request, token: randomUUID() }, details =>
-          writeFocusDiagnostic(request, { ...details, event: 'smart-ui-page', action: request.kind }))
+        return await embed.actOnFocusUi({ ...request, token: randomUUID() }, details =>
+          writeFocusDiagnostic(request, { ...details, event: 'smart-ui-page', action: request.kind }), userText ? {
+          userText,
+          register: submissionId => {
+            if (!this.ownsFocus(request) || this.embed !== embed || this.taskEnded || this.stoppingTask ||
+              this.runner.getAutomation().paused || this.options.desktopCoordinator?.getState().humanControl ||
+              taskPausedByInput(this.taskCoordinator.latest(request.platformId))) return undefined
+            const platform = request.platformId
+            const previous = this.lastSubmissions.get(platform)
+            this.lastSubmissions.set(platform, submissionId)
+            return () => {
+              if (this.lastSubmissions.get(platform) !== submissionId) return
+              if (previous) this.lastSubmissions.set(platform, previous)
+              else this.lastSubmissions.delete(platform)
+            }
+          }
+        } : undefined)
       } finally { this.focusSending = false }
     }
     const hidden = new Set(this.focusChat.hiddenMessageIds(request.platformId, request.conversationId))

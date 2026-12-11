@@ -124,6 +124,43 @@ function dotPageSource(kind, name) {
   return find(source).getText(source)
 }
 
+test('the Dot header avatar follows a loaded replacement even during the native crossfade', () => {
+  const avatarSelector = '[class~="group/orbit-profile"] .reply-chain-room-avatar'
+  const frame = { width: 56, height: 56 }
+  const avatar = { currentSrc: 'blob:https://chatgpt.com/avatar-a', complete: true, naturalWidth: 512, naturalHeight: 512,
+    checkVisibility: () => true, getBoundingClientRect: () => frame }
+  const backdrop = { ...avatar, currentSrc: 'data:image/png;base64,backdrop', getBoundingClientRect: () => ({ width: 112, height: 112 }) }
+  const draws = []
+  let images = [backdrop, avatar], hasHeader = true
+  const read = new Script(`${dotPageSource(ts.SyntaxKind.FunctionDeclaration, 'readDotAvatar')}\nreadDotAvatar`).runInNewContext({
+    PAGE: { dotAvatarSelector: avatarSelector }, dotAvatarCache: null,
+    document: {
+      querySelector(selector) {
+        assert.equal(selector, avatarSelector)
+        return hasHeader ? { getBoundingClientRect: () => frame, querySelectorAll: () => images } : null
+      },
+      createElement(tag) {
+        assert.equal(tag, 'canvas')
+        return { getContext: () => ({ drawImage(image, x, y, width, height) { draws.push([image.currentSrc, x, y, width, height]) } }),
+          toDataURL: () => 'data:image/png;base64,sample' + draws.length }
+      }
+    }
+  })
+  assert.equal(read().dotAvatar, 'data:image/png;base64,sample1')
+  assert.equal(read().dotAvatar, 'data:image/png;base64,sample1')
+  avatar.currentSrc = 'blob:https://chatgpt.com/avatar-b'
+  avatar.complete = false
+  assert.equal(read().dotAvatarStatus, 'image-unavailable')
+  avatar.complete = true
+  avatar.checkVisibility = () => false
+  assert.equal(read().dotAvatar, 'data:image/png;base64,sample2')
+  assert.deepEqual(draws, [['blob:https://chatgpt.com/avatar-a', 0, 0, 96, 96], ['blob:https://chatgpt.com/avatar-b', 0, 0, 96, 96]])
+  images = [backdrop]
+  assert.equal(read().dotAvatarStatus, 'image-unavailable')
+  hasHeader = false
+  assert.equal(read().dotAvatarStatus, 'header-missing')
+})
+
 function dotReplyObserver({ recovery = null, scheduled = false, reviewToken, computerUseEnabled = false } = {}) {
   const rows = [{ id: 'user', matches: selector => selector === '.self' }]
   const events = []
@@ -146,6 +183,15 @@ function dotReplyObserver({ recovery = null, scheduled = false, reviewToken, com
     appendUser: (id, innerText) => rows.push({ id, matches: selector => selector === '.self', querySelector: () => ({ innerText }) }),
     append: (id, markdown, request) => rows.push({ id, markdown, matches: () => false, root: { innerText: markdown, request } }) }
 }
+
+test('a resumed Dot choice scans only assistant replies after the selected card', () => {
+  const f = dotReplyObserver({ recovery: { terminal: true, afterChoiceId: 'chosen-card' } })
+  f.append('old-tool', '先前的邮件请求', { event: 'mail-notification', data: { rawJson: 'old' } })
+  f.append('chosen-card', '')
+  f.append('new-tool', '确认后的邮件请求', { event: 'mail-notification', data: { rawJson: 'new' } })
+  f.observe()
+  assert.deepEqual(f.events.map(event => [event.event, event.messageId]), [['mail-notification', 'new-tool']])
+})
 
 test('ending a Dot task retires its reply and pending clarification without guessing a native control', () => {
   const state = { enabled: true, taskActive: true, taskPromptGeneration: 3, awaitingReplySince: 1000,

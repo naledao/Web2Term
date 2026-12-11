@@ -511,6 +511,16 @@ export interface EmbedHandlers {
   onGeminiComposerMode?(mode: GeminiComposerMode, path: string): void
 }
 
+function isDotAvatarPng(value: unknown): boolean {
+  const prefix = 'data:image/png;base64,'
+  if (typeof value !== 'string' || value.length > 64 * 1024 ||
+    !/^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/.test(value)) return false
+  const header = Buffer.from(value.slice(prefix.length, prefix.length + 32), 'base64')
+  if (header.length !== 24 || header.readUInt32BE(8) !== 13 || header.toString('ascii', 12, 16) !== 'IHDR') return false
+  const width = header.readUInt32BE(16), height = header.readUInt32BE(20)
+  return width > 0 && width <= 96 && height > 0 && height <= 96
+}
+
 export class ChatGptEmbed {
   private view: WebContentsView | null = null
   private hiddenViewProbe: { active(waiting?: boolean): void; note(reason: string): void; stop(): void } | null = null
@@ -1775,6 +1785,11 @@ export class ChatGptEmbed {
       if (raw.smartReplies !== undefined && (!Array.isArray(raw.smartReplies) || raw.smartReplies.length > 8 || raw.smartReplies.some(reply =>
         !reply || typeof reply.sourceMessageId !== 'string' || reply.sourceMessageId.length > 160 || typeof reply.answer !== 'string' || reply.answer.length > 250000))) return null
       if (raw.dotChoice !== undefined && (!this.interceptorOnDot || epoch !== this.computerPageEpoch || !validDotFocusChoice(raw.dotChoice))) return null
+      if (raw.dotAvatar !== undefined && (!this.interceptorOnDot || !isChatgptDotUrl(url) || epoch !== this.computerPageEpoch ||
+        !isDotAvatarPng(raw.dotAvatar))) {
+        delete raw.dotAvatar
+        raw.dotAvatarStatus = 'invalid-image'
+      }
       if (raw.geminiProgress !== undefined && (this.platform.id !== 'gemini' || !Array.isArray(raw.geminiProgress) || raw.geminiProgress.length > 24 ||
         raw.geminiProgress.some(reply => !reply || typeof reply.sourceMessageId !== 'string' || !reply.sourceMessageId ||
           reply.sourceMessageId.length > 512 || !validGeminiFocusProgress(reply.progress) || reply.progress.active))) return null
@@ -2099,7 +2114,8 @@ export class ChatGptEmbed {
     } catch { return false }
   }
   private focusUiNativeClick: { token: string; dispatch(): void } | null = null
-  async actOnFocusUi(request: FocusUiAction & { token: string }, diagnose: (details: FocusEditDiagnostic) => void): Promise<FocusSendOutcome> {
+  async actOnFocusUi(request: FocusUiAction & { token: string }, diagnose: (details: FocusEditDiagnostic) => void,
+    resume?: { userText: string; register(submissionId: string): (() => void) | undefined }): Promise<FocusSendOutcome> {
     const contents = this.focusPage(), rules = this.platform.page.focus?.smartUi
     const dot = this.interceptorOnDot && this.isDotPage()
     if (!contents || (!rules && !dot) || this.focusEditToken || (dot && request.kind !== 'choose')) {
@@ -2111,6 +2127,8 @@ export class ChatGptEmbed {
     try {
       const url = new URL(contents.getURL()), conversationId = this.conversationIdAtPath(url.pathname)
       if (!conversationId) return 'unavailable'
+      const generation = this.taskPromptGeneration
+      const continuation = dot && !this.dotTerminalSubmissionId && this.interceptor.enabled && this.interceptor.promptInjectionEnabled ? resume : undefined
       let clickHandled = false, requestCount = 0
       const current = (): boolean => !contents.isDestroyed() && contents.getURL() === url.href && this.focusEditToken === request.token
       this.focusUiNativeClick = { token: request.token, dispatch: () => {
@@ -2133,10 +2151,33 @@ export class ChatGptEmbed {
       const raw = await contents.executeJavaScript('(async () => {' +
         'const api = window.__cmdTerminalInterceptor;' +
         'return typeof api?.smartUiAction === "function" && typeof api?.noteSmartUiSubmission === "function" && typeof api?.prepareSmartUiClick === "function" ? ' +
-        'await api.smartUiAction(' + JSON.stringify(request) + ',' + JSON.stringify(url.pathname) + ') : {outcome:"unavailable",diagnostic:{stage:"prepare",reason:"api-missing"}}' +
+        'await api.smartUiAction(' + JSON.stringify(continuation ? { ...request, dotResumeText: continuation.userText } : request) + ',' +
+        JSON.stringify(url.pathname) + ') : {outcome:"unavailable",diagnostic:{stage:"prepare",reason:"api-missing"}}' +
         '})()')
       if (raw?.diagnostic && typeof raw.diagnostic === 'object') diagnose({ ...raw.diagnostic, requestCount })
       const outcome = typeof raw === 'string' ? raw : raw?.outcome
+      if (outcome === 'ok' && clickHandled && raw?.diagnostic?.nativeClickReceived === true &&
+        raw.diagnostic.dotContinuationReady === true && continuation && current() &&
+        generation === this.taskPromptGeneration && this.interceptor.enabled && !this.dotTerminalSubmissionId) {
+        const submissionId = 'user:dot-choice:' + request.token
+        const rollback = continuation.register(submissionId)
+        if (rollback) {
+          this.userSubmissions.add(submissionId)
+          this.dotTerminalSubmissionId = submissionId
+          let resumed = false
+          try {
+            resumed = await contents.executeJavaScript('window.__cmdTerminalInterceptor?.resumeDotChoice(' +
+              JSON.stringify(request.token) + ',' + JSON.stringify(submissionId) + ')') === true
+            if (resumed && current() && this.dotTerminalSubmissionId === submissionId) this.startTerminalTask()
+          } finally {
+            if (!resumed) {
+              this.userSubmissions.delete(submissionId)
+              if (this.dotTerminalSubmissionId === submissionId) this.dotTerminalSubmissionId = null
+              rollback()
+            }
+          }
+        }
+      }
       return ['ok', 'busy', 'stuck', 'unavailable', 'no-composer', 'invalid', 'cancelled'].includes(outcome) ? outcome : 'unavailable'
     } catch { diagnose({ stage: 'prepare', reason: 'page-exception' }); return 'stuck' }
     finally {

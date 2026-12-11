@@ -64,6 +64,17 @@ test('omitted collections cannot initialize a transcript or cross a conversation
   assert.equal(next.turns.length, 0)
 })
 
+test('a pending Dot avatar update preserves the current icon only for its owner', () => {
+  const dotOwner = { ...owner, conversationId: 'dot:chat' }
+  const dot = { ...metadata(), ...dotOwner, historyCursor: { ...cursor(), ownerKey: shared.focusOwnerKey(dotOwner) } }
+  const initial = { ...dot, dotAvatar: 'previous-avatar', turns: [], executions: [] }
+  assert.equal(mergeFocusChatUpdate(initial, dot), initial)
+  assert.equal(mergeFocusChatUpdate(initial, { ...dot, dotAvatar: 'new-avatar' }).dotAvatar, 'new-avatar')
+  assert.equal(mergeFocusChatUpdate(initial, { ...dot, dotAvatar: null }).dotAvatar, null)
+  const accountChanged = { ...dot, accountId: 'another-account', historyCursor: undefined, turns: [], executions: [] }
+  assert.equal(mergeFocusChatUpdate(initial, accountChanged).dotAvatar, undefined)
+})
+
 test('a new presentation lineage refreshes history even when live turn and execution revisions are unchanged', () => {
   const initial = { ...metadata(), turns: [], executions: [], hiddenMessageIds: [] }
   const turns = [{ id: 'inherited', archived: true }], executions = [{ messageId: 'old-output', archived: true }]

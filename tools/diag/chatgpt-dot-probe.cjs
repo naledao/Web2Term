@@ -380,6 +380,95 @@ const source = detailed => '(' + inspectPage.toString() + ')(' + JSON.stringify(
 const pageScripts = { sample: source(false), detailed: source(true) }
 for (const code of Object.values(pageScripts)) new Script(code)
 
+function inspectAvatar(capture) {
+  if (location.origin !== 'https://chatgpt.com' || !/^\/dots(?:\/|$)/.test(location.pathname)) return { reason: 'not-dot' }
+  if (!globalThis.__dotAvatarPointer) {
+    const pointer = { point: null }
+    globalThis.__dotAvatarPointer = pointer
+    window.addEventListener('pointermove', event => {
+      if (event.isTrusted) pointer.point = { x: event.clientX, y: event.clientY }
+    }, { passive: true, capture: true })
+    document.documentElement.addEventListener('pointerleave', () => { pointer.point = null }, { passive: true })
+  }
+  if (!capture) return null
+  const point = globalThis.__dotAvatarPointer.point
+  if (!point) return { reason: 'move-pointer' }
+  const { x, y } = point
+  if (x < 0 || x >= innerWidth || y < 0 || y > Math.min(innerHeight * 0.4, 220)) return { reason: 'outside-header' }
+
+  function asset(value) {
+    if (!value || value === 'none') return null
+    if (value.startsWith('#')) return { kind: 'svg-fragment' }
+    try {
+      const url = new URL(value, location.href)
+      const kind = url.protocol.slice(0, -1)
+      const staticHost = url.hostname === 'cdn.oaistatic.com' || url.hostname === 'chatgpt.com'
+      const staticPath = /^\/(?:_next\/static|static|assets|cdn\/assets|images)\/[\w./-]+$/.test(url.pathname)
+      if (kind === 'https' && staticHost && staticPath && !url.username && !url.password) {
+        return { kind, publicUrl: url.origin + url.pathname }
+      }
+      return { kind: ['blob', 'data', 'http', 'https'].includes(kind) ? kind : 'other' }
+    } catch { return null }
+  }
+
+  const tagFamily = 'img, svg, canvas, video, lottie-player, dotlottie-player, rive-player'
+  const layers = document.elementsFromPoint(x, y).slice(0, 12)
+  // A decorative canvas can set pointer-events:none and be absent from the hit stack.
+  const media = [...new Set([...document.querySelectorAll(tagFamily)].slice(0, 1800).concat(layers))]
+  const candidates = []
+  for (const node of media) {
+    const rect = node.getBoundingClientRect()
+    if (rect.width < 16 || rect.height < 16 || x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) continue
+    const style = getComputedStyle(node)
+    if (style.visibility !== 'visible' || style.opacity === '0') continue
+    const tag = node.localName
+    const sources = []
+    const add = (usage, value) => { const ref = asset(value); if (ref) sources.push({ usage, ...ref }) }
+    if (node.matches(tagFamily)) add('src', node.currentSrc || node.getAttribute('src'))
+    if (tag === 'svg') {
+      const use = node.querySelector('use')
+      add('svg-use', use?.getAttribute('href') || use?.getAttribute('xlink:href'))
+    }
+    if (rect.width <= 210 && rect.height <= 210) {
+      for (const layer of ['', '::before', '::after']) {
+        const rules = layer ? getComputedStyle(node, layer) : style
+        for (const property of ['backgroundImage', 'maskImage']) {
+          const value = rules[property]
+          if (!value || value === 'none') continue
+          const url = value.match(/url\(["']?(.*?)["']?\)/)?.[1]
+          if (url) add(layer + property, url)
+          else if (value.includes('gradient(')) sources.push({ usage: layer + property, kind: 'gradient' })
+        }
+      }
+    }
+    if (!sources.length && !node.matches(tagFamily)) continue
+    const square = Math.min(rect.width, rect.height) / Math.max(rect.width, rect.height)
+    const cropCandidate = square >= 0.65 && rect.width >= 24 && rect.height >= 24 && rect.width <= 176 && rect.height <= 176
+    const box = { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) }
+    const pixels = tag === 'canvas' ? { width: node.width, height: node.height }
+      : tag === 'img' ? { width: node.naturalWidth, height: node.naturalHeight }
+        : tag === 'video' ? { width: node.videoWidth, height: node.videoHeight } : undefined
+    const kinds = tag === 'svg' ? [...new Set([...node.children].slice(0, 30).map(child => child.localName))] : undefined
+    candidates.push({ tag, box, pixels, kinds, sources, cropCandidate })
+  }
+  const closest = candidates.find(candidate => candidate.cropCandidate)
+  const box = closest?.box || { x: Math.round(x) - 60, y: Math.round(y) - 60, width: 120, height: 120 }
+  const left = Math.max(0, box.x)
+  const top = Math.max(0, box.y)
+  const right = Math.min(innerWidth, box.x + box.width)
+  const bottom = Math.min(innerHeight, box.y + box.height)
+  const loadedVisualAssets = performance.getEntriesByType('resource').filter(entry =>
+    /\.(?:glb|gltf|riv|lottie|wasm)(?:[?#]|$)/i.test(entry.name) || /\/(?:avatar|mascot|dot)[-.][\w.-]+\.(?:webp|png|avif|svg)(?:[?#]|$)/i.test(entry.name))
+    .map(entry => asset(entry.name)?.publicUrl).filter(Boolean)
+  return { crop: { x: left, y: top, width: right - left, height: bottom - top },
+    cropFrom: closest?.tag || 'pointer', candidates: candidates.slice(0, 12),
+    theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
+    loadedVisualAssets: [...new Set(loadedVisualAssets)].slice(0, 24) }
+}
+
+const avatarScript = capture => '(' + inspectAvatar.toString() + ')(' + capture + ')'
+new Script(avatarScript(true))
+
 function observeRequests(ses, contents, log) {
   const filter = { urls: [ORIGIN + '/*', 'wss://chatgpt.com/*'] }
   const contentsId = contents.id
@@ -429,6 +518,7 @@ function observeRequests(ses, contents, log) {
 }
 
 async function main() {
+  const avatarMode = process.argv.includes('--dot-avatar')
   const start = new URL(process.env.PROBE_START_URL || DOT_URL)
   if (start.origin !== ORIGIN || start.username || start.password) throw new Error('PROBE_START_URL 必须是 https://chatgpt.com 下的页面。')
   const profiles = ['Web2Term', 'gpt-web-to-codex-terminal', 'GPT Web to Codex Terminal']
@@ -441,7 +531,7 @@ async function main() {
   const directory = path.join(app.getPath('temp'), 'gpt-login-diag')
   fs.mkdirSync(directory, { recursive: true })
   const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-  const logPath = path.join(directory, `chatgpt-dot-${stamp}-${process.pid}.log`)
+  const logPath = path.join(directory, `chatgpt-dot${avatarMode ? '-avatar' : ''}-${stamp}-${process.pid}.log`)
   let bytes = 0, logLimited = false, writeFailed = false
   function log(event, data = {}) {
     if (writeFailed) return
@@ -459,7 +549,8 @@ async function main() {
   const proxy = process.env.PROBE_PROXY || 'http://127.0.0.1:7897'
   log('START', { start: route(start.href), electron: process.versions.electron, proxy: proxy === 'direct' ? 'direct' : 'fixed',
     profile: process.env.PROBE_USER_DATA ? 'override' : path.basename(profile),
-    partition: process.env.PROBE_PARTITION ? 'override' : 'persist:chatgpt', sampleMs: SAMPLE_MS, coverage: 'reply-lifecycle-and-composer' })
+    partition: process.env.PROBE_PARTITION ? 'override' : 'persist:chatgpt',
+    sampleMs: avatarMode ? null : SAMPLE_MS, coverage: avatarMode ? 'avatar' : 'reply-lifecycle-and-composer' })
   await app.whenReady()
   const ses = session.fromPartition(process.env.PROBE_PARTITION || 'persist:chatgpt')
   try {
@@ -468,11 +559,12 @@ async function main() {
     log('FATAL', { cause: 'proxy-setup' })
     throw new Error('探针代理初始化失败。')
   }
-  const win = new BrowserWindow({ width: 1400, height: 940, title: 'ChatGPT Dot 探针 · F8 采样',
+  const title = avatarMode ? 'Dot 头像探针 · 指向顶部头像后按 F8' : 'ChatGPT Dot 探针 · F8 采样'
+  const win = new BrowserWindow({ width: 1400, height: 940, title,
     webPreferences: { session: ses, nodeIntegration: false, contextIsolation: true, sandbox: true,
       userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/' + process.versions.chrome + ' Safari/537.36' } })
   const contents = win.webContents
-  const networkSummary = observeRequests(ses, contents, log)
+  const networkSummary = avatarMode ? () => null : observeRequests(ses, contents, log)
   let closing = false, inFlight = null, deferred = null, signature = '', sequence = 0, manual = 0, pageEvents = 0, transitions = 0, failures = 0
   const surfaces = new Set()
 
@@ -510,7 +602,7 @@ async function main() {
   }
 
   function capture(reason, detailed = false) {
-    if (closing || logLimited || win.isDestroyed()) return
+    if (avatarMode || closing || logLimited || win.isDestroyed()) return
     if (inFlight) {
       if (detailed && (deferred !== 'F8' || reason === 'F8')) deferred = reason
       return
@@ -523,13 +615,44 @@ async function main() {
     })
   }
 
+  async function captureAvatar() {
+    const url = contents.getURL()
+    const result = await contents.executeJavaScriptInIsolatedWorld(WORLD, [{ code: avatarScript(true) }])
+    if (!result?.crop) {
+      log('AVATAR-SKIPPED', { reason: result?.reason ?? 'unavailable', page: route(url) })
+      console.log('请在 Dot 对话中把鼠标移到网页顶部头像上，再按 F8。')
+      return
+    }
+    const zoom = contents.getZoomFactor()
+    const x = Math.floor(result.crop.x * zoom), y = Math.floor(result.crop.y * zoom)
+    const width = Math.ceil((result.crop.x + result.crop.width) * zoom) - x
+    const height = Math.ceil((result.crop.y + result.crop.height) * zoom) - y
+    const sample = manual + 1
+    const image = await contents.capturePage({ x, y, width, height })
+    if (closing || contents.getURL() !== url) return
+    if (image.isEmpty()) throw new Error('empty-capture')
+    const png = logPath.replace(/\.log$/, `-${sample}.png`)
+    fs.writeFileSync(png, image.toPNG())
+    manual = sample
+    log('AVATAR', { sequence: sample, page: route(url), zoom, ...result, png: path.basename(png), imageSize: image.getSize() })
+    win.setTitle(title + ' · 已采集 #' + sample)
+    console.log('头像截图已保存：' + png)
+  }
+
   function open(url) {
     void contents.loadURL(url).catch(error => {
       if (error.code !== 'ERR_ABORTED') log('LOAD-REJECTED', { page: route(url) })
     })
   }
   win.on('page-title-updated', event => event.preventDefault())
-  const captureManually = () => capture('F8', true)
+  const captureManually = () => {
+    if (!avatarMode) return capture('F8', true)
+    if (closing || inFlight || manual >= 8 || logLimited || writeFailed) return
+    inFlight = captureAvatar().catch(() => {
+      log('AVATAR-FAILED', { failures: ++failures })
+      console.log('头像采样失败，请重新把鼠标移到头像上再按 F8。')
+    }).finally(() => { inFlight = null })
+  }
   win.setMenu(Menu.buildFromTemplate([
     { label: '采集快照', accelerator: 'F8', click: captureManually },
     { label: '转到', submenu: [
@@ -537,18 +660,26 @@ async function main() {
       { label: '普通 ChatGPT（对照）', click: () => open(CHAT_URL) },
       { role: 'reload', label: '刷新', accelerator: 'F5' }
     ] },
-    { label: 'F8 采样', click: captureManually }
+    ...(avatarMode ? [] : [{ label: 'F8 采样', click: captureManually }])
   ]))
   contents.setWindowOpenHandler(({ url }) => { log('POPUP-DENIED', { page: route(url) }); return { action: 'deny' } })
   contents.on('did-navigate', (_event, url, status) => log('NAVIGATION', { kind: 'document', page: route(url), status }))
   contents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
     if (!isMainFrame) return
     log('NAVIGATION', { kind: 'in-page', page: route(url) })
+    if (avatarMode) installAvatarPointer()
     capture('in-page', true)
   })
-  contents.on('dom-ready', () => capture('dom-ready'))
+  function installAvatarPointer() {
+    void contents.executeJavaScriptInIsolatedWorld(WORLD, [{ code: avatarScript(false) }]).catch(() => {})
+  }
+  contents.on('dom-ready', () => {
+    if (avatarMode) installAvatarPointer()
+    else capture('dom-ready')
+  })
   contents.on('did-finish-load', () => capture('loaded', true))
   contents.on('before-input-event', (_event, input) => {
+    if (avatarMode) return
     const current = contents.getURL()
     if (!current.startsWith(ORIGIN + '/') || input.type !== 'keyDown' || input.key !== 'Enter' || input.isAutoRepeat) return
     log('NATIVE-ENTER', { page: route(current), shift: input.shift, ctrl: input.control, meta: input.meta, alt: input.alt })
@@ -557,15 +688,15 @@ async function main() {
     if (isMainFrame && code !== -3) log('LOAD-FAILED', { page: route(url), code })
   })
   contents.on('render-process-gone', (_event, details) => log('RENDERER-GONE', { reason: details.reason, exitCode: details.exitCode }))
-  const timer = setInterval(() => capture('poll'), SAMPLE_MS)
+  const timer = avatarMode ? null : setInterval(() => capture('poll'), SAMPLE_MS)
   win.on('close', event => {
     event.preventDefault()
     if (closing) return
     closing = true
-    clearInterval(timer)
+    if (timer) clearInterval(timer)
     void (async () => {
       await inFlight
-      if (!logLimited && !contents.isDestroyed()) await read('final', true)
+      if (!avatarMode && !logLimited && !contents.isDestroyed()) await read('final', true)
       log('FINAL', { snapshots: sequence, manual, pageEvents, transitions, failures, logLimited, surfaces: [...surfaces], network: networkSummary() })
       console.log((writeFailed ? '日志可能不完整：' : '日志已保存：') + logPath)
     })().finally(() => { win.destroy(); app.quit() })

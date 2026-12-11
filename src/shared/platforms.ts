@@ -103,6 +103,7 @@ export interface PageThemeRules {
 export interface PageAdapter {
   /** Dot supports plain conversation messages while its task lifecycle is unmeasured. */
   dotChat?: boolean
+  dotAvatarSelector?: string
   /** Exact new-chat route permitted to start desktop recognition with an empty baseline. Defaults to `^/$`. */
   newChatPathPattern?: string
   /** Which composer mechanism this site uses. */
@@ -956,6 +957,7 @@ const DOT_USER_MESSAGE = `${DOT_MESSAGE}.self`
 /** Measured by the user in chatgpt-dot-2026-12-10T12-25-00-992Z-35776.log. */
 export const CHATGPT_DOT_PAGE: PageAdapter = {
   dotChat: true,
+  dotAvatarSelector: '[class~="group/orbit-profile"] .reply-chain-room-avatar',
   computerUseRequests: true,
   conversationPathPattern: CHATGPT_DOT_THREAD,
   composerKind: 'contenteditable',

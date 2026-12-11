@@ -12,6 +12,20 @@
 
 探针复用现有 Web2Term 登录分区 `persist:chatgpt`，默认通过本地代理 `http://127.0.0.1:7897`。`PROBE_START_URL` 可指定另一个 `https://chatgpt.com` 同源页面，`PROBE_PROXY` 可覆盖代理（`direct` 为直连），`PROBE_USER_DATA` 和 `PROBE_PARTITION` 可覆盖本次启动使用的资料目录和分区。
 
+## Dot 头像采样
+
+从系统托盘退出 Web2Term 后，在仓库根目录运行：
+
+```powershell
+.\node_modules\electron\dist\electron.exe .\tools\diag\chatgpt-dot-probe.cjs --dot-avatar
+```
+
+1. 打开已有的 Dot 对话，等网页顶部中央的 Dot 头像出现。头像背后若有消息，可以先滚动对话，让头像后面尽量是空白。
+2. 将鼠标移到头像中央，按一次 **F8**。无需点击头像或发送消息。窗口标题出现「已采集 #1」即已保存。
+3. 关闭窗口，把终端打印的「日志已保存」路径发回来。日志和同名编号的 PNG 都位于 `%TEMP%\gpt-login-diag`。
+
+`AVATAR` 记录命中的图片、SVG、Canvas 等元素、画布或图片像素尺寸、CSS 图像线索和裁剪位置。可识别的站点静态资源仅记录去掉查询参数和片段的公开地址。PNG 只截取鼠标所指头像区域，可能保留该区域当时可见的网页背景。头像模式只在按 F8 时保存截图与元素结果，最多保存八张，不启用下列聊天和网络采集。
+
 ## 终端协议采样
 
 打开一个已有的 Dot 对话，发送下面整段文字。
