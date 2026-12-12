@@ -3,6 +3,7 @@ import { generateKeyPairSync, sign } from 'node:crypto'
 import test from 'node:test'
 import { appcast, checkHistory, configuration, verifyUpdate } from '../.github/scripts/macos/sparkle.mjs'
 import { checkAssets, metadata } from '../.github/scripts/macos/publish.mjs'
+import { pruneMacReleases } from '../.github/scripts/macos/retention.mjs'
 
 const { publicKey, privateKey } = generateKeyPairSync('ed25519')
 const env = {
@@ -86,4 +87,41 @@ test('block the feed on failed or altered uploads and verify the final download 
   checkAssets(published, expected, config, 'reviewed', false)
   assert.throws(() => checkAssets({ ...published, assets: [{ ...asset, browser_download_url: 'other' }] },
     expected, config, 'reviewed', false))
+})
+
+function stable(id, tag_name, extra = {}) {
+  return { id, tag_name, draft: false, prerelease: false,
+    assets: [{ name: 'Web2Term.dmg', state: 'uploaded', size: 1024 }], ...extra }
+}
+
+test('retain three stable Mac versions in numeric order and ignore other channels', () => {
+  const releases = [
+    stable(1, 'v0.1.265'), stable(2, 'mac-v0.2.10'), stable(3, 'mac-v0.2.6'),
+    stable(4, 'mac-v0.2.9'), stable(5, 'mac-v0.2.11', { draft: true }),
+    stable(6, 'mac-v0.3.0', { prerelease: true }), stable(7, 'mac-v0.2.11-rc.1'),
+    stable(8, 'mac-v0.2.8'), stable(9, 'mac-v0.2.7'), stable(10, 'mac-v0.2.03')
+  ]
+  const calls = []
+  pruneMacReleases(releases, 'mac-v0.2.10', (id, method) => {
+    calls.push([id, method])
+    return releases.find(release => release.id === id)
+  })
+  assert.deepEqual(calls, [[9, 'GET'], [9, 'DELETE'], [3, 'GET'], [3, 'DELETE']])
+})
+
+test('skip cleanup at three and refuse an incomplete, stale or changed release list', () => {
+  const three = [stable(1, 'mac-v0.2.0'), stable(2, 'mac-v0.2.1'), stable(3, 'mac-v0.2.2')]
+  const current = stable(4, 'mac-v0.2.3')
+  const four = [...three, current]
+  const noRequest = () => assert.fail('unexpected GitHub request')
+  pruneMacReleases(three, 'mac-v0.2.2', noRequest)
+  assert.throws(() => pruneMacReleases(four, 'mac-v0.2.2', noRequest), /newly published/)
+  assert.throws(() => pruneMacReleases([...four, current], current.tag_name, noRequest), /consistent/)
+  assert.throws(() => pruneMacReleases([...three, { ...current, assets: [] }], current.tag_name, noRequest), /installers/)
+  for (const change of [{ draft: true }, { prerelease: true }, { tag_name: 'v0.2.0' }, { id: 4 }]) {
+    assert.throws(() => pruneMacReleases(four, current.tag_name, (id, method) => {
+      assert.equal(method, 'GET')
+      return { ...three[0], ...change }
+    }), /changed/)
+  }
 })

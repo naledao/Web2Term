@@ -89,7 +89,11 @@ printf '/merge-mac %s\n' "$(git rev-parse HEAD)"
 1. 审核申请及对应代码，确认候选提交已进入 `mac`。在 GitHub Actions 打开 **Publish macOS from an approved commit**，选择 **Run workflow**，运行分支选 `main`。
 2. 填写申请编号（仅数字）、候选 SHA、版本号（如 `0.2.2`，不加前缀）及给用户的更新说明，**不勾选演练**。工作流在构建、签名和上传前复核申请仍开放、候选 SHA 一致、提交属于 `mac` 历史、版本递增且标签未使用。构建号 N 取本工作流的 `github.run_number`，允许跳号，必须高于已有 Mac 更新附件的构建号。已有签名清单时使用本次公钥复核上个正式版的清单。
 3. 只读构建任务用经哈希核对的 SDK、固定公钥和 N 在指定提交运行 Mac 回归用例并打包。独立验包任务只读挂载最终 DMG，检查应用版本、构建号、更新配置、原生桥、框架、签名和手动更新标记。受保护的签名任务只使用派发时的 `main` 脚本和重新校验的 SDK，读取同一个不可变产物，不挂载候选 DMG。它分别签署 DMG 和清单，并用公钥验证两者。
-4. 发布任务在新机器上复验签名及清单，创建指向候选 SHA 的草稿。先上传 `Web2Term-Setup-X.Y.Z-N.dmg`、同内容的 `Web2Term.dmg` 和 `Web2Term-Setup-X.Y.Z.dmg`，以及原来的 `Web2Term-Setup-X.Y.Z.dmg.blockmap`。逐项核对上传状态、大小和 SHA-256 后才上传 `appcast-N.xml`。再次核对全部附件后，以 `make_latest=false` 公开草稿，保留旧版本和 Windows Latest。
+4. 发布任务在新机器上复验签名及清单，创建指向候选 SHA 的草稿。先上传 `Web2Term-Setup-X.Y.Z-N.dmg`、同内容的 `Web2Term.dmg` 和 `Web2Term-Setup-X.Y.Z.dmg`，以及原来的 `Web2Term-Setup-X.Y.Z.dmg.blockmap`。逐项核对上传状态、大小和 SHA-256 后才上传 `appcast-N.xml`。再次核对全部附件后，以 `make_latest=false` 公开草稿，保留 Windows Latest。
 5. 核对标签、最终下载地址、Windows Latest 的 EXE 和官网下载页。按上文发布客户端说明，回填版本、构建号、实际 SHA、Release 链接和验收情况，再关闭申请。
 
 构建失败时保持申请开放。若上传中断或发布后的检查失败，先检查同名草稿、标签、正式版和 Latest，避免重复发布。已发布的版本不覆盖，修复后使用更高的 Mac 版本号。Mac 版本不参与 Windows 历史清理。
+
+## Mac 历史版本
+
+新版发布后，工作流核验正式版附件、标签指向和 Windows Latest，再按数字版本号从高到低保留三个 `mac-vX.Y.Z` 正式版。更早的 Mac Release 和附件会删除，Git 标签保留。Windows、历史共用版本、草稿和预发布均不计入。演练和发布前失败不会触发清理。若清理失败，先检查已发布的版本和历史列表，避免重复发版。
