@@ -31,7 +31,6 @@ import { LINUX_AGENT_FILE_NAME, LinuxAgentDownloader } from './linux-agent-downl
 import { PortableZipDownloader } from './portable-zip-download'
 import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron'
 import {
-  CHATGPT_DOT_MENU_ID,
   EMBED_LOGIN_URL,
   IpcChannels,
   isSavedConversationId,
@@ -1635,11 +1634,7 @@ function registerIpcHandlers(): void {
           settled = true
           resolve(value)
         }
-        const showDot = currentId === 'chatgpt' || currentId === CHATGPT_DOT_MENU_ID
-        const choices = CHAT_PLATFORMS.flatMap(({ id, label }) => id === 'chatgpt' && showDot
-          ? [{ id, label }, { id: CHATGPT_DOT_MENU_ID, label: 'ChatGPT Dot' }]
-          : [{ id, label }])
-        const menu = Menu.buildFromTemplate(choices.map(({ id, label }) => ({
+        const menu = Menu.buildFromTemplate(CHAT_PLATFORMS.map(({ id, label }) => ({
           label,
           type: 'radio' as const,
           checked: id === currentId,

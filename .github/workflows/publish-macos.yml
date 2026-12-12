@@ -1,0 +1,175 @@
+name: Publish macOS from an approved commit
+run-name: "macOS ${{ inputs.version }} · request #${{ inputs.issue }}"
+
+# Dispatch from main. Neither pushes to mac nor issue activity publish a build.
+on:
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: "发版申请 Issue 编号（不含 #）"
+        required: true
+        type: string
+      commit:
+        description: "已审核的 mac 提交（完整 40 位小写 SHA）"
+        required: true
+        type: string
+      version:
+        description: "新的 macOS 版本号，例如 0.2.0"
+        required: true
+        type: string
+      notes:
+        description: "面向 Mac 用户的更新说明"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  issues: read
+
+concurrency:
+  group: macos-release
+  cancel-in-progress: false
+
+env:
+  ISSUE: ${{ inputs.issue }}
+  COMMIT: ${{ inputs.commit }}
+  VERSION: ${{ inputs.version }}
+
+jobs:
+  check-request:
+    if: &publisher >-
+      github.repository == 'naledao/Web2Term' && github.repository_id == '1380907302' &&
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      github.actor == 'naledao' && github.actor_id == '89853836' &&
+      github.triggering_actor == 'naledao'
+    runs-on: ubuntu-latest
+    steps:
+      - &validate
+        name: Check the open request, mac ancestry and independent version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          [[ "$ISSUE" =~ ^[1-9][0-9]*$ ]] && [[ "$COMMIT" =~ ^[a-f0-9]{40}$ ]] ||
+            { echo "::error::Invalid issue number or commit SHA"; exit 1; }
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){2}$ ]] ||
+            { echo "::error::Expected a numeric X.Y.Z version"; exit 1; }
+
+          # Historical comparison links can contain old SHAs. Match only the
+          # dedicated candidate line, also when the release manager re-runs.
+          gh api "$repo/issues/$ISSUE" | jq -e --arg sha "$COMMIT" '
+            .state == "open" and .pull_request == null and
+            (.title | startswith("[mac] 申请发版")) and
+            (.body | split("\n") | map(rtrimstr("\r") | select(startswith("候选 SHA：")))) ==
+              [("候选 SHA：" + $sha)]' >/dev/null ||
+            { echo "::error::Open a Mac release request with the reviewed SHA in its body"; exit 1; }
+          gh api "$repo/compare/$COMMIT...mac?per_page=1" | jq -e --arg sha "$COMMIT" '
+            .base_commit.sha == $sha and (.status == "ahead" or .status == "identical")' >/dev/null ||
+            { echo "::error::The selected commit is not on mac"; exit 1; }
+
+          # Keep the migration floor even if old shared releases are pruned.
+          # Include drafts to avoid reusing a partially uploaded version.
+          gh api --paginate --slurp "$repo/releases?per_page=100" | jq -e --arg version "$VERSION" '
+            add | (map(select(.tag_name | test("^mac-v[0-9]+[.][0-9]+[.][0-9]+$")) |
+              .tag_name[5:])) as $mac |
+            (if ($mac | length) > 0 then $mac else
+              map(select(.draft == false and .prerelease == false and
+                (.tag_name | test("^v[0-9]+[.][0-9]+[.][0-9]+$")) and
+                any(.assets[]; .name == "Web2Term.dmg" and .state == "uploaded" and .size > 0)) |
+                .tag_name[1:]) end) as $prior |
+            def numbers: split(".") | map(tonumber);
+            ($version | numbers) > (($prior + ["0.1.265"]) | map(numbers) | max)' >/dev/null ||
+            { echo "::error::Choose a version greater than every previous macOS build"; exit 1; }
+          gh api "$repo/git/matching-refs/tags/mac-v$VERSION" | jq -e --arg tag "refs/tags/mac-v$VERSION" '
+            all(.[]; .ref != $tag)' >/dev/null ||
+            { echo "::error::This Mac tag already exists"; exit 1; }
+
+  build-macos:
+    if: *publisher
+    needs: check-request
+    permissions:
+      contents: read
+    runs-on: macos-latest
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+
+      - name: Confirm the selected source has migrated
+        run: |
+          test "$(git rev-parse HEAD)" = "$COMMIT"
+          if [[ -f .github/workflows/macos-release.yml ]]; then
+            echo "::error::Remove the old push-to-release workflow on mac first (issue #16)"
+            exit 1
+          fi
+          test -f src/shared/macos-release.ts || { echo "::error::Sync the Mac release selector from main first"; exit 1; }
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Build the selected Mac version without committing to either branch
+        run: |
+          npm version "$VERSION" --no-git-tag-version --allow-same-version --ignore-scripts
+          npm ci
+          npm run test:mac
+          npm run dist:mac
+
+      - name: Verify the application version, signature and DMG
+        run: |
+          set -euo pipefail
+          app="release/mac-arm64/Web2Term.app"
+          dmg="release/Web2Term-Setup-$VERSION.dmg"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$VERSION"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          hdiutil verify "$dmg"
+          test -s "$dmg.blockmap"
+          cp "$dmg" release/Web2Term.dmg
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-release-assets
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            release/Web2Term-Setup-${{ inputs.version }}.dmg
+            release/Web2Term-Setup-${{ inputs.version }}.dmg.blockmap
+            release/Web2Term.dmg
+
+  publish-macos:
+    if: *publisher
+    needs: build-macos
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-release-assets
+          path: release
+
+      # Recheck after packaging, including on a single-job re-run.
+      - *validate
+      - name: Publish only Mac assets and leave Latest with Windows
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          set -euo pipefail
+          tag="mac-v$VERSION"
+          dmg="release/Web2Term-Setup-$VERSION.dmg"
+          test -s "$dmg" && test -s "$dmg.blockmap" && cmp "$dmg" release/Web2Term.dmg || exit 1
+          printf '%s\n\n发版申请 #%s · [源代码](https://github.com/%s/commit/%s)\n' \
+            "$NOTES" "$ISSUE" "$GITHUB_REPOSITORY" "$COMMIT" > notes.md
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$COMMIT" \
+            --latest=false --title "Web2Term for macOS v$VERSION" --notes-file notes.md \
+            "$dmg" "$dmg.blockmap" release/Web2Term.dmg
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" | jq -e '
+            (.tag_name | test("^v[0-9]+[.][0-9]+[.][0-9]+$")) and
+            any(.assets[]; .name == "Web2Term-Setup.exe" and .state == "uploaded" and .size > 0)'

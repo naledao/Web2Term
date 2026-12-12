@@ -486,7 +486,6 @@ export interface EmbedAuthState {
 /** Origin used to turn the sidebar's relative `href` values into absolute URLs. */
 export const CHATGPT_ORIGIN = 'https://chatgpt.com'
 export const CHATGPT_DOT_HOME = `${CHATGPT_ORIGIN}/dots`
-export const CHATGPT_DOT_MENU_ID = 'chatgpt-dot'
 export const CHATGPT_DOT_SURFACE = /^\/dots(?:\/|$)/.source
 export const CHATGPT_DOT_THREAD = /^\/dots\/(?!home(?:\/|$))([^/\\?#\s]+)\/?$/.source
 

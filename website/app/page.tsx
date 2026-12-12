@@ -1,11 +1,11 @@
 'use client'
 
 import { useState, type MouseEvent } from 'react'
+import { findMacRelease } from '../../src/shared/macos-release'
 import Web2termWordmark from './components/Web2termWordmark'
 import {
   assetPath,
   PRODUCT_NAME,
-  LATEST_RELEASE_URL,
   WINDOWS_DOWNLOAD_URL,
   RELEASES_URL,
   MACOS_INSTALLATION_GUIDE_URL,
@@ -65,7 +65,7 @@ const features: { title: string; body: string; tag: string; guideUrl?: string; g
   },
   {
     title: '五个平台默认使用专注对话',
-    body: 'ChatGPT、DeepSeek、Gemini、Claude 和 Google AI Studio 均提供专注对话。ChatGPT 下拉菜单也可打开 Dot，在专注对话中执行终端命令、发送附件和点选确认卡。专注对话还支持 HTML 沙箱预览、Mermaid 图表与 KaTeX 公式。',
+    body: 'ChatGPT、DeepSeek、Gemini、Claude 和 Google AI Studio 均提供专注对话。选择 ChatGPT 平台后，点击下拉框旁的 Dot 按钮即可打开 Dot，在专注对话中执行终端命令、发送附件和点选确认卡。专注对话还支持 HTML 沙箱预览、Mermaid 图表与 KaTeX 公式。',
     tag: 'FOCUS + SEND QUEUE',
     guideUrl: HTML_PREVIEW_GUIDE_URL,
     guideLabel: '查看 HTML 预览说明',
@@ -276,21 +276,13 @@ async function downloadMac(event: MouseEvent<HTMLAnchorElement>) {
   event.preventDefault()
   let url = RELEASES_URL
   try {
-    const response = await fetch('https://api.github.com/repos/naledao/Web2Term/releases', {
-      signal: AbortSignal.timeout(6000),
-    })
-    if (response.ok) {
-      const releases = await response.json() as {
-        tag_name: string
-        draft: boolean
-        prerelease: boolean
-        assets: { name: string; state: string; size: number }[]
-      }[]
-      const mac = releases.find(release => !release.draft && !release.prerelease &&
-        /^v\d+\.\d+\.\d+$/.test(release.tag_name) &&
-        release.assets.some(asset => asset.name === 'Web2Term.dmg' && asset.state === 'uploaded' && asset.size > 0))
-      if (mac) url = `${RELEASES_URL}/download/${mac.tag_name}/Web2Term.dmg`
-    }
+    const signal = AbortSignal.timeout(6000)
+    const mac = await findMacRelease(async api => {
+      const response = await fetch(api, { signal })
+      if (!response.ok) throw new Error(`GitHub HTTP ${response.status}`)
+      return response.json()
+    }, { allowLegacy: true })
+    if (mac) url = mac.url
   } catch {
     // A network failure or rate limit should not strand the user on this page.
   }
@@ -485,7 +477,7 @@ export default function Home() {
           <ol className="connection-steps">
             <li>
               <h3>下载 Apple Silicon 安装包</h3>
-              <p>适用于 M 系列芯片的 Mac。macOS 版独立发布。如果打开了 GitHub 发布列表，请在最近一个含 DMG 的版本中选择 Web2Term.dmg。</p>
+              <p>适用于 M 系列芯片的 Mac。若打开 GitHub 发布列表，请在最新的 mac-v 版本中下载 Web2Term.dmg。首次独立发版前，可从最近提供 DMG 的版本下载。</p>
             </li>
             <li>
               <h3>拖入“应用程序”</h3>
@@ -620,7 +612,7 @@ export default function Home() {
           <div className="download-actions">
             <a className="button button--primary" href={WINDOWS_DOWNLOAD_URL} download>下载 Windows 版 <DownloadIcon /></a>
             <a className="button button--secondary" href={RELEASES_URL} onClick={downloadMac}>下载 macOS · Apple Silicon <DownloadIcon /></a>
-            <a className="text-link" href={LATEST_RELEASE_URL} target="_blank" rel="noreferrer">查看 Release 说明 <ArrowIcon /></a>
+            <a className="text-link" href={RELEASES_URL} target="_blank" rel="noreferrer">查看各平台发布说明 <ArrowIcon /></a>
             <a className="text-link" href={LINUX_AGENT_DOWNLOAD_URL} download>下载 web2term · Linux x86_64 <DownloadIcon /></a>
           </div>
           <small>桌面端：Windows x64 / macOS arm64 · 设备工具：Linux x86_64 · 下载源：GitHub Releases</small>

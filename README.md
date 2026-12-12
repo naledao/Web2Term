@@ -21,19 +21,19 @@ Windows 客户端还可在设备设置中开启“本机远程终端”，将这
 
 ### 下载与安装
 
-Windows 和 macOS 独立发布，版本号可能不同。请从 [GitHub Releases](https://github.com/naledao/Web2Term/releases) 选择对应平台的安装包。
+Windows 和 macOS 独立编号。请从 [GitHub Releases](https://github.com/naledao/Web2Term/releases) 选择对应平台的安装包。Windows 使用 `vX.Y.Z` 和 Latest，macOS 使用 `mac-vX.Y.Z`。
 
 | 平台 | 文件 | 安装方式 |
 | --- | --- | --- |
 | Windows x64 | [Web2Term Windows 安装包](https://github.com/naledao/Web2Term/releases/latest/download/Web2Term-Setup.exe) | 运行安装程序，可选择安装目录。 |
-| macOS Apple Silicon | [在发布列表中下载最近的 Web2Term.dmg](https://github.com/naledao/Web2Term/releases) | 展开最近一个含 DMG 的版本的 Assets，打开 DMG，将应用拖入“应用程序”。 |
+| macOS Apple Silicon | [下载 Web2Term.dmg](https://github.com/naledao/Web2Term/releases) | 选择最新的 `mac-v` 正式版。首次独立发版前使用最近一个提供 DMG 的版本。打开 DMG，将应用拖入“应用程序”。 |
 | Linux 设备小工具 | [web2term-linux-amd64](https://github.com/naledao/Web2Term/releases/latest/download/web2term-linux-amd64) 和 [SHA-256 校验文件](https://github.com/naledao/Web2Term/releases/latest/download/web2term-linux-amd64.sha256) | 下载、校验并安装到 Linux 的 `PATH`，见下文。 |
 
 使用桌面安装包无需另装 Node.js 或 npm；执行 Git、GitHub CLI 或其他外部工具时，仍需在实际执行机器上安装对应程序。
 
 macOS 包目前使用 **ad-hoc 签名，没有 Developer ID 签名或 Apple 公证**。首次打开遇到开发者验证或“已损坏”提示时，按 [macOS 安装说明](build/macos-installation.md) 处理。当前发布工作流不提供 Intel Mac 或 Linux 桌面安装包；Linux 小工具是独立的设备端程序。
 
-Windows 支持应用内检查、下载和安装更新；macOS 检查到更新后在浏览器下载 DMG，退出应用后手动覆盖安装。Linux 小工具需替换二进制并重启其进程。
+Windows 支持应用内检查、下载和安装更新。**从旧版 Mac 首次升级到独立版本时，请从上面的发布列表手动下载一次 DMG。** 后续 Mac 客户端只检查 `mac-v` 正式版，点击更新后在浏览器下载 DMG，退出应用再覆盖安装。Linux 小工具需替换二进制并重启其进程。
 
 在 Windows 安装版中，打开「设置 → 更新与诊断 → Windows x64 便携版」，点击「下载 ZIP」即可将最新发布的便携包保存到本机。解压后运行 `Web2Term.exe`。
 
@@ -45,7 +45,7 @@ Windows 支持应用内检查、下载和安装更新；macOS 检查到更新后
 4. 选择 **手动执行** 或 **自动执行**，向模型描述目标。手动模式下，待处理请求需点击“运行”或“读取”；执行结果同样会回传到模型。专注对话的消息按序进入输入框上方的 **发送队列**。
 5. 自动执行可暂停和恢复；“结束任务”停止当前模型生成、前台命令和后续自动执行。后台进程有独立生命周期，见“后台任务”。
 
-使用 **ChatGPT Dot** 时，从顶部的 ChatGPT 下拉菜单选择「ChatGPT Dot」，沿用当前 ChatGPT 账号打开已有 Dot 对话。Dot 的「专注对话」支持终端执行、附件和执行结果回传，也可以直接点选 Dot 的原生确认卡。在「原始」视图修改 Dot 的头像后，专注对话的顶部和回复旁会同步显示新头像。Dot 网页没有独立新建对话、模型设置、停止生成和编辑重发入口。Dot 中的「结束任务」会停止 Web2Term 的任务流程。
+使用 **ChatGPT Dot** 时，先在顶部选择 ChatGPT 平台，再点击下拉框旁的「Dot」按钮。Dot 沿用当前 ChatGPT 账号，再点一次按钮可回到 ChatGPT 首页。Dot 的「专注对话」支持终端执行、附件和执行结果回传，也可以直接点选 Dot 的原生确认卡。在「原始」视图修改 Dot 的头像后，专注对话的顶部和回复旁会同步显示新头像。Dot 网页没有独立新建对话、模型设置、停止生成和编辑重发入口。Dot 中的「结束任务」会停止 Web2Term 的任务流程。
 
 ```mermaid
 flowchart LR
@@ -402,7 +402,9 @@ npm run dev
 | `npm run dist:mac` | 使用 `mac` 分支在 macOS 上构建 Apple Silicon DMG，输出到 `release/`。 |
 | `npm run dist:linux` | 仓库保留的 Linux 桌面 AppImage 打包入口，当前自动发布流程未包含它。 |
 
-桌面发布由 `main` 生成版本号、Windows 安装包和 GitHub Release。`portable-workspace` 和 [`mac`](https://github.com/naledao/Web2Term/tree/mac) 分别构建便携 ZIP 与 Apple Silicon DMG，上传到已有的 Release。Mac 按需同步公共改动，Windows 发版无需等待 Mac。仓库保留最近三个正式版本和最近一个提供 DMG 的版本。
+Windows 由 `main` 生成版本号、安装包和 GitHub Release，`portable-workspace` 向同一版本追加便携 ZIP。清理时保留最近三个 Windows 正式版和最近一个含 DMG 的历史共用版本。独立 Mac 版本不参与 Windows 清理。
+
+[`mac`](https://github.com/naledao/Web2Term/tree/mac) 维护者推送后按需提发版申请，由发布负责人从 `main` 手动选择审核过的 Mac 提交，单独发布 Apple Silicon DMG。切换步骤、申请格式和发布检查见 [macOS 独立发版指南](docs/macos-release.md)。
 
 Linux 小工具按 [go.mod](agents/linux/go.mod) 要求使用 Go 1.27.0 或以上版本，在 Linux／macOS Shell 中构建：
 
@@ -457,17 +459,17 @@ The repository contains the Web2Term desktop client and a separate Linux device 
 
 ### Downloads and installation
 
-Windows and macOS ship independently. Find the latest build for your platform on [GitHub Releases](https://github.com/naledao/Web2Term/releases).
+Windows and macOS have independent versions. On [GitHub Releases](https://github.com/naledao/Web2Term/releases), Windows uses `vX.Y.Z` and Latest. Mac releases use `mac-vX.Y.Z`.
 
 | Program | Release target | Download |
 | --- | --- | --- |
 | Web2Term desktop client | Windows x64, NSIS installer | [Web2Term Windows installer](https://github.com/naledao/Web2Term/releases/latest/download/Web2Term-Setup.exe) |
-| Web2Term desktop client | macOS Apple Silicon, arm64 DMG | [Open the most recent release that includes Web2Term.dmg under Assets](https://github.com/naledao/Web2Term/releases) |
+| Web2Term desktop client | macOS Apple Silicon, arm64 DMG | [Download Web2Term.dmg from the newest stable mac-v release](https://github.com/naledao/Web2Term/releases). Until the first independent release, use the most recent release with a DMG. |
 | Linux device tool | Linux x86_64 / amd64 | [Binary](https://github.com/naledao/Web2Term/releases/latest/download/web2term-linux-amd64), [SHA-256 checksum](https://github.com/naledao/Web2Term/releases/latest/download/web2term-linux-amd64.sha256) |
 
 The desktop installer includes its runtime; Node.js and npm are needed for source development. External programs such as Git and GitHub CLI must be installed on the machine where they run.
 
-On macOS, drag the app into Applications. The package uses **ad-hoc signing without a Developer ID or Apple notarization**; see the [macOS installation guide](build/macos-installation.md) for first-launch issues. The release workflow currently provides neither an Intel Mac installer nor a Linux desktop installer. Windows supports downloading and installing updates in the app; macOS updates require downloading a DMG and replacing the app manually.
+On macOS, drag the app into Applications. The package uses **ad-hoc signing without a Developer ID or Apple notarization**. See the [macOS installation guide](build/macos-installation.md) for first-launch issues. The release workflow currently provides neither an Intel Mac installer nor a Linux desktop installer. Windows supports downloading and installing updates in the app. **To switch an older Mac installation to independent releases, download the first DMG manually.** Subsequent Mac versions check only stable `mac-v` releases and open the matching DMG in the browser for manual installation.
 
 In the installed Windows client, open **Settings → Updates & Diagnostics → Windows x64 Portable** and choose **Download ZIP** to save the portable package from the latest release. Extract it and run `Web2Term.exe`.
 
@@ -479,7 +481,7 @@ In the installed Windows client, open **Settings → Updates & Diagnostics → W
 4. Choose manual or automatic execution. Manual requests wait for “运行” or “读取”; both modes return results to the model. Focus-view messages flow through the serialized **send queue** docked above the composer.
 5. Pause and resume automatic execution as needed. Ending a task stops generation, the foreground command, and further automation. Background processes have their own lifecycle.
 
-To use **ChatGPT Dot**, select it from the ChatGPT dropdown in the toolbar. Open your existing Dot conversation with the same ChatGPT account. Dot's Focus view supports terminal execution, attachments, returned results, and Dot's native confirmation cards. Changing Dot's avatar in Original view updates the icon in the Focus header and beside replies. Dot's website currently offers a single conversation and has no model settings, stop-generation control, or message editing and resending. Ending a Dot task stops the Web2Term workflow.
+To use **ChatGPT Dot**, select ChatGPT in the toolbar, then click the **Dot** button beside the dropdown. Dot uses the current ChatGPT account. Click the button again to return to the ChatGPT home page. Dot's Focus view supports terminal execution, attachments, returned results, and Dot's native confirmation cards. Changing Dot's avatar in Original view updates the icon in the Focus header and beside replies. Dot's website currently offers a single conversation and has no model settings, stop-generation control, or message editing and resending. Ending a Dot task stops the Web2Term workflow.
 
 Projects group conversations and share supplementary Markdown instructions. Removing a project preserves its conversations under “本电脑”. Conversations outside projects store instructions per machine and working directory, without automatic inheritance by subdirectories.
 

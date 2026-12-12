@@ -6,6 +6,7 @@ on:
       - main
     paths:
       - 'website/**'
+      - 'src/shared/macos-release.ts'
       - '.github/workflows/website.yml'
   workflow_dispatch:
 

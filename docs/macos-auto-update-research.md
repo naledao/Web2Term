@@ -1,5 +1,7 @@
 # Web2Term 在 macOS 上实现应用内更新
 
+> 这份调研记录了早期共用 Windows Release 的方案。版本号、下载地址和发版权限以 [macOS 独立发版指南](macos-release.md) 为准。后续接入 Sparkle 时使用独立的 `mac-vX.Y.Z` Release。
+
 2026-12-12 · 调研范围为 Apple Silicon 直装版。依据本仓库 `9db6725`、本地 `mac` 工作区待提交的更新逻辑与发布流程，以及已安装的 Electron 44.5.0、electron-updater 6.8.9 和 electron-builder 26.15.3。下文是实施建议，尚未在 Mac 上做升级验证。[项目依赖](../package-lock.json)
 
 **建议沿用 Windows 的更新界面和 electron-updater。** 启动时和运行期间每 30 分钟自动检查，用户点击下载后显示进度，再点击“重启安装”。Windows 已设置 `autoDownload = false` 和 `autoInstallOnAppQuit = false`，Mac 也应保留用户对流量和重启时机的控制。[现有更新逻辑](../src/main/updater.ts)
