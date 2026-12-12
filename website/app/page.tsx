@@ -66,7 +66,7 @@ const features: { title: string; body: string; tag: string; guideUrl?: string; g
   },
   {
     title: '五个平台默认使用专注对话',
-    body: 'ChatGPT、DeepSeek、Gemini、Claude 和 Google AI Studio 均提供专注对话。ChatGPT 下拉菜单也可打开 Dot，在专注对话中执行终端命令、发送附件和点选确认卡。专注对话还支持 HTML 沙箱预览、Mermaid 图表与 KaTeX 公式。',
+    body: 'ChatGPT、DeepSeek、Gemini、Claude 和 Google AI Studio 均提供专注对话。选择 ChatGPT 平台后，点击下拉框旁的 Dot 按钮即可打开 Dot，在专注对话中执行终端命令、发送附件和点选确认卡。专注对话还支持 HTML 沙箱预览、Mermaid 图表与 KaTeX 公式。',
     tag: 'FOCUS + SEND QUEUE',
     guideUrl: HTML_PREVIEW_GUIDE_URL,
     guideLabel: '查看 HTML 预览说明',

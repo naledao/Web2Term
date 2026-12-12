@@ -56,7 +56,7 @@ import { terminalCommandHistory } from './terminal-command-history'
 import brandIcon from './assets/brand-icon.png'
 import type { IApi as FilemanagerApi, IEntity as FilemanagerEntity } from '@svar-ui/react-filemanager'
 import type { CSSProperties, FormEvent, JSX, PointerEvent as ReactPointerEvent } from 'react'
-import { CHATGPT_DOT_HOME, CHATGPT_DOT_MENU_ID, CHATGPT_ORIGIN, isChatgptDotUrl, isQuestionPayload, canEditTerminalNotes, terminalNotesOwnerKey } from '@shared/types'
+import { CHATGPT_DOT_HOME, CHATGPT_ORIGIN, isChatgptDotUrl, isQuestionPayload, canEditTerminalNotes, terminalNotesOwnerKey } from '@shared/types'
 import { sshWorkingDirectory } from '@shared/ssh-directory'
 import { isPdfPath } from '@shared/pdf-preview'
 import './components/CommandViewer.css'
@@ -785,6 +785,8 @@ export default function App({ sessionId, sessionKind, project, portableHistory =
   const homeBlock = operationBlock(runtimeBlocks, '回到首页')
   const retryLoginBlock = operationBlock(runtimeBlocks, '重新登录')
   const platformBlock = switchingPlatform || !platformId || canSwitchDuringTask ? null : operationBlock(runtimeBlocks, '切换模型平台')
+  const dotSwitchLabel = onDot ? '切换到 ChatGPT' : '切换到 Dot'
+  const dotSwitchBlock = platformId === 'chatgpt' ? operationBlock(runtimeBlocks, dotSwitchLabel) : null
   const recentCommandBlock = !conversationId || recentCommandRunning !== null ? null : operationBlock(runtimeBlocks, '重新执行指令')
   const canEndTask = taskRunning || canSwitchDuringTask
   const questionBusy = answeringQuestion || cancelingQuestion
@@ -2360,7 +2362,7 @@ export default function App({ sessionId, sessionKind, project, portableHistory =
             <button
               type="button"
               className="model-picker__trigger"
-              aria-label={`切换对话平台，当前 ${chatTargetLabel}`}
+              aria-label={`切换对话平台，当前 ${activePlatformLabel || '模型'}`}
               aria-haspopup="menu"
               disabled={switchingPlatform || platformId === ''}
               aria-disabled={platformBlock ? true : undefined}
@@ -2373,16 +2375,9 @@ export default function App({ sessionId, sessionKind, project, portableHistory =
                 const anchor = event.currentTarget
                 const scope = operationScope
                 const rect = anchor.getBoundingClientRect()
-                const current = onDot ? CHATGPT_DOT_MENU_ID : platformId
-                void window.api.showModelMenu(current, { x: Math.round(rect.left), y: Math.round(rect.bottom) }).then((next) => {
-                  if (!next || next === current || !anchor.isConnected || operationContext.current.scope !== scope) return
-                  if (platformId === 'chatgpt' && next === CHATGPT_DOT_MENU_ID) {
-                    void pageAction('打开 Dot', () => window.api.navigateEmbed(CHATGPT_DOT_HOME))
-                  } else if (onDot && next === 'chatgpt') {
-                    void pageAction('切换到 ChatGPT', () => window.api.navigateEmbed(CHATGPT_ORIGIN))
-                  } else {
-                    void switchPlatform(next)
-                  }
+                void window.api.showModelMenu(platformId, { x: Math.round(rect.left), y: Math.round(rect.bottom) }).then((next) => {
+                  if (!next || next === platformId || !anchor.isConnected || operationContext.current.scope !== scope) return
+                  void switchPlatform(next)
                 }).catch(() => {
                   if (anchor.isConnected && operationContext.current.scope === scope) {
                     showOperationBlock({ message: '未能切换模型平台，请稍后再试。', action: null })
@@ -2390,10 +2385,23 @@ export default function App({ sessionId, sessionKind, project, portableHistory =
                 })
               }}
             >
-              <span>{chatTargetLabel}</span>
+              <span>{activePlatformLabel || '模型'}</span>
               <svg viewBox="0 0 10 6" aria-hidden="true"><path d="M1 1l4 4 4-4" /></svg>
             </button>
           </div>
+          {platformId === 'chatgpt' ? (
+            <button
+              type="button"
+              className="toolbar__dot-toggle"
+              aria-pressed={onDot}
+              aria-disabled={dotSwitchBlock ? true : undefined}
+              disabled={switchingPlatform || embed.isLoading}
+              title={dotSwitchBlock?.message ?? dotSwitchLabel}
+              onClick={() => void pageAction(dotSwitchLabel, () => window.api.navigateEmbed(onDot ? CHATGPT_ORIGIN : CHATGPT_DOT_HOME))}
+            >
+              Dot
+            </button>
+          ) : null}
 
           {chatGptSidebarHint ? (
             <span className="toolbar__sidebar-shortcut" title={chatGptSidebarHint}>
