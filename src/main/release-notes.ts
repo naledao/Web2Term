@@ -1,8 +1,10 @@
 import { normalizeBackendUrl } from '../shared/backend-url'
+import { readReleaseNotePlatform } from '../shared/release-notes'
 import type { ReleaseNoteDetail, ReleaseNoteRead, ReleaseNoteRequest, ReleaseNoteSummary, ReleaseNotesPage, ReleaseNotesPageRequest, ReleaseNotesReadAll, ReleaseNotesReadAllRequest, ReleaseNotesResult } from '../shared/release-notes'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const API = '/api/v1/release-notes'
+const PLATFORM = process.platform === 'darwin' ? 'macos' : 'windows'
 const MAX_BYTES = 8 * 1024 * 1024
 const object = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
 const integer = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
@@ -17,11 +19,14 @@ function idOf(value: unknown): string {
 
 function summary(value: unknown): ReleaseNoteSummary {
   const row = object(value)
+  const platform = readReleaseNotePlatform(row.platform)
+  // A mixed page also has unreliable totals, so reject it rather than filtering after pagination.
+  if (platform !== PLATFORM && platform !== 'all') return invalid()
   if (typeof row.version !== 'string' || row.version.length < 1 || row.version.length > 32 ||
     typeof row.title !== 'string' || !row.title.trim() || [...row.title].length > 200 ||
     !timestamp(row.publishedAt) || typeof row.isRead !== 'boolean' ||
     (row.readAt !== null && !timestamp(row.readAt)) || row.isRead !== (row.readAt !== null)) return invalid()
-  return { id: idOf(row.id), version: row.version, title: row.title, publishedAt: row.publishedAt, isRead: row.isRead, readAt: row.readAt as number | null }
+  return { id: idOf(row.id), platform, version: row.version, title: row.title, publishedAt: row.publishedAt, isRead: row.isRead, readAt: row.readAt as number | null }
 }
 
 /** Public API only: no login token, admin token, or renderer-supplied URL. */
@@ -57,7 +62,9 @@ export class ReleaseNotesService {
         if (!current()) throw new Error('后端地址已切换，请刷新更新说明。')
         let response: Response
         try {
-          response = await this.request(state.backendUrl.replace(/\/$/u, '') + API + path, {
+          const url = new URL(state.backendUrl.replace(/\/$/u, '') + API + path)
+          url.searchParams.set('platform', PLATFORM)
+          response = await this.request(url.href, {
             method, redirect: 'manual', credentials: 'omit', cache: 'no-store',
             headers: { Accept: 'application/json', ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}) },
             ...(method === 'POST' ? { body: JSON.stringify({ machineId: state.machineId }) } : {}),

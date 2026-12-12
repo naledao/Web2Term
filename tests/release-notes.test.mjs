@@ -6,21 +6,26 @@ import { Script, createContext } from 'node:vm'
 import { test } from 'node:test'
 import ts from 'typescript'
 
-function load(path, dependencies = {}) {
+function load(path, dependencies = {}, platform = 'darwin') {
   const exports = {}
   new Script(ts.transpileModule(readFileSync(new URL(path, import.meta.url), 'utf8'), {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS }
-  }).outputText).runInNewContext({ exports, Buffer, AbortSignal, URL, fetch, require: name => dependencies[name] ?? {} })
+  }).outputText).runInNewContext({ exports, Buffer, AbortController, AbortSignal, URL, URLSearchParams, TextEncoder, fetch,
+    process: { platform }, require: name => dependencies[name] ?? {} })
   return exports
 }
 const urls = load('../src/shared/backend-url.ts')
-const { ReleaseNotesService } = load('../src/main/release-notes.ts', { '../shared/backend-url': urls })
+const platforms = load('../src/shared/release-notes.ts')
+const publicService = platform => load('../src/main/release-notes.ts', { '../shared/backend-url': urls, '../shared/release-notes': platforms }, platform).ReleaseNotesService
+const ReleaseNotesService = publicService('darwin')
+const sharedAdmin = load('../src/shared/admin.ts', { './release-notes': platforms })
+const { AdminService } = load('../src/main/admin.ts', { '../shared/admin': sharedAdmin, '../shared/release-notes': platforms })
 const MACHINE = 'f15f800e-0123-4123-8123-123456789abc'
 const BASE = 'https://example.invalid/backend'
 const SOURCE = `0:${BASE}`
 const note = (id = '1', read = false) => ({ id, version: '0.1.190', title: '更新说明', publishedAt: 1793145600000, isRead: read, readAt: read ? 1793145600010 : null })
 const page = (items = [note()], unreadCount = 1) => ({ items, total: items.length, unreadCount, limit: 20, offset: 0 })
-const response = data => new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } })
+const response = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } })
 const plain = value => JSON.parse(JSON.stringify(value))
 function fixture(request) {
   const state = { backendUrl: BASE, machineId: MACHINE.toUpperCase() }
@@ -40,17 +45,20 @@ test('public API preserves proxy prefix, omits credentials, and marks only on ex
     assert.deepEqual(JSON.parse(options.body), { machineId: MACHINE })
     return response({ id: 1, machineId: MACHINE, isRead: true, readAt: 1793145600010 })
   })
-  const list = await service.list()
+  const list = await service.list({ platform: 'windows' })
   assert.equal(list.ok, true)
   assert.equal(list.value.items[0].id, '1')
-  assert.equal(calls[0].url, `${BASE}/api/v1/release-notes?machineId=${MACHINE}&limit=20&offset=0`)
-  const detail = await service.detail({ id: '1', source: list.source })
+  assert.equal(list.value.items[0].platform, 'all')
+  assert.equal(calls[0].url, `${BASE}/api/v1/release-notes?machineId=${MACHINE}&limit=20&offset=0&platform=macos`)
+  const detail = await service.detail({ id: '1', source: list.source, platform: 'all' })
+  assert.equal(calls[1].url, `${BASE}/api/v1/release-notes/1?machineId=${MACHINE}&platform=macos`)
+  assert.equal(detail.value.platform, 'all')
   assert.equal(detail.value.contentHtml, '<p>更新正文</p>')
   assert.equal(calls.length, 2)
   assert.ok(calls.every(call => call.options.method === 'GET'))
-  const read = await service.markRead({ id: '1', source: list.source })
+  const read = await service.markRead({ id: '1', source: list.source, platform: 'windows' })
   assert.equal(read.ok, true)
-  assert.equal(calls[2].url, `${BASE}/api/v1/release-notes/1/read`)
+  assert.equal(calls[2].url, `${BASE}/api/v1/release-notes/1/read?platform=macos`)
   assert.equal(calls[2].options.method, 'POST')
 })
 
@@ -62,10 +70,10 @@ test('read-all posts the machine once, validates the reply and explains a backen
     assert.deepEqual(JSON.parse(options.body), { machineId: MACHINE })
     return response({ machineId: MACHINE, markedCount: 3, readAt: 1793145600020 })
   })
-  const result = await service.markAllRead({ source: SOURCE })
+  const result = await service.markAllRead({ source: SOURCE, platform: 'all' })
   assert.deepEqual(plain(result), { ok: true, source: SOURCE, value: { markedCount: 3, readAt: 1793145600020 } })
   assert.equal(calls.length, 1)
-  assert.equal(calls[0].url, `${BASE}/api/v1/release-notes/read-all`)
+  assert.equal(calls[0].url, `${BASE}/api/v1/release-notes/read-all?platform=macos`)
   assert.equal(calls[0].options.method, 'POST')
   assert.equal((await service.markAllRead({ source: 'old-backend' })).ok, false)
   assert.equal(calls.length, 1)
@@ -75,6 +83,72 @@ test('read-all posts the machine once, validates the reply and explains a backen
   }
   const { service: old } = fixture(async () => new Response('', { status: 404 }))
   assert.match((await old.markAllRead({ source: SOURCE })).message, /一键已读/u)
+})
+
+test('same-version notes: Mac paging and read-all include shared notes but exclude Windows and other machines', async () => {
+  const rows = ['windows', 'macos', 'all'].map((platform, index) => ({ ...note(String(index + 1)), platform }))
+  const reads = new Set()
+  const request = async (url, options) => {
+    const { pathname, searchParams } = new URL(url)
+    const platform = searchParams.get('platform')
+    const machineId = options.method === 'POST' ? JSON.parse(options.body).machineId : searchParams.get('machineId')
+    const visible = rows.filter(row => row.platform === platform || row.platform === 'all')
+    const key = row => `${machineId}:${row.id}`
+    const unread = visible.filter(row => !reads.has(key(row)))
+    if (pathname.endsWith('/read-all')) {
+      for (const row of unread) reads.add(key(row))
+      return response({ machineId, markedCount: unread.length, readAt: 1793145600010 })
+    }
+    const limit = Number(searchParams.get('limit')), offset = Number(searchParams.get('offset'))
+    const items = visible.slice(offset, offset + limit).map(row => ({ ...note(row.id, reads.has(key(row))), platform: row.platform }))
+    return response({ items, limit, offset, total: visible.length, unreadCount: unread.length })
+  }
+  const { service: mac } = fixture(request)
+  const badge = await mac.list({ limit: 1 })
+  assert.equal(badge.value.total, 2)
+  assert.equal(badge.value.unreadCount, 2)
+  assert.equal(badge.value.items[0].platform, 'macos')
+  // Mark all while the second page is still unloaded.
+  assert.equal((await mac.markAllRead({ source: badge.source })).value.markedCount, 2)
+  const next = await mac.list({ limit: 1, offset: 1 })
+  assert.equal(next.value.unreadCount, 0)
+  assert.equal(next.value.items[0].platform, 'all')
+  assert.equal(next.value.items[0].isRead, true)
+  const WindowsService = publicService('win32')
+  const windows = new WindowsService(() => ({ backendUrl: BASE, machineId: MACHINE }), request)
+  const sameMachine = await windows.list()
+  assert.deepEqual(plain(sameMachine.value.items.map(row => [row.id, row.platform, row.isRead])), [['1', 'windows', false], ['3', 'all', true]])
+  assert.equal(sameMachine.value.unreadCount, 1)
+  const other = new ReleaseNotesService(() => ({ backendUrl: BASE, machineId: 'f15f800e-0123-4123-8123-123456789def' }), request)
+  assert.equal((await other.list()).value.unreadCount, 2)
+})
+
+test('Mac rejects a mixed page and never displays or marks an invalid detail', async () => {
+  for (const platform of ['windows', 'darwin', 'linux', '', null, 1]) {
+    const invalid = { ...note('2'), platform }
+    const calls = []
+    const { service } = fixture(async (url, options) => {
+      calls.push(options.method)
+      return response(new URL(url).pathname.endsWith('/2') ? { ...invalid, contentHtml: '<p>不可见</p>' }
+        : page([{ ...note(), platform: 'macos' }, invalid], 2))
+    })
+    const list = await service.list()
+    assert.equal(list.ok, false)
+    const f = renderer({ getReleaseNote: input => service.detail(input), markReleaseNoteRead: input => service.markRead(input) })
+    await f.selectNote({ ...note('2'), platform: 'all' }, SOURCE)
+    assert.equal(f.ctx.detail, null)
+    assert.match(f.ctx.detailError, /响应格式异常/u)
+    assert.deepEqual(calls, ['GET', 'GET'])
+  }
+})
+
+test('cross-platform detail and single-read 404s stay errors without an unscoped retry', async () => {
+  const calls = []
+  const { service } = fixture(async url => { calls.push(url); return new Response('', { status: 404 }) })
+  const input = { id: '1', source: SOURCE, platform: 'windows' }
+  assert.match((await service.detail(input)).message, /不存在/u)
+  assert.match((await service.markRead(input)).message, /不存在/u)
+  assert.deepEqual(calls, [`${BASE}/api/v1/release-notes/1?machineId=${MACHINE}&platform=macos`, `${BASE}/api/v1/release-notes/1/read?platform=macos`])
 })
 
 test('empty settings, invalid pagination, IDs and stale sources do not make requests', async () => {
@@ -133,14 +207,14 @@ test('a backend switch aborts pending requests and rejects old content even if a
 
 const rendererPath = '../src/renderer/src/components/ReleaseNotes.tsx'
 const rendererFile = ts.createSourceFile(rendererPath, readFileSync(new URL(rendererPath, import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
-function actual(name, context) {
+function actual(name, context, file = rendererFile) {
   function find(node) {
-    if (ts.isVariableDeclaration(node) && node.name.getText(rendererFile) === name) return node.initializer
+    if (ts.isVariableDeclaration(node) && node.name.getText(file) === name) return node.initializer
     return ts.forEachChild(node, find)
   }
-  const initializer = find(rendererFile)
+  const initializer = find(file)
   assert.ok(initializer, name)
-  return new Script(ts.transpileModule('(' + initializer.getText(rendererFile) + ')', { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText).runInContext(context)
+  return new Script(ts.transpileModule('(' + initializer.getText(file) + ')', { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText).runInContext(context)
 }
 function renderer(api) {
   const ctx = createContext({
@@ -152,7 +226,7 @@ function renderer(api) {
     window: { api }, useCallback: fn => fn,
     EMPTY: { items: [], total: 0, offset: 0, source: '' }, select() {},
     refreshBadge() { ctx.badgeRefreshes++; return Promise.resolve() },
-    setUnread() {}, setLoading() {}, setListError() {}, setSelected() {}, setDetailError() {}, setDetailLoading() {}, setFrameError() {},
+    setUnread(value) { ctx.unread = value }, setLoading() {}, setListError() {}, setSelected() {}, setDetailError(value) { ctx.detailError = value }, setDetailLoading() {}, setFrameError() {},
     setReading(value) { ctx.reading = typeof value === 'function' ? value(ctx.reading) : value },
     setReadError(value) { ctx.readError = value },
     setReadingAll(value) { ctx.readingAll = value }, setReadAllError(value) { ctx.readAllError = value },
@@ -162,6 +236,24 @@ function renderer(api) {
   ctx.compareReleaseNotes = actual('compareReleaseNotes', ctx)
   return { ctx, markRead: actual('markRead', ctx), markAllRead: () => actual('markAllRead', ctx)(), loadPage: actual('loadPage', ctx), selectNote: actual('select', ctx) }
 }
+
+test('same-version entries remain independently selectable and readable by ID', async () => {
+  const items = [{ ...note('1'), platform: 'macos' }, { ...note('2'), platform: 'all' }]
+  const writes = []
+  const f = renderer({
+    async listReleaseNotes() { return { ok: true, source: SOURCE, value: page(items, 2) } },
+    async getReleaseNote({ id }) { return { ok: true, source: SOURCE, value: { ...items.find(item => item.id === id), contentHtml: '<p>正文</p>' } } },
+    async markReleaseNoteRead({ id }) { writes.push(id); return { ok: true, source: SOURCE, value: { id, readAt: 1793145600010 } } }
+  })
+  await f.loadPage()
+  assert.equal(f.ctx.unread, 2)
+  assert.deepEqual(plain(f.ctx.catalog.items), items)
+  await f.selectNote(items[1], SOURCE)
+  assert.deepEqual(writes, [])
+  await f.markRead(f.ctx.detail)
+  assert.deepEqual(writes, ['2'])
+  assert.deepEqual(plain(f.ctx.catalog.items.map(item => item.isRead)), [false, true])
+})
 
 test('loading a catalog does not mark a note; displaying it saves once and retains unread state on failure until retry', async () => {
   let writes = 0
@@ -277,6 +369,73 @@ test('a failed or invalidated read-all leaves notes unread', async () => {
   assert.equal(f.ctx.badgeRefreshes, 0)
 })
 
+const adminNote = { id: 1, version: '1.2.3', title: '新功能', platform: 'windows', status: 1, publishedAt: 1000,
+  createdAt: 900, updatedAt: 1000, contentHtml: '<p>更新</p>', readCount: 1 }
+const adminFixture = request => new AdminService(() => ({ backendUrl: BASE, accessToken: 'mock' }), request)
+
+test('admin distinguishes no platform filter from exact all, and combines each platform with status', async () => {
+  const calls = []
+  const service = adminFixture(async url => {
+    const params = new URL(url).searchParams
+    calls.push([params.get('platform'), params.get('status')])
+    const item = { ...adminNote, platform: params.get('platform') ?? undefined }
+    return response({ items: [item], total: 1, limit: 20, offset: 0, machineCount: 1 })
+  })
+  assert.equal((await service.listReleaseNotes()).value.items[0].platform, 'all')
+  for (const platform of ['windows', 'macos', 'all']) {
+    const result = await service.listReleaseNotes({ platform, status: 1 })
+    assert.equal(result.value.items[0].platform, platform)
+  }
+  assert.equal((await service.listReleaseNotes({ platform: 'darwin' })).ok, false)
+  assert.deepEqual(calls, [[null, null], ['windows', '1'], ['macos', '1'], ['all', '1']])
+  const unfiltered = adminFixture(async () => response({ items: [adminNote], total: 1, limit: 20, offset: 0 }))
+  assert.match((await unfiltered.listReleaseNotes({ platform: 'macos' })).message, /未按平台筛选/u)
+})
+
+test('admin creates Mac notes and quick changes preserve the latest detail platform in JSON only', async () => {
+  const writes = []
+  const service = adminFixture(async (url, options) => {
+    if (options.method === 'GET') return response(adminNote)
+    const data = JSON.parse(options.body)
+    writes.push([options.method, url, data.platform, data.status])
+    return response({ ...adminNote, ...data }, options.method === 'POST' ? 201 : 200)
+  })
+  const path = '../src/renderer/src/components/admin/AdminReleaseNotes.tsx'
+  const file = ts.createSourceFile(path, readFileSync(new URL(path, import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
+  const ctx = createContext({
+    ...platforms, busy: null, editing: null, alive: { current: true }, detailRequest: { current: 0 }, appVersion: '1.2.3',
+    window: { api: { getAdminReleaseNote: id => service.getReleaseNote(id), updateAdminReleaseNote: input => service.updateReleaseNote(input) } },
+    confirmDiscard: () => true, setDraft(draft) { ctx.draft = draft }, setOpeningId() {}, setEditing() {}, setBaseline() {},
+    setDetailLoading() {}, resetMessages() {}, setBusy() {}, setListNotice() {}, refreshList() {}, setListError(error) { assert.equal(error, '') }
+  })
+  for (const name of ['TEMPLATE', 'openNew', 'fromLocalInput', 'inputOf', 'sameDraft', 'quickStatus']) ctx[name] = actual(name, ctx, file)
+  ctx.openNew()
+  const input = ctx.inputOf(ctx.draft)
+  assert.equal(input.platform, 'macos')
+  assert.equal(ctx.sameDraft(ctx.draft, { ...ctx.draft, platform: 'all' }), false)
+  assert.equal((await service.createReleaseNote(input)).value.platform, 'macos')
+  for (const platform of [undefined, null, 'darwin', 'unknown']) {
+    assert.equal((await service.createReleaseNote({ ...input, platform })).ok, false)
+  }
+  const staleRow = { ...adminNote, id: '1', platform: 'all' }
+  await ctx.quickStatus(staleRow, 2)
+  await ctx.quickStatus(staleRow, 1)
+  const api = `${BASE}/api/v1/admin/release-notes`
+  assert.deepEqual(writes, [['POST', api, 'macos', 0], ['PUT', `${api}/1`, 'windows', 2], ['PUT', `${api}/1`, 'windows', 1]])
+})
+
+test('admin overview keeps same-version reach by ID and rejects unknown platforms', async () => {
+  const noteReach = [adminNote, { ...adminNote, id: 2, platform: 'macos' }, { ...adminNote, id: 3, platform: undefined }]
+  const service = adminFixture(async () => response({
+    users: { total: 1, new7d: 1, online7d: 1, disabled: 0, admins: 1 }, feedback: { pending: 0, inProgress: 0, new7d: 0, total: 0 },
+    releaseNotes: { published: 3, scheduled: 0, drafts: 0, offline: 0 }, machines: { total: 1, read7d: 1, read30d: 1, dailyNew: [], noteReach }
+  }))
+  const result = await service.getStats()
+  assert.deepEqual(plain(result.value.machines.noteReach.map(row => [row.id, row.platform])), [['1', 'windows'], ['2', 'macos'], ['3', 'all']])
+  noteReach[2].platform = 'unknown'
+  assert.equal((await service.getStats()).ok, false)
+})
+
 test('release-note IPC rejects embedded frames and other windows before dispatch', async () => {
   const path = '../src/main/index.ts'
   const file = ts.createSourceFile(path, readFileSync(new URL(path, import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true)
@@ -303,5 +462,5 @@ test('release-note IPC rejects embedded frames and other windows before dispatch
     assert.equal((await callback({ sender: { mainFrame }, senderFrame: mainFrame }, {})).ok, false)
     assert.equal((await callback({ sender: webContents, senderFrame: mainFrame }, {})).ok, true)
   }
-  assert.equal(dispatched, 3)
+  assert.equal(dispatched, callbacks.length)
 })

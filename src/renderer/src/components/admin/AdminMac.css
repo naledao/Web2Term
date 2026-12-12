@@ -276,6 +276,7 @@
   .admin-version-head { background: var(--soft); color: var(--muted); font-size: var(--small); }
   .admin-version-head > span:nth-last-child(-n+2), .admin-version-row > span:nth-last-child(-n+2) { text-align: right; overflow-wrap: anywhere; }
   .admin-version-row strong { text-overflow: ellipsis; white-space: nowrap; overflow: hidden; font-weight: 560; }
+  .admin-version-row strong small { display: block; color: var(--muted); font-size: var(--small); font-weight: 400; }
   .admin-version-row time { color: var(--muted); font-size: var(--small); }
   .admin-version-row:hover { background: var(--soft); }
   .admin-version-row[aria-pressed='true'] { background: var(--accent-soft); color: var(--accent); box-shadow: inset 3px 0 var(--accent); }

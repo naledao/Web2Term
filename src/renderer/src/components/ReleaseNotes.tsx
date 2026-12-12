@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { AppTheme } from '../../../shared/types'
-import type { ReleaseNoteDetail, ReleaseNoteSummary } from '../../../shared/release-notes'
+import { RELEASE_NOTE_PLATFORM_LABELS, type ReleaseNoteDetail, type ReleaseNoteSummary } from '../../../shared/release-notes'
 import AppPopover from './AppPopover'
 import MacIcon from './MacIcon'
 import { releaseNotesDocument } from './release-notes-document'
@@ -53,7 +53,7 @@ export default function ReleaseNotes({ mac, open, onOpen, onClose, theme, appVer
   const readAttempts = useRef(new Set<string>())
   const inFlightReads = useRef(new Set<string>())
   const confirmedReads = useRef(new Map<string, number>())
-  // Per backend source: every note published at or before this server time was marked read at once.
+  // Per backend source: this platform's visible notes were marked read at this server time.
   const readAllBefore = useRef(new Map<string, number>())
   const readRevision = useRef(0)
   const [unread, setUnread] = useState<number | null>(null)
@@ -204,6 +204,7 @@ export default function ReleaseNotes({ mac, open, onOpen, onClose, theme, appVer
   }
 
   const html = useMemo(() => detail ? releaseNotesDocument(detail.note.contentHtml, theme === 'dark') : '', [detail?.note.contentHtml, theme])
+  const headingNote = detail?.note ?? selected
   const currentVersion = (appVersion || '').replace(/^v/, '')
   return <>
     <button ref={trigger} type="button" className="workspace__release-notes-button" onClick={open ? onClose : onOpen}
@@ -215,7 +216,7 @@ export default function ReleaseNotes({ mac, open, onOpen, onClose, theme, appVer
       aria-labelledby="release-notes-title" initialFocus={heading} dismissOnOutside={false}>
       <header className="release-notes__header"><div><h2 id="release-notes-title" tabIndex={-1} ref={heading}>版本更新说明</h2>
         <p>{appVersion ? `当前客户端 v${currentVersion}` : '查看功能变化与修复记录'}{unread !== null ? ` · ${unread} 条未读` : ''}</p></div>
-        <button type="button" disabled={readingAll || loading || !catalog.source || !unread} title="将所有已发布的更新说明标记为已读"
+        <button type="button" disabled={readingAll || loading || !catalog.source || !unread} title="将本平台可见的所有更新说明标记为已读"
           onClick={() => void markAllRead()}>{readingAll ? '标记中…' : '全部已读'}</button>
         <button type="button" disabled={loading} onClick={() => void loadPage()}>{loading ? '加载中…' : '刷新'}</button>
         <button type="button" className="release-notes__close" aria-label="关闭更新说明" onClick={onClose}>×</button></header>
@@ -226,13 +227,15 @@ export default function ReleaseNotes({ mac, open, onOpen, onClose, theme, appVer
           {!catalog.items.length && !listError ? <p className="release-notes__empty" role="status">{loading ? '正在加载版本列表…' : '暂无已发布的更新说明'}</p> : null}
           <ul>{catalog.items.map(item => <li key={item.id}><button type="button" className={selected?.id === item.id ? 'is-selected' : ''}
             aria-current={selected?.id === item.id ? 'true' : undefined} onClick={() => void select(item, catalog.source)}>
-            <span className="release-notes__version"><strong>v{item.version}</strong>{!item.isRead ? <i aria-label="未读" /> : null}{item.version === currentVersion ? <small>当前版本</small> : null}</span>
+            <span className="release-notes__version"><strong>v{item.version}</strong>{!item.isRead ? <i aria-label="未读" /> : null}
+              <small>{RELEASE_NOTE_PLATFORM_LABELS[item.platform]}</small>{item.version === currentVersion ? <small>当前版本</small> : null}</span>
             <span className="release-notes__note-title">{item.title}</span><time dateTime={new Date(item.publishedAt).toISOString()}>{published(item.publishedAt)}</time>
           </button></li>)}</ul>
           {catalog.offset < catalog.total ? <button type="button" className="release-notes__more" disabled={loading} onClick={() => void loadPage({ offset: catalog.offset, source: catalog.source })}>{loading ? '加载中…' : '加载更多'}</button> : null}
         </aside>
         <section className="release-notes__detail" aria-label="更新说明正文" aria-busy={detailLoading}>
-          {selected ? <div className="release-notes__detail-heading"><h3>{selected.title}</h3><p>v{selected.version} · {published(selected.publishedAt)}</p></div> : null}
+          {headingNote ? <div className="release-notes__detail-heading"><h3>{headingNote.title}</h3>
+            <p>v{headingNote.version} · {RELEASE_NOTE_PLATFORM_LABELS[headingNote.platform]} · {published(headingNote.publishedAt)}</p></div> : null}
           {detailLoading ? <p className="release-notes__empty" role="status">正在读取正文…</p> : detailError ? <div className="release-notes__feedback" role="alert"><p>{detailError}</p><button type="button" onClick={() => { if (selected) void select(selected, catalog.source) }}>重试</button></div> : detail ? <>
             {readError?.id === detail.note.id ? <div className="release-notes__read-error" role="alert">正文已加载，{readError.message}<button type="button" disabled={reading !== null} onClick={() => void markRead(detail, true)}>重试保存已读</button></div> : null}
             {frameError ? <p className="release-notes__feedback" role="alert">正文显示失败，请重新选择此版本。</p> : <iframe key={`${detail.source}:${detail.note.id}`} className="release-notes__frame" title={`${detail.note.title} 正文`} sandbox="" referrerPolicy="no-referrer" srcDoc={html}

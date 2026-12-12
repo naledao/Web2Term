@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ComponentProps } from 'react'
 import type { AdminDailyCount, AdminStats } from '../../../../shared/admin'
+import { RELEASE_NOTE_PLATFORM_LABELS } from '../../../../shared/release-notes'
 import MacIcon from '../MacIcon'
 import AdminRefresh from './AdminRefresh'
 import VersionReach, { beijingDay } from './VersionReach'
@@ -36,7 +37,7 @@ function DailyBars({ data, releases }: { data: AdminDailyCount[]; releases?: Adm
   const releaseDays = new Map<string, string[]>()
   for (const note of releases ?? []) {
     const day = beijingDay(note.publishedAt)
-    releaseDays.set(day, [...(releaseDays.get(day) ?? []), `v${note.version}`])
+    releaseDays.set(day, [...(releaseDays.get(day) ?? []), `${RELEASE_NOTE_PLATFORM_LABELS[note.platform]} v${note.version}`])
   }
   const [hover, setHover] = useState<number | null>(null)
   const [focused, setFocused] = useState<number | null>(null)
@@ -108,7 +109,7 @@ function DailyBars({ data, releases }: { data: AdminDailyCount[]; releases?: Adm
     {mac && active && <div className="admin-trend__readout">
       <span>{active.date.slice(5)}　首次阅读 <strong>{active.count.toLocaleString('zh-CN')} 台</strong></span>
       {data.some(day => releaseDays.has(day.date)) && <span className="admin-trend__marker">
-        {releaseDays.has(active.date) ? `发布 ${releaseDays.get(active.date)!.join('、')}` : `最近 ${releases.length} 版的发布日`}
+        {releaseDays.has(active.date) ? `发布 ${releaseDays.get(active.date)!.join('、')}` : `最近 ${releases.length} 条说明的发布日`}
       </span>}
     </div>}
     <details className="admin-chart__table">
@@ -214,7 +215,7 @@ function TrendOverview({ stats, onJump }: { stats: AdminStats; onJump(jump: Admi
           <span>近 7 天新增 {users.new7d} 人 · 上线 {users.online7d} 人</span>
         </button>
         <button type="button" onClick={() => onJump({ section: 'release-notes', status: 1 })}>
-          <span>已发布更新说明 <MacIcon name="ChevronRight" /></span><strong>{releaseNotes.published.toLocaleString('zh-CN')} 版</strong>
+          <span>已发布更新说明 <MacIcon name="ChevronRight" /></span><strong>{releaseNotes.published.toLocaleString('zh-CN')} 条</strong>
           <span>预约 {releaseNotes.scheduled} 份 · 草稿 {releaseNotes.drafts} 份</span>
         </button>
       </aside>
@@ -275,9 +276,9 @@ function MachineReports({ machines }: { machines: AdminStats['machines'] }) {
       <section className="admin-overview__group admin-overview__coverage">
         <h2>最近更新说明的阅读覆盖</h2>
         {machines.noteReach.length ? <table className="admin-reach">
-          <thead><tr><th>版本</th><th>标题</th><th>发布日期</th><th>已读机器</th><th className="admin-reach__bar-head">覆盖率</th></tr></thead>
+          <thead><tr><th>版本</th><th>平台</th><th>标题</th><th>发布日期</th><th>已读机器</th><th className="admin-reach__bar-head">覆盖率</th></tr></thead>
           <tbody>{machines.noteReach.map(item => <tr key={item.id}>
-            <td title={`v${item.version}`}>v{item.version}</td><td className="admin-reach__title" title={item.title}>{item.title}</td><td>{time(item.publishedAt)}</td>
+            <td title={`v${item.version}`}>v{item.version}</td><td>{RELEASE_NOTE_PLATFORM_LABELS[item.platform]}</td><td className="admin-reach__title" title={item.title}>{item.title}</td><td>{time(item.publishedAt)}</td>
             <td>{item.readCount.toLocaleString('zh-CN')}</td>
             <td><span className="admin-reach__bar"><span style={{ width: `${machines.total ? Math.min(100, (item.readCount / machines.total) * 100) : 0}%` }} /></span>
               <span className="admin-reach__pct">{percent(item.readCount, machines.total)}</span></td>

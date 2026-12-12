@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import {
   RELEASE_NOTE_HTML_MAX_BYTES, RELEASE_NOTE_STATUS_LABELS, RELEASE_NOTE_STATUSES, RELEASE_NOTE_TITLE_MAX_CHARS,
   RELEASE_NOTE_VERSION_MAX_CHARS, releaseNoteInputProblem
 } from '../../../../shared/admin'
 import type { AdminReleaseNote, AdminReleaseNoteInput } from '../../../../shared/admin'
+import { RELEASE_NOTE_PLATFORMS, RELEASE_NOTE_PLATFORM_LABELS, type ReleaseNotePlatform } from '../../../../shared/release-notes'
 import { releaseNotesDocument } from '../release-notes-document'
 import AdminRefresh from './AdminRefresh'
 import MacIcon from '../MacIcon'
@@ -42,13 +43,14 @@ const statusLabel = (note: Pick<AdminReleaseNote, 'status' | 'publishedAt'>): st
 const statusClass = (note: Pick<AdminReleaseNote, 'status' | 'publishedAt'>): string => scheduled(note) ? 'is-scheduled' : `is-${note.status}`
 
 interface Page { items: AdminReleaseNote[]; total: number; offset: number; machineCount: number }
+const EMPTY_PAGE: Page = { items: [], total: 0, offset: 0, machineCount: 0 }
 export interface ReleaseNotesPreset { status?: number | null; noteId?: string; nonce: number }
-interface Draft { version: string; title: string; status: number; publishedAt: string; contentHtml: string }
+interface Draft { platform: ReleaseNotePlatform; version: string; title: string; status: number; publishedAt: string; contentHtml: string }
 type Editing = { mode: 'new' } | { mode: 'edit'; note: AdminReleaseNote }
 type Blocked = { kind: 'login' | 'forbidden'; message: string } | null
 
-const draftOf = (note: AdminReleaseNote): Draft => ({ version: note.version, title: note.title, status: note.status, publishedAt: toLocalInput(note.publishedAt), contentHtml: note.contentHtml ?? '' })
-const sameDraft = (left: Draft, right: Draft): boolean => left.version.trim() === right.version.trim() && left.title.trim() === right.title.trim() &&
+const draftOf = (note: AdminReleaseNote): Draft => ({ platform: note.platform, version: note.version, title: note.title, status: note.status, publishedAt: toLocalInput(note.publishedAt), contentHtml: note.contentHtml ?? '' })
+const sameDraft = (left: Draft, right: Draft): boolean => left.platform === right.platform && left.version.trim() === right.version.trim() && left.title.trim() === right.title.trim() &&
   left.status === right.status && left.publishedAt === right.publishedAt && left.contentHtml === right.contentHtml
 
 export default function AdminReleaseNotes({ theme, preset }: { theme: 'light' | 'dark'; preset?: ReleaseNotesPreset | null }) {
@@ -56,8 +58,10 @@ export default function AdminReleaseNotes({ theme, preset }: { theme: 'light' | 
   const listRequest = useRef(0)
   const detailRequest = useRef(0)
   const [status, setStatus] = useState<number | null>(null)
+  const [platform, setPlatform] = useState<ReleaseNotePlatform>()
   const [offset, setOffset] = useState(0)
-  const [page, setPage] = useState<Page>({ items: [], total: 0, offset: 0, machineCount: 0 })
+  const [page, setPage] = useState<Page>(EMPTY_PAGE)
+  const [listRevision, refreshList] = useReducer((revision: number) => revision + 1, 0)
   const [loading, setLoading] = useState(false)
   const [listError, setListError] = useState('')
   const [listNotice, setListNotice] = useState('')
@@ -83,22 +87,27 @@ export default function AdminReleaseNotes({ theme, preset }: { theme: 'light' | 
     return false
   }
 
-  const load = useCallback(async (nextStatus: number | null, nextOffset: number): Promise<void> => {
+  const load = useCallback(async (): Promise<void> => {
     const revision = ++listRequest.current
     setLoading(true); setListError('')
     try {
-      const result = await window.api.listAdminReleaseNotes({ status: nextStatus, limit: PAGE_SIZE, offset: nextOffset })
+      const result = await window.api.listAdminReleaseNotes({ status, platform, limit: PAGE_SIZE, offset })
       if (!alive.current || revision !== listRequest.current) return
       if (!result.ok) { if (!handleBlocked(result)) setListError(result.message); return }
       setBlocked(null)
-      setPage({ items: result.value.items, total: result.value.total, offset: result.value.offset, machineCount: result.value.machineCount })
+      // Updating the platform or status can remove the last item on a filtered page.
+      if (offset > 0 && offset >= result.value.total) {
+        setOffset(Math.max(0, Math.floor((result.value.total - 1) / PAGE_SIZE) * PAGE_SIZE))
+        return
+      }
+      setPage(result.value)
     } catch { if (alive.current && revision === listRequest.current) setListError('读取更新说明列表失败，请重试。') }
     finally { if (alive.current && revision === listRequest.current) setLoading(false) }
-  }, [])
+  }, [status, platform, offset])
 
   // StrictMode remounts in development: set the flag on every mount, not only at creation.
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
-  useEffect(() => { void load(status, offset) }, [status, offset, load])
+  useEffect(() => { setPage(EMPTY_PAGE); void load() }, [load, listRevision])
   useEffect(() => { void window.api.getAppInfo().then(info => { if (alive.current) setAppVersion(info.version) }).catch(() => {}) }, [])
   // Debounce the sandboxed preview so typing stays smooth on long documents.
   useEffect(() => {
@@ -142,7 +151,7 @@ export default function AdminReleaseNotes({ theme, preset }: { theme: 'light' | 
     if (!preset || preset.status === undefined) return
     if (preset.noteId && busy) { setListNotice('正在保存更改，请稍后再打开其他版本。'); return }
     if (preset.noteId && !selectNote(preset.noteId)) return
-    setStatus(preset.status); setOffset(0); setListNotice('')
+    setStatus(preset.status); setPlatform(undefined); setOffset(0); setListNotice('')
   }, [preset?.nonce])
 
   const openNew = (): void => {
@@ -150,24 +159,18 @@ export default function AdminReleaseNotes({ theme, preset }: { theme: 'light' | 
     ++detailRequest.current
     setOpeningId(null)
     const version = appVersion.replace(/^v/, '')
-    const fresh: Draft = { version, title: version ? `Web2Term ${version} 更新说明` : '', status: 0, publishedAt: '', contentHtml: TEMPLATE }
+    const fresh: Draft = { platform: 'macos', version, title: version ? `Web2Term ${version} 更新说明` : '', status: 0, publishedAt: '', contentHtml: TEMPLATE }
     setEditing({ mode: 'new' }); setDraft(fresh); setBaseline(fresh); resetMessages(); setDetailLoading(false)
   }
 
   const inputOf = (value: Draft): AdminReleaseNoteInput => ({
-    version: value.version.trim(), title: value.title.trim(), contentHtml: value.contentHtml, status: value.status, publishedAt: fromLocalInput(value.publishedAt)
+    platform: value.platform, version: value.version.trim(), title: value.title.trim(), contentHtml: value.contentHtml, status: value.status, publishedAt: fromLocalInput(value.publishedAt)
   })
 
-  const applySaved = (saved: AdminReleaseNote, created: boolean): void => {
+  const applySaved = (saved: AdminReleaseNote): void => {
     setEditing({ mode: 'edit', note: saved })
     const loaded = draftOf(saved)
     setDraft(loaded); setBaseline(loaded)
-    const summary = { ...saved }; delete summary.contentHtml
-    setPage(previous => {
-      if (created) return status === null || status === saved.status ? { ...previous, items: [summary, ...previous.items], total: previous.total + 1 } : previous
-      if (status !== null && saved.status !== status) return { ...previous, items: previous.items.filter(item => item.id !== saved.id), total: Math.max(0, previous.total - 1) }
-      return { ...previous, items: previous.items.map(item => item.id === saved.id ? { ...summary, readCount: item.readCount } : item) }
-    })
   }
 
   const save = async (): Promise<void> => {
@@ -184,11 +187,12 @@ export default function AdminReleaseNotes({ theme, preset }: { theme: 'light' | 
       if (!alive.current) return
       if (!result.ok) {
         if (handleBlocked(result)) return
-        if (result.conflict) setVersionError(result.message || '该版本的更新说明已存在。')
+        if (result.conflict) setVersionError(result.message || '该平台的此版本更新说明已存在。')
         else setFormError(result.message)
         return
       }
-      applySaved(result.value, editing.mode === 'new')
+      applySaved(result.value)
+      refreshList()
       setNotice(editing.mode === 'new' ? '已创建' : '已保存')
     } catch { if (alive.current) setFormError('保存失败，请重试。') }
     finally { if (alive.current) setBusy(null) }
@@ -205,17 +209,12 @@ export default function AdminReleaseNotes({ theme, preset }: { theme: 'light' | 
       if (!alive.current) return
       if (!detail.ok) { if (!handleBlocked(detail)) setListError(detail.message); return }
       const full = detail.value
-      const result = await window.api.updateAdminReleaseNote({ id: full.id, version: full.version, title: full.title, contentHtml: full.contentHtml ?? '', status: nextStatus, publishedAt: full.publishedAt })
+      const result = await window.api.updateAdminReleaseNote({ id: full.id, platform: full.platform, version: full.version, title: full.title, contentHtml: full.contentHtml ?? '', status: nextStatus, publishedAt: full.publishedAt })
       if (!alive.current) return
       if (!result.ok) { if (!handleBlocked(result)) setListError(result.message); return }
-      if (editingThis) applySaved(result.value, false)
-      else {
-        const summary = { ...result.value }; delete summary.contentHtml
-        setPage(previous => status !== null && summary.status !== status
-          ? { ...previous, items: previous.items.filter(item => item.id !== summary.id), total: Math.max(0, previous.total - 1) }
-          : { ...previous, items: previous.items.map(item => item.id === summary.id ? { ...summary, readCount: item.readCount } : item) })
-      }
-      setListNotice(`v${full.version} 已${nextStatus === 1 ? '发布' : '下线'}`)
+      if (editingThis) applySaved(result.value)
+      refreshList()
+      setListNotice(`${RELEASE_NOTE_PLATFORM_LABELS[full.platform]} v${full.version} 已${nextStatus === 1 ? '发布' : '下线'}`)
     } catch { if (alive.current) setListError('操作失败，请重试。') }
     finally { if (alive.current) setBusy(null) }
   }
@@ -223,15 +222,15 @@ export default function AdminReleaseNotes({ theme, preset }: { theme: 'light' | 
   const remove = async (): Promise<void> => {
     if (!editing || editing.mode !== 'edit' || busy) return
     const note = editing.note
-    if (!window.confirm(`确定要永久删除 v${note.version}「${note.title}」吗？\n\n删除后无法恢复，所有用户的已读记录也会一起删除。\n如果只是不想再展示，建议改为“已下线”。`)) return
+    if (!window.confirm(`确定要永久删除 ${RELEASE_NOTE_PLATFORM_LABELS[note.platform]} v${note.version}「${note.title}」吗？\n\n删除后无法恢复，所有用户的已读记录也会一起删除。\n如果只是不想再展示，建议改为“已下线”。`)) return
     setBusy('delete'); resetMessages()
     try {
       const result = await window.api.deleteAdminReleaseNote(note.id)
       if (!alive.current) return
       if (!result.ok) { if (!handleBlocked(result)) setFormError(result.message); return }
       setEditing(null); setDraft(null); setBaseline(null)
-      setPage(previous => ({ ...previous, items: previous.items.filter(item => item.id !== note.id), total: Math.max(0, previous.total - 1) }))
-      setListNotice(`v${note.version} 已删除`)
+      refreshList()
+      setListNotice(`${RELEASE_NOTE_PLATFORM_LABELS[note.platform]} v${note.version} 已删除`)
     } catch { if (alive.current) setFormError('删除失败，请重试。') }
     finally { if (alive.current) setBusy(null) }
   }
@@ -243,7 +242,7 @@ export default function AdminReleaseNotes({ theme, preset }: { theme: 'light' | 
       <h1>{blocked.kind === 'login' ? '需要重新登录' : '没有管理员权限'}</h1>
       <p>{blocked.message}</p>
       <p className="admin-muted">{blocked.kind === 'login' ? '请回到主窗口，从左下角登录管理员账号后再打开管理后台。' : '请确认当前登录的账号已被设置为管理员（user_account.role = ADMIN），且后端已更新到支持账号管理更新说明的版本。'}</p>
-      <button type="button" className="admin-btn" onClick={() => { setBlocked(null); void load(status, offset) }}>重试</button>
+      <button type="button" className="admin-btn" onClick={() => { setBlocked(null); void load() }}>重试</button>
     </section>
   }
 
@@ -255,7 +254,7 @@ export default function AdminReleaseNotes({ theme, preset }: { theme: 'light' | 
   return <section className="admin-page admin-notes">
     <header className="admin-page__header">
       <div><h1>更新说明</h1><p className="admin-muted">编写和发布客户端“版本更新说明”。发布后主窗口会立即刷新；设置将来的发布时间即可预约展示。</p></div>
-      <AdminRefresh loading={loading} onClick={() => void load(status, offset)} />
+      <AdminRefresh loading={loading} onClick={() => void load()} />
       <button type="button" className="admin-btn admin-btn--primary" disabled={busy !== null} onClick={openNew}><MacIcon name="Plus" />新建</button>
     </header>
 
@@ -266,12 +265,20 @@ export default function AdminReleaseNotes({ theme, preset }: { theme: 'light' | 
         {RELEASE_NOTE_STATUSES.map(value => <button key={value} type="button" role="tab" aria-selected={status === value}
           className={status === value ? 'is-selected' : ''} onClick={() => { setStatus(value); setOffset(0); setListNotice('') }}>{RELEASE_NOTE_STATUS_LABELS[value]}</button>)}
       </div>
+      <div className="admin-filters">
+        <select aria-label="按平台筛选" value={platform ?? ''} onChange={event => {
+          setPlatform(event.target.value ? event.target.value as ReleaseNotePlatform : undefined); setOffset(0); setListNotice('')
+        }}>
+          <option value="">不限平台</option>
+          {RELEASE_NOTE_PLATFORMS.map(value => <option key={value} value={value}>{RELEASE_NOTE_PLATFORM_LABELS[value]}</option>)}
+        </select>
+      </div>
     </div>
 
     <div className="admin-notes__body">
       <div className="admin-feedback__list" aria-busy={loading}>
         {listError ? <div className="admin-error" role="alert">{listError}
-          <button type="button" className="admin-btn admin-btn--small" onClick={() => void load(status, offset)}>重试</button></div> : null}
+          <button type="button" className="admin-btn admin-btn--small" onClick={() => void load()}>重试</button></div> : null}
         {listNotice ? <p className="admin-notice" role="status">{listNotice}</p> : null}
         {!page.items.length && !listError ? <p className="admin-empty" role="status">{loading ? '正在加载…' : '没有更新说明'}</p> : null}
         <ul>{page.items.map(note => <li key={note.id} className="admin-note-row">
@@ -279,6 +286,7 @@ export default function AdminReleaseNotes({ theme, preset }: { theme: 'light' | 
             disabled={busy !== null} onClick={() => selectNote(note.id)}>
             <span className="admin-row__meta">
               <strong className="admin-note-row__version">v{note.version}</strong>
+              <span>{RELEASE_NOTE_PLATFORM_LABELS[note.platform]}</span>
               <span className={`admin-note-status ${statusClass(note)}`}>{statusLabel(note)}</span>
               <time>{note.publishedAt !== null ? time(note.publishedAt) : `创建于 ${time(note.createdAt)}`}</time>
             </span>
@@ -308,6 +316,12 @@ export default function AdminReleaseNotes({ theme, preset }: { theme: 'light' | 
               {editing.mode === 'edit' ? <span className="admin-muted">创建于 {time(editing.note.createdAt)} · 更新于 {time(editing.note.updatedAt)}</span> : null}
             </div>
             <div className="admin-notes__fields">
+              <label className="admin-field">
+                <span>适用平台</span>
+                <select value={draft.platform} disabled={locked} onChange={event => { update({ platform: event.target.value as ReleaseNotePlatform }); setVersionError('') }}>
+                  {RELEASE_NOTE_PLATFORMS.map(value => <option key={value} value={value}>{RELEASE_NOTE_PLATFORM_LABELS[value]}</option>)}
+                </select>
+              </label>
               <label className="admin-field">
                 <span>版本号</span>
                 <input value={draft.version} disabled={locked} maxLength={RELEASE_NOTE_VERSION_MAX_CHARS + 1} spellCheck={false} placeholder="0.1.243"
