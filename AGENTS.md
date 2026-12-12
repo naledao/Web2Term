@@ -65,6 +65,14 @@ npm run typecheck    # 只做类型检查
 
 改完代码至少让 `npm run build` 通过再交付。
 
+## 通过评论关闭 Issue
+
+用户明确要求关闭 `naledao/Web2Term` 的 Issue 时，使用 `main` 上的 `.github/workflows/close-issue.yml`，无需直接执行 `gh issue close`。
+
+1. 核对编号和标题，确认目标是仍开放的 Issue，不是 PR。用 `gh api user --jq .id` 确认当前账号是 `greatLiverheat605`（ID `75070770`）。
+2. 将 `<编号>` 替换为实际编号，执行 `gh issue comment <编号> -R naledao/Web2Term --body '/close'`。必须新发评论，正文仅为小写 `/close`，不加空格、换行或说明。编辑旧评论或重跑旧工作流均无效。
+3. 等待工作流完成，用 `gh issue view <编号> -R naledao/Web2Term --json state,url` 复核。只有 `state` 为 `CLOSED` 才报告已关闭并附上链接；若仍开放，检查工作流运行记录并说明原因，不重复发评论。
+
 ## 推送 mac 后独立评估 Windows 同步需求
 
 仅在 `mac` 分支执行本节。提交和推送仍需用户明确要求；评估不阻塞 Mac 发布，不改变 `main` 或便携版的发布流程。
