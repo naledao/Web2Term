@@ -8,6 +8,7 @@ import type { AdminAccount, AdminFeedbackItem, AdminFeedbackPage, AdminFeedbackP
 import type { QqMailResult, QqMailSettings, QqMailSettingsDraft } from './qq-mail'
 import type { ToolboxInvocation } from './toolbox'
 import type { SshTextFile, SshTextFileTarget, SshTextFileSaveRequest, SshTextFileSaveResult } from './ssh-file-edit'
+import type { SshMonitorRequest, SshMonitorResult } from './ssh-monitor'
 import type { ComputerUsePreferences, ComputerUseCapability } from './computer-use'
 import type { ConversationToolsOwner, ConversationToolsState, ConversationToolsUpdate } from './conversation-tools'
 import type { ScheduledTasksState, ScheduledTaskDraft, ScheduledTaskAction } from './scheduled-tasks'
@@ -263,6 +264,8 @@ export const IpcChannels = {
   sshUploadCancel: 'ssh:upload-cancel',
   sshUploadsChanged: 'ssh:uploads-changed',
   sshListFiles: 'ssh:list-files',
+  sshMonitorRead: 'ssh:monitor-read',
+  sshMonitorStop: 'ssh:monitor-stop',
   sshTextFileRead: 'ssh:text-file-read',
   sshTextFileSave: 'ssh:text-file-save',
   sshCwdDebugLog: 'ssh:cwd-debug-log',
@@ -379,6 +382,7 @@ export type DiagnosticLogsExportResult =
 export interface WorkspaceState {
   view: 'manager' | 'session'
   sessionId: string | null
+  windowVisible: boolean
   openSshDialog: boolean
 }
 
@@ -2152,6 +2156,8 @@ export interface SshState {
    * "which of these am I currently on" has to have exactly one answer.
    */
   hostId: string
+  /** Changes on every SSH connection attempt, even for the same saved host. */
+  connectionId: string
   /** Human-readable status or failure reason. */
   message: string
   /**
@@ -2964,6 +2970,8 @@ export interface AppApi {
   onSshUploadsChanged(listener: (items: SshUploadTask[]) => void): () => void
   /** List one remote directory over SFTP. */
   listSshFiles(path: string): Promise<SshFileEntry[]>
+  readSshMonitor(request: SshMonitorRequest): Promise<SshMonitorResult>
+  stopSshMonitor(request: SshMonitorRequest): void
   readSshTextFile(target: SshTextFileTarget): Promise<SshTextFile>
   saveSshTextFile(request: SshTextFileSaveRequest): Promise<SshTextFileSaveResult>
   /** Append one SSH directory-picker diagnostic line to the local debug log. */

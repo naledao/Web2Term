@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { JSX, ReactNode, RefObject } from 'react'
 import { Popover } from '@base-ui/react/popover'
+import MacIcon from './MacIcon'
 import './TerminalActionsMenu.css'
 
 export type TerminalActionId = 'interrupt' | 'reconnect' | 'reset' | 'close' | 'local' | 'ssh' | 'web2term'
-  | 'directory' | 'edit-directory' | 'upload' | 'files'
+  | 'directory' | 'edit-directory' | 'upload' | 'files' | 'monitor'
 
 interface TerminalActionsMenuProps {
   containerRef: RefObject<HTMLElement | null>
@@ -161,6 +162,7 @@ export default function TerminalActionsMenu(props: TerminalActionsMenuProps): JS
             {!tabScoped && mode === 'ssh' ? <>
               <ActionButton icon={<ActionIcon name="upload" />} disabled={!connected || uploading} onClick={() => choose('upload')}>{uploading ? '上传中…' : '上传文件'}</ActionButton>
               <ActionButton icon={<ActionIcon name="files" />} disabled={!connected} onClick={() => choose('files')}>浏览远程文件</ActionButton>
+              <ActionButton icon={<MacIcon name="Monitor" />} disabled={!connected} onClick={() => choose('monitor')}>任务管理器</ActionButton>
             </> : null}
             {onSendDelayChange ? <>
               <div className="terminal-actions__separator" />

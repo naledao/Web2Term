@@ -175,6 +175,12 @@ Computer Use 让模型在对话中发现和启动应用、查看真实窗口，�
 
 默认 SSH 终端使用独立的手动交互通道和模型执行通道，应用会尝试从交互终端提示符同步两边的目录。连接 SSH 后，右侧通过「+」新建的编号终端各有自己的 PTY，使用与固定终端相同的逐行输出和命令输入框。新建标签会继承创建时的工作目录，可双击目录或输入 `cd` 切换。
 
+通过 SSH 连接 Linux 主机后，在主终端的「终端操作」或工具面板的「＋」菜单中选择 **任务管理器**，查看最近 60 秒的 CPU、内存、各 GPU 利用率和显存趋势。默认每 2 秒刷新，可选 1、2、5 秒。暂停、切走或关闭页签、折叠面板、隐藏或最小化窗口时停止采集。
+
+点击 CPU、内存（RSS）或显存列标题可查看对应占用前 20 名。整机 CPU 以所有逻辑核满载为 100%，单个进程以一个逻辑核满载为 100%，因此多线程进程的数值可以超过 100%。NVIDIA 使用 `nvidia-smi`，AMD 使用 `amdgpu` 的 sysfs 指标。进程显存仅统计 NVIDIA 计算进程，多卡合计。驱动未提供的指标显示为「—」。
+
+只有远端主机需要 `python3`（3.6+）和可读的 `/proc`，Mac 无需安装 Python。只读采集器改自 [sysmon](https://github.com/s3644/sysmon)（[Apache-2.0](src/main/ssh-monitor/LICENSE)），按需使用当前 SSH 连接的独立通道，无需安装服务。采集器不读取完整命令行，监控结果不写入终端或模型对话。
+
 SSH 文件浏览器入口位于终端菜单，所有会话的上传、下载进度集中显示在窗口底部，支持取消。在 SSH 远程文件列表中可点击“编辑”直接打开内置 CodeMirror 编辑器修改远端 UTF-8 文本文件（最大 1 MB），支持 JSON／SQL 高亮、自动换行、`Ctrl+S`（macOS 为 `⌘S`）保存，保留原 BOM 与换行符格式（LF／CRLF／CR），并通过 SHA-256 冲突校验和 SFTP 原子替换避免并发覆盖。
 
 ### Windows 本机远程终端
@@ -561,6 +567,7 @@ Emergency stop interrupts Computer Use desktop operations across sessions and re
 
 - **Local:** persistent Windows PowerShell or macOS `/bin/zsh`, retaining directory, variables, and functions. macOS uses a non-interactive login shell with empty stdin; put additional login `PATH` configuration in `~/.zprofile` and reset the terminal afterward.
 - **SSH:** separate shells for manual interaction and model commands, with directory synchronization where possible. Includes SFTP browsing, upload/download, PDF preview, **built-in CodeMirror remote text editing** (UTF-8 files up to 1 MB, JSON/SQL highlighting, line wrap, `Ctrl+S` to save or `⌘S` on macOS, BOM & LF/CRLF/CR preservation, SHA-256 conflict detection, atomic replacement), full-file model attachments, and remote Git inspection.
+- **SSH task manager:** on a connected Linux host, choose “任务管理器” from “终端操作” or the panel’s “＋” menu. It shows 60-second CPU, RAM, per-GPU utilization and VRAM trends, plus the top 20 processes by CPU, RSS or NVIDIA compute memory across GPUs. Refresh every 1, 2 (default) or 5 seconds. Sampling stops when paused or hidden. GPU metrics use `nvidia-smi` or AMDGPU sysfs where available. The read-only sampler, adapted from [sysmon](https://github.com/s3644/sysmon) under [Apache-2.0](src/main/ssh-monitor/LICENSE), uses a separate SSH channel. Only the remote host needs Python 3.6+ and readable `/proc`. The sampler skips full command lines and keeps its output out of the terminal and chat.
 - **Web2Term:** one PTY per workspace, shared by manual input and model commands. File browsing, `read_files`, and the Git panel are not integrated for this transport.
 
 The `read_files` tool uploads complete snapshots of 1–3 non-empty files, at most 20 MiB each and 25 MiB combined, subject to the website's own restrictions. Relative paths use the command terminal's directory. Existing website drafts are preserved; uncertain submissions are not automatically sent again. See [file-reading details](docs/ai-file-reading.md).

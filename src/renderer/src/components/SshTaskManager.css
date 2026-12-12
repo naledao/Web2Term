@@ -1,0 +1,119 @@
+.ssh-monitor {
+  background: var(--bg);
+  color: var(--text);
+  --monitor-secondary: color-mix(in srgb, var(--text-muted) 70%, var(--text));
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ssh-monitor__header, .ssh-monitor__section, .ssh-monitor__device-name, .ssh-metric__value {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ssh-monitor__header {
+  flex: none;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elevated);
+}
+
+.ssh-monitor__host { flex: 1; min-width: 0; }
+.ssh-monitor__host strong, .ssh-monitor__device-name span, .ssh-metric__detail {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ssh-monitor__host strong { font-size: 13px; }
+.ssh-monitor__host span, .ssh-monitor__section span, .ssh-monitor__device-name span, .ssh-metric__detail {
+  color: var(--monitor-secondary);
+  font-size: 11px;
+}
+.ssh-monitor__host span::before {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  margin: 0 6px 1px 0;
+  background: var(--text-muted);
+}
+.ssh-monitor__host span[data-live='true']::before { background: var(--ok); }
+.ssh-monitor button, .ssh-monitor select {
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+}
+.ssh-monitor__header button, .ssh-monitor select {
+  height: 28px;
+  padding: 0 9px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.ssh-monitor :is(button, select):disabled { opacity: .5; cursor: default; }
+.ssh-monitor :is(button, select):focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ssh-monitor :is(button, select):hover:not(:disabled) { color: var(--accent); background: var(--accent-soft); }
+.ssh-monitor__notice {
+  margin: 0;
+  padding: 10px 14px;
+  font-size: 12px;
+  color: var(--monitor-secondary);
+  background: var(--accent-soft);
+  overflow-wrap: anywhere;
+}
+.ssh-monitor__notice[role='alert'] { color: var(--text); background: color-mix(in srgb, var(--danger) 9%, var(--bg)); }
+.ssh-monitor__scroll { flex: 1; min-height: 0; overflow: auto; }
+.ssh-monitor__section { justify-content: space-between; padding: 12px 14px 6px; font-size: 13px; }
+.ssh-monitor__devices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 322px), 1fr));
+  gap: 10px 18px;
+  padding: 0 14px 12px;
+}
+.ssh-monitor__devices > .ssh-monitor__pair { grid-column: 1 / -1; }
+.ssh-monitor__device { min-width: 0; }
+.ssh-monitor__device-name { padding: 6px 0; border-top: 1px solid var(--border); }
+.ssh-monitor__device-name strong { flex: none; }
+.ssh-monitor__pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.ssh-metric { min-width: 0; }
+.ssh-metric[data-tone='cpu'] { --tone: var(--accent); }
+.ssh-metric[data-tone='ram'] { --tone: #9c75d8; }
+.ssh-metric[data-tone='gpu'] { --tone: var(--ok); }
+.ssh-metric[data-tone='vram'] { --tone: var(--busy); }
+.ssh-metric__value { justify-content: space-between; font-weight: 500; }
+.ssh-metric__value strong { font-size: 17px; font-weight: 600; }
+.ssh-metric__value span { border-left: 3px solid var(--tone); padding-left: 6px; line-height: 1; }
+.ssh-metric svg { display: block; width: calc(100% - 6px); margin-top: 5px; height: 46px; overflow: visible; color: var(--tone); }
+
+.ssh-processes { border-top: 1px solid var(--border); padding-bottom: 10px; }
+.ssh-processes p { margin: 0 14px 8px; color: var(--monitor-secondary); font-size: 11px; }
+.ssh-processes table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  white-space: nowrap;
+  text-align: right;
+  font-size: 11px;
+}
+.ssh-processes th {
+  position: sticky;
+  top: 0;
+  background: var(--bg-chrome);
+  color: var(--monitor-secondary);
+  font-weight: 500;
+  border-block: 1px solid var(--border);
+}
+.ssh-processes :is(th, td) { padding: 6px 5px; }
+.ssh-processes :is(th, td):first-child { padding-left: 14px; text-align: left; }
+.ssh-processes :is(th, td):last-child { padding-right: 14px; }
+.ssh-processes th button { border: 0; background: transparent; padding: 4px; margin: -4px; }
+.ssh-processes th[aria-sort='descending'] { color: var(--text); font-weight: 700; }
+.ssh-processes td { border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent); user-select: text; }
+.ssh-processes td:first-child { width: 100%; max-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
+.ssh-processes td:nth-child(2) { color: var(--monitor-secondary); }
+.ssh-processes td[data-active='true'] { background: var(--accent-soft); font-weight: 600; }
+.ssh-processes tbody tr:hover { background: var(--accent-soft); }

@@ -32,6 +32,8 @@ asarUnpack:
 extraResources:
   - from: build/icon.png
     to: tray-icon.png
+  - from: src/main/ssh-monitor/LICENSE
+    to: licenses/sysmon-LICENSE.txt
   # Only the target executable and its notices ship; all other architectures stay in the build tree.
   - from: out/ripgrep/${os}-${arch}
     to: ripgrep

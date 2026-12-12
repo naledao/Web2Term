@@ -50,6 +50,7 @@ const { SshManager } = load('../src/main/ssh.ts', {
   './ssh-command-stop': load('../src/main/ssh-command-stop.ts'),
   './git-diagnostic': { writeGitDiagnostic() {} },
   './ssh-pdf-preview': { SshPdfPreviewReader: class { cancel() {} } },
+  './ssh-monitor': { SshMonitor: class { stop() {} } },
   './ssh-pty-transcript': load('../src/main/ssh-pty-transcript.ts', { './terminal-transcript-buffer': terminalTranscriptModule }),
   './ssh-file-edit': {},
   '../shared/ssh-directory': directory

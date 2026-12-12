@@ -175,6 +175,12 @@ test('packaging hook rejects missing or changed resources before signing', async
   for (const name of ['LICENSE-ripgrep.txt', 'LICENSE-vscode-ripgrep.txt', 'LICENSE-PCRE2.txt']) {
     writeFileSync(join(directory, name), 'fixture notice')
   }
+  const license = join(dirname(directory), 'licenses', 'sysmon-LICENSE.txt')
+  await assert.rejects(verify(context), /sysmon-LICENSE/)
+  mkdirSync(dirname(license), { recursive: true })
+  writeFileSync(license, 'wrong license')
+  await assert.rejects(verify(context), /sysmon license/)
+  copyFileSync(join(project, 'src/main/ssh-monitor/LICENSE'), license)
   await verify(context)
   writeFileSync(join(directory, 'rg'), 'changed bytes')
   await assert.rejects(verify(context), /corrupt|another target/)

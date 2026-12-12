@@ -21,6 +21,7 @@ import { APP_NAME, configureAppIdentity } from './app-identity'
 import { registerDesktopNotifications } from './desktop-notifications'
 import { validSshTextFileTarget } from '../shared/ssh-file-edit'
 import type { SshTextFileTarget, SshTextFileSaveRequest } from '../shared/ssh-file-edit'
+import type { SshMonitorRequest, SshMonitorResult } from '../shared/ssh-monitor'
 import { blockPlatformWebNotifications } from './embed-permissions'
 import { openFocusHtmlPreview } from './focus-html-preview'
 import { configureWindowsAppDetails } from './windows-app-details'
@@ -994,6 +995,7 @@ function workspaceState(): WorkspaceState {
   return {
     view: currentSessionId ? 'session' : 'manager',
     sessionId: currentSessionId,
+    windowVisible: !!managerWindow?.isVisible() && !managerWindow.isMinimized(),
     openSshDialog: workspaceOpenSshDialog
   }
 }
@@ -1422,6 +1424,12 @@ function createManagerWindow(): void {
     event.preventDefault()
     window.hide()
   })
+  // Background tasks keep running with throttling disabled, so document.hidden
+  // alone cannot tell the SSH monitor when the native window disappears.
+  window.on('hide', broadcastWorkspaceState)
+  window.on('show', broadcastWorkspaceState)
+  window.on('minimize', broadcastWorkspaceState)
+  window.on('restore', broadcastWorkspaceState)
   window.on('focus', () => markSessionViewed(currentSessionId))
   window.on('closed', () => {
     if (computerUseOverlayWindow && !computerUseOverlayWindow.isDestroyed()) computerUseOverlayWindow.close()
@@ -1638,7 +1646,7 @@ function registerIpcHandlers(): void {
     fromManager(event) ? managedSessions() : []
   )
   ipcMain.handle(IpcChannels.workspaceGetState, (event): WorkspaceState =>
-    fromManager(event) ? workspaceState() : { view: 'manager', sessionId: null, openSshDialog: false }
+    fromManager(event) ? workspaceState() : { view: 'manager', sessionId: null, windowVisible: false, openSshDialog: false }
   )
   ipcMain.handle(IpcChannels.workspaceShowManager, (event): boolean =>
     fromManager(event) ? showWorkspaceManager() : false
@@ -2429,6 +2437,24 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IpcChannels.sshConnect, (event, draft: SshHostDraft): SshState => runtimeForEvent(event)?.connectSsh(draft) ?? { ...EMPTY_SSH_STATE })
   ipcMain.handle(IpcChannels.sshDisconnect, (event): SshState => runtimeForEvent(event)?.ssh.disconnect() ?? { ...EMPTY_SSH_STATE })
   ipcMain.handle(IpcChannels.sshDismiss, (event): SshState => runtimeForEvent(event)?.ssh.dismiss() ?? { ...EMPTY_SSH_STATE })
+  ipcMain.handle(IpcChannels.sshMonitorRead, async (event, request: SshMonitorRequest): Promise<SshMonitorResult> => {
+    const runtime = runtimeForEvent(event)
+    if (!runtime || request?.sessionId !== runtime.id || typeof request.monitorId !== 'string' ||
+        !/^[a-zA-Z0-9-]{1,80}$/.test(request.monitorId)) return { error: 'SSH 会话已变化，请重新打开任务管理器。' }
+    try {
+      const sample = await runtime.ssh.readMonitor(request)
+      if (runtimeForEvent(event) !== runtime) return { error: 'SSH 会话已切换。' }
+      return { sample }
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : '读取远程资源失败。' }
+    }
+  })
+  ipcMain.on(IpcChannels.sshMonitorStop, (event, request: SshMonitorRequest) => {
+    // A session switch unmounts the previous pane after currentSessionId changes.
+    if (isManagerEvent(event) && typeof request?.monitorId === 'string') {
+      runtimes.get(request.sessionId)?.ssh.stopMonitor(request)
+    }
+  })
   ipcMain.handle(IpcChannels.sshListFiles, async (event, path: string): Promise<SshFileEntry[]> => {
     const runtime = runtimeForEvent(event)
     if (!runtime) return []

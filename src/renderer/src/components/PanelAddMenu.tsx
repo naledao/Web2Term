@@ -2,17 +2,19 @@ import { useEffect } from 'react'
 import type { JSX, RefObject } from 'react'
 import { Popover } from '@base-ui/react/popover'
 import GitHubIcon from './GitHubIcon'
+import MacIcon from './MacIcon'
 import './TerminalActionsMenu.css'
 import './PanelAddMenu.css'
 
-export type PanelAddItem = 'terminal' | 'background' | 'scheduled' | 'question' | 'github'
+export type PanelAddItem = 'terminal' | 'monitor' | 'background' | 'scheduled' | 'question' | 'github'
 
 /** The + beside the right panel's tabs: opens a menu of tabs that can be added. */
-export default function PanelAddMenu({ containerRef, visible, open, questionChatAvailable, terminalBlock, onOpenChange, onAdd }: {
+export default function PanelAddMenu({ containerRef, visible, open, questionChatAvailable, sshConnected, terminalBlock, onOpenChange, onAdd }: {
   containerRef: RefObject<HTMLElement | null>
   visible: boolean
   open: boolean
   questionChatAvailable: boolean
+  sshConnected: boolean
   terminalBlock?: string
   onOpenChange: (open: boolean) => void
   onAdd: (item: PanelAddItem) => void
@@ -42,6 +44,13 @@ export default function PanelAddMenu({ containerRef, visible, open, questionChat
             </span>
             <span className="terminal-actions__label">{terminalBlock === undefined ? '终端' : '附加终端 · 仅手动'}</span>
           </button>
+          {sshConnected ? <button type="button" className="terminal-actions__item" onClick={() => {
+            onOpenChange(false)
+            onAdd('monitor')
+          }}>
+            <span className="terminal-actions__icon"><MacIcon name="Monitor" /></span>
+            <span className="terminal-actions__label">任务管理器</span>
+          </button> : null}
           <button type="button" className="terminal-actions__item" onClick={() => {
             onOpenChange(false)
             onAdd('background')

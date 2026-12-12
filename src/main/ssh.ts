@@ -14,6 +14,8 @@ import type { GitBackend } from './git'
 import { writeGitDiagnostic } from './git-diagnostic'
 import { sshWorkingDirectory } from '../shared/ssh-directory'
 import { SshPdfPreviewReader } from './ssh-pdf-preview'
+import { SshMonitor } from './ssh-monitor'
+import type { SshMonitorRequest, SshMonitorSample } from '../shared/ssh-monitor'
 import { SshPtyTranscript } from './ssh-pty-transcript'
 import { readSshTextFile, saveSshTextFile, withSshFileChannel } from './ssh-file-edit'
 import type { SshTextFile, SshTextFileTarget, SshTextFileSaveRequest, SshTextFileSaveResult } from '../shared/ssh-file-edit'
@@ -138,6 +140,7 @@ const EMPTY: SshState = {
   name: '',
   target: '',
   hostId: '',
+  connectionId: '',
   message: '',
   remoteExec: false,
   modelCwd: '',
@@ -198,6 +201,7 @@ export class SshManager {
   private readonly uploadChannels = new Map<string, SFTPWrapper>()
   private readonly uploadEmitAt = new Map<string, number>()
   private readonly pdfPreview = new SshPdfPreviewReader(this)
+  private readonly monitor = new SshMonitor()
   private readonly textFileSaves = new Set<string>()
 
   constructor(
@@ -230,6 +234,17 @@ export class SshManager {
 
   /** Stable across command-channel reopenings, new after every SSH reconnect. */
   get connectionKey(): object | null { return this.client }
+
+  readMonitor({ hostId, connectionId, monitorId }: SshMonitorRequest): Promise<SshMonitorSample> {
+    if (!this.client || this.state.status !== 'connected' || this.state.hostId !== hostId || this.state.connectionId !== connectionId) {
+      return Promise.reject(new Error('SSH 主机已断开或切换，请重新打开任务管理器。'))
+    }
+    return this.monitor.read(this.client, monitorId)
+  }
+
+  stopMonitor({ hostId, connectionId, monitorId }: SshMonitorRequest): void {
+    if (this.state.hostId === hostId && this.state.connectionId === connectionId) this.monitor.stop(monitorId)
+  }
 
   /**
    * Open a separate command shell on the live connection for background task monitoring.
@@ -349,6 +364,7 @@ export class SshManager {
       name: target.name,
       target: `${target.host}:${target.port}`,
       hostId: target.hostId,
+      connectionId: randomUUID(),
       message: automatic
         ? `正在自动重连 ${target.username}@${target.host}:${target.port}（${this.reconnectAttempts}/${MAX_SSH_RECONNECT_ATTEMPTS}）…`
         : target.proxy
@@ -1165,6 +1181,7 @@ export class SshManager {
   }
 
   private teardown(): void {
+    this.monitor.stop()
     this.pdfPreview.cancel()
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer)
