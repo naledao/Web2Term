@@ -378,6 +378,7 @@ export type DiagnosticLogsExportResult =
 export interface WorkspaceState {
   view: 'manager' | 'session'
   sessionId: string | null
+  windowVisible: boolean
   openSshDialog: boolean
 }
 
@@ -2152,6 +2153,8 @@ export interface SshState {
    * "which of these am I currently on" has to have exactly one answer.
    */
   hostId: string
+  /** Changes on every SSH connection attempt, even for the same saved host. */
+  connectionId: string
   /** Human-readable status or failure reason. */
   message: string
   /**

@@ -21,6 +21,10 @@ module.exports = async function verifyPackageResources(context) {
   for (const license of ['LICENSE-vscode-ripgrep.txt', 'LICENSE-ripgrep.txt', 'LICENSE-PCRE2.txt']) {
     if (!readFileSync(join(directory, license), 'utf8').trim()) throw new Error(`Missing ripgrep notice: ${license}`)
   }
+  const sysmonLicense = readFileSync(join(resources, 'licenses', 'sysmon-LICENSE.txt'))
+  if (!sysmonLicense.length || !sysmonLicense.equals(readFileSync(join(__dirname, '../src/main/ssh-monitor/LICENSE')))) {
+    throw new Error('Packaged sysmon license is empty or differs from the source license.')
+  }
   if (platform === 'win32') {
     // No process launch: verify the native addons and their worker scripts really escaped app.asar.
     const pty = join(resources, 'app.asar.unpacked', 'node_modules', 'node-pty')

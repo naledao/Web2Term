@@ -256,6 +256,7 @@ export const EMPTY_SSH_STATE: SshState = {
   name: '',
   target: '',
   hostId: '',
+  connectionId: '',
   message: '',
   remoteExec: false,
   modelCwd: '',

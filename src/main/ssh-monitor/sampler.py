@@ -81,8 +81,11 @@ def gpus():
                           used=number(used, 2**20), total=number(total, 2**20)))
 
     # Per-process numbers cover NVIDIA compute contexts only. Sum across cards.
+    nvidia_error = rows is None
     if cards:
-        for fields in smi("--query-compute-apps=pid,used_memory") or []:
+        processes = smi("--query-compute-apps=pid,used_memory")
+        nvidia_error = processes is None
+        for fields in processes or []:
             if len(fields) != 2:
                 continue
             pid, size = number(fields[0], limit=2**31 - 1), number(fields[1], 2**20)
@@ -98,7 +101,7 @@ def gpus():
                           util=number(read(base + "gpu_busy_percent"), limit=100),
                           used=number(read(base + "mem_info_vram_used")),
                           total=number(read(base + "mem_info_vram_total"))))
-    return cards[:64], vram, rows is None
+    return cards[:64], vram, nvidia_error
 
 
 def proc_times():

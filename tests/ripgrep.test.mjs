@@ -175,9 +175,68 @@ test('packaging hook rejects missing or changed resources before signing', async
   for (const name of ['LICENSE-ripgrep.txt', 'LICENSE-vscode-ripgrep.txt', 'LICENSE-PCRE2.txt']) {
     writeFileSync(join(directory, name), 'fixture notice')
   }
+  const license = join(dirname(directory), 'licenses', 'sysmon-LICENSE.txt')
+  await assert.rejects(verify(context), /sysmon-LICENSE/)
+  mkdirSync(dirname(license), { recursive: true })
+  writeFileSync(license, '')
+  await assert.rejects(verify(context), /sysmon license/)
+  writeFileSync(license, 'wrong license')
+  await assert.rejects(verify(context), /sysmon license/)
+  copyFileSync(join(project, 'src/main/ssh-monitor/LICENSE'), license)
   await verify(context)
   writeFileSync(join(directory, 'rg'), 'changed bytes')
   await assert.rejects(verify(context), /corrupt|another target/)
+})
+
+test('Windows packaging hook rejects missing, empty or changed sysmon license while keeping Windows checks', async () => {
+  const verify = createRequire(import.meta.url)(join(project, 'build', 'verify-package-resources.cjs'))
+  const appOutDir = join(root, 'win installer')
+  const resources = join(appOutDir, 'resources')
+  const directory = join(resources, 'ripgrep')
+  const context = { electronPlatformName: 'win32', arch: 1, appOutDir,
+    packager: { appInfo: { productFilename: 'Fixture' } } }
+  resource(directory, 'win32', 'x64')
+  for (const name of ['LICENSE-ripgrep.txt', 'LICENSE-vscode-ripgrep.txt', 'LICENSE-PCRE2.txt']) {
+    writeFileSync(join(directory, name), 'fixture notice')
+  }
+  const pty = join(resources, 'app.asar.unpacked', 'node_modules', 'node-pty')
+  const ptyFiles = ['prebuilds/win32-x64/conpty.node', 'prebuilds/win32-x64/conpty_console_list.node',
+    'lib/windowsTerminal.js', 'lib/conpty_console_list_agent.js', 'lib/worker/conoutSocketWorker.js']
+  for (const file of ptyFiles) {
+    const targetFile = join(pty, file)
+    mkdirSync(dirname(targetFile), { recursive: true })
+    writeFileSync(targetFile, 'fixture pty')
+  }
+  const soundPath = join(resources, 'notification-wood-drop.wav')
+  copyFileSync(join(project, 'build/notification-wood-drop.wav'), soundPath)
+  const helperDir = join(resources, 'windows-helper')
+  mkdirSync(helperDir, { recursive: true })
+  for (const file of ['Web2Term.WindowsHelper.exe', 'hostfxr.dll', 'hostpolicy.dll', 'coreclr.dll',
+    'Microsoft.Windows.SDK.NET.dll', 'WinRT.Runtime.dll']) {
+    writeFileSync(join(helperDir, file), 'fixture helper')
+  }
+  writeFileSync(join(helperDir, 'Web2Term.WindowsHelper.runtimeconfig.json'),
+    JSON.stringify({ runtimeOptions: { includedFrameworks: [] } }))
+  const protocolVersion = Number(readFileSync(join(project, 'src/shared/windows-helper.ts'), 'utf8')
+    .match(/WINDOWS_HELPER_PROTOCOL_VERSION\s*=\s*(\d+)/)[1])
+  writeFileSync(join(helperDir, 'web2term-helper.json'),
+    JSON.stringify({ protocolVersion, arch: 'x64', selfContained: true }))
+
+  const license = join(resources, 'licenses', 'sysmon-LICENSE.txt')
+  await assert.rejects(verify(context), /sysmon-LICENSE/)
+  mkdirSync(dirname(license), { recursive: true })
+  writeFileSync(license, '')
+  await assert.rejects(verify(context), /sysmon license/)
+  writeFileSync(license, 'wrong license')
+  await assert.rejects(verify(context), /sysmon license/)
+  copyFileSync(join(project, 'src/main/ssh-monitor/LICENSE'), license)
+  await verify(context)
+
+  writeFileSync(soundPath, 'corrupt sound')
+  await assert.rejects(verify(context), /notification sound/)
+  copyFileSync(join(project, 'build/notification-wood-drop.wav'), soundPath)
+  writeFileSync(join(pty, 'prebuilds/win32-x64/conpty.node'), '')
+  await assert.rejects(verify(context), /PowerShell terminal resource/)
 })
 
 test('all installer targets have staged binaries, target manifests, hashes and notices', () => {

@@ -340,6 +340,7 @@ function conversationMessagesEqual(left: ConversationMessage[], right: Conversat
 
 interface AppProps {
   sessionId: string
+  windowVisible: boolean
   sessionKind?: ManagedSessionSummary['kind']
   project?: WorkspaceProject
   initialSshDialogOpen?: boolean
@@ -392,7 +393,7 @@ function ConversationAttachmentImage({ attachment, onPreview }: { attachment: Co
     </>
   )
 }
-export default function App({ sessionId, sessionKind, project, initialSshDialogOpen = false, platformId = '', theme, layout, transferControls, onLayout, globalModalOpen = false, onOpenWeb2termConnection, settings, accountStatus, onOpenLogin }: AppProps): JSX.Element {
+export default function App({ sessionId, windowVisible, sessionKind, project, initialSshDialogOpen = false, platformId = '', theme, layout, transferControls, onLayout, globalModalOpen = false, onOpenWeb2termConnection, settings, accountStatus, onOpenLogin }: AppProps): JSX.Element {
   const [chatView, setChatView] = useState<ChatView>(() => readChatView(sessionId, platformId))
   const isFocusView = chatView === 'focus' && supportsFocusView(platformId)
   const placeholderToggle = chatView === 'local'
@@ -2934,8 +2935,9 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
           </div>
         ) : null}
 
-        {monitorOpen ? <SshTaskManager key={ssh.hostId + ':' + ssh.target} sessionId={sessionId} hostId={ssh.hostId}
-          name={ssh.name} target={ssh.target} status={ssh.status} visible={panelTab === 'monitor' && !panelCollapsed} /> : null}
+        {monitorOpen ? <SshTaskManager key={ssh.connectionId} sessionId={sessionId} hostId={ssh.hostId} connectionId={ssh.connectionId}
+          name={ssh.name} target={ssh.target} status={ssh.status}
+          visible={panelTab === 'monitor' && !panelCollapsed && windowVisible && chatSurfaceVisible} /> : null}
         {backgroundTasksOpen ? <BackgroundTasksPane sessionId={sessionId} visible={panelTab === 'background' && !panelCollapsed} /> : null}
         {scheduledTasksOpen ? <ScheduledTasksPane owner={focusOwner} visible={panelTab === 'scheduled' && !panelCollapsed} /> : null}
 
