@@ -1,0 +1,30 @@
+name: Close issue by comment
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  issues: write
+
+jobs:
+  close-issue:
+    # Bind the command to greatLiverheat605's account ID and prevent replay after reopening.
+    if: >-
+      github.repository == 'naledao/Web2Term' && github.repository_id == '1380907302' &&
+      github.run_attempt == '1' && github.actor_id == '75070770' &&
+      github.event.comment.user.id == 75070770 && github.event.comment.body == '/close' &&
+      !github.event.issue.pull_request && github.event.issue.state == 'open'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Close the commented issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          # Actions string comparisons ignore case. Require the exact command.
+          jq -e '.comment.body == "/close"' "$GITHUB_EVENT_PATH" >/dev/null || exit 0
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER" \
+            -f state=closed --jq '.state' | grep -Fx closed
