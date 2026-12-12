@@ -19,6 +19,7 @@ on:
       - '.github/workflows/backend-deploy.yml'
       - '.github/workflows/website.yml'
       - '.github/workflows/publish-macos.yml'
+      - '.github/scripts/macos/**'
 
 permissions:
   contents: read

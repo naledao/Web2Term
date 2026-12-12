@@ -489,7 +489,7 @@ export default function Home() {
               <div className="connection-actions"><a className="text-link" href={MACOS_INSTALLATION_GUIDE_URL} target="_blank" rel="noreferrer">查看首次打开与“已损坏”提示的处理步骤 <ArrowIcon /></a></div>
             </li>
           </ol>
-          <p className="connection-scope">从 0.2.0 起，可在应用内检查更新，点击下载后会在浏览器中打开最新 DMG。更早的版本请用上方按钮手动下载。下载后退出应用，再将新版本拖入“应用程序”覆盖旧版本。</p>
+          <p className="connection-scope">使用 0.2.1 或更早版本时，请先退出应用，下载新版 DMG 并覆盖安装一次。从 0.2.2 起，后续更新可在「设置 → 更新与诊断」中下载并查看进度。保存工作、等待任务和传输结束后，点击「重启并安装」并确认。</p>
         </div>
       </section>
 
