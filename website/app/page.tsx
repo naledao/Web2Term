@@ -60,7 +60,7 @@ const steps: Step[] = [
 const features: { title: string; body: string; tag: string; guideUrl?: string; guideLabel?: string }[] = [
   {
     title: '按项目组织对话，共享补充说明',
-    body: '为项目设置本机目录，将相关对话放在一起。项目内共享 Markdown 补充说明，新建本机会话从项目目录开始。登录 Web2Term 后可在其他设备预览并导入同一份账号说明，建立关联后每次保存都会同步。',
+    body: '为项目设置本机目录，将相关对话放在一起，也可从侧栏项目「…」菜单直接定位项目文件夹。项目内共享 Markdown 补充说明，新建本机会话从项目目录开始。登录 Web2Term 后可在其他设备预览并导入同一份账号说明，建立关联后每次保存都会同步。',
     tag: 'PROJECT CONTEXT',
   },
   {
@@ -457,6 +457,7 @@ export default function Home() {
           <p>用 Mac 自带的 zsh 执行命令，把模型对话、终端结果和常用工具留在一个工作区。当前 DMG 适用于 Apple Silicon（M 系列芯片）。</p>
           <dl className="macos-features">
             <div><dt>持久的本机终端</dt><dd>当前目录、变量与函数在同一终端会话中保留，下一条命令接着上一步继续。</dd></div>
+            <div><dt>在访达中显示项目文件夹</dt><dd>为项目设置本机目录后，点击侧栏项目名称旁的「…」，选择「在访达中显示」即可定位文件夹。</dd></div>
             <div><dt>适配 macOS 的命令</dt><dd>识别系统与 Shell 环境，按 macOS 命令语法生成提示词；使用 Homebrew 前先检查是否已安装。</dd></div>
             <div><dt>远程与工具箱，继续可用</dt><dd>连接 SSH 或 web2term 设备，使用 Git、MySQL、Redis 与 Nacos。数据库和控制台地址需可从这台 Mac 访问。</dd></div>
           </dl>

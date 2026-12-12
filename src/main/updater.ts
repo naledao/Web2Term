@@ -48,14 +48,17 @@ export function updaterSession(): Electron.Session {
   return session.fromPartition(UPDATER_PARTITION)
 }
 
-export async function applyUpdateProxy(proxy: string): Promise<void> {
+export async function applyUpdateProxy(proxy: string): Promise<string | undefined> {
   const updaterSession = session.fromPartition(UPDATER_PARTITION)
   try {
     if (proxy === "") await updaterSession.setProxy({ mode: "direct" })
     else await updaterSession.setProxy({ proxyRules: proxy })
     await updaterSession.closeAllConnections()
+    return undefined
   } catch (error) {
-    console.warn("[updater] failed to apply proxy:", (error as Error).message)
+    const reason = error instanceof Error ? error.message || error.name : String(error)
+    console.warn("[updater] failed to apply proxy:", reason)
+    return reason
   }
 }
 

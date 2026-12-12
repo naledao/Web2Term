@@ -847,8 +847,8 @@ test('Gemini task mode skips a read for missing thinking strength once the model
   assert.deepEqual(reads, ['read'])
 })
 
-function rendererInitialization(results) {
-  const owner = { sessionId: 'workspace', platformId: 'chatgpt', conversationId: null }
+function rendererInitialization(results, { platformId = 'chatgpt' } = {}) {
+  const owner = { sessionId: 'workspace', platformId, conversationId: null }
   const empty = { model: null, effort: null, models: [], efforts: [] }
   let pending, requests = 0
   const errors = [], context = createContext({ owner, ownerKey: 'workspace:home', visible: true, ready: true, working: false,
@@ -919,6 +919,39 @@ test('an explicitly rejected first click can recover without switching views or 
     assert.equal(f.requests(), 2, reason)
     assert.equal(f.context.state.modelSettings.model, 'GPT-6', reason)
   }
+})
+
+test('Gemini refresh explains a rejected background read and clears the notice on success', async () => {
+  const unfocused = { outcome: 'unavailable', reason: 'native-click-window-unfocused', settings: null }
+  const settings = { model: 'neon', effort: null, models: [{ value: 'neon', label: '4 Neon' }], efforts: [] }
+  const f = rendererInitialization([unfocused, { outcome: 'ok', settings }], { platformId: 'gemini' })
+  f.context.state.modelSettingsReady = false
+  await f.context.updateModelSettings('read')
+  assert.equal(f.errors.at(-1), 'unfocused')
+  f.effect()
+  assert.equal(f.requests(), 1)
+  f.context.state.modelSettingsReady = true
+  f.effect(); await f.wait()
+  assert.equal(f.requests(), 2)
+  assert.equal(f.context.state.modelSettings.model, 'neon')
+  assert.equal(f.errors.at(-1), '')
+})
+
+test('focus guidance is limited to confirmed pre-input read refusals', async () => {
+  const unfocused = { outcome: 'unavailable', reason: 'native-click-window-unfocused', settings: null }
+  const f = rendererInitialization([unfocused, unfocused, unfocused], { platformId: 'gemini' })
+  for (let attempt = 0; attempt < 4; attempt++) { f.effect(); await f.wait() }
+  assert.equal(f.requests(), 3)
+  assert.deepEqual(f.errors.filter(Boolean), ['unfocused'])
+  const other = rendererInitialization([{ outcome: 'unavailable', reason: 'control-missing', settings: null }])
+  await other.context.updateModelSettings('read')
+  assert.equal(other.errors.at(-1), 'read')
+  const chatgptUnfocused = rendererInitialization([unfocused])
+  await chatgptUnfocused.context.updateModelSettings('read')
+  assert.equal(chatgptUnfocused.errors.at(-1), 'unfocused')
+  const change = rendererInitialization([unfocused], { platformId: 'gemini' })
+  await change.context.updateModelSettings('model', 'neon')
+  assert.equal(change.errors.at(-1), 'change')
 })
 
 test('automatic recovery is bounded and never retries an uncertain native input result', async () => {

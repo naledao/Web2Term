@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { useUpdateDraft } from '../update-drafts'
 import type { ComponentProps, FormEvent, JSX, ReactNode, RefObject } from 'react'
 import { Dialog } from '@base-ui/react/dialog'
 import MDEditor from '@uiw/react-md-editor'
@@ -28,7 +29,7 @@ import { CHAT_PLATFORMS, isEphemeralConversation, platformById } from '@shared/p
 import { fileReadingPlatform } from '@shared/types'
 import FocusSkillIcon from './FocusSkillIcon'
 import FocusMessageSkills from './FocusMessageSkills'
-import { FOCUS_SKILLS, focusSkillQuery, validFocusToolSkills, focusSkillUnavailable, supportsDotFocusSkill } from '@shared/focus-skills'
+import { DEFAULT_RULE_MIGRATION_TASK, isExclusiveFocusSkill, FOCUS_SKILLS, focusSkillQuery, validFocusToolSkills, focusSkillUnavailable, supportsDotFocusSkill } from '@shared/focus-skills'
 import type { FocusSkillId, FocusToolSkill } from '@shared/focus-skills'
 import type { ConversationToolsState } from '@shared/conversation-tools'
 import FocusCodeBlock, { FocusCodeThemeContext } from './FocusCodeBlock'
@@ -77,6 +78,9 @@ interface Props {
   needsAnswer: boolean
   taskRunning: boolean
   taskPaused: boolean
+  projectRulesLinked: boolean
+  projectRulesDirectory?: string
+  projectRulesDraftDirty: boolean
   reviewLocal: boolean
   platformAccounts: Record<AccountPlatformId, PlatformAccount[]>
   accountIds: Record<AccountPlatformId, string>
@@ -727,6 +731,7 @@ function FocusChatView(props: Props): JSX.Element {
     : null
   const accountHandoffSupported = compactionSupported && supportsPlatformAccounts(owner.platformId)
   const matchingSkills = FOCUS_SKILLS.filter(skill => skillQuery?.ids.includes(skill.id) &&
+    (skill.id !== 'project_rules' || !!state?.projectRulesSupported) &&
     (!dotChat || supportsDotFocusSkill(skill.id)) &&
     (compactionSupported || (skill.id !== 'compact' && skill.id !== 'task_handoff')) &&
     (accountHandoffSupported || skill.id !== 'account_handoff'))
@@ -902,7 +907,9 @@ function FocusChatView(props: Props): JSX.Element {
   const dotChoice = dotChat ? state?.dotChoice : undefined
   const dotNeedsChoice = !!dotChoice && !dotChoice.disabled
   const dotRunning = dotChat && !dotNeedsChoice && !props.taskPaused && !props.needsAnswer && !sendFailure && !replyError && (working || props.taskRunning)
-  const hasDraft = !!draft.trim() || draftFiles.length > 0
+  const migrating = selectedSkills.includes('project_rules')
+  const hasDraft = !!draft.trim() || draftFiles.length > 0 || migrating
+  useUpdateDraft(hasDraft || !!editingId || !!state?.nativeDraft)
   const ready = state?.ready === true
   const composerModes = state?.composerModes ?? []
   const isGemini = owner.platformId === 'gemini'
@@ -917,7 +924,11 @@ function FocusChatView(props: Props): JSX.Element {
   // Computer use waits for its Windows helper; the composer keeps the draft meanwhile.
   const skillModeUnavailable = state?.promptInjection?.phase === 'disabled' ? '请先启用终端模式和提示词注入，再使用按需技能。' : ''
   const reviewSelected = selectedSkills.includes('git_review') || reviewComposerInput(draft) !== null
-  const selectedUnavailable = reviewSelected ? !props.reviewLocal ? 'Git 审查需要本机终端。' :
+  const migrationBlock = !state?.projectRulesSupported || !props.reviewLocal ? '此技能需要本机项目。' :
+    !props.projectRulesDirectory ? '请先在工作区项目设置中选择本机目录。' :
+    props.projectRulesDraftDirty ? '请先保存或撤销补充说明中正在编辑的内容。' :
+    draftFiles.length ? '请在正文中指定项目内文件的相对路径。' : skillModeUnavailable
+  const selectedUnavailable = migrating ? migrationBlock : reviewSelected ? !props.reviewLocal ? 'Git 审查需要本机终端。' :
     draftFiles.length ? 'Git 审查请只发送提交修订号。' : '' :
     selectedSkills.length ? skillModeUnavailable || selectedSkills.map(id => focusSkillUnavailable(id, toolState)).find(Boolean) || '' : ''
   const sendBlock = selectedUnavailable || (selectedSkills.includes('computer') ? state?.sendBlock || '' : '')
@@ -1270,9 +1281,9 @@ function FocusChatView(props: Props): JSX.Element {
   }, [state?.compactions, currentAccountId, viewOwnerKey])
   const skillDisabled = (id: FocusSkillId): string => id === 'compact' || id === 'task_handoff' || id === 'account_handoff' ? compactionDisabled(id) :
     sending || stopping || !!editingId || settingPending !== null || compaction.blocked || state?.reviewWorking ? '当前操作结束后可选择技能。' :
-    id === 'git_review' ? !props.reviewLocal ? 'Git 审查需要本机终端。' :
-      selectedSkills.some(skill => skill !== 'git_review') ? '请先移除本条消息的其他技能。' : '' :
-      selectedSkills.includes('git_review') ? 'Git 审查单独使用。' : skillModeUnavailable || focusSkillUnavailable(id, toolState)
+    selectedSkills.some(skill => skill !== id && (isExclusiveFocusSkill(skill) || isExclusiveFocusSkill(id))) ? '此技能需单独使用。' :
+    id === 'project_rules' ? migrationBlock : id === 'git_review' ? (props.reviewLocal ? '' : 'Git 审查需要本机终端。') :
+    skillModeUnavailable || focusSkillUnavailable(id, toolState)
   // Start on an enabled skill, but let the keyboard reach every displayed row,
   // including disabled skills whose descriptions explain why they are unavailable.
   const activeIndex = skillIndex === null
@@ -1325,11 +1336,11 @@ function FocusChatView(props: Props): JSX.Element {
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault()
     const text = draftRef.current
-    const alias = reviewComposerInput(text)
-    const outboundText = alias ?? text
+    const alias = migrating ? null : reviewComposerInput(text)
+    const outboundText = migrating && !text.trim() ? DEFAULT_RULE_MIGRATION_TASK : alias ?? text
     const submittedSkills: FocusToolSkill[] = alias === null ? [...selectedSkills] : ['git_review']
     const sourceFiles = filesRef.current
-    if ((!text.trim() && !sourceFiles.length) || sendLock.current || editingId || props.needsAnswer || dotNeedsChoice || sendFailure || !ready || state?.nativeDraft || sendBlock || compaction.blocked || state?.reviewWorking) return
+    if ((!outboundText.trim() && !sourceFiles.length) || sendLock.current || editingId || props.needsAnswer || dotNeedsChoice || sendFailure || !ready || state?.nativeDraft || sendBlock || compaction.blocked || state?.reviewWorking) return
     if (submittedSkills.includes('git_review')) {
       try { reviewRevisions(outboundText) }
       catch (error) { setError(error instanceof Error ? error.message : '请输入提交修订号。'); return }
@@ -1781,12 +1792,12 @@ function FocusChatView(props: Props): JSX.Element {
                   <label>{ACCOUNT_PLATFORMS[handoffAccount.platformId].label} 生成账号
                     <select value={handoffAccount.accountId}
                       onChange={event => setHandoffAccount(current => current ? { ...current, accountId: event.target.value } : null)}>
-                      {(props.platformAccounts[handoffAccount.platformId] ?? []).map(account =>
+                      {(props.platformAccounts[handoffAccount.platformId] ?? []).filter(account => !account.cleanupPending).map(account =>
                         <option key={account.id} value={account.id}>{account.label}{accountHasQuota(account) ? '' : '（无额度）'}</option>)}
                     </select>
                   </label>
                   <button type="button" disabled={!!compactionDisabled('task_handoff') ||
-                    !(props.platformAccounts[handoffAccount.platformId] ?? []).some(account => account.id === handoffAccount.accountId)}
+                    !(props.platformAccounts[handoffAccount.platformId] ?? []).some(account => account.id === handoffAccount.accountId && !account.cleanupPending)}
                     onClick={() => {
                       const selected = handoffAccount
                       setHandoffPickerOwner('')
@@ -1819,13 +1830,13 @@ function FocusChatView(props: Props): JSX.Element {
         </div> : null}
         {selectedSkills.length ? <div className="focus-composer__skills" aria-label="本次使用的技能">
           {selectedSkills.map(id => <span className="focus-skill-chip" key={id}><FocusSkillIcon skill={id} /><span>{FOCUS_SKILLS.find(skill => skill.id === id)!.name}</span>
-            {id !== 'git_review' ? <button type="button" disabled={sending} aria-label={FOCUS_SKILLS.find(skill => skill.id === id)!.name + '设置'} onClick={event => props.onSkillSettings(id, event.currentTarget)}>
+            {!isExclusiveFocusSkill(id) ? <button type="button" disabled={sending} aria-label={FOCUS_SKILLS.find(skill => skill.id === id)!.name + '设置'} onClick={event => props.onSkillSettings(id, event.currentTarget)}>
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false"><path d="M3 7h10m4 0h4M3 17h4m4 0h10" /><circle cx="15" cy="7" r="2" /><circle cx="9" cy="17" r="2" /></svg>
             </button> : null}
             <button type="button" disabled={sending} aria-label={'移除' + FOCUS_SKILLS.find(skill => skill.id === id)!.name} onClick={() => changeSkills(selectedSkills.filter(skill => skill !== id))}>
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18" /></svg>
             </button>
-          </span>)}<small>随本次任务按需加载</small>
+          </span>)}<small>{migrating ? (props.projectRulesLinked ? '保存到项目说明并同步到已关联账号' : '发送后保存到项目补充说明') : '随本次任务按需加载'}</small>
         </div> : null}
         {draftFiles.length ? <div className="focus-composer__files" aria-label="待发送附件">{draftFiles.map(item =>
           <div className="focus-draft-file" key={item.id}>
@@ -1834,7 +1845,7 @@ function FocusChatView(props: Props): JSX.Element {
             <button type="button" disabled={sending} aria-label={'移除附件 ' + item.file.name} onClick={() => removeFile(item.id)}>×</button>
           </div>)}</div> : null}
         <textarea ref={composerInput} value={draft} disabled={!!editingId || compaction.blocked} maxLength={20000} rows={2} aria-label="消息"
-          placeholder={reviewSelected ? '输入一个或多个 Git 提交 SHA…' :
+          placeholder={migrating ? '可直接发送，或指定要迁移的约束、文件…' : reviewSelected ? '输入一个或多个 Git 提交 SHA…' :
             queueTrayVisible ? '继续输入，新消息会排在队列后按顺序发送… 输入 // 选择技能' :
             (owner.platformId === 'gemini' && owner.conversationId ? '接着提问…' :
               geminiMode === 'chat' ? '给 Gemini 发消息…' : geminiMode === 'task' ? '描述任务…' : '描述你想完成的任务…') + ' 输入 // 选择技能'}

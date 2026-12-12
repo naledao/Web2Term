@@ -1,4 +1,6 @@
 import AppPopover from './components/AppPopover'
+import { useUpdateDraft } from './update-drafts'
+import { editNote, noteDrafts, restoreNoteDraft } from './note-drafts'
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import WorkspaceIcon from './components/WorkspaceIcon'
 import { executionStatus } from './execution-status'
@@ -577,7 +579,9 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
   /** Notes for the current machine and working directory. */
   const [notes, setNotes] = useState<TerminalNotes | null>(null)
   const [notesDraft, setNotesDraft] = useState('')
+  const activeDraft = notes ? noteDrafts.get(terminalNotesOwnerKey(notes)) : undefined
   const [notesSaving, setNotesSaving] = useState(false)
+  useUpdateDraft(notesSaving || (!!notes && notesDraft !== notes.text) || questionDrafts.some(Boolean))
   const [notesRetrying, setNotesRetrying] = useState<string | null>(null)
   const [notesError, setNotesError] = useState('')
   const [notesNotice, setNotesNotice] = useState('')
@@ -1916,13 +1920,15 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
    */
   const applyNotes = useCallback((value: TerminalNotes): void => {
     const previous = notesSnapshotRef.current
-    const ownerChanged = !previous || terminalNotesOwnerKey(previous) !== terminalNotesOwnerKey(value)
+    const key = terminalNotesOwnerKey(value)
+    const ownerChanged = !previous || terminalNotesOwnerKey(previous) !== key
+    const cached = restoreNoteDraft(key, value.text)
+    setNotesImport(cached?.from ? { expectedText: cached.baseline, from: cached.from } : null)
     if (ownerChanged) {
-      setNotesImport(null)
-      setNotesNotice('')
-    }
+      setNotesNotice(cached ? '已恢复本窗口内未保存的草稿。' : '')
+    } else if (cached && cached.baseline !== value.text) setNotesNotice('')
     // Shared saves update a clean editor, while routine pushes preserve unsaved typing.
-    setNotesDraft((draft) => ownerChanged || draft === previous?.text ? value.text : draft)
+    setNotesDraft(cached?.text ?? value.text)
     notesSnapshotRef.current = value
     setNotes(value)
     setNotesError('')
@@ -1961,8 +1967,10 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
   const saveNotes = useCallback(async (): Promise<void> => {
     const owner = notesSnapshotRef.current
     if (!owner || !canEditTerminalNotes(owner) || notesSaving) return
-    const expectedText = notesImport?.expectedText
-    const conflict = '目标说明已有新修改。请还原后重新导入，确认如何合并。'
+    const key = terminalNotesOwnerKey(owner)
+    const cached = noteDrafts.get(key)
+    const expectedText = notesImport?.expectedText ?? (cached?.baseline ?? owner.text)
+    const conflict = '已保存的说明有新修改。当前草稿尚未写入，请对照新版后合并。'
     if (expectedText !== undefined && expectedText !== owner.text) {
       setNotesError(conflict)
       return
@@ -1972,6 +1980,7 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
     setNotesNotice('')
     try {
       const saved = await window.api.setTerminalNotes(notesDraft, owner, expectedText, notesImport?.from)
+      if (cached && noteDrafts.get(key) === cached) noteDrafts.delete(key)
       if (notesSnapshotRef.current && terminalNotesOwnerKey(notesSnapshotRef.current) === terminalNotesOwnerKey(saved)) {
         setNotesImport(null)
         applyNotes(saved)
@@ -2029,6 +2038,7 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
         if (!previewed) setNotesError(result.message)
         return result
       }
+      noteDrafts.delete(terminalNotesOwnerKey(source))
       applyNotes(result.value)
       setNotesDraft(result.value.text)
       setNotesImport(null)
@@ -2437,6 +2447,9 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
               dialogContainer={appContainer?.closest<HTMLElement>('.workspace') ?? appContainer}
               needsAnswer={!!pendingQuestion}
               taskRunning={taskRunning}
+              projectRulesLinked={Boolean(notes?.accountNoteId)}
+              projectRulesDirectory={project?.directory}
+              projectRulesDraftDirty={Boolean(notesImport || (notes && notesDraft !== notes.text))}
               reviewLocal={!sshActive && !web2termActive}
               accountIds={accountIds}
               platformAccounts={platformAccounts}
@@ -2848,8 +2861,21 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
           retrying={notes !== null && terminalNotesOwnerKey(notes) === notesRetrying}
           error={notesError}
           notice={notesNotice}
-          onChange={setNotesDraft}
+          conflict={!!activeDraft && activeDraft.baseline !== notes?.text}
+          onMerge={() => {
+            if (!notes || !activeDraft || notes !== notesSnapshotRef.current) return
+            const key = terminalNotesOwnerKey(notes)
+            noteDrafts.set(key, { ...activeDraft, baseline: notes.text })
+            if (notesImport) setNotesImport({ ...notesImport, expectedText: notes.text })
+            setNotesError('')
+            setNotesNotice('已确认新版。保存前请核对合并后的草稿。')
+          }}
+          onChange={text => {
+            if (notes) editNote(terminalNotesOwnerKey(notes), notes.text, text, notesImport?.from)
+            setNotesDraft(text)
+          }}
           onRestore={() => {
+            if (notes) noteDrafts.delete(terminalNotesOwnerKey(notes))
             setNotesImport(null)
             setNotesDraft(notes?.text ?? '')
             setNotesError('')
@@ -2880,6 +2906,7 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
               terminalNotesOwnerKey(current) !== terminalNotesOwnerKey(notesAccountDialog.source) ||
               current.text !== notesAccountDialog.source.text) return
             setNotesImport({ expectedText: current.text, from })
+            editNote(terminalNotesOwnerKey(current), current.text, content, from)
             setNotesDraft(content)
             setNotesAccountDialog(null)
             setNotesNotice('已导入到草稿。保存后将关联并同步到所选账号说明。')

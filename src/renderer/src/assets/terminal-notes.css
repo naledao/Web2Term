@@ -140,6 +140,9 @@
 .terminal-notes__notice { background: var(--accent-soft); color: var(--text); }
 .terminal-notes > .terminal-notes__error { margin-bottom: 8px; }
 .terminal-notes > .terminal-notes__notice { margin-top: 8px; }
+.terminal-notes__conflict { flex: none; margin-bottom: 8px; font-size: 12px; }
+.terminal-notes__conflict summary { cursor: pointer; color: var(--notes-danger); }
+.terminal-notes__conflict pre { max-height: 120px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 
 .terminal-notes__editor {
   display: flex;

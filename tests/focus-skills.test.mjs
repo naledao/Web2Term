@@ -42,10 +42,10 @@ test('opening the skill picker by button preserves the draft on both sides of th
 })
 
 test('picker finds chat workflows and tool skills without matching URLs', () => {
-  assert.deepEqual(Array.from(skills.focusSkillQuery('//', 2).ids), ['compact', 'task_handoff', 'account_handoff', 'git_review', 'scheduled_task', 'send_email', 'computer'])
+  assert.deepEqual(Array.from(skills.focusSkillQuery('//', 2).ids), ['compact', 'task_handoff', 'account_handoff', 'project_rules', 'git_review', 'scheduled_task', 'send_email', 'computer'])
   for (const [query, expected] of [['//定时', 'scheduled_task'], ['//email', 'send_email'], ['//电脑', 'computer'],
     ['//压缩', 'compact'], ['//compress conversation', 'compact'], ['//markdown', 'task_handoff'],
-    ['//交给下一个号', 'account_handoff'], ['//下一个号', 'account_handoff'], ['//额度', 'account_handoff'], ['//review', 'git_review']]) {
+    ['//交给下一个号', 'account_handoff'], ['//下一个号', 'account_handoff'], ['//额度', 'account_handoff'], ['//review', 'git_review'], ['//迁移项目约束', 'project_rules']]) {
     assert.deepEqual(Array.from(skills.focusSkillQuery(query, query.length).ids), [expected])
   }
   assert.deepEqual(Array.from(skills.focusSkillQuery('//交接', '//交接'.length).ids), ['task_handoff', 'account_handoff'])
@@ -60,6 +60,9 @@ test('picker finds chat workflows and tool skills without matching URLs', () => 
 
 test('only supported, unique selections are accepted; configuration and environment remain authoritative', () => {
   assert.equal(skills.validFocusToolSkills([]), true)
+  assert.equal(skills.supportsDotFocusSkill('project_rules'), true)
+  assert.equal(skills.validFocusToolSkills(['project_rules']), true)
+  assert.equal(skills.validFocusToolSkills(['project_rules', 'send_email']), false)
   assert.equal(skills.validFocusToolSkills(['git_review']), true)
   assert.equal(skills.validFocusToolSkills(['git_review', 'computer']), false)
   assert.equal(skills.focusSkillPrefix(['git_review']), '')
@@ -139,6 +142,7 @@ function sender() {
   let capabilityReads = 0, toolReads = 0, outcome = 'ok', completion
   Object.assign(runtime, { ownsFocus: request => request.sessionId === owner.sessionId && request.conversationId === owner.conversationId,
     activePlatformId: owner.platformId, focusSending: false,
+    conversationReview: { protected: () => false, isFollowUp: () => false },
     embeds: new Map(), aiOutboundQueue: { findByDedupeKey: () => null }, pendingFocusSends: new Map(),
     withFocusSending: async work => work(), recordFocusQueueFailure() {},
     queueSend: request => {

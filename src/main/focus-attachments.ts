@@ -35,3 +35,26 @@ export async function stageFocusAttachments(files: FocusAttachmentInput[]): Prom
     return { attachments, cleanup }
   } catch (error) { await cleanup().catch(() => {}); throw error }
 }
+
+/** Stage the saved Markdown verbatim, outside the project, for one outbound upload. */
+export async function stageProjectNotes(text: string) {
+  const fileName = 'project-notes.md'
+  const bytes = Buffer.from(text, 'utf8')
+  const directory = await mkdtemp(join(tmpdir(), 'web2term-project-notes-'))
+  const path = join(directory, fileName)
+  const cleanup = () => rm(directory, { recursive: true, force: true })
+  try {
+    await writeFile(path, bytes, { flag: 'wx', mode: 0o600 })
+    const attachment: PreparedAttachment = {
+      path,
+      fileName,
+      mimeType: 'text/markdown',
+      sizeBytes: bytes.length,
+      sha256: createHash('sha256').update(bytes).digest('hex')
+    }
+    return { attachment, cleanup }
+  } catch (error) {
+    await cleanup()
+    throw error
+  }
+}

@@ -27,6 +27,7 @@ function runtimeFixture(initialConversationId = null) {
   const records = []
   const subject = {
     id: 'workspace', activePlatformId: 'deepseek', disposed: false, focusSending: false,
+    conversationReview: { protected: () => false, isFollowUp: () => false },
     embed: { getState: () => ({ conversationId }) },
     ownsFocus(owner) { return owner.sessionId === this.id && owner.platformId === this.activePlatformId && owner.conversationId === conversationId }
   }

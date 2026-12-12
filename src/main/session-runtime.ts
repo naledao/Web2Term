@@ -4,7 +4,9 @@ import { ConversationCompaction, compactionStorageKey, savedCompactionUsesAccoun
 import type { StoredCompaction } from './conversation-compaction'
 import { CompactionPage } from './compaction-page'
 import { ConversationReview } from './focus-review'
-import type { ReviewTurn } from './focus-review'
+import type { ScopedFocusTurn } from './focus-review'
+import { prepareProjectRules } from './project-rule-migration'
+import type { ProjectRuleTarget } from './project-rule-migration'
 import type { ReviewSourceLine, ReviewSourceRequest } from '../shared/focus-review'
 import { applyChatPartitionProxy, listPlatformAccounts, platformConversationLocation, platformForAccount, restorePlatformWorkspace, savePlatformAccount, setPlatformAccountQuota } from './platform-accounts'
 import { blockPlatformWebNotifications } from './embed-permissions'
@@ -77,7 +79,7 @@ import type { CommandDiagnostic } from './command-log'
 import {
   FALLBACK_ENVIRONMENT,
   IpcChannels,
-  buildTerminalPromptParts,
+  buildTerminalPromptParts, projectNotesHint,
   readFilesToolPrompt,
   backgroundTaskToolPrompt,
   fileReadingPlatform,
@@ -156,7 +158,7 @@ import { readMysqlDatabaseDdl } from './mysql-ddl-export'
 import { RedisReader, normalizeRedisDraft } from './redis-reader'
 import { ChatGptEmbed, prepareChatBrowserIdentity } from './embed'
 import { FocusChat } from './focus-chat'
-import { stageFocusAttachments } from './focus-attachments'
+import { stageFocusAttachments, stageProjectNotes } from './focus-attachments'
 import { cleanFocusUserText, focusOwnerKey, supportsFocusView, validFocusFiles, focusToolInfo, focusToolDelivery, focusComputerToolUpdate, focusComputerResultUpdate } from '../shared/focus-chat'
 import type { ComputerActionEvent } from '../shared/computer-actions'
 import { writeFocusDiagnostic } from './focus-chat-log'
@@ -172,12 +174,12 @@ import { remoteRipgrepInstallPrompt, validRemoteRipgrepRequest } from '../shared
 import type { RemoteRipgrepState, RemoteRipgrepTaskResult } from '../shared/remote-ripgrep'
 import { ConversationShell, resolvePowerShell } from './shell'
 import type { ExecutionShell } from './shell'
-import { SshManager } from './ssh'
+import { SshManager, verifySshHost } from './ssh'
 import type { RemoteShell } from './remote-shell'
 import { Web2termShell } from './web2term-shell'
 import type { Web2termSessionBinding } from './web2term-shell'
 import type { Web2termConnection } from './web2term-connection'
-import { normalizeTerminalNotesDirectory } from './terminal-notes'
+import { normalizeTerminalNotesDirectory, projectAttachmentEnabled, projectNotesVersion } from './terminal-notes'
 import type { TerminalNoteAccount } from './terminal-notes'
 import type { AccountTerminalNote } from '../shared/account-terminal-notes'
 import { AiOutboundQueue, queuePreview } from './ai-outbound-queue'
@@ -999,6 +1001,18 @@ export class SessionRuntime {
     }, (uploads) => {
       this.send(IpcChannels.sshUploadsChanged, uploads)
       this.options.onTransfersChanged()
+    }, (target, key, automatic) => {
+      verifySshHost(options.store, target.host, target.port, key, automatic, (message, detail) => {
+        if (!this.window || this.window.isDestroyed()) return false
+        return dialog.showMessageBoxSync(this.window, {
+          type: 'warning',
+          message,
+          detail,
+          buttons: ['取消', '已核对，信任并连接'],
+          defaultId: 0,
+          cancelId: 0
+        }) === 1
+      })
     })
 
     this.refreshDirectoryNotes()
@@ -1019,7 +1033,7 @@ export class SessionRuntime {
               password: '',
               proxy: host.proxy
             },
-            this.sshCwd
+            this.sshCwd, true
           )
         } else {
           this.ssh.restoreAttachment(target)
@@ -1347,6 +1361,24 @@ export class SessionRuntime {
         this.mailNotifications.receive(call,
           JSON.stringify([this.id, platform.id, call.conversationId, call.sourceSubmissionId, call.messageId]))
       },
+      onProjectNotesRead: call => {
+        if (!isActive() || this.conversationReview.protected(this.reviewOwner(platform.id, call.conversationId))) return
+        const current = () => isActive() && this.promptInjectionEnabled && this.toolPromptReadCurrent(call)
+        if (!current()) return
+        const owner = this.reviewOwner(platform.id, call.conversationId)
+        const observe = this.observeFocusTool('read_project_notes', call)
+        const signal = new AbortController().signal
+        let request: unknown
+        try { request = JSON.parse(call.rawJson) } catch { request = null }
+        void this.replyProjectNotes(request, owner, call.messageId, signal, current).then(result => {
+          observe?.({ status: result.ok ? 'done' : 'failed', result: result.message, delivery: result.delivery })
+          if (!result.ok) this.runner.refreshTerminal(result.message)
+        }).catch(error => {
+          const message = `项目说明附件发送失败：${error instanceof Error ? error.message : String(error)}`
+          observe?.({ status: 'failed', result: message, delivery: 'failed' })
+          this.runner.refreshTerminal(message)
+        })
+      },
       onToolPromptRead: call => {
         if (!isActive() || this.conversationReview?.protected(this.reviewOwner(platform.id, call.conversationId))) return
         this.recordRecentToolInstruction('read_tool_prompt', call.conversationId, call.messageId, call.rawJson)
@@ -1390,8 +1422,37 @@ export class SessionRuntime {
           entry.conversationId === owner.conversationId && this.conversationReview.turn(owner, token) === turn
         void this.conversationReview.reply(turn, messageId, text, {
           current, cwd: () => this.reviewDirectory(),
-          observe: request => this.focusChat.observeTool(platform.id, owner.conversationId!, messageId, 'git_review',
-            { title: 'Git 审查', request }, turn.turnId),
+          readNotes: (request, signal) => {
+            const bound = () => {
+              if (!current()) return false
+              if (turn.phase !== 'rules') return true
+              const target = this.projectRuleTarget()
+              return target.projectId === turn.target.projectId && target.directory === turn.target.directory && target.accountLinkKey === turn.target.accountLinkKey
+            }
+            return this.replyProjectNotes(request, owner, messageId, signal, bound, token)
+          },
+          ...(turn.phase === 'rules' ? {
+            migration: {
+              target: () => this.projectRuleTarget(),
+              save: (nextText: string, expected: string) => this.applyTerminalNotes(nextText, { ...this.notesTarget(), projectId: turn.target.projectId }, expected),
+              confirm: async (old: string, proposed: string) => {
+                if (!this.window || !current()) throw new Error('当前项目窗口已变化。')
+                const result = await dialog.showMessageBox(this.window, {
+                  type: 'question',
+                  message: '两条项目约束发生冲突',
+                  detail: `现有条款\n${old}\n\n项目文件中的条款\n${proposed}`,
+                  buttons: ['保留现有条款', '采用项目文件条款'],
+                  defaultId: 0,
+                  cancelId: 0,
+                  signal: turn.controller.signal
+                })
+                return result.response === 1
+              }
+            }
+          } : {}),
+          observe: request => this.focusChat.observeTool(platform.id, owner.conversationId!, messageId,
+            turn.phase === 'rules' ? 'project_rules' : 'git_review',
+            { title: turn.phase === 'rules' ? '迁移项目约束' : 'Git 审查', request }, turn.turnId),
           command: (request, signal, owns, run) => {
             this.focusChat.command(platform.id, request.messageId, true)
             return this.runner.enqueueReviewCommand(request, owner.conversationId!, {
@@ -1970,6 +2031,12 @@ export class SessionRuntime {
     this.options.onSummaryChanged()
   }
 
+  detachAccountPage(platformId: AccountPlatformId, accountId: string): void {
+    if (this.accountIdFor(platformId) !== accountId) return
+    const previous = this.embeds.get(platformId)
+    this.activateAccount(platformId, DEFAULT_PLATFORM_ACCOUNT_ID, this.activePlatformId === platformId, previous?.embed)
+  }
+
   releaseAccount(platformId: AccountPlatformId, accountId: string): void {
     this.cancelBackgroundAccountNotifications(platformId, accountId)
     const hadLocation = this.accountLocations(platformId).delete(accountId)
@@ -1984,14 +2051,14 @@ export class SessionRuntime {
       if (hadLocation) this.options.onSummaryChanged()
       return
     }
-    const previous = this.embeds.get(platformId)
-    this.activateAccount(platformId, DEFAULT_PLATFORM_ACCOUNT_ID, this.activePlatformId === platformId, previous?.embed)
+    this.detachAccountPage(platformId, accountId)
   }
 
   async switchAccount(owner: FocusOwner, account: PlatformAccount, adding = false): Promise<void> {
     if (!supportsPlatformAccounts(owner.platformId)) throw new Error('当前平台不支持切换账号。')
     const platformId = owner.platformId
     const label = ACCOUNT_PLATFORMS[platformId].label
+    if (account.cleanupPending) throw new Error('该账号的本地登录数据尚未清理完成，请重试删除。')
     if (this.switchingAccountPlatform) throw new Error(`正在切换 ${label} 账号。`)
     this.checkAccountSwitch(owner, platformId)
     if (account.id === this.accountIdFor(platformId)) return
@@ -2169,16 +2236,25 @@ export class SessionRuntime {
   }
 
   private canUnloadChatPages(): boolean {
-    if (this.disposed || this.active || this.switchingAccountPlatform || this.pendingCompaction || this.focusUploadAbort ||
+    return !this.disposed && !this.active && !this.hasPendingWork()
+  }
+
+  async loadedPagesIdle(): Promise<boolean> {
+    const pages = [...this.embeds.values()].flatMap(({ embed }) => embed?.contents() ? [embed.canUnloadPage()] : [])
+    return (await Promise.all(pages)).every(Boolean)
+  }
+
+  hasPendingWork(): boolean {
+    if (this.switchingAccountPlatform || this.pendingCompaction || this.focusUploadAbort ||
       this.hasActiveRuntimeWork() || this.aiOutboundQueue.state().pending > 0 ||
-      [...this.compactions.values()].some(task => task.busy || task.inProgress)) return false
+      [...this.compactions.values()].some(task => task.busy || task.inProgress)) return true
     if (this.backgroundTasks.getState().tasks.some(task => ['checking', 'running'].includes(task.status) ||
       [task.deliveryStatus, task.creationDeliveryStatus, task.readinessDeliveryStatus, task.timeoutDeliveryStatus]
-        .some(status => status === 'pending' || status === 'sending'))) return false
-    return [...this.embeds.values()].every(entry => {
+        .some(status => status === 'pending' || status === 'sending'))) return true
+    return [...this.embeds.values()].some(entry => {
       const status = entry.embed?.getInterceptorStatus()
-      return !(status?.pendingQuestion || (status && status.taskStartedAt !== null && status.taskFinishedAt === null) ||
-        this.taskCoordinator.current(entry.platform.id))
+      return status?.pendingQuestion || (status && status.taskStartedAt !== null && status.taskFinishedAt === null) ||
+        this.taskCoordinator.current(entry.platform.id)
     })
   }
 
@@ -2286,6 +2362,22 @@ export class SessionRuntime {
     return { sessionId: this.id, platformId, conversationId, accountId: this.accountScope(platformId) }
   }
 
+  private projectRuleTarget(): ProjectRuleTarget {
+    if (this.web2term || this.remoteShell || this.ssh.getState().attached) {
+      throw new Error('迁移项目约束需要本机项目。')
+    }
+    const project = this.options.store.listWorkspaceProjects().find(item => item.id === this.projectId)
+    if (!project?.directory) throw new Error('请先为当前项目选择本机目录。')
+    const notes = this.currentNotes()
+    const account = this.options.terminalNoteAccount?.()
+    return {
+      projectId: project.id,
+      directory: project.directory,
+      text: notes.text,
+      accountLinkKey: JSON.stringify([account?.backendUrl, account?.accountId, notes.accountNoteId])
+    }
+  }
+
   private reviewDirectory(): string {
     if (this.web2term || this.remoteShell || this.ssh.getState().attached) throw new Error('Git 审查需要当前对话连接本机终端。')
     return this.runner.getLocalWorkingDirectory() || this.environment.workingDirectory || this.lastPersistedLocalCwd
@@ -2363,7 +2455,7 @@ export class SessionRuntime {
     if (targetAccountId) {
       const platformId = owner.platformId as AccountPlatformId
       const targetAccount = listPlatformAccounts(this.options.store, platformId).find(item => item.id === targetAccountId)
-      if (!targetAccount) throw new Error('目标账号已不存在，请取消后重新交接。')
+      if (!targetAccount || targetAccount.cleanupPending) throw new Error('目标账号不可用，请取消后重新交接。')
       this.options.store.upsert({ id: target.id, url: job.handoffUrl!, title: this.customTitle || job.seed.session.title })
       rememberHandoffMode()
       this.continuity.install(job, summary, { targetAccountLabel: targetAccount.label })
@@ -2418,7 +2510,7 @@ export class SessionRuntime {
         if (!this.window || this.window.isDestroyed()) throw new Error('应用窗口不可用。')
         const id = accountId ?? DEFAULT_PLATFORM_ACCOUNT_ID
         const platform = supportsPlatformAccounts(platformId)
-          ? listPlatformAccounts(this.options.store, platformId).some(account => account.id === id) && platformForAccount(platformId, id)
+          ? listPlatformAccounts(this.options.store, platformId).some(account => account.id === id && !account.cleanupPending) && platformForAccount(platformId, id)
           : this.embeds.get(platformId)?.platform
         if (!platform) throw new Error('生成平台不可用。')
         blockPlatformWebNotifications(platform)
@@ -2462,7 +2554,7 @@ export class SessionRuntime {
     }
     if (generationAccountId !== undefined && (!generationPlatformId || !supportsPlatformAccounts(generationPlatformId) ||
         !isPlatformAccountId(generationAccountId) ||
-        !listPlatformAccounts(this.options.store, generationPlatformId).some(account => account.id === generationAccountId))) {
+        !listPlatformAccounts(this.options.store, generationPlatformId).some(account => account.id === generationAccountId && !account.cleanupPending))) {
       const label = generationPlatformId && supportsPlatformAccounts(generationPlatformId)
         ? ACCOUNT_PLATFORMS[generationPlatformId].label : '目标'
       throw new Error(`请选择有效的 ${label} 账号。`)
@@ -2495,7 +2587,10 @@ export class SessionRuntime {
       const source = { owner: { ...owner }, title: this.embed.getState().title, capturedAt: Date.now(),
         environment: JSON.stringify({ projectId: this.projectId, project: this.currentConversationProject(),
           localCwd: this.runner.getTerminalState().cwd, sshCwd: this.sshCwd, sshHostId: this.ssh.getState().hostId,
-          connection: this.web2term ? 'web2term' : this.ssh.getState().attached ? 'ssh' : 'local', directoryNotes: this.currentNotes().text }),
+          connection: this.web2term ? 'web2term' : this.ssh.getState().attached ? 'ssh' : 'local',
+          ...(projectAttachmentEnabled(this.projectId)
+            ? { projectNotesVersion: this.environment.projectNotesVersion }
+            : { directoryNotes: this.currentNotes().text }) }),
         messages: this.options.store.listConversationMessages(conversationId),
         turns: this.focusChat.turns(owner.platformId, conversationId), hiddenMessageIds: hidden,
         executions: this.options.store.listExecutions(conversationId).filter(record => !superseded.has(record.messageId)) }
@@ -2741,6 +2836,7 @@ export class SessionRuntime {
       promptInjection: focusPromptInjectionState(owner.platformId,
         this.conversationTools.injectionLedger(owner.platformId, owner.conversationId), this.embed.getInterceptorStatus()),
       contextUsage,
+      projectRulesSupported: true,
       reviewWorking: this.conversationReview.working(owner),
       ...(this.reviewError?.ownerKey === focusOwnerKey(owner) ? { reviewError: this.reviewError.message } : {}),
       sendBlock: this.options.computerUseBlocked?.() ? '' : computerUseSendBlock(this.getComputerUseCapability(owner.platformId)),
@@ -3037,6 +3133,54 @@ export class SessionRuntime {
     }).completion
   }
 
+  private async replyProjectNotes(raw: unknown, owner: FocusOwner, messageId: string, signal: AbortSignal,
+    current: () => boolean, reviewToken?: string): Promise<{ ok: boolean; delivery: 'sent' | 'failed' | 'blocked' | 'unknown'; message: string }> {
+    const request = raw as Record<string, unknown> | null
+    const version = this.environment.projectNotesVersion
+    const valid = version && request?.type === 'read_project_notes' && request.version === version &&
+      request.turn === reviewToken && Object.keys(request).every(key => ['type', 'version', ...(reviewToken ? ['turn'] : [])].includes(key))
+    const owns = () => current() && !signal.aborted && this.promptInjectionEnabled && this.environment.projectNotesVersion === version
+    const stopped = { ok: false, delivery: 'blocked', message: '项目说明读取已取消，项目、版本或会话已变化。' } as const
+    if (!owns() || !owner.conversationId) return stopped
+    if (!valid) {
+      const message = version ? '项目说明读取请求无效或已过期。\n' + projectNotesHint(version, reviewToken) : '当前没有可读取的项目说明附件。'
+      const outcome = await this.enqueueTaskResult(message, owner, signal, owns, 'notes-status:' + messageId, { reviewToken, dotToolMessageId: messageId })
+      return { ok: false, delivery: outcome === 'ok' ? 'sent' : outcome === 'unknown' ? 'unknown' : 'failed', message }
+    }
+    const notes = this.currentNotes()
+    if (!notes.projectAttachment || !notes.projectId || projectNotesVersion(notes.projectId, notes.text) !== version) return stopped
+    const caption = `【项目补充说明附件】版本 ${version}。请读取 project-notes.md 后继续当前任务。`
+    const conversationId = owner.conversationId
+    const outcome = await this.queueSend<FileSendOutcome>({
+      kind: 'tool-result',
+      owner,
+      sourceId: messageId,
+      text: caption,
+      attachments: [{ name: 'project-notes.md', size: Buffer.byteLength(notes.text) }],
+      signal,
+      dedupeKey: `project-notes:${owner.platformId}:${conversationId}:${messageId}`,
+      retryable: () => false,
+      execute: async queueSignal => {
+        if (!owns() || queueSignal.aborted) return 'cancelled'
+        const staged = await stageProjectNotes(notes.text)
+        try {
+          if (!owns() || queueSignal.aborted) return 'cancelled'
+          return await this.embed.sendFileResult({ text: caption, attachments: [staged.attachment] }, randomUUID(), owns,
+            queueSignal, messageId, { conversationId, reviewToken })
+        } finally { await staged.cleanup() }
+      },
+      cancelled: () => 'cancelled',
+      describeFailure: () => '项目说明附件提交情况未确认，请核对原始对话。'
+    }).completion
+    if (outcome === 'cancelled') return stopped
+    if (outcome === 'ok') return { ok: true, delivery: 'sent', message: '已发送 project-notes.md。' }
+    return {
+      ok: false,
+      delivery: outcome === 'unknown' || outcome === 'stuck' ? 'unknown' : 'failed',
+      message: `项目说明附件未确认送达（${outcome}），请核对原始对话及附件状态。`
+    }
+  }
+
   private enqueueFileResult(result: import('./file-access').PreparedFileResult, token: string, current: () => boolean, signal: AbortSignal,
     messageId: string): Promise<FileSendOutcome> {
     const owner: AiOutboundOwner = { sessionId: this.id, platformId: this.activePlatformId, conversationId: this.embed.getState().conversationId }
@@ -3086,23 +3230,31 @@ export class SessionRuntime {
     this.reviewError = null
     if (this.conversationReview.protected(request)) return 'busy'
     const reviewFollowUp = !skills.length && !request.files?.length && this.conversationReview.isFollowUp(request, request.text)
-    let review: ReviewTurn | null = null
+    const migrating = skills.includes('project_rules')
+    let review: ScopedFocusTurn | null = null
     let reviewDirectory = ''
-    if (reviewing || reviewFollowUp) {
+    if (reviewing || reviewFollowUp || migrating) {
       if (request.files?.length) return 'invalid'
       if (this.runner.hasInFlightWork()) return 'busy'
-      if (!this.embed.getInterceptorStatus().enabled) {
-        this.reviewError = { ownerKey: focusOwnerKey(request), message: '请开启当前对话的终端模式，再发送 Git 审查消息。' }
+      const interceptor = this.embed.getInterceptorStatus()
+      if (migrating && (!interceptor.installed || !interceptor.promptInjectionEnabled)) return 'unavailable'
+      if (!interceptor.enabled) {
+        this.reviewError = { ownerKey: focusOwnerKey(request), message: '请开启当前对话的终端模式，再发送技能。' }
         return 'invalid'
       }
       try {
-        reviewDirectory = this.reviewDirectory()
-        review = await this.conversationReview.prepare(this.reviewOwner(request.platformId, request.conversationId), request.text, reviewing, reviewDirectory)
+        if (migrating) {
+          review = await prepareProjectRules(this.reviewOwner(request.platformId, request.conversationId), request.text, this.projectRuleTarget())
+        } else {
+          reviewDirectory = this.reviewDirectory()
+          review = await this.conversationReview.prepare(this.reviewOwner(request.platformId, request.conversationId), request.text, reviewing, reviewDirectory)
+        }
       } catch (error) {
-        this.reviewError = { ownerKey: focusOwnerKey(request), message: error instanceof Error ? error.message : '无法开始 Git 审查。' }
+        this.reviewError = { ownerKey: focusOwnerKey(request), message: error instanceof Error ? error.message : '无法开始本次技能。' }
         return 'invalid'
       }
-      if (!this.ownsFocus(request)) return 'cancelled'
+      if (!this.ownsFocus(request)) { review?.controller.abort(); return 'cancelled' }
+      if (this.conversationReview.protected(request)) { review?.controller.abort(); return 'busy' }
     } else if (skills.length) {
       const status = this.embed.getInterceptorStatus()
       if (!status.installed || !status.enabled || !status.promptInjectionEnabled) return 'unavailable'
@@ -3111,7 +3263,9 @@ export class SessionRuntime {
     }
     if (skills.includes('computer') && !this.options.computerUseBlocked?.() && computerUseSendBlock(this.getComputerUseCapability(request.platformId))) return 'helper-not-ready'
     writeFocusDiagnostic(request, { event: 'send-request', inputLength: request.text.length, attachmentCount: request.files?.length ?? 0 })
-    const text = review?.prompt ?? focusSkillMessage(request.text, skills)
+    const notesVersion = review && this.environment.projectNotesVersion
+    const text = review && review.phase !== 'rules' && notesVersion && this.promptInjectionEnabled
+      ? projectNotesHint(notesVersion, review.token) + '\n' + review.prompt : review?.prompt ?? focusSkillMessage(request.text, skills)
     const skillUsageId = 'skill:' + randomUUID()
     const files = (request.files ?? []).map(file => ({ ...file }))
     const requestId = typeof request.clientRequestId === 'string' && /^[\w-]{1,128}$/.test(request.clientRequestId)
@@ -3129,7 +3283,12 @@ export class SessionRuntime {
         if (item.owner.conversationId === null && embed.getState().conversationId !== null) return 'unavailable'
         if (review) {
           if (!this.active || this.runner.hasInFlightWork()) return 'cancelled'
-          try { if (this.reviewDirectory() !== reviewDirectory) return 'cancelled' }
+          try {
+            if (review.phase === 'rules') {
+              const target = this.projectRuleTarget()
+              if (target.projectId !== review.target.projectId || target.directory !== review.target.directory || target.accountLinkKey !== review.target.accountLinkKey || target.text !== review.target.text) return 'cancelled'
+            } else if (this.reviewDirectory() !== reviewDirectory) return 'cancelled'
+          }
           catch { return 'cancelled' }
           if (!this.conversationReview.arm(review)) return 'cancelled'
         }
@@ -4729,7 +4888,12 @@ export class SessionRuntime {
     const account = this.options.terminalNoteAccount?.()
     const ownerKey = terminalNotesOwnerKey(target)
     const link = saved !== null && account && store.terminalNoteLink(ownerKey, account)
-    const notes: TerminalNotes = { ...target, text: saved ?? '', legacyText }
+    const notes: TerminalNotes = {
+      ...target,
+      ...(projectAttachmentEnabled(target.projectId) ? { projectAttachment: true } : {}),
+      text: saved ?? '',
+      legacyText
+    }
     if (link && account) {
       const conflict = this.options.terminalNoteHasConflict?.(ownerKey, account, link.noteId, link.remoteRevision)
       notes.accountLink = link.pendingContent === null ? 'synced' : conflict ? 'conflict' : 'pending'
@@ -4753,7 +4917,14 @@ export class SessionRuntime {
       && previous.scope === notes.scope && previous.hostId === notes.hostId
       && previous.directory === notes.directory && previous.label === notes.label) return
     this.lastDirectoryNotes = notes
-    this.environment = { ...this.environment, workingDirectory: notes.directory, extraNotes: notes.text }
+    this.environment = {
+      ...this.environment,
+      workingDirectory: notes.directory,
+      extraNotes: notes.projectAttachment ? '' : notes.text,
+      projectNotesVersion: notes.projectAttachment && notes.projectId && notes.text.trim()
+        ? projectNotesVersion(notes.projectId, notes.text)
+        : undefined
+    }
     for (const entry of this.embeds.values()) {
       entry.embed?.setPromptParts(buildTerminalPromptParts(this.environment, this.toolPrompt(entry.platform.id), entry.platform.id))
     }
@@ -5088,7 +5259,7 @@ export class SessionRuntime {
         connectTimeout: 8000,
         multipleStatements: false
       })
-      const [result, fields] = await connection.query({ sql: statement, timeout: 15000 })
+      const [result, fields] = await connection.query({ sql: statement, timeout: 15000, rowsAsArray: true })
       if (!Array.isArray(result)) {
         const affectedRows = typeof (result as { affectedRows?: unknown }).affectedRows === 'number'
           ? (result as { affectedRows: number }).affectedRows : 0
@@ -5097,8 +5268,8 @@ export class SessionRuntime {
       const columns = (fields ?? []).map((field) => field.name)
       const limit = 200
       const truncated = result.length > limit
-      const rows = (result as Array<Record<string, unknown>>).slice(0, limit).map((record) =>
-        columns.map((column, columnIndex) => formatMysqlCell(record[column], fields?.[columnIndex]))
+      const rows = (result as unknown[][]).slice(0, limit).map((record) =>
+        columns.map((_, columnIndex) => formatMysqlCell(record[columnIndex], fields?.[columnIndex]))
       )
       return { ok: true, columns, rows, affectedRows: null, truncated, message: '' }
     } catch (error) {
@@ -5408,7 +5579,7 @@ export class SessionRuntime {
     return next
   }
 
-  connectSsh(draft: SshHostDraft, resumeCwd = ''): SshState {
+  connectSsh(draft: SshHostDraft, resumeCwd = '', restoring = false): SshState {
     if (this.web2term) throw new Error('此会话使用 web2term，请通过 + 另建 SSH 会话。')
     const host = String(draft?.host ?? '').trim()
     const username = String(draft?.username ?? '').trim()
@@ -5459,7 +5630,7 @@ export class SessionRuntime {
     const requestedCwd = resumeCwd.trim()
     const reconnectCwd =
       requestedCwd !== '' ? requestedCwd : previousSshState.hostId === id ? this.sshCwd : ''
-    return this.ssh.connect({ hostId: id, name, host, port, username, password, proxy }, reconnectCwd)
+    return this.ssh.connect({ hostId: id, name, host, port, username, password, proxy }, reconnectCwd, reconnectCwd, false, false, restoring)
   }
 
   /** A connection key changes on a reconnect, never on cwd changes or ordinary output. */
@@ -5742,6 +5913,7 @@ export class SessionRuntime {
     if (ssh.attached && ssh.status === 'connected') {
       return { transport: 'ssh', label: ssh.name || ssh.target || 'SSH', hostId: ssh.hostId, cwd: sshWorkingDirectory(ssh) }
     }
+    if (ssh.attached) throw new Error('SSH 未连接，请先连接或退出 SSH。')
     return { transport: 'local', cwd: this.runner.getTerminalState().cwd || this.lastPersistedLocalCwd }
   }
 

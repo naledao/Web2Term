@@ -166,6 +166,7 @@ const api: AppApi = {
 
   listWorkspaceProjects: (): Promise<WorkspaceProject[]> => ipcRenderer.invoke(IpcChannels.workspaceProjectsList),
   saveWorkspaceProject: (draft: WorkspaceProjectDraft): Promise<WorkspaceProject> => ipcRenderer.invoke(IpcChannels.workspaceProjectSave, draft),
+  revealWorkspaceProject: (id: string): Promise<void> => ipcRenderer.invoke(IpcChannels.workspaceProjectReveal, id),
   removeWorkspaceProject: (id: string): Promise<boolean> => ipcRenderer.invoke(IpcChannels.workspaceProjectRemove, id),
   moveManagedSession: (id: string, projectId: string | null): Promise<boolean> => ipcRenderer.invoke(IpcChannels.managerSessionMove, id, projectId),
   onWorkspaceProjectsChanged: (listener: (items: WorkspaceProject[]) => void): (() => void) => {
@@ -833,7 +834,7 @@ removeConversation: (id: string): Promise<Conversation[]> =>
   getUpdateStatus: (): Promise<UpdateStatus> => ipcRenderer.invoke(IpcChannels.updateGetState),
   checkForUpdates: (): Promise<UpdateStatus> => ipcRenderer.invoke(IpcChannels.updateCheck),
   downloadUpdate: (): Promise<UpdateStatus> => ipcRenderer.invoke(IpcChannels.updateDownload),
-  installUpdate: (): Promise<void> => ipcRenderer.invoke(IpcChannels.updateInstall),
+  installUpdate: (unsaved): Promise<void> => ipcRenderer.invoke(IpcChannels.updateInstall, unsaved),
   getPortableZipDownload: (): Promise<PortableZipDownloadState | null> => ipcRenderer.invoke(IpcChannels.portableZipGet),
   downloadPortableZip: (): Promise<void> => ipcRenderer.invoke(IpcChannels.portableZipDownload),
   revealPortableZip: (): Promise<void> => ipcRenderer.invoke(IpcChannels.portableZipReveal),

@@ -12,6 +12,7 @@ import Web2termDevicesSettings from '../Web2termDevicesSettings'
 import QqMailSettings from '../QqMailSettings'
 import SettingsIcon from './SettingsIcon'
 import { searchSettings } from './settings-search'
+import { useUpdateDraft } from '../../update-drafts'
 import type { SettingsSearchResult } from './settings-search'
 import type { SettingsActivity, SettingsSave, SettingsSection } from './SettingsRow'
 import './SettingsDialog.css'
@@ -73,6 +74,7 @@ export default function SettingsDialog({ container, returnFocus, section, onSele
   const [confirmAction, setConfirmAction] = useState<{ after?: () => void } | null>(null)
   const busy = Object.values(activity).some(state => state.busy)
   const dirtyPages = unsavedSections(activity)
+  useUpdateDraft(dirtyPages.length > 0)
   const ready = !!settings && !loadError
   const searching = !!query.trim()
   const results = useMemo(() => searchSettings(query, sections, canDownloadPortableZip), [query, canDownloadPortableZip])

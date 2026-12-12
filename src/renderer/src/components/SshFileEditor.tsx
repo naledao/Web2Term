@@ -5,6 +5,7 @@ import { json } from '@codemirror/lang-json'
 import type { AppTheme } from '@shared/types'
 import type { SshTextFile, SshTextFileTarget } from '@shared/ssh-file-edit'
 import { CHINESE_PHRASES, MYSQL_LANGUAGE } from './sql-codemirror'
+import { useUpdateDraft } from '../update-drafts'
 import './SshFileEditor.css'
 
 interface Props {
@@ -32,6 +33,7 @@ export default function SshFileEditor({ target, connected, theme, container, onS
   connectedRef.current = connected
   const closeButton = useRef<HTMLButtonElement>(null)
   const dirty = file !== null && value !== file.content
+  useUpdateDraft(dirty || saving)
   const name = target.path.slice(target.path.lastIndexOf('/') + 1)
 
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])

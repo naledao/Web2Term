@@ -76,6 +76,7 @@ flowchart LR
 ### 项目、对话与视图
 
 - **项目分组**：创建、编辑和移除项目，将对话拖拽或移动到项目；移除项目后，对话保留并移到“本电脑”列表。项目目录用于新建本机会话，不会把 SSH／Web2Term 目录改成本机路径。
+  为项目设置本机目录后，点击侧栏项目名称旁的「…」并选择「在资源管理器中显示」（Mac 0.2.3 及以上为「在访达中显示」），即可定位项目文件夹。若目录已移动，请在「编辑项目」中重新选择。
 - **会话持久化**：保存对话名称、模型平台、账号绑定、对话地址、执行记录和远程设备绑定。切换模型保留当前终端及连接；任务执行中限制切换，避免把结果发到其他对话。
 - **网页按需加载**。启动时默认按需加载，打开会话或符合投递条件的后台任务需要时才加载网页。可在侧栏的会话菜单为未选中的空闲会话选择「释放网页内存」，保留登录态、会话记录和终端连接。「设置 → 通用 → 启动 → 对话网页加载方式」可改为下次启动时全部加载。
 - **三种视图**：“专注对话”（默认视图）在本地界面组织消息、思考／检索过程、执行记录与工具调用卡片；“原始”显示模型网站；“会话摘要”查看本地保存的对话内容。可在 **设置 → 通用** 中修改默认平台和默认对话视图。
@@ -500,6 +501,8 @@ In the installed Windows client, open **Settings → Updates & Diagnostics → W
 To use **ChatGPT Dot**, select ChatGPT in the toolbar, then click the **Dot** button beside the dropdown. Dot uses the current ChatGPT account. Click the button again to return to the ChatGPT home page. Dot's Focus view supports terminal execution, attachments, returned results, and Dot's native confirmation cards. Changing Dot's avatar in Original view updates the icon in the Focus header and beside replies. Dot's website currently offers a single conversation and has no model settings, stop-generation control, or message editing and resending. Ending a Dot task stops the Web2Term workflow.
 
 Projects group conversations and share supplementary Markdown instructions. Removing a project preserves its conversations under “本电脑”. Conversations outside projects store instructions per machine and working directory, without automatic inheritance by subdirectories.
+
+Once you set a local directory for a project, choose “在资源管理器中显示” (Show in Explorer) — or “在访达中显示” (Show in Finder) on Mac 0.2.3 and later — from the “…” menu beside the project in the sidebar to locate its folder. If the folder moves, select it again in “编辑项目” (Edit Project).
 
 ### Views, accounts, and skills
 

@@ -261,6 +261,23 @@ function languageOf(path: string): string {
   return ''
 }
 
+// Porcelain distinguishes an unborn branch from a corrupt ref, permissions or transport errors.
+async function unbornBranch(trace: ReturnType<typeof traceGitRequest>): Promise<boolean> {
+  const status = await trace.runGit('status', ['status', '--porcelain=v2', '--branch', '--no-ahead-behind', '-uno', '-z'])
+  return status.split('\0').includes('# branch.oid (initial)')
+}
+
+async function readNumstat(trace: ReturnType<typeof traceGitRequest>): Promise<string> {
+  try {
+    return await trace.runGit('numstat', ['diff', 'HEAD', '--numstat', '-z'])
+  } catch (error) {
+    if (await unbornBranch(trace).catch(() => false)) {
+      return trace.runGit('numstat', ['diff', '--cached', '--numstat', '-z'])
+    }
+    throw error
+  }
+}
+
 /** Independent queries share SSH latency; the file overview never waits for history or file contents. */
 export async function readGitLog(cwd: string, backend: GitBackend = LOCAL_GIT_BACKEND, mode: GitReadMode = 'all'): Promise<GitLogResult> {
   const result: GitLogResult = {
@@ -275,7 +292,7 @@ export async function readGitLog(cwd: string, backend: GitBackend = LOCAL_GIT_BA
   const trace = traceGitRequest(cwd, backend, mode)
   try {
     if (mode === 'stats') {
-      const counts = parseNumstat(await trace.runGit('numstat', ['diff', 'HEAD', '--numstat', '-z']))
+      const counts = parseNumstat(await readNumstat(trace))
       result.isRepo = true
       result.fileStats = Array.from(counts, ([path, count]): GitFileStat => ({ path, ...count }))
       return result
@@ -286,9 +303,9 @@ export async function readGitLog(cwd: string, backend: GitBackend = LOCAL_GIT_BA
     const [inside, branch, status, history, stats] = await Promise.allSettled([
       trace.runGit('repo', ['rev-parse', '--is-inside-work-tree']),
       trace.runGit('branch', ['branch', '--show-current']),
-      withFiles ? trace.runGit('status', ['status', '--porcelain=v1', '-z']) : Promise.resolve(null),
+      withFiles ? trace.runGit('status', ['status', '--porcelain=v1', '--untracked-files=all', '-z']) : Promise.resolve(null),
       withHistory ? trace.runGit('history', ['log', '--all', '--date=iso-strict', '-n', String(MAX_COMMITS), '--pretty=format:' + format]) : Promise.resolve(null),
-      mode === 'all' ? trace.runGit('numstat', ['diff', 'HEAD', '--numstat', '-z']) : Promise.resolve(null)
+      mode === 'all' ? readNumstat(trace) : Promise.resolve(null)
     ])
     if (inside.status === 'rejected') {
       const message = inside.reason instanceof Error ? inside.reason.message : String(inside.reason)
@@ -309,6 +326,7 @@ export async function readGitLog(cwd: string, backend: GitBackend = LOCAL_GIT_BA
       result.statusLoaded = true
     }
     const errors: string[] = []
+    if (stats.status === 'rejected') errors.push('改动统计读取失败：' + errorMessage(stats.reason))
     if (withFiles && status.status === 'rejected') errors.push('文件改动读取失败：' + errorMessage(status.reason))
     if (withHistory && history.status === 'rejected') errors.push('提交记录读取失败：' + errorMessage(history.reason))
     if (errors.length > 0) result.error = errors.join('\n')
@@ -358,23 +376,39 @@ async function readGitDiffContents(cwd: string, path: string, trace: ReturnType<
   if (!cwd || !path) return empty
 
   const lang = languageOf(path)
-  const [working, changes, previous] = await Promise.allSettled([
+  const [working, headChanges, previous] = await Promise.allSettled([
     trace.readWorkingFile(path),
     trace.runGit('diff', ['diff', 'HEAD', '--', path]),
     trace.runGit('old-file', ['show', 'HEAD:' + path])
   ])
-  const newContent = working.status === 'fulfilled' ? working.value : ''
+  let initial = false
+  let changes = headChanges
+  if (headChanges.status === 'rejected' && await unbornBranch(trace).catch(() => false)) {
+    initial = true
+    try {
+      changes = { status: 'fulfilled', value: await trace.runGit('diff', ['diff', '--cached', '--', path]) }
+    } catch (error) {
+      changes = { status: 'rejected', reason: error }
+    }
+  }
   if (changes.status === 'rejected') throw changes.reason
   let output = changes.value
+  const staged = initial && !!output.trim()
+  if (!staged && working.status === 'rejected' && !/^deleted file mode /m.test(output)) throw working.reason
+  const newContent = staged ? await trace.runGit('working-file', ['show', ':' + path]) : working.status === 'fulfilled' ? working.value : ''
+  if (previous.status === 'rejected' && output && !/^new file mode /m.test(output)) throw previous.reason
 
   // An untracked file has nothing to diff against, so the whole file is new.
   if (!output.trim()) {
+    if (previous.status === 'fulfilled' && !initial) return { ...empty, lang }
     if (!newContent) return { ...empty, lang }
+    if (newContent.includes('\0')) return { ...empty, binary: true, lang }
     const lines = toLf(newContent).split('\n')
     if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop()
     const fileHeader = '--- /dev/null\n+++ b/' + path
     const header = '@@ -0,0 +1,' + String(lines.length) + ' @@'
     const body = lines.map((line) => '+' + line).join('\n')
+    if (Buffer.byteLength(body) > MAX_DIFF_BYTES) return limitedPatch(empty, body, lang)
     return {
       path,
       binary: false,
@@ -388,6 +422,7 @@ async function readGitDiffContents(cwd: string, path: string, trace: ReturnType<
     }
   }
 
+  if (Buffer.byteLength(output) > MAX_DIFF_BYTES) return limitedPatch(empty, output, lang, staged)
   if (output.length > MAX_DIFF_BYTES) output = output.slice(0, MAX_DIFF_BYTES)
   const normalised = toLf(output)
   const isBinary = normalised.split('\n').some((line) => line.startsWith('Binary files ') || line.startsWith('GIT binary patch'))
@@ -407,6 +442,7 @@ async function readGitDiffContents(cwd: string, path: string, trace: ReturnType<
     path,
     binary: false,
     hunks: parseDiff(output),
+    ...(staged && { staged }),
     additions,
     deletions,
     rawHunks: splitHunks(output),
@@ -414,4 +450,11 @@ async function readGitDiffContents(cwd: string, path: string, trace: ReturnType<
     newContent,
     lang
   }
+}
+
+// A partial hunk is not valid input for the side-by-side parser. Show a bounded text preview instead.
+function limitedPatch(empty: GitFileDiff, output: string, lang: string, staged = false): GitFileDiff {
+  const prefix = Buffer.from(output).subarray(0, MAX_DIFF_BYTES)
+  const text = new TextDecoder().decode(prefix, { stream: true })
+  return { ...empty, lang, staged, truncatedPreview: text }
 }

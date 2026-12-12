@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { JSX } from 'react'
 import type { UpdateStatus } from '@shared/types'
+import { requestUpdateInstall } from '../../update-drafts'
 import PortableZipDownloadRow from './PortableZipDownloadRow'
 import SettingsRow, { SettingsGroup, useSettingsActivity } from './SettingsRow'
 import type { SectionProps } from './SettingsRow'
@@ -30,7 +31,7 @@ export default function UpdatesSection({ version, report, canDownloadPortableZip
     setUpdateError('')
     try {
       if (status?.phase === 'available') await window.api.downloadUpdate()
-      else if (status?.phase === 'downloaded') await window.api.installUpdate()
+      else if (status?.phase === 'downloaded') await requestUpdateInstall()
       else await window.api.checkForUpdates()
     } catch { setUpdateError('更新操作未完成，请重试。') }
     finally { setAction(false) }
@@ -40,7 +41,9 @@ export default function UpdatesSection({ version, report, canDownloadPortableZip
     setLogResult(null)
     try {
       const result = await window.api.exportDiagnosticLogs()
-      if (result.status === 'saved') setLogResult({ error: false,
+      if (result.status === 'saved' && result.failedCount) setLogResult({ error: true,
+        message: `部分导出：已收集 ${result.fileCount} 个日志，${result.failedCount} 项未收集。详情见压缩包内 manifest.json。${result.path}` })
+      else if (result.status === 'saved') setLogResult({ error: false,
         message: `已导出 ${result.fileCount} 个日志文件（${(result.bytes / 1024 / 1024).toFixed(1)} MB）。${result.path}` })
       else if (result.status === 'error') setLogResult({ error: true, message: result.message })
     } catch { setLogResult({ error: true, message: '导出失败，请重试。' }) }
@@ -52,6 +55,7 @@ export default function UpdatesSection({ version, report, canDownloadPortableZip
   const finished = !failed && (phase === 'downloaded' || (phase === 'idle' && !!status?.message))
   const busy = action || phase === 'checking' || phase === 'downloading'
   const updateLabel = action ? '正在处理…' : phase === 'checking' ? '检查中…' : phase === 'downloading' ? '下载中…' :
+    failed ? '重试' :
     phase === 'available' ? '下载更新' : phase === 'downloaded' ? '重启并安装' : '检查更新'
   const message = updateError || (phase === 'checking' ? '正在检查更新…' : phase === 'available' ? `发现新版本 ${offeredVersion}` :
     phase === 'downloading' ? `正在下载 ${percent}%` : phase === 'downloaded' ? `新版本 ${offeredVersion} 已下载` :

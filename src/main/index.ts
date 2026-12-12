@@ -16,7 +16,7 @@ import { join, posix } from 'node:path'
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerMonitor, safeStorage, screen, shell, Tray } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerMonitor, safeStorage, screen, shell, Tray } from 'electron'
 import { APP_NAME, configureAppIdentity } from './app-identity'
 import { registerDesktopNotifications } from './desktop-notifications'
 import { validSshTextFileTarget } from '../shared/ssh-file-edit'
@@ -128,7 +128,7 @@ import type { AccountPlatformId } from '../shared/platform-accounts'
 import { ConversationStore } from './db'
 import { DEFAULT_APPEARANCE, defaultPalette, isAppearance, paletteTheme, readAppearance, type Appearance, type WindowAppearance } from '../shared/appearance'
 import { readStartupTheme } from './startup-theme'
-import { workspaceProjectDraft, workspaceSessionOptions } from './workspace-projects'
+import { workspaceDirectory, workspaceProjectDraft, workspaceSessionOptions } from './workspace-projects'
 import { EMPTY_SSH_STATE, SessionRuntime } from './session-runtime'
 import { installAppLog, installNetLog } from './app-log'
 import { exportDiagnosticLogs } from './log-export'
@@ -848,16 +848,30 @@ function readEmbedProxies(store: {
   return proxies
 }
 
-async function applyEmbedProxy(proxies: Record<string, string>): Promise<void> {
+function recordProxyResult(key: string, failure?: string): void {
+  const proxyFailures = { ...settings.proxyFailures }
+  if (failure) proxyFailures[key] = failure
+  else delete proxyFailures[key]
+  settings = { ...settings, proxyFailures }
+}
+
+async function applyEmbedProxy(proxies: Record<string, string>, changed?: Record<string, string>): Promise<void> {
   for (const platform of CHAT_PLATFORMS) {
+    if (changed && !(platform.id in changed)) continue
+    const failures: string[] = []
     const proxy = proxies[platform.id] ?? ''
     const platformId = platform.id
     const partitions = supportsPlatformAccounts(platformId) && store
       ? listPlatformAccounts(store, platformId).map(account => platformForAccount(platformId, account.id).partition) : [platform.partition]
     for (const partition of partitions) {
       try { await applyChatPartitionProxy(partition, proxy) }
-      catch (error) { console.warn(`[settings] failed to apply embed proxy to ${platform.id}:`, (error as Error).message) }
+      catch (error) {
+        const reason = error instanceof Error ? error.message : String(error)
+        failures.push(`${partition}：${reason}`)
+        console.warn(`[settings] failed to apply embed proxy to ${platform.id}:`, reason)
+      }
     }
+    recordProxyResult(platformId, failures.join('；'))
   }
 }
 
@@ -991,6 +1005,36 @@ function persistWorkspaceState(): void {
   if (!store) return
   store.setSetting(SETTING_WORKSPACE_SESSION_ID, currentSessionId ?? '')
   store.setSetting(SETTING_WORKSPACE_OPEN_SSH_DIALOG, workspaceOpenSshDialog ? '1' : '0')
+}
+
+async function confirmRestart(unsaved: boolean): Promise<boolean> {
+  const pagesIdle = (await Promise.all([...runtimes.values()].map(runtime => runtime.loadedPagesIdle()))).every(Boolean)
+  if (quitting || !managerWindow || managerWindow.isDestroyed()) return false
+  const risks: string[] = []
+  if ([...runtimes.values()].some(runtime => runtime.hasPendingWork())) risks.push('仍有运行中或等待处理的任务。')
+  const portableZipBusy = ['checking', 'selecting', 'downloading'].includes(portableZipDownloader.getState().phase)
+  if (linuxAgentDownloader.busy || portableZipBusy || sshTransfers().some(item => item.status === 'uploading' || item.status === 'downloading')) {
+    risks.push('文件传输尚未完成。')
+  }
+  if (unsaved) risks.push('工作区有未保存的内容。')
+  if (adminWindow && !adminWindow.isDestroyed()) risks.push('请先保存修改并关闭管理后台。')
+  if (risks.length) {
+    dialog.showMessageBoxSync(managerWindow, { type: 'warning', buttons: ['稍后安装'], message: '暂缓重启', detail: risks.join('\n') })
+    return false
+  }
+  const choice = dialog.showMessageBoxSync(managerWindow, {
+    type: 'question',
+    buttons: ['稍后', '重启并安装'],
+    defaultId: 0,
+    cancelId: 0,
+    message: '保存工作区并重启 Web2Term？',
+    detail: (pagesIdle ? '' : '有网页无法确认空闲，可能仍有草稿、附件或回复。\n') +
+      '重启会断开终端连接。请先确认已保存网页、交互终端和其他编辑器中的内容。'
+  })
+  if (choice !== 1) return false
+  persistWorkspaceState()
+  for (const runtime of runtimes.values()) persistManagedSession(runtime)
+  return true
 }
 
 function showEmptyWorkspace(): boolean {
@@ -1620,8 +1664,39 @@ function registerIpcHandlers(): void {
     broadcastWorkspaceProjects()
     return project
   })
+  ipcMain.handle(IpcChannels.workspaceProjectReveal, (event, id: unknown): void => {
+    if (!isManagerEvent(event) || !store) {
+      throw new Error('当前窗口无法在资源管理器中显示项目。')
+    }
+    const project = typeof id === 'string' ? store.listWorkspaceProjects().find(item => item.id === id) : null
+    if (!project) throw new Error('项目已不存在。')
+    const directory = workspaceDirectory(project.directory)
+    if (!directory) throw new Error('请先在“编辑项目”中选择本机目录。')
+    shell.showItemInFolder(directory)
+  })
   ipcMain.handle(IpcChannels.workspaceProjectRemove, (event, id: string): boolean => {
-    if (!fromManager(event) || !store || typeof id !== 'string') return false
+    if (!fromManager(event) || event.senderFrame !== event.sender.mainFrame || !store || typeof id !== 'string') return false
+    if (!managerWindow) return false
+    const project = store.listWorkspaceProjects().find(item => item.id === id)
+    if (!project) throw new Error('项目已不存在。')
+    const note = store.getWorkspaceProjectNote(id)
+    const links = store.projectNoteLinkCount(id)
+    if (note || links) {
+      const choice = dialog.showMessageBoxSync(managerWindow, {
+        type: 'warning',
+        message: `移除“${project.name}”的本地项目数据？`,
+        detail: [
+          note && '本地补充说明将被永久删除。',
+          links && `将移除 ${links} 个账号关联及待同步内容，已上传的账号副本会保留。`,
+          '工作区和磁盘上的项目文件会保留。'
+        ].filter(Boolean).join('\n'),
+        buttons: ['取消', '确认移除', ...(note ? ['复制说明并取消'] : [])],
+        defaultId: 0,
+        cancelId: 0
+      })
+      if (choice === 2 && note) clipboard.writeText(note)
+      if (choice !== 1) return false
+    }
     const removed = store.removeWorkspaceProject(id)
     for (const runtime of runtimes.values()) if (runtime.summary().projectId === id) runtime.setProjectId(null)
     broadcastWorkspaceProjects()
@@ -1769,11 +1844,36 @@ function registerIpcHandlers(): void {
     checkRemovable()
     await Promise.all([...runtimes.values()].map(item => item.assertAccountPageIdle(platformId, accountId)))
     checkRemovable()
-    const remaining = removePlatformAccount(store!, platformId, accountId)
-    scheduledTasks?.removePlatformAccount(platformId, accountId)
+    if (!managerWindow || !store || !scheduledTasks) throw new Error('暂时无法核对账号的定时任务。')
+    const tasks = scheduledTasks.platformAccountTaskIds(platformId, accountId)
+    const accounts = listPlatformAccounts(store, platformId)
+    const account = accounts.find(item => item.id === accountId)!
+    if (tasks.length && dialog.showMessageBoxSync(managerWindow, {
+      type: 'warning',
+      message: `同时删除“${account.label}”的 ${tasks.length} 个定时任务？`,
+      detail: '删除账号后，这些任务及其执行记录无法恢复。',
+      buttons: ['取消', '删除账号和任务'],
+      defaultId: 0,
+      cancelId: 0
+    }) !== 1) return accounts
+    store.setSetting(`cleanup.platformAccount.${platformId}.${accountId}`, '1')
+    try {
+      // Close writers before clearing the partition. Keep drafts and task records until cleanup succeeds.
+      for (const item of runtimes.values()) item.detachAccountPage(platformId, accountId)
+      await clearPlatformAccountPartition(platformId, accountId)
+      // The caller may now be on the default account by design.
+      for (const item of runtimes.values()) item.assertAccountRemovableSync(platformId, accountId)
+      if (scheduledTasks.hasSendingPlatformAccount(platformId, accountId)) throw new Error('定时任务正在投递。')
+      if (JSON.stringify(tasks) !== JSON.stringify(scheduledTasks.platformAccountTaskIds(platformId, accountId))) {
+        throw new Error('定时任务已变化，请重新确认。')
+      }
+    } catch (error) {
+      broadcastPlatformAccounts(platformId)
+      throw new Error(`账号和计划已保留，本地登录数据可能已部分清理。请重试删除：${error instanceof Error ? error.message : String(error)}`)
+    }
+    scheduledTasks.removePlatformAccount(platformId, accountId)
     for (const item of runtimes.values()) item.releaseAccount(platformId, accountId)
-    try { await clearPlatformAccountPartition(platformId, accountId) }
-    catch (error) { console.warn(`[${platformId}-accounts] failed to clear partition:`, error instanceof Error ? error.message : String(error)) }
+    const remaining = removePlatformAccount(store, platformId, accountId)
     broadcastPlatformAccounts(platformId)
     return remaining
   }))
@@ -2543,7 +2643,7 @@ function registerIpcHandlers(): void {
         const raw = patch.embedProxy[platform.id]
         if (typeof raw !== 'string') continue
         const proxy = normalizeConnectionProxy(raw, 'chromium')
-        if ((settings.embedProxy[platform.id] ?? '') !== proxy) pageProxyChanges[platform.id] = proxy
+        if ((settings.embedProxy[platform.id] ?? '') !== proxy || settings.proxyFailures?.[platform.id]) pageProxyChanges[platform.id] = proxy
       }
       if (Object.keys(pageProxyChanges).length && [...runtimes.values()].some(runtime => runtime.hasModelPageWork())) {
         throw new Error(MODEL_PROXY_TASK_MESSAGE)
@@ -2578,10 +2678,12 @@ function registerIpcHandlers(): void {
     }
     if (Object.keys(pageProxyChanges).length) {
       const next = { ...settings.embedProxy, ...pageProxyChanges }
-      await applyEmbedProxy(next)
+      await applyEmbedProxy(next, pageProxyChanges)
       for (const [platformId, proxy] of Object.entries(pageProxyChanges)) store.setSetting(embedProxyKey(platformId), proxy)
       settings = { ...settings, embedProxy: next }
-      for (const runtime of runtimes.values()) runtime.reloadLoadedPage()
+      if (!Object.keys(pageProxyChanges).some(id => settings.proxyFailures?.[id])) {
+        for (const runtime of runtimes.values()) runtime.reloadLoadedPage()
+      }
     }
     if (sshProxy !== undefined) {
       settings = { ...settings, sshProxy }
@@ -2590,7 +2692,7 @@ function registerIpcHandlers(): void {
     if (updateProxy !== undefined) {
       settings = { ...settings, updateProxy }
       store.setSetting(SETTING_UPDATE_PROXY, updateProxy)
-      await applyUpdateProxy(updateProxy)
+      recordProxyResult('updateProxy', await applyUpdateProxy(updateProxy))
     }
     // Only a known platform id is stored; anything else keeps the current choice.
     const defaultPlatform = typeof patch?.defaultPlatformId === 'string' ? platformById(patch.defaultPlatformId) : null
@@ -2712,9 +2814,12 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IpcChannels.workspaceShowWeb2term, (event, options?: Web2termWorkspaceOptions): boolean =>
     canUseBackendAuth(event) ? showWeb2termWorkspace(options) : false)
 
-  ipcMain.handle(IpcChannels.updateGetState, (): UpdateStatus => getUpdateStatus())
-  ipcMain.handle(IpcChannels.updateCheck, (): Promise<UpdateStatus> => checkForUpdates())
-  ipcMain.handle(IpcChannels.updateDownload, (): Promise<UpdateStatus> => downloadUpdate())
+  const requireUpdaterWindow = (event: IpcMainInvokeEvent): void => {
+    if (!isManagerEvent(event)) throw new Error('只有应用主窗口可以操作更新。')
+  }
+  ipcMain.handle(IpcChannels.updateGetState, (event): UpdateStatus => { requireUpdaterWindow(event); return getUpdateStatus() })
+  ipcMain.handle(IpcChannels.updateCheck, event => { requireUpdaterWindow(event); return checkForUpdates() })
+  ipcMain.handle(IpcChannels.updateDownload, event => { requireUpdaterWindow(event); return downloadUpdate() })
   ipcMain.handle(IpcChannels.linuxAgentDownloadGet, (event): LinuxAgentDownloadState | null =>
     isManagerEvent(event) ? linuxAgentDownloader.getState() : null)
   ipcMain.handle(IpcChannels.linuxAgentDownloadStart, async (event): Promise<LinuxAgentDownloadState | null> => {
@@ -2733,7 +2838,11 @@ function registerIpcHandlers(): void {
     const state = linuxAgentDownloader.getState()
     if (isManagerEvent(event) && state.phase === 'done' && state.path) shell.showItemInFolder(state.path)
   })
-  ipcMain.handle(IpcChannels.updateInstall, (): void => installUpdate())
+  ipcMain.handle(IpcChannels.updateInstall, async (event, unsaved: unknown): Promise<void> => {
+    requireUpdaterWindow(event)
+    if (!await confirmRestart(unsaved !== false)) return
+    installUpdate()
+  })
   ipcMain.handle(IpcChannels.portableZipGet, event =>
     canDownloadPortableZip && isManagerEvent(event) ? portableZipDownloader.getState() : null)
   ipcMain.handle(IpcChannels.portableZipDownload, async event => {
@@ -2908,7 +3017,7 @@ async function initializeApplication(): Promise<void> {
         managerWindow.webContents.send(IpcChannels.updateChanged, status)
       }
     })
-    await applyUpdateProxy(settings.updateProxy)
+    recordProxyResult('updateProxy', await applyUpdateProxy(settings.updateProxy))
     if (quitting) return
 
     registerIpcHandlers()

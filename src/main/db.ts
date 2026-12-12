@@ -451,7 +451,9 @@ interface MessageAttachmentRow {
  * DeepSeek's native DSML tool-call markup (`<｜DSML｜invoke name="…">`) is the same request.
  */
 function isAssistantCommandReply(content: string): boolean {
-  return /\{\s*["']command["']\s*:\s*["']/s.test(String(content || '')) || /"type"\s*:\s*"(?:read_files|scheduled_task|send_email|read_tool_prompt)"/.test(content) ||
+  if (/^\s*(?:```(?:json)?\s*)?\{/.test(content) && /"type"\s*:\s*"rules_(?:list|read|save)"/.test(content) &&
+      /"turn"\s*:\s*"W2T_RULES_[a-f0-9]{32}"/.test(content)) return true
+  return /\{\s*["']command["']\s*:\s*["']/s.test(String(content || '')) || /"type"\s*:\s*"(?:read_files|scheduled_task|send_email|read_tool_prompt|read_project_notes)"/.test(content) ||
     /<\s*[\s|｜]*DSML[\s|｜]*invoke\s+name\s*=/.test(content)
 }
 
@@ -1988,6 +1990,12 @@ export class ConversationStore {
     return true
   }
 
+  projectNoteLinkCount(id: string): number {
+    const row = this.db.prepare('SELECT COUNT(*) AS n FROM terminal_note_account_links WHERE owner_key = ?')
+      .get(JSON.stringify(['project', id]))
+    return Number(row!.n)
+  }
+
   removeWorkspaceProject(id: string): boolean {
     this.db.exec('BEGIN IMMEDIATE')
     try {
@@ -2144,9 +2152,16 @@ export class ConversationStore {
   listPlatformAccountRecords(platformId: AccountPlatformId): PlatformAccount[] {
     this.ensureDefaultPlatformAccount(platformId)
     const rows = this.db.prepare(
-      'SELECT id, label, has_quota FROM platform_accounts WHERE platform_id = ? ORDER BY sort_order ASC, created_at ASC'
-    ).all(platformId) as unknown as Array<{ id: string; label: string; has_quota: number }>
-    return rows.map(row => ({ id: row.id, label: row.label, hasQuota: row.has_quota !== 0 }))
+      `SELECT a.id, a.label, a.has_quota, s.value AS cleanup_pending FROM platform_accounts a
+       LEFT JOIN settings s ON s.key = 'cleanup.platformAccount.' || a.platform_id || '.' || a.id
+       WHERE a.platform_id = ? ORDER BY a.sort_order ASC, a.created_at ASC`
+    ).all(platformId)
+    return rows.map(row => ({
+      id: String(row.id),
+      label: String(row.label),
+      hasQuota: row.has_quota !== 0,
+      ...(row.cleanup_pending === '1' && { cleanupPending: true })
+    }))
   }
 
   savePlatformAccountRecord(platformId: AccountPlatformId, account: PlatformAccount): void {
@@ -2169,6 +2184,7 @@ export class ConversationStore {
     if (accountId === 'default') throw new Error('默认账号不能删除。')
     const result = this.db.prepare('DELETE FROM platform_accounts WHERE platform_id = ? AND id = ?').run(platformId, accountId)
     if (Number(result.changes) === 0) throw new Error(`${this.platformAccountLabel(platformId)} 账号不可用。`)
+    this.db.prepare('DELETE FROM settings WHERE key = ?').run(`cleanup.platformAccount.${platformId}.${accountId}`)
     return this.listPlatformAccountRecords(platformId)
   }
 

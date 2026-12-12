@@ -1,4 +1,6 @@
 import AppPopover from './components/AppPopover'
+import { requestUpdateInstall } from './update-drafts'
+import { clearImportedDrafts, noteDrafts } from './note-drafts'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactElement } from 'react'
 import type { AppInfo, AppSettings, AppSettingsPatch, ManagedSessionSummary, SshTransferTask, UpdateStatus, WorkspaceState, WorkspaceProject } from '../../shared/types'
@@ -115,6 +117,7 @@ export default function WorkspaceApp(): ReactElement {
   const [loginRequest, setLoginRequest] = useState<{ origin: LoginOrigin; trigger: HTMLElement | null; email?: string } | null>(null)
   const [logoutRequest, setLogoutRequest] = useState<{ origin: 'workspace' | 'settings'; trigger: HTMLElement | null } | null>(null)
   const theme = settings?.theme ?? 'light'
+  useEffect(() => window.api.onTerminalNotesAccountChanged(clearImportedDrafts), [])
   const appearance = settings?.appearance ?? DEFAULT_APPEARANCE
   const palette = appearance.palette === 'system' ? defaultPalette(theme) : appearance.palette
   const [appearanceOpen, setAppearanceOpen] = useState<'layout' | 'palette' | null>(null)
@@ -178,7 +181,7 @@ export default function WorkspaceApp(): ReactElement {
   const [updateNotice, setUpdateNotice] = useState<{ version: string } | null>(null)
   const updateNoticeAnchor = useRef<HTMLSpanElement>(null)
   const [updateDownloading, setUpdateDownloading] = useState(false)
-  const [updateLive, setUpdateLive] = useState<{ phase: UpdateStatus['phase']; percent: number }>({ phase: 'idle', percent: 0 })
+  const [updateLive, setUpdateLive] = useState<UpdateStatus>({ phase: 'idle', percent: 0, version: '', message: '' })
   const navigationRef = useRef<HTMLElement>(null)
   const newSessionButton = useRef<HTMLButtonElement>(null)
   const web2termDeviceDialogTrigger = useRef<HTMLButtonElement | null>(null)
@@ -258,15 +261,17 @@ export default function WorkspaceApp(): ReactElement {
 
 
   useEffect(() => {
+    let pushed = false
     const notice = (status: UpdateStatus): void => {
-      setUpdateLive({ phase: status.phase, percent: status.percent })
+      setUpdateLive(status)
+      if (status.phase === 'idle') setUpdateNotice(null)
       if (status.phase !== 'available' || !status.version) return
       if (noticedVersion.current === status.version) return
       noticedVersion.current = status.version
       setUpdateNotice({ version: status.version })
     }
-    void window.api.getUpdateStatus().then(notice)
-    const off = window.api.onUpdateChanged(notice)
+    const off = window.api.onUpdateChanged(status => { pushed = true; notice(status) })
+    void window.api.getUpdateStatus().then(status => { if (!pushed) notice(status) })
     return off
   }, [])
 
@@ -381,12 +386,24 @@ export default function WorkspaceApp(): ReactElement {
     finally { setProjectBusy(false) }
   }
 
+  const removalKey = pendingProjectDelete ? JSON.stringify(['project', pendingProjectDelete.id]) : ''
+  const orphanDraft = removalKey && !sessions.some(item => item.projectId === pendingProjectDelete?.id)
+    ? noteDrafts.get(removalKey) : undefined
   const removeProject = async (): Promise<void> => {
     if (!pendingProjectDelete || projectBusy) return
+    if (removalKey && noteDrafts.get(removalKey) !== orphanDraft) {
+      setNavigationError('该项目有未保存的补充说明，请先保存或撤销草稿。')
+      return
+    }
     setProjectBusy(true)
     setNavigationError('')
-    try { await window.api.removeWorkspaceProject(pendingProjectDelete.id); setPendingProjectDelete(null) }
-    catch { setNavigationError('移除项目失败，请重试。') }
+    try {
+      if (orphanDraft?.text) await navigator.clipboard.writeText(orphanDraft.text)
+      if (removalKey && noteDrafts.get(removalKey) !== orphanDraft) throw new Error('草稿已变化，请重新确认。')
+      const removed = await window.api.removeWorkspaceProject(pendingProjectDelete.id)
+      if (removed && orphanDraft && noteDrafts.get(removalKey) === orphanDraft) noteDrafts.delete(removalKey)
+      setPendingProjectDelete(null)
+    } catch (cause) { setNavigationError(cause instanceof Error ? cause.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') : '移除项目失败，请重试。') }
     finally { setProjectBusy(false) }
   }
 
@@ -400,9 +417,7 @@ export default function WorkspaceApp(): ReactElement {
     }
   }
 
-  const installUpdate = (): void => {
-    void window.api.installUpdate()
-  }
+  const updateFailed = updateLive.phase === 'error'
 
   // Sidebar confirmations and the corner update notice leave the chat and tool windows usable.
   const workspaceModalOpen = appearanceOpen !== null || transfersOpen || newSessionOpen || web2termDeviceDialogOpen
@@ -611,7 +626,8 @@ export default function WorkspaceApp(): ReactElement {
       </AppPopover> : null}
       <ConfirmDialog open={pendingProjectDelete !== null} title={`移除项目“${pendingProjectDelete?.name ?? ''}”？`}
         anchor={removeProjectTrigger.current} containerRef={navigationRef}
-        description={navigationError || '项目中的工作区会保留，并移到“本电脑”列表。'} icon="!" busy={projectBusy} confirmLabel="移除项目"
+        description={navigationError || (orphanDraft?.text ? '项目中还有未保存的说明。移除前将把草稿复制到剪贴板。' : '项目中的工作区会保留，并移到“本电脑”列表。')}
+        icon="!" busy={projectBusy} confirmLabel={orphanDraft?.text ? '复制草稿并移除' : '移除项目'}
         onCancel={() => setPendingProjectDelete(null)} onConfirm={() => void removeProject()} />
 
       {newSessionOpen ? (
@@ -639,17 +655,21 @@ export default function WorkspaceApp(): ReactElement {
       {logoutRequest?.origin === 'workspace' ? logoutDialog : null}
       <span ref={updateNoticeAnchor} className="workspace__update-anchor" aria-hidden="true" />
       <ConfirmDialog
-        open={updateNotice !== null}
+        open={updateNotice !== null && !(settingsOpen || updateLive.phase === 'checking')}
         anchor={updateNoticeAnchor.current}
-        title={updateLive.phase === 'downloaded' ? `新版本 v${updateNotice?.version ?? ''} 已下载` : `发现新版本 v${updateNotice?.version ?? ''}`}
-        description={updateLive.phase === 'downloading' ? `正在下载更新… ${updateLive.percent}%` : updateLive.phase === 'downloaded' ? '下载完成，点击“重启并安装”即可升级，不会丢失当前会话。' : '新版本已可下载。下载完成后重启即可安装，不会打断当前任务。'}
+        title={updateFailed ? '更新未完成' : updateLive.phase === 'downloaded' ? `新版本 v${updateNotice?.version ?? ''} 已下载` : `发现新版本 v${updateNotice?.version ?? ''}`}
+        description={updateFailed ? updateLive.message : updateLive.phase === 'downloading' ? `正在下载更新… ${updateLive.percent}%` : updateLive.phase === 'downloaded' ? '重启前请保存正在编辑的内容。' : '下载完成后可自行决定重启时间。'}
         icon="⬆"
-        confirmLabel={updateLive.phase === 'downloaded' ? '重启并安装' : updateLive.phase === 'downloading' ? '下载中…' : '下载更新'}
+        confirmLabel={updateFailed ? '更新与诊断' : updateLive.phase === 'downloaded' ? '重启并安装' : updateLive.phase === 'downloading' ? '下载中…' : '下载更新'}
         cancelLabel="稍后"
         busy={updateDownloading || updateLive.phase === 'downloading'}
         dismissOnBackdrop={false}
         dismissOnEscape={false}
-        onConfirm={() => { if (updateLive.phase === 'downloaded') installUpdate(); else void downloadUpdate() }}
+        onConfirm={() => {
+          if (updateFailed) { setUpdateNotice(null); openSettings('updates') }
+          else if (updateLive.phase === 'downloaded') void requestUpdateInstall()
+          else void downloadUpdate()
+        }}
         onCancel={() => setUpdateNotice(null)}
       />
       <ConfirmDialog
