@@ -6,15 +6,24 @@ on:
       - portable-workspace
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: windows-portable-release
   cancel-in-progress: false
 
 jobs:
-  publish-portable:
+  build-portable:
+    # Check the original account and this attempt, including a single-job re-run.
+    if: &owner_release >-
+      github.repository == 'naledao/Web2Term' && github.repository_id == '1380907302' &&
+      github.event_name == 'push' && github.ref == 'refs/heads/portable-workspace' && !github.event.deleted &&
+      github.actor == 'naledao' && github.actor_id == '89853836' &&
+      github.triggering_actor == 'naledao'
     runs-on: windows-latest
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
     defaults:
       run:
         shell: pwsh
@@ -83,13 +92,36 @@ jobs:
       - name: Build Windows x64 portable ZIP
         run: npm run dist:portable
 
+      - name: Save the portable ZIPs
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-portable-assets
+          if-no-files-found: error
+          retention-days: 1
+          path: |
+            release/Web2Term-Portable-win-x64-${{ steps.release.outputs.version }}.zip
+            release/Web2Term-Portable-win-x64.zip
+
+  publish-portable:
+    if: *owner_release
+    needs: build-portable
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download the portable ZIPs
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-portable-assets
+          path: release
+
       - name: Upload portable ZIPs to the installer release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ steps.release.outputs.tag }}
-          VERSION: ${{ steps.release.outputs.version }}
+          RELEASE_TAG: ${{ needs.build-portable.outputs.tag }}
+          VERSION: ${{ needs.build-portable.outputs.version }}
         run: |
-          gh release upload "$env:RELEASE_TAG" `
-            "release/Web2Term-Portable-win-x64-$env:VERSION.zip" `
-            "release/Web2Term-Portable-win-x64.zip" `
-            --repo "$env:GITHUB_REPOSITORY" --clobber
+          gh release upload "$RELEASE_TAG" \
+            "release/Web2Term-Portable-win-x64-$VERSION.zip" \
+            "release/Web2Term-Portable-win-x64.zip" \
+            --repo "$GITHUB_REPOSITORY" --clobber

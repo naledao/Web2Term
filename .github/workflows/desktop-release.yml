@@ -21,7 +21,7 @@ on:
       - '.github/workflows/website.yml'
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: desktop-release-main
@@ -29,6 +29,12 @@ concurrency:
 
 jobs:
   prepare-release:
+    # Check the original account and this attempt, including a single-job re-run.
+    if: &owner_release >-
+      github.repository == 'naledao/Web2Term' && github.repository_id == '1380907302' &&
+      github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.deleted &&
+      github.actor == 'naledao' && github.actor_id == '89853836' &&
+      github.triggering_actor == 'naledao'
     runs-on: ubuntu-latest
     environment: release-main
     outputs:
@@ -51,7 +57,7 @@ jobs:
       - name: Bump patch version
         id: version
         run: |
-          npm version patch --no-git-tag-version
+          npm version patch --no-git-tag-version --ignore-scripts
           version="$(node -p "require('./package.json').version")"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -62,6 +68,7 @@ jobs:
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
   build-windows:
+    if: *owner_release
     needs: prepare-release
     runs-on: windows-latest
 
@@ -70,6 +77,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ needs.prepare-release.outputs.commit }}
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -141,6 +149,7 @@ jobs:
             release/Web2Term-Portable-win-x64.zip
 
   build-macos:
+    if: *owner_release
     needs: prepare-release
     runs-on: macos-latest
     env:
@@ -151,6 +160,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ needs.prepare-release.outputs.commit }}
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -192,6 +202,9 @@ jobs:
             release/Web2Term.dmg
 
   publish-release:
+    if: *owner_release
+    permissions:
+      contents: write
     needs:
       - prepare-release
       - build-windows
