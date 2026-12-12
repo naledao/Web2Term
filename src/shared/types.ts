@@ -1439,6 +1439,8 @@ export interface InterceptorStatus extends TerminalPromptParts {
   taskStartedAt: number | null
   /** Epoch milliseconds when the final non-command assistant reply settled. */
   taskFinishedAt: number | null
+  /** Failure for the stopped task, cleared on the next send or context change. */
+  taskError?: string
   /** A live clarification request waiting for the user's answers. */
   pendingQuestion: PendingQuestion | null
 }

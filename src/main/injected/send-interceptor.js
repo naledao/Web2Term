@@ -232,10 +232,10 @@
   let lastDraftImagePromise = Promise.resolve([])
   const replyDiagnosticEvents = new Set([
     'installed', 'configured', 'sent', 'sent-raw', 'scan', 'reply-state', 'question',
-    'question-cleared', 'command', 'read-files', 'computer-request', 'parse-failed', 'task-finished', 'end-task', 'reply-watchdog',
+    'question-cleared', 'command', 'read-files', 'project-notes-read', 'computer-request', 'parse-failed', 'task-finished', 'end-task', 'reply-watchdog',
     'continue-generation', 'command-recovery', 'native-edit', 'gemini-refusal', 'dot-send-failed', 'focus-review-reply'
   ])
-  const replyScanEvents = new Set(['scan', 'question', 'command', 'read-files', 'computer-request', 'parse-failed', 'task-finished'])
+  const replyScanEvents = new Set(['scan', 'question', 'command', 'read-files', 'project-notes-read', 'computer-request', 'parse-failed', 'task-finished'])
   let replyScanSnapshot = {}
   let focusReplyError = null
   let focusReplyRerun = null
@@ -6038,6 +6038,48 @@
     return normalizeDsmlToolCalls(visit(root).trim())
   }
 
+  const checkProjectNotesRead = (node, messageId, text, settled = false) => {
+    if (!state.enabled || !state.promptInjectionEnabled || !state.awaitingReplySince || !mailSourceSubmissionId ||
+      !/"type"\s*:\s*"read_project_notes"/.test(text)) return false
+
+    let input = readMailNotificationText(node).replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1').trim()
+    const gemini = PAGE.focus?.modelSettings?.kind === 'gemini'
+    if (gemini) {
+      // Gemini renders a separate JSON label above the code. Only discard it when the
+      // entire remaining answer is exactly one visible, unquoted code block.
+      const blocks = replyRootOf(node).querySelectorAll('pre')
+      if (blocks.length) {
+        const block = blocks[0]
+        if (blocks.length !== 1 || !isVisibleElement(block) || block.closest('blockquote, q, cite, .sr-only')) return false
+        const code = (block.querySelector('code') || block).textContent.trim()
+        if (input !== code && input.replace(/^json\s+/i, '') !== code) return false
+        input = code
+      }
+    }
+
+    let invalid = false
+    try {
+      if (JSON.parse(input)?.type !== 'read_project_notes') return false
+    } catch (_) {
+      // Do not promote explanations or quoted examples to tool calls.
+      if (!gemini || !/^\{\s*"type"\s*:\s*"read_project_notes"/.test(input)) return false
+      // A briefly idle stream can still append the closing brace. Reuse the final
+      // answer check so a changed reply is scanned again before stopping the task.
+      if (!settled) {
+        settleAssistantReply(messageId, text, latest => checkProjectNotesRead(latest, messageId, text, true))
+        return true
+      }
+      invalid = true
+      state.taskActive = false
+    }
+    state.lastCommandMessageId = messageId
+    state.replyActionDetected = true
+    setReplyWaiting(0, invalid ? 'invalid-project-notes' : 'project-notes-read', messageId)
+    report({ event: 'project-notes-read', messageId, rawJson: input.length <= 4000 ? input : invalid ? '' : '{}', live: true,
+      sourceSubmissionId: mailSourceSubmissionId, taskPromptGeneration: state.taskPromptGeneration, pagePath: location.pathname, computerPageEpoch })
+    return true
+  }
+
   const checkMailNotification = (messageId, text, node) => {
     if (!looksLikeMailReply(text)) return false
     if (!state.enabled || state.awaitingReplySince === 0 || !mailSourceSubmissionId) {
@@ -6556,7 +6598,7 @@
   }
 
   /** Final prose and leaked analysis both settle without inspecting nested command examples. */
-  const settleAssistantReply = (messageId, text) => {
+  const settleAssistantReply = (messageId, text, checkSettledRequest = null) => {
     if (!text.trim() || pendingAssistantCompletion?.messageId === messageId) return
     if (state.awaitingReplySince === 0) {
       const latest = latestReplyNode(queryAllAssistant())
@@ -6589,6 +6631,7 @@
         return
       }
       if (handleSafetyLeak(messageId, text, latest)) return
+      if (!focusReviewToken && checkSettledRequest?.(latest)) return
       const { markdown, fallback } = readSettledReply(latest, text)
       if (focusReviewToken) {
         const command = state.enabled ? extractCommand(readCommandText(latest).text) : null
@@ -6768,19 +6811,7 @@
     }
     if (checkComputerRequest(node, messageId)) return
     if (checkMailNotification(messageId, text, node)) return
-    if (state.enabled && state.promptInjectionEnabled && state.awaitingReplySince && mailSourceSubmissionId && /"type"\s*:\s*"read_project_notes"/.test(text)) {
-      const input = readMailNotificationText(node).replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1').trim()
-      let request
-      try { request = JSON.parse(input) } catch (_) { /* Prose and quoted examples are not requests. */ }
-      if (request?.type === 'read_project_notes') {
-        state.lastCommandMessageId = messageId
-        state.replyActionDetected = true
-        setReplyWaiting(0, 'project-notes-read', messageId)
-        report({ event: 'project-notes-read', messageId, rawJson: input.length <= 4000 ? input : '{}', live: true,
-          sourceSubmissionId: mailSourceSubmissionId, taskPromptGeneration: state.taskPromptGeneration, pagePath: location.pathname, computerPageEpoch })
-        return
-      }
-    }
+    if (checkProjectNotesRead(node, messageId, text)) return
     if (checkToolPromptRead(messageId, text)) return
     if (looksLikeScheduledReply(text)) {
       if (state.awaitingReplySince === 0 || !state.enabled) { state.lastCommandMessageId = messageId; return }

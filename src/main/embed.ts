@@ -1429,15 +1429,17 @@ export class ChatGptEmbed {
   /** A history replay starts in the terminal before any message is sent to the page. */
   startTerminalTask(): void {
     this.interceptor.pendingQuestion = null
+    delete this.interceptor.taskError
     this.interceptor.taskStartedAt = Date.now()
     this.interceptor.taskFinishedAt = null
     this.handlers.onInterceptor(this.getInterceptorStatus())
   }
 
   /** Mark the current task finished and publish the interceptor state. */
-  completeTask(): InterceptorStatus {
+  completeTask(error?: string): InterceptorStatus {
     this.interceptor.commandRecovery = null
     this.resetTaskPrompt()
+    if (error) this.interceptor.taskError = error
     this.interceptor.pendingQuestion = null
     if (this.interceptor.taskStartedAt !== null && this.interceptor.taskFinishedAt === null) {
       this.interceptor.taskFinishedAt = Date.now()
@@ -1448,6 +1450,7 @@ export class ChatGptEmbed {
   }
   /** A completed task or a different conversation needs a fresh prompt on its next send. */
   resetTaskPrompt(): void {
+    delete this.interceptor.taskError
     this.reviewSubmissionToken = undefined
     this.taskQuestion = null
     this.taskQuestionBindings?.clear()
@@ -2552,6 +2555,8 @@ export class ChatGptEmbed {
 
     const previousStartedAt = this.interceptor.taskStartedAt
     const previousFinishedAt = this.interceptor.taskFinishedAt
+    const previousError = this.interceptor.taskError
+    delete this.interceptor.taskError
     this.interceptor.taskStartedAt = Date.now()
     this.interceptor.taskFinishedAt = null
     this.handlers.onInterceptor(this.getInterceptorStatus())
@@ -2564,6 +2569,7 @@ export class ChatGptEmbed {
     } catch {
       this.interceptor.taskStartedAt = previousStartedAt
       this.interceptor.taskFinishedAt = previousFinishedAt
+      if (previousError) this.interceptor.taskError = previousError
       this.handlers.onInterceptor(this.getInterceptorStatus())
       return false
     }
@@ -3065,6 +3071,7 @@ export class ChatGptEmbed {
         )
         this.interceptor.pendingQuestion = null
         this.interceptor.lastSentText = payload.text ?? null
+        delete this.interceptor.taskError
         if (this.interceptor.taskStartedAt === null || this.interceptor.taskFinishedAt !== null) {
           this.interceptor.taskStartedAt = Date.now()
         }

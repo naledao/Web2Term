@@ -2821,6 +2821,7 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
           </div>
 
           {taskStopError ? <p className="autonomous-task-summary__error" role="alert">{taskStopError}</p> : null}
+          {interceptor?.taskError ? <p className="autonomous-task-summary__error" role="alert">{interceptor.taskError}</p> : null}
           {currentGoal ? (
             <p className="terminal__last" title={currentGoal}>
               <strong>当前目标</strong>{currentGoal}
