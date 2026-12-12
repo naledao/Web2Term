@@ -26,14 +26,14 @@ Windows 和 macOS 独立编号。请从 [GitHub Releases](https://github.com/nal
 | 平台 | 文件 | 安装方式 |
 | --- | --- | --- |
 | Windows x64 | [Web2Term Windows 安装包](https://github.com/naledao/Web2Term/releases/latest/download/Web2Term-Setup.exe) | 运行安装程序，可选择安装目录。 |
-| macOS Apple Silicon | [下载 Web2Term.dmg](https://github.com/naledao/Web2Term/releases) | 选择最新的 `mac-v` 正式版。首次独立发版前使用最近一个提供 DMG 的版本。打开 DMG，将应用拖入“应用程序”。 |
+| macOS Apple Silicon | [下载 Web2Term.dmg](https://github.com/naledao/Web2Term/releases) | 选择最新的 `mac-v` 正式版，打开 DMG，将应用拖入“应用程序”。 |
 | Linux 设备小工具 | [web2term-linux-amd64](https://github.com/naledao/Web2Term/releases/latest/download/web2term-linux-amd64) 和 [SHA-256 校验文件](https://github.com/naledao/Web2Term/releases/latest/download/web2term-linux-amd64.sha256) | 下载、校验并安装到 Linux 的 `PATH`，见下文。 |
 
 使用桌面安装包无需另装 Node.js 或 npm；执行 Git、GitHub CLI 或其他外部工具时，仍需在实际执行机器上安装对应程序。
 
 macOS 包目前使用 **ad-hoc 签名，没有 Developer ID 签名或 Apple 公证**。首次打开遇到开发者验证或“已损坏”提示时，按 [macOS 安装说明](build/macos-installation.md) 处理。当前发布工作流不提供 Intel Mac 或 Linux 桌面安装包；Linux 小工具是独立的设备端程序。
 
-Windows 支持应用内检查、下载和安装更新。**从旧版 Mac 首次升级到独立版本时，请从上面的发布列表手动下载一次 DMG。** 后续 Mac 客户端只检查 `mac-v` 正式版，点击更新后在浏览器下载 DMG，退出应用再覆盖安装。Linux 小工具需替换二进制并重启其进程。
+Windows 支持应用内检查、下载和安装更新。**Mac 0.2.0 之前的版本需从上面的发布列表手动下载一次最新 DMG。** 从 0.2.0 起，Mac 客户端可在应用内检查 `mac-v` 正式版，点击更新后在浏览器下载 DMG，退出应用再覆盖安装。Linux 小工具需替换二进制并重启其进程。
 
 在 Windows 安装版中，打开「设置 → 更新与诊断 → Windows x64 便携版」，点击「下载 ZIP」即可将最新发布的便携包保存到本机。解压后运行 `Web2Term.exe`。
 
@@ -175,7 +175,7 @@ Computer Use 让模型在对话中发现和启动应用、查看真实窗口，�
 
 默认 SSH 终端使用独立的手动交互通道和模型执行通道，应用会尝试从交互终端提示符同步两边的目录。连接 SSH 后，右侧通过「+」新建的编号终端各有自己的 PTY，使用与固定终端相同的逐行输出和命令输入框。新建标签会继承创建时的工作目录，可双击目录或输入 `cd` 切换。
 
-连上 Linux 主机后，从「终端操作」或右侧「＋」打开 **SSH 任务管理器**，即可查看 CPU、内存、每张 GPU 的利用率和显存占用，以及最近 60 秒的变化趋势。默认每 2 秒刷新，可选 1、2、5 秒。暂停、切走页签、折叠侧栏或关闭时停止采集。
+在 Windows 或 Mac（0.2.1 起）上通过 SSH 连接 Linux 主机后，从主终端的「终端操作」或工具面板的「＋」菜单选择 **任务管理器**，即可查看 CPU、内存、每张 GPU 的利用率和显存占用，以及最近 60 秒的变化趋势。默认每 2 秒刷新，可选 1、2、5 秒。暂停、切走页签、折叠侧栏或关闭时停止采集。
 
 点击进程表的 CPU、内存或显存列，查看对应占用前 20 名。整机 CPU 以所有逻辑核满载为 100%，进程 CPU 以单个逻辑核满载为 100%，因此多线程进程的数值可以超过 100%。
 
@@ -472,12 +472,12 @@ Windows and macOS have independent versions. On [GitHub Releases](https://github
 | Program | Release target | Download |
 | --- | --- | --- |
 | Web2Term desktop client | Windows x64, NSIS installer | [Web2Term Windows installer](https://github.com/naledao/Web2Term/releases/latest/download/Web2Term-Setup.exe) |
-| Web2Term desktop client | macOS Apple Silicon, arm64 DMG | [Download Web2Term.dmg from the newest stable mac-v release](https://github.com/naledao/Web2Term/releases). Until the first independent release, use the most recent release with a DMG. |
+| Web2Term desktop client | macOS Apple Silicon, arm64 DMG | [Download Web2Term.dmg from the newest stable mac-v release](https://github.com/naledao/Web2Term/releases). |
 | Linux device tool | Linux x86_64 / amd64 | [Binary](https://github.com/naledao/Web2Term/releases/latest/download/web2term-linux-amd64), [SHA-256 checksum](https://github.com/naledao/Web2Term/releases/latest/download/web2term-linux-amd64.sha256) |
 
 The desktop installer includes its runtime; Node.js and npm are needed for source development. External programs such as Git and GitHub CLI must be installed on the machine where they run.
 
-On macOS, drag the app into Applications. The package uses **ad-hoc signing without a Developer ID or Apple notarization**. See the [macOS installation guide](build/macos-installation.md) for first-launch issues. The release workflow currently provides neither an Intel Mac installer nor a Linux desktop installer. Windows supports downloading and installing updates in the app. **To switch an older Mac installation to independent releases, download the first DMG manually.** Subsequent Mac versions check only stable `mac-v` releases and open the matching DMG in the browser for manual installation.
+On macOS, drag the app into Applications. The package uses **ad-hoc signing without a Developer ID or Apple notarization**. See the [macOS installation guide](build/macos-installation.md) for first-launch issues. The release workflow currently provides neither an Intel Mac installer nor a Linux desktop installer. Windows supports downloading and installing updates in the app. **If your Mac app predates 0.2.0, download the latest DMG manually once.** Starting with 0.2.0, the Mac app checks for stable `mac-v` releases and opens the matching DMG in the browser. Quit Web2Term before replacing it in Applications.
 
 In the installed Windows client, open **Settings → Updates & Diagnostics → Windows x64 Portable** and choose **Download ZIP** to save the portable package from the latest release. Extract it and run `Web2Term.exe`.
 
@@ -571,7 +571,7 @@ Emergency stop interrupts Computer Use desktop operations across sessions and re
 
 - **Local:** persistent Windows PowerShell or macOS `/bin/zsh`, retaining directory, variables, and functions. macOS uses a non-interactive login shell with empty stdin; put additional login `PATH` configuration in `~/.zprofile` and reset the terminal afterward.
 - **SSH:** separate shells for manual interaction and model commands, with directory synchronization where possible. Includes SFTP browsing, upload/download, PDF preview, **built-in CodeMirror remote text editing** (UTF-8 files up to 1 MB, JSON/SQL highlighting, line wrap, `Ctrl+S` save, BOM & LF/CRLF/CR preservation, SHA-256 conflict detection, atomic replacement), full-file model attachments, and remote Git inspection.
-- **SSH task manager** opens from “终端操作” or the right sidebar’s “＋” menu on a connected Linux host. It shows 60-second CPU, RAM and per-GPU utilization and VRAM trends, plus the top 20 processes by CPU, RSS or NVIDIA compute memory. The read-only sampler, adapted from [sysmon](https://github.com/s3644/sysmon) under [Apache-2.0](src/main/ssh-monitor/LICENSE), uses a separate SSH channel and requires Python 3.6+ and readable `/proc` on the host. GPU readings use `nvidia-smi` or AMDGPU sysfs where available. Sampling stops when paused or hidden.
+- **SSH task manager** is available on Windows and on Mac starting with Web2Term 0.2.1. Connect to a Linux host over SSH, then choose “任务管理器” from “终端操作” or the panel’s “＋” menu. It shows 60-second CPU, RAM and per-GPU utilization and VRAM trends, plus the top 20 processes by CPU, RSS or NVIDIA compute memory. The read-only sampler, adapted from [sysmon](https://github.com/s3644/sysmon) under [Apache-2.0](src/main/ssh-monitor/LICENSE), uses a separate SSH channel and requires Python 3.6+ and readable `/proc` on the host. GPU readings use `nvidia-smi` or AMDGPU sysfs where available. Sampling stops when paused or hidden.
 - **Web2Term:** one PTY per workspace, shared by manual input and model commands. File browsing, `read_files`, and the Git panel are not integrated for this transport.
 
 The `read_files` tool uploads complete snapshots of 1–3 non-empty files, at most 20 MiB each and 25 MiB combined, subject to the website's own restrictions. Relative paths use the command terminal's directory. Existing website drafts are preserved; uncertain submissions are not automatically sent again. See [file-reading details](docs/ai-file-reading.md).

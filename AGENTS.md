@@ -6,7 +6,7 @@
 
 开发约定适用于所有分支，包括修改文件、运行项目、测试、诊断和构建。
 
-开发以外的约定只在 `main` 分支生效，包括 Git 分支管理、提交与推送、推送前的 README 和官网检查、部署、发版、更新说明及便携分支同步。由推送 `main` 触发的便携分支同步，按下文流程在 `portable-workspace` 完成。
+开发以外的约定只在 `main` 分支生效，包括 Git 分支管理、提交与推送、推送或 Mac 发版前的 README 和官网检查、部署、发版、更新说明及便携分支同步。由推送 `main` 触发的便携分支同步，按下文流程在 `portable-workspace` 完成。
 
 ## 运行方式
 
@@ -74,9 +74,11 @@ npm run dist:win     # 打 Windows 安装包
 
 改完代码至少让 `npm run build` 通过再交付。
 
-## 推送 main 前检查 README 和网站
+## 推送 main 或发布 Mac 版前检查 README 和网站
 
 每次推送 `main` 前，都要根据本次改动检查根目录的 `README.md` 和 `website/` 是否需要更新。如有需要，在本次推送中一并更新。
+
+**每次发布 Mac 版前，即使本次不推送 `main`，也要检查 `main` 根目录的 `README.md` 和 `website/`。** 对照上一版 Mac 到本次候选提交的实际变化，核对功能介绍、平台差异、下载入口和安装升级说明，按需更新。提交和推送仍按上文约定执行。
 
 ## GitHub Issue 与 Mac 维护者
 
@@ -114,7 +116,7 @@ npm run dist:win     # 打 Windows 安装包
 
 Mac 维护者按需提交 `[mac] 申请发版 …` Issue，提供候选 SHA、用户可见变化、构建与验证情况和升级注意事项。普通推送、同步 Issue 和发版申请均不代表授权发布。首次切换前按 [macOS 独立发版指南](docs/macos-release.md) 核对候选提交已移除旧的 `macos-release.yml` 并接入独立更新逻辑，避免旧流程向 Windows Release 上传 DMG。
 
-用户明确要求发布 Mac 版时，由发布负责人审核仍开放的申请，核对候选 SHA 和独立版本号，按下文准备 Mac 更新说明草稿。使用 `naledao` 从 `main` 手动运行 `.github/workflows/publish-macos.yml`，填写申请编号、候选 SHA、版本号和面向用户的 `notes`。Mac 使用独立的 `mac-vX.Y.Z` 正式版，Windows 保留 Latest。工作流将 `notes` 写入 GitHub Release 正文，客户端更新说明另由发布负责人通过 MCP 发布。
+用户明确要求发布 Mac 版时，由发布负责人审核仍开放的申请，核对候选 SHA 和独立版本号，完成上文的 README 和网站检查，再按下文准备 Mac 更新说明草稿。使用 `naledao` 从 `main` 手动运行 `.github/workflows/publish-macos.yml`，填写申请编号、候选 SHA、版本号和面向用户的 `notes`。Mac 使用独立的 `mac-vX.Y.Z` 正式版，Windows 保留 Latest。工作流将 `notes` 写入 GitHub Release 正文，客户端更新说明另由发布负责人通过 MCP 发布。
 
 ## 推送后写更新说明
 

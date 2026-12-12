@@ -109,7 +109,7 @@ const features: { title: string; body: string; tag: string; guideUrl?: string; g
   },
   {
     title: '独立操作终端，查看远端资源占用',
-    body: '从右侧「＋」新增本机、SSH 或设备终端，输出不会自动发送给模型。在 Windows 上通过 SSH 连到 Linux 主机后，还可从同一菜单打开「SSH 任务管理器」，查看最近 60 秒的 CPU、内存和 GPU 趋势，找出占用最高的进程。',
+    body: '从右侧「＋」新增本机、SSH 或设备终端，输出不会自动发送给模型。在 Windows 或 Mac 上通过 SSH 连接 Linux 主机后，从「＋」或「终端操作」选择「任务管理器」，即可查看最近 60 秒的 CPU、内存和 GPU 趋势，找出占用最高的进程。',
     tag: 'PERSONAL TERMINALS + SSH TASK MANAGER',
   },
   {
@@ -477,7 +477,7 @@ export default function Home() {
           <ol className="connection-steps">
             <li>
               <h3>下载 Apple Silicon 安装包</h3>
-              <p>适用于 M 系列芯片的 Mac。若打开 GitHub 发布列表，请在最新的 mac-v 版本中下载 Web2Term.dmg。首次独立发版前，可从最近提供 DMG 的版本下载。</p>
+              <p>适用于 M 系列芯片的 Mac。若打开 GitHub 发布列表，请在最新的 mac-v 正式版中下载 Web2Term.dmg。</p>
             </li>
             <li>
               <h3>拖入“应用程序”</h3>
@@ -489,7 +489,7 @@ export default function Home() {
               <div className="connection-actions"><a className="text-link" href={MACOS_INSTALLATION_GUIDE_URL} target="_blank" rel="noreferrer">查看首次打开与“已损坏”提示的处理步骤 <ArrowIcon /></a></div>
             </li>
           </ol>
-          <p className="connection-scope"><strong>后续更新：</strong>应用内可检查新版本，点击下载会在浏览器中打开最新 DMG。下载后退出应用，再将新版本拖入“应用程序”覆盖旧版本。</p>
+          <p className="connection-scope">从 0.2.0 起，可在应用内检查更新，点击下载后会在浏览器中打开最新 DMG。更早的版本请用上方按钮手动下载。下载后退出应用，再将新版本拖入“应用程序”覆盖旧版本。</p>
         </div>
       </section>
 
