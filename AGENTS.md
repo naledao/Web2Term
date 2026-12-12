@@ -73,6 +73,18 @@ npm run typecheck    # 只做类型检查
 2. 将 `<编号>` 替换为实际编号，执行 `gh issue comment <编号> -R naledao/Web2Term --body '/close'`。必须新发评论，正文仅为小写 `/close`，不加空格、换行或说明。编辑旧评论或重跑旧工作流均无效。
 3. 等待工作流完成，用 `gh issue view <编号> -R naledao/Web2Term --json state,url` 复核。只有 `state` 为 `CLOSED` 才报告已关闭并附上链接；若仍开放，检查工作流运行记录并说明原因，不重复发评论。
 
+## 通过 Fork 和 `/merge-mac` 推送到上游 mac
+
+用户明确要求推送时，保留 `origin` 指向 `naledao/Web2Term`。通过个人 Fork 和 `main` 上的 [merge-mac 工作流](https://github.com/naledao/Web2Term/blob/main/.github/workflows/merge-mac.yml) 快进上游 `mac`，不要直接推送上游、强推或执行 `gh pr merge`。**推到 Fork 或创建 PR 都不算完成。**
+
+1. **核对账号和基线。** 用 `gh api user --jq .id` 确认当前账号为 `greatLiverheat605`（`75070770`）。执行 `git fetch origin mac main`，记录 `git rev-parse origin/mac` 的完整 SHA 作为推送前基线。
+2. **检查全部新增提交。** `origin/mac` 必须是 `HEAD` 的祖先，`origin/mac..HEAD` 不得含合并提交。逐提交检查 `.github/`、`.gitmodules`、`.gitattributes`、根目录和 `docs/` 下的 `CODEOWNERS`，路径不分大小写，先改后撤也会被拒绝。受保护路径交给仓库所有者处理。按上文核对最终提交树和构建结果。
+3. **推送到个人 Fork。** 执行 `git push https://github.com/greatLiverheat605/Web2Term.git HEAD:refs/heads/mac`。复用本人从 `greatLiverheat605:mac` 发往 `naledao/Web2Term:mac` 的开放 PR；没有时用 `gh pr create -R naledao/Web2Term --base mac --head greatLiverheat605:mac --draft` 创建，写明改动和验证情况。
+4. **核准后新发评论。** 下列 `<编号>` 均替换为实际 PR 编号。草稿先执行 `gh pr ready <编号> -R naledao/Web2Term`。用 `gh api repos/naledao/Web2Term/pulls/<编号>` 复核作者、Fork 所有者、开放非草稿状态、目标分支和前后 SHA。仅当上游基线未变且 PR 的 `head.sha` 等于本地 `git rev-parse HEAD` 时，执行 `gh pr comment <编号> -R naledao/Web2Term --body "/merge-mac $(git rev-parse HEAD)"`。正文只能是命令、一个空格和 40 位小写 SHA。
+5. **等待并复核。** 用 `gh run list -R naledao/Web2Term --workflow merge-mac.yml` 按 PR 编号和评论时间定位本次运行，执行 `gh run watch <运行ID> -R naledao/Web2Term --exit-status`。成功后重新 `git fetch origin mac`，确认 `git rev-parse origin/mac` 与申请合入的 SHA 一致、PR 为 `MERGED`，再用上游前后两个完整 SHA 执行下方 Windows 同步评估和 Mac 发版判断。
+
+若基线变化，先基于最新上游 `mac` 重新整理线性提交并复核。工作流失败先查日志和远端状态，修正后按最新 SHA 新发评论；编辑旧评论或重跑旧工作流均无效。不要在结果未明时重复发评论。
+
 ## 推送 mac 后独立评估 Windows 同步需求
 
 仅在 `mac` 分支执行本节。提交和推送仍需用户明确要求；评估不阻塞 Mac 发布，不改变 `main` 或便携版的发布流程。
