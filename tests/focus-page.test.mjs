@@ -198,6 +198,57 @@ test('Gemini reads desktop JSON from the measured answer element without treatin
   assert.equal(read({ ...answer, tagName: 'USER-QUERY', matches: () => false }), '')
 })
 
+test('Gemini reads only a standalone project notes request, ignoring the JSON card header and controls', () => {
+  const raw = JSON.stringify({ type: 'read_project_notes', version: 'a'.repeat(24) })
+  const text = nodeValue => ({ nodeType: 3, nodeValue })
+  const element = (tagName, ...childNodes) => ({ nodeType: 1, tagName, childNodes,
+    matches: selectors => selectors.split(', ').includes(tagName.toLowerCase()) })
+  const pre = { ...element('PRE'), querySelector: () => ({ textContent: raw }), closest: () => null }
+  const header = element('DIV', text('JSON'), element('BUTTON', text('下载')), element('BUTTON', text('复制')))
+  const run = (children, options = {}) => {
+    const state = { enabled: true, promptInjectionEnabled: true, awaitingReplySince: 1, taskActive: true,
+      taskPromptGeneration: 3, ...options.state }
+    const events = []
+    let recheck
+    const context = createContext({ PAGE: GEMINI_PAGE, state, report: event => events.push(event),
+      settleAssistantReply: (_id, _text, callback) => { recheck = callback },
+      location: { pathname: '/app/0123456789abcdef' }, computerPageEpoch: 'doc', mailSourceSubmissionId: options.source ?? 'user:1',
+      normalizeDsmlToolCalls: value => value, isVisibleElement: block => !block.hidden,
+      setReplyWaiting: (since, reason) => { state.awaitingReplySince = since; state.reason = reason } })
+    for (const name of ['replyRootOf', 'readMailNotificationText']) context[name] = arrow(name, context)
+    const root = { ...element('MESSAGE-CONTENT', ...children), querySelectorAll: () => children.filter(node => node.tagName === 'PRE') }
+    const check = arrow('checkProjectNotesRead', context)
+    const scan = () => check(root, 'reply', options.rendered ?? 'JSON\n\n' + raw)
+    return { state, events, scan, settle: () => recheck(root) }
+  }
+  for (const children of [[header, pre], [pre], [text(raw)], [text('```json\n' + raw + '\n```')]]) {
+    const f = run(children)
+    assert.equal(f.scan(), true)
+    assert.equal(f.scan(), false)
+    assert.equal(f.events.length, 1)
+    assert.equal(f.events[0].event, 'project-notes-read')
+    assert.equal(f.events[0].sourceSubmissionId, 'user:1')
+    assert.equal(f.events[0].rawJson, raw)
+    assert.equal(f.state.reason, 'project-notes-read')
+    assert.equal(f.state.taskActive, true)
+  }
+  for (const f of [run([text('示例'), header, pre]), run([header, pre, text('以上仅为示例')]),
+    run([header, pre, pre]), run([header, { ...pre, hidden: true }]), run([element('BLOCKQUOTE', header, pre)]),
+    run([header, pre], { state: { promptInjectionEnabled: false } }), run([header, pre], { state: { enabled: false } }),
+    run([header, pre], { source: '' }), run([header, pre], { state: { awaitingReplySince: 0 } })]) {
+    assert.equal(f.scan(), false)
+    assert.equal(f.events.length, 0)
+  }
+  const broken = raw.slice(0, -1)
+  const f = run([header, { ...pre, querySelector: () => ({ textContent: broken }) }], { rendered: 'JSON\n\n' + broken })
+  assert.equal(f.scan(), true)
+  assert.equal(f.events.length, 0)
+  f.settle()
+  assert.equal(f.state.reason, 'invalid-project-notes')
+  assert.equal(f.state.taskActive, false)
+  assert.equal(f.events[0].rawJson, broken)
+})
+
 test('AI Studio scans visible history flyout links without opening any page control', () => {
   const { AISTUDIO_PLATFORM } = platformExports
   const id = '1' + 'A'.repeat(32)

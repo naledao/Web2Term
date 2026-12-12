@@ -6,6 +6,7 @@ import './SshTaskManager.css'
 interface Props {
   sessionId: string
   hostId: string
+  connectionId: string
   name: string
   target: string
   status: SshStatus
@@ -121,11 +122,11 @@ function Processes({ sample }: { sample: SshMonitorSample }) {
         {nvidia || sort === 'vram' ? <td data-active={sort === 'vram'}>{size(row.vram)}</td> : null}
       </tr>)}</tbody>
     </table>
-    {!rows.length ? <p>{sort === 'vram' ? '未检测到可读取显存占用的 NVIDIA 计算进程。' : '没有可读取的进程数据。'}</p> : null}
+    {!rows.length && !(sort === 'vram' && sample.nvidiaError) ? <p>{sort === 'vram' ? '未检测到可读取显存占用的 NVIDIA 计算进程。' : '没有可读取的进程数据。'}</p> : null}
   </section>
 }
 
-function SshTaskManager({ sessionId, hostId, name, target, status, visible }: Props) {
+function SshTaskManager({ sessionId, hostId, connectionId, name, target, status, visible }: Props) {
   const [foreground, setForeground] = useState(!document.hidden)
   const [period, setPeriod] = useState(2000)
   const [paused, setPaused] = useState(false)
@@ -149,7 +150,7 @@ function SshTaskManager({ sessionId, hostId, name, target, status, visible }: Pr
     }
     if (!visible || !foreground || paused) return
     let cancelled = false
-    const request = { sessionId, hostId, monitorId: crypto.randomUUID() }
+    const request = { sessionId, hostId, connectionId, monitorId: crypto.randomUUID() }
     setError('')
     setWaiting(true)
     const poll = async (): Promise<void> => {
@@ -172,7 +173,7 @@ function SshTaskManager({ sessionId, hostId, name, target, status, visible }: Pr
       window.clearTimeout(timer)
       window.api.stopSshMonitor(request)
     }
-  }, [sessionId, hostId, status, visible, foreground, paused, period, retry])
+  }, [sessionId, hostId, connectionId, status, visible, foreground, paused, period, retry])
 
   const latest = history.at(-1)
   const sample = latest?.sample
@@ -189,7 +190,7 @@ function SshTaskManager({ sessionId, hostId, name, target, status, visible }: Pr
       <select aria-label="刷新间隔" value={period} onChange={event => setPeriod(Number(event.target.value))} disabled={!connected || !!error}>
         <option value={1000}>1 秒</option><option value={2000}>2 秒</option><option value={5000}>5 秒</option>
       </select>
-      {error ? <button type="button" onClick={() => setRetry(value => value + 1)}>重试</button>
+      {error ? <button type="button" onClick={() => { setHistory([]); setError(''); setWaiting(true); setRetry(value => value + 1) }}>重试</button>
         : <button type="button" disabled={!connected || !sample} onClick={() => setPaused(value => !value)}>{paused ? '继续' : '暂停'}</button>}
     </header>
     {!connected ? <p className="ssh-monitor__notice" role="status">{status === 'connecting'

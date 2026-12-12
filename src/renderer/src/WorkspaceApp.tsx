@@ -34,6 +34,7 @@ import './assets/workspace-titlebar.css'
 const INITIAL_WORKSPACE: WorkspaceState = {
   view: 'manager',
   sessionId: null,
+  windowVisible: false,
   openSshDialog: false
 }
 
@@ -552,6 +553,7 @@ export default function WorkspaceApp(): ReactElement {
           <App
             key={workspace.sessionId}
             sessionId={workspace.sessionId}
+            windowVisible={workspace.windowVisible}
             sessionKind={activeSession?.kind}
             portableHistory={activeSession?.portableHistory}
             project={activeProject}

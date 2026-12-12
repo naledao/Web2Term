@@ -74,7 +74,10 @@ function fixture(t, trust) {
     './ssh-command-stop': { stopSshCommand: forbidden },
     './git-diagnostic': { writeGitDiagnostic() {} },
     './ssh-pdf-preview': { SshPdfPreviewReader: class { cancel() {} } },
-    './ssh-monitor': { SshMonitor: class { stop() {} } },
+    './ssh-monitor': { SshMonitor: class {
+      read(client, id) { this.active = id; return Promise.resolve(client) }
+      stop(id) { if (id === undefined || id === this.active) this.active = null }
+    } },
     './ssh-pty-transcript': transcript,
     './ssh-file-edit': {},
     '../shared/ssh-directory': { sshWorkingDirectory: state => state.modelCwd || state.ptyCwd }
@@ -152,6 +155,31 @@ test('numbered SSH terminals request independent PTYs and start in the inherited
   assert.match(client.execCommands.at(-1), /^cd '\/work\/a'"'"'b' && exec /)
   assert.deepEqual(client.pty.writes, [], 'startup never writes a cd command to the original interactive terminal')
   await assert.rejects(f.manager.openExtraPty('other-host', '', size), /原 SSH 主机未连接/)
+})
+
+test('a monitor cannot follow a reconnect to the same host or stop a newer run', async t => {
+  const f = fixture(t)
+  f.manager.connect(target)
+  await f.ready()
+  const request = { sessionId: 'test', hostId: target.hostId, connectionId: f.manager.getState().connectionId, monitorId: 'old' }
+  assert.ok(request.connectionId)
+  await assert.rejects(f.manager.readMonitor({ ...request, hostId: 'other' }), /主机已断开或切换/)
+  await assert.rejects(f.manager.readMonitor({ ...request, connectionId: '' }), /主机已断开或切换/)
+  assert.equal(await f.manager.readMonitor(request), f.clients[0])
+  f.manager.reconnect()
+  assert.equal(f.manager.monitor.active, null)
+  await f.ready()
+  const next = { ...request, connectionId: f.manager.getState().connectionId, monitorId: 'new' }
+  assert.notEqual(next.connectionId, request.connectionId)
+  assert.equal(await f.manager.readMonitor(next), f.clients[1])
+  await assert.rejects(f.manager.readMonitor(request), /主机已断开或切换/)
+  assert.equal(f.manager.monitor.active, 'new')
+  f.manager.stopMonitor({ ...request, monitorId: next.monitorId })
+  assert.equal(f.manager.monitor.active, 'new')
+  f.manager.stopMonitor(next)
+  assert.equal(f.manager.monitor.active, null)
+  assert.equal(f.manager.execShell().alive, true)
+  assert.equal(f.clients[1].pty.closed, false)
 })
 
 test('a failed handshake can retry with the same unsaved credentials and transcript', t => {

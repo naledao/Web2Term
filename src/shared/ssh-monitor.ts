@@ -1,6 +1,7 @@
 export interface SshMonitorRequest {
   sessionId: string
   hostId: string
+  connectionId: string
   /** Unique for each visible, unpaused run. A late close cannot stop another run. */
   monitorId: string
 }

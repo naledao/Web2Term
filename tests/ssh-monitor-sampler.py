@@ -61,6 +61,16 @@ class SamplerTest(unittest.TestCase):
             self.assertEqual(sampler.gpus(), ([], {}, False))
             self.assertEqual(sampler.gpus(), ([], {}, True))
 
+    def test_compute_query_failure_is_not_an_empty_process_list(self):
+        device = [["0", "GPU", "10", "32", "2048"]]
+        with patch.object(sampler.glob, "glob", return_value=[]), \
+                patch.object(sampler, "smi", side_effect=[device, None, device, []]):
+            cards, vram, error = sampler.gpus()
+            self.assertEqual(cards[0]["util"], 10)
+            self.assertEqual(vram, {})
+            self.assertTrue(error)
+            self.assertEqual(sampler.gpus(), (cards, {}, False))
+
     def test_process_name_rss_and_reused_pid(self):
         fields = ["S"] + ["0"] * 10 + ["250", "55"] + ["0"] * 6 + ["1234", "0", "8"]
         stat = "7 (a ) b) " + " ".join(fields)

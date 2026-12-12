@@ -15,7 +15,7 @@ import { writeGitDiagnostic } from './git-diagnostic'
 import { sshWorkingDirectory } from '../shared/ssh-directory'
 import { SshPdfPreviewReader } from './ssh-pdf-preview'
 import { SshMonitor } from './ssh-monitor'
-import type { SshMonitorSample } from '../shared/ssh-monitor'
+import type { SshMonitorRequest, SshMonitorSample } from '../shared/ssh-monitor'
 import { SshPtyTranscript } from './ssh-pty-transcript'
 import { readSshTextFile, saveSshTextFile, withSshFileChannel } from './ssh-file-edit'
 import type { SshTextFile, SshTextFileTarget, SshTextFileSaveRequest, SshTextFileSaveResult } from '../shared/ssh-file-edit'
@@ -152,6 +152,7 @@ const EMPTY: SshState = {
   name: '',
   target: '',
   hostId: '',
+  connectionId: '',
   message: '',
   remoteExec: false,
   modelCwd: '',
@@ -254,15 +255,18 @@ export class SshManager {
     return { hostId: target.hostId, host: target.host, port: target.port, username: target.username }
   }
 
-  readMonitor(hostId: string, monitorId: string): Promise<SshMonitorSample> {
-    if (!this.client || this.state.status !== 'connected' || !hostId || this.state.hostId !== hostId) {
+  readMonitor({ hostId, connectionId, monitorId }: SshMonitorRequest): Promise<SshMonitorSample> {
+    if (!this.client || this.state.status !== 'connected' || !hostId || !connectionId ||
+        this.state.hostId !== hostId || this.state.connectionId !== connectionId) {
       return Promise.reject(new Error('SSH 主机已断开或切换，请重新打开任务管理器。'))
     }
     return this.monitor.read(this.client, monitorId)
   }
 
-  stopMonitor(hostId: string, monitorId: string): void {
-    if (this.state.hostId === hostId) this.monitor.stop(monitorId)
+  stopMonitor({ hostId, connectionId, monitorId }: SshMonitorRequest): void {
+    if (hostId && connectionId && this.state.hostId === hostId && this.state.connectionId === connectionId) {
+      this.monitor.stop(monitorId)
+    }
   }
 
   /**
@@ -383,6 +387,7 @@ export class SshManager {
       name: target.name,
       target: `${target.host}:${target.port}`,
       hostId: target.hostId,
+      connectionId: randomUUID(),
       message: automatic
         ? `正在自动重连 ${target.username}@${target.host}:${target.port}（${this.reconnectAttempts}/${MAX_SSH_RECONNECT_ATTEMPTS}）…`
         : target.proxy

@@ -396,6 +396,7 @@ export type DiagnosticLogsExportResult =
 export interface WorkspaceState {
   view: 'manager' | 'session'
   sessionId: string | null
+  windowVisible: boolean
   openSshDialog: boolean
 }
 
@@ -1462,6 +1463,8 @@ export interface InterceptorStatus extends TerminalPromptParts {
   taskStartedAt: number | null
   /** Epoch milliseconds when the final non-command assistant reply settled. */
   taskFinishedAt: number | null
+  /** Failure for the stopped task, cleared on the next send or context change. */
+  taskError?: string
   /** A live clarification request waiting for the user's answers. */
   pendingQuestion: PendingQuestion | null
 }
@@ -2174,6 +2177,8 @@ export interface SshState {
    * "which of these am I currently on" has to have exactly one answer.
    */
   hostId: string
+  /** Changes on every SSH connection attempt, even for the same saved host. */
+  connectionId: string
   /** Human-readable status or failure reason. */
   message: string
   /**

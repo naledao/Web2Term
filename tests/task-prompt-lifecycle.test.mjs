@@ -9,7 +9,7 @@ import ts from 'typescript'
 
 const source = ts.createSourceFile('embed.ts', readFileSync(new URL('../src/main/embed.ts', import.meta.url), 'utf8'), ts.ScriptTarget.ES2022, true)
 const declaration = source.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'ChatGptEmbed')
-const methods = ['handlePageReport', 'completeTask', 'resetTaskPrompt'].map(name => {
+const methods = ['handlePageReport', 'completeTask', 'resetTaskPrompt', 'conversationIdAtUrl', 'conversationIdAtPath'].map(name => {
   const method = declaration.members.find(node => node.name?.getText(source) === name)
   assert.ok(method, name)
   return method.getText(source)
@@ -41,7 +41,8 @@ function fixture(platformId = 'chatgpt') {
   const embed = Object.assign(new Embed(), {
     taskPromptGeneration: 3, computerPageEpoch: 'document-a', taskPromptInjected: true,
     computerUseRecognitionEnabled: false, userSubmissions: new Set(), focusSendImages: new Map(),
-    platform: { id: platformId, page: { computerUseRequests: false }, allowedOriginPattern: /^https:\/\/chat\.example\// },
+    platform: { id: platformId, page: { computerUseRequests: false }, allowedOriginPattern: /^https:\/\/chat\.example\//,
+      homeUrl: 'https://chat.example/', conversationIdFromPath: path => path === '/c/chat-a' ? 'chat-a' : null },
     interceptor: { enabled: true, promptInjectionEnabled: true, injectedCount: 4,
       taskStartedAt: 100, taskFinishedAt: null, pendingQuestion: null, lastSentText: '帮我启动一下', prefix: 'SYSTEM' },
     liveContents: () => contents,
@@ -125,6 +126,39 @@ test('restored, stale, other-document and other-conversation completions cannot 
   assert.equal(f.notifications(), 0)
 })
 
+test('a malformed live project notes request stops the timer without sending an attachment or reporting success', () => {
+  const f = fixture('gemini'), updates = [], stopped = []
+  const entry = { platform: f.embed.platform, embed: f.embed, conversationId: 'chat-a' }
+  const runtime = Object.assign(new Runtime(), {
+    activePlatformId: 'gemini', embeds: new Map([['gemini', entry]]), embed: f.embed, promptInjectionEnabled: true,
+    conversationReview: { protected: () => false }, reviewOwner: () => ({ conversationId: 'chat-a' }),
+    toolPromptReadCurrent: () => true, observeFocusTool: () => update => updates.push(update),
+    focusChat: { stop: platform => stopped.push(platform) }, replyProjectNotes: () => assert.fail('no attachment or automatic send')
+  })
+  f.embed.userSubmissions.add('user:1')
+  f.embed.handlers.onProjectNotesRead = runtime.embedHandlers(entry).onProjectNotesRead
+  const payload = { event: 'project-notes-read', live: true, messageId: 'reply', sourceSubmissionId: 'user:1',
+    taskPromptGeneration: 3, rawJson: '{"type":"read_project_notes","version":' }
+  f.report({ ...payload, sourceSubmissionId: 'stale' })
+  assert.equal(f.embed.interceptor.taskFinishedAt, null)
+  f.report(payload)
+  assert.equal(f.embed.interceptor.taskFinishedAt, 1000)
+  assert.match(f.embed.interceptor.taskError, /未发送附件/)
+  assert.equal(updates[0].status, 'failed')
+  assert.equal(updates[0].delivery, 'failed')
+  assert.deepEqual(stopped, ['gemini'])
+  assert.equal(f.notifications(), 0)
+  f.report({ event: 'sent', text: 'next' })
+  f.report(payload)
+  assert.equal(f.embed.interceptor.taskError, undefined)
+  assert.equal(f.embed.interceptor.taskFinishedAt, null)
+  assert.equal(updates.length, 1)
+  f.embed.completeTask('临时错误')
+  assert.equal(f.embed.interceptor.taskError, '临时错误')
+  f.embed.resetTaskPrompt()
+  assert.equal(f.embed.interceptor.taskError, undefined)
+})
+
 test('auxiliary replies before any human task only synchronize the prompt boundary', () => {
   const f = fixture()
   Object.assign(f.embed.interceptor, { taskStartedAt: null, taskFinishedAt: null })
@@ -133,6 +167,39 @@ test('auxiliary replies before any human task only synchronize the prompt bounda
   assert.equal(f.embed.interceptor.taskStartedAt, null)
   assert.equal(f.embed.interceptor.taskFinishedAt, null)
   assert.equal(f.notifications(), 0)
+})
+
+test('a malformed live project notes request stops the timer without sending an attachment or reporting success', () => {
+  const f = fixture('gemini'), updates = [], stopped = []
+  const entry = { platform: f.embed.platform, embed: f.embed, conversationId: 'chat-a' }
+  const runtime = Object.assign(new Runtime(), {
+    activePlatformId: 'gemini', embeds: new Map([['gemini', entry]]), embed: f.embed, promptInjectionEnabled: true,
+    conversationReview: { protected: () => false }, reviewOwner: () => ({ conversationId: 'chat-a' }),
+    toolPromptReadCurrent: () => true, observeFocusTool: () => update => updates.push(update),
+    focusChat: { stop: platform => stopped.push(platform) }, replyProjectNotes: () => assert.fail('no attachment or automatic send')
+  })
+  f.embed.userSubmissions.add('user:1')
+  f.embed.handlers.onProjectNotesRead = runtime.embedHandlers(entry).onProjectNotesRead
+  const payload = { event: 'project-notes-read', live: true, messageId: 'reply', sourceSubmissionId: 'user:1',
+    taskPromptGeneration: 3, rawJson: '{"type":"read_project_notes","version":' }
+  f.report({ ...payload, sourceSubmissionId: 'stale' })
+  assert.equal(f.embed.interceptor.taskFinishedAt, null)
+  f.report(payload)
+  assert.equal(f.embed.interceptor.taskFinishedAt, 1000)
+  assert.match(f.embed.interceptor.taskError, /未发送附件/)
+  assert.equal(updates[0].status, 'failed')
+  assert.equal(updates[0].delivery, 'failed')
+  assert.deepEqual(stopped, ['gemini'])
+  assert.equal(f.notifications(), 0)
+  f.report({ event: 'sent', text: 'next' })
+  f.report(payload)
+  assert.equal(f.embed.interceptor.taskError, undefined)
+  assert.equal(f.embed.interceptor.taskFinishedAt, null)
+  assert.equal(updates.length, 1)
+  f.embed.completeTask('临时错误')
+  assert.equal(f.embed.interceptor.taskError, '临时错误')
+  f.embed.resetTaskPrompt()
+  assert.equal(f.embed.interceptor.taskError, undefined)
 })
 
 test('a review report with zero findings finishes the task and a late report cannot finish the next turn', () => {
