@@ -47,7 +47,7 @@ function updateNoticeHandler() {
 function fixture() {
   const visibilityCalls = []
   const context = {
-    transfersOpen: false, newSessionOpen: false, web2termDeviceDialogOpen: false,
+    appearanceOpen: null, transfersOpen: false, newSessionOpen: false, web2termDeviceDialogOpen: false,
     updateNotice: null, projectEditor: null, movingSession: null, releaseNotesOpen: false, feedbackOpen: false,
     settingsOpen: false, loginRequest: null, logoutRequest: null, accountMenuOpen: false,
     noticedVersion: { current: '' }, updateLive: null,
@@ -105,7 +105,7 @@ test('update notices and download progress leave the native chat and tool window
 
 test('workspace surfaces that overlap the native chat still hide it', () => {
   for (const [name, value] of [
-    ['transfersOpen', true], ['newSessionOpen', true], ['web2termDeviceDialogOpen', true],
+    ['appearanceOpen', 'layout'], ['appearanceOpen', 'palette'], ['transfersOpen', true], ['newSessionOpen', true], ['web2termDeviceDialogOpen', true],
     ['projectEditor', {}], ['movingSession', {}], ['releaseNotesOpen', true], ['feedbackOpen', true],
     ['settingsOpen', true], ['loginRequest', {}], ['logoutRequest', {}], ['accountMenuOpen', true]
   ]) {

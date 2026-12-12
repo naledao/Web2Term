@@ -22,11 +22,12 @@ export function validFocusToolSkills(value: unknown): value is FocusToolSkill[] 
     value.every(id => id === 'scheduled_task' || id === 'send_email' || id === 'computer' || id === 'git_review') &&
     (!value.includes('git_review') || value.length === 1)
 }
-export function focusSkillQuery(text: string, caret: number): { start: number; end: number; query: string; ids: FocusSkillId[] } | null {
+export function focusSkillQuery(text: string, caret: number, fromButton = false): { start: number; end: number; query: string; ids: FocusSkillId[] } | null {
   if (!Number.isInteger(caret) || caret < 0 || caret > text.length) return null
   const start = text.lastIndexOf('\n', caret - 1) + 1
   const match = /^[ \t]*\/\/([^/\n]*)$/.exec(text.slice(start, caret))
-  if (!match) return null
+  // A button selection has no trigger text to remove from the draft.
+  if (!match) return fromButton ? { start: caret, end: caret, query: '', ids: FOCUS_SKILLS.map(skill => skill.id) } : null
   const query = match[1].trim().toLowerCase()
   return { start, end: caret, query, ids: FOCUS_SKILLS.filter(skill => !query || query.split(/\s+/).every(word =>
     (skill.name + ' ' + skill.keywords).includes(word))).map(skill => skill.id) }

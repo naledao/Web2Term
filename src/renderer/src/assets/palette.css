@@ -1,0 +1,21 @@
+/* Shared desktop colors. Window materials and control styles belong to their respective views. */
+:is(.workspace, .admin)[data-theme][data-palette='orbit'] {
+  --bg: #10171c; --bg-chrome: #0e1a21; --bg-elevated: #19232b; --border: #2b3941;
+  --text: #ecf2f4; --text-muted: #a1b2bf; --accent: #66e6d2; --accent-soft: #164340;
+  --ok: #9cde94; --busy: #f7be75; --workbench-secondary: #a8b9ff;
+}
+:is(.workspace, .admin)[data-theme][data-palette='mist'] {
+  --bg: #fff; --bg-chrome: #f3f5f8; --bg-elevated: #f7f8fa; --border: #dfe3e9;
+  --text: #202836; --text-muted: #58677d; --accent: #1463db; --accent-soft: #dfebff;
+  --ok: #087456; --busy: #95540a; --workbench-secondary: #764bc1;
+}
+:is(.workspace, .admin)[data-theme][data-palette='forge'] {
+  --bg: #fffefd; --bg-chrome: #f3f3ef; --bg-elevated: #fafaf8; --border: #e0e0db;
+  --text: #282925; --text-muted: #676861; --accent: #bc390d; --accent-soft: #ffe5d6;
+  --ok: #107451; --busy: #994314; --workbench-secondary: #415d8f;
+}
+:is(.workspace, .admin)[data-theme][data-palette='pulse'] {
+  --bg: #15151a; --bg-chrome: #1a1921; --bg-elevated: #24232a; --border: #38373f;
+  --text: #f5f4f9; --text-muted: #b0adbf; --accent: #ccf886; --accent-soft: #363f2c;
+  --ok: #71dcb7; --busy: #f5b589; --workbench-secondary: #c3a7ff;
+}

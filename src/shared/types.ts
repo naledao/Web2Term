@@ -146,6 +146,7 @@ export const IpcChannels = {
   interceptorEndTask: 'interceptor:end-task',
   commandRecoveryRetry: 'interceptor:retry-command-recovery',
   interceptorEvent: 'interceptor:event',
+  appearanceChanged: 'settings:appearance-changed',
   settingsGet: 'settings:get',
   settingsUpdate: 'settings:update',
   qqMailGet: 'qq-mail:get',
@@ -623,6 +624,7 @@ export type AppTheme = 'light' | 'dark'
 export interface AppSettings extends ComputerUsePreferences {
   /** Overall appearance of the application chrome. */
   theme: AppTheme
+  appearance: import('./appearance').Appearance
   /** Effective web2term API base address, controlled by forceDefaultBackendUrl. */
   backendUrl: string
   /** Default true. Overwrite saved addresses with the built-in backend at startup and on save. */
@@ -2716,6 +2718,7 @@ export interface AppApi {
   onInterceptorEvent(listener: (status: InterceptorStatus) => void): () => void
 
   /** Persisted app settings, including the web2term backend address. */
+  onAppearanceChanged(listener: (appearance: import('./appearance').WindowAppearance) => void): () => void
   getSettings(): Promise<AppSettings>
   updateSettings(patch: AppSettingsPatch): Promise<AppSettings>
   getQqMailSettings(): Promise<QqMailSettings>
@@ -2832,7 +2835,7 @@ export interface AppApi {
   revealLinuxAgentDownload(): Promise<void>
   onLinuxAgentDownloadChanged(listener: (state: LinuxAgentDownloadState) => void): () => void
   getExtraTerminals(): Promise<ExtraTerminalsState>
-  createExtraTerminal(): Promise<{ state: ExtraTerminalsState; id: string } | null>
+  createExtraTerminal(sessionId: string, sshHostId: string | null): Promise<{ state: ExtraTerminalsState; id: string } | null>
   sendExtraTerminalInput(id: string, text: string): Promise<void>
   setExtraTerminalCwd(id: string, path: string): Promise<void>
   interruptExtraTerminal(id: string): Promise<void>

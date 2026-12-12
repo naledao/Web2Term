@@ -126,6 +126,7 @@ import { applyChatPartitionProxy, clearPlatformAccountPartition, listPlatformAcc
 import { ACCOUNT_PLATFORMS, DEFAULT_PLATFORM_ACCOUNT_ID, isPlatformAccountId, supportsPlatformAccounts } from '../shared/platform-accounts'
 import type { AccountPlatformId } from '../shared/platform-accounts'
 import { ConversationStore } from './db'
+import { DEFAULT_APPEARANCE, defaultPalette, isAppearance, paletteTheme, readAppearance, type Appearance, type WindowAppearance } from '../shared/appearance'
 import { readStartupTheme } from './startup-theme'
 import { workspaceProjectDraft, workspaceSessionOptions } from './workspace-projects'
 import { EMPTY_SSH_STATE, SessionRuntime } from './session-runtime'
@@ -232,7 +233,7 @@ let qqMail: QqMailService | null = null
 let web2termConnection: Web2termConnection | null = null
 let windowsAgent: WindowsAgent | null = null
 let localMachineId = ''
-let settings: AppSettings = { ...DEFAULT_COMPUTER_USE_PREFERENCES, theme: 'light', backendUrl: DEFAULT_BACKEND_URL, forceDefaultBackendUrl: true, softwareProxy: DEFAULT_SOFTWARE_PROXY, embedProxy: {}, sshProxy: '', updateProxy: '', userAvatarDataUrl: '', userAvatarSourceDataUrl: '', userAvatarPositionX: 50, userAvatarPositionY: 50, userAvatarScale: 1, defaultPlatformId: DEFAULT_PLATFORM_ID, defaultChatView: DEFAULT_CHAT_VIEW, loadAllSessionPagesOnStartup: false }
+let settings: AppSettings = { ...DEFAULT_COMPUTER_USE_PREFERENCES, appearance: DEFAULT_APPEARANCE, theme: 'light', backendUrl: DEFAULT_BACKEND_URL, forceDefaultBackendUrl: true, softwareProxy: DEFAULT_SOFTWARE_PROXY, embedProxy: {}, sshProxy: '', updateProxy: '', userAvatarDataUrl: '', userAvatarSourceDataUrl: '', userAvatarPositionX: 50, userAvatarPositionY: 50, userAvatarScale: 1, defaultPlatformId: DEFAULT_PLATFORM_ID, defaultChatView: DEFAULT_CHAT_VIEW, loadAllSessionPagesOnStartup: false }
 const runtimes = new Map<string, SessionRuntime>()
 const notificationActivations = new NotificationActivationRouter(notificationProtocol(app.isPackaged),
   target => runtimes.get(target.sessionId)?.focusNotification(target) ?? false,
@@ -862,7 +863,7 @@ async function applyEmbedProxy(proxies: Record<string, string>): Promise<void> {
 
 function managerTitleBarOverlay(theme: AppTheme): Electron.TitleBarOverlay {
   return {
-    height: 32,
+    height: 52,
     // Let the CSS title bar and modal backdrops paint beneath the native buttons.
     color: '#00000000',
     symbolColor: theme === 'dark' ? '#e6edf6' : '#354156'
@@ -889,7 +890,8 @@ function managerTitleBarOverlay(theme: AppTheme): Electron.TitleBarOverlay {
  * script is for — see `ChatGptEmbed.setTheme`.
  */
 function applyAppTheme(theme: AppTheme): void {
-  nativeTheme.themeSource = theme
+  const source = settings.appearance.palette === 'system' ? 'system' : theme
+  if (nativeTheme.themeSource !== source) nativeTheme.themeSource = source
   if (splashWindow && !splashWindow.isDestroyed()) {
     splashWindow.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#0b0e14' : '#ffffff')
   }
@@ -904,6 +906,33 @@ function applyAppTheme(theme: AppTheme): void {
 
   for (const runtime of runtimes.values()) runtime.setTheme(theme)
   for (const view of nacosViews.values()) view.setTheme(theme)
+}
+
+function resolveTheme(appearance: Appearance): AppTheme {
+  if (appearance.palette !== 'system') return paletteTheme(appearance.palette)
+  // An explicitly forced theme also changes shouldUseDarkColors. Release it first.
+  if (nativeTheme.themeSource !== 'system') nativeTheme.themeSource = 'system'
+  return nativeTheme.shouldUseDarkColors ? 'dark' : 'light'
+}
+
+// Only send resolved window preferences, not the full settings, to the administration renderer.
+function windowAppearance(): WindowAppearance {
+  const { palette, largeText, reduceTransparency } = settings.appearance
+  return { palette: palette === 'system' ? defaultPalette(settings.theme) : palette, largeText, reduceTransparency }
+}
+
+function syncAdminAppearance(): void {
+  if (adminWindow && !adminWindow.isDestroyed()) adminWindow.webContents.send(IpcChannels.appearanceChanged, windowAppearance())
+}
+
+function syncSystemTheme(): void {
+  if (settings.appearance.palette !== 'system' || nativeTheme.themeSource !== 'system') return
+  const theme = nativeTheme.shouldUseDarkColors ? 'dark' : 'light'
+  if (theme === settings.theme) return
+  settings = { ...settings, theme }
+  applyAppTheme(theme)
+  if (managerWindow && !managerWindow.isDestroyed()) managerWindow.webContents.send(IpcChannels.appearanceChanged, windowAppearance())
+  syncAdminAppearance()
 }
 
 function managedSessions(): ManagedSessionSummary[] {
@@ -1402,8 +1431,11 @@ function openAdminWindow(): void {
   })
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', (event, url) => { if (url !== window.webContents.getURL()) event.preventDefault() })
-  if (rendererDevServerUrl) void window.loadURL(`${rendererDevServerUrl.replace(/\/$/u, '')}/admin.html?theme=${theme}`)
-  else void window.loadFile(join(__dirname, '../renderer/admin.html'), { query: { theme } })
+  const { palette, largeText, reduceTransparency } = windowAppearance()
+  const query = { theme, palette, largeText: String(largeText), reduceTransparency: String(reduceTransparency) }
+  window.webContents.on('did-finish-load', syncAdminAppearance)
+  if (rendererDevServerUrl) void window.loadURL(`${rendererDevServerUrl.replace(/\/$/u, '')}/admin.html?${new URLSearchParams(query)}`)
+  else void window.loadFile(join(__dirname, '../renderer/admin.html'), { query })
 }
 
 function registerIpcHandlers(): void {
@@ -2142,8 +2174,14 @@ function registerIpcHandlers(): void {
     }
     return runtime.backgroundTasks.stop(taskId)
   })
-  ipcMain.handle(IpcChannels.extraTerminalCreate, (event): { state: ExtraTerminalsState; id: string } | null =>
-    runtimeForEvent(event)?.extraTerminals.create() ?? null)
+  ipcMain.handle(IpcChannels.extraTerminalCreate, (event, sessionId: string, sshHostId: string | null): { state: ExtraTerminalsState; id: string } | null => {
+    const runtime = runtimeForEvent(event)
+    if (!runtime || runtime.id !== sessionId) return null
+    // Never redirect an in-flight manual request to a different host or the local shell.
+    const ssh = runtime.ssh.getState()
+    if (ssh.attached ? !ssh.hostId || ssh.hostId !== sshHostId || ssh.status !== 'connected' : sshHostId !== null) return null
+    return runtime.extraTerminals.create()
+  })
   ipcMain.handle(IpcChannels.extraTerminalInput, (event, id: string, text: string): void => {
     void runtimeForEvent(event)?.extraTerminals.input(String(id ?? ''), String(text ?? ''))
   })
@@ -2447,7 +2485,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IpcChannels.qqMailVerify, (event, draft: QqMailSettingsDraft) => requireQqMailClient(event).verify(draft))
   ipcMain.handle(IpcChannels.qqMailRecipientSave, (event, recipientEmail: unknown) => updateQqMail(event, service => service.saveRecipient(recipientEmail)))
   ipcMain.handle(IpcChannels.qqMailRecipientClear, event => updateQqMail(event, service => service.clearRecipient()))
-  ipcMain.handle(IpcChannels.settingsGet, (event): AppSettings => isManagerEvent(event) ? { ...settings } : { ...DEFAULT_COMPUTER_USE_PREFERENCES, theme: 'light', backendUrl: '', forceDefaultBackendUrl: true, softwareProxy: '', embedProxy: {}, sshProxy: '', updateProxy: '', userAvatarDataUrl: '', userAvatarSourceDataUrl: '', userAvatarPositionX: 50, userAvatarPositionY: 50, userAvatarScale: 1, defaultPlatformId: DEFAULT_PLATFORM_ID, defaultChatView: DEFAULT_CHAT_VIEW, loadAllSessionPagesOnStartup: false })
+  ipcMain.handle(IpcChannels.settingsGet, (event): AppSettings => isManagerEvent(event) ? { ...settings } : { ...DEFAULT_COMPUTER_USE_PREFERENCES, appearance: DEFAULT_APPEARANCE, theme: 'light', backendUrl: '', forceDefaultBackendUrl: true, softwareProxy: '', embedProxy: {}, sshProxy: '', updateProxy: '', userAvatarDataUrl: '', userAvatarSourceDataUrl: '', userAvatarPositionX: 50, userAvatarPositionY: 50, userAvatarScale: 1, defaultPlatformId: DEFAULT_PLATFORM_ID, defaultChatView: DEFAULT_CHAT_VIEW, loadAllSessionPagesOnStartup: false })
   const deniedReleaseNotes = { ok: false as const, source: '', message: '更新说明仅供主窗口访问。' }
   ipcMain.handle(IpcChannels.releaseNotesList, (event, request) => isManagerEvent(event) ? releaseNotes.list(request) : deniedReleaseNotes)
   ipcMain.handle(IpcChannels.releaseNotesDetail, (event, request) => isManagerEvent(event) ? releaseNotes.detail(request) : deniedReleaseNotes)
@@ -2492,6 +2530,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IpcChannels.settingsUpdate, async (event, patch: AppSettingsPatch): Promise<AppSettings> => {
     if (!isManagerEvent(event) || event.senderFrame !== event.sender.mainFrame || !store) return { ...settings }
     // Validate before applying any setting so an invalid URL cannot partly save a patch.
+    if (patch?.appearance !== undefined && !isAppearance(patch.appearance)) throw new Error('无效的外观设置。')
     const computerUsePatch = parseComputerUsePreferencesPatch(patch)
     const backendPatch = { backendUrl: patch?.backendUrl, forceDefaultBackendUrl: patch?.forceDefaultBackendUrl }
     const backendPlan = resolveBackendSettingsPatch(store, backendPatch)
@@ -2517,16 +2556,25 @@ function registerIpcHandlers(): void {
       desktopPresence?.reconnect()
       invalidateReleaseNotes()
     }
-    if (patch?.theme === 'light' || patch?.theme === 'dark') {
-      settings = { ...settings, theme: patch.theme }
-      store.setSetting(SETTING_THEME, patch.theme)
-      /*
-       * Applied here rather than only at the next page load: the user just flipped a switch,
-       * and a chat page that keeps its old colours until something reloads it reads as a
-       * broken setting. This reaches the open views; a view created later reads the theme
-       * from `settings()` in `ensureEmbed`.
-       */
-      applyAppTheme(patch.theme)
+    const nextAppearance = patch?.appearance ?? (patch?.theme === 'light' || patch?.theme === 'dark'
+      ? { ...settings.appearance, palette: defaultPalette(patch.theme) } : undefined)
+    if (nextAppearance) {
+      const { palette, reduceTransparency, largeText } = nextAppearance
+      const appearance = { palette, reduceTransparency, largeText }
+      const previousTheme = settings.theme
+      const previousSource = nativeTheme.themeSource
+      const theme = resolveTheme(appearance)
+      try {
+        store.setSettings({ [SETTING_THEME]: theme, 'appearance.palette': palette,
+          'appearance.reduceTransparency': reduceTransparency ? '1' : '0', 'appearance.largeText': largeText ? '1' : '0' })
+      } catch (error) {
+        nativeTheme.themeSource = previousSource
+        throw error
+      }
+      settings = { ...settings, theme, appearance }
+      if (theme !== previousTheme) applyAppTheme(theme)
+      else if (palette !== 'system' && nativeTheme.themeSource !== theme) nativeTheme.themeSource = theme
+      syncAdminAppearance()
     }
     if (Object.keys(pageProxyChanges).length) {
       const next = { ...settings.embedProxy, ...pageProxyChanges }
@@ -2780,9 +2828,10 @@ async function initializeApplication(): Promise<void> {
     if (purged > 0) console.info(`[db] removed ${purged} non-conversation row(s)`)
 
     const backendSettings = saveBackendSettings(conversationStore)
+    const appearance = readAppearance(conversationStore, conversationStore.getSetting(SETTING_THEME) === 'dark' ? 'dark' : 'light')
     settings = {
       ...readComputerUsePreferences(conversationStore),
-      theme: conversationStore.getSetting(SETTING_THEME) === 'dark' ? 'dark' : 'light',
+      appearance, theme: resolveTheme(appearance),
       ...backendSettings,
       softwareProxy: readSoftwareProxy(conversationStore.getSetting(SETTING_SOFTWARE_PROXY)),
       embedProxy: readEmbedProxies(conversationStore),
@@ -2797,6 +2846,7 @@ async function initializeApplication(): Promise<void> {
       defaultChatView: readDefaultChatView(conversationStore.getSetting(SETTING_DEFAULT_CHAT_VIEW)),
       loadAllSessionPagesOnStartup: conversationStore.getSetting(SETTING_LOAD_ALL_SESSION_PAGES) === '1'
     }
+    nativeTheme.on('updated', syncSystemTheme)
     await applySoftwareProxy(settings.softwareProxy)
     if (quitting) return
     backendAuth = new BackendAuthService(conversationStore, {
@@ -2921,7 +2971,8 @@ async function startApplication(): Promise<void> {
     }
   }
   if (quitting) return
-  settings = { ...settings, theme: readStartupTheme(join(app.getPath('userData'), 'conversations.db')) }
+  settings = { ...settings, theme: readStartupTheme(join(app.getPath('userData'), 'conversations.db'),
+    nativeTheme.shouldUseDarkColors ? 'dark' : 'light') }
   applyAppTheme(settings.theme)
   await createSplashWindow()
   if (quitting) return

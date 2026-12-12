@@ -15,18 +15,27 @@ interface TerminalCommandInputProps {
   onInterrupt: () => void
 }
 
+// Histories are already scoped by session and target. Keep unsent text in memory only.
+const drafts = new WeakMap<TerminalCommandHistory, string>()
 const NO_LINES: readonly TerminalLine[] = []
 
 export default function TerminalCommandInput({
   history, historyLines = NO_LINES, posix, remote, disabled, label, placeholder, onSubmit, onInterrupt
 }: TerminalCommandInputProps) {
-  const [draft, setDraft] = useState('')
+  const [draft, setText] = useState(() => drafts.get(history) ?? '')
+  const [owner, setOwner] = useState(history)
   const cursor = useRef<CommandHistoryCursor | null>(null)
+  if (history !== owner) {
+    setOwner(history)
+    setText(drafts.get(history) ?? '')
+  }
+  const setDraft = (text: string): void => {
+    if (text) drafts.set(history, text)
+    else drafts.delete(history)
+    setText(text)
+  }
 
-  useEffect(() => {
-    if (cursor.current) setDraft(cursor.current.draft)
-    cursor.current = null
-  }, [history])
+  useEffect(() => { cursor.current = null }, [history])
   useEffect(() => { history.observe(historyLines) }, [history, historyLines])
 
   return (
@@ -74,7 +83,7 @@ export default function TerminalCommandInput({
           })
         }}
         onKeyDown={(event) => {
-          if (event.nativeEvent.isComposing) return
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return
           const editor = event.currentTarget
           if ((event.key === 'ArrowUp' || event.key === 'ArrowDown') && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
             const direction = event.key === 'ArrowUp' ? 'up' : 'down'

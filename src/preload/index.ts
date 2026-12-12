@@ -384,6 +384,11 @@ removeConversation: (id: string): Promise<Conversation[]> =>
     }
   },
 
+  onAppearanceChanged: listener => {
+    const handler = (_event: IpcRendererEvent, appearance: import('../shared/appearance').WindowAppearance): void => listener(appearance)
+    ipcRenderer.on(IpcChannels.appearanceChanged, handler)
+    return () => ipcRenderer.removeListener(IpcChannels.appearanceChanged, handler)
+  },
   getSettings: (): Promise<AppSettings> => ipcRenderer.invoke(IpcChannels.settingsGet),
 
   updateSettings: (patch: AppSettingsPatch): Promise<AppSettings> =>
@@ -648,8 +653,8 @@ removeConversation: (id: string): Promise<Conversation[]> =>
     ipcRenderer.on(IpcChannels.backgroundTasksChanged, handler)
     return () => ipcRenderer.removeListener(IpcChannels.backgroundTasksChanged, handler)
   },
-  createExtraTerminal: (): Promise<{ state: ExtraTerminalsState; id: string } | null> =>
-    ipcRenderer.invoke(IpcChannels.extraTerminalCreate),
+  createExtraTerminal: (sessionId: string, sshHostId: string | null): Promise<{ state: ExtraTerminalsState; id: string } | null> =>
+    ipcRenderer.invoke(IpcChannels.extraTerminalCreate, sessionId, sshHostId),
   sendExtraTerminalInput: (id: string, text: string): Promise<void> =>
     ipcRenderer.invoke(IpcChannels.extraTerminalInput, id, text),
   setExtraTerminalCwd: (id: string, path: string): Promise<void> =>

@@ -1,5 +1,5 @@
 .workspace.workspace--titlebar {
-  --workspace-titlebar-height: 32px;
+  --workspace-titlebar-height: 52px;
   position: relative;
   padding-top: var(--workspace-titlebar-height);
 }

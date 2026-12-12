@@ -32,6 +32,15 @@ const owner = { sessionId: 'workspace', platformId: 'chatgpt', conversationId: '
 const plain = value => JSON.parse(JSON.stringify(value))
 const tools = () => ({ owner, tools: ['scheduled', 'mail', 'computer'].map(id => ({ id, enabled: true, available: true, message: '' })) })
 
+test('opening the skill picker by button preserves the draft on both sides of the caret', () => {
+  const draft = '整理这段说明，再补一段示例。'
+  const match = skills.focusSkillQuery(draft, 4, true)
+  assert.equal(match.start, 4)
+  assert.equal(match.end, 4)
+  assert.equal(draft.slice(0, match.start) + draft.slice(match.end), draft)
+  assert.deepEqual(Array.from(match.ids), Array.from(skills.focusSkillQuery('//', 2).ids))
+})
+
 test('picker finds chat workflows and tool skills without matching URLs', () => {
   assert.deepEqual(Array.from(skills.focusSkillQuery('//', 2).ids), ['compact', 'task_handoff', 'account_handoff', 'git_review', 'scheduled_task', 'send_email', 'computer'])
   for (const [query, expected] of [['//定时', 'scheduled_task'], ['//email', 'send_email'], ['//电脑', 'computer'],

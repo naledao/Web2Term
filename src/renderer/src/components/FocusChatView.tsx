@@ -1,4 +1,5 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { ComponentProps, FormEvent, JSX, ReactNode, RefObject } from 'react'
 import { Dialog } from '@base-ui/react/dialog'
 import MDEditor from '@uiw/react-md-editor'
@@ -31,7 +32,8 @@ import { FOCUS_SKILLS, focusSkillQuery, validFocusToolSkills, focusSkillUnavaila
 import type { FocusSkillId, FocusToolSkill } from '@shared/focus-skills'
 import type { ConversationToolsState } from '@shared/conversation-tools'
 import FocusCodeBlock, { FocusCodeThemeContext } from './FocusCodeBlock'
-import FocusTokenUsage from './FocusTokenUsage'
+import FocusTokenUsage, { formatEstimatedTokens } from './FocusTokenUsage'
+import WorkspaceIcon from './WorkspaceIcon'
 import FocusExecutionOutput from './FocusExecutionOutput'
 import OutputText from './OutputText'
 import { buildFocusTurnTimeline, mergeFocusChatUpdate } from '@shared/focus-history'
@@ -62,6 +64,8 @@ import type { FocusAttachmentInput } from '@shared/focus-chat'
 import './FocusChatView.css'
 
 interface Props {
+  modelHost: HTMLDivElement | null
+  executionBar: ReactNode
   owner: FocusOwner
   dotChat: boolean
   viewConversationId?: string | null
@@ -142,11 +146,6 @@ function ProcessScroll(props: { scrollKey: string; follow: boolean; children: Re
     processPositions.set(props.scrollKey, { top: element.scrollTop, pinned: pinned.current })
   }}><div className="focus-process__content" ref={contentRef}>{props.children}</div></div>
 }
-function ProcessHint(): JSX.Element {
-  return <span className="focus-process__hint">查看过程
-    <svg className="focus-process__chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false"><path d="m6 4 4 4-4 4" /></svg>
-  </span>
-}
 function ComposerPendingIcon(): JSX.Element {
   return <svg className="focus-composer__pending-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" focusable="false">
     <circle cx="3" cy="8" r="1.25" />
@@ -182,6 +181,13 @@ function FocusDetails({ ownerKey, stateKey, defaultOpen = false, className, summ
 }
 const EMPTY_TURNS: FocusTurn[] = []
 const EMPTY_RECORDS: ExecutionRecord[] = []
+const MODEL_SETTING_ERRORS = {
+  unfocused: '读取时窗口不在前台，未能获取模型设置。',
+  busy: '当前正在处理任务，请稍后调整模型设置。',
+  read: '暂时无法读取模型设置，请点击顶部刷新或到原始视图检查。',
+  change: '切换结果尚未确认，请到原始视图核对后再发送。',
+  sync: '暂时无法同步模型设置，请到原始视图检查。'
+}
 interface DraftFile { id: string; file: File }
 // Keep unsent files across view switches in memory, never in localStorage.
 const fileDrafts = new Map<string, DraftFile[]>()
@@ -685,6 +691,7 @@ function EditableUser({ text, children, editable, open, disabled, block, onBlock
 }
 
 function FocusChatView(props: Props): JSX.Element {
+  const usageId = useId()
   const { owner, dotChat, visible, theme, messages, messagesReady } = props
   const ownerKey = focusOwnerKey(owner)
   // UI state follows the continuous chat; API calls retain the physical page owner.
@@ -704,8 +711,11 @@ function FocusChatView(props: Props): JSX.Element {
   useEffect(() => { setHandoffPickerOwner('') }, [ownerKey, visible])
   const [skillCaret, setSkillCaret] = useState(draft.length)
   const [skillsDismissed, setSkillsDismissed] = useState(false)
-  const skillQuery = focusSkillQuery(draft, skillCaret)
-  const [skillIndex, setSkillIndex] = useState(0)
+  const [skillsFromButton, setSkillsFromButton] = useState(false)
+  const skillQuery = focusSkillQuery(draft, skillCaret, skillsFromButton)
+  const skillList = useRef<HTMLDivElement>(null)
+  const skillButton = useRef<HTMLButtonElement>(null)
+  const [skillIndex, setSkillIndex] = useState<number | null>(null)
   const [selectedSkills, setSelectedSkills] = useState<FocusToolSkill[]>(() => readSkillDraft(viewOwnerKey))
   const [toolState, setToolState] = useState<ConversationToolsState | null>(null)
   const composerInput = useRef<HTMLTextAreaElement>(null)
@@ -720,18 +730,17 @@ function FocusChatView(props: Props): JSX.Element {
     (!dotChat || supportsDotFocusSkill(skill.id)) &&
     (compactionSupported || (skill.id !== 'compact' && skill.id !== 'task_handoff')) &&
     (accountHandoffSupported || skill.id !== 'account_handoff'))
-  const activeSkill = matchingSkills[Math.min(skillIndex, Math.max(0, matchingSkills.length - 1))]
   const [sending, setSending] = useState(false)
   const [changingMode, setChangingMode] = useState<FocusComposerModeId | null>(null)
   const [settingPending, setSettingPending] = useState<FocusModelSettingKind | null>(null)
-  const [settingError, setSettingError] = useState('')
+  const [settingError, setSettingError] = useState<keyof typeof MODEL_SETTING_ERRORS | ''>('')
   const settingBusy = useRef(false)
   const modelReadAttempted = useRef(false)
   const modelReadAttempts = useRef(0)
   const geminiReadModel = useRef<string | null>(null)
   const geminiReadMode = useRef<FocusComposerModeId | null>(null)
   const [editingId, setEditingId] = useState<string | null>(null)
-  const skillsOpen = !!skillQuery && !skillsDismissed && !editingId
+  const skillsOpen = !!skillQuery && !skillsDismissed && !editingId && visible
   const readEpoch = useRef(0)
   const [stopping, setStopping] = useState(false)
   const [draftFiles, setDraftFiles] = useState<DraftFile[]>(() => fileDrafts.get(viewOwnerKey) ?? [])
@@ -768,7 +777,27 @@ function FocusChatView(props: Props): JSX.Element {
   useEffect(() => { alive.current = true; return () => {
     alive.current = false
   } }, [])
-  useEffect(() => { setSkillIndex(0) }, [skillQuery?.query, skillQuery?.start])
+  useEffect(() => { setSkillIndex(null) }, [skillQuery?.query, skillQuery?.start])
+  // The composer scrolls on small split panes. Keep the list in the top layer,
+  // anchored to this composer, without moving focus away from the textarea.
+  useLayoutEffect(() => {
+    const list = skillList.current
+    if (!skillsOpen || !list) return
+    list.showPopover()
+    const dismissOutside = (event: Event): void => {
+      const target = event.target
+      if (target instanceof Node && !list.contains(target) && !skillButton.current?.contains(target) && target !== composerInput.current) {
+        setSkillsDismissed(true)
+      }
+    }
+    document.addEventListener('pointerdown', dismissOutside, true)
+    document.addEventListener('focusin', dismissOutside, true)
+    return () => {
+      document.removeEventListener('pointerdown', dismissOutside, true)
+      document.removeEventListener('focusin', dismissOutside, true)
+      list.hidePopover()
+    }
+  }, [skillsOpen])
   useEffect(() => {
     if (!visible) return
     let disposed = false, pushed = false
@@ -977,11 +1006,13 @@ function FocusChatView(props: Props): JSX.Element {
         (result.outcome === 'busy' || result.outcome === 'unavailable' && ['control-missing', 'page-unavailable',
           'native-click-not-dispatched', 'native-click-window-unfocused', 'native-click-unreachable', 'native-click-dispatch-failed'].includes(result.reason ?? ''))
       if (retryBeforeInput) modelReadAttempted.current = false
-      else if (result.outcome !== 'ok') setSettingError(result.outcome === 'busy' ? '当前正在处理任务，请稍后调整模型设置。' :
-        kind === 'read' ? '暂时无法读取模型设置，请点击顶部刷新或到原始视图检查。' : '切换结果尚未确认，请到原始视图核对后再发送。')
-    } catch { if (alive.current) setSettingError('暂时无法同步模型设置，请到原始视图检查。') }
+      else if (kind === 'read' && result.outcome === 'unavailable' && result.reason === 'native-click-window-unfocused') {
+        setSettingError('unfocused')
+      } else if (result.outcome !== 'ok') setSettingError(result.outcome === 'busy' ? 'busy' : kind === 'read' ? 'read' : 'change')
+    } catch { if (alive.current) setSettingError('sync') }
     finally { sendLock.current = false; settingBusy.current = false; if (alive.current) setSettingPending(null) }
   }, [ownerKey, modelSettingsBlocked, visible])
+  const refreshModel = (): void => { void updateModelSettings('read') }
   useEffect(() => {
     if (!modelSettingsKind) {
       modelReadAttempted.current = false
@@ -1242,6 +1273,32 @@ function FocusChatView(props: Props): JSX.Element {
     id === 'git_review' ? !props.reviewLocal ? 'Git 审查需要本机终端。' :
       selectedSkills.some(skill => skill !== 'git_review') ? '请先移除本条消息的其他技能。' : '' :
       selectedSkills.includes('git_review') ? 'Git 审查单独使用。' : skillModeUnavailable || focusSkillUnavailable(id, toolState)
+  // Start on an enabled skill, but let the keyboard reach every displayed row,
+  // including disabled skills whose descriptions explain why they are unavailable.
+  const activeIndex = skillIndex === null
+    ? Math.max(0, matchingSkills.findIndex(skill => !skillDisabled(skill.id)))
+    : Math.min(skillIndex, Math.max(0, matchingSkills.length - 1))
+  const activeSkill = matchingSkills[activeIndex]
+  useLayoutEffect(() => {
+    const list = skillList.current
+    if (!skillsOpen || !list) return
+    if (activeIndex === 0) {
+      list.scrollTop = 0
+      return
+    }
+    if (activeIndex === matchingSkills.length - 1) {
+      list.scrollTop = list.scrollHeight
+      return
+    }
+    const option = list.querySelector('[aria-selected=true]')
+    if (!option) return
+    // Scroll only the popover, not the composer or the conversation behind it.
+    const row = option.getBoundingClientRect()
+    const top = list.getBoundingClientRect().top + list.clientTop
+    const bottom = top + list.clientHeight
+    if (row.top < top) list.scrollTop += row.top - top
+    else if (row.bottom > bottom) list.scrollTop += row.bottom - bottom
+  }, [skillsOpen, activeIndex, activeSkill?.id, matchingSkills.length])
   const chooseSkill = (id: FocusSkillId): void => {
     if (!skillQuery || skillDisabled(id)) return
     if (id === 'compact') { void startCompaction(); return }
@@ -1467,15 +1524,31 @@ function FocusChatView(props: Props): JSX.Element {
           const pending = !turn.archived && proc.executions.some(record => ['pending', 'blocked'].includes(record.status))
           const deliveryPending = blockWorking && (proc.executions.some(record => record.status === 'done' && deliveryOf(record) === 'pending') ||
             proc.toolCalls.some(call => call.status === 'done' && call.delivery === 'pending'))
-          const label = blockSendBlocked ? '消息发送失败 · 等待重试' : blockRecovery ? (blockWorking ? '正在修正指令…' : '指令未执行 · 等待处理') : pending ? '等待你确认下一步' : running ? '正在执行命令…' : toolRunning ? '正在调用工具…' : deliveryPending ? '正在回传执行结果…' :
+          const issue = blockWorking ? '' : proc.parseFailures.length ? '有指令未执行' :
+            proc.executions.some(record => ['failed', 'timeout', 'interrupted'].includes(record.status)) ||
+            proc.toolCalls.some(call => ['failed', 'blocked', 'unknown'].includes(call.status)) ? '执行异常' :
+            proc.executions.some(record => ['failed', 'blocked'].includes(deliveryOf(record) ?? '')) ||
+            proc.toolCalls.some(call => ['failed', 'blocked', 'unknown'].includes(call.delivery)) ? '结果未确认回传' :
+            isLastBlock && turn.status === 'blocked' ? '等待处理' : ''
+          const label = blockSendBlocked ? '消息发送失败 · 等待重试' : blockRecovery ? (blockWorking ? '正在修正指令…' : '指令未执行 · 等待处理') : pending ? '等待你确认下一步' : running ? '正在执行命令…' : toolRunning ? '正在调用工具…' : deliveryPending ? '正在回传执行结果…' : issue ? issue :
             isLastBlock && turn.status === 'stopped' ? '已停止 · 已有内容保留' : blockWorking ?
               dotNeedsChoice && turn === lastTurn ? '等待你的选择' : '正在处理…' : '已回复'
-          const statusIcon = blockSendBlocked ? '!' : blockWorking ? '' : isLastBlock && turn.status === 'blocked' ? '!' : isLastBlock && turn.status === 'stopped' ? '○' : '✓'
+          const statusIcon = blockSendBlocked || issue ? '!' : blockWorking ? '' : isLastBlock && turn.status === 'blocked' ? '!' : isLastBlock && turn.status === 'stopped' ? '○' : '✓'
           const suffix = blockIndex === 0 ? '' : ':' + blockIndex
           const liveCycle = blockWorking ? turn.segments.at(-1) : undefined
-          const items: JSX.Element[] = [
-            <FocusDetails className="focus-process" key={'process:' + blockIndex} ownerKey={viewOwnerKey} stateKey={'process:' + turn.id + suffix} defaultOpen
-              summary={<><span className={blockWorking && !blockSendBlocked ? 'focus-chat__pulse' : 'focus-chat__status'} aria-hidden="true">{statusIcon}</span>{label}{proc.hasProcess ? <ProcessHint /> : null}</>}>{() =>
+          const completed = turn.status === 'answered' && !blockSendBlocked && !blockRecovery && !issue &&
+            proc.executions.every(record => {
+              const delivery = deliveryOf(record)
+              return record.status === 'done' && !executionNeedsAction(record, delivery) &&
+                (!delivery || delivery === 'sent' || delivery === 'background')
+            }) && proc.toolCalls.every(call => call.status === 'done' && call.delivery === 'sent')
+          const counts = [proc.executions.length && `${proc.executions.length} 条执行记录`,
+            proc.toolCalls.length && `${proc.toolCalls.length} 次工具调用`].filter(Boolean).join(' · ')
+          // Keep explicit choices for completed history separate from in-flight disclosures.
+          const processKey = 'process:' + turn.id + suffix + (completed ? ':complete' : '')
+          const items: JSX.Element[] = completed && !proc.hasProcess && answer ? [] : [
+            <FocusDetails className={'focus-process' + (completed ? ' focus-process--complete' : '')} key={processKey} ownerKey={viewOwnerKey} stateKey={processKey} defaultOpen={!completed}
+              summary={<><span className={blockWorking && !blockSendBlocked ? 'focus-chat__pulse' : 'focus-chat__status'} data-issue={!!issue || undefined} aria-hidden="true">{statusIcon}</span>{label}{counts && ` · ${counts}`}<WorkspaceIcon name="ChevronRight" size={13} /></>}>{() =>
               <ProcessScroll scrollKey={viewOwnerKey + ':turn:' + turn.id + suffix} follow={blockWorking && !blockSendBlocked}>
                 {proc.cycles.map(cycle => <div className="focus-process__cycle" key={cycle.cycle}>
                   {cycle.parts.map((part, index) => {
@@ -1511,7 +1584,9 @@ function FocusChatView(props: Props): JSX.Element {
           )
           return items
         })}
-        {answers.length > 0 && !turnWorking ? <div className="focus-chat__actions"><button type="button" onClick={() => void copy(turn.id, answers.map(answer => answer.text).join('\n\n'))}>{copiedId === turn.id ? '已复制' : '复制回答'}</button></div> : null}
+        {answers.length > 0 && !turnWorking ? <div className="focus-chat__actions"><button type="button" onClick={() => void copy(turn.id, answers.map(answer => answer.text).join('\n\n'))}>
+          <WorkspaceIcon name={copiedId === turn.id ? 'Check' : 'Copy'} size={14} />{copiedId === turn.id ? '已复制' : '复制回答'}
+        </button></div> : null}
       </div>
     </article>
   }
@@ -1545,10 +1620,11 @@ function FocusChatView(props: Props): JSX.Element {
           </article>)}
       </ConversationTranscript>,
   [state, messages, messagesReady, theme, ownerKey, viewOwnerKey, actionId, copiedId, working, sending, stopping, editingId, editHardDisabled, editBlock?.reason, showEditBlock, props.renderAttachment, props.onOpenTerminal, props.onRun, props.onSkip])
-  return <FocusCitationContext.Provider value={citationContext}><FocusSmartUiContext.Provider value={smartUiContext}><section ref={citationRoot} className="focus-chat" aria-label="专注对话" data-theme={theme}>
-    <FocusFilePreviewProvider key={ownerKey} owner={owner} visible={visible}>
-    <header className="focus-chat__header">
-      <span>{modelIcon ? <img className="focus-chat__brand-icon" src={modelIcon} alt={modelLabel} /> : <strong>{modelLabel}</strong>}</span>
+  const usage = <>
+    {owner.platformId === 'gemini' ? <FocusGeminiUsage key={ownerKey} owner={owner} visible={visible} /> : null}
+    <FocusTokenUsage usage={tokenUsage} injection={state?.promptInjection} loading={!messagesReady || state === null} />
+  </>
+  const header = <header className="focus-chat__header">
       {supportsPlatformAccounts(owner.platformId) && props.dialogContainer ? <PlatformAccountPicker
         platformId={owner.platformId}
         accountId={props.accountIds[owner.platformId] ?? DEFAULT_PLATFORM_ACCOUNT_ID}
@@ -1577,10 +1653,16 @@ function FocusChatView(props: Props): JSX.Element {
         pending={settingPending} showEffort={showEffort}
         waiting={ready && (modelSettingsKind === 'chatgpt' || state?.modelSettingsReady === true) && !state?.modelSettings?.model &&
           !modelReadAttempted.current && settingPending === null}
-        onChange={(kind, value) => { void updateModelSettings(kind, value) }} onRefresh={() => { void updateModelSettings('read') }} /> : null}
-      {owner.platformId === 'gemini' ? <FocusGeminiUsage key={ownerKey} owner={owner} visible={visible} /> : null}
-      <FocusTokenUsage usage={tokenUsage} injection={state?.promptInjection} loading={!messagesReady || state === null} />
+        onChange={(kind, value) => { void updateModelSettings(kind, value) }} onRefresh={refreshModel} /> : null}
+      <button type="button" className="workbench-usage-trigger" popoverTarget={usageId} title="查看用量与上下文估算">
+          用量{messagesReady && state && <span>≈{formatEstimatedTokens(tokenUsage.estimatedTokens)}</span>}
+          <WorkspaceIcon name="ChevronDown" size={12} />
+        </button>
+        <div className="workbench-usage" id={usageId} popover="auto">{usage}</div>
     </header>
+  return <FocusCitationContext.Provider value={citationContext}><FocusSmartUiContext.Provider value={smartUiContext}><section ref={citationRoot} className="focus-chat" aria-label="专注对话" data-theme={theme}>
+    <FocusFilePreviewProvider key={ownerKey} owner={owner} visible={visible}>
+    {props.modelHost && createPortal(header, props.modelHost)}
     <div className="focus-chat__transcript" ref={transcriptRef}>
       {transcript}
       {!dotChat && <SelectionAsk owner={owner} root={transcriptRef} />}
@@ -1640,7 +1722,11 @@ function FocusChatView(props: Props): JSX.Element {
           <button type="button" onClick={props.onOriginal}>查看原始视图</button>
         </div>
       </div> : null}
-      {modelSettingsKind && settingError ? <div className="focus-chat__error" role="alert">{settingError}<button type="button" onClick={props.onOriginal}>查看原始视图</button></div> : null}
+      {modelSettingsKind && settingError ? <div className="focus-chat__error" role="alert">{MODEL_SETTING_ERRORS[settingError]}
+        {settingError === 'unfocused' ? <button type="button" disabled={modelSettingsBlocked || sending || settingPending !== null || !!modelBlock}
+          title={modelBlock?.message ?? '刷新模型'} aria-label="刷新模型" onClick={refreshModel}><WorkspaceIcon name="RefreshCw" size={14} /></button>
+          : <button type="button" onClick={props.onOriginal}>查看原始视图</button>}
+      </div> : null}
       {state?.reviewError ? <div className="focus-chat__error" role="alert">{state.reviewError}</div> :
         error ? <div className="focus-chat__error" role="alert">{error}<button type="button" onClick={props.onOriginal}>查看原始视图</button></div> : null}
       <FocusCompaction owner={owner} visible={visible} state={compaction.state} pending={compaction.pending}
@@ -1719,11 +1805,13 @@ function FocusChatView(props: Props): JSX.Element {
         onCancelActive={cancelActiveQueued} onEdit={item => void pullQueued(item, 'edit')} onDelete={item => void pullQueued(item, 'discard')} /> : null}
       {dotChoice ? <FocusSmartUi key={dotChoice.sourceMessageId + ':' + dotChoice.signature} data={dotChoice} /> : null}
       <form className={'focus-composer' + (queueTrayVisible ? ' has-queue' : '')} onSubmit={event => void submit(event)}>
-        {skillsOpen ? <div className="focus-skills" id={'focus-skills-' + owner.sessionId} role="listbox" aria-label="选择技能">
-          <div className="focus-skills__label">技能 · ↑↓ 选择 · Enter 确定 · Esc 关闭</div>
-          {matchingSkills.length ? matchingSkills.map((skill, index) => <div className="focus-skills__row" key={skill.id} role="presentation"><button type="button" role="option" aria-selected={activeSkill?.id === skill.id} id={'focus-skill-' + skill.id + '-' + owner.sessionId}
+        {props.executionBar}
+        {skillsOpen ? <div ref={skillList} popover="manual" className="focus-skills" id={'focus-skills-' + owner.sessionId} role="listbox" aria-label="选择技能">
+          <div className="focus-skills__label">技能 · {matchingSkills.length}</div>
+          {matchingSkills.length ? matchingSkills.map((skill, index) => <div className="focus-skills__row" key={skill.id} role="presentation"><button type="button" role="option" tabIndex={-1} aria-selected={activeSkill?.id === skill.id} id={'focus-skill-' + skill.id + '-' + owner.sessionId}
             className="focus-skills__item" disabled={!!skillDisabled(skill.id)} onMouseDown={event => event.preventDefault()}
-            onMouseEnter={() => setSkillIndex(index)} onClick={() => chooseSkill(skill.id)}>
+            onPointerMove={event => { if (event.movementX || event.movementY) setSkillIndex(index) }}
+            onClick={() => chooseSkill(skill.id)}>
             <span className="focus-skills__icon" aria-hidden="true"><FocusSkillIcon skill={skill.id} /></span>
             <span className="focus-skills__body"><strong>{skill.name}</strong><small>{skillDisabled(skill.id) || (selectedSkills.includes(skill.id as FocusToolSkill) ? '已添加到当前输入' : skill.description)}</small></span>
             <span className="focus-skills__key">↵</span>
@@ -1753,7 +1841,7 @@ function FocusChatView(props: Props): JSX.Element {
           aria-expanded={skillsOpen} aria-controls={skillsOpen ? 'focus-skills-' + owner.sessionId : undefined}
           aria-activedescendant={skillsOpen && activeSkill ? 'focus-skill-' + activeSkill.id + '-' + owner.sessionId : undefined}
           onSelect={event => setSkillCaret(event.currentTarget.selectionStart)}
-          onChange={event => { setDraftText(event.target.value); setSkillCaret(event.currentTarget.selectionStart); setSkillsDismissed(false) }}
+          onChange={event => { setDraftText(event.target.value); setSkillCaret(event.currentTarget.selectionStart); setSkillsFromButton(false); setSkillsDismissed(false) }}
           onPaste={event => {
             const files = [...event.clipboardData.files]
             const pastedFiles = files.length ? files : [...event.clipboardData.items].filter(item => item.kind === 'file').flatMap(item => { const file = item.getAsFile(); return file ? [file] : [] })
@@ -1779,8 +1867,8 @@ function FocusChatView(props: Props): JSX.Element {
               if (['ArrowUp', 'ArrowDown', 'Escape', 'Enter'].includes(event.key) && !event.shiftKey) {
                 event.preventDefault()
                 if (event.key === 'Escape') setSkillsDismissed(true)
-                if (event.key === 'ArrowDown' && matchingSkills.length) setSkillIndex((skillIndex + 1) % matchingSkills.length)
-                if (event.key === 'ArrowUp' && matchingSkills.length) setSkillIndex((skillIndex - 1 + matchingSkills.length) % matchingSkills.length)
+                if (event.key === 'ArrowDown' && matchingSkills.length) setSkillIndex((activeIndex + 1) % matchingSkills.length)
+                if (event.key === 'ArrowUp' && matchingSkills.length) setSkillIndex((activeIndex - 1 + matchingSkills.length) % matchingSkills.length)
                 if (event.key === 'Enter' && !event.repeat && activeSkill) chooseSkill(activeSkill.id)
                 return
               }
@@ -1796,22 +1884,32 @@ function FocusChatView(props: Props): JSX.Element {
           }} />
         <input ref={fileInput} type="file" multiple hidden onChange={event => { addFiles([...event.currentTarget.files ?? []]); event.currentTarget.value = '' }} />
         <div className="focus-composer__tools"><div className="focus-composer__left">
-          <button type="button" className="focus-composer__attachment" disabled={!!attachmentRestriction || sending || !!editingId || changingMode !== null || settingPending !== null || compaction.blocked} onClick={() => fileInput.current?.click()} title={attachmentRestriction || '添加附件，也可直接粘贴截图或文件'}>＋ 附件</button>
+          <button type="button" className="focus-composer__attachment" disabled={!!attachmentRestriction || sending || !!editingId || changingMode !== null || settingPending !== null || compaction.blocked} onClick={() => fileInput.current?.click()} title={attachmentRestriction || '添加附件，也可直接粘贴截图或文件'}><WorkspaceIcon name="Paperclip" size={15} />附件</button>
+          <button type="button" ref={skillButton} className="focus-composer__attachment" aria-haspopup="listbox" aria-expanded={skillsOpen}
+            aria-controls={skillsOpen ? 'focus-skills-' + owner.sessionId : undefined} title="选择技能（//）"
+            disabled={sending || !!editingId || compaction.blocked} onClick={() => {
+              const input = composerInput.current!
+              input.focus()
+              setSkillCaret(input.selectionStart)
+              setSkillIndex(null)
+              setSkillsFromButton(!skillsOpen)
+              setSkillsDismissed(skillsOpen)
+            }}><WorkspaceIcon name="Blocks" size={15} />技能</button>
           {owner.platformId === 'deepseek' || owner.platformId === 'gemini' || owner.platformId === 'aistudio' ? <FocusComposerModes platformId={owner.platformId} modes={composerModes}
             lockedMode={geminiModeLocked ? geminiMode : undefined}
             disabled={modeChangeBlocked} pending={changingMode} block={modeBlock}
             onBlocked={content => setBottomBlock({ content, target: 'mode', owner: viewOwnerKey })}
             onChange={(id, active) => { void changeMode(id, active) }} /> : null}
-        </div><span role={dotChat ? 'status' : undefined}>{dotNeedsChoice ? '等待你的选择' : dotRunning ? '运行中' : modelLabel}</span>
-          {nativeGenerating || stopping || state?.reviewWorking ? <button type="button" className="focus-composer__send" disabled={stopping || sending || !ready} onClick={() => void stop()} aria-label={state?.reviewWorking ? '停止 Git 审查' : '停止生成'}>{stopping ? <ComposerPendingIcon /> : <svg className="focus-composer__stop-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><rect x="3" y="3" width="10" height="10" rx="0.5" fill="currentColor" /></svg>}</button> :
+        </div><span role={dotChat ? 'status' : undefined}>{dotNeedsChoice ? '等待你的选择' : dotRunning ? '运行中' : null}</span>
+          {nativeGenerating || stopping || state?.reviewWorking ? <button type="button" className="focus-composer__send" disabled={stopping || sending || !ready} onClick={() => void stop()} aria-label={state?.reviewWorking ? '停止当前技能' : '停止生成'}>{stopping ? <ComposerPendingIcon /> : <svg className="focus-composer__stop-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><rect x="3" y="3" width="10" height="10" rx="0.5" fill="currentColor" /></svg>}</button> :
             <button type="submit" className="focus-composer__send" data-running={dotRunning && !hasDraft ? true : undefined}
               disabled={sending || props.needsAnswer || dotNeedsChoice || !!sendFailure || changingMode !== null || settingPending !== null || !!editingId || !ready || !!state?.nativeDraft || !!sendBlock || compaction.blocked || skillsOpen || !!state?.outboundQueue?.blocked || !hasDraft}
               aria-label={sending ? '正在发送' : dotRunning && !hasDraft ? '运行中' : '发送消息'}
-              title={state?.outboundQueue?.blockedReason || sendBlock || (dotRunning && !hasDraft ? '运行中' : undefined)}>
+              title={state?.outboundQueue?.blockedReason || sendBlock || (dotRunning && !hasDraft ? '运行中' : 'Enter 发送 · Shift+Enter 换行')}>
               {sending || (dotRunning && !hasDraft) ? <ComposerPendingIcon /> : '↑'}
             </button>}
         </div>
-      </form><p className="focus-composer__hint">Enter 发送 · Shift+Enter 换行{lastEditableQueued ? ' · ↑ 编辑排队的消息' : ''}</p>
+      </form>
     </div>
     </FocusFilePreviewProvider></section></FocusSmartUiContext.Provider></FocusCitationContext.Provider>
 }

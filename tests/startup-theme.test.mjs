@@ -9,7 +9,7 @@ import ts from 'typescript'
 const source = ts.transpileModule(readFileSync(new URL('../src/main/startup-theme.ts', import.meta.url), 'utf8'), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS }
 }).outputText
-function fixture({ exists = true, value, failure } = {}) {
+function fixture({ exists = true, value, palette, failure } = {}) {
   const calls = [], warnings = [], exports = {}
   class Database {
     constructor(path, options) {
@@ -19,7 +19,11 @@ function fixture({ exists = true, value, failure } = {}) {
     prepare(sql) {
       calls.push(['prepare', sql])
       if (failure === 'query') throw new Error('private database details')
-      return { get(key) { calls.push(['get', key]); return value === undefined ? undefined : { value } } }
+      return { get(key) {
+        calls.push(['get', key])
+        const saved = key === 'appearance.palette' ? palette : value
+        return saved === undefined ? undefined : { value: saved }
+      } }
     }
     close() { calls.push(['close']) }
   }
@@ -55,5 +59,15 @@ test('a failed bootstrap read leaves database error reporting to normal startup 
     assert.equal(f.warnings.length, 1)
     assert.doesNotMatch(f.warnings[0], /private database details/)
     assert.equal(f.calls.some(call => call[0] === 'close'), failure === 'query')
+  }
+})
+
+test('the splash follows Windows only when the system palette was selected', () => {
+  for (const [value, current, palette] of [['light', 'dark', 'forge'], ['dark', 'light', 'pulse']]) {
+    const system = fixture({ value, palette: 'system' })
+    assert.equal(system.read('/profile/conversations.db', current), current)
+    assert.deepEqual(system.calls.slice(-2), [['get', 'appearance.palette'], ['close']])
+    assert.equal(fixture({ value, palette }).read('/profile/conversations.db', current), value)
+    assert.equal(fixture({ value }).read('/profile/conversations.db', current), value)
   }
 })
