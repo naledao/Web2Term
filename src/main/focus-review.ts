@@ -1,3 +1,5 @@
+import { projectRuleStep } from './project-rule-migration'
+import type { MigrationAccess, ProjectRuleTurn } from './project-rule-migration'
 import { randomUUID } from 'node:crypto'
 import { focusOwnerAccountId } from '../shared/focus-chat'
 import type { FocusOwner, FocusSendOutcome, FocusToolObserver } from '../shared/focus-chat'
@@ -39,7 +41,11 @@ export interface ReviewTurn {
   seen: Set<string>
   fix?: { baseline: RepairBaseline; readPaths: Set<string>; findings: string[] }
 }
+// Both skills use the same scoped transport and cancellation boundary. Only Git turns persist a review context.
+export type ScopedFocusTurn = ReviewTurn | (ProjectRuleTurn & Pick<ReviewTurn, 'waitingReply'>)
 interface ReviewReplyHandlers {
+  readNotes(request: Record<string, unknown>, signal: AbortSignal): Promise<{ ok: boolean; message: string; delivery: 'sent' | 'failed' | 'unknown' | 'blocked' }>
+  migration?: MigrationAccess
   current(): boolean
   finish(answer: string, report?: ReviewReport): void
   observe(request: string): FocusToolObserver | undefined
@@ -160,8 +166,8 @@ function reportMarkdown(report: ReviewReport): string {
 export class ConversationReview {
   private readonly contexts = new Map<string, ReviewContext>()
   private readonly storageKey: string
-  private armed: ReviewTurn | null = null
-  private active: ReviewTurn | null = null
+  private armed: ScopedFocusTurn | null = null
+  private active: ScopedFocusTurn | null = null
 
   constructor(private readonly store: Store, sessionId: string) {
     this.storageKey = 'focusConversationReview:' + sessionId
@@ -243,8 +249,8 @@ export class ConversationReview {
       handling: false, seen: new Set(), prompt: '当前 Git 审查标识 ' + token + '\n' + commandInstructions + '\n' + instructions + '\n\u2063\u2063' + text }
   }
 
-  arm(turn: ReviewTurn): boolean {
-    if (turn.controller.signal.aborted || (turn.phase !== 'review' && this.contexts.get(scope(turn.owner)) !== turn.context)) return false
+  arm(turn: ScopedFocusTurn): boolean {
+    if (turn.controller.signal.aborted || (turn.phase !== 'review' && turn.phase !== 'rules' && this.contexts.get(scope(turn.owner)) !== turn.context)) return false
     if (this.active && this.active !== turn) this.active.controller.abort()
     this.armed = turn
     return true
@@ -258,14 +264,13 @@ export class ConversationReview {
     turn.acknowledged = true
     turn.turnId = turnId
     turn.owner = owner
-    turn.context.owner = owner
-    this.save(turn.context)
+    if (turn.phase !== 'rules') { turn.context.owner = owner; this.save(turn.context) }
     this.active = turn
     this.armed = null
     return true
   }
 
-  sendFinished(turn: ReviewTurn, outcome: FocusSendOutcome): void {
+  sendFinished(turn: ScopedFocusTurn, outcome: FocusSendOutcome): void {
     if (this.armed === turn && outcome !== 'ok') this.armed = null
   }
 
@@ -278,14 +283,13 @@ export class ConversationReview {
     if (this.armed?.controller.signal.aborted) this.armed = null
   }
 
-  turn(owner: FocusOwner, token: string): ReviewTurn | null {
+  turn(owner: FocusOwner, token: string): ScopedFocusTurn | null {
     const turn = this.active
     if (!turn || !turn.acknowledged || turn.token !== token || turn.controller.signal.aborted || !sameAccount(turn.owner, owner) ||
       !owner.conversationId || (turn.owner.conversationId !== null && turn.owner.conversationId !== owner.conversationId)) return null
     if (turn.owner.conversationId === null) {
       turn.owner = owner
-      turn.context.owner = owner
-      this.save(turn.context)
+      if (turn.phase !== 'rules') { turn.context.owner = owner; this.save(turn.context) }
     }
     return turn
   }
@@ -295,13 +299,12 @@ export class ConversationReview {
     return new FocusReviewGit(context.repository, comparisons, context.excluded)
   }
 
-  async reply(turn: ReviewTurn, messageId: string, text: string, handlers: ReviewReplyHandlers, command?: ParsedCommand): Promise<void> {
+  async reply(turn: ScopedFocusTurn, messageId: string, text: string, handlers: ReviewReplyHandlers, command?: ParsedCommand): Promise<void> {
     if (turn.seen.has(messageId) || !handlers.current()) return
     if (turn.handling) { turn.waitingReply = { messageId, text, handlers, command }; return }
     turn.seen.add(messageId)
     turn.handling = true
-    const { context, controller, fix } = turn
-    const signal = controller.signal
+    const signal = turn.controller.signal
     const finish = (answer: string, report?: ReviewReport): void => {
       if (!handlers.current()) return
       try { handlers.finish(answer, report) }
@@ -309,6 +312,36 @@ export class ConversationReview {
     }
     try {
       const parsed = reviewReply(text, turn.token)
+      if (parsed?.type === 'read_project_notes') {
+        const observer = handlers.observe('读取 project-notes.md')
+        const result = await handlers.readNotes(parsed, signal)
+        if (!handlers.current()) return
+        observer?.({ status: result.ok ? 'done' : 'failed', result: result.message, delivery: result.delivery })
+        if (result.ok && turn.phase === 'rules') turn.readVersion = parsed.version as string
+        if (result.delivery !== 'sent') finish(result.message)
+        return
+      }
+      if (turn.phase === 'rules') {
+        if (!handlers.migration) throw new Error('项目约束保存接口不可用。')
+        const observer = handlers.observe(parsed?.type === 'rules_save' ? '核对并保存项目约束' : String(parsed?.path ?? '核对请求'))
+        try {
+          const result = await projectRuleStep(turn, parsed, handlers.migration, handlers.current)
+          if (!handlers.current()) return
+          if ('finish' in result) {
+            observer?.({ status: 'done', delivery: 'sent' })
+            finish(result.finish)
+          } else {
+            const outcome = await handlers.send(result.send, signal, handlers.current)
+            observer?.({ status: outcome === 'sent' ? 'done' : 'failed', delivery: outcome })
+            if (outcome !== 'sent') finish('迁移资料回传未确认送达，请核对对话后重新调用技能。')
+          }
+        } catch (error) {
+          observer?.({ status: 'failed', delivery: 'failed' })
+          throw error
+        }
+        return
+      }
+      const { context, fix } = turn
       if (command && turn.phase !== 'verification') {
         if (turn.rounds >= maxRounds) {
           if (turn.rounds > maxRounds) { finish('Git 查询预算已用完，当前轮次未完成。'); return }

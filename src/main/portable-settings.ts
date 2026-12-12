@@ -8,7 +8,7 @@ const HOST_KEYS = new Set([
   'workspaceOpenSshDialog', 'loadAllSessionPagesOnStartup'
 ])
 
-const HOST_PREFIXES = ['windowsAgentIdentity:', 'qqMailDelivery:', 'embedProxy:', 'credential:', 'portableHost:']
+const HOST_PREFIXES = ['windowsAgentIdentity:', 'qqMailDelivery:', 'embedProxy:', 'credential:', 'portableHost:', 'ssh.hostKey.']
 
 export function isPortableHostSetting(key: string): boolean {
   return HOST_KEYS.has(key) || HOST_PREFIXES.some(prefix => key.startsWith(prefix))

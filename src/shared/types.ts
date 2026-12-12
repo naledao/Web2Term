@@ -161,6 +161,7 @@ export const IpcChannels = {
   interceptorEndTask: 'interceptor:end-task',
   commandRecoveryRetry: 'interceptor:retry-command-recovery',
   interceptorEvent: 'interceptor:event',
+  appearanceChanged: 'settings:appearance-changed',
   settingsGet: 'settings:get',
   settingsUpdate: 'settings:update',
   qqMailGet: 'qq-mail:get',
@@ -303,6 +304,7 @@ export const IpcChannels = {
   managerSessionMove: 'manager:session-move',
   workspaceProjectsList: 'workspace:projects-list',
   workspaceProjectSave: 'workspace:project-save',
+  workspaceProjectReveal: 'workspace:project-reveal',
   workspaceProjectRemove: 'workspace:project-remove',
   workspaceProjectsChanged: 'workspace:projects-changed',
   sessionSwitchPlatform: 'session:switch-platform',
@@ -386,7 +388,7 @@ export type PortableZipDownloadState =
 
 /** Outcome of saving recent diagnostic logs as one zip. */
 export type DiagnosticLogsExportResult =
-  | { status: 'saved'; path: string; fileCount: number; bytes: number }
+  | { status: 'saved'; path: string; fileCount: number; bytes: number; failedCount?: number }
   | { status: 'cancelled' }
   | { status: 'error'; message: string }
 
@@ -643,8 +645,11 @@ export interface AppInfo {
 export type AppTheme = 'light' | 'dark'
 
 export interface AppSettings extends ComputerUsePreferences {
+  /** Runtime results, not persisted as user preferences. */
+  proxyFailures?: Record<string, string>
   /** Overall appearance of the application chrome. */
   theme: AppTheme
+  appearance: import('./appearance').Appearance
   /** Effective web2term API base address, controlled by forceDefaultBackendUrl. */
   backendUrl: string
   /** Default true. Overwrite saved addresses with the built-in backend at startup and on save. */
@@ -1029,6 +1034,8 @@ export interface EnvironmentInfo {
    * guidance — see `buildTerminalPrompt`. '' means nothing was written.
    */
   extraNotes: string
+  /** Sidebar project: only an opaque edition crosses the prompt boundary. */
+  projectNotesVersion?: string
 }
 
 export const FALLBACK_ENVIRONMENT: EnvironmentInfo = {
@@ -1377,7 +1384,7 @@ export function buildTerminalPrompt(env: EnvironmentInfo, toolPrompt = '', platf
     env.kind === 'posix' ? buildPosixPrompt(env, platformId) : buildWindowsPrompt(env, platformId),
     '', fileSearchPrompt(env),
     ...(toolPrompt.trim() === '' ? [] : ['', toolPrompt.trim()]),
-    ...notesSection(env.extraNotes)
+    ...(env.projectNotesVersion ? (platformId && fileReadingPlatform(platformId) ? ['', projectNotesHint(env.projectNotesVersion)] : []) : notesSection(env.extraNotes))
   ].join('\n')
 }
 
@@ -1408,6 +1415,11 @@ function notesSection(notes: string): string[] {
     '与通用约定冲突时，以以下补充说明为准：',
     text
   ]
+}
+
+export function projectNotesHint(version: string, turn?: string): string {
+  const request = JSON.stringify({ type: 'read_project_notes', version, ...(turn ? { turn } : {}) })
+  return `【项目补充说明】\n分析、审查、修改本项目或执行项目命令前，先单独输出 JSON 代码块 ${request}，读取返回的 Markdown 附件。当前上下文已读同一版本可复用；旧版本已失效。与项目无关的问题直接回答。`
 }
 
 /** Blank line separating the injected prompt from what the user typed. */
@@ -1536,6 +1548,7 @@ export interface InterceptorPageEvent {
     | 'scheduled-task'
     | 'mail-notification'
     | 'tool-prompt-read'
+    | 'project-notes-read'
     | 'computer-request'
     | 'parse-failed'
     | 'command-recovery'
@@ -2218,6 +2231,7 @@ export function canEditTerminalNotes(owner: TerminalNotesOwner | null): boolean 
 }
 
 export interface TerminalNotes extends TerminalNotesOwner {
+  projectAttachment?: boolean
   /** Who it belongs to, for the editor's title. */
   label: string
   /** Current shell cwd, in the spelling shown to the user. */
@@ -2605,6 +2619,7 @@ export interface AppApi {
   createManagedSession(kind: 'local' | 'ssh', projectId?: string | null): Promise<ManagedSessionSummary | null>
   listWorkspaceProjects(): Promise<WorkspaceProject[]>
   saveWorkspaceProject(draft: WorkspaceProjectDraft): Promise<WorkspaceProject>
+  revealWorkspaceProject(id: string): Promise<void>
   removeWorkspaceProject(id: string): Promise<boolean>
   moveManagedSession(id: string, projectId: string | null): Promise<boolean>
   onWorkspaceProjectsChanged(listener: (items: WorkspaceProject[]) => void): () => void
@@ -2757,6 +2772,7 @@ export interface AppApi {
   onInterceptorEvent(listener: (status: InterceptorStatus) => void): () => void
 
   /** Persisted app settings, including the web2term backend address. */
+  onAppearanceChanged(listener: (appearance: import('./appearance').WindowAppearance) => void): () => void
   getSettings(): Promise<AppSettings>
   updateSettings(patch: AppSettingsPatch): Promise<AppSettings>
   getQqMailSettings(): Promise<QqMailSettings>
@@ -2873,7 +2889,7 @@ export interface AppApi {
   revealLinuxAgentDownload(): Promise<void>
   onLinuxAgentDownloadChanged(listener: (state: LinuxAgentDownloadState) => void): () => void
   getExtraTerminals(): Promise<ExtraTerminalsState>
-  createExtraTerminal(): Promise<{ state: ExtraTerminalsState; id: string } | null>
+  createExtraTerminal(sessionId: string, sshHostId: string | null): Promise<{ state: ExtraTerminalsState; id: string } | null>
   sendExtraTerminalInput(id: string, text: string): Promise<void>
   setExtraTerminalCwd(id: string, path: string): Promise<void>
   interruptExtraTerminal(id: string): Promise<void>
@@ -3012,7 +3028,7 @@ export interface AppApi {
   /** Start downloading the offered update. */
   downloadUpdate(): Promise<UpdateStatus>
   /** Quit and install an already-downloaded update. */
-  installUpdate(): Promise<void>
+  installUpdate(unsaved: boolean): Promise<void>
   /** Fires on every updater phase/progress change. */
   onUpdateChanged(listener: (status: UpdateStatus) => void): () => void
   getPortableZipDownload(): Promise<PortableZipDownloadState | null>
@@ -3093,6 +3109,8 @@ export interface GitDiffHunk {
 
 /** The diff of a single changed path. */
 export interface GitFileDiff {
+  staged?: boolean
+  truncatedPreview?: string
   path: string
   /** True when Git refuses to render a text diff for this path. */
   binary: boolean

@@ -6,25 +6,36 @@ import test from 'node:test'
 import { Script } from 'node:vm'
 import ts from 'typescript'
 
+const platforms = {}
+const platformPath = '../src/shared/platforms.ts'
+new Script(ts.transpileModule(readFileSync(new URL(platformPath, import.meta.url), 'utf8'), {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS }
+}).outputText, { filename: platformPath }).runInNewContext({
+  exports: platforms,
+  require(name) { assert.equal(name, './types'); return {} }
+})
+const preparedPlatforms = new WeakSet()
 const path = '../src/main/session-runtime.ts'
 const source = ts.createSourceFile(path, readFileSync(new URL(path, import.meta.url), 'utf8'), ts.ScriptTarget.ES2022, true)
 const declaration = source.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'SessionRuntime')
 const methods = ['activeEmbed', 'loadEmbed', 'attach', 'setActive', 'reloadLoadedPage', 'summary', 'taskRunning', 'getAutonomousTask',
-  'hasActiveRuntimeWork', 'canUnloadChatPages', 'unloadChatPages', 'activateAccount', 'releaseAccount',
+  'hasActiveRuntimeWork', 'hasPendingWork', 'loadedPagesIdle', 'canUnloadChatPages', 'unloadChatPages', 'activateAccount', 'detachAccountPage', 'releaseAccount',
   'restoreBackgroundTasks', 'cancelBackgroundAccountNotifications']
 const body = methods.map(name => declaration.members.find(node => node.name?.getText(source) === name).getText(source)).join('\n')
 const Runtime = new Script(ts.transpileModule(`class Runtime { ${body} }; Runtime`, {
   compilerOptions: { target: ts.ScriptTarget.ES2022 }
 }).outputText).runInNewContext({
   DEFAULT_PLATFORM_ACCOUNT_ID: 'default', IpcChannels: {}, parseStoredBackgroundTask: JSON.parse,
+  isEphemeralConversation: platforms.isEphemeralConversation,
+  blockPlatformWebNotifications: platform => preparedPlatforms.add(platform),
   compactionStorageKey: (sessionId, accountId) => `compaction:${sessionId}:${accountId}`
 })
 
-function fixture() {
+function fixture(platform = platforms.CHATGPT_PLATFORM) {
   const window = { isDestroyed: () => false }, events = []
   const runner = { hasInFlightWork: () => false }
   const ssh = { getState: () => ({ attached: true, status: 'connected', name: 'SSH' }) }
-  const entry = { platform: { id: 'chatgpt' }, url: 'https://chatgpt.com/c/a', title: 'Saved conversation', conversationId: 'a', embed: null }
+  const entry = { platform, url: 'https://chatgpt.com/c/a', title: 'Saved conversation', conversationId: 'a', embed: null }
   const runtime = Object.assign(new Runtime(), {
     id: 'workspace', active: false, disposed: false, activePlatformId: entry.platform.id, pageLifecycleEpoch: 0,
     embeds: new Map([[entry.platform.id, entry]]), runner, ssh, options: { onSummaryChanged() {} },
@@ -34,7 +45,11 @@ function fixture() {
       const contents = { getURL: () => slot.url, isLoadingMainFrame: () => false }
       let loaded = false
       slot.embed = {
-        attach(parent) { assert.equal(parent, window); events.push(['open', slot.url]); loaded = true },
+        attach(parent) {
+          assert.equal(parent, window)
+          preparedPlatforms.delete(slot.platform)
+          events.push(['open', slot.url]); loaded = true
+        },
         reload() { if (loaded) events.push(['reload']) },
         destroy(parent) { assert.equal(parent, window); events.push(['close']); loaded = false },
         contents: () => loaded ? contents : null,
@@ -53,6 +68,19 @@ function fixture() {
   })
   return { runtime, window, events, entry, runner, ssh }
 }
+
+test('restart checks detect pending work and unsafe pages without loading cold sessions', async () => {
+  const f = fixture()
+  f.runtime.attach(f.window)
+  assert.equal(await f.runtime.loadedPagesIdle(), true)
+  assert.deepEqual(f.events, [])
+  f.runtime.setActive(true)
+  assert.equal(f.runtime.hasPendingWork(), false)
+  f.runner.hasInFlightWork = () => true
+  assert.equal(f.runtime.hasPendingWork(), true)
+  f.entry.embed.canUnloadPage = async () => false
+  assert.equal(await f.runtime.loadedPagesIdle(), false)
+})
 
 test('session summaries and proxy reloads leave cold pages unloaded until selection', () => {
   const f = fixture()

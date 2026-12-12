@@ -3,6 +3,7 @@ import type { JSX } from 'react'
 import type { AppInfo, UpdateStatus } from '@shared/types'
 import { portableImportBlockerMessage } from '@shared/portable-workspace'
 import type { PortableImportPreview, PortableImportState, PortableLocalConfiguration } from '@shared/portable-workspace'
+import { requestUpdateInstall } from '../../update-drafts'
 import PortableZipDownloadRow from './PortableZipDownloadRow'
 import SettingsRow, { SettingsGroup, useSettingsActivity } from './SettingsRow'
 import type { SectionProps } from './SettingsRow'
@@ -83,7 +84,7 @@ export default function UpdatesSection({ version, report, canDownloadPortableZip
     setUpdateError('')
     try {
       if (status?.phase === 'available') await window.api.downloadUpdate()
-      else if (status?.phase === 'downloaded') await window.api.installUpdate()
+      else if (status?.phase === 'downloaded') await requestUpdateInstall()
       else await window.api.checkForUpdates()
     } catch { setUpdateError('更新操作未完成，请重试。') }
     finally { setAction(false) }
@@ -93,7 +94,9 @@ export default function UpdatesSection({ version, report, canDownloadPortableZip
     setLogResult(null)
     try {
       const result = await window.api.exportDiagnosticLogs()
-      if (result.status === 'saved') setLogResult({ error: false,
+      if (result.status === 'saved' && result.failedCount) setLogResult({ error: true,
+        message: `部分导出：已收集 ${result.fileCount} 个日志，${result.failedCount} 项未收集。详情见压缩包内 manifest.json。${result.path}` })
+      else if (result.status === 'saved') setLogResult({ error: false,
         message: `已导出 ${result.fileCount} 个日志文件（${(result.bytes / 1024 / 1024).toFixed(1)} MB）。${result.path}` })
       else if (result.status === 'error') setLogResult({ error: true, message: result.message })
     } catch { setLogResult({ error: true, message: '导出失败，请重试。' }) }
@@ -105,6 +108,7 @@ export default function UpdatesSection({ version, report, canDownloadPortableZip
   const finished = !failed && (phase === 'downloaded' || (phase === 'idle' && !!status?.message))
   const busy = action || phase === 'checking' || phase === 'downloading' || phase === 'waiting' || phase === 'installing'
   const updateLabel = action ? '正在处理…' : phase === 'checking' ? '检查中…' : phase === 'downloading' ? '下载中…' :
+    failed ? '重试' :
     phase === 'waiting' ? '等待更新…' : phase === 'installing' ? '正在更新…' :
     phase === 'available' ? status?.portableAutomatic ? '下载并更新' : portable ? '下载便携版' : '下载更新' :
     phase === 'downloaded' ? '重启并安装' : '检查更新'

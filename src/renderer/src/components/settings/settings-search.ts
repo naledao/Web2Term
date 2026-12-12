@@ -11,7 +11,7 @@ type Entry = [target: string, title: string, keywords: string]
 
 const entries: Record<SettingsSection, Entry[]> = {
   general: [
-    ['theme', '界面主题', '外观 色彩 深色 浅色 dark light'],
+    ['theme', '界面主题', '外观 色彩 深色 浅色 dark light 跟随系统外观 降低透明度 放大 字体 文字 终端 Orbit Mist Forge Pulse'],
     ['avatar', '对话头像', '外观 图片 avatar'],
     ['default-platform', '默认平台', '新对话 模型'],
     ['default-view', '默认对话视图', '专注对话 原始页面 会话摘要'],

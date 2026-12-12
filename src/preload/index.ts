@@ -179,6 +179,7 @@ const api: AppApi = {
 
   listWorkspaceProjects: (): Promise<WorkspaceProject[]> => ipcRenderer.invoke(IpcChannels.workspaceProjectsList),
   saveWorkspaceProject: (draft: WorkspaceProjectDraft): Promise<WorkspaceProject> => ipcRenderer.invoke(IpcChannels.workspaceProjectSave, draft),
+  revealWorkspaceProject: (id: string): Promise<void> => ipcRenderer.invoke(IpcChannels.workspaceProjectReveal, id),
   removeWorkspaceProject: (id: string): Promise<boolean> => ipcRenderer.invoke(IpcChannels.workspaceProjectRemove, id),
   moveManagedSession: (id: string, projectId: string | null): Promise<boolean> => ipcRenderer.invoke(IpcChannels.managerSessionMove, id, projectId),
   onWorkspaceProjectsChanged: (listener: (items: WorkspaceProject[]) => void): (() => void) => {
@@ -397,6 +398,11 @@ removeConversation: (id: string): Promise<Conversation[]> =>
     }
   },
 
+  onAppearanceChanged: listener => {
+    const handler = (_event: IpcRendererEvent, appearance: import('../shared/appearance').WindowAppearance): void => listener(appearance)
+    ipcRenderer.on(IpcChannels.appearanceChanged, handler)
+    return () => ipcRenderer.removeListener(IpcChannels.appearanceChanged, handler)
+  },
   getSettings: (): Promise<AppSettings> => ipcRenderer.invoke(IpcChannels.settingsGet),
 
   updateSettings: (patch: AppSettingsPatch): Promise<AppSettings> =>
@@ -661,8 +667,8 @@ removeConversation: (id: string): Promise<Conversation[]> =>
     ipcRenderer.on(IpcChannels.backgroundTasksChanged, handler)
     return () => ipcRenderer.removeListener(IpcChannels.backgroundTasksChanged, handler)
   },
-  createExtraTerminal: (): Promise<{ state: ExtraTerminalsState; id: string } | null> =>
-    ipcRenderer.invoke(IpcChannels.extraTerminalCreate),
+  createExtraTerminal: (sessionId: string, sshHostId: string | null): Promise<{ state: ExtraTerminalsState; id: string } | null> =>
+    ipcRenderer.invoke(IpcChannels.extraTerminalCreate, sessionId, sshHostId),
   sendExtraTerminalInput: (id: string, text: string): Promise<void> =>
     ipcRenderer.invoke(IpcChannels.extraTerminalInput, id, text),
   setExtraTerminalCwd: (id: string, path: string): Promise<void> =>
@@ -841,7 +847,7 @@ removeConversation: (id: string): Promise<Conversation[]> =>
   getUpdateStatus: (): Promise<UpdateStatus> => ipcRenderer.invoke(IpcChannels.updateGetState),
   checkForUpdates: (): Promise<UpdateStatus> => ipcRenderer.invoke(IpcChannels.updateCheck),
   downloadUpdate: (): Promise<UpdateStatus> => ipcRenderer.invoke(IpcChannels.updateDownload),
-  installUpdate: (): Promise<void> => ipcRenderer.invoke(IpcChannels.updateInstall),
+  installUpdate: (unsaved): Promise<void> => ipcRenderer.invoke(IpcChannels.updateInstall, unsaved),
   getPortableZipDownload: (): Promise<PortableZipDownloadState | null> => ipcRenderer.invoke(IpcChannels.portableZipGet),
   downloadPortableZip: (): Promise<void> => ipcRenderer.invoke(IpcChannels.portableZipDownload),
   revealPortableZip: (): Promise<void> => ipcRenderer.invoke(IpcChannels.portableZipReveal),

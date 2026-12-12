@@ -23,7 +23,7 @@ export interface ReplyDiagnosticContext {
 
 const events = new Set([
   'installed', 'configured', 'sent', 'sent-raw', 'scan', 'reply-state', 'question',
-  'question-cleared', 'command', 'read-files', 'tool-prompt-read', 'computer-request', 'parse-failed', 'task-finished', 'end-task', 'reply-watchdog',
+  'question-cleared', 'command', 'read-files', 'tool-prompt-read', 'project-notes-read', 'computer-request', 'parse-failed', 'task-finished', 'end-task', 'reply-watchdog',
   'continue-generation', 'command-recovery', 'native-edit', 'gemini-refusal', 'dot-send-failed', 'focus-review-reply'
 ])
 const reasons = new Set([

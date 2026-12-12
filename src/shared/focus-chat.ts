@@ -130,7 +130,7 @@ export interface FocusSegment {
   /** True when settled from plain-text fallback because readReplyMarkdown was temporarily empty. */
   fallback?: boolean
 }
-export type FocusToolKind = 'read_tool_prompt' | 'scheduled_task' | 'send_email' | 'computer' | 'git_review'
+export type FocusToolKind = 'read_project_notes' | 'read_tool_prompt' | 'scheduled_task' | 'send_email' | 'computer' | 'git_review' | 'project_rules'
 export type FocusToolStatus = 'running' | 'done' | 'failed' | 'blocked' | 'cancelled' | 'unknown'
 export type FocusToolDelivery = 'pending' | 'sent' | 'blocked' | 'failed' | 'unknown'
 /** Display history only. It never grants permission to dispatch or retry a tool. */
@@ -150,7 +150,7 @@ export interface FocusToolCall {
 export type FocusToolUpdate = Partial<Pick<FocusToolCall, 'status' | 'delivery' | 'result'>>
 export type FocusToolObserver = (update: FocusToolUpdate) => void
 export const FOCUS_TOOL_LABELS: Readonly<Record<FocusToolKind, string>> = {
-  read_tool_prompt: '读取工具说明', scheduled_task: '定时任务', send_email: '发送邮件通知', computer: '电脑操作', git_review: 'Git 审查'
+  read_project_notes: '读取项目说明附件', read_tool_prompt: '读取工具说明', scheduled_task: '定时任务', send_email: '发送邮件通知', computer: '电脑操作', git_review: 'Git 审查', project_rules: '迁移项目约束'
 }
 export function focusToolInfo(tool: FocusToolKind, rawJson: string): { title: string; request: string } {
   let value: Record<string, unknown> = {}
@@ -228,6 +228,12 @@ export interface FocusTurn {
   commandRecovery?: CommandRecoveryState
   /** Unexecuted protocol requests; never added to the shell execution queue. */
   parseFailures?: { messageId: string; text: string; code: string; createdAt: number; cycle?: number }[]
+}
+/** Migration finishes locally on the same assistant message as its last tool call.
+ * Its settled answer is the client's receipt, including in previously saved turns. */
+export function isProjectRuleReceipt(turn: FocusTurn, segment: FocusSegment): boolean {
+  return turn.status === 'answered' && segment.settled && !!segment.answer.trim() &&
+    Boolean(turn.toolCalls?.some(call => call.tool === 'project_rules' && call.sourceMessageId === segment.sourceMessageId && call.cycle === segment.cycle))
 }
 export interface FocusOwner {
   sessionId: string
@@ -379,6 +385,7 @@ export interface FocusPageSnapshot {
 }
 export interface FocusChatState extends FocusOwner {
   dotChoice?: import('./focus-smart-ui').FocusUiWidget
+  projectRulesSupported?: boolean
   /** An omitted avatar keeps the last image for this owner while Dot loads it. Null clears it. */
   dotAvatar?: string | null
   reviewWorking?: boolean
@@ -615,9 +622,10 @@ export function cleanFocusAnswer(text: string, platformId?: string): string {
   try { value = JSON.parse(body) }
   catch {
     // Never flash an unfinished transport request while its code block streams.
-    return /^\{\s*(?:"command"\s*:|"type"\s*:\s*"(?:questions?|read_files|scheduled_task|send_email|read_tool_prompt|computer|review_tools|review_report|repair_patch)"(?:\s*[,}]|\s*$))/.test(body) ? '' : answer
+    return /^\{\s*(?:"command"\s*:|"type"\s*:\s*"(?:questions?|read_files|scheduled_task|send_email|read_tool_prompt|read_project_notes|computer|review_tools|review_report|repair_patch|rules_list|rules_read|rules_save)"(?:\s*[,}]|\s*$))/.test(body) ? '' : answer
   }
   if (!value || typeof value !== 'object' || Array.isArray(value)) return answer
+  if (['read_project_notes', 'rules_list', 'rules_read', 'rules_save'].includes(value.type as string)) return ''
   if (value.type === 'review_tools' || value.type === 'review_report' || value.type === 'repair_patch') return ''
   if (typeof value.command === 'string' || value.type === 'read_files' || value.type === 'send_email' || value.type === 'computer') return ''
   if (value.type === 'read_tool_prompt') {

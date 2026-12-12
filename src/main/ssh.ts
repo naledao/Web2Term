@@ -1,6 +1,6 @@
 import { Client } from 'ssh2'
 import type { ClientChannel, SFTPWrapper } from 'ssh2'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { StringDecoder } from 'node:string_decoder'
 import { stat, unlink } from 'node:fs/promises'
 import { request as httpRequest } from 'node:http'
@@ -33,6 +33,38 @@ const SSH_RECONNECT_DELAY_MS = 2_000
 
 /** Coalesce bursts of mirrored output into one push per tick. */
 const MIRROR_PUSH_INTERVAL_MS = 150
+
+interface HostKeys {
+  getSetting(key: string): string | null
+  setSetting(key: string, value: string): void
+}
+
+/** Verify the SSH host key before completing a connection, storing first-trust fingerprints and blocking silent changes on automatic or restore connections. */
+export function verifySshHost(
+  store: HostKeys,
+  host: string,
+  port: number,
+  key: Buffer,
+  automatic: boolean,
+  confirm: (message: string, detail: string) => boolean
+): void {
+  const destination = host.includes(':') ? `[${host}]:${port}` : `${host}:${port}`
+  const setting = `ssh.hostKey.${JSON.stringify([host.toLowerCase(), port])}`
+  const previous = store.getSetting(setting)
+  const fingerprint = 'SHA256:' + createHash('sha256').update(key).digest('base64').replace(/=+$/, '')
+  if (previous === fingerprint) return
+  const message = previous ? `SSH 主机 ${destination} 的身份已变化` : `首次核对 SSH 主机 ${destination}`
+  if (automatic) throw new Error(`${message}。自动连接已暂停，请手动重连并核对指纹。`)
+  const detail = [
+    previous && `原指纹：${previous}`,
+    `当前指纹：${fingerprint}`,
+    '请通过独立的可信渠道与管理员核对。指纹不一致时请取消连接。'
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+  if (!confirm(message, detail)) throw new Error(`${message}。未确认主机身份，已取消连接。`)
+  store.setSetting(setting, fingerprint)
+}
 
 /** Quote one path for the POSIX command used to reopen a killed exec channel. */
 function posixQuote(value: string): string {
@@ -186,7 +218,8 @@ export class SshManager {
   constructor(
     private readonly onChanged: (state: SshState) => void,
     private readonly onDownloadsChanged: (items: SshDownloadTask[]) => void,
-    private readonly onUploadsChanged: (items: SshUploadTask[]) => void
+    private readonly onUploadsChanged: (items: SshUploadTask[]) => void,
+    private readonly verifyHost?: (target: SshTarget, key: Buffer, automatic: boolean) => void
   ) {}
 
   getState(): SshState {
@@ -330,7 +363,7 @@ export class SshManager {
    * `onChanged`. A handshake can take twenty seconds, and blocking an IPC reply
    * on it would freeze the dialog that started it.
    */
-  connect(target: SshTarget, resumeCwd = '', resumePtyCwd = resumeCwd, automatic = false, preserveTranscript = false): SshState {
+  connect(target: SshTarget, resumeCwd = '', resumePtyCwd = resumeCwd, automatic = false, preserveTranscript = false, restoring = false): SshState {
     if (!automatic) {
       this.reconnectAttempts = 0
       this.reconnectEnabled = false
@@ -405,13 +438,14 @@ export class SshManager {
       })
     })
 
-    client.on('error', (error: Error) => { if (this.client === client) this.fail(error.message) })
+    let verificationError = ''
+    client.on('error', (error: Error) => { if (this.client === client) this.fail(verificationError || error.message) })
 
     client.on('close', () => {
       // A prior error already invalidates this client, preventing duplicate retries.
       if (this.client !== client) return
       if (this.state.status === 'connected') this.handleConnectionLost('连接已断开')
-      else if (this.state.status === 'connecting') this.fail('SSH 连接已关闭')
+      else if (this.state.status === 'connecting') this.fail(verificationError || 'SSH 连接已关闭')
     })
 
     /*
@@ -436,10 +470,18 @@ export class SshManager {
           password: target.password,
           sock,
           readyTimeout: CONNECT_TIMEOUT_MS,
-          // First contact with an unknown host: accept and remember it for this
-          // session. There is no known_hosts UI yet, and refusing outright would
-          // make the feature unusable.
-          hostVerifier: () => true
+          hostVerifier: (key: Buffer) => {
+            if (this.client !== client) return false
+            try {
+              if (!this.verifyHost) throw new Error('当前无法核对 SSH 主机身份。')
+              this.verifyHost(target, key, automatic || restoring)
+              return this.client === client
+            } catch (error) {
+              this.reconnectEnabled = false
+              verificationError = error instanceof Error ? error.message : String(error)
+              return false
+            }
+          }
         })
       } catch (error) {
         if (this.client === client) this.fail((error as Error).message)

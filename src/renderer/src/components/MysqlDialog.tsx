@@ -1443,7 +1443,7 @@ export default function MysqlDialog({ open, theme, onClose }: MysqlDialogProps):
                                 />
                               </th>
                               {activeTab.data.columns.map((column, columnIndex) => (
-                                <th key={column} scope="col">
+                                <th key={columnIndex} scope="col">
                                   <Tooltip.Root>
                                     <Tooltip.Trigger render={<span tabIndex={0} className="mysql-page__column-trigger" />}>
                                       {column}

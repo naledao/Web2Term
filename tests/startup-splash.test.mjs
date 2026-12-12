@@ -111,7 +111,7 @@ function fixture({ packaged = false, dark = false, savedTheme = 'light' } = {}) 
     Error, BrowserWindow: Window, join, __dirname: '/app/out/main', isDev: !packaged,
     process: { platform: 'win32' }, runtimes: new Map(), nacosViews: new Map(),
     nativeTheme: { themeSource: dark ? 'dark' : 'light', get shouldUseDarkColors() { return this.themeSource === 'dark' } },
-    settings: { theme: 'light' },
+    settings: { theme: 'light', appearance: { palette: 'mist' } },
     readStartupTheme: path => { themeReads.push(path); return savedTheme },
     app: { getAppPath: () => '/app', quit: () => events.push('quit') },
     workspacePath: () => '/profile', portableWorkspace: () => null,

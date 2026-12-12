@@ -21,7 +21,8 @@ const BUSINESS_TABLES = [
   'scheduled_task_tool_results', 'context_usage'
 ] as const
 const SAFE_SETTINGS = new Set([
-  'theme', 'userAvatarDataUrl', 'userAvatarSourceDataUrl', 'userAvatarPositionX', 'userAvatarPositionY',
+  'theme', 'appearance.palette', 'appearance.largeText', 'appearance.reduceTransparency',
+  'userAvatarDataUrl', 'userAvatarSourceDataUrl', 'userAvatarPositionX', 'userAvatarPositionY',
   'userAvatarScale', 'defaultPlatformId', 'defaultChatView', 'workspaceSessionId', 'focusDraftsMigrated',
   'platformAccountsMigrated'
 ])

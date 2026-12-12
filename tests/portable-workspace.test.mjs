@@ -383,7 +383,9 @@ test('A → B → A preserves credentials, project mappings, drafts and account 
     try { return run(store) } finally { store.close(); workspace.release() }
   }
   const accountId = 'd5e777c8-06b3-4dea-9e10-b5b2481f6669'
+  const hostKey = 'ssh.hostKey.["example.invalid",22]'
   const project = withHost('A', store => {
+    store.setSetting(hostKey, 'SHA256:fixtureA')
     store.setSettings({ localMachineId: 'A', windowsAgentEnabledFor: 'owner-A', backendAuth: 'secret-A' })
     store.savePlatformAccountRecord('claude', { id: accountId, label: '测试', hasQuota: false })
     saveFixtureSession(store, 'session')
@@ -392,12 +394,17 @@ test('A → B → A preserves credentials, project mappings, drafts and account 
   })
   withHost('B', store => {
     assert.equal(store.getSetting('localMachineId'), null)
+    assert.equal(store.getSetting(hostKey), null)
+    store.setSetting(hostKey, 'SHA256:fixtureB')
     assert.equal(store.getSetting('windowsAgentEnabledFor'), null)
     assert.equal(store.getSetting('backendAuth'), null)
     assert.equal(store.listWorkspaceProjects()[0].needsDirectory, true)
     assert.deepEqual(store.initializeFocusDrafts([[key, 'old host migration']]), { entries: [[key, 'portable draft']], sessionIds: ['session'] })
     assert.equal(store.listPlatformAccountRecords('claude').find(row => row.id === accountId).hasQuota, false)
+    const cleanupKey = `cleanup.platformAccount.claude.${accountId}`
+    store.setSetting(cleanupKey, '1')
     store.removePlatformAccountRecord('claude', accountId)
+    assert.equal(store.getSetting(cleanupKey), null)
     store.setSetting(`portableHost:accountCleared:claude:${accountId}`, '1')
     store.setSettings({ localMachineId: 'B', backendAuth: 'secret-B' })
     store.saveWorkspaceProject({ ...project, directory: base })
@@ -405,6 +412,7 @@ test('A → B → A preserves credentials, project mappings, drafts and account 
   })
   withHost('A', store => {
     assert.equal(store.getSetting('localMachineId'), 'A')
+    assert.equal(store.getSetting(hostKey), 'SHA256:fixtureA')
     assert.equal(store.getSetting('backendAuth'), 'secret-A')
     assert.equal(store.listWorkspaceProjects()[0].directory, external)
     assert.equal(store.listPlatformAccountRecords('claude').length, 1)
@@ -635,6 +643,9 @@ test('import keeps WAL history, conversation lineage, attachments and Markdown e
     const save = install.prepare('INSERT INTO settings (key,value) VALUES (?,?)')
     save.run('backendAuth', 'fixture ciphertext')
     save.run('localMachineId', 'old host')
+    save.run('appearance.palette', 'forge')
+    save.run('appearance.largeText', '1')
+    save.run('appearance.reduceTransparency', '1')
     const toolsKey = 'conversationTools:["conversation","claude","target"]'
     save.run(toolsKey, JSON.stringify({ fileReadingEnabled: false, computerUseEnabled: false, scheduledTasksEnabled: true }))
     save.run(toolsKey + ':promptInjected', '1')
@@ -719,6 +730,9 @@ test('import keeps WAL history, conversation lineage, attachments and Markdown e
       try {
         assert.equal(store.getSetting('backendAuth'), null)
         assert.equal(store.getSetting('localMachineId'), null)
+        assert.equal(store.getSetting('appearance.palette'), 'forge')
+        assert.equal(store.getSetting('appearance.largeText'), '1')
+        assert.equal(store.getSetting('appearance.reduceTransparency'), '1')
         assert.deepEqual(JSON.parse(store.getSetting(toolsKey)), { fileReadingEnabled: false, computerUseEnabled: false })
         assert.equal(store.getSetting(toolsKey + ':promptInjected'), null)
         assert.equal(store.getSetting(lineageKey), lineage)

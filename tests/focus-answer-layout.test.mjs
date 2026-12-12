@@ -17,7 +17,9 @@ function findRenderer(node = file, name = 'renderTurn') {
 }
 const renderer = findRenderer()
 assert.ok(renderer, 'Missing actual focus turn renderer')
+const needsAction = file.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'executionNeedsAction')
 const compiled = ts.transpileModule(
+  needsAction.getText(file) + '\n' +
   'const renderToolCall = ' + findRenderer(file, 'renderToolCall').getText(file) +
   ';\nconst renderReasoning = ' + findRenderer(file, 'renderReasoning').getText(file) +
   ';\nexport const renderTurn = ' + renderer.getText(file),
@@ -28,7 +30,7 @@ const compiled = ts.transpileModule(
 ).outputText
 const Markdown = ({ text }) => React.createElement('p', null, text)
 const ProcessScroll = ({ children, scrollKey }) => React.createElement('div', { 'data-scroll-key': scrollKey }, children)
-const FocusDetails = ({ children, summary, className, stateKey }) => React.createElement('details', { className, open: true, 'data-state-key': stateKey },
+const FocusDetails = ({ children, summary, className, stateKey, defaultOpen }) => React.createElement('details', { className, open: defaultOpen, 'data-state-key': stateKey },
   React.createElement('summary', null, summary), children())
 const focusExports = {}
 new Script(ts.transpileModule(readFileSync(new URL('../src/shared/focus-chat.ts', import.meta.url), 'utf8'), {
@@ -46,9 +48,9 @@ function fixture({ records = [], richAnswers = new Map() } = {}) {
     buildFocusTurnTimeline: historyExports.buildFocusTurnTimeline, owner: { platformId: 'deepseek' },
     ownerKey: 'test-owner', viewOwnerKey: 'test-owner', EMPTY_RECORDS: [], sendFailure: null, lastTurn: null,
     OutputText: ({ text, className }) => React.createElement('pre', { className }, text),
-    ProcessHint: () => null, richAnswers, recordsById: new Map(records.map(record => [record.messageId, record])),
+    WorkspaceIcon: () => null, dotNeedsChoice: false, richAnswers, recordsById: new Map(records.map(record => [record.messageId, record])),
     cleanFocusAnswer: focusExports.cleanFocusAnswer,
-    messagesById: new Map(), focusDelivery: (_record, delivery) => delivery,
+    messagesById: new Map(), focusDelivery: focusExports.focusDelivery,
     userContent: (_id, text) => React.createElement('p', null, text),
     renderExecution: record => React.createElement('div', { 'data-execution': record.messageId }),
     modelIcon: null, modelLabel: 'DeepSeek', theme: 'light', state: null,
@@ -67,7 +69,9 @@ function elements(node, ancestors = []) {
   if (node.type === FocusDetails) node = FocusDetails(node.props)
   return [{ node, ancestors }, ...elements(node.props.children, [...ancestors, node])]
 }
-const inProcess = entry => entry.ancestors.some(node => node.props.className === 'focus-process')
+const isProcess = node => node.props.className?.split(' ').includes('focus-process')
+const inProcess = entry => entry.ancestors.some(isProcess)
+const isCopy = ({ node }) => node.type === 'button' && React.Children.toArray(node.props.children).includes('复制回答')
 const answersOf = tree => elements(tree).filter(({ node }) => node.props.className === 'focus-answer')
 const answerTexts = tree => answersOf(tree).map(({ node }) => node.props.children.props.text)
 
@@ -153,7 +157,7 @@ test('each visible answer retains its source, rich content and place in the copi
   const tree = f.render(current)
   assert.deepEqual(answerTexts(tree), [rich, '最终操作说明'])
   assert.deepEqual(answersOf(tree).map(({ node }) => node.props['data-question-answer']), ['reply-0', 'reply-2'])
-  const copy = elements(tree).find(({ node }) => node.type === 'button' && node.props.children === '复制回答')
+  const copy = elements(tree).find(isCopy)
   copy.node.props.onClick()
   assert.deepEqual(f.copies, [['turn-1', rich + '\n\n最终操作说明']])
   assert.match(renderToStaticMarkup(tree), /最终操作说明/)
@@ -171,7 +175,7 @@ test('rich refreshes never restore command JSON to empty execution segments or c
   assert.deepEqual(answerTexts(tree), [final])
   assert.doesNotMatch(renderToStaticMarkup(tree), /unzip|timeout_seconds|```json/)
   for (const id of current.executionIds) assert.ok(inProcess(all.find(entry => entry.node.props['data-execution'] === id)))
-  all.find(entry => entry.node.type === 'button' && entry.node.props.children === '复制回答').node.props.onClick()
+  all.find(isCopy).node.props.onClick()
   assert.deepEqual(f.copies, [['turn-1', final]])
 })
 
@@ -201,7 +205,7 @@ test('legacy computer JSON stays out of rendered and copied answers while its pr
     assert.ok(inProcess(elements(tree).find(({ node }) => node.props['data-tool-name'] === 'computer')))
     assert.match(html, /电脑操作/)
     if (status !== 'working') {
-      elements(tree).find(({ node }) => node.type === 'button' && node.props.children === '复制回答').node.props.onClick()
+      elements(tree).find(isCopy).node.props.onClick()
       assert.deepEqual(f.copies.at(-1), ['turn-1', final])
     }
   }
@@ -231,7 +235,7 @@ test('continuing within the same task after visible text starts a new process bo
   const f = fixture({ records })
   const waitingTree = f.render(current)
   const waitingHtml = renderToStaticMarkup(waitingTree)
-  const waitingProcesses = elements(waitingTree).filter(({ node }) => node.props.className === 'focus-process')
+  const waitingProcesses = elements(waitingTree).filter(({ node }) => isProcess(node))
   assert.equal(waitingProcesses.length, 2)
   assert.equal(waitingProcesses[0].node.props['data-state-key'], 'process:turn-1')
   assert.equal(waitingProcesses[1].node.props['data-state-key'], 'process:turn-1:1')
@@ -251,7 +255,7 @@ test('continuing within the same task after visible text starts a new process bo
 
   const doneTree = f.render(current)
   const doneHtml = renderToStaticMarkup(doneTree)
-  const doneProcesses = elements(doneTree).filter(({ node }) => node.props.className === 'focus-process')
+  const doneProcesses = elements(doneTree).filter(({ node }) => isProcess(node))
   assert.equal(doneProcesses.length, 2)
   assert.deepEqual(answerTexts(doneTree), [refusal, '已定位并完成修改。'])
   assert.ok(doneHtml.indexOf('cmd-1') < doneHtml.indexOf(refusal))
@@ -270,8 +274,28 @@ test('parse failures after earlier prose stay in their later process box', () =>
     parseFailures: [{ messageId: 'bad-2', text: '{"command":broken}', code: 'invalid-json', createdAt: 100, cycle: 1 }]
   }
   const tree = fixture().render(current)
-  const processes = elements(tree).filter(({ node }) => node.props.className === 'focus-process')
+  const processes = elements(tree).filter(({ node }) => isProcess(node))
   assert.equal(processes.length, 2)
   const html = renderToStaticMarkup(tree)
   assert.ok(html.indexOf('先说明一下现状。') < html.indexOf('指令格式错误'))
+})
+
+test('only delivered, successful processes collapse when the assistant has answered', () => {
+  for (const [status, delivery, label, open] of [
+    ['done', 'sent', '已回复', false],
+    ['failed', 'sent', '执行异常', true],
+    ['timeout', 'sent', '执行异常', true],
+    ['done', 'blocked', '结果未确认回传', true],
+    ['done', 'failed', '结果未确认回传', true]
+  ]) {
+    const current = { ...turn([segment(0, ''), segment(1, '回答')]), status: 'answered',
+      executionIds: ['cmd'], executionCycles: { cmd: 0 }, deliveries: { cmd: delivery } }
+    const tree = fixture({ records: [{ messageId: 'cmd', status }] }).render(current)
+    const process = elements(tree).find(({ node }) => isProcess(node)).node
+    assert.equal(process.props.open, open)
+    const summary = renderToStaticMarkup(process.props.children[0])
+    assert.ok(summary.includes(label), summary)
+    assert.equal(summary.includes('✓'), !open)
+    assert.deepEqual(answerTexts(tree), ['回答'])
+  }
 })

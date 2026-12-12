@@ -1,4 +1,4 @@
-import { cleanFocusAnswer, focusOwnerKey, focusReplyParts } from './focus-chat'
+import { cleanFocusAnswer, focusOwnerKey, focusReplyParts, isProjectRuleReceipt } from './focus-chat'
 import type { FocusChatState, FocusChatUpdate, FocusPart, FocusTurn, FocusToolCall } from './focus-chat'
 import type { ExecutionRecord } from './types'
 import type { ReviewReport } from './focus-review'
@@ -133,11 +133,12 @@ export function buildFocusTurnTimeline(
   const toolSources = new Set((turn.toolCalls ?? []).map(call => call.sourceMessageId))
   const segmentsByCycle = new Map<number, FocusTimelineAnswer & { parts: FocusPart[] }>()
   for (const segment of turn.segments) {
-    const rawAnswer = (!turn.archived && !segment.reviewReport && segment.sourceMessageId ? richAnswers.get(segment.sourceMessageId) : '') || segment.answer
+    const localReceipt = isProjectRuleReceipt(turn, segment)
+    const rawAnswer = (!localReceipt && !turn.archived && !segment.reviewReport && segment.sourceMessageId ? richAnswers.get(segment.sourceMessageId) : '') || segment.answer
     const baseParts = focusReplyParts(segment.answer, platformId, segment.parts)
     const parts = rawAnswer === segment.answer ? baseParts : focusReplyParts(rawAnswer, platformId, baseParts)
     const protocolOwned = !!segment.sourceMessageId && (executionIds.has(segment.sourceMessageId) || toolSources.has(segment.sourceMessageId))
-    const cleaned = !segment.answer.trim() || protocolOwned ? '' : cleanFocusAnswer(rawAnswer, platformId)
+    const cleaned = !segment.answer.trim() || (protocolOwned && !localReceipt) ? '' : cleanFocusAnswer(rawAnswer, platformId)
     segmentsByCycle.set(segment.cycle, {
       cycle: segment.cycle,
       sourceMessageId: segment.sourceMessageId,

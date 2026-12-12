@@ -135,6 +135,12 @@ interface ViewerProps {
 type DiffMode = 'unified' | 'split'
 
 function DiffViewer({ diff, theme, mode }: ViewerProps & { mode: DiffMode }): ReactElement {
+  if (diff.truncatedPreview !== undefined) {
+    return <>
+      <p className="git-dialog__notice" role="status">补丁已截断，仅显示前 512 KiB，不统计预览行数。</p>
+      <pre style={{ overflow: 'auto', userSelect: 'text', margin: 12 }}>{diff.truncatedPreview}</pre>
+    </>
+  }
   if (diff.binary) {
     return <p className="gitdiff__empty">二进制文件，无法显示文本差异。</p>
   }
@@ -178,6 +184,7 @@ export default function GitFilesView({ cwd, files, theme }: GitFilesViewProps): 
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState('')
   const [diff, setDiff] = useState<GitFileDiff | null>(null)
+  const [diffError, setDiffError] = useState('')
   const [diffLoading, setDiffLoading] = useState(false)
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
   const [copied, setCopied] = useState(false)
@@ -276,14 +283,15 @@ export default function GitFilesView({ cwd, files, theme }: GitFilesViewProps): 
     }
     let cancelled = false
     setDiffLoading(true)
+    setDiffError('')
     setDiff(null)
     void api
       .getGitDiff(cwd, selected)
       .then((result) => {
         if (!cancelled) setDiff(result)
       })
-      .catch(() => {
-        if (!cancelled) setDiff(null)
+      .catch((error) => {
+        if (!cancelled) setDiffError(error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') : String(error))
       })
       .finally(() => {
         if (!cancelled) setDiffLoading(false)
@@ -500,16 +508,17 @@ export default function GitFilesView({ cwd, files, theme }: GitFilesViewProps): 
                 </button>
               </div>
               <span className="gitdiff__totals">
-                <Delta additions={diff?.additions ?? 0} deletions={diff?.deletions ?? 0} statsLoaded={!!diff && !diffLoading} />
+                {diff?.staged && <span>首次提交前 · 暂存区</span>}
+                {diff?.truncatedPreview === undefined && <Delta additions={diff?.additions ?? 0} deletions={diff?.deletions ?? 0} statsLoaded={!!diff && !diffLoading} />}
               </span>
             </div>
             <div className="gitdiff__body">
               {diffLoading ? (
-                <p className="gitdiff__empty">正在读取差异…</p>
+                <p className="gitdiff__empty">正在加载差异…</p>
               ) : diff ? (
                 <DiffViewer diff={diff} theme={theme} mode={mode} />
               ) : (
-                <p className="gitdiff__empty">无法读取该文件的差异。</p>
+                <p className="gitdiff__empty" role={diffError ? 'alert' : undefined}>无法读取该文件的差异。{diffError}</p>
               )}
             </div>
           </>

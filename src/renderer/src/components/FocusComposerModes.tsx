@@ -15,12 +15,13 @@ export default function FocusComposerModes({ platformId, modes, disabled, pendin
   if (choice && lockedMode !== undefined) {
     const mode = GEMINI_FOCUS_COMPOSER_MODES.find(option => option.id === lockedMode)
     return <span className="focus-composer__mode focus-composer__mode--readonly" title="发送第一条消息后，会话模式已锁定">
-      {mode ? `${mode.label}模式` : '模式待确认'}
+      Gemini · {mode ? `${mode.label}模式` : '模式待确认'}
     </span>
   }
   const { options, groupLabel } = optionsByPlatform[platformId]
   return <div className="focus-composer__modes" data-selection={choice ? 'single' : undefined}
     role="group" aria-label={groupLabel}>
+    {choice && <span className="workbench-mode-label">Gemini</span>}
     {options.map(({ id, label }) => {
       const mode = modes.find(item => item.id === id), active = mode?.active ?? null
       const title = pending === id ? (choice ? '正在同步 Gemini 网页模式' : '正在同步原网页的开关状态') :

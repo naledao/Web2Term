@@ -18,7 +18,7 @@ import { appendFileSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerMonitor, safeStorage, screen, shell, Tray, webContents } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerMonitor, safeStorage, screen, shell, Tray, webContents } from 'electron'
 import { APP_NAME, configureAppIdentity, installedWorkspacePath, portableWorkspace, workspacePath } from './app-identity'
 import { acquireWorkspaceLock, INSTALLED_WORKSPACE_LOCK, markPortableWorkspaceInitialized } from './portable-workspace'
 import { confirmPortableUpdateStartup, requestPortableRestart } from './portable-update'
@@ -133,8 +133,9 @@ import { applyChatPartitionProxy, clearPlatformAccountPartition, listPlatformAcc
 import { ACCOUNT_PLATFORMS, DEFAULT_PLATFORM_ACCOUNT_ID, isPlatformAccountId, supportsPlatformAccounts } from '../shared/platform-accounts'
 import type { AccountPlatformId } from '../shared/platform-accounts'
 import { ConversationStore } from './db'
+import { DEFAULT_APPEARANCE, defaultPalette, isAppearance, paletteTheme, readAppearance, type Appearance, type WindowAppearance } from '../shared/appearance'
 import { readStartupTheme } from './startup-theme'
-import { workspaceProjectDraft, workspaceSessionOptions } from './workspace-projects'
+import { workspaceDirectory, workspaceProjectDraft, workspaceSessionOptions } from './workspace-projects'
 import { rebaseProjectDirectory } from './portable-paths'
 import { EMPTY_SSH_STATE, SessionRuntime } from './session-runtime'
 import { installAppLog, installNetLog } from './app-log'
@@ -256,7 +257,7 @@ let qqMail: QqMailService | null = null
 let web2termConnection: Web2termConnection | null = null
 let windowsAgent: WindowsAgent | null = null
 let localMachineId = ''
-let settings: AppSettings = { ...DEFAULT_COMPUTER_USE_PREFERENCES, theme: 'light', backendUrl: DEFAULT_BACKEND_URL, forceDefaultBackendUrl: true, softwareProxy: DEFAULT_SOFTWARE_PROXY, embedProxy: {}, sshProxy: '', updateProxy: '', userAvatarDataUrl: '', userAvatarSourceDataUrl: '', userAvatarPositionX: 50, userAvatarPositionY: 50, userAvatarScale: 1, defaultPlatformId: DEFAULT_PLATFORM_ID, defaultChatView: DEFAULT_CHAT_VIEW, loadAllSessionPagesOnStartup: false }
+let settings: AppSettings = { ...DEFAULT_COMPUTER_USE_PREFERENCES, appearance: DEFAULT_APPEARANCE, theme: 'light', backendUrl: DEFAULT_BACKEND_URL, forceDefaultBackendUrl: true, softwareProxy: DEFAULT_SOFTWARE_PROXY, embedProxy: {}, sshProxy: '', updateProxy: '', userAvatarDataUrl: '', userAvatarSourceDataUrl: '', userAvatarPositionX: 50, userAvatarPositionY: 50, userAvatarScale: 1, defaultPlatformId: DEFAULT_PLATFORM_ID, defaultChatView: DEFAULT_CHAT_VIEW, loadAllSessionPagesOnStartup: false }
 const runtimes = new Map<string, SessionRuntime>()
 const notificationActivations = new NotificationActivationRouter(notificationProtocol(app.isPackaged),
   target => runtimes.get(target.sessionId)?.focusNotification(target) ?? false,
@@ -871,22 +872,36 @@ function readEmbedProxies(store: {
   return proxies
 }
 
-async function applyEmbedProxy(proxies: Record<string, string>): Promise<void> {
+function recordProxyResult(key: string, failure?: string): void {
+  const proxyFailures = { ...settings.proxyFailures }
+  if (failure) proxyFailures[key] = failure
+  else delete proxyFailures[key]
+  settings = { ...settings, proxyFailures }
+}
+
+async function applyEmbedProxy(proxies: Record<string, string>, changed?: Record<string, string>): Promise<void> {
   for (const platform of CHAT_PLATFORMS) {
+    if (changed && !(platform.id in changed)) continue
+    const failures: string[] = []
     const proxy = proxies[platform.id] ?? ''
     const platformId = platform.id
     const partitions = supportsPlatformAccounts(platformId) && store
       ? listPlatformAccounts(store, platformId).map(account => platformForAccount(platformId, account.id).partition) : [platform.partition]
     for (const partition of partitions) {
       try { await applyChatPartitionProxy(partition, proxy) }
-      catch (error) { console.warn(`[settings] failed to apply embed proxy to ${platform.id}:`, (error as Error).message) }
+      catch (error) {
+        const reason = error instanceof Error ? error.message : String(error)
+        failures.push(`${partition}：${reason}`)
+        console.warn(`[settings] failed to apply embed proxy to ${platform.id}:`, reason)
+      }
     }
+    recordProxyResult(platformId, failures.join('；'))
   }
 }
 
 function managerTitleBarOverlay(theme: AppTheme): Electron.TitleBarOverlay {
   return {
-    height: 32,
+    height: 52,
     // Let the CSS title bar and modal backdrops paint beneath the native buttons.
     color: '#00000000',
     symbolColor: theme === 'dark' ? '#e6edf6' : '#354156'
@@ -913,7 +928,8 @@ function managerTitleBarOverlay(theme: AppTheme): Electron.TitleBarOverlay {
  * script is for — see `ChatGptEmbed.setTheme`.
  */
 function applyAppTheme(theme: AppTheme): void {
-  nativeTheme.themeSource = theme
+  const source = settings.appearance.palette === 'system' ? 'system' : theme
+  if (nativeTheme.themeSource !== source) nativeTheme.themeSource = source
   if (splashWindow && !splashWindow.isDestroyed()) {
     splashWindow.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#0b0e14' : '#ffffff')
   }
@@ -928,6 +944,33 @@ function applyAppTheme(theme: AppTheme): void {
 
   for (const runtime of runtimes.values()) runtime.setTheme(theme)
   for (const view of nacosViews.values()) view.setTheme(theme)
+}
+
+function resolveTheme(appearance: Appearance): AppTheme {
+  if (appearance.palette !== 'system') return paletteTheme(appearance.palette)
+  // An explicitly forced theme also changes shouldUseDarkColors. Release it first.
+  if (nativeTheme.themeSource !== 'system') nativeTheme.themeSource = 'system'
+  return nativeTheme.shouldUseDarkColors ? 'dark' : 'light'
+}
+
+// Only send resolved window preferences, not the full settings, to the administration renderer.
+function windowAppearance(): WindowAppearance {
+  const { palette, largeText, reduceTransparency } = settings.appearance
+  return { palette: palette === 'system' ? defaultPalette(settings.theme) : palette, largeText, reduceTransparency }
+}
+
+function syncAdminAppearance(): void {
+  if (adminWindow && !adminWindow.isDestroyed()) adminWindow.webContents.send(IpcChannels.appearanceChanged, windowAppearance())
+}
+
+function syncSystemTheme(): void {
+  if (settings.appearance.palette !== 'system' || nativeTheme.themeSource !== 'system') return
+  const theme = nativeTheme.shouldUseDarkColors ? 'dark' : 'light'
+  if (theme === settings.theme) return
+  settings = { ...settings, theme }
+  applyAppTheme(theme)
+  if (managerWindow && !managerWindow.isDestroyed()) managerWindow.webContents.send(IpcChannels.appearanceChanged, windowAppearance())
+  syncAdminAppearance()
 }
 
 function managedSessions(): ManagedSessionSummary[] {
@@ -986,6 +1029,36 @@ function persistWorkspaceState(): void {
   if (!store) return
   store.setSetting(SETTING_WORKSPACE_SESSION_ID, currentSessionId ?? '')
   store.setSetting(SETTING_WORKSPACE_OPEN_SSH_DIALOG, workspaceOpenSshDialog ? '1' : '0')
+}
+
+async function confirmRestart(unsaved: boolean): Promise<boolean> {
+  const pagesIdle = (await Promise.all([...runtimes.values()].map(runtime => runtime.loadedPagesIdle()))).every(Boolean)
+  if (quitting || !managerWindow || managerWindow.isDestroyed()) return false
+  const risks: string[] = []
+  if ([...runtimes.values()].some(runtime => runtime.hasPendingWork())) risks.push('仍有运行中或等待处理的任务。')
+  const portableZipBusy = ['checking', 'selecting', 'downloading'].includes(portableZipDownloader.getState().phase)
+  if (linuxAgentDownloader.busy || portableZipBusy || sshTransfers().some(item => item.status === 'uploading' || item.status === 'downloading')) {
+    risks.push('文件传输尚未完成。')
+  }
+  if (unsaved) risks.push('工作区有未保存的内容。')
+  if (adminWindow && !adminWindow.isDestroyed()) risks.push('请先保存修改并关闭管理后台。')
+  if (risks.length) {
+    dialog.showMessageBoxSync(managerWindow, { type: 'warning', buttons: ['稍后安装'], message: '暂缓重启', detail: risks.join('\n') })
+    return false
+  }
+  const choice = dialog.showMessageBoxSync(managerWindow, {
+    type: 'question',
+    buttons: ['稍后', '重启并安装'],
+    defaultId: 0,
+    cancelId: 0,
+    message: '保存工作区并重启 Web2Term？',
+    detail: (pagesIdle ? '' : '有网页无法确认空闲，可能仍有草稿、附件或回复。\n') +
+      '重启会断开终端连接。请先确认已保存网页、交互终端和其他编辑器中的内容。'
+  })
+  if (choice !== 1) return false
+  persistWorkspaceState()
+  for (const runtime of runtimes.values()) persistManagedSession(runtime)
+  return true
 }
 
 function showEmptyWorkspace(): boolean {
@@ -1335,7 +1408,6 @@ function createTray(): void {
 
 let confirmingPortableExit = false
 let portableAdminClose: { promise: Promise<boolean>; cancel: () => void } | undefined
-let portableUpdateTimer: ReturnType<typeof setInterval> | undefined
 let portableUpdateClosingAdmin = false
 let portableUpdateDeferredAdmin: BrowserWindow | null = null
 
@@ -1354,30 +1426,18 @@ function portableExitWork(): string[] {
   return affected
 }
 
-function waitForPortableUpdate(): void {
-  if (portableUpdateTimer) return
-  portableUpdateTimer = setInterval(() => {
-    if (quitting || getUpdateStatus().phase !== 'waiting') {
-      clearInterval(portableUpdateTimer)
-      portableUpdateTimer = undefined
-      return
-    }
-    void restartForPortableUpdate()
-  }, 1000)
-  portableUpdateTimer.unref()
-}
-
 async function restartForPortableUpdate(): Promise<void> {
-  if (!applicationReady || portableImportBusy || confirmingPortableExit || portableUpdateClosingAdmin || portableExitWork().length) return
+  if (quitting || !applicationReady || portableImportBusy || confirmingPortableExit || portableUpdateClosingAdmin || portableExitWork().length) return
   if (adminWindow && !adminWindow.isDestroyed()) {
     if (portableUpdateDeferredAdmin === adminWindow) return
     const window = adminWindow
     portableUpdateClosingAdmin = true
     try {
-      if (!await closeAdminBeforePortableExit()) { portableUpdateDeferredAdmin = window; return }
+      if (!await closeAdminBeforePortableExit()) portableUpdateDeferredAdmin = window
     } finally { portableUpdateClosingAdmin = false }
+    // An editor may have changed while the admin window was closing. Wait for a fresh draft check.
+    return
   }
-  if (quitting || portableImportBusy || confirmingPortableExit || adminWindow || portableExitWork().length) return
   // Publish the request before quit. The launcher waits for a successful process exit.
   if (applyPortableUpdate()) app.quit()
 }
@@ -1550,8 +1610,11 @@ function openAdminWindow(): void {
   })
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', (event, url) => { if (url !== window.webContents.getURL()) event.preventDefault() })
-  if (rendererDevServerUrl) void window.loadURL(`${rendererDevServerUrl.replace(/\/$/u, '')}/admin.html?theme=${theme}`)
-  else void window.loadFile(join(__dirname, '../renderer/admin.html'), { query: { theme } })
+  const { palette, largeText, reduceTransparency } = windowAppearance()
+  const query = { theme, palette, largeText: String(largeText), reduceTransparency: String(reduceTransparency) }
+  window.webContents.on('did-finish-load', syncAdminAppearance)
+  if (rendererDevServerUrl) void window.loadURL(`${rendererDevServerUrl.replace(/\/$/u, '')}/admin.html?${new URLSearchParams(query)}`)
+  else void window.loadFile(join(__dirname, '../renderer/admin.html'), { query })
 }
 
 function registerIpcHandlers(): void {
@@ -1859,8 +1922,39 @@ function registerIpcHandlers(): void {
     runtime.bindPortableLocalDirectory(result.filePaths[0])
     return true
   })
+  ipcMain.handle(IpcChannels.workspaceProjectReveal, (event, id: unknown): void => {
+    if (!isManagerEvent(event) || !store) {
+      throw new Error('当前窗口无法在资源管理器中显示项目。')
+    }
+    const project = typeof id === 'string' ? store.listWorkspaceProjects().find(item => item.id === id) : null
+    if (!project) throw new Error('项目已不存在。')
+    const directory = workspaceDirectory(project.directory)
+    if (!directory) throw new Error('请先在“编辑项目”中选择本机目录。')
+    shell.showItemInFolder(directory)
+  })
   ipcMain.handle(IpcChannels.workspaceProjectRemove, (event, id: string): boolean => {
-    if (!fromManager(event) || !store || typeof id !== 'string') return false
+    if (!fromManager(event) || event.senderFrame !== event.sender.mainFrame || !store || typeof id !== 'string') return false
+    if (!managerWindow) return false
+    const project = store.listWorkspaceProjects().find(item => item.id === id)
+    if (!project) throw new Error('项目已不存在。')
+    const note = store.getWorkspaceProjectNote(id)
+    const links = store.projectNoteLinkCount(id)
+    if (note || links) {
+      const choice = dialog.showMessageBoxSync(managerWindow, {
+        type: 'warning',
+        message: `移除“${project.name}”的本地项目数据？`,
+        detail: [
+          note && '本地补充说明将被永久删除。',
+          links && `将移除 ${links} 个账号关联及待同步内容，已上传的账号副本会保留。`,
+          '工作区和磁盘上的项目文件会保留。'
+        ].filter(Boolean).join('\n'),
+        buttons: ['取消', '确认移除', ...(note ? ['复制说明并取消'] : [])],
+        defaultId: 0,
+        cancelId: 0
+      })
+      if (choice === 2 && note) clipboard.writeText(note)
+      if (choice !== 1) return false
+    }
     const removed = store.removeWorkspaceProject(id)
     for (const runtime of runtimes.values()) if (runtime.summary().projectId === id) runtime.setProjectId(null)
     broadcastWorkspaceProjects()
@@ -2008,14 +2102,37 @@ function registerIpcHandlers(): void {
     checkRemovable()
     await Promise.all([...runtimes.values()].map(item => item.assertAccountPageIdle(platformId, accountId)))
     checkRemovable()
-    const remaining = removePlatformAccount(store!, platformId, accountId)
-    scheduledTasks?.removePlatformAccount(platformId, accountId)
-    for (const item of runtimes.values()) item.releaseAccount(platformId, accountId)
+    if (!managerWindow || !store || !scheduledTasks) throw new Error('暂时无法核对账号的定时任务。')
+    const tasks = scheduledTasks.platformAccountTaskIds(platformId, accountId)
+    const accounts = listPlatformAccounts(store, platformId)
+    const account = accounts.find(item => item.id === accountId)!
+    if (tasks.length && dialog.showMessageBoxSync(managerWindow, {
+      type: 'warning',
+      message: `同时删除“${account.label}”的 ${tasks.length} 个定时任务？`,
+      detail: '删除账号后，这些任务及其执行记录无法恢复。',
+      buttons: ['取消', '删除账号和任务'],
+      defaultId: 0,
+      cancelId: 0
+    }) !== 1) return accounts
+    store.setSetting(`cleanup.platformAccount.${platformId}.${accountId}`, '1')
     try {
+      // Close writers before clearing the partition. Keep drafts and task records until cleanup succeeds.
+      for (const item of runtimes.values()) item.detachAccountPage(platformId, accountId)
       await clearPlatformAccountPartition(platformId, accountId)
-      if (portableWorkspace()) store?.setSetting(`portableHost:accountCleared:${platformId}:${accountId}`, '1')
+      // The caller may now be on the default account by design.
+      for (const item of runtimes.values()) item.assertAccountRemovableSync(platformId, accountId)
+      if (scheduledTasks.hasSendingPlatformAccount(platformId, accountId)) throw new Error('定时任务正在投递。')
+      if (JSON.stringify(tasks) !== JSON.stringify(scheduledTasks.platformAccountTaskIds(platformId, accountId))) {
+        throw new Error('定时任务已变化，请重新确认。')
+      }
+    } catch (error) {
+      broadcastPlatformAccounts(platformId)
+      throw new Error(`账号和计划已保留，本地登录数据可能已部分清理。请重试删除：${error instanceof Error ? error.message : String(error)}`)
     }
-    catch (error) { console.warn(`[${platformId}-accounts] failed to clear partition:`, error instanceof Error ? error.message : String(error)) }
+    scheduledTasks.removePlatformAccount(platformId, accountId)
+    for (const item of runtimes.values()) item.releaseAccount(platformId, accountId)
+    const remaining = removePlatformAccount(store, platformId, accountId)
+    if (portableWorkspace()) store.setSetting(`portableHost:accountCleared:${platformId}:${accountId}`, '1')
     broadcastPlatformAccounts(platformId)
     return remaining
   }))
@@ -2422,8 +2539,14 @@ function registerIpcHandlers(): void {
     }
     return runtime.backgroundTasks.stop(taskId)
   })
-  ipcMain.handle(IpcChannels.extraTerminalCreate, (event): { state: ExtraTerminalsState; id: string } | null =>
-    runtimeForEvent(event)?.extraTerminals.create() ?? null)
+  ipcMain.handle(IpcChannels.extraTerminalCreate, (event, sessionId: string, sshHostId: string | null): { state: ExtraTerminalsState; id: string } | null => {
+    const runtime = runtimeForEvent(event)
+    if (!runtime || runtime.id !== sessionId) return null
+    // Never redirect an in-flight manual request to a different host or the local shell.
+    const ssh = runtime.ssh.getState()
+    if (ssh.attached ? !ssh.hostId || ssh.hostId !== sshHostId || ssh.status !== 'connected' : sshHostId !== null) return null
+    return runtime.extraTerminals.create()
+  })
   ipcMain.handle(IpcChannels.extraTerminalInput, (event, id: string, text: string): void => {
     void runtimeForEvent(event)?.extraTerminals.input(String(id ?? ''), String(text ?? ''))
   })
@@ -2727,7 +2850,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IpcChannels.qqMailVerify, (event, draft: QqMailSettingsDraft) => requireQqMailClient(event).verify(draft))
   ipcMain.handle(IpcChannels.qqMailRecipientSave, (event, recipientEmail: unknown) => updateQqMail(event, service => service.saveRecipient(recipientEmail)))
   ipcMain.handle(IpcChannels.qqMailRecipientClear, event => updateQqMail(event, service => service.clearRecipient()))
-  ipcMain.handle(IpcChannels.settingsGet, (event): AppSettings => isManagerEvent(event) ? { ...settings } : { ...DEFAULT_COMPUTER_USE_PREFERENCES, theme: 'light', backendUrl: '', forceDefaultBackendUrl: true, softwareProxy: '', embedProxy: {}, sshProxy: '', updateProxy: '', userAvatarDataUrl: '', userAvatarSourceDataUrl: '', userAvatarPositionX: 50, userAvatarPositionY: 50, userAvatarScale: 1, defaultPlatformId: DEFAULT_PLATFORM_ID, defaultChatView: DEFAULT_CHAT_VIEW, loadAllSessionPagesOnStartup: false })
+  ipcMain.handle(IpcChannels.settingsGet, (event): AppSettings => isManagerEvent(event) ? { ...settings } : { ...DEFAULT_COMPUTER_USE_PREFERENCES, appearance: DEFAULT_APPEARANCE, theme: 'light', backendUrl: '', forceDefaultBackendUrl: true, softwareProxy: '', embedProxy: {}, sshProxy: '', updateProxy: '', userAvatarDataUrl: '', userAvatarSourceDataUrl: '', userAvatarPositionX: 50, userAvatarPositionY: 50, userAvatarScale: 1, defaultPlatformId: DEFAULT_PLATFORM_ID, defaultChatView: DEFAULT_CHAT_VIEW, loadAllSessionPagesOnStartup: false })
   const deniedReleaseNotes = { ok: false as const, source: '', message: '更新说明仅供主窗口访问。' }
   ipcMain.handle(IpcChannels.releaseNotesList, (event, request) => isManagerEvent(event) ? releaseNotes.list(request) : deniedReleaseNotes)
   ipcMain.handle(IpcChannels.releaseNotesDetail, (event, request) => isManagerEvent(event) ? releaseNotes.detail(request) : deniedReleaseNotes)
@@ -2772,6 +2895,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IpcChannels.settingsUpdate, async (event, patch: AppSettingsPatch): Promise<AppSettings> => {
     if (!isManagerEvent(event) || event.senderFrame !== event.sender.mainFrame || !store) return { ...settings }
     // Validate before applying any setting so an invalid URL cannot partly save a patch.
+    if (patch?.appearance !== undefined && !isAppearance(patch.appearance)) throw new Error('无效的外观设置。')
     const computerUsePatch = parseComputerUsePreferencesPatch(patch)
     const backendPatch = { backendUrl: patch?.backendUrl, forceDefaultBackendUrl: patch?.forceDefaultBackendUrl }
     const backendPlan = resolveBackendSettingsPatch(store, backendPatch)
@@ -2784,7 +2908,7 @@ function registerIpcHandlers(): void {
         const raw = patch.embedProxy[platform.id]
         if (typeof raw !== 'string') continue
         const proxy = normalizeConnectionProxy(raw, 'chromium')
-        if ((settings.embedProxy[platform.id] ?? '') !== proxy) pageProxyChanges[platform.id] = proxy
+        if ((settings.embedProxy[platform.id] ?? '') !== proxy || settings.proxyFailures?.[platform.id]) pageProxyChanges[platform.id] = proxy
       }
       if (Object.keys(pageProxyChanges).length && [...runtimes.values()].some(runtime => runtime.hasModelPageWork())) {
         throw new Error(MODEL_PROXY_TASK_MESSAGE)
@@ -2797,23 +2921,34 @@ function registerIpcHandlers(): void {
       desktopPresence?.reconnect()
       invalidateReleaseNotes()
     }
-    if (patch?.theme === 'light' || patch?.theme === 'dark') {
-      settings = { ...settings, theme: patch.theme }
-      store.setSetting(SETTING_THEME, patch.theme)
-      /*
-       * Applied here rather than only at the next page load: the user just flipped a switch,
-       * and a chat page that keeps its old colours until something reloads it reads as a
-       * broken setting. This reaches the open views; a view created later reads the theme
-       * from `settings()` in `ensureEmbed`.
-       */
-      applyAppTheme(patch.theme)
+    const nextAppearance = patch?.appearance ?? (patch?.theme === 'light' || patch?.theme === 'dark'
+      ? { ...settings.appearance, palette: defaultPalette(patch.theme) } : undefined)
+    if (nextAppearance) {
+      const { palette, reduceTransparency, largeText } = nextAppearance
+      const appearance = { palette, reduceTransparency, largeText }
+      const previousTheme = settings.theme
+      const previousSource = nativeTheme.themeSource
+      const theme = resolveTheme(appearance)
+      try {
+        store.setSettings({ [SETTING_THEME]: theme, 'appearance.palette': palette,
+          'appearance.reduceTransparency': reduceTransparency ? '1' : '0', 'appearance.largeText': largeText ? '1' : '0' })
+      } catch (error) {
+        nativeTheme.themeSource = previousSource
+        throw error
+      }
+      settings = { ...settings, theme, appearance }
+      if (theme !== previousTheme) applyAppTheme(theme)
+      else if (palette !== 'system' && nativeTheme.themeSource !== theme) nativeTheme.themeSource = theme
+      syncAdminAppearance()
     }
     if (Object.keys(pageProxyChanges).length) {
       const next = { ...settings.embedProxy, ...pageProxyChanges }
-      await applyEmbedProxy(next)
+      await applyEmbedProxy(next, pageProxyChanges)
       for (const [platformId, proxy] of Object.entries(pageProxyChanges)) store.setSetting(embedProxyKey(platformId), proxy)
       settings = { ...settings, embedProxy: next }
-      for (const runtime of runtimes.values()) runtime.reloadLoadedPage()
+      if (!Object.keys(pageProxyChanges).some(id => settings.proxyFailures?.[id])) {
+        for (const runtime of runtimes.values()) runtime.reloadLoadedPage()
+      }
     }
     if (sshProxy !== undefined) {
       settings = { ...settings, sshProxy }
@@ -2822,7 +2957,7 @@ function registerIpcHandlers(): void {
     if (updateProxy !== undefined) {
       settings = { ...settings, updateProxy }
       store.setSetting(SETTING_UPDATE_PROXY, updateProxy)
-      await applyUpdateProxy(updateProxy)
+      recordProxyResult('updateProxy', await applyUpdateProxy(updateProxy))
     }
     // Only a known platform id is stored; anything else keeps the current choice.
     const defaultPlatform = typeof patch?.defaultPlatformId === 'string' ? platformById(patch.defaultPlatformId) : null
@@ -2944,10 +3079,12 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IpcChannels.workspaceShowWeb2term, (event, options?: Web2termWorkspaceOptions): boolean =>
     canUseBackendAuth(event) ? showWeb2termWorkspace(options) : false)
 
-  ipcMain.handle(IpcChannels.updateGetState, (): UpdateStatus => getUpdateStatus())
-  ipcMain.handle(IpcChannels.updateCheck, (): Promise<UpdateStatus> => checkForUpdates())
-  ipcMain.handle(IpcChannels.updateDownload, (event): Promise<UpdateStatus> | UpdateStatus =>
-    isManagerEvent(event) ? downloadUpdate() : getUpdateStatus())
+  const requireUpdaterWindow = (event: IpcMainInvokeEvent): void => {
+    if (!isManagerEvent(event)) throw new Error('只有应用主窗口可以操作更新。')
+  }
+  ipcMain.handle(IpcChannels.updateGetState, (event): UpdateStatus => { requireUpdaterWindow(event); return getUpdateStatus() })
+  ipcMain.handle(IpcChannels.updateCheck, event => { requireUpdaterWindow(event); return checkForUpdates() })
+  ipcMain.handle(IpcChannels.updateDownload, event => { requireUpdaterWindow(event); return downloadUpdate() })
   ipcMain.handle(IpcChannels.linuxAgentDownloadGet, (event): LinuxAgentDownloadState | null =>
     isManagerEvent(event) ? linuxAgentDownloader.getState() : null)
   ipcMain.handle(IpcChannels.linuxAgentDownloadStart, async (event): Promise<LinuxAgentDownloadState | null> => {
@@ -2966,7 +3103,15 @@ function registerIpcHandlers(): void {
     const state = linuxAgentDownloader.getState()
     if (isManagerEvent(event) && state.phase === 'done' && state.path) shell.showItemInFolder(state.path)
   })
-  ipcMain.handle(IpcChannels.updateInstall, (): void => installUpdate())
+  ipcMain.handle(IpcChannels.updateInstall, async (event, unsaved: unknown): Promise<void> => {
+    requireUpdaterWindow(event)
+    if (portableWorkspace()) {
+      if (unsaved === false && getUpdateStatus().phase === 'waiting') await restartForPortableUpdate()
+      return
+    }
+    if (!await confirmRestart(unsaved !== false)) return
+    installUpdate()
+  })
   ipcMain.handle(IpcChannels.portableZipGet, event =>
     canDownloadPortableZip && isManagerEvent(event) ? portableZipDownloader.getState() : null)
   ipcMain.handle(IpcChannels.portableZipDownload, async event => {
@@ -3068,9 +3213,10 @@ async function initializeApplication(): Promise<void> {
     if (purged > 0) console.info(`[db] removed ${purged} non-conversation row(s)`)
 
     const backendSettings = saveBackendSettings(conversationStore)
+    const appearance = readAppearance(conversationStore, conversationStore.getSetting(SETTING_THEME) === 'dark' ? 'dark' : 'light')
     settings = {
       ...readComputerUsePreferences(conversationStore),
-      theme: conversationStore.getSetting(SETTING_THEME) === 'dark' ? 'dark' : 'light',
+      appearance, theme: resolveTheme(appearance),
       ...backendSettings,
       softwareProxy: readSoftwareProxy(conversationStore.getSetting(SETTING_SOFTWARE_PROXY)),
       embedProxy: readEmbedProxies(conversationStore),
@@ -3085,6 +3231,7 @@ async function initializeApplication(): Promise<void> {
       defaultChatView: readDefaultChatView(conversationStore.getSetting(SETTING_DEFAULT_CHAT_VIEW)),
       loadAllSessionPagesOnStartup: conversationStore.getSetting(SETTING_LOAD_ALL_SESSION_PAGES) === '1'
     }
+    nativeTheme.on('updated', syncSystemTheme)
     await applySoftwareProxy(settings.softwareProxy)
     if (quitting) return
     backendAuth = new BackendAuthService(conversationStore, {
@@ -3142,12 +3289,11 @@ async function initializeApplication(): Promise<void> {
     applyAppTheme(settings.theme)
     await applyEmbedProxy(settings.embedProxy)
     setUpdaterBroadcast((status) => {
-      if (status.phase === 'waiting') waitForPortableUpdate()
       if (managerWindow && !managerWindow.isDestroyed()) {
         managerWindow.webContents.send(IpcChannels.updateChanged, status)
       }
     })
-    await applyUpdateProxy(settings.updateProxy)
+    recordProxyResult('updateProxy', await applyUpdateProxy(settings.updateProxy))
     if (quitting) return
 
     registerIpcHandlers()
@@ -3228,7 +3374,8 @@ async function startApplication(): Promise<void> {
     }
   }
   if (quitting) return
-  settings = { ...settings, theme: readStartupTheme(join(workspacePath(), 'conversations.db')) }
+  settings = { ...settings, theme: readStartupTheme(join(workspacePath(), 'conversations.db'),
+    nativeTheme.shouldUseDarkColors ? 'dark' : 'light') }
   applyAppTheme(settings.theme)
   await createSplashWindow()
   if (quitting) return

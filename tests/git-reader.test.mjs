@@ -7,14 +7,14 @@ import { test } from 'node:test'
 import { Script } from 'node:vm'
 import ts from 'typescript'
 
-function load(relative, dependencies) {
+function load(relative, dependencies, platform = 'win32') {
   const exports = {}
   const source = readFileSync(new URL(relative, import.meta.url), 'utf8')
   const compiled = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
   }).outputText
   new Script(compiled).runInNewContext({
-    exports, Buffer, performance, Error,
+    exports, Buffer, performance, Error, TextDecoder, process: { platform },
     require(name) {
       assert.ok(name in dependencies, `unexpected dependency ${name}`)
       return dependencies[name]
@@ -192,4 +192,70 @@ test('request and stage diagnostics correlate without command text, paths, conte
   assert.equal(related.at(-1).backend, 'ssh')
   assert.equal(related.at(-1).files, 2)
   assert.doesNotMatch(JSON.stringify(diagnostics), /private@example|目录|中文|\/example|subject|must not/)
+})
+
+const initialBranch = '# branch.oid (initial)\0# branch.head main\0'
+test('an unborn branch reads the index even if the working copy has changed', async () => {
+  const backend = {
+    async runGit(_cwd, args) {
+      if (args[0] === 'status') return initialBranch
+      if (args[0] === 'show') {
+        assert.equal(args[1], ':first.txt')
+        return 'staged\n'
+      }
+      assert.equal(args[1], args[0] === 'diff' && args[1] === 'HEAD' ? (() => { throw new Error("unknown revision 'HEAD'") })() : '--cached')
+      if (args.includes('--numstat')) return '1\t0\tfirst.txt\0'
+      return 'diff --git a/first.txt b/first.txt\nnew file mode 100644\n--- /dev/null\n+++ b/first.txt\n@@ -0,0 +1 @@\n+staged\n'
+    },
+    async readWorkingFile() { return 'not staged\n' }
+  }
+  const stats = await readGitLog('/example', backend, 'stats')
+  assert.deepEqual(plain(stats.fileStats), [{ path: 'first.txt', additions: 1, deletions: 0 }])
+  const diff = await readGitDiff('/example', 'first.txt', backend)
+  assert.equal(diff.staged, true)
+  assert.equal(diff.newContent, 'staged\n')
+  assert.equal(diff.additions, 1)
+})
+
+test('untracked text, empty files, binary content and read errors stay distinct', async () => {
+  const read = readWorkingFile => readGitDiff('/example', 'new.txt', {
+    async runGit(_cwd, args) {
+      if (args[0] === 'status') return initialBranch
+      if (args[1] === 'HEAD') throw new Error("unknown revision 'HEAD'")
+      assert.equal(args[0], 'diff')
+      return ''
+    }, readWorkingFile
+  })
+  assert.equal((await read(async () => 'one\ntwo')).additions, 2)
+  assert.equal((await read(async () => '')).rawHunks.length, 0)
+  assert.equal((await read(async () => 'a\0b')).binary, true)
+  await assert.rejects(read(async () => { throw new Error('EACCES') }), /EACCES/)
+})
+
+test('a multibyte patch is bounded by bytes without interpreting a partial hunk', async () => {
+  const content = '中'.repeat(200000)
+  const diff = await readGitDiff('/example', 'example.txt', {
+    async runGit(_cwd, args) {
+      if (args[0] === 'status') return '# branch.oid abcdef\0'
+      if (args[0] === 'show') return 'old\n'
+      assert.equal(args[1], 'HEAD')
+      return '@@ -1 +1 @@\n-old\n+' + content + '\n+end\n'
+    }, async readWorkingFile() { return content }
+  })
+  assert.ok(Buffer.byteLength(diff.truncatedPreview) <= 512 * 1024)
+  assert.doesNotMatch(diff.truncatedPreview, /\uFFFD|\+end/)
+  assert.equal(diff.rawHunks.length, 0)
+  assert.equal(diff.newContent, '')
+})
+
+test('a missing repository and a failed baseline query are not an unborn branch', async () => {
+  const missing = await readGitLog('/example', {
+    async runGit() { throw new Error('not a git repository') }, readWorkingFile: neverRead
+  }, 'files')
+  assert.equal(missing.isRepo, false)
+  const stats = await readGitLog('/example', {
+    async runGit() { throw new Error('permission denied') }, readWorkingFile: neverRead
+  }, 'stats')
+  assert.match(stats.error, /permission denied/)
+  assert.equal(stats.fileStats, undefined)
 })

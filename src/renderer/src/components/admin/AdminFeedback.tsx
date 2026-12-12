@@ -3,6 +3,7 @@ import { ADMIN_FEEDBACK_STATUSES, ADMIN_NOTE_MAX_CHARS, ADMIN_QUERY_MAX_CHARS } 
 import type { AdminFeedbackItem, AdminFeedbackQuery } from '../../../../shared/admin'
 import { FEEDBACK_CATEGORIES, FEEDBACK_CATEGORY_LABELS, FEEDBACK_STATUS_LABELS } from '../../../../shared/feedback'
 import type { FeedbackCategory } from '../../../../shared/feedback'
+import AdminRefresh from './AdminRefresh'
 
 const PAGE_SIZE = 20
 const time = (value: number): string => new Date(value).toLocaleString('zh-CN', { hour12: false, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
@@ -71,7 +72,13 @@ export default function AdminFeedback({ preset }: { preset?: FeedbackPreset | nu
 
   const confirmDiscard = (): boolean => !dirty || window.confirm('当前反馈有未保存的修改，确定要放弃吗？')
   useEffect(() => {
-    if (!preset || !confirmDiscard()) return
+    if (!dirty) return
+    const warn = (event: BeforeUnloadEvent): void => { event.preventDefault(); event.returnValue = '' }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [dirty])
+  useEffect(() => {
+    if (!preset || (saving) || !confirmDiscard()) return
     if (preset.status !== undefined) setStatus(preset.status)
     const q = preset.q ?? ''
     setQueryDraft(q); setQuery(q); setCategory(''); setOffset(0); setSelectedId(null); setListNotice('')
@@ -123,7 +130,7 @@ export default function AdminFeedback({ preset }: { preset?: FeedbackPreset | nu
   return <section className="admin-page admin-feedback">
     <header className="admin-page__header">
       <div><h1>反馈管理</h1><p className="admin-muted">查看用户提交的反馈，更新处理状态并记录内部备注。备注仅管理员可见。</p></div>
-      <button type="button" className="admin-btn" disabled={loading} onClick={() => void load({ status, category, q: query, offset })}>{loading ? '加载中…' : '刷新'}</button>
+      <AdminRefresh loading={loading} onClick={() => void load({ status, category, q: query, offset })} />
     </header>
 
     <div className="admin-toolbar">
@@ -151,7 +158,7 @@ export default function AdminFeedback({ preset }: { preset?: FeedbackPreset | nu
         {listNotice ? <p className="admin-notice" role="status">{listNotice}</p> : null}
         {!page.items.length && !listError ? <p className="admin-empty" role="status">{loading ? '正在加载…' : '没有符合条件的反馈'}</p> : null}
         <ul>{page.items.map(item => <li key={item.id}>
-          <button type="button" className={item.id === selectedId ? 'is-selected' : ''} aria-current={item.id === selectedId ? 'true' : undefined}
+          <button type="button" disabled={saving} className={item.id === selectedId ? 'is-selected' : ''} aria-current={item.id === selectedId ? 'true' : undefined}
             onClick={() => { if (item.id !== selectedId && confirmDiscard()) setSelectedId(item.id) }}>
             <span className="admin-row__meta">
               <span className="admin-tag">{FEEDBACK_CATEGORY_LABELS[item.category]}</span>

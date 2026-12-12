@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { posix, win32 } from 'node:path'
 import { TERMINAL_NOTE_BYTE_LIMIT } from '../shared/account-terminal-notes'
 
@@ -35,4 +36,12 @@ export function normalizeTerminalNotesDirectory(scope: 'local' | 'ssh', director
   const normalized = win32.normalize(value)
   const root = win32.parse(normalized).root
   return (normalized === root ? root : normalized.replace(/[\\/]+$/, '')).toLowerCase()
+}
+
+export function projectAttachmentEnabled(projectId: string | null | undefined): boolean {
+  return Boolean(projectId)
+}
+
+export function projectNotesVersion(projectId: string, text: string): string {
+  return createHash('sha256').update(projectId).update('\0').update(text).digest('hex').slice(0, 24)
 }

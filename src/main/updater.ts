@@ -71,14 +71,17 @@ export function updaterSession(): Electron.Session {
   return session.fromPartition(UPDATER_PARTITION)
 }
 
-export async function applyUpdateProxy(proxy: string): Promise<void> {
+export async function applyUpdateProxy(proxy: string): Promise<string | undefined> {
   const updaterSession = session.fromPartition(UPDATER_PARTITION)
   try {
     if (proxy === "") await updaterSession.setProxy({ mode: "direct" })
     else await updaterSession.setProxy({ proxyRules: proxy })
     await updaterSession.closeAllConnections()
+    return undefined
   } catch (error) {
-    console.warn("[updater] failed to apply proxy:", (error as Error).message)
+    const reason = error instanceof Error ? error.message || error.name : String(error)
+    console.warn("[updater] failed to apply proxy:", reason)
+    return reason
   }
 }
 
@@ -156,7 +159,7 @@ async function checkManualUpdate(portable: boolean): Promise<UpdateStatus> {
         portableAsset = { name, url, size: asset.size, sha256 }
       }
       setStatus({ phase: "available", version: latestVersion, percent: 0, message: portable
-        ? portableWorkspace()?.launch ? "下载完成后会等待任务结束，再自动更新并重启。" : "退出旧版后，请将 Data 和 Projects 复制到解压后的新版目录。"
+        ? portableWorkspace()?.launch ? "请先保存编辑内容。下载完成后会等待任务结束，再自动更新并重启。" : "退出旧版后，请将 Data 和 Projects 复制到解压后的新版目录。"
         : "macOS 版本需下载 DMG 手动覆盖安装" })
     } else {
       setStatus({ phase: "idle", version: "", percent: 0, message: "已是最新版本" })
@@ -243,7 +246,7 @@ export async function downloadUpdate(): Promise<UpdateStatus> {
       partial = undefined
       if (workspace.launch && asset.sha256) {
         pendingPortableUpdate = { version: status.version, size: asset.size, sha256: asset.sha256 }
-        setStatus({ phase: "waiting", percent: 100, message: "已下载。待当前任务和文件传输结束后，将自动更新并重启。" })
+        setStatus({ phase: "waiting", percent: 100, message: "已下载。请保存编辑内容并处理未发送的草稿。任务和传输结束、工作区无待保存内容后将自动更新并重启。" })
       } else {
         shell.showItemInFolder(target)
         setStatus({ phase: "idle", percent: 0, message: "便携包已下载。退出旧版后，请将 Data 和 Projects 复制到解压后的新版目录。" })

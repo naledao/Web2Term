@@ -44,22 +44,61 @@ const notes = load('../src/main/terminal-notes.ts', {
 const { TerminalNoteSync } = load('../src/main/terminal-note-sync.ts', { '../shared/types': types })
 const { ConversationStore } = load('../src/main/db.ts', {
   '../shared/focus-chat': load('../src/shared/focus-chat.ts'),
+  '../shared/focus-review': load('../src/shared/focus-review.ts'),
+  '../shared/platform-accounts': load('../src/shared/platform-accounts.ts'),
   './context-usage-store': load('../src/main/context-usage-store.ts', { '../shared/context-usage': load('../src/shared/context-usage.ts') }),
-  './scheduled-task-store': load('../src/main/scheduled-task-store.ts'),
+  './scheduled-task-store': load('../src/main/scheduled-task-store.ts', {
+    '../shared/focus-chat': load('../src/shared/focus-chat.ts')
+  }),
   './computer-action-storage': load('../src/main/computer-action-storage.ts'),
   './computer-recovery': load('../src/main/computer-recovery.ts', { '../shared/autonomous-task': load('../src/shared/autonomous-task.ts') }),
   '../shared/computer-actions': load('../src/shared/computer-actions.ts'),
   '../shared/autonomous-task': autonomousTasks,
   electron: { nativeImage: {} }, '../shared/types': types,
+  '../shared/background-tasks': tasks,
   '../shared/file-requests': files, './terminal-notes': notes,
   './execution-recovery': { recoverInterruptedExecutions: () => 0, interruptRunningCommands: () => 0 }
 })
 const { SessionRuntime } = load('../src/main/session-runtime.ts', {
   '../shared/focus-token-usage': {},
+  './conversation-compaction': {},
+  './compaction-page': {},
+  './focus-review': {},
+  '../shared/focus-review': {},
+  './platform-accounts': {},
+  './embed-permissions': {},
+  '../shared/platform-accounts': {},
+  './conversation-continuity': {},
+  '../shared/conversation-compaction': {},
   './scheduled-task-target': load('../src/main/scheduled-task-target.ts'),
   '../shared/scheduled-tasks': load('../src/shared/scheduled-tasks.ts'),
+  './scheduled-task-tools': {},
+  '../shared/computer-overlay': {},
+  '../shared/autonomous-task': autonomousTasks,
+  '../shared/focus-smart-ui': {},
+  '../shared/focus-file-links': {},
+  '../shared/focus-skills': {},
+  '../shared/context-usage': {},
+  '../shared/gemini-usage': {},
+  '../shared/ssh-directory': {},
+  '../shared/github': {},
+  '../shared/account-terminal-notes': {},
   './computer-recovery': {},
   './task-coordinator': {},
+  './conversation-tools': {},
+  './prompt-log': {},
+  '../shared/prompt-injection': {},
+  './mail-notifications': {},
+  '../shared/mail-notification': {},
+  './tool-prompt-reads': {},
+  '../shared/tool-prompts': {},
+  '../shared/conversation-tools': {},
+  './desktop-notifications': {},
+  './question-chat-send': {},
+  './ai-outbound-queue': {},
+  './github-cli': {},
+  './github-login-task': {},
+  './background-launch': {},
   './computer-use-tool': {},
   './task-progression': {},
     './task-background-wait': {},
@@ -69,6 +108,7 @@ const { SessionRuntime } = load('../src/main/session-runtime.ts', {
   '../shared/types': types, '../shared/platforms': platforms, '../shared/computer-use': computerUse, '../shared/deepseek-question': {},
   './file-access': {}, './commands': {}, './extra-terminals': {}, './background-tasks': {}, './background-task-results': {}, '../shared/background-tasks': {}, './db': {},
   './focus-chat': {}, './focus-attachments': {}, './focus-chat-log': {}, '../shared/focus-chat': {},
+  './project-rule-migration': {},
   './nacos-view': {}, './mysql-table-rows': {}, './mysql-ddl-export': {}, './redis-reader': {},
   './embed': {}, './environment': {}, './shell': {}, './ssh': {}, './web2term-shell': {}, './terminal-notes': notes
 })
@@ -126,7 +166,10 @@ test('new project chats inherit saved notes across directories, terminal modes a
       assert.equal(types.canEditTerminalNotes(instance.currentNotes()), true)
       instance.refreshTerminalNotesForOwner(source.currentNotes())
       assert.equal(prompts.length, platforms.CHAT_PLATFORMS.length)
-      for (const prompt of prompts) assert.ok(prompt.basePrompt.includes('统一使用中文回复'))
+      for (const [i, prompt] of prompts.entries()) {
+        assert.equal(prompt.basePrompt.includes('统一使用中文回复'), false)
+        if (types.fileReadingPlatform(platforms.CHAT_PLATFORMS[i].id)) assert.match(prompt.basePrompt, /read_project_notes/)
+      }
       assert.equal(instance.environment.workingDirectory, cwd)
     }
   }
@@ -161,7 +204,8 @@ test('project notes survive cwd changes; moving a chat switches prompts and reje
   assert.equal(types.terminalNotesOwnerKey(owner), types.terminalNotesOwnerKey(instance.currentNotes()))
   instance.applyTerminalNotes('说明 A2', owner)
   instance.setProjectId(second.id)
-  assert.equal(instance.environment.extraNotes, '说明 B')
+  assert.equal(instance.environment.extraNotes, '')
+  assert.match(instance.environment.projectNotesVersion ?? '', /^[a-f0-9]{24}$/)
   assert.throws(() => instance.applyTerminalNotes('过期保存', owner), /所属项目或工作目录已变化/)
   assert.equal(store.getWorkspaceProjectNote(first.id), '说明 A2')
   store.setDirectoryNote('local', 'desktop', terminal.cwd, '目录说明')
@@ -404,8 +448,8 @@ test('directory notes discovered after reconnect update project chats that were 
   store.setDirectoryNote('ssh', 'ssh-host', '/srv/resumed', '恢复目录的说明')
   ssh.instance.options.onTerminalNotesSaved = owner => offline.instance.refreshTerminalNotesForOwner(owner)
   ssh.instance.refreshDirectoryNotes()
-  assert.equal(offline.instance.environment.extraNotes, '恢复目录的说明')
-  assert.equal(ssh.instance.environment.extraNotes, '恢复目录的说明')
+  assert.equal(offline.instance.environment.extraNotes, '')
+  assert.equal(ssh.instance.environment.extraNotes, '')
   assert.equal(store.getWorkspaceProjectNote(project.id), '恢复目录的说明')
 }))
 

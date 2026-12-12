@@ -1,9 +1,10 @@
 import AppPopover from './components/AppPopover'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { requestUpdateInstall } from './update-drafts'
+import { clearImportedDrafts, noteDrafts } from './note-drafts'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactElement } from 'react'
 import type { AppInfo, AppSettings, AppSettingsPatch, ManagedSessionSummary, SshTransferTask, UpdateStatus, WorkspaceState, WorkspaceProject } from '../../shared/types'
 import type { PortableRecoveryItem } from '@shared/portable-workspace'
-import brandIcon from './assets/brand-icon.png'
 import WorkspaceNavigation from './components/WorkspaceNavigation'
 import WorkspaceProjectDialog from './components/WorkspaceProjectDialog'
 import App from './App'
@@ -20,6 +21,11 @@ import { useBackendAccount } from './components/account/useBackendAccount'
 import SettingsDialog from './components/settings/SettingsDialog'
 import type { SettingsSection } from './components/settings/SettingsRow'
 import { discardSessionFocusDrafts } from './focus-drafts'
+import { DEFAULT_APPEARANCE, defaultPalette } from '@shared/appearance'
+import AppearancePicker from './components/AppearancePicker'
+import { subscribeWithSnapshot } from './subscribe-with-snapshot'
+import { readLayout, sessionLayoutKey, type WorkspaceLayout } from './workspace-layout'
+import WorkspaceIcon from './components/WorkspaceIcon'
 import './assets/workspace-empty.css'
 import './assets/workspace-brand.css'
 import './assets/workspace-updates.css'
@@ -113,6 +119,19 @@ export default function WorkspaceApp(): ReactElement {
   const [loginRequest, setLoginRequest] = useState<{ origin: LoginOrigin; trigger: HTMLElement | null; email?: string } | null>(null)
   const [logoutRequest, setLogoutRequest] = useState<{ origin: 'workspace' | 'settings'; trigger: HTMLElement | null } | null>(null)
   const theme = settings?.theme ?? 'light'
+  useEffect(() => window.api.onTerminalNotesAccountChanged(clearImportedDrafts), [])
+  const appearance = settings?.appearance ?? DEFAULT_APPEARANCE
+  const palette = appearance.palette === 'system' ? defaultPalette(theme) : appearance.palette
+  const [appearanceOpen, setAppearanceOpen] = useState<'layout' | 'palette' | null>(null)
+  const [layouts, setLayouts] = useState<Record<string, WorkspaceLayout>>({})
+  const layout = useMemo(() => workspace.sessionId ? layouts[workspace.sessionId] ?? readLayout(workspace.sessionId) : 'split',
+    [layouts, workspace.sessionId])
+  const selectLayout = (next: WorkspaceLayout): void => {
+    const id = workspace.sessionId
+    if (!id) return
+    setLayouts(previous => ({ ...previous, [id]: next }))
+    try { localStorage.setItem(sessionLayoutKey('layout.workspace', id), next) } catch { /* Keep the in-memory selection. */ }
+  }
 
   const refreshSettings = useCallback((): void => {
     const request = settingsQueue.current.then(async () => {
@@ -133,6 +152,7 @@ export default function WorkspaceApp(): ReactElement {
     return request
   }, [])
   useEffect(refreshSettings, [refreshSettings, auth?.status, auth?.backendUrl, auth?.expiresAt])
+  useEffect(() => window.api.onAppearanceChanged(refreshSettings), [refreshSettings])
 
   const openSettings = useCallback((section?: SettingsSection, trigger?: HTMLElement | null): void => {
     window.api.setEmbedVisible(false)
@@ -163,7 +183,7 @@ export default function WorkspaceApp(): ReactElement {
   const [updateNotice, setUpdateNotice] = useState<{ version: string } | null>(null)
   const updateNoticeAnchor = useRef<HTMLSpanElement>(null)
   const [updateDownloading, setUpdateDownloading] = useState(false)
-  const [updateLive, setUpdateLive] = useState<Pick<UpdateStatus, 'phase' | 'percent' | 'message' | 'portableAutomatic'>>({ phase: 'idle', percent: 0, message: '' })
+  const [updateLive, setUpdateLive] = useState<UpdateStatus>({ phase: 'idle', percent: 0, version: '', message: '' })
   const portable = appInfo?.distribution === 'portable'
   const [portableCanImport, setPortableCanImport] = useState(false)
   const [portableRecovery, setPortableRecovery] = useState<PortableRecoveryItem[]>([])
@@ -208,7 +228,10 @@ export default function WorkspaceApp(): ReactElement {
   /** Drag the sidebar's right edge to resize it. */
   const startNavResize = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>): void => {
+      if (event.button !== 0) return
       event.preventDefault()
+      const handle = event.currentTarget
+      handle.setPointerCapture(event.pointerId)
       const startX = event.clientX
       const startWidth = navWidth
       const onMove = (moveEvent: PointerEvent): void => {
@@ -216,28 +239,21 @@ export default function WorkspaceApp(): ReactElement {
         const max = Math.max(NAV_MIN_WIDTH, Math.min(NAV_MAX_WIDTH, window.innerWidth - 520))
         setNavWidth(Math.min(Math.max(next, NAV_MIN_WIDTH), max))
       }
-      const onUp = (): void => {
-        window.removeEventListener('pointermove', onMove)
-        window.removeEventListener('pointerup', onUp)
-      }
-      window.addEventListener('pointermove', onMove)
-      window.addEventListener('pointerup', onUp)
+      handle.addEventListener('pointermove', onMove)
+      handle.addEventListener('lostpointercapture', () => handle.removeEventListener('pointermove', onMove), { once: true })
     },
     [navWidth]
   )
 
   useEffect(() => {
     let navigationCurrent = true
-    let sessionsPushed = false
-    let projectsPushed = false
-    const offSessions = window.api.onManagedSessionsChanged(items => { sessionsPushed = true; if (navigationCurrent) setSessions(items) })
-    const offProjects = window.api.onWorkspaceProjectsChanged(items => { projectsPushed = true; if (navigationCurrent) setProjects(items) })
-    void window.api.getWorkspaceState().then(setWorkspace)
-    void window.api.listManagedSessions().then(items => { if (navigationCurrent && !sessionsPushed) setSessions(items) })
-      .catch(() => { if (navigationCurrent) setNavigationError('读取对话失败，请重新打开应用。') })
-    void window.api.listWorkspaceProjects().then(items => { if (navigationCurrent && !projectsPushed) setProjects(items) })
-      .catch(() => { if (navigationCurrent) setNavigationError('读取项目失败，请重新打开应用。') })
-    void window.api.getSshTransfers().then(setTransfers)
+    const offSessions = subscribeWithSnapshot(window.api.listManagedSessions, window.api.onManagedSessionsChanged, setSessions,
+      () => setNavigationError('读取对话失败，请重新打开应用。'))
+    const offProjects = subscribeWithSnapshot(window.api.listWorkspaceProjects, window.api.onWorkspaceProjectsChanged, setProjects,
+      () => setNavigationError('读取项目失败，请重新打开应用。'))
+    const offWorkspace = subscribeWithSnapshot(window.api.getWorkspaceState, window.api.onWorkspaceChanged, setWorkspace,
+      () => setNavigationError('读取工作区失败，请重新打开应用。'))
+    const offTransfers = subscribeWithSnapshot(window.api.getSshTransfers, window.api.onSshTransfersChanged, setTransfers)
     void window.api.getAppInfo().then(info => {
       if (!navigationCurrent) return
       setAppInfo(info)
@@ -248,8 +264,6 @@ export default function WorkspaceApp(): ReactElement {
         }
       }).catch(() => {})
     }).catch(() => {})
-    const offWorkspace = window.api.onWorkspaceChanged(setWorkspace)
-    const offTransfers = window.api.onSshTransfersChanged(setTransfers)
     return () => {
       navigationCurrent = false
       offWorkspace()
@@ -261,17 +275,26 @@ export default function WorkspaceApp(): ReactElement {
 
 
   useEffect(() => {
+    let pushed = false
     const notice = (status: UpdateStatus): void => {
       setUpdateLive(status)
+      if (status.phase === 'idle') setUpdateNotice(null)
       if (status.phase !== 'available' || !status.version) return
       if (noticedVersion.current === status.version) return
       noticedVersion.current = status.version
       setUpdateNotice({ version: status.version })
     }
-    void window.api.getUpdateStatus().then(notice)
-    const off = window.api.onUpdateChanged(notice)
+    const off = window.api.onUpdateChanged(status => { pushed = true; notice(status) })
+    void window.api.getUpdateStatus().then(status => { if (!pushed) notice(status) })
     return off
   }, [])
+
+  useEffect(() => {
+    if (!updateLive.portableAutomatic || updateLive.phase !== 'waiting') return
+    // Recheck drafts in their owning window every time the launcher may restart the app.
+    const timer = window.setInterval(() => { void requestUpdateInstall().catch(() => {}) }, 1000)
+    return () => window.clearInterval(timer)
+  }, [updateLive.portableAutomatic, updateLive.phase])
 
   useEffect(() => {
     if (!portable || sessions.length || projects.length) {
@@ -289,7 +312,15 @@ export default function WorkspaceApp(): ReactElement {
     if (deletingId !== null) return
     setDeletingId(item.id)
     try {
-      if (await window.api.destroyManagedSession(item.id)) discardSessionFocusDrafts(item.id)
+      if (await window.api.destroyManagedSession(item.id)) {
+        discardSessionFocusDrafts(item.id)
+        try { localStorage.removeItem(sessionLayoutKey('layout.workspace', item.id)) } catch { /* Storage unavailable. */ }
+        setLayouts(previous => {
+          const next = { ...previous }
+          delete next[item.id]
+          return next
+        })
+      }
       setPendingDelete(null)
     } finally {
       setDeletingId(null)
@@ -330,10 +361,10 @@ export default function WorkspaceApp(): ReactElement {
     // For SSH the main process opens the connect dialog for us (createSession passes
     // openSshDialog = kind === 'ssh'), so there is nothing else to do here.
     try {
-      if (!await window.api.createManagedSession(kind, newSessionProjectId)) throw new Error('无法创建对话，请重试。')
+      if (!await window.api.createManagedSession(kind, newSessionProjectId)) throw new Error('无法创建工作区，请重试。')
       setNewSessionOpen(false)
     } catch (cause) {
-      setNavigationError(cause instanceof Error ? cause.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') : '创建对话失败，请重试。')
+      setNavigationError(cause instanceof Error ? cause.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') : '创建工作区失败，请重试。')
     } finally { creatingRef.current = false; setCreating(false) }
   }
 
@@ -386,16 +417,28 @@ export default function WorkspaceApp(): ReactElement {
     try {
       if (!await window.api.moveManagedSession(movingSession.id, moveTarget || null)) throw new Error('对话已关闭。')
       setMovingSession(null)
-    } catch (cause) { setNavigationError(cause instanceof Error ? cause.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') : '移动对话失败。') }
+    } catch (cause) { setNavigationError(cause instanceof Error ? cause.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') : '移动工作区失败。') }
     finally { setProjectBusy(false) }
   }
 
+  const removalKey = pendingProjectDelete ? JSON.stringify(['project', pendingProjectDelete.id]) : ''
+  const orphanDraft = removalKey && !sessions.some(item => item.projectId === pendingProjectDelete?.id)
+    ? noteDrafts.get(removalKey) : undefined
   const removeProject = async (): Promise<void> => {
     if (!pendingProjectDelete || projectBusy) return
+    if (removalKey && noteDrafts.get(removalKey) !== orphanDraft) {
+      setNavigationError('该项目有未保存的补充说明，请先保存或撤销草稿。')
+      return
+    }
     setProjectBusy(true)
     setNavigationError('')
-    try { await window.api.removeWorkspaceProject(pendingProjectDelete.id); setPendingProjectDelete(null) }
-    catch { setNavigationError('移除项目失败，请重试。') }
+    try {
+      if (orphanDraft?.text) await navigator.clipboard.writeText(orphanDraft.text)
+      if (removalKey && noteDrafts.get(removalKey) !== orphanDraft) throw new Error('草稿已变化，请重新确认。')
+      const removed = await window.api.removeWorkspaceProject(pendingProjectDelete.id)
+      if (removed && orphanDraft && noteDrafts.get(removalKey) === orphanDraft) noteDrafts.delete(removalKey)
+      setPendingProjectDelete(null)
+    } catch (cause) { setNavigationError(cause instanceof Error ? cause.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') : '移除项目失败，请重试。') }
     finally { setProjectBusy(false) }
   }
 
@@ -403,22 +446,19 @@ export default function WorkspaceApp(): ReactElement {
     if (updateDownloading) return
     setUpdateDownloading(true)
     try {
-      if (portable && updateLive.phase === 'error' && (await window.api.checkForUpdates()).phase !== 'available') return
       const result = await window.api.downloadUpdate()
       if (result.portable && (result.phase === 'idle' || result.phase === 'waiting')) setUpdateNotice(null)
     } catch {
-      setUpdateLive({ phase: 'error', percent: 0, message: '更新操作未完成，请重试。' })
+      setUpdateLive(previous => ({ ...previous, phase: 'error', percent: 0, message: '更新操作未完成，请重试。' }))
     } finally {
       setUpdateDownloading(false)
     }
   }
 
-  const installUpdate = (): void => {
-    void window.api.installUpdate()
-  }
+  const updateFailed = updateLive.phase === 'error'
 
   // Sidebar confirmations and the corner update notice leave the chat and tool windows usable.
-  const workspaceModalOpen = transfersOpen || newSessionOpen || web2termDeviceDialogOpen
+  const workspaceModalOpen = appearanceOpen !== null || transfersOpen || newSessionOpen || web2termDeviceDialogOpen
     || projectEditor !== null || movingSession !== null || releaseNotesOpen || feedbackOpen
     || settingsOpen || loginRequest !== null || logoutRequest !== null || accountMenuOpen || portableRecovery.length > 0
   const newSessionProject = projects.find(project => project.id === newSessionProjectId)
@@ -440,37 +480,49 @@ export default function WorkspaceApp(): ReactElement {
     onOpenSettings={section => { setLoginRequest(null); openSettings(section, loginRequest.trigger) }} /> : null
   const logoutDialog = logoutRequest ? <LogoutDialog container={workspaceRoot}
     returnFocus={() => dialogReturn(logoutRequest)} onClose={() => setLogoutRequest(null)} /> : null
+  const transferControls = <>
+    <button type="button" className="workspace__transfer-button" onClick={() => { window.api.setEmbedVisible(false); setTransfersOpen(true) }}
+      title="查看所有会话的上传和下载任务">
+      {activeTransfers.length > 0 ? <span className="dot dot--busy" /> : null}
+      <span className="workspace__transfer-title">传输任务</span>
+      {transfers.length > 0 && <span className="workspace__transfer-summary">
+        {activeTransfers.length > 0
+          ? `${activeTransfers.length} 个进行中${activeTotal > 0 ? ` · ${activePercent}%` : ''}`
+          : `${transfers.length} 个任务`}
+      </span>}
+    </button>
+    {appVersion ? <span className="workspace__version" title="应用版本号">v{appVersion}</span> : null}
+  </>
 
   return (
     <ToolWindowsProvider sessionIds={sessions.map((item) => item.id)}>
-    <div ref={workspaceRoot} className={'workspace workspace--titlebar' + (navCollapsed ? ' workspace--nav-collapsed' : '')} data-theme={theme} style={{ '--nav-width': `${navWidth}px` } as CSSProperties}>
+    <div ref={workspaceRoot} className={'workspace workspace--titlebar' + (navCollapsed ? ' workspace--nav-collapsed' : '')}
+      data-theme={theme} data-palette={palette} data-layout={layout}
+      data-solid={appearance.reduceTransparency || undefined} data-large-text={appearance.largeText || undefined}
+      style={{ '--nav-width': `${navWidth}px` } as CSSProperties}>
       <header className="workspace__titlebar">
         <div className="workspace__titlebar-content">
-          <span className="workspace__window-title"><img src={brandIcon} alt="" aria-hidden="true" />Web2Term</span>
-          {isAdmin ? <button type="button" className="workspace__release-notes-button workspace__admin-button" disabled={adminOpening}
-            title="打开管理后台" onClick={() => void openAdmin()}>管理后台</button> : null}
+          <span className="workspace__window-title">
+            <span className="workbench-brand-tile" aria-hidden="true" />
+            <span className="workspace__brand-wordmark"><Web2termWordmark key={palette} /></span>
+          </span>
+          <button type="button" className="workbench-nav-toggle" title={navCollapsed ? '展开侧栏' : '收起侧栏'}
+            aria-label="项目侧栏" aria-expanded={!navCollapsed} onClick={() => setNavCollapsed(value => !value)}><WorkspaceIcon name="PanelLeft" /></button>
+          {activeProject && <span className="workbench-project-name" title={activeProject.name}>{activeProject.name}</span>}
+          <strong className="workbench-session-title" title={activeSession?.title}>{activeSession?.title}</strong>
           <Feedback open={feedbackOpen} auth={auth} accountError={authError} onRetryAuth={refreshAuth}
             onOpenSettings={section => { setFeedbackOpen(false); openSettings(section) }}
             onOpen={() => { window.api.setEmbedVisible(false); setReleaseNotesOpen(false); setFeedbackOpen(true) }} onClose={() => setFeedbackOpen(false)} />
-          <ReleaseNotes open={releaseNotesOpen} theme={theme} appVersion={appVersion}
+          <ReleaseNotes open={releaseNotesOpen} palette={palette} appVersion={appVersion}
             onOpen={openReleaseNotes} onClose={() => setReleaseNotesOpen(false)} />
+          <AppearancePicker appearance={appearance} theme={theme} container={workspaceRoot}
+            layout={layout} session={!!workspace.sessionId} onLayout={selectLayout} open={appearanceOpen}
+            onOpen={open => { if (open) window.api.setEmbedVisible(false); setAppearanceOpen(open) }}
+            onSettings={trigger => openSettings('general', trigger)} save={saveSettings} />
         </div>
       </header>
       <nav ref={navigationRef} className="workspace__nav">
-        <div className="workspace__brand">
-          <span className="workspace__brand-mark" aria-hidden="true"><img src={brandIcon} alt="" /></span>
-          <span className="workspace__brand-text workspace__brand-wordmark"><Web2termWordmark /></span>
-          <button
-            type="button"
-            className="workspace__nav-collapse"
-            title={navCollapsed ? '展开左侧栏' : '折叠左侧栏'}
-            aria-label={navCollapsed ? '展开左侧栏' : '折叠左侧栏'}
-            onClick={() => setNavCollapsed((value) => !value)}
-          >
-            {navCollapsed ? '»' : '«'}
-          </button>
-        </div>
-        <WorkspaceNavigation sessions={sessions} projects={projects} activeId={workspace.sessionId} theme={theme} creating={creating}
+        <WorkspaceNavigation sessions={sessions} projects={projects} activeId={workspace.sessionId} container={workspaceRoot} creating={creating}
           newChatButton={newSessionButton} status={navigationError}
           onNewChat={requestNewChat} onNewProject={() => editProject(null)} onEditProject={editProject}
           onRemoveProject={(project, anchor) => { removeProjectTrigger.current = anchor; setNavigationError(''); setPendingProjectDelete(project) }}
@@ -504,9 +556,11 @@ export default function WorkspaceApp(): ReactElement {
             portableHistory={activeSession?.portableHistory}
             project={activeProject}
             theme={theme}
+            layout={layout}
+            transferControls={transferControls}
+            onLayout={selectLayout}
             settings={settings}
             accountStatus={auth?.status ?? null}
-            onOpenSettings={trigger => openSettings(undefined, trigger)}
             onOpenLogin={openLogin}
             onOpenWeb2termConnection={openWeb2termDeviceDialog}
             initialSshDialogOpen={workspace.openSshDialog}
@@ -519,11 +573,10 @@ export default function WorkspaceApp(): ReactElement {
             platformId={activeSession?.platformId}
           />
         ) : <div className="workspace-empty-state" role="region" aria-label="空白工作区">
-          <img className="workspace-empty-state__mark" src={brandIcon} alt="" aria-hidden="true" />
-          <h1>暂无对话</h1>
-          <p>新建聊天，或在项目中开始一个对话。</p>
+          <span className="workspace-empty-state__mark workbench-brand" aria-hidden="true" />
+          <h1>暂无工作区</h1>
           <div className="workspace-empty-state__actions">
-            <button type="button" disabled={creating} onClick={() => requestNewChat(null)}>新建聊天</button>
+            <button type="button" disabled={creating} onClick={() => requestNewChat(null)}>新建工作区</button>
             <button type="button" onClick={() => editProject(null)}>新建项目</button>
             {portableCanImport ? <button type="button" onClick={event => openSettings('updates', event.currentTarget)}>从本机安装版导入</button> : null}
           </div>
@@ -532,31 +585,13 @@ export default function WorkspaceApp(): ReactElement {
         </div>}
       </section>
 
-      <footer className="workspace__transferbar">
-        <button
-          type="button"
-          className="workspace__transfer-button"
-          onClick={() => setTransfersOpen(true)}
-          title="查看所有会话的上传和下载任务"
-        >
-          <span className={activeTransfers.length > 0 ? 'dot dot--busy' : 'dot'} />
-          <span className="workspace__transfer-title">传输任务</span>
-          <span className="workspace__transfer-summary">
-            {activeTransfers.length > 0
-              ? `${activeTransfers.length} 个进行中${activeTotal > 0 ? ` · ${activePercent}%` : ''}`
-              : transfers.length > 0
-                ? `${transfers.length} 个任务`
-                : '暂无任务'}
-          </span>
-        </button>
-        {appVersion ? <span className="workspace__version" title="应用版本号">v{appVersion}</span> : null}
-      </footer>
+      {!workspace.sessionId && <footer className="workspace__transferbar">{transferControls}</footer>}
 
       {transfersOpen ? (
         <AppPopover
           className="modal transfer-modal"
           aria-label="传输任务"
-         onClose={() => setTransfersOpen(false)}>
+          onClose={() => setTransfersOpen(false)}>
           <div className="transfer-modal__box">
             <div className="transfer-modal__head">
               <div className="transfer-modal__title">传输任务</div>
@@ -645,7 +680,7 @@ export default function WorkspaceApp(): ReactElement {
         }} /> : null}
       {movingSession ? <AppPopover className="modal workspace-project-dialog" aria-labelledby="workspace-move-heading" onClose={() => setMovingSession(null)} busy={projectBusy}>
         <form className="workspace-project-dialog__box" onSubmit={event => { event.preventDefault(); void moveSession() }}>
-          <div className="workspace-project-dialog__heading"><h2 id="workspace-move-heading">移动对话</h2>
+          <div className="workspace-project-dialog__heading"><h2 id="workspace-move-heading">移动工作区</h2>
             <button type="button" disabled={projectBusy} aria-label="关闭" onClick={() => setMovingSession(null)}>×</button></div>
           <label>归属项目<select autoFocus value={moveTarget} disabled={projectBusy} onChange={event => setMoveTarget(event.target.value)}>
             <option value="">本电脑（无项目）</option>{projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
@@ -657,7 +692,8 @@ export default function WorkspaceApp(): ReactElement {
       </AppPopover> : null}
       <ConfirmDialog open={pendingProjectDelete !== null} title={`移除项目“${pendingProjectDelete?.name ?? ''}”？`}
         anchor={removeProjectTrigger.current} containerRef={navigationRef}
-        description={navigationError || '项目中的对话会保留，并移到“本电脑”列表。'} icon="!" busy={projectBusy} confirmLabel="移除项目"
+        description={navigationError || (orphanDraft?.text ? '项目中还有未保存的说明。移除前将把草稿复制到剪贴板。' : '项目中的工作区会保留，并移到“本电脑”列表。')}
+        icon="!" busy={projectBusy} confirmLabel={orphanDraft?.text ? '复制草稿并移除' : '移除项目'}
         onCancel={() => setPendingProjectDelete(null)} onConfirm={() => void removeProject()} />
 
       {newSessionOpen ? (
@@ -685,22 +721,26 @@ export default function WorkspaceApp(): ReactElement {
       {logoutRequest?.origin === 'workspace' ? logoutDialog : null}
       <span ref={updateNoticeAnchor} className="workspace__update-anchor" aria-hidden="true" />
       <ConfirmDialog
-        open={updateNotice !== null}
+        open={updateNotice !== null && !(settingsOpen || updateLive.phase === 'checking')}
         anchor={updateNoticeAnchor.current}
-        title={updateLive.phase === 'downloaded' ? `新版本 v${updateNotice?.version ?? ''} 已下载` : `发现新版本 v${updateNotice?.version ?? ''}`}
+        title={updateFailed ? '更新未完成' : updateLive.phase === 'downloaded' ? `新版本 v${updateNotice?.version ?? ''} 已下载` : `发现新版本 v${updateNotice?.version ?? ''}`}
         description={updateLive.phase === 'downloading' ? `正在下载更新… ${updateLive.percent}%`
           : updateLive.phase === 'error' ? updateLive.message
-          : updateLive.portableAutomatic ? '下载完成后会等待任务结束，再自动更新并重启。'
+          : updateLive.portableAutomatic ? '请先保存编辑内容。下载完成后会等待任务结束，再自动更新并重启。'
           : portable ? '下载 ZIP 后完整退出旧版，将 Data 和 Projects 复制到解压后的新版目录。'
-          : updateLive.phase === 'downloaded' ? '下载完成，点击“重启并安装”即可升级，不会丢失当前会话。' : '新版本已可下载。下载完成后重启即可安装，不会打断当前任务。'}
+          : updateLive.phase === 'downloaded' ? '重启前请保存正在编辑的内容。' : '下载完成后可自行决定重启时间。'}
         icon="⬆"
-        confirmLabel={updateLive.phase === 'downloaded' ? '重启并安装' : updateLive.phase === 'downloading' ? '下载中…'
+        confirmLabel={updateFailed ? '更新与诊断' : updateLive.phase === 'downloaded' ? '重启并安装' : updateLive.phase === 'downloading' ? '下载中…'
           : updateLive.portableAutomatic ? '下载并更新' : portable ? '下载便携版' : '下载更新'}
         cancelLabel="稍后"
         busy={updateDownloading || updateLive.phase === 'downloading'}
         dismissOnBackdrop={false}
         dismissOnEscape={false}
-        onConfirm={() => { if (updateLive.phase === 'downloaded') installUpdate(); else void downloadUpdate() }}
+        onConfirm={() => {
+          if (updateFailed) { setUpdateNotice(null); openSettings('updates') }
+          else if (updateLive.phase === 'downloaded') void requestUpdateInstall()
+          else void downloadUpdate()
+        }}
         onCancel={() => setUpdateNotice(null)}
       />
       <ConfirmDialog

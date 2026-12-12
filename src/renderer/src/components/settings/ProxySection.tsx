@@ -16,7 +16,7 @@ const otherProxies = {
 } as const
 type OtherProxy = keyof typeof otherProxies
 const otherKeys = Object.keys(otherProxies) as OtherProxy[]
-const reloadWarning = '保存后会重新加载所有已打开的模型网页。'
+const reloadWarning = '代理全部应用成功后，将重新加载已打开的模型网页。'
 
 export default function ProxySection({ settings, save, report, taskRunning }: SectionProps & {
   taskRunning: boolean
@@ -32,7 +32,7 @@ export default function ProxySection({ settings, save, report, taskRunning }: Se
   const isWeb = (key: string): boolean => platformKeys.includes(key)
   const savedValue = (key: string): string => isWeb(key) ? settings.embedProxy[key] ?? '' : settings[key as OtherProxy]
   const dirty = Object.keys(drafts).some(key => drafts[key] !== savedValue(key)) || !!bulk?.trim()
-  const webChanges = platformKeys.filter(key => key in drafts && drafts[key] !== savedValue(key))
+  const webChanges = platformKeys.filter(key => key in drafts && (drafts[key] !== savedValue(key) || settings.proxyFailures?.[key]))
   useSettingsActivity(report, dirty, pending !== null)
 
   const persist = async (key: string, keys: string[]): Promise<void> => {
@@ -42,24 +42,30 @@ export default function ProxySection({ settings, save, report, taskRunning }: Se
     setFeedback(null)
     let errorKey = key
     try {
+      let result
       if (keys.every(isWeb)) {
         const embedProxy = Object.fromEntries(keys.map(platform => {
           errorKey = platform
           return [platform, normalizeConnectionProxy(drafts[platform], 'chromium')]
         }))
         errorKey = key
-        await save({ embedProxy })
+        result = await save({ embedProxy })
       } else {
         const value = key === 'softwareProxy' ? normalizeSoftwareProxy(drafts[key])
           : normalizeConnectionProxy(drafts[key], key === 'sshProxy' ? 'ssh' : 'chromium')
-        await save({ [key]: value })
+        result = await save({ [key]: value })
       }
       setDrafts(previous => {
         const next = { ...previous }
         for (const updated of keys) delete next[updated]
         return next
       })
-      setFeedback({ key, message: '已保存' })
+      const failed = keys.filter(id => result.proxyFailures?.[id])
+      if (!failed.length) {
+        setFeedback({ key, message: keys.every(isWeb) || key === 'updateProxy' ? '已保存并应用' : '已保存' })
+      } else if (key === 'all') {
+        setError({ key, message: `配置已保存，${failed.length} 个平台未完全生效。请查看对应账号的错误并重新应用。` })
+      }
       requestAnimationFrame(() => editButtons.current[keys[0]]?.focus())
     } catch (failure) {
       setError({ key: errorKey, message: settingsError(failure, '代理设置保存失败，请重试。') })
@@ -70,6 +76,7 @@ export default function ProxySection({ settings, save, report, taskRunning }: Se
   const render = (key: string, title: string, description: string): JSX.Element => {
     const original = savedValue(key)
     const editing = key in drafts
+    const failure = settings.proxyFailures?.[key]
     const edited = editing && drafts[key] !== original
     const rowError = error?.key === key ? error.message : ''
     const blocked = taskRunning && isWeb(key)
@@ -89,9 +96,10 @@ export default function ProxySection({ settings, save, report, taskRunning }: Se
           requestAnimationFrame(() => inputs.current[key]?.focus())
         }}>编辑</button> : null}
       </SettingsRow>
+      {failure && <p className="preferences-proxy__feedback preferences-error" role="alert">配置已保存，以下设置未生效：{failure}</p>}
       {editing ? <form className="preferences-proxy__edit" onSubmit={event => {
         event.preventDefault()
-        if (edited) void persist(key, [key])
+        if (edited || failure) void persist(key, [key])
       }}>
         <label htmlFor={`proxy-${key}`}>{title}代理地址</label>
         <input id={`proxy-${key}`} ref={element => { inputs.current[key] = element }} type="text" spellCheck={false}
@@ -107,8 +115,8 @@ export default function ProxySection({ settings, save, report, taskRunning }: Se
               setError(null)
               requestAnimationFrame(() => editButtons.current[key]?.focus())
             }}>还原</button>
-            <button type="submit" className="preferences-primary" disabled={!edited || pending !== null || blocked}
-              title={blocked ? MODEL_PROXY_TASK_MESSAGE : undefined}>{pending === key ? '保存中…' : '保存代理'}</button>
+            <button type="submit" className="preferences-primary" disabled={(!edited && !failure) || pending !== null || blocked}
+              title={blocked ? MODEL_PROXY_TASK_MESSAGE : undefined}>{pending === key ? '保存中…' : failure && !edited ? '重新应用' : '保存代理'}</button>
           </div>
         </div>
       </form> : null}

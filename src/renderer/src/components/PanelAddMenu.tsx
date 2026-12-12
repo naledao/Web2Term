@@ -8,12 +8,13 @@ import './PanelAddMenu.css'
 export type PanelAddItem = 'terminal' | 'background' | 'scheduled' | 'question' | 'github' | 'monitor'
 
 /** The + beside the right panel's tabs: opens a menu of tabs that can be added. */
-export default function PanelAddMenu({ containerRef, visible, open, questionChatAvailable, sshConnected, onOpenChange, onAdd }: {
+export default function PanelAddMenu({ containerRef, visible, open, questionChatAvailable, sshConnected, terminalBlock, onOpenChange, onAdd }: {
   containerRef: RefObject<HTMLElement | null>
   visible: boolean
   open: boolean
   questionChatAvailable: boolean
   sshConnected: boolean
+  terminalBlock: string
   onOpenChange: (open: boolean) => void
   onAdd: (item: PanelAddItem) => void
 }): JSX.Element {
@@ -33,14 +34,14 @@ export default function PanelAddMenu({ containerRef, visible, open, questionChat
         collisionBoundary={containerRef.current ?? undefined} className="terminal-actions__positioner">
         <Popover.Popup className="terminal-actions__popup panel-add__popup">
           <Popover.Title className="terminal-actions__heading">新增页签</Popover.Title>
-          <button type="button" className="terminal-actions__item" onClick={() => {
+          <button type="button" className="terminal-actions__item" disabled={!!terminalBlock} title={terminalBlock || undefined} onClick={() => {
             onOpenChange(false)
             onAdd('terminal')
           }}>
             <span className="terminal-actions__icon">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="18" rx="3" /><path d="M7 9l3 3-3 3M13 15h4" /></svg>
             </span>
-            <span className="terminal-actions__label">终端</span>
+            <span className="terminal-actions__label">附加终端 · 仅手动</span>
           </button>
           {sshConnected ? <button type="button" className="terminal-actions__item" onClick={() => {
             onOpenChange(false)

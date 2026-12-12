@@ -268,7 +268,8 @@ export async function sendPageFiles(
   options: {
     caption?: string; allowNewConversation?: boolean; userText?: string; userSkills?: FocusToolSkill[]
     computerResult?: { path: string; generation: number; commandResult?: boolean }
-    dotResult?: { path: string; epoch: string; generation: number; messageId: string; computer?: boolean }
+    projectNotes?: { path: string; epoch: string; generation: number; reviewToken?: string }
+    dotResult?: { path: string; epoch: string; generation: number; messageId: string; computer?: boolean; projectNotes?: boolean; reviewToken?: string }
     beforeSubmit?: () => void; background?: boolean; allowPendingConversation?: boolean
     conversationIdAtPath?: (path: string) => string | null
   } = {}
@@ -485,6 +486,7 @@ export async function sendPageFiles(
     const fileInfo = attachments.map(({ fileName, mimeType, sizeBytes }) => ({ fileName, mimeType, sizeBytes }))
     const begin = options.dotResult
       ? await call('beginDotFileSend', token, fileInfo, options.dotResult)
+      : options.projectNotes ? await call('beginProjectNotesSend', token, fileInfo, options.projectNotes)
       : options.computerResult
         ? await call('beginComputerFileSend', token, fileInfo, options.computerResult)
         : options.userText !== undefined

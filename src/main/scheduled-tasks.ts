@@ -210,6 +210,9 @@ export class ScheduledTasks {
     }
     return false
   }
+  platformAccountTaskIds(platformId: AccountPlatformId, accountId: string): string[] {
+    return this.store.platformAccountTasks(platformId, accountId).map(task => task.id).sort()
+  }
   removePlatformAccount(platformId: AccountPlatformId, accountId: string): void {
     for (const task of this.store.platformAccountTasks(platformId, accountId)) {
       this.act(task.owner.sessionId, task.id, 'delete')

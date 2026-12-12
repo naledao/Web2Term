@@ -34,7 +34,7 @@ Windows 客户端还可在设备设置中开启“本机远程终端”，将这
 
 macOS 包目前使用 **ad-hoc 签名，没有 Developer ID 签名或 Apple 公证**。首次打开遇到开发者验证或“已损坏”提示时，按 [macOS 安装说明](build/macos-installation.md) 处理。当前发布工作流不提供 Intel Mac 或 Linux 桌面安装包；Linux 小工具是独立的设备端程序。
 
-Windows 安装版支持应用内更新。带启动器的便携版可在「设置 → 更新与诊断」点击「下载并更新」，下载验证后等待当前工作结束，再自动切换版本并重启。`Data/` 和 `Projects/` 继续使用原位置，新版启动检查失败时自动恢复旧程序和升级前的工作区。
+Windows 安装版支持应用内更新。带启动器的便携版可在「设置 → 更新与诊断」点击「下载并更新」。请保存编辑内容并处理未发送的草稿。下载验证通过、任务和传输结束且工作区无待保存内容后，便携版会自动切换版本并重启。`Data/` 和 `Projects/` 继续使用原位置，新版启动检查失败时自动恢复旧程序和升级前的工作区。
 
 从旧便携版首次升级到带启动器的版本时，下载 ZIP 并解压到新目录，完整退出旧版，将原来的 `Data/` 和已有的 `Projects/` 复制到新版 `Web2Term.exe` 同级，再双击打开。保留旧目录用于这次迁移的回退。macOS 检查到更新后在浏览器下载 DMG，退出应用后手动覆盖安装。Linux 小工具需替换二进制并重启其进程。
 
@@ -77,7 +77,10 @@ flowchart LR
 ### 项目、对话与视图
 
 - **项目分组**：创建、编辑和移除项目，将对话拖拽或移动到项目；移除项目后，对话保留并移到“本电脑”列表。项目目录用于新建本机会话，不会把 SSH／Web2Term 目录改成本机路径。
+  为项目设置本机目录后，点击侧栏项目名称旁的「…」并选择「在资源管理器中显示」（Mac 0.2.3 及以上为「在访达中显示」），即可定位项目文件夹。若目录已移动，请在「编辑项目」中重新选择。
 - **会话持久化**：保存对话名称、模型平台、账号绑定、对话地址、执行记录和远程设备绑定。切换模型保留当前终端及连接；任务执行中限制切换，避免把结果发到其他对话。
+- **Windows 工作台**可在标题栏切换 Orbit、Mist、Forge、Pulse 四套主题。「设置 → 通用」还可选择跟随系统外观、降低透明度或放大对话和终端文字。
+- **按会话保存布局**。在 Windows 标题栏选择左右分栏、上下分栏、代码审查或双终端。代码审查可在对话旁查看本机或 SSH 仓库的 Git 差异。双终端中的附加终端需手动创建，输出不会自动发送给模型。
 - **网页按需加载**。启动时默认按需加载，打开会话或符合投递条件的后台任务需要时才加载网页。可在侧栏的会话菜单为未选中的空闲会话选择「释放网页内存」，保留登录态、会话记录和终端连接。「设置 → 通用 → 启动 → 对话网页加载方式」可改为下次启动时全部加载。
 - **三种视图**：“专注对话”（默认视图）在本地界面组织消息、思考／检索过程、执行记录与工具调用卡片；“原始”显示模型网站；“会话摘要”查看本地保存的对话内容。可在 **设置 → 通用** 中修改默认平台和默认对话视图。
   在 ChatGPT「原始」视图中，先点击网页，再按 `Ctrl + Shift + S`（macOS 为 `⌘ + Shift + S`）展开或收起 ChatGPT 的会话侧栏。顶部工具栏会提示这个快捷键，窄窗口可悬停「原始」查看。
@@ -133,6 +136,8 @@ flowchart LR
    - 当当前账号额度紧张时，自动选择同平台下一个标为“有额度”的账号在后台生成交接文档并打开承接会话，将原账号尚未发出的输入草稿、已选技能和待发附件迁移到新账号，并在原工作区无缝切到新账号继续对话，历史中插入“已交接至「账号名」继续会话”提示。
 5. **审查 Git 提交**（[使用说明](docs/focus-git-review-design.md)）：
    - 在本机 Git 仓库的专注对话中选择技能并发送一个或多个提交 SHA。模型通过终端 `command` 只读查阅提交差异和相关代码，在当前对话逐条展示 P0–P3 发现。可展开报告中的文件行号查看对应提交的代码，证据不足的发现标为「待核实」。审查自动结束本轮，可以接着追问，发送「修复 F01」等明确指令后才修改代码。
+6. **迁移项目约束**（Windows）
+   - 为项目设置本机目录，保存或撤销正在编辑的补充说明。在本机会话中单独选择此技能，可直接发送，也可指定项目内的文档路径。模型会读取相关文档，客户端将选中的规则原文、文件名和行号写入项目补充说明。遇到标记为冲突的条款时，由你决定是否替换。
 
 Gemini 在会话压缩或跨账号交接后，以「任务」模式创建承接会话。
 
@@ -180,7 +185,9 @@ Computer Use 让模型在对话中发现和启动应用、查看真实窗口，�
 
 默认 SSH 终端使用独立的手动交互通道和模型执行通道，应用会尝试从交互终端提示符同步两边的目录。连接 SSH 后，右侧通过「+」新建的编号终端各有自己的 PTY，使用与固定终端相同的逐行输出和命令输入框。新建标签会继承创建时的工作目录，可双击目录或输入 `cd` 切换。
 
-连上 Linux 主机后，从「终端操作」或右侧「＋」打开 **SSH 任务管理器**，即可查看 CPU、内存、每张 GPU 的利用率和显存占用，以及最近 60 秒的变化趋势。默认每 2 秒刷新，可选 1、2、5 秒。暂停、切走页签、折叠侧栏或关闭时停止采集。
+**Windows 版会核对 SSH 主机指纹**。如果本机尚未保存该主机的指纹，或主机密钥已变化，自动连接会暂停。请手动重连，通过独立的可信渠道向管理员核对 SHA-256 指纹，确认一致后再继续。便携版在每台电脑上分别保存指纹，换机后需要重新核对。
+
+在 Windows 或 Mac（0.2.1 起）上通过 SSH 连接 Linux 主机后，从主终端的「终端操作」或工具面板的「＋」菜单选择 **任务管理器**，即可查看 CPU、内存、每张 GPU 的利用率和显存占用，以及最近 60 秒的变化趋势。默认每 2 秒刷新，可选 1、2、5 秒。暂停、切走页签、折叠侧栏或关闭时停止采集。
 
 点击进程表的 CPU、内存或显存列，查看对应占用前 20 名。整机 CPU 以所有逻辑核满载为 100%，进程 CPU 以单个逻辑核满载为 100%，因此多线程进程的数值可以超过 100%。
 
@@ -484,7 +491,7 @@ On macOS, drag the app into Applications. The package uses **ad-hoc signing with
 
 For the portable edition, extract the ZIP to a writable local or removable drive and open `Web2Term.exe`. Use **Exit and move workspace** in the tray or update settings before copying the folder. On the next PC, you can read saved local history, attachments, and drafts before signing in, locating external projects, or rebinding scheduled tasks. Select unsent files again. The `Data/` directory and its backups contain readable workspace history. You can also preview and copy history from an updated, fully closed installation into an empty portable workspace.
 
-For the first upgrade from a portable edition without the launcher, extract the new ZIP into an empty directory. Fully exit the old version and copy `Data/` and your `Projects/` next to the new `Web2Term.exe`. Keep the old directory for rollback. For later upgrades, choose **Download and update**. The app waits for current work to finish before switching versions and restarting, preserving `Data/` and `Projects/`. If the new version fails its startup check, the launcher restores the previous program and workspace snapshot.
+For the first upgrade from a portable edition without the launcher, extract the new ZIP into an empty directory. Fully exit the old version and copy `Data/` and your `Projects/` next to the new `Web2Term.exe`. Keep the old directory for rollback. For later upgrades, choose **Download and update**. Save your edits and finish any pending drafts. The app waits for tasks and transfers to finish and checks for unsaved work before switching versions and restarting, preserving `Data/` and `Projects/`. If the new version fails its startup check, the launcher restores the previous program and workspace snapshot.
 
 In the installed Windows client, open **Settings → Updates & Diagnostics → Windows x64 Portable** and choose **Download ZIP** to save the portable package from the latest release. Extract it and run `Web2Term.exe`.
 
@@ -500,8 +507,12 @@ To use **ChatGPT Dot**, select ChatGPT in the toolbar, then click the **Dot** bu
 
 Projects group conversations and share supplementary Markdown instructions. Removing a project preserves its conversations under “本电脑”. Conversations outside projects store instructions per machine and working directory, without automatic inheritance by subdirectories.
 
+Once you set a local directory for a project, choose “在资源管理器中显示” (Show in Explorer) — or “在访达中显示” (Show in Finder) on Mac 0.2.3 and later — from the “…” menu beside the project in the sidebar to locate its folder. If the folder moves, select it again in “编辑项目” (Edit Project).
+
 ### Views, accounts, and skills
 
+- **Windows workspace.** Choose Orbit, Mist, Forge, or Pulse in the title bar. Under **Settings → General**, you can follow the system theme, reduce transparency, or enlarge chat and terminal text.
+- **Windows layouts.** Each session remembers its layout. Choose side-by-side or stacked panels, review Git changes in a local or SSH repository alongside the conversation, or open a second terminal manually. Its output stays out of the chat unless you share it.
 - **Three chat views:** **Focus view** (default), **Original** (embedded website), and **Local summary** (configured under **Settings → 对话**).
 - **On-demand page loading.** At startup, chat pages load as needed when you open a conversation or an eligible background task needs its page. Use **释放网页内存** in an inactive conversation’s sidebar menu to unload its idle pages while keeping sign-in, history, and terminal connections. To load all saved conversations on the next launch, choose **全部加载** under **Settings → 对话 → 启动时加载对话网页**.
 - **Multi-account management & isolation:** ChatGPT, DeepSeek, Gemini, and Claude each support adding labeled accounts (`1–40` characters) in Focus view. Each account uses an isolated Electron partition (`persist:<platform>-<id>`) with separate login cookies and session URLs, supports **有额度 / 无额度** (quota) tagging, and allows removing non-default accounts (wiping local storage/cache/auth).
@@ -546,6 +557,7 @@ In **Focus view** for ChatGPT, DeepSeek, Gemini, or Claude, type `//` at the sta
 3. **Export task handoff (`生成任务交接文档`):** Pick any supported platform (and specific account on multi-account platforms) to generate an independent Markdown handoff document and export it locally (`任务交接-*.md`).
 4. **Handoff to next account (`交给下一个号工作`):** Uses the next account marked **有额度** on the same platform to summarize and open a continuation chat on that account, migrating unsent drafts, skills, and pending attachments into the same workspace and inserting an account-handoff divider.
 5. **Review Git commits (`审查 Git 提交`).** Select the skill in a Focus conversation connected to a local Git repository and send one or more commit SHAs. The model uses read-only terminal `command` requests to inspect diffs and related code, then shows individual P0–P3 findings in the same conversation. Expand a file location to see the code at the reviewed commit. Findings with insufficient evidence are marked as pending verification. The review turn ends automatically, and you can follow up in the same conversation to explicitly authorize a fix. See the [Git review guide](docs/focus-git-review-design.md).
+6. **Import project rules (`迁移项目约束`, Windows).** Set a local project directory and save or discard pending note edits. In a local session, select this skill on its own and send it with or without a project-relative document path. The model reads the relevant documents. The client saves selected passages verbatim in the project notes with file names and line numbers, and asks before replacing a rule flagged as conflicting.
 
 Gemini opens the continuation chat in Tasks mode after compaction or an account handoff.
 
@@ -578,7 +590,8 @@ Emergency stop interrupts Computer Use desktop operations across sessions and re
 
 - **Local:** persistent Windows PowerShell or macOS `/bin/zsh`, retaining directory, variables, and functions. macOS uses a non-interactive login shell with empty stdin; put additional login `PATH` configuration in `~/.zprofile` and reset the terminal afterward.
 - **SSH:** separate shells for manual interaction and model commands, with directory synchronization where possible. Includes SFTP browsing, upload/download, PDF preview, **built-in CodeMirror remote text editing** (UTF-8 files up to 1 MB, JSON/SQL highlighting, line wrap, `Ctrl+S` save, BOM & LF/CRLF/CR preservation, SHA-256 conflict detection, atomic replacement), full-file model attachments, and remote Git inspection.
-- **SSH task manager** opens from “终端操作” or the right sidebar’s “＋” menu on a connected Linux host. It shows 60-second CPU, RAM and per-GPU utilization and VRAM trends, plus the top 20 processes by CPU, RSS or NVIDIA compute memory. The read-only sampler, adapted from [sysmon](https://github.com/s3644/sysmon) under [Apache-2.0](src/main/ssh-monitor/LICENSE), uses a separate SSH channel and requires Python 3.6+ and readable `/proc` on the host. GPU readings use `nvidia-smi` or AMDGPU sysfs where available. Sampling stops when paused or hidden.
+- **SSH host identity on Windows.** Automatic connections pause when the client has no saved fingerprint for a host or the host key changes. Reconnect manually and verify the SHA-256 fingerprint with the administrator over a separate trusted channel before accepting it. The portable edition stores fingerprints separately on each computer, so verify them again when switching computers.
+- **SSH task manager** is available on Windows and on Mac starting with Web2Term 0.2.1. Connect to a Linux host over SSH, then choose “任务管理器” from “终端操作” or the panel’s “＋” menu. It shows 60-second CPU, RAM and per-GPU utilization and VRAM trends, plus the top 20 processes by CPU, RSS or NVIDIA compute memory. The read-only sampler, adapted from [sysmon](https://github.com/s3644/sysmon) under [Apache-2.0](src/main/ssh-monitor/LICENSE), uses a separate SSH channel and requires Python 3.6+ and readable `/proc` on the host. GPU readings use `nvidia-smi` or AMDGPU sysfs where available. Sampling stops when paused or hidden.
 - **Web2Term:** one PTY per workspace, shared by manual input and model commands. File browsing, `read_files`, and the Git panel are not integrated for this transport.
 
 The `read_files` tool uploads complete snapshots of 1–3 non-empty files, at most 20 MiB each and 25 MiB combined, subject to the website's own restrictions. Relative paths use the command terminal's directory. Existing website drafts are preserved; uncertain submissions are not automatically sent again. See [file-reading details](docs/ai-file-reading.md).

@@ -57,7 +57,13 @@ export function listPlatformAccounts(store: PlatformAccountReadStore, platformId
     if (Array.isArray(saved)) for (const item of saved) {
       if (isPlatformAccountId(item?.id) && !accounts.has(item.id) &&
           typeof item.label === 'string' && item.label.trim() && item.label.length <= 40) {
-        accounts.set(item.id, { id: item.id, label: item.label, hasQuota: item.hasQuota !== false })
+        const cleanupPending = store.getSetting(`cleanup.platformAccount.${platformId}.${item.id}`) === '1'
+        accounts.set(item.id, {
+          id: item.id,
+          label: item.label,
+          hasQuota: item.hasQuota !== false,
+          ...(cleanupPending && { cleanupPending: true })
+        })
       }
     }
   } catch { /* The default login stays available. */ }
@@ -115,7 +121,7 @@ export function setPlatformAccountQuota(
     store.setSetting(defaultQuotaSettingKey(settingsKey), hasQuota ? '1' : '0')
     return listPlatformAccounts(store, platformId)
   }
-  const updated = accounts.slice(1).map(account =>
+  const updated = accounts.slice(1).map(({ cleanupPending: _cleanupPending, ...account }) =>
     account.id === accountId ? { ...account, hasQuota } : account
   )
   store.setSetting(settingsKey, JSON.stringify(updated))
@@ -131,13 +137,15 @@ export function platformForAccount(platformId: AccountPlatformId, accountId: str
 export async function clearPlatformAccountPartition(platformId: AccountPlatformId, accountId: string): Promise<void> {
   if (!isPlatformAccountId(accountId) || accountId === DEFAULT_PLATFORM_ACCOUNT_ID) return
   const browserSession = session.fromPartition(platformForAccount(platformId, accountId).partition)
-  await browserSession.closeAllConnections().catch(() => {})
-  await Promise.all([
+  await browserSession.closeAllConnections()
+  const results = await Promise.allSettled([
     browserSession.clearStorageData(),
     browserSession.clearCache(),
     browserSession.clearAuthCache()
   ])
   browserSession.flushStorageData()
+  const failed = results.find(result => result.status === 'rejected')
+  if (failed) throw failed.reason
 }
 
 export async function applyChatPartitionProxy(partition: string, proxy: string): Promise<void> {
@@ -197,7 +205,7 @@ export function restorePlatformWorkspace(
   try {
     const saved = JSON.parse(raw ?? '{}')
     for (const account of accounts) {
-      if (saved.accountId === account.id) accountId = account.id
+      if (!account.cleanupPending && saved.accountId === account.id) accountId = account.id
       const url = saved.locations?.[account.id]
       const location = typeof url === 'string' ? platformConversationLocation(platformId, url) : null
       if (location) locations.set(account.id, location.url)

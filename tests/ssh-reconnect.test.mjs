@@ -26,7 +26,7 @@ const target = { hostId: 'host-a', name: '测试主机', host: 'example.invalid'
   username: 'tester', password: 'memory-only-password', proxy: '' }
 const forbidden = () => assert.fail('real I/O is forbidden')
 
-function fixture(t) {
+function fixture(t, trust) {
   const clients = [], timers = new Map()
   let timerId = 0
   class Channel extends EventEmitter {
@@ -43,7 +43,7 @@ function fixture(t) {
     shellRequests = []
     ended = false
     constructor() { super(); clients.push(this) }
-    connect(options) { this.options = plain(options) }
+    connect(options) { this.options = plain(options); this.verify = options.hostVerifier }
     shell(options, callback) {
       const channel = this.shellRequests.length === 0 ? this.pty : new Channel()
       this.shellRequests.push({ options, channel })
@@ -86,7 +86,9 @@ function fixture(t) {
     clearTimeout(id) { timers.delete(id) },
     require(name) { assert.ok(name in dependencies, `unexpected dependency ${name}`); return dependencies[name] }
   })
-  const manager = new exports.SshManager(() => {}, () => {}, () => {})
+  const manager = new exports.SshManager(() => {}, () => {}, () => {}, (host, key, automatic) => {
+    exports.verifySshHost(trust.store, host.host, host.port, key, automatic, trust.confirm)
+  })
   t.after(() => manager.dispose())
   return { manager, clients, timers,
     async ready() {
@@ -100,6 +102,41 @@ function fixture(t) {
     }
   }
 }
+
+test('checks SSH host key before trust and never replaces it during restore or automatic reconnect', async t => {
+  const keys = new Map(), prompts = []
+  const trust = {
+    store: { getSetting: id => keys.get(id) ?? null, setSetting: (id, key) => keys.set(id, key) },
+    confirm: (message, detail) => { prompts.push({ message, detail }); return prompts.length === 2 }
+  }
+  const f = fixture(t, trust)
+  const key = Buffer.from('host A'), changed = Buffer.from('host B')
+  f.manager.connect(target, '', '', false, false, true)
+  assert.equal(f.clients.at(-1).verify(key), false)
+  assert.equal(prompts.length, 0)
+  f.manager.connect(target)
+  assert.equal(f.clients.at(-1).verify(key), false)
+  assert.equal(keys.size, 0)
+  f.manager.connect(target)
+  assert.equal(f.clients.at(-1).verify(key), true)
+  const original = [...keys.values()][0]
+  assert.match(original, /^SHA256:/)
+  await f.ready()
+  f.clients.at(-1).emit('close')
+  f.retryTimer()
+  assert.equal(f.clients.at(-1).verify(changed), false)
+  f.clients.at(-1).emit('error', new Error('host rejected'))
+  assert.match(f.manager.getState().message, /身份已变化/)
+  assert.equal(f.timers.size, 0)
+  assert.equal(prompts.length, 2)
+  f.manager.connect(target)
+  assert.equal(f.clients.at(-1).verify(changed), false)
+  assert.ok(prompts.at(-1).detail.includes(original))
+  assert.equal([...keys.values()][0], original)
+  f.manager.connect(target)
+  assert.equal(f.clients.at(-1).verify(key), true)
+  assert.equal(prompts.length, 3)
+})
 
 test('numbered SSH terminals request independent PTYs and start in the inherited directory', async t => {
   const f = fixture(t)
