@@ -33,7 +33,12 @@ interface ZipEntry {
  * console log that exists only when the app ran with DSH_APP_LOG=1. A manifest records the
  * app version and OS so logs from different machines can be told apart.
  */
-export async function exportDiagnosticLogs(target: string, now = Date.now()): Promise<{ fileCount: number; bytes: number }> {
+export async function exportDiagnosticLogs(target: string, now = Date.now()): Promise<{ fileCount: number; bytes: number; failedCount?: number }> {
+  const failures: Array<{ source: string; code: string }> = []
+  const failed = (source: string, error: NodeJS.ErrnoException): null => {
+    if (process.platform === 'darwin') failures.push({ source, code: error.code ?? error.name })
+    return null
+  }
   const sources: LogSource[] = [
     { folder: 'diag', directory: join(tmpdir(), 'gpt-login-diag') },
     { folder: 'app', directory: join(app.getPath('userData'), 'logs') }
@@ -56,33 +61,38 @@ export async function exportDiagnosticLogs(target: string, now = Date.now()): Pr
     const files: Array<{ name: string; path: string; modified: Date }> = []
     for (const source of sources) {
       let names: string[]
-      try { names = await readdir(source.directory) } catch { continue }
+      try { names = await readdir(source.directory) } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') failed(source.folder, error as NodeJS.ErrnoException)
+        continue
+      }
       for (const name of names.sort()) {
         if (!name.endsWith('.log')) continue
         const path = join(source.directory, name)
-        const info = await stat(path).catch(() => null)
+        const info = await stat(path).catch(error => failed(`${source.folder}/${name}`, error))
         if (info?.isFile() && info.mtimeMs >= since) files.push({ name: `${source.folder}/${name}`, path, modified: info.mtime })
       }
     }
     // A zip without ZIP64 holds at most 65535 entries; the manifest takes one.
+    const omitted = Math.max(0, files.length - 65000)
     for (const file of files.slice(-65000)) {
-      const data = await readFile(file.path).catch(() => null)
+      const data = await readFile(file.path).catch(error => failed(file.name, error))
       if (!data) continue
       await add(file.name, data, file.modified)
       fileCount += 1
       bytes += data.length
     }
+    const failureReport = process.platform === 'darwin' ? { failedCount: failures.length + omitted } : {}
     const manifest = { app: app.getName(), version: app.getVersion(), electron: process.versions.electron,
       os: platform(), osRelease: release(), arch: arch(), exportedAt: new Date(now).toISOString(),
-      days: LOG_EXPORT_DAYS, fileCount, bytes }
+      days: LOG_EXPORT_DAYS, fileCount, bytes, ...failureReport, ...(process.platform === 'darwin' && { failures, omitted }) }
     await add('manifest.json', Buffer.from(JSON.stringify(manifest, null, 2) + '\n', 'utf8'), new Date(now))
     const directory = Buffer.concat(entries.map(centralHeader))
     await handle.write(directory)
     await handle.write(endOfDirectory(entries.length, directory.length, offset))
+    return { fileCount, bytes, ...failureReport }
   } finally {
     await handle.close()
   }
-  return { fileCount, bytes }
 }
 
 const CRC_TABLE = (() => {

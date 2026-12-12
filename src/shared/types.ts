@@ -147,6 +147,7 @@ export const IpcChannels = {
   interceptorEvent: 'interceptor:event',
   settingsGet: 'settings:get',
   settingsUpdate: 'settings:update',
+  macAppearanceChanged: 'settings:mac-appearance-changed',
   qqMailGet: 'qq-mail:get',
   qqMailSave: 'qq-mail:save',
   qqMailClear: 'qq-mail:clear',
@@ -303,6 +304,7 @@ export const IpcChannels = {
   updateCheck: 'update:check',
   updateDownload: 'update:download',
   updateInstall: 'update:install',
+  updateManual: 'update:manual',
   updateChanged: 'update:changed',
   portableZipGet: 'portable-zip:get',
   portableZipDownload: 'portable-zip:download',
@@ -345,10 +347,14 @@ export type IpcChannel = (typeof IpcChannels)[keyof typeof IpcChannels]
  *   available — a newer version exists and can be downloaded
  *   downloading — download in progress (`percent` is 0..100)
  *   downloaded — ready to install; `install()` restarts into it
+ *   installing — Sparkle is validating the package or preparing to restart
  *   error     — see `message`
  */
 export interface UpdateStatus {
-  phase: 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'error'
+  phase: 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'installing' | 'error'
+  mac?: boolean
+  currentBuild?: string
+  installResult?: string
   /** Version offered by the server, when known. */
   version: string
   /** Download progress, 0..100. Only meaningful while downloading. */
@@ -365,7 +371,7 @@ export type PortableZipDownloadState =
 
 /** Outcome of saving recent diagnostic logs as one zip. */
 export type DiagnosticLogsExportResult =
-  | { status: 'saved'; path: string; fileCount: number; bytes: number }
+  | { status: 'saved'; path: string; fileCount: number; bytes: number; failedCount?: number }
   | { status: 'cancelled' }
   | { status: 'error'; message: string }
 
@@ -619,8 +625,12 @@ export interface AppInfo {
 export type AppTheme = 'light' | 'dark'
 
 export interface AppSettings extends ComputerUsePreferences {
+  /** Runtime results, not persisted as user preferences. */
+  proxyFailures?: Record<string, string>
   /** Overall appearance of the application chrome. */
   theme: AppTheme
+  /** Only present on macOS. Embedded pages still receive the resolved light/dark theme. */
+  macAppearance?: import('./mac-appearance').MacAppearance
   /** Effective web2term API base address, controlled by forceDefaultBackendUrl. */
   backendUrl: string
   /** Default true. Overwrite saved addresses with the built-in backend at startup and on save. */
@@ -1004,6 +1014,8 @@ export interface EnvironmentInfo {
    * guidance — see `buildTerminalPrompt`. '' means nothing was written.
    */
   extraNotes: string
+  /** macOS sidebar project: only an opaque edition crosses the prompt boundary. */
+  projectNotesVersion?: string
 }
 
 export const FALLBACK_ENVIRONMENT: EnvironmentInfo = {
@@ -1352,7 +1364,7 @@ export function buildTerminalPrompt(env: EnvironmentInfo, toolPrompt = '', platf
     env.kind === 'posix' ? buildPosixPrompt(env, platformId) : buildWindowsPrompt(env, platformId),
     '', fileSearchPrompt(env),
     ...(toolPrompt.trim() === '' ? [] : ['', toolPrompt.trim()]),
-    ...notesSection(env.extraNotes)
+    ...(env.projectNotesVersion ? (platformId && fileReadingPlatform(platformId) ? ['', projectNotesHint(env.projectNotesVersion)] : []) : notesSection(env.extraNotes))
   ].join('\n')
 }
 
@@ -1383,6 +1395,11 @@ function notesSection(notes: string): string[] {
     '与通用约定冲突时，以以下补充说明为准：',
     text
   ]
+}
+
+export function projectNotesHint(version: string, turn?: string): string {
+  const request = JSON.stringify({ type: 'read_project_notes', version, ...(turn ? { turn } : {}) })
+  return `【项目补充说明】\n分析、审查、修改本项目或执行项目命令前，先单独输出 JSON 代码块 ${request}，读取返回的 Markdown 附件。当前上下文已读同一版本可复用；旧版本已失效。与项目无关的问题直接回答。`
 }
 
 /** Blank line separating the injected prompt from what the user typed. */
@@ -1511,6 +1528,7 @@ export interface InterceptorPageEvent {
     | 'scheduled-task'
     | 'mail-notification'
     | 'tool-prompt-read'
+    | 'project-notes-read'
     | 'computer-request'
     | 'parse-failed'
     | 'command-recovery'
@@ -2192,6 +2210,7 @@ export function canEditTerminalNotes(owner: TerminalNotesOwner | null): boolean 
 }
 
 export interface TerminalNotes extends TerminalNotesOwner {
+  projectAttachment?: boolean
   /** Who it belongs to, for the editor's title. */
   label: string
   /** Current shell cwd, in the spelling shown to the user. */
@@ -2715,6 +2734,7 @@ export interface AppApi {
 
   /** Persisted app settings, including the web2term backend address. */
   getSettings(): Promise<AppSettings>
+  onMacAppearanceChanged(listener: (appearance: import('./mac-appearance').MacWindowAppearance) => void): () => void
   updateSettings(patch: AppSettingsPatch): Promise<AppSettings>
   getQqMailSettings(): Promise<QqMailSettings>
   saveQqMailSettings(draft: QqMailSettingsDraft): Promise<QqMailResult>
@@ -2967,7 +2987,8 @@ export interface AppApi {
   /** Start downloading the offered update. */
   downloadUpdate(): Promise<UpdateStatus>
   /** Quit and install an already-downloaded update. */
-  installUpdate(): Promise<void>
+  installUpdate(unsaved: boolean): Promise<void>
+  openMacDownload(): Promise<void>
   /** Fires on every updater phase/progress change. */
   onUpdateChanged(listener: (status: UpdateStatus) => void): () => void
   getPortableZipDownload(): Promise<PortableZipDownloadState | null>
@@ -3048,6 +3069,8 @@ export interface GitDiffHunk {
 
 /** The diff of a single changed path. */
 export interface GitFileDiff {
+  staged?: boolean
+  truncatedPreview?: string
   path: string
   /** True when Git refuses to render a text diff for this path. */
   binary: boolean

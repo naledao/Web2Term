@@ -3,9 +3,12 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import type { AppTheme, GitLogEntry, GitLogResult } from '../../../shared/types'
 import GitFilesView from './GitFilesView'
+import MacIcon from './MacIcon'
 
 interface GitDialogProps {
+  mac: boolean
   open: boolean
+  inline?: boolean
   /** Repository directory to inspect; usually the terminal working directory. */
   cwd: string
   theme: AppTheme
@@ -117,8 +120,9 @@ function CommitIcon({ message }: { message: string }): ReactElement {
   )
 }
 
-export default function GitDialog({ open, cwd, theme, onClose }: GitDialogProps): ReactElement | null {
+export default function GitDialog({ open, inline, cwd, theme, onClose, mac }: GitDialogProps): ReactElement | null {
   const api = useToolApi()
+  const [revision, setRevision] = useState(0)
   const [log, setLog] = useState<GitLogResult>(EMPTY)
   const [loading, setLoading] = useState(true)
   const [copied, setCopied] = useState(false)
@@ -135,7 +139,7 @@ export default function GitDialog({ open, cwd, theme, onClose }: GitDialogProps)
     activeRequest.current = request
     setLoading(true)
     setLog(EMPTY)
-    setView('files')
+    if (!inline) setView('files')
     setCopied(false)
     setHistoryPhase('idle')
     setHistoryError('')
@@ -179,7 +183,7 @@ export default function GitDialog({ open, cwd, theme, onClose }: GitDialogProps)
     return () => {
       request.cancelled = true
     }
-  }, [open, cwd])
+  }, [open, cwd, inline, revision])
 
   useEffect(() => {
     const request = activeRequest.current
@@ -302,8 +306,9 @@ export default function GitDialog({ open, cwd, theme, onClose }: GitDialogProps)
             </span>
           </div>
 
-          <ToolMinimizeButton />
-          <button type="button" className="git-dialog__close" aria-label="关闭" onClick={onClose}>
+          {inline ? <button type="button" className="git-dialog__close" title="刷新 Git 状态" aria-label="刷新 Git 状态"
+            disabled={loading} onClick={() => setRevision(value => value + 1)}><MacIcon name="RefreshCw" /></button> : <ToolMinimizeButton />}
+          <button type="button" className="git-dialog__close" aria-label={inline ? '退出代码审查' : '关闭'} title={inline ? '退出代码审查' : '关闭'} onClick={onClose}>
             <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round">
               <path d="M4 4l8 8M12 4l-8 8" />
             </svg>
@@ -423,7 +428,7 @@ export default function GitDialog({ open, cwd, theme, onClose }: GitDialogProps)
 
         {!loading && log.isRepo && log.statusLoaded ? (
           <div className="git-dialog__files" hidden={view !== 'files'}>
-            <GitFilesView cwd={cwd} files={log.files} theme={theme === 'dark' ? 'dark' : 'light'} />
+            <GitFilesView mac={mac} cwd={cwd} files={log.files} theme={theme === 'dark' ? 'dark' : 'light'} />
           </div>
         ) : null}
       </div>

@@ -236,3 +236,146 @@ test('review command arguments never grant general shell or repository access', 
   assert.deepEqual(plain(parseReviewCommand('git show ' + head + ':main.js | sed -n "2p"', reader)),
     { op: 'read', comparison: 'C1', side: 'new', path: 'main.js', from: 2, to: 2 })
 })
+
+// The migration and Git review share the same send/acknowledgement boundary.
+const { projectNotesVersion } = load('src/main/terminal-notes.ts')
+
+test('project notes use a versioned read request and a verbatim, disposable Markdown attachment', async () => {
+  const types = load('src/shared/types.ts')
+  const { stageProjectNotes } = load('src/main/focus-attachments.ts')
+  const body = '# 项目约定\r\n\r\n  unique-note-marker🧪  \n'
+  const version = projectNotesVersion('P', body)
+  assert.notEqual(version, projectNotesVersion('Q', body))
+  assert.notEqual(version, projectNotesVersion('P', body + '!'))
+  for (const platform of ['chatgpt', 'deepseek', 'claude', 'gemini', 'aistudio']) {
+    const parts = types.buildTerminalPromptParts({ ...types.FALLBACK_ENVIRONMENT, extraNotes: body, projectNotesVersion: version }, '', platform)
+    for (const prompt of [parts.prefix, parts.basePrompt]) {
+      assert.ok(prompt.includes(version) && prompt.includes('read_project_notes'))
+      assert.ok(!prompt.includes('unique-note-marker'))
+    }
+  }
+  const staged = await stageProjectNotes(body)
+  try {
+    assert.equal(staged.attachment.fileName, 'project-notes.md')
+    assert.equal(staged.attachment.mimeType, 'text/markdown')
+    assert.deepEqual(readFileSync(staged.attachment.path), Buffer.from(body))
+  } finally { await staged.cleanup() }
+  assert.throws(() => readFileSync(staged.attachment.path), { code: 'ENOENT' })
+})
+
+test('project note requests check the version before queuing and before uploading', async () => {
+  const source = ts.createSourceFile('session-runtime.ts', readFileSync(join(root, 'src/main/session-runtime.ts'), 'utf8'), ts.ScriptTarget.Latest, true)
+  const method = source.statements.find(n => ts.isClassDeclaration(n) && n.name?.text === 'SessionRuntime').members.find(n => n.name?.getText(source) === 'replyProjectNotes')
+  const code = ts.transpileModule(`class Runtime { ${method.getText(source)} }; Runtime`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
+  const Runtime = new Script(code).runInNewContext({ Buffer, projectNotesVersion, randomUUID: nativeRequire('node:crypto').randomUUID,
+    projectNotesHint: load('src/shared/types.ts').projectNotesHint, stageProjectNotes: load('src/main/focus-attachments.ts').stageProjectNotes })
+  const runtime = new Runtime(), signal = new AbortController().signal, body = '附件中的唯一标记', version = projectNotesVersion('A', body)
+  const notes = { projectId: 'A', text: body, projectAttachment: true }, sent = [], receipts = []
+  Object.assign(runtime, { environment: { projectNotesVersion: version }, promptInjectionEnabled: true, currentNotes: () => notes,
+    queueSend: job => ({ completion: job.execute(signal) }), enqueueTaskResult: async text => { receipts.push(text); return 'ok' },
+    embed: { sendFileResult: async ({ text, attachments }, token, owns) => { assert.ok(owns()); assert.ok(!text.includes(body));
+      sent.push(readFileSync(attachments[0].path, 'utf8')); return 'ok' } } })
+  const read = patch => runtime.replyProjectNotes({ type: 'read_project_notes', version, ...patch }, { platformId: 'gemini', conversationId: 'C' }, 'M', signal, () => true)
+  assert.equal((await read({})).ok, true)
+  assert.equal((await read({ version: projectNotesVersion('B', body) })).ok, false)
+  assert.equal((await read({ path: '../another-project' })).ok, false)
+  assert.ok(receipts.every(text => !text.includes(body)))
+  runtime.queueSend = job => { runtime.environment.projectNotesVersion = projectNotesVersion('B', body); return { completion: job.execute(signal) } }
+  assert.equal((await read({})).delivery, 'blocked')
+  assert.deepEqual(sent, [body])
+})
+
+test('project migration writes verified lines to the selected project once and rejects unbound replies', async t => {
+  const { prepareProjectRules, projectRuleStep } = load('src/main/project-rule-migration.ts')
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'web2term-project-rules-')))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  writeFileSync(join(directory, 'AGENTS.md'), '# Rules\r\n- Preserve original data.\r\n')
+  const owner = { sessionId: 'mac', platformId: 'gemini', conversationId: 'conversation' }
+  const target = { projectId: 'P02', directory, text: '已有说明', accountLinkKey: 'local' }
+  const skill = () => prepareProjectRules(owner, '迁移项目约束', target)
+  const service = new ConversationReview({ getSetting: () => null, setSetting: () => assert.fail('unexpected Git context') }, owner.sessionId)
+  const access = { target: () => target, save: (content, expected) => { assert.equal(target.text, expected); target.text = content }, confirm: () => assert.fail('unexpected conflict') }
+  const turn = await skill()
+  assert.equal(service.turn(owner, turn.token), null)
+  assert.equal(service.arm(turn), true)
+  assert.equal(service.acknowledge({ ...owner, conversationId: 'other' }, turn.token, turn.text), false)
+  assert.equal(service.acknowledge(owner, turn.token, turn.text), true)
+  const receipts = []
+  const handlers = { current: () => service.turn(owner, turn.token) === turn, migration: access,
+    readNotes: async request => { assert.equal(request.version, projectNotesVersion(target.projectId, target.text)); return { ok: true, delivery: 'sent', message: 'project-notes.md' } },
+    command: () => assert.fail('unexpected shell execution'), observe() {}, finish: text => receipts.push(text),
+    send: async text => { receipts.push(text); return 'sent' } }
+  const item = { path: 'AGENTS.md', from: 2, to: 2 }
+  const receive = (id, body) => service.reply(turn, id, JSON.stringify({ ...body, turn: turn.token }), handlers)
+  await receive('list', { type: 'rules_list', path: '.' })
+  assert.deepEqual(JSON.parse(receipts.at(-1)).entries, ['AGENTS.md'])
+  await receive('read', { type: 'rules_read', path: item.path })
+  assert.deepEqual(JSON.parse(receipts.at(-1)).lines, ['1: # Rules', '2: - Preserve original data.'])
+  assert.ok(!turn.prompt.includes(target.text))
+  await receive('before-attachment', { type: 'rules_save', rules: [item] })
+  assert.match(receipts.at(-1), /read_project_notes/)
+  assert.ok(!receipts.at(-1).includes(target.text))
+  await receive('attachment', { type: 'read_project_notes', version: projectNotesVersion(target.projectId, target.text) })
+  await receive('save', { type: 'rules_save', rules: [item, item] })
+  assert.match(receipts.at(-1), /新增 1 条.*跳过 1 条/)
+  assert.equal(target.text, '已有说明\n\n- Preserve original data.\n（来源：`AGENTS.md:2-2`）')
+  assert.equal(service.turn(owner, turn.token), null)
+  const again = await skill()
+  again.readVersion = projectNotesVersion(target.projectId, target.text)
+  const step = (body, api = access) => projectRuleStep(again, { ...body, turn: again.token }, api, () => true)
+  await assert.rejects(step({ type: 'rules_save', rules: [item] }), /未在本次迁移中读取/)
+  await step({ type: 'rules_read', path: item.path })
+  assert.match((await step({ type: 'rules_save', rules: [item] }, { ...access, save: () => assert.fail('duplicate save') })).finish, /无变更/)
+  await assert.rejects(step({ type: 'rules_read', path: '../AGENTS.md' }), /相对文档路径/)
+  target.projectId = 'other'
+  await assert.rejects(step({ type: 'rules_save', rules: [item] }), /项目、目录或账号关联已变化/)
+})
+
+test('migration rechecks the note and source before replacing a user-confirmed conflicting rule', async t => {
+  const { prepareProjectRules, projectRuleStep } = load('src/main/project-rule-migration.ts')
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'web2term-project-conflict-')))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  const path = join(directory, 'Rules.md')
+  writeFileSync(path, 'Use format B.\n')
+  const target = { projectId: 'P', directory, text: 'Use format A.', accountLinkKey: 'local' }
+  const turn = await prepareProjectRules({ sessionId: 's', conversationId: 'c', platformId: 'gemini' }, '迁移', target)
+  const access = { target: () => target, confirm: async () => false, save: text => { target.text = text } }
+  const step = body => projectRuleStep(turn, { ...body, turn: turn.token }, access, () => true)
+  const read = { type: 'rules_read', path: 'Rules.md' }
+  const save = { type: 'rules_save', rules: [{ path: read.path, from: 1, to: 1, conflictsWith: target.text }] }
+  await step(read)
+  turn.readVersion = projectNotesVersion(target.projectId, target.text)
+  assert.match((await step(save)).finish, /无变更/)
+  access.confirm = async () => { target.text += '\nConcurrent edit.'; return true }
+  const changed = (await step(save)).send
+  assert.match(changed, /read_project_notes/)
+  assert.doesNotMatch(changed, /Concurrent edit/)
+  turn.readVersion = projectNotesVersion(target.projectId, target.text)
+  assert.equal(target.text, 'Use format A.\nConcurrent edit.')
+  access.confirm = async () => true
+  assert.match((await step(save)).finish, /替换 1 条/)
+  assert.equal(target.text, 'Use format B.\n（来源：`Rules.md:1-1`）\nConcurrent edit.')
+  turn.target.text = target.text
+  turn.readVersion = projectNotesVersion(target.projectId, target.text)
+  writeFileSync(path, 'Updated source text.\n')
+  await assert.rejects(step(save), /文件 .* 发生变化|文件 .*发生变化/)
+})
+
+test('restored project migration displays its local result after the tool cards', () => {
+  const call = (id, cycle, status) => ({ tool: 'project_rules', sourceMessageId: id, cycle, status })
+  const saved = '已保存到项目补充说明。新增 41 条，替换 0 条，跳过 0 条。'
+  const noChange = '项目说明无变更。新增 0 条，替换 0 条，跳过 41 条。'
+  const failure = '文件 Rules.md 在读取后发生变化，请重新迁移。'
+  for (const [receipt, status] of [[saved, 'done'], [noChange, 'done'], [failure, 'failed']]) {
+    const restored = { status: 'answered', executionIds: [], toolCalls: [call('read', 0, 'done'), call('save', 1, status)],
+      segments: [{ cycle: 0, sourceMessageId: 'read', settled: true, parts: [], answer: '' },
+        { cycle: 1, sourceMessageId: 'save', settled: true, parts: [], answer: receipt }] }
+    const raw = new Map([['read', '{"type":"rules_read"}'], ['save', '{"type":"rules_save"}']])
+    const blocks = buildFocusTurnTimeline(restored, new Map(), 'gemini', raw)
+    assert.equal(blocks.length, 1)
+    assert.equal(blocks[0].process.toolCalls.length, 2)
+    assert.equal(blocks[0].answer.text, receipt)
+    restored.status = 'working'
+    assert.equal(buildFocusTurnTimeline(restored, new Map(), 'gemini', raw)[0].answer, null)
+  }
+})

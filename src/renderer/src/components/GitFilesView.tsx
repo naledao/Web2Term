@@ -7,6 +7,7 @@ import type { GitFileChange, GitFileDiff } from '../../../shared/types'
 import { clampGitPaneWidth, gitPaneBounds, GIT_DIVIDER_WIDTH } from '../git-pane-layout'
 
 interface GitFilesViewProps {
+  mac: boolean
   /** Active app theme, so the diff viewer matches the rest of the panel. */
   theme: 'light' | 'dark'
   cwd: string
@@ -135,6 +136,10 @@ interface ViewerProps {
 type DiffMode = 'unified' | 'split'
 
 function DiffViewer({ diff, theme, mode }: ViewerProps & { mode: DiffMode }): ReactElement {
+  if (diff.truncatedPreview !== undefined) return <>
+    <p className="git-dialog__notice" role="status">补丁已截断，仅显示前 512 KiB，不统计预览行数。</p>
+    <pre style={{ overflow: 'auto', userSelect: 'text', margin: 12 }}>{diff.truncatedPreview}</pre>
+  </>
   if (diff.binary) {
     return <p className="gitdiff__empty">二进制文件，无法显示文本差异。</p>
   }
@@ -165,7 +170,7 @@ function DiffViewer({ diff, theme, mode }: ViewerProps & { mode: DiffMode }): Re
   )
 }
 
-export default function GitFilesView({ cwd, files, theme }: GitFilesViewProps): ReactElement {
+export default function GitFilesView({ cwd, files, theme, mac }: GitFilesViewProps): ReactElement {
   const api = useToolApi()
   const paneId = useId()
   const { visible: toolVisible } = useToolSurface()
@@ -178,6 +183,7 @@ export default function GitFilesView({ cwd, files, theme }: GitFilesViewProps): 
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState('')
   const [diff, setDiff] = useState<GitFileDiff | null>(null)
+  const [diffError, setDiffError] = useState('')
   const [diffLoading, setDiffLoading] = useState(false)
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
   const [copied, setCopied] = useState(false)
@@ -276,14 +282,15 @@ export default function GitFilesView({ cwd, files, theme }: GitFilesViewProps): 
     }
     let cancelled = false
     setDiffLoading(true)
+    setDiffError('')
     setDiff(null)
     void api
       .getGitDiff(cwd, selected)
       .then((result) => {
         if (!cancelled) setDiff(result)
       })
-      .catch(() => {
-        if (!cancelled) setDiff(null)
+      .catch((error) => {
+        if (!cancelled && mac) setDiffError(error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') : String(error))
       })
       .finally(() => {
         if (!cancelled) setDiffLoading(false)
@@ -291,7 +298,7 @@ export default function GitFilesView({ cwd, files, theme }: GitFilesViewProps): 
     return () => {
       cancelled = true
     }
-  }, [cwd, selected])
+  }, [cwd, selected, mac])
 
   const toggle = (path: string): void => {
     setCollapsed((previous) => {
@@ -500,7 +507,8 @@ export default function GitFilesView({ cwd, files, theme }: GitFilesViewProps): 
                 </button>
               </div>
               <span className="gitdiff__totals">
-                <Delta additions={diff?.additions ?? 0} deletions={diff?.deletions ?? 0} statsLoaded={!!diff && !diffLoading} />
+                {diff?.staged && <span>首次提交前 · 暂存区</span>}
+                {diff?.truncatedPreview === undefined && <Delta additions={diff?.additions ?? 0} deletions={diff?.deletions ?? 0} statsLoaded={!!diff && !diffLoading} />}
               </span>
             </div>
             <div className="gitdiff__body">
@@ -509,7 +517,7 @@ export default function GitFilesView({ cwd, files, theme }: GitFilesViewProps): 
               ) : diff ? (
                 <DiffViewer diff={diff} theme={theme} mode={mode} />
               ) : (
-                <p className="gitdiff__empty">无法读取该文件的差异。</p>
+                <p className="gitdiff__empty" role={mac ? 'alert' : undefined}>无法读取该文件的差异。{diffError}</p>
               )}
             </div>
           </>

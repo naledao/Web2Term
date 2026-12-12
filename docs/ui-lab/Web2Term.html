@@ -1,0 +1,999 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'sha256-is2YfEmAJr30qTk33JYDvoUYePoWJ46+VtDc2KZ6nao='; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<title>Web2Term · Orbit</title>
+<style>*{box-sizing:border-box;letter-spacing:0;scrollbar-width:thin;scrollbar-color:var(--edge) transparent}
+body{--base:#10151a;--panel:#0d1217;--layer:#161d24;--hover:#1b242c;--edge:#25323b;--ink:#ecf1f5;--muted:#92a2b2;--a:#62e4d1;--on:#082b2b;--wash:#153334;--ok:#63d9b2;--amber:#f6be70;--mono:'SFMono-Regular',Menlo,Consolas,monospace;margin:0;background:var(--base);color:var(--ink);font:14px/1.5 -apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft Yahei',sans-serif;color-scheme:dark;-webkit-font-smoothing:antialiased}
+body[data-design=mist]{color-scheme:light;--base:#fff;--panel:#edf2fa;--layer:#f6f8fb;--edge:#e4e8ee;--ink:#232831;--muted:#707b89;--hover:#edf1f7;--a:#296bee;--on:#fff;--ok:#188468;--wash:#e9f1ff;--amber:#a5652b}
+body[data-design=forge]{color-scheme:light;--base:#fff;--panel:#f5f5f2;--layer:#f2f2ef;--edge:#e2e3df;--ink:#232420;--muted:#747772;--hover:#eeeee9;--a:#e34916;--on:#fff;--wash:#ffe9de;--ok:#16704c;--amber:#ab500a}
+body[data-design=pulse]{--base:#131216;--panel:#19181e;--layer:#211f27;--ink:#f2f2f5;--edge:#34323c;--hover:#2c2b32;--muted:#a5a3b1;--a:#cff88c;--on:#1b230e;--wash:#2c382b;--ok:#c4ed8e;--amber:#e7b08b}
+button,input,textarea,select{font:inherit;color:inherit}button{display:inline-flex;align-items:center;justify-content:center;gap:7px;cursor:pointer;background:none;line-height:1.4;border:0;border-radius:6px;padding:5px 8px;white-space:nowrap;font-size:13px;min-height:30px;transition:background-color .12s,color .12s}button:hover{background:var(--hover);color:var(--ink)}button:focus-visible,textarea:focus-visible,input:focus-visible{outline:2px solid var(--a);outline-offset:1px}b,strong,h2,h3{font-weight:600}h2,h3,p,pre{margin:0}h2{font-size:19px}h3{font-size:16px}p{line-height:1.78;font-size:15px}p code{font-size:13px;background:var(--hover);padding:2px 5px;border-radius:4px}code,pre,samp,kbd{font-family:var(--mono)}i,em{font-style:normal}small,time,.muted{color:var(--muted);font-size:12px}time{font:11px var(--mono)}kbd{font:11px -apple-system,BlinkMacSystemFont,sans-serif;color:var(--muted)}.ico,.vendor{flex:none;vertical-align:middle}.ChatGPT{filter:brightness(0) invert(1)}[data-design=mist] .ChatGPT,[data-design=forge] dialog .ChatGPT{filter:brightness(0)}.grow{flex:1;min-width:1px}.scroll{flex:1;overflow:auto;min-height:0;min-width:0;overscroll-behavior:contain}.row,.top,.sectionBar,.tabs,footer,.aihead,.profile,.termTitle,.termCmd,.exit,.navItem,.project,.category,.macHead,.profile,.smallSignal,.diffTitle,.diffFooter,.hostTop,.machine,.pulseTabs,.dualAction,.treeLabel{display:flex;align-items:center;gap:9px;min-width:0}.square{width:29px;height:29px;min-height:0;padding:0;color:var(--muted);flex:none}.square .ico{width:17px;height:17px}.primary,.send{font-weight:600;background:var(--a);color:var(--on);border-radius:6px;padding:7px 13px}.primary:hover,.send:hover{background:var(--a);color:var(--on);filter:brightness(1.07)}.quiet,.plain,.picker,.link,.manual,.outline,.slash{color:var(--muted)}.outline{border:1px solid var(--edge);color:var(--ink);padding:6px 11px}.link{color:var(--a)}.full{width:100%}.status{display:inline-flex;align-items:center;gap:7px;color:var(--ok);font-size:12px;white-space:nowrap}.status i,.led,.legend i{width:6px;height:6px;background:currentColor;border-radius:50%;display:inline-block;flex:none}.warn{color:var(--amber)}
+#app,.dialogue,.orbitRight,.sidebar,.forgeReview,.diffMain,.tree,.pulseTerm,.dock,.rail{display:flex;flex-direction:column;min-height:0;min-width:0}#app{height:100dvh;overflow:hidden}.rootrow{display:flex;flex:1;min-height:0;min-width:0}.dialogue,.diffMain{flex:1}.top{height:54px;flex:none;gap:10px;border-bottom:1px solid var(--edge);padding:0 18px;background:var(--panel);font-size:13px}.lights{display:inline-flex;gap:8px;align-items:center;padding-right:7px}.lights i{width:12px;height:12px;border-radius:50%;background:#ff6059;box-shadow:inset 0 0 0 .5px #0002}.lights i:nth-child(2){background:#ffbd45}.lights i:nth-child(3){background:#28c840}.brand,.mark{display:inline-flex;align-items:center}.brand{font-weight:650;font-size:16px;gap:10px}.mark{transform:skew(-18deg);gap:3px;margin:0 2px;height:22px;color:var(--a)}.mark i{width:5px;height:18px;border-radius:1px;background:currentColor}.mark i:nth-child(2){height:13px;align-self:flex-end}.mark i:nth-child(3){height:18px;align-self:flex-start}.slashSep{color:var(--muted);margin-left:4px}.top .plain{color:inherit;font-weight:500}.switcher{border:1px solid var(--edge);background:var(--layer);color:var(--ink);min-width:88px;gap:8px;font-weight:500}.switcher>.ico:first-child{color:var(--a)}.qsearch{width:220px;background:var(--layer);border:1px solid var(--edge);color:var(--muted);justify-content:flex-start;font-size:12px;margin-right:88px}.qsearch kbd{margin-left:auto}.top>.square{color:var(--ink)}.sectionBar{height:53px;flex:none;padding:0 19px;border-bottom:1px solid var(--edge)}.sectionBar>b{font-size:15px;display:flex;align-items:center;gap:8px}.sectionBar .plain{font-size:12px}footer{background:var(--panel);border-top:1px solid var(--edge);height:30px;color:var(--muted);padding:0 16px;font-size:11px;gap:20px;flex:none}footer span,.smallSignal span,.machine span{display:inline-flex;align-items:center;gap:7px}.reset{font-size:11px;padding:2px;min-height:20px}.sidebar{width:clamp(210px,17%,275px);border-right:1px solid var(--edge);background:var(--panel);flex:none;position:relative}.sidebar.hiddenNav{display:none}.navMain{padding:18px 13px 0;flex:1;overflow:auto;z-index:1}.navOps{display:grid;gap:3px}.navItem,.project,.sessionRow{width:100%;text-align:left;padding:0 10px;min-height:35px;font-weight:450;font-size:13px;gap:10px;color:var(--ink)}.navItem>.ico,.project>.ico,.sessionRow>.ico{color:var(--muted)}.category{padding:0 3px 4px 10px;margin-top:22px;color:var(--muted);font-size:12px;font-weight:500}.category .square .ico{width:15px}.project{padding:0 9px 0 3px;gap:7px}.project b{font-weight:550}.sessionGroup{margin:2px 0 10px 9px;border-left:1px solid var(--edge);padding-left:7px}.sessionRow{padding-inline:13px 9px;gap:6px;color:var(--muted);min-height:34px}.sessionRow>span{overflow:hidden;text-overflow:ellipsis}.sessionRow small{font-size:11px}.sessionRow.current{background:var(--wash);color:var(--a);font-weight:550;padding-left:6px;gap:7px}.sessionRow.current .ico{color:inherit}.navFoot{padding:0 13px;position:relative}.profile{border-top:1px solid var(--edge);padding:15px 5px;gap:11px;font-size:13px}.profile small{display:block;font-size:11px}.av{display:grid;place-items:center;width:31px;height:31px;background:#35495b;color:#e2eaf7;font-size:14px;border-radius:50%;font-weight:600}.smallSignal{padding:12px 5px;color:var(--muted);font-size:12px}
+.conversation{padding:23px 5% 14px}.conversation>*+*{margin-top:15px}.question{display:flex;justify-content:flex-end;padding-left:9%;margin-bottom:20px}.question>div,.extra{background:var(--hover);padding:12px 16px;border-radius:8px;font-size:14px;line-height:1.65;overflow-wrap:anywhere}.aihead{height:26px;gap:9px}.aihead b{font-size:15px}.aihead .square .ico,.cmdline .ico{width:14px;height:14px}.trace{display:grid;margin:11px 0 12px}.traceStep{position:relative;justify-content:start;font-size:13px;color:var(--muted);padding:2px 5px 2px 1px;gap:10px}.traceStep:first-child:after{content:'';position:absolute;left:10px;height:11px;top:24px;border-left:1px solid var(--edge)}.traceCheck{display:grid;place-items:center;background:var(--wash);color:var(--a);border-radius:50%;width:19px;height:19px}.traceStep small{font:11px var(--mono);opacity:.89}.conversation strong{color:var(--a)}.latency{border-block:1px solid var(--edge);padding:12px 1px 10px}.latency b{font-size:13px}.legend{font:11px var(--mono);color:var(--muted);display:flex;gap:6px;align-items:center;margin-left:9px}.legend i{color:#57dac4}.second i{color:#8c9ff6}.chartArea{display:flex;height:90px;padding-top:8px;position:relative;gap:10px}.axis,.xaxis{display:flex;color:var(--muted);font:11px var(--mono);justify-content:space-between}.axis{flex-direction:column;text-align:end;width:51px;flex:none;padding:2px 0}.xaxis{padding-left:59px;margin-top:3px}.eventLine{position:absolute;right:34%;top:12px;bottom:4px;border-right:1px dashed #77d7c472}.plot{min-width:0;flex:1;height:100%;display:block;width:100%}.approval{background:var(--layer);border:1px solid #3b5159;border-radius:7px;padding:12px 15px}.approval>.row:first-child{font-size:12px}.approval>.row:first-child>.ico{color:var(--a)}.approval>.row:first-child>code{color:var(--muted);font-size:11px}.approval>.row:first-child>span{color:var(--amber)}.approval.done>.row:first-child>span{color:var(--ok)}.cmdline{display:flex;align-items:center;justify-content:space-between;padding:8px 0;gap:5px}.cmdline code,.approval samp{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}.approval samp{display:block;color:var(--muted);padding-bottom:10px}.cmdline em,.termCmd em{color:var(--a)}.approveFooter{border-top:1px solid var(--edge);padding-top:10px;font-size:12px}.manual{padding:0;font-size:12px}.editorWrap{flex:none;padding:12px 4.5% 18px}.composer{padding:10px 12px;background:var(--layer);border:1px solid color-mix(in srgb,var(--edge),var(--muted) 23%);border-radius:8px}.composer:focus-within{border-color:var(--a)}.composer textarea{background:transparent;resize:none;border:0;width:100%;display:block;outline:none;min-height:38px;font-size:14px;line-height:1.5;padding:2px 4px}.composer textarea::placeholder{color:var(--muted)}.compOps{gap:3px;margin-top:4px}.compOps .send{width:31px;height:31px;min-height:31px;padding:0}.picker{color:var(--ink);gap:6px;margin-right:5px;font-size:12px}.attach{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--a)}.summary{display:grid;gap:15px}.summary button{justify-self:start}
+.orbitRight{background:#0a1015;width:37%;max-width:750px;border-left:1px solid var(--edge)}.route{position:relative;overflow:hidden;flex:none;height:clamp(146px,22vh,236px);background:#0b161e;border-bottom:1px solid var(--edge)}.route canvas{position:absolute;right:0;top:0;width:100%;height:100%;object-fit:cover;object-position:75% 40%}.routeText{display:flex;flex-direction:column;align-items:flex-start;position:relative;height:100%;padding:20px 23px;background:linear-gradient(90deg,#0b161eed,#0b161e88 28%,transparent 53%)}.routeText>small{font:11px var(--mono);color:#a2b8c7;display:flex;align-items:center;gap:7px}.routeText>small .ico{color:var(--a)}.route h2{font:600 25px/1.4 var(--mono);margin:9px 0 4px}.readout{margin-top:auto;font:500 19px var(--mono)}.readout span,.readout small{color:var(--muted);font-size:11px}.tabs{height:44px;border-bottom:1px solid var(--edge);gap:5px;flex:none;padding:0 13px;background:var(--panel)}.tab{color:var(--muted);height:100%;border-radius:0;position:relative;font-size:13px}.tab.chosen{color:var(--a)}.tab.chosen:after{content:'';position:absolute;bottom:0;border-bottom:2px solid currentColor;left:6px;right:6px}.terminal,.termBody,.macTerm{font:13px/1.75 var(--mono);padding:0 21px 16px}.termTitle{padding:17px 0;font-size:12px;color:var(--muted)}.termTitle .status{font-size:11px}.termTitle b{font-weight:400}.block{border-bottom:1px solid var(--edge);padding:16px 0}.termTitle+.block,.machine+.block{padding-top:1px}.termCmd{margin-bottom:9px;font-size:13px;overflow-wrap:anywhere}.block pre,.macTerm pre{white-space:pre-wrap;overflow-wrap:anywhere}.block pre i{color:var(--muted)}.block pre em,.macTerm em,.exit>span:first-child{color:var(--ok)}.block pre b{color:var(--amber);font-weight:500}.exit{font-size:11px;color:var(--muted);margin-top:12px;gap:13px}.lineprompt,.cursor{margin-top:18px;color:var(--a);font-size:13px}.cursor{display:block;margin-top:8px}.cursor i{display:inline-block;width:7px;height:15px;background:currentColor;vertical-align:middle}.listPane{padding:22px}.listPane>small{display:block;margin:5px 0 12px}
+</style>
+<style>[hidden]{display:none!important}
+.reviewCount .grow{height:auto;background:transparent}
+@media(max-width:780px){.codeGrid .dline{min-width:0}.codeGrid .dline code{flex:1;white-space:pre-wrap;overflow-wrap:anywhere}.codeGrid .dline>span{flex:none}.pulseTerm .machine{padding:10px 0}.pulseTerm .termBody pre{white-space:pre-wrap;font-size:11px}.pulseTerm .loadRibbon{padding:6px 12px}.pulseTerm .loadRibbon>div{display:flex;gap:6px;align-items:center}.pulseTerm .loadRibbon b{font-size:11px}}
+@media(max-height:720px){.mistMain #ridges{height:34%;mask-image:linear-gradient(transparent 38%,#000 90%)}.mistMain .conversation .mistSteps{margin-block:1px}.mistMain .conversation .question{margin-bottom:9px}.mistMain .editorWrap{padding-bottom:10px}.mistMain .conversation .change{padding-block:5px}.orbitRight .route{height:118px}.orbitRight .routeText{padding:11px 18px}.orbitRight .route h2{margin:3px 0}.orbitRight .route canvas{object-position:74% 23%}.dialogue .conversation .trace{margin-block:4px}.dialogue .conversation>.trace+.latency{margin-top:3px}.dialogue .conversation .approval{padding:9px 12px}.dialogue .conversation .cmdline{padding:4px 0}.dialogue .conversation .approveFooter{padding-top:6px}.pulseTerm .termBody .machine{padding-block:7px}.pulseTerm .loadRibbon{height:43px}.pulseTerm .block{padding-block:7px}}
+/* Mist */
+[data-design=mist] .sidebar{background:linear-gradient(140deg,#ecf2fc,#e9effa 50%,#f8f1ed);width:clamp(236px,19.2%,310px);color:#27354a;border-right-color:#cfdae8}
+#ridges{position:absolute;bottom:0;width:100%;height:48%;mask-image:linear-gradient(transparent,#000 53%);pointer-events:none}
+.macHead{height:34px;margin:0 4px 12px}.macBrand{padding:7px 10px 18px}.macBrand .brand{font-size:19px}.macBrand .mark{color:#376bea}.mistMain .navMain{padding-top:10px}.mistMain .navItem,.mistMain .project,.mistMain .sessionRow{font-size:14px;min-height:36px}.mistMain .category,.mistMain .navItem>.ico,.mistMain .project>.ico,.mistMain .sessionRow{color:#52637b}.mistMain .sessionRow.current{background:#fff;box-shadow:0 1px 3px #1e43601a;color:#2461d1}.mistMain .sessionGroup{border-color:#cdd9ed}.mistMain .navFoot{padding:9px 14px 15px}.mistMain .profile{padding:10px 14px;background:#f8fbffe8;border:1px solid #ffffffbd;border-radius:8px;box-shadow:0 3px 18px #1523481c}.mistMain .av{background:#d4e3ff;color:#29559d}.mistMain .top{background:#fff;padding-inline:22px;gap:10px}.mistMain .top .plain{color:var(--muted)}.mistMain .top>b{font-size:14px}.mistMain .conversation,.mistMain .editorWrap{width:min(92%,850px);margin:0 auto;padding-inline:16px}.mistMain .conversation{padding-top:27px}.mistMain .question>div{background:#edf3fe;color:#1c365f;border-radius:8px}.mistMain .composer{background:#fff;border:1px solid #dbe1e9;box-shadow:0 3px 12px #2637470e,0 1px 2px #00000006}.mistMain .composer:focus-within{border-color:#5590ee}.mistMain .editorWrap{padding-block:8px 19px}.mistMain .send{border-radius:50%}.mistMain .conversation>*+*{margin-top:13px}.mistMain .conversation h2{margin-top:19px}.mistSteps{display:flex;gap:13px}.mistSteps .plain{padding:1px 0;font-size:13px}.mistSteps .plain>.ico:first-child{color:var(--ok)}.changes{border:1px solid var(--edge);border-radius:8px;overflow:hidden;box-shadow:0 2px 5px #163c6806}.changes .row{background:#f6f8fa;padding:4px 14px;font-size:13px}.change{display:flex;width:100%;border-top:1px solid #efeff0;padding:7px 14px;border-radius:0;gap:10px;text-align:left}.change small,.plus,.minus,.diffTitle>span,.filetree small{font:12px var(--mono)}.plus{color:#148151}.minus{color:#c24650}.fileicon{font:bold 10px var(--mono);color:#3270b3}.fileicon.md{color:#8857ad}.segments{display:flex;gap:2px}.segments i{height:11px;width:6px;background:#e7ecf1;border-radius:1px}.segments .green{background:#59b999}.segments .red{background:#f08888}.mistMain .outline{color:var(--a);border-color:#d8e6fb;padding-inline:11px}.mistMain .outline:hover{background:#ecf4ff}.mistMain .dock{border-top:1px solid var(--edge);height:clamp(152px,21%,250px);flex:none;background:#fafbfc}.mistMain .tabs{background:transparent;padding:0 20px;height:38px}.mistMain .tabs>.muted{margin-right:10px;font-size:11px}.macTerm{padding:10px 28px;background:#fafbfc;font-size:12px;line-height:1.55}.macTerm b{color:#795db3;font-weight:500}.macTerm .termCmd{font-size:12px;margin-bottom:2px}.macTerm .cursor{margin-top:3px}.mistMain footer{background:#fff;height:27px}.mistMain .approval{border-color:var(--edge)}
+/* Forge */
+[data-design=forge] .top,[data-design=forge] .rail,.forgeReview{--panel:#1d1e1f;--edge:#3b3b3d;--layer:#292a2b;--ink:#f1f0ee;--muted:#a7a7a9;--hover:#303133;--a:#ff683a;--on:#211809;color:var(--ink);background:var(--panel);color-scheme:dark}
+[data-design=forge] .top{height:49px;padding-left:17px;border-bottom:0}[data-design=forge] button{border-radius:4px}[data-design=forge] .brand{margin:0 10px}[data-design=forge] .mark{transform:skew(-24deg)}.branch{font:12px var(--mono);background:#2a2c2e}.rail{width:53px;align-items:center;gap:10px;padding:13px 0;flex:none}.rail .square{width:37px;height:37px}.rail .ico{width:19px;height:19px}.rail .active{color:var(--a);background:#3b2a25}.tree{width:clamp(196px,16.6%,290px);padding:0 12px 18px;background:var(--panel);border-right:1px solid var(--edge);overflow:auto}.treeTitle{padding:25px 8px 20px;border-bottom:1px solid var(--edge)}.treeTitle small{color:var(--a);font-size:11px;font-weight:600}.treeTitle h2{margin:8px 0 4px}.treeTitle span{font-size:12px;color:var(--muted)}.treeLabel{padding:18px 5px 9px;color:var(--muted);font-size:12px;gap:5px}.filetree,.commits{display:grid}.filetree button{padding:9px;gap:9px}.filetree .selected{background:#fce1d6;color:#ab380d}.filetree small{color:var(--a)}.commits button{justify-content:start;text-align:left;gap:13px;padding:6px 9px;position:relative;font-size:12px}.commits i{width:9px;height:9px;border:2px solid #b9bab6;border-radius:50%;align-self:start;margin-top:4px}.commits button:first-child i{border-color:var(--a)}.commits button:not(:last-child):after{content:'';position:absolute;top:20px;bottom:-10px;left:13px;border-left:1px solid #cbcdca}.commits small{display:block;font:11px var(--mono);margin-top:5px}.reviewCount{padding:24px 6px 0;font-size:12px}.reviewCount>span{margin-top:8px;display:block;height:4px;background:#ddd}.reviewCount i{display:block;height:4px;background:var(--a)}.diffMain .sectionBar{height:55px}.diffMain .sectionBar>b{font:13px var(--mono)}.diffTitle{height:46px;padding:0 20px;gap:11px}.diffTitle b{font:600 13px var(--mono)}.diffTitle .square{width:20px}.hunk{padding:7px 20px;background:#f1f4f8;color:#6f8495;font:12px var(--mono)}.codeGrid{overflow:auto;font:13px/1.88 var(--mono);padding:5px 0}.dline{display:flex;min-width:max-content;padding-right:10px}.dline>span{width:37px;text-align:right;margin-right:7px;color:#969eaa;font-size:12px;user-select:none}.dline>span:nth-child(3){text-align:center;width:20px}.dline code{white-space:pre}.dline.add{background:#e4f7ea}.dline.add>span:nth-child(3){color:#0a8051}.dline.sub{background:#ffeae5}.dline.sub>span:nth-child(3){color:#d54b24}.dline em{color:#9551a1}.dline strong{color:#1558a4;font-weight:500}.inlineNote{display:flex;width:calc(100% - 102px);margin:6px 12px 6px 89px;padding:10px;color:#72381d;background:#fff4ee;border:1px solid #ffccb8;font:12px -apple-system,BlinkMacSystemFont,sans-serif;white-space:normal}.inlineNote:hover{background:var(--wash)}.diffFooter{margin-top:auto;padding:8px 20px;font:12px var(--mono);color:var(--muted);border-top:1px solid var(--edge)}.forgeReview{width:clamp(295px,26%,460px);background:#222325}.forgeReview .conversation{padding:21px}.forgeReview .sectionBar{height:55px}.forgeReview .sectionBar>.ico{color:var(--a)}.forgeReview .question{padding:0}.forgeReview .question>div{font-size:13px}.forgeReview .composer,.forgeReview .question>div{border-radius:5px}.forgeReview .reviewLead,.issueMeta{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted)}.forgeReview .issueMeta{margin-top:25px;color:#ff956b}.forgeReview h2{font-size:18px;line-height:1.5;margin-top:9px}.forgeReview p{color:#d0d0d3;font-size:14px}.forgeReview .quote{background:#18191c;color:#f5bf90;font:12px/1.7 var(--mono);padding:11px;overflow-wrap:anywhere;white-space:pre-wrap;border-left:2px solid var(--a)}.separate{border-top:1px solid var(--edge);margin-top:23px}.forgeReview .editorWrap{padding:13px 17px 18px}.forgeReview .primary{padding-block:9px}.forgeReview .picker{padding-inline:3px}
+/* Pulse */
+[data-design=pulse] .top{background:#131216;height:53px}.pulseTabs{height:44px;background:var(--panel);border-bottom:1px solid var(--edge);padding:0 21px;flex:none}.pulseTabs button{font-size:13px;color:var(--muted);padding-inline:12px;gap:9px}.pulseTabs button.on{background:var(--hover);color:var(--ink)}.duo{display:flex;min-height:0;flex:1;background:#100f13;gap:1px}.pulseTerm{flex:1;background:var(--base);position:relative;--ok:var(--local)}.pulseTerm+.pulseTerm{border-left:1px solid var(--edge)}.hostTop{padding:0 22px;height:74px;border-bottom:1px solid var(--edge);background:var(--panel);flex:none;gap:7px}.hot .hostTop{box-shadow:inset 0 2px var(--local)}.hostbtn{padding-left:0;gap:13px;text-align:left}.hostbtn small{display:block;margin-top:4px;font:11px var(--mono)}.hostbtn b{font-size:16px}.hostnum{color:var(--local);font:500 25px var(--mono);border-right:1px solid var(--edge);padding-right:14px}.hostTop .status{margin-right:10px}.termBody{padding:0 27px;line-height:1.72;font-size:14px}.termBody .termCmd{font-size:14px}.machine{padding:17px 0;color:var(--muted);gap:20px;font-size:12px}.termBody .block{padding:14px 0}.termBody .block pre b{color:#e7c7a9}.termBody .termCmd em,.termBody .cursor{color:var(--local)}.loadRibbon{display:flex;align-items:center;gap:25px;padding:11px 25px;height:63px;border-top:1px solid var(--edge);flex:none}.loadRibbon>div{white-space:nowrap;display:grid;gap:4px}.loadRibbon span{font-size:11px;color:var(--muted)}.loadRibbon b{font:13px var(--mono);color:var(--local)}.pulseAI{flex:none;border-top:1px solid var(--edge);background:var(--panel);display:grid;grid-template-columns:1.12fr 1fr;gap:38px;align-items:center;padding:20px 27px}.pulseAI .editorWrap{padding:0}.pulseAI .composer{padding:13px 15px}.pulseAI textarea{height:61px}.pulseAnswer p{font-size:14px;margin:10px 0 13px}.pulseAnswer .aihead{height:22px}.dualAction{color:var(--a);font-size:13px;gap:11px}.dualAction small{color:var(--muted)}.pulseCompose{max-height:170px;overflow:auto}.pulseCompose .extra{margin-bottom:6px}
+/* Popovers and compact windows */
+dialog{background:var(--base);color:var(--ink);border:1px solid var(--edge);border-radius:8px;padding:0;max-width:min(530px,94vw);width:100%;box-shadow:0 25px 88px #040a1936;max-height:86dvh}dialog.wide{max-width:min(900px,95vw)}dialog::backdrop{background:#09101b58;backdrop-filter:blur(3px)}.modalHead{border-bottom:1px solid var(--edge);padding:13px 18px;position:sticky;top:0;background:var(--base);z-index:1}.modalBody{padding:16px}.modalBody>p{font-size:14px;margin-bottom:12px}.modalBody h3{margin:4px 0 12px}.modalBody pre:not(.block pre){overflow-wrap:anywhere;white-space:pre-wrap;padding:12px;font-size:13px;line-height:1.65;background:var(--layer);margin:10px 0}.modalBody>.outline{margin:8px}.modalBody>.row{gap:12px;flex-wrap:wrap}.modalBody>input,.modalBody>textarea{width:100%;border:1px solid var(--edge);border-radius:5px;background:var(--layer);padding:12px;margin-bottom:11px}.menuRow{display:flex;width:100%;justify-content:start;gap:12px;padding:10px;white-space:normal;text-align:start}.menuRow small{margin-left:auto}.swatch{background:var(--s);color:#181920;padding:8px;border-radius:5px}.menuRow b{min-width:54px}.wheelLabel{color:var(--muted);font:11px var(--mono);margin:0 11px 7px}.optionRow{padding:14px 6px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--edge);font-size:13px}.optionRow input{accent-color:var(--a);width:17px;height:17px}#notice{position:fixed;bottom:43px;left:50%;transform:translateX(-50%);display:none;padding:9px 18px;background:var(--ink);color:var(--base);font-size:13px;border-radius:6px;box-shadow:0 4px 22px #0002;z-index:8}#notice.on{display:block}body.large .conversation p,body.large .terminal,body.large .termBody,body.large .dline,body.large .question>div{font-size:16px}
+@media(min-width:1650px){.conversation{padding-inline:7%}.editorWrap{padding-inline:6.5%}.terminal,.termBody,.termCmd{font-size:14px}.termBody{padding-inline:38px}.forgeReview .conversation{padding:30px}.codeGrid{font-size:14px}.mistMain .conversation,.mistMain .editorWrap{width:min(92%,950px)}}
+@media(max-height:930px){.conversation{padding-top:17px}.conversation>*+*{margin-top:12px}.chartArea{height:77px}.question{margin-bottom:15px}.mistMain .conversation{padding-top:18px}.mistMain .conversation>*+*{margin-top:10px}.mistMain .conversation h2{margin-top:10px}.editorWrap{padding-block:9px 14px}.termBody{line-height:1.55}.termBody .block{padding:10px 0}.termBody .exit{margin-top:7px}.pulseAI{padding-block:16px}.hostTop{height:67px}}
+@media(max-height:803px){.top{height:46px}.conversation{padding-top:12px}.question>div{padding:8px 11px}.mistMain .dock{height:140px}.mistMain .conversation>*+*{margin-top:7px}.conversation>*+*{margin-top:9px}.editorWrap{padding-block:8px 10px}.editorWrap textarea{height:32px;min-height:32px}.composer{padding:7px 10px}.sectionBar{height:44px}.pulseAI{padding:11px 19px}.hostTop{height:58px}.termBody,.terminal{font-size:12px}.loadRibbon{height:50px}.pulseAnswer p{margin:6px 0}.treeTitle{padding-top:12px}.codeGrid{font-size:12px;line-height:1.7}.smallSignal{display:none}.navMain{padding-top:8px}.navItem,.project,.sessionRow,.mistMain .navItem,.mistMain .project,.mistMain .sessionRow{min-height:30px}.category{margin-top:10px}.mistMain .macBrand{padding-bottom:8px}.traceStep{min-height:25px}.chartArea{height:61px}.block{padding:10px 0}.exit{margin-top:6px}.latency{padding-block:8px}.conversation p{font-size:14px}.tree{padding-bottom:8px}.termTitle{padding:12px 0}.macHead{margin-bottom:5px}}
+@media(max-width:1230px){.sidebar{width:200px}.navMain{padding-inline:9px}.tabs{gap:1px;padding-inline:8px}.tab{gap:5px;padding-inline:7px}.terminal{font-size:12px;padding-inline:15px}.orbitRight{width:37%}.conversation{padding-inline:4%}.traceStep small{display:none}.routeText{padding:17px}.tree{width:185px}.dline>span{width:25px}.dline code{font-size:12px}.forgeReview .conversation{padding:16px}.inlineNote{margin-left:62px;width:calc(100% - 72px)}.termBody{font-size:13px}.mistMain .sidebar{width:222px}.qsearch{width:180px}.sectionBar{padding-inline:13px}.termCmd{font-size:12px}.pulseAI{gap:18px}.hostTop{padding:0 15px}}
+@media(max-width:1000px){.sidebar,.tree{position:absolute;z-index:3;height:calc(100dvh - 76px);left:0;width:242px;box-shadow:10px 10px 30px #0002}.mistMain .sidebar{height:100dvh}.tree{left:53px}.qsearch{margin-right:0;width:104px}.orbitRight{width:43%}.route canvas{object-position:61% 10%}.top{gap:6px}.termBody{padding-inline:13px;font-size:12px}.pulseAnswer p{font-size:13px}.compOps{gap:1px}.dualAction small{display:none}.mistMain .conversation,.mistMain .editorWrap{width:94%}.termTitle{gap:6px}.branch{font-size:11px}.forgeReview{width:285px}}
+@media(max-width:780px){.qsearch,.top .slashSep,.top .slashSep+.plain,.top .branch,.lights,.top .brand~.square[data-a=jobs],.top .plain[data-a=views],.top .ico+.plain[data-a=project],.mistMain .top>.plain[data-a=project],.mistMain .top>.plain[data-a=project]+svg,.pulseTabs>.status,.pulseTabs>.grow,footer span:nth-child(2),footer span:nth-child(4),.change .segments,.mistMain .tabs>.muted,.top [data-a=more]{display:none}.top{padding:0 9px;gap:4px}.top>.brand{font-size:14px;margin:0 5px}.top>b{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.switcher{min-width:57px;gap:4px}.switcher svg:first-child{display:none}.orbitRight,.forgeReview{position:absolute;inset:49px 0 30px auto;width:min(94vw,490px);z-index:2;background:var(--base);border-left:1px solid var(--edge);box-shadow:-15px 10px 30px #0003}.mistMain .conversation,.mistMain .editorWrap{width:100%}.mistMain .tabs{padding-inline:6px}.tab{padding-inline:5px;font-size:12px}.tab .ico{display:none}.mistMain .sidebar{width:260px}.mistSteps{gap:6px}.mistSteps .plain{font-size:12px}.change{padding-inline:8px;gap:5px;font-size:12px}.change small{font-size:10px}.rootrow .dock{height:155px}.approval>.row:first-child>code{display:none}.dline>span{width:20px}.rail{width:40px}.tree{left:40px}.duo{flex-direction:column;overflow:auto}.pulseTerm{min-height:358px;flex:1}.pulseTerm+.pulseTerm{border-top:2px solid var(--edge)}.loadRibbon{height:38px}.pulseAI{display:flex;flex-direction:column;align-items:stretch;gap:9px;padding:8px 12px}.pulseAI .aihead{display:none}.pulseAI .composer{padding:6px 9px}.pulseAI textarea{height:25px;min-height:25px}.pulseTabs{padding-inline:5px;gap:1px;overflow-x:auto}.pulseTabs button{padding-inline:5px;gap:3px;font-size:12px}.pulseTabs .square{width:24px}.diffMain .sectionBar{height:auto;flex-wrap:wrap;padding:8px 10px}.diffTitle{padding-inline:10px}.diffTitle>b{font-size:12px}.diffFooter{padding:6px}.diffFooter .plain{font-size:11px}.diffFooter .plain .ico{display:none}.top [data-a=togglezoom]{font-size:0;gap:0}.top [data-a=togglezoom] .ico{width:17px}.top [data-a=nav]{order:-1}.category{margin-top:12px}.forgeReview .conversation{padding:16px}footer{padding:0 10px;gap:10px;white-space:nowrap}.termBody{font-size:12px}.sectionBar{gap:2px}.sectionBar b{font-size:14px}.routeText{padding:15px}.compOps .square{width:25px}.mistMain .tabs .square{width:24px}.smallSignal{display:none}}
+</style>
+<style>/* Each theme is a material palette. Geometry belongs to the selected layout. */
+body {
+  --frame:20px; --radius:21px; --bar:54px; --foot:29px;
+  --glass-blur:blur(25px) saturate(1.35);
+  --rim:#ffffff24; --shine:#ffffff14; --floor:#00000030;
+  --sidebar:color-mix(in srgb,var(--panel) 78%, transparent);
+  --menu:color-mix(in srgb,var(--layer) 86%, transparent);
+  --line:color-mix(in srgb,var(--muted) 22%, transparent);
+  --headline:var(--ink); --chrome-ink:var(--ink);
+  --sheet:var(--base); --sheet-ink:var(--ink);
+  --chrome:color-mix(in srgb,var(--panel) 77%, transparent);
+  --control:color-mix(in srgb,var(--layer) 74%, transparent);
+  --shadow:inset 0 1px var(--shine),0 1px 3px var(--floor);
+  --added:#1a392d;--deleted:#43292a;--positive:#76d9ad;--negative:#fd9996;
+  --func:#85c2ff;--word:#db9df7; --dim:#8d9da9;
+  --ui: -apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft Yahei',sans-serif;
+  font-family:var(--ui); padding:var(--frame);height:100dvh;overflow:hidden;
+}
+body[data-theme=orbit] {
+  --base:#10171c;--panel:#0e1a21;--layer:#19232b;--hover:#202e37;
+  --ink:#ecf2f4;--muted:#9bacb9;--edge:#29373f;--a:#66e6d2;--on:#092823;
+  --ok:#66d9b2;--alt:#9caefa;--wash:#164340;--amber:#f7be75;
+  --chrome:#101e27cc;--sidebar:#10252f9e;--sheet:#0b1319;--accent-sky:#267d8f;
+}
+body[data-theme=mist],body[data-theme=forge]{
+  color-scheme:light;--rim:#ffffffc4;--shine:#ffffffdf;--floor:#12264615;
+  --added:#e5f6eb;--deleted:#ffebe7;--positive:#157248;--negative:#b53334;
+  --func:#1655a6;--word:#9956a1;--dim:#78839a;
+}
+body[data-theme=mist]{
+  --base:#fff;--panel:#edf2fc;--layer:#f6f8fc;--hover:#eaf1fb;--edge:#e1e6ed;
+  --ink:#202836;--muted:#5c697c;--a:#1769e9;--on:#fff;--wash:#dfebff;
+  --ok:#087456;--amber:#95540a;--alt:#7854c9;--sheet:#f8faff;
+  --control:#ffffff99;--chrome:#f3f7ffcc;--sidebar:#e0ecffb0;--accent-sky:#8cb4dd;
+}
+body[data-theme=forge]{
+  --base:#fffefd;--panel:#f3f3ef;--layer:#f8f8f5;--edge:#e3e3de;--ink:#282925;
+  --muted:#6a6b65;--hover:#efefeb;--a:#c33c0d;--on:#fff;--wash:#ffe5d6;
+  --ok:#107451;--amber:#a34c13;--alt:#415d8f;--sheet:#fafaf7;
+  --sidebar:#f2f0eccc;--accent-sky:#bf6c4d;
+}
+body[data-theme=pulse]{
+  --base:#15151a;--panel:#1a1921;--layer:#24232a;--ink:#f5f4f9;--edge:#36353c;
+  --hover:#302e39;--muted:#b0adbf;--a:#ccf886;--alt:#c3a7ff;--on:#16200c;
+  --wash:#363f2c;--ok:#bcf17d;--amber:#f5b589;--sheet:#121217;
+  --chrome:#1c1926cf;--sidebar:#211c30bf;--accent-sky:#7762ac;
+}
+body:not([data-theme=forge]) .forgeReview {
+  --panel:inherit;--edge:inherit;--ink:inherit;--muted:inherit;--hover:inherit;
+  --layer:inherit;--a:inherit;--on:inherit;color-scheme:inherit;background:var(--sheet);
+}
+[data-theme=forge] :is(.top,.rail,.forgeReview,.orbitRight,.dock){
+  --ink:#faf8f5;--muted:#b9b8b6;--edge:#3c3c3a;--layer:#2e2f2e;--hover:#363635;
+  --panel:#242524;--base:#1c1d1d;--a:#ff7647;--on:#25150d;--sheet:#202121;
+  --amber:#ffb877;--ok:#81d7a9;--rim:#ffffff24;--shine:#ffffff12;--floor:#0002;
+  --control:#ffffff12;--chrome:#242427dd;--line:#ffffff29;--chrome-ink:#fff;
+  color-scheme:dark;color:var(--ink);
+}
+#desktop{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;filter:blur(7px);transform:scale(1.04)}
+#app{
+  position:relative;height:100%;isolation:isolate;overflow:hidden;border-radius:var(--radius);
+  border:1px solid var(--rim);outline:1px solid #0c0f181f;
+  background:color-mix(in srgb,var(--base) 47%,transparent);
+  box-shadow:0 18px 54px #02081747,0 3px 12px #0811242b,inset 0 1px 0 var(--shine);
+  -webkit-backdrop-filter:blur(28px) saturate(1.2);backdrop-filter:blur(28px) saturate(1.2)
+}
+/* Single draggable-looking title bar shared across the four workspaces. */
+#app .top{position:relative;z-index:4;height:var(--bar);gap:11px;padding:0 15px 0 19px;background:var(--chrome);border-bottom:1px solid var(--line);color:var(--chrome-ink)}
+.top .lights{padding-right:4px}.top .brand{font-size:15px;gap:9px;flex:none}.top .mark{transform:scale(.86) skew(-19deg)}
+.top .slashSep{opacity:.66;margin-left:1px}.top .plain{padding-inline:2px;font-size:13px;opacity:.84}
+.titleSpace{flex:1;min-width:0;display:flex;justify-content:center;align-items:center}
+.windowName{font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.toolset,.switcher,.branch,.viewSelect,.top>.square,.hostTop .square,.tab.chosen{
+  position:relative;display:inline-flex;align-items:center;gap:3px;padding:2px;
+  background:linear-gradient(154deg,var(--shine),transparent 53%),var(--control);
+  border:1px solid var(--line);border-top-color:var(--rim);box-shadow:var(--shadow);border-radius:20px;
+}
+.top .square,.hostTop .square{width:29px;height:28px;border-radius:50%;color:inherit}
+.top>.square,.hostTop .square{height:32px;width:32px}
+.toolset .square:hover,.top>.square:hover,.viewSelect:hover,.switcher:hover{background:color-mix(in srgb,currentColor 12%,transparent)}
+.switcher,.viewSelect,.branch{height:34px;gap:7px;padding:0 12px;font-size:12px;font-weight:550}
+.switcher{width:94px;flex:none}.switcher i{width:10px;height:10px;flex:none;border-radius:50%;background:var(--a);box-shadow:inset 0 0 0 .5px #1112,0 1px 2px #0002}
+.switcher[aria-expanded=true]{box-shadow:inset 0 1px 4px var(--floor);background:color-mix(in srgb,var(--muted) 16%,transparent)}
+.switcher .ico{opacity:.75}.branch{font-family:var(--mono);color:inherit}
+footer{height:var(--foot);background:var(--chrome);border-color:var(--line);padding:0 20px}
+.rootrow{position:relative}.dialogue,.diffMain,.pulseTerm{background:var(--base)}
+.dialogue,.tree,.forgeReview,.orbitRight,.diffMain{min-width:0}
+#app .sidebar,#app .tree{
+  margin:8px 9px;overflow:hidden;background:linear-gradient(135deg,var(--shine),transparent 48%),var(--sidebar);
+  border:1px solid var(--rim);border-radius:16px;box-shadow:var(--shadow);color:var(--ink);isolation:isolate;
+}
+#app .sidebar{width:clamp(210px,17%,290px)}#app .tree{overflow:auto}
+.sidebar:before{content:'';position:absolute;inset:0;z-index:-1;background:linear-gradient(159deg,transparent 56%,color-mix(in srgb,var(--accent-sky) 28%,transparent),transparent 91%)}
+.navMain,.mistMain .navMain{padding:14px 10px 0}.navItem,.project,.sessionRow,.mistMain .navItem,.mistMain .project,.mistMain .sessionRow{min-height:34px;font-size:13px}
+.category,.mistMain .category{margin-top:18px;font-size:12px;color:var(--muted)}
+.mistMain .navItem>.ico,.mistMain .project>.ico,.mistMain .sessionRow,.sessionRow{color:var(--muted)}
+.navItem,.project,.sessionRow,.filetree button{border-radius:8px}
+.mistMain .sessionGroup,.sessionGroup{border-color:var(--line)}
+.sessionRow.current,.mistMain .sessionRow.current,.filetree .selected{
+  color:var(--a);background:var(--wash);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--a) 12%,transparent);
+}
+.sidebar .navFoot,.mistMain .navFoot{padding:0 9px 9px}
+.navFoot .profile,.mistMain .profile{border:1px solid var(--rim);background:var(--control);box-shadow:var(--shadow);border-radius:10px;padding:9px 11px;backdrop-filter:var(--glass-blur)}
+.profile .av,.mistMain .av{color:var(--a);background:var(--wash)}
+#ridges{display:none;position:absolute;z-index:-1;inset:auto 0 0;width:100%;height:48%;mask-image:linear-gradient(transparent,#000 56%)}
+[data-theme=mist] #ridges{display:block}
+[data-theme=mist] .sessionRow.current{background:#ffffffed;box-shadow:0 1px 4px #44619322,inset 0 0 0 .5px white}
+[data-theme=mist] .smallSignal{background:#f8fbffdd;padding:8px 10px;border-radius:9px;margin-bottom:8px}
+[data-theme=mist] .profile{background:#fbfdffda}
+.dialogue{border-inline-start:1px solid var(--line)}.dialogue:first-child{border:0}
+.question>div,.mistMain .question>div,.forgeReview .question>div,.extra{border-radius:13px;color:var(--ink);background:color-mix(in srgb,var(--hover) 94%,var(--a) 6%)}
+.composer,.mistMain .composer,.forgeReview .composer{
+  background:var(--layer);border-radius:14px;border:1px solid color-mix(in srgb,var(--edge) 76%,var(--muted));
+  box-shadow:0 3px 9px var(--floor),inset 0 1px var(--shine);
+}
+[data-theme=mist] .composer{background:#fff}
+.composer:focus-within,.mistMain .composer:focus-within{border-color:var(--a);box-shadow:0 0 0 3px color-mix(in srgb,var(--a) 13%,transparent)}
+.compOps .send{border-radius:50%}.primary,.outline{border-radius:8px}.primary{box-shadow:0 1px 3px var(--floor)}
+.approval,.mistMain .approval{border:1px solid color-mix(in srgb,var(--a) 22%,var(--edge));background:var(--layer);border-radius:10px}
+.approval>.row:first-child{flex-wrap:wrap}.approval>.row:first-child span{font-weight:550}.cmdline code{min-width:0}
+.legend i{color:var(--a)}.legend.second i{color:var(--alt)}.eventLine{border-color:var(--line)}
+.orbitRight,.mistMain .dock,.macTerm,.terminal,.diffMain,.pulseTerm,.duo{background:var(--sheet)}
+.tabs,.mistMain .tabs{background:var(--panel);gap:3px;height:45px}
+.tab,.tab.chosen{height:30px;padding:0 10px;border-radius:8px;gap:6px}
+.tab.chosen{color:var(--ink);background:var(--control);border-color:var(--line);border-top-color:var(--rim)}
+.tab.chosen:after{display:none}.tab.chosen svg{color:var(--a)}
+.route{color:#ecf8fe}.route .status{color:#6fe8c2}.routeText small,.readout span,.readout small{color:#b2cad5}
+[data-theme=mist] .route{background:#ebf5ff;color:#253755}
+[data-theme=mist] .route canvas{filter:invert(1) hue-rotate(198deg) saturate(1.4);opacity:.94}
+[data-theme=mist] .routeText{background:linear-gradient(90deg,#e4f0ff,#e4f0ff9e 28%,transparent 62%)}
+[data-theme=mist] .route .status{color:var(--ok)}[data-theme=mist] .routeText :is(small,span){color:#425778}
+[data-theme=forge] .route canvas{filter:hue-rotate(197deg) saturate(.8)}[data-theme=pulse] .route canvas{filter:hue-rotate(72deg)}
+[data-theme=forge] .routeText,[data-theme=pulse] .routeText{background:linear-gradient(90deg,var(--base),transparent 62%)}
+.mistMain .outline{border-color:var(--edge);color:var(--a)}.mistMain .outline:hover{background:var(--wash)}
+.mistMain .tabs{height:40px}.macTerm b{color:var(--alt)}.changes .row,.hunk{background:var(--layer);color:var(--muted)}
+[data-theme=forge] .dock{--alt:#a9befb}
+.segments i:not(.green,.red){background:var(--edge)}.fileicon.md{color:var(--word)}
+.termBody{padding-bottom:9px}
+@media(min-height:846px) and (max-height:950px){
+  .mistMain .dock{height:clamp(148px,19%,250px)}
+  .mistMain .macTerm{padding-block:5px}
+  .diffMain .codeGrid{line-height:1.66}
+}
+.change{border-color:var(--edge)}.plus,.dline.add>span:nth-child(3){color:var(--positive)}.minus,.dline.sub>span:nth-child(3){color:var(--negative)}
+.dline.add{background:var(--added)}.dline.sub{background:var(--deleted)}.dline em{color:var(--word)}.dline strong,.fileicon{color:var(--func)}.dline>span{color:var(--dim)}
+.inlineNote{border-color:color-mix(in srgb,var(--amber) 25%,transparent);background:color-mix(in srgb,var(--amber) 8%,var(--base));color:var(--amber)}
+.rail{background:var(--panel);color:var(--ink)}.rail .active{background:var(--wash)}.tree .filetree button{border-radius:7px}
+.reviewCount>span{background:var(--edge)}.forgeReview{border-inline-start:1px solid var(--line)}.forgeReview p{color:var(--ink)}.forgeReview .issueMeta{color:var(--a)}.forgeReview .quote{background:var(--base);color:var(--a)}
+.pulseTabs{background:var(--chrome)}.pulseTabs button.on{background:var(--control);box-shadow:var(--shadow);border-radius:8px}
+.hostTop,.pulseAI{background:var(--panel)}.pulseTerm .block pre b{color:var(--amber)}.termBody .cursor,.terminal .cursor{color:var(--ok)}
+[data-theme=mist] .ChatGPT,[data-theme=forge] .ChatGPT{filter:brightness(0)}[data-theme=forge] .forgeReview .ChatGPT{filter:brightness(0) invert(1)}
+
+/* Navigation material and the four live swatches. */
+dialog,#appearance{
+  border-radius:18px;color:var(--ink);background:var(--menu);border:1px solid var(--rim);
+  box-shadow:inset 0 1px 1px var(--shine),0 0 0 1px #10131b12,0 15px 45px #05091438,0 3px 8px #0f122322;
+  -webkit-backdrop-filter:var(--glass-blur);backdrop-filter:var(--glass-blur);
+}
+dialog .modalHead{background:var(--layer)}dialog::backdrop{background:#0f141e47;backdrop-filter:blur(3px)}
+#appearance{position:fixed;z-index:12;width:min(348px,calc(100vw - 16px));max-height:calc(100dvh - var(--frame) - 75px);overflow:auto;padding:15px 18px 11px;transform-origin:top right}
+.pickerHeading,.layoutRow,.miniCaption{display:flex;gap:8px;align-items:center}
+.pickerHeading{height:24px;font-size:15px;font-weight:600;margin:0 0 12px}
+.pickerHeading .square{margin-right:-5px;border-radius:50%}
+.themeGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:11px 15px}
+.themeGrid button{padding:0;display:grid;grid-template-columns:1fr;gap:6px;min-width:0;font-weight:500}
+.themeGrid button:hover{background:none}.themeGrid button:hover .mini{filter:brightness(1.065);box-shadow:0 2px 7px #0002}
+.miniCaption{justify-content:center;font-size:13px}.themeGrid [aria-pressed=true] .miniCaption{font-weight:650;color:var(--a)}
+[data-sample=orbit]{--bg:#111b20;--left:#18313f;--right:#0a131b;--hilite:#5ce1cd;--sample-line:#9ab1bf;--mini-top:#1a2931}
+[data-sample=mist]{--bg:#fff;--left:#d3e3fb;--right:#eef3fa;--hilite:#4581fc;--sample-line:#617897;--mini-top:#e9eef7}
+[data-sample=forge]{--bg:#fffdfa;--left:#e2e0d9;--right:#242422;--hilite:#f46931;--sample-line:#7d8586;--mini-top:#333330}
+[data-sample=pulse]{--bg:#19191f;--left:#2e2b3a;--right:#131318;--hilite:#c7ec86;--sample-line:#b9a4ec;--mini-top:#24222c}
+.mini{width:100%;display:block;aspect-ratio:1.82;position:relative;background:var(--bg);border-radius:8px;box-shadow:0 1px 3px #0002;overflow:hidden;border:1px solid #0002}
+.miniTools,.miniLeft,.miniText,.miniRight,.mini i:before,.mini i:after{display:block;position:absolute;content:''}
+.miniTools{inset:0 0 84%;background:var(--mini-top)}
+.miniTools:before{width:3px;height:3px;left:6%;top:38%;border-radius:50%;background:#fc7563;box-shadow:5px 0 #f1bc49,10px 0 #4cbd72}
+.miniTools:after{width:15%;height:36%;right:6%;top:32%;border-radius:4px;background:var(--sample-line);opacity:.62}
+.miniLeft{inset:16% 78% 0 0;background:var(--left)}
+[data-sample=mist] .miniLeft{background:linear-gradient(#e6edfb 40%,#ffe3d6 64%,#92a9d2 85%,#386799)}
+.miniLeft:before{top:13%;left:14%;width:61%;height:3%;background:var(--sample-line);box-shadow:0 6px var(--sample-line),0 25px var(--sample-line),0 31px var(--sample-line);opacity:.65}
+.miniLeft:after{top:34%;left:9%;width:80%;height:11%;border-radius:2px;background:var(--hilite);opacity:.68}
+.miniText{inset:24% 36% 9% 28%;background:linear-gradient(var(--sample-line),var(--sample-line)) left top/39% 6% no-repeat,linear-gradient(var(--sample-line),var(--sample-line)) left 20%/96% 4% no-repeat,linear-gradient(var(--sample-line),var(--sample-line)) left 32%/72% 4% no-repeat}
+.miniText:before{inset:49% 0 27%;border-radius:2px;background:linear-gradient(105deg,var(--hilite),var(--sample-line));opacity:.58;clip-path:polygon(0 80%,16% 41%,35% 63%,50% 28%,61% 38%,76% 0,87% 23%,100% 6%,100% 100%,0 100%)}
+.miniText:after{inset:85% 0 0;background:color-mix(in srgb,var(--sample-line) 25%,transparent);border-radius:2px}
+.miniRight{inset:16% 0 0 69%;background:var(--right)}
+.miniRight:before{width:68%;height:4%;background:var(--hilite);top:12%;left:15%;box-shadow:0 7px var(--sample-line),0 13px var(--sample-line),0 23px var(--hilite),0 30px var(--sample-line);opacity:.8}
+.themeGrid button[aria-pressed=true] .mini{outline:2px solid var(--a);outline-offset:2px}
+.themeGrid button[aria-pressed=true]:focus-visible{outline:none}
+.themeGrid button[aria-pressed=true]:focus-visible .miniCaption{text-decoration:underline;text-underline-offset:3px}
+.sampleTick{position:absolute;right:5px;bottom:5px;color:var(--on);background:var(--a);border-radius:50%;display:none;width:18px;height:18px;place-items:center;box-shadow:0 1px 3px #0002}
+[aria-pressed=true] .sampleTick{display:grid}.sampleTick .ico{stroke-width:2.5}
+.layoutRow{margin-top:15px;border-block:1px solid var(--line);padding-block:11px;font-size:13px}
+.layoutSelect{position:relative}.layoutSelect .ico{position:absolute;right:6px;top:50%;transform:translateY(-50%);pointer-events:none}
+.layoutSelect select{appearance:none;width:119px;border:1px solid var(--line);background:var(--control);padding:4px 22px 4px 9px;border-radius:7px;box-shadow:var(--shadow)}
+.appearanceSettings{width:100%;margin-top:7px;padding:6px 0;color:var(--a)}
+.appearanceSettings:hover{color:var(--a);background:none;opacity:.85}
+.prefs .themeGrid{padding:5px 7px 17px}.prefs .optionRow{gap:9px}.prefs .menuRow{padding:12px 6px}
+.optionRow input[role=switch]{width:36px;height:22px;border-radius:99px;background:var(--line);position:relative;appearance:none;margin:0}
+.optionRow input[role=switch]:checked{background:var(--a)}.optionRow input[role=switch]:disabled{opacity:.55}
+.optionRow input[role=switch]:before{content:'';display:block;width:18px;height:18px;position:absolute;border-radius:50%;top:2px;left:2px;background:white;box-shadow:0 1px 3px #0004}
+.optionRow input[role=switch]:checked:before{transform:translateX(14px)}
+body.solid{--glass-blur:none;--sidebar:var(--panel);--menu:var(--layer);--chrome:var(--panel);--control:var(--layer)}
+.solid #app,.solid #app .sidebar,.solid #app .tree,.solid #app .top,.solid #app .profile,.solid #app .smallSignal{background:var(--panel);backdrop-filter:none;-webkit-backdrop-filter:none}
+.solid #app .sidebar:before,.solid #ridges{display:none}.solid dialog::backdrop{backdrop-filter:none}
+.solid[data-theme=forge] #app .top{background:#242524}
+@media(prefers-reduced-motion:no-preference){
+  #appearance:not([hidden]){animation:appear .16s ease-out}
+  @keyframes appear{from{transform:translateY(-5px) scale(.98);opacity:.25}to{transform:none;opacity:1}}
+  .optionRow input[role=switch]:before{transition:transform .16s}.switcher i{transition:background .18s}
+}
+@media(max-width:1250px),(max-height:845px){
+  body{--frame:10px;--bar:49px;--radius:18px;--foot:26px}
+  #app .top{gap:8px;padding-inline:13px}.top .brand{gap:6px}
+  #app .sidebar{margin:6px;width:200px}.navMain,.mistMain .navMain{padding:8px 7px 0}
+  .tabs,.mistMain .tabs{padding:0 10px;gap:2px}.tab,.tab.chosen{padding:0 7px}
+  .navItem,.project,.sessionRow,.mistMain .navItem,.mistMain .project,.mistMain .sessionRow{min-height:30px}
+  .navFoot .profile{padding:7px 9px}.category,.mistMain .category{margin-top:10px}
+}
+@media(max-height:720px){
+  body{--frame:0px;--radius:0px;--bar:46px;--foot:24px}
+  .navFoot .profile{padding:5px 8px}.navFoot .smallSignal{display:none}
+  .sidebar #ridges{height:36%}#app .tree{margin:5px}.tabs{height:39px}
+  .mistMain .editorWrap{padding-bottom:9px}.rootrow .editorWrap{padding-block:5px 8px}
+  .tree .treeTitle{padding-block:8px}.change{min-height:27px}.tree .treeLabel{padding-top:10px}
+}
+@media(max-width:1000px){
+  body{--frame:0px;--radius:0px}
+  #app .sidebar,#app .tree{top:0;bottom:0;height:auto;width:237px;background:var(--panel);box-shadow:0 8px 30px #0003}
+  #app .top .slashSep,#app .top [data-a=project]{display:none}
+  .orbitRight,.forgeReview{inset:0 0 0 auto}.tabs{gap:2px}
+  #app .sidebar{margin:5px}.top .viewSelect{display:none}.titleSpace{justify-content:start}
+  .mistMain .tabs{padding:0 8px}.mistMain .tabs .muted{display:none}
+}
+@media(max-width:780px){
+  #app .top{padding:0 10px;gap:7px}#app .top .lights{display:none}
+  #app .top .square[data-a=more]{display:flex}#app .top .toolset{gap:1px}
+  #app .top .brand{font-size:13px}#app .top .branch{display:none}
+  .switcher{width:82px;padding-inline:8px;gap:5px}.dialogue,.diffMain{border:none}
+  .orbitRight,.forgeReview{position:absolute;background:var(--sheet);top:0;bottom:0}
+  [data-layout=forge] .tree{left:40px}.tab,.tab.chosen{padding:0 6px;font-size:12px}
+  .mistMain .tabs{padding-inline:6px}.composer{padding-inline:10px}
+  .keyboard,.titleSpace .windowName{font-size:12px}.pulseTerm .hostTop{padding-inline:13px}
+}
+@media(max-width:580px){
+  .top .windowName{display:none}.top .mark{margin-inline:0}.top .square{width:27px}
+  .top .brand{white-space:nowrap}.top .toolset{margin-left:auto}.switcher{width:82px;padding-inline:6px;gap:4px}
+  .navFoot .profile{padding-inline:9px}.question{padding-left:0}
+  .dialogue .conversation{padding:15px 16px}.approval>.row:first-child{gap:6px}
+  .orbitRight .route{height:150px}.orbitRight .routeText{padding:15px}
+  .dualAction{flex-wrap:wrap}.change .ico{display:none}.mistMain .change{font-size:11px}
+}
+@media(max-width:360px){.top .toolset [data-a=find],.top .brand .mark{display:none}.top .toolset .square{width:24px}}
+</style>
+<body data-layout="orbit" data-theme="orbit">
+<canvas id="desktop" aria-hidden="true"></canvas>
+<div id="app"></div>
+<aside id="appearance" hidden role="dialog" aria-label="外观与布局"></aside>
+<dialog></dialog><div id="notice" role="status"></div>
+<script>const assets={"ChatGPT":"data:image/svg+xml;base64,PCEtLSBodHRwczovL2dpdGh1Yi5jb20vb3BlbmFpL29wZW5haS9ibG9iL2JkOGFhZmRjMjQwMzM0MzE3YTNkNjk0N2UxMzRhZTA0ZmMwY2E4ODUvY2hhdGdwdC93ZWIvc3JjL2Fzc2V0cy9mYXZpY29uLnN2ZyAtLT4KPHN2ZwogIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyIKICB3aWR0aD0iMTgwIgogIGhlaWdodD0iMTgwIgogIHZpZXdCb3g9IjAgMCAxODAgMTgwIgogIGZpbGw9Im5vbmUiCj4KICA8c3R5bGU+CiAgICA6cm9vdCB7CiAgICAgIGZpbGw6ICMwMDA7CiAgICB9CiAgICBAbWVkaWEgKHByZWZlcnMtY29sb3Itc2NoZW1lOiBkYXJrKSB7CiAgICAgIDpyb290IHsKICAgICAgICBmaWxsOiAjZmZmOwogICAgICB9CiAgICB9CiAgPC9zdHlsZT4KICA8cGF0aAogICAgZD0iTTEwMS4yMjggMTY0LjI0N0M5Ni4yNzc2IDE2NC4yNDcgOTEuNTc1MSAxNjMuMzA3IDg3LjEyMDEgMTYxLjQyNkM4Mi42NjUxIDE1OS41NDUgNzguNzA1MSAxNTYuOTIxIDc1LjI0MDEgMTUzLjU1NUM3MS40NzgxIDE1NC44NDIgNjcuNTY3NiAxNTUuNDg2IDYzLjUwODYgMTU1LjQ4NkM1Ni44NzU2IDE1NS40ODYgNTAuNzM3NiAxNTMuODUyIDQ1LjA5NDYgMTUwLjU4NUMzOS40NTE2IDE0Ny4zMTggMzQuODk3NiAxNDIuODYzIDMxLjQzMjYgMTM3LjIyQzI4LjA2NjYgMTMxLjU3NyAyNi4zODM2IDEyNS4yOTEgMjYuMzgzNiAxMTguMzYxQzI2LjM4MzYgMTE1LjQ5IDI2Ljc3OTYgMTEyLjM3MSAyNy41NzE2IDEwOS4wMDVDMjMuNjExNiAxMDUuMzQyIDIwLjU0MjYgMTAxLjEzNSAxOC4zNjQ2IDk2LjM4MjhDMTYuMTg2NiA5MS41MzE4IDE1LjA5NzYgODYuNDgyOCAxNS4wOTc2IDgxLjIzNThDMTUuMDk3NiA3NS44ODk4IDE2LjIzNjEgNzAuNzQxOCAxOC41MTMxIDY1Ljc5MThDMjAuNzkwMSA2MC44NDE4IDIzLjk1ODEgNTYuNTg0OCAyOC4wMTcxIDUzLjAyMDhDMzIuMTc1MSA0OS4zNTc4IDM2Ljk3NjYgNDYuODMzMyA0Mi40MjE2IDQ1LjQ0NzNDNDMuNTEwNiAzOS44MDQzIDQ1Ljc4NzYgMzQuNzU1MyA0OS4yNTI2IDMwLjMwMDNDNTIuODE2NiAyNS43NDYzIDU3LjE3MjYgMjIuMTgyMyA2Mi4zMjA2IDE5LjYwODNDNjcuNDY4NiAxNy4wMzQzIDcyLjk2MzEgMTUuNzQ3MyA3OC44MDQxIDE1Ljc0NzNDODMuNzU0MSAxNS43NDczIDg4LjQ1NjYgMTYuNjg3OCA5Mi45MTE2IDE4LjU2ODhDOTcuMzY2NiAyMC40NDk4IDEwMS4zMjcgMjMuMDczMyAxMDQuNzkyIDI2LjQzOTNDMTA4LjU1NCAyNS4xNTIzIDExMi40NjQgMjQuNTA4OCAxMTYuNTIzIDI0LjUwODhDMTIzLjE1NiAyNC41MDg4IDEyOS4yOTQgMjYuMTQyMyAxMzQuOTM3IDI5LjQwOTNDMTQwLjU4IDMyLjY3NjMgMTQ1LjA4NSAzNy4xMzEzIDE0OC40NTEgNDIuNzc0M0MxNTEuOTE2IDQ4LjQxNzMgMTUzLjY0OCA1NC43MDM4IDE1My42NDggNjEuNjMzOEMxNTMuNjQ4IDY0LjUwNDggMTUzLjI1MiA2Ny42MjMzIDE1Mi40NiA3MC45ODkzQzE1Ni40MiA3NC42NTIzIDE1OS40ODkgNzguOTA5MyAxNjEuNjY3IDgzLjc2MDNDMTYzLjg0NSA4OC41MTIzIDE2NC45MzQgOTMuNTExOCAxNjQuOTM0IDk4Ljc1ODhDMTY0LjkzNCAxMDQuMTA1IDE2My43OTYgMTA5LjI1MyAxNjEuNTE5IDExNC4yMDNDMTU5LjI0MiAxMTkuMTUzIDE1Ni4wMjQgMTIzLjQ1OSAxNTEuODY2IDEyNy4xMjJDMTQ3LjgwNyAxMzAuNjg2IDE0My4wNTUgMTMzLjE2MSAxMzcuNjEgMTM0LjU0N0MxMzYuNTIxIDE0MC4xOSAxMzQuMTk1IDE0NS4yMzkgMTMwLjYzMSAxNDkuNjk0QzEyNy4xNjYgMTU0LjI0OCAxMjIuODU5IDE1Ny44MTIgMTE3LjcxMSAxNjAuMzg2QzExMi41NjMgMTYyLjk2IDEwNy4wNjkgMTY0LjI0NyAxMDEuMjI4IDE2NC4yNDdaTTY0LjU0ODEgMTQ1LjY4NUM2OS40OTgxIDE0NS42ODUgNzMuODA0NiAxNDQuNjQ1IDc3LjQ2NzYgMTQyLjU2NkwxMDUuMzg2IDEyNi41MjhDMTA2LjM3NiAxMjUuODM1IDEwNi44NzEgMTI0Ljg5NSAxMDYuODcxIDEyMy43MDdWMTEwLjkzNkw3MC45MzM2IDEzMS41NzdDNjguNzU1NiAxMzIuODY0IDY2LjU3NzYgMTMyLjg2NCA2NC4zOTk2IDEzMS41NzdMMzYuMzMzMSAxMTUuMzkxQzM2LjMzMzEgMTE1LjY4OCAzNi4yODM2IDExNi4wMzQgMzYuMTg0NiAxMTYuNDNDMzYuMTg0NiAxMTYuODI2IDM2LjE4NDYgMTE3LjQyIDM2LjE4NDYgMTE4LjIxMkMzNi4xODQ2IDEyMy4yNjEgMzcuMzcyNiAxMjcuOTE0IDM5Ljc0ODYgMTMyLjE3MUM0Mi4yMjM2IDEzNi4zMjkgNDUuNjM5MSAxMzkuNTk2IDQ5Ljk5NTEgMTQxLjk3MkM1NC4zNTExIDE0NC40NDcgNTkuMjAyMSAxNDUuNjg1IDY0LjU0ODEgMTQ1LjY4NVpNNjYuMDMzMSAxMjEuNDc5QzY2LjYyNzEgMTIxLjc3NiA2Ny4xNzE2IDEyMS45MjUgNjcuNjY2NiAxMjEuOTI1QzY4LjE2MTYgMTIxLjkyNSA2OC42NTY2IDEyMS43NzYgNjkuMTUxNiAxMjEuNDc5TDgwLjI4OTEgMTE1LjA5NEw0NC41MDA2IDk0LjMwMzhDNDIuMzIyNiA5My4wMTY4IDQxLjIzMzYgOTEuMDg2MyA0MS4yMzM2IDg4LjUxMjNWNTYuMjg3OEMzNi4yODM2IDU4LjQ2NTggMzIuMzIzNiA2MS44MzE4IDI5LjM1MzYgNjYuMzg1OEMyNi4zODM2IDcwLjg0MDggMjQuODk4NiA3NS43OTA4IDI0Ljg5ODYgODEuMjM1OEMyNC44OTg2IDg2LjA4NjggMjYuMTM2MSA5MC43Mzk4IDI4LjYxMTEgOTUuMTk0OEMzMS4wODYxIDk5LjY0OTggMzQuMzAzNiAxMDMuMDE2IDM4LjI2MzYgMTA1LjI5M0w2Ni4wMzMxIDEyMS40NzlaTTEwMS4yMjggMTU0LjQ0NkMxMDYuNDc1IDE1NC40NDYgMTExLjIyNyAxNTMuMjU4IDExNS40ODQgMTUwLjg4MkMxMTkuNzQxIDE0OC41MDYgMTIzLjEwNyAxNDUuMjM5IDEyNS41ODIgMTQxLjA4MUMxMjguMDU3IDEzNi45MjMgMTI5LjI5NCAxMzIuMjcgMTI5LjI5NCAxMjcuMTIyVjk1LjA0NjNDMTI5LjI5NCA5My44NTgzIDEyOC43OTkgOTIuOTY3MyAxMjcuODA5IDkyLjM3MzNMMTE2LjUyMyA4NS44MzkzVjEyNy4yNzFDMTE2LjUyMyAxMjkuODQ1IDExNS40MzQgMTMxLjc3NSAxMTMuMjU2IDEzMy4wNjJMODUuMTg5NiAxNDkuMjQ5QzkwLjA0MDYgMTUyLjcxNCA5NS4zODY2IDE1NC40NDYgMTAxLjIyOCAxNTQuNDQ2Wk0xMDYuODcxIDEwMC4wOTVWNzkuODk5M0w5MC4wOSA3MC4zOTUzTDczLjE2MTEgNzkuODk5M1YxMDAuMDk1TDkwLjA5IDEwOS41OTlMMTA2Ljg3MSAxMDAuMDk1Wk02My41MDg2IDUyLjcyMzhDNjMuNTA4NiA1MC4xNDk4IDY0LjU5NzYgNDguMjE5MyA2Ni43NzU2IDQ2LjkzMjNMOTQuODQyMSAzMC43NDU4Qzg5Ljk5MTEgMjcuMjgwOCA4NC42NDUxIDI1LjU0ODMgNzguODA0MSAyNS41NDgzQzczLjU1NzEgMjUuNTQ4MyA2OC44MDUxIDI2LjczNjMgNjQuNTQ4MSAyOS4xMTIzQzYwLjI5MTEgMzEuNDg4MyA1Ni45MjUxIDM0Ljc1NTMgNTQuNDUwMSAzOC45MTMzQzUyLjA3NDEgNDMuMDcxMyA1MC44ODYxIDQ3LjcyNDMgNTAuODg2MSA1Mi44NzIzVjg0Ljc5OThDNTAuODg2MSA4NS45ODc4IDUxLjM4MTEgODYuOTI4MyA1Mi4zNzExIDg3LjYyMTNMNjMuNTA4NiA5NC4xNTUzVjUyLjcyMzhaTTEzOC45NDcgMTIzLjcwN0MxNDMuODk3IDEyMS41MjkgMTQ3LjgwNyAxMTguMTYzIDE1MC42NzggMTEzLjYwOUMxNTMuNjQ4IDEwOS4wNTUgMTU1LjEzMyAxMDQuMTA1IDE1NS4xMzMgOTguNzU4OEMxNTUuMTMzIDkzLjkwNzggMTUzLjg5NiA4OS4yNTQ4IDE1MS40MjEgODQuNzk5OEMxNDguOTQ2IDgwLjM0NDggMTQ1LjcyOCA3Ni45Nzg4IDE0MS43NjggNzQuNzAxOEwxMTMuOTk5IDU4LjY2MzhDMTEzLjQwNSA1OC4yNjc4IDExMi44NiA1OC4xMTkzIDExMi4zNjUgNTguMjE4M0MxMTEuODcgNTguMjE4MyAxMTEuMzc1IDU4LjM2NjggMTEwLjg4IDU4LjY2MzhMOTkuNzQyNiA2NC45MDA4TDEzNS42OCA4NS44MzkzQzEzNi43NjkgODYuNDMzMyAxMzcuNTYxIDg3LjIyNTMgMTM4LjA1NiA4OC4yMTUzQzEzOC42NSA4OS4xMDYzIDEzOC45NDcgOTAuMTk1MyAxMzguOTQ3IDkxLjQ4MjNWMTIzLjcwN1pNMTA5LjA5OCA0OC4yNjg4QzExMS4yNzYgNDYuODgyOCAxMTMuNDU0IDQ2Ljg4MjggMTE1LjYzMiA0OC4yNjg4TDE0My44NDcgNjQuNzUyM0MxNDMuODQ3IDY0LjA1OTMgMTQzLjg0NyA2My4xNjgzIDE0My44NDcgNjIuMDc5M0MxNDMuODQ3IDU3LjMyNzMgMTQyLjY1OSA1Mi44MjI4IDE0MC4yODMgNDguNTY1OEMxMzguMDA2IDQ0LjIwOTggMTM0LjY5IDQwLjc0NDggMTMwLjMzNCAzOC4xNzA4QzEyNi4wNzcgMzUuNTk2OCAxMjEuMTI3IDM0LjMwOTggMTE1LjQ4NCAzNC4zMDk4QzExMC41MzQgMzQuMzA5OCAxMDYuMjI3IDM1LjM0OTMgMTAyLjU2NCAzNy40MjgzTDc0LjY0NjEgNTMuNDY2M0M3My42NTYxIDU0LjE1OTMgNzMuMTYxMSA1NS4wOTk4IDczLjE2MTEgNTYuMjg3OFY2OS4wNTg4TDEwOS4wOTggNDguMjY4OFoiCiAgLz4KPC9zdmc+Cg==","Claude":"data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjQ4IiBoZWlnaHQ9IjI0OCIgdmlld0JveD0iMCAwIDI0OCAyNDgiIGZpbGw9Im5vbmUiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+CjxwYXRoIGQ9Ik01Mi40Mjg1IDE2Mi44NzNMOTguNzg0NCAxMzYuODc5TDk5LjU0ODUgMTM0LjYwMkw5OC43ODQ0IDEzMy4zMzRIOTYuNDkyMUw4OC43MjM3IDEzMi44NjJMNjIuMjM0NiAxMzIuMTUzTDM5LjMxMTMgMTMxLjIwN0wxNy4wMjQ5IDEzMC4wMjZMMTEuNDIxNCAxMjguODQ0TDYuMiAxMjEuODczTDYuNzA5NCAxMTguNDQ3TDExLjQyMTQgMTE1LjI1N0wxOC4xNzEgMTE1Ljg0N0wzMy4wNzExIDExNi45MTFMNTUuNDg1IDExOC40NDdMNzEuNjU4NiAxMTkuMzkyTDk1LjcyOCAxMjEuODczSDk5LjU0ODVMMTAwLjA1OCAxMjAuMzM3TDk4Ljc4NDQgMTE5LjM5Mkw5Ny43NjU2IDExOC40NDdMNzQuNTg3NyAxMDIuNzMyTDQ5LjQ5OTUgODYuMTkwNUwzNi4zODIzIDc2LjYyTDI5LjM3NzkgNzEuNzc1N0wyNS44MTIxIDY3LjI4NThMMjQuMjgzOSA1Ny4zNjA4TDMwLjY1MTUgNTAuMjcxNkwzOS4zMTEzIDUwLjg2MjNMNDEuNDc2MyA1MS40NTMxTDUwLjI2MzYgNTguMTg3OUw2OC45ODQyIDcyLjcyMDlMOTMuNDM1NyA5MC42ODA0TDk3LjAwMTUgOTMuNjM0M0w5OC40Mzc0IDkyLjY2NTJMOTguNjU3MSA5MS45ODAxTDk3LjAwMTUgODkuMjYyNUw4My43NTcgNjUuMjc3Mkw2OS42MjEgNDAuODE5Mkw2My4yNTM0IDMwLjY1NzlMNjEuNTk3OCAyNC42MzJDNjAuOTU2NSAyMi4xMDMyIDYwLjU3OSAyMC4wMTExIDYwLjU3OSAxNy40MjQ2TDY3LjgzODEgNy40OTk2NUw3MS45MTMzIDYuMTk5OTVMODEuNzE5MyA3LjQ5OTY1TDg1Ljc5NDYgMTEuMDQ0M0w5MS45MDc0IDI0Ljk4NjVMMTAxLjcxNCA0Ni44NDUxTDExNi45OTYgNzYuNjJMMTIxLjQ1MyA4NS40ODE2TDEyMy44NzMgOTMuNjM0M0wxMjQuNzY0IDk2LjExNTVIMTI2LjI5MlY5NC42OTc2TDEyNy41NjYgNzcuOTE5N0wxMjkuODU4IDU3LjM2MDhMMTMyLjE1IDMwLjg5NDJMMTMyLjkxNSAyMy40NTA1TDEzNi42MDggMTQuNDcwOEwxNDMuOTk0IDkuNjI2NDNMMTQ5LjcyNSAxMi4zNDRMMTU0LjQzNyAxOS4wNzg4TDE1My44IDIzLjQ1MDVMMTUwLjk5OCA0MS42NDYzTDE0NS41MjIgNzAuMTIxNUwxNDEuOTU3IDg5LjI2MjVIMTQzLjk5NEwxNDYuNDE0IDg2Ljc4MTNMMTU2LjA5MyA3NC4wMjA2TDE3Mi4yNjYgNTMuNjk4TDE3OS4zOTggNDUuNjYzNUwxODcuODAzIDM2LjgwMkwxOTMuMTUyIDMyLjU0ODRIMjAzLjM0TDIxMC43MjYgNDMuNjU0OUwyMDcuNDE1IDU1LjExNTlMMTk2Ljk3MiA2OC4zNDkyTDE4OC4zMTIgNzkuNTczOUwxNzUuODk2IDk2LjIwOTVMMTY4LjE5MSAxMDkuNTg1TDE2OC44ODIgMTEwLjY4OUwxNzAuNzM4IDExMC41M0wxOTguNzU1IDEwNC41MDRMMjEzLjkxIDEwMS43ODdMMjMxLjk5NCA5OC43MTQ5TDI0MC4xNDQgMTAyLjQ5NkwyNDEuMDM2IDEwNi4zOTVMMjM3Ljg1MiAxMTQuMzExTDIxOC40OTUgMTE5LjAzN0wxOTUuODI2IDEyMy42NDVMMTYyLjA3IDEzMS41OTJMMTYxLjY5NiAxMzEuODkzTDE2Mi4xMzcgMTMyLjU0N0wxNzcuMzYgMTMzLjkyNUwxODMuODU1IDEzNC4yNzlIMTk5Ljc3NEwyMjkuNDQ3IDEzNi41MjRMMjM3LjIxNSAxNDEuNjA1TDI0MS44IDE0Ny44NjdMMjQxLjAzNiAxNTIuNzExTDIyOS4wNjUgMTU4LjczN0wyMTMuMDE5IDE1NC45NTZMMTc1LjQ1IDE0NS45NzdMMTYyLjU4NyAxNDIuNzg3SDE2MC44MDVWMTQzLjg1TDE3MS41MDIgMTU0LjM2NkwxOTEuMjQyIDE3Mi4wODlMMjE1LjgyIDE5NS4wMTFMMjE3LjA5NCAyMDAuNjgyTDIxMy45MSAyMDUuMTcyTDIxMC41OTkgMjA0LjY5OUwxODguOTQ5IDE4OC4zOTRMMTgwLjU0NCAxODEuMDY5TDE2MS42OTYgMTY1LjExOEgxNjAuNDIyVjE2Ni43NzJMMTY0Ljc1MiAxNzMuMTUyTDE4Ny44MDMgMjA3Ljc3MUwxODguOTQ5IDIxOC40MDVMMTg3LjI5NCAyMjEuODMyTDE4MS4zMDggMjIzLjk1OUwxNzQuODEzIDIyMi43NzdMMTYxLjE4NyAyMDMuNzU0TDE0Ny4zMDUgMTgyLjQ4NkwxMzYuMDk4IDE2My4zNDVMMTM0Ljc0NSAxNjQuMkwxMjguMDc1IDIzNS40MkwxMjUuMDE5IDIzOS4wODJMMTE3Ljg4NyAyNDEuOEwxMTEuOTAyIDIzNy4zMUwxMDguNzE4IDIyOS45ODRMMTExLjkwMiAyMTUuNDUyTDExNS43MjIgMTk2LjU0N0wxMTguNzc5IDE4MS41NDFMMTIxLjU4IDE2Mi44NzNMMTIzLjI5MSAxNTYuNjM2TDEyMy4xNCAxNTYuMjE5TDEyMS43NzMgMTU2LjQ0OUwxMDcuNjk5IDE3NS43NTJMODYuMzA0IDIwNC42OTlMNjkuMzY2MyAyMjIuNzc3TDY1LjI5MSAyMjQuNDMxTDU4LjI4NjcgMjIwLjc2OEw1OC45MjM1IDIxNC4yN0w2Mi44NzEzIDIwOC40OEw4Ni4zMDQgMTc4LjcwNUwxMDAuNDQgMTYwLjE1NUwxMDkuNTUxIDE0OS41MDdMMTA5LjQ2MiAxNDcuOTY3TDEwOC45NTkgMTQ3LjkyNEw0Ni42OTc3IDE4OC41MTJMMzUuNjE4MiAxODkuOTNMMzAuNzc4OCAxODUuNDRMMzEuNDE1NiAxNzguMTE1TDMzLjcwNzkgMTc1Ljc1Mkw1Mi40Mjg1IDE2Mi44NzNaIiBmaWxsPSIjRDk3NzU3Ii8+Cjwvc3ZnPgo=","DeepSeek":"data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMzQxIiBoZWlnaHQ9IjM0MSIgdmlld0JveD0iMCAwIDM0MSAzNDEiIGZpbGw9Im5vbmUiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+CjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKC00MDMgLTQwMykiPgoKPGcgY2xpcC1wYXRoPSJ1cmwoI2NsaXAxXzQ2MTNfMTc4OTE2KSI+CjxwYXRoIGQ9Ik02NzguNzk1IDUxNS40OTNDNjc2LjU2OCA1MTQuNDA1IDY3NS42MTIgNTE2LjQ4MiA2NzQuMzExIDUxNy41MzRDNjczLjg2NiA1MTcuODc0IDY3My40OSA1MTguMzE4IDY3My4xMTQgNTE4LjcyNkM2NjkuODYzIDUyMi4xOTkgNjY2LjA2NCA1MjQuNDc5IDY2MS4xMDQgNTI0LjIwN0M2NTMuODUgNTIzLjc5OSA2NDcuNjU2IDUyNi4wOCA2NDIuMTggNTMxLjYyOUM2NDEuMDE0IDUyNC43ODggNjM3LjE0NyA1MjAuNzAzIDYzMS4yNjIgNTE4LjA4MkM2MjguMTg0IDUxNi43MjIgNjI1LjA2OSA1MTUuMzU3IDYyMi45MTEgNTEyLjM5N0M2MjEuNDA2IDUxMC4yODkgNjIwLjk5MyA1MDcuOTQgNjIwLjI0IDUwNS42MjNDNjE5Ljc2IDUwNC4yMjcgNjE5LjI4NCA1MDIuNzk5IDYxNy42NzQgNTAyLjU1OEM2MTUuOTI5IDUwMi4yODYgNjE1LjI0NCA1MDMuNzUxIDYxNC41NiA1MDQuOTc1QzYxMS44MjEgNTA5Ljk4IDYxMC43NiA1MTUuNDkzIDYxMC44NjQgNTIxLjA3OUM2MTEuMTA1IDUzMy42NDIgNjE2LjQwOSA1NDMuNjQ4IDYyNi45NSA1NTAuNzY2QzYyOC4xNDcgNTUxLjU4MyA2MjguNDU2IDU1Mi4zOTkgNjI4LjA3OSA1NTMuNTkxQzYyNy4zNTggNTU2LjA0NCA2MjYuNTA2IDU1OC40MjQgNjI1Ljc1NCA1NjAuODc3QzYyNS4yNzMgNTYyLjQ0MSA2MjQuNTU3IDU2Mi43ODYgNjIyLjg3OSA1NjIuMTAxQzYxNy4wOTQgNTU5LjY4NCA2MTIuMDk4IDU1Ni4xMDcgNjA3LjY4MiA1NTEuNzg3QzYwMC4xODcgNTQ0LjUzNyA1OTMuNDA5IDUzNi41MzUgNTg0Ljk1OCA1MzAuMjY5QzU4Mi45NzIgNTI4LjgwNSA1ODAuOTg3IDUyNy40NDQgNTc4LjkzMyA1MjYuMTQ4QzU3MC4zMDkgNTE3Ljc3NCA1ODAuMDYyIDUxMC44OTYgNTgyLjMyIDUxMC4wOEM1ODQuNjgyIDUwOS4yMjggNTgzLjE0IDUwNi4yOTkgNTc1LjUxIDUwNi4zMzVDNTY3Ljg3OSA1MDYuMzY3IDU2MC44OTcgNTA4LjkyNCA1NTEuOTk3IDUxMi4zMjlDNTUwLjY5NiA1MTIuODQxIDU0OS4zMjcgNTEzLjIxMyA1NDcuOTI2IDUxMy41MjFDNTM5Ljg1MSA1MTEuOTg5IDUzMS40NjQgNTExLjY0OSA1MjIuNzA0IDUxMi42MzdDNTA2LjIxIDUxNC40NzMgNDkzLjAzNSA1MjIuMjcxIDQ4My4zNTEgNTM1LjU4M0M0NzEuNzE3IDU1MS41ODIgNDY4Ljk3OSA1NjkuNzYzIDQ3Mi4zMjkgNTg4LjcyM0M0NzUuODUyIDYwOC43MDkgNDg2LjA1MyA2MjUuMjUyIDUwMS43MjYgNjM4LjE4N0M1MTcuOTggNjUxLjU5OCA1MzYuNyA2NTguMTcyIDU1OC4wNTkgNjU2LjkxMkM1NzEuMDMgNjU2LjE2NCA1ODUuNDcxIDY1NC40MjggNjAxLjc2MSA2NDAuNjRDNjA1Ljg2OCA2NDIuNjg1IDYxMC4xOCA2NDMuNTAxIDYxNy4zMyA2NDQuMTEzQzYyMi44MzggNjQ0LjYyNSA2MjguMTQzIDY0My44NDEgNjMyLjI1IDY0Mi45ODlDNjM4LjY4NCA2NDEuNjI5IDYzOC4yNCA2MzUuNjcxIDYzNS45MTQgNjM0LjU3OUM2MTcuMDU4IDYyNS43OTcgNjIxLjE5NyA2MjkuMzY5IDYxNy40MzQgNjI2LjQ3N0M2MjcuMDE0IDYxNS4xNDIgNjQxLjY0OSA1OTQuOTk0IDY0Ni4xNjUgNTY3LjU2QzY0Ni42MDkgNTY0LjUzMSA2NDcuMTc2IDU2MC4yNjUgNjQ3LjEwOCA1NTcuODEyQzY0Ny4wNzEgNTU2LjMxNiA2NDcuNDE2IDU1NS43MzUgNjQ5LjEyNSA1NTUuNTYzQzY1My44NSA1NTUuMDE5IDY1OC40MzMgNTUzLjcyNyA2NjIuNjQ1IDU1MS40MUM2NzQuODY0IDU0NC43MzYgNjc5Ljc5MiA1MzMuNzc0IDY4MC45NTMgNTIwLjYzNUM2ODEuMTI1IDUxOC42MjYgNjgwLjkxNiA1MTYuNTUgNjc4Ljc5NSA1MTUuNDkzWk01NzIuMzI3IDYzMy43NjJDNTU0LjA1MSA2MTkuMzk1IDU0NS4xODggNjE0LjY2NiA1NDEuNTI5IDYxNC44N0M1MzguMTA2IDYxNS4wNzQgNTM4LjcyMiA2MTguOTkxIDUzOS40NzUgNjIxLjU0NEM1NDAuMjY0IDYyNC4wNjUgNTQxLjI4OSA2MjUuODAxIDU0Mi43MjYgNjI4LjAxNEM1NDMuNzE5IDYyOS40NzggNTQ0LjQwMyA2MzEuNjU0IDU0MS43MzMgNjMzLjI5MUM1MzUuODQ4IDYzNi45MzIgNTI1LjYxNSA2MzIuMDY3IDUyNS4xMzUgNjMxLjgyNkM1MTMuMjI0IDYyNC44MTMgNTAzLjI2OCA2MTUuNTU1IDQ5Ni4yNSA2MDIuODkyQzQ4OS40NzIgNTkwLjcwNSA0ODUuNTM2IDU3Ny42MjkgNDg0Ljg4OCA1NjMuNjc0QzQ4NC43MTYgNTYwLjMwNiA0ODUuNzA5IDU1OS4xMTMgNDg5LjA2NCA1NTguNTAxQzQ5My40NzkgNTU3LjY4NSA0OTguMDMxIDU1Ny41MTMgNTAyLjQ0MyA1NTguMTYxQzUyMS4wOTUgNTYwLjg4NiA1MzYuOTcyIDU2OS4yMjQgNTUwLjI4NCA1ODIuNDM1QzU1Ny44ODIgNTg5Ljk1NyA1NjMuNjMxIDU5OC45NDcgNTY5LjU1MiA2MDcuNzI5QzU3NS44NSA2MTcuMDU1IDU4Mi42MjMgNjI1Ljk0MiA1OTEuMjUxIDYzMy4yMjdDNTk0LjI5OCA2MzUuNzggNTk2LjcyOCA2MzcuNzIgNTk5LjA1NCA2MzkuMTUzQzU5Mi4wNCA2MzkuOTM3IDU4MC4zMzQgNjQwLjEwNSA1NzIuMzI3IDYzMy43NzFWNjMzLjc2MlpNNTgxLjA4NiA1NzcuNDIxQzU4MS4wODYgNTc1LjkyNSA1ODIuMjgzIDU3NC43MzIgNTgzLjc4OSA1NzQuNzMyQzU4NC4xMjkgNTc0LjczMiA1ODQuNDM3IDU3NC44IDU4NC43MTMgNTc0LjlDNTg1LjA5IDU3NS4wMzYgNTg1LjQzNCA1NzUuMjQgNTg1LjcwNiA1NzUuNTQ4QzU4Ni4xODcgNTc2LjAyNCA1ODYuNDU5IDU3Ni43MDQgNTg2LjQ1OSA1NzcuNDIxQzU4Ni40NTkgNTc4LjkxNyA1ODUuMjYyIDU4MC4xMDkgNTgzLjc1NyA1ODAuMTA5QzU4Mi4yNTIgNTgwLjEwOSA1ODEuMDg2IDU3OC45MTcgNTgxLjA4NiA1NzcuNDIxWk02MDguMjk0IDU5MS4zNzZDNjA2LjU0OCA1OTIuMDkyIDYwNC44MDMgNTkyLjcwNCA2MDMuMTI1IDU5Mi43NzJDNjAwLjUyMyA1OTIuOTA4IDU5Ny42ODUgNTkxLjg1MiA1OTYuMTQzIDU5MC41NkM1OTMuNzQ5IDU4OC41NTEgNTkyLjAzNiA1ODcuNDI3IDU5MS4zMTkgNTgzLjkyMkM1OTEuMDExIDU4Mi40MjYgNTkxLjE4MyA1ODAuMTA5IDU5MS40NTUgNTc4Ljc4MUM1OTIuMDcyIDU3NS45MiA1OTEuMzg3IDU3NC4wODQgNTg5LjM3IDU3Mi40MTVDNTg3LjcyOCA1NzEuMDU1IDU4NS42MzggNTcwLjY3OSA1ODMuMzQ0IDU3MC42NzlDNTgyLjQ4NyA1NzAuNjc5IDU4MS43MDMgNTcwLjMwMyA1ODEuMTE4IDU2OS45OTlDNTgwLjE2MSA1NjkuNTIzIDU3OS4zNzMgNTY4LjMzIDU4MC4xMjUgNTY2Ljg2NkM1ODAuMzY1IDU2Ni4zOSA1ODEuNTMxIDU2NS4yMzQgNTgxLjgwMyA1NjUuMDNDNTg0LjkxNyA1NjMuMjU3IDU4OC41MDggNTYzLjgzNyA1OTEuODMyIDU2NS4xNjZDNTk0LjkxIDU2Ni40MjYgNTk3LjI0IDU2OC43MzggNjAwLjU5MSA1NzIuMDA3QzYwNC4wMTQgNTc1Ljk1NiA2MDQuNjMgNTc3LjA0NCA2MDYuNTggNTgwLjAxQzYwOC4xMjEgNTgyLjMyNiA2MDkuNTIyIDU4NC43MDcgNjEwLjQ4NCA1ODcuNDMxQzYxMS4wNjQgNTg5LjEzMiA2MTAuMzExIDU5MC41MjMgNjA4LjI5NCA1OTEuMzc2WiIgZmlsbD0iIzM5NjRGRSIvPgo8L2c+CjwvZz4KPGRlZnM+CjxjbGlwUGF0aCBpZD0iY2xpcDFfNDYxM18xNzg5MTYiPgo8cmVjdCB3aWR0aD0iMjEwIiBoZWlnaHQ9IjE1NC41MzkiIHRyYW5zZm9ybT0idHJhbnNsYXRlKDQ3MSA1MDIuNTI1KSIvPgo8L2NsaXBQYXRoPgo8L2RlZnM+Cjwvc3ZnPg==","Gemini":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHhtbG5zOnhsaW5rPSJodHRwOi8vd3d3LnczLm9yZy8xOTk5L3hsaW5rIiBpZD0iTGF5ZXJfMSIgdmlld0JveD0iMCAwIDE5MiAxOTIiPjxkZWZzPjxjbGlwUGF0aCBpZD0iY2xpcHBhdGgiPjxwYXRoIGQ9Ik0xNjQuOTMgODYuNjhjLTEzLjU2LTUuODQtMjUuNDItMTMuODQtMzUuNi0yNC4wMS0xMC4xNy0xMC4xNy0xOC4xOC0yMi4wNC0yNC4wMS0zNS42LTIuMjMtNS4xOS00LjA0LTEwLjU0LTUuNDItMTYuMDJDOTkuNDUgOS4yNiA5Ny44NSA4IDk2IDhzLTMuNDUgMS4yNi0zLjkgMy4wNWMtMS4zOCA1LjQ4LTMuMTggMTAuODEtNS40MiAxNi4wMi01Ljg0IDEzLjU2LTEzLjg0IDI1LjQzLTI0LjAxIDM1LjYtMTAuMTcgMTAuMTYtMjIuMDQgMTguMTctMzUuNiAyNC4wMS01LjE5IDIuMjMtMTAuNTQgNC4wNC0xNi4wMiA1LjQyQzkuMjYgOTIuNTUgOCA5NC4xNSA4IDk2czEuMjYgMy40NSAzLjA1IDMuOWM1LjQ4IDEuMzggMTAuODEgMy4xOCAxNi4wMiA1LjQyIDEzLjU2IDUuODQgMjUuNDIgMTMuODQgMzUuNiAyNC4wMSAxMC4xNyAxMC4xNyAxOC4xOCAyMi4wNCAyNC4wMSAzNS42IDIuMjQgNS4yIDQuMDQgMTAuNTQgNS40MiAxNi4wMkE0LjAzIDQuMDMgMCAwIDAgOTYgMTg0YzEuODUgMCAzLjQ1LTEuMjYgMy45LTMuMDUgMS4zOC01LjQ4IDMuMTgtMTAuODEgNS40Mi0xNi4wMiA1Ljg0LTEzLjU2IDEzLjg0LTI1LjQyIDI0LjAxLTM1LjYgMTAuMTctMTAuMTcgMjIuMDQtMTguMTggMzUuNi0yNC4wMSA1LjItMi4yNCAxMC41NC00LjA0IDE2LjAyLTUuNDJBNC4wMyA0LjAzIDAgMCAwIDE4NCA5NmMwLTEuODUtMS4yNi0zLjQ1LTMuMDUtMy45LTUuNDgtMS4zOC0xMC44MS0zLjE4LTE2LjAyLTUuNDIiIGNsYXNzPSJzdDAiLz48L2NsaXBQYXRoPjxjbGlwUGF0aCBpZD0iY2xpcHBhdGgtMSI+PHBhdGggZD0iTTE2NC45MyA4Ni42OGMtMTMuNTYtNS44NC0yNS40Mi0xMy44NC0zNS42LTI0LjAxLTEwLjE3LTEwLjE3LTE4LjE4LTIyLjA0LTI0LjAxLTM1LjYtMi4yMy01LjE5LTQuMDQtMTAuNTQtNS40Mi0xNi4wMkM5OS40NSA5LjI2IDk3Ljg1IDggOTYgOHMtMy40NSAxLjI2LTMuOSAzLjA1Yy0xLjM4IDUuNDgtMy4xOCAxMC44MS01LjQyIDE2LjAyLTUuODQgMTMuNTYtMTMuODQgMjUuNDMtMjQuMDEgMzUuNi0xMC4xNyAxMC4xNi0yMi4wNCAxOC4xNy0zNS42IDI0LjAxLTUuMTkgMi4yMy0xMC41NCA0LjA0LTE2LjAyIDUuNDJDOS4yNiA5Mi41NSA4IDk0LjE1IDggOTZzMS4yNiAzLjQ1IDMuMDUgMy45YzUuNDggMS4zOCAxMC44MSAzLjE4IDE2LjAyIDUuNDIgMTMuNTYgNS44NCAyNS40MiAxMy44NCAzNS42IDI0LjAxIDEwLjE3IDEwLjE3IDE4LjE4IDIyLjA0IDI0LjAxIDM1LjYgMi4yNCA1LjIgNC4wNCAxMC41NCA1LjQyIDE2LjAyQTQuMDMgNC4wMyAwIDAgMCA5NiAxODRjMS44NSAwIDMuNDUtMS4yNiAzLjktMy4wNSAxLjM4LTUuNDggMy4xOC0xMC44MSA1LjQyLTE2LjAyIDUuODQtMTMuNTYgMTMuODQtMjUuNDIgMjQuMDEtMzUuNiAxMC4xNy0xMC4xNyAyMi4wNC0xOC4xOCAzNS42LTI0LjAxIDUuMi0yLjI0IDEwLjU0LTQuMDQgMTYuMDItNS40MkE0LjAzIDQuMDMgMCAwIDAgMTg0IDk2YzAtMS44NS0xLjI2LTMuNDUtMy4wNS0zLjktNS40OC0xLjM4LTEwLjgxLTMuMTgtMTYuMDItNS40MiIgY2xhc3M9InN0MCIvPjwvY2xpcFBhdGg+PHJhZGlhbEdyYWRpZW50IGlkPSJyYWRpYWwtZ3JhZGllbnQiIGN4PSItMTIyLjQ5IiBjeT0iLTIyMy41MyIgcj0iMTEwLjk4IiBmeD0iLTEyMi40OSIgZnk9Ii0yMjMuNTMiIGdyYWRpZW50VHJhbnNmb3JtPSJtYXRyaXgoMSAwIDAgLS41NCAwIC0uOTMpIiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+PHN0b3Agb2Zmc2V0PSIuMzEiIHN0b3AtY29sb3I9IiMzMTg2ZmYiLz48c3RvcCBvZmZzZXQ9Ii40MiIgc3RvcC1jb2xvcj0iIzQ0OTFmZiIvPjxzdG9wIG9mZnNldD0iLjQ1IiBzdG9wLWNvbG9yPSIjNGM5NmZmIi8+PHN0b3Agb2Zmc2V0PSIuODEiIHN0b3AtY29sb3I9IiNlN2YxZmYiLz48c3RvcCBvZmZzZXQ9Ii44OSIgc3RvcC1jb2xvcj0iI2ZmZiIvPjwvcmFkaWFsR3JhZGllbnQ+PHN0eWxlPi5zdDB7ZmlsbDpub25lfTwvc3R5bGU+PC9kZWZzPjxnIHN0eWxlPSJjbGlwLXBhdGg6dXJsKCNjbGlwcGF0aCkiPjxpbWFnZSB4bGluazpocmVmPSJkYXRhOmltYWdlL2pwZWc7YmFzZTY0LC85ai80UzUrYUhSMGNEb3ZMMjV6TG1Ga2IySmxMbU52YlM5NFlYQXZNUzR3THdBOFAzaHdZV05yWlhRZ1ltVm5hVzQ5SXUrN3Z5SWdhV1E5SWxjMVRUQk5jRU5sYUdsSWVuSmxVM3BPVkdONmEyTTVaQ0kvUGdvOGVEcDRiWEJ0WlhSaElIaHRiRzV6T25nOUltRmtiMkpsT201ek9tMWxkR0V2SWlCNE9uaHRjSFJyUFNKQlpHOWlaU0JZVFZBZ1EyOXlaU0E1TGpFdFl6QXdNeUF4TGpBd01EQXdNQ3dnTURBd01DOHdNQzh3TUMwd01Eb3dNRG93TUNBZ0lDQWdJQ0FnSWo0S0lDQWdQSEprWmpwU1JFWWdlRzFzYm5NNmNtUm1QU0pvZEhSd09pOHZkM2QzTG5jekxtOXlaeTh4T1RrNUx6QXlMekl5TFhKa1ppMXplVzUwWVhndGJuTWpJajRLSUNBZ0lDQWdQSEprWmpwRVpYTmpjbWx3ZEdsdmJpQnlaR1k2WVdKdmRYUTlJaUlLSUNBZ0lDQWdJQ0FnSUNBZ2VHMXNibk02ZUcxd1BTSm9kSFJ3T2k4dmJuTXVZV1J2WW1VdVkyOXRMM2hoY0M4eExqQXZJZ29nSUNBZ0lDQWdJQ0FnSUNCNGJXeHVjenA0YlhCSFNXMW5QU0pvZEhSd09pOHZibk11WVdSdlltVXVZMjl0TDNoaGNDOHhMakF2Wnk5cGJXY3ZJZ29nSUNBZ0lDQWdJQ0FnSUNCNGJXeHVjenBwYkd4MWMzUnlZWFJ2Y2owaWFIUjBjRG92TDI1ekxtRmtiMkpsTG1OdmJTOXBiR3gxYzNSeVlYUnZjaTh4TGpBdklnb2dJQ0FnSUNBZ0lDQWdJQ0I0Yld4dWN6cGtZejBpYUhSMGNEb3ZMM0IxY213dWIzSm5MMlJqTDJWc1pXMWxiblJ6THpFdU1TOGlDaUFnSUNBZ0lDQWdJQ0FnSUhodGJHNXpPbmh0Y0UxTlBTSm9kSFJ3T2k4dmJuTXVZV1J2WW1VdVkyOXRMM2hoY0M4eExqQXZiVzB2SWdvZ0lDQWdJQ0FnSUNBZ0lDQjRiV3h1Y3pwemRFVjJkRDBpYUhSMGNEb3ZMMjV6TG1Ga2IySmxMbU52YlM5NFlYQXZNUzR3TDNOVWVYQmxMMUpsYzI5MWNtTmxSWFpsYm5RaklqNEtJQ0FnSUNBZ0lDQWdQSGh0Y0RwRGNtVmhkRzl5Vkc5dmJENUJaRzlpWlNCSmJHeDFjM1J5WVhSdmNpQXlPUzQySUNoTllXTnBiblJ2YzJncFBDOTRiWEE2UTNKbFlYUnZjbFJ2YjJ3K0NpQWdJQ0FnSUNBZ0lEeDRiWEE2UTNKbFlYUmxSR0YwWlQ0eU1ESTFMVEEyTFRJMVZERXhPakU0T2pJeExUQTNPakF3UEM5NGJYQTZRM0psWVhSbFJHRjBaVDRLSUNBZ0lDQWdJQ0FnUEhodGNEcFVhSFZ0WW01aGFXeHpQZ29nSUNBZ0lDQWdJQ0FnSUNBOGNtUm1Pa0ZzZEQ0S0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnUEhKa1pqcHNhU0J5WkdZNmNHRnljMlZVZVhCbFBTSlNaWE52ZFhKalpTSStDaUFnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJRHg0YlhCSFNXMW5PbmRwWkhSb1BqSTFOand2ZUcxd1IwbHRaenAzYVdSMGFENEtJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdQSGh0Y0VkSmJXYzZhR1ZwWjJoMFBqSTFNand2ZUcxd1IwbHRaenBvWldsbmFIUStDaUFnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJRHg0YlhCSFNXMW5PbVp2Y20xaGRENUtVRVZIUEM5NGJYQkhTVzFuT21admNtMWhkRDRLSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnUEhodGNFZEpiV2M2YVcxaFoyVStMemxxTHpSQlFWRlRhMXBLVW1kQlFrRm5SVUZCUVVGQlFVRkVMemRSUVhOVlIyaDJaRWM1ZW1GSE9YZEpSRTExVFVGQk5GRnJiRTVCS3pCQlFVRkJRVUZDUVVGQlFVRkJRVUZGUVNZamVFRTdRVkZCUVVGQlFVRkJVVUZDTHlzMFFVUnJSbXRpTWtwc1FVZFVRVUZCUVVGQlppOWlRVWxSUVVKblVVVkNRVlZGUW1kVlJrSm5hMGRDVVZsS1EzZG5SMEpuWjB4RVFXOUxRM2R2U3lZamVFRTdSRUpCVFVSQmQwMUVRWGRSUkVFMFVFVkJPRTlFUWsxVVJrSlJWRVY0ZDJKSGVITmpTSGc0WmtoNE9HWkllRGhtU0hkRlNFSjNZMDVFUVRCWlJVSkJXVWRvVlZKR1VtOW1TSGc0WmlZamVFRTdTSGc0WmtoNE9HWkllRGhtU0hnNFpraDRPR1pJZURobVNIZzRaa2g0T0daSWVEaG1TSGc0WmtoNE9HWkllRGhtU0hnNFpraDRPR1pJZURobUx6aEJRVVZSWjBFdlFVVkJRWGRGVWlZamVFRTdRVUZKVWtGUlRWSkJaaTlGUVdGSlFVRkJRVWhCVVVWQ1FWRkZRVUZCUVVGQlFVRkJRVUZSUmtGM1NVZEJVVUZJUTBGclMwTjNSVUZCWjBsRVFWRkZRa0ZSUlVGQlFVRkJRVUZCUVNZamVFRTdRVkZCUTBGM1VVWkNaMk5KUTFGdlRFVkJRVU5CVVUxRVFXZFJRMEpuWTBSQ1FVbEhRVzVOUWtGblRWSkNRVUZHU1ZKSmVGRldSVWRGTWtWcFkxbEZWVTF3UjJoQ2VGZDRVV2xRUWlZamVFRTdWWFJJYUUxNFdtazRRMUo1WjNaRmJGRjZVbFJyY1V0NVdUTlFRMDVWVVc1ck5rOTZUbWhrVlZwSVZFUXdkVWxKU205TlNrTm9aMXBvU2xKR1VuRlRNRlowVGxaTFFuSjVOQzlRUlNZamVFRTdNVTlVTUZwWVYwWnNZVmN4ZUdSWWJEbFhXakpvY0dGdGRITmlWelYyV1ROU01XUnVaRFJsV0hBM1prZ3hLMll6VDBWb1dXRklhVWx0UzJrMGVVNXFieXREYXpWVFZteHdaVmx0V2lZamVFRTdjV0p1U2pKbGJqVkxhbkJMVjIxd05tbHdjWEYxYzNKaE5uWnZVa0ZCU1VOQlVVbEVRbEZWUlVKUldVVkRRVTFFWWxGRlFVRm9SVVJDUTBWVFRWVkZSbFZTVG1oSloxcDRaMXBGZVNZamVFRTdiMkpJZDBaTlNGSTBVMDVEUmxaS2FXTjJSWHBLUkZKRVoyaGhVMVY1VjJsWk4weERRak5RVTA1bFNrVm5lR1JWYTNkblNrTm9aMXBLYWxwR1IybGthMlJHVlRNNGNVOTZkM2xuY0NZamVFRTdNQ3RRZW1oS1UydDBUVlJWTlZCU2JHUlpWMVp3WWxoR01XVllNVkpzV20xa2IyRlhjSEppUnpGMVlqSlNNV1J1WkRSbFdIQTNaa2d4SzJZelQwVm9XV0ZJYVVsdFMyazBlVTVxYnlZamVFRTdLMFJzU2xkWGJEVnBXbTF3ZFdOdVdqWm1hM0ZQYTNCaFlXNXhTMjF4Y1RaNWRISnhLM1l2WVVGQmQwUkJVVUZEUlZGTlVrRkVPRUU1VlRSeE4wWllXWEUzUmxoWmNUZEdXRmx4TnlZamVFRTdSbGhaY1RkR1dGbHhOMFpZV1hFMmRVdDBWbmhUTVZoQmNsSmlSa3hZVEVaaFlUVTBjSEIyYkdscGJrSnpWbkJrV0VaRVpHTkxkWGhXZGtaRWMxWmthWEp6Vm1ScGNuTldaR2x5Y3lZamVFRTdWbVJwY25OV1pHbHljMVprYVhKelZtUnBjbk5XWkdseWMxWmthWEp6Vm1GNFV6UTBjWE5NV1VWeVIyWkJhMEpaTUhWRE1sRnBjSFJPYW1KSlVsY3JkVTFHY0RSWVEyTlpNblpEY1NZamVFRTdURTVvZEdsWmNXbDVXV0paYTB0bllrTjRXRUUwYjJKM2NUTnBhREpMZFhoV01rdDFlRll5UzNWNFZqSkxkWGhXTWt0MWVGWXlTM1Y0VmpKTGRYaFdNa3QxZUZZeVMzVlBTM1JGTkNZamVFRTdjRmRHYzBOV1NqVkxXVXhhWjBsbFUyTkVkbXRUVjNsTlZVaE1aWEZQSzFGTmJUWlBUa0o1Tm10dk56VkZlbUp2TkZWUFpGWlllSGxRUnpKbFFYVlVWa1pLTmpRNFlVUm5VbU5QYnlZamVFRTdRVGs0YlVwT1RYTlRUMmgxVVRObVNtZDBSVzlKZFU5VGRWTjBjVWxXYkdKS1RVTkdORTlNUm5aRGNtVkxTRmx4TjBaWVdYRTNSbGhaY1RkR1dGbHhOMFpZV1hFM1JsaFpjVGRHV0NZamVFRTdXWEUzUmxoWmNUZEdWM05WY2xkUFFrdHBOemRaUTNwQlVWWjRUMFpDTTNsQ1RHUkRRMVpZWkN0eE1UTjVjVlZ1VEhnMGEydDFPVlZCU2l0TVMxcFVZek5JWjFOdE5ERmpZaTlHYkNZamVFRTdVbTAxWTA1UFp6SXhhbVkzVjFFNFVuWkhibGhTWVhoMk9YSkRTbk5hWVdST1RGQldVVk5RYVhsNVRUTkhlVmxGTDNOeU9FMUNkbTFTUjFSeU9HMUtUM0poTkVSQllqVmpRelJOTkNZamVFRTdielpPT0cxSFoyaFlWbk5NUW1WRWFGRXlUVlZQZUZZeVMzVjRWakpMZFhoV01rdDFlRll5UzNWNFZqSkxkWGhXTWt0MWVGWXlTM1Y0Vm5oNFZtODBjRlZhUjI5TmFWZFpRME4xU2lZamVFRTdkMjlQSzFGS1ltOVNVMHhWVGxGRFp6YzFWRXRVYmpSelZFZGtVakZYYkdacGVrZHVUakpsU0VGNE1qZ3hVV3R1Wmt0S1ZHUnFhbmRLVms1eFJFVTVZM0ZOYmt4cWFWRjRkbGR5TVNZamVFRTdlVkJGTWtSSGRtcDJiVUkyTkZKS1JYTlRXakpYYjA1NVJ5dFhlR3MwYlZoRmVXcFVUbEV5Unl0YVZVTTJjbEJxV2xSWldHeFJUamg1TkU5d2VYaFViVWRqUjIxWVFVOUdTa2RLU3lZamVFRTdUVTVPVWxac1prUlVSbVZFYVdoa1dFRnljMVprYVhKelZtUnBjbk5XWkdseWMxWmthWEp6Vm1ScGNuTldaR2x5YzFaa2FYSlNlRk56WkhGYVJXeEpRMFYxU21kdlQxRk5iVFpGVlNZamVFRTdhVEZETDBOb2MzQnNUbnB6VjA1cFQzRTJjakY2UjI1T01pdEVRM2hoTHpGSmMxUnRUa3RVZEdOWFJrbzFjbTl6WTNCS1kzbE5SVTB3Y0U5U2RIUkZWbTVOTkVVd2RWWjZhRU5EUlNZamVFRTdXR0pVYTAxTmRHYzBLMUZOYWpCNU4wbHdiV1JwYVRabVZVSnNaVzB6ZFhkNldWazBUMnA2YkZBM1lUbEhNaXRhUVhoMWRXNUtUVWx5YzJWUFNHZGhWRXBHZUROSmQwZE1SekJUYXlZamVFRTdiMDlTVFZaMFYwUm5OVWRyY21kalExYzRRM1Y0VmpKTGRYaFdNa3QxZUZZeVMzVjRWakpMZFhoV01rdDFlRll4WTBOeVIyRnRVa3BhUVVsWFlXRnNaRGh3YkU1emFrWktkRkYyVHlZamVFRTdTMjVtVFZkbFducE5WMDVwVjNFMloyWnBNM3BJYkd4a2RHZDRUVkF4U3psWmF6YzFWVnAxTlhjME1HdHViVXBQVm10MVpFTkxSMXB4TlVaMVFWYzBjR1JuVm5OYVNVMVRjbmR1TkNZamVFRTdjM2xOWTFoR2VYbFViWGhyU1hCdE1YZFpNMUkyY2tsNVEzaDFhVUZPT0RKMVRFVTRMM0ZOYVdOUldEVklaazF2V1ZoWVUzbEtha1J4VUhacFkweFRXbThyUkZWUVprdDZhVko0Y0NZamVFRTdha0psVmpjMVZFeEhlVVZyWmtaalZuQjJiRXBwTWtOVFMxTlRkVlpyVFdkV1VVaEpjRmhaUlhWNFZqSkxkWGhXTWt0MWVGWXlTM1Y0VmpKTGRYaFdNa0pXYWs1VVNWTk1TVUpEZWlZamVFRTdWRlZIV1N0VVNsUmlSMHRXV0d3MVVVaG1UbVpzZW5WV2FuaHpXakZVVlU1cWRtMTJiSEZJV2xsTlZFVk9VM1pUVXpJclFWcE1aSFpvZUUxa2RYQnBla2hNUVZoYU5EUnZTakp5YXlZamVFRTdiVGhDV21sNVpHbHljMHRHZDNsNVNXRTFlVlp2YUhadGQzZFpjbVJpY1UxMFFrMXlXbkZFVGpkd2MwUjZaWEo2Y0d4Q1l6aGhZalYxVFZkQ01FZG1UV2xyZG1sUEsxcEpkM1ZFVENZamVFRTdTMmx2ZEZOUWFtbGpURlZqYVU5ME9WVTVPSEpzYUZWYVJUTjBUbFJ5VkdaTllXVkdjMnByVkcweGRuZGhZalZwVkhoT09GcHdjbUl6VVVrMk5XbDVaek5EVTA5cWJFSjVhMmh6UWlZamVFRTdWbWRqWjJ4a1oxTTNSbGhaY1RkR1dGbHhOMFpZV1hFM1JsaFpjWFJaTlVWc1NWRXdNR3hDYlU1cmJUSjRRMVl6WkhoVGRTdGhlazVzWTIxRlJXaDJOM0p5ZG0xd2VscHVVSGhSV1NZamVFRTdkbkZrZVZSWVRVdFBVek5oV1ZsTldYWmFVMU5qZVRoYVpIQnBhV3hOY2xaUFdtdFlUV2xHUVRWT2JUZEdUSE5MUjNkTmEwRjRTbGhMVGpoNU9FOVBNMFI2V2t0U1JWTTFkVGxNWnlZamVFRTdaRUp4T1ZGcE5IcFJXakJQYm5kMlRXRnlUM0pEVjIxaVUwZE9NVWRVU1RjMmVEYzFZMDFpYVhsdE1uUXhWSFpyZGtSaGVrNUZkek14VHl0V2VYaHllSEJ1WVdGb01ETjZTRzVwWWlZamVFRTdTWHBVSzNreFJHTmlOV2hhVFZScmVHMTVRM2wyVVZGT09IZE5iVTU1V1ZSVWNURjFRVkZPT0hjMWVHSTBiRTFKTTNKc1FrUmhRM0pCTlVKTVpVSk1jMVprYVhKelZtUnBjbk5XWkNZamVFRTdhWEpxWjFaVGEySmlTelZzYlVWMWRUVmhRVFZ5Y3pnelNXaEdTVGN5WXpjMWNFNVNiR016U0VaSmNqSlZiWFZoY2twcll5OUlSbXAxYjBWdGRWRjRiREpQU21veE0xZHdlbGswYVNZamVFRTdOMGhIYkRCbk0zcE9hVmhMYVhCVmVXSktNMGhEZEhKbmRWTkJXVWRUTkVsamVYTmxUek5HZVRWaFdIRnRZbXBVWVdRd2RYRXhWa3Q1YVcxa1JIQjBUemg2Y1RsVmNXTnpNMWRNUmlZamVFRTdWRzlqTW1FeGNHdDZUR3BDZDFwVVYwNUtiR2RwTVVkVE16RlVhM1ZHYUhoTWEyNXdaMDFXTkd0YVFtUnJSV0kxVkV4SGVVVnJOWE0zTkRGSEsxbHRWRWMxUlZwemF6QTJMM2REYlNZamVFRTdLMkV2VEdwamNVVXlVelptWkRGQk0zcFhOVmxQV0VOVFpUSTRkR0ZhYUZOcE5VVlRhbFZoYjNscmRHZFdUV2xzTWt0MWVGWXlTM1Y0VmpKTGRYaFdielJEYkVSNlNGazFhalZEZWlZamVFRTdhV3hHTmk5WVRsSnhXazlhYWtOU1dHdG9NM3BTV2pWUFpHcERWRE5LU25KdGRHeEtla2xLVUdWU2F6RjVWVU0xYlUxd1JtUlJiWEI2VDNoNll5OUlTa3hhV1ZSWVRUSk5NMHRxU2lZamVFRTdVemxKTldGS2MzVktjMUZ1U21sVVExZFNaVWxVYlZacGFtSnBOV00wUXpjd2NWcDFUazVuZERGSGNERlJaRk50WkVod1pFMDRNM0U1VnpCWGNHMDNkelJoWkVSdWVqSjBURFZ1VWlZamVFRTdaellyWXpGb1preFJSMnQ1VjBaemJsUkJiR0o1ZUZKaVp6SkxSbEphUTAxQ1EySlVUekoxUTBOT09IaHdkMkp2ZVZwQ2NERXlaSFE0ZDJOelNFcG9TbXhYYkROV1lXSTFjVGd3U0NZamVFRTdUWGg1V2xCYVZGWndiWFI1VW1OMVNsUmhSbkZxVFZkUlluZHBUWEphVDNoV01rdDFlRll5UzNWNFZqSkxkRWh3WjB0VlRsQXdUMWt5VW5OcGEzUTVNM3BUTm14NlkxTlJNMlZoVENZamVFRTdUelV5VGt4YVVsaE9aRXA1YjI5SFpVdHZkMUpNWmtkVFYxUXliR0UzV210M2JUVk5UV2xCYkhOMEsyMWFUV055WlUxeGFXSklNbmt3V2xWdVRURTVWWEJ0Vm1sc1ltcGFUbEpVYWlZamVFRTdRVUp0T1RCdFR6TlZZVzVYUzAxcFFWb3hSMnQzVDJjeFQzTjBSRTlSVFRaTVFtbGtTRzE2TW05Tk1tSkRSVWhCYms4eGFHSk1aMGR2YkdGVWFGa3lNVmhEYUhKR1dGbHZZbkpwY1NZamVFRTdUR2hsYUVkV1UwUlpRMjVXYUV0a2MzYzRjMWNyUWxwV2NGVXpWR1pPV201cE5XMU5jM1F3SzFOMFRURlhWVTlrUVhBNVluUnpUWGRhVDFKR1J6VlRNazk0VmpKTGRYaFdNa3QxZUNZamVFRTdWakpMZEVoQlZXOWxXV0pJVFdaSlIyTlZiM1pWTmpWeFRsUkdlazFhVTBjM2FqWTFiM000V0U5NGJFeEtWak42VjFSRWJGSkxTRnBMTlZSaVdVTndUbUpuTlUxVFdrTmhhVEZyUkNZamVFRTdNbmxaYlc1NFZrWTNTVVIwYkRCS2RHTTROa1Z0WjBNeE1ucGFObGwxZEhvMmJFRlVRMjFrV205Qk5raFZObTl2UzFrMU1USnJhVWhVTldONFMwTnNZbVpPTjJsRWFIbHVZV2Q0ZWlZamVFRTdURUZoVTFad1QxTlJNV2x5YzFWUGVGWXlTM1Y0VmtWU1NHTmFRWE4zYlRGcFpIaHRUR3RpYjAxeE1HdHRiM3BYV2pOTmVITjNNREE1VFRGSFZucHZUV2gwWldkNlFXMDFWVlZtYkNZamVFRTdSRmszUmxoWmNUZEdXRmx4TjBaWVdYRTBORVpWY0VZeWVYRlpXbWR3WW1SNFZrSjZXRm8wVDFKRFUxTXphMEo2VXpacVJUVjFUMU5WZW5kRlNFNVViSGgxV0VkVFJrMWxXVXBFV2lZamVFRTdlRTlEUkVKVVJYcGlUV1ZUUVdGd1drWkhWMHhpY0d3d1FUUjFWRXRzYkRGRlpEZ3lkVzFNY1RnclVrcHliRk5EWXpaeVVUVkxaRXh0YTJ3d01XUTROamRTTlVoWWVrdEZhMGRpTHlZamVFRTdRVUY1WVdsdlRtMWFSWE5HZFZSUk1XbHljMVprYVhKelZtUnBjVWxwUnpSNVJXMVpWR1Y0V0dOYWFWcERNMUZhVm5CTE9VMHhiV04xWW1wYWFuQjVPVTB4VDFWMVpFSnJSbk5PYUNZamVFRTdiVUpPZVZsdk4wdEhlREpMZFhoV01rdDFlRll5UzNWNFZqSkxjbGRIVWtsVFJVNU9TRlZhYWxwSlRuTlRiSFI2WWtFMWNtTXlSbmxKVkZOeE5IUmxkV0Z1VUdkamNVOVNURnBaU3lZamVFRTdXbkZhTkZjemVFWkJjbFJMYW1waGNGcElSRVZTWVVwYVNGQkhRMDF6YVVkcFkydENaRkZpU0UxNlJFdHVRbmx3U21WWE9VTmpNekpyZVRBMmRreEdTamR0VDJoUFpGWnZjemRuZWlZamVFRTdRMEpyV0U5dE1DdFdjRXRuZVRWMFkyTXlRMjFTYkRSTFIzRlpWbVIyYVdoeVJsaFpjVGRHVlZwRGRuaEVTM0JHYzBGVWJsUTBPWGh0U0d4TVprRk5kREJ0VUhCdGNucHNlbU5aV2lZamVFRTdaSEEyWkUweFYxVjFZa0ZLTjJKcVdWcG5lV05yU1haTGJXSnpWbVJwY25OV1pHbHljMVprYVhKelZtUm5WbGw1TVhsRmIzTm5WVkJNUTBOTmIyNXFkRzFLU1VNMGRHUnFkRzFFYkNZamVFRTdkMDUzZVVwUVpWY3ZSM1V5WVhaS2NHdHVTMnM0TDNkck5XaFVkMVV3VTNwTFNXeEdZM2cxV1RKMmVGWmtXRUpIVmpoTVRHcDBWRzFXVTAxeloxZDFZVlF6YTFFemVscFpTakEyTHlZamVFRTdTMFZwZGtrMlJUVXdWMnA2VDNWNVFrczFWak42Y1dSTWJtTlpjVUpUY0hwbFdXTjZRbTkzYmsweVQxSmhZVTFDZVRCVVYyeHdhRTlUTkd0Vk1UWk1aVWRRUlhSUE9VWjJSRWhwVnlZamVFRTdia05GTkRoVE1HMU5SblZoYW1KTlpWVXlNRkpVZWxRM1l6ZGlXbWhhV25WU1EweExkRXRuY0ZSaVRscHRhelZ0VFUxeWMxazJRVnB4T0doak1rRlVhVVZpV21sVFluZHBUWEphVHlZamVFRTdlRll5UzNWNFZqSkxkWGhXTWt0MWVGWXlTM1YzUzNSYVkwSkRZbEU0TUdVeVZsTm5ka1ZyZFc5dlFVUnRTR3Q0VGxVMWMxZDJiVFJyTldkYVkweG9lWGx3VlRGNVFUTllUVVJLYVNZamVFRTdXVVJOYVVseWMyVlBXV3R6WW1aSVRYRkhOVUpJV0VscFJFMDFWVVJrVTJjeGVrdDRRbmhqYXpCcmRrZENjbTAwTURCeFpHWnJTMVo1T1dNMlJGUmFia2RLVlRGWGNIcGxXV00zUmlZamVFRTdSWGgzVmtoVVRtaEVUM3BCVWtOWFVtSjBiVkZOZWsxU1dDOXZNRzUwYkdkNlNqUkhkakJaWmtSRU5Ia3JSekVyYVhvMFdTdE5kbWh5YkRCekswZEJOV3NyUjJvMFRsQmhieko1YlNZamVFRTdWMVp6UlVVMWMySkZhVzB5V1dWVVNUVkZTVTFxTURZeVNYQjBiWFo1ZW1OeFJWZFJNbk5rUzFwblZFeHJlRU5hVW1waVRXTjBiMVpqWjNsa2FYSnpWbVJwY25OV1pHbHljMVprYVNZamVFRTdjbk5XWkdseWMxWlZjRkowYTFORlJrcGtWRWgzYmt0d1VtTllTMWRIWVc5VFF6SlpiVk5FY21OcmJVOVlSWGhFU0daTlJFcHFZMk0xUm5GWWFFaG1UVmRYU201SVRYRnBLekkyTlNZamVFRTdXRFJVV2pSNWFreGtNVGMxV2tkRVExZFdRVlI1TVhwTmVHSlBVRXRUUTJNeFQySk1SbXR3Y0VwaWFWaG1UbTVwZW05VVYzcG5OVlY2V1ZrNVVUTlJWSFV4YzA5UlJ6SmFWV00zYkNZamVFRTdVV2xxYXpCeGJ6WmFXVTAzWTAxaEx6bEZaalZQVXpoa2JEUmlkakJTTjFrclQzWm9jbXd3YWpKM1NFOXVkekJXUm5CV1JEQjVkVmRhYlUxaFdUSXlibFUzV21wNmVYUnJXVXAwWVNZamVFRTdNblpIYlRKWmN6VjBPRmx3YmtSR1ZFMWhVbUpSUlZOdmVXOXpNU3RDVEhOV1pHbHljMVprYVhKelZtUnBjbk5XWkdseWMxWmthWEY1VkhCblVWVnVNVVpMY1dObldFWjVhR2hsY2lZamVFRTdlRzF5V21wNlJIRTRiMWxzWlRGRVNFMVRZMWhEYTFWRFdsTk5lSEJSVW5oUEszTkllSGxJUVc1cFYyMWpia05KYnpSc1NqTnliSE5YU2t0dFpEaDJha3BEZEVGMmVGcHNVWGxMYmlZamVFRTdLMjVSTVhCMGJXSkVTek0wZDNsMlZISk5SVVJpVFhGUFZqSkhTMHRrVVRabFMyUk5jMGRXZWtKQ1YwZHVSSGQzSzB0NU5FY3ZNR05RUkVRMGNUaEVXVEEwWlVkRWVGVTRRM0ZzWnlZamVFRTdRako1U25sd05FVlNTR0ZCWkhOeVRUSlphV2x2TkVGTmNrMXRVVU5KVm1GYVYxTjZXR2RaUlhRMFJtUnBjbk5XWkdseWMxWmthWEp6Vm1ScGNuTldaR2x5YzFaWGRVNXpWVXBrWmlZamVFRTdVakZWTlVWMFIxRk5VekZsTXlzeGJFMW5Oak5PUm1obGNGRXdXVFZxVkVSeVdtaEtjRlpKVDFrNFp6RnhTa3A1ZFd4WGF6UXdjbkUwVm1KVlZrOVVRMjk1TVdweGQzazJRMmhzUnlZamVFRTdhekk1WVZwc1VVeHNOR2Q2VUZNM1kyTldNbnBKYVZoYU5HOXdPVVJCUzJSTmN6UnVUV2xHWWpCR09FMVFSWHB3TTI5cVNHbFhiUzlTU0docWVFeFVXV2xIUkdsVVV6UlNha0poTUNZamVFRTdka00wVEZNeVFtZFRNMmx5YzFaa2FYSnpWbVJwY25OV1pHbHljMVprYVhKelZtUnBjbk5XWVVsNFZrUllSV1pKU0VGWGRWRlRSRlZ5U1hOSGVYRlVhRFZOVm5OUE1XSlVWek5QV1NZamVFRTdPRE5ZV2sxQ1dYcGtNbFJMWTNnMVQweE1SbE5ZVUVWUlkzSk1XSGR4V2tKM1NYQnpTMVJwZEVzNFRVSlpOVWxOYUVNd05EQXZWREphYUd3d1Z6WkhSV3hzSzJ4aFkzZEJObHByZUNZamVFRTdZemRHWjFwYVdWZDRWbEpzTkdSb2FtaFRZWGh3VVZwT2VVRkdVMjFMV0ZWM2NHUlVSbGhWZDBzelZFWllXWEUzUmxoWmNUZEdXRmx4TjBaWVdYRTNSbGhaY1RkR1dGbHhOMFpZV1NZamVFRTdjVGRHV0ZseGMyUmhha0ZuY0daa1VWWkNNbmxLUkZaSlRXSXhUM2x4UkhSc1JXOTFTbXRuZUZoVllrRTNOMXBxZVdrMFQxTkRVVE5HYjFGbGJWWkZUMDVMUzBWaE0yRjJWRWt3TVNZamVFRTdPRXMxVEZwcFpXMU9Ta1ZWZVhNM1NtbFNkR3huYVROUlozbFVWRXhCTVVjeVdGSnBOV1ZQUkVzNVVIUmhTMDV6ZVVsb2VtOVNWSGt6YW05Q2JHOUVhMUpEUzBGNVZFNTJSa3h6VmlZamVFRTdaR2x5YzFaa2FYSnpWbVJwY25OV1pHbHljMVprYVhKelZtUnBjbk5XWkdseWMxWmthWEp6Vm1ScGNuTldZVWw0VmxOcmFuRk5RbGxyU2xwbFYyZFpTR0pMZVVkdFZWVm5kamxPY2lZamVFRTdXR0pMY0ZKalYyVk9TVXgyVTNSNmRHeEtaelJ6YzFOWWRuQktjakI1U0VFeGJrVnhVVFpUWVdwaVEwbEtSMHBPTjB4VGNVVmlXbHBIUkdaRVIzbERlREF2YWxSaVRHOTRZM0ZGUlNZamVFRTdPSFJ5WTB0UGJWZG5UMVJIUzA1U1lVUktUbWRZTkZWMWVGWXlTM1Y0VmpKTGRYaFdNa3QxZUZZeVMzVjRWakpMZFhoV01rdDFlRll5UzNWNFZqSkxkWGhXTWt0MWVGWXlTM1Y0VmlZamVFRTdiMnBHUTJwTVJVUm5jRUpEUVhWTVRVMVBiVkZKWVhCUlV6Sm1WRUZVTUhsQ2FUQnVSMmN5TUdkV05scElaMWxsUlhGU05sTkJaVzFKWjJ0WmEyWmlObU5HY0hScmVFWjBha0pOYnlZamVFRTdURmxNTW5sWlJHRkpiM1JGYjAxck1rRkxaMGRHVEhOV1pHbHljMVprYVhKelZtUnBjbk5XWkdseWMxWmthWEp6Vm1ScGNuTldaR2x5YzFaa2FYSnpWbVJwY25OV1pHbHljMVprYVNZamVFRTdjbk5XWVVsNFZsbDVRVFJGVlhCT1FVUXlkMVY0Y0ZST2NYWm9hbE5QUm5SaVdtWkVSMncwVmxaSlVVOHlSMjFXUzI5VlJFWkxObTFHVEhOV1pHbHljMVprYVhKelZtUnBjbk5XWkNZamVFRTdhWEp6Vm1ScGNuTldaR2x5YzFaa2FYSnpWbVJwY25OV1pHbHljMVprYVhKelZtUnBjbk5XWkdseWMxWmtWRVpYY1ZseE4ybE5WbVI0ZUZaMWJVdDFlRll5UzNWNFZqSkxkWGhXTWlZamVFRTdTM1Y0VmpKTGRYaFdNa3QxZUZZeVMzVjRWakpMZFhoV01rdDFlRll5UzNWNFZqSkxkWGhXTWt0MWVGWXlTM1Y0VmpKTGRYaFdNa3QxZUZZeVMzVjRWakpMZFhoV01rdDFlRll5U3lZamVFRTdkWGhXTWt0MWVGWXlTM1Y0VmpKTGRYaFdNa3QxZUZZeVMzVjRWakpMZFhoV01rdDFlRll5UzNWNFZqSkxkWGhXTWt0MWVGWXlTM1Y0VmpKTGRYaFdNa3QxZUZZeVMzVjRWakpMZFNZamVFRTdlRll5UzNWNFZqSkxkWGhXTWt0MWVGWXlTM1Y0VmpKTGRYaFdNa3QxZUZZeVMzVjRWakpMZFhoV01rdDFlRll5UzNWNFZqSkxkWGhXTWt0MWVGWXlTM1Y0VmpKTGRYaFdNa3QxZUNZamVFRTdWakpMZFhoV01rdDFlRll5UzNWNFZqSkxkWGhXTWt0MWVGWXlTM1Y0VmpKTGRYaFdNa3QxZUZZeVMzVjRWakpMZFhoV01rdDFlRll5UzNWNFZqSkxkWGhXTWt0MWVGWXlTM1Y0VmlZamVFRTdNa3QxZUZZeVMzVjRWakpMZFhoV01rdDFlRll5UzNWNFZqSkxkWGhXTWt0MWVGWXlTM1Y0VmpKTGRYaFdNa3QxZUZZeVMzVjRWakpMZFhoV01rdDFlRll5UzNWNFZqSkxkWGhXTWlZamVFRTdTM1Y0VmpKTGRYaFdNa3QxZUZZeVMzVjRWakpMZFhoV01rdDFlRll5UzNWNFZqSkxkWGhXTWt0MWVGWXlTM1Y0VmpKTGRYaFdNa3QxZUZZeVMzVjRWakpMZFhoV01rdDFlRll5U3lZamVFRTdkWGhXTWt0MWVGWXlTM1Y0VmpKTGRYaFdNa3QxZUZZeVMzVjRWakpMZFhoV01rdDFlRll5UzNZdkwxbzhMM2h0Y0VkSmJXYzZhVzFoWjJVK0NpQWdJQ0FnSUNBZ0lDQWdJQ0FnSUR3dmNtUm1PbXhwUGdvZ0lDQWdJQ0FnSUNBZ0lDQThMM0prWmpwQmJIUStDaUFnSUNBZ0lDQWdJRHd2ZUcxd09sUm9kVzFpYm1GcGJITStDaUFnSUNBZ0lDQWdJRHg0YlhBNlRXVjBZV1JoZEdGRVlYUmxQakl3TWpVdE1EWXRNalZVTVRFNk1UZzZNakV0TURjNk1EQThMM2h0Y0RwTlpYUmhaR0YwWVVSaGRHVStDaUFnSUNBZ0lDQWdJRHg0YlhBNlRXOWthV1o1UkdGMFpUNHlNREkxTFRBMkxUSTFWREU0T2pFNE9qSXhXand2ZUcxd09rMXZaR2xtZVVSaGRHVStDaUFnSUNBZ0lDQWdJRHhwYkd4MWMzUnlZWFJ2Y2pwSmMwWnBiR1ZUWVhabFpGWnBZVWx1YzNSaGJuUlRZWFpsUGtaaGJITmxQQzlwYkd4MWMzUnlZWFJ2Y2pwSmMwWnBiR1ZUWVhabFpGWnBZVWx1YzNSaGJuUlRZWFpsUGdvZ0lDQWdJQ0FnSUNBOFpHTTZabTl5YldGMFBrcFFSVWNnWm1sc1pTQm1iM0p0WVhROEwyUmpPbVp2Y20xaGRENEtJQ0FnSUNBZ0lDQWdQSGh0Y0UxTk9rUmxjbWwyWldSR2NtOXRJSEprWmpwd1lYSnpaVlI1Y0dVOUlsSmxjMjkxY21ObElpOCtDaUFnSUNBZ0lDQWdJRHg0YlhCTlRUcEViMk4xYldWdWRFbEVQbmh0Y0M1a2FXUTZaR0l3T0dNNE1XRXRNMlExTXkwME0yVmlMVGczTnpVdFpEWTBOMkl4TWpVek1HTTFQQzk0YlhCTlRUcEViMk4xYldWdWRFbEVQZ29nSUNBZ0lDQWdJQ0E4ZUcxd1RVMDZTVzV6ZEdGdVkyVkpSRDU0YlhBdWFXbGtPbVJpTURoak9ERmhMVE5rTlRNdE5ETmxZaTA0TnpjMUxXUTJORGRpTVRJMU16QmpOVHd2ZUcxd1RVMDZTVzV6ZEdGdVkyVkpSRDRLSUNBZ0lDQWdJQ0FnUEhodGNFMU5Pazl5YVdkcGJtRnNSRzlqZFcxbGJuUkpSRDU0YlhBdVpHbGtPbVJpTURoak9ERmhMVE5rTlRNdE5ETmxZaTA0TnpjMUxXUTJORGRpTVRJMU16QmpOVHd2ZUcxd1RVMDZUM0pwWjJsdVlXeEViMk4xYldWdWRFbEVQZ29nSUNBZ0lDQWdJQ0E4ZUcxd1RVMDZTR2x6ZEc5eWVUNEtJQ0FnSUNBZ0lDQWdJQ0FnUEhKa1pqcFRaWEUrQ2lBZ0lDQWdJQ0FnSUNBZ0lDQWdJRHh5WkdZNmJHa2djbVJtT25CaGNuTmxWSGx3WlQwaVVtVnpiM1Z5WTJVaVBnb2dJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQThjM1JGZG5RNllXTjBhVzl1UG5OaGRtVmtQQzl6ZEVWMmREcGhZM1JwYjI0K0NpQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lEeHpkRVYyZERwcGJuTjBZVzVqWlVsRVBuaHRjQzVwYVdRNlpHSXdPR000TVdFdE0yUTFNeTAwTTJWaUxUZzNOelV0WkRZME4ySXhNalV6TUdNMVBDOXpkRVYyZERwcGJuTjBZVzVqWlVsRVBnb2dJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQThjM1JGZG5RNmQyaGxiajR5TURJMUxUQTJMVEkxVkRFeE9qRTRPakl4TFRBM09qQXdQQzl6ZEVWMmREcDNhR1Z1UGdvZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBOGMzUkZkblE2YzI5bWRIZGhjbVZCWjJWdWRENUJaRzlpWlNCSmJHeDFjM1J5WVhSdmNpQXlPUzQySUNoTllXTnBiblJ2YzJncFBDOXpkRVYyZERwemIyWjBkMkZ5WlVGblpXNTBQZ29nSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0E4YzNSRmRuUTZZMmhoYm1kbFpENHZQQzl6ZEVWMmREcGphR0Z1WjJWa1Bnb2dJQ0FnSUNBZ0lDQWdJQ0FnSUNBOEwzSmtaanBzYVQ0S0lDQWdJQ0FnSUNBZ0lDQWdQQzl5WkdZNlUyVnhQZ29nSUNBZ0lDQWdJQ0E4TDNodGNFMU5Pa2hwYzNSdmNuaytDaUFnSUNBZ0lEd3ZjbVJtT2tSbGMyTnlhWEIwYVc5dVBnb2dJQ0E4TDNKa1pqcFNSRVkrQ2p3dmVEcDRiWEJ0WlhSaFBnb2dJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdDaUFnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FLSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUFvZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0NpQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQUtJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQW9nSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnQ2lBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBS0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lBb2dJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdDaUFnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FLSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUFvZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0NpQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQUtJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQW9nSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnQ2lBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBS0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lBb2dJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdDaUFnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FLSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnQ2p3L2VIQmhZMnRsZENCbGJtUTlJbmNpUHo3LzRBQVFTa1pKUmdBQkFnRUFTQUJJQUFELzdRQXNVR2h2ZEc5emFHOXdJRE11TUFBNFFrbE5BKzBBQUFBQUFCQUFTQUFBQUFFQUFRQklBQUFBQVFBQi85c0FoQUFLQndjSENBY0tDQWdLRHdvSUNnOFNEUW9LRFJJVUVCQVNFQkFVRkE4UkVSRVJEeFFVRnhnYUdCY1VIeDhoSVI4ZkxTd3NMQzB5TWpJeU1qSXlNakl5QVFzS0Nnc01DdzRNREE0U0RnNE9FaFFPRGc0T0ZCa1JFUklSRVJrZ0Z4UVVGQlFYSUJ3ZUdob2FIaHdqSXlBZ0l5TXJLeWtyS3pJeU1qSXlNakl5TWpMLzNRQUVBQjcvN2dBT1FXUnZZbVVBWk1BQUFBQUIvOEFBRVFnQnpRSFlBd0FpQUFFUkFRSVJBZi9FQWFJQUFRQUJCUUVBQXdFQUFBQUFBQUFBQUFBSEFRSURCQVlGQ0FrS0N3RUJBQUVGQVFBREFRQUFBQUFBQUFBQUFBVUJBZ1FHQndNSUNRb0xFQUVBQVFJQUFRSUNQbHNBQUFBQUFBQUFBZ0VERVJJeEJCTUZCZ2NJQ1FvVUZSWVhHQmthSVNJakpDVW1KeWdwS2pJek5EVTJOemc1T2tGQ1EwUkZSa2RJU1VwUlVsTlVWVlpYV0ZsYVlXSmpaR1ZtWjJocGFuRnljM1IxZG5kNGVYcUJnb09FaFlhSGlJbUtrWktUbEpXV2w1aVptcUdpbzZTbHBxZW9xYXF4c3JPMHRiYTN1TG02d2NMRHhNWEd4OGpKeXRIUzA5VFYxdGZZMmRyaDR1UGs1ZWJuNk9ucThQSHk4L1QxOXZmNCtmb1JBUUFBQXdBQkFRT0NGd0FBQUFBQUFBQUJBZ01SSVFReFlRVUdCd2dKQ2hJVEZCVVdGeGdaR2lJakpDVW1KeWdwS2pJek5EVTJOemc1T2tGQ1EwUkZSa2RJU1VwUlVsTlVWVlpYV0ZsYVltTmtaV1puYUdscWNYSnpkSFYyZDNoNWVvR0NnNFNGaG9lSWlZcVJrcE9VbFphWG1KbWFvYUtqcEtXbXA2aXBxckd5czdTMXRyZTR1YnJCd3NQRXhjYkh5TW5LMGRMVDFOWFcxOWpaMnVIaTQrVGw1dWZvNmVydzhmTHo5UFgyOS9qNSt2L2FBQXdEQUFBQkVRSVJBRDhBbVlBQUFBQUFBQUFBQUFBQUFBQUFBQUFBRkFBQUFVd2lxcW1GVENZUXNLNFZNS21Fd3FLMkZjSmhXNFRDRmhjWVZ1RXdoWVhZVmNLekNyaEN3dXdpbUVWVXNMaFRDQXFBS0tpZ0NvQUFBQUFBQUFBQUFBQVAvOUNaZ0FBQUFBQUFBQUFBQUFBQUFBQUFBVUFBQVVGQlZWVENwaFVyVlJXd3JoVXdyYTFXMWtMb1FYMWt0eFN5c2x0WnFXVjBKV1RGR0tZSzNGTW1LV1YxNEdmRks0cHJaTlZ5WVdTOERZeFM3Rk5hbHhmU2F0bFNNalBTcXRLc05KTDZTTEsyTXJKaFZXVXF1cFZWWkdDNVZhcXFvcUFBcW9xS0FBQUFBQUFBQUFBQVAvL1JtWUFBQUFBQUFBQUFBQUFBQUFBQUFCUUFGRlZLaXFpbGFsYXJhMVVWaEFyVmJXU2xaTWNwcVdYcENWZFdUSEtiSE80d3p1cll4ZXNzak5LNHhTdXRlZDVnbmY1RmJHWjd5MFc1VzhzcmZhTXNpT1JZNjVFY2l0dkU5WVVMZzlISjZ0TDd5ODFISXEweUk1RlM4YTY4aTRQVnBlWkkzWGxSeUk1Rm1oZjVGV0V6em1vdlVqY1pZemVkQzgySVhGOElzZWVuWWJ0Skw2VmEwSnMwWkw0UmVNMHJMU3E1anBWZlNxcnpqQmNxdFZWV3FnQ2lvQUFBQUFBQUFBQUFQLy9TbVlBQUFBQUFBQUFBQUFBQUFBQUFGQUFVRlNxbFNxMnRWRllLVnFzbFZXVldHY2xJeGVrc0NVMkNkeFM1Y2F0MjZzakZrU1U3SzY1ZGExeTh4WGJ6VHUzK1JlYzB6TXAwV2U1ZjVGcnp5STVGcTNML0FDTFduZmVVWjJiSlFia3NpT1JZNjVFY2kwWlgyT3Q1Wkdka1MwSG9acU9SVnBrUnlMek1uSzB2S1hpWFhrUFdoa1J5TFp0NUVQRmhlYkZ1OHZoTThaNkQzTFY3a1czYXU4aThTemViOW02OVpabURWcFdIcjI3alloSjV0cTQzTGMzckNMQXFTV0c1R3ErbFd2R1RMR1MrREhtZ3pVcXJSanBWZlNxNTV4WEtyYVZWRkZWVkFVVkFBQUFBQUFBQUIvL1RtWUFBQUFBQUFBQUFBQUFBQUFBQlJWUUJTcXEydFJWU3RWa3FycFZZcHlXeGl2bGd0bkpyWEpycmx4cDNycXlNekpweVdWTHQxbzNyeGZ2UFB2WDNqTk1rS05GZGV2dEs3ZjVGWmR2Tk81ZWVNMHlTcFVXVzVlYTg3ckZPNHgxbTg0ek11V215U3VMSzNHT3NsdUtXMlhyQ1JteFpTYkRpakNXVmJ3dHFOeHNXN3JRakptaE5kQ0x5bmtlclp1dCt4ZHhualdwdCt4Y2U4a1VmWGtlMVp1TjIxTjVGbTQzN1Z4a3l3Uk5hRDBvVFpveWFOdWJZak42d2d3WjIzU1Mra210R2JKU2E2dzhveFo2VlhZV0drbDFKRmhiWlpjS3JIU3E2bFZMQXVGTUtxZ3FLQUtnQUFBQUEvOVNaZ0FBQUFBQUFBQUFBQUFBQUFVQUNxbGFxV1ZUQ3NyVld0V09VbHNabDBJS1NrMTdrMTA1dFM3ZGVVMVI3MDVMS3k5ZGFGKzh2djNYblg3enhtcUpHalNXWDcyTzgrOWRYWHJ1TzBydHg1Um5TbEdrcGN1TmFjeWMyS1Vsa1lzNlNRbEpiV3FsYXFMWHJDQmhNS2dMbFJSVUYxS3NzS3NWRjhWMHJ5bnR6YnRTYjFtVHo3ZFczYXF5cWNxT3RvamIzcVdadDYxY2VWYW0yN2R4bTA1RUxYbXQ3MUxkeG5qY2ViQzZ6eHVzaUZOSFR6UFJqY1pJM0hueHVzc2JxdDVieGpNOUNOeGZHYlJqZFpZM1ZzWkZMeE4yazE5Sk5TTnhrak5aR1ZXeTJhVlhVcXcwa3VwSlpHQ3NJc2lxMmxWY0tpcXFxZ29xcUFBQUQvOVdaZ0FBQUFBQUFBQUFBQUFBVUFCU3RWSXhDdFZsYWtxc2NwUEthZXd2aEJXVW1HY3ljMnRjdU1hZXJZZTBraWwyNDBiMTNIWDNyclF2M2NkaXpWbWRScE1kKzY4Ni9kWkw5MW9YcmkyOHl5bEtOSmp1M0dwT2ErNU5yeXFyQ0tRcHlXRkpWV1ZxcldxMWM5NFFGQUZ3QUFxb3JRZ3BGZFJmRlpSa2pSNnlTMlhoVm1zUVo3Ylp0MWEwR3hDcVFvMDBSYlRWdDdidHliTUp0S01tV00wbFNwSUt2VnRXOUc0eTB1dENseGZTNnlZVW1CUFVlakc4eVJ2UE5wZFh4dkt4cFBLTlI2a2J6TkM4OHFON2tXYUY3a1ZrMUpTOGIxbzNXYU54NWNMelloZGVFMU5mQ2Q2VWJqTEdiUWhkWjRYSGpOSTlJVE55a2w5S3RhTTJXTW5sR1ZmQ0xOU3FxeWxWMUtyTEM1VlZRVVZWQUIvL1dtWUFBQUFBQUFBQUFBQUFCUUZCU3EydFZhMVk1VmVjODFoZENDa3BNRTVycHlhMDVzS3RWc1BlU1V1VGFsMjR1dVRhZDI0amF0ZGwwNUZsNjQ4KzljeDJhOU5vM3A0N3d2TnN4U0ZHUmd2VGFWMmJOZGsxTGxYdkpHeWtxVXJIT1RGV3E2VldPckpsWmNzRktxS3FMbDRBcUFxQUswS1VYVW91bGhaZWMwMWdwUmxqUmJHakpHak1vMDdLUHRvcTJJUlpJc3NXT0srbFV2UW8yNUEyMVY3ZXpVcXVwSmh3cTRwSlU2U0ZyVmJNV2ZGbVRHdldaaTJSQ214SnAyMVM2dXBkYWVURmFYRmJ5M2xHZHZ4dk0wTDNJdk1wZFpZWFZrMU12RzlhRjVzMjd6eDRYV3pidlBDZWt2bG5leGJ1OGkycmQxNDl1OXlMYnQzV05QVGU4czcxWVhHZUUzblc3amF0ellzOGoybG1ic1pNbEt0YUVtV05YaE5CNndpelVWV1VxdVdMbFZWQlJWLy9YbVlBQUFBQUFBQUFBQUFGQUZLcXJhcll4Vmd0bFZobkpmS3JCT1RGcXoySVBTV0RIY2sxYmsyVzVKcTNKSW0yaXJiMlhUbFlyazJwZGt5M0pOVzVWRjFLbHF6S2NyQmRrMHJ0VzFkcTA3cXRPYXpGbjBvTlM3VnJUcTJialZtejZVV2ZUWXBNZFdTU3lyTGxaRUZvcUxseWlwZ1Z3Q2xsVEFyU2l1QmRTaTZFTEt5YWF3cFNpNmxGYVVYVW95cVZPeXc2MWFFSUZLTWxLS1VvdW9sTFo2TnV0RUpiVmJSYjdWZFJkaFdHRkwwYVZoQlcwVjdNWXI4S21LV1lWS3lac3NpTm5xV1YxWktWa3NySmJpbnJDVjR4bVpNV1l0aXhSaWxid3ZPTXpQU2ErTnhxMGt1cE5TTXFsNG05QzQyTGQxNTBiak5DNDhwcEY4Sm5xMjdyYnRYWGtXN2pidFhXTlVwdmFTZDdOcTYzTFZ4NDltNjNyVnhoVktiSmttZXBibTJJU2VmYW0yN2NtSlBLeUpZdHVOVjlLc01hc2xLdkNNSHJDTElLVUZpNS8vOUNaZ0FBQUFBQUFBQUFBRkZWQVVxdGt1cXNrODU0cm9NVTZ0ZTVWbm5WcTNLc0N2TmFQZVNEQmNrMUxrbWU1VnEzS29TMmllM3N5bkJoblZyVFo1MVlKbzJhYTFaY2tHdGNhdHlqYm5ScjNJdlduTXk2Y1dqY28xcDBidHlMWG5CSVVwMmJUbWFzcUxLMFo1UldWaXk1WjN2Q1ppd0dCa3hCaVY5NGwxNGxtQldrV1NrRjFJTG9Sc3ZPYXBDREhTSzZrV1NrRmNTeXFVbGxpVmE4SVpPc3BGV2xGK0pNQ1Z0bm9XNUVXMDIxVysxVUNxMnRVeFFvMkVEYlJiUlpzMnF1RlRDdHJWU3RVaEpKWVJkU3JaWFZrdHJWYldxbGF2YUVySGpNdXJWYldxbUZUQ3VzTEl4VndxWVZNSXJZVzJWY0t0SkxNS3BZVXNzbEpNc0o2RzFzSytNdERvcEdWV0VXL2JtMnJWeDUwSk5pM05qenlQV1daNnRtNDM3TnpHZVBhdU42emN4bUhWa1pNa3oyTE0yN2FtOHF6TnZXWnNDcEt5cEpub3drelJxMWJjbXhDckVtZ3lKWXMxRlZ0S3F2SmUvL1JtWUFBQUFBQUFBQUFBQlJWUUZLc2NtU3JISjVUcm9NTTJyY2JNMnJjUnR0R1RzaW0xYmxXcmNiTnhxM0VIYlJrN05wc0UyR1ZHYVRIS2lPbWphc21WZ2xSZ25GdFNveFNpdWttc1BlV1pwVGd3VGczNVFZcFcyWFRxc2lTZG9TdHJLMjI5VzBzcmFaTXRaN1FxdFBKWmt0dDVLTWx2V0ZXeXBHczFxVzExSU0rU3pFTXVqR3pGaTFiYUxHVHNPSU1TeTFvc3JSTTJ5MDdOaEUyMFcxMisxWTYwV1ZYeVk1VlQxczlHM0lXMmkybXpadFZ0YXJLMVZsVlpXcVRweVdFWlVxMlN0Vk1LbGFxWVh2Q0RIak1yV3FtRlRDTHJDeXlZVkFWVXNnQW9BQUt4cm9haFRIQm5qVm50eWEwYXMwS3ZLYUQwaEZ2V3BONnpMR2ViYXEzYk1zWmkxSVBlU0wxYkVub1daUEtzU2VqWXFqNnNHWFRpOUsxVnN3cTA3VlczYnF3WjRNcVdMWWlxdGl1ZUVYby85S1pnQUFBQUFBQUFBQUFGRlZBVXFza3ZxdGs4NTRMb05lZEd0Y28yNTBhMXlpUHRvbHRIdkpGcFhLTlc1UnUzSXRXNUZDVzBTMjltVTR0U1ZHT3RHZWRHS3RFWlBMYXNtV0xGV2kyc1dXdEZ1QjVQU0VXR3NWbFlOakVtSWVrc3k2RTdWcmJXMXROdkVLVmc5Wlo0cTNtMkdwa3BiVzIyNndXU2d5S2M4Ykx4cVY3RUxlMWF3V1ZvMkpVWUpwZTJXMWpCR1cwVzAyKzFZcE1VcXNrNnNNcXRsdGpsaGFJYXZiUkdPVHJKVllwVlh5cXhTcW5xRUlXSU1DZXJHS3l0VmxhcnFyS3M2V0R3akVGQjZMYklBS0FBQUFBQUJUSENnTWxHV0RGUmtnc21YUWJWcXJkczF4bWpiYnRuYUdOVWU4ajBiRlhvMks0enpyRDBiRzBJK3F5NmIwTExjdHRPeTI3YVBxTXVSc1JYTFlybmhGNndmL1RtWUFBQUFBQUFBQUFBQlJVQlJiVmNwVmJOQldEREtqQk9MWmxSaW5GaVZaTEwxbGkwYmtXdGNpMzdrV3RjZ2liYUtWdlpWT1pvVGl4U2kzSndZSlFSVldreVpabXRXSmdaYXhXNGxpUmtlbDRsbUpNU3Z3R0JTOEsyTTYzRXFZbGt3R0JmTEs4cHFqREtMRktMWnJGaW5GazA0V3JGcTFXcE9qV3VVYmx5TFd1UlM5c3NiRVlJdTJpZU5xMUpzRW14Y28xNTBiSmJIVXR5S3FUUnNzVW1PVEpKanFucUU5cEI0UmlzcXNxdnF0cWtKSXFMUlZSNndVQUFBQUFBQUFDbU9GTWNHU2pMQmlpelFXVEw0TmkwM2JOTVpwMnFONnpUR1l0U0wya2I5aWowYkZNWm9XS1BSc1V4a2ZWaXpLYmRzMGJsdHEycU51M1JnVkdWSXpSWHJZcm1QRjZ3Zi9VbVlBQUFBQUFBQUFBQUFBRkNvS0N5dEdPVVdhdEZ0YVBPZVd5dWhGcXppd1RnM1pSWVpRWVZXbFplMHN6Um5iWUpXMi9PRERLMmphdHM5d1pFdFJveWd4MWkyNXdZWlJZTTlCZmVZd1Zvb3ZsUlpWNHhwV0huTlZWTUNtRmRSUzhGaDR4cVdWdGFNY29zMkJTdEhwTGFQR2VObHFUaTFia0cvT0xYdVFadEdleEZoVm9QT3VSYTA0dCs1QnEzSXB1Mld0YmtkVmxhY3FNVXFOaWRHR1ZHdzJ6VmJjeG9zVlZ0YU1sYUxhMFMxS2V6QmF4aTZ0Rk1ESmhGVmFLNERBdnNxS0N1QlRBQUdBd0FCZ01BQlRITUNzYWFIUUdTTkdhRkZrYU0xdWp5bWk5SVFiRnFqZXMwYWxxTGZzUnhtSlZpOTVJTjJ4UjZObWpSc1J4bm8yYUkrckZtVTROdTFSdHdvMXJWRzFDakJuaXlaV1dLNVNLcnhpOVgvL1ZtWUFBQUFBQUFBQUFBQUFCUlVCUlN0RlJTTUZWbGFNY29zMkJiV2p6bWtzcXdpMTVRWVp3YmxZc1Vvc2FlalpYd25hTTROYTVGdjNJdFM3UmlWTFoxSnFyVG13MXF6WFdyT1REbm9QQ2FzdXhTNmttdmkxMUpzYWFuWVd3ck5tbFJpak5kU1R6dkRZWDNqaEVsUmd1VVpxMVlwMWVzbHBGNVZJd2kxTGtXbmRpM3JqVXVwSzJlZU1MREFyUWFWeWpCS2padU5hYWR0bHEyNWd6eFk2cmNDNnFpYW8xYlI1MlZNQmlWOUtMcVJaMGxWZkJoeEttSmJPSU1sdmFGUmRZYTJKcXBpYXRySlNtU3FycnhsNFd0aVRFdGpKVlRKVlZieHdMd3RiRW1KYkdTcW1TcWw0NEY0V0RFMVhRam9xak5rcXErRnJSVkZJemtKVkl3WjdjRjBiYlBidHZHYWQ2eXlxMm9OK3pIR1liVnR1MllNU3BPOTVKV3pZaTM3TVd0WmczclVXQlZtWmNrR3hibzJJVVliZEd4R2pEbml5SllMNkxsS0t2SmUvLzFwbUFBQUFBQUFBQUFBQUFBQUFVVkFVVXdLaWd0clJqbFJscXNrdGpLUmkxYmxHbGVvMzdsR2pmZVUwandxVFBQdmJTMHJrbTVmMmw1MTZyRXFVMkZVcVdGdFpsTGpYblBRMXVUR0pQU2VVSzFxM28zRjlMalFqZFpLWFdOTlNlMHRkdVZ1TEpUWU1tclpYRklVMTBheXR5VFZ1Vlh6dU5lNU5sMG9XR0pWcU1WeXJYblZsbkpyeXFsS0UxaXd3cDUxdFNpbGFsRXJTcXZLRXpMR2pMR0xIQnNXNHMyU3M5cElxeGd2cGJaSVFiRWJUM2hXWk1zTExWcFo1QlhKRGRwWlgwc0w0VlhyQ1I1MlNESkhJUFJ5UVpJNUJXODVXOHQ1MlNPUU0wL0lQUnlSeUJrZ3ZPTHkzbjB5SDVCZEd3MzhrTHFXT1FValdJVTJuR3l6UXRObU5qa0dhRm5rSG5OVlh3a1lyZHB1V3JhdHUwMmJkdGp6MUh0TEl1dFFiZHVLeTNCc3dpeEo1bVJMQmZDak5HaXlOR1dsR1BORjZ3Z3VvQ3F4Yy8vOWVaZ0FBQUFBQUFBQUFBQUFBQUFBRkZRRktySkw2ckpDa1d2Y2FOL2FXL2NhVitpeU1HTlVlVmtSdEx6YjlYcVpFVXgzbDVFVXgzalBLamEwV2pja3hWbXV1dGFVbU5OSXdwcDdFV2VseGZTNjA4V3JTNDhacWFzS3pjeWFWdXRUSmhreGJlV3V2UFo1WEdHYzJPdHhaS2IwbGtzUEtlclpWbkpobFZXVW1PdFdWSmFNZWFkWEN1aXg0VjhXVkpQWVd3bVo3YmJ0VWExcWpkczBaTWxWbFVvdG0xQnQyN1RIWmhqTisxYmU4dFZJVW9XVmtiTEpTdzJZV21hTmw2UXFzdVdSbzVJNUJYSkhJTitsbFhKS3Q1cSs4dDUyU09RVnlROURKSmtrdk5MeTJoa2hXbGprRzlrbGRTeXBlYVhsdEtsbmtHU05sdDB0THFXbHNhcTZFakJDMHp3dHNrYmJMR0R5bW5Yd2xXd2d6UmlSaXlVaThacG5wQ0JHaStsQ2xGVmtZcjRLMEFXcXYvMEptQUFBQUFBQUFBQUFBQUFBQUFBQUJSYkpjdHFLUllMbEduZW8zcDBhdDZLMkx3cVFlVGtSSEhlVmtSRjdXUkVjZDVXUk1NZDV6UVJ0ZVY1RjZtTzA1dlF2eHgyaGRvOG93UmRXMFlLeVV4YWtsbGFySXlzZU16Sml6RnNPS01VdHZDWGpaS3pVckpqeFNtRldFcTJNNjZ0Vk1LM0NMNExieExxTWtHT2pOQ2owaEZkSzJMVkhvV0l0T3pGNk9ROGNaNlN6TXlqQnZXSVl6MGJNR3BrUERHZWxaZzlvVEpXakt5MjdiUEcycmJob1RZakJmQ2RueVNzTkxaa3RzVWdyaUZieHI3d3RmSlprdHNZZ3hCZU5XOExYeVdya3RueEN1Skx4bDRXQ2x0ZFNETGlWY1NwZUpXOExIU0M2a1YrSlhZRnNabGJDMmtWMUtLNEJiWlZGUVVWRlFCLzlHWmdBQUFBQUFBQUFBQUFBQUFBQUFBVVVxcVZCaWxScjNZdHFWR0c1UlNMeW5nOHkvREhlWmtSYngzdFhvWTd6c2lMYXlNR0RXa2VGa1JieDNuWG9QYXlJdDQ3emI5dkhlY1lJcXRJOHU1RmhrM0xzR3RPS3lNR0JQQ3d3MVV3cnEwV3FXSGxFVUFVRmFGS0xxVVZWZ3VqUm50eFk0UmJkcUdNckI3U1NzOWlEMDhoNE5TeGJlcGtQYmVrRWhRa2JtUThNWjZObURWc1F4bm9Xb3ZTQ1dveXMxdUxQR0t5RkdXbEYxbG1Td01DdUJYQXFyWlhyY0JnWEJaRnVBd0xnc2kzQXJnVkFVd0tnb3FBcUNpb0FBQS85S1pnQUFBQUFBQUFBQUFBQUFBQUFBQUZGVkFVclJpblJtcXNsUVd4ZzA3c0dsZnR2VG5GcTNZTFlzZXBKWmVKa1JheDNtWDdPTzkrL2FlZGZzckl3UnRhazhHOWFhZHkyOW0vWmFOMjBzakJHMWFielpRWTZ4Yms3YkRLMnRZczBqQmdNRExpQ2tGRnQ0VmxJc2tZTG8yMmVGcFZmTElwYnR0MnphVXRXbTlZczR5NkVHVlNwc21ROW5HZW5rUGFZYkZsNk5tMnZoQkowYWJOWnQ0emR0eFlyVUcxQ0srQ1JweTJGOGFMNlVVcFJjdVpFSUFxQ3FncUFvS2dBQUFBQUFBQUFBUC85T1pnQUFBQUFBQUFBQUFBQUFBQUFBQUFBVVVyUlVCaWxSZ3VRYlZhTWNvcVBPYUR6N3R0b1hyTDJMa0dwZHRMWXdZdFNuWmVIZXNOQzdZZS9kc3RLN1k1QmJHREFxMFhoWExEWGxaZXpjeUg1QnJ6eUg1QlpZWVU5RjVkYkpTeTlHdVEvSUZNaCtRTER6dkphVUxMWnQyR3pESWZrR3pieUg1QldFSHJKUlliTmprRy9aczR5KzFZNUJ1V3JQSUxvUVp0S2lXYlRldFcxdHEwMm9RWHdnejZkT3d1aEZtalJTTVY5S0tzcVdDdEZSVlZlQUFBQUFBQUFBQUFBQUFBQS8vMUptQUFBQUFBQUFBQUFBQUFBQUFBQUFBQVVWQVVxdHJSY3BVVVlaUllaMjIzV2pIS0tpeWFXeTgrNWFhdHl3OVdVR0dkcFNNR1BQVHN2SG5rUHlEQkxJZmtIc1Nzc1VySElMYkRIbW9QSXJrTnlDdE1odVFlcFhJZmtDbGprQ3c4N3lHaERJZmtHZTNrUHlEY2pZNUJsalpMRDFsb3NGdXp5RFp0Mm1TRnBtakJkQ0RJa3AyRnNJTTBZcXhpdnBSVjd5eWxLTGdWWGlvQ29BQUFBQUFBQUFBQUFBQUFELy8xWm1BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFVVkFVVzFvdUJSanJGWldETmdVclFVaksxcTIxbGJUYXJGVEVLV0ZrWkdya29wYWJXSU1RV0ZMd05lbHBmUzJ6WWxXa1N3ckNSWlNDK2tWYVVWd0tyNFFLVVZBWENvQUFBQUFBQUFBQUFBQUFBQUFBQS85YVpnQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUZGUUZCVUJUQXBnVkFVd0dCVUZGTUN1QUJVRlFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBSC8vWG1ZQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFILy8wSm1BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUIvLzlHWmdBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQWYvL1NtWUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBSC8vMDVtQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFCLy85az0iIHdpZHRoPSI0NzIiIGhlaWdodD0iNDYxIiB0cmFuc2Zvcm09InRyYW5zbGF0ZSgtMTg3LjIgLTk1LjgxKSIvPjxnIHN0eWxlPSJjbGlwLXBhdGg6dXJsKCNjbGlwcGF0aC0xKSI+PHBhdGggZD0iTS0zMjEuOTggOGgyMjEuOTZ2MjIxLjk2aC0yMjEuOTZ6IiBzdHlsZT0iZmlsbDp1cmwoI3JhZGlhbC1ncmFkaWVudCkiLz48L2c+PHBhdGggZD0iTTE2NC45MyA4Ni42OGMtMTMuNTYtNS44NC0yNS40Mi0xMy44NC0zNS42LTI0LjAxLTEwLjE3LTEwLjE3LTE4LjE4LTIyLjA0LTI0LjAxLTM1LjYtMi4yMy01LjE5LTQuMDQtMTAuNTQtNS40Mi0xNi4wMkM5OS40NSA5LjI2IDk3Ljg1IDggOTYgOHMtMy40NSAxLjI2LTMuOSAzLjA1Yy0xLjM4IDUuNDgtMy4xOCAxMC44MS01LjQyIDE2LjAyLTUuODQgMTMuNTYtMTMuODQgMjUuNDMtMjQuMDEgMzUuNi0xMC4xNyAxMC4xNi0yMi4wNCAxOC4xNy0zNS42IDI0LjAxLTUuMTkgMi4yMy0xMC41NCA0LjA0LTE2LjAyIDUuNDJDOS4yNiA5Mi41NSA4IDk0LjE1IDggOTZzMS4yNiAzLjQ1IDMuMDUgMy45YzUuNDggMS4zOCAxMC44MSAzLjE4IDE2LjAyIDUuNDIgMTMuNTYgNS44NCAyNS40MiAxMy44NCAzNS42IDI0LjAxIDEwLjE3IDEwLjE3IDE4LjE4IDIyLjA0IDI0LjAxIDM1LjYgMi4yNCA1LjIgNC4wNCAxMC41NCA1LjQyIDE2LjAyQTQuMDMgNC4wMyAwIDAgMCA5NiAxODRjMS44NSAwIDMuNDUtMS4yNiAzLjktMy4wNSAxLjM4LTUuNDggMy4xOC0xMC44MSA1LjQyLTE2LjAyIDUuODQtMTMuNTYgMTMuODQtMjUuNDIgMjQuMDEtMzUuNiAxMC4xNy0xMC4xNyAyMi4wNC0xOC4xOCAzNS42LTI0LjAxIDUuMi0yLjI0IDEwLjU0LTQuMDQgMTYuMDItNS40MkE0LjAzIDQuMDMgMCAwIDAgMTg0IDk2YzAtMS44NS0xLjI2LTMuNDUtMy4wNS0zLjktNS40OC0xLjM4LTEwLjgxLTMuMTgtMTYuMDItNS40MiIgY2xhc3M9InN0MCIvPjwvZz48L3N2Zz4="};
+// Lucide v1.8.0 · see LICENSE-lucide.txt
+const symbols={
+ "Activity": "<path d=\"M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2\"/>",
+ "AlarmClock": "<circle cx=\"12\" cy=\"13\" r=\"8\"/><path d=\"M12 9v4l2 2\"/><path d=\"M5 3 2 6\"/><path d=\"m22 6-3-3\"/><path d=\"M6.38 18.7 4 21\"/><path d=\"M17.64 18.67 20 21\"/>",
+ "ArrowDown": "<path d=\"M12 5v14\"/><path d=\"m19 12-7 7-7-7\"/>",
+ "ArrowDownToLine": "<path d=\"M12 17V3\"/><path d=\"m6 11 6 6 6-6\"/><path d=\"M19 21H5\"/>",
+ "ArrowLeft": "<path d=\"m12 19-7-7 7-7\"/><path d=\"M19 12H5\"/>",
+ "ArrowRight": "<path d=\"M5 12h14\"/><path d=\"m12 5 7 7-7 7\"/>",
+ "ArrowUp": "<path d=\"m5 12 7-7 7 7\"/><path d=\"M12 19V5\"/>",
+ "ArrowUpRight": "<path d=\"M7 7h10v10\"/><path d=\"M7 17 17 7\"/>",
+ "AtSign": "<circle cx=\"12\" cy=\"12\" r=\"4\"/><path d=\"M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8\"/>",
+ "Bell": "<path d=\"M10.268 21a2 2 0 0 0 3.464 0\"/><path d=\"M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326\"/>",
+ "Bot": "<path d=\"M12 8V4H8\"/><rect width=\"16\" height=\"12\" x=\"4\" y=\"8\" rx=\"2\"/><path d=\"M2 14h2\"/><path d=\"M20 14h2\"/><path d=\"M15 13v2\"/><path d=\"M9 13v2\"/>",
+ "Box": "<path d=\"M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z\"/><path d=\"m3.3 7 8.7 5 8.7-5\"/><path d=\"M12 22V12\"/>",
+ "Braces": "<path d=\"M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5c0 1.1.9 2 2 2h1\"/><path d=\"M16 21h1a2 2 0 0 0 2-2v-5c0-1.1.9-2 2-2a2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1\"/>",
+ "Brackets": "<path d=\"M16 3h3a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1h-3\"/><path d=\"M8 21H5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h3\"/>",
+ "CalendarClock": "<path d=\"M16 14v2.2l1.6 1\"/><path d=\"M16 2v4\"/><path d=\"M21 7.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3.5\"/><path d=\"M3 10h5\"/><path d=\"M8 2v4\"/><circle cx=\"16\" cy=\"16\" r=\"6\"/>",
+ "ChartNoAxesColumn": "<path d=\"M5 21v-6\"/><path d=\"M12 21V3\"/><path d=\"M19 21V9\"/>",
+ "Check": "<path d=\"M20 6 9 17l-5-5\"/>",
+ "CheckCheck": "<path d=\"M18 6 7 17l-5-5\"/><path d=\"m22 10-7.5 7.5L13 16\"/>",
+ "ChevronDown": "<path d=\"m6 9 6 6 6-6\"/>",
+ "ChevronLeft": "<path d=\"m15 18-6-6 6-6\"/>",
+ "ChevronRight": "<path d=\"m9 18 6-6-6-6\"/>",
+ "ChevronUp": "<path d=\"m18 15-6-6-6 6\"/>",
+ "ChevronsUpDown": "<path d=\"m7 15 5 5 5-5\"/><path d=\"m7 9 5-5 5 5\"/>",
+ "Circle": "<circle cx=\"12\" cy=\"12\" r=\"10\"/>",
+ "CircleAlert": "<circle cx=\"12\" cy=\"12\" r=\"10\"/><line x1=\"12\" x2=\"12\" y1=\"8\" y2=\"12\"/><line x1=\"12\" x2=\"12.01\" y1=\"16\" y2=\"16\"/>",
+ "CircleCheck": "<circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"m9 12 2 2 4-4\"/>",
+ "CircleDashed": "<path d=\"M10.1 2.182a10 10 0 0 1 3.8 0\"/><path d=\"M13.9 21.818a10 10 0 0 1-3.8 0\"/><path d=\"M17.609 3.721a10 10 0 0 1 2.69 2.7\"/><path d=\"M2.182 13.9a10 10 0 0 1 0-3.8\"/><path d=\"M20.279 17.609a10 10 0 0 1-2.7 2.69\"/><path d=\"M21.818 10.1a10 10 0 0 1 0 3.8\"/><path d=\"M3.721 6.391a10 10 0 0 1 2.7-2.69\"/><path d=\"M6.391 20.279a10 10 0 0 1-2.69-2.7\"/>",
+ "CircleDot": "<circle cx=\"12\" cy=\"12\" r=\"10\"/><circle cx=\"12\" cy=\"12\" r=\"1\"/>",
+ "CirclePause": "<circle cx=\"12\" cy=\"12\" r=\"10\"/><line x1=\"10\" x2=\"10\" y1=\"15\" y2=\"9\"/><line x1=\"14\" x2=\"14\" y1=\"15\" y2=\"9\"/>",
+ "CirclePlay": "<path d=\"M9 9.003a1 1 0 0 1 1.517-.859l4.997 2.997a1 1 0 0 1 0 1.718l-4.997 2.997A1 1 0 0 1 9 14.996z\"/><circle cx=\"12\" cy=\"12\" r=\"10\"/>",
+ "CircleStop": "<circle cx=\"12\" cy=\"12\" r=\"10\"/><rect x=\"9\" y=\"9\" width=\"6\" height=\"6\" rx=\"1\"/>",
+ "Clipboard": "<rect width=\"8\" height=\"4\" x=\"8\" y=\"2\" rx=\"1\" ry=\"1\"/><path d=\"M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2\"/>",
+ "Clock": "<circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"M12 6v6l4 2\"/>",
+ "Cloud": "<path d=\"M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z\"/>",
+ "CloudCheck": "<path d=\"m17 15-5.5 5.5L9 18\"/><path d=\"M5.516 16.07A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 3.501 7.327\"/>",
+ "CodeXml": "<path d=\"m18 16 4-4-4-4\"/><path d=\"m6 8-4 4 4 4\"/><path d=\"m14.5 4-5 16\"/>",
+ "Columns2": "<rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\"/><path d=\"M12 3v18\"/>",
+ "Command": "<path d=\"M15 6v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3\"/>",
+ "Copy": "<rect width=\"14\" height=\"14\" x=\"8\" y=\"8\" rx=\"2\" ry=\"2\"/><path d=\"M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2\"/>",
+ "CornerDownLeft": "<path d=\"M20 4v7a4 4 0 0 1-4 4H4\"/><path d=\"m9 10-5 5 5 5\"/>",
+ "Cpu": "<path d=\"M12 20v2\"/><path d=\"M12 2v2\"/><path d=\"M17 20v2\"/><path d=\"M17 2v2\"/><path d=\"M2 12h2\"/><path d=\"M2 17h2\"/><path d=\"M2 7h2\"/><path d=\"M20 12h2\"/><path d=\"M20 17h2\"/><path d=\"M20 7h2\"/><path d=\"M7 20v2\"/><path d=\"M7 2v2\"/><rect x=\"4\" y=\"4\" width=\"16\" height=\"16\" rx=\"2\"/><rect x=\"8\" y=\"8\" width=\"8\" height=\"8\" rx=\"1\"/>",
+ "Database": "<ellipse cx=\"12\" cy=\"5\" rx=\"9\" ry=\"3\"/><path d=\"M3 5V19A9 3 0 0 0 21 19V5\"/><path d=\"M3 12A9 3 0 0 0 21 12\"/>",
+ "Ellipsis": "<circle cx=\"12\" cy=\"12\" r=\"1\"/><circle cx=\"19\" cy=\"12\" r=\"1\"/><circle cx=\"5\" cy=\"12\" r=\"1\"/>",
+ "ExternalLink": "<path d=\"M15 3h6v6\"/><path d=\"M10 14 21 3\"/><path d=\"M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6\"/>",
+ "File": "<path d=\"M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z\"/><path d=\"M14 2v5a1 1 0 0 0 1 1h5\"/>",
+ "FileCode": "<path d=\"M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z\"/><path d=\"M14 2v5a1 1 0 0 0 1 1h5\"/><path d=\"M10 12.5 8 15l2 2.5\"/><path d=\"m14 12.5 2 2.5-2 2.5\"/>",
+ "FileCode2": "<path d=\"M4 12.15V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.706.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2h-3.35\"/><path d=\"M14 2v5a1 1 0 0 0 1 1h5\"/><path d=\"m5 16-3 3 3 3\"/><path d=\"m9 22 3-3-3-3\"/>",
+ "FileDiff": "<path d=\"M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z\"/><path d=\"M9 10h6\"/><path d=\"M12 13V7\"/><path d=\"M9 17h6\"/>",
+ "FileText": "<path d=\"M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z\"/><path d=\"M14 2v5a1 1 0 0 0 1 1h5\"/><path d=\"M10 9H8\"/><path d=\"M16 13H8\"/><path d=\"M16 17H8\"/>",
+ "Files": "<path d=\"M15 2h-4a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V8\"/><path d=\"M16.706 2.706A2.4 2.4 0 0 0 15 2v5a1 1 0 0 0 1 1h5a2.4 2.4 0 0 0-.706-1.706z\"/><path d=\"M5 7a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h8a2 2 0 0 0 1.732-1\"/>",
+ "Filter": "<path d=\"M10 20a1 1 0 0 0 .553.895l2 1A1 1 0 0 0 14 21v-7a2 2 0 0 1 .517-1.341L21.74 4.67A1 1 0 0 0 21 3H3a1 1 0 0 0-.742 1.67l7.225 7.989A2 2 0 0 1 10 14z\"/>",
+ "Folder": "<path d=\"M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z\"/>",
+ "FolderClosed": "<path d=\"M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z\"/><path d=\"M2 10h20\"/>",
+ "FolderGit2": "<path d=\"M18 19a5 5 0 0 1-5-5v8\"/><path d=\"M9 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v5\"/><circle cx=\"13\" cy=\"12\" r=\"2\"/><circle cx=\"20\" cy=\"19\" r=\"2\"/>",
+ "FolderOpen": "<path d=\"m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2\"/>",
+ "FolderPlus": "<path d=\"M12 10v6\"/><path d=\"M9 13h6\"/><path d=\"M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z\"/>",
+ "Gauge": "<path d=\"m12 14 4-4\"/><path d=\"M3.34 19a10 10 0 1 1 17.32 0\"/>",
+ "GitBranch": "<path d=\"M15 6a9 9 0 0 0-9 9V3\"/><circle cx=\"18\" cy=\"6\" r=\"3\"/><circle cx=\"6\" cy=\"18\" r=\"3\"/>",
+ "GitCommitHorizontal": "<circle cx=\"12\" cy=\"12\" r=\"3\"/><line x1=\"3\" x2=\"9\" y1=\"12\" y2=\"12\"/><line x1=\"15\" x2=\"21\" y1=\"12\" y2=\"12\"/>",
+ "GitCompare": "<circle cx=\"18\" cy=\"18\" r=\"3\"/><circle cx=\"6\" cy=\"6\" r=\"3\"/><path d=\"M13 6h3a2 2 0 0 1 2 2v7\"/><path d=\"M11 18H8a2 2 0 0 1-2-2V9\"/>",
+ "GitMerge": "<circle cx=\"18\" cy=\"18\" r=\"3\"/><circle cx=\"6\" cy=\"6\" r=\"3\"/><path d=\"M6 21V9a9 9 0 0 0 9 9\"/>",
+ "Globe": "<circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20\"/><path d=\"M2 12h20\"/>",
+ "Grid2X2": "<path d=\"M12 3v18\"/><path d=\"M3 12h18\"/><rect x=\"3\" y=\"3\" width=\"18\" height=\"18\" rx=\"2\"/>",
+ "HardDrive": "<path d=\"M10 16h.01\"/><path d=\"M2.212 11.577a2 2 0 0 0-.212.896V18a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5.527a2 2 0 0 0-.212-.896L18.55 5.11A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z\"/><path d=\"M21.946 12.013H2.054\"/><path d=\"M6 16h.01\"/>",
+ "History": "<path d=\"M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8\"/><path d=\"M3 3v5h5\"/><path d=\"M12 7v5l4 2\"/>",
+ "House": "<path d=\"M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8\"/><path d=\"M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z\"/>",
+ "Inbox": "<polyline points=\"22 12 16 12 14 15 10 15 8 12 2 12\"/><path d=\"M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z\"/>",
+ "Keyboard": "<path d=\"M10 8h.01\"/><path d=\"M12 12h.01\"/><path d=\"M14 8h.01\"/><path d=\"M16 12h.01\"/><path d=\"M18 8h.01\"/><path d=\"M6 8h.01\"/><path d=\"M7 16h10\"/><path d=\"M8 12h.01\"/><rect width=\"20\" height=\"16\" x=\"2\" y=\"4\" rx=\"2\"/>",
+ "Laptop": "<path d=\"M18 5a2 2 0 0 1 2 2v8.526a2 2 0 0 0 .212.897l1.068 2.127a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45l1.068-2.127A2 2 0 0 0 4 15.526V7a2 2 0 0 1 2-2z\"/><path d=\"M20.054 15.987H3.946\"/>",
+ "Layers": "<path d=\"M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z\"/><path d=\"M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12\"/><path d=\"M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17\"/>",
+ "LayoutGrid": "<rect width=\"7\" height=\"7\" x=\"3\" y=\"3\" rx=\"1\"/><rect width=\"7\" height=\"7\" x=\"14\" y=\"3\" rx=\"1\"/><rect width=\"7\" height=\"7\" x=\"14\" y=\"14\" rx=\"1\"/><rect width=\"7\" height=\"7\" x=\"3\" y=\"14\" rx=\"1\"/>",
+ "LayoutPanelLeft": "<rect width=\"7\" height=\"18\" x=\"3\" y=\"3\" rx=\"1\"/><rect width=\"7\" height=\"7\" x=\"14\" y=\"3\" rx=\"1\"/><rect width=\"7\" height=\"7\" x=\"14\" y=\"14\" rx=\"1\"/>",
+ "LayoutTemplate": "<rect width=\"18\" height=\"7\" x=\"3\" y=\"3\" rx=\"1\"/><rect width=\"9\" height=\"7\" x=\"3\" y=\"14\" rx=\"1\"/><rect width=\"5\" height=\"7\" x=\"16\" y=\"14\" rx=\"1\"/>",
+ "Lightbulb": "<path d=\"M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5\"/><path d=\"M9 18h6\"/><path d=\"M10 22h4\"/>",
+ "List": "<path d=\"M3 5h.01\"/><path d=\"M3 12h.01\"/><path d=\"M3 19h.01\"/><path d=\"M8 5h13\"/><path d=\"M8 12h13\"/><path d=\"M8 19h13\"/>",
+ "ListChecks": "<path d=\"M13 5h8\"/><path d=\"M13 12h8\"/><path d=\"M13 19h8\"/><path d=\"m3 17 2 2 4-4\"/><path d=\"m3 7 2 2 4-4\"/>",
+ "ListFilter": "<path d=\"M2 5h20\"/><path d=\"M6 12h12\"/><path d=\"M9 19h6\"/>",
+ "Loader": "<path d=\"M12 2v4\"/><path d=\"m16.2 7.8 2.9-2.9\"/><path d=\"M18 12h4\"/><path d=\"m16.2 16.2 2.9 2.9\"/><path d=\"M12 18v4\"/><path d=\"m4.9 19.1 2.9-2.9\"/><path d=\"M2 12h4\"/><path d=\"m4.9 4.9 2.9 2.9\"/>",
+ "LocateFixed": "<line x1=\"2\" x2=\"5\" y1=\"12\" y2=\"12\"/><line x1=\"19\" x2=\"22\" y1=\"12\" y2=\"12\"/><line x1=\"12\" x2=\"12\" y1=\"2\" y2=\"5\"/><line x1=\"12\" x2=\"12\" y1=\"19\" y2=\"22\"/><circle cx=\"12\" cy=\"12\" r=\"7\"/><circle cx=\"12\" cy=\"12\" r=\"3\"/>",
+ "Lock": "<rect width=\"18\" height=\"11\" x=\"3\" y=\"11\" rx=\"2\" ry=\"2\"/><path d=\"M7 11V7a5 5 0 0 1 10 0v4\"/>",
+ "KeyRound": "<path d=\"M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z\"/><circle cx=\"16.5\" cy=\"7.5\" r=\".5\" fill=\"currentColor\"/>",
+ "Mail": "<path d=\"m22 7-8.991 5.727a2 2 0 0 1-2.009 0L2 7\"/><rect x=\"2\" y=\"4\" width=\"20\" height=\"16\" rx=\"2\"/>",
+ "Maximize2": "<path d=\"M15 3h6v6\"/><path d=\"m21 3-7 7\"/><path d=\"m3 21 7-7\"/><path d=\"M9 21H3v-6\"/>",
+ "Menu": "<path d=\"M4 5h16\"/><path d=\"M4 12h16\"/><path d=\"M4 19h16\"/>",
+ "MessageCircle": "<path d=\"M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719\"/>",
+ "MessageSquare": "<path d=\"M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z\"/>",
+ "MessageSquarePlus": "<path d=\"M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z\"/><path d=\"M12 8v6\"/><path d=\"M9 11h6\"/>",
+ "Minimize2": "<path d=\"m14 10 7-7\"/><path d=\"M20 10h-6V4\"/><path d=\"m3 21 7-7\"/><path d=\"M4 14h6v6\"/>",
+ "Monitor": "<rect width=\"20\" height=\"14\" x=\"2\" y=\"3\" rx=\"2\"/><line x1=\"8\" x2=\"16\" y1=\"21\" y2=\"21\"/><line x1=\"12\" x2=\"12\" y1=\"17\" y2=\"21\"/>",
+ "MonitorDot": "<path d=\"M12 17v4\"/><path d=\"M22 12.307V15a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8.693\"/><path d=\"M8 21h8\"/><circle cx=\"19\" cy=\"6\" r=\"3\"/>",
+ "Moon": "<path d=\"M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401\"/>",
+ "Network": "<rect x=\"16\" y=\"16\" width=\"6\" height=\"6\" rx=\"1\"/><rect x=\"2\" y=\"16\" width=\"6\" height=\"6\" rx=\"1\"/><rect x=\"9\" y=\"2\" width=\"6\" height=\"6\" rx=\"1\"/><path d=\"M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3\"/><path d=\"M12 12V8\"/>",
+ "PanelBottom": "<rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\"/><path d=\"M3 15h18\"/>",
+ "PanelLeft": "<rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\"/><path d=\"M9 3v18\"/>",
+ "PanelLeftClose": "<rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\"/><path d=\"M9 3v18\"/><path d=\"m16 15-3-3 3-3\"/>",
+ "PanelLeftOpen": "<rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\"/><path d=\"M9 3v18\"/><path d=\"m14 9 3 3-3 3\"/>",
+ "PanelRight": "<rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\"/><path d=\"M15 3v18\"/>",
+ "PanelRightClose": "<rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\"/><path d=\"M15 3v18\"/><path d=\"m8 9 3 3-3 3\"/>",
+ "PanelRightOpen": "<rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\"/><path d=\"M15 3v18\"/><path d=\"m10 15-3-3 3-3\"/>",
+ "PanelsTopLeft": "<rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\"/><path d=\"M3 9h18\"/><path d=\"M9 21V9\"/>",
+ "Paperclip": "<path d=\"m16 6-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551\"/>",
+ "Pause": "<rect x=\"14\" y=\"3\" width=\"5\" height=\"18\" rx=\"1\"/><rect x=\"5\" y=\"3\" width=\"5\" height=\"18\" rx=\"1\"/>",
+ "PenLine": "<path d=\"M13 21h8\"/><path d=\"M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z\"/>",
+ "PencilLine": "<path d=\"M13 21h8\"/><path d=\"m15 5 4 4\"/><path d=\"M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z\"/>",
+ "Pin": "<path d=\"M12 17v5\"/><path d=\"M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z\"/>",
+ "Play": "<path d=\"M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z\"/>",
+ "Plus": "<path d=\"M5 12h14\"/><path d=\"M12 5v14\"/>",
+ "Power": "<path d=\"M12 2v10\"/><path d=\"M18.4 6.6a9 9 0 1 1-12.77.04\"/>",
+ "Radio": "<path d=\"M16.247 7.761a6 6 0 0 1 0 8.478\"/><path d=\"M19.075 4.933a10 10 0 0 1 0 14.134\"/><path d=\"M4.925 19.067a10 10 0 0 1 0-14.134\"/><path d=\"M7.753 16.239a6 6 0 0 1 0-8.478\"/><circle cx=\"12\" cy=\"12\" r=\"2\"/>",
+ "RefreshCw": "<path d=\"M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8\"/><path d=\"M21 3v5h-5\"/><path d=\"M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16\"/><path d=\"M8 16H3v5\"/>",
+ "Repeat2": "<path d=\"m2 9 3-3 3 3\"/><path d=\"M13 18H7a2 2 0 0 1-2-2V6\"/><path d=\"m22 15-3 3-3-3\"/><path d=\"M11 6h6a2 2 0 0 1 2 2v10\"/>",
+ "RotateCcw": "<path d=\"M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8\"/><path d=\"M3 3v5h5\"/>",
+ "Rows2": "<rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\"/><path d=\"M3 12h18\"/>",
+ "ScanLine": "<path d=\"M3 7V5a2 2 0 0 1 2-2h2\"/><path d=\"M17 3h2a2 2 0 0 1 2 2v2\"/><path d=\"M21 17v2a2 2 0 0 1-2 2h-2\"/><path d=\"M7 21H5a2 2 0 0 1-2-2v-2\"/><path d=\"M7 12h10\"/>",
+ "Search": "<path d=\"m21 21-4.34-4.34\"/><circle cx=\"11\" cy=\"11\" r=\"8\"/>",
+ "Send": "<path d=\"M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z\"/><path d=\"m21.854 2.147-10.94 10.939\"/>",
+ "SendHorizontal": "<path d=\"M3.714 3.048a.498.498 0 0 0-.683.627l2.843 7.627a2 2 0 0 1 0 1.396l-2.842 7.627a.498.498 0 0 0 .682.627l18-8.5a.5.5 0 0 0 0-.904z\"/><path d=\"M6 12h16\"/>",
+ "Server": "<rect width=\"20\" height=\"8\" x=\"2\" y=\"2\" rx=\"2\" ry=\"2\"/><rect width=\"20\" height=\"8\" x=\"2\" y=\"14\" rx=\"2\" ry=\"2\"/><line x1=\"6\" x2=\"6.01\" y1=\"6\" y2=\"6\"/><line x1=\"6\" x2=\"6.01\" y1=\"18\" y2=\"18\"/>",
+ "Settings": "<path d=\"M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915\"/><circle cx=\"12\" cy=\"12\" r=\"3\"/>",
+ "Settings2": "<path d=\"M14 17H5\"/><path d=\"M19 7h-9\"/><circle cx=\"17\" cy=\"17\" r=\"3\"/><circle cx=\"7\" cy=\"7\" r=\"3\"/>",
+ "ShieldCheck": "<path d=\"M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z\"/><path d=\"m9 12 2 2 4-4\"/>",
+ "Signal": "<path d=\"M2 20h.01\"/><path d=\"M7 20v-4\"/><path d=\"M12 20v-8\"/><path d=\"M17 20V8\"/><path d=\"M22 4v16\"/>",
+ "SlidersHorizontal": "<path d=\"M10 5H3\"/><path d=\"M12 19H3\"/><path d=\"M14 3v4\"/><path d=\"M16 17v4\"/><path d=\"M21 12h-9\"/><path d=\"M21 19h-5\"/><path d=\"M21 5h-7\"/><path d=\"M8 10v4\"/><path d=\"M8 12H3\"/>",
+ "Sparkles": "<path d=\"M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z\"/><path d=\"M20 2v4\"/><path d=\"M22 4h-4\"/><circle cx=\"4\" cy=\"20\" r=\"2\"/>",
+ "Square": "<rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\"/>",
+ "SquareArrowOutUpRight": "<path d=\"M21 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h6\"/><path d=\"m21 3-9 9\"/><path d=\"M15 3h6v6\"/>",
+ "SquareDashed": "<path d=\"M5 3a2 2 0 0 0-2 2\"/><path d=\"M19 3a2 2 0 0 1 2 2\"/><path d=\"M21 19a2 2 0 0 1-2 2\"/><path d=\"M5 21a2 2 0 0 1-2-2\"/><path d=\"M9 3h1\"/><path d=\"M9 21h1\"/><path d=\"M14 3h1\"/><path d=\"M14 21h1\"/><path d=\"M3 9v1\"/><path d=\"M21 9v1\"/><path d=\"M3 14v1\"/><path d=\"M21 14v1\"/>",
+ "SquarePen": "<path d=\"M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7\"/><path d=\"M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z\"/>",
+ "SquareTerminal": "<path d=\"m7 11 2-2-2-2\"/><path d=\"M11 13h4\"/><rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\" ry=\"2\"/>",
+ "Star": "<path d=\"M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z\"/>",
+ "Sun": "<circle cx=\"12\" cy=\"12\" r=\"4\"/><path d=\"M12 2v2\"/><path d=\"M12 20v2\"/><path d=\"m4.93 4.93 1.41 1.41\"/><path d=\"m17.66 17.66 1.41 1.41\"/><path d=\"M2 12h2\"/><path d=\"M20 12h2\"/><path d=\"m6.34 17.66-1.41 1.41\"/><path d=\"m19.07 4.93-1.41 1.41\"/>",
+ "Table2": "<path d=\"M9 3H5a2 2 0 0 0-2 2v4m6-6h10a2 2 0 0 1 2 2v4M9 3v18m0 0h10a2 2 0 0 0 2-2V9M9 21H5a2 2 0 0 1-2-2V9m0 0h18\"/>",
+ "Tags": "<path d=\"M13.172 2a2 2 0 0 1 1.414.586l6.71 6.71a2.4 2.4 0 0 1 0 3.408l-4.592 4.592a2.4 2.4 0 0 1-3.408 0l-6.71-6.71A2 2 0 0 1 6 9.172V3a1 1 0 0 1 1-1z\"/><path d=\"M2 7v6.172a2 2 0 0 0 .586 1.414l6.71 6.71a2.4 2.4 0 0 0 3.191.193\"/><circle cx=\"10.5\" cy=\"6.5\" r=\".5\" fill=\"currentColor\"/>",
+ "Terminal": "<path d=\"M12 19h8\"/><path d=\"m4 17 6-6-6-6\"/>",
+ "TextAlignStart": "<path d=\"M21 5H3\"/><path d=\"M15 12H3\"/><path d=\"M17 19H3\"/>",
+ "Timer": "<line x1=\"10\" x2=\"14\" y1=\"2\" y2=\"2\"/><line x1=\"12\" x2=\"15\" y1=\"14\" y2=\"11\"/><circle cx=\"12\" cy=\"14\" r=\"8\"/>",
+ "Trash2": "<path d=\"M10 11v6\"/><path d=\"M14 11v6\"/><path d=\"M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6\"/><path d=\"M3 6h18\"/><path d=\"M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2\"/>",
+ "TriangleAlert": "<path d=\"m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3\"/><path d=\"M12 9v4\"/><path d=\"M12 17h.01\"/>",
+ "Unplug": "<path d=\"m19 5 3-3\"/><path d=\"m2 22 3-3\"/><path d=\"M6.3 20.3a2.4 2.4 0 0 0 3.4 0L12 18l-6-6-2.3 2.3a2.4 2.4 0 0 0 0 3.4Z\"/><path d=\"M7.5 13.5 10 11\"/><path d=\"M10.5 16.5 13 14\"/><path d=\"m12 6 6 6 2.3-2.3a2.4 2.4 0 0 0 0-3.4l-2.6-2.6a2.4 2.4 0 0 0-3.4 0Z\"/>",
+ "User": "<path d=\"M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2\"/><circle cx=\"12\" cy=\"7\" r=\"4\"/>",
+ "UserRound": "<circle cx=\"12\" cy=\"8\" r=\"5\"/><path d=\"M20 21a8 8 0 0 0-16 0\"/>",
+ "Wifi": "<path d=\"M12 20h.01\"/><path d=\"M2 8.82a15 15 0 0 1 20 0\"/><path d=\"M5 12.859a10 10 0 0 1 14 0\"/><path d=\"M8.5 16.429a5 5 0 0 1 7 0\"/>",
+ "Wrench": "<path d=\"M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z\"/>",
+ "X": "<path d=\"M18 6 6 18\"/><path d=\"m6 6 12 12\"/>",
+ "Zap": "<path d=\"M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z\"/>",
+ "Cable": "<path d=\"M17 19a1 1 0 0 1-1-1v-2a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2a1 1 0 0 1-1 1z\"/><path d=\"M17 21v-2\"/><path d=\"M19 14V6.5a1 1 0 0 0-7 0v11a1 1 0 0 1-7 0V10\"/><path d=\"M21 21v-2\"/><path d=\"M3 5V3\"/><path d=\"M4 10a2 2 0 0 1-2-2V6a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2a2 2 0 0 1-2 2z\"/><path d=\"M7 5V3\"/>",
+ "AudioLines": "<path d=\"M2 10v3\"/><path d=\"M6 6v11\"/><path d=\"M10 3v18\"/><path d=\"M14 8v7\"/><path d=\"M18 5v13\"/><path d=\"M22 10v3\"/>",
+ "Workflow": "<rect width=\"8\" height=\"8\" x=\"3\" y=\"3\" rx=\"2\"/><path d=\"M7 11v4a2 2 0 0 0 2 2h4\"/><rect width=\"8\" height=\"8\" x=\"13\" y=\"13\" rx=\"2\"/>",
+ "Palette": "<path d=\"M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 0 1-1.4 2.8z\"/><circle cx=\"13.5\" cy=\"6.5\" r=\".5\" fill=\"currentColor\"/><circle cx=\"17.5\" cy=\"10.5\" r=\".5\" fill=\"currentColor\"/><circle cx=\"6.5\" cy=\"12.5\" r=\".5\" fill=\"currentColor\"/><circle cx=\"8.5\" cy=\"7.5\" r=\".5\" fill=\"currentColor\"/>",
+ "SwatchBook": "<path d=\"M11 17a4 4 0 0 1-8 0V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2Z\"/><path d=\"M16.7 13H19a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H7\"/><path d=\"M 7 17h.01\"/><path d=\"m11 8 2.3-2.3a2.4 2.4 0 0 1 3.404.004L18.6 7.6a2.4 2.4 0 0 1 .026 3.434L9.9 19.8\"/>",
+ "MousePointer2": "<path d=\"M4.037 4.688a.495.495 0 0 1 .651-.651l16 6.5a.5.5 0 0 1-.063.947l-6.124 1.58a2 2 0 0 0-1.438 1.435l-1.579 6.126a.5.5 0 0 1-.947.063z\"/>",
+ "ClipboardList": "<rect width=\"8\" height=\"4\" x=\"8\" y=\"2\" rx=\"1\" ry=\"1\"/><path d=\"M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2\"/><path d=\"M12 11h4\"/><path d=\"M12 16h4\"/><path d=\"M8 11h.01\"/><path d=\"M8 16h.01\"/>",
+ "FileCheck": "<path d=\"M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z\"/><path d=\"M14 2v5a1 1 0 0 0 1 1h5\"/><path d=\"m9 15 2 2 4-4\"/>",
+ "CircleUserRound": "<path d=\"M17.925 20.056a6 6 0 0 0-11.851.001\"/><circle cx=\"12\" cy=\"11\" r=\"4\"/><circle cx=\"12\" cy=\"12\" r=\"10\"/>",
+ "Satellite": "<path d=\"m13.5 6.5-3.148-3.148a1.205 1.205 0 0 0-1.704 0L6.352 5.648a1.205 1.205 0 0 0 0 1.704L9.5 10.5\"/><path d=\"M16.5 7.5 19 5\"/><path d=\"m17.5 10.5 3.148 3.148a1.205 1.205 0 0 1 0 1.704l-2.296 2.296a1.205 1.205 0 0 1-1.704 0L13.5 14.5\"/><path d=\"M9 21a6 6 0 0 0-6-6\"/><path d=\"M9.352 10.648a1.205 1.205 0 0 0 0 1.704l2.296 2.296a1.205 1.205 0 0 0 1.704 0l4.296-4.296a1.205 1.205 0 0 0 0-1.704l-2.296-2.296a1.205 1.205 0 0 0-1.704 0z\"/>",
+ "Orbit": "<path d=\"M20.341 6.484A10 10 0 0 1 10.266 21.85\"/><path d=\"M3.659 17.516A10 10 0 0 1 13.74 2.152\"/><circle cx=\"12\" cy=\"12\" r=\"3\"/><circle cx=\"19\" cy=\"5\" r=\"2\"/><circle cx=\"5\" cy=\"19\" r=\"2\"/>",
+ "Telescope": "<path d=\"m10.065 12.493-6.18 1.318a.934.934 0 0 1-1.108-.702l-.537-2.15a1.07 1.07 0 0 1 .691-1.265l13.504-4.44\"/><path d=\"m13.56 11.747 4.332-.924\"/><path d=\"m16 21-3.105-6.21\"/><path d=\"M16.485 5.94a2 2 0 0 1 1.455-2.425l1.09-.272a1 1 0 0 1 1.212.727l1.515 6.06a1 1 0 0 1-.727 1.213l-1.09.272a2 2 0 0 1-2.425-1.455z\"/><path d=\"m6.158 8.633 1.114 4.456\"/><path d=\"m8 21 3.105-6.21\"/><circle cx=\"12\" cy=\"13\" r=\"2\"/>",
+ "Mountain": "<path d=\"m8 3 4 8 5-5 5 15H2L8 3z\"/>",
+ "Split": "<path d=\"M16 3h5v5\"/><path d=\"M8 3H3v5\"/><path d=\"M12 22v-8.3a4 4 0 0 0-1.172-2.872L3 3\"/><path d=\"m15 9 6-6\"/>",
+ "FolderTree": "<path d=\"M20 10a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1h-2.5a1 1 0 0 1-.8-.4l-.9-1.2A1 1 0 0 0 15 3h-2a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1Z\"/><path d=\"M20 21a1 1 0 0 0 1-1v-3a1 1 0 0 0-1-1h-2.9a1 1 0 0 1-.88-.55l-.42-.85a1 1 0 0 0-.92-.6H13a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1Z\"/><path d=\"M3 5a2 2 0 0 0 2 2h3\"/><path d=\"M3 3v13a2 2 0 0 0 2 2h3\"/>",
+ "Radar": "<path d=\"M19.07 4.93A10 10 0 0 0 6.99 3.34\"/><path d=\"M4 6h.01\"/><path d=\"M2.29 9.62A10 10 0 1 0 21.31 8.35\"/><path d=\"M16.24 7.76A6 6 0 1 0 8.23 16.67\"/><path d=\"M12 18h.01\"/><path d=\"M17.99 11.66A6 6 0 0 1 15.77 16.67\"/><circle cx=\"12\" cy=\"12\" r=\"2\"/><path d=\"m13.41 10.59 5.66-5.66\"/>",
+ "HardDriveDownload": "<path d=\"M12 2v8\"/><path d=\"m16 6-4 4-4-4\"/><rect width=\"20\" height=\"8\" x=\"2\" y=\"14\" rx=\"2\"/><path d=\"M6 18h.01\"/><path d=\"M10 18h.01\"/>",
+ "Clock3": "<circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"M12 6v6h4\"/>",
+ "SplitSquareHorizontal": "<path d=\"M8 19H5c-1 0-2-1-2-2V7c0-1 1-2 2-2h3\"/><path d=\"M16 5h3c1 0 2 1 2 2v10c0 1-1 2-2 2h-3\"/><line x1=\"12\" x2=\"12\" y1=\"4\" y2=\"20\"/>",
+ "PencilRuler": "<path d=\"M13 7 8.7 2.7a2.41 2.41 0 0 0-3.4 0L2.7 5.3a2.41 2.41 0 0 0 0 3.4L7 13\"/><path d=\"m8 6 2-2\"/><path d=\"m18 16 2-2\"/><path d=\"m17 11 4.3 4.3c.94.94.94 2.46 0 3.4l-2.6 2.6c-.94.94-2.46.94-3.4 0L11 17\"/><path d=\"M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z\"/><path d=\"m15 5 4 4\"/>",
+ "ScrollText": "<path d=\"M15 12h-5\"/><path d=\"M15 8h-5\"/><path d=\"M19 17V5a2 2 0 0 0-2-2H4\"/><path d=\"M8 21h12a2 2 0 0 0 2-2v-1a1 1 0 0 0-1-1H11a1 1 0 0 0-1 1v1a2 2 0 1 1-4 0V5a2 2 0 1 0-4 0v2a1 1 0 0 0 1 1h3\"/>",
+ "MessagesSquare": "<path d=\"M16 10a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 14.286V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z\"/><path d=\"M20 9a2 2 0 0 1 2 2v10.286a.71.71 0 0 1-1.212.502l-2.202-2.202A2 2 0 0 0 17.172 19H10a2 2 0 0 1-2-2v-1\"/>",
+ "CircleHelp": "<circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3\"/><path d=\"M12 17h.01\"/>",
+ "BriefcaseBusiness": "<path d=\"M12 12h.01\"/><path d=\"M16 6V4a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2\"/><path d=\"M22 13a18.15 18.15 0 0 1-20 0\"/><rect width=\"20\" height=\"14\" x=\"2\" y=\"6\" rx=\"2\"/>",
+ "SquareStack": "<path d=\"M4 10c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h4c1.1 0 2 .9 2 2\"/><path d=\"M10 16c-1.1 0-2-.9-2-2v-4c0-1.1.9-2 2-2h4c1.1 0 2 .9 2 2\"/><rect width=\"8\" height=\"8\" x=\"14\" y=\"14\" rx=\"2\"/>",
+ "Bug": "<path d=\"M12 20v-9\"/><path d=\"M14 7a4 4 0 0 1 4 4v3a6 6 0 0 1-12 0v-3a4 4 0 0 1 4-4z\"/><path d=\"M14.12 3.88 16 2\"/><path d=\"M21 21a4 4 0 0 0-3.81-4\"/><path d=\"M21 5a4 4 0 0 1-3.55 3.97\"/><path d=\"M22 13h-4\"/><path d=\"M3 21a4 4 0 0 1 3.81-4\"/><path d=\"M3 5a4 4 0 0 0 3.55 3.97\"/><path d=\"M6 13H2\"/><path d=\"m8 2 1.88 1.88\"/><path d=\"M9 7.13V6a3 3 0 1 1 6 0v1.13\"/>",
+ "ChartSpline": "<path d=\"M3 3v16a2 2 0 0 0 2 2h16\"/><path d=\"M7 16c.5-2 1.5-7 4-7 2 0 2 3 4 3 2.5 0 4.5-5 5-7\"/>",
+ "Route": "<circle cx=\"6\" cy=\"19\" r=\"3\"/><path d=\"M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15\"/><circle cx=\"18\" cy=\"5\" r=\"3\"/>",
+ "ListTree": "<path d=\"M8 5h13\"/><path d=\"M13 12h8\"/><path d=\"M13 19h8\"/><path d=\"M3 10a2 2 0 0 0 2 2h3\"/><path d=\"M3 5v12a2 2 0 0 0 2 2h3\"/>",
+ "Fingerprint": "<path d=\"M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4\"/><path d=\"M14 13.12c0 2.38 0 6.38-1 8.88\"/><path d=\"M17.29 21.02c.12-.6.43-2.3.5-3.02\"/><path d=\"M2 12a10 10 0 0 1 18-6\"/><path d=\"M2 16h.01\"/><path d=\"M21.8 16c.2-2 .131-5.354 0-6\"/><path d=\"M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .34-2\"/><path d=\"M8.65 22c.21-.66.45-1.32.57-2\"/><path d=\"M9 6.8a6 6 0 0 1 9 5.2v2\"/>",
+ "ChartColumnIncreasing": "<path d=\"M13 17V9\"/><path d=\"M18 17V5\"/><path d=\"M3 3v16a2 2 0 0 0 2 2h16\"/><path d=\"M8 17v-3\"/>",
+ "PanelsLeftBottom": "<rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\"/><path d=\"M9 3v18\"/><path d=\"M9 15h12\"/>",
+ "LogOut": "<path d=\"m16 17 5-5-5-5\"/><path d=\"M21 12H9\"/><path d=\"M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4\"/>",
+ "CheckCircle2": "<circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"m9 12 2 2 4-4\"/>",
+ "FileClock": "<path d=\"M16 22h2a2 2 0 0 0 2-2V8a2.4 2.4 0 0 0-.706-1.706l-3.588-3.588A2.4 2.4 0 0 0 14 2H6a2 2 0 0 0-2 2v2.85\"/><path d=\"M14 2v5a1 1 0 0 0 1 1h5\"/><path d=\"M8 14v2.2l1.6 1\"/><circle cx=\"8\" cy=\"16\" r=\"6\"/>",
+ "SquareSplitHorizontal": "<path d=\"M8 19H5c-1 0-2-1-2-2V7c0-1 1-2 2-2h3\"/><path d=\"M16 5h3c1 0 2 1 2 2v10c0 1-1 2-2 2h-3\"/><line x1=\"12\" x2=\"12\" y1=\"4\" y2=\"20\"/>"
+};
+
+// A local wallpaper gives the glass a visible backdrop even in a file:// preview.
+function paintDesktop(theme){
+  const canvas=document.getElementById('desktop');
+  if(canvas.dataset.painted===theme)return;
+  canvas.dataset.painted=theme;
+  const colors={
+    orbit:['#06162b','#164f68','#55b5c1','#183c63','#0b1934','#164c68','#458887'],
+    mist:['#9dbde6','#e4dcec','#ffdecf','#9db6e4','#587cb2','#afc8ef','#f3e7e5'],
+    forge:['#232427','#706365','#de8063','#79342a','#26262d','#603d3d','#ef966e'],
+    pulse:['#130e23','#49385c','#a388c9','#4d455c','#28233a','#584571','#64784d']
+  }[theme];
+  const w=1680,h=1080;
+  canvas.width=w;canvas.height=h;
+  const ctx=canvas.getContext('2d');
+  const fill=(gradient,palette)=>{
+    palette.forEach((c,i)=>gradient.addColorStop(i/(palette.length-1),c));
+    ctx.fillStyle=gradient;
+  };
+  fill(ctx.createLinearGradient(0,0,w,h),colors);
+  ctx.fillRect(0,0,w,h);
+  for(let i=0;i<6;i++){
+    const x=i*337-570;
+    ctx.beginPath();ctx.moveTo(x,-10);
+    ctx.bezierCurveTo(x+470,303,x+800,188,x+385,h+10);
+    ctx.lineTo(w+50,h+10);ctx.lineTo(w+50,-10);ctx.closePath();
+    fill(ctx.createLinearGradient(x,0,x+760,900),[colors[(i+2)%7],colors[i],colors[(i+4)%7],colors[i+1]]);
+    ctx.fill();
+  }
+}
+
+// Static sample telemetry. The route is a schematic, not a network measurement.
+function routeArt(canvas) {
+  const c=canvas.getContext('2d');
+  const W=560,H=202;
+  canvas.width=W*2;canvas.height=H*2;c.scale(2,2);
+  let seed=284;
+  const rand=()=>((seed=seed*16807%2147483647)/2147483647);
+  const stroke=(color,width=1)=>{c.strokeStyle=color;c.lineWidth=width;c.stroke()};
+  const line=(x,y,u,v,col)=>{c.beginPath();c.moveTo(x,y);c.lineTo(u,v);stroke(col,.7)};
+  const dot=(x,y,r,col)=>{c.beginPath();c.arc(x,y,r,0,Math.PI*2);c.fillStyle=col;c.fill()};
+  for(let i=0;i<320;i++)dot(rand()*W,rand()*H,rand()*.85,`rgba(127,211,244,${rand()*.54})`);
+  for(let x=0;x<=W;x+=26)for(let y=9;y<H;y+=26)dot(x,y,.6,'#48606d');
+  const cx=395,cy=192,R=173;
+  const light=c.createRadialGradient(cx,cy,70,cx,cy,R+35);
+  [[0,'#0a151d'],[.66,'#103142'],[.868,'#205266'],[.882,'#3c7887'],[.91,'#133545'],[1,'#0b151e00']].forEach(([t,col])=>light.addColorStop(t,col));
+  c.fillStyle=light;c.fillRect(0,0,W,H);
+  c.save();c.beginPath();c.arc(cx,cy,R,0,7);stroke('#7fcddb',1);c.clip();
+  c.translate(cx,cy);c.rotate(-.25);
+  for(let i=-6;i<7;i++){
+    c.beginPath();c.ellipse(0,0,Math.abs(Math.sin(i*Math.PI/13))*R+.01,R,0,0,Math.PI*2);stroke('#62c4dd45',.65);
+    c.beginPath();c.ellipse(0,(i/7)*R,R,21,0,0,Math.PI*2);stroke('#65dce02b',.75);
+  }
+  c.restore();c.save();c.beginPath();c.arc(cx,cy,R-.7,0,7);c.clip();
+  // Pacific coast silhouettes, dot-screened at a fixed physical pitch.
+  const land=new Path2D('M208 0H523L530 22 510 29 519 42 500 48 493 44 482 53 493 56 476 74 471 88 465 79 472 63 463 59 442 66 430 63 426 72 406 75 400 83 416 88 408 107 399 119 394 115 397 101 390 109 380 112 378 123 389 132 382 141 371 132 371 120 359 113 357 120 340 124 352 130 344 136 347 146 351 151 344 165 329 178 303 179 301 192 289 200 290 215H268L259 196 245 168 223 159 195 169Z M436 91L447 95 442 102 429 101Z M435 104L432 122 414 130 404 143 393 149 390 141 407 132 424 122Z M382 149L390 151 386 159 380 155Z M349 174L355 166 357 179 352 183Z M368 198L375 185 382 199 379 209Z');
+  for(let y=8;y<H+3;y+=3)for(let x=212+(y%2)*1.5;x<560;x+=3){
+    if(c.isPointInPath(land,2*x,2*y))dot(x,y,rand()*.58+.55,`rgba(94,219,235,${.21+rand()*.56})`);
+  }
+  c.restore();
+  c.beginPath();c.ellipse(392,178,225,56,-.39,Math.PI*.89,Math.PI*2.08);stroke('#62d7e065',.8);
+  c.beginPath();c.ellipse(392,178,232,60,-.39,Math.PI*.89,Math.PI*2.08);c.setLineDash([3,5]);stroke('#8bd1f476',.8);c.setLineDash([]);
+  c.beginPath();c.moveTo(347,146);c.quadraticCurveTo(376,56,430,122);c.shadowBlur=7;c.shadowColor='#43ffe3';stroke('#90fff2',1.65);c.shadowBlur=0;
+  for(const [x,y,name,dx,dy] of [[347,146,'SHA',-38,8],[430,122,'TYO',15,-9]]){
+    dot(x,y,11,'#03f4e124');c.beginPath();c.arc(x,y,8,0,7);stroke('#66fff3aa');dot(x,y,3.4,'#bffffa');
+    c.font='bold 11px Menlo,monospace';c.fillStyle='#0b1b24';c.fillRect(x+dx-4,y+dy-11,30,15);c.fillStyle='#c0f6fe';c.fillText(name,x+dx,y+dy);
+  }
+  for(let n=0;n<=27;n++)line(221+n*12,201,221+n*12,n%5?197:193,'#75bfcc88');
+}
+
+function ridgeArt(canvas){
+  const c=canvas.getContext('2d'),w=620,h=910;canvas.width=w;canvas.height=h;
+  let seed=75;const r=()=>((seed=seed*16807%2147483647)/2147483647);
+  const fill=(start,end,a,b)=>{let g=c.createLinearGradient(0,a,0,b);g.addColorStop(0,start);g.addColorStop(1,end);return g};
+  c.fillStyle=fill('#edf2ff','#ffded0',110,545);c.fillRect(0,0,w,h);
+  c.beginPath();c.arc(431,377,47,0,7);c.fillStyle='#fffcf0';c.fill();
+  const layers=[['#b2b9db','#e9d4db',402,95],['#9eacd3','#d6d6ea',475,-65],['#889fc7','#c6d8e7',550,68],['#6188b4','#b6cee0',650,-110],['#496fa0','#86a9c3',735,80],['#345581','#6d8caf',822,-115]];
+  for(let i=0;i<layers.length;i++){
+    let [a,b,y0,k]=layers[i];c.beginPath();c.moveTo(-10,h);let d=0;
+    for(let x=-6;x<=w+6;x++){
+      d=d*.962+(r()-.5)*4.3;
+      const y=y0+k*(x/w-.5)+Math.sin(x/122+i*4.7)*41+Math.cos(x/64-i*1.63)*22+Math.cos(x/19+5*i)*5+d;
+      c.lineTo(x,y);
+      if(i>=3&&r()>.7){let z=(i-2)*r()*9;c.lineTo(x+2,y-z);c.lineTo(x+3,y)}
+    }
+    c.lineTo(w+5,h);c.fillStyle=fill(a,b,y0-58,y0+100);c.fill();
+  }
+  const p=c.getImageData(0,0,w,h);for(let i=0;i<p.data.length;i+=4){const n=(r()-.5)*16;for(let j=0;j<3;j++)p.data[i+j]+=n}c.putImageData(p,0,0);
+}
+
+function chart(series,colors,width=460,height=90,grid=false){
+  const id='g'+Math.random().toString(36).slice(2);
+  return `<svg class="plot" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-hidden="true">${grid?[.1,.5,.9].map(t=>`<path d="M0 ${height*t}H${width}" stroke="currentColor" stroke-opacity=".18" stroke-dasharray="3 4"/>`).join(''):''}${series.map((arr,j)=>{
+    const d=arr.map((n,i)=>`${i?'L':'M'}${i*width/(arr.length-1)},${(1-n/100)*height}`).join(' ');
+    return `<defs><linearGradient id="${id+j}" x1="0" y1="0" x2="0" y2="1"><stop stop-color="${colors[j]}" stop-opacity=".23"/><stop offset="1" stop-color="${colors[j]}" stop-opacity="0"/></linearGradient></defs><path d="${d}V${height}H0Z" fill="url(#${id+j})"/><path d="${d}" fill="none" stroke="${colors[j]}" stroke-width="1.6" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>`
+  }).join('')}</svg>`;
+}
+
+const app=document.querySelector('#app'), dialog=document.querySelector('dialog');
+const themes={orbit:'Orbit',mist:'Mist',forge:'Forge',pulse:'Pulse'};
+// Existing deep links select a layout and its original demo task. The theme is independent.
+const layouts={orbit:'对话与终端',mist:'专注对话',forge:'代码审查',pulse:'双终端'};
+const tasks={
+  orbit:['排查东京节点延迟','atlas-api','tokyo-02','/srv/atlas-api','tail -n 80 logs/checkout.log','checkout   db=244ms   handler=28ms   total=272ms','慢请求主要耗时在数据库查询，建议对比索引变更。','Claude'],
+  mist:['优化会话恢复体验','Web2Term','本机 Mac','~/Projects/Web2Term','git diff --stat','3 files changed, 42 insertions(+), 12 deletions(-)','本次变更限于会话恢复、侧栏和对应测试。','ChatGPT'],
+  forge:['审查缓存失效逻辑','atlas-web','本机 Mac','~/Code/atlas-web','git diff -- src/cache.ts','src/cache.ts  |  14 ++++++++++----','缓存写入和读取都使用同一时钟，建议补充到期边界用例。','Claude'],
+  pulse:['对比两端构建产物','nova-client','build-03','/opt/nova','du -sh dist','2.4M    dist','远程产物与本机大小一致，均为 2.4 MB。','Gemini']
+};
+const historyRows=[['跨区延迟基线','tokyo-02','今天 09:18','对比两次发布的延迟分位数，保存了过去七天的基线。'],['梳理请求日志','tokyo-02','昨天 18:02','已定位日志目录。按小时聚合后，夜间请求量较稳定。'],['支付接口重试策略','本机 Mac','昨天 16:45','整理了支付结果核对流程与接口变更清单。'],['导出交接记录','本机 Mac','周三 14:32','项目说明、修改范围和未处理事项已加入交接记录。'],['项目说明同步','本机 Mac','今天 10:24','两处说明已合并，原文和合并后的版本均已保留。'],['顶部导航细节','本机 Mac','昨天 17:52','调整侧栏折叠后的工具位置，保留当前项目名。'],['整理快捷键','本机 Mac','周二 11:18','整理了全局搜索、跳转和终端切换的常用操作。']];
+let mode='orbit',state,t,noticeTimer;
+const sessions={};
+const icon=(name,size=16)=>`<svg class="ico" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${symbols[name]}</svg>`;
+const safe=x=>String(x).replaceAll('&','&amp;').replaceAll('>','&gt;').replaceAll('<','&lt;').replaceAll('"','&quot;');
+const B=(action,label,body,cl='')=>`<button class="${cl}" data-a="${action}" title="${label}" aria-label="${label}">${body}</button>`;
+const I=(a,label,name,cl='')=>B(a,label,icon(name),'square '+cl);
+const model=(name,size=18)=>`<img width="${size}" height="${size}" class="vendor ${name}" alt="" src="${assets[name]}">`;
+const status=(txt,type='ok')=>`<span class="status ${type}"><i></i>${txt}</span>`;
+const spaces='<i class="grow"></i>';
+const lights='<span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>';
+const key=(x)=>`<kbd>${x}</kbd>`;
+const mark=`<span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>`;
+const brand=`<span class="brand">${mark}Web2Term</span>`;
+const chevron=icon('ChevronDown',13);
+const div=(s)=>`<span class="muted">${s}</span>`;
+const tick=icon('Check',14);
+function toolbar(){
+  const reviewing=mode==='forge',dual=mode==='pulse';
+  const heading=reviewing?B('branch','分支详情',icon('GitBranch',15)+'feat/cache-ttl'+icon('ArrowRight',14)+'main','branch'):
+    `<b class="windowName">${t[0]}</b>`;
+  const pane=dual?I('togglezoom','切换并排视图',state.zoom===-1?'Columns2':'SquareTerminal'):
+    I('right',reviewing?'切换审查面板':'切换终端面板',mode==='mist'?'PanelBottom':'PanelRight');
+  const switcher=`<button type="button" class="switcher" data-a="appearance" aria-controls="appearance" aria-haspopup="dialog" aria-expanded="${!appearance.hidden}" aria-label="外观与布局" title="外观与布局"><i></i><span>${themes[theme]}</span>${chevron}</button>`;
+  return `<header class="top">${lights}${dual?'':I('nav','切换侧栏','PanelLeft')}${brand}
+    <span class="slashSep">/</span>${B('project','切换项目',t[1]+chevron,'plain')}
+    <div class="titleSpace">${heading}</div>
+    ${dual||reviewing?'':B('views','切换会话视图',icon('MessageSquare',15)+state.view+chevron,'viewSelect')}
+    <div class="toolset">${I('find','搜索项目','Search')}${pane}${I('more','会话操作','Ellipsis')}</div>${switcher}</header>`;
+}
+const picker=()=>B('model','模型与账号',`${model(state.model,17)} ${state.model} ${chevron}`,'picker');
+const statusbar=()=>`<footer><span>${icon(t[2]==='本机 Mac'?'Laptop':'Radio',14)} ${t[2]}</span><span>${icon('Folder',13)} ${t[3]}</span>${spaces}<span>${icon('GitBranch',13)} ${mode==='forge'?'feat/cache-ttl':mode==='mist'?'feat/session-restore':'main'}</span><span>${icon('CloudCheck',14)} ${state.phase==='done'?'结果已回传':state.phase==='hold'?'等待核对':'已同步'}</span>${B('demo','离线演示数据 · 重置当前方案',`${icon('RotateCcw',12)} 离线原型`,'reset')}</footer>`;
+const navItem=(a,name,label,after='')=>B(a,label,`${icon(name,16)}<span>${label}</span>${spaces}${after}`,'navItem');
+const row=(j)=>B('record:'+j,historyRows[j][0],`<span>${historyRows[j][0]}</span>${spaces}<small>${historyRows[j][2].split(' ')[0]}</small>`,'sessionRow');
+function sidebar(mist=false){
+  return `<aside class="sidebar ${state.nav?'':'hiddenNav'}"><canvas id="ridges" aria-hidden="true"></canvas>
+    <div class="navMain">
+    <div class="navOps">${navItem('new','SquarePen','新建对话',key('⌘N'))}${navItem('find','Search','搜索',key('⌘K'))}${navItem('jobs','Clock3','定时任务','<small>2</small>')}</div>
+    <div class="category">项目${spaces}${I('project','项目列表','FolderPlus')}</div>
+    ${B('collapse','展开或折叠项目',`${icon(state.collapse?'ChevronRight':'ChevronDown',13)}${icon('FolderOpen',16)}<b>${t[1]}</b>${spaces}`,'project')}
+    ${state.collapse?'':`<div class="sessionGroup">${B('current',t[0],`<i class="led"></i><span>${t[0]}</span>${spaces}${icon('Ellipsis',14)}`,'sessionRow current')}${[0,1,2].map(j=>row(j+(mist?4:0))).join('')}</div>`}
+    ${['nova-client',mist?'Atlas API':'Web2Term'].map((label,i)=>B('project:'+(i+1),label,`${icon('ChevronRight',13)}${icon('Folder',16)}${label}${spaces}<small>${i?5:3}</small>`,'project')).join('')}
+    <div class="category">本电脑${spaces}${I('new','新建本机对话','Plus')}</div>${navItem('record:3','MessageSquare','导出交接记录')}</div>
+    <div class="navFoot">${mist?'':`<div class="smallSignal"><span>${icon('Radio',15)} 远程连接</span>${spaces}${status('2 在线')}</div>`}
+    <div class="profile"><span class="av">Q</span><div><b>Query</b><small>个人工作区</small></div>${spaces}${I('prefs','偏好设置','Settings')}</div></div></aside>`;
+}
+function messageHead(time){return `<div class="aihead">${model(state.model,23)}<b>${state.model}</b> <time>${time}</time>${spaces}${I('copy','复制摘要','Copy')}</div>`}
+const user=(str)=>`<div class="question"><div>${str}</div></div>`;
+function composer(){return `<div class="editorWrap"><div class="composer">
+  ${state.file?`<div class="attach">${icon('FileText',14)} ${safe(state.file)} ${I('unattach','取消附加','X')}</div>`:''}
+  <textarea id="draft" aria-label="输入消息" rows="2" placeholder="${mode==='forge'?'继续追问这次变更…':mode==='pulse'?'询问两个终端的输出…':'继续对话…'}">${safe(state.draft)}</textarea>
+  <div class="row compOps">${I('attach','附加工作区文件','Paperclip')}${I('skills','技能','Sparkles')}${mode!=='forge'?B('skills','选择技能','//','slash'):''}${spaces}${picker()}${B('send','发送到演示对话',icon('ArrowUp',19),'send')}</div></div></div>`}
+const extras=()=>state.messages.map(msg=>`<div class="extra">${safe(msg)}</div>`).join('');
+function command(){
+  const labels={ready:'等待批准',done:'已回传',hold:'执行成功 · 回传待确认',skip:'已跳过'};
+  return `<div class="approval ${state.phase}"><div class="row">${icon('SquareTerminal',16)}<b>${t[2]}</b><code>${t[3]}</code>${spaces}<span>${labels[state.phase]}</span></div><div class="cmdline"><code><em>$</em> ${t[4]}</code>${I('copycmd','复制命令','Copy')}</div>
+  ${state.phase==='ready'?`<div class="row approveFooter">${B('manual','执行设置',`${icon('ShieldCheck',15)} 手动执行 ${chevron}`,'manual')}${spaces}${B('skip','跳过命令','跳过','quiet')}${B('run','仅模拟本次命令',`${icon('Play',14)} 运行一次`,'primary')}</div>`:`${state.phase==='skip'?'':`<samp>${t[5]}</samp>`}<div class="row approveFooter"><span>${state.phase==='skip'?'未执行命令':'exit 0'}</span>${spaces}${state.phase==='hold'?B('ack','确认回执','核对回传','primary'):B('again','重新演示',icon('RotateCcw',14)+' 重置','quiet')}</div>`}</div>`;
+}
+function toolsBar(labels,chosen,action='tool'){
+  return labels.map(([n,txt,sym])=>B(action+':'+n,txt,`${sym?icon(sym,15):''}${txt}`,chosen===n?'tab chosen':'tab')).join('');
+}
+const trend=[22,23,25,22,22,26,25,24,30,26,24,31,29,31,27,34,29,32,35,37,33,33,37,78,65,83,71,87,82,76,81,73,79,91,75,87,80,82];
+const trend2=[17,15,18,16,13,15,17,20,15,15,13,17,12,14,16,18,17,15,17,14,13,15,18,15,19,18,16,18,17,17,20,18,20,17,18,19,16,17];
+function timeline(){return `<div class="trace">${[['读取最近的请求日志','logs/api.log','0.3s'],['对比连接和接口耗时','3 个时间段','1.2s']].map(([title,info,time],i)=>B('trace:'+i,title,`<span class="traceCheck">${tick}</span>${title}<small>${info}</small>${spaces}<time>${time}</time>${icon('ChevronRight',13)}`,'traceStep')).join('')}</div>`}
+function reportChart(){return `<div class="latency"><div class="row"><b>请求耗时</b>${spaces}<span class="legend"><i></i>P95</span><span class="legend second"><i></i>RTT</span></div><div class="chartArea"><div class="axis"><span>400 ms</span><span>200 ms</span><span>0</span></div>${chart([trend,trend2],['var(--a)','var(--alt)'],510,88,true)}<i class="eventLine"></i></div><div class="xaxis"><span>13:45</span><span>14:00</span><span>14:15</span><span>14:30</span></div></div>`}
+function orbitThread(){return `${user('东京节点的请求又变慢了，帮我查一下原因，先别改配置。')}${messageHead('14:32')}${timeline()}<p>问题集中在 <code>/checkout</code>。14:12 之后，P95 从 86 ms 升到 <strong>312 ms</strong>，同期网络往返耗时稳定在 34 ms 左右。</p>${reportChart()}<p>下一步查看慢请求中数据库和业务处理各占多少时间。</p>${command()}${state.phase==='done'?`<p>${t[6]}</p>`:''}`}
+const fileNames=['cache.ts','client.ts','cache.test.ts','README.md'];
+const nameIcon=(n)=>`<span class="fileicon ${n===3?'md':''}">${n===3?'M↓':'TS'}</span>`;
+function toolList(kind){
+  const rows={files:['src','config','logs','package.json','README.md'],git:['main · 工作区','src/routes/checkout.ts','src/db/pool.ts','CHANGELOG.md'],jobs:['api-server · 运行中','metrics-worker · 运行中','build · 已结束'],notes:['仅在预发布环境操作','变更前先确认执行目标','记录关键命令与退出码']};
+  return `<div class="listPane"><h3>${({files:'文件',git:'Git 变更',jobs:'后台进程',notes:'项目说明'})[kind]}</h3><small>${t[3]}</small>${rows[kind].map((f,i)=>B('inspect:'+i,f,`${icon(({git:'GitBranch',jobs:'Activity',files:i<3?'Folder':'File',notes:'Check'})[kind])}${f}${spaces}${icon('ChevronRight',14)}`,'menuRow')).join('')}</div>`;
+}
+const prompt=(cmd,host='tokyo-02',dir='/srv/atlas-api')=>`<div class="termCmd"><em>❯</em> ${cmd}</div>`;
+function termLog(){return `<div class="terminal"><div class="termTitle">${status('SSH')}<b>dev@tokyo-02</b>${spaces}${div('zsh')}</div><div class="block">${prompt('tail -n 4 logs/api.log')}<pre><i>14:30:07</i>  GET   /health      <em>200</em>    12ms
+<i>14:30:09</i>  POST  /checkout    <em>200</em>   <b>308ms</b>
+<i>14:30:10</i>  GET   /products    <em>200</em>    48ms
+<i>14:30:11</i>  POST  /checkout    <em>200</em>   <b>316ms</b></pre>${exit('0.3s')}</div><div class="block">${prompt('cat reports/latency.tsv')}<pre><i>WINDOW     P50      P95      RTT</i>
+13:45      36ms     86ms     35ms
+14:00      39ms     88ms     33ms
+14:15      91ms    <b>312ms</b>     34ms</pre>${exit('1.2s')}</div>${result()}<div class="lineprompt">${icon('Folder',14)} /srv/atlas-api</div><span class="cursor">❯ <i></i></span></div>`}
+const result=()=>['done','hold'].includes(state.phase)?`<div class="block">${prompt(t[4])}<pre>${t[5]}</pre>${exit('0.2s',state.phase==='hold')}</div>`:'';
+const exit=(s,waiting=false)=>`<div class="exit"><span>${tick} exit 0</span><span>${s}</span>${spaces}${waiting?'待核对':`${icon('CheckCheck',14)} 已回传`}</div>`;
+function route(){return `<section class="route"><canvas id="globe" aria-label="上海至东京的示意连接路径"></canvas><div class="routeText"><small>${icon('Satellite',14)} SSH / TOKYO</small><h2>tokyo-02</h2>${status('已连接')}<div class="readout"><span>RTT</span> 34 <small>ms</small></div></div></section>`}
+function orbit(){return `${toolbar()}
+  <div class="rootrow">${sidebar()}<section class="dialogue">
+  <div class="scroll conversation">${thread(orbitThread)}${extras()}</div>${composer()}</section>
+  ${state.right?`<section class="orbitRight">${route()}<div class="tabs">${toolsBar([['terminal','终端','Terminal'],['files','文件','Folder'],['git','Git','GitBranch'],['jobs','进程','Cpu']],state.tool)}${spaces}${I('fullterm','放大工具面板','Maximize2')}</div><div class="scroll">${state.tool==='terminal'?termLog():toolList(state.tool)}</div></section>`:''}</div>${statusbar()}`}
+
+function thread(normal){
+  if(state.view==='会话摘要')return `<div class="summary"><h2>${t[0]}</h2><p>${t[1]} · ${t[2]}</p><h3>执行记录</h3><p>${state.phase==='ready'?'有 1 条命令等待批准。':state.phase==='skip'?'已跳过本轮。':t[5]}</p><h3>当前上下文</h3><p>${t[3]}</p>${B('view:专注对话','返回专注对话','返回专注对话','primary')}</div>`;
+  return normal();
+}
+const mistFiles=['WorkspaceApp.tsx','WorkspaceNavigation.tsx','session-restore.test.mjs'];
+function mistThread(){return `${user('重启后经常要重新找上次的会话。能不能回到原来的位置？')}${messageHead('10:42')}<p>我会保留上次的项目、对话和滚动位置。先确认一下关闭窗口时的保存流程。</p>
+  <div class="mistSteps">${B('trace:0','查看读取记录',icon('CircleCheck',16)+' 已读取 3 个文件'+icon('ChevronRight',13),'plain')}${B('trace:1','查看修改记录',icon('GitBranch',15)+' 已修改 3 个文件'+icon('ChevronRight',13),'plain')}</div>
+  <h2>会话恢复已调整</h2><p>重新打开应用时会回到上次阅读的位置。如果会话已移除，就留在原项目的对话列表，不会误开其他对话。</p>
+  <div class="changes"><div class="row"><b>本次变更</b>${spaces}<span class="plus">+42</span><span class="minus">−12</span>${B('diff','打开差异',icon('GitCompare',15)+' 查看差异','link')}</div>${mistFiles.map((f,n)=>B('mistfile:'+n,f,`${nameIcon(n)}${f}${spaces}<small class="plus">+${[24,12,6][n]}</small><small class="minus">−${[8,4,0][n]}</small><span class="segments">${Array.from({length:7},(_,i)=>`<i class="${i<[5,4,2][n]?'green':i<[7,5,2][n]?'red':''}"></i>`).join('')}</span>${icon('ChevronRight',13)}`,'change')).join('')}</div>
+  <p>补充了三种恢复场景。需要我再核对一下改动范围吗？</p>
+  ${state.phase==='ready'?B('run','模拟核对范围',icon('Terminal',15)+' 核对改动范围'+icon('ArrowRight',14),'outline'):command()}`}
+function mistDock(){return `<div class="dock"><div class="tabs">${toolsBar([['terminal','终端','SquareTerminal'],['files','文件','Folder'],['git','Git','GitBranch'],['notes','项目说明','FileText']],state.tool)}${spaces}${div('本机 Mac · zsh')}${I('fullterm','展开面板','Maximize2')}${I('right','收起面板','X')}</div><div class="scroll">${state.tool==='terminal'?macLog():toolList(state.tool)}</div></div>`}
+function macLog(){return `<div class="macTerm"><div class="termCmd"><em>➜</em> Web2Term <b>git:(feat/session-restore)</b> git status --short</div><pre> <b>M</b> src/renderer/src/WorkspaceApp.tsx
+ <b>M</b> src/renderer/src/components/WorkspaceNavigation.tsx
+<em>??</em> tests/session-restore.test.mjs</pre>${result()}<span class="cursor">❯ <i></i></span></div>`}
+function mist(){return `${toolbar()}<div class="rootrow mistMain">${sidebar(true)}<section class="dialogue">
+  <div class="scroll conversation">${thread(mistThread)}${extras()}</div>${composer()}${state.right?mistDock():''}</section></div>${statusbar()}`}
+
+const snippets=[
+[' export type CacheEntry = {','   value: string;','-  ttl: number;','+  expiresAt: number;',' };',' ',' const store = new Map<string, CacheEntry>();',' ',' export function get(key: string) {','   const entry = store.get(key);','-  return entry?.value;','+  if (!entry) return null;','+  if (Date.now() > entry.expiresAt) {','+    store.delete(key);','+    return null;','+  }','+  return entry.value;',' }',' ',' export function put(key: string, value: string) {','-  store.set(key, { value, ttl: 60000 });','+  const expiresAt = Date.now() + 60_000;','+  store.set(key, { value, expiresAt });',' }'],
+[' export async function load(key: string) {','-  return api.fetch(key);','+  const value = get(key);','+  if (value !== null) return value;','+  const next = await api.fetch(key);','+  put(key, next);','+  return next;',' }'],
+[' describe("cache", () => {','+  it("drops stale entries", () => {','+    put("id", "atlas");','+    clock.advanceBy(60_001);','+    expect(get("id")).toBeNull();','+  });',' });'],
+[' # Atlas',' ','+默认缓存时长为 60 秒。','+到期后首次访问会移除旧值。']
+];
+const mistDiff=[[' function restoreWorkspace(saved) {','-  return sessions[0];','+  return sessions.find(s => s.id === saved.id)','+    ?? projectOverview(saved.projectId);',' }'],[' function openSession(id) {','+  rememberScroll(activeId);','   selectSession(id);','+  restoreScroll(id);',' }'],['+it("restores the last session", () => {','+  expect(reopen().id).toBe(previous.id);','+});']];
+function diffLines(lines,review=false){
+  let old=review?8:1,now=old;
+  return lines.map((line,i)=>{
+    const type=line[0],source=safe(line.slice(1)).replace(/\b(const|type|export|function|return|if|async|await|new|number|string|undefined|null)\b/g,'<em>$1</em>').replace(/(\b\w+)(?=\()/g,'<strong>$1</strong>');
+    return `<div class="dline ${type==='+'?'add':type==='-'?'sub':''}"><span>${type==='+'?'':old++}</span><span>${type==='-'?'':now++}</span><span>${type}</span><code>${source}</code></div>${review&&i===12?B('issue','查看审查建议',`${icon('MessageSquare',15)}<b>边界条件</b> 到期时刻仍会命中缓存。${spaces}${state.fixed===1?tick:icon('ArrowRight',15)}`,'inlineNote'):''}`;
+  }).join('');
+}
+const reviewNotes=[['到期判断晚了一个时钟刻度','当前条件使用严格大于。当两个时间戳相等时，仍会返回已经到期的值。','Date.now() >= entry.expiresAt'],['缓存键缺少作用域','多个工作区使用相同的键时，需要判断它们是否共享数据。','get(workspaceKey)'],['补上恰好到期的用例','现有用例只覆盖超过 60 秒的情况，还应包含恰好 60 秒的边界。','clock.advanceBy(60_000)'],['文档与代码的约定','这里把到期时刻定义成了失效起点，建议让代码与文字保持一致。','expiresAt <= now']];
+function patchView(){const n=state.fileIndex,lines=snippets[n],add=lines.filter(x=>x[0]==='+').length,minus=lines.filter(x=>x[0]==='-').length,start=n===0?8:1;
+  return `<div class="diffTitle">${nameIcon(n)}<b>${fileNames[n]}</b>${spaces}<span class="plus">+${add}</span><span class="minus">−${minus}</span>${I('prev','上一文件','ChevronUp')}${I('next','下一文件','ChevronDown')}</div><div class="hunk">@@ -${start},${lines.length-add} +${start},${lines.length-minus} @@</div><div class="codeGrid">${diffLines(lines,n===0)}</div>`}
+function forge(){let n=state.fileIndex,issue=reviewNotes[n];return `${toolbar()}
+  <div class="rootrow"><nav class="rail">${[['nav','变更','GitCompare'],['find','文件','Files'],['history','提交历史','History'],['fullterm','终端','SquareTerminal'],['right','对话','MessagesSquare']].map(([a,l,i],n)=>I(a,l,i,n===0?'active':'')).join('')}${spaces}${I('prefs','设置','Settings')}</nav>
+  ${state.nav?`<aside class="tree"><div class="treeTitle"><small>变更集  /  04</small><h2>缓存过期策略</h2><span>9d1af03 · 12 分钟前</span></div><div class="treeLabel">${icon('ChevronDown',14)} 变更文件 ${spaces}<b>4</b></div><div class="filetree">${fileNames.map((f,j)=>B('file:'+j,f,`${nameIcon(j)}${f}${spaces}<small>${state.checked.includes(j)?tick:j===2?'A':'M'}</small>`,n===j?'selected':'')).join('')}</div><div class="treeLabel">${icon('ChevronDown',14)} 提交记录</div><div class="commits">${['调整缓存失效判断','加入读取缓存','初始化客户端'].map((s,j)=>B('commit:'+j,s,`<i></i><span>${s}<small>${['9d1af03','45f2ebb','cde485c'][j]}</small></span>`)).join('')}</div>${spaces}<div class="reviewCount"><div class="row">已查看${spaces}${state.checked.length} / 4</div><span><i style="width:${state.checked.length*25}%"></i></span></div></aside>`:''}
+  <main class="diffMain"><div class="sectionBar"><b>${icon('FileDiff',17)} ${n<2?'src / ':n===2?'tests / ':''}${fileNames[n]}</b>${spaces}${B('reviewed','切换文件查看状态',`${icon(state.checked.includes(n)?'CheckCheck':'Check',15)} ${state.checked.includes(n)?'已查看':'标为已查看'}`,'outline')}</div><div class="scroll">${patchView()}</div><div class="diffFooter">${icon('GitCommitHorizontal',15)} 9d1af03 ${spaces}${B('fullterm','显示终端',icon('Terminal',14)+' 终端','plain')}${B('next','下一文件','下一文件'+icon('ArrowRight',14),'plain')}</div></main>
+  ${state.right?`<section class="forgeReview"><div class="sectionBar">${icon('ScanLine',17)}<b>提交审查</b>${spaces}${I('more','更多操作','Ellipsis')}</div><div class="scroll conversation">${user('检查这次提交，重点看缓存失效的边界。')}${messageHead('16:08')}<div class="reviewLead">${icon('CheckCheck',16)} 已审查 4 个文件</div><div class="issueMeta">${icon('TriangleAlert',15)} ${n===0?'建议修复':'建议核对'}</div><h2>${issue[0]}</h2><p>${issue[1]}</p><pre class="quote">${safe(issue[2])}</pre>${B('issue','查看建议修改',`${icon('FileDiff',15)} ${state.fixed===n+1?'已记录建议':'查看修改建议'}`,'primary full')}<div class="separate"></div>${B('fullterm','查看终端',icon('Terminal',16)+' git diff --stat'+spaces+icon('ChevronRight',14),'plain full')}${extras()}</div>${composer()}</section>`:''}</div>${statusbar()}`}
+
+const hosts=[['Mac Studio','本机','~/Code/nova','arm64','01','var(--a)'],['build-03','SSH','/opt/nova','x86_64','02','var(--alt)']];
+function pulseTerm(i){let [host,type,cwd,arch,no,col]=hosts[i];const isPaused=state.paused.includes(i);
+  return `<section class="pulseTerm ${state.focus===i?'hot':''}" style="--local:${col}"><div class="hostTop">${B('focus:'+i,host,`<span class="hostnum">${no}</span><span><b>${host}</b><small>${type} · ${arch}</small></span>`,'hostbtn')}${spaces}${status(isPaused?'已暂停':'已连接',isPaused?'warn':'ok')}${I('pause:'+i,isPaused?'恢复输出':'暂停输出',isPaused?'Play':'Pause')}${I('zoom:'+i,'切换单栏',state.zoom===i?'Minimize2':'Maximize2')}</div>
+  <div class="scroll termBody"><div class="machine"><span>${icon('Folder',14)} ${cwd}</span><span>${icon('GitBranch',14)} main</span></div>
+  <div class="block">${prompt('git log -1 --oneline')}<pre><b>7f21eb8</b>  refine assets loading</pre>${exit('0.1s')}</div>
+  <div class="block">${prompt('pnpm build')}<pre><em>vite</em>  building for production…
+<em>✓</em> 1,264 modules transformed.
+
+<i>dist/</i>index.html                  <b>0.81 kB</b>
+<i>dist/</i>assets/index-D42.css       <b>38.27 kB</b>
+<i>dist/</i>assets/app-7F3.js         <b>164.85 kB</b>
+<i>dist/</i>assets/vendor-B02.js      <b>462.09 kB</b>
+
+<em>✓ built in ${i?'6.41':'4.86'}s</em></pre>${exit(i?'6.4s':'4.9s')}</div>${state.phase==='hold'||state.phase==='done'?`<div class="block">${prompt(t[4])}<pre>${t[5]}</pre>${exit('0.1s',state.phase==='hold')}</div>`:''}<span class="cursor">${isPaused?'已暂停输出':'❯ <i></i>'}</span></div>
+  <div class="loadRibbon"><div><span>CPU</span><b>${i?34:18}%</b></div>${chart([i?[14,12,17,20,18,24,22,30,49,78,60,87,81,30,56,45,25,31,44,37,32,34]:[11,17,13,15,8,28,18,23,38,78,68,83,43,36,17,13,20,18,27,12,15,18]],[col],280,39)}<div><span>内存</span><b>${i?'5.6 / 16':'12.4 / 32'} GB</b></div></div></section>`}
+function pulse(){return `${toolbar()}
+  <div class="pulseTabs">${B('both','构建任务',icon('Columns2',15)+' 构建对比','on')}${B('jobs','后台任务',icon('Cpu',15)+' 后台进程')}${B('history','最近会话',icon('History',15)+' 最近会话')}${I('new','新建会话','Plus')}${spaces}${status('2 个会话')}</div>
+  <div class="duo">${hosts.map((_,i)=>state.zoom===-1||state.zoom===i?pulseTerm(i):'').join('')}</div>
+  <div class="pulseAI"><div class="pulseAnswer">${messageHead('17:46')}<p>${state.phase==='skip'?'已取消后续命令，保留两端的构建记录。':state.phase==='done'?'构建结果已回传。两端产物各占 2.4 MB，文件内容是否相同仍需校验。':'两端都基于提交 <code>7f21eb8</code>，远端构建慢了 1.55 秒。再比较一下产物体积？'}</p>
+  <div class="dualAction">${icon('Terminal',15)}<code>du -sh dist</code><small>两端分别运行</small>${spaces}${state.phase==='ready'?B('pair','确认两个目标',`确认目标 ${icon('ArrowRight',14)}`,'primary'):state.phase==='hold'?B('ack','回传确认','核对回传','primary'):B('again','重新演示','重置','outline')}</div></div><div class="pulseCompose">${extras()}${composer()}</div></div><footer>${icon('Radio',14)} 已选终端：${hosts[state.focus][0]}${spaces}<span>手动执行</span>${B('demo','还原原型',icon('RotateCcw',13)+' 离线原型','reset')}</footer>`}
+
+const appearance = document.getElementById('appearance');
+const darkSystem = matchMedia('(prefers-color-scheme: dark)');
+const lessGlass = matchMedia('(prefers-reduced-transparency: reduce)');
+let theme = 'orbit';
+let followSystem = false;
+let solid = false;
+
+function themeTiles(){
+  return `<div class="themeGrid">${Object.entries(themes).map(([name,label],i)=>`
+    <button data-a="theme:${name}" data-sample="${name}" aria-pressed="${theme===name}" title="${label} · ⌥${i+1}">
+      <span class="mini" aria-hidden="true"><i class="miniTools"></i><i class="miniLeft"></i><i class="miniText"></i><i class="miniRight"></i><i class="sampleTick">${tick}</i></span>
+      <span class="miniCaption">${label}</span>
+    </button>`).join('')}</div>`;
+}
+
+function placePicker(){
+  if(appearance.hidden)return;
+  const anchor=app.querySelector('.switcher').getBoundingClientRect();
+  appearance.style.top=`${anchor.bottom+10}px`;
+  appearance.style.right=`${Math.max(8,innerWidth-anchor.right)}px`;
+}
+function openPicker(){
+  dialog.close();
+  const anchor=app.querySelector('.switcher');
+  anchor.setAttribute('aria-expanded','true');
+  appearance.innerHTML=`<div class="pickerHeading">外观主题${spaces}${I('closePicker','关闭外观面板','X')}</div>
+    ${themeTiles()}
+    <label class="layoutRow">${icon('LayoutTemplate',16)} 工作区布局 ${spaces}
+      <span class="layoutSelect"><select aria-label="工作区布局" id="chooseLayout">${Object.entries(layouts).map(([k,name])=>`<option value="${k}" ${mode===k?'selected':''}>${name}</option>`).join('')}</select>${icon('ChevronsUpDown',14)}</span>
+    </label>
+    ${B('prefs','外观设置',`${icon('Settings2',16)} 外观设置…${spaces}${icon('ChevronRight',14)}`,'appearanceSettings')}`;
+  appearance.hidden=false;
+  placePicker();
+  appearance.querySelector('[aria-pressed=true]').focus({preventScroll:true});
+}
+function closePicker(focus=false){
+  if(appearance.hidden)return;
+  appearance.hidden=true;
+  const anchor=app.querySelector('.switcher');
+  anchor.setAttribute('aria-expanded','false');
+  if(focus)anchor.focus({preventScroll:true});
+}
+function material(){
+  document.body.classList.toggle('solid',solid||lessGlass.matches);
+  const input=document.getElementById('solid');
+  if(input){input.disabled=lessGlass.matches;input.checked=solid||lessGlass.matches}
+}
+function systemTheme(){return darkSystem.matches?'orbit':'mist'}
+function applyTheme(name){
+  // Change only the palette, never replace the editor, log or the task tree.
+  theme=name;
+  document.body.dataset.theme=theme;
+  document.title=`Web2Term · ${themes[theme]} · ${layouts[mode]}`;
+  const chip=app.querySelector('.switcher span');
+  if(chip)chip.textContent=themes[theme];
+  document.querySelectorAll('[data-sample]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.sample===theme)));
+  const follow=document.getElementById('systemTheme');
+  if(follow)follow.checked=followSystem;
+  paintDesktop(theme);
+  material();
+}
+function chooseTheme(name){
+  followSystem=false;
+  applyTheme(name);
+  rememberAppearance();
+}
+function rememberAppearance(){
+  // The fragment is the shareable design reference; no conversation data goes in it.
+  const target=`#${mode}/${followSystem?'system':theme}`;
+  if(location.hash!==target)history.replaceState(null,'',target);
+}
+function appearancePrefs(){
+  const flag=(id,label,checked,iconName)=>`<label class="optionRow">${icon(iconName,17)} ${label}${spaces}<input type="checkbox" role="switch" id="${id}" ${checked?'checked':''}></label>`;
+  modal('外观设置',`<div class="prefs">${themeTiles()}
+    ${flag('systemTheme','跟随系统外观',followSystem,'Sun')}
+    ${flag('solid','降低透明度',solid,'Layers')}
+    ${flag('big','放大正文和终端字体',document.body.classList.contains('large'),'TextAlignStart')}
+    ${menu('appearance','工作区布局','LayoutTemplate',layouts[mode])}
+    ${menu('manual','命令确认方式','ShieldCheck','手动')}
+    ${menu('model','当前模型','Sparkles',state.model)}</div>`);
+  material();
+}
+document.addEventListener('change',e=>{
+  switch(e.target.id){
+    case 'chooseLayout':layout(e.target.value);break;
+    case 'systemTheme':followSystem=e.target.checked;if(followSystem)applyTheme(systemTheme());rememberAppearance();break;
+    case 'solid':solid=e.target.checked;material();break;
+  }
+});
+document.addEventListener('pointerdown',e=>{
+  if(!appearance.hidden&&!e.target.closest('#appearance,.switcher'))closePicker();
+});
+document.addEventListener('focusin',e=>{
+  if(!appearance.hidden&&!e.target.closest('#appearance,.switcher'))closePicker();
+});
+document.addEventListener('keydown',e=>{
+  if(e.key==='Escape'&&!appearance.hidden){closePicker(true);e.preventDefault()}
+});
+window.addEventListener('resize',placePicker);
+darkSystem.addEventListener('change',()=>{if(followSystem)applyTheme(systemTheme())});
+lessGlass.addEventListener('change',material);
+
+function fresh(k){return {nav:innerWidth>1000,right:innerWidth>780&&(k!=='mist'||innerHeight>=800),tool:'terminal',model:tasks[k][7],view:'专注对话',draft:'',messages:[],phase:'ready',fileIndex:0,checked:[3],focus:0,zoom:-1,paused:[],jobPaused:false}}
+function show(){
+  const [layoutId,skin,display]=location.hash.slice(1).split('/');
+  closePicker();
+  mode=Object.hasOwn(layouts,layoutId)?layoutId:'orbit';
+  t=tasks[mode];state=sessions[mode]??=fresh(mode);
+  document.body.dataset.layout=mode;dialog.close();
+  followSystem=skin==='system';
+  applyTheme(followSystem?systemTheme():Object.hasOwn(themes,skin)?skin:mode);
+  render(false);
+  if(display==='appearance')openPicker();
+}
+function render(keep=true){
+  const pos=Array.from(app.querySelectorAll('.scroll')).map(x=>x.scrollTop);
+  app.innerHTML=({orbit,mist,forge,pulse})[mode]();
+  placePicker();
+  const globe=document.getElementById('globe'),ridges=document.getElementById('ridges');
+  if(globe)routeArt(globe);if(ridges)ridgeArt(ridges);
+  if(keep)app.querySelectorAll('.scroll').forEach((x,i)=>x.scrollTop=pos[i]||0);
+  else if(mode!=='forge')endScroll();
+}
+function toast(s){const n=document.getElementById('notice');n.textContent=s;n.classList.add('on');clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>n.classList.remove('on'),2400)}
+function modal(title,body,wide=false){closePicker();dialog.classList.toggle('wide',wide);dialog.innerHTML=`<div class="modalHead row"><b>${title}</b>${spaces}${I('dismiss','关闭','X')}</div><div class="modalBody">${body}</div>`;if(!dialog.open)dialog.showModal();dialog.scrollTop=0;dialog.querySelector('input:not([type=checkbox])')?.focus()}
+function layout(k){closePicker();dialog.close();if(mode!==k)location.hash=`${k}/${followSystem?'system':theme}`}
+const toggle=(arr,n)=>arr.includes(n)?arr.filter(x=>x!==n):[...arr,n];
+const menu=(a,l,ic,sub='')=>B(a,l,icon(ic)+l+spaces+`<small>${sub}</small>`,'menuRow');
+const resetBtn=()=>B('reset','还原当前场景',icon('RotateCcw',14)+' 还原当前场景','outline');
+function endScroll(){app.querySelectorAll('.conversation,.dock>.scroll,.orbitRight>.scroll,.termBody,.pulseCompose').forEach(n=>n.scrollTop=n.scrollHeight)}
+function resultFlow(stage){state.phase=stage;if(mode==='mist')state.tool='terminal';dialog.close();render();endScroll()}
+function send(){if(!state.draft.trim()&&!state.file){document.getElementById('draft').focus();return}state.messages.push([state.file?'['+state.file+']':'',state.draft.trim()].filter(Boolean).join(' ')+' · 仅演示');state.draft='';state.file='';state.view='专注对话';render();endScroll();toast('消息已留在原型中，未发送到模型')}
+function act(a,v){
+  const j=Number(v);let body;
+  switch(a){
+    case 'appearance':return appearance.hidden?openPicker():closePicker(true);
+    case 'closePicker':return closePicker(true);
+    case 'theme':return chooseTheme(v);
+    case 'layout':return layout(v);
+    case 'branch':return act('commit','0');
+    case 'dismiss':return dialog.close();
+    case 'nav':state.nav=!state.nav;break;
+    case 'collapse':state.collapse=!state.collapse;break;
+    case 'right':state.right=!state.right;break;
+    case 'jobs':return modal('任务与进程',`<h3>定时任务</h3><div class="optionRow">每日构建摘要 · 09:00 ${B('job','切换任务状态',state.jobPaused?'启用':'暂停','outline')}</div><div class="optionRow">变更周报 · 周五 18:00 ${status('已启用')}</div><br><h3>后台进程</h3><div class="optionRow">${t[1]} · dev ${status('运行中')}</div><div class="optionRow">${t[1]} · build ${div('已结束 · exit 0')}</div>`);
+    case 'job':state.jobPaused=!state.jobPaused;return act('jobs');
+    case 'demo':return modal('离线原型 · '+layouts[mode],`<p>当前为虚构项目与示例输出。操作只改变本页状态，不调用模型、不执行命令、不连接主机。</p>${resetBtn()}${menu('appearance','外观与布局','SwatchBook')}`);
+    case 'reset':state=sessions[mode]=fresh(mode);dialog.close();return render(false);
+    case 'current':dialog.close();state.view='专注对话';if(innerWidth<=1000)state.nav=false;return render(false);
+    case 'model':return modal('模型与账号',['Claude','ChatGPT','Gemini','DeepSeek'].map(n=>B('vendor:'+n,n,`${model(n,20)} ${n} ${div('个人账号')}${spaces}${(state.model===n?tick:'')}`,'menuRow')).join(''));
+    case 'vendor':if(state.phase==='hold')return modal('等待回传确认','<p>请先核对结果归属，再切换模型。</p>'+menu('ack','核对当前回传','Send'));state.model=v;break;
+    case 'find':case 'history':return modal('查找工作区','<input id="search" type="search" placeholder="搜索项目、对话和文件" aria-label="搜索">'+menu('current',t[0],'MessageSquare',t[1])+historyRows.map(([name,host,time],i)=>menu('record:'+i,name,'MessageSquare',host+' · '+time)).join('')+(mode==='forge'?fileNames.map((f,i)=>menu('file:'+i,f,'FileCode')).join(''):'')+'<p hidden id="empty">没有匹配项</p>');
+    case 'record':{const [name,host,time,text]=historyRows[j];return modal(name,`<p>${host} · ${time}</p><h3>会话摘要</h3><p>${text}</p>${menu('resume:'+j,'引用到当前对话','CornerDownLeft')}${menu('history','最近会话','History')}`)}
+    case 'resume':state.draft='参考「'+historyRows[j][0]+'」：'+historyRows[j][3];break;
+    case 'project':case 'new':return modal(a==='new'?'选择会话场景':'项目与会话',Object.entries(tasks).map(([k,[title,project,host]])=>menu('layout:'+k,project+' · '+title,host==='本机 Mac'?'Laptop':'Server',host)).join(''));
+    case 'tools':case 'tool':state.tool=v;state.right=true;break;
+    case 'inspect':{const texts={git:['当前分支 main','调整结算请求计时','连接池上限保持原值','更新了最近一次发布说明'],jobs:['api-server · PID 2014 · 运行 3h','metrics-worker · PID 2022 · 运行 3h','build · exit 0'],files:['routes / checkout.ts','app.config.ts','api.log · checkout.log','scripts: build, dev','项目启动与发布说明'],notes:['预发布环境：tokyo-02','运行目标以当前批准的命令为准。','交接内容包含输出和回传状态。']};return modal('项目详情',`<p>${t[1]} · ${t[2]}</p><pre>${texts[state.tool][j]}</pre>`)}
+    case 'views':return modal('会话视图',menu('view:专注对话','专注对话','MessageSquare')+menu('view:会话摘要','会话摘要','FileText')+menu('web','原始网页','Globe','未连接'));
+    case 'view':state.view=v;dialog.close();return render(false);
+    case 'web':return modal('原始网页',`<p>${state.model} · 个人账号</p><p>离线原型不载入网站，未访问登录数据。</p>`+menu('view:专注对话','返回专注对话','MessageSquare'));
+    case 'prefs':return appearancePrefs();
+    case 'manual':return modal('执行控制',`<div class="optionRow">目标 ${t[2]}</div><div class="optionRow">工作目录 <code>${t[3]}</code></div><div class="optionRow">逐条手动确认 ${tick}</div><div class="optionRow">自动执行 ${div('离线演示不可用')}</div>`);
+    case 'more':return modal(t[0],menu('model','切换模型','Sparkles',state.model)+menu('manual','执行设置','ShieldCheck')+menu('history','历史会话','Clock')+menu('prefs','偏好设置','Settings')+menu('demo','关于原型','Box'));
+    case 'trace':return mode==='mist'?modal(j?'修改记录':'读取记录',mistFiles.map((f,i)=>menu('mistfile:'+i,f,'FileDiff')).join('')):modal(j?'对比连接和接口耗时':'读取最近的请求日志',`<pre>${j?'13:45    86ms    35ms\n14:00    88ms    33ms\n14:15   312ms    34ms':'14:30:07   /health       12ms\n14:30:09   /checkout    308ms\n14:30:10   /products     48ms\n14:30:11   /checkout    316ms'}</pre>${status('exit 0 · 已回传')}`);
+    case 'skip':return resultFlow('skip');
+    case 'again':return resultFlow('ready');
+    case 'run':return resultFlow('hold');
+    case 'ack':return modal('核对回传',`<p>${state.model} · ${t[0]}</p><pre>${t[4]}\n${t[5]}\nexit 0</pre><p>命令已执行，原对话的接收状态尚未确认。</p><div class="row">${B('dismiss','继续等待','继续等待','outline')}${spaces}${B('done','确认收到','模拟已收到回执','primary')}</div>`);
+    case 'done':return resultFlow('done');
+    case 'fullterm':return modal('终端与工具 · '+t[1],mode==='orbit'?(state.tool==='terminal'?termLog():toolList(state.tool)):mode==='mist'?(state.tool==='terminal'?macLog():toolList(state.tool)):'<pre>❯ git diff --stat\n src/cache.ts         | 12 +++++++++---\n src/client.ts        |  6 +++++-\n tests/cache.test.ts  |  4 ++++\n README.md            |  2 ++\n 4 files changed, 20 insertions(+), 4 deletions(-)</pre>'+status('exit 0'),true);
+    case 'attach':return modal('附加工作区文件',(mode==='mist'?mistFiles:mode==='forge'?fileNames:['README.md','package.json','reports/latency.tsv']).map(f=>menu('attachFile:'+f,f,'FileText')).join(''));
+    case 'attachFile':state.file=v;break;
+    case 'unattach':state.file='';break;
+    case 'skills':return modal('按需技能',menu('fill:生成交接文档','生成交接文档','FileText')+menu('fill:压缩当前上下文','压缩当前上下文','Minimize2')+menu('fill:审查 Git 变更','审查 Git 变更','FileDiff'));
+    case 'fill':state.draft='// '+v+' ';break;
+    case 'send':return send();
+    case 'copy':case 'copycmd':{const text=a==='copycmd'?t[4]:app.querySelector('.conversation p,.pulseAnswer p')?.textContent||t[0];if(!navigator.clipboard)return modal('复制内容','<pre>'+safe(text)+'</pre>');return navigator.clipboard.writeText(text).then(()=>toast('已复制'),()=>modal('复制内容','<pre>'+safe(text)+'</pre>'))}
+    case 'mistfile':case 'diff':body=mistFiles.map((f,n)=>a==='diff'||j===n?`<div class="diffTitle">${nameIcon(n)}<b>${f}</b></div><div class="codeGrid">${diffLines(mistDiff[n])}</div>`:'').join('');return modal('会话恢复 · 关键差异',body,true);
+    case 'file':state.fileIndex=j;if(innerWidth<=1000)state.nav=false;dialog.close();return render(false);
+    case 'prev':case 'next':state.fileIndex=(state.fileIndex+(a==='next'?1:3))%4;return render(false);
+    case 'reviewed':state.checked=toggle(state.checked,state.fileIndex);break;
+    case 'commit':return modal(['9d1af03','45f2ebb','cde485c'][j],[['cache.ts','client.ts','cache.test.ts','README.md'],['client.ts'],['README.md']][j].map(f=>menu('file:'+fileNames.indexOf(f),f,'FileDiff')).join(''));
+    case 'issue':{const item=reviewNotes[state.fileIndex];return modal(item[0],`<p>${item[1]}</p><div class="codeGrid">${diffLines(state.fileIndex?['+  '+item[2]]:['-  if (Date.now() > entry.expiresAt) {','+  if (Date.now() >= entry.expiresAt) {'])}</div>${B('saveNote','记录到审查草稿',icon('PencilLine',16)+' 记录到审查草稿','primary')}`)}
+    case 'saveNote':state.draft=reviewNotes[state.fileIndex][0]+'：'+reviewNotes[state.fileIndex][2];state.fixed=state.fileIndex+1;state.right=true;break;
+    case 'focus':state.focus=j;break;
+    case 'pause':state.paused=toggle(state.paused,j);break;
+    case 'zoom':state.focus=j;state.zoom=state.zoom===j?-1:j;break;
+    case 'togglezoom':state.zoom=state.zoom===-1?state.focus:-1;break;
+    case 'both':state.zoom=-1;break;
+    case 'pair':return modal('核对两台机器',`<p>分别读取两端的产物大小。</p>${hosts.map(([name,kind,cwd])=>`<div class="optionRow"><b>${name} · ${kind}</b><code>${cwd}</code></div>`).join('')}<pre>$ du -sh dist</pre><div class="row">${B('skip','跳过','跳过','quiet')}${spaces}${B('run','模拟两端运行','在两端各运行一次','primary')}</div>`);
+  }
+  if(['fill','saveNote','resume','attachFile'].includes(a)&&mode==='forge')state.right=true;
+  dialog.close();render();if(['fill','saveNote','resume','attachFile'].includes(a))document.getElementById('draft').focus();
+}
+document.addEventListener('click',e=>{
+  const btn=e.target.closest('[data-a]');if(btn){act(...btn.dataset.a.split(':'));return}
+  if(e.target===dialog){const r=dialog.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dialog.close()}
+});
+document.addEventListener('input',e=>{
+  if(e.target.id==='draft')state.draft=e.target.value;
+  if(e.target.id==='big')document.body.classList.toggle('large',e.target.checked);
+  if(e.target.id==='search'){const rows=Array.from(dialog.querySelectorAll('.menuRow'));for(const node of rows)node.hidden=!node.textContent.toLowerCase().includes(e.target.value.toLowerCase());dialog.querySelector('#empty').hidden=rows.some(n=>!n.hidden)}
+});
+document.addEventListener('keydown',e=>{
+  if(e.isComposing)return;
+  if(e.altKey&&/^Digit[1234]$/.test(e.code)){e.preventDefault();const i=Number(e.code.slice(-1))-1;return e.shiftKey?layout(Object.keys(layouts)[i]):chooseTheme(Object.keys(themes)[i])}
+  if((e.metaKey||e.ctrlKey)&&['k','n'].includes(e.key.toLowerCase())){e.preventDefault();return act(e.key.toLowerCase()==='k'?'find':'new')}
+  if(e.target.id==='draft'&&e.key==='Enter'&&!e.shiftKey){e.preventDefault();send()}
+});
+window.addEventListener('hashchange',show);
+for(const [query,prop] of [['(max-width:1000px)','nav'],['(max-width:780px)','right']])matchMedia(query).addEventListener('change',e=>{for(const s of Object.values(sessions))s[prop]=!e.matches;render()});
+show();
+</script>
+<!--
+ISC License
+
+Copyright (c) 2026 Lucide Icons and Contributors
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+---
+
+The following Lucide icons are derived from the Feather project:
+
+airplay, alert-circle, alert-octagon, alert-triangle, aperture, arrow-down-circle, arrow-down-left, arrow-down-right, arrow-down, arrow-left-circle, arrow-left, arrow-right-circle, arrow-right, arrow-up-circle, arrow-up-left, arrow-up-right, arrow-up, at-sign, calendar, cast, check, chevron-down, chevron-left, chevron-right, chevron-up, chevrons-down, chevrons-left, chevrons-right, chevrons-up, circle, clipboard, clock, code, columns, command, compass, corner-down-left, corner-down-right, corner-left-down, corner-left-up, corner-right-down, corner-right-up, corner-up-left, corner-up-right, crosshair, database, divide-circle, divide-square, dollar-sign, download, external-link, feather, frown, hash, headphones, help-circle, info, italic, key, layout, life-buoy, link-2, link, loader, lock, log-in, log-out, maximize, meh, minimize, minimize-2, minus-circle, minus-square, minus, monitor, moon, more-horizontal, more-vertical, move, music, navigation-2, navigation, octagon, pause-circle, percent, plus-circle, plus-square, plus, power, radio, rss, search, server, share, shopping-bag, sidebar, smartphone, smile, square, table-2, tablet, target, terminal, trash-2, trash, triangle, tv, type, upload, x-circle, x-octagon, x-square, x, zoom-in, zoom-out
+
+The MIT License (MIT) (for the icons listed above)
+
+Copyright (c) 2013-present Cole Bemis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+-->
+</body>
+</html>

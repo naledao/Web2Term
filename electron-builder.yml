@@ -68,6 +68,15 @@ nsis:
   createStartMenuShortcut: true
 
 mac:
+  # Preserve the upstream signatures of Sparkle and its nested XPC services.
+  signIgnore:
+    - '/Frameworks/Sparkle\.framework(/|$)'
+  # Monochrome exports of src/renderer/src/assets/mac-brand.svg at 20x16 pt.
+  extraResources:
+    - from: build/web2termTemplate.png
+      to: web2termTemplate.png
+    - from: build/web2termTemplate@2x.png
+      to: web2termTemplate@2x.png
   # Re-sign the final bundle, including helpers and frameworks, without an
   # Apple Developer certificate. null would skip signing after packaging.
   # Ad-hoc signing does not provide Gatekeeper trust or Apple notarization.

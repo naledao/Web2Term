@@ -385,6 +385,11 @@ removeConversation: (id: string): Promise<Conversation[]> =>
   },
 
   getSettings: (): Promise<AppSettings> => ipcRenderer.invoke(IpcChannels.settingsGet),
+  onMacAppearanceChanged: listener => {
+    const handler = (_event: IpcRendererEvent, appearance: import('../shared/mac-appearance').MacWindowAppearance): void => listener(appearance)
+    ipcRenderer.on(IpcChannels.macAppearanceChanged, handler)
+    return () => ipcRenderer.removeListener(IpcChannels.macAppearanceChanged, handler)
+  },
 
   updateSettings: (patch: AppSettingsPatch): Promise<AppSettings> =>
     ipcRenderer.invoke(IpcChannels.settingsUpdate, patch),
@@ -825,7 +830,8 @@ removeConversation: (id: string): Promise<Conversation[]> =>
   getUpdateStatus: (): Promise<UpdateStatus> => ipcRenderer.invoke(IpcChannels.updateGetState),
   checkForUpdates: (): Promise<UpdateStatus> => ipcRenderer.invoke(IpcChannels.updateCheck),
   downloadUpdate: (): Promise<UpdateStatus> => ipcRenderer.invoke(IpcChannels.updateDownload),
-  installUpdate: (): Promise<void> => ipcRenderer.invoke(IpcChannels.updateInstall),
+  installUpdate: (unsaved): Promise<void> => ipcRenderer.invoke(IpcChannels.updateInstall, unsaved),
+  openMacDownload: (): Promise<void> => ipcRenderer.invoke(IpcChannels.updateManual),
   getPortableZipDownload: (): Promise<PortableZipDownloadState | null> => ipcRenderer.invoke(IpcChannels.portableZipGet),
   downloadPortableZip: (): Promise<void> => ipcRenderer.invoke(IpcChannels.portableZipDownload),
   revealPortableZip: (): Promise<void> => ipcRenderer.invoke(IpcChannels.portableZipReveal),

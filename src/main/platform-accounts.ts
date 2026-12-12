@@ -130,12 +130,17 @@ export function platformForAccount(platformId: AccountPlatformId, accountId: str
 export async function clearPlatformAccountPartition(platformId: AccountPlatformId, accountId: string): Promise<void> {
   if (!isPlatformAccountId(accountId) || accountId === DEFAULT_PLATFORM_ACCOUNT_ID) return
   const browserSession = session.fromPartition(platformForAccount(platformId, accountId).partition)
-  await browserSession.closeAllConnections().catch(() => {})
-  await Promise.allSettled([
+  if (process.platform === 'darwin') await browserSession.closeAllConnections()
+  else await browserSession.closeAllConnections().catch(() => {})
+  const results = await Promise.allSettled([
     browserSession.clearStorageData(),
     browserSession.clearCache(),
     browserSession.clearAuthCache()
   ])
+  if (process.platform === 'darwin') {
+    const failed = results.find(result => result.status === 'rejected')
+    if (failed) throw failed.reason
+  }
 }
 
 export async function applyChatPartitionProxy(partition: string, proxy: string): Promise<void> {
@@ -175,7 +180,7 @@ export function restorePlatformWorkspace(
   try {
     const saved = JSON.parse(raw ?? '{}')
     for (const account of accounts) {
-      if (saved.accountId === account.id) accountId = account.id
+      if (!account.cleanupPending && saved.accountId === account.id) accountId = account.id
       const url = saved.locations?.[account.id]
       const location = typeof url === 'string' ? platformConversationLocation(platformId, url) : null
       if (location) locations.set(account.id, location.url)

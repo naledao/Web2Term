@@ -1,4 +1,6 @@
-import { app, session, shell } from "electron"
+import { app, session } from "electron"
+import { MacUpdater } from './mac-updater'
+import type { MacUpdateHost } from './mac-updater'
 import { autoUpdater } from "electron-updater"
 import type { UpdateStatus } from "../shared/types"
 
@@ -7,13 +9,15 @@ import type { UpdateStatus } from "../shared/types"
  *
  * electron-updater creates its own session (see its ElectronHttpExecutor),
  * so a proxy set on the embed partitions never reaches it. This one does.
- * The macOS update checker also uses this partition for GitHub API
- * requests so the configured update proxy behaves consistently.
+ * Mac checks, appcasts and DMG downloads use this same partition.
  */
 const UPDATER_PARTITION = "electron-updater"
-const RELEASES_API_URL = "https://api.github.com/repos/naledao/Web2Term/releases"
-export const RELEASE_API_URL = `${RELEASES_API_URL}/latest`
-const RELEASES_URL = "https://github.com/naledao/Web2Term/releases"
+export const RELEASE_API_URL = "https://api.github.com/repos/naledao/Web2Term/releases/latest"
+let mac: MacUpdater | undefined
+
+export function configureMacUpdater(host: MacUpdateHost): void {
+  if (process.platform === 'darwin' && app.isPackaged) mac = new MacUpdater(updaterSession(), host, setStatus)
+}
 
 let broadcast: (status: UpdateStatus) => void = () => {}
 
@@ -48,14 +52,18 @@ export function updaterSession(): Electron.Session {
   return session.fromPartition(UPDATER_PARTITION)
 }
 
-export async function applyUpdateProxy(proxy: string): Promise<void> {
+export async function applyUpdateProxy(proxy: string): Promise<string | undefined> {
   const updaterSession = session.fromPartition(UPDATER_PARTITION)
   try {
     if (proxy === "") await updaterSession.setProxy({ mode: "direct" })
     else await updaterSession.setProxy({ proxyRules: proxy })
     await updaterSession.closeAllConnections()
+    mac?.setProxyError()
   } catch (error) {
-    console.warn("[updater] failed to apply proxy:", (error as Error).message)
+    const reason = error instanceof Error ? error.message || error.name : String(error)
+    mac?.setProxyError(new Error(`更新代理未生效：${reason}`))
+    console.warn("[updater] failed to apply proxy:", reason)
+    if (process.platform === 'darwin') return reason
   }
 }
 
@@ -90,65 +98,16 @@ function wireEvents(): void {
   })
 }
 
-function compareVersions(left: string, right: string): number {
-  const parse = (value: string): number[] => value.replace(/^v/i, "").split(".").map((part) => Number.parseInt(part, 10) || 0)
-  const a = parse(left)
-  const b = parse(right)
-  const count = Math.max(a.length, b.length)
-  for (let index = 0; index < count; index += 1) {
-    const delta = (a[index] ?? 0) - (b[index] ?? 0)
-    if (delta !== 0) return delta
-  }
-  return 0
-}
-
-interface DesktopRelease {
-  tag_name: string
-  draft: boolean
-  prerelease: boolean
-  assets: { name: string; state: string; size: number }[]
-}
-
-async function checkMacUpdate(): Promise<UpdateStatus> {
-  setStatus({ phase: "checking", version: "", message: "" })
-  try {
-    // The release workflow retains the last Mac build even when several
-    // newer Windows releases have shipped without a DMG.
-    const response = await updaterSession().fetch(RELEASES_API_URL, {
-      signal: AbortSignal.timeout(20_000),
-      headers: {
-        Accept: "application/vnd.github+json",
-        "User-Agent": `Web2Term/${app.getVersion()}`
-      }
-    })
-    if (!response.ok) throw new Error(`GitHub 更新检查失败：HTTP ${response.status}`)
-
-    const releases = (await response.json()) as DesktopRelease[]
-    const mac = releases.find(release => !release.draft && !release.prerelease &&
-      /^v\d+\.\d+\.\d+$/.test(release.tag_name) &&
-      release.assets.some(asset => asset.name === "Web2Term.dmg" && asset.state === "uploaded" && asset.size > 0))
-    if (!mac) throw new Error("GitHub 暂无可下载的 macOS 安装包，请稍后重试。")
-    const latestVersion = mac.tag_name.slice(1)
-
-    if (compareVersions(latestVersion, app.getVersion()) > 0) {
-      setStatus({ phase: "available", version: latestVersion, percent: 0, message: "macOS 版本需下载 DMG 手动覆盖安装" })
-    } else {
-      setStatus({ phase: "idle", version: "", percent: 0, message: "已是最新版本" })
-    }
-  } catch (error) {
-    setStatus({ phase: "error", message: (error as Error).message })
-  }
-  return getUpdateStatus()
-}
-
 export async function checkForUpdates(): Promise<UpdateStatus> {
   if (!app.isPackaged) {
     setStatus({ phase: "error", message: "开发模式下不检查更新，请用打包后的应用测试。" })
     return getUpdateStatus()
   }
 
-  // The ad-hoc signed DMG is installed manually.
-  if (process.platform === "darwin") return checkMacUpdate()
+  if (process.platform === 'darwin') {
+    if (!mac) throw new Error('Mac 更新服务尚未初始化。')
+    return mac.check()
+  }
 
   wireEvents()
   try {
@@ -160,22 +119,7 @@ export async function checkForUpdates(): Promise<UpdateStatus> {
 }
 
 export async function downloadUpdate(): Promise<UpdateStatus> {
-  if (process.platform === "darwin") {
-    try {
-      // Use the exact release that offered an update, even if Windows has
-      // published a newer version since the check.
-      if (status.phase !== "available") return getUpdateStatus()
-      await shell.openExternal(`${RELEASES_URL}/download/v${status.version}/Web2Term.dmg`)
-      setStatus({
-        phase: "idle",
-        percent: 0,
-        message: "已在浏览器打开 macOS 安装包下载；下载 DMG 后请手动覆盖安装。"
-      })
-    } catch (error) {
-      setStatus({ phase: "error", message: (error as Error).message })
-    }
-    return getUpdateStatus()
-  }
+  if (process.platform === 'darwin') return mac ? mac.download() : checkForUpdates()
 
   wireEvents()
   try {
@@ -186,11 +130,12 @@ export async function downloadUpdate(): Promise<UpdateStatus> {
   return getUpdateStatus()
 }
 
-export function installUpdate(): void {
-  if (process.platform === "darwin") {
-    void downloadUpdate()
-    return
-  }
+export async function openMacDownload(): Promise<void> {
+  await mac?.manualDownload()
+}
+
+export async function installUpdate(unsaved: boolean): Promise<void> {
+  if (process.platform === 'darwin') return mac?.install(unsaved)
   autoUpdater.quitAndInstall()
 }
 

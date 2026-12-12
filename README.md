@@ -21,26 +21,26 @@ Windows 客户端还可在设备设置中开启“本机远程终端”，将这
 
 ### 下载与安装
 
-Windows 和 macOS 独立发布，版本号可能不同。请从 [GitHub Releases](https://github.com/naledao/Web2Term/releases) 选择对应平台的安装包。
+Windows 和 macOS 独立编号。请从 [GitHub Releases](https://github.com/naledao/Web2Term/releases) 选择对应平台的安装包。Windows 使用 `vX.Y.Z` 和 Latest，macOS 使用 `mac-vX.Y.Z`。
 
 | 平台 | 文件 | 安装方式 |
 | --- | --- | --- |
 | Windows x64 | [Web2Term Windows 安装包](https://github.com/naledao/Web2Term/releases/latest/download/Web2Term-Setup.exe) | 运行安装程序，可选择安装目录。 |
-| macOS Apple Silicon | [在发布列表中下载最近的 Web2Term.dmg](https://github.com/naledao/Web2Term/releases) | 展开最近一个含 DMG 的版本的 Assets，打开 DMG，将应用拖入“应用程序”。 |
+| macOS Apple Silicon | [下载 Web2Term.dmg](https://github.com/naledao/Web2Term/releases) | 选择最新的 `mac-v` 正式版。首次独立发版前使用最近一个提供 DMG 的版本。打开 DMG，将应用拖入“应用程序”。 |
 | Linux 设备小工具 | [web2term-linux-amd64](https://github.com/naledao/Web2Term/releases/latest/download/web2term-linux-amd64) 和 [SHA-256 校验文件](https://github.com/naledao/Web2Term/releases/latest/download/web2term-linux-amd64.sha256) | 下载、校验并安装到 Linux 的 `PATH`，见下文。 |
 
 使用桌面安装包无需另装 Node.js 或 npm；执行 Git、GitHub CLI 或其他外部工具时，仍需在实际执行机器上安装对应程序。
 
 macOS 包目前使用 **ad-hoc 签名，没有 Developer ID 签名或 Apple 公证**。首次打开遇到开发者验证或“已损坏”提示时，按 [macOS 安装说明](build/macos-installation.md) 处理。当前发布工作流不提供 Intel Mac 或 Linux 桌面安装包；Linux 小工具是独立的设备端程序。
 
-Windows 支持应用内检查、下载和安装更新；macOS 检查到更新后在浏览器下载 DMG，退出应用后手动覆盖安装。Linux 小工具需替换二进制并重启其进程。
+Windows 支持应用内检查、下载和安装更新。**旧版 Mac 客户端不认识 `mac-v` 标签，首次切换请从发布列表手动下载一次 `Web2Term.dmg`。** 后续只检查 Mac 正式版；点击「下载更新」后，在浏览器下载对应版本的 DMG，退出应用再覆盖安装。详见 [Mac 更新与验收](docs/macos-updates.md)。Linux 小工具需替换二进制并重启其进程。
 
 在 Windows 安装版中，打开「设置 → 更新与诊断 → Windows x64 便携版」，点击「下载 ZIP」即可将最新发布的便携包保存到本机。解压后运行 `Web2Term.exe`。
 
 ### 开始使用客户端
 
 1. 从左侧“本电脑”或项目旁的 **＋** 新建对话，选择“本地终端”“SSH 连接”或“web2term”。项目可设置本机目录，项目中新建的本机会话从该目录开始。
-2. 选择 ChatGPT、DeepSeek、Gemini、Claude 或 AI Studio，切到“原始”视图登录对应账号。Gemini 和 AI Studio 使用 Google 账号。Google 登录受限时，可点网页上方提示条的「重新登录」。ChatGPT、DeepSeek、Gemini 和 Claude 可在专注对话顶部添加隔离账号。
+2. 选择 ChatGPT、DeepSeek、Gemini、Claude 或 AI Studio，切到“原始”视图登录对应账号。Gemini 和 AI Studio 使用 Google 账号。Google 登录受限时，可点网页上方提示条的「重新登录」。macOS 端五个平台均已接入专注视图的隔离账号入口。
 3. 在右侧“控制”页签确认 **终端模式** 和 **提示词注入** 已开启，检查终端绑定的机器和当前目录。
 4. 选择 **手动执行** 或 **自动执行**，向模型描述目标。手动模式下，待处理请求需点击“运行”或“读取”；执行结果同样会回传到模型。专注对话的消息按序进入输入框上方的 **发送队列**。
 5. 自动执行可暂停和恢复；“结束任务”停止当前模型生成、前台命令和后续自动执行。后台进程有独立生命周期，见“后台任务”。
@@ -77,7 +77,7 @@ flowchart LR
 - **三种视图**：“专注对话”（默认视图）在本地界面组织消息、思考／检索过程、执行记录与工具调用卡片；“原始”显示模型网站；“会话摘要”查看本地保存的对话内容。可在 **设置 → 通用** 中修改默认平台和默认对话视图。
   在 ChatGPT「原始」视图中，先点击网页，再按 `Ctrl + Shift + S`（macOS 为 `⌘ + Shift + S`）展开或收起 ChatGPT 的会话侧栏。顶部工具栏会提示这个快捷键，窄窗口可悬停「原始」查看。
 - **任务中操作提示**：刷新网页、切换平台或编辑消息等操作受限时，点击或按 Enter 可查看原因和下一步。提示可直接打开待回答问题或执行控制面板。
-- **多账号管理、隔离与额度**：ChatGPT、DeepSeek、Gemini 和 Claude 均可在专注对话顶部打开账号管理弹窗，添加带备注的新账号、切换账号或删除非默认账号。每个账号使用独立的 Electron 浏览器分区（`persist:<platform>-<id>`），登录态与会话地址互不干扰；还可将账号标记为“有额度”或“无额度”，供跨账号交接使用。
+- **多账号管理、隔离与额度**：ChatGPT、DeepSeek、Gemini 和 Claude 均可在专注对话顶部打开账号管理弹窗，添加带备注的新账号、切换账号或删除非默认账号。macOS 分支的 AI Studio 也已接入。每个账号使用独立的 Electron 浏览器分区（`persist:<platform>-<id>`），登录态与会话地址互不干扰；还可将账号标记为“有额度”或“无额度”，供跨账号交接使用。
 - **历史指令**：右侧「控制」面板可查看最近三条命令、问题和工具指令。文件读取支持在原主机重新读取并回传，其他新增的工具指令支持复制原始内容。
 - **专注对话增强**：
   - **模型与回答设置**：ChatGPT（模型与推理强度 Instant / Medium / High）、Gemini（模型与思考等级 低 / 中 / 高）和 Claude（模型含更多模型子菜单与思考强度）支持在专注对话顶部读取与切换；DeepSeek 顶部展示固定模型信息，并在附件旁提供“深度思考”和“智能搜索”开关。
@@ -86,25 +86,25 @@ flowchart LR
   - **AI Studio 思考与临时对话**：专注对话展示思考过程。网页显示「权限遭拒」（403）时，应用会重新运行该轮，重试间隔逐次增加 0.5 秒。离开临时对话后，无法通过历史链接重新打开原网页会话。
   - **有序发送队列**：输入框上方停靠“发送队列”，序列化发送用户消息、工具结果、定时任务投递与问题回复，显示等待原因（如等待页面空闲或网页输入框）和尝试次数；等待中的用户消息可编辑、删除或在空输入框按 `↑` 取回，发送中支持二次点击确认取消，队首未确认时可核对后跳过或恢复草稿。
   - **富媒体与交互**：支持添加最多 3 个附件与粘贴图片；渲染 KaTeX 数学公式、Mermaid 图表（图表／源码切换）、HTML 代码块独立沙箱窗口“运行预览”（桌面宽度、390px 手机宽度、源码查看与重新运行，单次上限 200 万字符）；顶部显示上下文估算明细与完整提示词注入倒计时。ChatGPT 另支持内联消息编辑、单选／多题智能交互卡片、原生柱状／折线图表、引用来源浮层与原生文件预览。
-- **补充说明与提示词预览**位于右侧「控制」面板。项目内对话共享 Markdown 说明，未归属项目的对话按机器和当前目录保存（子目录不自动继承）。「账号说明」支持上传并关联，也可预览账号里的说明，选择追加或替换到草稿。保存后，关联的说明会同步到 Web2Term 账号。面板分别显示本地保存与账号同步状态，遇到版本冲突时可先预览远程内容，再决定是否覆盖本地。「查看系统提示词」展示执行环境、补充说明和自动目录。「查看工具提示词」管理常驻自动目录中的 **文件读取（`read_files`）** 和 **后台任务（`background: true`）**。
+- **补充说明与提示词预览**位于右侧「控制」面板。项目内对话共享 Markdown 说明，未归属项目的对话按机器和当前目录保存（子目录不自动继承）。「账号说明」支持上传并关联，也可预览账号里的说明，选择追加或替换到草稿。保存后，关联的说明会同步到 Web2Term 账号。面板分别显示本地保存与账号同步状态，遇到版本冲突时可先预览远程内容，再决定是否覆盖本地。「查看系统提示词」展示执行环境、补充说明的读取约定和自动目录。在 macOS 的项目对话中，AI 处理项目任务时可按需读取已保存的 `project-notes.md` 附件。编辑保存后，读取入口指向新版本。「查看工具提示词」管理常驻自动目录中的 **文件读取（`read_files`）** 和 **后台任务（`background: true`）**。
 
-标为「待实测」的 Computer Use 接入仍需验证真实网页与桌面操作。
+「Mac 已接入」表示当前 macOS 分支已有实现，真实网页待验收，不代表已发布。AI Studio 的临时会话离开后不能重新打开，交接请使用可恢复的会话。标为「待实测」的 Computer Use 接入仍需验证真实网页与桌面操作。
 
 | 能力 | ChatGPT | DeepSeek | Gemini | Claude | AI Studio |
 | --- | --- | --- | --- | --- | --- |
 | 原始网页、终端命令与结果回传 | 支持 | 支持 | 支持 | 支持 | 支持 |
 | 本地会话摘要 | 支持 | 支持 | 支持 | 支持 | — |
 | 专注对话（默认视图） | 支持 | 支持 | 支持 | 支持 | 支持 |
-| 多账号管理与隔离、额度标记 | 支持 | 支持 | 支持 | 支持 | — |
+| 多账号管理与隔离、额度标记 | 支持 | 支持 | 支持 | 支持 | Mac 已接入 |
 | 专注视图模型／思考控制 | 切换模型与推理强度 | 固定展示 + 深度思考／智能搜索开关 | 切换模型与思考等级 | 切换模型与思考强度 | — |
-| 会话压缩、交接导出与跨账号交接（`//`） | 支持 | 支持 | 支持 | 支持 | — |
+| 会话压缩、交接导出与跨账号交接（`//`） | 支持 | 支持 | 支持 | 支持 | Mac 已接入 |
 | 内联编辑、智能单选卡片、原生图表、引用浮层 | 支持 | — | — | — | — |
 | Computer Use（Windows x64 本机） | 支持 | 支持 | 对话模式，待实测 | 待实测 | 待实测 |
-| 侧边聊天、选区追问（`询问 AI`） | 支持 | 支持 | 支持 | 支持 | — |
-| `read_files` 完整附件回传（本机／SSH） | 已接入 | 已接入 | 已接入，自动回传待用户验收 | 已接入 | — |
-| `background: true` 后台任务 | 支持 | 支持 | 支持 | 支持 | — |
-| `scheduled_task` 定时任务（`//` 按需技能） | 已接入 | 已接入 | 已接入 | 已接入 | — |
-| `send_email` 邮件通知（`//` 按需技能） | 已接入 | 已接入 | 已接入 | 已接入 | — |
+| 侧边聊天、选区追问（`询问 AI`） | 支持 | 支持 | 支持 | 支持 | Mac 已接入 |
+| `read_files` 完整附件回传（本机／SSH） | 已接入 | 已接入 | 已接入，自动回传待用户验收 | 已接入 | Mac 已接入 |
+| `background: true` 后台任务 | 支持 | 支持 | 支持 | 支持 | Mac 已接入 |
+| `scheduled_task` 定时任务（`//` 按需技能） | 已接入 | 已接入 | 已接入 | 已接入 | Mac 已接入 |
+| `send_email` 邮件通知（`//` 按需技能） | 已接入 | 已接入 | 已接入 | 已接入 | Mac 已接入，需配置邮箱 |
 
 专注对话仍通过原模型网页发送消息和读取答复，沿用对应账号与登录态。第三方页面变化可能影响适配。
 
@@ -112,7 +112,7 @@ flowchart LR
 
 #### 按需技能、会话压缩与跨账号交接（`//`）
 
-在 ChatGPT、DeepSeek、Gemini 或 Claude 的**专注对话**输入框开头或新一行输入 `//` 打开技能菜单。菜单支持中英文关键词过滤、上下键与 Enter 选择，以及 Esc 关闭。
+在 ChatGPT、DeepSeek、Gemini 或 Claude 的**专注对话**输入框开头或新一行输入 `//` 打开技能菜单。macOS 分支的 AI Studio 也已接入该菜单。菜单支持中英文关键词过滤、上下键与 Enter 选择，以及 Esc 关闭。
 
 1. **按需工具技能（定时任务 / 邮件通知 / 电脑操作）**：
    - 新对话中默认启用，不再常驻占用每次系统提示词；选择后会作为可移除标签附在本次输入框上方，可组合选择。
@@ -175,7 +175,7 @@ Computer Use 让模型在对话中发现和启动应用、查看真实窗口，�
 
 默认 SSH 终端使用独立的手动交互通道和模型执行通道，应用会尝试从交互终端提示符同步两边的目录。连接 SSH 后，右侧通过「+」新建的编号终端各有自己的 PTY，使用与固定终端相同的逐行输出和命令输入框。新建标签会继承创建时的工作目录，可双击目录或输入 `cd` 切换。
 
-SSH 文件浏览器入口位于终端菜单，所有会话的上传、下载进度集中显示在窗口底部，支持取消。在 SSH 远程文件列表中可点击“编辑”直接打开内置 CodeMirror 编辑器修改远端 UTF-8 文本文件（最大 1 MB），支持 JSON／SQL 高亮、自动换行、`Ctrl+S` 保存，保留原 BOM 与换行符格式（LF／CRLF／CR），并通过 SHA-256 冲突校验和 SFTP 原子替换避免并发覆盖。
+SSH 文件浏览器入口位于终端菜单，所有会话的上传、下载进度集中显示在窗口底部，支持取消。在 SSH 远程文件列表中可点击“编辑”直接打开内置 CodeMirror 编辑器修改远端 UTF-8 文本文件（最大 1 MB），支持 JSON／SQL 高亮、自动换行、`Ctrl+S`（macOS 为 `⌘S`）保存，保留原 BOM 与换行符格式（LF／CRLF／CR），并通过 SHA-256 冲突校验和 SFTP 原子替换避免并发覆盖。
 
 ### Windows 本机远程终端
 
@@ -204,7 +204,7 @@ Windows 客户端可以在设备设置中把本机变成一台 PowerShell 远程
 - 向原模型对话发送一次“后台任务已创建”，完成后再发送一次“后台任务执行结果”；过程由软件观察，无需模型轮询。
 - 页面正在生成、有文字／附件草稿、执行已暂停或目标对话不在前台时，通知等待可发送条件，不覆盖草稿。
 - 关闭页签保留观察；重启客户端后恢复任务列表，本机继续观察，远程任务在重新连接原主机或设备后继续观察。
-- “结束任务”取消该轮后台任务的自动回传，后台进程继续运行。当前面板不提供停止或重启后台进程的操作。
+- “结束任务”取消该轮后台任务的自动回传，后台进程继续运行。在 Mac 的“后台任务”面板中选择对应任务的“停止”才会请求终止该进程及子进程；以面板的停止结果为准。
 - Web2Term 的后台观察通道也占一个设备终端名额；同一工作区的多个后台任务共用该通道。
 
 ### 定时任务
@@ -402,7 +402,7 @@ npm run dev
 | `npm run dist:mac` | 使用 `mac` 分支在 macOS 上构建 Apple Silicon DMG，输出到 `release/`。 |
 | `npm run dist:linux` | 仓库保留的 Linux 桌面 AppImage 打包入口，当前自动发布流程未包含它。 |
 
-桌面发布由 `main` 生成版本号、Windows 安装包和 GitHub Release。`portable-workspace` 和 [`mac`](https://github.com/naledao/Web2Term/tree/mac) 分别构建便携 ZIP 与 Apple Silicon DMG，上传到已有的 Release。Mac 按需同步公共改动，Windows 发版无需等待 Mac。仓库保留最近三个正式版本和最近一个提供 DMG 的版本。
+Windows 安装包和便携 ZIP 使用同一 Windows Release。[`mac`](https://github.com/naledao/Web2Term/tree/mac) 维护者推送后按需提交发版申请。发布负责人从 `main` 手动选择审核过的 Mac 提交，独立发布 Apple Silicon DMG。参见 [macOS 独立发版指南](https://github.com/naledao/Web2Term/blob/main/docs/macos-release.md)。
 
 Linux 小工具按 [go.mod](agents/linux/go.mod) 要求使用 Go 1.27.0 或以上版本，在 Linux／macOS Shell 中构建：
 
@@ -457,24 +457,24 @@ The repository contains the Web2Term desktop client and a separate Linux device 
 
 ### Downloads and installation
 
-Windows and macOS ship independently. Find the latest build for your platform on [GitHub Releases](https://github.com/naledao/Web2Term/releases).
+Windows and macOS have independent versions. On [GitHub Releases](https://github.com/naledao/Web2Term/releases), Windows uses `vX.Y.Z` and Latest. Mac releases use `mac-vX.Y.Z`.
 
 | Program | Release target | Download |
 | --- | --- | --- |
 | Web2Term desktop client | Windows x64, NSIS installer | [Web2Term Windows installer](https://github.com/naledao/Web2Term/releases/latest/download/Web2Term-Setup.exe) |
-| Web2Term desktop client | macOS Apple Silicon, arm64 DMG | [Open the most recent release that includes Web2Term.dmg under Assets](https://github.com/naledao/Web2Term/releases) |
+| Web2Term desktop client | macOS Apple Silicon, arm64 DMG | [Download Web2Term.dmg from the newest stable mac-v release](https://github.com/naledao/Web2Term/releases). Until the first independent release, use the most recent release with a DMG. |
 | Linux device tool | Linux x86_64 / amd64 | [Binary](https://github.com/naledao/Web2Term/releases/latest/download/web2term-linux-amd64), [SHA-256 checksum](https://github.com/naledao/Web2Term/releases/latest/download/web2term-linux-amd64.sha256) |
 
 The desktop installer includes its runtime; Node.js and npm are needed for source development. External programs such as Git and GitHub CLI must be installed on the machine where they run.
 
-On macOS, drag the app into Applications. The package uses **ad-hoc signing without a Developer ID or Apple notarization**; see the [macOS installation guide](build/macos-installation.md) for first-launch issues. The release workflow currently provides neither an Intel Mac installer nor a Linux desktop installer. Windows supports downloading and installing updates in the app; macOS updates require downloading a DMG and replacing the app manually.
+On macOS, drag the app into Applications. The package uses **ad-hoc signing without a Developer ID or Apple notarization**; see the [macOS installation guide](build/macos-installation.md) for first-launch issues. The release workflow currently provides neither an Intel Mac installer nor a Linux desktop installer. Windows supports in-app updates. **Older Mac clients cannot detect `mac-v` tags. Download the first independent DMG manually from the release list.** Subsequent checks open the matching stable Mac DMG in the browser when you choose to download. Quit the app before replacing it.
 
 In the installed Windows client, open **Settings → Updates & Diagnostics → Windows x64 Portable** and choose **Download ZIP** to save the portable package from the latest release. Extract it and run `Web2Term.exe`.
 
 ### Desktop workflow
 
 1. Use **＋** beside “本电脑” or a project to create a local, SSH, or Web2Term conversation. A project's optional local directory becomes the starting directory for new local sessions.
-2. Choose ChatGPT, DeepSeek, Gemini, Claude, or AI Studio, then switch to Original view to sign in. Gemini and AI Studio use Google accounts. If Google blocks sign-in, use the sign-in retry button in the banner above the page. ChatGPT, DeepSeek, Gemini, and Claude can add isolated accounts from the Focus view account picker.
+2. Choose ChatGPT, DeepSeek, Gemini, Claude, or AI Studio, then switch to Original view to sign in. Gemini and AI Studio use Google accounts. If Google blocks sign-in, use the sign-in retry button in the banner above the page. The macOS branch integrates the Focus view account picker on all five platforms.
 3. In the right “控制” tab, enable terminal mode and prompt injection, then check the target machine and directory.
 4. Choose manual or automatic execution. Manual requests wait for “运行” or “读取”; both modes return results to the model. Focus-view messages flow through the serialized **send queue** docked above the composer.
 5. Pause and resume automatic execution as needed. Ending a task stops generation, the foreground command, and further automation. Background processes have their own lifecycle.
@@ -496,23 +496,23 @@ Projects group conversations and share supplementary Markdown instructions. Remo
 - **Outbound send queue & rich rendering:** The send queue shows the active send, retry reason, and numbered waiting messages (waiting user items can be edited, deleted, or pulled back with `↑` in an empty composer; active sends take a two-click cancel). Answers render KaTeX math, Mermaid diagrams (diagram/source toggle), and an isolated sandbox **HTML live preview** window (`运行预览`: desktop, 390px mobile, source view, re-run; up to 2M characters), plus context token breakdown and full-prompt injection countdown. ChatGPT also supports inline message editing, single/multi-question interactive Smart UI radio cards, native charts, citation popovers, and native file previews.
 - **Selection questions & side chats:** Side chats open a separate conversation on the same platform without executing terminal commands. Selection questions (“询问 AI”) attach context exported from locally saved messages across all four platforms.
 
-Computer Use integrations marked “pending live testing” still need verification with the live website and desktop apps.
+“Mac integrated” refers to the macOS source branch, pending live testing and release. Use a restorable AI Studio conversation for handoff. Computer Use integrations marked “pending live testing” still need verification with the live website and desktop apps.
 
 | Feature | ChatGPT | DeepSeek | Gemini | Claude | AI Studio |
 | --- | --- | --- | --- | --- | --- |
 | Original website, terminal execution, result delivery | Yes | Yes | Yes | Yes | Yes |
 | Locally saved conversation summary | Yes | Yes | Yes | Yes | — |
 | Focus conversation view (default) | Yes | Yes | Yes | Yes | Yes |
-| Multi-account isolation & quota flags | Yes | Yes | Yes | Yes | — |
+| Multi-account isolation & quota flags | Yes | Yes | Yes | Yes | Mac integrated |
 | Focus-view model / thinking controls | Model & effort | Fixed info + DeepThink / Search toggles | Model & thinking level | Model & effort | — |
-| Compaction, handoff export, account handoff (`//`) | Yes | Yes | Yes | Yes | — |
+| Compaction, handoff export, account handoff (`//`) | Yes | Yes | Yes | Yes | Mac integrated |
 | Inline message edit, Smart UI cards, native charts, citations | Yes | — | — | — | — |
 | Computer Use, local Windows x64 sessions | Yes | Yes | Chat mode, pending live testing | Pending live testing | Pending live testing |
-| Side chat & selection questions (`询问 AI`) | Yes | Yes | Yes | Yes | — |
-| Full-file attachments through `read_files`, local / SSH | Integrated | Integrated | Integrated; automatic delivery awaits user acceptance | Integrated | — |
-| Managed background commands | Yes | Yes | Yes | Yes | — |
-| Scheduled tasks through `scheduled_task` (`//` skill) | Integrated | Integrated | Integrated | Integrated | — |
-| Email notifications through `send_email` (`//` skill) | Integrated | Integrated | Integrated | Integrated | — |
+| Side chat & selection questions (`询问 AI`) | Yes | Yes | Yes | Yes | Mac integrated |
+| Full-file attachments through `read_files`, local / SSH | Integrated | Integrated | Integrated; automatic delivery awaits user acceptance | Integrated | Mac integrated |
+| Managed background commands | Yes | Yes | Yes | Yes | Mac integrated |
+| Scheduled tasks through `scheduled_task` (`//` skill) | Integrated | Integrated | Integrated | Integrated | Mac integrated |
+| Email notifications through `send_email` (`//` skill) | Integrated | Integrated | Integrated | Integrated | Mac integrated; mail setup required |
 
 The right panel's **＋** menu adds personal terminals, background tasks, scheduled tasks, GitHub repository management, or a side chat. Personal terminals are independent shells whose output is not automatically sent to the model.
 
@@ -522,7 +522,7 @@ In the right control panel, sign in to Web2Term to upload saved Markdown notes t
 
 #### On-demand skills, compaction, and account handoff (`//`)
 
-In **Focus view** for ChatGPT, DeepSeek, Gemini, or Claude, type `//` at the start of the composer or on a new line to open the skill picker.
+In **Focus view** for ChatGPT, DeepSeek, Gemini, or Claude, type `//` at the start of the composer or on a new line to open the skill picker. The macOS branch also includes this picker for AI Studio.
 
 1. **On-demand tool skills (`定时任务`, `邮件通知`, `电脑操作`):** Enabled by default for new conversations without occupying every system prompt. Selecting them attaches removable chips to the current message; on send, the model calls `read_tool_prompt` to fetch the latest definition (and live Computer Use `step_token`s). Click the slider button on any chip to toggle that tool per conversation, inspect/copy its full prompt, or set Computer Use's result delivery delay (`0–600` seconds).
 2. **Compact conversation (`压缩会话`):** Available once the chat has a website URL and no active response/send/tool is running. Exports `source.md`, checks the context budget (at least 1,000 estimated tokens and net savings; summary + handoff overhead ≤ 70% of current context), generates `summary.md` on an isolated background page, and imports it into a continuation chat while preserving the workspace entry, terminal connection, scroll position, and local display history chain with a `✓ 会话已压缩` divider. Files live under `exports/compactions/<job-id>/`. See [conversation compaction details](docs/conversation-compaction.md).
@@ -560,12 +560,12 @@ Emergency stop interrupts Computer Use desktop operations across sessions and re
 ### Terminals, files, and tools
 
 - **Local:** persistent Windows PowerShell or macOS `/bin/zsh`, retaining directory, variables, and functions. macOS uses a non-interactive login shell with empty stdin; put additional login `PATH` configuration in `~/.zprofile` and reset the terminal afterward.
-- **SSH:** separate shells for manual interaction and model commands, with directory synchronization where possible. Includes SFTP browsing, upload/download, PDF preview, **built-in CodeMirror remote text editing** (UTF-8 files up to 1 MB, JSON/SQL highlighting, line wrap, `Ctrl+S` save, BOM & LF/CRLF/CR preservation, SHA-256 conflict detection, atomic replacement), full-file model attachments, and remote Git inspection.
+- **SSH:** separate shells for manual interaction and model commands, with directory synchronization where possible. Includes SFTP browsing, upload/download, PDF preview, **built-in CodeMirror remote text editing** (UTF-8 files up to 1 MB, JSON/SQL highlighting, line wrap, `Ctrl+S` to save or `⌘S` on macOS, BOM & LF/CRLF/CR preservation, SHA-256 conflict detection, atomic replacement), full-file model attachments, and remote Git inspection.
 - **Web2Term:** one PTY per workspace, shared by manual input and model commands. File browsing, `read_files`, and the Git panel are not integrated for this transport.
 
 The `read_files` tool uploads complete snapshots of 1–3 non-empty files, at most 20 MiB each and 25 MiB combined, subject to the website's own restrictions. Relative paths use the command terminal's directory. Existing website drafts are preserved; uncertain submissions are not automatically sent again. See [file-reading details](docs/ai-file-reading.md).
 
-For long-running non-interactive work, the model sets `background: true` in its command JSON. The software starts the process, records its PID, creates stdout/stderr logs and an exit-code file, and monitors completion. Startup timeout is at most 30 seconds; it does not limit the full job. The original conversation receives a creation notice and a final result when delivery conditions allow. Closing the tab preserves observation; restarting the client restores records and resumes observation once the original execution target is available. Ending the task cancels automatic delivery while leaving background processes running. The panel currently provides no process stop/restart action.
+For long-running non-interactive work, the model sets `background: true` in its command JSON. The software starts the process, records its PID, creates stdout/stderr logs and an exit-code file, and monitors completion. Startup timeout is at most 30 seconds; it does not limit the full job. The original conversation receives a creation notice and a final result when delivery conditions allow. Closing the tab preserves observation; restarting the client restores records and resumes observation once the original execution target is available. Ending the task cancels automatic delivery while leaving background processes running. On Mac, use Stop on the individual background task to request termination of that process and its children. Check the task status for the result.
 
 The toolbox opens minimizable tool windows:
 

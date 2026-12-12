@@ -62,6 +62,7 @@ export function resolveFilePath(request: StoredFileReadRequest, path: string): s
     return posix.resolve(request.context.cwd, path)
   }
   if (!request.context.cwd || !isAbsolute(request.context.cwd)) throw new Error('本机工作目录尚未确定。')
+  if (process.platform === 'darwin') return resolve(request.context.cwd, path)
   if (/^[a-z]:/i.test(path) && !isAbsolute(path)) throw new Error('请使用完整盘符路径或相对工作目录的路径。')
   // Windows device paths and alternate streams are not ordinary files.
   if (/^(\\\\[?.]\\)/.test(path) || /:(?![\\/])/.test(path.replace(/^[a-z]:/i, ''))) throw new Error('仅支持普通文件路径。')

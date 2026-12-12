@@ -5,6 +5,8 @@ import {
 } from '../../../../shared/admin'
 import type { AdminReleaseNote, AdminReleaseNoteInput } from '../../../../shared/admin'
 import { releaseNotesDocument } from '../release-notes-document'
+import AdminRefresh from './AdminRefresh'
+import MacIcon from '../MacIcon'
 
 const PAGE_SIZE = 20
 const TEMPLATE = `<article>
@@ -40,7 +42,7 @@ const statusLabel = (note: Pick<AdminReleaseNote, 'status' | 'publishedAt'>): st
 const statusClass = (note: Pick<AdminReleaseNote, 'status' | 'publishedAt'>): string => scheduled(note) ? 'is-scheduled' : `is-${note.status}`
 
 interface Page { items: AdminReleaseNote[]; total: number; offset: number; machineCount: number }
-export interface ReleaseNotesPreset { status?: number | null; nonce: number }
+export interface ReleaseNotesPreset { status?: number | null; noteId?: string; nonce: number }
 interface Draft { version: string; title: string; status: number; publishedAt: string; contentHtml: string }
 type Editing = { mode: 'new' } | { mode: 'edit'; note: AdminReleaseNote }
 type Blocked = { kind: 'login' | 'forbidden'; message: string } | null
@@ -62,6 +64,7 @@ export default function AdminReleaseNotes({ theme, preset }: { theme: 'light' | 
   const [blocked, setBlocked] = useState<Blocked>(null)
   const [appVersion, setAppVersion] = useState('')
   const [editing, setEditing] = useState<Editing | null>(null)
+  const [openingId, setOpeningId] = useState<string | null>(null)
   const [baseline, setBaseline] = useState<Draft | null>(null)
   const [draft, setDraft] = useState<Draft | null>(null)
   const [detailLoading, setDetailLoading] = useState(false)
@@ -110,20 +113,16 @@ export default function AdminReleaseNotes({ theme, preset }: { theme: 'light' | 
   }, [dirty])
 
   const confirmDiscard = (): boolean => !dirty || window.confirm('当前更新说明有未保存的修改，确定要放弃吗？')
-  useEffect(() => {
-    if (!preset || preset.status === undefined) return
-    setStatus(preset.status); setOffset(0); setListNotice('')
-  }, [preset?.nonce])
   const resetMessages = (): void => { setFormError(''); setVersionError(''); setNotice('') }
 
-  const openNote = async (note: AdminReleaseNote): Promise<void> => {
-    if (!confirmDiscard()) return
+  const openNote = async (id: string): Promise<void> => {
     const revision = ++detailRequest.current
-    setEditing({ mode: 'edit', note }); setDraft(null); setBaseline(null); resetMessages(); setDetailLoading(true)
+    setOpeningId(id); setEditing(null); setDraft(null); setBaseline(null); resetMessages(); setDetailLoading(true)
     try {
-      const result = await window.api.getAdminReleaseNote(note.id)
+      const result = await window.api.getAdminReleaseNote(id)
       if (!alive.current || revision !== detailRequest.current) return
       if (!result.ok) { if (!handleBlocked(result)) setFormError(result.message); return }
+      setOpeningId(null)
       setEditing({ mode: 'edit', note: result.value })
       const loaded = draftOf(result.value)
       setDraft(loaded); setBaseline(loaded)
@@ -131,9 +130,25 @@ export default function AdminReleaseNotes({ theme, preset }: { theme: 'light' | 
     finally { if (alive.current && revision === detailRequest.current) setDetailLoading(false) }
   }
 
+  const selectNote = (id: string): boolean => {
+    if (busy) return false
+    if (editing?.mode === 'edit' && editing.note.id === id || detailLoading && openingId === id) return true
+    if (!confirmDiscard()) return false
+    void openNote(id)
+    return true
+  }
+
+  useEffect(() => {
+    if (!preset || preset.status === undefined) return
+    if (preset.noteId && busy) { setListNotice('正在保存更改，请稍后再打开其他版本。'); return }
+    if (preset.noteId && !selectNote(preset.noteId)) return
+    setStatus(preset.status); setOffset(0); setListNotice('')
+  }, [preset?.nonce])
+
   const openNew = (): void => {
     if (!confirmDiscard()) return
     ++detailRequest.current
+    setOpeningId(null)
     const version = appVersion.replace(/^v/, '')
     const fresh: Draft = { version, title: version ? `Web2Term ${version} 更新说明` : '', status: 0, publishedAt: '', contentHtml: TEMPLATE }
     setEditing({ mode: 'new' }); setDraft(fresh); setBaseline(fresh); resetMessages(); setDetailLoading(false)
@@ -234,14 +249,14 @@ export default function AdminReleaseNotes({ theme, preset }: { theme: 'light' | 
 
   const from = page.total ? page.offset + 1 : 0
   const to = page.offset + page.items.length
-  const selectedId = editing?.mode === 'edit' ? editing.note.id : null
+  const selectedId = editing?.mode === 'edit' ? editing.note.id : openingId
   const locked = busy !== null || detailLoading
 
   return <section className="admin-page admin-notes">
     <header className="admin-page__header">
       <div><h1>更新说明</h1><p className="admin-muted">编写和发布客户端“版本更新说明”。发布后主窗口会立即刷新；设置将来的发布时间即可预约展示。</p></div>
-      <button type="button" className="admin-btn" disabled={loading} onClick={() => void load(status, offset)}>{loading ? '加载中…' : '刷新'}</button>
-      <button type="button" className="admin-btn admin-btn--primary" disabled={busy !== null} onClick={openNew}>新建</button>
+      <AdminRefresh loading={loading} onClick={() => void load(status, offset)} />
+      <button type="button" className="admin-btn admin-btn--primary" disabled={busy !== null} onClick={openNew}><MacIcon name="Plus" />新建</button>
     </header>
 
     <div className="admin-toolbar">
@@ -261,7 +276,7 @@ export default function AdminReleaseNotes({ theme, preset }: { theme: 'light' | 
         {!page.items.length && !listError ? <p className="admin-empty" role="status">{loading ? '正在加载…' : '没有更新说明'}</p> : null}
         <ul>{page.items.map(note => <li key={note.id} className="admin-note-row">
           <button type="button" className={note.id === selectedId ? 'is-selected' : ''} aria-current={note.id === selectedId ? 'true' : undefined}
-            onClick={() => { if (note.id !== selectedId) void openNote(note) }}>
+            disabled={busy !== null} onClick={() => selectNote(note.id)}>
             <span className="admin-row__meta">
               <strong className="admin-note-row__version">v{note.version}</strong>
               <span className={`admin-note-status ${statusClass(note)}`}>{statusLabel(note)}</span>
@@ -272,8 +287,8 @@ export default function AdminReleaseNotes({ theme, preset }: { theme: 'light' | 
               已读 {note.readCount.toLocaleString('zh-CN')} 台{page.machineCount ? `（${Math.round((note.readCount / page.machineCount) * 1000) / 10}%）` : ''}</span> : null}
           </button>
           <span className="admin-note-row__actions">
-            {note.status !== 1 ? <button type="button" className="admin-btn admin-btn--small" disabled={busy !== null} onClick={() => void quickStatus(note, 1)}>发布</button> : null}
-            {note.status === 1 ? <button type="button" className="admin-btn admin-btn--small" disabled={busy !== null} onClick={() => void quickStatus(note, 2)}>下线</button> : null}
+            {note.status !== 1 ? <button type="button" className="admin-btn admin-btn--small" disabled={locked} onClick={() => void quickStatus(note, 1)}>发布</button> : null}
+            {note.status === 1 ? <button type="button" className="admin-btn admin-btn--small" disabled={locked} onClick={() => void quickStatus(note, 2)}>下线</button> : null}
           </span>
         </li>)}</ul>
         {page.total > PAGE_SIZE ? <div className="admin-pager">
@@ -284,8 +299,9 @@ export default function AdminReleaseNotes({ theme, preset }: { theme: 'light' | 
       </div>
 
       <article className="admin-notes__editor" aria-label="更新说明编辑器" aria-busy={detailLoading}>
-        {!editing ? <p className="admin-empty">在左侧选择一条更新说明，或点击“新建”。</p>
-          : detailLoading || !draft ? <div>{formError ? <p className="admin-error" role="alert">{formError}</p> : <p className="admin-empty">正在读取…</p>}</div>
+        {!editing && !openingId ? <p className="admin-empty">在左侧选择一条更新说明，或点击“新建”。</p>
+          : detailLoading || !draft || !editing ? <div>{formError ? <p className="admin-error" role="alert">{formError}
+            {openingId && <button type="button" className="admin-btn admin-btn--small" disabled={locked} onClick={() => selectNote(openingId)}>重试</button>}</p> : <p className="admin-empty">正在读取…</p>}</div>
           : <form className="admin-notes__form" onSubmit={event => { event.preventDefault(); void save() }}>
             <div className="admin-notes__title-row">
               <h2>{editing.mode === 'new' ? '新建更新说明' : `编辑 v${editing.note.version}`}</h2>

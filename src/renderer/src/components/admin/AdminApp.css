@@ -28,6 +28,7 @@ body { font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, san
 .admin-page { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 20px 24px; gap: 14px; min-height: 0; }
 .admin-page__header { display: flex; align-items: flex-start; gap: 12px; }
 .admin-page__header > div { flex: 1; }
+.admin:not([data-palette]) .admin-page__header button svg { display: none; }
 .admin-page h1 { margin: 0; font-size: 18px; }
 .admin-page__header p { margin: 4px 0 0; }
 .admin-muted { color: var(--muted); }
@@ -151,6 +152,7 @@ body { font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, san
 .admin-notes__preview iframe { flex: 1; min-height: 300px; width: 100%; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
 
 /* Overview */
+.admin-overview__metrics, .admin-overview__reports { display: contents; }
 .admin-overview__scroll { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 22px; padding-bottom: 12px; }
 .admin-overview__group h2 { margin: 0 0 10px; font-size: 14px; }
 .admin-overview__note { margin: -4px 0 10px; font-size: 12px; }

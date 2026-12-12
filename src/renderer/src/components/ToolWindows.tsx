@@ -73,15 +73,16 @@ export function ToolWindowDock({ sessionId }: { sessionId: string }) {
 }
 
 /** Lives outside App's session key: switching App must not destroy its tool trees. */
-export function ToolWindowsHost({ sessionId, theme, blocked }: { sessionId: string | null; theme: AppTheme; blocked: boolean }) {
+export function ToolWindowsHost({ sessionId, theme, blocked, mac }: { sessionId: string | null; theme: AppTheme; blocked: boolean; mac: boolean }) {
   const { windows } = useToolWindows()
   const container = useRef<HTMLDivElement>(null)
   return <div ref={container} className="tool-windows-host">
-    {windows.map((entry) => <ToolWindow key={entry.id} entry={entry} active={entry.sessionId === sessionId} visible={entry.sessionId === sessionId && !entry.minimized && !blocked} theme={theme} container={container} />)}
+    {windows.map((entry) => <ToolWindow key={entry.id} entry={entry} mac={mac} active={entry.sessionId === sessionId} visible={entry.sessionId === sessionId && !entry.minimized && !blocked} theme={theme} container={container} />)}
   </div>
 }
 
-function ToolWindow({ entry, active, visible, theme, container }: {
+function ToolWindow({ entry, active, visible, theme, container, mac }: {
+  mac: boolean
   entry: ToolWindowEntry; active: boolean; visible: boolean; theme: AppTheme; container: RefObject<HTMLDivElement | null>
 }) {
   const { minimize, close } = useToolWindows()
@@ -92,8 +93,8 @@ function ToolWindow({ entry, active, visible, theme, container }: {
     <Dialog.Root open={visible} disablePointerDismissal onOpenChange={(next) => { if (!next) onClose() }}>
       <Dialog.Portal container={container} keepMounted>
         <Dialog.Popup className="tool-window__surface" aria-label={TOOL_LABELS[entry.kind]} finalFocus={false}>
-          {entry.kind === 'git' ? <GitDialog open cwd={entry.cwd} theme={theme} onClose={onClose} /> : null}
-          {entry.kind === 'mysql' ? <MysqlDialog open theme={theme} onClose={onClose} /> : null}
+          {entry.kind === 'git' ? <GitDialog open mac={mac} cwd={entry.cwd} theme={theme} onClose={onClose} /> : null}
+          {entry.kind === 'mysql' ? <MysqlDialog open mac={mac} theme={theme} onClose={onClose} /> : null}
           {entry.kind === 'redis' ? <RedisDialog open theme={theme} onClose={onClose} /> : null}
           {entry.kind === 'nacos' ? <NacosDialog open theme={theme} onClose={onClose} /> : null}
         </Dialog.Popup>

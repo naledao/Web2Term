@@ -1,5 +1,12 @@
 import AppPopover from './components/AppPopover'
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useUpdateDraft } from './update-drafts'
+import { editNote, macNoteDrafts, restoreNoteDraft } from './mac-note-drafts'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import MacIcon from './components/MacIcon'
+import { macExecution } from './mac-execution'
+import type { MacLayout } from './components/MacAppearancePicker'
+import GitDialog from './components/GitDialog'
+import { ToolSurfaceContext } from './components/ToolSurfaceContext'
 import OperationBlockNotice from './components/OperationBlockNotice'
 import type { OperationNotice, OperationNoticeContent } from './components/OperationBlockNotice'
 import { operationBlock } from '@shared/operation-block'
@@ -55,7 +62,7 @@ import { conversationScrollKey } from './conversation-scroll'
 import { terminalCommandHistory } from './terminal-command-history'
 import brandIcon from './assets/brand-icon.png'
 import type { IApi as FilemanagerApi, IEntity as FilemanagerEntity } from '@svar-ui/react-filemanager'
-import type { CSSProperties, FormEvent, JSX, PointerEvent as ReactPointerEvent } from 'react'
+import type { CSSProperties, FormEvent, JSX, PointerEvent as ReactPointerEvent, ReactNode } from 'react'
 import { CHATGPT_DOT_HOME, CHATGPT_DOT_MENU_ID, CHATGPT_ORIGIN, isChatgptDotUrl, isQuestionPayload, canEditTerminalNotes, terminalNotesOwnerKey } from '@shared/types'
 import { sshWorkingDirectory } from '@shared/ssh-directory'
 import { isPdfPath } from '@shared/pdf-preview'
@@ -343,6 +350,9 @@ interface AppProps {
   platformId?: string
   /** Theme owned by the workspace shell, used by third-party markdown widgets too. */
   theme: AppTheme
+  macLayout?: MacLayout
+  macFooter?: ReactNode
+  onLayout(layout: MacLayout): void
   /** True while a workspace-level modal must cover the native embedded view. */
   globalModalOpen?: boolean
   /** Opens the existing device picker and restores focus to this trigger on cancel. */
@@ -386,7 +396,7 @@ function ConversationAttachmentImage({ attachment, onPreview }: { attachment: Co
     </>
   )
 }
-export default function App({ sessionId, sessionKind, project, initialSshDialogOpen = false, platformId = '', theme, globalModalOpen = false, onOpenWeb2termConnection, settings, accountStatus, onOpenSettings, onOpenLogin }: AppProps): JSX.Element {
+export default function App({ sessionId, sessionKind, project, initialSshDialogOpen = false, platformId = '', theme, macLayout, macFooter, onLayout, globalModalOpen = false, onOpenWeb2termConnection, settings, accountStatus, onOpenSettings, onOpenLogin }: AppProps): JSX.Element {
   const [chatView, setChatView] = useState<ChatView>(() => readChatView(sessionId, platformId))
   const isFocusView = chatView === 'focus' && supportsFocusView(platformId)
   const placeholderToggle = chatView === 'local'
@@ -472,8 +482,33 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
       return 'control'
     }
   })
-  const terminalVisible = panelTab === 'terminal' && !panelCollapsed
   const [extraTerminals, setExtraTerminals] = useState<ExtraTerminal[] | null>(null)
+  const [creatingExtra, setCreatingExtra] = useState(false)
+  const [extraError, setExtraError] = useState('')
+  const docked = !!macLayout && macLayout !== 'split'
+  const dual = macLayout === 'dual'
+  const [dockHeights, setDockHeights] = useState<Partial<Record<MacLayout, number>>>({})
+  const pairing = dual && (panelTab === 'terminal' || panelTab.startsWith('extra:'))
+  const paired = pairing ? extraTerminals?.find(item => panelTab === `extra:${item.id}`) ?? extraTerminals?.[0] : undefined
+  const terminalVisible = (panelTab === 'terminal' || pairing) && !panelCollapsed
+  const panelLabel = docked ? '工具面板' : '右侧栏'
+  // Dock presets must never overwrite the session's saved sidebar tab or collapse state.
+  const [panelLayout, setPanelLayout] = useState<MacLayout>('split')
+  const splitPanel = useRef({ collapsed: panelCollapsed, tab: panelTab })
+  useLayoutEffect(() => {
+    if (!macLayout || panelLayout === macLayout) return
+    if (panelLayout === 'split') splitPanel.current = { collapsed: panelCollapsed, tab: panelTab }
+    setPanelLayout(macLayout)
+    if (macLayout === 'split') {
+      setPanelCollapsed(splitPanel.current.collapsed)
+      setPanelTab(splitPanel.current.tab)
+      return
+    }
+    setPanelCollapsed(macLayout === 'review')
+    if (macLayout === 'dual' || macLayout === 'focus') {
+      setPanelTab(tab => tab.startsWith('extra:') ? tab : 'terminal')
+    }
+  }, [macLayout, panelLayout, panelCollapsed, panelTab])
   const [panelAddMenuOpen, setPanelAddMenuOpen] = useState(false)
   const [panelTabListOpen, setPanelTabListOpen] = useState(false)
   const [questionChat, setQuestionChat] = useState<QuestionChatState | null>(null)
@@ -551,7 +586,10 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
   /** Notes for the current machine and working directory. */
   const [notes, setNotes] = useState<TerminalNotes | null>(null)
   const [notesDraft, setNotesDraft] = useState('')
+  const macNotes = !!macLayout
+  const activeDraft = macNotes && notes ? macNoteDrafts.get(terminalNotesOwnerKey(notes)) : undefined
   const [notesSaving, setNotesSaving] = useState(false)
+  useUpdateDraft(notesSaving || (!!notes && notesDraft !== notes.text) || questionDrafts.some(Boolean))
   const [notesRetrying, setNotesRetrying] = useState<string | null>(null)
   const [notesError, setNotesError] = useState('')
   const [notesNotice, setNotesNotice] = useState('')
@@ -625,6 +663,9 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
   const sshActive = ssh !== null && ssh.attached
   const web2termActive = sessionKind === 'web2term' || terminal?.transport?.kind === 'web2term'
   const remoteTerminal = sshActive || web2termActive
+  const execution = macLayout ? macExecution(terminal, ssh, web2termActive, automation, interceptor) : null
+  const extraBlocked = macLayout && !web2termActive && (!ssh || (ssh.attached && ssh.status !== 'connected'))
+    ? !ssh ? '正在读取执行目标' : 'SSH 未连接，请先连接或退出 SSH' : ''
   const commandHistoryTarget = sshActive
     ? `ssh:${ssh.hostId || ssh.target}`
     : web2termActive ? `web2term:${terminal?.transport?.deviceId ?? ''}` : 'local'
@@ -639,6 +680,7 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
   const sshLive = sshActive && (ssh?.status === 'connected' || ssh?.status === 'connecting')
   const slotRef = useRef<HTMLDivElement>(null)
   const [appContainer, setAppContainer] = useState<HTMLDivElement | null>(null)
+  const [modelHost, setModelHost] = useState<HTMLDivElement | null>(null)
   /** Keep terminal popovers inside the sidebar, away from the native chat view. */
   const toolboxPaneRef = useRef<HTMLElement>(null)
   const panelRef = useRef<HTMLElement>(null)
@@ -657,15 +699,17 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
   useEffect(() => {
     try {
       window.localStorage.setItem(sessionLayoutKey(STORAGE_PANEL_WIDTH, sessionId), String(panelWidth))
-      window.localStorage.setItem(sessionLayoutKey(STORAGE_PANEL_COLLAPSED, sessionId), panelCollapsed ? '1' : '0')
-      window.localStorage.setItem(sessionLayoutKey(STORAGE_PANEL_TAB, sessionId), panelTab)
+      if (panelLayout === 'split') {
+        window.localStorage.setItem(sessionLayoutKey(STORAGE_PANEL_COLLAPSED, sessionId), panelCollapsed ? '1' : '0')
+        window.localStorage.setItem(sessionLayoutKey(STORAGE_PANEL_TAB, sessionId), panelTab)
+      }
       window.localStorage.setItem(sessionLayoutKey(STORAGE_BACKGROUND_TASKS_OPEN, sessionId), backgroundTasksOpen ? '1' : '0')
       window.localStorage.setItem(sessionLayoutKey(STORAGE_SCHEDULED_TASKS_OPEN, sessionId), scheduledTasksOpen ? '1' : '0')
       window.localStorage.setItem(sessionLayoutKey(STORAGE_GITHUB_REPOSITORIES_OPEN, sessionId), githubRepositoriesOpen ? '1' : '0')
     } catch {
       /* storage unavailable; the sizes just will not persist */
     }
-  }, [sessionId, panelWidth, panelCollapsed, panelTab, backgroundTasksOpen, scheduledTasksOpen, githubRepositoriesOpen])
+  }, [sessionId, panelWidth, panelLayout, panelCollapsed, panelTab, backgroundTasksOpen, scheduledTasksOpen, githubRepositoriesOpen])
 
   const conversationId = embed.conversationId
   const localOnlyConversationId = embed.localOnlyConversationId
@@ -957,8 +1001,13 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
     let cancelled = false
     void window.api.getExtraTerminals().then((state) => {
       if (!cancelled) setExtraTerminals(state.terminals)
+    }).catch((error: unknown) => {
+      if (!cancelled) setExtraError(error instanceof Error ? error.message : '读取附加终端失败。')
     })
-    const off = window.api.onExtraTerminalsChanged((state) => setExtraTerminals(state.terminals))
+    const off = window.api.onExtraTerminalsChanged((state) => {
+      setExtraTerminals(state.terminals)
+      setExtraError('')
+    })
     return () => {
       cancelled = true
       off()
@@ -1013,7 +1062,7 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
 
   const panelTabs = useMemo<PanelTabItem<PanelTab>[]>(() => {
     const items: PanelTabItem<PanelTab>[] = [
-      { id: 'control', title: '控制' },
+      { id: 'control', title: macLayout ? '执行控制' : '控制' },
       { id: 'terminal', title: '终端' },
       { id: 'toolbox', title: '工具箱' }
     ]
@@ -1023,7 +1072,7 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
     if (githubRepositoriesOpen) items.push({ id: 'github', title: 'GitHub 仓库管理', closable: true })
     for (const item of extraTerminals ?? []) items.push({ id: `extra:${item.id}`, title: item.title, closable: true })
     return items
-  }, [questionChatOpen, questionChatCreating, backgroundTasksOpen, scheduledTasksOpen, githubRepositoriesOpen, extraTerminals])
+  }, [macLayout, questionChatOpen, questionChatCreating, backgroundTasksOpen, scheduledTasksOpen, githubRepositoriesOpen, extraTerminals])
   const panelTabIds = useMemo(() => panelTabs.map(item => item.id), [panelTabs])
   const panelTabIdsRef = useRef(panelTabIds)
   panelTabIdsRef.current = panelTabIds
@@ -1039,11 +1088,23 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
   }, [extraTerminals, panelTab, panelTabIds])
 
   const addExtraTerminal = useCallback(async (): Promise<void> => {
-    const created = await window.api.createExtraTerminal()
-    if (!created) return
-    setExtraTerminals(created.state.terminals)
-    setPanelTab(`extra:${created.id}`)
-  }, [])
+    if (creatingExtra || extraBlocked) return
+    setCreatingExtra(true)
+    setExtraError('')
+    try {
+      const created = await window.api.createExtraTerminal()
+      if (!created) {
+        setExtraError('未能创建附加终端，请检查当前会话。')
+        return
+      }
+      setExtraTerminals(created.state.terminals)
+      setPanelTab(`extra:${created.id}`)
+    } catch (error) {
+      setExtraError(error instanceof Error ? error.message : '创建附加终端失败。')
+    } finally {
+      setCreatingExtra(false)
+    }
+  }, [creatingExtra, extraBlocked])
 
   const createSideChat = useCallback(async (): Promise<void> => {
     if (questionChatCreatingRef.current || !supportsSelectionQuestion(platformId)) return
@@ -1176,7 +1237,7 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
    * exactly the coordinate space `WebContentsView.setBounds()` expects (DIPs),
    * so no devicePixelRatio scaling is needed here.
    */
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = slotRef.current
     if (!element) return
 
@@ -1198,10 +1259,9 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
     return () => {
       observer.disconnect()
       window.removeEventListener('resize', report)
-      // Collapsing the rectangle hides the native view on unmount.
-      window.api.setEmbedBounds({ x: 0, y: 0, width: 0, height: 0 })
     }
-  }, [])
+  }, [macLayout])
+  useLayoutEffect(() => () => window.api.setEmbedBounds({ x: 0, y: 0, width: 0, height: 0 }), [])
 
   const submitAddress = useCallback(
     (event: FormEvent<HTMLFormElement>): void => {
@@ -1887,7 +1947,7 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
     setPlatformAccounts(current => ({ ...current, [targetPlatform]: accounts }))
   }, [focusOwner.platformId])
   const focusOriginal = useCallback(() => selectChatView('original'), [selectChatView])
-  const focusOpenTerminal = useCallback(() => { setPanelTab('terminal'); setPanelCollapsed(false) }, [])
+  const focusOpenTerminal = useCallback(() => { setPanelTab(macLayout ? 'control' : 'terminal'); setPanelCollapsed(false) }, [macLayout])
   const focusAttachment = useCallback((attachment: ConversationAttachment) =>
     <ConversationAttachmentImage key={attachment.id} attachment={attachment} onPreview={openImagePreview} />, [openImagePreview])
 
@@ -1952,17 +2012,21 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
    */
   const applyNotes = useCallback((value: TerminalNotes): void => {
     const previous = notesSnapshotRef.current
-    const ownerChanged = !previous || terminalNotesOwnerKey(previous) !== terminalNotesOwnerKey(value)
-    if (ownerChanged) {
-      setNotesImport(null)
-      setNotesNotice('')
+    const key = terminalNotesOwnerKey(value)
+    const ownerChanged = !previous || terminalNotesOwnerKey(previous) !== key
+    const cached = macNotes ? restoreNoteDraft(key, value.text) : undefined
+    if (ownerChanged || macNotes) {
+      setNotesImport(cached?.from ? { expectedText: cached.baseline, from: cached.from } : null)
     }
+    if (ownerChanged) {
+      setNotesNotice(cached ? '已恢复本窗口内未保存的草稿。' : '')
+    } else if (cached && cached.baseline !== value.text) setNotesNotice('')
     // Shared saves update a clean editor, while routine pushes preserve unsaved typing.
-    setNotesDraft((draft) => ownerChanged || draft === previous?.text ? value.text : draft)
+    setNotesDraft((draft) => macNotes ? cached?.text ?? value.text : ownerChanged || draft === previous?.text ? value.text : draft)
     notesSnapshotRef.current = value
     setNotes(value)
     setNotesError('')
-  }, [])
+  }, [macNotes])
 
   // Main resolves both machine and live cwd; never restore a stale pull over a newer push.
   useEffect(() => {
@@ -1997,8 +2061,10 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
   const saveNotes = useCallback(async (): Promise<void> => {
     const owner = notesSnapshotRef.current
     if (!owner || !canEditTerminalNotes(owner) || notesSaving) return
-    const expectedText = notesImport?.expectedText
-    const conflict = '目标说明已有新修改。请还原后重新导入，确认如何合并。'
+    const key = terminalNotesOwnerKey(owner)
+    const cached = macNotes ? macNoteDrafts.get(key) : undefined
+    const expectedText = notesImport?.expectedText ?? (macNotes ? cached?.baseline ?? owner.text : undefined)
+    const conflict = macNotes ? '已保存的说明有新修改。当前草稿尚未写入，请对照新版后合并。' : '目标说明已有新修改。请还原后重新导入，确认如何合并。'
     if (expectedText !== undefined && expectedText !== owner.text) {
       setNotesError(conflict)
       return
@@ -2008,6 +2074,7 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
     setNotesNotice('')
     try {
       const saved = await window.api.setTerminalNotes(notesDraft, owner, expectedText, notesImport?.from)
+      if (cached && macNoteDrafts.get(key) === cached) macNoteDrafts.delete(key)
       if (notesSnapshotRef.current && terminalNotesOwnerKey(notesSnapshotRef.current) === terminalNotesOwnerKey(saved)) {
         setNotesImport(null)
         applyNotes(saved)
@@ -2024,7 +2091,7 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
     } finally {
       setNotesSaving(false)
     }
-  }, [applyNotes, notesDraft, notesImport, notesSaving])
+  }, [applyNotes, notesDraft, notesImport, notesSaving, macNotes])
 
   const retryNotesSync = async (): Promise<void> => {
     const owner = notesSnapshotRef.current
@@ -2065,6 +2132,7 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
         if (!previewed) setNotesError(result.message)
         return result
       }
+      if (macNotes) macNoteDrafts.delete(terminalNotesOwnerKey(source))
       applyNotes(result.value)
       setNotesDraft(result.value.text)
       setNotesImport(null)
@@ -2213,14 +2281,23 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [promptOpen])
 
-  /** Drag the shared sidebar's left edge to resize it. */
+  /** The handle faces the conversation, including when the terminal sits above it. */
   const startPanelResize = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>): void => {
       event.preventDefault()
       const startX = event.clientX
-      const startWidth = panelWidth
+      const startY = event.clientY
+      const panel = event.currentTarget.parentElement!
+      const startWidth = macLayout ? panel.getBoundingClientRect().width : panelWidth
+      const startHeight = panel.clientHeight
+      const available = panel.parentElement!.clientHeight
 
       const onMove = (moveEvent: PointerEvent): void => {
+        if (docked) {
+          const height = startHeight + (dual ? 1 : -1) * (moveEvent.clientY - startY)
+          setDockHeights(previous => ({ ...previous, [macLayout]: Math.max(176, Math.min(height, available - 288)) }))
+          return
+        }
         // The panel sits on the RIGHT, so dragging left makes it wider.
         const next = startWidth - (moveEvent.clientX - startX)
         // Leave room for the workspace navigation and the chat view.
@@ -2230,12 +2307,14 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
       const onUp = (): void => {
         window.removeEventListener('pointermove', onMove)
         window.removeEventListener('pointerup', onUp)
+        window.removeEventListener('pointercancel', onUp)
       }
 
       window.addEventListener('pointermove', onMove)
       window.addEventListener('pointerup', onUp)
+      window.addEventListener('pointercancel', onUp)
     },
-    [panelWidth]
+    [docked, dual, macLayout, panelWidth]
   )
 
   const handleTerminalAction = (action: TerminalActionId): void => {
@@ -2268,8 +2347,20 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
     tools.open(sessionId, kind, kind === 'git' ? gitCwd : undefined)
   }
 
+  const browserControls = !macLayout || (!isFocusView && !placeholderToggle)
+  const executionBar = execution && <button type="button" className="mac-execution" title={execution.title}
+    aria-label={execution.title} onClick={focusOpenTerminal}>
+    <MacIcon name="SquareTerminal" size={15} />
+    <span className="mac-execution__target">{execution.name}</span>
+    {execution.status && execution.status !== execution.mode && <span className="mac-execution__status">{execution.status}</span>}
+    {execution.directory && <span className="mac-execution__path"><bdi dir="ltr">{execution.directory}</bdi></span>}
+    <span className="mac-execution__mode" data-auto={execution.mode === '自动执行' || undefined}>{execution.mode}</span>
+    <MacIcon name="Settings2" size={14} />
+  </button>
+
   return (
-    <div ref={setAppContainer} className={'app' + (panelCollapsed ? ' app--panel-collapsed' : '') + (isFocusView ? ' app--focus' : '')} style={{ '--panel-width': `${panelWidth}px` } as CSSProperties}>
+    <div ref={setAppContainer} className={'app' + (panelCollapsed ? ' app--panel-collapsed' : '') + (isFocusView ? ' app--focus' : '')}
+      style={{ '--panel-width': `${panelWidth}px`, '--dock-height': macLayout && dockHeights[macLayout] ? `${dockHeights[macLayout]}px` : undefined } as CSSProperties}>
       <header className="topbar">
         <div className="brand">
           <span className="brand__mark" aria-hidden="true">
@@ -2282,6 +2373,7 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
         </div>
 
         <div className="toolbar">
+          {browserControls && <>
           <button
             type="button"
             aria-label="后退"
@@ -2290,7 +2382,7 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
             disabled={!embed.canGoBack}
             onClick={() => void runEmbedCommand('back')}
           >
-            ←
+            {macLayout ? <MacIcon name="ArrowLeft" /> : '←'}
           </button>
           <button
             type="button"
@@ -2300,7 +2392,7 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
             disabled={!embed.canGoForward}
             onClick={() => void runEmbedCommand('forward')}
           >
-            →
+            {macLayout ? <MacIcon name="ArrowRight" /> : '→'}
           </button>
           <button
             type="button"
@@ -2309,12 +2401,12 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
             aria-disabled={reloadBlock ? true : undefined}
             onClick={() => void runEmbedCommand(embed.isLoading ? 'stop' : 'reload')}
           >
-            {embed.isLoading ? '✕' : '⟳'}
+            {macLayout ? <MacIcon name={embed.isLoading ? 'X' : 'RefreshCw'} /> : embed.isLoading ? '✕' : '⟳'}
           </button>
           <button type="button" aria-label="回到首页" aria-disabled={homeBlock ? true : undefined}
             title={homeBlock?.message ?? (activePlatformLabel ? `回到 ${chatTargetLabel} 首页` : '回到首页')}
             onClick={() => void openPlatformHome()}>
-            ⌂
+            {macLayout ? <MacIcon name="House" /> : '⌂'}
           </button>
           <form className="address" onSubmit={submitAddress}>
             <input
@@ -2329,6 +2421,7 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
               onBlur={() => setEditing(false)}
             />
           </form>
+          </>}
 
           {remoteRipgrepRetry ? <button type="button" className="remote-rg-retry"
             title="处理网页草稿、登录或终端设置后，点击重新打开安装提示"
@@ -2341,7 +2434,7 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
               aria-haspopup="menu"
               disabled={switchingPlatform || platformId === ''}
               aria-disabled={platformBlock ? true : undefined}
-              title={platformBlock?.message ?? (taskRunning && canSwitchDuringTask ? '切换模型将中断当前 computer use 任务' : '切换模型')}
+              title={platformBlock?.message ?? (taskRunning && canSwitchDuringTask ? '切换模型将中断当前 computer use 任务' : macLayout ? '切换对话平台' : '切换模型')}
               onClick={(event) => {
                 if (platformBlock) {
                   showOperationBlock(platformBlock, platformBlock.reason, 'switch-platform')
@@ -2372,7 +2465,7 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
             </button>
           </div>
 
-          {chatGptSidebarHint ? (
+          {browserControls && chatGptSidebarHint ? (
             <span className="toolbar__sidebar-shortcut" title={chatGptSidebarHint}>
               网页侧栏 <kbd>{chatGptSidebarShortcut}</kbd>
             </span>
@@ -2396,9 +2489,9 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
                 title={view.id === 'focus' && !supportsFocusView(platformId)
                   ? `专注对话当前支持 ${focusPlatformLabels()}`
                   : (view.id === 'original' ? chatGptSidebarHint : undefined) ?? view.label}
-                onClick={() => selectChatView(view.id)}>{view.label}</button>)}
+                onClick={() => selectChatView(view.id)}>{macLayout ? { original: '原始网页', focus: '对话', local: '摘要' }[view.id] : view.label}</button>)}
           </div>
-          <button
+          {!macLayout && <button
             type="button"
             title="设置"
             aria-label="设置"
@@ -2406,8 +2499,9 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
             onClick={event => onOpenSettings(event.currentTarget)}
           >
             ⚙
-          </button>
+          </button>}
         </div>
+        {macLayout && isFocusView && <div className="focus-chat mac-model-host" data-theme={theme} ref={setModelHost} />}
       </header>
 
       <main className="stage">
@@ -2437,6 +2531,7 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
           {showFocusView ? (
             <div className={'stage__view' + (isFocusView ? '' : ' stage__view--leaving')}>
             <FocusChatView key={accountScope ? transcriptScrollKey + ':' + accountScope : transcriptScrollKey}
+              modelHost={macLayout ? modelHost : undefined} executionBar={executionBar}
               owner={focusOwner} theme={theme} viewConversationId={embed.viewConversationId ?? conversationId}
               dotChat={onDot}
               visible={isFocusView && chatSurfaceVisible} messages={transcriptConversationId === conversationId ? conversationMessages : EMPTY_MESSAGES}
@@ -2444,6 +2539,9 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
               dialogContainer={appContainer?.closest<HTMLElement>('.workspace') ?? appContainer}
               needsAnswer={!!pendingQuestion}
               taskRunning={taskRunning}
+              projectRulesLinked={Boolean(notes?.accountNoteId)}
+              projectRulesDirectory={project?.directory}
+              projectRulesDraftDirty={Boolean(notesImport || (notes && notesDraft !== notes.text))}
               reviewLocal={!sshActive && !web2termActive}
               accountIds={accountIds}
               platformAccounts={platformAccounts}
@@ -2540,17 +2638,28 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
         </div>
       </main>
 
-      <aside ref={panelRef} className={panelCollapsed ? 'panel panel--collapsed' : 'panel'}>
+      {macLayout === 'review' && <section className="mac-review" aria-label="代码审查">
+        {web2termActive ? <p>设备终端暂不支持 Git 视图。</p>
+          : !gitCwd || !ssh || (sshActive && ssh.status !== 'connected') ? <p>等待终端连接和工作目录…</p>
+          : <ToolSurfaceContext.Provider value={{ sessionId, active: true, visible: chatSurfaceVisible, minimize: () => onLayout('split') }}>
+            <GitDialog key={`${sshActive ? ssh.hostId : 'local'}:${gitCwd}`} open inline mac cwd={gitCwd} theme={theme} onClose={() => onLayout('split')} />
+          </ToolSurfaceContext.Provider>}
+      </section>}
+
+      <aside ref={panelRef} className={panelCollapsed ? 'panel panel--collapsed' : 'panel'} data-paired={pairing && !panelCollapsed || undefined}>
         {panelCollapsed ? null : (
           <div
             className="panel__resizer"
             role="separator"
-            aria-orientation="vertical"
-            aria-label="调整侧栏宽度"
+            aria-orientation={docked ? 'horizontal' : 'vertical'}
+            aria-label={docked ? '调整工具面板高度' : '调整侧栏宽度'}
             onPointerDown={startPanelResize}
           />
         )}
         <div className="panel__collapse-head">
+          {docked && panelCollapsed && <button type="button" className="mac-show-tools" onClick={() => setPanelCollapsed(false)}>
+            <MacIcon name="SquareTerminal" />{panelTabs.find(item => item.id === panelTab)?.title ?? '工具面板'}
+          </button>}
           {panelCollapsed ? null : (
             <PanelTabs
               items={panelTabs}
@@ -2569,6 +2678,7 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
               visible={chatSurfaceVisible}
               open={panelAddMenuOpen}
               questionChatAvailable={supportsSelectionQuestion(platformId)}
+              terminalBlock={macLayout ? extraBlocked : undefined}
               onOpenChange={open => { setPanelAddMenuOpen(open); if (open) setPanelTabListOpen(false) }}
               onAdd={item => {
                 if (item === 'background') {
@@ -2592,17 +2702,18 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
           <button
             type="button"
             className="panel__sync panel__collapse-button"
-            title={panelCollapsed ? '展开右侧栏' : '折叠右侧栏'}
-            aria-label={panelCollapsed ? '展开右侧栏' : '折叠右侧栏'}
+            title={(panelCollapsed ? '展开' : '折叠') + panelLabel}
+            aria-label={(panelCollapsed ? '展开' : '折叠') + panelLabel}
             onClick={() => {
               setPanelCollapsed((value) => !value)
               setPanelAddMenuOpen(false)
               setPanelTabListOpen(false)
             }}
           >
-            {panelCollapsed ? '«' : '»'}
+            {macLayout ? <MacIcon name={docked ? (panelCollapsed !== dual ? 'ChevronUp' : 'ChevronDown') : 'PanelRight'} /> : panelCollapsed ? '«' : '»'}
           </button>
         </div>
+        {extraError && (!pairing || paired) && !panelCollapsed && <p className="terminal-actions__error" role="alert">{extraError}</p>}
         <div className="panel__view panel__view--control" hidden={panelTab !== 'control'}>
         <div className="terminal-controls">
           <div className="terminal__row">
@@ -2665,7 +2776,7 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
               disabled={!automation}
               onClick={() => void setMode('manual')}
             >
-              手动执行
+              {macLayout ? '手动确认' : '手动执行'}
             </button>
             <button
               type="button"
@@ -2684,7 +2795,7 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
               ? '正在读取设置…'
               : isAuto
                 ? null
-                : '手动执行：命令列在下方等你点「运行」，跑完的结果同样会发回给模型。'}
+                : macLayout ? '命令等待确认，执行结果自动回传。' : '手动执行：命令列在下方等你点「运行」，跑完的结果同样会发回给模型。'}
           </p>
 
           <div className="terminal__row terminal__row--gap">
@@ -2798,7 +2909,7 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
           {taskStopError ? <p className="autonomous-task-summary__error" role="alert">{taskStopError}</p> : null}
           {currentGoal ? (
             <p className="terminal__last" title={currentGoal}>
-              当前的目标：{currentGoal}
+              {macLayout ? <strong>当前目标</strong> : '当前的目标：'}{currentGoal}
             </p>
           ) : null}
 
@@ -2809,7 +2920,7 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
               aria-haspopup="dialog"
               onClick={event => { promptTriggerRef.current = event.currentTarget; setPromptView('base') }}
             >
-              查看系统提示词
+              {macLayout ? <><MacIcon name="FileText" size={15} />系统提示词</> : '查看系统提示词'}
             </button>
             <button
               type="button"
@@ -2818,7 +2929,7 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
               ref={toolsTriggerRef}
               onClick={() => { setToolsSkill(null); setToolsOpen(true) }}
             >
-              查看工具提示词
+              {macLayout ? <><MacIcon name="Settings2" size={15} />工具提示词</> : '查看工具提示词'}
             </button>
           </div>
         </div>
@@ -2836,8 +2947,21 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
           retrying={notes !== null && terminalNotesOwnerKey(notes) === notesRetrying}
           error={notesError}
           notice={notesNotice}
-          onChange={setNotesDraft}
+          conflict={!!activeDraft && activeDraft.baseline !== notes?.text}
+          onMerge={() => {
+            if (!notes || !activeDraft || notes !== notesSnapshotRef.current) return
+            const key = terminalNotesOwnerKey(notes)
+            macNoteDrafts.set(key, { ...activeDraft, baseline: notes.text })
+            if (notesImport) setNotesImport({ ...notesImport, expectedText: notes.text })
+            setNotesError('')
+            setNotesNotice('已确认新版。保存前请核对合并后的草稿。')
+          }}
+          onChange={text => {
+            if (macNotes && notes) editNote(terminalNotesOwnerKey(notes), notes.text, text, notesImport?.from)
+            setNotesDraft(text)
+          }}
           onRestore={() => {
+            if (macNotes && notes) macNoteDrafts.delete(terminalNotesOwnerKey(notes))
             setNotesImport(null)
             setNotesDraft(notes?.text ?? '')
             setNotesError('')
@@ -2868,6 +2992,7 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
               terminalNotesOwnerKey(current) !== terminalNotesOwnerKey(notesAccountDialog.source) ||
               current.text !== notesAccountDialog.source.text) return
             setNotesImport({ expectedText: current.text, from })
+            if (macNotes) editNote(terminalNotesOwnerKey(current), current.text, content, from)
             setNotesDraft(content)
             setNotesAccountDialog(null)
             setNotesNotice('已导入到草稿。保存后将关联并同步到所选账号说明。')
@@ -2905,7 +3030,7 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
                 : taskRunning ? '请等待当前 AI 任务结束后再登录' : null} /> : null}
 
         {(extraTerminals ?? []).map((item) => {
-          const visible = panelTab === `extra:${item.id}` && !panelCollapsed
+          const visible = !panelCollapsed && (pairing ? paired?.id === item.id : panelTab === `extra:${item.id}`)
           const sameSshHost = item.sshHostId === ssh?.hostId
           return item.transport === 'ssh'
             ? <ExtraSshTerminalPane
@@ -2921,7 +3046,14 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
             : <ExtraTerminalPane key={item.id} sessionId={sessionId} terminal={item} visible={visible} />
         })}
 
-      <section ref={toolboxPaneRef} className="terminal-pane panel__view" hidden={panelTab !== 'terminal'} aria-label="终端">
+      {pairing && !paired && !panelCollapsed && <div className="mac-pair-empty">
+        <MacIcon name="Columns2" size={26} />
+        <span>附加终端 · 仅手动</span>
+        {(extraBlocked || extraError) && <span role="alert">{extraBlocked || extraError}</span>}
+        {extraTerminals === null ? !extraError && <span>正在读取终端…</span> : <button type="button" disabled={creatingExtra || !!extraBlocked} onClick={() => void addExtraTerminal()}>
+          <MacIcon name="Plus" />{creatingExtra ? '正在创建…' : '新建附加终端'}</button>}
+      </div>}
+      <section ref={toolboxPaneRef} className="terminal-pane panel__view" data-main-terminal={dual || undefined} hidden={panelTab !== 'terminal' && !pairing} aria-label="终端">
         <div className="terminal-pane__meta">
           <div className="terminal-pane__location">
             {sshActive ? (
@@ -3197,7 +3329,7 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
           </Dialog.Popup>
           </Dialog.Portal>
           {sshTextEditor ? <Suspense fallback={null}><SshFileEditor key={`${sshTextEditor.sessionId}:${sshTextEditor.hostId}:${sshTextEditor.path}`}
-            target={sshTextEditor} container={appContainer} theme={settings?.theme ?? 'light'}
+            mac={!!macLayout} target={sshTextEditor} container={appContainer} theme={settings?.theme ?? 'light'}
             connected={ssh?.status === 'connected' && ssh.hostId === sshTextEditor.hostId && sessionId === sshTextEditor.sessionId}
             onSaved={refreshSshFiles} onClose={() => setSshTextEditor(null)} /></Suspense> : null}
           </Dialog.Root>
@@ -3336,6 +3468,12 @@ ${record.command}`
             {botCheckElapsed > 0 ? ` · 已等待 ${botCheckElapsed}s` : ''}
           </span>
         ) : null}
+        {macLayout ? <>
+          {embed.isLoading && <span className="dot dot--busy" role="status" aria-label="网页加载中" />}
+          {isFocusView ? <span className="mac-page-status">{embed.isLoading ? '网页加载中' : taskRunning ? automation?.paused ? '任务已暂停' : '任务进行中' : chatTargetLabel}</span> : executionBar}
+          {waiting.length > 0 && <button type="button" className="mac-waiting" title="在主终端查看待处理指令"
+            onClick={() => { setPanelTab('terminal'); setPanelCollapsed(false) }}>待处理 · {waiting.length}</button>}
+        </> : <>
         <span className={embed.isLoading ? 'dot dot--busy' : 'dot'} />
         <span className="statusbar__title" title={embed.url}>
           {embed.title || embed.url || '未加载'}
@@ -3358,6 +3496,7 @@ ${record.command}`
             远端执行 · {ssh.name || ssh.target}
           </span>
         ) : null}
+        </>}
         <span className="statusbar__spacer" />
         <ToolWindowDock sessionId={sessionId} />
         {showQuestionShortcut ? (
@@ -3372,6 +3511,7 @@ ${record.command}`
             <span>待回答 · {questionPage + 1}/{questionCount}</span>
           </button>
         ) : null}
+        {macFooter}
       </footer>
 
         {pendingQuestion && currentQuestion && !questionMinimized && questionDialogVisible && appContainer ? (

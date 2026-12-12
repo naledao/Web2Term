@@ -5,9 +5,11 @@ import { json } from '@codemirror/lang-json'
 import type { AppTheme } from '@shared/types'
 import type { SshTextFile, SshTextFileTarget } from '@shared/ssh-file-edit'
 import { CHINESE_PHRASES, MYSQL_LANGUAGE } from './sql-codemirror'
+import { useUpdateDraft } from '../update-drafts'
 import './SshFileEditor.css'
 
 interface Props {
+  mac?: boolean
   target: SshTextFileTarget
   connected: boolean
   theme: AppTheme
@@ -16,7 +18,8 @@ interface Props {
   onClose(): void
 }
 
-export default function SshFileEditor({ target, connected, theme, container, onSaved, onClose }: Props) {
+export default function SshFileEditor({ mac, target, connected, theme, container, onSaved, onClose }: Props) {
+  const saveKey = mac ? '⌘S' : 'Ctrl+S'
   const [file, setFile] = useState<SshTextFile | null>(null)
   const [value, setValue] = useState('')
   const [loading, setLoading] = useState(true)
@@ -32,6 +35,7 @@ export default function SshFileEditor({ target, connected, theme, container, onS
   connectedRef.current = connected
   const closeButton = useRef<HTMLButtonElement>(null)
   const dirty = file !== null && value !== file.content
+  useUpdateDraft(dirty || saving)
   const name = target.path.slice(target.path.lastIndexOf('/') + 1)
 
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
@@ -100,7 +104,7 @@ export default function SshFileEditor({ target, connected, theme, container, onS
           <button ref={closeButton} type="button" className="ssh-text-editor__close" aria-label="关闭文件编辑器" disabled={saving} onClick={close}>×</button>
         </header>
         <div className="ssh-text-editor__toolbar">
-          <button type="button" onClick={() => void save()} disabled={!file || !dirty || loading || saving || !connected} className="ssh-text-editor__save">{saving ? '正在保存…' : '保存'} <kbd>Ctrl+S</kbd></button>
+          <button type="button" onClick={() => void save()} disabled={!file || !dirty || loading || saving || !connected} className="ssh-text-editor__save">{saving ? '正在保存…' : '保存'} <kbd>{saveKey}</kbd></button>
           <button type="button" onClick={reload} disabled={loading || saving || !connected}>重新载入</button>
           <button type="button" disabled={!file || loading} onClick={() => {
             void navigator.clipboard.writeText(value).then(() => setMessage('当前内容已复制。'), () => setError('复制失败，请在编辑器中全选后复制。'))
@@ -123,7 +127,7 @@ export default function SshFileEditor({ target, connected, theme, container, onS
           <button type="button" onClick={() => setConfirmation(null)}>继续编辑</button>
           <button type="button" className="ssh-text-editor__discard" onClick={() => { if (confirmation === 'close') onClose(); else void load() }}>{confirmation === 'close' ? '放弃修改并关闭' : '放弃修改并重新载入'}</button>
         </div> : null}
-        <footer className="ssh-text-editor__foot"><span>修改只在点击“保存”或按 Ctrl+S 后写入远程文件。</span><button type="button" disabled={saving} onClick={close}>关闭</button></footer>
+        <footer className="ssh-text-editor__foot"><span>修改只在点击“保存”或按 {saveKey} 后写入远程文件。</span><button type="button" disabled={saving} onClick={close}>关闭</button></footer>
       </Dialog.Popup>
     </Dialog.Portal>
   </Dialog.Root>

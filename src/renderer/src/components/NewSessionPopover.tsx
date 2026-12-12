@@ -6,6 +6,7 @@ import AppPopover from './AppPopover'
 import './NewSessionPopover.css'
 
 interface Props {
+  mac?: boolean
   project?: Pick<WorkspaceProject, 'directory'>
   anchor: HTMLElement | null
   busy: boolean
@@ -27,14 +28,14 @@ function NextIcon(): ReactElement {
   return <svg className="new-chat-picker__next" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m6 4 4 4-4 4" /></svg>
 }
 
-export default function NewSessionPopover({ project, anchor, busy, error, onClose, onCreate, onWeb2term }: Props): ReactElement {
+export default function NewSessionPopover({ mac, project, anchor, busy, error, onClose, onCreate, onWeb2term }: Props): ReactElement {
   const headingId = useId()
   const localButton = useRef<HTMLButtonElement>(null)
   return <AppPopover className="new-chat-picker" anchor={anchor} aria-labelledby={headingId}
     initialFocus={localButton} onClose={onClose} busy={busy}>
     <div className="new-chat-picker__body" aria-busy={busy}>
       <div className="new-chat-picker__header">
-        <Popover.Title id={headingId} className="new-chat-picker__title">新建对话</Popover.Title>
+        <Popover.Title id={headingId} className="new-chat-picker__title">{mac ? '新建工作区' : '新建对话'}</Popover.Title>
         <button type="button" className="new-chat-picker__close" disabled={busy} aria-label="关闭" onClick={onClose}>
           <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8" /></svg>
         </button>
@@ -55,7 +56,7 @@ export default function NewSessionPopover({ project, anchor, busy, error, onClos
           <NextIcon />
         </button>
       </div>
-      {busy ? <p className="new-chat-picker__status" role="status">正在创建对话…</p> : null}
+      {busy ? <p className="new-chat-picker__status" role="status">{mac ? '正在创建工作区…' : '正在创建对话…'}</p> : null}
       {error ? <p className="new-chat-picker__error" role="alert">{error}</p> : null}
     </div>
   </AppPopover>

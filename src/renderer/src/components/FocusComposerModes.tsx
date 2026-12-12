@@ -3,7 +3,8 @@ import { AISTUDIO_FOCUS_COMPOSER_MODES, FOCUS_COMPOSER_MODES, GEMINI_FOCUS_COMPO
 import type { FocusComposerMode, FocusComposerModeId, GeminiComposerMode } from '@shared/focus-chat'
 import type { OperationBlock } from '@shared/operation-block'
 
-export default function FocusComposerModes({ platformId, modes, disabled, pending, lockedMode, block, onBlocked, onChange }: {
+export default function FocusComposerModes({ platformId, modes, disabled, pending, lockedMode, mac, block, onBlocked, onChange }: {
+  mac?: boolean
   platformId: keyof typeof optionsByPlatform
   modes: FocusComposerMode[]; disabled: boolean; pending: FocusComposerModeId | null
   lockedMode?: GeminiComposerMode | null
@@ -15,12 +16,13 @@ export default function FocusComposerModes({ platformId, modes, disabled, pendin
   if (choice && lockedMode !== undefined) {
     const mode = GEMINI_FOCUS_COMPOSER_MODES.find(option => option.id === lockedMode)
     return <span className="focus-composer__mode focus-composer__mode--readonly" title="发送第一条消息后，会话模式已锁定">
-      {mode ? `${mode.label}模式` : '模式待确认'}
+      {mac && 'Gemini · '}{mode ? `${mode.label}模式` : '模式待确认'}
     </span>
   }
   const { options, groupLabel } = optionsByPlatform[platformId]
   return <div className="focus-composer__modes" data-selection={choice ? 'single' : undefined}
     role="group" aria-label={groupLabel}>
+    {mac && choice && <span className="mac-mode-label">Gemini</span>}
     {options.map(({ id, label }) => {
       const mode = modes.find(item => item.id === id), active = mode?.active ?? null
       const title = pending === id ? (choice ? '正在同步 Gemini 网页模式' : '正在同步原网页的开关状态') :

@@ -20,7 +20,7 @@ const compile = code => ts.transpileModule(code, {
 function load(path, dependencies = {}) {
   const exports = {}
   new Script(compile(readFileSync(new URL(path, import.meta.url), 'utf8')), { filename: path })
-    .runInNewContext({ exports, Buffer, URL, console, require(name) { if (Object.hasOwn(progressVmModules, name)) return progressVmModules[name];
+    .runInNewContext({ exports, Buffer, URL, console, process, require(name) { if (Object.hasOwn(progressVmModules, name)) return progressVmModules[name];
       if (name.startsWith('node:')) return nodeRequire(name)
       assert.ok(Object.hasOwn(dependencies, name), `Unexpected dependency: ${name}`)
       return dependencies[name]
@@ -122,7 +122,10 @@ test('new project chats inherit saved notes across directories, terminal modes a
       assert.equal(types.canEditTerminalNotes(instance.currentNotes()), true)
       instance.refreshTerminalNotesForOwner(source.currentNotes())
       assert.equal(prompts.length, platforms.CHAT_PLATFORMS.length)
-      for (const prompt of prompts) assert.ok(prompt.basePrompt.includes('统一使用中文回复'))
+      for (const [i, prompt] of prompts.entries()) {
+        assert.equal(prompt.basePrompt.includes('统一使用中文回复'), process.platform !== 'darwin')
+        if (process.platform === 'darwin' && types.fileReadingPlatform(platforms.CHAT_PLATFORMS[i].id)) assert.match(prompt.basePrompt, /read_project_notes/)
+      }
       assert.equal(instance.environment.workingDirectory, cwd)
     }
   }
@@ -157,7 +160,7 @@ test('project notes survive cwd changes; moving a chat switches prompts and reje
   assert.equal(types.terminalNotesOwnerKey(owner), types.terminalNotesOwnerKey(instance.currentNotes()))
   instance.applyTerminalNotes('说明 A2', owner)
   instance.setProjectId(second.id)
-  assert.equal(instance.environment.extraNotes, '说明 B')
+  assert.equal(instance.environment.extraNotes, process.platform === 'darwin' ? '' : '说明 B')
   assert.throws(() => instance.applyTerminalNotes('过期保存', owner), /所属项目或工作目录已变化/)
   assert.equal(store.getWorkspaceProjectNote(first.id), '说明 A2')
   store.setDirectoryNote('local', 'desktop', terminal.cwd, '目录说明')
@@ -400,8 +403,8 @@ test('directory notes discovered after reconnect update project chats that were 
   store.setDirectoryNote('ssh', 'ssh-host', '/srv/resumed', '恢复目录的说明')
   ssh.instance.options.onTerminalNotesSaved = owner => offline.instance.refreshTerminalNotesForOwner(owner)
   ssh.instance.refreshDirectoryNotes()
-  assert.equal(offline.instance.environment.extraNotes, '恢复目录的说明')
-  assert.equal(ssh.instance.environment.extraNotes, '恢复目录的说明')
+  assert.equal(offline.instance.environment.extraNotes, process.platform === 'darwin' ? '' : '恢复目录的说明')
+  assert.equal(ssh.instance.environment.extraNotes, process.platform === 'darwin' ? '' : '恢复目录的说明')
   assert.equal(store.getWorkspaceProjectNote(project.id), '恢复目录的说明')
 }))
 

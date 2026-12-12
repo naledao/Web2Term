@@ -3,6 +3,7 @@ import type { DragEvent, ReactElement, ReactNode, RefObject } from 'react'
 import { Menu } from '@base-ui/react/menu'
 import type { ManagedSessionSummary, WorkspaceProject } from '@shared/types'
 import { platformById } from '@shared/platforms'
+import MacIcon from './MacIcon'
 import './WorkspaceNavigation.css'
 
 function compactionBadge(item: Pick<ManagedSessionSummary, 'compacting' | 'generatingHandoff' | 'handingOffAccount'>): {
@@ -42,7 +43,8 @@ function Actions({ label, theme, children }: {
   </Menu.Root>
 }
 
-export default function WorkspaceNavigation({ sessions, projects, activeId, theme, creating, newChatButton, status, onNewChat, onNewProject, onEditProject, onRemoveProject, onMoveSession, onDeleteSession }: {
+export default function WorkspaceNavigation({ sessions, projects, activeId, theme, creating, mac, newChatButton, status, onNewChat, onNewProject, onEditProject, onRemoveProject, onMoveSession, onDeleteSession }: {
+  mac?: boolean
   sessions: ManagedSessionSummary[]
   projects: WorkspaceProject[]
   activeId: string | null
@@ -64,6 +66,7 @@ export default function WorkspaceNavigation({ sessions, projects, activeId, them
     } catch { return {} }
   })
   const [renaming, setRenaming] = useState<string | null>(null)
+  const [query, setQuery] = useState('')
   const [draft, setDraft] = useState('')
   const [error, setError] = useState('')
   const saving = useRef(false)
@@ -101,7 +104,7 @@ export default function WorkspaceNavigation({ sessions, projects, activeId, them
     className={'workspace-navigation__chat' + (item.id === activeId ? ' is-active' : '')}
     draggable={renaming !== item.id}
     onDragStart={event => { event.dataTransfer.setData('application/x-workspace-session', item.id); event.dataTransfer.effectAllowed = 'move' }}>
-    {renaming === item.id ? <input className="workspace-navigation__rename" autoFocus value={draft} aria-label="对话名称" maxLength={120}
+    {renaming === item.id ? <input className="workspace-navigation__rename" autoFocus value={draft} aria-label={mac ? '工作区名称' : '对话名称'} maxLength={120}
       onFocus={event => event.currentTarget.select()} onChange={event => setDraft(event.target.value)} onBlur={() => void saveRename(item.id)}
       onKeyDown={event => {
         if (event.key === 'Enter') { event.preventDefault(); void saveRename(item.id) }
@@ -125,7 +128,7 @@ export default function WorkspaceNavigation({ sessions, projects, activeId, them
           <Menu.Item onClick={() => onMoveSession(item)}>移动到项目…</Menu.Item>
           {item.id !== activeId && item.hasLoadedChatPages &&
             <Menu.Item onClick={() => void run(() => window.api.unloadManagedSessionPages(item.id))}>释放网页内存</Menu.Item>}
-          <Menu.Item className="is-danger" onClick={() => onDeleteSession(item, trigger.current)}>删除对话…</Menu.Item>
+          <Menu.Item className="is-danger" onClick={() => onDeleteSession(item, trigger.current)}>{mac ? '删除工作区…' : '删除对话…'}</Menu.Item>
         </>}
       </Actions>
     </>}
@@ -141,39 +144,55 @@ export default function WorkspaceNavigation({ sessions, projects, activeId, them
   const dragOver = (event: DragEvent): void => {
     if (event.dataTransfer.types.includes('application/x-workspace-session')) { event.preventDefault(); event.dataTransfer.dropEffect = 'move' }
   }
-  const ungrouped = sessions.filter(item => !item.projectId || !projects.some(project => project.id === item.projectId))
+  const term = query.trim().toLowerCase()
+  const matches = (item: ManagedSessionSummary): boolean => !term || `${item.title} ${item.target}`.toLowerCase().includes(term)
+  const ungrouped = sessions.filter(item => matches(item) && (!item.projectId || !projects.some(project => project.id === item.projectId)))
+  const projectRows = projects.map(project => {
+    const all = project.name.toLowerCase().includes(term)
+    const chats = sessions.filter(item => item.projectId === project.id && (all || matches(item)))
+    return { project, chats, all }
+  }).filter(group => group.all || group.chats.length)
   return <div className="workspace-navigation">
+    {mac && <div className="mac-nav-tools">
+      <button type="button" disabled={creating} onClick={() => onNewChat(activeProject ?? null)}>
+        <MacIcon name="Plus" />新建工作区
+      </button>
+      <label><MacIcon name="Search" /><input type="search" value={query} placeholder="搜索项目和工作区" aria-label="搜索项目和工作区"
+        onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (event.key === 'Escape') setQuery('') }} /></label>
+    </div>}
     <div className="workspace-navigation__list">
+      {term && !projectRows.length && !ungrouped.length && <p className="mac-nav-empty" role="status">没有匹配的项目或工作区</p>}
       <div className="workspace-navigation__section-head">
         <h2>项目</h2>
         <button type="button" className="workspace-navigation__icon" aria-label="新建项目" title="新建项目"
           onClick={onNewProject}><Icon kind="plus" /></button>
       </div>
-      {projects.map(project => <section className="workspace-navigation__project" key={project.id} onDragOver={dragOver} onDrop={event => drop(event, project.id)}>
+      {projectRows.map(({ project, chats }) => <section className="workspace-navigation__project" key={project.id} onDragOver={dragOver} onDrop={event => drop(event, project.id)}>
         <div className="workspace-navigation__project-head">
           <button type="button" className="workspace-navigation__folder" title={project.directory ? `${project.name}\n${project.directory}` : `${project.name}\n默认目录`}
-            aria-expanded={!collapsed[project.id]} aria-controls={`workspace-project-${project.id}`}
+            aria-expanded={!!term || !collapsed[project.id]} aria-controls={`workspace-project-${project.id}`}
+            disabled={!!term}
             onClick={() => setCollapsed(current => ({ ...current, [project.id]: !current[project.id] }))}>
-            <Icon kind={collapsed[project.id] ? 'folder' : 'open'} /><span className="workspace-navigation__title">{project.name}</span>
+            <Icon kind={!term && collapsed[project.id] ? 'folder' : 'open'} /><span className="workspace-navigation__title">{project.name}</span>
           </button>
-          <button type="button" className="workspace-navigation__icon workspace-navigation__add" disabled={creating} aria-label={`在${project.name}中新建对话`} title="新建对话"
+          <button type="button" className="workspace-navigation__icon workspace-navigation__add" disabled={creating} aria-label={`在${project.name}中新建${mac ? '工作区' : '对话'}`} title={mac ? '新建工作区' : '新建对话'}
             onClick={() => { setCollapsed(current => ({ ...current, [project.id]: false })); onNewChat(project.id) }}><Icon kind="plus" /></button>
           <Actions label={`${project.name}的项目操作`} theme={theme}>
             {trigger => <>
-              <Menu.Item disabled={creating} onClick={() => onNewChat(project.id)}>新建对话</Menu.Item>
+              <Menu.Item disabled={creating} onClick={() => onNewChat(project.id)}>{mac ? '新建工作区' : '新建对话'}</Menu.Item>
               <Menu.Item onClick={() => onEditProject(project)}>编辑项目…</Menu.Item>
               <Menu.Item className="is-danger" onClick={() => onRemoveProject(project, trigger.current)}>移除项目…</Menu.Item>
             </>}
           </Actions>
         </div>
-        <div id={`workspace-project-${project.id}`} className="workspace-navigation__children" hidden={!!collapsed[project.id]}>
-          {sessions.filter(item => item.projectId === project.id).map(row)}
+        <div id={`workspace-project-${project.id}`} className="workspace-navigation__children" hidden={!term && !!collapsed[project.id]}>
+          {chats.map(row)}
         </div>
       </section>)}
       <section className="workspace-navigation__ungrouped" aria-labelledby="workspace-local-chats-heading" onDragOver={dragOver} onDrop={event => drop(event, null)}>
         <div className="workspace-navigation__section-head">
           <h2 id="workspace-local-chats-heading">本电脑</h2>
-          <button type="button" ref={newChatButton} className="workspace-navigation__icon" disabled={creating} aria-label="在本电脑中新建聊天" title="新建聊天"
+          <button type="button" ref={newChatButton} className="workspace-navigation__icon" disabled={creating} aria-label={mac ? '在本电脑中新建工作区' : '在本电脑中新建聊天'} title={mac ? '新建工作区' : '新建聊天'}
             onClick={() => onNewChat(null)}><Icon kind="plus" /></button>
         </div>
         {ungrouped.map(row)}

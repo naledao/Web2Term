@@ -48,6 +48,8 @@ interface Props {
   retrying: boolean
   error: string
   notice: string
+  conflict?: boolean
+  onMerge?(): void
   onChange(value: string): void
   onRestore(): void
   onSave(): void
@@ -61,7 +63,7 @@ interface Props {
 
 export default function TerminalNotesPanel({
   theme, notes, projectName, accountStatus, accountTrigger, panelRef, value, saving, importStaged, retrying,
-  error, notice, onChange, onRestore, onSave, onUpload, onImport, onSignIn, onRetrySync, onUnlink, onRefresh
+  error, notice, conflict, onMerge, onChange, onRestore, onSave, onUpload, onImport, onSignIn, onRetrySync, onUnlink, onRefresh
 }: Props): JSX.Element {
   const [preview, setPreview] = useState(false)
   const [unlinkTarget, setUnlinkTarget] = useState<TerminalNotes | null>(null)
@@ -131,14 +133,14 @@ export default function TerminalNotesPanel({
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
         event.preventDefault()
         event.stopPropagation()
-        if (!locked && dirty) onSave()
+        if (!locked && dirty && !conflict) onSave()
       }
     }}>
     <header className="terminal-notes__head">
       <span className="terminal-notes__symbol"><NoteIcon kind="document" /></span>
       <div className="terminal-notes__heading">
         <h2>补充说明</h2>
-        <p>保存后随系统提示词提供给 AI</p>
+        <p>{notes?.projectAttachment ? 'AI 处理本项目时可按需读取 Markdown 附件' : '保存后随系统提示词提供给 AI'}</p>
       </div>
       <Menu.Root modal={false}>
         <Menu.Trigger ref={accountTrigger} type="button" className="terminal-notes__button terminal-notes__account-trigger" disabled={locked}>
@@ -182,6 +184,11 @@ export default function TerminalNotesPanel({
       {scopeDetail ? <span className="terminal-notes__scope-detail" title={scopeDetail}>{scopeDetail}</span> : null}
     </div>
     {error ? <p className="terminal-notes__error" role="alert">{error}</p> : null}
+    {conflict && <details className="terminal-notes__conflict">
+      <summary>说明已有新版，查看已保存内容</summary>
+      <pre>{notes?.text || '（已清空）'}</pre>
+      <button type="button" className="terminal-notes__button" onClick={onMerge}>已核对新版，保留当前草稿</button>
+    </details>}
     <div className="terminal-notes__editor">
       <MDEditor
         key={notes ? terminalNotesOwnerKey(notes) : 'loading'}
@@ -207,7 +214,7 @@ export default function TerminalNotesPanel({
       </span>
       <div className="terminal-notes__actions">
         {dirty && editable ? <button type="button" className="terminal-notes__button terminal-notes__quiet" disabled={locked} onClick={onRestore}>撤销修改</button> : null}
-        <button type="button" className="terminal-notes__button terminal-notes__primary" disabled={locked || !dirty}
+        <button type="button" className="terminal-notes__button terminal-notes__primary" disabled={locked || !dirty || conflict}
           title="保存补充说明（Ctrl/Cmd+S）" onClick={onSave}>保存</button>
       </div>
     </div>

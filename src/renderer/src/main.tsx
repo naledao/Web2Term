@@ -4,6 +4,8 @@ import WorkspaceApp from './WorkspaceApp'
 import '@svar-ui/react-filemanager/all.css'
 import '@uiw/react-markdown-preview/markdown.css'
 import './assets/main.css'
+import './assets/mac-workspace.css'
+import './assets/mac-appearance.css'
 
 const container = document.getElementById('root')
 

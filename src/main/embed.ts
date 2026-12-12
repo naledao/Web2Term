@@ -465,6 +465,7 @@ export interface EmbedHandlers {
   onScheduledTask?(request: ScheduledToolCall): void
   onMailNotification?(request: MailNotificationCall): void
   onToolPromptRead?(request: ToolPromptReadCall): void
+  onProjectNotesRead?(request: ToolPromptReadCall): void
   onUserMessage(text: string, attachments: ConversationImageAttachmentInput[], focusTurnId?: string, imageSource?: 'provided' | 'page'): void
   onRawSent?(textLength: number): void
   /** Attachments the page sent, as an estimate of the context they take, in characters. */
@@ -2479,33 +2480,36 @@ export class ChatGptEmbed {
     this.handlers.onInterceptor(this.getInterceptorStatus())
   }
 
-  async sendFileResult(result: PreparedFileResult, token: string, current: () => boolean, signal: AbortSignal, messageId?: string): Promise<FileSendOutcome> {
+  async sendFileResult(result: Pick<PreparedFileResult, 'attachments' | 'text'>, token: string, current: () => boolean, signal: AbortSignal, messageId?: string,
+    projectNotes?: { conversationId: string; reviewToken?: string }): Promise<FileSendOutcome> {
     const contents = this.liveContents()
     const platform = fileReadingPlatform(this.platform.id)
     if (!contents || !platform) return 'no-composer'
     const dot = this.isDotPage()
     const submissionId = this.dotTerminalSubmissionId
     if (dot !== this.interceptorOnDot || (dot && (!submissionId || !messageId || !this.interceptor.enabled))) return 'cancelled'
-    const dotResult = dot && messageId
-      ? { path: new URL(contents.getURL()).pathname, epoch: this.computerPageEpoch, generation: this.taskPromptGeneration, messageId }
-      : undefined
+    const scope = dot || projectNotes ? { path: new URL(contents.getURL()).pathname, epoch: this.computerPageEpoch, generation: this.taskPromptGeneration,
+      ...(projectNotes?.reviewToken ? { reviewToken: projectNotes.reviewToken } : {}) } : undefined
+    const dotResult = dot && messageId && scope ? { ...scope, messageId, ...(projectNotes ? { projectNotes: true } : {}) } : undefined
     const guard = (): boolean => {
       if (!current() || contents.isDestroyed()) return false
       try {
         const url = new URL(contents.getURL())
+        if (projectNotes && scope && (!this.interceptor.promptInjectionEnabled || !this.interceptor.enabled || this.computerPageEpoch !== scope.epoch ||
+          this.taskPromptGeneration !== scope.generation || this.conversationIdAtPath(url.pathname) !== projectNotes.conversationId)) return false
         return url.origin === new URL(this.platform.homeUrl).origin && (!dotResult ||
           (url.pathname === dotResult.path && this.computerPageEpoch === dotResult.epoch &&
             this.taskPromptGeneration === dotResult.generation && this.dotTerminalSubmissionId === submissionId && this.interceptor.enabled))
       } catch { return false }
     }
     if (!guard()) return 'cancelled'
-    const usage = this.contextUsage?.begin(dotResult ? result.text : '', 'attachment', token, {
+    const usage = this.contextUsage?.begin(dotResult || projectNotes ? result.text : '', 'attachment', token, {
       images: result.attachments.filter(file => file.mimeType.startsWith('image/')).length,
       files: result.attachments.filter(file => !file.mimeType.startsWith('image/')).length,
       estimatedTokens: result.attachments.reduce((sum, file) => sum + estimateAttachmentTokens(file), 0) })
     let outcome: FileSendOutcome = 'unknown'
     try { outcome = await sendPageFiles(contents, platform.id, result.attachments, token, guard, signal,
-      dotResult ? { dotResult, caption: result.text } : undefined) }
+      dotResult ? { dotResult, caption: result.text } : projectNotes ? { projectNotes: scope, caption: result.text } : undefined) }
     finally { this.contextUsage?.finish(usage, outcome) }
     if (outcome === 'ok') this.noteAttachmentTraffic(result.attachments)
     return outcome
@@ -2805,7 +2809,7 @@ export class ChatGptEmbed {
           payload.taskPromptGeneration !== this.taskPromptGeneration) return
         const chatEvent = ['user-message', 'assistant-message', 'assistant-history-markdown', 'question-cleared', 'dot-send-failed', 'focus-ui-click'].includes(payload.event)
         if (!chatEvent) {
-          const taskEvents = ['command', 'read-files', 'task-finished', 'question', 'tool-prompt-read', 'scheduled-task', 'mail-notification',
+          const taskEvents = ['command', 'read-files', 'task-finished', 'question', 'tool-prompt-read', 'project-notes-read', 'scheduled-task', 'mail-notification',
             'focus-review-reply', 'computer-request', 'dot-reply-settled']
           if (!this.interceptor.enabled || !['injected', 'sent', 'sent-raw', ...taskEvents].includes(payload.event)) return
           if (taskEvents.includes(payload.event) &&
@@ -2930,7 +2934,7 @@ export class ChatGptEmbed {
             typeof file.mimeType === 'string' && file.mimeType.length <= 160 && Number.isSafeInteger(file.sizeBytes) && file.sizeBytes > 0) : []
           const scheduledRunId = typeof payload.scheduledRunId === 'string' && payload.scheduledRunId.length <= 128 ? payload.scheduledRunId : undefined
           const userSkills = payload.userSkills !== undefined && validFocusToolSkills(payload.userSkills) ? [...payload.userSkills] : undefined
-          const reviewToken = typeof payload.reviewToken === 'string' && /^W2T_REVIEW_[0-9a-f]{32}$/.test(payload.reviewToken) ? payload.reviewToken : undefined
+          const reviewToken = typeof payload.reviewToken === 'string' && /^W2T_(?:REVIEW|RULES)_[0-9a-f]{32}$/.test(payload.reviewToken) ? payload.reviewToken : undefined
           const turnId = this.handlers.onUserStarted?.(text, files, editToken, submission, scheduledRunId, userSkills, ...(reviewToken ? [reviewToken] : []))
           if (editToken && !turnId) break
           this.reviewSubmissionToken = reviewToken
@@ -3304,6 +3308,7 @@ export class ChatGptEmbed {
           pageEpoch: this.computerPageEpoch, sourceSubmissionId: payload.sourceSubmissionId })
         break
       }
+      case 'project-notes-read':
       case 'tool-prompt-read': {
         if (payload.live !== true || payload.taskPromptGeneration !== this.taskPromptGeneration ||
           typeof payload.sourceSubmissionId !== 'string' || !this.userSubmissions.has(payload.sourceSubmissionId) ||
@@ -3315,7 +3320,8 @@ export class ChatGptEmbed {
         const conversationId = this.conversationIdAtPath(url.pathname)
         if (url.origin !== new URL(this.platform.homeUrl).origin || !conversationId || payload.pagePath !== url.pathname) break
         this.contextUsage?.confirmed(payload.rawJson, 'tool-request', payload.messageId, payload.messageId)
-        this.handlers.onToolPromptRead?.({ messageId: payload.messageId, rawJson: payload.rawJson, conversationId,
+        const receive = payload.event === 'project-notes-read' ? this.handlers.onProjectNotesRead : this.handlers.onToolPromptRead
+        receive?.({ messageId: payload.messageId, rawJson: payload.rawJson, conversationId,
           pageEpoch: this.computerPageEpoch, sourceSubmissionId: payload.sourceSubmissionId })
         break
       }

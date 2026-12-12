@@ -32,5 +32,6 @@ module.exports = async function verifyPackageResources(context) {
     const source = readFileSync(join(__dirname, 'notification-wood-drop.wav'))
     if (!sound.equals(source)) throw new Error('Packaged notification sound is missing or corrupt.')
   }
+  if (platform === 'darwin') require('./embed-sparkle.cjs')(resources, arch)
   await verifyWindowsHelper(context)
 }

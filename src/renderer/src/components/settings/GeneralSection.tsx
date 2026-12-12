@@ -5,6 +5,8 @@ import type { AvatarEditorRef } from 'react-avatar-editor'
 import { CHAT_PLATFORMS } from '@shared/platforms'
 import { focusPlatformLabels } from '@shared/focus-chat'
 import type { AppSettingsPatch } from '@shared/types'
+import { defaultPalette } from '@shared/mac-appearance'
+import { PaletteChoices } from '../MacAppearancePicker'
 import SettingsIcon from './SettingsIcon'
 import SettingsRow, { SettingsGroup, settingsError, useSettingsActivity } from './SettingsRow'
 import type { SectionProps } from './SettingsRow'
@@ -23,6 +25,7 @@ export default function GeneralSection({ settings, save, report }: SectionProps)
   const fileInput = useRef<HTMLInputElement>(null)
   const disabled = pending !== null || readingAvatar
   const view = { ...settings, ...editing }
+  const appearance = view.macAppearance
   useSettingsActivity(report, !!avatar, disabled)
   useEffect(() => {
     if (!saved) return
@@ -68,12 +71,26 @@ export default function GeneralSection({ settings, save, report }: SectionProps)
 
   return <>
     <SettingsGroup title="外观">
-      <SettingsRow title="界面主题" target="theme" description="切换后立即生效。" status={status('theme')}>
+      {appearance ? <>
+        <SettingsRow title="界面主题" target="theme" status={status('theme')}>
+          <PaletteChoices value={appearance.palette === 'system' ? defaultPalette(view.theme) : appearance.palette}
+            disabled={disabled} onChange={palette => void persist('theme', { macAppearance: { ...appearance, palette } })} />
+        </SettingsRow>
+        <SettingsRow title="跟随系统外观" htmlFor="mac-system" description="浅色 Mist，深色 Orbit">
+          <input id="mac-system" type="checkbox" role="switch" disabled={disabled} checked={appearance.palette === 'system'}
+            onChange={event => void persist('theme', { macAppearance: { ...appearance, palette: event.target.checked ? 'system' : defaultPalette(view.theme) } })} />
+        </SettingsRow>
+        {(['reduceTransparency', 'largeText'] as const).map(key => <SettingsRow key={key} htmlFor={`mac-${key}`}
+          title={key === 'reduceTransparency' ? '降低透明度' : '放大对话和终端文字'}>
+          <input id={`mac-${key}`} type="checkbox" role="switch" disabled={disabled} checked={appearance[key]}
+            onChange={event => void persist('theme', { macAppearance: { ...appearance, [key]: event.target.checked } })} />
+        </SettingsRow>)}
+      </> : <SettingsRow title="界面主题" target="theme" description="切换后立即生效。" status={status('theme')}>
         <div className="preferences-segment" role="group" aria-label="界面主题">
           <button type="button" disabled={disabled} aria-pressed={view.theme === 'light'} onClick={() => void persist('theme', { theme: 'light' })}><SettingsIcon name="light" />浅色</button>
           <button type="button" disabled={disabled} aria-pressed={view.theme === 'dark'} onClick={() => void persist('theme', { theme: 'dark' })}><SettingsIcon name="dark" />深色</button>
         </div>
-      </SettingsRow>
+      </SettingsRow>}
       <SettingsRow title="对话头像" target="avatar" description="显示在本机的对话中。" status={status('avatar')}>
         {settings.userAvatarDataUrl ? <img className="preferences-avatar" src={settings.userAvatarDataUrl} alt="当前本机对话头像" />
           : <span className="preferences-avatar preferences-avatar--empty"><SettingsIcon name="account" /></span>}

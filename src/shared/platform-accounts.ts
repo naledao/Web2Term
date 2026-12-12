@@ -11,6 +11,7 @@ export const ACCOUNT_PLATFORM_IDS = Object.keys(ACCOUNT_PLATFORMS) as AccountPla
 export const DEFAULT_PLATFORM_ACCOUNT_ID = 'default'
 
 export interface PlatformAccount {
+  cleanupPending?: boolean
   id: string
   label: string
   hasQuota: boolean
@@ -32,7 +33,7 @@ export function nextAvailablePlatformAccount(
   const start = accounts.findIndex(account => account.id === currentAccountId)
   for (let offset = 1; offset <= accounts.length; offset++) {
     const candidate = accounts[(start >= 0 ? start + offset : offset - 1) % accounts.length]
-    if (candidate.id !== currentAccountId && accountHasQuota(candidate)) return candidate
+    if (candidate.id !== currentAccountId && !candidate.cleanupPending && accountHasQuota(candidate)) return candidate
   }
   return null
 }

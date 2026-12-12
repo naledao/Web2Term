@@ -36,6 +36,7 @@ const SqlViewer = lazy(() => import('./SqlViewer'))
 const SqlEditor = lazy(() => import('./SqlEditor'))
 
 interface MysqlDialogProps {
+  mac: boolean
   open: boolean
   theme: AppTheme
   onClose: () => void
@@ -320,7 +321,7 @@ function CellEditor({ edit, column, onChange, onCommit, onCancel }: CellEditorPr
  * Saving is the whole feature for now. Connecting, browsing tables and running SQL come
  * later; nothing here pretends to have tested the connection.
  */
-export default function MysqlDialog({ open, theme, onClose }: MysqlDialogProps): ReactElement | null {
+export default function MysqlDialog({ open, theme, onClose, mac }: MysqlDialogProps): ReactElement | null {
   const api = useToolApi()
   const { visible, active } = useToolSurface()
   const [loading, setLoading] = useState(false)
@@ -1440,7 +1441,7 @@ export default function MysqlDialog({ open, theme, onClose }: MysqlDialogProps):
                                 />
                               </th>
                               {activeTab.data.columns.map((column, columnIndex) => (
-                                <th key={column} scope="col">
+                                <th key={mac ? columnIndex : column} scope="col">
                                   <Tooltip.Root>
                                     <Tooltip.Trigger render={<span tabIndex={0} className="mysql-page__column-trigger" />}>
                                       {column}

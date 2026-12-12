@@ -76,13 +76,13 @@ export default function PlatformAccountPicker({ platformId, accounts, accountId,
                   return (
                     <li key={account.id}>
                       <button type="button" className="focus-chat__account-select" aria-current={isCurrent ? 'true' : undefined}
-                        disabled={!!block || pending || isCurrent}
+                        disabled={!!block || pending || isCurrent || account.cleanupPending}
                         onClick={() => void run(() => onSelect(account.id), { close: true, clearLabel: true })}>
-                        <span>{account.label}</span>
+                        <span>{account.label}{account.cleanupPending ? '（清理未完成）' : ''}</span>
                         {isCurrent ? <span className="focus-chat__account-current">当前账号</span> : null}
                       </button>
                       <button type="button" className={'focus-chat__account-quota-btn' + (hasQuota ? ' is-available' : ' is-exhausted')}
-                        aria-pressed={hasQuota} disabled={pending}
+                        aria-pressed={hasQuota} disabled={pending || account.cleanupPending}
                         title={hasQuota ? `点击将「${account.label}」标为无额度` : `点击将「${account.label}」标为有额度`}
                         aria-label={hasQuota ? `将账号 ${account.label} 标为无额度` : `将账号 ${account.label} 标为有额度`}
                         onClick={() => void run(() => onSetQuota(account.id, !hasQuota))}>
@@ -93,7 +93,7 @@ export default function PlatformAccountPicker({ platformId, accounts, accountId,
                           aria-label={`删除账号 ${account.label}`} aria-expanded={confirming}
                           title={`删除账号 ${account.label}`} disabled={!!block || pending}
                           onClick={() => { setError(''); setConfirmDeleteId(id => id === account.id ? null : account.id) }}>
-                          删除
+                          {account.cleanupPending ? '重试删除' : '删除'}
                         </button>
                       ) : null}
                     </li>

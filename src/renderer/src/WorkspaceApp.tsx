@@ -1,4 +1,6 @@
 import AppPopover from './components/AppPopover'
+import { requestUpdateInstall } from './update-drafts'
+import { clearImportedDrafts, macNoteDrafts } from './mac-note-drafts'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactElement } from 'react'
 import type { AppInfo, AppSettings, AppSettingsPatch, ManagedSessionSummary, SshTransferTask, UpdateStatus, WorkspaceState, WorkspaceProject } from '../../shared/types'
@@ -18,6 +20,10 @@ import LoginDialog, { LogoutDialog } from './components/account/LoginDialog'
 import { useBackendAccount } from './components/account/useBackendAccount'
 import SettingsDialog from './components/settings/SettingsDialog'
 import type { SettingsSection } from './components/settings/SettingsRow'
+import { defaultPalette } from '@shared/mac-appearance'
+import MacAppearancePicker from './components/MacAppearancePicker'
+import type { MacLayout } from './components/MacAppearancePicker'
+import MacIcon from './components/MacIcon'
 import './assets/workspace-empty.css'
 import './assets/workspace-brand.css'
 import './assets/workspace-updates.css'
@@ -111,6 +117,16 @@ export default function WorkspaceApp(): ReactElement {
   const [loginRequest, setLoginRequest] = useState<{ origin: LoginOrigin; trigger: HTMLElement | null; email?: string } | null>(null)
   const [logoutRequest, setLogoutRequest] = useState<{ origin: 'workspace' | 'settings'; trigger: HTMLElement | null } | null>(null)
   const theme = settings?.theme ?? 'light'
+  const appearance = settings?.macAppearance
+  useEffect(() => appearance ? window.api.onTerminalNotesAccountChanged(clearImportedDrafts) : undefined, [!!appearance])
+  const palette = appearance?.palette === 'system' ? defaultPalette(theme) : appearance?.palette
+  const [appearanceOpen, setAppearanceOpen] = useState<'layout' | 'palette' | null>(null)
+  const [layouts, setLayouts] = useState<Record<string, MacLayout>>({})
+  const layout = workspace.sessionId ? layouts[workspace.sessionId] ?? 'split' : 'split'
+  const selectLayout = (next: MacLayout): void => {
+    const id = workspace.sessionId
+    if (id) setLayouts(previous => ({ ...previous, [id]: next }))
+  }
 
   const refreshSettings = useCallback((): void => {
     const request = settingsQueue.current.then(async () => {
@@ -131,6 +147,7 @@ export default function WorkspaceApp(): ReactElement {
     return request
   }, [])
   useEffect(refreshSettings, [refreshSettings, auth?.status, auth?.backendUrl, auth?.expiresAt])
+  useEffect(() => window.api.onMacAppearanceChanged(refreshSettings), [refreshSettings])
 
   const openSettings = useCallback((section?: SettingsSection, trigger?: HTMLElement | null): void => {
     window.api.setEmbedVisible(false)
@@ -161,7 +178,7 @@ export default function WorkspaceApp(): ReactElement {
   const [updateNotice, setUpdateNotice] = useState<{ version: string } | null>(null)
   const updateNoticeAnchor = useRef<HTMLSpanElement>(null)
   const [updateDownloading, setUpdateDownloading] = useState(false)
-  const [updateLive, setUpdateLive] = useState<{ phase: UpdateStatus['phase']; percent: number }>({ phase: 'idle', percent: 0 })
+  const [updateLive, setUpdateLive] = useState<UpdateStatus>({ phase: 'idle', percent: 0, version: '', message: '' })
   const navigationRef = useRef<HTMLElement>(null)
   const newSessionButton = useRef<HTMLButtonElement>(null)
   const web2termDeviceDialogTrigger = useRef<HTMLButtonElement | null>(null)
@@ -247,15 +264,17 @@ export default function WorkspaceApp(): ReactElement {
 
 
   useEffect(() => {
+    let pushed = false
     const notice = (status: UpdateStatus): void => {
-      setUpdateLive({ phase: status.phase, percent: status.percent })
+      setUpdateLive(status)
+      if (status.mac && status.phase === 'idle') setUpdateNotice(null)
       if (status.phase !== 'available' || !status.version) return
       if (noticedVersion.current === status.version) return
       noticedVersion.current = status.version
       setUpdateNotice({ version: status.version })
     }
-    void window.api.getUpdateStatus().then(notice)
-    const off = window.api.onUpdateChanged(notice)
+    const off = window.api.onUpdateChanged(status => { pushed = true; notice(status) })
+    void window.api.getUpdateStatus().then(status => { if (!pushed) notice(status) })
     return off
   }, [])
 
@@ -304,7 +323,7 @@ export default function WorkspaceApp(): ReactElement {
     // For SSH the main process opens the connect dialog for us (createSession passes
     // openSshDialog = kind === 'ssh'), so there is nothing else to do here.
     try {
-      if (!await window.api.createManagedSession(kind, newSessionProjectId)) throw new Error('无法创建对话，请重试。')
+      if (!await window.api.createManagedSession(kind, newSessionProjectId)) throw new Error(appearance ? '无法创建工作区，请重试。' : '无法创建对话，请重试。')
       setNewSessionOpen(false)
     } catch (cause) {
       setNavigationError(cause instanceof Error ? cause.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') : '创建对话失败，请重试。')
@@ -364,12 +383,24 @@ export default function WorkspaceApp(): ReactElement {
     finally { setProjectBusy(false) }
   }
 
+  const removalKey = appearance && pendingProjectDelete ? JSON.stringify(['project', pendingProjectDelete.id]) : ''
+  const orphanDraft = removalKey && !sessions.some(item => item.projectId === pendingProjectDelete?.id)
+    ? macNoteDrafts.get(removalKey) : undefined
   const removeProject = async (): Promise<void> => {
     if (!pendingProjectDelete || projectBusy) return
+    if (removalKey && macNoteDrafts.get(removalKey) !== orphanDraft) {
+      setNavigationError('该项目有未保存的补充说明，请先保存或撤销草稿。')
+      return
+    }
     setProjectBusy(true)
     setNavigationError('')
-    try { await window.api.removeWorkspaceProject(pendingProjectDelete.id); setPendingProjectDelete(null) }
-    catch { setNavigationError('移除项目失败，请重试。') }
+    try {
+      if (orphanDraft?.text) await navigator.clipboard.writeText(orphanDraft.text)
+      if (removalKey && macNoteDrafts.get(removalKey) !== orphanDraft) throw new Error('草稿已变化，请重新确认。')
+      const removed = await window.api.removeWorkspaceProject(pendingProjectDelete.id)
+      if (removed && orphanDraft && macNoteDrafts.get(removalKey) === orphanDraft) macNoteDrafts.delete(removalKey)
+      setPendingProjectDelete(null)
+    } catch (cause) { setNavigationError(appearance && cause instanceof Error ? cause.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') : '移除项目失败，请重试。') }
     finally { setProjectBusy(false) }
   }
 
@@ -383,14 +414,14 @@ export default function WorkspaceApp(): ReactElement {
     }
   }
 
-  const installUpdate = (): void => {
-    void window.api.installUpdate()
-  }
+  const updateFailed = updateLive.mac && updateLive.phase === 'error'
+  const installing = updateLive.phase === 'installing'
 
   // Sidebar confirmations and the corner update notice leave the chat and tool windows usable.
-  const workspaceModalOpen = transfersOpen || newSessionOpen || web2termDeviceDialogOpen
+  const otherModalOpen = transfersOpen || newSessionOpen || web2termDeviceDialogOpen
     || projectEditor !== null || movingSession !== null || releaseNotesOpen || feedbackOpen
     || settingsOpen || loginRequest !== null || logoutRequest !== null || accountMenuOpen
+  const workspaceModalOpen = otherModalOpen || appearanceOpen !== null
   const newSessionProject = projects.find(project => project.id === newSessionProjectId)
   const activeSession = sessions.find(item => item.id === workspace.sessionId)
   const activeProject = projects.find(project => project.id === activeSession?.projectId)
@@ -410,24 +441,53 @@ export default function WorkspaceApp(): ReactElement {
     onOpenSettings={section => { setLoginRequest(null); openSettings(section, loginRequest.trigger) }} /> : null
   const logoutDialog = logoutRequest ? <LogoutDialog container={workspaceRoot}
     returnFocus={() => dialogReturn(logoutRequest)} onClose={() => setLogoutRequest(null)} /> : null
+  const transferControls = <>
+    <button type="button" className="workspace__transfer-button" onClick={() => setTransfersOpen(true)}
+      title="查看所有会话的上传和下载任务">
+      {activeTransfers.length > 0 ? <span className="dot dot--busy" /> : !appearance && <span className="dot" />}
+      <span className="workspace__transfer-title">传输任务</span>
+      {(!appearance || transfers.length > 0) && <span className="workspace__transfer-summary">
+        {activeTransfers.length > 0
+          ? `${activeTransfers.length} 个进行中${activeTotal > 0 ? ` · ${activePercent}%` : ''}`
+          : transfers.length > 0 ? `${transfers.length} 个任务` : '暂无任务'}
+      </span>}
+    </button>
+    {appVersion ? <span className="workspace__version" title="应用版本号">v{appVersion}</span> : null}
+  </>
 
   return (
     <ToolWindowsProvider sessionIds={sessions.map((item) => item.id)}>
-    <div ref={workspaceRoot} className={'workspace workspace--titlebar' + (navCollapsed ? ' workspace--nav-collapsed' : '')} data-theme={theme} style={{ '--nav-width': `${navWidth}px` } as CSSProperties}>
+    <div ref={workspaceRoot} className={'workspace workspace--titlebar' + (navCollapsed ? ' workspace--nav-collapsed' : '')}
+      data-theme={theme} data-palette={palette} data-layout={appearance ? layout : undefined}
+      data-solid={appearance?.reduceTransparency || undefined} data-large-text={appearance?.largeText || undefined}
+      style={{ '--nav-width': `${navWidth}px` } as CSSProperties}>
       <header className="workspace__titlebar">
         <div className="workspace__titlebar-content">
-          <span className="workspace__window-title"><img src={brandIcon} alt="" aria-hidden="true" />Web2Term</span>
-          {isAdmin ? <button type="button" className="workspace__release-notes-button workspace__admin-button" disabled={adminOpening}
+          <span className="workspace__window-title">
+            {appearance ? <span className="mac-brand-tile" aria-hidden="true" /> : <img src={brandIcon} alt="" aria-hidden="true" />}
+            {appearance ? <span className="workspace__brand-wordmark"><Web2termWordmark key={palette} /></span> : 'Web2Term'}
+          </span>
+          {appearance && <button type="button" className="mac-nav-toggle" title={navCollapsed ? '展开侧栏' : '收起侧栏'}
+            aria-label="项目侧栏" aria-expanded={!navCollapsed} onClick={() => setNavCollapsed(value => !value)}><MacIcon name="PanelLeft" /></button>}
+          {appearance && <>
+            {activeProject && <span className="mac-project-name" title={activeProject.name}>{activeProject.name}</span>}
+            <strong className="mac-session-title" title={activeSession?.title}>{activeSession?.title}</strong>
+          </>}
+          {isAdmin && !appearance ? <button type="button" className="workspace__release-notes-button workspace__admin-button" disabled={adminOpening}
             title="打开管理后台" onClick={() => void openAdmin()}>管理后台</button> : null}
-          <Feedback open={feedbackOpen} auth={auth} accountError={authError} onRetryAuth={refreshAuth}
+          <Feedback mac={!!appearance} open={feedbackOpen} auth={auth} accountError={authError} onRetryAuth={refreshAuth}
             onOpenSettings={section => { setFeedbackOpen(false); openSettings(section) }}
             onOpen={() => { window.api.setEmbedVisible(false); setReleaseNotesOpen(false); setFeedbackOpen(true) }} onClose={() => setFeedbackOpen(false)} />
-          <ReleaseNotes open={releaseNotesOpen} theme={theme} appVersion={appVersion}
+          <ReleaseNotes mac={!!appearance} open={releaseNotesOpen} theme={theme} appVersion={appVersion}
             onOpen={openReleaseNotes} onClose={() => setReleaseNotesOpen(false)} />
+          {appearance && <MacAppearancePicker appearance={appearance} theme={theme} container={workspaceRoot}
+            layout={layout} session={!!workspace.sessionId} onLayout={selectLayout} open={appearanceOpen} blocked={otherModalOpen}
+            onOpen={open => { if (open) window.api.setEmbedVisible(false); setAppearanceOpen(open) }}
+            onSettings={trigger => openSettings('general', trigger)} save={saveSettings} />}
         </div>
       </header>
       <nav ref={navigationRef} className="workspace__nav">
-        <div className="workspace__brand">
+        {!appearance && <div className="workspace__brand">
           <span className="workspace__brand-mark" aria-hidden="true"><img src={brandIcon} alt="" /></span>
           <span className="workspace__brand-text workspace__brand-wordmark"><Web2termWordmark /></span>
           <button
@@ -439,8 +499,8 @@ export default function WorkspaceApp(): ReactElement {
           >
             {navCollapsed ? '»' : '«'}
           </button>
-        </div>
-        <WorkspaceNavigation sessions={sessions} projects={projects} activeId={workspace.sessionId} theme={theme} creating={creating}
+        </div>}
+        <WorkspaceNavigation sessions={sessions} projects={projects} activeId={workspace.sessionId} theme={theme} creating={creating} mac={!!appearance}
           newChatButton={newSessionButton} status={navigationError}
           onNewChat={requestNewChat} onNewProject={() => editProject(null)} onEditProject={editProject}
           onRemoveProject={(project, anchor) => { removeProjectTrigger.current = anchor; setNavigationError(''); setPendingProjectDelete(project) }}
@@ -468,6 +528,9 @@ export default function WorkspaceApp(): ReactElement {
             sessionKind={activeSession?.kind}
             project={activeProject}
             theme={theme}
+            macLayout={appearance ? layout : undefined}
+            macFooter={appearance && transferControls}
+            onLayout={selectLayout}
             settings={settings}
             accountStatus={auth?.status ?? null}
             onOpenSettings={trigger => openSettings(undefined, trigger)}
@@ -483,11 +546,12 @@ export default function WorkspaceApp(): ReactElement {
             platformId={activeSession?.platformId}
           />
         ) : <div className="workspace-empty-state" role="region" aria-label="空白工作区">
-          <img className="workspace-empty-state__mark" src={brandIcon} alt="" aria-hidden="true" />
-          <h1>暂无对话</h1>
-          <p>新建聊天，或在项目中开始一个对话。</p>
+          {appearance ? <span className="workspace-empty-state__mark mac-brand" aria-hidden="true" /> :
+            <img className="workspace-empty-state__mark" src={brandIcon} alt="" aria-hidden="true" />}
+          <h1>{appearance ? '暂无工作区' : '暂无对话'}</h1>
+          {!appearance && <p>新建聊天，或在项目中开始一个对话。</p>}
           <div className="workspace-empty-state__actions">
-            <button type="button" disabled={creating} onClick={() => requestNewChat(null)}>新建聊天</button>
+            <button type="button" disabled={creating} onClick={() => requestNewChat(null)}>{appearance ? '新建工作区' : '新建聊天'}</button>
             <button type="button" onClick={() => editProject(null)}>新建项目</button>
           </div>
           {auth && auth.status !== 'signed-in' ? <button type="button" className="workspace-empty-state__login"
@@ -495,25 +559,7 @@ export default function WorkspaceApp(): ReactElement {
         </div>}
       </section>
 
-      <footer className="workspace__transferbar">
-        <button
-          type="button"
-          className="workspace__transfer-button"
-          onClick={() => setTransfersOpen(true)}
-          title="查看所有会话的上传和下载任务"
-        >
-          <span className={activeTransfers.length > 0 ? 'dot dot--busy' : 'dot'} />
-          <span className="workspace__transfer-title">传输任务</span>
-          <span className="workspace__transfer-summary">
-            {activeTransfers.length > 0
-              ? `${activeTransfers.length} 个进行中${activeTotal > 0 ? ` · ${activePercent}%` : ''}`
-              : transfers.length > 0
-                ? `${transfers.length} 个任务`
-                : '暂无任务'}
-          </span>
-        </button>
-        {appVersion ? <span className="workspace__version" title="应用版本号">v{appVersion}</span> : null}
-      </footer>
+      {(!appearance || !workspace.sessionId) && <footer className="workspace__transferbar">{transferControls}</footer>}
 
       {transfersOpen ? (
         <AppPopover
@@ -587,7 +633,7 @@ export default function WorkspaceApp(): ReactElement {
         }} /> : null}
       {movingSession ? <AppPopover className="modal workspace-project-dialog" aria-labelledby="workspace-move-heading" onClose={() => setMovingSession(null)} busy={projectBusy}>
         <form className="workspace-project-dialog__box" onSubmit={event => { event.preventDefault(); void moveSession() }}>
-          <div className="workspace-project-dialog__heading"><h2 id="workspace-move-heading">移动对话</h2>
+          <div className="workspace-project-dialog__heading"><h2 id="workspace-move-heading">{appearance ? '移动工作区' : '移动对话'}</h2>
             <button type="button" disabled={projectBusy} aria-label="关闭" onClick={() => setMovingSession(null)}>×</button></div>
           <label>归属项目<select autoFocus value={moveTarget} disabled={projectBusy} onChange={event => setMoveTarget(event.target.value)}>
             <option value="">本电脑（无项目）</option>{projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
@@ -599,11 +645,12 @@ export default function WorkspaceApp(): ReactElement {
       </AppPopover> : null}
       <ConfirmDialog open={pendingProjectDelete !== null} title={`移除项目“${pendingProjectDelete?.name ?? ''}”？`}
         anchor={removeProjectTrigger.current} containerRef={navigationRef}
-        description={navigationError || '项目中的对话会保留，并移到“本电脑”列表。'} icon="!" busy={projectBusy} confirmLabel="移除项目"
+        description={navigationError || (orphanDraft?.text ? '项目中还有未保存的说明。移除前将把草稿复制到剪贴板。' : appearance ? '项目中的工作区会保留，并移到“本电脑”列表。' : '项目中的对话会保留，并移到“本电脑”列表。')}
+        icon="!" busy={projectBusy} confirmLabel={orphanDraft?.text ? '复制草稿并移除' : '移除项目'}
         onCancel={() => setPendingProjectDelete(null)} onConfirm={() => void removeProject()} />
 
       {newSessionOpen ? (
-        <NewSessionPopover project={newSessionProject} anchor={newSessionTrigger.current} busy={creating} error={navigationError}
+        <NewSessionPopover mac={!!appearance} project={newSessionProject} anchor={newSessionTrigger.current} busy={creating} error={navigationError}
           onClose={closeNewSessionDialog} onCreate={kind => void createManagedSession(kind)}
           onWeb2term={trigger => openWeb2termDeviceDialog(trigger, { projectId: newSessionProjectId })} />
       ) : null}
@@ -627,17 +674,21 @@ export default function WorkspaceApp(): ReactElement {
       {logoutRequest?.origin === 'workspace' ? logoutDialog : null}
       <span ref={updateNoticeAnchor} className="workspace__update-anchor" aria-hidden="true" />
       <ConfirmDialog
-        open={updateNotice !== null}
+        open={updateNotice !== null && !(updateLive.mac && (settingsOpen || updateLive.phase === 'checking'))}
         anchor={updateNoticeAnchor.current}
-        title={updateLive.phase === 'downloaded' ? `新版本 v${updateNotice?.version ?? ''} 已下载` : `发现新版本 v${updateNotice?.version ?? ''}`}
-        description={updateLive.phase === 'downloading' ? `正在下载更新… ${updateLive.percent}%` : updateLive.phase === 'downloaded' ? '下载完成，点击“重启并安装”即可升级，不会丢失当前会话。' : '新版本已可下载。下载完成后重启即可安装，不会打断当前任务。'}
+        title={updateFailed ? '更新未完成' : installing ? '正在安装' : updateLive.phase === 'downloaded' ? `新版本 v${updateNotice?.version ?? ''} 已下载` : `发现新版本 v${updateNotice?.version ?? ''}`}
+        description={updateFailed || installing || (updateLive.mac && !updateLive.currentBuild) ? updateLive.message : updateLive.phase === 'downloading' ? `正在下载更新… ${updateLive.percent}%` : updateLive.phase === 'downloaded' ? '重启前请保存正在编辑的内容。' : '下载完成后可自行决定重启时间。'}
         icon="⬆"
-        confirmLabel={updateLive.phase === 'downloaded' ? '重启并安装' : updateLive.phase === 'downloading' ? '下载中…' : '下载更新'}
+        confirmLabel={updateFailed ? '更新与诊断' : updateLive.phase === 'downloaded' ? '重启并安装' : updateLive.phase === 'downloading' ? '下载中…' : '下载更新'}
         cancelLabel="稍后"
-        busy={updateDownloading || updateLive.phase === 'downloading'}
+        busy={updateDownloading || updateLive.phase === 'downloading' || installing}
         dismissOnBackdrop={false}
         dismissOnEscape={false}
-        onConfirm={() => { if (updateLive.phase === 'downloaded') installUpdate(); else void downloadUpdate() }}
+        onConfirm={() => {
+          if (updateFailed) { setUpdateNotice(null); openSettings('updates') }
+          else if (updateLive.phase === 'downloaded') void requestUpdateInstall()
+          else void downloadUpdate()
+        }}
         onCancel={() => setUpdateNotice(null)}
       />
       <ConfirmDialog
@@ -652,7 +703,7 @@ export default function WorkspaceApp(): ReactElement {
         onCancel={() => setPendingDelete(null)}
         onConfirm={() => { if (pendingDelete) void deleteSession(pendingDelete) }}
       />
-      <ToolWindowsHost sessionId={workspace.sessionId} theme={theme} blocked={workspaceModalOpen} />
+      <ToolWindowsHost sessionId={workspace.sessionId} theme={theme} blocked={workspaceModalOpen} mac={!!appearance} />
     </div>
     </ToolWindowsProvider>
   )

@@ -48,6 +48,15 @@ test('first launch uses the application default without creating a database', ()
   assert.deepEqual(f.calls, [])
 })
 
+test('the macOS splash follows the OS only for the saved system palette', () => {
+  const system = fixture({ value: 'system' })
+  assert.equal(system.read('/profile/conversations.db', 'dark'), 'dark')
+  assert.deepEqual(system.calls.slice(2), [['get', 'mac.palette'], ['close']])
+  const fixed = fixture({ value: 'dark' })
+  assert.equal(fixed.read('/profile/conversations.db', 'light'), 'dark')
+  assert.deepEqual(fixed.calls.slice(2), [['get', 'mac.palette'], ['get', 'theme'], ['close']])
+})
+
 test('a failed bootstrap read leaves database error reporting to normal startup and closes any open connection', () => {
   for (const failure of ['open', 'query']) {
     const f = fixture({ failure })

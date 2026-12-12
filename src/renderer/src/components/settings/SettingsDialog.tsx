@@ -12,6 +12,7 @@ import Web2termDevicesSettings from '../Web2termDevicesSettings'
 import QqMailSettings from '../QqMailSettings'
 import SettingsIcon from './SettingsIcon'
 import { searchSettings } from './settings-search'
+import { useUpdateDraft } from '../../update-drafts'
 import type { SettingsSearchResult } from './settings-search'
 import type { SettingsActivity, SettingsSave, SettingsSection } from './SettingsRow'
 import './SettingsDialog.css'
@@ -73,9 +74,11 @@ export default function SettingsDialog({ container, returnFocus, section, onSele
   const [confirmAction, setConfirmAction] = useState<{ after?: () => void } | null>(null)
   const busy = Object.values(activity).some(state => state.busy)
   const dirtyPages = unsavedSections(activity)
+  useUpdateDraft(dirtyPages.length > 0)
   const ready = !!settings && !loadError
   const searching = !!query.trim()
-  const results = useMemo(() => searchSettings(query, sections, canDownloadPortableZip), [query, canDownloadPortableZip])
+  const macAppearance = !!settings?.macAppearance
+  const results = useMemo(() => searchSettings(query, sections, canDownloadPortableZip, macAppearance), [query, canDownloadPortableZip, macAppearance])
   const reporters = useMemo(() => Object.fromEntries(sections.map(({ id }) => [id, (next: SettingsActivity) => {
     setActivity(previous => {
       const before = previous[id] ?? emptyActivity
@@ -151,7 +154,7 @@ export default function SettingsDialog({ container, returnFocus, section, onSele
       case 'proxy': return <ProxySection {...props} taskRunning={sessions.some(session => session.taskRunning)} />
       case 'loginImport': return <LoginImportSection report={reporters.loginImport} session={activeSession} />
       case 'mail': return <QqMailSettings report={reporters.mail} />
-      case 'updates': return <UpdatesSection version={version} report={reporters.updates} canDownloadPortableZip={canDownloadPortableZip}
+      case 'updates': return <UpdatesSection mac={macAppearance} version={version} report={reporters.updates} canDownloadPortableZip={canDownloadPortableZip}
         onOpenNotes={() => requestClose(onOpenNotes)} onOpenProxy={() => select('proxy', 'proxy-updateProxy')} />
     }
   }

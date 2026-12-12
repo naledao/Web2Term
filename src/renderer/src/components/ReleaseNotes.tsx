@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { AppTheme } from '../../../shared/types'
 import type { ReleaseNoteDetail, ReleaseNoteSummary } from '../../../shared/release-notes'
 import AppPopover from './AppPopover'
+import MacIcon from './MacIcon'
 import { releaseNotesDocument } from './release-notes-document'
 import './ReleaseNotes.css'
 
@@ -36,7 +37,8 @@ const compareReleaseNotes = (left: ReleaseNoteSummary, right: ReleaseNoteSummary
   return 0
 }
 
-export default function ReleaseNotes({ open, onOpen, onClose, theme, appVersion }: {
+export default function ReleaseNotes({ mac, open, onOpen, onClose, theme, appVersion }: {
+  mac?: boolean
   open: boolean; onOpen(): void; onClose(): void; theme: AppTheme; appVersion: string
 }) {
   const trigger = useRef<HTMLButtonElement>(null)
@@ -207,7 +209,7 @@ export default function ReleaseNotes({ open, onOpen, onClose, theme, appVersion 
     <button ref={trigger} type="button" className="workspace__release-notes-button" onClick={open ? onClose : onOpen}
       aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? 'release-notes-panel' : undefined}
       aria-label={`版本更新说明${unread ? `，${unread} 条未读` : ''}`} title="查看版本更新说明">
-      版本更新说明{unread !== null && unread > 0 ? <span className="release-notes-badge" aria-hidden="true">{unread > 99 ? '99+' : unread}</span> : null}
+      {mac ? <MacIcon name="FileText" /> : '版本更新说明'}{unread !== null && unread > 0 ? <span className="release-notes-badge" aria-hidden="true">{unread > 99 ? '99+' : unread}</span> : null}
     </button>
     {open ? <AppPopover id="release-notes-panel" className="release-notes-panel" anchor={trigger.current} onClose={onClose}
       aria-labelledby="release-notes-title" initialFocus={heading} dismissOnOutside={false}>

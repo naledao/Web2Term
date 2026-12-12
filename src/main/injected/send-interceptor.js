@@ -486,7 +486,7 @@
   const DSML_WRAPPER = new RegExp(`(?:${DSML_OPEN}|${DSML_CLOSE})\\w*calls\\s*>`, 'g')
   const DSML_INVOKE_START = new RegExp(`${DSML_OPEN}(?:invoke|invocation)\\s+name\\s*=`)
   const DSML_COMPUTER_START = new RegExp(`${DSML_OPEN}(?:invoke|invocation)\\s+name\\s*=\\s*"\\s*computer\\s*"`)
-  const DSML_TOOLS = ['read_files', 'questions', 'question', 'read_tool_prompt']
+  const DSML_TOOLS = ['read_files', 'questions', 'question', 'read_tool_prompt', 'read_project_notes']
   const looksLikeJsonEnvelope = (text) => /^(?:```(?:json)?\s*)?(?:\{|\[)/i.test(String(text || '').trimStart())
   const looksLikeDsmlToolCall = (text) => DSML_INVOKE_START.test(String(text || ''))
   const looksLikeDsmlComputerCall = (text) => !looksLikeJsonEnvelope(text) && DSML_COMPUTER_START.test(String(text || ''))
@@ -4468,6 +4468,15 @@
   const dotSkillsReady = (skills = []) => !skills.length || (state.enabled && state.promptInjectionEnabled &&
     skills.every(id => id === 'scheduled_task' || id === 'send_email' || id === 'computer'))
 
+  function dotScopedSkillReady(token, skills = []) {
+    if (typeof token !== 'string') return false
+    if (/^W2T_RULES_[0-9a-f]{32}$/.test(token)) {
+      return state.promptInjectionEnabled && skills.length === 1 && skills[0] === 'project_rules'
+    }
+    // A Git review follow-up can carry its token without selecting the skill again.
+    return /^W2T_REVIEW_[0-9a-f]{32}$/.test(token) && skills.every(id => id === 'git_review')
+  }
+
   function dotReport(event, operation, data) {
     report({ event, ...data, pagePath: operation.path, computerPageEpoch: operation.epoch, taskPromptGeneration: operation.generation })
   }
@@ -4716,6 +4725,7 @@
         const files = readFilesRequestOf(request)
         return files ? { event: 'read-files', data: { ...files, rawJson: input } } : null
       }
+      if (request.type === 'read_project_notes') return { event: 'project-notes-read', data: { rawJson: input.length <= 4000 ? input : '{}' } }
       if (request.type === 'read_tool_prompt') {
         const rawJson = input.length <= 4000 ? input : '{"type":"read_tool_prompt","invalid":true}'
         return { event: 'tool-prompt-read', data: { rawJson } }
@@ -4804,6 +4814,7 @@
             setReplyWaiting(0, 'question-detected', messageId)
           }
           if (request.event === 'read-files') pending.fileRequestId = messageId
+          if (request.event === 'project-notes-read') pending.projectNotesRequestId = messageId
           dotReport(request.event, pending, { ...request.data, messageId: pending.computerRequestId ?? messageId,
             live: true, sourceSubmissionId: mailSourceSubmissionId })
           return
@@ -5982,8 +5993,8 @@
   const looksLikeMailReply = (text) => /"type"\s*:\s*"send_email"/.test(String(text || ''))
   const looksLikeToolPromptReadReply = (text) => /"type"\s*:\s*"read_tool_prompt"/.test(String(text || ''))
   const looksLikeReviewReply = (text) => /^\s*(?:\x60{3}(?:json)?\s*)?\{/.test(text) &&
-    /"type"\s*:\s*"(?:review_tools|review_report|repair_patch)"/.test(text) &&
-    /"turn"\s*:\s*"W2T_REVIEW_[a-f0-9]{32}"/.test(text)
+    /"type"\s*:\s*"(?:review_tools|review_report|repair_patch|rules_list|rules_read|rules_save)"/.test(text) &&
+    /"turn"\s*:\s*"W2T_(?:REVIEW|RULES)_[a-f0-9]{32}"/.test(text)
   const looksLikeCommandReply = (text) => /\{\s*["']command["']\s*:\s*["']/s.test(String(text || '')) || looksLikeReadFilesReply(text) || looksLikeScheduledReply(text) || looksLikeMailReply(text) || looksLikeToolPromptReadReply(text)
 
   // Reading a tool definition has no side effect, so a request inside a short explanation is
@@ -6757,6 +6768,19 @@
     }
     if (checkComputerRequest(node, messageId)) return
     if (checkMailNotification(messageId, text, node)) return
+    if (state.enabled && state.promptInjectionEnabled && state.awaitingReplySince && mailSourceSubmissionId && /"type"\s*:\s*"read_project_notes"/.test(text)) {
+      const input = readMailNotificationText(node).replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1').trim()
+      let request
+      try { request = JSON.parse(input) } catch (_) { /* Prose and quoted examples are not requests. */ }
+      if (request?.type === 'read_project_notes') {
+        state.lastCommandMessageId = messageId
+        state.replyActionDetected = true
+        setReplyWaiting(0, 'project-notes-read', messageId)
+        report({ event: 'project-notes-read', messageId, rawJson: input.length <= 4000 ? input : '{}', live: true,
+          sourceSubmissionId: mailSourceSubmissionId, taskPromptGeneration: state.taskPromptGeneration, pagePath: location.pathname, computerPageEpoch })
+        return
+      }
+    }
     if (checkToolPromptRead(messageId, text)) return
     if (looksLikeScheduledReply(text)) {
       if (state.awaitingReplySince === 0 || !state.enabled) { state.lastCommandMessageId = messageId; return }
@@ -7640,6 +7664,9 @@
   const fileSendStatus = (token) => {
     if (confirmedFileSends.has(token)) return { status: 'sent' }
     if (!fileSend || fileSend.token !== token) return { status: 'stale' }
+    const note = fileSend.projectNotes
+    if (note && (!state.enabled || !state.promptInjectionEnabled || note.path !== location.pathname || note.epoch !== computerPageEpoch ||
+      note.generation !== state.taskPromptGeneration || note.reviewToken !== (focusReviewToken || undefined))) return { status: 'stale' }
     const dotResult = fileSend.dotResult
     const dot = fileSend.focus?.dot ?? dotResult
     if (dot && !dotDocumentCurrent(dot)) return { status: 'busy' }
@@ -7707,7 +7734,7 @@
       // that state holds for FILE_RENDER_GRACE_MS, confirm it and flag the attachments as not yet visible.
       // A desktop step needs the observation image in the conversation before authorizing the next action.
       const turnSent = !fileSend.edited && draftCleared && newTurnSeen && captionSeen
-      const captionedTurnSent = turnSent && !!captionToMatch && !fileSend.computer && !dot
+      const captionedTurnSent = turnSent && !!captionToMatch && !fileSend.computer && !fileSend.projectNotes && !dot
       if (captionedTurnSent && !turnFilesSeen) fileSend.textSentSince ||= Date.now()
       else fileSend.textSentSince = 0
       const filesPending = !grouped && captionedTurnSent && !turnFilesSeen && !!fileSend.textSentSince && Date.now() - fileSend.textSentSince >= FILE_RENDER_GRACE_MS
@@ -7727,7 +7754,7 @@
         fileSend = null
         if (dotResult) {
           confirmDotUserMessage(dotResult, newest, { text: dotResult.text },
-            { terminal: true, result: true, injection: resultInjection, attachmentKind: dotResult.computer ? 'computer' : 'files' })
+            { terminal: true, result: true, reviewToken: dotResult.reviewToken, injection: resultInjection, attachmentKind: dotResult.computer ? 'computer' : 'files' })
           return { status: 'sent' }
         }
         if (dot) {
@@ -7794,7 +7821,9 @@
     }
   }
   const dotFileResultCurrent = (scope) => dotThread() && state.enabled && dotDocumentCurrent(scope) && !!dotReply?.terminal &&
-    (scope.computer ? state.computerUseEnabled && dotReply.computerRequestId === scope.messageId :
+    (scope.reviewToken ? dotReply.reviewToken === scope.reviewToken && dotReply.toolMessageId === scope.messageId :
+      scope.projectNotes ? state.promptInjectionEnabled && dotReply.projectNotesRequestId === scope.messageId && dotReply.toolMessageId === scope.messageId :
+      scope.computer ? state.computerUseEnabled && dotReply.computerRequestId === scope.messageId :
       dotReply.toolMessageId === scope.messageId && dotReply.fileRequestId === scope.messageId)
 
   window[STATE_KEY] = {
@@ -7836,6 +7865,13 @@
       const outcome = this.beginFileSend(token, files)
       if (outcome === 'ok' || outcome === 'resume') fileSend.dotResult = { ...scope }
       return outcome
+    },
+    beginProjectNotesSend(token, files, scope) {
+      if (!state.enabled || !state.promptInjectionEnabled || scope.path !== location.pathname || scope.epoch !== computerPageEpoch ||
+        scope.generation !== state.taskPromptGeneration || scope.reviewToken !== (focusReviewToken || undefined) || state.pendingQuestion) return 'cancelled'
+      const result = this.beginFileSend(token, files)
+      if (result === 'ok' || result === 'resume') fileSend.projectNotes = scope
+      return result
     },
     beginComputerFileSend(token, files, options) {
       if (PAGE.computerUseRequests !== true || !state.enabled || !state.computerUseEnabled || !options ||
@@ -8239,7 +8275,7 @@
       // A rendered prompt can lose Markdown fence delimiters. Match the result itself on the sent turn.
       if (fileSend.computer) fileSend.computer.caption = text
       if (fileSend.dotResult) fileSend.dotResult.text = text
-      const injection = userPromptInjection(false, true, true)
+      const injection = fileSend.projectNotes?.reviewToken || fileSend.dotResult?.reviewToken ? { prefix: '', metadata: { promptInjected: false } } : userPromptInjection(false, true, true)
       fileSend.resultInjection = injection
       fileSend.resultScope = { generation: state.taskPromptGeneration, path: location.pathname }
       fileSend.resultTextLength = text.length
@@ -8309,7 +8345,7 @@
       // App-owned uploads retain the original image bytes in main, bound to this send token.
       // The acknowledgement records those bytes, without scraping a thumbnail from the page.
       // Mark the reply before clicking: a synchronous new assistant turn must not be baselined.
-      if (fileSend.computer) state.replyActionDetected = false
+      if (fileSend.computer || fileSend.projectNotes) state.replyActionDetected = false
       setReplyWaiting(Date.now(), 'file-send-submitted', null, null, fileSend.computer?.commandResult === true)
       state.taskActive = true
       state.lastCommandMessageId = fileSend.baselineAssistant
@@ -8319,7 +8355,7 @@
     releaseFileSend(token) {
       if (fileSend?.token === token) {
         state.programmatic = false
-        if ((fileSend.focus || fileSend.dotResult) && !fileSend.submitted) {
+        if ((fileSend.focus || fileSend.dotResult || fileSend.projectNotes) && !fileSend.submitted) {
           discardUserImageCapture(fileSend.focus?.attachmentToken)
           fileSend = null
           return true
@@ -8667,8 +8703,9 @@
       if (onDotSurface() || PAGE.dotChat) {
         const scheduledRunId = options?.scheduledRunId
         const reviewToken = options?.reviewToken
-        const skillsReady = reviewToken !== undefined ? typeof reviewToken === 'string' && options.fromFocus === true && state.enabled && !scheduledRunId &&
-          /^W2T_REVIEW_[0-9a-f]{32}$/.test(reviewToken) && !options.userSkills?.some(id => id !== 'git_review') : dotSkillsReady(options?.userSkills)
+        const skillsReady = reviewToken !== undefined
+          ? options.fromFocus === true && state.enabled && !scheduledRunId && dotScopedSkillReady(reviewToken, options.userSkills)
+          : dotSkillsReady(options?.userSkills)
         if (!dotThread() || location.pathname !== expectedPath || !(options?.fromFocus || scheduledRunId) ||
           !skillsReady) return 'unavailable'
         if (scheduledRunId && (!state.enabled || !state.promptInjectionEnabled || state.awaitingReplySince !== 0 ||

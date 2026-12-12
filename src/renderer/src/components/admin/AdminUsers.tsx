@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { ADMIN_QUERY_MAX_CHARS } from '../../../../shared/admin'
 import type { AdminRole, AdminUser, AdminUserDetail } from '../../../../shared/admin'
 import { FEEDBACK_CATEGORY_LABELS, FEEDBACK_STATUS_LABELS } from '../../../../shared/feedback'
+import AdminRefresh from './AdminRefresh'
 
 const PAGE_SIZE = 20
 const time = (value: number | null): string => value === null ? '—' : new Date(value).toLocaleString('zh-CN', { hour12: false, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
@@ -21,8 +22,8 @@ function auditText(action: string, detail: string): string {
 interface Page { items: AdminUser[]; total: number; offset: number }
 export interface UsersPreset { enabled?: boolean | null; q?: string; nonce: number }
 
-export default function AdminUsers({ selfEmail, preset, onShowFeedback }: {
-  selfEmail: string; preset: UsersPreset | null; onShowFeedback(email: string): void
+export default function AdminUsers({ mac, selfEmail, preset, onShowFeedback }: {
+  mac: boolean; selfEmail: string; preset: UsersPreset | null; onShowFeedback(email: string): void
 }) {
   const alive = useRef(true)
   const listRequest = useRef(0)
@@ -57,9 +58,10 @@ export default function AdminUsers({ selfEmail, preset, onShowFeedback }: {
       if (!result.ok) { fail(result, setListError); return }
       setBlocked('')
       setPage({ items: result.value.items, total: result.value.total, offset: result.value.offset })
+      if (mac) setSelected(id => result.value.items.some(item => item.publicId === id) ? id : null)
     } catch { if (alive.current && revision === listRequest.current) setListError('读取用户列表失败，请重试。') }
     finally { if (alive.current && revision === listRequest.current) setLoading(false) }
-  }, [query, role, enabled, offset])
+  }, [query, role, enabled, offset, mac])
 
   const loadDetail = useCallback(async (publicId: string): Promise<void> => {
     const revision = ++detailRequest.current
@@ -139,7 +141,7 @@ export default function AdminUsers({ selfEmail, preset, onShowFeedback }: {
   return <section className="admin-page admin-users">
     <header className="admin-page__header">
       <div><h1>用户</h1><p className="admin-muted">查看账号，启用或禁用、设置管理员，或让某个账号的所有登录失效。</p></div>
-      <button type="button" className="admin-btn" disabled={loading} onClick={() => { void load(); if (selected) void loadDetail(selected) }}>{loading ? '加载中…' : '刷新'}</button>
+      <AdminRefresh loading={loading} onClick={() => { void load(); if (selected) void loadDetail(selected) }} />
     </header>
     <div className="admin-toolbar">
       <div className="admin-tabs" role="tablist" aria-label="按状态筛选">
@@ -158,7 +160,7 @@ export default function AdminUsers({ selfEmail, preset, onShowFeedback }: {
         {listError ? <div className="admin-error" role="alert">{listError}<button type="button" className="admin-btn admin-btn--small" onClick={() => void load()}>重试</button></div> : null}
         {!page.items.length && !listError ? <p className="admin-empty" role="status">{loading ? '正在加载…' : '没有符合条件的用户'}</p> : null}
         <ul>{page.items.map(user => <li key={user.publicId}>
-          <button type="button" className={user.publicId === selected ? 'is-selected' : ''} aria-current={user.publicId === selected ? 'true' : undefined} onClick={() => setSelected(user.publicId)}>
+          <button type="button" disabled={mac && busy} className={user.publicId === selected ? 'is-selected' : ''} aria-current={user.publicId === selected ? 'true' : undefined} onClick={() => setSelected(user.publicId)}>
             <span className="admin-row__meta">
               {user.role === 'ADMIN' ? <span className="admin-tag">管理员</span> : null}
               {!user.enabled ? <span className="admin-user-disabled">已禁用</span> : null}
@@ -175,7 +177,7 @@ export default function AdminUsers({ selfEmail, preset, onShowFeedback }: {
         </div> : page.total ? <div className="admin-pager"><span>共 {page.total} 个用户</span></div> : null}
       </div>
       <article className="admin-feedback__detail" aria-label="用户详情" aria-busy={detailLoading}>
-        {!selected ? <p className="admin-empty">在左侧选择一个用户</p> : !detail ? (actionError ? <p className="admin-error" role="alert">{actionError}</p> : <p className="admin-empty">正在读取…</p>) : <>
+        {!selected ? <p className="admin-empty">在左侧选择一个用户</p> : !detail || detail.publicId !== selected ? (actionError ? <p className="admin-error" role="alert">{actionError}</p> : <p className="admin-empty">正在读取…</p>) : <>
           <div className="admin-detail__head">
             {detail.role === 'ADMIN' ? <span className="admin-tag">管理员</span> : <span className="admin-status">普通用户</span>}
             {detail.enabled ? <span className="admin-status admin-status--2">已启用</span> : <span className="admin-user-disabled">已禁用</span>}

@@ -4,6 +4,7 @@ import type { BackendAuthState } from '../../../shared/types'
 import { FEEDBACK_CATEGORIES, FEEDBACK_CATEGORY_LABELS, FEEDBACK_MAX_CHARS, FEEDBACK_STATUS_LABELS } from '../../../shared/feedback'
 import type { FeedbackCategory, FeedbackItem } from '../../../shared/feedback'
 import AppPopover from './AppPopover'
+import MacIcon from './MacIcon'
 import BackendLoginForm from './BackendLoginForm'
 import './Feedback.css'
 
@@ -19,8 +20,9 @@ const submittedAt = (value: number): string => new Date(value).toLocaleString('z
 interface History { items: FeedbackItem[]; total: number; loaded: boolean }
 const EMPTY_HISTORY: History = { items: [], total: 0, loaded: false }
 
-/** Text-only feedback entry in the title bar. Requires a backend login; the draft survives closing the panel until it is sent. */
-export default function Feedback({ open, auth, accountError, onRetryAuth, onOpenSettings, onOpen, onClose }: {
+/** Requires a backend login; the draft survives closing the panel until it is sent. */
+export default function Feedback({ mac, open, auth, accountError, onRetryAuth, onOpenSettings, onOpen, onClose }: {
+  mac?: boolean
   open: boolean; auth: BackendAuthState | null; accountError: string
   onRetryAuth(): void; onOpenSettings(section: 'account' | 'proxy'): void; onOpen(): void; onClose(): void
 }) {
@@ -176,8 +178,8 @@ export default function Feedback({ open, auth, accountError, onRetryAuth, onOpen
 
   return <>
     <button ref={trigger} type="button" className="workspace__release-notes-button workspace__feedback-button" onClick={open ? onClose : onOpen}
-      aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? 'feedback-panel' : undefined} title="提交 Bug、功能建议或优化意见">
-      反馈
+      aria-label="反馈" aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? 'feedback-panel' : undefined} title="提交 Bug、功能建议或优化意见">
+      {mac ? <MacIcon name="MessageSquare" /> : '反馈'}
     </button>
     {open ? <AppPopover id="feedback-panel" className="feedback-panel" anchor={trigger.current} onClose={onClose} busy={sending || loginBusy}
       aria-labelledby="feedback-title" initialFocus={heading} dismissOnOutside={false}>

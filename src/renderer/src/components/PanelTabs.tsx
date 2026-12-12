@@ -181,7 +181,7 @@ export default function PanelTabs<Id extends string>({ items, active, containerR
       <button type="button" className="panel-tabs__page" hidden={!edges.overflow} disabled={!edges.left}
         aria-label="向左翻页" title="向左翻页" onClick={() => page(-1)}><TabIcon name="previous" /></button>
       <div className="panel-tabs__viewport" data-left={edges.left} data-right={edges.right}>
-        <div ref={stripRef} className="panel-tabs__strip" role="group" aria-label="右侧栏内容"
+        <div ref={stripRef} className="panel-tabs__strip" role="group" aria-label="工具面板页签"
           onScroll={updateEdges} onKeyDown={navigate}>
           {items.map((item, index) => <span key={item.id} className="panel-tabs__tab" data-panel-tab={item.id} data-active={active === item.id}>
             <button type="button" className="panel-tabs__label" data-tab-label="" aria-pressed={active === item.id} title={item.title}

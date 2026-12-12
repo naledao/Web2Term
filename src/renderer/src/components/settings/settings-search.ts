@@ -50,12 +50,13 @@ const entries: Record<SettingsSection, Entry[]> = {
 }
 
 export function searchSettings(query: string, sections: readonly { id: SettingsSection; label: string }[],
-  canDownloadPortableZip = false): SettingsSearchResult[] {
+  canDownloadPortableZip = false, macAppearance = false): SettingsSearchResult[] {
   const terms = query.normalize('NFKC').toLowerCase().trim().split(/\s+/).filter(Boolean)
   if (!terms.length) return []
   return sections.flatMap(({ id, label }) => entries[id].flatMap(([target, title, keywords]) => {
     if (target === 'portable-zip' && !canDownloadPortableZip) return []
-    const text = `${label} ${title} ${keywords}`.toLowerCase()
+    const extra = macAppearance && target === 'theme' ? '跟随系统外观 降低透明度 放大 字体 文字 Orbit Mist Forge Pulse' : ''
+    const text = `${label} ${title} ${keywords} ${extra}`.toLowerCase()
     return terms.every(term => text.includes(term)) ? [{ section: id, target, title }] : []
   }))
 }

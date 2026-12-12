@@ -1,0 +1,451 @@
+/* Only the macOS manager supplies data-palette. Legacy dark rules in main.css use
+   !important for hard-coded surface colors; keep their overrides scoped here. */
+.workspace[data-palette][data-theme] .workspace__nav {
+  position: relative; isolation: isolate; margin: 8px; padding: 0; border-radius: 16px;
+  border: 1px solid var(--mac-rim) !important; box-shadow: var(--mac-shadow);
+  background: linear-gradient(142deg, var(--mac-glint), transparent 45%), var(--mac-side) !important;
+  color: var(--text) !important;
+}
+.workspace[data-palette] .workspace__nav::before {
+  content: ''; position: absolute; inset: 0; pointer-events: none; z-index: -1;
+  background: linear-gradient(155deg,transparent 45%,color-mix(in srgb,var(--mac-tint) 28%,transparent),transparent 92%);
+}
+.workspace[data-palette=mist] .workspace__nav::before {
+  top: 49%; background: url('./mac-mist.webp') center bottom / cover no-repeat;
+  mask-image: linear-gradient(transparent, #000 68%);
+}
+.workspace[data-palette][data-solid] .workspace__nav::before { display: none; }
+@media (prefers-reduced-transparency: reduce) { .workspace[data-palette] .workspace__nav::before { display: none; } }
+.workspace[data-palette] .workspace__nav-resizer { right: 0; }
+.workspace[data-palette].workspace--nav-collapsed .workspace__nav { margin-inline: 4px; }
+.workspace[data-palette] .workspace-navigation { padding: 12px 9px 0; }
+.mac-nav-tools { display: grid; gap: 3px; padding: 0 0 12px; }
+.mac-nav-tools button,.mac-nav-tools label { display: flex; align-items: center; height: 34px; background: none; border: 0; border-radius: 8px; gap: 10px; padding-inline: 9px; }
+.mac-nav-tools svg,.workspace[data-palette] .workspace-navigation__folder svg { color: var(--text-muted); }
+.mac-nav-tools input { width: 100%; min-width: 0; padding: 0; background: transparent; color: var(--text); border: 0; font: inherit; outline: 0; user-select: text; }
+.mac-nav-tools input::placeholder { color: var(--text-muted); }
+.mac-nav-tools label:focus-within { box-shadow: 0 0 0 2px var(--accent); background: var(--bg-elevated); }
+.mac-nav-tools :is(button,label):hover { background: var(--mac-subtle); }
+.mac-nav-empty { margin: 4px 10px; font-size: 12px; color: var(--text-muted); }
+.workspace[data-palette] .workspace-navigation__folder { font-weight: 600; }
+.workspace[data-palette] .workspace-navigation__folder:disabled { opacity: 1; cursor: default; }
+.workspace[data-palette] .workspace-navigation__children { border-left: 1px solid color-mix(in srgb, var(--text-muted) 28%, transparent); margin-left: 16px; padding-left: 7px; }
+.workspace[data-palette] .workspace-navigation__children .workspace-navigation__chat-link { padding-left: 11px; }
+.workspace[data-palette] :is(.workspace-navigation__chat,.workspace-navigation__chat-link,.workspace-navigation__project-head,.workspace-navigation__folder) { min-height: 33px; border-radius: 8px; }
+.workspace[data-palette] .workspace-navigation__chat { color: var(--text-muted); margin-block: 1px; }
+.workspace[data-palette] .workspace-navigation__chat.is-active { font-weight: 550; background: var(--accent-soft); color: var(--accent); box-shadow: inset 0 0 0 1px color-mix(in srgb,var(--accent) 14%,transparent); }
+.workspace[data-palette] .is-active .workspace-navigation__chat-link::before { content: ''; width: 6px; height: 6px; flex: none; background: currentColor; border-radius: 50%; }
+.workspace[data-palette] .workspace-account { margin: 8px; min-height: 0; padding: 8px; border-radius: 11px; background: var(--mac-control); border: 1px solid var(--mac-rim); box-shadow: var(--mac-shadow); backdrop-filter: var(--mac-glass); }
+.workspace[data-palette=mist] .workspace-account { background: #f9fcffeb; }
+.workspace[data-palette=mist] .workspace-navigation__chat.is-active { background: #ffffffef; box-shadow: 0 1px 4px #44619322; }
+.workspace[data-palette=mist] .workspace-navigation__list { background: linear-gradient(transparent 65%,#e7effcba) local; border-radius: 8px; }
+.workspace[data-palette].workspace--nav-collapsed .workspace-account { margin-inline: 0; padding-inline: 0; border: 0; box-shadow: none; }
+.workspace[data-palette] .workspace-empty-state__actions button:first-child { color: var(--mac-accent-ink); }
+
+/* Keep the chat page's CSS rectangle exactly congruent with its native view. */
+.workspace[data-palette][data-theme] :is(.workspace__content,.app,.stage,.stage__slot,.stage__alternate-card,.conversation-transcript) {
+  background: var(--bg) !important; color: var(--text) !important; border-color: var(--border) !important;
+}
+.workspace[data-palette] .workspace__content > .app { padding: 0; gap: 0; grid-template-rows: minmax(46px,auto) minmax(0,1fr) auto; }
+.workspace[data-palette] .app .topbar { container: mac-content / inline-size; }
+.workspace[data-palette] .app:not(.app--panel-collapsed) { grid-template-columns: minmax(0,1fr) clamp(min(320px,50%),var(--panel-width),max(min(320px,50%),100% - 360px)); }
+.workspace[data-palette][data-theme] .app :is(.topbar,.stage,.panel,.statusbar) { border: 0; box-shadow: none; border-radius: 0; min-width: 0; min-height: 0; }
+.workspace[data-palette] .app .stage { padding: 0; container: mac-chat / size; }
+.workspace[data-palette] .stage__slot { border: 0; border-radius: 0; }
+.workspace[data-palette][data-theme] .app .topbar { background: var(--bg) !important; color: var(--text) !important; border-bottom: 1px solid var(--border); padding: 6px 12px; }
+.workspace[data-palette] .topbar .brand { display: none; }
+.workspace[data-palette] .app .toolbar { gap: 5px; }
+.workspace[data-palette][data-theme] .app .toolbar button {
+  display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; padding: 0;
+  border: 0; border-radius: 8px; box-shadow: none; background: transparent !important; color: var(--text-muted) !important; cursor: pointer;
+}
+.workspace[data-palette][data-theme] .app .toolbar button:is(:disabled,[aria-disabled=true]) { opacity: .45; cursor: default; }
+.workspace[data-palette][data-theme] .app .toolbar button:hover:not(:disabled,[aria-disabled=true]) { color: var(--accent) !important; background: var(--mac-subtle) !important; box-shadow: none; }
+.workspace[data-palette] .app .toolbar .address { margin: 0 6px 0 3px; }
+.workspace[data-palette] .app .toolbar .address__input { font: 12px var(--mac-mono); height: 30px; border: 1px solid var(--border); border-radius: 16px; padding: 0 13px; color: var(--text-muted) !important; background: var(--bg-elevated) !important; box-shadow: none; }
+.workspace[data-palette] .app .toolbar .address__input:focus { border-color: var(--accent) !important; }
+.workspace[data-palette] .app .toolbar :is(.model-picker,.model-picker .model-picker__trigger) { width: 108px; min-width: 108px; }
+.workspace[data-palette][data-theme] .app .toolbar .model-picker .model-picker__trigger { height: 30px; border: 1px solid var(--border); border-radius: 16px; padding-inline: 11px; font-size: 12px; color: var(--text) !important; background: var(--bg-elevated) !important; }
+.workspace[data-palette] .app .toolbar .chat-view-switch { border: 0; padding: 3px; gap: 2px; border-radius: 16px; background: var(--mac-subtle); }
+.workspace[data-palette][data-theme] .app .toolbar .chat-view-switch button { width: auto; height: 25px; padding: 0 10px; font-size: 12px; border-radius: 14px; }
+.workspace[data-palette][data-theme] .app .toolbar .chat-view-switch button[aria-selected=true] { color: var(--text) !important; background: var(--bg-elevated) !important; box-shadow: var(--mac-shadow); }
+.workspace[data-palette] .app .toolbar .toolbar__settings--on { box-shadow: inset 0 -2px var(--accent); }
+.workspace[data-palette][data-theme] .app .toolbar .remote-rg-retry { width: auto; padding-inline: 8px; color: var(--busy) !important; }
+.workspace[data-palette] .app .toolbar .chat-view-switch { margin-left: auto; }
+.workspace[data-palette] .app--focus .topbar { gap: 8px; flex-wrap: wrap; }
+.workspace[data-palette] .app--focus .toolbar { display: contents; }
+.workspace[data-palette] .app--focus .chat-view-switch { order: 1; }
+.workspace[data-palette] .app .mac-model-host {
+  position: static; flex: 1 1 0; min-width: 0; overflow: visible; user-select: auto;
+}
+.workspace[data-palette] .mac-model-host .focus-chat__header { min-height: 0; padding: 0; border: 0; font-size: 12px; }
+.workspace[data-palette] .mac-model-host .focus-chat__model-controls { gap: 5px 10px; margin: 0; }
+.workspace[data-palette] .mac-model-host .focus-chat__model-select select { min-height: 29px; padding-block: 4px; }
+.workspace[data-palette] .mac-model-host .focus-chat__account { max-width: min(155px,16cqw); }
+.workspace[data-palette] .mac-model-host .focus-chat__model-info { display: flex; gap: 7px; align-items: center; }
+.workspace[data-palette] .mac-model-host .focus-chat__model-info dt { position: absolute; clip-path: inset(50%); }
+.workspace[data-palette] .mac-model-host .focus-chat__model-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.workspace[data-palette] .mac-model-host .mac-usage-trigger {
+  display: inline-flex; align-items: center; gap: 5px; height: 29px; padding: 0 8px; margin-left: auto;
+  flex: none; color: var(--text-muted); font-variant-numeric: tabular-nums; background: none; border: 0; border-radius: 8px;
+}
+.workspace[data-palette] .mac-model-host .mac-usage-trigger:hover { background: var(--mac-subtle); color: var(--text); }
+.mac-usage {
+  position: fixed; inset: auto; position-area: bottom span-left; justify-self: end; margin: 9px 0 0;
+  width: min(354px, 90vw); max-height: 67vh; overflow: auto; padding: 15px 17px; font-size: 12px;
+  background: var(--mac-popover); backdrop-filter: var(--mac-glass); color: var(--text);
+  border-radius: 14px; border: 1px solid var(--border); box-shadow: 0 12px 38px #0003; user-select: text;
+}
+.mac-usage .focus-chat__gemini-usage { margin-bottom: 10px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+.mac-usage .focus-chat__token-usage { align-items: flex-start; gap: 7px; }
+.mac-usage .focus-context-details { width: 100%; }
+.mac-usage .focus-context-details > summary { text-align: left; }
+.mac-usage .focus-context-details__body { position: static; width: 100%; padding: 10px 12px; margin-top: 8px; box-shadow: none; }
+@container mac-content (max-width: 1100px) {
+  .mac-model-host .focus-chat__model-field > span:first-child:not(.focus-chat__model-select) { position: absolute; clip-path: inset(50%); }
+}
+@container mac-content (max-width: 920px) {
+  .workspace[data-palette] .toolbar__sidebar-shortcut { display: none; }
+  .workspace[data-palette] .app .toolbar { gap: 2px; }
+  .mac-usage-trigger span { display: none; }
+  .workspace[data-palette] .mac-model-host .focus-chat__header { gap: 4px; }
+  .workspace[data-palette] .mac-model-host .focus-chat__model-select select { max-width: 148px; text-overflow: ellipsis; }
+  .workspace[data-palette][data-theme] .app .toolbar .chat-view-switch button { padding-inline: 7px; }
+}
+@container mac-content (max-width: 775px) {
+  .workspace[data-palette] .app--focus .mac-model-host { display: contents; }
+  .workspace[data-palette] .mac-model-host .focus-chat__header { display: contents; }
+  .workspace[data-palette] .mac-model-host :is(.focus-chat__model-controls,.focus-chat__model-info) { order: 2; flex-basis: 100%; }
+  .workspace[data-palette] .app .toolbar .address { min-width: 60px; }
+}
+
+/* All four arrangements keep the very same stage, composer, tabs and PTY inputs mounted. */
+.workspace[data-palette][data-layout]:not([data-layout=split]) .workspace__content > .app {
+  --dock: clamp(176px, var(--dock-height, 29%), max(176px, 100% - 288px));
+  grid-template-columns: minmax(0,1fr); grid-template-rows: minmax(46px,auto) minmax(0,1fr) var(--dock) auto;
+  grid-template-areas: 'topbar' 'stage' 'panel' 'status';
+}
+.workspace[data-palette][data-layout=review]:not([data-layout=split]) .workspace__content > .app {
+  grid-template-columns: minmax(0,1fr) clamp(310px,34%,520px);
+  grid-template-areas: 'topbar topbar' 'review stage' 'panel panel' 'status status';
+}
+.workspace[data-palette][data-layout=dual]:not([data-layout=split]) .workspace__content > .app {
+  --dock: clamp(190px,var(--dock-height, 52%),max(190px,100% - 310px));
+  grid-template-rows: minmax(46px,auto) var(--dock) minmax(0,1fr) auto;
+  grid-template-areas: 'topbar' 'panel' 'stage' 'status';
+}
+.workspace[data-palette][data-layout]:not([data-layout=split]) .workspace__content > .app.app--panel-collapsed { --dock: 34px; }
+.workspace[data-palette][data-theme] .app .panel { padding: 0; background: var(--mac-paper) !important; color: var(--text) !important; border-left: 1px solid var(--border); }
+.workspace[data-palette]:not([data-layout=split]) .app .panel { border-top: 1px solid var(--border); border-left: 0; }
+.workspace[data-palette]:not([data-layout=split]) .panel__resizer { inset: -3px 0 auto; height: 6px; width: auto; cursor: ns-resize; z-index: 3; }
+.workspace[data-palette][data-layout=dual] .panel__resizer { inset: auto 0 -3px; }
+.workspace[data-palette]:not([data-layout=split]) .panel--collapsed .panel__collapse-head { flex-direction: row; min-height: 33px; padding: 0 12px; justify-content: space-between; }
+.mac-show-tools,.mac-pair-empty button { display: inline-flex; align-items: center; gap: 7px; border: 0; background: none; font: inherit; font-size: 12px; color: var(--text-muted); cursor: pointer; }
+.mac-show-tools:hover,.mac-pair-empty button:hover { color: var(--accent); }
+.workspace[data-palette] .panel[data-paired] { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); grid-template-rows: auto minmax(0,1fr); }
+.panel[data-paired] > .panel__collapse-head { grid-column: 1/-1; }
+.panel[data-paired] > :is(.terminal-pane,.mac-pair-empty) { grid-area: 2/2; --pane-key: var(--mac-secondary); }
+.panel[data-paired] > .terminal-pane[data-main-terminal] { grid-area: 2/1; --pane-key: var(--accent); border-right: 1px solid var(--border) !important; }
+.panel[data-paired] .terminal-pane__meta { box-shadow: inset 0 2px color-mix(in srgb,var(--pane-key) 35%, transparent); }
+.panel[data-paired] .terminal-pane:focus-within .terminal-pane__meta { box-shadow: inset 0 2px var(--pane-key); }
+.workspace[data-palette] .app .panel[data-paired] .terminal-pane:focus-within .terminal-pane__meta {
+  background: color-mix(in srgb,var(--pane-key) 7%,var(--mac-paper)) !important;
+}
+.panel[data-paired] .terminal-pane__meta::before { content: '附加 · 仅手动'; flex: none; font-size: 11px; font-weight: 600; color: var(--pane-key); }
+.panel[data-paired] [data-main-terminal] .terminal-pane__meta::before { content: '主终端'; }
+.panel[data-paired] > .terminal-actions__error { grid-column: 1/-1; grid-row: 3; }
+.mac-pair-empty { display: flex; flex-direction: column; gap: 12px; justify-content: center; align-items: center; color: var(--text-muted); }
+.mac-pair-empty button { color: var(--accent); font-size: 13px; }
+.mac-pair-empty button:disabled { opacity: .55; cursor: default; }
+.mac-pair-empty [role=alert] { padding: 0 16px; overflow-wrap: anywhere; font-size: 12px; color: var(--danger); }
+
+/* Fit the same tools to the dock without changing the side panel's reading order. */
+.workspace[data-palette]:not([data-layout=split]) .panel__view:has(> .toolbox-panel) { container: dock-tools / inline-size; }
+.workspace[data-palette]:not([data-layout=split]) .toolbox-panel {
+  display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); align-content: start; gap: 10px; padding: 14px;
+}
+.workspace[data-palette] .toolbox-panel__item { min-width: 0; border-radius: 8px; }
+.workspace[data-palette] .toolbox-panel__note { grid-column: 1/-1; }
+.workspace[data-palette]:not([data-layout=split]) .panel > .panel__view--control {
+  flex-direction: row; flex-wrap: wrap; align-content: flex-start; scrollbar-gutter: auto;
+}
+.workspace[data-palette]:not([data-layout=split]) .panel__view--control > .terminal-controls {
+  flex: 1 1 355px; min-width: 0; border-right: 1px solid var(--border);
+}
+.workspace[data-palette]:not([data-layout=split]) .panel__view--control > .terminal-notes { flex: 1.35 1 390px; }
+.workspace[data-palette]:not([data-layout=split]) .panel .terminal-controls .terminal__row--toggle { margin-top: 2px; }
+.workspace[data-palette]:not([data-layout=split]) .panel .terminal-controls .mode { margin-top: 7px; height: 37px; }
+.workspace[data-palette] .panel .terminal-controls > p:empty { display: none; }
+.workspace[data-palette] .panel .terminal-controls .terminal__label { font-size: 13px; font-weight: 600; }
+.workspace[data-palette] .panel .terminal__dot { background: var(--ok); }
+.workspace[data-palette] .panel .terminal__dot--wait { background: var(--busy); }
+.workspace[data-palette] .panel .terminal__row:has(.switch:not(.switch--on)) .terminal__dot { background: var(--text-muted); animation: none; }
+.workspace[data-palette] .app .panel .switch {
+  width: 36px; height: 22px; border: 0; background: color-mix(in srgb,var(--text-muted) 42%,transparent) !important; box-shadow: none;
+}
+.workspace[data-palette] .app .panel .switch__knob { width: 18px; height: 18px; top: 2px; left: 2px; }
+.workspace[data-palette] .app .panel .switch--on { background: var(--accent) !important; }
+.workspace[data-palette] .app .panel .switch--on .switch__knob { background: var(--mac-accent-ink) !important; transform: translateX(14px); }
+.workspace[data-palette] .app :is(.switch,.mac-execution,.mode__item,.mac-show-tools,.workspace__transfer-button):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.workspace[data-palette] .panel .terminal-actions__trigger {
+  --terminal-trigger-bg: var(--bg-elevated); --terminal-trigger-border: var(--border);
+  --terminal-trigger-text: var(--text); --terminal-trigger-chevron: var(--text-muted);
+}
+@container dock-tools (max-width: 940px) {
+  .workspace[data-palette]:not([data-layout=split]) .toolbox-panel { grid-template-columns: repeat(2,minmax(0,1fr)); padding: 8px 12px; gap: 6px; }
+  .workspace[data-palette]:not([data-layout=split]) .toolbox-panel__item { min-height: 50px; padding-block: 6px; }
+}
+.workspace[data-palette] .app .panel__collapse-head {
+  --panel-tabs-surface: var(--bg-chrome); min-height: 43px; padding: 0 9px; gap: 4px;
+  background: var(--bg-chrome) !important; border-color: var(--border) !important;
+}
+.workspace[data-palette] .panel-tabs__tab[data-active=true] { background: var(--bg-elevated); box-shadow: var(--mac-shadow); color: var(--accent); border-radius: 8px; }
+.workspace[data-palette] .panel-tabs__label { padding: 5px 9px; font-size: 12px; font-weight: 550; }
+.workspace[data-palette] .app .panel__collapse-button { display: grid; place-items: center; min-width: 28px; height: 28px; background: transparent !important; color: var(--text-muted) !important; }
+.workspace[data-palette] .app .panel__collapse-button:hover { background: var(--mac-subtle) !important; }
+
+/* Embedded Git review is a real session-scoped tool, not a second modal window. */
+.mac-review { grid-area: review; min-width: 0; min-height: 0; container: review / inline-size; border-right: 1px solid var(--border); }
+.mac-review > p { padding: 18px; color: var(--text-muted); }
+.workspace[data-palette] .mac-review :is(.git-dialog,.git-dialog__box) {
+  position: static; inset: auto; width: 100%; height: 100%; min-width: 0; padding: 0; border: 0;
+  border-radius: 0; background: var(--bg) !important; color: var(--text) !important; box-shadow: none !important;
+}
+.mac-review .git-dialog__head { flex-wrap: wrap; gap: 6px; padding: 8px 10px; border-color: var(--border); }
+.mac-review .git-dialog__mark { display: none; }
+.mac-review .git-dialog__close { width: 28px; height: 28px; padding: 0; border-radius: 7px; color: var(--text-muted); }
+.mac-review .git-dialog__close:disabled { opacity: .5; cursor: wait; }
+.mac-review .git-dialog__title { font-size: 14px; }
+.mac-review .git-dialog__titles { flex: 1; }
+.mac-review .git-dialog__path { max-width: 100%; font-size: 11px; }
+.mac-review .git-dialog__meta { order: 3; flex-wrap: wrap; gap: 5px; max-width: 100%; }
+.mac-review .git-dialog__pill { max-width: 100%; font-size: 11px; overflow: hidden; }
+.mac-review .git-dialog__tabs,.mac-review .gitdiff__modes { background: var(--bg-chrome); }
+.mac-review .git-dialog__tab { padding-inline: 8px; font-size: 12px; height: 27px; }
+.mac-review .gitdiff__head { flex-wrap: wrap; gap: 5px; padding: 8px 10px; }
+.mac-review .gitdiff__heading { min-width: 68px; }
+.mac-review .gitlog { overflow-x: auto; }
+.mac-review .gitlog__columns,.mac-review .gitlog__row {
+  padding-inline: 12px; grid-template-columns: 94px 68px minmax(0,1fr) 114px 76px; font-size: 12px;
+}
+.mac-review .gitlog__columns { height: 34px; }
+.mac-review .gitlog__row { min-height: 46px; }
+.mac-review .gitlog__graph { max-width: 100%; overflow: hidden; }
+.mac-review .gitlog__columns span:last-child,.mac-review .gitlog__menu { display: none; }
+.mac-review .gitlog__author,.mac-review .gitlog__message { min-width: 0; overflow: hidden; gap: 6px; padding-right: 6px; }
+.mac-review .gitlog__author-name,.mac-review .gitlog__time { font-size: 12px; }
+.mac-review .gitlog__subject { white-space: normal; overflow-wrap: anywhere; padding-block: 6px; }
+.workspace[data-palette] .mac-review :is(.gitfiles__pane,.gitdiff,.gitdiff__head,.git-dialog__head) { background: var(--mac-paper) !important; color: var(--text) !important; border-color: var(--border) !important; }
+.workspace[data-palette] .mac-review :is(.git-dialog__tab--on,.gitfiles__row--on,.gitdiff__mode--on,.gitfiles__chip--on) { background: var(--accent-soft) !important; color: var(--accent) !important; }
+.workspace[data-palette][data-theme] .git-dialog :is(.git-dialog__box,.gitfiles,.gitdiff__body,.gitdiff__line,.gitlog__row,.gitfiles__row) {
+  background: var(--mac-paper) !important; border-color: var(--border) !important; color: var(--text) !important;
+}
+.workspace[data-palette][data-theme] .git-dialog :is(.git-dialog__head,.gitlog__columns,.gitfiles__pane,.gitdiff__head,.git-dialog__tabs,.gitfiles__chip,.gitdiff__modes,.gitdiff__hunk-head) {
+  background: var(--bg-chrome) !important; border-color: var(--border) !important; color: var(--text-muted) !important;
+}
+.workspace[data-palette][data-theme] .git-dialog :is(.gitlog__row:hover,.gitfiles__row:hover,.gitdiff__mode:hover) { background: var(--mac-subtle) !important; }
+.workspace[data-palette][data-theme] .git-dialog :is(.git-dialog__tab--on,.gitfiles__row--on,.gitdiff__mode--on,.gitfiles__chip--on) { background: var(--accent-soft) !important; color: var(--accent) !important; }
+.workspace[data-palette][data-theme] .git-dialog .gitdiff__line--add { background: color-mix(in srgb,var(--ok) 14%,var(--mac-paper)) !important; }
+.workspace[data-palette][data-theme] .git-dialog .gitdiff__line--del { background: color-mix(in srgb,var(--danger) 14%,var(--mac-paper)) !important; }
+@container review (max-width: 630px) {
+  .mac-review .gitlog__columns,.mac-review .gitlog__row { grid-template-columns: minmax(0,1fr) 86px 66px; }
+  .mac-review .gitlog__columns span:nth-child(-n+2),.mac-review .gitlog__labels,.mac-review .gitlog__graph,
+  .mac-review .gitlog__avatar,.mac-review .gitlog__chip,.mac-review .gitlog__icon { display: none; }
+  .mac-review .gitfiles { grid-template-columns: minmax(0,1fr) !important; grid-template-rows: minmax(108px,39%) minmax(0,1fr); }
+  .mac-review .gitfiles__resizer { display: none; }
+  .mac-review .gitfiles__pane { min-height: 0; overflow: auto; border-bottom: 1px solid var(--border); }
+  .mac-review .gitfiles__head { padding: 6px 12px; }
+  .mac-review .gitfiles__tree { min-height: 64px; }
+  .mac-review .gitfiles__filters { flex-wrap: wrap; padding: 3px 10px; }
+  .mac-review .gitfiles__search { margin: 4px 10px; }
+  .mac-review .git-dialog__tab svg { display: none; }
+}
+
+/* Conversation paper stays opaque; only navigation and transient surfaces use glass. */
+.workspace[data-palette] .focus-chat {
+  --fc-bg: var(--bg); --fc-soft: var(--bg-elevated); --fc-border: var(--border);
+  --fc-text: var(--text); --fc-muted: var(--text-muted); --fc-accent: var(--accent); --fc-danger: var(--danger);
+  --mac-chat-width: clamp(980px, 78cqw, 1440px);
+  anchor-scope: --mac-composer;
+}
+.workspace[data-palette] .focus-chat__header { gap: 7px; }
+.workspace[data-palette] .focus-chat__new-chat,.workspace[data-palette] .focus-chat__account { min-height: 29px; height: 29px; font-size: 12px; }
+.workspace[data-palette] .focus-chat__new-chat { width: 29px; }
+.workspace[data-palette] .focus-chat .conversation-transcript { padding: 21px clamp(14px, 5cqw, 46px) 28px; }
+.workspace[data-palette] .focus-chat :is(.conversation-transcript__content,.focus-queue,.focus-send-failure,.focus-chat__notice,.focus-chat__error) { max-width: var(--mac-chat-width); }
+.workspace[data-palette] .focus-chat .conversation-transcript__bottom-button { right: max(16px, (100% - var(--mac-chat-width)) / 2); }
+.workspace[data-palette] .focus-process { margin: 6px 0 12px; }
+.workspace[data-palette] .focus-process > summary { width: fit-content; max-width: 100%; min-height: 27px; }
+.workspace[data-palette] .focus-process[open] > summary svg { transform: rotate(90deg); }
+.workspace[data-palette] .focus-process__body { border: 0; background: transparent; padding: 0 7px; margin: 0; }
+.workspace[data-palette] .focus-process--complete .focus-process__body { max-height: none; overflow: visible; }
+.workspace[data-palette] .focus-process__cycle { margin: 0; padding: 3px 0 3px 13px; }
+.workspace[data-palette] .focus-execution:not(.focus-execution--attention) { border: 0; border-radius: 0; padding: 3px 0; }
+.workspace[data-palette] .focus-execution--attention { border-color: var(--busy); background: color-mix(in srgb, var(--busy) 6%, transparent); }
+.workspace[data-palette] .focus-execution :is(summary,.focus-execution__head span,.focus-execution__meta,button) { font-size: 12px; }
+.workspace[data-palette] .focus-execution pre { font: var(--mac-code-size)/1.65 var(--mac-mono); }
+.workspace[data-palette] .focus-chat :is(.wmde-markdown,.focus-user,.focus-history--user,.focus-composer textarea) { font-size: var(--mac-text-size); line-height: 1.8; }
+.workspace[data-palette] .focus-user__bubble { border: 0; background: color-mix(in srgb,var(--accent) 9%,var(--bg-elevated)); padding: 11px 16px; border-radius: 13px; box-shadow: none; }
+.workspace[data-palette] .focus-assistant__head img { width: 24px; height: 24px; }
+.workspace[data-palette] .focus-chat :is(.focus-rich-block,.focus-code-block) { border-radius: 10px; }
+.workspace[data-palette] .focus-chat .wmde-markdown .focus-code-block pre { font: var(--mac-code-size)/1.7 var(--mac-mono); }
+.workspace[data-palette] .focus-chat__bottom { padding: 8px clamp(14px, 5cqw, 46px) 12px; max-height: 60%; overflow: auto; }
+.workspace[data-palette] .focus-composer {
+  anchor-name: --mac-composer;
+  max-width: var(--mac-chat-width); padding: 7px 14px 9px; border-radius: 14px; flex: none;
+  background: var(--bg-elevated); box-shadow: 0 3px 9px var(--mac-shade),inset 0 1px var(--mac-glint);
+  border-color: color-mix(in srgb,var(--border) 76%,var(--text-muted));
+}
+.workspace[data-palette=mist] .focus-composer { background: #fff; }
+.workspace[data-palette] .focus-composer:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.workspace[data-palette] .focus-composer textarea { min-height: 38px; font-family: inherit; }
+.workspace[data-palette] .focus-composer__tools { gap: 6px; }
+.workspace[data-palette] .focus-composer__tools .focus-composer__send { color: var(--mac-accent-ink); }
+.workspace[data-palette] .focus-composer__left { gap: 5px; }
+.workspace[data-palette] .focus-chat :is(.focus-composer__attachment,.focus-chat__actions button) {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 28px;
+  padding: 4px 7px; border-radius: 7px; border: 0; font: inherit; font-size: 12px; line-height: 1.4;
+  color: var(--text-muted); background: transparent; white-space: nowrap;
+}
+.workspace[data-palette] .focus-chat__actions { margin-left: -7px; }
+.workspace[data-palette] .focus-chat :is(.focus-composer__attachment,.focus-chat__actions button):hover:not(:disabled) { background: var(--mac-subtle); color: var(--text); }
+.workspace[data-palette] .focus-chat .focus-composer__attachment[aria-expanded=true] { color: var(--accent); background: var(--accent-soft); }
+.workspace[data-palette] .focus-skills[popover] {
+  position: fixed; inset: auto; position-anchor: --mac-composer; position-area: top span-right;
+  justify-self: start; align-self: end; margin: 0 0 8px; box-sizing: border-box;
+  width: min(480px, anchor-size(width)); max-height: min(390px, 100% - 62px); overscroll-behavior: contain;
+  border: 1px solid var(--border); background: var(--mac-popover); backdrop-filter: var(--mac-glass);
+  box-shadow: inset 0 1px var(--mac-glint), 0 8px 28px var(--mac-shade); color: var(--text);
+}
+.workspace[data-palette] .focus-skills__label { font-size: 12px; font-weight: 600; padding: 5px 9px; }
+.workspace[data-palette] .focus-chat .focus-skills__item { gap: 10px; padding: 8px; border-radius: 8px; }
+.workspace[data-palette] .focus-chat .focus-skills__item[aria-selected=true] { background: var(--accent-soft); }
+.workspace[data-palette] .focus-skills__item:disabled { opacity: 1; color: var(--text-muted); }
+.workspace[data-palette] .focus-skills__item:disabled .focus-skills__icon { color: inherit; }
+.workspace[data-palette] .focus-skills__icon svg { width: 20px; height: 20px; }
+.workspace[data-palette] .focus-skills__body strong { font-size: 13px; }
+.workspace[data-palette] .focus-skills__body small { line-height: 1.45; }
+.workspace[data-palette] .focus-skills__item:is(:disabled,:not([aria-selected=true])) .focus-skills__key { visibility: hidden; }
+.workspace[data-palette] .focus-composer__mode { padding: 4px 8px; min-height: 28px; }
+.mac-mode-label { margin-inline: 7px 4px; font-size: 11px; color: var(--text-muted); }
+.workspace[data-palette] .app .mac-execution {
+  display: flex; align-items: center; gap: 7px; padding: 3px 5px; min-width: 0; width: 100%; min-height: 27px;
+  margin: 0 0 6px; background: none; border: 0; border-radius: 7px;
+  font-family: inherit; font-size: 12px; line-height: 1.4; white-space: nowrap; color: var(--text-muted); cursor: pointer;
+}
+.workspace[data-palette] .app .mac-execution:hover { background: var(--mac-subtle); }
+.workspace[data-palette] .mac-execution :is(svg,.mac-execution__mode,.mac-execution__status) { flex: none; }
+.mac-execution__target,.mac-execution__path { min-width: 0; text-overflow: ellipsis; overflow: hidden; }
+.mac-execution__target { color: var(--text); font-weight: 600; flex-shrink: .4; }
+.mac-execution__path { font: 11px var(--mac-mono); direction: rtl; text-align: left; }
+.mac-execution__mode { margin-left: auto; font-weight: 600; }
+.mac-execution__status,.mac-execution__mode[data-auto] { color: var(--busy); }
+.workspace[data-palette] .focus-chat__status[data-issue] { color: var(--danger); font-weight: 700; }
+.workspace[data-palette][data-theme] .conversation-message .conversation-message__body { color: var(--text) !important; background: var(--bg-elevated) !important; border-color: var(--border) !important; border-radius: 13px; }
+.workspace[data-palette] .conversation-message .wmde-markdown { font-size: var(--mac-text-size); }
+@container mac-chat (max-width: 510px) {
+  .workspace[data-palette] .focus-chat__bottom { padding-inline: 14px; }
+  .workspace[data-palette] .app .mac-execution { gap: 5px; padding-inline: 0; }
+  .workspace[data-palette] .focus-composer__modes[data-selection=single] { flex-wrap: wrap; border-radius: 12px; }
+  .workspace[data-palette] .focus-composer__tools { flex-wrap: wrap; }
+  .workspace[data-palette] .focus-composer__left { min-width: min(190px,100%); }
+  .workspace[data-palette] .focus-chat .conversation-transcript { padding-inline: 14px; }
+}
+@container mac-chat (max-height: 395px) {
+  .workspace[data-palette] .focus-chat__bottom { max-height: max(123px, 48%); padding-block: 5px 7px; }
+  .workspace[data-palette] .focus-composer { padding-block: 6px; }
+  .workspace[data-palette] .focus-composer textarea { min-height: 28px; height: 28px; }
+  .workspace[data-palette] .focus-composer__tools { margin-top: 3px; }
+}
+
+/* Terminal and execution controls keep distinct status colours and independent targets. */
+.workspace[data-palette] .panel > .terminal-pane { overflow-y: auto; overscroll-behavior: contain; border-radius: 0; box-shadow: none; }
+.workspace[data-palette] .app .panel :is(.terminal-pane,.terminal-pane__output,.terminal-pane__meta,.terminal-pane__input) {
+  background: var(--mac-paper) !important; border-color: var(--border) !important; color: var(--text) !important;
+}
+.workspace[data-palette] .app .panel .terminal-pane__meta { min-height: 43px; padding: 7px 13px; gap: 8px; }
+.workspace[data-palette] .app .panel .terminal-pane__id { font-size: 12px; color: var(--text) !important; font-weight: 600; }
+.workspace[data-palette] .app .terminal-pane :is(.terminal-pane__cwd,.terminal-pane__cwd-input,.panel__sync) {
+  font-size: 12px; border-color: var(--border) !important; background: var(--bg-elevated) !important; color: var(--text) !important; box-shadow: none;
+}
+.workspace[data-palette] .app .panel .terminal-pane__output { flex: 1 0 64px; padding: 7px 16px 13px; margin: 0; border: 0; border-radius: 0; box-shadow: none; }
+.workspace[data-palette] .app .terminal-pane__output :is(.line,.output-text),
+.workspace[data-palette] .app .terminal-pane__input .terminal-pane__command-input { font: var(--mac-code-size)/1.7 var(--mac-mono); }
+.workspace[data-palette] .app .terminal-pane__output .line--output { color: var(--text) !important; }
+.workspace[data-palette] .app .terminal-pane__output .line--command { padding: 2px 0; border: 0; background: transparent !important; color: var(--pane-key,var(--accent)) !important; }
+.workspace[data-palette] .app .terminal-pane__output .line--command::before { color: inherit !important; font-size: 11px; letter-spacing: 0; }
+.workspace[data-palette] .app .terminal-pane__output .line--notice { --line-ink: var(--ok); }
+.workspace[data-palette] .app .terminal-pane__output .line--error { --line-ink: var(--danger); }
+.workspace[data-palette] .app .terminal-pane .terminal-pane__output :is(.line--notice,.line--error) {
+  width: fit-content; max-width: 100%; padding: 2px 8px; border-radius: 5px;
+  color: var(--line-ink) !important; background: color-mix(in srgb,var(--line-ink) 8%,var(--mac-paper)) !important;
+  border: 1px solid color-mix(in srgb,var(--line-ink) 16%,transparent) !important;
+}
+.workspace[data-palette] .app .terminal-entry { border-color: var(--border) !important; padding-bottom: 12px; }
+.workspace[data-palette] .app .terminal-entry__body { border: 0; margin: 5px 0 0; padding: 0; }
+.workspace[data-palette] .app .terminal-pane__empty { color: var(--text-muted) !important; }
+.workspace[data-palette] .app .terminal-pane__input { min-height: 46px; gap: 8px; padding: 6px 12px; }
+.workspace[data-palette] .app .terminal-pane__prompt { color: var(--pane-key,var(--accent)) !important; }
+.workspace[data-palette] .app .terminal-pane__input .terminal-pane__command-input {
+  min-height: 34px; height: auto; padding: 5px 9px; border-radius: 8px; box-shadow: none;
+  color: var(--text) !important; background: var(--bg-elevated) !important; border-color: var(--border) !important;
+}
+.workspace[data-palette] .app .terminal-pane__input .terminal-pane__command-input:focus { border-color: var(--pane-key,var(--accent)) !important; box-shadow: 0 0 0 2px var(--accent-soft); }
+.workspace[data-palette] .app .terminal-pane__input .address__input::placeholder { font-size: 12px; color: var(--text-muted); }
+.workspace[data-palette] .app .panel :is(.terminal-controls,.terminal,.current,.current__head,.pending,.pending__item,.mode,.terminal__count,.terminal__row--gap .btn) {
+  background: var(--bg-elevated) !important; border-color: var(--border) !important; color: var(--text) !important; box-shadow: none;
+}
+.workspace[data-palette] .app .panel .terminal-controls { padding: 12px 15px; }
+.workspace[data-palette] .app .panel .terminal__row { gap: 7px; flex-wrap: wrap; }
+.workspace[data-palette] .app .panel .terminal__row--gap .btn { min-height: 30px; border-radius: 8px; padding: 5px 9px; font-size: 12px; }
+.workspace[data-palette] .app .panel .terminal__row--gap .btn--danger { color: var(--danger) !important; }
+.workspace[data-palette] .app .panel :is(.terminal__hint,.terminal__count,.terminal__last,.current__code) { color: var(--text-muted) !important; font-size: 12px; }
+.workspace[data-palette] .app .panel :is(.terminal__label,.current__desc,.current__command,.pending__item code,.mode .mode__item) { color: var(--text) !important; }
+.workspace[data-palette] .app .panel .current__command { background: var(--mac-paper) !important; font: var(--mac-code-size)/1.6 var(--mac-mono); }
+.workspace[data-palette] .app .panel .terminal__stats {
+  display: flex; align-items: baseline; gap: 5px 14px; border-top: 1px solid var(--border); padding-top: 10px; margin-top: 12px;
+}
+.workspace[data-palette] .app .panel .terminal__stats .terminal__count {
+  margin: 0; padding: 0; background: none !important; font-weight: 500; line-height: 1.5; font-variant-numeric: tabular-nums;
+}
+.workspace[data-palette] .app .panel .terminal__stats .terminal__count--warn { color: var(--busy) !important; }
+.workspace[data-palette] .app .panel .terminal__last { margin-top: 10px; line-height: 1.6; max-height: 8em; text-wrap: pretty; }
+.workspace[data-palette] .app .panel .terminal__last strong { display: block; margin-bottom: 3px; font-weight: 600; color: var(--text); }
+.workspace[data-palette] .app .panel .terminal__details { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; max-width: 380px; }
+.workspace[data-palette] .app .panel .terminal__prompt-link {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px;
+  border: 1px solid var(--border); border-radius: 8px; padding: 4px 8px; background: var(--mac-paper);
+  font-size: 12px; font-weight: 500; line-height: 1.4; text-decoration: none; color: var(--text) !important;
+}
+.workspace[data-palette] .app .panel .terminal__prompt-link svg { color: var(--accent); flex: none; }
+.workspace[data-palette] .app .panel .terminal__prompt-link:hover { background: var(--accent-soft); color: var(--accent) !important; text-decoration: none; }
+.workspace[data-palette] .app .panel .terminal__prompt-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.workspace[data-palette] .app .panel .mode .mode__item { background: transparent !important; border-radius: 7px; box-shadow: none; }
+.workspace[data-palette] .app .panel .mode .mode__item--on,
+.workspace[data-palette] .app .panel .pending .panel__sync:first-of-type { background: var(--accent) !important; color: var(--mac-accent-ink) !important; border-color: var(--accent) !important; }
+.workspace[data-palette] .panel .terminal-notes { --notes-accent: var(--accent); --notes-on-accent: var(--mac-accent-ink); --notes-paper: var(--mac-paper); --notes-quiet: var(--bg-chrome); }
+.workspace[data-palette] .app :is(.terminal__count--warn,.statusbar__mode) { color: var(--busy) !important; }
+.workspace[data-palette][data-theme] .app .statusbar,.workspace[data-palette][data-theme] .workspace__transferbar {
+  min-height: 27px; padding: 3px 13px; gap: 10px; border-top: 1px solid var(--border);
+  border-color: var(--border) !important; background: var(--mac-panel) !important; color: var(--text-muted) !important;
+}
+.workspace[data-palette][data-theme] .app .statusbar { flex-wrap: wrap; background: var(--bg-chrome) !important; }
+.workspace[data-palette] .app .statusbar .mac-execution { width: auto; max-width: 60%; margin: 0; padding: 0; min-height: 22px; }
+.workspace[data-palette] .app .statusbar .workspace__version { margin-left: 0; }
+.workspace[data-palette] .app .statusbar .workspace__transfer-button { height: 22px; }
+.workspace[data-palette] .app .statusbar .workspace__transfer-button:hover .workspace__transfer-title { color: var(--accent) !important; }
+.workspace[data-palette] .mac-page-status { font-size: 12px; }
+.workspace[data-palette] .mac-waiting { padding: 3px 7px; border: 0; border-radius: 5px; background: var(--mac-subtle); color: var(--busy); font-size: 12px; cursor: pointer; }
+.workspace[data-palette] .mac-waiting:focus-visible { outline: 2px solid var(--busy); outline-offset: 1px; }
+.workspace[data-palette] .app .statusbar > .dot { width: 6px; height: 6px; box-shadow: none; }
+.workspace[data-palette] .app .statusbar > .dot--busy { background: var(--busy); }
+.workspace[data-palette] .app .statusbar :is(.statusbar__title,.statusbar__mode,.statusbar__id,.statusbar__remote),
+.workspace[data-palette] :is(.workspace__transfer-button,.workspace__transfer-title,.workspace__version) {
+  font-size: 11px; line-height: 1.5; letter-spacing: 0; font-weight: 500; border: 0; box-shadow: none; background: transparent !important; padding: 0;
+}
+.workspace[data-palette] .app .statusbar :is(.statusbar__title,.statusbar__id),
+.workspace[data-palette] :is(.workspace__transfer-button,.workspace__transfer-title,.workspace__version) { color: var(--text-muted) !important; }
+.workspace[data-palette] .app .statusbar__title { max-width: 32%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workspace[data-palette] .app .statusbar .statusbar__remote { color: var(--accent) !important; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workspace[data-palette] .workspace__transferbar .workspace__transfer-button { height: 21px; }
+.workspace[data-palette] .workspace__transferbar .workspace__transfer-button:hover { color: var(--accent) !important; }

@@ -16,7 +16,7 @@ function load(relative, dependencies = {}) {
   const compiled = ts.transpileModule(readFileSync(new URL(relative, import.meta.url), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
   }).outputText
-  new Script(compiled).runInNewContext({ exports, Buffer, TextDecoder, require(name) {
+  new Script(compiled).runInNewContext({ exports, Buffer, TextDecoder, process: { platform: process.platform }, require(name) {
     assert.ok(name in dependencies, 'Unexpected dependency: ' + name)
     return dependencies[name]
   } })
@@ -93,6 +93,12 @@ test('DeepSeek uploads JSONC as a text snapshot while preserving BOM, comments, 
     assert.ok(path.basename(f.removals[0]).startsWith('gpt-read-files-'))
     assert.equal(path.dirname(path.dirname(attachment.path)), f.removals[0])
   }
+})
+
+test('Mac paths allow a colon while SSH still uses its own POSIX context', { skip: process.platform !== 'darwin' }, () => {
+  const f = fixture({ 'notes:meeting.md': 'notes' })
+  assert.equal(f.api.resolveFilePath(f.request, 'notes:meeting.md'), path.join(f.request.context.cwd, 'notes:meeting.md'))
+  assert.equal(f.api.resolveFilePath({ context: { scope: 'ssh', cwd: '/srv' } }, 'notes:meeting.md'), '/srv/notes:meeting.md')
 })
 
 test('generated compaction snapshots can exceed file and batch size limits without losing bytes', async () => {
