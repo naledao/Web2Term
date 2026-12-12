@@ -119,6 +119,28 @@ body {
   cursor: default;
 }
 
+.workspace .app .toolbar .toolbar__dot-toggle {
+  width: auto;
+  height: 35px;
+  padding: 0 11px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.workspace .app .toolbar .toolbar__dot-toggle:is(:disabled, [aria-disabled='true']) {
+  cursor: default;
+}
+
+.workspace .app .toolbar .toolbar__dot-toggle[aria-pressed='true'] {
+  font-weight: 600;
+  box-shadow: inset 0 -2px var(--accent);
+}
+
+.toolbar__dot-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
 .toolbar__sidebar-shortcut {
   flex: none;
   display: inline-flex;
