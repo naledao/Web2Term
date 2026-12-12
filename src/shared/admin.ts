@@ -1,3 +1,4 @@
+import { isReleaseNotePlatform, type ReleaseNotePlatform } from './release-notes'
 import type { FeedbackCategory, FeedbackItem } from './feedback'
 
 export const ADMIN_NOTE_MAX_CHARS = 2000
@@ -44,6 +45,7 @@ export const RELEASE_NOTE_HTML_MAX_BYTES = 1024 * 1024
 export const RELEASE_NOTE_VERSION_PATTERN = /^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/
 
 export interface AdminReleaseNote {
+  platform: ReleaseNotePlatform
   id: string
   version: string
   title: string
@@ -57,15 +59,16 @@ export interface AdminReleaseNote {
   /** Only present in the list: machines that have read this note. */
   readCount?: number
 }
-export interface AdminReleaseNotesQuery { status?: number | null; limit?: number; offset?: number }
+export interface AdminReleaseNotesQuery { platform?: ReleaseNotePlatform; status?: number | null; limit?: number; offset?: number }
 /** machineCount: distinct machines with any read record, the base for reach percentages. */
 export interface AdminReleaseNotesPage { items: AdminReleaseNote[]; total: number; limit: number; offset: number; machineCount: number }
 /** A full replacement: PUT always sends every field. A null publishedAt lets the backend choose (now, or keep the existing time). */
-export interface AdminReleaseNoteInput { version: string; title: string; contentHtml: string; status: number; publishedAt: number | null }
+export interface AdminReleaseNoteInput { platform: ReleaseNotePlatform; version: string; title: string; contentHtml: string; status: number; publishedAt: number | null }
 export interface AdminReleaseNoteUpdate extends AdminReleaseNoteInput { id: string }
 
 /** Client-side validation that mirrors the backend; returns the first problem or ''. */
 export function releaseNoteInputProblem(input: AdminReleaseNoteInput): string {
+  if (!isReleaseNotePlatform(input.platform)) return '请选择发布平台。'
   const version = input.version.trim().replace(/^v/, '')
   if (!version || version.length > RELEASE_NOTE_VERSION_MAX_CHARS || !RELEASE_NOTE_VERSION_PATTERN.test(version)) return '版本号格式应类似 0.1.189，最长 32 个字符。'
   const titleLength = [...input.title.trim()].length
@@ -108,7 +111,7 @@ export interface AdminRevokeResult { user: AdminUser; disconnectedConnections: n
 /* ---------------- Overview and machines ---------------- */
 
 export interface AdminDailyCount { date: string; count: number }
-export interface AdminNoteReach { id: string; version: string; title: string; publishedAt: number; readCount: number }
+export interface AdminNoteReach { platform: ReleaseNotePlatform; id: string; version: string; title: string; publishedAt: number; readCount: number }
 export interface AdminStats {
   users: { total: number; new7d: number; online7d: number; disabled: number; admins: number }
   feedback: { pending: number; inProgress: number; new7d: number; total: number }

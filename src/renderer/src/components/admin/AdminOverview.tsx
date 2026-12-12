@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { RELEASE_NOTE_PLATFORM_LABELS } from '../../../../shared/release-notes'
 import type { AdminDailyCount, AdminStats } from '../../../../shared/admin'
 
 export type AdminJump =
@@ -150,9 +151,9 @@ export default function AdminOverview({ active, onJump }: { active: boolean; onJ
       <section className="admin-overview__group">
         <h2>最近更新说明的阅读覆盖</h2>
         {stats.machines.noteReach.length ? <table className="admin-reach">
-          <thead><tr><th>版本</th><th>标题</th><th>发布日期</th><th>已读机器</th><th className="admin-reach__bar-head">覆盖率</th></tr></thead>
+          <thead><tr><th>平台</th><th>版本</th><th>标题</th><th>发布日期</th><th>已读机器</th><th className="admin-reach__bar-head">占全部机器</th></tr></thead>
           <tbody>{stats.machines.noteReach.map(item => <tr key={item.id}>
-            <td>v{item.version}</td><td className="admin-reach__title">{item.title}</td><td>{time(item.publishedAt)}</td>
+            <td>{RELEASE_NOTE_PLATFORM_LABELS[item.platform]}</td><td>v{item.version}</td><td className="admin-reach__title">{item.title}</td><td>{time(item.publishedAt)}</td>
             <td>{item.readCount.toLocaleString('zh-CN')}</td>
             <td><span className="admin-reach__bar"><span style={{ width: `${stats.machines.total ? Math.min(100, (item.readCount / stats.machines.total) * 100) : 0}%` }} /></span>
               <span className="admin-reach__pct">{percent(item.readCount, stats.machines.total)}</span></td>

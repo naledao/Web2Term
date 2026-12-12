@@ -28,6 +28,7 @@ import { portableImportBlockerMessage } from '../shared/portable-workspace'
 import { registerDesktopNotifications } from './desktop-notifications'
 import { validSshTextFileTarget } from '../shared/ssh-file-edit'
 import type { SshTextFileTarget, SshTextFileSaveRequest } from '../shared/ssh-file-edit'
+import type { SshMonitorRequest, SshMonitorResult } from '../shared/ssh-monitor'
 import { blockPlatformWebNotifications } from './embed-permissions'
 import { openFocusHtmlPreview } from './focus-html-preview'
 import { configureWindowsAppDetails } from './windows-app-details'
@@ -2553,6 +2554,24 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IpcChannels.sshConnect, (event, draft: SshHostDraft): SshState => runtimeForEvent(event)?.connectSsh(draft) ?? { ...EMPTY_SSH_STATE })
   ipcMain.handle(IpcChannels.sshDisconnect, (event): SshState => runtimeForEvent(event)?.ssh.disconnect() ?? { ...EMPTY_SSH_STATE })
   ipcMain.handle(IpcChannels.sshDismiss, (event): SshState => runtimeForEvent(event)?.ssh.dismiss() ?? { ...EMPTY_SSH_STATE })
+  ipcMain.handle(IpcChannels.sshMonitorRead, async (event, request: SshMonitorRequest): Promise<SshMonitorResult> => {
+    const runtime = runtimeForEvent(event)
+    if (!runtime || request?.sessionId !== runtime.id || typeof request.monitorId !== 'string' ||
+        !/^[a-zA-Z0-9-]{1,80}$/.test(request.monitorId)) return { error: 'SSH 会话已变化，请重新打开任务管理器。' }
+    try {
+      const sample = await runtime.ssh.readMonitor(request.hostId, request.monitorId)
+      if (runtimeForEvent(event) !== runtime) return { error: 'SSH 会话已切换。' }
+      return { sample }
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : '读取远程资源失败。' }
+    }
+  })
+  ipcMain.on(IpcChannels.sshMonitorStop, (event, request: SshMonitorRequest) => {
+    // A session switch unmounts the previous pane after currentSessionId changes.
+    if (isManagerEvent(event) && typeof request?.monitorId === 'string') {
+      runtimes.get(request.sessionId)?.ssh.stopMonitor(request.hostId, request.monitorId)
+    }
+  })
   ipcMain.handle(IpcChannels.sshListFiles, async (event, path: string): Promise<SshFileEntry[]> => {
     const runtime = runtimeForEvent(event)
     if (!runtime) return []

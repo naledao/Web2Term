@@ -14,6 +14,8 @@ import type { GitBackend } from './git'
 import { writeGitDiagnostic } from './git-diagnostic'
 import { sshWorkingDirectory } from '../shared/ssh-directory'
 import { SshPdfPreviewReader } from './ssh-pdf-preview'
+import { SshMonitor } from './ssh-monitor'
+import type { SshMonitorSample } from '../shared/ssh-monitor'
 import { SshPtyTranscript } from './ssh-pty-transcript'
 import { readSshTextFile, saveSshTextFile, withSshFileChannel } from './ssh-file-edit'
 import type { SshTextFile, SshTextFileTarget, SshTextFileSaveRequest, SshTextFileSaveResult } from '../shared/ssh-file-edit'
@@ -178,6 +180,7 @@ export class SshManager {
   private readonly uploadChannels = new Map<string, SFTPWrapper>()
   private readonly uploadEmitAt = new Map<string, number>()
   private readonly pdfPreview = new SshPdfPreviewReader(this)
+  private readonly monitor = new SshMonitor()
   private readonly textFileSaves = new Set<string>()
 
   constructor(
@@ -216,6 +219,17 @@ export class SshManager {
     const target = this.connectionTarget
     if (!target) return null
     return { hostId: target.hostId, host: target.host, port: target.port, username: target.username }
+  }
+
+  readMonitor(hostId: string, monitorId: string): Promise<SshMonitorSample> {
+    if (!this.client || this.state.status !== 'connected' || !hostId || this.state.hostId !== hostId) {
+      return Promise.reject(new Error('SSH 主机已断开或切换，请重新打开任务管理器。'))
+    }
+    return this.monitor.read(this.client, monitorId)
+  }
+
+  stopMonitor(hostId: string, monitorId: string): void {
+    if (this.state.hostId === hostId) this.monitor.stop(monitorId)
   }
 
   /**
@@ -1142,6 +1156,7 @@ export class SshManager {
   }
 
   private teardown(): void {
+    this.monitor.stop()
     this.pdfPreview.cancel()
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer)

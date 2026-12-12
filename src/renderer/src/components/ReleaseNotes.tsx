@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { AppTheme } from '../../../shared/types'
+import { RELEASE_NOTE_PLATFORM_LABELS } from '../../../shared/release-notes'
 import type { ReleaseNoteDetail, ReleaseNoteSummary } from '../../../shared/release-notes'
 import AppPopover from './AppPopover'
 import { releaseNotesDocument } from './release-notes-document'
@@ -225,12 +226,12 @@ export default function ReleaseNotes({ open, onOpen, onClose, theme, appVersion 
           <ul>{catalog.items.map(item => <li key={item.id}><button type="button" className={selected?.id === item.id ? 'is-selected' : ''}
             aria-current={selected?.id === item.id ? 'true' : undefined} onClick={() => void select(item, catalog.source)}>
             <span className="release-notes__version"><strong>v{item.version}</strong>{!item.isRead ? <i aria-label="未读" /> : null}{item.version === currentVersion ? <small>当前版本</small> : null}</span>
-            <span className="release-notes__note-title">{item.title}</span><time dateTime={new Date(item.publishedAt).toISOString()}>{published(item.publishedAt)}</time>
+            <span className="release-notes__note-title">{item.title}</span><time dateTime={new Date(item.publishedAt).toISOString()}>{RELEASE_NOTE_PLATFORM_LABELS[item.platform]} · {published(item.publishedAt)}</time>
           </button></li>)}</ul>
           {catalog.offset < catalog.total ? <button type="button" className="release-notes__more" disabled={loading} onClick={() => void loadPage({ offset: catalog.offset, source: catalog.source })}>{loading ? '加载中…' : '加载更多'}</button> : null}
         </aside>
         <section className="release-notes__detail" aria-label="更新说明正文" aria-busy={detailLoading}>
-          {selected ? <div className="release-notes__detail-heading"><h3>{selected.title}</h3><p>v{selected.version} · {published(selected.publishedAt)}</p></div> : null}
+          {selected ? <div className="release-notes__detail-heading"><h3>{selected.title}</h3><p>{RELEASE_NOTE_PLATFORM_LABELS[selected.platform]} · v{selected.version} · {published(selected.publishedAt)}</p></div> : null}
           {detailLoading ? <p className="release-notes__empty" role="status">正在读取正文…</p> : detailError ? <div className="release-notes__feedback" role="alert"><p>{detailError}</p><button type="button" onClick={() => { if (selected) void select(selected, catalog.source) }}>重试</button></div> : detail ? <>
             {readError?.id === detail.note.id ? <div className="release-notes__read-error" role="alert">正文已加载，{readError.message}<button type="button" disabled={reading !== null} onClick={() => void markRead(detail, true)}>重试保存已读</button></div> : null}
             {frameError ? <p className="release-notes__feedback" role="alert">正文显示失败，请重新选择此版本。</p> : <iframe key={`${detail.source}:${detail.note.id}`} className="release-notes__frame" title={`${detail.note.title} 正文`} sandbox="" referrerPolicy="no-referrer" srcDoc={html}

@@ -74,6 +74,7 @@ function fixture(t) {
     './ssh-command-stop': { stopSshCommand: forbidden },
     './git-diagnostic': { writeGitDiagnostic() {} },
     './ssh-pdf-preview': { SshPdfPreviewReader: class { cancel() {} } },
+    './ssh-monitor': { SshMonitor: class { stop() {} } },
     './ssh-pty-transcript': transcript,
     './ssh-file-edit': {},
     '../shared/ssh-directory': { sshWorkingDirectory: state => state.modelCwd || state.ptyCwd }

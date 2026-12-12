@@ -180,6 +180,12 @@ Computer Use 让模型在对话中发现和启动应用、查看真实窗口，�
 
 默认 SSH 终端使用独立的手动交互通道和模型执行通道，应用会尝试从交互终端提示符同步两边的目录。连接 SSH 后，右侧通过「+」新建的编号终端各有自己的 PTY，使用与固定终端相同的逐行输出和命令输入框。新建标签会继承创建时的工作目录，可双击目录或输入 `cd` 切换。
 
+连上 Linux 主机后，从「终端操作」或右侧「＋」打开 **SSH 任务管理器**，即可查看 CPU、内存、每张 GPU 的利用率和显存占用，以及最近 60 秒的变化趋势。默认每 2 秒刷新，可选 1、2、5 秒。暂停、切走页签、折叠侧栏或关闭时停止采集。
+
+点击进程表的 CPU、内存或显存列，查看对应占用前 20 名。整机 CPU 以所有逻辑核满载为 100%，进程 CPU 以单个逻辑核满载为 100%，因此多线程进程的数值可以超过 100%。
+
+远端需要 `python3`（3.6+）和可读的 `/proc`。采集器改自 [sysmon](https://github.com/s3644/sysmon)（[Apache-2.0](src/main/ssh-monitor/LICENSE)），通过当前 SSH 连接的独立通道按需运行，无需安装服务。NVIDIA 使用 `nvidia-smi`，AMD 使用 `amdgpu` 的 sysfs 指标。进程显存仅统计 NVIDIA 计算进程，多卡合计。驱动未提供的指标显示为「—」。面板只读，不采集完整命令行。
+
 SSH 文件浏览器入口位于终端菜单，所有会话的上传、下载进度集中显示在窗口底部，支持取消。在 SSH 远程文件列表中可点击“编辑”直接打开内置 CodeMirror 编辑器修改远端 UTF-8 文本文件（最大 1 MB），支持 JSON／SQL 高亮、自动换行、`Ctrl+S` 保存，保留原 BOM 与换行符格式（LF／CRLF／CR），并通过 SHA-256 冲突校验和 SFTP 原子替换避免并发覆盖。
 
 ### Windows 本机远程终端
@@ -361,7 +367,9 @@ web2term autostart disable  # 关闭自启并停止系统服务
 
 ### 设置、数据与排查
 
-桌面端标题栏右侧提供 **版本更新说明** 入口及未读角标（`99+`）。打开面板可查看各版本说明，也可点 **全部已读** 将本机的所有未读说明标为已读。点击标题栏的 **反馈**，登录 Web2Term 账号后即可提交问题或建议，并在 **我的反馈** 中查看处理进度。反馈的联系邮箱自动使用登录邮箱。后端配置了 SMTP 时，每条新反馈都会邮件提醒所有启用中的管理员。管理员账号可通过标题栏的 **管理后台** 处理反馈、维护更新说明和管理账号。
+桌面端标题栏右侧的 **版本更新说明** 和未读角标（`99+`）只显示当前平台的更新和全平台公告。Windows 安装版和便携版共用更新说明。点击 **全部已读** 可将本机当前可见的所有说明标为已读。
+
+点击标题栏的 **反馈**，登录 Web2Term 账号后即可提交问题或建议，并在 **我的反馈** 中查看处理进度。反馈的联系邮箱自动使用登录邮箱。后端配置了 SMTP 时，每条新反馈都会邮件提醒所有启用中的管理员。管理员账号可通过标题栏的 **管理后台** 处理反馈、按平台维护更新说明和管理账号。
 
 左下角的齿轮打开 **设置**。七个页面包括 **通用**、**账号与同步**、**远程设备**、**网络代理**、**网页登录导入**、**邮件通知** 和 **更新与诊断**。顶部可搜索「SSH」「SMTP」或「日志」，选择结果后直接定位设置项。主题和默认项立即保存，填写项在各自区块保存。关闭设置时如有未保存的内容，会提示继续编辑或放弃。模型网页、Web2Term 服务、SSH 和更新下载可以分别配置代理，任务运行时需等任务结束后再保存模型网页代理。
 
@@ -570,6 +578,7 @@ Emergency stop interrupts Computer Use desktop operations across sessions and re
 
 - **Local:** persistent Windows PowerShell or macOS `/bin/zsh`, retaining directory, variables, and functions. macOS uses a non-interactive login shell with empty stdin; put additional login `PATH` configuration in `~/.zprofile` and reset the terminal afterward.
 - **SSH:** separate shells for manual interaction and model commands, with directory synchronization where possible. Includes SFTP browsing, upload/download, PDF preview, **built-in CodeMirror remote text editing** (UTF-8 files up to 1 MB, JSON/SQL highlighting, line wrap, `Ctrl+S` save, BOM & LF/CRLF/CR preservation, SHA-256 conflict detection, atomic replacement), full-file model attachments, and remote Git inspection.
+- **SSH task manager** opens from “终端操作” or the right sidebar’s “＋” menu on a connected Linux host. It shows 60-second CPU, RAM and per-GPU utilization and VRAM trends, plus the top 20 processes by CPU, RSS or NVIDIA compute memory. The read-only sampler, adapted from [sysmon](https://github.com/s3644/sysmon) under [Apache-2.0](src/main/ssh-monitor/LICENSE), uses a separate SSH channel and requires Python 3.6+ and readable `/proc` on the host. GPU readings use `nvidia-smi` or AMDGPU sysfs where available. Sampling stops when paused or hidden.
 - **Web2Term:** one PTY per workspace, shared by manual input and model commands. File browsing, `read_files`, and the Git panel are not integrated for this transport.
 
 The `read_files` tool uploads complete snapshots of 1–3 non-empty files, at most 20 MiB each and 25 MiB combined, subject to the website's own restrictions. Relative paths use the command terminal's directory. Existing website drafts are preserved; uncertain submissions are not automatically sent again. See [file-reading details](docs/ai-file-reading.md).
@@ -679,7 +688,9 @@ See the [Linux tool README](agents/linux/README.md) and [terminal protocol](agen
 
 ### Settings, release notes, and diagnostics
 
-The titlebar displays a **版本更新说明** (release notes) button with an unread count badge (`99+`). Open it and select **全部已读** (mark all as read) to clear the unread count for this machine. Select **反馈** (feedback) and sign in to Web2Term to report a problem, suggest an improvement, or track your submissions. Web2Term uses your sign-in email as the contact address for feedback. When the backend has SMTP configured, each new submission is emailed to every enabled administrator. Accounts with administrator access can open **管理后台** (admin console) to manage feedback, release notes, and accounts.
+The **版本更新说明** (release notes) panel and its unread badge (`99+`) cover updates for your platform and announcements for everyone. The Windows installer and portable editions share the same notes. Select **全部已读** (mark all as read) to mark all notes available on this platform as read on this machine.
+
+Select **反馈** (feedback) and sign in to Web2Term to report a problem, suggest an improvement, or track your submissions. Web2Term uses your sign-in email as the contact address for feedback. When the backend has SMTP configured, each new submission is emailed to every enabled administrator. Accounts with administrator access can open **管理后台** (admin console) to manage feedback, release notes by platform, and accounts.
 
 Open Settings from the gear at the bottom of the sidebar. The seven pages cover general preferences, account and sync, remote devices, network proxies, web sign-in import, email notifications, and updates and diagnostics. Search for a setting at the top of the window and select a result to jump to it. General choices save immediately. Each editable section has its own save action, and closing Settings with unsaved changes asks whether to keep editing or discard them. Model website, Web2Term service, SSH, and update download proxies are configured separately. Model website proxy changes wait until running tasks finish.
 

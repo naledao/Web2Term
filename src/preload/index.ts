@@ -541,6 +541,9 @@ removeConversation: (id: string): Promise<Conversation[]> =>
   listSshFiles: (path: string): Promise<SshFileEntry[]> =>
     ipcRenderer.invoke(IpcChannels.sshListFiles, path),
 
+  readSshMonitor: (request) => ipcRenderer.invoke(IpcChannels.sshMonitorRead, request),
+  stopSshMonitor: (request) => ipcRenderer.send(IpcChannels.sshMonitorStop, request),
+
   logSshCwdDebug: (message: string): void => {
     ipcRenderer.send(IpcChannels.sshCwdDebugLog, message)
   },

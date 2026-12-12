@@ -1,3 +1,4 @@
+import { isReleaseNotePlatform, type ReleaseNotePlatform } from '../shared/release-notes'
 import { FEEDBACK_CATEGORIES, FEEDBACK_MAX_CHARS } from '../shared/feedback'
 import type { FeedbackCategory } from '../shared/feedback'
 import { ADMIN_NOTE_MAX_CHARS, ADMIN_QUERY_MAX_CHARS, RELEASE_NOTE_HTML_MAX_BYTES, releaseNoteInputProblem } from '../shared/admin'
@@ -44,6 +45,11 @@ function adminItem(value: unknown): AdminFeedbackItem {
   }
 }
 
+function notePlatform(value: unknown): ReleaseNotePlatform {
+  if (value === undefined) return 'all' // Legacy shared notes
+  return isReleaseNotePlatform(value) ? value : invalid()
+}
+
 function releaseNote(value: unknown, withContent: boolean): AdminReleaseNote {
   const row = object(value)
   const id = positiveId(row.id)
@@ -54,7 +60,7 @@ function releaseNote(value: unknown, withContent: boolean): AdminReleaseNote {
   if (typeof contentHtml !== 'string' || Buffer.byteLength(contentHtml, 'utf8') > RELEASE_NOTE_HTML_MAX_BYTES) return invalid()
   if (row.readCount !== undefined && !integer(row.readCount)) return invalid()
   return {
-    id, version: row.version, title: row.title, status: row.status, publishedAt: row.publishedAt as number | null,
+    id, platform: notePlatform(row.platform), version: row.version, title: row.title, status: row.status, publishedAt: row.publishedAt as number | null,
     createdAt: row.createdAt, updatedAt: row.updatedAt, ...(withContent ? { contentHtml } : {}),
     ...(integer(row.readCount) ? { readCount: row.readCount } : {})
   }
@@ -120,7 +126,7 @@ function adminStats(value: unknown): AdminStats {
       noteReach: machines.noteReach.map(item => {
         const reach = object(item)
         if (!text(reach.version, 64) || !text(reach.title, 400)) return invalid()
-        return { id: positiveId(reach.id), version: reach.version, title: reach.title, publishedAt: count(reach.publishedAt), readCount: count(reach.readCount) }
+        return { id: positiveId(reach.id), platform: notePlatform(reach.platform), version: reach.version, title: reach.title, publishedAt: count(reach.publishedAt), readCount: count(reach.readCount) }
       })
     },
     onlineDesktopDevices: row.onlineDesktopDevices === undefined ? null : count(row.onlineDesktopDevices)
@@ -279,9 +285,15 @@ export class AdminService {
         if (!integer(input.status) || input.status > 2) throw new AdminError('更新说明状态无效。')
         params.set('status', String(input.status))
       }
+      if (input?.platform !== undefined) {
+        if (!isReleaseNotePlatform(input.platform)) throw new AdminError('更新说明平台无效。')
+        params.set('platform', input.platform)
+      }
       const page = object(await this.send(`${RELEASE_NOTES_API}?${params}`, { method: 'GET' }, 200))
       if (!Array.isArray(page.items) || page.items.length > limit || !integer(page.total) || page.limit !== limit || page.offset !== offset) return invalid()
-      return { items: page.items.map(item => releaseNote(item, false)), total: page.total, limit, offset, machineCount: integer(page.machineCount) ? page.machineCount : 0 }
+      const items = page.items.map(item => releaseNote(item, false))
+      if (input.platform && items.some(item => item.platform !== input.platform)) return invalid()
+      return { items, total: page.total, limit, offset, machineCount: integer(page.machineCount) ? page.machineCount : 0 }
     }, '读取更新说明列表失败，请重试。')
   }
 
@@ -294,6 +306,7 @@ export class AdminService {
 
   private body(input: AdminReleaseNoteInput): string {
     const draft: AdminReleaseNoteInput = {
+      platform: input?.platform,
       version: typeof input?.version === 'string' ? input.version.trim() : '',
       title: typeof input?.title === 'string' ? input.title.trim() : '',
       contentHtml: typeof input?.contentHtml === 'string' ? input.contentHtml : '',

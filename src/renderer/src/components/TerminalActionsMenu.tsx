@@ -4,7 +4,7 @@ import { Popover } from '@base-ui/react/popover'
 import './TerminalActionsMenu.css'
 
 export type TerminalActionId = 'interrupt' | 'reconnect' | 'reset' | 'close' | 'local' | 'ssh' | 'web2term'
-  | 'directory' | 'edit-directory' | 'upload' | 'files'
+  | 'directory' | 'edit-directory' | 'upload' | 'files' | 'monitor'
 
 interface TerminalActionsMenuProps {
   containerRef: RefObject<HTMLElement | null>
@@ -26,7 +26,7 @@ interface TerminalActionsMenuProps {
 
 type MenuPage = 'main' | 'connection'
 type IconName = 'down' | 'stop' | 'reconnect' | 'reset' | 'connection' | 'folder' | 'edit' | 'upload'
-  | 'files' | 'back' | 'next' | 'close' | 'local'
+  | 'files' | 'monitor' | 'back' | 'next' | 'close' | 'local'
 
 const ICON_PATHS: Record<IconName, string> = {
   down: 'm6 9 6 6 6-6',
@@ -39,6 +39,7 @@ const ICON_PATHS: Record<IconName, string> = {
   edit: 'm15 4 5 5M4 15 15 4a3.5 3.5 0 0 1 5 5L9 20H4v-5z',
   upload: 'M12 16V3m-5 5 5-5 5 5M4 16v5h16v-5',
   files: 'M3 5h7l2 3h9v12H3V5z',
+  monitor: 'M2 12h5l3-8 4 16 3-8h5',
   back: 'm14 6-6 6 6 6',
   next: 'm9 6 6 6-6 6',
   close: 'm6 6 12 12M6 18 18 6'
@@ -161,6 +162,7 @@ export default function TerminalActionsMenu(props: TerminalActionsMenuProps): JS
             {!tabScoped && mode === 'ssh' ? <>
               <ActionButton icon={<ActionIcon name="upload" />} disabled={!connected || uploading} onClick={() => choose('upload')}>{uploading ? '上传中…' : '上传文件'}</ActionButton>
               <ActionButton icon={<ActionIcon name="files" />} disabled={!connected} onClick={() => choose('files')}>浏览远程文件</ActionButton>
+              <ActionButton icon={<ActionIcon name="monitor" />} disabled={!connected} onClick={() => choose('monitor')}>任务管理器</ActionButton>
             </> : null}
             {onSendDelayChange ? <>
               <div className="terminal-actions__separator" />

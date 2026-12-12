@@ -6,15 +6,16 @@ import { Script, createContext } from 'node:vm'
 import { test } from 'node:test'
 import ts from 'typescript'
 
-function load(path, dependencies = {}) {
+function load(path, dependencies = {}, platform = 'win32') {
   const exports = {}
   new Script(ts.transpileModule(readFileSync(new URL(path, import.meta.url), 'utf8'), {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS }
-  }).outputText).runInNewContext({ exports, Buffer, AbortSignal, URL, fetch, require: name => dependencies[name] ?? {} })
+  }).outputText).runInNewContext({ exports, Buffer, AbortSignal, URL, URLSearchParams, TextEncoder, fetch, process: { platform }, require: name => dependencies[name] ?? {} })
   return exports
 }
 const urls = load('../src/shared/backend-url.ts')
-const { ReleaseNotesService } = load('../src/main/release-notes.ts', { '../shared/backend-url': urls })
+const dependencies = { '../shared/backend-url': urls, '../shared/release-notes': load('../src/shared/release-notes.ts') }
+const { ReleaseNotesService } = load('../src/main/release-notes.ts', dependencies)
 const MACHINE = 'f15f800e-0123-4123-8123-123456789abc'
 const BASE = 'https://example.invalid/backend'
 const SOURCE = `0:${BASE}`
@@ -43,15 +44,67 @@ test('public API preserves proxy prefix, omits credentials, and marks only on ex
   const list = await service.list()
   assert.equal(list.ok, true)
   assert.equal(list.value.items[0].id, '1')
-  assert.equal(calls[0].url, `${BASE}/api/v1/release-notes?machineId=${MACHINE}&limit=20&offset=0`)
+  assert.equal(calls[0].url, `${BASE}/api/v1/release-notes?machineId=${MACHINE}&limit=20&offset=0&platform=windows`)
   const detail = await service.detail({ id: '1', source: list.source })
+  assert.equal(list.value.items[0].platform, 'all')
+  assert.equal(calls[1].url, `${BASE}/api/v1/release-notes/1?machineId=${MACHINE}&platform=windows`)
   assert.equal(detail.value.contentHtml, '<p>更新正文</p>')
   assert.equal(calls.length, 2)
   assert.ok(calls.every(call => call.options.method === 'GET'))
   const read = await service.markRead({ id: '1', source: list.source })
   assert.equal(read.ok, true)
-  assert.equal(calls[2].url, `${BASE}/api/v1/release-notes/1/read`)
+  assert.equal(calls[2].url, `${BASE}/api/v1/release-notes/1/read?platform=windows`)
   assert.equal(calls[2].options.method, 'POST')
+})
+
+test('native platform controls every request and mismatched responses fail closed', async () => {
+  const { ReleaseNotesService: MacNotes } = load('../src/main/release-notes.ts', dependencies, 'darwin')
+  const calls = []
+  const service = new MacNotes(() => ({ backendUrl: BASE, machineId: MACHINE }), async url => {
+    calls.push(new URL(url).searchParams.get('platform'))
+    switch (calls.length) {
+      case 1: return response(page([{ ...note(), platform: 'macos' }]))
+      case 2: return response({ ...note(), platform: 'all', contentHtml: 'shared' })
+      case 3: return response({ id: 1, machineId: MACHINE, isRead: true, readAt: 100 })
+      case 4: return response({ machineId: MACHINE, markedCount: 0, readAt: 100 })
+      default: return response(page([{ ...note(), platform: 'windows' }]))
+    }
+  })
+  const request = { source: SOURCE, id: '1', platform: 'windows' }
+  assert.equal((await service.list(request)).value.items[0].platform, 'macos')
+  assert.equal((await service.detail(request)).value.platform, 'all')
+  assert.equal((await service.markRead(request)).ok, true)
+  assert.equal((await service.markAllRead(request)).ok, true)
+  assert.equal((await service.list()).ok, false)
+  assert.deepEqual(calls, Array(5).fill('macos'))
+})
+
+test('admin filters and writes preserve the selected platform, including all', async () => {
+  const shared = load('../src/shared/admin.ts', { './release-notes': dependencies['../shared/release-notes'] })
+  const { AdminService } = load('../src/main/admin.ts', { ...dependencies, '../shared/admin': shared })
+  const calls = []
+  const draft = { platform: 'macos', version: '1.2.3', title: 'Mac', contentHtml: '<p>Mac</p>', status: 0, publishedAt: null }
+  const service = new AdminService(() => ({ backendUrl: BASE, accessToken: 'fixture' }), async (url, options) => {
+    const body = options.body ? JSON.parse(options.body) : null
+    calls.push({ url, body })
+    const item = { ...draft, ...body, id: 42, createdAt: 100, updatedAt: 100 }
+    if (options.method === 'GET') return response({ items: [item], total: 1, offset: 0, limit: 20, machineCount: 1 })
+    return new Response(JSON.stringify(item), { status: options.method === 'POST' ? 201 : 200 })
+  })
+  const page = await service.listReleaseNotes({ status: 0, platform: 'macos' })
+  assert.equal(page.value.items[0].platform, 'macos')
+  const params = new URL(calls[0].url).searchParams
+  assert.equal(params.get('platform'), 'macos')
+  assert.equal(params.get('status'), '0')
+  const created = await service.createReleaseNote(draft)
+  assert.equal(created.value.platform, 'macos')
+  assert.equal(calls[1].body.platform, 'macos')
+  const updated = await service.updateReleaseNote({ ...draft, id: created.value.id, platform: 'all' })
+  assert.equal(updated.value.platform, 'all')
+  assert.equal(calls[2].body.platform, 'all')
+  assert.equal((await service.listReleaseNotes({ platform: 'invalid' })).ok, false)
+  assert.equal((await service.createReleaseNote({ ...draft, platform: 'invalid' })).ok, false)
+  assert.equal(calls.length, 3)
 })
 
 test('read-all posts the machine once, validates the reply and explains a backend without the endpoint', async () => {
@@ -65,7 +118,7 @@ test('read-all posts the machine once, validates the reply and explains a backen
   const result = await service.markAllRead({ source: SOURCE })
   assert.deepEqual(plain(result), { ok: true, source: SOURCE, value: { markedCount: 3, readAt: 1793145600020 } })
   assert.equal(calls.length, 1)
-  assert.equal(calls[0].url, `${BASE}/api/v1/release-notes/read-all`)
+  assert.equal(calls[0].url, `${BASE}/api/v1/release-notes/read-all?platform=windows`)
   assert.equal(calls[0].options.method, 'POST')
   assert.equal((await service.markAllRead({ source: 'old-backend' })).ok, false)
   assert.equal(calls.length, 1)

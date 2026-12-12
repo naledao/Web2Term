@@ -116,6 +116,7 @@ body { font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, san
 .admin-note-row > button { padding-right: 64px !important; }
 .admin-note-row__actions { position: absolute; top: 9px; right: 10px; display: flex; gap: 4px; }
 .admin-note-row__version { color: var(--text); font-size: 13px; }
+.admin-note-row .admin-row__meta { flex-wrap: wrap; }
 .admin-note-row .admin-row__meta time { margin-left: 0; }
 .admin-note-status { padding: 1px 8px; border-radius: 999px; font-size: 11px; line-height: 1.6; background: var(--soft); color: var(--muted); }
 .admin-note-status.is-0 { background: #f1f2f5; color: #6a7489; }
@@ -136,7 +137,7 @@ body { font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, san
 .admin-field--grow { flex: 1; min-width: 240px; }
 .admin-field > span:first-child, .admin-field legend { padding: 0; color: var(--muted); font-size: 12px; }
 .admin-field legend { margin-bottom: 6px; }
-.admin-field input:not([type='radio']) { height: 32px; box-sizing: border-box; padding: 0 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
+.admin-field select, .admin-field input:not([type='radio']) { height: 32px; box-sizing: border-box; padding: 0 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
 .admin-field input[aria-invalid='true'] { border-color: #d54c63; }
 .admin-field small { font-size: 11px; }
 .admin-field__error { color: #d54c63; }
