@@ -1,6 +1,6 @@
 # Web2Term
 
-[中文](#中文) · [English](#english) · [下载 / Downloads](https://github.com/naledao/Web2Term/releases/latest)
+[中文](#中文) · [English](#english) · [下载 / Downloads](https://github.com/naledao/Web2Term/releases)
 
 ## 中文
 
@@ -21,12 +21,12 @@ Windows 客户端还可在设备设置中开启“本机远程终端”，将这
 
 ### 下载与安装
 
-从 [GitHub Releases](https://github.com/naledao/Web2Term/releases/latest) 下载：
+Windows 和 macOS 独立发布，版本号可能不同。请从 [GitHub Releases](https://github.com/naledao/Web2Term/releases) 选择对应平台的安装包。
 
 | 平台 | 文件 | 安装方式 |
 | --- | --- | --- |
 | Windows x64 | [Web2Term Windows 安装包](https://github.com/naledao/Web2Term/releases/latest/download/Web2Term-Setup.exe) | 运行安装程序，可选择安装目录。 |
-| macOS Apple Silicon | [Web2Term macOS DMG](https://github.com/naledao/Web2Term/releases/latest/download/Web2Term.dmg) | 打开 DMG，将应用拖入“应用程序”。 |
+| macOS Apple Silicon | [在发布列表中下载最近的 Web2Term.dmg](https://github.com/naledao/Web2Term/releases) | 展开最近一个含 DMG 的版本的 Assets，打开 DMG，将应用拖入“应用程序”。 |
 | Linux 设备小工具 | [web2term-linux-amd64](https://github.com/naledao/Web2Term/releases/latest/download/web2term-linux-amd64) 和 [SHA-256 校验文件](https://github.com/naledao/Web2Term/releases/latest/download/web2term-linux-amd64.sha256) | 下载、校验并安装到 Linux 的 `PATH`，见下文。 |
 
 使用桌面安装包无需另装 Node.js 或 npm；执行 Git、GitHub CLI 或其他外部工具时，仍需在实际执行机器上安装对应程序。
@@ -399,8 +399,10 @@ npm run dev
 | `npm run build` | 类型检查并构建 main、preload、renderer，输出到 `out/`，不启动客户端。 |
 | `npm run helper:restore` | 联网恢复 Windows helper 的 NuGet 依赖（含 .NET 自包含运行时包）；仅打包前需要，`npm run build` 与 helper 发布本身不联网。 |
 | `npm run dist:win` | 构建 Windows x64 NSIS 安装包，输出到 `release/`；安装包内含自包含 helper，终端用户无需另装 .NET。需本机 .NET 8+ SDK，首次先运行 `npm run helper:restore`。 |
-| `npm run dist:mac` | 在 macOS 上构建 Apple Silicon DMG，输出到 `release/`。 |
+| `npm run dist:mac` | 使用 `mac` 分支在 macOS 上构建 Apple Silicon DMG，输出到 `release/`。 |
 | `npm run dist:linux` | 仓库保留的 Linux 桌面 AppImage 打包入口，当前自动发布流程未包含它。 |
+
+桌面发布由 `main` 生成版本号、Windows 安装包和 GitHub Release。`portable-workspace` 和 [`mac`](https://github.com/naledao/Web2Term/tree/mac) 分别构建便携 ZIP 与 Apple Silicon DMG，上传到已有的 Release。Mac 按需同步公共改动，Windows 发版无需等待 Mac。仓库保留最近三个正式版本和最近一个提供 DMG 的版本。
 
 Linux 小工具按 [go.mod](agents/linux/go.mod) 要求使用 Go 1.27.0 或以上版本，在 Linux／macOS Shell 中构建：
 
@@ -455,12 +457,12 @@ The repository contains the Web2Term desktop client and a separate Linux device 
 
 ### Downloads and installation
 
-Download from [GitHub Releases](https://github.com/naledao/Web2Term/releases/latest):
+Windows and macOS ship independently. Find the latest build for your platform on [GitHub Releases](https://github.com/naledao/Web2Term/releases).
 
 | Program | Release target | Download |
 | --- | --- | --- |
 | Web2Term desktop client | Windows x64, NSIS installer | [Web2Term Windows installer](https://github.com/naledao/Web2Term/releases/latest/download/Web2Term-Setup.exe) |
-| Web2Term desktop client | macOS Apple Silicon, arm64 DMG | [Web2Term macOS DMG](https://github.com/naledao/Web2Term/releases/latest/download/Web2Term.dmg) |
+| Web2Term desktop client | macOS Apple Silicon, arm64 DMG | [Open the most recent release that includes Web2Term.dmg under Assets](https://github.com/naledao/Web2Term/releases) |
 | Linux device tool | Linux x86_64 / amd64 | [Binary](https://github.com/naledao/Web2Term/releases/latest/download/web2term-linux-amd64), [SHA-256 checksum](https://github.com/naledao/Web2Term/releases/latest/download/web2term-linux-amd64.sha256) |
 
 The desktop installer includes its runtime; Node.js and npm are needed for source development. External programs such as Git and GitHub CLI must be installed on the machine where they run.

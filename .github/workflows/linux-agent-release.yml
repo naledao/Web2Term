@@ -16,13 +16,25 @@ concurrency:
 
 jobs:
   build-linux-agent:
-    if: github.event.workflow_run.conclusion == 'success'
+    # A desktop run with skipped jobs can also finish successfully. Only
+    # follow an owner's desktop push, checking re-runs of either workflow.
+    if: >-
+      github.repository == 'naledao/Web2Term' && github.repository_id == '1380907302' &&
+      github.actor == 'naledao' && github.actor_id == '89853836' &&
+      github.triggering_actor == 'naledao' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.path == '.github/workflows/desktop-release.yml' &&
+      github.event.workflow_run.head_repository.id == 1380907302 &&
+      github.event.workflow_run.actor.id == 89853836 &&
+      github.event.workflow_run.triggering_actor.id == 89853836
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Setup Go
