@@ -270,8 +270,9 @@ export default function WorkspaceApp(): ReactElement {
       setUpdateLive(status)
       if (status.mac && status.phase === 'idle') setUpdateNotice(null)
       if (status.phase !== 'available' || !status.version) return
-      if (noticedVersion.current === status.version) return
-      noticedVersion.current = status.version
+      const noticeKey = status.offeredBuild === undefined ? status.version : `${status.version}+${status.offeredBuild}`
+      if (noticedVersion.current === noticeKey) return
+      noticedVersion.current = noticeKey
       setUpdateNotice({ version: status.version })
     }
     const off = window.api.onUpdateChanged(status => { pushed = true; notice(status) })

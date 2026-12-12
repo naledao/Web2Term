@@ -141,7 +141,7 @@ export class MacUpdater {
 
   async check(): Promise<UpdateStatus> {
     if (!['idle', 'available', 'error'].includes(this.status.phase)) return this.state
-    this.update({ phase: 'checking', version: '', message: '', percent: 0 })
+    this.update({ phase: 'checking', version: '', offeredBuild: undefined, message: '', percent: 0 })
     this.offer = undefined
     this.manualUrl = undefined
     try {
@@ -168,7 +168,7 @@ export class MacUpdater {
         const offer = { release, feed }
         await runSparkle(this.bridge, offer)
         this.offer = offer
-        this.update({ phase: 'available', version: `${release.version}（构建 ${release.build}）` })
+        this.update({ phase: 'available', version: release.version, offeredBuild: release.build })
       }
     } catch (error) { this.fail(error) }
     return this.state

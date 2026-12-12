@@ -103,6 +103,19 @@ test('update notices and download progress leave the native chat and tool window
   assert.equal(app.blocked(), false)
 })
 
+test('Mac update notices show only the version and deduplicate by build', () => {
+  const app = fixture()
+  const notice = evaluate(updateNoticeHandler(), app.context)
+  const offer = { mac: true, phase: 'available', version: '0.2.3', offeredBuild: 4 }
+  notice(offer)
+  assert.equal(app.context.updateNotice.version, '0.2.3')
+  app.context.updateNotice = null
+  notice(offer)
+  assert.equal(app.context.updateNotice, null)
+  notice({ ...offer, offeredBuild: 5 })
+  assert.equal(app.context.updateNotice.version, '0.2.3')
+})
+
 test('workspace surfaces that overlap the native chat still hide it', () => {
   for (const [name, value] of [
     ['transfersOpen', true], ['newSessionOpen', true], ['web2termDeviceDialogOpen', true],

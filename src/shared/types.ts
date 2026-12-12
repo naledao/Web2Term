@@ -358,6 +358,8 @@ export interface UpdateStatus {
   phase: 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'installing' | 'error'
   mac?: boolean
   currentBuild?: string
+  /** Distinguishes signed Mac updates with the same display version. */
+  offeredBuild?: number
   installResult?: string
   /** Version offered by the server, when known. */
   version: string

@@ -158,11 +158,15 @@ test('missing bridge or invalid signed feed never switches to the browser or dow
 
 test('same-version build downloads on demand, waits for confirmation and reports installer failure', async () => {
   const f = fixture([...Array(100).fill(stable('v9.0.0')), signed], { manual: false })
-  assert.equal((await f.api.checkForUpdates()).phase, 'available')
+  const offer = await f.api.checkForUpdates()
+  assert.equal(offer.phase, 'available')
+  assert.equal(offer.version, '0.1.265')
+  assert.equal(offer.offeredBuild, 101)
   assert.equal(f.calls[0].install, false)
   const base = 'https://github.com/naledao/Web2Term/releases/download/mac-v0.1.265'
   assert.deepEqual(f.requests, [`${pages}1`, `${pages}2`, `${base}/appcast-101.xml`])
   assert.equal((await f.api.downloadUpdate()).phase, 'downloaded')
+  assert.equal(f.api.getUpdateStatus().version, '0.1.265')
   assert.equal(f.requests[3], `${base}/Web2Term-Setup-0.1.265-101.dmg`)
   assert.equal(f.requests[3], f.calls[0].url)
   assert.ok(f.progress.some(s => s.phase === 'downloading' && s.percent > 0))
