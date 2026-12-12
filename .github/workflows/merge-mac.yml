@@ -1,0 +1,54 @@
+name: Merge Mac maintainer PR
+run-name: "Mac PR #${{ github.event.issue.number }} · /merge-mac"
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+jobs:
+  inspect:
+    if: &authorized >-
+      github.repository == 'naledao/Web2Term' && github.repository_id == '1380907302' &&
+      github.ref == 'refs/heads/main' && github.run_attempt == '1' &&
+      github.actor_id == '75070770' && github.event.comment.user.id == 75070770 &&
+      github.event.issue.pull_request && github.event.issue.state == 'open' &&
+      github.event.issue.user.id == 75070770 && startsWith(github.event.comment.body, '/merge-mac')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      base: ${{ steps.inspect.outputs.base }}
+      head: ${{ steps.inspect.outputs.head }}
+    steps:
+      # issue_comment runs at the default branch commit. Never check out a PR.
+      - &trusted
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - id: inspect
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/merge-mac.mjs inspect
+
+  update:
+    needs: inspect
+    if: *authorized
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - *trusted
+      - name: Recheck the PR and fast-forward only refs/heads/mac
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INSPECTED_BASE: ${{ needs.inspect.outputs.base }}
+          INSPECTED_HEAD: ${{ needs.inspect.outputs.head }}
+        run: node .github/scripts/merge-mac.mjs update

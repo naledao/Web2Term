@@ -9,16 +9,34 @@ Mac 维护者负责提交代码和提请发版，发布负责人从 [手动发�
 
 版本号只在同一平台内比较。例如 Windows 仍为 `v0.1.265` 时，Mac 可以先后发布 `mac-v0.2.0` 和 `mac-v0.2.1`。这两个示例版本都不会修改 Windows 的版本文件。GitHub Release 正文和客户端「版本更新说明」分别发布。工作流将 `notes` 写入对应的 Mac Release。客户端说明由发布负责人通过[更新说明 MCP](../backend/mcp/README.md) 维护，使用 `platform=macos` 和不带标签前缀的版本号。Mac 维护者在申请中提供用户可见的改动，无需持有发布令牌。
 
+## 维护者合入代码
+
+@greatLiverheat605 可在自己的 PR 下使用 [`/merge-mac`](../.github/workflows/merge-mac.yml)，无需上游仓库的写权限。其他贡献者仍可提交 PR 供仓库所有者审核。
+
+1. [Fork Web2Term](https://github.com/naledao/Web2Term/fork) 到个人账号，取消勾选只复制 `main`。在自己的 Fork 中基于上游最新的 [`mac`](https://github.com/naledao/Web2Term/tree/mac) 开发，按需引入公共改动。保留线性历史，避免整条合并其他平台的分支。
+2. 推送到自己的 Fork，创建目标为 **`naledao/Web2Term:mac`** 的 PR。确认 PR 已退出草稿状态，在本地完成构建和相应验证。
+3. 在已推送的分支上运行下方命令，核对输出的 SHA 与 PR 最新提交一致，把**整行输出**单独作为 PR 的新评论发送。
+
+```bash
+printf '/merge-mac %s\n' "$(git rev-parse HEAD)"
+```
+
+在 [Actions](https://github.com/naledao/Web2Term/actions/workflows/merge-mac.yml) 按 PR 编号查看结果。成功时，`mac` 直接前进到指定 SHA，运行摘要提供差异链接。合入不会发版。失败时查看失败步骤，修正后重新发一条评论。编辑旧评论或重新运行旧任务均不会合入。
+
+- 如果上游有更新，先将本次改动变基到最新的上游 `mac`，解决冲突后推送到个人 Fork，再使用新的 SHA。
+- 工作流检查所有新增提交，即使后来撤销也会拦截对 `.github/`、`.gitmodules`、`.gitattributes`、根目录或 `docs/` 中 `CODEOWNERS` 的改动。这些文件交给仓库所有者单独处理。
+- 只读任务检查 Git 历史，写入任务仅使用 `main` 上的脚本，复核维护者账号 ID、Fork 所有者、PR 目标和前后两个 SHA。它只允许快进更新 `refs/heads/mac`，不执行 PR 代码。正式构建和发布仍需负责人审核。
+
 ## 首次切换
 
 1. 将手动工作流和下载逻辑放到默认分支 `main`，确认 Actions 出现 **Publish macOS from an approved commit**。新入口只接受从 `main` 发起的手动运行，沿用仓库已有的 `naledao` 身份限制，包括重新运行。若负责人换账号，需要先调整授权。
-2. 由 Mac 维护者处理 [#16](https://github.com/naledao/Web2Term/issues/16)。在 `mac` 分支移除旧的 `.github/workflows/macos-release.yml`，更新该分支的协作约定。切换前仍要防止旧工作流随推送向 Windows Release 上传 DMG。
+2. 仓库所有者已从 `mac` [移除旧的自动上传工作流](https://github.com/naledao/Web2Term/commit/d03216175f1f4236cf160cf2542987d0c9a35077)。维护者先同步此提交，按 [#16](https://github.com/naledao/Web2Term/issues/16) 更新该分支的协作约定。
 3. 在同一批 Mac 改动中，引入 [版本选择逻辑](../src/shared/macos-release.ts)、[更新检查和下载逻辑](../src/main/updater.ts) 对应的 Mac 部分以及 [回归用例](../tests/macos-updater.test.mjs)。保留 `mac` 分支的 `npm run test:mac` 入口、终端适配和打包配置。先评审差异，避免覆盖 Mac 专有实现。
 4. 首版号必须高于旧版已发布的最高 Mac 版本（目前为 `0.1.265`）。旧客户端不认识新标签，请在发布说明中提醒用户从[发布列表](https://github.com/naledao/Web2Term/releases)手动下载一次。官网在独立版出现前仍能找到旧 DMG。
 
-## 推送后的申请
+## 合入后的申请
 
-每次推送 `mac` 后判断用户是否需要换包。需要时新建或补充同一批次的申请，正文保留唯一一行 `候选 SHA：`，后面直接填写 40 位小写提交 SHA。历史比较链接可以保留。候选提交进入发布流程后，后续变更另开申请。
+每次合入上游 `mac` 后判断用户是否需要换包。需要时新建或补充同一批次的申请，正文保留唯一一行 `候选 SHA：`，后面直接填写 40 位小写提交 SHA。历史比较链接可以保留。候选提交进入发布流程后，后续变更另开申请。
 
 ```text
 标题

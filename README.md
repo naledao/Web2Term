@@ -412,7 +412,7 @@ npm run dev
 
 Windows 由 `main` 生成版本号、安装包和 GitHub Release，`portable-workspace` 向同一版本追加便携 ZIP。清理时保留最近三个 Windows 正式版和最近一个含 DMG 的历史共用版本。独立 Mac 版本不参与 Windows 清理。
 
-[`mac`](https://github.com/naledao/Web2Term/tree/mac) 维护者推送后按需提发版申请，由发布负责人从 `main` 手动选择审核过的 Mac 提交，单独发布 Apple Silicon DMG。切换步骤、申请格式和发布检查见 [macOS 独立发版指南](docs/macos-release.md)。
+[`mac`](https://github.com/naledao/Web2Term/tree/mac) 维护者通过个人 Fork 提交 PR，使用 [`/merge-mac` 合入代码](docs/macos-release.md#维护者合入代码)，按需提发版申请。发布负责人从 `main` 手动选择审核过的 Mac 提交，单独发布 Apple Silicon DMG。申请格式和发布检查见 [macOS 独立发版指南](docs/macos-release.md)。
 
 Linux 小工具按 [go.mod](agents/linux/go.mod) 要求使用 Go 1.27.0 或以上版本，在 Linux／macOS Shell 中构建：
 
