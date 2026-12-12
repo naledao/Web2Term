@@ -285,3 +285,11 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/releases/latest" | jq -e '
             (.tag_name | test("^v[0-9]+[.][0-9]+[.][0-9]+$")) and
             any(.assets[]; .name == "Web2Term-Setup.exe" and .state == "uploaded" and .size > 0)'
+
+      - name: Keep the three newest stable Mac releases and preserve Git tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/published.json"
+          node .github/scripts/macos/retention.mjs < "$RUNNER_TEMP/published.json"

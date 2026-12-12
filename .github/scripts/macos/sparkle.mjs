@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const production = 'naledao/Web2Term'
-const versionPattern = /^(?:0|[1-9]\d{0,8})(?:\.(?:0|[1-9]\d{0,8})){2}$/
+export const versionPattern = /^(?:0|[1-9]\d{0,8})(?:\.(?:0|[1-9]\d{0,8})){2}$/
 
 export function configuration(env) {
   const { VERSION: version, MAC_BUILD: build, UPDATE_REPO: repo, REHEARSAL: mode } = env

@@ -414,7 +414,7 @@ npm run dev
 | `npm run dist:mac` | 使用 `mac` 分支在 macOS 上构建 Apple Silicon DMG，输出到 `release/`。 |
 | `npm run dist:linux` | 仓库保留的 Linux 桌面 AppImage 打包入口，当前自动发布流程未包含它。 |
 
-Windows 由 `main` 生成版本号、安装包和 GitHub Release，`portable-workspace` 向同一版本追加便携 ZIP。清理时保留最近三个 Windows 正式版和最近一个含 DMG 的历史共用版本。独立 Mac 版本不参与 Windows 清理。
+Windows 由 `main` 生成版本号、安装包和 GitHub Release，`portable-workspace` 向同一版本追加便携 ZIP。Windows 和 macOS 各自保留最新三个正式版。Windows 还保留最近一个含 DMG 的历史共用版本。Mac 新版发布并核验成功后，按版本号清理更早的 `mac-v` 正式版及其附件，保留 Git 标签。
 
 [`mac`](https://github.com/naledao/Web2Term/tree/mac) 维护者通过个人 Fork 提交 PR，使用 [`/merge-mac` 合入代码](docs/macos-release.md#维护者合入代码)，按需提发版申请。发布负责人从 `main` 手动选择审核过的 Mac 提交，单独发布 Apple Silicon DMG。申请格式和发布检查见 [macOS 独立发版指南](docs/macos-release.md)。
 
