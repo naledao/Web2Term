@@ -60,7 +60,7 @@ const steps: Step[] = [
 const features: { title: string; body: string; tag: string; guideUrl?: string; guideLabel?: string }[] = [
   {
     title: '按项目组织对话，共享补充说明',
-    body: '为项目设置本机目录，将相关对话放在一起，也可从侧栏项目「…」菜单直接定位项目文件夹。项目内共享 Markdown 补充说明，新建本机会话从项目目录开始。登录 Web2Term 后可在其他设备预览并导入同一份账号说明，建立关联后每次保存都会同步。',
+    body: '为项目设置本机目录后，新建本机会话从这里开始，侧栏项目「…」菜单可直接定位文件夹。Windows 用户可用「迁移项目约束」将规则原文和出处写入项目共享的 Markdown 补充说明。登录 Web2Term 后还可跨设备导入和同步说明。',
     tag: 'PROJECT CONTEXT',
   },
   {
@@ -600,7 +600,7 @@ export default function Home() {
       </section>
 
       <section className="preview section">
-        <div className="preview-heading"><p className="section-mark">A REAL WINDOW</p><h2>围绕一个目标，<br /><span>展开整个工作区。</span></h2><p>左侧按项目组织对话，中间是 ChatGPT 专注对话，右侧集中执行控制与补充说明。终端、工具箱和后台任务都从同一处进入。</p></div>
+        <div className="preview-heading"><p className="section-mark">A REAL WINDOW</p><h2>围绕一个目标，<br /><span>展开整个工作区。</span></h2><p>Windows 工作台提供四套主题，每个会话都能记住自己的布局。对话与终端可以左右或上下分栏，审查代码时可在对话旁查看 Git 差异，也可以打开双终端，单独执行自己的命令。</p></div>
         <div className="preview-frame"><div className="preview-frame__top"><span className="preview-dots"><i /><i /><i /></span><span>{PRODUCT_NAME}</span><span className="preview-shortcut">Windows / 专注对话</span></div><img src={assetPath('/workspace.png')} alt="Web2Term 工作区：左侧项目与对话列表，中间 ChatGPT 专注对话，右侧执行控制和 Markdown 补充说明" width="2560" height="1493" loading="lazy" /></div>
       </section>
 
