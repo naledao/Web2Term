@@ -2934,6 +2934,7 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
           </div>
 
           {taskStopError ? <p className="autonomous-task-summary__error" role="alert">{taskStopError}</p> : null}
+          {interceptor?.taskError ? <p className="autonomous-task-summary__error" role="alert">{interceptor.taskError}</p> : null}
           {currentGoal ? (
             <p className="terminal__last" title={currentGoal}>
               {macLayout ? <strong>当前目标</strong> : '当前的目标：'}{currentGoal}

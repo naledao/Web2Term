@@ -1362,9 +1362,15 @@ export class SessionRuntime {
         if (!current()) return
         const owner = this.reviewOwner(platform.id, call.conversationId)
         const observe = this.observeFocusTool('read_project_notes', call)
-        const signal = new AbortController().signal
         let request: unknown
-        try { request = JSON.parse(call.rawJson) } catch { request = null }
+        try { request = JSON.parse(call.rawJson) } catch {
+          const message = '读取项目说明的 JSON 格式有误，未发送附件。请重新发送任务。'
+          observe?.({ status: 'failed', result: message, delivery: 'failed' })
+          this.focusChat.stop(platform.id)
+          this.embed.completeTask(message)
+          return
+        }
+        const signal = new AbortController().signal
         void this.replyProjectNotes(request, owner, call.messageId, signal, current).then(result => {
           observe?.({ status: result.ok ? 'done' : 'failed', result: result.message, delivery: result.delivery })
           if (!result.ok) this.runner.refreshTerminal(result.message)
