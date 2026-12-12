@@ -477,7 +477,7 @@ export default function Home() {
           <ol className="connection-steps">
             <li>
               <h3>下载 Apple Silicon 安装包</h3>
-              <p>适用于 M 系列芯片的 Mac。若打开 GitHub 发布列表，请在最新的 mac-v 版本中下载 Web2Term.dmg。首次独立发版前，可从最近提供 DMG 的版本下载。</p>
+              <p>适用于 M 系列芯片的 Mac。若打开 GitHub 发布列表，请在最新的 mac-v 正式版中下载 Web2Term.dmg。</p>
             </li>
             <li>
               <h3>拖入“应用程序”</h3>
@@ -489,7 +489,7 @@ export default function Home() {
               <div className="connection-actions"><a className="text-link" href={MACOS_INSTALLATION_GUIDE_URL} target="_blank" rel="noreferrer">查看首次打开与“已损坏”提示的处理步骤 <ArrowIcon /></a></div>
             </li>
           </ol>
-          <p className="connection-scope"><strong>后续更新：</strong>应用内可检查新版本，点击下载会在浏览器中打开最新 DMG。下载后退出应用，再将新版本拖入“应用程序”覆盖旧版本。</p>
+          <p className="connection-scope">使用 0.2.1 或更早版本时，请先退出应用，下载新版 DMG 并覆盖安装一次。从 0.2.2 起，后续更新可在「设置 → 更新与诊断」中下载并查看进度。保存工作、等待任务和传输结束后，点击「重启并安装」并确认。</p>
         </div>
       </section>
 

@@ -26,14 +26,18 @@ Windows 和 macOS 独立编号。请从 [GitHub Releases](https://github.com/nal
 | 平台 | 文件 | 安装方式 |
 | --- | --- | --- |
 | Windows x64 | [Web2Term Windows 安装包](https://github.com/naledao/Web2Term/releases/latest/download/Web2Term-Setup.exe) | 运行安装程序，可选择安装目录。 |
-| macOS Apple Silicon | [下载 Web2Term.dmg](https://github.com/naledao/Web2Term/releases) | 选择最新的 `mac-v` 正式版。首次独立发版前使用最近一个提供 DMG 的版本。打开 DMG，将应用拖入“应用程序”。 |
+| macOS Apple Silicon | [下载 Web2Term.dmg](https://github.com/naledao/Web2Term/releases) | 选择最新的 `mac-v` 正式版，打开 DMG，将应用拖入“应用程序”。 |
 | Linux 设备小工具 | [web2term-linux-amd64](https://github.com/naledao/Web2Term/releases/latest/download/web2term-linux-amd64) 和 [SHA-256 校验文件](https://github.com/naledao/Web2Term/releases/latest/download/web2term-linux-amd64.sha256) | 下载、校验并安装到 Linux 的 `PATH`，见下文。 |
 
 使用桌面安装包无需另装 Node.js 或 npm；执行 Git、GitHub CLI 或其他外部工具时，仍需在实际执行机器上安装对应程序。
 
 macOS 包目前使用 **ad-hoc 签名，没有 Developer ID 签名或 Apple 公证**。首次打开遇到开发者验证或“已损坏”提示时，按 [macOS 安装说明](build/macos-installation.md) 处理。当前发布工作流不提供 Intel Mac 或 Linux 桌面安装包；Linux 小工具是独立的设备端程序。
 
-Windows 支持应用内检查、下载和安装更新。**从旧版 Mac 首次升级到独立版本时，请从上面的发布列表手动下载一次 DMG。** 后续 Mac 客户端只检查 `mac-v` 正式版，点击更新后在浏览器下载 DMG，退出应用再覆盖安装。Linux 小工具需替换二进制并重启其进程。
+Windows 支持应用内检查、下载和安装更新。Linux 小工具需替换二进制并重启其进程。
+
+**Mac 0.2.1 及更早版本需手动覆盖安装一次。** 从上面的发布列表下载最新 `mac-v` 正式版的 `Web2Term.dmg`，退出旧版，将新应用拖入“应用程序”并选择替换。0.2.0 和 0.2.1 也可从「设置 → 更新与诊断」打开浏览器下载。
+
+从 Mac 0.2.2 起，可在「设置 → 更新与诊断」查看构建号。后续有新版时，点击「下载更新」可在应用内查看进度。保存工作、等待任务和传输结束后，点击「重启并安装」并确认。应用会验证更新清单和安装包的签名。
 
 在 Windows 安装版中，打开「设置 → 更新与诊断 → Windows x64 便携版」，点击「下载 ZIP」即可将最新发布的便携包保存到本机。解压后运行 `Web2Term.exe`。
 
@@ -472,12 +476,16 @@ Windows and macOS have independent versions. On [GitHub Releases](https://github
 | Program | Release target | Download |
 | --- | --- | --- |
 | Web2Term desktop client | Windows x64, NSIS installer | [Web2Term Windows installer](https://github.com/naledao/Web2Term/releases/latest/download/Web2Term-Setup.exe) |
-| Web2Term desktop client | macOS Apple Silicon, arm64 DMG | [Download Web2Term.dmg from the newest stable mac-v release](https://github.com/naledao/Web2Term/releases). Until the first independent release, use the most recent release with a DMG. |
+| Web2Term desktop client | macOS Apple Silicon, arm64 DMG | [Download Web2Term.dmg from the newest stable mac-v release](https://github.com/naledao/Web2Term/releases). |
 | Linux device tool | Linux x86_64 / amd64 | [Binary](https://github.com/naledao/Web2Term/releases/latest/download/web2term-linux-amd64), [SHA-256 checksum](https://github.com/naledao/Web2Term/releases/latest/download/web2term-linux-amd64.sha256) |
 
 The desktop installer includes its runtime; Node.js and npm are needed for source development. External programs such as Git and GitHub CLI must be installed on the machine where they run.
 
-On macOS, drag the app into Applications. The package uses **ad-hoc signing without a Developer ID or Apple notarization**. See the [macOS installation guide](build/macos-installation.md) for first-launch issues. The release workflow currently provides neither an Intel Mac installer nor a Linux desktop installer. Windows supports downloading and installing updates in the app. **To switch an older Mac installation to independent releases, download the first DMG manually.** Subsequent Mac versions check only stable `mac-v` releases and open the matching DMG in the browser for manual installation.
+On macOS, drag the app into Applications. The package uses **ad-hoc signing without a Developer ID or Apple notarization**. See the [macOS installation guide](build/macos-installation.md) for first-launch issues. The release workflow currently provides neither an Intel Mac installer nor a Linux desktop installer. Windows supports downloading and installing updates in the app.
+
+**Mac users on 0.2.1 or earlier need to replace the app manually once.** Download `Web2Term.dmg` from the newest stable `mac-v` release, quit Web2Term and replace it in Applications. Versions 0.2.0 and 0.2.1 can also open the download in your browser from Settings → Updates & Diagnostics.
+
+Starting with Mac 0.2.2, Settings → Updates & Diagnostics shows the build number and download progress for future updates. Save your work and let tasks and transfers finish, then select Restart and Install and confirm. The app verifies signatures on both the update feed and the installer.
 
 In the installed Windows client, open **Settings → Updates & Diagnostics → Windows x64 Portable** and choose **Download ZIP** to save the portable package from the latest release. Extract it and run `Web2Term.exe`.
 
