@@ -23,6 +23,9 @@ var authSchema string
 //go:embed release_notes_schema.sql
 var releaseNotesSchema string
 
+//go:embed release_notes_platform.sql
+var releaseNotesPlatformSchema string
+
 //go:embed feedback_schema.sql
 var feedbackSchema string
 
@@ -173,6 +176,18 @@ func initialize(ctx context.Context, db *sql.DB) error {
 	}
 	if err := initializeAccountOnline(ctx, tx, version); err != nil {
 		return err
+	}
+	// Keep user_version compatible with the deployment rollback binary. Its INSERTs
+	// omit platform and use the database default. Never reclassify migrated rows.
+	var hasPlatform bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM pragma_table_info('app_release_note') WHERE name = 'platform')`).Scan(&hasPlatform); err != nil {
+		return fmt.Errorf("cannot inspect release note platform schema: %w", err)
+	}
+	if !hasPlatform {
+		if _, err := tx.ExecContext(ctx, releaseNotesPlatformSchema); err != nil {
+			return fmt.Errorf("cannot migrate release note platforms: %w", err)
+		}
 	}
 	// Live connections belong to this process; a restart invalidates previous status.
 	if _, err := tx.ExecContext(ctx, `UPDATE user_device SET online_status = 0,

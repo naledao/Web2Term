@@ -102,6 +102,70 @@ func TestPublicFlowPreservesHTMLAndSeparatesMachines(t *testing.T) {
 	}
 }
 
+func TestReleaseNotePlatformVisibility(t *testing.T) {
+	h := testHandler(t, adminToken)
+	const admin = "/api/v1/admin/release-notes"
+	const public = "/api/v1/release-notes"
+	const body = `{"version":"1.2.3","title":"release","contentHtml":"content","status":1}`
+	const machine = `{"machineId":"` + testMachine + `"}`
+	add := func(platform string, want int) store.Note {
+		t.Helper()
+		data := body
+		if platform != "" {
+			data = `{"platform":"` + platform + `",` + body[1:]
+		}
+		resp := request(t, h, "POST", admin, data, adminToken)
+		expectStatus(t, resp, want)
+		return decode[store.Note](t, resp)
+	}
+	win := add("", 201)
+	mac := add("macos", 201)
+	shared := add("all", 201)
+	add("macos", 409)
+	add("invalid", 400)
+	if win.Platform != "windows" || mac.Platform != "macos" || shared.Platform != "all" {
+		t.Fatal("incorrect platform defaults")
+	}
+	macID := fmt.Sprint(mac.ID)
+	legacyEdit := request(t, h, "PUT", admin+"/"+macID, body, adminToken)
+	expectStatus(t, legacyEdit, 200)
+	if decode[store.Note](t, legacyEdit).Platform != "macos" {
+		t.Fatal("legacy edit changed platform")
+	}
+	filtered := request(t, h, "GET", admin+"?platform=macos&status=1", "", adminToken)
+	expectStatus(t, filtered, 200)
+	if p := decode[store.AdminPage](t, filtered); p.Total != 1 || len(p.Items) != 1 || p.Items[0].ID != mac.ID {
+		t.Fatalf("unexpected admin filter: %+v", p)
+	}
+	for _, query := range []string{"platform=all", "platform=darwin", "platform=", "platform=macos&platform=windows"} {
+		expectStatus(t, request(t, h, "GET", public+"?machineId="+testMachine+"&"+query, "", ""), 400)
+	}
+	first := request(t, h, "GET", public+"?machineId="+testMachine+"&limit=1", "", "")
+	expectStatus(t, first, 200)
+	if p := decode[store.Page](t, first); p.Total != 2 || p.UnreadCount != 2 || len(p.Items) != 1 || p.Items[0].Platform == "macos" {
+		t.Fatalf("legacy pagination: %+v", p)
+	}
+	path := public + "/" + macID
+	expectStatus(t, request(t, h, "GET", path+"?machineId="+testMachine+"&platform=windows", "", ""), 404)
+	expectStatus(t, request(t, h, "POST", path+"/read?platform=windows", machine, ""), 404)
+	marked := request(t, h, "POST", public+"/read-all?platform=windows", machine, "")
+	expectStatus(t, marked, 200)
+	if decode[map[string]any](t, marked)["markedCount"] != float64(2) {
+		t.Fatal("wrong visible count")
+	}
+	macPage := request(t, h, "GET", public+"?machineId="+testMachine+"&platform=macos", "", "")
+	expectStatus(t, macPage, 200)
+	if p := decode[store.Page](t, macPage); p.Total != 2 || p.UnreadCount != 1 || len(p.Items) != 2 || p.Items[0].ID != shared.ID || !p.Items[0].IsRead || p.Items[1].ID != mac.ID || p.Items[1].IsRead {
+		t.Fatalf("unexpected Mac read state: %+v", p)
+	}
+	expectStatus(t, request(t, h, "POST", path+"/read?platform=macos", machine, ""), 200)
+	detail := request(t, h, "GET", path+"?machineId="+testMachine+"&platform=macos", "", "")
+	expectStatus(t, detail, 200)
+	if n := decode[store.Detail](t, detail); n.Platform != "macos" || !n.IsRead {
+		t.Fatalf("mac detail: %+v", n)
+	}
+}
+
 func TestReadAllMarksPublicNotesForOneMachine(t *testing.T) {
 	h := testHandler(t, adminToken)
 	for _, version := range []string{"0.1.1", "0.1.2"} {

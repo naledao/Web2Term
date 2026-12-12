@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode/utf8"
+
+	"web2term/backend/internal/noteplatform"
 )
 
 const (
@@ -17,7 +19,7 @@ const MaxHTMLBytes = 1024 * 1024
 
 var (
 	ErrNotFound    = errors.New("release note not found")
-	ErrConflict    = errors.New("version already exists")
+	ErrConflict    = errors.New("version already exists on this platform")
 	versionPattern = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$`)
 )
 
@@ -27,6 +29,7 @@ func (e *ValidationError) Error() string { return e.Message }
 
 // NoteInput describes a full release-note replacement, not a partial patch.
 type NoteInput struct {
+	Platform    string `json:"platform"`
 	Version     string `json:"version"`
 	Title       string `json:"title"`
 	ContentHTML string `json:"contentHtml"`
@@ -38,6 +41,9 @@ func normalize(input NoteInput) (NoteInput, error) {
 	input.Version = strings.TrimPrefix(strings.TrimSpace(input.Version), "v")
 	input.Title = strings.TrimSpace(input.Title)
 	invalid := func(message string) (NoteInput, error) { return NoteInput{}, &ValidationError{message} }
+	if input.Platform != "" && !noteplatform.Valid(input.Platform) {
+		return invalid("platform 必须是 windows、macos 或 all。")
+	}
 	if len(input.Version) > 32 || !versionPattern.MatchString(input.Version) {
 		return invalid("version 必须是长度不超过 32 的版本号，例如 0.1.189。")
 	}
@@ -61,6 +67,7 @@ func normalize(input NoteInput) (NoteInput, error) {
 
 type Note struct {
 	ID          int64  `json:"id"`
+	Platform    string `json:"platform"`
 	Version     string `json:"version"`
 	Title       string `json:"title"`
 	ContentHTML string `json:"contentHtml,omitempty"`
@@ -74,6 +81,7 @@ type Note struct {
 
 type Summary struct {
 	ID          int64  `json:"id"`
+	Platform    string `json:"platform"`
 	Version     string `json:"version"`
 	Title       string `json:"title"`
 	PublishedAt int64  `json:"publishedAt"`

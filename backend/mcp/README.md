@@ -45,20 +45,24 @@ codex mcp add web2term-release-notes -- 'C:\codes\gpt-web-to-codex-terminal\back
 
 | 工具 | 参数 | 行为 |
 | --- | --- | --- |
-| `release_notes_list` | `limit?`、`offset?` | 列举所有状态，默认 20 条，最多 100 条；不返回 HTML |
+| `release_notes_list` | `platform?`、`limit?`、`offset?` | 列举所有状态，默认 20 条，最多 100 条；不返回 HTML |
 | `release_notes_get` | `id` | 读取完整说明，包括 HTML |
-| `release_notes_create` | `version`、`title`、`contentHtml?`、`status?`、`publishedAt?` | 新建，默认草稿 |
-| `release_notes_update` | `id` 及至少一个修改字段：`version?`、`title?`、`contentHtml?`、`status?`、`publishedAt?`、`clearPublishedAt?` | 读取后合并，只替换传入字段；草稿/下线记录可用 `clearPublishedAt=true` 清空时间 |
+| `release_notes_create` | `platform?`、`version`、`title`、`contentHtml?`、`status?`、`publishedAt?` | 新建，默认草稿 |
+| `release_notes_update` | `id` 及至少一个修改字段：`platform?`、`version?`、`title?`、`contentHtml?`、`status?`、`publishedAt?`、`clearPublishedAt?` | 读取后合并，只替换传入字段；草稿/下线记录可用 `clearPublishedAt=true` 清空时间 |
 | `release_notes_publish` | `id`、`publishedAt?` | 发布，默认将发布时间改为当前时间；指定未来时间则预约展示 |
 | `release_notes_unpublish` | `id` | 改为下线，保留正文、发布时间和阅读历史 |
 | `release_notes_delete` | `id` | 永久删除说明及关联阅读记录 |
 
-所有 `id` 使用十进制字符串（例如 `"42"`），避免 SQLite int64 ID 在 JSON 客户端中丢失精度。状态为 `0` 草稿、`1` 已发布、`2` 已下线。时间均为非负 Unix 毫秒时间戳。版本号唯一，标题 1～200 个字符，HTML 正文最多 1 MiB，发布时正文不能为空。
+平台字段 `platform` 取 `windows`（含便携版）、`macos` 或 `all`（全平台）。列表省略该字段时查询全部平台，指定时精确匹配。创建时默认 `windows`，编辑时省略则保留原值。发布和下线保留记录原平台。
+
+新版 MCP 可提前接入旧后端。旧版记录缺少平台字段时，查询结果按 `all` 展示。查询列表时省略平台，编辑已有说明时保持原平台。新建、按平台筛选及更改平台需要先升级后端。切勿在请求失败后删除平台字段重试创建。
+
+所有 `id` 使用十进制字符串（例如 `"42"`），避免 SQLite int64 ID 在 JSON 客户端中丢失精度。状态为 `0` 草稿、`1` 已发布、`2` 已下线。时间均为非负 Unix 毫秒时间戳。同一平台内版本号唯一，标题 1～200 个字符，HTML 正文最多 1 MiB，发布时正文不能为空。
 
 示例调用参数：
 
 ```json
-{"version":"0.1.190","title":"Web2Term 0.1.190 更新说明","contentHtml":"<article><h3>优化</h3><ul><li>改进连接体验</li></ul></article>"}
+{"platform":"windows","version":"0.1.190","title":"Web2Term 0.1.190 更新说明","contentHtml":"<article><h3>优化</h3><ul><li>改进连接体验</li></ul></article>"}
 ```
 
 以上传给 `release_notes_create`，返回草稿 ID 后，可用 `release_notes_get` 查看，再按用户发布要求调用 `release_notes_publish`：
@@ -66,6 +70,8 @@ codex mcp add web2term-release-notes -- 'C:\codes\gpt-web-to-codex-terminal\back
 ```json
 {"id":"42"}
 ```
+
+Mac 版发布负责人可在构建前创建草稿，例如 `{"platform":"macos","version":"0.2.0","title":"Web2Term macOS 0.2.0 更新说明","contentHtml":"<p>改进终端兼容性。</p>"}`。确认对应的 `mac-v0.2.0` 正式版和 DMG 已发布后，再按 ID 发布该草稿。GitHub Release 正文由发布工作流单独写入。
 
 可以直接对 Codex 说：“列出最近 20 条更新说明”“为 0.1.190 创建草稿”“把 ID 为 42 的说明标题改为……”“发布 ID 为 42 的更新说明”。Codex 无需知道或再次输入令牌。
 

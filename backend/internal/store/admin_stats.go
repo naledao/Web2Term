@@ -18,6 +18,7 @@ type DailyCount struct {
 }
 
 type NoteReach struct {
+	Platform    string `json:"platform"`
 	ID          int64  `json:"id"`
 	Version     string `json:"version"`
 	Title       string `json:"title"`
@@ -126,7 +127,7 @@ func (s *Store) AdminStats(ctx context.Context, now int64) (AdminStats, error) {
 	}
 
 	// Reach of the ten most recently published notes.
-	rows, err = tx.QueryContext(ctx, `SELECT n.id, n.version, n.title, n.published_at,
+	rows, err = tx.QueryContext(ctx, `SELECT n.id, n.platform, n.version, n.title, n.published_at,
 		(SELECT COUNT(*) FROM app_release_note_read r WHERE r.release_note_id = n.id)
 		FROM app_release_note n WHERE n.status = 1 AND n.published_at <= ? ORDER BY n.published_at DESC, n.id DESC LIMIT 10`, now)
 	if err != nil {
@@ -136,7 +137,7 @@ func (s *Store) AdminStats(ctx context.Context, now int64) (AdminStats, error) {
 	stats.Machines.NoteReach = []NoteReach{}
 	for rows.Next() {
 		var reach NoteReach
-		if err := rows.Scan(&reach.ID, &reach.Version, &reach.Title, &reach.PublishedAt, &reach.ReadCount); err != nil {
+		if err := rows.Scan(&reach.ID, &reach.Platform, &reach.Version, &reach.Title, &reach.PublishedAt, &reach.ReadCount); err != nil {
 			return stats, err
 		}
 		stats.Machines.NoteReach = append(stats.Machines.NoteReach, reach)

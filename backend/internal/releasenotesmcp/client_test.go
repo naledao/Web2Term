@@ -45,20 +45,61 @@ func TestCreateDefaultsToDraftAndPreservesInt64ID(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Error(err)
 		}
-		if body.Status != 0 || body.PublishedAt != nil {
+		if body.Platform != "windows" || body.Status != 0 || body.PublishedAt != nil {
 			t.Error("create must default to draft")
 		}
 		w.WriteHeader(http.StatusCreated)
-		_ = json.NewEncoder(w).Encode(wireNote{ID: 9223372036854775807, Version: body.Version, Title: body.Title, Status: body.Status})
+		_ = json.NewEncoder(w).Encode(wireNote{ID: 9223372036854775807, Platform: body.Platform, Version: body.Version, Title: body.Title, Status: body.Status})
 	})
 	n, err := c.create(context.Background(), CreateInput{Version: "1.2.3", Title: "更新说明"})
-	if err != nil || n.ID != "9223372036854775807" || n.Status != 0 {
+	if err != nil || n.ID != "9223372036854775807" || n.Platform != "windows" || n.Status != 0 {
 		t.Fatalf("unexpected create result: %+v %v", n, err)
 	}
 }
 
+func TestLegacySharedNotesPreserveWireFormat(t *testing.T) {
+	const legacy = `{"id":42,"version":"1.2.3","title":"legacy","status":0}`
+	var writes atomic.Int32
+	c := fixtureClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "GET" && r.URL.Path == adminPath:
+			_, _ = w.Write([]byte(`{"items":[` + legacy + `],"total":1,"limit":20,"offset":0}`))
+		case r.Method == "GET" && r.URL.Path == adminPath+"/42":
+			_, _ = w.Write([]byte(legacy))
+		case r.Method == "PUT" && r.URL.Path == adminPath+"/42":
+			writes.Add(1)
+			var fields map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&fields); err != nil {
+				t.Error(err)
+			}
+			if _, exists := fields["platform"]; exists {
+				t.Error("unexpected platform in legacy PUT")
+			}
+			fields["id"] = 42
+			_ = json.NewEncoder(w).Encode(fields)
+		default:
+			t.Error("unexpected request")
+			w.WriteHeader(400)
+		}
+	})
+	page, err := c.list(t.Context(), ListInput{})
+	if err != nil || len(page.Items) != 1 || page.Items[0].Platform != "all" {
+		t.Fatalf("legacy list: %+v %v", page, err)
+	}
+	if _, err := c.list(t.Context(), ListInput{Platform: "macos"}); err == nil {
+		t.Fatal("legacy server cannot filter by platform")
+	}
+	if _, err := c.update(t.Context(), UpdateInput{ID: "42", Platform: ptr("macos")}); err == nil {
+		t.Fatal("cannot retarget a legacy note")
+	}
+	n, err := c.update(t.Context(), UpdateInput{ID: "42", Title: ptr("changed")})
+	if err != nil || n.Platform != "all" || n.Title != "changed" || writes.Load() != 1 {
+		t.Fatalf("legacy update: %+v %v", n, err)
+	}
+}
+
 func TestUpdatePublishUnpublishAndDelete(t *testing.T) {
-	note := wireNote{ID: 42, Version: "1.2.3", Title: "旧标题", ContentHTML: "<p>保留正文</p>", PublishedAt: ptr(int64(9999999999999))}
+	note := wireNote{ID: 42, Platform: "macos", Version: "1.2.3", Title: "旧标题", ContentHTML: "<p>保留正文</p>", PublishedAt: ptr(int64(9999999999999))}
 	var puts int
 	c := fixtureClient(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != adminPath+"/42" {
@@ -73,7 +114,7 @@ func TestUpdatePublishUnpublishAndDelete(t *testing.T) {
 				t.Error(err)
 			}
 			puts++
-			if body.Version != "1.2.3" || body.ContentHTML != "<p>保留正文</p>" {
+			if body.Platform != "macos" || body.Version != "1.2.3" || body.ContentHTML != "<p>保留正文</p>" {
 				t.Error("omitted fields lost")
 			}
 			note.Title, note.ContentHTML, note.Status, note.PublishedAt = body.Title, body.ContentHTML, body.Status, body.PublishedAt
@@ -105,6 +146,24 @@ func TestUpdatePublishUnpublishAndDelete(t *testing.T) {
 	deleted, err := c.remove(ctx, IDInput{ID: "42"})
 	if err != nil || !deleted.Deleted || puts != 4 {
 		t.Fatal("delete or read-modify-write failed")
+	}
+}
+
+func TestPlatformChangeOnly(t *testing.T) {
+	c := fixtureClient(t, func(w http.ResponseWriter, r *http.Request) {
+		note := wireNote{ID: 42, Platform: "windows", Version: "1.2.3", Title: "release"}
+		if r.Method == "PUT" {
+			var body noteBody
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Platform != "macos" || body.Version != note.Version {
+				t.Errorf("unexpected body: %+v, %v", body, err)
+			}
+			note.Platform = body.Platform
+		}
+		_ = json.NewEncoder(w).Encode(note)
+	})
+	n, err := c.update(t.Context(), UpdateInput{ID: "42", Platform: ptr("macos")})
+	if err != nil || n.Platform != "macos" {
+		t.Fatalf("update platform: %+v %v", n, err)
 	}
 }
 
@@ -148,7 +207,7 @@ func TestErrorsAndReflectedFieldsNeverExposeToken(t *testing.T) {
 		})
 	}
 	c := fixtureClient(t, func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(wireNote{ID: 42, Version: "1.2.3", Title: testToken, ContentHTML: "<p>" + testToken + "</p>"})
+		_ = json.NewEncoder(w).Encode(wireNote{ID: 42, Platform: "all", Version: "1.2.3", Title: testToken, ContentHTML: "<p>" + testToken + "</p>"})
 	})
 	n, err := c.detail(context.Background(), IDInput{ID: "42"})
 	raw, _ := json.Marshal(n)

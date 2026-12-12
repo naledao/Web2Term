@@ -133,11 +133,11 @@ HTTP 层额外限制同一来源 IP 每 10 分钟最多发送 5 次验证码、�
 | `GET/POST` | `/api/v1/admin/release-notes` | 管理列表和新增版本 |
 | `GET/PUT/DELETE` | `/api/v1/admin/release-notes/{id}` | 读取、替换或删除维护记录 |
 
-公开接口按客户端的机器 UUID 区分阅读状态，不要求登录；管理接口需要 `RELEASE_NOTES_ADMIN_TOKEN`，普通登录 JWT 不授予发布权限。完整字段、错误码和发布示例见 [更新说明 API](docs/release-notes.md)，示例正文位于 `examples/release-note.json`。配置通过现有 systemd 环境文件注入，现有后端 workflow 会构建和部署本模块。
+四个公开接口都接受查询参数 `platform=windows` 或 `platform=macos`，返回本平台与全平台说明，省略参数时默认 Windows。阅读状态按机器 UUID 和说明 ID 保存。管理接口接受 `RELEASE_NOTES_ADMIN_TOKEN` 或管理员账号 JWT。完整字段、错误码和发布示例见 [更新说明 API](docs/release-notes.md)，示例正文位于 `examples/release-note.json`。配置通过现有 systemd 环境文件注入，现有后端 workflow 会构建和部署本模块。
 
 ## SQLite 与迁移
 
-数据库版本为 `3`：版本 `1` 保存设备，版本 `2` 添加 `user_account` 和 `login_code`，版本 `3` 添加 `app_release_note` 和 `app_release_note_read`。升级在单个事务中完成，保留账号、验证码和设备记录。WAL、5 秒忙等待及单连接写入用于控制锁竞争。连接路由保存在内存中，只支持单实例。
+更新说明表从数据库版本 `3` 开始提供。新增的平台迁移会保留历史说明和已读状态，旧记录标记为 `all`。升级在单个事务中完成，保留账号、验证码和设备记录。WAL、5 秒忙等待及单连接写入用于控制锁竞争。连接路由保存在内存中，只支持单实例。
 
 旧外部 user-service 签发的 JWT 不再接受。旧设备所属用户 ID 不会自动映射到新本地账号；升级时新账号 ID 会避开旧设备用户 ID，防止新注册用户继承他人的设备。如已存在旧数据，应由管理员导入对应用户身份并明确映射设备归属，再开放连接。旧 MySQL 数据不自动导入。
 

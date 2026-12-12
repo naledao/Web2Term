@@ -45,7 +45,7 @@ UPDATE user_account SET role = 'ADMIN' WHERE email = 'admin@example.com';
 | `users` | `total`、`new7d`（近 7 天注册）、`online7d`（近 7 天上线）、`active7d`（近 7 天登录，供旧客户端使用）、`disabled`、`admins` |
 | `feedback` | `pending`、`inProgress`、`new7d`、`total` |
 | `releaseNotes` | `published`（已到发布时间）、`scheduled`（预约中）、`drafts`、`offline` |
-| `machines` | `total`、`read7d`、`read30d`、`dailyNew`（近 30 天每日新增，北京时间）、`noteReach`（最近 10 条已发布说明的已读机器数） |
+| `machines` | `total`、`read7d`、`read30d`、`dailyNew`（近 30 天每日新增，北京时间）、`noteReach`（最近 10 条已发布说明的平台、版本、标题、发布时间和已读机器数） |
 | `onlineDesktopDevices` | 正在运行并连接到后端的 Web2Term 桌面端设备数。按客户端随机设备 ID 去重 |
 | `onlineDevices` | 连接到后端的远程终端 Agent 数，供旧客户端使用 |
 
@@ -60,4 +60,4 @@ UPDATE user_account SET role = 'ADMIN' WHERE email = 'admin@example.com';
 - `machines.total`：表中不同 `machine_id` 的数量；`read7d` / `read30d`：最近一次已读在该时间范围内的机器数。
 - `dailyNew`：按每台机器**第一次**已读的日期（UTC+8）计数，固定返回 30 天，没有新增的日期计为 0。
 - `GET /api/v1/admin/machines?q=&limit=20&offset=0`：按最近已读时间倒序列出机器，含 `firstReadAt`、`lastReadAt`、`readCount`（读过几条说明）和 `feedbackCount`（同一机器 ID 提交的反馈数）。`q` 只能包含十六进制字符和连字符，按机器 ID 片段匹配。
-- 更新说明管理列表（`GET /api/v1/admin/release-notes`）每项增加 `readCount`，并在顶层返回 `machineCount`，用于计算覆盖率。
+- 更新说明管理列表（`GET /api/v1/admin/release-notes`）支持按 `platform` 精确筛选。每项返回 `platform` 和 `readCount`。顶层 `machineCount` 仍为全部有过已读记录的机器数，百分比的分母不随平台筛选变化。

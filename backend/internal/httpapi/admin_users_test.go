@@ -410,13 +410,13 @@ func TestAdminStatsAndMachines(t *testing.T) {
 	}
 	machines := []string{"aaaaaaaa-0123-4123-8123-123456789abc", "bbbbbbbb-0123-4123-8123-123456789abc"}
 	// Machine A read both notes; machine B only the first, 40 days ago.
-	if _, err := f.db.MarkReleaseNoteRead(t.Context(), notes[0].ID, machines[0], now); err != nil {
+	if _, err := f.db.MarkReleaseNoteRead(t.Context(), notes[0].ID, machines[0], "windows", now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.db.MarkReleaseNoteRead(t.Context(), notes[1].ID, machines[0], now); err != nil {
+	if _, err := f.db.MarkReleaseNoteRead(t.Context(), notes[1].ID, machines[0], "windows", now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.db.MarkReleaseNoteRead(t.Context(), notes[0].ID, machines[1], now-40*24*60*60*1000); err != nil {
+	if _, err := f.db.MarkReleaseNoteRead(t.Context(), notes[0].ID, machines[1], "windows", now-40*24*60*60*1000); err != nil {
 		t.Fatal(err)
 	}
 

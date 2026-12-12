@@ -73,7 +73,7 @@ func TestReleaseNotesSharesBackendAuthenticationAndListener(t *testing.T) {
 	if w := call("POST", path+"/read", `{"machineId":"`+machine+`"}`, ""); w.Code != 200 {
 		t.Fatalf("read: %d %s", w.Code, w.Body.String())
 	}
-	detail, err := db.GetReleaseNote(t.Context(), note.ID, machine, note.CreatedAt+1000)
+	detail, err := db.GetReleaseNote(t.Context(), note.ID, machine, "windows", note.CreatedAt+1000)
 	if err != nil || !detail.IsRead || detail.ContentHTML != "<article>完整 HTML</article>" {
 		t.Fatalf("read state was not saved in the backend store: %+v %v", detail, err)
 	}

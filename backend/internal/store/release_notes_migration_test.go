@@ -65,7 +65,7 @@ func TestReleaseNotesMigrationPreservesAccountsDevicesAndReadState(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.MarkReleaseNoteRead(ctx, note.ID, machineA, 2001); err != nil {
+	if _, err := db.MarkReleaseNoteRead(ctx, note.ID, machineA, "windows", 2001); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {
@@ -76,12 +76,64 @@ func TestReleaseNotesMigrationPreservesAccountsDevicesAndReadState(t *testing.T)
 		t.Fatal(err)
 	}
 	defer db.Close()
-	detail, err := db.GetReleaseNote(ctx, note.ID, machineA, 3000)
+	detail, err := db.GetReleaseNote(ctx, note.ID, machineA, "windows", 3000)
 	if err != nil || !detail.IsRead || detail.ReadAt == nil || *detail.ReadAt != 2001 {
 		t.Fatalf("read state lost on reopen: %+v %v", detail, err)
 	}
 	if _, err := db.UserByID(ctx, userID); err != nil {
 		t.Fatal("account missing after reopen:", err)
+	}
+}
+
+func TestReleaseNotePlatformMigration(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "backend.db")
+	old := legacyV2(t, path)
+	if _, err := old.db.ExecContext(ctx, releaseNotesSchema+`
+		PRAGMA user_version = 3;
+		INSERT INTO app_release_note(id,version,title,content_html,status,published_at,created_at,updated_at)
+		VALUES (13,'1.2.3','legacy','<p>html</p>',1,100,90,95),(42,'1.2.4','remove','',0,NULL,100,100);
+		DELETE FROM app_release_note WHERE id=42;
+		INSERT INTO app_release_note_read VALUES ('`+machineA+`',13,110);`); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, platform := range []string{"windows", "macos"} {
+		n, err := db.GetReleaseNote(ctx, 13, machineA, platform, 200)
+		if err != nil || n.Platform != "all" || n.ContentHTML != "<p>html</p>" || n.ReadAt == nil || *n.ReadAt != 110 {
+			t.Fatalf("migrated detail: %+v %v", n, err)
+		}
+	}
+	in := input("1.2.3", Published, nil)
+	in.Platform = "macos"
+	n := create(t, db, in, 200)
+	if n.ID <= 42 {
+		t.Fatal("reused deleted ID")
+	}
+	if err := db.DeleteReleaseNote(ctx, 13); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := db.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM app_release_note_read").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("read history did not cascade: %d %v", count, err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if got, err := reopened.GetAdminReleaseNote(ctx, n.ID); err != nil || got.Platform != "macos" {
+		t.Fatalf("platform lost on reopen: %+v %v", got, err)
 	}
 }
 

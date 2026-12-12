@@ -4,8 +4,29 @@ import (
 	"net/http"
 	"strconv"
 
+	"web2term/backend/internal/noteplatform"
 	"web2term/backend/internal/store"
 )
+
+// All public endpoints take the same query parameter, including the two POSTs.
+func platformFilter(w http.ResponseWriter, r *http.Request, admin bool) (string, bool) {
+	values, present := r.URL.Query()["platform"]
+	if !present {
+		if admin {
+			return "", true
+		}
+		return noteplatform.Windows, true
+	}
+	if len(values) != 1 || !noteplatform.Valid(values[0]) || (!admin && values[0] == noteplatform.All) {
+		message := "platform 必须是 windows 或 macos。"
+		if admin {
+			message = "platform 必须是 windows、macos 或 all。"
+		}
+		writeError(w, http.StatusBadRequest, "INVALID_PLATFORM", message)
+		return "", false
+	}
+	return values[0], true
+}
 
 func (a *API) list(w http.ResponseWriter, r *http.Request) {
 	machine, ok := machineID(w, r.URL.Query().Get("machineId"))
@@ -16,7 +37,11 @@ func (a *API) list(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	page, err := a.store.ListReleaseNotes(r.Context(), machine, a.now().UnixMilli(), limit, offset)
+	platform, ok := platformFilter(w, r, false)
+	if !ok {
+		return
+	}
+	page, err := a.store.ListReleaseNotes(r.Context(), machine, platform, a.now().UnixMilli(), limit, offset)
 	if err != nil {
 		a.failure(w, r, err)
 		return
@@ -33,7 +58,11 @@ func (a *API) detail(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	note, err := a.store.GetReleaseNote(r.Context(), id, machine, a.now().UnixMilli())
+	platform, ok := platformFilter(w, r, false)
+	if !ok {
+		return
+	}
+	note, err := a.store.GetReleaseNote(r.Context(), id, machine, platform, a.now().UnixMilli())
 	if err != nil {
 		a.failure(w, r, err)
 		return
@@ -56,7 +85,11 @@ func (a *API) markRead(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	readAt, err := a.store.MarkReleaseNoteRead(r.Context(), id, machine, a.now().UnixMilli())
+	platform, ok := platformFilter(w, r, false)
+	if !ok {
+		return
+	}
+	readAt, err := a.store.MarkReleaseNoteRead(r.Context(), id, machine, platform, a.now().UnixMilli())
 	if err != nil {
 		a.failure(w, r, err)
 		return
@@ -76,7 +109,11 @@ func (a *API) markAllRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := a.now().UnixMilli()
-	marked, err := a.store.MarkAllReleaseNotesRead(r.Context(), machine, now)
+	platform, ok := platformFilter(w, r, false)
+	if !ok {
+		return
+	}
+	marked, err := a.store.MarkAllReleaseNotesRead(r.Context(), machine, platform, now)
 	if err != nil {
 		a.failure(w, r, err)
 		return
@@ -98,7 +135,11 @@ func (a *API) adminList(w http.ResponseWriter, r *http.Request) {
 		}
 		status = &parsed
 	}
-	page, err := a.store.ListAdminReleaseNotesByStatus(r.Context(), status, limit, offset)
+	platform, ok := platformFilter(w, r, true)
+	if !ok {
+		return
+	}
+	page, err := a.store.ListAdminReleaseNotesFiltered(r.Context(), status, platform, limit, offset)
 	if err != nil {
 		a.failure(w, r, err)
 		return

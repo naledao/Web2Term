@@ -132,7 +132,7 @@ func (a *API) failure(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, store.ErrNotFound):
 		writeError(w, http.StatusNotFound, "NOT_FOUND", "更新说明不存在或暂不可查看。")
 	case errors.Is(err, store.ErrConflict):
-		writeError(w, http.StatusConflict, "VERSION_EXISTS", "该版本的更新说明已存在。")
+		writeError(w, http.StatusConflict, "VERSION_EXISTS", "该平台已存在相同版本的更新说明。")
 	case store.IsBusy(err):
 		w.Header().Set("Retry-After", "1")
 		writeError(w, http.StatusServiceUnavailable, "DATABASE_BUSY", "数据库繁忙，请稍后重试。")

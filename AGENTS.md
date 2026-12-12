@@ -78,6 +78,12 @@ npm run dist:win     # 打 Windows 安装包
 
 每次推送 `main` 前，都要根据本次改动检查根目录的 `README.md` 和 `website/` 是否需要更新。如有需要，在本次推送中一并更新。
 
+## GitHub Issue 与 Mac 维护者
+
+**Mac 端维护者是 @greatLiverheat605。每次在本仓库新建 GitHub Issue，都要在正文开头用普通文本直接提及 @greatLiverheat605。** 不要把提及放在行内代码或代码块里。复用已有 Issue 补充 Mac 任务时，也在补充评论中提及他。
+
+这条规则同时适用于主代理和代为提单的子代理。主代理派发提单任务时须明确传达用户名和提及要求。即使 GitHub 无法设置 Assignee，也要在正文中提及他并写清交接内容，不为指派 Issue 增加仓库权限。
+
 ## 推送 main 后的两个独立子代理
 
 每次按用户要求成功推送 `main` 后，分别派出 Mac 同步评估子代理和 Windows 便携版同步子代理。**两者的模型、推理强度等模型参数都继承当前主会话的设置**。创建时均使用 `fork_turns: "none"`，省略 `model` 和 `reasoning_effort`，不单独指定或覆盖模型参数。两个子代理各自接收任务，互不兼任。
@@ -89,7 +95,7 @@ npm run dist:win     # 打 Windows 安装包
 将仓库路径、GitHub 仓库名、本次推送前后两个 SHA 及以下要求交给 Mac 评估子代理。它可以与便携版同步并行工作，应按明确的提交和远程引用读取差异，不依赖当前检出的分支或工作区内容。
 
 1. 查看给定的完整提交范围和实际差异，排除随后由工作流自动递增版本号的提交。结合最新 `origin/mac` 判断 Mac 用户是否会受影响、对应改动是否已存在。重点检查共享界面、模型接入、命令执行、数据格式、跨端协议、依赖和打包。纯 Windows 或便携版改动、仅改文案等通常无需同步。后端协议变化也要检查 Mac 客户端是否需要适配。
-2. **需要同步时，在本仓库 GitHub 提一个 Issue**，标题用 `[mac] 同步 …`。先查已有 Issue，已覆盖同一改动的直接复用并按需补充。正文包含本次推送前后 SHA 和比较链接、相关提交与文件、对 Mac 的影响、建议同步的内容、应保留的 Mac 特有行为和验收要点。已有对应 Release 时附上版本链接。
+2. **需要同步时，在本仓库 GitHub 提一个 Issue**，标题用 `[mac] 同步 …`。先查已有 Issue，已覆盖同一改动的直接复用并按需补充。新建正文或补充评论须直接提及 @greatLiverheat605，包含本次推送前后 SHA 和比较链接、相关提交与文件、对 Mac 的影响、建议同步的内容、应保留的 Mac 特有行为和验收要点。已有对应 Release 时附上版本链接。
 3. 向主代理返回判断依据和新建或复用的 Issue 链接。无需同步时说明原因，不建空 Issue。查询或创建失败时明确报告失败和待办内容，不得当作无需同步。
 
 评估子代理只负责评估和跟踪 Issue，禁止切换分支、修改文件、提交、合并或推送代码。主代理收取结果后向用户汇报结论及链接。评估与 Windows 发版、便携版同步和更新说明发布相互独立，实际同步 `mac` 另等用户明确要求。
@@ -106,24 +112,34 @@ npm run dist:win     # 打 Windows 安装包
 
 用户要求在 `mac` 上开发或处理同步时，先用 `git worktree list` 找到已有的 `mac` 工作目录，在该目录操作。按 Issue 选择性引入改动，保留 Mac 特有实现，修改代码后运行 `npm run build`。
 
-推送 `mac` 前确认 GitHub 最新正式 Release 与预期目标一致且已发布对应的 Windows 安装包。`mac` 分支的 `.github/workflows/macos-release.yml` 在任务开始时锁定该 Release，使用它的版本号构建并上传 Apple Silicon DMG、固定下载名和 blockmap。不要单独递增版本、创建标签或 Release、重复发布更新说明。
+Mac 维护者按需提交 `[mac] 申请发版 …` Issue，提供候选 SHA、用户可见变化、构建与验证情况和升级注意事项。普通推送、同步 Issue 和发版申请均不代表授权发布。首次切换前按 [macOS 独立发版指南](docs/macos-release.md) 核对候选提交已移除旧的 `macos-release.yml` 并接入独立更新逻辑，避免旧流程向 Windows Release 上传 DMG。
+
+用户明确要求发布 Mac 版时，由发布负责人审核仍开放的申请，核对候选 SHA 和独立版本号，按下文准备 Mac 更新说明草稿。使用 `naledao` 从 `main` 手动运行 `.github/workflows/publish-macos.yml`，填写申请编号、候选 SHA、版本号和面向用户的 `notes`。Mac 使用独立的 `mac-vX.Y.Z` 正式版，Windows 保留 Latest。工作流将 `notes` 写入 GitHub Release 正文，客户端更新说明另由发布负责人通过 MCP 发布。
 
 ## 推送后写更新说明
 
-推送到 `main` 时，各 workflow 按改动的路径触发：
+### 判断是否发版
+
+推送 `main` 前，根据本次提交和各工作流的实际触发条件判断是否发版、部署，并提前告诉用户。
 
 | workflow | 触发条件 | 结果 |
 | --- | --- | --- |
-| `Build and Release Desktop` | 本次推送中**有任何文件不在**下列路径里：`backend/**`、`website/**`、`docs/**`、`tests/**`、`tools/**`、根目录的 `README.md` / `AGENTS.md` / `DESIGN.md` / `PRODUCT.md`、`backend-deploy.yml` / `website.yml` | patch 版本号加一，Windows 安装包构建成功即可发布 Release，无需等待 Mac 或便携版。随后 `Build and Release Linux Agent` 上传 Linux Agent |
+| `Build and Release Desktop` | 至少一个改动文件未被 [desktop-release.yml](.github/workflows/desktop-release.yml) 的 `paths-ignore` 排除 | patch 版本号加一，Windows 安装包构建成功即可发布 Release，无需等待 Mac 或便携版。随后 `Build and Release Linux Agent` 上传 Linux Agent |
 | `Build and deploy Go backend over SSH` | 改了 `backend/**` 或它自己 | 部署后端，不发新版本 |
-| `website.yml` | 改了 `website/**` 或它自己 | 部署网站，不发新版本 |
+| `website.yml` | 改了 `website/**`、`src/shared/macos-release.ts` 或它自己 | 部署网站，不发新版本 |
 
-准确的过滤规则以 `.github/workflows/desktop-release.yml` 里的 `paths-ignore` 为准。推送前先判断这次会不会发版，并告诉用户。
+**本次推送不发桌面新版时，不为该次推送创建或发布版本更新说明**，包括使用 `[skip ci]` 跳过发版的推送。仅部署后端时，等待部署工作流完成并报告结果。用户能感知的后端变化留到受影响平台下次发版时说明。
 
-**会发新版本时**，推送后：
+### 按平台管理客户端更新说明
 
-1. 用 `web2term-release-notes` 为新版本写更新说明，格式参照上一版，内容面向用户，先存为**草稿**。
-2. 等这次 workflow 成功、GitHub Release 出现后，再发布这份更新说明。workflow 失败就保持草稿，并告诉用户。
+统一使用 [web2term-release-notes MCP](backend/mcp/README.md)。**按 `platform` 和 `version` 共同定位记录**，版本号写 `X.Y.Z`，去掉 `v` 或 `mac-v` 前缀。不同平台可以有相同版本号。列表查重和新建时显式指定平台，禁止仅凭版本号覆盖或发布另一平台的说明。
 
-**不发新版本时**（只改了后端、网站、文档、测试、诊断工具），不写更新说明。后端改动只要等部署 workflow 成功即可；失败就告诉用户。
-用户能感知的后端变化，等下一次桌面端发版时写进那一版的更新说明。
+| 内容 | `platform` | 草稿与发布时机 |
+| --- | --- | --- |
+| Windows 安装版和便携版 | `windows` | 推送 `main` 后，确认工作流递增的实际版本号再写草稿。桌面工作流成功后，核对 `vX.Y.Z` 正式版和对应的 Windows 安装包已上线，再发布说明。便携 ZIP 和 Linux Agent 不重复发说明。 |
+| macOS 独立版 | `macos` | 审核发版申请后、手动启动构建前写草稿。工作流成功且 `mac-vX.Y.Z` 正式版、对应 DMG、固定下载名和 blockmap 均已就绪后发布说明。核对后回填申请的版本、实际 SHA、Release 链接及验收情况，再关闭申请。 |
+| 全平台公告 | `all` | 仅用于明确面向两个平台的共同公告。单个平台发版时不使用 `all`，不改写迁移为 `all` 的历史说明。 |
+
+1. 用 `release_notes_list` 按目标平台分页查重，参照同平台上一版格式，根据本次实际交付的用户可见变化撰写 HTML。用 `release_notes_create` 创建草稿（`status=0`），已有同平台同版本草稿则先读取再用 `release_notes_update` 更新。记录返回的 ID，已发布的说明不重复发布。
+2. 满足对应平台的发布条件后，用 `release_notes_get` 按 ID 复核平台、版本、草稿状态和正文，再用 `release_notes_publish` 发布并核对结果。若后端或 MCP 尚不支持平台字段，明确报告，不能省略平台把 Mac 说明发到 Windows。
+3. 构建或发版失败时保留草稿并告知用户，Mac 发版申请保持开放。若仅更新说明发布失败，保留已有 Release，先查明记录状态，再按原 ID 处理，避免重复建档或重新发版。

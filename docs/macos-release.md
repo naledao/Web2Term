@@ -7,7 +7,7 @@ Mac 维护者负责提交代码和提请发版，发布负责人从 [手动发�
 | Windows 安装版、便携版和 Linux Agent | `main` 自动递增 | `vX.Y.Z`，占用 Latest | 原有安装包、ZIP 和 Linux 下载地址 |
 | macOS Apple Silicon | 发布负责人选定的新版本 | `mac-vX.Y.Z`，独立正式版 | 只从该标签下载 `Web2Term.dmg` |
 
-版本号只在同一平台内比较。例如 Windows 仍为 `v0.1.265` 时，Mac 可以先后发布 `mac-v0.2.0` 和 `mac-v0.2.1`。这两个示例版本都不会修改 Windows 的版本文件。Mac 的用户更新说明写入对应的 GitHub Release，避免与现有按版本号唯一的 Windows 更新说明冲突。
+版本号只在同一平台内比较。例如 Windows 仍为 `v0.1.265` 时，Mac 可以先后发布 `mac-v0.2.0` 和 `mac-v0.2.1`。这两个示例版本都不会修改 Windows 的版本文件。GitHub Release 正文和客户端「版本更新说明」分别发布。工作流将 `notes` 写入对应的 Mac Release。客户端说明由发布负责人通过[更新说明 MCP](../backend/mcp/README.md) 维护，使用 `platform=macos` 和不带标签前缀的版本号。Mac 维护者在申请中提供用户可见的改动，无需持有发布令牌。
 
 ## 首次切换
 
@@ -31,6 +31,14 @@ Mac 维护者负责提交代码和提请发版，发布负责人从 [手动发�
 构建结果、真机验证和待验证项
 升级注意事项、已知风险和关联 Issue
 ```
+
+## 客户端更新说明
+
+先部署支持平台字段的后端并更新 MCP，确认 Mac 客户端已在四个公开请求中携带 `platform=macos`。版本号可以与 Windows 相同，按平台和版本定位记录。
+
+- 构建前用 `release_notes_list` 精确筛选 `macos`，按版本号查重，使用 `release_notes_create` 或 `release_notes_update` 整理 HTML 草稿，保存返回的说明 ID。
+- 工作流成功且核对独立 Release 和 DMG 后，用 `release_notes_get` 复核平台、版本及内容，再按 ID 调用 `release_notes_publish`。构建失败保留草稿。
+- 若仅客户端说明发布失败，保留已有 Release，核对草稿状态后重试说明发布。
 
 ## 专人发布
 

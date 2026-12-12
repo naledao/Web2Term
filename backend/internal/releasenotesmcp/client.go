@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"web2term/backend/internal/noteplatform"
 )
 
 const adminPath = "/api/v1/admin/release-notes"
@@ -40,6 +42,7 @@ func NewClient(cfg Config) (*Client, error) {
 // Wire types deliberately do not import store: the MCP binary needs no SQLite.
 type wireNote struct {
 	ID          int64  `json:"id"`
+	Platform    string `json:"platform"`
 	Version     string `json:"version"`
 	Title       string `json:"title"`
 	ContentHTML string `json:"contentHtml"`
@@ -50,6 +53,8 @@ type wireNote struct {
 }
 
 type noteBody struct {
+	// Only an unchanged legacy record can omit this field. Old servers reject unknown fields.
+	Platform    string `json:"platform,omitempty"`
 	Version     string `json:"version"`
 	Title       string `json:"title"`
 	ContentHTML string `json:"contentHtml"`
@@ -60,6 +65,7 @@ type noteBody struct {
 // Note uses string IDs to preserve SQLite int64 identifiers in MCP clients.
 type Note struct {
 	ID          string `json:"id"`
+	Platform    string `json:"platform"`
 	Version     string `json:"version"`
 	Title       string `json:"title"`
 	ContentHTML string `json:"contentHtml,omitempty"`
@@ -78,15 +84,19 @@ type Page struct {
 
 func (c *Client) output(n wireNote) Note {
 	redact := func(s string) string { return strings.ReplaceAll(s, c.token, "[REDACTED]") }
+	// Before platform support, all notes were shared. Keep the wire value intact for PUT.
+	if n.Platform == "" {
+		n.Platform = noteplatform.All
+	}
 	return Note{
-		ID: strconv.FormatInt(n.ID, 10), Version: redact(n.Version), Title: redact(n.Title),
+		ID: strconv.FormatInt(n.ID, 10), Platform: n.Platform, Version: redact(n.Version), Title: redact(n.Title),
 		ContentHTML: redact(n.ContentHTML), Status: n.Status, PublishedAt: n.PublishedAt,
 		CreatedAt: n.CreatedAt, UpdatedAt: n.UpdatedAt,
 	}
 }
 
 func (n wireNote) body() noteBody {
-	return noteBody{n.Version, n.Title, n.ContentHTML, n.Status, n.PublishedAt}
+	return noteBody{Platform: n.Platform, Version: n.Version, Title: n.Title, ContentHTML: n.ContentHTML, Status: n.Status, PublishedAt: n.PublishedAt}
 }
 
 func notePath(id string) (string, error) {
@@ -104,7 +114,7 @@ func (c *Client) get(ctx context.Context, id string) (wireNote, error) {
 		err = c.request(ctx, http.MethodGet, path, nil, http.StatusOK, &n)
 	}
 	if err == nil {
-		err = validateNoteResponse(n, id)
+		err = validateNoteResponse(n, id, "")
 	}
 	return n, err
 }
@@ -119,13 +129,14 @@ func (c *Client) put(ctx context.Context, id string, body noteBody) (wireNote, e
 		err = c.request(ctx, http.MethodPut, path, body, http.StatusOK, &n)
 	}
 	if err == nil {
-		err = validateNoteResponse(n, id)
+		err = validateNoteResponse(n, id, body.Platform)
 	}
 	return n, err
 }
 
-func validateNoteResponse(n wireNote, expectedID string) error {
-	if n.ID < 1 || (expectedID != "" && strconv.FormatInt(n.ID, 10) != expectedID) || n.Version == "" ||
+func validateNoteResponse(n wireNote, expectedID, expectedPlatform string) error {
+	if (n.Platform != "" && !noteplatform.Valid(n.Platform)) || (expectedPlatform != "" && n.Platform != expectedPlatform) ||
+		n.ID < 1 || (expectedID != "" && strconv.FormatInt(n.ID, 10) != expectedID) || n.Version == "" ||
 		n.Title == "" || n.Status < 0 || n.Status > 2 || len(n.ContentHTML) > 1024*1024 {
 		return errors.New("INVALID_RESPONSE: 后端返回的更新说明结构异常；写操作请先查询结果再重试")
 	}
@@ -181,8 +192,9 @@ func apiError(status int, raw []byte) error {
 		"UNAUTHORIZED":           "管理令牌无效，请检查私密配置与服务器的 RELEASE_NOTES_ADMIN_TOKEN",
 		"ADMIN_DISABLED":         "后端尚未启用更新说明管理接口",
 		"NOT_FOUND":              "更新说明不存在，或服务器尚未部署更新说明模块",
-		"VERSION_EXISTS":         "该版本号已经存在，请先查询现有记录",
-		"INVALID_REQUEST":        "字段校验失败，请检查版本、标题、正文和状态",
+		"VERSION_EXISTS":         "该平台已存在相同版本的更新说明，请先查询现有记录",
+		"INVALID_PLATFORM":       "平台无效，请使用 windows、macos 或 all",
+		"INVALID_REQUEST":        "字段校验失败，请检查平台、版本、标题、正文和状态",
 		"INVALID_ID":             "更新说明 ID 无效",
 		"INVALID_PAGINATION":     "分页参数无效",
 		"INVALID_JSON":           "请求 JSON 无效",
