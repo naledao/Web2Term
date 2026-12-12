@@ -5,14 +5,15 @@ import GitHubIcon from './GitHubIcon'
 import './TerminalActionsMenu.css'
 import './PanelAddMenu.css'
 
-export type PanelAddItem = 'terminal' | 'background' | 'scheduled' | 'question' | 'github'
+export type PanelAddItem = 'terminal' | 'background' | 'scheduled' | 'question' | 'github' | 'monitor'
 
 /** The + beside the right panel's tabs: opens a menu of tabs that can be added. */
-export default function PanelAddMenu({ containerRef, visible, open, questionChatAvailable, onOpenChange, onAdd }: {
+export default function PanelAddMenu({ containerRef, visible, open, questionChatAvailable, sshConnected, onOpenChange, onAdd }: {
   containerRef: RefObject<HTMLElement | null>
   visible: boolean
   open: boolean
   questionChatAvailable: boolean
+  sshConnected: boolean
   onOpenChange: (open: boolean) => void
   onAdd: (item: PanelAddItem) => void
 }): JSX.Element {
@@ -41,6 +42,15 @@ export default function PanelAddMenu({ containerRef, visible, open, questionChat
             </span>
             <span className="terminal-actions__label">终端</span>
           </button>
+          {sshConnected ? <button type="button" className="terminal-actions__item" onClick={() => {
+            onOpenChange(false)
+            onAdd('monitor')
+          }}>
+            <span className="terminal-actions__icon">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M2 12h5l3-8 4 16 3-8h5" /></svg>
+            </span>
+            <span className="terminal-actions__label">任务管理器</span>
+          </button> : null}
           <button type="button" className="terminal-actions__item" onClick={() => {
             onOpenChange(false)
             onAdd('background')

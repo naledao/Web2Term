@@ -175,6 +175,12 @@ Computer Use 让模型在对话中发现和启动应用、查看真实窗口，�
 
 默认 SSH 终端使用独立的手动交互通道和模型执行通道，应用会尝试从交互终端提示符同步两边的目录。连接 SSH 后，右侧通过「+」新建的编号终端各有自己的 PTY，使用与固定终端相同的逐行输出和命令输入框。新建标签会继承创建时的工作目录，可双击目录或输入 `cd` 切换。
 
+连上 Linux 主机后，从「终端操作」或右侧「＋」打开 **SSH 任务管理器**，即可查看 CPU、内存、每张 GPU 的利用率和显存占用，以及最近 60 秒的变化趋势。默认每 2 秒刷新，可选 1、2、5 秒。暂停、切走页签、折叠侧栏或关闭时停止采集。
+
+点击进程表的 CPU、内存或显存列，查看对应占用前 20 名。整机 CPU 以所有逻辑核满载为 100%，进程 CPU 以单个逻辑核满载为 100%，因此多线程进程的数值可以超过 100%。
+
+远端需要 `python3`（3.6+）和可读的 `/proc`。采集器改自 [sysmon](https://github.com/s3644/sysmon)（[Apache-2.0](src/main/ssh-monitor/LICENSE)），通过当前 SSH 连接的独立通道按需运行，无需安装服务。NVIDIA 使用 `nvidia-smi`，AMD 使用 `amdgpu` 的 sysfs 指标。进程显存仅统计 NVIDIA 计算进程，多卡合计。驱动未提供的指标显示为「—」。面板只读，不采集完整命令行。
+
 SSH 文件浏览器入口位于终端菜单，所有会话的上传、下载进度集中显示在窗口底部，支持取消。在 SSH 远程文件列表中可点击“编辑”直接打开内置 CodeMirror 编辑器修改远端 UTF-8 文本文件（最大 1 MB），支持 JSON／SQL 高亮、自动换行、`Ctrl+S` 保存，保留原 BOM 与换行符格式（LF／CRLF／CR），并通过 SHA-256 冲突校验和 SFTP 原子替换避免并发覆盖。
 
 ### Windows 本机远程终端
@@ -563,6 +569,7 @@ Emergency stop interrupts Computer Use desktop operations across sessions and re
 
 - **Local:** persistent Windows PowerShell or macOS `/bin/zsh`, retaining directory, variables, and functions. macOS uses a non-interactive login shell with empty stdin; put additional login `PATH` configuration in `~/.zprofile` and reset the terminal afterward.
 - **SSH:** separate shells for manual interaction and model commands, with directory synchronization where possible. Includes SFTP browsing, upload/download, PDF preview, **built-in CodeMirror remote text editing** (UTF-8 files up to 1 MB, JSON/SQL highlighting, line wrap, `Ctrl+S` save, BOM & LF/CRLF/CR preservation, SHA-256 conflict detection, atomic replacement), full-file model attachments, and remote Git inspection.
+- **SSH task manager** opens from “终端操作” or the right sidebar’s “＋” menu on a connected Linux host. It shows 60-second CPU, RAM and per-GPU utilization and VRAM trends, plus the top 20 processes by CPU, RSS or NVIDIA compute memory. The read-only sampler, adapted from [sysmon](https://github.com/s3644/sysmon) under [Apache-2.0](src/main/ssh-monitor/LICENSE), uses a separate SSH channel and requires Python 3.6+ and readable `/proc` on the host. GPU readings use `nvidia-smi` or AMDGPU sysfs where available. Sampling stops when paused or hidden.
 - **Web2Term:** one PTY per workspace, shared by manual input and model commands. File browsing, `read_files`, and the Git panel are not integrated for this transport.
 
 The `read_files` tool uploads complete snapshots of 1–3 non-empty files, at most 20 MiB each and 25 MiB combined, subject to the website's own restrictions. Relative paths use the command terminal's directory. Existing website drafts are preserved; uncertain submissions are not automatically sent again. See [file-reading details](docs/ai-file-reading.md).

@@ -31,6 +31,7 @@ import type { AccountTerminalNoteImport, AccountTerminalNotesResult } from '@sha
 import ExtraTerminalPane from './components/ExtraTerminalPane'
 import TerminalTranscript from './components/TerminalTranscript'
 import ExtraSshTerminalPane from './components/ExtraSshTerminalPane'
+import SshTaskManager from './components/SshTaskManager'
 import BackgroundTasksPane from './components/BackgroundTasksPane'
 import ScheduledTasksPane from './components/ScheduledTasksPane'
 import type { ScheduledTasksState } from '@shared/scheduled-tasks'
@@ -112,7 +113,7 @@ const PANEL_MIN_WIDTH = 380
 const PANEL_MAX_RESERVE = 520
 
 /** `extra:<id>` is a terminal the user added from the + menu. */
-type PanelTab = 'control' | 'terminal' | 'toolbox' | 'question' | 'background' | 'scheduled' | 'github' | `extra:${string}`
+type PanelTab = 'control' | 'terminal' | 'toolbox' | 'question' | 'background' | 'scheduled' | 'github' | 'monitor' | `extra:${string}`
 
 interface ScopedOperationNotice extends OperationNotice {
   scope: object
@@ -583,6 +584,7 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
   const [terminalActionError, setTerminalActionError] = useState('')
   const [sshUploading, setSshUploading] = useState(false)
   const [sshFilesOpen, setSshFilesOpen] = useState(false)
+  const [monitorHostId, setMonitorHostId] = useState<string | null>(null)
   const [sshTextEditor, setSshTextEditor] = useState<SshTextFileTarget | null>(null)
   const [pdfPreview, setPdfPreview] = useState<PdfPreviewTarget | null>(null)
   const [imagePreview, setImagePreview] = useState<{ source: string; name: string } | null>(null)
@@ -623,6 +625,10 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
   const sshPasswordHostId = sshHosts.find((host) => host.id === sshDraft.id && host.hasPassword)?.id ?? null
   /** While an SSH transcript is on screen it replaces the local terminal. */
   const sshActive = ssh !== null && ssh.attached
+  const monitorOpen = sshActive && monitorHostId === ssh.hostId
+  useEffect(() => {
+    if (!monitorOpen) setMonitorHostId(null)
+  }, [monitorOpen])
   const web2termActive = sessionKind === 'web2term' || terminal?.transport?.kind === 'web2term'
   const remoteTerminal = sshActive || web2termActive
   const commandHistoryTarget = sshActive
@@ -658,7 +664,7 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
     try {
       window.localStorage.setItem(sessionLayoutKey(STORAGE_PANEL_WIDTH, sessionId), String(panelWidth))
       window.localStorage.setItem(sessionLayoutKey(STORAGE_PANEL_COLLAPSED, sessionId), panelCollapsed ? '1' : '0')
-      window.localStorage.setItem(sessionLayoutKey(STORAGE_PANEL_TAB, sessionId), panelTab)
+      window.localStorage.setItem(sessionLayoutKey(STORAGE_PANEL_TAB, sessionId), panelTab === 'monitor' ? 'terminal' : panelTab)
       window.localStorage.setItem(sessionLayoutKey(STORAGE_BACKGROUND_TASKS_OPEN, sessionId), backgroundTasksOpen ? '1' : '0')
       window.localStorage.setItem(sessionLayoutKey(STORAGE_SCHEDULED_TASKS_OPEN, sessionId), scheduledTasksOpen ? '1' : '0')
       window.localStorage.setItem(sessionLayoutKey(STORAGE_GITHUB_REPOSITORIES_OPEN, sessionId), githubRepositoriesOpen ? '1' : '0')
@@ -1020,12 +1026,13 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
       { id: 'toolbox', title: '工具箱' }
     ]
     if (questionChatOpen) items.push({ id: 'question', title: '侧边聊天', closable: true, closeDisabled: questionChatCreating })
+    if (monitorOpen) items.push({ id: 'monitor', title: '任务管理器', closable: true })
     if (backgroundTasksOpen) items.push({ id: 'background', title: '后台任务', closable: true, closeTitle: '关闭后台任务页签（任务继续运行）' })
     if (scheduledTasksOpen) items.push({ id: 'scheduled', title: '定时任务', closable: true, closeTitle: '关闭定时任务页签（计划继续运行）' })
     if (githubRepositoriesOpen) items.push({ id: 'github', title: 'GitHub 仓库管理', closable: true })
     for (const item of extraTerminals ?? []) items.push({ id: `extra:${item.id}`, title: item.title, closable: true })
     return items
-  }, [questionChatOpen, questionChatCreating, backgroundTasksOpen, scheduledTasksOpen, githubRepositoriesOpen, extraTerminals])
+  }, [questionChatOpen, questionChatCreating, monitorOpen, backgroundTasksOpen, scheduledTasksOpen, githubRepositoriesOpen, extraTerminals])
   const panelTabIds = useMemo(() => panelTabs.map(item => item.id), [panelTabs])
   const panelTabIdsRef = useRef(panelTabIds)
   panelTabIdsRef.current = panelTabIds
@@ -1101,6 +1108,7 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
       setQuestionChat(null)
       setQuestionChatOpen(false)
     } else if (id === 'background') setBackgroundTasksOpen(false)
+    else if (id === 'monitor') setMonitorHostId(null)
     else if (id === 'scheduled') setScheduledTasksOpen(false)
     else if (id === 'github') setGithubRepositoriesOpen(false)
     else return
@@ -2240,6 +2248,12 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
     [panelWidth]
   )
 
+  const openSshMonitor = (): void => {
+    if (!sshActive || ssh.status !== 'connected' || !ssh.hostId) return
+    setMonitorHostId(ssh.hostId)
+    setPanelTab('monitor')
+  }
+
   const handleTerminalAction = (action: TerminalActionId): void => {
     switch (action) {
       case 'interrupt': void interruptTerminal(); break
@@ -2262,6 +2276,7 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
       case 'edit-directory': setCwdDraft(terminal?.cwd ?? ''); break
       case 'upload': void uploadSshFiles(); break
       case 'files': toggleSshFiles(); break
+      case 'monitor': openSshMonitor(); break
     }
   }
 
@@ -2577,9 +2592,11 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
               visible={chatSurfaceVisible}
               open={panelAddMenuOpen}
               questionChatAvailable={supportsSelectionQuestion(platformId)}
+              sshConnected={sshActive && ssh.status === 'connected'}
               onOpenChange={open => { setPanelAddMenuOpen(open); if (open) setPanelTabListOpen(false) }}
               onAdd={item => {
-                if (item === 'background') {
+                if (item === 'monitor') openSshMonitor()
+                else if (item === 'background') {
                   setBackgroundTasksOpen(true)
                   setPanelCollapsed(false)
                   setPanelTab('background')
@@ -2902,6 +2919,8 @@ export default function App({ sessionId, sessionKind, project, initialSshDialogO
           </div>
         ) : null}
 
+        {monitorOpen ? <SshTaskManager key={ssh.hostId + ':' + ssh.target} sessionId={sessionId} hostId={ssh.hostId}
+          name={ssh.name} target={ssh.target} status={ssh.status} visible={panelTab === 'monitor' && !panelCollapsed} /> : null}
         {backgroundTasksOpen ? <BackgroundTasksPane sessionId={sessionId} visible={panelTab === 'background' && !panelCollapsed} /> : null}
         {scheduledTasksOpen ? <ScheduledTasksPane owner={focusOwner} visible={panelTab === 'scheduled' && !panelCollapsed} /> : null}
 
