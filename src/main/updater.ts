@@ -7,12 +7,13 @@ import type { UpdateStatus } from "../shared/types"
  *
  * electron-updater creates its own session (see its ElectronHttpExecutor),
  * so a proxy set on the embed partitions never reaches it. This one does.
- * The unsigned macOS update checker also uses this partition for GitHub API
+ * The macOS update checker also uses this partition for GitHub API
  * requests so the configured update proxy behaves consistently.
  */
 const UPDATER_PARTITION = "electron-updater"
-export const RELEASE_API_URL = "https://api.github.com/repos/naledao/Web2Term/releases/latest"
-const MAC_DOWNLOAD_URL = "https://github.com/naledao/Web2Term/releases/latest/download/Web2Term.dmg"
+const RELEASES_API_URL = "https://api.github.com/repos/naledao/Web2Term/releases"
+export const RELEASE_API_URL = `${RELEASES_API_URL}/latest`
+const RELEASES_URL = "https://github.com/naledao/Web2Term/releases"
 
 let broadcast: (status: UpdateStatus) => void = () => {}
 
@@ -101,11 +102,20 @@ function compareVersions(left: string, right: string): number {
   return 0
 }
 
-async function checkUnsignedMacUpdate(): Promise<UpdateStatus> {
-  setStatus({ phase: "checking", message: "" })
+interface DesktopRelease {
+  tag_name: string
+  draft: boolean
+  prerelease: boolean
+  assets: { name: string; state: string; size: number }[]
+}
+
+async function checkMacUpdate(): Promise<UpdateStatus> {
+  setStatus({ phase: "checking", version: "", message: "" })
   try {
-    const updaterSession = session.fromPartition(UPDATER_PARTITION)
-    const response = await updaterSession.fetch(RELEASE_API_URL, {
+    // The release workflow retains the last Mac build even when several
+    // newer Windows releases have shipped without a DMG.
+    const response = await updaterSession().fetch(RELEASES_API_URL, {
+      signal: AbortSignal.timeout(20_000),
       headers: {
         Accept: "application/vnd.github+json",
         "User-Agent": `Web2Term/${app.getVersion()}`
@@ -113,9 +123,12 @@ async function checkUnsignedMacUpdate(): Promise<UpdateStatus> {
     })
     if (!response.ok) throw new Error(`GitHub 更新检查失败：HTTP ${response.status}`)
 
-    const release = (await response.json()) as { tag_name?: string }
-    const latestVersion = release.tag_name?.replace(/^v/i, "") ?? ""
-    if (!latestVersion) throw new Error("GitHub 最新 Release 缺少版本号")
+    const releases = (await response.json()) as DesktopRelease[]
+    const mac = releases.find(release => !release.draft && !release.prerelease &&
+      /^v\d+\.\d+\.\d+$/.test(release.tag_name) &&
+      release.assets.some(asset => asset.name === "Web2Term.dmg" && asset.state === "uploaded" && asset.size > 0))
+    if (!mac) throw new Error("GitHub 暂无可下载的 macOS 安装包，请稍后重试。")
+    const latestVersion = mac.tag_name.slice(1)
 
     if (compareVersions(latestVersion, app.getVersion()) > 0) {
       setStatus({ phase: "available", version: latestVersion, percent: 0, message: "macOS 版本需下载 DMG 手动覆盖安装" })
@@ -134,10 +147,8 @@ export async function checkForUpdates(): Promise<UpdateStatus> {
     return getUpdateStatus()
   }
 
-  // This project intentionally ships unsigned macOS builds. Squirrel.Mac /
-  // electron-updater cannot safely install an unsigned replacement, so macOS
-  // only checks GitHub Releases and hands the DMG download to the browser.
-  if (process.platform === "darwin") return checkUnsignedMacUpdate()
+  // The ad-hoc signed DMG is installed manually.
+  if (process.platform === "darwin") return checkMacUpdate()
 
   wireEvents()
   try {
@@ -151,7 +162,10 @@ export async function checkForUpdates(): Promise<UpdateStatus> {
 export async function downloadUpdate(): Promise<UpdateStatus> {
   if (process.platform === "darwin") {
     try {
-      await shell.openExternal(MAC_DOWNLOAD_URL)
+      // Use the exact release that offered an update, even if Windows has
+      // published a newer version since the check.
+      if (status.phase !== "available") return getUpdateStatus()
+      await shell.openExternal(`${RELEASES_URL}/download/v${status.version}/Web2Term.dmg`)
       setStatus({
         phase: "idle",
         percent: 0,
@@ -174,7 +188,7 @@ export async function downloadUpdate(): Promise<UpdateStatus> {
 
 export function installUpdate(): void {
   if (process.platform === "darwin") {
-    void shell.openExternal(MAC_DOWNLOAD_URL)
+    void downloadUpdate()
     return
   }
   autoUpdater.quitAndInstall()

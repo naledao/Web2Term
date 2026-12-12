@@ -1,13 +1,13 @@
 'use client'
 
-import { useState } from 'react'
+import { useState, type MouseEvent } from 'react'
 import Web2termWordmark from './components/Web2termWordmark'
 import {
   assetPath,
   PRODUCT_NAME,
   LATEST_RELEASE_URL,
   WINDOWS_DOWNLOAD_URL,
-  MACOS_DOWNLOAD_URL,
+  RELEASES_URL,
   MACOS_INSTALLATION_GUIDE_URL,
   LINUX_AGENT_DOWNLOAD_URL,
   LINUX_AGENT_CHECKSUM_URL,
@@ -269,6 +269,34 @@ function ToolboxPreview({ tool }: { tool: ToolboxId }) {
   )
 }
 
+// Resolve only on demand. With JavaScript disabled or GitHub unavailable,
+// the link still opens Releases, where the most recent DMG is retained.
+async function downloadMac(event: MouseEvent<HTMLAnchorElement>) {
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return
+  event.preventDefault()
+  let url = RELEASES_URL
+  try {
+    const response = await fetch('https://api.github.com/repos/naledao/Web2Term/releases', {
+      signal: AbortSignal.timeout(6000),
+    })
+    if (response.ok) {
+      const releases = await response.json() as {
+        tag_name: string
+        draft: boolean
+        prerelease: boolean
+        assets: { name: string; state: string; size: number }[]
+      }[]
+      const mac = releases.find(release => !release.draft && !release.prerelease &&
+        /^v\d+\.\d+\.\d+$/.test(release.tag_name) &&
+        release.assets.some(asset => asset.name === 'Web2Term.dmg' && asset.state === 'uploaded' && asset.size > 0))
+      if (mac) url = `${RELEASES_URL}/download/${mac.tag_name}/Web2Term.dmg`
+    }
+  } catch {
+    // A network failure or rate limit should not strand the user on this page.
+  }
+  window.location.assign(url)
+}
+
 export default function Home() {
   const [activeStep, setActiveStep] = useState(1)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -329,10 +357,10 @@ export default function Home() {
           <p className="hero-lede">{PRODUCT_NAME} 把五个平台的模型网页和专注对话、多账号管理与本机、SSH、Linux 设备上的命令执行放进同一个工作区。支持 <code>//</code> 按需技能、会话压缩与跨账号交接、SFTP 远程文本编辑、定时任务与 AI 邮件通知。在 Windows x64 本机会话中，可以通过 Computer Use 查看界面和操作桌面应用。</p>
           <div className="hero-actions">
             <a className="button button--primary" href={WINDOWS_DOWNLOAD_URL} download>下载 Windows 版 <DownloadIcon /></a>
-            <a className="button button--secondary" href={MACOS_DOWNLOAD_URL} download>下载 macOS 版 <DownloadIcon /></a>
+            <a className="button button--secondary" href={RELEASES_URL} onClick={downloadMac}>下载 macOS 版 <DownloadIcon /></a>
             <button className="text-link" onClick={() => scrollTo('workflow')}>先看它怎么工作 <ArrowIcon /></button>
           </div>
-          <div className="platform-note"><span>Windows x64</span><i aria-hidden="true" /><span>macOS Apple Silicon</span><small>· GitHub 最新 Release</small></div>
+          <div className="platform-note"><span>Windows x64</span><i aria-hidden="true" /><span>macOS Apple Silicon</span><small>· GitHub Releases</small></div>
         </div>
 
         <div className="hero-demo" aria-label="对话到终端的工作流演示">
@@ -441,7 +469,7 @@ export default function Home() {
             <div><dt>远程与工具箱，继续可用</dt><dd>连接 SSH 或 web2term 设备，使用 Git、MySQL、Redis 与 Nacos。数据库和控制台地址需可从这台 Mac 访问。</dd></div>
           </dl>
           <div className="connection-actions">
-            <a className="button button--primary" href={MACOS_DOWNLOAD_URL} download>下载 macOS · Apple Silicon <DownloadIcon /></a>
+            <a className="button button--primary" href={RELEASES_URL} onClick={downloadMac}>下载 macOS · Apple Silicon <DownloadIcon /></a>
             <a className="text-link" href={MACOS_INSTALLATION_GUIDE_URL} target="_blank" rel="noreferrer">完整安装说明 <ArrowIcon /></a>
           </div>
           <details className="connection-notes">
@@ -457,7 +485,7 @@ export default function Home() {
           <ol className="connection-steps">
             <li>
               <h3>下载 Apple Silicon 安装包</h3>
-              <p>适用于 M 系列芯片的 Mac，选择 DMG 安装包。当前发布流程尚未提供 Intel Mac 版本。</p>
+              <p>适用于 M 系列芯片的 Mac。macOS 版独立发布。如果打开了 GitHub 发布列表，请在最近一个含 DMG 的版本中选择 Web2Term.dmg。</p>
             </li>
             <li>
               <h3>拖入“应用程序”</h3>
@@ -591,11 +619,11 @@ export default function Home() {
           <p>下载 Windows 或 macOS 桌面版，登录你已经在用的模型，选择本机、SSH 或 web2term 设备。需要连接 Linux 设备时，再安装配套的 web2term 工具。</p>
           <div className="download-actions">
             <a className="button button--primary" href={WINDOWS_DOWNLOAD_URL} download>下载 Windows 版 <DownloadIcon /></a>
-            <a className="button button--secondary" href={MACOS_DOWNLOAD_URL} download>下载 macOS · Apple Silicon <DownloadIcon /></a>
+            <a className="button button--secondary" href={RELEASES_URL} onClick={downloadMac}>下载 macOS · Apple Silicon <DownloadIcon /></a>
             <a className="text-link" href={LATEST_RELEASE_URL} target="_blank" rel="noreferrer">查看 Release 说明 <ArrowIcon /></a>
             <a className="text-link" href={LINUX_AGENT_DOWNLOAD_URL} download>下载 web2term · Linux x86_64 <DownloadIcon /></a>
           </div>
-          <small>桌面端：Windows x64 / macOS arm64 · 设备工具：Linux x86_64 · 下载源：GitHub 最新 Release</small>
+          <small>桌面端：Windows x64 / macOS arm64 · 设备工具：Linux x86_64 · 下载源：GitHub Releases</small>
         </div>
         <div className="download-terminal"><div className="download-terminal__head"><span>SESSION SETUP</span><span>工作区入口</span></div><dl className="download-environments"><div><dt>本机终端</dt><dd>Windows · PowerShell / macOS · zsh</dd></div><div><dt>Computer Use</dt><dd>Windows x64 · 本机会话</dd></div><div><dt>本机远程终端</dt><dd>Windows · PowerShell · ConPTY</dd></div><div><dt>远程连接与编辑</dt><dd>SSH（含 SFTP 文本编辑）/ web2term</dd></div><div><dt>工具箱</dt><dd>Git / MySQL / Redis / Nacos</dd></div><div><dt>模型平台</dt><dd>{modelPlatforms.map((model) => model.name).join(' / ')}</dd></div></dl></div>
       </section>
@@ -612,7 +640,7 @@ export default function Home() {
           <button onClick={() => scrollTo('toolbox')}>工具箱</button>
           <button onClick={() => scrollTo('download')}>下载</button>
           <a href={WINDOWS_DOWNLOAD_URL} download>Windows 下载 <ArrowIcon /></a>
-          <a href={MACOS_DOWNLOAD_URL} download>macOS 下载 <ArrowIcon /></a>
+          <a href={RELEASES_URL} onClick={downloadMac}>macOS 下载 <ArrowIcon /></a>
         </div>
         <span className="footer-note">© 2026 · Built for the next command.</span>
       </footer>

@@ -24,7 +24,7 @@
     "test:redis": "node --experimental-strip-types --test tests/redis-reader.test.mjs",
     "test:qq-mail": "node --experimental-strip-types --test tests/qq-mail.test.mjs tests/mail-notification.test.mjs",
     "test:execution-recovery": "node --experimental-strip-types --test tests/execution-recovery.test.mjs",
-    "test:mac": "node --test tests/macos-terminal.test.mjs",
+    "test:mac": "node --test tests/macos-terminal.test.mjs tests/macos-updater.test.mjs",
     "test:ripgrep": "npm run ripgrep:prepare && node --test tests/ripgrep.test.mjs tests/shell-path.test.mjs tests/web2term-environment.test.mjs tests/prompt-injection.test.mjs",
     "typecheck:node": "tsc --noEmit -p tsconfig.node.json --composite false",
     "typecheck:web": "tsc --noEmit -p tsconfig.web.json --composite false",

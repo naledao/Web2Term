@@ -1,0 +1,130 @@
+name: Build and Upload macOS DMG
+
+on:
+  push:
+    branches:
+      - mac
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-release
+  cancel-in-progress: false
+
+jobs:
+  build-macos:
+    # Check the original account and this attempt, including a single-job re-run.
+    if: &owner_release >-
+      github.repository == 'naledao/Web2Term' && github.repository_id == '1380907302' &&
+      github.event_name == 'push' && github.ref == 'refs/heads/mac' && !github.event.deleted &&
+      github.actor == 'naledao' && github.actor_id == '89853836' &&
+      github.triggering_actor == 'naledao'
+    runs-on: macos-latest
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+    steps:
+      # Resolve once, before building. A new Windows release during packaging
+      # must not change the version or destination of this DMG.
+      - name: Find the published Windows installer version
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          release="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest")"
+          tag="$(jq -r '.tag_name' <<< "$release")"
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid desktop release tag"
+            exit 1
+          fi
+          version="${tag#v}"
+          installer="Web2Term-Setup-$version.exe"
+          if ! jq -e --arg installer "$installer" '
+            .draft == false and .prerelease == false and .immutable != true and
+            any(.assets[]; .name == $installer and .state == "uploaded" and .size > 0)
+          ' <<< "$release" >/dev/null; then
+            echo "::error::Release $tag is not writable or is missing $installer"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Building macOS commit $GITHUB_SHA for $tag"
+
+      - name: Checkout mac
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Set the package version for this build only
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: npm version "$VERSION" --no-git-tag-version --allow-same-version --ignore-scripts
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run macOS terminal and update regressions
+        run: npm run test:mac
+
+      - name: Build ad-hoc signed Apple Silicon DMG
+        run: npm run dist:mac
+
+      - name: Check macOS package integrity and prepare the download alias
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          app_path="release/mac-arm64/Web2Term.app"
+          dmg="release/Web2Term-Setup-$VERSION.dmg"
+          codesign --verify --deep --strict --verbose=2 "$app_path"
+          codesign --display --verbose=4 "$app_path"
+          hdiutil verify "$dmg"
+          test -s "$dmg.blockmap"
+          cp "$dmg" release/Web2Term.dmg
+
+      - name: Save the verified DMG files
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-release-assets
+          if-no-files-found: error
+          retention-days: 1
+          path: |
+            release/Web2Term-Setup-${{ steps.release.outputs.version }}.dmg
+            release/Web2Term-Setup-${{ steps.release.outputs.version }}.dmg.blockmap
+            release/Web2Term.dmg
+
+  publish-macos:
+    if: *owner_release
+    needs: build-macos
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download the verified DMG files
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-release-assets
+          path: release
+
+      - name: Upload macOS files to the Windows installer release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.build-macos.outputs.tag }}
+          VERSION: ${{ needs.build-macos.outputs.version }}
+        run: |
+          gh release upload "$RELEASE_TAG" \
+            "release/Web2Term-Setup-$VERSION.dmg" \
+            "release/Web2Term-Setup-$VERSION.dmg.blockmap" \
+            release/Web2Term.dmg \
+            --repo "$GITHUB_REPOSITORY" --clobber
