@@ -129,7 +129,7 @@ import { ConversationStore } from './db'
 import { readStartupTheme } from './startup-theme'
 import { defaultPalette, isMacAppearance, paletteTheme, readMacAppearance } from '../shared/mac-appearance'
 import type { MacAppearance, MacWindowAppearance } from '../shared/mac-appearance'
-import { workspaceProjectDraft, workspaceSessionOptions } from './workspace-projects'
+import { workspaceDirectory, workspaceProjectDraft, workspaceSessionOptions } from './workspace-projects'
 import { EMPTY_SSH_STATE, SessionRuntime } from './session-runtime'
 import { installAppLog, installNetLog } from './app-log'
 import { exportDiagnosticLogs } from './log-export'
@@ -1703,6 +1703,16 @@ function registerIpcHandlers(): void {
     const project = store.saveWorkspaceProject(workspaceProjectDraft(draft))
     broadcastWorkspaceProjects()
     return project
+  })
+  ipcMain.handle(IpcChannels.workspaceProjectReveal, (event, id: unknown): void => {
+    if (process.platform !== 'darwin' || !fromManager(event) || event.senderFrame !== event.sender.mainFrame || !store) {
+      throw new Error('当前窗口无法在访达中显示项目。')
+    }
+    const project = typeof id === 'string' ? store.listWorkspaceProjects().find(item => item.id === id) : null
+    if (!project) throw new Error('项目已不存在。')
+    const directory = workspaceDirectory(project.directory)
+    if (!directory) throw new Error('请先在“编辑项目”中选择本机目录。')
+    shell.showItemInFolder(directory)
   })
   ipcMain.handle(IpcChannels.workspaceProjectRemove, (event, id: string): boolean => {
     if (!fromManager(event) || !store || typeof id !== 'string') return false

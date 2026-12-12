@@ -289,6 +289,7 @@ export const IpcChannels = {
   managerSessionMove: 'manager:session-move',
   workspaceProjectsList: 'workspace:projects-list',
   workspaceProjectSave: 'workspace:project-save',
+  workspaceProjectReveal: 'workspace:project-reveal',
   workspaceProjectRemove: 'workspace:project-remove',
   workspaceProjectsChanged: 'workspace:projects-changed',
   sessionSwitchPlatform: 'session:switch-platform',
@@ -2586,6 +2587,7 @@ export interface AppApi {
   createManagedSession(kind: 'local' | 'ssh', projectId?: string | null): Promise<ManagedSessionSummary | null>
   listWorkspaceProjects(): Promise<WorkspaceProject[]>
   saveWorkspaceProject(draft: WorkspaceProjectDraft): Promise<WorkspaceProject>
+  revealWorkspaceProject(id: string): Promise<void>
   removeWorkspaceProject(id: string): Promise<boolean>
   moveManagedSession(id: string, projectId: string | null): Promise<boolean>
   onWorkspaceProjectsChanged(listener: (items: WorkspaceProject[]) => void): () => void

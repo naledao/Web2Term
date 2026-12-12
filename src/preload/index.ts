@@ -166,6 +166,7 @@ const api: AppApi = {
 
   listWorkspaceProjects: (): Promise<WorkspaceProject[]> => ipcRenderer.invoke(IpcChannels.workspaceProjectsList),
   saveWorkspaceProject: (draft: WorkspaceProjectDraft): Promise<WorkspaceProject> => ipcRenderer.invoke(IpcChannels.workspaceProjectSave, draft),
+  revealWorkspaceProject: (id: string): Promise<void> => ipcRenderer.invoke(IpcChannels.workspaceProjectReveal, id),
   removeWorkspaceProject: (id: string): Promise<boolean> => ipcRenderer.invoke(IpcChannels.workspaceProjectRemove, id),
   moveManagedSession: (id: string, projectId: string | null): Promise<boolean> => ipcRenderer.invoke(IpcChannels.managerSessionMove, id, projectId),
   onWorkspaceProjectsChanged: (listener: (items: WorkspaceProject[]) => void): (() => void) => {

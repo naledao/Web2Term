@@ -180,6 +180,9 @@ export default function WorkspaceNavigation({ sessions, projects, activeId, them
           <Actions label={`${project.name}的项目操作`} theme={theme}>
             {trigger => <>
               <Menu.Item disabled={creating} onClick={() => onNewChat(project.id)}>{mac ? '新建工作区' : '新建对话'}</Menu.Item>
+              {mac && project.directory && <Menu.Item onClick={() => void run(() => window.api.revealWorkspaceProject(project.id))}>
+                在访达中显示
+              </Menu.Item>}
               <Menu.Item onClick={() => onEditProject(project)}>编辑项目…</Menu.Item>
               <Menu.Item className="is-danger" onClick={() => onRemoveProject(project, trigger.current)}>移除项目…</Menu.Item>
             </>}

@@ -26,6 +26,35 @@ function load(file, dependencies = {}) {
   return exports
 }
 
+test('Mac: Finder reveals only the current saved project directory requested by the main window', () => {
+  const source = ts.createSourceFile('index.ts', read('main/index.ts'), ts.ScriptTarget.ES2022, true)
+  const register = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'registerIpcHandlers')
+  const handler = register.body.statements.find(node => ts.isExpressionStatement(node) && ts.isCallExpression(node.expression)
+    && node.expression.arguments[0]?.getText(source) === 'IpcChannels.workspaceProjectReveal').expression.arguments[1]
+  const folder = '/Users/A/示例 Project'
+  const project = { id: 'p', directory: folder }
+  const { workspaceDirectory } = load('main/workspace-projects.ts', {
+    'node:path': path.posix,
+    'node:fs': { statSync: directory => ({ isDirectory: () => directory === folder }) }
+  })
+  const shown = []
+  const sender = { mainFrame: {} }
+  const event = { sender, senderFrame: sender.mainFrame }
+  const reveal = new Script(compile(`(${handler.getText(source)})`)).runInNewContext({
+    process: mac, fromManager: request => request.sender === sender, workspaceDirectory,
+    store: { listWorkspaceProjects: () => [project] }, shell: { showItemInFolder: directory => shown.push(directory) }
+  })
+  reveal(event, 'p')
+  assert.throws(() => reveal({ ...event, senderFrame: {} }, 'p'), /当前窗口/)
+  assert.throws(() => reveal({ ...event, sender: { mainFrame: sender.mainFrame } }, 'p'), /当前窗口/)
+  assert.throws(() => reveal(event, folder), /项目已不存在/)
+  project.directory = ''
+  assert.throws(() => reveal(event, 'p'), /选择本机目录/)
+  project.directory = '/missing'
+  assert.throws(() => reveal(event, 'p'), /项目目录不存在/)
+  assert.deepEqual(shown, [folder])
+})
+
 test('Mac: local directory keys normalize separators without discarding case or significant spaces', () => {
   const { normalizeTerminalNotesDirectory: key } = load('main/terminal-notes.ts', {
     'node:crypto': { createHash }, 'node:os': { platform: () => 'darwin' }, 'node:path': path,
