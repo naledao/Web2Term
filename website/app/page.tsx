@@ -108,9 +108,9 @@ const features: { title: string; body: string; tag: string; guideUrl?: string; g
     tag: 'EMAIL NOTIFICATIONS',
   },
   {
-    title: '给自己多开一个独立终端',
-    body: '从右侧「＋」新增本机、SSH 或设备终端，手动检查当前环境。它有自己的 Shell，输出不会自动发送给模型；模型终端仍按手动或自动模式推进。',
-    tag: 'PERSONAL TERMINALS',
+    title: '独立操作终端，查看远端资源占用',
+    body: '从右侧「＋」新增本机、SSH 或设备终端，输出不会自动发送给模型。在 Windows 上通过 SSH 连到 Linux 主机后，还可从同一菜单打开「SSH 任务管理器」，查看最近 60 秒的 CPU、内存和 GPU 趋势，找出占用最高的进程。',
+    tag: 'PERSONAL TERMINALS + SSH TASK MANAGER',
   },
   {
     title: '浏览 GitHub 仓库，克隆到本机',
@@ -119,7 +119,7 @@ const features: { title: string; body: string; tag: string; guideUrl?: string; g
   },
   {
     title: '在桌面端提交反馈、查看更新',
-    body: '点击标题栏的「反馈」，登录 Web2Term 账号后可报告问题、提交建议，并在「我的反馈」查看处理进度。打开「版本更新说明」可查看各版本变化，也可一键标记全部已读。',
+    body: '点击标题栏的「反馈」，登录 Web2Term 账号后可报告问题、提交建议，并在「我的反馈」查看处理进度。「版本更新说明」列出当前平台的更新和全平台公告，支持一键标记全部已读。',
     tag: 'FEEDBACK AND RELEASE NOTES',
   },
 ]

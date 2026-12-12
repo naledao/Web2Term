@@ -362,7 +362,9 @@ web2term autostart disable  # 关闭自启并停止系统服务
 
 ### 设置、数据与排查
 
-桌面端标题栏右侧提供 **版本更新说明** 入口及未读角标（`99+`）。打开面板可查看各版本说明，也可点 **全部已读** 将本机的所有未读说明标为已读。点击标题栏的 **反馈**，登录 Web2Term 账号后即可提交问题或建议，并在 **我的反馈** 中查看处理进度。反馈的联系邮箱自动使用登录邮箱。后端配置了 SMTP 时，每条新反馈都会邮件提醒所有启用中的管理员。管理员账号可通过标题栏的 **管理后台** 处理反馈、维护更新说明和管理账号。
+桌面端标题栏右侧的 **版本更新说明** 和未读角标（`99+`）只显示当前平台的更新和全平台公告。Windows 安装版和便携版共用更新说明。点击 **全部已读** 可将本机当前可见的所有说明标为已读。
+
+点击标题栏的 **反馈**，登录 Web2Term 账号后即可提交问题或建议，并在 **我的反馈** 中查看处理进度。反馈的联系邮箱自动使用登录邮箱。后端配置了 SMTP 时，每条新反馈都会邮件提醒所有启用中的管理员。管理员账号可通过标题栏的 **管理后台** 处理反馈、按平台维护更新说明和管理账号。
 
 左下角的齿轮打开 **设置**。七个页面包括 **通用**、**账号与同步**、**远程设备**、**网络代理**、**网页登录导入**、**邮件通知** 和 **更新与诊断**。顶部可搜索「SSH」「SMTP」或「日志」，选择结果后直接定位设置项。主题和默认项立即保存，填写项在各自区块保存。关闭设置时如有未保存的内容，会提示继续编辑或放弃。模型网页、Web2Term 服务、SSH 和更新下载可以分别配置代理，任务运行时需等任务结束后再保存模型网页代理。
 
@@ -679,7 +681,9 @@ See the [Linux tool README](agents/linux/README.md) and [terminal protocol](agen
 
 ### Settings, release notes, and diagnostics
 
-The titlebar displays a **版本更新说明** (release notes) button with an unread count badge (`99+`). Open it and select **全部已读** (mark all as read) to clear the unread count for this machine. Select **反馈** (feedback) and sign in to Web2Term to report a problem, suggest an improvement, or track your submissions. Web2Term uses your sign-in email as the contact address for feedback. When the backend has SMTP configured, each new submission is emailed to every enabled administrator. Accounts with administrator access can open **管理后台** (admin console) to manage feedback, release notes, and accounts.
+The **版本更新说明** (release notes) panel and its unread badge (`99+`) cover updates for your platform and announcements for everyone. The Windows installer and portable editions share the same notes. Select **全部已读** (mark all as read) to mark all notes available on this platform as read on this machine.
+
+Select **反馈** (feedback) and sign in to Web2Term to report a problem, suggest an improvement, or track your submissions. Web2Term uses your sign-in email as the contact address for feedback. When the backend has SMTP configured, each new submission is emailed to every enabled administrator. Accounts with administrator access can open **管理后台** (admin console) to manage feedback, release notes by platform, and accounts.
 
 Open Settings from the gear at the bottom of the sidebar. The seven pages cover general preferences, account and sync, remote devices, network proxies, web sign-in import, email notifications, and updates and diagnostics. Search for a setting at the top of the window and select a result to jump to it. General choices save immediately. Each editable section has its own save action, and closing Settings with unsaved changes asks whether to keep editing or discard them. Model website, Web2Term service, SSH, and update download proxies are configured separately. Model website proxy changes wait until running tasks finish.
 
