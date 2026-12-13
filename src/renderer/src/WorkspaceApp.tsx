@@ -1,7 +1,9 @@
+import { subscribeWithSnapshot } from './subscribe-with-snapshot'
+import { readLayout, sessionLayoutKey } from './workspace-layout'
 import AppPopover from './components/AppPopover'
 import { requestUpdateInstall } from './update-drafts'
 import { clearImportedDrafts, macNoteDrafts } from './mac-note-drafts'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactElement } from 'react'
 import type { AppInfo, AppSettings, AppSettingsPatch, ManagedSessionSummary, SshTransferTask, UpdateStatus, WorkspaceState, WorkspaceProject } from '../../shared/types'
 import brandIcon from './assets/brand-icon.png'
@@ -123,10 +125,13 @@ export default function WorkspaceApp(): ReactElement {
   const palette = appearance?.palette === 'system' ? defaultPalette(theme) : appearance?.palette
   const [appearanceOpen, setAppearanceOpen] = useState<'layout' | 'palette' | null>(null)
   const [layouts, setLayouts] = useState<Record<string, MacLayout>>({})
-  const layout = workspace.sessionId ? layouts[workspace.sessionId] ?? 'split' : 'split'
+  const layout = useMemo(() => workspace.sessionId ? layouts[workspace.sessionId] ?? readLayout(workspace.sessionId) : 'split',
+    [layouts, workspace.sessionId])
   const selectLayout = (next: MacLayout): void => {
     const id = workspace.sessionId
-    if (id) setLayouts(previous => ({ ...previous, [id]: next }))
+    if (!id) return
+    setLayouts(previous => ({ ...previous, [id]: next }))
+    try { localStorage.setItem(sessionLayoutKey('layout.workspace', id), next) } catch { /* Keep the in-memory selection. */ }
   }
 
   const refreshSettings = useCallback((): void => {
@@ -241,19 +246,14 @@ export default function WorkspaceApp(): ReactElement {
 
   useEffect(() => {
     let navigationCurrent = true
-    let sessionsPushed = false
-    let projectsPushed = false
-    const offSessions = window.api.onManagedSessionsChanged(items => { sessionsPushed = true; if (navigationCurrent) setSessions(items) })
-    const offProjects = window.api.onWorkspaceProjectsChanged(items => { projectsPushed = true; if (navigationCurrent) setProjects(items) })
-    void window.api.getWorkspaceState().then(setWorkspace)
-    void window.api.listManagedSessions().then(items => { if (navigationCurrent && !sessionsPushed) setSessions(items) })
-      .catch(() => { if (navigationCurrent) setNavigationError('读取对话失败，请重新打开应用。') })
-    void window.api.listWorkspaceProjects().then(items => { if (navigationCurrent && !projectsPushed) setProjects(items) })
-      .catch(() => { if (navigationCurrent) setNavigationError('读取项目失败，请重新打开应用。') })
-    void window.api.getSshTransfers().then(setTransfers)
+    const offSessions = subscribeWithSnapshot(window.api.listManagedSessions, window.api.onManagedSessionsChanged, setSessions,
+      () => setNavigationError('读取对话失败，请重新打开应用。'))
+    const offProjects = subscribeWithSnapshot(window.api.listWorkspaceProjects, window.api.onWorkspaceProjectsChanged, setProjects,
+      () => setNavigationError('读取项目失败，请重新打开应用。'))
+    const offWorkspace = subscribeWithSnapshot(window.api.getWorkspaceState, window.api.onWorkspaceChanged, setWorkspace,
+      () => setNavigationError('读取工作区失败，请重新打开应用。'))
+    const offTransfers = subscribeWithSnapshot(window.api.getSshTransfers, window.api.onSshTransfersChanged, setTransfers)
     void window.api.getAppInfo().then(info => { if (navigationCurrent) setAppInfo(info) }).catch(() => {})
-    const offWorkspace = window.api.onWorkspaceChanged(setWorkspace)
-    const offTransfers = window.api.onSshTransfersChanged(setTransfers)
     return () => {
       navigationCurrent = false
       offWorkspace()
@@ -265,7 +265,6 @@ export default function WorkspaceApp(): ReactElement {
 
 
   useEffect(() => {
-    let pushed = false
     const notice = (status: UpdateStatus): void => {
       setUpdateLive(status)
       if (status.mac && status.phase === 'idle') setUpdateNotice(null)
@@ -275,9 +274,7 @@ export default function WorkspaceApp(): ReactElement {
       noticedVersion.current = noticeKey
       setUpdateNotice({ version: status.version })
     }
-    const off = window.api.onUpdateChanged(status => { pushed = true; notice(status) })
-    void window.api.getUpdateStatus().then(status => { if (!pushed) notice(status) })
-    return off
+    return subscribeWithSnapshot(window.api.getUpdateStatus, window.api.onUpdateChanged, notice)
   }, [])
 
   const deleteSession = async (item: ManagedSessionSummary): Promise<void> => {
@@ -285,6 +282,12 @@ export default function WorkspaceApp(): ReactElement {
     setDeletingId(item.id)
     try {
       await window.api.destroyManagedSession(item.id)
+      try { localStorage.removeItem(sessionLayoutKey('layout.workspace', item.id)) } catch { /* Storage unavailable. */ }
+      setLayouts(previous => {
+        const next = { ...previous }
+        delete next[item.id]
+        return next
+      })
       setPendingDelete(null)
     } finally {
       setDeletingId(null)
@@ -480,7 +483,7 @@ export default function WorkspaceApp(): ReactElement {
           <Feedback mac={!!appearance} open={feedbackOpen} auth={auth} accountError={authError} onRetryAuth={refreshAuth}
             onOpenSettings={section => { setFeedbackOpen(false); openSettings(section) }}
             onOpen={() => { window.api.setEmbedVisible(false); setReleaseNotesOpen(false); setFeedbackOpen(true) }} onClose={() => setFeedbackOpen(false)} />
-          <ReleaseNotes mac={!!appearance} open={releaseNotesOpen} theme={theme} appVersion={appVersion}
+          <ReleaseNotes mac={!!appearance} open={releaseNotesOpen} palette={palette ?? defaultPalette(theme)} appVersion={appVersion}
             onOpen={openReleaseNotes} onClose={() => setReleaseNotesOpen(false)} />
           {appearance && <MacAppearancePicker appearance={appearance} theme={theme} container={workspaceRoot}
             layout={layout} session={!!workspace.sessionId} onLayout={selectLayout} open={appearanceOpen} blocked={otherModalOpen}

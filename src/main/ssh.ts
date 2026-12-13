@@ -236,14 +236,17 @@ export class SshManager {
   get connectionKey(): object | null { return this.client }
 
   readMonitor({ hostId, connectionId, monitorId }: SshMonitorRequest): Promise<SshMonitorSample> {
-    if (!this.client || this.state.status !== 'connected' || this.state.hostId !== hostId || this.state.connectionId !== connectionId) {
+    if (!this.client || this.state.status !== 'connected' || !hostId || !connectionId ||
+        this.state.hostId !== hostId || this.state.connectionId !== connectionId) {
       return Promise.reject(new Error('SSH 主机已断开或切换，请重新打开任务管理器。'))
     }
     return this.monitor.read(this.client, monitorId)
   }
 
   stopMonitor({ hostId, connectionId, monitorId }: SshMonitorRequest): void {
-    if (this.state.hostId === hostId && this.state.connectionId === connectionId) this.monitor.stop(monitorId)
+    if (hostId && connectionId && this.state.hostId === hostId && this.state.connectionId === connectionId) {
+      this.monitor.stop(monitorId)
+    }
   }
 
   /**

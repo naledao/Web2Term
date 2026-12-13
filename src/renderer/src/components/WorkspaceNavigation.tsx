@@ -107,6 +107,7 @@ export default function WorkspaceNavigation({ sessions, projects, activeId, them
     {renaming === item.id ? <input className="workspace-navigation__rename" autoFocus value={draft} aria-label={mac ? '工作区名称' : '对话名称'} maxLength={120}
       onFocus={event => event.currentTarget.select()} onChange={event => setDraft(event.target.value)} onBlur={() => void saveRename(item.id)}
       onKeyDown={event => {
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return
         if (event.key === 'Enter') { event.preventDefault(); void saveRename(item.id) }
         if (event.key === 'Escape') { saving.current = true; setRenaming(null) }
       }} /> : <>
@@ -148,7 +149,7 @@ export default function WorkspaceNavigation({ sessions, projects, activeId, them
   const matches = (item: ManagedSessionSummary): boolean => !term || `${item.title} ${item.target}`.toLowerCase().includes(term)
   const ungrouped = sessions.filter(item => matches(item) && (!item.projectId || !projects.some(project => project.id === item.projectId)))
   const projectRows = projects.map(project => {
-    const all = project.name.toLowerCase().includes(term)
+    const all = `${project.name} ${project.directory}`.toLowerCase().includes(term)
     const chats = sessions.filter(item => item.projectId === project.id && (all || matches(item)))
     return { project, chats, all }
   }).filter(group => group.all || group.chats.length)
@@ -158,7 +159,7 @@ export default function WorkspaceNavigation({ sessions, projects, activeId, them
         <MacIcon name="Plus" />新建工作区
       </button>
       <label><MacIcon name="Search" /><input type="search" value={query} placeholder="搜索项目和工作区" aria-label="搜索项目和工作区"
-        onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (event.key === 'Escape') setQuery('') }} /></label>
+        onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (event.key === 'Escape' && !event.nativeEvent.isComposing && event.keyCode !== 229) setQuery('') }} /></label>
     </div>}
     <div className="workspace-navigation__list">
       {term && !projectRows.length && !ungrouped.length && <p className="mac-nav-empty" role="status">没有匹配的项目或工作区</p>}

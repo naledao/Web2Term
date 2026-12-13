@@ -2861,7 +2861,7 @@ export interface AppApi {
   revealLinuxAgentDownload(): Promise<void>
   onLinuxAgentDownloadChanged(listener: (state: LinuxAgentDownloadState) => void): () => void
   getExtraTerminals(): Promise<ExtraTerminalsState>
-  createExtraTerminal(): Promise<{ state: ExtraTerminalsState; id: string } | null>
+  createExtraTerminal(sessionId: string, sshHostId: string | null): Promise<{ state: ExtraTerminalsState; id: string } | null>
   sendExtraTerminalInput(id: string, text: string): Promise<void>
   setExtraTerminalCwd(id: string, path: string): Promise<void>
   interruptExtraTerminal(id: string): Promise<void>

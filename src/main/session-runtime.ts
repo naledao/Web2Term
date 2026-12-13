@@ -593,7 +593,7 @@ export class SessionRuntime {
   /** Queued composer messages that finished unsent; the focus view restores their drafts. */
   private readonly focusQueueFailures: (FocusOutboundFailure & { owner: AiOutboundOwner })[] = []
   /** Composer messages still in the main lane (or blocking it), by queue item id: what to hand back if unsent. */
-  private readonly pendingFocusSends = new Map<string, { requestId: string; text: string; attachments: { name: string; size: number }[] }>()
+  private readonly pendingFocusSends = new Map<string, { requestId: string; text: string; reviewOwnerKey?: string; attachments: { name: string; size: number }[] }>()
   private focusSending = false
   private focusFileRequest: { token: string; ownerKey: string } | null = null
   private focusFileCache: { token: string; ownerKey: string; file: CapturedFocusFile } | null = null
@@ -1202,8 +1202,10 @@ export class SessionRuntime {
           if (supportsFocusView(platform.id)) this.focusChat.context(platform.id, state.conversationId)
           // The first send creates its conversation id; keep that task's injection.
           // A real conversation change starts with an unused prompt in every execution mode.
-          if (!createdNewChat) entry.embed?.resetTaskPrompt()
-          else entry.embed?.refreshInjectionPlan()
+          if (createdNewChat) entry.embed?.refreshInjectionPlan()
+          else if (entry.embed?.resetTaskPrompt() && isActive()) {
+            this.send(IpcChannels.interceptorEvent, entry.embed.getInterceptorStatus())
+          }
           this.refreshComputerUseCapabilities()
           /*
            * Arming the baseline on a background view would be wasted work, and skipping it
@@ -2467,7 +2469,7 @@ export class SessionRuntime {
     this.conversationTools.update(owner.platformId, target.id, job.seed.preferences)
     if (entry.conversationId === target.id) return this.id
     this.interruptTaskControl(owner.platformId)
-    this.embed.resetTaskPrompt()
+    if (this.embed.resetTaskPrompt()) this.send(IpcChannels.interceptorEvent, this.embed.getInterceptorStatus())
     this.focusChat.flush(owner.platformId)
     this.customTitle = this.customTitle || job.seed.session.title
     entry.conversationId = target.id
@@ -3228,7 +3230,14 @@ export class SessionRuntime {
         this.reviewError = { ownerKey: focusOwnerKey(request), message: error instanceof Error ? error.message : '无法开始本次技能。' }
         return 'invalid'
       }
-      if (!this.ownsFocus(request)) return 'cancelled'
+      if (!this.ownsFocus(request)) {
+        review?.controller.abort()
+        return 'cancelled'
+      }
+      if (this.conversationReview.protected(request)) {
+        review?.controller.abort()
+        return 'busy'
+      }
     } else if (skills.length) {
       const status = this.embed.getInterceptorStatus()
       if (!status.installed || !status.enabled || !status.promptInjectionEnabled) return 'unavailable'
@@ -3245,7 +3254,16 @@ export class SessionRuntime {
     const requestId = typeof request.clientRequestId === 'string' && /^[\w-]{1,128}$/.test(request.clientRequestId)
       ? request.clientRequestId : randomUUID()
     const existing = this.aiOutboundQueue.findByDedupeKey(`user:${this.id}:${request.platformId}:${requestId}`)
-    if (existing) return 'queued'
+    if (existing) {
+      review?.controller.abort()
+      return 'queued'
+    }
+    // A prepared turn can still be waiting behind another send, before arm() protects it.
+    const reviewOwnerKey = review && focusOwnerKey(review.owner)
+    if (review && Array.from(this.pendingFocusSends.values()).some(item => item.reviewOwnerKey === reviewOwnerKey)) {
+      review.controller.abort()
+      return 'busy'
+    }
     const attachments = files.map(file => ({ name: file.fileName, size: file.sizeBytes }))
     const ticket = this.queueSend<FocusSendOutcome>({ kind: 'user', owner: request, sourceId: requestId, text, attachments,
       execute: async (signal, item) => {
@@ -3310,7 +3328,7 @@ export class SessionRuntime {
       cancelled: () => 'cancelled', aborted: result => result ?? 'cancelled',
       dedupeKey: `user:${this.id}:${request.platformId}:${requestId}`
     })
-    const pending = { requestId, text: request.text, attachments }
+    const pending = { requestId, text: request.text, attachments, ...(reviewOwnerKey ? { reviewOwnerKey } : {}) }
     this.pendingFocusSends.set(ticket.item.id, pending)
     // The composer already cleared its draft on 'queued'; anything but a confirmed send hands it back.
     void ticket.completion.then(outcome => {

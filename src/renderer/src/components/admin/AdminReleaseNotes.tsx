@@ -1,3 +1,4 @@
+import type { MacPalette } from '@shared/mac-appearance'
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import {
   RELEASE_NOTE_HTML_MAX_BYTES, RELEASE_NOTE_STATUS_LABELS, RELEASE_NOTE_STATUSES, RELEASE_NOTE_TITLE_MAX_CHARS,
@@ -53,7 +54,7 @@ const draftOf = (note: AdminReleaseNote): Draft => ({ platform: note.platform, v
 const sameDraft = (left: Draft, right: Draft): boolean => left.platform === right.platform && left.version.trim() === right.version.trim() && left.title.trim() === right.title.trim() &&
   left.status === right.status && left.publishedAt === right.publishedAt && left.contentHtml === right.contentHtml
 
-export default function AdminReleaseNotes({ theme, preset }: { theme: 'light' | 'dark'; preset?: ReleaseNotesPreset | null }) {
+export default function AdminReleaseNotes({ palette, preset }: { palette: MacPalette; preset?: ReleaseNotesPreset | null }) {
   const alive = useRef(true)
   const listRequest = useRef(0)
   const detailRequest = useRef(0)
@@ -112,9 +113,9 @@ export default function AdminReleaseNotes({ theme, preset }: { theme: 'light' | 
   // Debounce the sandboxed preview so typing stays smooth on long documents.
   useEffect(() => {
     const html = draft?.contentHtml ?? ''
-    const timer = window.setTimeout(() => setPreviewHtml(releaseNotesDocument(html, theme === 'dark')), 250)
+    const timer = window.setTimeout(() => setPreviewHtml(releaseNotesDocument(html, palette)), 250)
     return () => window.clearTimeout(timer)
-  }, [draft?.contentHtml, theme])
+  }, [draft?.contentHtml, palette])
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent): void => { if (dirty) { event.preventDefault(); event.returnValue = '' } }
     window.addEventListener('beforeunload', warn)

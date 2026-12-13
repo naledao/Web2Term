@@ -164,3 +164,39 @@ test('multiline cursor movement and selection are preserved except at history bo
   assert.equal(canNavigateCommandHistory('', 0, 0, 'up'), true)
   assert.equal(canNavigateCommandHistory('pwd', 3, 3, 'down'), true)
 })
+
+test('command drafts stay with their session and target and IME selection never submits', () => {
+  const component = {}, jsx = (type, props) => ({ type, props })
+  const react = {
+    useRef: current => ({ current }), useEffect() {},
+    useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}]
+  }
+  const input = readFileSync(new URL('../src/renderer/src/components/TerminalCommandInput.tsx', import.meta.url), 'utf8')
+  new Script(ts.transpileModule(input, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX }
+  }).outputText).runInNewContext({ exports: component, require(name) {
+    if (name === 'react') return react
+    if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx }
+    assert.equal(name, '../terminal-command-history')
+    return exports
+  } })
+  const sent = []
+  function mount(session, target) {
+    const form = component.default({ history: terminalCommandHistory(session, target), posix: true, onSubmit: text => sent.push(text) })
+    const editor = form.props.children.find(child => child.type === 'textarea').props
+    return { editor, submit: () => form.props.onSubmit({ preventDefault() {} }) }
+  }
+  mount('draft-a', 'local').editor.onChange({ currentTarget: { value: '本机命令' } })
+  mount('draft-a', 'ssh:1').editor.onChange({ currentTarget: { value: '远端命令' } })
+  assert.equal(mount('draft-a', 'ssh:2').editor.value, '')
+  assert.equal(mount('draft-b', 'local').editor.value, '')
+  const local = mount('draft-a', 'local')
+  assert.equal(local.editor.value, '本机命令')
+  for (const [isComposing, keyCode] of [[true, 13], [false, 229], [false, 13]]) {
+    local.editor.onKeyDown({ key: 'Enter', nativeEvent: { isComposing }, keyCode, preventDefault() {},
+      currentTarget: { form: { requestSubmit: local.submit } } })
+  }
+  assert.deepEqual(sent, ['本机命令'])
+  assert.equal(mount('draft-a', 'local').editor.value, '')
+  assert.equal(mount('draft-a', 'ssh:1').editor.value, '远端命令')
+})

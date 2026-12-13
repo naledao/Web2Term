@@ -654,8 +654,8 @@ removeConversation: (id: string): Promise<Conversation[]> =>
     ipcRenderer.on(IpcChannels.backgroundTasksChanged, handler)
     return () => ipcRenderer.removeListener(IpcChannels.backgroundTasksChanged, handler)
   },
-  createExtraTerminal: (): Promise<{ state: ExtraTerminalsState; id: string } | null> =>
-    ipcRenderer.invoke(IpcChannels.extraTerminalCreate),
+  createExtraTerminal: (sessionId: string, sshHostId: string | null): Promise<{ state: ExtraTerminalsState; id: string } | null> =>
+    ipcRenderer.invoke(IpcChannels.extraTerminalCreate, sessionId, sshHostId),
   sendExtraTerminalInput: (id: string, text: string): Promise<void> =>
     ipcRenderer.invoke(IpcChannels.extraTerminalInput, id, text),
   setExtraTerminalCwd: (id: string, path: string): Promise<void> =>

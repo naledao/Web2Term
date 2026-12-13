@@ -7,9 +7,9 @@ import type { AppTheme } from '@shared/types'
 import type { SettingsSave } from './settings/SettingsRow'
 import { settingsError } from './settings/SettingsRow'
 import MacIcon from './MacIcon'
+import { layouts, type WorkspaceLayout as MacLayout } from '../workspace-layout'
 
-const layouts = ['split', 'focus', 'review', 'dual'] as const
-export type MacLayout = typeof layouts[number]
+export type { MacLayout }
 const layoutNames = { split: '左右分栏', focus: '上下分栏', review: '代码审查', dual: '双终端' }
 const layoutIcons = { split: 'PanelRight', focus: 'PanelBottom', review: 'FileDiff', dual: 'Columns2' } as const
 const names = { orbit: 'Orbit', mist: 'Mist', forge: 'Forge', pulse: 'Pulse' }

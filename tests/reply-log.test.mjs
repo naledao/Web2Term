@@ -256,3 +256,13 @@ test('selection diagnostics reject invalid counts, flags and identifiers', () =>
   assert.equal(value.selectedFromRenderedTurns, undefined)
   assert.equal(value.lastMatchedMessageId, null)
 })
+
+test('project notes diagnostics retain read and invalid format reasons', () => {
+  for (const reason of ['project-notes-read', 'invalid-project-notes']) {
+    const value = replyDiagnosticMetadata('gemini', { event: 'reply-state', reason, messageId: 'reply' }, context)
+    assert.equal(value.reason, reason)
+  }
+  const event = replyDiagnosticMetadata('gemini', { event: 'project-notes-read', live: true, messageId: 'reply' }, context)
+  assert.equal(event.event, 'project-notes-read')
+  assert.equal(event.live, true)
+})

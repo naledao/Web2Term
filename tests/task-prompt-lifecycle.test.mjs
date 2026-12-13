@@ -155,6 +155,7 @@ test('a malformed live project notes request stops the timer without sending an 
   assert.equal(f.embed.interceptor.taskFinishedAt, 1000)
   assert.match(f.embed.interceptor.taskError, /未发送附件/)
   assert.equal(updates[0].status, 'failed')
+  assert.equal(updates[0].delivery, 'failed')
   assert.deepEqual(stopped, ['gemini'])
   assert.equal(f.notifications(), 0)
   f.report({ event: 'sent', text: 'next' })
@@ -162,6 +163,11 @@ test('a malformed live project notes request stops the timer without sending an 
   assert.equal(f.embed.interceptor.taskError, undefined)
   assert.equal(f.embed.interceptor.taskFinishedAt, null)
   assert.equal(updates.length, 1)
+  f.embed.completeTask('临时错误')
+  assert.equal(f.embed.interceptor.taskError, '临时错误')
+  assert.equal(f.embed.resetTaskPrompt(), true)
+  assert.equal(f.embed.interceptor.taskError, undefined)
+  assert.equal(f.embed.resetTaskPrompt(), false)
 })
 
 test('a review report with zero findings finishes the task and a late report cannot finish the next turn', () => {

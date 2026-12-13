@@ -231,7 +231,7 @@ function runtimeFixture() {
   new Script(ts.transpileModule('class Runtime {' + methods.map(node => node.getText(ast)).join('\n') + '} exports.Runtime = Runtime', {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
   }).outputText).runInNewContext({
-    exports, selectionQuestionConversation, IpcChannels: { embedState: 'state' },
+    exports, selectionQuestionConversation, IpcChannels: { embedState: 'state', interceptorEvent: 'interceptor' },
     focusOwnerAccountId, geminiComposerModeKey, supportsPlatformAccounts, DEFAULT_PLATFORM_ACCOUNT_ID,
     listPlatformAccounts: () => accounts.map(item => ({ ...item })),
     setPlatformAccountQuota: (_store, _platformId, id, hasQuota) => {
@@ -260,7 +260,7 @@ function runtimeFixture() {
     conversationTools: { update: (...args) => calls.push(['preferences', ...args]) },
     interruptTaskControl: id => calls.push(['interrupt', id]),
     focusChat: { flush: () => {}, context: (_platform, id) => calls.push(['focus', id]), supersededExecutionIds: () => new Set() },
-    embed: { resetTaskPrompt: () => calls.push(['reset']), navigate: url => calls.push(['navigate', url]),
+    embed: { resetTaskPrompt: () => { calls.push(['reset']); return false }, navigate: url => calls.push(['navigate', url]),
       getState: () => ({ url: entry.url, conversationId: actual, title: '旧页面标题', isLoading: false }) },
     ownsFocus: request => request.sessionId === 'workspace' && request.conversationId === physicalC,
     send: (_channel, state) => calls.push(['state', state]) })
@@ -279,6 +279,15 @@ test('runtime reuses the same workspace and persists target before navigation; p
   assert.equal(state.isLoading, true)
   assert.equal(f.runtime.adoptCompaction(job(), '# 摘要'), 'workspace')
   assert.equal(f.calls.filter(call => call[0] === 'navigate').length, 1)
+})
+
+test('a handoff publishes the cleared interceptor without waiting for another message', () => {
+  const f = runtimeFixture(), updates = []
+  f.runtime.embed.resetTaskPrompt = () => true
+  f.runtime.embed.getInterceptorStatus = () => ({ enabled: true })
+  f.runtime.send = (channel, status) => { if (channel === 'interceptor') updates.push(status) }
+  f.runtime.adoptCompaction(job(), '# 摘要')
+  assert.deepEqual(updates, [{ enabled: true }])
 })
 
 test('adopting a Gemini handoff remembers confirmed Task mode for the target conversation and account', () => {

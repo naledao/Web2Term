@@ -28,7 +28,7 @@ function runtime(f) {
   const calls = [], runtime = new Runtime(), mutable = { conversationId: 'chat-a' }
   const embed = { getState: () => ({ conversationId: mutable.conversationId }), getInterceptorStatus: () => ({}),
     getComputerUsePageEpoch: () => 'document-a', getQuestionChatState: () => ({}), setPromptParts() {}, armCommandBaseline: async () => {},
-    completeTask: () => calls.push('revoke-page-generation'), resetTaskPrompt: () => calls.push('reset-prompt') }
+    completeTask: () => calls.push('revoke-page-generation'), resetTaskPrompt: () => { calls.push('reset-prompt'); return false } }
   const next = { ...embed, getState: () => ({ conversationId: 'chat-b' }) }
   const deepseek = { id: 'deepseek', label: 'DeepSeek' }, chatgpt = { id: 'chatgpt', label: 'ChatGPT' }
   Object.assign(runtime, { id: f.first.sessionId, active: true, disposed: false, activePlatformId: 'deepseek', taskEnded: false, focusSending: false,
@@ -94,6 +94,17 @@ test('a real conversation change cancels original task authority before loading 
   g.handlers.onState({ url: '', conversationId: 'chat-b' })
   assert.equal(JSON.parse(f.payload()).status, 'interrupted'); assert.equal(g.runtime.embeds.get('deepseek').conversationId, 'chat-b')
   assert.equal(g.runtime.taskEnded, true); assert.ok(g.calls.includes('revoke-page-generation'))
+})
+
+test('switching existing conversations clears a stale error in the active UI only', t => {
+  const g = runtime(fixture(t)), updates = []
+  g.runtime.send = (channel, status) => { if (channel === 'interceptor') updates.push(status) }
+  g.embed.resetTaskPrompt = () => true
+  g.handlers.onState({ url: '', conversationId: 'chat-b' })
+  assert.deepEqual(updates, [{}])
+  g.runtime.activePlatformId = 'chatgpt'
+  g.handlers.onState({ url: '', conversationId: 'chat-c' })
+  assert.deepEqual(updates, [{}])
 })
 
 test('the SPA assigning the first conversation preserves the confirmed pending goal and its generation', t => {

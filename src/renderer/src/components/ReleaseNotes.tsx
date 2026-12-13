@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { AppTheme } from '../../../shared/types'
+import type { MacPalette } from '@shared/mac-appearance'
 import { RELEASE_NOTE_PLATFORM_LABELS, type ReleaseNoteDetail, type ReleaseNoteSummary } from '../../../shared/release-notes'
 import AppPopover from './AppPopover'
 import MacIcon from './MacIcon'
@@ -37,9 +37,9 @@ const compareReleaseNotes = (left: ReleaseNoteSummary, right: ReleaseNoteSummary
   return 0
 }
 
-export default function ReleaseNotes({ mac, open, onOpen, onClose, theme, appVersion }: {
+export default function ReleaseNotes({ mac, open, onOpen, onClose, palette, appVersion }: {
   mac?: boolean
-  open: boolean; onOpen(): void; onClose(): void; theme: AppTheme; appVersion: string
+  open: boolean; onOpen(): void; onClose(): void; palette: MacPalette; appVersion: string
 }) {
   const trigger = useRef<HTMLButtonElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
@@ -203,7 +203,7 @@ export default function ReleaseNotes({ mac, open, onOpen, onClose, theme, appVer
     finally { if (alive.current && generation === epoch.current) setReadingAll(false) }
   }
 
-  const html = useMemo(() => detail ? releaseNotesDocument(detail.note.contentHtml, theme === 'dark') : '', [detail?.note.contentHtml, theme])
+  const html = useMemo(() => detail ? releaseNotesDocument(detail.note.contentHtml, palette) : '', [detail?.note.contentHtml, palette])
   const headingNote = detail?.note ?? selected
   const currentVersion = (appVersion || '').replace(/^v/, '')
   return <>

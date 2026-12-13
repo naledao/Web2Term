@@ -157,12 +157,24 @@ test('numbered SSH terminals request independent PTYs and start in the inherited
   await assert.rejects(f.manager.openExtraPty('other-host', '', size), /原 SSH 主机未连接/)
 })
 
+test('empty identities cannot stop a monitor when both disconnected state fields are empty', async t => {
+  const { manager } = fixture(t)
+  const request = { sessionId: 'test', hostId: '', connectionId: '', monitorId: 'invalid' }
+  let stops = 0
+  manager.monitor.stop = () => { stops++ }
+  await assert.rejects(manager.readMonitor(request), /主机已断开或切换/)
+  manager.stopMonitor(request)
+  assert.equal(stops, 0)
+})
+
 test('a monitor cannot follow a reconnect to the same host or stop a newer run', async t => {
   const f = fixture(t)
   f.manager.connect(target)
   await f.ready()
   const request = { sessionId: 'test', hostId: target.hostId, connectionId: f.manager.getState().connectionId, monitorId: 'old' }
+  assert.ok(request.connectionId)
   await assert.rejects(f.manager.readMonitor({ ...request, hostId: 'other' }), /主机已断开或切换/)
+  await assert.rejects(f.manager.readMonitor({ ...request, connectionId: '' }), /主机已断开或切换/)
   assert.equal(await f.manager.readMonitor(request), f.clients[0])
   f.manager.reconnect()
   assert.equal(f.manager.monitor.active, null)
@@ -171,6 +183,7 @@ test('a monitor cannot follow a reconnect to the same host or stop a newer run',
   assert.notEqual(next.connectionId, request.connectionId)
   assert.equal(await f.manager.readMonitor(next), f.clients[1])
   await assert.rejects(f.manager.readMonitor(request), /主机已断开或切换/)
+  assert.equal(f.manager.monitor.active, 'new')
   f.manager.stopMonitor({ ...request, monitorId: next.monitorId })
   assert.equal(f.manager.monitor.active, 'new')
   f.manager.stopMonitor(next)

@@ -1448,8 +1448,9 @@ export class ChatGptEmbed {
     this.handlers.onInterceptor(status)
     return status
   }
-  /** A completed task or a different conversation needs a fresh prompt on its next send. */
-  resetTaskPrompt(): void {
+  /** Reset the prompt for the next send. Returns whether the UI needs to clear a task error. */
+  resetTaskPrompt(): boolean {
+    const clearedError = !!this.interceptor.taskError
     delete this.interceptor.taskError
     this.reviewSubmissionToken = undefined
     this.taskQuestion = null
@@ -1465,6 +1466,7 @@ export class ChatGptEmbed {
     // Only update the prompt boundary: a fast next user send may already be awaiting
     // its reply when this configuration reaches the page.
     if (this.liveContents()) void this.installInterceptor(false)
+    return clearedError
   }
   setComputerUseRecognitionEnabled(enabled: boolean): void {
     if (this.computerUseRecognitionEnabled === enabled) return

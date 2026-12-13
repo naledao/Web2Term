@@ -178,6 +178,8 @@ test('packaging hook rejects missing or changed resources before signing', async
   const license = join(dirname(directory), 'licenses', 'sysmon-LICENSE.txt')
   await assert.rejects(verify(context), /sysmon-LICENSE/)
   mkdirSync(dirname(license), { recursive: true })
+  writeFileSync(license, '')
+  await assert.rejects(verify(context), /sysmon license/)
   writeFileSync(license, 'wrong license')
   await assert.rejects(verify(context), /sysmon license/)
   copyFileSync(join(project, 'src/main/ssh-monitor/LICENSE'), license)

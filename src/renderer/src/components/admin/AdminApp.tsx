@@ -1,3 +1,4 @@
+import { defaultPalette } from '@shared/mac-appearance'
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import type { AdminAccount } from '../../../../shared/admin'
 import type { MacWindowAppearance } from '@shared/mac-appearance'
@@ -101,7 +102,7 @@ export default function AdminApp({ theme, appearance }: { theme: 'light' | 'dark
       </button>}
       <div className="admin__section" hidden={section !== 'overview'}><AdminOverview mac={!!appearance} active={section === 'overview'} onJump={jump} /></div>
       <div className="admin__section" hidden={section !== 'feedback'}><AdminFeedback mac={!!appearance} preset={feedbackPreset} /></div>
-      <div className="admin__section" hidden={section !== 'release-notes'}><AdminReleaseNotes theme={theme} preset={notesPreset} /></div>
+      <div className="admin__section" hidden={section !== 'release-notes'}><AdminReleaseNotes palette={appearance?.palette ?? defaultPalette(theme)} preset={notesPreset} /></div>
       <div className="admin__section" hidden={section !== 'users'}>
         <AdminUsers mac={!!appearance} selfEmail={account?.email ?? ''} preset={usersPreset}
           onShowFeedback={email => { setFeedbackPreset({ status: null, q: email, nonce: ++nonce.current }); setSection('feedback') }} />

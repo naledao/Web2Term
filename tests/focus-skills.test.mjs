@@ -142,9 +142,9 @@ function sender() {
   const runtime = new Runtime()
   let capabilityReads = 0, toolReads = 0, outcome = 'ok', completion
   Object.assign(runtime, { ownsFocus: request => request.sessionId === owner.sessionId && request.conversationId === owner.conversationId,
-    activePlatformId: owner.platformId, focusSending: false,
+    activePlatformId: owner.platformId, focusSending: false, options: {},
     conversationReview: { protected: () => false, isFollowUp: () => false },
-    embeds: new Map(), aiOutboundQueue: { findByDedupeKey: () => null }, pendingFocusSends: new Map(),
+    embeds: new Map(), aiOutboundQueue: { findByDedupeKey: () => null, isBlocked: () => false }, pendingFocusSends: new Map(),
     withFocusSending: async work => work(), recordFocusQueueFailure() {},
     queueSend: request => {
       const item = { id: 'owned', owner: request.owner }
@@ -214,4 +214,54 @@ test('skills cannot be sent when terminal interception or prompt injection is di
     assert.equal(await f.runtime.sendFocusMessage({ ...owner, text: '建立计划', skills: ['scheduled_task'] }), 'unavailable')
     assert.equal(f.sent.length, 0)
   }
+})
+
+test('review, follow-up and migration recheck ownership and protection after async preparation', async () => {
+  for (const skill of ['git_review', 'follow-up', 'project_rules']) {
+    for (const change of ['switched', 'busy']) {
+      const controller = new AbortController()
+      let finish, active = true, busy = false
+      const preparing = new Promise(resolve => { finish = resolve })
+      const Runtime = runtimeClass(['sendFocusMessage'], {
+        validFocusFiles: () => true, prepareProjectRules: () => preparing, focusOwnerKey: focus.focusOwnerKey
+      })
+      const runtime = Object.assign(new Runtime(), {
+        ownsFocus: () => active, reviewOwner: () => owner, reviewDirectory: () => '/project', projectRuleTarget: () => ({}),
+        runner: { hasInFlightWork: () => false }, embed: { getInterceptorStatus: () => ({ installed: true, enabled: true, promptInjectionEnabled: true }) },
+        conversationReview: { protected: () => busy, isFollowUp: () => skill === 'follow-up', prepare: () => preparing },
+        queueSend: () => assert.fail('an obsolete or conflicting request must not enter the queue')
+      })
+      const outcome = runtime.sendFocusMessage({ ...owner, text: '检查项目', skills: skill === 'follow-up' ? [] : [skill] })
+      active = change !== 'switched'
+      busy = change === 'busy'
+      finish({ controller, owner })
+      assert.equal(await outcome, active ? 'busy' : 'cancelled')
+      assert.equal(controller.signal.aborted, true)
+    }
+  }
+})
+
+test('a second review cannot queue behind the first while another message holds the lane', async () => {
+  const turns = [], queued = []
+  const Runtime = runtimeClass(['sendFocusMessage'], {
+    validFocusFiles: () => true, focusOwnerKey: focus.focusOwnerKey, writeFocusDiagnostic() {}, randomUUID: () => 'usage'
+  })
+  const runtime = Object.assign(new Runtime(), {
+    id: owner.sessionId, ownsFocus: () => true, reviewOwner: () => owner, reviewDirectory: () => '/project',
+    runner: { hasInFlightWork: () => false }, embed: { getInterceptorStatus: () => ({ enabled: true }) },
+    conversationReview: { protected: () => false, prepare: async () => {
+      const turn = { owner, controller: new AbortController(), prompt: 'review' }
+      turns.push(turn)
+      return turn
+    } },
+    environment: {}, pendingFocusSends: new Map(), aiOutboundQueue: { findByDedupeKey: () => null },
+    queueSend: request => {
+      queued.push(request)
+      return { item: { id: request.sourceId }, completion: new Promise(() => {}) }
+    }
+  })
+  const send = clientRequestId => runtime.sendFocusMessage({ ...owner, text: 'review', skills: ['git_review'], clientRequestId })
+  assert.deepEqual(await Promise.all([send('first'), send('second')]), ['queued', 'busy'])
+  assert.equal(queued.length, 1)
+  assert.deepEqual(turns.map(turn => turn.controller.signal.aborted), [false, true])
 })

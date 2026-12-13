@@ -190,7 +190,7 @@ function SshTaskManager({ sessionId, hostId, connectionId, name, target, status,
       <select aria-label="刷新间隔" value={period} onChange={event => setPeriod(Number(event.target.value))} disabled={!connected || !!error}>
         <option value={1000}>1 秒</option><option value={2000}>2 秒</option><option value={5000}>5 秒</option>
       </select>
-      {error ? <button type="button" onClick={() => { setHistory([]); setRetry(value => value + 1) }}>重试</button>
+      {error ? <button type="button" onClick={() => { setHistory([]); setError(''); setWaiting(true); setRetry(value => value + 1) }}>重试</button>
         : <button type="button" disabled={!connected || !sample} onClick={() => setPaused(value => !value)}>{paused ? '继续' : '暂停'}</button>}
     </header>
     {!connected ? <p className="ssh-monitor__notice" role="status">{status === 'connecting'

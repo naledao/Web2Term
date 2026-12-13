@@ -1,3 +1,5 @@
+import { subscribeWithSnapshot } from './subscribe-with-snapshot'
+import { sessionLayoutKey } from './workspace-layout'
 import AppPopover from './components/AppPopover'
 import { useUpdateDraft } from './update-drafts'
 import { editNote, macNoteDrafts, restoreNoteDraft } from './mac-note-drafts'
@@ -117,7 +119,6 @@ function isGoogleSignInRejected(url: string): boolean {
 // A stable empty transcript keeps the memoized focus view from re-rendering while loading.
 const EMPTY_MESSAGES: ConversationMessage[] = []
 const PANEL_MIN_WIDTH = 380
-const PANEL_MAX_RESERVE = 520
 
 /** `extra:<id>` is a terminal the user added from the + menu. */
 type PanelTab = 'control' | 'terminal' | 'toolbox' | 'question' | 'monitor' | 'background' | 'scheduled' | 'github' | `extra:${string}`
@@ -155,10 +156,6 @@ const STORAGE_BACKGROUND_TASKS_OPEN = 'layout.backgroundTasksOpen'
 const STORAGE_SCHEDULED_TASKS_OPEN = 'layout.scheduledTasksOpen'
 const STORAGE_GITHUB_REPOSITORIES_OPEN = 'layout.githubRepositoriesOpen'
 const STORAGE_BACKGROUND_TASK_LATEST = 'layout.backgroundTaskLatest'
-
-function sessionLayoutKey(key: string, sessionId: string): string {
-  return `${key}.${sessionId}`
-}
 
 function readChatView(sessionId: string, platformId: string, fallback: ChatView = DEFAULT_CHAT_VIEW): ChatView {
   try {
@@ -468,49 +465,46 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
     // A session without its own saved width starts at the minimum, not a legacy shared width.
     readStoredNumber(sessionLayoutKey(STORAGE_PANEL_WIDTH, sessionId), PANEL_MIN_WIDTH)
   ))
-  // All chat views share the same sidebar layout within this session.
-  const [panelCollapsed, setPanelCollapsed] = useState(() => readStoredBool(sessionLayoutKey(STORAGE_PANEL_COLLAPSED, sessionId), false))
+  const layout = macLayout ?? 'split'
+  const panelKey = (key: string, preset: MacLayout): string =>
+    sessionLayoutKey(key, sessionId, preset)
+  const readCollapsed = (preset: MacLayout): boolean =>
+    readStoredBool(panelKey(STORAGE_PANEL_COLLAPSED, preset), preset === 'review')
+  const [panelCollapsed, setPanelCollapsed] = useState(() => readCollapsed(layout))
   const [backgroundTasksOpen, setBackgroundTasksOpen] = useState(() => readStoredBool(sessionLayoutKey(STORAGE_BACKGROUND_TASKS_OPEN, sessionId), false))
   const [scheduledTasksOpen, setScheduledTasksOpen] = useState(() => readStoredBool(sessionLayoutKey(STORAGE_SCHEDULED_TASKS_OPEN, sessionId), false))
   const [githubRepositoriesOpen, setGithubRepositoriesOpen] = useState(() => readStoredBool(sessionLayoutKey(STORAGE_GITHUB_REPOSITORIES_OPEN, sessionId), false))
-  const [panelTab, setPanelTab] = useState<PanelTab>(() => {
+  const readPanelTab = (preset: MacLayout): PanelTab => {
+    const fallback = preset === 'split' ? 'control' : 'terminal'
     try {
-      const stored = window.localStorage.getItem(sessionLayoutKey(STORAGE_PANEL_TAB, sessionId))
+      const stored = window.localStorage.getItem(panelKey(STORAGE_PANEL_TAB, preset))
       // An added terminal outlives a session switch but not a restart; checked once the list loads.
-      return stored === 'terminal' || stored === 'toolbox' || (stored === 'background' && backgroundTasksOpen)
+      return stored === 'control' || stored === 'terminal' || stored === 'toolbox' || (stored === 'background' && backgroundTasksOpen)
         || (stored === 'scheduled' && scheduledTasksOpen)
-        || (stored === 'github' && githubRepositoriesOpen) || stored?.startsWith('extra:') ? stored as PanelTab : 'control'
-    } catch {
-      return 'control'
-    }
-  })
+        || (stored === 'github' && githubRepositoriesOpen) || stored?.startsWith('extra:') ? stored as PanelTab : fallback
+    } catch { return fallback }
+  }
+  const [panelTab, setPanelTab] = useState<PanelTab>(() => readPanelTab(layout))
   const [extraTerminals, setExtraTerminals] = useState<ExtraTerminal[] | null>(null)
   const [creatingExtra, setCreatingExtra] = useState(false)
   const [extraError, setExtraError] = useState('')
-  const docked = !!macLayout && macLayout !== 'split'
-  const dual = macLayout === 'dual'
-  const [dockHeights, setDockHeights] = useState<Partial<Record<MacLayout, number>>>({})
+  const docked = layout !== 'split'
+  const dual = layout === 'dual'
+  const [dockHeight, setDockHeight] = useState(() => readStoredNumber(panelKey('layout.height', layout), 0))
+  const [reviewWidth, setReviewWidth] = useState(() => readStoredNumber(sessionLayoutKey('layout.reviewChatWidth', sessionId), 0))
+  const [pairWidth, setPairWidth] = useState(() => readStoredNumber(sessionLayoutKey('layout.pairWidth', sessionId), 50))
   const pairing = dual && (panelTab === 'terminal' || panelTab.startsWith('extra:'))
   const paired = pairing ? extraTerminals?.find(item => panelTab === `extra:${item.id}`) ?? extraTerminals?.[0] : undefined
   const terminalVisible = (panelTab === 'terminal' || pairing) && !panelCollapsed
   const panelLabel = docked ? '工具面板' : '右侧栏'
-  // Dock presets must never overwrite the session's saved sidebar tab or collapse state.
-  const [panelLayout, setPanelLayout] = useState<MacLayout>('split')
-  const splitPanel = useRef({ collapsed: panelCollapsed, tab: panelTab })
-  useLayoutEffect(() => {
-    if (!macLayout || panelLayout === macLayout) return
-    if (panelLayout === 'split') splitPanel.current = { collapsed: panelCollapsed, tab: panelTab }
-    setPanelLayout(macLayout)
-    if (macLayout === 'split') {
-      setPanelCollapsed(splitPanel.current.collapsed)
-      setPanelTab(splitPanel.current.tab)
-      return
-    }
-    setPanelCollapsed(macLayout === 'review')
-    if (macLayout === 'dual' || macLayout === 'focus') {
-      setPanelTab(tab => tab.startsWith('extra:') ? tab : 'terminal')
-    }
-  }, [macLayout, panelLayout, panelCollapsed, panelTab])
+  // App stays mounted across presets. Keep existing tab and collapse preferences for each one.
+  const [panelLayout, setPanelLayout] = useState(layout)
+  if (panelLayout !== layout) {
+    setPanelLayout(layout)
+    setPanelTab(readPanelTab(layout))
+    setPanelCollapsed(readCollapsed(layout))
+    setDockHeight(readStoredNumber(panelKey('layout.height', layout), 0))
+  }
   const [panelAddMenuOpen, setPanelAddMenuOpen] = useState(false)
   const [panelTabListOpen, setPanelTabListOpen] = useState(false)
   const [questionChat, setQuestionChat] = useState<QuestionChatState | null>(null)
@@ -672,7 +666,7 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
   const web2termActive = sessionKind === 'web2term' || terminal?.transport?.kind === 'web2term'
   const remoteTerminal = sshActive || web2termActive
   const execution = macLayout ? macExecution(terminal, ssh, web2termActive, automation, interceptor) : null
-  const extraBlocked = macLayout && !web2termActive && (!ssh || (ssh.attached && ssh.status !== 'connected'))
+  const extraBlocked = !web2termActive && (!ssh || (ssh.attached && ssh.status !== 'connected'))
     ? !ssh ? '正在读取执行目标' : 'SSH 未连接，请先连接或退出 SSH' : ''
   const commandHistoryTarget = sshActive
     ? `ssh:${ssh.hostId || ssh.target}`
@@ -707,17 +701,18 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
   useEffect(() => {
     try {
       window.localStorage.setItem(sessionLayoutKey(STORAGE_PANEL_WIDTH, sessionId), String(panelWidth))
-      if (panelLayout === 'split') {
-        window.localStorage.setItem(sessionLayoutKey(STORAGE_PANEL_COLLAPSED, sessionId), panelCollapsed ? '1' : '0')
-        window.localStorage.setItem(sessionLayoutKey(STORAGE_PANEL_TAB, sessionId), panelTab === 'monitor' ? 'terminal' : panelTab)
-      }
+      window.localStorage.setItem(panelKey(STORAGE_PANEL_COLLAPSED, layout), panelCollapsed ? '1' : '0')
+      window.localStorage.setItem(panelKey(STORAGE_PANEL_TAB, layout), panelTab === 'monitor' || panelTab === 'question' ? 'terminal' : panelTab)
+      if (dockHeight) window.localStorage.setItem(panelKey('layout.height', layout), String(dockHeight))
+      if (reviewWidth) window.localStorage.setItem(sessionLayoutKey('layout.reviewChatWidth', sessionId), String(reviewWidth))
+      window.localStorage.setItem(sessionLayoutKey('layout.pairWidth', sessionId), String(pairWidth))
       window.localStorage.setItem(sessionLayoutKey(STORAGE_BACKGROUND_TASKS_OPEN, sessionId), backgroundTasksOpen ? '1' : '0')
       window.localStorage.setItem(sessionLayoutKey(STORAGE_SCHEDULED_TASKS_OPEN, sessionId), scheduledTasksOpen ? '1' : '0')
       window.localStorage.setItem(sessionLayoutKey(STORAGE_GITHUB_REPOSITORIES_OPEN, sessionId), githubRepositoriesOpen ? '1' : '0')
     } catch {
       /* storage unavailable; the sizes just will not persist */
     }
-  }, [sessionId, panelWidth, panelLayout, panelCollapsed, panelTab, backgroundTasksOpen, scheduledTasksOpen, githubRepositoriesOpen])
+  }, [sessionId, layout, panelWidth, dockHeight, reviewWidth, pairWidth, panelCollapsed, panelTab, backgroundTasksOpen, scheduledTasksOpen, githubRepositoriesOpen])
 
   const conversationId = embed.conversationId
   const localOnlyConversationId = embed.localOnlyConversationId
@@ -925,104 +920,15 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
     return () => window.clearInterval(timer)
   }, [embed.botCheckSince])
 
-  // Embed state is pushed from the main process, but the earliest events fire
-  // before React subscribes, so pull the current snapshot first as well.
-  useEffect(() => {
-    let cancelled = false
-
-    window.api
-      .getEmbedState()
-      .then((state) => {
-        if (!cancelled) setEmbed(state)
-      })
-      .catch(() => {
-        /* push updates below will still recover the UI */
-      })
-
-    const unsubscribe = window.api.onEmbedState(setEmbed)
-    return () => {
-      cancelled = true
-      unsubscribe()
-    }
-  }, [])
-
-  // Stored conversations: load once, then stay in sync with main's pushes.
-  useEffect(() => {
-    let cancelled = false
-
-    window.api
-      .listConversations()
-      .then((items) => {
-        if (!cancelled) setConversations(items)
-      })
-      .catch(() => {
-        /* the panel simply stays empty */
-      })
-
-    const unsubscribe = window.api.onConversationsChanged(setConversations)
-    return () => {
-      cancelled = true
-      unsubscribe()
-    }
-  }, [])
-
-  // Terminal-mode interceptor: same pull-then-subscribe pattern as the embed
-  // state, because the script reports 'installed' before React mounts.
-  useEffect(() => {
-    let cancelled = false
-
-    window.api
-      .getInterceptorStatus()
-      .then((status) => {
-        if (!cancelled) setInterceptor(status)
-      })
-      .catch(() => {
-        /* the block renders a placeholder */
-      })
-
-    const unsubscribe = window.api.onInterceptorEvent(setInterceptor)
-    return () => {
-      cancelled = true
-      unsubscribe()
-    }
-  }, [])
-
-  // Automation + terminal.
-  useEffect(() => {
-    let cancelled = false
-
-    void window.api.getAutomationState().then((state) => {
-      if (!cancelled) setAutomation(state)
-    })
-    void window.api.getTerminalState().then((state) => {
-      if (!cancelled) setTerminal(state)
-    })
-
-    const offAutomation = window.api.onAutomationChanged(setAutomation)
-    const offTerminal = window.api.onTerminalChanged(setTerminal)
-    return () => {
-      cancelled = true
-      offAutomation()
-      offTerminal()
-    }
-  }, [])
-
-  useEffect(() => {
-    let cancelled = false
-    void window.api.getExtraTerminals().then((state) => {
-      if (!cancelled) setExtraTerminals(state.terminals)
-    }).catch((error: unknown) => {
-      if (!cancelled) setExtraError(error instanceof Error ? error.message : '读取附加终端失败。')
-    })
-    const off = window.api.onExtraTerminalsChanged((state) => {
-      setExtraTerminals(state.terminals)
-      setExtraError('')
-    })
-    return () => {
-      cancelled = true
-      off()
-    }
-  }, [])
+  useEffect(() => subscribeWithSnapshot(window.api.getEmbedState, window.api.onEmbedState, setEmbed), [])
+  useEffect(() => subscribeWithSnapshot(window.api.listConversations, window.api.onConversationsChanged, setConversations), [])
+  useEffect(() => subscribeWithSnapshot(window.api.getInterceptorStatus, window.api.onInterceptorEvent, setInterceptor), [])
+  useEffect(() => subscribeWithSnapshot(window.api.getAutomationState, window.api.onAutomationChanged, setAutomation), [])
+  useEffect(() => subscribeWithSnapshot(window.api.getTerminalState, window.api.onTerminalChanged, setTerminal), [])
+  useEffect(() => subscribeWithSnapshot(window.api.getExtraTerminals, window.api.onExtraTerminalsChanged, state => {
+    setExtraTerminals(state.terminals)
+    setExtraError('')
+  }, error => setExtraError(error instanceof Error ? error.message : '读取附加终端失败。')), [])
 
   // Observe registrations even while the background pane is closed. Remember
   // the latest task so log/status pushes and session remounts do not steal focus.
@@ -1103,9 +1009,9 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
     setCreatingExtra(true)
     setExtraError('')
     try {
-      const created = await window.api.createExtraTerminal()
+      const created = await window.api.createExtraTerminal(sessionId, sshActive ? ssh.hostId : null)
       if (!created) {
-        setExtraError('未能创建附加终端，请检查当前会话。')
+        setExtraError('会话或执行目标已变化，请确认后重新创建附加终端。')
         return
       }
       setExtraTerminals(created.state.terminals)
@@ -1115,7 +1021,7 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
     } finally {
       setCreatingExtra(false)
     }
-  }, [creatingExtra, extraBlocked])
+  }, [creatingExtra, extraBlocked, sessionId, sshActive, ssh?.hostId])
 
   const createSideChat = useCallback(async (): Promise<void> => {
     if (questionChatCreatingRef.current || !supportsSelectionQuestion(platformId)) return
@@ -1196,15 +1102,11 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
   }, [transcriptConversationId, transcriptScrollKey])
 
   useEffect(() => {
+    const off = window.api.onInterceptorEvent(() => void refreshConversationMessages())
     void refreshConversationMessages()
     // A late response must not render another conversation or restore against its heights.
-    return () => { conversationRequestRef.current++ }
+    return () => { conversationRequestRef.current++; off() }
   }, [refreshConversationMessages])
-
-  useEffect(
-    () => window.api.onInterceptorEvent(() => void refreshConversationMessages()),
-    [refreshConversationMessages]
-  )
   // Executions belong to whichever conversation is on screen.
   const refreshExecutions = useCallback(async (): Promise<void> => {
     const request = ++executionRequestRef.current
@@ -1221,19 +1123,17 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
   }, [conversationId])
 
   useEffect(() => {
+    const off = window.api.onExecutionChanged(records => {
+      if (!conversationId) return
+      if (records.length === 0) { void refreshExecutions(); return }
+      if (records.every(record => record.conversationId === conversationId)) {
+        executionRequestRef.current++
+        setExecutions(records)
+      }
+    })
     void refreshExecutions()
-    return () => { executionRequestRef.current++ }
-  }, [refreshExecutions])
-
-  useEffect(() => window.api.onExecutionChanged(records => {
-    // The event already contains this snapshot; do not query and transfer it a second time.
-    if (!conversationId) return
-    if (records.length === 0) { void refreshExecutions(); return }
-    if (records.every(record => record.conversationId === conversationId)) {
-      executionRequestRef.current++
-      setExecutions(records)
-    }
-  }), [conversationId, refreshExecutions])
+    return () => { executionRequestRef.current++; off() }
+  }, [conversationId, refreshExecutions])
 
   // Mirror the real URL into the address bar, but never while it is being typed.
   useEffect(() => {
@@ -1998,21 +1898,14 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
     return () => { cancelled = true; off() }
   }, [sessionId])
 
+  useEffect(() => subscribeWithSnapshot(window.api.getSshState, window.api.onSshChanged, setSsh), [])
   useEffect(() => {
     let cancelled = false
-
-    void window.api.getSshState().then((value) => {
-      if (!cancelled) setSsh(value)
-    })
     void window.api.listSshHosts().then((value) => {
       if (!cancelled) setSshHosts(value)
     })
 
-    const unsubscribe = window.api.onSshChanged(setSsh)
-    return () => {
-      cancelled = true
-      unsubscribe()
-    }
+    return () => { cancelled = true }
   }, [])
 
   /**
@@ -2040,26 +1933,8 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
     setNotesError('')
   }, [macNotes])
 
-  // Main resolves both machine and live cwd; never restore a stale pull over a newer push.
-  useEffect(() => {
-    let cancelled = false
-    let receivedPush = false
-
-    void window.api.getTerminalNotes().then((value) => {
-      if (!cancelled && !receivedPush) applyNotes(value)
-    }).catch(() => {
-      if (!cancelled && !receivedPush) setNotesError('读取说明失败，请重新打开当前会话。')
-    })
-
-    const unsubscribe = window.api.onTerminalNotesChanged((value) => {
-      receivedPush = true
-      applyNotes(value)
-    })
-    return () => {
-      cancelled = true
-      unsubscribe()
-    }
-  }, [applyNotes])
+  useEffect(() => subscribeWithSnapshot(window.api.getTerminalNotes, window.api.onTerminalNotesChanged, applyNotes,
+    () => setNotesError('读取说明失败，请重新打开当前会话。')), [applyNotes])
 
   useEffect(() => window.api.onTerminalNotesAccountChanged(() => {
     setNotesAccountDialog(null)
@@ -2293,41 +2168,36 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [promptOpen])
 
-  /** The handle faces the conversation, including when the terminal sits above it. */
-  const startPanelResize = useCallback(
-    (event: ReactPointerEvent<HTMLDivElement>): void => {
-      event.preventDefault()
-      const startX = event.clientX
-      const startY = event.clientY
-      const panel = event.currentTarget.parentElement!
-      const startWidth = macLayout ? panel.getBoundingClientRect().width : panelWidth
-      const startHeight = panel.clientHeight
-      const available = panel.parentElement!.clientHeight
-
-      const onMove = (moveEvent: PointerEvent): void => {
-        if (docked) {
-          const height = startHeight + (dual ? 1 : -1) * (moveEvent.clientY - startY)
-          setDockHeights(previous => ({ ...previous, [macLayout]: Math.max(176, Math.min(height, available - 288)) }))
-          return
-        }
-        // The panel sits on the RIGHT, so dragging left makes it wider.
-        const next = startWidth - (moveEvent.clientX - startX)
-        // Leave room for the workspace navigation and the chat view.
-        const max = Math.max(PANEL_MIN_WIDTH, window.innerWidth - PANEL_MAX_RESERVE)
-        setPanelWidth(Math.min(Math.max(next, PANEL_MIN_WIDTH), max))
+  // Capture the pointer on the separator so crossing the native page does not end a drag.
+  const startResize = (event: ReactPointerEvent<HTMLDivElement>, kind: 'panel' | 'review' | 'pair'): void => {
+    if (event.button !== 0) return
+    event.preventDefault()
+    const handle = event.currentTarget
+    const parent = handle.parentElement!
+    const width = parent.clientWidth
+    const height = parent.clientHeight
+    const available = parent.parentElement!.clientHeight
+    const startX = event.clientX
+    const startY = event.clientY
+    const chatWidth = parent.parentElement!.clientWidth - width
+    const mainWidth = toolboxPaneRef.current?.clientWidth ?? width / 2
+    handle.setPointerCapture(event.pointerId)
+    const move = (next: PointerEvent): void => {
+      const dx = next.clientX - startX
+      if (kind === 'review') {
+        setReviewWidth(Math.max(280, Math.min(chatWidth - dx, chatWidth + width - 290)))
+      } else if (kind === 'pair') {
+        setPairWidth(Math.min(70, Math.max(30, (mainWidth + dx) * 100 / width)))
+      } else if (docked) {
+        const size = height + (dual ? 1 : -1) * (next.clientY - startY)
+        setDockHeight(Math.max(dual ? 190 : 176, Math.min(size, available - (dual ? 310 : 288))))
+      } else {
+        setPanelWidth(Math.min(Math.max(width - dx, PANEL_MIN_WIDTH), Math.max(PANEL_MIN_WIDTH, chatWidth + width - 360)))
       }
-      const onUp = (): void => {
-        window.removeEventListener('pointermove', onMove)
-        window.removeEventListener('pointerup', onUp)
-        window.removeEventListener('pointercancel', onUp)
-      }
-
-      window.addEventListener('pointermove', onMove)
-      window.addEventListener('pointerup', onUp)
-      window.addEventListener('pointercancel', onUp)
-    },
-    [docked, dual, macLayout, panelWidth]
-  )
+    }
+    handle.addEventListener('pointermove', move)
+    handle.addEventListener('lostpointercapture', () => handle.removeEventListener('pointermove', move), { once: true })
+  }
 
   const openSshMonitor = (): void => {
     if (!sshConnected || !ssh.hostId) return
@@ -2379,7 +2249,10 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
 
   return (
     <div ref={setAppContainer} className={'app' + (panelCollapsed ? ' app--panel-collapsed' : '') + (isFocusView ? ' app--focus' : '')}
-      style={{ '--panel-width': `${panelWidth}px`, '--dock-height': macLayout && dockHeights[macLayout] ? `${dockHeights[macLayout]}px` : undefined } as CSSProperties}>
+      style={{
+        '--panel-width': `${panelWidth}px`, '--dock-height': dockHeight ? `${dockHeight}px` : undefined,
+        '--review-chat-width': reviewWidth ? `${reviewWidth}px` : undefined, '--pair-width': `${pairWidth}%`
+      } as CSSProperties}>
       <header className="topbar">
         <div className="brand">
           <span className="brand__mark" aria-hidden="true">
@@ -2664,6 +2537,8 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
       </main>
 
       {macLayout === 'review' && <section className="mac-review" aria-label="代码审查">
+        <div className="mac-divider" role="separator" aria-orientation="vertical" aria-label="调整审查区宽度"
+          onPointerDown={event => startResize(event, 'review')} />
         {web2termActive ? <p>设备终端暂不支持 Git 视图。</p>
           : !gitCwd || !ssh || (sshActive && ssh.status !== 'connected') ? <p>等待终端连接和工作目录…</p>
           : <ToolSurfaceContext.Provider value={{ sessionId, active: true, visible: chatSurfaceVisible, minimize: () => onLayout('split') }}>
@@ -2672,13 +2547,15 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
       </section>}
 
       <aside ref={panelRef} className={panelCollapsed ? 'panel panel--collapsed' : 'panel'} data-paired={pairing && !panelCollapsed || undefined}>
+        {pairing && !panelCollapsed && <div className="mac-divider" role="separator" aria-orientation="vertical"
+          aria-label="调整双终端宽度" onPointerDown={event => startResize(event, 'pair')} />}
         {panelCollapsed ? null : (
           <div
             className="panel__resizer"
             role="separator"
             aria-orientation={docked ? 'horizontal' : 'vertical'}
             aria-label={docked ? '调整工具面板高度' : '调整侧栏宽度'}
-            onPointerDown={startPanelResize}
+            onPointerDown={event => startResize(event, 'panel')}
           />
         )}
         <div className="panel__collapse-head">
@@ -2704,7 +2581,7 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
               open={panelAddMenuOpen}
               questionChatAvailable={supportsSelectionQuestion(platformId)}
               sshConnected={sshConnected}
-              terminalBlock={macLayout ? extraBlocked : undefined}
+              terminalBlock={extraBlocked}
               onOpenChange={open => { setPanelAddMenuOpen(open); if (open) setPanelTabListOpen(false) }}
               onAdd={item => {
                 if (item === 'monitor') openSshMonitor()
@@ -3461,7 +3338,7 @@ ${record.command}`
                   : '还没有输出。在下面直接输入命令，或让模型在这里执行。'}
             />
 
-            <TerminalCommandInput
+            {(ssh || web2termActive) && <TerminalCommandInput
               history={commandHistory}
               historyLines={commandHistoryLines}
               remote={remoteTerminal}
@@ -3479,7 +3356,7 @@ ${record.command}`
               disabled={web2termActive ? !terminal?.alive : sshActive ? ssh?.status !== 'connected' : false}
               onSubmit={text => void submitCommand(text)}
               onInterrupt={() => void interruptTerminal()}
-            />
+            />}
           </>
       </section>
       </aside>
