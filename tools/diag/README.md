@@ -126,6 +126,21 @@ captures network/storage/cookies, or starts the application injection pipeline.
 `optionRead` 提供匹配数、合格数、重复 ID 数及选项被排除的原因。`popups` 保留额外的语义控件和弹层结构，帮助定位现有选择器遗漏的菜单项。
 日志同步追加，未知文本只记录长度，DOM ID 使用别名。采集范围排除输入框内容、对话正文、Cookie、存储和网络请求。
 
+## gemini-cancel-dialog-probe.cjs
+
+用于采集 Gemini 生成回答过程中弹出「要取消生成回答吗？」确认弹窗时的 DOM 结构、按钮属性及底层页面（输入框、停止按钮、对话区）是否被设置 `aria-hidden` / `inert` 或遮罩拦截。
+先从系统托盘退出 Web2Term，然后在仓库根目录的 PowerShell 中运行：
+
+```powershell
+.\node_modules\electron\dist\electron.exe .\tools\diag\gemini-cancel-dialog-probe.cjs
+```
+
+1. 打开一个会触发较长思考（如 `Neon` / 深入思考）的对话并发送一条问题。
+2. 看到「正在深入思考…」和停止按钮后，点击停止按钮弹出「要取消生成回答吗？」；保持约 2 秒（可按 `F8` 补采结构）。
+3. 先点「不要」观察恢复，再触发一次并点「是，取消」等待停止完成，最后关闭探针窗口。
+
+默认复用 `persist:gemini` 分区及 Web2Term 中的 Gemini 代理设置（可用 `PROBE_PARTITION`、`PROBE_PROXY`、`PROBE_START_URL`、`PROBE_USER_DATA` 覆盖）。日志位于 `%TEMP%\gpt-login-diag\gemini-cancel-dialog-*.log`。只记录界面控件与弹窗结构，不读取对话正文、输入框文本、Cookie、存储或网络请求体。
+
 ## deepseek-edit-probe.cjs
 
 User-run, passive capture of DeepSeek's native edit-and-resend: the unlabelled edit icon, the

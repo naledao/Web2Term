@@ -63,7 +63,7 @@ test('only native generation shows Stop; empty drafts, unknown controls and loca
 
 const embedFile = source('../src/main/embed.ts')
 const embedClass = find(embedFile, node => ts.isClassDeclaration(node) && node.name?.text === 'ChatGptEmbed')
-const methods = ['stopFocusGeneration', 'sendFocusUser', 'sendUserTask'].map(name =>
+const methods = ['stopFocusGeneration', 'respondFocusCancelDialog', 'sendFocusUser', 'sendUserTask'].map(name =>
   embedClass.members.find(node => node.name?.getText(embedFile) === name).getText(embedFile)).join('\n')
 const Bridge = new Script(compile(`class Bridge { ${methods} }; Bridge`)).runInNewContext({ URL, setTimeout, clearTimeout, supportsFocusView: () => true })
 
@@ -189,5 +189,67 @@ test('native stop confirmation preserves task state and rejects stale or unconfi
     assert.equal(result, scenario === 'confirmed' ? 'ok' : scenario === 'unconfirmed' ? 'unknown' : 'cancelled')
     assert.equal(state.taskActive, true)
     assert.equal(state.awaitingReplySince, 123)
+  }
+})
+
+test('stopFocusGeneration surfaces confirm-required without throwing and respondFocusCancelDialog clicks once', async () => {
+  for (const stage of ['prepare', 'finish']) {
+    const clicks = []
+    const contents = {
+      getURL: () => 'https://gemini.google.com/app/8e3f78518bfd9e97',
+      isDestroyed: () => false,
+      async executeJavaScript(script) {
+        if (script.includes('prepareFocusStop')) {
+          return stage === 'prepare' ? { outcome: 'confirm-required' } : { outcome: 'ok', x: 15, y: 25, generation: 2 }
+        }
+        assert.ok(script.includes('finishFocusStop'))
+        return 'confirm-required'
+      }
+    }
+    const bridge = Object.assign(new Bridge(), { focusPage: () => contents, clickAt: (...pt) => clicks.push(pt) })
+    assert.equal(await bridge.stopFocusGeneration(), 'confirm-required')
+    assert.equal(clicks.length, stage === 'prepare' ? 0 : 1)
+  }
+
+  for (const choice of ['dismiss', 'confirm']) {
+    const clicks = [], scripts = []
+    const contents = {
+      getURL: () => 'https://gemini.google.com/app/8e3f78518bfd9e97',
+      isDestroyed: () => false,
+      async executeJavaScript(script) {
+        scripts.push(script)
+        if (script.includes('prepareFocusCancelDialog')) return { outcome: 'ok', x: 120, y: 210, generation: 9 }
+        assert.ok(script.includes('finishFocusCancelDialog'))
+        return 'ok'
+      }
+    }
+    const bridge = Object.assign(new Bridge(), {
+      platform: { page: { focus: { cancelDialog: {} } } },
+      focusPage: () => contents,
+      clickAt: (...pt) => clicks.push(pt)
+    })
+    assert.equal(await bridge.respondFocusCancelDialog('mat-mdc-dialog-0', choice), 'ok')
+    assert.deepEqual(clicks, [[120, 210]])
+    assert.equal(scripts.length, 2)
+  }
+
+  for (const source of ['prepare', 'finish']) {
+    const context = {
+      location: { pathname: '/app/8e3f78518bfd9e97' },
+      state: { taskPromptGeneration: 4 },
+      focusGenerationState: () => 'active',
+      findStopButton: () => ({}),
+      isVisibleElement: () => true,
+      controlDisabled: () => false,
+      document: { elementFromPoint: () => ({}) },
+      focusCancelDialogParts: () => ({ data: { id: 'mat-mdc-dialog-0' } }),
+      setTimeout(cb) { cb() },
+      Date: { now: () => 0 }
+    }
+    if (source === 'prepare') {
+      assert.equal(pageMethod('prepareFocusStop', context)('/app/8e3f78518bfd9e97').outcome, 'confirm-required')
+    } else {
+      assert.equal(await pageMethod('finishFocusStop', context)('/app/8e3f78518bfd9e97', 4), 'confirm-required')
+    }
   }
 })

@@ -62,8 +62,8 @@ import type { FocusFileLinkRequest, FocusFilePreviewRequest, FocusFilePreviewHan
 import type { CapturedFocusFile } from './focus-file-preview'
 import type { FocusUiRequest } from '../shared/focus-smart-ui'
 import type { GeminiUsageResult } from '../shared/gemini-usage'
-import type { FocusComposerModeRequest, FocusModelSettingsRequest, FocusModelSettingsResult } from '../shared/focus-chat'
-import { focusOwnerAccountId, geminiComposerModeKey, validFocusModelSettingsRequest, validGeminiComposerMode } from '../shared/focus-chat'
+import type { FocusCancelDialogChoice, FocusComposerModeRequest, FocusModelSettingsRequest, FocusModelSettingsResult, FocusStopOutcome } from '../shared/focus-chat'
+import { focusOwnerAccountId, geminiComposerModeKey, validFocusCancelDialogChoice, validFocusModelSettingsRequest, validGeminiComposerMode } from '../shared/focus-chat'
 import { focusPromptInjectionState, estimateFocusConversation, estimateContextText } from '../shared/focus-token-usage'
 import { validFocusToolSkills, focusSkillUnavailable, focusSkillMessage, focusSkillPrefix, supportsDotFocusSkill } from '../shared/focus-skills'
 import type { ContextUsageEntry } from '../shared/context-usage'
@@ -2835,6 +2835,7 @@ export class SessionRuntime {
       sendFailure: page?.sendFailure ?? null,
       replyError: page?.replyError ?? null,
       replyRetry: page?.replyRetry ?? null,
+      cancelDialog: page?.cancelDialog ?? null,
       generating: page?.generating ?? 'unknown', waiting: page?.waiting === true,
       turns: sameTurns ? undefined : [...(inherited?.turns ?? []), ...this.continuity.visibleTurns(owner.platformId, owner.conversationId, focusTurns)],
       hiddenMessageIds: sameTurns ? undefined : this.focusChat.hiddenMessageIds(owner.platformId, owner.conversationId),
@@ -3039,7 +3040,7 @@ export class SessionRuntime {
     }).completion
   }
 
-  async stopFocusGeneration(owner: FocusOwner): Promise<FocusSendOutcome> {
+  async stopFocusGeneration(owner: FocusOwner): Promise<FocusStopOutcome> {
     if (!this.ownsFocus(owner)) return 'unavailable'
     const reviewing = this.conversationReview?.working(owner)
     this.conversationReview?.stop(owner)
@@ -3051,6 +3052,22 @@ export class SessionRuntime {
     }
     const outcome = await embed.stopFocusGeneration()
     return this.ownsFocus(owner) && this.embed === embed ? outcome : 'cancelled'
+  }
+
+  async respondFocusCancelDialog(owner: FocusOwner, dialogId: string, choice: FocusCancelDialogChoice): Promise<FocusSendOutcome> {
+    if (!this.ownsFocus(owner) || !validFocusCancelDialogChoice(choice) || typeof dialogId !== 'string' || !dialogId || dialogId.length > 200) {
+      return 'invalid'
+    }
+    const embed = this.embed
+    const outcome = await embed.respondFocusCancelDialog(dialogId, choice, () => this.ownsFocus(owner) && this.embed === embed)
+    if (!this.ownsFocus(owner) || this.embed !== embed) return 'cancelled'
+    if (outcome === 'ok' && choice === 'confirm') {
+      await this.getFocusChat(owner)
+      if (!this.ownsFocus(owner) || this.embed !== embed) return 'cancelled'
+      const turnId = this.focusChat.currentTurnId(owner.platformId)
+      if (turnId) this.focusChat.stop(owner.platformId, turnId)
+    }
+    return outcome
   }
 
   private enqueueTaskResult(text: string, owner: AiOutboundOwner, signal: AbortSignal, current: () => boolean,

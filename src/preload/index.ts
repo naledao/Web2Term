@@ -9,7 +9,7 @@ import type { TaskLease } from '../shared/autonomous-task'
 import type { TaskActivity, TaskObservationRequest, TaskArtifactRequest } from '../shared/task-presentation'
 import type { BackgroundTasksState, BackgroundTaskStopResult } from '../shared/background-tasks'
 import type { GithubCliState, GithubCloneProgressEvent, GithubCloneRequest, GithubCloneResult, GithubLoginTaskResult, GithubLogoutResult, GithubRepositoryPage, GithubRepositoryRequest } from '../shared/github'
-import type { FocusOwner, FocusChatState, FocusChatUpdate, FocusHistoryCursor, FocusSelectionRequest, FocusSendRequest, FocusEditRequest, FocusSendOutcome, FocusModelSettingsResult, FocusOutboundQueueAction } from '../shared/focus-chat'
+import type { FocusOwner, FocusChatState, FocusChatUpdate, FocusHistoryCursor, FocusSelectionRequest, FocusSendRequest, FocusEditRequest, FocusSendOutcome, FocusStopOutcome, FocusCancelDialogChoice, FocusModelSettingsResult, FocusOutboundQueueAction } from '../shared/focus-chat'
 import type { FocusUiRequest } from '../shared/focus-smart-ui'
 import type { FocusCitationRequest, FocusCitationResult, FocusCitationOpenRequest } from '../shared/focus-citations'
 import type { FocusFileLinkRequest, FocusFilePreviewRequest, FocusFilePreviewResult, FocusFilePreviewHandle } from '../shared/focus-file-links'
@@ -269,7 +269,9 @@ const api: AppApi = {
   sendFocusMessage: (request: FocusSendRequest): Promise<FocusSendOutcome> => ipcRenderer.invoke(IpcChannels.focusChatSend, request),
   resolveFocusOutboundQueue: (owner: FocusOwner, itemId: string, action: FocusOutboundQueueAction): Promise<boolean> =>
     ipcRenderer.invoke(IpcChannels.focusChatQueueResolve, owner, itemId, action),
-  stopFocusGeneration: (owner: FocusOwner): Promise<FocusSendOutcome> => ipcRenderer.invoke(IpcChannels.focusChatStopGeneration, owner),
+  stopFocusGeneration: (owner: FocusOwner): Promise<FocusStopOutcome> => ipcRenderer.invoke(IpcChannels.focusChatStopGeneration, owner),
+  respondFocusCancelDialog: (owner: FocusOwner, dialogId: string, choice: FocusCancelDialogChoice): Promise<FocusSendOutcome> =>
+    ipcRenderer.invoke(IpcChannels.focusChatCancelDialog, owner, dialogId, choice),
   retryFocusSend: (owner, failureId, kind): Promise<FocusSendOutcome> => ipcRenderer.invoke(IpcChannels.focusChatRetrySend, owner, failureId, kind),
   editFocusMessage: (request: FocusEditRequest): Promise<FocusSendOutcome> => ipcRenderer.invoke(IpcChannels.focusChatEdit, request),
   actOnFocusUi: (request: FocusUiRequest): Promise<FocusSendOutcome> => ipcRenderer.invoke(IpcChannels.focusChatUiAction, request),

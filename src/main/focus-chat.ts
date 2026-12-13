@@ -480,6 +480,10 @@ export class FocusChat {
     const current = this.current(platformId)
     if (!current || !['working', 'blocked'].includes(current.turn.status) || (expectedTurnId && current.turn.id !== expectedTurnId)) return
     current.turn.status = 'stopped'
+    for (const segment of current.turn.segments) {
+      if (!segment.settled) segment.settled = true
+      if (segment.parts?.length) segment.parts = settleFocusParts(segment.parts)
+    }
     for (const call of current.turn.toolCalls ?? []) {
       if (call.status === 'running') call.status = 'unknown'
       if (call.delivery === 'pending') call.delivery = 'blocked'

@@ -5,7 +5,7 @@ import { COMPUTER_OVERLAY_GET, COMPUTER_OVERLAY_CHANGED, COMPUTER_OVERLAY_FIT, c
 import type { ComputerOverlaySnapshot } from '../shared/computer-overlay'
 import { ToolboxRouter } from './toolbox-router'
 import { TOOLBOX_METHODS } from '../shared/toolbox'
-import { DEFAULT_CHAT_VIEW, focusOutboundQueueActions, supportsFocusView } from '../shared/focus-chat'
+import { DEFAULT_CHAT_VIEW, focusOutboundQueueActions, supportsFocusView, validFocusCancelDialogChoice } from '../shared/focus-chat'
 import type { FocusOwner } from '../shared/focus-chat'
 import type { CompactionAction } from '../shared/conversation-compaction'
 import type { StoredCompaction } from './conversation-compaction'
@@ -1927,6 +1927,10 @@ function registerIpcHandlers(): void {
       ? focusRuntime(event, owner)?.resolveFocusOutboundQueue(owner, itemId, action) ?? false : false)
   ipcMain.handle(IpcChannels.focusChatStopGeneration, (event, owner) =>
     focusRuntime(event, owner)?.stopFocusGeneration(owner) ?? 'unavailable')
+  ipcMain.handle(IpcChannels.focusChatCancelDialog, (event, owner, dialogId, choice) => {
+    if (typeof dialogId !== 'string' || !dialogId || dialogId.length > 200 || !validFocusCancelDialogChoice(choice)) return 'invalid'
+    return focusRuntime(event, owner)?.respondFocusCancelDialog(owner, dialogId, choice) ?? 'unavailable'
+  })
   ipcMain.handle(IpcChannels.focusChatAsk, (event, request) =>
     focusRuntime(event, request)?.askFocusSelection(request) ?? '当前会话已切换，请重新选择文字。')
   ipcMain.handle(IpcChannels.focusChatEdit, (event, request) => {
