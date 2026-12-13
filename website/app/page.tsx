@@ -15,6 +15,7 @@ import {
   LINUX_AGENT_CHECKSUM_URL,
   WEB2TERM_GUIDE_URL,
   LINUX_AGENT_GUIDE_URL,
+  USER_GUIDE_URL,
   COMPUTER_USE_GUIDE_URL,
   SCHEDULED_TASKS_GUIDE_URL,
   CONVERSATION_COMPACTION_GUIDE_URL,
@@ -108,7 +109,7 @@ function Questions() {
     <section className="container section faq" id="faq" aria-labelledby="faq-title">
       <div>
         <h2 id="faq-title">常见问题</h2>
-        <Guide href={REPOSITORY_URL + '#中文'}>完整使用指南</Guide>
+        <Guide href={USER_GUIDE_URL}>完整使用指南</Guide>
       </div>
       <div>
         <Question title="需要 API Key 或额外注册账号吗？">
