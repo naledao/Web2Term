@@ -15,7 +15,9 @@ export function subscribeWithSnapshot<T>(
   void load().then(value => {
     if (current && !pushed) apply(value)
   }, error => {
-    if (current && !pushed) onReadError?.(error)
+    if (!current || pushed) return
+    if (onReadError) onReadError(error)
+    else console.error('读取初始状态失败', error)
   })
   return () => {
     current = false

@@ -262,7 +262,6 @@ export default function WorkspaceApp(): ReactElement {
 
 
   useEffect(() => {
-    let pushed = false
     const notice = (status: UpdateStatus): void => {
       setUpdateLive(status)
       if (status.phase === 'idle') setUpdateNotice(null)
@@ -271,9 +270,7 @@ export default function WorkspaceApp(): ReactElement {
       noticedVersion.current = status.version
       setUpdateNotice({ version: status.version })
     }
-    const off = window.api.onUpdateChanged(status => { pushed = true; notice(status) })
-    void window.api.getUpdateStatus().then(status => { if (!pushed) notice(status) })
-    return off
+    return subscribeWithSnapshot(window.api.getUpdateStatus, window.api.onUpdateChanged, notice)
   }, [])
 
   const deleteSession = async (item: ManagedSessionSummary): Promise<void> => {

@@ -93,7 +93,8 @@ export default function TerminalCommandInput({
               if (recalled) {
                 event.preventDefault()
                 cursor.current = recalled.cursor
-                setDraft(recalled.value)
+                // Browsing history must not replace the unsent draft when we switch hosts.
+                setText(recalled.value)
                 requestAnimationFrame(() => {
                   if (editor.isConnected && editor.value === recalled.value) editor.setSelectionRange(recalled.value.length, recalled.value.length)
                 })

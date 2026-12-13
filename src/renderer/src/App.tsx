@@ -660,6 +660,7 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
     if (!monitorOpen) setMonitorHostId(null)
   }, [monitorOpen])
   const web2termActive = sessionKind === 'web2term' || terminal?.transport?.kind === 'web2term'
+  const terminalTargetReady = ssh !== null || web2termActive
   const remoteTerminal = sshActive || web2termActive
   const execution = executionStatus(terminal, ssh, web2termActive, automation, interceptor)
   const extraBlocked = !web2termActive && (!ssh || (ssh.attached && (!ssh.hostId || ssh.status !== 'connected')))
@@ -1098,15 +1099,11 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
   }, [transcriptConversationId, transcriptScrollKey])
 
   useEffect(() => {
+    const off = window.api.onInterceptorEvent(() => void refreshConversationMessages())
     void refreshConversationMessages()
     // A late response must not render another conversation or restore against its heights.
-    return () => { conversationRequestRef.current++ }
+    return () => { conversationRequestRef.current++; off() }
   }, [refreshConversationMessages])
-
-  useEffect(
-    () => window.api.onInterceptorEvent(() => void refreshConversationMessages()),
-    [refreshConversationMessages]
-  )
   // Executions belong to whichever conversation is on screen.
   const refreshExecutions = useCallback(async (): Promise<void> => {
     const request = ++executionRequestRef.current
@@ -1123,19 +1120,18 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
   }, [conversationId])
 
   useEffect(() => {
+    const off = window.api.onExecutionChanged(records => {
+      // The event already contains this snapshot; do not query and transfer it a second time.
+      if (!conversationId) return
+      if (records.length === 0) { void refreshExecutions(); return }
+      if (records.every(record => record.conversationId === conversationId)) {
+        executionRequestRef.current++
+        setExecutions(records)
+      }
+    })
     void refreshExecutions()
-    return () => { executionRequestRef.current++ }
-  }, [refreshExecutions])
-
-  useEffect(() => window.api.onExecutionChanged(records => {
-    // The event already contains this snapshot; do not query and transfer it a second time.
-    if (!conversationId) return
-    if (records.length === 0) { void refreshExecutions(); return }
-    if (records.every(record => record.conversationId === conversationId)) {
-      executionRequestRef.current++
-      setExecutions(records)
-    }
-  }), [conversationId, refreshExecutions])
+    return () => { executionRequestRef.current++; off() }
+  }, [conversationId, refreshExecutions])
 
   // Mirror the real URL into the address bar, but never while it is being typed.
   useEffect(() => {
@@ -1457,6 +1453,7 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
   }, [])
 
   const submitCommand = useCallback(async (text: string): Promise<void> => {
+    if (!terminalTargetReady) return
     try {
       if (sshActive) {
         setSsh(await window.api.sendSshInput(text))
@@ -1466,7 +1463,7 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
     } catch {
       /* ignore */
     }
-  }, [sshActive])
+  }, [sshActive, terminalTargetReady])
 
   const connectSsh = useCallback(async (draft: SshHostDraft): Promise<void> => {
     setTerminalActionError('')
@@ -1936,25 +1933,8 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
   }, [])
 
   // Main resolves both machine and live cwd; never restore a stale pull over a newer push.
-  useEffect(() => {
-    let cancelled = false
-    let receivedPush = false
-
-    void window.api.getTerminalNotes().then((value) => {
-      if (!cancelled && !receivedPush) applyNotes(value)
-    }).catch(() => {
-      if (!cancelled && !receivedPush) setNotesError('读取说明失败，请重新打开当前会话。')
-    })
-
-    const unsubscribe = window.api.onTerminalNotesChanged((value) => {
-      receivedPush = true
-      applyNotes(value)
-    })
-    return () => {
-      cancelled = true
-      unsubscribe()
-    }
-  }, [applyNotes])
+  useEffect(() => subscribeWithSnapshot(window.api.getTerminalNotes, window.api.onTerminalNotesChanged, applyNotes,
+    () => setNotesError('读取说明失败，请重新打开当前会话。')), [applyNotes])
 
   useEffect(() => window.api.onTerminalNotesAccountChanged(() => {
     setNotesAccountDialog(null)
@@ -3350,7 +3330,7 @@ ${record.command}`
                   : '还没有输出。在下面直接输入命令，或让模型在这里执行。'}
             />
 
-            <TerminalCommandInput
+            {(ssh || web2termActive) && <TerminalCommandInput
               history={commandHistory}
               historyLines={commandHistoryLines}
               remote={remoteTerminal}
@@ -3368,7 +3348,7 @@ ${record.command}`
               disabled={web2termActive ? !terminal?.alive : sshActive ? ssh?.status !== 'connected' : false}
               onSubmit={text => void submitCommand(text)}
               onInterrupt={() => void interruptTerminal()}
-            />
+            />}
           </>
       </section>
       </aside>

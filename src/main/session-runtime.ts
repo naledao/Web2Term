@@ -593,7 +593,7 @@ export class SessionRuntime {
   /** Queued composer messages that finished unsent; the focus view restores their drafts. */
   private readonly focusQueueFailures: (FocusOutboundFailure & { owner: AiOutboundOwner })[] = []
   /** Composer messages still in the main lane (or blocking it), by queue item id: what to hand back if unsent. */
-  private readonly pendingFocusSends = new Map<string, { requestId: string; text: string; attachments: { name: string; size: number }[] }>()
+  private readonly pendingFocusSends = new Map<string, { requestId: string; text: string; reviewOwnerKey?: string; attachments: { name: string; size: number }[] }>()
   private focusSending = false
   private focusFileRequest: { token: string; ownerKey: string } | null = null
   private focusFileCache: { token: string; ownerKey: string; file: CapturedFocusFile } | null = null
@@ -3284,7 +3284,16 @@ export class SessionRuntime {
     const requestId = typeof request.clientRequestId === 'string' && /^[\w-]{1,128}$/.test(request.clientRequestId)
       ? request.clientRequestId : randomUUID()
     const existing = this.aiOutboundQueue.findByDedupeKey(`user:${this.id}:${request.platformId}:${requestId}`)
-    if (existing) return 'queued'
+    if (existing) {
+      review?.controller.abort()
+      return 'queued'
+    }
+    // A prepared turn can still be waiting behind another send, before arm() protects it.
+    const reviewOwnerKey = review && focusOwnerKey(review.owner)
+    if (review && Array.from(this.pendingFocusSends.values()).some(item => item.reviewOwnerKey === reviewOwnerKey)) {
+      review.controller.abort()
+      return 'busy'
+    }
     const attachments = files.map(file => ({ name: file.fileName, size: file.sizeBytes }))
     const ticket = this.queueSend<FocusSendOutcome>({ kind: 'user', owner: request, sourceId: requestId, text, attachments,
       execute: async (signal, item) => {
@@ -3349,7 +3358,7 @@ export class SessionRuntime {
       cancelled: () => 'cancelled', aborted: result => result ?? 'cancelled',
       dedupeKey: `user:${this.id}:${request.platformId}:${requestId}`
     })
-    const pending = { requestId, text: request.text, attachments }
+    const pending = { requestId, text: request.text, attachments, ...(reviewOwnerKey ? { reviewOwnerKey } : {}) }
     this.pendingFocusSends.set(ticket.item.id, pending)
     // The composer already cleared its draft on 'queued'; anything but a confirmed send hands it back.
     void ticket.completion.then(outcome => {
