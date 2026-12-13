@@ -3,8 +3,8 @@ import './globals.css'
 import { assetPath, PRODUCT_NAME } from './site-config'
 
 export const metadata: Metadata = {
-  title: `${PRODUCT_NAME} — 让对话抵达终端`,
-  description: 'Web2Term 将 ChatGPT、DeepSeek、Gemini、Claude 和 Google AI Studio 的网页与专注对话、本机／SSH／web2term 终端放进同一个桌面工作区。支持多账号隔离、// 按需技能、会话压缩与跨账号交接、有序发送队列、SFTP 远程文本编辑、Windows 本机 PowerShell 远程终端、Computer Use、定时任务、AI 邮件通知、后台任务与数据库工具箱。',
+  title: `${PRODUCT_NAME} — 让 AI 对话直达终端`,
+  description: '使用 ChatGPT、Claude、Gemini、DeepSeek 或 Google AI Studio 的网页账号，在本机或远程终端运行命令。Web2Term 自动将结果送回对话，无需配置 API Key。支持 Windows 和 macOS。',
   icons: {
     icon: assetPath('/brand-icon.png'),
     shortcut: assetPath('/brand-icon.png'),
