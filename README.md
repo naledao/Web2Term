@@ -6,7 +6,7 @@
 </h1>
 
 <p align="center">
-  <strong>用已有的 AI 网页账号操作本机和远程终端，无需 API Key。</strong>
+  <strong>把网页 AI 对话变成能干活的本地 Agent 助手。</strong>
 </p>
 
 <p align="center">
@@ -21,18 +21,28 @@
 
 <p align="center">
   <a href="https://web2term.kangnasi.xyz">官网</a> ·
+  <a href="#视频演示">视频演示</a> ·
   <a href="#下载与安装">下载</a> ·
   <a href="#快速开始">快速开始</a> ·
+  <a href="#用它开发项目">开发示例</a> ·
   <a href="docs/guide.md">使用手册</a> ·
   <a href="https://github.com/naledao/Web2Term/issues">Issues</a> ·
   <a name="english" href="docs/guide.en.md">English</a>
 </p>
 
-Web2Term 是一款面向 Windows 和 macOS 的桌面应用。你在对话中描述任务，AI 提出命令，Web2Term 在选定的机器上运行，并把输出、退出码和工作目录发回同一段对话。你可以逐条确认命令，也可以开启自动执行。
+Web2Term 是一款 Windows 和 macOS 桌面应用。用已有的网页账号登录，选好项目目录，就能在同一段对话里让 AI 读代码、开发新功能、修复问题、运行构建，**无需配置模型 API Key**。
+
+AI 提出命令，Web2Term 在本机或 SSH 远程主机上执行，把输出、退出码和工作目录发回原对话。AI 可以据此继续下一步。你可以逐条确认命令，也可以开启自动执行。
 
 支持 **ChatGPT、Claude、Gemini、DeepSeek 和 Google AI Studio**。模型和使用额度由各平台的网页账号决定。使用本机或 SSH 终端无需注册 Web2Term 账号。
 
 本分支维护 **Windows x64 便携版**。从安装版导入数据、换机或升级旧版前，请看[便携工作区迁移与更新说明](docs/guide.md#windows-安装版与便携版)。
+
+## 视频演示
+
+用 1 分 33 秒看看 Web2Term 如何给任务清单加筛选开关、排查上传超时，再通过 SSH 检查服务器日志。
+
+https://github.com/user-attachments/assets/e76f3c19-58ab-4450-8be8-d340e4a39fd6
 
 ## 下载与安装
 
@@ -61,22 +71,22 @@ Web2Term 是一款面向 Windows 和 macOS 的桌面应用。你在对话中描�
 3. 打开右侧「控制」，确认 **终端模式** 和 **提示词注入** 已开启，核对目标机器和工作目录。
 4. 选择 **手动执行**，发送任务。检查 AI 提出的命令，点击「运行」查看结果。
 
-如果当前目录是 Git 仓库，可以先试试这句话。
-
-> 看看我还没提交哪些改动，区分已修改和新增的文件。只查看，不修改。
-
-假设 AI 提出 `git status --short`，终端返回以下内容。
-
-```console
-$ git status --short
- M src/app.ts
-?? docs/usage.md
-```
-
-AI 收到输出后，就能告诉你 `src/app.ts` 有尚未暂存的修改，`docs/usage.md` 是未跟踪的新文件。你可以接着问「只看第一个文件，具体改了什么？」
-
 > [!IMPORTANT]
 > 终端命令会在所选机器上实际运行。命令输出、通过「读取」上传的文件和桌面操作截图会发送给当前 AI 平台。处理敏感项目时，请先核对命令和文件范围。要独立操作，可从右侧 **＋** 新开终端，它的输出不会自动发给 AI。
+
+## 用它开发项目
+
+以一个已有的任务清单项目为例。先在项目设置里选好本机目录，新建本地终端对话，试着发出第一条请求。
+
+> 找到渲染任务列表的组件，看看它怎么判断任务是否完成。先告诉我修改方案，暂时不要改文件。
+
+确认方案后，在原对话里继续。
+
+> 给列表加一个「只看未完成」开关。默认显示全部，关掉后恢复原列表。沿用现有样式，改完运行项目的构建命令，再把改动和构建结果给我看。
+
+AI 可以通过终端修改组件、运行构建，并根据报错继续排查。你可以在 Git 面板核对差异，再打开项目检查开关能否正确筛选，已完成的任务是否仍然保留。
+
+[在官网试用这个示例](https://web2term.kangnasi.xyz/#workflow) · [项目目录与共享说明](docs/guide.md#项目对话与视图)
 
 ## 主要功能
 
