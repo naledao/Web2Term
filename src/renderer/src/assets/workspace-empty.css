@@ -4,7 +4,7 @@
 .workspace-empty-state p { margin: 10px 0 22px; color: var(--text-muted); }
 .workspace-empty-state__actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
 .workspace-empty-state__actions button { padding: 8px 16px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-elevated); color: var(--text); font: inherit; cursor: pointer; }
-.workspace-empty-state__actions button:first-child { background: var(--accent); border-color: var(--accent); color: #fff; }
+.workspace-empty-state__actions button:first-child { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .workspace-empty-state__actions button:disabled { opacity: .5; cursor: wait; }
 .workspace-empty-state__actions button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .workspace-empty-state .workspace-empty-state__login {

@@ -1,0 +1,78 @@
+// User-run only: npm run test:theme
+import assert from 'node:assert/strict'
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import postcss from 'postcss'
+import { paletteCss } from '../build/palette-css.ts'
+import { PALETTES, paletteTheme, resolvedPalette } from '../src/shared/appearance.ts'
+
+const renderer = fileURLToPath(new URL('../src/renderer/src/', import.meta.url))
+const read = file => readFileSync(join(renderer, file), 'utf8')
+const palettes = new Map()
+postcss.parse(read('assets/palette.css')).walkRules(rule => {
+  const id = rule.selector.match(/\[data-palette='([^']+)'\]/)?.[1]
+  if (!id) return
+  assert.ok(!palettes.has(id), 'Duplicate palette ' + id)
+  const colors = new Map()
+  rule.walkDecls(decl => colors.set(decl.prop, decl.value))
+  palettes.set(id, colors)
+})
+
+test('every registered palette defines all workspace and preview colors', () => {
+  assert.deepEqual(new Set(palettes.keys()), new Set(PALETTES))
+  for (const [id, colors] of palettes) {
+    for (const name of ['--bg', '--bg-chrome', '--bg-elevated', '--border', '--text', '--text-muted',
+      '--accent', '--accent-soft', '--ok', '--busy', '--workbench-secondary', '--workbench-paper',
+      '--workbench-side', '--workbench-tint']) {
+      assert.ok(colors.get(name), id + ' needs ' + name)
+    }
+  }
+})
+
+test('system appearance follows brightness and explicit palettes take precedence', () => {
+  assert.equal(resolvedPalette('system', 'light'), 'mist')
+  assert.equal(resolvedPalette('system', 'dark'), 'orbit')
+  for (const id of PALETTES) {
+    assert.equal(resolvedPalette(id, 'light'), id)
+    assert.equal(resolvedPalette(id, 'dark'), id)
+  }
+})
+
+test('SSH task charts use distinct palette roles even when brightness does not change', () => {
+  const tones = new Map()
+  postcss.parse(read('components/SshTaskManager.css')).walkDecls('--tone', decl => {
+    const id = decl.parent.selector.match(/\[data-tone='([^']+)'\]/)?.[1]
+    tones.set(id, decl.value)
+  })
+  const roles = { cpu: '--accent', ram: '--workbench-secondary', gpu: '--ok', vram: '--busy' }
+  for (const [metric, role] of Object.entries(roles)) {
+    assert.equal(tones.get(metric), 'var(' + role + ')')
+    for (const [from, to] of [['mist', 'forge'], ['orbit', 'pulse']]) {
+      assert.equal(paletteTheme(from), paletteTheme(to))
+      assert.notEqual(palettes.get(from).get(role), palettes.get(to).get(role), metric)
+    }
+  }
+})
+
+async function warnings(file, css) {
+  const result = await postcss([paletteCss(renderer)]).process(css, { from: join(renderer, file) })
+  return result.warnings().map(warning => warning.toString())
+}
+
+test('the palette check flags fixed colors in component and shared stylesheets', async () => {
+  const css = '.new-panel { --tone: #9c75d8; background: rgb(12 34 56); color: var(--text); box-shadow: 0 0 2px #0004 }'
+  for (const file of ['components/NewPanel.css', 'assets/main.css']) {
+    assert.equal((await warnings(file, css)).length, 2)
+  }
+  assert.deepEqual(await warnings('assets/palette.css', css), [])
+})
+
+test('renderer styles pass the palette check, including lazy-loaded components', async () => {
+  const issues = []
+  for (const file of readdirSync(renderer, { recursive: true })) {
+    if (file.endsWith('.css')) issues.push(...await warnings(file, read(file)))
+  }
+  assert.deepEqual(issues, [])
+})

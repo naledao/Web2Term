@@ -245,6 +245,7 @@
   let focusReplyPosition = null
   let focusEditing = null
   let focusModeChanging = null
+  let focusCancelDialogPending = null
   let focusCitationOperation = null
   let focusFileControl = null
   let focusModelCache = null
@@ -323,7 +324,24 @@
 
   const isVisibleElement = (element) => {
     if (!element || !element.isConnected || element.getClientRects().length === 0) return false
-    if (element.closest('[hidden], [inert], [aria-hidden="true"]')) return false
+    if (element.closest('[hidden], [inert], [aria-hidden="true"]')) {
+      const cancelDialog = typeof focusCancelDialogParts === 'function' ? focusCancelDialogParts() : null
+      if (!cancelDialog) return false
+      const overlaySelector = PAGE.focus?.cancelDialog?.overlayContainerSelector
+      let allowedBodyHost = null
+      for (let current = element; current && current !== document; current = current.parentElement ?? current.parent) {
+        if (current.hasAttribute?.('hidden') || current.hasAttribute?.('inert')) return false
+        if (current.getAttribute?.('aria-hidden') === 'true') {
+          const parent = current.parentElement ?? current.parent
+          const isBodyHost = !allowedBodyHost && !!document.body && parent === document.body &&
+            !['SCRIPT', 'STYLE', 'IFRAME', 'NOSCRIPT', 'LINK'].includes(current.tagName) &&
+            (!overlaySelector || !current.matches?.(overlaySelector)) &&
+            !current.matches?.('.cdk-visually-hidden')
+          if (!isBodyHost) return false
+          allowedBodyHost = current
+        }
+      }
+    }
     const visibility = getComputedStyle(element).visibility
     return visibility !== 'hidden' && visibility !== 'collapse'
   }
@@ -1983,6 +2001,58 @@
     focusSendRetry = null
     if (state.taskPromptGeneration === pending.generation) state.programmatic = false
   }
+  const releaseFocusCancelDialog = pending => {
+    if (!pending) return
+    document.removeEventListener('click', pending.onClick, true)
+    if (focusCancelDialogPending === pending) focusCancelDialogPending = null
+  }
+  const focusCancelDialogParts = () => {
+    const rules = PAGE.focus?.cancelDialog
+    if (!rules) return null
+    const rawShown = element => {
+      if (!element || !element.isConnected || element.getClientRects().length === 0) return false
+      if (element.closest('[hidden], [inert]')) return false
+      for (let current = element; current && current !== document.body && current !== document.documentElement; current = current.parentElement ?? current.parent) {
+        if (current.getAttribute?.('aria-hidden') === 'true') return false
+      }
+      const visibility = getComputedStyle(element).visibility
+      return visibility !== 'hidden' && visibility !== 'collapse'
+    }
+    const hosts = queryAll([rules.hostSelector])
+    for (let i = hosts.length - 1; i >= 0; i--) {
+      const host = hosts[i]
+      if (!host?.isConnected) continue
+      const container = host.closest(rules.containerSelector) || (rawShown(host) ? host : null)
+      if (!container || !rawShown(container)) continue
+      const scope = container.contains(host) ? container : host
+      const pick = selector => [...scope.querySelectorAll(selector)].find(rawShown) || null
+      const titleNode = pick(rules.titleSelector)
+      const descriptionNode = rules.descriptionSelector ? pick(rules.descriptionSelector) : null
+      const dismissButton = pick(rules.dismissSelector)
+      const confirmButton = pick(rules.confirmSelector)
+      const title = collapse(titleNode?.innerText || titleNode?.textContent || '')
+      const description = collapse(descriptionNode?.innerText || descriptionNode?.textContent || '')
+      const dismissLabel = collapse(dismissButton?.innerText || dismissButton?.textContent || dismissButton?.getAttribute?.('aria-label') || '')
+      const confirmLabel = collapse(confirmButton?.innerText || confirmButton?.textContent || confirmButton?.getAttribute?.('aria-label') || '')
+      if (!title || !dismissButton || !confirmButton || !dismissLabel || !confirmLabel) continue
+      const idSource = container.id || host.id || JSON.stringify([location.pathname, title, dismissLabel, confirmLabel])
+      return {
+        container,
+        host,
+        dismissButton,
+        confirmButton,
+        data: {
+          id: idSource.slice(0, 200),
+          title: title.slice(0, 200),
+          ...(description ? { description: description.slice(0, 500) } : {}),
+          dismissLabel: dismissLabel.slice(0, 80),
+          confirmLabel: confirmLabel.slice(0, 80)
+        }
+      }
+    }
+    return null
+  }
+  const focusCancelDialogBusy = () => !!(focusCancelDialogPending || focusCancelDialogParts())
 
   /** Best-effort test for an image currently attached to the composer. */
   const hasDraftImageAttachment = () => {
@@ -3999,6 +4069,7 @@
     if (fileSend) return finish('busy', 'file-send')
     if (state.awaitingReplySince && !dot) return finish('busy', 'awaiting-reply')
     if (state.pendingQuestion) return finish('busy', 'question-pending')
+    if (typeof focusCancelDialogBusy === 'function' && focusCancelDialogBusy()) return finish('busy', 'cancel-dialog-open')
     if (findStopButton() || (dot && (dotTyping() || dotReplacingActivity()))) return finish('busy', 'model-generating')
     const composer = getComposer()
     if (!composer) return finish('no-composer', 'no-composer')
@@ -4179,7 +4250,8 @@
       typeof request.originalText !== 'string' || !request.originalText.trim() ||
       typeof request.token !== 'string' || !request.token || request.token.length > 160) return finish('invalid', 'invalid-request')
     if (location.pathname !== expectedPath) return finish('unavailable', 'conversation-changed')
-    if (focusEditing || state.programmatic || fileSend || state.awaitingReplySince || state.pendingQuestion || findStopButton()) return finish('busy', 'page-busy')
+    if (focusEditing || state.programmatic || fileSend || state.awaitingReplySince || state.pendingQuestion ||
+      (typeof focusCancelDialogBusy === 'function' && focusCancelDialogBusy()) || findStopButton()) return finish('busy', 'page-busy')
     const composer = getComposer()
     if (!composer) return finish('no-composer', 'no-composer')
     if (collapse(readComposer(composer)) || draftAttachmentEvidence(attachmentSnapshot()) || hasDraftImageAttachment() ||
@@ -5300,6 +5372,11 @@
       const stop = event.isTrusted ? findStopButton() : null
       if (stop && (target === stop || stop.contains(target))) {
         userStoppedAt = Date.now()
+        return
+      }
+      const cancelDialog = event.isTrusted && typeof focusCancelDialogParts === 'function' ? focusCancelDialogParts() : null
+      if (cancelDialog && (target === cancelDialog.dismissButton || cancelDialog.dismissButton.contains(target))) {
+        if (userStoppedAt >= state.awaitingReplySince) userStoppedAt = 0
         return
       }
       if (!PAGE.sendButtonSelectors.some((selector) => target.closest(selector))) return
@@ -7869,13 +7946,15 @@
       if (!composer) return 'no-composer'
       if (fileSend?.token === token && !fileSend.submitted && composerMatches(composer, '')) {
         if (fileSend.edited) return 'busy'
+        if (typeof focusCancelDialogBusy === 'function' && focusCancelDialogBusy()) return 'busy'
         state.programmatic = true
         const snapshot = attachmentSnapshot()
         if (fileSend.files.length && !snapshot.images && !snapshot.inputFiles && !snapshot.uploading && attachmentNameEvidence(snapshot.nameSources, fileSend.files, snapshot.cardTexts).every((name) => name.method === 'missing')) fileSend.selected = false
         if (!fileSend.selected) { fileSend.chooserControls = new WeakSet(); fileSend.chooserSteps = {}; fileSend.lastChooserClick = null }
         return fileSend.selected ? 'resume' : 'ok'
       }
-      if (state.programmatic || findStopButton() || collapse(readComposer(composer)) !== '' || draftAttachmentEvidence()) return 'busy'
+      if (state.programmatic || (typeof focusCancelDialogBusy === 'function' && focusCancelDialogBusy()) || findStopButton() ||
+        collapse(readComposer(composer)) !== '' || draftAttachmentEvidence()) return 'busy'
       if (!attachmentRoot()) return 'no-composer'
       const input = PAGE.fileLocalUploadSelector ? null : files.length ? findAttachmentInput(files) : null
       if (files.length && !input && !PAGE.fileLocalUploadSelector) {
@@ -7921,6 +8000,7 @@
       if (dot && (!dotThread() || dotSend || dotTyping() || dotReplacingActivity() || !dotSkillsReady(userSkills))) return 'busy'
       if (location.pathname !== expectedPath || typeof text !== 'string' || text.length > 22000 ||
         !Array.isArray(files) || files.length < 1 || files.length > 3 || state.pendingQuestion || focusGenerationState() !== 'idle' ||
+        (typeof focusCancelDialogBusy === 'function' && focusCancelDialogBusy()) ||
         focusEditing || focusModeChanging || nativeEditRetry || safetyLeak.busy) return 'busy'
       if (state.enabled && state.promptInjectionEnabled && !state.prefix) return 'busy'
       const result = this.beginFileSend(token, files)
@@ -8645,7 +8725,8 @@
       if (location.pathname !== expectedPath || typeof token !== 'string' || !token || token.length > 160) return { ok: false }
       const failure = focusSendFailureOf(), composer = getComposer()
       if (!failure || failure.data.id !== failureId || !failure.data.retryable || !composer) return { ok: false }
-      if (focusSendRetry || state.programmatic || fileSend || focusEditing || state.pendingQuestion || findStopButton() ||
+      if (focusSendRetry || state.programmatic || fileSend || focusEditing || state.pendingQuestion ||
+        (typeof focusCancelDialogBusy === 'function' && focusCancelDialogBusy()) || findStopButton() ||
         collapse(readComposer(composer)) || draftAttachmentEvidence() || hasDraftImageAttachment()) return { ok: false, outcome: 'busy' }
       const button = failure.button
       try { button.scrollIntoView({ block: 'nearest' }) } catch (_) { /* no synthetic fallback */ }
@@ -8691,6 +8772,7 @@
       const composer = getComposer()
       if (!composer) return 'unavailable'
       if (state.programmatic || state.taskActive || state.awaitingReplySince || state.pendingQuestion || focusEditing ||
+        (typeof focusCancelDialogBusy === 'function' && focusCancelDialogBusy()) ||
         fileSend || findStopButton() || collapse(readComposer(composer)) || draftAttachmentEvidence()) return 'busy'
       const failure = latestReplyError()
       const button = failure?.id === id ? replyRerunButton(failure.node) : null
@@ -8756,6 +8838,7 @@
       if (state.programmatic) return busy('programmatic-send')
       if (fileSend) return busy('file-send')
       if (state.pendingQuestion) return busy('awaiting-reply')
+      if (typeof focusCancelDialogBusy === 'function' && focusCancelDialogBusy()) return busy('cancel-dialog-open')
       // A human focus send has the same availability as the native composer. Other
       // callers (scheduled goals/dialogs) still respect the outstanding task wait.
       if (options?.fromFocus === true) {
@@ -8926,7 +9009,8 @@
       const composer = getComposer()
       const existingAiStudioMenu = rules.kind === 'aistudio' ? focusAiStudioModelMenu() : null
       if (location.pathname !== expectedPath || (!composer && !existingAiStudioMenu)) return result('unavailable', 'page-unavailable')
-      if (focusModeChanging || focusEditing || fileSend || state.programmatic || state.awaitingReplySince || state.pendingQuestion || findStopButton()) {
+      if (focusModeChanging || focusEditing || fileSend || state.programmatic || state.awaitingReplySince || state.pendingQuestion ||
+        (typeof focusCancelDialogBusy === 'function' && focusCancelDialogBusy()) || findStopButton()) {
         return { ...result('busy', 'page-busy'), diagnostic: { stage: 'prepare', target: 'trigger', detail: 'page-busy', stepCount: 0 } }
       }
       let geminiTaskMode = false
@@ -9485,7 +9569,8 @@
       if (typeof active !== 'boolean' || (choice && !active) || !(PAGE.focus?.composerModes || []).some(rule => rule.id === id)) return 'invalid'
       const composer = getComposer()
       if (location.pathname !== expectedPath || !composer) return 'unavailable'
-      if (focusModeChanging || focusEditing || fileSend || state.programmatic || state.awaitingReplySince !== 0 || state.pendingQuestion || findStopButton()) return 'busy'
+      if (focusModeChanging || focusEditing || fileSend || state.programmatic || state.awaitingReplySince !== 0 || state.pendingQuestion ||
+        (typeof focusCancelDialogBusy === 'function' && focusCancelDialogBusy()) || findStopButton()) return 'busy'
       const operation = { path: expectedPath, generation: state.taskPromptGeneration }
       const current = () => focusModeChanging === operation && location.pathname === operation.path &&
         state.taskPromptGeneration === operation.generation
@@ -9813,6 +9898,7 @@
     /** Measure only the current page's native Stop for a trusted main-process click. */
     prepareFocusStop(expectedPath) {
       if (location.pathname !== expectedPath) return { outcome: 'unavailable' }
+      if (typeof focusCancelDialogParts === 'function' && focusCancelDialogParts()) return { outcome: 'confirm-required' }
       if (focusGenerationState() === 'idle') return { outcome: 'ok' }
       const button = findStopButton()
       if (!button || !isVisibleElement(button) || controlDisabled(button)) return { outcome: 'unavailable' }
@@ -9827,9 +9913,87 @@
       const end = Date.now() + 5000
       const current = () => location.pathname === expectedPath && state.taskPromptGeneration === generation
       while (current() && focusGenerationState() !== 'idle' && Date.now() < end) {
+        if (typeof focusCancelDialogParts === 'function' && focusCancelDialogParts()) return 'confirm-required'
         await new Promise(resolve => setTimeout(resolve, 100))
       }
-      return !current() ? 'cancelled' : focusGenerationState() === 'idle' ? 'ok' : 'unknown'
+      if (!current()) return 'cancelled'
+      if (typeof focusCancelDialogParts === 'function' && focusCancelDialogParts()) return 'confirm-required'
+      return focusGenerationState() === 'idle' ? 'ok' : 'unknown'
+    },
+    /** Measure one button inside the active Gemini cancel confirmation dialog for a trusted click. */
+    prepareFocusCancelDialog(expectedPath, dialogId, choice) {
+      if (location.pathname !== expectedPath || typeof dialogId !== 'string' || !dialogId ||
+        !['dismiss', 'confirm'].includes(choice)) return { outcome: 'unavailable' }
+      if (focusCancelDialogPending && Date.now() - focusCancelDialogPending.startedAt > 15000) {
+        releaseFocusCancelDialog(focusCancelDialogPending)
+      }
+      if (focusCancelDialogPending || state.programmatic || focusEditing || focusModeChanging || fileSend) return { outcome: 'busy' }
+      const parts = focusCancelDialogParts()
+      if (!parts || parts.data.id !== dialogId) return { outcome: 'unavailable' }
+      const button = choice === 'confirm' ? parts.confirmButton : parts.dismissButton
+      if (!button || controlDisabled(button)) return { outcome: 'unavailable' }
+      try { button.scrollIntoView({ block: 'nearest' }) } catch (_) { /* measure its current position */ }
+      const rect = button.getBoundingClientRect()
+      const x = Math.round(rect.left + rect.width / 2), y = Math.round(rect.top + rect.height / 2)
+      const hit = typeof document.elementFromPoint === 'function' ? document.elementFromPoint(x, y) : button
+      if (!hit || (hit !== button && !button.contains(hit))) return { outcome: 'unavailable' }
+      const pending = {
+        path: expectedPath,
+        generation: state.taskPromptGeneration,
+        dialogId: parts.data.id,
+        choice,
+        startedAt: Date.now(),
+        received: false,
+        onClick: event => {
+          if (focusCancelDialogPending === pending && event.isTrusted && (event.target === button || button.contains(event.target))) {
+            pending.received = true
+          }
+        }
+      }
+      focusCancelDialogPending = pending
+      document.addEventListener('click', pending.onClick, true)
+      return { outcome: 'ok', x, y, generation: pending.generation }
+    },
+    async finishFocusCancelDialog(expectedPath, generation, choice, dispatched = true) {
+      const pending = focusCancelDialogPending
+      if (!pending || pending.path !== expectedPath || pending.generation !== generation || pending.choice !== choice) return 'cancelled'
+      if (!dispatched) {
+        releaseFocusCancelDialog(pending)
+        return 'cancelled'
+      }
+      const current = () => focusCancelDialogPending === pending && location.pathname === expectedPath && state.taskPromptGeneration === generation
+      try {
+        const deadline = Date.now() + (choice === 'confirm' ? 8000 : 3000)
+        while (current() && Date.now() < deadline) {
+          const dialogOpen = !!focusCancelDialogParts()
+          if (choice === 'dismiss') {
+            if (!dialogOpen) {
+              if (userStoppedAt >= state.awaitingReplySince) userStoppedAt = 0
+              return 'ok'
+            }
+          } else if (!dialogOpen && focusGenerationState() === 'idle') {
+            userStoppedAt = Date.now()
+            if (state.awaitingReplySince !== 0 && !focusReviewToken) {
+              const latest = latestReplyNode(queryAllAssistant())
+              const latestKey = latest && isAssistantTurn(latest) ? turnKeyOf(latest) : null
+              const emptyReply = !latest || !isAssistantTurn(latest) ||
+                (state.lastCommandMessageId !== null && latestKey === state.lastCommandMessageId) ||
+                !collapse(readReplyText(latest) || '')
+              if (emptyReply) {
+                const messageId = lastAssistantId()
+                state.lastCommandMessageId = messageId
+                setReplyWaiting(0, 'user-stopped', messageId)
+                state.taskActive = false
+              }
+            }
+            return 'ok'
+          }
+          await new Promise(resolve => setTimeout(resolve, 100))
+        }
+        return !current() ? 'cancelled' : 'unknown'
+      } finally {
+        releaseFocusCancelDialog(pending)
+      }
     },
 
     /** Measure one collapsed settled thinking toggle so main can deliver a trusted native click. */
@@ -9837,6 +10001,7 @@
       const rules = PAGE.focus?.thinkingDisclosure
       if (!rules || location.pathname !== expectedPath) return { outcome: 'unavailable' }
       if (focusEditing || focusModeChanging || nativeEditRetry || safetyLeak.busy ||
+          (typeof focusCancelDialogBusy === 'function' && focusCancelDialogBusy()) ||
           focusGenerationState() !== 'idle' || findStopButton()) return { outcome: 'busy' }
       const pending = pendingNativeExpand
       let node = pending && pending.path === expectedPath && pending.node?.isConnected ? pending.node : null
@@ -9947,12 +10112,14 @@
     },
     rendererThrottleProbeState() {
       return { visibility: document.visibilityState, idle: !!getComposer() && !focusEditing && !focusModeChanging && !fileSend &&
+        !(typeof focusCancelDialogBusy === 'function' && focusCancelDialogBusy()) &&
         !state.programmatic && !state.awaitingReplySince && !state.pendingQuestion && focusGenerationState() === 'idle' }
     },
     canUnloadPage() {
       const composer = getComposer()
       const editor = PAGE.focus?.edit?.editorSelector ?? PAGE.nativeEdit?.editorSelector
       return !!composer && !focusEditing && !focusModeChanging && !fileSend && !safetyLeak.busy &&
+        !(typeof focusCancelDialogBusy === 'function' && focusCancelDialogBusy()) &&
         !state.taskActive && !state.programmatic && !state.awaitingReplySince && !state.pendingQuestion &&
         focusGenerationState() === 'idle' && !collapse(readComposer(composer)) && !draftAttachmentEvidence() &&
         !hasDraftImageAttachment() && !focusSendFailureOf() && !(editor && queryAll([editor]).some(isVisibleElement))
@@ -10124,8 +10291,10 @@
       const geminiProgress = progressRules ? [...progressByReply].flatMap(([sourceMessageId, { progress }]) =>
         progress.active ? [] : [{ sourceMessageId, progress }]) : undefined
       const historyDraft = !!rules.edit && queryAll([rules.edit.editorSelector]).some(isVisibleElement)
+      const cancelDialog = rules.cancelDialog && typeof focusCancelDialogParts === 'function' ? focusCancelDialogParts()?.data ?? null : null
       return { path: location.pathname, ready: !!composer, nativeDraft: historyDraft || (!!composer && collapse(readComposer(composer)) !== ''),
         waiting: state.awaitingReplySince !== 0 || state.programmatic, generating, reply, smartReplies, geminiProgress, aiStudioReasoning, composerModes, composerMode, modelSettings, modelSettingsReady, sendFailure,
+        ...(rules.cancelDialog ? { cancelDialog } : {}),
         ...(PAGE.replyError ? { replyError: focusReplyErrorOf() } : {}),
         replyRetry: PAGE.failedReplyRetry ? focusReplyRetryOf() : null }
     },
@@ -10239,6 +10408,7 @@
       if (options?.path !== undefined && options.path !== location.pathname) return blocked('conversation-changed')
       if (options?.reviewToken !== undefined && options.reviewToken !== focusReviewToken) return blocked('review-changed')
       if (options?.requireIdle && ((state.awaitingReplySince !== 0 && !state.replyActionDetected) || state.pendingQuestion)) return blocked('awaiting-reply')
+      if (typeof focusCancelDialogBusy === 'function' && focusCancelDialogBusy()) return blocked('cancel-dialog-open')
       if (findStopButton()) return blocked('model-generating', { stopButtonFound: true })
       if (hasDraftImageAttachment()) return blocked('image-draft')
       const attachments = attachmentSnapshot()

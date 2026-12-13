@@ -1,4 +1,4 @@
-.account-dialog__backdrop { position: fixed; z-index: 1310; inset: 0; background: rgb(15 21 34 / 48%); }
+.account-dialog__backdrop { position: fixed; z-index: 1310; inset: 0; background: var(--dialog-backdrop); }
 .account-dialog {
   position: fixed;
   z-index: 1311;

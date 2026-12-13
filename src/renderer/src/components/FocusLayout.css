@@ -1,6 +1,5 @@
 .focus-layout{--fl-muted:color-mix(in srgb,var(--fc-text) 72%,var(--fc-bg));min-width:0;margin:16px 0;color:var(--fc-text);font-size:14px;line-height:1.6}
-.focus-layout{--fl-success:#41863b;--fl-warning:#956512;--fl-accent-soft:color-mix(in srgb,var(--fc-accent) 14%,var(--fc-bg));--fl-success-soft:color-mix(in srgb,var(--fl-success) 14%,var(--fc-bg));--fl-warning-soft:color-mix(in srgb,var(--fl-warning) 14%,var(--fc-bg));--fl-danger-soft:color-mix(in srgb,var(--fc-danger) 14%,var(--fc-bg))}
-.focus-chat[data-theme=dark] .focus-layout{--fl-success:#83cb7b;--fl-warning:#e2b65b}
+.focus-layout{--fl-success:var(--ok);--fl-warning:var(--busy);--fl-accent-soft:color-mix(in srgb,var(--fc-accent) 14%,var(--fc-bg));--fl-success-soft:color-mix(in srgb,var(--fl-success) 14%,var(--fc-bg));--fl-warning-soft:color-mix(in srgb,var(--fl-warning) 14%,var(--fc-bg));--fl-danger-soft:color-mix(in srgb,var(--fc-danger) 14%,var(--fc-bg))}
 /* Rounded clipping belongs to the extracted card, not its scroll viewport:
    unframed rows can place small labels directly against the top/right edge. */
 .focus-layout__viewport{max-width:100%;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:thin;scrollbar-color:var(--fc-muted) transparent;border-radius:0}

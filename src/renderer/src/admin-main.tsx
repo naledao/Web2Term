@@ -1,6 +1,6 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { PALETTES, paletteTheme, type WindowAppearance } from '@shared/appearance'
+import { PALETTES, defaultPalette, paletteTheme, type WindowAppearance } from '@shared/appearance'
 import AdminApp from './components/admin/AdminApp'
 
 const container = document.getElementById('root')
@@ -18,5 +18,7 @@ function render(appearance: WindowAppearance): void {
 
 window.api.onAppearanceChanged(render)
 render({
-  palette: palette ?? (query.get('theme') === 'dark' ? 'orbit' : 'mist'), largeText: query.get('largeText') === 'true', reduceTransparency: query.get('reduceTransparency') === 'true'
+  palette: palette ?? defaultPalette(query.get('theme') === 'dark' ? 'dark' : 'light'),
+  largeText: query.get('largeText') === 'true',
+  reduceTransparency: query.get('reduceTransparency') === 'true'
 })

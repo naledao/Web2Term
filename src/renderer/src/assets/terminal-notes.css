@@ -6,25 +6,14 @@
 
 :is(.terminal-notes, .terminal-notes-account, .terminal-notes-menu) {
   --notes-surface: var(--bg-elevated);
-  --notes-paper: color-mix(in srgb, var(--bg-elevated) 87%, #fff);
-  --notes-quiet: color-mix(in srgb, var(--bg-elevated) 68%, var(--bg-chrome));
-  --notes-accent: color-mix(in srgb, var(--accent) 73%, #263468);
-  --notes-on-accent: #fff;
-  --notes-success: #277457;
-  --notes-warning: #825811;
-  --notes-danger: #a72a3d;
-  --notes-on-danger: #fff;
-}
-
-.workspace[data-theme='dark'] :is(.terminal-notes, .terminal-notes-account, .terminal-notes-menu) {
-  --notes-paper: color-mix(in srgb, var(--bg-elevated) 92%, #000);
-  --notes-quiet: color-mix(in srgb, var(--bg-elevated) 91%, #fff);
-  --notes-accent: color-mix(in srgb, var(--accent) 70%, #fff);
-  --notes-on-accent: #141827;
-  --notes-success: #80cba8;
-  --notes-warning: #e8bd72;
-  --notes-danger: #ffa0ab;
-  --notes-on-danger: #30151b;
+  --notes-paper: var(--bg);
+  --notes-quiet: var(--bg-chrome);
+  --notes-accent: var(--accent);
+  --notes-on-accent: var(--on-accent);
+  --notes-success: var(--ok);
+  --notes-warning: var(--busy);
+  --notes-danger: var(--danger);
+  --notes-on-danger: var(--on-accent);
 }
 
 .terminal-notes {

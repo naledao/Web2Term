@@ -358,6 +358,26 @@ export function validFocusReplyRetry(value: unknown): value is FocusReplyRetry {
   const retry = value as FocusReplyRetry
   return Number.isSafeInteger(retry.refusals) && retry.refusals > 0 && Number.isSafeInteger(retry.delayMs) && retry.delayMs >= 0
 }
+export type FocusCancelDialogChoice = 'dismiss' | 'confirm'
+export interface FocusCancelDialog {
+  id: string
+  title: string
+  description?: string
+  dismissLabel: string
+  confirmLabel: string
+}
+export function validFocusCancelDialogChoice(value: unknown): value is FocusCancelDialogChoice {
+  return value === 'dismiss' || value === 'confirm'
+}
+export function validFocusCancelDialog(value: unknown): value is FocusCancelDialog {
+  if (!value || typeof value !== 'object') return false
+  const dialog = value as FocusCancelDialog
+  return typeof dialog.id === 'string' && dialog.id.length > 0 && dialog.id.length <= 200 &&
+    typeof dialog.title === 'string' && dialog.title.trim().length > 0 && dialog.title.length <= 200 &&
+    (dialog.description === undefined || (typeof dialog.description === 'string' && dialog.description.length <= 500)) &&
+    typeof dialog.dismissLabel === 'string' && dialog.dismissLabel.trim().length > 0 && dialog.dismissLabel.length <= 80 &&
+    typeof dialog.confirmLabel === 'string' && dialog.confirmLabel.trim().length > 0 && dialog.confirmLabel.length <= 80
+}
 export type DotAvatarStatus = 'header-missing' | 'image-unavailable' | 'capture-failed' | 'invalid-image' | 'ready'
 
 export interface FocusPageSnapshot {
@@ -371,6 +391,7 @@ export interface FocusPageSnapshot {
   sendFailure?: FocusPageFailure | null
   replyError?: FocusPageFailure | null
   replyRetry?: FocusReplyRetry | null
+  cancelDialog?: FocusCancelDialog | null
   generating: 'active' | 'idle' | 'unknown'
   reply: { sourceMessageId: string; parts: FocusPart[]; answer: string } | null
   smartReplies?: { sourceMessageId: string; answer: string }[]
@@ -400,6 +421,7 @@ export interface FocusChatState extends FocusOwner {
   sendFailure?: FocusPageFailure | null
   replyError?: FocusPageFailure | null
   replyRetry?: FocusReplyRetry | null
+  cancelDialog?: FocusCancelDialog | null
   turns: FocusTurn[]
   executions: ExecutionRecord[]
   hiddenMessageIds?: string[]
@@ -442,6 +464,7 @@ export function focusDelivery(record: ExecutionRecord, delivery?: FocusDelivery)
       record.deliveryStatus === 'pending' || record.deliveryStatus === 'uploading' ? 'pending' : undefined
 }
 export type FocusSendOutcome = 'ok' | 'queued' | 'busy' | 'stuck' | 'no-composer' | 'insert-failed' | 'unavailable' | 'invalid' | 'upload-failed' | 'attachment-approval-required' | 'unsupported-file-type' | 'unknown' | 'cancelled' | 'helper-not-ready'
+export type FocusStopOutcome = FocusSendOutcome | 'confirm-required'
 export interface FocusOutboundQueueItem {
   id: string
   kind: 'user' | 'tool-result' | 'scheduled' | 'question' | 'recovery' | 'auxiliary'

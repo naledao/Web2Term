@@ -664,6 +664,7 @@ export default function App({ sessionId, windowVisible, sessionKind, project, po
     if (!monitorOpen) setMonitorHostId(null)
   }, [monitorOpen])
   const web2termActive = sessionKind === 'web2term' || terminal?.transport?.kind === 'web2term'
+  const terminalTargetReady = ssh !== null || web2termActive
   const canEditTerminalDirectory = !web2termActive || terminal?.alive || terminal?.transport?.needsDirectory
   const remoteTerminal = sshActive || web2termActive
   const execution = executionStatus(terminal, ssh, web2termActive, automation, interceptor)
@@ -1104,15 +1105,11 @@ export default function App({ sessionId, windowVisible, sessionKind, project, po
   }, [transcriptConversationId, transcriptScrollKey])
 
   useEffect(() => {
+    const off = window.api.onInterceptorEvent(() => void refreshConversationMessages())
     void refreshConversationMessages()
     // A late response must not render another conversation or restore against its heights.
-    return () => { conversationRequestRef.current++ }
+    return () => { conversationRequestRef.current++; off() }
   }, [refreshConversationMessages])
-
-  useEffect(
-    () => window.api.onInterceptorEvent(() => void refreshConversationMessages()),
-    [refreshConversationMessages]
-  )
   // Executions belong to whichever conversation is on screen.
   const refreshExecutions = useCallback(async (): Promise<void> => {
     const request = ++executionRequestRef.current
@@ -1129,19 +1126,18 @@ export default function App({ sessionId, windowVisible, sessionKind, project, po
   }, [conversationId])
 
   useEffect(() => {
+    const off = window.api.onExecutionChanged(records => {
+      // The event already contains this snapshot; do not query and transfer it a second time.
+      if (!conversationId) return
+      if (records.length === 0) { void refreshExecutions(); return }
+      if (records.every(record => record.conversationId === conversationId)) {
+        executionRequestRef.current++
+        setExecutions(records)
+      }
+    })
     void refreshExecutions()
-    return () => { executionRequestRef.current++ }
-  }, [refreshExecutions])
-
-  useEffect(() => window.api.onExecutionChanged(records => {
-    // The event already contains this snapshot; do not query and transfer it a second time.
-    if (!conversationId) return
-    if (records.length === 0) { void refreshExecutions(); return }
-    if (records.every(record => record.conversationId === conversationId)) {
-      executionRequestRef.current++
-      setExecutions(records)
-    }
-  }), [conversationId, refreshExecutions])
+    return () => { executionRequestRef.current++; off() }
+  }, [conversationId, refreshExecutions])
 
   // Mirror the real URL into the address bar, but never while it is being typed.
   useEffect(() => {
@@ -1465,6 +1461,7 @@ export default function App({ sessionId, windowVisible, sessionKind, project, po
   }, [])
 
   const submitCommand = useCallback(async (text: string): Promise<void> => {
+    if (!terminalTargetReady) return
     try {
       if (sshActive) {
         setSsh(await window.api.sendSshInput(text))
@@ -1474,7 +1471,7 @@ export default function App({ sessionId, windowVisible, sessionKind, project, po
     } catch {
       /* ignore */
     }
-  }, [sshActive])
+  }, [sshActive, terminalTargetReady])
 
   const connectSsh = useCallback(async (draft: SshHostDraft): Promise<void> => {
     setTerminalActionError('')
@@ -1959,25 +1956,8 @@ export default function App({ sessionId, windowVisible, sessionKind, project, po
   }, [])
 
   // Main resolves both machine and live cwd; never restore a stale pull over a newer push.
-  useEffect(() => {
-    let cancelled = false
-    let receivedPush = false
-
-    void window.api.getTerminalNotes().then((value) => {
-      if (!cancelled && !receivedPush) applyNotes(value)
-    }).catch(() => {
-      if (!cancelled && !receivedPush) setNotesError('读取说明失败，请重新打开当前会话。')
-    })
-
-    const unsubscribe = window.api.onTerminalNotesChanged((value) => {
-      receivedPush = true
-      applyNotes(value)
-    })
-    return () => {
-      cancelled = true
-      unsubscribe()
-    }
-  }, [applyNotes])
+  useEffect(() => subscribeWithSnapshot(window.api.getTerminalNotes, window.api.onTerminalNotesChanged, applyNotes,
+    () => setNotesError('读取说明失败，请重新打开当前会话。')), [applyNotes])
 
   useEffect(() => window.api.onTerminalNotesAccountChanged(() => {
     setNotesAccountDialog(null)
@@ -2112,7 +2092,7 @@ export default function App({ sessionId, windowVisible, sessionKind, project, po
     setNotesError('')
     setNotesAccountDialog({ mode, source: notes, draft: notesDraft })
   }
-  const notesDialogContainer = appContainer?.closest<HTMLElement>('.workspace') ?? appContainer
+  const workspaceDialogContainer = appContainer?.closest<HTMLElement>('.workspace') ?? appContainer
   const notesDialogTargetMatches = Boolean(notes && notesAccountDialog &&
     terminalNotesOwnerKey(notes) === terminalNotesOwnerKey(notesAccountDialog.source) &&
     notes.text === notesAccountDialog.source.text && notesDraft === notesAccountDialog.draft &&
@@ -2469,7 +2449,7 @@ export default function App({ sessionId, windowVisible, sessionKind, project, po
               visible={isFocusView && chatSurfaceVisible && !offlineConversation}
               messages={offlineConversation || transcriptConversationId === conversationId ? conversationMessages : EMPTY_MESSAGES}
               messagesReady={!!(offlineConversation || transcriptConversationId === conversationId) && conversationMessagesReady}
-              dialogContainer={appContainer?.closest<HTMLElement>('.workspace') ?? appContainer}
+              dialogContainer={workspaceDialogContainer}
               needsAnswer={!!pendingQuestion}
               taskRunning={taskRunning}
               projectRulesLinked={Boolean(notes?.accountNoteId)}
@@ -2919,13 +2899,13 @@ export default function App({ sessionId, windowVisible, sessionKind, project, po
           onUnlink={() => void unlinkNotes()}
           onRefresh={review => { if (review) openNotesAccount('refresh'); else void refreshNotesFromAccount() }}
         />
-        {notesAccountDialog && notesDialogContainer ? <AccountTerminalNotesDialog
+        {notesAccountDialog && workspaceDialogContainer ? <AccountTerminalNotesDialog
           mode={notesAccountDialog.mode}
           source={notesAccountDialog.source}
           projectName={notesAccountDialog.source.projectId === project?.id ? project?.name : undefined}
           draft={notesAccountDialog.draft}
           current={notesDialogTargetMatches}
-          container={notesDialogContainer}
+          container={workspaceDialogContainer}
           trigger={notesAccountTrigger}
           onClose={() => setNotesAccountDialog(null)}
           onUploaded={() => { setNotesAccountDialog(null); setNotesNotice('已上传并关联到账号。') }}
@@ -3378,7 +3358,7 @@ ${record.command}`
                   : '还没有输出。在下面直接输入命令，或让模型在这里执行。'}
             />
 
-            <TerminalCommandInput
+            {(ssh || web2termActive) && <TerminalCommandInput
               history={commandHistory}
               historyLines={commandHistoryLines}
               remote={remoteTerminal}
@@ -3396,7 +3376,7 @@ ${record.command}`
               disabled={web2termActive ? !terminal?.alive : sshActive ? ssh?.status !== 'connected' : false}
               onSubmit={text => void submitCommand(text)}
               onInterrupt={() => void interruptTerminal()}
-            />
+            />}
           </>
       </section>
       </aside>
@@ -3442,7 +3422,7 @@ ${record.command}`
             if (questionBusy) { details.cancel(); return }
             setQuestionMinimized(true)
           }}>
-            <Dialog.Portal container={questionFloats ? appContainer.closest<HTMLElement>('.workspace') ?? appContainer : appContainer}>
+            <Dialog.Portal container={questionFloats ? workspaceDialogContainer : appContainer}>
               <Dialog.Popup
                 className={'modal modal--question' + (questionFloats ? ' modal--question-centered' : '')}
                 aria-label="需要你的回答"
@@ -3784,7 +3764,7 @@ ${record.command}`
       ) : null}
       {commandPreview !== null ? (
         <Dialog.Root open modal onOpenChange={(open) => { if (!open) setCommandPreview(null) }}>
-          <Dialog.Portal>
+          <Dialog.Portal container={workspaceDialogContainer}>
             <Dialog.Backdrop className="command-viewer__backdrop" />
             <Dialog.Popup className="command-viewer" data-theme={theme} aria-label="完整指令">
               <Suspense fallback={
@@ -3807,7 +3787,8 @@ ${record.command}`
           </Dialog.Portal>
         </Dialog.Root>
       ) : null}
-      {imagePreview ? <ImagePreviewDialog source={imagePreview.source} name={imagePreview.name} onClose={() => setImagePreview(null)} /> : null}
+      {imagePreview && workspaceDialogContainer ? <ImagePreviewDialog container={workspaceDialogContainer}
+        source={imagePreview.source} name={imagePreview.name} onClose={() => setImagePreview(null)} /> : null}
     </div>
   )
 }

@@ -1608,3 +1608,229 @@ test('Claude focus snapshot captures live morphing thinking titles and deduplica
   assert.ok(settled.reply.parts[0].text.includes('Second detailed paragraph'))
   assert.equal(settled.reply.answer, '正式回答内容')
 })
+
+test('GEMINI_PAGE cancelDialog keeps underlying composer visible despite Angular CDK aria-hidden and blocks sends', async () => {
+  const matchPart = (el, part) => {
+    const tag = part.match(/^[a-zA-Z0-9-]+/)?.[0]
+    if (tag && el.tagName !== tag.toUpperCase()) return false
+    for (const m of part.matchAll(/\.([a-zA-Z0-9_-]+)/g)) {
+      if (!el.classes.includes(m[1])) return false
+    }
+    for (const m of part.matchAll(/\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]/g)) {
+      if (!el.hasAttribute(m[1])) return false
+      if (m[2] !== undefined && el.getAttribute(m[1]) !== m[2]) return false
+    }
+    return true
+  }
+  const createEl = (tag, attrs = {}, children = [], opts = {}) => {
+    const { classes = String(attrs.class || '').split(/\s+/).filter(Boolean), rects = true, text = '' } = opts
+    const el = {
+      tagName: tag.toUpperCase(),
+      id: attrs.id || '',
+      attrs: { ...attrs },
+      classes,
+      isConnected: true,
+      parentElement: null,
+      children: [],
+      innerText: text,
+      textContent: text,
+      hasAttribute: name => name in el.attrs && el.attrs[name] !== false && el.attrs[name] !== undefined,
+      getAttribute: name => el.hasAttribute(name) ? String(el.attrs[name]) : null,
+      getClientRects: () => rects ? [{ left: 0, top: 0, width: 120, height: 32 }] : [],
+      getBoundingClientRect: () => ({ left: 100, top: 200, width: 80, height: 36 }),
+      scrollIntoView() {},
+      contains(target) {
+        if (!target) return false
+        for (let cur = target; cur; cur = cur.parentElement) if (cur === el) return true
+        return false
+      },
+      matches: selector => selector.split(',').some(part => matchPart(el, part.trim())),
+      closest(selector) {
+        for (let cur = el; cur; cur = cur.parentElement) if (cur.matches(selector)) return cur
+        return null
+      },
+      querySelectorAll(selector) {
+        const found = []
+        const walk = node => {
+          for (const child of node.children) {
+            if (child.matches(selector)) found.push(child)
+            walk(child)
+          }
+        }
+        walk(el)
+        return found
+      }
+    }
+    for (const child of children) {
+      child.parentElement = el
+      el.children.push(child)
+    }
+    return el
+  }
+
+  const f = fixture()
+  const composerEl = createEl('div', { class: 'ql-editor', contenteditable: 'true' })
+  const stopBtn = createEl('button', { 'aria-label': '停止回答' })
+  const nestedIcon = createEl('svg', { 'aria-hidden': 'true' })
+  const hiddenDiv = createEl('div', { hidden: '' })
+  const orchestrator = createEl('chat-app-orchestrator', { 'aria-hidden': 'true' }, [composerEl, stopBtn, nestedIcon, hiddenDiv])
+
+  const dismissBtn = createEl('button', { 'data-test-id': 'close-button', type: 'button' }, [], { text: '不要' })
+  const confirmBtn = createEl('button', { 'data-test-id': 'confirm-cancel-button', type: 'button' }, [], { text: '是，取消' })
+  const titleEl = createEl('div', { 'mat-dialog-title': '', class: 'mat-mdc-dialog-title' }, [], { text: '要取消生成回答吗？' })
+  const descEl = createEl('mat-dialog-content', { class: 'mat-mdc-dialog-content' }, [], {
+    text: '如需提出新问题，你可以等待当前回答被取消，或发起新对话。'
+  })
+  // Measured by probe log: <response-generation-cancel-dialog> has 0 client rects while mat-dialog-container has visible rects.
+  const hostEl = createEl('response-generation-cancel-dialog', {}, [titleEl, descEl, dismissBtn, confirmBtn], { rects: false })
+  const dialogContainer = createEl('mat-dialog-container', { id: 'mat-mdc-dialog-0', role: 'dialog' }, [hostEl])
+  const overlayContainer = createEl('div', { class: 'cdk-overlay-container' }, [dialogContainer])
+  const body = createEl('body', {}, [orchestrator, overlayContainer])
+  const doc = {
+    body,
+    elementFromPoint: () => dialogContainer,
+    querySelectorAll: sel => body.querySelectorAll(sel),
+    addEventListener() {},
+    removeEventListener() {}
+  }
+
+  Object.assign(f.context, {
+    PAGE: GEMINI_PAGE,
+    document: doc,
+    onDotSurface: () => false,
+    location: { pathname: '/app/8e3f78518bfd9e97', href: 'https://gemini.google.com/app/8e3f78518bfd9e97' },
+    getComputedStyle: () => ({ visibility: 'visible' }),
+    queryAll: selectors => selectors.flatMap(sel => body.querySelectorAll(sel)),
+    focusCancelDialogPending: null,
+    getComposer: () => f.context.isVisibleElement(composerEl) ? composerEl : null,
+    readComposer: () => '',
+    findStopButton: () => f.context.isVisibleElement(stopBtn) ? stopBtn : null,
+    collapse: text => String(text).replace(/\s+/g, ' ').trim(),
+    userStoppedAt: 0,
+    focusReviewToken: null,
+    report: item => f.reports.push(item),
+    composerToolbarControls: () => [],
+    focusReplyErrorOf: () => null,
+    focusReplyRetryOf: () => null
+  })
+  f.context.focusCancelDialogParts = arrow('focusCancelDialogParts', f.context)
+  f.context.focusCancelDialogBusy = arrow('focusCancelDialogBusy', f.context)
+  f.context.isVisibleElement = arrow('isVisibleElement', f.context)
+  f.context.focusGenerationState = arrow('focusGenerationState', f.context)
+
+  assert.equal(f.context.isVisibleElement(composerEl), true)
+  assert.equal(f.context.isVisibleElement(stopBtn), true)
+  assert.equal(f.context.isVisibleElement(nestedIcon), false, 'nested aria-hidden inside orchestrator remains hidden')
+  assert.equal(f.context.isVisibleElement(hiddenDiv), false, 'hidden elements remain hidden')
+
+  const snap = f.snapshot()
+  assert.equal(snap.ready, true)
+  assert.equal(snap.generating, 'active')
+  assert.deepEqual(JSON.parse(JSON.stringify(snap.cancelDialog)), {
+    id: 'mat-mdc-dialog-0',
+    title: '要取消生成回答吗？',
+    description: '如需提出新问题，你可以等待当前回答被取消，或发起新对话。',
+    dismissLabel: '不要',
+    confirmLabel: '是，取消'
+  })
+
+  assert.equal(await f.send('新消息', '/app/8e3f78518bfd9e97', { fromFocus: true }), 'busy')
+  assert.equal(await method('sendRaw', f.context)('继续', null, { path: '/app/8e3f78518bfd9e97' }), 'busy')
+
+  dialogContainer.isConnected = false
+  hostEl.isConnected = false
+  assert.equal(f.context.isVisibleElement(composerEl), false, 'body host aria-hidden hides composer once dialog closes')
+})
+
+test('prepareFocusCancelDialog and finishFocusCancelDialog handle dismiss and confirm cancellation cleanly', async () => {
+  for (const mode of ['dismiss', 'confirm-empty', 'confirm-partial']) {
+    let dialogOpen = true
+    let generating = 'active'
+    let now = 1000
+    const dismissButton = {
+      scrollIntoView() {},
+      contains: node => node === dismissButton,
+      getBoundingClientRect: () => ({ left: 100, top: 200, width: 60, height: 32 })
+    }
+    const confirmButton = {
+      scrollIntoView() {},
+      contains: node => node === confirmButton,
+      getBoundingClientRect: () => ({ left: 180, top: 200, width: 80, height: 32 })
+    }
+    const parts = {
+      dismissButton,
+      confirmButton,
+      data: { id: 'mat-mdc-dialog-0', title: '要取消生成回答吗？', dismissLabel: '不要', confirmLabel: '是，取消' }
+    }
+    const latestReply = mode === 'confirm-partial'
+      ? { id: 'reply-partial', body: '已经输出了一部分内容' }
+      : { id: 'reply-empty', body: '' }
+
+    let ticks = 0
+    const listeners = new Map()
+    const ctx = createContext({
+      Date: { now: () => now },
+      Promise,
+      location: { pathname: '/app/8e3f78518bfd9e97' },
+      state: { taskPromptGeneration: 7, awaitingReplySince: 100, taskActive: true, lastCommandMessageId: 'prev-1', programmatic: false },
+      focusEditing: null,
+      focusModeChanging: null,
+      fileSend: null,
+      focusCancelDialogPending: null,
+      focusReviewToken: null,
+      userStoppedAt: 200,
+      controlDisabled: () => false,
+      focusCancelDialogParts: () => dialogOpen ? parts : null,
+      focusGenerationState: () => generating,
+      queryAllAssistant: () => [latestReply],
+      latestReplyNode: nodes => nodes.at(-1),
+      isAssistantTurn: () => true,
+      turnKeyOf: node => node.id,
+      readReplyText: node => node.body,
+      collapse: text => String(text).replace(/\s+/g, ' ').trim(),
+      lastAssistantId: () => latestReply.id,
+      setReplyWaiting(since) { ctx.state.awaitingReplySince = since },
+      document: {
+        elementFromPoint: () => mode === 'dismiss' ? dismissButton : confirmButton,
+        addEventListener: (type, fn) => listeners.set(type, fn),
+        removeEventListener: (type, fn) => { if (listeners.get(type) === fn) listeners.delete(type) }
+      },
+      setTimeout(callback) {
+        ticks++
+        now += 400
+        if (mode === 'dismiss') {
+          if (ticks >= 2) dialogOpen = false
+        } else {
+          // Confirm closes the modal immediately while Stop stays disabled until cancel settles.
+          if (ticks >= 1) dialogOpen = false
+          if (ticks >= 4) generating = 'idle'
+        }
+        callback()
+      }
+    })
+    ctx.releaseFocusCancelDialog = arrow('releaseFocusCancelDialog', ctx)
+
+    const choice = mode === 'dismiss' ? 'dismiss' : 'confirm'
+    const point = method('prepareFocusCancelDialog', ctx)('/app/8e3f78518bfd9e97', 'mat-mdc-dialog-0', choice)
+    assert.equal(point.outcome, 'ok', mode)
+    assert.deepEqual([point.x, point.y, point.generation], mode === 'dismiss' ? [130, 216, 7] : [220, 216, 7])
+
+    const outcome = await method('finishFocusCancelDialog', ctx)('/app/8e3f78518bfd9e97', 7, choice, true)
+    assert.equal(outcome, 'ok', mode)
+    assert.equal(ctx.focusCancelDialogPending, null, mode)
+    assert.equal(listeners.size, 0, mode)
+    if (mode === 'dismiss') {
+      assert.equal(ctx.userStoppedAt, 0, 'dismissing clears stopped timestamp so auto recovery remains active')
+      assert.equal(ctx.state.awaitingReplySince, 100)
+      assert.equal(ctx.state.taskActive, true)
+    } else if (mode === 'confirm-empty') {
+      assert.ok(ctx.userStoppedAt > 0)
+      assert.equal(ctx.state.awaitingReplySince, 0)
+      assert.equal(ctx.state.taskActive, false)
+      assert.equal(ctx.state.lastCommandMessageId, 'reply-empty')
+    } else {
+      assert.ok(ctx.userStoppedAt > 0)
+      assert.equal(ctx.state.awaitingReplySince, 100, 'non-empty partial reply still settles normally')
+    }
+  }
+})

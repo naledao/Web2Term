@@ -452,6 +452,17 @@ export interface FocusPageRules {
     busyStates: string[]
     doneStates: string[]
   }
+  /** Confirmation modal shown before cancelling an active response (Gemini task mode). */
+  cancelDialog?: {
+    containerSelector: string
+    hostSelector: string
+    titleSelector: string
+    descriptionSelector: string
+    dismissSelector: string
+    confirmSelector: string
+    /** Body-level sibling wrapper whose aria-hidden="true" hides underlying chrome only while open. */
+    overlayContainerSelector?: string
+  }
 }
 
 /**
@@ -1463,6 +1474,18 @@ export const GEMINI_PAGE: PageAdapter = {
     // before the answer and remains in the same response when collapsed.
     geminiProgress: { responseScope: '.response-content', panel: 'spark-thinking-steps',
       header: '.thinking-header', step: '.steps-list > .step-row > .step-text' },
+    // User probe 2026-12-13, lines 70-77: <response-generation-cancel-dialog> has zero client rects,
+    // so its enclosing mat-dialog-container[role="dialog"] holds the visible bounds while Angular
+    // CDK marks <chat-app-orchestrator> under document.body with aria-hidden="true".
+    cancelDialog: {
+      containerSelector: 'mat-dialog-container[role="dialog"]',
+      hostSelector: 'response-generation-cancel-dialog',
+      titleSelector: '[mat-dialog-title], .mat-mdc-dialog-title',
+      descriptionSelector: 'mat-dialog-content, .mat-mdc-dialog-content',
+      dismissSelector: 'button[data-test-id="close-button"], button[data-testid="close-button"]',
+      confirmSelector: 'button[data-test-id="confirm-cancel-button"], button[data-testid="confirm-cancel-button"]',
+      overlayContainerSelector: '.cdk-overlay-container'
+    },
     composerModeChoice: {
       pathPattern: '^/app/?$', conversationPathPattern: '^/app/[0-9a-fA-F]{16}/?$',
       taskStatusLabels: ['完成', '已完成', '任务已完成', '任務已完成', 'Done', 'Completed', 'Task completed', 'Mark as done']

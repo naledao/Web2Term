@@ -1,8 +1,8 @@
 .terminal-actions__trigger {
-  --terminal-trigger-bg: #edf4fc;
-  --terminal-trigger-border: #c3d5ed;
-  --terminal-trigger-text: #25466c;
-  --terminal-trigger-chevron: #5d7da7;
+  --terminal-trigger-bg: var(--bg-elevated);
+  --terminal-trigger-border: var(--border);
+  --terminal-trigger-text: var(--text);
+  --terminal-trigger-chevron: var(--text-muted);
   display: inline-flex;
   flex: none;
   align-self: center;
@@ -42,13 +42,6 @@
 
 .terminal-actions__trigger[data-popup-open] .terminal-actions__trigger-chevron {
   transform: rotate(180deg);
-}
-
-.workspace[data-theme='dark'] .terminal-actions__trigger {
-  --terminal-trigger-bg: #1b2d45;
-  --terminal-trigger-border: #3d5a7e;
-  --terminal-trigger-text: #d5e4f9;
-  --terminal-trigger-chevron: #a0bcdf;
 }
 
 .terminal-actions__trigger:focus-visible,

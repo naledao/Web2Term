@@ -1,24 +1,23 @@
-.preferences-backdrop { position: fixed; z-index: 1300; inset: 0; background: rgb(15 21 34 / 46%); }
+.preferences-backdrop { position: fixed; z-index: 1300; inset: 0; background: var(--dialog-backdrop); }
 
 .preferences-dialog {
-  --preferences-panel: #fff;
-  --preferences-rail: #f4f7fc;
-  --preferences-surface: #f0f4fa;
-  --preferences-hover: #e9eff8;
-  --preferences-line: #d8e0ec;
-  --preferences-divider: #e4e9f1;
-  --preferences-control: #7e8ca3;
-  --preferences-text: #18253b;
-  --preferences-secondary: #52617a;
-  --preferences-accent: #245bc5;
-  --preferences-accent-fill: #e4edff;
-  --preferences-on-accent: #fff;
-  --preferences-ok: #206647;
-  --preferences-warning: #775006;
-  --preferences-warning-bg: #fff4d9;
-  --preferences-danger: #ac292c;
-  --preferences-danger-bg: #fff0ee;
-  --preferences-shadow: 0 22px 60px rgb(29 51 87 / 16%);
+  --preferences-panel: var(--bg);
+  --preferences-rail: var(--bg-chrome);
+  --preferences-surface: var(--bg-elevated);
+  --preferences-hover: var(--bg-hover);
+  --preferences-line: var(--border);
+  --preferences-divider: var(--border);
+  --preferences-control: var(--border-strong);
+  --preferences-text: var(--text);
+  --preferences-secondary: var(--text-muted);
+  --preferences-accent: var(--accent);
+  --preferences-accent-fill: var(--accent-soft);
+  --preferences-on-accent: var(--on-accent);
+  --preferences-ok: var(--ok);
+  --preferences-warning: var(--busy);
+  --preferences-warning-bg: var(--busy-soft);
+  --preferences-danger: var(--danger);
+  --preferences-danger-bg: var(--danger-soft);
   position: fixed;
   z-index: 1301;
   top: 50%;
@@ -31,34 +30,11 @@
   min-height: 0;
   box-sizing: border-box;
   overflow: hidden;
-  border-radius: 14px;
+  border-radius: 18px;
   background: var(--preferences-panel);
-  box-shadow: var(--preferences-shadow);
+  box-shadow: 0 22px 60px color-mix(in srgb, var(--dialog-shadow) 70%, transparent);
   color: var(--preferences-text);
-  color-scheme: light;
   font: 14px/1.5 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', system-ui, sans-serif;
-}
-
-.workspace[data-theme='dark'] .preferences-dialog {
-  --preferences-panel: #182231;
-  --preferences-rail: #141e2c;
-  --preferences-surface: #202d40;
-  --preferences-hover: #25344a;
-  --preferences-line: #39485e;
-  --preferences-divider: #2c3a4e;
-  --preferences-control: #72839e;
-  --preferences-text: #eef3fc;
-  --preferences-secondary: #aebbd1;
-  --preferences-accent: #a5c3ff;
-  --preferences-accent-fill: #233959;
-  --preferences-on-accent: #12223b;
-  --preferences-ok: #95e0ba;
-  --preferences-warning: #f9d792;
-  --preferences-warning-bg: #3d301e;
-  --preferences-danger: #ffb4b2;
-  --preferences-danger-bg: #452a31;
-  --preferences-shadow: 0 24px 65px rgb(0 0 0 / 34%);
-  color-scheme: dark;
 }
 
 .preferences-icon {

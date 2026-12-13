@@ -60,9 +60,9 @@
 }
 
 .app-popover .confirm-popover__actions > button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
-.app-popover .confirm-popover__actions > .confirm-popover__confirm { border-color: var(--accent); background: var(--accent); color: #fff; }
+.app-popover .confirm-popover__actions > .confirm-popover__confirm { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
 .app-popover .confirm-popover__actions > .confirm-popover__confirm[data-danger='true'] { border-color: var(--danger); background: var(--danger); }
-.app-popover .confirm-popover__actions > .confirm-popover__confirm:hover:not(:disabled) { border-color: var(--accent); background: var(--accent); color: #fff; filter: brightness(1.08); }
+.app-popover .confirm-popover__actions > .confirm-popover__confirm:hover:not(:disabled) { border-color: var(--accent); background: var(--accent); color: var(--on-accent); filter: brightness(1.08); }
 .app-popover .confirm-popover__actions > .confirm-popover__confirm[data-danger='true']:hover:not(:disabled) { border-color: var(--danger); background: var(--danger); }
 .app-popover .confirm-popover__actions > button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .app-popover .confirm-popover__actions > button:disabled { opacity: .55; cursor: default; }

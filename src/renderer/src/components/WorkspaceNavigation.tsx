@@ -106,7 +106,7 @@ export default function WorkspaceNavigation({ sessions, projects, activeId, cont
     {renaming === item.id ? <input className="workspace-navigation__rename" autoFocus value={draft} aria-label="工作区名称" maxLength={120}
       onFocus={event => event.currentTarget.select()} onChange={event => setDraft(event.target.value)} onBlur={() => void saveRename(item.id)}
       onKeyDown={event => {
-        if (event.nativeEvent.isComposing) return
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return
         if (event.key === 'Enter') { event.preventDefault(); void saveRename(item.id) }
         if (event.key === 'Escape') { saving.current = true; setRenaming(null) }
       }} /> : <>
@@ -159,7 +159,7 @@ export default function WorkspaceNavigation({ sessions, projects, activeId, cont
         <WorkspaceIcon name="Plus" />新建工作区
       </button>
       <label><WorkspaceIcon name="Search" /><input type="search" value={query} placeholder="搜索项目和工作区" aria-label="搜索项目和工作区"
-        onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (event.key === 'Escape' && !event.nativeEvent.isComposing) setQuery('') }} /></label>
+        onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (event.key === 'Escape' && !event.nativeEvent.isComposing && event.keyCode !== 229) setQuery('') }} /></label>
     </div>
     <div className="workspace-navigation__list">
       {term && !projectRows.length && !ungrouped.length && <p className="workbench-nav-empty" role="status">没有匹配的项目或工作区</p>}

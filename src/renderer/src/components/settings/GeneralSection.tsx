@@ -5,7 +5,7 @@ import type { AvatarEditorRef } from 'react-avatar-editor'
 import { CHAT_PLATFORMS } from '@shared/platforms'
 import { focusPlatformLabels } from '@shared/focus-chat'
 import type { AppSettingsPatch } from '@shared/types'
-import { defaultPalette } from '@shared/appearance'
+import { defaultPalette, resolvedPalette } from '@shared/appearance'
 import { PaletteChoices } from '../AppearancePicker'
 import SettingsIcon from './SettingsIcon'
 import SettingsRow, { SettingsGroup, settingsError, useSettingsActivity } from './SettingsRow'
@@ -72,7 +72,7 @@ export default function GeneralSection({ settings, save, report }: SectionProps)
   return <>
     <SettingsGroup title="外观">
       <SettingsRow title="界面主题" target="theme" status={status('theme')}>
-        <PaletteChoices value={appearance.palette === 'system' ? defaultPalette(view.theme) : appearance.palette}
+        <PaletteChoices value={resolvedPalette(appearance.palette, view.theme)}
           disabled={disabled} onChange={palette => void persist('theme', { appearance: { ...appearance, palette } })} />
       </SettingsRow>
       <SettingsRow title="跟随系统外观" htmlFor="workbench-system" description="浅色 Mist，深色 Orbit">

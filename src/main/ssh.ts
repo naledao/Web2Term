@@ -40,14 +40,15 @@ interface HostKeys {
 }
 
 /** Verify the SSH host key before completing a connection, storing first-trust fingerprints and blocking silent changes on automatic or restore connections. */
-export function verifySshHost(
+export async function verifySshHost(
   store: HostKeys,
   host: string,
   port: number,
   key: Buffer,
   automatic: boolean,
-  confirm: (message: string, detail: string) => boolean
-): void {
+  confirm: (message: string, fingerprints: { previous: string | null; current: string }) => Promise<boolean>,
+  signal: AbortSignal
+): Promise<void> {
   const destination = host.includes(':') ? `[${host}]:${port}` : `${host}:${port}`
   const setting = `ssh.hostKey.${JSON.stringify([host.toLowerCase(), port])}`
   const previous = store.getSetting(setting)
@@ -55,14 +56,12 @@ export function verifySshHost(
   if (previous === fingerprint) return
   const message = previous ? `SSH 主机 ${destination} 的身份已变化` : `首次核对 SSH 主机 ${destination}`
   if (automatic) throw new Error(`${message}。自动连接已暂停，请手动重连并核对指纹。`)
-  const detail = [
-    previous && `原指纹：${previous}`,
-    `当前指纹：${fingerprint}`,
-    '请通过独立的可信渠道与管理员核对。指纹不一致时请取消连接。'
-  ]
-    .filter(Boolean)
-    .join('\n\n')
-  if (!confirm(message, detail)) throw new Error(`${message}。未确认主机身份，已取消连接。`)
+  const accepted = await confirm(message, { previous, current: fingerprint })
+  if (!accepted || signal.aborted) throw new Error(`${message}。未确认主机身份，已取消连接。`)
+  // Another session may have pinned a different key while this prompt was open.
+  const latest = store.getSetting(setting)
+  if (latest === fingerprint) return
+  if (latest !== previous) throw new Error('已保存的 SSH 指纹发生变化，请重新连接并核对。')
   store.setSetting(setting, fingerprint)
 }
 
@@ -184,6 +183,7 @@ const EMPTY: SshState = {
  */
 export class SshManager {
   private client: Client | null = null
+  private connectionLifetime: AbortController | null = null
   /** Retained for manual retries until the pane is dismissed, including unsaved credentials. */
   private connectionTarget: SshTarget | null = null
   private stream: ClientChannel | null = null
@@ -220,7 +220,7 @@ export class SshManager {
     private readonly onChanged: (state: SshState) => void,
     private readonly onDownloadsChanged: (items: SshDownloadTask[]) => void,
     private readonly onUploadsChanged: (items: SshUploadTask[]) => void,
-    private readonly verifyHost?: (target: SshTarget, key: Buffer, automatic: boolean) => void
+    private readonly verifyHost?: (target: SshTarget, key: Buffer, automatic: boolean, signal: AbortSignal) => Promise<void>
   ) {}
 
   getState(): SshState {
@@ -405,9 +405,23 @@ export class SshManager {
 
     const client = new Client()
     this.client = client
+    const lifetime = new AbortController()
+    this.connectionLifetime = lifetime
+    // ssh2's built-in deadline also counts time spent reading the fingerprint.
+    // Bound network waits on both sides of the asynchronous user decision.
+    let handshake: NodeJS.Timeout | undefined
+    let ready = false
+    const armDeadline = (): void => {
+      handshake = setTimeout(() => {
+        if (this.client === client) this.fail('等待 SSH 握手超时。')
+      }, CONNECT_TIMEOUT_MS)
+    }
+    lifetime.signal.addEventListener('abort', () => clearTimeout(handshake), { once: true })
 
     client.on('ready', () => {
       if (this.client !== client) return
+      ready = true
+      clearTimeout(handshake)
       client.shell({ term: 'xterm-256color', cols: 120, rows: 32 }, (error, stream) => {
         if (this.client !== client) {
           try { stream?.close() } catch { /* already gone */ }
@@ -468,24 +482,35 @@ export class SshManager {
           return
         }
 
+        armDeadline()
         client.connect({
           host: target.host,
           port: target.port,
           username: target.username,
           password: target.password,
           sock,
-          readyTimeout: CONNECT_TIMEOUT_MS,
-          hostVerifier: (key: Buffer) => {
-            if (this.client !== client) return false
-            try {
-              if (!this.verifyHost) throw new Error('当前无法核对 SSH 主机身份。')
-              this.verifyHost(target, key, automatic || restoring)
-              return this.client === client
-            } catch (error) {
-              this.reconnectEnabled = false
-              verificationError = error instanceof Error ? error.message : String(error)
-              return false
-            }
+          readyTimeout: 0,
+          hostVerifier: (key: Buffer, verify: (trusted: boolean) => void): void => {
+            if (this.client !== client) { verify(false); return }
+            clearTimeout(handshake)
+            // ssh2 treats every non-undefined return as a synchronous answer.
+            // In particular, never return a Promise from hostVerifier.
+            void (async () => {
+              try {
+                if (!this.verifyHost) throw new Error('当前无法核对 SSH 主机身份。')
+                await this.verifyHost(target, key, automatic || restoring, lifetime.signal)
+              } catch (error) {
+                if (this.client === client) {
+                  this.reconnectEnabled = false
+                  verificationError = error instanceof Error ? error.message : String(error)
+                }
+                verify(false)
+                return
+              }
+              if (this.client !== client) { verify(false); return }
+              if (!ready) armDeadline()
+              verify(true)
+            })()
           }
         })
       } catch (error) {
@@ -1211,6 +1236,8 @@ export class SshManager {
     }
     const client = this.client
     this.client = null
+    this.connectionLifetime?.abort()
+    this.connectionLifetime = null
     for (const task of this.downloads.values()) {
       if (task.status === 'downloading') this.cancelDownload(task.id)
     }

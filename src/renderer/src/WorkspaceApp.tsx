@@ -21,7 +21,7 @@ import { useBackendAccount } from './components/account/useBackendAccount'
 import SettingsDialog from './components/settings/SettingsDialog'
 import type { SettingsSection } from './components/settings/SettingsRow'
 import { discardSessionFocusDrafts } from './focus-drafts'
-import { DEFAULT_APPEARANCE, defaultPalette } from '@shared/appearance'
+import { DEFAULT_APPEARANCE, resolvedPalette } from '@shared/appearance'
 import AppearancePicker from './components/AppearancePicker'
 import { subscribeWithSnapshot } from './subscribe-with-snapshot'
 import { readLayout, sessionLayoutKey, type WorkspaceLayout } from './workspace-layout'
@@ -122,7 +122,7 @@ export default function WorkspaceApp(): ReactElement {
   const theme = settings?.theme ?? 'light'
   useEffect(() => window.api.onTerminalNotesAccountChanged(clearImportedDrafts), [])
   const appearance = settings?.appearance ?? DEFAULT_APPEARANCE
-  const palette = appearance.palette === 'system' ? defaultPalette(theme) : appearance.palette
+  const palette = resolvedPalette(appearance.palette, theme)
   const [appearanceOpen, setAppearanceOpen] = useState<'layout' | 'palette' | null>(null)
   const [layouts, setLayouts] = useState<Record<string, WorkspaceLayout>>({})
   const layout = useMemo(() => workspace.sessionId ? layouts[workspace.sessionId] ?? readLayout(workspace.sessionId) : 'split',
@@ -276,7 +276,6 @@ export default function WorkspaceApp(): ReactElement {
 
 
   useEffect(() => {
-    let pushed = false
     const notice = (status: UpdateStatus): void => {
       setUpdateLive(status)
       if (status.phase === 'idle') setUpdateNotice(null)
@@ -285,9 +284,7 @@ export default function WorkspaceApp(): ReactElement {
       noticedVersion.current = status.version
       setUpdateNotice({ version: status.version })
     }
-    const off = window.api.onUpdateChanged(status => { pushed = true; notice(status) })
-    void window.api.getUpdateStatus().then(status => { if (!pushed) notice(status) })
-    return off
+    return subscribeWithSnapshot(window.api.getUpdateStatus, window.api.onUpdateChanged, notice)
   }, [])
 
   useEffect(() => {

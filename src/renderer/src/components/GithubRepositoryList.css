@@ -17,8 +17,8 @@
 .github-logout__description strong { color:var(--text);font-weight:500; }
 .github-logout__actions { display:flex;justify-content:flex-end;gap:8px; }
 .github-repositories-pane .github-logout__actions button { padding:6px 10px; }
-.github-repositories-pane .github-logout__confirm { border-color:var(--danger);background:var(--danger);color:#fff; }
-.github-repositories-pane .github-logout__confirm:hover:not(:disabled) { border-color:var(--danger);color:#fff;filter:brightness(1.08); }
+.github-repositories-pane .github-logout__confirm { border-color:var(--danger);background:var(--danger);color:var(--on-accent); }
+.github-repositories-pane .github-logout__confirm:hover:not(:disabled) { border-color:var(--danger);color:var(--on-accent);filter:brightness(1.08); }
 .workspace[data-theme='dark'] .github-logout__popup { box-shadow:0 8px 24px rgba(0,0,0,.4); }
 .github-repository-list__account-message { margin:0 16px 12px;padding:9px 10px;border:1px solid var(--border);border-radius:7px;font-size:11px;line-height:1.7;color:var(--text-muted);overflow-wrap:anywhere; }
 .github-repository-list__account-message[data-error=true] { color:var(--danger);border-color:var(--danger); }

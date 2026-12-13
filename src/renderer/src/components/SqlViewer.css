@@ -1,15 +1,15 @@
 .sql-viewer {
-  --sql-surface: #fff;
-  --sql-gutter: #f6f8fb;
-  --sql-border: #e6e9f0;
-  --sql-text: #1f2733;
-  --sql-muted: #55617a;
-  --sql-button: #fff;
-  --sql-hover: #edf3f8;
-  --sql-selection: #c7e9f2;
-  --sql-accent: #0086a1;
-  --sql-pressed: #e7f7fa;
-  --sql-pressed-text: #006c84;
+  --sql-surface: var(--bg);
+  --sql-gutter: var(--bg-chrome);
+  --sql-border: var(--border);
+  --sql-text: var(--text);
+  --sql-muted: var(--text-muted);
+  --sql-button: var(--bg-elevated);
+  --sql-hover: var(--bg-hover);
+  --sql-selection: var(--editor-selection);
+  --sql-accent: var(--accent);
+  --sql-pressed: var(--accent-soft);
+  --sql-pressed-text: var(--accent);
   margin: 12px 0;
   min-width: 0;
   overflow: hidden;
@@ -53,7 +53,7 @@
 }
 
 .sql-viewer__copy-error {
-  color: #c0392b;
+  color: var(--danger);
   font-size: 12px;
 }
 
@@ -166,23 +166,4 @@
   min-height: 26px;
   color: var(--sql-text);
   cursor: pointer;
-}
-
-.workspace[data-theme='dark'] .sql-viewer,
-.sql-viewer[data-theme='dark'] {
-  --sql-surface: #10151d;
-  --sql-gutter: #161d28;
-  --sql-border: #2a3444;
-  --sql-text: #e6ecf6;
-  --sql-muted: #a0afc5;
-  --sql-button: #1a2331;
-  --sql-hover: #243147;
-  --sql-selection: #244c63;
-  --sql-accent: #4fd1e8;
-  --sql-pressed: #143440;
-  --sql-pressed-text: #83deed;
-}
-
-.sql-viewer[data-theme='dark'] .sql-viewer__copy-error {
-  color: #ff9a9a;
 }

@@ -141,9 +141,9 @@ function sender() {
   const runtime = new Runtime()
   let capabilityReads = 0, toolReads = 0, outcome = 'ok', completion
   Object.assign(runtime, { ownsFocus: request => request.sessionId === owner.sessionId && request.conversationId === owner.conversationId,
-    activePlatformId: owner.platformId, focusSending: false,
+    activePlatformId: owner.platformId, focusSending: false, options: {},
     conversationReview: { protected: () => false, isFollowUp: () => false },
-    embeds: new Map(), aiOutboundQueue: { findByDedupeKey: () => null }, pendingFocusSends: new Map(),
+    embeds: new Map(), aiOutboundQueue: { findByDedupeKey: () => null, isBlocked: () => false }, pendingFocusSends: new Map(),
     withFocusSending: async work => work(), recordFocusQueueFailure() {},
     queueSend: request => {
       const item = { id: 'owned', owner: request.owner }
@@ -212,5 +212,108 @@ test('skills cannot be sent when terminal interception or prompt injection is di
     f.runtime.embed.getInterceptorStatus = () => status
     assert.equal(await f.runtime.sendFocusMessage({ ...owner, text: '建立计划', skills: ['scheduled_task'] }), 'unavailable')
     assert.equal(f.sent.length, 0)
+  }
+})
+
+test('review, follow-up and migration recheck ownership and protection after async preparation', async () => {
+  for (const skill of ['git_review', 'follow-up', 'project_rules']) {
+    for (const change of ['switched', 'busy']) {
+      const controller = new AbortController()
+      let finish, active = true, busy = false
+      const preparing = new Promise(resolve => { finish = resolve })
+      const Runtime = runtimeClass(['sendFocusMessage'], {
+        validFocusFiles: () => true, prepareProjectRules: () => preparing, focusOwnerKey: focus.focusOwnerKey
+      })
+      const runtime = Object.assign(new Runtime(), {
+        ownsFocus: () => active, reviewOwner: () => owner, reviewDirectory: () => '/project', projectRuleTarget: () => ({}),
+        runner: { hasInFlightWork: () => false }, embed: { getInterceptorStatus: () => ({ installed: true, enabled: true, promptInjectionEnabled: true }) },
+        conversationReview: { protected: () => busy, isFollowUp: () => skill === 'follow-up', prepare: () => preparing },
+        queueSend: () => assert.fail('an obsolete or conflicting request must not enter the queue')
+      })
+      const outcome = runtime.sendFocusMessage({ ...owner, text: '检查项目', skills: skill === 'follow-up' ? [] : [skill] })
+      active = change !== 'switched'
+      busy = change === 'busy'
+      finish({ controller, owner })
+      assert.equal(await outcome, active ? 'busy' : 'cancelled')
+      assert.equal(controller.signal.aborted, true)
+    }
+  }
+})
+
+test('queued skills block same-owner duplicates without blocking ordinary messages, other owners, or post-cleanup sends', async () => {
+  const ownerB = { ...owner, conversationId: 'other-chat' }
+  for (const skill of ['git_review', 'follow-up', 'project_rules']) {
+    const turns = [], queued = [], completions = new Map()
+    const Runtime = runtimeClass(['sendFocusMessage'], {
+      validFocusFiles: () => true, focusOwnerKey: focus.focusOwnerKey, writeFocusDiagnostic() {}, randomUUID: () => 'usage',
+      prepareProjectRules: async reqOwner => {
+        const turn = { owner: reqOwner, controller: new AbortController(), prompt: 'rules', phase: 'rules' }
+        turns.push(turn)
+        return turn
+      }
+    })
+    const runtime = Object.assign(new Runtime(), {
+      id: owner.sessionId,
+      ownsFocus: req => req.sessionId === owner.sessionId && req.platformId === owner.platformId,
+      reviewOwner: (platformId, conversationId) => ({ sessionId: owner.sessionId, platformId, conversationId }),
+      reviewDirectory: () => '/project',
+      projectRuleTarget: () => ({ projectId: 'p', directory: '/project', text: '', accountLinkKey: 'k' }),
+      runner: { hasInFlightWork: () => false },
+      embed: { getInterceptorStatus: () => ({ installed: true, enabled: true, promptInjectionEnabled: true }) },
+      conversationReview: {
+        protected: () => false,
+        isFollowUp: (_req, text) => skill === 'follow-up' && text === 'follow-up',
+        prepare: async reqOwner => {
+          const turn = { owner: reqOwner, controller: new AbortController(), prompt: 'review' }
+          turns.push(turn)
+          return turn
+        }
+      },
+      environment: {},
+      pendingFocusSends: new Map(),
+      recordFocusQueueFailure() {},
+      aiOutboundQueue: {
+        findByDedupeKey: key => queued.find(item => item.dedupeKey === key) ?? null,
+        isBlocked: () => false
+      },
+      queueSend: request => {
+        let finish
+        const completion = new Promise(resolve => { finish = resolve })
+        queued.push(request)
+        completions.set(request.sourceId, outcome => {
+          const index = queued.indexOf(request)
+          if (index >= 0) queued.splice(index, 1)
+          finish(outcome)
+        })
+        return { item: { id: request.sourceId, owner: request.owner }, completion }
+      }
+    })
+    const send = (reqOwner, text, skillIds, clientRequestId) =>
+      runtime.sendFocusMessage({ ...reqOwner, text, skills: skillIds, clientRequestId })
+    const firstSkills = skill === 'follow-up' ? [] : [skill]
+    const firstText = skill === 'follow-up' ? 'follow-up' : 'review'
+    assert.deepEqual(await Promise.all([
+      send(owner, firstText, firstSkills, 'first'),
+      send(owner, firstText, firstSkills, 'second')
+    ]), ['queued', 'busy'])
+    assert.equal(queued.length, 1)
+    assert.deepEqual(turns.map(turn => turn.controller.signal.aborted), [false, true])
+
+    assert.equal(await send(owner, firstText, firstSkills, 'first'), 'queued')
+    assert.equal(queued.length, 1)
+    assert.equal(turns[2].controller.signal.aborted, true)
+
+    assert.equal(await send(owner, '普通消息', [], 'ordinary'), 'queued')
+    assert.equal(await send(ownerB, firstText, firstSkills, 'other-owner'), 'queued')
+    assert.equal(queued.length, 3)
+
+    for (const resolve of [...completions.values()]) resolve('ok')
+    completions.clear()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(runtime.pendingFocusSends.size, 0)
+
+    assert.equal(await send(owner, firstText, firstSkills, 'after-cleanup'), 'queued')
+    assert.equal(queued.length, 1)
+    assert.equal(turns.at(-1).controller.signal.aborted, false)
   }
 })

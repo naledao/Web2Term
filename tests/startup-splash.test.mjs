@@ -41,7 +41,7 @@ test('desktop presence survives a cancelled quit and disconnects when windows fi
   let disconnected = 0
   const desktopPresence = { dispose() { disconnected++ } }
   const context = {
-    app, desktopPresence, quitting: false, portableImportBusy: true, scheduledTasks: null, runtimes: new Map(),
+    app, desktopPresence, quitting: false, portableImportBusy: true, adminWindow: null, quitAfterAdminClose: false, scheduledTasks: null, runtimes: new Map(),
     desktopCoordinator: inactiveService, desktopWindows: inactiveService, desktopObservations: inactiveService,
     windowsApps: inactiveService, windowsHelper: inactiveService, web2termConnection: null, windowsAgent: null,
     portableWorkspace: () => ({}), webContents: { getAllWebContents: () => [] }, portablePartitions: new Set(),
@@ -117,7 +117,7 @@ function fixture({ packaged = false, dark = false, savedTheme = 'light' } = {}) 
     workspacePath: () => '/profile', portableWorkspace: () => null,
     screen: { getPrimaryDisplay: () => ({ workAreaSize: { width: 1920, height: 1080 } }) },
     console: { info() {}, warn: (...args) => events.push(['warning', ...args]), error: (...args) => events.push(['error', ...args]) },
-    dialog: { showErrorBox: (...args) => events.push(['dialog', ...args]) },
+    appDialogs: { show: async (_owner, { message, detail }) => { events.push(['dialog', message, detail]); return 0 } },
     Date: { now: () => now }, APP_NAME: 'Web2Term',
     SPLASH_WIDTH: 380, SPLASH_HEIGHT: 264, SPLASH_FIRST_PAINT_MAX_MS: 3000,
     SPLASH_MIN_VISIBLE_MS: 3000, SPLASH_MAX_MS: 20000,

@@ -17,7 +17,7 @@ import type { ScheduledTasksState, ScheduledTaskDraft, ScheduledTaskAction } fro
 import type { AutonomousTaskState, TaskResumeRequest } from './autonomous-task'
 import type { TaskLease } from './autonomous-task'
 import type { TaskActivity, TaskObservationRequest, TaskArtifactRequest } from './task-presentation'
-import type { FocusOwner, FocusChatState, FocusChatUpdate, FocusHistoryCursor, FocusSelectionRequest, FocusSendRequest, FocusEditRequest, FocusSendOutcome, FocusAttachmentInfo, FocusComposerModeRequest, FocusModelSettingsRequest, FocusModelSettingsResult, GeminiComposerMode } from './focus-chat'
+import type { FocusOwner, FocusChatState, FocusChatUpdate, FocusHistoryCursor, FocusSelectionRequest, FocusSendRequest, FocusEditRequest, FocusSendOutcome, FocusStopOutcome, FocusCancelDialogChoice, FocusAttachmentInfo, FocusComposerModeRequest, FocusModelSettingsRequest, FocusModelSettingsResult, GeminiComposerMode } from './focus-chat'
 import type { CompactionAction, CompactionRequest, CompactionState } from './conversation-compaction'
 import type { AccountPlatformId, PlatformAccount } from './platform-accounts'
 import type { SelectionQuestionPlatform } from './deepseek-question'
@@ -100,6 +100,7 @@ export const IpcChannels = {
   focusChatSend: 'focus-chat:send',
   focusChatQueueResolve: 'focus-chat:queue-resolve',
   focusChatStopGeneration: 'focus-chat:stop-generation',
+  focusChatCancelDialog: 'focus-chat:cancel-dialog',
   focusChatRetrySend: 'focus-chat:retry-send',
   focusChatEdit: 'focus-chat:edit',
   focusChatUiAction: 'focus-chat:ui-action',
@@ -162,6 +163,7 @@ export const IpcChannels = {
   commandRecoveryRetry: 'interceptor:retry-command-recovery',
   interceptorEvent: 'interceptor:event',
   appearanceChanged: 'settings:appearance-changed',
+  adminConfirm: 'admin:confirm',
   settingsGet: 'settings:get',
   settingsUpdate: 'settings:update',
   qqMailGet: 'qq-mail:get',
@@ -2681,7 +2683,8 @@ export interface AppApi {
   readFocusExecutionOutput(owner: FocusOwner, messageId: string): Promise<string | null>
   sendFocusMessage(request: FocusSendRequest): Promise<FocusSendOutcome>
   resolveFocusOutboundQueue(owner: FocusOwner, itemId: string, action: import('./focus-chat').FocusOutboundQueueAction): Promise<boolean>
-  stopFocusGeneration(owner: FocusOwner): Promise<FocusSendOutcome>
+  stopFocusGeneration(owner: FocusOwner): Promise<FocusStopOutcome>
+  respondFocusCancelDialog(owner: FocusOwner, dialogId: string, choice: FocusCancelDialogChoice): Promise<FocusSendOutcome>
   retryFocusSend(owner: FocusOwner, failureId: string, kind?: 'reply'): Promise<FocusSendOutcome>
   editFocusMessage(request: FocusEditRequest): Promise<FocusSendOutcome>
   actOnFocusUi(request: FocusUiRequest): Promise<FocusSendOutcome>
@@ -2778,6 +2781,7 @@ export interface AppApi {
 
   /** Persisted app settings, including the web2term backend address. */
   onAppearanceChanged(listener: (appearance: import('./appearance').WindowAppearance) => void): () => void
+  confirmAdminAction(text: string, accept: string): Promise<boolean>
   getSettings(): Promise<AppSettings>
   updateSettings(patch: AppSettingsPatch): Promise<AppSettings>
   getQqMailSettings(): Promise<QqMailSettings>

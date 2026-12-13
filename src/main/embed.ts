@@ -28,8 +28,8 @@ import { supportsSelectionQuestion } from '../shared/deepseek-question'
 import { ephemeralChatScanSource } from './ephemeral-chat'
 import type { QuestionChatAction, QuestionChatState, SelectionQuestionDraft } from '../shared/deepseek-question'
 import type { SavedQuestionContextReader } from '../shared/deepseek-context-markdown'
-import { validFocusModelSettingDiagnostic, type FocusPageSnapshot, type FocusPart, type FocusSendOutcome, type FocusAttachmentInfo, type FocusComposerModeId, type FocusEditDiagnostic, type FocusModelSettingsRequest, type FocusModelSettingsResult, type FocusTurn, type GeminiComposerMode } from '../shared/focus-chat'
-import { cleanAiStudioConversationTitle, cleanGeminiConversationTitle, focusInterceptorPage, supportsFocusView, validFocusComposerModes, validFocusModelSettings, validFocusParts, validFocusReplyRetry, validFocusSendFailure, validGeminiComposerMode, validGeminiFocusProgress } from '../shared/focus-chat'
+import { validFocusModelSettingDiagnostic, type FocusCancelDialogChoice, type FocusPageSnapshot, type FocusPart, type FocusSendOutcome, type FocusStopOutcome, type FocusAttachmentInfo, type FocusComposerModeId, type FocusEditDiagnostic, type FocusModelSettingsRequest, type FocusModelSettingsResult, type FocusTurn, type GeminiComposerMode } from '../shared/focus-chat'
+import { cleanAiStudioConversationTitle, cleanGeminiConversationTitle, focusInterceptorPage, supportsFocusView, validFocusCancelDialog, validFocusComposerModes, validFocusModelSettings, validFocusParts, validFocusReplyRetry, validFocusSendFailure, validGeminiComposerMode, validGeminiFocusProgress } from '../shared/focus-chat'
 import type { DotReplyRecovery } from './focus-chat'
 import { sendPageFiles } from './page-files'
 import { sendQuestionChatAttachment } from './question-chat-send'
@@ -1808,6 +1808,7 @@ export class ChatGptEmbed {
       if (raw.sendFailure != null && !validFocusSendFailure(raw.sendFailure)) return null
       if (raw.replyError != null && !validFocusSendFailure(raw.replyError)) return null
       if (raw.replyRetry != null && !validFocusReplyRetry(raw.replyRetry)) return null
+      if (raw.cancelDialog != null && !validFocusCancelDialog(raw.cancelDialog)) return null
       if (this.deferredThinkingExpand && this.deferredThinkingExpand.path === raw.path &&
         this.deferredThinkingExpand.pageEpoch === this.computerPageEpoch &&
         !this.focusThinkingExpanding && !this.focusEditToken && !this.focusModelNativeClick && this.canDispatchNativeClick()) {
@@ -1967,7 +1968,7 @@ export class ChatGptEmbed {
   }
 
   /** Press only this page's native Stop control; terminal task cancellation is separate. */
-  async stopFocusGeneration(): Promise<FocusSendOutcome> {
+  async stopFocusGeneration(): Promise<FocusStopOutcome> {
     if (this.interceptorOnDot) return 'unavailable'
     const contents = this.focusPage()
     if (!contents) return 'unavailable'
@@ -1978,6 +1979,7 @@ export class ChatGptEmbed {
       const url = contents.getURL(), path = new URL(url).pathname
       const point = await Promise.race([contents.executeJavaScript('window.__cmdTerminalInterceptor?.prepareFocusStop(' + JSON.stringify(path) + ')'), deadline])
       if (contents.isDestroyed() || contents.getURL() !== url) return 'cancelled'
+      if (point?.outcome === 'confirm-required') return 'confirm-required'
       if (point?.outcome !== 'ok') return 'unavailable'
       if (point.x === undefined && point.y === undefined) return 'ok'
       if (!Number.isFinite(point.x) || !Number.isFinite(point.y) || !Number.isSafeInteger(point.generation)) return 'unavailable'
@@ -1985,9 +1987,64 @@ export class ChatGptEmbed {
       clicked = true
       const outcome = await Promise.race([contents.executeJavaScript('window.__cmdTerminalInterceptor?.finishFocusStop(' + JSON.stringify(path) + ',' + point.generation + ')'), deadline])
       if (contents.isDestroyed() || contents.getURL() !== url) return 'cancelled'
-      return ['ok', 'cancelled', 'unknown'].includes(outcome) ? outcome : 'unknown'
+      return ['ok', 'cancelled', 'confirm-required', 'unknown'].includes(outcome) ? outcome : 'unknown'
     } catch { return clicked ? 'unknown' : 'unavailable' }
     finally { if (timer) clearTimeout(timer) }
+  }
+
+  /** Press one button in an active Gemini cancel confirmation dialog via trusted click. */
+  async respondFocusCancelDialog(dialogId: string, choice: FocusCancelDialogChoice, owns: () => boolean = () => true): Promise<FocusSendOutcome> {
+    if (this.interceptorOnDot || !this.platform.page.focus?.cancelDialog || !owns()) return 'unavailable'
+    const contents = this.focusPage()
+    if (!contents) return 'unavailable'
+    let prepared: { generation: number; path: string } | null = null
+    let clicked = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const deadlineMs = choice === 'confirm' ? 9500 : 4500
+    try {
+      const deadline = new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), deadlineMs) })
+      const url = contents.getURL(), path = new URL(url).pathname
+      const point = await Promise.race([
+        contents.executeJavaScript(
+          'window.__cmdTerminalInterceptor?.prepareFocusCancelDialog(' +
+          JSON.stringify(path) + ',' + JSON.stringify(dialogId) + ',' + JSON.stringify(choice) + ')'
+        ),
+        deadline
+      ])
+      if (!owns() || contents.isDestroyed() || contents.getURL() !== url) {
+        if (point?.outcome === 'ok' && Number.isSafeInteger(point.generation) && !contents.isDestroyed()) {
+          void contents.executeJavaScript(
+            'window.__cmdTerminalInterceptor?.finishFocusCancelDialog(' +
+            JSON.stringify(path) + ',' + point.generation + ',' + JSON.stringify(choice) + ',false)'
+          ).catch(() => {})
+        }
+        return 'cancelled'
+      }
+      if (point?.outcome === 'busy') return 'busy'
+      if (point?.outcome !== 'ok') return 'unavailable'
+      if (!Number.isFinite(point.x) || !Number.isFinite(point.y) || !Number.isSafeInteger(point.generation)) return 'unavailable'
+      prepared = { generation: point.generation, path }
+      this.clickAt(point.x, point.y)
+      clicked = true
+      const outcome = await Promise.race([
+        contents.executeJavaScript(
+          'window.__cmdTerminalInterceptor?.finishFocusCancelDialog(' +
+          JSON.stringify(path) + ',' + point.generation + ',' + JSON.stringify(choice) + ',true)'
+        ),
+        deadline
+      ])
+      if (!owns() || contents.isDestroyed() || contents.getURL() !== url) return 'cancelled'
+      return ['ok', 'cancelled', 'unknown'].includes(outcome) ? outcome : 'unknown'
+    } catch { return clicked ? 'unknown' : 'unavailable' }
+    finally {
+      if (timer) clearTimeout(timer)
+      if (prepared && !clicked && !contents.isDestroyed()) {
+        void contents.executeJavaScript(
+          'window.__cmdTerminalInterceptor?.finishFocusCancelDialog(' +
+          JSON.stringify(prepared.path) + ',' + prepared.generation + ',' + JSON.stringify(choice) + ',false)'
+        ).catch(() => {})
+      }
+    }
   }
 
   private focusEditToken: string | null = null

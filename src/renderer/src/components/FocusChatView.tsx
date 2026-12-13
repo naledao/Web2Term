@@ -919,7 +919,7 @@ function FocusChatView(props: Props): JSX.Element {
   const geminiModeLocked = isGemini && owner.conversationId !== null
   const showEffort = geminiMode !== 'task' && state?.modelSettings?.effortSupported !== false &&
     (!isGemini || geminiMode === 'chat' || !!state?.modelSettings?.efforts.length)
-  const modeChangeBlocked = sending || stopping || working || !!sendFailure || !!editingId || !ready || compaction.blocked || settingPending !== null ||
+  const modeChangeBlocked = sending || stopping || working || !!sendFailure || !!editingId || !ready || compaction.blocked || settingPending !== null || !!state?.cancelDialog ||
     (isGemini && (geminiModeLocked || props.taskRunning || !!state?.nativeDraft || !!state?.outboundQueue?.pending)) ||
     (isAiStudio && props.taskRunning)
   // Computer use waits for its Windows helper; the composer keeps the draft meanwhile.
@@ -933,12 +933,12 @@ function FocusChatView(props: Props): JSX.Element {
     draftFiles.length ? 'Git 审查请只发送提交修订号。' : '' :
     selectedSkills.length ? skillModeUnavailable || selectedSkills.map(id => focusSkillUnavailable(id, toolState)).find(Boolean) || '' : ''
   const sendBlock = selectedUnavailable || (selectedSkills.includes('computer') ? state?.sendBlock || '' : '')
-  const modelSettingsBlocked = !modelSettingsKind || working || props.taskRunning || stopping || changingMode !== null || !!editingId || !ready || compaction.blocked
+  const modelSettingsBlocked = !modelSettingsKind || working || props.taskRunning || stopping || changingMode !== null || !!editingId || !ready || compaction.blocked || !!state?.cancelDialog
   const activity = {
     question: props.needsAnswer && (props.taskRunning || working),
     editing: !!editingId,
     sending,
-    stopping,
+    stopping: stopping || actionId === 'cancel-dialog:confirm',
     compaction: compaction.blocked,
     paused: props.taskPaused,
     task: props.taskRunning,
@@ -1341,7 +1341,7 @@ function FocusChatView(props: Props): JSX.Element {
     const outboundText = migrating && !text.trim() ? DEFAULT_RULE_MIGRATION_TASK : alias ?? text
     const submittedSkills: FocusToolSkill[] = alias === null ? [...selectedSkills] : ['git_review']
     const sourceFiles = filesRef.current
-    if ((!outboundText.trim() && !sourceFiles.length) || sendLock.current || editingId || props.needsAnswer || dotNeedsChoice || sendFailure || !ready || state?.nativeDraft || sendBlock || compaction.blocked || state?.reviewWorking) return
+    if ((!outboundText.trim() && !sourceFiles.length) || sendLock.current || editingId || props.needsAnswer || dotNeedsChoice || sendFailure || !ready || state?.nativeDraft || sendBlock || compaction.blocked || state?.reviewWorking || state?.cancelDialog) return
     if (submittedSkills.includes('git_review')) {
       try { reviewRevisions(outboundText) }
       catch (error) { setError(error instanceof Error ? error.message : '请输入提交修订号。'); return }
@@ -1382,16 +1382,42 @@ function FocusChatView(props: Props): JSX.Element {
     if (stopping) return
     sendCancelled.current = true
     setStopping(true)
+    setError('')
     try {
       readEpoch.current++
       const outcome = await window.api.stopFocusGeneration(owner)
       readEpoch.current++
       const next = await window.api.getFocusChat(owner)
       if (alive.current && next && focusOwnerKey(next) === ownerKey) applySnapshot(next)
-      if (alive.current && outcome !== 'ok') setError('停止生成未确认，请到原始视图查看当前状态。')
+      if (alive.current && outcome !== 'ok' && outcome !== 'confirm-required') setError('停止生成未确认，请到原始视图查看当前状态。')
     }
     catch { if (alive.current) setError('停止生成未确认，请到原始视图查看当前状态。') }
     finally { if (alive.current) setStopping(false) }
+  }
+  const respondCancelDialog = async (choice: 'dismiss' | 'confirm'): Promise<void> => {
+    const dialog = state?.cancelDialog
+    if (!dialog || sendLock.current || actionId || stopping || !ready) return
+    sendLock.current = true
+    setActionId('cancel-dialog:' + choice)
+    setError('')
+    readEpoch.current++
+    try {
+      const result = await window.api.respondFocusCancelDialog(owner, dialog.id, choice)
+      if (!alive.current) return
+      if (result !== 'ok') setError(choice === 'confirm'
+        ? '取消生成未确认，请到原始视图查看当前状态。'
+        : '关闭确认框未确认，请到原始视图查看当前状态。')
+      const next = await window.api.getFocusChat(owner)
+      if (alive.current && next && focusOwnerKey(next) === ownerKey) applySnapshot(next)
+    } catch {
+      if (alive.current) setError(choice === 'confirm'
+        ? '取消生成未确认，请到原始视图查看当前状态。'
+        : '关闭确认框未确认，请到原始视图查看当前状态。')
+    } finally {
+      readEpoch.current++
+      sendLock.current = false
+      if (alive.current) setActionId(null)
+    }
   }
   const editMessage = async (messageId: string, text: string): Promise<string | null> => {
     if (sendLock.current || working || !ready || state?.nativeDraft) return '页面正在处理或保留着草稿，请稍后再试。'
@@ -1719,6 +1745,23 @@ function FocusChatView(props: Props): JSX.Element {
           : '正在自动重新运行…'}
         <button type="button" onClick={props.onOriginal}>查看原始视图</button>
       </div> : null}
+      {state?.cancelDialog ? <div className="focus-cancel-dialog" role="alertdialog" aria-labelledby={'focus-cancel-dialog-title-' + owner.sessionId} aria-busy={actionId?.startsWith('cancel-dialog:')}>
+        <div className="focus-cancel-dialog__text">
+          <strong id={'focus-cancel-dialog-title-' + owner.sessionId}>{state.cancelDialog.title}</strong>
+          {state.cancelDialog.description ? <p>{state.cancelDialog.description}</p> : null}
+        </div>
+        <div className="focus-cancel-dialog__actions">
+          <button type="button" disabled={!!actionId || sending || stopping || !ready}
+            onClick={() => void respondCancelDialog('dismiss')}>
+            {actionId === 'cancel-dialog:dismiss' ? '正在关闭…' : state.cancelDialog.dismissLabel}
+          </button>
+          <button type="button" className="focus-cancel-dialog__confirm" disabled={!!actionId || sending || stopping || !ready}
+            onClick={() => void respondCancelDialog('confirm')}>
+            {actionId === 'cancel-dialog:confirm' ? '正在取消…' : state.cancelDialog.confirmLabel}
+          </button>
+          <button type="button" onClick={props.onOriginal}>查看原始视图</button>
+        </div>
+      </div> : null}
       {sendFailure ? <div className="focus-send-failure" role="alert" aria-busy={actionId === 'native-send-retry'}>
         <div className="focus-send-failure__text"><strong>消息未发送成功</strong><p>{sendFailure.message}</p>
           <small>{sendFailure.retryable ? '消息内容已保留，重试只发送这条消息。' : '原网页暂未提供可用的重试控件，请在原始视图中处理。'}</small></div>
@@ -1894,14 +1937,14 @@ function FocusChatView(props: Props): JSX.Element {
               void pullQueued(lastEditableQueued, 'edit')
               return
             }
-            if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); if (!sending && ready && !sendBlock && !compaction.blocked) event.currentTarget.form?.requestSubmit() }
+            if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); if (!sending && ready && !sendBlock && !compaction.blocked && !state?.cancelDialog) event.currentTarget.form?.requestSubmit() }
           }} />
         <input ref={fileInput} type="file" multiple hidden onChange={event => { addFiles([...event.currentTarget.files ?? []]); event.currentTarget.value = '' }} />
         <div className="focus-composer__tools"><div className="focus-composer__left">
-          <button type="button" className="focus-composer__attachment" disabled={!!attachmentRestriction || sending || !!editingId || changingMode !== null || settingPending !== null || compaction.blocked} onClick={() => fileInput.current?.click()} title={attachmentRestriction || '添加附件，也可直接粘贴截图或文件'}><WorkspaceIcon name="Paperclip" size={15} />附件</button>
+          <button type="button" className="focus-composer__attachment" disabled={!!attachmentRestriction || sending || !!editingId || changingMode !== null || settingPending !== null || compaction.blocked || !!state?.cancelDialog} onClick={() => fileInput.current?.click()} title={attachmentRestriction || '添加附件，也可直接粘贴截图或文件'}><WorkspaceIcon name="Paperclip" size={15} />附件</button>
           <button type="button" ref={skillButton} className="focus-composer__attachment" aria-haspopup="listbox" aria-expanded={skillsOpen}
             aria-controls={skillsOpen ? 'focus-skills-' + owner.sessionId : undefined} title="选择技能（//）"
-            disabled={sending || !!editingId || compaction.blocked} onClick={() => {
+            disabled={sending || !!editingId || compaction.blocked || !!state?.cancelDialog} onClick={() => {
               const input = composerInput.current!
               input.focus()
               setSkillCaret(input.selectionStart)
@@ -1915,9 +1958,9 @@ function FocusChatView(props: Props): JSX.Element {
             onBlocked={content => setBottomBlock({ content, target: 'mode', owner: viewOwnerKey })}
             onChange={(id, active) => { void changeMode(id, active) }} /> : null}
         </div><span role={dotChat ? 'status' : undefined}>{dotNeedsChoice ? '等待你的选择' : dotRunning ? '运行中' : null}</span>
-          {nativeGenerating || stopping || state?.reviewWorking ? <button type="button" className="focus-composer__send" disabled={stopping || sending || !ready} onClick={() => void stop()} aria-label={state?.reviewWorking ? '停止当前技能' : '停止生成'}>{stopping ? <ComposerPendingIcon /> : <svg className="focus-composer__stop-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><rect x="3" y="3" width="10" height="10" rx="0.5" fill="currentColor" /></svg>}</button> :
+          {nativeGenerating || stopping || state?.reviewWorking ? <button type="button" className="focus-composer__send" disabled={stopping || sending || !ready || !!state?.cancelDialog} onClick={() => void stop()} aria-label={state?.reviewWorking ? '停止当前技能' : '停止生成'}>{stopping ? <ComposerPendingIcon /> : <svg className="focus-composer__stop-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><rect x="3" y="3" width="10" height="10" rx="0.5" fill="currentColor" /></svg>}</button> :
             <button type="submit" className="focus-composer__send" data-running={dotRunning && !hasDraft ? true : undefined}
-              disabled={sending || props.needsAnswer || dotNeedsChoice || !!sendFailure || changingMode !== null || settingPending !== null || !!editingId || !ready || !!state?.nativeDraft || !!sendBlock || compaction.blocked || skillsOpen || !!state?.outboundQueue?.blocked || !hasDraft}
+              disabled={sending || props.needsAnswer || dotNeedsChoice || !!sendFailure || changingMode !== null || settingPending !== null || !!editingId || !ready || !!state?.nativeDraft || !!state?.cancelDialog || !!sendBlock || compaction.blocked || skillsOpen || !!state?.outboundQueue?.blocked || !hasDraft}
               aria-label={sending ? '正在发送' : dotRunning && !hasDraft ? '运行中' : '发送消息'}
               title={state?.outboundQueue?.blockedReason || sendBlock || (dotRunning && !hasDraft ? '运行中' : 'Enter 发送 · Shift+Enter 换行')}>
               {sending || (dotRunning && !hasDraft) ? <ComposerPendingIcon /> : '↑'}

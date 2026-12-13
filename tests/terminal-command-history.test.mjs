@@ -164,3 +164,239 @@ test('multiline cursor movement and selection are preserved except at history bo
   assert.equal(canNavigateCommandHistory('', 0, 0, 'up'), true)
   assert.equal(canNavigateCommandHistory('pwd', 3, 3, 'down'), true)
 })
+
+function loadTerminalCommandInput() {
+  const component = {}, jsx = (type, props) => ({ type, props })
+  let current = null
+  const hooks = {
+    useState(initial) {
+      const instance = current, slot = instance.stateIndex++
+      if (!(slot in instance.states)) instance.states[slot] = typeof initial === 'function' ? initial() : initial
+      const set = next => {
+        const resolved = typeof next === 'function' ? next(instance.states[slot]) : next
+        if (!Object.is(instance.states[slot], resolved)) {
+          instance.states[slot] = resolved
+          instance.dirty = true
+        }
+      }
+      return [instance.states[slot], set]
+    },
+    useRef(initial) {
+      const instance = current, slot = instance.refIndex++
+      if (!(slot in instance.refs)) instance.refs[slot] = { current: initial }
+      return instance.refs[slot]
+    },
+    useEffect(effect, deps) {
+      const instance = current, slot = instance.effectIndex++
+      const prev = instance.effects[slot]
+      if (!prev || !deps || deps.some((dep, index) => !Object.is(dep, prev.deps[index]))) {
+        instance.pendingEffects.push({ slot, effect, deps })
+      }
+    }
+  }
+  const input = readFileSync(new URL('../src/renderer/src/components/TerminalCommandInput.tsx', import.meta.url), 'utf8')
+  new Script(ts.transpileModule(input, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX }
+  }).outputText).runInNewContext({
+    exports: component,
+    requestAnimationFrame() {},
+    require(name) {
+      if (name === 'react') return hooks
+      if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx }
+      assert.equal(name, '../terminal-command-history')
+      return exports
+    }
+  })
+  function createInstance() {
+    const instance = { states: [], refs: [], effects: [], pendingEffects: [], stateIndex: 0, refIndex: 0, effectIndex: 0, dirty: false }
+    let lastProps = null, lastForm = null
+    function render(props = lastProps) {
+      lastProps = props
+      for (let pass = 0; pass < 8; pass++) {
+        instance.stateIndex = 0
+        instance.refIndex = 0
+        instance.effectIndex = 0
+        instance.pendingEffects = []
+        instance.dirty = false
+        current = instance
+        try { lastForm = component.default(props) } finally { current = null }
+        if (!instance.dirty) break
+      }
+      for (const item of instance.pendingEffects) {
+        instance.effects[item.slot]?.cleanup?.()
+        instance.effects[item.slot] = { deps: item.deps, cleanup: item.effect() }
+      }
+      const editor = lastForm.props.children.find(child => child.type === 'textarea').props
+      return { editor, form: lastForm, submit: () => lastForm.props.onSubmit({ preventDefault() {} }), rerender: (next = lastProps) => render(next) }
+    }
+    return { render }
+  }
+  return { TerminalCommandInput: component.default, createInstance }
+}
+
+test('command drafts stay with their session and target and IME selection never submits', () => {
+  const { createInstance } = loadTerminalCommandInput()
+  const sent = []
+  function mount(session, target) {
+    return createInstance().render({ history: terminalCommandHistory(session, target), posix: true, onSubmit: text => sent.push(text) })
+  }
+  mount('draft-a', 'local').editor.onChange({ currentTarget: { value: '本机命令' } })
+  mount('draft-a', 'ssh:1').editor.onChange({ currentTarget: { value: '远端命令' } })
+  assert.equal(mount('draft-a', 'ssh:2').editor.value, '')
+  assert.equal(mount('draft-b', 'local').editor.value, '')
+  const local = mount('draft-a', 'local')
+  assert.equal(local.editor.value, '本机命令')
+  for (const [isComposing, keyCode] of [[true, 13], [false, 229], [false, 13]]) {
+    local.editor.onKeyDown({
+      key: 'Enter', nativeEvent: { isComposing }, keyCode, preventDefault() {},
+      currentTarget: { value: local.editor.value, selectionStart: local.editor.value.length, selectionEnd: local.editor.value.length, form: { requestSubmit: local.submit } }
+    })
+  }
+  assert.deepEqual(sent, ['本机命令'])
+  assert.equal(mount('draft-a', 'local').editor.value, '')
+  assert.equal(mount('draft-a', 'ssh:1').editor.value, '远端命令')
+})
+
+test('browsing history and switching target preserves the unsent draft', () => {
+  const { createInstance } = loadTerminalCommandInput()
+  const localHistory = terminalCommandHistory('browse-session', 'local')
+  const sshHistory = terminalCommandHistory('browse-session', 'ssh:host-1')
+  localHistory.remember('git status')
+  localHistory.remember('npm run build')
+  const propsFor = history => ({ history, posix: true, remote: history === sshHistory, label: '命令', placeholder: '', onSubmit() {}, onInterrupt() {} })
+  const mounted = createInstance()
+  let view = mounted.render(propsFor(localHistory))
+  view.editor.onChange({ currentTarget: { value: 'echo unsent' } })
+  view = view.rerender()
+  assert.equal(view.editor.value, 'echo unsent')
+
+  view.editor.onKeyDown({
+    key: 'ArrowUp', nativeEvent: { isComposing: false }, keyCode: 38, preventDefault() {},
+    currentTarget: { value: view.editor.value, selectionStart: 0, selectionEnd: 0 }
+  })
+  view = view.rerender()
+  assert.equal(view.editor.value, 'npm run build')
+
+  view = view.rerender(propsFor(sshHistory))
+  assert.equal(view.editor.value, '')
+  view = view.rerender(propsFor(localHistory))
+  assert.equal(view.editor.value, 'echo unsent')
+  assert.equal(createInstance().render(propsFor(localHistory)).editor.value, 'echo unsent')
+
+  view.editor.onKeyDown({
+    key: 'ArrowUp', nativeEvent: { isComposing: false }, keyCode: 38, preventDefault() {},
+    currentTarget: { value: view.editor.value, selectionStart: 0, selectionEnd: 0 }
+  })
+  view = view.rerender()
+  assert.equal(view.editor.value, 'npm run build')
+  view.editor.onChange({ currentTarget: { value: 'npm run build --watch' } })
+  view = view.rerender(propsFor(sshHistory))
+  view = view.rerender(propsFor(localHistory))
+  assert.equal(view.editor.value, 'npm run build --watch')
+})
+
+test('delayed SSH state hides local drafts and blocks local submission while preserving Web2Term availability', async () => {
+  const { TerminalCommandInput, createInstance } = loadTerminalCommandInput()
+  const appSource = ts.createSourceFile('App.tsx', readFileSync(new URL('../src/renderer/src/App.tsx', import.meta.url), 'utf8'),
+    ts.ScriptTarget.ES2022, true, ts.ScriptKind.TSX)
+  const appComponent = appSource.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'App')
+  const decls = new Map()
+  for (const statement of appComponent.body.statements) {
+    if (!ts.isVariableStatement(statement)) continue
+    for (const decl of statement.declarationList.declarations) {
+      if (ts.isIdentifier(decl.name) && decl.initializer) decls.set(decl.name.text, decl.initializer.getText(appSource))
+    }
+  }
+  let inputExpr = null
+  function visit(node) {
+    if (inputExpr) return
+    if (ts.isJsxSelfClosingElement(node) && node.tagName.getText(appSource) === 'TerminalCommandInput') {
+      inputExpr = (ts.isBinaryExpression(node.parent) ? node.parent : node).getText(appSource)
+      return
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(appComponent)
+  assert.ok(inputExpr)
+
+  const harnessCode = ts.transpileModule(`
+    (function ({ sessionId, sessionKind, ssh, terminal, window, TerminalCommandInput, terminalCommandHistory, useCallback, useMemo }) {
+      const sshActive = ${decls.get('sshActive')};
+      const web2termActive = ${decls.get('web2termActive')};
+      const terminalTargetReady = ${decls.get('terminalTargetReady')};
+      const remoteTerminal = ${decls.get('remoteTerminal')};
+      const commandHistoryTarget = ${decls.get('commandHistoryTarget')};
+      const commandHistory = ${decls.get('commandHistory')};
+      const commandHistoryLines = ${decls.get('commandHistoryLines')};
+      const posixTerminal = ${decls.get('posixTerminal')};
+      const submitCommand = ${decls.get('submitCommand')};
+      const setSsh = () => {};
+      const setTerminal = () => {};
+      const interruptTerminal = () => {};
+      const element = (${inputExpr});
+      return { element, submitCommand, commandHistoryTarget };
+    })
+  `, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText
+  const evaluate = new Script(harnessCode).runInNewContext({
+    require: name => name === 'react/jsx-runtime' ? { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) } : {}
+  })
+
+  createInstance().render({
+    history: terminalCommandHistory('delayed-ssh', 'local'), posix: false, remote: false, label: '终端命令', placeholder: '',
+    onSubmit() {}, onInterrupt() {}
+  }).editor.onChange({ currentTarget: { value: 'local-unsent-draft' } })
+  createInstance().render({
+    history: terminalCommandHistory('delayed-ssh', 'ssh:host-1'), posix: true, remote: true, label: 'SSH 命令', placeholder: '',
+    onSubmit() {}, onInterrupt() {}
+  }).editor.onChange({ currentTarget: { value: 'remote-unsent-draft' } })
+
+  const localCalls = [], sshCalls = []
+  const fakeWindow = {
+    api: {
+      sendTerminalInput: async text => { localCalls.push(text); return { alive: true, shellKind: 'powershell', lines: [] } },
+      sendSshInput: async text => { sshCalls.push(text); return { attached: true, hostId: 'host-1', target: 'host-1', status: 'connected', lines: [] } }
+    }
+  }
+  const evalState = (sessionId, sessionKind, ssh, terminal) => evaluate({
+    sessionId, sessionKind, ssh, terminal, window: fakeWindow, TerminalCommandInput, terminalCommandHistory,
+    useCallback: fn => fn, useMemo: fn => fn()
+  })
+
+  const pending = evalState('delayed-ssh', 'ssh', null, { alive: true, shellKind: 'powershell', lines: [] })
+  assert.equal(Boolean(pending.element), false)
+  await pending.submitCommand('should-not-send-local')
+  assert.deepEqual(localCalls, [])
+  assert.deepEqual(sshCalls, [])
+
+  const resolvedSsh = evalState('delayed-ssh', 'ssh', { attached: true, hostId: 'host-1', target: 'host-1', status: 'connected', lines: [] }, null)
+  assert.equal(resolvedSsh.commandHistoryTarget, 'ssh:host-1')
+  assert.equal(resolvedSsh.element.type, TerminalCommandInput)
+  const sshView = createInstance().render(resolvedSsh.element.props)
+  assert.equal(sshView.editor.value, 'remote-unsent-draft')
+  assert.equal(sshView.editor.disabled, false)
+  sshView.submit()
+  await Promise.resolve()
+  assert.deepEqual(sshCalls, ['remote-unsent-draft'])
+  assert.deepEqual(localCalls, [])
+
+  const resolvedLocal = evalState('delayed-ssh', 'local', { attached: false }, { alive: true, shellKind: 'powershell', lines: [] })
+  const localView = createInstance().render(resolvedLocal.element.props)
+  assert.equal(localView.editor.value, 'local-unsent-draft')
+  assert.equal(localView.editor.disabled, false)
+  localView.submit()
+  await Promise.resolve()
+  assert.deepEqual(localCalls, ['local-unsent-draft'])
+
+  const web2termConnecting = evalState('web2term-session', 'web2term', null, {
+    alive: false, transport: { kind: 'web2term', deviceId: 'dev-1', status: 'connecting', message: '正在连接设备…' }, lines: []
+  })
+  assert.equal(web2termConnecting.element.type, TerminalCommandInput)
+  assert.equal(web2termConnecting.element.props.disabled, true)
+
+  const web2termReady = evalState('web2term-session', 'web2term', null, {
+    alive: true, transport: { kind: 'web2term', deviceId: 'dev-1', status: 'connected' }, lines: []
+  })
+  assert.equal(web2termReady.element.props.disabled, false)
+  await web2termReady.submitCommand('pwd')
+  assert.deepEqual(localCalls, ['local-unsent-draft', 'pwd'])
+})

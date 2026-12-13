@@ -38,8 +38,7 @@
 .workspace-navigation-menu [role='menuitem'] { padding: 7px 9px; border-radius: 5px; cursor: pointer; outline: none; }
 .workspace-navigation-menu [data-highlighted] { background: var(--accent-soft); }
 .workspace-navigation-menu [data-disabled] { opacity: .5; }
-.workspace-navigation-menu .is-danger { color: #bd3b3b; }
-.workspace[data-theme='dark'] .workspace-navigation-menu .is-danger { color: #ff9999; }
+.workspace-navigation-menu .is-danger { color: var(--danger); }
 @media (pointer: coarse) {
   .workspace-navigation__more, .workspace-navigation__add { opacity: 1; pointer-events: auto; }
   .workspace-navigation__folder { padding-right: 61px; }

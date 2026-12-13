@@ -1,11 +1,11 @@
 import paletteCss from '../assets/palette.css?inline'
-import { PALETTES, paletteTheme, type Palette } from '@shared/appearance'
+import { PALETTES, defaultPalette, paletteTheme, type Palette } from '@shared/appearance'
 
 const ALLOWED = new Set('html body main article section header footer aside figure figcaption div span p h1 h2 h3 h4 h5 h6 ul ol li dl dt dd strong b em i u s del ins small sub sup mark kbd samp var abbr time address details summary blockquote pre code br hr table thead tbody tfoot tr th td caption a img'.split(' '))
 
 /** Parse in a template's inert document; nothing is inserted into the app DOM. */
 export function releaseNotesDocument(html: string, palette: Palette): string {
-  const selected = PALETTES.find(id => id === palette) ?? 'mist'
+  const selected = PALETTES.find(id => id === palette) ?? defaultPalette('light')
   const theme = paletteTheme(selected)
   const template = document.createElement('template')
   template.innerHTML = html

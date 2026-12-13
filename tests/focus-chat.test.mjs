@@ -19,6 +19,7 @@ function load(relative, dependencies = {}) {
   return exports
 }
 const shared = load('../src/shared/focus-chat.ts')
+const history = load('../src/shared/focus-history.ts', { './focus-chat': shared })
 const { FocusChat } = load('../src/main/focus-chat.ts', {
   'node:crypto': { randomUUID }, '../shared/focus-chat': shared
 })
@@ -1356,4 +1357,60 @@ test('AI Studio keeps backfilled thoughts with their command after the final rep
   assert.equal(restored.segments[0].answer, '')
   assert.deepEqual(restored.segments[1].parts, [{ kind: 'reasoning', text: '按部件列出结果。' }])
   assert.equal(restored.segments[1].answer, '配置如下。')
+})
+
+test('validFocusCancelDialog and validFocusCancelDialogChoice validate modal payloads strictly', () => {
+  assert.equal(shared.validFocusCancelDialogChoice('dismiss'), true)
+  assert.equal(shared.validFocusCancelDialogChoice('confirm'), true)
+  assert.equal(shared.validFocusCancelDialogChoice('cancel'), false)
+  assert.equal(shared.validFocusCancelDialog({
+    id: 'mat-mdc-dialog-0',
+    title: '要取消生成回答吗？',
+    description: '如需提出新问题，你可以等待当前回答被取消，或发起新对话。',
+    dismissLabel: '不要',
+    confirmLabel: '是，取消'
+  }), true)
+  assert.equal(shared.validFocusCancelDialog({
+    id: 'mat-mdc-dialog-0',
+    title: '要取消生成回答吗？',
+    dismissLabel: '不要',
+    confirmLabel: '是，取消'
+  }), true)
+  for (const invalid of [
+    null,
+    { id: '', title: 'a', dismissLabel: '不要', confirmLabel: '是，取消' },
+    { id: 'd1', title: '   ', dismissLabel: '不要', confirmLabel: '是，取消' },
+    { id: 'd1', title: 'a', dismissLabel: '', confirmLabel: '是，取消' },
+    { id: 'd1', title: 'a', dismissLabel: '不要', confirmLabel: 'x'.repeat(81) }
+  ]) {
+    assert.equal(shared.validFocusCancelDialog(invalid), false)
+  }
+})
+
+test('FocusChat.stop settles active Gemini progress and mergeFocusChatUpdate clears closed cancelDialog', () => {
+  const { chat, store } = fixture()
+  chat.begin('gemini', 'chat-1', '查询信息')
+  const token = chat.token('gemini')
+  chat.snapshot('gemini', token, page('r-1', '', [
+    shared.geminiProgressPart({ active: true, steps: [{ text: '正在深入思考...', previous: false }] })
+  ]))
+  assert.equal(chat.turns('gemini', 'chat-1')[0].segments[0].parts[0].progress.active, true)
+
+  chat.stop('gemini')
+  const stopped = new FocusChat('workspace-1', store).turns('gemini', 'chat-1')[0]
+  assert.equal(stopped.status, 'stopped')
+  assert.equal(stopped.segments[0].settled, true)
+  assert.equal(stopped.segments[0].parts[0].progress.active, false)
+
+  const base = {
+    sessionId: 'workspace-1', platformId: 'gemini', conversationId: 'chat-1',
+    historyCursor: { ownerKey: '["workspace-1","gemini","chat-1"]', presentation: '', turns: 1, executions: '[]' },
+    ready: true, nativeDraft: false, generating: 'active', waiting: true,
+    turns: [stopped], executions: []
+  }
+  const dialog = { id: 'mat-mdc-dialog-0', title: '要取消生成回答吗？', dismissLabel: '不要', confirmLabel: '是，取消' }
+  const opened = history.mergeFocusChatUpdate(base, { ...base, cancelDialog: dialog })
+  assert.deepEqual(opened.cancelDialog, dialog)
+  const closed = history.mergeFocusChatUpdate(opened, { ...base, cancelDialog: null, generating: 'idle', waiting: false })
+  assert.equal(closed.cancelDialog, null)
 })

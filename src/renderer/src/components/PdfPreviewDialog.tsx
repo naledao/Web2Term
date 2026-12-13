@@ -66,7 +66,7 @@ export default function PdfPreviewDialog({ target, theme, onClose }: Props) {
   }
 
   return (
-    <AppPopover className={`pdf-preview${theme === 'dark' ? ' pdf-preview--dark' : ''}`} aria-label={`PDF 预览：${target.name}`} onClose={onClose} initialFocus={closeButton}>
+    <AppPopover className="pdf-preview" aria-label={`PDF 预览：${target.name}`} onClose={onClose} initialFocus={closeButton}>
       <div className="pdf-preview__box">
         <header className="pdf-preview__head">
           <span className="pdf-preview__badge">PDF</span>
