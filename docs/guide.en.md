@@ -2,7 +2,7 @@
 
 [中文首页](../README.md) · [中文手册](guide.md) · [Website](https://web2term.kangnasi.xyz) · [Releases](https://github.com/naledao/Web2Term/releases)
 
-Web2Term connects an AI chat to a local or remote terminal. Sign in with an existing **ChatGPT, Claude, Gemini, DeepSeek, or Google AI Studio** web account. No model API key is required.
+Web2Term turns a web AI conversation into a local agent that can work on your projects. Sign in with an existing **ChatGPT, Claude, Gemini, DeepSeek, or Google AI Studio** web account. No model API key is required.
 
 Describe a task and review each proposed command, or let Web2Term run it automatically. The client sends the output, exit code, and working directory back to the same conversation. Local and SSH sessions do not require a Web2Term account.
 
@@ -41,7 +41,7 @@ Extract the portable ZIP to a writable folder and run `Web2Term.exe`. Quit the a
 4. Choose manual or automatic execution. In manual mode, select “运行” (run) or “读取” (read) to approve each request. Both modes send results back to the model. In Focus view, the queue above the composer shows which messages are waiting to be sent.
 5. Pause and resume automatic execution as needed. Ending a task stops generation, the foreground command, and further automation. Background processes have their own lifecycle.
 
-For a first task in a Git repository, try asking “Which files have changed? Only inspect the working tree. Leave the files untouched.” If the model proposes `git status --short`, review the command and select “运行”. The model can then explain which files are modified or untracked.
+For example, open a task list project and ask “Find the component that renders the list. Explain how you'd add a filter for unfinished tasks. Wait for my approval before editing.” Once you agree on the plan, continue in the same chat with “Add a ‘Show unfinished only’ switch. Show all tasks by default. Run the project's build and summarize the changes.” Review the diff, then try switching the filter on and off in your app.
 
 > [!IMPORTANT]
 > Commands run on the selected machine. Web2Term sends command output, files you approve for upload, and Computer Use screenshots to the selected AI service. Review the scope before sharing sensitive data. A separate terminal opened with **＋** on the right keeps its output out of the chat.

@@ -30,7 +30,8 @@ export default function Header() {
           <Icon name={open ? 'close' : 'menu'} size={22} />
         </button>
         <nav id="main-nav" aria-label="主导航" className={open ? 'open' : ''} onClick={() => setOpen(false)}>
-          <a href="#workflow">产品演示</a>
+          <a href="#video">视频演示</a>
+          <a href="#workflow">互动体验</a>
           <a href="#capabilities">核心功能</a>
           <a href="#toolbox">工具箱</a>
           <a href="#faq">常见问题</a>

@@ -124,7 +124,7 @@ nav a:hover, .github:hover, footer a:hover, .download-info a:hover { color: var(
 }
 .hero-copy { padding: 52px 0 38px; }
 h1 {
-  font-size: clamp(4.5rem, 6vw, 6rem);
+  font-size: clamp(3.2rem, 4.85vw, 5.25rem);
   font-weight: 700;
   line-height: 1.13;
   letter-spacing: -.025em;
@@ -150,6 +150,8 @@ h1 i, .download h2 i {
 .hero small { color: #b0bbce; font-size: inherit; letter-spacing: .015em; }
 .hero small span { padding: 0 6px; }
 .hero-meta a { color: var(--paper); gap: 4px; padding-block: 7px; }
+.hero-meta .watch-link { color: var(--amber); font-weight: 600; }
+.hero-meta .watch-link:hover { color: #ffe1a5; }
 .hero-meta a:hover { color: var(--amber); }
 .platforms {
   display: flex;
@@ -173,6 +175,73 @@ h1 i, .download h2 i {
 .deepseek { transform: scale(1.6); }
 .platforms .aistudio { width: 25px; }
 .platforms .claude { width: 27px; }
+
+/* Product video */
+.product-video {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(290px, 1fr);
+  grid-template-areas: "film title" "film chapters";
+  grid-template-rows: auto 1fr;
+  gap: 18px 5%;
+  margin-block: 12px clamp(56px, 6vw, 90px);
+}
+.product-video h2 { grid-area: title; font-size: clamp(1.65rem, 2.4vw, 2.2rem); }
+.video-frame {
+  grid-area: film;
+  align-self: center;
+  position: relative;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  background: #050914;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+}
+.video-frame:focus-within { outline: 2px solid var(--amber); outline-offset: 3px; }
+.video-frame video, .video-cover img { display: block; width: 100%; height: 100%; }
+.video-cover {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8%;
+  isolation: isolate;
+  --web2term-accent: var(--amber);
+}
+.video-cover img { position: absolute; inset: 0; z-index: -1; object-fit: cover; object-position: left center; }
+.video-cover > svg { width: 50%; height: auto; }
+.video-cover span {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  background: var(--amber);
+  color: #171208;
+  padding: 10px 18px;
+  border-radius: 99px;
+  font-size: .95rem;
+  font-weight: 600;
+}
+.video-cover:hover span { background: #ffcf76; }
+.video-chapters { grid-area: chapters; display: flex; flex-direction: column; }
+.video-chapters button {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: clamp(12px, 1.3vw, 22px);
+  width: 100%;
+  min-height: 44px;
+  border-top: 1px solid var(--line);
+  text-align: left;
+  font-size: clamp(.875rem, 1.15vw, 1rem);
+  color: #d7dde7;
+}
+.video-chapters button span { color: var(--dim); font: .84em var(--mono); }
+.video-chapters button svg { margin-left: auto; opacity: 0; }
+.video-chapters button:is(:hover, :focus-visible, [aria-current]) { color: var(--amber); }
+.video-chapters button:is(:hover, :focus-visible, [aria-current]) span { color: inherit; }
+.video-chapters button:is(:hover, :focus-visible, [aria-current]) svg { opacity: 1; }
+.video-chapters a { color: var(--amber); }
 
 /* Interactive workspace */
 .demo {
@@ -315,6 +384,33 @@ h1 i, .download h2 i {
 .output .negative { color: #f78e85; }
 .returned { margin-top: auto; font-size: .8rem; gap: 6px; }
 .returned span { color: var(--dim); margin-left: auto; }
+
+.project-steps, .task-preview ul { list-style: none; padding: 0; margin: 0; }
+.project-steps { display: grid; gap: 14px; }
+.project-steps li { display: flex; align-items: baseline; gap: 12px; color: #d7dde7; }
+.project-steps li[aria-current] { color: var(--amber); }
+.project-steps li > span { font: .85rem var(--mono); width: 17px; text-align: center; }
+.project-steps svg, .task-preview svg { color: var(--mint); }
+.project-steps small { display: block; font: .8rem/1.6 var(--mono); color: var(--muted); }
+.project-demo .returned { margin: 0; }
+.task-preview {
+  background: #121a27;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  padding: 8px 16px 14px;
+  font: .9rem/1.5 "Segoe UI", "Microsoft YaHei", sans-serif;
+}
+.task-preview > div, .task-preview button, .task-preview li { display: flex; align-items: center; gap: 9px; }
+.task-preview > div { justify-content: space-between; flex-wrap: wrap; border-bottom: 1px solid var(--line); }
+.task-preview button { padding-block: 11px; color: var(--amber); font-size: .84rem; }
+.task-preview button i { border: 1px solid var(--amber); padding: 3px; width: 36px; border-radius: 12px; }
+.task-preview button i::before { content: ""; display: block; width: 12px; height: 12px; border-radius: 50%; background: var(--amber); }
+.task-preview button[aria-checked="true"] i { background: var(--amber); }
+.task-preview button[aria-checked="true"] i::before { margin-left: auto; background: var(--ink); }
+.task-preview ul { min-height: 148px; padding-top: 8px; }
+.task-preview li { min-height: 35px; }
+.task-preview li i { width: 12px; height: 12px; margin-inline: 2px; border: 1px solid var(--dim); border-radius: 3px; }
+.task-preview s { color: var(--dim); }
 
 @media (prefers-reduced-motion: no-preference) {
   html { scroll-behavior: smooth; }
@@ -463,11 +559,12 @@ footer { padding-block: 26px; font-size: .85rem; color: var(--dim); }
 @media (max-width: 960px) {
   :root { --nav-height: 66px; }
   .brand { width: 136px; }
+  nav { gap: 17px; }
   .github span { display: none; }
   .hero { min-height: 460px; }
   .hero .landscape { object-position: 75% 50%; }
   .hero p { font-size: .96rem; }
-  h1 { font-size: 3.875rem; }
+  h1 { font-size: 5.35vw; }
   .hero .os-prefix { display: none; }
   .button { font-size: .875rem; padding-inline: 12px; min-height: 46px; gap: 7px; }
   .nav-download { min-height: 36px; }
@@ -485,7 +582,7 @@ footer { padding-block: 26px; font-size: .85rem; color: var(--dim); }
   }
   .sessions { flex-direction: row; align-items: center; }
   .sessions-label { display: none; }
-  .sessions button { padding: 7px 12px; }
+  .sessions button { padding: 7px 10px; white-space: nowrap; }
   .execution { width: 170px; margin: 0 0 0 auto; }
   .demo-sidebar small { display: none; }
   .toolbox figure { font-size: .825rem; }
@@ -512,9 +609,7 @@ footer { padding-block: 26px; font-size: .85rem; color: var(--dim); }
   .hero-meta { justify-content: center; }
   .hero .release-notice { margin-inline: auto; }
   .hero { padding-bottom: min(56vw, 355px); }
-  h1 { font-size: clamp(2rem, 9.4vw, 3.8rem); line-height: 1.3; }
-  h1 br { display: none; }
-  h1 strong { margin-left: .1em; }
+  h1 { font-size: min(8.45vw, 3.8rem); line-height: 1.25; }
   .hero p { margin: 16px auto 24px; }
   .download-links { justify-content: center; }
   .hero .os-prefix { display: inline; }
@@ -525,7 +620,11 @@ footer { padding-block: 26px; font-size: .85rem; color: var(--dim); }
     mask-image: linear-gradient(transparent, #000 24%, #000 83%, transparent);
   }
   .platforms { padding-block: 24px 38px; justify-content: center; gap: 15px 30px; }
+  .product-video { grid-template-columns: 100%; grid-template-areas: "title" "film" "chapters"; gap: 16px; }
+  .video-chapters button { min-height: 48px; }
   .session { grid-template-columns: 1fr 1fr; }
+  .sessions button { gap: 5px; padding-inline: 6px; font-size: .82rem; }
+  .project-demo .task-preview { padding-inline: 10px; }
   .messages { gap: 14px; padding: 20px 16px; }
   .console { padding: 18px 14px; font-size: .78rem; }
   .toolbox, .faq { grid-template-columns: 100%; gap: 36px; }
@@ -535,6 +634,9 @@ footer { padding-block: 26px; font-size: .85rem; color: var(--dim); }
   .faq > div:first-child .guide { margin: 0; }
   footer { flex-wrap: wrap; }
 }
+@media (min-width: 646px) and (max-width: 720px) {
+  .sessions button svg { display: none; }
+}
 @media (max-width: 645px) {
   :root { --gutter: 6vw; --nav-height: 60px; }
   .nav-row { gap: 8px; }
@@ -543,7 +645,10 @@ footer { padding-block: 26px; font-size: .85rem; color: var(--dim); }
   .nav-actions { gap: 15px; }
   .hero-copy { padding-top: 45px; }
   .hero p { font-size: clamp(.84rem, 3.75vw, 1rem); }
-  .hero-meta { font-size: .75rem; margin-top: 6px; gap: 0 12px; }
+  .hero-meta { font-size: .8rem; margin-top: 10px; gap: 0 20px; }
+  .hero small { width: 100%; font-size: .75rem; }
+  .video-cover span { font-size: .8rem; padding: 6px 13px; }
+  .video-frame { border-radius: 9px; }
   .download-links { gap: 7px; }
   .download-links .button { font-size: clamp(.76rem, 3vw, .875rem); padding-inline: 8px; gap: 5px; min-height: 44px; }
   .download-links svg { width: 16px; height: 16px; }
@@ -556,8 +661,8 @@ footer { padding-block: 26px; font-size: .85rem; color: var(--dim); }
   .replay { font-size: .76rem; }
   .demo-sidebar { flex-direction: column; align-items: stretch; gap: 6px; padding: 8px 10px; }
   .execution { width: 100%; }
-  .sessions { justify-content: space-around; gap: 2px; padding-inline: 6px; }
-  .sessions button { font-size: .81rem; gap: 6px; padding-inline: 8px; }
+  .sessions { justify-content: space-between; gap: 2px; }
+  .sessions button { justify-content: center; flex: 1; font-size: .81rem; gap: 5px; padding-inline: 3px; }
   .sessions button svg { width: 14px; }
   .session { grid-template-columns: 1fr; }
   .pane-head { padding-inline: 16px; min-height: 47px; }
@@ -586,10 +691,13 @@ footer { padding-block: 26px; font-size: .85rem; color: var(--dim); }
   footer div { order: -1; width: 100%; gap: 12px; justify-content: center; flex-wrap: wrap; }
   footer a, footer .guide, footer span { font-size: .75rem; }
 }
+@media (max-width: 485px) {
+  .sessions button svg { display: none; }
+  .task-preview { padding-inline: 10px; }
+}
 @media (max-width: 420px) {
   .download-links { gap: 5px; }
   .download-links .button { padding-inline: 4px; gap: 4px; }
-  .sessions button svg { display: none; }
 }
 @media (max-width: 404px) {
   .download-links { margin-inline: -2vw; }
@@ -599,7 +707,7 @@ footer { padding-block: 26px; font-size: .85rem; color: var(--dim); }
   .download-links .button { padding-inline: 8px; }
 }
 @media (max-width: 355px) {
-  h1 { font-size: 9.2vw; }
+  .sessions button { font-size: .75rem; }
   .nav-download svg, .hero .os-prefix, .os-prefix { display: none; }
   .hero p { font-size: .81rem; }
   .tool-choices button { font-size: .92rem; }

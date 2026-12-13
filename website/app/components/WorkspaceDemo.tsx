@@ -3,8 +3,10 @@
 import { useEffect, useState } from 'react'
 import { assetPath } from '../site-config'
 import { Icon } from './Icon'
+import ProjectDemo from './ProjectDemo'
 
 const examples = [
+  { title: '开发项目', icon: 'terminal' },
   {
     title: '构建项目', icon: 'monitor', platform: 'ChatGPT', logo: 'chatgpt',
     machine: '本机 · PowerShell', prompt: 'PS C:\\demo\\web-app>',
@@ -120,44 +122,48 @@ export default function WorkspaceDemo() {
           </div>
           <small>仅展示示例数据</small>
         </div>
-        <div id="session" className={replay ? 'session playing' : 'session'} key={`${selected}-${manual ? 'manual' : replay}`} aria-live="polite">
-          <div className="dialogue">
-            <div className="pane-head">
-              <img src={assetPath(`/models/${item.logo}.svg`)} className={item.logo} width="21" height="21" alt="" />
-              {item.platform}
-              <span>专注对话</span>
-            </div>
-            <div className="messages">
-              <p className="question">{item.question}</p>
-              <p className="plan">{item.plan}</p>
-              <div className="command"><Icon name="terminal" size={16} /><code>{item.command}</code><CopyCommand command={item.command} /></div>
-              {waiting
-                ? <button type="button" className="run-example" onClick={() => setReplay(1)}>模拟运行</button>
-                : <p className="answer">{item.answer}</p>}
-            </div>
-          </div>
-          <div className="terminal">
-            <div className="pane-head">
-              <Icon name="terminal" size={18} />终端
-              <span><i className="status-light" />{item.machine}</span>
-            </div>
-            {waiting ? (
-              <p className="pending">等待确认命令。点击「模拟运行」查看示例输出。</p>
-            ) : (
-              <div className="console">
-                <code className="prompt">{item.prompt} <b>{item.command}</b></code>
-                <div className="output">
-                  {item.output.map(line => (
-                    <code key={line} className={/^[+✓]/.test(line) ? 'positive' : line.startsWith('-') ? 'negative' : ''}>
-                      {line || '\u00a0'}
-                    </code>
-                  ))}
-                </div>
-                <div className="returned"><Icon name="check" size={16} />结果已回传<span>exit 0</span></div>
+        {!('command' in item) ? (
+          <ProjectDemo key={manual ? 'manual' : replay} manual={manual} replay={replay} onStep={() => setReplay(replay + 1)} />
+        ) : (
+          <div id="session" className={replay ? 'session playing' : 'session'} key={`${selected}-${manual ? 'manual' : replay}`} aria-live="polite">
+            <div className="dialogue">
+              <div className="pane-head">
+                <img src={assetPath(`/models/${item.logo}.svg`)} className={item.logo} width="21" height="21" alt="" />
+                {item.platform}
+                <span>专注对话</span>
               </div>
-            )}
+              <div className="messages">
+                <p className="question">{item.question}</p>
+                <p className="plan">{item.plan}</p>
+                <div className="command"><Icon name="terminal" size={16} /><code>{item.command}</code><CopyCommand command={item.command} /></div>
+                {waiting
+                  ? <button type="button" className="run-example" onClick={() => setReplay(1)}>模拟运行</button>
+                  : <p className="answer">{item.answer}</p>}
+              </div>
+            </div>
+            <div className="terminal">
+              <div className="pane-head">
+                <Icon name="terminal" size={18} />终端
+                <span><i className="status-light" />{item.machine}</span>
+              </div>
+              {waiting ? (
+                <p className="pending">等待确认命令。点击「模拟运行」查看示例输出。</p>
+              ) : (
+                <div className="console">
+                  <code className="prompt">{item.prompt} <b>{item.command}</b></code>
+                  <div className="output">
+                    {item.output.map(line => (
+                      <code key={line} className={/^[+✓]/.test(line) ? 'positive' : line.startsWith('-') ? 'negative' : ''}>
+                        {line || '\u00a0'}
+                      </code>
+                    ))}
+                  </div>
+                  <div className="returned"><Icon name="check" size={16} />结果已回传<span>exit 0</span></div>
+                </div>
+              )}
+            </div>
           </div>
-        </div>
+        )}
       </div>
     </section>
   )

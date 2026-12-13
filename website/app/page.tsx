@@ -3,6 +3,7 @@ import DesktopDownloads from './components/DesktopDownloads'
 import Header from './components/Header'
 import { Icon } from './components/Icon'
 import PixelIcon from './components/PixelIcon'
+import ProductVideo from './components/ProductVideo'
 import Toolbox from './components/Toolbox'
 import WorkspaceDemo from './components/WorkspaceDemo'
 import {
@@ -42,12 +43,13 @@ function Hero() {
       <section className="hero" aria-labelledby="headline">
         <img className="landscape" alt="" src={assetPath('/sunset-terminal.webp')} width="2021" height="778" fetchPriority="high" />
         <div className="container hero-copy">
-          <h1 id="headline">让 AI 对话<br /><strong>直达终端</strong><i aria-hidden="true" /></h1>
-          <p>用已有的 AI 网页账号，在本机或远程执行命令。<br />结果自动回到对话，无需配置 API Key。</p>
+          <h1 id="headline">把网页 AI 对话<br /><strong>变成本地 Agent 助手</strong><i aria-hidden="true" /></h1>
+          <p>让 AI 在你的项目里读代码、加功能、跑构建。<br />用已有的网页账号登录，无需 API Key。</p>
           <DesktopDownloads />
           <div className="hero-meta">
             <small>Windows x64 <span>·</span> macOS Apple Silicon</small>
-            <a href="#workflow">体验演示 <Icon name="down" size={14} /></a>
+            <a className="watch-link" href="#video"><Icon name="play" size={16} />观看视频 · 1:33</a>
+            <a href="#workflow">体验项目开发 <Icon name="down" size={14} /></a>
           </div>
         </div>
       </section>
@@ -67,8 +69,9 @@ function Features() {
       <div className="feature-list">
         <article>
           <PixelIcon name="chat" />
-          <h3>换个账号，接着聊</h3>
-          <p>同一个项目的对话共用一份说明。输入 <code>//</code> 就能压缩长对话，或把任务交给同平台的下一个账号。</p>
+          <h3>一起开发项目</h3>
+          <p>选好项目目录，让 AI 按你的要求修改代码、运行构建，根据报错继续修复。在 Git 面板核对改动，换个账号也能接着做。</p>
+          <a className="guide" href="#workflow">开发示例 <Icon name="replay" size={14} /></a>
           <Guide href={CONVERSATION_COMPACTION_GUIDE_URL}>会话交接</Guide>
         </article>
         <article>
@@ -116,9 +119,11 @@ function Questions() {
           用已有的 AI 网页账号登录即可，无需模型 API Key。模型、功能和额度由对应平台决定。
           使用本机或 SSH 终端无需登录 Web2Term，连接账号下的设备或同步项目说明时再登录。
         </Question>
-        <Question title="如何开始第一次对话？">
+        <Question title="怎样让网页 AI 在我的项目里干活？">
           <p>点击「本电脑」或项目旁的「＋」，选择本地终端或 SSH。再选一个 AI 平台，切到「原始」视图登录，回到「专注对话」。</p>
-          <p>在「控制」中打开终端模式和提示词注入，确认终端所在的机器与目录。第一次可以选择手动执行，试着问「这个项目用什么命令启动？」</p>
+          <p>在「控制」中打开终端模式和提示词注入，确认终端所在的机器与项目目录。选择手动执行，先问「任务列表在哪个组件里？先给我方案」。看过方案后，再让它加筛选开关、运行构建。</p>
+          <p>命令在本机或远程主机执行，结果会发回当前网页对话。AI 可以根据输出继续工作。运行前请确认输出和文件中没有不适合分享的内容。</p>
+          <Guide href={USER_GUIDE_URL + '#项目对话与视图'}>项目说明与会话管理</Guide>
         </Question>
         <Question title="AI 提出的命令会直接运行吗？">
           <p>由你选择。手动执行时，点「运行」或「读取」才会继续。自动执行可以暂停和恢复，点「结束任务」可停止当前模型生成、前台命令和后续自动执行。</p>
@@ -167,6 +172,7 @@ export default function Home() {
       <Header />
       <main>
         <Hero />
+        <ProductVideo />
         <WorkspaceDemo />
         <Features />
         <Toolbox />
