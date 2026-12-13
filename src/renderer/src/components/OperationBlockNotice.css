@@ -4,18 +4,12 @@
   flex-wrap: wrap;
   gap: 6px 12px;
   padding: 7px 10px;
-  border: 1px solid #e8d2a9;
+  border: 1px solid color-mix(in srgb, var(--busy) 40%, var(--border));
   border-radius: 8px;
-  background: #fff7e8;
-  color: #694412;
+  background: var(--busy-soft);
+  color: var(--busy);
   font-size: 12px;
   line-height: 1.5;
-}
-
-.workspace[data-theme='dark'] .operation-notice {
-  border-color: #6d5328;
-  background: #392c17;
-  color: #f3d7a0;
 }
 
 .operation-notice--stage { margin-bottom: 8px; }
@@ -52,5 +46,5 @@
 }
 
 .operation-notice .operation-notice__actions button:hover {
-  background: rgb(210 153 34 / 14%);
+  background: color-mix(in srgb, var(--busy) 14%, transparent);
 }

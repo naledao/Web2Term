@@ -8,8 +8,8 @@
   position: absolute;
   inset: 0 0 auto;
   height: var(--workspace-titlebar-height);
-  background: #f1f4f9;
-  color: #354156;
+  background: var(--bg-chrome);
+  color: var(--text);
   -webkit-app-region: drag;
 }
 
@@ -43,10 +43,10 @@
   height: 23px;
   margin-left: auto;
   padding: 0 9px;
-  border: 1px solid #dce2f1;
+  border: 1px solid var(--border);
   border-radius: 5px;
-  background: #ffffffb3;
-  color: #6978af;
+  background: var(--bg-elevated);
+  color: var(--text-muted);
   font: inherit;
   font-size: 11px;
   line-height: 1;
@@ -54,15 +54,4 @@
   cursor: pointer;
   opacity: 1;
   -webkit-app-region: no-drag;
-}
-
-.workspace[data-theme='dark'] .workspace__titlebar {
-  background: #151a24;
-  color: #e6edf6;
-}
-
-.workspace[data-theme='dark'] .workspace__release-notes-button {
-  border-color: #35405a;
-  background: #232b3b;
-  color: #b1bce5;
 }

@@ -3,16 +3,17 @@ import type { JSX } from 'react'
 import { Dialog } from '@base-ui/react/dialog'
 
 interface Props {
+  container: HTMLElement
   source: string
   name: string
   onClose(): void
 }
 
-/** Portal to the document so scrolling and animated chat containers cannot clip the preview. */
-export default function ImagePreviewDialog({ source, name, onClose }: Props): JSX.Element {
+/** Stay outside scrolling chat containers while inheriting the workspace palette. */
+export default function ImagePreviewDialog({ container, source, name, onClose }: Props): JSX.Element {
   const closeButton = useRef<HTMLButtonElement>(null)
   return <Dialog.Root open disablePointerDismissal onOpenChange={next => { if (!next) onClose() }}>
-    <Dialog.Portal>
+    <Dialog.Portal container={container}>
       <Dialog.Popup className="conversation-attachment-preview" aria-label="图片预览" initialFocus={closeButton}
         onClick={event => { if (event.target === event.currentTarget) onClose() }}
         onWheel={event => event.stopPropagation()}>

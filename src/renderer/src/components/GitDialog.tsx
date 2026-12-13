@@ -221,7 +221,7 @@ export default function GitDialog({ open, inline, cwd, theme, onClose }: GitDial
 
   return (
     <div
-      className={theme === 'dark' ? 'confirm-dialog git-dialog git-dialog--dark' : 'confirm-dialog git-dialog'}
+      className="confirm-dialog git-dialog"
       aria-label="Git 管理"
     >
       <div className="confirm-dialog__box git-dialog__box">
@@ -404,8 +404,8 @@ export default function GitDialog({ open, inline, cwd, theme, onClose }: GitDial
                       <span
                         className="gitlog__avatar"
                         style={{
-                          background: 'hsl(' + hue + ', 62%, 90%)',
-                          color: 'hsl(' + hue + ', 52%, 34%)'
+                          background: `color-mix(in srgb, hsl(${hue} 62% 50%) 18%, var(--bg))`,
+                          color: 'var(--text)'
                         }}
                       >
                         {(name || '?').slice(0, 1).toUpperCase()}

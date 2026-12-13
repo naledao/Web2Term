@@ -148,6 +148,7 @@ export const IpcChannels = {
   commandRecoveryRetry: 'interceptor:retry-command-recovery',
   interceptorEvent: 'interceptor:event',
   appearanceChanged: 'settings:appearance-changed',
+  adminConfirm: 'admin:confirm',
   settingsGet: 'settings:get',
   settingsUpdate: 'settings:update',
   qqMailGet: 'qq-mail:get',
@@ -2739,6 +2740,7 @@ export interface AppApi {
 
   /** Persisted app settings, including the web2term backend address. */
   onAppearanceChanged(listener: (appearance: import('./appearance').WindowAppearance) => void): () => void
+  confirmAdminAction(text: string, accept: string): Promise<boolean>
   getSettings(): Promise<AppSettings>
   updateSettings(patch: AppSettingsPatch): Promise<AppSettings>
   getQqMailSettings(): Promise<QqMailSettings>

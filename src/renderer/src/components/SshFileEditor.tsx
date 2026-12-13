@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Dialog } from '@base-ui/react/dialog'
-import CodeMirror, { EditorState, EditorView, oneDarkTheme } from '@uiw/react-codemirror'
+import CodeMirror, { EditorState, EditorView } from '@uiw/react-codemirror'
 import { json } from '@codemirror/lang-json'
 import type { AppTheme } from '@shared/types'
+import { CODE_HIGHLIGHTING, EDITOR_THEME } from './editor-theme'
 import type { SshTextFile, SshTextFileTarget } from '@shared/ssh-file-edit'
 import { CHINESE_PHRASES, MYSQL_LANGUAGE } from './sql-codemirror'
 import { useUpdateDraft } from '../update-drafts'
@@ -78,7 +79,7 @@ export default function SshFileEditor({ target, connected, theme, container, onS
     else onClose()
   }
   const reload = (): void => { if (dirty) setConfirmation('reload'); else void load() }
-  const extensions = useMemo(() => [CHINESE_PHRASES, EditorState.tabSize.of(2),
+  const extensions = useMemo(() => [CHINESE_PHRASES, CODE_HIGHLIGHTING, EditorState.tabSize.of(2),
     EditorView.contentAttributes.of({ 'aria-label': `编辑远程文件 ${name}` }),
     ...(/\.json$/i.test(name) ? [json()] : /\.sql$/i.test(name) ? [MYSQL_LANGUAGE] : []),
     ...(wrap ? [EditorView.lineWrapping] : [])
@@ -114,7 +115,7 @@ export default function SshFileEditor({ target, connected, theme, container, onS
         {error ? <p className="ssh-text-editor__error" role="alert">{error}</p> : message ? <p className="ssh-text-editor__message" role="status">{message}</p> : null}
         <div className="ssh-text-editor__body">
           {loading ? <p className="ssh-text-editor__loading" role="status">正在读取远程文件…</p> : file ? <CodeMirror
-            value={value} onChange={next => { setValue(next); setMessage('') }} theme={theme === 'dark' ? oneDarkTheme : 'light'}
+            value={value} onChange={next => { setValue(next); setMessage('') }} theme={EDITOR_THEME[theme]}
             extensions={extensions} height="100%" editable={!saving} readOnly={saving} autoFocus
             basicSetup={{ lineNumbers: true, foldGutter: false, history: true, searchKeymap: true, closeBrackets: false,
               autocompletion: false, completionKeymap: false, highlightActiveLine: true }}

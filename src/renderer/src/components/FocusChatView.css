@@ -3,8 +3,7 @@
 .workspace .app .toolbar .chat-view-switch button[aria-selected=true]{color:var(--accent);background:var(--accent-soft);box-shadow:inset 0 -2px var(--accent)}
 .workspace .app .toolbar .chat-view-switch button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .workspace[data-theme=dark] .app .toolbar .chat-view-switch button[aria-selected=true]{color:var(--accent)!important;background:var(--accent-soft)!important}
-.focus-chat{--fc-bg:#fff;--fc-text:#293449;--fc-muted:#8590a1;--fc-border:#e8edf5;--fc-soft:#f5f7fb;--fc-accent:#4e6cdd;--fc-danger:#ba5362;position:absolute;inset:0;display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;border-radius:inherit;background:var(--fc-bg);color:var(--fc-text);user-select:text}
-.focus-chat[data-theme=dark]{--fc-bg:#0a0a0a;--fc-text:#e0e7f2;--fc-muted:#93a2b8;--fc-border:#262626;--fc-soft:#181818;--fc-accent:#9cafef;--fc-danger:#ff9caa}
+.focus-chat{position:absolute;inset:0;display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;border-radius:inherit;background:var(--fc-bg);color:var(--fc-text);user-select:text}
 .focus-chat button{font:inherit;cursor:pointer;color:inherit}
 .focus-chat button:disabled{opacity:.45;cursor:default}
 .focus-chat button:focus-visible,.focus-chat summary:focus-visible,.focus-chat a:focus-visible{outline:2px solid var(--fc-accent);outline-offset:3px}
@@ -149,7 +148,7 @@
 .focus-code-block__actions button:hover,.focus-code-block__actions button[aria-pressed=true]{background:var(--fc-border);color:var(--fc-text)}
 .focus-code-block__actions .focus-code-block__run{gap:5px;color:var(--fc-accent)}
 .focus-code-block__actions button:disabled{cursor:wait;opacity:.6}
-.focus-code-block__error{margin:0;padding:4px 20px 12px;font-size:12px;color:#cf5656}
+.focus-code-block__error{margin:0;padding:4px 20px 12px;font-size:12px;color:var(--danger)}
 .focus-chat .wmde-markdown .focus-code-block pre{margin:0;padding:4px 20px 18px;border:0;border-radius:0;font:13px/1.8 Consolas,'Cascadia Code',monospace;white-space:pre;overflow-x:auto}
 .focus-chat .wmde-markdown .focus-code-block pre code{padding:0;border:0;background:transparent;font:inherit;white-space:inherit;word-break:normal;overflow-wrap:normal;overflow:visible;max-width:none}
 .focus-chat .wmde-markdown .focus-code-block[data-wrap=true] pre,.focus-chat .wmde-markdown .focus-code-block[data-wrap=true] pre code{white-space:pre-wrap;overflow-wrap:anywhere}
@@ -205,8 +204,7 @@
 .focus-chat__bottom{display:flex;flex-direction:column;align-items:center;flex:none;padding:10px clamp(16px,3vw,40px) 12px;width:100%;box-sizing:border-box;background:var(--fc-bg)}
 .focus-chat__notice,.focus-chat__error{max-width:760px;margin:0 auto 9px;font-size:11px;line-height:1.8;display:flex;flex-wrap:wrap;align-items:center;gap:6px}
 .focus-chat__notice{color:var(--fc-muted)}
-.focus-chat__notice.operation-notice{color:#694412}
-.focus-chat[data-theme=dark] .focus-chat__notice.operation-notice{color:#f3d7a0}
+.focus-chat__notice.operation-notice{color:var(--busy)}
 .focus-chat__new-chat[aria-disabled=true],.focus-chat__model-refresh[aria-disabled=true],.focus-chat .focus-user__edit[aria-disabled=true]{opacity:.6}
 .focus-chat__error{color:var(--fc-danger)}
 .focus-send-failure{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;max-width:760px;margin:0 auto 12px;padding:14px 16px;border:1px solid var(--fc-danger);border-radius:12px;background:var(--fc-bg);color:var(--fc-danger);font-size:12px;user-select:text;-webkit-user-select:text}

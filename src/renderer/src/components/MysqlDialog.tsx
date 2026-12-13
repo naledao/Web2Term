@@ -1088,7 +1088,7 @@ export default function MysqlDialog({ open, theme, onClose }: MysqlDialogProps):
 
   return (
     <div
-      className={theme === 'dark' ? 'modal modal--mysql mysql-page--dark' : 'modal modal--mysql'}
+      className="modal modal--mysql"
       aria-label="MySQL 连接"
       ref={pageRef}
     >
@@ -1447,7 +1447,7 @@ export default function MysqlDialog({ open, theme, onClose }: MysqlDialogProps):
                                     </Tooltip.Trigger>
                                     <Tooltip.Portal container={pageRef}>
                                       <Tooltip.Positioner side="bottom" align="start" sideOffset={8} className="mysql-page__column-positioner">
-                                        <Tooltip.Popup className="mysql-page__column-tooltip" data-theme={theme}>
+                                        <Tooltip.Popup className="mysql-page__column-tooltip">
                                           <strong>{column}</strong>
                                           <p className="mysql-page__column-type">数据类型：<code>{activeTab.data?.columnTypes?.[columnIndex] || '未获取'}</code></p>
                                           <p>{activeTab.data?.columnCommentsMessage || activeTab.data?.columnComments[columnIndex] || '暂无字段注释'}</p>

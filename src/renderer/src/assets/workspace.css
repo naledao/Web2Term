@@ -1,4 +1,4 @@
-/* Override legacy light and dark surface colors after main.css. */
+/* Palette-aware workspace layout and surfaces. */
 .workspace[data-palette][data-theme] .workspace__nav {
   position: relative; isolation: isolate; margin: 8px; padding: 0; border-radius: 16px;
   border: 1px solid var(--workbench-rim) !important; box-shadow: var(--workbench-shadow);
@@ -35,12 +35,11 @@
 .workspace[data-palette] .workspace-navigation__chat.is-active { font-weight: 550; background: var(--accent-soft); color: var(--accent); box-shadow: inset 0 0 0 1px color-mix(in srgb,var(--accent) 14%,transparent); }
 .workspace[data-palette] .is-active .workspace-navigation__chat-link::before { content: ''; width: 6px; height: 6px; flex: none; background: currentColor; border-radius: 50%; }
 .workspace[data-palette] .workspace-account { margin: 8px; min-height: 0; padding: 8px; border-radius: 11px; background: var(--workbench-control); border: 1px solid var(--workbench-rim); box-shadow: var(--workbench-shadow); backdrop-filter: var(--workbench-glass); }
-.workspace[data-palette=mist] .workspace-account { background: #f9fcffeb; }
-.workspace[data-palette=mist] .workspace-navigation__chat.is-active { background: #ffffffef; box-shadow: 0 1px 4px #44619322; }
-.workspace[data-palette=mist] .workspace-navigation__list { background: linear-gradient(transparent 65%,#e7effcba) local; border-radius: 8px; }
+.workspace[data-palette=mist] .workspace-account { background: var(--account-tint); }
+.workspace[data-palette=mist] .workspace-navigation__chat.is-active { background: var(--chat-tint); box-shadow: 0 1px 4px #44619322; }
+.workspace[data-palette=mist] .workspace-navigation__list { background: linear-gradient(transparent 65%,var(--list-tint)) local; border-radius: 8px; }
 .workspace[data-palette].workspace--nav-collapsed .workspace-account { margin-top: auto; margin-inline: 0; padding-inline: 0; border: 0; box-shadow: none; }
 .workspace[data-palette] .workspace-empty-state__actions { margin-top: 20px; }
-.workspace[data-palette] .workspace-empty-state__actions button:first-child { color: var(--workbench-accent-ink); }
 
 /* Keep the chat page's CSS rectangle exactly congruent with its native view. */
 .workspace[data-palette][data-theme] :is(.workspace__content,.app,.stage,.stage__slot,.stage__alternate-card,.conversation-transcript) {
@@ -201,12 +200,8 @@
 }
 .workspace[data-palette] .app .panel .switch__knob { width: 18px; height: 18px; top: 2px; left: 2px; }
 .workspace[data-palette] .app .panel .switch--on { background: var(--accent) !important; }
-.workspace[data-palette] .app .panel .switch--on .switch__knob { background: var(--workbench-accent-ink) !important; transform: translateX(14px); }
+.workspace[data-palette] .app .panel .switch--on .switch__knob { background: var(--on-accent) !important; transform: translateX(14px); }
 .workspace[data-palette] .app :is(.switch,.workbench-execution,.mode__item,.workbench-show-tools,.workspace__transfer-button):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.workspace[data-palette] .panel .terminal-actions__trigger {
-  --terminal-trigger-bg: var(--bg-elevated); --terminal-trigger-border: var(--border);
-  --terminal-trigger-text: var(--text); --terminal-trigger-chevron: var(--text-muted);
-}
 @container dock-tools (max-width: 940px) {
   .workspace[data-palette]:not([data-layout=split]) .toolbox-panel { grid-template-columns: repeat(2,minmax(0,1fr)); padding: 8px 12px; gap: 6px; }
   .workspace[data-palette]:not([data-layout=split]) .toolbox-panel__item { min-height: 50px; padding-block: 6px; }
@@ -312,11 +307,11 @@
   background: var(--bg-elevated); box-shadow: 0 3px 9px var(--workbench-shade),inset 0 1px var(--workbench-glint);
   border-color: color-mix(in srgb,var(--border) 76%,var(--text-muted));
 }
-.workspace[data-palette=mist] .focus-composer { background: #fff; }
+.workspace[data-palette=mist] .focus-composer { background: var(--bg); }
 .workspace[data-palette] .focus-composer:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .workspace[data-palette] .focus-composer textarea { min-height: 38px; font-family: inherit; }
 .workspace[data-palette] .focus-composer__tools { gap: 6px; }
-.workspace[data-palette] .focus-composer__tools .focus-composer__send { color: var(--workbench-accent-ink); }
+.workspace[data-palette] .focus-composer__tools .focus-composer__send { color: var(--on-accent); }
 .workspace[data-palette] .focus-composer__left { gap: 5px; }
 .workspace[data-palette] .focus-chat :is(.focus-composer__attachment,.focus-chat__actions button) {
   display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 28px;
@@ -447,8 +442,8 @@
 .workspace[data-palette] .app .panel .terminal__prompt-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .workspace[data-palette] .app .panel .mode .mode__item { background: transparent !important; border-radius: 7px; box-shadow: none; }
 .workspace[data-palette] .app .panel .mode .mode__item--on,
-.workspace[data-palette] .app .panel .pending .panel__sync:first-of-type { background: var(--accent) !important; color: var(--workbench-accent-ink) !important; border-color: var(--accent) !important; }
-.workspace[data-palette] .panel .terminal-notes { --notes-accent: var(--accent); --notes-on-accent: var(--workbench-accent-ink); --notes-paper: var(--workbench-paper); --notes-quiet: var(--bg-chrome); }
+.workspace[data-palette] .app .panel .pending .panel__sync:first-of-type { background: var(--accent) !important; color: var(--on-accent) !important; border-color: var(--accent) !important; }
+.workspace[data-palette] .panel .terminal-notes { --notes-paper: var(--workbench-paper); }
 .workspace[data-palette] .app :is(.terminal__count--warn,.statusbar__mode) { color: var(--busy) !important; }
 .workspace[data-palette][data-theme] .app .statusbar,.workspace[data-palette][data-theme] .workspace__transferbar {
   min-height: 27px; padding: 3px 13px; gap: 10px; border-top: 1px solid var(--border);

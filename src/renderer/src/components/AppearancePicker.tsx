@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 import type { RefObject } from 'react'
 import { Popover } from '@base-ui/react/popover'
-import { PALETTES, defaultPalette } from '@shared/appearance'
+import { PALETTES, PALETTE_INFO, paletteTheme, resolvedPalette } from '@shared/appearance'
 import type { Appearance, Palette } from '@shared/appearance'
 import type { AppTheme } from '@shared/types'
 import type { SettingsSave } from './settings/SettingsRow'
@@ -11,19 +11,18 @@ import WorkspaceIcon from './WorkspaceIcon'
 
 const layoutNames = { split: '左右分栏', focus: '上下分栏', review: '代码审查', dual: '双终端' }
 const layoutIcons = { split: 'PanelRight', focus: 'PanelBottom', review: 'FileDiff', dual: 'Columns2' } as const
-const names = { orbit: 'Orbit', mist: 'Mist', forge: 'Forge', pulse: 'Pulse' }
 
 export function PaletteChoices({ value, disabled, onChange }: {
   value: Palette; disabled: boolean; onChange(palette: Palette): void
 }) {
   return <div className="workbench-palettes" role="group" aria-label="外观主题">
     {PALETTES.map(id => <button type="button" key={id} aria-disabled={disabled} aria-pressed={value === id}
-      data-sample={id} title={names[id]} onClick={() => { if (!disabled) onChange(id) }}>
-      <span className="workbench-preview" aria-hidden="true">
+      data-sample={id} title={PALETTE_INFO[id].name} onClick={() => { if (!disabled) onChange(id) }}>
+      <span className="workbench-preview" data-palette={id} data-theme={paletteTheme(id)} aria-hidden="true">
         <i className="workbench-preview__bar" /><i className="workbench-preview__left" /><i className="workbench-preview__chat" />
         <i className="workbench-preview__right" />{value === id && <i className="workbench-preview__check"><WorkspaceIcon name="Check" size={13} /></i>}
       </span>
-      {names[id]}
+      {PALETTE_INFO[id].name}
     </button>)}
   </div>
 }
@@ -48,7 +47,8 @@ export default function AppearancePicker({ appearance, theme, container, layout,
   const openingSettings = useRef(false)
   const [pending, setPending] = useState(false)
   const [failure, setFailure] = useState('')
-  const selected = appearance.palette === 'system' ? defaultPalette(theme) : appearance.palette
+  const selected = resolvedPalette(appearance.palette, theme)
+  const selectedName = PALETTE_INFO[selected].name
 
   const select = async (palette: Palette): Promise<void> => {
     if (pending || palette === appearance.palette) return
@@ -80,8 +80,8 @@ export default function AppearancePicker({ appearance, theme, container, layout,
     if (next) openingSettings.current = false
     onOpen(next ? 'palette' : null)
   }}>
-    <Popover.Trigger ref={trigger} className="workbench-picker-trigger" title="切换外观主题" aria-label={`外观主题，当前 ${names[selected]}`}>
-      <i aria-hidden="true" />{names[selected]}<WorkspaceIcon name="ChevronDown" size={13} />
+    <Popover.Trigger ref={trigger} className="workbench-picker-trigger" title="切换外观主题" aria-label={`外观主题，当前 ${selectedName}`}>
+      <i aria-hidden="true" />{selectedName}<WorkspaceIcon name="ChevronDown" size={13} />
     </Popover.Trigger>
     <Popover.Portal container={container}>
       <Popover.Positioner side="bottom" align="end" sideOffset={9} collisionPadding={12} positionMethod="fixed" className="workbench-picker-positioner">

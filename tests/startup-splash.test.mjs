@@ -114,7 +114,7 @@ function fixture({ packaged = false, dark = false, savedTheme = 'light' } = {}) 
     }, quit: () => events.push('quit') },
     screen: { getPrimaryDisplay: () => ({ workAreaSize: { width: 1920, height: 1080 } }) },
     console: { info() {}, warn: (...args) => events.push(['warning', ...args]), error: (...args) => events.push(['error', ...args]) },
-    dialog: { showErrorBox: (...args) => events.push(['dialog', ...args]) },
+    appDialogs: { show: async (_owner, { message, detail }) => { events.push(['dialog', message, detail]); return 0 } },
     Date: { now: () => now }, APP_NAME: 'Web2Term',
     SPLASH_WIDTH: 380, SPLASH_HEIGHT: 264, SPLASH_FIRST_PAINT_MAX_MS: 3000,
     SPLASH_MIN_VISIBLE_MS: 3000, SPLASH_MAX_MS: 20000,

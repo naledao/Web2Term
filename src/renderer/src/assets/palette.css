@@ -1,21 +1,58 @@
-/* Shared desktop colors. Window materials and control styles belong to their respective views. */
-:is(.workspace, .admin)[data-theme][data-palette='orbit'] {
+/* Shared by the workspace, admin, release notes and palette previews.
+   Components consume these roles, including for hover, selection and status colors. */
+:is(.workspace, .admin, .workbench-preview)[data-palette][data-theme] {
+  --image-backdrop: rgb(12 18 28 / 86%);
+  --dialog-backdrop: rgb(8 17 32 / 48%);
+  --dialog-shadow: rgb(0 0 0 / 25%);
+  --workbench-rim: #ffffffbc; --workbench-glint: #ffffffdb; --workbench-shade: #12264618;
+  --on-accent: #fff;
+  --danger: #b6323f;
+  --bg-input: var(--bg);
+  --bg-hover: color-mix(in srgb, var(--text) 7%, var(--bg));
+  --border-strong: color-mix(in srgb, var(--text-muted) 60%, var(--border));
+  --accent-hover: color-mix(in srgb, var(--accent) 88%, var(--text));
+  --accent-border: color-mix(in srgb, var(--accent) 42%, var(--border));
+  --ok-soft: color-mix(in srgb, var(--ok) 12%, var(--bg));
+  --busy-soft: color-mix(in srgb, var(--busy) 12%, var(--bg));
+  --ok-border: color-mix(in srgb, var(--ok) 36%, var(--border));
+  --busy-border: color-mix(in srgb, var(--busy) 36%, var(--border));
+  --search-match: color-mix(in srgb, var(--busy) 20%, var(--bg));
+  --search-active: color-mix(in srgb, var(--busy) 42%, var(--bg));
+  --danger-soft: color-mix(in srgb, var(--danger) 12%, var(--bg));
+  --danger-border: color-mix(in srgb, var(--danger) 50%, var(--border));
+  --secondary-soft: color-mix(in srgb, var(--workbench-secondary) 12%, var(--bg));
+  --editor-selection: color-mix(in srgb, var(--accent) 24%, var(--bg));
+  --focus-ring: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+:is(.workspace, .admin, .workbench-preview)[data-palette][data-theme='dark'] {
+  --dialog-backdrop: rgb(0 0 0 / 65%);
+  --dialog-shadow: rgb(0 0 0 / 48%);
+  --workbench-rim: #ffffff24; --workbench-glint: #ffffff14; --workbench-shade: #0003;
+  --on-accent: var(--bg);
+  --danger: #ff939c;
+}
+:is(.workspace, .admin, .workbench-preview)[data-theme][data-palette='orbit'] {
   --bg: #10171c; --bg-chrome: #0e1a21; --bg-elevated: #19232b; --border: #2b3941;
   --text: #ecf2f4; --text-muted: #a1b2bf; --accent: #66e6d2; --accent-soft: #164340;
   --ok: #9cde94; --busy: #f7be75; --workbench-secondary: #a8b9ff;
+  --workbench-paper: #0b1319; --workbench-side: #102b37a3; --workbench-tint: #267d8f;
 }
-:is(.workspace, .admin)[data-theme][data-palette='mist'] {
+:is(.workspace, .admin, .workbench-preview)[data-theme][data-palette='mist'] {
   --bg: #fff; --bg-chrome: #f3f5f8; --bg-elevated: #f7f8fa; --border: #dfe3e9;
   --text: #202836; --text-muted: #58677d; --accent: #1463db; --accent-soft: #dfebff;
   --ok: #087456; --busy: #95540a; --workbench-secondary: #764bc1;
+  --workbench-paper: #fafbfc; --workbench-side: #eef3fabf; --workbench-tint: #8cb4dd;
+  --control-tint: #ffffffaf; --account-tint: #f9fcffeb; --chat-tint: #ffffffef; --list-tint: #e7effcba;
 }
-:is(.workspace, .admin)[data-theme][data-palette='forge'] {
+:is(.workspace, .admin, .workbench-preview)[data-theme][data-palette='forge'] {
   --bg: #fffefd; --bg-chrome: #f3f3ef; --bg-elevated: #fafaf8; --border: #e0e0db;
   --text: #282925; --text-muted: #676861; --accent: #bc390d; --accent-soft: #ffe5d6;
   --ok: #107451; --busy: #994314; --workbench-secondary: #415d8f;
+  --workbench-paper: #fafaf7; --workbench-side: #f2f0eccc; --workbench-tint: #bf6c4d;
 }
-:is(.workspace, .admin)[data-theme][data-palette='pulse'] {
+:is(.workspace, .admin, .workbench-preview)[data-theme][data-palette='pulse'] {
   --bg: #15151a; --bg-chrome: #1a1921; --bg-elevated: #24232a; --border: #38373f;
   --text: #f5f4f9; --text-muted: #b0adbf; --accent: #ccf886; --accent-soft: #363f2c;
   --ok: #71dcb7; --busy: #f5b589; --workbench-secondary: #c3a7ff;
+  --workbench-paper: #121217; --workbench-side: #211c30bf; --workbench-tint: #7762ac;
 }

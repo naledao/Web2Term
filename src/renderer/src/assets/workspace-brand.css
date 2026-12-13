@@ -11,7 +11,7 @@
   flex: 1 1 140px;
   min-width: 0;
   max-width: 160px;
-  color: #121b31;
+  color: var(--text);
   line-height: 0;
 }
 
@@ -22,15 +22,9 @@
 }
 
 .workspace__brand-wordmark .web2term-wordmark__signal {
-  stroke: var(--web2term-signal, #e8e2ff);
+  stroke: var(--web2term-signal, var(--on-accent));
   opacity: 0;
   pointer-events: none;
-}
-
-.workspace[data-theme='dark'] .workspace__brand-wordmark {
-  --web2term-accent: #9b8aff;
-  --web2term-signal: #f7f3ff;
-  color: #f0f2fb;
 }
 
 @media (prefers-reduced-motion: reduce) {

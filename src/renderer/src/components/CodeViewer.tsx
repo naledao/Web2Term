@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
-import CodeMirror, { EditorState, EditorView, oneDarkTheme } from '@uiw/react-codemirror'
+import CodeMirror, { EditorState, EditorView } from '@uiw/react-codemirror'
 import type { BasicSetupOptions, ReactCodeMirrorRef } from '@uiw/react-codemirror'
 import { json } from '@codemirror/lang-json'
-import { foldAll, HighlightStyle, syntaxHighlighting, unfoldAll } from '@codemirror/language'
+import { foldAll, unfoldAll } from '@codemirror/language'
 import { openSearchPanel } from '@codemirror/search'
-import { tags } from '@lezer/highlight'
 import type { AppTheme } from '../../../shared/types'
-import { CHINESE_PHRASES, MYSQL_LANGUAGE, SQL_HIGHLIGHTING } from './sql-codemirror'
+import { CODE_HIGHLIGHTING, EDITOR_THEME } from './editor-theme'
+import { CHINESE_PHRASES, MYSQL_LANGUAGE } from './sql-codemirror'
 import './SqlViewer.css'
 
 interface CodeViewerProps {
@@ -19,17 +19,6 @@ interface CodeViewerProps {
 }
 
 const JSON_LANGUAGE = json()
-
-function jsonHighlighting(dark: boolean) {
-  return syntaxHighlighting(HighlightStyle.define([
-    { tag: tags.propertyName, color: dark ? '#80c9ff' : '#075c94' },
-    { tag: tags.string, color: dark ? '#add990' : '#32691a' },
-    { tag: tags.number, color: dark ? '#f0bd81' : '#9c451b' },
-    { tag: [tags.bool, tags.null], color: dark ? '#c7a4ff' : '#6b3aad', fontWeight: '600' },
-    { tag: tags.punctuation, color: dark ? '#b5c7d7' : '#55617a' }
-  ]))
-}
-const JSON_HIGHLIGHTING = { light: jsonHighlighting(false), dark: jsonHighlighting(true) }
 
 const VIEWER_SETUP: BasicSetupOptions = {
   lineNumbers: true,
@@ -69,13 +58,13 @@ export default function CodeViewer({ value, theme, label, compact = false, langu
   }, [copyState])
   const extensions = useMemo(() => [
     language === 'json' ? JSON_LANGUAGE : MYSQL_LANGUAGE,
-    language === 'json' ? JSON_HIGHLIGHTING[theme] : SQL_HIGHLIGHTING[theme],
+    CODE_HIGHLIGHTING,
     CHINESE_PHRASES,
     EditorState.tabSize.of(2),
     // Non-editable content still needs keyboard focus for selection and search.
     EditorView.contentAttributes.of({ tabindex: '0', 'aria-label': label, 'aria-readonly': 'true' }),
     ...(wrapLines ? [EditorView.lineWrapping] : [])
-  ], [label, language, theme, wrapLines])
+  ], [label, language, wrapLines])
 
   return (
     <div className={compact ? 'sql-viewer sql-viewer--compact' : 'sql-viewer'} data-theme={theme}>
@@ -124,7 +113,7 @@ export default function CodeViewer({ value, theme, label, compact = false, langu
       <CodeMirror
         ref={editorRef}
         value={value}
-        theme={theme === 'dark' ? oneDarkTheme : 'light'}
+        theme={EDITOR_THEME[theme]}
         extensions={extensions}
         basicSetup={compact ? COMPACT_SETUP : VIEWER_SETUP}
         readOnly

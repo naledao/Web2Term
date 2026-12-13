@@ -256,7 +256,7 @@ export default function RedisDialog({ open, theme, onClose }: {
 
   if (!open) return null
   return <div className="modal modal--mysql" aria-label="Redis 连接">
-    <div className="mysql-page redis-page" data-theme={theme}>
+    <div className="mysql-page redis-page">
       <header className="mysql-page__head">
         <button type="button" className="mysql-page__add" disabled={loading || state === null} onClick={() => {
           const key = `new:${++newTabRef.current}`

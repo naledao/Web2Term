@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { ReactElement } from 'react'
 import { Dialog } from '@base-ui/react/dialog'
-import CodeMirror, { EditorState, EditorView, oneDarkTheme } from '@uiw/react-codemirror'
+import CodeMirror, { EditorState, EditorView } from '@uiw/react-codemirror'
 import type { BasicSetupOptions } from '@uiw/react-codemirror'
-import { HighlightStyle, StreamLanguage, syntaxHighlighting } from '@codemirror/language'
+import { StreamLanguage } from '@codemirror/language'
 import { powerShell } from '@codemirror/legacy-modes/mode/powershell'
 import { shell } from '@codemirror/legacy-modes/mode/shell'
-import { tags } from '@lezer/highlight'
 import type { AppTheme } from '../../../shared/types'
+import { CODE_HIGHLIGHTING, EDITOR_THEME } from './editor-theme'
 
 export type CommandLanguage = 'powershell' | 'shell'
 
@@ -22,23 +22,6 @@ const COMMAND_LANGUAGES = {
   powershell: StreamLanguage.define(powerShell),
   shell: StreamLanguage.define(shell)
 }
-
-function commandHighlighting(dark: boolean) {
-  return syntaxHighlighting(HighlightStyle.define([
-    { tag: [tags.keyword, tags.atom, tags.bool, tags.null], color: dark ? '#c7a4ff' : '#6b3aad', fontWeight: '600' },
-    { tag: tags.variableName, color: dark ? '#f3b894' : '#a13b2d' },
-    { tag: tags.standard(tags.variableName), color: dark ? '#80c9ff' : '#075c94' },
-    { tag: [tags.typeName, tags.namespace, tags.attributeName], color: dark ? '#f0bd81' : '#994b00' },
-    { tag: tags.number, color: dark ? '#f0bd81' : '#9c451b' },
-    { tag: [tags.string, tags.quote], color: dark ? '#add990' : '#32691a' },
-    { tag: [tags.comment, tags.meta], color: dark ? '#9cadc2' : '#5c6778', fontStyle: 'italic' },
-    { tag: [tags.operator, tags.punctuation], color: dark ? '#b5c7d7' : '#42516a' },
-    // Legacy modes are display tokenizers, not validators for every shell version.
-    { tag: tags.invalid, color: dark ? '#e6ecf6' : '#1f2733' }
-  ]))
-}
-
-const COMMAND_HIGHLIGHTING = { light: commandHighlighting(false), dark: commandHighlighting(true) }
 
 const VIEWER_SETUP: BasicSetupOptions = {
   lineNumbers: true,
@@ -67,13 +50,13 @@ export default function CommandViewer({ command, description, language, theme }:
   }, [copyState])
   const extensions = useMemo(() => [
     COMMAND_LANGUAGES[language],
-    COMMAND_HIGHLIGHTING[theme],
+    CODE_HIGHLIGHTING,
     EditorState.tabSize.of(2),
     EditorView.contentAttributes.of({ tabindex: '0', 'aria-label': '完整指令内容', 'aria-readonly': 'true' }),
     EditorState.phrases.of({ Find: '查找', next: '下一个', previous: '上一个', all: '全部',
       'match case': '区分大小写', regexp: '正则表达式', 'by word': '全词匹配', close: '关闭' }),
     ...(wrapLines ? [EditorView.lineWrapping] : [])
-  ], [language, theme, wrapLines])
+  ], [language, wrapLines])
 
   return (
     <>
@@ -100,7 +83,7 @@ export default function CommandViewer({ command, description, language, theme }:
       <div className="command-viewer__body">
         <CodeMirror
           value={command}
-          theme={theme === 'dark' ? oneDarkTheme : 'light'}
+          theme={EDITOR_THEME[theme]}
           height="100%"
           extensions={extensions}
           basicSetup={VIEWER_SETUP}

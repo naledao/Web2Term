@@ -387,6 +387,7 @@ removeConversation: (id: string): Promise<Conversation[]> =>
     }
   },
 
+  confirmAdminAction: (text, accept) => ipcRenderer.invoke(IpcChannels.adminConfirm, text, accept),
   onAppearanceChanged: listener => {
     const handler = (_event: IpcRendererEvent, appearance: import('../shared/appearance').WindowAppearance): void => listener(appearance)
     ipcRenderer.on(IpcChannels.appearanceChanged, handler)

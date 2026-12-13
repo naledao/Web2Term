@@ -2069,7 +2069,7 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
     setNotesError('')
     setNotesAccountDialog({ mode, source: notes, draft: notesDraft })
   }
-  const notesDialogContainer = appContainer?.closest<HTMLElement>('.workspace') ?? appContainer
+  const workspaceDialogContainer = appContainer?.closest<HTMLElement>('.workspace') ?? appContainer
   const notesDialogTargetMatches = Boolean(notes && notesAccountDialog &&
     terminalNotesOwnerKey(notes) === terminalNotesOwnerKey(notesAccountDialog.source) &&
     notes.text === notesAccountDialog.source.text && notesDraft === notesAccountDialog.draft &&
@@ -2425,7 +2425,7 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
               dotChat={onDot}
               visible={isFocusView && chatSurfaceVisible} messages={transcriptConversationId === conversationId ? conversationMessages : EMPTY_MESSAGES}
               messagesReady={transcriptConversationId === conversationId && conversationMessagesReady}
-              dialogContainer={appContainer?.closest<HTMLElement>('.workspace') ?? appContainer}
+              dialogContainer={workspaceDialogContainer}
               needsAnswer={!!pendingQuestion}
               taskRunning={taskRunning}
               projectRulesLinked={Boolean(notes?.accountNoteId)}
@@ -2871,13 +2871,13 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
           onUnlink={() => void unlinkNotes()}
           onRefresh={review => { if (review) openNotesAccount('refresh'); else void refreshNotesFromAccount() }}
         />
-        {notesAccountDialog && notesDialogContainer ? <AccountTerminalNotesDialog
+        {notesAccountDialog && workspaceDialogContainer ? <AccountTerminalNotesDialog
           mode={notesAccountDialog.mode}
           source={notesAccountDialog.source}
           projectName={notesAccountDialog.source.projectId === project?.id ? project?.name : undefined}
           draft={notesAccountDialog.draft}
           current={notesDialogTargetMatches}
-          container={notesDialogContainer}
+          container={workspaceDialogContainer}
           trigger={notesAccountTrigger}
           onClose={() => setNotesAccountDialog(null)}
           onUploaded={() => { setNotesAccountDialog(null); setNotesNotice('已上传并关联到账号。') }}
@@ -3394,7 +3394,7 @@ ${record.command}`
             if (questionBusy) { details.cancel(); return }
             setQuestionMinimized(true)
           }}>
-            <Dialog.Portal container={questionFloats ? appContainer.closest<HTMLElement>('.workspace') ?? appContainer : appContainer}>
+            <Dialog.Portal container={questionFloats ? workspaceDialogContainer : appContainer}>
               <Dialog.Popup
                 className={'modal modal--question' + (questionFloats ? ' modal--question-centered' : '')}
                 aria-label="需要你的回答"
@@ -3735,7 +3735,7 @@ ${record.command}`
       ) : null}
       {commandPreview !== null ? (
         <Dialog.Root open modal onOpenChange={(open) => { if (!open) setCommandPreview(null) }}>
-          <Dialog.Portal>
+          <Dialog.Portal container={workspaceDialogContainer}>
             <Dialog.Backdrop className="command-viewer__backdrop" />
             <Dialog.Popup className="command-viewer" data-theme={theme} aria-label="完整指令">
               <Suspense fallback={
@@ -3758,7 +3758,8 @@ ${record.command}`
           </Dialog.Portal>
         </Dialog.Root>
       ) : null}
-      {imagePreview ? <ImagePreviewDialog source={imagePreview.source} name={imagePreview.name} onClose={() => setImagePreview(null)} /> : null}
+      {imagePreview && workspaceDialogContainer ? <ImagePreviewDialog container={workspaceDialogContainer}
+        source={imagePreview.source} name={imagePreview.name} onClose={() => setImagePreview(null)} /> : null}
     </div>
   )
 }

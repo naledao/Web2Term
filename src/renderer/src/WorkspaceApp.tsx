@@ -19,7 +19,7 @@ import LoginDialog, { LogoutDialog } from './components/account/LoginDialog'
 import { useBackendAccount } from './components/account/useBackendAccount'
 import SettingsDialog from './components/settings/SettingsDialog'
 import type { SettingsSection } from './components/settings/SettingsRow'
-import { DEFAULT_APPEARANCE, defaultPalette } from '@shared/appearance'
+import { DEFAULT_APPEARANCE, resolvedPalette } from '@shared/appearance'
 import AppearancePicker from './components/AppearancePicker'
 import { subscribeWithSnapshot } from './subscribe-with-snapshot'
 import { readLayout, sessionLayoutKey, type WorkspaceLayout } from './workspace-layout'
@@ -120,7 +120,7 @@ export default function WorkspaceApp(): ReactElement {
   const theme = settings?.theme ?? 'light'
   useEffect(() => window.api.onTerminalNotesAccountChanged(clearImportedDrafts), [])
   const appearance = settings?.appearance ?? DEFAULT_APPEARANCE
-  const palette = appearance.palette === 'system' ? defaultPalette(theme) : appearance.palette
+  const palette = resolvedPalette(appearance.palette, theme)
   const [appearanceOpen, setAppearanceOpen] = useState<'layout' | 'palette' | null>(null)
   const [layouts, setLayouts] = useState<Record<string, WorkspaceLayout>>({})
   const layout = useMemo(() => workspace.sessionId ? layouts[workspace.sessionId] ?? readLayout(workspace.sessionId) : 'split',

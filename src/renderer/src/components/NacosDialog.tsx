@@ -3,7 +3,6 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import ConfirmDialog from './ConfirmDialog'
 import type {
-  AppTheme,
   NacosConnection,
   NacosConnectionDraft,
   NacosConnectionsState,
@@ -14,7 +13,6 @@ import NacosIcon from './NacosIcon'
 
 interface NacosDialogProps {
   open: boolean
-  theme: AppTheme
   onClose: () => void
 }
 
@@ -125,7 +123,7 @@ function sameConsole(view: NacosViewState, url: string): boolean {
  * WHY THE PAGE CANNOT BE AN IFRAME: Nacos sends X-Frame-Options/CSP headers that refuse
  * framing, so the page lives in its own out-of-process view. See src/main/nacos-view.ts.
  */
-export default function NacosDialog({ open, theme, onClose }: NacosDialogProps): ReactElement | null {
+export default function NacosDialog({ open, onClose }: NacosDialogProps): ReactElement | null {
   const api = useToolApi()
   const { active } = useToolSurface()
   const [loading, setLoading] = useState(false)
@@ -377,7 +375,7 @@ export default function NacosDialog({ open, theme, onClose }: NacosDialogProps):
 
   return (
     <div
-      className={theme === 'dark' ? 'modal modal--nacos nacos-page--dark' : 'modal modal--nacos'}
+      className="modal modal--nacos"
       aria-label="Nacos 连接"
     >
       <div className="nacos-page">

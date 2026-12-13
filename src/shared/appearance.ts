@@ -1,7 +1,14 @@
 import type { AppTheme } from './types'
 
-export const PALETTES = ['orbit', 'mist', 'forge', 'pulse'] as const
-export type Palette = typeof PALETTES[number]
+/** The picker uses declaration order. Each ID has one matching block in palette.css. */
+export const PALETTE_INFO = {
+  orbit: { name: 'Orbit', theme: 'dark' },
+  mist: { name: 'Mist', theme: 'light' },
+  forge: { name: 'Forge', theme: 'light' },
+  pulse: { name: 'Pulse', theme: 'dark' }
+} as const satisfies Record<string, { name: string; theme: AppTheme }>
+export type Palette = keyof typeof PALETTE_INFO
+export const PALETTES = Object.keys(PALETTE_INFO) as readonly Palette[]
 export interface WindowAppearance {
   palette: Palette
   largeText: boolean
@@ -27,7 +34,11 @@ export function defaultPalette(theme: AppTheme): Palette {
 }
 
 export function paletteTheme(palette: Palette): AppTheme {
-  return palette === 'orbit' || palette === 'pulse' ? 'dark' : 'light'
+  return PALETTE_INFO[palette].theme
+}
+
+export function resolvedPalette(palette: Appearance['palette'], theme: AppTheme): Palette {
+  return palette === 'system' ? defaultPalette(theme) : palette
 }
 
 export function readAppearance(store: { getSetting(key: string): string | null }, legacyTheme: AppTheme): Appearance {

@@ -4,6 +4,7 @@ import { ConversationCompaction, compactionStorageKey, savedCompactionUsesAccoun
 import type { StoredCompaction } from './conversation-compaction'
 import { CompactionPage } from './compaction-page'
 import { ConversationReview } from './focus-review'
+import type { AppDialogs } from './app-dialog'
 import type { ScopedFocusTurn } from './focus-review'
 import { prepareProjectRules } from './project-rule-migration'
 import type { ProjectRuleTarget } from './project-rule-migration'
@@ -269,6 +270,7 @@ function defaultTerminalSendDelaySeconds(platformId: string): number {
 }
 
 export interface SessionRuntimeOptions {
+  appDialogs: AppDialogs
   onCompactionTarget?: (job: StoredCompaction, summary: string) => string
   onCompactionTargetOpen?: (id: string) => void
   onPlatformAccountsChanged?: (platformId: AccountPlatformId) => void
@@ -1002,19 +1004,17 @@ export class SessionRuntime {
     }, (uploads) => {
       this.send(IpcChannels.sshUploadsChanged, uploads)
       this.options.onTransfersChanged()
-    }, (target, key, automatic) => {
-      verifySshHost(options.store, target.host, target.port, key, automatic, (message, detail) => {
+    }, (target, key, automatic, signal) =>
+      verifySshHost(options.store, target.host, target.port, key, automatic, async (message, fingerprints) => {
         if (!this.window || this.window.isDestroyed()) return false
-        return dialog.showMessageBoxSync(this.window, {
-          type: 'warning',
+        return await options.appDialogs.show(this.window, {
+          tone: fingerprints.previous ? 'danger' : 'warning',
           message,
-          detail,
-          buttons: ['取消', '已核对，信任并连接'],
-          defaultId: 0,
-          cancelId: 0
-        }) === 1
-      })
-    })
+          fingerprints,
+          detail: '请通过独立的可信渠道与管理员核对指纹。指纹不一致时请取消连接。',
+          buttons: ['取消', '已核对，信任并连接']
+        }, signal) === 1
+      }, signal))
 
     this.refreshDirectoryNotes()
     const restoredHostId = options.initialSshHostId?.trim() ?? ''
@@ -1448,16 +1448,12 @@ export class SessionRuntime {
               save: (nextText: string, expected: string) => this.applyTerminalNotes(nextText, { ...this.notesTarget(), projectId: turn.target.projectId }, expected),
               confirm: async (old: string, proposed: string) => {
                 if (!this.window || !current()) throw new Error('当前项目窗口已变化。')
-                const result = await dialog.showMessageBox(this.window, {
-                  type: 'question',
+                const result = await this.options.appDialogs.show(this.window, {
                   message: '两条项目约束发生冲突',
                   detail: `现有条款\n${old}\n\n项目文件中的条款\n${proposed}`,
-                  buttons: ['保留现有条款', '采用项目文件条款'],
-                  defaultId: 0,
-                  cancelId: 0,
-                  signal: turn.controller.signal
-                })
-                return result.response === 1
+                  buttons: ['保留现有条款', '采用项目文件条款']
+                }, turn.controller.signal)
+                return current() && result === 1
               }
             }
           } : {}),
