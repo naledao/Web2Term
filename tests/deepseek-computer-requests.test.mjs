@@ -15,7 +15,7 @@ const compile = source => ts.transpileModule(source, {
 function load(path, dependencies = {}) {
   const exports = {}
   new Script(compile(readFileSync(new URL(path, import.meta.url), 'utf8'))).runInNewContext({
-    exports, structuredClone, require(name) { if (Object.hasOwn(progressVmModules, name)) return progressVmModules[name];
+    exports, AbortController, structuredClone, require(name) { if (Object.hasOwn(progressVmModules, name)) return progressVmModules[name];
       if (name === '../shared/computer-actions') return load('../src/shared/computer-actions.ts')
       assert.ok(Object.hasOwn(dependencies, name), name)
       return dependencies[name]
@@ -51,6 +51,7 @@ class ElementFixture {
     for (const child of this.childNodes) child.parentElement = this
   }
   get className() { return this.attributes.class || '' }
+  get children() { return this.childNodes.filter(child => child.nodeType === 1) }
   get textContent() { return this.childNodes.map(child => child.nodeType === 3 ? child.nodeValue : child.textContent).join('') }
   get innerText() { return this.textContent }
   getAttribute(name) { return this.attributes[name] ?? null }
@@ -109,7 +110,7 @@ function dsmlComputer(parameters = dsmlParameters, tag = 'invocation', marker = 
 const dsmlBody = raw => raw.split('\n').map(line => element('p', {}, line))
 function pageFixture(initial = [element('div', { 'data-virtual-list-item-key': '1' }, '先前的用户消息')], page = platforms.DEEPSEEK_PAGE) {
   const events = [], timers = new Map(), window = {}, body = element('body', {}, initial)
-  const location = { pathname: '/a/chat/s/chat-A' }
+  const location = { pathname: '/a/chat/s/0123456789abcdef' }
   let mutation, timerSerial = 0, now = 100_000
   const document = {
     body, activeElement: null, addEventListener() {},
@@ -363,7 +364,7 @@ test('a confirmed goal produces one computer event from the final answer, with u
   assert.equal(event.computerOutcome, 'candidate')
   assert.equal(event.sourceSubmissionId, submission)
   assert.equal(event.taskPromptGeneration, 3)
-  assert.equal(event.pagePath, '/a/chat/s/chat-A')
+  assert.equal(event.pagePath, '/a/chat/s/0123456789abcdef')
   assert.match(event.messageId, /^computer:/)
   assert.equal(f.actions().length, 0)
   f.settle()
@@ -668,10 +669,10 @@ test('the first confirmed message may bind the root route once, and clarificatio
   f.location.pathname = '/'
   f.replace([])
   const goal = f.confirm()
-  f.location.pathname = '/a/chat/s/created-chat'
+  f.location.pathname = '/a/chat/s/abcdef0123456789'
   f.replace([turn('2', code(requestJson))])
   f.settle()
-  assert.equal(f.requests()[0].pagePath, '/a/chat/s/created-chat')
+  assert.equal(f.requests()[0].pagePath, '/a/chat/s/abcdef0123456789')
   f.confirm('clarification')
   f.replace([turn('2', code(requestJson)), turn('4', code(requestJson))])
   f.settle()
@@ -774,13 +775,13 @@ const Runtime = actualClass('../src/main/session-runtime.ts', 'SessionRuntime', 
   taskPresentationLease: load('../src/shared/task-presentation.ts').taskPresentationLease
 })
 const Embed = actualClass('../src/main/embed.ts', 'ChatGptEmbed', ['handlePageReport', 'allowedPagePath', 'confirmInjection', 'taskActionSource', 'invalidateComputerDocument', 'getComputerUsePageEpoch',
-  'endTask', 'completeTask', 'resetTaskPrompt', 'conversationIdAtPath', 'conversationIdAtUrl'], {
+  'endTask', 'completeTask', 'resetTaskPrompt', 'clearPendingConversationReports', 'conversationIdAtPath', 'conversationIdAtUrl'], {
   randomUUID,
   setTimeout, clearTimeout,
   INTERCEPTOR_LOG_TAG: '[cmd-terminal] ', console: { info() {}, warn() {} }, writeReplyDiagnostic() {}, writePromptDiagnostic() {},
   conversationIdOf: (platform, url) => platform.conversationIdFromPath(new URL(url).pathname)
 })
-function mainFixture(conversationId = 'chat-A') {
+function mainFixture(conversationId = '0123456789abcdef') {
   const records = new Map(), writes = [], receipts = []
   const store = {
     autonomousTaskGeneration: () => Math.max(0, ...[...records.values()].map(task => task.generation)),
@@ -804,7 +805,7 @@ function mainFixture(conversationId = 'chat-A') {
     machine: { id: 'machine-A', label: '本机', platform: 'win32', arch: 'x64', connection: 'local', workingDirectory: 'C:\\reports' }
   })
   const goal = submit()
-  const entry = { platform: platforms.DEEPSEEK_PLATFORM, conversationId, embed: { getState: () => ({ conversationId: 'chat-A' }),
+  const entry = { platform: platforms.DEEPSEEK_PLATFORM, conversationId, embed: { getState: () => ({ conversationId: '0123456789abcdef' }),
     conversationIdAtPath: platforms.DEEPSEEK_PLATFORM.conversationIdFromPath, getComputerUsePageEpoch: () => 'document-a' } }
   const runtime = Object.assign(new Runtime(), { id: 'session-A', active: true, disposed: false, activePlatformId: 'deepseek',
     options: {}, runner: { refreshTerminal() {} },
@@ -814,7 +815,7 @@ function mainFixture(conversationId = 'chat-A') {
     invoke: async () => assert.fail('an unavailable backend must never receive a desktop call'),
     send: async () => 'busy', schedule: () => () => {}, onError: lease => coordinator.fail(lease.platformId, lease.conversationId) })
   runtime.taskProgression = progression
-  let url = 'https://chat.deepseek.com/a/chat/s/chat-A'
+  let url = 'https://chat.deepseek.com/a/chat/s/0123456789abcdef'
   const embed = Object.assign(new Embed(), { platform: platforms.DEEPSEEK_PLATFORM, computerUseRecognitionEnabled: true,
     taskPromptGeneration: 3, computerPageEpoch: 'document-a', liveContents: () => ({ getURL: () => url, isDestroyed: () => false,
       executeJavaScript: async () => false }), interceptor: { pendingQuestion: null },
@@ -822,7 +823,7 @@ function mainFixture(conversationId = 'chat-A') {
       onComputerRequest(request) { receipts.push(request); return runtime.receiveComputerUseRequest('deepseek', request) }, onInterceptor() {}
     } })
   const event = { event: 'computer-request', messageId: 'computer:page:1', sourceSubmissionId: 'user:page:1',
-    taskPromptGeneration: 3, computerPageEpoch: 'document-a', pagePath: '/a/chat/s/chat-A', rawJson: requestJson, computerOutcome: 'candidate', computerIssue: null, live: true }
+    taskPromptGeneration: 3, computerPageEpoch: 'document-a', pagePath: '/a/chat/s/0123456789abcdef', rawJson: requestJson, computerOutcome: 'candidate', computerIssue: null, live: true }
   return { runtime, embed, coordinator, records, writes, receipts, event, goal, entry, submit,
     report(patch = {}) { embed.handlePageReport('[cmd-terminal] ' + JSON.stringify({ ...event, ...patch })) },
     setURL(value) { url = value }
@@ -936,7 +937,7 @@ test('discussion, negation and restored history do not declare completion', () =
     assert.ok(event)
     assert.equal(event.completed, false)
     assert.equal(event.taskPromptGeneration, 3, 'a missing marker retains its live owner for diagnostics')
-    assert.equal(event.pagePath, '/a/chat/s/chat-A')
+    assert.equal(event.pagePath, '/a/chat/s/0123456789abcdef')
     assert.equal(page.controller.status().taskPromptGeneration, 3, 'settled prose does not advance the task')
     assert.equal(page.controller.status().taskActive, true)
   }
@@ -961,7 +962,7 @@ test('ending a task preserves the next human goal and desktop request in either 
     }
     const pageWindow = { __cmdTerminalInterceptor: page.controller }
     main.embed.liveContents = () => ({
-      getURL: () => 'https://chat.deepseek.com/a/chat/s/chat-A',
+      getURL: () => 'https://chat.deepseek.com/a/chat/s/0123456789abcdef',
       executeJavaScript: async script => new Script(script).runInNewContext({ window: pageWindow })
     })
     main.coordinator.stop('deepseek')
@@ -1100,7 +1101,7 @@ test('the bridge rejects stale generations, routes, origins, history events and 
   const f = mainFixture()
   for (const patch of [{ live: false }, { taskPromptGeneration: 2 }, { computerPageEpoch: 'older-document' }, { computerPageEpoch: undefined }, { pagePath: '/a/chat/s/chat-B' },
     { rawJson: 'x'.repeat(64_001) }, { computerOutcome: 'unknown' }, { computerIssue: 'unrecognized' }]) f.report(patch)
-  f.setURL('https://other.example/a/chat/s/chat-A')
+  f.setURL('https://other.example/a/chat/s/0123456789abcdef')
   f.report()
   assert.equal(f.receipts.length, 0)
   assert.equal(f.writes.length, 1)
@@ -1137,7 +1138,7 @@ test('a first SPA reply binds the existing goal once, without restoring a differ
   const task = f.coordinator.current('deepseek')
   assert.equal(task.id, f.goal.id)
   assert.equal(task.generation, f.goal.generation)
-  assert.equal(task.conversationId, 'chat-A')
+  assert.equal(task.conversationId, '0123456789abcdef')
   assert.equal(task.progress.computerRequest.messageId, f.event.messageId)
 })
 

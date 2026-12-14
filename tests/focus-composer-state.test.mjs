@@ -22,7 +22,7 @@ function find(file, predicate) {
 const view = source('../src/renderer/src/components/FocusChatView.tsx')
 const button = find(view, node => ts.isJsxExpression(node) && node.expression && ts.isConditionalExpression(node.expression) &&
   node.expression.whenTrue.getText(view).startsWith('<button') && node.expression.whenTrue.getText(view).includes('focus-composer__send')).expression
-const flags = ['nativeGenerating', 'composerBusy'].map(name => {
+const flags = ['nativeGenerating', 'hasDraft', 'ready'].map(name => {
   const node = find(view, node => ts.isVariableDeclaration(node) && node.name.getText(view) === name)
   return `const ${name} = ${node.initializer.getText(view)};`
 }).join('\n')
@@ -30,8 +30,9 @@ const buttonCode = compile(flags + '\nconst actual = () => (' + button.getText(v
 function renderButton(overrides = {}) {
   const context = {
     exports: {},
-    state: { generating: 'idle', waiting: true, nativeDraft: false, turns: [{ status: 'working' }] },
-    props: { needsAnswer: false }, ready: true, stopping: false, sending: false, sendFailure: null, changingMode: null, settingPending: null,
+    state: { ready: true, generating: 'idle', waiting: true, nativeDraft: false, turns: [{ status: 'working' }] },
+    props: { needsAnswer: false }, stopping: false, sending: false, sendFailure: null, changingMode: null, settingPending: null,
+    dotChat: false, dotRunning: false, dotNeedsChoice: false, migrating: false, skillsOpen: false, compaction: { blocked: false },
     editingId: null, sendBlock: '', draft: '新消息', draftFiles: [], stop() {},
     ComposerPendingIcon: () => jsxRuntime.jsx('span', { children: 'pending' }),
     require: name => { assert.equal(name, 'react/jsx-runtime'); return jsxRuntime }, ...overrides
@@ -49,7 +50,7 @@ test('native idle shows an enabled send arrow despite a waiting task or interrup
 })
 
 test('only native generation shows Stop; empty drafts, unknown controls and local uploads do not', () => {
-  const active = renderButton({ state: { generating: 'active', waiting: false } })
+  const active = renderButton({ state: { generating: 'active', ready: true, waiting: false } })
   assert.match(active, /aria-label="停止生成"/)
   assert.match(active, /focus-composer__stop-icon/)
   for (const overrides of [{ draft: '' }, { sending: true }, { state: { generating: 'unknown' } }]) {
@@ -63,9 +64,10 @@ test('only native generation shows Stop; empty drafts, unknown controls and loca
 
 const embedFile = source('../src/main/embed.ts')
 const embedClass = find(embedFile, node => ts.isClassDeclaration(node) && node.name?.text === 'ChatGptEmbed')
-const methods = ['stopFocusGeneration', 'respondFocusCancelDialog', 'sendFocusUser', 'sendUserTask'].map(name =>
+const methods = ['stopFocusGeneration', 'respondFocusCancelDialog', 'sendFocusUser', 'sendUserTask', 'sendScopedUserTask', 'sendScheduledUser',
+  'USER_SEND_RPC_TIMEOUT_MS', 'runUserSendScript', 'conversationIdAtPath'].map(name =>
   embedClass.members.find(node => node.name?.getText(embedFile) === name).getText(embedFile)).join('\n')
-const Bridge = new Script(compile(`class Bridge { ${methods} }; Bridge`)).runInNewContext({ URL, setTimeout, clearTimeout, supportsFocusView: () => true })
+const Bridge = new Script(compile(`class ChatGptEmbed { ${methods} }; ChatGptEmbed`)).runInNewContext({ URL, setTimeout, clearTimeout, supportsFocusView: () => true })
 
 test('native Stop is a single scoped click, with no click for idle, covered or navigated pages', async () => {
   for (const scenario of ['active', 'idle', 'covered', 'navigated', 'unconfirmed']) {
@@ -97,7 +99,7 @@ test('only the explicit focus sender opts into native composer availability', as
   const bridge = Object.assign(new Bridge(), {
     platform: { id: 'deepseek', homeUrl: 'https://chat.deepseek.com/' },
     liveContents: () => ({ getURL: () => 'https://chat.deepseek.com/a/chat/s/one',
-      executeJavaScript: script => new Script(script).runInNewContext({ window: { __cmdTerminalInterceptor: {
+      executeJavaScript: async script => new Script(script).runInNewContext({ window: { __cmdTerminalInterceptor: {
         sendUser(...args) { sends.push(args); return 'ok' }
       } } }) })
   })
@@ -110,9 +112,33 @@ test('only the explicit focus sender opts into native composer availability', as
   assert.equal(sends[2][2].fromFocus, undefined)
 })
 
+test('all three send paths time out without resending or leaking late page errors', async () => {
+  for (const method of ['sendUserTask', 'sendScopedUserTask', 'sendScheduledUser']) {
+    let expire, rejectPage, delay, calls = 0
+    const Subject = new Script(compile(`class ChatGptEmbed { ${methods} }; ChatGptEmbed`)).runInNewContext({
+      URL, randomUUID: () => 'token', setTimeout(callback, ms) { expire = callback; delay = ms; return 1 }, clearTimeout() {}
+    })
+    const contents = {
+      getURL: () => 'https://chat.example.invalid/chat-a', isDestroyed: () => false,
+      executeJavaScript() { calls++; return new Promise((_, reject) => { rejectPage = reject }) }
+    }
+    const bridge = Object.assign(new Subject(), { liveContents: () => contents,
+      platform: { homeUrl: contents.getURL(), conversationIdFromPath: () => 'chat-a' }, handlers: {} })
+    const scope = [new AbortController().signal, () => true]
+    const args = method === 'sendUserTask' ? [] : method === 'sendScopedUserTask' ? scope : ['chat-a', 'run', ...scope]
+    const pending = bridge[method]('task', ...args)
+    assert.equal(delay, 30_000, method)
+    expire()
+    assert.equal(await pending, method === 'sendUserTask' ? 'stuck' : 'unknown')
+    rejectPage(new Error('page closed'))
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(calls, 1)
+  }
+})
+
 test('a timed-out stop preparation cannot dispatch a late native click', async () => {
   let expire, resolvePoint
-  const SlowBridge = new Script(compile(`class Bridge { ${methods} }; Bridge`)).runInNewContext({
+  const SlowBridge = new Script(compile(`class ChatGptEmbed { ${methods} }; ChatGptEmbed`)).runInNewContext({
     URL, setTimeout(callback) { expire = callback; return 1 }, clearTimeout() {}, supportsFocusView: () => true
   })
   const clicks = []
