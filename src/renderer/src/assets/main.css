@@ -613,13 +613,13 @@ body {
   border-bottom: 1px solid var(--border);
 }
 
-.panel--collapsed .panel__collapse-head {
+.app:not([data-panel-animating="collapsing"]) > .panel--collapsed .panel__collapse-head {
   flex-direction: column;
   padding: 8px 0;
   border-bottom: 0;
 }
 
-.panel--collapsed > :not(.panel__collapse-head) {
+.app:not([data-panel-animating="collapsing"]) > .panel--collapsed > :not(.panel__collapse-head) {
   display: none;
 }
 
@@ -637,7 +637,7 @@ body {
 }
 
 .panel > .panel__view[hidden],
-.panel--collapsed > .panel__view {
+.app:not([data-panel-animating="collapsing"]) > .panel--collapsed > .panel__view {
   display: none;
 }
 
