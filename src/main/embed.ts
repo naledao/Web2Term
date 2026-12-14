@@ -552,6 +552,21 @@ export class ChatGptEmbed {
   /** Poll watching a bot check resolve itself; see `beginBotCheckWait`. */
   private botCheckTimer: NodeJS.Timeout | null = null
   /** The current temporary chat's id (`ChatPlatform.ephemeralChat`), read from the page. */
+  private static readonly DEFERRED_CONVERSATION_REPORT_TIMEOUT_MS = 60_000
+  private static readonly MAX_DEFERRED_CONVERSATION_REPORTS = 8
+  private pendingConversationReports: Array<{
+    message: string
+    event: InterceptorPageEvent['event']
+    messageId: string | undefined
+    origin: string
+    initialPath: string
+    epoch: string
+    generation: number
+    sourceSubmissionId: string | undefined
+    requireUserSubmission: boolean
+    createdAt: number
+  }> | null = null
+  private pendingConversationReportTimer: ReturnType<typeof setTimeout> | null = null
   private ephemeralConversationId: string | null = null
   private sampleEphemeralChat: (() => Promise<void>) | null = null
   private ephemeralTimer: NodeJS.Timeout | null = null
@@ -995,6 +1010,7 @@ export class ChatGptEmbed {
       this.keepRenderingWhileHidden()
       this.publishState()
       this.captureCurrentConversation()
+      this.flushPendingConversationReports()
       this.dismissSelectionQuestion()
       void this.installSelectionQuestion()
       if (changedChatSurface) void this.installInterceptor(true)
@@ -1539,6 +1555,7 @@ export class ChatGptEmbed {
   }
   /** Reset the prompt for the next send. Returns whether the UI needs to clear a task error. */
   resetTaskPrompt(): boolean {
+    this.clearPendingConversationReports(true)
     const clearedError = !!this.interceptor.taskError
     delete this.interceptor.taskError
     this.reviewSubmissionToken = undefined
@@ -1597,6 +1614,7 @@ export class ChatGptEmbed {
   getComputerUsePageEpoch(): string { return this.computerPageEpoch }
 
   private invalidateComputerDocument(): void {
+    this.clearPendingConversationReports(false)
     this.computerPageEpoch = randomUUID()
     this.dotTerminalSubmissionId = null
     if (this.interceptorOnDot) this.interceptor.pendingQuestion = null
@@ -2876,6 +2894,7 @@ export class ChatGptEmbed {
     // a tick after teardown would read a destroyed webContents.
     this.endBotCheckWait()
     this.stopEphemeralWatch()
+    this.clearPendingConversationReports(false)
     this.hiddenViewProbe?.stop()
     this.hiddenViewProbe = null
     this.aiStudioThinkingProbe?.stop()
@@ -2944,7 +2963,145 @@ export class ChatGptEmbed {
     return undefined
   }
 
-  private handlePageReport(message: string, sampledEphemeralChat = false): void {
+  private isNewChatPath(pathname: string): boolean {
+    const pattern = this.platform.page.newChatPathPattern
+    return Boolean(pattern && new RegExp(pattern).test(pathname))
+  }
+
+  private releaseRejectedComputerRequest(messageId: unknown): void {
+    if (typeof messageId !== 'string' || !/^computer:[a-zA-Z0-9:-]{1,150}$/.test(messageId)) return
+    const contents = this.liveContents()
+    if (contents) void contents.executeJavaScript(`window.__cmdTerminalInterceptor?.releaseRejectedComputer(${JSON.stringify(messageId)})`).catch(() => {})
+  }
+
+  private clearPendingConversationReports(releaseComputer = false): void {
+    if (this.pendingConversationReportTimer) {
+      clearTimeout(this.pendingConversationReportTimer)
+      this.pendingConversationReportTimer = null
+    }
+    const list = this.pendingConversationReports
+    this.pendingConversationReports = null
+    if (!releaseComputer || !list?.length) return
+    for (const item of list) {
+      if (item.epoch === this.computerPageEpoch && item.event === 'computer-request') {
+        this.releaseRejectedComputerRequest(item.messageId)
+      }
+    }
+  }
+
+  private deferConversationReport(message: string, payload: InterceptorPageEvent, url: URL, requireUserSubmission: boolean): boolean {
+    if (!this.isNewChatPath(url.pathname)) return false
+    const list = this.pendingConversationReports ??= []
+    const messageId = typeof payload.messageId === 'string' ? payload.messageId : undefined
+    if (messageId) {
+      const existing = list.findIndex(item => item.event === payload.event && item.messageId === messageId)
+      if (existing >= 0) list.splice(existing, 1)
+    }
+    if (list.length >= ChatGptEmbed.MAX_DEFERRED_CONVERSATION_REPORTS) {
+      const dropped = list.shift()!
+      if (dropped.epoch === this.computerPageEpoch && dropped.event === 'computer-request') {
+        this.releaseRejectedComputerRequest(dropped.messageId)
+      }
+    }
+    list.push({
+      message,
+      event: payload.event,
+      messageId,
+      origin: url.origin,
+      initialPath: url.pathname,
+      epoch: this.computerPageEpoch,
+      generation: this.taskPromptGeneration,
+      sourceSubmissionId: typeof payload.sourceSubmissionId === 'string' ? payload.sourceSubmissionId : undefined,
+      requireUserSubmission,
+      createdAt: Date.now()
+    })
+    console.info(`[embed:${this.platform.id}] deferring ${payload.event} until conversation id resolves path=${url.pathname}`)
+    if (!this.pendingConversationReportTimer) {
+      this.pendingConversationReportTimer = setTimeout(() => {
+        this.pendingConversationReportTimer = null
+        this.flushPendingConversationReports(true)
+      }, ChatGptEmbed.DEFERRED_CONVERSATION_REPORT_TIMEOUT_MS)
+      this.pendingConversationReportTimer.unref?.()
+    }
+    return true
+  }
+
+  private flushPendingConversationReports(fromTimer = false): void {
+    const list = this.pendingConversationReports
+    if (!list?.length) {
+      if (this.pendingConversationReportTimer) {
+        clearTimeout(this.pendingConversationReportTimer)
+        this.pendingConversationReportTimer = null
+      }
+      return
+    }
+    const contents = this.liveContents()
+    if (!contents) {
+      this.clearPendingConversationReports(false)
+      return
+    }
+    let url: URL
+    try { url = new URL(contents.getURL()) } catch { return }
+    const conversationId = this.conversationIdAtPath(url.pathname)
+    const now = Date.now()
+    const keep: typeof list = []
+    const ready: typeof list = []
+    let timedOut = false
+    for (const item of list) {
+      if (item.epoch !== this.computerPageEpoch || item.generation !== this.taskPromptGeneration ||
+        url.origin !== item.origin || (item.requireUserSubmission && (!item.sourceSubmissionId || !this.userSubmissions.has(item.sourceSubmissionId)))) {
+        if (item.epoch === this.computerPageEpoch && item.event === 'computer-request') {
+          this.releaseRejectedComputerRequest(item.messageId)
+        }
+        continue
+      }
+      if (conversationId) {
+        ready.push(item)
+        continue
+      }
+      if (url.pathname !== item.initialPath) {
+        console.warn(`[embed:${this.platform.id}] dropped deferred ${item.event}: left new chat path ${item.initialPath} -> ${url.pathname}`)
+        if (item.event === 'computer-request') this.releaseRejectedComputerRequest(item.messageId)
+        continue
+      }
+      if (now - item.createdAt >= ChatGptEmbed.DEFERRED_CONVERSATION_REPORT_TIMEOUT_MS) {
+        console.warn(`[embed:${this.platform.id}] dropped deferred ${item.event}: conversation id did not resolve in time`)
+        if (item.event === 'computer-request') this.releaseRejectedComputerRequest(item.messageId)
+        timedOut = true
+        continue
+      }
+      keep.push(item)
+    }
+    this.pendingConversationReports = keep.length ? keep : null
+    if (this.pendingConversationReportTimer) {
+      clearTimeout(this.pendingConversationReportTimer)
+      this.pendingConversationReportTimer = null
+    }
+    if (keep.length) {
+      const remaining = Math.max(0, ChatGptEmbed.DEFERRED_CONVERSATION_REPORT_TIMEOUT_MS - (now - keep[0].createdAt))
+      this.pendingConversationReportTimer = setTimeout(() => {
+        this.pendingConversationReportTimer = null
+        this.flushPendingConversationReports(true)
+      }, remaining)
+      this.pendingConversationReportTimer.unref?.()
+    }
+    for (const item of ready) {
+      if (item.epoch !== this.computerPageEpoch || item.generation !== this.taskPromptGeneration) {
+        if (item.epoch === this.computerPageEpoch && item.event === 'computer-request') {
+          this.releaseRejectedComputerRequest(item.messageId)
+        }
+        continue
+      }
+      console.info(`[embed:${this.platform.id}] replaying deferred ${item.event} after conversation id resolved (${conversationId})`)
+      this.handlePageReport(item.message, true, url.pathname)
+    }
+    if (timedOut && !ready.length && (fromTimer || !keep.length) &&
+      this.interceptor.taskStartedAt !== null && this.interceptor.taskFinishedAt === null) {
+      this.completeTask('未获取到对话 ID，已取消本次请求，请重新发送。')
+    }
+  }
+
+  private handlePageReport(message: string, sampledEphemeralChat = false, resolvedPagePath?: string): void {
     if (typeof message !== 'string' || !message.startsWith(INTERCEPTOR_LOG_TAG)) return
 
     let payload: InterceptorPageEvent
@@ -2952,6 +3109,13 @@ export class ChatGptEmbed {
       payload = JSON.parse(message.slice(INTERCEPTOR_LOG_TAG.length)) as InterceptorPageEvent
     } catch {
       return
+    }
+
+    if (resolvedPagePath !== undefined) {
+      if (this.interceptorOnDot || this.isDotPage() ||
+        payload.computerPageEpoch !== this.computerPageEpoch ||
+        payload.taskPromptGeneration !== this.taskPromptGeneration) return
+      payload = { ...payload, pagePath: resolvedPagePath }
     }
 
     const dotReport = this.platform.id === 'chatgpt' && typeof payload.pagePath === 'string' && payload.pagePath.startsWith('/dots/')
@@ -2982,8 +3146,17 @@ export class ChatGptEmbed {
       const page = this.allowedPagePath(this.liveContents())
       if (page && source.pagePath === page.pathname && !this.conversationIdAtPath(page.pathname)) {
         void sample().then(() => {
-          if (sourceEpoch === this.computerPageEpoch && source.taskPromptGeneration === this.taskPromptGeneration &&
-            this.allowedPagePath(this.liveContents())?.url === page.url) this.handlePageReport(message, true)
+          if (sourceEpoch !== this.computerPageEpoch || source.taskPromptGeneration !== this.taskPromptGeneration) return
+          const current = this.allowedPagePath(this.liveContents())
+          if (!current) return
+          if (current.url === page.url) {
+            this.handlePageReport(message, true)
+            return
+          }
+          if (this.isNewChatPath?.(page.pathname) && this.conversationIdAtPath(current.pathname) &&
+            new URL(current.url).origin === new URL(page.url).origin) {
+            this.handlePageReport(message, true, current.pathname)
+          }
         })
         return
       }
@@ -3094,6 +3267,7 @@ export class ChatGptEmbed {
           this.reviewSubmissionToken = reviewToken
           if (payload.contextUsage) this.contextUsage?.confirmedUsage(payload.contextUsage, 'injection', 'prefix:' + payload.contextUsage.id)
           if (submission) {
+            this.clearPendingConversationReports?.(true)
             this.userSubmissions.add(submission.id)
             if (this.userSubmissions.size > 1000) this.userSubmissions.delete(this.userSubmissions.values().next().value!)
             void this.sampleEphemeralChat?.()
@@ -3395,8 +3569,11 @@ export class ChatGptEmbed {
           (payload.computerOutcome === 'candidate' ? payload.computerIssue !== null : !payload.computerIssue)) break
         try {
           const url = new URL(contents.getURL())
-          if (!this.platform.allowedOriginPattern.test(url.href) || payload.pagePath !== url.pathname ||
-            !this.conversationIdAtPath(url.pathname)) break
+          if (!this.platform.allowedOriginPattern.test(url.href) || payload.pagePath !== url.pathname) break
+          if (!this.conversationIdAtPath(url.pathname)) {
+            if (resolvedPagePath === undefined && this.deferConversationReport?.(message, payload, url, false)) computerAccepted = undefined
+            break
+          }
         } catch { break }
         this.contextUsage?.confirmed(payload.rawJson, 'tool-request', payload.messageId, payload.messageId)
         computerAccepted = this.handlers.onComputerRequest?.({ messageId: payload.messageId, sourceSubmissionId: payload.sourceSubmissionId,
@@ -3457,7 +3634,11 @@ export class ChatGptEmbed {
         if (!contents) break
         const url = new URL(contents.getURL())
         const conversationId = this.conversationIdAtPath(url.pathname)
-        if (url.origin !== new URL(this.platform.homeUrl).origin || !conversationId || payload.pagePath !== url.pathname) break
+        if (url.origin !== new URL(this.platform.homeUrl).origin || payload.pagePath !== url.pathname) break
+        if (!conversationId) {
+          if (resolvedPagePath === undefined) this.deferConversationReport?.(message, payload, url, true)
+          break
+        }
         this.contextUsage?.confirmed(payload.rawJson, 'tool-request', payload.messageId, payload.messageId)
         this.handlers.onMailNotification?.({ messageId: payload.messageId, rawJson: payload.rawJson, conversationId,
           pageEpoch: this.computerPageEpoch, sourceSubmissionId: payload.sourceSubmissionId })
@@ -3473,7 +3654,11 @@ export class ChatGptEmbed {
         if (!contents) break
         const url = new URL(contents.getURL())
         const conversationId = this.conversationIdAtPath(url.pathname)
-        if (url.origin !== new URL(this.platform.homeUrl).origin || !conversationId || payload.pagePath !== url.pathname) break
+        if (url.origin !== new URL(this.platform.homeUrl).origin || payload.pagePath !== url.pathname) break
+        if (!conversationId) {
+          if (resolvedPagePath === undefined) this.deferConversationReport?.(message, payload, url, true)
+          break
+        }
         this.contextUsage?.confirmed(payload.rawJson, 'tool-request', payload.messageId, payload.messageId)
         const receive = payload.event === 'project-notes-read' ? this.handlers.onProjectNotesRead : this.handlers.onToolPromptRead
         receive?.({ messageId: payload.messageId, rawJson: payload.rawJson, conversationId,
@@ -3487,7 +3672,11 @@ export class ChatGptEmbed {
         if (!contents) break
         const url = new URL(contents.getURL())
         const conversationId = this.conversationIdAtPath(url.pathname)
-        if (url.origin !== new URL(this.platform.homeUrl).origin || !conversationId || payload.pagePath !== url.pathname) break
+        if (url.origin !== new URL(this.platform.homeUrl).origin || payload.pagePath !== url.pathname) break
+        if (!conversationId) {
+          if (resolvedPagePath === undefined) this.deferConversationReport?.(message, payload, url, false)
+          break
+        }
         this.contextUsage?.confirmed(payload.rawJson, 'tool-request', payload.messageId, payload.messageId)
         this.handlers.onScheduledTask?.({ messageId: payload.messageId, rawJson: payload.rawJson, conversationId,
           pageEpoch: this.computerPageEpoch, sourceSubmissionId: typeof payload.sourceSubmissionId === 'string' ? payload.sourceSubmissionId : undefined })
@@ -3693,10 +3882,11 @@ export class ChatGptEmbed {
 
     const savedUrl = this.isDotPage() ? url : this.platform.conversationUrl(id)
     const key = `${id}\u0000${title}\u0000${savedUrl}`
-    if (key === this.lastCaptured) return
-    this.lastCaptured = key
-
-    this.handlers.onConversation({ id, url: savedUrl, title })
+    if (key !== this.lastCaptured) {
+      this.lastCaptured = key
+      this.handlers.onConversation({ id, url: savedUrl, title })
+    }
+    this.flushPendingConversationReports()
   }
 
   /**
