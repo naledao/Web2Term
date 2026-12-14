@@ -32,9 +32,14 @@ module.exports = async function verifyPackageResources(context) {
       'lib/windowsTerminal.js', 'lib/conpty_console_list_agent.js', 'lib/worker/conoutSocketWorker.js']) {
       if (!readFileSync(join(pty, file)).length) throw new Error(`Packaged PowerShell terminal resource missing: ${file}`)
     }
-    const sound = readFileSync(join(resources, 'notification-wood-drop.wav'))
-    const source = readFileSync(join(__dirname, 'notification-wood-drop.wav'))
-    if (!sound.equals(source)) throw new Error('Packaged notification sound is missing or corrupt.')
+    const sound = readFileSync(join(__dirname, 'notification-wood-drop.wav'))
+    if (!readFileSync(join(resources, 'notification-wood-drop.wav')).equals(sound)) {
+      throw new Error('Packaged notification sound is missing or corrupt.')
+    }
+    const buildsNsis = !Array.isArray(context.targets) || context.targets.some(target => target?.name === 'nsis')
+    if (buildsNsis && !readFileSync(join(resources, 'elevate.exe')).length) {
+      throw new Error('Packaged NSIS elevation helper is missing: elevate.exe')
+    }
   }
   await verifyWindowsHelper(context)
 }

@@ -135,7 +135,8 @@ import { installAppLog, installNetLog } from './app-log'
 import { exportDiagnosticLogs } from './log-export'
 import { EMPTY_NACOS_VIEW_STATE, isQuestionPayload } from '../shared/types'
 import { NacosView } from './nacos-view'
-import { applyUpdateProxy, checkForUpdates, downloadUpdate, getUpdateStatus, installUpdate, setUpdaterBroadcast, startUpdateSchedule } from './updater'
+import { applyUpdateProxy, canRevealInstaller, checkForUpdates, downloadUpdate, getUpdateStatus, installUpdate, setPendingUpdateAttemptStore, setUpdaterBroadcast, startUpdateSchedule, verifyPendingUpdateAttempt } from './updater'
+import type { PendingUpdateAttempt } from './updater'
 
 configureAppIdentity()
 
@@ -198,6 +199,7 @@ const SETTING_USER_AVATAR_SCALE = 'userAvatarScale'
 const SETTING_LOCAL_MACHINE_ID = 'localMachineId'
 const SETTING_WORKSPACE_SESSION_ID = 'workspaceSessionId'
 const SETTING_WORKSPACE_OPEN_SSH_DIALOG = 'workspaceOpenSshDialog'
+const SETTING_PENDING_UPDATE_ATTEMPT = 'pendingUpdateAttempt'
 
 function readAvatarPosition(value: string | null): number {
   const parsed = Number(value)
@@ -376,6 +378,10 @@ function recordCompletedTask(id: string): void {
   refreshTaskbarCount()
 }
 let workspaceOpenSshDialog = false
+let workspaceBackgroundTasksFocus: { sessionId: string; nonce: number } | null = null
+let backgroundTasksFocusSeq = 0
+let pendingFailedUpdateAttempt: PendingUpdateAttempt | null = null
+let shownFailedUpdateDialog = false
 
 /** The user's own Nacos console, shown inside the window on demand. Null until first opened. */
 const nacosViews = new Map<string, NacosView>()
@@ -573,6 +579,27 @@ function showManagerWhenReady(): void {
   managerWindow.maximize()
   managerWindow.show()
   managerWindow.focus()
+  maybeShowFailedUpdateDialog()
+}
+
+function maybeShowFailedUpdateDialog(): void {
+  if (shownFailedUpdateDialog || !pendingFailedUpdateAttempt || quitting || !managerWindow || managerWindow.isDestroyed()) return
+  shownFailedUpdateDialog = true
+  const attempt = pendingFailedUpdateAttempt
+  pendingFailedUpdateAttempt = null
+  const currentVersion = app.getVersion()
+  const revealable = canRevealInstaller(attempt.installerPath)
+  const reason = attempt.elevated
+    ? '可能取消了管理员授权，或安装向导未能完成。'
+    : '可能缺少安装目录写入权限，或安装向导未能完成。'
+  void appDialogs.show(managerWindow, {
+    tone: 'warning',
+    buttons: revealable ? ['知道了', '打开安装包位置'] : ['知道了'],
+    message: `上次更新至 v${attempt.targetVersion} 未完成`,
+    detail: `当前仍为 v${currentVersion}。${reason}\n你可以重试更新，或手动右键以管理员身份运行安装包。`
+  }).then(choice => {
+    if (choice === 1 && revealable) shell.showItemInFolder(attempt.installerPath)
+  })
 }
 
 function createSplashWindow(): Promise<void> {
@@ -997,7 +1024,8 @@ function workspaceState(): WorkspaceState {
     view: currentSessionId ? 'session' : 'manager',
     sessionId: currentSessionId,
     windowVisible: !!managerWindow && !managerWindow.isDestroyed() && managerWindow.isVisible() && !managerWindow.isMinimized(),
-    openSshDialog: workspaceOpenSshDialog
+    openSshDialog: workspaceOpenSshDialog,
+    backgroundTasksFocus: workspaceBackgroundTasksFocus
   }
 }
 
@@ -1012,11 +1040,18 @@ function persistWorkspaceState(): void {
   store.setSetting(SETTING_WORKSPACE_OPEN_SSH_DIALOG, workspaceOpenSshDialog ? '1' : '0')
 }
 
-function restartRisks(unsaved: boolean): string[] {
+interface RestartRiskSnapshot {
+  risks: string[]
+  backgroundSessionIds: string[]
+}
+
+function restartRisks(unsaved: boolean): RestartRiskSnapshot {
   const risks: string[] = []
+  const backgroundSessionIds: string[] = []
   for (const runtime of runtimes.values()) {
     const reasons = runtime.pendingWorkReasons()
     if (!reasons.length) continue
+    if (runtime.activeBackgroundTasks().length) backgroundSessionIds.push(runtime.id)
     const title = runtime.summary().title || '未命名工作区'
     risks.push(`工作区「${title}」：${reasons.join('、')}`)
   }
@@ -1026,26 +1061,50 @@ function restartRisks(unsaved: boolean): string[] {
   }
   if (unsaved) risks.push('工作区有未保存的内容。')
   if (adminWindow && !adminWindow.isDestroyed()) risks.push('管理后台尚未关闭（如继续重启，将先尝试关闭管理后台）。')
-  return risks
+  return { risks, backgroundSessionIds }
 }
 
-async function confirmRestartWithRisks(window: BrowserWindow, message: string, risks: string[], pagesIdle: boolean): Promise<boolean> {
+function openSessionBackgroundTasks(sessionId: string): boolean {
+  if (!runtimes.has(sessionId)) return false
+  workspaceBackgroundTasksFocus = { sessionId, nonce: ++backgroundTasksFocusSeq }
+  if (currentSessionId === sessionId) {
+    broadcastWorkspaceState()
+    if (managerWindow && !managerWindow.isDestroyed()) {
+      if (managerWindow.isMinimized()) managerWindow.restore()
+      managerWindow.show()
+      managerWindow.focus()
+    }
+    return true
+  }
+  return selectSession(sessionId)
+}
+
+async function confirmRestartWithRisks(window: BrowserWindow, message: string, snapshot: RestartRiskSnapshot, pagesIdle: boolean): Promise<boolean> {
+  const hasBackground = snapshot.backgroundSessionIds.length > 0
   const detail = [
-    ...risks,
+    ...snapshot.risks,
     ...(pagesIdle ? [] : ['另有网页无法确认空闲，可能仍有草稿、附件或回复。']),
     '',
+    ...(hasBackground ? ['点「查看后台任务」会切换到对应工作区并打开后台任务列表，便于查看日志并停止不需要的任务。'] : []),
     '立即重启会中断上述操作或丢弃未保存内容；如确认无误可继续重启。'
   ].join('\n')
-  const choice = await appDialogs.show(window, { tone: 'warning', buttons: ['稍后安装', '立即重启'], message, detail })
+  const buttons: [string, string] | [string, string, string] = hasBackground
+    ? ['稍后安装', '立即重启', '查看后台任务']
+    : ['稍后安装', '立即重启']
+  const choice = await appDialogs.show(window, { tone: 'warning', buttons, message, detail })
+  if (choice === 2 && hasBackground) {
+    openSessionBackgroundTasks(snapshot.backgroundSessionIds[0])
+    return false
+  }
   return choice === 1
 }
 
 async function confirmRestart(unsaved: boolean): Promise<boolean> {
   const pagesIdle = (await Promise.all([...runtimes.values()].map(runtime => runtime.loadedPagesIdle()))).every(Boolean)
   if (quitting || !managerWindow || managerWindow.isDestroyed()) return false
-  const risks = restartRisks(unsaved)
-  if (risks.length) {
-    const proceed = await confirmRestartWithRisks(managerWindow, '仍有未完成的项目，是否立即重启？', risks, pagesIdle)
+  const snapshot = restartRisks(unsaved)
+  if (snapshot.risks.length) {
+    const proceed = await confirmRestartWithRisks(managerWindow, '仍有未完成的项目，是否立即重启？', snapshot, pagesIdle)
     if (!proceed || quitting || !managerWindow || managerWindow.isDestroyed()) return false
     persistWorkspaceState()
     for (const runtime of runtimes.values()) persistManagedSession(runtime)
@@ -1058,9 +1117,9 @@ async function confirmRestart(unsaved: boolean): Promise<boolean> {
       '重启会断开终端连接。请先确认已保存网页、交互终端和其他编辑器中的内容。'
   })
   if (choice !== 1 || quitting || !managerWindow || managerWindow.isDestroyed()) return false
-  const newRisks = restartRisks(unsaved)
-  if (newRisks.length) {
-    const proceed = await confirmRestartWithRisks(managerWindow, '检测到新的未完成项目，是否立即重启？', newRisks, pagesIdle)
+  const newSnapshot = restartRisks(unsaved)
+  if (newSnapshot.risks.length) {
+    const proceed = await confirmRestartWithRisks(managerWindow, '检测到新的未完成项目，是否立即重启？', newSnapshot, pagesIdle)
     if (!proceed || quitting || !managerWindow || managerWindow.isDestroyed()) return false
   }
   persistWorkspaceState()
@@ -1073,6 +1132,7 @@ function showEmptyWorkspace(): boolean {
   for (const view of nacosViews.values()) view.setVisible(false)
   currentSessionId = null
   workspaceOpenSshDialog = false
+  workspaceBackgroundTasksFocus = null
   persistWorkspaceState()
   broadcastWorkspaceState()
   // No embedded page will load in an empty workspace, so it cannot close the splash.
@@ -1103,6 +1163,7 @@ function selectSession(id: string, openSshDialog = false): boolean {
   for (const [owner, view] of nacosViews) if (owner !== id) view.setVisible(false)
   currentSessionId = id
   workspaceOpenSshDialog = openSshDialog
+  if (workspaceBackgroundTasksFocus?.sessionId !== id) workspaceBackgroundTasksFocus = null
   runtime.setActive(true)
   if (managerWindow?.isFocused()) markSessionViewed(id)
   persistWorkspaceState()
@@ -2931,7 +2992,17 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IpcChannels.updateInstall, async (event, unsaved: unknown): Promise<void> => {
     requireUpdaterWindow(event)
     if (!await confirmRestart(unsaved !== false)) return
-    installUpdate()
+    const result = await installUpdate()
+    if (!result.ok && managerWindow && !managerWindow.isDestroyed()) {
+      const revealable = !!result.installerPath && canRevealInstaller(result.installerPath)
+      const choice = await appDialogs.show(managerWindow, {
+        tone: 'danger',
+        buttons: revealable ? ['知道了', '打开安装包位置'] : ['知道了'],
+        message: '未能启动更新安装程序',
+        detail: result.message || '请重试更新，或手动运行安装包。'
+      })
+      if (choice === 1 && revealable && result.installerPath) shell.showItemInFolder(result.installerPath)
+    }
   })
   ipcMain.handle(IpcChannels.portableZipGet, event =>
     canDownloadPortableZip && isManagerEvent(event) ? portableZipDownloader.getState() : null)
@@ -3107,6 +3178,11 @@ async function initializeApplication(): Promise<void> {
         managerWindow.webContents.send(IpcChannels.updateChanged, status)
       }
     })
+    setPendingUpdateAttemptStore({
+      read: () => store?.getSetting(SETTING_PENDING_UPDATE_ATTEMPT) ?? undefined,
+      write: raw => store?.setSetting(SETTING_PENDING_UPDATE_ATTEMPT, raw)
+    })
+    pendingFailedUpdateAttempt = verifyPendingUpdateAttempt()
     recordProxyResult('updateProxy', await applyUpdateProxy(settings.updateProxy))
     if (quitting) return
 
@@ -3118,8 +3194,8 @@ async function initializeApplication(): Promise<void> {
      */
     createManagerWindow()
     armSplashFallback()
-    // First check fires immediately, then every 30 minutes (packaged builds only).
-    startUpdateSchedule()
+    // First check fires immediately unless we are surfacing a failed prior install attempt.
+    startUpdateSchedule(pendingFailedUpdateAttempt !== null)
     const savedWorkspaceSessionId = conversationStore.getSetting(SETTING_WORKSPACE_SESSION_ID) ?? ''
     const savedWorkspaceOpenSshDialog = conversationStore.getSetting(SETTING_WORKSPACE_OPEN_SSH_DIALOG) === '1'
     const savedSessions = conversationStore.listManagedSessions()

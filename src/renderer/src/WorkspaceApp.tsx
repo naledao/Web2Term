@@ -34,7 +34,8 @@ const INITIAL_WORKSPACE: WorkspaceState = {
   view: 'manager',
   sessionId: null,
   windowVisible: false,
-  openSshDialog: false
+  openSshDialog: false,
+  backgroundTasksFocus: null
 }
 
 const NAV_MIN_WIDTH = 240
@@ -73,6 +74,11 @@ function formatTransferDuration(seconds: number): string {
 
 export default function WorkspaceApp(): ReactElement {
   const workspaceRoot = useRef<HTMLDivElement>(null)
+  const handledBackgroundFocusRef = useRef(0)
+  const shouldHandleBackgroundTasksFocus = useCallback((nonce: number): boolean => nonce > handledBackgroundFocusRef.current, [])
+  const onBackgroundTasksFocusHandled = useCallback((nonce: number): void => {
+    handledBackgroundFocusRef.current = Math.max(handledBackgroundFocusRef.current, nonce)
+  }, [])
   const [workspace, setWorkspace] = useState<WorkspaceState>(INITIAL_WORKSPACE)
   const [sessions, setSessions] = useState<ManagedSessionSummary[]>([])
   const [projects, setProjects] = useState<WorkspaceProject[]>([])
@@ -534,6 +540,9 @@ export default function WorkspaceApp(): ReactElement {
             onOpenLogin={openLogin}
             onOpenWeb2termConnection={openWeb2termDeviceDialog}
             initialSshDialogOpen={workspace.openSshDialog}
+            backgroundTasksFocusNonce={workspace.backgroundTasksFocus?.sessionId === workspace.sessionId ? workspace.backgroundTasksFocus.nonce : 0}
+            shouldHandleBackgroundTasksFocus={shouldHandleBackgroundTasksFocus}
+            onBackgroundTasksFocusHandled={onBackgroundTasksFocusHandled}
             globalModalOpen={workspaceModalOpen}
             /*
              * Read from the session list rather than held as its own state: the main process

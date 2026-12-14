@@ -2,6 +2,10 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
+import * as childProcess from 'node:child_process'
+import * as crypto from 'node:crypto'
+import * as fs from 'node:fs'
+import * as path from 'node:path'
 import { Script } from 'node:vm'
 import ts from 'typescript'
 
@@ -28,14 +32,21 @@ function fixture(releases, current = '0.2.0') {
   }
   const electron = {
     app: { isPackaged: true, getVersion: () => current },
+    autoUpdater: { emit() {} },
     session: { fromPartition: () => ({ fetch }) },
     shell: { openExternal: async url => opened.push(url) }
   }
   const api = {}
   updater.runInNewContext({
-    exports: api, process: { platform: 'darwin' }, AbortSignal,
+    exports: api, process: { platform: 'darwin', env: {}, execPath: '', resourcesPath: '', pid: process.pid }, AbortSignal, Buffer, console, setImmediate, setInterval,
     require: name => ({
-      electron, 'electron-updater': { autoUpdater: {} }, '../shared/macos-release': selector
+      electron,
+      'electron-updater': { autoUpdater: {} },
+      '../shared/macos-release': selector,
+      'node:child_process': childProcess,
+      'node:crypto': crypto,
+      'node:fs': fs,
+      'node:path': path
     })[name]
   })
   return { api, opened }

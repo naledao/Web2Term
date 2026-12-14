@@ -149,7 +149,7 @@ import { BackgroundTasks } from './background-tasks'
 import { backgroundLaunchPlan, startManagedBackground } from './background-launch'
 import { BackgroundTaskResults } from './background-task-results'
 import type { BackgroundTaskTarget, BackgroundTaskOwner } from './background-tasks'
-import { parseStoredBackgroundTask } from '../shared/background-tasks'
+import { formatTaskDuration, parseStoredBackgroundTask } from '../shared/background-tasks'
 import type { BackgroundTaskTargetDescriptor, StoredBackgroundTask, BackgroundTask } from '../shared/background-tasks'
 import type { ExtraTerminalTarget } from './extra-terminals'
 import { ConversationStore } from './db'
@@ -442,6 +442,11 @@ export class SessionRuntime {
   readonly backgroundTasks = new BackgroundTasks(state => {
     this.refreshChatGptBackgroundRendering?.()
     this.send(IpcChannels.backgroundTasksChanged, state)
+    const activeCount = state.tasks.filter(task => ['checking', 'running'].includes(task.status)).length
+    if (activeCount !== this.lastActiveBackgroundTaskCount) {
+      this.lastActiveBackgroundTaskCount = activeCount
+      this.options.onSummaryChanged()
+    }
     this.taskBackgroundWait?.reconcile()
     if (this.taskCoordinator) {
       try { this.taskCoordinator.reconcileCompletionDependencies(this.activePlatformId, state.tasks) }
@@ -548,6 +553,7 @@ export class SessionRuntime {
     process.env.WEB2TERM_RENDERER_DIAG === '1' && process.env.WEB2TERM_RENDERER_DIAG_THROTTLE === '1'
     ? undefined : () => this.updateChatGptBackgroundRendering()
   private lastSummaryTaskRunning = false
+  private lastActiveBackgroundTaskCount = 0
   private embedVisible = true
   /** Orders hide requests, so a late snapshot never hides a page that was shown again meanwhile. */
   private embedSnapshotSerial = 0
@@ -2238,6 +2244,7 @@ export class SessionRuntime {
       platformId: entry.platform.id,
       // Keep the sidebar indicator aligned with the control panel and onInterceptor (not transient focusSending).
       taskRunning: !!status && status.taskStartedAt !== null && status.taskFinishedAt === null,
+      activeBackgroundTaskCount: this.activeBackgroundTasks().length,
       hasLoadedChatPages: [...this.embeds.values()].some(page => !!page.embed?.contents()),
       compacting: [...this.compactions.values()].some(task => task.inProgress && !task.isExport && !task.isAccountHandoff),
       generatingHandoff: [...this.compactions.values()].some(task => task.inProgress && task.isExport && !task.isAccountHandoff),
@@ -2253,6 +2260,10 @@ export class SessionRuntime {
   async loadedPagesIdle(): Promise<boolean> {
     const pages = [...this.embeds.values()].flatMap(({ embed }) => embed?.contents() ? [embed.canUnloadPage()] : [])
     return (await Promise.all(pages)).every(Boolean)
+  }
+
+  activeBackgroundTasks(): BackgroundTask[] {
+    return this.backgroundTasks.getState().tasks.filter(task => ['checking', 'running'].includes(task.status))
   }
 
   pendingWorkReasons(): string[] {
@@ -2273,7 +2284,16 @@ export class SessionRuntime {
     if (this.aiOutboundQueue.state().pending > 0) reasons.push('有消息等待发送')
     if ([...this.compactions.values()].some(task => task.busy || task.inProgress)) reasons.push('正在压缩会话或生成交接文档')
     const tasks = this.backgroundTasks.getState().tasks
-    if (tasks.some(task => ['checking', 'running'].includes(task.status))) reasons.push('有后台任务仍在运行或检查中')
+    const activeTasks = tasks.filter(task => ['checking', 'running'].includes(task.status))
+    if (activeTasks.length) {
+      const now = Date.now()
+      const listed = activeTasks.slice(0, 3).map(task => {
+        const name = task.name || '未命名任务'
+        const meta = [`PID ${task.pid}`, task.targetLabel || null, Number.isFinite(task.createdAt) ? `已运行 ${formatTaskDuration(now - task.createdAt)}` : null].filter(Boolean).join('，')
+        return `后台任务「${name}」（${meta}）${task.status === 'checking' ? '检查中' : '运行中'}`
+      })
+      reasons.push(activeTasks.length > 3 ? `${listed.join('、')} 等 ${activeTasks.length} 个后台任务` : listed.join('、'))
+    }
     if (tasks.some(task =>
       [task.deliveryStatus, task.creationDeliveryStatus, task.readinessDeliveryStatus, task.timeoutDeliveryStatus]
         .some(status => status === 'pending' || status === 'sending'))) reasons.push('有后台任务通知等待投递')
