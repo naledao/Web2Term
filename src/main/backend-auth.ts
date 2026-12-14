@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { DEFAULT_BACKEND_URL, normalizeBackendUrl } from '../shared/backend-url'
 import { readBackendSettings, saveBackendSettings } from './backend-settings'
 import type { BackendSettings, BackendSettingsPatch } from './backend-settings'
-import type { BackendAuthResult, BackendAuthState, BackendLoginCodeDraft, BackendLoginDraft, BackendUser, Web2termDevice, Web2termDeviceRenameDraft } from '../shared/types'
+import type { BackendAuthResult, BackendAuthState, BackendLoginCodeDraft, BackendLoginDraft, BackendUser, Web2termDevice, Web2termDeviceDisconnectResult, Web2termDeviceRenameDraft } from '../shared/types'
 import type { ConversationStore } from './db'
 
 const URL_KEY = 'backendUrl'
@@ -231,11 +231,18 @@ export class BackendAuthService {
         const id = typeof device.deviceId === 'string' ? device.deviceId.toLowerCase() : ''
         if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(id) || ids.has(id) ||
             typeof device.deviceName !== 'string' || !device.deviceName.trim() || device.deviceName.length > 100 ||
-            (device.enabled !== 0 && device.enabled !== 1) || (device.onlineStatus !== 0 && device.onlineStatus !== 1)) {
+            (device.enabled !== 0 && device.enabled !== 1) || (device.onlineStatus !== 0 && device.onlineStatus !== 1) ||
+            (device.clientConnected !== undefined && typeof device.clientConnected !== 'boolean')) {
           throw new AuthError('设备列表包含无效信息，请检查后端接口后刷新。', 'devices_invalid_response')
         }
         ids.add(id)
-        return { deviceId: id, deviceName: device.deviceName, enabled: device.enabled, onlineStatus: device.onlineStatus }
+        return {
+          deviceId: id,
+          deviceName: device.deviceName,
+          enabled: device.enabled,
+          onlineStatus: device.onlineStatus,
+          ...(typeof device.clientConnected === 'boolean' ? { clientConnected: device.clientConnected } : {})
+        }
       })
       const current = this.getConnectionCredentials()
       if (!current || current.backendUrl !== credentials.backendUrl || current.accessToken !== credentials.accessToken || this.getState().user?.publicId !== auth.user?.publicId) {
@@ -293,6 +300,55 @@ export class BackendAuthService {
     } catch (error) {
       const failure = networkFailure(error)
       this.log.write({ event: 'device_rename_failed', category: failure.category, elapsedMs: this.now() - started })
+      return { ok: false, message: failure.message, logPath: this.log.path }
+    }
+  }
+
+  async disconnectDevice(rawDeviceId: string): Promise<BackendAuthResult<Web2termDeviceDisconnectResult>> {
+    const started = this.now()
+    try {
+      const deviceId = typeof rawDeviceId === 'string' ? rawDeviceId.toLowerCase() : ''
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(deviceId)) {
+        throw new AuthError('设备 ID 无效，请刷新设备后重试。', 'device_invalid_id')
+      }
+      const credentials = this.getConnectionCredentials()
+      const auth = this.getState()
+      if (!credentials) throw new AuthError('请先登录 Web2Term，再断开设备连接。', 'login_required')
+      const endpoint = `/api/user/devices/${deviceId}/disconnect`
+      this.log.write({ event: 'device_disconnect_request_start', endpoint })
+      const response = await this.request(credentials.backendUrl.replace(/\/$/u, '') + endpoint, {
+        method: 'POST', headers: { Accept: 'application/json', Authorization: `Bearer ${credentials.accessToken}` },
+        redirect: 'manual', signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+      })
+      this.log.write({ event: 'device_disconnect_response', status: response.status, elapsedMs: this.now() - started })
+      if (response.status !== 200) {
+        await response.body?.cancel()
+        if (response.status === 401) this.rejectCredentials(credentials)
+        const message = response.status === 401 ? '登录已失效，请重新登录后断开设备连接。' :
+          response.status === 403 ? '当前账号没有操作此设备的权限。' :
+          response.status === 404 ? '设备不存在或后端尚未提供断开连接接口，请刷新列表并确认后端已更新。' :
+          response.status === 405 ? '后端尚未支持断开设备连接，请更新后端服务。' :
+          response.status === 400 ? '设备 ID 无效，请刷新设备后重试。' :
+          response.status === 429 ? '操作过于频繁，请稍后重试。' :
+          response.status >= 300 && response.status < 400 ? '后端返回了重定向，请检查后端服务地址。' :
+          response.status >= 500 ? '后端设备服务暂时异常，请稍后重试。' : '未能断开设备连接，请重试。'
+        throw new AuthError(message, `device_disconnect_http_${response.status}`)
+      }
+      const body = await readBody(response, MAX_DEVICE_RESPONSE_BYTES)
+      let data: Record<string, unknown>
+      try { data = object(JSON.parse(body)) } catch { throw new AuthError('断开连接响应格式不正确，请检查后端接口。', 'device_disconnect_invalid_response') }
+      if (typeof data.disconnected !== 'boolean') {
+        throw new AuthError('断开连接响应格式不正确，请检查后端接口。', 'device_disconnect_invalid_response')
+      }
+      const current = this.getConnectionCredentials()
+      if (!current || current.backendUrl !== credentials.backendUrl || current.accessToken !== credentials.accessToken || this.getState().user?.publicId !== auth.user?.publicId) {
+        throw new AuthError('后端地址或登录状态已变化，请刷新当前账号的设备列表。', 'devices_identity_changed')
+      }
+      this.log.write({ event: 'device_disconnect_success', disconnected: data.disconnected ? 1 : 0, elapsedMs: this.now() - started })
+      return { ok: true, value: { deviceId, disconnected: data.disconnected }, logPath: this.log.path }
+    } catch (error) {
+      const failure = networkFailure(error)
+      this.log.write({ event: 'device_disconnect_failed', category: failure.category, elapsedMs: this.now() - started })
       return { ok: false, message: failure.message, logPath: this.log.path }
     }
   }

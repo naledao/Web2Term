@@ -197,6 +197,7 @@ export const IpcChannels = {
   web2termGetState: 'web2term:get-state',
   web2termListDevices: 'web2term:list-devices',
   web2termRenameDevice: 'web2term:rename-device',
+  web2termDisconnectDevice: 'web2term:disconnect-device',
   web2termConnect: 'web2term:connect',
   web2termDisconnect: 'web2term:disconnect',
   web2termClose: 'web2term:close',
@@ -746,11 +747,18 @@ export interface Web2termDevice {
   deviceName: string
   enabled: 0 | 1
   onlineStatus: 0 | 1
+  /** Live desktop occupancy reported by newer backends in GET /api/user/devices. */
+  clientConnected?: boolean
 }
 
 export interface Web2termDeviceRenameDraft {
   deviceId: string
   deviceName: string
+}
+
+export interface Web2termDeviceDisconnectResult {
+  deviceId: string
+  disconnected: boolean
 }
 
 /** Authenticated desktop-to-backend transport for a target device. */
@@ -2819,6 +2827,7 @@ export interface AppApi {
   onWindowsAgentChanged(listener: (state: import('./windows-agent').WindowsAgentState) => void): () => void
   listWeb2termDevices(): Promise<BackendAuthResult<Web2termDevice[]>>
   renameWeb2termDevice(draft: Web2termDeviceRenameDraft): Promise<BackendAuthResult<Web2termDeviceRenameDraft>>
+  disconnectWeb2termDevice(deviceId: string): Promise<BackendAuthResult<Web2termDeviceDisconnectResult>>
   connectWeb2term(draft: Web2termConnectDraft): Promise<Web2termConnectionState>
   disconnectWeb2term(): Promise<Web2termConnectionState>
   closeWeb2termConnection(): Promise<Web2termConnectionState>

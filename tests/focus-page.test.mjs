@@ -249,6 +249,66 @@ test('Gemini reads only a standalone project notes request, ignoring the JSON ca
   assert.equal(f.events[0].rawJson, broken)
 })
 
+test('ChatGPT reads a standalone project notes JSON card without treating prose or extra blocks as requests', () => {
+  const raw = JSON.stringify({ type: 'read_project_notes', version: '770af75a66a11d2a174c1b0b' })
+  const text = nodeValue => ({ nodeType: 3, nodeValue })
+  const element = (tagName, ...childNodes) => ({ nodeType: 1, tagName, childNodes,
+    matches: selectors => selectors.split(',').map(part => part.trim()).includes(tagName.toLowerCase()) })
+  const pre = { ...element('PRE'), querySelector: () => ({ textContent: raw }), closest: () => null }
+  const header = element('DIV', element('SVG', text('</>')), element('SPAN', text('JSON')), element('BUTTON'), element('BUTTON'))
+  const card = element('DIV', header, pre)
+  const collectPres = nodes => nodes.flatMap(node => node.nodeType !== 1 ? []
+    : node.tagName === 'PRE' ? [node] : collectPres(node.childNodes || []))
+  const run = (children, options = {}) => {
+    const state = { enabled: true, promptInjectionEnabled: true, awaitingReplySince: 1, taskActive: true,
+      taskPromptGeneration: 3, ...options.state }
+    const events = []
+    let recheck
+    const context = createContext({ PAGE: CHATGPT_PAGE, state, report: event => events.push(event),
+      settleAssistantReply: (_id, _text, callback) => { recheck = callback },
+      location: { pathname: '/c/6b1f6592-ba54-83e8-8c03-4e0faeb50e22' }, computerPageEpoch: 'doc',
+      mailSourceSubmissionId: options.source ?? 'user:1', normalizeDsmlToolCalls: value => value,
+      isVisibleElement: block => !block.hidden,
+      setReplyWaiting: (since, reason) => { state.awaitingReplySince = since; state.reason = reason } })
+    for (const name of ['replyRootOf', 'readMailNotificationText']) context[name] = arrow(name, context)
+    const root = { ...element('DIV', ...children), querySelector: () => null,
+      matches: () => true, querySelectorAll: selector => selector === 'pre' ? collectPres(children) : [] }
+    const check = arrow('checkProjectNotesRead', context)
+    const scan = () => check(root, 'reply', options.rendered ?? 'JSON\n' + raw)
+    return { state, events, scan, settle: () => recheck(root) }
+  }
+  for (const children of [[card], [element('SPAN', text('JSON')), pre], [pre], [text(raw)], [text('```json\n' + raw + '\n```')]]) {
+    const f = run(children)
+    assert.equal(f.scan(), true)
+    assert.equal(f.scan(), false)
+    assert.equal(f.events.length, 1)
+    assert.equal(f.events[0].event, 'project-notes-read')
+    assert.equal(f.events[0].sourceSubmissionId, 'user:1')
+    assert.equal(f.events[0].rawJson, raw)
+    assert.equal(f.state.reason, 'project-notes-read')
+    assert.equal(f.state.taskActive, true)
+  }
+  for (const f of [run([text('示例'), card]), run([card, text('以上仅为示例')]),
+    run([card, pre]), run([header, { ...pre, hidden: true }]), run([element('BLOCKQUOTE', card)]),
+    run([card], { state: { promptInjectionEnabled: false } }), run([card], { state: { enabled: false } }),
+    run([card], { source: '' }), run([card], { state: { awaitingReplySince: 0 } })]) {
+    assert.equal(f.scan(), false)
+    assert.equal(f.events.length, 0)
+  }
+  const broken = raw.slice(0, -1)
+  const f = run([element('DIV', header, { ...pre, querySelector: () => ({ textContent: broken }) })], { rendered: 'JSON\n' + broken })
+  assert.equal(f.scan(), true)
+  assert.equal(f.events.length, 0)
+  f.settle()
+  assert.equal(f.state.reason, 'invalid-project-notes')
+  assert.equal(f.state.taskActive, false)
+  assert.equal(f.events[0].rawJson, broken)
+  const prose = run([text(broken + ' 是示例')], { rendered: broken + ' 是示例' })
+  assert.equal(prose.scan(), false)
+  assert.equal(prose.events.length, 0)
+  assert.equal(prose.state.taskActive, true)
+})
+
 test('AI Studio scans visible history flyout links without opening any page control', () => {
   const { AISTUDIO_PLATFORM } = platformExports
   const id = '1' + 'A'.repeat(32)

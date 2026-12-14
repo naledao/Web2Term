@@ -3117,6 +3117,21 @@ function registerIpcHandlers(): void {
     }
     return result
   })
+  ipcMain.handle(IpcChannels.web2termDisconnectDevice, async (event, deviceId) => {
+    if (!canUseBackendAuth(event) || !backendAuth) return { ok: false, message: '当前窗口无法断开设备连接。', logPath: null }
+    const result = await backendAuth.disconnectDevice(deviceId)
+    if (result.ok && result.value.disconnected && web2termConnection) {
+      const auth = backendAuth.getState()
+      const state = web2termConnection.getState()
+      if ((state.status === 'connecting' || state.status === 'connected') &&
+          state.agentId === result.value.deviceId &&
+          state.auth.backendUrl === auth.backendUrl &&
+          state.auth.user?.publicId === auth.user?.publicId) {
+        web2termConnection.disconnect()
+      }
+    }
+    return result
+  })
   ipcMain.handle(IpcChannels.web2termConnect, (event, draft) =>
     canUseBackendAuth(event) ? web2termConnection?.connect(draft) ?? EMPTY_WEB2TERM_CONNECTION : EMPTY_WEB2TERM_CONNECTION)
   ipcMain.handle(IpcChannels.web2termDisconnect, (event) =>

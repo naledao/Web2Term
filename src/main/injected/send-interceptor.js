@@ -6121,17 +6121,15 @@
 
     let input = readMailNotificationText(node).replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1').trim()
     const gemini = PAGE.focus?.modelSettings?.kind === 'gemini'
-    if (gemini) {
-      // Gemini renders a separate JSON label above the code. Only discard it when the
-      // entire remaining answer is exactly one visible, unquoted code block.
-      const blocks = replyRootOf(node).querySelectorAll('pre')
-      if (blocks.length) {
-        const block = blocks[0]
-        if (blocks.length !== 1 || !isVisibleElement(block) || block.closest('blockquote, q, cite, .sr-only')) return false
-        const code = (block.querySelector('code') || block).textContent.trim()
-        if (input !== code && input.replace(/^json\s+/i, '') !== code) return false
-        input = code
-      }
+    // Code cards (e.g. Gemini and ChatGPT) render a separate JSON label above <pre>.
+    // Only discard it when the entire remaining answer is exactly one visible, unquoted code block.
+    const blocks = replyRootOf(node)?.querySelectorAll?.('pre') || []
+    if (blocks.length) {
+      const block = blocks[0]
+      if (blocks.length !== 1 || !isVisibleElement(block) || block.closest('blockquote, q, cite, .sr-only')) return false
+      const code = (block.querySelector('code') || block).textContent.trim()
+      if (input !== code && input.replace(/^json\s+/i, '') !== code) return false
+      input = code
     }
 
     let invalid = false
@@ -6139,7 +6137,7 @@
       if (JSON.parse(input)?.type !== 'read_project_notes') return false
     } catch (_) {
       // Do not promote explanations or quoted examples to tool calls.
-      if (!gemini || !/^\{\s*"type"\s*:\s*"read_project_notes"/.test(input)) return false
+      if ((!gemini && blocks.length !== 1) || !/^\{\s*"type"\s*:\s*"read_project_notes"/.test(input)) return false
       // A briefly idle stream can still append the closing brace. Reuse the final
       // answer check so a changed reply is scanned again before stopping the task.
       if (!settled) {
