@@ -2377,6 +2377,25 @@ export class ChatGptEmbed {
     } catch { return null }
   }
 
+  private static readonly USER_SEND_RPC_TIMEOUT_MS = 30_000
+
+  private async runUserSendScript(contents: Electron.WebContents, script: string): Promise<unknown> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const execution = contents.executeJavaScript(script)
+    // Prevent an unhandled rejection if the page tears down after the timeout wins the race.
+    execution.catch(() => {})
+    try {
+      return await Promise.race([
+        execution,
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => reject(new Error('user-send-rpc-timeout')), ChatGptEmbed.USER_SEND_RPC_TIMEOUT_MS)
+        })
+      ])
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
+  }
+
   /** force: an explicit 继续原任务 — the page stops a streaming reply and ends a stale wait first. */
   async sendUserTask(text: string, force = false, options?: { fromFocus: boolean; userSkills?: FocusToolSkill[]; reviewToken?: string }): Promise<FocusSendOutcome> {
     const contents = this.liveContents()
@@ -2389,10 +2408,11 @@ export class ChatGptEmbed {
       const sendOptions = { ...(force ? { force: true } : {}), ...(options?.fromFocus ? { fromFocus: true } : {}),
         ...(options?.userSkills ? { userSkills: options.userSkills } : {}),
         ...(options?.reviewToken ? { reviewToken: options.reviewToken } : {}) }
-      const result = await contents.executeJavaScript(
+      const result = await this.runUserSendScript(
+        contents,
         'window.__cmdTerminalInterceptor?.sendUser(' + JSON.stringify(text) + ', ' + JSON.stringify(url.pathname) + (Object.keys(sendOptions).length ? ', ' + JSON.stringify(sendOptions) : '') + ') ?? "unavailable"'
       )
-      return ['ok', 'busy', 'stuck', 'no-composer', 'insert-failed', 'unavailable', 'invalid'].includes(result) ? result : 'stuck'
+      return ['ok', 'busy', 'stuck', 'no-composer', 'insert-failed', 'unavailable', 'invalid'].includes(String(result)) ? result as FocusSendOutcome : 'stuck'
     } catch { return attempted ? 'stuck' : 'unavailable' }
   }
 
@@ -2415,7 +2435,8 @@ export class ChatGptEmbed {
       if (url.origin !== new URL(this.platform.homeUrl).origin) return 'unavailable'
       const allowNewConversation = this.conversationIdAtPath(url.pathname) === null
       attempted = true
-      const outcome: unknown = await contents.executeJavaScript(
+      const outcome: unknown = await this.runUserSendScript(
+        contents,
         `window.__cmdTerminalInterceptor?.sendScopedUser(${JSON.stringify(text)},${JSON.stringify(url.pathname)},${JSON.stringify(token)},${allowNewConversation}) ?? 'unavailable'`)
       if (outcome === 'cancelled') return 'cancelled'
       if (!current()) return 'unknown'
@@ -2449,7 +2470,8 @@ export class ChatGptEmbed {
       // A planned prefix already reflects what the conversation holds; the flag is the fallback without one.
       const conversationPromptInjected = !this.injectionPlan && this.handlers.hasConversationPrompt?.(conversationId) === true
       attempted = true
-      const result: unknown = await contents.executeJavaScript(
+      const result: unknown = await this.runUserSendScript(
+        contents,
         `window.__cmdTerminalInterceptor?.sendScheduledUser(${JSON.stringify(text)},${JSON.stringify(path)},${JSON.stringify(runId)},${conversationPromptInjected}) ?? 'unavailable'`)
       if (result === 'ok') return 'ok'
       if (!current()) return 'unknown'
