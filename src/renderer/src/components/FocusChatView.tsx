@@ -223,7 +223,8 @@ function sendOutcomeDescription(result: string, modelLabel: string): string {
     'unsupported-file-type': modelLabel + ' 当前输入区不接受该附件类型，附件已保留。',
     unknown: '附件消息是否发送成功尚未确认，附件已保留。请先到原始视图核对，避免重复发送。',
     cancelled: '发送已取消，文字和附件仍保留。',
-    'helper-not-ready': 'Windows 桌面助手尚未就绪，消息未发送，草稿已保留。就绪后再发送即可。'
+    'helper-not-ready': 'Windows 桌面助手尚未就绪，消息未发送，草稿已保留。就绪后再发送即可。',
+    'model-switch-failed': '当前模型与已记录的 Gemini 模型不一致，自动切换未成功（可能因窗口不在前台或目标模型暂不可用），消息未发送，草稿已保留。请切回前台或到顶部模型栏/原始视图核对后再发送。'
   }
   return descriptions[result] || '消息未发送，草稿已保留。'
 }

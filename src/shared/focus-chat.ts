@@ -257,6 +257,31 @@ export function validGeminiComposerMode(value: unknown): value is GeminiComposer
 export function geminiComposerModeKey(accountId: string | undefined, conversationId: string): string {
   return 'geminiComposerMode:' + JSON.stringify([accountId ?? null, conversationId])
 }
+export const FOCUS_MODEL_VALUE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9 ._()+:/-]{0,79}$/
+export function validFocusModelValue(value: unknown): value is string {
+  return typeof value === 'string' && FOCUS_MODEL_VALUE_PATTERN.test(value)
+}
+export function validFocusModelLabel(label: unknown): label is string {
+  return typeof label === 'string' && label.trim().length > 0 && label.length <= 100 && !/[\u0000-\u001f]/.test(label)
+}
+export interface GeminiPreferredModel {
+  value: string
+  label: string
+  updatedAt: number
+}
+export function geminiPreferredModelKey(accountId: string | undefined, mode: GeminiComposerMode): string {
+  return 'geminiPreferredModel:' + JSON.stringify([accountId ?? null, mode])
+}
+export function parseGeminiPreferredModel(raw: string | null | undefined): GeminiPreferredModel | null {
+  if (!raw) return null
+  try {
+    const parsed = JSON.parse(raw) as Partial<GeminiPreferredModel>
+    if (!parsed || typeof parsed !== 'object') return null
+    if (!validFocusModelValue(parsed.value) || !validFocusModelLabel(parsed.label)) return null
+    if (typeof parsed.updatedAt !== 'number' || !Number.isFinite(parsed.updatedAt) || parsed.updatedAt < 0) return null
+    return { value: parsed.value, label: parsed.label, updatedAt: parsed.updatedAt }
+  } catch { return null }
+}
 export type FocusComposerModeId = (typeof FOCUS_COMPOSER_MODES | typeof GEMINI_FOCUS_COMPOSER_MODES | typeof AISTUDIO_FOCUS_COMPOSER_MODES)[number]['id']
 export interface FocusComposerMode { id: FocusComposerModeId; active: boolean | null; disabled: boolean }
 export interface FocusComposerModeRequest extends FocusOwner { id: FocusComposerModeId; active: boolean }
@@ -320,8 +345,7 @@ export function validFocusModelSettings(value: unknown): value is FocusModelSett
   const settings = value as FocusModelSettings
   const options = (items: unknown): items is FocusModelOption[] => Array.isArray(items) && items.length <= 20 &&
     new Set(items.map(item => item?.value)).size === items.length && items.every(item => item &&
-      typeof item.value === 'string' && /^[A-Za-z0-9][A-Za-z0-9 ._()+:/-]{0,79}$/.test(item.value) &&
-      typeof item.label === 'string' && item.label.trim().length > 0 && item.label.length <= 100 && !/[\u0000-\u001f]/.test(item.label))
+      validFocusModelValue(item.value) && validFocusModelLabel(item.label))
   return options(settings.models) && options(settings.efforts) &&
     (settings.effortSupported === undefined || typeof settings.effortSupported === 'boolean') &&
     (settings.effortSupported !== false || (settings.effort === null && settings.efforts.length === 0)) &&
@@ -330,7 +354,7 @@ export function validFocusModelSettings(value: unknown): value is FocusModelSett
 }
 export function validFocusModelSettingsRequest(request: FocusModelSettingsRequest): boolean {
   return request.kind === 'read' ? request.value === undefined : ['model', 'effort'].includes(request.kind) &&
-    typeof request.value === 'string' && /^[A-Za-z0-9][A-Za-z0-9 ._()+:/-]{0,79}$/.test(request.value)
+    validFocusModelValue(request.value)
 }
 export interface FocusPageFailure {
   id: string
@@ -463,7 +487,7 @@ export function focusDelivery(record: ExecutionRecord, delivery?: FocusDelivery)
     record.deliveryStatus === 'failed' || record.deliveryStatus === 'unknown' ? 'failed' :
       record.deliveryStatus === 'pending' || record.deliveryStatus === 'uploading' ? 'pending' : undefined
 }
-export type FocusSendOutcome = 'ok' | 'queued' | 'busy' | 'stuck' | 'no-composer' | 'insert-failed' | 'unavailable' | 'invalid' | 'upload-failed' | 'attachment-approval-required' | 'unsupported-file-type' | 'unknown' | 'cancelled' | 'helper-not-ready'
+export type FocusSendOutcome = 'ok' | 'queued' | 'busy' | 'stuck' | 'no-composer' | 'insert-failed' | 'unavailable' | 'invalid' | 'upload-failed' | 'attachment-approval-required' | 'unsupported-file-type' | 'unknown' | 'cancelled' | 'helper-not-ready' | 'model-switch-failed'
 export type FocusStopOutcome = FocusSendOutcome | 'confirm-required'
 export interface FocusOutboundQueueItem {
   id: string

@@ -2824,26 +2824,88 @@
 
   const focusGeminiModelName = label => label.replace(/^(?:Gemini\s+)?\d+(?:\.\d+)*\s+/i, '').replace(/[\s-]+/g, '').toLowerCase()
 
+  const focusGeminiModelOption = (node, rules) => {
+    if (!node || !isVisibleElement(node) || controlDisabled(node) || node.closest?.('[data-locked="true"]') ||
+      [...(node.querySelectorAll?.('mat-icon') || [])].some(icon => /^(?:lock|lock_outline|lock_filled)$/.test(icon.getAttribute('fonticon') || collapse(icon.textContent)))) {
+      return null
+    }
+    const prefix = 'bard-mode-option-'
+    const testIds = [node.getAttribute('data-test-id'), node.getAttribute('data-testid')]
+    const id = testIds.find(testId => testId?.startsWith(prefix) && testId.length > prefix.length)?.slice(prefix.length)
+    const selected = ['aria-checked', 'aria-selected'].some(attr => node.getAttribute(attr) === 'true')
+    if (id) {
+      const value = /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(id) && !/^upsell(?:[_-]|$)/i.test(id) ? id : ''
+      const label = focusGeminiModelLabel(node, rules.modelLabelSelector)
+      return value && label.length > 0 && label.length <= 100 ? { node, value, label, selected } : null
+    }
+    // Gemini tasks can put an empty ID on a selectable row. Its model sublabel
+    // supplies a local key in a namespace separate from native model IDs.
+    const label = collapse(node.querySelector?.(rules.modelLabelSelector)?.textContent)
+    const key = 'label:' + label.toLowerCase()
+    const value = testIds.includes(prefix) && key.length <= 80 && /^[a-z0-9][a-z0-9 ._()+:/-]*$/i.test(label) ? key : ''
+    return value && label.length > 0 && label.length <= 100 ? { node, value, label, selected } : null
+  }
+
   const focusGeminiModelOptions = (menu, rules) => [...(menu?.querySelectorAll(rules.modelSelector) || [])]
-    .filter(node => isVisibleElement(node) && !controlDisabled(node) && !node.closest('[data-locked="true"]') &&
-      ![...node.querySelectorAll('mat-icon')].some(icon => /^(?:lock|lock_outline|lock_filled)$/.test(icon.getAttribute('fonticon') || collapse(icon.textContent))))
-    .map(node => {
-      const prefix = 'bard-mode-option-'
-      const testIds = [node.getAttribute('data-test-id'), node.getAttribute('data-testid')]
-      const id = testIds.find(testId => testId?.startsWith(prefix) && testId.length > prefix.length)?.slice(prefix.length)
-      const selected = ['aria-checked', 'aria-selected'].some(attr => node.getAttribute(attr) === 'true')
-      if (id) {
-        const value = /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(id) && !/^upsell(?:[_-]|$)/i.test(id) ? id : ''
-        return { node, value, label: focusGeminiModelLabel(node, rules.modelLabelSelector), selected }
+    .map(node => focusGeminiModelOption(node, rules))
+    .filter(Boolean)
+
+  let pendingGeminiModelPick = null
+  let geminiModelPickSerial = 0
+  const installGeminiModelSelectionObserver = () => {
+    const rules = PAGE.focus?.modelSettings
+    if (rules?.kind !== 'gemini') return
+    document.addEventListener('click', event => {
+      if (!event.isTrusted || focusModeChanging) return
+      const target = event.target
+      if (!target || typeof target.closest !== 'function') return
+      const node = target.closest(rules.modelSelector)
+      if (!node) return
+      const option = focusGeminiModelOption(node, rules)
+      if (!option) return
+      const composerMode = focusGeminiComposerMode(focusComposerModesOf().map(mode => mode.data))
+      const parts = focusModelPickerParts()
+      if (parts?.menu?.contains && !parts.menu.contains(node)) return
+      focusModelSettingsOf(composerMode)
+      const pick = {
+        value: option.value,
+        label: option.label,
+        mode: composerMode,
+        path: location.pathname,
+        epoch: computerPageEpoch,
+        token: ++geminiModelPickSerial,
+        stable: 0,
+        attempts: 0
       }
-      // Gemini tasks can put an empty ID on a selectable row. Its model sublabel
-      // supplies a local key in a namespace separate from native model IDs.
-      const label = collapse(node.querySelector(rules.modelLabelSelector)?.textContent)
-      const key = 'label:' + label.toLowerCase()
-      const value = testIds.includes(prefix) && key.length <= 80 && /^[a-z0-9][a-z0-9 ._()+:/-]*$/i.test(label) ? key : ''
-      return { node, value, label, selected }
-    })
-    .filter(({ value, label }) => value && label.length > 0 && label.length <= 100)
+      pendingGeminiModelPick = pick
+      const confirm = () => {
+        if (pendingGeminiModelPick !== pick || focusModeChanging ||
+          location.pathname !== pick.path || computerPageEpoch !== pick.epoch) return
+        const liveParts = focusModelPickerParts()
+        const closed = !!liveParts && liveParts.trigger.getAttribute('aria-expanded') !== 'true'
+        const matched = closed && focusModelSettingsOf().model === pick.value
+        pick.stable = matched ? pick.stable + 1 : 0
+        if (pick.stable >= 2) {
+          pendingGeminiModelPick = null
+          report({
+            event: 'gemini-model-selected',
+            geminiModelValue: pick.value,
+            geminiModelLabel: pick.label,
+            ...(pick.mode ? { geminiComposerMode: pick.mode } : {}),
+            pagePath: pick.path,
+            computerPageEpoch: pick.epoch
+          })
+          return
+        }
+        if (++pick.attempts >= 30) {
+          pendingGeminiModelPick = null
+          return
+        }
+        setTimeout(confirm, 60)
+      }
+      setTimeout(confirm, 60)
+    }, true)
+  }
 
   const focusGeminiEffortParts = (menu, rules) => {
     const settings = rules.effortMenu
@@ -10794,6 +10856,7 @@
       setTimeout(replyWatchdog, 5000)
     }
   }
+  installGeminiModelSelectionObserver()
   setTimeout(replyWatchdog, 5000)
   report({ event: 'installed' })
 })()

@@ -30,7 +30,7 @@ import { aiStudioHomeUrlFor, aiStudioPlaygroundClickSource } from './aistudio-ne
 import type { QuestionChatAction, QuestionChatState, SelectionQuestionDraft } from '../shared/deepseek-question'
 import type { SavedQuestionContextReader } from '../shared/deepseek-context-markdown'
 import { validFocusModelSettingDiagnostic, type FocusCancelDialogChoice, type FocusPageSnapshot, type FocusPart, type FocusSendOutcome, type FocusStopOutcome, type FocusAttachmentInfo, type FocusComposerModeId, type FocusEditDiagnostic, type FocusModelSettingsRequest, type FocusModelSettingsResult, type FocusTurn, type GeminiComposerMode } from '../shared/focus-chat'
-import { cleanAiStudioConversationTitle, cleanGeminiConversationTitle, focusInterceptorPage, supportsFocusView, validFocusCancelDialog, validFocusComposerModes, validFocusModelSettings, validFocusParts, validFocusReplyRetry, validFocusSendFailure, validGeminiComposerMode, validGeminiFocusProgress } from '../shared/focus-chat'
+import { cleanAiStudioConversationTitle, cleanGeminiConversationTitle, focusInterceptorPage, supportsFocusView, validFocusCancelDialog, validFocusComposerModes, validFocusModelLabel, validFocusModelSettings, validFocusModelValue, validFocusParts, validFocusReplyRetry, validFocusSendFailure, validGeminiComposerMode, validGeminiFocusProgress } from '../shared/focus-chat'
 import type { DotReplyRecovery } from './focus-chat'
 import { sendPageFiles } from './page-files'
 import { sendQuestionChatAttachment } from './question-chat-send'
@@ -510,6 +510,7 @@ export interface EmbedHandlers {
   onCommandRecovery?(recovery: CommandRecoveryState): void
   onGeminiRefusal?(conversationId: string, messageId: string, generation: number): void
   onGeminiComposerMode?(mode: GeminiComposerMode, path: string): void
+  onGeminiModelSelected?(selection: { value: string; label: string; mode?: GeminiComposerMode; path: string }): void
 }
 
 function isDotAvatarPng(value: unknown): boolean {
@@ -3809,6 +3810,22 @@ export class ChatGptEmbed {
           !validGeminiComposerMode(payload.geminiComposerMode)) break
         const page = this.allowedPagePath(this.focusPage())
         if (page && page.pathname === payload.pagePath) this.recordGeminiComposerMode(payload.geminiComposerMode, page.pathname)
+        break
+      }
+      case 'gemini-model-selected': {
+        if (this.platform.id !== 'gemini' || this.focusModelNativeClick ||
+          payload.computerPageEpoch !== this.computerPageEpoch ||
+          !validFocusModelValue(payload.geminiModelValue) || !validFocusModelLabel(payload.geminiModelLabel) ||
+          (payload.geminiComposerMode !== undefined && !validGeminiComposerMode(payload.geminiComposerMode))) break
+        const page = this.allowedPagePath(this.focusPage())
+        if (page && page.pathname === payload.pagePath) {
+          this.handlers.onGeminiModelSelected?.({
+            value: payload.geminiModelValue,
+            label: payload.geminiModelLabel,
+            ...(payload.geminiComposerMode ? { mode: payload.geminiComposerMode } : {}),
+            path: page.pathname
+          })
+        }
         break
       }
       case 'raw-busy': {

@@ -1549,6 +1549,7 @@ export interface InterceptorPageEvent {
     | 'command-recovery'
     | 'gemini-refusal'
     | 'gemini-composer-mode'
+    | 'gemini-model-selected'
     | 'scan'
     | 'reply-state'
     | 'reply-watchdog'
@@ -1567,6 +1568,8 @@ export interface InterceptorPageEvent {
   /** Outcome of Gemini's single continuation attempt. */
   geminiRefusalOutcome?: string
   geminiComposerMode?: GeminiComposerMode
+  geminiModelValue?: string
+  geminiModelLabel?: string
   text?: string
   /** True when assistant-message fell back to plain text because readReplyMarkdown returned empty. */
   fallback?: boolean

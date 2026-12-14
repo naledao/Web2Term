@@ -63,8 +63,8 @@ import type { FocusFileLinkRequest, FocusFilePreviewRequest, FocusFilePreviewHan
 import type { CapturedFocusFile } from './focus-file-preview'
 import type { FocusUiRequest } from '../shared/focus-smart-ui'
 import type { GeminiUsageResult } from '../shared/gemini-usage'
-import type { FocusCancelDialogChoice, FocusComposerModeRequest, FocusModelSettingsRequest, FocusModelSettingsResult, FocusStopOutcome } from '../shared/focus-chat'
-import { focusOwnerAccountId, geminiComposerModeKey, validFocusCancelDialogChoice, validFocusModelSettingsRequest, validGeminiComposerMode } from '../shared/focus-chat'
+import type { FocusCancelDialogChoice, FocusComposerModeRequest, FocusModelSettingsRequest, FocusModelSettingsResult, FocusStopOutcome, GeminiComposerMode, GeminiPreferredModel } from '../shared/focus-chat'
+import { focusOwnerAccountId, geminiComposerModeKey, geminiPreferredModelKey, parseGeminiPreferredModel, validFocusCancelDialogChoice, validFocusModelSettingsRequest, validGeminiComposerMode } from '../shared/focus-chat'
 import { focusPromptInjectionState, estimateFocusConversation, estimateContextText } from '../shared/focus-token-usage'
 import { validFocusToolSkills, focusSkillUnavailable, focusSkillMessage, focusSkillPrefix, supportsDotFocusSkill } from '../shared/focus-skills'
 import type { ContextUsageEntry } from '../shared/context-usage'
@@ -404,6 +404,8 @@ export class SessionRuntime {
   private pendingCompaction: { conversationId: string; url: string } | null = null
   private readonly compactions = new Map<string, ConversationCompaction>()
   private readonly accountWorkspaces = new Map<AccountPlatformId, { accountId: string; locations: Map<string, string> }>()
+  private readonly observedGeminiModels = new Map<string, string | null>()
+  private readonly geminiAutoRestoreCooldown = new Map<string, { until: number; kind: 'ok' | 'fail' }>()
   private switchingAccountPlatform: AccountPlatformId | null = null
 
   private accountWorkspace(platformId: AccountPlatformId): { accountId: string; locations: Map<string, string> } {
@@ -1645,6 +1647,21 @@ export class SessionRuntime {
         }
         this.refreshComputerUseCapabilities()
       },
+      onGeminiModelSelected: selection => {
+        if (!isCurrent() || this.activePlatformId !== platform.id || !entry.embed) return
+        const conversationId = platform.conversationIdFromPath(selection.path)
+        const mode = selection.mode ?? this.resolveGeminiComposerMode(entry.embed, conversationId)
+        const owner = this.reviewOwner(platform.id, conversationId)
+        const previousModel = this.observedGeminiModels.get(this.observedGeminiModelKey(conversationId)) ?? null
+        if (mode) this.saveGeminiPreferredModel(mode, selection.value, selection.label)
+        this.geminiAutoRestoreCooldown.clear()
+        this.recordObservedGeminiModel(owner, selection.value, mode, false)
+        writeFocusDiagnostic(owner, {
+          event: 'model-setting-outcome', setting: 'model', modelSource: 'page-user', outcome: 'ok',
+          reason: 'selection-confirmed', previousModel, targetModel: selection.value, resultModel: selection.value,
+          ...(mode ? { geminiModelMode: mode } : {})
+        })
+      },
       onParseFailed: (payload) => {
         if (!isActive()) return
         if (payload.live !== false) this.focusChat.parseFailed(platform.id, payload)
@@ -2861,6 +2878,16 @@ export class SessionRuntime {
     const modelSettingsReady = page?.modelSettingsReady === undefined ? undefined :
       page.modelSettingsReady && this.active && !!this.window && !this.window.isDestroyed() && this.window.isFocused()
     const focusTurns = this.focusChat.turns(owner.platformId, owner.conversationId)
+    if (owner.platformId === 'gemini' && page?.modelSettings) {
+      this.recordObservedGeminiModel(owner, page.modelSettings.model, composerMode, true)
+      if (page.modelSettings.model !== null && page.ready && !page.waiting && page.generating === 'idle' &&
+        page.modelSettingsReady === true && !page.cancelDialog && composerMode) {
+        const restored = await this.tryRestoreGeminiPreferredModel(embed, owner, undefined, () => this.ownsFocus(owner), {
+          trigger: 'passive', snapshot: page, composerMode
+        })
+        if (restored) page = { ...page, modelSettings: restored }
+      }
+    }
     if (owner.platformId === 'aistudio') embed.recordAiStudioThinkingSnapshot(page, focusTurns)
     writeFocusDiagnostic(owner, { event: 'view-state', ready: page?.ready === true,
       modelSettingsReady,
@@ -3215,6 +3242,10 @@ export class SessionRuntime {
       execute: async (queueSignal, item) => {
         const embed = this.embeds.get(item.owner.platformId)?.embed
         if (!embed || !current() || queueSignal.aborted) return 'stale'
+        if (item.owner.platformId === 'gemini') {
+          await this.tryRestoreGeminiPreferredModel(embed, item.owner, queueSignal, current, { trigger: 'result' })
+          if (!current() || queueSignal.aborted) return 'stale'
+        }
         const dotScope = !resultOptions?.dotBackgroundResult && resultOptions?.dotToolMessageId ? embed.getDotDeliveryScope() : null
         const outcome = await embed.sendTaskResult(text, item.owner.conversationId ?? '', queueSignal, current, resultOptions)
         if (outcome === 'stuck' && dotScope && resultOptions?.dotToolMessageId) {
@@ -3257,6 +3288,11 @@ export class SessionRuntime {
         const embed = this.embeds.get(item.owner.platformId)?.embed
         if (!embed || signal.aborted) return 'unavailable'
         if (!options.current()) return 'cancelled'
+        if (item.owner.platformId === 'gemini') {
+          await this.tryRestoreGeminiPreferredModel(embed, item.owner, signal, options.current, { trigger: 'send' })
+          if (signal.aborted) return 'unavailable'
+          if (!options.current()) return 'cancelled'
+        }
         if (options.runId) {
           const outcome = await embed.sendScheduledUser(text, item.owner.conversationId ?? '', options.runId, signal, options.current)
           return dotScheduled && outcome === 'insert-failed' ? 'busy' : outcome
@@ -3287,6 +3323,13 @@ export class SessionRuntime {
         if (!embed) return 'no-composer'
         if (rawOptions?.commandResult && (this.taskEnded || this.stoppingTask || this.activePlatformId !== item.owner.platformId ||
           embed.getState().conversationId !== rawOptions.conversationId)) return 'stale'
+        if (item.owner.platformId === 'gemini') {
+          const rawCurrent = (): boolean => !(rawOptions?.commandResult && (this.taskEnded || this.stoppingTask ||
+            this.activePlatformId !== item.owner.platformId || embed.getState().conversationId !== rawOptions.conversationId))
+          await this.tryRestoreGeminiPreferredModel(embed, item.owner, queueSignal, rawCurrent, { trigger: 'result' })
+          if (queueSignal.aborted) return 'busy'
+          if (!rawCurrent()) return 'stale'
+        }
         const dotScope = rawOptions?.dotToolMessageId ? embed.getDotDeliveryScope() : null
         const outcome = await embed.sendRaw(text, rawOptions && { ...rawOptions })
         if (outcome === 'stuck' && dotScope && rawOptions?.dotToolMessageId) {
@@ -3309,9 +3352,13 @@ export class SessionRuntime {
     current: () => boolean, sourceId?: string, dotToolMessageId?: string): Promise<TaskResultSendOutcome> {
     return this.queueSend<TaskResultSendOutcome>({ kind: 'tool-result', owner, sourceId, text,
       attachments: attachments.map(file => ({ name: file.fileName, size: file.sizeBytes })),
-      execute: (queueSignal, item) => {
+      execute: async (queueSignal, item) => {
         const embed = this.embeds.get(item.owner.platformId)?.embed
-        if (!embed || !current() || queueSignal.aborted) return Promise.resolve('stale')
+        if (!embed || !current() || queueSignal.aborted) return 'stale'
+        if (item.owner.platformId === 'gemini') {
+          await this.tryRestoreGeminiPreferredModel(embed, item.owner, queueSignal, current, { trigger: 'result' })
+          if (!current() || queueSignal.aborted) return 'stale'
+        }
         return embed.sendTaskObservation(text, item.owner.conversationId ?? '', queueSignal, attachments, imageId, current, dotToolMessageId)
       },
       describeFailure: () => '截图结果可能已经提交，请先核对原始对话。', cancelled: () => 'stale', signal,
@@ -3351,6 +3398,10 @@ export class SessionRuntime {
         const staged = await stageProjectNotes(notes.text)
         try {
           if (!owns() || queueSignal.aborted) return 'cancelled'
+          if (owner.platformId === 'gemini') {
+            await this.tryRestoreGeminiPreferredModel(this.embed, owner, queueSignal, owns, { trigger: 'result' })
+            if (!owns() || queueSignal.aborted) return 'cancelled'
+          }
           return await this.embed.sendFileResult({ text: caption, attachments: [staged.attachment] }, randomUUID(), owns,
             queueSignal, messageId, { conversationId, reviewToken })
         } finally { await staged.cleanup() }
@@ -3502,6 +3553,12 @@ export class SessionRuntime {
           this.activePlatformId === item.owner.platformId && this.embeds.get(item.owner.platformId)?.embed === embed &&
           (item.owner.conversationId === null || embed.getState().conversationId === item.owner.conversationId)
         return this.withFocusSending(async () => { try {
+          const modelCheck = await this.ensureGeminiPreferredModel(embed, owner, signal)
+          if (!modelCheck.ok) {
+            if (review) this.conversationReview.sendFinished(review, modelCheck.outcome)
+            writeFocusDiagnostic(owner, { event: 'send-outcome', outcome: modelCheck.outcome })
+            return modelCheck.outcome
+          }
           const outcome = staged
             ? await embed.sendFocusFiles(text, staged.attachments, 'focus:' + item.id, uploadCurrent, controller.signal,
               files.filter(file => file.mimeType.startsWith('image/')).map(file => ({ ...file, width: null, height: null })), skills)
@@ -3566,6 +3623,164 @@ export class SessionRuntime {
     } finally { this.focusSending = false }
   }
 
+  private savedGeminiComposerMode(conversationId: string | null): GeminiComposerMode | undefined {
+    if (!conversationId) return undefined
+    const saved = this.options.store.getSetting(geminiComposerModeKey(this.accountScope('gemini'), conversationId))
+    return validGeminiComposerMode(saved) ? saved : undefined
+  }
+
+  private resolveGeminiComposerMode(embed: ChatGptEmbed, conversationId: string | null, pageMode?: GeminiComposerMode): GeminiComposerMode | undefined {
+    return embed.liveGeminiComposerMode() ?? this.savedGeminiComposerMode(conversationId) ?? pageMode
+  }
+
+  private readGeminiPreferredModel(mode: GeminiComposerMode): GeminiPreferredModel | null {
+    return parseGeminiPreferredModel(this.options.store.getSetting(geminiPreferredModelKey(this.accountScope('gemini'), mode)))
+  }
+
+  private saveGeminiPreferredModel(mode: GeminiComposerMode, value: string, label: string): void {
+    try {
+      const payload: GeminiPreferredModel = { value, label, updatedAt: Date.now() }
+      this.options.store.setSetting(geminiPreferredModelKey(this.accountScope('gemini'), mode), JSON.stringify(payload))
+    } catch { /* A persistence error must not break a confirmed live model switch. */ }
+  }
+
+  private observedGeminiModelKey(conversationId: string | null): string {
+    return JSON.stringify([this.accountScope('gemini') ?? null, conversationId ?? null])
+  }
+
+  private recordObservedGeminiModel(owner: FocusOwner, model: string | null, mode: GeminiComposerMode | undefined, logChange: boolean): void {
+    const key = this.observedGeminiModelKey(owner.conversationId)
+    const hadPrevious = this.observedGeminiModels.has(key)
+    const previous = this.observedGeminiModels.get(key) ?? null
+    if (hadPrevious && previous === model) return
+    if (this.observedGeminiModels.size >= 100) this.observedGeminiModels.clear()
+    this.observedGeminiModels.set(key, model)
+    if (logChange && (hadPrevious || model !== null)) {
+      writeFocusDiagnostic(owner, {
+        event: 'model-observed', previousModel: previous, resultModel: model,
+        ...(mode ? { geminiModelMode: mode } : {})
+      })
+    }
+  }
+
+  private geminiRestoreCooldownKey(mode: GeminiComposerMode, conversationId: string | null, target: string): string {
+    return JSON.stringify([this.accountScope('gemini') ?? null, mode, conversationId ?? null, target])
+  }
+
+  private async tryRestoreGeminiPreferredModel(embed: ChatGptEmbed, owner: FocusOwner, signal: AbortSignal | undefined,
+    current: () => boolean, options: { trigger: 'send' | 'result' | 'passive'; snapshot?: import('../shared/focus-chat').FocusPageSnapshot; composerMode?: GeminiComposerMode }): Promise<import('../shared/focus-chat').FocusModelSettings | null> {
+    if (owner.platformId !== 'gemini' || !this.active || this.embed !== embed || !this.ownsFocus(owner) || this.focusSending ||
+      !this.window || this.window.isDestroyed() || !this.window.isFocused() || !current() || signal?.aborted) return null
+    const savedMode = this.savedGeminiComposerMode(owner.conversationId)
+    const page = options.snapshot ?? await embed.readFocusSnapshot(savedMode && owner.conversationId
+      ? { conversationId: owner.conversationId, mode: savedMode } : undefined)
+    if (!page || !this.active || this.embed !== embed || !this.ownsFocus(owner) || this.focusSending || !current() || signal?.aborted) return null
+    const mode = options.composerMode ?? this.resolveGeminiComposerMode(embed, owner.conversationId, page.composerMode)
+    if (!mode) return null
+    const preferred = this.readGeminiPreferredModel(mode)
+    if (!preferred) return null
+    const currentModel = page.modelSettings?.model ?? null
+    if (page.modelSettings) this.recordObservedGeminiModel(owner, currentModel, mode, true)
+    if (currentModel === preferred.value) return null
+    if (options.trigger === 'passive' && currentModel === null) return null
+    if (page.generating === 'active' || page.waiting || page.cancelDialog || this.stoppingTask || this.focusRevision ||
+      this.runner.hasInFlightWork() || embed.getInterceptorStatus().pendingQuestion) return null
+    const cooldownKey = this.geminiRestoreCooldownKey(mode, owner.conversationId, preferred.value)
+    const cooldown = this.geminiAutoRestoreCooldown.get(cooldownKey)
+    const now = Date.now()
+    if (cooldown && now < cooldown.until && (cooldown.kind === 'fail' || options.trigger === 'passive')) return null
+    this.focusSending = true
+    try {
+      const result = await this.runFocusModelSettings(embed, { ...owner, kind: 'model', value: preferred.value }, 'auto', {
+        previousModel: currentModel, mode, trigger: options.trigger
+      })
+      if (this.geminiAutoRestoreCooldown.size >= 100) this.geminiAutoRestoreCooldown.clear()
+      if (result.outcome === 'ok' && result.settings?.model === preferred.value) {
+        this.geminiAutoRestoreCooldown.set(cooldownKey, { until: Date.now() + 15_000, kind: 'ok' })
+        return result.settings
+      }
+      if (result.outcome !== 'cancelled') {
+        this.geminiAutoRestoreCooldown.set(cooldownKey, { until: Date.now() + 30_000, kind: 'fail' })
+      }
+      return null
+    } finally {
+      this.focusSending = false
+    }
+  }
+
+  private async ensureGeminiPreferredModel(embed: ChatGptEmbed, owner: FocusOwner, signal: AbortSignal): Promise<{ ok: true } | { ok: false; outcome: FocusSendOutcome }> {
+    if (owner.platformId !== 'gemini') return { ok: true }
+    const savedMode = this.savedGeminiComposerMode(owner.conversationId)
+    const page = await embed.readFocusSnapshot(savedMode && owner.conversationId
+      ? { conversationId: owner.conversationId, mode: savedMode } : undefined)
+    if (signal.aborted || !this.ownsFocus(owner)) return { ok: false, outcome: 'cancelled' }
+    const mode = this.resolveGeminiComposerMode(embed, owner.conversationId, page?.composerMode)
+    if (!mode) return { ok: true }
+    const preferred = this.readGeminiPreferredModel(mode)
+    if (!preferred) return { ok: true }
+    const currentModel = page?.modelSettings?.model ?? null
+    if (page?.modelSettings) this.recordObservedGeminiModel(owner, currentModel, mode, true)
+    if (currentModel === preferred.value) return { ok: true }
+    // The caller holds `withFocusSending`, so check the interceptor's task state rather than `taskRunning()`.
+    const status = embed.getInterceptorStatus()
+    const taskBusy = status.taskStartedAt !== null && status.taskFinishedAt === null
+    if (this.stoppingTask || this.focusRevision || this.runner.hasInFlightWork() || status.pendingQuestion ||
+      (taskBusy && (page?.generating === 'active' || page?.waiting))) {
+      return { ok: false, outcome: 'busy' }
+    }
+    const result = await this.runFocusModelSettings(embed, { ...owner, kind: 'model', value: preferred.value }, 'auto', { previousModel: currentModel, mode, trigger: 'send' })
+    if (result.outcome === 'ok' && result.settings?.model === preferred.value) {
+      this.geminiAutoRestoreCooldown.set(this.geminiRestoreCooldownKey(mode, owner.conversationId, preferred.value), { until: Date.now() + 15_000, kind: 'ok' })
+      return { ok: true }
+    }
+    if (result.outcome === 'cancelled') return { ok: false, outcome: 'cancelled' }
+    if (result.outcome === 'busy') return { ok: false, outcome: 'busy' }
+    return { ok: false, outcome: 'model-switch-failed' }
+  }
+
+  private async runFocusModelSettings(embed: ChatGptEmbed, request: FocusModelSettingsRequest,
+    source: 'user' | 'auto', context?: { previousModel?: string | null; mode?: GeminiComposerMode; trigger?: 'send' | 'result' | 'passive' }): Promise<FocusModelSettingsResult> {
+    const current = (): boolean => this.active && this.embed === embed && this.ownsFocus(request)
+    const isGemini = request.platformId === 'gemini'
+    const previousModel = isGemini
+      ? (context?.previousModel !== undefined ? context.previousModel : this.observedGeminiModels.get(this.observedGeminiModelKey(request.conversationId)) ?? null)
+      : undefined
+    const targetModel = isGemini && request.kind === 'model' ? request.value ?? null : undefined
+    let mode = isGemini ? context?.mode ?? this.resolveGeminiComposerMode(embed, request.conversationId) : undefined
+    writeFocusDiagnostic(request, {
+      event: 'model-setting-request', setting: request.kind,
+      ...(isGemini ? {
+        modelSource: source, ...(context?.trigger ? { modelTrigger: context.trigger } : {}),
+        previousModel, ...(targetModel !== undefined ? { targetModel } : {}), ...(mode ? { geminiModelMode: mode } : {})
+      } : {})
+    })
+    const result = await embed.updateFocusModelSettings(request, randomUUID(), () => current() && !this.stoppingTask && !this.runner.hasInFlightWork())
+    const resolved: FocusModelSettingsResult = current() ? result : { outcome: 'cancelled', settings: null }
+    if (isGemini && resolved.outcome === 'ok' && request.kind === 'model' && request.value && resolved.settings?.model === request.value) {
+      if (!mode && source === 'user') {
+        const savedMode = this.savedGeminiComposerMode(request.conversationId)
+        const snapshot = await embed.readFocusSnapshot(savedMode && request.conversationId
+          ? { conversationId: request.conversationId, mode: savedMode } : undefined)
+        mode = this.resolveGeminiComposerMode(embed, request.conversationId, snapshot?.composerMode)
+      }
+      if (source === 'user' && mode) {
+        this.saveGeminiPreferredModel(mode, request.value, resolved.settings.models.find(option => option.value === request.value)?.label ?? request.value)
+        this.geminiAutoRestoreCooldown.clear()
+      }
+      this.recordObservedGeminiModel(request, resolved.settings.model, mode, false)
+    }
+    writeFocusDiagnostic(request, {
+      event: 'model-setting-outcome', setting: request.kind, outcome: resolved.outcome, reason: resolved.reason,
+      ...(isGemini ? {
+        modelSource: source, ...(context?.trigger ? { modelTrigger: context.trigger } : {}),
+        previousModel, ...(targetModel !== undefined ? { targetModel } : {}),
+        resultModel: resolved.settings?.model ?? null, ...(mode ? { geminiModelMode: mode } : {})
+      } : {}),
+      ...(resolved.diagnostic ?? {})
+    })
+    return resolved
+  }
+
   async updateFocusModelSettings(request: FocusModelSettingsRequest): Promise<FocusModelSettingsResult> {
     if (!this.active || !this.ownsFocus(request)) return { outcome: 'unavailable', settings: null }
     const rules = this.activePlatform.page.focus?.modelSettings
@@ -3576,8 +3791,11 @@ export class SessionRuntime {
     const embed = this.embed
     const current = (): boolean => this.active && this.embed === embed && this.ownsFocus(request)
     this.focusSending = true
-    writeFocusDiagnostic(request, { event: 'model-setting-request', setting: request.kind })
     try {
+      if (request.platformId === 'gemini' && request.kind === 'model') {
+        return await this.runFocusModelSettings(embed, request, 'user')
+      }
+      writeFocusDiagnostic(request, { event: 'model-setting-request', setting: request.kind })
       const result = await embed.updateFocusModelSettings(request, randomUUID(), () => current() && !this.stoppingTask && !this.runner.hasInFlightWork())
       const resolved: FocusModelSettingsResult = current() ? result : { outcome: 'cancelled', settings: null }
       writeFocusDiagnostic(request, {
