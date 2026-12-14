@@ -2351,6 +2351,13 @@ export class SessionRuntime {
     return this.embed.command(command) ? 'ok' : 'unavailable'
   }
 
+  async startFocusNewChat(): Promise<EmbedActionResult> {
+    if (this.disposed) return 'unavailable'
+    if (this.taskRunning()) return 'busy'
+    this.pendingCompaction = null
+    return (await this.embed.startNewChat()) ? 'ok' : 'unavailable'
+  }
+
   navigateEmbed(url: string): EmbedActionResult {
     if (this.disposed) return 'unavailable'
     if (this.taskRunning()) return 'busy'

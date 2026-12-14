@@ -273,6 +273,143 @@ test('AI Studio reads and changes models and tools while restoring only the cont
   assert.equal(panelVisible, false)
 })
 
+test('AI Studio falls back to relaxed close selectors, Escape, and multi-account paths', async () => {
+  const { AISTUDIO_PLATFORM } = moduleAt('../src/shared/platforms.ts')
+  const { modelSettings: rules, runSettings } = AISTUDIO_PAGE.focus
+  const promptId = '1' + 'A'.repeat(32)
+  assert.equal(AISTUDIO_PLATFORM.conversationIdFromPath(`/u/1/prompts/${promptId}`), promptId)
+  assert.equal(new RegExp(AISTUDIO_PLATFORM.ephemeralChat.pathPattern).test('/u/1/prompts/new_chat'), true)
+  assert.equal(new RegExp(AISTUDIO_PAGE.conversationPathPattern).test(`/u/1/prompts/${promptId}`), true)
+  assert.equal(new RegExp(AISTUDIO_PAGE.newChatPathPattern).test('/u/1/prompts/new_chat'), true)
+
+  let dialogOpen = false, panelVisible = false, category = 'Gemini', now = 0
+  let closeMode = 'data-test', ignoreCloseClick = false, ignoreEscape = false, rejectEscape = false
+  const clicks = []
+  const trigger = {
+    querySelector: selector => ({
+      [rules.modelIdSelector]: 'gemini-4-neon',
+      [rules.modelLabelSelector]: 'Gemini 4 Neon'
+    }[selector] ? { textContent: selector === rules.modelIdSelector ? 'gemini-4-neon' : 'Gemini 4 Neon' } : null)
+  }
+  const openSettings = {}, closeSettings = {}, relaxedClose = {}
+  const categories = ['Gemini', 'Gemma'].map(textContent => ({
+    textContent, getAttribute: attr => attr === 'aria-selected' ? String(category === textContent) : null,
+    click() { category = this.textContent; clicks.push(category) }
+  }))
+  const rows = [
+    ['gemini-4-neon', 'Gemini 4 Neon'],
+    ['gemma-4-26b-a4b-it', 'Gemma 4 26B A4B IT']
+  ].map(([value, textContent]) => {
+    const title = { value, textContent }
+    return { id: 'model-carousel-row-models/' + value, title, querySelector: () => title }
+  })
+  const dialog = {
+    querySelectorAll(selector) {
+      if (selector === 'button[data-test-close-button]') return closeMode === 'data-test' ? [relaxedClose] : []
+      if (selector === rules.categorySelector) return categories
+      if (selector === rules.modelOptionSelector) return category === 'Gemini' ? [rows[0]] : [rows[1]]
+      return []
+    }
+  }
+  const panel = {
+    querySelectorAll(selector) {
+      if (selector === rules.triggerSelector) return [trigger]
+      if (selector === runSettings.closeSelector) return [closeSettings]
+      return []
+    }
+  }
+  const document = {
+    activeElement: null,
+    getElementById: () => null,
+    querySelectorAll: selector => selector === rules.menuSelector && dialogOpen ? [dialog] :
+      selector === runSettings.openSelector && !panelVisible && !dialogOpen ? [openSettings] : []
+  }
+  const location = { pathname: '/u/1/prompts/new_chat' }
+  const context = createContext({
+    PAGE: AISTUDIO_PAGE, document, location, focusModelCache: null, focusModeChanging: null, focusEditing: null, fileSend: null,
+    state: { taskPromptGeneration: 1, programmatic: false, awaitingReplySince: 0, pendingQuestion: false },
+    getComposer: () => dialogOpen ? null : {}, findStopButton: () => null, collapse: value => String(value ?? '').trim().replace(/\s+/g, ' '),
+    queryAll: selectors => panelVisible && !dialogOpen && selectors.includes(runSettings.panelSelector) ? [panel] : [],
+    queryFirstVisible: ([selector], root) => root.querySelectorAll(selector)[0] ?? null,
+    isVisibleElement: Boolean, controlDisabled: () => false,
+    focusModelClickPoint: target => target ? { ok: true } : { ok: false, detail: 'target-not-visible' },
+    Date: { now: () => now }, setTimeout(callback, delay) { now += delay; queueMicrotask(callback) },
+    report() {
+      const { click } = context.focusModeChanging
+      queueMicrotask(() => {
+        if (click.dismiss && rejectEscape) {
+          click.dispatched = false
+          click.reason = 'native-click-window-unfocused'
+          return
+        }
+        click.dispatched = click.validate()
+        if (!click.dispatched) return
+        if (click.dismiss) {
+          clicks.push('escape-models')
+          if (!ignoreEscape) dialogOpen = false
+        } else if (click.target === openSettings) { clicks.push('open-settings'); panelVisible = true }
+        else if (click.target === closeSettings) { clicks.push('close-settings'); panelVisible = false }
+        else if (click.target === trigger) { clicks.push('open-models'); dialogOpen = true; category = 'Gemini' }
+        else if (click.target === relaxedClose) { clicks.push('close-models'); if (!ignoreCloseClick) dialogOpen = false }
+        else if (categories.includes(click.target)) { category = click.target.textContent; clicks.push(category) }
+      })
+    }
+  })
+  for (const name of ['focusAiStudioRunSettings', 'focusAiStudioControl', 'focusAiStudioToolsRoot', 'focusAiStudioModelMenu', 'focusAiStudioCategory',
+    'focusAiStudioModelOptions', 'focusAiStudioEffortOptions', 'focusModelPickerParts', 'focusModelSettingsOf',
+    'focusComposerModeMatches', 'focusComposerModeControls', 'focusComposerModesOf', 'focusAiStudioToolState']) {
+    context[name] = actual(name, context)
+  }
+  const update = actual('updateModelSettings', context, true)
+  const read = () => update('read', null, location.pathname, 'ai-studio-fallback')
+
+  // Case 1: relaxed close button selector succeeds without needing Escape.
+  assert.equal((await read()).outcome, 'ok')
+  assert.deepEqual(clicks, ['open-settings', 'open-models', 'Gemma', 'close-models', 'close-settings'])
+
+  // Case 2: close button missing -> Escape closes the dialog.
+  clicks.length = 0
+  closeMode = 'none'
+  assert.equal((await read()).outcome, 'ok')
+  assert.deepEqual(clicks, ['open-settings', 'open-models', 'Gemma', 'escape-models', 'close-settings'])
+
+  // Case 3: close button click fails to dismiss -> Escape closes the dialog.
+  clicks.length = 0
+  closeMode = 'data-test'
+  ignoreCloseClick = true
+  assert.equal((await read()).outcome, 'ok')
+  assert.deepEqual(clicks, ['open-settings', 'open-models', 'Gemma', 'close-models', 'escape-models', 'close-settings'])
+
+  // Case 4: Escape rejected preserves the exact failure detail instead of folding to menu-close-unconfirmed.
+  rejectEscape = true
+  const rejected = await read()
+  assert.equal(rejected.outcome, 'unknown')
+  assert.equal(rejected.reason, 'menu-close-unconfirmed')
+  assert.equal(rejected.diagnostic?.detail, 'native-click-window-unfocused')
+  dialogOpen = false
+  panelVisible = false
+  rejectEscape = false
+  ignoreCloseClick = false
+
+  // Case 5: Escape dispatched but dialog remains open reports menu-close-unconfirmed.
+  closeMode = 'none'
+  ignoreEscape = true
+  const stuck = await read()
+  assert.equal(stuck.outcome, 'unknown')
+  assert.equal(stuck.reason, 'menu-close-unconfirmed')
+  assert.equal(stuck.diagnostic?.detail, 'menu-close-unconfirmed')
+  dialogOpen = false
+  panelVisible = false
+  ignoreEscape = false
+
+  // Case 6: first send from /u/1/prompts/new_chat to /u/1/prompts/<id> retains cached models.
+  assert.equal((await read()).outcome, 'ok')
+  assert.equal(context.focusModelSettingsOf().models.length, 2)
+  context.state.awaitingReplySince = 1
+  location.pathname = `/u/1/prompts/${promptId}`
+  assert.equal(context.focusModelSettingsOf().models.length, 2)
+})
+
 function geminiFixture({ emptyHydrogenId = false, taskModelMenu = false } = {}) {
   const rules = GEMINI_PAGE.focus.modelSettings
   let open = false, effortOpen = false, active = '56fdd199312815e2', activeEffort = 'high', now = 0, nextHit, reject = false, requireClick = false

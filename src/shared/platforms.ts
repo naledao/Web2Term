@@ -1588,14 +1588,16 @@ export const GEMINI_PLATFORM: ChatPlatform = {
  * `/prompts/<33-character id>` (briefly with `?save`).
  */
 const AISTUDIO_CONVERSATION_PATH = '^/prompts/[A-Za-z0-9_-]{33}/?$'
+const AISTUDIO_ACCOUNT_CONVERSATION_PATH = '^(?:/u/\\d+)?/prompts/[A-Za-z0-9_-]{33}/?$'
+const AISTUDIO_ACCOUNT_NEW_CHAT_PATH = '^(?:/u/\\d+)?/prompts/new_chat/?$'
 const AISTUDIO_HISTORY_LINK = 'a.flyout-item-link[href^="/prompts/"]'
 
 export const AISTUDIO_PAGE: PageAdapter = {
   computerUseRequests: true,
   computerReplyAllRoots: true,
   composerKind: 'textarea',
-  conversationPathPattern: AISTUDIO_CONVERSATION_PATH,
-  newChatPathPattern: '^/prompts/new_chat/?$',
+  conversationPathPattern: AISTUDIO_ACCOUNT_CONVERSATION_PATH,
+  newChatPathPattern: AISTUDIO_ACCOUNT_NEW_CHAT_PATH,
   // Observed in the open history flyout. The library page is measured separately.
   conversationLinkSelectors: [AISTUDIO_HISTORY_LINK],
   syncVisibleConversationLinks: true,
@@ -1677,7 +1679,7 @@ export const AISTUDIO_PAGE: PageAdapter = {
     modelSettings: {
       kind: 'aistudio',
       newChatPath: '/prompts/new_chat',
-      conversationPathPattern: AISTUDIO_CONVERSATION_PATH,
+      conversationPathPattern: AISTUDIO_ACCOUNT_CONVERSATION_PATH,
       triggerSelector: 'ms-model-selector button.model-selector-card',
       modelIdSelector: '[data-test-id="model-name"]',
       modelLabelSelector: '.title',
@@ -1711,7 +1713,7 @@ export const AISTUDIO_PLATFORM: ChatPlatform = {
     /^https:\/\/([a-z0-9-]+\.)*(aistudio\.google\.com|google\.com|googleusercontent\.com|gstatic\.com)(\/|$)/i,
   cookieDomainSuffixes: ['google.com'],
   conversationIdFromPath: (pathname) => {
-    const match = /^\/prompts\/([^/?#]+)\/?$/.exec(pathname)
+    const match = /^(?:\/u\/\d+)?\/prompts\/([^/?#]+)\/?$/.exec(pathname)
     if (!match) return null
     try {
       const id = decodeURIComponent(match[1])
@@ -1724,7 +1726,7 @@ export const AISTUDIO_PLATFORM: ChatPlatform = {
    * is 33 base64url characters, so the two never collide.
    */
   ephemeralChat: {
-    pathPattern: '^/prompts/new_chat/?$',
+    pathPattern: AISTUDIO_ACCOUNT_NEW_CHAT_PATH,
     markerTexts: ['Temporary chat', '临时对话', '臨時對話'],
     firstTurnSelector: 'ms-chat-turn[id^="turn-"]',
     turnIdPrefix: 'turn-'

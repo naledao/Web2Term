@@ -40,7 +40,7 @@ import type {
 } from '../shared/types'
 
 function normalizeConversationTitle(url: string, title: string): string {
-  if (/^https:\/\/aistudio\.google\.com\/prompts\/[^/?#]+(?:[/?#]|$)/i.test(url)) return cleanAiStudioConversationTitle(title)
+  if (/^https:\/\/aistudio\.google\.com\/(?:u\/\d+\/)?prompts\/[^/?#]+(?:[/?#]|$)/i.test(url)) return cleanAiStudioConversationTitle(title)
   return /^https:\/\/gemini\.google\.com\/(?:u\/\d+\/)?app\//i.test(url) ? cleanGeminiConversationTitle(title) : title
 }
 

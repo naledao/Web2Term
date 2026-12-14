@@ -241,6 +241,8 @@ const api: AppApi = {
 
   sendEmbedCommand: (command: EmbedCommand): Promise<EmbedActionResult> =>
     ipcRenderer.invoke(IpcChannels.embedCommand, command),
+  startFocusNewChat: (): Promise<EmbedActionResult> =>
+    ipcRenderer.invoke(IpcChannels.focusChatNewChat),
 
   navigateEmbed: (url: string): Promise<EmbedActionResult> =>
     ipcRenderer.invoke(IpcChannels.embedNavigate, url),

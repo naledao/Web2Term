@@ -26,6 +26,7 @@ import { SelectionQuestion } from './deepseek-question'
 import { writeQuestionLog } from './question-chat-page'
 import { supportsSelectionQuestion } from '../shared/deepseek-question'
 import { ephemeralChatScanSource } from './ephemeral-chat'
+import { aiStudioHomeUrlFor, aiStudioPlaygroundClickSource } from './aistudio-new-chat'
 import type { QuestionChatAction, QuestionChatState, SelectionQuestionDraft } from '../shared/deepseek-question'
 import type { SavedQuestionContextReader } from '../shared/deepseek-context-markdown'
 import { validFocusModelSettingDiagnostic, type FocusCancelDialogChoice, type FocusPageSnapshot, type FocusPart, type FocusSendOutcome, type FocusStopOutcome, type FocusAttachmentInfo, type FocusComposerModeId, type FocusEditDiagnostic, type FocusModelSettingsRequest, type FocusModelSettingsResult, type FocusTurn, type GeminiComposerMode } from '../shared/focus-chat'
@@ -839,13 +840,77 @@ export class ChatGptEmbed {
       })
     }
 
+    const isInlineGoogleAuthPopup = (targetUrl: string): boolean => {
+      if (this.platform.id !== 'aistudio') return false
+      try {
+        const parsed = new URL(targetUrl)
+        if (parsed.protocol !== 'https:') return false
+        if (isGoogleAuthUrl(targetUrl)) return true
+        // Google OAuth relay/callback popups can open on aistudio.google.com before hopping to accounts.google.com.
+        return parsed.hostname.toLowerCase() === 'aistudio.google.com' &&
+          /oauth|auth|drive|consent|callback|popup/i.test(parsed.pathname + parsed.search)
+      } catch {
+        return false
+      }
+    }
+    let lastInlinePopupUrl = ''
     contents.setWindowOpenHandler(({ url }) => {
       if (this.focusCitationOutbound) {
         this.focusCitationOutbound.receive(url)
         return { action: 'deny' }
       }
+      if (isInlineGoogleAuthPopup(url)) {
+        lastInlinePopupUrl = url
+        console.info(`[embed:${this.platform.id}] opening inline auth popup: ${urlForLog(url)}`)
+        return {
+          action: 'allow',
+          overrideBrowserWindowOptions: {
+            width: 620,
+            height: 760,
+            parent: parent.isDestroyed() ? undefined : parent,
+            autoHideMenuBar: true,
+            title: 'Google 授权',
+            webPreferences: {
+              session: contents.session,
+              sandbox: true,
+              contextIsolation: true,
+              nodeIntegration: false,
+              webSecurity: true
+            }
+          }
+        }
+      }
       openExternalUrl(url)
       return { action: 'deny' }
+    })
+    contents.on('did-create-window', (child) => {
+      const popupContents = child.webContents
+      const initialUrl = lastInlinePopupUrl
+      lastInlinePopupUrl = ''
+      const initialUa = isGoogleAuthUrl(initialUrl) ? googleAuthUserAgent() : baseUserAgent
+      popupContents.setUserAgent(initialUa)
+      const syncPopupIdentity = (navUrl: string, isSameDocument: boolean, kind: 'navigation' | 'redirect'): void => {
+        const googleAuth = isGoogleAuthUrl(navUrl)
+        if (googleAuth && diagnoseSignIn) logAiStudioSignInNavigation(popupContents.id, navUrl, kind, isSameDocument)
+        if (isSameDocument || kind !== 'navigation') return
+        const wanted = googleAuth ? googleAuthUserAgent() : baseUserAgent
+        if (popupContents.getUserAgent() !== wanted) popupContents.setUserAgent(wanted)
+      }
+      popupContents.on('did-start-navigation', (details) => {
+        if (details.isMainFrame) syncPopupIdentity(details.url, details.isSameDocument, 'navigation')
+      })
+      popupContents.on('did-redirect-navigation', (details) => {
+        if (details.isMainFrame) syncPopupIdentity(details.url, false, 'redirect')
+      })
+      popupContents.on('will-navigate', (event, navUrl) => {
+        if (navUrl === 'about:blank' || isGoogleAuthUrl(navUrl) || this.platform.allowedOriginPattern.test(navUrl)) return
+        event.preventDefault()
+        openExternalUrl(navUrl)
+      })
+      popupContents.setWindowOpenHandler(({ url: childUrl }) => {
+        openExternalUrl(childUrl)
+        return { action: 'deny' }
+      })
     })
 
     // The injected script reports through console.log, because the page has no
@@ -1199,11 +1264,39 @@ export class ChatGptEmbed {
         contents.stop()
         break
       case 'home':
-        void contents.loadURL(this.isDotPage() ? CHATGPT_DOT_HOME : this.platform.homeUrl).catch(() => {})
+        void contents.loadURL(this.platformHomeUrl(contents.getURL())).catch(() => {})
         break
       default:
         return false
     }
+    return true
+  }
+
+  private platformHomeUrl(currentUrl = ''): string {
+    if (this.isDotPage()) return CHATGPT_DOT_HOME
+    return this.platform.id === 'aistudio' ? aiStudioHomeUrlFor(currentUrl, this.platform.homeUrl) : this.platform.homeUrl
+  }
+
+  async startNewChat(): Promise<boolean> {
+    if (this.platform.id !== 'aistudio' || this.isDotPage()) return this.command('home')
+    const contents = this.liveContents()
+    if (!contents) return false
+    const url = contents.getURL()
+    let clicked = false
+    let sameOrigin = false
+    try { sameOrigin = new URL(url).origin === 'https://aistudio.google.com' } catch { sameOrigin = false }
+    if (sameOrigin) {
+      try {
+        const result = await contents.executeJavaScript(aiStudioPlaygroundClickSource()) as { clicked?: unknown } | null
+        clicked = result?.clicked === true
+      } catch { /* fall back to navigating directly */ }
+    }
+    if (this.liveContents() !== contents || contents.isDestroyed()) return false
+    if (clicked) {
+      setTimeout(() => { void this.sampleEphemeralChat?.() }, 150)
+      return true
+    }
+    void contents.loadURL(this.platformHomeUrl(url)).catch(() => {})
     return true
   }
 

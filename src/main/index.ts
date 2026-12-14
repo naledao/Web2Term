@@ -1814,6 +1814,8 @@ function registerIpcHandlers(): void {
   ipcMain.on(IpcChannels.embedSetVisible, (event, visible: boolean) => runtimeForEvent(event)?.setEmbedVisible(Boolean(visible)))
   ipcMain.handle(IpcChannels.embedCommand, (event, command: EmbedCommand) =>
     runtimeForEvent(event)?.sendEmbedCommand(command) ?? 'unavailable')
+  ipcMain.handle(IpcChannels.focusChatNewChat, (event) =>
+    runtimeForEvent(event)?.startFocusNewChat() ?? 'unavailable')
   ipcMain.handle(IpcChannels.embedNavigate, (event, url: string) =>
     runtimeForEvent(event)?.navigateEmbed(String(url)) ?? 'unavailable')
   ipcMain.handle(IpcChannels.embedGetState, (event): EmbedState => runtimeForEvent(event)?.getEmbedState() ?? EMPTY_EMBED_STATE)
