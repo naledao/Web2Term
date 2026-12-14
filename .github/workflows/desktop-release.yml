@@ -115,6 +115,10 @@ jobs:
           foreach ($name in 'Web2Term.WindowsHelper.exe', 'web2term-helper.json', 'hostfxr.dll', 'coreclr.dll') {
             if (-not (Test-Path "$helper/$name")) { throw "Packaged Windows helper is missing $name" }
           }
+          $elevate = "release/win-unpacked/resources/elevate.exe"
+          if (-not (Test-Path $elevate) -or (Get-Item $elevate).Length -le 0) {
+            throw "Packaged NSIS elevation helper is missing or empty: $elevate"
+          }
           Get-Content "$helper/web2term-helper.json"
 
       - name: Prepare stable Windows download alias

@@ -36,10 +36,6 @@ module.exports = async function verifyPackageResources(context) {
     if (!readFileSync(join(resources, 'notification-wood-drop.wav')).equals(sound)) {
       throw new Error('Packaged notification sound is missing or corrupt.')
     }
-    const buildsNsis = !Array.isArray(context.targets) || context.targets.some(target => target?.name === 'nsis')
-    if (buildsNsis && !readFileSync(join(resources, 'elevate.exe')).length) {
-      throw new Error('Packaged NSIS elevation helper is missing: elevate.exe')
-    }
   }
   await verifyWindowsHelper(context)
 }
