@@ -290,6 +290,11 @@ export async function sendPageFiles(
   const createsConversation = options.allowNewConversation === true && (isQuestionChatHome(platformId, ownerUrl) ||
     (!!temporaryHome && isTemporaryHome(new URL(ownerUrl))))
   let acceptedConversationId: string | null = null
+  const normalizeAiStudioSave = (value: URL): string => {
+    const copy = new URL(value.href)
+    copy.searchParams.delete('save')
+    return copy.href
+  }
   const pageContext = (): { matches: boolean; transitioning: boolean; route: string; sameOrigin: boolean; conversationAccepted: boolean } => {
     const rejected = { matches: false, transitioning: false, route: 'other', sameOrigin: false, conversationAccepted: !!acceptedConversationId }
     if (contents.isDestroyed()) return { ...rejected, route: 'destroyed' }
@@ -297,7 +302,15 @@ export async function sendPageFiles(
     const initialSend = sendClicked && createsConversation
     try {
       const before = new URL(ownerUrl), after = new URL(url)
-      if (!initialSend) return { ...rejected, matches: url === ownerUrl, route: url === ownerUrl ? 'owner' : 'changed', sameOrigin: after.origin === before.origin }
+      if (!initialSend) {
+        const sameOrigin = after.origin === before.origin
+        const samePath = sameOrigin && after.pathname === before.pathname
+        // AI Studio briefly appends `?save` while saving a new prompt, then removes it
+        // without leaving the conversation. Keep strict URL equality elsewhere.
+        const matches = url === ownerUrl || (samePath && (options.projectNotes !== undefined ||
+          (platformId === 'aistudio' && normalizeAiStudioSave(before) === normalizeAiStudioSave(after))))
+        return { ...rejected, matches, route: matches ? 'owner' : samePath ? 'query-changed' : 'changed', sameOrigin }
+      }
       if (after.origin !== before.origin) return rejected
       const savedId = selectionQuestionConversation(platformId, url)?.id ??
         (temporaryHome ? platform?.conversationIdFromPath(after.pathname) : null)
@@ -328,7 +341,16 @@ export async function sendPageFiles(
     // Automatic screenshots may wait on an idle composer. A changed draft after upload is a
     // blocked delivery, never a reason to start another upload or recapture the desktop.
     if (options.computerResult && (outcome === 'busy' || outcome === 'no-composer') && stage !== 'begin') outcome = 'unknown'
-    log('finish', { outcome, reason, submitted })
+    const details: Record<string, unknown> = { outcome, reason, submitted }
+    if (outcome === 'cancelled' && reason === 'context-changed') {
+      const context = pageContext()
+      details.ownerCurrent = isCurrent()
+      details.aborted = signal.aborted
+      details.urlMatches = context.matches
+      details.route = context.route
+      details.sameOrigin = context.sameOrigin
+    }
+    log('finish', details)
     if (outcome !== 'ok' && outcome !== 'awaiting-conversation') console.warn(`[files:${platformId}] ${outcome} at ${stage}: ${reason}; log: ${diagnosticLogPaths.get(platformId) ?? 'unavailable'}`)
     return outcome
   }
