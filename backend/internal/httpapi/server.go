@@ -117,6 +117,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/user/login", s.login)
 	mux.HandleFunc("GET /api/user/devices", s.listDevices)
 	mux.HandleFunc("PATCH /api/user/devices/{deviceId}", s.renameDevice)
+	mux.HandleFunc("POST /api/user/devices/{deviceId}/disconnect", s.disconnectDevice)
 	mux.HandleFunc("GET /ws/agent", s.agent)
 	mux.HandleFunc("GET /ws/desktop", s.desktop)
 	mux.HandleFunc("GET /ws/client-presence", s.desktopPresence)
@@ -184,12 +185,41 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for i := range devices {
+		online, clientConnected := s.hub.deviceStatus(devices[i].DeviceID)
 		devices[i].OnlineStatus = 0
-		if s.hub.online(devices[i].DeviceID) {
+		if online {
 			devices[i].OnlineStatus = 1
 		}
+		devices[i].ClientConnected = clientConnected
 	}
 	writeJSON(w, http.StatusOK, devices)
+}
+
+func (s *Server) disconnectDevice(w http.ResponseWriter, r *http.Request) {
+	userID, err := s.users.Introspect(r.Context(), r.Header.Get("Authorization"))
+	if err != nil {
+		writeFailure(w, err)
+		return
+	}
+	id := normalizeUUID(r.PathValue("deviceId"))
+	if id == "" {
+		writeError(w, http.StatusBadRequest, "invalid device id")
+		return
+	}
+	state, found, err := s.devices.Auth(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "device lookup failed")
+		return
+	}
+	if !found || state.UserID != userID {
+		writeError(w, http.StatusNotFound, "device not found")
+		return
+	}
+	disconnected := s.hub.disconnectDesktop(userID, id)
+	if disconnected {
+		s.log.Info("desktop disconnected by user", "userId", userID, "agentId", id)
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"disconnected": disconnected})
 }
 
 func (s *Server) renameDevice(w http.ResponseWriter, r *http.Request) {

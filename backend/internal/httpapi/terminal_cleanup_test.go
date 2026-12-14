@@ -4,7 +4,10 @@ package httpapi
 // Only an in-process fixture backend, temporary database and loopback sockets; no real service or shell.
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -107,4 +110,74 @@ func TestRetiredDesktopNeverClosesTerminalsOnReplacementAgent(t *testing.T) {
 	if h.agents[testDevice] == old || h.bindings[testDevice] != nil {
 		t.Fatal("replacement registry corrupted")
 	}
+}
+
+func TestUserDisconnectReleasesDesktopAndKeepsAgentOnline(t *testing.T) {
+	api, url := websocketServer(t)
+	agent := dial(t, url, "agent", testDevice, "Bearer owner")
+	heartbeat(t, agent)
+	desktop := dial(t, url, "desktop", testDesktop, "Bearer owner")
+	const sessionID = "00000000-1234-5678-9abc-0123456789ab"
+	const open = `{"version":1,"type":"terminal_open","session_id":"` + sessionID + `","payload":{}}`
+	send(t, desktop, open)
+	receive(t, agent, open)
+
+	handler := api.Handler()
+	if online, connected := api.hub.deviceStatus(testDevice); !online || !connected {
+		t.Fatalf("expected agent online and desktop bound, got online=%v connected=%v", online, connected)
+	}
+	w := request(t, handler, http.MethodPost, "/api/user/devices/"+strings.ToUpper(testDevice)+"/disconnect", "", "Bearer owner")
+	var first struct {
+		Disconnected bool `json:"disconnected"`
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &first) != nil || !first.Disconnected {
+		t.Fatalf("disconnect failed: %d %s", w.Code, w.Body.String())
+	}
+	receive(t, agent, `{"version":1,"type":"terminal_close","session_id":"`+sessionID+`"}`)
+	heartbeat(t, agent)
+	if online, connected := api.hub.deviceStatus(testDevice); !online || connected {
+		t.Fatalf("expected agent online and desktop unbound, got online=%v connected=%v", online, connected)
+	}
+	// A new client can immediately occupy the device after disconnect returns.
+	otherDesktop := "22334455-1234-5678-9abc-0123456789ab"
+	replacement := dial(t, url, "desktop", otherDesktop, "Bearer owner")
+	send(t, replacement, open)
+	receive(t, agent, open)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if _, _, err := desktop.Read(ctx); websocket.CloseStatus(err) != websocket.StatusNormalClosure {
+		t.Fatalf("expected normal closure on disconnected desktop, got %v", err)
+	}
+	waitDesktopReleased(t, api, testDesktop)
+	if online, connected := api.hub.deviceStatus(testDevice); !online || !connected {
+		t.Fatalf("old desktop cleanup cleared replacement binding: online=%v connected=%v", online, connected)
+	}
+	_ = replacement.CloseNow()
+	waitDesktopReleased(t, api, otherDesktop)
+	w = request(t, handler, http.MethodPost, "/api/user/devices/"+testDevice+"/disconnect", "", "Bearer owner")
+	var second struct {
+		Disconnected bool `json:"disconnected"`
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &second) != nil || second.Disconnected {
+		t.Fatalf("expected disconnected=false when idle: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestDisconnectDesktopPreventsPendingActivation(t *testing.T) {
+	h := newHub(nil)
+	pending := &peer{userID: 42, id: testDesktop, agentID: testDevice}
+	if status := h.reserveDesktop(pending); status != 0 {
+		t.Fatalf("reserve failed: %d", status)
+	}
+	if h.disconnectDesktop(43, testDevice) {
+		t.Fatal("foreign user detached another user's pending desktop")
+	}
+	if !h.disconnectDesktop(42, testDevice) {
+		t.Fatal("owner failed to detach pending desktop")
+	}
+	if h.activateDesktop(pending, &websocket.Conn{}) {
+		t.Fatal("detached pending desktop must not activate")
+	}
+	h.leaveDesktop(pending)
 }

@@ -113,6 +113,7 @@ HTTP 层额外限制同一来源 IP 每 10 分钟最多发送 5 次验证码、�
 | `POST` | `/api/user/login` | 验证邮箱及验证码，创建/查询本地用户并返回 JWT |
 | `GET` | `/api/user/devices` | 查询当前登录用户的设备 |
 | `PATCH` | `/api/user/devices/{deviceId}` | 修改设备名称，成功 `204` |
+| `POST` | `/api/user/devices/{deviceId}/disconnect` | 断开设备当前绑定的客户端连接（保持设备在线），返回 `{"disconnected": boolean}` |
 | WebSocket | `/ws/agent` | `Authorization`、`X-Device-Id`、可选 `X-Device-Name` |
 | WebSocket | `/ws/desktop` | `Authorization`、`X-Desktop-Client-Id`、`X-Agent-Id` |
 | WebSocket | `/ws/client-presence` | 桌面端运行状态，握手使用客户端随机生成的 `X-Device-Id` |

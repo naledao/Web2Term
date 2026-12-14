@@ -91,6 +91,12 @@ func TestHTTPContractAndOwnerScopedRename(t *testing.T) {
 		{"PATCH", "/api/user/devices/not-a-uuid", `{"deviceName":"name"}`, "Bearer owner", 400},
 		{"PATCH", "/api/user/devices/" + testDevice, `null`, "Bearer owner", 400},
 		{"PATCH", "/api/user/devices/" + testDevice, `{"deviceName":"changed"} {}`, "Bearer owner", 400},
+		{"POST", "/api/user/devices/" + testDevice + "/disconnect", "", "", 401},
+		{"POST", "/api/user/devices/" + testDevice + "/disconnect", "", "Bearer outage", 503},
+		{"POST", "/api/user/devices/not-a-uuid/disconnect", "", "Bearer owner", 400},
+		{"POST", "/api/user/devices/" + testDevice + "/disconnect", "", "Bearer other", 404},
+		{"POST", "/api/user/devices/00000000-1234-5678-9abc-0123456789ab/disconnect", "", "Bearer owner", 404},
+		{"POST", "/api/user/devices/" + strings.ToUpper(testDevice) + "/disconnect", "", "Bearer owner", 200},
 		{"POST", "/api/user/login", `{`, "", 400},
 		{"POST", "/api/user/login", `{"email":"` + strings.Repeat("x", 17<<10) + `"}`, "", 413},
 	} {
@@ -102,7 +108,7 @@ func TestHTTPContractAndOwnerScopedRename(t *testing.T) {
 	w := request(t, h, "GET", "/api/user/devices", "", "Bearer owner")
 	var devices []store.Device
 	if err := json.Unmarshal(w.Body.Bytes(), &devices); err != nil || len(devices) != 1 ||
-		devices[0].DeviceName != "我的设备" || devices[0].OnlineStatus != 0 {
+		devices[0].DeviceName != "我的设备" || devices[0].OnlineStatus != 0 || devices[0].ClientConnected {
 		t.Fatalf("device list must use live registry status: %s, %v", w.Body.String(), err)
 	}
 	w = request(t, h, "GET", "/api/user/devices", "", "Bearer other")

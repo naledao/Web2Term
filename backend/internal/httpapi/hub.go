@@ -138,19 +138,16 @@ func (h *hub) activateDesktop(p *peer, conn *websocket.Conn) bool {
 	return true
 }
 
-func (h *hub) leaveDesktop(p *peer) {
-	defer h.wg.Done()
-	h.mu.Lock()
-	var cleanup []struct {
-		id    string
-		agent *peer
-	}
+type terminalCleanup struct {
+	id    string
+	agent *peer
+}
+
+func (h *hub) detachDesktopLocked(p *peer) ([]terminalCleanup, *websocket.Conn) {
+	var cleanup []terminalCleanup
 	for id, agent := range p.terminals {
 		if h.agents[p.agentID] == agent && agent.userID == p.userID {
-			cleanup = append(cleanup, struct {
-				id    string
-				agent *peer
-			}{id, agent})
+			cleanup = append(cleanup, terminalCleanup{id, agent})
 		}
 	}
 	p.terminals = nil
@@ -160,9 +157,10 @@ func (h *hub) leaveDesktop(p *peer) {
 	if h.bindings[p.agentID] == p {
 		delete(h.bindings, p.agentID)
 	}
-	h.mu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	return cleanup, p.conn
+}
+
+func closeTerminals(ctx context.Context, cleanup []terminalCleanup) {
 	for _, session := range cleanup {
 		data, _ := json.Marshal(struct {
 			Version   int    `json:"version"`
@@ -175,6 +173,42 @@ func (h *hub) leaveDesktop(p *peer) {
 			break
 		}
 	}
+}
+
+func (h *hub) leaveDesktop(p *peer) {
+	defer h.wg.Done()
+	h.mu.Lock()
+	cleanup, _ := h.detachDesktopLocked(p)
+	h.mu.Unlock()
+	if len(cleanup) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	closeTerminals(ctx, cleanup)
+}
+
+// disconnectDesktop releases the desktop client currently bound to agentID
+// without closing the agent connection itself, notifies the agent to close
+// tracked terminals, and closes the detached desktop socket.
+func (h *hub) disconnectDesktop(userID int64, agentID string) bool {
+	h.mu.Lock()
+	p := h.bindings[agentID]
+	if p == nil || p.userID != userID {
+		h.mu.Unlock()
+		return false
+	}
+	cleanup, conn := h.detachDesktopLocked(p)
+	h.mu.Unlock()
+	if conn != nil {
+		go conn.Close(websocket.StatusNormalClosure, "disconnected by user")
+	}
+	if len(cleanup) > 0 {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		closeTerminals(ctx, cleanup)
+	}
+	return true
 }
 
 // Register opens before forwarding, so disconnects during terminal startup are also cleaned up.
@@ -206,6 +240,12 @@ func (h *hub) terminalTarget(p *peer, fromAgent bool, messageType, sessionID, co
 		}
 	}
 	return other.conn, true
+}
+
+func (h *hub) deviceStatus(id string) (online, clientConnected bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.agents[id] != nil, h.bindings[id] != nil
 }
 
 func (h *hub) online(id string) bool {

@@ -59,6 +59,7 @@ type Device struct {
 	DeviceName               string  `json:"deviceName"`
 	Enabled                  int     `json:"enabled"`
 	OnlineStatus             int     `json:"onlineStatus"`
+	ClientConnected          bool    `json:"clientConnected"`
 	LastConnectedAt          *string `json:"lastConnectedAt"`
 	LastHeartbeatAt          *string `json:"lastHeartbeatAt"`
 	LastDisconnectedAt       *string `json:"lastDisconnectedAt"`
