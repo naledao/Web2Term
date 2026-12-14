@@ -25,6 +25,7 @@ function embedClass(globals = {}) {
     'handlePageReport',
     'allowedPagePath',
     'conversationIdAtPath',
+    'conversationIdAtUrl',
     'captureCurrentConversation',
     'isDotPage',
     'resetTaskPrompt'

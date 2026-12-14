@@ -42,6 +42,7 @@ import OutputText from './OutputText'
 import { buildFocusTurnTimeline, mergeFocusChatUpdate } from '@shared/focus-history'
 import { estimateFocusConversation } from '@shared/focus-token-usage'
 import FocusModelSettings from './FocusModelSettings'
+import FocusDeepSeekModelInfo from './FocusDeepSeekModelInfo'
 import OperationBlockNotice from './OperationBlockNotice'
 import type { OperationNotice } from './OperationBlockNotice'
 import { operationBlock } from '@shared/operation-block'
@@ -225,7 +226,8 @@ function sendOutcomeDescription(result: string, modelLabel: string): string {
     'unsupported-file-type': modelLabel + ' 当前输入区不接受该附件类型，附件已保留。',
     unknown: '附件消息是否发送成功尚未确认，附件已保留。请先到原始视图核对，避免重复发送。',
     cancelled: '发送已取消，文字和附件仍保留。',
-    'helper-not-ready': 'Windows 桌面助手尚未就绪，消息未发送，草稿已保留。就绪后再发送即可。'
+    'helper-not-ready': 'Windows 桌面助手尚未就绪，消息未发送，草稿已保留。就绪后再发送即可。',
+    'model-switch-failed': '当前模型与已记录的 Gemini 模型不一致，自动切换未成功（可能因窗口不在前台或目标模型暂不可用），消息未发送，草稿已保留。请切回前台或到顶部模型栏/原始视图核对后再发送。'
   }
   return descriptions[result] || '消息未发送，草稿已保留。'
 }
@@ -758,6 +760,7 @@ function FocusChatView(props: Props): JSX.Element {
   const handledQueueFailures = useRef(new Set<string>())
   const [, setHandledQueueFailureCount] = useState(0)
   const [queueCollapsed, setQueueCollapsed] = useState(readQueueCollapsed)
+  const [queueActionBusy, setQueueActionBusy] = useState(false)
   /**
    * Waiting composer messages the user pulled out of the queue, by clientRequestId. Their cancellation
    * reaches the main process as a failure: 'restored' (draft already back) and 'discard' are dismissed
@@ -1684,10 +1687,7 @@ function FocusChatView(props: Props): JSX.Element {
           <path d="M18.375 2.625a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4Z" />
         </svg>
       </button> : null}
-      {owner.platformId === 'deepseek' ? <dl className="focus-chat__model-info" aria-label="DeepSeek 固定模型信息" title="DeepSeek 网页端不提供模型和思考强度切换，此处固定显示。">
-        <dt>当前模型</dt><dd className="focus-chat__model-name">DeepSeek-V4.1-Flash-1017</dd>
-        <dt>思考强度</dt><dd>high</dd>
-      </dl> : null}
+      {owner.platformId === 'deepseek' ? <FocusDeepSeekModelInfo visible={visible} /> : null}
       {modelSettingsKind ? <FocusModelSettings settings={state?.modelSettings ?? null} platformLabel={modelLabel}
         disabled={modelSettingsBlocked || sending} block={modelBlock} onBlocked={block => showStageBlock(block, 'model')}
         pending={settingPending} showEffort={showEffort}
@@ -1728,12 +1728,26 @@ function FocusChatView(props: Props): JSX.Element {
       })}
       {state?.outboundQueue?.blocked ? <div className="focus-send-failure" role="alert">
         <div className="focus-send-failure__text"><strong>发送队列已暂停</strong><p>{state.outboundQueue.blockedReason || '队首消息的发送状态尚未确认。'}</p>
-          <small>请先到原始视图核对队首消息，按核对结果跳过它，后续消息才会继续发送。</small></div>
+          <small>{state.outboundQueue.blocked.confirmable
+            ? '请先到原始视图核对这条工具结果是否已送达：已送达可点「确认已送达并继续」恢复原任务；若归属存疑或需人工接续，可点「仅跳过队首」。'
+            : '请先到原始视图核对队首消息，按核对结果跳过它，后续消息才会继续发送。'}</small>
+          {state.outboundQueue.confirmError ? <p>{state.outboundQueue.confirmError}</p> : null}</div>
         <div className="focus-send-failure__actions">
           <button type="button" onClick={props.onOriginal}>查看原始视图</button>
           {state.outboundQueue.blocked.restorable ? <>
             <button type="button" onClick={() => void window.api.resolveFocusOutboundQueue(owner, state.outboundQueue!.blocked!.id, 'acknowledge-skip')}>已发送，跳过</button>
             <button type="button" onClick={() => void window.api.resolveFocusOutboundQueue(owner, state.outboundQueue!.blocked!.id, 'restore-skip')}>未发送，恢复草稿并跳过</button>
+          </> : state.outboundQueue.blocked.confirmable ? <>
+            <button type="button" disabled={queueActionBusy} onClick={() => {
+              const id = state.outboundQueue!.blocked!.id
+              setQueueActionBusy(true)
+              void window.api.resolveFocusOutboundQueue(owner, id, 'confirm-delivered').finally(() => { if (alive.current) setQueueActionBusy(false) })
+            }}>确认已送达并继续</button>
+            <button type="button" disabled={queueActionBusy} onClick={() => {
+              const id = state.outboundQueue!.blocked!.id
+              setQueueActionBusy(true)
+              void window.api.resolveFocusOutboundQueue(owner, id, 'acknowledge-skip').finally(() => { if (alive.current) setQueueActionBusy(false) })
+            }}>仅跳过队首</button>
           </> : <button type="button" onClick={() => void window.api.resolveFocusOutboundQueue(owner, state.outboundQueue!.blocked!.id, 'acknowledge-skip')}>已核对，跳过队首</button>}
         </div>
       </div> : null}

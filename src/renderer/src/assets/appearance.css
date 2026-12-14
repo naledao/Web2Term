@@ -121,7 +121,11 @@
   --canvas: var(--bg); --left: var(--workbench-side); --right: var(--workbench-paper);
   --key: var(--accent); --stroke: var(--text-muted); --bar: var(--bg-chrome);
 }
-.workbench-preview[data-palette=mist] { --left: url("./workbench-mist.webp") center bottom / cover; }
+.workbench-preview[data-palette][data-theme] {
+  --canvas: var(--panorama) center / 100% 100% no-repeat var(--reading-paper);
+  --left: color-mix(in srgb, var(--bg-chrome) 36%, transparent);
+  --right: color-mix(in srgb, var(--workbench-paper) 62%, transparent);
+}
 .workbench-preview { display: block; width: 100%; aspect-ratio: 1.82; position: relative; background: var(--canvas); border-radius: 8px; box-shadow: 0 1px 3px #0002; overflow: hidden; border: 1px solid var(--border); }
 .workbench-preview i,.workbench-preview i::before,.workbench-preview i::after { display: block; position: absolute; content: ''; }
 .workbench-preview__bar { inset:0 0 84%; background:var(--bar); }
@@ -189,3 +193,108 @@
 .workspace[data-palette][data-theme] .transfer-card--completed .transfer-card__progress span { background: var(--ok) !important; }
 .workspace[data-palette][data-theme] .transfer-card--failed .transfer-card__progress span { background: var(--danger) !important; }
 .workspace[data-palette] :is(.transfer-modal__box,.workspace-project-dialog__box) :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* One fixed scene across all three columns. Keep the native web view and its
+   placeholder opaque when leaving focus mode. */
+@media (prefers-reduced-transparency: no-preference) {
+  .workspace[data-palette][data-theme]:not([data-solid]) {
+    --reading-veil: color-mix(in srgb, var(--reading-paper) 80%, transparent);
+    --reading-glass: color-mix(in srgb, var(--bg-elevated) 82%, transparent);
+    isolation: isolate;
+    background: var(--reading-paper) !important;
+    /* Keep the full-window panorama on its own static compositor layer so
+       grid-template-columns transitions never repaint the 3072x1800 image. */
+    &::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      z-index: -1;
+      pointer-events: none;
+      background: var(--panorama) center / 100% 100% no-repeat var(--reading-paper);
+      transform: translateZ(0);
+    }
+
+    & .workspace__nav {
+      background: linear-gradient(var(--reading-veil), transparent 85%) !important;
+    }
+    & .workspace-navigation__chat:not(.is-active), & .workspace-navigation__project-head {
+      color: var(--text);
+      background-color: color-mix(in srgb, var(--reading-paper) 62%, transparent);
+      &:hover, &:focus-within { background-color: var(--reading-glass); }
+    }
+    & .workspace-account { background: var(--reading-glass); }
+    & .workspace__content, & .app, & .app--focus :is(.stage, .stage__slot, .focus-chat, .focus-chat__bottom, .conversation-transcript) {
+      background: transparent !important;
+    }
+    & .app .topbar, & .app .panel .panel__collapse-head {
+      background: var(--reading-glass) !important;
+    }
+    & .app .panel .panel__collapse-head { --panel-tabs-surface: transparent; }
+    & .app .panel {
+      background: linear-gradient(var(--reading-glass), var(--reading-veil)) !important;
+    }
+    & .app .panel :is(.terminal-pane, .terminal-pane__output) { background: transparent !important; }
+    /* Feather the paper behind both scrollable messages and the composer.
+       Never mask the messages themselves or their scroll controls. */
+    & .focus-chat { isolation: isolate; }
+    & .focus-chat::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      z-index: -1;
+      pointer-events: none;
+      background: linear-gradient(var(--reading-veil), color-mix(in srgb, var(--reading-paper) 60%, transparent) 50%, var(--reading-veil) calc(100% - 150px), transparent);
+      mask-image: linear-gradient(to right, transparent, currentColor min(5%, 46px), currentColor max(95%, 100% - 46px), transparent);
+    }
+    & .focus-chat:has(.focus-chat__empty)::before, & .workspace-empty-state {
+      background: radial-gradient(ellipse at 50% 44%, var(--reading-veil), transparent 70%);
+    }
+    & .app .statusbar, & .workspace__transferbar {
+      background: transparent !important;
+      border-top: 0;
+      & :is(.workbench-page-status, .workbench-execution, .workspace__transfer-button, .workspace__version, .workbench-waiting) {
+        background: var(--reading-glass) !important;
+        color: var(--text) !important;
+        padding: 2px 8px;
+        border-radius: 10px;
+      }
+      & :is(.workspace__transfer-button, .workspace__version) {
+        display: inline-flex;
+        align-items: center;
+        height: auto;
+        min-height: 22px;
+        box-sizing: border-box;
+      }
+      & :is(.workspace__transfer-title, .workspace__transfer-summary) { color: inherit !important; }
+      & .workspace__transfer-button:hover { color: var(--accent) !important; }
+      & .workbench-execution:hover { box-shadow: inset 0 0 0 1px var(--accent-border); }
+    }
+    & .focus-chat .focus-composer {
+      background: color-mix(in srgb, var(--reading-paper) 73%, transparent);
+      backdrop-filter: var(--workbench-glass);
+      border-radius: 20px;
+      padding: 11px 16px;
+      &.has-queue { border-top-left-radius: 0; border-top-right-radius: 0; }
+    }
+    & .focus-composer:not(:focus-within) {
+      border-color: transparent;
+      box-shadow: 0 4px 18px var(--workbench-shade);
+    }
+    & .focus-user__bubble {
+      border-radius: 18px 18px 4px 18px;
+      background: color-mix(in srgb, var(--accent) 12%, var(--bg-elevated));
+      box-shadow: var(--workbench-shadow);
+    }
+    /* Pause expensive per-frame backdrop blurs while sidebar tracks animate. */
+    &[data-nav-animating] .workspace-account,
+    &[data-nav-animating] .focus-chat .focus-composer,
+    & .app[data-panel-animating] .focus-chat .focus-composer {
+      backdrop-filter: none;
+    }
+  }
+}
+.workspace[data-palette] .focus-chat .wmde-markdown :is(h1, h2, h3) {
+  letter-spacing: .02em;
+  line-height: 1.5;
+  font-weight: 650;
+}

@@ -31,6 +31,34 @@ test('every registered palette defines all workspace and preview colors', () => 
   }
 })
 
+test('each theme ships a distinct panorama and a reading surface', () => {
+  const scenes = new Set()
+  for (const [id, colors] of palettes) {
+    const scene = colors.get('--panorama')?.match(/^url\('\.\/([\w-]+\.webp)'\)$/)?.[1]
+    assert.ok(scene && colors.get('--reading-paper'), id)
+    const image = readFileSync(join(renderer, 'assets', scene))
+    assert.equal(image.toString('ascii', 0, 4), 'RIFF', id)
+    assert.equal(image.toString('ascii', 8, 12), 'WEBP', id)
+    scenes.add(scene)
+  }
+  assert.equal(scenes.size, PALETTES.length)
+})
+
+test('panorama rules respect reduced transparency and keep non-focus stage opaque', () => {
+  let panoramaMedia = null
+  postcss.parse(read('assets/appearance.css')).walkAtRules('media', rule => {
+    if (rule.params === '(prefers-reduced-transparency: no-preference)') panoramaMedia = rule
+  })
+  assert.ok(panoramaMedia, 'expected prefers-reduced-transparency: no-preference block')
+  const selectors = []
+  panoramaMedia.walkRules(rule => selectors.push(rule.selector))
+  assert.ok(selectors.some(sel => sel.includes('.workspace[data-palette][data-theme]:not([data-solid])')))
+  assert.ok(!selectors.some(sel => sel.includes('.stage__slot') && !sel.includes('.app--focus')))
+  assert.ok(!selectors.some(sel => sel.includes('.stage__alternate-card')))
+  assert.ok(!read('assets/workspace.css').includes('workbench-mist.webp'))
+  assert.ok(!read('assets/appearance.css').includes('workbench-mist.webp'))
+})
+
 test('system appearance follows brightness and explicit palettes take precedence', () => {
   assert.equal(resolvedPalette('system', 'light'), 'mist')
   assert.equal(resolvedPalette('system', 'dark'), 'orbit')

@@ -122,6 +122,12 @@ const api: AppApi = {
     ipcRenderer.on(IpcChannels.releaseNotesChanged, handler)
     return () => ipcRenderer.removeListener(IpcChannels.releaseNotesChanged, handler)
   },
+  getDeepSeekModel: force => ipcRenderer.invoke(IpcChannels.deepseekModelGet, force),
+  onDeepSeekModelChanged: listener => {
+    const handler = (): void => listener()
+    ipcRenderer.on(IpcChannels.deepseekModelChanged, handler)
+    return () => ipcRenderer.removeListener(IpcChannels.deepseekModelChanged, handler)
+  },
   submitFeedback: draft => ipcRenderer.invoke(IpcChannels.feedbackSubmit, draft),
   listFeedback: request => ipcRenderer.invoke(IpcChannels.feedbackList, request),
   refreshBackendProfile: () => ipcRenderer.invoke(IpcChannels.backendAuthRefresh),
@@ -141,6 +147,8 @@ const api: AppApi = {
   revokeAdminUserSessions: publicId => ipcRenderer.invoke(IpcChannels.adminUserRevoke, publicId),
   getAdminStats: () => ipcRenderer.invoke(IpcChannels.adminStats),
   listAdminMachines: query => ipcRenderer.invoke(IpcChannels.adminMachinesList, query),
+  getAdminDeepSeekModel: () => ipcRenderer.invoke(IpcChannels.adminDeepSeekModelGet),
+  updateAdminDeepSeekModel: input => ipcRenderer.invoke(IpcChannels.adminDeepSeekModelUpdate, input),
   getAppInfo: (): Promise<AppInfo> => ipcRenderer.invoke(IpcChannels.getAppInfo),
   openDataDirectory: () => ipcRenderer.invoke(IpcChannels.appOpenData),
   locatePortableSession: id => ipcRenderer.invoke(IpcChannels.portableLocateSession, id),

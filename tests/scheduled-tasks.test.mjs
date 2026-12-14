@@ -14,7 +14,7 @@ const compile = source => ts.transpileModule(source, { compilerOptions: { target
 function load(path, dependencies = {}) {
   const exports = {}
   new Script(compile(readFileSync(new URL(path, import.meta.url), 'utf8')), { filename: path }).runInNewContext({
-    exports, Intl, console, AbortController, structuredClone,
+    exports, Date, Intl, console, AbortController, structuredClone,
     require(name) { if (Object.hasOwn(dependencies, name)) return dependencies[name]; return nodeRequire(name) }
   })
   return exports
@@ -366,17 +366,19 @@ function methods(path, className, names, globals = {}) {
   const ast = ts.createSourceFile(path, readFileSync(new URL(path, import.meta.url), 'utf8'), ts.ScriptTarget.ES2022, true)
   const declaration = ast.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === className)
   const body = names.map(name => declaration.members.find(node => node.name?.getText(ast) === name).getText(ast)).join('\n')
-  return new Script(compile(`class Actual { ${body} }; Actual`)).runInNewContext({ structuredClone, AbortController, console, ...globals })
+  return new Script(compile(`class ${className} { ${body} }; ${className}`)).runInNewContext({ structuredClone, AbortController, console, ...globals })
 }
 
 test('scheduled transport restores confirmed conversation prompt history without recording prepared or failed injections', async () => {
   const recorded = new Set(), sends = []
-  const Embed = methods('../src/main/embed.ts', 'ChatGptEmbed', ['handlePageReport', 'sendScheduledUser'], {
+  const Embed = methods('../src/main/embed.ts', 'ChatGptEmbed', ['handlePageReport', 'sendScheduledUser',
+    'runUserSendScript', 'USER_SEND_RPC_TIMEOUT_MS', 'conversationIdAtPath', 'conversationIdAtUrl', 'confirmInjection'], {
+    setTimeout, clearTimeout,
     URL, INTERCEPTOR_LOG_TAG: '[cmd-terminal] ', writeReplyDiagnostic() {}, writePromptDiagnostic() {},
     conversationIdOf: (platform, url) => platform.conversationIdFromPath(new URL(url).pathname)
   })
   const contents = { id: 1, isDestroyed: () => false, getURL: () => 'https://chat.deepseek.com/a/chat/s/chat-a',
-    executeJavaScript: script => new Script(script).runInNewContext({ window: { __cmdTerminalInterceptor: {
+    executeJavaScript: async script => new Script(script).runInNewContext({ window: { __cmdTerminalInterceptor: {
       sendScheduledUser: (...args) => { sends.push(args); return 'ok' }
     } } }) }
   const embed = Object.assign(new Embed(), {
@@ -421,7 +423,10 @@ test('runtime checks send availability and owner controls without waiting for AI
   assert.equal(subject.scheduledTaskReady(task, run), null)
   subject.active = false; assert.equal(subject.scheduledTaskReady(task, run), null, 'terminal schedules run without selecting their workspace')
   subject.getComputerUseCapability = () => ({ scopeSupported: true, computerUseEnabled: true })
+  assert.equal(subject.scheduledTaskReady(task, run), null, 'enabling desktop tools alone does not block background schedules')
+  subject.taskCoordinator.latest = () => ({ status: 'running', progress: { currentStep: { tool: 'computer' } } })
   assert.match(subject.scheduledTaskReady(task, run), /工作区/, 'desktop-tool tasks still require the selected workspace')
+  subject.taskCoordinator.latest = () => null
   subject.getComputerUseCapability = () => ({}); subject.active = true
   subject.options.computerUseBlocked = () => true
   assert.equal(subject.scheduledTaskReady(task, run), null, 'global emergency does not block terminal scheduled delivery')
@@ -437,13 +442,13 @@ test('runtime checks send availability and owner controls without waiting for AI
 
 test('a confirmed scheduled goal starts a fresh task without releasing human control; unowned acknowledgements are ignored', () => {
   let released = 0, submissions = 0
-  const Runtime = methods('../src/main/session-runtime.ts', 'SessionRuntime', ['embedHandlers', 'refreshRemoteRipgrep'], {
+  const Runtime = methods('../src/main/session-runtime.ts', 'SessionRuntime', ['embedHandlers', 'reviewOwner', 'refreshRemoteRipgrep'], {
     process: { platform: 'win32', arch: 'x64' }, supportsFocusView: () => false, taskPausedByInput: () => false, cleanFocusUserText: text => text
   })
   const marker = { task: { ...request, owner, target }, runId: 'run-a', text: 'scheduled goal', autonomousTaskId: null }
   const entry = { platform: { id: owner.platformId }, conversationId: owner.conversationId }
   const subject = Object.assign(new Runtime(), { active: true, disposed: false, taskEnded: true, activePlatformId: owner.platformId,
-    scheduledSubmission: marker, scheduledOwnerCurrent: () => true, lastSubmissions: new Map(),
+    accountScope: () => null, scheduledSubmission: marker, scheduledOwnerCurrent: () => true, lastSubmissions: new Map(),
     embeds: new Map([[owner.platformId, entry]]), focusChat: { begin: () => 'turn-a' }, environment: {},
     taskCoordinator: { context: () => ({ task: null }), waitingForUser: () => false,
       submit(input) { submissions++; assert.equal(input.resume, undefined); return { id: 'new-task-a', status: 'recorded' } }, fail() { throw new Error('unexpected failure') } },
@@ -629,7 +634,7 @@ test('the page preserves user drafts and scheduled identities; automatic task so
   const send = new Script('({' + sendNode.getText(ast) + '})').runInContext(context).sendUser
   assert.equal(await send.call({}, 'scheduled goal', '/a/chat/s/chat-a', { scheduledRunId: 'run-a', computerResultToken: 'scheduled:run-a' }), 'busy')
   assert.equal(context.lastUserSendBlock, 'text-draft')
-  const Embed = methods('../src/main/embed.ts', 'ChatGptEmbed', ['taskActionSource'], { URL })
+  const Embed = methods('../src/main/embed.ts', 'ChatGptEmbed', ['taskActionSource', 'conversationIdAtPath'], { URL })
   const embed = Object.assign(new Embed(), { platform: { page: { computerUseRequests: true }, allowedOriginPattern: /^https:\/\/chat.deepseek.com\//,
     conversationIdFromPath: () => 'chat-a' }, computerUseRecognitionEnabled: true, taskPromptGeneration: 1,
     liveContents: () => ({ getURL: () => 'https://chat.deepseek.com/a/chat/s/chat-a' }) })

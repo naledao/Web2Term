@@ -9,7 +9,7 @@ import ts from 'typescript'
 
 const source = ts.createSourceFile('embed.ts', readFileSync(new URL('../src/main/embed.ts', import.meta.url), 'utf8'), ts.ScriptTarget.ES2022, true)
 const declaration = source.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'ChatGptEmbed')
-const methods = ['handlePageReport', 'completeTask', 'resetTaskPrompt', 'conversationIdAtUrl', 'conversationIdAtPath'].map(name => {
+const methods = ['handlePageReport', 'completeTask', 'resetTaskPrompt', 'clearPendingConversationReports', 'conversationIdAtUrl', 'conversationIdAtPath'].map(name => {
   const method = declaration.members.find(node => node.name?.getText(source) === name)
   assert.ok(method, name)
   return method.getText(source)

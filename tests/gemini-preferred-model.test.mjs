@@ -1,0 +1,375 @@
+// Offline unit tests: node --test tests/gemini-preferred-model.test.mjs
+// Synthetic DOM/store/embed only; never launches Electron or accesses the network.
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { Script, createContext } from 'node:vm'
+import { test } from 'node:test'
+import ts from 'typescript'
+
+function loadTs(path, dependencies = {}) {
+  const exports = {}
+  new Script(ts.transpileModule(readFileSync(new URL(path, import.meta.url), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+  }).outputText).runInNewContext({ exports, require: name => dependencies[name] ?? {} })
+  return exports
+}
+
+const plain = value => JSON.parse(JSON.stringify(value))
+const shared = loadTs('../src/shared/focus-chat.ts')
+const { GEMINI_PAGE } = loadTs('../src/shared/platforms.ts')
+const interceptorPath = '../src/main/injected/send-interceptor.js'
+const runtimePath = '../src/main/session-runtime.ts'
+
+function extract(name, context, method = false, path = interceptorPath) {
+  const file = ts.createSourceFile(path, readFileSync(new URL(path, import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true)
+  function find(node) {
+    if ((method ? ts.isMethodDeclaration(node) : ts.isVariableDeclaration(node)) && node.name?.getText(file) === name) return node
+    return ts.forEachChild(node, find)
+  }
+  const node = find(file)
+  assert.ok(node, `Could not find ${name} in ${path}`)
+  const code = method
+    ? '({' + node.getText(file).replace(/^(?:private|public|protected)\s+/, '') + '}).' + name
+    : '(' + node.initializer.getText(file) + ')'
+  return new Script(ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText).runInContext(context)
+}
+
+test('preferred model keys isolate account and mode and validate payloads', () => {
+  const defaultChat = shared.geminiPreferredModelKey(undefined, 'chat')
+  const defaultTask = shared.geminiPreferredModelKey(undefined, 'task')
+  const acctChat = shared.geminiPreferredModelKey('acct-2', 'chat')
+  assert.notEqual(defaultChat, defaultTask)
+  assert.notEqual(defaultChat, acctChat)
+
+  const valid = shared.parseGeminiPreferredModel(JSON.stringify({ value: 'hydrogen', label: '4 Hydrogen', updatedAt: 100 }))
+  assert.deepEqual(plain(valid), { value: 'hydrogen', label: '4 Hydrogen', updatedAt: 100 })
+  assert.equal(shared.parseGeminiPreferredModel(''), null)
+  assert.equal(shared.parseGeminiPreferredModel('not-json'), null)
+  assert.equal(shared.parseGeminiPreferredModel(JSON.stringify({ value: 'bad\nid', label: '4 Hydrogen', updatedAt: 1 })), null)
+  assert.equal(shared.parseGeminiPreferredModel(JSON.stringify({ value: 'hydrogen', label: '', updatedAt: 1 })), null)
+  assert.equal(shared.parseGeminiPreferredModel(JSON.stringify({ value: 'hydrogen', label: '4 Hydrogen', updatedAt: -1 })), null)
+  assert.equal(shared.validFocusModelValue('label:4 hydrogen'), true)
+  assert.equal(shared.validFocusModelLabel('4 Hydrogen'), true)
+})
+
+test('page observer reports only trusted manual Gemini model switches after DOM confirmation', () => {
+  const rules = GEMINI_PAGE.focus.modelSettings
+  let clickHandler = null
+  let currentModel = 'flash'
+  let expanded = true
+  let focusModeChanging = null
+  let timers = []
+  const reported = []
+
+  const menu = { contains: node => node === option || node === lockedOption }
+  const option = {
+    getAttribute: attr => ({ 'data-test-id': 'bard-mode-option-hydrogen', 'aria-checked': 'false' })[attr] ?? null,
+    closest: () => null,
+    querySelectorAll: () => [],
+    querySelector: sel => sel === rules.modelLabelSelector ? { textContent: '4 Hydrogen' } : null
+  }
+  const lockedOption = {
+    getAttribute: attr => ({ 'data-test-id': 'bard-mode-option-ultra', 'aria-checked': 'false' })[attr] ?? null,
+    closest: sel => sel === '[data-locked="true"]' ? {} : null,
+    querySelectorAll: () => [],
+    querySelector: sel => sel === rules.modelLabelSelector ? { textContent: 'Ultra' } : null
+  }
+  const makeTarget = node => ({ closest: sel => sel === rules.modelSelector ? node : null })
+
+  const context = createContext({
+    PAGE: { focus: { modelSettings: rules } },
+    document: { addEventListener: (event, fn, capture) => { if (event === 'click' && capture) clickHandler = fn } },
+    location: { pathname: '/app/0123456789abcdef' },
+    computerPageEpoch: 'epoch-1',
+    pendingGeminiModelPick: null,
+    geminiModelPickSerial: 0,
+    isVisibleElement: () => true,
+    controlDisabled: () => false,
+    collapse: value => String(value ?? '').replace(/\s+/g, ' ').trim(),
+    focusGeminiModelLabel: (node, selector) => node.querySelector(selector)?.textContent ?? '',
+    focusComposerModesOf: () => [{ data: { id: 'task', active: true, disabled: false } }],
+    focusGeminiComposerMode: modes => modes.find(m => m.active)?.id,
+    focusModelPickerParts: () => ({ trigger: { getAttribute: () => String(expanded) }, menu: expanded ? menu : null }),
+    focusModelSettingsOf: () => ({ model: currentModel, effort: null, models: [], efforts: [] }),
+    report: payload => reported.push(payload),
+    setTimeout: fn => { timers.push(fn); return timers.length }
+  })
+  Object.defineProperty(context, 'focusModeChanging', { get: () => focusModeChanging, set: value => { focusModeChanging = value } })
+  context.focusGeminiModelOption = extract('focusGeminiModelOption', context)
+  const install = extract('installGeminiModelSelectionObserver', context)
+  install()
+  assert.ok(clickHandler)
+
+  const flush = () => {
+    const batch = timers
+    timers = []
+    for (const fn of batch) fn()
+  }
+
+  // Untrusted click is ignored.
+  clickHandler({ isTrusted: false, target: makeTarget(option) })
+  assert.equal(timers.length, 0)
+
+  // Programmatic click (focusModeChanging active) is ignored.
+  focusModeChanging = {}
+  clickHandler({ isTrusted: true, target: makeTarget(option) })
+  focusModeChanging = null
+  assert.equal(timers.length, 0)
+
+  // Locked option is ignored.
+  clickHandler({ isTrusted: true, target: makeTarget(lockedOption) })
+  assert.equal(timers.length, 0)
+
+  // Valid manual click whose model never switches does not report.
+  clickHandler({ isTrusted: true, target: makeTarget(option) })
+  for (let i = 0; i < 32; i++) flush()
+  assert.equal(reported.length, 0)
+
+  // Valid manual click confirmed after menu closes reports once.
+  clickHandler({ isTrusted: true, target: makeTarget(option) })
+  expanded = false
+  currentModel = 'hydrogen'
+  flush()
+  assert.equal(reported.length, 0) // requires 2 stable reads
+  flush()
+  assert.deepEqual(plain(reported), [{
+    event: 'gemini-model-selected',
+    geminiModelValue: 'hydrogen',
+    geminiModelLabel: '4 Hydrogen',
+    geminiComposerMode: 'task',
+    pagePath: '/app/0123456789abcdef',
+    computerPageEpoch: 'epoch-1'
+  }])
+})
+
+function makeRuntime(initialSettings = {}) {
+  const settings = new Map(Object.entries(initialSettings))
+  const diagnostics = []
+  let active = true
+  let focused = true
+  let accountId = undefined
+  let liveMode = 'task'
+  let snapshot = {
+    path: '/app/0123456789abcdef',
+    ready: true,
+    nativeDraft: false,
+    waiting: false,
+    generating: 'idle',
+    reply: null,
+    composerMode: 'task',
+    modelSettings: {
+      model: 'hydrogen',
+      effort: null,
+      models: [{ value: 'hydrogen', label: '4 Hydrogen' }, { value: 'flash', label: '3 Flash' }],
+      efforts: []
+    }
+  }
+  let interceptorStatus = { taskStartedAt: null, taskFinishedAt: null, pendingQuestion: false }
+  const modelCalls = []
+  let updateResult = req => {
+    const ok = snapshot.modelSettings.models.some(m => m.value === req.value)
+    if (ok) snapshot = { ...snapshot, modelSettings: { ...snapshot.modelSettings, model: req.value } }
+    return { outcome: ok ? 'ok' : 'unavailable', reason: ok ? 'selection-confirmed' : 'option-unavailable', settings: snapshot.modelSettings }
+  }
+  const embed = {
+    liveGeminiComposerMode: () => liveMode,
+    readFocusSnapshot: async () => snapshot,
+    getInterceptorStatus: () => interceptorStatus,
+    getState: () => ({ conversationId: '0123456789abcdef' }),
+    updateFocusModelSettings: async req => {
+      modelCalls.push(req)
+      return updateResult(req)
+    }
+  }
+  const context = createContext({
+    geminiComposerModeKey: shared.geminiComposerModeKey,
+    geminiPreferredModelKey: shared.geminiPreferredModelKey,
+    parseGeminiPreferredModel: shared.parseGeminiPreferredModel,
+    validGeminiComposerMode: shared.validGeminiComposerMode,
+    validFocusModelSettingsRequest: shared.validFocusModelSettingsRequest,
+    writeFocusDiagnostic: (owner, payload) => diagnostics.push({ owner, payload }),
+    randomUUID: () => 'tok-1'
+  })
+  const runtime = {
+    id: 'sess-1',
+    activePlatformId: 'gemini',
+    activePlatform: { page: { focus: GEMINI_PAGE.focus } },
+    stoppingTask: false,
+    focusRevision: 0,
+    focusSending: false,
+    observedGeminiModels: new Map(),
+    geminiAutoRestoreCooldown: new Map(),
+    window: { isDestroyed: () => false, isFocused: () => focused },
+    embed,
+    runner: { hasInFlightWork: () => false },
+    options: {
+      store: {
+        getSetting: key => settings.get(key) ?? null,
+        setSetting: (key, value) => settings.set(key, value)
+      }
+    },
+    get active() { return active },
+    set active(value) { active = value },
+    accountScope: () => accountId,
+    ownsFocus: owner => owner.sessionId === 'sess-1' && owner.platformId === 'gemini' && owner.accountId === accountId,
+    taskRunning() {
+      if (this.focusSending) return true
+      return interceptorStatus.taskStartedAt !== null && interceptorStatus.taskFinishedAt === null
+    }
+  }
+  for (const name of [
+    'savedGeminiComposerMode',
+    'resolveGeminiComposerMode',
+    'readGeminiPreferredModel',
+    'saveGeminiPreferredModel',
+    'observedGeminiModelKey',
+    'recordObservedGeminiModel',
+    'geminiRestoreCooldownKey',
+    'tryRestoreGeminiPreferredModel',
+    'ensureGeminiPreferredModel',
+    'runFocusModelSettings',
+    'updateFocusModelSettings'
+  ]) {
+    runtime[name] = extract(name, context, true, runtimePath).bind(runtime)
+  }
+  return {
+    runtime, settings, diagnostics, modelCalls, embed,
+    setAccount: next => { accountId = next },
+    setFocused: next => { focused = next },
+    setLiveMode: next => { liveMode = next },
+    setSnapshot: next => { snapshot = next },
+    setInterceptorStatus: next => { interceptorStatus = next },
+    setUpdateResult: fn => { updateResult = fn }
+  }
+}
+
+test('manual switch records preference and send switches back only when needed', async () => {
+  const h = makeRuntime()
+  const owner = { sessionId: 'sess-1', platformId: 'gemini', conversationId: '0123456789abcdef', accountId: undefined }
+
+  // Before any manual selection, sending does not open the model menu.
+  h.setSnapshot({
+    path: '/app/0123456789abcdef', ready: true, nativeDraft: false, waiting: false, generating: 'idle', reply: null, composerMode: 'task',
+    modelSettings: { model: 'flash', effort: null, models: [{ value: 'hydrogen', label: '4 Hydrogen' }, { value: 'flash', label: '3 Flash' }], efforts: [] }
+  })
+  h.runtime.recordObservedGeminiModel(owner, 'flash', 'task', true)
+  assert.deepEqual(plain(await h.runtime.ensureGeminiPreferredModel(h.embed, owner, new AbortController().signal)), { ok: true })
+  assert.equal(h.modelCalls.length, 0)
+
+  // Manual switch records preference for default account + task mode.
+  const manual = await h.runtime.updateFocusModelSettings({ ...owner, kind: 'model', value: 'hydrogen' })
+  assert.equal(manual.outcome, 'ok')
+  const key = shared.geminiPreferredModelKey(undefined, 'task')
+  assert.equal(shared.parseGeminiPreferredModel(h.settings.get(key))?.value, 'hydrogen')
+  assert.equal(shared.parseGeminiPreferredModel(h.settings.get(key))?.label, '4 Hydrogen')
+  assert.equal(h.diagnostics.at(-1).payload.modelSource, 'user')
+  assert.equal(h.diagnostics.at(-1).payload.previousModel, 'flash')
+  assert.equal(h.diagnostics.at(-1).payload.resultModel, 'hydrogen')
+  assert.equal(h.modelCalls.length, 1)
+
+  // Matching model sends immediately without another click.
+  assert.deepEqual(plain(await h.runtime.ensureGeminiPreferredModel(h.embed, owner, new AbortController().signal)), { ok: true })
+  assert.equal(h.modelCalls.length, 1)
+
+  // Simulated outer withFocusSending + page drifting to flash triggers auto switch back to hydrogen.
+  h.setSnapshot({
+    path: '/app/0123456789abcdef', ready: true, nativeDraft: false, waiting: false, generating: 'idle', reply: null, composerMode: 'task',
+    modelSettings: { model: 'flash', effort: null, models: [{ value: 'hydrogen', label: '4 Hydrogen' }, { value: 'flash', label: '3 Flash' }], efforts: [] }
+  })
+  h.runtime.focusSending = true
+  const ensured = await h.runtime.ensureGeminiPreferredModel(h.embed, owner, new AbortController().signal)
+  h.runtime.focusSending = false
+  assert.deepEqual(plain(ensured), { ok: true })
+  assert.equal(h.modelCalls.length, 2)
+  assert.equal(h.modelCalls[1].value, 'hydrogen')
+  assert.equal(h.diagnostics.at(-1).payload.modelSource, 'auto')
+
+  // Null current model also verifies/switches before sending.
+  h.setSnapshot({
+    path: '/app/0123456789abcdef', ready: true, nativeDraft: false, waiting: false, generating: 'idle', reply: null, composerMode: 'task',
+    modelSettings: { model: null, effort: null, models: [{ value: 'hydrogen', label: '4 Hydrogen' }, { value: 'flash', label: '3 Flash' }], efforts: [] }
+  })
+  assert.deepEqual(plain(await h.runtime.ensureGeminiPreferredModel(h.embed, owner, new AbortController().signal)), { ok: true })
+  assert.equal(h.modelCalls.length, 3)
+
+  // Active generation while drifted returns busy so the queue waits safely.
+  h.setSnapshot({
+    path: '/app/0123456789abcdef', ready: true, nativeDraft: false, waiting: true, generating: 'active', reply: null, composerMode: 'task',
+    modelSettings: { model: 'flash', effort: null, models: [{ value: 'hydrogen', label: '4 Hydrogen' }, { value: 'flash', label: '3 Flash' }], efforts: [] }
+  })
+  h.setInterceptorStatus({ taskStartedAt: 1, taskFinishedAt: null, pendingQuestion: false })
+  assert.deepEqual(plain(await h.runtime.ensureGeminiPreferredModel(h.embed, owner, new AbortController().signal)), { ok: false, outcome: 'busy' })
+  assert.equal(h.modelCalls.length, 3)
+
+  // Unfocused/failed switch blocks send with model-switch-failed instead of sending with wrong model.
+  h.setInterceptorStatus({ taskStartedAt: null, taskFinishedAt: 2, pendingQuestion: false })
+  h.setSnapshot({
+    path: '/app/0123456789abcdef', ready: true, nativeDraft: false, waiting: false, generating: 'idle', reply: null, composerMode: 'task',
+    modelSettings: { model: 'flash', effort: null, models: [{ value: 'hydrogen', label: '4 Hydrogen' }, { value: 'flash', label: '3 Flash' }], efforts: [] }
+  })
+  h.setUpdateResult(() => ({ outcome: 'unavailable', reason: 'native-click-window-unfocused', settings: null }))
+  assert.deepEqual(plain(await h.runtime.ensureGeminiPreferredModel(h.embed, owner, new AbortController().signal)), { ok: false, outcome: 'model-switch-failed' })
+  // Failed switch never overwrites the remembered preference.
+  assert.equal(shared.parseGeminiPreferredModel(h.settings.get(key))?.value, 'hydrogen')
+
+  // Switching account or mode uses a separate preference slot.
+  h.setLiveMode('chat')
+  h.modelCalls.length = 0
+  assert.deepEqual(plain(await h.runtime.ensureGeminiPreferredModel(h.embed, owner, new AbortController().signal)), { ok: true })
+  assert.equal(h.modelCalls.length, 0)
+  h.setLiveMode('task')
+  h.setAccount('acct-2')
+  assert.deepEqual(plain(await h.runtime.ensureGeminiPreferredModel(h.embed, { ...owner, accountId: 'acct-2' }, new AbortController().signal)), { ok: true })
+  assert.equal(h.modelCalls.length, 0)
+})
+
+test('passive and result auto-restore switch back when idle and respect cooldowns', async () => {
+  const h = makeRuntime()
+  const owner = { sessionId: 'sess-1', platformId: 'gemini', conversationId: '0123456789abcdef', accountId: undefined }
+  const drifted = {
+    path: '/app/0123456789abcdef', ready: true, nativeDraft: false, waiting: false, generating: 'idle', reply: null, composerMode: 'task',
+    modelSettingsReady: true,
+    modelSettings: { model: 'flash', effort: null, models: [{ value: 'hydrogen', label: '4 Hydrogen' }, { value: 'flash', label: '3 Flash' }], efforts: [] }
+  }
+  const key = shared.geminiPreferredModelKey(undefined, 'task')
+  h.settings.set(key, JSON.stringify({ value: 'hydrogen', label: '4 Hydrogen', updatedAt: Date.now() }))
+  h.setSnapshot(drifted)
+
+  // Unfocused window skips passive restore without setting fail cooldown.
+  h.setFocused(false)
+  assert.equal(await h.runtime.tryRestoreGeminiPreferredModel(h.embed, owner, undefined, () => true, { trigger: 'passive', snapshot: drifted, composerMode: 'task' }), null)
+  assert.equal(h.modelCalls.length, 0)
+  assert.equal(h.runtime.geminiAutoRestoreCooldown.size, 0)
+
+  // Focused idle passive restore switches back immediately and logs trigger='passive'.
+  h.setFocused(true)
+  const restored = await h.runtime.tryRestoreGeminiPreferredModel(h.embed, owner, undefined, () => true, { trigger: 'passive', snapshot: drifted, composerMode: 'task' })
+  assert.equal(restored?.model, 'hydrogen')
+  assert.equal(h.modelCalls.length, 1)
+  assert.equal(h.diagnostics.at(-1).payload.modelSource, 'auto')
+  assert.equal(h.diagnostics.at(-1).payload.modelTrigger, 'passive')
+
+  // Immediately drifting again skips passive restore inside the 15s ok cooldown,
+  // while result delivery still restores before sending the next tool result.
+  h.setSnapshot(drifted)
+  assert.equal(await h.runtime.tryRestoreGeminiPreferredModel(h.embed, owner, undefined, () => true, { trigger: 'passive', snapshot: drifted, composerMode: 'task' }), null)
+  assert.equal(h.modelCalls.length, 1)
+  const resultRestored = await h.runtime.tryRestoreGeminiPreferredModel(h.embed, owner, new AbortController().signal, () => true, { trigger: 'result' })
+  assert.equal(resultRestored?.model, 'hydrogen')
+  assert.equal(h.modelCalls.length, 2)
+  assert.equal(h.diagnostics.at(-1).payload.modelTrigger, 'result')
+
+  // Active generation skips restore without failing or throwing.
+  const activeSnap = { ...drifted, generating: 'active', waiting: true }
+  h.setSnapshot(activeSnap)
+  assert.equal(await h.runtime.tryRestoreGeminiPreferredModel(h.embed, owner, new AbortController().signal, () => true, { trigger: 'result' }), null)
+  assert.equal(h.modelCalls.length, 2)
+
+  // Failed switch returns null (never blocks tool results) and enters 30s fail cooldown.
+  h.setSnapshot(drifted)
+  h.setUpdateResult(() => ({ outcome: 'unavailable', reason: 'option-unavailable', settings: null }))
+  assert.equal(await h.runtime.tryRestoreGeminiPreferredModel(h.embed, owner, new AbortController().signal, () => true, { trigger: 'result' }), null)
+  assert.equal(h.modelCalls.length, 3)
+  assert.equal(await h.runtime.tryRestoreGeminiPreferredModel(h.embed, owner, new AbortController().signal, () => true, { trigger: 'result' }), null)
+  assert.equal(h.modelCalls.length, 3)
+})
