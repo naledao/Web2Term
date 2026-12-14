@@ -24,6 +24,7 @@ import { discardSessionFocusDrafts } from './focus-drafts'
 import { DEFAULT_APPEARANCE, resolvedPalette } from '@shared/appearance'
 import AppearancePicker from './components/AppearancePicker'
 import { subscribeWithSnapshot } from './subscribe-with-snapshot'
+import { useCollapseMotion } from './use-collapse-motion'
 import { readLayout, sessionLayoutKey, type WorkspaceLayout } from './workspace-layout'
 import WorkspaceIcon from './components/WorkspaceIcon'
 import './assets/workspace-empty.css'
@@ -226,11 +227,25 @@ export default function WorkspaceApp(): ReactElement {
     }
   }, [navCollapsed])
 
+  const navMotion = useCollapseMotion({
+    collapsed: navCollapsed,
+    resetKey: 'workspace-nav',
+    containerRef: workspaceRoot,
+    axis: 'width',
+    trackIndex: 0,
+    sizeVar: '--nav-anim-size',
+    expandedVar: '--nav-anim-expanded',
+    dataAttr: 'data-nav-animating',
+    collapsedSize: 58,
+    measureExpanded: () => Math.max(240, navWidth)
+  })
+
   /** Drag the sidebar's right edge to resize it. */
   const startNavResize = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>): void => {
       if (event.button !== 0) return
       event.preventDefault()
+      navMotion.cancel()
       const handle = event.currentTarget
       handle.setPointerCapture(event.pointerId)
       const startX = event.clientX
@@ -243,7 +258,7 @@ export default function WorkspaceApp(): ReactElement {
       handle.addEventListener('pointermove', onMove)
       handle.addEventListener('lostpointercapture', () => handle.removeEventListener('pointermove', onMove), { once: true })
     },
-    [navWidth]
+    [navWidth, navMotion]
   )
 
   useEffect(() => {

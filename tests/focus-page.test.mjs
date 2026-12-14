@@ -1952,6 +1952,17 @@ test('AI Studio new chat clicks the sidebar Playground entry and preserves /u/<n
   assert.equal(run({ sidebarButtons: [btn] }).result.clicked, true)
   assert.deepEqual(btnClicks, [btn])
 
+  // External, wrong-account, unprefixed, and empty-href links must not be followed by label fallback.
+  const unexpected = []
+  for (const href of ['https://example.invalid/prompts/new_chat', 'https://example.invalid/u/1/prompts/new_chat', '/u/2/prompts/new_chat', '/prompts/new_chat', '']) {
+    const wrong = makeEl({ href, text: 'Playground', clicked: unexpected })
+    assert.equal(run({ sidebarAnchors: [wrong], sidebarButtons: [wrong], docButtons: [wrong] }).result.clicked, false, href || '<empty>')
+  }
+  const duplicate = makeEl({ href: '/u/1/prompts/new_chat', text: 'Playground', clicked: unexpected })
+  assert.equal(run({ sidebarAnchors: [link, duplicate], sidebarButtons: [btn] }).result.clicked, false)
+  assert.deepEqual(unexpected, [])
+  assert.deepEqual(btnClicks, [btn])
+
   // Missing or excluded-only controls return clicked: false so embed falls back to loadURL.
   assert.equal(run({ docAnchors: [chatLink] }).result.clicked, false)
   assert.equal(run({}).result.clicked, false)

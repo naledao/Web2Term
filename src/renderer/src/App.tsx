@@ -5,6 +5,7 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import WorkspaceIcon from './components/WorkspaceIcon'
 import { executionStatus } from './execution-status'
 import { subscribeWithSnapshot } from './subscribe-with-snapshot'
+import { useCollapseMotion } from './use-collapse-motion'
 import { sessionLayoutKey, type WorkspaceLayout } from './workspace-layout'
 import GitDialog from './components/GitDialog'
 import { ToolSurfaceContext } from './components/ToolSurfaceContext'
@@ -2193,10 +2194,41 @@ export default function App({ sessionId, windowVisible, sessionKind, project, po
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [promptOpen])
 
+  const appContainerRef = useRef<HTMLDivElement | null>(null)
+  const setAppContainerRef = useCallback((node: HTMLDivElement | null): void => {
+    appContainerRef.current = node
+    setAppContainer(node)
+  }, [])
+  const panelMotion = useCollapseMotion({
+    collapsed: panelCollapsed,
+    resetKey: `${sessionId}:${layout}`,
+    containerRef: appContainerRef,
+    axis: docked ? 'height' : 'width',
+    trackIndex: docked ? (dual ? 1 : 2) : 1,
+    sizeVar: '--panel-anim-size',
+    expandedVar: '--panel-anim-expanded',
+    dataAttr: 'data-panel-animating',
+    collapsedSize: docked ? 34 : 46,
+    measureExpanded: container => {
+      if (docked) {
+        const height = container.clientHeight
+        const preferred = dockHeight || height * (dual ? 0.52 : 0.29)
+        const max = Math.max(196, height - (dual ? 310 : 288))
+        return Math.min(Math.max(preferred, 196), max)
+      }
+      const width = container.clientWidth
+      const min = Math.min(320, width * 0.5)
+      const max = Math.max(min, width - 360)
+      return Math.min(Math.max(panelWidth, min), max)
+    }
+  })
+  const showPanelChrome = !panelCollapsed || panelMotion.phase === 'collapsing'
+
   // Capture the pointer on the separator so crossing the native page does not end a drag.
   const startResize = (event: ReactPointerEvent<HTMLDivElement>, kind: 'panel' | 'review' | 'pair'): void => {
     if (event.button !== 0) return
     event.preventDefault()
+    if (kind === 'panel') panelMotion.cancel()
     const handle = event.currentTarget
     const parent = handle.parentElement!
     const width = parent.clientWidth
@@ -2273,7 +2305,7 @@ export default function App({ sessionId, windowVisible, sessionKind, project, po
   </button>
 
   return (
-    <div ref={setAppContainer} className={'app' + (panelCollapsed ? ' app--panel-collapsed' : '') + (isFocusView ? ' app--focus' : '')}
+    <div ref={setAppContainerRef} className={'app' + (panelCollapsed ? ' app--panel-collapsed' : '') + (isFocusView ? ' app--focus' : '')}
       style={{
         '--panel-width': `${panelWidth}px`, '--dock-height': dockHeight ? `${dockHeight}px` : undefined,
         '--review-chat-width': reviewWidth ? `${reviewWidth}px` : undefined, '--pair-width': `${pairWidth}%`
@@ -2567,10 +2599,10 @@ export default function App({ sessionId, windowVisible, sessionKind, project, po
           </ToolSurfaceContext.Provider>}
       </section>}
 
-      <aside ref={panelRef} className={panelCollapsed ? 'panel panel--collapsed' : 'panel'} data-paired={pairing && !panelCollapsed || undefined}>
-        {pairing && !panelCollapsed && <div className="workbench-divider" role="separator" aria-orientation="vertical"
+      <aside ref={panelRef} className={panelCollapsed ? 'panel panel--collapsed' : 'panel'} data-paired={pairing && showPanelChrome || undefined}>
+        {pairing && !panelCollapsed && panelMotion.phase === null && <div className="workbench-divider" role="separator" aria-orientation="vertical"
           aria-label="调整双终端宽度" onPointerDown={event => startResize(event, 'pair')} />}
-        {panelCollapsed ? null : (
+        {panelCollapsed || panelMotion.phase !== null ? null : (
           <div
             className="panel__resizer"
             role="separator"
@@ -2580,10 +2612,10 @@ export default function App({ sessionId, windowVisible, sessionKind, project, po
           />
         )}
         <div className="panel__collapse-head">
-          {docked && panelCollapsed && <button type="button" className="workbench-show-tools" onClick={() => setPanelCollapsed(false)}>
+          {docked && !showPanelChrome && <button type="button" className="workbench-show-tools" onClick={() => setPanelCollapsed(false)}>
             <WorkspaceIcon name="SquareTerminal" />{panelTabs.find(item => item.id === panelTab)?.title ?? '工具面板'}
           </button>}
-          {panelCollapsed ? null : (
+          {!showPanelChrome ? null : (
             <PanelTabs
               items={panelTabs}
               active={panelTab}
@@ -2595,7 +2627,7 @@ export default function App({ sessionId, windowVisible, sessionKind, project, po
               onClose={closePanelTab}
             />
           )}
-          {panelCollapsed ? null : (
+          {!showPanelChrome ? null : (
             <PanelAddMenu
               containerRef={panelRef}
               visible={chatSurfaceVisible}
@@ -2638,7 +2670,7 @@ export default function App({ sessionId, windowVisible, sessionKind, project, po
             <WorkspaceIcon name={docked ? (panelCollapsed !== dual ? 'ChevronUp' : 'ChevronDown') : 'PanelRight'} />
           </button>
         </div>
-        {extraError && (!pairing || paired) && !panelCollapsed && <p className="terminal-actions__error" role="alert">{extraError}</p>}
+        {extraError && (!pairing || paired) && showPanelChrome && <p className="terminal-actions__error" role="alert">{extraError}</p>}
         <div className="panel__view panel__view--control" hidden={panelTab !== 'control'}>
         <div className="terminal-controls">
           <div className="terminal__row">

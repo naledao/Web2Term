@@ -1,5 +1,5 @@
 .workspace-navigation { display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0; padding: 10px 10px 12px; color: var(--text); }
-.workspace--nav-collapsed .workspace-navigation { display: none; }
+.workspace--nav-collapsed:not([data-nav-animating="collapsing"]) .workspace-navigation { display: none; }
 .workspace-navigation button { font: inherit; color: inherit; cursor: pointer; }
 .workspace-navigation button:disabled { opacity: .5; cursor: wait; }
 .workspace-navigation button:focus-visible, .workspace-navigation input:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }

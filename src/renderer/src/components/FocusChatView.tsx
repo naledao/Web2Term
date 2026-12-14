@@ -828,7 +828,7 @@ function FocusChatView(props: Props): JSX.Element {
   }, [viewOwnerKey])
   const attachmentRestriction = owner.platformId === 'aistudio' && !fileReadingPlatform(owner.platformId) ? 'AI Studio 暂不支持附件' : ''
   const addFiles = (incoming: File[]): void => {
-    if (!incoming.length || sendLock.current) return
+    if (!incoming.length || sendLock.current || state?.cancelDialog) return
     if (attachmentRestriction) { setError(attachmentRestriction); return }
     const current = filesRef.current
     if (current.length + incoming.length > FOCUS_MAX_FILES) { setError('每条消息最多添加 3 个附件。'); return }
@@ -956,7 +956,7 @@ function FocusChatView(props: Props): JSX.Element {
     paused: modeBlockedByTask && props.taskPaused,
     queue: isGemini && !!state?.outboundQueue?.pending
   }, '切换回答模式')
-  const editHardDisabled = settingPending !== null || !ready || !!state?.nativeDraft
+  const editHardDisabled = settingPending !== null || !ready || !!state?.nativeDraft || !!state?.cancelDialog
   const editBlock = editHardDisabled ? null : operationBlock({
     question: working && props.needsAnswer,
     sending,
@@ -1420,7 +1420,7 @@ function FocusChatView(props: Props): JSX.Element {
     }
   }
   const editMessage = async (messageId: string, text: string): Promise<string | null> => {
-    if (sendLock.current || working || !ready || state?.nativeDraft) return '页面正在处理或保留着草稿，请稍后再试。'
+    if (sendLock.current || working || editHardDisabled) return '页面正在处理或保留着草稿，请稍后再试。'
     sendLock.current = true
     setSending(true)
     readEpoch.current++
@@ -1447,7 +1447,7 @@ function FocusChatView(props: Props): JSX.Element {
       !messagesById.get(messageId)?.sourceMessageId?.startsWith('compaction:')}
       open={!!messageId && editingId === messageId} disabled={editHardDisabled}
       block={editingId === messageId ? editResendBlock : editBlock} onBlocked={showEditBlock}
-      onOpen={() => { if (!sendLock.current && messageId) setEditingId(messageId) }} onClose={() => setEditingId(null)}
+      onOpen={() => { if (!sendLock.current && !editHardDisabled && messageId) setEditingId(messageId) }} onClose={() => setEditingId(null)}
       onSend={text => editMessage(messageId!, text)}>{children}</EditableUser></>
   const action = async (id: string, skip = false): Promise<void> => {
     if (actionId) return
@@ -1462,7 +1462,7 @@ function FocusChatView(props: Props): JSX.Element {
   }
   const retrySend = async (kind?: 'reply'): Promise<void> => {
     const failure = kind === 'reply' ? replyError : sendFailure
-    if (!failure?.retryable || sendLock.current || actionId || stopping || !ready || state?.nativeDraft) return
+    if (!failure?.retryable || sendLock.current || actionId || stopping || !ready || state?.nativeDraft || state?.cancelDialog) return
     sendLock.current = true
     setActionId(kind === 'reply' ? 'native-reply-rerun' : 'native-send-retry')
     setError('')
@@ -1766,7 +1766,7 @@ function FocusChatView(props: Props): JSX.Element {
         <div className="focus-send-failure__text"><strong>消息未发送成功</strong><p>{sendFailure.message}</p>
           <small>{sendFailure.retryable ? '消息内容已保留，重试只发送这条消息。' : '原网页暂未提供可用的重试控件，请在原始视图中处理。'}</small></div>
         <div className="focus-send-failure__actions">
-          <button type="button" disabled={!sendFailure.retryable || !!actionId || sending || stopping || !ready || !!state?.nativeDraft}
+          <button type="button" disabled={!sendFailure.retryable || !!actionId || sending || stopping || !ready || !!state?.nativeDraft || !!state?.cancelDialog}
             onClick={() => void retrySend()}>{actionId === 'native-send-retry' ? '正在重试…' : '重试发送'}</button>
           <button type="button" onClick={props.onOriginal}>查看原始视图</button>
         </div>
@@ -1774,7 +1774,7 @@ function FocusChatView(props: Props): JSX.Element {
       {replyError ? <div className="focus-send-failure" role="alert" aria-busy={actionId === 'native-reply-rerun'}>
         <div className="focus-send-failure__text"><strong>回答生成失败</strong><p>{replyError.message}</p></div>
         <div className="focus-send-failure__actions">
-          {replyError.retryable ? <button type="button" disabled={!!actionId || sending || stopping || working || !ready || !!state?.nativeDraft}
+          {replyError.retryable ? <button type="button" disabled={!!actionId || sending || stopping || working || !ready || !!state?.nativeDraft || !!state?.cancelDialog}
             onClick={() => void retrySend('reply')}>{actionId === 'native-reply-rerun' ? '正在重新运行…' : '重新运行'}</button> : null}
           <button type="button" onClick={props.onOriginal}>查看原始视图</button>
         </div>
