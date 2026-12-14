@@ -1,10 +1,25 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { JSX } from 'react'
+import { formatTaskDuration } from '@shared/background-tasks'
 import type { BackgroundTask, BackgroundTasksState, BackgroundTaskStatus } from '@shared/background-tasks'
 import './BackgroundTasksPane.css'
 
 const STATUS_LABELS: Record<BackgroundTaskStatus, string> = {
   checking: '读取中', running: '运行中', completed: '已完成', failed: '失败', exited: '已结束', stopped: '已停止', unknown: '状态未知'
+}
+const LONG_RUNNING_NOTICE_MS = 6 * 60 * 60 * 1000
+const STALE_OUTPUT_NOTICE_MS = 30 * 60 * 1000
+
+function taskAttentionNotice(task: BackgroundTask, now: number): string | null {
+  if (task.status !== 'running' || task.stopRequestedAt !== undefined || task.backgroundOptions?.kind === 'service') return null
+  const lastOutputAt = task.lastOutputChangedAt ?? task.createdAt
+  if (Number.isFinite(lastOutputAt) && now - lastOutputAt >= STALE_OUTPUT_NOTICE_MS) {
+    return `已超过 ${formatTaskDuration(now - lastOutputAt)} 未产生新输出；如已卡住或无需继续运行，可核对日志后点「停止」。`
+  }
+  if (Number.isFinite(task.createdAt) && now - task.createdAt >= LONG_RUNNING_NOTICE_MS) {
+    return `已运行 ${formatTaskDuration(now - task.createdAt)}；如无需继续运行，可核对日志后点「停止」。`
+  }
+  return null
 }
 
 const finished = (task: BackgroundTask): boolean => ['completed', 'failed', 'exited', 'stopped'].includes(task.status)
@@ -25,6 +40,7 @@ export default function BackgroundTasksPane({ sessionId, visible }: { sessionId:
   const [followOutput, setFollowOutput] = useState(true)
   const [stoppingIds, setStoppingIds] = useState<Set<string>>(new Set())
   const [stopErrors, setStopErrors] = useState<Record<string, string>>({})
+  const [now, setNow] = useState(() => Date.now())
   const stopLocks = useRef(new Set<string>())
   const stopScope = useRef({ active: true })
   const outputRef = useRef<HTMLDivElement>(null)
@@ -64,6 +80,14 @@ export default function BackgroundTasksPane({ sessionId, visible }: { sessionId:
   const starting = running.filter(task => task.backgroundOptions?.kind === 'service' && task.startup?.state === 'starting')
   const output = selectedLog === 'stderr' ? selected?.errorOutput : selected?.output
   const truncated = selectedLog === 'stderr' ? selected?.errorOutputTruncated : selected?.outputTruncated
+  const selectedAttention = selected ? taskAttentionNotice(selected, now) : null
+
+  useEffect(() => {
+    if (!visible || !running.length) return
+    setNow(Date.now())
+    const timer = setInterval(() => setNow(Date.now()), 30_000)
+    return () => clearInterval(timer)
+  }, [visible, running.length])
 
   useEffect(() => {
     if (visible && followOutput && outputRef.current) outputRef.current.scrollTop = outputRef.current.scrollHeight
@@ -101,13 +125,14 @@ export default function BackgroundTasksPane({ sessionId, visible }: { sessionId:
     {selected ? <>
       <div className="background-tasks__detail">
         <div className="background-tasks__title"><strong>{selected.name}</strong><span className="background-tasks__status" data-status={selected.status} data-startup={selected.startup?.state}>{taskStatusLabel(selected)}</span></div>
-        <div className="background-tasks__meta">PID {selected.pid} · {selected.targetLabel}{selected.exitCode !== null ? ` · 退出码 ${selected.exitCode}` : ''}</div>
+        <div className="background-tasks__meta">PID {selected.pid} · {selected.targetLabel}{!finished(selected) && Number.isFinite(selected.createdAt) ? ` · 已运行 ${formatTaskDuration(now - selected.createdAt)}` : ''}{selected.exitCode !== null ? ` · 退出码 ${selected.exitCode}` : ''}</div>
         {!finished(selected) ? <div className="background-tasks__detail-actions"><StopTaskButton task={selected} pending={stoppingIds.has(selected.id)} onStop={stopTask} /></div> : null}
         <details className="background-tasks__info">
           <summary>任务信息与日志路径</summary>
           <dl>
             <dt>启动时间</dt><dd>{timeLabel(selected.createdAt)}</dd>
             <dt>最近读取</dt><dd>{selected.checkedAt === null ? '尚未读取' : timeLabel(selected.checkedAt)}</dd>
+            <dt>最近输出变化</dt><dd>{selected.lastOutputChangedAt ? timeLabel(selected.lastOutputChangedAt) : '暂未产生输出'}</dd>
             {selected.backgroundOptions?.kind === 'service' ? <><dt>就绪等待上限</dt><dd>{selected.backgroundOptions.readiness?.timeout_seconds ?? 120} 秒，仅用于启动确认；服务运行不限时。</dd></> : null}
             {selected.startup?.url ? <><dt>服务地址</dt><dd>{selected.startup.url}</dd></> : null}
             {selected.startup?.evidence ? <><dt>启动确认依据</dt><dd>{selected.startup.evidence}</dd></> : null}
@@ -119,6 +144,7 @@ export default function BackgroundTasksPane({ sessionId, visible }: { sessionId:
         </details>
       </div>
       {stopErrors[selected.id] ? <p className="background-tasks__stop-error" role="alert">{stopErrors[selected.id]}</p> : null}
+      {selectedAttention ? <p className="background-tasks__attention" role="status">{selectedAttention}</p> : null}
       {selected.message ? <p className="background-tasks__notice" role="status">{selected.message}</p> : null}
       {selected.creationDeliveryMessage ? <p className="background-tasks__notice" role="status">{selected.creationDeliveryMessage}</p> : null}
       {selected.readinessDeliveryMessage ? <p className="background-tasks__notice" role="status">{selected.readinessDeliveryMessage}</p> : null}
@@ -138,23 +164,25 @@ export default function BackgroundTasksPane({ sessionId, visible }: { sessionId:
       </div>
     </> : <div className="background-tasks__list">
       {state === null && !loadError ? <p className="background-tasks__empty">正在读取后台任务…</p> : null}
-      {running.map(task => <TaskRow key={task.id} task={task} onOpen={openTask} onStop={stopTask} pending={stoppingIds.has(task.id)} error={stopErrors[task.id]} />)}
+      {running.map(task => <TaskRow key={task.id} task={task} now={now} onOpen={openTask} onStop={stopTask} pending={stoppingIds.has(task.id)} error={stopErrors[task.id]} />)}
       {ended.length > 0 ? <>
         <button type="button" className="background-tasks__history" aria-expanded={showFinished} onClick={() => setShowFinished(value => !value)}>{showFinished ? '收起' : '查看'}已结束任务（{ended.length}）</button>
-        {showFinished ? ended.map(task => <TaskRow key={task.id} task={task} onOpen={openTask} onStop={stopTask} pending={false} />) : null}
+        {showFinished ? ended.map(task => <TaskRow key={task.id} task={task} now={now} onOpen={openTask} onStop={stopTask} pending={false} />) : null}
       </> : null}
     </div>}
   </section>
 }
 
-function TaskRow({ task, onOpen, onStop, pending, error }: {
-  task: BackgroundTask; onOpen: (task: BackgroundTask) => void; onStop: (task: BackgroundTask) => void; pending: boolean; error?: string
+function TaskRow({ task, now, onOpen, onStop, pending, error }: {
+  task: BackgroundTask; now: number; onOpen: (task: BackgroundTask) => void; onStop: (task: BackgroundTask) => void; pending: boolean; error?: string
 }): JSX.Element {
+  const attention = taskAttentionNotice(task, now)
   return <article className="background-tasks__task">
     <button type="button" className="background-tasks__task-open" onClick={() => onOpen(task)} aria-label={`查看${task.name}的输出，PID ${task.pid}`}>
     <span className="background-tasks__title"><strong>{task.name}</strong></span>
-    <span className="background-tasks__meta">PID {task.pid} · {task.targetLabel}</span>
+    <span className="background-tasks__meta">PID {task.pid} · {task.targetLabel}{!finished(task) && Number.isFinite(task.createdAt) ? ` · 已运行 ${formatTaskDuration(now - task.createdAt)}` : ''}</span>
     <span className="background-tasks__meta">{timeLabel(task.createdAt)}</span>
+    {attention ? <span className="background-tasks__row-attention">{attention}</span> : null}
     {task.message ? <span className="background-tasks__row-message">{task.message}</span> : null}
     {task.creationDeliveryMessage ? <span className="background-tasks__row-message">{task.creationDeliveryMessage}</span> : null}
     {task.readinessDeliveryMessage ? <span className="background-tasks__row-message">{task.readinessDeliveryMessage}</span> : null}

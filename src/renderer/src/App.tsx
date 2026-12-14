@@ -1,3 +1,4 @@
+import { useCollapseMotion } from './use-collapse-motion'
 import { subscribeWithSnapshot } from './subscribe-with-snapshot'
 import { sessionLayoutKey } from './workspace-layout'
 import AppPopover from './components/AppPopover'
@@ -352,6 +353,10 @@ interface AppProps {
   macLayout?: MacLayout
   macFooter?: ReactNode
   onLayout(layout: MacLayout): void
+  /** Transient nonce requesting this session to expand and select its background tasks tab. */
+  backgroundTasksFocusNonce?: number
+  shouldHandleBackgroundTasksFocus?: (nonce: number) => boolean
+  onBackgroundTasksFocusHandled?: (nonce: number) => void
   /** True while a workspace-level modal must cover the native embedded view. */
   globalModalOpen?: boolean
   /** Opens the existing device picker and restores focus to this trigger on cancel. */
@@ -395,7 +400,7 @@ function ConversationAttachmentImage({ attachment, onPreview }: { attachment: Co
     </>
   )
 }
-export default function App({ sessionId, windowVisible, sessionKind, project, initialSshDialogOpen = false, platformId = '', theme, macLayout, macFooter, onLayout, globalModalOpen = false, onOpenWeb2termConnection, settings, accountStatus, onOpenSettings, onOpenLogin }: AppProps): JSX.Element {
+export default function App({ sessionId, windowVisible, sessionKind, project, initialSshDialogOpen = false, platformId = '', theme, macLayout, macFooter, onLayout, backgroundTasksFocusNonce = 0, shouldHandleBackgroundTasksFocus, onBackgroundTasksFocusHandled, globalModalOpen = false, onOpenWeb2termConnection, settings, accountStatus, onOpenSettings, onOpenLogin }: AppProps): JSX.Element {
   const [chatView, setChatView] = useState<ChatView>(() => readChatView(sessionId, platformId))
   const isFocusView = chatView === 'focus' && supportsFocusView(platformId)
   const placeholderToggle = chatView === 'local'
@@ -959,6 +964,15 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
     }).catch(() => { /* The task pane provides its own read-error state. */ })
     return () => { cancelled = true; off() }
   }, [sessionId])
+
+  useEffect(() => {
+    if (!backgroundTasksFocusNonce) return
+    if (shouldHandleBackgroundTasksFocus && !shouldHandleBackgroundTasksFocus(backgroundTasksFocusNonce)) return
+    onBackgroundTasksFocusHandled?.(backgroundTasksFocusNonce)
+    setBackgroundTasksOpen(true)
+    setPanelCollapsed(false)
+    setPanelTab('background')
+  }, [sessionId, backgroundTasksFocusNonce, shouldHandleBackgroundTasksFocus, onBackgroundTasksFocusHandled])
 
   useEffect(() => {
     let cancelled = false
@@ -2170,10 +2184,42 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [promptOpen])
 
+  const appContainerRef = useRef<HTMLDivElement | null>(null)
+  const setAppContainerRef = useCallback((node: HTMLDivElement | null): void => {
+    appContainerRef.current = node
+    setAppContainer(node)
+  }, [])
+  const panelMotion = useCollapseMotion({
+    collapsed: panelCollapsed,
+    resetKey: `${sessionId}:${layout}`,
+    containerRef: appContainerRef,
+    axis: docked ? 'height' : 'width',
+    trackIndex: docked ? (dual ? 1 : 2) : 1,
+    sizeVar: '--panel-anim-size',
+    expandedVar: '--panel-anim-expanded',
+    dataAttr: 'data-panel-animating',
+    collapsedSize: docked ? 34 : 46,
+    measureExpanded: container => {
+      if (docked) {
+        const height = container.clientHeight
+        const preferred = dockHeight || height * (dual ? 0.52 : 0.29)
+        const min = dual ? 190 : 176
+        const max = Math.max(min, height - (dual ? 310 : 288))
+        return Math.min(Math.max(preferred, min), max)
+      }
+      const width = container.clientWidth
+      const min = Math.min(320, width * 0.5)
+      const max = Math.max(min, width - 360)
+      return Math.min(Math.max(panelWidth, min), max)
+    }
+  })
+  const showPanelChrome = !panelCollapsed || panelMotion.phase === 'collapsing'
+
   // Capture the pointer on the separator so crossing the native page does not end a drag.
   const startResize = (event: ReactPointerEvent<HTMLDivElement>, kind: 'panel' | 'review' | 'pair'): void => {
     if (event.button !== 0) return
     event.preventDefault()
+    if (kind === 'panel') panelMotion.cancel()
     const handle = event.currentTarget
     const parent = handle.parentElement!
     const width = parent.clientWidth
@@ -2250,7 +2296,7 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
   </button>
 
   return (
-    <div ref={setAppContainer} className={'app' + (panelCollapsed ? ' app--panel-collapsed' : '') + (isFocusView ? ' app--focus' : '')}
+    <div ref={setAppContainerRef} className={'app' + (panelCollapsed ? ' app--panel-collapsed' : '') + (isFocusView ? ' app--focus' : '')}
       style={{
         '--panel-width': `${panelWidth}px`, '--dock-height': dockHeight ? `${dockHeight}px` : undefined,
         '--review-chat-width': reviewWidth ? `${reviewWidth}px` : undefined, '--pair-width': `${pairWidth}%`
@@ -2548,10 +2594,10 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
           </ToolSurfaceContext.Provider>}
       </section>}
 
-      <aside ref={panelRef} className={panelCollapsed ? 'panel panel--collapsed' : 'panel'} data-paired={pairing && !panelCollapsed || undefined}>
-        {pairing && !panelCollapsed && <div className="mac-divider" role="separator" aria-orientation="vertical"
+      <aside ref={panelRef} className={panelCollapsed ? 'panel panel--collapsed' : 'panel'} data-paired={pairing && showPanelChrome || undefined}>
+        {pairing && !panelCollapsed && panelMotion.phase === null && <div className="mac-divider" role="separator" aria-orientation="vertical"
           aria-label="调整双终端宽度" onPointerDown={event => startResize(event, 'pair')} />}
-        {panelCollapsed ? null : (
+        {panelCollapsed || panelMotion.phase !== null ? null : (
           <div
             className="panel__resizer"
             role="separator"
@@ -2561,10 +2607,10 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
           />
         )}
         <div className="panel__collapse-head">
-          {docked && panelCollapsed && <button type="button" className="mac-show-tools" onClick={() => setPanelCollapsed(false)}>
+          {docked && !showPanelChrome && <button type="button" className="mac-show-tools" onClick={() => setPanelCollapsed(false)}>
             <MacIcon name="SquareTerminal" />{panelTabs.find(item => item.id === panelTab)?.title ?? '工具面板'}
           </button>}
-          {panelCollapsed ? null : (
+          {!showPanelChrome ? null : (
             <PanelTabs
               items={panelTabs}
               active={panelTab}
@@ -2576,7 +2622,7 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
               onClose={closePanelTab}
             />
           )}
-          {panelCollapsed ? null : (
+          {!showPanelChrome ? null : (
             <PanelAddMenu
               containerRef={panelRef}
               visible={chatSurfaceVisible}
@@ -2619,7 +2665,7 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
             {macLayout ? <MacIcon name={docked ? (panelCollapsed !== dual ? 'ChevronUp' : 'ChevronDown') : 'PanelRight'} /> : panelCollapsed ? '«' : '»'}
           </button>
         </div>
-        {extraError && (!pairing || paired) && !panelCollapsed && <p className="terminal-actions__error" role="alert">{extraError}</p>}
+        {extraError && (!pairing || paired) && showPanelChrome && <p className="terminal-actions__error" role="alert">{extraError}</p>}
         <div className="panel__view panel__view--control" hidden={panelTab !== 'control'}>
         <div className="terminal-controls">
           <div className="terminal__row">

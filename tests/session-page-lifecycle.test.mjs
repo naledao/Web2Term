@@ -14,18 +14,25 @@ new Script(ts.transpileModule(readFileSync(new URL(platformPath, import.meta.url
   exports: platforms,
   require(name) { assert.equal(name, './types'); return {} }
 })
+const bgSource = ts.createSourceFile('../src/shared/background-tasks.ts',
+  readFileSync(new URL('../src/shared/background-tasks.ts', import.meta.url), 'utf8'), ts.ScriptTarget.ES2022, true)
+const formatDurationDecl = bgSource.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'formatTaskDuration')
+const formatTaskDuration = new Script(ts.transpileModule(
+  `${formatDurationDecl.getText(bgSource).replace(/^export\s+/, '')}; formatTaskDuration`,
+  { compilerOptions: { target: ts.ScriptTarget.ES2022 } }
+).outputText).runInNewContext({})
 const preparedPlatforms = new WeakSet()
 const path = '../src/main/session-runtime.ts'
 const source = ts.createSourceFile(path, readFileSync(new URL(path, import.meta.url), 'utf8'), ts.ScriptTarget.ES2022, true)
 const declaration = source.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'SessionRuntime')
 const methods = ['activeEmbed', 'loadEmbed', 'attach', 'setActive', 'reloadLoadedPage', 'summary', 'taskRunning', 'getAutonomousTask',
-  'hasActiveRuntimeWork', 'hasPendingWork', 'loadedPagesIdle', 'canUnloadChatPages', 'unloadChatPages', 'activateAccount', 'detachAccountPage', 'releaseAccount',
+  'hasActiveRuntimeWork', 'activeBackgroundTasks', 'pendingWorkReasons', 'hasPendingWork', 'loadedPagesIdle', 'canUnloadChatPages', 'unloadChatPages', 'activateAccount', 'detachAccountPage', 'releaseAccount',
   'restoreBackgroundTasks', 'cancelBackgroundAccountNotifications']
 const body = methods.map(name => declaration.members.find(node => node.name?.getText(source) === name).getText(source)).join('\n')
 const Runtime = new Script(ts.transpileModule(`class Runtime { ${body} }; Runtime`, {
   compilerOptions: { target: ts.ScriptTarget.ES2022 }
 }).outputText).runInNewContext({
-  DEFAULT_PLATFORM_ACCOUNT_ID: 'default', IpcChannels: {}, parseStoredBackgroundTask: JSON.parse,
+  DEFAULT_PLATFORM_ACCOUNT_ID: 'default', IpcChannels: {}, parseStoredBackgroundTask: JSON.parse, formatTaskDuration,
   isEphemeralConversation: platforms.isEphemeralConversation,
   blockPlatformWebNotifications: platform => preparedPlatforms.add(platform),
   compactionStorageKey: (sessionId, accountId) => `compaction:${sessionId}:${accountId}`
@@ -76,8 +83,30 @@ test('restart checks detect pending work and unsafe pages without loading cold s
   assert.deepEqual(f.events, [])
   f.runtime.setActive(true)
   assert.equal(f.runtime.hasPendingWork(), false)
+  assert.deepEqual(Array.from(f.runtime.pendingWorkReasons()), [])
+  f.runtime.focusSending = true
+  assert.equal(f.runtime.summary().taskRunning, false, 'transient focusSending does not light up the sidebar running dot')
+  assert.deepEqual(Array.from(f.runtime.pendingWorkReasons()), ['正在发送消息或执行页面操作'])
+  f.runtime.focusSending = false
   f.runner.hasInFlightWork = () => true
   assert.equal(f.runtime.hasPendingWork(), true)
+  assert.deepEqual(Array.from(f.runtime.pendingWorkReasons()), ['有命令、文件读取或终端输出正在进行'])
+  f.runner.hasInFlightWork = () => false
+  f.runtime.backgroundTasks.getState = () => ({
+    tasks: [
+      { id: 'bg-1', name: 'sync-loop', pid: 76716, targetLabel: 'prod-box', status: 'running', createdAt: Date.now() - 2 * 60 * 60 * 1000 },
+      { id: 'bg-2', name: 'done-job', pid: 1234, targetLabel: '本机', status: 'exited', createdAt: Date.now() - 60_000 }
+    ]
+  })
+  assert.equal(f.runtime.activeBackgroundTasks().length, 1)
+  assert.equal(f.runtime.summary().activeBackgroundTaskCount, 1)
+  const bgReasons = f.runtime.pendingWorkReasons()
+  assert.equal(bgReasons.length, 1)
+  assert.match(bgReasons[0], /sync-loop/)
+  assert.match(bgReasons[0], /PID 76716/)
+  assert.match(bgReasons[0], /prod-box/)
+  assert.match(bgReasons[0], /已运行 2 小时/)
+  f.runtime.backgroundTasks.getState = () => ({ tasks: [] })
   f.entry.embed.canUnloadPage = async () => false
   assert.equal(await f.runtime.loadedPagesIdle(), false)
 })

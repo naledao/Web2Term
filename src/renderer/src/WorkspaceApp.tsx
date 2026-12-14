@@ -1,3 +1,4 @@
+import { useCollapseMotion } from './use-collapse-motion'
 import { subscribeWithSnapshot } from './subscribe-with-snapshot'
 import { readLayout, sessionLayoutKey } from './workspace-layout'
 import AppPopover from './components/AppPopover'
@@ -35,7 +36,8 @@ const INITIAL_WORKSPACE: WorkspaceState = {
   view: 'manager',
   sessionId: null,
   windowVisible: false,
-  openSshDialog: false
+  openSshDialog: false,
+  backgroundTasksFocus: null
 }
 
 const NAV_MIN_WIDTH = 240
@@ -74,6 +76,11 @@ function formatTransferDuration(seconds: number): string {
 
 export default function WorkspaceApp(): ReactElement {
   const workspaceRoot = useRef<HTMLDivElement>(null)
+  const handledBackgroundFocusRef = useRef(0)
+  const shouldHandleBackgroundTasksFocus = useCallback((nonce: number): boolean => nonce > handledBackgroundFocusRef.current, [])
+  const onBackgroundTasksFocusHandled = useCallback((nonce: number): void => {
+    handledBackgroundFocusRef.current = Math.max(handledBackgroundFocusRef.current, nonce)
+  }, [])
   const [workspace, setWorkspace] = useState<WorkspaceState>(INITIAL_WORKSPACE)
   const [sessions, setSessions] = useState<ManagedSessionSummary[]>([])
   const [projects, setProjects] = useState<WorkspaceProject[]>([])
@@ -223,10 +230,25 @@ export default function WorkspaceApp(): ReactElement {
     }
   }, [navCollapsed])
 
+  const navMotion = useCollapseMotion({
+    collapsed: navCollapsed,
+    resetKey: `${workspace.sessionId}:${layout}`,
+    containerRef: workspaceRoot,
+    axis: 'width',
+    trackIndex: 0,
+    sizeVar: '--nav-anim-size',
+    expandedVar: '--nav-anim-expanded',
+    dataAttr: 'data-nav-animating',
+    collapsedSize: 58,
+    measureExpanded: () => Math.max(240, navWidth)
+  })
+
   /** Drag the sidebar's right edge to resize it. */
   const startNavResize = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>): void => {
+      if (event.button !== 0) return
       event.preventDefault()
+      navMotion.cancel()
       const startX = event.clientX
       const startWidth = navWidth
       const onMove = (moveEvent: PointerEvent): void => {
@@ -241,7 +263,7 @@ export default function WorkspaceApp(): ReactElement {
       window.addEventListener('pointermove', onMove)
       window.addEventListener('pointerup', onUp)
     },
-    [navWidth]
+    [navWidth, navMotion]
   )
 
   useEffect(() => {
@@ -543,6 +565,9 @@ export default function WorkspaceApp(): ReactElement {
             onOpenLogin={openLogin}
             onOpenWeb2termConnection={openWeb2termDeviceDialog}
             initialSshDialogOpen={workspace.openSshDialog}
+            backgroundTasksFocusNonce={workspace.backgroundTasksFocus?.sessionId === workspace.sessionId ? workspace.backgroundTasksFocus.nonce : 0}
+            shouldHandleBackgroundTasksFocus={shouldHandleBackgroundTasksFocus}
+            onBackgroundTasksFocusHandled={onBackgroundTasksFocusHandled}
             globalModalOpen={workspaceModalOpen}
             /*
              * Read from the session list rather than held as its own state: the main process

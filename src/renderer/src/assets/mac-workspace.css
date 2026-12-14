@@ -39,7 +39,7 @@
 .workspace[data-palette=mist] .workspace-account { background: var(--account-tint); }
 .workspace[data-palette=mist] .workspace-navigation__chat.is-active { background: var(--chat-tint); box-shadow: 0 1px 4px #44619322; }
 .workspace[data-palette=mist] .workspace-navigation__list { background: linear-gradient(transparent 65%,var(--list-tint)) local; border-radius: 8px; }
-.workspace[data-palette].workspace--nav-collapsed .workspace-account { margin-inline: 0; padding-inline: 0; border: 0; box-shadow: none; }
+.workspace[data-palette].workspace--nav-collapsed:not([data-nav-animating="collapsing"]) .workspace-account { margin-inline: 0; padding-inline: 0; border: 0; box-shadow: none; }
 .workspace[data-palette] .workspace-empty-state__actions button:first-child { color: var(--mac-accent-ink); }
 
 /* Keep the chat page's CSS rectangle exactly congruent with its native view. */
@@ -141,7 +141,7 @@
 .workspace[data-palette]:not([data-layout=split]) .app .panel { border-top: 1px solid var(--border); border-left: 0; }
 .workspace[data-palette]:not([data-layout=split]) .panel__resizer { inset: -3px 0 auto; height: 6px; width: auto; cursor: ns-resize; z-index: 3; }
 .workspace[data-palette][data-layout=dual] .panel__resizer { inset: auto 0 -3px; }
-.workspace[data-palette]:not([data-layout=split]) .panel--collapsed .panel__collapse-head { flex-direction: row; min-height: 33px; padding: 0 12px; justify-content: space-between; }
+.workspace[data-palette]:not([data-layout=split]) .app:not([data-panel-animating="collapsing"]) .panel--collapsed .panel__collapse-head { flex-direction: row; min-height: 33px; padding: 0 12px; justify-content: space-between; }
 .mac-show-tools,.mac-pair-empty button { display: inline-flex; align-items: center; gap: 7px; border: 0; background: none; font: inherit; font-size: 12px; color: var(--text-muted); cursor: pointer; }
 .mac-show-tools:hover,.mac-pair-empty button:hover { color: var(--accent); }
 .workspace[data-palette] .panel[data-paired] {
@@ -462,3 +462,122 @@
 .workspace[data-palette] .app .statusbar .statusbar__remote { color: var(--accent) !important; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .workspace[data-palette] .workspace__transferbar .workspace__transfer-button { height: 21px; }
 .workspace[data-palette] .workspace__transferbar .workspace__transfer-button:hover { color: var(--accent) !important; }
+
+/* Smooth expand/collapse motion for left and right/docked sidebars (toggle-only). */
+@media (prefers-reduced-motion: no-preference) {
+  .workspace[data-palette] {
+    --sidebar-motion-duration: 240ms;
+    --sidebar-motion-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .workspace.workspace:not(.workspace--manager)[data-nav-animating],
+  .workspace.workspace--manager[data-nav-animating] {
+    grid-template-columns: var(--nav-anim-size) minmax(0, 1fr);
+    transition: grid-template-columns var(--sidebar-motion-duration) var(--sidebar-motion-ease);
+  }
+  .workspace[data-palette][data-nav-animating] .workspace__nav {
+    overflow: hidden;
+    transition: margin-inline var(--sidebar-motion-duration) var(--sidebar-motion-ease);
+  }
+  .workspace[data-palette][data-nav-animating] .workspace__nav-resizer { display: none; }
+  .workspace[data-palette][data-nav-animating] .workspace-navigation {
+    min-width: calc(var(--nav-anim-expanded, 240px) - 18px);
+    will-change: opacity, transform;
+  }
+  .workspace[data-palette][data-nav-animating] .workspace-account {
+    min-width: calc(var(--nav-anim-expanded, 240px) - 34px);
+    will-change: opacity, transform;
+  }
+  .workspace[data-palette][data-nav-animating="collapsing"] :is(.workspace-navigation, .workspace-account) {
+    pointer-events: none;
+    animation: sidebar-out-left 150ms cubic-bezier(0.4, 0, 1, 1) forwards;
+  }
+  .workspace[data-palette][data-nav-animating="expanding"] :is(.workspace-navigation, .workspace-account) {
+    animation: sidebar-in-left 200ms var(--sidebar-motion-ease) 40ms both;
+  }
+
+  .workspace[data-palette][data-layout=split] .workspace__content > .app[data-panel-animating] {
+    grid-template-columns: minmax(0, 1fr) var(--panel-anim-size);
+    transition: grid-template-columns var(--sidebar-motion-duration) var(--sidebar-motion-ease);
+  }
+  .workspace[data-palette][data-layout]:not([data-layout=split]) .workspace__content > .app[data-panel-animating] {
+    --dock: var(--panel-anim-size);
+    transition: grid-template-rows var(--sidebar-motion-duration) var(--sidebar-motion-ease);
+  }
+  .workspace[data-palette] .app[data-panel-animating] .panel { overflow: hidden; }
+  .workspace[data-palette] .app[data-panel-animating] .panel__collapse-head { overflow: hidden; }
+  .workspace[data-palette][data-layout=split] .app[data-panel-animating] .panel > :is(.panel__view, .terminal-pane) {
+    min-width: max(0px, calc(var(--panel-anim-expanded, 360px) - 1px));
+    will-change: opacity, transform;
+  }
+  .workspace[data-palette][data-layout=split] .app[data-panel-animating="collapsing"] .panel > :is(.panel__view, .terminal-pane),
+  .workspace[data-palette][data-layout=split] .app[data-panel-animating="collapsing"] .panel__collapse-head > :not(.panel__collapse-button) {
+    pointer-events: none;
+    animation: sidebar-out-right 150ms cubic-bezier(0.4, 0, 1, 1) forwards;
+  }
+  .workspace[data-palette][data-layout=split] .app[data-panel-animating="expanding"] .panel > :is(.panel__view, .terminal-pane),
+  .workspace[data-palette][data-layout=split] .app[data-panel-animating="expanding"] .panel__collapse-head > :not(.panel__collapse-button) {
+    animation: sidebar-in-right 200ms var(--sidebar-motion-ease) 40ms both;
+  }
+  .workspace[data-palette]:not([data-layout=split]):not([data-layout=dual]) .app[data-panel-animating="collapsing"] .panel > :is(.panel__view, .terminal-pane, .mac-pair-empty, .terminal-actions__error) {
+    pointer-events: none;
+    animation: sidebar-out-down 150ms cubic-bezier(0.4, 0, 1, 1) forwards;
+  }
+  .workspace[data-palette]:not([data-layout=split]):not([data-layout=dual]) .app[data-panel-animating="expanding"] .panel > :is(.panel__view, .terminal-pane, .mac-pair-empty, .terminal-actions__error) {
+    animation: sidebar-in-down 200ms var(--sidebar-motion-ease) 40ms both;
+  }
+  .workspace[data-palette][data-layout=dual] .app[data-panel-animating="collapsing"] .panel > :is(.panel__view, .terminal-pane, .mac-pair-empty, .terminal-actions__error) {
+    pointer-events: none;
+    animation: sidebar-out-up 150ms cubic-bezier(0.4, 0, 1, 1) forwards;
+  }
+  .workspace[data-palette][data-layout=dual] .app[data-panel-animating="expanding"] .panel > :is(.panel__view, .terminal-pane, .mac-pair-empty, .terminal-actions__error) {
+    animation: sidebar-in-up 200ms var(--sidebar-motion-ease) 40ms both;
+  }
+  .workspace[data-palette]:not([data-layout=split]) .app[data-panel-animating="collapsing"] .panel__collapse-head > :not(.panel__collapse-button) {
+    pointer-events: none;
+    animation: sidebar-fade-out 140ms ease-out forwards;
+  }
+  .workspace[data-palette]:not([data-layout=split]) .app[data-panel-animating="expanding"] .panel__collapse-head > :not(.panel__collapse-button) {
+    animation: sidebar-fade-in 180ms var(--sidebar-motion-ease) 40ms both;
+  }
+
+  @keyframes sidebar-out-left {
+    from { opacity: 1; transform: translateX(0); }
+    to { opacity: 0; transform: translateX(-10px); }
+  }
+  @keyframes sidebar-in-left {
+    from { opacity: 0; transform: translateX(-10px); }
+    to { opacity: 1; transform: translateX(0); }
+  }
+  @keyframes sidebar-out-right {
+    from { opacity: 1; transform: translateX(0); }
+    to { opacity: 0; transform: translateX(10px); }
+  }
+  @keyframes sidebar-in-right {
+    from { opacity: 0; transform: translateX(10px); }
+    to { opacity: 1; transform: translateX(0); }
+  }
+  @keyframes sidebar-out-down {
+    from { opacity: 1; transform: translateY(0); }
+    to { opacity: 0; transform: translateY(8px); }
+  }
+  @keyframes sidebar-in-down {
+    from { opacity: 0; transform: translateY(8px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  @keyframes sidebar-out-up {
+    from { opacity: 1; transform: translateY(0); }
+    to { opacity: 0; transform: translateY(-8px); }
+  }
+  @keyframes sidebar-in-up {
+    from { opacity: 0; transform: translateY(-8px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  @keyframes sidebar-fade-out {
+    from { opacity: 1; }
+    to { opacity: 0; }
+  }
+  @keyframes sidebar-fade-in {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+}

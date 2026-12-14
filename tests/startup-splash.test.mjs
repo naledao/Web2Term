@@ -79,7 +79,7 @@ test('a hidden Mac admin editor can veto quit and only resumes it after explicit
     isDestroyed: () => destroyed, destroy() { destroyed = true; window.emit('closed') }
   })
   const context = {
-    process: { platform: 'darwin' }, adminWindow: window, quitAfterAdminClose: true, setImmediate,
+    process: { platform: 'darwin' }, adminWindow: window, quitAfterAdminClose: true, resolveAdminRestartClose: undefined, setImmediate,
     app: { isHidden: () => hidden, show() { hidden = false }, quit() { quits++ } },
     appDialogs: { show(owner) {
       assert.equal(owner.isVisible(), true)
@@ -97,6 +97,12 @@ test('a hidden Mac admin editor can veto quit and only resumes it after explicit
   assert.equal(context.quitAfterAdminClose, false)
   assert.equal(destroyed, false)
   assert.equal(quits, 0)
+  const restart = new Promise(resolve => { context.resolveAdminRestartClose = resolve })
+  window.webContents.emit('will-prevent-unload')
+  choose(0)
+  assert.equal(await restart, false)
+  assert.equal(context.resolveAdminRestartClose, undefined)
+  assert.equal(destroyed, false)
   context.quitAfterAdminClose = true
   window.webContents.emit('will-prevent-unload')
   choose(1)

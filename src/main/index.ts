@@ -221,6 +221,7 @@ let managerWindow: BrowserWindow | null = null
 /** Role-gated administration window; only administrator accounts can open it. */
 let adminWindow: BrowserWindow | null = null
 let quitAfterAdminClose = false
+let resolveAdminRestartClose: ((closed: boolean) => void) | undefined
 let applicationReady = false
 let computerUseOverlayWindow: BrowserWindow | null = null
 const linuxAgentDownloader = new LinuxAgentDownloader((state) => {
@@ -380,6 +381,8 @@ function recordCompletedTask(id: string): void {
   refreshTaskbarCount()
 }
 let workspaceOpenSshDialog = false
+let workspaceBackgroundTasksFocus: WorkspaceState['backgroundTasksFocus'] = null
+let backgroundTasksFocusSeq = 0
 
 /** The user's own Nacos console, shown inside the window on demand. Null until first opened. */
 const nacosViews = new Map<string, NacosView>()
@@ -1003,7 +1006,8 @@ function workspaceState(): WorkspaceState {
     view: currentSessionId ? 'session' : 'manager',
     sessionId: currentSessionId,
     windowVisible: !!managerWindow && !managerWindow.isDestroyed() && managerWindow.isVisible() && !managerWindow.isMinimized(),
-    openSshDialog: workspaceOpenSshDialog
+    openSshDialog: workspaceOpenSshDialog,
+    backgroundTasksFocus: workspaceBackgroundTasksFocus
   }
 }
 
@@ -1018,36 +1022,92 @@ function persistWorkspaceState(): void {
   store.setSetting(SETTING_WORKSPACE_OPEN_SSH_DIALOG, workspaceOpenSshDialog ? '1' : '0')
 }
 
-function restartRisks(unsaved: boolean): string[] {
+interface RestartRiskSnapshot {
+  risks: string[]
+  backgroundSessionIds: string[]
+}
+
+function restartRisks(unsaved: boolean): RestartRiskSnapshot {
   const risks: string[] = []
-  if ([...runtimes.values()].some(runtime => runtime.hasPendingWork())) risks.push('仍有运行中或等待处理的任务。')
+  const backgroundSessionIds: string[] = []
+  for (const runtime of runtimes.values()) {
+    const reasons = runtime.pendingWorkReasons()
+    if (!reasons.length) continue
+    if (runtime.activeBackgroundTasks().length) backgroundSessionIds.push(runtime.id)
+    const title = runtime.summary().title || '未命名工作区'
+    risks.push(`工作区「${title}」：${reasons.join('、')}`)
+  }
   if (linuxAgentDownloader.busy || sshTransfers().some(item => item.status === 'uploading' || item.status === 'downloading')) {
     risks.push('文件传输尚未完成。')
   }
   if (unsaved) risks.push('工作区有未保存的内容。')
-  if (adminWindow && !adminWindow.isDestroyed()) risks.push('请先保存修改并关闭管理后台。')
-  return risks
+  if (adminWindow && !adminWindow.isDestroyed()) risks.push('管理后台尚未关闭（如继续重启，将先尝试关闭管理后台）。')
+  return { risks, backgroundSessionIds }
+}
+
+function openSessionBackgroundTasks(sessionId: string): boolean {
+  if (!runtimes.has(sessionId)) return false
+  workspaceBackgroundTasksFocus = { sessionId, nonce: ++backgroundTasksFocusSeq }
+  if (currentSessionId === sessionId) {
+    broadcastWorkspaceState()
+    if (managerWindow && !managerWindow.isDestroyed()) {
+      if (managerWindow.isMinimized()) managerWindow.restore()
+      managerWindow.show()
+      managerWindow.focus()
+    }
+    return true
+  }
+  return selectSession(sessionId)
+}
+
+async function confirmRestartWithRisks(window: BrowserWindow, message: string, snapshot: RestartRiskSnapshot, pagesIdle: boolean): Promise<boolean> {
+  const hasBackground = snapshot.backgroundSessionIds.length > 0
+  const detail = [
+    ...snapshot.risks,
+    ...(pagesIdle ? [] : ['另有网页无法确认空闲，可能仍有草稿、附件或回复。']),
+    '',
+    ...(hasBackground ? ['点「查看后台任务」会切换到对应工作区并打开后台任务列表，便于查看日志并停止不需要的任务。'] : []),
+    '立即重启会中断上述操作或丢弃未保存内容；如确认无误可继续重启。'
+  ].join('\n')
+  const buttons: [string, string] | [string, string, string] = hasBackground
+    ? ['稍后安装', '立即重启', '查看后台任务']
+    : ['稍后安装', '立即重启']
+  const choice = await appDialogs.show(window, { tone: 'warning', buttons, message, detail })
+  if (choice === 2 && hasBackground) {
+    openSessionBackgroundTasks(snapshot.backgroundSessionIds[0])
+    return false
+  }
+  return choice === 1
 }
 
 async function confirmMacRestart(unsaved: boolean): Promise<boolean> {
   const pagesIdle = (await Promise.all([...runtimes.values()].map(runtime => runtime.loadedPagesIdle()))).every(Boolean)
   if (quitting || !managerWindow || managerWindow.isDestroyed()) return false
-  const risks = restartRisks(unsaved)
-  if (risks.length) {
-    await appDialogs.show(managerWindow, { tone: 'warning', buttons: ['稍后安装'], message: '暂缓重启', detail: risks.join('\n') })
-    return false
+  const snapshot = restartRisks(unsaved)
+  if (snapshot.risks.length) {
+    const proceed = await confirmRestartWithRisks(managerWindow, '仍有未完成的项目，是否立即重启？', snapshot, pagesIdle)
+    if (!proceed || quitting || !managerWindow || managerWindow.isDestroyed()) return false
+  } else {
+    const choice = await appDialogs.show(managerWindow, {
+      buttons: ['稍后', '重启并安装'],
+      message: '保存工作区并重启 Web2Term？',
+      detail: (pagesIdle ? '' : '有网页无法确认空闲，可能仍有草稿、附件或回复。\n') +
+        '重启会断开终端连接。请先确认已保存网页、交互终端和其他编辑器中的内容。'
+    })
+    if (choice !== 1 || quitting || !managerWindow || managerWindow.isDestroyed()) return false
+    const newSnapshot = restartRisks(unsaved)
+    if (newSnapshot.risks.length) {
+      const proceed = await confirmRestartWithRisks(managerWindow, '检测到新的未完成项目，是否立即重启？', newSnapshot, pagesIdle)
+      if (!proceed || quitting || !managerWindow || managerWindow.isDestroyed()) return false
+    }
   }
-  const choice = await appDialogs.show(managerWindow, {
-    buttons: ['稍后', '重启并安装'],
-    message: '保存工作区并重启 Web2Term？',
-    detail: (pagesIdle ? '' : '有网页无法确认空闲，可能仍有草稿、附件或回复。\n') +
-      '重启会断开终端连接。请先确认已保存网页、交互终端和其他编辑器中的内容。'
-  })
-  if (choice !== 1 || quitting || !managerWindow || managerWindow.isDestroyed()) return false
-  const newRisks = restartRisks(unsaved)
-  if (newRisks.length) {
-    await appDialogs.show(managerWindow, { tone: 'warning', buttons: ['稍后安装'], message: '暂缓重启', detail: newRisks.join('\n') })
-    return false
+  // Sparkle can terminate the process without going through the normal quit flow.
+  if (adminWindow && !adminWindow.isDestroyed()) {
+    const closed = await new Promise<boolean>(resolve => {
+      resolveAdminRestartClose = resolve
+      adminWindow!.close()
+    })
+    if (!closed || quitting || !managerWindow || managerWindow.isDestroyed()) return false
   }
   persistWorkspaceState()
   for (const runtime of runtimes.values()) persistManagedSession(runtime)
@@ -1059,6 +1119,7 @@ function showEmptyWorkspace(): boolean {
   for (const view of nacosViews.values()) view.setVisible(false)
   currentSessionId = null
   workspaceOpenSshDialog = false
+  workspaceBackgroundTasksFocus = null
   persistWorkspaceState()
   broadcastWorkspaceState()
   // No embedded page will load in an empty workspace, so it cannot close the splash.
@@ -1089,6 +1150,7 @@ function selectSession(id: string, openSshDialog = false): boolean {
   for (const [owner, view] of nacosViews) if (owner !== id) view.setVisible(false)
   currentSessionId = id
   workspaceOpenSshDialog = openSshDialog
+  if (workspaceBackgroundTasksFocus?.sessionId !== id) workspaceBackgroundTasksFocus = null
   runtime.setActive(true)
   if (managerWindow?.isFocused()) markSessionViewed(id)
   persistWorkspaceState()
@@ -1492,6 +1554,8 @@ function guardAdminClose(window: BrowserWindow): void {
   window.on('closed', () => {
     if (adminWindow !== window) return
     adminWindow = null
+    resolveAdminRestartClose?.(!quitAfterAdminClose)
+    resolveAdminRestartClose = undefined
     if (quitAfterAdminClose) {
       quitAfterAdminClose = false
       setImmediate(() => app.quit())
@@ -1513,7 +1577,12 @@ function guardAdminClose(window: BrowserWindow): void {
     }).then(choice => {
       askingToClose = false
       if (window.isDestroyed()) return
-      if (choice !== 1) { quitAfterAdminClose = false; return }
+      if (choice !== 1) {
+        quitAfterAdminClose = false
+        resolveAdminRestartClose?.(false)
+        resolveAdminRestartClose = undefined
+        return
+      }
       window.destroy()
     })
   })
