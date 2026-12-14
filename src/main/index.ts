@@ -1014,14 +1014,30 @@ function persistWorkspaceState(): void {
 
 function restartRisks(unsaved: boolean): string[] {
   const risks: string[] = []
-  if ([...runtimes.values()].some(runtime => runtime.hasPendingWork())) risks.push('仍有运行中或等待处理的任务。')
+  for (const runtime of runtimes.values()) {
+    const reasons = runtime.pendingWorkReasons()
+    if (!reasons.length) continue
+    const title = runtime.summary().title || '未命名工作区'
+    risks.push(`工作区「${title}」：${reasons.join('、')}`)
+  }
   const portableZipBusy = ['checking', 'selecting', 'downloading'].includes(portableZipDownloader.getState().phase)
   if (linuxAgentDownloader.busy || portableZipBusy || sshTransfers().some(item => item.status === 'uploading' || item.status === 'downloading')) {
     risks.push('文件传输尚未完成。')
   }
   if (unsaved) risks.push('工作区有未保存的内容。')
-  if (adminWindow && !adminWindow.isDestroyed()) risks.push('请先保存修改并关闭管理后台。')
+  if (adminWindow && !adminWindow.isDestroyed()) risks.push('管理后台尚未关闭（如继续重启，将先尝试关闭管理后台）。')
   return risks
+}
+
+async function confirmRestartWithRisks(window: BrowserWindow, message: string, risks: string[], pagesIdle: boolean): Promise<boolean> {
+  const detail = [
+    ...risks,
+    ...(pagesIdle ? [] : ['另有网页无法确认空闲，可能仍有草稿、附件或回复。']),
+    '',
+    '立即重启会中断上述操作或丢弃未保存内容；如确认无误可继续重启。'
+  ].join('\n')
+  const choice = await appDialogs.show(window, { tone: 'warning', buttons: ['稍后安装', '立即重启'], message, detail })
+  return choice === 1
 }
 
 async function confirmRestart(unsaved: boolean): Promise<boolean> {
@@ -1029,8 +1045,11 @@ async function confirmRestart(unsaved: boolean): Promise<boolean> {
   if (quitting || !managerWindow || managerWindow.isDestroyed()) return false
   const risks = restartRisks(unsaved)
   if (risks.length) {
-    await appDialogs.show(managerWindow, { tone: 'warning', buttons: ['稍后安装'], message: '暂缓重启', detail: risks.join('\n') })
-    return false
+    const proceed = await confirmRestartWithRisks(managerWindow, '仍有未完成的项目，是否立即重启？', risks, pagesIdle)
+    if (!proceed || quitting || !managerWindow || managerWindow.isDestroyed()) return false
+    persistWorkspaceState()
+    for (const runtime of runtimes.values()) persistManagedSession(runtime)
+    return true
   }
   const choice = await appDialogs.show(managerWindow, {
     buttons: ['稍后', '重启并安装'],
@@ -1041,8 +1060,8 @@ async function confirmRestart(unsaved: boolean): Promise<boolean> {
   if (choice !== 1 || quitting || !managerWindow || managerWindow.isDestroyed()) return false
   const newRisks = restartRisks(unsaved)
   if (newRisks.length) {
-    await appDialogs.show(managerWindow, { tone: 'warning', buttons: ['稍后安装'], message: '暂缓重启', detail: newRisks.join('\n') })
-    return false
+    const proceed = await confirmRestartWithRisks(managerWindow, '检测到新的未完成项目，是否立即重启？', newRisks, pagesIdle)
+    if (!proceed || quitting || !managerWindow || managerWindow.isDestroyed()) return false
   }
   persistWorkspaceState()
   for (const runtime of runtimes.values()) persistManagedSession(runtime)

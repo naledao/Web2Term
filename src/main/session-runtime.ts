@@ -1835,8 +1835,10 @@ export class SessionRuntime {
      * is already loaded and idle emits nothing, so the address bar and the interceptor panel
      * would keep describing the platform that is no longer on screen.
      */
+    const nextStatus = embed.getInterceptorStatus()
+    this.lastSummaryTaskRunning = nextStatus.taskStartedAt !== null && nextStatus.taskFinishedAt === null
     this.send(IpcChannels.embedState, this.getEmbedState())
-    this.send(IpcChannels.interceptorEvent, embed.getInterceptorStatus())
+    this.send(IpcChannels.interceptorEvent, nextStatus)
     this.send(IpcChannels.questionChatState, embed.getQuestionChatState())
     this.syncAutonomousTask(platformId, embed.getState().conversationId)
     this.options.onSummaryChanged()
@@ -2223,6 +2225,7 @@ export class SessionRuntime {
 
   summary(): ManagedSessionSummary {
     const entry = this.activeEmbed()
+    const status = entry.embed?.getInterceptorStatus()
     const sshState = this.ssh.getState()
     const usingSsh = sshState.attached
     return {
@@ -2233,7 +2236,8 @@ export class SessionRuntime {
       target: this.web2term ? this.web2term.binding.deviceName || this.web2term.binding.agentId : usingSsh ? sshState.name || sshState.target || 'SSH' : '本机',
       conversationId: entry.conversationId ?? entry.localOnlyConversationId ?? null,
       platformId: entry.platform.id,
-      taskRunning: this.taskRunning(),
+      // Keep the sidebar indicator aligned with the control panel and onInterceptor (not transient focusSending).
+      taskRunning: !!status && status.taskStartedAt !== null && status.taskFinishedAt === null,
       hasLoadedChatPages: [...this.embeds.values()].some(page => !!page.embed?.contents()),
       compacting: [...this.compactions.values()].some(task => task.inProgress && !task.isExport && !task.isAccountHandoff),
       generatingHandoff: [...this.compactions.values()].some(task => task.inProgress && task.isExport && !task.isAccountHandoff),
@@ -2251,18 +2255,40 @@ export class SessionRuntime {
     return (await Promise.all(pages)).every(Boolean)
   }
 
-  hasPendingWork(): boolean {
-    if (this.switchingAccountPlatform || this.pendingCompaction || this.focusUploadAbort ||
-      this.hasActiveRuntimeWork() || this.aiOutboundQueue.state().pending > 0 ||
-      [...this.compactions.values()].some(task => task.busy || task.inProgress)) return true
-    if (this.backgroundTasks.getState().tasks.some(task => ['checking', 'running'].includes(task.status) ||
+  pendingWorkReasons(): string[] {
+    const reasons: string[] = []
+    if (this.switchingAccountPlatform) reasons.push('正在切换账号')
+    if (this.pendingCompaction) reasons.push('正在承接压缩上下文')
+    if (this.focusUploadAbort) reasons.push('正在上传消息附件')
+    if (this.focusSending) reasons.push('正在发送消息或执行页面操作')
+    if (this.stoppingTask) reasons.push('正在停止任务')
+    if (this.focusRevision) reasons.push('正在编辑或重发消息')
+    if (this.runner.hasInFlightWork()) reasons.push('有命令、文件读取或终端输出正在进行')
+    if (this.backgroundTaskResults.isSending) reasons.push('正在回传后台任务结果')
+    if (this.mailNotifications.busy) reasons.push('正在处理邮件通知')
+    if (this.toolPromptReads.busy) reasons.push('正在读取工具说明')
+    if (this.scheduledTaskTools.busy) reasons.push('正在处理定时任务工具请求')
+    if (this.scheduledSendAbort) reasons.push('正在发送定时任务')
+    if ([...this.pageQueues.values()].some(queue => queue.state().pending > 0)) reasons.push('有辅助页面消息等待发送')
+    if (this.aiOutboundQueue.state().pending > 0) reasons.push('有消息等待发送')
+    if ([...this.compactions.values()].some(task => task.busy || task.inProgress)) reasons.push('正在压缩会话或生成交接文档')
+    const tasks = this.backgroundTasks.getState().tasks
+    if (tasks.some(task => ['checking', 'running'].includes(task.status))) reasons.push('有后台任务仍在运行或检查中')
+    if (tasks.some(task =>
       [task.deliveryStatus, task.creationDeliveryStatus, task.readinessDeliveryStatus, task.timeoutDeliveryStatus]
-        .some(status => status === 'pending' || status === 'sending'))) return true
-    return [...this.embeds.values()].some(entry => {
+        .some(status => status === 'pending' || status === 'sending'))) reasons.push('有后台任务通知等待投递')
+    for (const entry of this.embeds.values()) {
+      const label = entry.platform.label || entry.platform.id
       const status = entry.embed?.getInterceptorStatus()
-      return status?.pendingQuestion || (status && status.taskStartedAt !== null && status.taskFinishedAt === null) ||
-        this.taskCoordinator.current(entry.platform.id)
-    })
+      if (status?.pendingQuestion) reasons.push(`${label} 有待回答的问题`)
+      if (status && status.taskStartedAt !== null && status.taskFinishedAt === null) reasons.push(`${label} 有尚未结束的任务`)
+      if (this.taskCoordinator.current(entry.platform.id)) reasons.push(`${label} 有正在执行的自主任务`)
+    }
+    return [...new Set(reasons)]
+  }
+
+  hasPendingWork(): boolean {
+    return this.pendingWorkReasons().length > 0
   }
 
   async unloadChatPages(): Promise<void> {

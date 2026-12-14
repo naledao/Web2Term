@@ -19,7 +19,7 @@ const path = '../src/main/session-runtime.ts'
 const source = ts.createSourceFile(path, readFileSync(new URL(path, import.meta.url), 'utf8'), ts.ScriptTarget.ES2022, true)
 const declaration = source.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'SessionRuntime')
 const methods = ['activeEmbed', 'loadEmbed', 'attach', 'setActive', 'reloadLoadedPage', 'summary', 'taskRunning', 'getAutonomousTask',
-  'hasActiveRuntimeWork', 'hasPendingWork', 'loadedPagesIdle', 'canUnloadChatPages', 'unloadChatPages', 'activateAccount', 'detachAccountPage', 'releaseAccount',
+  'hasActiveRuntimeWork', 'pendingWorkReasons', 'hasPendingWork', 'loadedPagesIdle', 'canUnloadChatPages', 'unloadChatPages', 'activateAccount', 'detachAccountPage', 'releaseAccount',
   'restoreBackgroundTasks', 'cancelBackgroundAccountNotifications']
 const body = methods.map(name => declaration.members.find(node => node.name?.getText(source) === name).getText(source)).join('\n')
 const Runtime = new Script(ts.transpileModule(`class Runtime { ${body} }; Runtime`, {
@@ -76,8 +76,14 @@ test('restart checks detect pending work and unsafe pages without loading cold s
   assert.deepEqual(f.events, [])
   f.runtime.setActive(true)
   assert.equal(f.runtime.hasPendingWork(), false)
+  assert.deepEqual(f.runtime.pendingWorkReasons(), [])
+  f.runtime.focusSending = true
+  assert.equal(f.runtime.summary().taskRunning, false, 'transient focusSending does not light up the sidebar running dot')
+  assert.deepEqual(f.runtime.pendingWorkReasons(), ['正在发送消息或执行页面操作'])
+  f.runtime.focusSending = false
   f.runner.hasInFlightWork = () => true
   assert.equal(f.runtime.hasPendingWork(), true)
+  assert.deepEqual(f.runtime.pendingWorkReasons(), ['有命令、文件读取或终端输出正在进行'])
   f.entry.embed.canUnloadPage = async () => false
   assert.equal(await f.runtime.loadedPagesIdle(), false)
 })
