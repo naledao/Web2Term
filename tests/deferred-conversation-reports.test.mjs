@@ -1,0 +1,380 @@
+// User-run only: node --test tests/deferred-conversation-reports.test.mjs
+// Actual ChatGptEmbed deferral/replay methods with synthetic page, timers and handlers.
+// No Electron, real page, shell, app profile or network.
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { test } from 'node:test'
+import ts from 'typescript'
+
+const compile = source => ts.transpileModule(source, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+}).outputText
+
+function embedClass(globals = {}) {
+  const path = '../src/main/embed.ts'
+  const ast = ts.createSourceFile(path, readFileSync(new URL(path, import.meta.url), 'utf8'), ts.ScriptTarget.ES2022, true)
+  const declaration = ast.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'ChatGptEmbed')
+  const names = [
+    'DEFERRED_CONVERSATION_REPORT_TIMEOUT_MS',
+    'MAX_DEFERRED_CONVERSATION_REPORTS',
+    'isNewChatPath',
+    'releaseRejectedComputerRequest',
+    'clearPendingConversationReports',
+    'deferConversationReport',
+    'flushPendingConversationReports',
+    'handlePageReport',
+    'allowedPagePath',
+    'conversationIdAtPath',
+    'captureCurrentConversation',
+    'isDotPage',
+    'resetTaskPrompt'
+  ]
+  const body = names.map(name => {
+    const member = declaration.members.find(node => node.name?.getText(ast) === name)
+    assert.ok(member, `Missing member: ${name}`)
+    return member.getText(ast)
+  }).join('\n')
+  return new Function(...Object.keys(globals), compile(`class ChatGptEmbed { ${body} }`) + '\nreturn ChatGptEmbed')(...Object.values(globals))
+}
+
+const CONVERSATION_ID = '1' + 'A'.repeat(32)
+const NEW_CHAT_URL = 'https://aistudio.google.com/prompts/new_chat'
+const SAVED_CHAT_URL = `https://aistudio.google.com/prompts/${CONVERSATION_ID}`
+const LIBRARY_URL = 'https://aistudio.google.com/library'
+const settle = async () => { for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve)) }
+
+function createHarness(options = {}) {
+  let now = 1_000
+  const timers = new Map()
+  let nextTimerId = 1
+  const scripts = []
+  const events = {
+    projectNotes: [],
+    toolPrompts: [],
+    mail: [],
+    scheduled: [],
+    computer: [],
+    conversations: [],
+    completed: [],
+    interceptors: []
+  }
+  const Subject = embedClass({
+    INTERCEPTOR_LOG_TAG: '[cmd-terminal] ',
+    writeReplyDiagnostic: () => null,
+    writePromptDiagnostic() {},
+    cleanAiStudioConversationTitle: title => title,
+    isChatgptDotUrl: () => false,
+    Date: { now: () => now },
+    setTimeout(callback, delay) {
+      const handle = { id: nextTimerId++, callback, delay, cleared: false, unref() {} }
+      timers.set(handle.id, handle)
+      return handle
+    },
+    clearTimeout(handle) {
+      if (!handle) return
+      handle.cleared = true
+      timers.delete(handle.id)
+    }
+  })
+
+  let currentUrl = options.url ?? NEW_CHAT_URL
+  const contents = {
+    id: 6,
+    isDestroyed: () => false,
+    getURL: () => currentUrl,
+    getTitle: () => '系统操作指南',
+    executeJavaScript: async code => { scripts.push(code) }
+  }
+  const embed = Object.assign(new Subject(), {
+    platform: {
+      id: 'aistudio',
+      label: 'AI Studio',
+      homeUrl: NEW_CHAT_URL,
+      allowedOriginPattern: /^https:\/\/aistudio\.google\.com(\/|$)/i,
+      conversationIdFromPath: pathname => {
+        const match = /^(?:\/u\/\d+)?\/prompts\/([A-Za-z0-9_-]{33})\/?$/.exec(pathname)
+        return match ? match[1] : null
+      },
+      conversationUrl: id => `https://aistudio.google.com/prompts/${id}`,
+      ephemeralChat: { pathPattern: '^(?:/u/\\d+)?/prompts/new_chat/?$' },
+      page: {
+        computerUseRequests: true,
+        newChatPathPattern: '^(?:/u/\\d+)?/prompts/new_chat/?$'
+      }
+    },
+    interceptorOnDot: false,
+    ephemeralConversationId: null,
+    sampleEphemeralChat: options.sampleEphemeralChat ?? null,
+    computerUseRecognitionEnabled: true,
+    computerPageEpoch: 'epoch-1',
+    taskPromptGeneration: 0,
+    userSubmissions: new Set(['user:1']),
+    interceptor: { enabled: true, promptInjectionEnabled: true, pendingQuestion: null, taskStartedAt: 100, taskFinishedAt: null },
+    pendingConversationReports: null,
+    pendingConversationReportTimer: null,
+    lastCaptured: '',
+    liveContents: () => contents,
+    getInterceptorStatus: () => ({ ...embed.interceptor }),
+    installInterceptor: async () => {},
+    completeTask(error) {
+      embed.resetTaskPrompt()
+      if (error) embed.interceptor.taskError = error
+      if (embed.interceptor.taskStartedAt !== null && embed.interceptor.taskFinishedAt === null) {
+        embed.interceptor.taskFinishedAt = now
+      }
+      events.completed.push(error ?? '')
+      embed.handlers.onInterceptor(embed.getInterceptorStatus())
+    },
+    handlers: {
+      onProjectNotesRead: value => events.projectNotes.push(value),
+      onToolPromptRead: value => events.toolPrompts.push(value),
+      onMailNotification: value => events.mail.push(value),
+      onScheduledTask: value => events.scheduled.push(value),
+      onComputerRequest: value => {
+        events.computer.push(value)
+        return options.acceptComputer ?? true
+      },
+      onConversation: value => events.conversations.push(value),
+      onInterceptor: value => events.interceptors.push(value)
+    }
+  })
+
+  return {
+    embed,
+    events,
+    scripts,
+    timers,
+    setUrl(url) { currentUrl = url },
+    advance(ms) { now += ms },
+    fireTimers() {
+      for (const handle of [...timers.values()]) {
+        timers.delete(handle.id)
+        if (!handle.cleared) handle.callback()
+      }
+    },
+    report(payload) {
+      embed.handlePageReport('[cmd-terminal] ' + JSON.stringify(payload))
+    }
+  }
+}
+
+function basePayload(event, overrides = {}) {
+  return {
+    event,
+    messageId: 'turn-1',
+    rawJson: JSON.stringify({ type: 'read_project_notes', version: 'abc' }),
+    live: true,
+    taskPromptGeneration: 0,
+    computerPageEpoch: 'epoch-1',
+    sourceSubmissionId: 'user:1',
+    pagePath: '/prompts/new_chat',
+    ...overrides
+  }
+}
+
+test('defers early new-chat project-notes/tool/mail/scheduled reports and replays them once saved', () => {
+  const h = createHarness()
+  h.report(basePayload('project-notes-read'))
+  h.report(basePayload('tool-prompt-read', { messageId: 'turn-2', rawJson: JSON.stringify({ type: 'read_tool_prompt', tools: ['read_files'] }) }))
+  h.report(basePayload('mail-notification', { messageId: 'turn-3', rawJson: JSON.stringify({ type: 'send_email' }) }))
+  h.report(basePayload('scheduled-task', { messageId: 'turn-4', rawJson: JSON.stringify({ type: 'scheduled_task' }) }))
+  assert.equal(h.events.projectNotes.length, 0)
+  assert.equal(h.events.toolPrompts.length, 0)
+  assert.equal(h.events.mail.length, 0)
+  assert.equal(h.events.scheduled.length, 0)
+  assert.equal(h.timers.size, 1)
+
+  h.setUrl(SAVED_CHAT_URL + '?save')
+  h.embed.captureCurrentConversation()
+  assert.equal(h.events.conversations.length, 1)
+  assert.equal(h.events.projectNotes.length, 1)
+  assert.equal(h.events.projectNotes[0].conversationId, CONVERSATION_ID)
+  assert.equal(h.events.toolPrompts[0].conversationId, CONVERSATION_ID)
+  assert.equal(h.events.mail[0].conversationId, CONVERSATION_ID)
+  assert.equal(h.events.scheduled[0].conversationId, CONVERSATION_ID)
+  assert.equal(h.timers.size, 0)
+
+  h.embed.flushPendingConversationReports()
+  assert.equal(h.events.projectNotes.length, 1)
+})
+
+test('does not prematurely release a deferred computer-request and releases it if rejected or expired', () => {
+  const accepted = createHarness({ acceptComputer: true })
+  accepted.report(basePayload('computer-request', {
+    messageId: 'computer:1',
+    rawJson: JSON.stringify({ type: 'computer' }),
+    computerOutcome: 'candidate',
+    computerIssue: null
+  }))
+  assert.equal(accepted.scripts.length, 0)
+  accepted.setUrl(SAVED_CHAT_URL)
+  accepted.embed.captureCurrentConversation()
+  assert.equal(accepted.events.computer.length, 1)
+  assert.equal(accepted.events.computer[0].pagePath, `/prompts/${CONVERSATION_ID}`)
+  assert.equal(accepted.scripts.length, 0)
+
+  const rejected = createHarness({ acceptComputer: false })
+  rejected.report(basePayload('computer-request', {
+    messageId: 'computer:2',
+    rawJson: JSON.stringify({ type: 'computer' }),
+    computerOutcome: 'candidate',
+    computerIssue: null
+  }))
+  assert.equal(rejected.scripts.length, 0)
+  rejected.setUrl(SAVED_CHAT_URL)
+  rejected.embed.captureCurrentConversation()
+  assert.equal(rejected.events.computer.length, 1)
+  assert.equal(rejected.scripts.length, 1)
+  assert.match(rejected.scripts[0], /releaseRejectedComputer\("computer:2"\)/)
+
+  const expired = createHarness()
+  expired.report(basePayload('computer-request', {
+    messageId: 'computer:3',
+    rawJson: JSON.stringify({ type: 'computer' }),
+    computerOutcome: 'candidate',
+    computerIssue: null
+  }))
+  expired.advance(60_000)
+  expired.fireTimers()
+  assert.equal(expired.events.computer.length, 0)
+  assert.equal(expired.scripts.length, 1)
+  assert.match(expired.scripts[0], /releaseRejectedComputer\("computer:3"\)/)
+  assert.equal(expired.events.completed.length, 1)
+})
+
+test('drops deferred reports when leaving new chat, changing epoch/generation, or timing out', () => {
+  const left = createHarness()
+  left.report(basePayload('project-notes-read'))
+  left.setUrl(LIBRARY_URL)
+  left.embed.flushPendingConversationReports()
+  left.setUrl(SAVED_CHAT_URL)
+  left.embed.captureCurrentConversation()
+  assert.equal(left.events.projectNotes.length, 0)
+  assert.equal(left.timers.size, 0)
+
+  const rotated = createHarness()
+  rotated.report(basePayload('project-notes-read'))
+  rotated.embed.computerPageEpoch = 'epoch-2'
+  rotated.setUrl(SAVED_CHAT_URL)
+  rotated.embed.captureCurrentConversation()
+  assert.equal(rotated.events.projectNotes.length, 0)
+
+  const reset = createHarness()
+  reset.report(basePayload('project-notes-read'))
+  reset.embed.resetTaskPrompt()
+  reset.setUrl(SAVED_CHAT_URL)
+  reset.embed.captureCurrentConversation()
+  assert.equal(reset.events.projectNotes.length, 0)
+
+  const nonNewChat = createHarness({ url: LIBRARY_URL })
+  nonNewChat.report(basePayload('project-notes-read', { pagePath: '/library' }))
+  assert.equal(nonNewChat.timers.size, 0)
+  assert.equal(nonNewChat.events.projectNotes.length, 0)
+})
+
+test('replays when the URL switches from new_chat to a saved prompt while sampleEphemeralChat runs', async () => {
+  let h
+  h = createHarness({
+    sampleEphemeralChat: async () => {
+      h.setUrl(SAVED_CHAT_URL)
+    }
+  })
+  h.report(basePayload('project-notes-read'))
+  await settle()
+  assert.equal(h.events.projectNotes.length, 1)
+  assert.equal(h.events.projectNotes[0].conversationId, CONVERSATION_ID)
+})
+
+function loadSendPageFiles() {
+  const logs = []
+  const exports = {}
+  const source = readFileSync(new URL('../src/main/page-files.ts', import.meta.url), 'utf8')
+  const deps = {
+    electron: { BrowserWindow: { getFocusedWindow: () => null } },
+    'node:fs': {
+      mkdirSync() {},
+      appendFileSync(_path, line) { logs.push(JSON.parse(line.slice(line.indexOf('{')))) }
+    },
+    'node:os': { tmpdir: () => 'C:\\temp' },
+    'node:path': { join: (...parts) => parts.join('\\') },
+    '../shared/deepseek-question': { isQuestionChatHome: () => false, selectionQuestionConversation: () => null },
+    '../shared/platforms': { isEphemeralConversation: () => false, platformById: () => undefined }
+  }
+  new Function('exports', 'require', compile(source))(exports, name => {
+    assert.ok(Object.hasOwn(deps, name), `Unexpected dependency: ${name}`)
+    return deps[name]
+  })
+  return { sendPageFiles: exports.sendPageFiles, logs }
+}
+
+function pageFilesFixture({ initialUrl, afterBeginUrl, projectNotes, ownerCurrentAfterBegin = true }) {
+  let url = initialUrl
+  let ownerCurrent = true
+  const listeners = new Map()
+  const contents = {
+    isDestroyed: () => false,
+    getURL: () => url,
+    debugger: {
+      isAttached: () => false,
+      attach() {},
+      detach() {},
+      on(event, fn) { listeners.set(event, fn) },
+      removeListener(event) { listeners.delete(event) },
+      sendCommand: async method => {
+        if (method === 'Network.enable') {
+          if (afterBeginUrl) url = afterBeginUrl
+          ownerCurrent = ownerCurrentAfterBegin
+        }
+        return {}
+      }
+    },
+    executeJavaScript: async code => {
+      if (code.includes('beginProjectNotesSend') || code.includes('beginFileSend')) return 'ok'
+      if (code.includes('refreshFileInput')) return false
+      if (code.includes('releaseFileSend')) return true
+      return null
+    }
+  }
+  const attachments = [{ fileName: 'project-notes.md', mimeType: 'text/markdown', sizeBytes: 12 }]
+  return {
+    contents,
+    attachments,
+    isCurrent: () => ownerCurrent,
+    options: projectNotes ? { projectNotes: { path: `/prompts/${CONVERSATION_ID}`, epoch: 'epoch-1', generation: 0 }, caption: 'notes' } : {}
+  }
+}
+
+test('sendPageFiles keeps AI Studio uploads alive when ?save is removed mid-upload and rejects real changes', async () => {
+  const { sendPageFiles, logs } = loadSendPageFiles()
+  const controller = new AbortController()
+  const savedWithQuery = `${SAVED_CHAT_URL}?save`
+
+  const projectNoteOk = pageFilesFixture({ initialUrl: savedWithQuery, afterBeginUrl: SAVED_CHAT_URL, projectNotes: true })
+  assert.equal(await sendPageFiles(projectNoteOk.contents, 'aistudio', projectNoteOk.attachments, 'tok-1',
+    projectNoteOk.isCurrent, controller.signal, projectNoteOk.options), 'upload-failed')
+  assert.equal(logs.findLast(entry => entry.event === 'finish')?.reason, 'file-input-refresh-failed')
+
+  const normalSaveOk = pageFilesFixture({ initialUrl: savedWithQuery, afterBeginUrl: SAVED_CHAT_URL, projectNotes: false })
+  assert.equal(await sendPageFiles(normalSaveOk.contents, 'aistudio', normalSaveOk.attachments, 'tok-2',
+    normalSaveOk.isCurrent, controller.signal, normalSaveOk.options), 'upload-failed')
+  assert.equal(logs.findLast(entry => entry.event === 'finish')?.reason, 'file-input-refresh-failed')
+
+  const otherQuery = pageFilesFixture({ initialUrl: `${SAVED_CHAT_URL}?project=1`, afterBeginUrl: `${SAVED_CHAT_URL}?project=2`, projectNotes: false })
+  assert.equal(await sendPageFiles(otherQuery.contents, 'aistudio', otherQuery.attachments, 'tok-3',
+    otherQuery.isCurrent, controller.signal, otherQuery.options), 'cancelled')
+  const queryDiag = logs.findLast(entry => entry.event === 'finish')
+  assert.equal(queryDiag?.reason, 'context-changed')
+  assert.equal(queryDiag?.ownerCurrent, true)
+  assert.equal(queryDiag?.aborted, false)
+  assert.equal(queryDiag?.urlMatches, false)
+  assert.equal(queryDiag?.route, 'query-changed')
+  assert.equal(queryDiag?.sameOrigin, true)
+
+  const otherPath = pageFilesFixture({ initialUrl: savedWithQuery, afterBeginUrl: LIBRARY_URL, projectNotes: true })
+  assert.equal(await sendPageFiles(otherPath.contents, 'aistudio', otherPath.attachments, 'tok-4',
+    otherPath.isCurrent, controller.signal, otherPath.options), 'cancelled')
+  const pathDiag = logs.findLast(entry => entry.event === 'finish')
+  assert.equal(pathDiag?.route, 'changed')
+  assert.equal(pathDiag?.urlMatches, false)
+  assert.equal('url' in pathDiag, false)
+})
