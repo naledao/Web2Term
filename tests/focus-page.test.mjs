@@ -1894,3 +1894,65 @@ test('prepareFocusCancelDialog and finishFocusCancelDialog handle dismiss and co
     }
   }
 })
+
+test('AI Studio new chat clicks the sidebar Playground entry and preserves /u/<n>/ fallback', () => {
+  const newChatExports = {}
+  new Script(ts.transpileModule(readFileSync(new URL('../src/main/aistudio-new-chat.ts', import.meta.url), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+  }).outputText).runInNewContext({ exports: newChatExports, URL })
+  const { aiStudioHomeUrlFor, aiStudioPlaygroundClickSource } = newChatExports
+  const defaultHome = 'https://aistudio.google.com/prompts/new_chat'
+  assert.equal(aiStudioHomeUrlFor('https://aistudio.google.com/u/1/library', defaultHome), 'https://aistudio.google.com/u/1/prompts/new_chat')
+  assert.equal(aiStudioHomeUrlFor('https://aistudio.google.com/prompts/new_chat', defaultHome), defaultHome)
+  assert.equal(aiStudioHomeUrlFor('https://accounts.google.com/u/1/signin', defaultHome), defaultHome)
+
+  const makeEl = ({ href = null, text = '', ariaLabel = null, visible = true, excluded = false, clicked } = {}) => ({
+    isConnected: true, disabled: false, textContent: text,
+    getAttribute: key => key === 'href' ? href : key === 'aria-label' ? ariaLabel : null,
+    getClientRects: () => visible ? [{}] : [],
+    closest: selector => excluded && selector.includes('ms-chat-turn') ? {} : null,
+    click() { clicked.push(this) }
+  })
+  const run = ({ sidebarAnchors = [], sidebarButtons = [], docAnchors = [], docButtons = [] }) => {
+    const clicked = []
+    const sidebar = {
+      querySelectorAll: selector => selector === 'a[href]' ? sidebarAnchors : sidebarButtons
+    }
+    const document = {
+      querySelectorAll(selector) {
+        if (selector.includes('ms-navbar')) return [sidebar]
+        if (selector === 'a[href]') return docAnchors
+        return docButtons
+      }
+    }
+    const result = new Script(aiStudioPlaygroundClickSource()).runInContext(createContext({
+      document, URL, location: { href: 'https://aistudio.google.com/u/1/library', origin: 'https://aistudio.google.com' },
+      getComputedStyle: () => ({ visibility: 'visible', display: 'flex' })
+    }))
+    return { result, clicked }
+  }
+
+  // Tier 1: sidebar Playground link with /u/1/prompts/new_chat wins over excluded chat links and other new_chat links.
+  const clicks = []
+  const link = makeEl({ href: '/u/1/prompts/new_chat', text: 'Playground', clicked: clicks })
+  const chatLink = makeEl({ href: '/u/1/prompts/new_chat', text: 'Playground', excluded: true, clicked: clicks })
+  const other = makeEl({ href: '/u/1/prompts/new_chat', text: 'Other', clicked: clicks })
+  assert.equal(run({ sidebarAnchors: [link, chatLink, other], docAnchors: [link, chatLink, other] }).result.clicked, true)
+  assert.deepEqual(clicks, [link])
+
+  // Tier 2: unique sidebar /prompts/new_chat link still matches when label is localized.
+  const localizedClicks = []
+  const localizedLink = makeEl({ href: '/u/1/prompts/new_chat', text: '演练场', clicked: localizedClicks })
+  assert.equal(run({ sidebarAnchors: [localizedLink] }).result.clicked, true)
+  assert.deepEqual(localizedClicks, [localizedLink])
+
+  // Tier 3: sidebar button labeled Playground works without href.
+  const btnClicks = []
+  const btn = makeEl({ ariaLabel: 'Playground', text: '', clicked: btnClicks })
+  assert.equal(run({ sidebarButtons: [btn] }).result.clicked, true)
+  assert.deepEqual(btnClicks, [btn])
+
+  // Missing or excluded-only controls return clicked: false so embed falls back to loadURL.
+  assert.equal(run({ docAnchors: [chatLink] }).result.clicked, false)
+  assert.equal(run({}).result.clicked, false)
+})

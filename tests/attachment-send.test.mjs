@@ -319,6 +319,46 @@ test('AI Studio reports the upload approval dialog and rejects types outside the
   assert.equal(app.controller.beginFileSend('unsupported', [{ fileName: 'example.exe', mimeType: 'application/octet-stream', sizeBytes: 100 }]), 'unsupported-file-type')
 })
 
+test('AI Studio auto-clicks Acknowledge on copyright notice once and never clicks Drive auth dialogs', () => {
+  const app = studioFixture()
+  const cancel = element('button', {}, 'Cancel')
+  const acknowledge = element('button', {}, 'Acknowledge')
+  const dialog = element('ms-copyright-acknowledgement-dialog', {}, [cancel, acknowledge])
+  acknowledge.onClick = () => { app.body.replaceChildren(app.root) }
+  app.body.replaceChildren(dialog, app.root)
+  assert.equal(app.status().status, 'uploading')
+  assert.equal(acknowledge.clicks, 1)
+  assert.equal(cancel.clicks, 0)
+  assert.equal(app.status().status, 'uploading')
+
+  // A dialog that remains open after clicking Acknowledge times out safely without re-clicking.
+  const stuckAck = element('button', {}, 'Acknowledge')
+  const stuckDialog = element('ms-copyright-acknowledgement-dialog', {}, [element('button', {}, 'Cancel'), stuckAck])
+  app.body.replaceChildren(stuckDialog, app.root)
+  assert.equal(app.status().status, 'uploading')
+  assert.equal(stuckAck.clicks, 1)
+  app.advanceTime(2500)
+  assert.equal(app.status().status, 'attachment-approval-required')
+  assert.equal(stuckAck.clicks, 1)
+
+  // beginFileSend reports attachment-approval-pending once while Acknowledge closes the dialog.
+  app.controller.releaseFileSend(token)
+  const retryAck = element('button', {}, 'Acknowledge')
+  const retryDialog = element('ms-copyright-acknowledgement-dialog', {}, [retryAck])
+  retryAck.onClick = () => { app.body.replaceChildren(app.root) }
+  app.body.replaceChildren(retryDialog, app.root)
+  assert.equal(app.controller.beginFileSend('retry-after-ack', studioFiles), 'attachment-approval-pending')
+  assert.equal(retryAck.clicks, 1)
+  assert.equal(app.controller.beginFileSend('retry-after-ack', studioFiles), 'ok')
+  app.controller.releaseFileSend('retry-after-ack')
+
+  // Google Drive auth dialogs must never be auto-clicked.
+  const authButton = element('button', {}, 'Acknowledge')
+  app.body.replaceChildren(element('ms-auth-request-dialog', {}, [authButton]), app.root)
+  assert.equal(app.controller.beginFileSend('auth-blocked', studioFiles), 'attachment-approval-required')
+  assert.equal(authButton.clicks, 0)
+})
+
 test('Markdown and its question are acknowledged only when both appear in the same user turn', () => {
   for (const includeCaption of [true, false]) {
     const app = fixture([{ fileName: 'deepseek-context.md', mimeType: 'text/markdown', sizeBytes: 100 }])

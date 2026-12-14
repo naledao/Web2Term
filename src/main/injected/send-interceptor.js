@@ -2923,6 +2923,7 @@
     const firstSend = focusModelCache &&
       (focusModelCache.path === rules.newChatPath ||
         ((rules.kind === 'gemini' || rules.kind === 'aistudio') && focusModelCache.path === rules.newChatPath + '/') ||
+        (rules.kind === 'aistudio' && /^(?:\/u\/\d+)?\/prompts\/new_chat\/?$/.test(focusModelCache.path)) ||
         (rules.kind === 'claude' && focusModelCache.path === '/') ||
         focusModelCache.firstSendGeneration === state.taskPromptGeneration) && sending &&
       new RegExp(rules.conversationPathPattern).test(location.pathname)
@@ -7579,8 +7580,39 @@
     const text = snapshot.draftText ?? snapshot.text
     return /[^\s]+\.[a-z0-9]{1,10}(?:\s|$)/i.test(text) || /\S{12,}(?:…+|\.{3,})(?:\s|$)/.test(text)
   }
-  const fileApprovalRequired = () => !!PAGE.fileApprovalDialogSelector &&
-    [...document.querySelectorAll(PAGE.fileApprovalDialogSelector)].some(isVisibleElement)
+  const acknowledgedCopyrightDialogs = new WeakMap()
+  const copyrightAcknowledgeLabels = ['acknowledge', '确认', '確認', '知道了', '知悉']
+  const findCopyrightAcknowledgeButton = dialog => {
+    const matches = [...(dialog?.querySelectorAll('button, [role="button"]') || [])].filter(button => {
+      if (!isVisibleElement(button) || controlDisabled(button)) return false
+      const label = collapse(button.textContent).toLowerCase()
+      return copyrightAcknowledgeLabels.includes(label)
+    })
+    return matches.length === 1 ? matches[0] : null
+  }
+  const fileApprovalState = () => {
+    if (!PAGE.fileApprovalDialogSelector) return 'clear'
+    const dialogs = [...document.querySelectorAll(PAGE.fileApprovalDialogSelector)].filter(isVisibleElement)
+    if (!dialogs.length) return 'clear'
+    // Never auto-click account/Drive authorization dialogs; only handle the one-time copyright notice.
+    if (dialogs.some(dialog => (dialog.tagName || dialog.localName || '').toLowerCase() !== 'ms-copyright-acknowledgement-dialog')) {
+      return 'required'
+    }
+    let pending = false
+    for (const dialog of dialogs) {
+      const clickedAt = acknowledgedCopyrightDialogs.get(dialog)
+      if (clickedAt !== undefined) {
+        if (Date.now() - clickedAt < 2000) { pending = true; continue }
+        return 'required'
+      }
+      const button = findCopyrightAcknowledgeButton(dialog)
+      if (!button) return 'required'
+      acknowledgedCopyrightDialogs.set(dialog, Date.now())
+      button.click()
+      pending = true
+    }
+    return pending ? 'pending' : 'clear'
+  }
   // ChatGPT exposes separate media/image inputs alongside a general attachment
   // input. A picture matches all three; prefer the unique unrestricted input.
   const chooseAttachmentInput = (files, nearbyInputs, allInputs) => {
@@ -7788,7 +7820,11 @@
     if (scope && (scope.generation !== state.taskPromptGeneration || scope.path !== location.pathname)) return { status: 'busy' }
     if (fileSend.computer && (fileSend.computer.generation !== state.taskPromptGeneration || fileSend.computer.path !== location.pathname || !state.computerUseEnabled)) return { status: 'busy' }
     if (fileSend.focus && fileSend.focus.generation !== state.taskPromptGeneration) return { status: 'busy' }
-    if (!fileSend.submitted && fileApprovalRequired()) return { status: 'attachment-approval-required' }
+    if (!fileSend.submitted) {
+      const approval = fileApprovalState()
+      if (approval === 'required') return { status: 'attachment-approval-required' }
+      if (approval === 'pending') return { status: 'uploading' }
+    }
     const composer = getComposer()
     if (!composer) return { status: 'no-composer' }
     const snapshot = attachmentSnapshot()
@@ -7939,7 +7975,9 @@
     },
     beginFileSend(token, files) {
       if (!files.length) return 'no-files'
-      if (fileApprovalRequired()) return 'attachment-approval-required'
+      const approval = fileApprovalState()
+      if (approval === 'required') return 'attachment-approval-required'
+      if (approval === 'pending') return 'attachment-approval-pending'
       const composer = getComposer()
       if (!composer) return 'no-composer'
       if (fileSend?.token === token && !fileSend.submitted && composerMatches(composer, '')) {
@@ -9125,14 +9163,31 @@
         }
         return nativeInput(target, { validate: () => getTarget() === target })
       }
+      const aiStudioCloseButton = menu => {
+        for (const selector of [
+          rules.closeMenuSelector,
+          'button[data-test-close-button]',
+          'button[aria-label="Close"], button[aria-label="Close panel"], button[aria-label="Close dialog"], button[aria-label="关闭"], button[aria-label="关闭面板"]'
+        ]) {
+          const button = selector && focusAiStudioControl(selector, menu)
+          if (button) return button
+        }
+        return null
+      }
       const dismissAiStudioMenu = async () => {
         const menu = openedAiStudioMenu
         if (!menu || focusAiStudioModelMenu() !== menu) return true
         if (aiStudioMenuCloseRequested) return false
         aiStudioMenuCloseRequested = true
         const dismissed = () => focusAiStudioModelMenu() !== menu
-        const clicked = await clickAiStudioControl(() => dismissed() ? null : focusAiStudioControl(rules.closeMenuSelector, menu), true)
-        return dismissed() || (clicked && await waitFor(dismissed))
+        const clicked = await clickAiStudioControl(() => dismissed() ? null : aiStudioCloseButton(menu), true)
+        if (dismissed() || (clicked && await waitFor(dismissed, 600))) return true
+        if (operation.click?.reason === 'native-click-window-unfocused' || !operation.current() || dismissed()) {
+          return dismissed()
+        }
+        // Fall back to Escape if the close button selector changed, was occluded, or did not dismiss the dialog.
+        const escaped = await nativeInput(menu, { dismiss: true, validate: () => focusAiStudioModelMenu() === menu })
+        return dismissed() || (escaped && await waitFor(dismissed, 600))
       }
       const dismissAiStudioEffort = async () => {
         if (!openedEffortHere) return true
@@ -9282,10 +9337,13 @@
               focusAiStudioToolState()
               return ['ok', 'selection-confirmed']
             }
-            if (!await dismissAiStudioMenu() || !await waitFor(() => !!focusModelPickerParts())) {
-              return fail('unknown', 'menu-close-unconfirmed', 'confirm', 'root-menu', 'menu-close-unconfirmed')
+            if (!await dismissAiStudioMenu()) {
+              return fail('unknown', 'menu-close-unconfirmed', 'confirm', 'root-menu', clickDetail(operation.click, 'menu-close-unconfirmed'))
             }
             openedAiStudioMenu = null
+            if (!await waitFor(() => !!focusModelPickerParts())) {
+              return fail('unknown', 'menu-close-unconfirmed', 'confirm', 'root-menu', 'control-missing')
+            }
             focusModelSettingsOf()
             return effortRead
           }

@@ -100,6 +100,7 @@ export const IpcChannels = {
   focusChatSend: 'focus-chat:send',
   focusChatQueueResolve: 'focus-chat:queue-resolve',
   focusChatStopGeneration: 'focus-chat:stop-generation',
+  focusChatNewChat: 'focus-chat:new-chat',
   focusChatCancelDialog: 'focus-chat:cancel-dialog',
   focusChatRetrySend: 'focus-chat:retry-send',
   focusChatEdit: 'focus-chat:edit',
@@ -2672,6 +2673,7 @@ export interface AppApi {
   /** A still picture of the chat page, taken as a dialog hides it. */
   onEmbedSnapshot(listener: (dataUrl: string) => void): () => void
   sendEmbedCommand(command: EmbedCommand): Promise<EmbedActionResult>
+  startFocusNewChat(): Promise<EmbedActionResult>
   navigateEmbed(url: string): Promise<EmbedActionResult>
   /** Current embed snapshot; call once on mount to cover events fired before subscribing. */
   getEmbedState(): Promise<EmbedState>

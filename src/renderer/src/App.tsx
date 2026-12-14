@@ -822,7 +822,9 @@ export default function App({ sessionId, windowVisible, sessionKind, project, po
   const runEmbedCommand = useCallback((command: EmbedCommand, operation = embedOperations[command]) =>
     pageAction(operation, () => window.api.sendEmbedCommand(command), command), [pageAction])
   const openPlatformHome = useCallback((operation = '回到首页') => runEmbedCommand('home', operation), [runEmbedCommand])
-  const startFocusConversation = useCallback(() => { void openPlatformHome('新建对话') }, [openPlatformHome])
+  const startFocusConversation = useCallback(() => {
+    void pageAction('新建对话', () => window.api.startFocusNewChat(), 'home')
+  }, [pageAction])
   const backBlock = embed.canGoBack ? operationBlock(runtimeBlocks, '后退') : null
   const forwardBlock = embed.canGoForward ? operationBlock(runtimeBlocks, '前进') : null
   const reloadBlock = embed.isLoading ? null : operationBlock(runtimeBlocks, '刷新页面')
