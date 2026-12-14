@@ -190,28 +190,29 @@ test('recovery metadata is validated and malformed checkpoints cannot silently r
 // Extract actual runtime methods so recovery send/ack ordering is checked without Electron.
 const source = ts.createSourceFile('runtime.ts', readFileSync(new URL('../src/main/session-runtime.ts', import.meta.url), 'utf8'), ts.ScriptTarget.ES2022, true)
 const declaration = source.statements.find(n => ts.isClassDeclaration(n) && n.name?.text === 'SessionRuntime')
-const methods = ['resumeAutonomousTask', 'resumeAutonomousTaskNow', 'embedHandlers', 'refreshRemoteRipgrep'].map(name => declaration.members.find(n => n.name?.getText(source) === name).getText(source)).join('\n')
+const methods = ['resumeAutonomousTask', 'resumeAutonomousTaskNow', 'embedHandlers', 'reviewOwner', 'refreshRemoteRipgrep', 'enqueueUserTask', 'withFocusSending'].map(name => declaration.members.find(n => n.name?.getText(source) === name).getText(source)).join('\n')
 const Runtime = new Script(ts.transpileModule(`class Runtime { ${methods} }; Runtime`, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS }
 }).outputText).runInNewContext({ structuredClone, process: { platform: 'win32', arch: 'x64' }, setTimeout,
-  console: { warn() {} }, computerRecoveryMessage: recovery.computerRecoveryMessage, recoverySendBlockedMessage: recovery.recoverySendBlockedMessage,
+  cleanFocusUserText: text => text, console, computerRecoveryMessage: recovery.computerRecoveryMessage, recoverySendBlockedMessage: recovery.recoverySendBlockedMessage,
   computerUseSendBlock: () => null, supportsFocusView: () => false, supportsComputerUsePlatform: id => ['deepseek', 'aistudio'].includes(id),
   isEphemeralConversation: (platform, id) => !!platform.ephemeralChat && /^[0-9a-f-]{36}$/.test(id) })
 function runtime(f, send, status = { enabled: true, promptInjectionEnabled: true, pendingQuestion: null }) {
   const owner = f.lease(); f.coordinator.stop('deepseek', 'interrupted')
   const capability = { available: true, scopeSupported: true, computerUseEnabled: true, context: { sessionId: 'session-a', platformId: 'deepseek' } }
   const forced = []
-  const embed = { getComputerUsePageEpoch: () => 'document-a', getInterceptorStatus: () => ({ ...status }),
+  const embed = { getState: () => ({ conversationId: 'chat-a' }), getComputerUsePageEpoch: () => 'document-a', getInterceptorStatus: () => ({ ...status }),
     setInterceptorEnabled: enabled => { status.enabled = enabled }, cancelQuestion: async () => { status.pendingQuestion = null },
     userSendBlockReason: async () => 'text-draft',
     sendUserTask: (text, force) => { forced.push(force); return send(text, subject) } }
   const subject = Object.assign(new Runtime(), { id: 'session-a', active: true, activePlatformId: 'deepseek', embed,
-    lastSubmissions: new Map(),
+    accountScope: () => null, lastSubmissions: new Map(),
     options: { store: f.store, localMachineId: 'machine-a' }, taskCoordinator: f.coordinator, taskProgression: { wake: async () => {} },
-    embeds: new Map([['deepseek', { conversationId: 'chat-a', embed }]]),
+    embeds: new Map([['deepseek', { platform: { id: 'deepseek' }, conversationId: 'chat-a', embed }]]),
     ownsFocus: request => request.sessionId === 'session-a' && request.platformId === 'deepseek' && request.conversationId === 'chat-a',
     getComputerUseCapability: () => capability, getAutonomousTask: () => f.coordinator.context('deepseek', 'chat-a'),
     stopAutonomousTask: (platform, status) => f.coordinator.stop(platform, status),
+    queueSend(request) { return { completion: request.execute(request.signal ?? new AbortController().signal, { owner: request.owner }) } },
     runner: { hasInFlightWork: () => false, getAutomation: () => ({ paused: false }), getTerminalState: () => ({ cwd: 'C:\\work' }) },
     backgroundTaskResults: { isSending: false }, focusChat: { begin: () => 'turn-resume' }, environment: {}, taskRecoverySend: null,
     setPromptInjectionEnabled: enabled => { status.promptInjectionEnabled = enabled }, setPaused: paused => { subject.runner.getAutomation = () => ({ paused }) } })
@@ -226,7 +227,7 @@ test('native confirmed sends alone create the resumed generation; another explic
   assert.match(await subject.resumeAutonomousTask(owner), /确认/); assert.equal(sends, 2, 'the user chose to continue again')
   assert.deepEqual(forced, [true, true], 'every resume asks the page to clear its own blockers')
   const pending = subject.taskRecoverySend
-  subject.embedHandlers({ id: 'deepseek' }).onUserStarted(pending.text, [], undefined, { id: 'user:resume:late', kind: 'goal' })
+  subject.embedHandlers(subject.embeds.get('deepseek')).onUserStarted(pending.text, [], undefined, { id: 'user:resume:late', kind: 'goal' })
   const next = f.coordinator.current('deepseek')
   assert.equal(next.generation, 2); assert.equal(next.originalRequest, f.first.originalRequest)
   assert.equal(next.recovery.requiresObservation, true); assert.equal(f.executions.length, 0)
@@ -297,7 +298,7 @@ test('late recovery acknowledgement after a replacement cannot create or fail th
   const f = fixture(t), { subject, owner } = runtime(f, async () => 'stuck')
   await subject.resumeAutonomousTask(owner); const pending = subject.taskRecoverySend
   const next = f.submit()
-  subject.embedHandlers({ id: 'deepseek' }).onUserStarted(pending.text, [], undefined, { id: 'user:resume:obsolete', kind: 'goal' })
+  subject.embedHandlers(subject.embeds.get('deepseek')).onUserStarted(pending.text, [], undefined, { id: 'user:resume:obsolete', kind: 'goal' })
   assert.equal(f.coordinator.current('deepseek').id, next.id)
   assert.equal(f.store.autonomousTaskGeneration('session-a'), 2); assert.equal(subject.taskRecoverySend, null)
 })
@@ -305,8 +306,9 @@ test('late recovery acknowledgement after a replacement cannot create or fail th
 test('unexpected native user-send replies and thrown submission calls are uncertain', async () => {
   const ast = ts.createSourceFile('embed.ts', readFileSync(new URL('../src/main/embed.ts', import.meta.url), 'utf8'), ts.ScriptTarget.ES2022, true)
   const cls = ast.statements.find(n => ts.isClassDeclaration(n) && n.name?.text === 'ChatGptEmbed')
-  const method = cls.members.find(n => n.name?.getText(ast) === 'sendUserTask').getText(ast)
-  const Embed = new Script(ts.transpileModule(`class Embed { ${method} }; Embed`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText).runInNewContext({ URL })
+  const method = ['sendUserTask', 'runUserSendScript', 'USER_SEND_RPC_TIMEOUT_MS'].map(name =>
+    cls.members.find(n => n.name?.getText(ast) === name).getText(ast)).join('\n')
+  const Embed = new Script(ts.transpileModule(`class ChatGptEmbed { ${method} }; ChatGptEmbed`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText).runInNewContext({ URL, setTimeout, clearTimeout })
   let response = undefined
   const subject = Object.assign(new Embed(), { platform: { homeUrl: 'https://chat.deepseek.com/' },
     liveContents: () => ({ getURL: () => 'https://chat.deepseek.com/a/chat/s/chat-a', executeJavaScript: async () => {

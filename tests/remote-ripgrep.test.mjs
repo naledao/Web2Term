@@ -113,7 +113,7 @@ test('installation instructions identify the remote, forbid local installation a
 const path = '../src/main/session-runtime.ts'
 const ast = ts.createSourceFile(path, readFileSync(new URL(path, import.meta.url), 'utf8'), ts.ScriptTarget.ES2022, true)
 const cls = ast.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'SessionRuntime')
-const names = ['syncRemoteRipgrep', 'getRemoteRipgrepState', 'dismissRemoteRipgrep', 'requestRemoteRipgrepInstall', 'refreshRemoteRipgrep']
+const names = ['syncRemoteRipgrep', 'getRemoteRipgrepState', 'dismissRemoteRipgrep', 'requestRemoteRipgrepInstall', 'refreshRemoteRipgrep', 'enqueueUserTask', 'withFocusSending']
 const body = names.map(name => cls.members.find(node => node.name?.getText(ast) === name).getText(ast)).join('\n')
 const Runtime = new Script(compile(`class Runtime { ${body} }; Runtime`)).runInNewContext({ ...shared, AbortController })
 function runtimeFixture() {
@@ -121,6 +121,7 @@ function runtimeFixture() {
   const sshState = { status: 'connected', hostId: target.hostId, name: target.name, target: target.target }
   Object.assign(runtime, {
     id: 'session-a', disposed: false, active: true, activePlatformId: 'deepseek', remoteRipgrep: setup,
+    queueSend(request) { return { completion: request.execute(request.signal, { owner: request.owner }) } },
     ssh: { connectionKey: connection, getState: () => sshState }, remoteShell: { alive: true },
     runner: { hasInFlightWork: () => false }, taskRunning: () => false,
     embed: { getState: () => ({ conversationId: 'conversation-a' }),
@@ -128,6 +129,7 @@ function runtimeFixture() {
       sendScopedUserTask: async text => { sends.push(text); return 'ok' } },
     environment: { osCaption: 'Linux', architecture: 'x86_64' }, options: {}
   })
+  runtime.embeds = new Map([['deepseek', { embed: runtime.embed }]])
   const state = runtime.getRemoteRipgrepState()
   setup.update(state.connectionId, 'missing')
   const request = { sessionId: runtime.id, platformId: runtime.activePlatformId, conversationId: 'conversation-a', connectionId: state.connectionId }
@@ -230,8 +232,9 @@ test('the embed forwards connection cancellation to the pending page send', asyn
   const embedPath = '../src/main/embed.ts'
   const embedAst = ts.createSourceFile(embedPath, readFileSync(new URL(embedPath, import.meta.url), 'utf8'), ts.ScriptTarget.ES2022, true)
   const embedClass = embedAst.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'ChatGptEmbed')
-  const method = embedClass.members.find(node => node.name?.getText(embedAst) === 'sendScopedUserTask').getText(embedAst)
-  const Embed = new Script(compile(`class Embed { ${method} }; Embed`)).runInNewContext({ randomUUID, URL })
+  const method = ['sendScopedUserTask', 'conversationIdAtPath', 'runUserSendScript', 'USER_SEND_RPC_TIMEOUT_MS'].map(name =>
+    embedClass.members.find(node => node.name?.getText(embedAst) === name).getText(embedAst)).join('\n')
+  const Embed = new Script(compile(`class ChatGptEmbed { ${method} }; ChatGptEmbed`)).runInNewContext({ randomUUID, URL, setTimeout, clearTimeout })
   const scripts = [], controller = new AbortController()
   let finish
   const contents = { isDestroyed: () => false, getURL: () => 'https://chat.example.invalid/chat-a', executeJavaScript(script) {
