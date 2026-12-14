@@ -260,10 +260,9 @@ W2T_DOT_BACKGROUND_OK
 \<Objs Version="1.1.0.1" xmlns="[${url}](${url})">\<Obj S="progress" RefId="0">\<TN RefId="0">\<T>System.Management.Automation.PSCustomObject\</T>\<T>System.Object\</T>\</TN>\<MS>\<I64 N="SourceId">1\</I64>\<PR N="Record">\<AV>Preparing modules for first use.\</AV>\<AI>0\</AI>\<Nil />\<PI>-1\</PI>\<PC>-1\</PC>\<T>Completed\</T>\<SR>-1\</SR>\<SD> \</SD>\</PR>\</MS>\</Obj>\</Objs>`
   let composer = { text: payload }, sent = 0, confirmed = 0, resume
   const rows = []
-  const observe = new Script(`${dotPageSource(ts.SyntaxKind.FunctionDeclaration, 'dotResultTextMismatchAt')}
-${dotPageSource(ts.SyntaxKind.FunctionDeclaration, 'dotResultDraftMatches')}
-${dotPageSource(ts.SyntaxKind.FunctionDeclaration, 'dotSendRowMatches')}
-${dotPageSource(ts.SyntaxKind.FunctionDeclaration, 'observeDotSend')}\nobserveDotSend`).runInNewContext({
+  const observe = new Script(`${['dotResultTextMismatchAt', 'dotResultDraftMatches', 'dotIsTableSeparatorForHeader',
+    'dotNormalizeTableSeparators', 'dotNormalizeStrongMarkdown', 'dotRenderedMarkdownCandidates', 'dotSendRowMatches', 'observeDotSend']
+    .map(name => dotPageSource(ts.SyntaxKind.FunctionDeclaration, name)).join('\n')}\nobserveDotSend`).runInNewContext({
     dotSend: null, dotUnconfirmedSend: null, dotTyping: () => false, dotThread: () => true, dotUserRows: () => rows, messageIdOf: row => row.id,
     dotDocumentScope: () => ({}), dotDocumentCurrent: () => true, SEND_TIMEOUT_MS: 8000, SEND_CONFIRM_POLL_MS: 100,
     getComposer: () => composer, composerMatches: (element, text) => element.text === text,
@@ -318,7 +317,9 @@ test('Dot confirms a formatted computer result only in a new, settled user row f
   const rows = [row('older-result', rendered)]
   let resume, dispatched = 0, confirmed = ''
   const source = ['dotResultTextMismatchAt', 'dotResultDraftMatches', 'dotComputerResultReceipt', 'dotComputerResultVisible',
-    'dotComputerComposerCleared', 'dotSendRowMatches', 'observeDotSend'].map(name => dotPageSource(ts.SyntaxKind.FunctionDeclaration, name)).join('\n')
+    'dotComputerComposerCleared', 'dotIsTableSeparatorForHeader', 'dotNormalizeTableSeparators',
+    'dotNormalizeStrongMarkdown', 'dotRenderedMarkdownCandidates', 'dotSendRowMatches', 'observeDotSend']
+    .map(name => dotPageSource(ts.SyntaxKind.FunctionDeclaration, name)).join('\n')
   const observe = new Script(`${source}\nobserveDotSend`).runInNewContext({
     dotSend: null, dotUnconfirmedSend: null, dotTyping: () => false, dotThread: () => true, dotUserRows: () => rows, messageIdOf: entry => entry.id,
     dotDocumentScope: () => ({}), dotDocumentCurrent: () => true, SEND_TIMEOUT_MS: 8000, SEND_CONFIRM_POLL_MS: 100,
@@ -372,10 +373,9 @@ test('Dot preserves a user-edited result draft even when normalized text still m
   const composer = { text: payload }
   const operation = {}, events = []
   let resume
-  const observe = new Script(`${dotPageSource(ts.SyntaxKind.FunctionDeclaration, 'dotResultTextMismatchAt')}
-${dotPageSource(ts.SyntaxKind.FunctionDeclaration, 'dotResultDraftMatches')}
-${dotPageSource(ts.SyntaxKind.FunctionDeclaration, 'dotSendRowMatches')}
-${dotPageSource(ts.SyntaxKind.FunctionDeclaration, 'observeDotSend')}\nobserveDotSend`).runInNewContext({
+  const observe = new Script(`${['dotResultTextMismatchAt', 'dotResultDraftMatches', 'dotIsTableSeparatorForHeader',
+    'dotNormalizeTableSeparators', 'dotNormalizeStrongMarkdown', 'dotRenderedMarkdownCandidates', 'dotSendRowMatches', 'observeDotSend']
+    .map(name => dotPageSource(ts.SyntaxKind.FunctionDeclaration, name)).join('\n')}\nobserveDotSend`).runInNewContext({
     dotSend: null, dotUnconfirmedSend: null, dotTyping: () => false, dotThread: () => true, dotUserRows: () => [],
     messageIdOf: row => row?.id, dotDocumentScope: () => operation,
     dotDocumentCurrent: () => true, SEND_TIMEOUT_MS: 8000, SEND_CONFIRM_POLL_MS: 100,

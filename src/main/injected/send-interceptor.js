@@ -4735,6 +4735,50 @@
     return readComposer(composer).replace(/[\s\u200b\u2060]/g, '') === ''
   }
 
+  function dotIsTableSeparatorForHeader(prevLine, line) {
+    if (!prevLine || !prevLine.trim()) return false
+    if (!/^[ \t]*-{2,}(?:[ \t]+-{2,})*[ \t]*$/.test(line)) return false
+    const spans = [...line.matchAll(/-+/g)].map(match => ({ start: match.index, end: match.index + match[0].length }))
+    if (!spans.length) return false
+    let covered = 0
+    for (const span of spans) {
+      if (!prevLine.slice(span.start, span.end).trim()) return false
+      if (prevLine.slice(covered, span.start).trim()) return false
+      covered = span.end
+    }
+    return !prevLine.slice(covered).trim()
+  }
+
+  function dotNormalizeTableSeparators(text) {
+    const lines = String(text || '').split('\n')
+    let replaced = 0
+    for (let i = 1; i < lines.length; i++) {
+      if (lines[i] !== '---' && dotIsTableSeparatorForHeader(lines[i - 1], lines[i])) {
+        lines[i] = '---'
+        replaced++
+      }
+    }
+    return { text: lines.join('\n'), replaced }
+  }
+
+  function dotNormalizeStrongMarkdown(text) {
+    return String(text || '').replace(/(^|[^A-Za-z0-9_])__([^\s_](?:[^\n]*?[^\s_])?)__(?=$|[^A-Za-z0-9_])/g, '$1**$2**')
+  }
+
+  function dotRenderedMarkdownCandidates(body, payload) {
+    const candidates = []
+    const hrCount = typeof body?.querySelectorAll === 'function' ? body.querySelectorAll('hr').length : 0
+    const hrNormalized = hrCount > 0 ? dotNormalizeTableSeparators(payload) : null
+    if (hrNormalized && hrNormalized.replaced > 0 && hrCount >= hrNormalized.replaced) {
+      candidates.push(hrNormalized.text)
+      const both = dotNormalizeStrongMarkdown(hrNormalized.text)
+      if (both !== hrNormalized.text) candidates.push(both)
+    }
+    const strong = dotNormalizeStrongMarkdown(payload)
+    if (strong !== payload) candidates.push(strong)
+    return candidates
+  }
+
   function dotSendRowMatches(node, payload, send, computerReceipt, formatted) {
     const body = node.querySelector('.message-text')
     const expected = collapse(payload)
@@ -4750,7 +4794,10 @@
     // Native Markdown renders fences instead of displaying their source.
     if (!body) return false
     const markdown = readReplyMarkdown(body, true)
-    return collapse(markdown) === expected || (formatted && dotResultTextMismatchAt(markdown, payload, true) === -1)
+    if (collapse(markdown) === expected) return true
+    if (!formatted) return false
+    if (dotResultTextMismatchAt(markdown, payload, true) === -1) return true
+    return dotRenderedMarkdownCandidates(body, payload).some(candidate => dotResultTextMismatchAt(markdown, candidate, true) === -1)
   }
 
   function dotResultHeaderMatches(node, payload, send) {

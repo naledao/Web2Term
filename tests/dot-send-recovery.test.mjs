@@ -87,6 +87,10 @@ function createDotHarness({ path = '/dots/chat-a', generation = 3, epoch = 'epoc
     'dotComputerResultReceipt',
     'dotComputerResultVisible',
     'dotComputerComposerCleared',
+    'dotIsTableSeparatorForHeader',
+    'dotNormalizeTableSeparators',
+    'dotNormalizeStrongMarkdown',
+    'dotRenderedMarkdownCandidates',
     'dotSendRowMatches',
     'dotResultHeaderMatches',
     'locateDotPendingSend',
@@ -169,14 +173,18 @@ function createDotHarness({ path = '/dots/chat-a', generation = 3, epoch = 'epoc
     setComposer(text) { composer.text = text },
     setTyping(value) { typing = value },
     setReplacing(value) { replacing = value },
-    appendUser(id, renderedText, { pending = false, rawText = renderedText, markdown = renderedText } = {}) {
+    appendUser(id, renderedText, { pending = false, rawText = renderedText, markdown = renderedText, hrCount = 0 } = {}) {
+      const body = {
+        innerText: renderedText,
+        textContent: rawText,
+        markdown,
+        querySelectorAll: selector => selector === 'hr' ? Array.from({ length: hrCount }, () => ({})) : []
+      }
       const row = {
         id,
         pending,
         matches: selector => selector === '.self',
-        querySelector: selector => selector === '.message-text'
-          ? { innerText: renderedText, textContent: rawText, markdown }
-          : null
+        querySelector: selector => selector === '.message-text' ? body : null
       }
       rows.push(row)
       return row
@@ -471,4 +479,156 @@ test('TaskCoordinator.confirmUncertainToolStep restores blocked/uncertain step a
   assert.ok(restored.completion.evidence.every(e => e.stepId !== ctx.stepId || e.delivered === true))
   // Calling again when no longer blocked/uncertain returns false.
   assert.equal(coordinator.confirmUncertainToolStep(ctx, 'confirmed'), false)
+})
+
+test('Dot confirms a PowerShell table header separator rendered as <hr /> and rejects altered content or missing <hr>', async () => {
+  const tablePayload = commandResultText(['Name    Length', '----    ------', 'a.png   123'].join('\n'))
+  const visible = commandResultText(['Name    Length', 'a.png   123'].join('\n'))
+  const markdown = commandResultText(['Name    Length', '', '---', '', 'a.png   123'].join('\n'))
+
+  const runCase = async ({ payload = tablePayload, innerText = visible, renderedMarkdown = markdown, hrCount = 1 }) => {
+    const f = createDotHarness({ timeoutMs: 360 })
+    f.appendUser('U0', '列出图片')
+    f.appendAssistant('A1', '{"command":"dir"}', { event: 'command', data: { command: 'dir', messageId: 'A1' } })
+    f.harness.setDotReply({ path: '/dots/chat-a', epoch: 'epoch-1', generation: 3, userId: 'U0', replies: new Map(), terminal: true })
+    f.harness.observeDotReply()
+    f.setComposer(payload)
+    const sending = f.harness.observeDotSend(payload, () => true, { text: payload, terminal: true, result: true, dotToolMessageId: 'A1' })
+    await f.tick(120)
+    f.setComposer('')
+    f.appendUser('U1', innerText, { rawText: innerText, markdown: renderedMarkdown, hrCount })
+    f.appendAssistant('A2', '{"command":"echo step2"}', { event: 'command', data: { command: 'echo step2', messageId: 'A2' } })
+    await f.tick(120)
+    await f.tick(120)
+    const outcome = await sending
+    if (outcome === 'ok') f.harness.observeDotReply()
+    return { outcome, commands: f.events.filter(e => e.event === 'command').map(e => e.messageId), userId: f.harness.getDotReply().userId }
+  }
+
+  // Matching <hr /> position and column header widths confirms directly and runs A2 once.
+  const ok = await runCase({})
+  assert.equal(ok.outcome, 'ok')
+  assert.equal(ok.userId, 'U1')
+  assert.deepEqual(ok.commands, ['A1', 'A2'])
+
+  // Negative cases from issue #52 supplement must all stay rejected.
+  const renamed = await runCase({
+    innerText: visible.replace('a.png', 'b.png'),
+    renderedMarkdown: markdown.replace('a.png', 'b.png')
+  })
+  assert.equal(renamed.outcome, 'stuck')
+
+  const changedSize = await runCase({
+    innerText: visible.replace('123', '124'),
+    renderedMarkdown: markdown.replace('123', '124')
+  })
+  assert.equal(changedSize.outcome, 'stuck')
+
+  const deletedHr = await runCase({ renderedMarkdown: visible, hrCount: 0 })
+  assert.equal(deletedHr.outcome, 'stuck')
+
+  const missingHrNode = await runCase({ hrCount: 0 })
+  assert.equal(missingHrNode.outcome, 'stuck')
+
+  const movedHr = await runCase({
+    renderedMarkdown: commandResultText(['Name    Length', 'a.png   123', '', '---'].join('\n')),
+    hrCount: 1
+  })
+  assert.equal(movedHr.outcome, 'stuck')
+
+  const misalignedSeparator = await runCase({
+    payload: commandResultText(['Name    Length', '---     ------', 'a.png   123'].join('\n'))
+  })
+  assert.equal(misalignedSeparator.outcome, 'stuck')
+})
+
+test('Dot confirms __strong__ command output rendered as **strong** in Markdown and rejects altered values', async () => {
+  const payload = commandResultText('__CT_ERROR__ -1 __exit__')
+  const visible = commandResultText('CT_ERROR -1 exit')
+  const markdown = commandResultText('**CT_ERROR** -1 **exit**')
+
+  const runCase = async ({ text = payload, innerText = visible, renderedMarkdown = markdown }) => {
+    const f = createDotHarness({ timeoutMs: 360 })
+    f.appendUser('U0', '运行检测')
+    f.appendAssistant('A1', '{"command":"check"}', { event: 'command', data: { command: 'check', messageId: 'A1' } })
+    f.harness.setDotReply({ path: '/dots/chat-a', epoch: 'epoch-1', generation: 3, userId: 'U0', replies: new Map(), terminal: true })
+    f.harness.observeDotReply()
+    f.setComposer(text)
+    const sending = f.harness.observeDotSend(text, () => true, { text, terminal: true, result: true, dotToolMessageId: 'A1' })
+    await f.tick(120)
+    f.setComposer('')
+    f.appendUser('U1', innerText, { rawText: innerText, markdown: renderedMarkdown })
+    f.appendAssistant('A2', '{"command":"echo step2"}', { event: 'command', data: { command: 'echo step2', messageId: 'A2' } })
+    await f.tick(120)
+    await f.tick(120)
+    const outcome = await sending
+    if (outcome === 'ok') f.harness.observeDotReply()
+    return { outcome, commands: f.events.filter(e => e.event === 'command').map(e => e.messageId), userId: f.harness.getDotReply().userId }
+  }
+
+  const ok = await runCase({})
+  assert.equal(ok.outcome, 'ok')
+  assert.equal(ok.userId, 'U1')
+  assert.deepEqual(ok.commands, ['A1', 'A2'])
+
+  // Changing -1 to 1 must be rejected.
+  const changedCode = await runCase({
+    innerText: visible.replace('-1', '1'),
+    renderedMarkdown: markdown.replace('-1', '1')
+  })
+  assert.equal(changedCode.outcome, 'stuck')
+
+  // Plain text without rendered <strong> markers must not match.
+  const missingStrong = await runCase({ renderedMarkdown: visible })
+  assert.equal(missingStrong.outcome, 'stuck')
+
+  // Intraword double underscores are not CommonMark emphasis.
+  const intraword = await runCase({
+    text: commandResultText('a__b__c'),
+    innerText: commandResultText('abc'),
+    renderedMarkdown: commandResultText('a**b**c')
+  })
+  assert.equal(intraword.outcome, 'stuck')
+})
+
+test('Dot confirms combined table <hr />, __strong__, and consumed escape in one result bubble', async () => {
+  const payload = commandResultText([
+    'SyntaxWarning: invalid escape sequence \'\\.\'',
+    '__CT_ERROR__ -1 __exit__',
+    'Name    Length',
+    '----    ------',
+    'a.png   123'
+  ].join('\n'))
+  const visible = commandResultText([
+    'SyntaxWarning: invalid escape sequence \'.\'',
+    'CT_ERROR -1 exit',
+    'Name    Length',
+    'a.png   123'
+  ].join('\n'))
+  const markdown = commandResultText([
+    'SyntaxWarning: invalid escape sequence \'.\'',
+    '**CT_ERROR** -1 **exit**',
+    'Name    Length',
+    '',
+    '---',
+    '',
+    'a.png   123'
+  ].join('\n'))
+
+  const f = createDotHarness({ timeoutMs: 360 })
+  f.appendUser('U0', '运行')
+  f.appendAssistant('A1', '{"command":"run"}', { event: 'command', data: { command: 'run', messageId: 'A1' } })
+  f.harness.setDotReply({ path: '/dots/chat-a', epoch: 'epoch-1', generation: 3, userId: 'U0', replies: new Map(), terminal: true })
+  f.harness.observeDotReply()
+  f.setComposer(payload)
+  const sending = f.harness.observeDotSend(payload, () => true, { text: payload, terminal: true, result: true, dotToolMessageId: 'A1' })
+  await f.tick(120)
+  f.setComposer('')
+  f.appendUser('U1', visible, { rawText: visible, markdown, hrCount: 1 })
+  f.appendAssistant('A2', '{"command":"echo step2"}', { event: 'command', data: { command: 'echo step2', messageId: 'A2' } })
+  await f.tick(120)
+  assert.equal(await sending, 'ok')
+  assert.equal(f.harness.getDotReply().userId, 'U1')
+  f.harness.observeDotReply()
+  assert.deepEqual(f.events.filter(e => e.event === 'command').map(e => e.messageId), ['A1', 'A2'])
 })
