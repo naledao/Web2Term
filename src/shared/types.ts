@@ -402,6 +402,8 @@ export interface WorkspaceState {
   sessionId: string | null
   windowVisible: boolean
   openSshDialog: boolean
+  /** Transient request telling the target session to expand its background tasks tab. */
+  backgroundTasksFocus?: { sessionId: string; nonce: number } | null
 }
 
 export interface ManagedSessionSummary {
@@ -425,6 +427,8 @@ export interface ManagedSessionSummary {
   platformId: string
   /** True while this session has an unfinished model task. */
   taskRunning: boolean
+  /** Number of background tasks currently checking or running in this session. */
+  activeBackgroundTaskCount?: number
   hasLoadedChatPages: boolean
   /** A compaction is running or waiting to adopt its prepared context, including in the background. */
   compacting?: boolean

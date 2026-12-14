@@ -111,7 +111,7 @@ export default function WorkspaceNavigation({ sessions, projects, activeId, cont
         if (event.key === 'Escape') { saving.current = true; setRenaming(null) }
       }} /> : <>
       <button type="button" className="workspace-navigation__chat-link" aria-current={item.id === activeId ? 'page' : undefined}
-        title={`${item.title}\n${platformById(item.platformId)?.label ?? item.platformId} · ${item.target}${badge?.suffix ?? ''}${item.taskRunning ? ' · 执行中' : ''}`}
+        title={`${item.title}\n${platformById(item.platformId)?.label ?? item.platformId} · ${item.target}${badge?.suffix ?? ''}${item.taskRunning ? ' · 执行中' : ''}${item.activeBackgroundTaskCount ? ` · ${item.activeBackgroundTaskCount} 个后台任务运行中` : ''}`}
         onClick={() => void run(async () => { if (!await window.api.openManagedSession(item.id)) throw new Error('对话已关闭，请重新选择。') })}
         onDoubleClick={() => rename(item)}>
         <span className="workspace-navigation__title">{item.title || '本地'}</span>
@@ -119,6 +119,9 @@ export default function WorkspaceNavigation({ sessions, projects, activeId, cont
           aria-label={badge.status} title={badge.status}>
           <span className="workspace-navigation__compacting-spinner" aria-hidden="true" />{badge.label}
         </span> : null}
+        {item.activeBackgroundTaskCount ? <span className="workspace-navigation__background" role="status"
+          aria-label={`${item.activeBackgroundTaskCount} 个后台任务运行中`}
+          title={`${item.activeBackgroundTaskCount} 个后台任务运行中`}>后台 {item.activeBackgroundTaskCount}</span> : null}
         {item.taskRunning ? <span className="workspace-navigation__running" role="img" aria-label="执行中" title="执行中" /> : null}
         {item.unseenCompletedCount ? <span className="workspace-navigation__unseen" aria-label={`${item.unseenCompletedCount} 个任务已完成`}>{item.unseenCompletedCount}</span> : null}
       </button>

@@ -71,6 +71,8 @@ export interface BackgroundTask {
   exitCode: number | null
   createdAt: number
   checkedAt: number | null
+  /** Last sample timestamp when stdout or stderr actually gained new content or changed. */
+  lastOutputChangedAt?: number | null
   /** A confirmed manual stop request; retained until the observer confirms exit. */
   stopRequestedAt?: number
   /** Ephemeral control state, not restored from disk. */
@@ -161,6 +163,7 @@ export function parseStoredBackgroundTask(raw: string): StoredBackgroundTask | n
       !text(task.output, 300_000) || !text(task.errorOutput, 300_000) || !text(task.message, 4096)) return null
     if ((task.stderrPath !== null && !text(task.stderrPath)) || (task.exitCodePath !== null && !text(task.exitCodePath))) return null
     if (task.stopRequestedAt !== undefined && (!Number.isFinite(task.stopRequestedAt) || task.stopRequestedAt < 0)) return null
+    if (task.lastOutputChangedAt !== undefined && task.lastOutputChangedAt !== null && (!Number.isFinite(task.lastOutputChangedAt) || task.lastOutputChangedAt < 0)) return null
     if (task.backgroundOptions !== undefined && !parseBackgroundOptions(task.backgroundOptions)) return null
     if (task.launchOptions !== undefined && task.launchOptions !== null) {
       const launch = parseBackgroundOptions(task.launchOptions)
@@ -188,6 +191,20 @@ export function parseStoredBackgroundTask(raw: string): StoredBackgroundTask | n
     delete task.resultSettled
     return value
   } catch { return null }
+}
+
+/** Compact human-readable elapsed duration for long-running background tasks. */
+export function formatTaskDuration(elapsedMs: number): string {
+  const seconds = Math.max(0, Math.floor(elapsedMs / 1000))
+  if (seconds < 60) return `${seconds} 秒`
+  const minutes = Math.floor(seconds / 60)
+  if (minutes < 60) return `${minutes} 分钟`
+  const hours = Math.floor(minutes / 60)
+  const restMinutes = minutes % 60
+  if (hours < 24) return restMinutes > 0 ? `${hours} 小时 ${restMinutes} 分钟` : `${hours} 小时`
+  const days = Math.floor(hours / 24)
+  const restHours = hours % 24
+  return restHours > 0 ? `${days} 天 ${restHours} 小时` : `${days} 天`
 }
 
 /** Recognize explicit command-output records, including a marker followed by JSON on the next line. */

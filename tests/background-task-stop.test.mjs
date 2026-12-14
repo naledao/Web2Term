@@ -12,7 +12,14 @@ import ts from 'typescript'
 const file = ts.createSourceFile('BackgroundTasksPane.tsx', readFileSync(new URL('../src/renderer/src/components/BackgroundTasksPane.tsx', import.meta.url), 'utf8'),
   ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
 function find(predicate, node = file) { return predicate(node) ? node : ts.forEachChild(node, child => find(predicate, child)) }
-const names = ['STATUS_LABELS', 'finished', 'timeLabel', 'taskStatusLabel', 'TaskRow', 'StopTaskButton']
+const bgSource = ts.createSourceFile('../src/shared/background-tasks.ts',
+  readFileSync(new URL('../src/shared/background-tasks.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true)
+const formatDurationDecl = find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'formatTaskDuration', bgSource)
+const formatTaskDuration = new Script(ts.transpileModule(
+  formatDurationDecl.getText(bgSource).replace(/^export\s+/, '') + '; formatTaskDuration',
+  { compilerOptions: { target: ts.ScriptTarget.ES2022 } }
+).outputText).runInNewContext({})
+const names = ['STATUS_LABELS', 'LONG_RUNNING_NOTICE_MS', 'STALE_OUTPUT_NOTICE_MS', 'finished', 'timeLabel', 'taskStatusLabel', 'taskAttentionNotice', 'TaskRow', 'StopTaskButton']
 const declarations = names.map(name => {
   const node = find(node => (ts.isVariableDeclaration(node) || ts.isFunctionDeclaration(node)) && node.name?.getText(file) === name)
   assert.ok(node, name)
@@ -21,13 +28,13 @@ const declarations = names.map(name => {
 const exports = {}
 new Script(ts.transpileModule(declarations.join('\n') + '\nexport { TaskRow, StopTaskButton }', {
   fileName: 'task-row.tsx', compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX }
-}).outputText).runInNewContext({ exports, require: createRequire(import.meta.url) })
+}).outputText).runInNewContext({ exports, formatTaskDuration, require: createRequire(import.meta.url) })
 
 const task = (patch = {}) => ({ id: 'task-a', name: '重启 Web.Public 站点', pid: 28008, transport: 'local', targetLabel: '本机',
   status: 'running', createdAt: 1, message: '', ...patch })
 
 test('the card shows an independent stop button and keeps its log-opening action', () => {
-  const calls = [], current = task(), props = { task: current, pending: false, onOpen: value => calls.push(['open', value.id]), onStop: value => calls.push(['stop', value.id]) }
+  const calls = [], current = task(), props = { task: current, now: 1000, pending: false, onOpen: value => calls.push(['open', value.id]), onStop: value => calls.push(['stop', value.id]) }
   const tree = exports.TaskRow(props)
   assert.equal(tree.type, 'article', 'the stop button must not be nested in a clickable button')
   assert.equal(tree.props.onClick, undefined)
@@ -49,7 +56,7 @@ test('pending stops are disabled and finished tasks retain logs without another 
     assert.equal(stop.props.children, '停止中…')
   }
   for (const status of ['completed', 'failed', 'exited', 'stopped']) {
-    const props = { task: task({ status }), pending: false, onOpen() {}, onStop() {} }
+    const props = { task: task({ status }), now: 1000, pending: false, onOpen() {}, onStop() {} }
     assert.equal(exports.StopTaskButton(props), null)
     const html = renderToStaticMarkup(React.createElement(exports.TaskRow, props))
     assert.equal((html.match(/<button\b/g) || []).length, 1)
@@ -58,7 +65,7 @@ test('pending stops are disabled and finished tasks retain logs without another 
 })
 
 test('ready services show running availability and keep their manual stop control', () => {
-  const html = renderToStaticMarkup(React.createElement(exports.TaskRow, { task: task({ backgroundOptions: { kind: 'service' }, startup: { state: 'ready' } }), pending: false, onOpen() {}, onStop() {} }))
+  const html = renderToStaticMarkup(React.createElement(exports.TaskRow, { task: task({ backgroundOptions: { kind: 'service' }, startup: { state: 'ready' } }), now: 1000, pending: false, onOpen() {}, onStop() {} }))
   assert.match(html, /已就绪 · 运行中/)
   assert.match(html, /停止重启 Web.Public 站点/)
 })

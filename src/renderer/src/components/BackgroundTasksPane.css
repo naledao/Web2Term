@@ -25,6 +25,8 @@
 .background-tasks__info dd { margin: 4px 0 0; user-select: text; overflow-wrap: anywhere; }
 .background-tasks__info pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; }
 .background-tasks__notice { flex: none; margin: 0; padding: 8px 12px; background: var(--accent-soft); color: var(--text-muted); font-size: 11px; line-height: 1.6; overflow-wrap: anywhere; }
+.background-tasks__attention { flex: none; margin: 0; padding: 8px 12px; background: color-mix(in srgb, var(--danger) 8%, var(--bg-elevated)); color: var(--text); font-size: 11px; line-height: 1.6; overflow-wrap: anywhere; }
+.background-tasks__row-attention { color: var(--danger); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
 .background-tasks__log-tools { display: flex; flex: none; align-items: center; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
 .background-tasks__button, .background-tasks__history { padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-elevated); color: var(--text-muted); font: inherit; font-size: 11px; cursor: pointer; }
 .background-tasks__button:hover, .background-tasks__button[aria-pressed='true'], .background-tasks__history:hover { color: var(--accent); background: var(--accent-soft); }

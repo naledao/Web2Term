@@ -353,6 +353,10 @@ interface AppProps {
   layout: WorkspaceLayout
   transferControls: ReactNode
   onLayout(layout: WorkspaceLayout): void
+  /** Transient nonce requesting this session to expand and select its background tasks tab. */
+  backgroundTasksFocusNonce?: number
+  shouldHandleBackgroundTasksFocus?: (nonce: number) => boolean
+  onBackgroundTasksFocusHandled?: (nonce: number) => void
   /** True while a workspace-level modal must cover the native embedded view. */
   globalModalOpen?: boolean
   /** Opens the existing device picker and restores focus to this trigger on cancel. */
@@ -395,7 +399,7 @@ function ConversationAttachmentImage({ attachment, onPreview }: { attachment: Co
     </>
   )
 }
-export default function App({ sessionId, windowVisible, sessionKind, project, portableHistory = false, initialSshDialogOpen = false, platformId = '', theme, layout, transferControls, onLayout, globalModalOpen = false, onOpenWeb2termConnection, settings, accountStatus, onOpenLogin }: AppProps): JSX.Element {
+export default function App({ sessionId, windowVisible, sessionKind, project, portableHistory = false, initialSshDialogOpen = false, platformId = '', theme, layout, transferControls, onLayout, backgroundTasksFocusNonce = 0, shouldHandleBackgroundTasksFocus, onBackgroundTasksFocusHandled, globalModalOpen = false, onOpenWeb2termConnection, settings, accountStatus, onOpenLogin }: AppProps): JSX.Element {
   const defaultView = portableHistory ? 'local' : settings?.defaultChatView ?? DEFAULT_CHAT_VIEW
   const [chatView, setChatView] = useState<ChatView>(() => readChatView(sessionId, platformId, defaultView))
   const isFocusView = chatView === 'focus' && supportsFocusView(platformId)
@@ -963,6 +967,15 @@ export default function App({ sessionId, windowVisible, sessionKind, project, po
     }).catch(() => { /* The task pane provides its own read-error state. */ })
     return () => { cancelled = true; off() }
   }, [sessionId])
+
+  useEffect(() => {
+    if (!backgroundTasksFocusNonce) return
+    if (shouldHandleBackgroundTasksFocus && !shouldHandleBackgroundTasksFocus(backgroundTasksFocusNonce)) return
+    onBackgroundTasksFocusHandled?.(backgroundTasksFocusNonce)
+    setBackgroundTasksOpen(true)
+    setPanelCollapsed(false)
+    setPanelTab('background')
+  }, [sessionId, backgroundTasksFocusNonce, shouldHandleBackgroundTasksFocus, onBackgroundTasksFocusHandled])
 
   useEffect(() => {
     let cancelled = false

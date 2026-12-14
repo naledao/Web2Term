@@ -538,14 +538,18 @@ export class BackgroundTasks {
       const sample = parseBackgroundSample(result.output)
       task.checkedAt = Date.now()
       const messages = [sample.stdout.error, sample.stderr.error].filter(Boolean)
+      let outputChanged = false
       if (sample.stdout.data !== null) {
+        if (entry.stdoutStamp !== '' || sample.stdout.bytes > 0) outputChanged = true
         task.output = this.decodeLog(sample.stdout.data)
         task.outputTruncated = sample.stdout.bytes > BACKGROUND_LOG_BYTES
       }
       if (sample.stderr.data !== null) {
+        if (entry.stderrStamp !== '' || sample.stderr.bytes > 0) outputChanged = true
         task.errorOutput = this.decodeLog(sample.stderr.data)
         task.errorOutputTruncated = sample.stderr.bytes > BACKGROUND_LOG_BYTES
       }
+      if (outputChanged) task.lastOutputChangedAt = task.checkedAt
       entry.stdoutStamp = sample.stdout.stamp
       entry.stderrStamp = sample.stderr.stamp
       const reused = Boolean(entry.identity && sample.identity && entry.identity !== sample.identity)
