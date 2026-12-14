@@ -6,16 +6,6 @@
   background: linear-gradient(142deg, var(--mac-glint), transparent 45%), var(--mac-side) !important;
   color: var(--text) !important;
 }
-.workspace[data-palette] .workspace__nav::before {
-  content: ''; position: absolute; inset: 0; pointer-events: none; z-index: -1;
-  background: linear-gradient(155deg,transparent 45%,color-mix(in srgb,var(--mac-tint) 28%,transparent),transparent 92%);
-}
-.workspace[data-palette=mist] .workspace__nav::before {
-  top: 49%; background: url('./mac-mist.webp') center bottom / cover no-repeat;
-  mask-image: linear-gradient(transparent, #000 68%);
-}
-.workspace[data-palette][data-solid] .workspace__nav::before { display: none; }
-@media (prefers-reduced-transparency: reduce) { .workspace[data-palette] .workspace__nav::before { display: none; } }
 .workspace[data-palette] .workspace__nav-resizer { right: 0; }
 .workspace[data-palette].workspace--nav-collapsed .workspace__nav { margin-inline: 4px; }
 .workspace[data-palette] .workspace-navigation { padding: 12px 9px 0; }
@@ -38,7 +28,7 @@
 .workspace[data-palette] .workspace-account { margin: 8px; min-height: 0; padding: 8px; border-radius: 11px; background: var(--mac-control); border: 1px solid var(--mac-rim); box-shadow: var(--mac-shadow); backdrop-filter: var(--mac-glass); }
 .workspace[data-palette=mist] .workspace-account { background: var(--account-tint); }
 .workspace[data-palette=mist] .workspace-navigation__chat.is-active { background: var(--chat-tint); box-shadow: 0 1px 4px #44619322; }
-.workspace[data-palette=mist] .workspace-navigation__list { background: linear-gradient(transparent 65%,var(--list-tint)) local; border-radius: 8px; }
+
 .workspace[data-palette].workspace--nav-collapsed:not([data-nav-animating="collapsing"]) .workspace-account { margin-inline: 0; padding-inline: 0; border: 0; box-shadow: none; }
 .workspace[data-palette] .workspace-empty-state__actions button:first-child { color: var(--mac-accent-ink); }
 

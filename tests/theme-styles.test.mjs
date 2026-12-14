@@ -31,6 +31,18 @@ test('every registered palette defines all workspace and preview colors', () => 
   }
 })
 
+test('each Mac theme ships a distinct panorama and a reading surface', () => {
+  const scenes = new Set()
+  for (const [id, colors] of palettes) {
+    const scene = colors.get('--panorama')?.match(/^url\('\.\/([\w-]+\.webp)'\)$/)?.[1]
+    assert.ok(scene && colors.get('--reading-paper'), id)
+    const image = readFileSync(join(renderer, 'assets', scene))
+    assert.equal(image.toString('ascii', 8, 12), 'WEBP', id)
+    scenes.add(scene)
+  }
+  assert.equal(scenes.size, MAC_PALETTES.length)
+})
+
 test('system appearance follows brightness and explicit palettes take precedence', () => {
   assert.equal(resolvedPalette('system', 'light'), 'mist')
   assert.equal(resolvedPalette('system', 'dark'), 'orbit')

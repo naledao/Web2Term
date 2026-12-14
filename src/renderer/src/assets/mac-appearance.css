@@ -128,7 +128,11 @@ body:has(.workspace[data-palette]) { background: transparent; }
   --key: var(--accent); --stroke: var(--text-muted); --bar: var(--bg-chrome);
   display: block; width: 100%; aspect-ratio: 1.82; position: relative; background: var(--canvas); border-radius: 8px; box-shadow: 0 1px 3px #0002; overflow: hidden; border: 1px solid var(--border);
 }
-.mac-preview[data-palette=mist] { --left: url('./mac-mist.webp') center / cover; }
+.mac-preview[data-palette][data-theme] {
+  --canvas: var(--panorama) center / 100% 100%;
+  --left: color-mix(in srgb, var(--bg-chrome) 36%, transparent);
+  --right: color-mix(in srgb, var(--workbench-paper) 62%, transparent);
+}
 .mac-preview i,.mac-preview i::before,.mac-preview i::after { display: block; position: absolute; content: ''; }
 .mac-preview__bar { inset:0 0 84%; background:var(--bar); }
 .mac-preview__bar::before { width:3px; height:3px; left:6%; top:38%; border-radius:50%; background:var(--mac-traffic-red); box-shadow:5px 0 var(--mac-traffic-yellow),10px 0 var(--mac-traffic-green); }
@@ -164,3 +168,83 @@ body:has(.workspace[data-palette]) { background: transparent; }
 .workspace[data-palette] .preferences-dialog input[role=switch][id^='mac-']:checked { background:var(--accent); }
 .workspace[data-palette] .preferences-dialog input[role=switch][id^='mac-']:checked::after { transform:translateX(14px); background: var(--mac-accent-ink); }
 .workspace[data-palette] .preferences-dialog input[role=switch]:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+/* One fixed scene across all three columns. Keep the native web view and its
+   placeholder opaque when leaving focus mode. */
+@media (prefers-reduced-transparency: no-preference) {
+  .workspace[data-palette][data-theme]:not([data-solid]) {
+    --reading-veil: color-mix(in srgb, var(--reading-paper) 80%, transparent);
+    --reading-glass: color-mix(in srgb, var(--bg-elevated) 82%, transparent);
+    background: var(--panorama) center / 100% 100% no-repeat var(--reading-paper) !important;
+
+    & .workspace__nav {
+      background: linear-gradient(var(--reading-veil), transparent 85%) !important;
+    }
+    & .workspace-navigation__chat:not(.is-active), & .workspace-navigation__project-head {
+      color: var(--text);
+      background-color: color-mix(in srgb, var(--reading-paper) 62%, transparent);
+      &:hover, &:focus-within { background-color: var(--reading-glass); }
+    }
+    & .workspace-account { background: var(--reading-glass); }
+    & .workspace__content, & .app, & .app--focus :is(.stage, .stage__slot, .focus-chat, .focus-chat__bottom, .conversation-transcript) {
+      background: transparent !important;
+    }
+    & .app .topbar, & .app .panel .panel__collapse-head {
+      background: var(--reading-glass) !important;
+    }
+    & .app .panel {
+      background: linear-gradient(var(--reading-glass), var(--reading-veil)) !important;
+    }
+    & .app .panel :is(.terminal-pane, .terminal-pane__output) { background: transparent !important; }
+    /* Feather the paper behind both scrollable messages and the composer.
+       Never mask the messages themselves or their scroll controls. */
+    & .focus-chat { isolation: isolate; }
+    & .focus-chat::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      z-index: -1;
+      pointer-events: none;
+      background: linear-gradient(var(--reading-veil), color-mix(in srgb, var(--reading-paper) 60%, transparent) 50%, var(--reading-veil) calc(100% - 150px), transparent);
+      mask-image: linear-gradient(to right, transparent, currentColor min(5%, 46px), currentColor max(95%, 100% - 46px), transparent);
+    }
+    & .focus-chat:has(.focus-chat__empty)::before, & .workspace-empty-state {
+      background: radial-gradient(ellipse at 50% 44%, var(--reading-veil), transparent 70%);
+    }
+    & .app--focus .statusbar, & .workspace__transferbar {
+      background: transparent !important;
+      border-top: 0;
+      & :is(.mac-page-status, .workspace__transfer-button, .workspace__version, .mac-waiting) {
+        background: var(--reading-glass) !important;
+        color: var(--text) !important;
+        padding: 2px 8px;
+        border-radius: 10px;
+      }
+      & .workspace__transfer-title { color: inherit !important; }
+      & .workspace__transfer-button:hover { color: var(--accent) !important; }
+    }
+    & .focus-chat .focus-composer {
+      background: color-mix(in srgb, var(--reading-paper) 73%, transparent);
+      backdrop-filter: var(--mac-glass);
+      border-radius: 20px;
+      padding: 11px 16px;
+    }
+    & .focus-composer:not(:focus-within) {
+      border-color: transparent;
+      box-shadow: 0 4px 18px var(--mac-shade);
+    }
+    & .focus-user__bubble {
+      border-radius: 18px 18px 4px 18px;
+      background: color-mix(in srgb, var(--accent) 12%, var(--bg-elevated));
+      box-shadow: var(--mac-shadow);
+    }
+  }
+}
+.workspace[data-palette] .focus-chat .wmde-markdown :is(h1, h2, h3) {
+  letter-spacing: .02em;
+  line-height: 1.5;
+  font-weight: 650;
+}
+.workspace[data-palette='forge'] :is(.focus-chat__empty h2, .workspace-empty-state h1, .wmde-markdown h1, .wmde-markdown h2, .wmde-markdown h3) {
+  font-family: 'Songti SC', 'New York', serif;
+}
