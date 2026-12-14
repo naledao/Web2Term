@@ -5,6 +5,7 @@ import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 import { PDF_ASSETS } from './src/shared/pdf-assets'
 import { configureWindowsDevelopmentRuntime } from './build/windows-dev-runtime'
+import { paletteCss } from './build/palette-css'
 
 const resolvePackage = createRequire(import.meta.url)
 
@@ -16,10 +17,12 @@ const config = defineConfig({
     plugins: [externalizeDepsPlugin()],
     build: { rollupOptions: { input: {
       index: resolve(__dirname, 'src/preload/index.ts'),
+      dialog: resolve(__dirname, 'src/preload/dialog.ts'),
       overlay: resolve(__dirname, 'src/preload/overlay.ts')
     } } }
   },
   renderer: {
+    css: { postcss: { plugins: [paletteCss(resolve(__dirname, 'src/renderer/src'))] } },
     // Windows (Hyper-V/WinNAT) often reserves port ranges that include Vite's default 5173; see
     // `netsh interface ipv4 show excludedportrange protocol=tcp`. Default to 5300, let WEB2TERM_DEV_PORT
     // override it, and fall through to the next free port instead of failing when it is taken.
@@ -49,6 +52,7 @@ const config = defineConfig({
         // Independent workspace, read-only task overlay and startup splash entries.
         input: {
           index: resolve(__dirname, 'src/renderer/index.html'),
+          dialog: resolve(__dirname, 'src/renderer/dialog.html'),
           overlay: resolve(__dirname, 'src/renderer/overlay.html'),
           // Lives in the renderer root so the dev server serves it at /splash.html too.
           splash: resolve(__dirname, 'src/renderer/splash.html'),

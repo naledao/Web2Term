@@ -22,7 +22,7 @@ import LoginDialog, { LogoutDialog } from './components/account/LoginDialog'
 import { useBackendAccount } from './components/account/useBackendAccount'
 import SettingsDialog from './components/settings/SettingsDialog'
 import type { SettingsSection } from './components/settings/SettingsRow'
-import { defaultPalette } from '@shared/mac-appearance'
+import { defaultPalette, resolvedPalette } from '@shared/mac-appearance'
 import MacAppearancePicker from './components/MacAppearancePicker'
 import type { MacLayout } from './components/MacAppearancePicker'
 import MacIcon from './components/MacIcon'
@@ -122,7 +122,7 @@ export default function WorkspaceApp(): ReactElement {
   const theme = settings?.theme ?? 'light'
   const appearance = settings?.macAppearance
   useEffect(() => appearance ? window.api.onTerminalNotesAccountChanged(clearImportedDrafts) : undefined, [!!appearance])
-  const palette = appearance?.palette === 'system' ? defaultPalette(theme) : appearance?.palette
+  const palette = appearance && resolvedPalette(appearance.palette, theme)
   const [appearanceOpen, setAppearanceOpen] = useState<'layout' | 'palette' | null>(null)
   const [layouts, setLayouts] = useState<Record<string, MacLayout>>({})
   const layout = useMemo(() => workspace.sessionId ? layouts[workspace.sessionId] ?? readLayout(workspace.sessionId) : 'split',
@@ -505,7 +505,7 @@ export default function WorkspaceApp(): ReactElement {
             {navCollapsed ? '»' : '«'}
           </button>
         </div>}
-        <WorkspaceNavigation sessions={sessions} projects={projects} activeId={workspace.sessionId} theme={theme} creating={creating} mac={!!appearance}
+        <WorkspaceNavigation sessions={sessions} projects={projects} activeId={workspace.sessionId} container={workspaceRoot} creating={creating} mac={!!appearance}
           newChatButton={newSessionButton} status={navigationError}
           onNewChat={requestNewChat} onNewProject={() => editProject(null)} onEditProject={editProject}
           onRemoveProject={(project, anchor) => { removeProjectTrigger.current = anchor; setNavigationError(''); setPendingProjectDelete(project) }}

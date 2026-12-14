@@ -484,14 +484,25 @@ export async function sendPageFiles(
     if (!attachments.length) return finish('upload-failed', 'no-attachments')
     if (attachments.length && debuggerApi.isAttached()) return finish('upload-failed', 'debugger-already-attached')
     const fileInfo = attachments.map(({ fileName, mimeType, sizeBytes }) => ({ fileName, mimeType, sizeBytes }))
-    const begin = options.dotResult
-      ? await call('beginDotFileSend', token, fileInfo, options.dotResult)
-      : options.projectNotes ? await call('beginProjectNotesSend', token, fileInfo, options.projectNotes)
+    const beginUpload = async (): Promise<unknown> => options.dotResult
+      ? call('beginDotFileSend', token, fileInfo, options.dotResult)
+      : options.projectNotes ? call('beginProjectNotesSend', token, fileInfo, options.projectNotes)
       : options.computerResult
-        ? await call('beginComputerFileSend', token, fileInfo, options.computerResult)
+        ? call('beginComputerFileSend', token, fileInfo, options.computerResult)
         : options.userText !== undefined
-          ? await call('beginFocusFileSend', token, fileInfo, options.userText, new URL(ownerUrl).pathname, options.userSkills ?? [])
-          : await call('beginFileSend', token, fileInfo)
+          ? call('beginFocusFileSend', token, fileInfo, options.userText, new URL(ownerUrl).pathname, options.userSkills ?? [])
+          : call('beginFileSend', token, fileInfo)
+    let begin = await beginUpload()
+    if (begin === 'attachment-approval-pending') {
+      const approvalDeadline = Date.now() + 2500
+      while (begin === 'attachment-approval-pending' && Date.now() < approvalDeadline) {
+        if (!current() || signal.aborted) return finish('cancelled', 'context-changed')
+        await pause(200)
+        if (!current() || signal.aborted) return finish('cancelled', 'context-changed')
+        begin = await beginUpload()
+      }
+      if (begin === 'attachment-approval-pending') begin = 'attachment-approval-required'
+    }
     log('begin-result', { result: begin ?? 'missing-handler' })
     if (begin !== 'ok' && begin !== 'resume') {
       try { log('page-diagnostics', diagnosticSnapshot(await call('attachmentDiagnostics', attachments.map(({ fileName, mimeType, sizeBytes }) => ({ fileName, mimeType, sizeBytes }))))) } catch { log('page-diagnostics-unavailable') }

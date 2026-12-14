@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN" class="workspace">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://127.0.0.1:*" />
+    <title>Web2Term</title>
+    <link rel="stylesheet" href="./src/assets/app-dialog.css" />
+  </head>
+  <body>
+    <main role="alertdialog" aria-modal="true" aria-labelledby="message" aria-describedby="content">
+      <header>
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M12 2 3.5 5.5v6C3.5 16.6 7 20 12 22c5-2 8.5-5.4 8.5-10.5v-6L12 2Z" />
+          <path d="M12 7v5m0 4h.01" />
+        </svg>
+        <h1 id="message"></h1>
+        <button id="close" type="button" aria-label="关闭">×</button>
+      </header>
+      <section id="content">
+        <dl id="keys" hidden></dl>
+        <p id="detail"></p>
+      </section>
+      <footer></footer>
+    </main>
+    <script type="module" src="./src/dialog-main.ts"></script>
+  </body>
+</html>

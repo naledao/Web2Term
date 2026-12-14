@@ -15,7 +15,7 @@ import type { ScheduledTasksState, ScheduledTaskDraft, ScheduledTaskAction } fro
 import type { AutonomousTaskState, TaskResumeRequest } from './autonomous-task'
 import type { TaskLease } from './autonomous-task'
 import type { TaskActivity, TaskObservationRequest, TaskArtifactRequest } from './task-presentation'
-import type { FocusOwner, FocusChatState, FocusChatUpdate, FocusHistoryCursor, FocusSelectionRequest, FocusSendRequest, FocusEditRequest, FocusSendOutcome, FocusAttachmentInfo, FocusComposerModeRequest, FocusModelSettingsRequest, FocusModelSettingsResult, GeminiComposerMode } from './focus-chat'
+import type { FocusOwner, FocusChatState, FocusChatUpdate, FocusHistoryCursor, FocusSelectionRequest, FocusSendRequest, FocusEditRequest, FocusSendOutcome, FocusStopOutcome, FocusCancelDialogChoice, FocusAttachmentInfo, FocusComposerModeRequest, FocusModelSettingsRequest, FocusModelSettingsResult, GeminiComposerMode } from './focus-chat'
 import type { CompactionAction, CompactionRequest, CompactionState } from './conversation-compaction'
 import type { AccountPlatformId, PlatformAccount } from './platform-accounts'
 import type { SelectionQuestionPlatform } from './deepseek-question'
@@ -85,6 +85,8 @@ export const IpcChannels = {
   focusChatSend: 'focus-chat:send',
   focusChatQueueResolve: 'focus-chat:queue-resolve',
   focusChatStopGeneration: 'focus-chat:stop-generation',
+  focusChatNewChat: 'focus-chat:new-chat',
+  focusChatCancelDialog: 'focus-chat:cancel-dialog',
   focusChatRetrySend: 'focus-chat:retry-send',
   focusChatEdit: 'focus-chat:edit',
   focusChatUiAction: 'focus-chat:ui-action',
@@ -146,6 +148,7 @@ export const IpcChannels = {
   interceptorEndTask: 'interceptor:end-task',
   commandRecoveryRetry: 'interceptor:retry-command-recovery',
   interceptorEvent: 'interceptor:event',
+  adminConfirm: 'admin:confirm',
   settingsGet: 'settings:get',
   settingsUpdate: 'settings:update',
   macAppearanceChanged: 'settings:mac-appearance-changed',
@@ -180,6 +183,7 @@ export const IpcChannels = {
   web2termGetState: 'web2term:get-state',
   web2termListDevices: 'web2term:list-devices',
   web2termRenameDevice: 'web2term:rename-device',
+  web2termDisconnectDevice: 'web2term:disconnect-device',
   web2termConnect: 'web2term:connect',
   web2termDisconnect: 'web2term:disconnect',
   web2termClose: 'web2term:close',
@@ -730,11 +734,18 @@ export interface Web2termDevice {
   deviceName: string
   enabled: 0 | 1
   onlineStatus: 0 | 1
+  /** Live desktop occupancy reported by newer backends in GET /api/user/devices. */
+  clientConnected?: boolean
 }
 
 export interface Web2termDeviceRenameDraft {
   deviceId: string
   deviceName: string
+}
+
+export interface Web2termDeviceDisconnectResult {
+  deviceId: string
+  disconnected: boolean
 }
 
 /** Authenticated desktop-to-backend transport for a target device. */
@@ -2629,6 +2640,7 @@ export interface AppApi {
   /** A still picture of the chat page, taken as a dialog hides it. */
   onEmbedSnapshot(listener: (dataUrl: string) => void): () => void
   sendEmbedCommand(command: EmbedCommand): Promise<EmbedActionResult>
+  startFocusNewChat(): Promise<EmbedActionResult>
   navigateEmbed(url: string): Promise<EmbedActionResult>
   /** Current embed snapshot; call once on mount to cover events fired before subscribing. */
   getEmbedState(): Promise<EmbedState>
@@ -2648,7 +2660,8 @@ export interface AppApi {
   readFocusExecutionOutput(owner: FocusOwner, messageId: string): Promise<string | null>
   sendFocusMessage(request: FocusSendRequest): Promise<FocusSendOutcome>
   resolveFocusOutboundQueue(owner: FocusOwner, itemId: string, action: import('./focus-chat').FocusOutboundQueueAction): Promise<boolean>
-  stopFocusGeneration(owner: FocusOwner): Promise<FocusSendOutcome>
+  stopFocusGeneration(owner: FocusOwner): Promise<FocusStopOutcome>
+  respondFocusCancelDialog(owner: FocusOwner, dialogId: string, choice: FocusCancelDialogChoice): Promise<FocusSendOutcome>
   retryFocusSend(owner: FocusOwner, failureId: string, kind?: 'reply'): Promise<FocusSendOutcome>
   editFocusMessage(request: FocusEditRequest): Promise<FocusSendOutcome>
   actOnFocusUi(request: FocusUiRequest): Promise<FocusSendOutcome>
@@ -2744,6 +2757,7 @@ export interface AppApi {
   onInterceptorEvent(listener: (status: InterceptorStatus) => void): () => void
 
   /** Persisted app settings, including the web2term backend address. */
+  confirmAdminAction(text: string, accept: string): Promise<boolean>
   getSettings(): Promise<AppSettings>
   onMacAppearanceChanged(listener: (appearance: import('./mac-appearance').MacWindowAppearance) => void): () => void
   updateSettings(patch: AppSettingsPatch): Promise<AppSettings>
@@ -2782,6 +2796,7 @@ export interface AppApi {
   onWindowsAgentChanged(listener: (state: import('./windows-agent').WindowsAgentState) => void): () => void
   listWeb2termDevices(): Promise<BackendAuthResult<Web2termDevice[]>>
   renameWeb2termDevice(draft: Web2termDeviceRenameDraft): Promise<BackendAuthResult<Web2termDeviceRenameDraft>>
+  disconnectWeb2termDevice(deviceId: string): Promise<BackendAuthResult<Web2termDeviceDisconnectResult>>
   connectWeb2term(draft: Web2termConnectDraft): Promise<Web2termConnectionState>
   disconnectWeb2term(): Promise<Web2termConnectionState>
   closeWeb2termConnection(): Promise<Web2termConnectionState>

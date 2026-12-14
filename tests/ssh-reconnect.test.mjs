@@ -43,7 +43,13 @@ function fixture(t, trust) {
     shellRequests = []
     ended = false
     constructor() { super(); clients.push(this) }
-    connect(options) { this.options = plain(options); this.verify = options.hostVerifier }
+    connect(options) {
+      this.options = plain(options)
+      this.verify = key => new Promise(resolve => {
+        // ssh2 treats a Promise returned here as a synchronous response.
+        assert.equal(options.hostVerifier(key, resolve), undefined)
+      })
+    }
     shell(options, callback) {
       const channel = this.shellRequests.length === 0 ? this.pty : new Channel()
       this.shellRequests.push({ options, channel })
@@ -84,14 +90,13 @@ function fixture(t, trust) {
   }
   const exports = {}
   new Script(compile(source)).runInNewContext({
-    exports, Buffer, Error, URL, performance, process: { platform: 'darwin' },
+    exports, Buffer, Error, URL, performance, AbortController, process: { platform: 'darwin' },
     setTimeout(callback) { const id = ++timerId; timers.set(id, callback); return id },
     clearTimeout(id) { timers.delete(id) },
     require(name) { assert.ok(name in dependencies, `unexpected dependency ${name}`); return dependencies[name] }
   })
-  const manager = new exports.SshManager(() => {}, () => {}, () => {}, (host, key, automatic) => {
-    exports.verifyMacHost(trust.store, host.host, host.port, key, automatic, trust.confirm)
-  })
+  const manager = new exports.SshManager(() => {}, () => {}, () => {}, (host, key, automatic, signal) =>
+    exports.verifyMacHost(trust.store, host.host, host.port, key, automatic, trust.confirm, signal))
   t.after(() => manager.dispose())
   return { manager, clients, timers,
     async ready() {
@@ -109,36 +114,59 @@ function fixture(t, trust) {
 test('Mac checks the endpoint before trust, never replaces it during restore or automatic reconnect', async t => {
   const keys = new Map(), prompts = []
   const trust = {
-    store: { getSetting: id => keys.get(id), setSetting: (id, key) => keys.set(id, key) },
-    confirm: (message, detail) => { prompts.push({ message, detail }); return prompts.length === 2 }
+    store: { getSetting: id => keys.get(id) ?? null, setSetting: (id, key) => keys.set(id, key) },
+    confirm: async (message, fingerprints) => { prompts.push({ message, fingerprints }); return prompts.length === 2 }
   }
   const f = fixture(t, trust)
   const key = Buffer.from('host A'), changed = Buffer.from('host B')
   f.manager.connect(target, '', '', false, false, true)
-  assert.equal(f.clients.at(-1).verify(key), false)
+  assert.equal(await f.clients.at(-1).verify(key), false)
   assert.equal(prompts.length, 0)
   f.manager.connect(target)
-  assert.equal(f.clients.at(-1).verify(key), false)
+  assert.equal(await f.clients.at(-1).verify(key), false)
   assert.equal(keys.size, 0)
   f.manager.connect(target)
-  assert.equal(f.clients.at(-1).verify(key), true)
-  const original = [...keys.values()][0]
+  assert.equal(await f.clients.at(-1).verify(key), true)
+  const original = keys.get(`mac.ssh.hostKey.${JSON.stringify([target.host.toLowerCase(), target.port])}`)
   assert.match(original, /^SHA256:/)
   await f.ready()
   f.clients.at(-1).emit('close')
   f.retryTimer()
-  assert.equal(f.clients.at(-1).verify(changed), false)
+  assert.equal(await f.clients.at(-1).verify(changed), false)
   f.clients.at(-1).emit('error', new Error('host rejected'))
   assert.match(f.manager.getState().message, /身份已变化/)
   assert.equal(f.timers.size, 0)
   assert.equal(prompts.length, 2)
   f.manager.connect(target)
-  assert.equal(f.clients.at(-1).verify(changed), false)
-  assert.ok(prompts.at(-1).detail.includes(original))
+  assert.equal(await f.clients.at(-1).verify(changed), false)
+  assert.equal(prompts.at(-1).fingerprints.previous, original)
+  assert.notEqual(prompts.at(-1).fingerprints.current, original)
   assert.equal([...keys.values()][0], original)
   f.manager.connect(target)
-  assert.equal(f.clients.at(-1).verify(key), true)
+  assert.equal(await f.clients.at(-1).verify(key), true)
   assert.equal(prompts.length, 3)
+})
+
+test('a late SSH confirmation cannot trust a disconnected host or overwrite another session’s decision', async t => {
+  let pinned = null, decide
+  const f = fixture(t, {
+    store: { getSetting: () => pinned, setSetting: (_id, value) => { pinned = value } },
+    confirm: () => new Promise(resolve => { decide = resolve })
+  })
+  f.manager.connect(target)
+  const first = f.clients.at(-1).verify(Buffer.from('host A'))
+  assert.equal(f.timers.size, 0, 'the handshake timer is paused while the user is reading')
+  f.manager.disconnect()
+  decide(true)
+  assert.equal(await first, false)
+  assert.equal(pinned, null)
+
+  f.manager.connect(target)
+  const second = f.clients.at(-1).verify(Buffer.from('host B'))
+  pinned = 'SHA256:other-session'
+  decide(true)
+  assert.equal(await second, false)
+  assert.equal(pinned, 'SHA256:other-session')
 })
 
 test('numbered SSH terminals request independent PTYs and start in the inherited directory', async t => {

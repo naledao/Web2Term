@@ -6,7 +6,6 @@
   --muted: var(--text-muted);
   --soft: var(--bg-elevated);
   --accent-text: var(--accent);
-  --on-accent: #fff;
   --quiet: color-mix(in srgb, var(--text) 6%, var(--bg));
   --small: 12px;
   --body: 14px;
@@ -20,7 +19,6 @@
   accent-color: var(--accent);
   background: transparent;
 
-  &[data-theme='dark'] { --on-accent: var(--bg); }
   &[data-large-text] { --small: 14px; --body: 16px; }
   &[data-solid] { --nav-material: var(--bg-chrome); }
   @media (prefers-reduced-transparency: reduce) { & { --nav-material: var(--bg-chrome); } }

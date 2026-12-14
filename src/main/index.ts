@@ -5,7 +5,7 @@ import { COMPUTER_OVERLAY_GET, COMPUTER_OVERLAY_CHANGED, COMPUTER_OVERLAY_FIT, c
 import type { ComputerOverlaySnapshot } from '../shared/computer-overlay'
 import { ToolboxRouter } from './toolbox-router'
 import { TOOLBOX_METHODS } from '../shared/toolbox'
-import { DEFAULT_CHAT_VIEW, focusOutboundQueueActions, supportsFocusView } from '../shared/focus-chat'
+import { DEFAULT_CHAT_VIEW, focusOutboundQueueActions, supportsFocusView, validFocusCancelDialogChoice } from '../shared/focus-chat'
 import type { FocusOwner } from '../shared/focus-chat'
 import type { CompactionAction } from '../shared/conversation-compaction'
 import type { StoredCompaction } from './conversation-compaction'
@@ -127,8 +127,9 @@ import { ACCOUNT_PLATFORMS, DEFAULT_PLATFORM_ACCOUNT_ID, isPlatformAccountId, su
 import type { AccountPlatformId } from '../shared/platform-accounts'
 import { ConversationStore } from './db'
 import { readStartupTheme } from './startup-theme'
-import { defaultPalette, isMacAppearance, paletteTheme, readMacAppearance } from '../shared/mac-appearance'
+import { defaultPalette, isMacAppearance, paletteTheme, readMacAppearance, resolvedPalette } from '../shared/mac-appearance'
 import type { MacAppearance, MacWindowAppearance } from '../shared/mac-appearance'
+import { AppDialogs } from './app-dialog'
 import { workspaceDirectory, workspaceProjectDraft, workspaceSessionOptions } from './workspace-projects'
 import { EMPTY_SSH_STATE, SessionRuntime } from './session-runtime'
 import { installAppLog, installNetLog } from './app-log'
@@ -169,6 +170,10 @@ if (unresolvableHosts.length > 0) {
 }
 
 const rendererDevServerUrl = process.env['ELECTRON_RENDERER_URL']
+const appDialogs = new AppDialogs(() => macWindowAppearance() ?? {
+  // Startup can fail before the settings store is available.
+  palette: defaultPalette(settings.theme), largeText: false, reduceTransparency: false
+}, rendererDevServerUrl)
 const isDev = !app.isPackaged
 registerPdfAssetScheme()
 const SETTING_EXECUTION_MODE = 'executionMode'
@@ -215,6 +220,7 @@ function readDefaultChatView(value: string | null): 'original' | 'local' | 'focu
 let managerWindow: BrowserWindow | null = null
 /** Role-gated administration window; only administrator accounts can open it. */
 let adminWindow: BrowserWindow | null = null
+let quitAfterAdminClose = false
 let applicationReady = false
 let computerUseOverlayWindow: BrowserWindow | null = null
 const linuxAgentDownloader = new LinuxAgentDownloader((state) => {
@@ -935,10 +941,11 @@ function resolveMacTheme(appearance: MacAppearance): AppTheme {
 function macWindowAppearance(): MacWindowAppearance | undefined {
   if (!settings.macAppearance) return undefined
   const { palette, largeText, reduceTransparency } = settings.macAppearance
-  return { palette: palette === 'system' ? defaultPalette(settings.theme) : palette, largeText, reduceTransparency }
+  return { palette: resolvedPalette(palette, settings.theme), largeText, reduceTransparency }
 }
 
-function syncAdminAppearance(): void {
+function syncAuxiliaryAppearance(): void {
+  appDialogs.syncAppearance()
   if (adminWindow && !adminWindow.isDestroyed()) adminWindow.webContents.send(IpcChannels.macAppearanceChanged, macWindowAppearance())
 }
 
@@ -949,7 +956,7 @@ function syncMacSystemTheme(): void {
   settings = { ...settings, theme }
   applyAppTheme(theme)
   if (managerWindow && !managerWindow.isDestroyed()) managerWindow.webContents.send(IpcChannels.macAppearanceChanged, macWindowAppearance())
-  syncAdminAppearance()
+  syncAuxiliaryAppearance()
 }
 
 function managedSessions(): ManagedSessionSummary[] {
@@ -1011,9 +1018,7 @@ function persistWorkspaceState(): void {
   store.setSetting(SETTING_WORKSPACE_OPEN_SSH_DIALOG, workspaceOpenSshDialog ? '1' : '0')
 }
 
-async function confirmMacRestart(unsaved: boolean): Promise<boolean> {
-  const pagesIdle = (await Promise.all([...runtimes.values()].map(runtime => runtime.loadedPagesIdle()))).every(Boolean)
-  if (quitting || !managerWindow || managerWindow.isDestroyed()) return false
+function restartRisks(unsaved: boolean): string[] {
   const risks: string[] = []
   if ([...runtimes.values()].some(runtime => runtime.hasPendingWork())) risks.push('仍有运行中或等待处理的任务。')
   if (linuxAgentDownloader.busy || sshTransfers().some(item => item.status === 'uploading' || item.status === 'downloading')) {
@@ -1021,15 +1026,29 @@ async function confirmMacRestart(unsaved: boolean): Promise<boolean> {
   }
   if (unsaved) risks.push('工作区有未保存的内容。')
   if (adminWindow && !adminWindow.isDestroyed()) risks.push('请先保存修改并关闭管理后台。')
+  return risks
+}
+
+async function confirmMacRestart(unsaved: boolean): Promise<boolean> {
+  const pagesIdle = (await Promise.all([...runtimes.values()].map(runtime => runtime.loadedPagesIdle()))).every(Boolean)
+  if (quitting || !managerWindow || managerWindow.isDestroyed()) return false
+  const risks = restartRisks(unsaved)
   if (risks.length) {
-    dialog.showMessageBoxSync(managerWindow, { type: 'warning', buttons: ['稍后安装'], message: '暂缓重启', detail: risks.join('\n') })
+    await appDialogs.show(managerWindow, { tone: 'warning', buttons: ['稍后安装'], message: '暂缓重启', detail: risks.join('\n') })
     return false
   }
-  const choice = dialog.showMessageBoxSync(managerWindow, { type: 'question', buttons: ['稍后', '重启并安装'],
-    defaultId: 0, cancelId: 0, message: '保存工作区并重启 Web2Term？',
+  const choice = await appDialogs.show(managerWindow, {
+    buttons: ['稍后', '重启并安装'],
+    message: '保存工作区并重启 Web2Term？',
     detail: (pagesIdle ? '' : '有网页无法确认空闲，可能仍有草稿、附件或回复。\n') +
-      '重启会断开终端连接。请先确认已保存网页、交互终端和其他编辑器中的内容。' })
-  if (choice !== 1) return false
+      '重启会断开终端连接。请先确认已保存网页、交互终端和其他编辑器中的内容。'
+  })
+  if (choice !== 1 || quitting || !managerWindow || managerWindow.isDestroyed()) return false
+  const newRisks = restartRisks(unsaved)
+  if (newRisks.length) {
+    await appDialogs.show(managerWindow, { tone: 'warning', buttons: ['稍后安装'], message: '暂缓重启', detail: newRisks.join('\n') })
+    return false
+  }
   persistWorkspaceState()
   for (const runtime of runtimes.values()) persistManagedSession(runtime)
   return true
@@ -1172,6 +1191,7 @@ function createSession(
   const initialMode: ExecutionMode = savedMode === 'auto' ? 'auto' : 'manual'
   let runtime: SessionRuntime | null = null
   runtime = new SessionRuntime({
+    appDialogs,
     onCompactionTarget: createCompactionTarget,
     onCompactionTargetOpen: id => { selectSession(id) },
     onPlatformAccountsChanged: platformId => { broadcastPlatformAccounts(platformId) },
@@ -1325,7 +1345,7 @@ function destroySession(id: string): boolean {
 function createTray(): void {
   if (tray) return
 
-  const quit = { label: '退出', click: () => { quitting = true; app.quit() } }
+  const quit = { label: '退出', click: () => app.quit() }
   if (process.platform === 'darwin') {
     // The adjacent @2x representation is picked up by nativeImage on Retina displays.
     const resources = app.isPackaged ? process.resourcesPath : join(app.getAppPath(), 'build')
@@ -1468,6 +1488,37 @@ function closeAdminWindow(): void {
   if (adminWindow && !adminWindow.isDestroyed()) adminWindow.close()
 }
 
+function guardAdminClose(window: BrowserWindow): void {
+  window.on('closed', () => {
+    if (adminWindow !== window) return
+    adminWindow = null
+    if (quitAfterAdminClose) {
+      quitAfterAdminClose = false
+      setImmediate(() => app.quit())
+    }
+  })
+  // The original unload stays vetoed while the user decides. Only a positive
+  // answer may bypass the dirty editor's beforeunload handler.
+  let askingToClose = false
+  window.webContents.on('will-prevent-unload', () => {
+    if (askingToClose) return
+    askingToClose = true
+    // A macOS sheet needs a visible owner when quitting from the status menu.
+    if (process.platform === 'darwin' && app.isHidden()) app.show()
+    if (window.isMinimized()) window.restore()
+    if (!window.isVisible()) window.show()
+    void appDialogs.show(window, {
+      tone: 'danger', buttons: ['继续编辑', '放弃修改并关闭'],
+      message: '有未保存的修改', detail: '关闭后，编辑器中尚未保存的内容会丢失。'
+    }).then(choice => {
+      askingToClose = false
+      if (window.isDestroyed()) return
+      if (choice !== 1) { quitAfterAdminClose = false; return }
+      window.destroy()
+    })
+  })
+}
+
 function openAdminWindow(): void {
   if (adminWindow && !adminWindow.isDestroyed()) {
     if (adminWindow.isMinimized()) adminWindow.restore()
@@ -1499,15 +1550,7 @@ function openAdminWindow(): void {
   configureWindowsAppDetails(window)
   adminWindow = window
   window.once('ready-to-show', () => window.show())
-  window.on('closed', () => { if (adminWindow === window) adminWindow = null })
-  // The editor cancels unload while it has unsaved changes; ask instead of silently refusing to close.
-  window.webContents.on('will-prevent-unload', event => {
-    const choice = dialog.showMessageBoxSync(window, {
-      type: 'question', buttons: ['放弃修改并关闭', '继续编辑'], defaultId: 1, cancelId: 1,
-      title: '管理后台', message: '有未保存的修改', detail: '关闭后，编辑器中尚未保存的内容会丢失。'
-    })
-    if (choice === 0) event.preventDefault()
-  })
+  guardAdminClose(window)
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', (event, url) => { if (url !== window.webContents.getURL()) event.preventDefault() })
   const query: Record<string, string> = { theme }
@@ -1516,13 +1559,21 @@ function openAdminWindow(): void {
     query.palette = appearance.palette
     query.largeText = String(appearance.largeText)
     query.reduceTransparency = String(appearance.reduceTransparency)
-    window.webContents.on('did-finish-load', syncAdminAppearance)
+    window.webContents.on('did-finish-load', syncAuxiliaryAppearance)
   }
   if (rendererDevServerUrl) void window.loadURL(`${rendererDevServerUrl.replace(/\/$/u, '')}/admin.html?${new URLSearchParams(query)}`)
   else void window.loadFile(join(__dirname, '../renderer/admin.html'), { query })
 }
 
 function registerIpcHandlers(): void {
+  ipcMain.handle(IpcChannels.adminConfirm, async (event, text: unknown, accept: unknown) => {
+    if (!isAdminEvent(event) || !adminWindow || typeof text !== 'string' || !text.trim() ||
+        typeof accept !== 'string' || !accept.trim()) return false
+    const [message, ...details] = text.split('\n')
+    return await appDialogs.show(adminWindow, {
+      message, detail: details.join('\n').trim(), buttons: ['取消', accept], tone: 'danger'
+    }) === 1
+  })
   ipcMain.handle(COMPUTER_OVERLAY_GET, event => {
     if (!computerUseOverlayWindow || computerUseOverlayWindow.isDestroyed() ||
       event.sender !== computerUseOverlayWindow.webContents || event.senderFrame !== event.sender.mainFrame) return null
@@ -1714,23 +1765,29 @@ function registerIpcHandlers(): void {
     if (!directory) throw new Error('请先在“编辑项目”中选择本机目录。')
     shell.showItemInFolder(directory)
   })
-  ipcMain.handle(IpcChannels.workspaceProjectRemove, (event, id: string): boolean => {
-    if (!fromManager(event) || !store || typeof id !== 'string') return false
-    if (process.platform === 'darwin') {
-      if (event.senderFrame !== event.sender.mainFrame || !managerWindow) return false
-      const project = store.listWorkspaceProjects().find(item => item.id === id)
-      if (!project) throw new Error('项目已不存在。')
-      const note = store.getWorkspaceProjectNote(id)
-      const links = store.projectNoteLinkCount(id)
-      if (note || links) {
-        const choice = dialog.showMessageBoxSync(managerWindow, {
-          type: 'warning', message: `移除“${project.name}”的本地项目数据？`,
-          detail: [note && '本地补充说明将被永久删除。', links && `将移除 ${links} 个账号关联及待同步内容，已上传的账号副本会保留。`,
-            '工作区和磁盘上的项目文件会保留。'].filter(Boolean).join('\n'),
-          buttons: ['取消', '确认移除', ...(note ? ['复制说明并取消'] : [])], defaultId: 0, cancelId: 0
-        })
-        if (choice === 2 && note) clipboard.writeText(note)
-        if (choice !== 1) return false
+  ipcMain.handle(IpcChannels.workspaceProjectRemove, async (event, id: string): Promise<boolean> => {
+    if (!fromManager(event) || event.senderFrame !== event.sender.mainFrame || !store || typeof id !== 'string') return false
+    if (!managerWindow) return false
+    const project = store.listWorkspaceProjects().find(item => item.id === id)
+    if (!project) throw new Error('项目已不存在。')
+    const note = store.getWorkspaceProjectNote(id)
+    const links = store.projectNoteLinkCount(id)
+    if (note || links) {
+      const choice = await appDialogs.show(managerWindow, {
+        tone: 'danger',
+        message: `移除“${project.name}”的本地项目数据？`,
+        detail: [
+          note && '本地补充说明将被永久删除。',
+          links && `将移除 ${links} 个账号关联及待同步内容，已上传的账号副本会保留。`,
+          '工作区和磁盘上的项目文件会保留。'
+        ].filter(Boolean).join('\n'),
+        buttons: note ? ['取消', '确认移除', '复制说明并取消'] : ['取消', '确认移除']
+      })
+      if (choice === 2 && note) clipboard.writeText(note)
+      if (choice !== 1) return false
+      if (note !== store.getWorkspaceProjectNote(id) || links !== store.projectNoteLinkCount(id) ||
+          project.name !== store.listWorkspaceProjects().find(item => item.id === id)?.name) {
+        throw new Error('项目数据已变化，请重新确认。')
       }
     }
     const removed = store.removeWorkspaceProject(id)
@@ -1809,6 +1866,8 @@ function registerIpcHandlers(): void {
   ipcMain.on(IpcChannels.embedSetVisible, (event, visible: boolean) => runtimeForEvent(event)?.setEmbedVisible(Boolean(visible)))
   ipcMain.handle(IpcChannels.embedCommand, (event, command: EmbedCommand) =>
     runtimeForEvent(event)?.sendEmbedCommand(command) ?? 'unavailable')
+  ipcMain.handle(IpcChannels.focusChatNewChat, (event) =>
+    runtimeForEvent(event)?.startFocusNewChat() ?? 'unavailable')
   ipcMain.handle(IpcChannels.embedNavigate, (event, url: string) =>
     runtimeForEvent(event)?.navigateEmbed(String(url)) ?? 'unavailable')
   ipcMain.handle(IpcChannels.embedGetState, (event): EmbedState => runtimeForEvent(event)?.getEmbedState() ?? EMPTY_EMBED_STATE)
@@ -1885,10 +1944,16 @@ function registerIpcHandlers(): void {
       const tasks = scheduledTasks.platformAccountTaskIds(platformId, accountId)
       const accounts = listPlatformAccounts(store, platformId)
       const account = accounts.find(item => item.id === accountId)!
-      if (tasks.length && dialog.showMessageBoxSync(managerWindow, {
-        type: 'warning', message: `同时删除“${account.label}”的 ${tasks.length} 个定时任务？`,
-        detail: '删除账号后，这些任务及其执行记录无法恢复。', buttons: ['取消', '删除账号和任务'], defaultId: 0, cancelId: 0
+      if (tasks.length && await appDialogs.show(managerWindow, {
+        tone: 'danger',
+        message: `同时删除“${account.label}”的 ${tasks.length} 个定时任务？`,
+        detail: '删除账号后，这些任务及其执行记录无法恢复。',
+        buttons: ['取消', '删除账号和任务']
       }) !== 1) return accounts
+      checkRemovable()
+      if (JSON.stringify(tasks) !== JSON.stringify(scheduledTasks.platformAccountTaskIds(platformId, accountId))) {
+        throw new Error('定时任务已变化，请重新确认。')
+      }
       store.setSetting(`mac.cleanup.${platformId}.${accountId}`, '1')
       try {
         // Close writers before clearing the partition. Keep drafts and task records until cleanup succeeds.
@@ -1961,6 +2026,10 @@ function registerIpcHandlers(): void {
       ? focusRuntime(event, owner)?.resolveFocusOutboundQueue(owner, itemId, action) ?? false : false)
   ipcMain.handle(IpcChannels.focusChatStopGeneration, (event, owner) =>
     focusRuntime(event, owner)?.stopFocusGeneration(owner) ?? 'unavailable')
+  ipcMain.handle(IpcChannels.focusChatCancelDialog, (event, owner, dialogId, choice) => {
+    if (typeof dialogId !== 'string' || !dialogId || dialogId.length > 200 || !validFocusCancelDialogChoice(choice)) return 'invalid'
+    return focusRuntime(event, owner)?.respondFocusCancelDialog(owner, dialogId, choice) ?? 'unavailable'
+  })
   ipcMain.handle(IpcChannels.focusChatAsk, (event, request) =>
     focusRuntime(event, request)?.askFocusSelection(request) ?? '当前会话已切换，请重新选择文字。')
   ipcMain.handle(IpcChannels.focusChatEdit, (event, request) => {
@@ -2724,7 +2793,7 @@ function registerIpcHandlers(): void {
       settings = { ...settings, theme, macAppearance }
       if (theme !== previousTheme) applyAppTheme(theme)
       else if (palette !== 'system' && nativeTheme.themeSource !== theme) nativeTheme.themeSource = theme
-      syncAdminAppearance()
+      syncAuxiliaryAppearance()
     } else if (patch?.theme === 'light' || patch?.theme === 'dark') {
       settings = { ...settings, theme: patch.theme }
       store.setSetting(SETTING_THEME, patch.theme)
@@ -2846,6 +2915,21 @@ function registerIpcHandlers(): void {
       try { web2termConnection?.updateDeviceName(result.value.deviceId, result.value.deviceName) }
       catch { console.warn('web2term: updated device name could not be cached for the connection') }
       broadcastManagedSessions()
+    }
+    return result
+  })
+  ipcMain.handle(IpcChannels.web2termDisconnectDevice, async (event, deviceId) => {
+    if (!canUseBackendAuth(event) || !backendAuth) return { ok: false, message: '当前窗口无法断开设备连接。', logPath: null }
+    const result = await backendAuth.disconnectDevice(deviceId)
+    if (result.ok && result.value.disconnected && web2termConnection) {
+      const auth = backendAuth.getState()
+      const state = web2termConnection.getState()
+      if ((state.status === 'connecting' || state.status === 'connected') &&
+          state.agentId === result.value.deviceId &&
+          state.auth.backendUrl === auth.backendUrl &&
+          state.auth.user?.publicId === auth.user?.publicId) {
+        web2termConnection.disconnect()
+      }
     }
     return result
   })
@@ -3156,12 +3240,15 @@ async function startApplication(): Promise<void> {
   await initializeApplication()
 }
 
-function handleStartupFailure(error: unknown): void {
+async function handleStartupFailure(error: unknown): Promise<void> {
   console.error('[startup] initialization failed:', error)
   if (quitting) return
   quitting = true
   destroySplashWindow()
-  dialog.showErrorBox(`${APP_NAME} 启动失败`, error instanceof Error ? error.message : String(error))
+  await appDialogs.show(null, {
+    tone: 'danger', buttons: ['退出'], message: `${APP_NAME} 启动失败`,
+    detail: error instanceof Error ? error.message : String(error)
+  })
   app.quit()
 }
 
@@ -3177,7 +3264,17 @@ if (!app.requestSingleInstanceLock()) {
   void app.whenReady().then(startApplication).catch(handleStartupFailure)
 }
 
-app.on('before-quit', () => {
+app.on('before-quit', event => {
+  // A dirty admin editor may veto quitting. Do not tear down running services
+  // until its asynchronous confirmation has actually closed the window.
+  if (!quitting && adminWindow && !adminWindow.isDestroyed()) {
+    event.preventDefault()
+    if (!quitAfterAdminClose) {
+      quitAfterAdminClose = true
+      adminWindow.close()
+    }
+    return
+  }
   quitting = true
   scheduledTasks?.dispose()
   desktopCoordinator.dispose()

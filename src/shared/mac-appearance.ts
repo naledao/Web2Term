@@ -1,7 +1,13 @@
 import type { AppTheme } from './types'
 
-export const MAC_PALETTES = ['orbit', 'mist', 'forge', 'pulse'] as const
-export type MacPalette = typeof MAC_PALETTES[number]
+export const MAC_PALETTE_INFO = {
+  orbit: { name: 'Orbit', theme: 'dark' },
+  mist: { name: 'Mist', theme: 'light' },
+  forge: { name: 'Forge', theme: 'light' },
+  pulse: { name: 'Pulse', theme: 'dark' }
+} as const satisfies Record<string, { name: string; theme: AppTheme }>
+export type MacPalette = keyof typeof MAC_PALETTE_INFO
+export const MAC_PALETTES = Object.keys(MAC_PALETTE_INFO) as readonly MacPalette[]
 export interface MacWindowAppearance {
   palette: MacPalette
   largeText: boolean
@@ -25,7 +31,11 @@ export function defaultPalette(theme: AppTheme): MacPalette {
 }
 
 export function paletteTheme(palette: MacPalette): AppTheme {
-  return palette === 'orbit' || palette === 'pulse' ? 'dark' : 'light'
+  return MAC_PALETTE_INFO[palette].theme
+}
+
+export function resolvedPalette(palette: MacAppearance['palette'], theme: AppTheme): MacPalette {
+  return palette === 'system' ? defaultPalette(theme) : palette
 }
 
 export function readMacAppearance(store: { getSetting(key: string): string | null }, legacyTheme: AppTheme): MacAppearance {

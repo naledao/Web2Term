@@ -5,18 +5,19 @@ body:has(.workspace[data-palette]) { background: transparent; }
 .workspace[data-palette][data-theme] {
   --workspace-titlebar-height: 52px;
   --mac-mono: ui-monospace, 'SF Mono', Menlo, monospace;
-  --mac-rim: #ffffff24;
-  --mac-glint: #ffffff14;
-  --mac-shade: #0003;
+  --mac-rim: var(--workbench-rim);
+  --mac-glint: var(--workbench-glint);
+  --mac-shade: var(--workbench-shade);
   --mac-glass: blur(24px) saturate(1.3);
   --mac-panel: color-mix(in srgb, var(--bg-chrome) 78%, transparent);
   --mac-popover: color-mix(in srgb, var(--bg-elevated) 88%, transparent);
   --mac-control: color-mix(in srgb, var(--bg-elevated) 76%, transparent);
   --mac-shadow: inset 0 1px var(--mac-glint), 0 1px 3px var(--mac-shade);
   --mac-subtle: color-mix(in srgb, var(--text) 6%, transparent);
-  --mac-accent-ink: var(--bg);
   --bg-panel: var(--bg-elevated);
-  --mac-paper: var(--bg);
+  --mac-paper: var(--workbench-paper);
+  --mac-side: var(--workbench-side);
+  --mac-tint: var(--workbench-tint);
   --mac-top-ink: var(--text);
   --mac-top-accent: var(--accent);
   --mac-top: var(--mac-panel);
@@ -29,23 +30,9 @@ body:has(.workspace[data-palette]) { background: transparent; }
   letter-spacing: 0;
 }
 .workspace[data-palette][data-large-text] { --mac-text-size: 17px; --mac-code-size: 15px; }
-.workspace[data-palette][data-theme='light'] {
-  --mac-rim: #ffffffbc; --mac-glint: #ffffffdb; --mac-shade: #12264618;
-  --mac-accent-ink: #fff; --danger: #b6323f; color-scheme: light;
-}
-.workspace[data-palette][data-theme='dark'] { --danger: #ff939c; color-scheme: dark; }
-.workspace[data-theme][data-palette='orbit'] {
-  --mac-paper: #0b1319; --mac-side: #102b37a3; --mac-tint: #267d8f;
-}
-.workspace[data-theme][data-palette='mist'] {
-  --mac-paper: #fafbfc; --mac-side: #eef3fabf; --mac-tint: #8cb4dd; --mac-control: #ffffffaf;
-}
-.workspace[data-theme][data-palette='forge'] {
-  --mac-paper: #fafaf7; --mac-side: #f2f0eccc; --mac-tint: #bf6c4d;
-}
-.workspace[data-theme][data-palette='pulse'] {
-  --mac-paper: #121217; --mac-side: #211c30bf; --mac-tint: #7762ac;
-}
+.workspace[data-palette][data-theme='light'] { color-scheme: light; }
+.workspace[data-palette][data-theme='dark'] { color-scheme: dark; }
+.workspace[data-theme][data-palette='mist'] { --mac-control: var(--control-tint); }
 .workspace[data-palette][data-solid] {
   --mac-glass: none; --mac-side: var(--bg-chrome); --mac-panel: var(--bg-chrome);
   --mac-popover: var(--bg-elevated); --mac-control: var(--bg-elevated);
@@ -136,14 +123,15 @@ body:has(.workspace[data-palette]) { background: transparent; }
 .mac-palettes button[data-sample]:focus-visible { outline-offset: 5px; }
 .mac-palettes button[aria-disabled=true] { cursor: wait; }
 .mac-palettes button:hover:not([aria-disabled=true]) .mac-preview { filter: brightness(1.06); box-shadow: 0 2px 7px #0002; }
-[data-sample=orbit] { --canvas:#111b20; --left:#18313f; --right:#0a131b; --key:#5ce1cd; --stroke:#9ab1bf; --bar:#1a2931; }
-[data-sample=mist] { --canvas:#fff; --left:linear-gradient(#e6edfb 40%,#ffe3d6 64%,#92a9d2 85%,#386799); --right:#eef3fa; --key:#4581fc; --stroke:#617897; --bar:#e9eef7; }
-[data-sample=forge] { --canvas:#fffefd; --left:#ece9e3; --right:#fafaf7; --key:#bc390d; --stroke:#777870; --bar:#f3f3ef; }
-[data-sample=pulse] { --canvas:#19191f; --left:#2e2b3a; --right:#131318; --key:#c7ec86; --stroke:#b9a4ec; --bar:#24222c; }
-.mac-preview { display: block; width: 100%; aspect-ratio: 1.82; position: relative; background: var(--canvas); border-radius: 8px; box-shadow: 0 1px 3px #0002; overflow: hidden; border: 1px solid #0002; }
+.mac-preview {
+  --canvas: var(--bg); --left: var(--workbench-side); --right: var(--workbench-paper);
+  --key: var(--accent); --stroke: var(--text-muted); --bar: var(--bg-chrome);
+  display: block; width: 100%; aspect-ratio: 1.82; position: relative; background: var(--canvas); border-radius: 8px; box-shadow: 0 1px 3px #0002; overflow: hidden; border: 1px solid var(--border);
+}
+.mac-preview[data-palette=mist] { --left: url('./mac-mist.webp') center / cover; }
 .mac-preview i,.mac-preview i::before,.mac-preview i::after { display: block; position: absolute; content: ''; }
 .mac-preview__bar { inset:0 0 84%; background:var(--bar); }
-.mac-preview__bar::before { width:3px; height:3px; left:6%; top:38%; border-radius:50%; background:#fc7563; box-shadow:5px 0 #f1bc49,10px 0 #4cbd72; }
+.mac-preview__bar::before { width:3px; height:3px; left:6%; top:38%; border-radius:50%; background:var(--mac-traffic-red); box-shadow:5px 0 var(--mac-traffic-yellow),10px 0 var(--mac-traffic-green); }
 .mac-preview__bar::after { width:15%; height:36%; right:6%; top:32%; border-radius:4px; background:var(--stroke); opacity:.62; }
 .mac-preview__left { inset:16% 78% 0 0; background:var(--left); }
 .mac-preview__left::before { top:13%; left:14%; width:61%; height:3%; background:var(--stroke); box-shadow:0 6px var(--stroke),0 25px var(--stroke),0 31px var(--stroke); opacity:.65; }
@@ -172,7 +160,7 @@ body:has(.workspace[data-palette]) { background: transparent; }
   position: relative; appearance: none; width: 36px; height: 22px; border-radius: 11px; margin: 0;
   background: color-mix(in srgb,var(--text-muted) 42%,transparent); cursor: pointer;
 }
-.workspace[data-palette] .preferences-dialog input[role=switch][id^='mac-']::after { content:''; position:absolute; inset:2px auto auto 2px; width:18px; height:18px; border-radius:50%; background:white; box-shadow:0 1px 3px #0004; }
+.workspace[data-palette] .preferences-dialog input[role=switch][id^='mac-']::after { content:''; position:absolute; inset:2px auto auto 2px; width:18px; height:18px; border-radius:50%; background:var(--mac-switch-knob); box-shadow:0 1px 3px #0004; }
 .workspace[data-palette] .preferences-dialog input[role=switch][id^='mac-']:checked { background:var(--accent); }
 .workspace[data-palette] .preferences-dialog input[role=switch][id^='mac-']:checked::after { transform:translateX(14px); background: var(--mac-accent-ink); }
 .workspace[data-palette] .preferences-dialog input[role=switch]:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }

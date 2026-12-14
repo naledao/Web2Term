@@ -148,13 +148,19 @@
 .settings-devices__menu-positioner[data-anchor-hidden] { visibility: hidden; pointer-events: none; }
 
 .settings-devices__menu {
-  min-width: 144px;
+  min-width: 152px;
   padding: 4px;
   border: 1px solid var(--preferences-line);
   border-radius: 8px;
   background: var(--preferences-panel);
   box-shadow: 0 6px 20px rgb(16 30 58 / 20%);
   color: var(--preferences-text);
+}
+
+.settings-devices__menu-separator {
+  height: 1px;
+  margin: 4px 2px;
+  background: var(--preferences-divider);
 }
 
 .settings-devices__menu-item {
@@ -168,6 +174,8 @@
 }
 
 .settings-devices__menu-item[data-highlighted] { outline: none; background: var(--preferences-hover); }
+.settings-devices__menu-item--danger { color: var(--preferences-danger); }
+.settings-devices__menu-item--danger[data-highlighted] { background: var(--preferences-danger-bg); }
 .settings-devices__menu-item[data-disabled] { color: var(--preferences-secondary); opacity: .6; cursor: default; }
 
 .settings-devices__table .settings-devices__edit-row td { padding: 10px 14px; background: var(--preferences-surface); }
@@ -225,6 +233,15 @@
 .settings-devices__confirm { margin: 0 14px 10px; }
 .settings-devices__confirm p { margin: 2px 0 8px; }
 .settings-devices__confirm .preferences-actions { justify-content: flex-start; }
+.settings-devices__disconnect-confirm { margin: 0; }
+.settings-devices__disconnect-body { flex: 1; min-width: 0; }
+.settings-devices__disconnect-body .preferences-error { margin-bottom: 6px; }
+.settings-devices__disconnect-body .settings-devices__log { margin-bottom: 6px; }
+.preferences-dialog .settings-devices__disconnect-confirm button.preferences-danger,
+.preferences-dialog .settings-devices__disconnect-confirm button.preferences-danger:hover:not(:disabled) {
+  border-color: var(--preferences-danger);
+  background: var(--preferences-danger-bg);
+}
 
 .settings-devices__local-message, .settings-devices__local-details { margin: 0 14px 9px 56px; font-size: 12px; }
 .settings-devices__local-details { color: var(--preferences-secondary); }

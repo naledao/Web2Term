@@ -81,7 +81,7 @@
 .ssh-monitor__pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .ssh-metric { min-width: 0; }
 .ssh-metric[data-tone='cpu'] { --tone: var(--accent); }
-.ssh-metric[data-tone='ram'] { --tone: #9c75d8; }
+.ssh-metric[data-tone='ram'] { --tone: var(--workbench-secondary); }
 .ssh-metric[data-tone='gpu'] { --tone: var(--ok); }
 .ssh-metric[data-tone='vram'] { --tone: var(--busy); }
 .ssh-metric__value { justify-content: space-between; font-weight: 500; }

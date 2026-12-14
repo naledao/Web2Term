@@ -26,10 +26,11 @@ import { SelectionQuestion } from './deepseek-question'
 import { writeQuestionLog } from './question-chat-page'
 import { supportsSelectionQuestion } from '../shared/deepseek-question'
 import { ephemeralChatScanSource } from './ephemeral-chat'
+import { aiStudioHomeUrlFor, aiStudioPlaygroundClickSource } from './aistudio-new-chat'
 import type { QuestionChatAction, QuestionChatState, SelectionQuestionDraft } from '../shared/deepseek-question'
 import type { SavedQuestionContextReader } from '../shared/deepseek-context-markdown'
-import { validFocusModelSettingDiagnostic, type FocusPageSnapshot, type FocusPart, type FocusSendOutcome, type FocusAttachmentInfo, type FocusComposerModeId, type FocusEditDiagnostic, type FocusModelSettingsRequest, type FocusModelSettingsResult, type FocusTurn, type GeminiComposerMode } from '../shared/focus-chat'
-import { cleanAiStudioConversationTitle, cleanGeminiConversationTitle, focusInterceptorPage, supportsFocusView, validFocusComposerModes, validFocusModelSettings, validFocusParts, validFocusReplyRetry, validFocusSendFailure, validGeminiComposerMode, validGeminiFocusProgress } from '../shared/focus-chat'
+import { validFocusModelSettingDiagnostic, type FocusCancelDialogChoice, type FocusPageSnapshot, type FocusPart, type FocusSendOutcome, type FocusStopOutcome, type FocusAttachmentInfo, type FocusComposerModeId, type FocusEditDiagnostic, type FocusModelSettingsRequest, type FocusModelSettingsResult, type FocusTurn, type GeminiComposerMode } from '../shared/focus-chat'
+import { cleanAiStudioConversationTitle, cleanGeminiConversationTitle, focusInterceptorPage, supportsFocusView, validFocusCancelDialog, validFocusComposerModes, validFocusModelSettings, validFocusParts, validFocusReplyRetry, validFocusSendFailure, validGeminiComposerMode, validGeminiFocusProgress } from '../shared/focus-chat'
 import type { DotReplyRecovery } from './focus-chat'
 import { sendPageFiles } from './page-files'
 import { sendQuestionChatAttachment } from './question-chat-send'
@@ -839,13 +840,73 @@ export class ChatGptEmbed {
       })
     }
 
+    const isInlineGoogleAuthPopup = (targetUrl: string): boolean => {
+      if (this.platform.id !== 'aistudio') return false
+      try {
+        const parsed = new URL(targetUrl)
+        if (parsed.protocol !== 'https:') return false
+        if (isGoogleAuthUrl(targetUrl)) return true
+        // Google OAuth relay/callback popups can open on aistudio.google.com before hopping to accounts.google.com.
+        return parsed.hostname.toLowerCase() === 'aistudio.google.com' &&
+          /oauth|auth|drive|consent|callback|popup/i.test(parsed.pathname + parsed.search)
+      } catch {
+        return false
+      }
+    }
     contents.setWindowOpenHandler(({ url }) => {
       if (this.focusCitationOutbound) {
         this.focusCitationOutbound.receive(url)
         return { action: 'deny' }
       }
+      if (isInlineGoogleAuthPopup(url)) {
+        console.info(`[embed:${this.platform.id}] opening inline auth popup: ${urlForLog(url)}`)
+        return {
+          action: 'allow',
+          overrideBrowserWindowOptions: {
+            width: 620,
+            height: 760,
+            parent: parent.isDestroyed() ? undefined : parent,
+            autoHideMenuBar: true,
+            title: 'Google 授权',
+            webPreferences: {
+              session: contents.session,
+              sandbox: true,
+              contextIsolation: true,
+              nodeIntegration: false,
+              webSecurity: true
+            }
+          }
+        }
+      }
       openExternalUrl(url)
       return { action: 'deny' }
+    })
+    contents.on('did-create-window', (child, { url: initialUrl }) => {
+      const popupContents = child.webContents
+      const initialUa = isGoogleAuthUrl(initialUrl) ? googleAuthUserAgent() : baseUserAgent
+      popupContents.setUserAgent(initialUa)
+      const syncPopupIdentity = (navUrl: string, isSameDocument: boolean, kind: 'navigation' | 'redirect'): void => {
+        const googleAuth = isGoogleAuthUrl(navUrl)
+        if (googleAuth && diagnoseSignIn) logAiStudioSignInNavigation(popupContents.id, navUrl, kind, isSameDocument)
+        if (isSameDocument) return
+        const wanted = googleAuth ? googleAuthUserAgent() : baseUserAgent
+        if (popupContents.getUserAgent() !== wanted) popupContents.setUserAgent(wanted)
+      }
+      popupContents.on('did-start-navigation', (details) => {
+        if (details.isMainFrame) syncPopupIdentity(details.url, details.isSameDocument, 'navigation')
+      })
+      popupContents.on('did-redirect-navigation', (details) => {
+        if (details.isMainFrame) syncPopupIdentity(details.url, false, 'redirect')
+      })
+      popupContents.on('will-navigate', (event, navUrl) => {
+        if (navUrl === 'about:blank' || isGoogleAuthUrl(navUrl) || this.platform.allowedOriginPattern.test(navUrl)) return
+        event.preventDefault()
+        openExternalUrl(navUrl)
+      })
+      popupContents.setWindowOpenHandler(({ url: childUrl }) => {
+        openExternalUrl(childUrl)
+        return { action: 'deny' }
+      })
     })
 
     // The injected script reports through console.log, because the page has no
@@ -1199,11 +1260,39 @@ export class ChatGptEmbed {
         contents.stop()
         break
       case 'home':
-        void contents.loadURL(this.isDotPage() ? CHATGPT_DOT_HOME : this.platform.homeUrl).catch(() => {})
+        void contents.loadURL(this.platformHomeUrl(contents.getURL())).catch(() => {})
         break
       default:
         return false
     }
+    return true
+  }
+
+  private platformHomeUrl(currentUrl = ''): string {
+    if (this.isDotPage()) return CHATGPT_DOT_HOME
+    return this.platform.id === 'aistudio' ? aiStudioHomeUrlFor(currentUrl, this.platform.homeUrl) : this.platform.homeUrl
+  }
+
+  async startNewChat(): Promise<boolean> {
+    if (this.platform.id !== 'aistudio' || this.isDotPage()) return this.command('home')
+    const contents = this.liveContents()
+    if (!contents) return false
+    const url = contents.getURL()
+    let clicked = false
+    let sameOrigin = false
+    try { sameOrigin = new URL(url).origin === 'https://aistudio.google.com' } catch { sameOrigin = false }
+    if (sameOrigin) {
+      try {
+        const result = await contents.executeJavaScript(aiStudioPlaygroundClickSource()) as { clicked?: unknown } | null
+        clicked = result?.clicked === true
+      } catch { /* fall back to navigating directly */ }
+    }
+    if (this.liveContents() !== contents || contents.isDestroyed()) return false
+    if (clicked) {
+      setTimeout(() => { void this.sampleEphemeralChat?.() }, 150)
+      return true
+    }
+    void contents.loadURL(this.platformHomeUrl(url)).catch(() => {})
     return true
   }
 
@@ -1774,6 +1863,7 @@ export class ChatGptEmbed {
       if (raw.sendFailure != null && !validFocusSendFailure(raw.sendFailure)) return null
       if (raw.replyError != null && !validFocusSendFailure(raw.replyError)) return null
       if (raw.replyRetry != null && !validFocusReplyRetry(raw.replyRetry)) return null
+      if (raw.cancelDialog != null && !validFocusCancelDialog(raw.cancelDialog)) return null
       if (this.deferredThinkingExpand && this.deferredThinkingExpand.path === raw.path &&
         this.deferredThinkingExpand.pageEpoch === this.computerPageEpoch &&
         !this.focusThinkingExpanding && !this.focusEditToken && !this.focusModelNativeClick && this.canDispatchNativeClick()) {
@@ -1933,7 +2023,7 @@ export class ChatGptEmbed {
   }
 
   /** Press only this page's native Stop control; terminal task cancellation is separate. */
-  async stopFocusGeneration(): Promise<FocusSendOutcome> {
+  async stopFocusGeneration(): Promise<FocusStopOutcome> {
     if (this.interceptorOnDot) return 'unavailable'
     const contents = this.focusPage()
     if (!contents) return 'unavailable'
@@ -1944,6 +2034,7 @@ export class ChatGptEmbed {
       const url = contents.getURL(), path = new URL(url).pathname
       const point = await Promise.race([contents.executeJavaScript('window.__cmdTerminalInterceptor?.prepareFocusStop(' + JSON.stringify(path) + ')'), deadline])
       if (contents.isDestroyed() || contents.getURL() !== url) return 'cancelled'
+      if (point?.outcome === 'confirm-required') return 'confirm-required'
       if (point?.outcome !== 'ok') return 'unavailable'
       if (point.x === undefined && point.y === undefined) return 'ok'
       if (!Number.isFinite(point.x) || !Number.isFinite(point.y) || !Number.isSafeInteger(point.generation)) return 'unavailable'
@@ -1951,9 +2042,64 @@ export class ChatGptEmbed {
       clicked = true
       const outcome = await Promise.race([contents.executeJavaScript('window.__cmdTerminalInterceptor?.finishFocusStop(' + JSON.stringify(path) + ',' + point.generation + ')'), deadline])
       if (contents.isDestroyed() || contents.getURL() !== url) return 'cancelled'
-      return ['ok', 'cancelled', 'unknown'].includes(outcome) ? outcome : 'unknown'
+      return ['ok', 'cancelled', 'confirm-required', 'unknown'].includes(outcome) ? outcome : 'unknown'
     } catch { return clicked ? 'unknown' : 'unavailable' }
     finally { if (timer) clearTimeout(timer) }
+  }
+
+  /** Press one button in an active Gemini cancel confirmation dialog via trusted click. */
+  async respondFocusCancelDialog(dialogId: string, choice: FocusCancelDialogChoice, owns: () => boolean = () => true): Promise<FocusSendOutcome> {
+    if (this.interceptorOnDot || !this.platform.page.focus?.cancelDialog || !owns()) return 'unavailable'
+    const contents = this.focusPage()
+    if (!contents) return 'unavailable'
+    let prepared: { generation: number; path: string } | null = null
+    let clicked = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const deadlineMs = choice === 'confirm' ? 9500 : 4500
+    try {
+      const deadline = new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), deadlineMs) })
+      const url = contents.getURL(), path = new URL(url).pathname
+      const point = await Promise.race([
+        contents.executeJavaScript(
+          'window.__cmdTerminalInterceptor?.prepareFocusCancelDialog(' +
+          JSON.stringify(path) + ',' + JSON.stringify(dialogId) + ',' + JSON.stringify(choice) + ')'
+        ),
+        deadline
+      ])
+      if (!owns() || contents.isDestroyed() || contents.getURL() !== url) {
+        if (point?.outcome === 'ok' && Number.isSafeInteger(point.generation) && !contents.isDestroyed()) {
+          void contents.executeJavaScript(
+            'window.__cmdTerminalInterceptor?.finishFocusCancelDialog(' +
+            JSON.stringify(path) + ',' + point.generation + ',' + JSON.stringify(choice) + ',false)'
+          ).catch(() => {})
+        }
+        return 'cancelled'
+      }
+      if (point?.outcome === 'busy') return 'busy'
+      if (point?.outcome !== 'ok') return 'unavailable'
+      if (!Number.isFinite(point.x) || !Number.isFinite(point.y) || !Number.isSafeInteger(point.generation)) return 'unavailable'
+      prepared = { generation: point.generation, path }
+      this.clickAt(point.x, point.y)
+      clicked = true
+      const outcome = await Promise.race([
+        contents.executeJavaScript(
+          'window.__cmdTerminalInterceptor?.finishFocusCancelDialog(' +
+          JSON.stringify(path) + ',' + point.generation + ',' + JSON.stringify(choice) + ',true)'
+        ),
+        deadline
+      ])
+      if (!owns() || contents.isDestroyed() || contents.getURL() !== url) return 'cancelled'
+      return ['ok', 'cancelled', 'unknown'].includes(outcome) ? outcome : 'unknown'
+    } catch { return clicked ? 'unknown' : 'unavailable' }
+    finally {
+      if (timer) clearTimeout(timer)
+      if (prepared && !clicked && !contents.isDestroyed()) {
+        void contents.executeJavaScript(
+          'window.__cmdTerminalInterceptor?.finishFocusCancelDialog(' +
+          JSON.stringify(prepared.path) + ',' + prepared.generation + ',' + JSON.stringify(choice) + ',false)'
+        ).catch(() => {})
+      }
+    }
   }
 
   private focusEditToken: string | null = null

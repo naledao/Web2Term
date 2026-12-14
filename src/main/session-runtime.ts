@@ -4,6 +4,7 @@ import { ConversationCompaction, compactionStorageKey, savedCompactionUsesAccoun
 import type { StoredCompaction } from './conversation-compaction'
 import { CompactionPage } from './compaction-page'
 import { ConversationReview } from './focus-review'
+import type { AppDialogs } from './app-dialog'
 import type { ScopedFocusTurn } from './focus-review'
 import { prepareProjectRules } from './project-rule-migration'
 import type { ProjectRuleTarget } from './project-rule-migration'
@@ -62,8 +63,8 @@ import type { FocusFileLinkRequest, FocusFilePreviewRequest, FocusFilePreviewHan
 import type { CapturedFocusFile } from './focus-file-preview'
 import type { FocusUiRequest } from '../shared/focus-smart-ui'
 import type { GeminiUsageResult } from '../shared/gemini-usage'
-import type { FocusComposerModeRequest, FocusModelSettingsRequest, FocusModelSettingsResult } from '../shared/focus-chat'
-import { focusOwnerAccountId, geminiComposerModeKey, validFocusModelSettingsRequest, validGeminiComposerMode } from '../shared/focus-chat'
+import type { FocusCancelDialogChoice, FocusComposerModeRequest, FocusModelSettingsRequest, FocusModelSettingsResult, FocusStopOutcome } from '../shared/focus-chat'
+import { focusOwnerAccountId, geminiComposerModeKey, validFocusCancelDialogChoice, validFocusModelSettingsRequest, validGeminiComposerMode } from '../shared/focus-chat'
 import { focusPromptInjectionState, estimateFocusConversation, estimateContextText } from '../shared/focus-token-usage'
 import { validFocusToolSkills, focusSkillUnavailable, focusSkillMessage, focusSkillPrefix, supportsDotFocusSkill } from '../shared/focus-skills'
 import type { ContextUsageEntry } from '../shared/context-usage'
@@ -269,6 +270,7 @@ function defaultTerminalSendDelaySeconds(platformId: string): number {
 }
 
 export interface SessionRuntimeOptions {
+  appDialogs: AppDialogs
   onCompactionTarget?: (job: StoredCompaction, summary: string) => string
   onCompactionTargetOpen?: (id: string) => void
   onPlatformAccountsChanged?: (platformId: AccountPlatformId) => void
@@ -1002,13 +1004,17 @@ export class SessionRuntime {
     }, (uploads) => {
       this.send(IpcChannels.sshUploadsChanged, uploads)
       this.options.onTransfersChanged()
-    }, (target, key, automatic) => {
-      verifyMacHost(options.store, target.host, target.port, key, automatic, (message, detail) => {
+    }, (target, key, automatic, signal) =>
+      verifyMacHost(options.store, target.host, target.port, key, automatic, async (message, fingerprints) => {
         if (!this.window || this.window.isDestroyed()) return false
-        return dialog.showMessageBoxSync(this.window, { type: 'warning', message, detail,
-          buttons: ['取消', '已核对，信任并连接'], defaultId: 0, cancelId: 0 }) === 1
-      })
-    })
+        return await options.appDialogs.show(this.window, {
+          tone: fingerprints.previous ? 'danger' : 'warning',
+          message,
+          fingerprints,
+          detail: '请通过独立的可信渠道与管理员核对指纹。指纹不一致时请取消连接。',
+          buttons: ['取消', '已核对，信任并连接']
+        }, signal) === 1
+      }, signal))
 
     this.refreshDirectoryNotes()
     const restoredHostId = options.initialSshHostId?.trim() ?? ''
@@ -1434,17 +1440,21 @@ export class SessionRuntime {
             }
             return this.replyProjectNotes(request, owner, messageId, signal, bound, token)
           },
-          ...(turn.phase === 'rules' ? { migration: {
-            target: () => this.projectRuleTarget(),
-            save: (text: string, expected: string) => this.applyTerminalNotes(text, { ...this.notesTarget(), projectId: turn.target.projectId }, expected),
-            confirm: async (old: string, proposed: string) => {
-              if (!this.window || !current()) throw new Error('当前项目窗口已变化。')
-              const result = await dialog.showMessageBox(this.window, { type: 'question', message: '两条项目约束发生冲突',
-                detail: `现有条款\n${old}\n\n项目文件中的条款\n${proposed}`, buttons: ['保留现有条款', '采用项目文件条款'], defaultId: 0, cancelId: 0,
-                signal: turn.controller.signal })
-              return result.response === 1
+          ...(turn.phase === 'rules' ? {
+            migration: {
+              target: () => this.projectRuleTarget(),
+              save: (nextText: string, expected: string) => this.applyTerminalNotes(nextText, { ...this.notesTarget(), projectId: turn.target.projectId }, expected),
+              confirm: async (old: string, proposed: string) => {
+                if (!this.window || !current()) throw new Error('当前项目窗口已变化。')
+                const result = await this.options.appDialogs.show(this.window, {
+                  message: '两条项目约束发生冲突',
+                  detail: `现有条款\n${old}\n\n项目文件中的条款\n${proposed}`,
+                  buttons: ['保留现有条款', '采用项目文件条款']
+                }, turn.controller.signal)
+                return current() && result === 1
+              }
             }
-          } } : {}),
+          } : {}),
           observe: request => this.focusChat.observeTool(platform.id, owner.conversationId!, messageId,
             turn.phase === 'rules' ? 'project_rules' : 'git_review',
             { title: turn.phase === 'rules' ? '迁移项目约束' : 'Git 审查', request }, turn.turnId),
@@ -2339,6 +2349,13 @@ export class SessionRuntime {
     return this.embed.command(command) ? 'ok' : 'unavailable'
   }
 
+  async startFocusNewChat(): Promise<EmbedActionResult> {
+    if (this.disposed) return 'unavailable'
+    if (this.taskRunning()) return 'busy'
+    this.pendingCompaction = null
+    return (await this.embed.startNewChat()) ? 'ok' : 'unavailable'
+  }
+
   navigateEmbed(url: string): EmbedActionResult {
     if (this.disposed) return 'unavailable'
     if (this.taskRunning()) return 'busy'
@@ -2810,6 +2827,7 @@ export class SessionRuntime {
       sendFailure: page?.sendFailure ?? null,
       replyError: page?.replyError ?? null,
       replyRetry: page?.replyRetry ?? null,
+      cancelDialog: page?.cancelDialog ?? null,
       generating: page?.generating ?? 'unknown', waiting: page?.waiting === true,
       turns: sameTurns ? undefined : [...(inherited?.turns ?? []), ...this.continuity.visibleTurns(owner.platformId, owner.conversationId, focusTurns)],
       hiddenMessageIds: sameTurns ? undefined : this.focusChat.hiddenMessageIds(owner.platformId, owner.conversationId),
@@ -3014,7 +3032,7 @@ export class SessionRuntime {
     }).completion
   }
 
-  async stopFocusGeneration(owner: FocusOwner): Promise<FocusSendOutcome> {
+  async stopFocusGeneration(owner: FocusOwner): Promise<FocusStopOutcome> {
     if (!this.ownsFocus(owner)) return 'unavailable'
     const reviewing = this.conversationReview?.working(owner)
     this.conversationReview?.stop(owner)
@@ -3026,6 +3044,22 @@ export class SessionRuntime {
     }
     const outcome = await embed.stopFocusGeneration()
     return this.ownsFocus(owner) && this.embed === embed ? outcome : 'cancelled'
+  }
+
+  async respondFocusCancelDialog(owner: FocusOwner, dialogId: string, choice: FocusCancelDialogChoice): Promise<FocusSendOutcome> {
+    if (!this.ownsFocus(owner) || !validFocusCancelDialogChoice(choice) || typeof dialogId !== 'string' || !dialogId || dialogId.length > 200) {
+      return 'invalid'
+    }
+    const embed = this.embed
+    const outcome = await embed.respondFocusCancelDialog(dialogId, choice, () => this.ownsFocus(owner) && this.embed === embed)
+    if (!this.ownsFocus(owner) || this.embed !== embed) return 'cancelled'
+    if (outcome === 'ok' && choice === 'confirm') {
+      await this.getFocusChat(owner)
+      if (!this.ownsFocus(owner) || this.embed !== embed) return 'cancelled'
+      const turnId = this.focusChat.currentTurnId(owner.platformId)
+      if (turnId) this.focusChat.stop(owner.platformId, turnId)
+    }
+    return outcome
   }
 
   private enqueueTaskResult(text: string, owner: AiOutboundOwner, signal: AbortSignal, current: () => boolean,

@@ -2,7 +2,7 @@
   position: fixed;
   inset: 0;
   z-index: 1300;
-  background: rgb(0 0 0 / 40%);
+  background: var(--dialog-backdrop);
 }
 
 .remote-rg-dialog {
@@ -44,7 +44,7 @@
 .remote-rg-dialog__actions { display: flex; flex: none; flex-wrap: wrap; justify-content: flex-end; gap: 12px; padding: 16px 24px; border-top: 1px solid var(--border); }
 .remote-rg-dialog__actions button { min-height: 36px; padding: 6px 14px; border: 1px solid var(--border); border-radius: 8px; font: inherit; font-size: 13px; background: transparent; color: var(--text); cursor: pointer; }
 .remote-rg-dialog__actions button:hover:not(:disabled) { background: var(--accent-soft); border-color: var(--accent); }
-.remote-rg-dialog__actions .remote-rg-dialog__install { background: var(--accent); color: #fff; border-color: var(--accent); }
+.remote-rg-dialog__actions .remote-rg-dialog__install { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
 .remote-rg-dialog__actions .remote-rg-dialog__install:hover:not(:disabled) { background: var(--accent); filter: brightness(1.08); }
 .remote-rg-dialog__actions button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .remote-rg-dialog__actions button:disabled { opacity: .55; cursor: default; }

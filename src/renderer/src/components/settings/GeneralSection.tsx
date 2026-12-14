@@ -5,7 +5,7 @@ import type { AvatarEditorRef } from 'react-avatar-editor'
 import { CHAT_PLATFORMS } from '@shared/platforms'
 import { focusPlatformLabels } from '@shared/focus-chat'
 import type { AppSettingsPatch } from '@shared/types'
-import { defaultPalette } from '@shared/mac-appearance'
+import { defaultPalette, resolvedPalette } from '@shared/mac-appearance'
 import { PaletteChoices } from '../MacAppearancePicker'
 import SettingsIcon from './SettingsIcon'
 import SettingsRow, { SettingsGroup, settingsError, useSettingsActivity } from './SettingsRow'
@@ -73,7 +73,7 @@ export default function GeneralSection({ settings, save, report }: SectionProps)
     <SettingsGroup title="外观">
       {appearance ? <>
         <SettingsRow title="界面主题" target="theme" status={status('theme')}>
-          <PaletteChoices value={appearance.palette === 'system' ? defaultPalette(view.theme) : appearance.palette}
+          <PaletteChoices value={resolvedPalette(appearance.palette, view.theme)}
             disabled={disabled} onChange={palette => void persist('theme', { macAppearance: { ...appearance, palette } })} />
         </SettingsRow>
         <SettingsRow title="跟随系统外观" htmlFor="mac-system" description="浅色 Mist，深色 Orbit">

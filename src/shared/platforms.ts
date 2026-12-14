@@ -452,6 +452,17 @@ export interface FocusPageRules {
     busyStates: string[]
     doneStates: string[]
   }
+  /** Confirmation modal shown before cancelling an active response (Gemini task mode). */
+  cancelDialog?: {
+    containerSelector: string
+    hostSelector: string
+    titleSelector: string
+    descriptionSelector: string
+    dismissSelector: string
+    confirmSelector: string
+    /** Body-level sibling wrapper whose aria-hidden="true" hides underlying chrome only while open. */
+    overlayContainerSelector?: string
+  }
 }
 
 /**
@@ -1463,6 +1474,18 @@ export const GEMINI_PAGE: PageAdapter = {
     // before the answer and remains in the same response when collapsed.
     geminiProgress: { responseScope: '.response-content', panel: 'spark-thinking-steps',
       header: '.thinking-header', step: '.steps-list > .step-row > .step-text' },
+    // User probe 2026-12-13, lines 70-77: <response-generation-cancel-dialog> has zero client rects,
+    // so its enclosing mat-dialog-container[role="dialog"] holds the visible bounds while Angular
+    // CDK marks <chat-app-orchestrator> under document.body with aria-hidden="true".
+    cancelDialog: {
+      containerSelector: 'mat-dialog-container[role="dialog"]',
+      hostSelector: 'response-generation-cancel-dialog',
+      titleSelector: '[mat-dialog-title], .mat-mdc-dialog-title',
+      descriptionSelector: 'mat-dialog-content, .mat-mdc-dialog-content',
+      dismissSelector: 'button[data-test-id="close-button"], button[data-testid="close-button"]',
+      confirmSelector: 'button[data-test-id="confirm-cancel-button"], button[data-testid="confirm-cancel-button"]',
+      overlayContainerSelector: '.cdk-overlay-container'
+    },
     composerModeChoice: {
       pathPattern: '^/app/?$', conversationPathPattern: '^/app/[0-9a-fA-F]{16}/?$',
       taskStatusLabels: ['完成', '已完成', '任务已完成', '任務已完成', 'Done', 'Completed', 'Task completed', 'Mark as done']
@@ -1565,14 +1588,16 @@ export const GEMINI_PLATFORM: ChatPlatform = {
  * `/prompts/<33-character id>` (briefly with `?save`).
  */
 const AISTUDIO_CONVERSATION_PATH = '^/prompts/[A-Za-z0-9_-]{33}/?$'
+const AISTUDIO_ACCOUNT_CONVERSATION_PATH = '^(?:/u/\\d+)?/prompts/[A-Za-z0-9_-]{33}/?$'
+const AISTUDIO_ACCOUNT_NEW_CHAT_PATH = '^(?:/u/\\d+)?/prompts/new_chat/?$'
 const AISTUDIO_HISTORY_LINK = 'a.flyout-item-link[href^="/prompts/"]'
 
 export const AISTUDIO_PAGE: PageAdapter = {
   computerUseRequests: true,
   computerReplyAllRoots: true,
   composerKind: 'textarea',
-  conversationPathPattern: AISTUDIO_CONVERSATION_PATH,
-  newChatPathPattern: '^/prompts/new_chat/?$',
+  conversationPathPattern: AISTUDIO_ACCOUNT_CONVERSATION_PATH,
+  newChatPathPattern: AISTUDIO_ACCOUNT_NEW_CHAT_PATH,
   // Observed in the open history flyout. The library page is measured separately.
   conversationLinkSelectors: [AISTUDIO_HISTORY_LINK],
   syncVisibleConversationLinks: true,
@@ -1654,7 +1679,7 @@ export const AISTUDIO_PAGE: PageAdapter = {
     modelSettings: {
       kind: 'aistudio',
       newChatPath: '/prompts/new_chat',
-      conversationPathPattern: AISTUDIO_CONVERSATION_PATH,
+      conversationPathPattern: AISTUDIO_ACCOUNT_CONVERSATION_PATH,
       triggerSelector: 'ms-model-selector button.model-selector-card',
       modelIdSelector: '[data-test-id="model-name"]',
       modelLabelSelector: '.title',
@@ -1688,7 +1713,7 @@ export const AISTUDIO_PLATFORM: ChatPlatform = {
     /^https:\/\/([a-z0-9-]+\.)*(aistudio\.google\.com|google\.com|googleusercontent\.com|gstatic\.com)(\/|$)/i,
   cookieDomainSuffixes: ['google.com'],
   conversationIdFromPath: (pathname) => {
-    const match = /^\/prompts\/([^/?#]+)\/?$/.exec(pathname)
+    const match = /^(?:\/u\/\d+)?\/prompts\/([^/?#]+)\/?$/.exec(pathname)
     if (!match) return null
     try {
       const id = decodeURIComponent(match[1])
@@ -1701,7 +1726,7 @@ export const AISTUDIO_PLATFORM: ChatPlatform = {
    * is 33 base64url characters, so the two never collide.
    */
   ephemeralChat: {
-    pathPattern: '^/prompts/new_chat/?$',
+    pathPattern: AISTUDIO_ACCOUNT_NEW_CHAT_PATH,
     markerTexts: ['Temporary chat', '临时对话', '臨時對話'],
     firstTurnSelector: 'ms-chat-turn[id^="turn-"]',
     turnIdPrefix: 'turn-'

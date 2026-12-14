@@ -98,7 +98,7 @@ export default function AdminUsers({ mac, selfEmail, preset, onShowFeedback }: {
   }
 
   const change = async (patch: { enabled?: boolean; role?: AdminRole }, confirmText: string, done: string): Promise<void> => {
-    if (!detail || busy || !window.confirm(confirmText)) return
+    if (!detail || busy || !await window.api.confirmAdminAction(confirmText, '确认更改')) return
     setBusy(true); setActionError(''); setNotice('')
     try {
       const result = await window.api.updateAdminUser({ publicId: detail.publicId, ...patch })
@@ -115,7 +115,7 @@ export default function AdminUsers({ mac, selfEmail, preset, onShowFeedback }: {
     const text = isSelf
       ? '确定要让你自己的所有登录失效吗？\n\n包括当前这台电脑，管理后台会立即关闭，需要重新登录。'
       : `确定要让 ${detail.email} 的所有登录失效吗？\n\n该账号在所有电脑上都需要重新登录，已连接的设备会立即断开。`
-    if (!window.confirm(text)) return
+    if (!await window.api.confirmAdminAction(text, '让所有登录失效')) return
     setBusy(true); setActionError(''); setNotice('')
     try {
       const result = await window.api.revokeAdminUserSessions(detail.publicId)

@@ -41,7 +41,7 @@ test('desktop presence survives a cancelled quit and disconnects when windows fi
   let disconnected = 0
   const desktopPresence = { dispose() { disconnected++ } }
   const context = {
-    app, desktopPresence, quitting: false, scheduledTasks: null, runtimes: new Map(),
+    app, desktopPresence, quitting: false, quitAfterAdminClose: false, adminWindow: null, scheduledTasks: null, runtimes: new Map(),
     desktopCoordinator: inactiveService, desktopWindows: inactiveService, desktopObservations: inactiveService,
     windowsApps: inactiveService, windowsHelper: inactiveService, web2termConnection: null, windowsAgent: null,
     destroySplashWindow() {}, tray: null, store: null
@@ -49,14 +49,61 @@ test('desktop presence survives a cancelled quit and disconnects when windows fi
   const code = handlers.map(handler => handler.getText(ast)).join('\n')
   new Script(ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText).runInNewContext(context)
 
-  app.emit('before-quit')
+  let closes = 0, vetoes = 0
+  context.adminWindow = { isDestroyed: () => false, close() { closes++ } }
+  const event = { preventDefault() { vetoes++ } }
+  app.emit('before-quit', event)
+  app.emit('before-quit', event)
+  assert.equal(closes, 1)
+  assert.equal(vetoes, 2)
+  assert.equal(context.quitAfterAdminClose, true)
+  assert.equal(context.quitting, false)
   assert.equal(disconnected, 0)
   assert.equal(context.desktopPresence, desktopPresence)
 
-  app.emit('before-quit')
+  context.adminWindow = null
+  app.emit('before-quit', event)
+  assert.equal(context.quitting, true)
   app.emit('will-quit')
   assert.equal(disconnected, 1)
   assert.equal(context.desktopPresence, null)
+})
+
+test('a hidden Mac admin editor can veto quit and only resumes it after explicit discard', async () => {
+  const guard = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'guardAdminClose')
+  const window = new EventEmitter()
+  let hidden = true, minimized = true, destroyed = false, quits = 0, prompts = 0, choose
+  Object.assign(window, {
+    webContents: new EventEmitter(), isVisible: () => !hidden && !minimized,
+    isMinimized: () => minimized, restore() { minimized = false },
+    isDestroyed: () => destroyed, destroy() { destroyed = true; window.emit('closed') }
+  })
+  const context = {
+    process: { platform: 'darwin' }, adminWindow: window, quitAfterAdminClose: true, setImmediate,
+    app: { isHidden: () => hidden, show() { hidden = false }, quit() { quits++ } },
+    appDialogs: { show(owner) {
+      assert.equal(owner.isVisible(), true)
+      prompts++
+      return new Promise(resolve => { choose = resolve })
+    } }
+  }
+  const code = ts.transpileModule(guard.getText(ast), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
+  new Script(code + '\nguardAdminClose(adminWindow)').runInNewContext(context)
+  window.webContents.emit('will-prevent-unload')
+  window.webContents.emit('will-prevent-unload')
+  assert.equal(prompts, 1)
+  choose(0)
+  await Promise.resolve()
+  assert.equal(context.quitAfterAdminClose, false)
+  assert.equal(destroyed, false)
+  assert.equal(quits, 0)
+  context.quitAfterAdminClose = true
+  window.webContents.emit('will-prevent-unload')
+  choose(1)
+  await Promise.resolve()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(context.adminWindow, null)
+  assert.equal(quits, 1)
 })
 
 function fixture({ packaged = false, dark = false, savedTheme = 'light' } = {}) {
@@ -104,7 +151,7 @@ function fixture({ packaged = false, dark = false, savedTheme = 'light' } = {}) 
   }
   const context = {
     Error, BrowserWindow: Window, join, __dirname: '/app/out/main', isDev: !packaged,
-    process: { platform: 'win32' }, runtimes: new Map(), nacosViews: new Map(),
+    process: { platform: 'win32', env: {} }, runtimes: new Map(), nacosViews: new Map(),
     nativeTheme: { themeSource: dark ? 'dark' : 'light', get shouldUseDarkColors() { return this.themeSource === 'dark' } },
     settings: { theme: 'light' },
     readStartupTheme: path => { themeReads.push(path); return savedTheme },
@@ -114,7 +161,7 @@ function fixture({ packaged = false, dark = false, savedTheme = 'light' } = {}) 
     }, quit: () => events.push('quit') },
     screen: { getPrimaryDisplay: () => ({ workAreaSize: { width: 1920, height: 1080 } }) },
     console: { info() {}, warn: (...args) => events.push(['warning', ...args]), error: (...args) => events.push(['error', ...args]) },
-    dialog: { showErrorBox: (...args) => events.push(['dialog', ...args]) },
+    appDialogs: { show: async (_owner, { message, detail }) => { events.push(['dialog', message, detail]); return 0 } },
     Date: { now: () => now }, APP_NAME: 'Web2Term',
     SPLASH_WIDTH: 380, SPLASH_HEIGHT: 264, SPLASH_FIRST_PAINT_MAX_MS: 3000,
     SPLASH_MIN_VISIBLE_MS: 3000, SPLASH_MAX_MS: 20000,

@@ -14,4 +14,4 @@
 .workspace-project-dialog__hint { margin: 10px 0 0; color: var(--text-muted); font-size: 12px; }
 .workspace-project-dialog__error { margin: 12px 0 0; color: var(--danger); font-size: 12px; overflow-wrap: anywhere; }
 .workspace-project-dialog__footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 24px; }
-.workspace-project-dialog .is-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.workspace-project-dialog .is-primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }

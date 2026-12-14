@@ -36,9 +36,9 @@
 .workspace[data-palette] .workspace-navigation__chat.is-active { font-weight: 550; background: var(--accent-soft); color: var(--accent); box-shadow: inset 0 0 0 1px color-mix(in srgb,var(--accent) 14%,transparent); }
 .workspace[data-palette] .is-active .workspace-navigation__chat-link::before { content: ''; width: 6px; height: 6px; flex: none; background: currentColor; border-radius: 50%; }
 .workspace[data-palette] .workspace-account { margin: 8px; min-height: 0; padding: 8px; border-radius: 11px; background: var(--mac-control); border: 1px solid var(--mac-rim); box-shadow: var(--mac-shadow); backdrop-filter: var(--mac-glass); }
-.workspace[data-palette=mist] .workspace-account { background: #f9fcffeb; }
-.workspace[data-palette=mist] .workspace-navigation__chat.is-active { background: #ffffffef; box-shadow: 0 1px 4px #44619322; }
-.workspace[data-palette=mist] .workspace-navigation__list { background: linear-gradient(transparent 65%,#e7effcba) local; border-radius: 8px; }
+.workspace[data-palette=mist] .workspace-account { background: var(--account-tint); }
+.workspace[data-palette=mist] .workspace-navigation__chat.is-active { background: var(--chat-tint); box-shadow: 0 1px 4px #44619322; }
+.workspace[data-palette=mist] .workspace-navigation__list { background: linear-gradient(transparent 65%,var(--list-tint)) local; border-radius: 8px; }
 .workspace[data-palette].workspace--nav-collapsed .workspace-account { margin-inline: 0; padding-inline: 0; border: 0; box-shadow: none; }
 .workspace[data-palette] .workspace-empty-state__actions button:first-child { color: var(--mac-accent-ink); }
 
@@ -309,7 +309,7 @@
   background: var(--bg-elevated); box-shadow: 0 3px 9px var(--mac-shade),inset 0 1px var(--mac-glint);
   border-color: color-mix(in srgb,var(--border) 76%,var(--text-muted));
 }
-.workspace[data-palette=mist] .focus-composer { background: #fff; }
+.workspace[data-palette=mist] .focus-composer { background: var(--bg-input); }
 .workspace[data-palette] .focus-composer:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .workspace[data-palette] .focus-composer textarea { min-height: 38px; font-family: inherit; }
 .workspace[data-palette] .focus-composer__tools { gap: 6px; }

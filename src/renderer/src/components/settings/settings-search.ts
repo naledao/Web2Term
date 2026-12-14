@@ -1,4 +1,5 @@
 import { CHAT_PLATFORMS } from '@shared/platforms'
+import { MAC_PALETTES, MAC_PALETTE_INFO } from '@shared/mac-appearance'
 import type { SettingsSection } from './SettingsRow'
 
 export interface SettingsSearchResult {
@@ -22,7 +23,7 @@ const entries: Record<SettingsSection, Entry[]> = {
     ['server', '服务器', '后端 服务地址 自定义']
   ],
   devices: [
-    ['device-list', '我的设备', '在线 离线 已禁用 刷新 重命名 复制设备 ID'],
+    ['device-list', '我的设备', '在线 离线 已禁用 刷新 重命名 复制设备 ID 断开 占用'],
     ['local-terminal', '本机远程终端', 'Windows 设备'],
     ['linux', '添加 Linux 设备', 'agent 工具']
   ],
@@ -55,7 +56,7 @@ export function searchSettings(query: string, sections: readonly { id: SettingsS
   if (!terms.length) return []
   return sections.flatMap(({ id, label }) => entries[id].flatMap(([target, title, keywords]) => {
     if (target === 'portable-zip' && !canDownloadPortableZip) return []
-    const extra = macAppearance && target === 'theme' ? '跟随系统外观 降低透明度 放大 字体 文字 Orbit Mist Forge Pulse' : ''
+    const extra = macAppearance && target === 'theme' ? `跟随系统外观 降低透明度 放大 字体 文字 ${MAC_PALETTES.map(id => MAC_PALETTE_INFO[id].name).join(' ')}` : ''
     const text = `${label} ${title} ${keywords} ${extra}`.toLowerCase()
     return terms.every(term => text.includes(term)) ? [{ section: id, target, title }] : []
   }))

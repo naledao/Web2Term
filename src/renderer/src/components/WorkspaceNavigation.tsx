@@ -25,30 +25,30 @@ function Icon({ kind }: { kind: 'folder' | 'open' | 'plus' | 'more' }): ReactEle
   </svg>
 }
 
-function Actions({ label, theme, children }: {
+function Actions({ label, container, children }: {
   label: string
-  theme: string
+  container: RefObject<HTMLDivElement | null>
   children: ReactNode | ((trigger: RefObject<HTMLButtonElement | null>) => ReactNode)
 }): ReactElement {
   const actionSelected = useRef(false)
   const trigger = useRef<HTMLButtonElement>(null)
   return <Menu.Root modal={false} onOpenChange={open => { if (open) actionSelected.current = false }}>
     <Menu.Trigger ref={trigger} className="workspace-navigation__icon workspace-navigation__more" aria-label={label} title={label}><Icon kind="more" /></Menu.Trigger>
-    <Menu.Portal>
+    <Menu.Portal container={container}>
       <Menu.Positioner side="bottom" align="end" positionMethod="fixed" sideOffset={4} collisionPadding={6} className="workspace-navigation-menu-positioner">
-        <Menu.Popup className="workspace-navigation-menu" data-theme={theme} onClickCapture={() => { actionSelected.current = true }}
+        <Menu.Popup className="workspace-navigation-menu" onClickCapture={() => { actionSelected.current = true }}
           finalFocus={() => !actionSelected.current}>{typeof children === 'function' ? children(trigger) : children}</Menu.Popup>
       </Menu.Positioner>
     </Menu.Portal>
   </Menu.Root>
 }
 
-export default function WorkspaceNavigation({ sessions, projects, activeId, theme, creating, mac, newChatButton, status, onNewChat, onNewProject, onEditProject, onRemoveProject, onMoveSession, onDeleteSession }: {
+export default function WorkspaceNavigation({ sessions, projects, activeId, container, creating, mac, newChatButton, status, onNewChat, onNewProject, onEditProject, onRemoveProject, onMoveSession, onDeleteSession }: {
   mac?: boolean
   sessions: ManagedSessionSummary[]
   projects: WorkspaceProject[]
   activeId: string | null
-  theme: string
+  container: RefObject<HTMLDivElement | null>
   creating: boolean
   newChatButton: RefObject<HTMLButtonElement | null>
   status: string
@@ -123,7 +123,7 @@ export default function WorkspaceNavigation({ sessions, projects, activeId, them
         {item.taskRunning ? <span className="workspace-navigation__running" role="img" aria-label="执行中" title="执行中" /> : null}
         {item.unseenCompletedCount ? <span className="workspace-navigation__unseen" aria-label={`${item.unseenCompletedCount} 个任务已完成`}>{item.unseenCompletedCount}</span> : null}
       </button>
-      <Actions label={`${item.title}的操作`} theme={theme}>
+      <Actions label={`${item.title}的操作`} container={container}>
         {trigger => <>
           <Menu.Item onClick={() => rename(item)}>重命名</Menu.Item>
           <Menu.Item onClick={() => onMoveSession(item)}>移动到项目…</Menu.Item>
@@ -178,7 +178,7 @@ export default function WorkspaceNavigation({ sessions, projects, activeId, them
           </button>
           <button type="button" className="workspace-navigation__icon workspace-navigation__add" disabled={creating} aria-label={`在${project.name}中新建${mac ? '工作区' : '对话'}`} title={mac ? '新建工作区' : '新建对话'}
             onClick={() => { setCollapsed(current => ({ ...current, [project.id]: false })); onNewChat(project.id) }}><Icon kind="plus" /></button>
-          <Actions label={`${project.name}的项目操作`} theme={theme}>
+          <Actions label={`${project.name}的项目操作`} container={container}>
             {trigger => <>
               <Menu.Item disabled={creating} onClick={() => onNewChat(project.id)}>{mac ? '新建工作区' : '新建对话'}</Menu.Item>
               {mac && project.directory && <Menu.Item onClick={() => void run(() => window.api.revealWorkspaceProject(project.id))}>

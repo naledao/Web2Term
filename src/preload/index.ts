@@ -9,7 +9,7 @@ import type { TaskLease } from '../shared/autonomous-task'
 import type { TaskActivity, TaskObservationRequest, TaskArtifactRequest } from '../shared/task-presentation'
 import type { BackgroundTasksState, BackgroundTaskStopResult } from '../shared/background-tasks'
 import type { GithubCliState, GithubCloneProgressEvent, GithubCloneRequest, GithubCloneResult, GithubLoginTaskResult, GithubLogoutResult, GithubRepositoryPage, GithubRepositoryRequest } from '../shared/github'
-import type { FocusOwner, FocusChatState, FocusChatUpdate, FocusHistoryCursor, FocusSelectionRequest, FocusSendRequest, FocusEditRequest, FocusSendOutcome, FocusModelSettingsResult, FocusOutboundQueueAction } from '../shared/focus-chat'
+import type { FocusOwner, FocusChatState, FocusChatUpdate, FocusHistoryCursor, FocusSelectionRequest, FocusSendRequest, FocusEditRequest, FocusSendOutcome, FocusStopOutcome, FocusCancelDialogChoice, FocusModelSettingsResult, FocusOutboundQueueAction } from '../shared/focus-chat'
 import type { FocusUiRequest } from '../shared/focus-smart-ui'
 import type { FocusCitationRequest, FocusCitationResult, FocusCitationOpenRequest } from '../shared/focus-citations'
 import type { FocusFileLinkRequest, FocusFilePreviewRequest, FocusFilePreviewResult, FocusFilePreviewHandle } from '../shared/focus-file-links'
@@ -34,6 +34,7 @@ import type {
   Web2termConnectionState,
   Web2termConnectDraft,
   Web2termDevice,
+  Web2termDeviceDisconnectResult,
   Web2termDeviceRenameDraft,
   Web2termTerminalsState,
   Web2termTerminalBuffer,
@@ -240,6 +241,8 @@ const api: AppApi = {
 
   sendEmbedCommand: (command: EmbedCommand): Promise<EmbedActionResult> =>
     ipcRenderer.invoke(IpcChannels.embedCommand, command),
+  startFocusNewChat: (): Promise<EmbedActionResult> =>
+    ipcRenderer.invoke(IpcChannels.focusChatNewChat),
 
   navigateEmbed: (url: string): Promise<EmbedActionResult> =>
     ipcRenderer.invoke(IpcChannels.embedNavigate, url),
@@ -269,7 +272,9 @@ const api: AppApi = {
   sendFocusMessage: (request: FocusSendRequest): Promise<FocusSendOutcome> => ipcRenderer.invoke(IpcChannels.focusChatSend, request),
   resolveFocusOutboundQueue: (owner: FocusOwner, itemId: string, action: FocusOutboundQueueAction): Promise<boolean> =>
     ipcRenderer.invoke(IpcChannels.focusChatQueueResolve, owner, itemId, action),
-  stopFocusGeneration: (owner: FocusOwner): Promise<FocusSendOutcome> => ipcRenderer.invoke(IpcChannels.focusChatStopGeneration, owner),
+  stopFocusGeneration: (owner: FocusOwner): Promise<FocusStopOutcome> => ipcRenderer.invoke(IpcChannels.focusChatStopGeneration, owner),
+  respondFocusCancelDialog: (owner: FocusOwner, dialogId: string, choice: FocusCancelDialogChoice): Promise<FocusSendOutcome> =>
+    ipcRenderer.invoke(IpcChannels.focusChatCancelDialog, owner, dialogId, choice),
   retryFocusSend: (owner, failureId, kind): Promise<FocusSendOutcome> => ipcRenderer.invoke(IpcChannels.focusChatRetrySend, owner, failureId, kind),
   editFocusMessage: (request: FocusEditRequest): Promise<FocusSendOutcome> => ipcRenderer.invoke(IpcChannels.focusChatEdit, request),
   actOnFocusUi: (request: FocusUiRequest): Promise<FocusSendOutcome> => ipcRenderer.invoke(IpcChannels.focusChatUiAction, request),
@@ -385,6 +390,7 @@ removeConversation: (id: string): Promise<Conversation[]> =>
     }
   },
 
+  confirmAdminAction: (text, accept) => ipcRenderer.invoke(IpcChannels.adminConfirm, text, accept),
   getSettings: (): Promise<AppSettings> => ipcRenderer.invoke(IpcChannels.settingsGet),
   onMacAppearanceChanged: listener => {
     const handler = (_event: IpcRendererEvent, appearance: import('../shared/mac-appearance').MacWindowAppearance): void => listener(appearance)
@@ -452,6 +458,7 @@ removeConversation: (id: string): Promise<Conversation[]> =>
   },
   listWeb2termDevices: (): Promise<BackendAuthResult<Web2termDevice[]>> => ipcRenderer.invoke(IpcChannels.web2termListDevices),
   renameWeb2termDevice: (draft: Web2termDeviceRenameDraft): Promise<BackendAuthResult<Web2termDeviceRenameDraft>> => ipcRenderer.invoke(IpcChannels.web2termRenameDevice, draft),
+  disconnectWeb2termDevice: (deviceId: string): Promise<BackendAuthResult<Web2termDeviceDisconnectResult>> => ipcRenderer.invoke(IpcChannels.web2termDisconnectDevice, deviceId),
   connectWeb2term: (draft: Web2termConnectDraft): Promise<Web2termConnectionState> => ipcRenderer.invoke(IpcChannels.web2termConnect, draft),
   disconnectWeb2term: (): Promise<Web2termConnectionState> => ipcRenderer.invoke(IpcChannels.web2termDisconnect),
   closeWeb2termConnection: (): Promise<Web2termConnectionState> => ipcRenderer.invoke(IpcChannels.web2termClose),

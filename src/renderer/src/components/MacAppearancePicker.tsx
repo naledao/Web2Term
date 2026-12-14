@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { RefObject } from 'react'
 import { Popover } from '@base-ui/react/popover'
-import { MAC_PALETTES, defaultPalette } from '@shared/mac-appearance'
+import { MAC_PALETTES, MAC_PALETTE_INFO, paletteTheme, resolvedPalette } from '@shared/mac-appearance'
 import type { MacAppearance, MacPalette } from '@shared/mac-appearance'
 import type { AppTheme } from '@shared/types'
 import type { SettingsSave } from './settings/SettingsRow'
@@ -12,19 +12,18 @@ import { layouts, type WorkspaceLayout as MacLayout } from '../workspace-layout'
 export type { MacLayout }
 const layoutNames = { split: '左右分栏', focus: '上下分栏', review: '代码审查', dual: '双终端' }
 const layoutIcons = { split: 'PanelRight', focus: 'PanelBottom', review: 'FileDiff', dual: 'Columns2' } as const
-const names = { orbit: 'Orbit', mist: 'Mist', forge: 'Forge', pulse: 'Pulse' }
 
 export function PaletteChoices({ value, disabled, onChange }: {
   value: MacPalette; disabled: boolean; onChange(palette: MacPalette): void
 }) {
   return <div className="mac-palettes" role="group" aria-label="外观主题">
     {MAC_PALETTES.map((id, i) => <button type="button" key={id} aria-disabled={disabled} aria-pressed={value === id}
-      data-sample={id} title={`${names[id]} · ⌥${i + 1}`} onClick={() => { if (!disabled) onChange(id) }}>
-      <span className="mac-preview" aria-hidden="true">
+      data-sample={id} title={`${MAC_PALETTE_INFO[id].name} · ⌥${i + 1}`} onClick={() => { if (!disabled) onChange(id) }}>
+      <span className="mac-preview" data-palette={id} data-theme={paletteTheme(id)} aria-hidden="true">
         <i className="mac-preview__bar" /><i className="mac-preview__left" /><i className="mac-preview__chat" />
         <i className="mac-preview__right" />{value === id && <i className="mac-preview__check"><MacIcon name="Check" size={13} /></i>}
       </span>
-      {names[id]}
+      {MAC_PALETTE_INFO[id].name}
     </button>)}
   </div>
 }
@@ -48,7 +47,7 @@ export default function MacAppearancePicker({ appearance, theme, container, layo
   const trigger = useRef<HTMLButtonElement>(null)
   const [pending, setPending] = useState(false)
   const [failure, setFailure] = useState('')
-  const selected = appearance.palette === 'system' ? defaultPalette(theme) : appearance.palette
+  const selected = resolvedPalette(appearance.palette, theme)
 
   const select = async (palette: MacPalette): Promise<void> => {
     if (pending || palette === appearance.palette) return
@@ -92,8 +91,8 @@ export default function MacAppearancePicker({ appearance, theme, container, layo
     </Popover.Portal>
   </Popover.Root>
   <Popover.Root open={open === 'palette'} modal={false} onOpenChange={next => onOpen(next ? 'palette' : null)}>
-    <Popover.Trigger ref={trigger} className="mac-picker-trigger" title="切换外观主题" aria-label={`外观主题，当前 ${names[selected]}`}>
-      <i aria-hidden="true" />{names[selected]}<MacIcon name="ChevronDown" size={13} />
+    <Popover.Trigger ref={trigger} className="mac-picker-trigger" title="切换外观主题" aria-label={`外观主题，当前 ${MAC_PALETTE_INFO[selected].name}`}>
+      <i aria-hidden="true" />{MAC_PALETTE_INFO[selected].name}<MacIcon name="ChevronDown" size={13} />
     </Popover.Trigger>
     <Popover.Portal container={container}>
       <Popover.Positioner side="bottom" align="end" sideOffset={9} collisionPadding={12} positionMethod="fixed" className="mac-picker-positioner">

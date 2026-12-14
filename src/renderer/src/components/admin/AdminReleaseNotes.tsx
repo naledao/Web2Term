@@ -122,7 +122,8 @@ export default function AdminReleaseNotes({ palette, preset }: { palette: MacPal
     return () => window.removeEventListener('beforeunload', warn)
   }, [dirty])
 
-  const confirmDiscard = (): boolean => !dirty || window.confirm('当前更新说明有未保存的修改，确定要放弃吗？')
+  const confirmDiscard = async (): Promise<boolean> => !dirty ||
+    window.api.confirmAdminAction('当前更新说明有未保存的修改，确定要放弃吗？', '放弃修改')
   const resetMessages = (): void => { setFormError(''); setVersionError(''); setNotice('') }
 
   const openNote = async (id: string): Promise<void> => {
@@ -140,10 +141,10 @@ export default function AdminReleaseNotes({ palette, preset }: { palette: MacPal
     finally { if (alive.current && revision === detailRequest.current) setDetailLoading(false) }
   }
 
-  const selectNote = (id: string): boolean => {
+  const selectNote = async (id: string): Promise<boolean> => {
     if (busy) return false
     if (editing?.mode === 'edit' && editing.note.id === id || detailLoading && openingId === id) return true
-    if (!confirmDiscard()) return false
+    if (!await confirmDiscard()) return false
     void openNote(id)
     return true
   }
@@ -151,12 +152,18 @@ export default function AdminReleaseNotes({ palette, preset }: { palette: MacPal
   useEffect(() => {
     if (!preset || preset.status === undefined) return
     if (preset.noteId && busy) { setListNotice('正在保存更改，请稍后再打开其他版本。'); return }
-    if (preset.noteId && !selectNote(preset.noteId)) return
-    setStatus(preset.status); setPlatform(undefined); setOffset(0); setListNotice('')
+    const status = preset.status
+    let current = true
+    void (async () => {
+      if (preset.noteId && !await selectNote(preset.noteId)) return
+      if (!current) return
+      setStatus(status); setPlatform(undefined); setOffset(0); setListNotice('')
+    })()
+    return () => { current = false }
   }, [preset?.nonce])
 
-  const openNew = (): void => {
-    if (!confirmDiscard()) return
+  const openNew = async (): Promise<void> => {
+    if (!await confirmDiscard()) return
     ++detailRequest.current
     setOpeningId(null)
     const version = appVersion.replace(/^v/, '')
@@ -223,7 +230,7 @@ export default function AdminReleaseNotes({ palette, preset }: { palette: MacPal
   const remove = async (): Promise<void> => {
     if (!editing || editing.mode !== 'edit' || busy) return
     const note = editing.note
-    if (!window.confirm(`确定要永久删除 ${RELEASE_NOTE_PLATFORM_LABELS[note.platform]} v${note.version}「${note.title}」吗？\n\n删除后无法恢复，所有用户的已读记录也会一起删除。\n如果只是不想再展示，建议改为“已下线”。`)) return
+    if (!await window.api.confirmAdminAction(`确定要永久删除 ${RELEASE_NOTE_PLATFORM_LABELS[note.platform]} v${note.version}「${note.title}」吗？\n\n删除后无法恢复，所有用户的已读记录也会一起删除。\n如果只是不想再展示，建议改为“已下线”。`, '永久删除')) return
     setBusy('delete'); resetMessages()
     try {
       const result = await window.api.deleteAdminReleaseNote(note.id)

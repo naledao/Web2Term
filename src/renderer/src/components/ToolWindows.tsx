@@ -96,7 +96,7 @@ function ToolWindow({ entry, active, visible, theme, container, mac }: {
           {entry.kind === 'git' ? <GitDialog open mac={mac} cwd={entry.cwd} theme={theme} onClose={onClose} /> : null}
           {entry.kind === 'mysql' ? <MysqlDialog open mac={mac} theme={theme} onClose={onClose} /> : null}
           {entry.kind === 'redis' ? <RedisDialog open theme={theme} onClose={onClose} /> : null}
-          {entry.kind === 'nacos' ? <NacosDialog open theme={theme} onClose={onClose} /> : null}
+          {entry.kind === 'nacos' ? <NacosDialog open onClose={onClose} /> : null}
         </Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>

@@ -61,16 +61,25 @@ export default function AdminFeedback({ mac, preset }: { mac: boolean; preset?: 
   // StrictMode remounts in development: set the flag on every mount, not only at creation.
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
   useEffect(() => { void load({ status, category, q: query, offset }) }, [status, category, query, offset, load])
-  // Debounce typing in the search box.
-  useEffect(() => {
-    const timer = window.setTimeout(() => { if (queryDraft.trim() !== query) { setOffset(0); setQuery(queryDraft.trim()) } }, 350)
-    return () => window.clearTimeout(timer)
-  }, [queryDraft, query])
   // Reset the editor whenever another item is selected (or the selected one is reloaded with new values).
   useEffect(() => { setStatusDraft(selected?.status ?? 0); setNoteDraft(selected?.adminNote ?? '') }, [selected?.id, selected?.status, selected?.adminNote])
   useEffect(() => { setSaveError(''); setSaveNotice('') }, [selected?.id])
 
-  const confirmDiscard = (): boolean => !dirty || window.confirm('当前反馈有未保存的修改，确定要放弃吗？')
+  const confirmDiscard = async (): Promise<boolean> => !dirty ||
+    window.api.confirmAdminAction('当前反馈有未保存的修改，确定要放弃吗？', '放弃修改')
+  // A search can remove the selected row just like switching a status tab.
+  useEffect(() => {
+    const next = queryDraft.trim()
+    if (next === query || saving) return
+    let current = true
+    const timer = window.setTimeout(async () => {
+      const accepted = await confirmDiscard()
+      if (!current) return
+      if (!accepted) { setQueryDraft(query); return }
+      setSelectedId(null); setOffset(0); setQuery(next)
+    }, 350)
+    return () => { current = false; window.clearTimeout(timer) }
+  }, [queryDraft, query, dirty, saving])
   useEffect(() => {
     if (!mac || !dirty) return
     const warn = (event: BeforeUnloadEvent): void => { event.preventDefault(); event.returnValue = '' }
@@ -78,12 +87,20 @@ export default function AdminFeedback({ mac, preset }: { mac: boolean; preset?: 
     return () => window.removeEventListener('beforeunload', warn)
   }, [mac, dirty])
   useEffect(() => {
-    if (!preset || (mac && saving) || !confirmDiscard()) return
-    if (preset.status !== undefined) setStatus(preset.status)
-    const q = preset.q ?? ''
-    setQueryDraft(q); setQuery(q); setCategory(''); setOffset(0); setSelectedId(null); setListNotice('')
+    if (!preset || saving) return
+    let current = true
+    void confirmDiscard().then(accepted => {
+      if (!current || !accepted) return
+      if (preset.status !== undefined) setStatus(preset.status)
+      const q = preset.q ?? ''
+      setQueryDraft(q); setQuery(q); setCategory(''); setOffset(0); setSelectedId(null); setListNotice('')
+    })
+    return () => { current = false }
   }, [preset?.nonce])
-  const changeFilter = (apply: () => void): void => { if (!confirmDiscard()) return; apply(); setOffset(0); setSelectedId(null); setListNotice('') }
+  const changeFilter = async (apply: () => void): Promise<void> => {
+    if (!await confirmDiscard()) return
+    apply(); setOffset(0); setSelectedId(null); setListNotice('')
+  }
 
   const save = async (): Promise<void> => {
     if (!selected || !dirty || saving || noteTooLong) return
@@ -158,8 +175,8 @@ export default function AdminFeedback({ mac, preset }: { mac: boolean; preset?: 
         {listNotice ? <p className="admin-notice" role="status">{listNotice}</p> : null}
         {!page.items.length && !listError ? <p className="admin-empty" role="status">{loading ? '正在加载…' : '没有符合条件的反馈'}</p> : null}
         <ul>{page.items.map(item => <li key={item.id}>
-          <button type="button" disabled={mac && saving} className={item.id === selectedId ? 'is-selected' : ''} aria-current={item.id === selectedId ? 'true' : undefined}
-            onClick={() => { if (item.id !== selectedId && confirmDiscard()) setSelectedId(item.id) }}>
+          <button type="button" disabled={saving} className={item.id === selectedId ? 'is-selected' : ''} aria-current={item.id === selectedId ? 'true' : undefined}
+            onClick={async () => { if (item.id !== selectedId && await confirmDiscard()) setSelectedId(item.id) }}>
             <span className="admin-row__meta">
               <span className="admin-tag">{FEEDBACK_CATEGORY_LABELS[item.category]}</span>
               <span className={`admin-status admin-status--${item.status}`}>{FEEDBACK_STATUS_LABELS[item.status] ?? '未知'}</span>
@@ -173,9 +190,9 @@ export default function AdminFeedback({ mac, preset }: { mac: boolean; preset?: 
         {page.total > PAGE_SIZE ? <div className="admin-pager">
           <span>第 {from}–{to} 条，共 {page.total} 条</span>
           <button type="button" className="admin-btn admin-btn--small" disabled={loading || page.offset === 0}
-            onClick={() => { if (confirmDiscard()) { setSelectedId(null); setOffset(Math.max(0, page.offset - PAGE_SIZE)) } }}>上一页</button>
+            onClick={async () => { if (await confirmDiscard()) { setSelectedId(null); setOffset(Math.max(0, page.offset - PAGE_SIZE)) } }}>上一页</button>
           <button type="button" className="admin-btn admin-btn--small" disabled={loading || to >= page.total}
-            onClick={() => { if (confirmDiscard()) { setSelectedId(null); setOffset(page.offset + PAGE_SIZE) } }}>下一页</button>
+            onClick={async () => { if (await confirmDiscard()) { setSelectedId(null); setOffset(page.offset + PAGE_SIZE) } }}>下一页</button>
         </div> : page.total ? <div className="admin-pager"><span>共 {page.total} 条</span></div> : null}
       </div>
 
