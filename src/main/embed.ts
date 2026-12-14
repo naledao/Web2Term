@@ -868,14 +868,12 @@ export class ChatGptEmbed {
         return false
       }
     }
-    let lastInlinePopupUrl = ''
     contents.setWindowOpenHandler(({ url }) => {
       if (this.focusCitationOutbound) {
         this.focusCitationOutbound.receive(url)
         return { action: 'deny' }
       }
       if (isInlineGoogleAuthPopup(url)) {
-        lastInlinePopupUrl = url
         console.info(`[embed:${this.platform.id}] opening inline auth popup: ${urlForLog(url)}`)
         return {
           action: 'allow',
@@ -898,16 +896,14 @@ export class ChatGptEmbed {
       openExternalUrl(url)
       return { action: 'deny' }
     })
-    contents.on('did-create-window', (child) => {
+    contents.on('did-create-window', (child, { url: initialUrl }) => {
       const popupContents = child.webContents
-      const initialUrl = lastInlinePopupUrl
-      lastInlinePopupUrl = ''
       const initialUa = isGoogleAuthUrl(initialUrl) ? googleAuthUserAgent() : baseUserAgent
       popupContents.setUserAgent(initialUa)
       const syncPopupIdentity = (navUrl: string, isSameDocument: boolean, kind: 'navigation' | 'redirect'): void => {
         const googleAuth = isGoogleAuthUrl(navUrl)
         if (googleAuth && diagnoseSignIn) logAiStudioSignInNavigation(popupContents.id, navUrl, kind, isSameDocument)
-        if (isSameDocument || kind !== 'navigation') return
+        if (isSameDocument) return
         const wanted = googleAuth ? googleAuthUserAgent() : baseUserAgent
         if (popupContents.getUserAgent() !== wanted) popupContents.setUserAgent(wanted)
       }

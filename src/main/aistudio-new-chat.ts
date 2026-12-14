@@ -18,7 +18,8 @@ export function aiStudioPlaygroundClickSource(): string {
     const sidebarSelector = 'nav, aside, [role="navigation"], ms-navbar, ms-sidenav, mat-sidenav'
     const excludedSelector = 'ms-chat-turn, ms-prompt-box, ms-right-side-panel, .cdk-overlay-pane, [role="dialog"]'
     const iconSkipSelector = 'mat-icon, svg, [aria-hidden="true"], [hidden], .material-icons, .material-symbols-outlined, .material-symbols-rounded, .google-symbols'
-    const newChatPath = /^(?:\\/u\\/\\d+)?\\/prompts\\/new_chat\\/?$/
+    const account = new URL(location.href).pathname.match(/^\\/u\\/\\d+(?=\\/|$)/)?.[0] ?? ''
+    const newChatPath = account + '/prompts/new_chat'
     const collapse = value => String(value ?? '').replace(/\\s+/g, ' ').trim().toLowerCase()
     const isVisible = el => {
       if (!el?.isConnected || el.disabled || el.getAttribute?.('aria-disabled') === 'true') return false
@@ -54,7 +55,7 @@ export function aiStudioPlaygroundClickSource(): string {
       if (!href) return false
       try {
         const resolved = new URL(href, location.href)
-        return resolved.origin === location.origin && newChatPath.test(resolved.pathname)
+        return resolved.origin === location.origin && (resolved.pathname === newChatPath || resolved.pathname === newChatPath + '/')
       } catch { return false }
     }
     const collect = (roots, selector, predicate) => {
@@ -70,15 +71,18 @@ export function aiStudioPlaygroundClickSource(): string {
       return found
     }
     const sidebars = [...document.querySelectorAll(sidebarSelector)]
+    // A matching label alone must not follow an external or different-account link.
+    const labelOnly = el => el.getAttribute?.('href') == null && isPlaygroundLabel(el)
     const tiers = [
       () => collect(sidebars, 'a[href]', el => isNewChatHref(el) && isPlaygroundLabel(el)),
       () => collect(sidebars, 'a[href]', isNewChatHref),
-      () => collect(sidebars, 'a, button, [role="link"], [role="button"]', isPlaygroundLabel),
+      () => collect(sidebars, 'a, button, [role="link"], [role="button"]', labelOnly),
       () => collect([document], 'a[href]', el => isNewChatHref(el) && isPlaygroundLabel(el)),
-      () => collect([document], 'a, button, [role="link"], [role="button"]', isPlaygroundLabel)
+      () => collect([document], 'a, button, [role="link"], [role="button"]', labelOnly)
     ]
     for (const run of tiers) {
       const matches = run()
+      if (matches.length > 1) return { clicked: false }
       if (matches.length === 1) {
         matches[0].click()
         return { clicked: true }
