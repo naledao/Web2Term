@@ -33,6 +33,8 @@
 .focus-chat__model-info dt{color:color-mix(in srgb,var(--fc-text) 76%,var(--fc-bg));white-space:nowrap}
 .focus-chat__model-info dd{min-width:0;margin:0;overflow-wrap:anywhere;font-weight:500}
 .focus-chat__model-info .focus-chat__model-name{font-size:13px;font-weight:600}
+.focus-chat__deepseek-model{flex-wrap:nowrap;gap:4px}
+.focus-chat__deepseek-model .focus-chat__model-info{margin-left:0}
 .focus-chat__model-controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;min-width:0;margin-left:6px}
 .focus-chat__model-field{display:flex;align-items:center;gap:7px;min-width:0;max-width:100%;font-size:12px}
 .focus-chat__model-field>span:first-child{flex:none;color:color-mix(in srgb,var(--fc-text) 76%,var(--fc-bg))}

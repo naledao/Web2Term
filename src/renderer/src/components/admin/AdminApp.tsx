@@ -6,6 +6,7 @@ import Web2termWordmark from '../Web2termWordmark'
 import AdminFeedback from './AdminFeedback'
 import type { FeedbackPreset } from './AdminFeedback'
 import AdminMachines from './AdminMachines'
+import AdminDeepSeekModel from './AdminDeepSeekModel'
 import AdminOverview from './AdminOverview'
 import type { AdminJump } from './AdminOverview'
 import AdminReleaseNotes from './AdminReleaseNotes'
@@ -21,7 +22,8 @@ const SECTIONS = [
   { id: 'feedback', label: '反馈管理', icon: 'MessageSquare' },
   { id: 'release-notes', label: '更新说明', icon: 'FileText' },
   { id: 'users', label: '用户', icon: 'UserRound' },
-  { id: 'machines', label: '机器', icon: 'Monitor' }
+  { id: 'machines', label: '机器', icon: 'Monitor' },
+  { id: 'deepseek-model', label: '模型配置', icon: 'Settings2' }
 ] as const
 type Section = typeof SECTIONS[number]['id']
 
@@ -107,6 +109,7 @@ export default function AdminApp({ theme, appearance }: { theme: 'light' | 'dark
           onShowFeedback={email => { setFeedbackPreset({ status: null, q: email, nonce: ++nonce.current }); setSection('feedback') }} />
       </div>
       <div className="admin__section" hidden={section !== 'machines'}><AdminMachines /></div>
+      <div className="admin__section" hidden={section !== 'deepseek-model'}><AdminDeepSeekModel /></div>
     </main>
   </div>
 }

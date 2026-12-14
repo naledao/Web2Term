@@ -61,3 +61,13 @@ UPDATE user_account SET role = 'ADMIN' WHERE email = 'admin@example.com';
 - `dailyNew`：按每台机器**第一次**已读的日期（UTC+8）计数，固定返回 30 天，没有新增的日期计为 0。
 - `GET /api/v1/admin/machines?q=&limit=20&offset=0`：按最近已读时间倒序列出机器，含 `firstReadAt`、`lastReadAt`、`readCount`（读过几条说明）和 `feedbackCount`（同一机器 ID 提交的反馈数）。`q` 只能包含十六进制字符和连字符，按机器 ID 片段匹配。
 - 更新说明管理列表（`GET /api/v1/admin/release-notes`）支持按 `platform` 精确筛选。每项返回 `platform` 和 `readCount`。顶层 `machineCount` 仍为全部有过已读记录的机器数，百分比的分母不随平台筛选变化。
+
+## DeepSeek 模型配置
+
+数据库通过 `CREATE TABLE IF NOT EXISTS` 创建 `deepseek_model_config` 单行配置表，并默认写入 `DeepSeek-V4.1-Flash-1017` / `high`（`updated_at = 0`），数据库版本保持为 8 以兼容回滚。
+
+| 方法 | 路径 | 权限 | 用途 |
+| --- | --- | --- | --- |
+| `GET` | `/api/v1/deepseek-model` | 公开 | 客户端读取当前 `modelName`、`thinkingEffort`、`updatedAt` |
+| `GET` | `/api/v1/admin/deepseek-model` | `ADMIN` | 管理后台读取当前配置 |
+| `PUT` | `/api/v1/admin/deepseek-model` | `ADMIN` | 替换 `modelName`（1～120 字符单行文本）和 `thinkingEffort`（0～64 字符单行文本，可为空），并写入 `admin_audit_log`（`action = 'deepseek_model.update'`，`target_user_id` 为空） |

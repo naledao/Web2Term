@@ -44,6 +44,9 @@ var terminalNotesDeleteSchema string
 //go:embed account_online_schema.sql
 var accountOnlineSchema string
 
+//go:embed deepseek_model_schema.sql
+var deepSeekModelSchema string
+
 const nowSQL = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
 
 type Store struct{ db *sql.DB }
@@ -189,6 +192,9 @@ func initialize(ctx context.Context, db *sql.DB) error {
 		if _, err := tx.ExecContext(ctx, releaseNotesPlatformSchema); err != nil {
 			return fmt.Errorf("cannot migrate release note platforms: %w", err)
 		}
+	}
+	if _, err := tx.ExecContext(ctx, deepSeekModelSchema); err != nil {
+		return fmt.Errorf("cannot initialize DeepSeek model config schema: %w", err)
 	}
 	// Live connections belong to this process; a restart invalidates previous status.
 	if _, err := tx.ExecContext(ctx, `UPDATE user_device SET online_status = 0,

@@ -54,6 +54,7 @@ func run(log *slog.Logger) error {
 		httpapi.WithFeedback(db),
 		httpapi.WithAdmin(db),
 		httpapi.WithTerminalNotes(db),
+		httpapi.WithDeepSeekModel(db),
 	}
 	if cfg.SMTP.Host != "" {
 		options = append(options, httpapi.WithFeedbackNotifier(feedbacknotify.New(db, auth.SMTPMailer{Config: cfg.SMTP})))

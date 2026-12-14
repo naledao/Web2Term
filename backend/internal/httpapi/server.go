@@ -45,6 +45,7 @@ type Server struct {
 	feedback      *feedbackAPI
 	terminalNotes *store.Store
 	admin         *adminAPI
+	deepSeekModel *deepSeekModelAPI
 	// Background feedback emails; Shutdown waits for them before the database closes.
 	feedbackNotifier FeedbackNotifier
 	notifications    sync.WaitGroup
@@ -112,6 +113,11 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("POST /api/v1/admin/users/{publicId}/revoke-sessions", s.adminRevokeUserSessions)
 		mux.HandleFunc("GET /api/v1/admin/stats", s.adminStats)
 		mux.HandleFunc("GET /api/v1/admin/machines", s.adminListMachines)
+	}
+	if s.deepSeekModel != nil {
+		mux.HandleFunc("GET /api/v1/deepseek-model", s.getDeepSeekModel)
+		mux.HandleFunc("GET /api/v1/admin/deepseek-model", s.adminGetDeepSeekModel)
+		mux.HandleFunc("PUT /api/v1/admin/deepseek-model", s.adminUpdateDeepSeekModel)
 	}
 	mux.HandleFunc("POST /api/user/login/code", s.loginCode)
 	mux.HandleFunc("POST /api/user/login", s.login)

@@ -40,6 +40,7 @@ import OutputText from './OutputText'
 import { buildFocusTurnTimeline, mergeFocusChatUpdate } from '@shared/focus-history'
 import { estimateFocusConversation } from '@shared/focus-token-usage'
 import FocusModelSettings from './FocusModelSettings'
+import FocusDeepSeekModelInfo from './FocusDeepSeekModelInfo'
 import OperationBlockNotice from './OperationBlockNotice'
 import type { OperationNotice } from './OperationBlockNotice'
 import { operationBlock } from '@shared/operation-block'
@@ -1683,10 +1684,7 @@ function FocusChatView(props: Props): JSX.Element {
           <path d="M18.375 2.625a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4Z" />
         </svg>
       </button> : null}
-      {owner.platformId === 'deepseek' ? <dl className="focus-chat__model-info" aria-label="DeepSeek 固定模型信息" title="DeepSeek 网页端不提供模型和思考强度切换，此处固定显示。">
-        <dt>当前模型</dt><dd className="focus-chat__model-name">DeepSeek-V4.1-Flash-1017</dd>
-        <dt>思考强度</dt><dd>high</dd>
-      </dl> : null}
+      {owner.platformId === 'deepseek' ? <FocusDeepSeekModelInfo visible={visible} /> : null}
       {modelSettingsKind ? <FocusModelSettings settings={state?.modelSettings ?? null} platformLabel={modelLabel}
         disabled={modelSettingsBlocked || sending} block={modelBlock} onBlocked={block => showStageBlock(block, 'model')}
         pending={settingPending} showEffort={showEffort}
