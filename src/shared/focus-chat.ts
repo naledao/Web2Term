@@ -475,6 +475,8 @@ export interface FocusOutboundQueueItem {
   attachments?: { name: string; size: number }[]
   /** A composer message: its draft can be handed back (edit/delete while waiting, 'restore-skip' when blocked). */
   restorable?: boolean
+  /** A blocked Dot foreground tool result whose delivery can be verified against the original chat and resumed. */
+  confirmable?: boolean
   /** Active item only: attempts made so far (1 while the first send runs). */
   attempt?: number
   /** Active item only, between attempts: the pre-submit refusal it is waiting out ('busy', 'no-composer', …). */
@@ -498,14 +500,17 @@ export interface FocusOutboundQueueState {
   queued?: FocusOutboundQueueItem[]
   blocked: FocusOutboundQueueItem | null
   blockedReason?: string
+  /** Set when 'confirm-delivered' could not uniquely verify the blocked Dot tool result. */
+  confirmError?: string
   failures?: FocusOutboundFailure[]
 }
 /**
- * acknowledge-skip: the blocked head was checked and had been sent; restore-skip: it had not been sent, so
+ * confirm-delivered: verify a blocked Dot tool result landed in the original chat and resume waiting from it;
+ * acknowledge-skip: skip the blocked head only (it does not resume a blocked task); restore-skip: it had not been sent, so
  * skip it and hand its draft back; cancel: stop the active send; dismiss-failure: forget a failure.
  */
-export type FocusOutboundQueueAction = 'acknowledge-skip' | 'restore-skip' | 'cancel' | 'dismiss-failure'
-export const focusOutboundQueueActions: readonly FocusOutboundQueueAction[] = ['acknowledge-skip', 'restore-skip', 'cancel', 'dismiss-failure']
+export type FocusOutboundQueueAction = 'confirm-delivered' | 'acknowledge-skip' | 'restore-skip' | 'cancel' | 'dismiss-failure'
+export const focusOutboundQueueActions: readonly FocusOutboundQueueAction[] = ['confirm-delivered', 'acknowledge-skip', 'restore-skip', 'cancel', 'dismiss-failure']
 export interface FocusOutboundQueueResolution extends FocusOwner { itemId: string; action: FocusOutboundQueueAction }
 export interface FocusSendRequest extends FocusOwner {
   text: string

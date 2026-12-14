@@ -262,8 +262,9 @@ W2T_DOT_BACKGROUND_OK
   const rows = []
   const observe = new Script(`${dotPageSource(ts.SyntaxKind.FunctionDeclaration, 'dotResultTextMismatchAt')}
 ${dotPageSource(ts.SyntaxKind.FunctionDeclaration, 'dotResultDraftMatches')}
+${dotPageSource(ts.SyntaxKind.FunctionDeclaration, 'dotSendRowMatches')}
 ${dotPageSource(ts.SyntaxKind.FunctionDeclaration, 'observeDotSend')}\nobserveDotSend`).runInNewContext({
-    dotSend: null, dotThread: () => true, dotUserRows: () => rows, messageIdOf: row => row.id,
+    dotSend: null, dotUnconfirmedSend: null, dotTyping: () => false, dotThread: () => true, dotUserRows: () => rows, messageIdOf: row => row.id,
     dotDocumentScope: () => ({}), dotDocumentCurrent: () => true, SEND_TIMEOUT_MS: 8000, SEND_CONFIRM_POLL_MS: 100,
     getComposer: () => composer, composerMatches: (element, text) => element.text === text,
     readComposer: element => element.text, collapse: text => (text || '').replace(/\s+/g, ' ').trim(),
@@ -317,9 +318,9 @@ test('Dot confirms a formatted computer result only in a new, settled user row f
   const rows = [row('older-result', rendered)]
   let resume, dispatched = 0, confirmed = ''
   const source = ['dotResultTextMismatchAt', 'dotResultDraftMatches', 'dotComputerResultReceipt', 'dotComputerResultVisible',
-    'dotComputerComposerCleared', 'observeDotSend'].map(name => dotPageSource(ts.SyntaxKind.FunctionDeclaration, name)).join('\n')
+    'dotComputerComposerCleared', 'dotSendRowMatches', 'observeDotSend'].map(name => dotPageSource(ts.SyntaxKind.FunctionDeclaration, name)).join('\n')
   const observe = new Script(`${source}\nobserveDotSend`).runInNewContext({
-    dotSend: null, dotThread: () => true, dotUserRows: () => rows, messageIdOf: entry => entry.id,
+    dotSend: null, dotUnconfirmedSend: null, dotTyping: () => false, dotThread: () => true, dotUserRows: () => rows, messageIdOf: entry => entry.id,
     dotDocumentScope: () => ({}), dotDocumentCurrent: () => true, SEND_TIMEOUT_MS: 8000, SEND_CONFIRM_POLL_MS: 100,
     getComposer: () => composer, composerMatches: (element, text) => element.text === text,
     readComposer: element => element.text, collapse: text => (text || '').replace(/\s+/g, ' ').trim(),
@@ -373,8 +374,10 @@ test('Dot preserves a user-edited result draft even when normalized text still m
   let resume
   const observe = new Script(`${dotPageSource(ts.SyntaxKind.FunctionDeclaration, 'dotResultTextMismatchAt')}
 ${dotPageSource(ts.SyntaxKind.FunctionDeclaration, 'dotResultDraftMatches')}
+${dotPageSource(ts.SyntaxKind.FunctionDeclaration, 'dotSendRowMatches')}
 ${dotPageSource(ts.SyntaxKind.FunctionDeclaration, 'observeDotSend')}\nobserveDotSend`).runInNewContext({
-    dotSend: null, dotThread: () => true, dotUserRows: () => [], dotDocumentScope: () => operation,
+    dotSend: null, dotUnconfirmedSend: null, dotTyping: () => false, dotThread: () => true, dotUserRows: () => [],
+    messageIdOf: row => row?.id, dotDocumentScope: () => operation,
     dotDocumentCurrent: () => true, SEND_TIMEOUT_MS: 8000, SEND_CONFIRM_POLL_MS: 100,
     getComposer: () => composer, composerMatches: (element, text) => element.text === text,
     dotReport: (_, _scope, data) => events.push(data.reason), setTimeout: callback => { resume = callback }
@@ -522,7 +525,8 @@ test('Dot routes later background results without granting an unrelated or compl
   assert.equal(await api.sendRaw('finished', null, { ...options, path: '/dots/other' }), 'stale')
   assert.equal(await api.sendRaw('finished', null, options), 'ok')
   assert.deepEqual(deliveries, [
-    { result: true, backgroundMessageId: sourceId }, { result: true, backgroundReplyAnchor: sourceId }
+    { result: true, dotToolMessageId: sourceId, backgroundMessageId: sourceId },
+    { result: true, dotToolMessageId: sourceId, backgroundReplyAnchor: sourceId }
   ])
 
   const f = dotReplyObserver({ recovery: { backgroundReplyAnchor: sourceId } })
@@ -550,7 +554,7 @@ test('Dot only returns review results to the request and token that own the curr
   assert.equal(await api.sendRaw('Git 结果', null, { ...options, dotToolMessageId: 'unrelated-request', reviewToken: token }), 'stale')
   assert.equal(await api.sendRaw('后台结果', null, { ...options, dotBackgroundResult: true }), 'busy')
   assert.equal(await api.sendRaw('Git 结果', null, { ...options, reviewToken: token }), 'ok')
-  assert.deepEqual(deliveries, [{ result: true, reviewToken: token }])
+  assert.deepEqual(deliveries, [{ result: true, dotToolMessageId: 'git-request', reviewToken: token }])
 })
 
 test('Dot requires the desktop request ID and enabled desktop recognition for a text result', async () => {
@@ -566,7 +570,7 @@ test('Dot requires the desktop request ID and enabled desktop recognition for a 
   assert.equal(await api.sendRaw('观察结果', null, options), 'ok')
   state.computerUseEnabled = false
   assert.equal(await api.sendRaw('观察结果', null, options), 'stale')
-  assert.deepEqual(results, [{ result: true, computerResult: true }])
+  assert.deepEqual(results, [{ result: true, dotToolMessageId: id, computerResult: true }])
 })
 
 test('Dot history recovery crosses only the already delivered file caption', () => {

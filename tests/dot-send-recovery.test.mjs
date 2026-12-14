@@ -1,0 +1,474 @@
+// Offline unit tests for issue #52 (ChatGPT Dot foreground tool-result confirmation and recovery).
+// No Electron window, browser session, network, or real user data is touched.
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { Script } from 'node:vm'
+import { test } from 'node:test'
+import ts from 'typescript'
+
+const interceptorSource = readFileSync(new URL('../src/main/injected/send-interceptor.js', import.meta.url), 'utf8')
+const interceptorAst = ts.createSourceFile('send-interceptor.js', interceptorSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
+
+function dotPageSource(kind, name) {
+  let match = ''
+  const visit = node => {
+    if (node.kind === kind && node.name?.text === name) {
+      match = interceptorSource.slice(node.getStart(interceptorAst), node.end)
+      return
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(interceptorAst)
+  assert.ok(match, `missing ${name} in send-interceptor.js`)
+  return match
+}
+
+function loadTs(relativeUrl, mocks = {}) {
+  const filename = new URL(relativeUrl, import.meta.url)
+  const raw = readFileSync(filename, 'utf8')
+  const transpiled = ts.transpileModule(raw, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+  }).outputText
+  const exports = {}
+  const module = { exports }
+  new Script(transpiled, { filename: filename.pathname }).runInNewContext({
+    exports,
+    module,
+    require(specifier) {
+      if (Object.hasOwn(mocks, specifier)) return mocks[specifier]
+      if (specifier === 'node:crypto') return { randomUUID }
+      throw new Error(`Unexpected require(${specifier}) in ${relativeUrl}`)
+    },
+    Date,
+    Math,
+    Map,
+    Set,
+    Array,
+    Object,
+    JSON,
+    RegExp,
+    Number,
+    String,
+    Boolean,
+    Promise,
+    Error,
+    structuredClone,
+    setTimeout,
+    clearTimeout,
+    queueMicrotask,
+    AbortController
+  })
+  return module.exports
+}
+
+function createDotHarness({ path = '/dots/chat-a', generation = 3, epoch = 'epoch-1', timeoutMs = 10_000 } = {}) {
+  let now = 1000
+  let typing = false
+  let replacing = false
+  let composer = { text: '' }
+  const rows = []
+  const events = []
+  const timers = []
+  const state = {
+    enabled: true,
+    computerUseEnabled: false,
+    taskPromptGeneration: generation,
+    taskActive: false,
+    replyActionDetected: false,
+    awaitingReplySince: 0
+  }
+  const collapse = value => String(value || '').replace(/\s+/g, ' ').trim()
+  const messageIdOf = row => row?.id ?? ''
+  const userTextOf = value => String(value || '')
+  const code = [
+    'dotResultTextMismatchAt',
+    'dotResultDraftMatches',
+    'dotComputerResultReceipt',
+    'dotComputerResultVisible',
+    'dotComputerComposerCleared',
+    'dotSendRowMatches',
+    'dotResultHeaderMatches',
+    'locateDotPendingSend',
+    'confirmDotUserMessage',
+    'observeDotSend',
+    'observeDotReply'
+  ].map(name => dotPageSource(ts.SyntaxKind.FunctionDeclaration, name)).join('\n')
+  const apiSource = ['inspectDotPendingSend', 'confirmDotPendingSend', 'dismissDotPendingSend']
+    .map(name => dotPageSource(ts.SyntaxKind.MethodDeclaration, name)).join(',\n')
+
+  const context = {
+    PAGE: { focus: { userTurnSelector: '.self' } },
+    USER_TEXT_SENTINEL: '\u2063\u2063',
+    SEND_TIMEOUT_MS: timeoutMs,
+    SEND_CONFIRM_POLL_MS: 120,
+    REPLY_SETTLE_MS: 800,
+    location: { pathname: path },
+    computerPageEpoch: epoch,
+    computerResultToken: undefined,
+    mailSourceSubmissionId: 'submission-1',
+    userSubmissionScope: 'test',
+    dotComputerSerial: 0,
+    lastLiveComputer: null,
+    dotSend: null,
+    dotReply: null,
+    dotUnconfirmedSend: null,
+    state,
+    Date: { now: () => now },
+    collapse,
+    messageIdOf,
+    userTextOf,
+    dotThread: () => true,
+    dotDocumentScope: () => ({ path, epoch, generation }),
+    dotDocumentCurrent: operation => !!operation && operation.path === context.location.pathname &&
+      operation.epoch === context.computerPageEpoch && operation.generation === state.taskPromptGeneration,
+    dotUserRows: () => rows.filter(row => row.matches('.self')),
+    dotUserRowConfirmed: row => !!row?.id && !row.pending,
+    dotTyping: () => typing,
+    dotReplacingActivity: () => replacing,
+    isVisibleElement: () => true,
+    isAssistantTurn: row => !row.matches('.self'),
+    queryAllMessages: () => rows,
+    replyRootOf: row => row.root,
+    readReplyMarkdown: (node) => node.markdown ?? node.innerText ?? '',
+    dotToolRequest: root => root.request ?? null,
+    getComposer: () => composer,
+    composerMatches: (element, text) => !!element && (element.text === text || collapse(element.text) === collapse(text)),
+    readComposer: element => element?.text ?? '',
+    insertText: (element, text) => { element.text = text },
+    confirmPromptInjection: () => {},
+    setReplyWaiting: since => { state.awaitingReplySince = since },
+    scheduleScrollToBottom: () => {},
+    scheduleCheck: () => {},
+    dotReport: (event, _operation, data) => events.push({ event, ...data }),
+    setTimeout: cb => { timers.push(cb); return timers.length }
+  }
+
+  const harness = new Script(`${code}\n({ observeDotSend, observeDotReply, confirmDotUserMessage, ${apiSource},
+    getDotReply: () => dotReply, setDotReply: value => { dotReply = value },
+    getUnconfirmed: () => dotUnconfirmedSend,
+    waiting: () => !!dotSend || !!(dotReply && !dotReply.stopped && dotDocumentCurrent(dotReply) &&
+      ((!(dotReply && (dotReply.unconfirmedDismissed || (dotUnconfirmedSend && dotDocumentCurrent(dotUnconfirmedSend.operation) &&
+        dotReply.userId === dotUnconfirmedSend.previousUserId))) && !dotReply.anchorId && !dotReply.replies.size) ||
+        dotReply.waitingForCompletionBody || dotTyping() || dotReplacingActivity())) })`).runInNewContext(context)
+
+  return {
+    context,
+    harness,
+    rows,
+    events,
+    state,
+    advance(ms) { now += ms },
+    async tick(ms = 120) {
+      now += ms
+      const cb = timers.shift()
+      if (cb) cb()
+      await Promise.resolve()
+      await Promise.resolve()
+    },
+    setComposer(text) { composer.text = text },
+    setTyping(value) { typing = value },
+    setReplacing(value) { replacing = value },
+    appendUser(id, renderedText, { pending = false, rawText = renderedText, markdown = renderedText } = {}) {
+      const row = {
+        id,
+        pending,
+        matches: selector => selector === '.self',
+        querySelector: selector => selector === '.message-text'
+          ? { innerText: renderedText, textContent: rawText, markdown }
+          : null
+      }
+      rows.push(row)
+      return row
+    },
+    appendAssistant(id, markdown, request = null) {
+      const row = {
+        id,
+        markdown,
+        matches: () => false,
+        root: { innerText: markdown, request }
+      }
+      rows.push(row)
+      return row
+    }
+  }
+}
+
+const commandResultText = output => [
+  '【上一条命令执行结果】',
+  '结果: 失败（退出码 1）',
+  '退出码: 1',
+  '目录: C:\\repo',
+  '',
+  output
+].join('\n')
+
+test('dotResultTextMismatchAt handles consumed Markdown backslash escapes only on rendered rows', () => {
+  const mismatch = new Script(`${dotPageSource(ts.SyntaxKind.FunctionDeclaration, 'dotResultTextMismatchAt')}\ndotResultTextMismatchAt`)
+    .runInNewContext({ collapse: value => String(value || '').replace(/\s+/g, ' ').trim() })
+
+  const original = commandResultText(String.raw`SyntaxWarning: invalid escape sequence '\.'`)
+  const rendered = original.replace(String.raw`\.`, '.')
+  // Draft matching stays strict.
+  assert.notEqual(mismatch(rendered, original, false), -1)
+  // Confirmed bubble matching accepts CommonMark punctuation escapes.
+  assert.equal(mismatch(rendered, original, true), -1)
+  assert.equal(mismatch(String.raw`\.`, String.raw`\.`, true), -1)
+  assert.equal(mismatch(String.raw`\.`, String.raw`\\.`, true), -1)
+  assert.equal(mismatch(String.raw`\.`, String.raw`\\\.`, true), -1)
+  assert.equal(mismatch(String.raw`\\`, String.raw`\\\\`, true), -1)
+  assert.equal(mismatch(String.raw`C:\repo`, String.raw`C:\repo`, true), -1)
+  // Still rejects dropping non-escape backslashes or too many backslashes.
+  assert.notEqual(mismatch('r', String.raw`\r`, true), -1)
+  assert.notEqual(mismatch('', String.raw`\\`, true), -1)
+  assert.notEqual(mismatch('.', String.raw`\\.`, true), -1)
+  assert.notEqual(mismatch(rendered.replace('退出码: 1', '退出码: 0'), original, true), -1)
+  // Prefix matching guards header boundaries.
+  const header = '【上一条命令执行结果】\n结果: 成功\n退出码: 0\n目录: C:\\repo'
+  assert.equal(mismatch(header + '\nok', header, true, true), -1)
+  assert.notEqual(mismatch(header + '2\nok', header, true, true), -1)
+})
+
+test('Dot confirms a foreground command result when Markdown turns \\. into .', async () => {
+  const f = createDotHarness()
+  f.appendUser('U0', '跑一下测试')
+  f.appendAssistant('A1', '{"command":"pytest"}', { event: 'command', data: { command: 'pytest', messageId: 'A1' } })
+  f.harness.setDotReply({ path: '/dots/chat-a', epoch: 'epoch-1', generation: 3, userId: 'U0', replies: new Map(), terminal: true })
+  f.harness.observeDotReply()
+
+  const payload = commandResultText(String.raw`SyntaxWarning: invalid escape sequence '\.'`)
+  const rendered = payload.replace(String.raw`\.`, '.')
+  f.setComposer(payload)
+  const sending = f.harness.observeDotSend(payload, () => true, { text: payload, terminal: true, result: true, dotToolMessageId: 'A1' })
+  await f.tick()
+  await f.tick()
+  f.setComposer('')
+  f.appendUser('U1', rendered)
+  f.appendAssistant('A2', '{"command":"echo step2"}', { event: 'command', data: { command: 'echo step2', messageId: 'A2' } })
+  await f.tick()
+
+  assert.equal(await sending, 'ok')
+  assert.equal(f.harness.getDotReply().userId, 'U1')
+  assert.equal(f.harness.getUnconfirmed(), null)
+  f.harness.observeDotReply()
+  assert.deepEqual(f.events.filter(e => e.event === 'command').map(e => e.messageId), ['A1', 'A2'])
+})
+
+test('Dot timeout records safe diagnostics, pauses waiting, and recovers late U1 + A2 once', async () => {
+  const clone = value => JSON.parse(JSON.stringify(value))
+  const f = createDotHarness({ timeoutMs: 360 })
+  f.appendUser('U0', '第一步')
+  f.appendAssistant('A1', '{"command":"echo step1"}', { event: 'command', data: { command: 'echo step1', messageId: 'A1' } })
+  f.harness.setDotReply({ path: '/dots/chat-a', epoch: 'epoch-1', generation: 3, userId: 'U0', replies: new Map(), terminal: true })
+  f.harness.observeDotReply()
+  assert.equal(f.harness.waiting(), true)
+
+  const payload = commandResultText('step1 ok')
+  f.setComposer(payload)
+  const sending = f.harness.observeDotSend(payload, () => true, { text: payload, terminal: true, result: true, dotToolMessageId: 'A1' })
+  await f.tick(120)
+  f.setComposer('')
+  await f.tick(120)
+  await f.tick(120)
+
+  assert.equal(await sending, 'stuck')
+  const failure = f.events.find(e => e.event === 'dot-send-failed')
+  assert.ok(failure)
+  assert.equal(failure.reason, 'dot-send-unconfirmed')
+  assert.equal(failure.dotSendDispatched, true)
+  assert.equal(failure.dotSendCleared, true)
+  assert.equal(failure.dotSendNewRowCount, 0)
+  assert.equal(failure.dotSendBaselineCount, 1)
+  assert.equal(failure.dotSendUserRowCount, 1)
+  assert.ok(failure.dotSendElapsedMs >= 360)
+  assert.equal(f.harness.waiting(), false)
+
+  // Before U1 arrives, inspection reports not-found.
+  assert.deepEqual(clone(f.harness.inspectDotPendingSend('A1', '/dots/chat-a', 3)), { status: 'not-found', reason: 'no-new-user-row' })
+
+  // Pending U1 is not confirmed yet.
+  const u1 = f.appendUser('U1', payload, { pending: true })
+  f.appendAssistant('A2', '{"command":"echo step2"}', { event: 'command', data: { command: 'echo step2', messageId: 'A2' } })
+  assert.deepEqual(clone(f.harness.inspectDotPendingSend('A1', '/dots/chat-a', 3)), { status: 'pending', reason: 'user-row-pending' })
+
+  // Once U1 settles, confirmation matches uniquely and scans A2 once (never re-running A1).
+  u1.pending = false
+  const inspected = clone(f.harness.inspectDotPendingSend('A1', '/dots/chat-a', 3))
+  assert.deepEqual(inspected, { status: 'matched', rowId: 'U1', matchKind: 'exact' })
+
+  const confirmed = clone(f.harness.confirmDotPendingSend('U1', 'A1', '/dots/chat-a', 3))
+  assert.deepEqual(confirmed, { ok: true, rowId: 'U1', matchKind: 'exact' })
+  assert.equal(f.harness.getDotReply().userId, 'U1')
+  assert.equal(f.events.filter(e => e.event === 'sent-raw').length, 1)
+  assert.deepEqual(f.events.filter(e => e.event === 'command').map(e => e.messageId), ['A1', 'A2'])
+
+  // Second confirmation is rejected idempotently.
+  assert.deepEqual(clone(f.harness.confirmDotPendingSend('U1', 'A1', '/dots/chat-a', 3)), { ok: false, status: 'stale', reason: 'no-pending-send' })
+})
+
+test('Dot recovery matches header when Markdown alters output body, and rejects ambiguous cases', async () => {
+  const clone = value => JSON.parse(JSON.stringify(value))
+  const f = createDotHarness({ timeoutMs: 360 })
+  f.appendUser('U0', '跑检查')
+  f.appendAssistant('A1', '{"command":"echo hi"}', { event: 'command', data: { command: 'echo hi', messageId: 'A1' } })
+  f.harness.setDotReply({ path: '/dots/chat-a', epoch: 'epoch-1', generation: 3, userId: 'U0', replies: new Map(), terminal: true })
+  f.harness.observeDotReply()
+
+  const payload = commandResultText('**bold** and <tag> output')
+  f.setComposer(payload)
+  const sending = f.harness.observeDotSend(payload, () => true, { text: payload, terminal: true, result: true, dotToolMessageId: 'A1' })
+  await f.tick(120)
+  f.setComposer('')
+  f.appendUser('U1', commandResultText('bold and output'))
+  await f.tick(120)
+  await f.tick(120)
+  assert.equal(await sending, 'stuck')
+
+  const failure = f.events.find(e => e.event === 'dot-send-failed')
+  assert.equal(failure.dotSendCleared, true)
+  assert.equal(typeof failure.dotDraftMismatchAt, 'number')
+  assert.ok(failure.dotDraftMismatchAt > 0)
+
+  // Header fallback matches the single confirmed U1 when composer is cleared.
+  assert.deepEqual(clone(f.harness.inspectDotPendingSend('A1', '/dots/chat-a', 3)), { status: 'matched', rowId: 'U1', matchKind: 'header' })
+  // Wrong scope is stale.
+  assert.deepEqual(clone(f.harness.inspectDotPendingSend('A1', '/dots/chat-b', 3)), { status: 'stale', reason: 'scope-mismatch' })
+  assert.deepEqual(clone(f.harness.inspectDotPendingSend('A1', '/dots/chat-a', 4)), { status: 'stale', reason: 'scope-mismatch' })
+
+  // Multiple new user rows are rejected as ambiguous.
+  f.appendUser('U2', '继续')
+  assert.deepEqual(clone(f.harness.inspectDotPendingSend('A1', '/dots/chat-a', 3)), { status: 'ambiguous', reason: 'multiple-new-user-rows' })
+
+  // Skip-only clears pending recovery, keeps waiting=false, and does not advance userId or emit sent-raw.
+  assert.equal(f.harness.dismissDotPendingSend('A1', '/dots/chat-a', 3), true)
+  assert.equal(f.harness.waiting(), false)
+  assert.equal(f.harness.getDotReply().userId, 'U0')
+  assert.equal(f.events.filter(e => e.event === 'sent-raw').length, 0)
+})
+
+test('Dot recovery rejects a lone unrelated manual message', async () => {
+  const clone = value => JSON.parse(JSON.stringify(value))
+  const f = createDotHarness({ timeoutMs: 360 })
+  f.appendUser('U0', '跑检查')
+  f.appendAssistant('A1', '{"command":"echo hi"}', { event: 'command', data: { command: 'echo hi', messageId: 'A1' } })
+  f.harness.setDotReply({ path: '/dots/chat-a', epoch: 'epoch-1', generation: 3, userId: 'U0', replies: new Map(), terminal: true })
+  f.harness.observeDotReply()
+
+  const payload = commandResultText('step1')
+  f.setComposer(payload)
+  const sending = f.harness.observeDotSend(payload, () => true, { text: payload, terminal: true, result: true, dotToolMessageId: 'A1' })
+  await f.tick(120)
+  await f.tick(120)
+  f.setComposer('')
+  await f.tick(120)
+  assert.equal(await sending, 'stuck')
+
+  f.appendUser('U1', '继续')
+  assert.deepEqual(clone(f.harness.inspectDotPendingSend('A1', '/dots/chat-a', 3)), { status: 'ambiguous', reason: 'text-mismatch' })
+})
+
+test('replyDiagnosticMetadata whitelists new dot-send-failed diagnostic fields', () => {
+  const { replyDiagnosticMetadata } = loadTs('../src/main/reply-log.ts', {
+    'node:fs': { appendFileSync() {}, mkdirSync() {} },
+    'node:os': { tmpdir: () => '/tmp' },
+    'node:path': { join: (...parts) => parts.join('/') }
+  })
+  const entry = replyDiagnosticMetadata('chatgpt', {
+    event: 'dot-send-failed',
+    reason: 'dot-send-unconfirmed',
+    textLength: 100,
+    composerTextLength: 0,
+    dotDraftMismatchAt: 42,
+    dotSendDispatched: true,
+    dotSendCleared: true,
+    dotSendElapsedMs: 10083,
+    dotSendBaselineCount: 3,
+    dotSendUserRowCount: 4,
+    dotSendNewRowCount: 1,
+    dotSendConfirmedNewRowCount: 1,
+    dotSendPendingNewRowCount: 0,
+    dotSendTyping: false
+  }, { viewId: 1, conversationId: 'dot-chat-1', mainPendingQuestion: false })
+  assert.equal(entry.dotSendDispatched, true)
+  assert.equal(entry.dotSendCleared, true)
+  assert.equal(entry.dotSendElapsedMs, 10083)
+  assert.equal(entry.dotSendBaselineCount, 3)
+  assert.equal(entry.dotSendUserRowCount, 4)
+  assert.equal(entry.dotSendNewRowCount, 1)
+  assert.equal(entry.dotSendConfirmedNewRowCount, 1)
+  assert.equal(entry.dotSendPendingNewRowCount, 0)
+  assert.equal(entry.dotSendTyping, false)
+  assert.equal(entry.dotDraftMismatchAt, 42)
+})
+
+test('TaskCoordinator.confirmUncertainToolStep restores blocked/uncertain step and marks evidence delivered', () => {
+  const saved = new Map()
+  const store = {
+    autonomousTaskGeneration: () => 1,
+    autonomousTaskBySubmission: () => null,
+    latestAutonomousTask: () => null,
+    saveAutonomousTasks: tasks => { for (const task of tasks) saved.set(task.id, structuredClone(task)) }
+  }
+  const { TaskCoordinator } = loadTs('../src/main/task-coordinator.ts', {
+    './task-completion': {
+      advanceCompletion: () => ({ phase: 'active', evidence: [{ stepId: 'placeholder', delivered: false }], report: null }),
+      captureCompletionCommand: (task, stepId) => ({ phase: 'active', evidence: [{ stepId, delivered: false }], report: null }),
+      captureCompletionFiles: task => task.completion,
+      captureCompletionResult: task => task.completion,
+      completionContext: () => ({}),
+      assessTaskCompletion: () => ({ ok: true }),
+      completionBackgroundBlockers: () => [],
+      recheckCompletionFile: () => ({ ok: true })
+    },
+    '../shared/task-completion': { parseTaskCompletionState: value => value },
+    './task-progress-guard': {
+      createProgressState: () => ({ consecutiveTimeouts: 0, recovering: false, pending: null, elapsedMs: 0 }),
+      admitProgressStep: (_task, control) => ({ ...control }),
+      recordProgressResult: (_task, control) => ({ ...control }),
+      recordFileEvidence: () => {}
+    },
+    '../shared/computer-actions': { computerActionRequest: () => null },
+    '../shared/computer-diagnostics': { diagnoseComputerResult: r => r },
+    '../shared/task-clarification': {
+      pendingTaskQuestion: () => null,
+      sameQuestionSource: () => true,
+      taskClarificationContext: () => ({}),
+      validTaskQuestion: () => true,
+      validTaskQuestionSource: () => true,
+      validTaskAnswerSource: () => true
+    }
+  })
+  const coordinator = new TaskCoordinator('session-1', store, () => {})
+  const machine = { id: 'm1', connection: 'local', platform: 'win32', arch: 'x64' }
+  const task = coordinator.submit({
+    platformId: 'chatgpt',
+    conversationId: 'dot:chat-a',
+    submission: { id: 'sub-1', kind: 'goal' },
+    text: 'run steps',
+    attachments: [],
+    machine,
+    capability: { scopeSupported: true, computerUseEnabled: true, context: { sessionId: 'session-1', platformId: 'chatgpt' } }
+  })
+  const lease = { sessionId: 'session-1', platformId: 'chatgpt', conversationId: 'dot:chat-a', taskId: task.id, generation: task.generation }
+  const ctx = coordinator.reserveToolStep(lease, 'A1', 'command', machine)
+  assert.ok(ctx)
+  assert.equal(coordinator.noteToolStep(ctx, { stage: 'executing' }), true)
+  assert.equal(coordinator.noteToolStep(ctx, {
+    stage: 'result-ready',
+    execution: 'executed',
+    commandResult: { exitCode: 0, output: 'ok', timedOut: false, interrupted: false, rejected: false, sessionLost: false }
+  }), true)
+  assert.equal(coordinator.noteToolStep(ctx, { stage: 'uncertain', message: 'unconfirmed' }), true)
+  assert.equal(coordinator.current('chatgpt').progress.phase, 'blocked')
+  assert.equal(coordinator.current('chatgpt').progress.currentStep.delivery, 'uncertain')
+
+  assert.equal(coordinator.confirmUncertainToolStep(ctx, 'confirmed'), true)
+  const restored = coordinator.current('chatgpt')
+  assert.equal(restored.progress.phase, 'waiting-model')
+  assert.equal(restored.progress.currentStep.status, 'delivered')
+  assert.equal(restored.progress.currentStep.delivery, 'sent')
+  assert.equal(restored.progress.currentStep.resultText, null)
+  assert.ok(restored.completion.evidence.every(e => e.stepId !== ctx.stepId || e.delivered === true))
+  // Calling again when no longer blocked/uncertain returns false.
+  assert.equal(coordinator.confirmUncertainToolStep(ctx, 'confirmed'), false)
+})

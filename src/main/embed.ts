@@ -2630,6 +2630,77 @@ export class ChatGptEmbed {
     } finally { signal.removeEventListener('abort', cancel); this.contextUsage?.finish(usage, usageOutcome) }
   }
 
+  getDotDeliveryScope(): { path: string; generation: number } | null {
+    const contents = this.liveContents()
+    if (!this.interceptorOnDot || !this.isDotPage() || !contents) return null
+    try { return { path: new URL(contents.getURL()).pathname, generation: this.taskPromptGeneration } }
+    catch { return null }
+  }
+
+  async inspectDotPendingSend(dotToolMessageId: string, path: string, generation: number): Promise<
+    | { status: 'matched'; rowId: string; matchKind: 'exact' | 'header' }
+    | { status: 'stale' | 'not-found' | 'pending' | 'ambiguous'; reason: string }
+  > {
+    const contents = this.liveContents()
+    if (!this.interceptorOnDot || !this.isDotPage() || !contents || generation !== this.taskPromptGeneration) {
+      return { status: 'stale', reason: 'scope-mismatch' }
+    }
+    try {
+      if (new URL(contents.getURL()).pathname !== path) return { status: 'stale', reason: 'scope-mismatch' }
+      const raw = await contents.executeJavaScript(
+        `window.__cmdTerminalInterceptor?.inspectDotPendingSend
+          ? window.__cmdTerminalInterceptor.inspectDotPendingSend(${JSON.stringify(dotToolMessageId)}, ${JSON.stringify(path)}, ${JSON.stringify(generation)})
+          : { status: 'stale', reason: 'no-interceptor' }`
+      ) as Record<string, unknown> | null
+      if (!raw || typeof raw !== 'object') return { status: 'stale', reason: 'invalid-response' }
+      if (raw.status === 'matched' && typeof raw.rowId === 'string' && raw.rowId &&
+        (raw.matchKind === 'exact' || raw.matchKind === 'header')) {
+        return { status: 'matched', rowId: raw.rowId, matchKind: raw.matchKind }
+      }
+      if (raw.status === 'stale' || raw.status === 'not-found' || raw.status === 'pending' || raw.status === 'ambiguous') {
+        return { status: raw.status, reason: typeof raw.reason === 'string' ? raw.reason : 'unknown' }
+      }
+      return { status: 'stale', reason: 'invalid-response' }
+    } catch { return { status: 'stale', reason: 'ipc-failed' } }
+  }
+
+  async confirmDotPendingSend(expectedRowId: string, dotToolMessageId: string, path: string, generation: number): Promise<
+    | { ok: true; rowId: string; matchKind: 'exact' | 'header' }
+    | { ok: false; status: string; reason: string }
+  > {
+    const contents = this.liveContents()
+    if (!this.interceptorOnDot || !this.isDotPage() || !contents || generation !== this.taskPromptGeneration) {
+      return { ok: false, status: 'stale', reason: 'scope-mismatch' }
+    }
+    try {
+      if (new URL(contents.getURL()).pathname !== path) return { ok: false, status: 'stale', reason: 'scope-mismatch' }
+      const raw = await contents.executeJavaScript(
+        `window.__cmdTerminalInterceptor?.confirmDotPendingSend
+          ? window.__cmdTerminalInterceptor.confirmDotPendingSend(${JSON.stringify(expectedRowId)}, ${JSON.stringify(dotToolMessageId)}, ${JSON.stringify(path)}, ${JSON.stringify(generation)})
+          : { ok: false, status: 'stale', reason: 'no-interceptor' }`
+      ) as Record<string, unknown> | null
+      if (raw?.ok === true && typeof raw.rowId === 'string' && raw.rowId &&
+        (raw.matchKind === 'exact' || raw.matchKind === 'header')) {
+        return { ok: true, rowId: raw.rowId, matchKind: raw.matchKind }
+      }
+      return { ok: false, status: typeof raw?.status === 'string' ? raw.status : 'stale',
+        reason: typeof raw?.reason === 'string' ? raw.reason : 'invalid-response' }
+    } catch { return { ok: false, status: 'stale', reason: 'ipc-failed' } }
+  }
+
+  async dismissDotPendingSend(dotToolMessageId: string, path: string, generation: number): Promise<boolean> {
+    const contents = this.liveContents()
+    if (!this.interceptorOnDot || !this.isDotPage() || !contents || generation !== this.taskPromptGeneration) return false
+    try {
+      if (new URL(contents.getURL()).pathname !== path) return false
+      return Boolean(await contents.executeJavaScript(
+        `window.__cmdTerminalInterceptor?.dismissDotPendingSend
+          ? window.__cmdTerminalInterceptor.dismissDotPendingSend(${JSON.stringify(dotToolMessageId)}, ${JSON.stringify(path)}, ${JSON.stringify(generation)})
+          : false`
+      ))
+    } catch { return false }
+  }
+
   /** Page-side token, generation and path checks pin this to one unexecuted reply. */
   async recoverCommand(allowSend: boolean, manual = false): Promise<string> {
     const recovery = this.interceptor.commandRecovery

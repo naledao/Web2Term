@@ -4462,6 +4462,7 @@
   let dotSurfacePattern = null
   let dotSend = null
   let dotReply = null
+  let dotUnconfirmedSend = null
   let dotChoiceContinuation = null
   let dotComputerSerial = 0
   let dotAvatarCache = null
@@ -4555,6 +4556,7 @@
   }
 
   function confirmDotUserMessage(operation, row, data, send = null) {
+    dotUnconfirmedSend = null
     const scheduled = !!send?.scheduledRunId || (send?.terminal === true && send?.result === true && dotReply?.scheduled === true)
     const backgroundMessageIds = send?.terminal && send?.result ? dotReply?.backgroundMessageIds : undefined
     dotReply = { ...operation, userId: messageIdOf(row), replies: new Map(), terminal: send?.terminal === true, scheduled,
@@ -4594,7 +4596,7 @@
     scheduleCheck()
   }
 
-  function dotResultTextMismatchAt(actual, expected) {
+  function dotResultTextMismatchAt(actual, expected, allowConsumedEscapes = false, prefixOnly = false) {
     // A literal URL can become a link with the same label and destination.
     const plain = value => collapse(value).replace(/\[[ \u200b\u2060]*(https?:\/\/[^\s\[\]<>\u200b\u2060]+)[ \u200b\u2060]*\]\(\1\)/g, '$1')
     const rendered = plain(actual)
@@ -4616,6 +4618,21 @@
       if (linkEdges.has(index)) {
         while (rendered[cursor] !== char && linkPadding(rendered[cursor])) cursor++
       }
+      // Rendered bubbles parse CommonMark backslash escapes (e.g. `\.` -> `.`).
+      // Only relax consumed escapes on confirmed rows, never while validating a draft.
+      if (allowConsumedEscapes && char === '\\') {
+        let origSlashes = 0
+        while (original[index + origSlashes] === '\\') origSlashes++
+        const nextChar = original[index + origSlashes]
+        const followedByPunct = nextChar !== undefined && /[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/.test(nextChar)
+        const minSlashes = followedByPunct ? Math.floor(origSlashes / 2) : Math.ceil(origSlashes / 2)
+        let rendSlashes = 0
+        while (rendered[cursor + rendSlashes] === '\\') rendSlashes++
+        if (rendSlashes < minSlashes || rendSlashes > origSlashes) return index
+        index += origSlashes - 1
+        cursor += rendSlashes
+        continue
+      }
       // Match the original backslashes literally. Only consume an additional
       // Markdown escape for punctuation the editor escapes in plain CLIXML.
       if (rendered[cursor] === '\\' && (char === '#' || char === '<' || char === '>') &&
@@ -4624,6 +4641,9 @@
     }
     if (linkEdges.has(original.length)) {
       while (linkPadding(rendered[cursor])) cursor++
+    }
+    if (prefixOnly) {
+      return cursor === rendered.length || linkPadding(rendered[cursor]) ? -1 : original.length
     }
     return cursor === rendered.length ? -1 : original.length
   }
@@ -4653,18 +4673,91 @@
     return readComposer(composer).replace(/[\s\u200b\u2060]/g, '') === ''
   }
 
+  function dotSendRowMatches(node, payload, send, computerReceipt, formatted) {
+    const body = node.querySelector('.message-text')
+    const expected = collapse(payload)
+    const plain = collapse(body?.innerText)
+    const raw = collapse(body?.textContent)
+    if (plain === expected || raw === expected) return true
+    // The sent bubble renders Markdown, which can alter the JSON spelling.
+    // The host-generated step ID survives in the new, confirmed user row.
+    if (computerReceipt && dotComputerResultVisible(computerReceipt, raw, plain)) return true
+    if (formatted && [plain, raw].some(value => dotResultTextMismatchAt(value, payload, true) === -1)) return true
+    if ((send?.injection?.prefix || send?.userSkills?.length || (send?.reviewToken && !send.result)) && [plain, raw].some(value =>
+      value.includes(USER_TEXT_SENTINEL) && collapse(userTextOf(value)) === collapse(userTextOf(send.text)))) return true
+    // Native Markdown renders fences instead of displaying their source.
+    if (!body) return false
+    const markdown = readReplyMarkdown(body, true)
+    return collapse(markdown) === expected || (formatted && dotResultTextMismatchAt(markdown, payload, true) === -1)
+  }
+
+  function dotResultHeaderMatches(node, payload, send) {
+    const body = node.querySelector('.message-text')
+    if (!body) return false
+    const text = send?.injection?.prefix ? userTextOf(payload) : String(payload || '')
+    const header = text.split('\n\n')[0] || ''
+    const lines = header.split('\n')
+    const isCommandHeader = ['【上一条命令执行结果】', '【历史指令重新执行结果】'].includes(lines[0]) &&
+      lines.length >= 4 && lines[1].startsWith('结果: ') && lines[2].startsWith('退出码: ') && lines[3].startsWith('目录: ')
+    const isFileHeader = lines[0] === '【read_files 结果】' && lines.length >= 2
+    if (!isCommandHeader && !isFileHeader) return false
+    const renderings = [collapse(body.innerText), collapse(body.textContent)]
+    if (renderings.some(value => dotResultTextMismatchAt(value, header, true, true) === -1)) return true
+    const markdown = collapse(readReplyMarkdown(body, true))
+    return !!markdown && dotResultTextMismatchAt(markdown, header, true, true) === -1
+  }
+
+  function locateDotPendingSend(expectedToolMessageId, expectedPath, expectedGeneration) {
+    const pending = dotUnconfirmedSend
+    if (!pending || !dotThread() || !state.enabled || !expectedToolMessageId) {
+      return { status: 'stale', reason: 'no-pending-send' }
+    }
+    if (expectedPath !== location.pathname || expectedGeneration !== state.taskPromptGeneration ||
+      !dotDocumentCurrent(pending.operation) || pending.send?.dotToolMessageId !== expectedToolMessageId) {
+      return { status: 'stale', reason: 'scope-mismatch' }
+    }
+    if (!dotReply || !dotDocumentCurrent(dotReply) || dotReply.userId !== pending.previousUserId ||
+      (dotReply.computerRequestId ?? dotReply.toolMessageId ?? null) !== (pending.previousComputerRequestId ?? pending.previousToolMessageId ?? null)) {
+      return { status: 'ambiguous', reason: 'reply-anchor-changed' }
+    }
+    const rows = queryAllMessages().filter(isVisibleElement)
+    const userRows = rows.filter(node => node.matches(PAGE.focus.userTurnSelector))
+    const anchorIndex = pending.previousUserId ? rows.findIndex(node => messageIdOf(node) === pending.previousUserId) : -1
+    const afterAnchor = anchorIndex >= 0
+      ? rows.slice(anchorIndex + 1).filter(node => node.matches(PAGE.focus.userTurnSelector))
+      : userRows
+    const newRows = afterAnchor.filter(node => !pending.baseline.has(messageIdOf(node)))
+    if (!newRows.length) return { status: 'not-found', reason: 'no-new-user-row' }
+    if (newRows.length > 1) return { status: 'ambiguous', reason: 'multiple-new-user-rows' }
+    const row = newRows[0]
+    const rowId = messageIdOf(row)
+    if (!dotUserRowConfirmed(row)) return { status: 'pending', reason: 'user-row-pending' }
+    if (messageIdOf(dotUserRows().at(-1)) !== rowId) return { status: 'ambiguous', reason: 'not-latest-user-row' }
+    const computerReceipt = pending.send?.computerResult ? dotComputerResultReceipt(pending.send.text) : ''
+    if (dotSendRowMatches(row, pending.payload, pending.send, computerReceipt, true)) {
+      return { status: 'matched', row, rowId, matchKind: 'exact', pending }
+    }
+    const composer = getComposer()
+    const draftCleared = pending.cleared || (!!composer && collapse(readComposer(composer)) === '')
+    if (pending.dispatched && draftCleared && dotResultHeaderMatches(row, pending.payload, pending.send)) {
+      return { status: 'matched', row, rowId, matchKind: 'header', pending }
+    }
+    return { status: 'ambiguous', reason: 'text-mismatch' }
+  }
+
   async function observeDotSend(payload, dispatch = null, send = null) {
     if (dotSend || !dotThread()) return 'busy'
     const baseline = new Set(dotUserRows().map(messageIdOf))
     const operation = dotDocumentScope()
+    const startedAt = Date.now()
     dotSend = operation
-    const formatted = !!(send?.backgroundMessageId || send?.backgroundReplyAnchor || send?.reviewToken || send?.computerResult)
+    const formatted = !!(send?.result || send?.backgroundMessageId || send?.backgroundReplyAnchor || send?.reviewToken || send?.computerResult)
     const computerReceipt = send?.computerResult ? dotComputerResultReceipt(send.text) : ''
     const matchesDraft = composer => composerMatches(composer, payload) || (formatted && dotResultDraftMatches(composer, payload))
     let dispatched = !dispatch, cleared = false
     let matchingComposer = null
     let blockReason = 'dot-send-unconfirmed'
-    const deadline = Date.now() + SEND_TIMEOUT_MS
+    const deadline = startedAt + SEND_TIMEOUT_MS
     try {
       while (Date.now() < deadline) {
         if (operation.cancelled || !dotDocumentCurrent(operation) || (send?.resultToken !== undefined && send.resultToken !== computerResultToken)) {
@@ -4678,7 +4771,8 @@
         const composer = getComposer()
         if (!dispatched) {
           if (operation.edited) {
-            dotReport('dot-send-failed', operation, { reason: 'dot-draft-edited', textLength: payload.length })
+            dotReport('dot-send-failed', operation, { reason: 'dot-draft-edited', textLength: payload.length,
+              dotSendDispatched: false, dotSendCleared: false, dotSendElapsedMs: Math.max(0, Date.now() - startedAt) })
             return 'stuck'
           }
           // ProseMirror updates the DOM before its draft and send control settle.
@@ -4694,24 +4788,8 @@
         }
         if (dispatched && composer && (computerReceipt ? dotComputerComposerCleared(composer) : collapse(readComposer(composer)) === '')) cleared = true
         if (cleared) {
-          const row = dotUserRows().find(node => {
-            if (!dotUserRowConfirmed(node) || baseline.has(messageIdOf(node))) return false
-            const body = node.querySelector('.message-text')
-            const expected = collapse(payload)
-            const plain = collapse(body?.innerText)
-            const raw = collapse(body?.textContent)
-            if (plain === expected || raw === expected) return true
-            // The sent bubble renders Markdown, which can alter the JSON spelling.
-            // The host-generated step ID survives in the new, confirmed user row.
-            if (computerReceipt && dotComputerResultVisible(computerReceipt, raw, plain)) return true
-            if (formatted && [plain, raw].some(value => dotResultTextMismatchAt(value, payload) === -1)) return true
-            if ((send?.injection?.prefix || send?.userSkills?.length || (send?.reviewToken && !send.result)) && [plain, raw].some(value =>
-              value.includes(USER_TEXT_SENTINEL) && collapse(userTextOf(value)) === collapse(userTextOf(send.text)))) return true
-            // Native Markdown renders fences instead of displaying their source.
-            if (!body) return false
-            const markdown = readReplyMarkdown(body, true)
-            return collapse(markdown) === expected || (formatted && dotResultTextMismatchAt(markdown, payload) === -1)
-          })
+          const row = dotUserRows().find(node => dotUserRowConfirmed(node) && !baseline.has(messageIdOf(node)) &&
+            dotSendRowMatches(node, payload, send, computerReceipt, formatted))
           if (row) {
             confirmDotUserMessage(operation, row, { text: send?.text ?? payload }, send)
             return 'ok'
@@ -4720,14 +4798,42 @@
         await new Promise(resolve => setTimeout(resolve, SEND_CONFIRM_POLL_MS))
       }
       const draft = readComposer(getComposer())
-      dotReport('dot-send-failed', operation, { reason: blockReason, textLength: payload.length, composerTextLength: draft.length,
-        ...(formatted && blockReason === 'dot-draft-mismatch' ? { dotDraftMismatchAt: dotResultTextMismatchAt(draft, payload) } : {}) })
+      const userRows = dotUserRows()
+      const newRows = userRows.filter(node => !baseline.has(messageIdOf(node)))
+      const confirmedNewRows = newRows.filter(dotUserRowConfirmed)
+      const pendingNewRows = newRows.filter(node => !dotUserRowConfirmed(node))
+      let mismatchAt
+      if (formatted && blockReason === 'dot-draft-mismatch') {
+        mismatchAt = dotResultTextMismatchAt(draft, payload)
+      } else if (blockReason === 'dot-send-unconfirmed' && cleared && confirmedNewRows.length === 1) {
+        const candidateBody = confirmedNewRows[0].querySelector('.message-text')
+        const offset = candidateBody ? dotResultTextMismatchAt(collapse(candidateBody.innerText), payload, formatted) : -1
+        if (offset >= 0) mismatchAt = offset
+      }
+      if (dispatched && !operation.cancelled && dotDocumentCurrent(operation) && send?.result === true &&
+        !send?.backgroundMessageId && !send?.backgroundReplyAnchor) {
+        dotUnconfirmedSend = {
+          operation, baseline, payload, send, dispatched, cleared,
+          previousUserId: dotReply?.userId ?? null,
+          previousToolMessageId: dotReply?.toolMessageId ?? null,
+          previousComputerRequestId: dotReply?.computerRequestId ?? null,
+          previousFileRequestId: dotReply?.fileRequestId ?? null
+        }
+      }
+      dotReport('dot-send-failed', operation, {
+        reason: blockReason, textLength: payload.length, composerTextLength: draft.length,
+        dotSendDispatched: dispatched, dotSendCleared: cleared, dotSendElapsedMs: Math.max(0, Date.now() - startedAt),
+        dotSendBaselineCount: baseline.size, dotSendUserRowCount: userRows.length,
+        dotSendNewRowCount: newRows.length, dotSendConfirmedNewRowCount: confirmedNewRows.length,
+        dotSendPendingNewRowCount: pendingNewRows.length, dotSendTyping: dotTyping(),
+        ...(mismatchAt !== undefined ? { dotDraftMismatchAt: mismatchAt } : {})
+      })
       return 'stuck'
     } finally { if (dotSend === operation) dotSend = null }
   }
 
   function submitDotText(composer, text, { result = false, nativeDraft = false, question = null, resultToken,
-    userSkills, scheduledRunId, conversationPromptInjected = false, backgroundMessageId, backgroundReplyAnchor, reviewToken, computerResult } = {}) {
+    userSkills, scheduledRunId, conversationPromptInjected = false, backgroundMessageId, backgroundReplyAnchor, reviewToken, computerResult, dotToolMessageId } = {}) {
     if (question && (question !== state.pendingQuestion || question.dot !== dotReply ||
       !dotDocumentCurrent(question.dot) || messageIdOf(dotUserRows().at(-1)) !== question.dot.userId)) return Promise.resolve('stale')
     const ownedDraft = question && state.answerDraft?.messageId === question.messageId ? state.answerDraft.text : null
@@ -4739,7 +4845,7 @@
     const injection = reviewToken ? { prefix: '', metadata: { promptInjected: false } } :
       userPromptInjection(!!question || conversationPromptInjected, result, result)
     const payload = injection.prefix ? injection.prefix + USER_TEXT_SENTINEL + text : text
-    const matchesDraft = () => composerMatches(composer, payload) || (!!(backgroundMessageId || backgroundReplyAnchor || reviewToken || computerResult) &&
+    const matchesDraft = () => composerMatches(composer, payload) || (!!(result || backgroundMessageId || backgroundReplyAnchor || reviewToken || computerResult) &&
       dotResultDraftMatches(composer, payload))
     if (!matchesDraft()) insertText(composer, payload)
     if (!matchesDraft()) {
@@ -4756,7 +4862,7 @@
       pressButton(button)
       return true
     }, { text, terminal, injection, result, nativeDraft, question, resultToken, userSkills, scheduledRunId,
-      backgroundMessageId, backgroundReplyAnchor, reviewToken, computerResult }).then(outcome => {
+      backgroundMessageId, backgroundReplyAnchor, reviewToken, computerResult, dotToolMessageId }).then(outcome => {
       if (outcome === 'stuck' && question && state.pendingQuestion === question &&
         composerMatches(getComposer(), payload)) state.answerDraft = { messageId: question.messageId, text: payload }
       return outcome
@@ -8741,6 +8847,7 @@
       if (dot) {
         state.replyActionDetected = false
         computerResultToken = null
+        dotUnconfirmedSend = null
         if (dotSend) dotSend.cancelled = true
         dotReply = { ...dotDocumentScope(), stopped: true }
       }
@@ -10196,13 +10303,17 @@
           observeDotReply()
         }
         const typing = dotTyping()
+        const unconfirmedWaitPaused = !!(dotReply && (dotReply.unconfirmedDismissed ||
+          (dotUnconfirmedSend && dotDocumentCurrent(dotUnconfirmedSend.operation) &&
+            dotReply.userId === dotUnconfirmedSend.previousUserId)))
         return { path: location.pathname, ready: !!composer && dotThread(),
           dotChoice: dotChoiceCardOf(latestDotMessage())?.data,
           ...(PAGE.dotAvatarSelector ? readDotAvatar() : {}),
           nativeDraft: !!composer && !dotUpload && (collapse(readComposer(composer)) !== '' || draftAttachmentEvidence()),
           generating: typing ? 'active' : 'unknown',
           waiting: !!dotSend || !!(dotReply && !dotReply.stopped && dotDocumentCurrent(dotReply) &&
-            ((!dotReply.anchorId && !dotReply.replies.size) || dotReply.waitingForCompletionBody || typing || dotReplacingActivity())), reply: null }
+            ((!unconfirmedWaitPaused && !dotReply.anchorId && !dotReply.replies.size) ||
+              dotReply.waitingForCompletionBody || typing || dotReplacingActivity())), reply: null }
       }
       // Every page-specific read below comes from the platform's measured focus rules.
       const rules = PAGE.focus || { reasoningSelectors: [] }
@@ -10402,6 +10513,32 @@
       })
     },
 
+    inspectDotPendingSend(dotToolMessageId, expectedPath, expectedGeneration) {
+      const located = locateDotPendingSend(dotToolMessageId, expectedPath, expectedGeneration)
+      if (located.status !== 'matched') return { status: located.status, reason: located.reason }
+      return { status: 'matched', rowId: located.rowId, matchKind: located.matchKind }
+    },
+    confirmDotPendingSend(expectedRowId, dotToolMessageId, expectedPath, expectedGeneration) {
+      const located = locateDotPendingSend(dotToolMessageId, expectedPath, expectedGeneration)
+      if (located.status !== 'matched') return { ok: false, status: located.status, reason: located.reason }
+      if (!expectedRowId || located.rowId !== expectedRowId) return { ok: false, status: 'ambiguous', reason: 'row-changed' }
+      const { pending, row, rowId, matchKind } = located
+      dotUnconfirmedSend = null
+      confirmDotUserMessage(pending.operation, row, { text: pending.send?.text ?? pending.payload }, pending.send)
+      observeDotReply()
+      return { ok: true, rowId, matchKind }
+    },
+    dismissDotPendingSend(dotToolMessageId, expectedPath, expectedGeneration) {
+      const pending = dotUnconfirmedSend
+      if (!pending || expectedPath !== location.pathname || expectedGeneration !== state.taskPromptGeneration ||
+        pending.send?.dotToolMessageId !== dotToolMessageId) return false
+      dotUnconfirmedSend = null
+      if (dotReply && dotDocumentCurrent(dotReply) && dotReply.userId === pending.previousUserId &&
+        (dotReply.computerRequestId ?? dotReply.toolMessageId ?? null) === (pending.previousComputerRequestId ?? pending.previousToolMessageId ?? null)) {
+        dotReply.unconfirmedDismissed = true
+      }
+      return true
+    },
     cancelComputerResult(token) {
       if (computerResultToken !== token) return
       computerResultToken = null
@@ -10446,11 +10583,11 @@
           if (!ownsRequest && (state.awaitingReplySince !== 0 || (ownsReply && dotReply.toolMessageId))) return Promise.resolve('busy')
           const live = ownsRequest || (ownsReply && dotReply.backgroundMessageIds?.has(messageId))
           return submitDotText(element, normalizeLineEndings(text), { result: true, resultToken: options.computerResultToken,
-            ...(live ? { backgroundMessageId: messageId } : { backgroundReplyAnchor: messageId }) })
+            dotToolMessageId: messageId, ...(live ? { backgroundMessageId: messageId } : { backgroundReplyAnchor: messageId }) })
         }
         if (!ownsRequest || options.reviewToken !== dotReply.reviewToken || (dotReply.computerRequestId && !state.computerUseEnabled)) return Promise.resolve('stale')
         return submitDotText(element, normalizeLineEndings(text), { result: true, resultToken: options.computerResultToken,
-          reviewToken: options.reviewToken, ...(dotReply.computerRequestId ? { computerResult: true } : {}) })
+          dotToolMessageId: messageId, reviewToken: options.reviewToken, ...(dotReply.computerRequestId ? { computerResult: true } : {}) })
       }
       const blocked = (reason, details = {}) => {
         // Log only counts/flags at the guard that actually refused this send.

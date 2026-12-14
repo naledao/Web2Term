@@ -602,6 +602,16 @@ export class SessionRuntime {
   private readonly focusQueueFailures: (FocusOutboundFailure & { owner: AiOutboundOwner })[] = []
   /** Composer messages still in the main lane (or blocking it), by queue item id: what to hand back if unsent. */
   private readonly pendingFocusSends = new Map<string, { requestId: string; text: string; reviewOwnerKey?: string; attachments: { name: string; size: number }[] }>()
+  /** Blocked Dot foreground tool results whose delivery can be verified against the original chat. */
+  private readonly blockedDotDeliveries = new Map<string, {
+    owner: AiOutboundOwner
+    dotToolMessageId: string
+    path: string
+    generation: number
+    taskContext?: TaskToolContext
+    commandMessageId?: string
+  }>()
+  private blockedConfirmError: { itemId: string; message: string } | null = null
   private focusSending = false
   private focusFileRequest: { token: string; ownerKey: string } | null = null
   private focusFileCache: { token: string; ownerKey: string; file: CapturedFocusFile } | null = null
@@ -871,12 +881,12 @@ export class SessionRuntime {
             ? { conversationId: commandResultConversationId, requireIdle: false, commandResult: true,
                 ...(dot ? { dotToolMessageId: commandMessageId } : {}) } : undefined
           const owner = { sessionId: this.id, platformId, conversationId: rawOptions?.conversationId ?? this.embed.getState().conversationId }
-          return this.enqueueRawResult(text, owner, rawOptions)
+          return this.enqueueRawResult(text, owner, rawOptions, undefined, commandMessageId)
         }
         if (!this.taskToolCurrent(context)) return 'stale'
         const operation = { context, abort: new AbortController() }; this.legacyToolSend = operation
         try { return await this.enqueueTaskResult(text, context, operation.abort.signal, () => this.taskToolCurrent(context),
-          context.stepId + ':' + context.sourceMessageId, { commandResult: context.tool === 'command', dotToolMessageId: context.sourceMessageId }) }
+          context.stepId + ':' + context.sourceMessageId, { commandResult: context.tool === 'command', dotToolMessageId: context.sourceMessageId }, context) }
         finally { if (this.legacyToolSend === operation) this.legacyToolSend = null }
       },
       taskTools: {
@@ -2913,14 +2923,32 @@ export class SessionRuntime {
       (failure.owner.conversationId === null || owner.conversationId === null || failure.owner.conversationId === owner.conversationId))
       .map(({ owner: _owner, ...failure }) => ({ ...failure, ...(failure.attachments ? { attachments: failure.attachments.map(file => ({ ...file })) } : {}) }))
     const state = this.aiOutboundQueue.stateFor(owner)
+    const activeBlockedId = this.aiOutboundQueue.state().blocked?.id ?? null
+    for (const id of [...this.blockedDotDeliveries.keys()]) if (id !== activeBlockedId) this.blockedDotDeliveries.delete(id)
+    if (this.blockedConfirmError && this.blockedConfirmError.itemId !== activeBlockedId) this.blockedConfirmError = null
     // A composer message is summarized by what the user typed, not by the skill-prefixed text sent to the page.
     const summarize = <T extends FocusOutboundQueueItem | null>(item: T): T => {
-      const pending = item && this.pendingFocusSends.get(item.id)
-      return (pending ? { ...item, text: queuePreview(pending.text), restorable: true } : item) as T
+      if (!item) return item
+      const pending = this.pendingFocusSends.get(item.id)
+      const confirmable = this.blockedDotDeliveries.has(item.id)
+      if (pending) return { ...item, text: queuePreview(pending.text), restorable: true } as T
+      return confirmable ? { ...item, confirmable: true } as T : item
     }
     const blocked = summarize(state.blocked)
+    const confirmError = blocked && this.blockedConfirmError?.itemId === blocked.id ? this.blockedConfirmError.message : undefined
     return { ...state, active: summarize(state.active), ...(state.queued ? { queued: state.queued.map(summarize) } : {}),
-      blocked, ...(failures.length ? { failures } : {}) }
+      blocked, ...(confirmError ? { confirmError } : {}), ...(failures.length ? { failures } : {}) }
+  }
+
+  private dotConfirmFailureMessage(reason: string): string {
+    if (reason === 'user-row-pending') return '原工具结果仍在等待网页确认，请稍后再点「确认已送达并继续」，或到原始视图核对。'
+    if (reason === 'no-new-user-row') return '未在原始对话中看到新送达的工具结果，暂不恢复原任务。请先核对原始视图；若确定未送达需人工接续，可点「仅跳过队首」。'
+    if (reason === 'multiple-new-user-rows' || reason === 'not-latest-user-row') return '原对话中出现了多条新用户消息，归属存疑，已停止自动恢复。请人工接续，或点「仅跳过队首」。'
+    if (reason === 'reply-anchor-changed') return '原对话的回复位置已变化，归属存疑，已停止自动恢复。请人工接续，或点「仅跳过队首」。'
+    if (reason === 'text-mismatch') return '新出现的用户消息与原工具结果不匹配，归属存疑，已停止自动恢复。请人工接续，或点「仅跳过队首」。'
+    if (reason === 'row-changed') return '待确认的用户消息已变化，未恢复原任务。请重新核对原始视图。'
+    if (reason === 'step-state-changed') return '原任务步骤状态已变化，无法安全恢复。请人工接续，或点「仅跳过队首」。'
+    return '原会话、任务代次或页面状态已变化，无法安全恢复原任务。请人工接续，或点「仅跳过队首」。'
   }
 
   private recordFocusQueueFailure(owner: AiOutboundOwner, sourceId: string, outcome: FocusSendOutcome, text: string,
@@ -2930,7 +2958,7 @@ export class SessionRuntime {
     if (this.focusQueueFailures.length > 10) this.focusQueueFailures.splice(0, this.focusQueueFailures.length - 10)
   }
 
-  resolveFocusOutboundQueue(owner: FocusOwner, itemId: string, action: FocusOutboundQueueAction): boolean {
+  async resolveFocusOutboundQueue(owner: FocusOwner, itemId: string, action: FocusOutboundQueueAction): Promise<boolean> {
     if (!this.ownsFocus(owner) || typeof itemId !== 'string' || !itemId || itemId.length > 128) return false
     if (action === 'dismiss-failure') {
       const index = this.focusQueueFailures.findIndex(failure => failure.id === itemId)
@@ -2943,11 +2971,71 @@ export class SessionRuntime {
     // Cancelling a waiting composer message hands its draft back (its completion records the failure).
     if (action === 'cancel' && (state.active?.id === itemId || state.queued?.some(item => item.id === itemId))) return this.aiOutboundQueue.cancel(itemId)
     if (state.blocked?.id !== itemId) return false
-    // A blocked head: 'acknowledge-skip' (and 'cancel') means it was sent; 'restore-skip' means it was not.
+    if (action === 'confirm-delivered') {
+      const info = this.blockedDotDeliveries.get(itemId)
+      const embed = this.embeds.get(owner.platformId)?.embed
+      if (!info || !embed || info.owner.sessionId !== owner.sessionId || info.owner.platformId !== owner.platformId ||
+        info.owner.conversationId !== owner.conversationId) {
+        this.blockedConfirmError = { itemId, message: this.dotConfirmFailureMessage('scope-mismatch') }
+        return false
+      }
+      const taskContext = info.taskContext
+      const stepReady = (): boolean => {
+        if (!taskContext) return true
+        const step = this.taskCoordinator.current(taskContext.platformId)?.progress?.currentStep
+        const phase = this.taskCoordinator.current(taskContext.platformId)?.progress?.phase
+        return this.taskToolCurrent(taskContext) && phase === 'blocked' && step?.status === 'interrupted' && step.delivery === 'uncertain'
+      }
+      if (!stepReady()) {
+        this.blockedConfirmError = { itemId, message: this.dotConfirmFailureMessage('step-state-changed') }
+        return false
+      }
+      const inspected = await embed.inspectDotPendingSend(info.dotToolMessageId, info.path, info.generation)
+      if (!this.ownsFocus(owner) || !this.aiOutboundQueue.isBlocked(itemId) || this.disposed) return false
+      if (inspected.status !== 'matched') {
+        this.blockedConfirmError = { itemId, message: this.dotConfirmFailureMessage(inspected.reason) }
+        return false
+      }
+      if (taskContext) {
+        if (!stepReady() || !this.taskCoordinator.confirmUncertainToolStep(taskContext, '已人工核对确认原工具结果送达，恢复当前任务并继续检查后续回复。')) {
+          this.blockedConfirmError = { itemId, message: this.dotConfirmFailureMessage('step-state-changed') }
+          return false
+        }
+        if (taskContext.tool === 'read_files') this.options.store.setFileDeliveryStatus(taskContext.sourceMessageId, 'sent')
+      }
+      const confirmed = await embed.confirmDotPendingSend(inspected.rowId, info.dotToolMessageId, info.path, info.generation)
+      if (!confirmed.ok) {
+        if (taskContext) {
+          this.taskCoordinator.noteToolStep(taskContext, { stage: 'uncertain', message: '确认送达时页面状态已变化，未恢复原任务，请重新核对。' })
+          if (taskContext.tool === 'read_files') this.options.store.setFileDeliveryStatus(taskContext.sourceMessageId, 'unknown')
+        }
+        if (!this.disposed && this.aiOutboundQueue.isBlocked(itemId)) {
+          this.blockedConfirmError = { itemId, message: this.dotConfirmFailureMessage(confirmed.reason) }
+        }
+        return false
+      }
+      this.focusChat.delivery(owner.platformId, owner.conversationId ?? undefined,
+        info.commandMessageId ?? taskContext?.sourceMessageId ?? info.dotToolMessageId, 'sent')
+      this.blockedDotDeliveries.delete(itemId)
+      if (this.blockedConfirmError?.itemId === itemId) this.blockedConfirmError = null
+      this.pendingFocusSends.delete(itemId)
+      if (this.aiOutboundQueue.isBlocked(itemId)) this.aiOutboundQueue.acknowledgeBlocked(itemId)
+      this.options.desktopCoordinator?.reconcile()
+      this.flushTaskTools()
+      void this.taskProgression.wake()
+      return true
+    }
+    // A blocked head: 'acknowledge-skip' (and 'cancel') means skip the head only; 'restore-skip' means it was not sent.
     const pending = this.pendingFocusSends.get(itemId)
+    const dotInfo = this.blockedDotDeliveries.get(itemId)
     const blockedOwner = { ...owner, conversationId: state.blocked.conversationId }
     if (!this.aiOutboundQueue.acknowledgeBlocked(itemId)) return false
     this.pendingFocusSends.delete(itemId)
+    this.blockedDotDeliveries.delete(itemId)
+    if (this.blockedConfirmError?.itemId === itemId) this.blockedConfirmError = null
+    if (dotInfo) {
+      void this.embeds.get(owner.platformId)?.embed?.dismissDotPendingSend(dotInfo.dotToolMessageId, dotInfo.path, dotInfo.generation)
+    }
     if (action === 'restore-skip' && pending) this.recordFocusQueueFailure(blockedOwner, pending.requestId, 'cancelled', pending.text, pending.attachments)
     return true
   }
@@ -3120,13 +3208,23 @@ export class SessionRuntime {
   }
 
   private enqueueTaskResult(text: string, owner: AiOutboundOwner, signal: AbortSignal, current: () => boolean,
-    sourceId?: string, resultOptions?: { reviewToken?: string; commandResult?: boolean; dotToolMessageId?: string; dotBackgroundResult?: boolean }): Promise<Exclude<TaskResultSendOutcome, 'failed'>> {
+    sourceId?: string, resultOptions?: { reviewToken?: string; commandResult?: boolean; dotToolMessageId?: string; dotBackgroundResult?: boolean },
+    taskContext?: TaskToolContext): Promise<Exclude<TaskResultSendOutcome, 'failed'>> {
     return this.queueSend<Exclude<TaskResultSendOutcome, 'failed'>>({
       kind: 'tool-result', owner, sourceId, text,
-      execute: (queueSignal, item) => {
+      execute: async (queueSignal, item) => {
         const embed = this.embeds.get(item.owner.platformId)?.embed
-        if (!embed || !current() || queueSignal.aborted) return Promise.resolve('stale')
-        return embed.sendTaskResult(text, item.owner.conversationId ?? '', queueSignal, current, resultOptions)
+        if (!embed || !current() || queueSignal.aborted) return 'stale'
+        const dotScope = !resultOptions?.dotBackgroundResult && resultOptions?.dotToolMessageId ? embed.getDotDeliveryScope() : null
+        const outcome = await embed.sendTaskResult(text, item.owner.conversationId ?? '', queueSignal, current, resultOptions)
+        if (outcome === 'stuck' && dotScope && resultOptions?.dotToolMessageId) {
+          this.blockedDotDeliveries.set(item.id, {
+            owner: { ...item.owner }, dotToolMessageId: resultOptions.dotToolMessageId,
+            path: dotScope.path, generation: dotScope.generation,
+            ...(taskContext ? { taskContext: structuredClone(taskContext) } : {})
+          })
+        }
+        return outcome
       },
       // Let the background monitor retry a busy page after the foreground result has a chance to send.
       ...(resultOptions?.dotBackgroundResult ? { retryable: () => false } : {}),
@@ -3183,13 +3281,22 @@ export class SessionRuntime {
     signal?: AbortSignal, sourceId?: string): Promise<'ok' | 'busy' | 'stuck' | 'no-composer' | 'insert-failed' | 'unknown' | 'stale'> {
     return this.queueSend<'ok' | 'busy' | 'stuck' | 'no-composer' | 'insert-failed' | 'unknown' | 'stale'>({
       kind: 'auxiliary', owner, sourceId, text,
-      execute: (queueSignal, item) => {
-        if (queueSignal.aborted) return Promise.resolve('busy')
+      execute: async (queueSignal, item) => {
+        if (queueSignal.aborted) return 'busy'
         const embed = this.embeds.get(item.owner.platformId)?.embed
-        if (!embed) return Promise.resolve('no-composer')
+        if (!embed) return 'no-composer'
         if (rawOptions?.commandResult && (this.taskEnded || this.stoppingTask || this.activePlatformId !== item.owner.platformId ||
-          embed.getState().conversationId !== rawOptions.conversationId)) return Promise.resolve('stale')
-        return embed.sendRaw(text, rawOptions && { ...rawOptions })
+          embed.getState().conversationId !== rawOptions.conversationId)) return 'stale'
+        const dotScope = rawOptions?.dotToolMessageId ? embed.getDotDeliveryScope() : null
+        const outcome = await embed.sendRaw(text, rawOptions && { ...rawOptions })
+        if (outcome === 'stuck' && dotScope && rawOptions?.dotToolMessageId) {
+          this.blockedDotDeliveries.set(item.id, {
+            owner: { ...item.owner }, dotToolMessageId: rawOptions.dotToolMessageId,
+            path: dotScope.path, generation: dotScope.generation,
+            ...(sourceId ? { commandMessageId: sourceId } : {})
+          })
+        }
+        return outcome
       },
       blockOnFailure: outcome => outcome === 'stuck',
       describeFailure: () => '辅助消息发送结果未确认，请先核对原始对话。',
@@ -5863,6 +5970,8 @@ export class SessionRuntime {
     this.scheduledSendAbort?.abort()
     if (this.disposed) return
     this.aiOutboundQueue.dispose()
+    this.blockedDotDeliveries.clear()
+    this.blockedConfirmError = null
     for (const queue of this.pageQueues.values()) queue.dispose()
     this.pageQueues.clear()
     this.disposed = true

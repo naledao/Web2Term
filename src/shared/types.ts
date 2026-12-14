@@ -1685,6 +1685,15 @@ export interface InterceptorPageEvent {
   /** Content-free raw-send guard diagnostics. No draft text or toolbar labels. */
   composerTextLength?: number
   dotDraftMismatchAt?: number
+  dotSendDispatched?: boolean
+  dotSendCleared?: boolean
+  dotSendElapsedMs?: number
+  dotSendBaselineCount?: number
+  dotSendUserRowCount?: number
+  dotSendNewRowCount?: number
+  dotSendConfirmedNewRowCount?: number
+  dotSendPendingNewRowCount?: number
+  dotSendTyping?: boolean
   attachmentRootFound?: boolean
   attachmentCards?: number
   attachmentInputFiles?: number
