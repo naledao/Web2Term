@@ -2891,6 +2891,12 @@ export class SessionRuntime {
     if (owner.platformId === 'aistudio') embed.recordAiStudioThinkingSnapshot(page, focusTurns)
     writeFocusDiagnostic(owner, { event: 'view-state', ready: page?.ready === true,
       modelSettingsReady,
+      ...(page?.modelSettings ? {
+        model: page.modelSettings.model,
+        modelLabel: page.modelSettings.model ? page.modelSettings.models.find(item => item.value === page.modelSettings!.model)?.label ?? null : null,
+        effort: page.modelSettings.effort,
+        modelCount: page.modelSettings.models.length
+      } : {}),
       dotAvatarStatus: page?.dotAvatarStatus,
       dotChoiceReady: dotOwner ? !!page?.dotChoice : undefined,
       composerModesAvailable: owner.platformId === 'gemini' && page ? !!page.composerModes?.length : undefined,
@@ -3749,6 +3755,7 @@ export class SessionRuntime {
     let mode = isGemini ? context?.mode ?? this.resolveGeminiComposerMode(embed, request.conversationId) : undefined
     writeFocusDiagnostic(request, {
       event: 'model-setting-request', setting: request.kind,
+      ...(request.kind === 'model' ? { model: request.value ?? null } : request.kind === 'effort' ? { effort: request.value ?? null } : {}),
       ...(isGemini ? {
         modelSource: source, ...(context?.trigger ? { modelTrigger: context.trigger } : {}),
         previousModel, ...(targetModel !== undefined ? { targetModel } : {}), ...(mode ? { geminiModelMode: mode } : {})
@@ -3771,6 +3778,13 @@ export class SessionRuntime {
     }
     writeFocusDiagnostic(request, {
       event: 'model-setting-outcome', setting: request.kind, outcome: resolved.outcome, reason: resolved.reason,
+      ...(resolved.settings ? {
+        model: resolved.settings.model,
+        modelLabel: resolved.settings.model ? resolved.settings.models.find(item => item.value === resolved.settings!.model)?.label ?? null : null,
+        effort: resolved.settings.effort,
+        modelCount: resolved.settings.models.length,
+        modelOptions: resolved.settings.models.map(item => item.label)
+      } : {}),
       ...(isGemini ? {
         modelSource: source, ...(context?.trigger ? { modelTrigger: context.trigger } : {}),
         previousModel, ...(targetModel !== undefined ? { targetModel } : {}),
@@ -3795,11 +3809,21 @@ export class SessionRuntime {
       if (request.platformId === 'gemini' && request.kind === 'model') {
         return await this.runFocusModelSettings(embed, request, 'user')
       }
-      writeFocusDiagnostic(request, { event: 'model-setting-request', setting: request.kind })
+      writeFocusDiagnostic(request, {
+        event: 'model-setting-request', setting: request.kind,
+        ...(request.kind === 'model' ? { model: request.value ?? null } : request.kind === 'effort' ? { effort: request.value ?? null } : {})
+      })
       const result = await embed.updateFocusModelSettings(request, randomUUID(), () => current() && !this.stoppingTask && !this.runner.hasInFlightWork())
       const resolved: FocusModelSettingsResult = current() ? result : { outcome: 'cancelled', settings: null }
       writeFocusDiagnostic(request, {
         event: 'model-setting-outcome', setting: request.kind, outcome: resolved.outcome, reason: resolved.reason,
+        ...(resolved.settings ? {
+          model: resolved.settings.model,
+          modelLabel: resolved.settings.model ? resolved.settings.models.find(item => item.value === resolved.settings!.model)?.label ?? null : null,
+          effort: resolved.settings.effort,
+          modelCount: resolved.settings.models.length,
+          modelOptions: resolved.settings.models.map(item => item.label)
+        } : {}),
         ...(resolved.diagnostic ?? {})
       })
       return resolved

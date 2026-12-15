@@ -1,7 +1,7 @@
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { FOCUS_MODEL_SETTING_DETAILS, FOCUS_MODEL_SETTING_TARGETS, validFocusComposerModeId, validFocusModelValue, type FocusComposerModeId, type FocusOwner, type FocusSendOutcome, type FocusEditDiagnostic, type FocusModelSettingDetail, type FocusModelSettingTarget, type GeminiComposerMode } from '../shared/focus-chat'
+import { FOCUS_MODEL_SETTING_DETAILS, FOCUS_MODEL_SETTING_TARGETS, validFocusComposerModeId, validFocusModelLabel, validFocusModelValue, type FocusComposerModeId, type FocusOwner, type FocusSendOutcome, type FocusEditDiagnostic, type FocusModelSettingDetail, type FocusModelSettingTarget, type GeminiComposerMode } from '../shared/focus-chat'
 import type { FocusFilePreviewStage } from '../shared/focus-file-links'
 import type { DotAvatarStatus } from '../shared/focus-chat'
 
@@ -21,6 +21,11 @@ interface FocusDiagnostic extends FocusEditDiagnostic {
   targetModel?: string | null
   resultModel?: string | null
   geminiModelMode?: GeminiComposerMode
+  model?: string | null
+  modelLabel?: string | null
+  effort?: string | null
+  modelCount?: number
+  modelOptions?: string[]
   composerMode?: FocusComposerModeId
   composerModesAvailable?: boolean
   active?: boolean
@@ -56,7 +61,7 @@ const identifier = (value: string | null): string | null => value && /^[a-zA-Z0-
 /** Automatic metadata only. No prompts, messages, commands, output, cookies or screenshots. */
 export function writeFocusDiagnostic(owner: FocusOwner, payload: FocusDiagnostic): void {
   try {
-    const details: Record<string, string | number | boolean | null> = {
+    const details: Record<string, string | number | boolean | null | string[]> = {
       event: payload.event, sessionId: identifier(owner.sessionId), conversationId: identifier(owner.conversationId)
     }
     for (const key of ['ready', 'modelSettingsReady', 'dotChoiceReady', 'composerModesAvailable', 'nativeDraft', 'waiting', 'sendFailed', 'retryable', 'taskOpen', 'anchored', 'submitted', 'originalMatches', 'draftMatches',
@@ -72,12 +77,19 @@ export function writeFocusDiagnostic(owner: FocusOwner, payload: FocusDiagnostic
       if (payload[key] === null) details[key] = null
       else if (validFocusModelValue(payload[key])) details[key] = payload[key]
     }
+    if (payload.model !== undefined) details.model = validFocusModelValue(payload.model) ? payload.model : null
+    if (payload.modelLabel !== undefined) details.modelLabel = validFocusModelLabel(payload.modelLabel) ? payload.modelLabel : null
+    if (payload.effort !== undefined) details.effort = validFocusModelValue(payload.effort) ? payload.effort : null
+    if (Array.isArray(payload.modelOptions)) {
+      details.modelOptions = payload.modelOptions.slice(0, 20).filter((item): item is string => validFocusModelLabel(item))
+    }
     if (validFocusComposerModeId(payload.composerMode)) details.composerMode = payload.composerMode
     if (payload.dotAvatarStatus && ['header-missing', 'image-unavailable', 'capture-failed', 'invalid-image', 'ready'].includes(payload.dotAvatarStatus)) {
       details.dotAvatarStatus = payload.dotAvatarStatus
     }
     if (typeof payload.active === 'boolean') details.active = payload.active
     for (const key of ['turnCount', 'executionCount', 'reasoningCount', 'geminiProgressSteps', 'searchCount', 'answerLength', 'inputLength', 'attachmentCount', 'savedAttachmentCount',
+      'modelCount',
       'groupCount', 'candidateCount', 'originalLength', 'pageTextLength', 'editorTextLength', 'editorStableReads',
       'settleMs', 'requestUserLength', 'requestCount', 'requestSnapshotCount', 'sourceIndex'] as const) {
       if (Number.isSafeInteger(payload[key]) && Number(payload[key]) >= 0) details[key] = Number(payload[key])
