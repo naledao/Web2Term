@@ -43,6 +43,25 @@ test('each Mac theme ships a distinct panorama and a reading surface', () => {
   assert.equal(scenes.size, MAC_PALETTES.length)
 })
 
+test('Mac panorama has an isolated layer only on translucent workspaces', () => {
+  const css = postcss.parse(read('assets/mac-appearance.css'))
+  const panoramaRules = []
+  css.walkDecls('background', declaration => {
+    if (declaration.value.includes('var(--panorama)')) panoramaRules.push(declaration.parent)
+  })
+  assert.equal(panoramaRules.length, 1)
+  const [layer] = panoramaRules
+  assert.equal(layer.selector, '&::before')
+  assert.equal(layer.parent.selector, '.workspace[data-palette][data-theme]:not([data-solid])')
+  assert.equal(layer.parent.parent.params, '(prefers-reduced-transparency: no-preference)')
+  const declarations = rule => new Map(rule.nodes.filter(node => node.type === 'decl').map(({ prop, value }) => [prop, value]))
+  assert.equal(declarations(layer.parent).get('isolation'), 'isolate')
+  assert.equal(declarations(layer.parent).get('position'), 'relative')
+  assert.equal(declarations(layer).get('z-index'), '-1')
+  assert.equal(declarations(layer).get('pointer-events'), 'none')
+  assert.equal(declarations(layer).get('transform'), 'translateZ(0)')
+})
+
 test('system appearance follows brightness and explicit palettes take precedence', () => {
   assert.equal(resolvedPalette('system', 'light'), 'mist')
   assert.equal(resolvedPalette('system', 'dark'), 'orbit')

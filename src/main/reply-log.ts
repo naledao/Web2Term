@@ -81,7 +81,9 @@ export function replyDiagnosticMetadata(
     'selectedNodeTextLength', 'replyTextContentLength', 'visibleAssistantTurnCount', 'lastVisibleReplyTextLength',
     'lastVisibleReplyCodeBlockCount', 'visibleAnswerMarkerCount', 'visibleAnswerTextLength',
     'visibleAnswerCodeBlockCount', 'visibleCodeBlockCount', 'lastScanAgeMs', 'lastMutationAgeMs', 'attempt', 'parseErrorOffset', 'parseFailureToken',
-    'nativeEditWaitMs', 'composerTextLength', 'dotDraftMismatchAt'
+    'nativeEditWaitMs', 'composerTextLength', 'dotDraftMismatchAt', 'dotSendElapsedMs', 'dotSendBaselineCount',
+    'dotSendUserRowCount', 'dotSendNewRowCount', 'dotSendConfirmedNewRowCount', 'dotSendPendingNewRowCount',
+    'dotSendMissingIdNewRowCount', 'dotSendPendingClassNewRowCount', 'dotSendRenderSkippedNewRowCount'
   ] as const) {
     const value = payload[key]
     if (Number.isSafeInteger(value) && Number(value) >= 0) details[key] = Number(value)
@@ -90,7 +92,8 @@ export function replyDiagnosticMetadata(
     'enabled', 'awaitingReply', 'awaitingReplyBefore', 'taskActive', 'pendingQuestionFound', 'replySnapshotAvailable',
     'answerMarkerFound', 'replyRootIsTurn', 'stopButtonFound', 'stopButtonOnPage',
     'composerFound', 'toolbarRootFound', 'bracesBalanced', 'live', 'completed', 'selectedNodeVisible',
-    'selectedReplyVisible', 'selectedMatchesLastVisible', 'selectedFromRenderedTurns', 'replySettlePending', 'fileSendPending'
+    'selectedReplyVisible', 'selectedMatchesLastVisible', 'selectedFromRenderedTurns', 'replySettlePending', 'fileSendPending',
+    'dotSendDispatched', 'dotSendCleared', 'dotSendTyping'
   ] as const) {
     if (typeof payload[key] === 'boolean') details[key] = payload[key]!
   }

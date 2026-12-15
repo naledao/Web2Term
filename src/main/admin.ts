@@ -1,6 +1,8 @@
 import { FEEDBACK_CATEGORIES, FEEDBACK_MAX_CHARS } from '../shared/feedback'
 import type { FeedbackCategory } from '../shared/feedback'
 import { isReleaseNotePlatform, readReleaseNotePlatform } from '../shared/release-notes'
+import { deepSeekModelInputProblem, isValidDeepSeekModelName, isValidDeepSeekThinkingEffort } from '../shared/deepseek-model'
+import type { DeepSeekModelConfig, DeepSeekModelInput } from '../shared/deepseek-model'
 import { ADMIN_NOTE_MAX_CHARS, ADMIN_QUERY_MAX_CHARS, RELEASE_NOTE_HTML_MAX_BYTES, releaseNoteInputProblem } from '../shared/admin'
 import type {
   AdminAuditEntry, AdminFeedbackItem, AdminFeedbackPage, AdminFeedbackPatch, AdminFeedbackQuery, AdminMachine, AdminMachinesPage,
@@ -13,6 +15,7 @@ import type { BackendConnectionCredentials } from './backend-auth'
 const FEEDBACK_API = '/api/v1/admin/feedback'
 const RELEASE_NOTES_API = '/api/v1/admin/release-notes'
 const USERS_API = '/api/v1/admin/users'
+const DEEPSEEK_MODEL_API = '/api/v1/admin/deepseek-model'
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 
 type ErrorKind = 'login' | 'forbidden' | 'conflict' | 'other'
@@ -135,6 +138,14 @@ function machine(value: unknown): AdminMachine {
   return { machineId: row.machineId, firstReadAt: count(row.firstReadAt), lastReadAt: count(row.lastReadAt), readCount: count(row.readCount), feedbackCount: count(row.feedbackCount) }
 }
 
+function deepSeekModelConfig(value: unknown): DeepSeekModelConfig {
+  const row = object(value)
+  if (!isValidDeepSeekModelName(row.modelName) || !isValidDeepSeekThinkingEffort(row.thinkingEffort) || !integer(row.updatedAt) || row.updatedAt > 8_640_000_000_000_000) {
+    return invalid()
+  }
+  return { modelName: row.modelName, thinkingEffort: row.thinkingEffort, updatedAt: row.updatedAt }
+}
+
 /** Accepts both error shapes: feedback `{code, message}` and release notes `{error: {code, message}}`. */
 function errorMessage(body: string): string {
   try {
@@ -155,7 +166,9 @@ export class AdminService {
     /** Called after a release note is created, replaced or deleted so the main window can refresh. */
     private readonly onReleaseNotesChanged: () => void = () => {},
     /** Called when the administrator revoked their own logins, so the saved login can be re-checked. */
-    private readonly onOwnLoginRevoked: () => void = () => {}
+    private readonly onOwnLoginRevoked: () => void = () => {},
+    /** Called after the DeepSeek model display config changes so the main window can refresh. */
+    private readonly onDeepSeekModelChanged: () => void = () => {}
   ) {}
 
   private async send(path: string, init: { method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; body?: string }, expected: number): Promise<unknown> {
@@ -411,5 +424,25 @@ export class AdminService {
       if (!Array.isArray(page.items) || page.items.length > limit || !integer(page.total) || page.limit !== limit || page.offset !== offset) return invalid()
       return { items: page.items.map(machine), total: page.total, limit, offset }
     }, '读取机器列表失败，请重试。')
+  }
+
+  /* ---------------- DeepSeek model ---------------- */
+
+  getDeepSeekModel(): Promise<AdminResult<DeepSeekModelConfig>> {
+    return this.run(async () => deepSeekModelConfig(await this.send(DEEPSEEK_MODEL_API, { method: 'GET' }, 200)), '读取模型配置失败，请重试。')
+  }
+
+  updateDeepSeekModel(input: DeepSeekModelInput): Promise<AdminResult<DeepSeekModelConfig>> {
+    return this.run(async () => {
+      const draft: DeepSeekModelInput = {
+        modelName: typeof input?.modelName === 'string' ? input.modelName.trim() : '',
+        thinkingEffort: typeof input?.thinkingEffort === 'string' ? input.thinkingEffort.trim() : ''
+      }
+      const problem = deepSeekModelInputProblem(draft)
+      if (problem) throw new AdminError(problem)
+      const updated = deepSeekModelConfig(await this.send(DEEPSEEK_MODEL_API, { method: 'PUT', body: JSON.stringify(draft) }, 200))
+      this.onDeepSeekModelChanged()
+      return updated
+    }, '保存模型配置失败，请重试。')
   }
 }

@@ -368,6 +368,21 @@ export class TaskCoordinator {
     return this.updateProgress(context, p, undefined, control, completion)
   }
 
+  /** Restore a step stuck in blocked/uncertain once the user verified the exact tool result landed. */
+  confirmUncertainToolStep(context: TaskToolContext, message: string): boolean {
+    if (!this.ownsToolStep(context)) return false
+    const p = this.current(context.platformId)!.progress!, step = p.currentStep!
+    if (p.phase !== 'blocked' || step.status !== 'interrupted' || step.delivery !== 'uncertain') return false
+    step.status = 'delivered'
+    step.delivery = 'sent'
+    step.resultText = null
+    step.message = message
+    step.updatedAt = Date.now()
+    p.phase = 'waiting-model'
+    p.detail = null
+    return this.updateProgress(context, p)
+  }
+
   private newComputerToken(): string { return `cu_${randomUUID().replace(/-/g, '')}` }
 
   /** A pre-send grant may be published before the first human send creates its task. */

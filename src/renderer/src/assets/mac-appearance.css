@@ -175,7 +175,20 @@ body:has(.workspace[data-palette]) { background: transparent; }
   .workspace[data-palette][data-theme]:not([data-solid]) {
     --reading-veil: color-mix(in srgb, var(--reading-paper) 80%, transparent);
     --reading-glass: color-mix(in srgb, var(--bg-elevated) 82%, transparent);
-    background: var(--panorama) center / 100% 100% no-repeat var(--reading-paper) !important;
+    position: relative;
+    isolation: isolate;
+    background: var(--reading-paper) !important;
+
+    /* Keep the panorama on a separate layer while grid tracks are resized. */
+    &::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      z-index: -1;
+      pointer-events: none;
+      background: var(--panorama) center / 100% 100% no-repeat var(--reading-paper);
+      transform: translateZ(0);
+    }
 
     & .workspace__nav {
       background: linear-gradient(var(--reading-veil), transparent 85%) !important;
@@ -228,6 +241,12 @@ body:has(.workspace[data-palette]) { background: transparent; }
       backdrop-filter: var(--mac-glass);
       border-radius: 20px;
       padding: 11px 16px;
+    }
+    /* The reading surfaces keep their tint while the sidebar tracks animate. */
+    &[data-nav-animating] .workspace-account,
+    &[data-nav-animating] .focus-chat .focus-composer,
+    & .app[data-panel-animating] .focus-chat .focus-composer {
+      backdrop-filter: none;
     }
     & .focus-composer:not(:focus-within) {
       border-color: transparent;

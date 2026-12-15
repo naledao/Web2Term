@@ -1,5 +1,6 @@
 import type { DesktopInputWarning, EmergencyStopState, EmergencyStopResetResult } from './emergency-stop'
 import type { ReleaseNoteDetail, ReleaseNoteRead, ReleaseNoteRequest, ReleaseNotesPage, ReleaseNotesPageRequest, ReleaseNotesReadAll, ReleaseNotesReadAllRequest, ReleaseNotesResult } from './release-notes'
+import type { DeepSeekModelConfig, DeepSeekModelInput, DeepSeekModelResult } from './deepseek-model'
 import type { FeedbackDraft, FeedbackItem, FeedbackPage, FeedbackPageRequest, FeedbackResult } from './feedback'
 import type {
   AccountTerminalNote, AccountTerminalNoteCursor, AccountTerminalNoteImport, AccountTerminalNoteSummary, AccountTerminalNotesPage, AccountTerminalNotesResult
@@ -45,6 +46,8 @@ export const IpcChannels = {
   releaseNotesRead: 'release-notes:read',
   releaseNotesReadAll: 'release-notes:read-all',
   releaseNotesChanged: 'release-notes:changed',
+  deepseekModelGet: 'deepseek-model:get',
+  deepseekModelChanged: 'deepseek-model:changed',
   feedbackSubmit: 'feedback:submit',
   feedbackList: 'feedback:list',
   backendAuthRefresh: 'backend-auth:refresh',
@@ -64,6 +67,8 @@ export const IpcChannels = {
   adminUserRevoke: 'admin:user-revoke',
   adminStats: 'admin:stats',
   adminMachinesList: 'admin:machines-list',
+  adminDeepSeekModelGet: 'admin:deepseek-model-get',
+  adminDeepSeekModelUpdate: 'admin:deepseek-model-update',
   githubCliGetState: 'github-cli:get-state',
   githubCliOpenInstall: 'github-cli:open-install',
   githubCliLogout: 'github-cli:logout',
@@ -1557,6 +1562,7 @@ export interface InterceptorPageEvent {
     | 'command-recovery'
     | 'gemini-refusal'
     | 'gemini-composer-mode'
+    | 'gemini-model-selected'
     | 'scan'
     | 'reply-state'
     | 'reply-watchdog'
@@ -1575,6 +1581,8 @@ export interface InterceptorPageEvent {
   /** Outcome of Gemini's single continuation attempt. */
   geminiRefusalOutcome?: string
   geminiComposerMode?: GeminiComposerMode
+  geminiModelValue?: string
+  geminiModelLabel?: string
   text?: string
   /** True when assistant-message fell back to plain text because readReplyMarkdown returned empty. */
   fallback?: boolean
@@ -1693,6 +1701,18 @@ export interface InterceptorPageEvent {
   /** Content-free raw-send guard diagnostics. No draft text or toolbar labels. */
   composerTextLength?: number
   dotDraftMismatchAt?: number
+  dotSendDispatched?: boolean
+  dotSendCleared?: boolean
+  dotSendElapsedMs?: number
+  dotSendBaselineCount?: number
+  dotSendUserRowCount?: number
+  dotSendNewRowCount?: number
+  dotSendConfirmedNewRowCount?: number
+  dotSendPendingNewRowCount?: number
+  dotSendMissingIdNewRowCount?: number
+  dotSendPendingClassNewRowCount?: number
+  dotSendRenderSkippedNewRowCount?: number
+  dotSendTyping?: boolean
   attachmentRootFound?: boolean
   attachmentCards?: number
   attachmentInputFiles?: number
@@ -2553,6 +2573,8 @@ export interface AppApi {
   markReleaseNoteRead(request: ReleaseNoteRequest): Promise<ReleaseNotesResult<ReleaseNoteRead>>
   markAllReleaseNotesRead(request: ReleaseNotesReadAllRequest): Promise<ReleaseNotesResult<ReleaseNotesReadAll>>
   onReleaseNotesChanged(listener: () => void): () => void
+  getDeepSeekModel(force?: boolean): Promise<DeepSeekModelResult>
+  onDeepSeekModelChanged(listener: () => void): () => void
   /** Text-only feedback (bug / feature / improvement / other); requires a backend login. */
   submitFeedback(draft: FeedbackDraft): Promise<FeedbackResult<FeedbackItem>>
   /** The signed-in account's own feedback, newest first. */
@@ -2578,6 +2600,8 @@ export interface AppApi {
   revokeAdminUserSessions(publicId: string): Promise<AdminResult<AdminRevokeResult>>
   getAdminStats(): Promise<AdminResult<AdminStats>>
   listAdminMachines(query: AdminMachinesQuery): Promise<AdminResult<AdminMachinesPage>>
+  getAdminDeepSeekModel(): Promise<AdminResult<DeepSeekModelConfig>>
+  updateAdminDeepSeekModel(input: DeepSeekModelInput): Promise<AdminResult<DeepSeekModelConfig>>
   invokeToolbox(request: ToolboxInvocation): Promise<unknown>
   getAppInfo(): Promise<AppInfo>
   /** Check the local desktop's GitHub CLI installation and active github.com account. */

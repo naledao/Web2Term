@@ -1,7 +1,7 @@
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { FOCUS_MODEL_SETTING_DETAILS, FOCUS_MODEL_SETTING_TARGETS, validFocusComposerModeId, type FocusComposerModeId, type FocusOwner, type FocusSendOutcome, type FocusEditDiagnostic, type FocusModelSettingDetail, type FocusModelSettingTarget } from '../shared/focus-chat'
+import { FOCUS_MODEL_SETTING_DETAILS, FOCUS_MODEL_SETTING_TARGETS, validFocusComposerModeId, validFocusModelValue, type FocusComposerModeId, type FocusOwner, type FocusSendOutcome, type FocusEditDiagnostic, type FocusModelSettingDetail, type FocusModelSettingTarget, type GeminiComposerMode } from '../shared/focus-chat'
 import type { FocusFilePreviewStage } from '../shared/focus-file-links'
 import type { DotAvatarStatus } from '../shared/focus-chat'
 
@@ -9,12 +9,18 @@ interface FocusDiagnostic extends FocusEditDiagnostic {
   target?: FocusModelSettingTarget
   detail?: FocusModelSettingDetail
   stepCount?: number
-  event: 'view-state' | 'send-retry-request' | 'send-retry-outcome' | 'send-request' | 'send-outcome' | 'edit-request' | 'edit-page' | 'edit-outcome' | 'smart-ui-request' | 'smart-ui-page' | 'smart-ui-outcome' | 'smart-ui-recovered' | 'composer-mode-request' | 'composer-mode-outcome' | 'model-setting-request' | 'model-setting-outcome' | 'gemini-usage-outcome' | 'end-task' | 'user-started' | 'user-captured' | 'user-stored' | 'user-discarded' | 'file-preview-request' | 'file-preview-page' | 'file-preview-outcome' | 'file-preview-saved' | 'citation-open-request' | 'citation-open-page' | 'citation-open-outcome'
+  event: 'view-state' | 'send-retry-request' | 'send-retry-outcome' | 'send-request' | 'send-outcome' | 'edit-request' | 'edit-page' | 'edit-outcome' | 'smart-ui-request' | 'smart-ui-page' | 'smart-ui-outcome' | 'smart-ui-recovered' | 'composer-mode-request' | 'composer-mode-outcome' | 'model-setting-request' | 'model-setting-outcome' | 'model-observed' | 'gemini-usage-outcome' | 'end-task' | 'user-started' | 'user-captured' | 'user-stored' | 'user-discarded' | 'file-preview-request' | 'file-preview-page' | 'file-preview-outcome' | 'file-preview-saved' | 'citation-open-request' | 'citation-open-page' | 'citation-open-outcome'
   sourceIndex?: number
   fileStage?: FocusFilePreviewStage
   sendFailed?: boolean
   retryable?: boolean
   setting?: 'read' | 'model' | 'effort'
+  modelSource?: 'user' | 'auto' | 'page-user'
+  modelTrigger?: 'send' | 'result' | 'passive'
+  previousModel?: string | null
+  targetModel?: string | null
+  resultModel?: string | null
+  geminiModelMode?: GeminiComposerMode
   composerMode?: FocusComposerModeId
   composerModesAvailable?: boolean
   active?: boolean
@@ -59,6 +65,13 @@ export function writeFocusDiagnostic(owner: FocusOwner, payload: FocusDiagnostic
     if (payload.action === 'choose' || payload.action === 'submit') details.action = payload.action
     if (payload.fileStage && ['prepare', 'open', 'viewer', 'download', 'read'].includes(payload.fileStage)) details.fileStage = payload.fileStage
     if (payload.setting && ['read', 'model', 'effort'].includes(payload.setting)) details.setting = payload.setting
+    if (payload.modelSource && ['user', 'auto', 'page-user'].includes(payload.modelSource)) details.modelSource = payload.modelSource
+    if (payload.modelTrigger && ['send', 'result', 'passive'].includes(payload.modelTrigger)) details.modelTrigger = payload.modelTrigger
+    if (payload.geminiModelMode === 'chat' || payload.geminiModelMode === 'task') details.geminiModelMode = payload.geminiModelMode
+    for (const key of ['previousModel', 'targetModel', 'resultModel'] as const) {
+      if (payload[key] === null) details[key] = null
+      else if (validFocusModelValue(payload[key])) details[key] = payload[key]
+    }
     if (validFocusComposerModeId(payload.composerMode)) details.composerMode = payload.composerMode
     if (payload.dotAvatarStatus && ['header-missing', 'image-unavailable', 'capture-failed', 'invalid-image', 'ready'].includes(payload.dotAvatarStatus)) {
       details.dotAvatarStatus = payload.dotAvatarStatus
@@ -92,7 +105,7 @@ export function writeFocusDiagnostic(owner: FocusOwner, payload: FocusDiagnostic
     for (const key of ['turnId', 'messageId'] as const) if (payload[key] !== undefined) details[key] = identifier(payload[key] ?? null)
     if (payload.imageSource === 'provided' || payload.imageSource === 'page') details.imageSource = payload.imageSource
     if (['active', 'idle', 'unknown'].includes(payload.generating ?? '')) details.generating = payload.generating!
-    if (['ok', 'busy', 'stuck', 'no-composer', 'insert-failed', 'unavailable', 'invalid', 'upload-failed', 'attachment-approval-required', 'unsupported-file-type', 'unknown', 'cancelled'].includes(payload.outcome ?? '')) details.outcome = payload.outcome!
+    if (['ok', 'busy', 'stuck', 'no-composer', 'insert-failed', 'unavailable', 'invalid', 'upload-failed', 'attachment-approval-required', 'unsupported-file-type', 'unknown', 'cancelled', 'model-switch-failed'].includes(payload.outcome ?? '')) details.outcome = payload.outcome!
     const signature = JSON.stringify(details)
     const ownerKey = owner.sessionId + ':' + owner.platformId
     if (payload.event === 'view-state') {

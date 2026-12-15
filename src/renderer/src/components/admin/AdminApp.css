@@ -204,4 +204,12 @@ body { font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, san
 .admin-table tbody tr:hover { background: var(--soft); }
 .admin-pager--flat { position: static; border: 0; padding: 0; background: transparent; }
 
+/* Model config */
+.admin-model__scroll { flex: 1; min-height: 0; overflow-y: auto; padding-block: 4px 16px; }
+.admin-model__card { max-width: 620px; display: flex; flex-direction: column; gap: 16px; padding: 20px 22px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.admin-model__intro h2 { margin: 0 0 4px; font-size: 15px; }
+.admin-model__intro p { margin: 0; font-size: 12px; line-height: 1.6; }
+.admin-model__preview { margin-bottom: 0; }
+.admin-model__card .admin-error { margin: 0; }
+
 @media (max-width: 1100px) { .admin-feedback__body { grid-template-columns: minmax(280px, 340px) minmax(0, 1fr); } .admin-filters input { width: 160px; } .admin-notes__body { grid-template-columns: minmax(240px, 300px) minmax(0, 1fr); } .admin-notes__split { grid-template-columns: 1fr; } }

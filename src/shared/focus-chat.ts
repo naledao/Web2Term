@@ -257,6 +257,31 @@ export function validGeminiComposerMode(value: unknown): value is GeminiComposer
 export function geminiComposerModeKey(accountId: string | undefined, conversationId: string): string {
   return 'geminiComposerMode:' + JSON.stringify([accountId ?? null, conversationId])
 }
+export const FOCUS_MODEL_VALUE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9 ._()+:/-]{0,79}$/
+export function validFocusModelValue(value: unknown): value is string {
+  return typeof value === 'string' && FOCUS_MODEL_VALUE_PATTERN.test(value)
+}
+export function validFocusModelLabel(label: unknown): label is string {
+  return typeof label === 'string' && label.trim().length > 0 && label.length <= 100 && !/[\u0000-\u001f]/.test(label)
+}
+export interface GeminiPreferredModel {
+  value: string
+  label: string
+  updatedAt: number
+}
+export function geminiPreferredModelKey(accountId: string | undefined, mode: GeminiComposerMode): string {
+  return 'geminiPreferredModel:' + JSON.stringify([accountId ?? null, mode])
+}
+export function parseGeminiPreferredModel(raw: string | null | undefined): GeminiPreferredModel | null {
+  if (!raw) return null
+  try {
+    const parsed = JSON.parse(raw) as Partial<GeminiPreferredModel>
+    if (!parsed || typeof parsed !== 'object') return null
+    if (!validFocusModelValue(parsed.value) || !validFocusModelLabel(parsed.label)) return null
+    if (typeof parsed.updatedAt !== 'number' || !Number.isFinite(parsed.updatedAt) || parsed.updatedAt < 0) return null
+    return { value: parsed.value, label: parsed.label, updatedAt: parsed.updatedAt }
+  } catch { return null }
+}
 export type FocusComposerModeId = (typeof FOCUS_COMPOSER_MODES | typeof GEMINI_FOCUS_COMPOSER_MODES | typeof AISTUDIO_FOCUS_COMPOSER_MODES)[number]['id']
 export interface FocusComposerMode { id: FocusComposerModeId; active: boolean | null; disabled: boolean }
 export interface FocusComposerModeRequest extends FocusOwner { id: FocusComposerModeId; active: boolean }
@@ -320,8 +345,7 @@ export function validFocusModelSettings(value: unknown): value is FocusModelSett
   const settings = value as FocusModelSettings
   const options = (items: unknown): items is FocusModelOption[] => Array.isArray(items) && items.length <= 20 &&
     new Set(items.map(item => item?.value)).size === items.length && items.every(item => item &&
-      typeof item.value === 'string' && /^[A-Za-z0-9][A-Za-z0-9 ._()+:/-]{0,79}$/.test(item.value) &&
-      typeof item.label === 'string' && item.label.trim().length > 0 && item.label.length <= 100 && !/[\u0000-\u001f]/.test(item.label))
+      validFocusModelValue(item.value) && validFocusModelLabel(item.label))
   return options(settings.models) && options(settings.efforts) &&
     (settings.effortSupported === undefined || typeof settings.effortSupported === 'boolean') &&
     (settings.effortSupported !== false || (settings.effort === null && settings.efforts.length === 0)) &&
@@ -330,7 +354,7 @@ export function validFocusModelSettings(value: unknown): value is FocusModelSett
 }
 export function validFocusModelSettingsRequest(request: FocusModelSettingsRequest): boolean {
   return request.kind === 'read' ? request.value === undefined : ['model', 'effort'].includes(request.kind) &&
-    typeof request.value === 'string' && /^[A-Za-z0-9][A-Za-z0-9 ._()+:/-]{0,79}$/.test(request.value)
+    validFocusModelValue(request.value)
 }
 export interface FocusPageFailure {
   id: string
@@ -463,7 +487,7 @@ export function focusDelivery(record: ExecutionRecord, delivery?: FocusDelivery)
     record.deliveryStatus === 'failed' || record.deliveryStatus === 'unknown' ? 'failed' :
       record.deliveryStatus === 'pending' || record.deliveryStatus === 'uploading' ? 'pending' : undefined
 }
-export type FocusSendOutcome = 'ok' | 'queued' | 'busy' | 'stuck' | 'no-composer' | 'insert-failed' | 'unavailable' | 'invalid' | 'upload-failed' | 'attachment-approval-required' | 'unsupported-file-type' | 'unknown' | 'cancelled' | 'helper-not-ready'
+export type FocusSendOutcome = 'ok' | 'queued' | 'busy' | 'stuck' | 'no-composer' | 'insert-failed' | 'unavailable' | 'invalid' | 'upload-failed' | 'attachment-approval-required' | 'unsupported-file-type' | 'unknown' | 'cancelled' | 'helper-not-ready' | 'model-switch-failed'
 export type FocusStopOutcome = FocusSendOutcome | 'confirm-required'
 export interface FocusOutboundQueueItem {
   id: string
@@ -475,6 +499,8 @@ export interface FocusOutboundQueueItem {
   attachments?: { name: string; size: number }[]
   /** A composer message: its draft can be handed back (edit/delete while waiting, 'restore-skip' when blocked). */
   restorable?: boolean
+  /** A blocked Dot foreground tool result whose delivery can be verified against the original chat and resumed. */
+  confirmable?: boolean
   /** Active item only: attempts made so far (1 while the first send runs). */
   attempt?: number
   /** Active item only, between attempts: the pre-submit refusal it is waiting out ('busy', 'no-composer', …). */
@@ -498,14 +524,17 @@ export interface FocusOutboundQueueState {
   queued?: FocusOutboundQueueItem[]
   blocked: FocusOutboundQueueItem | null
   blockedReason?: string
+  /** Set when 'confirm-delivered' could not uniquely verify the blocked Dot tool result. */
+  confirmError?: string
   failures?: FocusOutboundFailure[]
 }
 /**
- * acknowledge-skip: the blocked head was checked and had been sent; restore-skip: it had not been sent, so
+ * confirm-delivered: verify a blocked Dot tool result landed in the original chat and resume waiting from it;
+ * acknowledge-skip: skip the blocked head only (it does not resume a blocked task); restore-skip: it had not been sent, so
  * skip it and hand its draft back; cancel: stop the active send; dismiss-failure: forget a failure.
  */
-export type FocusOutboundQueueAction = 'acknowledge-skip' | 'restore-skip' | 'cancel' | 'dismiss-failure'
-export const focusOutboundQueueActions: readonly FocusOutboundQueueAction[] = ['acknowledge-skip', 'restore-skip', 'cancel', 'dismiss-failure']
+export type FocusOutboundQueueAction = 'confirm-delivered' | 'acknowledge-skip' | 'restore-skip' | 'cancel' | 'dismiss-failure'
+export const focusOutboundQueueActions: readonly FocusOutboundQueueAction[] = ['confirm-delivered', 'acknowledge-skip', 'restore-skip', 'cancel', 'dismiss-failure']
 export interface FocusOutboundQueueResolution extends FocusOwner { itemId: string; action: FocusOutboundQueueAction }
 export interface FocusSendRequest extends FocusOwner {
   text: string

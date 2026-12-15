@@ -50,6 +50,7 @@ import { DEFAULT_BACKEND_URL } from '../shared/backend-url'
 import { resolveBackendSettingsPatch, saveBackendSettings } from './backend-settings'
 import { BackendAuthService } from './backend-auth'
 import { ReleaseNotesService } from './release-notes'
+import { DeepSeekModelService } from './deepseek-model'
 import { FeedbackService } from './feedback'
 import { AccountTerminalNotesService } from './account-terminal-notes'
 import type { AccountTerminalNoteImport } from '../shared/account-terminal-notes'
@@ -247,6 +248,7 @@ const notificationActivations = new NotificationActivationRouter(notificationPro
   target => runtimes.get(target.sessionId)?.focusNotification(target) ?? false,
   () => createManagerWindow())
 const releaseNotes = new ReleaseNotesService(() => ({ backendUrl: settings.backendUrl, machineId: localMachineId }), softwareFetch)
+const deepSeekModel = new DeepSeekModelService(() => ({ backendUrl: settings.backendUrl }), softwareFetch)
 const feedback = new FeedbackService(() => ({
   auth: backendAuth?.getState() ?? { backendUrl: '', status: 'signed-out', user: null, expiresAt: null },
   credentials: backendAuth?.getConnectionCredentials() ?? null,
@@ -265,10 +267,14 @@ function resumeTerminalNoteSync(): void {
   void terminalNoteSync.resumePending().catch(() => console.error('Could not read pending terminal note syncs'))
 }
 const admin = new AdminService(() => backendAuth?.getConnectionCredentials() ?? null, softwareFetch, () => invalidateReleaseNotes(),
-  () => { void backendAuth?.refreshProfile() })
+  () => { void backendAuth?.refreshProfile() }, () => invalidateDeepSeekModel())
 function invalidateReleaseNotes(): void {
   releaseNotes.invalidate()
   if (managerWindow && !managerWindow.isDestroyed()) managerWindow.webContents.send(IpcChannels.releaseNotesChanged)
+}
+function invalidateDeepSeekModel(): void {
+  deepSeekModel.invalidate()
+  if (managerWindow && !managerWindow.isDestroyed()) managerWindow.webContents.send(IpcChannels.deepseekModelChanged)
 }
 function setBackendUrlState(backendUrl: string): void {
   const changed = settings.backendUrl !== backendUrl
@@ -276,6 +282,7 @@ function setBackendUrlState(backendUrl: string): void {
   if (changed) {
     desktopPresence?.setBackendUrl(backendUrl)
     invalidateReleaseNotes()
+    invalidateDeepSeekModel()
   }
 }
 // Installed: self-contained Windows-only extraResource outside app.asar. Development: `npm run build` output.
@@ -2777,6 +2784,8 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IpcChannels.releaseNotesDetail, (event, request) => isManagerEvent(event) ? releaseNotes.detail(request) : deniedReleaseNotes)
   ipcMain.handle(IpcChannels.releaseNotesRead, (event, request) => isManagerEvent(event) ? releaseNotes.markRead(request) : deniedReleaseNotes)
   ipcMain.handle(IpcChannels.releaseNotesReadAll, (event, request) => isManagerEvent(event) ? releaseNotes.markAllRead(request) : deniedReleaseNotes)
+  const deniedDeepSeekModel = { ok: false as const, source: '', message: '模型配置仅供主窗口访问。' }
+  ipcMain.handle(IpcChannels.deepseekModelGet, (event, force) => isManagerEvent(event) ? deepSeekModel.get(Boolean(force)) : deniedDeepSeekModel)
   const deniedFeedback = { ok: false as const, message: '反馈仅供主窗口使用。' }
   ipcMain.handle(IpcChannels.feedbackSubmit, (event, draft: unknown) => isManagerEvent(event) ? feedback.submit(draft) : deniedFeedback)
   ipcMain.handle(IpcChannels.feedbackList, (event, request) => isManagerEvent(event) ? feedback.list(request) : deniedFeedback)
@@ -2813,6 +2822,8 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IpcChannels.adminUserRevoke, (event, publicId) => isAdminEvent(event) ? admin.revokeUserSessions(publicId) : deniedAdmin)
   ipcMain.handle(IpcChannels.adminStats, (event) => isAdminEvent(event) ? admin.getStats() : deniedAdmin)
   ipcMain.handle(IpcChannels.adminMachinesList, (event, query) => isAdminEvent(event) ? admin.listMachines(query) : deniedAdmin)
+  ipcMain.handle(IpcChannels.adminDeepSeekModelGet, (event) => isAdminEvent(event) ? admin.getDeepSeekModel() : deniedAdmin)
+  ipcMain.handle(IpcChannels.adminDeepSeekModelUpdate, (event, input) => isAdminEvent(event) ? admin.updateDeepSeekModel(input) : deniedAdmin)
   ipcMain.handle(IpcChannels.settingsUpdate, async (event, patch: AppSettingsPatch): Promise<AppSettings> => {
     if (!isManagerEvent(event) || event.senderFrame !== event.sender.mainFrame || !store) return { ...settings }
     // Validate before applying any setting so an invalid URL cannot partly save a patch.
