@@ -1967,3 +1967,62 @@ test('AI Studio new chat clicks the sidebar Playground entry and preserves /u/<n
   assert.equal(run({ docAnchors: [chatLink] }).result.clicked, false)
   assert.equal(run({}).result.clicked, false)
 })
+
+test('focusSnapshot hides transient in-flight programmatic and Dot send text from nativeDraft', async () => {
+  const f = resultInjectionFixture()
+  f.context.PAGE = GEMINI_PAGE
+  f.context.onDotSurface = () => false
+  f.context.location.pathname = '/app/0123456789abcdef'
+  f.context.focusReplyErrorOf = () => null
+  f.context.focusReplyRetryOf = () => null
+  f.context.pressButton = () => { f.submitted.push(f.composer.draft) }
+
+  // Real in-flight command-result send: text stays in the native composer until async clear confirms.
+  const pending = f.send('【上一条命令执行结果】退出码 0', { commandResult: true })
+  assert.equal(f.submitted.length, 1)
+  assert.notEqual(f.composer.draft, '')
+  assert.equal(f.context.state.programmatic, true)
+  const midSend = f.snapshot()
+  assert.equal(midSend.nativeDraft, false)
+  assert.equal(midSend.waiting, true)
+
+  f.composer.draft = ''
+  f.confirm()
+  assert.equal(await pending, 'ok')
+  assert.equal(f.composer.draft, '')
+  assert.equal(f.snapshot().nativeDraft, false)
+
+  // Leftover text after programmatic send finishes (stuck failure or user draft) still reports nativeDraft.
+  f.composer.draft = '原网页残留草稿'
+  assert.equal(f.snapshot().nativeDraft, true)
+
+  // A visible native history editor outside focusEditing still counts as nativeDraft.
+  f.context.PAGE = CHATGPT_PAGE
+  f.context.state.programmatic = true
+  f.context.queryAll = selectors => selectors.includes(CHATGPT_PAGE.focus.edit.editorSelector) ? [{}] : []
+  assert.equal(f.snapshot().nativeDraft, true)
+
+  // Dot surface excludes active dotSend just like dotUpload, and reports nativeDraft once dotSend ends.
+  const dot = fixture()
+  Object.assign(dot.context, {
+    PAGE: { ...CHATGPT_PAGE, dotChat: true },
+    onDotSurface: () => true,
+    dotThread: () => true,
+    dotTyping: () => false,
+    dotReplacingActivity: () => false,
+    dotChoiceCardOf: () => null,
+    latestDotMessage: () => null,
+    dotSend: { path: '/dots/chat-a' },
+    dotReply: null
+  })
+  dot.composer.draft = '正在发送的 Dot 消息'
+  assert.equal(dot.snapshot().nativeDraft, false)
+  assert.equal(dot.snapshot().waiting, true)
+
+  dot.context.dotSend = null
+  assert.equal(dot.snapshot().nativeDraft, true)
+  assert.equal(dot.snapshot().waiting, false)
+
+  dot.context.fileSend = { dotResult: { path: '/dots/chat-a' } }
+  assert.equal(dot.snapshot().nativeDraft, false)
+})

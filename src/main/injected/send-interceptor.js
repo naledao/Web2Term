@@ -10418,7 +10418,7 @@
         return { path: location.pathname, ready: !!composer && dotThread(),
           dotChoice: dotChoiceCardOf(latestDotMessage())?.data,
           ...(PAGE.dotAvatarSelector ? readDotAvatar() : {}),
-          nativeDraft: !!composer && !dotUpload && (collapse(readComposer(composer)) !== '' || draftAttachmentEvidence()),
+          nativeDraft: !!composer && !dotUpload && !dotSend && (collapse(readComposer(composer)) !== '' || draftAttachmentEvidence()),
           generating: typing ? 'active' : 'unknown',
           waiting: !!dotSend || !!(dotReply && !dotReply.stopped && dotDocumentCurrent(dotReply) &&
             ((!unconfirmedWaitPaused && !dotReply.anchorId && !dotReply.replies.size) ||
@@ -10568,7 +10568,7 @@
         progress.active ? [] : [{ sourceMessageId, progress }]) : undefined
       const historyDraft = !!rules.edit && queryAll([rules.edit.editorSelector]).some(isVisibleElement)
       const cancelDialog = rules.cancelDialog && typeof focusCancelDialogParts === 'function' ? focusCancelDialogParts()?.data ?? null : null
-      return { path: location.pathname, ready: !!composer, nativeDraft: historyDraft || (!!composer && collapse(readComposer(composer)) !== ''),
+      return { path: location.pathname, ready: !!composer, nativeDraft: historyDraft || (!state.programmatic && !!composer && collapse(readComposer(composer)) !== ''),
         waiting: state.awaitingReplySince !== 0 || state.programmatic, generating, reply, smartReplies, geminiProgress, aiStudioReasoning, composerModes, composerMode, modelSettings, modelSettingsReady, sendFailure,
         ...(rules.cancelDialog ? { cancelDialog } : {}),
         ...(PAGE.replyError ? { replyError: focusReplyErrorOf() } : {}),
