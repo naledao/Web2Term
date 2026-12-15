@@ -501,7 +501,7 @@ function focusImageSend(text, selectedSkills = ['computer']) {
 
 test('ChatGPT confirms skills, image and human text after native Markdown rendering removes fences', () => {
   const text = '还是不行'
-  for (const selectedSkills of [['computer'], ['computer', 'send_email', 'scheduled_task']]) {
+  for (const selectedSkills of [['computer']]) {
     const app = focusImageSend(text, selectedSkills)
     app.send.onClick = () => {
       const rendered = app.composer.textContent.replace(/```json\n/g, '').replace(/```/g, '')

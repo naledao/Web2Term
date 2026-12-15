@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { FocusTurn, FocusSegment, FocusPageSnapshot, FocusPart, FocusDelivery, FocusAttachmentInfo, FocusToolCall, FocusToolKind, FocusToolObserver, FocusToolUpdate } from '../shared/focus-chat'
 import type { GeminiFocusProgressReply } from '../shared/focus-chat'
 import type { CommandRecoveryState, ExecutionRecord, InterceptorPageEvent } from '../shared/types'
-import type { FocusToolSkill } from '../shared/focus-skills'
+import type { FocusSkillReference } from '../shared/focus-skills'
 import { cleanFocusAnswer, cleanFocusUserText, focusReplyParts, isProjectRuleReceipt, geminiProgressPart, mergeSettledFocusParts, settleFocusParts, supportsFocusView, validFocusToolCall } from '../shared/focus-chat'
 
 interface FocusStore {
@@ -58,7 +58,7 @@ export class FocusChat {
     return entry
   }
   begin(platformId: string, conversationId: string | null, text: string, files: FocusAttachmentInfo[] = [],
-    userSkills: FocusToolSkill[] = [], reviewCommandScope?: true): string | undefined {
+    userSkills: FocusSkillReference[] = [], reviewCommandScope?: true): string | undefined {
     if (!supportsFocusView(platformId)) return undefined
     const entry = this.context(platformId, conversationId)
     this.stop(platformId)
@@ -88,7 +88,7 @@ export class FocusChat {
     return this.entries.get(platformId)?.turns.some(turn => turn.id === turnId && !turn.supersededBy) === true
   }
   /** Called only by the page's confirmed edit acknowledgement, never optimistically. */
-  revise(platformId: string, conversationId: string, text: string, turnIds: string[], messageIds: string[], userSkills: FocusToolSkill[] = []): string | undefined {
+  revise(platformId: string, conversationId: string, text: string, turnIds: string[], messageIds: string[], userSkills: FocusSkillReference[] = []): string | undefined {
     const hidden = this.hiddenMessageIds(platformId, conversationId)
     const id = this.begin(platformId, conversationId, text, [], userSkills)
     const entry = this.entries.get(platformId)

@@ -208,7 +208,7 @@ export interface FocusTurn {
   userMessageId: string | null
   userText: string
   /** Skills explicitly referenced by this human message; display metadata only. */
-  userSkills?: import('./focus-skills').FocusToolSkill[]
+  userSkills?: import('./focus-skills').FocusSkillReference[]
   /** Commands belonging to this turn may only run in the live review scope. */
   reviewCommandScope?: true
   userAttachments?: FocusAttachmentInfo[]

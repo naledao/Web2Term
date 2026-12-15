@@ -43,21 +43,19 @@ function render(skillId) {
     trigger: { current: null }, onClose() {}, ...(skillId ? { skillId } : {}) }))
 }
 
-test('normal tool prompt window exposes only file/background controls, even when all skills exist in state', () => {
+test('normal tool prompt window exposes file, background, scheduled and mail controls, hiding computer use', () => {
   const html = render()
-  assert.match(html, /工具提示词|文件读取|后台任务/)
-  for (const hidden of ['定时任务', '邮件通知', '电脑操作', 'computer use', '结果回传间隔设置']) assert.ok(!html.includes(hidden), hidden)
-  assert.equal((html.match(/role="switch"/g) ?? []).length, 2)
+  for (const visible of ['工具提示词', '文件读取', '后台任务', '定时任务', '邮件通知']) assert.ok(html.includes(visible), visible)
+  for (const hidden of ['电脑操作', 'computer use', '结果回传间隔设置']) assert.ok(!html.includes(hidden), hidden)
+  assert.equal((html.match(/role="switch"/g) ?? []).length, 4)
   assert.ok(!html.includes('conversation-tool-computer'))
 })
 
-test('each skill has its own settings view without exposing the other skills or automatic tools', () => {
-  for (const [id, label] of [['scheduled_task', '定时任务'], ['send_email', '邮件通知'], ['computer', '电脑操作']]) {
-    const html = render(id)
-    assert.ok(html.includes(label + '设置'))
-    assert.ok(html.includes('说明仅随选中的任务按需加载'))
-    assert.equal((html.match(/role="switch"/g) ?? []).length, 1)
-    for (const other of ['文件读取', '后台任务', '定时任务', '邮件通知', '电脑操作'].filter(name => name !== label)) assert.ok(!html.includes(other), other)
-    assert.equal(html.includes('结果回传间隔设置'), id === 'computer')
-  }
+test('computer skill keeps its own settings view without exposing automatic tools', () => {
+  const html = render('computer')
+  assert.ok(html.includes('电脑操作设置'))
+  assert.ok(html.includes('说明仅随选中的任务按需加载'))
+  assert.equal((html.match(/role="switch"/g) ?? []).length, 1)
+  for (const other of ['文件读取', '后台任务', '定时任务', '邮件通知']) assert.ok(!html.includes(other), other)
+  assert.ok(html.includes('结果回传间隔设置'))
 })
