@@ -393,3 +393,19 @@ test('native clicks are scoped to an active DeepSeek task, current generation an
     assert.equal(clicks.length, condition === 'valid' ? 1 : 0, `continue:${condition}`)
   }
 })
+
+test('DeepSeek edit button selector supports both legacy SVG and current icon-span user action rows without hashed classes', () => {
+  const platformExports = {}
+  new Script(compile(readFileSync(new URL('../src/shared/platforms.ts', import.meta.url), 'utf8'))).runInNewContext({
+    exports: platformExports,
+    require(name) {
+      assert.equal(name, './types')
+      return { isConversationId() { throw new Error('Unexpected conversation validation') } }
+    }
+  })
+  const selector = platformExports.DEEPSEEK_PAGE.nativeEdit.buttonSelector
+  const branches = selector.split(',').map(part => part.trim())
+  assert.ok(branches.includes('.ds-button--icon:has(svg path[d^="M9.94076 1.34942"])'))
+  assert.ok(branches.includes('.ds-button--icon:has(.ds-cross-fade) + .ds-button--icon[aria-disabled]:not(:has(.ds-cross-fade))'))
+  assert.equal(/db183363|d4910adc|_78e0558|_3ec07d9|_008032c/.test(selector), false)
+})

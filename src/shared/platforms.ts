@@ -1059,10 +1059,17 @@ export const DEEPSEEK_PAGE: PageAdapter = {
    * placeholder; 发送 is the filled primary button in that row; Enter in the editor sends too;
    * the submit is POST /api/v0/chat/edit_message. The safety leak is from the user's 2026-10-27
    * screenshot: the whole answer read <ds_safety>…</ds_safety>Safe.
+   *
+   * Re-measured in deepseek-edit-2026-12-15T14-39-07-875Z-28960.log: user-row action icons moved
+   * from inline `<svg><path>` to `<span aria-hidden="true">` without labels. In each user row
+   * (rows 51 and 53), copy carries `.ds-cross-fade` with no `aria-disabled`, and edit sits right
+   * after it as `.ds-button--icon[aria-disabled]` without `.ds-cross-fade`. Keep the old SVG
+   * branch for compatibility; the editor/submit controls were not exercised in that capture.
    */
   nativeEdit: {
     rowSelector: '[data-virtual-list-item-key]',
-    buttonSelector: '.ds-button--icon:has(svg path[d^="M9.94076 1.34942"])',
+    buttonSelector:
+      '.ds-button--icon:has(svg path[d^="M9.94076 1.34942"]), .ds-button--icon:has(.ds-cross-fade) + .ds-button--icon[aria-disabled]:not(:has(.ds-cross-fade))',
     editorSelector: 'textarea.ds-textarea__textarea',
     submitSelector: '.ds-button--primary.ds-button--filled',
     safetyLeakPattern: '^<ds_safety>[\\s\\S]*</ds_safety>\\s*Safe$',
