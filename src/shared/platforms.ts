@@ -252,7 +252,7 @@ export interface PageAdapter {
     safetyLeakPattern?: string
     /** A leading raw analysis tag in the answer is an abnormal reply, not an executable request. */
     analysisLeakPattern?: string
-    /** Recover interrupted replies by editing the preceding user message instead of continuing. */
+    /** Recover interrupted replies without a usable Continue button by editing the preceding user message. */
     retryStoppedByEditing?: boolean
     /** Resend the preceding user message when the answer holds native DSML tool-call markup that could not be read. */
     retryDsmlByEditing?: boolean
