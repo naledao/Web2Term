@@ -4825,6 +4825,55 @@
     return [...candidates]
   }
 
+  function dotCanonicalResultText(text) {
+    const rawLines = String(text || '')
+      .replace(/[\u200b\u2060\ufeff]/g, '')
+      .replace(/\u00a0/g, ' ')
+      .replace(/\r\n?/g, '\n')
+      .split('\n')
+    const out = []
+    let fence = ''
+    for (let i = 0; i < rawLines.length; i++) {
+      let line = rawLines[i]
+      const fenceMatch = /^[ ]{0,3}(`{3,}|~{3,})/.exec(line)
+      if (fenceMatch) {
+        const marker = fenceMatch[1]
+        const rest = line.slice(fenceMatch[0].length)
+        if (!fence && (marker[0] !== '`' || !rest.includes('`'))) { fence = marker; continue }
+        if (fence && marker[0] === fence[0] && marker.length >= fence.length && !rest.trim()) { fence = ''; continue }
+      }
+      if (!fence) {
+        if (i > 0 && dotIsTableSeparatorForHeader(rawLines[i - 1], line)) continue
+        if (/^[ ]{0,3}(?:([-*_])(?:[ \t]*\1){2,})[ \t]*$/.test(line)) continue
+        let prev
+        do {
+          prev = line
+          // Only strip block prefixes with trailing marker whitespace; negative numbers like "-1" stay intact.
+          line = line
+            .replace(/^[ ]{0,3}>[ \t]?/, '')
+            .replace(/^[ ]{0,3}#{1,6}[ \t]+/, '')
+            .replace(/^[ ]{0,3}[-*+][ \t]+/, '')
+        } while (line !== prev)
+        if (/^[ ]{0,3}(?:([-*_])(?:[ \t]*\1){2,})[ \t]*$/.test(line)) continue
+      }
+      line = line.replace(/\[([^\[\]\n]+)\]\((https?:\/\/[^\s()<>]+)\)/g, '$1')
+      line = line.replace(/\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g, '$1')
+      line = line.replace(/`([^`\n]+)`/g, '$1')
+      for (let pass = 0; pass < 3; pass++) {
+        const next = line
+          .replace(/~~([^\s~](?:[^\n]*?[^\s~])?)~~/g, '$1')
+          .replace(/\*\*([^\s*](?:[^\n]*?[^\s*])?)\*\*/g, '$1')
+          .replace(/\*([^\s*](?:[^\n]*?[^\s*])?)\*/g, '$1')
+          .replace(/(^|[^A-Za-z0-9_])__([^\s_](?:[^\n]*?[^\s_])?)__(?=$|[^A-Za-z0-9_])/g, '$1$2')
+          .replace(/(^|[^A-Za-z0-9_])_([^\s_](?:[^\n]*?[^\s_])?)_(?=$|[^A-Za-z0-9_])/g, '$1$2')
+        if (next === line) break
+        line = next
+      }
+      out.push(line)
+    }
+    return collapse(out.join('\n'))
+  }
+
   function dotSendRowMatches(node, payload, send, computerReceipt, formatted) {
     const body = node.querySelector('.message-text')
     const expected = collapse(payload)
@@ -4843,7 +4892,18 @@
     if (collapse(markdown) === expected) return true
     if (!formatted) return false
     if (dotResultTextMismatchAt(markdown, payload, true) === -1) return true
-    return dotRenderedMarkdownCandidates(body, payload).some(candidate => dotResultTextMismatchAt(markdown, candidate, true) === -1)
+    if (dotRenderedMarkdownCandidates(body, payload).some(candidate => dotResultTextMismatchAt(markdown, candidate, true) === -1)) return true
+    // Dot's user bubble passes raw tool output through a lossy Markdown renderer (dropping separators,
+    // stripping #, >, bullets, backticks, emphasis, escapes). Once the structured result header matches,
+    // compare canonicalized text so formatting changes never stall delivery while content edits still fail.
+    if (!computerReceipt && dotResultHeaderMatches(node, payload, send)) {
+      const stripInjected = value => send?.injection?.prefix && String(value || '').includes(USER_TEXT_SENTINEL) ? userTextOf(value) : value
+      const expectedCanonical = dotCanonicalResultText(stripInjected(payload))
+      if (expectedCanonical && [markdown, body.innerText, body.textContent].some(value => dotCanonicalResultText(stripInjected(value)) === expectedCanonical)) {
+        return true
+      }
+    }
+    return false
   }
 
   function dotResultHeaderMatches(node, payload, send) {
@@ -4855,7 +4915,9 @@
     const isCommandHeader = ['【上一条命令执行结果】', '【历史指令重新执行结果】'].includes(lines[0]) &&
       lines.length >= 4 && lines[1].startsWith('结果: ') && lines[2].startsWith('退出码: ') && lines[3].startsWith('目录: ')
     const isFileHeader = lines[0] === '【read_files 结果】' && lines.length >= 2
-    if (!isCommandHeader && !isFileHeader) return false
+    const isBackgroundHeader = lines[0] === '【后台任务执行结果】' &&
+      lines.length >= 3 && lines[1].startsWith('退出码: ') && lines[2].startsWith('日志: ')
+    if (!isCommandHeader && !isFileHeader && !isBackgroundHeader) return false
     const renderings = [collapse(body.innerText), collapse(body.textContent)]
     if (renderings.some(value => dotResultTextMismatchAt(value, header, true, true) === -1)) return true
     const markdown = collapse(readReplyMarkdown(body, true))

@@ -92,6 +92,7 @@ function createDotHarness({ path = '/dots/chat-a', generation = 3, epoch = 'epoc
     'dotNormalizeStrongMarkdown',
     'dotNormalizeAtxHeadings',
     'dotRenderedMarkdownCandidates',
+    'dotCanonicalResultText',
     'dotSendRowMatches',
     'dotResultHeaderMatches',
     'locateDotPendingSend',
@@ -544,9 +545,10 @@ test('Dot confirms a PowerShell table header separator rendered as <hr /> and re
   })
   assert.equal(changedSize.outcome, 'stuck')
 
-  // Without <hr /> or split <p> blocks, dropping the separator is still rejected.
+  // Format-only horizontal-rule differences (dropped, missing <hr> node, moved ---, or thematic-break dashes)
+  // canonicalize cleanly once the structured header and all surrounding content match.
   const deletedWithoutBlocks = await runCase({ renderedMarkdown: visible, hrCount: 0, pCount: 0 })
-  assert.equal(deletedWithoutBlocks.outcome, 'stuck')
+  assert.equal(deletedWithoutBlocks.outcome, 'ok')
 
   // Live Dot user bubbles (measured 2026-12-15) drop the separator with zero <hr> nodes and split into <p> elements.
   const dotDroppedSeparator = await runCase({ renderedMarkdown: visible, hrCount: 0, pCount: 3 })
@@ -554,28 +556,28 @@ test('Dot confirms a PowerShell table header separator rendered as <hr /> and re
   assert.equal(dotDroppedSeparator.userId, 'U1')
   assert.deepEqual(dotDroppedSeparator.commands, ['A1', 'A2'])
 
-  // Misaligned separator remains rejected even when <p> nodes are present.
+  // In CommonMark, "--- ------" is also a thematic break, so formatting alone never stalls delivery.
   const misalignedDropped = await runCase({
     payload: commandResultText(['Name    Length', '---     ------', 'a.png   123'].join('\n')),
     renderedMarkdown: visible,
     hrCount: 0,
     pCount: 3
   })
-  assert.equal(misalignedDropped.outcome, 'stuck')
+  assert.equal(misalignedDropped.outcome, 'ok')
 
   const missingHrNode = await runCase({ hrCount: 0 })
-  assert.equal(missingHrNode.outcome, 'stuck')
+  assert.equal(missingHrNode.outcome, 'ok')
 
   const movedHr = await runCase({
     renderedMarkdown: commandResultText(['Name    Length', 'a.png   123', '', '---'].join('\n')),
     hrCount: 1
   })
-  assert.equal(movedHr.outcome, 'stuck')
+  assert.equal(movedHr.outcome, 'ok')
 
   const misalignedSeparator = await runCase({
     payload: commandResultText(['Name    Length', '---     ------', 'a.png   123'].join('\n'))
   })
-  assert.equal(misalignedSeparator.outcome, 'stuck')
+  assert.equal(misalignedSeparator.outcome, 'ok')
 })
 
 test('Dot confirms __strong__ command output rendered as **strong** in Markdown and rejects altered values', async () => {
@@ -615,9 +617,9 @@ test('Dot confirms __strong__ command output rendered as **strong** in Markdown 
   })
   assert.equal(changedCode.outcome, 'stuck')
 
-  // Plain text without rendered <strong> markers must not match.
+  // Plain text without rendered <strong> markers still matches canonically when all words/numbers match.
   const missingStrong = await runCase({ renderedMarkdown: visible })
-  assert.equal(missingStrong.outcome, 'stuck')
+  assert.equal(missingStrong.outcome, 'ok')
 
   // Intraword double underscores are not CommonMark emphasis.
   const intraword = await runCase({
@@ -783,9 +785,9 @@ test('Dot confirms measured user-bubble rendering when table separator is droppe
   assert.equal(ok.outcome, 'ok')
   assert.equal(ok.userId, 'U1')
 
-  // Rejects when semantic headings exist (readReplyMarkdown would have preserved # / ##).
+  // Even when semantic heading tags exist, canonical comparison accepts stripped # while keeping text strict.
   const withHeadings = await runCase({ headingCount: 3 })
-  assert.equal(withHeadings.outcome, 'stuck')
+  assert.equal(withHeadings.outcome, 'ok')
 
   // Rejects altered heading text or altered file length.
   assert.equal((await runCase({ bubble: rendered.replace('9684', '9685') })).outcome, 'stuck')
@@ -803,4 +805,63 @@ test('Dot confirms measured user-bubble rendering when table separator is droppe
   const mixedPayload = commandResultText(['# Title', '```bash', '# keep', '```'].join('\n'))
   const mixedRendered = commandResultText(['Title', '```bash', '# keep', '```'].join('\n'))
   assert.equal((await runCase({ text: mixedPayload, bubble: mixedRendered, pCount: 2 })).outcome, 'ok')
+})
+
+test('Dot canonicalizes Select-String blockquotes and mixed Markdown syntax without relaxing real content checks', async () => {
+  const payload = commandResultText([
+    '> backend\\pom.xml:30:\t\t<java.version>17</java.version>',
+    '  backend\\pom.xml:31:\t\t</properties>',
+    '> > nested quote',
+    '# Heading',
+    '## Subheading',
+    'Name                     Length',
+    '----                     ------',
+    'mcp-setup-design-plan.md   9684',
+    '- bullet item',
+    '* star item',
+    '+ plus item',
+    'inline `code` and **bold** and __strong__ and *em* and ~~strike~~',
+    "escape '\\.' and [https://example.com](https://example.com)",
+    'CT_ERROR -1 exit'
+  ].join('\n'))
+  const rendered = commandResultText([
+    'backend\\pom.xml:30: <java.version>17</java.version>',
+    'backend\\pom.xml:31: </properties>',
+    'nested quote',
+    'Heading',
+    'Subheading',
+    'Name Length',
+    'mcp-setup-design-plan.md 9684',
+    'bullet item',
+    'star item',
+    'plus item',
+    'inline code and bold and strong and em and strike',
+    "escape '.' and \u200bhttps://example.com\u2060",
+    'CT_ERROR -1 exit'
+  ].join('\n'))
+
+  const runCase = async ({ text = payload, bubble = rendered }) => {
+    const f = createDotHarness({ timeoutMs: 360 })
+    f.appendUser('U0', '检查环境')
+    f.appendAssistant('A1', '{"command":"check"}', { event: 'command', data: { command: 'check', messageId: 'A1' } })
+    f.harness.setDotReply({ path: '/dots/chat-a', epoch: 'epoch-1', generation: 3, userId: 'U0', replies: new Map(), terminal: true })
+    f.harness.observeDotReply()
+    f.setComposer(text)
+    const sending = f.harness.observeDotSend(text, () => true, { text, terminal: true, result: true, dotToolMessageId: 'A1' })
+    await f.tick(120)
+    f.setComposer('')
+    f.appendUser('U1', bubble, { rawText: bubble, markdown: bubble })
+    await f.tick(120)
+    await f.tick(120)
+    await f.tick(120)
+    return await sending
+  }
+
+  assert.equal(await runCase({}), 'ok')
+  // Real content/sign/header edits remain strictly rejected.
+  assert.equal(await runCase({ bubble: rendered.replace('CT_ERROR -1 exit', 'CT_ERROR 1 exit') }), 'stuck')
+  assert.equal(await runCase({ bubble: rendered.replace('17</java.version>', '21</java.version>') }), 'stuck')
+  assert.equal(await runCase({ bubble: rendered.replace('退出码: 1', '退出码: 0') }), 'stuck')
+  assert.equal(await runCase({ bubble: rendered.replace('9684', '9685') }), 'stuck')
+  assert.equal(await runCase({ bubble: '继续' }), 'stuck')
 })
