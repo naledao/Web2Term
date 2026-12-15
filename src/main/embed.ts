@@ -3318,7 +3318,7 @@ export class ChatGptEmbed {
         break
       case 'continue-generation':
         // The page measured the button; only a trusted input event actually presses it.
-        if (payload.reason === 'continue-clicked') this.clickAt(payload.x, payload.y)
+        if (payload.reason === 'continue-clicked') this.clickContinueGeneration(payload)
         console.info(`[embed:${this.platform.id}] interceptor ${JSON.stringify(payload)}`)
         break
       case 'native-edit':
@@ -3972,6 +3972,25 @@ export class ChatGptEmbed {
     this.handlers.onInterceptor(this.getInterceptorStatus())
   }
 
+  /** Only the live task on its current page may dispatch measured native clicks. */
+  private isScopedNativeClick(payload: InterceptorPageEvent): boolean {
+    if (!this.interceptor.enabled || this.interceptor.taskFinishedAt !== null ||
+      payload.taskPromptGeneration !== this.taskPromptGeneration || payload.taskActive !== true ||
+      payload.awaitingReply !== true || this.interceptor.pendingQuestion) return false
+    const contents = this.liveContents()
+    if (!contents) return false
+    try {
+      const url = new URL(contents.getURL())
+      return this.platform.allowedOriginPattern.test(url.href) && payload.pagePath === url.pathname
+    } catch { return false }
+  }
+
+  /** Only the live wait on its current page may press the measured Continue control. */
+  private clickContinueGeneration(payload: InterceptorPageEvent): void {
+    if (payload.reason !== 'continue-clicked' || !this.isScopedNativeClick(payload)) return
+    this.clickAt(payload.x, payload.y)
+  }
+
   /** Only the live DeepSeek task may request the measured edit/send controls. */
   private clickNativeEdit(payload: InterceptorPageEvent): void {
     const analysis = payload.reason === 'analysis-leak-edit-click' || payload.reason === 'analysis-leak-send-click'
@@ -3981,16 +4000,8 @@ export class ChatGptEmbed {
     if ((!analysis && !safety && !stopped && !dsml) || this.platform.id !== 'deepseek' || !this.platform.page.nativeEdit ||
       (stopped && !this.platform.page.nativeEdit.retryStoppedByEditing) ||
       (dsml && !this.platform.page.nativeEdit.retryDsmlByEditing) ||
-      !this.interceptor.enabled || this.interceptor.taskFinishedAt !== null ||
-      payload.taskPromptGeneration !== this.taskPromptGeneration || payload.taskActive !== true ||
-      payload.awaitingReply !== true || this.interceptor.pendingQuestion ||
-      (safety && !this.computerUseRecognitionEnabled)) return
-    const contents = this.liveContents()
-    if (!contents) return
-    try {
-      const url = new URL(contents.getURL())
-      if (!this.platform.allowedOriginPattern.test(url.href) || payload.pagePath !== url.pathname) return
-    } catch { return }
+      (safety && !this.computerUseRecognitionEnabled) ||
+      !this.isScopedNativeClick(payload)) return
     this.clickAt(payload.x, payload.y)
   }
 

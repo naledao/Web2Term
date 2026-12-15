@@ -342,8 +342,10 @@ test('DSML in code or quotations, computer calls, and adapters without the rule 
 
 const embedSource = ts.createSourceFile('embed.ts', readFileSync(new URL('../src/main/embed.ts', import.meta.url), 'utf8'), ts.ScriptTarget.ES2022, true)
 const embed = embedSource.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'ChatGptEmbed')
-const click = embed.members.find(node => node.name?.getText(embedSource) === 'clickNativeEdit')
-const Bridge = new Script(compile(`class Bridge { ${click.getText(embedSource)} }; Bridge`)).runInNewContext({ URL })
+const scopedClickMembers = ['isScopedNativeClick', 'clickContinueGeneration', 'clickNativeEdit']
+  .map(name => embed.members.find(node => node.name?.getText(embedSource) === name).getText(embedSource))
+  .join('\n')
+const Bridge = new Script(compile(`class Bridge { ${scopedClickMembers} }; Bridge`)).runInNewContext({ URL })
 
 test('native clicks are scoped to an active DeepSeek task, current generation and current URL', () => {
   for (const condition of ['valid', 'stopped-retry', 'stopped-disabled', 'dsml-retry', 'dsml-disabled', 'platform', 'generation', 'route', 'stopped', 'question', 'safety-disabled']) {
@@ -368,5 +370,26 @@ test('native clicks are scoped to an active DeepSeek task, current generation an
     if (condition === 'dsml-disabled') bridge.platform.page.nativeEdit.retryDsmlByEditing = false
     bridge.clickNativeEdit(event)
     assert.equal(clicks.length, ['valid', 'stopped-retry', 'dsml-retry'].includes(condition) ? 1 : 0, condition)
+  }
+
+  for (const condition of ['valid', 'wrong-reason', 'disabled', 'generation', 'route', 'stopped', 'not-active', 'not-awaiting', 'question', 'wrong-origin']) {
+    const clicks = [], bridge = Object.assign(new Bridge(), {
+      platform: { id: 'deepseek', allowedOriginPattern: /^https:\/\/chat\.deepseek\.com\// },
+      interceptor: { enabled: true, taskFinishedAt: null, pendingQuestion: null }, taskPromptGeneration: 4,
+      liveContents: () => ({ getURL: () => condition === 'wrong-origin' ? 'https://example.com/a/chat/s/one' : 'https://chat.deepseek.com/a/chat/s/one' }),
+      clickAt: (...point) => clicks.push(point)
+    })
+    const event = { reason: 'continue-clicked', taskPromptGeneration: 4, taskActive: true, awaitingReply: true,
+      pagePath: '/a/chat/s/one', x: 15, y: 5 }
+    if (condition === 'wrong-reason') event.reason = 'continue-unreachable'
+    if (condition === 'disabled') bridge.interceptor.enabled = false
+    if (condition === 'generation') event.taskPromptGeneration++
+    if (condition === 'route') event.pagePath = '/a/chat/s/two'
+    if (condition === 'stopped') bridge.interceptor.taskFinishedAt = 1
+    if (condition === 'not-active') event.taskActive = false
+    if (condition === 'not-awaiting') event.awaitingReply = false
+    if (condition === 'question') bridge.interceptor.pendingQuestion = {}
+    bridge.clickContinueGeneration(event)
+    assert.equal(clicks.length, condition === 'valid' ? 1 : 0, `continue:${condition}`)
   }
 })

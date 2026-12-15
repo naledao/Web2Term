@@ -996,55 +996,150 @@ const stoppedTurn = (key) => element('div', { 'data-virtual-list-item-key': key 
 // The first scan only marks the turn; the settle timer rescans it.
 const settleStopped = (app) => { app.advance(4000); app.tick(4000); app.tick(800) }
 
-test('DeepSeek interruptions use edit recovery and never press Continue or send a continuation message', () => {
-  for (const reasoningOnly of [false, true]) {
+test('DeepSeek automatically presses a usable Continue button instead of editing the previous message', () => {
+  for (const kind of ['stopped-reasoning', 'prose']) {
     const button = continueButton()
-    const reply = reasoningOnly ? stoppedTurn('2') : proseTurn('2', '未完成的回顾：' + commandJson('echo should-not-run'), button)
+    const reply = kind === 'stopped-reasoning'
+      ? element('div', { 'data-virtual-list-item-key': '2' }, [
+        element('div', { class: 'ds-think-header' }, [element('span', {}, '已停止')]),
+        element('div', { class: 'ds-think-content' }, '用户想了解当前项目，需要先读取项目说明。'),
+        button
+      ])
+      : proseTurn('2', '未完成的回顾：' + commandJson('echo should-not-run'), button)
     const app = fixture([userTurn('1'), reply])
     const sent = stubSends(app)
     app.controller.checkNow()
-    assert.equal(app.events.some(event => event.reason === 'stopped-retry-detected'), false, 'wait until the stopped reply is stable')
-    settleStopped(app)
-    assert.ok(app.events.some(event => event.reason === 'stopped-retry-detected'))
-    assert.ok(app.events.some(event => event.reason === 'stopped-retry-failed' && event.step === 'edit-button'), 'the user row is selected even before an assistant answer marker exists')
-    assert.equal(button.clicks, 0)
-    assert.deepEqual(sent, [])
-    assert.equal(app.commands().length, 0)
-    app.scan() // Missing edit control gives up; it never falls back to the old recovery method.
-    assert.equal(app.controller.status().awaitingReplySince, 0)
-    assert.equal(app.commands().length, 0)
-    assert.deepEqual(sent, [])
-    assert.equal(app.continues().some(event => event.reason === 'continue-clicked'), false)
+    app.tick(250)
+    assert.equal(button.clicks, 1, kind)
+    assert.deepEqual(app.continues().map((event) => [event.reason, event.attempt, event.pagePath]),
+      [['continue-clicked', 1, '/a/chat/s/offline-fixture']])
+    assert.equal(app.events.some((event) => event.reason === 'stopped-retry-detected'), false, kind)
+    assert.equal(app.events.some((event) => event.event === 'assistant-message' || event.event === 'task-finished'), false, kind)
+    assert.equal(app.commands().length, 0, kind)
+    assert.deepEqual(sent, [], kind)
+    assert.notEqual(app.controller.status().awaitingReplySince, 0, kind)
   }
 })
 
-test('restored or explicitly ended DeepSeek tasks are not edited to recover a stopped reply', () => {
+test('DeepSeek stopped reasoning without a usable Continue button still falls back to edit recovery', () => {
+  const app = fixture([userTurn('1'), stoppedTurn('2')])
+  const sent = stubSends(app)
+  app.controller.checkNow()
+  assert.equal(app.events.some(event => event.reason === 'stopped-retry-detected'), false, 'wait until the stopped reply is stable')
+  settleStopped(app)
+  assert.ok(app.events.some(event => event.reason === 'stopped-retry-detected'))
+  assert.ok(app.events.some(event => event.reason === 'stopped-retry-failed' && event.step === 'edit-button'), 'the user row is selected even before an assistant answer marker exists')
+  assert.deepEqual(sent, [])
+  assert.equal(app.commands().length, 0)
+  app.scan() // Missing edit control gives up; it never falls back to sending 继续.
+  assert.equal(app.controller.status().awaitingReplySince, 0)
+  assert.equal(app.commands().length, 0)
+  assert.deepEqual(sent, [])
+  assert.equal(app.continues().some(event => event.reason === 'continue-clicked'), false)
+})
+
+test('DeepSeek falls back to edit recovery only after Continue hits its press limit on reasoning-only turns', () => {
+  const button = continueButton()
+  const reply = element('div', { 'data-virtual-list-item-key': '2' }, [
+    element('div', { class: 'ds-think-header' }, [element('span', {}, '已停止')]),
+    element('div', { class: 'ds-think-content' }, '用户想了解当前项目，需要先读取项目说明。'),
+    button
+  ])
+  const app = fixture([userTurn('1'), reply])
+  app.controller.checkNow()
+  for (let attempt = 2; attempt <= 5; attempt += 1) {
+    app.advance(5000); app.tick(5000); app.tick(800)
+    assert.equal(button.clicks, attempt)
+  }
+  assert.equal(app.events.some(event => event.reason === 'stopped-retry-detected'), false)
+  app.advance(5000); app.tick(5000); app.tick(800)
+  assert.equal(button.clicks, 5)
+  assert.ok(app.continues().some(event => event.reason === 'continue-limit' && event.attempt === 5))
+  assert.equal(app.events.some(event => event.reason === 'stopped-retry-detected'), false, 'wait until the stopped turn settles before edit fallback')
+  settleStopped(app)
+  assert.ok(app.events.some(event => event.reason === 'stopped-retry-detected'))
+})
+
+test('a trusted Stop prevents automatic Continue clicks and edit recovery', () => {
+  const composer = element('textarea', { placeholder: '发送消息' })
+  composer.value = ''
+  const stop = element('button', { 'aria-label': '停止' }, element('span', {}, '■'))
+  const toolbar = element('div', {}, [composer, element('button', {}, '附件'), stop])
+  const button = continueButton()
+  const reply = element('div', { 'data-virtual-list-item-key': '2' }, [
+    element('div', { class: 'ds-think-header' }, [element('span', {}, '已停止')]),
+    element('div', { class: 'ds-think-content' }, '部分思考'),
+    button
+  ])
+  const page = { ...DEEPSEEK_PAGE, stopButtonSelectors: ['button[aria-label="停止"]'], sendButtonSelectors: ['button[aria-label="停止"]'] }
+  const user = userTurn('1')
+  const app = fixture([user, reply, toolbar], page)
+  app.confirmSend()
+  app.click(stop.childNodes[0], true)
+  app.replaceNodes([user, reply])
+  app.scan(); settleStopped(app)
+  assert.equal(button.clicks, 0)
+  assert.equal(app.continues().length, 0)
+  assert.equal(app.events.some(event => event.reason === 'stopped-retry-detected'), false)
+})
+
+test('restored or explicitly ended DeepSeek tasks neither press Continue nor edit to recover a stopped reply', () => {
   for (const ended of [false, true]) {
     const button = continueButton()
-    const app = fixture([userTurn('1'), proseTurn('2', '部分回复', button)])
-    if (ended) { app.controller.checkNow(); app.controller.endTask() }
+    const reply = proseTurn('2', '部分回复', button)
+    const app = fixture([userTurn('1')])
+    if (ended) { app.confirmSend(); app.controller.endTask() }
     else app.controller.armBaseline()
+    app.replaceNodes([userTurn('1'), reply])
     settleStopped(app); app.scan()
     assert.equal(app.events.some(event => event.reason === 'stopped-retry-detected'), false)
     assert.equal(button.clicks, 0)
   }
 })
 
-test('a disabled DeepSeek Continue control still selects edit recovery', () => {
+test('a disabled DeepSeek Continue control is not clicked and falls back to edit recovery when reasoning stopped', () => {
   const button = continueButton()
   button.attributes['aria-disabled'] = 'true'
-  const app = fixture([userTurn('1'), proseTurn('2', '部分回复', button)])
+  const reply = element('div', { 'data-virtual-list-item-key': '2' }, [
+    element('div', { class: 'ds-think-header' }, [element('span', {}, '已停止')]),
+    element('div', { class: 'ds-think-content' }, '部分思考'),
+    button
+  ])
+  const app = fixture([userTurn('1'), reply])
   app.controller.checkNow(); settleStopped(app)
   assert.ok(app.events.some(event => event.reason === 'stopped-retry-detected'))
   assert.equal(button.clicks, 0)
   assert.equal(app.continues().some(event => event.reason === 'continue-clicked'), false)
+
+  // Becoming enabled before edit recovery settles cancels the edit fallback and clicks Continue.
+  const recovering = continueButton()
+  recovering.attributes['aria-disabled'] = 'true'
+  const delayed = element('div', { 'data-virtual-list-item-key': '2' }, [
+    element('div', { class: 'ds-think-header' }, [element('span', {}, '已停止')]),
+    element('div', { class: 'ds-think-content' }, '部分思考'),
+    recovering
+  ])
+  const app2 = fixture([userTurn('1'), delayed])
+  app2.controller.checkNow()
+  app2.advance(3000)
+  delete recovering.attributes['aria-disabled']
+  app2.scan()
+  assert.equal(recovering.clicks, 1)
+  assert.equal(app2.events.some(event => event.reason === 'stopped-retry-detected'), false)
+  recovering.attributes['aria-disabled'] = 'true'
+  app2.advance(1000); app2.tick(4000); app2.tick(800)
+  assert.equal(app2.events.some(event => event.reason === 'stopped-retry-detected'), false, 'Continue cleared the earlier settle timer')
 })
 
 test('changed interrupted content starts a fresh stability wait before edit recovery', () => {
-  const app = fixture([userTurn('1'), proseTurn('2', '第一段', continueButton())])
+  const stoppedWithText = (key, text) => element('div', { 'data-virtual-list-item-key': key }, [
+    element('div', { class: 'ds-think-header' }, [element('span', {}, '已停止')]),
+    element('div', { class: 'ds-think-content' }, text)
+  ])
+  const app = fixture([userTurn('1'), stoppedWithText('2', '第一段')])
   app.controller.checkNow()
   app.advance(3000)
-  app.replaceNodes([userTurn('1'), proseTurn('2', '后续仍在变化的内容', continueButton())])
+  app.replaceNodes([userTurn('1'), stoppedWithText('2', '后续仍在变化的内容')])
   app.scan()
   app.advance(1000); app.tick(800)
   assert.equal(app.events.some(event => event.reason === 'stopped-retry-detected'), false)

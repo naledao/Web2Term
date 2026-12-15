@@ -6666,14 +6666,16 @@
    *
    * Without this the partial text settles like any other reply: prose is saved as the final
    * answer and the task ends, or a thinking-only turn simply sits there, and auto mode stalls
-   * until the user intervenes. DeepSeek uses the preceding message's edit-and-resend;
-   * adapters without that recovery retain their measured Continue control.
+   * until the user intervenes. When a usable Continue control is present, click it directly via
+   * a trusted main-process click; adapters with `retryStoppedByEditing` still fall back to edit
+   * recovery when no usable Continue control is offered (see `continueStoppedReply`).
    *
-   * Only while the app is waiting for its OWN reply, so a restored conversation's old
-   * stopped turn is never resumed. Only a button inside or after the newest turn, so an
-   * earlier turn's leftover control is history. Cooldown between presses because the
-   * retry needs time to restart the stream; a cap because a server that keeps failing must
-   * eventually hand the partial reply back to the normal path instead of looping forever.
+   * Only while the app is waiting for its OWN reply, and never after the user pressed stop
+   * themselves, so a restored conversation's old stopped turn is never resumed. Only a button
+   * inside or after the newest turn, so an earlier turn's leftover control is history. Cooldown
+   * between presses because the retry needs time to restart the stream; a cap because a server
+   * that keeps failing must eventually hand the partial reply back to the normal path instead of
+   * looping forever.
    */
   const CONTINUE_COOLDOWN_MS = 5000
   const CONTINUE_LIMIT = 5
@@ -6692,12 +6694,10 @@
 
   /** @returns true while the cut-off reply is being resumed and must not be read as final. */
   const continueCutOffReply = (latest) => {
-    if (state.awaitingReplySince === 0 || state.pendingQuestion || findStopButton()) return false
-    // A disabled Continue control still identifies an interruption; edit recovery
-    // uses the preceding message's controls instead of pressing this button.
-    const button = findContinueButton(latest, PAGE.nativeEdit?.retryStoppedByEditing === true)
+    if (state.awaitingReplySince === 0 || !state.enabled || !state.taskActive || state.programmatic ||
+      state.pendingQuestion || userStoppedAt >= state.awaitingReplySince || findStopButton()) return false
+    const button = findContinueButton(latest)
     if (!button) return false
-    if (PAGE.nativeEdit?.retryStoppedByEditing) return editStoppedReply(latest)
     if (continueAttempts.since !== state.awaitingReplySince) {
       continueAttempts = { since: state.awaitingReplySince, count: 0, at: 0 }
     }
@@ -6708,6 +6708,8 @@
       }
       return false
     }
+    // Clear any partial stopped-reasoning settle timer once Continue takes over.
+    stoppedReply = { key: '', at: 0 }
     const wait = continueAttempts.at + CONTINUE_COOLDOWN_MS - Date.now()
     if (wait <= 0) {
       continueAttempts.count += 1
@@ -6721,7 +6723,7 @@
        * whatever covers it — and never a control that is also a send button, because the
        * capturing click interceptor would then compose and submit the prompt.
        */
-      try { button.scrollIntoView({ block: 'nearest' }) } catch (_) { /* measured as-is */ }
+      try { button.scrollIntoView({ behavior: 'instant', block: 'nearest', inline: 'nearest' }) } catch (_) { /* measured as-is */ }
       const rect = button.getBoundingClientRect()
       const x = Math.round(rect.left + rect.width / 2)
       const y = Math.round(rect.top + rect.height / 2)
@@ -6732,6 +6734,7 @@
         event: 'continue-generation',
         reason: reachable ? 'continue-clicked' : 'continue-unreachable',
         attempt: continueAttempts.count,
+        pagePath: location.pathname,
         ...(reachable ? { x, y } : {})
       })
     }
