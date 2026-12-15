@@ -131,6 +131,10 @@
   const SEND_TIMEOUT_MS = 10_000
   // Match page-files.ts: ChatGPT Dot has taken >10s to confirm a submitted user row.
   const DOT_SEND_CONFIRM_TIMEOUT_MS = 20_000
+  // Match locateDotPendingSend: once our own result send clears the composer and produces exactly one
+  // confirmed new row with the exact structured header, confirm after a short grace window so Dot's
+  // lossy Markdown rendering of long/arbitrary stdout can never stall the queue.
+  const DOT_HEADER_CONFIRM_GRACE_MS = 1_500
 
   /*
    * How the "did the submit actually happen?" question is answered.
@@ -4965,6 +4969,8 @@
     const matchesDraft = composer => composerMatches(composer, payload) || (formatted && dotResultDraftMatches(composer, payload))
     let dispatched = !dispatch, cleared = false
     let matchingComposer = null
+    let headerMatchedRow = null
+    let headerMatchedAt = 0
     let blockReason = 'dot-send-unconfirmed'
     let deadline = startedAt + (dispatched ? DOT_SEND_CONFIRM_TIMEOUT_MS : SEND_TIMEOUT_MS)
     try {
@@ -5000,11 +5006,32 @@
         }
         if (dispatched && composer && (computerReceipt ? dotComputerComposerCleared(composer) : collapse(readComposer(composer)) === '')) cleared = true
         if (cleared) {
-          const row = dotUserRows().find(node => dotUserRowConfirmed(node) && !baseline.has(messageIdOf(node)) &&
-            dotSendRowMatches(node, payload, send, computerReceipt, formatted))
+          const allUserRows = dotUserRows()
+          const newRows = allUserRows.filter(node => !baseline.has(messageIdOf(node)))
+          const confirmedNewRows = newRows.filter(dotUserRowConfirmed)
+          const row = confirmedNewRows.find(node => dotSendRowMatches(node, payload, send, computerReceipt, formatted))
           if (row) {
             confirmDotUserMessage(operation, row, { text: send?.text ?? payload }, send)
             return 'ok'
+          }
+          if (dispatch && dispatched && formatted && !computerReceipt && (send?.result === true || !!send?.backgroundReplyAnchor) &&
+            newRows.length === 1 && confirmedNewRows.length === 1 &&
+            messageIdOf(allUserRows.at(-1)) === messageIdOf(confirmedNewRows[0]) &&
+            dotResultHeaderMatches(confirmedNewRows[0], payload, send)) {
+            const candidate = confirmedNewRows[0]
+            if (headerMatchedRow !== candidate) {
+              headerMatchedRow = candidate
+              headerMatchedAt = Date.now()
+              if (DOT_SEND_CONFIRM_TIMEOUT_MS > DOT_HEADER_CONFIRM_GRACE_MS) {
+                deadline = Math.max(deadline, headerMatchedAt + DOT_HEADER_CONFIRM_GRACE_MS + 250)
+              }
+            } else if (Date.now() - headerMatchedAt >= DOT_HEADER_CONFIRM_GRACE_MS) {
+              confirmDotUserMessage(operation, candidate, { text: send?.text ?? payload }, send)
+              return 'ok'
+            }
+          } else {
+            headerMatchedRow = null
+            headerMatchedAt = 0
           }
         }
         await new Promise(resolve => setTimeout(resolve, SEND_CONFIRM_POLL_MS))

@@ -62,7 +62,7 @@ function loadTs(relativeUrl, mocks = {}) {
   return module.exports
 }
 
-function createDotHarness({ path = '/dots/chat-a', generation = 3, epoch = 'epoch-1', timeoutMs = 10_000, confirmTimeoutMs = timeoutMs } = {}) {
+function createDotHarness({ path = '/dots/chat-a', generation = 3, epoch = 'epoch-1', timeoutMs = 10_000, confirmTimeoutMs = timeoutMs, headerGraceMs = 1_500 } = {}) {
   let now = 1000
   let typing = false
   let replacing = false
@@ -108,6 +108,7 @@ function createDotHarness({ path = '/dots/chat-a', generation = 3, epoch = 'epoc
     USER_TEXT_SENTINEL: '\u2063\u2063',
     SEND_TIMEOUT_MS: timeoutMs,
     DOT_SEND_CONFIRM_TIMEOUT_MS: confirmTimeoutMs,
+    DOT_HEADER_CONFIRM_GRACE_MS: headerGraceMs,
     SEND_CONFIRM_POLL_MS: 120,
     REPLY_SETTLE_MS: 800,
     location: { pathname: path },
@@ -911,4 +912,54 @@ test('Dot confirms a Spring Boot ASCII banner mangled into cross-line <em>/<stro
   await f.tick(120)
   await f.tick(120)
   assert.equal(await sending, 'ok')
+})
+
+test('Dot auto-confirms a unique confirmed result row by exact header after grace window and rejects ambiguous cases', async () => {
+  const payload = commandResultText('arbitrary <unknown> stdout… -- foo')
+  const mangled = commandResultText('arbitrary stdout — foo')
+
+  const runCase = async ({ body = mangled, extraUser = false, pending = false, renderSkipped = false, clear = true, dispatch = () => true, send = { text: payload, terminal: true, result: true, dotToolMessageId: 'A1' } } = {}) => {
+    const f = createDotHarness({ timeoutMs: 360, confirmTimeoutMs: 2_400, headerGraceMs: 1_500 })
+    f.appendUser('U0', '检查')
+    f.appendAssistant('A1', '{"command":"run"}', { event: 'command', data: { command: 'run', messageId: 'A1' } })
+    f.harness.setDotReply({ path: '/dots/chat-a', epoch: 'epoch-1', generation: 3, userId: 'U0', replies: new Map(), terminal: true })
+    f.harness.observeDotReply()
+    f.setComposer(payload)
+    const sending = f.harness.observeDotSend(payload, dispatch, send)
+    if (dispatch) await f.tick(120)
+    if (clear) f.setComposer('')
+    f.appendUser('U1', body, { pending, renderSkipped, rawText: body, markdown: body })
+    if (extraUser) f.appendUser('U2', '继续')
+    for (let i = 0; i < 6; i++) await f.tick(500)
+    return { outcome: await sending, userId: f.harness.getDotReply().userId }
+  }
+
+  // Unique confirmed result row with matching 4-line header confirms after grace even if body Markdown differs completely.
+  const ok = await runCase()
+  assert.equal(ok.outcome, 'ok')
+  assert.equal(ok.userId, 'U1')
+
+  // Background task results also use the same header-grace rule.
+  const bgPayload = '【后台任务执行结果】\n退出码: 0\n日志: C:\\logs\\run.log\n\n<weird> stdout'
+  const bgMangled = '【后台任务执行结果】\n退出码: 0\n日志: C:\\logs\\run.log\n\nstdout'
+  const fBg = createDotHarness({ timeoutMs: 360, confirmTimeoutMs: 2_400, headerGraceMs: 1_500 })
+  fBg.appendUser('U0', '后台')
+  fBg.harness.setDotReply({ path: '/dots/chat-a', epoch: 'epoch-1', generation: 3, userId: 'U0', replies: new Map(), terminal: true })
+  fBg.setComposer(bgPayload)
+  const bgSending = fBg.harness.observeDotSend(bgPayload, () => true, { text: bgPayload, backgroundReplyAnchor: 'bg-1' })
+  await fBg.tick(120)
+  fBg.setComposer('')
+  fBg.appendUser('U1', bgMangled, { rawText: bgMangled, markdown: bgMangled })
+  for (let i = 0; i < 6; i++) await fBg.tick(500)
+  assert.equal(await bgSending, 'ok')
+
+  // Safety boundaries remain strict.
+  assert.equal((await runCase({ extraUser: true })).outcome, 'stuck')
+  assert.equal((await runCase({ body: '继续' })).outcome, 'stuck')
+  assert.equal((await runCase({ body: mangled.replace('退出码: 1', '退出码: 0') })).outcome, 'stuck')
+  assert.equal((await runCase({ pending: true })).outcome, 'stuck')
+  assert.equal((await runCase({ renderSkipped: true })).outcome, 'stuck')
+  assert.equal((await runCase({ clear: false })).outcome, 'stuck')
+  assert.equal((await runCase({ dispatch: null })).outcome, 'stuck')
+  assert.equal((await runCase({ dispatch: () => false })).outcome, 'stuck')
 })
