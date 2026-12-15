@@ -2,17 +2,18 @@
 // Actual page methods + native dispatcher. Synthetic DOM/input only; never Electron/network.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { Script, createContext } from 'node:vm'
 import { test } from 'node:test'
 import * as jsxRuntime from 'react/jsx-runtime'
 import { renderToStaticMarkup } from 'react-dom/server'
 import ts from 'typescript'
 
-function moduleAt(path, dependencies = {}) {
+function moduleAt(path, dependencies = {}, globals = {}) {
   const exports = {}
   new Script(ts.transpileModule(readFileSync(new URL(path, import.meta.url), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX }
-  }).outputText).runInNewContext({ exports, require: name => dependencies[name] ?? {} })
+  }).outputText).runInNewContext({ ...globals, exports, require: name => dependencies[name] ?? {} })
   return exports
 }
 const shared = moduleAt('../src/shared/focus-chat.ts')
@@ -1296,6 +1297,46 @@ test('runtime shares the send lock and rejects a result whose workspace owner ch
   resolve({ outcome: 'ok', settings: { model: null, effort: null, models: [], efforts: [] } })
   assert.equal((await first).outcome, 'cancelled')
   assert.equal(runtime.focusSending, false)
+})
+test('model settings diagnostics log the requested effort and bounded result metadata', async () => {
+  const records = []
+  const { writeFocusDiagnostic } = moduleAt('../src/main/focus-chat-log.ts', {
+    '../shared/focus-chat': shared,
+    'node:os': { tmpdir: () => 'mock-temp' },
+    'node:path': { join },
+    'node:fs': { mkdirSync() {}, appendFileSync(_path, line) { records.push(JSON.parse(line.slice(line.indexOf(' ') + 1))) } }
+  }, { Buffer, process: { pid: 7 } })
+  const context = createContext({ validFocusModelSettingsRequest: shared.validFocusModelSettingsRequest,
+    randomUUID: () => 'runtime-token', writeFocusDiagnostic })
+  const change = actual('updateFocusModelSettings', context, true, '../src/main/session-runtime.ts')
+  const owner = { sessionId: 's', platformId: 'chatgpt', conversationId: null }
+  const options = Array.from({ length: 20 }, (_, index) => ({ value: `gpt-${index}`, label: `GPT ${index}` }))
+  const settings = { model: 'gpt-0', effort: 'high', models: options, efforts: [{ value: 'high', label: 'High' }] }
+  const runtime = { active: true, activePlatform: { page: CHATGPT_PAGE }, focusSending: false, ownsFocus: () => true,
+    taskRunning: () => false, runner: { hasInFlightWork: () => false },
+    embed: { getInterceptorStatus: () => ({}), updateFocusModelSettings: async () => ({ outcome: 'ok', settings }) } }
+
+  assert.equal((await change.call(runtime, { ...owner, kind: 'effort', value: 'high' })).outcome, 'ok')
+  const [request, outcome] = records
+  assert.equal(request.event, 'model-setting-request')
+  assert.equal(request.effort, 'high')
+  assert.equal(outcome.event, 'model-setting-outcome')
+  assert.equal(outcome.model, 'gpt-0')
+  assert.equal(outcome.modelLabel, 'GPT 0')
+  assert.equal(outcome.effort, 'high')
+  assert.equal(outcome.modelCount, 20)
+  assert.deepEqual(outcome.modelOptions, options.map(item => item.label))
+
+  writeFocusDiagnostic(owner, { event: 'model-setting-outcome', model: '<invalid>', effort: 'high\ninvalid',
+    modelLabel: 'x'.repeat(101), modelCount: -1, modelOptions: ['\ninvalid', ...outcome.modelOptions],
+    prompt: 'private prompt', message: 'private message', cookie: 'private cookie' })
+  const filtered = records.at(-1)
+  assert.equal(filtered.model, null)
+  assert.equal(filtered.modelLabel, null)
+  assert.equal(filtered.effort, null)
+  assert.equal(Object.hasOwn(filtered, 'modelCount'), false)
+  assert.deepEqual(filtered.modelOptions, outcome.modelOptions.slice(0, 19))
+  assert.doesNotMatch(JSON.stringify(filtered), /private/)
 })
 test('request and settings validation reject stale/malformed selections and oversized lists', () => {
   assert.equal(shared.validFocusModelSettingsRequest({ kind: 'read' }), true)
