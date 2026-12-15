@@ -62,17 +62,23 @@ function loadTs(relativeUrl, mocks = {}) {
   return module.exports
 }
 
-function createDotHarness({ path = '/dots/chat-a', generation = 3, epoch = 'epoch-1', timeoutMs = 10_000, confirmTimeoutMs = timeoutMs, headerGraceMs = 1_500 } = {}) {
+function createDotHarness({ path = '/dots/chat-a', generation = 3, epoch = 'epoch-1', timeoutMs = 10_000, confirmTimeoutMs = timeoutMs, typingWaitMs = timeoutMs, headerGraceMs = 1_500, replyProtocolPrefix = '' } = {}) {
   let now = 1000
   let typing = false
   let replacing = false
-  let composer = { text: '' }
+  let sendButtonReady = true
+  let composer = { text: '', closest: () => ({}) }
   const rows = []
   const events = []
   const timers = []
   const state = {
     enabled: true,
+    promptInjectionEnabled: true,
     computerUseEnabled: false,
+    programmatic: false,
+    pendingQuestion: null,
+    answerDraft: null,
+    injectedCount: 0,
     taskPromptGeneration: generation,
     taskActive: false,
     replyActionDetected: false,
@@ -98,16 +104,20 @@ function createDotHarness({ path = '/dots/chat-a', generation = 3, epoch = 'epoc
     'locateDotPendingSend',
     'confirmDotUserMessage',
     'observeDotSend',
+    'submitDotText',
+    'reportDotInjection',
+    'submitDotIntercepted',
     'observeDotReply'
   ].map(name => dotPageSource(ts.SyntaxKind.FunctionDeclaration, name)).join('\n')
   const apiSource = ['inspectDotPendingSend', 'confirmDotPendingSend', 'dismissDotPendingSend']
     .map(name => dotPageSource(ts.SyntaxKind.MethodDeclaration, name)).join(',\n')
 
   const context = {
-    PAGE: { focus: { userTurnSelector: '.self' } },
+    PAGE: { focus: { userTurnSelector: '.self' }, sendButtonSelectors: ['button[type="submit"]'] },
     USER_TEXT_SENTINEL: '\u2063\u2063',
     SEND_TIMEOUT_MS: timeoutMs,
     DOT_SEND_CONFIRM_TIMEOUT_MS: confirmTimeoutMs,
+    DOT_SEND_TYPING_WAIT_MS: typingWaitMs,
     DOT_HEADER_CONFIRM_GRACE_MS: headerGraceMs,
     SEND_CONFIRM_POLL_MS: 120,
     REPLY_SETTLE_MS: 800,
@@ -118,9 +128,11 @@ function createDotHarness({ path = '/dots/chat-a', generation = 3, epoch = 'epoc
     userSubmissionScope: 'test',
     dotComputerSerial: 0,
     lastLiveComputer: null,
+    fileSend: null,
     dotSend: null,
     dotReply: null,
     dotUnconfirmedSend: null,
+    dotUnsentResult: null,
     state,
     Date: { now: () => now },
     collapse,
@@ -134,6 +146,15 @@ function createDotHarness({ path = '/dots/chat-a', generation = 3, epoch = 'epoc
     dotUserRowConfirmed: row => !!row?.id && !row.pending && !row.renderSkipped,
     dotTyping: () => typing,
     dotReplacingActivity: () => replacing,
+    draftAttachmentEvidence: () => false,
+    hasDraftImageAttachment: () => false,
+    queryFirstVisible: () => sendButtonReady ? { disabled: false } : null,
+    controlDisabled: button => !button || button.disabled === true,
+    pressButton: () => {},
+    userPromptInjection: (_conversationPromptInjected, result, toolResult) => {
+      const prefix = !result || toolResult === false ? replyProtocolPrefix : ''
+      return { prefix, metadata: { promptInjected: false, ...(prefix ? { replyProtocolLength: prefix.length } : {}) } }
+    },
     isVisibleElement: () => true,
     isAssistantTurn: row => !row.matches('.self'),
     queryAllMessages: () => rows,
@@ -152,9 +173,10 @@ function createDotHarness({ path = '/dots/chat-a', generation = 3, epoch = 'epoc
     setTimeout: cb => { timers.push(cb); return timers.length }
   }
 
-  const harness = new Script(`${code}\n({ observeDotSend, observeDotReply, confirmDotUserMessage, ${apiSource},
+  const harness = new Script(`${code}\n({ observeDotSend, submitDotText, submitDotIntercepted, observeDotReply, confirmDotUserMessage, ${apiSource},
     getDotReply: () => dotReply, setDotReply: value => { dotReply = value },
     getUnconfirmed: () => dotUnconfirmedSend,
+    getUnsentResult: () => dotUnsentResult,
     waiting: () => !!dotSend || !!(dotReply && !dotReply.stopped && dotDocumentCurrent(dotReply) &&
       ((!(dotReply && (dotReply.unconfirmedDismissed || (dotUnconfirmedSend && dotDocumentCurrent(dotUnconfirmedSend.operation) &&
         dotReply.userId === dotUnconfirmedSend.previousUserId))) && !dotReply.anchorId && !dotReply.replies.size) ||
@@ -177,6 +199,7 @@ function createDotHarness({ path = '/dots/chat-a', generation = 3, epoch = 'epoc
     setComposer(text) { composer.text = text },
     setTyping(value) { typing = value },
     setReplacing(value) { replacing = value },
+    setSendButtonReady(value) { sendButtonReady = value },
     appendUser(id, renderedText, { pending = false, renderSkipped = false, rawText = renderedText, markdown = renderedText, hrCount = 0, pCount = 0, headingCount = 0 } = {}) {
       const counts = {
         hr: hrCount,
@@ -962,4 +985,170 @@ test('Dot auto-confirms a unique confirmed result row by exact header after grac
   assert.equal((await runCase({ clear: false })).outcome, 'stuck')
   assert.equal((await runCase({ dispatch: null })).outcome, 'stuck')
   assert.equal((await runCase({ dispatch: () => false })).outcome, 'stuck')
+})
+
+test('Dot extends pre-dispatch wait while typing clears past SEND_TIMEOUT_MS and auto-dispatches ok', async () => {
+  const f = createDotHarness({ timeoutMs: 360, confirmTimeoutMs: 720, typingWaitMs: 960 })
+  f.appendUser('U0', '开始')
+  f.appendAssistant('A1', '{"command":"git status"}', { event: 'command', data: { command: 'git status', messageId: 'A1' } })
+  f.harness.setDotReply({ path: '/dots/chat-a', epoch: 'epoch-1', generation: 3, userId: 'U0', replies: new Map(), terminal: true })
+  f.harness.observeDotReply()
+
+  const payload = commandResultText('## main\nbackend\\src\\Foo.java')
+  const sending = f.harness.submitDotText(f.context.getComposer(), payload, { result: true, dotToolMessageId: 'A1' })
+  // Dot starts typing right after insertion, past the default 360ms pre-dispatch timeout.
+  f.setTyping(true)
+  await f.tick(120)
+  await f.tick(120)
+  await f.tick(120)
+  await f.tick(120)
+  // At t = 480ms Dot finishes typing; dispatch fires and confirms U1 + A2 cleanly.
+  f.setTyping(false)
+  await f.tick(120)
+  f.setComposer('')
+  f.appendUser('U1', commandResultText('main\nbackend\\src\\Foo.java'))
+  f.appendAssistant('A2', '{"command":"echo step2"}', { event: 'command', data: { command: 'echo step2', messageId: 'A2' } })
+  await f.tick(120)
+
+  assert.equal(await sending, 'ok')
+  assert.equal(f.events.filter(e => e.event === 'dot-send-failed').length, 0)
+  assert.equal(f.harness.getUnsentResult(), null)
+  assert.equal(f.harness.getDotReply().userId, 'U1')
+  f.harness.observeDotReply()
+  assert.deepEqual(f.events.filter(e => e.event === 'command').map(e => e.messageId), ['A1', 'A2'])
+})
+
+test('Dot stops typing wait at DOT_SEND_TYPING_WAIT_MS and promptly when button stays disabled after typing', async () => {
+  const fMax = createDotHarness({ timeoutMs: 360, typingWaitMs: 960 })
+  const payload = commandResultText('still typing')
+  fMax.setComposer(payload)
+  const stuckTyping = fMax.harness.observeDotSend(payload, () => !fMax.context.dotTyping(), { text: payload, terminal: true, result: true, dotToolMessageId: 'A1' })
+  fMax.setTyping(true)
+  for (let i = 0; i < 8; i++) await fMax.tick(120)
+
+  assert.equal(await stuckTyping, 'stuck')
+  const maxFailure = fMax.events.find(e => e.event === 'dot-send-failed')
+  assert.equal(maxFailure.reason, 'dot-send-not-ready')
+  assert.equal(maxFailure.dotSendDispatched, false)
+  assert.equal(maxFailure.dotSendTyping, true)
+  assert.equal(maxFailure.dotSendElapsedMs, 960)
+  assert.ok(fMax.harness.getUnsentResult())
+
+  const fShort = createDotHarness({ timeoutMs: 360, typingWaitMs: 2_400 })
+  fShort.setComposer(payload)
+  const disabledAfterTyping = fShort.harness.observeDotSend(payload, () => false, { text: payload, terminal: true, result: true, dotToolMessageId: 'A1' })
+  fShort.setTyping(true)
+  await fShort.tick(120)
+  await fShort.tick(120)
+  await fShort.tick(120)
+  fShort.setTyping(false)
+  for (let i = 0; i < 6; i++) await fShort.tick(120)
+
+  assert.equal(await disabledAfterTyping, 'stuck')
+  const shortFailure = fShort.events.find(e => e.event === 'dot-send-failed')
+  assert.equal(shortFailure.reason, 'dot-send-not-ready')
+  assert.equal(shortFailure.dotSendTyping, false)
+  assert.ok(shortFailure.dotSendElapsedMs < 1_000)
+})
+
+test('Dot manual resend of retained result draft skips protocol injection, confirms Markdown bubble, and advances to A2', async () => {
+  const shortProtocol = 'SHORT_PROTOCOL_PREFIX_'.padEnd(167, 'X')
+  const f = createDotHarness({ timeoutMs: 360, confirmTimeoutMs: 720, typingWaitMs: 600, replyProtocolPrefix: shortProtocol })
+  f.appendUser('U0', '开始')
+  f.appendAssistant('A1', '{"command":"git status"}', { event: 'command', data: { command: 'git status', messageId: 'A1' } })
+  f.harness.setDotReply({ path: '/dots/chat-a', epoch: 'epoch-1', generation: 3, userId: 'U0', replies: new Map(), terminal: true })
+  f.harness.observeDotReply()
+
+  const payload = commandResultText('## main...origin/main\nbackend\\src\\Foo.java')
+  const autoSend = f.harness.submitDotText(f.context.getComposer(), payload, { result: true, dotToolMessageId: 'A1' })
+  f.setTyping(true)
+  for (let i = 0; i < 5; i++) await f.tick(120)
+  assert.equal(await autoSend, 'stuck')
+  assert.ok(f.harness.getUnsentResult())
+
+  // Simulate ProseMirror reformatting single newlines into double newlines inside the retained draft.
+  const proseDraft = payload.replace(/\n/g, '\n\n')
+  f.setComposer(proseDraft)
+
+  // Manual click while Dot is still typing returns busy without discarding the retained metadata.
+  assert.equal(await f.harness.submitDotIntercepted(f.context.getComposer(), proseDraft, null), 'busy')
+  assert.ok(f.harness.getUnsentResult())
+
+  // Once Dot finishes typing, manual resend sends as result=true with NO short protocol injection.
+  f.setTyping(false)
+  const manualResend = f.harness.submitDotIntercepted(f.context.getComposer(), proseDraft, null)
+  await f.tick(120)
+  await f.tick(120)
+  assert.equal(f.context.getComposer().text.includes(shortProtocol), false)
+  f.setComposer('')
+  f.appendUser('U1', commandResultText('main...origin/main\nbackend\\src\\Foo.java'))
+  f.appendAssistant('A2', '{"command":"echo step2"}', { event: 'command', data: { command: 'echo step2', messageId: 'A2' } })
+  await f.tick(120)
+
+  assert.equal(await manualResend, 'ok')
+  assert.equal(f.events.filter(e => e.event === 'injected').length, 0)
+  assert.equal(f.events.filter(e => e.event === 'user-message').length, 0)
+  assert.equal(f.events.filter(e => e.event === 'sent-raw').length, 1)
+  assert.equal(f.harness.getUnsentResult(), null)
+  assert.equal(f.harness.getDotReply().userId, 'U1')
+  f.harness.observeDotReply()
+  assert.deepEqual(f.events.filter(e => e.event === 'command').map(e => e.messageId), ['A1', 'A2'])
+})
+
+test('Dot manual resend clears retained result when user edits the draft or falls back to dotUnconfirmedSend if post-dispatch stalls', async () => {
+  const shortProtocol = 'SHORT_PROTOCOL_PREFIX_'.padEnd(167, 'X')
+  const payload = commandResultText('some output')
+
+  // Edited draft (even still starting with the result header) is treated as a normal human message.
+  const fEdit = createDotHarness({ timeoutMs: 360, typingWaitMs: 360, replyProtocolPrefix: shortProtocol })
+  fEdit.appendUser('U0', '开始')
+  fEdit.harness.setDotReply({ path: '/dots/chat-a', epoch: 'epoch-1', generation: 3, userId: 'U0', replies: new Map(), terminal: true })
+  const first = fEdit.harness.submitDotText(fEdit.context.getComposer(), payload, { result: true, dotToolMessageId: 'A1' })
+  fEdit.setSendButtonReady(false)
+  await fEdit.tick(120)
+  await fEdit.tick(120)
+  await fEdit.tick(120)
+  assert.equal(await first, 'stuck')
+  assert.ok(fEdit.harness.getUnsentResult())
+
+  const edited = payload + '\n帮我看看这里'
+  fEdit.setComposer(edited)
+  fEdit.setSendButtonReady(true)
+  const manual = fEdit.harness.submitDotIntercepted(fEdit.context.getComposer(), edited, null)
+  await fEdit.tick(120)
+  await fEdit.tick(120)
+  assert.equal(fEdit.context.getComposer().text.startsWith(shortProtocol), true)
+  const sentPayload = fEdit.context.getComposer().text
+  fEdit.setComposer('')
+  fEdit.appendUser('U1', sentPayload)
+  await fEdit.tick(120)
+  assert.equal(await manual, 'ok')
+  assert.equal(fEdit.events.filter(e => e.event === 'injected').length, 1)
+  assert.equal(fEdit.events.filter(e => e.event === 'user-message').length, 1)
+  assert.equal(fEdit.harness.getUnsentResult(), null)
+
+  // Untouched retained draft that stalls post-dispatch records dotUnconfirmedSend for recovery.
+  const fRecover = createDotHarness({ timeoutMs: 360, confirmTimeoutMs: 480, typingWaitMs: 360, replyProtocolPrefix: shortProtocol })
+  fRecover.appendUser('U0', '开始')
+  fRecover.appendAssistant('A1', '{"command":"echo hi"}', { event: 'command', data: { command: 'echo hi', messageId: 'A1' } })
+  fRecover.harness.setDotReply({ path: '/dots/chat-a', epoch: 'epoch-1', generation: 3, userId: 'U0', replies: new Map(), terminal: true })
+  fRecover.harness.observeDotReply()
+  const preStuck = fRecover.harness.submitDotText(fRecover.context.getComposer(), payload, { result: true, dotToolMessageId: 'A1' })
+  fRecover.setSendButtonReady(false)
+  await fRecover.tick(120)
+  await fRecover.tick(120)
+  await fRecover.tick(120)
+  assert.equal(await preStuck, 'stuck')
+
+  fRecover.setSendButtonReady(true)
+  const postStuck = fRecover.harness.submitDotIntercepted(fRecover.context.getComposer(), payload, null)
+  await fRecover.tick(120)
+  await fRecover.tick(120)
+  fRecover.setComposer('')
+  for (let i = 0; i < 4; i++) await fRecover.tick(120)
+  assert.equal(await postStuck, 'stuck')
+  assert.equal(fRecover.harness.getUnsentResult(), null)
+  assert.ok(fRecover.harness.getUnconfirmed())
+  fRecover.appendUser('U1', payload)
+  assert.equal(fRecover.harness.inspectDotPendingSend('A1', '/dots/chat-a', 3).status, 'matched')
 })
