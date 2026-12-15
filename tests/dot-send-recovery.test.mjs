@@ -62,7 +62,7 @@ function loadTs(relativeUrl, mocks = {}) {
   return module.exports
 }
 
-function createDotHarness({ path = '/dots/chat-a', generation = 3, epoch = 'epoch-1', timeoutMs = 10_000 } = {}) {
+function createDotHarness({ path = '/dots/chat-a', generation = 3, epoch = 'epoch-1', timeoutMs = 10_000, confirmTimeoutMs = timeoutMs } = {}) {
   let now = 1000
   let typing = false
   let replacing = false
@@ -90,7 +90,9 @@ function createDotHarness({ path = '/dots/chat-a', generation = 3, epoch = 'epoc
     'dotIsTableSeparatorForHeader',
     'dotNormalizeTableSeparators',
     'dotNormalizeStrongMarkdown',
+    'dotNormalizeAtxHeadings',
     'dotRenderedMarkdownCandidates',
+    'dotCanonicalResultText',
     'dotSendRowMatches',
     'dotResultHeaderMatches',
     'locateDotPendingSend',
@@ -105,6 +107,7 @@ function createDotHarness({ path = '/dots/chat-a', generation = 3, epoch = 'epoc
     PAGE: { focus: { userTurnSelector: '.self' } },
     USER_TEXT_SENTINEL: '\u2063\u2063',
     SEND_TIMEOUT_MS: timeoutMs,
+    DOT_SEND_CONFIRM_TIMEOUT_MS: confirmTimeoutMs,
     SEND_CONFIRM_POLL_MS: 120,
     REPLY_SETTLE_MS: 800,
     location: { pathname: path },
@@ -127,7 +130,7 @@ function createDotHarness({ path = '/dots/chat-a', generation = 3, epoch = 'epoc
     dotDocumentCurrent: operation => !!operation && operation.path === context.location.pathname &&
       operation.epoch === context.computerPageEpoch && operation.generation === state.taskPromptGeneration,
     dotUserRows: () => rows.filter(row => row.matches('.self')),
-    dotUserRowConfirmed: row => !!row?.id && !row.pending,
+    dotUserRowConfirmed: row => !!row?.id && !row.pending && !row.renderSkipped,
     dotTyping: () => typing,
     dotReplacingActivity: () => replacing,
     isVisibleElement: () => true,
@@ -173,17 +176,25 @@ function createDotHarness({ path = '/dots/chat-a', generation = 3, epoch = 'epoc
     setComposer(text) { composer.text = text },
     setTyping(value) { typing = value },
     setReplacing(value) { replacing = value },
-    appendUser(id, renderedText, { pending = false, rawText = renderedText, markdown = renderedText, hrCount = 0 } = {}) {
+    appendUser(id, renderedText, { pending = false, renderSkipped = false, rawText = renderedText, markdown = renderedText, hrCount = 0, pCount = 0, headingCount = 0 } = {}) {
+      const counts = {
+        hr: hrCount,
+        p: pCount,
+        'h1, h2, h3, h4, h5, h6': headingCount
+      }
       const body = {
         innerText: renderedText,
         textContent: rawText,
         markdown,
-        querySelectorAll: selector => selector === 'hr' ? Array.from({ length: hrCount }, () => ({})) : []
+        querySelectorAll: selector => Array.from({ length: counts[selector] ?? 0 }, () => ({}))
       }
       const row = {
         id,
         pending,
-        matches: selector => selector === '.self',
+        renderSkipped,
+        matches: selector => selector.split(',').map(part => part.trim()).some(part =>
+          part === '.self' || (part === '.pending' && row.pending) ||
+          (part === '[data-message-render-skipped]' && row.renderSkipped)),
         querySelector: selector => selector === '.message-text' ? body : null
       }
       rows.push(row)
@@ -278,6 +289,7 @@ test('Dot timeout records safe diagnostics, pauses waiting, and recovers late U1
   f.setComposer('')
   await f.tick(120)
   await f.tick(120)
+  await f.tick(120)
 
   assert.equal(await sending, 'stuck')
   const failure = f.events.find(e => e.event === 'dot-send-failed')
@@ -330,6 +342,7 @@ test('Dot recovery matches header when Markdown alters output body, and rejects 
   f.appendUser('U1', commandResultText('bold and output'))
   await f.tick(120)
   await f.tick(120)
+  await f.tick(120)
   assert.equal(await sending, 'stuck')
 
   const failure = f.events.find(e => e.event === 'dot-send-failed')
@@ -369,6 +382,7 @@ test('Dot recovery rejects a lone unrelated manual message', async () => {
   await f.tick(120)
   f.setComposer('')
   await f.tick(120)
+  await f.tick(120)
   assert.equal(await sending, 'stuck')
 
   f.appendUser('U1', '继续')
@@ -395,6 +409,9 @@ test('replyDiagnosticMetadata whitelists new dot-send-failed diagnostic fields',
     dotSendNewRowCount: 1,
     dotSendConfirmedNewRowCount: 1,
     dotSendPendingNewRowCount: 0,
+    dotSendMissingIdNewRowCount: 0,
+    dotSendPendingClassNewRowCount: 0,
+    dotSendRenderSkippedNewRowCount: 0,
     dotSendTyping: false
   }, { viewId: 1, conversationId: 'dot-chat-1', mainPendingQuestion: false })
   assert.equal(entry.dotSendDispatched, true)
@@ -405,6 +422,9 @@ test('replyDiagnosticMetadata whitelists new dot-send-failed diagnostic fields',
   assert.equal(entry.dotSendNewRowCount, 1)
   assert.equal(entry.dotSendConfirmedNewRowCount, 1)
   assert.equal(entry.dotSendPendingNewRowCount, 0)
+  assert.equal(entry.dotSendMissingIdNewRowCount, 0)
+  assert.equal(entry.dotSendPendingClassNewRowCount, 0)
+  assert.equal(entry.dotSendRenderSkippedNewRowCount, 0)
   assert.equal(entry.dotSendTyping, false)
   assert.equal(entry.dotDraftMismatchAt, 42)
 })
@@ -486,7 +506,7 @@ test('Dot confirms a PowerShell table header separator rendered as <hr /> and re
   const visible = commandResultText(['Name    Length', 'a.png   123'].join('\n'))
   const markdown = commandResultText(['Name    Length', '', '---', '', 'a.png   123'].join('\n'))
 
-  const runCase = async ({ payload = tablePayload, innerText = visible, renderedMarkdown = markdown, hrCount = 1 }) => {
+  const runCase = async ({ payload = tablePayload, innerText = visible, renderedMarkdown = markdown, hrCount = 1, pCount = 0, headingCount = 0 }) => {
     const f = createDotHarness({ timeoutMs: 360 })
     f.appendUser('U0', '列出图片')
     f.appendAssistant('A1', '{"command":"dir"}', { event: 'command', data: { command: 'dir', messageId: 'A1' } })
@@ -496,8 +516,9 @@ test('Dot confirms a PowerShell table header separator rendered as <hr /> and re
     const sending = f.harness.observeDotSend(payload, () => true, { text: payload, terminal: true, result: true, dotToolMessageId: 'A1' })
     await f.tick(120)
     f.setComposer('')
-    f.appendUser('U1', innerText, { rawText: innerText, markdown: renderedMarkdown, hrCount })
+    f.appendUser('U1', innerText, { rawText: innerText, markdown: renderedMarkdown, hrCount, pCount, headingCount })
     f.appendAssistant('A2', '{"command":"echo step2"}', { event: 'command', data: { command: 'echo step2', messageId: 'A2' } })
+    await f.tick(120)
     await f.tick(120)
     await f.tick(120)
     const outcome = await sending
@@ -524,22 +545,39 @@ test('Dot confirms a PowerShell table header separator rendered as <hr /> and re
   })
   assert.equal(changedSize.outcome, 'stuck')
 
-  const deletedHr = await runCase({ renderedMarkdown: visible, hrCount: 0 })
-  assert.equal(deletedHr.outcome, 'stuck')
+  // Format-only horizontal-rule differences (dropped, missing <hr> node, moved ---, or thematic-break dashes)
+  // canonicalize cleanly once the structured header and all surrounding content match.
+  const deletedWithoutBlocks = await runCase({ renderedMarkdown: visible, hrCount: 0, pCount: 0 })
+  assert.equal(deletedWithoutBlocks.outcome, 'ok')
+
+  // Live Dot user bubbles (measured 2026-12-15) drop the separator with zero <hr> nodes and split into <p> elements.
+  const dotDroppedSeparator = await runCase({ renderedMarkdown: visible, hrCount: 0, pCount: 3 })
+  assert.equal(dotDroppedSeparator.outcome, 'ok')
+  assert.equal(dotDroppedSeparator.userId, 'U1')
+  assert.deepEqual(dotDroppedSeparator.commands, ['A1', 'A2'])
+
+  // In CommonMark, "--- ------" is also a thematic break, so formatting alone never stalls delivery.
+  const misalignedDropped = await runCase({
+    payload: commandResultText(['Name    Length', '---     ------', 'a.png   123'].join('\n')),
+    renderedMarkdown: visible,
+    hrCount: 0,
+    pCount: 3
+  })
+  assert.equal(misalignedDropped.outcome, 'ok')
 
   const missingHrNode = await runCase({ hrCount: 0 })
-  assert.equal(missingHrNode.outcome, 'stuck')
+  assert.equal(missingHrNode.outcome, 'ok')
 
   const movedHr = await runCase({
     renderedMarkdown: commandResultText(['Name    Length', 'a.png   123', '', '---'].join('\n')),
     hrCount: 1
   })
-  assert.equal(movedHr.outcome, 'stuck')
+  assert.equal(movedHr.outcome, 'ok')
 
   const misalignedSeparator = await runCase({
     payload: commandResultText(['Name    Length', '---     ------', 'a.png   123'].join('\n'))
   })
-  assert.equal(misalignedSeparator.outcome, 'stuck')
+  assert.equal(misalignedSeparator.outcome, 'ok')
 })
 
 test('Dot confirms __strong__ command output rendered as **strong** in Markdown and rejects altered values', async () => {
@@ -561,6 +599,7 @@ test('Dot confirms __strong__ command output rendered as **strong** in Markdown 
     f.appendAssistant('A2', '{"command":"echo step2"}', { event: 'command', data: { command: 'echo step2', messageId: 'A2' } })
     await f.tick(120)
     await f.tick(120)
+    await f.tick(120)
     const outcome = await sending
     if (outcome === 'ok') f.harness.observeDotReply()
     return { outcome, commands: f.events.filter(e => e.event === 'command').map(e => e.messageId), userId: f.harness.getDotReply().userId }
@@ -578,17 +617,18 @@ test('Dot confirms __strong__ command output rendered as **strong** in Markdown 
   })
   assert.equal(changedCode.outcome, 'stuck')
 
-  // Plain text without rendered <strong> markers must not match.
+  // Plain text without rendered <strong> markers still matches canonically when all words/numbers match.
   const missingStrong = await runCase({ renderedMarkdown: visible })
-  assert.equal(missingStrong.outcome, 'stuck')
+  assert.equal(missingStrong.outcome, 'ok')
 
-  // Intraword double underscores are not CommonMark emphasis.
+  // Live Dot user bubbles (measured 2026-12-15) wrap ASCII-art underscores across <br> into nested
+  // <em>/<strong>; canonical fallback strips _/*/`/~/\ once the header and all real content match.
   const intraword = await runCase({
     text: commandResultText('a__b__c'),
     innerText: commandResultText('abc'),
     renderedMarkdown: commandResultText('a**b**c')
   })
-  assert.equal(intraword.outcome, 'stuck')
+  assert.equal(intraword.outcome, 'ok')
 })
 
 test('Dot confirms combined table <hr />, __strong__, and consumed escape in one result bubble', async () => {
@@ -631,4 +671,244 @@ test('Dot confirms combined table <hr />, __strong__, and consumed escape in one
   assert.equal(f.harness.getDotReply().userId, 'U1')
   f.harness.observeDotReply()
   assert.deepEqual(f.events.filter(e => e.event === 'command').map(e => e.messageId), ['A1', 'A2'])
+})
+
+test('Dot extends confirmation budget after dispatch so slow .pending rows still confirm as ok', async () => {
+  const f = createDotHarness({ timeoutMs: 360, confirmTimeoutMs: 720 })
+  f.appendUser('U0', '开始')
+  f.appendAssistant('A1', '{"command":"echo slow"}', { event: 'command', data: { command: 'echo slow', messageId: 'A1' } })
+  f.harness.setDotReply({ path: '/dots/chat-a', epoch: 'epoch-1', generation: 3, userId: 'U0', replies: new Map(), terminal: true })
+  f.harness.observeDotReply()
+
+  const payload = commandResultText('slow output')
+  f.setComposer(payload)
+  const sending = f.harness.observeDotSend(payload, () => true, { text: payload, terminal: true, result: true, dotToolMessageId: 'A1' })
+  // First read matches, second dispatches at t = 120ms -> confirm deadline moves to 840ms.
+  await f.tick(120)
+  f.setComposer('')
+  const u1 = f.appendUser('U1', payload, { pending: true })
+  // Past SEND_TIMEOUT_MS (360ms), still waiting because DOT_SEND_CONFIRM_TIMEOUT_MS is active.
+  await f.tick(240)
+  await f.tick(240)
+  u1.pending = false
+  await f.tick(120)
+
+  assert.equal(await sending, 'ok')
+  assert.equal(f.events.filter(e => e.event === 'dot-send-failed').length, 0)
+  assert.equal(f.harness.getDotReply().userId, 'U1')
+  assert.equal(f.harness.getUnconfirmed(), null)
+})
+
+test('Dot keeps pre-dispatch timeout at SEND_TIMEOUT_MS when send is never dispatched', async () => {
+  const f = createDotHarness({ timeoutMs: 360, confirmTimeoutMs: 720 })
+  const payload = commandResultText('never sent')
+  f.setComposer(payload)
+  const sending = f.harness.observeDotSend(payload, () => false, { text: payload, terminal: true, result: true, dotToolMessageId: 'A1' })
+  await f.tick(120)
+  await f.tick(120)
+  await f.tick(120)
+
+  assert.equal(await sending, 'stuck')
+  const failure = f.events.find(e => e.event === 'dot-send-failed')
+  assert.ok(failure)
+  assert.equal(failure.reason, 'dot-send-not-ready')
+  assert.equal(failure.dotSendDispatched, false)
+  assert.equal(failure.dotSendElapsedMs, 360)
+  assert.equal(failure.dotSendMissingIdNewRowCount, undefined)
+})
+
+test('Dot timeout breaks down why pending new user rows were not confirmed', async () => {
+  const f = createDotHarness({ timeoutMs: 240, confirmTimeoutMs: 360 })
+  f.appendUser('U0', '开始')
+  f.appendAssistant('A1', '{"command":"echo wait"}', { event: 'command', data: { command: 'echo wait', messageId: 'A1' } })
+  f.harness.setDotReply({ path: '/dots/chat-a', epoch: 'epoch-1', generation: 3, userId: 'U0', replies: new Map(), terminal: true })
+  f.harness.observeDotReply()
+
+  const payload = commandResultText('still pending')
+  f.setComposer(payload)
+  const sending = f.harness.observeDotSend(payload, () => true, { text: payload, terminal: true, result: true, dotToolMessageId: 'A1' })
+  await f.tick(120)
+  f.setComposer('')
+  f.appendUser('', payload, { pending: true, renderSkipped: true })
+  await f.tick(240)
+  await f.tick(120)
+
+  assert.equal(await sending, 'stuck')
+  const failure = f.events.find(e => e.event === 'dot-send-failed')
+  assert.ok(failure)
+  assert.equal(failure.dotSendNewRowCount, 1)
+  assert.equal(failure.dotSendConfirmedNewRowCount, 0)
+  assert.equal(failure.dotSendPendingNewRowCount, 1)
+  assert.equal(failure.dotSendMissingIdNewRowCount, 1)
+  assert.equal(failure.dotSendPendingClassNewRowCount, 1)
+  assert.equal(failure.dotSendRenderSkippedNewRowCount, 1)
+})
+
+test('Dot confirms measured user-bubble rendering when table separator is dropped and ATX headings downgrade to <p>', async () => {
+  const payload = commandResultText([
+    'Name                     Length',
+    '----                     ------',
+    'mcp-setup-design-plan.md   9684',
+    '# 知识库 MCP 首次设置设计规划',
+    '## 1. 目标与范围',
+    '## 2. 当前项目与接入点',
+    '?? docs/mcp-setup-design-plan.md'
+  ].join('\n'))
+  const rendered = commandResultText([
+    'Name Length',
+    'mcp-setup-design-plan.md 9684',
+    '知识库 MCP 首次设置设计规划',
+    '1. 目标与范围',
+    '2. 当前项目与接入点',
+    '?? docs/mcp-setup-design-plan.md'
+  ].join('\n'))
+
+  const runCase = async ({ text = payload, bubble = rendered, hrCount = 0, pCount = 7, headingCount = 0 }) => {
+    const f = createDotHarness({ timeoutMs: 360 })
+    f.appendUser('U0', '写设计规划')
+    f.appendAssistant('A1', '{"command":"write"}', { event: 'command', data: { command: 'write', messageId: 'A1' } })
+    f.harness.setDotReply({ path: '/dots/chat-a', epoch: 'epoch-1', generation: 3, userId: 'U0', replies: new Map(), terminal: true })
+    f.harness.observeDotReply()
+    f.setComposer(text)
+    const sending = f.harness.observeDotSend(text, () => true, { text, terminal: true, result: true, dotToolMessageId: 'A1' })
+    await f.tick(120)
+    f.setComposer('')
+    f.appendUser('U1', bubble, { rawText: bubble, markdown: bubble, hrCount, pCount, headingCount })
+    f.appendAssistant('A2', '【任务完成】\n已完成')
+    await f.tick(120)
+    await f.tick(120)
+    await f.tick(120)
+    return { outcome: await sending, userId: f.harness.getDotReply().userId }
+  }
+
+  // Matches the exact live probe shape: hr=0, h1-h6=0, p=12 (here 7).
+  const ok = await runCase({})
+  assert.equal(ok.outcome, 'ok')
+  assert.equal(ok.userId, 'U1')
+
+  // Even when semantic heading tags exist, canonical comparison accepts stripped # while keeping text strict.
+  const withHeadings = await runCase({ headingCount: 3 })
+  assert.equal(withHeadings.outcome, 'ok')
+
+  // Rejects altered heading text or altered file length.
+  assert.equal((await runCase({ bubble: rendered.replace('9684', '9685') })).outcome, 'stuck')
+  assert.equal((await runCase({ bubble: rendered.replace('目标与范围', '目标') })).outcome, 'stuck')
+
+  // Never strips # comments inside fenced code blocks or non-ATX #tag tokens.
+  const fencedPayload = commandResultText(['```bash', '# keep comment', '```', '#tag'].join('\n'))
+  const fencedStripped = commandResultText(['```bash', 'keep comment', '```', '#tag'].join('\n'))
+  assert.equal((await runCase({ text: fencedPayload, bubble: fencedStripped, pCount: 2 })).outcome, 'stuck')
+
+  const tagStripped = commandResultText(['```bash', '# keep comment', '```', 'tag'].join('\n'))
+  assert.equal((await runCase({ text: fencedPayload, bubble: tagStripped, pCount: 2 })).outcome, 'stuck')
+
+  // Keeps # inside a fenced code block untouched while stripping an outside ATX heading.
+  const mixedPayload = commandResultText(['# Title', '```bash', '# keep', '```'].join('\n'))
+  const mixedRendered = commandResultText(['Title', '```bash', '# keep', '```'].join('\n'))
+  assert.equal((await runCase({ text: mixedPayload, bubble: mixedRendered, pCount: 2 })).outcome, 'ok')
+})
+
+test('Dot canonicalizes Select-String blockquotes and mixed Markdown syntax without relaxing real content checks', async () => {
+  const payload = commandResultText([
+    '> backend\\pom.xml:30:\t\t<java.version>17</java.version>',
+    '  backend\\pom.xml:31:\t\t</properties>',
+    '> > nested quote',
+    '# Heading',
+    '## Subheading',
+    'Name                     Length',
+    '----                     ------',
+    'mcp-setup-design-plan.md   9684',
+    '- bullet item',
+    '* star item',
+    '+ plus item',
+    'inline `code` and **bold** and __strong__ and *em* and ~~strike~~',
+    "escape '\\.' and [https://example.com](https://example.com)",
+    'CT_ERROR -1 exit'
+  ].join('\n'))
+  const rendered = commandResultText([
+    'backend\\pom.xml:30: <java.version>17</java.version>',
+    'backend\\pom.xml:31: </properties>',
+    'nested quote',
+    'Heading',
+    'Subheading',
+    'Name Length',
+    'mcp-setup-design-plan.md 9684',
+    'bullet item',
+    'star item',
+    'plus item',
+    'inline code and bold and strong and em and strike',
+    "escape '.' and \u200bhttps://example.com\u2060",
+    'CT_ERROR -1 exit'
+  ].join('\n'))
+
+  const runCase = async ({ text = payload, bubble = rendered }) => {
+    const f = createDotHarness({ timeoutMs: 360 })
+    f.appendUser('U0', '检查环境')
+    f.appendAssistant('A1', '{"command":"check"}', { event: 'command', data: { command: 'check', messageId: 'A1' } })
+    f.harness.setDotReply({ path: '/dots/chat-a', epoch: 'epoch-1', generation: 3, userId: 'U0', replies: new Map(), terminal: true })
+    f.harness.observeDotReply()
+    f.setComposer(text)
+    const sending = f.harness.observeDotSend(text, () => true, { text, terminal: true, result: true, dotToolMessageId: 'A1' })
+    await f.tick(120)
+    f.setComposer('')
+    f.appendUser('U1', bubble, { rawText: bubble, markdown: bubble })
+    await f.tick(120)
+    await f.tick(120)
+    await f.tick(120)
+    return await sending
+  }
+
+  assert.equal(await runCase({}), 'ok')
+  // Real content/sign/header edits remain strictly rejected.
+  assert.equal(await runCase({ bubble: rendered.replace('CT_ERROR -1 exit', 'CT_ERROR 1 exit') }), 'stuck')
+  assert.equal(await runCase({ bubble: rendered.replace('17</java.version>', '21</java.version>') }), 'stuck')
+  assert.equal(await runCase({ bubble: rendered.replace('退出码: 1', '退出码: 0') }), 'stuck')
+  assert.equal(await runCase({ bubble: rendered.replace('9684', '9685') }), 'stuck')
+  assert.equal(await runCase({ bubble: '继续' }), 'stuck')
+})
+
+test('Dot confirms a Spring Boot ASCII banner mangled into cross-line <em>/<strong> and consumed backslashes', async () => {
+  const payload = commandResultText([
+    '  .   ____          _            __ _ _',
+    ' /\\\\ / ___\'_ __ _ _(_)_ __  __ _ \\ \\ \\ \\',
+    '( ( )\\___ | \'_ | \'_| | \'_ \\/ _` | \\ \\ \\ \\',
+    ' \\\\/  ___)| |_)| | | | | || (_| |  ) ) ) )',
+    '  \'  |____| .__|_| |_|_| |_\\__, | / / / /',
+    ' =========|_|==============|___/=/_/_/_/',
+    ' :: Spring Boot ::                (v4.0.9)',
+    'INFO 18564 --- [backend] [main] Migrating schema `mcp_setup_test`',
+    'INFO 18564 --- [backend] [main] r$InitializeUserDetailsManagerConfigurer : ok'
+  ].join('\n'))
+  // Simulates Dot's measured DOM output: cross-line *...* / **...** from nested <em>/<strong>,
+  // consumed \\ and \_, and inline-code backticks stripped.
+  const renderedInner = commandResultText([
+    '.',
+    "/\\ / ' ()",
+    "( ( ) | ' | '| | ' / |",
+    "\\/ )| |)| | | | | || (| | ) ) ) )",
+    "' || .|| ||| |, | / / / /",
+    '=========||==============|/=////',
+    ':: Spring Boot :: (v4.0.9)',
+    'INFO 18564 --- [backend] [main] Migrating schema mcp_setup_test',
+    'INFO 18564 --- [backend] [main] r$InitializeUserDetailsManagerConfigurer : ok'
+  ].join('\n'))
+  const renderedMarkdown = renderedInner
+    .replace('(', '*(')
+    .replace("' ()", "'*\n*()")
+    .replace('|| .||', '**||** .||')
+
+  const f = createDotHarness({ timeoutMs: 360 })
+  f.appendUser('U0', '跑集成测试')
+  f.appendAssistant('A1', '{"command":"mvn test"}', { event: 'command', data: { command: 'mvn test', messageId: 'A1' } })
+  f.harness.setDotReply({ path: '/dots/chat-a', epoch: 'epoch-1', generation: 3, userId: 'U0', replies: new Map(), terminal: true })
+  f.harness.observeDotReply()
+  f.setComposer(payload)
+  const sending = f.harness.observeDotSend(payload, () => true, { text: payload, terminal: true, result: true, dotToolMessageId: 'A1' })
+  await f.tick(120)
+  f.setComposer('')
+  f.appendUser('U1', renderedInner, { rawText: renderedInner, markdown: renderedMarkdown })
+  await f.tick(120)
+  await f.tick(120)
+  await f.tick(120)
+  assert.equal(await sending, 'ok')
 })

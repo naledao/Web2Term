@@ -531,6 +531,7 @@ export const CHATGPT_DOT_THREAD = /^\/dots\/(?!home(?:\/|$))([^/\\?#\s]+)\/?$/.s
 
 const dotThreadPath = new RegExp(CHATGPT_DOT_THREAD)
 const dotSurfacePath = new RegExp(CHATGPT_DOT_SURFACE)
+const DOT_VIRTUAL_SUFFIX_RE = /:w([0-9a-f]{12})$/
 
 export function isChatgptDotUrl(url: string): boolean {
   try {
@@ -552,8 +553,16 @@ export function chatgptDotConversationIdFromPath(pathname: string): string | nul
 
 export function chatgptDotConversationPath(id: string): string | null {
   if (!id.startsWith('dot:')) return null
-  const pathname = `/dots/${id.slice(4)}`
-  return chatgptDotConversationIdFromPath(pathname) === id ? pathname : null
+  const base = id.replace(DOT_VIRTUAL_SUFFIX_RE, '')
+  const pathname = `/dots/${base.slice(4)}`
+  return chatgptDotConversationIdFromPath(pathname) === base ? pathname : null
+}
+
+/** Build a software-scoped Dot conversation ID that still maps back to the single Dot URL. */
+export function createDotVirtualConversationId(baseId: string, token: string): string | null {
+  const pathname = chatgptDotConversationPath(baseId)
+  if (!pathname || !/^[0-9a-f]{12}$/.test(token)) return null
+  return `${baseId.replace(DOT_VIRTUAL_SUFFIX_RE, '')}:w${token}`
 }
 
 /**
@@ -1724,6 +1733,9 @@ export interface InterceptorPageEvent {
   dotSendNewRowCount?: number
   dotSendConfirmedNewRowCount?: number
   dotSendPendingNewRowCount?: number
+  dotSendMissingIdNewRowCount?: number
+  dotSendPendingClassNewRowCount?: number
+  dotSendRenderSkippedNewRowCount?: number
   dotSendTyping?: boolean
   attachmentRootFound?: boolean
   attachmentCards?: number

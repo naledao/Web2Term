@@ -129,6 +129,8 @@
    * was rewritten for.
    */
   const SEND_TIMEOUT_MS = 10_000
+  // Match page-files.ts: ChatGPT Dot has taken >10s to confirm a submitted user row.
+  const DOT_SEND_CONFIRM_TIMEOUT_MS = 20_000
 
   /*
    * How the "did the submit actually happen?" question is answered.
@@ -4749,12 +4751,12 @@
     return !prevLine.slice(covered).trim()
   }
 
-  function dotNormalizeTableSeparators(text) {
+  function dotNormalizeTableSeparators(text, drop = false) {
     const lines = String(text || '').split('\n')
     let replaced = 0
     for (let i = 1; i < lines.length; i++) {
-      if (lines[i] !== '---' && dotIsTableSeparatorForHeader(lines[i - 1], lines[i])) {
-        lines[i] = '---'
+      if ((drop || lines[i] !== '---') && dotIsTableSeparatorForHeader(lines[i - 1], lines[i])) {
+        lines[i] = drop ? '' : '---'
         replaced++
       }
     }
@@ -4765,18 +4767,103 @@
     return String(text || '').replace(/(^|[^A-Za-z0-9_])__([^\s_](?:[^\n]*?[^\s_])?)__(?=$|[^A-Za-z0-9_])/g, '$1**$2**')
   }
 
-  function dotRenderedMarkdownCandidates(body, payload) {
-    const candidates = []
-    const hrCount = typeof body?.querySelectorAll === 'function' ? body.querySelectorAll('hr').length : 0
-    const hrNormalized = hrCount > 0 ? dotNormalizeTableSeparators(payload) : null
-    if (hrNormalized && hrNormalized.replaced > 0 && hrCount >= hrNormalized.replaced) {
-      candidates.push(hrNormalized.text)
-      const both = dotNormalizeStrongMarkdown(hrNormalized.text)
-      if (both !== hrNormalized.text) candidates.push(both)
+  function dotNormalizeAtxHeadings(text) {
+    const lines = String(text || '').split('\n')
+    let fence = ''
+    let changed = false
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i]
+      const fenceMatch = /^[ ]{0,3}(`{3,}|~{3,})/.exec(line)
+      if (fenceMatch) {
+        const marker = fenceMatch[1]
+        const rest = line.slice(fenceMatch[0].length)
+        if (!fence && (marker[0] !== '`' || !rest.includes('`'))) fence = marker
+        else if (fence && marker[0] === fence[0] && marker.length >= fence.length && !rest.trim()) fence = ''
+        continue
+      }
+      if (fence) continue
+      const stripped = line.replace(/^[ ]{0,3}#{1,6}[ \t]+/, '')
+      if (stripped !== line) {
+        lines[i] = stripped
+        changed = true
+      }
     }
-    const strong = dotNormalizeStrongMarkdown(payload)
-    if (strong !== payload) candidates.push(strong)
-    return candidates
+    return changed ? lines.join('\n') : text
+  }
+
+  function dotRenderedMarkdownCandidates(body, payload) {
+    const candidates = new Set()
+    const add = value => {
+      if (value !== payload) candidates.add(value)
+    }
+    const queryCount = selector => typeof body?.querySelectorAll === 'function' ? body.querySelectorAll(selector).length : 0
+    const hrCount = queryCount('hr')
+    const pCount = queryCount('p')
+    const headingCount = queryCount('h1, h2, h3, h4, h5, h6')
+    const allowStrippedHeadings = pCount > 0 && headingCount === 0
+    const bases = [payload]
+    if (hrCount > 0) {
+      const hrNormalized = dotNormalizeTableSeparators(payload)
+      if (hrNormalized.replaced > 0 && hrCount >= hrNormalized.replaced) bases.push(hrNormalized.text)
+    } else {
+      // Measured in live Dot user bubbles (2026-12-15): aligned PowerShell separators are
+      // dropped with zero <hr> nodes, splitting the header and rows into separate <p> elements.
+      const dropped = dotNormalizeTableSeparators(payload, true)
+      if (dropped.replaced > 0 && pCount > dropped.replaced) bases.push(dropped.text)
+    }
+    for (const base of bases) {
+      add(base)
+      add(dotNormalizeStrongMarkdown(base))
+      if (allowStrippedHeadings) {
+        // Measured in live Dot user bubbles (2026-12-15): ATX headings downgrade to plain <p>
+        // elements with the leading # prefix stripped and zero h1-h6 nodes.
+        const noHeadings = dotNormalizeAtxHeadings(base)
+        add(noHeadings)
+        if (noHeadings !== base) add(dotNormalizeStrongMarkdown(noHeadings))
+      }
+    }
+    return [...candidates]
+  }
+
+  function dotCanonicalResultText(text) {
+    const rawLines = String(text || '')
+      .replace(/[\u200b\u2060\ufeff]/g, '')
+      .replace(/\u00a0/g, ' ')
+      .replace(/\r\n?/g, '\n')
+      .split('\n')
+    const out = []
+    let fence = ''
+    for (let i = 0; i < rawLines.length; i++) {
+      let line = rawLines[i]
+      const fenceMatch = /^[ ]{0,3}(`{3,}|~{3,})/.exec(line)
+      if (fenceMatch) {
+        const marker = fenceMatch[1]
+        const rest = line.slice(fenceMatch[0].length)
+        if (!fence && (marker[0] !== '`' || !rest.includes('`'))) { fence = marker; continue }
+        if (fence && marker[0] === fence[0] && marker.length >= fence.length && !rest.trim()) { fence = ''; continue }
+      }
+      if (!fence) {
+        if (i > 0 && dotIsTableSeparatorForHeader(rawLines[i - 1], line)) continue
+        if (/^[ ]{0,3}(?:([-*_])(?:[ \t]*\1){2,})[ \t]*$/.test(line)) continue
+        let prev
+        do {
+          prev = line
+          // Only strip block prefixes with trailing marker whitespace; negative numbers like "-1" stay intact.
+          line = line
+            .replace(/^[ ]{0,3}>[ \t]?/, '')
+            .replace(/^[ ]{0,3}#{1,6}[ \t]+/, '')
+            .replace(/^[ ]{0,3}[-*+][ \t]+/, '')
+        } while (line !== prev)
+        if (/^[ ]{0,3}(?:([-*_])(?:[ \t]*\1){2,})[ \t]*$/.test(line)) continue
+      }
+      line = line.replace(/\[([^\[\]\n]+)\]\((https?:\/\/[^\s()<>]+)\)/g, '$1')
+      // Measured in live Dot user bubbles (2026-12-15): ASCII art such as Spring Boot banners
+      // produces cross-line <em>/<strong> (wrapping <br>), consumed backslashes, and stray backticks.
+      // Only reached after dotResultHeaderMatches passes; digits, letters, signs (-1), and tags stay strict.
+      line = line.replace(/[_*`~\\]+/g, '')
+      out.push(line)
+    }
+    return collapse(out.join('\n'))
   }
 
   function dotSendRowMatches(node, payload, send, computerReceipt, formatted) {
@@ -4797,7 +4884,18 @@
     if (collapse(markdown) === expected) return true
     if (!formatted) return false
     if (dotResultTextMismatchAt(markdown, payload, true) === -1) return true
-    return dotRenderedMarkdownCandidates(body, payload).some(candidate => dotResultTextMismatchAt(markdown, candidate, true) === -1)
+    if (dotRenderedMarkdownCandidates(body, payload).some(candidate => dotResultTextMismatchAt(markdown, candidate, true) === -1)) return true
+    // Dot's user bubble passes raw tool output through a lossy Markdown renderer (dropping separators,
+    // stripping #, >, bullets, backticks, emphasis, escapes). Once the structured result header matches,
+    // compare canonicalized text so formatting changes never stall delivery while content edits still fail.
+    if (!computerReceipt && dotResultHeaderMatches(node, payload, send)) {
+      const stripInjected = value => send?.injection?.prefix && String(value || '').includes(USER_TEXT_SENTINEL) ? userTextOf(value) : value
+      const expectedCanonical = dotCanonicalResultText(stripInjected(payload))
+      if (expectedCanonical && [markdown, body.innerText, body.textContent].some(value => dotCanonicalResultText(stripInjected(value)) === expectedCanonical)) {
+        return true
+      }
+    }
+    return false
   }
 
   function dotResultHeaderMatches(node, payload, send) {
@@ -4809,7 +4907,9 @@
     const isCommandHeader = ['【上一条命令执行结果】', '【历史指令重新执行结果】'].includes(lines[0]) &&
       lines.length >= 4 && lines[1].startsWith('结果: ') && lines[2].startsWith('退出码: ') && lines[3].startsWith('目录: ')
     const isFileHeader = lines[0] === '【read_files 结果】' && lines.length >= 2
-    if (!isCommandHeader && !isFileHeader) return false
+    const isBackgroundHeader = lines[0] === '【后台任务执行结果】' &&
+      lines.length >= 3 && lines[1].startsWith('退出码: ') && lines[2].startsWith('日志: ')
+    if (!isCommandHeader && !isFileHeader && !isBackgroundHeader) return false
     const renderings = [collapse(body.innerText), collapse(body.textContent)]
     if (renderings.some(value => dotResultTextMismatchAt(value, header, true, true) === -1)) return true
     const markdown = collapse(readReplyMarkdown(body, true))
@@ -4866,7 +4966,7 @@
     let dispatched = !dispatch, cleared = false
     let matchingComposer = null
     let blockReason = 'dot-send-unconfirmed'
-    const deadline = startedAt + SEND_TIMEOUT_MS
+    let deadline = startedAt + (dispatched ? DOT_SEND_CONFIRM_TIMEOUT_MS : SEND_TIMEOUT_MS)
     try {
       while (Date.now() < deadline) {
         if (operation.cancelled || !dotDocumentCurrent(operation) || (send?.resultToken !== undefined && send.resultToken !== computerResultToken)) {
@@ -4890,7 +4990,10 @@
             matchingComposer = null
             blockReason = composer ? 'dot-draft-mismatch' : 'dot-editor-unavailable'
           } else {
-            if (composer === matchingComposer) dispatched = dispatch(composer)
+            if (composer === matchingComposer) {
+              dispatched = dispatch(composer)
+              if (dispatched) deadline = Math.max(deadline, Date.now() + DOT_SEND_CONFIRM_TIMEOUT_MS)
+            }
             matchingComposer = composer
             blockReason = dispatched ? 'dot-send-unconfirmed' : 'dot-send-not-ready'
           }
@@ -4911,6 +5014,11 @@
       const newRows = userRows.filter(node => !baseline.has(messageIdOf(node)))
       const confirmedNewRows = newRows.filter(dotUserRowConfirmed)
       const pendingNewRows = newRows.filter(node => !dotUserRowConfirmed(node))
+      const pendingBreakdown = pendingNewRows.length > 0 ? {
+        dotSendMissingIdNewRowCount: pendingNewRows.filter(node => !messageIdOf(node)).length,
+        dotSendPendingClassNewRowCount: pendingNewRows.filter(node => node.matches?.('.pending') === true).length,
+        dotSendRenderSkippedNewRowCount: pendingNewRows.filter(node => node.matches?.('[data-message-render-skipped]') === true).length
+      } : null
       let mismatchAt
       if (formatted && blockReason === 'dot-draft-mismatch') {
         mismatchAt = dotResultTextMismatchAt(draft, payload)
@@ -4935,6 +5043,7 @@
         dotSendBaselineCount: baseline.size, dotSendUserRowCount: userRows.length,
         dotSendNewRowCount: newRows.length, dotSendConfirmedNewRowCount: confirmedNewRows.length,
         dotSendPendingNewRowCount: pendingNewRows.length, dotSendTyping: dotTyping(),
+        ...(pendingBreakdown ?? {}),
         ...(mismatchAt !== undefined ? { dotDraftMismatchAt: mismatchAt } : {})
       })
       return 'stuck'

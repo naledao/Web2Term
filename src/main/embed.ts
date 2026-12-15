@@ -439,6 +439,7 @@ interface ScrapeResult {
 
 /** Callbacks the embed raises towards the main process. */
 export interface EmbedHandlers {
+  resolveDotConversationId?(baseId: string): string
   contextTurnId?(conversationId: string | null): string | undefined
   onContextUsage?(entry: ContextUsageEntry): void
   trackUserNavigation?: boolean
@@ -2922,7 +2923,7 @@ export class ChatGptEmbed {
   /** The conversation on this path: the site's own id, else the temporary chat shown on it. */
   conversationIdAtPath(pathname: string): string | null {
     const id = this.platform.conversationIdFromPath(pathname)
-    if (id) return id
+    if (id) return id.startsWith('dot:') ? (this.handlers.resolveDotConversationId?.(id) ?? id) : id
     const ephemeral = this.platform.ephemeralChat
     return ephemeral && new RegExp(ephemeral.pathPattern).test(pathname) ? this.ephemeralConversationId : null
   }
@@ -2989,6 +2990,15 @@ export class ChatGptEmbed {
     if (id === this.ephemeralConversationId) return
     this.ephemeralConversationId = id
     console.info(`[embed:${this.platform.id}] temporary chat ${id ? 'identified as ' + id : 'cleared'}`)
+    this.publishState()
+    this.captureCurrentConversation()
+  }
+
+  /** Announce a new software-level Dot conversation without leaving the current Dot page. */
+  publishDotConversationChange(): void {
+    if (!this.isDotPage()) return
+    this.invalidateComputerDocument()
+    this.lastCaptured = ''
     this.publishState()
     this.captureCurrentConversation()
   }

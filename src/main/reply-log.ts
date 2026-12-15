@@ -82,7 +82,8 @@ export function replyDiagnosticMetadata(
     'lastVisibleReplyCodeBlockCount', 'visibleAnswerMarkerCount', 'visibleAnswerTextLength',
     'visibleAnswerCodeBlockCount', 'visibleCodeBlockCount', 'lastScanAgeMs', 'lastMutationAgeMs', 'attempt', 'parseErrorOffset', 'parseFailureToken',
     'nativeEditWaitMs', 'composerTextLength', 'dotDraftMismatchAt', 'dotSendElapsedMs', 'dotSendBaselineCount',
-    'dotSendUserRowCount', 'dotSendNewRowCount', 'dotSendConfirmedNewRowCount', 'dotSendPendingNewRowCount'
+    'dotSendUserRowCount', 'dotSendNewRowCount', 'dotSendConfirmedNewRowCount', 'dotSendPendingNewRowCount',
+    'dotSendMissingIdNewRowCount', 'dotSendPendingClassNewRowCount', 'dotSendRenderSkippedNewRowCount'
   ] as const) {
     const value = payload[key]
     if (Number.isSafeInteger(value) && Number(value) >= 0) details[key] = Number(value)
