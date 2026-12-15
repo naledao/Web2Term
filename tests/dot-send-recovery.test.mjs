@@ -62,7 +62,7 @@ function loadTs(relativeUrl, mocks = {}) {
   return module.exports
 }
 
-function createDotHarness({ path = '/dots/chat-a', generation = 3, epoch = 'epoch-1', timeoutMs = 10_000 } = {}) {
+function createDotHarness({ path = '/dots/chat-a', generation = 3, epoch = 'epoch-1', timeoutMs = 10_000, confirmTimeoutMs = timeoutMs } = {}) {
   let now = 1000
   let typing = false
   let replacing = false
@@ -105,6 +105,7 @@ function createDotHarness({ path = '/dots/chat-a', generation = 3, epoch = 'epoc
     PAGE: { focus: { userTurnSelector: '.self' } },
     USER_TEXT_SENTINEL: '\u2063\u2063',
     SEND_TIMEOUT_MS: timeoutMs,
+    DOT_SEND_CONFIRM_TIMEOUT_MS: confirmTimeoutMs,
     SEND_CONFIRM_POLL_MS: 120,
     REPLY_SETTLE_MS: 800,
     location: { pathname: path },
@@ -127,7 +128,7 @@ function createDotHarness({ path = '/dots/chat-a', generation = 3, epoch = 'epoc
     dotDocumentCurrent: operation => !!operation && operation.path === context.location.pathname &&
       operation.epoch === context.computerPageEpoch && operation.generation === state.taskPromptGeneration,
     dotUserRows: () => rows.filter(row => row.matches('.self')),
-    dotUserRowConfirmed: row => !!row?.id && !row.pending,
+    dotUserRowConfirmed: row => !!row?.id && !row.pending && !row.renderSkipped,
     dotTyping: () => typing,
     dotReplacingActivity: () => replacing,
     isVisibleElement: () => true,
@@ -173,7 +174,7 @@ function createDotHarness({ path = '/dots/chat-a', generation = 3, epoch = 'epoc
     setComposer(text) { composer.text = text },
     setTyping(value) { typing = value },
     setReplacing(value) { replacing = value },
-    appendUser(id, renderedText, { pending = false, rawText = renderedText, markdown = renderedText, hrCount = 0 } = {}) {
+    appendUser(id, renderedText, { pending = false, renderSkipped = false, rawText = renderedText, markdown = renderedText, hrCount = 0 } = {}) {
       const body = {
         innerText: renderedText,
         textContent: rawText,
@@ -183,7 +184,10 @@ function createDotHarness({ path = '/dots/chat-a', generation = 3, epoch = 'epoc
       const row = {
         id,
         pending,
-        matches: selector => selector === '.self',
+        renderSkipped,
+        matches: selector => selector.split(',').map(part => part.trim()).some(part =>
+          part === '.self' || (part === '.pending' && row.pending) ||
+          (part === '[data-message-render-skipped]' && row.renderSkipped)),
         querySelector: selector => selector === '.message-text' ? body : null
       }
       rows.push(row)
@@ -278,6 +282,7 @@ test('Dot timeout records safe diagnostics, pauses waiting, and recovers late U1
   f.setComposer('')
   await f.tick(120)
   await f.tick(120)
+  await f.tick(120)
 
   assert.equal(await sending, 'stuck')
   const failure = f.events.find(e => e.event === 'dot-send-failed')
@@ -330,6 +335,7 @@ test('Dot recovery matches header when Markdown alters output body, and rejects 
   f.appendUser('U1', commandResultText('bold and output'))
   await f.tick(120)
   await f.tick(120)
+  await f.tick(120)
   assert.equal(await sending, 'stuck')
 
   const failure = f.events.find(e => e.event === 'dot-send-failed')
@@ -369,6 +375,7 @@ test('Dot recovery rejects a lone unrelated manual message', async () => {
   await f.tick(120)
   f.setComposer('')
   await f.tick(120)
+  await f.tick(120)
   assert.equal(await sending, 'stuck')
 
   f.appendUser('U1', '继续')
@@ -395,6 +402,9 @@ test('replyDiagnosticMetadata whitelists new dot-send-failed diagnostic fields',
     dotSendNewRowCount: 1,
     dotSendConfirmedNewRowCount: 1,
     dotSendPendingNewRowCount: 0,
+    dotSendMissingIdNewRowCount: 0,
+    dotSendPendingClassNewRowCount: 0,
+    dotSendRenderSkippedNewRowCount: 0,
     dotSendTyping: false
   }, { viewId: 1, conversationId: 'dot-chat-1', mainPendingQuestion: false })
   assert.equal(entry.dotSendDispatched, true)
@@ -405,6 +415,9 @@ test('replyDiagnosticMetadata whitelists new dot-send-failed diagnostic fields',
   assert.equal(entry.dotSendNewRowCount, 1)
   assert.equal(entry.dotSendConfirmedNewRowCount, 1)
   assert.equal(entry.dotSendPendingNewRowCount, 0)
+  assert.equal(entry.dotSendMissingIdNewRowCount, 0)
+  assert.equal(entry.dotSendPendingClassNewRowCount, 0)
+  assert.equal(entry.dotSendRenderSkippedNewRowCount, 0)
   assert.equal(entry.dotSendTyping, false)
   assert.equal(entry.dotDraftMismatchAt, 42)
 })
@@ -500,6 +513,7 @@ test('Dot confirms a PowerShell table header separator rendered as <hr /> and re
     f.appendAssistant('A2', '{"command":"echo step2"}', { event: 'command', data: { command: 'echo step2', messageId: 'A2' } })
     await f.tick(120)
     await f.tick(120)
+    await f.tick(120)
     const outcome = await sending
     if (outcome === 'ok') f.harness.observeDotReply()
     return { outcome, commands: f.events.filter(e => e.event === 'command').map(e => e.messageId), userId: f.harness.getDotReply().userId }
@@ -559,6 +573,7 @@ test('Dot confirms __strong__ command output rendered as **strong** in Markdown 
     f.setComposer('')
     f.appendUser('U1', innerText, { rawText: innerText, markdown: renderedMarkdown })
     f.appendAssistant('A2', '{"command":"echo step2"}', { event: 'command', data: { command: 'echo step2', messageId: 'A2' } })
+    await f.tick(120)
     await f.tick(120)
     await f.tick(120)
     const outcome = await sending
@@ -631,4 +646,75 @@ test('Dot confirms combined table <hr />, __strong__, and consumed escape in one
   assert.equal(f.harness.getDotReply().userId, 'U1')
   f.harness.observeDotReply()
   assert.deepEqual(f.events.filter(e => e.event === 'command').map(e => e.messageId), ['A1', 'A2'])
+})
+
+test('Dot extends confirmation budget after dispatch so slow .pending rows still confirm as ok', async () => {
+  const f = createDotHarness({ timeoutMs: 360, confirmTimeoutMs: 720 })
+  f.appendUser('U0', '开始')
+  f.appendAssistant('A1', '{"command":"echo slow"}', { event: 'command', data: { command: 'echo slow', messageId: 'A1' } })
+  f.harness.setDotReply({ path: '/dots/chat-a', epoch: 'epoch-1', generation: 3, userId: 'U0', replies: new Map(), terminal: true })
+  f.harness.observeDotReply()
+
+  const payload = commandResultText('slow output')
+  f.setComposer(payload)
+  const sending = f.harness.observeDotSend(payload, () => true, { text: payload, terminal: true, result: true, dotToolMessageId: 'A1' })
+  // First read matches, second dispatches at t = 120ms -> confirm deadline moves to 840ms.
+  await f.tick(120)
+  f.setComposer('')
+  const u1 = f.appendUser('U1', payload, { pending: true })
+  // Past SEND_TIMEOUT_MS (360ms), still waiting because DOT_SEND_CONFIRM_TIMEOUT_MS is active.
+  await f.tick(240)
+  await f.tick(240)
+  u1.pending = false
+  await f.tick(120)
+
+  assert.equal(await sending, 'ok')
+  assert.equal(f.events.filter(e => e.event === 'dot-send-failed').length, 0)
+  assert.equal(f.harness.getDotReply().userId, 'U1')
+  assert.equal(f.harness.getUnconfirmed(), null)
+})
+
+test('Dot keeps pre-dispatch timeout at SEND_TIMEOUT_MS when send is never dispatched', async () => {
+  const f = createDotHarness({ timeoutMs: 360, confirmTimeoutMs: 720 })
+  const payload = commandResultText('never sent')
+  f.setComposer(payload)
+  const sending = f.harness.observeDotSend(payload, () => false, { text: payload, terminal: true, result: true, dotToolMessageId: 'A1' })
+  await f.tick(120)
+  await f.tick(120)
+  await f.tick(120)
+
+  assert.equal(await sending, 'stuck')
+  const failure = f.events.find(e => e.event === 'dot-send-failed')
+  assert.ok(failure)
+  assert.equal(failure.reason, 'dot-send-not-ready')
+  assert.equal(failure.dotSendDispatched, false)
+  assert.equal(failure.dotSendElapsedMs, 360)
+  assert.equal(failure.dotSendMissingIdNewRowCount, undefined)
+})
+
+test('Dot timeout breaks down why pending new user rows were not confirmed', async () => {
+  const f = createDotHarness({ timeoutMs: 240, confirmTimeoutMs: 360 })
+  f.appendUser('U0', '开始')
+  f.appendAssistant('A1', '{"command":"echo wait"}', { event: 'command', data: { command: 'echo wait', messageId: 'A1' } })
+  f.harness.setDotReply({ path: '/dots/chat-a', epoch: 'epoch-1', generation: 3, userId: 'U0', replies: new Map(), terminal: true })
+  f.harness.observeDotReply()
+
+  const payload = commandResultText('still pending')
+  f.setComposer(payload)
+  const sending = f.harness.observeDotSend(payload, () => true, { text: payload, terminal: true, result: true, dotToolMessageId: 'A1' })
+  await f.tick(120)
+  f.setComposer('')
+  f.appendUser('', payload, { pending: true, renderSkipped: true })
+  await f.tick(240)
+  await f.tick(120)
+
+  assert.equal(await sending, 'stuck')
+  const failure = f.events.find(e => e.event === 'dot-send-failed')
+  assert.ok(failure)
+  assert.equal(failure.dotSendNewRowCount, 1)
+  assert.equal(failure.dotSendConfirmedNewRowCount, 0)
+  assert.equal(failure.dotSendPendingNewRowCount, 1)
+  assert.equal(failure.dotSendMissingIdNewRowCount, 1)
+  assert.equal(failure.dotSendPendingClassNewRowCount, 1)
+  assert.equal(failure.dotSendRenderSkippedNewRowCount, 1)
 })

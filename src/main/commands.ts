@@ -1405,8 +1405,8 @@ export class CommandRunner {
       this.appendLine({
         kind: 'error',
         text: record.taskContext
-          ? '结果提交状态未确认（可能已送达网页，或仍留在输入框中）。请先到原始视图核对，避免重复发送；具体原因记在应用日志里（DSH_APP_LOG=1 时为 <userData>/logs/）'
-          : '结果提交状态未确认：请先检查原始对话是否已出现该结果（若仍在输入框中可手动发送）；具体原因记在应用日志里（DSH_APP_LOG=1 时为 <userData>/logs/）'
+          ? '结果提交状态未确认（可能已送达网页，或仍留在输入框中）。请先到原始视图核对，避免重复发送；具体原因记在 %TEMP%\\gpt-login-diag\\<平台>-reply-*.log（开启 DSH_APP_LOG=1 时也记在 <userData>/logs/）'
+          : '结果提交状态未确认：请先检查原始对话是否已出现该结果（若仍在输入框中可手动发送）；具体原因记在 %TEMP%\\gpt-login-diag\\<平台>-reply-*.log（开启 DSH_APP_LOG=1 时也记在 <userData>/logs/）'
       })
     } else {
       this.appendLine({ kind: 'error', text: `结果回传失败：${outcome}` })

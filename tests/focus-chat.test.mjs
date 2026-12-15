@@ -230,7 +230,7 @@ test('cancelling an undispatched Dot send restores only its unchanged native dra
     const observe = new Script(`${dotPageSource(ts.SyntaxKind.FunctionDeclaration, 'observeDotSend')}\nobserveDotSend`).runInNewContext({
       dotSend: null, dotThread: () => true, dotUserRows: () => [], messageIdOf: row => row.id,
       location: { pathname: '/dots/chat-a' }, computerPageEpoch: 'epoch', dotDocumentScope: () => ({ path: '/dots/chat-a', epoch: 'epoch', generation }),
-      dotDocumentCurrent: operation => operation.generation === generation, SEND_TIMEOUT_MS: 8000, SEND_CONFIRM_POLL_MS: 100,
+      dotDocumentCurrent: operation => operation.generation === generation, SEND_TIMEOUT_MS: 8000, DOT_SEND_CONFIRM_TIMEOUT_MS: 20000, SEND_CONFIRM_POLL_MS: 100,
       getComposer: () => composer, composerMatches: (_composer, text) => draft === text,
       insertText: (_composer, text) => { draft = text }, setTimeout: callback => { resume = callback }
     })
@@ -264,7 +264,7 @@ W2T_DOT_BACKGROUND_OK
     'dotNormalizeTableSeparators', 'dotNormalizeStrongMarkdown', 'dotRenderedMarkdownCandidates', 'dotSendRowMatches', 'observeDotSend']
     .map(name => dotPageSource(ts.SyntaxKind.FunctionDeclaration, name)).join('\n')}\nobserveDotSend`).runInNewContext({
     dotSend: null, dotUnconfirmedSend: null, dotTyping: () => false, dotThread: () => true, dotUserRows: () => rows, messageIdOf: row => row.id,
-    dotDocumentScope: () => ({}), dotDocumentCurrent: () => true, SEND_TIMEOUT_MS: 8000, SEND_CONFIRM_POLL_MS: 100,
+    dotDocumentScope: () => ({}), dotDocumentCurrent: () => true, SEND_TIMEOUT_MS: 8000, DOT_SEND_CONFIRM_TIMEOUT_MS: 20000, SEND_CONFIRM_POLL_MS: 100,
     getComposer: () => composer, composerMatches: (element, text) => element.text === text,
     readComposer: element => element.text, collapse: text => (text || '').replace(/\s+/g, ' ').trim(),
     dotUserRowConfirmed: row => !row.pending, confirmDotUserMessage: () => { confirmed++ },
@@ -322,7 +322,7 @@ test('Dot confirms a formatted computer result only in a new, settled user row f
     .map(name => dotPageSource(ts.SyntaxKind.FunctionDeclaration, name)).join('\n')
   const observe = new Script(`${source}\nobserveDotSend`).runInNewContext({
     dotSend: null, dotUnconfirmedSend: null, dotTyping: () => false, dotThread: () => true, dotUserRows: () => rows, messageIdOf: entry => entry.id,
-    dotDocumentScope: () => ({}), dotDocumentCurrent: () => true, SEND_TIMEOUT_MS: 8000, SEND_CONFIRM_POLL_MS: 100,
+    dotDocumentScope: () => ({}), dotDocumentCurrent: () => true, SEND_TIMEOUT_MS: 8000, DOT_SEND_CONFIRM_TIMEOUT_MS: 20000, SEND_CONFIRM_POLL_MS: 100,
     getComposer: () => composer, composerMatches: (element, text) => element.text === text,
     readComposer: element => element.text, collapse: text => (text || '').replace(/\s+/g, ' ').trim(),
     dotUserRowConfirmed: entry => !entry.pending, readReplyMarkdown: body => body.innerText,
@@ -378,7 +378,7 @@ test('Dot preserves a user-edited result draft even when normalized text still m
     .map(name => dotPageSource(ts.SyntaxKind.FunctionDeclaration, name)).join('\n')}\nobserveDotSend`).runInNewContext({
     dotSend: null, dotUnconfirmedSend: null, dotTyping: () => false, dotThread: () => true, dotUserRows: () => [],
     messageIdOf: row => row?.id, dotDocumentScope: () => operation,
-    dotDocumentCurrent: () => true, SEND_TIMEOUT_MS: 8000, SEND_CONFIRM_POLL_MS: 100,
+    dotDocumentCurrent: () => true, SEND_TIMEOUT_MS: 8000, DOT_SEND_CONFIRM_TIMEOUT_MS: 20000, SEND_CONFIRM_POLL_MS: 100,
     getComposer: () => composer, composerMatches: (element, text) => element.text === text,
     dotReport: (_, _scope, data) => events.push(data.reason), setTimeout: callback => { resume = callback }
   })

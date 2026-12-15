@@ -129,6 +129,8 @@
    * was rewritten for.
    */
   const SEND_TIMEOUT_MS = 10_000
+  // Match page-files.ts: ChatGPT Dot has taken >10s to confirm a submitted user row.
+  const DOT_SEND_CONFIRM_TIMEOUT_MS = 20_000
 
   /*
    * How the "did the submit actually happen?" question is answered.
@@ -4866,7 +4868,7 @@
     let dispatched = !dispatch, cleared = false
     let matchingComposer = null
     let blockReason = 'dot-send-unconfirmed'
-    const deadline = startedAt + SEND_TIMEOUT_MS
+    let deadline = startedAt + (dispatched ? DOT_SEND_CONFIRM_TIMEOUT_MS : SEND_TIMEOUT_MS)
     try {
       while (Date.now() < deadline) {
         if (operation.cancelled || !dotDocumentCurrent(operation) || (send?.resultToken !== undefined && send.resultToken !== computerResultToken)) {
@@ -4890,7 +4892,10 @@
             matchingComposer = null
             blockReason = composer ? 'dot-draft-mismatch' : 'dot-editor-unavailable'
           } else {
-            if (composer === matchingComposer) dispatched = dispatch(composer)
+            if (composer === matchingComposer) {
+              dispatched = dispatch(composer)
+              if (dispatched) deadline = Math.max(deadline, Date.now() + DOT_SEND_CONFIRM_TIMEOUT_MS)
+            }
             matchingComposer = composer
             blockReason = dispatched ? 'dot-send-unconfirmed' : 'dot-send-not-ready'
           }
@@ -4911,6 +4916,11 @@
       const newRows = userRows.filter(node => !baseline.has(messageIdOf(node)))
       const confirmedNewRows = newRows.filter(dotUserRowConfirmed)
       const pendingNewRows = newRows.filter(node => !dotUserRowConfirmed(node))
+      const pendingBreakdown = pendingNewRows.length > 0 ? {
+        dotSendMissingIdNewRowCount: pendingNewRows.filter(node => !messageIdOf(node)).length,
+        dotSendPendingClassNewRowCount: pendingNewRows.filter(node => node.matches?.('.pending') === true).length,
+        dotSendRenderSkippedNewRowCount: pendingNewRows.filter(node => node.matches?.('[data-message-render-skipped]') === true).length
+      } : null
       let mismatchAt
       if (formatted && blockReason === 'dot-draft-mismatch') {
         mismatchAt = dotResultTextMismatchAt(draft, payload)
@@ -4935,6 +4945,7 @@
         dotSendBaselineCount: baseline.size, dotSendUserRowCount: userRows.length,
         dotSendNewRowCount: newRows.length, dotSendConfirmedNewRowCount: confirmedNewRows.length,
         dotSendPendingNewRowCount: pendingNewRows.length, dotSendTyping: dotTyping(),
+        ...(pendingBreakdown ?? {}),
         ...(mismatchAt !== undefined ? { dotDraftMismatchAt: mismatchAt } : {})
       })
       return 'stuck'

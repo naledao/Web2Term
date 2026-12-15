@@ -1701,6 +1701,9 @@ export interface InterceptorPageEvent {
   dotSendNewRowCount?: number
   dotSendConfirmedNewRowCount?: number
   dotSendPendingNewRowCount?: number
+  dotSendMissingIdNewRowCount?: number
+  dotSendPendingClassNewRowCount?: number
+  dotSendRenderSkippedNewRowCount?: number
   dotSendTyping?: boolean
   attachmentRootFound?: boolean
   attachmentCards?: number
