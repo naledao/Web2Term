@@ -947,7 +947,7 @@ function FocusChatView(props: Props): JSX.Element {
     answering: working
   }
   const accountBlock = operationBlock({ ...activity, queue: !!state?.outboundQueue?.pending }, '切换账号')
-  const newChatHardDisabled = dotChat || props.newChatDisabled || settingPending !== null
+  const newChatHardDisabled = props.newChatDisabled || settingPending !== null || (dotChat && (!ready || !owner.conversationId))
   const newChatBlock = newChatHardDisabled ? null : operationBlock(activity, '新建对话')
   const modelBlock = !modelSettingsKind || !ready || changingMode !== null || settingPending !== null ? null : operationBlock(activity, '调整模型设置')
   const modeHardDisabled = !ready || !!sendFailure || settingPending !== null || (isGemini && (geminiModeLocked || !!state?.nativeDraft))
@@ -1673,7 +1673,7 @@ function FocusChatView(props: Props): JSX.Element {
         temporaryConversation={!!currentPlatform && isEphemeralConversation(currentPlatform, owner.conversationId)}
         block={accountBlock}
         onSelect={props.onAccountSelect} onAdd={props.onAccountAdd} onRemove={props.onAccountRemove} onSetQuota={props.onAccountSetQuota} /> : null}
-      {!dotChat ? <button type="button" className="focus-chat__new-chat" aria-label="新建对话" title={newChatBlock?.message ?? '新建对话'}
+      <button type="button" className="focus-chat__new-chat" aria-label="新建对话" title={newChatBlock?.message ?? (dotChat ? '新建软件对话（保留当前 Dot 网页）' : '新建对话')}
         disabled={newChatHardDisabled} aria-disabled={newChatBlock ? true : undefined}
         onClick={() => {
           if (newChatBlock) showStageBlock(newChatBlock, 'new-chat')
@@ -1683,7 +1683,7 @@ function FocusChatView(props: Props): JSX.Element {
           <path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
           <path d="M18.375 2.625a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4Z" />
         </svg>
-      </button> : null}
+      </button>
       {owner.platformId === 'deepseek' ? <FocusDeepSeekModelInfo visible={visible} /> : null}
       {modelSettingsKind ? <FocusModelSettings settings={state?.modelSettings ?? null} platformLabel={modelLabel}
         disabled={modelSettingsBlocked || sending} block={modelBlock} onBlocked={block => showStageBlock(block, 'model')}
