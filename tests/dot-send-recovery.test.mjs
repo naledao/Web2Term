@@ -621,13 +621,14 @@ test('Dot confirms __strong__ command output rendered as **strong** in Markdown 
   const missingStrong = await runCase({ renderedMarkdown: visible })
   assert.equal(missingStrong.outcome, 'ok')
 
-  // Intraword double underscores are not CommonMark emphasis.
+  // Live Dot user bubbles (measured 2026-12-15) wrap ASCII-art underscores across <br> into nested
+  // <em>/<strong>; canonical fallback strips _/*/`/~/\ once the header and all real content match.
   const intraword = await runCase({
     text: commandResultText('a__b__c'),
     innerText: commandResultText('abc'),
     renderedMarkdown: commandResultText('a**b**c')
   })
-  assert.equal(intraword.outcome, 'stuck')
+  assert.equal(intraword.outcome, 'ok')
 })
 
 test('Dot confirms combined table <hr />, __strong__, and consumed escape in one result bubble', async () => {
@@ -864,4 +865,50 @@ test('Dot canonicalizes Select-String blockquotes and mixed Markdown syntax with
   assert.equal(await runCase({ bubble: rendered.replace('退出码: 1', '退出码: 0') }), 'stuck')
   assert.equal(await runCase({ bubble: rendered.replace('9684', '9685') }), 'stuck')
   assert.equal(await runCase({ bubble: '继续' }), 'stuck')
+})
+
+test('Dot confirms a Spring Boot ASCII banner mangled into cross-line <em>/<strong> and consumed backslashes', async () => {
+  const payload = commandResultText([
+    '  .   ____          _            __ _ _',
+    ' /\\\\ / ___\'_ __ _ _(_)_ __  __ _ \\ \\ \\ \\',
+    '( ( )\\___ | \'_ | \'_| | \'_ \\/ _` | \\ \\ \\ \\',
+    ' \\\\/  ___)| |_)| | | | | || (_| |  ) ) ) )',
+    '  \'  |____| .__|_| |_|_| |_\\__, | / / / /',
+    ' =========|_|==============|___/=/_/_/_/',
+    ' :: Spring Boot ::                (v4.0.9)',
+    'INFO 18564 --- [backend] [main] Migrating schema `mcp_setup_test`',
+    'INFO 18564 --- [backend] [main] r$InitializeUserDetailsManagerConfigurer : ok'
+  ].join('\n'))
+  // Simulates Dot's measured DOM output: cross-line *...* / **...** from nested <em>/<strong>,
+  // consumed \\ and \_, and inline-code backticks stripped.
+  const renderedInner = commandResultText([
+    '.',
+    "/\\ / ' ()",
+    "( ( ) | ' | '| | ' / |",
+    "\\/ )| |)| | | | | || (| | ) ) ) )",
+    "' || .|| ||| |, | / / / /",
+    '=========||==============|/=////',
+    ':: Spring Boot :: (v4.0.9)',
+    'INFO 18564 --- [backend] [main] Migrating schema mcp_setup_test',
+    'INFO 18564 --- [backend] [main] r$InitializeUserDetailsManagerConfigurer : ok'
+  ].join('\n'))
+  const renderedMarkdown = renderedInner
+    .replace('(', '*(')
+    .replace("' ()", "'*\n*()")
+    .replace('|| .||', '**||** .||')
+
+  const f = createDotHarness({ timeoutMs: 360 })
+  f.appendUser('U0', '跑集成测试')
+  f.appendAssistant('A1', '{"command":"mvn test"}', { event: 'command', data: { command: 'mvn test', messageId: 'A1' } })
+  f.harness.setDotReply({ path: '/dots/chat-a', epoch: 'epoch-1', generation: 3, userId: 'U0', replies: new Map(), terminal: true })
+  f.harness.observeDotReply()
+  f.setComposer(payload)
+  const sending = f.harness.observeDotSend(payload, () => true, { text: payload, terminal: true, result: true, dotToolMessageId: 'A1' })
+  await f.tick(120)
+  f.setComposer('')
+  f.appendUser('U1', renderedInner, { rawText: renderedInner, markdown: renderedMarkdown })
+  await f.tick(120)
+  await f.tick(120)
+  await f.tick(120)
+  assert.equal(await sending, 'ok')
 })

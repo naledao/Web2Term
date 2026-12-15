@@ -4857,18 +4857,10 @@
         if (/^[ ]{0,3}(?:([-*_])(?:[ \t]*\1){2,})[ \t]*$/.test(line)) continue
       }
       line = line.replace(/\[([^\[\]\n]+)\]\((https?:\/\/[^\s()<>]+)\)/g, '$1')
-      line = line.replace(/\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g, '$1')
-      line = line.replace(/`([^`\n]+)`/g, '$1')
-      for (let pass = 0; pass < 3; pass++) {
-        const next = line
-          .replace(/~~([^\s~](?:[^\n]*?[^\s~])?)~~/g, '$1')
-          .replace(/\*\*([^\s*](?:[^\n]*?[^\s*])?)\*\*/g, '$1')
-          .replace(/\*([^\s*](?:[^\n]*?[^\s*])?)\*/g, '$1')
-          .replace(/(^|[^A-Za-z0-9_])__([^\s_](?:[^\n]*?[^\s_])?)__(?=$|[^A-Za-z0-9_])/g, '$1$2')
-          .replace(/(^|[^A-Za-z0-9_])_([^\s_](?:[^\n]*?[^\s_])?)_(?=$|[^A-Za-z0-9_])/g, '$1$2')
-        if (next === line) break
-        line = next
-      }
+      // Measured in live Dot user bubbles (2026-12-15): ASCII art such as Spring Boot banners
+      // produces cross-line <em>/<strong> (wrapping <br>), consumed backslashes, and stray backticks.
+      // Only reached after dotResultHeaderMatches passes; digits, letters, signs (-1), and tags stay strict.
+      line = line.replace(/[_*`~\\]+/g, '')
       out.push(line)
     }
     return collapse(out.join('\n'))
