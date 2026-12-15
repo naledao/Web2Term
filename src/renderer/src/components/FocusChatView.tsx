@@ -32,7 +32,7 @@ import FocusMessageSkills from './FocusMessageSkills'
 import { DEFAULT_RULE_MIGRATION_TASK, isExclusiveFocusSkill, FOCUS_SKILLS, focusSkillQuery, validFocusToolSkills, focusSkillUnavailable, supportsDotFocusSkill } from '@shared/focus-skills'
 import { FOCUS_DRAFT_PREFIX, FOCUS_SKILLS_PREFIX } from '@shared/focus-drafts'
 import { readFocusDraft, writeFocusDraft } from '../focus-drafts'
-import type { FocusSkillId, FocusToolSkill } from '@shared/focus-skills'
+import type { FocusSkillId, FocusSkillReference, FocusToolSkill } from '@shared/focus-skills'
 import type { ConversationToolsState } from '@shared/conversation-tools'
 import FocusCodeBlock, { FocusCodeThemeContext } from './FocusCodeBlock'
 import FocusTokenUsage, { formatEstimatedTokens } from './FocusTokenUsage'
@@ -1445,7 +1445,7 @@ function FocusChatView(props: Props): JSX.Element {
       return null
     } finally { sendLock.current = false; if (alive.current) setSending(false) }
   }
-  const userContent = (messageId: string | null, text: string, attachments: boolean, children?: ReactNode, archived = false, skills?: FocusToolSkill[]): JSX.Element =>
+  const userContent = (messageId: string | null, text: string, attachments: boolean, children?: ReactNode, archived = false, skills?: FocusSkillReference[]): JSX.Element =>
     <><FocusMessageSkills skills={skills} /><EditableUser text={text} editable={!archived && supportsFocusEdit(owner.platformId) && !!owner.conversationId && !!messageId && !!text.trim() && !attachments &&
       !messagesById.get(messageId)?.sourceMessageId?.startsWith('compaction:')}
       open={!!messageId && editingId === messageId} disabled={editHardDisabled}

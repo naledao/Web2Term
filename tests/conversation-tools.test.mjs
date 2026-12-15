@@ -35,8 +35,10 @@ const scheduled = load('../src/shared/scheduled-tasks.ts')
 const mail = load('../src/shared/mail-notification.ts')
 const settings = load('../src/main/computer-use-settings.ts')
 const injection = load('../src/shared/prompt-injection.ts')
+const platformAccounts = load('../src/shared/platform-accounts.ts')
 const { ConversationTools } = load('../src/main/conversation-tools.ts', {
-  '../shared/conversation-tools': shared, './computer-use-settings': settings, '../shared/prompt-injection': injection
+  '../shared/conversation-tools': shared, '../shared/platform-accounts': platformAccounts,
+  './computer-use-settings': settings, '../shared/prompt-injection': injection
 })
 const Store = methods('../src/main/db.ts', 'ConversationStore', ['getSetting', 'setSetting', 'setSettings'])
 const protocol = load('../src/shared/computer-use-protocol.ts')
@@ -191,16 +193,18 @@ test('prompt composition independently includes only enabled file, background an
 })
 
 const Runtime = methods('../src/main/session-runtime.ts', 'SessionRuntime', [
-  'toolPreferences', 'toolsOwner', 'getConversationTools', 'updateConversationTools', 'getComputerUseCapability', 'toolPrompt', 'fullToolPrompt'
-], { ...computer, ...shared, ...types, ...scheduled, ...mail, ...toolPrompts, process: { platform: 'win32', arch: 'x64' }, taskPausedByInput: () => false })
+  'toolPreferences', 'toolsOwner', 'getConversationTools', 'updateConversationTools', 'getComputerUseCapability', 'toolPrompt', 'fullToolPrompt', 'mailSettingsChanged'
+], { ...computer, ...shared, ...types, ...scheduled, ...mail, ...toolPrompts, ...platformAccounts, process: { platform: 'win32', arch: 'x64' }, taskPausedByInput: () => false })
 
-test('AI Studio exposes attachment and non-file skills and preserves the other four platform catalogs', () => {
-  const runtime = Object.assign(new Runtime(), { toolPreferences: () => shared.DEFAULT_CONVERSATION_TOOLS })
+test('AI Studio exposes attachment, scheduled, mail and background tools and preserves the other four platform catalogs', () => {
+  const runtime = Object.assign(new Runtime(), { toolPreferences: () => shared.DEFAULT_CONVERSATION_TOOLS, options: {} })
   const defaultCatalog = [
     '【工具目录】',
     '以下只列出当前对话可用工具的摘要，不含调用格式：',
     '- read_files：将当前终端对应机器上的文件完整上传为当前会话附件，供查看源码、图片和文档。',
     '- background_task：在当前终端对应机器启动非交互后台任务或常驻服务，自动回传就绪或结束结果。',
+    '- scheduled_task：按用户要求创建、查询、修改和删除当前对话的周期计划，到期向绑定的 AI 对话提交任务；创建时不立即执行。',
+    '- send_email：需要邮件通知时，向已配置的收件邮箱发送一封纯文本邮件。当前邮箱尚未配置完成：请在「设置 → 邮件通知」配置收发邮箱和 SMTP 授权码。',
     '',
     '需要使用某个工具时，先单独输出一个 JSON 代码块读取它的完整说明，软件会把说明作为下一条消息发回，读完后严格按说明调用：',
     '```json',
@@ -224,7 +228,7 @@ test('runtime rejects stale conversation/workspace writes and derives computer c
   const f = fixture(t), entry = { conversationId: 'chat-a' }, refreshes = []
   f.choices.update('deepseek', 'chat-a', { computerUseEnabled: false })
   const runtime = Object.assign(new Runtime(), { id: 'workspace-a', activePlatformId: 'deepseek', disposed: false,
-    activeEmbed: () => entry, embeds: new Map([['deepseek', entry]]), conversationTools: f.choices,
+    activeEmbed: () => entry, embeds: new Map([['deepseek', entry]]), conversationTools: f.choices, accountScope: () => undefined,
     options: { settings: () => ({ computerUseEnabled: true, desktopControlEnabled: true }) },
     computerUseTool: { definitions: () => [] }, refreshComputerUseCapabilities: owner => refreshes.push(owner) })
   const owner = { sessionId: 'workspace-a', platformId: 'deepseek', conversationId: 'chat-a' }
@@ -234,8 +238,8 @@ test('runtime rejects stale conversation/workspace writes and derives computer c
   assert.ok(first.tools.every(tool => tool.prompt.length > 0), 'closed tools still have a readable preview')
   assert.ok(first.tools.every(tool => tool.summary.length > 0 && !tool.prompt.startsWith(tool.summary)), 'each tool shows its injected summary')
   const injected = runtime.toolPrompt('deepseek')
-  for (const name of ['read_files', 'background_task']) assert.match(injected, new RegExp(`- ${name}：`))
-  assert.doesNotMatch(injected, /scheduled_task|send_email|computer|定时任务|邮件通知|电脑操作/)
+  for (const name of ['read_files', 'background_task', 'scheduled_task', 'send_email']) assert.match(injected, new RegExp(`- ${name}：`))
+  assert.doesNotMatch(injected, /computer|电脑操作/)
   assert.doesNotMatch(injected, /- computer：/, 'unavailable computer use is not listed as readable')
   assert.doesNotMatch(injected, /【工具：(?:read_files|background_task|scheduled_task|send_email)】/, 'full definitions are read on demand')
   assert.match(injected, /"type":"read_tool_prompt"/)
@@ -252,10 +256,10 @@ test('runtime rejects stale conversation/workspace writes and derives computer c
   assert.match(runtime.fullToolPrompt('read_files', 'deepseek').unavailable, /已关闭文件读取/)
   runtime.updateConversationTools({ ...owner, patch: { scheduledTasksEnabled: false } })
   assert.doesNotMatch(runtime.toolPrompt('deepseek'), /- scheduled_task：/)
-  assert.doesNotMatch(runtime.toolPrompt('deepseek'), /定时任务/)
+  assert.match(runtime.toolPrompt('deepseek'), /当前对话已关闭定时任务工具/)
   runtime.updateConversationTools({ ...owner, patch: { mailNotificationsEnabled: false } })
   assert.doesNotMatch(runtime.toolPrompt('deepseek'), /- send_email：/)
-  assert.doesNotMatch(runtime.toolPrompt('deepseek'), /邮件通知/)
+  assert.match(runtime.toolPrompt('deepseek'), /当前对话已关闭邮件通知工具/)
   assert.ok(runtime.fullToolPrompt('send_email', 'deepseek').unavailable)
   assert.equal(f.choices.read('deepseek', 'chat-a').mailNotificationsEnabled, false)
   assert.equal(f.choices.read('deepseek', 'chat-b').mailNotificationsEnabled, true)
@@ -266,6 +270,43 @@ test('runtime rejects stale conversation/workspace writes and derives computer c
   assert.deepEqual(f.rows(), before)
   assert.equal(runtime.getComputerUseCapability().computerUseEnabled, true, 'another conversation uses its own default')
   assert.throws(() => runtime.updateConversationTools({ ...owner, sessionId: 'old-workspace', conversationId: 'chat-b', patch: { computerUseEnabled: true } }))
+})
+
+test('mailSettingsChanged refreshes prompt parts only when the conversation catalog changes', () => {
+  let mailAvailable = false, mailEnabled = true, currentToolPrompt = ''
+  const updates = [], notices = []
+  let cancelled = 0
+  const runtime = Object.assign(new Runtime(), {
+    disposed: false, activePlatformId: 'deepseek', environment: types.FALLBACK_ENVIRONMENT,
+    mailNotifications: { cancel() { cancelled++ } },
+    options: { qqMail: { availability: () => ({ available: mailAvailable, message: mailAvailable ? '' : '未配置授权码' }) } },
+    toolPreferences: () => ({ ...shared.DEFAULT_CONVERSATION_TOOLS, mailNotificationsEnabled: mailEnabled }),
+    toolsOwner: () => ({ sessionId: 'workspace-a', platformId: 'deepseek', conversationId: 'chat-a' }),
+    getConversationTools: () => ({ ok: true }),
+    send: (channel, payload) => notices.push({ channel, payload }),
+    embeds: new Map([['deepseek', {
+      platform: { id: 'deepseek' },
+      embed: {
+        getInterceptorStatus: () => ({ toolPrompt: currentToolPrompt }),
+        setPromptParts(parts, reinject) { updates.push({ toolPrompt: parts.toolPrompt, reinject }); currentToolPrompt = parts.toolPrompt }
+      }
+    }]])
+  })
+  currentToolPrompt = runtime.toolPrompt('deepseek')
+  assert.match(currentToolPrompt, /未配置授权码/)
+  runtime.mailSettingsChanged()
+  assert.equal(cancelled, 1)
+  assert.equal(updates.at(-1).reinject, false)
+  mailAvailable = true
+  runtime.mailSettingsChanged()
+  assert.equal(updates.at(-1).reinject, true)
+  assert.doesNotMatch(updates.at(-1).toolPrompt, /未配置授权码/)
+  mailEnabled = false
+  currentToolPrompt = runtime.toolPrompt('deepseek')
+  mailAvailable = false
+  runtime.mailSettingsChanged()
+  assert.equal(updates.at(-1).reinject, false)
+  assert.equal(notices.length, 3)
 })
 
 test('refreshing tool choices requests reinjection without clearing a live question or changing task generation', () => {

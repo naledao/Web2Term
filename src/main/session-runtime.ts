@@ -5030,13 +5030,18 @@ export class SessionRuntime {
   mailSettingsChanged(): void {
     if (this.disposed) return
     this.mailNotifications.cancel()
+    for (const entry of this.embeds.values()) {
+      const parts = buildTerminalPromptParts(this.environment, this.toolPrompt(entry.platform.id), entry.platform.id)
+      const catalogChanged = entry.embed?.getInterceptorStatus?.()?.toolPrompt !== parts.toolPrompt
+      entry.embed?.setPromptParts(parts, catalogChanged)
+    }
     this.send(IpcChannels.conversationToolsChanged, this.getConversationTools())
   }
 
   saveScheduledTask(draft: ScheduledTaskDraft): void {
     if (!draft || !draft.owner || !sameConversationToolsOwner(draft.owner, this.toolsOwner()) || this.disposed ||
       typeof draft.requestId !== 'string' || !/^[\w-]{1,128}$/.test(draft.requestId) || !this.options.scheduledTasks) throw new Error('当前对话已变化，请重新打开定时任务。')
-    if (!this.toolPreferences().scheduledTasksEnabled) throw new Error('请先在 // 菜单的定时任务设置中启用该技能。')
+    if (!this.toolPreferences().scheduledTasksEnabled) throw new Error('请先在工具提示词中启用定时任务。')
     if (draft.id) this.options.scheduledTasks.edit(this.id, draft)
     else {
       if (isEphemeralConversation(this.activePlatform, draft.owner.conversationId)) throw new Error(TEMPORARY_CHAT_SCHEDULE_ERROR)
@@ -5197,13 +5202,19 @@ export class SessionRuntime {
   private toolPrompt(platformId: string): string {
     const preferences = this.toolPreferences(platformId)
     const filesSupported = !!fileReadingPlatform(platformId)
+    const mail = this.options?.qqMail?.availability()
     const disabled = [
       ...(filesSupported && !preferences.fileReadingEnabled ? ['当前对话已关闭文件读取工具，不要输出 read_files 请求。'] : []),
       ...(!preferences.backgroundTasksEnabled ? ['当前对话已关闭后台任务工具，不要输出 background:true 或后台登记标记。'] : []),
+      ...(!preferences.scheduledTasksEnabled ? ['当前对话已关闭定时任务工具，不要输出 scheduled_task 请求。'] : []),
+      ...(!preferences.mailNotificationsEnabled ? ['当前对话已关闭邮件通知工具，不要输出 send_email 请求。'] : []),
     ]
     const entries: ToolCatalogEntry[] = [
       ...(!this.web2term && filesSupported && preferences.fileReadingEnabled ? [{ name: 'read_files' as const }] : []),
       ...(preferences.backgroundTasksEnabled ? [{ name: 'background_task' as const }] : []),
+      ...(preferences.scheduledTasksEnabled ? [{ name: 'scheduled_task' as const }] : []),
+      ...(preferences.mailNotificationsEnabled ? [{ name: 'send_email' as const, note: mail?.available ? ''
+        : '当前邮箱尚未配置完成：' + (mail?.message ?? '请在「设置 → 邮件通知」配置收发邮箱和 SMTP 授权码。') }] : []),
     ]
     return toolCatalogPrompt(platformId, entries, disabled.join('\n\n'))
   }
