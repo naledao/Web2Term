@@ -4751,12 +4751,12 @@
     return !prevLine.slice(covered).trim()
   }
 
-  function dotNormalizeTableSeparators(text) {
+  function dotNormalizeTableSeparators(text, drop = false) {
     const lines = String(text || '').split('\n')
     let replaced = 0
     for (let i = 1; i < lines.length; i++) {
-      if (lines[i] !== '---' && dotIsTableSeparatorForHeader(lines[i - 1], lines[i])) {
-        lines[i] = '---'
+      if ((drop || lines[i] !== '---') && dotIsTableSeparatorForHeader(lines[i - 1], lines[i])) {
+        lines[i] = drop ? '' : '---'
         replaced++
       }
     }
@@ -4767,18 +4767,62 @@
     return String(text || '').replace(/(^|[^A-Za-z0-9_])__([^\s_](?:[^\n]*?[^\s_])?)__(?=$|[^A-Za-z0-9_])/g, '$1**$2**')
   }
 
-  function dotRenderedMarkdownCandidates(body, payload) {
-    const candidates = []
-    const hrCount = typeof body?.querySelectorAll === 'function' ? body.querySelectorAll('hr').length : 0
-    const hrNormalized = hrCount > 0 ? dotNormalizeTableSeparators(payload) : null
-    if (hrNormalized && hrNormalized.replaced > 0 && hrCount >= hrNormalized.replaced) {
-      candidates.push(hrNormalized.text)
-      const both = dotNormalizeStrongMarkdown(hrNormalized.text)
-      if (both !== hrNormalized.text) candidates.push(both)
+  function dotNormalizeAtxHeadings(text) {
+    const lines = String(text || '').split('\n')
+    let fence = ''
+    let changed = false
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i]
+      const fenceMatch = /^[ ]{0,3}(`{3,}|~{3,})/.exec(line)
+      if (fenceMatch) {
+        const marker = fenceMatch[1]
+        const rest = line.slice(fenceMatch[0].length)
+        if (!fence && (marker[0] !== '`' || !rest.includes('`'))) fence = marker
+        else if (fence && marker[0] === fence[0] && marker.length >= fence.length && !rest.trim()) fence = ''
+        continue
+      }
+      if (fence) continue
+      const stripped = line.replace(/^[ ]{0,3}#{1,6}[ \t]+/, '')
+      if (stripped !== line) {
+        lines[i] = stripped
+        changed = true
+      }
     }
-    const strong = dotNormalizeStrongMarkdown(payload)
-    if (strong !== payload) candidates.push(strong)
-    return candidates
+    return changed ? lines.join('\n') : text
+  }
+
+  function dotRenderedMarkdownCandidates(body, payload) {
+    const candidates = new Set()
+    const add = value => {
+      if (value !== payload) candidates.add(value)
+    }
+    const queryCount = selector => typeof body?.querySelectorAll === 'function' ? body.querySelectorAll(selector).length : 0
+    const hrCount = queryCount('hr')
+    const pCount = queryCount('p')
+    const headingCount = queryCount('h1, h2, h3, h4, h5, h6')
+    const allowStrippedHeadings = pCount > 0 && headingCount === 0
+    const bases = [payload]
+    if (hrCount > 0) {
+      const hrNormalized = dotNormalizeTableSeparators(payload)
+      if (hrNormalized.replaced > 0 && hrCount >= hrNormalized.replaced) bases.push(hrNormalized.text)
+    } else {
+      // Measured in live Dot user bubbles (2026-12-15): aligned PowerShell separators are
+      // dropped with zero <hr> nodes, splitting the header and rows into separate <p> elements.
+      const dropped = dotNormalizeTableSeparators(payload, true)
+      if (dropped.replaced > 0 && pCount > dropped.replaced) bases.push(dropped.text)
+    }
+    for (const base of bases) {
+      add(base)
+      add(dotNormalizeStrongMarkdown(base))
+      if (allowStrippedHeadings) {
+        // Measured in live Dot user bubbles (2026-12-15): ATX headings downgrade to plain <p>
+        // elements with the leading # prefix stripped and zero h1-h6 nodes.
+        const noHeadings = dotNormalizeAtxHeadings(base)
+        add(noHeadings)
+        if (noHeadings !== base) add(dotNormalizeStrongMarkdown(noHeadings))
+      }
+    }
+    return [...candidates]
   }
 
   function dotSendRowMatches(node, payload, send, computerReceipt, formatted) {

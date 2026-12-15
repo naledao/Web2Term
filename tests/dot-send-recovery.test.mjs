@@ -90,6 +90,7 @@ function createDotHarness({ path = '/dots/chat-a', generation = 3, epoch = 'epoc
     'dotIsTableSeparatorForHeader',
     'dotNormalizeTableSeparators',
     'dotNormalizeStrongMarkdown',
+    'dotNormalizeAtxHeadings',
     'dotRenderedMarkdownCandidates',
     'dotSendRowMatches',
     'dotResultHeaderMatches',
@@ -174,12 +175,17 @@ function createDotHarness({ path = '/dots/chat-a', generation = 3, epoch = 'epoc
     setComposer(text) { composer.text = text },
     setTyping(value) { typing = value },
     setReplacing(value) { replacing = value },
-    appendUser(id, renderedText, { pending = false, renderSkipped = false, rawText = renderedText, markdown = renderedText, hrCount = 0 } = {}) {
+    appendUser(id, renderedText, { pending = false, renderSkipped = false, rawText = renderedText, markdown = renderedText, hrCount = 0, pCount = 0, headingCount = 0 } = {}) {
+      const counts = {
+        hr: hrCount,
+        p: pCount,
+        'h1, h2, h3, h4, h5, h6': headingCount
+      }
       const body = {
         innerText: renderedText,
         textContent: rawText,
         markdown,
-        querySelectorAll: selector => selector === 'hr' ? Array.from({ length: hrCount }, () => ({})) : []
+        querySelectorAll: selector => Array.from({ length: counts[selector] ?? 0 }, () => ({}))
       }
       const row = {
         id,
@@ -499,7 +505,7 @@ test('Dot confirms a PowerShell table header separator rendered as <hr /> and re
   const visible = commandResultText(['Name    Length', 'a.png   123'].join('\n'))
   const markdown = commandResultText(['Name    Length', '', '---', '', 'a.png   123'].join('\n'))
 
-  const runCase = async ({ payload = tablePayload, innerText = visible, renderedMarkdown = markdown, hrCount = 1 }) => {
+  const runCase = async ({ payload = tablePayload, innerText = visible, renderedMarkdown = markdown, hrCount = 1, pCount = 0, headingCount = 0 }) => {
     const f = createDotHarness({ timeoutMs: 360 })
     f.appendUser('U0', '列出图片')
     f.appendAssistant('A1', '{"command":"dir"}', { event: 'command', data: { command: 'dir', messageId: 'A1' } })
@@ -509,7 +515,7 @@ test('Dot confirms a PowerShell table header separator rendered as <hr /> and re
     const sending = f.harness.observeDotSend(payload, () => true, { text: payload, terminal: true, result: true, dotToolMessageId: 'A1' })
     await f.tick(120)
     f.setComposer('')
-    f.appendUser('U1', innerText, { rawText: innerText, markdown: renderedMarkdown, hrCount })
+    f.appendUser('U1', innerText, { rawText: innerText, markdown: renderedMarkdown, hrCount, pCount, headingCount })
     f.appendAssistant('A2', '{"command":"echo step2"}', { event: 'command', data: { command: 'echo step2', messageId: 'A2' } })
     await f.tick(120)
     await f.tick(120)
@@ -538,8 +544,24 @@ test('Dot confirms a PowerShell table header separator rendered as <hr /> and re
   })
   assert.equal(changedSize.outcome, 'stuck')
 
-  const deletedHr = await runCase({ renderedMarkdown: visible, hrCount: 0 })
-  assert.equal(deletedHr.outcome, 'stuck')
+  // Without <hr /> or split <p> blocks, dropping the separator is still rejected.
+  const deletedWithoutBlocks = await runCase({ renderedMarkdown: visible, hrCount: 0, pCount: 0 })
+  assert.equal(deletedWithoutBlocks.outcome, 'stuck')
+
+  // Live Dot user bubbles (measured 2026-12-15) drop the separator with zero <hr> nodes and split into <p> elements.
+  const dotDroppedSeparator = await runCase({ renderedMarkdown: visible, hrCount: 0, pCount: 3 })
+  assert.equal(dotDroppedSeparator.outcome, 'ok')
+  assert.equal(dotDroppedSeparator.userId, 'U1')
+  assert.deepEqual(dotDroppedSeparator.commands, ['A1', 'A2'])
+
+  // Misaligned separator remains rejected even when <p> nodes are present.
+  const misalignedDropped = await runCase({
+    payload: commandResultText(['Name    Length', '---     ------', 'a.png   123'].join('\n')),
+    renderedMarkdown: visible,
+    hrCount: 0,
+    pCount: 3
+  })
+  assert.equal(misalignedDropped.outcome, 'stuck')
 
   const missingHrNode = await runCase({ hrCount: 0 })
   assert.equal(missingHrNode.outcome, 'stuck')
@@ -717,4 +739,68 @@ test('Dot timeout breaks down why pending new user rows were not confirmed', asy
   assert.equal(failure.dotSendMissingIdNewRowCount, 1)
   assert.equal(failure.dotSendPendingClassNewRowCount, 1)
   assert.equal(failure.dotSendRenderSkippedNewRowCount, 1)
+})
+
+test('Dot confirms measured user-bubble rendering when table separator is dropped and ATX headings downgrade to <p>', async () => {
+  const payload = commandResultText([
+    'Name                     Length',
+    '----                     ------',
+    'mcp-setup-design-plan.md   9684',
+    '# 知识库 MCP 首次设置设计规划',
+    '## 1. 目标与范围',
+    '## 2. 当前项目与接入点',
+    '?? docs/mcp-setup-design-plan.md'
+  ].join('\n'))
+  const rendered = commandResultText([
+    'Name Length',
+    'mcp-setup-design-plan.md 9684',
+    '知识库 MCP 首次设置设计规划',
+    '1. 目标与范围',
+    '2. 当前项目与接入点',
+    '?? docs/mcp-setup-design-plan.md'
+  ].join('\n'))
+
+  const runCase = async ({ text = payload, bubble = rendered, hrCount = 0, pCount = 7, headingCount = 0 }) => {
+    const f = createDotHarness({ timeoutMs: 360 })
+    f.appendUser('U0', '写设计规划')
+    f.appendAssistant('A1', '{"command":"write"}', { event: 'command', data: { command: 'write', messageId: 'A1' } })
+    f.harness.setDotReply({ path: '/dots/chat-a', epoch: 'epoch-1', generation: 3, userId: 'U0', replies: new Map(), terminal: true })
+    f.harness.observeDotReply()
+    f.setComposer(text)
+    const sending = f.harness.observeDotSend(text, () => true, { text, terminal: true, result: true, dotToolMessageId: 'A1' })
+    await f.tick(120)
+    f.setComposer('')
+    f.appendUser('U1', bubble, { rawText: bubble, markdown: bubble, hrCount, pCount, headingCount })
+    f.appendAssistant('A2', '【任务完成】\n已完成')
+    await f.tick(120)
+    await f.tick(120)
+    await f.tick(120)
+    return { outcome: await sending, userId: f.harness.getDotReply().userId }
+  }
+
+  // Matches the exact live probe shape: hr=0, h1-h6=0, p=12 (here 7).
+  const ok = await runCase({})
+  assert.equal(ok.outcome, 'ok')
+  assert.equal(ok.userId, 'U1')
+
+  // Rejects when semantic headings exist (readReplyMarkdown would have preserved # / ##).
+  const withHeadings = await runCase({ headingCount: 3 })
+  assert.equal(withHeadings.outcome, 'stuck')
+
+  // Rejects altered heading text or altered file length.
+  assert.equal((await runCase({ bubble: rendered.replace('9684', '9685') })).outcome, 'stuck')
+  assert.equal((await runCase({ bubble: rendered.replace('目标与范围', '目标') })).outcome, 'stuck')
+
+  // Never strips # comments inside fenced code blocks or non-ATX #tag tokens.
+  const fencedPayload = commandResultText(['```bash', '# keep comment', '```', '#tag'].join('\n'))
+  const fencedStripped = commandResultText(['```bash', 'keep comment', '```', '#tag'].join('\n'))
+  assert.equal((await runCase({ text: fencedPayload, bubble: fencedStripped, pCount: 2 })).outcome, 'stuck')
+
+  const tagStripped = commandResultText(['```bash', '# keep comment', '```', 'tag'].join('\n'))
+  assert.equal((await runCase({ text: fencedPayload, bubble: tagStripped, pCount: 2 })).outcome, 'stuck')
+
+  // Keeps # inside a fenced code block untouched while stripping an outside ATX heading.
+  const mixedPayload = commandResultText(['# Title', '```bash', '# keep', '```'].join('\n'))
+  const mixedRendered = commandResultText(['Title', '```bash', '# keep', '```'].join('\n'))
+  assert.equal((await runCase({ text: mixedPayload, bubble: mixedRendered, pCount: 2 })).outcome, 'ok')
 })

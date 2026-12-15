@@ -261,7 +261,7 @@ W2T_DOT_BACKGROUND_OK
   let composer = { text: payload }, sent = 0, confirmed = 0, resume
   const rows = []
   const observe = new Script(`${['dotResultTextMismatchAt', 'dotResultDraftMatches', 'dotIsTableSeparatorForHeader',
-    'dotNormalizeTableSeparators', 'dotNormalizeStrongMarkdown', 'dotRenderedMarkdownCandidates', 'dotSendRowMatches', 'observeDotSend']
+    'dotNormalizeTableSeparators', 'dotNormalizeStrongMarkdown', 'dotNormalizeAtxHeadings', 'dotRenderedMarkdownCandidates', 'dotSendRowMatches', 'observeDotSend']
     .map(name => dotPageSource(ts.SyntaxKind.FunctionDeclaration, name)).join('\n')}\nobserveDotSend`).runInNewContext({
     dotSend: null, dotUnconfirmedSend: null, dotTyping: () => false, dotThread: () => true, dotUserRows: () => rows, messageIdOf: row => row.id,
     dotDocumentScope: () => ({}), dotDocumentCurrent: () => true, SEND_TIMEOUT_MS: 8000, DOT_SEND_CONFIRM_TIMEOUT_MS: 20000, SEND_CONFIRM_POLL_MS: 100,
@@ -318,7 +318,7 @@ test('Dot confirms a formatted computer result only in a new, settled user row f
   let resume, dispatched = 0, confirmed = ''
   const source = ['dotResultTextMismatchAt', 'dotResultDraftMatches', 'dotComputerResultReceipt', 'dotComputerResultVisible',
     'dotComputerComposerCleared', 'dotIsTableSeparatorForHeader', 'dotNormalizeTableSeparators',
-    'dotNormalizeStrongMarkdown', 'dotRenderedMarkdownCandidates', 'dotSendRowMatches', 'observeDotSend']
+    'dotNormalizeStrongMarkdown', 'dotNormalizeAtxHeadings', 'dotRenderedMarkdownCandidates', 'dotSendRowMatches', 'observeDotSend']
     .map(name => dotPageSource(ts.SyntaxKind.FunctionDeclaration, name)).join('\n')
   const observe = new Script(`${source}\nobserveDotSend`).runInNewContext({
     dotSend: null, dotUnconfirmedSend: null, dotTyping: () => false, dotThread: () => true, dotUserRows: () => rows, messageIdOf: entry => entry.id,
@@ -374,7 +374,7 @@ test('Dot preserves a user-edited result draft even when normalized text still m
   const operation = {}, events = []
   let resume
   const observe = new Script(`${['dotResultTextMismatchAt', 'dotResultDraftMatches', 'dotIsTableSeparatorForHeader',
-    'dotNormalizeTableSeparators', 'dotNormalizeStrongMarkdown', 'dotRenderedMarkdownCandidates', 'dotSendRowMatches', 'observeDotSend']
+    'dotNormalizeTableSeparators', 'dotNormalizeStrongMarkdown', 'dotNormalizeAtxHeadings', 'dotRenderedMarkdownCandidates', 'dotSendRowMatches', 'observeDotSend']
     .map(name => dotPageSource(ts.SyntaxKind.FunctionDeclaration, name)).join('\n')}\nobserveDotSend`).runInNewContext({
     dotSend: null, dotUnconfirmedSend: null, dotTyping: () => false, dotThread: () => true, dotUserRows: () => [],
     messageIdOf: row => row?.id, dotDocumentScope: () => operation,
