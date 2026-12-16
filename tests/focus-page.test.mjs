@@ -1967,10 +1967,11 @@ test('AI Studio new chat clicks the sidebar Playground entry and preserves /u/<n
   assert.equal(run({ sidebarButtons: [btn] }).result.clicked, true)
   assert.deepEqual(btnClicks, [btn])
 
+  // External, wrong-account, unprefixed, and empty-href links must not be followed by label fallback.
   const unexpected = []
-  for (const href of ['https://example.invalid/prompts/new_chat', '/u/2/prompts/new_chat', '/prompts/new_chat']) {
+  for (const href of ['https://example.invalid/prompts/new_chat', 'https://example.invalid/u/1/prompts/new_chat', '/u/2/prompts/new_chat', '/prompts/new_chat', '']) {
     const wrong = makeEl({ href, text: 'Playground', clicked: unexpected })
-    assert.equal(run({ sidebarAnchors: [wrong], sidebarButtons: [wrong], docButtons: [wrong] }).result.clicked, false)
+    assert.equal(run({ sidebarAnchors: [wrong], sidebarButtons: [wrong], docButtons: [wrong] }).result.clicked, false, href || '<empty>')
   }
   const duplicate = makeEl({ href: '/u/1/prompts/new_chat', text: 'Playground', clicked: unexpected })
   assert.equal(run({ sidebarAnchors: [link, duplicate], sidebarButtons: [btn] }).result.clicked, false)
@@ -1985,6 +1986,7 @@ test('AI Studio new chat clicks the sidebar Playground entry and preserves /u/<n
 test('focusSnapshot hides transient in-flight programmatic and Dot send text from nativeDraft', async () => {
   const f = resultInjectionFixture()
   f.context.PAGE = GEMINI_PAGE
+  f.context.onDotSurface = () => false
   f.context.location.pathname = '/app/0123456789abcdef'
   f.context.focusReplyErrorOf = () => null
   f.context.focusReplyRetryOf = () => null

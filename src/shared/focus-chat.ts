@@ -492,6 +492,8 @@ export interface FocusPageSnapshot {
   ready: boolean
   nativeDraft: boolean
   waiting: boolean
+  /** True when the current settled reply already yielded a tool/command action awaiting result delivery. */
+  replyActionDetected?: boolean
   sendFailure?: FocusPageFailure | null
   replyError?: FocusPageFailure | null
   replyRetry?: FocusReplyRetry | null

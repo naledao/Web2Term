@@ -543,7 +543,8 @@ function geminiFixture({ emptyHydrogenId = false, taskModelMenu = false } = {}) 
     } }
   return { context, clicks, draft, read: context.focusModelSettingsOf, declineChange() { reject = true }, clickOnly() { requireClick = true },
     setComposerMode(mode) { composerMode = mode }, showNativeTask() { nativeTask = true },
-    change: (kind, value = null) => api.updateModelSettings(kind, value, context.location.pathname, 'gemini-operation') }
+    change: (kind, value = null, allowToolWait = false) =>
+      api.updateModelSettings(kind, value, context.location.pathname, 'gemini-operation', allowToolWait) }
 }
 
 test('Gemini reads model names from custom radio rows and confirms a choice from the abbreviated button label', async () => {
@@ -576,6 +577,18 @@ test('Gemini rejects locked options and active tasks, and an unapplied native cl
   assert.equal((await f.change('model', 'argon')).outcome, 'busy')
   assert.deepEqual(f.clicks, [])
   f.context.state.awaitingReplySince = 0
+
+  const toolWait = geminiFixture()
+  toolWait.context.state.awaitingReplySince = 1
+  toolWait.context.state.replyActionDetected = true
+  assert.equal((await toolWait.change('model', 'argon', false)).outcome, 'busy')
+  assert.deepEqual(toolWait.clicks, [])
+  toolWait.context.state.replyActionDetected = false
+  assert.equal((await toolWait.change('model', 'argon', true)).outcome, 'busy')
+  assert.deepEqual(toolWait.clicks, [])
+  toolWait.context.state.replyActionDetected = true
+  assert.equal((await toolWait.change('model', 'argon', true)).outcome, 'ok')
+  assert.equal(toolWait.read().model, 'argon')
   assert.equal((await f.change('model', 'upsell_MODE_CATEGORY_ULTRA')).reason, 'option-unavailable')
   assert.deepEqual(f.clicks, ['open', 'dismiss'])
   f.declineChange()
@@ -1333,7 +1346,7 @@ test('ChatGPT 2026-12 merged picker reads non-ASCII presets, legacy submenu, 0..
   })
   for (const name of ['focusAsciiModelValue', 'focusChatgptModelLabel', 'focusChatgptModelOptions', 'focusChatgptSubmenuParts',
     'focusChatgptSelectionLabelModel', 'focusChatgptEffortLabel', 'focusChatgptSliderRange',
-    'focusModelPickerParts', 'focusModelSettingsOf']) context[name] = actual(name, context)
+    'focusModelPickerParts', 'focusModelSettingsOf', 'clearFallbackMarkdown']) context[name] = actual(name, context)
   const api = {}
   context.focusModelClickPoint = actual('focusModelClickPoint', context)
   for (const name of ['prepareFocusModelClick', 'finishFocusModelClick', 'updateModelSettings']) api[name] = actual(name, context, true)
@@ -1494,7 +1507,7 @@ test('ChatGPT scrolls overflow-clipped rows (e.g. legacy submenu toggle) inside 
   })
   for (const name of ['focusAsciiModelValue', 'focusChatgptModelLabel', 'focusChatgptModelOptions', 'focusChatgptSubmenuParts',
     'focusChatgptSelectionLabelModel', 'focusChatgptEffortLabel', 'focusChatgptSliderRange',
-    'focusModelPickerParts', 'focusModelSettingsOf']) context[name] = actual(name, context)
+    'focusModelPickerParts', 'focusModelSettingsOf', 'clearFallbackMarkdown']) context[name] = actual(name, context)
   const api = {}
   context.focusModelClickPoint = actual('focusModelClickPoint', context)
   for (const name of ['prepareFocusModelClick', 'finishFocusModelClick', 'updateModelSettings']) api[name] = actual(name, context, true)
@@ -1861,7 +1874,7 @@ function claudeFixture() {
     }
   })
   for (const name of ['focusModelPickerParts', 'focusVisibleTextNodes', 'focusClaudeMenuPanel', 'focusClaudeSubmenuToggle',
-    'focusClaudeRadioOptions', 'focusGeminiModelLabel', 'focusGeminiModelName', 'focusGeminiModelOptions',
+    'focusClaudeRadioOptions', 'focusGeminiModelLabel', 'focusGeminiModelName', 'focusGeminiModelOption', 'focusGeminiModelOptions',
     'focusGeminiEffortParts', 'focusGeminiEffortValue', 'focusGeminiEffortOptions', 'focusModelSettingsOf']) {
     context[name] = actual(name, context)
   }

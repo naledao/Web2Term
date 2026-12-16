@@ -3103,17 +3103,40 @@
   const installGeminiModelSelectionObserver = () => {
     const rules = PAGE.focus?.modelSettings
     if (rules?.kind !== 'gemini') return
-    document.addEventListener('click', event => {
-      if (!event.isTrusted || focusModeChanging) return
-      const target = event.target
-      if (!target || typeof target.closest !== 'function') return
-      const node = target.closest(rules.modelSelector)
-      if (!node) return
-      const option = focusGeminiModelOption(node, rules)
-      if (!option) return
-      const composerMode = focusGeminiComposerMode(focusComposerModesOf().map(mode => mode.data))
-      const parts = focusModelPickerParts()
-      if (parts?.menu?.contains && !parts.menu.contains(node)) return
+    let armedPress = null
+    const eventOptionNode = event => {
+      const target = event?.target
+      const element = target && typeof target.closest === 'function' ? target : target?.parentElement
+      const direct = element?.closest?.(rules.modelSelector)
+      if (direct) return direct
+      const path = typeof event?.composedPath === 'function' ? event.composedPath() : null
+      if (!Array.isArray(path)) return null
+      for (const item of path) {
+        const node = item && typeof item.closest === 'function' ? item.closest(rules.modelSelector) : null
+        if (node) return node
+      }
+      return null
+    }
+    const eventInRect = (event, rect) => {
+      if (!rect || typeof event?.clientX !== 'number' || typeof event?.clientY !== 'number') return false
+      if (event.clientX === 0 && event.clientY === 0) return false
+      return event.clientX >= rect.left && event.clientX <= rect.right &&
+        event.clientY >= rect.top && event.clientY <= rect.bottom
+    }
+    const triggerMatchesPick = (liveParts, pick) => {
+      const settings = focusModelSettingsOf()
+      if (settings.model === pick.value) return true
+      if (settings.models.length > 0 || !liveParts?.trigger) return false
+      const label = focusGeminiModelLabel(liveParts.trigger, rules.triggerLabelSelector)
+      if (!label) return false
+      return label.toLowerCase() === pick.label.toLowerCase() ||
+        focusGeminiModelName(label) === focusGeminiModelName(pick.label)
+    }
+    const clearArmedPress = () => {
+      if (armedPress?.releaseTimer) clearTimeout(armedPress.releaseTimer)
+      armedPress = null
+    }
+    const startPick = (option, composerMode) => {
       focusModelSettingsOf(composerMode)
       const pick = {
         value: option.value,
@@ -3131,7 +3154,7 @@
           location.pathname !== pick.path || computerPageEpoch !== pick.epoch) return
         const liveParts = focusModelPickerParts()
         const closed = !!liveParts && liveParts.trigger.getAttribute('aria-expanded') !== 'true'
-        const matched = closed && focusModelSettingsOf().model === pick.value
+        const matched = closed && triggerMatchesPick(liveParts, pick)
         pick.stable = matched ? pick.stable + 1 : 0
         if (pick.stable >= 2) {
           pendingGeminiModelPick = null
@@ -3145,13 +3168,106 @@
           })
           return
         }
-        if (++pick.attempts >= 30) {
+        if (++pick.attempts >= 45) {
           pendingGeminiModelPick = null
+          report({
+            event: 'gemini-model-pick-unconfirmed',
+            geminiModelValue: pick.value,
+            ...(pick.mode ? { geminiComposerMode: pick.mode } : {}),
+            triggerExpanded: liveParts?.trigger?.getAttribute?.('aria-expanded') ?? null,
+            liveModel: focusModelSettingsOf().model ?? null,
+            pagePath: pick.path
+          })
           return
         }
         setTimeout(confirm, 60)
       }
       setTimeout(confirm, 60)
+    }
+    const armPress = event => {
+      if (!event.isTrusted || focusModeChanging) return
+      if (typeof event.button === 'number' && event.button !== 0) return
+      const node = eventOptionNode(event)
+      if (!node) return
+      const option = focusGeminiModelOption(node, rules)
+      if (!option) return
+      const parts = focusModelPickerParts()
+      if (parts?.menu?.contains && !parts.menu.contains(node)) return
+      const composerMode = focusGeminiComposerMode(focusComposerModesOf().map(mode => mode.data))
+      focusModelSettingsOf(composerMode)
+      const rect = typeof node.getBoundingClientRect === 'function' ? node.getBoundingClientRect() : null
+      const bounds = rect && rect.width > 0 && rect.height > 0
+        ? { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom } : null
+      if (armedPress && !armedPress.handled && armedPress.node === node &&
+        armedPress.path === location.pathname && armedPress.epoch === computerPageEpoch && Date.now() - armedPress.at < 250) {
+        armedPress.at = Date.now()
+        if (bounds) armedPress.rect = bounds
+        return
+      }
+      clearArmedPress()
+      armedPress = {
+        node,
+        option: { value: option.value, label: option.label },
+        composerMode,
+        rect: bounds,
+        path: location.pathname,
+        epoch: computerPageEpoch,
+        at: Date.now(),
+        handled: false,
+        releaseTimer: null
+      }
+    }
+    const releasePress = event => {
+      if (!event.isTrusted || focusModeChanging) return
+      const armed = armedPress
+      if (!armed || armed.handled || location.pathname !== armed.path || computerPageEpoch !== armed.epoch ||
+        Date.now() - armed.at > 2000) return
+      const node = eventOptionNode(event)
+      const hitNode = node === armed.node ||
+        (armed.node?.contains && typeof Node === 'function' && event.target instanceof Node && armed.node.contains(event.target))
+      if (!hitNode && !eventInRect(event, armed.rect)) {
+        clearArmedPress()
+        return
+      }
+      if (armed.releaseTimer) return
+      armed.releaseTimer = setTimeout(() => {
+        if (armedPress !== armed || armed.handled || focusModeChanging ||
+          location.pathname !== armed.path || computerPageEpoch !== armed.epoch) return
+        armed.handled = true
+        armedPress = null
+        startPick(armed.option, armed.composerMode)
+      }, 40)
+    }
+    document.addEventListener('pointerdown', armPress, true)
+    document.addEventListener('mousedown', armPress, true)
+    document.addEventListener('pointerup', releasePress, true)
+    document.addEventListener('mouseup', releasePress, true)
+    document.addEventListener('click', event => {
+      if (!event.isTrusted || focusModeChanging) return
+      const node = eventOptionNode(event)
+      const option = node ? focusGeminiModelOption(node, rules) : null
+      const parts = focusModelPickerParts()
+      if (option && (!parts?.menu?.contains || parts.menu.contains(node))) {
+        const composerMode = focusGeminiComposerMode(focusComposerModesOf().map(mode => mode.data)) ??
+          (armedPress?.path === location.pathname && armedPress?.epoch === computerPageEpoch ? armedPress.composerMode : undefined)
+        if (armedPress) {
+          armedPress.handled = true
+          clearArmedPress()
+        }
+        startPick(option, composerMode)
+        return
+      }
+      const armed = armedPress
+      if (!armed || armed.handled || location.pathname !== armed.path || computerPageEpoch !== armed.epoch ||
+        Date.now() - armed.at > 2000) return
+      const targetDetached = !event.target || event.target === document.body ||
+        (typeof document.documentElement !== 'undefined' && event.target === document.documentElement) ||
+        event.target?.isConnected === false
+      if (node === armed.node || eventInRect(event, armed.rect) || targetDetached) {
+        armed.handled = true
+        clearArmedPress()
+        startPick(armed.option, armed.composerMode)
+      }
     }, true)
   }
 
@@ -9929,7 +10045,7 @@
       return true
     },
     /** One owned menu operation, driven by trusted native input and confirmed from DOM state. */
-    async updateModelSettings(kind, value, expectedPath, token) {
+    async updateModelSettings(kind, value, expectedPath, token, allowToolWait = false) {
       const result = (outcome, reason) => ({ outcome, reason, settings: focusModelSettingsOf() })
       const rules = PAGE.focus?.modelSettings
       if (!rules || !['read', 'model', 'effort'].includes(kind) || typeof token !== 'string' ||
@@ -9937,7 +10053,8 @@
       const composer = getComposer()
       const existingAiStudioMenu = rules.kind === 'aistudio' ? focusAiStudioModelMenu() : null
       if (location.pathname !== expectedPath || (!composer && !existingAiStudioMenu)) return result('unavailable', 'page-unavailable')
-      if (focusModeChanging || focusEditing || fileSend || state.programmatic || state.awaitingReplySince || state.pendingQuestion ||
+      if (focusModeChanging || focusEditing || fileSend || state.programmatic ||
+        (state.awaitingReplySince && !(allowToolWait === true && state.replyActionDetected)) || state.pendingQuestion ||
         (typeof focusCancelDialogBusy === 'function' && focusCancelDialogBusy()) || findStopButton()) {
         return { ...result('busy', 'page-busy'), diagnostic: { stage: 'prepare', target: 'trigger', detail: 'page-busy', stepCount: 0 } }
       }
@@ -10172,7 +10289,10 @@
             focusModelSettingsOf()
             focusAiStudioToolState()
           }
-          await waitFor(() => !!focusModelPickerParts())
+          await waitFor(() => {
+            const live = focusModelPickerParts()
+            return !!live && !controlDisabled(live.trigger)
+          })
           let parts = focusModelPickerParts()
           if (!parts || controlDisabled(parts.trigger)) {
             return fail('unavailable', 'control-missing', 'prepare', 'trigger', parts ? 'target-disabled' : 'control-missing')
@@ -11390,7 +11510,9 @@
       const historyDraft = !!rules.edit && queryAll([rules.edit.editorSelector]).some(isVisibleElement)
       const cancelDialog = rules.cancelDialog && typeof focusCancelDialogParts === 'function' ? focusCancelDialogParts()?.data ?? null : null
       return { path: location.pathname, ready: !!composer, nativeDraft: historyDraft || (!state.programmatic && !!composer && collapse(readComposer(composer)) !== ''),
-        waiting: state.awaitingReplySince !== 0 || state.programmatic, generating, reply, smartReplies, geminiProgress, aiStudioReasoning, composerModes, composerMode, modelSettings, modelSettingsReady, sendFailure,
+        waiting: state.awaitingReplySince !== 0 || state.programmatic,
+        ...(state.replyActionDetected && !state.programmatic ? { replyActionDetected: true } : {}),
+        generating, reply, smartReplies, geminiProgress, aiStudioReasoning, composerModes, composerMode, modelSettings, modelSettingsReady, sendFailure,
         ...(rules.cancelDialog ? { cancelDialog } : {}),
         ...(PAGE.replyError ? { replyError: focusReplyErrorOf() } : {}),
         replyRetry: PAGE.failedReplyRetry ? focusReplyRetryOf() : null }

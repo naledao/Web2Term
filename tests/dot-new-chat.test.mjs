@@ -146,12 +146,17 @@ test('SessionRuntime.startFocusNewChat switches Dot to a persisted software conv
     extractMethod('../src/main/session-runtime.ts', 'SessionRuntime', 'resolveDotConversationId'),
     extractMethod('../src/main/session-runtime.ts', 'SessionRuntime', 'startDotSoftwareNewChat'),
     extractMethod('../src/main/session-runtime.ts', 'SessionRuntime', 'startFocusNewChat'),
-    extractMethod('../src/main/session-runtime.ts', 'SessionRuntime', 'taskRunning')
+    extractMethod('../src/main/session-runtime.ts', 'SessionRuntime', 'taskRunning'),
+    extractMethod('../src/main/session-runtime.ts', 'SessionRuntime', 'accountEmbedEntry')
   ].join('\n')
   const js = ts.transpileModule(`class TestRuntime {\n${methods}\n}\nmodule.exports = TestRuntime`, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
   }).outputText
   const module = { exports: {} }
+  const defaultAccount = 'default'
+  const collision = '001122334455'
+  const recoveredToken = '5566778899ab'
+  const tokens = []
   new Script(js).runInNewContext({
     module,
     exports: module.exports,
@@ -159,7 +164,12 @@ test('SessionRuntime.startFocusNewChat switches Dot to a persisted software conv
     JSON,
     Boolean,
     Promise,
-    randomBytes,
+    randomBytes: size => tokens.length ? Buffer.from(tokens.shift(), 'hex') : randomBytes(size),
+    DEFAULT_PLATFORM_ACCOUNT_ID: defaultAccount,
+    platformForAccount: (id, accountId) => ({ id, accountId, homeUrl: 'https://chatgpt.com/' }),
+    platformConversationLocation: (_platformId, url) => url ? {
+      url, conversationId: types.chatgptDotConversationIdFromPath(new URL(url).pathname)
+    } : null,
     chatgptDotConversationIdFromPath: types.chatgptDotConversationIdFromPath,
     chatgptDotConversationPath: types.chatgptDotConversationPath,
     createDotVirtualConversationId: types.createDotVirtualConversationId
@@ -167,7 +177,8 @@ test('SessionRuntime.startFocusNewChat switches Dot to a persisted software conv
   const TestRuntime = module.exports
 
   const settings = new Map()
-  const makeRuntime = ({ url = 'https://chatgpt.com/dots/thread-a', dot = true, busyFlags = {}, endTask } = {}) => {
+  const makeRuntime = ({ url = 'https://chatgpt.com/dots/thread-a', dot = true, busyFlags = {}, endTask,
+    id = 'session-1', account = 'acc-1' } = {}) => {
     const events = []
     const embed = {
       isDotPage: () => dot,
@@ -182,12 +193,12 @@ test('SessionRuntime.startFocusNewChat switches Dot to a persisted software conv
       publishDotConversationChange() {
         events.push('publishDotConversationChange')
         const baseId = types.chatgptDotConversationIdFromPath(new URL(url).pathname)
-        entry.conversationId = runtime.resolveDotConversationId(baseId)
+        entry.conversationId = runtime.resolveDotConversationId(baseId, runtime.accountScope('chatgpt'))
       }
     }
     const entry = { platform: { id: 'chatgpt' }, embed, conversationId: 'dot:thread-a' }
     const runtime = Object.assign(Object.create(TestRuntime.prototype), {
-      id: 'session-1',
+      id,
       disposed: false,
       pendingCompaction: { id: 'old' },
       pendingConversationMessages: new Map([['chatgpt', ['stale']]]),
@@ -205,6 +216,7 @@ test('SessionRuntime.startFocusNewChat switches Dot to a persisted software conv
       options: {
         store: {
           getSetting: key => settings.get(key) ?? null,
+          conversationTitle: conversationId => `Title for ${conversationId}`,
           setSetting: (key, value) => { settings.set(key, value) }
         }
       },
@@ -212,7 +224,8 @@ test('SessionRuntime.startFocusNewChat switches Dot to a persisted software conv
       aiOutboundQueue: { stateFor: () => ({ pending: Boolean(busyFlags.queuePending) }) },
       embed,
       activeEmbed: () => entry,
-      accountScope: () => 'acc-1'
+      accountScope: () => account === defaultAccount ? undefined : account,
+      accountLocations: () => new Map([['acc-1', url], ['acc-2', url], [defaultAccount, url]])
     })
     return { runtime, entry, events }
   }
@@ -233,10 +246,21 @@ test('SessionRuntime.startFocusNewChat switches Dot to a persisted software conv
   assert.equal(first.runtime.deferredCommands.size, 0)
   assert.equal(first.runtime.taskEnded, false)
 
-  // Simulated restart resolves to the persisted virtual conversation ID.
+  // Restore the saved Dot conversation and its title before opening the embed.
   const firstId = first.entry.conversationId
   const restarted = makeRuntime()
-  assert.equal(restarted.runtime.resolveDotConversationId('dot:thread-a'), firstId)
+  const baseId = 'dot:thread-a'
+  const restored = restarted.runtime.accountEmbedEntry('chatgpt', 'acc-1')
+  assert.equal(restored.embed, null)
+  assert.equal(restored.url, 'https://chatgpt.com/dots/thread-a')
+  assert.equal(restored.conversationId, firstId)
+  assert.equal(restored.title, `Title for ${firstId}`)
+  assert.equal(restarted.runtime.accountEmbedEntry('chatgpt', 'acc-2').conversationId, baseId)
+  assert.equal(makeRuntime({ id: 'session-2' }).runtime.accountEmbedEntry('chatgpt', 'acc-1').conversationId, baseId)
+  const defaultRuntime = makeRuntime({ account: defaultAccount })
+  assert.equal(await defaultRuntime.runtime.startFocusNewChat(), 'ok')
+  assert.equal(restarted.runtime.accountEmbedEntry('chatgpt', defaultAccount).conversationId, defaultRuntime.entry.conversationId)
+  assert.notEqual(defaultRuntime.entry.conversationId, firstId)
 
   // Clicking New conversation a second time yields a fresh distinct virtual ID.
   assert.equal(await first.runtime.startFocusNewChat(), 'ok')
@@ -244,8 +268,8 @@ test('SessionRuntime.startFocusNewChat switches Dot to a persisted software conv
   assert.match(first.entry.conversationId, /^dot:thread-a\/w[0-9a-f]{12}$/)
 
   // Corrupted setting falls back cleanly to baseId.
-  settings.set(first.runtime.dotActiveConversationKey('dot:thread-a'), 'invalid-value')
-  assert.equal(first.runtime.resolveDotConversationId('dot:thread-a'), 'dot:thread-a')
+  settings.set(first.runtime.dotActiveConversationKey(baseId, 'acc-1'), 'invalid-value')
+  assert.equal(first.runtime.resolveDotConversationId(baseId, 'acc-1'), 'dot:thread-a')
 
   // Rejects Dot list (/dots) where no thread is open.
   const listPage = makeRuntime({ url: 'https://chatgpt.com/dots' })
@@ -264,17 +288,30 @@ test('SessionRuntime.startFocusNewChat switches Dot to a persisted software conv
   const queued = makeRuntime({ busyFlags, endTask() { busyFlags.queuePending = true } })
   assert.equal(await queued.runtime.startFocusNewChat(), 'busy')
   assert.deepEqual(queued.events, ['endTask'])
-  assert.equal(settings.get(queued.runtime.dotActiveConversationKey('dot:thread-a')), 'invalid-value')
+  assert.equal(settings.get(queued.runtime.dotActiveConversationKey(baseId, 'acc-1')), 'invalid-value')
 
   const changedAccount = makeRuntime({ endTask() { changedAccount.runtime.accountScope = () => 'acc-2' } })
   assert.equal(await changedAccount.runtime.startFocusNewChat(), 'unavailable')
   assert.deepEqual(changedAccount.events, ['endTask'])
-  assert.equal(changedAccount.runtime.resolveDotConversationId('dot:thread-a'), 'dot:thread-a')
+  assert.equal(changedAccount.runtime.resolveDotConversationId(baseId, 'acc-2'), 'dot:thread-a')
 
   const parallel = makeRuntime()
   assert.deepEqual(await Promise.all([parallel.runtime.startFocusNewChat(), parallel.runtime.startFocusNewChat()]), ['ok', 'unavailable'])
   assert.deepEqual(parallel.events, ['endTask', 'endTask', 'publishDotConversationChange'])
-  assert.equal(parallel.runtime.resolveDotConversationId('dot:thread-a'), parallel.entry.conversationId)
+  assert.equal(parallel.runtime.resolveDotConversationId(baseId, 'acc-1'), parallel.entry.conversationId)
+
+  // Retry one collision without ending the active task on repeated collisions.
+  const collisionCase = makeRuntime()
+  const collidingId = `${baseId}/w${collision}`
+  collisionCase.entry.conversationId = collidingId
+  tokens.push(collision, collision)
+  assert.equal(await collisionCase.runtime.startFocusNewChat(), 'unavailable')
+  assert.deepEqual(collisionCase.events, [])
+  assert.equal(collisionCase.entry.conversationId, collidingId)
+  tokens.push(collision, recoveredToken)
+  assert.equal(await collisionCase.runtime.startFocusNewChat(), 'ok')
+  assert.equal(collisionCase.entry.conversationId, `${baseId}/w${recoveredToken}`)
+  assert.deepEqual(tokens, [])
 
   // Non-Dot ChatGPT still uses embed.startNewChat().
   const normal = makeRuntime({ url: 'https://chatgpt.com/c/12345678-1234-1234-1234-123456789abc', dot: false })
