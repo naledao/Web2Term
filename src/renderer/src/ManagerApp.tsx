@@ -65,7 +65,7 @@ export default function ManagerApp(): ReactElement {
     if (destroying !== null) return
     setDestroying(item.id)
     try {
-      await window.api.destroyManagedSession(item.id)
+      await window.api.archiveManagedSession(item.id)
       setPendingDestroy(null)
     } finally {
       setDestroying(null)
@@ -198,9 +198,9 @@ export default function ManagerApp(): ReactElement {
                   </button>
                   <button
                     type="button"
-                    className="manager-action manager-action--icon manager-action--danger"
-                    aria-label="销毁"
-                    title="销毁"
+                    className="manager-action manager-action--icon"
+                    aria-label="归档"
+                    title="归档"
                     disabled={destroying !== null}
                     onClick={() => setPendingDestroy(item)}
                   >
@@ -215,11 +215,10 @@ export default function ManagerApp(): ReactElement {
 
       <ConfirmDialog
         open={pendingDestroy !== null}
-        title={`销毁“${pendingDestroy?.title || '会话'}”？`}
-        description="将结束终端和 SSH 连接，网页对话保留。"
-        danger
+        title={`归档“${pendingDestroy?.title || '会话'}”？`}
+        description="将结束终端和 SSH 连接并暂停关联的定时任务，可在「设置 → 已归档对话」中取消归档或彻底删除。网页对话保留。"
         busy={destroying !== null}
-        confirmLabel="销毁"
+        confirmLabel="归档"
         onCancel={() => setPendingDestroy(null)}
         onConfirm={() => { if (pendingDestroy) void destroySession(pendingDestroy) }}
       />    </main>

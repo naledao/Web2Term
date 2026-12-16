@@ -8,7 +8,7 @@ import ts from 'typescript'
 
 const source = readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8')
 const ast = ts.createSourceFile('index.ts', source, ts.ScriptTarget.ES2022, true)
-const functions = ['showEmptyWorkspace', 'showWorkspaceManager', 'restoreWorkspaceSelection', 'destroySession']
+const functions = ['showEmptyWorkspace', 'showWorkspaceManager', 'restoreWorkspaceSelection', 'archiveSession', 'unarchiveSession', 'deleteArchivedSession']
 const code = functions.map(name => {
   const declaration = ast.statements.find(statement => ts.isFunctionDeclaration(statement) && statement.name?.text === name)
   assert.ok(declaration, `${name} exists`)
@@ -21,7 +21,13 @@ function fixture(ids = [], current = ids[0] ?? null) {
   const snapshots = []
   const persisted = []
   const selected = []
-  const removed = []
+  const archived = []
+  const paused = []
+  const persistedRuntimes = []
+  const unarchived = []
+  const purged = []
+  const savedRecords = new Map()
+  let archivedBroadcasts = 0
   let splashCloses = 0
   let shown = 0
   const runtimes = new Map(ids.map(id => [id, { web2term: null, dispose() { disposed.push(id) }, setActive() {} }]))
@@ -29,27 +35,42 @@ function fixture(ids = [], current = ids[0] ?? null) {
     runtimes, currentSessionId: current, workspaceOpenSshDialog: true,
     managerWindow: { isDestroyed: () => false, isMinimized: () => false, show() { shown++ }, focus() {}, restore() {} },
     nacosViews: new Map(), pendingQuestionsBySession: new Map(), web2termConnection: null,
+    scheduledTasks: { pauseSession(id) { paused.push(id) } },
+    store: {
+      getManagedSession(id) { return savedRecords.get(id) ?? null },
+      archiveManagedSession(id, ts) { archived.push({ id, ts }); const row = savedRecords.get(id); if (row) row.archivedAt = ts ?? 1; return true },
+      unarchiveManagedSession(id) { unarchived.push(id); const row = savedRecords.get(id); if (row) row.archivedAt = null; return true },
+      purgeArchivedManagedSession(id) { purged.push(id); return savedRecords.get(id)?.archivedAt != null },
+      getSetting() { return null },
+      setSetting() {}
+    },
     splashWindow: null, splashClosing: false,
-    store: { removeManagedSession(id) { removed.push(id) }, setSetting() {} },
+    parseWeb2termBinding() { return null },
+    platformById() { return { id: 'chatgpt' } },
+    CHATGPT_PLATFORM: { id: 'chatgpt' },
+    persistManagedSession(runtime) { persistedRuntimes.push(runtime) },
     persistWorkspaceState() { persisted.push({ id: context.currentSessionId, sshDialog: context.workspaceOpenSshDialog }) },
     broadcastWorkspaceState() { snapshots.push({ id: context.currentSessionId, sshDialog: context.workspaceOpenSshDialog }) },
     closeSplashWindow() { splashCloses++ }, showManagerWhenReady() {}, markSessionViewed() {}, refreshTaskbarCount() {},
-    broadcastManagedSessions() {}, broadcastSshTransfers() {},
+    broadcastManagedSessions() {}, broadcastArchivedSessions() { archivedBroadcasts++ }, broadcastSshTransfers() {},
     createSession() { throw new Error('An implicit chat must never be created') },
     disconnectUnusedWeb2term() { throw new Error('Unexpected remote disconnect') },
     selectSession(id, sshDialog = false) { selected.push(id); context.currentSessionId = id; context.workspaceOpenSshDialog = sshDialog; return true }
   }
-  const actions = new Script(`${compiled}\n({ showEmptyWorkspace, showWorkspaceManager, restoreWorkspaceSelection, destroySession })`).runInNewContext(context)
-  return { actions, context, runtimes, disposed, snapshots, persisted, selected, removed, get splashCloses() { return splashCloses }, get shown() { return shown } }
+  const actions = new Script(`${compiled}\n({ showEmptyWorkspace, showWorkspaceManager, restoreWorkspaceSelection, archiveSession, unarchiveSession, deleteArchivedSession })`).runInNewContext(context)
+  return { actions, context, runtimes, disposed, snapshots, persisted, selected, archived, paused, unarchived, purged, savedRecords, persistedRuntimes, get archivedBroadcasts() { return archivedBroadcasts }, get splashCloses() { return splashCloses }, get shown() { return shown } }
 }
 
-test('deleting the last chat disposes it and persists/broadcasts an empty workspace without a replacement', () => {
+test('archiving the last chat disposes it, pauses tasks, keeps records, and broadcasts an empty workspace', () => {
   const app = fixture(['last'])
-  assert.equal(app.actions.destroySession('last'), true)
+  assert.equal(app.actions.archiveSession('last'), true)
   assert.equal(app.runtimes.size, 0)
   assert.equal(app.context.currentSessionId, null)
   assert.deepEqual(app.disposed, ['last'])
-  assert.deepEqual(app.removed, ['last'])
+  assert.deepEqual(app.paused, ['last'])
+  assert.deepEqual(app.archived.map(entry => entry.id), ['last'])
+  assert.equal(app.archivedBroadcasts, 1)
+  assert.equal(app.persistedRuntimes.length, 1)
   assert.deepEqual(app.persisted, [{ id: null, sshDialog: false }])
   assert.deepEqual(app.snapshots, [{ id: null, sshDialog: false }])
   assert.deepEqual(app.selected, [])
@@ -74,20 +95,45 @@ test('showing an empty workspace does not create a chat', () => {
   assert.equal(app.shown, 1)
 })
 
-test('deleting an active chat selects an existing chat when one remains', () => {
+test('archiving an active chat selects an existing chat when one remains', () => {
   const app = fixture(['first', 'second'])
-  assert.equal(app.actions.destroySession('first'), true)
+  assert.equal(app.actions.archiveSession('first'), true)
   assert.deepEqual(app.selected, ['second'])
   assert.equal(app.context.currentSessionId, 'second')
   assert.equal(app.snapshots.length, 0)
 })
 
-test('deleting a background chat does not change the active chat', () => {
+test('archiving a background chat does not change the active chat', () => {
   const app = fixture(['active', 'background'])
-  assert.equal(app.actions.destroySession('background'), true)
+  assert.equal(app.actions.archiveSession('background'), true)
   assert.equal(app.context.currentSessionId, 'active')
   assert.deepEqual(app.selected, [])
   assert.deepEqual(app.snapshots, [])
+})
+
+test('unarchiving rolls back if session restore fails and refuses active sessions', () => {
+  const app = fixture(['active'])
+  app.savedRecords.set('active', { id: 'active', platformId: 'chatgpt', archivedAt: null })
+  assert.equal(app.actions.unarchiveSession('active'), false)
+
+  app.savedRecords.set('arch-1', { id: 'arch-1', platformId: 'chatgpt', archivedAt: 12345 })
+  app.context.createSession = () => null
+  assert.equal(app.actions.unarchiveSession('arch-1'), false)
+  assert.deepEqual(app.unarchived, ['arch-1'])
+  assert.deepEqual(app.archived, [{ id: 'arch-1', ts: 12345 }])
+  assert.equal(app.savedRecords.get('arch-1').archivedAt, 12345)
+})
+
+test('permanent delete refuses active sessions and purges archived sessions', () => {
+  const app = fixture(['active'])
+  app.savedRecords.set('active', { id: 'active', platformId: 'chatgpt', archivedAt: 123 })
+  assert.equal(app.actions.deleteArchivedSession('active'), false)
+  assert.deepEqual(app.purged, [])
+
+  app.savedRecords.set('arch-1', { id: 'arch-1', platformId: 'chatgpt', archivedAt: 456 })
+  assert.equal(app.actions.deleteArchivedSession('arch-1'), true)
+  assert.deepEqual(app.purged, ['arch-1'])
+  assert.equal(app.archivedBroadcasts, 1)
 })
 
 test('startup restores an existing selection and SSH dialog, or falls back to an existing chat', () => {
