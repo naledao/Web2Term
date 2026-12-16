@@ -45,7 +45,8 @@ test('picker finds chat workflows and tool skills without matching URLs', () => 
   assert.deepEqual(Array.from(skills.focusSkillQuery('//', 2).ids), ['compact', 'task_handoff', 'account_handoff', 'project_rules', 'git_review', 'computer'])
   for (const [query, expected] of [['//电脑', 'computer'],
     ['//压缩', 'compact'], ['//compress conversation', 'compact'], ['//markdown', 'task_handoff'],
-    ['//交给下一个号', 'account_handoff'], ['//下一个号', 'account_handoff'], ['//额度', 'account_handoff'], ['//review', 'git_review'], ['//迁移项目约束', 'project_rules']]) {
+    ['//交给下一个号', 'account_handoff'], ['//下一个号', 'account_handoff'], ['//额度', 'account_handoff'], ['//review', 'git_review'],
+    ['//整理项目约束', 'project_rules'], ['//迁移项目约束', 'project_rules'], ['//去重', 'project_rules'], ['//归类', 'project_rules']]) {
     assert.deepEqual(Array.from(skills.focusSkillQuery(query, query.length).ids), [expected])
   }
   assert.deepEqual(Array.from(skills.focusSkillQuery('//交接', '//交接'.length).ids), ['task_handoff', 'account_handoff'])

@@ -1576,6 +1576,7 @@ export interface InterceptorPageEvent {
     | 'mail-notification'
     | 'tool-prompt-read'
     | 'project-notes-read'
+    | 'project-rules-request'
     | 'computer-request'
     | 'parse-failed'
     | 'command-recovery'

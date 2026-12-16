@@ -2475,6 +2475,7 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
               dialogContainer={workspaceDialogContainer}
               needsAnswer={!!pendingQuestion}
               taskRunning={taskRunning}
+              projectRulesHasProject={Boolean(project?.id)}
               projectRulesLinked={Boolean(notes?.accountNoteId)}
               projectRulesDirectory={project?.directory}
               projectRulesDraftDirty={Boolean(notesImport || (notes && notesDraft !== notes.text))}

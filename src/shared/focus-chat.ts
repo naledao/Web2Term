@@ -150,7 +150,7 @@ export interface FocusToolCall {
 export type FocusToolUpdate = Partial<Pick<FocusToolCall, 'status' | 'delivery' | 'result'>>
 export type FocusToolObserver = (update: FocusToolUpdate) => void
 export const FOCUS_TOOL_LABELS: Readonly<Record<FocusToolKind, string>> = {
-  read_project_notes: '读取项目说明附件', read_tool_prompt: '读取工具说明', scheduled_task: '定时任务', send_email: '发送邮件通知', computer: '电脑操作', git_review: 'Git 审查', project_rules: '迁移项目约束'
+  read_project_notes: '读取项目说明附件', read_tool_prompt: '读取工具说明', scheduled_task: '定时任务', send_email: '发送邮件通知', computer: '电脑操作', git_review: 'Git 审查', project_rules: '整理项目约束'
 }
 export function focusToolInfo(tool: FocusToolKind, rawJson: string): { title: string; request: string } {
   let value: Record<string, unknown> = {}

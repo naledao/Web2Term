@@ -23,12 +23,12 @@ export interface ReplyDiagnosticContext {
 
 const events = new Set([
   'installed', 'configured', 'sent', 'sent-raw', 'scan', 'reply-state', 'question',
-  'question-cleared', 'command', 'read-files', 'tool-prompt-read', 'project-notes-read', 'computer-request', 'parse-failed', 'task-finished', 'end-task', 'reply-watchdog',
+  'question-cleared', 'command', 'read-files', 'tool-prompt-read', 'project-notes-read', 'project-rules-request', 'computer-request', 'parse-failed', 'task-finished', 'end-task', 'reply-watchdog',
   'continue-generation', 'command-recovery', 'native-edit', 'gemini-refusal', 'dot-send-failed', 'focus-review-reply'
 ])
 const reasons = new Set([
   'no-turns', 'no-visible-turns', 'not-assistant-turn', 'no-key', 'already-handled', 'completed-reply-history', 'question-still-generating',
-  'question-not-live', 'invalid-question', 'invalid-read-files', 'project-notes-read', 'invalid-project-notes', 'no-command', 'still-generating',
+  'question-not-live', 'invalid-question', 'invalid-read-files', 'project-notes-read', 'invalid-project-notes', 'project-rules-request', 'invalid-project-rules', 'no-command', 'still-generating',
   'terminal-mode-off', 'result-sent', 'user-sent', 'question-detected', 'non-command-reply',
   'history-baseline', 'manual-resume', 'file-send-submitted', 'configured-baseline', 'task-ended',
   'continue-clicked', 'continue-unreachable', 'continue-limit', 'duplicate-command', 'command-format-error',

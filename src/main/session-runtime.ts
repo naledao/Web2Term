@@ -6,8 +6,8 @@ import { CompactionPage } from './compaction-page'
 import { ConversationReview } from './focus-review'
 import type { AppDialogs } from './app-dialog'
 import type { ScopedFocusTurn } from './focus-review'
-import { prepareProjectRules } from './project-rule-migration'
-import type { ProjectRuleTarget } from './project-rule-migration'
+import { createProjectRuleSession, prepareProjectRules, projectRuleStep } from './project-rule-migration'
+import type { MigrationAccess, ProjectRuleTarget, ProjectRuleTurn } from './project-rule-migration'
 import type { ReviewSourceLine, ReviewSourceRequest } from '../shared/focus-review'
 import { applyChatPartitionProxy, listPlatformAccounts, platformConversationLocation, platformForAccount, restorePlatformWorkspace, savePlatformAccount, setPlatformAccountQuota } from './platform-accounts'
 import { blockPlatformWebNotifications } from './embed-permissions'
@@ -651,6 +651,11 @@ export class SessionRuntime {
   })
   private scheduledSendAbort: AbortController | null = null
   private scheduledSubmission: { task: ScheduledTask; runId: string; text: string; autonomousTaskId: string | null } | null = null
+  private readonly projectRuleSessions = new Map<string, ProjectRuleTurn & {
+    handledMessages: Set<string>
+    lastSubmissionId: string | null
+    waitingRules?: { call: ToolPromptReadCall; embed: ChatGptEmbed; isActive: () => boolean }
+  }>()
   private readonly lastSubmissions = new Map<string, string>()
   private taskRecoverySend: { request: TaskResumeRequest; text: string; pageEpoch: string; acknowledged: boolean } | null = null
   /** One 继续原任务 at a time: a forced resume waits for the app's own work, and a second click must not send twice. */
@@ -1406,12 +1411,20 @@ export class SessionRuntime {
         const signal = new AbortController().signal
         void this.replyProjectNotes(request, owner, call.messageId, signal, current).then(result => {
           observe?.({ status: result.ok ? 'done' : 'failed', result: result.message, delivery: result.delivery })
-          if (!result.ok) this.runner.refreshTerminal(result.message)
+          if (result.ok) {
+            const version = (request as Record<string, unknown> | null)?.version
+            if (typeof version === 'string') void this.noteProjectRulesNotesRead(owner, version)
+          } else this.runner.refreshTerminal(result.message)
         }).catch(error => {
           const message = `项目说明附件发送失败：${error instanceof Error ? error.message : String(error)}`
           observe?.({ status: 'failed', result: message, delivery: 'failed' })
           this.runner.refreshTerminal(message)
         })
+      },
+      onProjectRulesRequest: call => {
+        const embed = entry.embed
+        if (!embed || !isActive() || !this.active) return
+        void this.handleProjectRulesRequest(platform.id, embed, isActive, call)
       },
       onToolPromptRead: call => {
         if (!isActive() || this.conversationReview?.protected(this.reviewOwner(platform.id, call.conversationId))) return
@@ -1466,23 +1479,11 @@ export class SessionRuntime {
             return this.replyProjectNotes(request, owner, messageId, signal, bound, token)
           },
           ...(turn.phase === 'rules' ? {
-            migration: {
-              target: () => this.projectRuleTarget(),
-              save: (nextText: string, expected: string) => this.applyTerminalNotes(nextText, { ...this.notesTarget(), projectId: turn.target.projectId }, expected),
-              confirm: async (old: string, proposed: string) => {
-                if (!this.window || !current()) throw new Error('当前项目窗口已变化。')
-                const result = await this.options.appDialogs.show(this.window, {
-                  message: '两条项目约束发生冲突',
-                  detail: `现有条款\n${old}\n\n项目文件中的条款\n${proposed}`,
-                  buttons: ['保留现有条款', '采用项目文件条款']
-                }, turn.controller.signal)
-                return current() && result === 1
-              }
-            }
+            migration: this.projectRulesMigrationAccess(turn, current)
           } : {}),
           observe: request => this.focusChat.observeTool(platform.id, owner.conversationId!, messageId,
             turn.phase === 'rules' ? 'project_rules' : 'git_review',
-            { title: turn.phase === 'rules' ? '迁移项目约束' : 'Git 审查', request }, turn.turnId),
+            { title: turn.phase === 'rules' ? '整理项目约束' : 'Git 审查', request }, turn.turnId),
           command: (request, signal, owns, run) => {
             this.focusChat.command(platform.id, request.messageId, true)
             return this.runner.enqueueReviewCommand(request, owner.conversationId!, {
@@ -2509,17 +2510,180 @@ export class SessionRuntime {
     return { sessionId: this.id, platformId, conversationId, accountId: this.accountScope(platformId) }
   }
 
-  private projectRuleTarget(): ProjectRuleTarget {
-    if (this.web2term || this.remoteShell || this.ssh.getState().attached) {
-      throw new Error('迁移项目约束需要本机项目。')
+  private projectRulesMigrationAccess(turn: ProjectRuleTurn, current: () => boolean): MigrationAccess {
+    return {
+      target: () => this.projectRuleTarget(),
+      save: (nextText: string, expected: string) => this.applyTerminalNotes(nextText, { ...this.notesTarget(), projectId: turn.target.projectId }, expected),
+      confirm: async (old: string, proposed: string, kind = 'conflict') => {
+        if (!this.window || !current()) throw new Error('当前项目窗口已变化。')
+        const lineCount = (value: string) => value ? value.split(/\r?\n/).length : 0
+        const byteCount = (value: string) => Buffer.byteLength(value, 'utf8')
+        const showBoth = old.length + proposed.length <= 16_000
+        const dialog = kind === 'remove'
+          ? {
+              message: '确认移除这条项目约束',
+              detail: `待移除条款\n${old}`,
+              buttons: ['保留现有条款', '移除该条款'] as [string, string],
+              tone: 'warning' as const
+            }
+          : kind === 'replace'
+            ? proposed
+              ? {
+                  message: '确认更新项目补充说明',
+                  detail: `整理后将整体替换当前项目补充说明（${lineCount(old)} 行 / ${byteCount(old)} 字节 → ${lineCount(proposed)} 行 / ${byteCount(proposed)} 字节）。` +
+                    (showBoth ? `\n\n现有说明\n${old}` : '\n\n（现有说明较长，如需对照请在右侧补充说明面板查看。）') +
+                    `\n\n整理后内容\n${proposed}`,
+                  buttons: ['保留现有说明', '应用整理结果'] as [string, string],
+                  tone: 'question' as const
+                }
+              : {
+                  message: '确认清空项目补充说明',
+                  detail: `将清空当前项目补充说明（${lineCount(old)} 行 / ${byteCount(old)} 字节）。` +
+                    (old.length <= 16_000 ? `\n\n现有说明\n${old}` : '\n\n（现有说明较长，请在右侧补充说明面板确认后再操作。）'),
+                  buttons: ['保留现有说明', '清空补充说明'] as [string, string],
+                  tone: 'warning' as const
+                }
+            : {
+                message: '两条项目约束发生冲突',
+                detail: `现有条款\n${old}\n\n拟采用条款\n${proposed}`,
+                buttons: ['保留现有条款', '采用新条款'] as [string, string]
+              }
+        const result = await this.options.appDialogs.show(this.window, dialog, turn.controller.signal)
+        return current() && result === 1
+      }
     }
+  }
+
+  private projectRuleSessionKey(owner: FocusOwner): string {
+    return JSON.stringify([owner.platformId, this.accountScope(owner.platformId) ?? '', owner.conversationId ?? ''])
+  }
+
+  private async ensureProjectRuleSession(owner: FocusOwner, target: ProjectRuleTarget) {
+    const key = this.projectRuleSessionKey(owner)
+    const existing = this.projectRuleSessions.get(key)
+    if (existing && !existing.controller.signal.aborted &&
+        existing.target.projectId === target.projectId &&
+        existing.target.directory === target.directory &&
+        existing.target.accountLinkKey === target.accountLinkKey) {
+      this.projectRuleSessions.delete(key)
+      this.projectRuleSessions.set(key, existing)
+      return existing
+    }
+    if (existing) existing.controller.abort()
+    const created: ProjectRuleTurn & {
+      handledMessages: Set<string>
+      lastSubmissionId: string | null
+      waitingRules?: { call: ToolPromptReadCall; embed: ChatGptEmbed; isActive: () => boolean }
+    } = Object.assign(await createProjectRuleSession(owner, target), {
+      handledMessages: new Set<string>(),
+      lastSubmissionId: null
+    })
+    this.projectRuleSessions.set(key, created)
+    while (this.projectRuleSessions.size > 24) {
+      const oldest = this.projectRuleSessions.keys().next().value!
+      this.projectRuleSessions.get(oldest)?.controller.abort()
+      this.projectRuleSessions.delete(oldest)
+    }
+    return created
+  }
+
+  private async noteProjectRulesNotesRead(owner: FocusOwner, version: string): Promise<void> {
+    if (!owner.conversationId) return
+    try {
+      const target = this.projectRuleTarget()
+      if (!target.text || projectNotesVersion(target.projectId, target.text) !== version) return
+      const session = await this.ensureProjectRuleSession(owner, target)
+      if (session.target.projectId === target.projectId && session.target.directory === target.directory && session.target.accountLinkKey === target.accountLinkKey) {
+        session.target.text = target.text
+        session.readVersion = version
+      }
+    } catch { /* No project bound or local directory changed; rules_save will revalidate. */ }
+  }
+
+  private async handleProjectRulesRequest(platformId: string, embed: ChatGptEmbed, isActive: () => boolean, call: ToolPromptReadCall): Promise<void> {
+    const owner = this.reviewOwner(platformId, call.conversationId)
+    if (!owner.conversationId || this.conversationReview.protected(owner)) return
+    const current = (): boolean => this.active && isActive() && this.promptInjectionEnabled &&
+      this.embeds.get(platformId)?.embed === embed && this.toolPromptReadCurrent(call)
+    if (!current()) return
+    const observe = this.observeFocusTool('project_rules', call)
+    const finish = (message: string, ok: boolean): void => {
+      if (!current()) return
+      observe?.({ status: ok ? 'done' : 'failed', result: message, delivery: ok ? 'sent' : 'failed' })
+      this.captureConversationMessage(platformId, 'assistant', message, call.messageId)
+      this.focusChat.settled(platformId, call.messageId, message)
+      embed.completeTask(ok ? undefined : message)
+    }
+    let parsed: Record<string, unknown>
+    try {
+      const raw = JSON.parse(call.rawJson)
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw) || raw.invalid === true) {
+        throw new Error('整理项目约束的 JSON 格式有误，补充说明未写入。')
+      }
+      parsed = raw as Record<string, unknown>
+    } catch {
+      finish('整理项目约束的 JSON 格式有误，补充说明未写入。', false)
+      return
+    }
+    let target: ProjectRuleTarget
+    let session: Awaited<ReturnType<SessionRuntime['ensureProjectRuleSession']>>
+    try {
+      target = this.projectRuleTarget()
+      session = await this.ensureProjectRuleSession(owner, target)
+    } catch (error) {
+      finish(error instanceof Error ? error.message : '无法开始整理项目约束。', false)
+      return
+    }
+    if (!current()) return
+    if (session.handledMessages.has(call.messageId)) return
+    if (session.handling) {
+      session.waitingRules = { call, embed, isActive }
+      return
+    }
+    if (session.lastSubmissionId !== call.sourceSubmissionId) {
+      session.seen.clear()
+      session.lastSubmissionId = call.sourceSubmissionId
+    }
+    session.handledMessages.add(call.messageId)
+    session.seen.add(call.messageId)
+    session.handling = true
+    const baseline = target.text
+    try {
+      const result = await projectRuleStep(session, parsed, this.projectRulesMigrationAccess(session, current), current)
+      if (!current()) return
+      if ('finish' in result) {
+        const latest = this.currentNotes().text
+        session.target.text = latest
+        if (latest !== baseline) session.readVersion = undefined
+        finish(result.finish, true)
+      } else {
+        const outcome = await this.enqueueTaskResult(result.send, owner, session.controller.signal, current,
+          'rules:' + call.messageId, { dotToolMessageId: call.messageId })
+        const delivery = outcome === 'ok' ? 'sent' : outcome === 'unknown' || outcome === 'stuck' ? 'unknown' : 'failed'
+        observe?.({ status: outcome === 'ok' ? 'done' : 'failed', delivery })
+        if (outcome !== 'ok') finish('整理资料回传未确认送达，请核对对话后重试。', false)
+      }
+    } catch (error) {
+      finish(error instanceof Error ? error.message : '整理项目约束时发生错误。', false)
+    } finally {
+      session.handling = false
+      const queued = session.waitingRules
+      delete session.waitingRules
+      if (queued && queued.isActive() && this.active) {
+        void this.handleProjectRulesRequest(platformId, queued.embed, queued.isActive, queued.call)
+      }
+    }
+  }
+
+  private projectRuleTarget(): ProjectRuleTarget {
     const project = this.options.store.listWorkspaceProjects().find(item => item.id === this.projectId)
-    if (!project?.directory) throw new Error('请先为当前项目选择本机目录。')
+    if (!project) throw new Error('请先将当前工作区归入项目，再整理项目约束。')
+    const local = !this.web2term && !this.remoteShell && !this.ssh.getState().attached
     const notes = this.currentNotes()
     const account = this.options.terminalNoteAccount?.()
     return {
       projectId: project.id,
-      directory: project.directory,
+      directory: local && project.directory ? project.directory : null,
       text: notes.text,
       accountLinkKey: JSON.stringify([account?.backendUrl, account?.accountId, notes.accountNoteId])
     }
@@ -3436,8 +3600,10 @@ export class SessionRuntime {
     current: () => boolean, reviewToken?: string): Promise<{ ok: boolean; delivery: 'sent' | 'failed' | 'blocked' | 'unknown'; message: string }> {
     const request = raw as Record<string, unknown> | null
     const version = this.environment.projectNotesVersion
+    const legacyTurn = !reviewToken && typeof request?.turn === 'string' && /^W2T_RULES_[a-f0-9]{32}$/.test(request.turn)
     const valid = version && request?.type === 'read_project_notes' && request.version === version &&
-      request.turn === reviewToken && Object.keys(request).every(key => ['type', 'version', ...(reviewToken ? ['turn'] : [])].includes(key))
+      (reviewToken ? request.turn === reviewToken : request.turn === undefined || legacyTurn) &&
+      Object.keys(request).every(key => ['type', 'version', ...(reviewToken || legacyTurn ? ['turn'] : [])].includes(key))
     const owns = () => current() && !signal.aborted && this.promptInjectionEnabled && this.environment.projectNotesVersion === version
     const stopped = { ok: false, delivery: 'blocked', message: '项目说明读取已取消，项目、版本或会话已变化。' } as const
     if (!owns() || !owner.conversationId) return stopped
@@ -3602,7 +3768,7 @@ export class SessionRuntime {
             } else if (this.reviewDirectory() !== reviewDirectory) return 'cancelled'
           }
           catch { return 'cancelled' }
-          if (!this.conversationReview.arm(review)) return 'cancelled'
+          if (review.phase !== 'rules' && !this.conversationReview.arm(review)) return 'cancelled'
         }
         let staged: Awaited<ReturnType<typeof stageFocusAttachments>> | undefined
         try { staged = files.length ? await stageFocusAttachments(files) : undefined }
@@ -3621,15 +3787,15 @@ export class SessionRuntime {
         return this.withFocusSending(async () => { try {
           const modelCheck = await this.ensureGeminiPreferredModel(embed, owner, signal)
           if (!modelCheck.ok) {
-            if (review) this.conversationReview.sendFinished(review, modelCheck.outcome)
+            if (review && review.phase !== 'rules') this.conversationReview.sendFinished(review, modelCheck.outcome)
             writeFocusDiagnostic(owner, { event: 'send-outcome', outcome: modelCheck.outcome })
             return modelCheck.outcome
           }
           const outcome = staged
             ? await embed.sendFocusFiles(text, staged.attachments, 'focus:' + item.id, uploadCurrent, controller.signal,
               files.filter(file => file.mimeType.startsWith('image/')).map(file => ({ ...file, width: null, height: null })), skills)
-            : await embed.sendFocusUser(text, skills, review?.token)
-          if (review) this.conversationReview.sendFinished(review, outcome)
+            : await embed.sendFocusUser(text, skills, review && review.phase !== 'rules' ? review.token : undefined)
+          if (review && review.phase !== 'rules') this.conversationReview.sendFinished(review, outcome)
           if (skills.length && ['ok', 'unknown', 'stuck'].includes(outcome)) {
             const conversationId = item.owner.conversationId ?? embed.getState().conversationId
             this.recordContextUsage(item.owner.platformId, { id: skillUsageId, conversationId,
@@ -6274,6 +6440,8 @@ export class SessionRuntime {
 
   dispose(): void {
     this.conversationReview.stop()
+    for (const session of this.projectRuleSessions.values()) session.controller.abort()
+    this.projectRuleSessions.clear()
     for (const compaction of this.compactions.values()) compaction.dispose()
     this.compactions.clear()
     this.focusFileRequest = null; this.focusFileCache = null

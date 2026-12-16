@@ -248,10 +248,10 @@
   let lastDraftImagePromise = Promise.resolve([])
   const replyDiagnosticEvents = new Set([
     'installed', 'configured', 'sent', 'sent-raw', 'scan', 'reply-state', 'question',
-    'question-cleared', 'command', 'read-files', 'project-notes-read', 'computer-request', 'parse-failed', 'task-finished', 'end-task', 'reply-watchdog',
+    'question-cleared', 'command', 'read-files', 'project-notes-read', 'project-rules-request', 'computer-request', 'parse-failed', 'task-finished', 'end-task', 'reply-watchdog',
     'continue-generation', 'command-recovery', 'native-edit', 'gemini-refusal', 'dot-send-failed', 'focus-review-reply'
   ])
-  const replyScanEvents = new Set(['scan', 'question', 'command', 'read-files', 'project-notes-read', 'computer-request', 'parse-failed', 'task-finished'])
+  const replyScanEvents = new Set(['scan', 'question', 'command', 'read-files', 'project-notes-read', 'project-rules-request', 'computer-request', 'parse-failed', 'task-finished'])
   let replyScanSnapshot = {}
   let focusReplyError = null
   let focusReplyRerun = null
@@ -4652,7 +4652,7 @@
       groups: [{ label: '', disabled, options }], buttons: [] } }
   }
   const dotSkillsReady = (skills = []) => !skills.length || (state.enabled && state.promptInjectionEnabled &&
-    skills.every(id => id === 'scheduled_task' || id === 'send_email' || id === 'computer'))
+    skills.every(id => id === 'scheduled_task' || id === 'send_email' || id === 'computer' || id === 'project_rules'))
 
   function dotScopedSkillReady(token, skills = []) {
     if (typeof token !== 'string') return false
@@ -5205,6 +5205,10 @@
         return files ? { event: 'read-files', data: { ...files, rawJson: input } } : null
       }
       if (request.type === 'read_project_notes') return { event: 'project-notes-read', data: { rawJson: input.length <= 4000 ? input : '{}' } }
+      if (request.type === 'rules_list' || request.type === 'rules_read' || request.type === 'rules_save') {
+        const rawJson = input.length <= 250000 ? input : '{"type":"rules_save","invalid":true}'
+        return { event: 'project-rules-request', data: { rawJson } }
+      }
       if (request.type === 'read_tool_prompt') {
         const rawJson = input.length <= 4000 ? input : '{"type":"read_tool_prompt","invalid":true}'
         return { event: 'tool-prompt-read', data: { rawJson } }
@@ -6606,6 +6610,8 @@
   const looksLikeScheduledReply = (text) => /"type"\s*:\s*"scheduled_task"/.test(String(text || ''))
   const looksLikeMailReply = (text) => /"type"\s*:\s*"send_email"/.test(String(text || ''))
   const looksLikeToolPromptReadReply = (text) => /"type"\s*:\s*"read_tool_prompt"/.test(String(text || ''))
+  const looksLikeProjectRulesReply = (text) => /"type"\s*:\s*"(?:rules_list|rules_read|rules_save)"/.test(String(text || ''))
+  const looksLikeStandaloneProjectRulesReply = (text) => /^\s*(?:(?:\x60{3}|~{3})(?:json)?\s*)?\{\s*"type"\s*:\s*"(?:rules_list|rules_read|rules_save)"/.test(String(text || ''))
   const looksLikeReviewReply = (text) => /^\s*(?:\x60{3}(?:json)?\s*)?\{/.test(text) &&
     /"type"\s*:\s*"(?:review_tools|review_report|repair_patch|rules_list|rules_read|rules_save)"/.test(text) &&
     /"turn"\s*:\s*"W2T_(?:REVIEW|RULES)_[a-f0-9]{32}"/.test(text)
@@ -6692,6 +6698,42 @@
     return true
   }
 
+  const checkProjectRulesRequest = (node, messageId, text, settled = false) => {
+    if (!state.enabled || !state.promptInjectionEnabled || !state.awaitingReplySince || !mailSourceSubmissionId ||
+      !looksLikeProjectRulesReply(text)) return false
+    const input = readMailNotificationText(node)
+    const candidates = balancedObjects(input).filter((raw) => {
+      try { return ['rules_list', 'rules_read', 'rules_save'].includes(JSON.parse(raw)?.type) } catch (_) { return false }
+    })
+    let rawJson
+    if (candidates.length === 1) {
+      const outside = input.replace(candidates[0], '').replace(/(?:```|~~~)(?:json)?/gi, '')
+        .replace(/^(?:json|Copy code|复制代码|复制)\s*$/gim, '').trim()
+      // A schema example inside an explanation is not a live write request.
+      if (outside) return false
+      rawJson = candidates[0].length <= 250000 ? candidates[0] : '{"type":"rules_save","invalid":true}'
+    } else if (candidates.length === 0 && /^\s*(?:(?:\x60{3}|~{3})(?:json)?\s*)?\{/.test(input) && looksLikeProjectRulesReply(input)) {
+      if (!settled) {
+        settleAssistantReply(messageId, text, latest => checkProjectRulesRequest(latest, messageId, text, true))
+        return true
+      }
+      if (!looksLikeStandaloneProjectRulesReply(input)) return false
+      rawJson = '{"type":"rules_save","invalid":true}'
+    } else {
+      return false
+    }
+    state.lastCommandMessageId = messageId
+    state.replyActionDetected = true
+    const invalid = rawJson === '{"type":"rules_save","invalid":true}'
+    setReplyWaiting(0, invalid ? 'invalid-project-rules' : 'project-rules-request', messageId)
+    report({
+      event: 'project-rules-request', messageId, rawJson, live: true,
+      sourceSubmissionId: mailSourceSubmissionId, taskPromptGeneration: state.taskPromptGeneration,
+      pagePath: location.pathname, computerPageEpoch
+    })
+    return true
+  }
+
   const checkMailNotification = (messageId, text, node) => {
     if (!looksLikeMailReply(text)) return false
     if (!state.enabled || state.awaitingReplySince === 0 || !mailSourceSubmissionId) {
@@ -6734,7 +6776,8 @@
       const messageId = messageIdOf(node) || (replyStatusTitle && turnKeyOf(node))
       if (!messageId) continue
       const text = readReplyMarkdown(node)
-      if (!text || looksLikeCommandReply(text) || looksLikeQuestionReply(text) || looksLikeComputerReply(text) || looksLikeReviewReply(text) ||
+      if (!text || looksLikeCommandReply(text) || looksLikeQuestionReply(text) || looksLikeComputerReply(text) ||
+        looksLikeReviewReply(text) || looksLikeStandaloneProjectRulesReply(text) ||
         looksLikeDsmlToolCall(text) || reportedHistoryMarkdown.get(messageId) === text) continue
       reportedHistoryMarkdown.set(messageId, text)
       report({ event: 'assistant-history-markdown', messageId, text,
@@ -7217,7 +7260,7 @@
     }
     const recovered = readReplyMarkdown(target)
     if (!recovered.trim() || looksLikeCommandReply(recovered) || looksLikeQuestionReply(recovered) ||
-      looksLikeComputerReply(recovered) || looksLikeDsmlToolCall(recovered)) {
+      looksLikeComputerReply(recovered) || looksLikeStandaloneProjectRulesReply(recovered) || looksLikeDsmlToolCall(recovered)) {
       scheduleFallbackMarkdown()
       return
     }
@@ -7451,6 +7494,7 @@
     if (checkComputerRequest(node, messageId)) return
     if (checkMailNotification(messageId, text, node)) return
     if (checkProjectNotesRead(node, messageId, text)) return
+    if (checkProjectRulesRequest(node, messageId, text)) return
     if (checkToolPromptRead(messageId, text)) return
     if (looksLikeScheduledReply(text)) {
       if (state.awaitingReplySince === 0 || !state.enabled) { state.lastCommandMessageId = messageId; return }
@@ -10822,7 +10866,7 @@
         return rendered.get(node)
       }
       // Unreadable DSML is a failed tool call (edit-and-resend replaces it), not an answer to show.
-      const protocolReply = (raw, node) => looksLikeCommandReply(raw) || looksLikeQuestionReply(raw) || looksLikeReviewReply(raw) || extractCommand(raw) || dsmlInProse(raw, node) ||
+      const protocolReply = (raw, node) => looksLikeCommandReply(raw) || looksLikeQuestionReply(raw) || looksLikeReviewReply(raw) || looksLikeStandaloneProjectRulesReply(raw) || extractCommand(raw) || dsmlInProse(raw, node) ||
         (state.enabled && state.awaitingReplySince !== 0 &&
           (raw.trim().startsWith('{') || raw.trim().startsWith(String.fromCharCode(96).repeat(3) + 'json')))
       const smartReplies = rules.smartUi ? queryAllAssistant().filter(node => isVisibleElement(node) &&

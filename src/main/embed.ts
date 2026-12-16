@@ -468,6 +468,7 @@ export interface EmbedHandlers {
   onMailNotification?(request: MailNotificationCall): void
   onToolPromptRead?(request: ToolPromptReadCall): void
   onProjectNotesRead?(request: ToolPromptReadCall): void
+  onProjectRulesRequest?(request: ToolPromptReadCall): void
   onUserMessage(text: string, attachments: ConversationImageAttachmentInput[], focusTurnId?: string, imageSource?: 'provided' | 'page'): void
   onRawSent?(textLength: number): void
   /** Attachments the page sent, as an estimate of the context they take, in characters. */
@@ -3230,7 +3231,7 @@ export class ChatGptEmbed {
           payload.taskPromptGeneration !== this.taskPromptGeneration) return
         const chatEvent = ['user-message', 'assistant-message', 'assistant-history-markdown', 'question-cleared', 'dot-send-failed', 'focus-ui-click'].includes(payload.event)
         if (!chatEvent) {
-          const taskEvents = ['command', 'read-files', 'task-finished', 'question', 'tool-prompt-read', 'project-notes-read', 'scheduled-task', 'mail-notification',
+          const taskEvents = ['command', 'read-files', 'task-finished', 'question', 'tool-prompt-read', 'project-notes-read', 'project-rules-request', 'scheduled-task', 'mail-notification',
             'focus-review-reply', 'computer-request', 'dot-reply-settled']
           if (!this.interceptor.enabled || !['injected', 'sent', 'sent-raw', ...taskEvents].includes(payload.event)) return
           if (taskEvents.includes(payload.event) &&
@@ -3744,6 +3745,25 @@ export class ChatGptEmbed {
         }
         this.contextUsage?.confirmed(payload.rawJson, 'tool-request', payload.messageId, payload.messageId)
         this.handlers.onMailNotification?.({ messageId: payload.messageId, rawJson: payload.rawJson, conversationId,
+          pageEpoch: this.computerPageEpoch, sourceSubmissionId: payload.sourceSubmissionId })
+        break
+      }
+      case 'project-rules-request': {
+        if (payload.live !== true || payload.taskPromptGeneration !== this.taskPromptGeneration ||
+          typeof payload.sourceSubmissionId !== 'string' || !this.userSubmissions.has(payload.sourceSubmissionId) ||
+          typeof payload.messageId !== 'string' || !payload.messageId || payload.messageId.length > 512 ||
+          typeof payload.rawJson !== 'string' || payload.rawJson.length > 250_000 || payload.computerPageEpoch !== this.computerPageEpoch) break
+        const contents = this.liveContents()
+        if (!contents) break
+        const url = new URL(contents.getURL())
+        const conversationId = this.conversationIdAtPath(url.pathname)
+        if (url.origin !== new URL(this.platform.homeUrl).origin || payload.pagePath !== url.pathname) break
+        if (!conversationId) {
+          if (resolvedPagePath === undefined) this.deferConversationReport?.(message, payload, url, true)
+          break
+        }
+        this.contextUsage?.confirmed(payload.rawJson, 'tool-request', payload.messageId, payload.messageId)
+        this.handlers.onProjectRulesRequest?.({ messageId: payload.messageId, rawJson: payload.rawJson, conversationId,
           pageEpoch: this.computerPageEpoch, sourceSubmissionId: payload.sourceSubmissionId })
         break
       }
