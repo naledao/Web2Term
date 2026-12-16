@@ -401,6 +401,12 @@ test('manual switch records preference and send switches back only when needed',
   assert.equal(h.diagnostics.at(-1).payload.modelSource, 'user')
   assert.equal(h.diagnostics.at(-1).payload.previousModel, 'flash')
   assert.equal(h.diagnostics.at(-1).payload.resultModel, 'hydrogen')
+  const request = h.diagnostics.find(({ payload }) => payload.event === 'model-setting-request')?.payload
+  assert.equal(request?.model, 'hydrogen')
+  const { model, modelLabel, effort, modelCount, modelOptions } = h.diagnostics.at(-1).payload
+  assert.deepEqual(plain({ model, modelLabel, effort, modelCount, modelOptions }), {
+    model: 'hydrogen', modelLabel: '4 Hydrogen', effort: null, modelCount: 2, modelOptions: ['4 Hydrogen', '3 Flash']
+  })
   assert.equal(h.modelCalls.length, 1)
 
   // Matching model sends immediately without another click.

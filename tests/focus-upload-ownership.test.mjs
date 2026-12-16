@@ -23,12 +23,26 @@ new Script(ts.transpileModule(readFileSync(new URL('../src/shared/focus-skills.t
 }).outputText).runInNewContext({ exports: skillExports })
 
 function runtimeFixture(initialConversationId = null) {
-  let conversationId = initialConversationId, cleaned = 0
+  let conversationId = initialConversationId, cleaned = 0, completion
   const records = []
   const subject = {
     id: 'workspace', activePlatformId: 'deepseek', disposed: false, focusSending: false,
     conversationReview: { protected: () => false, isFollowUp: () => false },
+    aiOutboundQueue: { findByDedupeKey: () => null, isBlocked: () => false },
+    pendingFocusSends: new Map(),
     embed: { getState: () => ({ conversationId }) },
+    embeds: new Map([['deepseek', { get embed() { return subject.embed } }]]),
+    async withFocusSending(work) {
+      this.focusSending = true
+      try { return await work() } finally { this.focusSending = false }
+    },
+    ensureGeminiPreferredModel: async () => ({ ok: true }),
+    recordFocusQueueFailure() {},
+    queueSend(request) {
+      const item = { id: 'owned-send', owner: request.owner }
+      completion = Promise.resolve().then(() => request.execute(new AbortController().signal, item))
+      return { item, completion }
+    },
     ownsFocus(owner) { return owner.sessionId === this.id && owner.platformId === this.activePlatformId && owner.conversationId === conversationId }
   }
   const send = actualMethod('../src/main/session-runtime.ts', 'sendFocusMessage', {
@@ -39,7 +53,10 @@ function runtimeFixture(initialConversationId = null) {
     randomUUID: () => 'owned-send', writeFocusDiagnostic: (_owner, data) => records.push(data)
   })
   return { subject, records, setConversation(id) { conversationId = id }, cleaned: () => cleaned,
-    send: () => send.call(subject, { sessionId: 'workspace', platformId: 'deepseek', conversationId: initialConversationId, text: '说明图片', files: [image] }) }
+    send: async () => {
+      const outcome = await send.call(subject, { sessionId: 'workspace', platformId: 'deepseek', conversationId: initialConversationId, text: '说明图片', files: [image] })
+      return outcome === 'queued' ? await completion : outcome
+    } }
 }
 
 test('home-to-created-chat binding keeps the runtime owner alive until the uploader confirms', async () => {

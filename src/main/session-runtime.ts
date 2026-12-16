@@ -88,8 +88,12 @@ import {
   recentToolKind,
   canEditTerminalNotes,
   terminalNotesOwnerKey,
+  CHATGPT_ORIGIN,
   chatgptDotConversationIdFromPath,
-  createDotVirtualConversationId
+  createDotVirtualConversationId,
+  isDotVirtualConversationIdFor,
+  legacyDotVirtualBaseConversationId,
+  resolveDotConversationPath
 } from '../shared/types'
 import { CHAT_PLATFORMS, isEphemeralConversation } from '../shared/platforms'
 import { selectionQuestionConversation } from '../shared/deepseek-question'
@@ -1894,8 +1898,17 @@ export class SessionRuntime {
   private accountEmbedEntry(platformId: AccountPlatformId, accountId: string): PlatformEmbed {
     const platform = platformForAccount(platformId, accountId)
     const location = platformConversationLocation(platformId, this.accountLocations(platformId).get(accountId) ?? '')
-    return { platform, embed: null, title: location?.conversationId ? this.options.store.conversationTitle(location.conversationId) : '',
-      ...(location ?? { url: platform.homeUrl, conversationId: null }) }
+    const accountScope = accountId === DEFAULT_PLATFORM_ACCOUNT_ID ? undefined : accountId
+    const conversationId = platformId === 'chatgpt' && location?.conversationId?.startsWith('dot:')
+      ? this.resolveDotConversationId(location.conversationId, accountScope)
+      : (location?.conversationId ?? null)
+    return {
+      platform,
+      embed: null,
+      title: conversationId ? this.options.store.conversationTitle(conversationId) : '',
+      url: location?.url ?? platform.homeUrl,
+      conversationId
+    }
   }
 
   private hasActiveRuntimeWork(): boolean {
@@ -2178,7 +2191,10 @@ export class SessionRuntime {
         this.send(IpcChannels.embedState, this.getEmbedState())
         return true
       }
-      this.navigateEmbed(this.activePlatform.conversationUrl(target.conversationId))
+      const targetUrl = target.platformId === 'chatgpt' && target.conversationId.startsWith('dot:')
+        ? this.dotConversationUrl(target.conversationId)
+        : this.activePlatform.conversationUrl(target.conversationId)
+      this.navigateEmbed(targetUrl)
     }
     return true
   }
@@ -2442,9 +2458,25 @@ export class SessionRuntime {
   }
 
   private resolveDotConversationId(baseId: string, accountScope = this.accountScope('chatgpt')): string {
-    const saved = this.options.store.getSetting(this.dotActiveConversationKey(baseId, accountScope))
-    if (!saved || !saved.startsWith(`${baseId}:w`)) return baseId
-    return createDotVirtualConversationId(baseId, saved.slice(baseId.length + 2)) === saved ? saved : baseId
+    const saved = this.options.store.getSetting?.(this.dotActiveConversationKey(baseId, accountScope))
+    return saved && isDotVirtualConversationIdFor(saved, baseId) ? saved : baseId
+  }
+
+  private dotConversationUrl(conversationId: string): string {
+    const legacyBase = legacyDotVirtualBaseConversationId(conversationId)
+    if (legacyBase) {
+      const accountScope = this.accountScope('chatgpt')
+      if (this.options.store.getSetting?.(this.dotActiveConversationKey(legacyBase, accountScope)) === conversationId) {
+        const path = resolveDotConversationPath(conversationId, { baseId: legacyBase })
+        if (path) return CHATGPT_ORIGIN + path
+      }
+      const savedUrl = this.options.store.list?.().find(item => item.id === conversationId)?.url
+      if (savedUrl) {
+        const path = resolveDotConversationPath(conversationId, { url: savedUrl })
+        if (path) return CHATGPT_ORIGIN + path
+      }
+    }
+    return this.activePlatform.conversationUrl(conversationId)
   }
 
   private async startDotSoftwareNewChat(entry: PlatformEmbed): Promise<EmbedActionResult> {
@@ -2459,22 +2491,24 @@ export class SessionRuntime {
     const baseId = baseIdOf()
     if (!baseId) return 'unavailable'
     const accountScope = this.accountScope('chatgpt')
-    const busy = (): boolean => {
-      const owner = { sessionId: this.id, platformId: 'chatgpt', conversationId: entry.conversationId, accountId: accountScope }
-      return this.taskRunning() || this.focusSending || Boolean(this.focusRevision) ||
-        this.runner.hasInFlightWork() || Boolean(this.aiOutboundQueue.stateFor(owner).pending) ||
-        Boolean(embed.getInterceptorStatus().pendingQuestion)
-    }
-    if (busy()) return 'busy'
-    await embed.endTask()
-    if (this.disposed || this.activeEmbed() !== entry || entry.embed !== embed || !embed.isDotPage()) return 'unavailable'
-    if (baseIdOf() !== baseId) return 'unavailable'
+    const conversationId = entry.conversationId
+    const owner = { sessionId: this.id, platformId: 'chatgpt', conversationId, accountId: accountScope }
+    const busy = (): boolean => this.taskRunning() || Boolean(this.stoppingTask || this.focusRevision) ||
+      this.focusSending || this.runner.hasInFlightWork() || Boolean(this.aiOutboundQueue.stateFor(owner).pending) ||
+      Boolean(embed.getInterceptorStatus().pendingQuestion)
     if (busy()) return 'busy'
     let nextId = createDotVirtualConversationId(baseId, randomBytes(6).toString('hex'))
-    while (!nextId || nextId === entry.conversationId) {
+    if (!nextId) return 'unavailable'
+    if (nextId === conversationId) {
       nextId = createDotVirtualConversationId(baseId, randomBytes(6).toString('hex'))
+      if (!nextId || nextId === conversationId) return 'unavailable'
     }
+    await embed.endTask()
+    if (this.disposed || this.activeEmbed() !== entry || entry.embed !== embed || !embed.isDotPage()) return 'unavailable'
+    if (baseIdOf() !== baseId || this.accountScope('chatgpt') !== accountScope || entry.conversationId !== conversationId) return 'unavailable'
+    if (busy()) return 'busy'
     this.options.store.setSetting(this.dotActiveConversationKey(baseId, accountScope), nextId)
+    this.pendingCompaction = null
     this.pendingConversationMessages.delete('chatgpt')
     this.pendingContextUsage.delete('chatgpt')
     this.lastSubmissions.delete('chatgpt')
@@ -2491,11 +2525,11 @@ export class SessionRuntime {
   async startFocusNewChat(): Promise<EmbedActionResult> {
     if (this.disposed) return 'unavailable'
     if (this.taskRunning()) return 'busy'
-    this.pendingCompaction = null
     const entry = this.activeEmbed()
     if (entry.platform.id === 'chatgpt' && entry.embed?.isDotPage()) {
       return await this.startDotSoftwareNewChat(entry)
     }
+    this.pendingCompaction = null
     return (await this.embed.startNewChat()) ? 'ok' : 'unavailable'
   }
 
