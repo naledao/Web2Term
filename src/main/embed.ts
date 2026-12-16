@@ -1879,6 +1879,7 @@ export class ChatGptEmbed {
       if (raw.composerMode !== undefined && (this.platform.id !== 'gemini' || !validGeminiComposerMode(raw.composerMode))) return null
       if (raw.modelSettings !== undefined && !validFocusModelSettings(raw.modelSettings)) return null
       if (raw.modelSettingsReady !== undefined && typeof raw.modelSettingsReady !== 'boolean') return null
+      if (raw.replyActionDetected !== undefined && typeof raw.replyActionDetected !== 'boolean') return null
       if (raw.sendFailure != null && !validFocusSendFailure(raw.sendFailure)) return null
       if (raw.replyError != null && !validFocusSendFailure(raw.replyError)) return null
       if (raw.replyRetry != null && !validFocusReplyRetry(raw.replyRetry)) return null
@@ -1998,7 +1999,8 @@ export class ChatGptEmbed {
   }
 
   private focusModelNativeClick: { token: string; dispatch(step: number): void } | null = null
-  async updateFocusModelSettings(request: FocusModelSettingsRequest, token: string, owns: () => boolean): Promise<FocusModelSettingsResult> {
+  async updateFocusModelSettings(request: FocusModelSettingsRequest, token: string, owns: () => boolean,
+    options?: { allowToolWait?: boolean }): Promise<FocusModelSettingsResult> {
     const contents = this.focusPage()
     if (!contents || this.interceptorOnDot || !this.platform.page.focus?.modelSettings || this.focusEditToken || this.focusModelNativeClick) return { outcome: 'unavailable', settings: null }
     const focused = (): boolean => !!this.view && (BrowserWindow.getFocusedWindow()?.contentView.children.includes(this.view) ?? false)
@@ -2022,7 +2024,8 @@ export class ChatGptEmbed {
     try {
       const raw = await Promise.race([
         contents.executeJavaScript('window.__cmdTerminalInterceptor?.updateModelSettings(' + JSON.stringify(request.kind) + ',' +
-          JSON.stringify(request.value ?? null) + ',' + JSON.stringify(new URL(url).pathname) + ',' + JSON.stringify(token) + ')'),
+          JSON.stringify(request.value ?? null) + ',' + JSON.stringify(new URL(url).pathname) + ',' + JSON.stringify(token) + ',' +
+          JSON.stringify(options?.allowToolWait === true) + ')'),
         new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), 12000) })
       ])
       if (!current()) return { outcome: 'cancelled', settings: null }
