@@ -1182,3 +1182,50 @@ test('automatic 继续 stops after three stopped replies in a row, and never fir
   answered.controller.checkNow(); settleStopped(answered)
   assert.deepEqual(nothing, [], 'a turn with an answer is read normally')
 })
+
+test('DeepSeek server-unavailable retries through the full interceptor with +1s backoff and resets after a settled reply', () => {
+  const enableDomExtras = (node) => {
+    if (!node || node.nodeType !== 1) return node
+    Object.defineProperty(node, 'children', { get: () => node.childNodes.filter(child => child.nodeType === 1), configurable: true })
+    const baseMatches = node.matches.bind(node)
+    node.matches = selector => selector === '*' ? true : baseMatches(selector)
+    for (const child of node.childNodes) enableDomExtras(child)
+    return node
+  }
+  const errorRow = (key, text = '服务器暂时不可用') => enableDomExtras(element('div', { 'data-virtual-list-item-key': key }, [
+    element('div', { class: 'ds-message' }, [element('div', { class: 'ds-collapsible-text' }, '【文件读取请求格式错误：未执行】')]),
+    element('div', {}, [element('span', {}, text)])
+  ]))
+  const app = fixture([proseTurn('1', '上一条回答'), errorRow('2')])
+  app.confirmSend()
+  app.controller.checkNow()
+  assert.equal(app.events.some(event => event.reason === 'server-unavailable-retry-detected'), false, 'first failure waits 1 s before retrying')
+  app.advance(999); app.tick(1000)
+  assert.equal(app.events.some(event => event.reason === 'server-unavailable-retry-detected'), false)
+  app.advance(1); app.tick(1)
+  const first = app.events.filter(event => event.reason === 'server-unavailable-retry-detected')
+  assert.deepEqual(first.map(event => [event.attempt, event.delayMs]), [[1, 1000]])
+
+  // Simulate the edit resend returning a settled assistant reply; the retry counter must reset to 0.
+  app.replaceNodes([proseTurn('1', '上一条回答'), errorRow('2'), proseTurn('3', '已恢复正常回答。')])
+  app.scan()
+  app.tick(250)
+  assert.ok(app.events.some(event => event.event === 'assistant-message' && event.text.includes('已恢复正常回答')))
+
+  // A later server-unavailable error starts from 1 s again (attempt 1, delayMs 1000).
+  app.replaceNodes([proseTurn('1', '上一条回答'), proseTurn('3', '已恢复正常回答。'), errorRow('4')])
+  app.confirmSend()
+  app.controller.checkNow()
+  app.advance(1000); app.tick(1000)
+  const retries = app.events.filter(event => event.reason === 'server-unavailable-retry-detected')
+  assert.deepEqual(retries.map(event => [event.attempt, event.delayMs]), [[1, 1000], [1, 1000]])
+
+  // A user row with the phrase only inside its own collapsible message text is not treated as a server error.
+  const quoted = fixture([enableDomExtras(element('div', { 'data-virtual-list-item-key': '5' }, [
+    element('div', { class: 'ds-message' }, [element('div', { class: 'ds-collapsible-text' }, [element('span', {}, '服务器暂时不可用')])])
+  ]))])
+  quoted.confirmSend()
+  quoted.controller.checkNow()
+  quoted.advance(5000); quoted.tick(1000)
+  assert.equal(quoted.events.some(event => event.reason === 'server-unavailable-retry-detected'), false)
+})

@@ -3956,9 +3956,12 @@ export class ChatGptEmbed {
     const stopped = payload.reason === 'stopped-retry-edit-click' || payload.reason === 'stopped-retry-send-click'
     const safety = payload.reason === 'safety-leak-edit-click' || payload.reason === 'safety-leak-send-click'
     const dsml = payload.reason === 'dsml-leak-edit-click' || payload.reason === 'dsml-leak-send-click'
-    if ((!analysis && !safety && !stopped && !dsml) || this.platform.id !== 'deepseek' || !this.platform.page.nativeEdit ||
+    const serverUnavailable =
+      payload.reason === 'server-unavailable-retry-edit-click' || payload.reason === 'server-unavailable-retry-send-click'
+    if ((!analysis && !safety && !stopped && !dsml && !serverUnavailable) || this.platform.id !== 'deepseek' || !this.platform.page.nativeEdit ||
       (stopped && !this.platform.page.nativeEdit.retryStoppedByEditing) ||
       (dsml && !this.platform.page.nativeEdit.retryDsmlByEditing) ||
+      (serverUnavailable && !this.platform.page.nativeEdit.serverUnavailableRetry) ||
       (safety && !this.computerUseRecognitionEnabled) ||
       !this.isScopedNativeClick(payload)) return
     this.clickAt(payload.x, payload.y)

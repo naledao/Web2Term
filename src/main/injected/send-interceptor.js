@@ -213,6 +213,13 @@
   let nativeEditRetry = null
   // Abnormal tagged replies share a bounded unchanged-resend budget; reset by a genuine send.
   let safetyLeak = { count: 0, busy: false, failedKey: null }
+  // Server-unavailable user rows retry by edit-and-resend with linear backoff (+stepMs) and no cap.
+  let serverUnavailableRetry = { count: 0, pressedAt: 0, errorAt: 0, failedKey: null }
+  let serverUnavailableTimer = null
+  const resetServerUnavailableRetry = () => {
+    if (serverUnavailableTimer) { clearTimeout(serverUnavailableTimer); serverUnavailableTimer = null }
+    serverUnavailableRetry = { count: 0, pressedAt: 0, errorAt: 0, failedKey: null }
+  }
   let computerReplyWait = null
   let computerReplySerial = 0
   let pendingComputerRecognition = null
@@ -476,7 +483,11 @@
       }
     }
     // Only a new message starts a fresh retry budget; a resend of the same one keeps counting.
-    if (confirmedSend && reason !== 'user-edited') safetyLeak = { count: 0, busy: false, failedKey: null }
+    if (confirmedSend && reason !== 'user-edited') {
+      safetyLeak = { count: 0, busy: false, failedKey: null }
+      resetServerUnavailableRetry()
+    }
+    if (reason === 'message-retry') resetServerUnavailableRetry()
     computerReplyWait = since && confirmedSend && PAGE.computerUseRequests === true &&
       (!PAGE.focus?.composerModeChoice || sampleGeminiComputerMode(true) !== 'task') ? {
       serial: ++computerReplySerial, path: location.pathname, generation: state.taskPromptGeneration,
@@ -484,6 +495,7 @@
       pageEpoch: computerPageEpoch
     } : null
     if (reason === 'history-baseline' || reason === 'configured-baseline' || reason === 'task-ended') {
+      resetServerUnavailableRetry()
       releaseCompletionBoundary()
       computerSourceSubmissionId = null
       mailSourceSubmissionId = null
@@ -5531,18 +5543,21 @@
    * the task waiting for a reply that will never come. The baseline is taken before the send:
    * row keys are message ids, so the replaced reply stays in it and the new reply's id does not.
    */
-  const startNativeEditRetry = (row, auto, kind = 'safety', current = null, previous = lastAssistantId()) => {
+  const startNativeEditRetry = (row, auto, kind = 'safety', current = null, previous = lastAssistantId(), messageId = previous, retryState = null) => {
     const rejected = nativeEditRejection(row, auto, kind)
     if (rejected) { report({ event: 'native-edit', reason: rejected }); return false }
-    const attempt = { auto, kind, budget: safetyLeak, path: location.pathname, generation: state.taskPromptGeneration,
-      baseline: computerBaselineOf(), focusBaselinePosition: focusRowPosition(latestReplyNode(queryAllAssistant())), previous, startedAt: Date.now() }
+    const isServerUnavailable = kind === 'server-unavailable'
+    const attempt = { auto, kind, budget: safetyLeak, retryState, path: location.pathname, generation: state.taskPromptGeneration,
+      baseline: computerBaselineOf(), focusBaselinePosition: focusRowPosition(latestReplyNode(queryAllAssistant())),
+      previous, messageId, errorCleared: false, startedAt: Date.now() }
     nativeEditRetry = attempt
     const poll = () => {
       if (nativeEditRetry !== attempt) return
-      if (attempt.budget !== safetyLeak || attempt.path !== location.pathname || attempt.generation !== state.taskPromptGeneration || !state.enabled ||
+      if (attempt.budget !== safetyLeak || (isServerUnavailable && attempt.retryState !== serverUnavailableRetry) ||
+        attempt.path !== location.pathname || attempt.generation !== state.taskPromptGeneration || !state.enabled ||
         !state.taskActive || state.pendingQuestion || (current && !current())) {
         nativeEditRetry = null
-        if (auto) giveUpSafetyLeak(attempt.previous, 'context', kind, attempt.budget)
+        if (auto) giveUpSafetyLeak(attempt.messageId, 'context', kind, attempt.budget, {}, attempt.retryState)
         return
       }
       if (findStopButton()) {
@@ -5556,14 +5571,31 @@
         state.replyActionDetected = false
         state.lastCommandMessageId = kind === 'safety' ? attempt.previous : null
         setReplyWaiting(Date.now(), 'user-edited', null, attempt.baseline)
-        report({ event: 'native-edit', reason: 'native-edit-retry', attempt: safetyLeak.count })
+        report({ event: 'native-edit', reason: 'native-edit-retry', attempt: isServerUnavailable ? attempt.retryState.count : safetyLeak.count })
         scheduleCheck()
         return
+      }
+      if (isServerUnavailable) {
+        const userRow = latestUserRow()
+        const editorOpen = !!nativeEditor(userRow)
+        const errorText = !editorOpen ? serverUnavailableError(userRow) : ''
+        if (editorOpen || !errorText) attempt.errorCleared = true
+        // If the server immediately rejected the resend (too fast for the 200 ms Stop poll),
+        // resume linear backoff instead of timing out and giving up on this message.
+        if (errorText && ((attempt.errorCleared && Date.now() - attempt.startedAt >= 400) || Date.now() - attempt.startedAt >= 2000)) {
+          nativeEditRetry = null
+          safetyLeak.busy = false
+          attempt.retryState.errorAt = Date.now()
+          const delayMs = (attempt.retryState.count + 1) * PAGE.nativeEdit.serverUnavailableRetry.stepMs
+          report({ event: 'native-edit', reason: 'native-edit-unconfirmed', attempt: attempt.retryState.count, delayMs })
+          scheduleServerUnavailableCheck(delayMs)
+          return
+        }
       }
       if (Date.now() - attempt.startedAt < 10000) { setTimeout(poll, 200); return }
       nativeEditRetry = null
       report({ event: 'native-edit', reason: 'native-edit-unconfirmed' })
-      if (auto) giveUpSafetyLeak(attempt.previous, 'generation', kind, attempt.budget)
+      if (auto) giveUpSafetyLeak(attempt.messageId, 'generation', kind, attempt.budget, {}, attempt.retryState)
     }
     setTimeout(poll, 200)
     return true
@@ -5609,11 +5641,16 @@
     }
     return null
   }
-  const nativeRetryPrefix = kind => kind === 'stopped' ? 'stopped-retry' : `${kind}-leak`
-  const giveUpSafetyLeak = (messageId, step, kind = 'safety', budget = safetyLeak, diagnostic = {}) => {
+  const nativeRetryPrefix = kind =>
+    kind === 'stopped' ? 'stopped-retry' : kind === 'server-unavailable' ? 'server-unavailable-retry' : `${kind}-leak`
+  const giveUpSafetyLeak = (messageId, step, kind = 'safety', budget = safetyLeak, diagnostic = {}, retryState = null) => {
     if (budget !== safetyLeak) return
     safetyLeak.busy = false
-    safetyLeak.failedKey = messageId
+    if (kind === 'server-unavailable') {
+      if (retryState && retryState === serverUnavailableRetry) retryState.failedKey = messageId
+    } else {
+      safetyLeak.failedKey = messageId
+    }
     report({ event: 'native-edit', reason: `${nativeRetryPrefix(kind)}-failed`, messageId, step, ...diagnostic })
     scheduleCheck()
   }
@@ -5623,13 +5660,15 @@
    * measured here (the site ignores script clicks, as with 继续生成). Every miss gives up and lets
    * the reply settle as before; nothing else on the page is ever clicked.
    */
-  const resendAfterSafetyLeak = async (messageId, kind) => {
+  const resendAfterSafetyLeak = async (messageId, kind, retryState = null) => {
+    const isServerUnavailable = kind === 'server-unavailable'
     const budget = safetyLeak, path = location.pathname, generation = state.taskPromptGeneration, since = state.awaitingReplySince
     safetyLeak.busy = true
-    const current = () => budget === safetyLeak && path === location.pathname && generation === state.taskPromptGeneration &&
+    const current = () => budget === safetyLeak && (!isServerUnavailable || retryState === serverUnavailableRetry) &&
+      path === location.pathname && generation === state.taskPromptGeneration &&
       state.enabled && state.taskActive && state.awaitingReplySince === since && userStoppedAt < since &&
       !state.pendingQuestion && !state.programmatic && !focusEditing
-    const fail = (step, diagnostic = {}) => giveUpSafetyLeak(messageId, step, kind, budget, diagnostic)
+    const fail = (step, diagnostic = {}) => giveUpSafetyLeak(messageId, step, kind, budget, diagnostic, retryState)
     const row = latestUserRow()
     const rowKey = row?.getAttribute(PAGE.fileTurnPositionAttr)
     if (!row || !rowKey || nativeEditRejection(row, true, kind) ||
@@ -5672,9 +5711,71 @@
       nativeEditControlState = 'unstable'
       return fail('submit', diagnostic())
     }
-    if (!sendCurrent() || !startNativeEditRetry(editRow, true, kind, current, messageId)) return fail('task', diagnostic())
+    const baselineAssistant = isServerUnavailable ? lastAssistantId() : messageId
+    if (!sendCurrent() || !startNativeEditRetry(editRow, true, kind, current, baselineAssistant, messageId, retryState)) return fail('task', diagnostic())
+    if (isServerUnavailable && retryState === serverUnavailableRetry) retryState.pressedAt = Date.now()
     report({ event: 'native-edit', reason: `${nativeRetryPrefix(kind)}-send-click`, messageId, pagePath: path,
       x: finalControl.x, y: finalControl.y, ...diagnostic() })
+  }
+
+  /**
+   * Detect a server-unavailable notice on the latest user row (DeepSeek: `服务器暂时不可用`
+   * directly above copy/edit with no reply or retry icon).
+   */
+  const serverUnavailableError = (row) => {
+    const rules = PAGE.nativeEdit?.serverUnavailableRetry
+    if (!rules || !Array.isArray(rules.messages) || rules.messages.length === 0 || !row || isAssistantTurn(row)) return ''
+    if ((PAGE.focus?.reasoningSelectors || []).some(selector => row.matches(selector) || row.querySelector(selector))) return ''
+    const normalized = text => collapse(text).replace(/[，,。.!！]/g, '').toLowerCase()
+    const messages = rules.messages.map(normalized)
+    const matches = element => messages.includes(normalized(element.innerText || ''))
+    const errors = [...row.querySelectorAll('*')].filter(element => isVisibleElement(element) && matches(element) &&
+      !element.closest('pre, code, a, .ds-markdown, .ds-collapsible-text') && ![...element.children].some(matches))
+    return errors.length === 1 ? collapse(errors[0].innerText).slice(0, 500) : ''
+  }
+
+  const scheduleServerUnavailableCheck = (delayMs) => {
+    if (serverUnavailableTimer) clearTimeout(serverUnavailableTimer)
+    serverUnavailableTimer = setTimeout(() => {
+      serverUnavailableTimer = null
+      checkForCommand()
+    }, Math.max(0, delayMs))
+  }
+
+  /**
+   * Edit and resend the latest user message when DeepSeek reports the server is unavailable.
+   * No cap: waits `1 × stepMs`, `2 × stepMs`, … after each consecutive notice, resetting on success.
+   */
+  const retryServerUnavailable = (node) => {
+    const rules = PAGE.nativeEdit?.serverUnavailableRetry
+    if (!rules || !node || !state.enabled || !state.taskActive || state.programmatic || state.pendingQuestion ||
+      focusEditing || state.awaitingReplySince === 0 || userStoppedAt >= state.awaitingReplySince || findStopButton()) return false
+    if (safetyLeak.busy || nativeEditRetry) return true
+    if (!Array.isArray(rules.messages) || rules.messages.length === 0 || !Number.isFinite(rules.stepMs) || rules.stepMs <= 0) return false
+    const row = latestUserRow()
+    if (!row || row !== node) return false
+    const messageId = turnKeyOf(row)
+    if (!messageId || serverUnavailableRetry.failedKey === messageId) return false
+    if (!serverUnavailableError(row)) return false
+    if (nativeEditRejection(row, true, 'server-unavailable')) return false
+    const now = Date.now()
+    // Measure each wait from when this server-unavailable notice appeared.
+    if (serverUnavailableRetry.errorAt <= serverUnavailableRetry.pressedAt) serverUnavailableRetry.errorAt = now
+    const delayMs = (serverUnavailableRetry.count + 1) * rules.stepMs
+    const wait = serverUnavailableRetry.errorAt + delayMs - now
+    if (wait > 0) {
+      scheduleServerUnavailableCheck(wait)
+      return true
+    }
+    if (serverUnavailableTimer) { clearTimeout(serverUnavailableTimer); serverUnavailableTimer = null }
+    serverUnavailableRetry.count += 1
+    serverUnavailableRetry.pressedAt = now
+    const retryState = serverUnavailableRetry
+    const budget = safetyLeak
+    report({ event: 'native-edit', reason: 'server-unavailable-retry-detected', messageId, attempt: retryState.count, delayMs })
+    void resendAfterSafetyLeak(messageId, 'server-unavailable', retryState)
+      .catch(() => giveUpSafetyLeak(messageId, 'error', 'server-unavailable', budget, {}, retryState))
+    return true
   }
 
   /**
@@ -7222,6 +7323,7 @@
     // Also before the role check's consequences: a refused turn's error line is not an answer.
     if ((!PAGE.replyError || replyErrorWait !== state.awaitingReplySince) && !focusReviewToken && retryFailedReply(node)) return
     if (!focusReviewToken && continueStoppedReply(node)) return
+    if (!focusReviewToken && retryServerUnavailable(node)) return
 
     /*
      * Only assistant turns count, and this is checked FIRST.
@@ -7293,7 +7395,10 @@
       noteScan(messageId, 'still-generating')
       return
     }
-    if (text.trim()) emptyTextRetry = null
+    if (text.trim()) {
+      emptyTextRetry = null
+      resetServerUnavailableRetry()
+    }
     if (focusReviewToken && state.awaitingReplySince !== 0) {
       settleAssistantReply(messageId, text)
       return

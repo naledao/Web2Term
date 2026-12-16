@@ -31,11 +31,13 @@ test('command parsing and recovery retain only bounded diagnostic metadata', () 
 
 test('analysis resend diagnostics keep recovery reasons without message text or click coordinates', () => {
   for (const reason of ['analysis-leak-detected', 'analysis-leak-edit-click', 'analysis-leak-send-click', 'analysis-leak-limit', 'analysis-leak-failed',
-    'stopped-retry-detected', 'stopped-retry-edit-click', 'stopped-retry-send-click', 'stopped-retry-limit', 'stopped-retry-failed', 'stopped-retry-abandoned']) {
-    const value = replyDiagnosticMetadata('deepseek', { event: 'native-edit', reason, attempt: 1,
+    'stopped-retry-detected', 'stopped-retry-edit-click', 'stopped-retry-send-click', 'stopped-retry-limit', 'stopped-retry-failed', 'stopped-retry-abandoned',
+    'server-unavailable-retry-detected', 'server-unavailable-retry-edit-click', 'server-unavailable-retry-send-click', 'server-unavailable-retry-failed']) {
+    const value = replyDiagnosticMetadata('deepseek', { event: 'native-edit', reason, attempt: 1, delayMs: 2000,
       text: '<analysis>private recap', pagePath: '/private-conversation', x: 15, y: 5 }, context)
     assert.equal(value.reason, reason)
     assert.equal(value.attempt, 1)
+    assert.equal(value.delayMs, 2000)
     assert.ok(!JSON.stringify(value).includes('private'))
     assert.equal(value.x, undefined)
     assert.equal(value.y, undefined)

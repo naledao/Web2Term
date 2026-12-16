@@ -256,6 +256,15 @@ export interface PageAdapter {
     retryStoppedByEditing?: boolean
     /** Resend the preceding user message when the answer holds native DSML tool-call markup that could not be read. */
     retryDsmlByEditing?: boolean
+    /**
+     * When the latest user row shows a server-unavailable notice (e.g. DeepSeek's
+     * `服务器暂时不可用`), edit and resend that message automatically without a cap,
+     * waiting `1 × stepMs`, `2 × stepMs`, … after each consecutive error and resetting on success.
+     */
+    serverUnavailableRetry?: {
+      messages: string[]
+      stepMs: number
+    }
   }
   /** Attachment acknowledgements only; never used as command message identities. */
   fileTurnPositionAttr?: string
@@ -1077,7 +1086,13 @@ export const DEEPSEEK_PAGE: PageAdapter = {
     analysisLeakPattern: '^<analysis>\\s*\\S',
     retryStoppedByEditing: true,
     // User screenshot 2026-11-03: a malformed `<｜DSML｜invoke name="command">…` left as prose.
-    retryDsmlByEditing: true
+    retryDsmlByEditing: true,
+    // User screenshot 2026-12-16: a failed user turn shows `服务器暂时不可用` above copy/edit
+    // with no reply or retry icon; edit and resend automatically with +1 s linear backoff.
+    serverUnavailableRetry: {
+      messages: ['服务器暂时不可用', '服务器不可用', 'Server is temporarily unavailable', 'Server temporarily unavailable', 'Server unavailable'],
+      stepMs: 1000
+    }
   },
   /*
    * The focus view's reads, measured in the user's 2026-10-22 chat-view log: send and stop

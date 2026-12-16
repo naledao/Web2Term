@@ -39,7 +39,10 @@ const reasons = new Set([
   'analysis-leak-detected', 'analysis-leak-edit-click', 'analysis-leak-send-click', 'analysis-leak-limit', 'analysis-leak-failed',
   'dsml-leak-detected', 'dsml-leak-edit-click', 'dsml-leak-send-click', 'dsml-leak-limit', 'dsml-leak-failed',
   'native-edit-draft', 'stopped-retry-detected', 'stopped-retry-edit-click', 'stopped-retry-send-click',
-  'stopped-retry-limit', 'stopped-retry-failed', 'stopped-retry-abandoned', 'gemini-refusal-matched', 'gemini-refusal-send',
+  'stopped-retry-limit', 'stopped-retry-failed', 'stopped-retry-abandoned',
+  'server-unavailable-retry-detected', 'server-unavailable-retry-edit-click',
+  'server-unavailable-retry-send-click', 'server-unavailable-retry-failed',
+  'gemini-refusal-matched', 'gemini-refusal-send',
   'failed-reply-retry', 'failed-reply-retry-missing', 'reply-error', 'reply-rerun',
   'dot-insert-failed', 'dot-editor-unavailable', 'dot-draft-mismatch', 'dot-draft-edited', 'dot-send-not-ready', 'dot-send-unconfirmed'
 ])
@@ -80,7 +83,7 @@ export function replyDiagnosticMetadata(
     'taskPromptGeneration', 'assistantTurnCount', 'hiddenTurnCount', 'replyTextLength', 'codeBlockCount', 'textLength', 'objectCount',
     'selectedNodeTextLength', 'replyTextContentLength', 'visibleAssistantTurnCount', 'lastVisibleReplyTextLength',
     'lastVisibleReplyCodeBlockCount', 'visibleAnswerMarkerCount', 'visibleAnswerTextLength',
-    'visibleAnswerCodeBlockCount', 'visibleCodeBlockCount', 'lastScanAgeMs', 'lastMutationAgeMs', 'attempt', 'parseErrorOffset', 'parseFailureToken',
+    'visibleAnswerCodeBlockCount', 'visibleCodeBlockCount', 'lastScanAgeMs', 'lastMutationAgeMs', 'attempt', 'delayMs', 'parseErrorOffset', 'parseFailureToken',
     'nativeEditWaitMs', 'composerTextLength', 'dotDraftMismatchAt', 'dotSendElapsedMs', 'dotSendBaselineCount',
     'dotSendUserRowCount', 'dotSendNewRowCount', 'dotSendConfirmedNewRowCount', 'dotSendPendingNewRowCount',
     'dotSendMissingIdNewRowCount', 'dotSendPendingClassNewRowCount', 'dotSendRenderSkippedNewRowCount'
