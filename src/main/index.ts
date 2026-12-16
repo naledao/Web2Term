@@ -106,6 +106,7 @@ import type {
   ExecutionRecord,
   RecentCommandRunResult,
   InterceptorStatus,
+  ArchivedManagedSessionSummary,
   ManagedSessionSummary,
   WorkspaceState,
   Web2termWorkspaceOptions,
@@ -997,6 +998,40 @@ function broadcastManagedSessions(): void {
   managerWindow.webContents.send(IpcChannels.managerSessionsChanged, managedSessions())
 }
 
+function archivedManagedSessions(): ArchivedManagedSessionSummary[] {
+  if (!store) return []
+  const projects = new Map(store.listWorkspaceProjects().map(project => [project.id, project.name]))
+  const sshHosts = new Map(store.listSshHosts().map(host => [host.id, host.name || host.host]))
+  return store.listArchivedManagedSessions().map(record => {
+    const binding = parseWeb2termBinding(store!.getSetting(`web2termSession:${record.id}`))
+    const kind: ArchivedManagedSessionSummary['kind'] = binding ? 'web2term' : record.sshAttached ? 'ssh' : 'local'
+    const target = binding
+      ? binding.deviceName || binding.agentId
+      : record.sshAttached
+        ? sshHosts.get(record.sshHostId) || 'SSH'
+        : '本机'
+    const fallbackTitle = kind === 'web2term' ? '远程对话' : kind === 'ssh' ? 'SSH 对话' : '本地'
+    return {
+      id: record.id,
+      projectId: record.projectId ?? null,
+      projectName: record.projectId ? projects.get(record.projectId) ?? '' : '',
+      title: record.title || (record.conversationId ? store!.conversationTitle(record.conversationId) : '') || fallbackTitle,
+      kind,
+      target,
+      conversationId: record.conversationId,
+      platformId: record.platformId,
+      scheduledTaskCount: store!.scheduledTasks.tasks(record.id).length,
+      createdAt: record.createdAt,
+      archivedAt: record.archivedAt!
+    }
+  })
+}
+
+function broadcastArchivedSessions(): void {
+  if (!managerWindow || managerWindow.isDestroyed()) return
+  managerWindow.webContents.send(IpcChannels.managerArchivedSessionsChanged, archivedManagedSessions())
+}
+
 function broadcastWorkspaceProjects(): void {
   if (!managerWindow || managerWindow.isDestroyed() || !store) return
   managerWindow.webContents.send(IpcChannels.workspaceProjectsChanged, store.listWorkspaceProjects())
@@ -1425,9 +1460,12 @@ function showWeb2termWorkspace(options: Web2termWorkspaceOptions = {}): boolean 
   return createSession('web2term', true, undefined, newChatPlatform(), binding, creation) !== null
 }
 
-function destroySession(id: string): boolean {
+function archiveSession(id: string): boolean {
   const runtime = runtimes.get(id)
   if (!runtime) return false
+
+  persistManagedSession(runtime)
+  scheduledTasks?.pauseSession(id)
 
   const wasCurrent = currentSessionId === id
   if (currentSessionId === id) {
@@ -1440,18 +1478,44 @@ function destroySession(id: string): boolean {
   if (managerWindow && !managerWindow.isDestroyed()) nacosViews.get(id)?.destroy(managerWindow)
   nacosViews.delete(id)
   runtimes.delete(id)
-  store?.removeManagedSession(id)
-  store?.setSetting(`web2termSession:${id}`, '')
+  store?.archiveManagedSession(id)
   runtime.dispose()
   if (runtime.web2term && web2termConnection) disconnectUnusedWeb2term(web2termConnection,
     [...runtimes.values()].flatMap(item => item.web2term ? [item.web2term] : []), runtime.web2term.binding, true)
   broadcastManagedSessions()
+  broadcastArchivedSessions()
   broadcastSshTransfers()
   if (wasCurrent) {
     const nextId = runtimes.keys().next().value as string | undefined
     if (nextId) selectSession(nextId)
     else showEmptyWorkspace()
   }
+  return true
+}
+
+function unarchiveSession(id: string): boolean {
+  if (!store || runtimes.has(id)) return false
+  const record = store.getManagedSession(id)
+  if (!record || record.archivedAt == null) return false
+  const archivedAt = record.archivedAt
+  const binding = parseWeb2termBinding(store.getSetting(`web2termSession:${id}`))
+  if (binding && !web2termConnection) throw new Error('远程设备连接尚未就绪，暂无法取消归档。')
+  if (!store.unarchiveManagedSession(id)) return false
+  const platform = platformById(record.platformId) ?? CHATGPT_PLATFORM
+  const restored = createSession('local', false, { ...record, archivedAt: null }, platform)
+  if (!restored) {
+    store.archiveManagedSession(id, archivedAt)
+    broadcastArchivedSessions()
+    return false
+  }
+  broadcastArchivedSessions()
+  return true
+}
+
+function deleteArchivedSession(id: string): boolean {
+  if (!store || runtimes.has(id)) return false
+  if (!store.purgeArchivedManagedSession(id)) return false
+  broadcastArchivedSessions()
   return true
 }
 
@@ -2017,6 +2081,7 @@ function registerIpcHandlers(): void {
       }
     }
     broadcastWorkspaceProjects()
+    broadcastArchivedSessions()
     return project
   })
   ipcMain.handle(IpcChannels.portableLocateSession, async (event, id: string): Promise<boolean> => {
@@ -2070,6 +2135,7 @@ function registerIpcHandlers(): void {
     const removed = store.removeWorkspaceProject(id)
     for (const runtime of runtimes.values()) if (runtime.summary().projectId === id) runtime.setProjectId(null)
     broadcastWorkspaceProjects()
+    broadcastArchivedSessions()
     return removed
   })
   ipcMain.handle(IpcChannels.managerSessionMove, (event, id: string, projectId: string | null): boolean => {
@@ -2093,9 +2159,20 @@ function registerIpcHandlers(): void {
     if (!runtime) throw new Error('对话已关闭，请重新选择。')
     await runtime.unloadChatPages()
   })
-  ipcMain.handle(IpcChannels.managerSessionDestroy, (event, id: string): boolean => {
+  ipcMain.handle(IpcChannels.managerSessionArchive, (event, id: string): boolean => {
     if (!fromManager(event)) return false
-    return destroySession(String(id))
+    return archiveSession(String(id))
+  })
+  ipcMain.handle(IpcChannels.managerArchivedSessionsList, (event): ArchivedManagedSessionSummary[] =>
+    fromManager(event) ? archivedManagedSessions() : []
+  )
+  ipcMain.handle(IpcChannels.managerSessionUnarchive, (event, id: string): boolean => {
+    if (!fromManager(event)) return false
+    return unarchiveSession(String(id))
+  })
+  ipcMain.handle(IpcChannels.managerSessionDeletePermanently, (event, id: string): boolean => {
+    if (!fromManager(event)) return false
+    return deleteArchivedSession(String(id))
   })
   ipcMain.handle(
     IpcChannels.sessionShowModelMenu,

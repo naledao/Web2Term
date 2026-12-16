@@ -218,6 +218,21 @@ export class ScheduledTasks {
       this.act(task.owner.sessionId, task.id, 'delete')
     }
   }
+  /** Pause enabled schedules for an archived workspace while keeping their definitions for restore. */
+  pauseSession(sessionId: string): void {
+    const tasks = this.store.tasks(sessionId)
+    if (!tasks.length) return
+    const now = this.now()
+    for (const task of tasks) this.abort(task.id)
+    this.store.transaction(() => {
+      for (const task of tasks) {
+        this.store.cancelPending(task.id, '对话已归档，计划已暂停。')
+        if (task.enabled) this.store.save({ ...task, enabled: false, updatedAt: now })
+      }
+    })
+    this.deps.changed(sessionId)
+    this.wake()
+  }
   hasSendingClaudeAccount(accountId: string): boolean {
     return this.hasSendingPlatformAccount('claude', accountId)
   }

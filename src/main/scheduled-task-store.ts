@@ -114,12 +114,13 @@ export class ScheduledTaskStore {
       .map(row => JSON.parse(row.payload) as ScheduledTaskRun)
     return { tasks, runs, ...(machineId ? { foreignTaskIds: tasks.filter(task => task.target.machineId !== machineId).map(task => task.id) } : {}) }
   }
+  deleteSessionRows(sessionId: string): void {
+    this.db.prepare('DELETE FROM scheduled_task_tool_results WHERE session_id=?').run(sessionId)
+    this.db.prepare('DELETE FROM scheduled_task_runs WHERE task_id IN (SELECT id FROM scheduled_tasks WHERE session_id=?)').run(sessionId)
+    this.db.prepare('DELETE FROM scheduled_tasks WHERE session_id=?').run(sessionId)
+  }
   removeSession(sessionId: string): void {
-    this.transaction(() => {
-      this.db.prepare('DELETE FROM scheduled_task_tool_results WHERE session_id=?').run(sessionId)
-      this.db.prepare('DELETE FROM scheduled_task_runs WHERE task_id IN (SELECT id FROM scheduled_tasks WHERE session_id=?)').run(sessionId)
-      this.db.prepare('DELETE FROM scheduled_tasks WHERE session_id=?').run(sessionId)
-    })
+    this.transaction(() => this.deleteSessionRows(sessionId))
   }
   prune(taskId: string): void {
     this.db.prepare(`DELETE FROM scheduled_task_runs WHERE task_id=? AND status IN ('sent','cancelled','skipped') AND id NOT IN

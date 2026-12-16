@@ -131,6 +131,9 @@
   const SEND_TIMEOUT_MS = 10_000
   // Match page-files.ts: ChatGPT Dot has taken >10s to confirm a submitted user row.
   const DOT_SEND_CONFIRM_TIMEOUT_MS = 20_000
+  // Dot can briefly enter typing state right after a tool-result draft is inserted.
+  // Extend only the pre-dispatch wait while the untouched draft sits ready and Dot is actively typing.
+  const DOT_SEND_TYPING_WAIT_MS = 30_000
   // Match locateDotPendingSend: once our own result send clears the composer and produces exactly one
   // confirmed new row with the exact structured header, confirm after a short grace window so Dot's
   // lossy Markdown rendering of long/arbitrary stdout can never stall the queue.
@@ -454,10 +457,13 @@
     state.programmatic = true
     completionBoundaryTimer = setTimeout(releaseCompletionBoundary, 2000)
   }
+  const EMPTY_TEXT_RETRY_DELAYS_MS = [400, 600, 800, 1200, 2000, 3000, 5000, 8000]
+  let emptyTextRetry = null
   let geminiRefusal = null
   const setReplyWaiting = (since, reason, messageId = null, computerBaseline = null, commandResult = false) => {
     pendingAssistantCompletion = null
     pendingComputerRecognition = null
+    emptyTextRetry = null
     geminiRefusal = commandResult ? { path: location.pathname, generation: state.taskPromptGeneration, pageEpoch: computerPageEpoch, since } : null
     // Manual checkNow is allowed for legacy commands, but cannot re-arm desktop history.
     const confirmedSend = ['user-sent', 'result-sent', 'file-send-submitted', 'smart-ui-sent', 'user-edited'].includes(reason)
@@ -4531,6 +4537,7 @@
   let dotSend = null
   let dotReply = null
   let dotUnconfirmedSend = null
+  let dotUnsentResult = null
   let dotChoiceContinuation = null
   let dotComputerSerial = 0
   let dotAvatarCache = null
@@ -4625,6 +4632,7 @@
 
   function confirmDotUserMessage(operation, row, data, send = null) {
     dotUnconfirmedSend = null
+    dotUnsentResult = null
     const scheduled = !!send?.scheduledRunId || (send?.terminal === true && send?.result === true && dotReply?.scheduled === true)
     const backgroundMessageIds = send?.terminal && send?.result ? dotReply?.backgroundMessageIds : undefined
     dotReply = { ...operation, userId: messageIdOf(row), replies: new Map(), terminal: send?.terminal === true, scheduled,
@@ -4972,6 +4980,7 @@
     let headerMatchedRow = null
     let headerMatchedAt = 0
     let blockReason = 'dot-send-unconfirmed'
+    const typingDeadline = startedAt + Math.max(SEND_TIMEOUT_MS, DOT_SEND_TYPING_WAIT_MS)
     let deadline = startedAt + (dispatched ? DOT_SEND_CONFIRM_TIMEOUT_MS : SEND_TIMEOUT_MS)
     try {
       while (Date.now() < deadline) {
@@ -4986,6 +4995,7 @@
         const composer = getComposer()
         if (!dispatched) {
           if (operation.edited) {
+            dotUnsentResult = null
             dotReport('dot-send-failed', operation, { reason: 'dot-draft-edited', textLength: payload.length,
               dotSendDispatched: false, dotSendCleared: false, dotSendElapsedMs: Math.max(0, Date.now() - startedAt) })
             return 'stuck'
@@ -4999,6 +5009,9 @@
             if (composer === matchingComposer) {
               dispatched = dispatch(composer)
               if (dispatched) deadline = Math.max(deadline, Date.now() + DOT_SEND_CONFIRM_TIMEOUT_MS)
+              else if (deadline < typingDeadline && (dotTyping() || dotReplacingActivity())) {
+                deadline = Math.max(deadline, Math.min(typingDeadline, Date.now() + SEND_CONFIRM_POLL_MS * 3))
+              }
             }
             matchingComposer = composer
             blockReason = dispatched ? 'dot-send-unconfirmed' : 'dot-send-not-ready'
@@ -5036,7 +5049,8 @@
         }
         await new Promise(resolve => setTimeout(resolve, SEND_CONFIRM_POLL_MS))
       }
-      const draft = readComposer(getComposer())
+      const liveComposer = getComposer()
+      const draft = readComposer(liveComposer)
       const userRows = dotUserRows()
       const newRows = userRows.filter(node => !baseline.has(messageIdOf(node)))
       const confirmedNewRows = newRows.filter(dotUserRowConfirmed)
@@ -5063,6 +5077,9 @@
           previousComputerRequestId: dotReply?.computerRequestId ?? null,
           previousFileRequestId: dotReply?.fileRequestId ?? null
         }
+      } else if (!dispatched && !operation.cancelled && !operation.edited && dotDocumentCurrent(operation) &&
+        send?.result === true && liveComposer && matchesDraft(liveComposer)) {
+        dotUnsentResult = { operation, payload, send }
       }
       dotReport('dot-send-failed', operation, {
         reason: blockReason, textLength: payload.length, composerTextLength: draft.length,
@@ -5078,7 +5095,7 @@
   }
 
   function submitDotText(composer, text, { result = false, nativeDraft = false, question = null, resultToken,
-    userSkills, scheduledRunId, conversationPromptInjected = false, backgroundMessageId, backgroundReplyAnchor, reviewToken, computerResult, dotToolMessageId } = {}) {
+    userSkills, scheduledRunId, conversationPromptInjected = false, backgroundMessageId, backgroundReplyAnchor, reviewToken, computerResult, dotToolMessageId, reuseInjection = null } = {}) {
     if (question && (question !== state.pendingQuestion || question.dot !== dotReply ||
       !dotDocumentCurrent(question.dot) || messageIdOf(dotUserRows().at(-1)) !== question.dot.userId)) return Promise.resolve('stale')
     const ownedDraft = question && state.answerDraft?.messageId === question.messageId ? state.answerDraft.text : null
@@ -5087,8 +5104,8 @@
       (!nativeDraft && ((collapse(readComposer(composer)) && (!ownedDraft || !composerMatches(composer, ownedDraft))) ||
         draftAttachmentEvidence() || hasDraftImageAttachment()))) return Promise.resolve('busy')
     const terminal = state.enabled && !backgroundReplyAnchor
-    const injection = reviewToken ? { prefix: '', metadata: { promptInjected: false } } :
-      userPromptInjection(!!question || conversationPromptInjected, result, result)
+    const injection = reuseInjection ?? (reviewToken ? { prefix: '', metadata: { promptInjected: false } } :
+      userPromptInjection(!!question || conversationPromptInjected, result, result))
     const payload = injection.prefix ? injection.prefix + USER_TEXT_SENTINEL + text : text
     const matchesDraft = () => composerMatches(composer, payload) || (!!(result || backgroundMessageId || backgroundReplyAnchor || reviewToken || computerResult) &&
       dotResultDraftMatches(composer, payload))
@@ -5098,7 +5115,8 @@
         composerTextLength: readComposer(composer).length })
       return Promise.resolve('insert-failed')
     }
-    reportDotInjection(dotDocumentScope(), injection)
+    if (!reuseInjection) reportDotInjection(dotDocumentScope(), injection)
+    dotUnsentResult = null
     return observeDotSend(payload, liveComposer => {
       if (!nativeDraft && (draftAttachmentEvidence() || hasDraftImageAttachment())) return false
       const body = liveComposer.closest('[data-composer-body]')
@@ -5277,6 +5295,35 @@
     }
   }
 
+  function submitDotIntercepted(element, text, question) {
+    const retained = !question && dotUnsentResult && dotDocumentCurrent(dotUnsentResult.operation) &&
+      (composerMatches(element, dotUnsentResult.payload) || dotResultDraftMatches(element, dotUnsentResult.payload))
+      ? dotUnsentResult : null
+    if (!retained) {
+      dotUnsentResult = null
+      return submitDotText(element, text, { nativeDraft: true, question })
+    }
+    const { send } = retained
+    dotUnsentResult = null
+    return submitDotText(element, send.text, {
+      result: true,
+      nativeDraft: true,
+      reuseInjection: send.injection,
+      userSkills: send.userSkills,
+      scheduledRunId: send.scheduledRunId,
+      backgroundMessageId: send.backgroundMessageId,
+      backgroundReplyAnchor: send.backgroundReplyAnchor,
+      reviewToken: send.reviewToken,
+      computerResult: send.computerResult,
+      dotToolMessageId: send.dotToolMessageId
+    }).then(outcome => {
+      if (outcome === 'busy' && !dotUnsentResult && dotDocumentCurrent(retained.operation)) {
+        dotUnsentResult = retained
+      }
+      return outcome
+    })
+  }
+
   const intercept = (event) => {
     const element = getComposer(event.target)
     if (onDotSurface() || PAGE.dotChat) {
@@ -5286,7 +5333,7 @@
           event.preventDefault()
           event.stopImmediatePropagation()
           const question = state.pendingQuestion?.dot ? state.pendingQuestion : null
-          void submitDotText(element, text, { nativeDraft: true, question }).then(outcome => {
+          void submitDotIntercepted(element, text, question).then(outcome => {
             if (outcome !== 'ok') showSendBlockNotice('Dot 发送未确认，请检查原网页中的消息和草稿。', 4000)
           }).catch(() => {})
           return true
@@ -6577,6 +6624,24 @@
     }, REPLY_SETTLE_MS)
   }
 
+  // AI Studio can emit a finished code-block turn whose DOM `textContent` is populated
+  // while `innerText` momentarily reads empty and then recovers with no matched DOM mutation.
+  const scheduleEmptyTextRetry = (node, messageId) => {
+    if (state.awaitingReplySince === 0 || !messageId) return false
+    const root = replyRootOf(node)
+    if (!String(root?.textContent || '').trim()) return false
+    const key = JSON.stringify([location.pathname, state.taskPromptGeneration, messageId])
+    const count = emptyTextRetry?.key === key ? emptyTextRetry.count : 0
+    if (count >= EMPTY_TEXT_RETRY_DELAYS_MS.length) return false
+    emptyTextRetry = { key, count: count + 1 }
+    if (settleTimer) clearTimeout(settleTimer)
+    settleTimer = setTimeout(() => {
+      settleTimer = null
+      checkForCommand()
+    }, EMPTY_TEXT_RETRY_DELAYS_MS[count])
+    return true
+  }
+
   /**
    * Record why a settled reply produced no command, including changes within that same reply.
    *
@@ -7228,6 +7293,7 @@
       noteScan(messageId, 'still-generating')
       return
     }
+    if (text.trim()) emptyTextRetry = null
     if (focusReviewToken && state.awaitingReplySince !== 0) {
       settleAssistantReply(messageId, text)
       return
@@ -7354,6 +7420,16 @@
          * not even reach the end of the `command` value.
          */
         commandParseFailed(node, messageId, commandInput)
+        return
+      }
+
+      if (!text.trim() && scheduleEmptyTextRetry(node, messageId)) {
+        noteScan(messageId, 'no-command', {
+          textHead: '',
+          bracesBalanced: finished,
+          awaitingReply: state.awaitingReplySince !== 0,
+          emptyTextRetry: emptyTextRetry.count
+        })
         return
       }
 
@@ -8337,9 +8413,19 @@
       if (fileSend?.token === token && !fileSend.submitted && composerMatches(composer, '')) {
         if (fileSend.edited) return 'busy'
         if (typeof focusCancelDialogBusy === 'function' && focusCancelDialogBusy()) return 'busy'
-        state.programmatic = true
         const snapshot = attachmentSnapshot()
-        if (fileSend.files.length && !snapshot.images && !snapshot.inputFiles && !snapshot.uploading && attachmentNameEvidence(snapshot.nameSources, fileSend.files, snapshot.cardTexts).every((name) => name.method === 'missing')) fileSend.selected = false
+        const namesMissing = !fileSend.files.length ||
+          attachmentNameEvidence(snapshot.nameSources, fileSend.files, snapshot.cardTexts).every((name) => name.method === 'missing')
+        const hasDraft = draftAttachmentEvidence(snapshot)
+        if (!fileSend.selected) {
+          if (hasDraft || findStopButton()) return 'busy'
+        } else if (hasDraft && !snapshot.images && !snapshot.inputFiles && !snapshot.uploading && namesMissing) {
+          return 'busy'
+        }
+        if (fileSend.files.length && !hasDraft && !snapshot.images && !snapshot.inputFiles && !snapshot.uploading && namesMissing) {
+          fileSend.selected = false
+        }
+        state.programmatic = true
         if (!fileSend.selected) { fileSend.chooserControls = new WeakSet(); fileSend.chooserSteps = {}; fileSend.lastChooserClick = null }
         return fileSend.selected ? 'resume' : 'ok'
       }
@@ -8420,9 +8506,10 @@
       return true
     },
     openFileChooser(token) {
-      const active = () => fileSend?.token === token && !fileSend.selected && !fileSend.submitted && !fileSend.edited &&
-        state.programmatic && composerMatches(getComposer(), '') && !findStopButton() && !draftAttachmentEvidence()
-      if (!PAGE.fileLocalUploadSelector || !active()) return false
+      if (!PAGE.fileLocalUploadSelector) return false
+      if (fileSend?.token !== token || fileSend.selected || fileSend.submitted || fileSend.edited ||
+        !state.programmatic || !composerMatches(getComposer(), '') || findStopButton()) return false
+      if (draftAttachmentEvidence()) return 'busy'
       const visibleControl = (node) => node && node.getClientRects().length > 0 &&
         !node.closest?.('[aria-hidden="true"]') && !controlDisabled(node)
       const unused = (node) => visibleControl(node) && !fileSend.chooserControls.has(node)
@@ -8488,9 +8575,10 @@
       fileSend.lastChooserClick = null
       return true
     },
-    fileChooserDiagnostics() {
+    fileChooserDiagnostics(token) {
       const root = attachmentRoot()
       const composer = getComposer()
+      const snapshot = attachmentSnapshot()
       const visibleControl = (node) => node.getClientRects().length > 0 && !node.closest?.('[aria-hidden="true"]') && !controlDisabled(node)
       const menus = [...document.querySelectorAll('[role="menu"]')].filter(visibleControl)
       const native = PAGE.fileLocalUploadSelector ? [...document.querySelectorAll(PAGE.fileLocalUploadSelector)].filter(visibleControl) : []
@@ -8604,6 +8692,11 @@
           ? { width: Math.round(window.innerWidth), height: Math.round(window.innerHeight) } : null,
         composerFound: !!composer, composerEmpty: composer ? composerMatches(composer, '') : null, stopFound: !!findStopButton(),
         chooserSteps: { menu: !!fileSend?.chooserSteps.menu, caption: !!fileSend?.chooserSteps.caption, native: !!fileSend?.chooserSteps.native },
+        draftCardCount: snapshot.cards, draftImageCount: snapshot.images, draftInputFileCount: snapshot.inputFiles,
+        draftUploading: snapshot.uploading, draftError: snapshot.error, draftEvidence: draftAttachmentEvidence(snapshot),
+        programmatic: !!state.programmatic, hasFileSend: !!fileSend,
+        ...(typeof token === 'string' && token ? { fileSendMatches: fileSend?.token === token } : {}),
+        fileSendSelected: !!fileSend?.selected, fileSendEdited: !!fileSend?.edited, fileSendSubmitted: !!fileSend?.submitted,
         menuButtons, chooserMenus, chooserFileInputs
       }
     },
@@ -9096,6 +9189,7 @@
         state.replyActionDetected = false
         computerResultToken = null
         dotUnconfirmedSend = null
+        dotUnsentResult = null
         if (dotSend) dotSend.cancelled = true
         dotReply = { ...dotDocumentScope(), stopped: true }
       }

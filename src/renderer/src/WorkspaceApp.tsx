@@ -331,19 +331,21 @@ export default function WorkspaceApp(): ReactElement {
     if (deletingId !== null) return
     setDeletingId(item.id)
     try {
-      if (await window.api.destroyManagedSession(item.id)) {
-        discardSessionFocusDrafts(item.id)
-        try { localStorage.removeItem(sessionLayoutKey('layout.workspace', item.id)) } catch { /* Storage unavailable. */ }
-        setLayouts(previous => {
-          const next = { ...previous }
-          delete next[item.id]
-          return next
-        })
-      }
+      await window.api.archiveManagedSession(item.id)
       setPendingDelete(null)
     } finally {
       setDeletingId(null)
     }
+  }
+
+  const forgetSessionLayout = (id: string): void => {
+    discardSessionFocusDrafts(id)
+    try { localStorage.removeItem(sessionLayoutKey('layout.workspace', id)) } catch { /* Storage unavailable. */ }
+    setLayouts(previous => {
+      const next = { ...previous }
+      delete next[id]
+      return next
+    })
   }
 
   const cancelTransfer = async (item: SshTransferTask): Promise<void> => {
@@ -736,7 +738,8 @@ export default function WorkspaceApp(): ReactElement {
         auth={auth} authError={authError} onRetryAuth={refreshAuth}
         onLogin={trigger => openLogin(trigger, 'settings')} onLogout={trigger => openLogout(trigger, 'settings')}
         sessions={sessions} activeSession={activeSession} version={appVersion}
-        canDownloadPortableZip={appInfo?.canDownloadPortableZip ?? false} onOpenNotes={openReleaseNotes}>
+        canDownloadPortableZip={appInfo?.canDownloadPortableZip ?? false} onOpenNotes={openReleaseNotes}
+        onArchivedPurged={forgetSessionLayout}>
         {loginRequest?.origin === 'settings' ? loginDialog : null}
         {logoutRequest?.origin === 'settings' ? logoutDialog : null}
       </SettingsDialog> : null}
@@ -770,11 +773,10 @@ export default function WorkspaceApp(): ReactElement {
         open={pendingDelete !== null}
         anchor={deleteSessionTrigger.current}
         containerRef={navigationRef}
-        title={`删除“${pendingDelete?.title || '对话'}”？`}
-        description="将结束终端和 SSH 连接，网页对话保留。"
-        danger
+        title={`归档“${pendingDelete?.title || '对话'}”？`}
+        description="将结束终端和 SSH 连接并暂停关联的定时任务，可在「设置 → 已归档对话」中取消归档或彻底删除。网页对话保留。"
         busy={deletingId !== null}
-        confirmLabel="删除"
+        confirmLabel="归档"
         onCancel={() => setPendingDelete(null)}
         onConfirm={() => { if (pendingDelete) void deleteSession(pendingDelete) }}
       />

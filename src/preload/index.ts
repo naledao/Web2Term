@@ -58,6 +58,7 @@ import type {
   GitFileDiff,
   GitLogResult,
   GitReadMode,
+  ArchivedManagedSessionSummary,
   ManagedSessionSummary,
   WorkspaceProject,
   WorkspaceProjectDraft,
@@ -205,8 +206,23 @@ const api: AppApi = {
   unloadManagedSessionPages: (id: string): Promise<void> =>
     ipcRenderer.invoke(IpcChannels.managerSessionUnloadPages, id),
 
-  destroyManagedSession: (id: string): Promise<boolean> =>
-    ipcRenderer.invoke(IpcChannels.managerSessionDestroy, id),
+  archiveManagedSession: (id: string): Promise<boolean> =>
+    ipcRenderer.invoke(IpcChannels.managerSessionArchive, id),
+
+  listArchivedManagedSessions: (): Promise<ArchivedManagedSessionSummary[]> =>
+    ipcRenderer.invoke(IpcChannels.managerArchivedSessionsList),
+
+  unarchiveManagedSession: (id: string): Promise<boolean> =>
+    ipcRenderer.invoke(IpcChannels.managerSessionUnarchive, id),
+
+  deleteArchivedManagedSession: (id: string): Promise<boolean> =>
+    ipcRenderer.invoke(IpcChannels.managerSessionDeletePermanently, id),
+
+  onArchivedManagedSessionsChanged: (listener: (items: ArchivedManagedSessionSummary[]) => void): (() => void) => {
+    const handler = (_event: IpcRendererEvent, items: ArchivedManagedSessionSummary[]): void => listener(items)
+    ipcRenderer.on(IpcChannels.managerArchivedSessionsChanged, handler)
+    return () => ipcRenderer.removeListener(IpcChannels.managerArchivedSessionsChanged, handler)
+  },
 
   switchSessionPlatform: (platformId: string, sessionId: string): Promise<boolean> =>
     ipcRenderer.invoke(IpcChannels.sessionSwitchPlatform, platformId, sessionId),

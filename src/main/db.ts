@@ -33,6 +33,7 @@ import type { TerminalNotesOwner } from '../shared/types'
 import type { FocusTurn } from '../shared/focus-chat'
 import { cleanAiStudioConversationTitle, cleanGeminiConversationTitle, validGeminiFocusProgress } from '../shared/focus-chat'
 import { validReviewReport } from '../shared/focus-review'
+import { selectionQuestionConversation } from '../shared/deepseek-question'
 import { ACCOUNT_PLATFORMS } from '../shared/platform-accounts'
 import type { AccountPlatformId, PlatformAccount } from '../shared/platform-accounts'
 import type {
@@ -344,6 +345,7 @@ CREATE TABLE IF NOT EXISTS managed_sessions (
   ssh_cwd         TEXT NOT NULL DEFAULT '',
   send_delay_seconds INTEGER NOT NULL DEFAULT 0,
   send_delay_customized INTEGER,
+  archived_at     INTEGER,
   created_at      INTEGER NOT NULL,
   updated_at      INTEGER NOT NULL
 );
@@ -533,8 +535,93 @@ export interface ManagedSessionRecord {
   sendDelaySeconds: number
   /** Undefined for legacy sessions whose saved wait predates this distinction. */
   sendDelayCustomized?: boolean
+  archivedAt?: number | null
   createdAt: number
   updatedAt: number
+}
+
+interface ManagedSessionRow {
+  id: string
+  title: string
+  url: string
+  conversation_id: string | null
+  platform_id: string
+  claude_workspace: string | null
+  gemini_workspace: string | null
+  deepseek_workspace: string | null
+  chatgpt_workspace: string | null
+  aistudio_workspace: string | null
+  workspace_project_id: string | null
+  paused: number
+  prompt_injection_enabled: number
+  local_cwd: string
+  ssh_host_id: string
+  ssh_attached: number
+  ssh_reconnect: number
+  ssh_cwd: string
+  send_delay_seconds: number
+  send_delay_customized: number | null
+  archived_at: number | null
+  created_at: number
+  updated_at: number
+}
+
+const MANAGED_SESSION_COLUMNS = 'id, title, url, conversation_id, platform_id, claude_workspace, gemini_workspace, deepseek_workspace, chatgpt_workspace, aistudio_workspace, workspace_project_id, paused, prompt_injection_enabled, local_cwd, ssh_host_id, ssh_attached, ssh_reconnect, ssh_cwd, send_delay_seconds, send_delay_customized, archived_at, created_at, updated_at'
+
+function mapManagedSessionRow(row: ManagedSessionRow): ManagedSessionRecord {
+  return {
+    id: row.id,
+    title: row.title,
+    url: row.url,
+    conversationId: row.conversation_id,
+    platformId: row.platform_id,
+    claudeWorkspace: row.claude_workspace ?? undefined,
+    geminiWorkspace: row.gemini_workspace ?? undefined,
+    deepseekWorkspace: row.deepseek_workspace ?? undefined,
+    chatgptWorkspace: row.chatgpt_workspace ?? undefined,
+    aistudioWorkspace: row.aistudio_workspace ?? undefined,
+    projectId: row.workspace_project_id,
+    paused: row.paused !== 0,
+    promptInjectionEnabled: row.prompt_injection_enabled !== 0,
+    localCwd: row.local_cwd,
+    sshHostId: row.ssh_host_id,
+    sshAttached: row.ssh_attached !== 0,
+    sshReconnect: row.ssh_reconnect !== 0,
+    sshCwd: row.ssh_cwd,
+    sendDelaySeconds: row.send_delay_seconds,
+    sendDelayCustomized: row.send_delay_customized === null ? undefined : row.send_delay_customized !== 0,
+    archivedAt: row.archived_at ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  }
+}
+
+function parseJsonValue(raw: string | null | undefined): unknown {
+  if (!raw) return null
+  try { return JSON.parse(raw) } catch { return null }
+}
+
+function collectWorkspaceConversationIds(
+  row: Pick<ManagedSessionRow, 'conversation_id' | 'claude_workspace' | 'gemini_workspace' | 'deepseek_workspace' | 'chatgpt_workspace' | 'aistudio_workspace'>,
+  out: Set<string>
+): void {
+  if (row.conversation_id) out.add(row.conversation_id)
+  const workspaces: ReadonlyArray<[string, string | null]> = [
+    ['claude', row.claude_workspace],
+    ['gemini', row.gemini_workspace],
+    ['deepseek', row.deepseek_workspace],
+    ['chatgpt', row.chatgpt_workspace],
+    ['aistudio', row.aistudio_workspace]
+  ]
+  for (const [platformId, raw] of workspaces) {
+    const parsed = parseJsonValue(raw) as { locations?: Record<string, unknown> } | null
+    if (!parsed?.locations || typeof parsed.locations !== 'object') continue
+    for (const url of Object.values(parsed.locations)) {
+      if (typeof url !== 'string') continue
+      const match = selectionQuestionConversation(platformId, url)
+      if (match?.id) out.add(match.id)
+    }
+  }
 }
 
 /** Map a raw SQLite row onto the shared shape. */
@@ -701,13 +788,15 @@ export class ConversationStore {
       ['gemini_workspace', 'TEXT'],
       ['deepseek_workspace', 'TEXT'],
       ['chatgpt_workspace', 'TEXT'],
-      ['aistudio_workspace', 'TEXT']
+      ['aistudio_workspace', 'TEXT'],
+      ['archived_at', 'INTEGER']
     ]
     for (const [name, definition] of managedSessionMigrations) {
       if (!managedSessionColumns.some((column) => column.name === name)) {
         this.db.exec(`ALTER TABLE managed_sessions ADD COLUMN ${name} ${definition}`)
       }
     }
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_managed_sessions_archived_at ON managed_sessions (archived_at DESC)')
 
     const executionColumns = this.db
       .prepare('PRAGMA table_info(executions)')
@@ -2248,59 +2337,23 @@ export class ConversationStore {
 
   listManagedSessions(): ManagedSessionRecord[] {
     const rows = this.db
-      .prepare(
-        `SELECT id, title, url, conversation_id, platform_id, claude_workspace, gemini_workspace, deepseek_workspace, chatgpt_workspace, aistudio_workspace, workspace_project_id, paused, prompt_injection_enabled, local_cwd, ssh_host_id, ssh_attached, ssh_reconnect, ssh_cwd, send_delay_seconds, send_delay_customized, created_at, updated_at
-           FROM managed_sessions ORDER BY created_at ASC`
-      )
-      .all() as unknown as Array<{
-      id: string
-      title: string
-      url: string
-      conversation_id: string | null
-      platform_id: string
-      claude_workspace: string | null
-      gemini_workspace: string | null
-      deepseek_workspace: string | null
-      chatgpt_workspace: string | null
-      aistudio_workspace: string | null
-      workspace_project_id: string | null
-      paused: number
-      prompt_injection_enabled: number
-      local_cwd: string
-      ssh_host_id: string
-      ssh_attached: number
-      ssh_reconnect: number
-      ssh_cwd: string
-      send_delay_seconds: number
-      send_delay_customized: number | null
-      created_at: number
-      updated_at: number
-    }>
+      .prepare(`SELECT ${MANAGED_SESSION_COLUMNS} FROM managed_sessions WHERE archived_at IS NULL ORDER BY created_at ASC`)
+      .all() as unknown as ManagedSessionRow[]
+    return rows.map(mapManagedSessionRow)
+  }
 
-    return rows.map((row) => ({
-      id: row.id,
-      title: row.title,
-      url: row.url,
-      conversationId: row.conversation_id,
-      platformId: row.platform_id,
-      claudeWorkspace: row.claude_workspace ?? undefined,
-      geminiWorkspace: row.gemini_workspace ?? undefined,
-      deepseekWorkspace: row.deepseek_workspace ?? undefined,
-      chatgptWorkspace: row.chatgpt_workspace ?? undefined,
-      aistudioWorkspace: row.aistudio_workspace ?? undefined,
-      projectId: row.workspace_project_id,
-      paused: row.paused !== 0,
-      promptInjectionEnabled: row.prompt_injection_enabled !== 0,
-      localCwd: row.local_cwd,
-      sshHostId: row.ssh_host_id,
-      sshAttached: row.ssh_attached !== 0,
-      sshReconnect: row.ssh_reconnect !== 0,
-      sshCwd: row.ssh_cwd,
-      sendDelaySeconds: row.send_delay_seconds,
-      sendDelayCustomized: row.send_delay_customized === null ? undefined : row.send_delay_customized !== 0,
-      createdAt: row.created_at,
-      updatedAt: row.updated_at
-    }))
+  listArchivedManagedSessions(): ManagedSessionRecord[] {
+    const rows = this.db
+      .prepare(`SELECT ${MANAGED_SESSION_COLUMNS} FROM managed_sessions WHERE archived_at IS NOT NULL ORDER BY archived_at DESC, updated_at DESC`)
+      .all() as unknown as ManagedSessionRow[]
+    return rows.map(mapManagedSessionRow)
+  }
+
+  getManagedSession(id: string): ManagedSessionRecord | null {
+    const row = this.db
+      .prepare(`SELECT ${MANAGED_SESSION_COLUMNS} FROM managed_sessions WHERE id = ?`)
+      .get(id) as unknown as ManagedSessionRow | undefined
+    return row ? mapManagedSessionRow(row) : null
   }
 
   upsertManagedSession(record: Omit<ManagedSessionRecord, 'updatedAt'>): void {
@@ -2357,6 +2410,20 @@ export class ConversationStore {
       )
   }
 
+  archiveManagedSession(id: string, archivedAt = Date.now()): boolean {
+    const result = this.db
+      .prepare('UPDATE managed_sessions SET archived_at = ?, updated_at = ? WHERE id = ? AND archived_at IS NULL')
+      .run(archivedAt, archivedAt, id)
+    return Number(result.changes) > 0
+  }
+
+  unarchiveManagedSession(id: string, now = Date.now()): boolean {
+    const result = this.db
+      .prepare('UPDATE managed_sessions SET archived_at = NULL, updated_at = ? WHERE id = ? AND archived_at IS NOT NULL')
+      .run(now, id)
+    return Number(result.changes) > 0
+  }
+
   removeManagedSession(id: string): void {
     this.scheduledTasks.removeSession(id)
     this.db.exec('BEGIN IMMEDIATE')
@@ -2373,6 +2440,245 @@ export class ConversationStore {
     }
     // Removing superseded turns re-includes their statistics in any conversation.
     this.contextUsage.invalidate()
+  }
+
+  /** Permanently delete an archived session and every local record owned solely by it. */
+  purgeArchivedManagedSession(id: string): boolean {
+    const attachmentPaths = new Set<string>()
+    const purgedConversations: string[] = []
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const target = this.db
+        .prepare(
+          `SELECT id, conversation_id, claude_workspace, gemini_workspace, deepseek_workspace, chatgpt_workspace, aistudio_workspace, archived_at
+             FROM managed_sessions WHERE id = ?`
+        )
+        .get(id) as unknown as (Pick<ManagedSessionRow, 'id' | 'conversation_id' | 'claude_workspace' | 'gemini_workspace' | 'deepseek_workspace' | 'chatgpt_workspace' | 'aistudio_workspace' | 'archived_at'> | undefined)
+      if (!target || target.archived_at === null) {
+        this.db.exec('ROLLBACK')
+        return false
+      }
+
+      const candidateConversations = new Set<string>()
+      collectWorkspaceConversationIds(target, candidateConversations)
+      for (const row of this.db.prepare('SELECT DISTINCT conversation_id FROM focus_turns WHERE session_id = ?').all(id) as unknown as Array<{ conversation_id: string }>) {
+        if (row.conversation_id) candidateConversations.add(row.conversation_id)
+      }
+      for (const row of this.db.prepare('SELECT DISTINCT conversation_id FROM autonomous_tasks WHERE session_id = ? AND conversation_id IS NOT NULL').all(id) as unknown as Array<{ conversation_id: string }>) {
+        if (row.conversation_id) candidateConversations.add(row.conversation_id)
+      }
+      for (const row of this.db.prepare('SELECT DISTINCT conversation_id FROM computer_action_claims WHERE session_id = ?').all(id) as unknown as Array<{ conversation_id: string }>) {
+        if (row.conversation_id) candidateConversations.add(row.conversation_id)
+      }
+      for (const row of this.db.prepare('SELECT payload FROM scheduled_tasks WHERE session_id = ?').all(id) as unknown as Array<{ payload: string }>) {
+        const parsed = parseJsonValue(row.payload) as { owner?: { conversationId?: unknown } } | null
+        if (typeof parsed?.owner?.conversationId === 'string' && parsed.owner.conversationId) {
+          candidateConversations.add(parsed.owner.conversationId)
+        }
+      }
+
+      const sessionSettingKeys = new Set<string>([
+        `unseenCompletedCount:${id}`,
+        `web2termSession:${id}`,
+        `focusConversationReview:${id}`,
+        `conversationCompaction:${id}`
+      ])
+      const reviewRow = this.db.prepare('SELECT value FROM settings WHERE key = ?').get(`focusConversationReview:${id}`) as { value: string } | undefined
+      const reviewItems = parseJsonValue(reviewRow?.value)
+      if (Array.isArray(reviewItems)) {
+        for (const item of reviewItems) {
+          const cid = (item as { owner?: { conversationId?: unknown } } | null)?.owner?.conversationId
+          if (typeof cid === 'string' && cid) candidateConversations.add(cid)
+        }
+      }
+
+      const compactionJobIds = new Set<string>()
+      const compactionPrefix = `conversationCompaction:${id}:`
+      const compactionRows = this.db
+        .prepare('SELECT key, value FROM settings WHERE key = ? OR substr(key, 1, length(?)) = ?')
+        .all(`conversationCompaction:${id}`, compactionPrefix, compactionPrefix) as unknown as Array<{ key: string; value: string }>
+      for (const row of compactionRows) {
+        sessionSettingKeys.add(row.key)
+        const job = parseJsonValue(row.value) as { state?: { id?: unknown; owner?: { platformId?: unknown; conversationId?: unknown } }; handoffUrl?: unknown } | null
+        if (typeof job?.state?.id === 'string' && job.state.id) compactionJobIds.add(job.state.id)
+        if (typeof job?.state?.owner?.conversationId === 'string' && job.state.owner.conversationId) {
+          candidateConversations.add(job.state.owner.conversationId)
+        }
+        if (typeof job?.state?.owner?.platformId === 'string' && typeof job?.handoffUrl === 'string') {
+          const handoff = selectionQuestionConversation(job.state.owner.platformId, job.handoffUrl)
+          if (handoff?.id) candidateConversations.add(handoff.id)
+        }
+      }
+
+      const dotPrefix = `dotActiveConversation:[${JSON.stringify(id)},`
+      for (const row of this.db.prepare('SELECT key, value FROM settings WHERE substr(key, 1, length(?)) = ?').all(dotPrefix, dotPrefix) as unknown as Array<{ key: string; value: string }>) {
+        sessionSettingKeys.add(row.key)
+        const parsedKey = parseJsonValue(row.key.slice('dotActiveConversation:'.length))
+        if (Array.isArray(parsedKey) && typeof parsedKey[2] === 'string' && parsedKey[2]) candidateConversations.add(parsedKey[2])
+        if (row.value) candidateConversations.add(row.value)
+      }
+
+      const draftBase = `conversationTools:["draft",${JSON.stringify(id)}`
+      for (const row of this.db.prepare('SELECT key FROM settings WHERE substr(key, 1, length(?)) = ?').all(draftBase, draftBase) as unknown as Array<{ key: string }>) {
+        const nextChar = row.key[draftBase.length]
+        if (nextChar === ',' || nextChar === ']') sessionSettingKeys.add(row.key)
+      }
+
+      const sharedConversations = new Set<string>()
+      const otherSessions = this.db
+        .prepare(
+          `SELECT conversation_id, claude_workspace, gemini_workspace, deepseek_workspace, chatgpt_workspace, aistudio_workspace
+             FROM managed_sessions WHERE id != ?`
+        )
+        .all(id) as unknown as Array<Pick<ManagedSessionRow, 'conversation_id' | 'claude_workspace' | 'gemini_workspace' | 'deepseek_workspace' | 'chatgpt_workspace' | 'aistudio_workspace'>>
+      for (const other of otherSessions) collectWorkspaceConversationIds(other, sharedConversations)
+      for (const row of this.db.prepare('SELECT payload FROM scheduled_tasks WHERE session_id != ?').all(id) as unknown as Array<{ payload: string }>) {
+        const parsed = parseJsonValue(row.payload) as { owner?: { conversationId?: unknown } } | null
+        if (typeof parsed?.owner?.conversationId === 'string' && parsed.owner.conversationId) {
+          sharedConversations.add(parsed.owner.conversationId)
+        }
+      }
+      const sharedInFocus = this.db.prepare('SELECT 1 FROM focus_turns WHERE session_id != ? AND conversation_id = ? LIMIT 1')
+      const sharedInTasks = this.db.prepare('SELECT 1 FROM autonomous_tasks WHERE session_id != ? AND conversation_id = ? LIMIT 1')
+      const sharedInClaims = this.db.prepare('SELECT 1 FROM computer_action_claims WHERE session_id != ? AND conversation_id = ? LIMIT 1')
+      for (const cid of candidateConversations) {
+        if (sharedConversations.has(cid)) continue
+        if (sharedInFocus.get(id, cid) || sharedInTasks.get(id, cid) || sharedInClaims.get(id, cid)) {
+          sharedConversations.add(cid)
+        }
+      }
+
+      const exclusiveConversations = new Set<string>(
+        [...candidateConversations].filter(cid => !sharedConversations.has(cid))
+      )
+
+      const continuationPrefix = 'conversationContinuation:'
+      const continuationRows = this.db
+        .prepare('SELECT key, value FROM settings WHERE substr(key, 1, length(?)) = ?')
+        .all(continuationPrefix, continuationPrefix) as unknown as Array<{ key: string; value: string }>
+      const parsedContinuations = continuationRows.flatMap(row => {
+        const parsedKey = parseJsonValue(row.key.slice(continuationPrefix.length))
+        const targetCid = Array.isArray(parsedKey) && typeof parsedKey[1] === 'string' ? parsedKey[1] : null
+        if (!targetCid) return []
+        const value = parseJsonValue(row.value) as { jobId?: unknown; source?: { conversationId?: unknown } } | null
+        return [{
+          key: row.key,
+          targetCid,
+          sourceCid: typeof value?.source?.conversationId === 'string' ? value.source.conversationId : null,
+          jobId: typeof value?.jobId === 'string' ? value.jobId : null
+        }]
+      })
+
+      // Keep any ancestor conversation or snapshot still referenced by another session's continuation lineage.
+      let changed = true
+      while (changed) {
+        changed = false
+        for (const entry of parsedContinuations) {
+          if (exclusiveConversations.has(entry.targetCid)) continue
+          if (entry.sourceCid && exclusiveConversations.delete(entry.sourceCid)) changed = true
+        }
+      }
+      const protectedJobIds = new Set<string>()
+      for (const entry of parsedContinuations) {
+        if (exclusiveConversations.has(entry.targetCid)) {
+          if (entry.jobId) compactionJobIds.add(entry.jobId)
+          sessionSettingKeys.add(entry.key)
+        } else if (entry.jobId) {
+          protectedJobIds.add(entry.jobId)
+        }
+      }
+
+      // Delete session-owned rows inside the outer transaction.
+      this.scheduledTasks.deleteSessionRows(id)
+      this.db.prepare('DELETE FROM focus_turns WHERE session_id = ?').run(id)
+      this.db.prepare('DELETE FROM focus_drafts WHERE focus_draft_session_id(key) = ?').run(id)
+      this.db.prepare('DELETE FROM portable_session_directory_history WHERE session_id = ?').run(id)
+      this.db.prepare('DELETE FROM background_tasks WHERE session_id = ?').run(id)
+      this.db.prepare('DELETE FROM computer_observations WHERE execution_id IN (SELECT execution_id FROM computer_action_claims WHERE session_id = ?)').run(id)
+      this.db.prepare('DELETE FROM computer_actions WHERE execution_id IN (SELECT execution_id FROM computer_action_claims WHERE session_id = ?)').run(id)
+      this.db.prepare('DELETE FROM computer_action_claims WHERE session_id = ?').run(id)
+      this.db.prepare('DELETE FROM autonomous_tasks WHERE session_id = ?').run(id)
+      this.db.prepare('DELETE FROM managed_sessions WHERE id = ?').run(id)
+
+      const deleteSetting = this.db.prepare('DELETE FROM settings WHERE key = ?')
+      for (const key of sessionSettingKeys) deleteSetting.run(key)
+      for (const jobId of compactionJobIds) {
+        if (!protectedJobIds.has(jobId)) deleteSetting.run(`compactionView:${jobId}`)
+      }
+      if (this.portable) {
+        const deleteHostSetting = this.db.prepare('DELETE FROM host.settings WHERE key = ?')
+        for (const key of [
+          `portableHost:directoryOverride:session:${id}`,
+          `portableHost:directory:session:${id}`,
+          `portableHost:localEnabled:${id}`,
+          `portableHost:paused:${id}`,
+          `portableHost:sshReconnect:${id}`,
+          `portableHost:deviceReconnect:${id}`
+        ]) deleteHostSetting.run(key)
+      }
+
+      if (exclusiveConversations.size > 0) {
+        const findAttachments = this.db.prepare(
+          `SELECT DISTINCT storage_path FROM message_attachments
+            WHERE message_id IN (SELECT id FROM conversation_messages WHERE conversation_id = ?)`
+        )
+        const deleteAttachments = this.db.prepare(
+          `DELETE FROM message_attachments
+            WHERE message_id IN (SELECT id FROM conversation_messages WHERE conversation_id = ?)`
+        )
+        const deleteMessages = this.db.prepare('DELETE FROM conversation_messages WHERE conversation_id = ?')
+        const deleteTurns = this.db.prepare('DELETE FROM focus_turns WHERE conversation_id = ?')
+        const deleteUsage = this.db.prepare('DELETE FROM context_usage WHERE conversation_id = ?')
+        const deleteRecent = this.db.prepare('DELETE FROM recent_command_json WHERE conversation_id = ?')
+        const deleteExecutions = this.db.prepare('DELETE FROM executions WHERE conversation_id = ?')
+        const deleteConversation = this.db.prepare('DELETE FROM conversations WHERE id = ?')
+        for (const cid of exclusiveConversations) {
+          for (const row of findAttachments.all(cid) as unknown as Array<{ storage_path: string }>) {
+            attachmentPaths.add(row.storage_path)
+          }
+          deleteAttachments.run(cid)
+          deleteMessages.run(cid)
+          deleteTurns.run(cid)
+          deleteUsage.run(cid)
+          deleteRecent.run(cid)
+          deleteExecutions.run(cid)
+          deleteConversation.run(cid)
+          purgedConversations.push(cid)
+        }
+
+        const convToolsPrefix = 'conversationTools:["conversation",'
+        for (const row of this.db.prepare('SELECT key FROM settings WHERE substr(key, 1, length(?)) = ?').all(convToolsPrefix, convToolsPrefix) as unknown as Array<{ key: string }>) {
+          const rest = row.key.slice('conversationTools:'.length)
+          const endBracket = rest.indexOf(']')
+          if (endBracket < 0) continue
+          const parsedKey = parseJsonValue(rest.slice(0, endBracket + 1))
+          if (Array.isArray(parsedKey) && typeof parsedKey[2] === 'string' && exclusiveConversations.has(parsedKey[2])) {
+            deleteSetting.run(row.key)
+          }
+        }
+      }
+
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+
+    this.contextUsage.invalidate()
+    for (const cid of purgedConversations) this.touchExecutions(cid)
+    for (const storagePath of attachmentPaths) {
+      const stillReferenced = this.db
+        .prepare('SELECT 1 AS ok FROM message_attachments WHERE storage_path = ? LIMIT 1')
+        .get(storagePath)
+      if (stillReferenced) continue
+      const absolutePath = join(this.attachmentsDir, storagePath)
+      try {
+        if (existsSync(absolutePath)) unlinkSync(absolutePath)
+      } catch (error) {
+        console.warn('[db] failed to remove orphaned attachment:', (error as Error).message)
+      }
+    }
+    return true
   }
   /* ---------------- platform accounts ---------------- */
 

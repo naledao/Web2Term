@@ -926,7 +926,7 @@ export class SessionRuntime {
         if (endpoint !== undefined && endpoint !== this.portableSshReconnectEndpoint()) throw new Error('原 SSH 连接已切换，未读取文件。')
         return this.ssh.readFileForModel(path, hostId, limit, abort)
       }, fileReadingPlatform(this.activePlatform.id)?.id, 'default', portableRoot),
-      sendFilesToPage: (result, token, current, signal, messageId) => this.enqueueFileResult(result, token, current, signal, messageId),
+      sendFilesToPage: (result, token, current, signal, messageId, onFailureReason) => this.enqueueFileResult(result, token, current, signal, messageId, onFailureReason),
       executionAllowed: () => !this.stoppingTask && (this.targetAvailableForExecution()),
       reviewProtected: conversationId => this.conversationReview.protected(this.reviewOwner(this.activePlatformId, conversationId)),
       terminalModeEnabled: () => !this.disposed && this.embed.getInterceptorStatus().enabled,
@@ -3551,7 +3551,7 @@ export class SessionRuntime {
   }
 
   private enqueueFileResult(result: import('./file-access').PreparedFileResult, token: string, current: () => boolean, signal: AbortSignal,
-    messageId: string): Promise<FileSendOutcome> {
+    messageId: string, onFailureReason?: (reason: string) => void): Promise<FileSendOutcome> {
     const owner: AiOutboundOwner = { sessionId: this.id, platformId: this.activePlatformId, conversationId: this.embed.getState().conversationId }
     return this.queueSend<FileSendOutcome>({
       kind: 'tool-result', owner, sourceId: token, text: result.text,
@@ -3559,7 +3559,7 @@ export class SessionRuntime {
       execute: (queueSignal, item) => {
         const embed = this.embeds.get(item.owner.platformId)?.embed
         if (!embed || queueSignal.aborted || !current()) return Promise.resolve('cancelled')
-        return embed.sendFileResult(result, token, current, queueSignal, messageId)
+        return embed.sendFileResult(result, token, current, queueSignal, messageId, undefined, onFailureReason)
       },
       describeFailure: () => '文件结果可能已经提交，请先核对原始对话，再决定是否跳过队首消息。',
       cancelled: () => 'cancelled', aborted: result => result === 'unknown' || result === 'stuck' || result === 'upload-failed' ? result : 'cancelled', signal,

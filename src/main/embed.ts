@@ -2785,7 +2785,7 @@ export class ChatGptEmbed {
   }
 
   async sendFileResult(result: Pick<PreparedFileResult, 'attachments' | 'text'>, token: string, current: () => boolean, signal: AbortSignal, messageId?: string,
-    projectNotes?: { conversationId: string; reviewToken?: string }): Promise<FileSendOutcome> {
+    projectNotes?: { conversationId: string; reviewToken?: string }, onFailureReason?: (reason: string) => void): Promise<FileSendOutcome> {
     const contents = this.liveContents()
     const platform = fileReadingPlatform(this.platform.id)
     if (!contents || !platform) return 'no-composer'
@@ -2812,8 +2812,9 @@ export class ChatGptEmbed {
       files: result.attachments.filter(file => !file.mimeType.startsWith('image/')).length,
       estimatedTokens: result.attachments.reduce((sum, file) => sum + estimateAttachmentTokens(file), 0) })
     let outcome: FileSendOutcome = 'unknown'
+    const options = dotResult ? { dotResult, caption: result.text } : projectNotes ? { projectNotes: scope, caption: result.text } : {}
     try { outcome = await sendPageFiles(contents, platform.id, result.attachments, token, guard, signal,
-      dotResult ? { dotResult, caption: result.text } : projectNotes ? { projectNotes: scope, caption: result.text } : undefined) }
+      onFailureReason ? { ...options, onFailureReason } : options) }
     finally { this.contextUsage?.finish(usage, outcome) }
     if (outcome === 'ok') this.noteAttachmentTraffic(result.attachments)
     return outcome

@@ -4,6 +4,7 @@ import { Dialog } from '@base-ui/react/dialog'
 import type { AppSettings, BackendAuthState, ManagedSessionSummary } from '@shared/types'
 import brandIcon from '../../assets/brand-icon.png'
 import AccountSection from './AccountSection'
+import ArchivedSessionsSection from './ArchivedSessionsSection'
 import GeneralSection from './GeneralSection'
 import LoginImportSection from './LoginImportSection'
 import ProxySection from './ProxySection'
@@ -20,6 +21,7 @@ import './SettingsDialog.css'
 const groups = [
   { title: '偏好', sections: [
     { id: 'general', label: '通用', description: '管理界面外观、对话默认值和启动行为。' },
+    { id: 'archived', label: '已归档对话', description: '管理已归档的对话，可取消归档或彻底删除本地数据。' },
     { id: 'account', label: '账号与同步', description: '管理 Web2Term 登录状态和服务连接。' }
   ] },
   { title: '连接与通知', sections: [
@@ -40,7 +42,7 @@ export function unsavedSections(activity: Partial<Record<SettingsSection, Settin
 }
 
 export default function SettingsDialog({ container, returnFocus, section, onSelect, onClose, settings, loadError, onRetry,
-  save, auth, authError, onRetryAuth, onLogin, onLogout, sessions, activeSession, version, canDownloadPortableZip, onOpenNotes, children }: {
+  save, auth, authError, onRetryAuth, onLogin, onLogout, sessions, activeSession, version, canDownloadPortableZip, onOpenNotes, onArchivedPurged, children }: {
   container: RefObject<HTMLDivElement | null>
   returnFocus(): HTMLElement | null
   section: SettingsSection
@@ -60,6 +62,7 @@ export default function SettingsDialog({ container, returnFocus, section, onSele
   version: string
   canDownloadPortableZip: boolean
   onOpenNotes(): void
+  onArchivedPurged(id: string): void
   children?: ReactNode
 }): JSX.Element {
   const tabs = useRef<Partial<Record<SettingsSection, HTMLButtonElement | null>>>({})
@@ -148,6 +151,8 @@ export default function SettingsDialog({ container, returnFocus, section, onSele
       case 'account': return <AccountSection {...props} auth={auth} authError={authError}
         onRetryAuth={onRetryAuth} onLogin={onLogin} onLogout={onLogout} />
       case 'general': return <GeneralSection {...props} />
+      case 'archived': return <ArchivedSessionsSection active={section === id && !searching && !loadError}
+        container={container} report={reporters.archived} onPurged={onArchivedPurged} />
       case 'devices': return <Web2termDevicesSettings auth={auth} authError={authError} active={section === id && !searching && !loadError}
         onRetryAuth={onRetryAuth} onLogin={onLogin} report={reporters.devices} menuContainer={popup} />
       case 'proxy': return <ProxySection {...props} taskRunning={sessions.some(session => session.taskRunning)} />

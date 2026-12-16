@@ -308,7 +308,11 @@ export const IpcChannels = {
   managerSessionOpen: 'manager:session-open',
   managerSessionRename: 'manager:session-rename',
   managerSessionUnloadPages: 'manager:session-unload-pages',
-  managerSessionDestroy: 'manager:session-destroy',
+  managerSessionArchive: 'manager:session-archive',
+  managerArchivedSessionsList: 'manager:archived-sessions-list',
+  managerArchivedSessionsChanged: 'manager:archived-sessions-changed',
+  managerSessionUnarchive: 'manager:session-unarchive',
+  managerSessionDeletePermanently: 'manager:session-delete-permanently',
   managerSessionsChanged: 'manager:sessions-changed',
   managerSessionMove: 'manager:session-move',
   workspaceProjectsList: 'workspace:projects-list',
@@ -443,6 +447,20 @@ export interface ManagedSessionSummary {
   /** Number of completed tasks not yet viewed in this session. */
   unseenCompletedCount?: number
   createdAt: number
+}
+
+export interface ArchivedManagedSessionSummary {
+  id: string
+  projectId: string | null
+  projectName: string
+  title: string
+  kind: 'local' | 'ssh' | 'web2term'
+  target: string
+  conversationId: string | null
+  platformId: string
+  scheduledTaskCount: number
+  createdAt: number
+  archivedAt: number
 }
 
 export interface WorkspaceProject {
@@ -2679,7 +2697,11 @@ export interface AppApi {
   openManagedSession(id: string): Promise<boolean>
   renameManagedSession(id: string, title: string): Promise<boolean>
   unloadManagedSessionPages(id: string): Promise<void>
-  destroyManagedSession(id: string): Promise<boolean>
+  archiveManagedSession(id: string): Promise<boolean>
+  listArchivedManagedSessions(): Promise<ArchivedManagedSessionSummary[]>
+  unarchiveManagedSession(id: string): Promise<boolean>
+  deleteArchivedManagedSession(id: string): Promise<boolean>
+  onArchivedManagedSessionsChanged(listener: (items: ArchivedManagedSessionSummary[]) => void): () => void
   /**
    * Show a different chat platform inside the CURRENT session.
    *
