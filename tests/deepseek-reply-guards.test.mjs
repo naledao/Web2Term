@@ -5,6 +5,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { Script } from 'node:vm'
+import katex from 'katex'
+import { fromHtmlIsomorphic } from 'hast-util-from-html-isomorphic'
 import ts from 'typescript'
 
 const interceptorSource = readFileSync(new URL('../src/main/injected/send-interceptor.js', import.meta.url), 'utf8')
@@ -12,7 +14,7 @@ const interceptorSource = readFileSync(new URL('../src/main/injected/send-interc
 const fixtureHook = 'window[STATE_KEY] = {'
 assert.equal(interceptorSource.split(fixtureHook).length, 2)
 const instrumentedInterceptor = interceptorSource.replace(fixtureHook,
-  'window.__replyGuardFixture = { report, setReplyWaiting, state };\n' + fixtureHook)
+  'window.__replyGuardFixture = { report, setReplyWaiting, state, readReplyText, setFocusReviewToken: value => { focusReviewToken = value } };\n' + fixtureHook)
 const platformSource = readFileSync(new URL('../src/shared/platforms.ts', import.meta.url), 'utf8')
 const platformExports = {}
 new Script(ts.transpileModule(platformSource, {
@@ -186,6 +188,12 @@ function fixture(nodes, page = DEEPSEEK_PAGE) {
     confirmResult() {
       window.__replyGuardFixture.state.replyActionDetected = false
       window.__replyGuardFixture.setReplyWaiting(++now, 'result-sent')
+    },
+    setFocusReviewToken(token) {
+      window.__replyGuardFixture.setFocusReviewToken(token)
+    },
+    readReplyText(node) {
+      return window.__replyGuardFixture.readReplyText(node)
     },
     continues: () => events.filter((event) => event.event === 'continue-generation'),
     commands: () => events.filter((event) => event.event === 'command'),
@@ -1228,4 +1236,144 @@ test('DeepSeek server-unavailable retries through the full interceptor with +1s 
   quoted.controller.checkNow()
   quoted.advance(5000); quoted.tick(1000)
   assert.equal(quoted.events.some(event => event.reason === 'server-unavailable-retry-detected'), false)
+})
+
+const katexNode = (tex, display = false) => {
+  const tree = fromHtmlIsomorphic(katex.renderToString(tex, { displayMode: display, throwOnError: false, strict: 'ignore' }), { fragment: true })
+  const convert = node => node.type === 'text' ? node.value : element(
+    node.tagName,
+    Object.fromEntries(Object.entries(node.properties || {}).map(([key, value]) => [
+      key === 'className' ? 'class' : key,
+      Array.isArray(value) ? value.join(' ') : String(value)
+    ])),
+    (node.children || []).map(convert)
+  )
+  return convert(tree.children[0])
+}
+
+test('DSML read_project_notes and rules_* calls normalize to JSON during a focus review turn', () => {
+  const token = 'W2T_RULES_' + '8'.repeat(32)
+  const cases = [
+    ['read_project_notes', [['version', 'true', '5d6ce81288fb01602f98aa6b'], ['turn', 'true', token]],
+      { type: 'read_project_notes', version: '5d6ce81288fb01602f98aa6b', turn: token }],
+    ['rules_list', [['turn', 'true', token], ['path', 'true', '.'], ['start', 'false', '1']],
+      { type: 'rules_list', turn: token, path: '.', start: 1 }],
+    ['rules_read', [['turn', 'true', token], ['path', 'true', 'AGENTS.md'], ['start', 'false', '1']],
+      { type: 'rules_read', turn: token, path: 'AGENTS.md', start: 1 }],
+    ['rules_save', [['turn', 'true', token], ['rules', 'false', '[{"path":"AGENTS.md","from":1,"to":2}]'], ['note', 'true', '已完成核对']],
+      { type: 'rules_save', turn: token, rules: [{ path: 'AGENTS.md', from: 1, to: 2 }], note: '已完成核对' }]
+  ]
+  for (const [tool, params, expected] of cases) {
+    const app = fixture([userTurn('1')])
+    app.confirmSend()
+    app.setFocusReviewToken(token)
+    app.replaceNodes([userTurn('1'), dsmlTurn('2', dsmlCall(tool, params, '| | DSML | | '))])
+    app.scan()
+    app.tick(250)
+    const replies = app.events.filter(event => event.event === 'focus-review-reply')
+    assert.equal(replies.length, 1, tool)
+    assert.equal(replies[0].reviewToken, token, tool)
+    assert.deepEqual(JSON.parse(replies[0].text), expected, tool)
+  }
+
+  // Quoted/code examples inside a review prose reply are preserved verbatim.
+  const app = fixture([userTurn('1')])
+  app.confirmSend()
+  app.setFocusReviewToken(token)
+  const example = dsmlCall('read_project_notes', [['version', 'true', 'v1'], ['turn', 'true', token]], '| | DSML | | ').join('\n')
+  const withChildren = node => {
+    if (!node || node.nodeType !== 1) return node
+    Object.defineProperty(node, 'children', { get: () => node.childNodes.filter(child => child.nodeType === 1), configurable: true })
+    for (const child of node.childNodes) withChildren(child)
+    return node
+  }
+  app.replaceNodes([userTurn('1'), withChildren(element('div', { 'data-virtual-list-item-key': '2' }, [
+    element('div', { class: 'ds-assistant-message-main-content' }, [
+      element('p', {}, '示例如下：'),
+      element('pre', {}, [element('code', {}, example)])
+    ])
+  ]))])
+  app.scan()
+  app.tick(250)
+  const replies = app.events.filter(event => event.event === 'focus-review-reply')
+  assert.equal(replies.length, 1)
+  assert.ok(replies[0].text.includes('invoke name="read_project_notes"'))
+})
+
+test('DSML PowerShell commands with KaTeX-rendered $ pairs restore verbatim TeX without duplication', () => {
+  const cases = [
+    [
+      '$x=1; Write-Output $x; Write-Output "v=$x"',
+      [katexNode('x=1; Write-Output '), 'x; Write-Output "v=$x"']
+    ],
+    [
+      "Set-Location 'C:\\codes\\knowledge-interview'; rg -l -F -- 'test' . 2>$null; Get-ChildItem -Force -Path $env:APPDATA, $_.Name",
+      ["Set-Location 'C:\\codes\\knowledge-interview'; rg -l -F -- 'test' . 2>", katexNode('null; Get-ChildItem -Force -Path '), 'env:APPDATA, $_.Name']
+    ],
+    [
+      "$p='backend\\src\\main.java'; $bytes=[IO.File]::ReadAllBytes($p)",
+      [katexNode("p='backend\\src\\main.java'; "), 'bytes=[IO.File]::ReadAllBytes($p)']
+    ]
+  ]
+  for (const [expected, parts] of cases) {
+    const app = fixture([userTurn('1')])
+    app.confirmSend()
+    app.replaceNodes([userTurn('1'), element('div', { 'data-virtual-list-item-key': '2' }, [
+      element('div', { class: 'ds-assistant-message-main-content' }, [
+        element('p', {}, '< | | DSML | | calls>'),
+        element('p', {}, '< | | DSML | | invoke name="command">'),
+        element('p', {}, ['< | | DSML | | parameter name="command" string="true">', ...parts, '</ | | DSML | | parameter>']),
+        element('p', {}, '< | | DSML | | parameter name="description" string="true">执行命令</ | | DSML | | parameter>'),
+        element('p', {}, '</ | | DSML | | invoke>'),
+        element('p', {}, '</ | | DSML | | calls>')
+      ])
+    ])])
+    app.scan()
+    const commands = app.commands()
+    assert.equal(commands.length, 1, expected)
+    assert.equal(commands[0].command, expected)
+    assert.equal(commands[0].description, '执行命令')
+    assert.equal(app.events.some(event => event.event === 'parse-failed'), false)
+  }
+
+  // Missing TeX annotation falls back to the single visual copy, never MathML + HTML.
+  const turn = element('div', { 'data-virtual-list-item-key': '2' }, [
+    element('div', { class: 'ds-assistant-message-main-content' }, [
+      element('p', {}, ['结果 ', element('span', { class: 'katex' }, [
+        element('span', { class: 'katex-mathml' }, 'duplicate-mathml'),
+        element('span', { class: 'katex-html' }, '20mm')
+      ]), '。'])
+    ])
+  ])
+  const app = fixture([userTurn('1'), turn])
+  assert.equal(app.readReplyText(turn), '结果 20mm。')
+})
+
+test('DSML parameters containing a malformed closing tag or inter-parameter garbage never execute', () => {
+  const cases = [
+    [
+      '< | | DSML | | calls>',
+      '< | | DSML | | invoke name="command">',
+      `< | | DSML | | parameter name="command" string="true">Get-ChildItem -Path C:\\Users\\ksdy -Recurse -Force -Filter 'project-notes.md' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName</｜｜DSML｜｜ parameter name="description" string="true">查找 Web2Term 项目说明文件是否保存在本机</ | | DSML | | parameter>`,
+      '</ | | DSML | | invoke>',
+      '</ | | DSML | | calls>'
+    ],
+    [
+      '< | | DSML | | calls>',
+      '< | | DSML | | invoke name="command">',
+      'unexpected text',
+      '< | | DSML | | parameter name="command" string="true">Get-Date</ | | DSML | | parameter>',
+      '</ | | DSML | | invoke>',
+      '</ | | DSML | | calls>'
+    ]
+  ]
+  for (const lines of cases) {
+    const app = fixture([userTurn('1')])
+    app.confirmSend()
+    app.replaceNodes([userTurn('1'), dsmlTurn('2', lines)])
+    app.scan()
+    app.tick(250)
+    assert.equal(app.commands().length, 0, lines.join('\n'))
+    assert.ok(app.events.some(event => event.event === 'native-edit' && event.reason === 'dsml-leak-detected'), lines.join('\n'))
+  }
 })

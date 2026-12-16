@@ -528,13 +528,14 @@
   const DSML_WRAPPER = new RegExp(`(?:${DSML_OPEN}|${DSML_CLOSE})\\w*calls\\s*>`, 'g')
   const DSML_INVOKE_START = new RegExp(`${DSML_OPEN}(?:invoke|invocation)\\s+name\\s*=`)
   const DSML_COMPUTER_START = new RegExp(`${DSML_OPEN}(?:invoke|invocation)\\s+name\\s*=\\s*"\\s*computer\\s*"`)
-  const DSML_TOOLS = ['read_files', 'questions', 'question', 'read_tool_prompt', 'read_project_notes']
+  const DSML_TOOLS = ['read_files', 'questions', 'question', 'read_tool_prompt', 'read_project_notes', 'rules_list', 'rules_read', 'rules_save']
   const looksLikeJsonEnvelope = (text) => /^(?:```(?:json)?\s*)?(?:\{|\[)/i.test(String(text || '').trimStart())
   const looksLikeDsmlToolCall = (text) => DSML_INVOKE_START.test(String(text || ''))
   const looksLikeDsmlComputerCall = (text) => !looksLikeJsonEnvelope(text) && DSML_COMPUTER_START.test(String(text || ''))
-  // Any DSML tag still present after normalization: an unknown tool, or a malformed invoke
-  // (user screenshot 2026-11-03: `invoke name="command">rg …</｜DSML｜parameter>`, no parameter tag).
-  const DSML_MARKUP = new RegExp(`${DSML_OPEN}(?:invoke|invocation|parameter|\\w*calls)\\b`)
+  // Any DSML tag still present after normalization: an unknown tool, or a malformed invoke/close tag
+  // (user screenshot 2026-11-03: `invoke name="command">rg …</｜DSML｜parameter>`, no parameter tag;
+  // user log 2026-12-16: `</｜｜DSML｜｜ parameter name="description" string="true">` leaked into command).
+  const DSML_MARKUP = new RegExp(String.raw`<\s*\/?[\s|｜]*DSML[\s|｜]*(?:invoke|invocation|parameter|\w*calls)\b`)
   // string="false" is JSON. Models leave Windows paths unescaped (`"C:\Users\a"`), which is
   // either invalid JSON or, worse, valid with `\t`/`\n` inside it; escape lone backslashes first then.
   const dsmlJson = (raw) => {
@@ -548,12 +549,18 @@
   const dsmlRequest = (name, body) => {
     const tool = name.trim()
     const params = Object.create(null)
-    for (const [, key, attributes, rawValue] of body.matchAll(DSML_PARAMETER)) {
+    let offset = 0
+    for (const match of body.matchAll(DSML_PARAMETER)) {
+      if (body.slice(offset, match.index).trim()) return null
+      const [, key, attributes, rawValue] = match
       const raw = rawValue.trim()
+      if (DSML_MARKUP.test(raw)) return null
       const string = /string\s*=\s*"(true|false)"/.exec(attributes)?.[1]
       const json = string === 'true' ? null : string === 'false' || /^[[{]/.test(raw) ? dsmlJson(raw) : null
       params[key.trim()] = json ? json.value : raw
+      offset = match.index + match[0].length
     }
+    if (body.slice(offset).trim()) return null
     if (tool === 'read_files') {
       // Native DSML sometimes uses paths:string[] without the JSON contract's description.
       // Adapt only an unambiguous list; the normal file validator still enforces every limit.
@@ -629,6 +636,11 @@
   let assistantThinkingStatus = null
   const readVisibleReplyText = (root, skipSelector = '.sr-only') => {
     const block = /^(?:p|div|section|article|blockquote|li|h[1-6]|tr|table|ul|ol|figure)$/
+    const readableMath = (current) => {
+      if (current.nodeType === Node.TEXT_NODE) return String(current.nodeValue || '')
+      if (current.nodeType !== Node.ELEMENT_NODE || /^(?:annotation|annotation-xml|style|script)$/i.test(String(current.tagName || ''))) return ''
+      return [...(current.childNodes || [])].map(readableMath).join('')
+    }
     const walk = (current) => {
       if (!current) return ''
       if (current.nodeType === Node.TEXT_NODE) return String(current.nodeValue || '')
@@ -637,6 +649,17 @@
       if (tag === 'script' || tag === 'style' || (skipSelector && current.matches?.(skipSelector))) return ''
       if (tag === 'br') return '\n'
       if (tag === 'pre') return '\n' + String(current.innerText || '') + '\n'
+      // DeepSeek renders pairs of `$` inside prose (including DSML commands) as KaTeX.
+      // Restore the exact TeX source without trimming spaces so PowerShell variables stay intact,
+      // and never concatenate MathML + visual HTML.
+      if (current.matches?.('.katex-display, .katex, math')) {
+        const annotation = current.querySelector?.('annotation[encoding="application/x-tex"]')
+        const tex = String(annotation?.textContent || '')
+        const display = current.matches('.katex-display') || current.getAttribute?.('display') === 'block'
+        if (tex) return display ? '$$' + tex + '$$' : '$' + tex + '$'
+        const visual = current.querySelector?.('.katex-html') || (tag === 'math' ? current : current.querySelector?.('math')) || current.querySelector?.('mrow')
+        return String((visual ? readableMath(visual) : '') || current.getAttribute?.('aria-label') || '')
+      }
       const body = [...(current.childNodes || [])].map(walk).join('')
       return block.test(tag) ? '\n' + body + '\n' : body
     }
@@ -647,8 +670,10 @@
     if (!root) return ''
     // Screen-reader badges lacking the announcement prefix (e.g. Claude's "running"
     // status) still appear in `innerText`; read non-sr text when `.sr-only` is present.
+    // Rendered math nodes are also walked so paired `$` signs round-trip via TeX annotation.
     const skip = ['.sr-only', PAGE.assistantReplyStatusSelector].filter(Boolean).join(', ')
-    const text = root.querySelector?.(skip) && root.childNodes ? readVisibleReplyText(root, skip) : String(root.innerText || '')
+    const hasMath = !!root.querySelector?.('.katex-display, .katex, math')
+    const text = (root.querySelector?.(skip) || hasMath) && root.childNodes ? readVisibleReplyText(root, skip) : String(root.innerText || '')
     const leadingText = PAGE.assistantReplyAnnouncementPrefix ? text.trimStart() : text
     const announcement = replyAnnouncementOf(root, leadingText)
     let reply = announcement ? leadingText.slice(announcement.length).trimStart() : text
@@ -5783,6 +5808,18 @@
    * answer for the transcript. Code and quotations are excluded: there the markup is something
    * being discussed, not a call, and so is DSML inside a JSON request.
    */
+  const normalizeReviewReply = (node, markdown) => {
+    if (looksLikeJsonEnvelope(markdown) || !looksLikeDsmlToolCall(markdown)) return markdown
+    const root = node ? replyRootOf(node) : null
+    if (root) {
+      let prose = String(root.textContent || '')
+      for (const quoted of root.querySelectorAll('pre, code, blockquote')) {
+        if (!quoted.parentElement?.closest('pre, code, blockquote')) prose = prose.replace(String(quoted.textContent || ''), '')
+      }
+      if (!looksLikeDsmlToolCall(prose)) return markdown
+    }
+    return normalizeDsmlToolCalls(markdown)
+  }
   const dsmlInProse = (text, node) => {
     if (!DSML_MARKUP.test(String(text || '')) || looksLikeJsonEnvelope(text)) return false
     const root = node ? replyRootOf(node) : null
@@ -7231,11 +7268,12 @@
       const { markdown, fallback } = readSettledReply(latest, text)
       if (focusReviewToken) {
         const command = state.enabled ? extractCommand(readCommandText(latest).text) : null
+        const reviewText = normalizeReviewReply(latest, markdown)
         replyScanSnapshot = snapshotReplyScan(latest, nodes)
         state.lastCommandMessageId = messageId
         setReplyWaiting(0, 'review-reply', messageId)
         state.taskActive = false
-        report({ event: 'focus-review-reply', messageId, text: markdown.slice(0, 250000), reviewToken: focusReviewToken,
+        report({ event: 'focus-review-reply', messageId, text: reviewText.slice(0, 250000), reviewToken: focusReviewToken,
           taskPromptGeneration: completion.generation, pagePath: completion.path, computerPageEpoch,
           ...(command ? { ...command, live: true } : {}) })
         return
