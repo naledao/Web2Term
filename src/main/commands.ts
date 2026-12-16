@@ -166,7 +166,7 @@ export interface CommandRunnerDeps {
   fileContext: () => FileReadContext
   filePlatform: () => FileReadingPlatform | null
   prepareFiles: (request: StoredFileReadRequest, signal: AbortSignal) => Promise<PreparedFileResult>
-  sendFilesToPage: (result: PreparedFileResult, token: string, current: () => boolean, signal: AbortSignal, messageId: string) => Promise<FileSendOutcome>
+  sendFilesToPage: (result: PreparedFileResult, token: string, current: () => boolean, signal: AbortSignal, messageId: string, onFailureReason?: (reason: string) => void) => Promise<FileSendOutcome>
   /** Whether terminal mode is on. Off: commands are not detected and results are not sent back. */
   terminalModeEnabled?: () => boolean
   /**
@@ -1130,15 +1130,17 @@ export class CommandRunner {
       this.broadcastExecutions(record.conversationId)
       this.appendLine({ kind: 'notice', text: `正在向 ${platform.label} 上传 ${result.attachments.length} 个附件…` })
       if (!this.taskEvent(record, { stage: 'sending' })) return
-      const outcome = await this.deps.sendFilesToPage(result, token, current, controller.signal, record.messageId)
+      let failureReason = ''
+      const outcome = await this.deps.sendFilesToPage(result, token, current, controller.signal, record.messageId, (reason) => { failureReason = reason })
       const pausedDelivery = outcome === 'cancelled' && this.automation.paused && !controller.signal.aborted && requestId === this.executionRequest
-      const delivery = outcome === 'ok' ? 'sent' : outcome === 'unknown' || outcome === 'stuck' ? 'unknown' : pausedDelivery || outcome === 'busy' ? 'pending' : outcome === 'cancelled' ? 'cancelled' : 'failed'
+      const draftBlocked = outcome === 'busy' && failureReason === 'draft-attachment-present'
+      const delivery = outcome === 'ok' ? 'sent' : outcome === 'unknown' || outcome === 'stuck' ? 'unknown' : draftBlocked ? 'failed' : pausedDelivery || outcome === 'busy' ? 'pending' : outcome === 'cancelled' ? 'cancelled' : 'failed'
       this.deps.store.setFileDeliveryStatus(record.messageId, delivery)
-      if (record.taskContext && (outcome === 'busy' || outcome === 'no-composer')) {
+      if (record.taskContext && !draftBlocked && (outcome === 'busy' || outcome === 'no-composer')) {
         this.taskFileResult = structuredClone(record); this.scheduleTaskResults()
       } else if (this.taskFileResult?.messageId === record.messageId) this.clearTaskResults()
       this.taskEvent(record, { stage: delivery === 'sent' ? 'delivered' : delivery === 'pending' || delivery === 'failed' ? 'pending' : delivery === 'unknown' ? 'uncertain' : 'cancelled',
-        message: delivery === 'sent' ? '文件结果已交付原对话；文件内容及业务目标仍需模型核对。' : '文件结果尚未确认交付，沿用现有文件回传状态。' })
+        message: draftBlocked ? '输入框中残留附件草稿，未覆盖且已暂停自动重试；清理草稿后可手动重试回传。' : delivery === 'sent' ? '文件结果已交付原对话；文件内容及业务目标仍需模型核对。' : '文件结果尚未确认交付，沿用现有文件回传状态。' })
       if (delivery === 'sent') {
         try {
           this.deps.store.appendConversationMessage(record.conversationId, 'user', result.summary, `read-files:${record.messageId}`, Date.now(), result.images)
@@ -1149,7 +1151,15 @@ export class CommandRunner {
         this.fileResults.delete(record.messageId)
         try { await result.cleanup() } catch (error) { console.warn('[files] staging cleanup:', (error as Error).message) }
       } else {
-        const reason = delivery === 'unknown' ? '提交结果待确认。请检查网页；为避免重复发送，不会自动重试。' : outcome === 'busy' ? '输入框或附件草稿已被占用，未覆盖。清理草稿后可重试回传。' : outcome === 'cancelled' ? '回传已取消。' : outcome === 'unsupported-file-type' ? `${platform.label} 的附件入口不接受本次文件类型，尚未上传。诊断日志位于 %TEMP%\\gpt-login-diag\\${platform.id}-file-send-*.log。` : `附件入口、上传状态或发送未确认。可重试回传；诊断日志位于 %TEMP%\\gpt-login-diag\\${platform.id}-file-send-*.log。`
+        const logHint = `诊断日志位于 %TEMP%\\gpt-login-diag\\${platform.id}-file-send-*.log。`
+        const reason = delivery === 'unknown' ? '提交结果待确认。请检查网页；为避免重复发送，不会自动重试。'
+          : draftBlocked ? `输入框中残留未清理的附件草稿（可能是上次上传失败留下的），未覆盖。请切到网页删除残留附件后重试回传；${logHint}`
+          : outcome === 'busy' ? '输入框或附件草稿已被占用，未覆盖。清理草稿后可重试回传。'
+          : outcome === 'cancelled' ? '回传已取消。'
+          : outcome === 'unsupported-file-type' ? `${platform.label} 的附件入口不接受本次文件类型，尚未上传。${logHint}`
+          : failureReason === 'upload-network-error' ? `${platform.label} 附件上传请求失败（连接中断或服务端报错），尚未发送。请检查网络或代理，并先确认网页未残留失败附件后再重试回传；${logHint}`
+          : failureReason === 'local-upload-entry-blocked' ? `${platform.label} 的本地上传入口不可用或被页面状态拦截，尚未上传。请检查网页状态后重试回传；${logHint}`
+          : `附件入口、上传状态或发送未确认。可重试回传；${logHint}`
         this.appendLine({ kind: 'error', text: outcome === 'attachment-approval-required'
           ? 'AI Studio 有附件使用确认或 Google Drive 授权弹窗。请到原始视图处理并检查上传草稿。' : reason })
       }

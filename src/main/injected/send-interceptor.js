@@ -8413,9 +8413,19 @@
       if (fileSend?.token === token && !fileSend.submitted && composerMatches(composer, '')) {
         if (fileSend.edited) return 'busy'
         if (typeof focusCancelDialogBusy === 'function' && focusCancelDialogBusy()) return 'busy'
-        state.programmatic = true
         const snapshot = attachmentSnapshot()
-        if (fileSend.files.length && !snapshot.images && !snapshot.inputFiles && !snapshot.uploading && attachmentNameEvidence(snapshot.nameSources, fileSend.files, snapshot.cardTexts).every((name) => name.method === 'missing')) fileSend.selected = false
+        const namesMissing = !fileSend.files.length ||
+          attachmentNameEvidence(snapshot.nameSources, fileSend.files, snapshot.cardTexts).every((name) => name.method === 'missing')
+        const hasDraft = draftAttachmentEvidence(snapshot)
+        if (!fileSend.selected) {
+          if (hasDraft || findStopButton()) return 'busy'
+        } else if (hasDraft && !snapshot.images && !snapshot.inputFiles && !snapshot.uploading && namesMissing) {
+          return 'busy'
+        }
+        if (fileSend.files.length && !hasDraft && !snapshot.images && !snapshot.inputFiles && !snapshot.uploading && namesMissing) {
+          fileSend.selected = false
+        }
+        state.programmatic = true
         if (!fileSend.selected) { fileSend.chooserControls = new WeakSet(); fileSend.chooserSteps = {}; fileSend.lastChooserClick = null }
         return fileSend.selected ? 'resume' : 'ok'
       }
@@ -8496,9 +8506,10 @@
       return true
     },
     openFileChooser(token) {
-      const active = () => fileSend?.token === token && !fileSend.selected && !fileSend.submitted && !fileSend.edited &&
-        state.programmatic && composerMatches(getComposer(), '') && !findStopButton() && !draftAttachmentEvidence()
-      if (!PAGE.fileLocalUploadSelector || !active()) return false
+      if (!PAGE.fileLocalUploadSelector) return false
+      if (fileSend?.token !== token || fileSend.selected || fileSend.submitted || fileSend.edited ||
+        !state.programmatic || !composerMatches(getComposer(), '') || findStopButton()) return false
+      if (draftAttachmentEvidence()) return 'busy'
       const visibleControl = (node) => node && node.getClientRects().length > 0 &&
         !node.closest?.('[aria-hidden="true"]') && !controlDisabled(node)
       const unused = (node) => visibleControl(node) && !fileSend.chooserControls.has(node)
@@ -8564,9 +8575,10 @@
       fileSend.lastChooserClick = null
       return true
     },
-    fileChooserDiagnostics() {
+    fileChooserDiagnostics(token) {
       const root = attachmentRoot()
       const composer = getComposer()
+      const snapshot = attachmentSnapshot()
       const visibleControl = (node) => node.getClientRects().length > 0 && !node.closest?.('[aria-hidden="true"]') && !controlDisabled(node)
       const menus = [...document.querySelectorAll('[role="menu"]')].filter(visibleControl)
       const native = PAGE.fileLocalUploadSelector ? [...document.querySelectorAll(PAGE.fileLocalUploadSelector)].filter(visibleControl) : []
@@ -8680,6 +8692,11 @@
           ? { width: Math.round(window.innerWidth), height: Math.round(window.innerHeight) } : null,
         composerFound: !!composer, composerEmpty: composer ? composerMatches(composer, '') : null, stopFound: !!findStopButton(),
         chooserSteps: { menu: !!fileSend?.chooserSteps.menu, caption: !!fileSend?.chooserSteps.caption, native: !!fileSend?.chooserSteps.native },
+        draftCardCount: snapshot.cards, draftImageCount: snapshot.images, draftInputFileCount: snapshot.inputFiles,
+        draftUploading: snapshot.uploading, draftError: snapshot.error, draftEvidence: draftAttachmentEvidence(snapshot),
+        programmatic: !!state.programmatic, hasFileSend: !!fileSend,
+        ...(typeof token === 'string' && token ? { fileSendMatches: fileSend?.token === token } : {}),
+        fileSendSelected: !!fileSend?.selected, fileSendEdited: !!fileSend?.edited, fileSendSubmitted: !!fileSend?.submitted,
         menuButtons, chooserMenus, chooserFileInputs
       }
     },
