@@ -64,7 +64,7 @@ import type { CapturedFocusFile } from './focus-file-preview'
 import type { FocusUiRequest } from '../shared/focus-smart-ui'
 import type { GeminiUsageResult } from '../shared/gemini-usage'
 import type { FocusCancelDialogChoice, FocusComposerModeRequest, FocusModelSettingsRequest, FocusModelSettingsResult, FocusStopOutcome, GeminiComposerMode, GeminiPreferredModel } from '../shared/focus-chat'
-import { focusOwnerAccountId, geminiComposerModeKey, geminiPreferredModelKey, parseGeminiPreferredModel, validFocusCancelDialogChoice, validFocusModelSettingsRequest, validGeminiComposerMode } from '../shared/focus-chat'
+import { focusOwnerAccountId, geminiComposerModeKey, geminiPreferredModelKey, parseGeminiPreferredModel, validFocusCancelDialogChoice, validFocusModelLabel, validFocusModelSettingsRequest, validFocusModelValue, validGeminiComposerMode } from '../shared/focus-chat'
 import { focusPromptInjectionState, estimateFocusConversation, estimateContextText } from '../shared/focus-token-usage'
 import { validFocusToolSkills, focusSkillUnavailable, focusSkillMessage, focusSkillPrefix, supportsDotFocusSkill } from '../shared/focus-skills'
 import type { ContextUsageEntry } from '../shared/context-usage'
@@ -88,8 +88,12 @@ import {
   recentToolKind,
   canEditTerminalNotes,
   terminalNotesOwnerKey,
+  CHATGPT_ORIGIN,
   chatgptDotConversationIdFromPath,
-  createDotVirtualConversationId
+  createDotVirtualConversationId,
+  isDotVirtualConversationIdFor,
+  legacyDotVirtualBaseConversationId,
+  resolveDotConversationPath
 } from '../shared/types'
 import { CHAT_PLATFORMS, isEphemeralConversation } from '../shared/platforms'
 import { selectionQuestionConversation } from '../shared/deepseek-question'
@@ -411,6 +415,9 @@ export class SessionRuntime {
   private readonly compactions = new Map<string, ConversationCompaction>()
   private readonly accountWorkspaces = new Map<AccountPlatformId, { accountId: string; locations: Map<string, string> }>()
   private readonly observedGeminiModels = new Map<string, string | null>()
+  private readonly geminiBaselineModels = new Map<string, GeminiPreferredModel>()
+  private pendingGeminiHomeBaseline: { account: string | undefined; mode: GeminiComposerMode; value: string; label: string; at: number } | null = null
+  private lastObservedGeminiConversationId: string | null = null
   private readonly geminiAutoRestoreCooldown = new Map<string, { until: number; kind: 'ok' | 'fail' }>()
   private switchingAccountPlatform: AccountPlatformId | null = null
 
@@ -1683,6 +1690,10 @@ export class SessionRuntime {
       onComputerDocumentChanged: () => {
         if (!isCurrent()) return
         pageReady = false
+        if (platform.id === 'gemini') {
+          this.clearGeminiHomeBaseline()
+          if (!this.focusSending) this.pendingGeminiHomeBaseline = null
+        }
         this.interruptTaskControl(platform.id)
       },
       onGeminiComposerMode: (mode, path) => {
@@ -1933,9 +1944,18 @@ export class SessionRuntime {
   private accountEmbedEntry(platformId: AccountPlatformId, accountId: string): PlatformEmbed {
     const platform = platformForAccount(platformId, accountId)
     const location = platformConversationLocation(platformId, this.accountLocations(platformId).get(accountId) ?? '')
-    return { platform, embed: null, title: location?.conversationId ? this.options.store.conversationTitle(location.conversationId) : '',
-      restoringConversationId: this.options.portable ? location?.conversationId ?? undefined : undefined,
-      ...(location ?? { url: platform.homeUrl, conversationId: null }) }
+    const accountScope = accountId === DEFAULT_PLATFORM_ACCOUNT_ID ? undefined : accountId
+    const conversationId = platformId === 'chatgpt' && location?.conversationId?.startsWith('dot:')
+      ? this.resolveDotConversationId(location.conversationId, accountScope)
+      : (location?.conversationId ?? null)
+    return {
+      platform,
+      embed: null,
+      title: conversationId ? this.options.store.conversationTitle(conversationId) : '',
+      restoringConversationId: this.options.portable ? conversationId ?? undefined : undefined,
+      url: location?.url ?? platform.homeUrl,
+      conversationId
+    }
   }
 
   private hasActiveRuntimeWork(): boolean {
@@ -2218,7 +2238,10 @@ export class SessionRuntime {
         this.send(IpcChannels.embedState, this.getEmbedState())
         return true
       }
-      this.navigateEmbed(this.activePlatform.conversationUrl(target.conversationId))
+      const targetUrl = target.platformId === 'chatgpt' && target.conversationId.startsWith('dot:')
+        ? this.dotConversationUrl(target.conversationId)
+        : this.activePlatform.conversationUrl(target.conversationId)
+      this.navigateEmbed(targetUrl)
     }
     return true
   }
@@ -2489,9 +2512,25 @@ export class SessionRuntime {
   }
 
   private resolveDotConversationId(baseId: string, accountScope = this.accountScope('chatgpt')): string {
-    const saved = this.options.store.getSetting(this.dotActiveConversationKey(baseId, accountScope))
-    if (!saved || !saved.startsWith(`${baseId}:w`)) return baseId
-    return createDotVirtualConversationId(baseId, saved.slice(baseId.length + 2)) === saved ? saved : baseId
+    const saved = this.options.store.getSetting?.(this.dotActiveConversationKey(baseId, accountScope))
+    return saved && isDotVirtualConversationIdFor(saved, baseId) ? saved : baseId
+  }
+
+  private dotConversationUrl(conversationId: string): string {
+    const legacyBase = legacyDotVirtualBaseConversationId(conversationId)
+    if (legacyBase) {
+      const accountScope = this.accountScope('chatgpt')
+      if (this.options.store.getSetting?.(this.dotActiveConversationKey(legacyBase, accountScope)) === conversationId) {
+        const path = resolveDotConversationPath(conversationId, { baseId: legacyBase })
+        if (path) return CHATGPT_ORIGIN + path
+      }
+      const savedUrl = this.options.store.list?.().find(item => item.id === conversationId)?.url
+      if (savedUrl) {
+        const path = resolveDotConversationPath(conversationId, { url: savedUrl })
+        if (path) return CHATGPT_ORIGIN + path
+      }
+    }
+    return this.activePlatform.conversationUrl(conversationId)
   }
 
   private async startDotSoftwareNewChat(entry: PlatformEmbed): Promise<EmbedActionResult> {
@@ -2506,22 +2545,24 @@ export class SessionRuntime {
     const baseId = baseIdOf()
     if (!baseId) return 'unavailable'
     const accountScope = this.accountScope('chatgpt')
-    const busy = (): boolean => {
-      const owner = { sessionId: this.id, platformId: 'chatgpt', conversationId: entry.conversationId, accountId: accountScope }
-      return this.taskRunning() || this.focusSending || Boolean(this.focusRevision) ||
-        this.runner.hasInFlightWork() || Boolean(this.aiOutboundQueue.stateFor(owner).pending) ||
-        Boolean(embed.getInterceptorStatus().pendingQuestion)
-    }
-    if (busy()) return 'busy'
-    await embed.endTask()
-    if (this.disposed || this.activeEmbed() !== entry || entry.embed !== embed || !embed.isDotPage()) return 'unavailable'
-    if (baseIdOf() !== baseId) return 'unavailable'
+    const conversationId = entry.conversationId
+    const owner = { sessionId: this.id, platformId: 'chatgpt', conversationId, accountId: accountScope }
+    const busy = (): boolean => this.taskRunning() || Boolean(this.stoppingTask || this.focusRevision) ||
+      this.focusSending || this.runner.hasInFlightWork() || Boolean(this.aiOutboundQueue.stateFor(owner).pending) ||
+      Boolean(embed.getInterceptorStatus().pendingQuestion)
     if (busy()) return 'busy'
     let nextId = createDotVirtualConversationId(baseId, randomBytes(6).toString('hex'))
-    while (!nextId || nextId === entry.conversationId) {
+    if (!nextId) return 'unavailable'
+    if (nextId === conversationId) {
       nextId = createDotVirtualConversationId(baseId, randomBytes(6).toString('hex'))
+      if (!nextId || nextId === conversationId) return 'unavailable'
     }
+    await embed.endTask()
+    if (this.disposed || this.activeEmbed() !== entry || entry.embed !== embed || !embed.isDotPage()) return 'unavailable'
+    if (baseIdOf() !== baseId || this.accountScope('chatgpt') !== accountScope || entry.conversationId !== conversationId) return 'unavailable'
+    if (busy()) return 'busy'
     this.options.store.setSetting(this.dotActiveConversationKey(baseId, accountScope), nextId)
+    this.pendingCompaction = null
     this.pendingConversationMessages.delete('chatgpt')
     this.pendingContextUsage.delete('chatgpt')
     this.lastSubmissions.delete('chatgpt')
@@ -2538,11 +2579,11 @@ export class SessionRuntime {
   async startFocusNewChat(): Promise<EmbedActionResult> {
     if (this.disposed) return 'unavailable'
     if (this.taskRunning()) return 'busy'
-    this.pendingCompaction = null
     const entry = this.activeEmbed()
     if (entry.platform.id === 'chatgpt' && entry.embed?.isDotPage()) {
       return await this.startDotSoftwareNewChat(entry)
     }
+    this.pendingCompaction = null
     return (await this.embed.startNewChat()) ? 'ok' : 'unavailable'
   }
 
@@ -3167,7 +3208,15 @@ export class SessionRuntime {
       page.modelSettingsReady && this.active && !!this.window && !this.window.isDestroyed() && this.window.isFocused()
     const focusTurns = this.focusChat.turns(owner.platformId, owner.conversationId)
     if (owner.platformId === 'gemini' && page?.modelSettings) {
-      this.recordObservedGeminiModel(owner, page.modelSettings.model, composerMode, true)
+      if (owner.conversationId && (page.waiting || page.generating === 'active')) {
+        this.bindPendingGeminiHomeBaseline(owner.conversationId)
+      }
+      const geminiModel = page.modelSettings.model
+      this.recordObservedGeminiModel(owner, geminiModel, composerMode, true)
+      if (geminiModel && composerMode) {
+        const label = page.modelSettings.models.find(item => item.value === geminiModel)?.label
+        this.recordGeminiBaseline(composerMode, owner.conversationId, geminiModel, label)
+      }
       if (page.modelSettings.model !== null && page.ready && !page.waiting && page.generating === 'idle' &&
         page.modelSettingsReady === true && !page.cancelDialog && composerMode) {
         const restored = await this.tryRestoreGeminiPreferredModel(embed, owner, undefined, () => this.ownsFocus(owner), {
@@ -3720,9 +3769,13 @@ export class SessionRuntime {
     return this.queueSend<FileSendOutcome>({
       kind: 'tool-result', owner, sourceId: token, text: result.text,
       attachments: result.attachments.map(file => ({ name: file.fileName, size: file.sizeBytes })),
-      execute: (queueSignal, item) => {
+      execute: async (queueSignal, item) => {
         const embed = this.embeds.get(item.owner.platformId)?.embed
-        if (!embed || queueSignal.aborted || !current()) return Promise.resolve('cancelled')
+        if (!embed || queueSignal.aborted || !current()) return 'cancelled'
+        if (item.owner.platformId === 'gemini') {
+          await this.tryRestoreGeminiPreferredModel(embed, item.owner, queueSignal, current, { trigger: 'result' })
+          if (queueSignal.aborted || !current()) return 'cancelled'
+        }
         return embed.sendFileResult(result, token, current, queueSignal, messageId, undefined, onFailureReason)
       },
       describeFailure: () => '文件结果可能已经提交，请先核对原始对话，再决定是否跳过队首消息。',
@@ -3859,6 +3912,9 @@ export class SessionRuntime {
             ? await embed.sendFocusFiles(text, staged.attachments, 'focus:' + item.id, uploadCurrent, controller.signal,
               files.filter(file => file.mimeType.startsWith('image/')).map(file => ({ ...file, width: null, height: null })), skills)
             : await embed.sendFocusUser(text, skills, review && review.phase !== 'rules' ? review.token : undefined)
+          if (item.owner.platformId === 'gemini' && item.owner.conversationId === null && !['ok', 'unknown', 'stuck'].includes(outcome)) {
+            this.pendingGeminiHomeBaseline = null
+          }
           if (review && review.phase !== 'rules') this.conversationReview.sendFinished(review, outcome)
           if (skills.length && ['ok', 'unknown', 'stuck'].includes(outcome)) {
             const conversationId = item.owner.conversationId ?? embed.getState().conversationId
@@ -3940,11 +3996,48 @@ export class SessionRuntime {
     } catch { /* A persistence error must not break a confirmed live model switch. */ }
   }
 
+  private geminiBaselineKey(mode: GeminiComposerMode, conversationId: string | null): string {
+    return JSON.stringify([this.accountScope('gemini') ?? null, mode, conversationId ?? null])
+  }
+
+  private recordGeminiBaseline(mode: GeminiComposerMode, conversationId: string | null, value: string, label?: string): void {
+    if (!validFocusModelValue(value)) return
+    const key = this.geminiBaselineKey(mode, conversationId)
+    if (this.geminiBaselineModels.has(key)) return
+    if (this.geminiBaselineModels.size >= 100) this.geminiBaselineModels.clear()
+    const cleanLabel = label && validFocusModelLabel(label) ? label : value
+    this.geminiBaselineModels.set(key, { value, label: cleanLabel, updatedAt: Date.now() })
+  }
+
+  private clearGeminiHomeBaseline(): void {
+    const account = this.accountScope('gemini') ?? null
+    for (const mode of ['chat', 'task'] as const) {
+      this.geminiBaselineModels.delete(JSON.stringify([account, mode, null]))
+    }
+  }
+
+  private bindPendingGeminiHomeBaseline(conversationId: string): void {
+    const pending = this.pendingGeminiHomeBaseline
+    if (!pending) return
+    this.pendingGeminiHomeBaseline = null
+    if (pending.account === this.accountScope('gemini') && Date.now() - pending.at < 60_000) {
+      this.recordGeminiBaseline(pending.mode, conversationId, pending.value, pending.label)
+    }
+  }
+
+  private resolveGeminiTargetModel(mode: GeminiComposerMode, conversationId: string | null): GeminiPreferredModel | null {
+    return this.readGeminiPreferredModel(mode) ?? this.geminiBaselineModels.get(this.geminiBaselineKey(mode, conversationId)) ?? null
+  }
+
   private observedGeminiModelKey(conversationId: string | null): string {
     return JSON.stringify([this.accountScope('gemini') ?? null, conversationId ?? null])
   }
 
   private recordObservedGeminiModel(owner: FocusOwner, model: string | null, mode: GeminiComposerMode | undefined, logChange: boolean): void {
+    if (owner.conversationId === null && this.lastObservedGeminiConversationId !== null) {
+      this.clearGeminiHomeBaseline()
+    }
+    this.lastObservedGeminiConversationId = owner.conversationId
     const key = this.observedGeminiModelKey(owner.conversationId)
     const hadPrevious = this.observedGeminiModels.has(key)
     const previous = this.observedGeminiModels.get(key) ?? null
@@ -3973,14 +4066,24 @@ export class SessionRuntime {
     if (!page || !this.active || this.embed !== embed || !this.ownsFocus(owner) || this.focusSending || !current() || signal?.aborted) return null
     const mode = options.composerMode ?? this.resolveGeminiComposerMode(embed, owner.conversationId, page.composerMode)
     if (!mode) return null
-    const preferred = this.readGeminiPreferredModel(mode)
-    if (!preferred) return null
+    if (owner.conversationId && (page.waiting || page.generating === 'active')) {
+      this.bindPendingGeminiHomeBaseline(owner.conversationId)
+    }
     const currentModel = page.modelSettings?.model ?? null
-    if (page.modelSettings) this.recordObservedGeminiModel(owner, currentModel, mode, true)
+    if (page.modelSettings) {
+      this.recordObservedGeminiModel(owner, currentModel, mode, true)
+      if (currentModel) {
+        const label = page.modelSettings.models.find(item => item.value === currentModel)?.label
+        this.recordGeminiBaseline(mode, owner.conversationId, currentModel, label)
+      }
+    }
+    const preferred = this.resolveGeminiTargetModel(mode, owner.conversationId)
+    if (!preferred) return null
     if (currentModel === preferred.value) return null
     if (options.trigger === 'passive' && currentModel === null) return null
-    if (page.generating === 'active' || page.waiting || page.cancelDialog || this.stoppingTask || this.focusRevision ||
-      this.runner.hasInFlightWork() || embed.getInterceptorStatus().pendingQuestion) return null
+    const toolResultWait = options.trigger === 'result' && page.waiting && page.replyActionDetected === true
+    if (page.generating === 'active' || (page.waiting && !toolResultWait) || page.cancelDialog || this.stoppingTask || this.focusRevision ||
+      (options.trigger !== 'result' && this.runner.hasInFlightWork()) || embed.getInterceptorStatus().pendingQuestion) return null
     const cooldownKey = this.geminiRestoreCooldownKey(mode, owner.conversationId, preferred.value)
     const cooldown = this.geminiAutoRestoreCooldown.get(cooldownKey)
     const now = Date.now()
@@ -3996,7 +4099,8 @@ export class SessionRuntime {
         return result.settings
       }
       if (result.outcome !== 'cancelled') {
-        this.geminiAutoRestoreCooldown.set(cooldownKey, { until: Date.now() + 30_000, kind: 'fail' })
+        const waitMs = result.outcome === 'busy' ? 2_000 : 30_000
+        this.geminiAutoRestoreCooldown.set(cooldownKey, { until: Date.now() + waitMs, kind: 'fail' })
       }
       return null
     } finally {
@@ -4012,11 +4116,25 @@ export class SessionRuntime {
     if (signal.aborted || !this.ownsFocus(owner)) return { ok: false, outcome: 'cancelled' }
     const mode = this.resolveGeminiComposerMode(embed, owner.conversationId, page?.composerMode)
     if (!mode) return { ok: true }
-    const preferred = this.readGeminiPreferredModel(mode)
-    if (!preferred) return { ok: true }
     const currentModel = page?.modelSettings?.model ?? null
-    if (page?.modelSettings) this.recordObservedGeminiModel(owner, currentModel, mode, true)
-    if (currentModel === preferred.value) return { ok: true }
+    if (page?.modelSettings) {
+      this.recordObservedGeminiModel(owner, currentModel, mode, true)
+      if (currentModel) {
+        const label = page.modelSettings.models.find(item => item.value === currentModel)?.label
+        this.recordGeminiBaseline(mode, owner.conversationId, currentModel, label)
+      }
+    }
+    const preferred = this.resolveGeminiTargetModel(mode, owner.conversationId)
+    const rememberHomeBaseline = (model: GeminiPreferredModel | null): void => {
+      if (owner.conversationId === null && model && !this.readGeminiPreferredModel(mode)) {
+        this.pendingGeminiHomeBaseline = { account: this.accountScope('gemini'), mode, value: model.value, label: model.label, at: Date.now() }
+      }
+    }
+    if (!preferred) return { ok: true }
+    if (currentModel === preferred.value) {
+      rememberHomeBaseline(preferred)
+      return { ok: true }
+    }
     // The caller holds `withFocusSending`, so check the interceptor's task state rather than `taskRunning()`.
     const status = embed.getInterceptorStatus()
     const taskBusy = status.taskStartedAt !== null && status.taskFinishedAt === null
@@ -4027,6 +4145,7 @@ export class SessionRuntime {
     const result = await this.runFocusModelSettings(embed, { ...owner, kind: 'model', value: preferred.value }, 'auto', { previousModel: currentModel, mode, trigger: 'send' })
     if (result.outcome === 'ok' && result.settings?.model === preferred.value) {
       this.geminiAutoRestoreCooldown.set(this.geminiRestoreCooldownKey(mode, owner.conversationId, preferred.value), { until: Date.now() + 15_000, kind: 'ok' })
+      rememberHomeBaseline(preferred)
       return { ok: true }
     }
     if (result.outcome === 'cancelled') return { ok: false, outcome: 'cancelled' }
@@ -4038,6 +4157,7 @@ export class SessionRuntime {
     source: 'user' | 'auto', context?: { previousModel?: string | null; mode?: GeminiComposerMode; trigger?: 'send' | 'result' | 'passive' }): Promise<FocusModelSettingsResult> {
     const current = (): boolean => this.active && this.embed === embed && this.ownsFocus(request)
     const isGemini = request.platformId === 'gemini'
+    const allowToolWait = context?.trigger === 'result'
     const previousModel = isGemini
       ? (context?.previousModel !== undefined ? context.previousModel : this.observedGeminiModels.get(this.observedGeminiModelKey(request.conversationId)) ?? null)
       : undefined
@@ -4051,7 +4171,9 @@ export class SessionRuntime {
         previousModel, ...(targetModel !== undefined ? { targetModel } : {}), ...(mode ? { geminiModelMode: mode } : {})
       } : {})
     })
-    const result = await embed.updateFocusModelSettings(request, randomUUID(), () => current() && !this.stoppingTask && !this.runner.hasInFlightWork())
+    const result = await embed.updateFocusModelSettings(request, randomUUID(),
+      () => current() && !this.stoppingTask && (allowToolWait || !this.runner.hasInFlightWork()),
+      allowToolWait ? { allowToolWait: true } : undefined)
     const resolved: FocusModelSettingsResult = current() ? result : { outcome: 'cancelled', settings: null }
     if (isGemini && resolved.outcome === 'ok' && request.kind === 'model' && request.value && resolved.settings?.model === request.value) {
       if (!mode && source === 'user') {
@@ -4105,6 +4227,13 @@ export class SessionRuntime {
       })
       const result = await embed.updateFocusModelSettings(request, randomUUID(), () => current() && !this.stoppingTask && !this.runner.hasInFlightWork())
       const resolved: FocusModelSettingsResult = current() ? result : { outcome: 'cancelled', settings: null }
+      if (request.platformId === 'gemini' && resolved.outcome === 'ok' && resolved.settings?.model) {
+        const mode = this.resolveGeminiComposerMode(embed, request.conversationId)
+        if (mode) {
+          const label = resolved.settings.models.find(option => option.value === resolved.settings!.model)?.label
+          this.recordGeminiBaseline(mode, request.conversationId, resolved.settings.model, label)
+        }
+      }
       writeFocusDiagnostic(request, {
         event: 'model-setting-outcome', setting: request.kind, outcome: resolved.outcome, reason: resolved.reason,
         ...(resolved.settings ? {
@@ -5512,6 +5641,7 @@ export class SessionRuntime {
   }
 
   private flushPendingConversationMessages(platformId: string, conversationId: string): void {
+    if (platformId === 'gemini') this.bindPendingGeminiHomeBaseline(conversationId)
     const pending = this.pendingConversationMessages.get(platformId)
     if (!pending || pending.length === 0) return
     for (const message of pending) {

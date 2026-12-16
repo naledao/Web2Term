@@ -485,9 +485,62 @@ interface MessageAttachmentRow {
  * The command protocol is deliberately narrow: a JSON object with a string `command` field.
  * DeepSeek's native DSML tool-call markup (`<｜DSML｜invoke name="…">`) is the same request.
  */
+const PROJECT_RULES_TYPES = new Set(['rules_list', 'rules_read', 'rules_save'])
+
+/**
+ * True only when `text` starts with a JSON object that is either completely consumed
+ * (with only whitespace trailing) or genuinely truncated mid-stream.
+ */
+function isStandaloneJsonObjectPrefix(text: string): boolean {
+  let depth = 0
+  let inString = false
+  let escaped = false
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    if (inString) {
+      if (escaped) escaped = false
+      else if (ch === '\\') escaped = true
+      else if (ch === '"') inString = false
+      continue
+    }
+    if (ch === '"') { inString = true; continue }
+    if (ch === '{') depth++
+    else if (ch === '}') {
+      depth--
+      if (depth === 0) return text.slice(i + 1).trim() === ''
+    }
+  }
+  return depth > 0
+}
+
+function isStandaloneProjectRulesReply(content: string): boolean {
+  let body = String(content || '').trim().replace(/^JSON[ \t]*(?:\r?\n)+/i, '')
+  const opening = /^(`{3,}|~{3,})(?:json)?(?:[ \t]*\r?\n|[ \t]+(?=\{))/i.exec(body)
+  if (opening) {
+    body = body.slice(opening[0].length)
+    const closing = opening[0].endsWith('\n')
+      ? new RegExp('(?:^|\\r?\\n)' + opening[1] + '[ \\t]*(?:\\r?\\n|$)').exec(body)
+      : new RegExp(opening[1] + '[ \\t]*$').exec(body)
+    if (closing) {
+      if (body.slice(closing.index + closing[0].length).trim()) return false
+      body = body.slice(0, closing.index)
+    }
+  }
+  body = body.trim()
+  if (!body.startsWith('{')) return false
+  try {
+    const parsed = JSON.parse(body) as { type?: unknown } | null
+    return Boolean(parsed && typeof parsed === 'object' && !Array.isArray(parsed) &&
+      typeof parsed.type === 'string' && PROJECT_RULES_TYPES.has(parsed.type))
+  } catch {
+    if (!isStandaloneJsonObjectPrefix(body)) return false
+    if (/^\{\s*"type"\s*:\s*"rules_(?:list|read|save)"(?:\s*[,}]|\s*$)/.test(body)) return true
+    return /"type"\s*:\s*"rules_(?:list|read|save)"/.test(body) && /"turn"\s*:\s*"W2T_RULES_[a-f0-9]{32}"/.test(body)
+  }
+}
+
 function isAssistantCommandReply(content: string): boolean {
-  if (/^\s*(?:```(?:json)?\s*)?\{/.test(content) && /"type"\s*:\s*"rules_(?:list|read|save)"/.test(content) &&
-      /"turn"\s*:\s*"W2T_RULES_[a-f0-9]{32}"/.test(content)) return true
+  if (isStandaloneProjectRulesReply(content)) return true
   return /\{\s*["']command["']\s*:\s*["']/s.test(String(content || '')) || /"type"\s*:\s*"(?:read_files|scheduled_task|send_email|read_tool_prompt|read_project_notes)"/.test(content) ||
     /<\s*[\s|｜]*DSML[\s|｜]*invoke\s+name\s*=/.test(content)
 }

@@ -68,7 +68,7 @@ test('the embedded Home command stays on the current ChatGPT surface', () => {
   const path = '../src/main/embed.ts'
   const ast = ts.createSourceFile(path, readFileSync(new URL(path, import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true)
   const embed = ast.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'ChatGptEmbed')
-  const methods = embed.members.filter(member => ['command', 'isDotPage'].includes(member.name?.getText(ast))).map(member => member.getText(ast))
+  const methods = embed.members.filter(member => ['command', 'isDotPage', 'platformHomeUrl'].includes(member.name?.getText(ast))).map(member => member.getText(ast))
   const script = ts.transpileModule(`({${methods.join(',')}})`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
   const api = new Script(script).runInNewContext({ CHATGPT_DOT_HOME: types.CHATGPT_DOT_HOME, isChatgptDotUrl: types.isChatgptDotUrl })
 
@@ -76,7 +76,7 @@ test('the embedded Home command stays on the current ChatGPT surface', () => {
     ['https://chatgpt.com/dots/home', types.CHATGPT_DOT_HOME], [`https://chatgpt.com/c/${id}`, CHATGPT_PLATFORM.homeUrl]]) {
     const navigations = []
     const contents = { getURL: () => current, loadURL: async url => { navigations.push(url) } }
-    assert.equal(api.command.call({ ...api, platform: CHATGPT_PLATFORM, liveContents: () => contents }, 'home'), true)
+    assert.equal(api.command.call({ ...api, handlers: {}, platform: CHATGPT_PLATFORM, liveContents: () => contents }, 'home'), true)
     assert.deepEqual(navigations, [home])
   }
 })

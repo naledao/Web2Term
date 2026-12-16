@@ -549,7 +549,9 @@ export const CHATGPT_DOT_THREAD = /^\/dots\/(?!home(?:\/|$))([^/\\?#\s]+)\/?$/.s
 
 const dotThreadPath = new RegExp(CHATGPT_DOT_THREAD)
 const dotSurfacePath = new RegExp(CHATGPT_DOT_SURFACE)
-const DOT_VIRTUAL_SUFFIX_RE = /:w([0-9a-f]{12})$/
+// A slash cannot appear in a saved Dot thread ID's opaque URL segment.
+const DOT_VIRTUAL_SUFFIX_RE = /\/w[0-9a-f]{12}$/
+const LEGACY_DOT_VIRTUAL_SUFFIX_RE = /:w[0-9a-f]{12}$/
 
 export function isChatgptDotUrl(url: string): boolean {
   try {
@@ -580,7 +582,42 @@ export function chatgptDotConversationPath(id: string): string | null {
 export function createDotVirtualConversationId(baseId: string, token: string): string | null {
   const pathname = chatgptDotConversationPath(baseId)
   if (!pathname || !/^[0-9a-f]{12}$/.test(token)) return null
-  return `${baseId.replace(DOT_VIRTUAL_SUFFIX_RE, '')}:w${token}`
+  return `${baseId.replace(DOT_VIRTUAL_SUFFIX_RE, '')}/w${token}`
+}
+
+/** Check whether `id` is a current (`/w…`) or legacy Windows (`:w…`) virtual ID derived from `baseId`. */
+export function isDotVirtualConversationIdFor(id: string, baseId: string): boolean {
+  const pathname = chatgptDotConversationPath(baseId)
+  if (!pathname || chatgptDotConversationIdFromPath(pathname) !== baseId) return false
+  if (DOT_VIRTUAL_SUFFIX_RE.test(id)) return id.replace(DOT_VIRTUAL_SUFFIX_RE, '') === baseId
+  if (LEGACY_DOT_VIRTUAL_SUFFIX_RE.test(id)) return id.replace(LEGACY_DOT_VIRTUAL_SUFFIX_RE, '') === baseId
+  return false
+}
+
+/** Return the candidate base ID for a legacy Windows `:w<12 hex>` virtual ID (requires caller context to disambiguate). */
+export function legacyDotVirtualBaseConversationId(id: string): string | null {
+  if (!id.startsWith('dot:') || !LEGACY_DOT_VIRTUAL_SUFFIX_RE.test(id)) return null
+  const base = id.replace(LEGACY_DOT_VIRTUAL_SUFFIX_RE, '')
+  return chatgptDotConversationPath(base) === `/dots/${base.slice(4)}` ? base : null
+}
+
+/**
+ * Resolve a Dot conversation ID to its `/dots/<segment>` path using caller context
+ * (original thread ID or original Dot URL) to disambiguate legacy `:w…` virtual IDs.
+ */
+export function resolveDotConversationPath(id: string, context?: { baseId?: string | null; url?: string | null }): string | null {
+  if (context?.baseId && (id === context.baseId || isDotVirtualConversationIdFor(id, context.baseId))) {
+    return chatgptDotConversationPath(context.baseId)
+  }
+  if (context?.url && isChatgptDotUrl(context.url)) {
+    try {
+      const urlBase = chatgptDotConversationIdFromPath(new URL(context.url).pathname)
+      if (urlBase && (id === urlBase || isDotVirtualConversationIdFor(id, urlBase))) {
+        return chatgptDotConversationPath(urlBase)
+      }
+    } catch { /* Fall back to stateless ID parsing below. */ }
+  }
+  return chatgptDotConversationPath(id)
 }
 
 /**

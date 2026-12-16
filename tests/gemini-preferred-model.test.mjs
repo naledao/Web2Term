@@ -89,12 +89,14 @@ test('page observer reports only trusted manual Gemini model switches after DOM 
     focusGeminiModelLabel: (node, selector) => node.querySelector(selector)?.textContent ?? '',
     focusComposerModesOf: () => [{ data: { id: 'task', active: true, disabled: false } }],
     focusGeminiComposerMode: modes => modes.find(m => m.active)?.id,
-    focusModelPickerParts: () => ({ trigger: { getAttribute: () => String(expanded) }, menu: expanded ? menu : null }),
+    focusModelPickerParts: () => ({ trigger: { getAttribute: () => String(expanded), querySelector: () => ({ textContent: currentModel === 'flash' ? '4 Hydrogen' : currentModel }) }, menu: expanded ? menu : null }),
     focusModelSettingsOf: () => ({ model: currentModel, effort: null, models: [], efforts: [] }),
     report: payload => reported.push(payload),
-    setTimeout: fn => { timers.push(fn); return timers.length }
+    setTimeout: fn => { timers.push(fn); return timers.length },
+    clearTimeout: () => {}
   })
   Object.defineProperty(context, 'focusModeChanging', { get: () => focusModeChanging, set: value => { focusModeChanging = value } })
+  context.focusGeminiModelName = extract('focusGeminiModelName', context)
   context.focusGeminiModelOption = extract('focusGeminiModelOption', context)
   const install = extract('installGeminiModelSelectionObserver', context)
   install()
@@ -142,6 +144,123 @@ test('page observer reports only trusted manual Gemini model switches after DOM 
   }])
 })
 
+test('page observer captures manual Gemini selection via pointerdown/click even when menu detaches or models cache is empty', () => {
+  const rules = GEMINI_PAGE.focus.modelSettings
+  const handlers = new Map()
+  let currentModel = 'hydrogen'
+  let triggerLabel = '4 Hydrogen'
+  let menuContainsOption = true
+  let optionVisible = true
+  let timers = []
+  let now = 1000
+  const reported = []
+
+  const rect = { left: 10, right: 110, top: 20, bottom: 60 }
+  const option = {
+    getAttribute: attr => ({ 'data-test-id': 'bard-mode-option-neon', 'aria-checked': 'false' })[attr] ?? null,
+    closest: () => null,
+    querySelectorAll: () => [],
+    querySelector: sel => sel === rules.modelLabelSelector ? { textContent: '4 Neon' } : null,
+    getBoundingClientRect: () => rect
+  }
+  const menu = { contains: node => menuContainsOption && node === option }
+  const makeTarget = node => ({ closest: sel => sel === rules.modelSelector ? node : null })
+
+  const context = createContext({
+    PAGE: { focus: { modelSettings: rules } },
+    Date: { now: () => now },
+    document: {
+      addEventListener: (event, fn, capture) => {
+        if (capture) handlers.set(event, fn)
+      }
+    },
+    location: { pathname: '/app/0123456789abcdef' },
+    computerPageEpoch: 'epoch-2',
+    pendingGeminiModelPick: null,
+    geminiModelPickSerial: 0,
+    focusModeChanging: null,
+    isVisibleElement: node => (node === option ? optionVisible : true),
+    controlDisabled: () => false,
+    collapse: value => String(value ?? '').replace(/\s+/g, ' ').trim(),
+    focusGeminiModelLabel: (node, selector) => node.querySelector(selector)?.textContent ?? '',
+    focusComposerModesOf: () => [{ data: { id: 'task', active: true, disabled: false } }],
+    focusGeminiComposerMode: modes => modes.find(m => m.active)?.id,
+    focusModelPickerParts: () => ({
+      trigger: {
+        getAttribute: () => String(menuContainsOption),
+        querySelector: sel => sel === rules.triggerLabelSelector ? { textContent: triggerLabel } : null
+      },
+      menu: menuContainsOption ? menu : null
+    }),
+    // models: [] simulates closed menu where cached model list has not yet populated.
+    focusModelSettingsOf: () => ({ model: currentModel, effort: null, models: [], efforts: [] }),
+    report: payload => reported.push(payload),
+    setTimeout: fn => { timers.push(fn); return timers.length },
+    clearTimeout: () => {}
+  })
+  context.focusGeminiModelName = extract('focusGeminiModelName', context)
+  context.focusGeminiModelOption = extract('focusGeminiModelOption', context)
+  extract('installGeminiModelSelectionObserver', context)()
+
+  // 1. pointerdown arms selection, then Angular detaches/hides the option before click arrives.
+  handlers.get('pointerdown')({ isTrusted: true, button: 0, clientX: 50, clientY: 40, target: makeTarget(option) })
+  menuContainsOption = false
+  optionVisible = false
+  handlers.get('click')({ isTrusted: true, detail: 1, target: makeTarget(option) })
+  assert.equal(reported.length, 0)
+  triggerLabel = '4 Neon'
+  currentModel = 'neon'
+  for (let i = 0; i < 4 && timers.length > 0; i += 1) timers.shift()()
+  assert.deepEqual(plain(reported), [{
+    event: 'gemini-model-selected',
+    geminiModelValue: 'neon',
+    geminiModelLabel: '4 Neon',
+    geminiComposerMode: 'task',
+    pagePath: '/app/0123456789abcdef',
+    computerPageEpoch: 'epoch-2'
+  }])
+
+  // 2. Dragging outside the option rect before pointerup cancels armedPress and produces no selection.
+  menuContainsOption = true
+  optionVisible = true
+  triggerLabel = '4 Neon'
+  currentModel = 'neon'
+  timers = []
+  handlers.get('pointerdown')({ isTrusted: true, button: 0, clientX: 50, clientY: 40, target: makeTarget(option) })
+  handlers.get('pointerup')({ isTrusted: true, button: 0, clientX: 500, clientY: 500, target: makeTarget(option) })
+  for (const fn of timers.splice(0)) fn()
+  assert.equal(reported.length, 1)
+
+  // 3. Swallowed click after valid pointerup inside rect confirms via fallback timer.
+  now += 200
+  triggerLabel = '4 Hydrogen'
+  currentModel = 'hydrogen'
+  const neonOption = {
+    ...option,
+    getAttribute: attr => ({ 'data-test-id': 'bard-mode-option-neon', 'aria-checked': 'false' })[attr] ?? null,
+    querySelector: sel => sel === rules.modelLabelSelector ? { textContent: '4 Neon' } : null
+  }
+  const neonMenu = { contains: node => menuContainsOption && node === neonOption }
+  context.focusModelPickerParts = () => ({
+    trigger: {
+      getAttribute: () => String(menuContainsOption),
+      querySelector: sel => sel === rules.triggerLabelSelector ? { textContent: triggerLabel } : null
+    },
+    menu: menuContainsOption ? neonMenu : null
+  })
+  const makeNeonTarget = { closest: sel => sel === rules.modelSelector ? neonOption : null }
+  handlers.get('pointerdown')({ isTrusted: true, button: 0, clientX: 50, clientY: 40, target: makeNeonTarget })
+  menuContainsOption = false
+  optionVisible = false
+  handlers.get('pointerup')({ isTrusted: true, button: 0, clientX: 55, clientY: 45, target: makeNeonTarget })
+  // Run the 40ms pointerup fallback timer, then confirm with trigger label fallback.
+  triggerLabel = '4 Neon'
+  currentModel = 'neon'
+  for (let i = 0; i < 6 && timers.length > 0; i += 1) timers.shift()()
+  assert.equal(reported.length, 2)
+  assert.equal(reported[1].geminiModelValue, 'neon')
+})
+
 function makeRuntime(initialSettings = {}) {
   const settings = new Map(Object.entries(initialSettings))
   const diagnostics = []
@@ -171,14 +290,19 @@ function makeRuntime(initialSettings = {}) {
     if (ok) snapshot = { ...snapshot, modelSettings: { ...snapshot.modelSettings, model: req.value } }
     return { outcome: ok ? 'ok' : 'unavailable', reason: ok ? 'selection-confirmed' : 'option-unavailable', settings: snapshot.modelSettings }
   }
+  let inFlightWork = false
+  let conversationId = '0123456789abcdef'
+  const modelCallOptions = []
+
   const embed = {
     liveGeminiComposerMode: () => liveMode,
     readFocusSnapshot: async () => snapshot,
     getInterceptorStatus: () => interceptorStatus,
-    getState: () => ({ conversationId: '0123456789abcdef' }),
-    updateFocusModelSettings: async req => {
+    getState: () => ({ conversationId }),
+    updateFocusModelSettings: async (req, token, owns, options) => {
       modelCalls.push(req)
-      return updateResult(req)
+      modelCallOptions.push(options ?? null)
+      return updateResult(req, token, owns, options)
     }
   }
   const context = createContext({
@@ -187,6 +311,8 @@ function makeRuntime(initialSettings = {}) {
     parseGeminiPreferredModel: shared.parseGeminiPreferredModel,
     validGeminiComposerMode: shared.validGeminiComposerMode,
     validFocusModelSettingsRequest: shared.validFocusModelSettingsRequest,
+    validFocusModelValue: shared.validFocusModelValue,
+    validFocusModelLabel: shared.validFocusModelLabel,
     writeFocusDiagnostic: (owner, payload) => diagnostics.push({ owner, payload }),
     randomUUID: () => 'tok-1'
   })
@@ -199,9 +325,12 @@ function makeRuntime(initialSettings = {}) {
     focusSending: false,
     observedGeminiModels: new Map(),
     geminiAutoRestoreCooldown: new Map(),
+    geminiBaselineModels: new Map(),
+    pendingGeminiHomeBaseline: null,
+    lastObservedGeminiConversationId: null,
     window: { isDestroyed: () => false, isFocused: () => focused },
     embed,
-    runner: { hasInFlightWork: () => false },
+    runner: { hasInFlightWork: () => inFlightWork },
     options: {
       store: {
         getSetting: key => settings.get(key) ?? null,
@@ -224,6 +353,11 @@ function makeRuntime(initialSettings = {}) {
     'saveGeminiPreferredModel',
     'observedGeminiModelKey',
     'recordObservedGeminiModel',
+    'geminiBaselineKey',
+    'recordGeminiBaseline',
+    'clearGeminiHomeBaseline',
+    'bindPendingGeminiHomeBaseline',
+    'resolveGeminiTargetModel',
     'geminiRestoreCooldownKey',
     'tryRestoreGeminiPreferredModel',
     'ensureGeminiPreferredModel',
@@ -233,8 +367,10 @@ function makeRuntime(initialSettings = {}) {
     runtime[name] = extract(name, context, true, runtimePath).bind(runtime)
   }
   return {
-    runtime, settings, diagnostics, modelCalls, embed,
+    runtime, settings, diagnostics, modelCalls, modelCallOptions, embed,
     setAccount: next => { accountId = next },
+    setConversationId: next => { conversationId = next },
+    setInFlightWork: next => { inFlightWork = next },
     setFocused: next => { focused = next },
     setLiveMode: next => { liveMode = next },
     setSnapshot: next => { snapshot = next },
@@ -265,6 +401,12 @@ test('manual switch records preference and send switches back only when needed',
   assert.equal(h.diagnostics.at(-1).payload.modelSource, 'user')
   assert.equal(h.diagnostics.at(-1).payload.previousModel, 'flash')
   assert.equal(h.diagnostics.at(-1).payload.resultModel, 'hydrogen')
+  const request = h.diagnostics.find(({ payload }) => payload.event === 'model-setting-request')?.payload
+  assert.equal(request?.model, 'hydrogen')
+  const { model, modelLabel, effort, modelCount, modelOptions } = h.diagnostics.at(-1).payload
+  assert.deepEqual(plain({ model, modelLabel, effort, modelCount, modelOptions }), {
+    model: 'hydrogen', modelLabel: '4 Hydrogen', effort: null, modelCount: 2, modelOptions: ['4 Hydrogen', '3 Flash']
+  })
   assert.equal(h.modelCalls.length, 1)
 
   // Matching model sends immediately without another click.
@@ -372,4 +514,87 @@ test('passive and result auto-restore switch back when idle and respect cooldown
   assert.equal(h.modelCalls.length, 3)
   assert.equal(await h.runtime.tryRestoreGeminiPreferredModel(h.embed, owner, new AbortController().signal, () => true, { trigger: 'result' }), null)
   assert.equal(h.modelCalls.length, 3)
+})
+
+test('result trigger restores during runner in-flight delivery when page reply action is detected and preserves baseline across new conversation creation', async () => {
+  const h = makeRuntime()
+  h.setAccount('acct-1')
+  const owner = { sessionId: 'sess-1', platformId: 'gemini', accountId: 'acct-1', conversationId: null }
+  const convOwner = { ...owner, conversationId: 'conv-new-1' }
+  const neonSnapshot = {
+    modelSettings: {
+      model: 'neon',
+      effort: null,
+      models: [
+        { value: 'hydrogen', label: '4 Hydrogen', selected: false, disabled: false },
+        { value: 'neon', label: '4 Neon', selected: true, disabled: false }
+      ],
+      efforts: []
+    },
+    composerMode: { id: 'task', label: 'Task', supported: true, modes: [] },
+    generating: 'idle',
+    waiting: false,
+    replyActionDetected: false
+  }
+  const driftedToolWait = {
+    modelSettings: {
+      model: 'hydrogen',
+      effort: null,
+      models: [
+        { value: 'hydrogen', label: '4 Hydrogen', selected: true, disabled: false },
+        { value: 'neon', label: '4 Neon', selected: false, disabled: false }
+      ],
+      efforts: []
+    },
+    composerMode: { id: 'task', label: 'Task', supported: true, modes: [] },
+    generating: 'idle',
+    waiting: true,
+    replyActionDetected: true
+  }
+
+  // Starting on /app (conversationId: null) without persistent saved preference still captures 4 Neon as baseline.
+  h.setConversationId(null)
+  h.setSnapshot(neonSnapshot)
+  h.runtime.focusSending = true
+  await h.runtime.ensureGeminiPreferredModel(h.embed, owner, new AbortController().signal, () => true)
+  h.runtime.focusSending = false
+  assert.equal(h.modelCalls.length, 0)
+
+  // New conversation receives a conversationId; pending home baseline binds to it and protects against drift to 4 Hydrogen.
+  h.setConversationId('conv-new-1')
+  h.runtime.bindPendingGeminiHomeBaseline('conv-new-1')
+  h.setInFlightWork(true)
+
+  // Still awaiting reply without replyActionDetected -> skips result restore.
+  const waitingNoReply = { ...driftedToolWait, replyActionDetected: false }
+  h.setSnapshot(waitingNoReply)
+  assert.equal(
+    await h.runtime.tryRestoreGeminiPreferredModel(h.embed, convOwner, new AbortController().signal, () => true, { trigger: 'result' }),
+    null
+  )
+  assert.equal(h.modelCalls.length, 0)
+
+  // Once replyActionDetected is true (turn finished, tool execution running in-flight), result trigger restores to 4 Neon with allowToolWait: true.
+  h.setSnapshot(driftedToolWait)
+  h.setUpdateResult(() => ({ outcome: 'ok', reason: null, settings: neonSnapshot.modelSettings }))
+  const restored = await h.runtime.tryRestoreGeminiPreferredModel(
+    h.embed,
+    convOwner,
+    new AbortController().signal,
+    () => true,
+    { trigger: 'result' }
+  )
+  assert.equal(restored?.model, 'neon')
+  assert.equal(h.modelCalls.length, 1)
+  assert.equal(h.modelCalls[0].value, 'neon')
+  assert.equal(h.modelCallOptions[0]?.allowToolWait, true)
+
+  // A 'busy' outcome during result restore uses a 2s cooldown instead of 30s.
+  h.setSnapshot(driftedToolWait)
+  h.setUpdateResult(() => ({ outcome: 'busy', reason: 'generating', settings: null }))
+  h.runtime.geminiAutoRestoreCooldown.clear()
+  await h.runtime.tryRestoreGeminiPreferredModel(h.embed, convOwner, new AbortController().signal, () => true, { trigger: 'result' })
+  const key = h.runtime.geminiRestoreCooldownKey('task', 'conv-new-1', 'neon')
+  const cooldown = h.runtime.geminiAutoRestoreCooldown.get(key)
+  assert.ok(typeof cooldown?.until === 'number' && cooldown.until - Date.now() <= 2500)
 })

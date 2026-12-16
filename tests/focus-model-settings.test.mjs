@@ -2,17 +2,18 @@
 // Actual page methods + native dispatcher. Synthetic DOM/input only; never Electron/network.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { Script, createContext } from 'node:vm'
 import { test } from 'node:test'
 import * as jsxRuntime from 'react/jsx-runtime'
 import { renderToStaticMarkup } from 'react-dom/server'
 import ts from 'typescript'
 
-function moduleAt(path, dependencies = {}) {
+function moduleAt(path, dependencies = {}, globals = {}) {
   const exports = {}
   new Script(ts.transpileModule(readFileSync(new URL(path, import.meta.url), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX }
-  }).outputText).runInNewContext({ exports, require: name => dependencies[name] ?? {} })
+  }).outputText).runInNewContext({ ...globals, exports, require: name => dependencies[name] ?? {} })
   return exports
 }
 const shared = moduleAt('../src/shared/focus-chat.ts')
@@ -274,7 +275,8 @@ test('AI Studio reads and changes models and tools while restoring only the cont
 })
 
 test('AI Studio falls back to relaxed close selectors, Escape, and multi-account paths', async () => {
-  const { AISTUDIO_PLATFORM } = moduleAt('../src/shared/platforms.ts')
+  const types = moduleAt('../src/shared/types.ts')
+  const { AISTUDIO_PLATFORM } = moduleAt('../src/shared/platforms.ts', { './types': types })
   const { modelSettings: rules, runSettings } = AISTUDIO_PAGE.focus
   const promptId = '1' + 'A'.repeat(32)
   assert.equal(AISTUDIO_PLATFORM.conversationIdFromPath(`/u/1/prompts/${promptId}`), promptId)
@@ -491,10 +493,10 @@ function geminiFixture({ emptyHydrogenId = false, taskModelMenu = false } = {}) 
     queryAll: selectors => selectors.includes(rules.triggerSelector) ? [otherTrigger, trigger] : [],
     collapse: value => String(value || '').replace(/\s+/g, ' ').trim(), controlDisabled: node => node.getAttribute('aria-disabled') === 'true',
     isVisibleElement: visible,
-    innerWidth: 1000, innerHeight: 800, report(payload) {
+    innerWidth: 1000, innerHeight: 800, getComputedStyle: () => ({ direction: 'ltr' }), report(payload) {
       queueMicrotask(() => { void dispatchFocusModelClick(contents, payload.focusModelToken, payload.count, () => true, () => true) })
     } })
-  for (const name of ['focusModelPickerParts', 'focusGeminiModelLabel', 'focusGeminiModelName', 'focusGeminiModelOptions',
+  for (const name of ['focusModelPickerParts', 'focusGeminiModelLabel', 'focusGeminiModelName', 'focusGeminiModelOption', 'focusGeminiModelOptions',
     'focusGeminiEffortParts', 'focusGeminiEffortValue', 'focusGeminiEffortOptions', 'focusModelSettingsOf',
     'focusGeminiComposerMode']) context[name] = actual(name, context)
   const api = {}
@@ -541,7 +543,8 @@ function geminiFixture({ emptyHydrogenId = false, taskModelMenu = false } = {}) 
     } }
   return { context, clicks, draft, read: context.focusModelSettingsOf, declineChange() { reject = true }, clickOnly() { requireClick = true },
     setComposerMode(mode) { composerMode = mode }, showNativeTask() { nativeTask = true },
-    change: (kind, value = null) => api.updateModelSettings(kind, value, context.location.pathname, 'gemini-operation') }
+    change: (kind, value = null, allowToolWait = false) =>
+      api.updateModelSettings(kind, value, context.location.pathname, 'gemini-operation', allowToolWait) }
 }
 
 test('Gemini reads model names from custom radio rows and confirms a choice from the abbreviated button label', async () => {
@@ -574,6 +577,18 @@ test('Gemini rejects locked options and active tasks, and an unapplied native cl
   assert.equal((await f.change('model', 'argon')).outcome, 'busy')
   assert.deepEqual(f.clicks, [])
   f.context.state.awaitingReplySince = 0
+
+  const toolWait = geminiFixture()
+  toolWait.context.state.awaitingReplySince = 1
+  toolWait.context.state.replyActionDetected = true
+  assert.equal((await toolWait.change('model', 'argon', false)).outcome, 'busy')
+  assert.deepEqual(toolWait.clicks, [])
+  toolWait.context.state.replyActionDetected = false
+  assert.equal((await toolWait.change('model', 'argon', true)).outcome, 'busy')
+  assert.deepEqual(toolWait.clicks, [])
+  toolWait.context.state.replyActionDetected = true
+  assert.equal((await toolWait.change('model', 'argon', true)).outcome, 'ok')
+  assert.equal(toolWait.read().model, 'argon')
   assert.equal((await f.change('model', 'upsell_MODE_CATEGORY_ULTRA')).reason, 'option-unavailable')
   assert.deepEqual(f.clicks, ['open', 'dismiss'])
   f.declineChange()
@@ -711,6 +726,8 @@ function fixture({ triggerLabel = '选择 ChatGPT 模型' } = {}) {
   menu.querySelector = selector => selector === rules.sliderSelector ? slider : null
   const context = createContext({ PAGE: CHATGPT_PAGE, location: { pathname: '/' }, Date: { now: () => now },
     focusModeChanging: null, focusModelCache: null, focusEditing: null, fileSend: null,
+    pendingFallbackMarkdown: null, pendingFallbackMarkdownTimer: null, thinkingExpandTimer: null,
+    expandedTurnKeyAliases: new Map(), focusDisclosureProgressOf() {},
     state: { taskPromptGeneration: 1, programmatic: false, awaitingReplySince: 0, pendingQuestion: false },
     setReplyWaiting: since => { context.state.awaitingReplySince = since },
     getComposer: () => composer, findStopButton: () => null,
@@ -736,7 +753,7 @@ function fixture({ triggerLabel = '选择 ChatGPT 模型' } = {}) {
   })
   for (const name of ['focusAsciiModelValue', 'focusChatgptModelLabel', 'focusChatgptModelOptions', 'focusChatgptSubmenuParts',
     'focusChatgptSelectionLabelModel', 'focusChatgptEffortLabel', 'focusChatgptSliderRange',
-    'focusModelPickerParts', 'focusModelSettingsOf']) context[name] = actual(name, context)
+    'focusModelPickerParts', 'focusModelSettingsOf', 'clearFallbackMarkdown']) context[name] = actual(name, context)
   const api = {}
   context.focusModelClickPoint = actual('focusModelClickPoint', context)
   for (const name of ['prepareFocusModelClick', 'finishFocusModelClick', 'updateModelSettings']) api[name] = actual(name, context, true)
@@ -1118,12 +1135,12 @@ test('new documents and client-side navigation keep the hidden view painting wit
     ts.forEachChild(node, visit)
   }
   visit(file)
-  const settings = [], context = createContext({ URL })
+  const settings = [], context = createContext({ URL, userNavigation: () => false })
   const keepRendering = actual('keepRenderingWhileHidden', context, true, path)
-  const embed = { platform: { page: GEMINI_PAGE }, geminiFocusHome: { chosen: true },
+  const embed = { platform: { id: 'gemini', page: GEMINI_PAGE }, geminiFocusHome: { chosen: true },
     liveContents: () => ({ setBackgroundThrottling: value => settings.push(value) }),
     installInterceptor() {}, installTheme() {}, installSelectionQuestion() {}, publishState() {}, captureCurrentConversation() {},
-    dismissSelectionQuestion() {} }
+    dismissSelectionQuestion() {}, flushPendingConversationReports() {}, stopThrottleProbe() {} }
   embed.keepRenderingWhileHidden = () => keepRendering.call(embed)
   context.embed = embed
   for (const event of ['dom-ready', 'did-finish-load', 'did-navigate-in-page']) {
@@ -1332,7 +1349,7 @@ test('ChatGPT 2026-12 merged picker reads non-ASCII presets, legacy submenu, 0..
   })
   for (const name of ['focusAsciiModelValue', 'focusChatgptModelLabel', 'focusChatgptModelOptions', 'focusChatgptSubmenuParts',
     'focusChatgptSelectionLabelModel', 'focusChatgptEffortLabel', 'focusChatgptSliderRange',
-    'focusModelPickerParts', 'focusModelSettingsOf']) context[name] = actual(name, context)
+    'focusModelPickerParts', 'focusModelSettingsOf', 'clearFallbackMarkdown']) context[name] = actual(name, context)
   const api = {}
   context.focusModelClickPoint = actual('focusModelClickPoint', context)
   for (const name of ['prepareFocusModelClick', 'finishFocusModelClick', 'updateModelSettings']) api[name] = actual(name, context, true)
@@ -1493,7 +1510,7 @@ test('ChatGPT scrolls overflow-clipped rows (e.g. legacy submenu toggle) inside 
   })
   for (const name of ['focusAsciiModelValue', 'focusChatgptModelLabel', 'focusChatgptModelOptions', 'focusChatgptSubmenuParts',
     'focusChatgptSelectionLabelModel', 'focusChatgptEffortLabel', 'focusChatgptSliderRange',
-    'focusModelPickerParts', 'focusModelSettingsOf']) context[name] = actual(name, context)
+    'focusModelPickerParts', 'focusModelSettingsOf', 'clearFallbackMarkdown']) context[name] = actual(name, context)
   const api = {}
   context.focusModelClickPoint = actual('focusModelClickPoint', context)
   for (const name of ['prepareFocusModelClick', 'finishFocusModelClick', 'updateModelSettings']) api[name] = actual(name, context, true)
@@ -1592,6 +1609,46 @@ test('runtime shares the send lock and rejects a result whose workspace owner ch
   resolve({ outcome: 'ok', settings: { model: null, effort: null, models: [], efforts: [] } })
   assert.equal((await first).outcome, 'cancelled')
   assert.equal(runtime.focusSending, false)
+})
+test('model settings diagnostics log the requested effort and bounded result metadata', async () => {
+  const records = []
+  const { writeFocusDiagnostic } = moduleAt('../src/main/focus-chat-log.ts', {
+    '../shared/focus-chat': shared,
+    'node:os': { tmpdir: () => 'mock-temp' },
+    'node:path': { join },
+    'node:fs': { mkdirSync() {}, appendFileSync(_path, line) { records.push(JSON.parse(line.slice(line.indexOf(' ') + 1))) } }
+  }, { Buffer, process: { pid: 7 } })
+  const context = createContext({ validFocusModelSettingsRequest: shared.validFocusModelSettingsRequest,
+    randomUUID: () => 'runtime-token', writeFocusDiagnostic })
+  const change = actual('updateFocusModelSettings', context, true, '../src/main/session-runtime.ts')
+  const owner = { sessionId: 's', platformId: 'chatgpt', conversationId: null }
+  const options = Array.from({ length: 20 }, (_, index) => ({ value: `gpt-${index}`, label: `GPT ${index}` }))
+  const settings = { model: 'gpt-0', effort: 'high', models: options, efforts: [{ value: 'high', label: 'High' }] }
+  const runtime = { active: true, activePlatform: { page: CHATGPT_PAGE }, focusSending: false, ownsFocus: () => true,
+    taskRunning: () => false, runner: { hasInFlightWork: () => false },
+    embed: { getInterceptorStatus: () => ({}), updateFocusModelSettings: async () => ({ outcome: 'ok', settings }) } }
+
+  assert.equal((await change.call(runtime, { ...owner, kind: 'effort', value: 'high' })).outcome, 'ok')
+  const [request, outcome] = records
+  assert.equal(request.event, 'model-setting-request')
+  assert.equal(request.effort, 'high')
+  assert.equal(outcome.event, 'model-setting-outcome')
+  assert.equal(outcome.model, 'gpt-0')
+  assert.equal(outcome.modelLabel, 'GPT 0')
+  assert.equal(outcome.effort, 'high')
+  assert.equal(outcome.modelCount, 20)
+  assert.deepEqual(outcome.modelOptions, options.map(item => item.label))
+
+  writeFocusDiagnostic(owner, { event: 'model-setting-outcome', model: '<invalid>', effort: 'high\ninvalid',
+    modelLabel: 'x'.repeat(101), modelCount: -1, modelOptions: ['\ninvalid', ...outcome.modelOptions],
+    prompt: 'private prompt', message: 'private message', cookie: 'private cookie' })
+  const filtered = records.at(-1)
+  assert.equal(filtered.model, null)
+  assert.equal(filtered.modelLabel, null)
+  assert.equal(filtered.effort, null)
+  assert.equal(Object.hasOwn(filtered, 'modelCount'), false)
+  assert.deepEqual(filtered.modelOptions, outcome.modelOptions.slice(0, 19))
+  assert.doesNotMatch(JSON.stringify(filtered), /private/)
 })
 test('request and settings validation reject stale/malformed selections and oversized lists', () => {
   assert.equal(shared.validFocusModelSettingsRequest({ kind: 'read' }), true)
@@ -1820,7 +1877,7 @@ function claudeFixture() {
     }
   })
   for (const name of ['focusModelPickerParts', 'focusVisibleTextNodes', 'focusClaudeMenuPanel', 'focusClaudeSubmenuToggle',
-    'focusClaudeRadioOptions', 'focusGeminiModelLabel', 'focusGeminiModelName', 'focusGeminiModelOptions',
+    'focusClaudeRadioOptions', 'focusGeminiModelLabel', 'focusGeminiModelName', 'focusGeminiModelOption', 'focusGeminiModelOptions',
     'focusGeminiEffortParts', 'focusGeminiEffortValue', 'focusGeminiEffortOptions', 'focusModelSettingsOf']) {
     context[name] = actual(name, context)
   }
@@ -1876,7 +1933,7 @@ function claudeFixture() {
     }
   }
   return {
-    context, clicks, draft, read: context.focusModelSettingsOf,
+    context, effortToggle, clicks, draft, read: context.focusModelSettingsOf,
     clickOnly() { requireClick = true },
     declineChange() { decline = true },
     change: (kind, value = null) => api.updateModelSettings(kind, value, context.location.pathname, 'claude-op')
@@ -1950,13 +2007,13 @@ test('Claude rejects locked options and refreshes Effort availability after swit
   assert.equal((await f.change('effort', 'extra')).reason, 'selection-unconfirmed')
 
   const reads = []
-  const view = {
+  const view = createContext({
     owner: { platformId: 'claude' }, modelSettingsKind: 'claude', visible: true, ready: true, working: false, editingId: null, sending: false,
     sendLock: { current: false }, modelReadAttempted: { current: true }, modelReadAttempts: { current: 1 },
     geminiReadModel: { current: 'claude-sonnet-5-5' }, settingPending: null,
     state: { modelSettingsReady: true, modelSettings: { model: 'claude-haiku-5-5', effort: null, models: [{ value: 'claude-haiku-5-5', label: 'Haiku 5.5' }], efforts: [] } },
     updateModelSettings(kind, value, automatic) { reads.push({ kind, value, automatic }) }
-  }
+  })
   automaticRead(view).call(view)
   assert.deepEqual(reads, [{ kind: 'read', value: undefined, automatic: true }])
 })
@@ -2012,23 +2069,13 @@ test('claude focus view dismisses an overlapping sibling submenu so effort remai
 
 test('claude focus view scrolls offscreen submenu toggles into view before dispatching hover', async () => {
   const f = claudeFixture()
-  const rules = f.context.PAGE.focus.modelSettings
-  const originalSend = f.contents.sendInputEvent
-  let scrolled = null, wrapped = false
-  f.contents.sendInputEvent = event => {
-    originalSend(event)
-    if (wrapped || event.type !== 'mouseUp') return
-    const menu = f.context.focusModelPickerParts()?.menu
-    const effort = menu ? f.context.focusClaudeSubmenuToggle(menu, rules.effortMenu.toggleLabels) : null
-    if (!effort) return
-    wrapped = true
-    const originalRect = effort.getBoundingClientRect.bind(effort)
-    let offscreen = true
-    effort.getBoundingClientRect = () => offscreen ? { left: 10, top: 960, width: 220, height: 30, right: 230, bottom: 990 } : originalRect()
-    effort.scrollIntoView = options => { scrolled = options; offscreen = false }
-  }
+  const { effortToggle } = f
+  let scrolled = null
+  const originalRect = effortToggle.getBoundingClientRect.bind(effortToggle)
+  effortToggle.getBoundingClientRect = () => scrolled ? originalRect() : { ...originalRect(), top: 960, bottom: 980 }
+  effortToggle.scrollIntoView = options => { scrolled = options }
   const res = await f.change('read')
-  assert.deepEqual(scrolled, { block: 'nearest', inline: 'nearest', behavior: 'instant' })
+  assert.deepEqual(structuredClone(scrolled), { block: 'nearest', inline: 'nearest', behavior: 'instant' })
   assert.equal(res.outcome, 'ok')
   assert.ok(res.settings.efforts.length > 0)
 })
@@ -2077,7 +2124,7 @@ test('claude submenu failure returns allowlisted sub-step diagnostics across int
       })
     })
   }, { kind: 'read' }, 'embed-diag-op', () => true)
-  assert.deepEqual(sanitized.diagnostic, { stage: 'open', target: 'effort-menu', detail: 'hit-test-missed', stepCount: 3, settleMs: 520 })
+  assert.deepEqual(structuredClone(sanitized.diagnostic), { stage: 'open', target: 'effort-menu', detail: 'hit-test-missed', stepCount: 3, settleMs: 520 })
 })
 
 test('validFocusModelSettingDiagnostic and clipped targets report structured non-PII layout geometry', async () => {

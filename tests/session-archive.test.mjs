@@ -41,11 +41,21 @@ const scheduledShared = load('../src/shared/scheduled-tasks.ts')
 const scheduledTaskStoreMod = load('../src/main/scheduled-task-store.ts', {
   '../shared/focus-chat': focusChat
 })
+const portableSettings = load('../src/main/portable-settings.ts')
+const portableCredentials = load('../src/main/portable-credentials.ts', {
+  './portable-settings': portableSettings
+})
+const portablePaths = load('../src/main/portable-paths.ts')
+const focusDrafts = load('../src/shared/focus-drafts.ts', {
+  './focus-skills': {},
+  './platforms': { platformById: id => ['chatgpt', 'deepseek', 'claude', 'gemini', 'aistudio'].includes(id) }
+})
 const { ScheduledTasks } = load('../src/main/scheduled-tasks.ts', {
   '../shared/focus-chat': focusChat,
   '../shared/scheduled-tasks': scheduledShared,
   './scheduled-task-time': load('../src/main/scheduled-task-time.ts'),
-  './scheduled-task-store': scheduledTaskStoreMod
+  './scheduled-task-store': scheduledTaskStoreMod,
+  './scheduled-task-target': load('../src/main/scheduled-task-target.ts')
 })
 const { ConversationStore } = load('../src/main/db.ts', {
   '../shared/focus-chat': focusChat,
@@ -63,7 +73,14 @@ const { ConversationStore } = load('../src/main/db.ts', {
   './computer-recovery': load('../src/main/computer-recovery.ts', { '../shared/autonomous-task': load('../src/shared/autonomous-task.ts') }),
   '../shared/computer-actions': load('../src/shared/computer-actions.ts'),
   '../shared/autonomous-task': load('../src/shared/autonomous-task.ts'),
-  electron: { nativeImage: { createFromBuffer: () => ({ isEmpty: () => true }) } },
+  electron: {
+    nativeImage: { createFromBuffer: () => ({ isEmpty: () => true }) },
+    safeStorage: { isEncryptionAvailable: () => false, encryptString: value => Buffer.from(value), decryptString: value => value.toString() }
+  },
+  './portable-credentials': portableCredentials,
+  './portable-paths': portablePaths,
+  './portable-settings': portableSettings,
+  '../shared/focus-drafts': focusDrafts,
   '../shared/background-tasks': { parseBackgroundOptions: () => null },
   '../shared/file-requests': { parseReadFilesRequest: () => null },
   './terminal-notes': { normalizeTerminalNotesDirectory: value => value, terminalNoteContentError: () => null },
@@ -100,6 +117,72 @@ function withTempDb(fn) {
     rmSync(dir, { recursive: true, force: true })
   }
 }
+
+test('the clean transcript keeps prose and filters standalone project rules protocol with or without a legacy token', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'web2term-rules-filter-'))
+  const dbPath = join(dir, 'conversations.db')
+  let store
+  try {
+    const body = '{"type":"rules_save","rules":[{"text":"Run the offline tests"}]}'
+    const reordered = '{"path":".","type":"rules_list"}'
+    const readReq = '{"type":"rules_read","path":"AGENTS.md"}'
+    const partial = '{"type":"rules_save","rules":[{"text":"streaming'
+    const legacy = '{"turn":"W2T_RULES_0123456789abcdef0123456789abcdef","type":"rules_list","path":"."}'
+    const fencedWithProse = '```json\n' + body + '\n```\n\n以上是项目约束保存请求示例。'
+    const bareWithProse = body + ' 以上是格式说明。'
+    const inlineProse = 'Here is an example: ' + body
+
+    store = new ConversationStore(dbPath)
+    for (const content of [body, '~~~json\n' + body + '\n~~~', '```json\n' + readReq + '\n```', 'JSON\n' + reordered, partial, legacy]) {
+      assert.equal(store.appendConversationMessage('chat', 'assistant', content, null, 1000), null)
+    }
+    assert.ok(store.appendConversationMessage('chat', 'assistant', inlineProse, 'example', 1001))
+    assert.ok(store.appendConversationMessage('chat', 'assistant', fencedWithProse, 'fenced-prose', 1002))
+    assert.ok(store.appendConversationMessage('chat', 'assistant', bareWithProse, 'bare-prose', 1003))
+    assert.ok(store.appendConversationMessage('chat', 'user', body, null, 1004))
+    assert.equal(store.refreshAssistantMessageMarkdown('chat', 'example', body), false)
+    assert.equal(store.refreshAssistantMessageMarkdown('chat', 'example', 'Updated example: ' + body), true)
+
+    // Pre-existing historical tokenless/legacy protocol rows are filtered on read and purged on restart.
+    store.close()
+    store = null
+    const raw = new DatabaseSync(dbPath)
+    try {
+      raw.prepare('INSERT INTO conversation_messages (id, conversation_id, role, source_message_id, content, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run('stale-tokenless', 'chat', 'assistant', 'src-stale-1', body, 2000)
+      raw.prepare('INSERT INTO conversation_messages (id, conversation_id, role, source_message_id, content, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run('stale-fenced', 'chat', 'assistant', 'src-stale-2', '```json\n' + reordered + '\n```', 2001)
+      raw.prepare('INSERT INTO conversation_messages (id, conversation_id, role, source_message_id, content, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run('stale-legacy', 'chat', 'assistant', 'src-stale-3', legacy, 2002)
+      raw.prepare('INSERT INTO conversation_messages (id, conversation_id, role, source_message_id, content, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run('keep-user', 'chat', 'user', null, legacy, 2003)
+    } finally {
+      raw.close()
+    }
+
+    store = new ConversationStore(dbPath)
+    const messages = store.listConversationMessages('chat')
+    assert.deepEqual(
+      messages.map(m => ({ role: m.role, content: m.content })),
+      [
+        { role: 'assistant', content: 'Updated example: ' + body },
+        { role: 'assistant', content: fencedWithProse },
+        { role: 'assistant', content: bareWithProse },
+        { role: 'user', content: body },
+        { role: 'user', content: legacy }
+      ]
+    )
+    const verifyRaw = new DatabaseSync(dbPath)
+    try {
+      assert.equal(verifyRaw.prepare('SELECT COUNT(*) AS n FROM conversation_messages WHERE id IN (?, ?, ?)').get('stale-tokenless', 'stale-fenced', 'stale-legacy').n, 0)
+    } finally {
+      verifyRaw.close()
+    }
+  } finally {
+    store?.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
 
 test('migrates legacy managed_sessions without archived_at and keeps upsert from unarchiving', () => {
   const dir = mkdtempSync(join(tmpdir(), 'web2term-archive-mig-'))

@@ -22,7 +22,7 @@ function find(predicate, node = file) {
 function method(name, context) {
   const node = find(node => ts.isMethodDeclaration(node) && node.name.getText(file) === name)
   assert.ok(node, 'Missing actual injected method: ' + name)
-  return new Script('(function ' + node.getText(file) + ')').runInContext(context)
+  return new Script('({' + node.getText(file) + '}).' + name).runInContext(context)
 }
 function arrow(name, context) {
   const node = find(node => ts.isVariableDeclaration(node) && node.name.getText(file) === name)
@@ -40,8 +40,8 @@ function fixture() {
       injectedCount: 0, taskPromptGeneration: 1, programmatic: false, awaitingReplySince: 0, pendingQuestion: null },
     USER_TEXT_SENTINEL, SEND_TIMEOUT_MS: 6000, SEND_BUTTON_GRACE_MS: 500,
     fileSend: null, computerResultToken: null, scopedUserSend: null, userTurns: () => [], focusEditing: null, focusModeChanging: null, focusReviewToken: null,
-    nativeEditRetry: null, safetyLeak: { busy: false }, focusEditExcludedIds: new Set(), focusReplyBaseline: null, focusBaselinePosition: null, focusReplyPosition: null,
-    getComposer: () => composer, collapse: text => String(text).replace(/\s+/g, ' ').trim(),
+    nativeEditRetry: null, serverUnavailableTimer: null, serverUnavailableRetry: null, safetyLeak: { busy: false }, focusEditExcludedIds: new Set(), focusReplyBaseline: null, focusBaselinePosition: null, focusReplyPosition: null,
+    onDotSurface: () => false, scheduleAutoExpandThinking() {}, getComposer: () => composer, collapse: text => String(text).replace(/\s+/g, ' ').trim(),
     readComposer: node => node.draft, findStopButton: () => null,
     attachmentSnapshot: () => ({}), draftAttachmentEvidence: () => false, hasDraftImageAttachment: () => false,
     normalizeLineEndings: text => text.replace(/\r\n?/g, '\n'),
@@ -61,7 +61,9 @@ function fixture() {
     queryAll: () => [], isVisibleElement: () => true, focusSendFailureOf: () => null
   })
   context.confirmedInjectionPlans = new Set()
-  for (const name of ['looksLikeReadFilesReply', 'looksLikeQuestionReply', 'looksLikeCommandReply', 'looksLikeReviewReply', 'messageIdAttrs', 'messageIdOf', 'focusRowPosition', 'focusReplyAnchor', 'replyIsGenerating', 'focusGenerationState', 'focusGeminiProgressOf', 'outermostElements', 'readVisibleReplyText', 'readDisclosureTitle', 'readThinkingPanelMarkdown', 'focusDisclosureProgressOf', 'buildReplyParts', 'conversationPromptInHistory', 'userPromptInjection', 'reportUserInjection', 'confirmPromptInjection']) context[name] = arrow(name, context)
+  context.fileApprovalState = arrow('fileApprovalState', context)
+  context.userTextOf = arrow('userTextOf', context)
+  for (const name of ['looksLikeReadFilesReply', 'looksLikeQuestionReply', 'looksLikeCommandReply', 'looksLikeReviewReply', 'looksLikeStandaloneProjectRulesReply', 'resetServerUnavailableRetry', 'messageIdAttrs', 'messageIdOf', 'focusRowPosition', 'focusReplyAnchor', 'replyIsGenerating', 'focusGenerationState', 'focusGeminiProgressOf', 'outermostElements', 'readVisibleReplyText', 'readDisclosureTitle', 'readThinkingPanelMarkdown', 'focusDisclosureProgressOf', 'buildReplyParts', 'conversationPromptInHistory', 'userPromptInjection', 'reportUserInjection', 'confirmPromptInjection']) context[name] = arrow(name, context)
   return { context, composer, calls, reports, send: method('sendUser', context), snapshot: method('focusSnapshot', context) }
 }
 
@@ -120,15 +122,16 @@ function geminiRefusalFixture() {
   Object.assign(f.context, {
     PAGE: GEMINI_PAGE, location: { pathname: path, href: 'https://gemini.google.com' + path },
     pendingAssistantCompletion: null, pendingComputerRecognition: null, geminiRefusal: null, userStoppedAt: 0,
+    sampleGeminiComputerMode: () => 'chat', computerReplySerial: 0, computerSourceSubmissionId: null, assistantThinkingPrefix: null,
     computerPageEpoch: 'page-one', queryAllAssistant: () => latest ? [latest] : [], lastAssistantId: () => latest?.id ?? null,
-    continueCutOffReply: () => false, replyIsGenerating: () => !!f.context.findStopButton(),
+    continueCutOffReply: () => false, retryFailedReply: () => false, replyIsGenerating: () => !!f.context.findStopButton(),
     handleSafetyLeak: () => false, legacyTaskSource: () => ({}), snapshotReplyScan: () => ({}), replyScanSnapshot: {},
     queryAll: selectors => selectors.includes('user-query') ? [node(1)] : [],
     scheduleCheck() {}, diagnoseSendFailure: () => ({}),
     setTimeout(callback, delay) { return delay === 250 ? settleTimers.push(callback) : setTimeout(callback, delay) }
   })
   for (const name of ['setReplyWaiting', 'geminiRefusalIdentity', 'geminiCannotHelp', 'geminiRefusalPattern',
-    'isGeminiRefusal', 'geminiRefusalAfterCommand']) f.context[name] = arrow(name, f.context)
+    'isGeminiRefusal', 'geminiRefusalAfterCommand', 'readSettledReply']) f.context[name] = arrow(name, f.context)
   const settle = arrow('settleAssistantReply', f.context)
   const recover = method('recoverGeminiRefusal', f.context).bind({ sendRaw: method('sendRaw', f.context), sendComputerResult: method('sendComputerResult', f.context) })
   return { ...f,
@@ -190,7 +193,7 @@ test('Gemini reads desktop JSON from the measured answer element without treatin
   const raw = '{"type":"computer","version":1,"action":"list_windows"}'
   const context = createContext({ PAGE: GEMINI_PAGE, normalizeDsmlToolCalls: text => text })
   const read = arrow('readComputerText', context)
-  const code = { nodeType: 1, tagName: 'PRE', matches: () => false, querySelector: () => ({ textContent: raw }) }
+  const code = { nodeType: 1, tagName: 'PRE', matches: () => false, querySelector: () => ({ textContent: raw, matches: () => false }) }
   const answer = {
     nodeType: 1, tagName: 'MESSAGE-CONTENT', childNodes: [code], matches: selector => selector === 'message-content'
   }
@@ -217,8 +220,8 @@ test('Gemini reads only a standalone project notes request, ignoring the JSON ca
       setReplyWaiting: (since, reason) => { state.awaitingReplySince = since; state.reason = reason } })
     for (const name of ['replyRootOf', 'readMailNotificationText']) context[name] = arrow(name, context)
     const root = { ...element('MESSAGE-CONTENT', ...children), querySelectorAll: () => children.filter(node => node.tagName === 'PRE') }
-    const check = arrow('checkProjectNotesRead', context)
-    const scan = () => check(root, 'reply', options.rendered ?? 'JSON\n\n' + raw)
+    context.checkProjectNotesRead = arrow('checkProjectNotesRead', context)
+    const scan = () => context.checkProjectNotesRead(root, 'reply', options.rendered ?? 'JSON\n\n' + raw)
     return { state, events, scan, settle: () => recheck(root) }
   }
   for (const children of [[header, pre], [pre], [text(raw)], [text('```json\n' + raw + '\n```')]]) {
@@ -272,9 +275,9 @@ test('ChatGPT reads a standalone project notes JSON card without treating prose 
       setReplyWaiting: (since, reason) => { state.awaitingReplySince = since; state.reason = reason } })
     for (const name of ['replyRootOf', 'readMailNotificationText']) context[name] = arrow(name, context)
     const root = { ...element('DIV', ...children), querySelector: () => null,
-      matches: () => true, querySelectorAll: selector => selector === 'pre' ? collectPres(children) : [] }
-    const check = arrow('checkProjectNotesRead', context)
-    const scan = () => check(root, 'reply', options.rendered ?? 'JSON\n' + raw)
+      querySelectorAll: selector => selector === 'pre' ? collectPres(children) : [] }
+    context.checkProjectNotesRead = arrow('checkProjectNotesRead', context)
+    const scan = () => context.checkProjectNotesRead(root, 'reply', options.rendered ?? 'JSON\n' + raw)
     return { state, events, scan, settle: () => recheck(root) }
   }
   for (const children of [[card], [element('SPAN', text('JSON')), pre], [pre], [text(raw)], [text('```json\n' + raw + '\n```')]]) {
@@ -726,16 +729,24 @@ test('a focus send never overrides a live native stream, unknown control, draft 
   }
 })
 
-test('failed insertion, missing prompt and invalid input do not submit', async () => {
+test('failed insertion and invalid input do not submit', async () => {
   const f = fixture()
   f.context.insertText = () => false
   assert.equal(await f.send('问题', '/a/chat/s/one'), 'insert-failed')
   assert.equal(f.context.state.programmatic, false)
-  f.context.state.prefix = ''
-  assert.equal(await f.send('问题', '/a/chat/s/one'), 'unavailable')
   assert.equal(await f.send(' ', '/a/chat/s/one'), 'invalid')
   assert.equal(await f.send('a'.repeat(20001), '/a/chat/s/one'), 'invalid')
   assert.equal(f.calls.length, 0)
+})
+
+test('the short reply contract is still used when no full prompt is configured', async () => {
+  const f = fixture()
+  f.context.state.prefix = ''
+  const sent = f.send('问题', '/a/chat/s/one')
+  assert.equal(f.calls[0][0], 'SHORT\n\n' + USER_TEXT_SENTINEL + '问题')
+  assert.equal(f.calls[0].at(-1).promptInjected, false)
+  f.calls[0][3]('ok')
+  assert.equal(await sent, 'ok')
 })
 
 function node(order, text, url) {
@@ -782,6 +793,7 @@ function aiStudioErrorFixture() {
   const path = '/prompts/new_chat'
   Object.assign(f.context, {
     PAGE: AISTUDIO_PAGE, Date: { now: () => now }, location: { pathname: path }, computerPageEpoch: 'studio-page',
+    computerReplySerial: 0, computerSourceSubmissionId: null, computerBaselineOf: () => ({}),
     focusReplyError: null, focusReplyRerun: null, replyErrorWait: 0, completionBoundaryTimer: null,
     failedReplyRetries: { since: 0, count: 0, pressedAt: 0, errorAt: 0, missing: false }, failedReplyTimer: null,
     userStoppedAt: 0, queryAllMessages: () => rows,
@@ -1424,7 +1436,8 @@ test('focus attachments follow native idle while retaining the old wait until su
 
 function completionFixture() {
   const f = fixture(), timers = [], boundaryTimers = new Map()
-  const reply = { id: 'previous-answer', body: '【任务完成】上一轮已经完成。', isConnected: true }
+  const body = '【任务完成】上一轮已经完成。'
+  const reply = { id: 'previous-answer', body, markdown: body, isConnected: true }
   Object.assign(f.context, {
     pendingAssistantCompletion: null, pendingComputerRecognition: null, geminiRefusal: null,
     completionBoundaryTimer: null, reportedCompletions: new Set(), completionKeyOf: node => node.id,
@@ -1434,6 +1447,7 @@ function completionFixture() {
     handleSafetyLeak: () => false, geminiRefusalAfterCommand: () => null, legacyTaskSource: () => ({}), snapshotReplyScan: () => ({}), replyScanSnapshot: {},
     attachmentRoot: () => ({}), findAttachmentInput: () => ({ setAttribute() {} }),
     fileSendStatus: () => ({ status: 'ready' }), discardUserImageCapture() {}, scheduleCheck() {},
+    retryFailedReply: () => false,
     setTimeout(callback, delay) {
       if (delay === 250) return timers.push(callback)
       assert.equal(delay, 2000)
@@ -1443,7 +1457,7 @@ function completionFixture() {
     },
     clearTimeout(id) { boundaryTimers.delete(id) }
   })
-  for (const name of ['setReplyWaiting', 'releaseCompletionBoundary', 'waitForCompletionBoundary']) f.context[name] = arrow(name, f.context)
+  for (const name of ['setReplyWaiting', 'releaseCompletionBoundary', 'waitForCompletionBoundary', 'readSettledReply']) f.context[name] = arrow(name, f.context)
   f.context.state.awaitingReplySince = 123
   f.context.state.taskActive = true
   const api = Object.fromEntries(['beginFileSend', 'beginFocusFileSend', 'prepareFocusFileSendCaption', 'releaseFileSend']
@@ -1519,6 +1533,7 @@ test('confirmed attachment upload reports one human message and never sent-raw',
   const f = uploadFixture('阅读附件', ['computer'])
   const turn = {}
   Object.assign(f.context, {
+    FILE_CAPTION_PREFIX: arrow('FILE_CAPTION_PREFIX', f.context),
     confirmedFileSends: new Set(), lastDraftImageCapturedAt: 0, lastDraftImagePromise: Promise.resolve([]),
     fileUserTurns: () => [turn], isNewFileUserTurn: () => true, turnShowsFiles: () => true,
     fileTurnText: () => 'SYSTEM\n\n阅读附件', scheduleCheck: () => {}, scheduleScrollToBottom: () => {},
