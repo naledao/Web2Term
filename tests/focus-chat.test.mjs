@@ -228,9 +228,9 @@ test('cancelling an undispatched Dot send restores only its unchanged native dra
     let resume, generation = 3, draft = prepared
     const composer = {}
     const observe = new Script(`${dotPageSource(ts.SyntaxKind.FunctionDeclaration, 'observeDotSend')}\nobserveDotSend`).runInNewContext({
-      dotSend: null, dotThread: () => true, dotUserRows: () => [], messageIdOf: row => row.id,
+      dotSend: null, dotUnsentResult: null, dotTyping: () => false, dotReplacingActivity: () => false, dotThread: () => true, dotUserRows: () => [], messageIdOf: row => row.id,
       location: { pathname: '/dots/chat-a' }, computerPageEpoch: 'epoch', dotDocumentScope: () => ({ path: '/dots/chat-a', epoch: 'epoch', generation }),
-      dotDocumentCurrent: operation => operation.generation === generation, SEND_TIMEOUT_MS: 8000, DOT_SEND_CONFIRM_TIMEOUT_MS: 20000, DOT_HEADER_CONFIRM_GRACE_MS: 1500, SEND_CONFIRM_POLL_MS: 100,
+      dotDocumentCurrent: operation => operation.generation === generation, SEND_TIMEOUT_MS: 8000, DOT_SEND_CONFIRM_TIMEOUT_MS: 20000, DOT_SEND_TYPING_WAIT_MS: 30000, DOT_HEADER_CONFIRM_GRACE_MS: 1500, SEND_CONFIRM_POLL_MS: 100,
       getComposer: () => composer, composerMatches: (_composer, text) => draft === text,
       insertText: (_composer, text) => { draft = text }, setTimeout: callback => { resume = callback }
     })
@@ -263,8 +263,8 @@ W2T_DOT_BACKGROUND_OK
   const observe = new Script(`${['dotResultTextMismatchAt', 'dotResultDraftMatches', 'dotIsTableSeparatorForHeader',
     'dotNormalizeTableSeparators', 'dotNormalizeStrongMarkdown', 'dotNormalizeAtxHeadings', 'dotRenderedMarkdownCandidates', 'dotCanonicalResultText', 'dotSendRowMatches', 'dotResultHeaderMatches', 'observeDotSend']
     .map(name => dotPageSource(ts.SyntaxKind.FunctionDeclaration, name)).join('\n')}\nobserveDotSend`).runInNewContext({
-    dotSend: null, dotUnconfirmedSend: null, dotTyping: () => false, dotThread: () => true, dotUserRows: () => rows, messageIdOf: row => row.id,
-    dotDocumentScope: () => ({}), dotDocumentCurrent: () => true, SEND_TIMEOUT_MS: 8000, DOT_SEND_CONFIRM_TIMEOUT_MS: 20000, DOT_HEADER_CONFIRM_GRACE_MS: 1500, SEND_CONFIRM_POLL_MS: 100,
+    dotSend: null, dotUnconfirmedSend: null, dotUnsentResult: null, dotTyping: () => false, dotReplacingActivity: () => false, dotThread: () => true, dotUserRows: () => rows, messageIdOf: row => row.id,
+    dotDocumentScope: () => ({}), dotDocumentCurrent: () => true, SEND_TIMEOUT_MS: 8000, DOT_SEND_CONFIRM_TIMEOUT_MS: 20000, DOT_SEND_TYPING_WAIT_MS: 30000, DOT_HEADER_CONFIRM_GRACE_MS: 1500, SEND_CONFIRM_POLL_MS: 100,
     getComposer: () => composer, composerMatches: (element, text) => element.text === text,
     readComposer: element => element.text, collapse: text => (text || '').replace(/\s+/g, ' ').trim(),
     dotUserRowConfirmed: row => !row.pending, confirmDotUserMessage: () => { confirmed++ },
@@ -321,8 +321,8 @@ test('Dot confirms a formatted computer result only in a new, settled user row f
     'dotNormalizeStrongMarkdown', 'dotNormalizeAtxHeadings', 'dotRenderedMarkdownCandidates', 'dotCanonicalResultText', 'dotSendRowMatches', 'dotResultHeaderMatches', 'observeDotSend']
     .map(name => dotPageSource(ts.SyntaxKind.FunctionDeclaration, name)).join('\n')
   const observe = new Script(`${source}\nobserveDotSend`).runInNewContext({
-    dotSend: null, dotUnconfirmedSend: null, dotTyping: () => false, dotThread: () => true, dotUserRows: () => rows, messageIdOf: entry => entry.id,
-    dotDocumentScope: () => ({}), dotDocumentCurrent: () => true, SEND_TIMEOUT_MS: 8000, DOT_SEND_CONFIRM_TIMEOUT_MS: 20000, DOT_HEADER_CONFIRM_GRACE_MS: 1500, SEND_CONFIRM_POLL_MS: 100,
+    dotSend: null, dotUnconfirmedSend: null, dotUnsentResult: null, dotTyping: () => false, dotReplacingActivity: () => false, dotThread: () => true, dotUserRows: () => rows, messageIdOf: entry => entry.id,
+    dotDocumentScope: () => ({}), dotDocumentCurrent: () => true, SEND_TIMEOUT_MS: 8000, DOT_SEND_CONFIRM_TIMEOUT_MS: 20000, DOT_SEND_TYPING_WAIT_MS: 30000, DOT_HEADER_CONFIRM_GRACE_MS: 1500, SEND_CONFIRM_POLL_MS: 100,
     getComposer: () => composer, composerMatches: (element, text) => element.text === text,
     readComposer: element => element.text, collapse: text => (text || '').replace(/\s+/g, ' ').trim(),
     dotUserRowConfirmed: entry => !entry.pending, readReplyMarkdown: body => body.innerText,
@@ -376,9 +376,9 @@ test('Dot preserves a user-edited result draft even when normalized text still m
   const observe = new Script(`${['dotResultTextMismatchAt', 'dotResultDraftMatches', 'dotIsTableSeparatorForHeader',
     'dotNormalizeTableSeparators', 'dotNormalizeStrongMarkdown', 'dotNormalizeAtxHeadings', 'dotRenderedMarkdownCandidates', 'dotCanonicalResultText', 'dotSendRowMatches', 'dotResultHeaderMatches', 'observeDotSend']
     .map(name => dotPageSource(ts.SyntaxKind.FunctionDeclaration, name)).join('\n')}\nobserveDotSend`).runInNewContext({
-    dotSend: null, dotUnconfirmedSend: null, dotTyping: () => false, dotThread: () => true, dotUserRows: () => [],
+    dotSend: null, dotUnconfirmedSend: null, dotUnsentResult: null, dotTyping: () => false, dotReplacingActivity: () => false, dotThread: () => true, dotUserRows: () => [],
     messageIdOf: row => row?.id, dotDocumentScope: () => operation,
-    dotDocumentCurrent: () => true, SEND_TIMEOUT_MS: 8000, DOT_SEND_CONFIRM_TIMEOUT_MS: 20000, DOT_HEADER_CONFIRM_GRACE_MS: 1500, SEND_CONFIRM_POLL_MS: 100,
+    dotDocumentCurrent: () => true, SEND_TIMEOUT_MS: 8000, DOT_SEND_CONFIRM_TIMEOUT_MS: 20000, DOT_SEND_TYPING_WAIT_MS: 30000, DOT_HEADER_CONFIRM_GRACE_MS: 1500, SEND_CONFIRM_POLL_MS: 100,
     getComposer: () => composer, composerMatches: (element, text) => element.text === text,
     dotReport: (_, _scope, data) => events.push(data.reason), setTimeout: callback => { resume = callback }
   })
@@ -934,7 +934,8 @@ test('Claude promotion joined to a timestamp is removed as a reply footer', () =
     const captured = body + '\n\n' + footer
     assert.equal(shared.cleanFocusAnswer(captured, 'claude'), body)
     assert.equal(shared.cleanFocusAnswer(captured, 'chatgpt'), captured)
-    assert.equal(shared.cleanFocusAnswer(body + '\n\n> ' + footer, 'claude'), body + '\n\n> ' + footer)
+    const quoted = body + '\n\n> ' + footer.replace(/\r?\n/g, '$&> ')
+    assert.equal(shared.cleanFocusAnswer(quoted, 'claude'), quoted)
     const streamingCode = '~~~text\n' + captured
     assert.equal(shared.cleanFocusAnswer(streamingCode, 'claude'), streamingCode)
   }
@@ -1101,13 +1102,13 @@ test('end-task and restored history cannot be resurrected by late events', () =>
   assert.equal(anotherWorkspace.turns('deepseek', 'chat-1').length, 0)
 })
 
-test('one platform switch enables the focus view for all four platforms', () => {
-  for (const id of ['deepseek', 'chatgpt', 'gemini', 'claude']) assert.equal(shared.supportsFocusView(id), true, id)
+test('one platform switch enables the focus view for all five platforms', () => {
+  for (const id of ['deepseek', 'chatgpt', 'gemini', 'claude', 'aistudio']) assert.equal(shared.supportsFocusView(id), true, id)
   for (const id of ['toString', '']) assert.equal(shared.supportsFocusView(id), false, id)
   assert.equal(shared.focusPlatformLabel('chatgpt'), 'ChatGPT')
   assert.equal(shared.focusPlatformLabel('gemini'), 'Gemini')
   assert.equal(shared.focusPlatformLabel('claude'), 'Claude')
-  assert.equal(shared.focusPlatformLabels(), 'DeepSeek、ChatGPT、Gemini、Claude')
+  assert.equal(shared.focusPlatformLabels(), 'DeepSeek、ChatGPT、Gemini、Claude、AI Studio')
   const { chat } = fixture()
   assert.equal(chat.begin('toString', 'chat-1', '不应建立专注轮次'), undefined)
   assert.equal(chat.turns('toString', 'chat-1').length, 0)
@@ -1277,25 +1278,26 @@ test('Claude thinking captions ending with a single icon glyph strip cleanly wit
 })
 
 test('fallback plain-text settle upgrades to formatted Markdown once snapshot or history refresh recovers it', () => {
-  const { chat, store } = fixture()
+  const { chat } = fixture()
+  const turn = () => chat.turns('claude', 'chat-1')[0]
   chat.begin('claude', 'chat-1', '分析搜索性能')
   const token = chat.token('claude')
   chat.settled('claude', 'text:plain:100', '【任务完成】\n\n纯文本正文。', { fallback: true })
-  assert.equal(onlyTurn(chat).segments[0].answer, '纯文本正文。')
-  assert.equal(onlyTurn(chat).segments[0].fallback, true)
+  assert.equal(turn().segments[0].answer, '纯文本正文。')
+  assert.equal(turn().segments[0].fallback, true)
 
-  const upgradedId = chat.snapshot('claude', token, page('text:markdown:108', '**优化点**：示例。\n\n- 第一条 `searchCategories`', [
+  const upgradedId = chat.snapshot('claude', token, { ...page('text:markdown:108', '**优化点**：示例。\n\n- 第一条 `searchCategories`', [
     { kind: 'reasoning', text: 'Checking how the search joins and sorts rows' }
-  ]))
+  ]), generating: 'idle' })
   assert.equal(upgradedId, 'text:plain:100', 'keeps the original sourceMessageId bound to stored history')
-  assert.equal(onlyTurn(chat).segments[0].sourceMessageId, 'text:plain:100')
-  assert.equal(onlyTurn(chat).segments[0].answer, '**优化点**：示例。\n\n- 第一条 `searchCategories`')
-  assert.equal(onlyTurn(chat).segments[0].fallback, undefined)
-  assert.equal(onlyTurn(chat).segments[0].parts[0].text, 'Checking how the search joins and sorts rows')
+  assert.equal(turn().segments[0].sourceMessageId, 'text:plain:100')
+  assert.equal(turn().segments[0].answer, '**优化点**：示例。\n\n- 第一条 `searchCategories`')
+  assert.equal(turn().segments[0].fallback, undefined)
+  assert.equal(turn().segments[0].parts[0].text, 'Checking how the search joins and sorts rows')
 
-  const second = chat.snapshot('claude', token, page('text:markdown:108', '不应覆盖已升级正文'))
+  const second = chat.snapshot('claude', token, { ...page('text:markdown:108', '不应覆盖已升级正文'), generating: 'idle' })
   assert.equal(second, undefined)
-  assert.equal(onlyTurn(chat).segments[0].answer, '**优化点**：示例。\n\n- 第一条 `searchCategories`')
+  assert.equal(turn().segments[0].answer, '**优化点**：示例。\n\n- 第一条 `searchCategories`')
 
   const { chat: restartedChat, store: secondStore } = fixture()
   restartedChat.begin('claude', 'chat-2', '再次检查')
@@ -1309,21 +1311,22 @@ test('fallback plain-text settle upgrades to formatted Markdown once snapshot or
 
 test('rawSent settles the leaving segment, records parse-failure cycles, and rejects stale segment ids across cycles', () => {
   const { chat } = fixture()
+  const turn = () => chat.turns('gemini', 'chat-1')[0]
   chat.begin('gemini', 'chat-1', '查看项目结构')
   const firstToken = chat.token('gemini')
   chat.snapshot('gemini', firstToken, page('refusal-msg', '我只是一个语言模型'))
-  assert.equal(onlyTurn(chat).segments[0].settled, false)
+  assert.equal(turn().segments[0].settled, false)
 
   chat.rawSent('gemini')
-  assert.equal(onlyTurn(chat).segments[0].settled, true)
-  assert.equal(onlyTurn(chat).status, 'working')
+  assert.equal(turn().segments[0].settled, true)
+  assert.equal(turn().status, 'working')
 
   const nextToken = chat.token('gemini')
   chat.snapshot('gemini', nextToken, page('refusal-msg', '旧节点不应回流到下一轮'))
-  assert.equal(onlyTurn(chat).segments.length, 1)
+  assert.equal(turn().segments.length, 1)
 
   chat.parseFailed('gemini', { messageId: 'bad-cycle-1', text: '{"command":', parseErrorCode: 'invalid-json' })
-  assert.equal(onlyTurn(chat).parseFailures[0].cycle, 1)
+  assert.equal(turn().parseFailures[0].cycle, 1)
 })
 
 test('Claude settled progress upgrades to full expanded reasoning across snapshots and advanced cycles without downgrading', () => {
@@ -1349,6 +1352,7 @@ test('Claude settled progress upgrades to full expanded reasoning across snapsho
     shared.geminiProgressPart({ active: false, steps: [{ text: 'Thinking', previous: true }] })
   ]))
 
+  chat.flush()
   const reloaded = new FocusChat('workspace-1', store).turns('claude', 'chat-1').find(turn => turn.id === turnId)
   assert.deepEqual(clone(reloaded.segments[0].parts), expanded)
   assert.deepEqual(clone(reloaded.segments[1].parts), [{ kind: 'reasoning', text: 'Thought for 4s\n\nVerified final answer.' }])

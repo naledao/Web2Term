@@ -315,12 +315,91 @@ export const FOCUS_MODEL_SETTING_DETAILS = [
   'step-limit', 'selection-unconfirmed', 'menu-close-unconfirmed', 'page-busy', 'page-exception', 'conversation-changed'
 ] as const
 export type FocusModelSettingDetail = (typeof FOCUS_MODEL_SETTING_DETAILS)[number]
+export const FOCUS_MODEL_SETTING_CLIP_AXES = ['viewport', 'size', 'x', 'y', 'xy'] as const
+export type FocusModelSettingClipAxis = (typeof FOCUS_MODEL_SETTING_CLIP_AXES)[number]
+export const FOCUS_MODEL_SETTING_OVERFLOWS = ['visible', 'hidden', 'clip', 'auto', 'scroll', 'other'] as const
+export type FocusModelSettingOverflow = (typeof FOCUS_MODEL_SETTING_OVERFLOWS)[number]
+export const FOCUS_MODEL_SETTING_ROLES = ['menu', 'group', 'listbox', 'menuitem', 'menuitemradio', 'button', 'dialog', 'presentation', 'none', 'other'] as const
+export type FocusModelSettingRole = (typeof FOCUS_MODEL_SETTING_ROLES)[number]
+export const FOCUS_MODEL_SETTING_CLIP_ATTRS = ['picker-view', 'merged-picker', 'popper', 'menu', 'aria-hidden', 'none'] as const
+export type FocusModelSettingClipAttr = (typeof FOCUS_MODEL_SETTING_CLIP_ATTRS)[number]
+export const FOCUS_MODEL_SETTING_HIT_RELATIONS = ['null', 'ancestor', 'descendant', 'same-menu', 'outside'] as const
+export type FocusModelSettingHitRelation = (typeof FOCUS_MODEL_SETTING_HIT_RELATIONS)[number]
+export const FOCUS_MODEL_SETTING_BOOL_KEYS = ['clipScrollable', 'clipAriaHidden', 'clipTransitionsReady', 'clipReducedMotion'] as const
+export const FOCUS_MODEL_SETTING_COORD_KEYS = [
+  'targetLeft', 'targetTop', 'targetRight', 'targetBottom',
+  'clipLeft', 'clipTop', 'clipRight', 'clipBottom',
+  'hitLeft', 'hitTop', 'hitRight', 'hitBottom'
+] as const
+export const FOCUS_MODEL_SETTING_SIZE_KEYS = [
+  'clipDepth', 'clipScrollTop', 'clipScrollHeight', 'clipClientHeight',
+  'clipScrollLeft', 'clipScrollWidth', 'clipClientWidth', 'viewportWidth', 'viewportHeight'
+] as const
+const MODEL_SETTING_ENUMS = [
+  ['clipAxis', FOCUS_MODEL_SETTING_CLIP_AXES],
+  ['clipOverflowX', FOCUS_MODEL_SETTING_OVERFLOWS],
+  ['clipOverflowY', FOCUS_MODEL_SETTING_OVERFLOWS],
+  ['clipRole', FOCUS_MODEL_SETTING_ROLES],
+  ['clipAttr', FOCUS_MODEL_SETTING_CLIP_ATTRS],
+  ['hitRelation', FOCUS_MODEL_SETTING_HIT_RELATIONS],
+  ['hitRole', FOCUS_MODEL_SETTING_ROLES]
+] as const
 export interface FocusModelSettingDiagnostic {
   stage?: FocusModelSettingStage
   target?: FocusModelSettingTarget
   detail?: FocusModelSettingDetail
   stepCount?: number
   settleMs?: number
+  clipAxis?: FocusModelSettingClipAxis
+  clipOverflowX?: FocusModelSettingOverflow
+  clipOverflowY?: FocusModelSettingOverflow
+  clipRole?: FocusModelSettingRole
+  clipAttr?: FocusModelSettingClipAttr
+  hitRelation?: FocusModelSettingHitRelation
+  hitRole?: FocusModelSettingRole
+  clipScrollable?: boolean
+  clipAriaHidden?: boolean
+  clipTransitionsReady?: boolean
+  clipReducedMotion?: boolean
+  targetLeft?: number
+  targetTop?: number
+  targetRight?: number
+  targetBottom?: number
+  clipLeft?: number
+  clipTop?: number
+  clipRight?: number
+  clipBottom?: number
+  hitLeft?: number
+  hitTop?: number
+  hitRight?: number
+  hitBottom?: number
+  clipDepth?: number
+  clipScrollTop?: number
+  clipScrollHeight?: number
+  clipClientHeight?: number
+  clipScrollLeft?: number
+  clipScrollWidth?: number
+  clipClientWidth?: number
+  viewportWidth?: number
+  viewportHeight?: number
+}
+/** Copies validated non-PII layout/hit-test fields shared between IPC validation and logging. */
+export function copyFocusModelSettingGeometry(target: Record<string, unknown>, source: Record<string, unknown>): void {
+  for (const [key, allowed] of MODEL_SETTING_ENUMS) {
+    if (typeof source[key] === 'string' && (allowed as readonly string[]).includes(source[key] as string)) target[key] = source[key]
+  }
+  for (const key of FOCUS_MODEL_SETTING_BOOL_KEYS) {
+    if (typeof source[key] === 'boolean') target[key] = source[key]
+  }
+  for (const key of FOCUS_MODEL_SETTING_COORD_KEYS) {
+    const value = source[key]
+    if (typeof value === 'number' && Number.isSafeInteger(value) && value >= -20_000 && value <= 20_000) target[key] = value
+  }
+  for (const key of FOCUS_MODEL_SETTING_SIZE_KEYS) {
+    const value = source[key]
+    const limit = key === 'clipDepth' ? 30 : 100_000
+    if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= limit) target[key] = value
+  }
 }
 export function validFocusModelSettingDiagnostic(value: unknown): FocusModelSettingDiagnostic | undefined {
   if (!value || typeof value !== 'object') return undefined
@@ -331,6 +410,7 @@ export function validFocusModelSettingDiagnostic(value: unknown): FocusModelSett
   if (typeof raw.detail === 'string' && (FOCUS_MODEL_SETTING_DETAILS as readonly string[]).includes(raw.detail)) parsed.detail = raw.detail as FocusModelSettingDetail
   if (typeof raw.stepCount === 'number' && Number.isSafeInteger(raw.stepCount) && raw.stepCount >= 0 && raw.stepCount <= 20) parsed.stepCount = raw.stepCount
   if (typeof raw.settleMs === 'number' && Number.isSafeInteger(raw.settleMs) && raw.settleMs >= 0 && raw.settleMs <= 60_000) parsed.settleMs = raw.settleMs
+  copyFocusModelSettingGeometry(parsed as Record<string, unknown>, raw)
   return Object.keys(parsed).length ? parsed : undefined
 }
 export interface FocusModelSettingsRequest extends FocusOwner { kind: FocusModelSettingKind; value?: string }

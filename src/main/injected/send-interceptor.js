@@ -2758,17 +2758,112 @@
     return root ? [...root.querySelectorAll(CONTROL_SELECTOR)].filter(isVisibleElement) : []
   }
 
-  function focusModelClickPoint(target, fraction = null, dismiss = false, validate = null) {
+  const focusModelClickPoint = (target, fraction = null, dismiss = false, validate = null) => {
+    const focusClickRole = value => {
+      const allowed = ['menu', 'group', 'listbox', 'menuitem', 'menuitemradio', 'button', 'dialog', 'presentation']
+      return allowed.includes(value) ? value : (value ? 'other' : 'none')
+    }
+    const focusClickOverflow = value => ['visible', 'hidden', 'clip', 'auto', 'scroll'].includes(value) ? value : 'other'
+    const hasAttr = (node, attr) => node?.hasAttribute ? node.hasAttribute(attr) : (node?.getAttribute?.(attr) !== null && node?.getAttribute?.(attr) !== undefined)
+    const focusClipAttr = node => {
+      if (node?.matches?.('[data-model-picker-view]') || hasAttr(node, 'data-model-picker-view')) return 'picker-view'
+      if (node?.matches?.('[data-merged-picker]') || hasAttr(node, 'data-merged-picker')) return 'merged-picker'
+      if (node?.matches?.('[data-radix-popper-content-wrapper]') || hasAttr(node, 'data-radix-popper-content-wrapper')) return 'popper'
+      if (node?.getAttribute?.('role') === 'menu') return 'menu'
+      return hasAttr(node, 'aria-hidden') ? 'aria-hidden' : 'none'
+    }
+    const focusRectBounds = (prefix, rect) => {
+      if (!rect) return {}
+      const out = {}
+      const assign = (suffix, val) => {
+        if (typeof val === 'number' && Number.isFinite(val)) out[prefix + suffix] = Math.max(-20000, Math.min(20000, Math.round(val)))
+      }
+      assign('Left', rect.left)
+      assign('Top', rect.top)
+      assign('Right', Number.isFinite(rect.right) ? rect.right : (rect.left + (rect.width || 0)))
+      assign('Bottom', Number.isFinite(rect.bottom) ? rect.bottom : (rect.top + (rect.height || 0)))
+      return out
+    }
     if (!target?.isConnected || !isVisibleElement(target)) return { ok: false, detail: 'target-not-visible' }
     if (controlDisabled(target)) return { ok: false, detail: 'target-disabled' }
     if (validate && !validate()) return { ok: false, detail: 'target-stale' }
     if (dismiss) return { ok: true, keyCode: 'Escape' }
     const box = target.getBoundingClientRect()
-    const scaled = fraction === null ? .5 : getComputedStyle(target).direction === 'rtl' ? 1 - fraction : fraction
+    const styleOf = typeof getComputedStyle === 'function' ? getComputedStyle : null
+    const scaled = fraction === null ? .5 : styleOf?.(target)?.direction === 'rtl' ? 1 - fraction : fraction
     const x = Math.max(box.left + 1, Math.min(box.right - 1, box.left + box.width * scaled)), y = box.top + box.height / 2
-    if (box.width < 3 || box.height < 3 || x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return { ok: false, detail: 'target-offscreen' }
+    if (box.width < 3 || box.height < 3 || x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) {
+      return {
+        ok: false, detail: 'target-offscreen', scrollable: true,
+        diagInfo: {
+          clipAxis: (box.width < 3 || box.height < 3) ? 'size' : 'viewport', clipScrollable: true,
+          ...focusRectBounds('target', box),
+          clipLeft: 0, clipTop: 0, clipRight: Math.round(innerWidth), clipBottom: Math.round(innerHeight),
+          viewportWidth: Math.round(innerWidth), viewportHeight: Math.round(innerHeight)
+        }
+      }
+    }
+    if (styleOf && styleOf(target)?.position !== 'fixed') {
+      let clipped = false, scrollable = false, anyX = false, anyY = false, firstClip = null
+      for (let anc = target.parentElement, depth = 1; anc && anc !== document.body && anc !== document.documentElement; anc = anc.parentElement, depth++) {
+        const style = styleOf(anc)
+        if (!style || style.display === 'contents') continue
+        const clipX = ['hidden', 'clip', 'auto', 'scroll'].includes(style.overflowX)
+        const clipY = ['hidden', 'clip', 'auto', 'scroll'].includes(style.overflowY)
+        if (clipX || clipY) {
+          const abox = anc.getBoundingClientRect?.()
+          const clippedX = clipX && (x < abox?.left + 1 || x >= abox?.right - 1)
+          const clippedY = clipY && (y < abox?.top + 1 || y >= abox?.bottom - 1)
+          if (abox && abox.width > 0 && abox.height > 0 && (clippedX || clippedY)) {
+            clipped = true
+            if (clippedX) anyX = true
+            if (clippedY) anyY = true
+            if (!firstClip) firstClip = { anc, style, abox, depth }
+            if ((clippedX && ['auto', 'scroll'].includes(style.overflowX)) ||
+              (clippedY && ['auto', 'scroll'].includes(style.overflowY))) scrollable = true
+          }
+        }
+        if (style.position === 'fixed') break
+      }
+      if (clipped) {
+        const c = firstClip.anc
+        return {
+          ok: false, detail: 'target-offscreen', scrollable,
+          diagInfo: {
+            clipAxis: anyX && anyY ? 'xy' : anyX ? 'x' : 'y', clipScrollable: scrollable,
+            clipOverflowX: focusClickOverflow(firstClip.style.overflowX),
+            clipOverflowY: focusClickOverflow(firstClip.style.overflowY),
+            clipRole: focusClickRole(c.getAttribute?.('role')), clipAttr: focusClipAttr(c),
+            clipDepth: Math.min(30, firstClip.depth),
+            ...(hasAttr(c, 'aria-hidden') ? { clipAriaHidden: c.getAttribute?.('aria-hidden') === 'true' } : {}),
+            ...(hasAttr(c, 'data-transitions-ready') ? { clipTransitionsReady: c.getAttribute?.('data-transitions-ready') !== 'false' } : {}),
+            ...(hasAttr(c, 'data-reduced-motion') ? { clipReducedMotion: c.getAttribute?.('data-reduced-motion') !== 'false' } : {}),
+            ...focusRectBounds('target', box), ...focusRectBounds('clip', firstClip.abox),
+            clipScrollTop: Math.max(0, Math.round(c.scrollTop || 0)),
+            clipScrollHeight: Math.max(0, Math.round(c.scrollHeight || 0)),
+            clipClientHeight: Math.max(0, Math.round(c.clientHeight || 0)),
+            clipScrollLeft: Math.max(0, Math.round(c.scrollLeft || 0)),
+            clipScrollWidth: Math.max(0, Math.round(c.scrollWidth || 0)),
+            clipClientWidth: Math.max(0, Math.round(c.clientWidth || 0)),
+            viewportWidth: Math.round(innerWidth), viewportHeight: Math.round(innerHeight)
+          }
+        }
+      }
+    }
     const hit = document.elementFromPoint(x, y)
-    if (!hit || !target.contains(hit)) return { ok: false, detail: 'hit-test-missed' }
+    if (!hit || !target.contains(hit)) {
+      const menu = target.closest?.('[role="menu"], [role="listbox"], [role="dialog"]')
+      const hitBox = hit?.getBoundingClientRect?.()
+      return {
+        ok: false, detail: 'hit-test-missed',
+        diagInfo: {
+          hitRelation: !hit ? 'null' : hit.contains?.(target) ? 'ancestor' : (menu && menu.contains?.(hit)) ? 'same-menu' : 'outside',
+          hitRole: focusClickRole(hit?.getAttribute?.('role')),
+          ...focusRectBounds('target', box),
+          ...(hitBox ? focusRectBounds('hit', hitBox) : {})
+        }
+      }
+    }
     return { ok: true, x, y }
   }
 
@@ -2818,6 +2913,110 @@
         selected: node.getAttribute('aria-selected') === 'true', disabled: controlDisabled(node) }
     }).filter(option => /^[a-z0-9][a-z0-9-]{0,79}$/.test(option.value))
     return options.length <= 20 && new Set(options.map(option => option.value)).size === options.length ? options : []
+  }
+
+  const focusAsciiModelValue = label => {
+    if (/^[A-Za-z0-9][A-Za-z0-9 ._()+:/-]{0,79}$/.test(label)) return label
+    const encoded = encodeURIComponent(label)
+    let hex = ''
+    for (let i = 0; i < encoded.length; i++) {
+      if (encoded[i] === '%' && /^[0-9A-Fa-f]{2}$/.test(encoded.slice(i + 1, i + 3))) {
+        hex += encoded.slice(i + 1, i + 3).toLowerCase()
+        i += 2
+      } else {
+        hex += encoded.charCodeAt(i).toString(16).padStart(2, '0')
+      }
+    }
+    const value = 'u8:' + hex
+    return value.length <= 80 ? value : ''
+  }
+
+  const focusChatgptModelLabel = (node, rules) => {
+    const root = (rules.modelLabelRootSelector && node?.querySelector?.(rules.modelLabelRootSelector)) || node
+    if (!root) return ''
+    if (!root.childNodes?.length) return collapse(root.textContent || '')
+    const skip = el => !el || el.nodeType !== 1 ? false :
+      el.getAttribute?.('aria-hidden') === 'true' || el.getAttribute?.('hidden') != null ||
+      el.getAttribute?.('role') === 'img' || el.matches?.('.sr-only') ||
+      (el.tagName || el.localName || '').toLowerCase() === 'svg'
+    const visit = current => {
+      if (!current) return ''
+      if (current.nodeType === 3) return collapse(current.nodeValue)
+      if (current !== node && skip(current)) return ''
+      for (const child of current.childNodes || []) {
+        const text = visit(child)
+        if (text) return text
+      }
+      return ''
+    }
+    return visit(root) || collapse(root.textContent || '')
+  }
+
+  const focusChatgptModelOptions = (menu, rules) => {
+    if (!menu) return []
+    const items = [...menu.querySelectorAll(rules.modelSelector)]
+      .filter(node => !controlDisabled(node) && node.getAttribute?.('aria-disabled') !== 'true')
+      .map(node => {
+        const label = focusChatgptModelLabel(node, rules)
+        const value = label && label.length <= 100 ? focusAsciiModelValue(label) : ''
+        return { node, value, label, selected: node.getAttribute?.('aria-checked') === 'true' }
+      })
+      .filter(item => item.value && item.label)
+    if (!items.length) return []
+    return new Set(items.map(item => item.value)).size === items.length ? items : null
+  }
+
+  const focusChatgptSubmenuParts = (menu, rules) => {
+    if (!menu || !rules?.submenuToggleSelector) return null
+    const listRoot = menu.querySelector?.('[data-model-picker-list]') || menu
+    const toggles = [...(listRoot.querySelectorAll?.(rules.submenuToggleSelector) || [])]
+      .filter(node => !controlDisabled(node))
+    if (toggles.length !== 1) return null
+    const toggle = toggles[0]
+    const id = toggle.getAttribute('aria-controls')
+    const panel = toggle.getAttribute('aria-expanded') === 'true' && id ? document.getElementById(id) : null
+    const validPanel = panel?.getAttribute('role') === 'menu' && isVisibleElement(panel) && !controlDisabled(panel) &&
+      (!toggle.id || (panel.getAttribute('aria-labelledby') || '').split(/\s+/).includes(toggle.id))
+      ? panel : null
+    return { toggle, panel: validPanel }
+  }
+
+  const focusChatgptSelectionLabelModel = (menu, rules, models) => {
+    if (!menu || !rules?.selectionLabelSelector || !models?.length) return null
+    const toggles = [...(menu.querySelectorAll?.(rules.viewToggleSelector) || [])]
+      .filter(node => isVisibleElement(node) && !node.closest?.('[aria-hidden="true"]'))
+    if (toggles.length !== 1) return null
+    const labelNode = toggles[0].querySelector?.(rules.selectionLabelSelector)
+    const raw = collapse(labelNode?.textContent || '')
+    if (!raw) return null
+    const lower = raw.toLowerCase()
+    const exact = models.filter(option => option.label.toLowerCase() === lower)
+    if (exact.length === 1) return exact[0].value
+    const strip = text => text.replace(/^GPT[- ]+/i, '').toLowerCase()
+    const stripped = strip(raw)
+    const relaxed = models.filter(option => strip(option.label) === stripped)
+    return relaxed.length === 1 ? relaxed[0].value : null
+  }
+
+  const focusChatgptEffortLabel = value => ({
+    none: 'Instant',
+    low: 'Low',
+    minimal: 'Minimal',
+    light: 'Light',
+    medium: 'Medium',
+    high: 'High',
+    xhigh: 'Extra High',
+    max: 'Max'
+  })[value] || value
+
+  const focusChatgptSliderRange = (slider, input, rules) => {
+    if (!slider || !input || controlDisabled(slider) ||
+      slider.closest?.('[aria-disabled="true"], [data-locked="true"]') ||
+      slider.querySelector?.('[aria-disabled="true"], [data-locked="true"]') !== null ||
+      input.getAttribute('aria-valuemin') !== '0') return null
+    const max = Number(input.getAttribute('aria-valuemax'))
+    if (!Number.isSafeInteger(max)) return null
+    return rules.effortRanges?.[max] || (max === 2 ? rules.efforts : null)
   }
 
   const focusModelPickerParts = () => {
@@ -3171,22 +3370,79 @@
       return { ...data, models: data.models.slice(), efforts: data.efforts.slice() }
     }
     if (menu) {
-      // Both tracks stay mounted. The inactive model track is aria-hidden, but
-      // its radio selection is authoritative and lets reads avoid changing views.
-      const items = [...menu.querySelectorAll(rules.modelSelector)].map(node => ({
-        value: collapse(node.textContent || ''), checked: node.getAttribute('aria-checked')
-      })).filter(item => /^GPT[- ]?\d[A-Za-z0-9 ._()+:/-]{0,75}$/.test(item.value))
-      if (items.length && items.length <= 20 && new Set(items.map(item => item.value)).size === items.length) {
-        data.models = items.map(item => ({ value: item.value, label: item.value }))
-        const selected = items.filter(item => item.checked === 'true')
-        data.model = selected.length === 1 ? selected[0].value : null
-      } else { data.models = []; data.model = null }
+      // Both tracks stay mounted, and a legacy submenu can mount additional radios.
+      const main = focusChatgptModelOptions(menu, rules)
+      if (main === null) {
+        focusModelCache.chatgptMain = []
+        focusModelCache.chatgptMore = []
+        data.models = []
+        data.model = null
+        data.efforts = []
+        data.effort = null
+        return { ...data, models: [], efforts: [] }
+      }
+      focusModelCache.chatgptMain = main.map(({ value, label }) => ({ value, label }))
+      const legacy = focusChatgptSubmenuParts(menu, rules)
+      let more = []
+      if (!legacy?.toggle) focusModelCache.chatgptMore = []
+      else if (legacy.panel) {
+        const parsedMore = focusChatgptModelOptions(legacy.panel, rules)
+        if (parsedMore === null) {
+          focusModelCache.chatgptMore = []
+          data.model = null
+          return { ...data, models: data.models.slice(), efforts: data.efforts.slice() }
+        }
+        more = parsedMore
+        focusModelCache.chatgptMore = more.map(({ value, label }) => ({ value, label }))
+      }
+      const checked = [...main, ...more].filter(item => item.selected)
+      const merged = [], seen = new Set()
+      for (const option of [...(focusModelCache.chatgptMain || []), ...(focusModelCache.chatgptMore || [])]) {
+        if (seen.has(option.value) || merged.length >= 20) continue
+        seen.add(option.value)
+        merged.push(option)
+      }
+      if (checked.length === 1 && !merged.some(option => option.value === checked[0].value) && merged.length === 20) {
+        merged[19] = { value: checked[0].value, label: checked[0].label }
+      }
+      data.models = merged
+      if (checked.length === 1) data.model = checked[0].value
+      else if (checked.length > 1) data.model = null
+      else data.model = legacy?.toggle && !legacy.panel ? focusChatgptSelectionLabelModel(menu, rules, merged) : null
+      if (data.model && focusModelCache.chatgptSliderModel && focusModelCache.chatgptSliderModel !== data.model) {
+        focusModelCache.chatgptPos0 = null
+      }
+      if (data.model) {
+        if (focusModelCache.chatgptPos0 && focusModelCache.chatgptPos0.model === null) {
+          focusModelCache.chatgptPos0.model = data.model
+        }
+        focusModelCache.chatgptSliderModel = data.model
+      }
       const slider = menu.querySelector(rules.sliderSelector), input = slider?.querySelector('[role="slider"]')
-      data.efforts = input?.getAttribute('aria-valuemin') === '0' && input.getAttribute('aria-valuemax') === '2' &&
-        !controlDisabled(slider) && slider.querySelector('[aria-disabled="true"], [data-locked="true"]') === null
-        ? rules.efforts.map(({ value, label }) => ({ value, label })) : []
+      const sliderActive = !slider || !slider.closest?.('[aria-hidden="true"]')
+      if (sliderActive) {
+        const rangeRules = focusChatgptSliderRange(slider, input, rules)
+        if (rangeRules) {
+          const max = Number(input.getAttribute('aria-valuemax'))
+          const effortAttr = trigger.getAttribute(rules.effortAttribute)
+          const now = Number(input.getAttribute('aria-valuenow'))
+          const livePos = Number.isFinite(now) ? Math.round(now) : null
+          if (max >= 3 && livePos === 0 && effortAttr && /^[a-z0-9][a-z0-9_-]{0,31}$/i.test(effortAttr) &&
+            !rangeRules.some(item => item.position > 0 && item.value === effortAttr)) {
+            focusModelCache.chatgptPos0 = { model: data.model ?? null, value: effortAttr, label: focusChatgptEffortLabel(effortAttr) }
+          }
+          data.efforts = rangeRules.map(item => max >= 3 && item.position === 0 && focusModelCache.chatgptPos0
+            ? { value: focusModelCache.chatgptPos0.value, label: focusModelCache.chatgptPos0.label }
+            : { value: item.value, label: item.label })
+        } else data.efforts = []
+      }
     }
     const effort = trigger.getAttribute(rules.effortAttribute)
+    if (effort !== null && !data.efforts.some(item => item.value === effort) && !focusModelCache.chatgptPos0 &&
+      data.efforts.length >= 4 && ['none', 'low', 'minimal', 'light'].includes(effort)) {
+      focusModelCache.chatgptPos0 = { model: data.model ?? null, value: effort, label: focusChatgptEffortLabel(effort) }
+      data.efforts = [{ value: effort, label: focusChatgptEffortLabel(effort) }, ...data.efforts.slice(1)]
+    }
     if (effort !== null || menu) data.effort = data.efforts.some(item => item.value === effort) ? effort : null
     return { ...data, models: data.models.slice(), efforts: data.efforts.slice() }
   }
@@ -9661,7 +9917,7 @@
       if (!operation || operation.token !== token || !click || click.step !== step || click.prepared || !operation.current()) return null
       click.prepared = true
       const point = focusModelClickPoint(click.target, click.fraction, click.dismiss, click.validate)
-      if (!point.ok) { click.dispatched = false; click.detailReason = point.detail; return null }
+      if (!point.ok) { click.dispatched = false; click.detailReason = point.detail; click.diagInfo = point.diagInfo || null; return null }
       return point.keyCode ? { keyCode: point.keyCode } : { x: point.x, y: point.y, ...(click.hover ? { hover: true } : {}) }
     },
     finishFocusModelClick(token, step, dispatched, reason = null) {
@@ -9703,19 +9959,21 @@
         }
         return operation.current() && predicate()
       }
-      const diag = { stage: 'prepare', target: null, detail: null, settleMs: 0 }
-      const note = (stage, target, detail = null, settleMs = 0) => {
+      const diag = { stage: 'prepare', target: null, detail: null, settleMs: 0, extra: null }
+      const note = (stage, target, detail = null, settleMs = 0, extra = null) => {
         diag.stage = stage
         diag.target = target
         diag.detail = detail
         if (settleMs > 0) diag.settleMs = settleMs
+        diag.extra = extra && typeof extra === 'object' ? extra : null
       }
-      const fail = (nextOutcome, nextReason, stage, target, detail) => {
-        note(stage, target, detail)
+      const fail = (nextOutcome, nextReason, stage, target, detail, settleMs = 0, extra = null) => {
+        note(stage, target, detail, settleMs, extra)
         return [nextOutcome, nextReason]
       }
       const clickDetail = (click, fallback = 'native-input-failed') =>
         operation.lastFailure || click?.detailReason || click?.reason || (click?.dispatched === false ? 'native-click-not-dispatched' : fallback)
+      const clickExtra = click => (!operation.lastFailure && click?.diagInfo) || null
       const nativeInput = async (target, { fraction = null, validate = () => true, dismiss = false, hover = false } = {}) => {
         if (!target || !operation.current() || Date.now() >= deadline || operation.step >= 10) {
           operation.lastFailure = !target ? 'control-missing' : !operation.current() ? 'conversation-changed' : operation.step >= 10 ? 'step-limit' : 'target-not-ready'
@@ -9732,25 +9990,29 @@
         let stable = 0
         return await waitFor(() => { stable = predicate() ? stable + 1 : 0; return stable >= 3 })
       }
-      const settleClickTarget = async (getTarget, skipWhen = null) => {
+      const settleClickTarget = async (getTarget, skipWhen = null, timeout = 500, fraction = null) => {
         let ready = null
         const started = Date.now()
         await waitFor(() => {
           if (skipWhen?.()) { ready = { ok: true }; return true }
           const live = getTarget()
           if (!live) return false
-          ready = focusModelClickPoint(live)
-          if (!ready.ok && ready.detail === 'target-offscreen') {
-            live.scrollIntoView?.({ block: 'nearest' })
-            ready = focusModelClickPoint(live)
+          ready = focusModelClickPoint(live, fraction)
+          if (!ready.ok && ready.detail === 'target-offscreen' && ready.scrollable !== false) {
+            live.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: 'instant' })
+            ready = focusModelClickPoint(live, fraction)
+            if (!ready.ok && ready.detail === 'target-offscreen' && ready.scrollable !== false) {
+              live.scrollIntoView?.({ block: 'center', inline: 'center', behavior: 'instant' })
+              ready = focusModelClickPoint(live, fraction)
+            }
           }
           return ready.ok
-        }, 500)
+        }, timeout)
         return { ready, settleMs: Date.now() - started }
       }
-      const openSubmenu = async (toggle, panelOf, sameToggle) => {
+      const openSubmenu = async (toggle, panelOf, sameToggle, markOpened = () => { openedEffortHere = true }) => {
         if (panelOf()) return panelOf()
-        openedEffortHere = true
+        markOpened()
         if (!await nativeInput(toggle, { hover: true, validate: sameToggle })) return null
         if (!await waitFor(() => !!panelOf(), 450)) {
           const clicked = await nativeInput(toggle, { validate: () => sameToggle() && !panelOf() })
@@ -9760,6 +10022,12 @@
         return panelOf()
       }
       const geminiEffortParts = () => focusGeminiEffortParts(focusModelPickerParts()?.menu, rules)
+      const chatgptSubmenu = () => focusChatgptSubmenuParts(focusModelPickerParts()?.menu, rules)
+      const dismissChatgptSubmenu = async panel => {
+        if (!panel) return false
+        const dismissed = await nativeInput(panel, { dismiss: true, validate: () => chatgptSubmenu()?.panel === panel })
+        return dismissed && await waitFor(() => !chatgptSubmenu()?.panel, 500)
+      }
       const claudeSubmenu = labels => {
         const toggle = focusClaudeSubmenuToggle(focusModelPickerParts()?.menu, labels)
         return toggle ? { toggle, panel: focusClaudeMenuPanel(toggle) } : null
@@ -9778,7 +10046,7 @@
         return dismissed && await waitFor(() => !activeClaudeSubmenu(), 500)
       }
       focusModeChanging = operation
-      let openedHere = false, openedEffortHere = false, outcome = 'unknown', reason = 'selection-unconfirmed'
+      let openedHere = false, openedEffortHere = false, openedLegacyHere = false, outcome = 'unknown', reason = 'selection-unconfirmed'
       let openedAiStudioMenu = null, openedAiStudioSettings = null
       let aiStudioMenuCloseRequested = false, aiStudioEffortCloseRequested = false
       // The settings panel and model drawer mount before their buttons can receive native clicks.
@@ -10018,7 +10286,7 @@
               }
               if (!sub) { note('locate', targetName, 'toggle-missing', settled.settleMs); return null }
               if (!sub.panel && !settled.ready?.ok) {
-                note('open', targetName, settled.ready?.detail || 'target-not-ready', settled.settleMs)
+                note('open', targetName, settled.ready?.detail || 'target-not-ready', settled.settleMs, settled.ready?.diagInfo)
                 return null
               }
               let panel = await openSubmenu(sub.toggle, () => claudeSubmenu(labels)?.panel ?? null,
@@ -10113,6 +10381,157 @@
           }
           parts = focusModelPickerParts()
           if (!parts?.menu) return fail('unknown', 'menu-unavailable', 'locate', 'root-menu', 'menu-not-mounted')
+          if (rules.kind === 'chatgpt') {
+            await waitFor(() => !!focusModelPickerParts()?.menu?.querySelector(rules.modelSelector + ', ' + rules.sliderSelector))
+            const ensureChatgptListVisible = async (targetFn, targetName = 'model-option') => {
+              const currentTarget = targetFn()
+              if (currentTarget && isVisibleElement(currentTarget) && !currentTarget.closest?.('[aria-hidden="true"]')) return true
+              const visibleToggles = () => [...(focusModelPickerParts()?.menu?.querySelectorAll(rules.viewToggleSelector) || [])]
+                .filter(node => isVisibleElement(node) && !node.closest?.('[aria-hidden="true"]'))
+              const settledToggle = await settleClickTarget(() => {
+                const toggles = visibleToggles()
+                return toggles.length === 1 ? toggles[0] : null
+              })
+              const toggles = visibleToggles()
+              if (toggles.length !== 1 || !settledToggle.ready?.ok) {
+                note('open', 'submenu', toggles.length !== 1 ? 'toggle-missing' : (settledToggle.ready?.detail || 'target-not-ready'), settledToggle.settleMs, toggles.length === 1 ? settledToggle.ready?.diagInfo : null)
+                return false
+              }
+              if (!await nativeInput(toggles[0], {
+                validate: () => { const live = visibleToggles(); return live.length === 1 && live[0] === toggles[0] }
+              })) {
+                note('open', 'submenu', clickDetail(operation.click), settledToggle.settleMs, clickExtra(operation.click))
+                return false
+              }
+              if (!await waitFor(() => {
+                const next = targetFn()
+                return !!next && isVisibleElement(next) && !next.closest?.('[aria-hidden="true"]')
+              })) {
+                note('locate', targetName, 'option-missing')
+                return false
+              }
+              return true
+            }
+            const openChatgptLegacy = async () => {
+              const initial = chatgptSubmenu()
+              if (!initial?.toggle) { note('locate', 'more-models', 'toggle-missing'); return null }
+              if (initial.panel) return initial.panel
+              if (!await ensureChatgptListVisible(() => chatgptSubmenu()?.toggle, 'more-models')) return null
+              const settledToggle = await settleClickTarget(() => chatgptSubmenu()?.toggle, () => !!chatgptSubmenu()?.panel, 900)
+              const live = chatgptSubmenu()
+              if (!live?.toggle) { note('locate', 'more-models', 'toggle-missing', settledToggle.settleMs); return null }
+              if (!live.panel && !settledToggle.ready?.ok) {
+                note('open', 'more-models', settledToggle.ready?.detail || 'target-not-ready', settledToggle.settleMs, settledToggle.ready?.diagInfo)
+                return null
+              }
+              const panel = await openSubmenu(live.toggle, () => chatgptSubmenu()?.panel ?? null,
+                () => chatgptSubmenu()?.toggle === live.toggle, () => { openedLegacyHere = true })
+              if (!panel) {
+                note('open', 'more-models', clickDetail(operation.click, 'submenu-no-panel'), settledToggle.settleMs, clickExtra(operation.click))
+                return null
+              }
+              await waitFor(() => (focusChatgptModelOptions(panel, rules) || []).length > 0, 500)
+              focusModelSettingsOf()
+              const activePanel = chatgptSubmenu()?.panel ?? null
+              if (!activePanel) { note('verify', 'more-models', 'panel-vanished', settledToggle.settleMs); return null }
+              return activePanel
+            }
+            let data = focusModelSettingsOf()
+            if (kind === 'read') {
+              if (!data.models.length) return fail('unavailable', 'model-options-missing', 'locate', 'root-menu', 'model-options-missing')
+              if (chatgptSubmenu()?.toggle && !chatgptSubmenu()?.panel) {
+                if (!await openChatgptLegacy()) return ['unknown', 'menu-unavailable']
+                data = focusModelSettingsOf()
+              }
+              return data.model ? ['ok', 'settings-read'] : fail('unknown', 'selection-unconfirmed', 'verify', 'trigger', 'active-model-missing')
+            }
+            if (kind === 'model') {
+              if (!data.models.length) return fail('unavailable', 'model-options-missing', 'locate', 'root-menu', 'model-options-missing')
+              if (!data.models.some(item => item.value === value) && chatgptSubmenu()?.toggle && !chatgptSubmenu()?.panel) {
+                if (!await openChatgptLegacy()) return ['unknown', 'menu-unavailable']
+                data = focusModelSettingsOf()
+              }
+              if (!data.models.some(item => item.value === value)) return fail('invalid', 'option-unavailable', 'locate', 'model-option', 'option-missing')
+              if (data.model === value) return ['ok', 'already-selected']
+              const locateIn = panel => (focusChatgptModelOptions(panel, rules) || [])
+                .filter(option => option.value === value).map(option => option.node)
+              let inLegacy = false
+              let locate = () => locateIn(focusModelPickerParts()?.menu)
+              let matches = locate()
+              if (matches.length !== 1) {
+                if (!matches.length && chatgptSubmenu()?.toggle) {
+                  const legacyPanel = await openChatgptLegacy()
+                  if (!legacyPanel) return ['unknown', 'menu-unavailable']
+                  inLegacy = true
+                  locate = () => locateIn(chatgptSubmenu()?.panel)
+                  matches = locate()
+                }
+                if (matches.length !== 1) return fail('unavailable', 'option-unavailable', 'locate', 'model-option', matches.length ? 'option-ambiguous' : 'option-missing')
+              }
+              if (!inLegacy && !await ensureChatgptListVisible(() => locate()[0] || null, 'model-option')) {
+                return ['unknown', diag.detail === 'option-missing' ? 'menu-unavailable' : 'native-input-failed']
+              }
+              const settledOption = await settleClickTarget(() => locate()[0] || null, null, 900)
+              matches = locate()
+              if (matches.length !== 1 || !settledOption.ready?.ok) {
+                return fail('unknown', 'native-input-failed', 'confirm', 'model-option',
+                  matches.length !== 1 ? 'option-missing' : (settledOption.ready?.detail || 'target-not-ready'), settledOption.settleMs,
+                  matches.length === 1 ? settledOption.ready?.diagInfo : null)
+              }
+              if (!await nativeInput(matches[0], { validate: () => {
+                const current = locate()
+                return current.length === 1 && current[0] === matches[0]
+              } })) {
+                return fail('unknown', 'native-input-failed', 'confirm', 'model-option', clickDetail(operation.click), settledOption.settleMs, clickExtra(operation.click))
+              }
+              return await confirmed(() => {
+                const liveMenu = focusModelPickerParts()?.menu
+                const liveSlider = liveMenu?.querySelector(rules.sliderSelector)
+                return !chatgptSubmenu()?.panel && (!liveSlider || !liveSlider.closest?.('[aria-hidden="true"]')) &&
+                  focusModelSettingsOf().model === value
+              }) ? ['ok', 'selection-confirmed'] : fail('unknown', 'selection-unconfirmed', 'verify', 'model-option', 'selection-unconfirmed')
+            }
+            if (!data.efforts.some(item => item.value === value)) return fail('invalid', 'option-unavailable', 'locate', 'effort-option', 'option-missing')
+            if (data.effort === value) return ['ok', 'already-selected']
+            const model = data.model
+            const slider = parts.menu.querySelector(rules.sliderSelector)
+            const input = slider?.querySelector('[role="slider"]')
+            const rangeRules = !slider?.closest?.('[aria-hidden="true"]') ? focusChatgptSliderRange(slider, input, rules) : null
+            const max = input ? Number(input.getAttribute('aria-valuemax')) : NaN
+            const effortIndex = data.efforts.findIndex(item => item.value === value)
+            const rule = rangeRules?.find(item => item.value === value) || (effortIndex >= 0 ? rangeRules?.[effortIndex] : null)
+            if (!slider || !input || !rule || !Number.isSafeInteger(max) || max <= 0) {
+              return fail('unavailable', 'slider-unavailable', 'locate', 'slider', 'slider-unavailable')
+            }
+            const root = slider.querySelector(rules.sliderRootSelector)
+            const target = root && isVisibleElement(root) ? root : slider
+            const ticks = rules.sliderTickSelector ? [...(slider.querySelectorAll?.(rules.sliderTickSelector) || [])] : []
+            let fraction = rule.position / max
+            if (target === slider && ticks.length === max + 1 && ticks.every(isVisibleElement)) {
+              const sliderBox = slider.getBoundingClientRect?.()
+              const tickBox = ticks[rule.position]?.getBoundingClientRect?.()
+              if (sliderBox?.width > 0 && tickBox?.width > 0) {
+                const center = tickBox.left + tickBox.width / 2
+                const raw = Math.max(0, Math.min(1, (center - sliderBox.left) / sliderBox.width))
+                fraction = getComputedStyle(slider).direction === 'rtl' ? 1 - raw : raw
+              }
+            }
+            const settledSlider = await settleClickTarget(() => target, null, 500, fraction)
+            if (!settledSlider.ready?.ok) {
+              return fail('unknown', 'native-input-failed', 'confirm', 'slider', settledSlider.ready?.detail || 'target-not-ready', settledSlider.settleMs, settledSlider.ready?.diagInfo)
+            }
+            if (!await nativeInput(target, { fraction, validate: () => focusModelSettingsOf().model === model &&
+              focusModelPickerParts()?.menu?.querySelector(rules.sliderSelector) === slider })) {
+              return fail('unknown', 'native-input-failed', 'confirm', 'slider', clickDetail(operation.click), settledSlider.settleMs, clickExtra(operation.click))
+            }
+            return await confirmed(() => {
+              const settings = focusModelSettingsOf()
+              const liveInput = focusModelPickerParts()?.menu?.querySelector(rules.sliderSelector)?.querySelector('[role="slider"]')
+              const livePos = Number(liveInput?.getAttribute('aria-valuenow'))
+              return settings.model === model && (settings.effort === value ||
+                (max >= 3 && rule.position === 0 && Number.isFinite(livePos) && Math.round(livePos) === 0 && !!settings.effort))
+            }) ? ['ok', 'selection-confirmed'] : fail('unknown', 'selection-unconfirmed', 'verify', 'slider', 'selection-unconfirmed')
+          }
           const data = focusModelSettingsOf()
           if (!data.models.length) return fail('unavailable', 'model-options-missing', 'locate', 'root-menu', 'model-options-missing')
           if (kind === 'read') return data.model ? ['ok', 'settings-read'] : fail('unknown', 'selection-unconfirmed', 'verify', 'trigger', 'active-model-missing')
@@ -10121,66 +10540,43 @@
             if (data.model === value) return ['ok', 'already-selected']
             const locate = () => {
               const menu = focusModelPickerParts()?.menu
-              return rules.kind === 'gemini' ? focusGeminiModelOptions(menu, rules).filter(option => option.value === value).map(option => option.node) :
-                [...(menu?.querySelectorAll(rules.modelSelector) || [])].filter(node => collapse(node.textContent || '') === value)
+              return focusGeminiModelOptions(menu, rules).filter(option => option.value === value).map(option => option.node)
             }
-            let matches = locate()
+            const matches = locate()
             if (matches.length !== 1) return fail('unavailable', 'option-unavailable', 'locate', 'model-option', matches.length ? 'option-ambiguous' : 'option-missing')
-            if (rules.kind === 'chatgpt' && (!isVisibleElement(matches[0]) || matches[0].closest('[aria-hidden="true"]'))) {
-              const toggles = [...parts.menu.querySelectorAll(rules.viewToggleSelector)].filter(node => isVisibleElement(node) && !node.closest('[aria-hidden="true"]'))
-              if (toggles.length !== 1 || !await nativeInput(toggles[0])) {
-                return fail('unknown', 'native-input-failed', 'open', 'submenu', toggles.length !== 1 ? 'toggle-missing' : clickDetail(operation.click))
-              }
-              if (!await waitFor(() => locate().some(node => isVisibleElement(node) && !node.closest('[aria-hidden="true"]')))) {
-                return fail('unknown', 'menu-unavailable', 'locate', 'model-option', 'option-missing')
-              }
-            }
-            matches = locate()
-            if (matches.length !== 1 || !await nativeInput(matches[0], { validate: () => {
+            if (!await nativeInput(matches[0], { validate: () => {
               const current = locate()
               return current.length === 1 && current[0] === matches[0]
             } })) {
-              return fail('unknown', 'native-input-failed', 'confirm', 'model-option', matches.length !== 1 ? 'option-missing' : clickDetail(operation.click))
+              return fail('unknown', 'native-input-failed', 'confirm', 'model-option', clickDetail(operation.click))
             }
-            return await confirmed(() => (rules.kind !== 'gemini' || !!focusModelPickerParts()) && focusModelSettingsOf().model === value)
+            return await confirmed(() => !!focusModelPickerParts() && focusModelSettingsOf().model === value)
               ? ['ok', 'selection-confirmed'] : fail('unknown', 'selection-unconfirmed', 'verify', 'model-option', 'selection-unconfirmed')
           }
           if (!data.efforts.some(item => item.value === value)) return fail('invalid', 'option-unavailable', 'locate', 'effort-option', 'option-missing')
           if (data.effort === value) return ['ok', 'already-selected']
-          if (rules.kind === 'gemini') {
-            const model = data.model, effort = geminiEffortParts()
-            if (!model || !effort) return fail('unavailable', 'control-missing', 'locate', model ? 'effort-menu' : 'trigger', model ? 'toggle-missing' : 'active-model-missing')
-            const visibleSubmenu = () => geminiEffortParts()?.expanded === true
-            const sameToggle = () => focusModelSettingsOf().model === model && geminiEffortParts()?.toggle === effort.toggle
-            if (!effort.expanded && !await openSubmenu(effort.toggle, () => visibleSubmenu() ? geminiEffortParts().panel : null, sameToggle)) {
-              return fail('unknown', 'menu-unavailable', 'open', 'effort-menu', clickDetail(operation.click, 'submenu-no-panel'))
-            }
-            const locate = () => {
-              const current = geminiEffortParts()
-              return current?.expanded ? focusGeminiEffortOptions(current.panel, rules).filter(option => option.value === value && isVisibleElement(option.node)) : []
-            }
-            const options = locate()
-            if (options.length !== 1) return fail('unavailable', 'option-unavailable', 'locate', 'effort-option', options.length ? 'option-ambiguous' : 'option-missing')
-            const target = options[0].node
-            if (!await nativeInput(target, { validate: () => {
-              const live = locate()
-              return focusModelSettingsOf().model === model && live.length === 1 && live[0].node === target
-            } })) return fail('unknown', 'native-input-failed', 'confirm', 'effort-option', clickDetail(operation.click))
-            return await confirmed(() => {
-              const settings = focusModelSettingsOf()
-              return !!focusModelPickerParts() && settings.model === model && settings.effort === value
-            }) ? ['ok', 'selection-confirmed'] : fail('unknown', 'selection-unconfirmed', 'verify', 'effort-option', 'selection-unconfirmed')
+          const model = data.model, effort = geminiEffortParts()
+          if (!model || !effort) return fail('unavailable', 'control-missing', 'locate', model ? 'effort-menu' : 'trigger', model ? 'toggle-missing' : 'active-model-missing')
+          const visibleSubmenu = () => geminiEffortParts()?.expanded === true
+          const sameToggle = () => focusModelSettingsOf().model === model && geminiEffortParts()?.toggle === effort.toggle
+          if (!effort.expanded && !await openSubmenu(effort.toggle, () => visibleSubmenu() ? geminiEffortParts().panel : null, sameToggle)) {
+            return fail('unknown', 'menu-unavailable', 'open', 'effort-menu', clickDetail(operation.click, 'submenu-no-panel'))
           }
-          const model = data.model, rule = parts.rules.efforts.find(item => item.value === value)
-          const slider = parts.menu.querySelector(parts.rules.sliderSelector)
-          const root = slider?.querySelector(parts.rules.sliderRootSelector)
-          if (!root || slider.closest('[aria-hidden="true"]')) return fail('unavailable', 'slider-unavailable', 'locate', 'slider', 'slider-unavailable')
-          if (!await nativeInput(root, { fraction: rule.position / 2, validate: () => focusModelSettingsOf().model === model &&
-            focusModelPickerParts()?.menu?.querySelector(parts.rules.sliderSelector) === slider })) {
-            return fail('unknown', 'native-input-failed', 'confirm', 'slider', clickDetail(operation.click))
+          const locate = () => {
+            const current = geminiEffortParts()
+            return current?.expanded ? focusGeminiEffortOptions(current.panel, rules).filter(option => option.value === value && isVisibleElement(option.node)) : []
           }
-          return await confirmed(() => focusModelSettingsOf().model === model && focusModelSettingsOf().effort === value)
-            ? ['ok', 'selection-confirmed'] : fail('unknown', 'selection-unconfirmed', 'verify', 'slider', 'selection-unconfirmed')
+          const options = locate()
+          if (options.length !== 1) return fail('unavailable', 'option-unavailable', 'locate', 'effort-option', options.length ? 'option-ambiguous' : 'option-missing')
+          const target = options[0].node
+          if (!await nativeInput(target, { validate: () => {
+            const live = locate()
+            return focusModelSettingsOf().model === model && live.length === 1 && live[0].node === target
+          } })) return fail('unknown', 'native-input-failed', 'confirm', 'effort-option', clickDetail(operation.click))
+          return await confirmed(() => {
+            const settings = focusModelSettingsOf()
+            return !!focusModelPickerParts() && settings.model === model && settings.effort === value
+          }) ? ['ok', 'selection-confirmed'] : fail('unknown', 'selection-unconfirmed', 'verify', 'effort-option', 'selection-unconfirmed')
         }
         ;[outcome, reason] = await perform()
       } catch {
@@ -10222,7 +10618,11 @@
           const sub = activeClaudeSubmenu()
           if (sub) { closingTarget = 'submenu'; closed = await dismissClaudeSubmenu(sub) }
         }
-        if (openedHere && operation.current()) {
+        if (rules.kind === 'chatgpt' && (openedHere || openedLegacyHere) && operation.current()) {
+          const subPanel = chatgptSubmenu()?.panel
+          if (subPanel) { closingTarget = 'submenu'; closed = await dismissChatgptSubmenu(subPanel) }
+        }
+        if (openedHere && (rules.kind !== 'chatgpt' || closed) && operation.current()) {
           const { trigger, menu } = focusModelPickerParts() || {}
           if (trigger?.getAttribute('aria-expanded') === 'true') {
             closingTarget = 'root-menu'
@@ -10246,6 +10646,7 @@
       const reply = result(outcome, reason)
       if (outcome === 'ok') return reply
       const diagnostic = {
+        ...(diag.extra || {}),
         ...(diag.stage ? { stage: diag.stage } : {}),
         ...(diag.target ? { target: diag.target } : {}),
         ...(diag.detail ? { detail: diag.detail } : {}),

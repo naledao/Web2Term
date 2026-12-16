@@ -1,11 +1,11 @@
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { FOCUS_MODEL_SETTING_DETAILS, FOCUS_MODEL_SETTING_TARGETS, validFocusComposerModeId, validFocusModelLabel, validFocusModelValue, type FocusComposerModeId, type FocusOwner, type FocusSendOutcome, type FocusEditDiagnostic, type FocusModelSettingDetail, type FocusModelSettingTarget, type GeminiComposerMode } from '../shared/focus-chat'
+import { copyFocusModelSettingGeometry, FOCUS_MODEL_SETTING_DETAILS, FOCUS_MODEL_SETTING_TARGETS, validFocusComposerModeId, validFocusModelLabel, validFocusModelValue, type FocusComposerModeId, type FocusOwner, type FocusSendOutcome, type FocusEditDiagnostic, type FocusModelSettingDetail, type FocusModelSettingDiagnostic, type FocusModelSettingTarget, type GeminiComposerMode } from '../shared/focus-chat'
 import type { FocusFilePreviewStage } from '../shared/focus-file-links'
 import type { DotAvatarStatus } from '../shared/focus-chat'
 
-interface FocusDiagnostic extends FocusEditDiagnostic {
+interface FocusDiagnostic extends FocusEditDiagnostic, Omit<FocusModelSettingDiagnostic, 'stage' | 'settleMs'> {
   target?: FocusModelSettingTarget
   detail?: FocusModelSettingDetail
   stepCount?: number
@@ -98,6 +98,7 @@ export function writeFocusDiagnostic(owner: FocusOwner, payload: FocusDiagnostic
   if (typeof payload.target === 'string' && (FOCUS_MODEL_SETTING_TARGETS as readonly string[]).includes(payload.target)) details.target = payload.target
   if (typeof payload.detail === 'string' && (FOCUS_MODEL_SETTING_DETAILS as readonly string[]).includes(payload.detail)) details.detail = payload.detail
   if (typeof payload.stepCount === 'number' && Number.isSafeInteger(payload.stepCount) && payload.stepCount >= 0 && payload.stepCount <= 20) details.stepCount = payload.stepCount
+  copyFocusModelSettingGeometry(details, payload as unknown as Record<string, unknown>)
     if (['invalid-request', 'conversation-changed', 'page-busy', 'no-composer', 'native-draft', 'missing-prefix', 'candidate-not-unique',
       'invalid-position', 'edit-button-missing', 'cancelled', 'editor-missing', 'original-text-mismatch', 'insert-failed', 'form-not-ready',
       'new-user-confirmed', 'submit-unconfirmed', 'page-unavailable', 'rules-missing', 'edit-in-progress', 'api-missing', 'invalid-result',
