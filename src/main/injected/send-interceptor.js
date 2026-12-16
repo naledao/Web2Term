@@ -457,10 +457,13 @@
     state.programmatic = true
     completionBoundaryTimer = setTimeout(releaseCompletionBoundary, 2000)
   }
+  const EMPTY_TEXT_RETRY_DELAYS_MS = [400, 600, 800, 1200, 2000, 3000, 5000, 8000]
+  let emptyTextRetry = null
   let geminiRefusal = null
   const setReplyWaiting = (since, reason, messageId = null, computerBaseline = null, commandResult = false) => {
     pendingAssistantCompletion = null
     pendingComputerRecognition = null
+    emptyTextRetry = null
     geminiRefusal = commandResult ? { path: location.pathname, generation: state.taskPromptGeneration, pageEpoch: computerPageEpoch, since } : null
     // Manual checkNow is allowed for legacy commands, but cannot re-arm desktop history.
     const confirmedSend = ['user-sent', 'result-sent', 'file-send-submitted', 'smart-ui-sent', 'user-edited'].includes(reason)
@@ -6621,6 +6624,24 @@
     }, REPLY_SETTLE_MS)
   }
 
+  // AI Studio can emit a finished code-block turn whose DOM `textContent` is populated
+  // while `innerText` momentarily reads empty and then recovers with no matched DOM mutation.
+  const scheduleEmptyTextRetry = (node, messageId) => {
+    if (state.awaitingReplySince === 0 || !messageId) return false
+    const root = replyRootOf(node)
+    if (!String(root?.textContent || '').trim()) return false
+    const key = JSON.stringify([location.pathname, state.taskPromptGeneration, messageId])
+    const count = emptyTextRetry?.key === key ? emptyTextRetry.count : 0
+    if (count >= EMPTY_TEXT_RETRY_DELAYS_MS.length) return false
+    emptyTextRetry = { key, count: count + 1 }
+    if (settleTimer) clearTimeout(settleTimer)
+    settleTimer = setTimeout(() => {
+      settleTimer = null
+      checkForCommand()
+    }, EMPTY_TEXT_RETRY_DELAYS_MS[count])
+    return true
+  }
+
   /**
    * Record why a settled reply produced no command, including changes within that same reply.
    *
@@ -7272,6 +7293,7 @@
       noteScan(messageId, 'still-generating')
       return
     }
+    if (text.trim()) emptyTextRetry = null
     if (focusReviewToken && state.awaitingReplySince !== 0) {
       settleAssistantReply(messageId, text)
       return
@@ -7398,6 +7420,16 @@
          * not even reach the end of the `command` value.
          */
         commandParseFailed(node, messageId, commandInput)
+        return
+      }
+
+      if (!text.trim() && scheduleEmptyTextRetry(node, messageId)) {
+        noteScan(messageId, 'no-command', {
+          textHead: '',
+          bracesBalanced: finished,
+          awaitingReply: state.awaitingReplySince !== 0,
+          emptyTextRetry: emptyTextRetry.count
+        })
         return
       }
 
