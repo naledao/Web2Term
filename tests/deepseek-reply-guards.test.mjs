@@ -5,6 +5,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { Script } from 'node:vm'
+import katex from 'katex'
+import { fromHtmlIsomorphic } from 'hast-util-from-html-isomorphic'
 import ts from 'typescript'
 
 const interceptorSource = readFileSync(new URL('../src/main/injected/send-interceptor.js', import.meta.url), 'utf8')
@@ -12,7 +14,7 @@ const interceptorSource = readFileSync(new URL('../src/main/injected/send-interc
 const fixtureHook = 'window[STATE_KEY] = {'
 assert.equal(interceptorSource.split(fixtureHook).length, 2)
 const instrumentedInterceptor = interceptorSource.replace(fixtureHook,
-  'window.__replyGuardFixture = { report, setReplyWaiting, state };\n' + fixtureHook)
+  'window.__replyGuardFixture = { report, setReplyWaiting, state, readReplyText, setFocusReviewToken: value => { focusReviewToken = value } };\n' + fixtureHook)
 const platformSource = readFileSync(new URL('../src/shared/platforms.ts', import.meta.url), 'utf8')
 const platformExports = {}
 new Script(ts.transpileModule(platformSource, {
@@ -186,6 +188,12 @@ function fixture(nodes, page = DEEPSEEK_PAGE) {
     confirmResult() {
       window.__replyGuardFixture.state.replyActionDetected = false
       window.__replyGuardFixture.setReplyWaiting(++now, 'result-sent')
+    },
+    setFocusReviewToken(token) {
+      window.__replyGuardFixture.setFocusReviewToken(token)
+    },
+    readReplyText(node) {
+      return window.__replyGuardFixture.readReplyText(node)
     },
     continues: () => events.filter((event) => event.event === 'continue-generation'),
     commands: () => events.filter((event) => event.event === 'command'),
@@ -996,55 +1004,150 @@ const stoppedTurn = (key) => element('div', { 'data-virtual-list-item-key': key 
 // The first scan only marks the turn; the settle timer rescans it.
 const settleStopped = (app) => { app.advance(4000); app.tick(4000); app.tick(800) }
 
-test('DeepSeek interruptions use edit recovery and never press Continue or send a continuation message', () => {
-  for (const reasoningOnly of [false, true]) {
+test('DeepSeek automatically presses a usable Continue button instead of editing the previous message', () => {
+  for (const kind of ['stopped-reasoning', 'prose']) {
     const button = continueButton()
-    const reply = reasoningOnly ? stoppedTurn('2') : proseTurn('2', '未完成的回顾：' + commandJson('echo should-not-run'), button)
+    const reply = kind === 'stopped-reasoning'
+      ? element('div', { 'data-virtual-list-item-key': '2' }, [
+        element('div', { class: 'ds-think-header' }, [element('span', {}, '已停止')]),
+        element('div', { class: 'ds-think-content' }, '用户想了解当前项目，需要先读取项目说明。'),
+        button
+      ])
+      : proseTurn('2', '未完成的回顾：' + commandJson('echo should-not-run'), button)
     const app = fixture([userTurn('1'), reply])
     const sent = stubSends(app)
     app.controller.checkNow()
-    assert.equal(app.events.some(event => event.reason === 'stopped-retry-detected'), false, 'wait until the stopped reply is stable')
-    settleStopped(app)
-    assert.ok(app.events.some(event => event.reason === 'stopped-retry-detected'))
-    assert.ok(app.events.some(event => event.reason === 'stopped-retry-failed' && event.step === 'edit-button'), 'the user row is selected even before an assistant answer marker exists')
-    assert.equal(button.clicks, 0)
-    assert.deepEqual(sent, [])
-    assert.equal(app.commands().length, 0)
-    app.scan() // Missing edit control gives up; it never falls back to the old recovery method.
-    assert.equal(app.controller.status().awaitingReplySince, 0)
-    assert.equal(app.commands().length, 0)
-    assert.deepEqual(sent, [])
-    assert.equal(app.continues().some(event => event.reason === 'continue-clicked'), false)
+    app.tick(250)
+    assert.equal(button.clicks, 1, kind)
+    assert.deepEqual(app.continues().map((event) => [event.reason, event.attempt, event.pagePath]),
+      [['continue-clicked', 1, '/a/chat/s/offline-fixture']])
+    assert.equal(app.events.some((event) => event.reason === 'stopped-retry-detected'), false, kind)
+    assert.equal(app.events.some((event) => event.event === 'assistant-message' || event.event === 'task-finished'), false, kind)
+    assert.equal(app.commands().length, 0, kind)
+    assert.deepEqual(sent, [], kind)
+    assert.notEqual(app.controller.status().awaitingReplySince, 0, kind)
   }
 })
 
-test('restored or explicitly ended DeepSeek tasks are not edited to recover a stopped reply', () => {
+test('DeepSeek stopped reasoning without a usable Continue button still falls back to edit recovery', () => {
+  const app = fixture([userTurn('1'), stoppedTurn('2')])
+  const sent = stubSends(app)
+  app.controller.checkNow()
+  assert.equal(app.events.some(event => event.reason === 'stopped-retry-detected'), false, 'wait until the stopped reply is stable')
+  settleStopped(app)
+  assert.ok(app.events.some(event => event.reason === 'stopped-retry-detected'))
+  assert.ok(app.events.some(event => event.reason === 'stopped-retry-failed' && event.step === 'edit-button'), 'the user row is selected even before an assistant answer marker exists')
+  assert.deepEqual(sent, [])
+  assert.equal(app.commands().length, 0)
+  app.scan() // Missing edit control gives up; it never falls back to sending 继续.
+  assert.equal(app.controller.status().awaitingReplySince, 0)
+  assert.equal(app.commands().length, 0)
+  assert.deepEqual(sent, [])
+  assert.equal(app.continues().some(event => event.reason === 'continue-clicked'), false)
+})
+
+test('DeepSeek falls back to edit recovery only after Continue hits its press limit on reasoning-only turns', () => {
+  const button = continueButton()
+  const reply = element('div', { 'data-virtual-list-item-key': '2' }, [
+    element('div', { class: 'ds-think-header' }, [element('span', {}, '已停止')]),
+    element('div', { class: 'ds-think-content' }, '用户想了解当前项目，需要先读取项目说明。'),
+    button
+  ])
+  const app = fixture([userTurn('1'), reply])
+  app.controller.checkNow()
+  for (let attempt = 2; attempt <= 5; attempt += 1) {
+    app.advance(5000); app.tick(5000); app.tick(800)
+    assert.equal(button.clicks, attempt)
+  }
+  assert.equal(app.events.some(event => event.reason === 'stopped-retry-detected'), false)
+  app.advance(5000); app.tick(5000); app.tick(800)
+  assert.equal(button.clicks, 5)
+  assert.ok(app.continues().some(event => event.reason === 'continue-limit' && event.attempt === 5))
+  assert.equal(app.events.some(event => event.reason === 'stopped-retry-detected'), false, 'wait until the stopped turn settles before edit fallback')
+  settleStopped(app)
+  assert.ok(app.events.some(event => event.reason === 'stopped-retry-detected'))
+})
+
+test('a trusted Stop prevents automatic Continue clicks and edit recovery', () => {
+  const composer = element('textarea', { placeholder: '发送消息' })
+  composer.value = ''
+  const stop = element('button', { 'aria-label': '停止' }, element('span', {}, '■'))
+  const toolbar = element('div', {}, [composer, element('button', {}, '附件'), stop])
+  const button = continueButton()
+  const reply = element('div', { 'data-virtual-list-item-key': '2' }, [
+    element('div', { class: 'ds-think-header' }, [element('span', {}, '已停止')]),
+    element('div', { class: 'ds-think-content' }, '部分思考'),
+    button
+  ])
+  const page = { ...DEEPSEEK_PAGE, stopButtonSelectors: ['button[aria-label="停止"]'], sendButtonSelectors: ['button[aria-label="停止"]'] }
+  const user = userTurn('1')
+  const app = fixture([user, reply, toolbar], page)
+  app.confirmSend()
+  app.click(stop.childNodes[0], true)
+  app.replaceNodes([user, reply])
+  app.scan(); settleStopped(app)
+  assert.equal(button.clicks, 0)
+  assert.equal(app.continues().length, 0)
+  assert.equal(app.events.some(event => event.reason === 'stopped-retry-detected'), false)
+})
+
+test('restored or explicitly ended DeepSeek tasks neither press Continue nor edit to recover a stopped reply', () => {
   for (const ended of [false, true]) {
     const button = continueButton()
-    const app = fixture([userTurn('1'), proseTurn('2', '部分回复', button)])
-    if (ended) { app.controller.checkNow(); app.controller.endTask() }
+    const reply = proseTurn('2', '部分回复', button)
+    const app = fixture([userTurn('1')])
+    if (ended) { app.confirmSend(); app.controller.endTask() }
     else app.controller.armBaseline()
+    app.replaceNodes([userTurn('1'), reply])
     settleStopped(app); app.scan()
     assert.equal(app.events.some(event => event.reason === 'stopped-retry-detected'), false)
     assert.equal(button.clicks, 0)
   }
 })
 
-test('a disabled DeepSeek Continue control still selects edit recovery', () => {
+test('a disabled DeepSeek Continue control is not clicked and falls back to edit recovery when reasoning stopped', () => {
   const button = continueButton()
   button.attributes['aria-disabled'] = 'true'
-  const app = fixture([userTurn('1'), proseTurn('2', '部分回复', button)])
+  const reply = element('div', { 'data-virtual-list-item-key': '2' }, [
+    element('div', { class: 'ds-think-header' }, [element('span', {}, '已停止')]),
+    element('div', { class: 'ds-think-content' }, '部分思考'),
+    button
+  ])
+  const app = fixture([userTurn('1'), reply])
   app.controller.checkNow(); settleStopped(app)
   assert.ok(app.events.some(event => event.reason === 'stopped-retry-detected'))
   assert.equal(button.clicks, 0)
   assert.equal(app.continues().some(event => event.reason === 'continue-clicked'), false)
+
+  // Becoming enabled before edit recovery settles cancels the edit fallback and clicks Continue.
+  const recovering = continueButton()
+  recovering.attributes['aria-disabled'] = 'true'
+  const delayed = element('div', { 'data-virtual-list-item-key': '2' }, [
+    element('div', { class: 'ds-think-header' }, [element('span', {}, '已停止')]),
+    element('div', { class: 'ds-think-content' }, '部分思考'),
+    recovering
+  ])
+  const app2 = fixture([userTurn('1'), delayed])
+  app2.controller.checkNow()
+  app2.advance(3000)
+  delete recovering.attributes['aria-disabled']
+  app2.scan()
+  assert.equal(recovering.clicks, 1)
+  assert.equal(app2.events.some(event => event.reason === 'stopped-retry-detected'), false)
+  recovering.attributes['aria-disabled'] = 'true'
+  app2.advance(1000); app2.tick(4000); app2.tick(800)
+  assert.equal(app2.events.some(event => event.reason === 'stopped-retry-detected'), false, 'Continue cleared the earlier settle timer')
 })
 
 test('changed interrupted content starts a fresh stability wait before edit recovery', () => {
-  const app = fixture([userTurn('1'), proseTurn('2', '第一段', continueButton())])
+  const stoppedWithText = (key, text) => element('div', { 'data-virtual-list-item-key': key }, [
+    element('div', { class: 'ds-think-header' }, [element('span', {}, '已停止')]),
+    element('div', { class: 'ds-think-content' }, text)
+  ])
+  const app = fixture([userTurn('1'), stoppedWithText('2', '第一段')])
   app.controller.checkNow()
   app.advance(3000)
-  app.replaceNodes([userTurn('1'), proseTurn('2', '后续仍在变化的内容', continueButton())])
+  app.replaceNodes([userTurn('1'), stoppedWithText('2', '后续仍在变化的内容')])
   app.scan()
   app.advance(1000); app.tick(800)
   assert.equal(app.events.some(event => event.reason === 'stopped-retry-detected'), false)
@@ -1086,4 +1189,191 @@ test('automatic 继续 stops after three stopped replies in a row, and never fir
   const nothing = stubSends(answered)
   answered.controller.checkNow(); settleStopped(answered)
   assert.deepEqual(nothing, [], 'a turn with an answer is read normally')
+})
+
+test('DeepSeek server-unavailable retries through the full interceptor with +1s backoff and resets after a settled reply', () => {
+  const enableDomExtras = (node) => {
+    if (!node || node.nodeType !== 1) return node
+    Object.defineProperty(node, 'children', { get: () => node.childNodes.filter(child => child.nodeType === 1), configurable: true })
+    const baseMatches = node.matches.bind(node)
+    node.matches = selector => selector === '*' ? true : baseMatches(selector)
+    for (const child of node.childNodes) enableDomExtras(child)
+    return node
+  }
+  const errorRow = (key, text = '服务器暂时不可用') => enableDomExtras(element('div', { 'data-virtual-list-item-key': key }, [
+    element('div', { class: 'ds-message' }, [element('div', { class: 'ds-collapsible-text' }, '【文件读取请求格式错误：未执行】')]),
+    element('div', {}, [element('span', {}, text)])
+  ]))
+  const app = fixture([proseTurn('1', '上一条回答'), errorRow('2')])
+  app.confirmSend()
+  app.controller.checkNow()
+  assert.equal(app.events.some(event => event.reason === 'server-unavailable-retry-detected'), false, 'first failure waits 1 s before retrying')
+  app.advance(999); app.tick(1000)
+  assert.equal(app.events.some(event => event.reason === 'server-unavailable-retry-detected'), false)
+  app.advance(1); app.tick(1)
+  const first = app.events.filter(event => event.reason === 'server-unavailable-retry-detected')
+  assert.deepEqual(first.map(event => [event.attempt, event.delayMs]), [[1, 1000]])
+
+  // Simulate the edit resend returning a settled assistant reply; the retry counter must reset to 0.
+  app.replaceNodes([proseTurn('1', '上一条回答'), errorRow('2'), proseTurn('3', '已恢复正常回答。')])
+  app.scan()
+  app.tick(250)
+  assert.ok(app.events.some(event => event.event === 'assistant-message' && event.text.includes('已恢复正常回答')))
+
+  // A later server-unavailable error starts from 1 s again (attempt 1, delayMs 1000).
+  app.replaceNodes([proseTurn('1', '上一条回答'), proseTurn('3', '已恢复正常回答。'), errorRow('4')])
+  app.confirmSend()
+  app.controller.checkNow()
+  app.advance(1000); app.tick(1000)
+  const retries = app.events.filter(event => event.reason === 'server-unavailable-retry-detected')
+  assert.deepEqual(retries.map(event => [event.attempt, event.delayMs]), [[1, 1000], [1, 1000]])
+
+  // A user row with the phrase only inside its own collapsible message text is not treated as a server error.
+  const quoted = fixture([enableDomExtras(element('div', { 'data-virtual-list-item-key': '5' }, [
+    element('div', { class: 'ds-message' }, [element('div', { class: 'ds-collapsible-text' }, [element('span', {}, '服务器暂时不可用')])])
+  ]))])
+  quoted.confirmSend()
+  quoted.controller.checkNow()
+  quoted.advance(5000); quoted.tick(1000)
+  assert.equal(quoted.events.some(event => event.reason === 'server-unavailable-retry-detected'), false)
+})
+
+const katexNode = (tex, display = false) => {
+  const tree = fromHtmlIsomorphic(katex.renderToString(tex, { displayMode: display, throwOnError: false, strict: 'ignore' }), { fragment: true })
+  const convert = node => node.type === 'text' ? node.value : element(
+    node.tagName,
+    Object.fromEntries(Object.entries(node.properties || {}).map(([key, value]) => [
+      key === 'className' ? 'class' : key,
+      Array.isArray(value) ? value.join(' ') : String(value)
+    ])),
+    (node.children || []).map(convert)
+  )
+  return convert(tree.children[0])
+}
+
+test('DSML read_project_notes and rules_* calls normalize to JSON during a focus review turn', () => {
+  const token = 'W2T_RULES_' + '8'.repeat(32)
+  const cases = [
+    ['read_project_notes', [['version', 'true', '5d6ce81288fb01602f98aa6b'], ['turn', 'true', token]],
+      { type: 'read_project_notes', version: '5d6ce81288fb01602f98aa6b', turn: token }],
+    ['rules_list', [['turn', 'true', token], ['path', 'true', '.'], ['start', 'false', '1']],
+      { type: 'rules_list', turn: token, path: '.', start: 1 }],
+    ['rules_read', [['turn', 'true', token], ['path', 'true', 'AGENTS.md'], ['start', 'false', '1']],
+      { type: 'rules_read', turn: token, path: 'AGENTS.md', start: 1 }],
+    ['rules_save', [['turn', 'true', token], ['rules', 'false', '[{"path":"AGENTS.md","from":1,"to":2}]'], ['note', 'true', '已完成核对']],
+      { type: 'rules_save', turn: token, rules: [{ path: 'AGENTS.md', from: 1, to: 2 }], note: '已完成核对' }]
+  ]
+  for (const [tool, params, expected] of cases) {
+    const app = fixture([userTurn('1')])
+    app.confirmSend()
+    app.setFocusReviewToken(token)
+    app.replaceNodes([userTurn('1'), dsmlTurn('2', dsmlCall(tool, params, '| | DSML | | '))])
+    app.scan()
+    app.tick(250)
+    const replies = app.events.filter(event => event.event === 'focus-review-reply')
+    assert.equal(replies.length, 1, tool)
+    assert.equal(replies[0].reviewToken, token, tool)
+    assert.deepEqual(JSON.parse(replies[0].text), expected, tool)
+  }
+
+  // Quoted/code examples inside a review prose reply are preserved verbatim.
+  const app = fixture([userTurn('1')])
+  app.confirmSend()
+  app.setFocusReviewToken(token)
+  const example = dsmlCall('read_project_notes', [['version', 'true', 'v1'], ['turn', 'true', token]], '| | DSML | | ').join('\n')
+  const withChildren = node => {
+    if (!node || node.nodeType !== 1) return node
+    Object.defineProperty(node, 'children', { get: () => node.childNodes.filter(child => child.nodeType === 1), configurable: true })
+    for (const child of node.childNodes) withChildren(child)
+    return node
+  }
+  app.replaceNodes([userTurn('1'), withChildren(element('div', { 'data-virtual-list-item-key': '2' }, [
+    element('div', { class: 'ds-assistant-message-main-content' }, [
+      element('p', {}, '示例如下：'),
+      element('pre', {}, [element('code', {}, example)])
+    ])
+  ]))])
+  app.scan()
+  app.tick(250)
+  const replies = app.events.filter(event => event.event === 'focus-review-reply')
+  assert.equal(replies.length, 1)
+  assert.ok(replies[0].text.includes('invoke name="read_project_notes"'))
+})
+
+test('DSML PowerShell commands with KaTeX-rendered $ pairs restore verbatim TeX without duplication', () => {
+  const cases = [
+    [
+      '$x=1; Write-Output $x; Write-Output "v=$x"',
+      [katexNode('x=1; Write-Output '), 'x; Write-Output "v=$x"']
+    ],
+    [
+      "Set-Location 'C:\\codes\\knowledge-interview'; rg -l -F -- 'test' . 2>$null; Get-ChildItem -Force -Path $env:APPDATA, $_.Name",
+      ["Set-Location 'C:\\codes\\knowledge-interview'; rg -l -F -- 'test' . 2>", katexNode('null; Get-ChildItem -Force -Path '), 'env:APPDATA, $_.Name']
+    ],
+    [
+      "$p='backend\\src\\main.java'; $bytes=[IO.File]::ReadAllBytes($p)",
+      [katexNode("p='backend\\src\\main.java'; "), 'bytes=[IO.File]::ReadAllBytes($p)']
+    ]
+  ]
+  for (const [expected, parts] of cases) {
+    const app = fixture([userTurn('1')])
+    app.confirmSend()
+    app.replaceNodes([userTurn('1'), element('div', { 'data-virtual-list-item-key': '2' }, [
+      element('div', { class: 'ds-assistant-message-main-content' }, [
+        element('p', {}, '< | | DSML | | calls>'),
+        element('p', {}, '< | | DSML | | invoke name="command">'),
+        element('p', {}, ['< | | DSML | | parameter name="command" string="true">', ...parts, '</ | | DSML | | parameter>']),
+        element('p', {}, '< | | DSML | | parameter name="description" string="true">执行命令</ | | DSML | | parameter>'),
+        element('p', {}, '</ | | DSML | | invoke>'),
+        element('p', {}, '</ | | DSML | | calls>')
+      ])
+    ])])
+    app.scan()
+    const commands = app.commands()
+    assert.equal(commands.length, 1, expected)
+    assert.equal(commands[0].command, expected)
+    assert.equal(commands[0].description, '执行命令')
+    assert.equal(app.events.some(event => event.event === 'parse-failed'), false)
+  }
+
+  // Missing TeX annotation falls back to the single visual copy, never MathML + HTML.
+  const turn = element('div', { 'data-virtual-list-item-key': '2' }, [
+    element('div', { class: 'ds-assistant-message-main-content' }, [
+      element('p', {}, ['结果 ', element('span', { class: 'katex' }, [
+        element('span', { class: 'katex-mathml' }, 'duplicate-mathml'),
+        element('span', { class: 'katex-html' }, '20mm')
+      ]), '。'])
+    ])
+  ])
+  const app = fixture([userTurn('1'), turn])
+  assert.equal(app.readReplyText(turn), '结果 20mm。')
+})
+
+test('DSML parameters containing a malformed closing tag or inter-parameter garbage never execute', () => {
+  const cases = [
+    [
+      '< | | DSML | | calls>',
+      '< | | DSML | | invoke name="command">',
+      `< | | DSML | | parameter name="command" string="true">Get-ChildItem -Path C:\\Users\\ksdy -Recurse -Force -Filter 'project-notes.md' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName</｜｜DSML｜｜ parameter name="description" string="true">查找 Web2Term 项目说明文件是否保存在本机</ | | DSML | | parameter>`,
+      '</ | | DSML | | invoke>',
+      '</ | | DSML | | calls>'
+    ],
+    [
+      '< | | DSML | | calls>',
+      '< | | DSML | | invoke name="command">',
+      'unexpected text',
+      '< | | DSML | | parameter name="command" string="true">Get-Date</ | | DSML | | parameter>',
+      '</ | | DSML | | invoke>',
+      '</ | | DSML | | calls>'
+    ]
+  ]
+  for (const lines of cases) {
+    const app = fixture([userTurn('1')])
+    app.confirmSend()
+    app.replaceNodes([userTurn('1'), dsmlTurn('2', lines)])
+    app.scan()
+    app.tick(250)
+    assert.equal(app.commands().length, 0, lines.join('\n'))
+    assert.ok(app.events.some(event => event.event === 'native-edit' && event.reason === 'dsml-leak-detected'), lines.join('\n'))
+  }
 })

@@ -160,7 +160,8 @@ function diagnosticSnapshot(value: unknown): Record<string, unknown> {
   const snapshot = value as Record<string, unknown>
   const result: Record<string, unknown> = {}
   for (const key of ['status', 'rootFound', 'rootIsForm', 'images', 'imagesExpected', 'cards', 'namesSeen', 'nameSourceCount', 'missingNameCount', 'uploading', 'error', 'inputFiles', 'composerFound', 'sendFound', 'sendDisabled', 'draftEmpty', 'stopFound', 'draftCleared', 'newTurnSeen', 'turnFilesSeen', 'captionSeen', 'captionPrefixSeen', 'turnTextLength', 'captionLength', 'edited',
-    'turnIdPresent', 'turnIdKnown', 'turnVisible', 'hiddenUserTurnCount', 'newTurnCount', 'baselineTurnIdCount', 'turnPosition', 'baselinePosition', 'turnKeyPresent', 'turnKeyKnown', 'baselineKeyCount', 'userTurnCount', 'baselinePositionAvailable', 'menuCount', 'localEntryCount', 'captionEntryCount', 'entryAmbiguous', 'entryClicked', 'localSelectorAllCount', 'hasFocus', 'composerEmpty']) {
+    'turnIdPresent', 'turnIdKnown', 'turnVisible', 'hiddenUserTurnCount', 'newTurnCount', 'baselineTurnIdCount', 'turnPosition', 'baselinePosition', 'turnKeyPresent', 'turnKeyKnown', 'baselineKeyCount', 'userTurnCount', 'baselinePositionAvailable', 'menuCount', 'localEntryCount', 'captionEntryCount', 'entryAmbiguous', 'entryClicked', 'localSelectorAllCount', 'hasFocus', 'composerEmpty',
+    'draftCardCount', 'draftImageCount', 'draftInputFileCount', 'draftUploading', 'draftError', 'draftEvidence', 'programmatic', 'hasFileSend', 'fileSendMatches', 'fileSendSelected', 'fileSendEdited', 'fileSendSubmitted']) {
     if (typeof snapshot[key] === 'boolean' || typeof snapshot[key] === 'number' || (key === 'status' && typeof snapshot[key] === 'string')) result[key] = snapshot[key]
   }
   sanitizeChooserDiagnostics(snapshot, result)
@@ -272,6 +273,7 @@ export async function sendPageFiles(
     dotResult?: { path: string; epoch: string; generation: number; messageId: string; computer?: boolean; projectNotes?: boolean; reviewToken?: string }
     beforeSubmit?: () => void; background?: boolean; allowPendingConversation?: boolean
     conversationIdAtPath?: (path: string) => string | null
+    onFailureReason?: (reason: string) => void
   } = {}
 ): Promise<FileSendOutcome> {
   const debuggerApi = contents.debugger
@@ -351,7 +353,10 @@ export async function sendPageFiles(
       details.sameOrigin = context.sameOrigin
     }
     log('finish', details)
-    if (outcome !== 'ok' && outcome !== 'awaiting-conversation') console.warn(`[files:${platformId}] ${outcome} at ${stage}: ${reason}; log: ${diagnosticLogPaths.get(platformId) ?? 'unavailable'}`)
+    if (outcome !== 'ok' && outcome !== 'awaiting-conversation') {
+      options.onFailureReason?.(reason)
+      console.warn(`[files:${platformId}] ${outcome} at ${stage}: ${reason}; log: ${diagnosticLogPaths.get(platformId) ?? 'unavailable'}`)
+    }
     return outcome
   }
   log('start', { attachmentCount: attachments.length, attachments: attachments.map(({ mimeType, sizeBytes, textNameAlias }) => ({ mimeType, sizeBytes, textNameAlias: !!textNameAlias })) })
@@ -527,9 +532,17 @@ export async function sendPageFiles(
     }
     log('begin-result', { result: begin ?? 'missing-handler' })
     if (begin !== 'ok' && begin !== 'resume') {
-      try { log('page-diagnostics', diagnosticSnapshot(await call('attachmentDiagnostics', attachments.map(({ fileName, mimeType, sizeBytes }) => ({ fileName, mimeType, sizeBytes }))))) } catch { log('page-diagnostics-unavailable') }
+      let reason = typeof begin === 'string' ? begin : 'missing-handler'
+      let diag: Record<string, unknown> | undefined
+      try {
+        diag = diagnosticSnapshot(await call('attachmentDiagnostics', attachments.map(({ fileName, mimeType, sizeBytes }) => ({ fileName, mimeType, sizeBytes }))))
+        log('page-diagnostics', diag)
+      } catch { log('page-diagnostics-unavailable') }
+      if (begin === 'busy' && (Number(diag?.cards) > 0 || Number(diag?.images) > 0 || Number(diag?.inputFiles) > 0)) {
+        reason = 'draft-attachment-present'
+      }
       return finish(begin === 'cancelled' || begin === 'busy' || begin === 'no-composer' || begin === 'insert-failed' || begin === 'unsupported-file-type' ||
-        begin === 'attachment-approval-required' ? begin : 'upload-failed', typeof begin === 'string' ? begin : 'missing-handler')
+        begin === 'attachment-approval-required' ? begin : 'upload-failed', reason)
     }
     if (attachments.length) {
       stage = 'debugger-attach'
@@ -569,12 +582,12 @@ export async function sendPageFiles(
               typeof (result as Record<string, unknown>).kind === 'string' &&
               typeof (result as Record<string, unknown>).x === 'number' && typeof (result as Record<string, unknown>).y === 'number'
               ? result as NativeChooserClick : null
-            const entryState = nativeClick ? nativeClick.status : result === true ? 'activated' : result === 'waiting' ? 'waiting' : 'blocked'
+            const entryState = nativeClick ? nativeClick.status : result === true ? 'activated' : result === 'waiting' ? 'waiting' : result === 'busy' ? 'busy' : 'blocked'
             if (entryState !== lastEntryState) { log('chooser-entry-state', { state: entryState }); lastEntryState = entryState }
             if (result !== true && result !== 'waiting') {
               if (nativeClick) {
                 if (!await dispatchNativeChooserClick(nativeClick)) {
-                  try { log('chooser-diagnostics', diagnosticSnapshot(await call('fileChooserDiagnostics'))) } catch { log('chooser-diagnostics-unavailable') }
+                  try { log('chooser-diagnostics', diagnosticSnapshot(await call('fileChooserDiagnostics', token))) } catch { log('chooser-diagnostics-unavailable') }
                   return finish('upload-failed', 'native-click-dispatch-failed')
                 }
                 chooserClickAttempts += 1
@@ -588,8 +601,11 @@ export async function sendPageFiles(
                 if (nativeClick.status === 'activated') {
                   entryActivated = true
                 }
+              } else if (result === 'busy') {
+                try { log('chooser-diagnostics', diagnosticSnapshot(await call('fileChooserDiagnostics', token))) } catch { log('chooser-diagnostics-unavailable') }
+                return finish('busy', 'draft-attachment-present')
               } else {
-                try { log('chooser-diagnostics', diagnosticSnapshot(await call('fileChooserDiagnostics'))) } catch { log('chooser-diagnostics-unavailable') }
+                try { log('chooser-diagnostics', diagnosticSnapshot(await call('fileChooserDiagnostics', token))) } catch { log('chooser-diagnostics-unavailable') }
                 return finish('upload-failed', 'local-upload-entry-blocked')
               }
             }
@@ -615,7 +631,7 @@ export async function sendPageFiles(
             chooserProgressAttempt = chooserClickAttempts
             lastChooserProgressAt = now
             try {
-              const progress = diagnosticSnapshot(await call('fileChooserDiagnostics'))
+              const progress = diagnosticSnapshot(await call('fileChooserDiagnostics', token))
               const progressSignature = JSON.stringify(progress)
               if (progressSignature !== lastChooserProgressSignature) {
                 lastChooserProgressSignature = progressSignature
@@ -637,7 +653,7 @@ export async function sendPageFiles(
         // selector/id and the website closes the menu immediately afterwards.
         const selectedChooser = chooser as { backendNodeId: number | null; mode: string } | null
         if (!selectedChooser) {
-          try { log('chooser-diagnostics', diagnosticSnapshot(await call('fileChooserDiagnostics'))) } catch { log('chooser-diagnostics-unavailable') }
+          try { log('chooser-diagnostics', diagnosticSnapshot(await call('fileChooserDiagnostics', token))) } catch { log('chooser-diagnostics-unavailable') }
           return finish('upload-failed', entryActivated || chooserClickAttempts > 0 ? 'file-chooser-timeout' : 'local-upload-entry-missing')
         }
         if (attachments.length > 1 && selectedChooser.mode && selectedChooser.mode !== 'selectMultiple') return finish('upload-failed', 'file-chooser-not-multiple')

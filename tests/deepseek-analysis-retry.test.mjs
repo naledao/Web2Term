@@ -16,7 +16,9 @@ function initializer(name) {
 }
 const helpers = ['DSML_OPEN', 'DSML_COMPUTER_START', 'DSML_MARKUP', 'looksLikeJsonEnvelope', 'looksLikeDsmlComputerCall', 'dsmlInProse', 'dsmlLeaked',
   'nativeEditRows', 'latestUserRow', 'nativeEditor', 'nativeEditRejection', 'startNativeEditRetry',
-  'nativeEditControl', 'nativeEditWait', 'nativeRetryPrefix', 'giveUpSafetyLeak', 'resendAfterSafetyLeak', 'replyLeakKind', 'retryReplyByEditing', 'handleSafetyLeak']
+  'nativeEditControl', 'nativeEditWait', 'nativeRetryPrefix', 'giveUpSafetyLeak', 'resendAfterSafetyLeak',
+  'serverUnavailableError', 'scheduleServerUnavailableCheck', 'retryServerUnavailable',
+  'replyLeakKind', 'retryReplyByEditing', 'handleSafetyLeak']
 const code = helpers.map(name => `const ${name} = ${initializer(name)};`).join('\n')
 const tick = async () => { for (let i = 0; i < 8; i++) await Promise.resolve() }
 const ready = async f => { await tick(); f.advance(100); await tick() }
@@ -25,7 +27,8 @@ function fixture() {
   const events = [], timers = [], sent = []
   let now = 1000, opened = false, generating = false, failOpen = false, covered = false, sendCovered = false, sendPresent = true
   const rules = { rowSelector: '[data-virtual-list-item-key]', buttonSelector: '.edit', editorSelector: '.editor', submitSelector: '.send',
-    analysisLeakPattern: '^<analysis>\\s*\\S', safetyLeakPattern: '^<ds_safety>[\\s\\S]*</ds_safety>\\s*Safe$', retryStoppedByEditing: true, retryDsmlByEditing: true }
+    analysisLeakPattern: '^<analysis>\\s*\\S', safetyLeakPattern: '^<ds_safety>[\\s\\S]*</ds_safety>\\s*Safe$', retryStoppedByEditing: true, retryDsmlByEditing: true,
+    serverUnavailableRetry: { messages: ['服务器暂时不可用', '服务器不可用', 'Server is temporarily unavailable', 'Server unavailable'], stepMs: 1000 } }
   const edit = { x: 10, y: 0 }, send = { x: 30, y: 0 }
   let sendButton = send
   for (const button of [edit, send]) Object.assign(button, {
@@ -45,7 +48,14 @@ function fixture() {
   const context = {
     PAGE: { nativeEdit: rules, computerUseRequests: true, fileTurnPositionAttr: 'data-virtual-list-item-key' },
     state, location: { pathname: '/a/chat/s/one' }, Date: { now: () => now },
-    safetyLeak: { count: 0, busy: false, failedKey: null }, nativeEditRetry: null, userStoppedAt: 0,
+    safetyLeak: { count: 0, busy: false, failedKey: null },
+    serverUnavailableRetry: { count: 0, pressedAt: 0, errorAt: 0, failedKey: null },
+    serverUnavailableTimer: null,
+    resetServerUnavailableRetry() {
+      if (context.serverUnavailableTimer) { context.clearTimeout(context.serverUnavailableTimer); context.serverUnavailableTimer = null }
+      context.serverUnavailableRetry = { count: 0, pressedAt: 0, errorAt: 0, failedKey: null }
+    },
+    nativeEditRetry: null, userStoppedAt: 0,
     computerSourceSubmissionId: null, focusEditing: null, fileSend: null,
     focusReplyBaseline: null, focusBaselinePosition: null, focusReplyPosition: null,
     focusRowPosition: node => node === reply ? '2' : node?.key || null,
@@ -61,17 +71,19 @@ function fixture() {
     readReplyMarkdown: node => node.markdown,
     // The real normalizer leaves an unreadable invoke as it is, which is all these tests need.
     replyRootOf: node => node?.root || null, normalizeDsmlToolCalls: text => text,
-    setReplyWaiting(since) { state.awaitingReplySince = since }, scheduleCheck() {},
-    setTimeout(callback, delay) { timers.push({ callback, at: now + delay }) },
+    setReplyWaiting(since) { state.awaitingReplySince = since }, scheduleCheck() {}, checkForCommand() {},
+    setTimeout(callback, delay) { const timer = { callback, at: now + delay }; timers.push(timer); return timer },
+    clearTimeout(timer) { const index = timers.indexOf(timer); if (index >= 0) timers.splice(index, 1) },
+    Node: { DOCUMENT_POSITION_FOLLOWING: 4, DOCUMENT_POSITION_PRECEDING: 2 },
     window: { innerWidth: 1000, innerHeight: 800 },
     document: { elementFromPoint: x => covered || (sendCovered && x !== 15) ? { contains: () => false } : x === 15 ? edit : sendButton },
     report(event) {
       events.push(event)
-      if (['analysis-leak-edit-click', 'dsml-leak-edit-click', 'stopped-retry-edit-click'].includes(event.reason) && !failOpen) opened = true
-      if (['analysis-leak-send-click', 'dsml-leak-send-click', 'stopped-retry-send-click'].includes(event.reason)) { sent.push(editor.value); opened = false; generating = true }
+      if (['analysis-leak-edit-click', 'dsml-leak-edit-click', 'stopped-retry-edit-click', 'server-unavailable-retry-edit-click'].includes(event.reason) && !failOpen) opened = true
+      if (['analysis-leak-send-click', 'dsml-leak-send-click', 'stopped-retry-send-click', 'server-unavailable-retry-send-click'].includes(event.reason)) { sent.push(editor.value); opened = false; generating = true }
     }
   }
-  context.api = new Script(code + '\n({ handleSafetyLeak, resendAfterSafetyLeak, replyLeakKind, retryReplyByEditing })').runInNewContext(context)
+  context.api = new Script(code + '\n({ handleSafetyLeak, resendAfterSafetyLeak, replyLeakKind, retryReplyByEditing, serverUnavailableError, retryServerUnavailable })').runInNewContext(context)
   return { context, state, row, reply, rows, composer, editor, edit, send, events, sent,
     recover() { return context.api.handleSafetyLeak(reply.id, reply.markdown, reply) },
     stopGenerating() { generating = false },
@@ -342,13 +354,15 @@ test('DSML in code or quotations, computer calls, and adapters without the rule 
 
 const embedSource = ts.createSourceFile('embed.ts', readFileSync(new URL('../src/main/embed.ts', import.meta.url), 'utf8'), ts.ScriptTarget.ES2022, true)
 const embed = embedSource.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'ChatGptEmbed')
-const click = embed.members.find(node => node.name?.getText(embedSource) === 'clickNativeEdit')
-const Bridge = new Script(compile(`class Bridge { ${click.getText(embedSource)} }; Bridge`)).runInNewContext({ URL })
+const scopedClickMembers = ['isScopedNativeClick', 'clickContinueGeneration', 'clickNativeEdit']
+  .map(name => embed.members.find(node => node.name?.getText(embedSource) === name).getText(embedSource))
+  .join('\n')
+const Bridge = new Script(compile(`class Bridge { ${scopedClickMembers} }; Bridge`)).runInNewContext({ URL })
 
 test('native clicks are scoped to an active DeepSeek task, current generation and current URL', () => {
-  for (const condition of ['valid', 'stopped-retry', 'stopped-disabled', 'dsml-retry', 'dsml-disabled', 'platform', 'generation', 'route', 'stopped', 'question', 'safety-disabled']) {
+  for (const condition of ['valid', 'stopped-retry', 'stopped-disabled', 'dsml-retry', 'dsml-disabled', 'server-unavailable-retry', 'server-unavailable-disabled', 'platform', 'generation', 'route', 'stopped', 'question', 'safety-disabled']) {
     const clicks = [], bridge = Object.assign(new Bridge(), {
-      platform: { id: 'deepseek', page: { nativeEdit: { retryStoppedByEditing: true, retryDsmlByEditing: true } }, allowedOriginPattern: /^https:\/\/chat\.deepseek\.com\// },
+      platform: { id: 'deepseek', page: { nativeEdit: { retryStoppedByEditing: true, retryDsmlByEditing: true, serverUnavailableRetry: { messages: ['服务器暂时不可用'], stepMs: 1000 } } }, allowedOriginPattern: /^https:\/\/chat\.deepseek\.com\// },
       interceptor: { enabled: true, taskFinishedAt: null, pendingQuestion: null }, taskPromptGeneration: 4,
       computerUseRecognitionEnabled: false,
       liveContents: () => ({ getURL: () => 'https://chat.deepseek.com/a/chat/s/one' }),
@@ -366,7 +380,168 @@ test('native clicks are scoped to an active DeepSeek task, current generation an
     if (condition === 'stopped-disabled') bridge.platform.page.nativeEdit.retryStoppedByEditing = false
     if (condition === 'dsml-retry' || condition === 'dsml-disabled') event.reason = 'dsml-leak-send-click'
     if (condition === 'dsml-disabled') bridge.platform.page.nativeEdit.retryDsmlByEditing = false
+    if (condition === 'server-unavailable-retry' || condition === 'server-unavailable-disabled') event.reason = 'server-unavailable-retry-send-click'
+    if (condition === 'server-unavailable-disabled') bridge.platform.page.nativeEdit.serverUnavailableRetry = null
     bridge.clickNativeEdit(event)
-    assert.equal(clicks.length, ['valid', 'stopped-retry', 'dsml-retry'].includes(condition) ? 1 : 0, condition)
+    assert.equal(clicks.length, ['valid', 'stopped-retry', 'dsml-retry', 'server-unavailable-retry'].includes(condition) ? 1 : 0, condition)
   }
+
+  for (const condition of ['valid', 'wrong-reason', 'disabled', 'generation', 'route', 'stopped', 'not-active', 'not-awaiting', 'question', 'wrong-origin']) {
+    const clicks = [], bridge = Object.assign(new Bridge(), {
+      platform: { id: 'deepseek', allowedOriginPattern: /^https:\/\/chat\.deepseek\.com\// },
+      interceptor: { enabled: true, taskFinishedAt: null, pendingQuestion: null }, taskPromptGeneration: 4,
+      liveContents: () => ({ getURL: () => condition === 'wrong-origin' ? 'https://example.com/a/chat/s/one' : 'https://chat.deepseek.com/a/chat/s/one' }),
+      clickAt: (...point) => clicks.push(point)
+    })
+    const event = { reason: 'continue-clicked', taskPromptGeneration: 4, taskActive: true, awaitingReply: true,
+      pagePath: '/a/chat/s/one', x: 15, y: 5 }
+    if (condition === 'wrong-reason') event.reason = 'continue-unreachable'
+    if (condition === 'disabled') bridge.interceptor.enabled = false
+    if (condition === 'generation') event.taskPromptGeneration++
+    if (condition === 'route') event.pagePath = '/a/chat/s/two'
+    if (condition === 'stopped') bridge.interceptor.taskFinishedAt = 1
+    if (condition === 'not-active') event.taskActive = false
+    if (condition === 'not-awaiting') event.awaitingReply = false
+    if (condition === 'question') bridge.interceptor.pendingQuestion = {}
+    bridge.clickContinueGeneration(event)
+    assert.equal(clicks.length, condition === 'valid' ? 1 : 0, `continue:${condition}`)
+  }
+})
+
+test('DeepSeek edit button selector supports both legacy SVG and current icon-span user action rows without hashed classes', () => {
+  const platformExports = {}
+  new Script(compile(readFileSync(new URL('../src/shared/platforms.ts', import.meta.url), 'utf8'))).runInNewContext({
+    exports: platformExports,
+    require(name) {
+      assert.equal(name, './types')
+      return { isConversationId() { throw new Error('Unexpected conversation validation') } }
+    }
+  })
+  const selector = platformExports.DEEPSEEK_PAGE.nativeEdit.buttonSelector
+  const branches = selector.split(',').map(part => part.trim())
+  assert.ok(branches.includes('.ds-button--icon:has(svg path[d^="M9.94076 1.34942"])'))
+  assert.ok(branches.includes('.ds-button--icon:has(.ds-cross-fade) + .ds-button--icon[aria-disabled]:not(:has(.ds-cross-fade))'))
+  assert.equal(/db183363|d4910adc|_78e0558|_3ec07d9|_008032c/.test(selector), false)
+  assert.deepEqual(platformExports.DEEPSEEK_PAGE.nativeEdit.serverUnavailableRetry.stepMs, 1000)
+  assert.ok(platformExports.DEEPSEEK_PAGE.nativeEdit.serverUnavailableRetry.messages.includes('服务器暂时不可用'))
+})
+
+function serverUnavailableFixture(errorText = '服务器暂时不可用', quotedSelector = null) {
+  const f = fixture()
+  const prevAssistant = { assistant: true, id: 'assistant-prev', markdown: '上一条回答' }
+  const errorNode = { innerText: errorText, visible: true, children: [],
+    closest: selector => quotedSelector && selector.split(',').map(part => part.trim()).includes(quotedSelector) ? errorNode : null }
+  f.row.id = 'user-hash-53'
+  f.row.key = '53'
+  f.row.querySelectorAll = selector => selector === '*' ? [errorNode]
+    : selector === f.context.PAGE.nativeEdit.editorSelector && f.context.findStopButton() === null && errorNode.editorOpen ? [f.editor] : []
+  // Re-wire editor visibility cleanly with the base fixture's opened flag.
+  const baseQueryAll = f.row.querySelectorAll
+  const openedRef = { value: false }
+  f.rows.length = 0
+  f.rows.push(prevAssistant, f.row)
+  f.context.lastAssistantId = () => prevAssistant.id
+  f.context.queryAll = selectors => selectors.includes(f.context.PAGE.nativeEdit.rowSelector) ? f.rows
+    : selectors.includes(f.context.PAGE.nativeEdit.editorSelector) && openedRef.value ? [f.editor] : []
+  f.row.querySelectorAll = selector => selector === '*' ? [errorNode]
+    : selector === f.context.PAGE.nativeEdit.editorSelector && openedRef.value ? [f.editor] : []
+  let immediateReject = false
+  const originalReport = f.context.report
+  f.context.report = event => {
+    if (event.reason === 'server-unavailable-retry-edit-click') openedRef.value = true
+    if (event.reason === 'server-unavailable-retry-send-click') {
+      openedRef.value = false
+      f.sent.push(f.editor.value)
+      f.events.push(event)
+      if (!immediateReject) f.startGenerating()
+      return
+    }
+    originalReport(event)
+  }
+  f.context.checkForCommand = () => f.context.api.retryServerUnavailable(f.row)
+  f.setImmediateReject = value => { immediateReject = value }
+  f.setError = text => { errorNode.innerText = text; errorNode.visible = !!text }
+  f.errorNode = errorNode
+  f.prevAssistant = prevAssistant
+  f.baseQueryAll = baseQueryAll
+  return f
+}
+
+test('server-unavailable retry edits and resends with +1s linear backoff across more than two attempts and resets on success', async () => {
+  const f = serverUnavailableFixture()
+  const expectedDelays = [1000, 2000, 3000, 4000]
+  for (let i = 0; i < expectedDelays.length; i++) {
+    const delay = expectedDelays[i]
+    assert.equal(f.context.api.retryServerUnavailable(f.row), true)
+    assert.equal(f.sent.length, i, `must wait ${delay} ms before attempt ${i + 1}`)
+    f.advance(delay - 1); await tick()
+    assert.equal(f.sent.length, i, `must not fire early on attempt ${i + 1}`)
+    f.advance(1); await tick()
+    await ready(f)
+    assert.equal(f.sent.length, i + 1)
+    assert.equal(f.events.filter(event => event.reason === 'server-unavailable-retry-detected').at(-1).delayMs, delay)
+    assert.equal(f.events.filter(event => event.reason === 'server-unavailable-retry-detected').at(-1).attempt, i + 1)
+    f.advance(200); await tick()
+    assert.equal(f.context.focusReplyBaseline, f.prevAssistant.id, 'must preserve previous assistant turn as baseline')
+    assert.equal(f.context.safetyLeak.count, 0, 'must not spend the safety/analysis retry budget')
+    f.stopGenerating()
+    f.advance(100)
+  }
+  assert.deepEqual(f.events.filter(event => event.reason.endsWith('-click')).slice(0, 2).map(event => event.reason),
+    ['server-unavailable-retry-edit-click', 'server-unavailable-retry-send-click'])
+
+  // Success resets backoff so a later server-unavailable notice starts at 1 s again.
+  f.context.resetServerUnavailableRetry()
+  assert.equal(f.context.api.retryServerUnavailable(f.row), true)
+  f.advance(999); await tick()
+  assert.equal(f.sent.length, 4)
+  f.advance(1); await ready(f)
+  assert.equal(f.sent.length, 5)
+  assert.equal(f.events.filter(event => event.reason === 'server-unavailable-retry-detected').at(-1).delayMs, 1000)
+  assert.equal(f.events.filter(event => event.reason === 'server-unavailable-retry-detected').at(-1).attempt, 1)
+})
+
+test('server-unavailable retry keeps backing off even when the server rejects before a Stop poll sees generation', async () => {
+  const f = serverUnavailableFixture()
+  f.setImmediateReject(true)
+  assert.equal(f.context.api.retryServerUnavailable(f.row), true)
+  f.advance(1000); await ready(f)
+  assert.equal(f.sent.length, 1)
+  // No Stop icon appeared; after 2 s the closed editor + notice resumes linear backoff at 2 s.
+  for (let i = 0; i < 10; i++) { f.advance(200); await tick() }
+  assert.equal(f.context.nativeEditRetry, null)
+  assert.equal(f.context.safetyLeak.busy, false)
+  assert.equal(f.events.some(event => event.reason === 'server-unavailable-retry-failed'), false)
+  assert.equal(f.events.filter(event => event.reason === 'native-edit-unconfirmed').at(-1).delayMs, 2000)
+  f.advance(1999); await tick()
+  assert.equal(f.sent.length, 1)
+  f.advance(1); await ready(f)
+  assert.equal(f.sent.length, 2)
+  assert.equal(f.events.filter(event => event.reason === 'server-unavailable-retry-detected').at(-1).delayMs, 2000)
+})
+
+test('server-unavailable ignores quoted/markdown/collapsible text, user Stop, drafts and assistant rows', async () => {
+  for (const selector of ['pre', 'code', 'a', '.ds-markdown', '.ds-collapsible-text']) {
+    const f = serverUnavailableFixture('服务器暂时不可用', selector)
+    assert.equal(f.context.api.serverUnavailableError(f.row), '', selector)
+    assert.equal(f.context.api.retryServerUnavailable(f.row), false, selector)
+  }
+  const f = serverUnavailableFixture('提示：如果遇到服务器暂时不可用请重试')
+  assert.equal(f.context.api.serverUnavailableError(f.row), '')
+  assert.equal(f.context.api.retryServerUnavailable(f.row), false)
+
+  const stopped = serverUnavailableFixture()
+  stopped.context.userStoppedAt = stopped.state.awaitingReplySince
+  assert.equal(stopped.context.api.retryServerUnavailable(stopped.row), false)
+  assert.equal(stopped.pendingTimers(), 0)
+
+  const draft = serverUnavailableFixture()
+  draft.composer.value = '正在输入'
+  assert.equal(draft.context.api.retryServerUnavailable(draft.row), false)
+  assert.equal(draft.context.serverUnavailableRetry.count, 0)
+  assert.equal(draft.context.serverUnavailableRetry.failedKey, null)
+
+  const assistant = serverUnavailableFixture()
+  assert.equal(assistant.context.api.serverUnavailableError(assistant.prevAssistant), '')
+  assert.equal(assistant.context.api.retryServerUnavailable(assistant.prevAssistant), false)
 })

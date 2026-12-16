@@ -501,7 +501,7 @@ function focusImageSend(text, selectedSkills = ['computer']) {
 
 test('ChatGPT confirms skills, image and human text after native Markdown rendering removes fences', () => {
   const text = '还是不行'
-  for (const selectedSkills of [['computer'], ['computer', 'send_email', 'scheduled_task']]) {
+  for (const selectedSkills of [['computer']]) {
     const app = focusImageSend(text, selectedSkills)
     app.send.onClick = () => {
       const rendered = app.composer.textContent.replace(/```json\n/g, '').replace(/```/g, '')
@@ -1268,4 +1268,92 @@ test('Gemini targets the visible Upload files item when the legacy button is hid
   assert.equal(click.status, 'waiting', 'the main process still waits for the native chooser event')
   assert.equal(local.clicks, 0, 'the page returns a click target rather than simulating a click')
   assert.equal(app.controller.openFileChooser(uploadToken), 'waiting', 'the same entry is only targeted once')
+})
+
+test('Gemini retry with a leftover failed draft card reports busy instead of local-upload-entry-blocked', () => {
+  const mdFiles = [{ fileName: 'README.md', mimeType: 'text/markdown', sizeBytes: 12127 }]
+  const app = fixture(mdFiles, platformExports.GEMINI_PAGE, 'div', '', '/app')
+  app.controller.releaseFileSend(token)
+  const trigger = element('button', { 'aria-label': '上传和工具', 'aria-haspopup': 'menu', 'aria-expanded': 'false' })
+  trigger.getBoundingClientRect = () => ({ left: 364, top: 806, width: 32, height: 32 })
+  app.document.elementFromPoint = (x, y) => x === 380 && y === 822 ? trigger : null
+  const failedCard = element('uploader-file-preview', { 'aria-describedby': 'failed-tip' })
+  const failedTip = element('div', { id: 'failed-tip', role: 'tooltip' }, '无法上传')
+  app.root.replaceChildren(app.composer, trigger, app.send)
+  app.body.replaceChildren(app.root)
+
+  const retryToken = `${token}-gemini-leftover`
+  assert.equal(app.controller.beginFileSend(retryToken, mdFiles), 'ok')
+  app.controller.fileSelectionApplied(retryToken)
+  // Simulate the first upload failing after leaving a card whose tooltip lost the filename.
+  app.root.replaceChildren(app.composer, failedCard, trigger, app.send)
+  app.body.replaceChildren(app.root, failedTip)
+  app.controller.releaseFileSend(retryToken)
+
+  assert.equal(app.controller.beginFileSend(retryToken, mdFiles), 'busy')
+  const diag = app.controller.fileChooserDiagnostics(retryToken)
+  assert.equal(diag.draftCardCount, 1)
+  assert.equal(diag.draftImageCount, 0)
+  assert.equal(diag.draftInputFileCount, 0)
+  assert.equal(diag.draftUploading, false)
+  assert.equal(diag.draftEvidence, true)
+  assert.equal(diag.hasFileSend, true)
+  assert.equal(diag.fileSendMatches, true)
+  assert.equal(diag.fileSendSelected, true)
+  assert.equal(diag.programmatic, false)
+
+  // Once the user deletes the leftover failed card, the same token retries cleanly.
+  failedCard.remove()
+  failedTip.remove()
+  assert.equal(app.controller.beginFileSend(retryToken, mdFiles), 'ok')
+  const click = app.controller.openFileChooser(retryToken)
+  assert.equal(click.kind, 'menu')
+  assert.equal(click.status, 'waiting')
+
+  // A draft card appearing between beginFileSend and openFileChooser returns busy instead of false.
+  app.root.replaceChildren(app.composer, failedCard, trigger, app.send)
+  assert.equal(app.controller.openFileChooser(retryToken), 'busy')
+  assert.equal(app.controller.fileChooserDiagnostics(retryToken).draftCardCount, 1)
+  assert.equal(app.controller.fileChooserDiagnostics(retryToken).draftEvidence, true)
+})
+
+test('Gemini retry still resumes when the uploaded draft card still exposes the requested filename', () => {
+  const mdFiles = [{ fileName: 'README.md', mimeType: 'text/markdown', sizeBytes: 12127 }]
+  const app = fixture(mdFiles, platformExports.GEMINI_PAGE, 'div', '', '/app')
+  app.controller.releaseFileSend(token)
+  const card = element('uploader-file-preview', { 'aria-describedby': 'readme-tip' })
+  const tip = element('div', { id: 'readme-tip', role: 'tooltip' }, 'README.md')
+  app.root.replaceChildren(app.composer, card, app.send)
+  app.body.replaceChildren(app.root, tip)
+
+  const resumeToken = `${token}-gemini-resume`
+  card.remove()
+  tip.remove()
+  assert.equal(app.controller.beginFileSend(resumeToken, mdFiles), 'ok')
+  app.controller.fileSelectionApplied(resumeToken)
+  app.root.replaceChildren(app.composer, card, app.send)
+  app.body.replaceChildren(app.root, tip)
+  app.controller.releaseFileSend(resumeToken)
+
+  assert.equal(app.controller.beginFileSend(resumeToken, mdFiles), 'resume')
+})
+
+test('Gemini unselected same-token retry stays busy without setting programmatic when a draft card exists', () => {
+  const mdFiles = [{ fileName: 'README.md', mimeType: 'text/markdown', sizeBytes: 12127 }]
+  const app = fixture(mdFiles, platformExports.GEMINI_PAGE, 'div', '', '/app')
+  app.controller.releaseFileSend(token)
+  const card = element('uploader-file-preview', { 'aria-describedby': 'tip' })
+  const tip = element('div', { id: 'tip', role: 'tooltip' }, '无法上传')
+  app.root.replaceChildren(app.composer, app.send)
+  app.body.replaceChildren(app.root)
+
+  const retryToken = `${token}-gemini-unselected`
+  assert.equal(app.controller.beginFileSend(retryToken, mdFiles), 'ok')
+  app.controller.releaseFileSend(retryToken)
+  app.root.replaceChildren(app.composer, card, app.send)
+  app.body.replaceChildren(app.root, tip)
+
+  assert.equal(app.controller.beginFileSend(retryToken, mdFiles), 'busy')
+  assert.equal(app.controller.fileChooserDiagnostics(retryToken).programmatic, false)
+  assert.equal(app.controller.fileChooserDiagnostics(retryToken).fileSendSelected, false)
 })

@@ -439,6 +439,7 @@ interface ScrapeResult {
 
 /** Callbacks the embed raises towards the main process. */
 export interface EmbedHandlers {
+  resolveDotConversationId?(baseId: string): string
   contextTurnId?(conversationId: string | null): string | undefined
   onContextUsage?(entry: ContextUsageEntry): void
   onState(state: EmbedState): void
@@ -467,6 +468,7 @@ export interface EmbedHandlers {
   onMailNotification?(request: MailNotificationCall): void
   onToolPromptRead?(request: ToolPromptReadCall): void
   onProjectNotesRead?(request: ToolPromptReadCall): void
+  onProjectRulesRequest?(request: ToolPromptReadCall): void
   onUserMessage(text: string, attachments: ConversationImageAttachmentInput[], focusTurnId?: string, imageSource?: 'provided' | 'page'): void
   onRawSent?(textLength: number): void
   /** Attachments the page sent, as an estimate of the context they take, in characters. */
@@ -2744,7 +2746,7 @@ export class ChatGptEmbed {
   }
 
   async sendFileResult(result: Pick<PreparedFileResult, 'attachments' | 'text'>, token: string, current: () => boolean, signal: AbortSignal, messageId?: string,
-    projectNotes?: { conversationId: string; reviewToken?: string }): Promise<FileSendOutcome> {
+    projectNotes?: { conversationId: string; reviewToken?: string }, onFailureReason?: (reason: string) => void): Promise<FileSendOutcome> {
     const contents = this.liveContents()
     const platform = fileReadingPlatform(this.platform.id)
     if (!contents || !platform) return 'no-composer'
@@ -2771,8 +2773,9 @@ export class ChatGptEmbed {
       files: result.attachments.filter(file => !file.mimeType.startsWith('image/')).length,
       estimatedTokens: result.attachments.reduce((sum, file) => sum + estimateAttachmentTokens(file), 0) })
     let outcome: FileSendOutcome = 'unknown'
+    const options = dotResult ? { dotResult, caption: result.text } : projectNotes ? { projectNotes: scope, caption: result.text } : {}
     try { outcome = await sendPageFiles(contents, platform.id, result.attachments, token, guard, signal,
-      dotResult ? { dotResult, caption: result.text } : projectNotes ? { projectNotes: scope, caption: result.text } : undefined) }
+      onFailureReason ? { ...options, onFailureReason } : options) }
     finally { this.contextUsage?.finish(usage, outcome) }
     if (outcome === 'ok') this.noteAttachmentTraffic(result.attachments)
     return outcome
@@ -2882,7 +2885,7 @@ export class ChatGptEmbed {
   /** The conversation on this path: the site's own id, else the temporary chat shown on it. */
   conversationIdAtPath(pathname: string): string | null {
     const id = this.platform.conversationIdFromPath(pathname)
-    if (id) return id
+    if (id) return id.startsWith('dot:') ? (this.handlers.resolveDotConversationId?.(id) ?? id) : id
     const ephemeral = this.platform.ephemeralChat
     return ephemeral && new RegExp(ephemeral.pathPattern).test(pathname) ? this.ephemeralConversationId : null
   }
@@ -2949,6 +2952,15 @@ export class ChatGptEmbed {
     if (id === this.ephemeralConversationId) return
     this.ephemeralConversationId = id
     console.info(`[embed:${this.platform.id}] temporary chat ${id ? 'identified as ' + id : 'cleared'}`)
+    this.publishState()
+    this.captureCurrentConversation()
+  }
+
+  /** Announce a new software-level Dot conversation without leaving the current Dot page. */
+  publishDotConversationChange(): void {
+    if (!this.isDotPage()) return
+    this.invalidateComputerDocument()
+    this.lastCaptured = ''
     this.publishState()
     this.captureCurrentConversation()
   }
@@ -3221,7 +3233,7 @@ export class ChatGptEmbed {
           payload.taskPromptGeneration !== this.taskPromptGeneration) return
         const chatEvent = ['user-message', 'assistant-message', 'assistant-history-markdown', 'question-cleared', 'dot-send-failed', 'focus-ui-click'].includes(payload.event)
         if (!chatEvent) {
-          const taskEvents = ['command', 'read-files', 'task-finished', 'question', 'tool-prompt-read', 'project-notes-read', 'scheduled-task', 'mail-notification',
+          const taskEvents = ['command', 'read-files', 'task-finished', 'question', 'tool-prompt-read', 'project-notes-read', 'project-rules-request', 'scheduled-task', 'mail-notification',
             'focus-review-reply', 'computer-request', 'dot-reply-settled']
           if (!this.interceptor.enabled || !['injected', 'sent', 'sent-raw', ...taskEvents].includes(payload.event)) return
           if (taskEvents.includes(payload.event) &&
@@ -3268,7 +3280,7 @@ export class ChatGptEmbed {
         break
       case 'continue-generation':
         // The page measured the button; only a trusted input event actually presses it.
-        if (payload.reason === 'continue-clicked') this.clickAt(payload.x, payload.y)
+        if (payload.reason === 'continue-clicked') this.clickContinueGeneration(payload)
         console.info(`[embed:${this.platform.id}] interceptor ${JSON.stringify(payload)}`)
         break
       case 'native-edit':
@@ -3738,6 +3750,25 @@ export class ChatGptEmbed {
           pageEpoch: this.computerPageEpoch, sourceSubmissionId: payload.sourceSubmissionId })
         break
       }
+      case 'project-rules-request': {
+        if (payload.live !== true || payload.taskPromptGeneration !== this.taskPromptGeneration ||
+          typeof payload.sourceSubmissionId !== 'string' || !this.userSubmissions.has(payload.sourceSubmissionId) ||
+          typeof payload.messageId !== 'string' || !payload.messageId || payload.messageId.length > 512 ||
+          typeof payload.rawJson !== 'string' || payload.rawJson.length > 250_000 || payload.computerPageEpoch !== this.computerPageEpoch) break
+        const contents = this.liveContents()
+        if (!contents) break
+        const url = new URL(contents.getURL())
+        const conversationId = this.conversationIdAtPath(url.pathname)
+        if (url.origin !== new URL(this.platform.homeUrl).origin || payload.pagePath !== url.pathname) break
+        if (!conversationId) {
+          if (resolvedPagePath === undefined) this.deferConversationReport?.(message, payload, url, true)
+          break
+        }
+        this.contextUsage?.confirmed(payload.rawJson, 'tool-request', payload.messageId, payload.messageId)
+        this.handlers.onProjectRulesRequest?.({ messageId: payload.messageId, rawJson: payload.rawJson, conversationId,
+          pageEpoch: this.computerPageEpoch, sourceSubmissionId: payload.sourceSubmissionId })
+        break
+      }
       case 'project-notes-read':
       case 'tool-prompt-read': {
         if (payload.live !== true || payload.taskPromptGeneration !== this.taskPromptGeneration ||
@@ -3922,25 +3953,39 @@ export class ChatGptEmbed {
     this.handlers.onInterceptor(this.getInterceptorStatus())
   }
 
+  /** Only the live task on its current page may dispatch measured native clicks. */
+  private isScopedNativeClick(payload: InterceptorPageEvent): boolean {
+    if (!this.interceptor.enabled || this.interceptor.taskFinishedAt !== null ||
+      payload.taskPromptGeneration !== this.taskPromptGeneration || payload.taskActive !== true ||
+      payload.awaitingReply !== true || this.interceptor.pendingQuestion) return false
+    const contents = this.liveContents()
+    if (!contents) return false
+    try {
+      const url = new URL(contents.getURL())
+      return this.platform.allowedOriginPattern.test(url.href) && payload.pagePath === url.pathname
+    } catch { return false }
+  }
+
+  /** Only the live wait on its current page may press the measured Continue control. */
+  private clickContinueGeneration(payload: InterceptorPageEvent): void {
+    if (payload.reason !== 'continue-clicked' || !this.isScopedNativeClick(payload)) return
+    this.clickAt(payload.x, payload.y)
+  }
+
   /** Only the live DeepSeek task may request the measured edit/send controls. */
   private clickNativeEdit(payload: InterceptorPageEvent): void {
     const analysis = payload.reason === 'analysis-leak-edit-click' || payload.reason === 'analysis-leak-send-click'
     const stopped = payload.reason === 'stopped-retry-edit-click' || payload.reason === 'stopped-retry-send-click'
     const safety = payload.reason === 'safety-leak-edit-click' || payload.reason === 'safety-leak-send-click'
     const dsml = payload.reason === 'dsml-leak-edit-click' || payload.reason === 'dsml-leak-send-click'
-    if ((!analysis && !safety && !stopped && !dsml) || this.platform.id !== 'deepseek' || !this.platform.page.nativeEdit ||
+    const serverUnavailable =
+      payload.reason === 'server-unavailable-retry-edit-click' || payload.reason === 'server-unavailable-retry-send-click'
+    if ((!analysis && !safety && !stopped && !dsml && !serverUnavailable) || this.platform.id !== 'deepseek' || !this.platform.page.nativeEdit ||
       (stopped && !this.platform.page.nativeEdit.retryStoppedByEditing) ||
       (dsml && !this.platform.page.nativeEdit.retryDsmlByEditing) ||
-      !this.interceptor.enabled || this.interceptor.taskFinishedAt !== null ||
-      payload.taskPromptGeneration !== this.taskPromptGeneration || payload.taskActive !== true ||
-      payload.awaitingReply !== true || this.interceptor.pendingQuestion ||
-      (safety && !this.computerUseRecognitionEnabled)) return
-    const contents = this.liveContents()
-    if (!contents) return
-    try {
-      const url = new URL(contents.getURL())
-      if (!this.platform.allowedOriginPattern.test(url.href) || payload.pagePath !== url.pathname) return
-    } catch { return }
+      (serverUnavailable && !this.platform.page.nativeEdit.serverUnavailableRetry) ||
+      (safety && !this.computerUseRecognitionEnabled) ||
+      !this.isScopedNativeClick(payload)) return
     this.clickAt(payload.x, payload.y)
   }
 

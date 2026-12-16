@@ -61,7 +61,7 @@ const path = '/a/chat/s/chat-a'
 function fixture(t, options = {}) {
   let runtime, runner, serial = 0, remote = null, activeConversation = 'chat-a', enabled = true
   const toolPreferences = { fileReadingEnabled: true, backgroundTasksEnabled: true, ...options.tools }
-  const tasks = new Map(), records = new Map(), history = [], shells = [], runs = [], sends = [], uploads = [], prepared = [], cleaned = [], desktop = [], computerSends = [], fileSources = [], diagnostics = []
+  const tasks = new Map(), records = new Map(), history = [], shells = [], runs = [], sends = [], uploads = [], prepared = [], cleaned = [], desktop = [], computerSends = [], fileSources = [], diagnostics = [], terminalLines = []
   const store = {
     autonomousTaskGeneration: () => Math.max(0, ...[...tasks.values()].map(task => task.generation)),
     latestAutonomousTask: (_s, _p, conversation) => [...tasks.values()].filter(task => task.conversationId === conversation).at(-1) ?? null,
@@ -116,8 +116,8 @@ function fixture(t, options = {}) {
       return { text: options.noFiles ? 'File missing' : 'Read report.xlsx', summary: 'File result', attachments: options.noFiles ? [] : [{ path: 'synthetic.xlsx' }], images: [], sources: options.sources, failed: !!options.noFiles,
         cleanup: async () => { cleaned.push(request) } }
     },
-    async sendFilesToPage(result, token, current, signal) { uploads.push({ result, token, current, signal }); return options.upload ? options.upload(result, current, signal) : 'ok' },
-    onExecutionChanged() {}, onTerminalChanged() {}, onRemoteLine() {}, onRemoteOutput() {}, onTaskCompleted() {}
+    async sendFilesToPage(result, token, current, signal, _messageId, onFailureReason) { uploads.push({ result, token, current, signal }); return options.upload ? options.upload(result, current, signal, onFailureReason) : 'ok' },
+    onExecutionChanged() {}, onTerminalChanged(state) { if (state?.lines) terminalLines.push(...state.lines.map(line => line.text)) }, onRemoteLine() {}, onRemoteOutput() {}, onTaskCompleted() {}
   }, 'C:\\work')
   runner.restoreMode(options.mode ?? 'auto')
   const platform = { id: 'deepseek', conversationIdFromPath: value => value === path ? 'chat-a' : null }
@@ -148,7 +148,7 @@ function fixture(t, options = {}) {
     conversationId: task.conversationId, taskId: task.id, generation: task.generation, sourceMessageId: messageId,
     stepToken: coordinator.computerStepToken('deepseek'), call: { action: 'observe', parameters: { target: 'window', window_id: 'synthetic-window' } } } }
   t.after(() => { progression.dispose(); runner.disposeAll() })
-  return { runtime, runner, coordinator, store, records, tasks, history, shells, runs, sends, uploads, prepared, cleaned, desktop, computerSends, fileSources, diagnostics, command, computer, submit,
+  return { runtime, runner, coordinator, store, records, tasks, history, shells, runs, sends, uploads, prepared, cleaned, desktop, computerSends, fileSources, diagnostics, terminalLines, command, computer, submit,
     route: action => runtime.routeTaskCommand(action), progress: () => coordinator.current('deepseek').progress,
     setTools(patch) { Object.assign(toolPreferences, patch); runner.reconcileTaskTools() },
     remote: () => { remote = { running: false, alive: true, kind: 'posix', cwd: '/remote', run: async () => ({ output: 'Synthetic remote result', exitCode: 0, cwd: '/remote' }) } }, switchConversation: () => { activeConversation = 'chat-b' }, disable: () => { enabled = false },
@@ -681,4 +681,41 @@ test('a running or stopped task keeps rejecting replies tagged with an unknown g
   await f.settled()
   assert.equal(f.runs.length, 0)
   assert.ok(f.diagnostics.some(item => item.reason === 'task-missing' && item.messageId === 'blocked-goal'))
+})
+
+test('leftover draft attachments halt task auto-retry and upload failure reasons stay distinct', async t => {
+  const f = fixture(t, {
+    upload: (_result, _current, _signal, onFailureReason) => {
+      onFailureReason?.('draft-attachment-present')
+      return 'busy'
+    }
+  })
+  f.route(f.command('draft-leftover', { type: 'read_files', files: [{ path: 'README.md' }] }))
+  await f.settled()
+  assert.equal(f.records.get('draft-leftover').deliveryStatus, 'failed')
+  assert.equal(f.runner.taskFileResult, null)
+  assert.equal(f.runner.taskResultTimer, null)
+  assert.ok(f.terminalLines.some(line => line.includes('残留未清理的附件草稿')))
+
+  const net = fixture(t, {
+    upload: (_result, _current, _signal, onFailureReason) => {
+      onFailureReason?.('upload-network-error')
+      return 'upload-failed'
+    }
+  })
+  net.route(net.command('net-fail', { type: 'read_files', files: [{ path: 'README.md' }] }))
+  await net.settled()
+  assert.equal(net.records.get('net-fail').deliveryStatus, 'failed')
+  assert.ok(net.terminalLines.some(line => line.includes('附件上传请求失败')))
+
+  const blocked = fixture(t, {
+    upload: (_result, _current, _signal, onFailureReason) => {
+      onFailureReason?.('local-upload-entry-blocked')
+      return 'upload-failed'
+    }
+  })
+  blocked.route(blocked.command('entry-blocked', { type: 'read_files', files: [{ path: 'README.md' }] }))
+  await blocked.settled()
+  assert.equal(blocked.records.get('entry-blocked').deliveryStatus, 'failed')
+  assert.ok(blocked.terminalLines.some(line => line.includes('本地上传入口不可用或被页面状态拦截')))
 })

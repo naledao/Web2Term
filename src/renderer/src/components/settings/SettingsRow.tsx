@@ -2,7 +2,7 @@ import { useEffect } from 'react'
 import type { JSX, ReactNode } from 'react'
 import type { AppSettings, AppSettingsPatch } from '@shared/types'
 
-export type SettingsSection = 'account' | 'general' | 'devices' | 'proxy' | 'loginImport' | 'mail' | 'updates'
+export type SettingsSection = 'account' | 'general' | 'archived' | 'devices' | 'proxy' | 'loginImport' | 'mail' | 'updates'
 export type SettingsSave = (patch: AppSettingsPatch) => Promise<AppSettings>
 export interface SettingsActivity { dirty: boolean; busy: boolean }
 export interface SectionProps {

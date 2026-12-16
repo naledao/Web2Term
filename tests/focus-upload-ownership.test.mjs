@@ -123,7 +123,7 @@ test('file-only messages still establish a human turn and native paste keeps the
 })
 
 test('confirmed messages forward validated skill references without treating them as tool execution', () => {
-  for (const skills of [['scheduled_task', 'send_email'], [], ['invented'], ['computer', 'computer'], 'computer']) {
+  for (const skills of [['computer'], ['scheduled_task', 'send_email'], [], ['invented'], ['computer', 'computer'], 'computer']) {
     const f = embedFixture([])
     f.report({ event: 'user-message', text: '用户正文', focusSendToken: 'focus:owned', userSkills: skills })
     assert.equal(f.started.length, 1, 'invalid display metadata cannot drop the human message')

@@ -252,10 +252,19 @@ export interface PageAdapter {
     safetyLeakPattern?: string
     /** A leading raw analysis tag in the answer is an abnormal reply, not an executable request. */
     analysisLeakPattern?: string
-    /** Recover interrupted replies by editing the preceding user message instead of continuing. */
+    /** Recover interrupted replies without a usable Continue button by editing the preceding user message. */
     retryStoppedByEditing?: boolean
     /** Resend the preceding user message when the answer holds native DSML tool-call markup that could not be read. */
     retryDsmlByEditing?: boolean
+    /**
+     * When the latest user row shows a server-unavailable notice (e.g. DeepSeek's
+     * `服务器暂时不可用`), edit and resend that message automatically without a cap,
+     * waiting `1 × stepMs`, `2 × stepMs`, … after each consecutive error and resetting on success.
+     */
+    serverUnavailableRetry?: {
+      messages: string[]
+      stepMs: number
+    }
   }
   /** Attachment acknowledgements only; never used as command message identities. */
   fileTurnPositionAttr?: string
@@ -331,10 +340,15 @@ export interface FocusPageRules {
     kind: 'chatgpt'
     modelSelector: string
     viewToggleSelector: string
+    submenuToggleSelector: string
+    selectionLabelSelector: string
+    modelLabelRootSelector: string
     effortAttribute: string
     sliderSelector: string
     sliderRootSelector: string
+    sliderTickSelector: string
     efforts: Array<{ value: string; label: string; position: number }>
+    effortRanges: Record<number, Array<{ value: string; label: string; position: number }>>
   } | {
     kind: 'gemini'
     modelSelector: string
@@ -907,9 +921,9 @@ export const CHATGPT_PAGE: PageAdapter = {
       viewerSelector: '[role="tabpanel"][data-app-shell-tab-panel-controller]', headerSelector: '[data-testid="viewer-header"]',
       // English labels are unmeasured; the page follows the account language.
       downloadLabel: ['下载', 'Download'], closeLabel: ['关闭', 'Close'] },
-    // User-run model-settings probes 2026-10-24T16-38 and T16-43:
-    // one shared Radix menu, hidden model track with aria-checked, visible
-    // reasoning slider 0..2, and the trigger's selected effort even when closed.
+    // User-run model-settings probes 2026-10-24 and 2026-12-16:
+    // one shared Radix menu with simple (slider 0..2 / 0..3 / 0..4) and advanced
+    // (main model list + optional legacy submenu) views, plus selection label on toggle.
     modelSettings: {
       kind: 'chatgpt',
       newChatPath: '/', conversationPathPattern: '^/(?:g/[^/?#]+/)?c/[^/?#]+/?$',
@@ -919,9 +933,18 @@ export const CHATGPT_PAGE: PageAdapter = {
       // still requires exactly one visible match and the aria-controls/aria-labelledby pairing.
       triggerSelector: 'button[aria-haspopup="menu"][data-selected-reasoning-effort]',
       modelSelector: '[role="menuitemradio"]', viewToggleSelector: '[data-model-picker-view-toggle]',
+      submenuToggleSelector: '[role="menuitem"][aria-haspopup="menu"]',
+      selectionLabelSelector: '[data-model-selection-label]',
+      modelLabelRootSelector: '[data-menu-row-content]',
       effortAttribute: 'data-selected-reasoning-effort', sliderSelector: '[data-reasoning-slider]',
       sliderRootSelector: '[data-model-picker-power-slider] [data-orientation="horizontal"]',
-      efforts: [{ value: 'none', label: 'Instant', position: 0 }, { value: 'medium', label: 'Medium', position: 1 }, { value: 'high', label: 'High', position: 2 }]
+      sliderTickSelector: '[data-selected]',
+      efforts: [{ value: 'none', label: 'Instant', position: 0 }, { value: 'medium', label: 'Medium', position: 1 }, { value: 'high', label: 'High', position: 2 }],
+      effortRanges: {
+        2: [{ value: 'none', label: 'Instant', position: 0 }, { value: 'medium', label: 'Medium', position: 1 }, { value: 'high', label: 'High', position: 2 }],
+        3: [{ value: 'low', label: 'Low', position: 0 }, { value: 'medium', label: 'Medium', position: 1 }, { value: 'high', label: 'High', position: 2 }, { value: 'xhigh', label: 'Extra High', position: 3 }],
+        4: [{ value: 'low', label: 'Low', position: 0 }, { value: 'medium', label: 'Medium', position: 1 }, { value: 'high', label: 'High', position: 2 }, { value: 'xhigh', label: 'Extra High', position: 3 }, { value: 'max', label: 'Max', position: 4 }]
+      }
     },
     // User-run smart-ui probe 2026-10-24: DIL cards inside the answer, Radix radio
     // buttons, separate state saves, and a native next request with state snapshots.
@@ -1059,10 +1082,17 @@ export const DEEPSEEK_PAGE: PageAdapter = {
    * placeholder; 发送 is the filled primary button in that row; Enter in the editor sends too;
    * the submit is POST /api/v0/chat/edit_message. The safety leak is from the user's 2026-10-27
    * screenshot: the whole answer read <ds_safety>…</ds_safety>Safe.
+   *
+   * Re-measured in deepseek-edit-2026-12-15T14-39-07-875Z-28960.log: user-row action icons moved
+   * from inline `<svg><path>` to `<span aria-hidden="true">` without labels. In each user row
+   * (rows 51 and 53), copy carries `.ds-cross-fade` with no `aria-disabled`, and edit sits right
+   * after it as `.ds-button--icon[aria-disabled]` without `.ds-cross-fade`. Keep the old SVG
+   * branch for compatibility; the editor/submit controls were not exercised in that capture.
    */
   nativeEdit: {
     rowSelector: '[data-virtual-list-item-key]',
-    buttonSelector: '.ds-button--icon:has(svg path[d^="M9.94076 1.34942"])',
+    buttonSelector:
+      '.ds-button--icon:has(svg path[d^="M9.94076 1.34942"]), .ds-button--icon:has(.ds-cross-fade) + .ds-button--icon[aria-disabled]:not(:has(.ds-cross-fade))',
     editorSelector: 'textarea.ds-textarea__textarea',
     submitSelector: '.ds-button--primary.ds-button--filled',
     safetyLeakPattern: '^<ds_safety>[\\s\\S]*</ds_safety>\\s*Safe$',
@@ -1070,7 +1100,13 @@ export const DEEPSEEK_PAGE: PageAdapter = {
     analysisLeakPattern: '^<analysis>\\s*\\S',
     retryStoppedByEditing: true,
     // User screenshot 2026-11-03: a malformed `<｜DSML｜invoke name="command">…` left as prose.
-    retryDsmlByEditing: true
+    retryDsmlByEditing: true,
+    // User screenshot 2026-12-16: a failed user turn shows `服务器暂时不可用` above copy/edit
+    // with no reply or retry icon; edit and resend automatically with +1 s linear backoff.
+    serverUnavailableRetry: {
+      messages: ['服务器暂时不可用', '服务器不可用', 'Server is temporarily unavailable', 'Server temporarily unavailable', 'Server unavailable'],
+      stepMs: 1000
+    }
   },
   /*
    * The focus view's reads, measured in the user's 2026-10-22 chat-view log: send and stop

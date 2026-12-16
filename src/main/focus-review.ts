@@ -323,7 +323,9 @@ export class ConversationReview {
       }
       if (turn.phase === 'rules') {
         if (!handlers.migration) throw new Error('项目约束保存接口不可用。')
-        const observer = handlers.observe(parsed?.type === 'rules_save' ? '核对并保存项目约束' : String(parsed?.path ?? '核对请求'))
+        const observer = handlers.observe(parsed?.type === 'rules_save'
+          ? (parsed.mode === 'replace' ? '核对并更新项目补充说明' : '核对并保存项目约束')
+          : String(parsed?.path ?? '核对请求'))
         try {
           const result = await projectRuleStep(turn, parsed, handlers.migration, handlers.current)
           if (!handlers.current()) return
@@ -333,7 +335,7 @@ export class ConversationReview {
           } else {
             const outcome = await handlers.send(result.send, signal, handlers.current)
             observer?.({ status: outcome === 'sent' ? 'done' : 'failed', delivery: outcome })
-            if (outcome !== 'sent') finish('迁移资料回传未确认送达，请核对对话后重新调用技能。')
+            if (outcome !== 'sent') finish('整理资料回传未确认送达，请核对对话后重新调用技能。')
           }
         } catch (error) {
           observer?.({ status: 'failed', delivery: 'failed' })

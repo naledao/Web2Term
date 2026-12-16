@@ -33,14 +33,15 @@ const plain = value => JSON.parse(JSON.stringify(value))
 const tools = () => ({ owner, tools: ['scheduled', 'mail', 'computer'].map(id => ({ id, enabled: true, available: true, message: '' })) })
 
 test('picker finds chat workflows and tool skills without matching URLs', () => {
-  assert.deepEqual(Array.from(skills.focusSkillQuery('//', 2).ids), ['compact', 'task_handoff', 'account_handoff', 'project_rules', 'git_review', 'scheduled_task', 'send_email', 'computer'])
-  for (const [query, expected] of [['//定时', 'scheduled_task'], ['//email', 'send_email'], ['//电脑', 'computer'],
+  assert.deepEqual(Array.from(skills.focusSkillQuery('//', 2).ids), ['compact', 'task_handoff', 'account_handoff', 'project_rules', 'git_review', 'computer'])
+  for (const [query, expected] of [['//电脑', 'computer'],
     ['//压缩', 'compact'], ['//compress conversation', 'compact'], ['//markdown', 'task_handoff'],
-    ['//交给下一个号', 'account_handoff'], ['//下一个号', 'account_handoff'], ['//额度', 'account_handoff'], ['//review', 'git_review'], ['//迁移项目约束', 'project_rules']]) {
+    ['//交给下一个号', 'account_handoff'], ['//下一个号', 'account_handoff'], ['//额度', 'account_handoff'], ['//review', 'git_review'],
+    ['//整理项目约束', 'project_rules'], ['//迁移项目约束', 'project_rules'], ['//去重', 'project_rules'], ['//归类', 'project_rules']]) {
     assert.deepEqual(Array.from(skills.focusSkillQuery(query, query.length).ids), [expected])
   }
   assert.deepEqual(Array.from(skills.focusSkillQuery('//交接', '//交接'.length).ids), ['task_handoff', 'account_handoff'])
-  const draft = '保留这段任务\n  //邮件'
+  const draft = '保留这段任务\n  //电脑'
   const match = skills.focusSkillQuery(draft, draft.length)
   assert.equal(draft.slice(0, match.start) + draft.slice(match.end), '保留这段任务\n')
   for (const text of ['https://example.com', 'value // comment', '///']) assert.equal(skills.focusSkillQuery(text, text.length), null)
@@ -62,18 +63,18 @@ test('the skill button preserves the draft and consumes only an existing inline 
 test('only supported, unique selections are accepted; configuration and environment remain authoritative', () => {
   assert.equal(skills.validFocusToolSkills([]), true)
   assert.equal(skills.supportsDotFocusSkill('project_rules'), true)
+  assert.equal(skills.supportsDotFocusSkill('computer'), true)
   assert.equal(skills.validFocusToolSkills(['project_rules']), true)
-  assert.equal(skills.validFocusToolSkills(['project_rules', 'send_email']), false)
+  assert.equal(skills.validFocusToolSkills(['project_rules', 'computer']), false)
   assert.equal(skills.validFocusToolSkills(['git_review']), true)
   assert.equal(skills.validFocusToolSkills(['git_review', 'computer']), false)
   assert.equal(skills.focusSkillPrefix(['git_review']), '')
-  assert.equal(skills.validFocusToolSkills(['scheduled_task', 'send_email', 'computer']), true)
-  for (const value of [null, 'computer', ['compact'], ['task_handoff'], ['account_handoff'], ['computer', 'computer'], ['read_files'], [1]]) assert.equal(skills.validFocusToolSkills(value), false)
+  assert.equal(skills.validFocusToolSkills(['computer']), true)
+  for (const value of [null, 'computer', ['compact'], ['task_handoff'], ['account_handoff'], ['computer', 'computer'], ['read_files'], ['scheduled_task'], ['send_email'], ['scheduled_task', 'send_email'], [1]]) assert.equal(skills.validFocusToolSkills(value), false)
+  assert.equal(skills.validFocusSkillReferences(['computer', 'scheduled_task', 'send_email']), true)
   assert.match(skills.focusSkillUnavailable('computer', null), /读取工具状态/)
   const state = tools()
-  assert.equal(skills.focusSkillUnavailable('send_email', state), '')
-  state.tools[1].available = false; state.tools[1].message = '邮箱尚未配置'
-  assert.equal(skills.focusSkillUnavailable('send_email', state), '邮箱尚未配置')
+  assert.equal(skills.focusSkillUnavailable('computer', state), '')
   state.tools[2].enabled = false
   assert.match(skills.focusSkillUnavailable('computer', state), /启用电脑操作/)
   state.tools[2].available = false; state.tools[2].message = '远程会话不支持'
@@ -81,16 +82,15 @@ test('only supported, unique selections are accepted; configuration and environm
 })
 
 test('activation travels only with selected tasks, fetches fresh definitions, and leaves the user bubble intact', () => {
-  const original = '每周一上午九点检查服务\n保留这行内容'
+  const original = '操作本机窗口\n保留这行内容'
   assert.equal(skills.focusSkillMessage(original, []), original)
-  const text = skills.focusSkillMessage(original, ['scheduled_task', 'send_email'])
-  assert.match(text, /"tools":\["scheduled_task","send_email"\]/)
-  assert.doesNotMatch(text, /"computer"|step_token/)
+  const text = skills.focusSkillMessage(original, ['computer'])
+  assert.match(text, /"tools":\["computer"\]/)
   assert.equal(focus.cleanFocusUserText('系统提示词\u2063\u2063' + text), original)
   const computer = skills.focusSkillPrefix(['computer'])
   assert.match(computer, /最新完整说明|步骤令牌/)
   assert.doesNotMatch(computer, /cu_[a-f0-9]{32}/, 'never freeze a desktop token into a draft')
-  assert.ok(skills.focusSkillMessage('你'.repeat(20000), ['scheduled_task', 'send_email', 'computer']).length < 22000)
+  assert.ok(skills.focusSkillMessage('你'.repeat(20000), ['computer']).length < 22000)
 })
 
 const path = resolve(root, 'src/main/session-runtime.ts'), source = readFileSync(path, 'utf8')
@@ -103,7 +103,7 @@ function runtimeClass(names, globals = {}) {
   }).outputText).runInNewContext({ AbortController, ...skills, ...usage, ...globals })
 }
 
-test('automatic prefixes exclude all three skill names, instructions, status and disabled notices', () => {
+test('automatic prefixes include scheduled/mail tools and exclude computer skill details', () => {
   const Runtime = runtimeClass(['toolPrompt'], { fileReadingPlatform: types.fileReadingPlatform, toolCatalogPrompt: prompts.toolCatalogPrompt })
   const runtime = new Runtime()
   for (const enabled of [true, false]) {
@@ -112,7 +112,15 @@ test('automatic prefixes exclude all three skill names, instructions, status and
     for (const platform of ['deepseek', 'chatgpt']) {
       const prefix = runtime.toolPrompt(platform)
       assert.match(prefix, /read_files|background_task/)
-      assert.doesNotMatch(prefix, /scheduled_task|send_email|computer|定时任务|邮件通知|电脑操作|step_token/)
+      if (enabled) {
+        assert.match(prefix, /- scheduled_task：/)
+        assert.match(prefix, /- send_email：/)
+      } else {
+        assert.doesNotMatch(prefix, /- scheduled_task：|- send_email：/)
+        assert.match(prefix, /已关闭定时任务工具/)
+        assert.match(prefix, /已关闭邮件通知工具/)
+      }
+      assert.doesNotMatch(prefix, /computer|电脑操作|step_token/)
     }
   }
 })
@@ -140,7 +148,7 @@ function sender() {
     validFocusFiles: () => true, computerUseSendBlock: capability => capability.block || null,
     stageFocusAttachments: async () => ({ attachments: [{}], cleanup: async () => {} }) })
   const runtime = new Runtime()
-  let capabilityReads = 0, toolReads = 0, outcome = 'ok', completion
+  let capabilityReads = 0, toolReads = 0, outcome = 'ok', computerBlock = '尚未就绪', completion
   Object.assign(runtime, { ownsFocus: request => request.sessionId === owner.sessionId && request.conversationId === owner.conversationId,
     activePlatformId: owner.platformId, focusSending: false, options: {},
     conversationReview: { protected: () => false, isFollowUp: () => false },
@@ -152,8 +160,9 @@ function sender() {
       return { item, completion }
     },
     getConversationTools: () => { toolReads++; return state },
-    getComputerUseCapability: () => { capabilityReads++; return { block: '尚未就绪' } },
+    getComputerUseCapability: () => { capabilityReads++; return { block: computerBlock } },
     recordContextUsage: (_platform, entry) => recorded.push(entry),
+    ensureGeminiPreferredModel: async () => ({ ok: true }),
     focusChat: { contextUsageTurnId: () => 'turn' },
     embed: { getState: () => ({ conversationId: owner.conversationId }),
       getInterceptorStatus: () => ({ installed: true, enabled: true, promptInjectionEnabled: true }),
@@ -165,7 +174,7 @@ function sender() {
     const queued = await send(request)
     return queued === 'queued' ? await completion : queued
   }
-  return { runtime, sent, referenced, recorded, state, reads: () => ({ capabilityReads, toolReads }), outcome: next => { outcome = next } }
+  return { runtime, sent, referenced, recorded, state, reads: () => ({ capabilityReads, toolReads }), outcome: next => { outcome = next }, block: next => { computerBlock = next } }
 }
 
 test('ordinary sends do not load skill state or wait for the desktop helper', async () => {
@@ -179,10 +188,11 @@ test('ordinary sends do not load skill state or wait for the desktop helper', as
 
 test('selected descriptions use the existing send path and count the hidden activation once', async () => {
   for (const files of [[], [{ fileName: 'notes.md', mimeType: 'text/markdown', sizeBytes: 1, dataBase64: 'YQ==' }]]) {
-    const f = sender(), request = { ...owner, text: '创建巡检计划', skills: ['scheduled_task'], files }
+    const f = sender(), request = { ...owner, text: '打开本机设置', skills: ['computer'], files }
+    f.block(null)
     assert.equal(await f.runtime.sendFocusMessage(request), 'ok')
     assert.equal(f.sent.length, 1)
-    assert.match(f.sent[0], /"tools":\["scheduled_task"\]/)
+    assert.match(f.sent[0], /"tools":\["computer"\]/)
     assert.equal(focus.cleanFocusUserText(f.sent[0]), request.text)
     assert.deepEqual(f.referenced, [request.skills], 'text and attachment sends carry per-message display references')
     assert.equal(f.recorded.length, 1)
@@ -194,16 +204,20 @@ test('selected descriptions use the existing send path and count the hidden acti
 test('disabled tools, invalid selections and unready desktop actions never send; uncertain outcomes are not resent', async () => {
   const f = sender()
   assert.equal(await f.runtime.sendFocusMessage({ ...owner, text: '任务', skills: ['invented'] }), 'invalid')
-  f.state.tools[1].enabled = false
-  assert.equal(await f.runtime.sendFocusMessage({ ...owner, text: '发通知', skills: ['send_email'] }), 'unavailable')
+  assert.equal(await f.runtime.sendFocusMessage({ ...owner, text: '创建计划', skills: ['scheduled_task'] }), 'invalid')
+  assert.equal(await f.runtime.sendFocusMessage({ ...owner, text: '发通知', skills: ['send_email'] }), 'invalid')
   assert.equal(await f.runtime.sendFocusMessage({ ...owner, text: '操作桌面', skills: ['computer'] }), 'helper-not-ready')
+  f.state.tools[2].enabled = false
+  assert.equal(await f.runtime.sendFocusMessage({ ...owner, text: '操作桌面', skills: ['computer'] }), 'unavailable')
   assert.equal(f.sent.length, 0)
+  f.state.tools[2].enabled = true
+  f.block(null)
   f.outcome('unknown')
-  assert.equal(await f.runtime.sendFocusMessage({ ...owner, text: '创建计划', skills: ['scheduled_task'] }), 'unknown')
+  assert.equal(await f.runtime.sendFocusMessage({ ...owner, text: '操作桌面', skills: ['computer'] }), 'unknown')
   assert.equal(f.sent.length, 1)
   assert.equal(f.recorded[0].state, 'unknown')
   assert.equal(f.runtime.focusSending, false)
-  assert.deepEqual(plain(f.state.tools.map(tool => tool.enabled)), [true, false, true], 'selection never changes tool preferences')
+  assert.deepEqual(plain(f.state.tools.map(tool => tool.enabled)), [true, true, true], 'selection never changes tool preferences')
 })
 
 test('skills cannot be sent when terminal interception or prompt injection is disabled', async () => {
@@ -211,7 +225,7 @@ test('skills cannot be sent when terminal interception or prompt injection is di
     { installed: true, enabled: false, promptInjectionEnabled: true }, { installed: true, enabled: true, promptInjectionEnabled: false }]) {
     const f = sender()
     f.runtime.embed.getInterceptorStatus = () => status
-    assert.equal(await f.runtime.sendFocusMessage({ ...owner, text: '建立计划', skills: ['scheduled_task'] }), 'unavailable')
+    assert.equal(await f.runtime.sendFocusMessage({ ...owner, text: '操作桌面', skills: ['computer'] }), 'unavailable')
     assert.equal(f.sent.length, 0)
   }
 })

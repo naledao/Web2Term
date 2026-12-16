@@ -93,7 +93,7 @@ export default function ToolPromptsDialog({ owner, container, theme, trigger, on
               <Dialog.Title className="tool-prompts-dialog__title">{title}</Dialog.Title>
               <Dialog.Description className="tool-prompts-dialog__description">仅应用于{owner.conversationId ? '当前对话' : '这个新对话'}，修改后自动保存。{skill
                 ? '启用后可在 // 菜单中选择此技能；说明仅随选中的任务按需加载。'
-                : '这里只管理文件读取和后台任务；启用后提供工具目录，完整说明在调用时读取。'}</Dialog.Description>
+                : '这里管理文件读取、后台任务、定时任务和邮件通知；启用后提供工具目录，完整说明在调用时读取。'}</Dialog.Description>
             </div>
             <Dialog.Close ref={closeButton} className="tool-prompts-dialog__close" aria-label={'关闭' + title}>
               <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>

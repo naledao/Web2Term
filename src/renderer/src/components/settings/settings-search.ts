@@ -22,6 +22,9 @@ const entries: Record<SettingsSection, Entry[]> = {
     ['account', 'Web2Term 账号', '登录 邮箱 同步 退出'],
     ['server', '服务器', '后端 服务地址 自定义']
   ],
+  archived: [
+    ['archived-list', '已归档对话', '归档 恢复 取消归档 彻底删除 删除 历史 会话 对话']
+  ],
   devices: [
     ['device-list', '我的设备', '在线 离线 已禁用 刷新 重命名 复制设备 ID 断开 占用'],
     ['local-terminal', '本机远程终端', 'Windows 设备'],

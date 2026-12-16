@@ -131,6 +131,9 @@
   const SEND_TIMEOUT_MS = 10_000
   // Match page-files.ts: ChatGPT Dot has taken >10s to confirm a submitted user row.
   const DOT_SEND_CONFIRM_TIMEOUT_MS = 20_000
+  // Dot can briefly enter typing state right after a tool-result draft is inserted.
+  // Extend only the pre-dispatch wait while the untouched draft sits ready and Dot is actively typing.
+  const DOT_SEND_TYPING_WAIT_MS = 30_000
   // Match locateDotPendingSend: once our own result send clears the composer and produces exactly one
   // confirmed new row with the exact structured header, confirm after a short grace window so Dot's
   // lossy Markdown rendering of long/arbitrary stdout can never stall the queue.
@@ -210,6 +213,13 @@
   let nativeEditRetry = null
   // Abnormal tagged replies share a bounded unchanged-resend budget; reset by a genuine send.
   let safetyLeak = { count: 0, busy: false, failedKey: null }
+  // Server-unavailable user rows retry by edit-and-resend with linear backoff (+stepMs) and no cap.
+  let serverUnavailableRetry = { count: 0, pressedAt: 0, errorAt: 0, failedKey: null }
+  let serverUnavailableTimer = null
+  const resetServerUnavailableRetry = () => {
+    if (serverUnavailableTimer) { clearTimeout(serverUnavailableTimer); serverUnavailableTimer = null }
+    serverUnavailableRetry = { count: 0, pressedAt: 0, errorAt: 0, failedKey: null }
+  }
   let computerReplyWait = null
   let computerReplySerial = 0
   let pendingComputerRecognition = null
@@ -238,10 +248,10 @@
   let lastDraftImagePromise = Promise.resolve([])
   const replyDiagnosticEvents = new Set([
     'installed', 'configured', 'sent', 'sent-raw', 'scan', 'reply-state', 'question',
-    'question-cleared', 'command', 'read-files', 'project-notes-read', 'computer-request', 'parse-failed', 'task-finished', 'end-task', 'reply-watchdog',
+    'question-cleared', 'command', 'read-files', 'project-notes-read', 'project-rules-request', 'computer-request', 'parse-failed', 'task-finished', 'end-task', 'reply-watchdog',
     'continue-generation', 'command-recovery', 'native-edit', 'gemini-refusal', 'dot-send-failed', 'focus-review-reply'
   ])
-  const replyScanEvents = new Set(['scan', 'question', 'command', 'read-files', 'project-notes-read', 'computer-request', 'parse-failed', 'task-finished'])
+  const replyScanEvents = new Set(['scan', 'question', 'command', 'read-files', 'project-notes-read', 'project-rules-request', 'computer-request', 'parse-failed', 'task-finished'])
   let replyScanSnapshot = {}
   let focusReplyError = null
   let focusReplyRerun = null
@@ -454,10 +464,13 @@
     state.programmatic = true
     completionBoundaryTimer = setTimeout(releaseCompletionBoundary, 2000)
   }
+  const EMPTY_TEXT_RETRY_DELAYS_MS = [400, 600, 800, 1200, 2000, 3000, 5000, 8000]
+  let emptyTextRetry = null
   let geminiRefusal = null
   const setReplyWaiting = (since, reason, messageId = null, computerBaseline = null, commandResult = false) => {
     pendingAssistantCompletion = null
     pendingComputerRecognition = null
+    emptyTextRetry = null
     geminiRefusal = commandResult ? { path: location.pathname, generation: state.taskPromptGeneration, pageEpoch: computerPageEpoch, since } : null
     // Manual checkNow is allowed for legacy commands, but cannot re-arm desktop history.
     const confirmedSend = ['user-sent', 'result-sent', 'file-send-submitted', 'smart-ui-sent', 'user-edited'].includes(reason)
@@ -470,7 +483,11 @@
       }
     }
     // Only a new message starts a fresh retry budget; a resend of the same one keeps counting.
-    if (confirmedSend && reason !== 'user-edited') safetyLeak = { count: 0, busy: false, failedKey: null }
+    if (confirmedSend && reason !== 'user-edited') {
+      safetyLeak = { count: 0, busy: false, failedKey: null }
+      resetServerUnavailableRetry()
+    }
+    if (reason === 'message-retry') resetServerUnavailableRetry()
     computerReplyWait = since && confirmedSend && PAGE.computerUseRequests === true &&
       (!PAGE.focus?.composerModeChoice || sampleGeminiComputerMode(true) !== 'task') ? {
       serial: ++computerReplySerial, path: location.pathname, generation: state.taskPromptGeneration,
@@ -478,6 +495,7 @@
       pageEpoch: computerPageEpoch
     } : null
     if (reason === 'history-baseline' || reason === 'configured-baseline' || reason === 'task-ended') {
+      resetServerUnavailableRetry()
       releaseCompletionBoundary()
       computerSourceSubmissionId = null
       mailSourceSubmissionId = null
@@ -510,13 +528,14 @@
   const DSML_WRAPPER = new RegExp(`(?:${DSML_OPEN}|${DSML_CLOSE})\\w*calls\\s*>`, 'g')
   const DSML_INVOKE_START = new RegExp(`${DSML_OPEN}(?:invoke|invocation)\\s+name\\s*=`)
   const DSML_COMPUTER_START = new RegExp(`${DSML_OPEN}(?:invoke|invocation)\\s+name\\s*=\\s*"\\s*computer\\s*"`)
-  const DSML_TOOLS = ['read_files', 'questions', 'question', 'read_tool_prompt', 'read_project_notes']
+  const DSML_TOOLS = ['read_files', 'questions', 'question', 'read_tool_prompt', 'read_project_notes', 'rules_list', 'rules_read', 'rules_save']
   const looksLikeJsonEnvelope = (text) => /^(?:```(?:json)?\s*)?(?:\{|\[)/i.test(String(text || '').trimStart())
   const looksLikeDsmlToolCall = (text) => DSML_INVOKE_START.test(String(text || ''))
   const looksLikeDsmlComputerCall = (text) => !looksLikeJsonEnvelope(text) && DSML_COMPUTER_START.test(String(text || ''))
-  // Any DSML tag still present after normalization: an unknown tool, or a malformed invoke
-  // (user screenshot 2026-11-03: `invoke name="command">rg …</｜DSML｜parameter>`, no parameter tag).
-  const DSML_MARKUP = new RegExp(`${DSML_OPEN}(?:invoke|invocation|parameter|\\w*calls)\\b`)
+  // Any DSML tag still present after normalization: an unknown tool, or a malformed invoke/close tag
+  // (user screenshot 2026-11-03: `invoke name="command">rg …</｜DSML｜parameter>`, no parameter tag;
+  // user log 2026-12-16: `</｜｜DSML｜｜ parameter name="description" string="true">` leaked into command).
+  const DSML_MARKUP = new RegExp(String.raw`<\s*\/?[\s|｜]*DSML[\s|｜]*(?:invoke|invocation|parameter|\w*calls)\b`)
   // string="false" is JSON. Models leave Windows paths unescaped (`"C:\Users\a"`), which is
   // either invalid JSON or, worse, valid with `\t`/`\n` inside it; escape lone backslashes first then.
   const dsmlJson = (raw) => {
@@ -530,12 +549,18 @@
   const dsmlRequest = (name, body) => {
     const tool = name.trim()
     const params = Object.create(null)
-    for (const [, key, attributes, rawValue] of body.matchAll(DSML_PARAMETER)) {
+    let offset = 0
+    for (const match of body.matchAll(DSML_PARAMETER)) {
+      if (body.slice(offset, match.index).trim()) return null
+      const [, key, attributes, rawValue] = match
       const raw = rawValue.trim()
+      if (DSML_MARKUP.test(raw)) return null
       const string = /string\s*=\s*"(true|false)"/.exec(attributes)?.[1]
       const json = string === 'true' ? null : string === 'false' || /^[[{]/.test(raw) ? dsmlJson(raw) : null
       params[key.trim()] = json ? json.value : raw
+      offset = match.index + match[0].length
     }
+    if (body.slice(offset).trim()) return null
     if (tool === 'read_files') {
       // Native DSML sometimes uses paths:string[] without the JSON contract's description.
       // Adapt only an unambiguous list; the normal file validator still enforces every limit.
@@ -611,6 +636,11 @@
   let assistantThinkingStatus = null
   const readVisibleReplyText = (root, skipSelector = '.sr-only') => {
     const block = /^(?:p|div|section|article|blockquote|li|h[1-6]|tr|table|ul|ol|figure)$/
+    const readableMath = (current) => {
+      if (current.nodeType === Node.TEXT_NODE) return String(current.nodeValue || '')
+      if (current.nodeType !== Node.ELEMENT_NODE || /^(?:annotation|annotation-xml|style|script)$/i.test(String(current.tagName || ''))) return ''
+      return [...(current.childNodes || [])].map(readableMath).join('')
+    }
     const walk = (current) => {
       if (!current) return ''
       if (current.nodeType === Node.TEXT_NODE) return String(current.nodeValue || '')
@@ -619,6 +649,17 @@
       if (tag === 'script' || tag === 'style' || (skipSelector && current.matches?.(skipSelector))) return ''
       if (tag === 'br') return '\n'
       if (tag === 'pre') return '\n' + String(current.innerText || '') + '\n'
+      // DeepSeek renders pairs of `$` inside prose (including DSML commands) as KaTeX.
+      // Restore the exact TeX source without trimming spaces so PowerShell variables stay intact,
+      // and never concatenate MathML + visual HTML.
+      if (current.matches?.('.katex-display, .katex, math')) {
+        const annotation = current.querySelector?.('annotation[encoding="application/x-tex"]')
+        const tex = String(annotation?.textContent || '')
+        const display = current.matches('.katex-display') || current.getAttribute?.('display') === 'block'
+        if (tex) return display ? '$$' + tex + '$$' : '$' + tex + '$'
+        const visual = current.querySelector?.('.katex-html') || (tag === 'math' ? current : current.querySelector?.('math')) || current.querySelector?.('mrow')
+        return String((visual ? readableMath(visual) : '') || current.getAttribute?.('aria-label') || '')
+      }
       const body = [...(current.childNodes || [])].map(walk).join('')
       return block.test(tag) ? '\n' + body + '\n' : body
     }
@@ -629,8 +670,10 @@
     if (!root) return ''
     // Screen-reader badges lacking the announcement prefix (e.g. Claude's "running"
     // status) still appear in `innerText`; read non-sr text when `.sr-only` is present.
+    // Rendered math nodes are also walked so paired `$` signs round-trip via TeX annotation.
     const skip = ['.sr-only', PAGE.assistantReplyStatusSelector].filter(Boolean).join(', ')
-    const text = root.querySelector?.(skip) && root.childNodes ? readVisibleReplyText(root, skip) : String(root.innerText || '')
+    const hasMath = !!root.querySelector?.('.katex-display, .katex, math')
+    const text = (root.querySelector?.(skip) || hasMath) && root.childNodes ? readVisibleReplyText(root, skip) : String(root.innerText || '')
     const leadingText = PAGE.assistantReplyAnnouncementPrefix ? text.trimStart() : text
     const announcement = replyAnnouncementOf(root, leadingText)
     let reply = announcement ? leadingText.slice(announcement.length).trimStart() : text
@@ -2715,17 +2758,112 @@
     return root ? [...root.querySelectorAll(CONTROL_SELECTOR)].filter(isVisibleElement) : []
   }
 
-  function focusModelClickPoint(target, fraction = null, dismiss = false, validate = null) {
+  const focusModelClickPoint = (target, fraction = null, dismiss = false, validate = null) => {
+    const focusClickRole = value => {
+      const allowed = ['menu', 'group', 'listbox', 'menuitem', 'menuitemradio', 'button', 'dialog', 'presentation']
+      return allowed.includes(value) ? value : (value ? 'other' : 'none')
+    }
+    const focusClickOverflow = value => ['visible', 'hidden', 'clip', 'auto', 'scroll'].includes(value) ? value : 'other'
+    const hasAttr = (node, attr) => node?.hasAttribute ? node.hasAttribute(attr) : (node?.getAttribute?.(attr) !== null && node?.getAttribute?.(attr) !== undefined)
+    const focusClipAttr = node => {
+      if (node?.matches?.('[data-model-picker-view]') || hasAttr(node, 'data-model-picker-view')) return 'picker-view'
+      if (node?.matches?.('[data-merged-picker]') || hasAttr(node, 'data-merged-picker')) return 'merged-picker'
+      if (node?.matches?.('[data-radix-popper-content-wrapper]') || hasAttr(node, 'data-radix-popper-content-wrapper')) return 'popper'
+      if (node?.getAttribute?.('role') === 'menu') return 'menu'
+      return hasAttr(node, 'aria-hidden') ? 'aria-hidden' : 'none'
+    }
+    const focusRectBounds = (prefix, rect) => {
+      if (!rect) return {}
+      const out = {}
+      const assign = (suffix, val) => {
+        if (typeof val === 'number' && Number.isFinite(val)) out[prefix + suffix] = Math.max(-20000, Math.min(20000, Math.round(val)))
+      }
+      assign('Left', rect.left)
+      assign('Top', rect.top)
+      assign('Right', Number.isFinite(rect.right) ? rect.right : (rect.left + (rect.width || 0)))
+      assign('Bottom', Number.isFinite(rect.bottom) ? rect.bottom : (rect.top + (rect.height || 0)))
+      return out
+    }
     if (!target?.isConnected || !isVisibleElement(target)) return { ok: false, detail: 'target-not-visible' }
     if (controlDisabled(target)) return { ok: false, detail: 'target-disabled' }
     if (validate && !validate()) return { ok: false, detail: 'target-stale' }
     if (dismiss) return { ok: true, keyCode: 'Escape' }
     const box = target.getBoundingClientRect()
-    const scaled = fraction === null ? .5 : getComputedStyle(target).direction === 'rtl' ? 1 - fraction : fraction
+    const styleOf = typeof getComputedStyle === 'function' ? getComputedStyle : null
+    const scaled = fraction === null ? .5 : styleOf?.(target)?.direction === 'rtl' ? 1 - fraction : fraction
     const x = Math.max(box.left + 1, Math.min(box.right - 1, box.left + box.width * scaled)), y = box.top + box.height / 2
-    if (box.width < 3 || box.height < 3 || x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return { ok: false, detail: 'target-offscreen' }
+    if (box.width < 3 || box.height < 3 || x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) {
+      return {
+        ok: false, detail: 'target-offscreen', scrollable: true,
+        diagInfo: {
+          clipAxis: (box.width < 3 || box.height < 3) ? 'size' : 'viewport', clipScrollable: true,
+          ...focusRectBounds('target', box),
+          clipLeft: 0, clipTop: 0, clipRight: Math.round(innerWidth), clipBottom: Math.round(innerHeight),
+          viewportWidth: Math.round(innerWidth), viewportHeight: Math.round(innerHeight)
+        }
+      }
+    }
+    if (styleOf && styleOf(target)?.position !== 'fixed') {
+      let clipped = false, scrollable = false, anyX = false, anyY = false, firstClip = null
+      for (let anc = target.parentElement, depth = 1; anc && anc !== document.body && anc !== document.documentElement; anc = anc.parentElement, depth++) {
+        const style = styleOf(anc)
+        if (!style || style.display === 'contents') continue
+        const clipX = ['hidden', 'clip', 'auto', 'scroll'].includes(style.overflowX)
+        const clipY = ['hidden', 'clip', 'auto', 'scroll'].includes(style.overflowY)
+        if (clipX || clipY) {
+          const abox = anc.getBoundingClientRect?.()
+          const clippedX = clipX && (x < abox?.left + 1 || x >= abox?.right - 1)
+          const clippedY = clipY && (y < abox?.top + 1 || y >= abox?.bottom - 1)
+          if (abox && abox.width > 0 && abox.height > 0 && (clippedX || clippedY)) {
+            clipped = true
+            if (clippedX) anyX = true
+            if (clippedY) anyY = true
+            if (!firstClip) firstClip = { anc, style, abox, depth }
+            if ((clippedX && ['auto', 'scroll'].includes(style.overflowX)) ||
+              (clippedY && ['auto', 'scroll'].includes(style.overflowY))) scrollable = true
+          }
+        }
+        if (style.position === 'fixed') break
+      }
+      if (clipped) {
+        const c = firstClip.anc
+        return {
+          ok: false, detail: 'target-offscreen', scrollable,
+          diagInfo: {
+            clipAxis: anyX && anyY ? 'xy' : anyX ? 'x' : 'y', clipScrollable: scrollable,
+            clipOverflowX: focusClickOverflow(firstClip.style.overflowX),
+            clipOverflowY: focusClickOverflow(firstClip.style.overflowY),
+            clipRole: focusClickRole(c.getAttribute?.('role')), clipAttr: focusClipAttr(c),
+            clipDepth: Math.min(30, firstClip.depth),
+            ...(hasAttr(c, 'aria-hidden') ? { clipAriaHidden: c.getAttribute?.('aria-hidden') === 'true' } : {}),
+            ...(hasAttr(c, 'data-transitions-ready') ? { clipTransitionsReady: c.getAttribute?.('data-transitions-ready') !== 'false' } : {}),
+            ...(hasAttr(c, 'data-reduced-motion') ? { clipReducedMotion: c.getAttribute?.('data-reduced-motion') !== 'false' } : {}),
+            ...focusRectBounds('target', box), ...focusRectBounds('clip', firstClip.abox),
+            clipScrollTop: Math.max(0, Math.round(c.scrollTop || 0)),
+            clipScrollHeight: Math.max(0, Math.round(c.scrollHeight || 0)),
+            clipClientHeight: Math.max(0, Math.round(c.clientHeight || 0)),
+            clipScrollLeft: Math.max(0, Math.round(c.scrollLeft || 0)),
+            clipScrollWidth: Math.max(0, Math.round(c.scrollWidth || 0)),
+            clipClientWidth: Math.max(0, Math.round(c.clientWidth || 0)),
+            viewportWidth: Math.round(innerWidth), viewportHeight: Math.round(innerHeight)
+          }
+        }
+      }
+    }
     const hit = document.elementFromPoint(x, y)
-    if (!hit || !target.contains(hit)) return { ok: false, detail: 'hit-test-missed' }
+    if (!hit || !target.contains(hit)) {
+      const menu = target.closest?.('[role="menu"], [role="listbox"], [role="dialog"]')
+      const hitBox = hit?.getBoundingClientRect?.()
+      return {
+        ok: false, detail: 'hit-test-missed',
+        diagInfo: {
+          hitRelation: !hit ? 'null' : hit.contains?.(target) ? 'ancestor' : (menu && menu.contains?.(hit)) ? 'same-menu' : 'outside',
+          hitRole: focusClickRole(hit?.getAttribute?.('role')),
+          ...focusRectBounds('target', box),
+          ...(hitBox ? focusRectBounds('hit', hitBox) : {})
+        }
+      }
+    }
     return { ok: true, x, y }
   }
 
@@ -2775,6 +2913,110 @@
         selected: node.getAttribute('aria-selected') === 'true', disabled: controlDisabled(node) }
     }).filter(option => /^[a-z0-9][a-z0-9-]{0,79}$/.test(option.value))
     return options.length <= 20 && new Set(options.map(option => option.value)).size === options.length ? options : []
+  }
+
+  const focusAsciiModelValue = label => {
+    if (/^[A-Za-z0-9][A-Za-z0-9 ._()+:/-]{0,79}$/.test(label)) return label
+    const encoded = encodeURIComponent(label)
+    let hex = ''
+    for (let i = 0; i < encoded.length; i++) {
+      if (encoded[i] === '%' && /^[0-9A-Fa-f]{2}$/.test(encoded.slice(i + 1, i + 3))) {
+        hex += encoded.slice(i + 1, i + 3).toLowerCase()
+        i += 2
+      } else {
+        hex += encoded.charCodeAt(i).toString(16).padStart(2, '0')
+      }
+    }
+    const value = 'u8:' + hex
+    return value.length <= 80 ? value : ''
+  }
+
+  const focusChatgptModelLabel = (node, rules) => {
+    const root = (rules.modelLabelRootSelector && node?.querySelector?.(rules.modelLabelRootSelector)) || node
+    if (!root) return ''
+    if (!root.childNodes?.length) return collapse(root.textContent || '')
+    const skip = el => !el || el.nodeType !== 1 ? false :
+      el.getAttribute?.('aria-hidden') === 'true' || el.getAttribute?.('hidden') != null ||
+      el.getAttribute?.('role') === 'img' || el.matches?.('.sr-only') ||
+      (el.tagName || el.localName || '').toLowerCase() === 'svg'
+    const visit = current => {
+      if (!current) return ''
+      if (current.nodeType === 3) return collapse(current.nodeValue)
+      if (current !== node && skip(current)) return ''
+      for (const child of current.childNodes || []) {
+        const text = visit(child)
+        if (text) return text
+      }
+      return ''
+    }
+    return visit(root) || collapse(root.textContent || '')
+  }
+
+  const focusChatgptModelOptions = (menu, rules) => {
+    if (!menu) return []
+    const items = [...menu.querySelectorAll(rules.modelSelector)]
+      .filter(node => !controlDisabled(node) && node.getAttribute?.('aria-disabled') !== 'true')
+      .map(node => {
+        const label = focusChatgptModelLabel(node, rules)
+        const value = label && label.length <= 100 ? focusAsciiModelValue(label) : ''
+        return { node, value, label, selected: node.getAttribute?.('aria-checked') === 'true' }
+      })
+      .filter(item => item.value && item.label)
+    if (!items.length) return []
+    return new Set(items.map(item => item.value)).size === items.length ? items : null
+  }
+
+  const focusChatgptSubmenuParts = (menu, rules) => {
+    if (!menu || !rules?.submenuToggleSelector) return null
+    const listRoot = menu.querySelector?.('[data-model-picker-list]') || menu
+    const toggles = [...(listRoot.querySelectorAll?.(rules.submenuToggleSelector) || [])]
+      .filter(node => !controlDisabled(node))
+    if (toggles.length !== 1) return null
+    const toggle = toggles[0]
+    const id = toggle.getAttribute('aria-controls')
+    const panel = toggle.getAttribute('aria-expanded') === 'true' && id ? document.getElementById(id) : null
+    const validPanel = panel?.getAttribute('role') === 'menu' && isVisibleElement(panel) && !controlDisabled(panel) &&
+      (!toggle.id || (panel.getAttribute('aria-labelledby') || '').split(/\s+/).includes(toggle.id))
+      ? panel : null
+    return { toggle, panel: validPanel }
+  }
+
+  const focusChatgptSelectionLabelModel = (menu, rules, models) => {
+    if (!menu || !rules?.selectionLabelSelector || !models?.length) return null
+    const toggles = [...(menu.querySelectorAll?.(rules.viewToggleSelector) || [])]
+      .filter(node => isVisibleElement(node) && !node.closest?.('[aria-hidden="true"]'))
+    if (toggles.length !== 1) return null
+    const labelNode = toggles[0].querySelector?.(rules.selectionLabelSelector)
+    const raw = collapse(labelNode?.textContent || '')
+    if (!raw) return null
+    const lower = raw.toLowerCase()
+    const exact = models.filter(option => option.label.toLowerCase() === lower)
+    if (exact.length === 1) return exact[0].value
+    const strip = text => text.replace(/^GPT[- ]+/i, '').toLowerCase()
+    const stripped = strip(raw)
+    const relaxed = models.filter(option => strip(option.label) === stripped)
+    return relaxed.length === 1 ? relaxed[0].value : null
+  }
+
+  const focusChatgptEffortLabel = value => ({
+    none: 'Instant',
+    low: 'Low',
+    minimal: 'Minimal',
+    light: 'Light',
+    medium: 'Medium',
+    high: 'High',
+    xhigh: 'Extra High',
+    max: 'Max'
+  })[value] || value
+
+  const focusChatgptSliderRange = (slider, input, rules) => {
+    if (!slider || !input || controlDisabled(slider) ||
+      slider.closest?.('[aria-disabled="true"], [data-locked="true"]') ||
+      slider.querySelector?.('[aria-disabled="true"], [data-locked="true"]') !== null ||
+      input.getAttribute('aria-valuemin') !== '0') return null
+    const max = Number(input.getAttribute('aria-valuemax'))
+    if (!Number.isSafeInteger(max)) return null
+    return rules.effortRanges?.[max] || (max === 2 ? rules.efforts : null)
   }
 
   const focusModelPickerParts = () => {
@@ -3128,22 +3370,79 @@
       return { ...data, models: data.models.slice(), efforts: data.efforts.slice() }
     }
     if (menu) {
-      // Both tracks stay mounted. The inactive model track is aria-hidden, but
-      // its radio selection is authoritative and lets reads avoid changing views.
-      const items = [...menu.querySelectorAll(rules.modelSelector)].map(node => ({
-        value: collapse(node.textContent || ''), checked: node.getAttribute('aria-checked')
-      })).filter(item => /^GPT[- ]?\d[A-Za-z0-9 ._()+:/-]{0,75}$/.test(item.value))
-      if (items.length && items.length <= 20 && new Set(items.map(item => item.value)).size === items.length) {
-        data.models = items.map(item => ({ value: item.value, label: item.value }))
-        const selected = items.filter(item => item.checked === 'true')
-        data.model = selected.length === 1 ? selected[0].value : null
-      } else { data.models = []; data.model = null }
+      // Both tracks stay mounted, and a legacy submenu can mount additional radios.
+      const main = focusChatgptModelOptions(menu, rules)
+      if (main === null) {
+        focusModelCache.chatgptMain = []
+        focusModelCache.chatgptMore = []
+        data.models = []
+        data.model = null
+        data.efforts = []
+        data.effort = null
+        return { ...data, models: [], efforts: [] }
+      }
+      focusModelCache.chatgptMain = main.map(({ value, label }) => ({ value, label }))
+      const legacy = focusChatgptSubmenuParts(menu, rules)
+      let more = []
+      if (!legacy?.toggle) focusModelCache.chatgptMore = []
+      else if (legacy.panel) {
+        const parsedMore = focusChatgptModelOptions(legacy.panel, rules)
+        if (parsedMore === null) {
+          focusModelCache.chatgptMore = []
+          data.model = null
+          return { ...data, models: data.models.slice(), efforts: data.efforts.slice() }
+        }
+        more = parsedMore
+        focusModelCache.chatgptMore = more.map(({ value, label }) => ({ value, label }))
+      }
+      const checked = [...main, ...more].filter(item => item.selected)
+      const merged = [], seen = new Set()
+      for (const option of [...(focusModelCache.chatgptMain || []), ...(focusModelCache.chatgptMore || [])]) {
+        if (seen.has(option.value) || merged.length >= 20) continue
+        seen.add(option.value)
+        merged.push(option)
+      }
+      if (checked.length === 1 && !merged.some(option => option.value === checked[0].value) && merged.length === 20) {
+        merged[19] = { value: checked[0].value, label: checked[0].label }
+      }
+      data.models = merged
+      if (checked.length === 1) data.model = checked[0].value
+      else if (checked.length > 1) data.model = null
+      else data.model = legacy?.toggle && !legacy.panel ? focusChatgptSelectionLabelModel(menu, rules, merged) : null
+      if (data.model && focusModelCache.chatgptSliderModel && focusModelCache.chatgptSliderModel !== data.model) {
+        focusModelCache.chatgptPos0 = null
+      }
+      if (data.model) {
+        if (focusModelCache.chatgptPos0 && focusModelCache.chatgptPos0.model === null) {
+          focusModelCache.chatgptPos0.model = data.model
+        }
+        focusModelCache.chatgptSliderModel = data.model
+      }
       const slider = menu.querySelector(rules.sliderSelector), input = slider?.querySelector('[role="slider"]')
-      data.efforts = input?.getAttribute('aria-valuemin') === '0' && input.getAttribute('aria-valuemax') === '2' &&
-        !controlDisabled(slider) && slider.querySelector('[aria-disabled="true"], [data-locked="true"]') === null
-        ? rules.efforts.map(({ value, label }) => ({ value, label })) : []
+      const sliderActive = !slider || !slider.closest?.('[aria-hidden="true"]')
+      if (sliderActive) {
+        const rangeRules = focusChatgptSliderRange(slider, input, rules)
+        if (rangeRules) {
+          const max = Number(input.getAttribute('aria-valuemax'))
+          const effortAttr = trigger.getAttribute(rules.effortAttribute)
+          const now = Number(input.getAttribute('aria-valuenow'))
+          const livePos = Number.isFinite(now) ? Math.round(now) : null
+          if (max >= 3 && livePos === 0 && effortAttr && /^[a-z0-9][a-z0-9_-]{0,31}$/i.test(effortAttr) &&
+            !rangeRules.some(item => item.position > 0 && item.value === effortAttr)) {
+            focusModelCache.chatgptPos0 = { model: data.model ?? null, value: effortAttr, label: focusChatgptEffortLabel(effortAttr) }
+          }
+          data.efforts = rangeRules.map(item => max >= 3 && item.position === 0 && focusModelCache.chatgptPos0
+            ? { value: focusModelCache.chatgptPos0.value, label: focusModelCache.chatgptPos0.label }
+            : { value: item.value, label: item.label })
+        } else data.efforts = []
+      }
     }
     const effort = trigger.getAttribute(rules.effortAttribute)
+    if (effort !== null && !data.efforts.some(item => item.value === effort) && !focusModelCache.chatgptPos0 &&
+      data.efforts.length >= 4 && ['none', 'low', 'minimal', 'light'].includes(effort)) {
+      focusModelCache.chatgptPos0 = { model: data.model ?? null, value: effort, label: focusChatgptEffortLabel(effort) }
+      data.efforts = [{ value: effort, label: focusChatgptEffortLabel(effort) }, ...data.efforts.slice(1)]
+    }
     if (effort !== null || menu) data.effort = data.efforts.some(item => item.value === effort) ? effort : null
     return { ...data, models: data.models.slice(), efforts: data.efforts.slice() }
   }
@@ -4531,6 +4830,7 @@
   let dotSend = null
   let dotReply = null
   let dotUnconfirmedSend = null
+  let dotUnsentResult = null
   let dotChoiceContinuation = null
   let dotComputerSerial = 0
   let dotAvatarCache = null
@@ -4608,7 +4908,7 @@
       groups: [{ label: '', disabled, options }], buttons: [] } }
   }
   const dotSkillsReady = (skills = []) => !skills.length || (state.enabled && state.promptInjectionEnabled &&
-    skills.every(id => id === 'scheduled_task' || id === 'send_email' || id === 'computer'))
+    skills.every(id => id === 'scheduled_task' || id === 'send_email' || id === 'computer' || id === 'project_rules'))
 
   function dotScopedSkillReady(token, skills = []) {
     if (typeof token !== 'string') return false
@@ -4625,6 +4925,7 @@
 
   function confirmDotUserMessage(operation, row, data, send = null) {
     dotUnconfirmedSend = null
+    dotUnsentResult = null
     const scheduled = !!send?.scheduledRunId || (send?.terminal === true && send?.result === true && dotReply?.scheduled === true)
     const backgroundMessageIds = send?.terminal && send?.result ? dotReply?.backgroundMessageIds : undefined
     dotReply = { ...operation, userId: messageIdOf(row), replies: new Map(), terminal: send?.terminal === true, scheduled,
@@ -4972,6 +5273,7 @@
     let headerMatchedRow = null
     let headerMatchedAt = 0
     let blockReason = 'dot-send-unconfirmed'
+    const typingDeadline = startedAt + Math.max(SEND_TIMEOUT_MS, DOT_SEND_TYPING_WAIT_MS)
     let deadline = startedAt + (dispatched ? DOT_SEND_CONFIRM_TIMEOUT_MS : SEND_TIMEOUT_MS)
     try {
       while (Date.now() < deadline) {
@@ -4986,6 +5288,7 @@
         const composer = getComposer()
         if (!dispatched) {
           if (operation.edited) {
+            dotUnsentResult = null
             dotReport('dot-send-failed', operation, { reason: 'dot-draft-edited', textLength: payload.length,
               dotSendDispatched: false, dotSendCleared: false, dotSendElapsedMs: Math.max(0, Date.now() - startedAt) })
             return 'stuck'
@@ -4999,6 +5302,9 @@
             if (composer === matchingComposer) {
               dispatched = dispatch(composer)
               if (dispatched) deadline = Math.max(deadline, Date.now() + DOT_SEND_CONFIRM_TIMEOUT_MS)
+              else if (deadline < typingDeadline && (dotTyping() || dotReplacingActivity())) {
+                deadline = Math.max(deadline, Math.min(typingDeadline, Date.now() + SEND_CONFIRM_POLL_MS * 3))
+              }
             }
             matchingComposer = composer
             blockReason = dispatched ? 'dot-send-unconfirmed' : 'dot-send-not-ready'
@@ -5036,7 +5342,8 @@
         }
         await new Promise(resolve => setTimeout(resolve, SEND_CONFIRM_POLL_MS))
       }
-      const draft = readComposer(getComposer())
+      const liveComposer = getComposer()
+      const draft = readComposer(liveComposer)
       const userRows = dotUserRows()
       const newRows = userRows.filter(node => !baseline.has(messageIdOf(node)))
       const confirmedNewRows = newRows.filter(dotUserRowConfirmed)
@@ -5063,6 +5370,9 @@
           previousComputerRequestId: dotReply?.computerRequestId ?? null,
           previousFileRequestId: dotReply?.fileRequestId ?? null
         }
+      } else if (!dispatched && !operation.cancelled && !operation.edited && dotDocumentCurrent(operation) &&
+        send?.result === true && liveComposer && matchesDraft(liveComposer)) {
+        dotUnsentResult = { operation, payload, send }
       }
       dotReport('dot-send-failed', operation, {
         reason: blockReason, textLength: payload.length, composerTextLength: draft.length,
@@ -5078,7 +5388,7 @@
   }
 
   function submitDotText(composer, text, { result = false, nativeDraft = false, question = null, resultToken,
-    userSkills, scheduledRunId, conversationPromptInjected = false, backgroundMessageId, backgroundReplyAnchor, reviewToken, computerResult, dotToolMessageId } = {}) {
+    userSkills, scheduledRunId, conversationPromptInjected = false, backgroundMessageId, backgroundReplyAnchor, reviewToken, computerResult, dotToolMessageId, reuseInjection = null } = {}) {
     if (question && (question !== state.pendingQuestion || question.dot !== dotReply ||
       !dotDocumentCurrent(question.dot) || messageIdOf(dotUserRows().at(-1)) !== question.dot.userId)) return Promise.resolve('stale')
     const ownedDraft = question && state.answerDraft?.messageId === question.messageId ? state.answerDraft.text : null
@@ -5087,8 +5397,8 @@
       (!nativeDraft && ((collapse(readComposer(composer)) && (!ownedDraft || !composerMatches(composer, ownedDraft))) ||
         draftAttachmentEvidence() || hasDraftImageAttachment()))) return Promise.resolve('busy')
     const terminal = state.enabled && !backgroundReplyAnchor
-    const injection = reviewToken ? { prefix: '', metadata: { promptInjected: false } } :
-      userPromptInjection(!!question || conversationPromptInjected, result, result)
+    const injection = reuseInjection ?? (reviewToken ? { prefix: '', metadata: { promptInjected: false } } :
+      userPromptInjection(!!question || conversationPromptInjected, result, result))
     const payload = injection.prefix ? injection.prefix + USER_TEXT_SENTINEL + text : text
     const matchesDraft = () => composerMatches(composer, payload) || (!!(result || backgroundMessageId || backgroundReplyAnchor || reviewToken || computerResult) &&
       dotResultDraftMatches(composer, payload))
@@ -5098,7 +5408,8 @@
         composerTextLength: readComposer(composer).length })
       return Promise.resolve('insert-failed')
     }
-    reportDotInjection(dotDocumentScope(), injection)
+    if (!reuseInjection) reportDotInjection(dotDocumentScope(), injection)
+    dotUnsentResult = null
     return observeDotSend(payload, liveComposer => {
       if (!nativeDraft && (draftAttachmentEvidence() || hasDraftImageAttachment())) return false
       const body = liveComposer.closest('[data-composer-body]')
@@ -5150,6 +5461,10 @@
         return files ? { event: 'read-files', data: { ...files, rawJson: input } } : null
       }
       if (request.type === 'read_project_notes') return { event: 'project-notes-read', data: { rawJson: input.length <= 4000 ? input : '{}' } }
+      if (request.type === 'rules_list' || request.type === 'rules_read' || request.type === 'rules_save') {
+        const rawJson = input.length <= 250000 ? input : '{"type":"rules_save","invalid":true}'
+        return { event: 'project-rules-request', data: { rawJson } }
+      }
       if (request.type === 'read_tool_prompt') {
         const rawJson = input.length <= 4000 ? input : '{"type":"read_tool_prompt","invalid":true}'
         return { event: 'tool-prompt-read', data: { rawJson } }
@@ -5277,6 +5592,35 @@
     }
   }
 
+  function submitDotIntercepted(element, text, question) {
+    const retained = !question && dotUnsentResult && dotDocumentCurrent(dotUnsentResult.operation) &&
+      (composerMatches(element, dotUnsentResult.payload) || dotResultDraftMatches(element, dotUnsentResult.payload))
+      ? dotUnsentResult : null
+    if (!retained) {
+      dotUnsentResult = null
+      return submitDotText(element, text, { nativeDraft: true, question })
+    }
+    const { send } = retained
+    dotUnsentResult = null
+    return submitDotText(element, send.text, {
+      result: true,
+      nativeDraft: true,
+      reuseInjection: send.injection,
+      userSkills: send.userSkills,
+      scheduledRunId: send.scheduledRunId,
+      backgroundMessageId: send.backgroundMessageId,
+      backgroundReplyAnchor: send.backgroundReplyAnchor,
+      reviewToken: send.reviewToken,
+      computerResult: send.computerResult,
+      dotToolMessageId: send.dotToolMessageId
+    }).then(outcome => {
+      if (outcome === 'busy' && !dotUnsentResult && dotDocumentCurrent(retained.operation)) {
+        dotUnsentResult = retained
+      }
+      return outcome
+    })
+  }
+
   const intercept = (event) => {
     const element = getComposer(event.target)
     if (onDotSurface() || PAGE.dotChat) {
@@ -5286,7 +5630,7 @@
           event.preventDefault()
           event.stopImmediatePropagation()
           const question = state.pendingQuestion?.dot ? state.pendingQuestion : null
-          void submitDotText(element, text, { nativeDraft: true, question }).then(outcome => {
+          void submitDotIntercepted(element, text, question).then(outcome => {
             if (outcome !== 'ok') showSendBlockNotice('Dot 发送未确认，请检查原网页中的消息和草稿。', 4000)
           }).catch(() => {})
           return true
@@ -5484,18 +5828,21 @@
    * the task waiting for a reply that will never come. The baseline is taken before the send:
    * row keys are message ids, so the replaced reply stays in it and the new reply's id does not.
    */
-  const startNativeEditRetry = (row, auto, kind = 'safety', current = null, previous = lastAssistantId()) => {
+  const startNativeEditRetry = (row, auto, kind = 'safety', current = null, previous = lastAssistantId(), messageId = previous, retryState = null) => {
     const rejected = nativeEditRejection(row, auto, kind)
     if (rejected) { report({ event: 'native-edit', reason: rejected }); return false }
-    const attempt = { auto, kind, budget: safetyLeak, path: location.pathname, generation: state.taskPromptGeneration,
-      baseline: computerBaselineOf(), focusBaselinePosition: focusRowPosition(latestReplyNode(queryAllAssistant())), previous, startedAt: Date.now() }
+    const isServerUnavailable = kind === 'server-unavailable'
+    const attempt = { auto, kind, budget: safetyLeak, retryState, path: location.pathname, generation: state.taskPromptGeneration,
+      baseline: computerBaselineOf(), focusBaselinePosition: focusRowPosition(latestReplyNode(queryAllAssistant())),
+      previous, messageId, errorCleared: false, startedAt: Date.now() }
     nativeEditRetry = attempt
     const poll = () => {
       if (nativeEditRetry !== attempt) return
-      if (attempt.budget !== safetyLeak || attempt.path !== location.pathname || attempt.generation !== state.taskPromptGeneration || !state.enabled ||
+      if (attempt.budget !== safetyLeak || (isServerUnavailable && attempt.retryState !== serverUnavailableRetry) ||
+        attempt.path !== location.pathname || attempt.generation !== state.taskPromptGeneration || !state.enabled ||
         !state.taskActive || state.pendingQuestion || (current && !current())) {
         nativeEditRetry = null
-        if (auto) giveUpSafetyLeak(attempt.previous, 'context', kind, attempt.budget)
+        if (auto) giveUpSafetyLeak(attempt.messageId, 'context', kind, attempt.budget, {}, attempt.retryState)
         return
       }
       if (findStopButton()) {
@@ -5509,14 +5856,31 @@
         state.replyActionDetected = false
         state.lastCommandMessageId = kind === 'safety' ? attempt.previous : null
         setReplyWaiting(Date.now(), 'user-edited', null, attempt.baseline)
-        report({ event: 'native-edit', reason: 'native-edit-retry', attempt: safetyLeak.count })
+        report({ event: 'native-edit', reason: 'native-edit-retry', attempt: isServerUnavailable ? attempt.retryState.count : safetyLeak.count })
         scheduleCheck()
         return
+      }
+      if (isServerUnavailable) {
+        const userRow = latestUserRow()
+        const editorOpen = !!nativeEditor(userRow)
+        const errorText = !editorOpen ? serverUnavailableError(userRow) : ''
+        if (editorOpen || !errorText) attempt.errorCleared = true
+        // If the server immediately rejected the resend (too fast for the 200 ms Stop poll),
+        // resume linear backoff instead of timing out and giving up on this message.
+        if (errorText && ((attempt.errorCleared && Date.now() - attempt.startedAt >= 400) || Date.now() - attempt.startedAt >= 2000)) {
+          nativeEditRetry = null
+          safetyLeak.busy = false
+          attempt.retryState.errorAt = Date.now()
+          const delayMs = (attempt.retryState.count + 1) * PAGE.nativeEdit.serverUnavailableRetry.stepMs
+          report({ event: 'native-edit', reason: 'native-edit-unconfirmed', attempt: attempt.retryState.count, delayMs })
+          scheduleServerUnavailableCheck(delayMs)
+          return
+        }
       }
       if (Date.now() - attempt.startedAt < 10000) { setTimeout(poll, 200); return }
       nativeEditRetry = null
       report({ event: 'native-edit', reason: 'native-edit-unconfirmed' })
-      if (auto) giveUpSafetyLeak(attempt.previous, 'generation', kind, attempt.budget)
+      if (auto) giveUpSafetyLeak(attempt.messageId, 'generation', kind, attempt.budget, {}, attempt.retryState)
     }
     setTimeout(poll, 200)
     return true
@@ -5562,11 +5926,16 @@
     }
     return null
   }
-  const nativeRetryPrefix = kind => kind === 'stopped' ? 'stopped-retry' : `${kind}-leak`
-  const giveUpSafetyLeak = (messageId, step, kind = 'safety', budget = safetyLeak, diagnostic = {}) => {
+  const nativeRetryPrefix = kind =>
+    kind === 'stopped' ? 'stopped-retry' : kind === 'server-unavailable' ? 'server-unavailable-retry' : `${kind}-leak`
+  const giveUpSafetyLeak = (messageId, step, kind = 'safety', budget = safetyLeak, diagnostic = {}, retryState = null) => {
     if (budget !== safetyLeak) return
     safetyLeak.busy = false
-    safetyLeak.failedKey = messageId
+    if (kind === 'server-unavailable') {
+      if (retryState && retryState === serverUnavailableRetry) retryState.failedKey = messageId
+    } else {
+      safetyLeak.failedKey = messageId
+    }
     report({ event: 'native-edit', reason: `${nativeRetryPrefix(kind)}-failed`, messageId, step, ...diagnostic })
     scheduleCheck()
   }
@@ -5576,13 +5945,15 @@
    * measured here (the site ignores script clicks, as with 继续生成). Every miss gives up and lets
    * the reply settle as before; nothing else on the page is ever clicked.
    */
-  const resendAfterSafetyLeak = async (messageId, kind) => {
+  const resendAfterSafetyLeak = async (messageId, kind, retryState = null) => {
+    const isServerUnavailable = kind === 'server-unavailable'
     const budget = safetyLeak, path = location.pathname, generation = state.taskPromptGeneration, since = state.awaitingReplySince
     safetyLeak.busy = true
-    const current = () => budget === safetyLeak && path === location.pathname && generation === state.taskPromptGeneration &&
+    const current = () => budget === safetyLeak && (!isServerUnavailable || retryState === serverUnavailableRetry) &&
+      path === location.pathname && generation === state.taskPromptGeneration &&
       state.enabled && state.taskActive && state.awaitingReplySince === since && userStoppedAt < since &&
       !state.pendingQuestion && !state.programmatic && !focusEditing
-    const fail = (step, diagnostic = {}) => giveUpSafetyLeak(messageId, step, kind, budget, diagnostic)
+    const fail = (step, diagnostic = {}) => giveUpSafetyLeak(messageId, step, kind, budget, diagnostic, retryState)
     const row = latestUserRow()
     const rowKey = row?.getAttribute(PAGE.fileTurnPositionAttr)
     if (!row || !rowKey || nativeEditRejection(row, true, kind) ||
@@ -5625,9 +5996,71 @@
       nativeEditControlState = 'unstable'
       return fail('submit', diagnostic())
     }
-    if (!sendCurrent() || !startNativeEditRetry(editRow, true, kind, current, messageId)) return fail('task', diagnostic())
+    const baselineAssistant = isServerUnavailable ? lastAssistantId() : messageId
+    if (!sendCurrent() || !startNativeEditRetry(editRow, true, kind, current, baselineAssistant, messageId, retryState)) return fail('task', diagnostic())
+    if (isServerUnavailable && retryState === serverUnavailableRetry) retryState.pressedAt = Date.now()
     report({ event: 'native-edit', reason: `${nativeRetryPrefix(kind)}-send-click`, messageId, pagePath: path,
       x: finalControl.x, y: finalControl.y, ...diagnostic() })
+  }
+
+  /**
+   * Detect a server-unavailable notice on the latest user row (DeepSeek: `服务器暂时不可用`
+   * directly above copy/edit with no reply or retry icon).
+   */
+  const serverUnavailableError = (row) => {
+    const rules = PAGE.nativeEdit?.serverUnavailableRetry
+    if (!rules || !Array.isArray(rules.messages) || rules.messages.length === 0 || !row || isAssistantTurn(row)) return ''
+    if ((PAGE.focus?.reasoningSelectors || []).some(selector => row.matches(selector) || row.querySelector(selector))) return ''
+    const normalized = text => collapse(text).replace(/[，,。.!！]/g, '').toLowerCase()
+    const messages = rules.messages.map(normalized)
+    const matches = element => messages.includes(normalized(element.innerText || ''))
+    const errors = [...row.querySelectorAll('*')].filter(element => isVisibleElement(element) && matches(element) &&
+      !element.closest('pre, code, a, .ds-markdown, .ds-collapsible-text') && ![...element.children].some(matches))
+    return errors.length === 1 ? collapse(errors[0].innerText).slice(0, 500) : ''
+  }
+
+  const scheduleServerUnavailableCheck = (delayMs) => {
+    if (serverUnavailableTimer) clearTimeout(serverUnavailableTimer)
+    serverUnavailableTimer = setTimeout(() => {
+      serverUnavailableTimer = null
+      checkForCommand()
+    }, Math.max(0, delayMs))
+  }
+
+  /**
+   * Edit and resend the latest user message when DeepSeek reports the server is unavailable.
+   * No cap: waits `1 × stepMs`, `2 × stepMs`, … after each consecutive notice, resetting on success.
+   */
+  const retryServerUnavailable = (node) => {
+    const rules = PAGE.nativeEdit?.serverUnavailableRetry
+    if (!rules || !node || !state.enabled || !state.taskActive || state.programmatic || state.pendingQuestion ||
+      focusEditing || state.awaitingReplySince === 0 || userStoppedAt >= state.awaitingReplySince || findStopButton()) return false
+    if (safetyLeak.busy || nativeEditRetry) return true
+    if (!Array.isArray(rules.messages) || rules.messages.length === 0 || !Number.isFinite(rules.stepMs) || rules.stepMs <= 0) return false
+    const row = latestUserRow()
+    if (!row || row !== node) return false
+    const messageId = turnKeyOf(row)
+    if (!messageId || serverUnavailableRetry.failedKey === messageId) return false
+    if (!serverUnavailableError(row)) return false
+    if (nativeEditRejection(row, true, 'server-unavailable')) return false
+    const now = Date.now()
+    // Measure each wait from when this server-unavailable notice appeared.
+    if (serverUnavailableRetry.errorAt <= serverUnavailableRetry.pressedAt) serverUnavailableRetry.errorAt = now
+    const delayMs = (serverUnavailableRetry.count + 1) * rules.stepMs
+    const wait = serverUnavailableRetry.errorAt + delayMs - now
+    if (wait > 0) {
+      scheduleServerUnavailableCheck(wait)
+      return true
+    }
+    if (serverUnavailableTimer) { clearTimeout(serverUnavailableTimer); serverUnavailableTimer = null }
+    serverUnavailableRetry.count += 1
+    serverUnavailableRetry.pressedAt = now
+    const retryState = serverUnavailableRetry
+    const budget = safetyLeak
+    report({ event: 'native-edit', reason: 'server-unavailable-retry-detected', messageId, attempt: retryState.count, delayMs })
+    void resendAfterSafetyLeak(messageId, 'server-unavailable', retryState)
+      .catch(() => giveUpSafetyLeak(messageId, 'error', 'server-unavailable', budget, {}, retryState))
+    return true
   }
 
   /**
@@ -5635,6 +6068,18 @@
    * answer for the transcript. Code and quotations are excluded: there the markup is something
    * being discussed, not a call, and so is DSML inside a JSON request.
    */
+  const normalizeReviewReply = (node, markdown) => {
+    if (looksLikeJsonEnvelope(markdown) || !looksLikeDsmlToolCall(markdown)) return markdown
+    const root = node ? replyRootOf(node) : null
+    if (root) {
+      let prose = String(root.textContent || '')
+      for (const quoted of root.querySelectorAll('pre, code, blockquote')) {
+        if (!quoted.parentElement?.closest('pre, code, blockquote')) prose = prose.replace(String(quoted.textContent || ''), '')
+      }
+      if (!looksLikeDsmlToolCall(prose)) return markdown
+    }
+    return normalizeDsmlToolCalls(markdown)
+  }
   const dsmlInProse = (text, node) => {
     if (!DSML_MARKUP.test(String(text || '')) || looksLikeJsonEnvelope(text)) return false
     const root = node ? replyRootOf(node) : null
@@ -6421,6 +6866,8 @@
   const looksLikeScheduledReply = (text) => /"type"\s*:\s*"scheduled_task"/.test(String(text || ''))
   const looksLikeMailReply = (text) => /"type"\s*:\s*"send_email"/.test(String(text || ''))
   const looksLikeToolPromptReadReply = (text) => /"type"\s*:\s*"read_tool_prompt"/.test(String(text || ''))
+  const looksLikeProjectRulesReply = (text) => /"type"\s*:\s*"(?:rules_list|rules_read|rules_save)"/.test(String(text || ''))
+  const looksLikeStandaloneProjectRulesReply = (text) => /^\s*(?:(?:\x60{3}|~{3})(?:json)?\s*)?\{\s*"type"\s*:\s*"(?:rules_list|rules_read|rules_save)"/.test(String(text || ''))
   const looksLikeReviewReply = (text) => /^\s*(?:\x60{3}(?:json)?\s*)?\{/.test(text) &&
     /"type"\s*:\s*"(?:review_tools|review_report|repair_patch|rules_list|rules_read|rules_save)"/.test(text) &&
     /"turn"\s*:\s*"W2T_(?:REVIEW|RULES)_[a-f0-9]{32}"/.test(text)
@@ -6507,6 +6954,42 @@
     return true
   }
 
+  const checkProjectRulesRequest = (node, messageId, text, settled = false) => {
+    if (!state.enabled || !state.promptInjectionEnabled || !state.awaitingReplySince || !mailSourceSubmissionId ||
+      !looksLikeProjectRulesReply(text)) return false
+    const input = readMailNotificationText(node)
+    const candidates = balancedObjects(input).filter((raw) => {
+      try { return ['rules_list', 'rules_read', 'rules_save'].includes(JSON.parse(raw)?.type) } catch (_) { return false }
+    })
+    let rawJson
+    if (candidates.length === 1) {
+      const outside = input.replace(candidates[0], '').replace(/(?:```|~~~)(?:json)?/gi, '')
+        .replace(/^(?:json|Copy code|复制代码|复制)\s*$/gim, '').trim()
+      // A schema example inside an explanation is not a live write request.
+      if (outside) return false
+      rawJson = candidates[0].length <= 250000 ? candidates[0] : '{"type":"rules_save","invalid":true}'
+    } else if (candidates.length === 0 && /^\s*(?:(?:\x60{3}|~{3})(?:json)?\s*)?\{/.test(input) && looksLikeProjectRulesReply(input)) {
+      if (!settled) {
+        settleAssistantReply(messageId, text, latest => checkProjectRulesRequest(latest, messageId, text, true))
+        return true
+      }
+      if (!looksLikeStandaloneProjectRulesReply(input)) return false
+      rawJson = '{"type":"rules_save","invalid":true}'
+    } else {
+      return false
+    }
+    state.lastCommandMessageId = messageId
+    state.replyActionDetected = true
+    const invalid = rawJson === '{"type":"rules_save","invalid":true}'
+    setReplyWaiting(0, invalid ? 'invalid-project-rules' : 'project-rules-request', messageId)
+    report({
+      event: 'project-rules-request', messageId, rawJson, live: true,
+      sourceSubmissionId: mailSourceSubmissionId, taskPromptGeneration: state.taskPromptGeneration,
+      pagePath: location.pathname, computerPageEpoch
+    })
+    return true
+  }
+
   const checkMailNotification = (messageId, text, node) => {
     if (!looksLikeMailReply(text)) return false
     if (!state.enabled || state.awaitingReplySince === 0 || !mailSourceSubmissionId) {
@@ -6549,7 +7032,8 @@
       const messageId = messageIdOf(node) || (replyStatusTitle && turnKeyOf(node))
       if (!messageId) continue
       const text = readReplyMarkdown(node)
-      if (!text || looksLikeCommandReply(text) || looksLikeQuestionReply(text) || looksLikeComputerReply(text) || looksLikeReviewReply(text) ||
+      if (!text || looksLikeCommandReply(text) || looksLikeQuestionReply(text) || looksLikeComputerReply(text) ||
+        looksLikeReviewReply(text) || looksLikeStandaloneProjectRulesReply(text) ||
         looksLikeDsmlToolCall(text) || reportedHistoryMarkdown.get(messageId) === text) continue
       reportedHistoryMarkdown.set(messageId, text)
       report({ event: 'assistant-history-markdown', messageId, text,
@@ -6575,6 +7059,24 @@
       settleTimer = null
       checkForCommand()
     }, REPLY_SETTLE_MS)
+  }
+
+  // AI Studio can emit a finished code-block turn whose DOM `textContent` is populated
+  // while `innerText` momentarily reads empty and then recovers with no matched DOM mutation.
+  const scheduleEmptyTextRetry = (node, messageId) => {
+    if (state.awaitingReplySince === 0 || !messageId) return false
+    const root = replyRootOf(node)
+    if (!String(root?.textContent || '').trim()) return false
+    const key = JSON.stringify([location.pathname, state.taskPromptGeneration, messageId])
+    const count = emptyTextRetry?.key === key ? emptyTextRetry.count : 0
+    if (count >= EMPTY_TEXT_RETRY_DELAYS_MS.length) return false
+    emptyTextRetry = { key, count: count + 1 }
+    if (settleTimer) clearTimeout(settleTimer)
+    settleTimer = setTimeout(() => {
+      settleTimer = null
+      checkForCommand()
+    }, EMPTY_TEXT_RETRY_DELAYS_MS[count])
+    return true
   }
 
   /**
@@ -6666,14 +7168,16 @@
    *
    * Without this the partial text settles like any other reply: prose is saved as the final
    * answer and the task ends, or a thinking-only turn simply sits there, and auto mode stalls
-   * until the user intervenes. DeepSeek uses the preceding message's edit-and-resend;
-   * adapters without that recovery retain their measured Continue control.
+   * until the user intervenes. When a usable Continue control is present, click it directly via
+   * a trusted main-process click; adapters with `retryStoppedByEditing` still fall back to edit
+   * recovery when no usable Continue control is offered (see `continueStoppedReply`).
    *
-   * Only while the app is waiting for its OWN reply, so a restored conversation's old
-   * stopped turn is never resumed. Only a button inside or after the newest turn, so an
-   * earlier turn's leftover control is history. Cooldown between presses because the
-   * retry needs time to restart the stream; a cap because a server that keeps failing must
-   * eventually hand the partial reply back to the normal path instead of looping forever.
+   * Only while the app is waiting for its OWN reply, and never after the user pressed stop
+   * themselves, so a restored conversation's old stopped turn is never resumed. Only a button
+   * inside or after the newest turn, so an earlier turn's leftover control is history. Cooldown
+   * between presses because the retry needs time to restart the stream; a cap because a server
+   * that keeps failing must eventually hand the partial reply back to the normal path instead of
+   * looping forever.
    */
   const CONTINUE_COOLDOWN_MS = 5000
   const CONTINUE_LIMIT = 5
@@ -6692,12 +7196,10 @@
 
   /** @returns true while the cut-off reply is being resumed and must not be read as final. */
   const continueCutOffReply = (latest) => {
-    if (state.awaitingReplySince === 0 || state.pendingQuestion || findStopButton()) return false
-    // A disabled Continue control still identifies an interruption; edit recovery
-    // uses the preceding message's controls instead of pressing this button.
-    const button = findContinueButton(latest, PAGE.nativeEdit?.retryStoppedByEditing === true)
+    if (state.awaitingReplySince === 0 || !state.enabled || !state.taskActive || state.programmatic ||
+      state.pendingQuestion || userStoppedAt >= state.awaitingReplySince || findStopButton()) return false
+    const button = findContinueButton(latest)
     if (!button) return false
-    if (PAGE.nativeEdit?.retryStoppedByEditing) return editStoppedReply(latest)
     if (continueAttempts.since !== state.awaitingReplySince) {
       continueAttempts = { since: state.awaitingReplySince, count: 0, at: 0 }
     }
@@ -6708,6 +7210,8 @@
       }
       return false
     }
+    // Clear any partial stopped-reasoning settle timer once Continue takes over.
+    stoppedReply = { key: '', at: 0 }
     const wait = continueAttempts.at + CONTINUE_COOLDOWN_MS - Date.now()
     if (wait <= 0) {
       continueAttempts.count += 1
@@ -6721,7 +7225,7 @@
        * whatever covers it — and never a control that is also a send button, because the
        * capturing click interceptor would then compose and submit the prompt.
        */
-      try { button.scrollIntoView({ block: 'nearest' }) } catch (_) { /* measured as-is */ }
+      try { button.scrollIntoView({ behavior: 'instant', block: 'nearest', inline: 'nearest' }) } catch (_) { /* measured as-is */ }
       const rect = button.getBoundingClientRect()
       const x = Math.round(rect.left + rect.width / 2)
       const y = Math.round(rect.top + rect.height / 2)
@@ -6732,6 +7236,7 @@
         event: 'continue-generation',
         reason: reachable ? 'continue-clicked' : 'continue-unreachable',
         attempt: continueAttempts.count,
+        pagePath: location.pathname,
         ...(reachable ? { x, y } : {})
       })
     }
@@ -7011,7 +7516,7 @@
     }
     const recovered = readReplyMarkdown(target)
     if (!recovered.trim() || looksLikeCommandReply(recovered) || looksLikeQuestionReply(recovered) ||
-      looksLikeComputerReply(recovered) || looksLikeDsmlToolCall(recovered)) {
+      looksLikeComputerReply(recovered) || looksLikeStandaloneProjectRulesReply(recovered) || looksLikeDsmlToolCall(recovered)) {
       scheduleFallbackMarkdown()
       return
     }
@@ -7062,11 +7567,12 @@
       const { markdown, fallback } = readSettledReply(latest, text)
       if (focusReviewToken) {
         const command = state.enabled ? extractCommand(readCommandText(latest).text) : null
+        const reviewText = normalizeReviewReply(latest, markdown)
         replyScanSnapshot = snapshotReplyScan(latest, nodes)
         state.lastCommandMessageId = messageId
         setReplyWaiting(0, 'review-reply', messageId)
         state.taskActive = false
-        report({ event: 'focus-review-reply', messageId, text: markdown.slice(0, 250000), reviewToken: focusReviewToken,
+        report({ event: 'focus-review-reply', messageId, text: reviewText.slice(0, 250000), reviewToken: focusReviewToken,
           taskPromptGeneration: completion.generation, pagePath: completion.path, computerPageEpoch,
           ...(command ? { ...command, live: true } : {}) })
         return
@@ -7154,6 +7660,7 @@
     // Also before the role check's consequences: a refused turn's error line is not an answer.
     if ((!PAGE.replyError || replyErrorWait !== state.awaitingReplySince) && !focusReviewToken && retryFailedReply(node)) return
     if (!focusReviewToken && continueStoppedReply(node)) return
+    if (!focusReviewToken && retryServerUnavailable(node)) return
 
     /*
      * Only assistant turns count, and this is checked FIRST.
@@ -7225,6 +7732,10 @@
       noteScan(messageId, 'still-generating')
       return
     }
+    if (text.trim()) {
+      emptyTextRetry = null
+      resetServerUnavailableRetry()
+    }
     if (focusReviewToken && state.awaitingReplySince !== 0) {
       settleAssistantReply(messageId, text)
       return
@@ -7239,6 +7750,7 @@
     if (checkComputerRequest(node, messageId)) return
     if (checkMailNotification(messageId, text, node)) return
     if (checkProjectNotesRead(node, messageId, text)) return
+    if (checkProjectRulesRequest(node, messageId, text)) return
     if (checkToolPromptRead(messageId, text)) return
     if (looksLikeScheduledReply(text)) {
       if (state.awaitingReplySince === 0 || !state.enabled) { state.lastCommandMessageId = messageId; return }
@@ -7351,6 +7863,16 @@
          * not even reach the end of the `command` value.
          */
         commandParseFailed(node, messageId, commandInput)
+        return
+      }
+
+      if (!text.trim() && scheduleEmptyTextRetry(node, messageId)) {
+        noteScan(messageId, 'no-command', {
+          textHead: '',
+          bracesBalanced: finished,
+          awaitingReply: state.awaitingReplySince !== 0,
+          emptyTextRetry: emptyTextRetry.count
+        })
         return
       }
 
@@ -8334,9 +8856,19 @@
       if (fileSend?.token === token && !fileSend.submitted && composerMatches(composer, '')) {
         if (fileSend.edited) return 'busy'
         if (typeof focusCancelDialogBusy === 'function' && focusCancelDialogBusy()) return 'busy'
-        state.programmatic = true
         const snapshot = attachmentSnapshot()
-        if (fileSend.files.length && !snapshot.images && !snapshot.inputFiles && !snapshot.uploading && attachmentNameEvidence(snapshot.nameSources, fileSend.files, snapshot.cardTexts).every((name) => name.method === 'missing')) fileSend.selected = false
+        const namesMissing = !fileSend.files.length ||
+          attachmentNameEvidence(snapshot.nameSources, fileSend.files, snapshot.cardTexts).every((name) => name.method === 'missing')
+        const hasDraft = draftAttachmentEvidence(snapshot)
+        if (!fileSend.selected) {
+          if (hasDraft || findStopButton()) return 'busy'
+        } else if (hasDraft && !snapshot.images && !snapshot.inputFiles && !snapshot.uploading && namesMissing) {
+          return 'busy'
+        }
+        if (fileSend.files.length && !hasDraft && !snapshot.images && !snapshot.inputFiles && !snapshot.uploading && namesMissing) {
+          fileSend.selected = false
+        }
+        state.programmatic = true
         if (!fileSend.selected) { fileSend.chooserControls = new WeakSet(); fileSend.chooserSteps = {}; fileSend.lastChooserClick = null }
         return fileSend.selected ? 'resume' : 'ok'
       }
@@ -8417,9 +8949,10 @@
       return true
     },
     openFileChooser(token) {
-      const active = () => fileSend?.token === token && !fileSend.selected && !fileSend.submitted && !fileSend.edited &&
-        state.programmatic && composerMatches(getComposer(), '') && !findStopButton() && !draftAttachmentEvidence()
-      if (!PAGE.fileLocalUploadSelector || !active()) return false
+      if (!PAGE.fileLocalUploadSelector) return false
+      if (fileSend?.token !== token || fileSend.selected || fileSend.submitted || fileSend.edited ||
+        !state.programmatic || !composerMatches(getComposer(), '') || findStopButton()) return false
+      if (draftAttachmentEvidence()) return 'busy'
       const visibleControl = (node) => node && node.getClientRects().length > 0 &&
         !node.closest?.('[aria-hidden="true"]') && !controlDisabled(node)
       const unused = (node) => visibleControl(node) && !fileSend.chooserControls.has(node)
@@ -8485,9 +9018,10 @@
       fileSend.lastChooserClick = null
       return true
     },
-    fileChooserDiagnostics() {
+    fileChooserDiagnostics(token) {
       const root = attachmentRoot()
       const composer = getComposer()
+      const snapshot = attachmentSnapshot()
       const visibleControl = (node) => node.getClientRects().length > 0 && !node.closest?.('[aria-hidden="true"]') && !controlDisabled(node)
       const menus = [...document.querySelectorAll('[role="menu"]')].filter(visibleControl)
       const native = PAGE.fileLocalUploadSelector ? [...document.querySelectorAll(PAGE.fileLocalUploadSelector)].filter(visibleControl) : []
@@ -8601,6 +9135,11 @@
           ? { width: Math.round(window.innerWidth), height: Math.round(window.innerHeight) } : null,
         composerFound: !!composer, composerEmpty: composer ? composerMatches(composer, '') : null, stopFound: !!findStopButton(),
         chooserSteps: { menu: !!fileSend?.chooserSteps.menu, caption: !!fileSend?.chooserSteps.caption, native: !!fileSend?.chooserSteps.native },
+        draftCardCount: snapshot.cards, draftImageCount: snapshot.images, draftInputFileCount: snapshot.inputFiles,
+        draftUploading: snapshot.uploading, draftError: snapshot.error, draftEvidence: draftAttachmentEvidence(snapshot),
+        programmatic: !!state.programmatic, hasFileSend: !!fileSend,
+        ...(typeof token === 'string' && token ? { fileSendMatches: fileSend?.token === token } : {}),
+        fileSendSelected: !!fileSend?.selected, fileSendEdited: !!fileSend?.edited, fileSendSubmitted: !!fileSend?.submitted,
         menuButtons, chooserMenus, chooserFileInputs
       }
     },
@@ -9093,6 +9632,7 @@
         state.replyActionDetected = false
         computerResultToken = null
         dotUnconfirmedSend = null
+        dotUnsentResult = null
         if (dotSend) dotSend.cancelled = true
         dotReply = { ...dotDocumentScope(), stopped: true }
       }
@@ -9377,7 +9917,7 @@
       if (!operation || operation.token !== token || !click || click.step !== step || click.prepared || !operation.current()) return null
       click.prepared = true
       const point = focusModelClickPoint(click.target, click.fraction, click.dismiss, click.validate)
-      if (!point.ok) { click.dispatched = false; click.detailReason = point.detail; return null }
+      if (!point.ok) { click.dispatched = false; click.detailReason = point.detail; click.diagInfo = point.diagInfo || null; return null }
       return point.keyCode ? { keyCode: point.keyCode } : { x: point.x, y: point.y, ...(click.hover ? { hover: true } : {}) }
     },
     finishFocusModelClick(token, step, dispatched, reason = null) {
@@ -9419,19 +9959,21 @@
         }
         return operation.current() && predicate()
       }
-      const diag = { stage: 'prepare', target: null, detail: null, settleMs: 0 }
-      const note = (stage, target, detail = null, settleMs = 0) => {
+      const diag = { stage: 'prepare', target: null, detail: null, settleMs: 0, extra: null }
+      const note = (stage, target, detail = null, settleMs = 0, extra = null) => {
         diag.stage = stage
         diag.target = target
         diag.detail = detail
         if (settleMs > 0) diag.settleMs = settleMs
+        diag.extra = extra && typeof extra === 'object' ? extra : null
       }
-      const fail = (nextOutcome, nextReason, stage, target, detail) => {
-        note(stage, target, detail)
+      const fail = (nextOutcome, nextReason, stage, target, detail, settleMs = 0, extra = null) => {
+        note(stage, target, detail, settleMs, extra)
         return [nextOutcome, nextReason]
       }
       const clickDetail = (click, fallback = 'native-input-failed') =>
         operation.lastFailure || click?.detailReason || click?.reason || (click?.dispatched === false ? 'native-click-not-dispatched' : fallback)
+      const clickExtra = click => (!operation.lastFailure && click?.diagInfo) || null
       const nativeInput = async (target, { fraction = null, validate = () => true, dismiss = false, hover = false } = {}) => {
         if (!target || !operation.current() || Date.now() >= deadline || operation.step >= 10) {
           operation.lastFailure = !target ? 'control-missing' : !operation.current() ? 'conversation-changed' : operation.step >= 10 ? 'step-limit' : 'target-not-ready'
@@ -9448,25 +9990,29 @@
         let stable = 0
         return await waitFor(() => { stable = predicate() ? stable + 1 : 0; return stable >= 3 })
       }
-      const settleClickTarget = async (getTarget, skipWhen = null) => {
+      const settleClickTarget = async (getTarget, skipWhen = null, timeout = 500, fraction = null) => {
         let ready = null
         const started = Date.now()
         await waitFor(() => {
           if (skipWhen?.()) { ready = { ok: true }; return true }
           const live = getTarget()
           if (!live) return false
-          ready = focusModelClickPoint(live)
-          if (!ready.ok && ready.detail === 'target-offscreen') {
-            live.scrollIntoView?.({ block: 'nearest' })
-            ready = focusModelClickPoint(live)
+          ready = focusModelClickPoint(live, fraction)
+          if (!ready.ok && ready.detail === 'target-offscreen' && ready.scrollable !== false) {
+            live.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: 'instant' })
+            ready = focusModelClickPoint(live, fraction)
+            if (!ready.ok && ready.detail === 'target-offscreen' && ready.scrollable !== false) {
+              live.scrollIntoView?.({ block: 'center', inline: 'center', behavior: 'instant' })
+              ready = focusModelClickPoint(live, fraction)
+            }
           }
           return ready.ok
-        }, 500)
+        }, timeout)
         return { ready, settleMs: Date.now() - started }
       }
-      const openSubmenu = async (toggle, panelOf, sameToggle) => {
+      const openSubmenu = async (toggle, panelOf, sameToggle, markOpened = () => { openedEffortHere = true }) => {
         if (panelOf()) return panelOf()
-        openedEffortHere = true
+        markOpened()
         if (!await nativeInput(toggle, { hover: true, validate: sameToggle })) return null
         if (!await waitFor(() => !!panelOf(), 450)) {
           const clicked = await nativeInput(toggle, { validate: () => sameToggle() && !panelOf() })
@@ -9476,6 +10022,12 @@
         return panelOf()
       }
       const geminiEffortParts = () => focusGeminiEffortParts(focusModelPickerParts()?.menu, rules)
+      const chatgptSubmenu = () => focusChatgptSubmenuParts(focusModelPickerParts()?.menu, rules)
+      const dismissChatgptSubmenu = async panel => {
+        if (!panel) return false
+        const dismissed = await nativeInput(panel, { dismiss: true, validate: () => chatgptSubmenu()?.panel === panel })
+        return dismissed && await waitFor(() => !chatgptSubmenu()?.panel, 500)
+      }
       const claudeSubmenu = labels => {
         const toggle = focusClaudeSubmenuToggle(focusModelPickerParts()?.menu, labels)
         return toggle ? { toggle, panel: focusClaudeMenuPanel(toggle) } : null
@@ -9494,7 +10046,7 @@
         return dismissed && await waitFor(() => !activeClaudeSubmenu(), 500)
       }
       focusModeChanging = operation
-      let openedHere = false, openedEffortHere = false, outcome = 'unknown', reason = 'selection-unconfirmed'
+      let openedHere = false, openedEffortHere = false, openedLegacyHere = false, outcome = 'unknown', reason = 'selection-unconfirmed'
       let openedAiStudioMenu = null, openedAiStudioSettings = null
       let aiStudioMenuCloseRequested = false, aiStudioEffortCloseRequested = false
       // The settings panel and model drawer mount before their buttons can receive native clicks.
@@ -9734,7 +10286,7 @@
               }
               if (!sub) { note('locate', targetName, 'toggle-missing', settled.settleMs); return null }
               if (!sub.panel && !settled.ready?.ok) {
-                note('open', targetName, settled.ready?.detail || 'target-not-ready', settled.settleMs)
+                note('open', targetName, settled.ready?.detail || 'target-not-ready', settled.settleMs, settled.ready?.diagInfo)
                 return null
               }
               let panel = await openSubmenu(sub.toggle, () => claudeSubmenu(labels)?.panel ?? null,
@@ -9829,6 +10381,157 @@
           }
           parts = focusModelPickerParts()
           if (!parts?.menu) return fail('unknown', 'menu-unavailable', 'locate', 'root-menu', 'menu-not-mounted')
+          if (rules.kind === 'chatgpt') {
+            await waitFor(() => !!focusModelPickerParts()?.menu?.querySelector(rules.modelSelector + ', ' + rules.sliderSelector))
+            const ensureChatgptListVisible = async (targetFn, targetName = 'model-option') => {
+              const currentTarget = targetFn()
+              if (currentTarget && isVisibleElement(currentTarget) && !currentTarget.closest?.('[aria-hidden="true"]')) return true
+              const visibleToggles = () => [...(focusModelPickerParts()?.menu?.querySelectorAll(rules.viewToggleSelector) || [])]
+                .filter(node => isVisibleElement(node) && !node.closest?.('[aria-hidden="true"]'))
+              const settledToggle = await settleClickTarget(() => {
+                const toggles = visibleToggles()
+                return toggles.length === 1 ? toggles[0] : null
+              })
+              const toggles = visibleToggles()
+              if (toggles.length !== 1 || !settledToggle.ready?.ok) {
+                note('open', 'submenu', toggles.length !== 1 ? 'toggle-missing' : (settledToggle.ready?.detail || 'target-not-ready'), settledToggle.settleMs, toggles.length === 1 ? settledToggle.ready?.diagInfo : null)
+                return false
+              }
+              if (!await nativeInput(toggles[0], {
+                validate: () => { const live = visibleToggles(); return live.length === 1 && live[0] === toggles[0] }
+              })) {
+                note('open', 'submenu', clickDetail(operation.click), settledToggle.settleMs, clickExtra(operation.click))
+                return false
+              }
+              if (!await waitFor(() => {
+                const next = targetFn()
+                return !!next && isVisibleElement(next) && !next.closest?.('[aria-hidden="true"]')
+              })) {
+                note('locate', targetName, 'option-missing')
+                return false
+              }
+              return true
+            }
+            const openChatgptLegacy = async () => {
+              const initial = chatgptSubmenu()
+              if (!initial?.toggle) { note('locate', 'more-models', 'toggle-missing'); return null }
+              if (initial.panel) return initial.panel
+              if (!await ensureChatgptListVisible(() => chatgptSubmenu()?.toggle, 'more-models')) return null
+              const settledToggle = await settleClickTarget(() => chatgptSubmenu()?.toggle, () => !!chatgptSubmenu()?.panel, 900)
+              const live = chatgptSubmenu()
+              if (!live?.toggle) { note('locate', 'more-models', 'toggle-missing', settledToggle.settleMs); return null }
+              if (!live.panel && !settledToggle.ready?.ok) {
+                note('open', 'more-models', settledToggle.ready?.detail || 'target-not-ready', settledToggle.settleMs, settledToggle.ready?.diagInfo)
+                return null
+              }
+              const panel = await openSubmenu(live.toggle, () => chatgptSubmenu()?.panel ?? null,
+                () => chatgptSubmenu()?.toggle === live.toggle, () => { openedLegacyHere = true })
+              if (!panel) {
+                note('open', 'more-models', clickDetail(operation.click, 'submenu-no-panel'), settledToggle.settleMs, clickExtra(operation.click))
+                return null
+              }
+              await waitFor(() => (focusChatgptModelOptions(panel, rules) || []).length > 0, 500)
+              focusModelSettingsOf()
+              const activePanel = chatgptSubmenu()?.panel ?? null
+              if (!activePanel) { note('verify', 'more-models', 'panel-vanished', settledToggle.settleMs); return null }
+              return activePanel
+            }
+            let data = focusModelSettingsOf()
+            if (kind === 'read') {
+              if (!data.models.length) return fail('unavailable', 'model-options-missing', 'locate', 'root-menu', 'model-options-missing')
+              if (chatgptSubmenu()?.toggle && !chatgptSubmenu()?.panel) {
+                if (!await openChatgptLegacy()) return ['unknown', 'menu-unavailable']
+                data = focusModelSettingsOf()
+              }
+              return data.model ? ['ok', 'settings-read'] : fail('unknown', 'selection-unconfirmed', 'verify', 'trigger', 'active-model-missing')
+            }
+            if (kind === 'model') {
+              if (!data.models.length) return fail('unavailable', 'model-options-missing', 'locate', 'root-menu', 'model-options-missing')
+              if (!data.models.some(item => item.value === value) && chatgptSubmenu()?.toggle && !chatgptSubmenu()?.panel) {
+                if (!await openChatgptLegacy()) return ['unknown', 'menu-unavailable']
+                data = focusModelSettingsOf()
+              }
+              if (!data.models.some(item => item.value === value)) return fail('invalid', 'option-unavailable', 'locate', 'model-option', 'option-missing')
+              if (data.model === value) return ['ok', 'already-selected']
+              const locateIn = panel => (focusChatgptModelOptions(panel, rules) || [])
+                .filter(option => option.value === value).map(option => option.node)
+              let inLegacy = false
+              let locate = () => locateIn(focusModelPickerParts()?.menu)
+              let matches = locate()
+              if (matches.length !== 1) {
+                if (!matches.length && chatgptSubmenu()?.toggle) {
+                  const legacyPanel = await openChatgptLegacy()
+                  if (!legacyPanel) return ['unknown', 'menu-unavailable']
+                  inLegacy = true
+                  locate = () => locateIn(chatgptSubmenu()?.panel)
+                  matches = locate()
+                }
+                if (matches.length !== 1) return fail('unavailable', 'option-unavailable', 'locate', 'model-option', matches.length ? 'option-ambiguous' : 'option-missing')
+              }
+              if (!inLegacy && !await ensureChatgptListVisible(() => locate()[0] || null, 'model-option')) {
+                return ['unknown', diag.detail === 'option-missing' ? 'menu-unavailable' : 'native-input-failed']
+              }
+              const settledOption = await settleClickTarget(() => locate()[0] || null, null, 900)
+              matches = locate()
+              if (matches.length !== 1 || !settledOption.ready?.ok) {
+                return fail('unknown', 'native-input-failed', 'confirm', 'model-option',
+                  matches.length !== 1 ? 'option-missing' : (settledOption.ready?.detail || 'target-not-ready'), settledOption.settleMs,
+                  matches.length === 1 ? settledOption.ready?.diagInfo : null)
+              }
+              if (!await nativeInput(matches[0], { validate: () => {
+                const current = locate()
+                return current.length === 1 && current[0] === matches[0]
+              } })) {
+                return fail('unknown', 'native-input-failed', 'confirm', 'model-option', clickDetail(operation.click), settledOption.settleMs, clickExtra(operation.click))
+              }
+              return await confirmed(() => {
+                const liveMenu = focusModelPickerParts()?.menu
+                const liveSlider = liveMenu?.querySelector(rules.sliderSelector)
+                return !chatgptSubmenu()?.panel && (!liveSlider || !liveSlider.closest?.('[aria-hidden="true"]')) &&
+                  focusModelSettingsOf().model === value
+              }) ? ['ok', 'selection-confirmed'] : fail('unknown', 'selection-unconfirmed', 'verify', 'model-option', 'selection-unconfirmed')
+            }
+            if (!data.efforts.some(item => item.value === value)) return fail('invalid', 'option-unavailable', 'locate', 'effort-option', 'option-missing')
+            if (data.effort === value) return ['ok', 'already-selected']
+            const model = data.model
+            const slider = parts.menu.querySelector(rules.sliderSelector)
+            const input = slider?.querySelector('[role="slider"]')
+            const rangeRules = !slider?.closest?.('[aria-hidden="true"]') ? focusChatgptSliderRange(slider, input, rules) : null
+            const max = input ? Number(input.getAttribute('aria-valuemax')) : NaN
+            const effortIndex = data.efforts.findIndex(item => item.value === value)
+            const rule = rangeRules?.find(item => item.value === value) || (effortIndex >= 0 ? rangeRules?.[effortIndex] : null)
+            if (!slider || !input || !rule || !Number.isSafeInteger(max) || max <= 0) {
+              return fail('unavailable', 'slider-unavailable', 'locate', 'slider', 'slider-unavailable')
+            }
+            const root = slider.querySelector(rules.sliderRootSelector)
+            const target = root && isVisibleElement(root) ? root : slider
+            const ticks = rules.sliderTickSelector ? [...(slider.querySelectorAll?.(rules.sliderTickSelector) || [])] : []
+            let fraction = rule.position / max
+            if (target === slider && ticks.length === max + 1 && ticks.every(isVisibleElement)) {
+              const sliderBox = slider.getBoundingClientRect?.()
+              const tickBox = ticks[rule.position]?.getBoundingClientRect?.()
+              if (sliderBox?.width > 0 && tickBox?.width > 0) {
+                const center = tickBox.left + tickBox.width / 2
+                const raw = Math.max(0, Math.min(1, (center - sliderBox.left) / sliderBox.width))
+                fraction = getComputedStyle(slider).direction === 'rtl' ? 1 - raw : raw
+              }
+            }
+            const settledSlider = await settleClickTarget(() => target, null, 500, fraction)
+            if (!settledSlider.ready?.ok) {
+              return fail('unknown', 'native-input-failed', 'confirm', 'slider', settledSlider.ready?.detail || 'target-not-ready', settledSlider.settleMs, settledSlider.ready?.diagInfo)
+            }
+            if (!await nativeInput(target, { fraction, validate: () => focusModelSettingsOf().model === model &&
+              focusModelPickerParts()?.menu?.querySelector(rules.sliderSelector) === slider })) {
+              return fail('unknown', 'native-input-failed', 'confirm', 'slider', clickDetail(operation.click), settledSlider.settleMs, clickExtra(operation.click))
+            }
+            return await confirmed(() => {
+              const settings = focusModelSettingsOf()
+              const liveInput = focusModelPickerParts()?.menu?.querySelector(rules.sliderSelector)?.querySelector('[role="slider"]')
+              const livePos = Number(liveInput?.getAttribute('aria-valuenow'))
+              return settings.model === model && (settings.effort === value ||
+                (max >= 3 && rule.position === 0 && Number.isFinite(livePos) && Math.round(livePos) === 0 && !!settings.effort))
+            }) ? ['ok', 'selection-confirmed'] : fail('unknown', 'selection-unconfirmed', 'verify', 'slider', 'selection-unconfirmed')
+          }
           const data = focusModelSettingsOf()
           if (!data.models.length) return fail('unavailable', 'model-options-missing', 'locate', 'root-menu', 'model-options-missing')
           if (kind === 'read') return data.model ? ['ok', 'settings-read'] : fail('unknown', 'selection-unconfirmed', 'verify', 'trigger', 'active-model-missing')
@@ -9837,66 +10540,43 @@
             if (data.model === value) return ['ok', 'already-selected']
             const locate = () => {
               const menu = focusModelPickerParts()?.menu
-              return rules.kind === 'gemini' ? focusGeminiModelOptions(menu, rules).filter(option => option.value === value).map(option => option.node) :
-                [...(menu?.querySelectorAll(rules.modelSelector) || [])].filter(node => collapse(node.textContent || '') === value)
+              return focusGeminiModelOptions(menu, rules).filter(option => option.value === value).map(option => option.node)
             }
-            let matches = locate()
+            const matches = locate()
             if (matches.length !== 1) return fail('unavailable', 'option-unavailable', 'locate', 'model-option', matches.length ? 'option-ambiguous' : 'option-missing')
-            if (rules.kind === 'chatgpt' && (!isVisibleElement(matches[0]) || matches[0].closest('[aria-hidden="true"]'))) {
-              const toggles = [...parts.menu.querySelectorAll(rules.viewToggleSelector)].filter(node => isVisibleElement(node) && !node.closest('[aria-hidden="true"]'))
-              if (toggles.length !== 1 || !await nativeInput(toggles[0])) {
-                return fail('unknown', 'native-input-failed', 'open', 'submenu', toggles.length !== 1 ? 'toggle-missing' : clickDetail(operation.click))
-              }
-              if (!await waitFor(() => locate().some(node => isVisibleElement(node) && !node.closest('[aria-hidden="true"]')))) {
-                return fail('unknown', 'menu-unavailable', 'locate', 'model-option', 'option-missing')
-              }
-            }
-            matches = locate()
-            if (matches.length !== 1 || !await nativeInput(matches[0], { validate: () => {
+            if (!await nativeInput(matches[0], { validate: () => {
               const current = locate()
               return current.length === 1 && current[0] === matches[0]
             } })) {
-              return fail('unknown', 'native-input-failed', 'confirm', 'model-option', matches.length !== 1 ? 'option-missing' : clickDetail(operation.click))
+              return fail('unknown', 'native-input-failed', 'confirm', 'model-option', clickDetail(operation.click))
             }
-            return await confirmed(() => (rules.kind !== 'gemini' || !!focusModelPickerParts()) && focusModelSettingsOf().model === value)
+            return await confirmed(() => !!focusModelPickerParts() && focusModelSettingsOf().model === value)
               ? ['ok', 'selection-confirmed'] : fail('unknown', 'selection-unconfirmed', 'verify', 'model-option', 'selection-unconfirmed')
           }
           if (!data.efforts.some(item => item.value === value)) return fail('invalid', 'option-unavailable', 'locate', 'effort-option', 'option-missing')
           if (data.effort === value) return ['ok', 'already-selected']
-          if (rules.kind === 'gemini') {
-            const model = data.model, effort = geminiEffortParts()
-            if (!model || !effort) return fail('unavailable', 'control-missing', 'locate', model ? 'effort-menu' : 'trigger', model ? 'toggle-missing' : 'active-model-missing')
-            const visibleSubmenu = () => geminiEffortParts()?.expanded === true
-            const sameToggle = () => focusModelSettingsOf().model === model && geminiEffortParts()?.toggle === effort.toggle
-            if (!effort.expanded && !await openSubmenu(effort.toggle, () => visibleSubmenu() ? geminiEffortParts().panel : null, sameToggle)) {
-              return fail('unknown', 'menu-unavailable', 'open', 'effort-menu', clickDetail(operation.click, 'submenu-no-panel'))
-            }
-            const locate = () => {
-              const current = geminiEffortParts()
-              return current?.expanded ? focusGeminiEffortOptions(current.panel, rules).filter(option => option.value === value && isVisibleElement(option.node)) : []
-            }
-            const options = locate()
-            if (options.length !== 1) return fail('unavailable', 'option-unavailable', 'locate', 'effort-option', options.length ? 'option-ambiguous' : 'option-missing')
-            const target = options[0].node
-            if (!await nativeInput(target, { validate: () => {
-              const live = locate()
-              return focusModelSettingsOf().model === model && live.length === 1 && live[0].node === target
-            } })) return fail('unknown', 'native-input-failed', 'confirm', 'effort-option', clickDetail(operation.click))
-            return await confirmed(() => {
-              const settings = focusModelSettingsOf()
-              return !!focusModelPickerParts() && settings.model === model && settings.effort === value
-            }) ? ['ok', 'selection-confirmed'] : fail('unknown', 'selection-unconfirmed', 'verify', 'effort-option', 'selection-unconfirmed')
+          const model = data.model, effort = geminiEffortParts()
+          if (!model || !effort) return fail('unavailable', 'control-missing', 'locate', model ? 'effort-menu' : 'trigger', model ? 'toggle-missing' : 'active-model-missing')
+          const visibleSubmenu = () => geminiEffortParts()?.expanded === true
+          const sameToggle = () => focusModelSettingsOf().model === model && geminiEffortParts()?.toggle === effort.toggle
+          if (!effort.expanded && !await openSubmenu(effort.toggle, () => visibleSubmenu() ? geminiEffortParts().panel : null, sameToggle)) {
+            return fail('unknown', 'menu-unavailable', 'open', 'effort-menu', clickDetail(operation.click, 'submenu-no-panel'))
           }
-          const model = data.model, rule = parts.rules.efforts.find(item => item.value === value)
-          const slider = parts.menu.querySelector(parts.rules.sliderSelector)
-          const root = slider?.querySelector(parts.rules.sliderRootSelector)
-          if (!root || slider.closest('[aria-hidden="true"]')) return fail('unavailable', 'slider-unavailable', 'locate', 'slider', 'slider-unavailable')
-          if (!await nativeInput(root, { fraction: rule.position / 2, validate: () => focusModelSettingsOf().model === model &&
-            focusModelPickerParts()?.menu?.querySelector(parts.rules.sliderSelector) === slider })) {
-            return fail('unknown', 'native-input-failed', 'confirm', 'slider', clickDetail(operation.click))
+          const locate = () => {
+            const current = geminiEffortParts()
+            return current?.expanded ? focusGeminiEffortOptions(current.panel, rules).filter(option => option.value === value && isVisibleElement(option.node)) : []
           }
-          return await confirmed(() => focusModelSettingsOf().model === model && focusModelSettingsOf().effort === value)
-            ? ['ok', 'selection-confirmed'] : fail('unknown', 'selection-unconfirmed', 'verify', 'slider', 'selection-unconfirmed')
+          const options = locate()
+          if (options.length !== 1) return fail('unavailable', 'option-unavailable', 'locate', 'effort-option', options.length ? 'option-ambiguous' : 'option-missing')
+          const target = options[0].node
+          if (!await nativeInput(target, { validate: () => {
+            const live = locate()
+            return focusModelSettingsOf().model === model && live.length === 1 && live[0].node === target
+          } })) return fail('unknown', 'native-input-failed', 'confirm', 'effort-option', clickDetail(operation.click))
+          return await confirmed(() => {
+            const settings = focusModelSettingsOf()
+            return !!focusModelPickerParts() && settings.model === model && settings.effort === value
+          }) ? ['ok', 'selection-confirmed'] : fail('unknown', 'selection-unconfirmed', 'verify', 'effort-option', 'selection-unconfirmed')
         }
         ;[outcome, reason] = await perform()
       } catch {
@@ -9938,7 +10618,11 @@
           const sub = activeClaudeSubmenu()
           if (sub) { closingTarget = 'submenu'; closed = await dismissClaudeSubmenu(sub) }
         }
-        if (openedHere && operation.current()) {
+        if (rules.kind === 'chatgpt' && (openedHere || openedLegacyHere) && operation.current()) {
+          const subPanel = chatgptSubmenu()?.panel
+          if (subPanel) { closingTarget = 'submenu'; closed = await dismissChatgptSubmenu(subPanel) }
+        }
+        if (openedHere && (rules.kind !== 'chatgpt' || closed) && operation.current()) {
           const { trigger, menu } = focusModelPickerParts() || {}
           if (trigger?.getAttribute('aria-expanded') === 'true') {
             closingTarget = 'root-menu'
@@ -9962,6 +10646,7 @@
       const reply = result(outcome, reason)
       if (outcome === 'ok') return reply
       const diagnostic = {
+        ...(diag.extra || {}),
         ...(diag.stage ? { stage: diag.stage } : {}),
         ...(diag.target ? { target: diag.target } : {}),
         ...(diag.detail ? { detail: diag.detail } : {}),
@@ -10582,7 +11267,7 @@
         return rendered.get(node)
       }
       // Unreadable DSML is a failed tool call (edit-and-resend replaces it), not an answer to show.
-      const protocolReply = (raw, node) => looksLikeCommandReply(raw) || looksLikeQuestionReply(raw) || looksLikeReviewReply(raw) || extractCommand(raw) || dsmlInProse(raw, node) ||
+      const protocolReply = (raw, node) => looksLikeCommandReply(raw) || looksLikeQuestionReply(raw) || looksLikeReviewReply(raw) || looksLikeStandaloneProjectRulesReply(raw) || extractCommand(raw) || dsmlInProse(raw, node) ||
         (state.enabled && state.awaitingReplySince !== 0 &&
           (raw.trim().startsWith('{') || raw.trim().startsWith(String.fromCharCode(96).repeat(3) + 'json')))
       const smartReplies = rules.smartUi ? queryAllAssistant().filter(node => isVisibleElement(node) &&

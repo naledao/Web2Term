@@ -132,7 +132,7 @@ export default function WorkspaceNavigation({ sessions, projects, activeId, cont
           <Menu.Item onClick={() => onMoveSession(item)}>移动到项目…</Menu.Item>
           {item.id !== activeId && item.hasLoadedChatPages &&
             <Menu.Item onClick={() => void run(() => window.api.unloadManagedSessionPages(item.id))}>释放网页内存</Menu.Item>}
-          <Menu.Item className="is-danger" onClick={() => onDeleteSession(item, trigger.current)}>{mac ? '删除工作区…' : '删除对话…'}</Menu.Item>
+          <Menu.Item onClick={() => onDeleteSession(item, trigger.current)}>{mac ? '归档工作区…' : '归档对话…'}</Menu.Item>
         </>}
       </Actions>
     </>}

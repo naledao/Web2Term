@@ -538,7 +538,7 @@ test('unsupported Markdown, a changed chat and a failed snapshot never trigger a
 
 function uploadFixture({ nextUrl = 'https://chat.deepseek.com/a/chat/s/new-synthetic', allow = true, captionAccepted = true, changeBeforeSubmit = false, platformId = 'deepseek',
   confirmationUrls = [], confirmationStatuses = [], chooserStates = [true], nativeChooser = false, background = false, allowPendingConversation = false,
-  flattenedError = '', chooserDiagnostics = null, clickTarget = undefined, temporaryId = null } = {}) {
+  flattenedError = '', chooserDiagnostics = null, clickTarget = undefined, temporaryId = null, beginResult = 'ok', attachmentDiagnostics = null, onFailureReason = undefined } = {}) {
   let now = 10000, submitted = false, confirmationReads = 0, chooserReads = 0
   let chooserState
   const studio = { homeUrl: 'https://aistudio.google.com/prompts/new_chat', ephemeralChat: { pathPattern: '^/prompts/new_chat/?$' },
@@ -563,7 +563,8 @@ function uploadFixture({ nextUrl = 'https://chat.deepseek.com/a/chat/s/new-synth
     sendInputEvent: event => inputEvents.push(event), executeJavaScript: async source => {
     const method = /Interceptor\?\.([\w]+)\(/.exec(source)?.[1]
     calls.push(method)
-    if (method === 'beginFileSend') return 'ok'
+    if (method === 'beginFileSend') return beginResult
+    if (method === 'attachmentDiagnostics') return attachmentDiagnostics ?? { rootFound: true, cards: 0, images: 0, inputFiles: 0 }
     if (method === 'openFileChooser') {
       const state = chooserState = chooserStates[Math.min(chooserReads++, chooserStates.length - 1)]
       if (state === true && !background) openChooser()
@@ -600,7 +601,7 @@ function uploadFixture({ nextUrl = 'https://chat.deepseek.com/a/chat/s/new-synth
   }, clearTimeout: handle => { handle.active = false } })
   return { calls, logs, commands, inputEvents, send: () => api.sendPageFiles(wc, platformId, [{ path: '/staging/context.md', fileName: 'context.md', mimeType: 'text/markdown', sizeBytes: 100 }],
     'synthetic-upload', () => true, new AbortController().signal,
-    { caption: 'synthetic question', allowNewConversation: allow, background, allowPendingConversation,
+    { caption: 'synthetic question', allowNewConversation: allow, background, allowPendingConversation, onFailureReason,
       conversationIdAtPath: path => submitted && path === '/prompts/new_chat' ? temporaryId : null }) }
 }
 
@@ -1101,4 +1102,37 @@ test('Gemini chooser timeouts log CDP errors, click targets, mid-loop menu snaps
   const finalDiag = events.find(entry => entry.event === 'chooser-diagnostics')
   assert.equal(finalDiag?.chooserMenus?.[0]?.items?.[0]?.primaryLabel, '上传文件')
   assert.equal(finalDiag?.chooserMenus?.[0]?.items?.[1]?.text, '[len:24]')
+})
+
+test('Gemini busy draft states report draft-attachment-present and preserve chooser draft diagnostics', async () => {
+  let beginReason = ''
+  const beginFixture = uploadFixture({
+    platformId: 'gemini', beginResult: 'busy',
+    attachmentDiagnostics: { rootFound: true, cards: 1, images: 0, inputFiles: 0 },
+    onFailureReason: reason => { beginReason = reason }
+  })
+  assert.equal(await beginFixture.send(), 'busy')
+  assert.equal(beginReason, 'draft-attachment-present')
+
+  let chooserReason = ''
+  const chooserFixture = uploadFixture({
+    platformId: 'gemini', chooserStates: ['busy'],
+    chooserDiagnostics: {
+      rootFound: true, draftCardCount: 1, draftImageCount: 0, draftInputFileCount: 0,
+      draftUploading: false, draftError: false, draftEvidence: true,
+      programmatic: true, hasFileSend: true, fileSendMatches: true,
+      fileSendSelected: false, fileSendEdited: false, fileSendSubmitted: false
+    },
+    onFailureReason: reason => { chooserReason = reason }
+  })
+  assert.equal(await chooserFixture.send(), 'busy')
+  assert.equal(chooserReason, 'draft-attachment-present')
+  const events = chooserFixture.logs.map(line => JSON.parse(line.slice(line.indexOf(' ') + 1)))
+  assert.ok(events.some(entry => entry.event === 'chooser-entry-state' && entry.state === 'busy'))
+  const diag = events.find(entry => entry.event === 'chooser-diagnostics')
+  assert.equal(diag?.draftCardCount, 1)
+  assert.equal(diag?.draftEvidence, true)
+  assert.equal(diag?.fileSendMatches, true)
+  assert.equal(diag?.fileSendSelected, false)
+  assert.equal(diag?.programmatic, true)
 })

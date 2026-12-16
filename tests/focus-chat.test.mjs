@@ -228,9 +228,9 @@ test('cancelling an undispatched Dot send restores only its unchanged native dra
     let resume, generation = 3, draft = prepared
     const composer = {}
     const observe = new Script(`${dotPageSource(ts.SyntaxKind.FunctionDeclaration, 'observeDotSend')}\nobserveDotSend`).runInNewContext({
-      dotSend: null, dotThread: () => true, dotUserRows: () => [], messageIdOf: row => row.id,
+      dotSend: null, dotUnsentResult: null, dotTyping: () => false, dotReplacingActivity: () => false, dotThread: () => true, dotUserRows: () => [], messageIdOf: row => row.id,
       location: { pathname: '/dots/chat-a' }, computerPageEpoch: 'epoch', dotDocumentScope: () => ({ path: '/dots/chat-a', epoch: 'epoch', generation }),
-      dotDocumentCurrent: operation => operation.generation === generation, SEND_TIMEOUT_MS: 8000, DOT_SEND_CONFIRM_TIMEOUT_MS: 20000, DOT_HEADER_CONFIRM_GRACE_MS: 1500, SEND_CONFIRM_POLL_MS: 100,
+      dotDocumentCurrent: operation => operation.generation === generation, SEND_TIMEOUT_MS: 8000, DOT_SEND_CONFIRM_TIMEOUT_MS: 20000, DOT_SEND_TYPING_WAIT_MS: 30000, DOT_HEADER_CONFIRM_GRACE_MS: 1500, SEND_CONFIRM_POLL_MS: 100,
       getComposer: () => composer, composerMatches: (_composer, text) => draft === text,
       insertText: (_composer, text) => { draft = text }, setTimeout: callback => { resume = callback }
     })
@@ -263,8 +263,8 @@ W2T_DOT_BACKGROUND_OK
   const observe = new Script(`${['dotResultTextMismatchAt', 'dotResultDraftMatches', 'dotIsTableSeparatorForHeader',
     'dotNormalizeTableSeparators', 'dotNormalizeStrongMarkdown', 'dotNormalizeAtxHeadings', 'dotRenderedMarkdownCandidates', 'dotCanonicalResultText', 'dotSendRowMatches', 'dotResultHeaderMatches', 'observeDotSend']
     .map(name => dotPageSource(ts.SyntaxKind.FunctionDeclaration, name)).join('\n')}\nobserveDotSend`).runInNewContext({
-    dotSend: null, dotUnconfirmedSend: null, dotTyping: () => false, dotThread: () => true, dotUserRows: () => rows, messageIdOf: row => row.id,
-    dotDocumentScope: () => ({}), dotDocumentCurrent: () => true, SEND_TIMEOUT_MS: 8000, DOT_SEND_CONFIRM_TIMEOUT_MS: 20000, DOT_HEADER_CONFIRM_GRACE_MS: 1500, SEND_CONFIRM_POLL_MS: 100,
+    dotSend: null, dotUnconfirmedSend: null, dotUnsentResult: null, dotTyping: () => false, dotReplacingActivity: () => false, dotThread: () => true, dotUserRows: () => rows, messageIdOf: row => row.id,
+    dotDocumentScope: () => ({}), dotDocumentCurrent: () => true, SEND_TIMEOUT_MS: 8000, DOT_SEND_CONFIRM_TIMEOUT_MS: 20000, DOT_SEND_TYPING_WAIT_MS: 30000, DOT_HEADER_CONFIRM_GRACE_MS: 1500, SEND_CONFIRM_POLL_MS: 100,
     getComposer: () => composer, composerMatches: (element, text) => element.text === text,
     readComposer: element => element.text, collapse: text => (text || '').replace(/\s+/g, ' ').trim(),
     dotUserRowConfirmed: row => !row.pending, confirmDotUserMessage: () => { confirmed++ },
@@ -321,8 +321,8 @@ test('Dot confirms a formatted computer result only in a new, settled user row f
     'dotNormalizeStrongMarkdown', 'dotNormalizeAtxHeadings', 'dotRenderedMarkdownCandidates', 'dotCanonicalResultText', 'dotSendRowMatches', 'dotResultHeaderMatches', 'observeDotSend']
     .map(name => dotPageSource(ts.SyntaxKind.FunctionDeclaration, name)).join('\n')
   const observe = new Script(`${source}\nobserveDotSend`).runInNewContext({
-    dotSend: null, dotUnconfirmedSend: null, dotTyping: () => false, dotThread: () => true, dotUserRows: () => rows, messageIdOf: entry => entry.id,
-    dotDocumentScope: () => ({}), dotDocumentCurrent: () => true, SEND_TIMEOUT_MS: 8000, DOT_SEND_CONFIRM_TIMEOUT_MS: 20000, DOT_HEADER_CONFIRM_GRACE_MS: 1500, SEND_CONFIRM_POLL_MS: 100,
+    dotSend: null, dotUnconfirmedSend: null, dotUnsentResult: null, dotTyping: () => false, dotReplacingActivity: () => false, dotThread: () => true, dotUserRows: () => rows, messageIdOf: entry => entry.id,
+    dotDocumentScope: () => ({}), dotDocumentCurrent: () => true, SEND_TIMEOUT_MS: 8000, DOT_SEND_CONFIRM_TIMEOUT_MS: 20000, DOT_SEND_TYPING_WAIT_MS: 30000, DOT_HEADER_CONFIRM_GRACE_MS: 1500, SEND_CONFIRM_POLL_MS: 100,
     getComposer: () => composer, composerMatches: (element, text) => element.text === text,
     readComposer: element => element.text, collapse: text => (text || '').replace(/\s+/g, ' ').trim(),
     dotUserRowConfirmed: entry => !entry.pending, readReplyMarkdown: body => body.innerText,
@@ -376,9 +376,9 @@ test('Dot preserves a user-edited result draft even when normalized text still m
   const observe = new Script(`${['dotResultTextMismatchAt', 'dotResultDraftMatches', 'dotIsTableSeparatorForHeader',
     'dotNormalizeTableSeparators', 'dotNormalizeStrongMarkdown', 'dotNormalizeAtxHeadings', 'dotRenderedMarkdownCandidates', 'dotCanonicalResultText', 'dotSendRowMatches', 'dotResultHeaderMatches', 'observeDotSend']
     .map(name => dotPageSource(ts.SyntaxKind.FunctionDeclaration, name)).join('\n')}\nobserveDotSend`).runInNewContext({
-    dotSend: null, dotUnconfirmedSend: null, dotTyping: () => false, dotThread: () => true, dotUserRows: () => [],
+    dotSend: null, dotUnconfirmedSend: null, dotUnsentResult: null, dotTyping: () => false, dotReplacingActivity: () => false, dotThread: () => true, dotUserRows: () => [],
     messageIdOf: row => row?.id, dotDocumentScope: () => operation,
-    dotDocumentCurrent: () => true, SEND_TIMEOUT_MS: 8000, DOT_SEND_CONFIRM_TIMEOUT_MS: 20000, DOT_HEADER_CONFIRM_GRACE_MS: 1500, SEND_CONFIRM_POLL_MS: 100,
+    dotDocumentCurrent: () => true, SEND_TIMEOUT_MS: 8000, DOT_SEND_CONFIRM_TIMEOUT_MS: 20000, DOT_SEND_TYPING_WAIT_MS: 30000, DOT_HEADER_CONFIRM_GRACE_MS: 1500, SEND_CONFIRM_POLL_MS: 100,
     getComposer: () => composer, composerMatches: (element, text) => element.text === text,
     dotReport: (_, _scope, data) => events.push(data.reason), setTimeout: callback => { resume = callback }
   })
@@ -418,32 +418,43 @@ test('a plain Dot scheduled answer closes that run without claiming a successful
   assert.deepEqual(f.events.map(event => [event.event, event.completed]), [['assistant-message', undefined], ['task-finished', false]])
 })
 
-test('Dot accepts the selected project migration and routes its settled save to the same skill turn', async () => {
-  const path = '/dots/project', token = 'W2T_RULES_' + 'b'.repeat(32)
+test('Dot accepts project rules without a turn token and routes settled rules requests as live events', async () => {
+  const path = '/dots/project', reviewToken = 'W2T_REVIEW_' + 'b'.repeat(32)
   const state = { enabled: true, promptInjectionEnabled: true }, sends = []
   const api = new Script(`${dotPageSource(ts.SyntaxKind.FunctionDeclaration, 'dotScopedSkillReady')}
     const ${dotPageSource(ts.SyntaxKind.VariableDeclaration, 'dotSkillsReady')};
     ({${dotPageSource(ts.SyntaxKind.MethodDeclaration, 'sendUser')}})`).runInNewContext({
     state, getComposer: () => ({}), lastUserSendBlock: null, onDotSurface: () => true, dotThread: () => true,
     location: { pathname: path }, normalizeLineEndings: text => text,
-    submitDotText: (_composer, _text, options) => { sends.push(options.reviewToken); return 'ok' }
+    submitDotText: (_composer, _text, options) => { sends.push(options.reviewToken ?? null); return 'ok' }
   })
-  const send = (skills, reviewToken) => api.sendUser('迁移项目约束', path, { fromFocus: true, userSkills: skills, reviewToken })
-  assert.equal(await send(['project_rules'], token), 'ok')
-  assert.equal(await send(['project_rules']), 'unavailable')
-  assert.equal(await send(['git_review'], token), 'unavailable')
-  assert.equal(await send([], token), 'unavailable')
-  assert.equal(await send(['project_rules'], token.replace('RULES', 'REVIEW')), 'unavailable')
+  const send = (skills, token) => api.sendUser('整理项目约束', path, { fromFocus: true, userSkills: skills, reviewToken: token })
+  assert.equal(await send(['project_rules']), 'ok')
+  assert.equal(await send(['git_review']), 'unavailable')
+  assert.equal(await send(['git_review'], reviewToken), 'ok')
+  assert.equal(await send(['project_rules'], reviewToken), 'unavailable')
   state.promptInjectionEnabled = false
-  assert.equal(await send(['project_rules'], token), 'unavailable')
-  assert.deepEqual(sends, [token])
+  assert.equal(await send(['project_rules']), 'unavailable')
+  assert.deepEqual(sends, [null, reviewToken])
 
-  const f = dotReplyObserver({ reviewToken: token })
-  const text = JSON.stringify({ type: 'rules_save', turn: token, rules: [] })
-  f.append('save-request', text)
-  f.observe(); f.advance(800); f.observe(); f.observe()
-  assert.deepEqual(f.events.map(event => [event.event, event.reviewToken, event.messageId, event.text]),
-    [['focus-review-reply', token, 'save-request', text]])
+  const realDotToolRequest = new Script(`${dotPageSource(ts.SyntaxKind.FunctionDeclaration, 'dotToolRequest')}\ndotToolRequest`).runInNewContext({
+    isVisibleElement: () => true,
+    readVisibleReplyText: () => '',
+    extractComputerRequest: () => null,
+    questionPages: () => null,
+    readFilesRequestOf: () => null,
+    toCommand: () => null
+  })
+  const text = JSON.stringify({ type: 'rules_save', mode: 'replace', content: '# 项目约束\n- 保持简洁' })
+  const request = realDotToolRequest({ closest: () => null, querySelectorAll: () => [], innerText: text })
+  assert.equal(request.event, 'project-rules-request')
+  assert.equal(request.data.rawJson, text)
+
+  const f = dotReplyObserver()
+  f.append('save-request', text, request)
+  f.observe()
+  assert.deepEqual(f.events.map(event => [event.event, event.messageId, JSON.parse(event.rawJson).type]),
+    [['project-rules-request', 'save-request', 'rules_save']])
 })
 
 test('Dot routes settled Git requests only to the active review', () => {

@@ -23,12 +23,12 @@ export interface ReplyDiagnosticContext {
 
 const events = new Set([
   'installed', 'configured', 'sent', 'sent-raw', 'scan', 'reply-state', 'question',
-  'question-cleared', 'command', 'read-files', 'tool-prompt-read', 'project-notes-read', 'computer-request', 'parse-failed', 'task-finished', 'end-task', 'reply-watchdog',
+  'question-cleared', 'command', 'read-files', 'tool-prompt-read', 'project-notes-read', 'project-rules-request', 'computer-request', 'parse-failed', 'task-finished', 'end-task', 'reply-watchdog',
   'continue-generation', 'command-recovery', 'native-edit', 'gemini-refusal', 'dot-send-failed', 'focus-review-reply'
 ])
 const reasons = new Set([
   'no-turns', 'no-visible-turns', 'not-assistant-turn', 'no-key', 'already-handled', 'completed-reply-history', 'question-still-generating',
-  'question-not-live', 'invalid-question', 'invalid-read-files', 'project-notes-read', 'invalid-project-notes', 'no-command', 'still-generating',
+  'question-not-live', 'invalid-question', 'invalid-read-files', 'project-notes-read', 'invalid-project-notes', 'project-rules-request', 'invalid-project-rules', 'no-command', 'still-generating',
   'terminal-mode-off', 'result-sent', 'user-sent', 'question-detected', 'non-command-reply',
   'history-baseline', 'manual-resume', 'file-send-submitted', 'configured-baseline', 'task-ended',
   'continue-clicked', 'continue-unreachable', 'continue-limit', 'duplicate-command', 'command-format-error',
@@ -39,7 +39,10 @@ const reasons = new Set([
   'analysis-leak-detected', 'analysis-leak-edit-click', 'analysis-leak-send-click', 'analysis-leak-limit', 'analysis-leak-failed',
   'dsml-leak-detected', 'dsml-leak-edit-click', 'dsml-leak-send-click', 'dsml-leak-limit', 'dsml-leak-failed',
   'native-edit-draft', 'stopped-retry-detected', 'stopped-retry-edit-click', 'stopped-retry-send-click',
-  'stopped-retry-limit', 'stopped-retry-failed', 'stopped-retry-abandoned', 'gemini-refusal-matched', 'gemini-refusal-send',
+  'stopped-retry-limit', 'stopped-retry-failed', 'stopped-retry-abandoned',
+  'server-unavailable-retry-detected', 'server-unavailable-retry-edit-click',
+  'server-unavailable-retry-send-click', 'server-unavailable-retry-failed',
+  'gemini-refusal-matched', 'gemini-refusal-send',
   'failed-reply-retry', 'failed-reply-retry-missing', 'reply-error', 'reply-rerun',
   'dot-insert-failed', 'dot-editor-unavailable', 'dot-draft-mismatch', 'dot-draft-edited', 'dot-send-not-ready', 'dot-send-unconfirmed'
 ])
@@ -80,7 +83,7 @@ export function replyDiagnosticMetadata(
     'taskPromptGeneration', 'assistantTurnCount', 'hiddenTurnCount', 'replyTextLength', 'codeBlockCount', 'textLength', 'objectCount',
     'selectedNodeTextLength', 'replyTextContentLength', 'visibleAssistantTurnCount', 'lastVisibleReplyTextLength',
     'lastVisibleReplyCodeBlockCount', 'visibleAnswerMarkerCount', 'visibleAnswerTextLength',
-    'visibleAnswerCodeBlockCount', 'visibleCodeBlockCount', 'lastScanAgeMs', 'lastMutationAgeMs', 'attempt', 'parseErrorOffset', 'parseFailureToken',
+    'visibleAnswerCodeBlockCount', 'visibleCodeBlockCount', 'lastScanAgeMs', 'lastMutationAgeMs', 'attempt', 'delayMs', 'parseErrorOffset', 'parseFailureToken',
     'nativeEditWaitMs', 'composerTextLength', 'dotDraftMismatchAt', 'dotSendElapsedMs', 'dotSendBaselineCount',
     'dotSendUserRowCount', 'dotSendNewRowCount', 'dotSendConfirmedNewRowCount', 'dotSendPendingNewRowCount',
     'dotSendMissingIdNewRowCount', 'dotSendPendingClassNewRowCount', 'dotSendRenderSkippedNewRowCount'

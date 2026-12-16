@@ -293,7 +293,11 @@ export const IpcChannels = {
   managerSessionOpen: 'manager:session-open',
   managerSessionRename: 'manager:session-rename',
   managerSessionUnloadPages: 'manager:session-unload-pages',
-  managerSessionDestroy: 'manager:session-destroy',
+  managerSessionArchive: 'manager:session-archive',
+  managerArchivedSessionsList: 'manager:archived-sessions-list',
+  managerArchivedSessionsChanged: 'manager:archived-sessions-changed',
+  managerSessionUnarchive: 'manager:session-unarchive',
+  managerSessionDeletePermanently: 'manager:session-delete-permanently',
   managerSessionsChanged: 'manager:sessions-changed',
   managerSessionMove: 'manager:session-move',
   workspaceProjectsList: 'workspace:projects-list',
@@ -432,6 +436,20 @@ export interface ManagedSessionSummary {
   createdAt: number
 }
 
+export interface ArchivedManagedSessionSummary {
+  id: string
+  projectId: string | null
+  projectName: string
+  title: string
+  kind: 'local' | 'ssh' | 'web2term'
+  target: string
+  conversationId: string | null
+  platformId: string
+  scheduledTaskCount: number
+  createdAt: number
+  archivedAt: number
+}
+
 export interface WorkspaceProject {
   id: string
   name: string
@@ -517,6 +535,8 @@ export const CHATGPT_DOT_THREAD = /^\/dots\/(?!home(?:\/|$))([^/\\?#\s]+)\/?$/.s
 
 const dotThreadPath = new RegExp(CHATGPT_DOT_THREAD)
 const dotSurfacePath = new RegExp(CHATGPT_DOT_SURFACE)
+// A slash cannot appear in a saved Dot thread ID's opaque URL segment.
+const DOT_VIRTUAL_SUFFIX_RE = /\/w[0-9a-f]{12}$/
 
 export function isChatgptDotUrl(url: string): boolean {
   try {
@@ -538,8 +558,16 @@ export function chatgptDotConversationIdFromPath(pathname: string): string | nul
 
 export function chatgptDotConversationPath(id: string): string | null {
   if (!id.startsWith('dot:')) return null
-  const pathname = `/dots/${id.slice(4)}`
-  return chatgptDotConversationIdFromPath(pathname) === id ? pathname : null
+  const base = id.replace(DOT_VIRTUAL_SUFFIX_RE, '')
+  const pathname = `/dots/${base.slice(4)}`
+  return chatgptDotConversationIdFromPath(pathname) === base ? pathname : null
+}
+
+/** Build a software-scoped Dot conversation ID that still maps back to the single Dot URL. */
+export function createDotVirtualConversationId(baseId: string, token: string): string | null {
+  const pathname = chatgptDotConversationPath(baseId)
+  if (!pathname || !/^[0-9a-f]{12}$/.test(token)) return null
+  return `${baseId.replace(DOT_VIRTUAL_SUFFIX_RE, '')}/w${token}`
 }
 
 /**
@@ -1557,6 +1585,7 @@ export interface InterceptorPageEvent {
     | 'mail-notification'
     | 'tool-prompt-read'
     | 'project-notes-read'
+    | 'project-rules-request'
     | 'computer-request'
     | 'parse-failed'
     | 'command-recovery'
@@ -1687,6 +1716,8 @@ export interface InterceptorPageEvent {
    * On `continue-generation`: presses made for the current reply wait.
    */
   attempt?: number
+  /** Wait duration in milliseconds before an automatic retry fires. */
+  delayMs?: number
   /** On `continue-generation` / `continue-clicked` and the `native-edit` click reasons: viewport CSS-pixel point the main process clicks. */
   x?: number
   y?: number
@@ -2637,7 +2668,11 @@ export interface AppApi {
   openManagedSession(id: string): Promise<boolean>
   renameManagedSession(id: string, title: string): Promise<boolean>
   unloadManagedSessionPages(id: string): Promise<void>
-  destroyManagedSession(id: string): Promise<boolean>
+  archiveManagedSession(id: string): Promise<boolean>
+  listArchivedManagedSessions(): Promise<ArchivedManagedSessionSummary[]>
+  unarchiveManagedSession(id: string): Promise<boolean>
+  deleteArchivedManagedSession(id: string): Promise<boolean>
+  onArchivedManagedSessionsChanged(listener: (items: ArchivedManagedSessionSummary[]) => void): () => void
   /**
    * Show a different chat platform inside the CURRENT session.
    *
