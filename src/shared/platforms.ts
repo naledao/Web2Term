@@ -340,10 +340,15 @@ export interface FocusPageRules {
     kind: 'chatgpt'
     modelSelector: string
     viewToggleSelector: string
+    submenuToggleSelector: string
+    selectionLabelSelector: string
+    modelLabelRootSelector: string
     effortAttribute: string
     sliderSelector: string
     sliderRootSelector: string
+    sliderTickSelector: string
     efforts: Array<{ value: string; label: string; position: number }>
+    effortRanges: Record<number, Array<{ value: string; label: string; position: number }>>
   } | {
     kind: 'gemini'
     modelSelector: string
@@ -916,9 +921,9 @@ export const CHATGPT_PAGE: PageAdapter = {
       viewerSelector: '[role="tabpanel"][data-app-shell-tab-panel-controller]', headerSelector: '[data-testid="viewer-header"]',
       // English labels are unmeasured; the page follows the account language.
       downloadLabel: ['下载', 'Download'], closeLabel: ['关闭', 'Close'] },
-    // User-run model-settings probes 2026-10-24T16-38 and T16-43:
-    // one shared Radix menu, hidden model track with aria-checked, visible
-    // reasoning slider 0..2, and the trigger's selected effort even when closed.
+    // User-run model-settings probes 2026-10-24 and 2026-12-16:
+    // one shared Radix menu with simple (slider 0..2 / 0..3 / 0..4) and advanced
+    // (main model list + optional legacy submenu) views, plus selection label on toggle.
     modelSettings: {
       kind: 'chatgpt',
       newChatPath: '/', conversationPathPattern: '^/(?:g/[^/?#]+/)?c/[^/?#]+/?$',
@@ -928,9 +933,18 @@ export const CHATGPT_PAGE: PageAdapter = {
       // still requires exactly one visible match and the aria-controls/aria-labelledby pairing.
       triggerSelector: 'button[aria-haspopup="menu"][data-selected-reasoning-effort]',
       modelSelector: '[role="menuitemradio"]', viewToggleSelector: '[data-model-picker-view-toggle]',
+      submenuToggleSelector: '[role="menuitem"][aria-haspopup="menu"]',
+      selectionLabelSelector: '[data-model-selection-label]',
+      modelLabelRootSelector: '[data-menu-row-content]',
       effortAttribute: 'data-selected-reasoning-effort', sliderSelector: '[data-reasoning-slider]',
       sliderRootSelector: '[data-model-picker-power-slider] [data-orientation="horizontal"]',
-      efforts: [{ value: 'none', label: 'Instant', position: 0 }, { value: 'medium', label: 'Medium', position: 1 }, { value: 'high', label: 'High', position: 2 }]
+      sliderTickSelector: '[data-selected]',
+      efforts: [{ value: 'none', label: 'Instant', position: 0 }, { value: 'medium', label: 'Medium', position: 1 }, { value: 'high', label: 'High', position: 2 }],
+      effortRanges: {
+        2: [{ value: 'none', label: 'Instant', position: 0 }, { value: 'medium', label: 'Medium', position: 1 }, { value: 'high', label: 'High', position: 2 }],
+        3: [{ value: 'low', label: 'Low', position: 0 }, { value: 'medium', label: 'Medium', position: 1 }, { value: 'high', label: 'High', position: 2 }, { value: 'xhigh', label: 'Extra High', position: 3 }],
+        4: [{ value: 'low', label: 'Low', position: 0 }, { value: 'medium', label: 'Medium', position: 1 }, { value: 'high', label: 'High', position: 2 }, { value: 'xhigh', label: 'Extra High', position: 3 }, { value: 'max', label: 'Max', position: 4 }]
+      }
     },
     // User-run smart-ui probe 2026-10-24: DIL cards inside the answer, Radix radio
     // buttons, separate state saves, and a native next request with state snapshots.

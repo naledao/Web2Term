@@ -113,6 +113,15 @@ ChatGPT 的模型选项来自当前网页菜单；DeepSeek 仍使用用户指定
 如英文页面仍读取失败，请在英文界面下运行 `chatgpt-model-settings-probe.cjs` 并提供日志。
 构建通过，等待用户测试。
 
+## 2026-12-16：新版合并模型菜单、旧版子菜单与 4/5 档思考强度
+
+`chatgpt-focus-ui-2026-12-16T05-14-11-695Z-31956-1.log` 与用户实测探针日志 `chatgpt-model-settings-2026-12-16T05-47-50-110Z-17424.log` 确认 ChatGPT 网页更新了模型菜单：
+
+- 主列表新增非 `GPT-` 前缀的默认预设单选项，且底部新增“旧版模型”子菜单触发器（`[role="menuitem"][aria-haspopup="menu"]`），选中旧版模型后主列表中没有 `aria-checked="true"` 项，仅由简化视图里的 `[data-model-selection-label]` 展示简写名称。
+- 旧版子菜单中部分行（如 `GPT-5.6 Sol`）在 `[data-menu-row-content]` 内附带副标题文本，需取首个文本节点作为模型标签；本地化非 ASCII 预设名映射为 ASCII `u8:<hex>` 值以通过协议校验。
+- 切换 `simple` / `advanced` 视图后存在面板过渡动画，立即按节点矩形中心点击可能命中失败（`hit-test-missed`），改为等待 `settleClickTarget` 命中通过后再派发原生点击。
+- 思考强度滑杆按模型变为 `0..3`（含 `xhigh`）和 `0..4`（含 `xhigh`、`max`），且内置 `[role="slider"]` 带有 `aria-hidden="true"`，切换视图时会把滑杆标记 `aria-disabled="true"`。现改为按 `aria-valuemax`（`2` / `3` / `4`）识别档位，对 `0` 档在首次观测 `aria-valuenow="0"` 或被动读取低档属性时动态绑定；点击时优先按 `[data-reasoning-slider]` 内可见刻度 `[data-selected]` 的中心坐标点击。
+
 ## 用户验收
 
 智能体只完成静态检查和 `npm run build`，不执行测试、启动 Electron 或访问真实页面。
