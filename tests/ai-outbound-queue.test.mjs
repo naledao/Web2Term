@@ -11,6 +11,12 @@ const source = ts.transpileModule(readFileSync(new URL('../src/main/ai-outbound-
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
 }).outputText
 
+const focusChatExports = {}
+const focusChatSource = ts.transpileModule(readFileSync(new URL('../src/shared/focus-chat.ts', import.meta.url), 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+}).outputText
+new Script(focusChatSource).runInNewContext({ exports: focusChatExports })
+
 function loadQueue() {
   const exports = {}
   new Script(source).runInNewContext({
@@ -23,7 +29,7 @@ function loadQueue() {
     structuredClone,
     require(name) {
       if (name === 'node:crypto') return { randomUUID }
-      if (name === '../shared/focus-chat') return {}
+      if (name === '../shared/focus-chat') return focusChatExports
       throw new Error(`Unexpected dependency: ${name}`)
     }
   })
@@ -234,10 +240,20 @@ test('deduplicates an active request by dedupe key', async () => {
 test('disposes queued jobs without sending them', async () => {
   const Queue = loadQueue()
   const queue = new Queue()
+  let activeSignal
+  let finishActive
+  const active = queue.enqueue(request({ execute: signal => {
+    activeSignal = signal
+    return new Promise(resolve => { finishActive = resolve })
+  } }))
   let ran = false
-  const ticket = queue.enqueue(request({ execute: async () => { ran = true; return 'ok' }, cancelled: () => 'cancelled' }))
+  const waiting = queue.enqueue(request({ execute: async () => { ran = true; return 'ok' } }))
+  assert.equal(queue.state().active.id, active.item.id)
   queue.dispose()
-  assert.equal(await ticket.completion, 'cancelled')
+  assert.equal(activeSignal.aborted, true)
+  finishActive('ok')
+  assert.equal(await active.completion, 'cancelled')
+  assert.equal(await waiting.completion, 'cancelled')
   assert.equal(ran, false)
 })
 

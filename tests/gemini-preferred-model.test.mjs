@@ -362,7 +362,9 @@ function makeRuntime(initialSettings = {}) {
     'tryRestoreGeminiPreferredModel',
     'ensureGeminiPreferredModel',
     'runFocusModelSettings',
-    'updateFocusModelSettings'
+    'updateFocusModelSettings',
+    'enqueueFileResult',
+    'queueSend'
   ]) {
     runtime[name] = extract(name, context, true, runtimePath).bind(runtime)
   }
@@ -597,4 +599,47 @@ test('result trigger restores during runner in-flight delivery when page reply a
   const key = h.runtime.geminiRestoreCooldownKey('task', 'conv-new-1', 'neon')
   const cooldown = h.runtime.geminiAutoRestoreCooldown.get(key)
   assert.ok(typeof cooldown?.until === 'number' && cooldown.until - Date.now() <= 2500)
+})
+
+test('Gemini restores before sending a queued file result and honors cancellation during restore', async () => {
+  const accountId = 'acct-1'
+  const preferenceKey = shared.geminiPreferredModelKey(accountId, 'task')
+  const controller = new AbortController()
+  const h = makeRuntime({ [preferenceKey]: JSON.stringify({ value: 'flash', label: '3 Flash', updatedAt: 100 }) })
+  h.setAccount(accountId)
+  h.setInFlightWork(true)
+  const models = [{ value: 'hydrogen', label: '4 Hydrogen' }, { value: 'flash', label: '3 Flash' }]
+  h.setSnapshot({
+    composerMode: 'task', waiting: true, replyActionDetected: true, generating: 'idle',
+    modelSettings: { model: 'hydrogen', effort: null, models, efforts: [] }
+  })
+  const events = []
+  h.runtime.embeds = new Map([['gemini', { embed: h.embed }]])
+  h.runtime.aiOutboundQueue = {
+    enqueue: request => ({ completion: request.execute(request.signal, { owner: request.owner }) })
+  }
+  const result = { text: 'file result', attachments: [{ fileName: 'result.txt', sizeBytes: 10 }] }
+  h.embed.sendFileResult = async (sent, token, current, signal, messageId) => {
+    assert.equal(sent, result)
+    assert.equal(token, 'file-1')
+    assert.equal(signal, controller.signal)
+    assert.equal(messageId, 'message-1')
+    assert.equal(current(), true)
+    events.push('send-file')
+    return 'sent'
+  }
+  let cancelDuringRestore = false
+  h.setUpdateResult((request, _token, owns, options) => {
+    assert.equal(owns(), true)
+    assert.equal(request.value, 'flash')
+    assert.equal(options.allowToolWait, true)
+    events.push('restore')
+    if (cancelDuringRestore) controller.abort()
+    return { outcome: 'ok', settings: { model: 'flash', effort: null, models, efforts: [] } }
+  })
+
+  assert.equal(await h.runtime.enqueueFileResult(result, 'file-1', () => true, controller.signal, 'message-1'), 'sent')
+  cancelDuringRestore = true
+  assert.equal(await h.runtime.enqueueFileResult(result, 'file-2', () => true, controller.signal, 'message-2'), 'cancelled')
+  assert.deepEqual(events, ['restore', 'send-file', 'restore'])
 })
