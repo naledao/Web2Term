@@ -323,7 +323,7 @@ test('project migration writes verified lines to the selected project once and r
   const again = await skill()
   again.readVersion = projectNotesVersion(target.projectId, target.text)
   const step = (body, api = access) => projectRuleStep(again, { ...body, turn: again.token }, api, () => true)
-  await assert.rejects(step({ type: 'rules_save', rules: [item] }), /未在本次迁移中读取/)
+  await assert.rejects(step({ type: 'rules_save', rules: [item] }), /未在本次整理中读取/)
   await step({ type: 'rules_read', path: item.path })
   assert.match((await step({ type: 'rules_save', rules: [item] }, { ...access, save: () => assert.fail('duplicate save') })).finish, /无变更/)
   await assert.rejects(step({ type: 'rules_read', path: '../AGENTS.md' }), /相对文档路径/)
@@ -378,4 +378,166 @@ test('restored project migration displays its local result after the tool cards'
     restored.status = 'working'
     assert.equal(buildFocusTurnTimeline(restored, new Map(), 'gemini', raw)[0].answer, null)
   }
+})
+
+test('generalized organizer supports direct text, removals, and no-directory sessions with validation', async () => {
+  const { prepareProjectRules, projectRuleStep } = load('src/main/project-rule-migration.ts')
+  const owner = { sessionId: 'ws', platformId: 'deepseek', conversationId: 'chat' }
+  const target = {
+    projectId: 'P03',
+    directory: null,
+    text: '- Use pnpm.\n（来源：`README.md:1-1`）\n\n- Old rule to keep.',
+    accountLinkKey: 'local'
+  }
+  const turn = await prepareProjectRules(owner, '整理刚才对话里的约束并去掉旧条款', target)
+  assert.match(turn.prompt, /整理项目约束/)
+  assert.match(turn.prompt, /read_project_notes/)
+  assert.match(turn.prompt, /不是项目目录里的文件/)
+  assert.doesNotMatch(turn.prompt, /W2T_RULES_/)
+  assert.doesNotMatch(turn.prompt, /"turn"\s*:/)
+  assert.ok(!turn.prompt.includes(target.text))
+  const confirms = []
+  let decision = false
+  const access = {
+    target: () => target,
+    save: (text, expected) => { assert.equal(target.text, expected); target.text = text },
+    confirm: async (oldRule, newRule, kind) => { confirms.push([kind, oldRule, newRule]); return decision }
+  }
+  const step = body => projectRuleStep(turn, body, access, () => true)
+  const listReply = await step({ type: 'rules_list', path: '.' })
+  assert.match(JSON.parse(listReply.send).error, /未绑定可读取的本机项目目录/)
+  const readReply = await step({ type: 'rules_read', path: 'AGENTS.md', start: 1 })
+  assert.match(JSON.parse(readReply.send).error, /未绑定可读取的本机项目目录/)
+  assert.match((await step({ type: 'rules_save', rules: [{ text: '- New conversation rule.' }] })).send, /read_project_notes/)
+  turn.readVersion = projectNotesVersion(target.projectId, target.text)
+  await assert.rejects(step({ type: 'rules_save', rules: [{ text: '- Mix', path: 'a.md', from: 1, to: 1 }] }), /格式无效/)
+  await assert.rejects(step({ type: 'rules_save', rules: [{ remove: '- Use pnpm.', conflictsWith: '- Use pnpm.' }] }), /格式无效/)
+  await assert.rejects(step({ type: 'rules_save', rules: [{ text: 'x'.repeat(65 * 1024) }] }), /64 KiB/)
+
+  const declined = await step({ type: 'rules_save', rules: [
+    { text: '- New conversation rule.' },
+    { text: '- New conversation rule.' },
+    { text: '- Use pnpm 10.', conflictsWith: '- Use pnpm.' },
+    { remove: '- Old rule to keep.' }
+  ] })
+  assert.match(declined.finish, /新增 1 条.*替换 0 条.*跳过 3 条/)
+  assert.deepEqual(confirms.map(entry => entry[0]), ['conflict', 'remove'])
+  assert.equal(target.text, '- Use pnpm.\n（来源：`README.md:1-1`）\n\n- Old rule to keep.\n\n- New conversation rule.')
+
+  turn.target.text = target.text
+  turn.readVersion = projectNotesVersion(target.projectId, target.text)
+  decision = true
+  confirms.length = 0
+  const applied = await step({ type: 'rules_save', rules: [
+    { text: '- Use pnpm 10.', conflictsWith: '- Use pnpm.' },
+    { remove: '- Old rule to keep.' }
+  ] })
+  assert.match(applied.finish, /新增 0 条.*替换 1 条.*移除 1 条.*跳过 0 条/)
+  assert.equal(target.text, '- Use pnpm 10.\n\n- New conversation rule.')
+})
+
+test('generalized organizer replace mode requires read and confirm for non-empty notes and writes empty notes directly', async () => {
+  const { prepareProjectRules, projectRuleStep } = load('src/main/project-rule-migration.ts')
+  const owner = { sessionId: 'ws', platformId: 'chatgpt', conversationId: 'chat' }
+  const target = { projectId: 'P04', directory: null, text: '', accountLinkKey: 'local' }
+  let confirmCalls = 0
+  let decision = false
+  const access = {
+    target: () => target,
+    save: (text, expected) => { assert.equal(target.text, expected); target.text = text },
+    confirm: async (oldRule, newRule, kind) => {
+      confirmCalls++
+      assert.equal(kind, 'replace')
+      assert.ok(oldRule)
+      return decision
+    }
+  }
+  const initial = await prepareProjectRules(owner, '整理成主题结构', target)
+  const initialSave = await projectRuleStep(initial, { type: 'rules_save', turn: initial.token, mode: 'replace', content: '# 构建\n- 运行 npm run build\n' }, access, () => true)
+  assert.match(initialSave.finish, /更新项目补充说明/)
+  assert.equal(confirmCalls, 0)
+  assert.equal(target.text, '# 构建\n- 运行 npm run build')
+
+  const reorganize = await prepareProjectRules(owner, '合并归类', target)
+  const step = body => projectRuleStep(reorganize, { ...body, turn: reorganize.token }, access, () => true)
+  await assert.rejects(step({ type: 'rules_save', mode: 'replace', content: 'x', rules: [] }), /无效/)
+  assert.match((await step({ type: 'rules_save', mode: 'replace', content: '# 精简版\n- A' })).send, /read_project_notes/)
+  reorganize.readVersion = projectNotesVersion(target.projectId, target.text)
+  await assert.rejects(step({ type: 'rules_save', mode: 'replace', content: 'bad\0text' }), /无效/)
+  await assert.rejects(step({ type: 'rules_save', mode: 'replace', content: 'a'.repeat(65 * 1024) }), /64 KiB/)
+
+  const declined = await step({ type: 'rules_save', mode: 'replace', content: '# 精简版\n- A' })
+  assert.match(declined.finish, /保留现有/)
+  assert.equal(confirmCalls, 1)
+  assert.equal(target.text, '# 构建\n- 运行 npm run build')
+
+  const concurrent = { ...access, confirm: async () => { target.text += '\n- Concurrent'; return true } }
+  const refresh = await projectRuleStep(reorganize, { type: 'rules_save', turn: reorganize.token, mode: 'replace', content: '# 精简版\n- A' }, concurrent, () => true)
+  assert.match(refresh.send, /read_project_notes/)
+  assert.equal(target.text, '# 构建\n- 运行 npm run build\n- Concurrent')
+
+  reorganize.readVersion = projectNotesVersion(target.projectId, target.text)
+  decision = true
+  const cleared = await step({ type: 'rules_save', mode: 'replace', content: '   ' })
+  assert.match(cleared.finish, /清空项目补充说明/)
+  assert.equal(target.text, '')
+
+  // Existing chats may still carry a stale W2T_RULES_* turn field; it is ignored without blocking the save.
+  reorganize.target.text = target.text
+  reorganize.readVersion = undefined
+  const legacySaved = await projectRuleStep(reorganize, {
+    type: 'rules_save',
+    turn: 'W2T_RULES_13f31d6ee7ed4e0a861f298f137b7e20',
+    mode: 'replace',
+    content: '# 恢复整理\n- 对话即所得'
+  }, access, () => true)
+  assert.match(legacySaved.finish, /更新项目补充说明/)
+  assert.equal(target.text, '# 恢复整理\n- 对话即所得')
+})
+
+test('interceptor detects standalone live rules requests with or without turn and ignores quoted examples', () => {
+  const source = readFileSync(join(root, 'src/main/injected/send-interceptor.js'), 'utf8')
+  const grab = pattern => {
+    const match = pattern.exec(source)
+    assert.ok(match, 'missing helper: ' + pattern)
+    return match[0]
+  }
+  const reported = []
+  const settledCalls = []
+  const api = new Script([
+    grab(/const balancedObjects = [\s\S]*?\n  \}/),
+    grab(/const looksLikeProjectRulesReply = [^\n]+/),
+    grab(/const looksLikeStandaloneProjectRulesReply = [^\n]+/),
+    grab(/const checkProjectRulesRequest = [\s\S]*?\n  \}/),
+    '({ checkProjectRulesRequest })'
+  ].join('\n')).runInNewContext({
+    state: { enabled: true, promptInjectionEnabled: true, awaitingReplySince: 1, taskPromptGeneration: 2, lastCommandMessageId: null, replyActionDetected: false },
+    mailSourceSubmissionId: 'user:1',
+    location: { pathname: '/a/chat/s/1' },
+    computerPageEpoch: 'epoch-1',
+    readMailNotificationText: node => node.text,
+    settleAssistantReply: (id, text, cb) => settledCalls.push({ id, text, cb }),
+    setReplyWaiting: () => {},
+    report: payload => reported.push(payload)
+  })
+  const standalone = JSON.stringify({ type: 'rules_save', turn: 'W2T_RULES_13f31d6ee7ed4e0a861f298f137b7e20', mode: 'replace', content: '# 项目约束\n- 简洁 {ok}' })
+  assert.equal(api.checkProjectRulesRequest({ text: standalone }, 'm1', standalone), true)
+  assert.equal(reported.length, 1)
+  assert.equal(reported[0].event, 'project-rules-request')
+  assert.equal(reported[0].rawJson, standalone)
+
+  const fenced = '```json\n' + JSON.stringify({ type: 'rules_save', rules: [{ text: '- 新条款' }] }) + '\n```'
+  assert.equal(api.checkProjectRulesRequest({ text: fenced }, 'm2', fenced), true)
+  assert.equal(reported.length, 2)
+
+  const quoted = '示例说明：你可以输出 ' + JSON.stringify({ type: 'rules_save', rules: [] }) + ' 来结束。'
+  assert.equal(api.checkProjectRulesRequest({ text: quoted }, 'm3', quoted), false)
+  assert.equal(reported.length, 2)
+
+  const partial = '{"type":"rules_save","mode":"replace","content":"streaming'
+  assert.equal(api.checkProjectRulesRequest({ text: partial }, 'm4', partial, false), true)
+  assert.equal(settledCalls.length, 1)
+  settledCalls[0].cb({ text: partial })
+  assert.equal(reported.length, 3)
+  assert.equal(reported[2].rawJson, '{"type":"rules_save","invalid":true}')
 })

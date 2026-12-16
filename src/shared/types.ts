@@ -1599,6 +1599,7 @@ export interface InterceptorPageEvent {
     | 'mail-notification'
     | 'tool-prompt-read'
     | 'project-notes-read'
+    | 'project-rules-request'
     | 'computer-request'
     | 'parse-failed'
     | 'command-recovery'
@@ -1729,6 +1730,8 @@ export interface InterceptorPageEvent {
    * On `continue-generation`: presses made for the current reply wait.
    */
   attempt?: number
+  /** Wait duration in milliseconds before an automatic retry fires. */
+  delayMs?: number
   /** On `continue-generation` / `continue-clicked` and the `native-edit` click reasons: viewport CSS-pixel point the main process clicks. */
   x?: number
   y?: number

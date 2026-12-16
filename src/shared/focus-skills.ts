@@ -17,12 +17,12 @@ export function focusSkillToolId(id: FocusToolSkill): ConversationToolId | null 
 export function isExclusiveFocusSkill(id: FocusSkillId): boolean {
   return id === 'git_review' || id === 'project_rules'
 }
-export const DEFAULT_RULE_MIGRATION_TASK = '把当前项目已有的长期约束迁移到本项目的补充说明。'
+export const DEFAULT_RULE_MIGRATION_TASK = '整理当前项目的长期约束到项目补充说明。'
 export const FOCUS_SKILLS: readonly { id: FocusSkillId; name: string; description: string; keywords: string }[] = [
   { id: 'compact', name: '压缩会话', description: '精简当前上下文，继续原对话', keywords: '压缩 compress compact conversation' },
   { id: 'task_handoff', name: '生成任务交接文档', description: '选择生成平台，把交接文档保存到本机', keywords: '交接 导出 markdown summary handoff export' },
   { id: 'account_handoff', name: '交给下一个号工作', description: '用下一个有额度的账号生成交接文档并继续会话', keywords: '交接 换号 下一个号 额度 账号 handoff account next quota' },
-  { id: 'project_rules', name: '迁移项目约束', description: '读取项目规则原文并保存到补充说明', keywords: '迁移 项目 规则 约束 补充说明 import rules' },
+  { id: 'project_rules', name: '整理项目约束', description: '按要求整理文档、对话或现有说明并保存', keywords: '整理 迁移 迁移项目约束 项目 规则 约束 规范 补充说明 合并 去重 归类 精简 删除 organize migrate import rules constraints notes' },
   { id: 'git_review', name: '审查 Git 提交', description: '输入本机提交 SHA，查看 P0–P3 审查报告', keywords: '审查 代码 review git commit sha' },
   { id: 'computer', name: '电脑操作', description: '使用本机桌面应用完成本次任务', keywords: '电脑 桌面 computer desktop' }
 ]

@@ -213,6 +213,13 @@
   let nativeEditRetry = null
   // Abnormal tagged replies share a bounded unchanged-resend budget; reset by a genuine send.
   let safetyLeak = { count: 0, busy: false, failedKey: null }
+  // Server-unavailable user rows retry by edit-and-resend with linear backoff (+stepMs) and no cap.
+  let serverUnavailableRetry = { count: 0, pressedAt: 0, errorAt: 0, failedKey: null }
+  let serverUnavailableTimer = null
+  const resetServerUnavailableRetry = () => {
+    if (serverUnavailableTimer) { clearTimeout(serverUnavailableTimer); serverUnavailableTimer = null }
+    serverUnavailableRetry = { count: 0, pressedAt: 0, errorAt: 0, failedKey: null }
+  }
   let computerReplyWait = null
   let computerReplySerial = 0
   let pendingComputerRecognition = null
@@ -241,10 +248,10 @@
   let lastDraftImagePromise = Promise.resolve([])
   const replyDiagnosticEvents = new Set([
     'installed', 'configured', 'sent', 'sent-raw', 'scan', 'reply-state', 'question',
-    'question-cleared', 'command', 'read-files', 'project-notes-read', 'computer-request', 'parse-failed', 'task-finished', 'end-task', 'reply-watchdog',
+    'question-cleared', 'command', 'read-files', 'project-notes-read', 'project-rules-request', 'computer-request', 'parse-failed', 'task-finished', 'end-task', 'reply-watchdog',
     'continue-generation', 'command-recovery', 'native-edit', 'gemini-refusal', 'dot-send-failed', 'focus-review-reply'
   ])
-  const replyScanEvents = new Set(['scan', 'question', 'command', 'read-files', 'project-notes-read', 'computer-request', 'parse-failed', 'task-finished'])
+  const replyScanEvents = new Set(['scan', 'question', 'command', 'read-files', 'project-notes-read', 'project-rules-request', 'computer-request', 'parse-failed', 'task-finished'])
   let replyScanSnapshot = {}
   let focusReplyError = null
   let focusReplyRerun = null
@@ -476,7 +483,11 @@
       }
     }
     // Only a new message starts a fresh retry budget; a resend of the same one keeps counting.
-    if (confirmedSend && reason !== 'user-edited') safetyLeak = { count: 0, busy: false, failedKey: null }
+    if (confirmedSend && reason !== 'user-edited') {
+      safetyLeak = { count: 0, busy: false, failedKey: null }
+      resetServerUnavailableRetry()
+    }
+    if (reason === 'message-retry') resetServerUnavailableRetry()
     computerReplyWait = since && confirmedSend && PAGE.computerUseRequests === true &&
       (!PAGE.focus?.composerModeChoice || sampleGeminiComputerMode(true) !== 'task') ? {
       serial: ++computerReplySerial, path: location.pathname, generation: state.taskPromptGeneration,
@@ -484,6 +495,7 @@
       pageEpoch: computerPageEpoch
     } : null
     if (reason === 'history-baseline' || reason === 'configured-baseline' || reason === 'task-ended') {
+      resetServerUnavailableRetry()
       releaseCompletionBoundary()
       computerSourceSubmissionId = null
       mailSourceSubmissionId = null
@@ -516,13 +528,14 @@
   const DSML_WRAPPER = new RegExp(`(?:${DSML_OPEN}|${DSML_CLOSE})\\w*calls\\s*>`, 'g')
   const DSML_INVOKE_START = new RegExp(`${DSML_OPEN}(?:invoke|invocation)\\s+name\\s*=`)
   const DSML_COMPUTER_START = new RegExp(`${DSML_OPEN}(?:invoke|invocation)\\s+name\\s*=\\s*"\\s*computer\\s*"`)
-  const DSML_TOOLS = ['read_files', 'questions', 'question', 'read_tool_prompt', 'read_project_notes']
+  const DSML_TOOLS = ['read_files', 'questions', 'question', 'read_tool_prompt', 'read_project_notes', 'rules_list', 'rules_read', 'rules_save']
   const looksLikeJsonEnvelope = (text) => /^(?:```(?:json)?\s*)?(?:\{|\[)/i.test(String(text || '').trimStart())
   const looksLikeDsmlToolCall = (text) => DSML_INVOKE_START.test(String(text || ''))
   const looksLikeDsmlComputerCall = (text) => !looksLikeJsonEnvelope(text) && DSML_COMPUTER_START.test(String(text || ''))
-  // Any DSML tag still present after normalization: an unknown tool, or a malformed invoke
-  // (user screenshot 2026-11-03: `invoke name="command">rg …</｜DSML｜parameter>`, no parameter tag).
-  const DSML_MARKUP = new RegExp(`${DSML_OPEN}(?:invoke|invocation|parameter|\\w*calls)\\b`)
+  // Any DSML tag still present after normalization: an unknown tool, or a malformed invoke/close tag
+  // (user screenshot 2026-11-03: `invoke name="command">rg …</｜DSML｜parameter>`, no parameter tag;
+  // user log 2026-12-16: `</｜｜DSML｜｜ parameter name="description" string="true">` leaked into command).
+  const DSML_MARKUP = new RegExp(String.raw`<\s*\/?[\s|｜]*DSML[\s|｜]*(?:invoke|invocation|parameter|\w*calls)\b`)
   // string="false" is JSON. Models leave Windows paths unescaped (`"C:\Users\a"`), which is
   // either invalid JSON or, worse, valid with `\t`/`\n` inside it; escape lone backslashes first then.
   const dsmlJson = (raw) => {
@@ -536,12 +549,18 @@
   const dsmlRequest = (name, body) => {
     const tool = name.trim()
     const params = Object.create(null)
-    for (const [, key, attributes, rawValue] of body.matchAll(DSML_PARAMETER)) {
+    let offset = 0
+    for (const match of body.matchAll(DSML_PARAMETER)) {
+      if (body.slice(offset, match.index).trim()) return null
+      const [, key, attributes, rawValue] = match
       const raw = rawValue.trim()
+      if (DSML_MARKUP.test(raw)) return null
       const string = /string\s*=\s*"(true|false)"/.exec(attributes)?.[1]
       const json = string === 'true' ? null : string === 'false' || /^[[{]/.test(raw) ? dsmlJson(raw) : null
       params[key.trim()] = json ? json.value : raw
+      offset = match.index + match[0].length
     }
+    if (body.slice(offset).trim()) return null
     if (tool === 'read_files') {
       // Native DSML sometimes uses paths:string[] without the JSON contract's description.
       // Adapt only an unambiguous list; the normal file validator still enforces every limit.
@@ -617,6 +636,11 @@
   let assistantThinkingStatus = null
   const readVisibleReplyText = (root, skipSelector = '.sr-only') => {
     const block = /^(?:p|div|section|article|blockquote|li|h[1-6]|tr|table|ul|ol|figure)$/
+    const readableMath = (current) => {
+      if (current.nodeType === Node.TEXT_NODE) return String(current.nodeValue || '')
+      if (current.nodeType !== Node.ELEMENT_NODE || /^(?:annotation|annotation-xml|style|script)$/i.test(String(current.tagName || ''))) return ''
+      return [...(current.childNodes || [])].map(readableMath).join('')
+    }
     const walk = (current) => {
       if (!current) return ''
       if (current.nodeType === Node.TEXT_NODE) return String(current.nodeValue || '')
@@ -625,6 +649,17 @@
       if (tag === 'script' || tag === 'style' || (skipSelector && current.matches?.(skipSelector))) return ''
       if (tag === 'br') return '\n'
       if (tag === 'pre') return '\n' + String(current.innerText || '') + '\n'
+      // DeepSeek renders pairs of `$` inside prose (including DSML commands) as KaTeX.
+      // Restore the exact TeX source without trimming spaces so PowerShell variables stay intact,
+      // and never concatenate MathML + visual HTML.
+      if (current.matches?.('.katex-display, .katex, math')) {
+        const annotation = current.querySelector?.('annotation[encoding="application/x-tex"]')
+        const tex = String(annotation?.textContent || '')
+        const display = current.matches('.katex-display') || current.getAttribute?.('display') === 'block'
+        if (tex) return display ? '$$' + tex + '$$' : '$' + tex + '$'
+        const visual = current.querySelector?.('.katex-html') || (tag === 'math' ? current : current.querySelector?.('math')) || current.querySelector?.('mrow')
+        return String((visual ? readableMath(visual) : '') || current.getAttribute?.('aria-label') || '')
+      }
       const body = [...(current.childNodes || [])].map(walk).join('')
       return block.test(tag) ? '\n' + body + '\n' : body
     }
@@ -635,8 +670,10 @@
     if (!root) return ''
     // Screen-reader badges lacking the announcement prefix (e.g. Claude's "running"
     // status) still appear in `innerText`; read non-sr text when `.sr-only` is present.
+    // Rendered math nodes are also walked so paired `$` signs round-trip via TeX annotation.
     const skip = ['.sr-only', PAGE.assistantReplyStatusSelector].filter(Boolean).join(', ')
-    const text = root.querySelector?.(skip) && root.childNodes ? readVisibleReplyText(root, skip) : String(root.innerText || '')
+    const hasMath = !!root.querySelector?.('.katex-display, .katex, math')
+    const text = (root.querySelector?.(skip) || hasMath) && root.childNodes ? readVisibleReplyText(root, skip) : String(root.innerText || '')
     const leadingText = PAGE.assistantReplyAnnouncementPrefix ? text.trimStart() : text
     const announcement = replyAnnouncementOf(root, leadingText)
     let reply = announcement ? leadingText.slice(announcement.length).trimStart() : text
@@ -4615,7 +4652,7 @@
       groups: [{ label: '', disabled, options }], buttons: [] } }
   }
   const dotSkillsReady = (skills = []) => !skills.length || (state.enabled && state.promptInjectionEnabled &&
-    skills.every(id => id === 'scheduled_task' || id === 'send_email' || id === 'computer'))
+    skills.every(id => id === 'scheduled_task' || id === 'send_email' || id === 'computer' || id === 'project_rules'))
 
   function dotScopedSkillReady(token, skills = []) {
     if (typeof token !== 'string') return false
@@ -5168,6 +5205,10 @@
         return files ? { event: 'read-files', data: { ...files, rawJson: input } } : null
       }
       if (request.type === 'read_project_notes') return { event: 'project-notes-read', data: { rawJson: input.length <= 4000 ? input : '{}' } }
+      if (request.type === 'rules_list' || request.type === 'rules_read' || request.type === 'rules_save') {
+        const rawJson = input.length <= 250000 ? input : '{"type":"rules_save","invalid":true}'
+        return { event: 'project-rules-request', data: { rawJson } }
+      }
       if (request.type === 'read_tool_prompt') {
         const rawJson = input.length <= 4000 ? input : '{"type":"read_tool_prompt","invalid":true}'
         return { event: 'tool-prompt-read', data: { rawJson } }
@@ -5531,18 +5572,21 @@
    * the task waiting for a reply that will never come. The baseline is taken before the send:
    * row keys are message ids, so the replaced reply stays in it and the new reply's id does not.
    */
-  const startNativeEditRetry = (row, auto, kind = 'safety', current = null, previous = lastAssistantId()) => {
+  const startNativeEditRetry = (row, auto, kind = 'safety', current = null, previous = lastAssistantId(), messageId = previous, retryState = null) => {
     const rejected = nativeEditRejection(row, auto, kind)
     if (rejected) { report({ event: 'native-edit', reason: rejected }); return false }
-    const attempt = { auto, kind, budget: safetyLeak, path: location.pathname, generation: state.taskPromptGeneration,
-      baseline: computerBaselineOf(), focusBaselinePosition: focusRowPosition(latestReplyNode(queryAllAssistant())), previous, startedAt: Date.now() }
+    const isServerUnavailable = kind === 'server-unavailable'
+    const attempt = { auto, kind, budget: safetyLeak, retryState, path: location.pathname, generation: state.taskPromptGeneration,
+      baseline: computerBaselineOf(), focusBaselinePosition: focusRowPosition(latestReplyNode(queryAllAssistant())),
+      previous, messageId, errorCleared: false, startedAt: Date.now() }
     nativeEditRetry = attempt
     const poll = () => {
       if (nativeEditRetry !== attempt) return
-      if (attempt.budget !== safetyLeak || attempt.path !== location.pathname || attempt.generation !== state.taskPromptGeneration || !state.enabled ||
+      if (attempt.budget !== safetyLeak || (isServerUnavailable && attempt.retryState !== serverUnavailableRetry) ||
+        attempt.path !== location.pathname || attempt.generation !== state.taskPromptGeneration || !state.enabled ||
         !state.taskActive || state.pendingQuestion || (current && !current())) {
         nativeEditRetry = null
-        if (auto) giveUpSafetyLeak(attempt.previous, 'context', kind, attempt.budget)
+        if (auto) giveUpSafetyLeak(attempt.messageId, 'context', kind, attempt.budget, {}, attempt.retryState)
         return
       }
       if (findStopButton()) {
@@ -5556,14 +5600,31 @@
         state.replyActionDetected = false
         state.lastCommandMessageId = kind === 'safety' ? attempt.previous : null
         setReplyWaiting(Date.now(), 'user-edited', null, attempt.baseline)
-        report({ event: 'native-edit', reason: 'native-edit-retry', attempt: safetyLeak.count })
+        report({ event: 'native-edit', reason: 'native-edit-retry', attempt: isServerUnavailable ? attempt.retryState.count : safetyLeak.count })
         scheduleCheck()
         return
+      }
+      if (isServerUnavailable) {
+        const userRow = latestUserRow()
+        const editorOpen = !!nativeEditor(userRow)
+        const errorText = !editorOpen ? serverUnavailableError(userRow) : ''
+        if (editorOpen || !errorText) attempt.errorCleared = true
+        // If the server immediately rejected the resend (too fast for the 200 ms Stop poll),
+        // resume linear backoff instead of timing out and giving up on this message.
+        if (errorText && ((attempt.errorCleared && Date.now() - attempt.startedAt >= 400) || Date.now() - attempt.startedAt >= 2000)) {
+          nativeEditRetry = null
+          safetyLeak.busy = false
+          attempt.retryState.errorAt = Date.now()
+          const delayMs = (attempt.retryState.count + 1) * PAGE.nativeEdit.serverUnavailableRetry.stepMs
+          report({ event: 'native-edit', reason: 'native-edit-unconfirmed', attempt: attempt.retryState.count, delayMs })
+          scheduleServerUnavailableCheck(delayMs)
+          return
+        }
       }
       if (Date.now() - attempt.startedAt < 10000) { setTimeout(poll, 200); return }
       nativeEditRetry = null
       report({ event: 'native-edit', reason: 'native-edit-unconfirmed' })
-      if (auto) giveUpSafetyLeak(attempt.previous, 'generation', kind, attempt.budget)
+      if (auto) giveUpSafetyLeak(attempt.messageId, 'generation', kind, attempt.budget, {}, attempt.retryState)
     }
     setTimeout(poll, 200)
     return true
@@ -5609,11 +5670,16 @@
     }
     return null
   }
-  const nativeRetryPrefix = kind => kind === 'stopped' ? 'stopped-retry' : `${kind}-leak`
-  const giveUpSafetyLeak = (messageId, step, kind = 'safety', budget = safetyLeak, diagnostic = {}) => {
+  const nativeRetryPrefix = kind =>
+    kind === 'stopped' ? 'stopped-retry' : kind === 'server-unavailable' ? 'server-unavailable-retry' : `${kind}-leak`
+  const giveUpSafetyLeak = (messageId, step, kind = 'safety', budget = safetyLeak, diagnostic = {}, retryState = null) => {
     if (budget !== safetyLeak) return
     safetyLeak.busy = false
-    safetyLeak.failedKey = messageId
+    if (kind === 'server-unavailable') {
+      if (retryState && retryState === serverUnavailableRetry) retryState.failedKey = messageId
+    } else {
+      safetyLeak.failedKey = messageId
+    }
     report({ event: 'native-edit', reason: `${nativeRetryPrefix(kind)}-failed`, messageId, step, ...diagnostic })
     scheduleCheck()
   }
@@ -5623,13 +5689,15 @@
    * measured here (the site ignores script clicks, as with 继续生成). Every miss gives up and lets
    * the reply settle as before; nothing else on the page is ever clicked.
    */
-  const resendAfterSafetyLeak = async (messageId, kind) => {
+  const resendAfterSafetyLeak = async (messageId, kind, retryState = null) => {
+    const isServerUnavailable = kind === 'server-unavailable'
     const budget = safetyLeak, path = location.pathname, generation = state.taskPromptGeneration, since = state.awaitingReplySince
     safetyLeak.busy = true
-    const current = () => budget === safetyLeak && path === location.pathname && generation === state.taskPromptGeneration &&
+    const current = () => budget === safetyLeak && (!isServerUnavailable || retryState === serverUnavailableRetry) &&
+      path === location.pathname && generation === state.taskPromptGeneration &&
       state.enabled && state.taskActive && state.awaitingReplySince === since && userStoppedAt < since &&
       !state.pendingQuestion && !state.programmatic && !focusEditing
-    const fail = (step, diagnostic = {}) => giveUpSafetyLeak(messageId, step, kind, budget, diagnostic)
+    const fail = (step, diagnostic = {}) => giveUpSafetyLeak(messageId, step, kind, budget, diagnostic, retryState)
     const row = latestUserRow()
     const rowKey = row?.getAttribute(PAGE.fileTurnPositionAttr)
     if (!row || !rowKey || nativeEditRejection(row, true, kind) ||
@@ -5672,9 +5740,71 @@
       nativeEditControlState = 'unstable'
       return fail('submit', diagnostic())
     }
-    if (!sendCurrent() || !startNativeEditRetry(editRow, true, kind, current, messageId)) return fail('task', diagnostic())
+    const baselineAssistant = isServerUnavailable ? lastAssistantId() : messageId
+    if (!sendCurrent() || !startNativeEditRetry(editRow, true, kind, current, baselineAssistant, messageId, retryState)) return fail('task', diagnostic())
+    if (isServerUnavailable && retryState === serverUnavailableRetry) retryState.pressedAt = Date.now()
     report({ event: 'native-edit', reason: `${nativeRetryPrefix(kind)}-send-click`, messageId, pagePath: path,
       x: finalControl.x, y: finalControl.y, ...diagnostic() })
+  }
+
+  /**
+   * Detect a server-unavailable notice on the latest user row (DeepSeek: `服务器暂时不可用`
+   * directly above copy/edit with no reply or retry icon).
+   */
+  const serverUnavailableError = (row) => {
+    const rules = PAGE.nativeEdit?.serverUnavailableRetry
+    if (!rules || !Array.isArray(rules.messages) || rules.messages.length === 0 || !row || isAssistantTurn(row)) return ''
+    if ((PAGE.focus?.reasoningSelectors || []).some(selector => row.matches(selector) || row.querySelector(selector))) return ''
+    const normalized = text => collapse(text).replace(/[，,。.!！]/g, '').toLowerCase()
+    const messages = rules.messages.map(normalized)
+    const matches = element => messages.includes(normalized(element.innerText || ''))
+    const errors = [...row.querySelectorAll('*')].filter(element => isVisibleElement(element) && matches(element) &&
+      !element.closest('pre, code, a, .ds-markdown, .ds-collapsible-text') && ![...element.children].some(matches))
+    return errors.length === 1 ? collapse(errors[0].innerText).slice(0, 500) : ''
+  }
+
+  const scheduleServerUnavailableCheck = (delayMs) => {
+    if (serverUnavailableTimer) clearTimeout(serverUnavailableTimer)
+    serverUnavailableTimer = setTimeout(() => {
+      serverUnavailableTimer = null
+      checkForCommand()
+    }, Math.max(0, delayMs))
+  }
+
+  /**
+   * Edit and resend the latest user message when DeepSeek reports the server is unavailable.
+   * No cap: waits `1 × stepMs`, `2 × stepMs`, … after each consecutive notice, resetting on success.
+   */
+  const retryServerUnavailable = (node) => {
+    const rules = PAGE.nativeEdit?.serverUnavailableRetry
+    if (!rules || !node || !state.enabled || !state.taskActive || state.programmatic || state.pendingQuestion ||
+      focusEditing || state.awaitingReplySince === 0 || userStoppedAt >= state.awaitingReplySince || findStopButton()) return false
+    if (safetyLeak.busy || nativeEditRetry) return true
+    if (!Array.isArray(rules.messages) || rules.messages.length === 0 || !Number.isFinite(rules.stepMs) || rules.stepMs <= 0) return false
+    const row = latestUserRow()
+    if (!row || row !== node) return false
+    const messageId = turnKeyOf(row)
+    if (!messageId || serverUnavailableRetry.failedKey === messageId) return false
+    if (!serverUnavailableError(row)) return false
+    if (nativeEditRejection(row, true, 'server-unavailable')) return false
+    const now = Date.now()
+    // Measure each wait from when this server-unavailable notice appeared.
+    if (serverUnavailableRetry.errorAt <= serverUnavailableRetry.pressedAt) serverUnavailableRetry.errorAt = now
+    const delayMs = (serverUnavailableRetry.count + 1) * rules.stepMs
+    const wait = serverUnavailableRetry.errorAt + delayMs - now
+    if (wait > 0) {
+      scheduleServerUnavailableCheck(wait)
+      return true
+    }
+    if (serverUnavailableTimer) { clearTimeout(serverUnavailableTimer); serverUnavailableTimer = null }
+    serverUnavailableRetry.count += 1
+    serverUnavailableRetry.pressedAt = now
+    const retryState = serverUnavailableRetry
+    const budget = safetyLeak
+    report({ event: 'native-edit', reason: 'server-unavailable-retry-detected', messageId, attempt: retryState.count, delayMs })
+    void resendAfterSafetyLeak(messageId, 'server-unavailable', retryState)
+      .catch(() => giveUpSafetyLeak(messageId, 'error', 'server-unavailable', budget, {}, retryState))
+    return true
   }
 
   /**
@@ -5682,6 +5812,18 @@
    * answer for the transcript. Code and quotations are excluded: there the markup is something
    * being discussed, not a call, and so is DSML inside a JSON request.
    */
+  const normalizeReviewReply = (node, markdown) => {
+    if (looksLikeJsonEnvelope(markdown) || !looksLikeDsmlToolCall(markdown)) return markdown
+    const root = node ? replyRootOf(node) : null
+    if (root) {
+      let prose = String(root.textContent || '')
+      for (const quoted of root.querySelectorAll('pre, code, blockquote')) {
+        if (!quoted.parentElement?.closest('pre, code, blockquote')) prose = prose.replace(String(quoted.textContent || ''), '')
+      }
+      if (!looksLikeDsmlToolCall(prose)) return markdown
+    }
+    return normalizeDsmlToolCalls(markdown)
+  }
   const dsmlInProse = (text, node) => {
     if (!DSML_MARKUP.test(String(text || '')) || looksLikeJsonEnvelope(text)) return false
     const root = node ? replyRootOf(node) : null
@@ -6468,6 +6610,8 @@
   const looksLikeScheduledReply = (text) => /"type"\s*:\s*"scheduled_task"/.test(String(text || ''))
   const looksLikeMailReply = (text) => /"type"\s*:\s*"send_email"/.test(String(text || ''))
   const looksLikeToolPromptReadReply = (text) => /"type"\s*:\s*"read_tool_prompt"/.test(String(text || ''))
+  const looksLikeProjectRulesReply = (text) => /"type"\s*:\s*"(?:rules_list|rules_read|rules_save)"/.test(String(text || ''))
+  const looksLikeStandaloneProjectRulesReply = (text) => /^\s*(?:(?:\x60{3}|~{3})(?:json)?\s*)?\{\s*"type"\s*:\s*"(?:rules_list|rules_read|rules_save)"/.test(String(text || ''))
   const looksLikeReviewReply = (text) => /^\s*(?:\x60{3}(?:json)?\s*)?\{/.test(text) &&
     /"type"\s*:\s*"(?:review_tools|review_report|repair_patch|rules_list|rules_read|rules_save)"/.test(text) &&
     /"turn"\s*:\s*"W2T_(?:REVIEW|RULES)_[a-f0-9]{32}"/.test(text)
@@ -6554,6 +6698,42 @@
     return true
   }
 
+  const checkProjectRulesRequest = (node, messageId, text, settled = false) => {
+    if (!state.enabled || !state.promptInjectionEnabled || !state.awaitingReplySince || !mailSourceSubmissionId ||
+      !looksLikeProjectRulesReply(text)) return false
+    const input = readMailNotificationText(node)
+    const candidates = balancedObjects(input).filter((raw) => {
+      try { return ['rules_list', 'rules_read', 'rules_save'].includes(JSON.parse(raw)?.type) } catch (_) { return false }
+    })
+    let rawJson
+    if (candidates.length === 1) {
+      const outside = input.replace(candidates[0], '').replace(/(?:```|~~~)(?:json)?/gi, '')
+        .replace(/^(?:json|Copy code|复制代码|复制)\s*$/gim, '').trim()
+      // A schema example inside an explanation is not a live write request.
+      if (outside) return false
+      rawJson = candidates[0].length <= 250000 ? candidates[0] : '{"type":"rules_save","invalid":true}'
+    } else if (candidates.length === 0 && /^\s*(?:(?:\x60{3}|~{3})(?:json)?\s*)?\{/.test(input) && looksLikeProjectRulesReply(input)) {
+      if (!settled) {
+        settleAssistantReply(messageId, text, latest => checkProjectRulesRequest(latest, messageId, text, true))
+        return true
+      }
+      if (!looksLikeStandaloneProjectRulesReply(input)) return false
+      rawJson = '{"type":"rules_save","invalid":true}'
+    } else {
+      return false
+    }
+    state.lastCommandMessageId = messageId
+    state.replyActionDetected = true
+    const invalid = rawJson === '{"type":"rules_save","invalid":true}'
+    setReplyWaiting(0, invalid ? 'invalid-project-rules' : 'project-rules-request', messageId)
+    report({
+      event: 'project-rules-request', messageId, rawJson, live: true,
+      sourceSubmissionId: mailSourceSubmissionId, taskPromptGeneration: state.taskPromptGeneration,
+      pagePath: location.pathname, computerPageEpoch
+    })
+    return true
+  }
+
   const checkMailNotification = (messageId, text, node) => {
     if (!looksLikeMailReply(text)) return false
     if (!state.enabled || state.awaitingReplySince === 0 || !mailSourceSubmissionId) {
@@ -6596,7 +6776,8 @@
       const messageId = messageIdOf(node) || (replyStatusTitle && turnKeyOf(node))
       if (!messageId) continue
       const text = readReplyMarkdown(node)
-      if (!text || looksLikeCommandReply(text) || looksLikeQuestionReply(text) || looksLikeComputerReply(text) || looksLikeReviewReply(text) ||
+      if (!text || looksLikeCommandReply(text) || looksLikeQuestionReply(text) || looksLikeComputerReply(text) ||
+        looksLikeReviewReply(text) || looksLikeStandaloneProjectRulesReply(text) ||
         looksLikeDsmlToolCall(text) || reportedHistoryMarkdown.get(messageId) === text) continue
       reportedHistoryMarkdown.set(messageId, text)
       report({ event: 'assistant-history-markdown', messageId, text,
@@ -7079,7 +7260,7 @@
     }
     const recovered = readReplyMarkdown(target)
     if (!recovered.trim() || looksLikeCommandReply(recovered) || looksLikeQuestionReply(recovered) ||
-      looksLikeComputerReply(recovered) || looksLikeDsmlToolCall(recovered)) {
+      looksLikeComputerReply(recovered) || looksLikeStandaloneProjectRulesReply(recovered) || looksLikeDsmlToolCall(recovered)) {
       scheduleFallbackMarkdown()
       return
     }
@@ -7130,11 +7311,12 @@
       const { markdown, fallback } = readSettledReply(latest, text)
       if (focusReviewToken) {
         const command = state.enabled ? extractCommand(readCommandText(latest).text) : null
+        const reviewText = normalizeReviewReply(latest, markdown)
         replyScanSnapshot = snapshotReplyScan(latest, nodes)
         state.lastCommandMessageId = messageId
         setReplyWaiting(0, 'review-reply', messageId)
         state.taskActive = false
-        report({ event: 'focus-review-reply', messageId, text: markdown.slice(0, 250000), reviewToken: focusReviewToken,
+        report({ event: 'focus-review-reply', messageId, text: reviewText.slice(0, 250000), reviewToken: focusReviewToken,
           taskPromptGeneration: completion.generation, pagePath: completion.path, computerPageEpoch,
           ...(command ? { ...command, live: true } : {}) })
         return
@@ -7222,6 +7404,7 @@
     // Also before the role check's consequences: a refused turn's error line is not an answer.
     if ((!PAGE.replyError || replyErrorWait !== state.awaitingReplySince) && !focusReviewToken && retryFailedReply(node)) return
     if (!focusReviewToken && continueStoppedReply(node)) return
+    if (!focusReviewToken && retryServerUnavailable(node)) return
 
     /*
      * Only assistant turns count, and this is checked FIRST.
@@ -7293,7 +7476,10 @@
       noteScan(messageId, 'still-generating')
       return
     }
-    if (text.trim()) emptyTextRetry = null
+    if (text.trim()) {
+      emptyTextRetry = null
+      resetServerUnavailableRetry()
+    }
     if (focusReviewToken && state.awaitingReplySince !== 0) {
       settleAssistantReply(messageId, text)
       return
@@ -7308,6 +7494,7 @@
     if (checkComputerRequest(node, messageId)) return
     if (checkMailNotification(messageId, text, node)) return
     if (checkProjectNotesRead(node, messageId, text)) return
+    if (checkProjectRulesRequest(node, messageId, text)) return
     if (checkToolPromptRead(messageId, text)) return
     if (looksLikeScheduledReply(text)) {
       if (state.awaitingReplySince === 0 || !state.enabled) { state.lastCommandMessageId = messageId; return }
@@ -10679,7 +10866,7 @@
         return rendered.get(node)
       }
       // Unreadable DSML is a failed tool call (edit-and-resend replaces it), not an answer to show.
-      const protocolReply = (raw, node) => looksLikeCommandReply(raw) || looksLikeQuestionReply(raw) || looksLikeReviewReply(raw) || extractCommand(raw) || dsmlInProse(raw, node) ||
+      const protocolReply = (raw, node) => looksLikeCommandReply(raw) || looksLikeQuestionReply(raw) || looksLikeReviewReply(raw) || looksLikeStandaloneProjectRulesReply(raw) || extractCommand(raw) || dsmlInProse(raw, node) ||
         (state.enabled && state.awaitingReplySince !== 0 &&
           (raw.trim().startsWith('{') || raw.trim().startsWith(String.fromCharCode(96).repeat(3) + 'json')))
       const smartReplies = rules.smartUi ? queryAllAssistant().filter(node => isVisibleElement(node) &&

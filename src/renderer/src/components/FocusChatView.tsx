@@ -81,6 +81,7 @@ interface Props {
   needsAnswer: boolean
   taskRunning: boolean
   taskPaused: boolean
+  projectRulesHasProject: boolean
   projectRulesLinked: boolean
   projectRulesDirectory?: string
   projectRulesDraftDirty: boolean
@@ -928,10 +929,11 @@ function FocusChatView(props: Props): JSX.Element {
   // Computer use waits for its Windows helper; the composer keeps the draft meanwhile.
   const skillModeUnavailable = state?.promptInjection?.phase === 'disabled' ? '请先启用终端模式和提示词注入，再使用按需技能。' : ''
   const reviewSelected = selectedSkills.includes('git_review') || reviewComposerInput(draft) !== null
-  const migrationBlock = !state?.projectRulesSupported || !props.reviewLocal ? '此技能需要本机项目。' :
-    !props.projectRulesDirectory ? '请先在工作区项目设置中选择本机目录。' :
+  const projectRulesCanReadFiles = props.reviewLocal && !!props.projectRulesDirectory
+  const migrationBlock = !state?.projectRulesSupported ? '当前环境暂不支持整理项目约束。' :
+    !props.projectRulesHasProject ? '请先将当前工作区归入项目，再整理项目约束。' :
     props.projectRulesDraftDirty ? '请先保存或撤销补充说明中正在编辑的内容。' :
-    draftFiles.length ? '请在正文中指定项目内文件的相对路径。' : skillModeUnavailable
+    draftFiles.length ? '此技能暂不支持同时附带附件，请在正文中指定要整理的内容或项目内路径。' : skillModeUnavailable
   const selectedUnavailable = migrating ? migrationBlock : reviewSelected ? !props.reviewLocal ? 'Git 审查需要本机终端。' :
     draftFiles.length ? 'Git 审查请只发送提交修订号。' : '' :
     selectedSkills.length ? skillModeUnavailable || selectedSkills.map(id => focusSkillUnavailable(id, toolState)).find(Boolean) || '' : ''
@@ -1896,7 +1898,10 @@ function FocusChatView(props: Props): JSX.Element {
             <button type="button" disabled={sending} aria-label={'移除' + FOCUS_SKILLS.find(skill => skill.id === id)!.name} onClick={() => changeSkills(selectedSkills.filter(skill => skill !== id))}>
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18" /></svg>
             </button>
-          </span>)}<small>{migrating ? (props.projectRulesLinked ? '保存到项目说明并同步到已关联账号' : '发送后保存到项目补充说明') : '随本次任务按需加载'}</small>
+          </span>)}<small>{migrating
+            ? (props.projectRulesLinked ? '整理后保存到项目说明并同步到已关联账号' : '整理后保存到项目补充说明') +
+              (projectRulesCanReadFiles ? '' : '（仅整理对话与现有说明）')
+            : '随本次任务按需加载'}</small>
         </div> : null}
         {draftFiles.length ? <div className="focus-composer__files" aria-label="待发送附件">{draftFiles.map(item =>
           <div className="focus-draft-file" key={item.id}>
@@ -1905,7 +1910,9 @@ function FocusChatView(props: Props): JSX.Element {
             <button type="button" disabled={sending} aria-label={'移除附件 ' + item.file.name} onClick={() => removeFile(item.id)}>×</button>
           </div>)}</div> : null}
         <textarea ref={composerInput} value={draft} disabled={!!editingId || compaction.blocked} maxLength={20000} rows={2} aria-label="消息"
-          placeholder={migrating ? '可直接发送，或指定要迁移的约束、文件…' : reviewSelected ? '输入一个或多个 Git 提交 SHA…' :
+          placeholder={migrating
+            ? (projectRulesCanReadFiles ? '可直接发送，或指定要整理的约束、对话内容、文件或整理要求…' : '可直接发送，或指定要整理的约束、对话内容或整理要求…')
+            : reviewSelected ? '输入一个或多个 Git 提交 SHA…' :
             queueTrayVisible ? '继续输入，新消息会排在队列后按顺序发送… 输入 // 选择技能' :
             (owner.platformId === 'gemini' && owner.conversationId ? '接着提问…' :
               geminiMode === 'chat' ? '给 Gemini 发消息…' : geminiMode === 'task' ? '描述任务…' : '描述你想完成的任务…') + ' 输入 // 选择技能'}
