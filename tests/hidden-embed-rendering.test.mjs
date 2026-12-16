@@ -23,7 +23,7 @@ function fixture() {
   const calls = [], state = { nativeVisible: true, painting: true, viewport: null, throttled: false }
   const raw = { path: '/a/chat/s/chat-a', ready: true, nativeDraft: false, waiting: true, generating: 'idle', reply: null }
   const contents = { isDestroyed: () => destroyed, isCrashed: () => false, getURL: () => url, executeJavaScript: async script => {
-    assert.equal(script, 'window.__cmdTerminalInterceptor?.focusSnapshot() ?? null')
+    assert.equal(script, 'window.__cmdTerminalInterceptor?.focusSnapshot(null,false,null) ?? null')
     return raw
   }, getBackgroundThrottling: () => state.throttled, isLoadingMainFrame: () => false,
   setBackgroundThrottling(value) { calls.push(['throttle', value]); state.throttled = value; if (!value) state.painting = true } }
@@ -284,7 +284,7 @@ function lazyPlatformFixture(windowReady = true) {
   }
   const exports = {}
   new Script(compile('export class Runtime {' + runtimeMethod('ensureEmbed') + '\n' + runtimeMethod('loadEmbed') + '}')).runInNewContext({ exports,
-    ChatGptEmbed: LazyEmbed, computerUseSendBlock: () => null, buildTerminalPromptParts: () => ({ prefix: 'synthetic' }) })
+    ChatGptEmbed: LazyEmbed, blockPlatformWebNotifications() {}, computerUseSendBlock: () => null, buildTerminalPromptParts: () => ({ prefix: 'synthetic' }) })
   const bounds = { x: 261, y: 127, width: 1248, height: 785 }
   const runtime = Object.assign(new exports.Runtime(), { embeds: new Map([
     ['chatgpt', { platform: { id: 'chatgpt' }, embed: { retained: true } }],
