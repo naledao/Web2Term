@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/netip"
+	"slices"
 	"time"
 
 	"github.com/coder/websocket"
@@ -133,4 +134,15 @@ func (h *hub) desktopOnlineCount() int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return len(h.onlineDesktops)
+}
+
+func (h *hub) desktopOnlineSnapshot() (int, []string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	ids := make([]string, 0, len(h.onlineDesktops))
+	for id := range h.onlineDesktops {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	return len(ids), ids
 }

@@ -202,6 +202,16 @@ func initialize(ctx context.Context, db *sql.DB) error {
 	if _, err := tx.ExecContext(ctx, onlineMachineStatsSchema); err != nil {
 		return fmt.Errorf("cannot initialize online machine stats schema: %w", err)
 	}
+	var hasSnapshotDeviceIDs bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM pragma_table_info('online_machine_snapshot') WHERE name = 'device_ids')`).Scan(&hasSnapshotDeviceIDs); err != nil {
+		return fmt.Errorf("cannot inspect online machine stats schema: %w", err)
+	}
+	if !hasSnapshotDeviceIDs {
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE online_machine_snapshot ADD COLUMN device_ids TEXT NOT NULL DEFAULT '[]'`); err != nil {
+			return fmt.Errorf("cannot migrate online machine device_ids: %w", err)
+		}
+	}
 	// Live connections belong to this process; a restart invalidates previous status.
 	if _, err := tx.ExecContext(ctx, `UPDATE user_device SET online_status = 0,
 		last_disconnected_at = `+nowSQL+`, updated_at = `+nowSQL+` WHERE online_status = 1`); err != nil {

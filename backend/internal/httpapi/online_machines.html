@@ -23,6 +23,7 @@
       --warn-soft: rgba(217, 119, 6, 0.12);
       --danger: #dc2626;
       --danger-soft: rgba(220, 38, 38, 0.10);
+      --backdrop: rgba(15, 23, 42, 0.45);
       --shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 8px 24px rgba(15, 23, 42, 0.05);
       --radius: 12px;
     }
@@ -45,6 +46,7 @@
       --warn-soft: rgba(245, 158, 11, 0.16);
       --danger: #f87171;
       --danger-soft: rgba(248, 113, 113, 0.15);
+      --backdrop: rgba(2, 6, 23, 0.68);
       --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 10px 30px rgba(0, 0, 0, 0.25);
     }
 
@@ -94,6 +96,24 @@
     .btn-primary:hover:not(:disabled) {
       background: var(--accent-hover);
       border-color: var(--accent-hover);
+    }
+    .btn-sm {
+      padding: 3px 9px;
+      font-size: 12px;
+      border-radius: 6px;
+    }
+    .btn-link {
+      border: 0;
+      background: transparent;
+      color: var(--accent);
+      padding: 0;
+      font-size: 12px;
+      font-weight: 550;
+      text-align: left;
+    }
+    .btn-link:hover:not(:disabled) {
+      background: transparent;
+      text-decoration: underline;
     }
     .btn-danger-ghost {
       background: transparent;
@@ -151,14 +171,9 @@
       box-shadow: 0 0 0 4px var(--accent-soft);
     }
     .login-card h1 {
-      margin: 0 0 6px;
+      margin: 0 0 20px;
       font-size: 20px;
       font-weight: 650;
-    }
-    .login-sub {
-      margin: 0 0 20px;
-      color: var(--muted);
-      font-size: 13px;
     }
     .field {
       display: grid;
@@ -214,7 +229,7 @@
 
     /* Dashboard shell */
     .shell {
-      max-width: 1180px;
+      max-width: 1220px;
       margin: 0 auto;
       padding: 20px 18px 40px;
       display: grid;
@@ -299,11 +314,18 @@
       box-shadow: var(--shadow);
       display: grid;
       gap: 4px;
+      align-content: start;
     }
     .kpi-label {
       font-size: 12px;
       color: var(--muted);
       font-weight: 550;
+    }
+    .kpi-value-row {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
     }
     .kpi-value {
       font-size: 26px;
@@ -363,13 +385,21 @@
       box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
     }
 
-    .toolbar select, .toolbar input[type="datetime-local"] {
+    .toolbar select, .toolbar input[type="datetime-local"], .toolbar input[type="search"] {
       height: 32px;
       padding: 0 9px;
       border: 1px solid var(--border);
       border-radius: 8px;
       background: var(--surface-soft);
       font-size: 12px;
+    }
+    .search-box {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .search-box input {
+      width: 210px;
     }
     .custom-range {
       display: flex;
@@ -383,7 +413,7 @@
     /* Chart */
     .chart-head {
       display: flex;
-      align-items: baseline;
+      align-items: center;
       justify-content: space-between;
       gap: 12px;
       flex-wrap: wrap;
@@ -392,6 +422,12 @@
       margin: 0;
       font-size: 15px;
       font-weight: 650;
+    }
+    .chart-readout-wrap {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
     }
     .chart-readout {
       font-size: 12px;
@@ -456,6 +492,7 @@
       text-align: left;
       border-bottom: 1px solid var(--border);
       white-space: nowrap;
+      vertical-align: middle;
     }
     th {
       background: var(--surface-soft);
@@ -475,7 +512,7 @@
       gap: 10px;
     }
     .count-bar-track {
-      width: 72px;
+      width: 64px;
       height: 6px;
       border-radius: 999px;
       background: var(--surface-soft);
@@ -502,6 +539,26 @@
       background: var(--warn-soft);
       color: var(--warn);
     }
+    .devices-cell {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      max-width: 360px;
+    }
+    .device-chip {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      font-size: 11px;
+      color: var(--text);
+      max-width: 148px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      vertical-align: middle;
+    }
     .pager {
       display: flex;
       align-items: center;
@@ -517,12 +574,100 @@
       gap: 8px;
     }
 
+    /* Device IDs Modal */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 50;
+      background: var(--backdrop);
+      display: grid;
+      place-items: center;
+      padding: 16px;
+    }
+    .modal-card {
+      width: 100%;
+      max-width: 620px;
+      max-height: min(82vh, 680px);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      box-shadow: var(--shadow);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .modal-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--border);
+    }
+    .modal-head h3 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 650;
+    }
+    .modal-sub {
+      margin: 2px 0 0;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .modal-tools {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 12px 18px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-soft);
+      flex-wrap: wrap;
+    }
+    .modal-tools input {
+      flex: 1;
+      min-width: 180px;
+      height: 32px;
+      padding: 0 10px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--surface);
+      font-size: 12px;
+    }
+    .modal-body {
+      padding: 10px 18px 16px;
+      overflow-y: auto;
+      display: grid;
+      gap: 6px;
+    }
+    .device-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 7px 10px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--surface-soft);
+      font-size: 12px;
+    }
+    .device-row-id {
+      overflow-wrap: anywhere;
+      user-select: all;
+    }
+    .modal-empty {
+      padding: 28px 12px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 13px;
+    }
+
     @media (max-width: 900px) {
       .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
     @media (max-width: 560px) {
       .kpi-grid { grid-template-columns: 1fr; }
       .shell { padding: 12px 12px 28px; }
+      .search-box input { width: 150px; }
     }
   </style>
 </head>
@@ -534,7 +679,6 @@
         <button type="button" id="login-theme-btn" title="切换浅色/深色主题">切换主题</button>
       </div>
       <h1>管理员登录</h1>
-      <p class="login-sub">沿用当前后端管理员账号（<span class="mono">role = ADMIN</span>），通过邮箱验证码登录。</p>
       <form id="login-form" novalidate>
         <div class="field">
           <label for="login-email">管理员邮箱</label>
@@ -557,10 +701,10 @@
     <header class="topbar">
       <div class="topbar-left">
         <h1 class="topbar-title">在线机器数量统计</h1>
-        <span id="live-pill" class="live-pill">
+        <button type="button" id="live-pill" class="live-pill" title="点击查看当前在线设备 ID">
           <span class="live-dot"></span>
           <span id="live-pill-text">当前在线 — 台</span>
-        </span>
+        </button>
       </div>
       <div class="topbar-right">
         <span id="admin-email" class="account-chip" title=""></span>
@@ -572,7 +716,10 @@
     <section class="kpi-grid" aria-label="关键指标">
       <article class="kpi-card">
         <span class="kpi-label">当前在线机器（实时）</span>
-        <strong id="kpi-current" class="kpi-value">—</strong>
+        <div class="kpi-value-row">
+          <strong id="kpi-current" class="kpi-value">—</strong>
+          <button type="button" id="view-live-devices-btn" class="btn-link">查看设备 ID</button>
+        </div>
         <span id="kpi-current-sub" class="kpi-sub">桌面端 /ws/client-presence 连接</span>
       </article>
       <article class="kpi-card">
@@ -607,6 +754,10 @@
             <option value="auto">仅定时（30分钟）</option>
             <option value="manual">仅手动采集</option>
           </select>
+          <div class="search-box">
+            <input type="search" id="device-query-input" class="mono" maxlength="36" placeholder="按设备 ID 片段筛选…" aria-label="按设备 ID 片段筛选" />
+            <button type="button" id="device-query-btn">筛选</button>
+          </div>
         </div>
         <div class="toolbar-group">
           <button type="button" id="refresh-btn">刷新</button>
@@ -627,7 +778,10 @@
 
       <div class="chart-head">
         <h2>在线机器数量变化趋势</h2>
-        <div id="chart-readout" class="chart-readout">等待数据加载…</div>
+        <div class="chart-readout-wrap">
+          <div id="chart-readout" class="chart-readout">等待数据加载…</div>
+          <button type="button" id="chart-devices-btn" class="btn-sm" hidden>查看该时刻设备 ID</button>
+        </div>
       </div>
       <div id="chart-container" class="chart-box">
         <div id="chart-empty" class="chart-empty" hidden></div>
@@ -647,6 +801,7 @@
               <th>ID</th>
               <th>统计时间（北京时间）</th>
               <th>在线机器数</th>
+              <th>在线设备 ID</th>
               <th>采集方式</th>
               <th>记录写入时间</th>
               <th>操作</th>
@@ -665,6 +820,23 @@
     </section>
   </main>
 
+  <div id="devices-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="devices-modal-title" hidden>
+    <div class="modal-card">
+      <div class="modal-head">
+        <div>
+          <h3 id="devices-modal-title">设备 ID 列表</h3>
+          <p id="devices-modal-sub" class="modal-sub"></p>
+        </div>
+        <button type="button" id="devices-modal-close">关闭</button>
+      </div>
+      <div class="modal-tools">
+        <input type="search" id="devices-modal-filter" class="mono" placeholder="在当前列表内筛选设备 ID…" aria-label="在当前列表内筛选设备 ID" />
+        <button type="button" id="devices-modal-copy-all" class="btn-primary">复制全部 ID</button>
+      </div>
+      <div id="devices-modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
   <script>
     (function () {
       const TOKEN_KEY = 'web2term_admin_token';
@@ -681,14 +853,19 @@
         email: '',
         range: '24h',
         source: 'all',
+        query: '',
         customFrom: null,
         customTo: null,
         page: 1,
-        data: null,
+        seriesData: null,
+        tableData: null,
         clockOffsetMs: 0,
         lastLoadedAt: 0,
         cooldownUntil: 0,
         activeIndex: null,
+        activePoint: null,
+        modalIds: [],
+        modalEmptyText: '暂无设备 ID',
       };
 
       const el = (id) => document.getElementById(id);
@@ -703,6 +880,7 @@
       const dashNotice = el('dash-notice');
       const livePill = el('live-pill');
       const livePillText = el('live-pill-text');
+      const viewLiveDevicesBtn = el('view-live-devices-btn');
       const adminEmailEl = el('admin-email');
       const kpiCurrent = el('kpi-current');
       const kpiCurrentSub = el('kpi-current-sub');
@@ -713,6 +891,8 @@
       const kpiNext = el('kpi-next');
       const kpiNextSub = el('kpi-next-sub');
       const sourceFilter = el('source-filter');
+      const deviceQueryInput = el('device-query-input');
+      const deviceQueryBtn = el('device-query-btn');
       const customRangeBar = el('custom-range-bar');
       const rangeFromInput = el('range-from');
       const rangeToInput = el('range-to');
@@ -724,11 +904,19 @@
       const chartEmpty = el('chart-empty');
       const trendSvg = el('trend-svg');
       const chartReadout = el('chart-readout');
+      const chartDevicesBtn = el('chart-devices-btn');
       const tableMeta = el('table-meta');
       const recordsTbody = el('records-tbody');
       const pagerInfo = el('pager-info');
       const prevPageBtn = el('prev-page-btn');
       const nextPageBtn = el('next-page-btn');
+      const devicesModal = el('devices-modal');
+      const devicesModalTitle = el('devices-modal-title');
+      const devicesModalSub = el('devices-modal-sub');
+      const devicesModalClose = el('devices-modal-close');
+      const devicesModalFilter = el('devices-modal-filter');
+      const devicesModalCopyAll = el('devices-modal-copy-all');
+      const devicesModalBody = el('devices-modal-body');
 
       // Theme management
       function applyTheme(theme) {
@@ -744,7 +932,7 @@
         const next = current === 'dark' ? 'light' : 'dark';
         localStorage.setItem(THEME_KEY, next);
         applyTheme(next);
-        if (state.data) renderChart();
+        if (state.seriesData) renderChart();
       }
       applyTheme(initialTheme());
       el('login-theme-btn').addEventListener('click', toggleTheme);
@@ -805,7 +993,9 @@
       function clearAuth(message) {
         state.token = '';
         state.email = '';
-        state.data = null;
+        state.seriesData = null;
+        state.tableData = null;
+        closeDevicesModal();
         localStorage.removeItem(TOKEN_KEY);
         showView(false);
         if (message) {
@@ -826,6 +1016,119 @@
         }
         return { res, body };
       }
+
+      async function copyText(text, triggerBtn, originalLabel) {
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(text);
+          } else {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand('copy');
+            ta.remove();
+          }
+          if (triggerBtn) {
+            triggerBtn.textContent = '已复制';
+            setTimeout(() => { triggerBtn.textContent = originalLabel; }, 1400);
+          }
+        } catch (_) {
+          showNotice(dashNotice, 'error', '复制失败，请手动选中复制。');
+        }
+      }
+
+      // Modal for device IDs
+      function renderDevicesModalList() {
+        const keyword = devicesModalFilter.value.trim().toLowerCase();
+        const filtered = keyword ? state.modalIds.filter((id) => id.toLowerCase().includes(keyword)) : state.modalIds;
+        devicesModalCopyAll.disabled = filtered.length === 0;
+        devicesModalBody.replaceChildren();
+        if (filtered.length === 0) {
+          const empty = document.createElement('div');
+          empty.className = 'modal-empty';
+          empty.textContent = state.modalIds.length === 0 ? state.modalEmptyText : '没有匹配的设备 ID';
+          devicesModalBody.appendChild(empty);
+          return;
+        }
+        filtered.forEach((id) => {
+          const row = document.createElement('div');
+          row.className = 'device-row';
+          const idSpan = document.createElement('span');
+          idSpan.className = 'device-row-id mono';
+          idSpan.textContent = id;
+          const copyBtn = document.createElement('button');
+          copyBtn.type = 'button';
+          copyBtn.className = 'btn-sm';
+          copyBtn.textContent = '复制';
+          copyBtn.addEventListener('click', () => void copyText(id, copyBtn, '复制'));
+          row.append(idSpan, copyBtn);
+          devicesModalBody.appendChild(row);
+        });
+      }
+
+      function openDevicesModal(title, subtitle, ids, emptyText) {
+        state.modalIds = Array.isArray(ids) ? ids.slice() : [];
+        state.modalEmptyText = emptyText || '暂无设备 ID';
+        devicesModalTitle.textContent = title;
+        devicesModalSub.textContent = subtitle;
+        devicesModalFilter.value = '';
+        devicesModalCopyAll.textContent = '复制全部 ID';
+        renderDevicesModalList();
+        devicesModal.hidden = false;
+        devicesModalFilter.focus();
+      }
+
+      function closeDevicesModal() {
+        devicesModal.hidden = true;
+      }
+
+      devicesModalClose.addEventListener('click', closeDevicesModal);
+      devicesModal.addEventListener('click', (e) => {
+        if (e.target === devicesModal) closeDevicesModal();
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && !devicesModal.hidden) closeDevicesModal();
+      });
+      devicesModalFilter.addEventListener('input', renderDevicesModalList);
+      devicesModalCopyAll.addEventListener('click', () => {
+        const keyword = devicesModalFilter.value.trim().toLowerCase();
+        const filtered = keyword ? state.modalIds.filter((id) => id.toLowerCase().includes(keyword)) : state.modalIds;
+        if (filtered.length > 0) {
+          void copyText(filtered.join('\n'), devicesModalCopyAll, '复制全部 ID');
+        }
+      });
+
+      function openSnapshotModal(row) {
+        const ids = Array.isArray(row.deviceIds) ? row.deviceIds : [];
+        const srcText = row.source === 'manual' ? '手动采集' : '定时采集';
+        const emptyText = row.onlineCount > 0
+          ? '该快照保存于设备 ID 采集上线之前，未包含设备 ID 明细。'
+          : '该时刻在线设备数为 0。';
+        openDevicesModal(
+          `快照 #${row.id} 在线设备 ID`,
+          `${fmtDateTime(row.sampledAt)} · ${row.onlineCount.toLocaleString('zh-CN')} 台 · ${srcText}`,
+          ids,
+          emptyText
+        );
+      }
+
+      function openLiveDevicesModal() {
+        const d = state.seriesData || state.tableData;
+        if (!d) return;
+        const ids = Array.isArray(d.currentDeviceIds) ? d.currentDeviceIds : [];
+        openDevicesModal(
+          '当前实时在线设备 ID',
+          `共 ${(d.currentOnline ?? ids.length).toLocaleString('zh-CN')} 台 · 桌面端 /ws/client-presence 实时连接`,
+          ids,
+          '当前没有在线桌面设备'
+        );
+      }
+
+      livePill.addEventListener('click', openLiveDevicesModal);
+      viewLiveDevicesBtn.addEventListener('click', openLiveDevicesModal);
 
       // Login logic
       function updateSendCodeCooldown() {
@@ -921,7 +1224,7 @@
         clearAuth('');
       });
 
-      // Dashboard range helpers
+      // Dashboard range & query helpers
       function resolveTimeRange() {
         const now = Date.now() + state.clockOffsetMs;
         if (state.range === '24h') return { from: Math.max(0, Math.floor(now - DAY_MS)), to: null };
@@ -931,6 +1234,36 @@
         return { from: null, to: null };
       }
 
+      function buildQueryParams(limit, offset, includeDeviceIDs) {
+        const params = new URLSearchParams();
+        params.set('limit', String(limit));
+        params.set('offset', String(offset));
+        params.set('includeDeviceIds', includeDeviceIDs ? '1' : '0');
+        if (state.source !== 'all') params.set('source', state.source);
+        if (state.query) params.set('q', state.query);
+        const { from, to } = resolveTimeRange();
+        if (from !== null) params.set('from', String(from));
+        if (to !== null) params.set('to', String(to));
+        return params;
+      }
+
+      async function loadTablePage(silent) {
+        if (!state.token) return;
+        const offset = (state.page - 1) * PAGE_SIZE;
+        const params = buildQueryParams(PAGE_SIZE, offset, true);
+        const { res, body } = await apiFetch(`/api/v1/admin/online-machines?${params.toString()}`);
+        if (res.status === 401 || res.status === 403) {
+          clearAuth((body && body.message) || '登录凭据已失效或权限不足，请重新登录。');
+          return;
+        }
+        if (!res.ok || !body) {
+          if (!silent) showNotice(dashNotice, 'error', (body && body.message) || `读取列表失败（HTTP ${res.status}）`);
+          return;
+        }
+        state.tableData = body;
+        renderTable();
+      }
+
       async function loadData(silent) {
         if (!state.token) return;
         if (!silent) {
@@ -938,28 +1271,32 @@
           refreshBtn.textContent = '加载中…';
         }
         try {
-          const params = new URLSearchParams();
-          params.set('limit', '5000');
-          params.set('offset', '0');
-          if (state.source !== 'all') params.set('source', state.source);
-          const { from, to } = resolveTimeRange();
-          if (from !== null) params.set('from', String(from));
-          if (to !== null) params.set('to', String(to));
-
-          const { res, body } = await apiFetch(`/api/v1/admin/online-machines?${params.toString()}`);
-          if (res.status === 401 || res.status === 403) {
-            clearAuth((body && body.message) || '登录凭据已失效或权限不足，请重新登录。');
+          const seriesParams = buildQueryParams(5000, 0, false);
+          const tableParams = buildQueryParams(PAGE_SIZE, (state.page - 1) * PAGE_SIZE, true);
+          const [seriesRes, tableRes] = await Promise.all([
+            apiFetch(`/api/v1/admin/online-machines?${seriesParams.toString()}`),
+            apiFetch(`/api/v1/admin/online-machines?${tableParams.toString()}`),
+          ]);
+          for (const item of [seriesRes, tableRes]) {
+            if (item.res.status === 401 || item.res.status === 403) {
+              clearAuth((item.body && item.body.message) || '登录凭据已失效或权限不足，请重新登录。');
+              return;
+            }
+          }
+          if (!seriesRes.res.ok || !seriesRes.body) {
+            showNotice(dashNotice, 'error', (seriesRes.body && seriesRes.body.message) || `读取统计失败（HTTP ${seriesRes.res.status}）`);
             return;
           }
-          if (!res.ok || !body) {
-            showNotice(dashNotice, 'error', (body && body.message) || `读取统计失败（HTTP ${res.status}）`);
+          if (!tableRes.res.ok || !tableRes.body) {
+            showNotice(dashNotice, 'error', (tableRes.body && tableRes.body.message) || `读取列表失败（HTTP ${tableRes.res.status}）`);
             return;
           }
           showNotice(dashNotice, '', '');
-          state.data = body;
+          state.seriesData = seriesRes.body;
+          state.tableData = tableRes.body;
           state.lastLoadedAt = Date.now();
-          if (typeof body.serverNow === 'number') {
-            state.clockOffsetMs = body.serverNow - Date.now();
+          if (typeof seriesRes.body.serverNow === 'number') {
+            state.clockOffsetMs = seriesRes.body.serverNow - Date.now();
           }
           state.activeIndex = null;
           renderDashboard();
@@ -974,16 +1311,16 @@
       }
 
       function renderCountdown() {
-        if (!state.data || typeof state.data.nextSampleAt !== 'number') return;
+        if (!state.seriesData || typeof state.seriesData.nextSampleAt !== 'number') return;
         const now = Date.now() + state.clockOffsetMs;
-        const diffSec = Math.max(0, Math.ceil((state.data.nextSampleAt - now) / 1000));
+        const diffSec = Math.max(0, Math.ceil((state.seriesData.nextSampleAt - now) / 1000));
         const mm = String(Math.floor(diffSec / 60)).padStart(2, '0');
         const ss = String(diffSec % 60).padStart(2, '0');
         kpiNextSub.textContent = diffSec === 0 ? '即将自动统计 · 每 30 分钟一次' : `剩余 ${mm} 分 ${ss} 秒 · 每 30 分钟保存`;
       }
 
       function renderDashboard() {
-        const d = state.data;
+        const d = state.seriesData;
         if (!d) return;
 
         adminEmailEl.textContent = state.email || '管理员';
@@ -994,6 +1331,7 @@
         livePillText.textContent = `当前在线 ${current.toLocaleString('zh-CN')} 台`;
 
         kpiCurrent.textContent = current.toLocaleString('zh-CN');
+        viewLiveDevicesBtn.textContent = `查看设备 ID (${current.toLocaleString('zh-CN')})`;
         kpiCurrentSub.textContent = `更新于 ${fmtTime(state.lastLoadedAt)} · 每 30 秒自动刷新`;
 
         const s = d.summary || { count: 0, peak: 0, peakAt: null, min: 0, avg: 0 };
@@ -1029,7 +1367,7 @@
       }
 
       function renderChart() {
-        const d = state.data;
+        const d = state.seriesData;
         const itemsDesc = (d && Array.isArray(d.items)) ? d.items : [];
         const points = itemsDesc.slice().sort((a, b) => a.sampledAt - b.sampledAt);
 
@@ -1037,8 +1375,12 @@
         if (points.length === 0) {
           trendSvg.hidden = true;
           chartEmpty.hidden = false;
-          chartEmpty.textContent = '当前时间范围内暂无采样数据。系统会在每个整点与半点自动记录在线机器数，也可点击「立即采集快照」立即写入一条测试记录。';
+          chartEmpty.textContent = state.query
+            ? `没有包含设备 ID “${state.query}” 的快照记录。`
+            : '当前时间范围内暂无采样数据。系统会在每个整点与半点自动记录在线机器数与设备 ID，也可点击「立即采集快照」立即写入一条测试记录。';
           chartReadout.textContent = '暂无数据';
+          chartDevicesBtn.hidden = true;
+          state.activePoint = null;
           return;
         }
         trendSvg.hidden = false;
@@ -1078,7 +1420,6 @@
           return node;
         };
 
-        // Gradient definition
         const defs = svgEl('defs', {});
         const grad = svgEl('linearGradient', { id: 'areaGrad', x1: '0', y1: '0', x2: '0', y2: '1' });
         grad.appendChild(svgEl('stop', { offset: '0%', 'stop-color': colors.accent, 'stop-opacity': '0.26' }));
@@ -1086,7 +1427,6 @@
         defs.appendChild(grad);
         trendSvg.appendChild(defs);
 
-        // Y-axis grid & labels
         ticks.forEach((v) => {
           const y = yOf(v);
           trendSvg.appendChild(svgEl('line', {
@@ -1103,7 +1443,6 @@
           trendSvg.appendChild(label);
         });
 
-        // X-axis labels (up to 5 evenly spaced timestamps)
         const labelCount = Math.min(points.length, 5);
         const usedIndices = new Set();
         for (let i = 0; i < labelCount; i++) {
@@ -1120,7 +1459,6 @@
           trendSvg.appendChild(label);
         }
 
-        // Area + Line
         if (points.length > 1) {
           const coords = points.map((p, idx) => `${xOf(idx).toFixed(1)},${yOf(p.onlineCount).toFixed(1)}`);
           const baseline = (top + plotH).toFixed(1);
@@ -1136,7 +1474,6 @@
           }));
         }
 
-        // Crosshair line + active marker layer
         const crosshair = svgEl('line', {
           x1: 0, x2: 0, y1: top, y2: top + plotH,
           stroke: colors.muted, 'stroke-width': 1, 'stroke-dasharray': '3 3',
@@ -1144,7 +1481,6 @@
         });
         trendSvg.appendChild(crosshair);
 
-        // Dots (skip dense dots if huge dataset unless hovered, or draw subtle dots <= 120)
         if (points.length <= 160) {
           points.forEach((p, idx) => {
             trendSvg.appendChild(svgEl('circle', {
@@ -1168,6 +1504,7 @@
           const clamped = Math.max(0, Math.min(points.length - 1, idx));
           state.activeIndex = clamped;
           const p = points[clamped];
+          state.activePoint = p;
           const x = xOf(clamped);
           const y = yOf(p.onlineCount);
           crosshair.setAttribute('x1', x);
@@ -1186,11 +1523,11 @@
           const srcSpan = document.createElement('span');
           srcSpan.textContent = ` · ${p.source === 'manual' ? '手动采集' : '定时采集'}`;
           chartReadout.append(timeSpan, valStrong, srcSpan);
+          chartDevicesBtn.hidden = false;
         }
 
         setActive(state.activeIndex !== null ? state.activeIndex : points.length - 1);
 
-        // Pointer overlay
         const overlay = svgEl('rect', {
           x: left, y: top, width: plotW, height: plotH,
           fill: 'transparent',
@@ -1215,27 +1552,52 @@
         trendSvg.appendChild(overlay);
       }
 
+      chartDevicesBtn.addEventListener('click', async () => {
+        const pt = state.activePoint;
+        if (!pt) return;
+        const tableItems = (state.tableData && Array.isArray(state.tableData.items)) ? state.tableData.items : [];
+        const cached = tableItems.find((item) => item.id === pt.id);
+        if (cached && Array.isArray(cached.deviceIds)) {
+          openSnapshotModal(cached);
+          return;
+        }
+        chartDevicesBtn.disabled = true;
+        chartDevicesBtn.textContent = '读取中…';
+        try {
+          const { res, body } = await apiFetch(`/api/v1/admin/online-machines/${pt.id}`);
+          if (res.status === 401 || res.status === 403) {
+            clearAuth((body && body.message) || '凭据失效，请重新登录。');
+            return;
+          }
+          if (!res.ok || !body) {
+            showNotice(dashNotice, 'error', (body && body.message) || `读取快照详情失败（HTTP ${res.status}）`);
+            return;
+          }
+          openSnapshotModal(body);
+        } catch (_) {
+          showNotice(dashNotice, 'error', '读取快照设备 ID 失败，请检查网络连接。');
+        } finally {
+          chartDevicesBtn.disabled = false;
+          chartDevicesBtn.textContent = '查看该时刻设备 ID';
+        }
+      });
+
       function renderTable() {
-        const d = state.data;
+        const d = state.tableData;
         const items = (d && Array.isArray(d.items)) ? d.items : [];
         const total = d ? d.total : 0;
-        const totalPages = Math.max(1, Math.ceil(items.length / PAGE_SIZE));
+        const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
         if (state.page > totalPages) state.page = totalPages;
         if (state.page < 1) state.page = 1;
 
-        const startIdx = (state.page - 1) * PAGE_SIZE;
-        const slice = items.slice(startIdx, startIdx + PAGE_SIZE);
         const peak = Math.max(1, (d && d.summary && d.summary.peak) || 1);
-
-        tableMeta.textContent = total > items.length
-          ? `共 ${total.toLocaleString('zh-CN')} 条，当前展示最新 ${items.length.toLocaleString('zh-CN')} 条`
-          : `共 ${total.toLocaleString('zh-CN')} 条记录`;
+        tableMeta.textContent = `共 ${total.toLocaleString('zh-CN')} 条记录`;
 
         recordsTbody.replaceChildren();
-        if (slice.length === 0) {
+        if (items.length === 0) {
           const tr = document.createElement('tr');
           const td = document.createElement('td');
-          td.colSpan = 6;
+          td.colSpan = 7;
           td.style.textAlign = 'center';
           td.style.color = 'var(--muted)';
           td.style.padding = '24px 12px';
@@ -1243,7 +1605,7 @@
           tr.appendChild(td);
           recordsTbody.appendChild(tr);
         } else {
-          slice.forEach((row) => {
+          items.forEach((row) => {
             const tr = document.createElement('tr');
 
             const idTd = document.createElement('td');
@@ -1269,6 +1631,38 @@
             countWrap.append(num, track);
             countTd.appendChild(countWrap);
 
+            const devTd = document.createElement('td');
+            const devIds = Array.isArray(row.deviceIds) ? row.deviceIds : [];
+            if (devIds.length > 0) {
+              const wrap = document.createElement('div');
+              wrap.className = 'devices-cell';
+              devIds.slice(0, 2).forEach((did) => {
+                const chip = document.createElement('span');
+                chip.className = 'device-chip mono';
+                chip.title = did;
+                chip.textContent = did;
+                wrap.appendChild(chip);
+              });
+              const viewBtn = document.createElement('button');
+              viewBtn.type = 'button';
+              viewBtn.className = 'btn-sm';
+              viewBtn.textContent = devIds.length > 2 ? `查看全部 (${devIds.length})` : '详情';
+              viewBtn.addEventListener('click', () => openSnapshotModal(row));
+              wrap.appendChild(viewBtn);
+              devTd.appendChild(wrap);
+            } else if (row.onlineCount > 0) {
+              const legacy = document.createElement('span');
+              legacy.style.color = 'var(--muted)';
+              legacy.style.fontSize = '12px';
+              legacy.textContent = '未记录（升级前数据）';
+              devTd.appendChild(legacy);
+            } else {
+              const zero = document.createElement('span');
+              zero.style.color = 'var(--muted)';
+              zero.textContent = '—';
+              devTd.appendChild(zero);
+            }
+
             const srcTd = document.createElement('td');
             const tag = document.createElement('span');
             tag.className = row.source === 'manual' ? 'source-tag is-manual' : 'source-tag is-auto';
@@ -1288,7 +1682,7 @@
             delBtn.addEventListener('click', () => void deleteRow(row));
             actTd.appendChild(delBtn);
 
-            tr.append(idTd, timeTd, countTd, srcTd, createdTd, actTd);
+            tr.append(idTd, timeTd, countTd, devTd, srcTd, createdTd, actTd);
             recordsTbody.appendChild(tr);
           });
         }
@@ -1318,6 +1712,32 @@
           showNotice(dashNotice, 'error', '删除失败，请检查网络连接。');
         }
       }
+
+      function applyDeviceQuery() {
+        const raw = deviceQueryInput.value.trim();
+        if (raw && !/^[0-9a-fA-F-]{1,36}$/.test(raw)) {
+          showNotice(dashNotice, 'error', '设备 ID 只能包含十六进制字符和连字符（最多 36 位）。');
+          return;
+        }
+        state.query = raw;
+        state.page = 1;
+        void loadData(false);
+      }
+
+      deviceQueryBtn.addEventListener('click', applyDeviceQuery);
+      deviceQueryInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          applyDeviceQuery();
+        }
+      });
+      deviceQueryInput.addEventListener('search', () => {
+        if (deviceQueryInput.value.trim() === '' && state.query !== '') {
+          state.query = '';
+          state.page = 1;
+          void loadData(false);
+        }
+      });
 
       // Toolbar actions
       document.querySelectorAll('.segmented button[data-range]').forEach((btn) => {
@@ -1376,6 +1796,7 @@
             showNotice(dashNotice, 'error', (body && body.message) || `采集失败（HTTP ${res.status}）`);
             return;
           }
+          state.page = 1;
           await loadData(true);
           showNotice(dashNotice, 'ok', `已保存快照：${fmtDateTime(body.sampledAt)} · ${body.onlineCount} 台在线。`);
         } catch (_) {
@@ -1386,44 +1807,69 @@
         }
       });
 
-      exportBtn.addEventListener('click', () => {
-        const items = (state.data && Array.isArray(state.data.items)) ? state.data.items : [];
-        if (items.length === 0) {
-          showNotice(dashNotice, 'info', '当前筛选结果为空，无需导出。');
-          return;
+      exportBtn.addEventListener('click', async () => {
+        exportBtn.disabled = true;
+        exportBtn.textContent = '导出中…';
+        try {
+          const params = buildQueryParams(5000, 0, true);
+          const { res, body } = await apiFetch(`/api/v1/admin/online-machines?${params.toString()}`);
+          if (res.status === 401 || res.status === 403) {
+            clearAuth((body && body.message) || '凭据失效，请重新登录。');
+            return;
+          }
+          if (!res.ok || !body) {
+            showNotice(dashNotice, 'error', (body && body.message) || `导出失败（HTTP ${res.status}）`);
+            return;
+          }
+          const items = Array.isArray(body.items) ? body.items : [];
+          if (items.length === 0) {
+            showNotice(dashNotice, 'info', '当前筛选结果为空，无需导出。');
+            return;
+          }
+          const rows = [['ID', '统计时间(北京时间)', '在线机器数', '在线设备ID', '采集方式', '写入时间(北京时间)']];
+          items.forEach((item) => {
+            const ids = Array.isArray(item.deviceIds) ? item.deviceIds.join('; ') : '';
+            rows.push([
+              String(item.id),
+              fmtDateTime(item.sampledAt),
+              String(item.onlineCount),
+              ids,
+              item.source === 'manual' ? '手动采集' : '定时采集',
+              fmtDateTime(item.createdAt),
+            ]);
+          });
+          const csv = '\uFEFF' + rows.map((r) => r.map((v) => `"${v.replace(/"/g, '""')}"`).join(',')).join('\r\n');
+          const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          const stamp = fmtDateTime(Date.now() + state.clockOffsetMs).replace(/[-: ]/g, '').slice(0, 14);
+          a.href = url;
+          a.download = `web2term-online-machines-${stamp}.csv`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          URL.revokeObjectURL(url);
+        } catch (_) {
+          showNotice(dashNotice, 'error', '导出失败，请检查网络连接。');
+        } finally {
+          exportBtn.disabled = false;
+          exportBtn.textContent = '导出 CSV';
         }
-        const rows = [['ID', '统计时间(北京时间)', '在线机器数', '采集方式', '写入时间(北京时间)']];
-        items.forEach((item) => {
-          rows.push([
-            String(item.id),
-            fmtDateTime(item.sampledAt),
-            String(item.onlineCount),
-            item.source === 'manual' ? '手动采集' : '定时采集',
-            fmtDateTime(item.createdAt),
-          ]);
-        });
-        const csv = '\uFEFF' + rows.map((r) => r.map((v) => `"${v.replace(/"/g, '""')}"`).join(',')).join('\r\n');
-        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        const stamp = fmtDateTime(Date.now() + state.clockOffsetMs).replace(/[-: ]/g, '').slice(0, 14);
-        a.href = url;
-        a.download = `web2term-online-machines-${stamp}.csv`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        URL.revokeObjectURL(url);
       });
 
       prevPageBtn.addEventListener('click', () => {
         if (state.page > 1) {
           state.page--;
-          renderTable();
+          void loadTablePage(false);
         }
       });
       nextPageBtn.addEventListener('click', () => {
-        state.page++;
-        renderTable();
+        const total = state.tableData ? state.tableData.total : 0;
+        const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+        if (state.page < totalPages) {
+          state.page++;
+          void loadTablePage(false);
+        }
       });
 
       // Boot & timers
@@ -1449,11 +1895,11 @@
 
       if (window.ResizeObserver) {
         new ResizeObserver(() => {
-          if (state.data && !dashboardView.hidden) renderChart();
+          if (state.seriesData && !dashboardView.hidden) renderChart();
         }).observe(chartContainer);
       } else {
         window.addEventListener('resize', () => {
-          if (state.data && !dashboardView.hidden) renderChart();
+          if (state.seriesData && !dashboardView.hidden) renderChart();
         });
       }
 

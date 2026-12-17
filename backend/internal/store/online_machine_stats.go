@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"slices"
 	"strings"
 )
 
@@ -15,17 +16,19 @@ const (
 )
 
 type OnlineMachineSnapshot struct {
-	ID          int64  `json:"id"`
-	SampledAt   int64  `json:"sampledAt"`
-	OnlineCount int    `json:"onlineCount"`
-	Source      string `json:"source"`
-	CreatedAt   int64  `json:"createdAt"`
+	ID          int64    `json:"id"`
+	SampledAt   int64    `json:"sampledAt"`
+	OnlineCount int      `json:"onlineCount"`
+	DeviceIDs   []string `json:"deviceIds"`
+	Source      string   `json:"source"`
+	CreatedAt   int64    `json:"createdAt"`
 }
 
 type OnlineMachineSnapshotFilter struct {
 	From   *int64
 	To     *int64
 	Source string
+	Query  string
 }
 
 type OnlineMachineSnapshotSummary struct {
@@ -36,9 +39,58 @@ type OnlineMachineSnapshotSummary struct {
 	Avg    float64 `json:"avg"`
 }
 
-func scanOnlineMachineSnapshot(row scanner) (OnlineMachineSnapshot, error) {
+func normalizeSnapshotDeviceIDs(ids []string) []string {
+	if len(ids) == 0 {
+		return []string{}
+	}
+	seen := make(map[string]struct{}, len(ids))
+	out := make([]string, 0, len(ids))
+	for _, raw := range ids {
+		id := strings.ToLower(strings.TrimSpace(raw))
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func marshalSnapshotDeviceIDs(ids []string) (string, error) {
+	raw, err := json.Marshal(normalizeSnapshotDeviceIDs(ids))
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+func unmarshalSnapshotDeviceIDs(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return []string{}
+	}
+	var ids []string
+	if err := json.Unmarshal([]byte(raw), &ids); err != nil || ids == nil {
+		return []string{}
+	}
+	return ids
+}
+
+func scanOnlineMachineSnapshot(row scanner, withDeviceIDs bool) (OnlineMachineSnapshot, error) {
 	var item OnlineMachineSnapshot
-	err := row.Scan(&item.ID, &item.SampledAt, &item.OnlineCount, &item.Source, &item.CreatedAt)
+	var err error
+	if withDeviceIDs {
+		var rawIDs string
+		err = row.Scan(&item.ID, &item.SampledAt, &item.OnlineCount, &rawIDs, &item.Source, &item.CreatedAt)
+		if err == nil {
+			item.DeviceIDs = unmarshalSnapshotDeviceIDs(rawIDs)
+		}
+	} else {
+		err = row.Scan(&item.ID, &item.SampledAt, &item.OnlineCount, &item.Source, &item.CreatedAt)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return item, ErrNotFound
 	}
@@ -47,12 +99,16 @@ func scanOnlineMachineSnapshot(row scanner) (OnlineMachineSnapshot, error) {
 
 // RecordOnlineMachineSnapshot persists a scheduled 30-minute snapshot idempotently
 // for the given sampledAt boundary. If a row already exists at sampledAt, it is kept.
-func (s *Store) RecordOnlineMachineSnapshot(ctx context.Context, sampledAt int64, onlineCount int, source string, createdAt int64) (OnlineMachineSnapshot, error) {
+func (s *Store) RecordOnlineMachineSnapshot(ctx context.Context, sampledAt int64, onlineCount int, deviceIDs []string, source string, createdAt int64) (OnlineMachineSnapshot, error) {
 	if onlineCount < 0 {
 		onlineCount = 0
 	}
 	if source != OnlineMachineSnapshotManual {
 		source = OnlineMachineSnapshotAuto
+	}
+	encodedIDs, err := marshalSnapshotDeviceIDs(deviceIDs)
+	if err != nil {
+		return OnlineMachineSnapshot{}, err
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -60,12 +116,12 @@ func (s *Store) RecordOnlineMachineSnapshot(ctx context.Context, sampledAt int64
 	}
 	defer tx.Rollback()
 
-	if _, err := tx.ExecContext(ctx, `INSERT INTO online_machine_snapshot (sampled_at, online_count, source, created_at)
-		VALUES (?, ?, ?, ?) ON CONFLICT(sampled_at) DO NOTHING`, sampledAt, onlineCount, source, createdAt); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO online_machine_snapshot (sampled_at, online_count, device_ids, source, created_at)
+		VALUES (?, ?, ?, ?, ?) ON CONFLICT(sampled_at) DO NOTHING`, sampledAt, onlineCount, encodedIDs, source, createdAt); err != nil {
 		return OnlineMachineSnapshot{}, err
 	}
 	item, err := scanOnlineMachineSnapshot(tx.QueryRowContext(ctx,
-		`SELECT id, sampled_at, online_count, source, created_at FROM online_machine_snapshot WHERE sampled_at = ?`, sampledAt))
+		`SELECT id, sampled_at, online_count, device_ids, source, created_at FROM online_machine_snapshot WHERE sampled_at = ?`, sampledAt), true)
 	if err != nil {
 		return OnlineMachineSnapshot{}, err
 	}
@@ -77,9 +133,13 @@ func (s *Store) RecordOnlineMachineSnapshot(ctx context.Context, sampledAt int64
 
 // RecordManualOnlineMachineSnapshot inserts a manually triggered snapshot without
 // overwriting an existing scheduled boundary, and logs the action in admin_audit_log.
-func (s *Store) RecordManualOnlineMachineSnapshot(ctx context.Context, actorID, sampledAt int64, onlineCount int) (OnlineMachineSnapshot, error) {
+func (s *Store) RecordManualOnlineMachineSnapshot(ctx context.Context, actorID, sampledAt int64, onlineCount int, deviceIDs []string) (OnlineMachineSnapshot, error) {
 	if onlineCount < 0 {
 		onlineCount = 0
+	}
+	encodedIDs, err := marshalSnapshotDeviceIDs(deviceIDs)
+	if err != nil {
+		return OnlineMachineSnapshot{}, err
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -91,9 +151,9 @@ func (s *Store) RecordManualOnlineMachineSnapshot(ctx context.Context, actorID, 
 	var inserted OnlineMachineSnapshot
 	saved := false
 	for range 100 {
-		res, err := tx.ExecContext(ctx, `INSERT INTO online_machine_snapshot (sampled_at, online_count, source, created_at)
-			VALUES (?, ?, ?, ?) ON CONFLICT(sampled_at) DO NOTHING`,
-			candidate, onlineCount, OnlineMachineSnapshotManual, sampledAt)
+		res, err := tx.ExecContext(ctx, `INSERT INTO online_machine_snapshot (sampled_at, online_count, device_ids, source, created_at)
+			VALUES (?, ?, ?, ?, ?) ON CONFLICT(sampled_at) DO NOTHING`,
+			candidate, onlineCount, encodedIDs, OnlineMachineSnapshotManual, sampledAt)
 		if err != nil {
 			return OnlineMachineSnapshot{}, err
 		}
@@ -103,7 +163,7 @@ func (s *Store) RecordManualOnlineMachineSnapshot(ctx context.Context, actorID, 
 		}
 		if affected == 1 {
 			inserted, err = scanOnlineMachineSnapshot(tx.QueryRowContext(ctx,
-				`SELECT id, sampled_at, online_count, source, created_at FROM online_machine_snapshot WHERE sampled_at = ?`, candidate))
+				`SELECT id, sampled_at, online_count, device_ids, source, created_at FROM online_machine_snapshot WHERE sampled_at = ?`, candidate), true)
 			if err != nil {
 				return OnlineMachineSnapshot{}, err
 			}
@@ -135,6 +195,11 @@ func (s *Store) RecordManualOnlineMachineSnapshot(ctx context.Context, actorID, 
 	return inserted, nil
 }
 
+func (s *Store) GetOnlineMachineSnapshot(ctx context.Context, id int64) (OnlineMachineSnapshot, error) {
+	return scanOnlineMachineSnapshot(s.db.QueryRowContext(ctx,
+		`SELECT id, sampled_at, online_count, device_ids, source, created_at FROM online_machine_snapshot WHERE id = ?`, id), true)
+}
+
 func buildOnlineMachineSnapshotWhere(filter OnlineMachineSnapshotFilter) (string, []any) {
 	var where []string
 	var args []any
@@ -150,6 +215,10 @@ func buildOnlineMachineSnapshotWhere(filter OnlineMachineSnapshotFilter) (string
 		where = append(where, "source = ?")
 		args = append(args, filter.Source)
 	}
+	if filter.Query != "" {
+		where = append(where, `device_ids LIKE ? ESCAPE '\'`)
+		args = append(args, likePattern(strings.ToLower(filter.Query)))
+	}
 	if len(where) == 0 {
 		return "", nil
 	}
@@ -158,7 +227,7 @@ func buildOnlineMachineSnapshotWhere(filter OnlineMachineSnapshotFilter) (string
 
 // ListOnlineMachineSnapshots returns snapshots newest first along with summary
 // statistics computed over the full filtered window.
-func (s *Store) ListOnlineMachineSnapshots(ctx context.Context, filter OnlineMachineSnapshotFilter, limit, offset int) ([]OnlineMachineSnapshot, int, OnlineMachineSnapshotSummary, error) {
+func (s *Store) ListOnlineMachineSnapshots(ctx context.Context, filter OnlineMachineSnapshotFilter, limit, offset int, includeDeviceIDs bool) ([]OnlineMachineSnapshot, int, OnlineMachineSnapshotSummary, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, 0, OnlineMachineSnapshotSummary{}, err
@@ -189,8 +258,12 @@ func (s *Store) ListOnlineMachineSnapshots(ctx context.Context, filter OnlineMac
 		summary.PeakAt = &peakAt
 	}
 
+	cols := "id, sampled_at, online_count, source, created_at"
+	if includeDeviceIDs {
+		cols = "id, sampled_at, online_count, device_ids, source, created_at"
+	}
 	rows, err := tx.QueryContext(ctx,
-		"SELECT id, sampled_at, online_count, source, created_at FROM online_machine_snapshot"+clause+" ORDER BY sampled_at DESC, id DESC LIMIT ? OFFSET ?",
+		"SELECT "+cols+" FROM online_machine_snapshot"+clause+" ORDER BY sampled_at DESC, id DESC LIMIT ? OFFSET ?",
 		append(args, limit, offset)...)
 	if err != nil {
 		return nil, 0, OnlineMachineSnapshotSummary{}, err
@@ -199,7 +272,7 @@ func (s *Store) ListOnlineMachineSnapshots(ctx context.Context, filter OnlineMac
 
 	items := make([]OnlineMachineSnapshot, 0, min(limit, summary.Count))
 	for rows.Next() {
-		item, err := scanOnlineMachineSnapshot(rows)
+		item, err := scanOnlineMachineSnapshot(rows, includeDeviceIDs)
 		if err != nil {
 			return nil, 0, OnlineMachineSnapshotSummary{}, err
 		}
@@ -222,7 +295,7 @@ func (s *Store) DeleteOnlineMachineSnapshot(ctx context.Context, actorID, id, no
 	defer tx.Rollback()
 
 	existing, err := scanOnlineMachineSnapshot(tx.QueryRowContext(ctx,
-		`SELECT id, sampled_at, online_count, source, created_at FROM online_machine_snapshot WHERE id = ?`, id))
+		`SELECT id, sampled_at, online_count, source, created_at FROM online_machine_snapshot WHERE id = ?`, id), false)
 	if err != nil {
 		return err
 	}

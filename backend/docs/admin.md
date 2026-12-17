@@ -74,12 +74,13 @@ UPDATE user_account SET role = 'ADMIN' WHERE email = 'admin@example.com';
 
 ## 定时统计在线机器数量与后端管理页
 
-后端通过 `CREATE TABLE IF NOT EXISTS` 创建 `online_machine_snapshot` 表（保持 `PRAGMA user_version = 8` 兼容回滚），并在后台按整点／半点（每 30 分钟：`00:00`、`00:30`、`01:00`……）自动统计当前通过 `/ws/client-presence` 连接到后端的桌面端去重设备数（`desktopOnlineCount`）并持久化保存。
+后端通过 `CREATE TABLE IF NOT EXISTS` 创建 `online_machine_snapshot` 表（并在缺少 `device_ids` 列时自动补充，保持 `PRAGMA user_version = 8` 兼容回滚），在后台按整点／半点（每 30 分钟：`00:00`、`00:30`、`01:00`……）自动统计当前通过 `/ws/client-presence` 连接到后端的桌面端去重设备数（`desktopOnlineCount`）与对应的有序设备 UUID 列表（`device_ids`）并持久化保存。
 
 | 方法 | 路径 | 权限 | 用途 |
 | --- | --- | --- | --- |
 | `GET` | `/admin`、`/admin/` | 重定向 | 重定向至 `/admin/online-machines` |
-| `GET` | `/admin/online-machines` | 页面公开、数据接口需 `ADMIN` | 后端内嵌的在线机器统计管理 HTML 页面；登录沿用当前管理员账号（邮箱 + 6 位验证码），校验 `user_account.role = 'ADMIN'` 的 JWT |
-| `GET` | `/api/v1/admin/online-machines?from=&to=&source=&limit=2000&offset=0` | `ADMIN` | 返回当前实时在线数（`currentOnline`）、下次统计时间（`nextSampleAt`）、区间汇总（`summary`）及采样明细（`items`）；`source` 支持 `all` / `auto` / `manual` |
-| `POST` | `/api/v1/admin/online-machines/snapshot` | `ADMIN` | 立即手动采集并保存一条快照（`source = 'manual'`），同时记录 `admin_audit_log`（`online_machine_snapshot.create`） |
+| `GET` | `/admin/online-machines` | 页面公开、数据接口需 `ADMIN` | 后端内嵌的在线机器统计管理 HTML 页面；登录沿用当前管理员账号（邮箱 + 6 位验证码），校验 `user_account.role = 'ADMIN'` 的 JWT；支持查看实时与快照设备 ID、按设备 ID 筛选和导出 CSV |
+| `GET` | `/api/v1/admin/online-machines?from=&to=&source=&q=&includeDeviceIds=1&limit=2000&offset=0` | `ADMIN` | 返回当前实时在线数（`currentOnline`）、实时在线设备 ID（`currentDeviceIds`）、下次统计时间（`nextSampleAt`）、区间汇总（`summary`）及采样明细（`items`）；`source` 支持 `all` / `auto` / `manual`，`q` 按设备 UUID 片段筛选，`includeDeviceIds=0` 可省略列表项中的 `deviceIds` |
+| `GET` | `/api/v1/admin/online-machines/{id}` | `ADMIN` | 读取单条快照完整详情（含 `deviceIds`） |
+| `POST` | `/api/v1/admin/online-machines/snapshot` | `ADMIN` | 立即手动采集并保存一条含实时设备 ID 的快照（`source = 'manual'`），同时记录 `admin_audit_log`（`online_machine_snapshot.create`） |
 | `DELETE` | `/api/v1/admin/online-machines/{id}` | `ADMIN` | 删除指定采样记录，并写入 `admin_audit_log`（`online_machine_snapshot.delete`） |

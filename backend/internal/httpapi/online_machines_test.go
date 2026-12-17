@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -120,6 +121,7 @@ func TestOnlineMachineStatsAuthPageAndCRUD(t *testing.T) {
 	// Auth checks on API endpoints.
 	for _, req := range []struct{ method, path string }{
 		{http.MethodGet, "/api/v1/admin/online-machines"},
+		{http.MethodGet, "/api/v1/admin/online-machines/1"},
 		{http.MethodPost, "/api/v1/admin/online-machines/snapshot"},
 		{http.MethodDelete, "/api/v1/admin/online-machines/1"},
 	} {
@@ -166,14 +168,17 @@ func TestOnlineMachineStatsAuthPageAndCRUD(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	wantIDs := []string{testDesktop, testDevice}
+	slices.Sort(wantIDs)
 
-	// Scheduled boundary sampling writes desktop count = 2.
+	// Scheduled boundary sampling writes desktop count = 2 and both sorted device IDs.
 	boundary := time.Date(2026, 12, 17, 2, 0, 0, 0, time.UTC)
 	autoSnap, err := api.onlineMachines.sampleBoundary(t.Context(), api.hub, boundary, fixedNow)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if autoSnap.OnlineCount != 2 || autoSnap.Source != store.OnlineMachineSnapshotAuto || autoSnap.SampledAt != boundary.UnixMilli() {
+	if autoSnap.OnlineCount != 2 || autoSnap.Source != store.OnlineMachineSnapshotAuto ||
+		autoSnap.SampledAt != boundary.UnixMilli() || !slices.Equal(autoSnap.DeviceIDs, wantIDs) {
 		t.Fatalf("unexpected auto snapshot: %+v", autoSnap)
 	}
 
@@ -184,31 +189,59 @@ func TestOnlineMachineStatsAuthPageAndCRUD(t *testing.T) {
 	}
 	var manualSnap store.OnlineMachineSnapshot
 	if err := json.Unmarshal(snapRes.Body.Bytes(), &manualSnap); err != nil ||
-		manualSnap.OnlineCount != 2 || manualSnap.Source != store.OnlineMachineSnapshotManual {
+		manualSnap.OnlineCount != 2 || manualSnap.Source != store.OnlineMachineSnapshotManual ||
+		!slices.Equal(manualSnap.DeviceIDs, wantIDs) {
 		t.Fatalf("unexpected manual response: %s (%v)", snapRes.Body.String(), err)
 	}
 
-	// List & summary check.
+	// Detail endpoint returns full snapshot with deviceIds.
+	detailRes := call(http.MethodGet, "/api/v1/admin/online-machines/"+strconv.FormatInt(manualSnap.ID, 10), "", adminToken)
+	var detailGot store.OnlineMachineSnapshot
+	if detailRes.Code != http.StatusOK || json.Unmarshal(detailRes.Body.Bytes(), &detailGot) != nil ||
+		detailGot.ID != manualSnap.ID || !slices.Equal(detailGot.DeviceIDs, wantIDs) {
+		t.Fatalf("detail failed: %d %s", detailRes.Code, detailRes.Body.String())
+	}
+
+	// List & summary check (with deviceIds + currentDeviceIds).
 	listRes := call(http.MethodGet, "/api/v1/admin/online-machines", "", adminToken)
 	if listRes.Code != http.StatusOK {
 		t.Fatalf("list failed: %d %s", listRes.Code, listRes.Body.String())
 	}
 	var payload struct {
-		CurrentOnline   int                              `json:"currentOnline"`
-		IntervalMinutes int                              `json:"intervalMinutes"`
-		NextSampleAt    int64                            `json:"nextSampleAt"`
-		ServerNow       int64                            `json:"serverNow"`
-		Summary         store.OnlineMachineSnapshotSummary `json:"summary"`
-		Items           []store.OnlineMachineSnapshot    `json:"items"`
-		Total           int                              `json:"total"`
+		CurrentOnline    int                              `json:"currentOnline"`
+		CurrentDeviceIDs []string                         `json:"currentDeviceIds"`
+		IntervalMinutes  int                              `json:"intervalMinutes"`
+		NextSampleAt     int64                            `json:"nextSampleAt"`
+		ServerNow        int64                            `json:"serverNow"`
+		Summary          store.OnlineMachineSnapshotSummary `json:"summary"`
+		Items            []store.OnlineMachineSnapshot    `json:"items"`
+		Total            int                              `json:"total"`
 	}
 	if err := json.Unmarshal(listRes.Body.Bytes(), &payload); err != nil {
 		t.Fatal(err)
 	}
 	wantNext := time.Date(2026, 12, 17, 2, 30, 0, 0, time.UTC).UnixMilli()
-	if payload.CurrentOnline != 2 || payload.IntervalMinutes != 30 || payload.NextSampleAt != wantNext ||
-		payload.Total != 2 || len(payload.Items) != 2 || payload.Summary.Peak != 2 {
+	if payload.CurrentOnline != 2 || !slices.Equal(payload.CurrentDeviceIDs, wantIDs) ||
+		payload.IntervalMinutes != 30 || payload.NextSampleAt != wantNext ||
+		payload.Total != 2 || len(payload.Items) != 2 || payload.Summary.Peak != 2 ||
+		!slices.Equal(payload.Items[0].DeviceIDs, wantIDs) {
 		t.Fatalf("unexpected list payload: %+v", payload)
+	}
+
+	// Compact list (includeDeviceIds=0) omits deviceIds on items.
+	compactRes := call(http.MethodGet, "/api/v1/admin/online-machines?includeDeviceIds=0", "", adminToken)
+	if compactRes.Code != http.StatusOK || strings.Contains(compactRes.Body.String(), `"items":[{"id":`+strconv.FormatInt(manualSnap.ID, 10)+`,"sampledAt":`+strconv.FormatInt(manualSnap.SampledAt, 10)+`,"onlineCount":2,"deviceIds"`) {
+		t.Fatalf("compact list did not omit item deviceIds: %s", compactRes.Body.String())
+	}
+
+	// Search by device ID substring.
+	qRes := call(http.MethodGet, "/api/v1/admin/online-machines?q="+strings.ToUpper(testDesktop[:8]), "", adminToken)
+	if qRes.Code != http.StatusOK || !strings.Contains(qRes.Body.String(), `"total":2`) {
+		t.Fatalf("device query failed: %d %s", qRes.Code, qRes.Body.String())
+	}
+	emptyQRes := call(http.MethodGet, "/api/v1/admin/online-machines?q=ffffffff-ffff", "", adminToken)
+	if emptyQRes.Code != http.StatusOK || !strings.Contains(emptyQRes.Body.String(), `"total":0`) {
+		t.Fatalf("unmatched device query failed: %d %s", emptyQRes.Code, emptyQRes.Body.String())
 	}
 
 	// Validation errors.
@@ -220,6 +253,10 @@ func TestOnlineMachineStatsAuthPageAndCRUD(t *testing.T) {
 		{http.MethodGet, "/api/v1/admin/online-machines?from=abc", http.StatusBadRequest},
 		{http.MethodGet, "/api/v1/admin/online-machines?from=200&to=100", http.StatusBadRequest},
 		{http.MethodGet, "/api/v1/admin/online-machines?source=weird", http.StatusBadRequest},
+		{http.MethodGet, "/api/v1/admin/online-machines?q=not-hex!", http.StatusBadRequest},
+		{http.MethodGet, "/api/v1/admin/online-machines?includeDeviceIds=maybe", http.StatusBadRequest},
+		{http.MethodGet, "/api/v1/admin/online-machines/abc", http.StatusNotFound},
+		{http.MethodGet, "/api/v1/admin/online-machines/999999", http.StatusNotFound},
 		{http.MethodDelete, "/api/v1/admin/online-machines/abc", http.StatusNotFound},
 		{http.MethodDelete, "/api/v1/admin/online-machines/007", http.StatusNotFound},
 		{http.MethodDelete, "/api/v1/admin/online-machines/999999", http.StatusNotFound},
@@ -246,7 +283,6 @@ func TestOnlineMachineSchedulerFiresOnBoundaryAndStopsCleanly(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Start 15ms before the 10:30:00Z boundary; once timer fires, return >= boundary.
 	boundary := time.Date(2026, 12, 17, 10, 30, 0, 0, time.UTC)
 	var step atomic.Int32
 	fakeNow := func() time.Time {
@@ -265,12 +301,13 @@ func TestOnlineMachineSchedulerFiresOnBoundaryAndStopsCleanly(t *testing.T) {
 
 	deadline := time.Now().Add(3 * time.Second)
 	for {
-		items, total, _, err := db.ListOnlineMachineSnapshots(t.Context(), store.OnlineMachineSnapshotFilter{}, 10, 0)
+		items, total, _, err := db.ListOnlineMachineSnapshots(t.Context(), store.OnlineMachineSnapshotFilter{}, 10, 0, true)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if total == 1 {
-			if items[0].SampledAt != boundary.UnixMilli() || items[0].OnlineCount != 1 || items[0].Source != store.OnlineMachineSnapshotAuto {
+			if items[0].SampledAt != boundary.UnixMilli() || items[0].OnlineCount != 1 ||
+				items[0].Source != store.OnlineMachineSnapshotAuto || !slices.Equal(items[0].DeviceIDs, []string{testDesktop}) {
 				t.Fatalf("unexpected scheduled item: %+v", items[0])
 			}
 			break

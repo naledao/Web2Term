@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -20,7 +21,7 @@ func TestOnlineMachineSnapshotsSchemaPersistenceAndQueries(t *testing.T) {
 		t.Fatalf("expected user_version 8, got %d (%v)", version, err)
 	}
 
-	items, total, summary, err := s.ListOnlineMachineSnapshots(ctx, OnlineMachineSnapshotFilter{}, 100, 0)
+	items, total, summary, err := s.ListOnlineMachineSnapshots(ctx, OnlineMachineSnapshotFilter{}, 100, 0, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,62 +33,82 @@ func TestOnlineMachineSnapshotsSchemaPersistenceAndQueries(t *testing.T) {
 	const slot2 int64 = slot1 + 30*60*1000
 	const slot3 int64 = slot2 + 30*60*1000
 
-	first, err := s.RecordOnlineMachineSnapshot(ctx, slot1, 7, OnlineMachineSnapshotAuto, slot1+5)
+	const devA = "aaaaaaaa-1111-4111-8111-111111111111"
+	const devB = "bbbbbbbb-2222-4222-8222-222222222222"
+	const devC = "cccccccc-3333-4333-8333-333333333333"
+
+	first, err := s.RecordOnlineMachineSnapshot(ctx, slot1, 2, []string{devB, "  " + devA + " ", devB}, OnlineMachineSnapshotAuto, slot1+5)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.SampledAt != slot1 || first.OnlineCount != 7 || first.Source != OnlineMachineSnapshotAuto {
+	if first.SampledAt != slot1 || first.OnlineCount != 2 || first.Source != OnlineMachineSnapshotAuto ||
+		!slices.Equal(first.DeviceIDs, []string{devA, devB}) {
 		t.Fatalf("unexpected first snapshot: %+v", first)
 	}
 
 	// Re-recording the same scheduled slot must keep the existing snapshot idempotently.
-	dup, err := s.RecordOnlineMachineSnapshot(ctx, slot1, 99, OnlineMachineSnapshotAuto, slot1+50)
+	dup, err := s.RecordOnlineMachineSnapshot(ctx, slot1, 99, []string{devC}, OnlineMachineSnapshotAuto, slot1+50)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if dup != first {
+	if dup.ID != first.ID || dup.OnlineCount != first.OnlineCount || !slices.Equal(dup.DeviceIDs, first.DeviceIDs) {
 		t.Fatalf("expected idempotent slot %+v, got %+v", first, dup)
 	}
 
-	if _, err := s.RecordOnlineMachineSnapshot(ctx, slot2, 15, OnlineMachineSnapshotAuto, slot2+4); err != nil {
+	if _, err := s.RecordOnlineMachineSnapshot(ctx, slot2, 1, []string{devC}, OnlineMachineSnapshotAuto, slot2+4); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.RecordOnlineMachineSnapshot(ctx, slot3, 10, OnlineMachineSnapshotAuto, slot3+3); err != nil {
+	if _, err := s.RecordOnlineMachineSnapshot(ctx, slot3, 0, nil, OnlineMachineSnapshotAuto, slot3+3); err != nil {
 		t.Fatal(err)
 	}
 
 	// Manual snapshot at the exact same timestamp as slot1 must allocate a distinct millisecond.
-	manual, err := s.RecordManualOnlineMachineSnapshot(ctx, 9, slot1, 20)
+	manual, err := s.RecordManualOnlineMachineSnapshot(ctx, 9, slot1, 3, []string{devC, devA, devB})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if manual.SampledAt <= slot1 || manual.OnlineCount != 20 || manual.Source != OnlineMachineSnapshotManual {
+	if manual.SampledAt <= slot1 || manual.OnlineCount != 3 || manual.Source != OnlineMachineSnapshotManual ||
+		!slices.Equal(manual.DeviceIDs, []string{devA, devB, devC}) {
 		t.Fatalf("unexpected manual snapshot: %+v", manual)
 	}
 
+	fetched, err := s.GetOnlineMachineSnapshot(ctx, manual.ID)
+	if err != nil || fetched.ID != manual.ID || !slices.Equal(fetched.DeviceIDs, manual.DeviceIDs) {
+		t.Fatalf("get snapshot mismatch: %+v (%v)", fetched, err)
+	}
+
 	// Full list summary and pagination.
-	page, total, summary, err := s.ListOnlineMachineSnapshots(ctx, OnlineMachineSnapshotFilter{}, 2, 1)
+	page, total, summary, err := s.ListOnlineMachineSnapshots(ctx, OnlineMachineSnapshotFilter{}, 2, 1, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if total != 4 || len(page) != 2 || page[0].SampledAt != slot2 || page[1].SampledAt != manual.SampledAt {
+	if total != 4 || len(page) != 2 || page[0].SampledAt != slot2 || page[1].SampledAt != manual.SampledAt ||
+		!slices.Equal(page[0].DeviceIDs, []string{devC}) {
 		t.Fatalf("unexpected page: total=%d page=%+v", total, page)
 	}
-	if summary.Count != 4 || summary.Peak != 20 || summary.Min != 7 || summary.Avg != 13.0 || summary.PeakAt == nil || *summary.PeakAt != manual.SampledAt {
+	if summary.Count != 4 || summary.Peak != 3 || summary.Min != 0 || summary.Avg != 1.5 || summary.PeakAt == nil || *summary.PeakAt != manual.SampledAt {
 		t.Fatalf("unexpected summary: %+v", summary)
 	}
 
-	// Filter by source and time window.
+	// Filter by query (device ID substring), source and time window.
+	byDevice, devTotal, _, err := s.ListOnlineMachineSnapshots(ctx, OnlineMachineSnapshotFilter{Query: "BBBBBBBB-2222"}, 50, 0, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if devTotal != 2 || len(byDevice) != 2 {
+		t.Fatalf("expected 2 snapshots containing devB, got total=%d items=%+v", devTotal, byDevice)
+	}
+
 	from, to := slot2, slot3
 	autoOnly, autoTotal, autoSummary, err := s.ListOnlineMachineSnapshots(ctx, OnlineMachineSnapshotFilter{
 		From:   &from,
 		To:     &to,
 		Source: OnlineMachineSnapshotAuto,
-	}, 50, 0)
+	}, 50, 0, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if autoTotal != 2 || len(autoOnly) != 2 || autoSummary.Peak != 15 || autoSummary.Min != 10 || autoSummary.Avg != 12.5 {
+	if autoTotal != 2 || len(autoOnly) != 2 || autoOnly[0].DeviceIDs != nil || autoSummary.Peak != 1 || autoSummary.Min != 0 || autoSummary.Avg != 0.5 {
 		t.Fatalf("unexpected filtered query: total=%d summary=%+v items=%+v", autoTotal, autoSummary, autoOnly)
 	}
 
@@ -120,8 +141,46 @@ func TestOnlineMachineSnapshotsSchemaPersistenceAndQueries(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { reopened.Close() })
-	_, total, _, err = reopened.ListOnlineMachineSnapshots(ctx, OnlineMachineSnapshotFilter{}, 50, 0)
-	if err != nil || total != 3 {
-		t.Fatalf("reopened count mismatch: total=%d err=%v", total, err)
+	got, total, _, err := reopened.ListOnlineMachineSnapshots(ctx, OnlineMachineSnapshotFilter{}, 50, 0, true)
+	if err != nil || total != 3 || !slices.Equal(got[2].DeviceIDs, []string{devA, devB}) {
+		t.Fatalf("reopened mismatch: total=%d got=%+v err=%v", total, got, err)
+	}
+}
+
+func TestOnlineMachineSnapshotDeviceIDsMigrationFromPreviousSchema(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "legacy_snapshots.db")
+	old := legacyV2(t, path)
+	t.Cleanup(func() { old.Close() })
+	if _, err := old.db.ExecContext(ctx, releaseNotesSchema+feedbackSchema+adminSchema+terminalNotesSchema+
+		terminalNotesSyncSchema+terminalNotesDeleteSchema+`PRAGMA user_version = 8;
+		CREATE TABLE online_machine_snapshot (
+			id           INTEGER PRIMARY KEY AUTOINCREMENT,
+			sampled_at   INTEGER NOT NULL UNIQUE,
+			online_count INTEGER NOT NULL CHECK (online_count >= 0),
+			source       TEXT NOT NULL DEFAULT 'auto' CHECK (source IN ('auto', 'manual')),
+			created_at   INTEGER NOT NULL
+		);
+		INSERT INTO online_machine_snapshot (sampled_at, online_count, source, created_at)
+		VALUES (1793145600000, 5, 'auto', 1793145600001);`); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	migrated, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { migrated.Close() })
+
+	var version int
+	if err := migrated.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil || version != 8 {
+		t.Fatalf("expected user_version 8 after migration, got %d (%v)", version, err)
+	}
+	items, total, _, err := migrated.ListOnlineMachineSnapshots(ctx, OnlineMachineSnapshotFilter{}, 10, 0, true)
+	if err != nil || total != 1 || len(items) != 1 || items[0].OnlineCount != 5 || len(items[0].DeviceIDs) != 0 {
+		t.Fatalf("unexpected migrated snapshot: total=%d items=%+v err=%v", total, items, err)
 	}
 }
