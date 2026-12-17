@@ -200,6 +200,17 @@ func (s *Store) GetOnlineMachineSnapshot(ctx context.Context, id int64) (OnlineM
 		`SELECT id, sampled_at, online_count, device_ids, source, created_at FROM online_machine_snapshot WHERE id = ?`, id), true)
 }
 
+func (s *Store) CountDistinctOnlineMachineDevices(ctx context.Context, to int64) (int, error) {
+	var count int
+	err := s.db.QueryRowContext(ctx, `
+		SELECT COUNT(DISTINCT device.value)
+		FROM online_machine_snapshot AS snapshot
+		CROSS JOIN json_each(snapshot.device_ids) AS device
+		WHERE snapshot.sampled_at <= ?
+	`, to).Scan(&count)
+	return count, err
+}
+
 func buildOnlineMachineSnapshotWhere(filter OnlineMachineSnapshotFilter) (string, []any) {
 	var where []string
 	var args []any

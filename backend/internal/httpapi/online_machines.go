@@ -29,6 +29,7 @@ type OnlineMachineStatsStore interface {
 	RecordManualOnlineMachineSnapshot(context.Context, int64, int64, int, []string) (store.OnlineMachineSnapshot, error)
 	GetOnlineMachineSnapshot(context.Context, int64) (store.OnlineMachineSnapshot, error)
 	ListOnlineMachineSnapshots(context.Context, store.OnlineMachineSnapshotFilter, int, int, bool) ([]store.OnlineMachineSnapshot, int, store.OnlineMachineSnapshotSummary, error)
+	CountDistinctOnlineMachineDevices(context.Context, int64) (int, error)
 	DeleteOnlineMachineSnapshot(context.Context, int64, int64, int64) error
 }
 
@@ -261,6 +262,28 @@ func (s *Server) adminListOnlineMachines(w http.ResponseWriter, r *http.Request)
 		"limit":            limit,
 		"offset":           offset,
 	})
+}
+
+func (s *Server) adminCountDistinctOnlineMachineDevices(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	to, ok := parseOptionalMillisParam(r, "to")
+	if !ok || to == nil {
+		feedbackFailure(w, http.StatusBadRequest, "INVALID_TIME_RANGE", "请选择有效的截止时间")
+		return
+	}
+
+	count, err := s.onlineMachines.store.CountDistinctOnlineMachineDevices(r.Context(), *to)
+	switch {
+	case store.IsBusy(err):
+		feedbackFailure(w, http.StatusServiceUnavailable, "DATABASE_BUSY", "服务繁忙，请稍后重试")
+	case err != nil:
+		s.log.Error("admin distinct online machine device count failed", "error", err)
+		feedbackFailure(w, http.StatusInternalServerError, "INTERNAL_ERROR", "读取累计上线设备数失败，请稍后重试")
+	default:
+		writeJSON(w, http.StatusOK, map[string]any{"to": *to, "uniqueDeviceCount": count})
+	}
 }
 
 func (s *Server) adminGetOnlineMachineSnapshot(w http.ResponseWriter, r *http.Request) {

@@ -79,8 +79,9 @@ UPDATE user_account SET role = 'ADMIN' WHERE email = 'admin@example.com';
 | 方法 | 路径 | 权限 | 用途 |
 | --- | --- | --- | --- |
 | `GET` | `/admin`、`/admin/` | 重定向 | 重定向至 `/admin/online-machines` |
-| `GET` | `/admin/online-machines` | 页面公开、数据接口需 `ADMIN` | 后端内嵌的在线机器统计管理 HTML 页面；登录沿用当前管理员账号（邮箱 + 6 位验证码），校验 `user_account.role = 'ADMIN'` 的 JWT；支持查看实时与快照设备 ID、按设备 ID 筛选和导出 CSV |
+| `GET` | `/admin/online-machines` | 页面公开、数据接口需 `ADMIN` | 后端内嵌的在线机器统计管理 HTML 页面；登录沿用当前管理员账号（邮箱 + 6 位验证码），校验 `user_account.role = 'ADMIN'` 的 JWT；支持按截止时间查询累计上线设备数、查看实时与快照设备 ID、按设备 ID 筛选和导出 CSV |
 | `GET` | `/api/v1/admin/online-machines?from=&to=&source=&q=&includeDeviceIds=1&limit=2000&offset=0` | `ADMIN` | 返回当前实时在线数（`currentOnline`）、实时在线设备 ID（`currentDeviceIds`）、下次统计时间（`nextSampleAt`）、区间汇总（`summary`）及采样明细（`items`）；`source` 支持 `all` / `auto` / `manual`，`q` 按设备 UUID 片段筛选，`includeDeviceIds=0` 可省略列表项中的 `deviceIds` |
+| `GET` | `/api/v1/admin/online-machines/unique-devices?to=` | `ADMIN` | 必填 `to` 为 Unix 毫秒时间戳。返回 `to` 和 `uniqueDeviceCount`，对截止时间及之前所有快照中保存的设备 ID 去重 |
 | `GET` | `/api/v1/admin/online-machines/{id}` | `ADMIN` | 读取单条快照完整详情（含 `deviceIds`） |
 | `POST` | `/api/v1/admin/online-machines/snapshot` | `ADMIN` | 立即手动采集并保存一条含实时设备 ID 的快照（`source = 'manual'`），同时记录 `admin_audit_log`（`online_machine_snapshot.create`） |
 | `DELETE` | `/api/v1/admin/online-machines/{id}` | `ADMIN` | 删除指定采样记录，并写入 `admin_audit_log`（`online_machine_snapshot.delete`） |

@@ -128,6 +128,7 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("GET /admin/{$}", s.adminRedirectOnlineMachines)
 		mux.HandleFunc("GET /admin/online-machines", s.adminOnlineMachinesPage)
 		mux.HandleFunc("GET /api/v1/admin/online-machines", s.adminListOnlineMachines)
+		mux.HandleFunc("GET /api/v1/admin/online-machines/unique-devices", s.adminCountDistinctOnlineMachineDevices)
 		mux.HandleFunc("GET /api/v1/admin/online-machines/{id}", s.adminGetOnlineMachineSnapshot)
 		mux.HandleFunc("POST /api/v1/admin/online-machines/snapshot", s.adminCreateOnlineMachineSnapshot)
 		mux.HandleFunc("DELETE /api/v1/admin/online-machines/{id}", s.adminDeleteOnlineMachineSnapshot)

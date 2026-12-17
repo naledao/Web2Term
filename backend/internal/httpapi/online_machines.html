@@ -409,6 +409,14 @@
       font-size: 12px;
       color: var(--muted);
     }
+    .device-count-readout {
+      display: grid;
+      gap: 4px;
+    }
+    .device-count-readout output {
+      font-size: 16px;
+      font-weight: 650;
+    }
 
     /* Chart */
     .chart-head {
@@ -970,6 +978,21 @@
       </article>
     </section>
 
+    <section class="panel" aria-labelledby="device-count-heading">
+      <div class="chart-head">
+        <h2 id="device-count-heading">累计上线设备</h2>
+        <form id="device-count-form" class="toolbar">
+          <label for="device-count-end">截止时间（北京时间）</label>
+          <input type="datetime-local" id="device-count-end" required />
+          <button type="submit" id="device-count-btn">查询</button>
+        </form>
+      </div>
+      <div class="device-count-readout">
+        <output id="device-count-result" for="device-count-end" role="status">— 台</output>
+        <span class="kpi-sub">统计截止时间及之前的自动和手动快照。同一设备 ID 只计一次。</span>
+      </div>
+    </section>
+
     <section class="panel" aria-label="筛选与趋势">
       <div class="toolbar">
         <div class="toolbar-group">
@@ -1170,6 +1193,9 @@
       const kpiAvgSub = el('kpi-avg-sub');
       const kpiNext = el('kpi-next');
       const kpiNextSub = el('kpi-next-sub');
+      const deviceCountEnd = el('device-count-end');
+      const deviceCountBtn = el('device-count-btn');
+      const deviceCountResult = el('device-count-result');
       const sourceFilter = el('source-filter');
       const deviceQueryInput = el('device-query-input');
       const deviceQueryBtn = el('device-query-btn');
@@ -1295,6 +1321,7 @@
         state.email = '';
         state.seriesData = null;
         state.tableData = null;
+        deviceCountResult.textContent = '— 台';
         state.compareOpen = false;
         state.compareAutoOpened = false;
         state.compareSlotA = null;
@@ -1924,6 +1951,36 @@
 
       el('logout-btn').addEventListener('click', () => {
         clearAuth('');
+      });
+
+      el('device-count-form').addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const to = parseInputBeijing(deviceCountEnd.value);
+        if (to === null) {
+          deviceCountResult.textContent = '请选择有效的截止时间。';
+          return;
+        }
+        const token = state.token;
+        deviceCountBtn.disabled = true;
+        deviceCountResult.textContent = '正在统计…';
+        try {
+          const { res, body } = await apiFetch(`/api/v1/admin/online-machines/unique-devices?to=${to}`);
+          if (state.token !== token) return;
+          if (res.status === 401 || res.status === 403) {
+            clearAuth((body && body.message) || '凭据失效，请重新登录。');
+            return;
+          }
+          if (!res.ok || !Number.isInteger(body?.uniqueDeviceCount)) {
+            deviceCountResult.textContent = (body && body.message) || `统计失败（HTTP ${res.status}）`;
+            return;
+          }
+          const count = body.uniqueDeviceCount.toLocaleString('zh-CN');
+          deviceCountResult.textContent = `截至 ${fmtDateTime(to)}，共记录到 ${count} 台设备。`;
+        } catch (_) {
+          if (state.token === token) deviceCountResult.textContent = '网络请求失败，请稍后重试。';
+        } finally {
+          deviceCountBtn.disabled = false;
+        }
       });
 
       // Dashboard range & query helpers

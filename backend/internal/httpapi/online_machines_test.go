@@ -115,13 +115,16 @@ func TestOnlineMachineStatsAuthPageAndCRUD(t *testing.T) {
 		page.Header().Get("Content-Security-Policy") == "" ||
 		!strings.Contains(page.Body.String(), "/api/user/login/code") ||
 		!strings.Contains(page.Body.String(), "/api/v1/admin/online-machines") ||
+		!strings.Contains(page.Body.String(), "device-count-form") ||
 		!strings.Contains(page.Body.String(), "compare-window") {
 		t.Fatalf("html page invalid: status=%d headers=%v", page.Code, page.Header())
 	}
 
 	// Auth checks on API endpoints.
+	const uniqueDevicesPath = "/api/v1/admin/online-machines/unique-devices"
 	for _, req := range []struct{ method, path string }{
 		{http.MethodGet, "/api/v1/admin/online-machines"},
+		{http.MethodGet, uniqueDevicesPath + "?to=0"},
 		{http.MethodGet, "/api/v1/admin/online-machines/1"},
 		{http.MethodPost, "/api/v1/admin/online-machines/snapshot"},
 		{http.MethodDelete, "/api/v1/admin/online-machines/1"},
@@ -245,6 +248,36 @@ func TestOnlineMachineStatsAuthPageAndCRUD(t *testing.T) {
 		t.Fatalf("unmatched device query failed: %d %s", emptyQRes.Code, emptyQRes.Body.String())
 	}
 
+	legacyAt := autoSnap.SampledAt - 1
+	if _, err := db.RecordOnlineMachineSnapshot(t.Context(), legacyAt, 5, nil, store.OnlineMachineSnapshotAuto, legacyAt); err != nil {
+		t.Fatal(err)
+	}
+	laterAt := manualSnap.SampledAt + 1
+	const laterDevice = "cccccccc-3333-4333-8333-333333333333"
+	if _, err := db.RecordManualOnlineMachineSnapshot(t.Context(), adminID, laterAt, 2, []string{testDesktop, laterDevice}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		to   int64
+		want int
+	}{
+		{0, 0},
+		{legacyAt, 0},
+		{autoSnap.SampledAt, 2},
+		{manualSnap.SampledAt, 2},
+		{laterAt, 3},
+	} {
+		res := call(http.MethodGet, uniqueDevicesPath+"?to="+strconv.FormatInt(tc.to, 10), "", adminToken)
+		var got struct {
+			To                int64 `json:"to"`
+			UniqueDeviceCount int   `json:"uniqueDeviceCount"`
+		}
+		if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &got) != nil ||
+			got.To != tc.to || got.UniqueDeviceCount != tc.want {
+			t.Fatalf("unique devices through %d: want %d, got HTTP %d %s", tc.to, tc.want, res.Code, res.Body.String())
+		}
+	}
+
 	// Validation errors.
 	for _, bad := range []struct {
 		method, path string
@@ -256,6 +289,8 @@ func TestOnlineMachineStatsAuthPageAndCRUD(t *testing.T) {
 		{http.MethodGet, "/api/v1/admin/online-machines?source=weird", http.StatusBadRequest},
 		{http.MethodGet, "/api/v1/admin/online-machines?q=not-hex!", http.StatusBadRequest},
 		{http.MethodGet, "/api/v1/admin/online-machines?includeDeviceIds=maybe", http.StatusBadRequest},
+		{http.MethodGet, uniqueDevicesPath, http.StatusBadRequest},
+		{http.MethodGet, uniqueDevicesPath + "?to=-1", http.StatusBadRequest},
 		{http.MethodGet, "/api/v1/admin/online-machines/abc", http.StatusNotFound},
 		{http.MethodGet, "/api/v1/admin/online-machines/999999", http.StatusNotFound},
 		{http.MethodDelete, "/api/v1/admin/online-machines/abc", http.StatusNotFound},
