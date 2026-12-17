@@ -7177,13 +7177,53 @@
     }, REPLY_SETTLE_MS)
   }
 
+  const looksLikeProtocolCode = (value, includePartial = false) => {
+    const text = String(value || '')
+    if (looksLikeCommandReply(text) || looksLikeQuestionReply(text) || looksLikeComputerReply(text) ||
+      looksLikeReviewReply(text) || looksLikeProjectRulesReply(text) || looksLikeDsmlToolCall(text) ||
+      /"type"\s*:\s*"read_project_notes"/.test(text)) return true
+    return includePartial && (
+      /^\s*\{\s*"(?:command|background|description|timeout_seconds|type|questions?|files|action|tools|to|subject|body|version|turn)"\s*:/.test(text) ||
+      /^\s*\{\s*"[a-z_]{0,20}$/.test(text)
+    )
+  }
+
+  const isExcludedCodeElement = (element) => {
+    if (!element?.closest) return false
+    if (element.closest('blockquote, q, cite, .sr-only, [hidden], [inert], [aria-hidden="true"]')) return true
+    const extra = [PAGE.assistantReplyStatusSelector, ...(PAGE.focus?.reasoningSelectors || [])].filter(Boolean)
+    return extra.some((selector) => {
+      try { return !!element.closest(selector) } catch (_) { return false }
+    })
+  }
+
+  // AI Studio can mount the code-card header inside the answer root while `<pre>` still
+  // reports empty `innerText`, making `readReplyText()` non-empty (`code JSON ...`) even
+  // though its `<pre><code>` `textContent` already holds a protocol request.
+  const hasUnrenderedProtocolCodeBlock = (node, includePartial = true) => {
+    const root = replyRootOf(node)
+    if (!root?.querySelectorAll) return false
+    return [...root.querySelectorAll('pre')].some((pre) => {
+      if (isExcludedCodeElement(pre)) return false
+      const codeText = String((pre.querySelector?.('code') || pre).textContent || '')
+      if (!codeText.trim() || !looksLikeProtocolCode(codeText, includePartial)) return false
+      const preText = String(pre.innerText || '')
+      return !preText.trim() || (!looksLikeProtocolCode(preText) && looksLikeProtocolCode(codeText))
+    })
+  }
+
+  const emptyTextRetryKey = (messageId) => JSON.stringify([location.pathname, state.taskPromptGeneration, messageId])
+  const emptyTextRetryExhausted = (messageId) => !!messageId &&
+    emptyTextRetry?.key === emptyTextRetryKey(messageId) &&
+    emptyTextRetry.count >= EMPTY_TEXT_RETRY_DELAYS_MS.length
+
   // AI Studio can emit a finished code-block turn whose DOM `textContent` is populated
   // while `innerText` momentarily reads empty and then recovers with no matched DOM mutation.
   const scheduleEmptyTextRetry = (node, messageId) => {
     if (state.awaitingReplySince === 0 || !messageId) return false
     const root = replyRootOf(node)
     if (!String(root?.textContent || '').trim()) return false
-    const key = JSON.stringify([location.pathname, state.taskPromptGeneration, messageId])
+    const key = emptyTextRetryKey(messageId)
     const count = emptyTextRetry?.key === key ? emptyTextRetry.count : 0
     if (count >= EMPTY_TEXT_RETRY_DELAYS_MS.length) return false
     emptyTextRetry = { key, count: count + 1 }
@@ -7674,13 +7714,25 @@
       if (PAGE.replyError && replyErrorWait === state.awaitingReplySince) {
         if (finishFailedReply()) return
       } else if (!focusReviewToken && retryFailedReply(latest)) return
+      const unrenderedProtocol = !focusReviewToken && typeof hasUnrenderedProtocolCodeBlock === 'function' && hasUnrenderedProtocolCodeBlock(latest)
       if (replyIsGenerating(latest) || turnKeyOf(latest) !== messageId || readReplyText(latest) !== text) {
         scheduleCheck()
         return
       }
+      if (unrenderedProtocol) {
+        if (typeof emptyTextRetryExhausted === 'function' && !emptyTextRetryExhausted(messageId) &&
+            typeof scheduleEmptyTextRetry === 'function' && scheduleEmptyTextRetry(latest, messageId)) return
+        if (hasUnrenderedProtocolCodeBlock(latest, false)) return
+      }
       if (handleSafetyLeak(messageId, text, latest)) return
       if (!focusReviewToken && checkSettledRequest?.(latest)) return
       const { markdown, fallback } = readSettledReply(latest, text)
+      const unquotedMarkdown = markdown.replace(/^[ \t]*>.*$/gm, '')
+      if (!focusReviewToken && typeof looksLikeProtocolCode === 'function' && !looksLikeProtocolCode(text) && looksLikeProtocolCode(unquotedMarkdown)) {
+        if (typeof emptyTextRetryExhausted === 'function' && !emptyTextRetryExhausted(messageId) &&
+            typeof scheduleEmptyTextRetry === 'function' && scheduleEmptyTextRetry(latest, messageId)) return
+        return
+      }
       if (focusReviewToken) {
         const command = state.enabled ? extractCommand(readCommandText(latest).text) : null
         const reviewText = normalizeReviewReply(latest, markdown)
@@ -7848,8 +7900,9 @@
       noteScan(messageId, 'still-generating')
       return
     }
+    const unrenderedProtocol = !focusReviewToken && hasUnrenderedProtocolCodeBlock(node)
     if (text.trim()) {
-      emptyTextRetry = null
+      if (!unrenderedProtocol) emptyTextRetry = null
       resetServerUnavailableRetry()
     }
     if (focusReviewToken && state.awaitingReplySince !== 0) {
@@ -7982,9 +8035,9 @@
         return
       }
 
-      if (!text.trim() && scheduleEmptyTextRetry(node, messageId)) {
+      if ((!text.trim() || unrenderedProtocol) && scheduleEmptyTextRetry(node, messageId)) {
         noteScan(messageId, 'no-command', {
-          textHead: '',
+          textHead: collapse(text).slice(0, 120),
           bracesBalanced: finished,
           awaitingReply: state.awaitingReplySince !== 0,
           emptyTextRetry: emptyTextRetry.count
@@ -11482,8 +11535,11 @@
         // Claude's streaming turn can hold only thinking/search status before its answer mounts.
         // Once settled, the whole-turn fallback also covers replies consisting only of code.
         const answerReady = answer && (answer !== node || !PAGE.replyStreamingAttribute || generating !== 'active')
+        const answerMarkdown = answerReady && !protocolReply(readReplyText(node), node) &&
+          !(typeof hasUnrenderedProtocolCodeBlock === 'function' && hasUnrenderedProtocolCodeBlock(node))
+          ? markdownOf(node) : ''
         reply = { sourceMessageId: node ? turnKeyOf(node) : '', parts,
-          answer: answerReady && !protocolReply(readReplyText(node), node) ? markdownOf(node).slice(0, 250000) : '' }
+          answer: answerMarkdown && !protocolReply(answerMarkdown, node) ? answerMarkdown.slice(0, 250000) : '' }
         if (generating === 'idle' && node && !pending && typeof scheduleAutoExpandThinking === 'function') {
           scheduleAutoExpandThinking(node, 150)
         }
