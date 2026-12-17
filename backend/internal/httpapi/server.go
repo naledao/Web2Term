@@ -44,8 +44,9 @@ type Server struct {
 	releaseNotes  http.Handler
 	feedback      *feedbackAPI
 	terminalNotes *store.Store
-	admin         *adminAPI
-	deepSeekModel *deepSeekModelAPI
+	admin          *adminAPI
+	deepSeekModel  *deepSeekModelAPI
+	onlineMachines *onlineMachinesAPI
 	// Background feedback emails; Shutdown waits for them before the database closes.
 	feedbackNotifier FeedbackNotifier
 	notifications    sync.WaitGroup
@@ -79,6 +80,9 @@ func New(devices DeviceStore, users AuthService, log *slog.Logger, options ...Op
 	s := &Server{devices: devices, users: users, hub: newHub(devices), log: log, limits: newLoginLimits()}
 	for _, option := range options {
 		option(s)
+	}
+	if s.onlineMachines != nil {
+		s.onlineMachines.start(s.hub, s.log)
 	}
 	return s
 }
@@ -119,6 +123,14 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("GET /api/v1/admin/deepseek-model", s.adminGetDeepSeekModel)
 		mux.HandleFunc("PUT /api/v1/admin/deepseek-model", s.adminUpdateDeepSeekModel)
 	}
+	if s.onlineMachines != nil {
+		mux.HandleFunc("GET /admin", s.adminRedirectOnlineMachines)
+		mux.HandleFunc("GET /admin/{$}", s.adminRedirectOnlineMachines)
+		mux.HandleFunc("GET /admin/online-machines", s.adminOnlineMachinesPage)
+		mux.HandleFunc("GET /api/v1/admin/online-machines", s.adminListOnlineMachines)
+		mux.HandleFunc("POST /api/v1/admin/online-machines/snapshot", s.adminCreateOnlineMachineSnapshot)
+		mux.HandleFunc("DELETE /api/v1/admin/online-machines/{id}", s.adminDeleteOnlineMachineSnapshot)
+	}
 	mux.HandleFunc("POST /api/user/login/code", s.loginCode)
 	mux.HandleFunc("POST /api/user/login", s.login)
 	mux.HandleFunc("GET /api/user/devices", s.listDevices)
@@ -134,6 +146,9 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) Shutdown() {
+	if s.onlineMachines != nil {
+		s.onlineMachines.stop()
+	}
 	s.hub.shutdown()
 	s.notifyMu.Lock()
 	s.notifyClosed = true

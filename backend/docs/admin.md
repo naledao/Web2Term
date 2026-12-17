@@ -71,3 +71,15 @@ UPDATE user_account SET role = 'ADMIN' WHERE email = 'admin@example.com';
 | `GET` | `/api/v1/deepseek-model` | 公开 | 客户端读取当前 `modelName`、`thinkingEffort`、`updatedAt` |
 | `GET` | `/api/v1/admin/deepseek-model` | `ADMIN` | 管理后台读取当前配置 |
 | `PUT` | `/api/v1/admin/deepseek-model` | `ADMIN` | 替换 `modelName`（1～120 字符单行文本）和 `thinkingEffort`（0～64 字符单行文本，可为空），并写入 `admin_audit_log`（`action = 'deepseek_model.update'`，`target_user_id` 为空） |
+
+## 定时统计在线机器数量与后端管理页
+
+后端通过 `CREATE TABLE IF NOT EXISTS` 创建 `online_machine_snapshot` 表（保持 `PRAGMA user_version = 8` 兼容回滚），并在后台按整点／半点（每 30 分钟：`00:00`、`00:30`、`01:00`……）自动统计当前通过 `/ws/client-presence` 连接到后端的桌面端去重设备数（`desktopOnlineCount`）并持久化保存。
+
+| 方法 | 路径 | 权限 | 用途 |
+| --- | --- | --- | --- |
+| `GET` | `/admin`、`/admin/` | 重定向 | 重定向至 `/admin/online-machines` |
+| `GET` | `/admin/online-machines` | 页面公开、数据接口需 `ADMIN` | 后端内嵌的在线机器统计管理 HTML 页面；登录沿用当前管理员账号（邮箱 + 6 位验证码），校验 `user_account.role = 'ADMIN'` 的 JWT |
+| `GET` | `/api/v1/admin/online-machines?from=&to=&source=&limit=2000&offset=0` | `ADMIN` | 返回当前实时在线数（`currentOnline`）、下次统计时间（`nextSampleAt`）、区间汇总（`summary`）及采样明细（`items`）；`source` 支持 `all` / `auto` / `manual` |
+| `POST` | `/api/v1/admin/online-machines/snapshot` | `ADMIN` | 立即手动采集并保存一条快照（`source = 'manual'`），同时记录 `admin_audit_log`（`online_machine_snapshot.create`） |
+| `DELETE` | `/api/v1/admin/online-machines/{id}` | `ADMIN` | 删除指定采样记录，并写入 `admin_audit_log`（`online_machine_snapshot.delete`） |

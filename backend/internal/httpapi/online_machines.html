@@ -1,0 +1,1479 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Web2Term · 在线机器统计</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f5f7fb;
+      --surface: #ffffff;
+      --surface-soft: #f8fafc;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --text: #0f172a;
+      --muted: #64748b;
+      --accent: #2563eb;
+      --accent-hover: #1d4ed8;
+      --accent-soft: rgba(37, 99, 235, 0.10);
+      --ok: #16a34a;
+      --ok-soft: rgba(22, 163, 74, 0.12);
+      --warn: #d97706;
+      --warn-soft: rgba(217, 119, 6, 0.12);
+      --danger: #dc2626;
+      --danger-soft: rgba(220, 38, 38, 0.10);
+      --shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 8px 24px rgba(15, 23, 42, 0.05);
+      --radius: 12px;
+    }
+
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --bg: #0b1120;
+      --surface: #111827;
+      --surface-soft: #1e293b;
+      --border: #1f2937;
+      --border-strong: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #3b82f6;
+      --accent-hover: #60a5fa;
+      --accent-soft: rgba(59, 130, 246, 0.16);
+      --ok: #22c55e;
+      --ok-soft: rgba(34, 197, 94, 0.16);
+      --warn: #f59e0b;
+      --warn-soft: rgba(245, 158, 11, 0.16);
+      --danger: #f87171;
+      --danger-soft: rgba(248, 113, 113, 0.15);
+      --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 10px 30px rgba(0, 0, 0, 0.25);
+    }
+
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; min-height: 100%; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+      font-size: 14px;
+      line-height: 1.5;
+      font-variant-numeric: tabular-nums;
+    }
+
+    button, input, select {
+      font: inherit;
+      color: inherit;
+    }
+
+    button {
+      cursor: pointer;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      border-radius: 8px;
+      padding: 7px 12px;
+      transition: background-color 0.15s, border-color 0.15s, opacity 0.15s;
+    }
+    button:hover:not(:disabled) {
+      background: var(--surface-soft);
+      border-color: var(--border-strong);
+    }
+    button:disabled {
+      cursor: not-allowed;
+      opacity: 0.55;
+    }
+    button:focus-visible, input:focus-visible, select:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+      font-weight: 550;
+    }
+    .btn-primary:hover:not(:disabled) {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+    }
+    .btn-danger-ghost {
+      background: transparent;
+      border-color: transparent;
+      color: var(--danger);
+      padding: 4px 8px;
+      font-size: 12px;
+    }
+    .btn-danger-ghost:hover:not(:disabled) {
+      background: var(--danger-soft);
+      border-color: transparent;
+    }
+
+    .mono {
+      font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
+    }
+
+    [hidden] { display: none !important; }
+
+    /* Login screen */
+    .login-wrap {
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: 24px 16px;
+    }
+    .login-card {
+      width: 100%;
+      max-width: 420px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 28px 26px 24px;
+      box-shadow: var(--shadow);
+    }
+    .login-brand {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 18px;
+    }
+    .login-brand-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 700;
+      font-size: 16px;
+      letter-spacing: -0.01em;
+    }
+    .brand-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 0 4px var(--accent-soft);
+    }
+    .login-card h1 {
+      margin: 0 0 6px;
+      font-size: 20px;
+      font-weight: 650;
+    }
+    .login-sub {
+      margin: 0 0 20px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+    .field {
+      display: grid;
+      gap: 6px;
+      margin-bottom: 14px;
+    }
+    .field label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+    }
+    .field input {
+      width: 100%;
+      height: 40px;
+      padding: 0 12px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--surface-soft);
+    }
+    .code-row {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 8px;
+    }
+    .login-submit {
+      width: 100%;
+      height: 40px;
+      margin-top: 6px;
+    }
+
+    .notice {
+      margin-top: 12px;
+      padding: 10px 12px;
+      border-radius: 8px;
+      font-size: 13px;
+      border: 1px solid transparent;
+    }
+    .notice.is-error {
+      background: var(--danger-soft);
+      color: var(--danger);
+      border-color: rgba(220, 38, 38, 0.25);
+    }
+    .notice.is-ok {
+      background: var(--ok-soft);
+      color: var(--ok);
+      border-color: rgba(22, 163, 74, 0.25);
+    }
+    .notice.is-info {
+      background: var(--accent-soft);
+      color: var(--accent);
+      border-color: rgba(37, 99, 235, 0.25);
+    }
+
+    /* Dashboard shell */
+    .shell {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 20px 18px 40px;
+      display: grid;
+      gap: 16px;
+    }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 18px;
+      box-shadow: var(--shadow);
+    }
+    .topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .topbar-title {
+      margin: 0;
+      font-size: 17px;
+      font-weight: 650;
+    }
+    .live-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 4px 11px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .live-pill.is-online {
+      background: var(--ok-soft);
+      border-color: rgba(22, 163, 74, 0.25);
+      color: var(--ok);
+    }
+    .live-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .account-chip {
+      padding: 5px 10px;
+      border-radius: 999px;
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--muted);
+      max-width: 240px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    /* KPI Grid */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .kpi-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 15px 16px;
+      box-shadow: var(--shadow);
+      display: grid;
+      gap: 4px;
+    }
+    .kpi-label {
+      font-size: 12px;
+      color: var(--muted);
+      font-weight: 550;
+    }
+    .kpi-value {
+      font-size: 26px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      line-height: 1.2;
+    }
+    .kpi-sub {
+      font-size: 12px;
+      color: var(--muted);
+      min-height: 18px;
+    }
+
+    /* Panel */
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px 18px;
+      box-shadow: var(--shadow);
+      display: grid;
+      gap: 14px;
+    }
+    .toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .toolbar-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .segmented {
+      display: inline-flex;
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 3px;
+      gap: 2px;
+    }
+    .segmented button {
+      border: 0;
+      background: transparent;
+      padding: 5px 11px;
+      border-radius: 6px;
+      font-size: 12px;
+      color: var(--muted);
+      font-weight: 550;
+    }
+    .segmented button.is-active {
+      background: var(--surface);
+      color: var(--text);
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+    }
+
+    .toolbar select, .toolbar input[type="datetime-local"] {
+      height: 32px;
+      padding: 0 9px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--surface-soft);
+      font-size: 12px;
+    }
+    .custom-range {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    /* Chart */
+    .chart-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .chart-head h2 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 650;
+    }
+    .chart-readout {
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .chart-readout strong {
+      color: var(--text);
+      font-weight: 650;
+    }
+    .chart-box {
+      width: 100%;
+      height: 260px;
+      position: relative;
+    }
+    .chart-box svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+      user-select: none;
+    }
+    .chart-empty {
+      height: 220px;
+      display: grid;
+      place-items: center;
+      text-align: center;
+      color: var(--muted);
+      border: 1px dashed var(--border);
+      border-radius: 10px;
+      padding: 20px;
+      font-size: 13px;
+    }
+
+    /* Table */
+    .table-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .table-head h2 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 650;
+    }
+    .table-meta {
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    th, td {
+      padding: 10px 12px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+    th {
+      background: var(--surface-soft);
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+    }
+    tbody tr:last-child td {
+      border-bottom: 0;
+    }
+    tbody tr:hover {
+      background: var(--surface-soft);
+    }
+    .count-cell {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .count-bar-track {
+      width: 72px;
+      height: 6px;
+      border-radius: 999px;
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      overflow: hidden;
+    }
+    .count-bar-fill {
+      height: 100%;
+      background: var(--accent);
+      border-radius: 999px;
+    }
+    .source-tag {
+      display: inline-block;
+      padding: 1px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .source-tag.is-auto {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .source-tag.is-manual {
+      background: var(--warn-soft);
+      color: var(--warn);
+    }
+    .pager {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .pager-buttons {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    @media (max-width: 900px) {
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (max-width: 560px) {
+      .kpi-grid { grid-template-columns: 1fr; }
+      .shell { padding: 12px 12px 28px; }
+    }
+  </style>
+</head>
+<body>
+  <section id="login-view" class="login-wrap" hidden>
+    <div class="login-card">
+      <div class="login-brand">
+        <span class="login-brand-badge"><span class="brand-dot"></span>Web2Term 后台管理</span>
+        <button type="button" id="login-theme-btn" title="切换浅色/深色主题">切换主题</button>
+      </div>
+      <h1>管理员登录</h1>
+      <p class="login-sub">沿用当前后端管理员账号（<span class="mono">role = ADMIN</span>），通过邮箱验证码登录。</p>
+      <form id="login-form" novalidate>
+        <div class="field">
+          <label for="login-email">管理员邮箱</label>
+          <input id="login-email" type="email" autocomplete="email" placeholder="admin@example.com" required />
+        </div>
+        <div class="field">
+          <label for="login-code">6 位邮箱验证码</label>
+          <div class="code-row">
+            <input id="login-code" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="请输入 6 位数字" required />
+            <button type="button" id="send-code-btn">发送验证码</button>
+          </div>
+        </div>
+        <button type="submit" id="login-submit-btn" class="btn-primary login-submit">登录并进入</button>
+      </form>
+      <div id="login-notice" class="notice" hidden></div>
+    </div>
+  </section>
+
+  <main id="dashboard-view" class="shell" hidden>
+    <header class="topbar">
+      <div class="topbar-left">
+        <h1 class="topbar-title">在线机器数量统计</h1>
+        <span id="live-pill" class="live-pill">
+          <span class="live-dot"></span>
+          <span id="live-pill-text">当前在线 — 台</span>
+        </span>
+      </div>
+      <div class="topbar-right">
+        <span id="admin-email" class="account-chip" title=""></span>
+        <button type="button" id="theme-btn">切换主题</button>
+        <button type="button" id="logout-btn">退出登录</button>
+      </div>
+    </header>
+
+    <section class="kpi-grid" aria-label="关键指标">
+      <article class="kpi-card">
+        <span class="kpi-label">当前在线机器（实时）</span>
+        <strong id="kpi-current" class="kpi-value">—</strong>
+        <span id="kpi-current-sub" class="kpi-sub">桌面端 /ws/client-presence 连接</span>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">统计区间峰值</span>
+        <strong id="kpi-peak" class="kpi-value">—</strong>
+        <span id="kpi-peak-sub" class="kpi-sub">暂无峰值记录</span>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">统计区间均值</span>
+        <strong id="kpi-avg" class="kpi-value">—</strong>
+        <span id="kpi-avg-sub" class="kpi-sub">暂无采样记录</span>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">下次自动统计</span>
+        <strong id="kpi-next" class="kpi-value">—</strong>
+        <span id="kpi-next-sub" class="kpi-sub">每 30 分钟整点/半点保存</span>
+      </article>
+    </section>
+
+    <section class="panel" aria-label="筛选与趋势">
+      <div class="toolbar">
+        <div class="toolbar-group">
+          <div class="segmented" role="group" aria-label="时间范围">
+            <button type="button" data-range="24h" class="is-active">近 24 小时</button>
+            <button type="button" data-range="7d">近 7 天</button>
+            <button type="button" data-range="30d">近 30 天</button>
+            <button type="button" data-range="all">全部</button>
+            <button type="button" data-range="custom">自定义</button>
+          </div>
+          <select id="source-filter" aria-label="采集来源筛选">
+            <option value="all">全部来源</option>
+            <option value="auto">仅定时（30分钟）</option>
+            <option value="manual">仅手动采集</option>
+          </select>
+        </div>
+        <div class="toolbar-group">
+          <button type="button" id="refresh-btn">刷新</button>
+          <button type="button" id="snapshot-btn" class="btn-primary">立即采集快照</button>
+          <button type="button" id="export-btn">导出 CSV</button>
+        </div>
+      </div>
+
+      <div id="custom-range-bar" class="custom-range" hidden>
+        <span>北京时间区间：</span>
+        <input type="datetime-local" id="range-from" aria-label="开始时间" />
+        <span>至</span>
+        <input type="datetime-local" id="range-to" aria-label="结束时间" />
+        <button type="button" id="apply-range-btn">应用筛选</button>
+      </div>
+
+      <div id="dash-notice" class="notice" hidden></div>
+
+      <div class="chart-head">
+        <h2>在线机器数量变化趋势</h2>
+        <div id="chart-readout" class="chart-readout">等待数据加载…</div>
+      </div>
+      <div id="chart-container" class="chart-box">
+        <div id="chart-empty" class="chart-empty" hidden></div>
+        <svg id="trend-svg" role="img" aria-label="在线机器数量趋势图"></svg>
+      </div>
+    </section>
+
+    <section class="panel" aria-label="历史采样明细">
+      <div class="table-head">
+        <h2>历史采样记录</h2>
+        <span id="table-meta" class="table-meta"></span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>统计时间（北京时间）</th>
+              <th>在线机器数</th>
+              <th>采集方式</th>
+              <th>记录写入时间</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="records-tbody"></tbody>
+        </table>
+      </div>
+      <div class="pager">
+        <span id="pager-info">第 1 / 1 页</span>
+        <div class="pager-buttons">
+          <button type="button" id="prev-page-btn">上一页</button>
+          <button type="button" id="next-page-btn">下一页</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      const TOKEN_KEY = 'web2term_admin_token';
+      const THEME_KEY = 'web2term_admin_theme';
+      const PAGE_SIZE = 50;
+      const HOUR_MS = 3600 * 1000;
+      const DAY_MS = 24 * HOUR_MS;
+
+      const basePath = window.location.pathname.replace(/\/admin\/online-machines\/?$/, '');
+      const apiUrl = (path) => `${basePath}${path}`;
+
+      const state = {
+        token: localStorage.getItem(TOKEN_KEY) || '',
+        email: '',
+        range: '24h',
+        source: 'all',
+        customFrom: null,
+        customTo: null,
+        page: 1,
+        data: null,
+        clockOffsetMs: 0,
+        lastLoadedAt: 0,
+        cooldownUntil: 0,
+        activeIndex: null,
+      };
+
+      const el = (id) => document.getElementById(id);
+      const loginView = el('login-view');
+      const dashboardView = el('dashboard-view');
+      const loginForm = el('login-form');
+      const loginEmail = el('login-email');
+      const loginCode = el('login-code');
+      const sendCodeBtn = el('send-code-btn');
+      const loginSubmitBtn = el('login-submit-btn');
+      const loginNotice = el('login-notice');
+      const dashNotice = el('dash-notice');
+      const livePill = el('live-pill');
+      const livePillText = el('live-pill-text');
+      const adminEmailEl = el('admin-email');
+      const kpiCurrent = el('kpi-current');
+      const kpiCurrentSub = el('kpi-current-sub');
+      const kpiPeak = el('kpi-peak');
+      const kpiPeakSub = el('kpi-peak-sub');
+      const kpiAvg = el('kpi-avg');
+      const kpiAvgSub = el('kpi-avg-sub');
+      const kpiNext = el('kpi-next');
+      const kpiNextSub = el('kpi-next-sub');
+      const sourceFilter = el('source-filter');
+      const customRangeBar = el('custom-range-bar');
+      const rangeFromInput = el('range-from');
+      const rangeToInput = el('range-to');
+      const applyRangeBtn = el('apply-range-btn');
+      const refreshBtn = el('refresh-btn');
+      const snapshotBtn = el('snapshot-btn');
+      const exportBtn = el('export-btn');
+      const chartContainer = el('chart-container');
+      const chartEmpty = el('chart-empty');
+      const trendSvg = el('trend-svg');
+      const chartReadout = el('chart-readout');
+      const tableMeta = el('table-meta');
+      const recordsTbody = el('records-tbody');
+      const pagerInfo = el('pager-info');
+      const prevPageBtn = el('prev-page-btn');
+      const nextPageBtn = el('next-page-btn');
+
+      // Theme management
+      function applyTheme(theme) {
+        document.documentElement.setAttribute('data-theme', theme);
+      }
+      function initialTheme() {
+        const saved = localStorage.getItem(THEME_KEY);
+        if (saved === 'light' || saved === 'dark') return saved;
+        return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      }
+      function toggleTheme() {
+        const current = document.documentElement.getAttribute('data-theme') || 'light';
+        const next = current === 'dark' ? 'light' : 'dark';
+        localStorage.setItem(THEME_KEY, next);
+        applyTheme(next);
+        if (state.data) renderChart();
+      }
+      applyTheme(initialTheme());
+      el('login-theme-btn').addEventListener('click', toggleTheme);
+      el('theme-btn').addEventListener('click', toggleTheme);
+
+      // Formatters in Beijing time (UTC+8)
+      function beijingParts(ms) {
+        const shifted = new Date(ms + 8 * HOUR_MS);
+        const pad = (n) => String(n).padStart(2, '0');
+        return {
+          y: shifted.getUTCFullYear(),
+          m: pad(shifted.getUTCMonth() + 1),
+          d: pad(shifted.getUTCDate()),
+          hh: pad(shifted.getUTCHours()),
+          mm: pad(shifted.getUTCMinutes()),
+          ss: pad(shifted.getUTCSeconds()),
+        };
+      }
+      function fmtDateTime(ms) {
+        const p = beijingParts(ms);
+        return `${p.y}-${p.m}-${p.d} ${p.hh}:${p.mm}:${p.ss}`;
+      }
+      function fmtShortDateTime(ms) {
+        const p = beijingParts(ms);
+        return `${p.m}-${p.d} ${p.hh}:${p.mm}`;
+      }
+      function fmtTime(ms) {
+        const p = beijingParts(ms);
+        return `${p.hh}:${p.mm}:${p.ss}`;
+      }
+      function fmtInputBeijing(ms) {
+        const p = beijingParts(ms);
+        return `${p.y}-${p.m}-${p.d}T${p.hh}:${p.mm}`;
+      }
+      function parseInputBeijing(value) {
+        if (!value) return null;
+        const parsed = Date.parse(`${value}:00+08:00`);
+        return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+      }
+
+      function showNotice(box, type, text) {
+        if (!text) {
+          box.hidden = true;
+          box.textContent = '';
+          box.className = 'notice';
+          return;
+        }
+        box.hidden = false;
+        box.textContent = text;
+        box.className = `notice is-${type}`;
+      }
+
+      function showView(loggedIn) {
+        loginView.hidden = loggedIn;
+        dashboardView.hidden = !loggedIn;
+      }
+
+      function clearAuth(message) {
+        state.token = '';
+        state.email = '';
+        state.data = null;
+        localStorage.removeItem(TOKEN_KEY);
+        showView(false);
+        if (message) {
+          showNotice(loginNotice, 'error', message);
+        }
+      }
+
+      async function apiFetch(path, options) {
+        const headers = Object.assign({}, (options && options.headers) || {});
+        if (state.token) {
+          headers['Authorization'] = `Bearer ${state.token}`;
+        }
+        const res = await fetch(apiUrl(path), Object.assign({}, options || {}, { headers }));
+        let body = null;
+        const ct = res.headers.get('content-type') || '';
+        if (res.status !== 204 && ct.includes('application/json')) {
+          try { body = await res.json(); } catch (_) { body = null; }
+        }
+        return { res, body };
+      }
+
+      // Login logic
+      function updateSendCodeCooldown() {
+        const remaining = Math.ceil((state.cooldownUntil - Date.now()) / 1000);
+        if (remaining > 0) {
+          sendCodeBtn.disabled = true;
+          sendCodeBtn.textContent = `${remaining}s 后重发`;
+        } else {
+          sendCodeBtn.disabled = false;
+          sendCodeBtn.textContent = '发送验证码';
+        }
+      }
+
+      sendCodeBtn.addEventListener('click', async () => {
+        const email = loginEmail.value.trim();
+        if (!email) {
+          showNotice(loginNotice, 'error', '请先输入管理员邮箱。');
+          loginEmail.focus();
+          return;
+        }
+        showNotice(loginNotice, '', '');
+        sendCodeBtn.disabled = true;
+        sendCodeBtn.textContent = '发送中…';
+        try {
+          const { res, body } = await apiFetch('/api/user/login/code', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email }),
+          });
+          if (!res.ok) {
+            sendCodeBtn.disabled = false;
+            sendCodeBtn.textContent = '发送验证码';
+            showNotice(loginNotice, 'error', (body && body.message) || `发送验证码失败（HTTP ${res.status}）`);
+            return;
+          }
+          state.cooldownUntil = Date.now() + 60_000;
+          updateSendCodeCooldown();
+          showNotice(loginNotice, 'ok', '验证码已发送至邮箱，10 分钟内有效。');
+          loginCode.focus();
+        } catch (_) {
+          sendCodeBtn.disabled = false;
+          sendCodeBtn.textContent = '发送验证码';
+          showNotice(loginNotice, 'error', '网络请求失败，请检查后端连接。');
+        }
+      });
+
+      loginForm.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const email = loginEmail.value.trim();
+        const code = loginCode.value.trim();
+        if (!email) {
+          showNotice(loginNotice, 'error', '请输入管理员邮箱。');
+          loginEmail.focus();
+          return;
+        }
+        if (!/^\d{6}$/.test(code)) {
+          showNotice(loginNotice, 'error', '请输入 6 位数字验证码。');
+          loginCode.focus();
+          return;
+        }
+        showNotice(loginNotice, '', '');
+        loginSubmitBtn.disabled = true;
+        loginSubmitBtn.textContent = '登录中…';
+        try {
+          const { res, body } = await apiFetch('/api/user/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email, code }),
+          });
+          if (!res.ok || !body || !body.accessToken || !body.user) {
+            showNotice(loginNotice, 'error', (body && body.message) || `登录失败（HTTP ${res.status}）`);
+            return;
+          }
+          if (body.user.role !== 'ADMIN') {
+            showNotice(loginNotice, 'error', `账号 ${body.user.email || email} 不是管理员（需要 role = ADMIN）。`);
+            return;
+          }
+          state.token = body.accessToken;
+          state.email = body.user.email || email;
+          localStorage.setItem(TOKEN_KEY, state.token);
+          loginCode.value = '';
+          showNotice(loginNotice, '', '');
+          await enterDashboard();
+        } catch (_) {
+          showNotice(loginNotice, 'error', '网络请求失败，请稍后重试。');
+        } finally {
+          loginSubmitBtn.disabled = false;
+          loginSubmitBtn.textContent = '登录并进入';
+        }
+      });
+
+      el('logout-btn').addEventListener('click', () => {
+        clearAuth('');
+      });
+
+      // Dashboard range helpers
+      function resolveTimeRange() {
+        const now = Date.now() + state.clockOffsetMs;
+        if (state.range === '24h') return { from: Math.max(0, Math.floor(now - DAY_MS)), to: null };
+        if (state.range === '7d') return { from: Math.max(0, Math.floor(now - 7 * DAY_MS)), to: null };
+        if (state.range === '30d') return { from: Math.max(0, Math.floor(now - 30 * DAY_MS)), to: null };
+        if (state.range === 'custom') return { from: state.customFrom, to: state.customTo };
+        return { from: null, to: null };
+      }
+
+      async function loadData(silent) {
+        if (!state.token) return;
+        if (!silent) {
+          refreshBtn.disabled = true;
+          refreshBtn.textContent = '加载中…';
+        }
+        try {
+          const params = new URLSearchParams();
+          params.set('limit', '5000');
+          params.set('offset', '0');
+          if (state.source !== 'all') params.set('source', state.source);
+          const { from, to } = resolveTimeRange();
+          if (from !== null) params.set('from', String(from));
+          if (to !== null) params.set('to', String(to));
+
+          const { res, body } = await apiFetch(`/api/v1/admin/online-machines?${params.toString()}`);
+          if (res.status === 401 || res.status === 403) {
+            clearAuth((body && body.message) || '登录凭据已失效或权限不足，请重新登录。');
+            return;
+          }
+          if (!res.ok || !body) {
+            showNotice(dashNotice, 'error', (body && body.message) || `读取统计失败（HTTP ${res.status}）`);
+            return;
+          }
+          showNotice(dashNotice, '', '');
+          state.data = body;
+          state.lastLoadedAt = Date.now();
+          if (typeof body.serverNow === 'number') {
+            state.clockOffsetMs = body.serverNow - Date.now();
+          }
+          state.activeIndex = null;
+          renderDashboard();
+        } catch (_) {
+          if (!silent) {
+            showNotice(dashNotice, 'error', '无法连接到后端接口，请检查网络或服务状态。');
+          }
+        } finally {
+          refreshBtn.disabled = false;
+          refreshBtn.textContent = '刷新';
+        }
+      }
+
+      function renderCountdown() {
+        if (!state.data || typeof state.data.nextSampleAt !== 'number') return;
+        const now = Date.now() + state.clockOffsetMs;
+        const diffSec = Math.max(0, Math.ceil((state.data.nextSampleAt - now) / 1000));
+        const mm = String(Math.floor(diffSec / 60)).padStart(2, '0');
+        const ss = String(diffSec % 60).padStart(2, '0');
+        kpiNextSub.textContent = diffSec === 0 ? '即将自动统计 · 每 30 分钟一次' : `剩余 ${mm} 分 ${ss} 秒 · 每 30 分钟保存`;
+      }
+
+      function renderDashboard() {
+        const d = state.data;
+        if (!d) return;
+
+        adminEmailEl.textContent = state.email || '管理员';
+        adminEmailEl.title = state.email || '';
+
+        const current = d.currentOnline ?? 0;
+        livePill.className = current > 0 ? 'live-pill is-online' : 'live-pill';
+        livePillText.textContent = `当前在线 ${current.toLocaleString('zh-CN')} 台`;
+
+        kpiCurrent.textContent = current.toLocaleString('zh-CN');
+        kpiCurrentSub.textContent = `更新于 ${fmtTime(state.lastLoadedAt)} · 每 30 秒自动刷新`;
+
+        const s = d.summary || { count: 0, peak: 0, peakAt: null, min: 0, avg: 0 };
+        if (s.count > 0) {
+          kpiPeak.textContent = s.peak.toLocaleString('zh-CN');
+          kpiPeakSub.textContent = s.peakAt ? `发生于 ${fmtDateTime(s.peakAt)}` : '—';
+          kpiAvg.textContent = Number(s.avg).toFixed(1);
+          kpiAvgSub.textContent = `最低 ${s.min.toLocaleString('zh-CN')} 台 · 共 ${s.count.toLocaleString('zh-CN')} 条记录`;
+        } else {
+          kpiPeak.textContent = '—';
+          kpiPeakSub.textContent = '当前筛选区间暂无记录';
+          kpiAvg.textContent = '—';
+          kpiAvgSub.textContent = '共 0 条记录';
+        }
+
+        kpiNext.textContent = fmtTime(d.nextSampleAt);
+        renderCountdown();
+
+        renderChart();
+        renderTable();
+      }
+
+      function chartPalette() {
+        const styles = getComputedStyle(document.documentElement);
+        return {
+          text: styles.getPropertyValue('--text').trim(),
+          muted: styles.getPropertyValue('--muted').trim(),
+          border: styles.getPropertyValue('--border').trim(),
+          accent: styles.getPropertyValue('--accent').trim(),
+          warn: styles.getPropertyValue('--warn').trim(),
+          surface: styles.getPropertyValue('--surface').trim(),
+        };
+      }
+
+      function renderChart() {
+        const d = state.data;
+        const itemsDesc = (d && Array.isArray(d.items)) ? d.items : [];
+        const points = itemsDesc.slice().sort((a, b) => a.sampledAt - b.sampledAt);
+
+        trendSvg.replaceChildren();
+        if (points.length === 0) {
+          trendSvg.hidden = true;
+          chartEmpty.hidden = false;
+          chartEmpty.textContent = '当前时间范围内暂无采样数据。系统会在每个整点与半点自动记录在线机器数，也可点击「立即采集快照」立即写入一条测试记录。';
+          chartReadout.textContent = '暂无数据';
+          return;
+        }
+        trendSvg.hidden = false;
+        chartEmpty.hidden = true;
+
+        const rect = chartContainer.getBoundingClientRect();
+        const width = Math.max(320, Math.round(rect.width || 800));
+        const height = Math.max(220, Math.round(rect.height || 260));
+        trendSvg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+
+        const colors = chartPalette();
+        const maxVal = Math.max(1, ...points.map((p) => p.onlineCount));
+        const step = Math.max(1, Math.ceil(maxVal / 4));
+        const yMax = Math.ceil(maxVal / step) * step;
+        const ticks = [];
+        for (let v = 0; v <= yMax; v += step) ticks.push(v);
+
+        const left = Math.max(36, String(yMax).length * 8 + 14);
+        const right = 18;
+        const top = 16;
+        const bottom = 32;
+        const plotW = Math.max(40, width - left - right);
+        const plotH = Math.max(40, height - top - bottom);
+
+        const minT = points[0].sampledAt;
+        const maxT = points[points.length - 1].sampledAt;
+        const spanT = maxT - minT;
+        const xOf = (idx) => {
+          if (points.length === 1 || spanT === 0) return left + plotW / 2;
+          return left + ((points[idx].sampledAt - minT) / spanT) * plotW;
+        };
+        const yOf = (val) => top + plotH - (val / yMax) * plotH;
+
+        const svgEl = (tag, attrs) => {
+          const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+          for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+          return node;
+        };
+
+        // Gradient definition
+        const defs = svgEl('defs', {});
+        const grad = svgEl('linearGradient', { id: 'areaGrad', x1: '0', y1: '0', x2: '0', y2: '1' });
+        grad.appendChild(svgEl('stop', { offset: '0%', 'stop-color': colors.accent, 'stop-opacity': '0.26' }));
+        grad.appendChild(svgEl('stop', { offset: '100%', 'stop-color': colors.accent, 'stop-opacity': '0.02' }));
+        defs.appendChild(grad);
+        trendSvg.appendChild(defs);
+
+        // Y-axis grid & labels
+        ticks.forEach((v) => {
+          const y = yOf(v);
+          trendSvg.appendChild(svgEl('line', {
+            x1: left, x2: width - right, y1: y, y2: y,
+            stroke: colors.border,
+            'stroke-width': v === 0 ? 1.2 : 1,
+            'stroke-dasharray': v === 0 ? '' : '3 3',
+          }));
+          const label = svgEl('text', {
+            x: left - 8, y, dy: '0.35em', 'text-anchor': 'end',
+            fill: colors.muted, 'font-size': 11,
+          });
+          label.textContent = String(v);
+          trendSvg.appendChild(label);
+        });
+
+        // X-axis labels (up to 5 evenly spaced timestamps)
+        const labelCount = Math.min(points.length, 5);
+        const usedIndices = new Set();
+        for (let i = 0; i < labelCount; i++) {
+          const idx = labelCount === 1 ? 0 : Math.round((i * (points.length - 1)) / (labelCount - 1));
+          if (usedIndices.has(idx)) continue;
+          usedIndices.add(idx);
+          const x = xOf(idx);
+          const label = svgEl('text', {
+            x, y: height - 10,
+            'text-anchor': idx === 0 && points.length > 1 ? 'start' : idx === points.length - 1 && points.length > 1 ? 'end' : 'middle',
+            fill: colors.muted, 'font-size': 11,
+          });
+          label.textContent = spanT > 36 * HOUR_MS ? fmtShortDateTime(points[idx].sampledAt) : fmtTime(points[idx].sampledAt).slice(0, 5);
+          trendSvg.appendChild(label);
+        }
+
+        // Area + Line
+        if (points.length > 1) {
+          const coords = points.map((p, idx) => `${xOf(idx).toFixed(1)},${yOf(p.onlineCount).toFixed(1)}`);
+          const baseline = (top + plotH).toFixed(1);
+          const areaPath = `M${xOf(0).toFixed(1)},${baseline} L${coords.join(' L')} L${xOf(points.length - 1).toFixed(1)},${baseline} Z`;
+          trendSvg.appendChild(svgEl('path', { d: areaPath, fill: 'url(#areaGrad)' }));
+          trendSvg.appendChild(svgEl('polyline', {
+            points: coords.join(' '),
+            fill: 'none',
+            stroke: colors.accent,
+            'stroke-width': 2.2,
+            'stroke-linejoin': 'round',
+            'stroke-linecap': 'round',
+          }));
+        }
+
+        // Crosshair line + active marker layer
+        const crosshair = svgEl('line', {
+          x1: 0, x2: 0, y1: top, y2: top + plotH,
+          stroke: colors.muted, 'stroke-width': 1, 'stroke-dasharray': '3 3',
+          visibility: 'hidden',
+        });
+        trendSvg.appendChild(crosshair);
+
+        // Dots (skip dense dots if huge dataset unless hovered, or draw subtle dots <= 120)
+        if (points.length <= 160) {
+          points.forEach((p, idx) => {
+            trendSvg.appendChild(svgEl('circle', {
+              cx: xOf(idx), cy: yOf(p.onlineCount),
+              r: points.length <= 48 ? 3.2 : 2.2,
+              fill: p.source === 'manual' ? colors.warn : colors.accent,
+              stroke: colors.surface,
+              'stroke-width': 1.2,
+            }));
+          });
+        }
+
+        const activeDot = svgEl('circle', {
+          cx: 0, cy: 0, r: 5.2,
+          fill: colors.accent, stroke: colors.surface, 'stroke-width': 2,
+          visibility: 'hidden',
+        });
+        trendSvg.appendChild(activeDot);
+
+        function setActive(idx) {
+          const clamped = Math.max(0, Math.min(points.length - 1, idx));
+          state.activeIndex = clamped;
+          const p = points[clamped];
+          const x = xOf(clamped);
+          const y = yOf(p.onlineCount);
+          crosshair.setAttribute('x1', x);
+          crosshair.setAttribute('x2', x);
+          crosshair.setAttribute('visibility', 'visible');
+          activeDot.setAttribute('cx', x);
+          activeDot.setAttribute('cy', y);
+          activeDot.setAttribute('fill', p.source === 'manual' ? colors.warn : colors.accent);
+          activeDot.setAttribute('visibility', 'visible');
+
+          chartReadout.replaceChildren();
+          const timeSpan = document.createElement('span');
+          timeSpan.textContent = `${fmtDateTime(p.sampledAt)} · `;
+          const valStrong = document.createElement('strong');
+          valStrong.textContent = `${p.onlineCount.toLocaleString('zh-CN')} 台在线`;
+          const srcSpan = document.createElement('span');
+          srcSpan.textContent = ` · ${p.source === 'manual' ? '手动采集' : '定时采集'}`;
+          chartReadout.append(timeSpan, valStrong, srcSpan);
+        }
+
+        setActive(state.activeIndex !== null ? state.activeIndex : points.length - 1);
+
+        // Pointer overlay
+        const overlay = svgEl('rect', {
+          x: left, y: top, width: plotW, height: plotH,
+          fill: 'transparent',
+          style: 'cursor: crosshair;',
+        });
+        const findNearest = (clientX) => {
+          const box = trendSvg.getBoundingClientRect();
+          const svgX = ((clientX - box.left) / Math.max(1, box.width)) * width;
+          let best = 0;
+          let bestDist = Infinity;
+          for (let i = 0; i < points.length; i++) {
+            const dist = Math.abs(xOf(i) - svgX);
+            if (dist < bestDist) {
+              bestDist = dist;
+              best = i;
+            }
+          }
+          setActive(best);
+        };
+        overlay.addEventListener('pointermove', (e) => findNearest(e.clientX));
+        overlay.addEventListener('click', (e) => findNearest(e.clientX));
+        trendSvg.appendChild(overlay);
+      }
+
+      function renderTable() {
+        const d = state.data;
+        const items = (d && Array.isArray(d.items)) ? d.items : [];
+        const total = d ? d.total : 0;
+        const totalPages = Math.max(1, Math.ceil(items.length / PAGE_SIZE));
+        if (state.page > totalPages) state.page = totalPages;
+        if (state.page < 1) state.page = 1;
+
+        const startIdx = (state.page - 1) * PAGE_SIZE;
+        const slice = items.slice(startIdx, startIdx + PAGE_SIZE);
+        const peak = Math.max(1, (d && d.summary && d.summary.peak) || 1);
+
+        tableMeta.textContent = total > items.length
+          ? `共 ${total.toLocaleString('zh-CN')} 条，当前展示最新 ${items.length.toLocaleString('zh-CN')} 条`
+          : `共 ${total.toLocaleString('zh-CN')} 条记录`;
+
+        recordsTbody.replaceChildren();
+        if (slice.length === 0) {
+          const tr = document.createElement('tr');
+          const td = document.createElement('td');
+          td.colSpan = 6;
+          td.style.textAlign = 'center';
+          td.style.color = 'var(--muted)';
+          td.style.padding = '24px 12px';
+          td.textContent = '暂无符合条件的记录';
+          tr.appendChild(td);
+          recordsTbody.appendChild(tr);
+        } else {
+          slice.forEach((row) => {
+            const tr = document.createElement('tr');
+
+            const idTd = document.createElement('td');
+            idTd.className = 'mono';
+            idTd.textContent = `#${row.id}`;
+
+            const timeTd = document.createElement('td');
+            timeTd.className = 'mono';
+            timeTd.textContent = fmtDateTime(row.sampledAt);
+
+            const countTd = document.createElement('td');
+            const countWrap = document.createElement('span');
+            countWrap.className = 'count-cell';
+            const num = document.createElement('strong');
+            num.textContent = `${row.onlineCount.toLocaleString('zh-CN')} 台`;
+            const track = document.createElement('span');
+            track.className = 'count-bar-track';
+            const fill = document.createElement('span');
+            fill.className = 'count-bar-fill';
+            const pct = row.onlineCount === 0 ? 0 : Math.max(4, Math.min(100, Math.round((row.onlineCount / peak) * 100)));
+            fill.style.width = `${pct}%`;
+            track.appendChild(fill);
+            countWrap.append(num, track);
+            countTd.appendChild(countWrap);
+
+            const srcTd = document.createElement('td');
+            const tag = document.createElement('span');
+            tag.className = row.source === 'manual' ? 'source-tag is-manual' : 'source-tag is-auto';
+            tag.textContent = row.source === 'manual' ? '手动采集' : '定时采集';
+            srcTd.appendChild(tag);
+
+            const createdTd = document.createElement('td');
+            createdTd.className = 'mono';
+            createdTd.style.color = 'var(--muted)';
+            createdTd.textContent = fmtDateTime(row.createdAt);
+
+            const actTd = document.createElement('td');
+            const delBtn = document.createElement('button');
+            delBtn.type = 'button';
+            delBtn.className = 'btn-danger-ghost';
+            delBtn.textContent = '删除';
+            delBtn.addEventListener('click', () => void deleteRow(row));
+            actTd.appendChild(delBtn);
+
+            tr.append(idTd, timeTd, countTd, srcTd, createdTd, actTd);
+            recordsTbody.appendChild(tr);
+          });
+        }
+
+        pagerInfo.textContent = `第 ${state.page} / ${totalPages} 页`;
+        prevPageBtn.disabled = state.page <= 1;
+        nextPageBtn.disabled = state.page >= totalPages;
+      }
+
+      async function deleteRow(row) {
+        if (!window.confirm(`确定删除 ${fmtDateTime(row.sampledAt)}（${row.onlineCount} 台）这条记录吗？`)) {
+          return;
+        }
+        try {
+          const { res, body } = await apiFetch(`/api/v1/admin/online-machines/${row.id}`, { method: 'DELETE' });
+          if (res.status === 401 || res.status === 403) {
+            clearAuth((body && body.message) || '凭据失效，请重新登录。');
+            return;
+          }
+          if (!res.ok) {
+            showNotice(dashNotice, 'error', (body && body.message) || `删除失败（HTTP ${res.status}）`);
+            return;
+          }
+          await loadData(true);
+          showNotice(dashNotice, 'ok', `已删除记录 #${row.id}。`);
+        } catch (_) {
+          showNotice(dashNotice, 'error', '删除失败，请检查网络连接。');
+        }
+      }
+
+      // Toolbar actions
+      document.querySelectorAll('.segmented button[data-range]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const nextRange = btn.getAttribute('data-range');
+          state.range = nextRange;
+          state.page = 1;
+          document.querySelectorAll('.segmented button[data-range]').forEach((b) => {
+            b.classList.toggle('is-active', b === btn);
+          });
+          if (nextRange === 'custom') {
+            customRangeBar.hidden = false;
+            const now = Date.now() + state.clockOffsetMs;
+            if (!rangeFromInput.value) rangeFromInput.value = fmtInputBeijing(now - DAY_MS);
+            if (!rangeToInput.value) rangeToInput.value = fmtInputBeijing(now);
+            state.customFrom = parseInputBeijing(rangeFromInput.value);
+            state.customTo = parseInputBeijing(rangeToInput.value);
+          } else {
+            customRangeBar.hidden = true;
+            void loadData(false);
+          }
+        });
+      });
+
+      applyRangeBtn.addEventListener('click', () => {
+        const from = parseInputBeijing(rangeFromInput.value);
+        const to = parseInputBeijing(rangeToInput.value);
+        if (from !== null && to !== null && from > to) {
+          showNotice(dashNotice, 'error', '开始时间不能晚于结束时间。');
+          return;
+        }
+        state.customFrom = from;
+        state.customTo = to;
+        state.page = 1;
+        void loadData(false);
+      });
+
+      sourceFilter.addEventListener('change', () => {
+        state.source = sourceFilter.value;
+        state.page = 1;
+        void loadData(false);
+      });
+
+      refreshBtn.addEventListener('click', () => void loadData(false));
+
+      snapshotBtn.addEventListener('click', async () => {
+        snapshotBtn.disabled = true;
+        snapshotBtn.textContent = '采集中…';
+        try {
+          const { res, body } = await apiFetch('/api/v1/admin/online-machines/snapshot', { method: 'POST' });
+          if (res.status === 401 || res.status === 403) {
+            clearAuth((body && body.message) || '凭据失效，请重新登录。');
+            return;
+          }
+          if (!res.ok || !body) {
+            showNotice(dashNotice, 'error', (body && body.message) || `采集失败（HTTP ${res.status}）`);
+            return;
+          }
+          await loadData(true);
+          showNotice(dashNotice, 'ok', `已保存快照：${fmtDateTime(body.sampledAt)} · ${body.onlineCount} 台在线。`);
+        } catch (_) {
+          showNotice(dashNotice, 'error', '采集失败，请检查网络连接。');
+        } finally {
+          snapshotBtn.disabled = false;
+          snapshotBtn.textContent = '立即采集快照';
+        }
+      });
+
+      exportBtn.addEventListener('click', () => {
+        const items = (state.data && Array.isArray(state.data.items)) ? state.data.items : [];
+        if (items.length === 0) {
+          showNotice(dashNotice, 'info', '当前筛选结果为空，无需导出。');
+          return;
+        }
+        const rows = [['ID', '统计时间(北京时间)', '在线机器数', '采集方式', '写入时间(北京时间)']];
+        items.forEach((item) => {
+          rows.push([
+            String(item.id),
+            fmtDateTime(item.sampledAt),
+            String(item.onlineCount),
+            item.source === 'manual' ? '手动采集' : '定时采集',
+            fmtDateTime(item.createdAt),
+          ]);
+        });
+        const csv = '\uFEFF' + rows.map((r) => r.map((v) => `"${v.replace(/"/g, '""')}"`).join(',')).join('\r\n');
+        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        const stamp = fmtDateTime(Date.now() + state.clockOffsetMs).replace(/[-: ]/g, '').slice(0, 14);
+        a.href = url;
+        a.download = `web2term-online-machines-${stamp}.csv`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+      });
+
+      prevPageBtn.addEventListener('click', () => {
+        if (state.page > 1) {
+          state.page--;
+          renderTable();
+        }
+      });
+      nextPageBtn.addEventListener('click', () => {
+        state.page++;
+        renderTable();
+      });
+
+      // Boot & timers
+      async function enterDashboard() {
+        showView(true);
+        try {
+          const { res, body } = await apiFetch('/api/user/me');
+          if (res.ok && body && body.email) {
+            state.email = body.email;
+            if (body.role !== 'ADMIN') {
+              clearAuth(`当前账号 ${body.email} 不是管理员（需要 role = ADMIN）。`);
+              return;
+            }
+          } else if (res.status === 401 || res.status === 403) {
+            clearAuth((body && body.message) || '登录凭据已失效，请重新登录。');
+            return;
+          }
+        } catch (_) {
+          // Proceed to loadData; it will enforce auth and surface network errors.
+        }
+        await loadData(false);
+      }
+
+      if (window.ResizeObserver) {
+        new ResizeObserver(() => {
+          if (state.data && !dashboardView.hidden) renderChart();
+        }).observe(chartContainer);
+      } else {
+        window.addEventListener('resize', () => {
+          if (state.data && !dashboardView.hidden) renderChart();
+        });
+      }
+
+      setInterval(() => {
+        updateSendCodeCooldown();
+        if (!dashboardView.hidden) renderCountdown();
+      }, 1000);
+
+      setInterval(() => {
+        if (!dashboardView.hidden && document.visibilityState === 'visible' && state.token) {
+          void loadData(true);
+        }
+      }, 30_000);
+
+      if (state.token) {
+        void enterDashboard();
+      } else {
+        showView(false);
+      }
+    })();
+  </script>
+</body>
+</html>
