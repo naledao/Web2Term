@@ -188,6 +188,23 @@ function aiStudioCodeTurn(id, jsonText, initiallyHiddenInnerText = true) {
   return { turn, pre, textChunk }
 }
 
+function aiStudioCodeCardTurn(id, jsonText, initiallyHiddenInnerText = true, header = 'code JSON download content_copy') {
+  const code = el('code', {}, jsonText)
+  const pre = el('pre', {}, [code])
+  const textChunk = el('ms-text-chunk', {}, [
+    el('mat-expansion-panel-header', { role: 'button' }, header),
+    el('div', {}, [pre])
+  ])
+  if (initiallyHiddenInnerText) pre.overrideInnerText = ''
+  const turn = el('ms-chat-turn', { id }, [
+    el('div', { 'data-turn-role': 'Model' }, [
+      el('div', {}, 'Model'),
+      el('ms-prompt-chunk', {}, [textChunk])
+    ])
+  ])
+  return { turn, pre, textChunk }
+}
+
 function createFixture(nodes) {
   const events = []
   const timers = new Map()
@@ -258,6 +275,12 @@ function createFixture(nodes) {
       window.__rescanFixture.state.replyActionDetected = false
       window.__rescanFixture.setReplyWaiting(++now, 'result-sent')
     },
+    confirmGoal() {
+      window.__rescanFixture.report({ event: 'user-message', text: '分析项目', submissionKind: 'goal' })
+      window.__rescanFixture.state.taskActive = true
+      window.__rescanFixture.state.replyActionDetected = false
+      window.__rescanFixture.setReplyWaiting(++now, 'user-sent')
+    },
     triggerMutationAndSettle() {
       notifyMutation()
       const entry = [...timers.entries()].find(([, timer]) => timer.delay === 800 && isRescanTimer(timer))
@@ -275,6 +298,9 @@ function createFixture(nodes) {
     fireNextRescan,
     scans: () => events.filter((event) => event.event === 'scan'),
     readFilesEvents: () => events.filter((event) => event.event === 'read-files'),
+    toolPromptReadEvents: () => events.filter((event) => event.event === 'tool-prompt-read'),
+    assistantMessages: () => events.filter((event) => event.event === 'assistant-message'),
+    taskFinishedEvents: () => events.filter((event) => event.event === 'task-finished'),
     commandEvents: () => events.filter((event) => event.event === 'command')
   }
 }
@@ -357,4 +383,132 @@ test('does not schedule empty-text retries when idle or when textContent is empt
   blankFixture.confirmResult()
   blankFixture.triggerMutationAndSettle()
   assert.equal(blankFixture.pendingRescans().length, 0)
+})
+
+test('retries and dispatches read_tool_prompt when AI Studio code-card header is visible before pre innerText', () => {
+  const payload = JSON.stringify({ type: 'read_tool_prompt', tools: ['read_files'] })
+  const { turn, pre } = aiStudioCodeCardTurn('turn-tool-prompt-card-1', payload, true)
+  const f = createFixture([turn])
+  f.confirmGoal()
+
+  f.triggerMutationAndSettle()
+  assert.equal(f.toolPromptReadEvents().length, 0)
+  assert.equal(f.assistantMessages().length, 0)
+  assert.equal(f.taskFinishedEvents().length, 0)
+  assert.equal(f.scans().at(-1).emptyTextRetry, 1)
+  assert.deepEqual(f.pendingRescans().map((timer) => timer.delay), [400])
+  assert.equal(f.controller.focusSnapshot().reply.answer, '')
+
+  assert.equal(f.fireNextRescan(), 400)
+  assert.equal(f.toolPromptReadEvents().length, 0)
+  assert.deepEqual(f.pendingRescans().map((timer) => timer.delay), [600])
+
+  pre.overrideInnerText = null
+  assert.equal(f.fireNextRescan(), 600)
+  assert.equal(f.toolPromptReadEvents().length, 1)
+  assert.equal(f.toolPromptReadEvents()[0].rawJson, payload)
+  assert.equal(f.assistantMessages().length, 0)
+  assert.equal(f.taskFinishedEvents().length, 0)
+  assert.equal(f.controller.status().awaitingReplySince, 0)
+})
+
+test('retries and dispatches command inside AI Studio code card with visible header', () => {
+  const payload = JSON.stringify({ command: 'Get-Content -LiteralPath App.java', description: '读取文件' })
+  const { turn, pre } = aiStudioCodeCardTurn('turn-command-card-1', payload, true)
+  const f = createFixture([turn])
+  f.confirmGoal()
+
+  f.triggerMutationAndSettle()
+  assert.equal(f.commandEvents().length, 0)
+  assert.equal(f.assistantMessages().length, 0)
+  assert.deepEqual(f.pendingRescans().map((timer) => timer.delay), [400])
+
+  pre.overrideInnerText = null
+  f.fireNextRescan()
+  assert.equal(f.commandEvents().length, 1)
+  assert.equal(f.commandEvents()[0].command, 'Get-Content -LiteralPath App.java')
+  assert.equal(f.assistantMessages().length, 0)
+})
+
+test('never settles unrendered protocol code card as assistant-message when retries exhaust', () => {
+  const payload = JSON.stringify({ type: 'read_tool_prompt', tools: ['read_files'] })
+  const { turn, pre } = aiStudioCodeCardTurn('turn-tool-prompt-exhausted-1', payload, true)
+  const f = createFixture([turn])
+  f.confirmGoal()
+
+  f.triggerMutationAndSettle()
+  const delays = []
+  while (f.pendingRescans().length > 0) delays.push(f.fireNextRescan())
+  assert.deepEqual(delays, [400, 600, 800, 1200, 2000, 3000, 5000, 8000, 250])
+  assert.equal(f.assistantMessages().length, 0)
+  assert.equal(f.taskFinishedEvents().length, 0)
+  assert.equal(f.toolPromptReadEvents().length, 0)
+  assert.notEqual(f.controller.status().awaitingReplySince, 0)
+
+  // Recovering visibility later still dispatches the request cleanly.
+  pre.overrideInnerText = null
+  f.triggerMutationAndSettle()
+  assert.equal(f.toolPromptReadEvents().length, 1)
+  assert.equal(f.toolPromptReadEvents()[0].rawJson, payload)
+})
+
+test('settleAssistantReply defers when an unrendered protocol pre mounts during the 250ms settle window', () => {
+  const payload = JSON.stringify({ type: 'read_tool_prompt', tools: ['read_files'] })
+  const header = el('mat-expansion-panel-header', { role: 'button' }, 'code JSON download content_copy')
+  const bodyWrap = el('div', {}, [])
+  const textChunk = el('ms-text-chunk', {}, [header, bodyWrap])
+  const turn = el('ms-chat-turn', { id: 'turn-late-pre-1' }, [
+    el('div', { 'data-turn-role': 'Model' }, [
+      el('div', {}, 'Model'),
+      el('ms-prompt-chunk', {}, [textChunk])
+    ])
+  ])
+  const f = createFixture([turn])
+  f.confirmGoal()
+
+  f.triggerMutationAndSettle()
+  assert.deepEqual(f.pendingRescans().map((timer) => timer.delay), [250])
+
+  const pre = el('pre', {}, [el('code', {}, payload)])
+  pre.overrideInnerText = ''
+  pre.parentElement = bodyWrap
+  bodyWrap.childNodes.push(pre)
+
+  assert.equal(f.fireNextRescan(), 250)
+  assert.equal(f.assistantMessages().length, 0)
+  assert.equal(f.taskFinishedEvents().length, 0)
+  assert.deepEqual(f.pendingRescans().map((timer) => timer.delay), [400])
+
+  pre.overrideInnerText = null
+  assert.equal(f.fireNextRescan(), 400)
+  assert.equal(f.toolPromptReadEvents().length, 1)
+  assert.equal(f.toolPromptReadEvents()[0].rawJson, payload)
+})
+
+test('normal prose with quoted or non-protocol collapsed pre settles without waiting for retries', () => {
+  const quotedPre = el('pre', {}, [el('code', {}, '{"command":"git status"}')])
+  quotedPre.overrideInnerText = ''
+  const configPre = el('pre', {}, [el('code', {}, '{"port":8080}')])
+  configPre.overrideInnerText = ''
+  const textChunk = el('ms-text-chunk', {}, [
+    el('p', {}, '这是普通说明正文。'),
+    el('blockquote', {}, [quotedPre]),
+    configPre
+  ])
+  const turn = el('ms-chat-turn', { id: 'turn-prose-collapsed-1' }, [
+    el('div', { 'data-turn-role': 'Model' }, [
+      el('div', {}, 'Model'),
+      el('ms-prompt-chunk', {}, [textChunk])
+    ])
+  ])
+  const f = createFixture([turn])
+  f.confirmGoal()
+
+  f.triggerMutationAndSettle()
+  assert.deepEqual(f.pendingRescans().map((timer) => timer.delay), [250])
+  assert.equal(f.fireNextRescan(), 250)
+  assert.equal(f.assistantMessages().length, 1)
+  assert.match(f.assistantMessages()[0].text, /这是普通说明正文。/)
+  assert.equal(f.taskFinishedEvents().length, 1)
+  assert.equal(f.taskFinishedEvents()[0].completed, false)
 })
