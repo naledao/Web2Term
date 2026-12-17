@@ -661,6 +661,235 @@
       font-size: 13px;
     }
 
+    /* Draggable snapshots & comparison window */
+    tr[draggable="true"] {
+      cursor: grab;
+    }
+    tr[draggable="true"]:active {
+      cursor: grabbing;
+    }
+    tr.is-dragging {
+      opacity: 0.48;
+    }
+    .drag-grip {
+      display: inline-block;
+      margin-right: 6px;
+      color: var(--muted);
+      letter-spacing: -1px;
+      font-weight: 700;
+      user-select: none;
+    }
+    .row-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .btn-ghost-accent {
+      background: transparent;
+      border-color: transparent;
+      color: var(--accent);
+      padding: 4px 8px;
+      font-size: 12px;
+    }
+    .btn-ghost-accent:hover:not(:disabled) {
+      background: var(--accent-soft);
+      border-color: transparent;
+    }
+    .chart-drag-btn {
+      cursor: grab;
+    }
+    .chart-drag-btn:active {
+      cursor: grabbing;
+    }
+
+    .compare-window {
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      z-index: 40;
+      width: min(580px, calc(100vw - 24px));
+      max-height: min(82vh, 720px);
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 14px;
+      box-shadow: 0 12px 36px rgba(15, 23, 42, 0.22);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .compare-window.is-drop-ready {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft), 0 12px 36px rgba(15, 23, 42, 0.22);
+    }
+    .compare-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-soft);
+    }
+    .compare-head h3 {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 650;
+    }
+    .compare-head-sub {
+      margin: 1px 0 0;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .compare-head-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .compare-slots {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+    }
+    .compare-slot {
+      border: 1.5px dashed var(--border-strong);
+      border-radius: 10px;
+      padding: 10px 12px;
+      background: var(--surface-soft);
+      min-height: 76px;
+      display: grid;
+      gap: 4px;
+      align-content: center;
+      transition: border-color 0.15s, background-color 0.15s;
+    }
+    .compare-slot.is-filled {
+      border-style: solid;
+      border-color: var(--border);
+      background: var(--surface);
+      align-content: start;
+    }
+    .compare-slot.is-drag-over {
+      border-style: dashed;
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+    .compare-slot-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .compare-slot-label {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--accent);
+    }
+    .compare-slot-time {
+      font-size: 12px;
+      font-weight: 600;
+      overflow-wrap: anywhere;
+    }
+    .compare-slot-meta {
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .compare-slot-placeholder {
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .compare-warning {
+      margin: 0;
+      padding: 8px 16px;
+      font-size: 12px;
+      background: var(--warn-soft);
+      color: var(--warn);
+      border-bottom: 1px solid var(--border);
+    }
+    .compare-controls {
+      display: grid;
+      gap: 8px;
+      padding: 10px 16px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-soft);
+    }
+    .compare-tabs-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .compare-subfilters {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+    .compare-subfilters button {
+      padding: 3px 8px;
+      font-size: 11px;
+      border-radius: 999px;
+      color: var(--muted);
+    }
+    .compare-subfilters button.is-active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent);
+      font-weight: 600;
+    }
+    .compare-search-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .compare-search-row input {
+      flex: 1;
+      min-width: 160px;
+      height: 30px;
+      padding: 0 9px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--surface);
+      font-size: 12px;
+    }
+    .compare-body {
+      padding: 10px 16px 14px;
+      overflow-y: auto;
+      display: grid;
+      gap: 6px;
+      min-height: 140px;
+    }
+    .diff-badge {
+      display: inline-block;
+      padding: 1px 7px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .diff-badge.is-same {
+      background: var(--ok-soft);
+      color: var(--ok);
+    }
+    .diff-badge.is-only-a {
+      background: var(--warn-soft);
+      color: var(--warn);
+    }
+    .diff-badge.is-only-b {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .device-row-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      flex-wrap: wrap;
+    }
+
     @media (max-width: 900px) {
       .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
@@ -668,6 +897,8 @@
       .kpi-grid { grid-template-columns: 1fr; }
       .shell { padding: 12px 12px 28px; }
       .search-box input { width: 150px; }
+      .compare-slots { grid-template-columns: 1fr; }
+      .compare-window { right: 12px; bottom: 12px; }
     }
   </style>
 </head>
@@ -760,6 +991,7 @@
           </div>
         </div>
         <div class="toolbar-group">
+          <button type="button" id="compare-toggle-btn">快照对比 (0/2)</button>
           <button type="button" id="refresh-btn">刷新</button>
           <button type="button" id="snapshot-btn" class="btn-primary">立即采集快照</button>
           <button type="button" id="export-btn">导出 CSV</button>
@@ -781,6 +1013,7 @@
         <div class="chart-readout-wrap">
           <div id="chart-readout" class="chart-readout">等待数据加载…</div>
           <button type="button" id="chart-devices-btn" class="btn-sm" hidden>查看该时刻设备 ID</button>
+          <button type="button" id="chart-compare-btn" class="btn-sm chart-drag-btn" draggable="true" title="点击加入或按住拖拽到对比窗口" hidden>拖入/加入对比</button>
         </div>
       </div>
       <div id="chart-container" class="chart-box">
@@ -819,6 +1052,44 @@
       </div>
     </section>
   </main>
+
+  <aside id="compare-window" class="compare-window" aria-label="双时间点快照对比" hidden>
+    <div class="compare-head">
+      <div>
+        <h3>双时间点快照对比</h3>
+        <p class="compare-head-sub">将表格行或趋势图时刻拖入下方两个槽位</p>
+      </div>
+      <div class="compare-head-actions">
+        <button type="button" id="compare-swap-btn" class="btn-sm">互换</button>
+        <button type="button" id="compare-clear-btn" class="btn-sm">清空</button>
+        <button type="button" id="compare-close-btn" class="btn-sm">收起</button>
+      </div>
+    </div>
+    <div class="compare-slots">
+      <div id="compare-slot-a" class="compare-slot" data-slot="a"></div>
+      <div id="compare-slot-b" class="compare-slot" data-slot="b"></div>
+    </div>
+    <p id="compare-warning" class="compare-warning" hidden></p>
+    <div id="compare-controls" class="compare-controls" hidden>
+      <div class="compare-tabs-row">
+        <div class="segmented" role="tablist" aria-label="对比维度">
+          <button type="button" id="compare-tab-diff" data-compare-tab="diff" class="is-active">不同 ID (0)</button>
+          <button type="button" id="compare-tab-same" data-compare-tab="same">相同 ID (0)</button>
+        </div>
+        <div id="compare-diff-subfilters" class="compare-subfilters">
+          <button type="button" id="compare-sub-all" data-diff-scope="all" class="is-active">全部</button>
+          <button type="button" id="compare-sub-only-a" data-diff-scope="onlyA">仅 A</button>
+          <button type="button" id="compare-sub-only-b" data-diff-scope="onlyB">仅 B</button>
+        </div>
+      </div>
+      <div class="compare-search-row">
+        <input type="search" id="compare-filter-input" class="mono" placeholder="在对比结果中筛选设备 ID…" aria-label="在对比结果中筛选设备 ID" />
+        <button type="button" id="compare-copy-btn" class="btn-sm">复制结果</button>
+        <button type="button" id="compare-export-btn" class="btn-sm">导出对比</button>
+      </div>
+    </div>
+    <div id="compare-body" class="compare-body"></div>
+  </aside>
 
   <div id="devices-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="devices-modal-title" hidden>
     <div class="modal-card">
@@ -866,6 +1137,15 @@
         activePoint: null,
         modalIds: [],
         modalEmptyText: '暂无设备 ID',
+        compareOpen: false,
+        compareAutoOpened: false,
+        compareSlotA: null,
+        compareSlotB: null,
+        compareSlotSeqA: 0,
+        compareSlotSeqB: 0,
+        compareTab: 'diff',
+        compareDiffScope: 'all',
+        draggingSnapshot: null,
       };
 
       const el = (id) => document.getElementById(id);
@@ -905,6 +1185,26 @@
       const trendSvg = el('trend-svg');
       const chartReadout = el('chart-readout');
       const chartDevicesBtn = el('chart-devices-btn');
+      const chartCompareBtn = el('chart-compare-btn');
+      const compareToggleBtn = el('compare-toggle-btn');
+      const compareWindow = el('compare-window');
+      const compareSlotAEl = el('compare-slot-a');
+      const compareSlotBEl = el('compare-slot-b');
+      const compareSwapBtn = el('compare-swap-btn');
+      const compareClearBtn = el('compare-clear-btn');
+      const compareCloseBtn = el('compare-close-btn');
+      const compareWarningEl = el('compare-warning');
+      const compareControlsEl = el('compare-controls');
+      const compareTabDiffBtn = el('compare-tab-diff');
+      const compareTabSameBtn = el('compare-tab-same');
+      const compareDiffSubfilters = el('compare-diff-subfilters');
+      const compareSubAllBtn = el('compare-sub-all');
+      const compareSubOnlyABtn = el('compare-sub-only-a');
+      const compareSubOnlyBBtn = el('compare-sub-only-b');
+      const compareFilterInput = el('compare-filter-input');
+      const compareCopyBtn = el('compare-copy-btn');
+      const compareExportBtn = el('compare-export-btn');
+      const compareBodyEl = el('compare-body');
       const tableMeta = el('table-meta');
       const recordsTbody = el('records-tbody');
       const pagerInfo = el('pager-info');
@@ -995,6 +1295,11 @@
         state.email = '';
         state.seriesData = null;
         state.tableData = null;
+        state.compareOpen = false;
+        state.compareAutoOpened = false;
+        state.compareSlotA = null;
+        state.compareSlotB = null;
+        compareWindow.hidden = true;
         closeDevicesModal();
         localStorage.removeItem(TOKEN_KEY);
         showView(false);
@@ -1129,6 +1434,403 @@
 
       livePill.addEventListener('click', openLiveDevicesModal);
       viewLiveDevicesBtn.addEventListener('click', openLiveDevicesModal);
+
+      // Two-snapshot comparison logic
+      function findCachedSnapshot(id) {
+        const tableItems = (state.tableData && Array.isArray(state.tableData.items)) ? state.tableData.items : [];
+        const cached = tableItems.find((item) => item.id === id && Array.isArray(item.deviceIds));
+        if (cached) return cached;
+        const seriesItems = (state.seriesData && Array.isArray(state.seriesData.items)) ? state.seriesData.items : [];
+        return seriesItems.find((item) => item.id === id) || null;
+      }
+
+      function updateCompareToggleLabel() {
+        const filled = (state.compareSlotA ? 1 : 0) + (state.compareSlotB ? 1 : 0);
+        compareToggleBtn.textContent = `快照对比 (${filled}/2)`;
+        compareToggleBtn.classList.toggle('btn-primary', state.compareOpen || filled > 0);
+      }
+
+      function setCompareOpen(open) {
+        state.compareOpen = open;
+        state.compareAutoOpened = false;
+        compareWindow.hidden = !open;
+        updateCompareToggleLabel();
+        if (open) renderComparison();
+      }
+
+      async function assignCompareSlot(slotKey, snapshot) {
+        if (!snapshot) return;
+        const cached = findCachedSnapshot(snapshot.id);
+        const initial = cached || snapshot;
+        const seqKey = slotKey === 'a' ? 'compareSlotSeqA' : 'compareSlotSeqB';
+        const propKey = slotKey === 'a' ? 'compareSlotA' : 'compareSlotB';
+        const seq = ++state[seqKey];
+
+        if (Array.isArray(initial.deviceIds)) {
+          state[propKey] = initial;
+          setCompareOpen(true);
+          return;
+        }
+
+        // Show loading placeholder immediately, then hydrate full deviceIds from detail API.
+        state[propKey] = Object.assign({}, initial, { _loading: true });
+        setCompareOpen(true);
+        try {
+          const { res, body } = await apiFetch(`/api/v1/admin/online-machines/${snapshot.id}`);
+          if (state[seqKey] !== seq) return;
+          if (res.status === 401 || res.status === 403) {
+            clearAuth((body && body.message) || '凭据失效，请重新登录。');
+            return;
+          }
+          if (!res.ok || !body) {
+            state[propKey] = null;
+            renderComparison();
+            showNotice(dashNotice, 'error', (body && body.message) || `读取快照 #${snapshot.id} 设备明细失败`);
+            return;
+          }
+          state[propKey] = body;
+          renderComparison();
+        } catch (_) {
+          if (state[seqKey] === seq) {
+            state[propKey] = null;
+            renderComparison();
+            showNotice(dashNotice, 'error', '读取快照明细失败，请检查网络连接。');
+          }
+        }
+      }
+
+      function addSnapshotToCompare(snapshot) {
+        if (!snapshot) return;
+        if (!state.compareSlotA) {
+          void assignCompareSlot('a', snapshot);
+        } else if (!state.compareSlotB) {
+          void assignCompareSlot('b', snapshot);
+        } else {
+          void assignCompareSlot('b', snapshot);
+        }
+      }
+
+      function startSnapshotDrag(event, snapshot) {
+        state.draggingSnapshot = snapshot;
+        if (event.dataTransfer) {
+          event.dataTransfer.effectAllowed = 'copy';
+          event.dataTransfer.setData('text/plain', String(snapshot.id));
+        }
+        if (!state.compareOpen) {
+          state.compareAutoOpened = true;
+          compareWindow.hidden = false;
+          renderComparison();
+        }
+        compareWindow.classList.add('is-drop-ready');
+      }
+
+      function endSnapshotDrag() {
+        state.draggingSnapshot = null;
+        compareWindow.classList.remove('is-drop-ready');
+        compareSlotAEl.classList.remove('is-drag-over');
+        compareSlotBEl.classList.remove('is-drag-over');
+        if (state.compareAutoOpened && !state.compareOpen) {
+          state.compareAutoOpened = false;
+          compareWindow.hidden = true;
+        }
+      }
+
+      function computeComparison() {
+        const a = state.compareSlotA;
+        const b = state.compareSlotB;
+        if (!a || !b || a._loading || b._loading) return null;
+        const idsA = Array.isArray(a.deviceIds) ? a.deviceIds : [];
+        const idsB = Array.isArray(b.deviceIds) ? b.deviceIds : [];
+        const setA = new Set(idsA);
+        const setB = new Set(idsB);
+        const same = [];
+        const onlyA = [];
+        const onlyB = [];
+        idsA.forEach((id) => {
+          if (setB.has(id)) same.push(id);
+          else onlyA.push(id);
+        });
+        idsB.forEach((id) => {
+          if (!setA.has(id)) onlyB.push(id);
+        });
+        return { same, onlyA, onlyB };
+      }
+
+      function renderCompareSlot(slotEl, slotKey, snap) {
+        const label = slotKey === 'a' ? '时间点 A' : '时间点 B';
+        slotEl.replaceChildren();
+        slotEl.classList.toggle('is-filled', Boolean(snap));
+
+        const top = document.createElement('div');
+        top.className = 'compare-slot-top';
+        const labelSpan = document.createElement('span');
+        labelSpan.className = 'compare-slot-label';
+        labelSpan.textContent = label;
+        top.appendChild(labelSpan);
+
+        if (snap) {
+          const rmBtn = document.createElement('button');
+          rmBtn.type = 'button';
+          rmBtn.className = 'btn-sm';
+          rmBtn.textContent = '移除';
+          rmBtn.addEventListener('click', () => {
+            if (slotKey === 'a') {
+              state.compareSlotSeqA++;
+              state.compareSlotA = null;
+            } else {
+              state.compareSlotSeqB++;
+              state.compareSlotB = null;
+            }
+            updateCompareToggleLabel();
+            renderComparison();
+          });
+          top.appendChild(rmBtn);
+          slotEl.appendChild(top);
+
+          const timeDiv = document.createElement('div');
+          timeDiv.className = 'compare-slot-time mono';
+          timeDiv.textContent = fmtDateTime(snap.sampledAt);
+          const metaDiv = document.createElement('div');
+          metaDiv.className = 'compare-slot-meta';
+          if (snap._loading) {
+            metaDiv.textContent = `#${snap.id} · 正在加载设备 ID…`;
+          } else {
+            const devCount = Array.isArray(snap.deviceIds) ? snap.deviceIds.length : 0;
+            metaDiv.textContent = `#${snap.id} · ${snap.onlineCount.toLocaleString('zh-CN')} 台（${devCount} 个 ID）`;
+          }
+          slotEl.append(timeDiv, metaDiv);
+        } else {
+          slotEl.appendChild(top);
+          const ph = document.createElement('div');
+          ph.className = 'compare-slot-placeholder';
+          ph.textContent = '将快照时间点拖入此处';
+          slotEl.appendChild(ph);
+        }
+      }
+
+      function visibleCompareEntries(diff) {
+        if (!diff) return [];
+        const keyword = compareFilterInput.value.trim().toLowerCase();
+        const entries = [];
+        if (state.compareTab === 'same') {
+          diff.same.forEach((id) => entries.push({ id, kind: 'same' }));
+        } else {
+          if (state.compareDiffScope === 'all' || state.compareDiffScope === 'onlyA') {
+            diff.onlyA.forEach((id) => entries.push({ id, kind: 'onlyA' }));
+          }
+          if (state.compareDiffScope === 'all' || state.compareDiffScope === 'onlyB') {
+            diff.onlyB.forEach((id) => entries.push({ id, kind: 'onlyB' }));
+          }
+        }
+        return keyword ? entries.filter((item) => item.id.toLowerCase().includes(keyword)) : entries;
+      }
+
+      function renderComparison() {
+        updateCompareToggleLabel();
+        renderCompareSlot(compareSlotAEl, 'a', state.compareSlotA);
+        renderCompareSlot(compareSlotBEl, 'b', state.compareSlotB);
+
+        const a = state.compareSlotA;
+        const b = state.compareSlotB;
+        const diff = computeComparison();
+
+        const warnings = [];
+        if (a && !a._loading && a.onlineCount > 0 && (!a.deviceIds || a.deviceIds.length === 0)) {
+          warnings.push(`时间点 A（#${a.id}）为升级前历史记录，不含设备 ID`);
+        }
+        if (b && !b._loading && b.onlineCount > 0 && (!b.deviceIds || b.deviceIds.length === 0)) {
+          warnings.push(`时间点 B（#${b.id}）为升级前历史记录，不含设备 ID`);
+        }
+        if (a && b && a.id === b.id) {
+          warnings.push('当前两个槽位为同一条快照');
+        }
+        if (warnings.length > 0) {
+          compareWarningEl.hidden = false;
+          compareWarningEl.textContent = `提示：${warnings.join('；')}。`;
+        } else {
+          compareWarningEl.hidden = true;
+          compareWarningEl.textContent = '';
+        }
+
+        compareSwapBtn.disabled = !a && !b;
+        compareClearBtn.disabled = !a && !b;
+        compareBodyEl.replaceChildren();
+
+        if (!a || !b) {
+          compareControlsEl.hidden = true;
+          const empty = document.createElement('div');
+          empty.className = 'modal-empty';
+          empty.textContent = '请拖入两个快照时间点（也可点击表格或图表上的“对比”），即可统计相同与不同的设备 ID。';
+          compareBodyEl.appendChild(empty);
+          return;
+        }
+        if (a._loading || b._loading) {
+          compareControlsEl.hidden = true;
+          const loading = document.createElement('div');
+          loading.className = 'modal-empty';
+          loading.textContent = '正在加载快照设备明细…';
+          compareBodyEl.appendChild(loading);
+          return;
+        }
+
+        compareControlsEl.hidden = false;
+        const diffTotal = diff.onlyA.length + diff.onlyB.length;
+        compareTabDiffBtn.textContent = `不同 ID (${diffTotal})`;
+        compareTabSameBtn.textContent = `相同 ID (${diff.same.length})`;
+        compareTabDiffBtn.classList.toggle('is-active', state.compareTab === 'diff');
+        compareTabSameBtn.classList.toggle('is-active', state.compareTab === 'same');
+        compareDiffSubfilters.hidden = state.compareTab !== 'diff';
+        compareSubAllBtn.textContent = `全部 (${diffTotal})`;
+        compareSubOnlyABtn.textContent = `仅时间点 A (${diff.onlyA.length})`;
+        compareSubOnlyBBtn.textContent = `仅时间点 B (${diff.onlyB.length})`;
+        compareSubAllBtn.classList.toggle('is-active', state.compareDiffScope === 'all');
+        compareSubOnlyABtn.classList.toggle('is-active', state.compareDiffScope === 'onlyA');
+        compareSubOnlyBBtn.classList.toggle('is-active', state.compareDiffScope === 'onlyB');
+
+        const entries = visibleCompareEntries(diff);
+        compareCopyBtn.disabled = entries.length === 0;
+        compareExportBtn.disabled = false;
+
+        if (entries.length === 0) {
+          const empty = document.createElement('div');
+          empty.className = 'modal-empty';
+          if (compareFilterInput.value.trim()) {
+            empty.textContent = '没有匹配的设备 ID';
+          } else if (state.compareTab === 'same') {
+            empty.textContent = '这两个时间点没有同时在线的相同设备 ID';
+          } else {
+            empty.textContent = '这两个时间点的在线设备 ID 完全一致，没有差异';
+          }
+          compareBodyEl.appendChild(empty);
+          return;
+        }
+
+        entries.forEach((entry) => {
+          const row = document.createElement('div');
+          row.className = 'device-row';
+
+          const left = document.createElement('div');
+          left.className = 'device-row-left';
+
+          const idSpan = document.createElement('span');
+          idSpan.className = 'device-row-id mono';
+          idSpan.textContent = entry.id;
+
+          const badge = document.createElement('span');
+          if (entry.kind === 'same') {
+            badge.className = 'diff-badge is-same';
+            badge.textContent = 'A & B 相同';
+          } else if (entry.kind === 'onlyA') {
+            badge.className = 'diff-badge is-only-a';
+            badge.textContent = '仅在时间点 A';
+          } else {
+            badge.className = 'diff-badge is-only-b';
+            badge.textContent = '仅在时间点 B';
+          }
+          left.append(idSpan, badge);
+
+          const copyBtn = document.createElement('button');
+          copyBtn.type = 'button';
+          copyBtn.className = 'btn-sm';
+          copyBtn.textContent = '复制';
+          copyBtn.addEventListener('click', () => void copyText(entry.id, copyBtn, '复制'));
+
+          row.append(left, copyBtn);
+          compareBodyEl.appendChild(row);
+        });
+      }
+
+      [compareSlotAEl, compareSlotBEl].forEach((slotEl) => {
+        const slotKey = slotEl.getAttribute('data-slot');
+        slotEl.addEventListener('dragenter', (e) => {
+          e.preventDefault();
+          slotEl.classList.add('is-drag-over');
+        });
+        slotEl.addEventListener('dragover', (e) => {
+          e.preventDefault();
+          if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+          slotEl.classList.add('is-drag-over');
+        });
+        slotEl.addEventListener('dragleave', (e) => {
+          if (!slotEl.contains(e.relatedTarget)) {
+            slotEl.classList.remove('is-drag-over');
+          }
+        });
+        slotEl.addEventListener('drop', (e) => {
+          e.preventDefault();
+          slotEl.classList.remove('is-drag-over');
+          state.compareAutoOpened = false;
+          let snap = state.draggingSnapshot;
+          if (!snap && e.dataTransfer) {
+            const rawId = Number(e.dataTransfer.getData('text/plain'));
+            if (Number.isInteger(rawId) && rawId > 0) {
+              snap = findCachedSnapshot(rawId) || { id: rawId, sampledAt: 0, onlineCount: 0, source: 'auto' };
+            }
+          }
+          if (snap) void assignCompareSlot(slotKey, snap);
+        });
+      });
+
+      compareToggleBtn.addEventListener('click', () => setCompareOpen(!state.compareOpen));
+      compareCloseBtn.addEventListener('click', () => setCompareOpen(false));
+      compareSwapBtn.addEventListener('click', () => {
+        const prevA = state.compareSlotA;
+        const prevB = state.compareSlotB;
+        state.compareSlotSeqA++;
+        state.compareSlotSeqB++;
+        state.compareSlotA = prevB;
+        state.compareSlotB = prevA;
+        renderComparison();
+      });
+      compareClearBtn.addEventListener('click', () => {
+        state.compareSlotSeqA++;
+        state.compareSlotSeqB++;
+        state.compareSlotA = null;
+        state.compareSlotB = null;
+        renderComparison();
+      });
+      [compareTabDiffBtn, compareTabSameBtn].forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.compareTab = btn.getAttribute('data-compare-tab');
+          renderComparison();
+        });
+      });
+      [compareSubAllBtn, compareSubOnlyABtn, compareSubOnlyBBtn].forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.compareDiffScope = btn.getAttribute('data-diff-scope');
+          renderComparison();
+        });
+      });
+      compareFilterInput.addEventListener('input', renderComparison);
+      compareCopyBtn.addEventListener('click', () => {
+        const diff = computeComparison();
+        const entries = visibleCompareEntries(diff);
+        if (entries.length > 0) {
+          void copyText(entries.map((e) => e.id).join('\n'), compareCopyBtn, '复制结果');
+        }
+      });
+      compareExportBtn.addEventListener('click', () => {
+        const diff = computeComparison();
+        if (!diff) return;
+        const a = state.compareSlotA;
+        const b = state.compareSlotB;
+        const timeA = fmtDateTime(a.sampledAt);
+        const timeB = fmtDateTime(b.sampledAt);
+        const rows = [['设备ID', '对比结论', `时间点A(${timeA})`, `时间点B(${timeB})`]];
+        diff.same.forEach((id) => rows.push([id, '相同（A与B均在线）', '在线', '在线']));
+        diff.onlyA.forEach((id) => rows.push([id, '不同（仅时间点A在线）', '在线', '离线']));
+        diff.onlyB.forEach((id) => rows.push([id, '不同（仅时间点B在线）', '离线', '在线']));
+        const csv = '\uFEFF' + rows.map((r) => r.map((v) => `"${v.replace(/"/g, '""')}"`).join(',')).join('\r\n');
+        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `web2term-compare-${a.id}-vs-${b.id}.csv`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        URL.revokeObjectURL(url);
+      });
 
       // Login logic
       function updateSendCodeCooldown() {
@@ -1380,6 +2082,7 @@
             : '当前时间范围内暂无采样数据。系统会在每个整点与半点自动记录在线机器数与设备 ID，也可点击「立即采集快照」立即写入一条测试记录。';
           chartReadout.textContent = '暂无数据';
           chartDevicesBtn.hidden = true;
+          chartCompareBtn.hidden = true;
           state.activePoint = null;
           return;
         }
@@ -1524,6 +2227,7 @@
           srcSpan.textContent = ` · ${p.source === 'manual' ? '手动采集' : '定时采集'}`;
           chartReadout.append(timeSpan, valStrong, srcSpan);
           chartDevicesBtn.hidden = false;
+          chartCompareBtn.hidden = false;
         }
 
         setActive(state.activeIndex !== null ? state.activeIndex : points.length - 1);
@@ -1552,6 +2256,13 @@
         trendSvg.appendChild(overlay);
       }
 
+      chartCompareBtn.addEventListener('click', () => {
+        if (state.activePoint) addSnapshotToCompare(state.activePoint);
+      });
+      chartCompareBtn.addEventListener('dragstart', (e) => {
+        if (state.activePoint) startSnapshotDrag(e, state.activePoint);
+      });
+      chartCompareBtn.addEventListener('dragend', endSnapshotDrag);
       chartDevicesBtn.addEventListener('click', async () => {
         const pt = state.activePoint;
         if (!pt) return;
@@ -1607,6 +2318,15 @@
         } else {
           items.forEach((row) => {
             const tr = document.createElement('tr');
+            tr.draggable = true;
+            tr.addEventListener('dragstart', (e) => {
+              tr.classList.add('is-dragging');
+              startSnapshotDrag(e, row);
+            });
+            tr.addEventListener('dragend', () => {
+              tr.classList.remove('is-dragging');
+              endSnapshotDrag();
+            });
 
             const idTd = document.createElement('td');
             idTd.className = 'mono';
@@ -1614,7 +2334,13 @@
 
             const timeTd = document.createElement('td');
             timeTd.className = 'mono';
-            timeTd.textContent = fmtDateTime(row.sampledAt);
+            const grip = document.createElement('span');
+            grip.className = 'drag-grip';
+            grip.title = '拖拽此时间点到右侧对比窗口';
+            grip.textContent = '⋮⋮';
+            const timeText = document.createElement('span');
+            timeText.textContent = fmtDateTime(row.sampledAt);
+            timeTd.append(grip, timeText);
 
             const countTd = document.createElement('td');
             const countWrap = document.createElement('span');
@@ -1675,12 +2401,20 @@
             createdTd.textContent = fmtDateTime(row.createdAt);
 
             const actTd = document.createElement('td');
+            const actWrap = document.createElement('span');
+            actWrap.className = 'row-actions';
+            const cmpBtn = document.createElement('button');
+            cmpBtn.type = 'button';
+            cmpBtn.className = 'btn-ghost-accent';
+            cmpBtn.textContent = '对比';
+            cmpBtn.addEventListener('click', () => addSnapshotToCompare(row));
             const delBtn = document.createElement('button');
             delBtn.type = 'button';
             delBtn.className = 'btn-danger-ghost';
             delBtn.textContent = '删除';
             delBtn.addEventListener('click', () => void deleteRow(row));
-            actTd.appendChild(delBtn);
+            actWrap.append(cmpBtn, delBtn);
+            actTd.appendChild(actWrap);
 
             tr.append(idTd, timeTd, countTd, devTd, srcTd, createdTd, actTd);
             recordsTbody.appendChild(tr);
@@ -1706,6 +2440,15 @@
             showNotice(dashNotice, 'error', (body && body.message) || `删除失败（HTTP ${res.status}）`);
             return;
           }
+          if (state.compareSlotA && state.compareSlotA.id === row.id) {
+            state.compareSlotSeqA++;
+            state.compareSlotA = null;
+          }
+          if (state.compareSlotB && state.compareSlotB.id === row.id) {
+            state.compareSlotSeqB++;
+            state.compareSlotB = null;
+          }
+          renderComparison();
           await loadData(true);
           showNotice(dashNotice, 'ok', `已删除记录 #${row.id}。`);
         } catch (_) {

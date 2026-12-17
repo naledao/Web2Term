@@ -114,7 +114,8 @@ func TestOnlineMachineStatsAuthPageAndCRUD(t *testing.T) {
 		page.Header().Get("Cache-Control") != "no-store" ||
 		page.Header().Get("Content-Security-Policy") == "" ||
 		!strings.Contains(page.Body.String(), "/api/user/login/code") ||
-		!strings.Contains(page.Body.String(), "/api/v1/admin/online-machines") {
+		!strings.Contains(page.Body.String(), "/api/v1/admin/online-machines") ||
+		!strings.Contains(page.Body.String(), "compare-window") {
 		t.Fatalf("html page invalid: status=%d headers=%v", page.Code, page.Header())
 	}
 
