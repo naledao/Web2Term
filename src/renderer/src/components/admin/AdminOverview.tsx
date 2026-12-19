@@ -10,6 +10,7 @@ export type AdminJump =
   | { section: 'release-notes'; status?: number | null; noteId?: string }
   | { section: 'users'; enabled?: boolean | null }
   | { section: 'machines' }
+  | { section: 'online-machines' }
 
 
 interface Tile { label: string; value: number | null; hint?: string; jump?: AdminJump; tone?: 'attention' }
@@ -153,10 +154,12 @@ export default function AdminOverview({ active, onJump }: { active: boolean; onJ
   return <section className="admin-page admin-overview">
     <header className="admin-page__header">
       <div><h1>运营概览</h1>
-        {stats && <span className="admin-overview__online" data-online={stats.onlineDesktopDevices !== null && stats.onlineDesktopDevices > 0 || undefined}
-          title={stats.onlineDesktopDevices === null ? '当前后端版本不支持此统计' : '正在运行并连接到后端的桌面设备'}>
+        {stats && <button type="button" className="admin-overview__online admin-overview__online-btn"
+          data-online={stats.onlineDesktopDevices !== null && stats.onlineDesktopDevices > 0 || undefined}
+          title={stats.onlineDesktopDevices === null ? '当前后端版本不支持此统计' : '查看在线机器统计'}
+          onClick={() => onJump({ section: 'online-machines' })}>
           {stats.onlineDesktopDevices === null ? '在线设备 —' : `${stats.onlineDesktopDevices.toLocaleString('zh-CN')} 台在线`}
-        </span>}
+        </button>}
         <p className="admin-muted">{loadedAt ? `更新于 ${new Date(loadedAt).toLocaleTimeString('zh-CN', { hour12: false })}` : '后端运行情况一览'}</p></div>
       <AdminRefresh loading={loading} onClick={() => void load()} />
     </header>
@@ -219,6 +222,7 @@ function TrendOverview({ stats, onJump }: { stats: AdminStats; onJump(jump: Admi
 function OverviewMetrics({ stats, onJump }: { stats: AdminStats; onJump(jump: AdminJump): void }) {
   const onlineDevices: Tile = {
     label: '在线桌面设备', value: stats.onlineDesktopDevices,
+    jump: { section: 'online-machines' },
     hint: stats.onlineDesktopDevices === null ? '当前后端版本不支持此统计' : '正在运行并连接到后端的 Web2Term 桌面设备'
   }
 

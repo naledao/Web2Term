@@ -2849,6 +2849,11 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IpcChannels.adminUserRevoke, (event, publicId) => isAdminEvent(event) ? admin.revokeUserSessions(publicId) : deniedAdmin)
   ipcMain.handle(IpcChannels.adminStats, (event) => isAdminEvent(event) ? admin.getStats() : deniedAdmin)
   ipcMain.handle(IpcChannels.adminMachinesList, (event, query) => isAdminEvent(event) ? admin.listMachines(query) : deniedAdmin)
+  ipcMain.handle(IpcChannels.adminOnlineMachinesList, (event, query) => isAdminEvent(event) ? admin.listOnlineMachines(query) : deniedAdmin)
+  ipcMain.handle(IpcChannels.adminOnlineMachinesUniqueDevices, (event, to) => isAdminEvent(event) ? admin.countOnlineUniqueDevices(to) : deniedAdmin)
+  ipcMain.handle(IpcChannels.adminOnlineMachineGet, (event, id) => isAdminEvent(event) ? admin.getOnlineMachineSnapshot(id) : deniedAdmin)
+  ipcMain.handle(IpcChannels.adminOnlineMachineSnapshot, (event) => isAdminEvent(event) ? admin.createOnlineMachineSnapshot() : deniedAdmin)
+  ipcMain.handle(IpcChannels.adminOnlineMachineDelete, (event, id) => isAdminEvent(event) ? admin.deleteOnlineMachineSnapshot(id) : deniedAdmin)
   ipcMain.handle(IpcChannels.adminDeepSeekModelGet, (event) => isAdminEvent(event) ? admin.getDeepSeekModel() : deniedAdmin)
   ipcMain.handle(IpcChannels.adminDeepSeekModelUpdate, (event, input) => isAdminEvent(event) ? admin.updateDeepSeekModel(input) : deniedAdmin)
   ipcMain.handle(IpcChannels.settingsUpdate, async (event, patch: AppSettingsPatch): Promise<AppSettings> => {

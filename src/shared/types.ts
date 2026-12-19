@@ -5,7 +5,12 @@ import type { FeedbackDraft, FeedbackItem, FeedbackPage, FeedbackPageRequest, Fe
 import type {
   AccountTerminalNote, AccountTerminalNoteCursor, AccountTerminalNoteImport, AccountTerminalNoteSummary, AccountTerminalNotesPage, AccountTerminalNotesResult
 } from './account-terminal-notes'
-import type { AdminAccount, AdminFeedbackItem, AdminFeedbackPage, AdminFeedbackPatch, AdminFeedbackQuery, AdminMachinesPage, AdminMachinesQuery, AdminReleaseNote, AdminReleaseNoteInput, AdminReleaseNotesPage, AdminReleaseNotesQuery, AdminReleaseNoteUpdate, AdminResult, AdminRevokeResult, AdminStats, AdminUser, AdminUserDetail, AdminUserPatch, AdminUsersPage, AdminUsersQuery } from './admin'
+import type {
+  AdminAccount, AdminFeedbackItem, AdminFeedbackPage, AdminFeedbackPatch, AdminFeedbackQuery, AdminMachinesPage, AdminMachinesQuery,
+  AdminOnlineMachineSnapshot, AdminOnlineMachinesPage, AdminOnlineMachinesQuery, AdminOnlineUniqueDevicesResult,
+  AdminReleaseNote, AdminReleaseNoteInput, AdminReleaseNotesPage, AdminReleaseNotesQuery, AdminReleaseNoteUpdate,
+  AdminResult, AdminRevokeResult, AdminStats, AdminUser, AdminUserDetail, AdminUserPatch, AdminUsersPage, AdminUsersQuery
+} from './admin'
 import type { QqMailResult, QqMailSettings, QqMailSettingsDraft } from './qq-mail'
 import type { ToolboxInvocation } from './toolbox'
 import type { SshTextFile, SshTextFileTarget, SshTextFileSaveRequest, SshTextFileSaveResult } from './ssh-file-edit'
@@ -67,6 +72,11 @@ export const IpcChannels = {
   adminUserRevoke: 'admin:user-revoke',
   adminStats: 'admin:stats',
   adminMachinesList: 'admin:machines-list',
+  adminOnlineMachinesList: 'admin:online-machines-list',
+  adminOnlineMachinesUniqueDevices: 'admin:online-machines-unique-devices',
+  adminOnlineMachineGet: 'admin:online-machine-get',
+  adminOnlineMachineSnapshot: 'admin:online-machine-snapshot',
+  adminOnlineMachineDelete: 'admin:online-machine-delete',
   adminDeepSeekModelGet: 'admin:deepseek-model-get',
   adminDeepSeekModelUpdate: 'admin:deepseek-model-update',
   githubCliGetState: 'github-cli:get-state',
@@ -2659,6 +2669,11 @@ export interface AppApi {
   revokeAdminUserSessions(publicId: string): Promise<AdminResult<AdminRevokeResult>>
   getAdminStats(): Promise<AdminResult<AdminStats>>
   listAdminMachines(query: AdminMachinesQuery): Promise<AdminResult<AdminMachinesPage>>
+  listAdminOnlineMachines(query: AdminOnlineMachinesQuery): Promise<AdminResult<AdminOnlineMachinesPage>>
+  countAdminOnlineUniqueDevices(to: number): Promise<AdminResult<AdminOnlineUniqueDevicesResult>>
+  getAdminOnlineMachineSnapshot(id: string): Promise<AdminResult<AdminOnlineMachineSnapshot>>
+  createAdminOnlineMachineSnapshot(): Promise<AdminResult<AdminOnlineMachineSnapshot>>
+  deleteAdminOnlineMachineSnapshot(id: string): Promise<AdminResult<null>>
   getAdminDeepSeekModel(): Promise<AdminResult<DeepSeekModelConfig>>
   updateAdminDeepSeekModel(input: DeepSeekModelInput): Promise<AdminResult<DeepSeekModelConfig>>
   invokeToolbox(request: ToolboxInvocation): Promise<unknown>
