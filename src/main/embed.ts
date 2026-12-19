@@ -482,7 +482,7 @@ export interface EmbedHandlers {
   onReviewReply?(messageId: string, text: string, token: string, pageCurrent: () => boolean, command?: ParsedCommand): void
   onDotReplySettled?(messageId: string): void
   /** Re-read Markdown for an already stored assistant turn in restored history. */
-  onAssistantHistoryMarkdown(messageId: string, text: string, replyStatusTitle?: string): void
+  onAssistantHistoryMarkdown(messageId: string, text: string, replyStatusTitle?: string, imageReply?: boolean): void
   /** The model's reply contained a command. */
   onCommand(command: ParsedAction): void
   /** Raw desktop envelope recognition, kept separate from all executable command types. */
@@ -3447,6 +3447,15 @@ export class ChatGptEmbed {
       }
       case 'assistant-history-markdown': {
         const title = payload.replyStatusTitle
+        if (payload.imageReply === true) {
+          const location = this.allowedPagePath(this.liveContents())
+          if (this.platform.id !== 'chatgpt' || this.interceptorOnDot || !location || !this.conversationIdAtPath(location.pathname) ||
+            payload.pagePath !== location.pathname || payload.computerPageEpoch !== this.computerPageEpoch ||
+            typeof payload.messageId !== 'string' || !/^image-turn:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(payload.messageId) ||
+            typeof payload.text !== 'string' || !payload.text.trim() || payload.text.length > 250000) break
+          this.handlers.onAssistantHistoryMarkdown(payload.messageId, payload.text, undefined, true)
+          break
+        }
         if (title !== undefined) {
           const location = this.allowedPagePath(this.liveContents())
           if (this.platform.id !== 'claude' || !location || payload.computerPageEpoch !== this.computerPageEpoch ||

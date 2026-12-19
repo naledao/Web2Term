@@ -420,6 +420,7 @@ removeConversation: (id: string): Promise<Conversation[]> =>
   },
 
   confirmAdminAction: (text, accept) => ipcRenderer.invoke(IpcChannels.adminConfirm, text, accept),
+  showThemeBackgroundMenu: (palette, anchor) => ipcRenderer.invoke(IpcChannels.themeBackgroundMenu, palette, anchor),
   onAppearanceChanged: listener => {
     const handler = (_event: IpcRendererEvent, appearance: import('../shared/appearance').WindowAppearance): void => listener(appearance)
     ipcRenderer.on(IpcChannels.appearanceChanged, handler)

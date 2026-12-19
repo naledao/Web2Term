@@ -64,6 +64,10 @@ class Element {
   closest(selector) { return this.matches(selector) ? this : this.parentElement?.closest(selector) ?? null }
   matches(selector) {
     if (selector.includes(',')) return selector.split(',').some(part => this.matches(part.trim()))
+    if (selector === CHATGPT_PAGE.answerImages.replySelector) return this.hasAttribute('data-response-body') &&
+      this.hasAttribute('data-chatgpt-search-message-ids') && !!this.querySelector('[data-testid="generated-image-gallery"]')
+    if (selector === CHATGPT_PAGE.answerImages.imageSelector) return this.tagName === 'IMG' &&
+      !!this.closest('[data-testid="generated-image-preview"]')?.closest('[data-testid="generated-image-gallery"]')
     if (selector === rules.rootSelector) return this.hasAttribute('data-dil-message-id')
     if (selector === rules.cardSelector) return this.hasAttribute('data-d-has-border')
     if (selector === rules.groupSelector) return this.attrs.role === 'radiogroup'
@@ -106,12 +110,54 @@ function fixture() {
     replyRootOf: () => answer, messageIdOf: () => 'answer-layout', isVisibleElement: node => node.css.display !== 'none',
     URL, location: { href: 'https://chatgpt.com/c/layout' } })
   context.focusLayoutImageCopies = helper('focusLayoutImageCopies', context)
+  context.copyRenderedImage = helper('copyRenderedImage', context)
   context.smartUiCardsOf = () => []
   context.smartUiMarkdown = () => assert.fail('no radio card in this fixture')
   context.smartUiLayoutsOf = helper('smartUiLayoutsOf', context)
   context.layoutMarkdown = helper('layoutMarkdown', context)
   return { context, answer, outer, dil, nav, grid, icon, input, layouts: context.smartUiLayoutsOf, markdown: helper('readReplyMarkdown', context) }
 }
+
+test('ChatGPT image-only galleries use their enclosing turn ID and render a bounded blob preview', () => {
+  const { context, markdown } = fixture()
+  const image = (src, alt = '山间日出') => Object.assign(new Element('img', { src, alt }), {
+    complete: true, naturalWidth: 1672, naturalHeight: 941
+  })
+  const source = 'blob:https://chatgpt.com/active-image'
+  const preview = item => new Element('div', { 'data-image-preview-tile': '' }, [
+    new Element('button', { 'data-testid': 'generated-image-preview', 'aria-hidden': 'false' }, [image(item), '编辑'])
+  ])
+  const reply = new Element('div', { 'data-response-body': '', 'data-chatgpt-search-message-ids': 'generated generated' }, [
+    new Element('div', { 'data-testid': 'generated-image-gallery' }, [preview(source), preview(source), preview('https://host.example/foreign.png')]),
+    image('blob:https://chatgpt.com/unrelated')
+  ])
+  const turnId = '7ccb76a6-3320-41a9-8ce4-ff99225645b0'
+  const user = new Element('div', { 'data-message-author-role': 'user' }, [image('blob:https://chatgpt.com/user-attachment')])
+  const group = new Element('div', { 'data-turn-key': turnId }, [user, reply])
+  Object.assign(context, {
+    PAGE: { ...CHATGPT_PAGE, focus: null }, replyRootOf: node => node, replyIsGenerating: () => false,
+    location: { href: 'https://chatgpt.com/c/image', origin: 'https://chatgpt.com' },
+    queryAll: selectors => group.querySelectorAll(selectors.join(', ')),
+    document: { createElement: () => ({ getContext: () => ({ drawImage() {} }), toDataURL: () => 'data:image/png;base64,YQ==' }) }
+  })
+  for (const name of ['messageIdAttrs', 'messageIdOf', 'answerImageTurnId', 'queryAllAssistant', 'isAssistantTurn',
+    'answerImageSource', 'answerImagesOf', 'readyAnswerImage', 'readAnswerImageMarkdown']) {
+    context[name] = helper(name, context)
+  }
+  assert.deepEqual([...context.queryAllAssistant()], [reply])
+  assert.equal(context.isAssistantTurn(reply), true)
+  assert.equal(context.isAssistantTurn(user), false)
+  assert.equal(context.answerImagesOf(reply).length, 2)
+  const rendered = markdown(reply)
+  assert.doesNotMatch(rendered, /编辑|attachment|foreign\.png|blob:/)
+  const data = parseFocusLayout(/<!--focus-layout (.+) -->/.exec(rendered)?.[1] ?? '')
+  assert.equal(data?.sourceMessageId, 'image-turn:' + turnId)
+  assert.equal(data.root.children.length, 1)
+  assert.equal(data.root.children[0].attrs.alt, '山间日出')
+  const html = renderToStaticMarkup(React.createElement(FocusLayout, { data }))
+  assert.match(html, /focus-layout--generated-images/)
+  assert.match(html, /<img .*src="data:image\/png;base64,YQ=="/)
+})
 
 function stageList(tag = 'div') {
   const rows = ['V0.1 — 最小可用版本', 'V0.2 — 日常办公版本', 'V1.0 — 可扩展平台'].map((title, index) => {

@@ -2,7 +2,7 @@ import AppPopover from './components/AppPopover'
 import { requestUpdateInstall } from './update-drafts'
 import { clearImportedDrafts, noteDrafts } from './note-drafts'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactElement } from 'react'
+import type { CSSProperties, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactElement } from 'react'
 import type { AppInfo, AppSettings, AppSettingsPatch, ManagedSessionSummary, SshTransferTask, UpdateStatus, WorkspaceState, WorkspaceProject } from '../../shared/types'
 import WorkspaceNavigation from './components/WorkspaceNavigation'
 import WorkspaceProjectDialog from './components/WorkspaceProjectDialog'
@@ -19,12 +19,13 @@ import LoginDialog, { LogoutDialog } from './components/account/LoginDialog'
 import { useBackendAccount } from './components/account/useBackendAccount'
 import SettingsDialog from './components/settings/SettingsDialog'
 import type { SettingsSection } from './components/settings/SettingsRow'
-import { DEFAULT_APPEARANCE, resolvedPalette } from '@shared/appearance'
+import { DEFAULT_APPEARANCE, PALETTE_INFO, resolvedPalette } from '@shared/appearance'
 import AppearancePicker from './components/AppearancePicker'
 import { subscribeWithSnapshot } from './subscribe-with-snapshot'
 import { useCollapseMotion } from './use-collapse-motion'
 import { readLayout, sessionLayoutKey, type WorkspaceLayout } from './workspace-layout'
 import WorkspaceIcon from './components/WorkspaceIcon'
+import { encodeThemeBackground } from './theme-background-image'
 import './assets/workspace-empty.css'
 import './assets/workspace-brand.css'
 import './assets/workspace-updates.css'
@@ -128,6 +129,9 @@ export default function WorkspaceApp(): ReactElement {
   useEffect(() => window.api.onTerminalNotesAccountChanged(clearImportedDrafts), [])
   const appearance = settings?.appearance ?? DEFAULT_APPEARANCE
   const palette = resolvedPalette(appearance.palette, theme)
+  const themeBackground = settings?.themeBackground?.palette === palette ? settings.themeBackground.dataUrl : null
+  const [backgroundNotice, setBackgroundNotice] = useState<{ text: string; error?: boolean } | null>(null)
+  const backgroundMenu = useRef(false)
   const [appearanceOpen, setAppearanceOpen] = useState<'layout' | 'palette' | null>(null)
   const [layouts, setLayouts] = useState<Record<string, WorkspaceLayout>>({})
   const layout = useMemo(() => workspace.sessionId ? layouts[workspace.sessionId] ?? readLayout(workspace.sessionId) : 'split',
@@ -159,6 +163,34 @@ export default function WorkspaceApp(): ReactElement {
   }, [])
   useEffect(refreshSettings, [refreshSettings, auth?.status, auth?.backendUrl, auth?.expiresAt])
   useEffect(() => window.api.onAppearanceChanged(refreshSettings), [refreshSettings])
+  useEffect(() => {
+    if (!backgroundNotice) return
+    const timer = window.setTimeout(() => setBackgroundNotice(null), 5000)
+    return () => window.clearTimeout(timer)
+  }, [backgroundNotice])
+
+  const showBackgroundMenu = async (event: ReactMouseEvent<HTMLDivElement>): Promise<void> => {
+    const image = event.target
+    if (!(image instanceof HTMLImageElement) || !image.matches(
+      '.conversation-attachment-preview__image, .conversation-message__body img, .focus-user__bubble img, .focus-answer img, .focus-history--assistant img:not(.focus-assistant__head img)')) return
+    event.preventDefault()
+    if (!settings || backgroundMenu.current) return
+    backgroundMenu.current = true
+    const source = image.currentSrc
+    const { clientX: x, clientY: y } = event
+    try {
+      if (!await window.api.showThemeBackgroundMenu(palette, { x, y })) return
+      if (!image.isConnected || image.currentSrc !== source) throw new Error('图片已切换，请重新右击选中的图片。')
+      const next = await saveSettings({ themeBackground: { palette, dataUrl: encodeThemeBackground(image) } })
+      const hidden = next.appearance.reduceTransparency || window.matchMedia('(prefers-reduced-transparency: reduce)').matches
+      const saved = `已保存 ${PALETTE_INFO[palette].name} 的背景`
+      setBackgroundNotice({ text: hidden ? saved + '，降低透明度开启时会隐藏背景图。' : saved })
+    } catch (error) {
+      setBackgroundNotice({ error: true, text: error instanceof Error ? error.message : '无法保存主题背景，请重试。' })
+    } finally {
+      backgroundMenu.current = false
+    }
+  }
 
   const openSettings = useCallback((section?: SettingsSection, trigger?: HTMLElement | null): void => {
     window.api.setEmbedVisible(false)
@@ -483,7 +515,9 @@ export default function WorkspaceApp(): ReactElement {
     <div ref={workspaceRoot} className={'workspace workspace--titlebar' + (navCollapsed ? ' workspace--nav-collapsed' : '')}
       data-theme={theme} data-palette={palette} data-layout={layout}
       data-solid={appearance.reduceTransparency || undefined} data-large-text={appearance.largeText || undefined}
-      style={{ '--nav-width': `${navWidth}px` } as CSSProperties}>
+      style={{ '--nav-width': `${navWidth}px`, ...(themeBackground ? {
+        '--theme-background': `url("${themeBackground}") center / cover no-repeat var(--reading-paper)`
+      } : {}) } as CSSProperties} onContextMenu={event => void showBackgroundMenu(event)}>
       <header className="workspace__titlebar">
         <div className="workspace__titlebar-content">
           <span className="workspace__window-title">
@@ -527,6 +561,9 @@ export default function WorkspaceApp(): ReactElement {
       </nav>
 
       <section className="workspace__content">
+        {backgroundNotice ? <div className="workspace__background-notice" role={backgroundNotice.error ? 'alert' : 'status'}>
+          {backgroundNotice.text}
+        </div> : null}
         {workspace.sessionId ? (
           <App
             key={workspace.sessionId}

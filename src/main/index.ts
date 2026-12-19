@@ -128,7 +128,7 @@ import { applyChatPartitionProxy, clearPlatformAccountPartition, listPlatformAcc
 import { ACCOUNT_PLATFORMS, DEFAULT_PLATFORM_ACCOUNT_ID, isPlatformAccountId, supportsPlatformAccounts } from '../shared/platform-accounts'
 import type { AccountPlatformId } from '../shared/platform-accounts'
 import { ConversationStore } from './db'
-import { DEFAULT_APPEARANCE, defaultPalette, isAppearance, paletteTheme, readAppearance, resolvedPalette, type Appearance, type WindowAppearance } from '../shared/appearance'
+import { DEFAULT_APPEARANCE, defaultPalette, isAppearance, isThemeBackground, paletteTheme, readAppearance, readThemeBackground, resolvedPalette, themeBackgroundSettingKey, type Appearance, type WindowAppearance } from '../shared/appearance'
 import { readStartupTheme } from './startup-theme'
 import { AppDialogs } from './app-dialog'
 import { workspaceDirectory, workspaceProjectDraft, workspaceSessionOptions } from './workspace-projects'
@@ -971,6 +971,11 @@ function resolveTheme(appearance: Appearance): AppTheme {
 function windowAppearance(): WindowAppearance {
   const { palette, largeText, reduceTransparency } = settings.appearance
   return { palette: resolvedPalette(palette, settings.theme), largeText, reduceTransparency }
+}
+
+function appSettingsSnapshot(): AppSettings {
+  const palette = resolvedPalette(settings.appearance.palette, settings.theme)
+  return { ...settings, themeBackground: store ? readThemeBackground(store, palette) : undefined }
 }
 
 function syncAuxiliaryAppearance(): void {
@@ -2805,7 +2810,16 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IpcChannels.qqMailVerify, (event, draft: QqMailSettingsDraft) => requireQqMailClient(event).verify(draft))
   ipcMain.handle(IpcChannels.qqMailRecipientSave, (event, recipientEmail: unknown) => updateQqMail(event, service => service.saveRecipient(recipientEmail)))
   ipcMain.handle(IpcChannels.qqMailRecipientClear, event => updateQqMail(event, service => service.clearRecipient()))
-  ipcMain.handle(IpcChannels.settingsGet, (event): AppSettings => isManagerEvent(event) ? { ...settings } : { ...DEFAULT_COMPUTER_USE_PREFERENCES, appearance: DEFAULT_APPEARANCE, theme: 'light', backendUrl: '', forceDefaultBackendUrl: true, softwareProxy: '', embedProxy: {}, sshProxy: '', updateProxy: '', userAvatarDataUrl: '', userAvatarSourceDataUrl: '', userAvatarPositionX: 50, userAvatarPositionY: 50, userAvatarScale: 1, defaultPlatformId: DEFAULT_PLATFORM_ID, defaultChatView: DEFAULT_CHAT_VIEW, loadAllSessionPagesOnStartup: false })
+  ipcMain.handle(IpcChannels.settingsGet, (event): AppSettings => isManagerEvent(event) ? appSettingsSnapshot() : { ...DEFAULT_COMPUTER_USE_PREFERENCES, appearance: DEFAULT_APPEARANCE, theme: 'light', backendUrl: '', forceDefaultBackendUrl: true, softwareProxy: '', embedProxy: {}, sshProxy: '', updateProxy: '', userAvatarDataUrl: '', userAvatarSourceDataUrl: '', userAvatarPositionX: 50, userAvatarPositionY: 50, userAvatarScale: 1, defaultPlatformId: DEFAULT_PLATFORM_ID, defaultChatView: DEFAULT_CHAT_VIEW, loadAllSessionPagesOnStartup: false })
+  ipcMain.handle(IpcChannels.themeBackgroundMenu, (event, palette: unknown, anchor?: { x: number; y: number }): boolean | Promise<boolean> => {
+    if (!isManagerEvent(event) || !managerWindow || palette !== windowAppearance().palette ||
+      !anchor || !Number.isFinite(anchor.x) || !Number.isFinite(anchor.y)) return false
+    const window = managerWindow
+    return new Promise(resolve => {
+      const menu = Menu.buildFromTemplate([{ label: '设为当前主题背景', click: () => resolve(true) }])
+      menu.popup({ window, x: Math.round(anchor.x), y: Math.round(anchor.y), callback: () => resolve(false) })
+    })
+  })
   const deniedReleaseNotes = { ok: false as const, source: '', message: '更新说明仅供主窗口访问。' }
   ipcMain.handle(IpcChannels.releaseNotesList, (event, request) => isManagerEvent(event) ? releaseNotes.list(request) : deniedReleaseNotes)
   ipcMain.handle(IpcChannels.releaseNotesDetail, (event, request) => isManagerEvent(event) ? releaseNotes.detail(request) : deniedReleaseNotes)
@@ -2860,6 +2874,7 @@ function registerIpcHandlers(): void {
     if (!isManagerEvent(event) || event.senderFrame !== event.sender.mainFrame || !store) return { ...settings }
     // Validate before applying any setting so an invalid URL cannot partly save a patch.
     if (patch?.appearance !== undefined && !isAppearance(patch.appearance)) throw new Error('无效的外观设置。')
+    if (patch?.themeBackground !== undefined && !isThemeBackground(patch.themeBackground)) throw new Error('无效的主题背景图片。')
     const computerUsePatch = parseComputerUsePreferencesPatch(patch)
     const backendPatch = { backendUrl: patch?.backendUrl, forceDefaultBackendUrl: patch?.forceDefaultBackendUrl }
     const backendPlan = resolveBackendSettingsPatch(store, backendPatch)
@@ -2904,6 +2919,10 @@ function registerIpcHandlers(): void {
       if (theme !== previousTheme) applyAppTheme(theme)
       else if (palette !== 'system' && nativeTheme.themeSource !== theme) nativeTheme.themeSource = theme
       syncAuxiliaryAppearance()
+    }
+    if (patch?.themeBackground) {
+      const { palette, dataUrl } = patch.themeBackground
+      store.setSetting(themeBackgroundSettingKey(palette), dataUrl ?? '')
     }
     if (Object.keys(pageProxyChanges).length) {
       const next = { ...settings.embedProxy, ...pageProxyChanges }
@@ -2970,7 +2989,7 @@ function registerIpcHandlers(): void {
       settings = { ...settings, ...computerUsePatch }
       for (const runtime of runtimes.values()) runtime.refreshComputerUseCapabilities()
     }
-    return { ...settings }
+    return appSettingsSnapshot()
   })
 
   // Account data and requests are available only to the desktop's main frame.

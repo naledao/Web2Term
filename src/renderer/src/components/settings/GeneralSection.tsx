@@ -5,27 +5,32 @@ import type { AvatarEditorRef } from 'react-avatar-editor'
 import { CHAT_PLATFORMS } from '@shared/platforms'
 import { focusPlatformLabels } from '@shared/focus-chat'
 import type { AppSettingsPatch } from '@shared/types'
-import { defaultPalette, resolvedPalette } from '@shared/appearance'
+import { defaultPalette, PALETTE_INFO, resolvedPalette } from '@shared/appearance'
 import { PaletteChoices } from '../AppearancePicker'
 import SettingsIcon from './SettingsIcon'
 import SettingsRow, { SettingsGroup, settingsError, useSettingsActivity } from './SettingsRow'
 import type { SectionProps } from './SettingsRow'
+import { readThemeBackgroundFile } from '../../theme-background-image'
 
-type ImmediateField = 'theme' | 'defaultPlatformId' | 'defaultChatView' | 'loadAllSessionPagesOnStartup'
+type ImmediateField = 'theme' | 'themeBackground' | 'defaultPlatformId' | 'defaultChatView' | 'loadAllSessionPagesOnStartup'
 type AvatarDraft = { image: string; x: number; y: number; scale: number }
 
 export default function GeneralSection({ settings, save, report }: SectionProps): JSX.Element {
   const [avatar, setAvatar] = useState<AvatarDraft | null>(null)
   const [readingAvatar, setReadingAvatar] = useState(false)
+  const [readingBackground, setReadingBackground] = useState(false)
   const [pending, setPending] = useState<ImmediateField | 'avatar' | null>(null)
   const [editing, setEditing] = useState<AppSettingsPatch>({})
   const [saved, setSaved] = useState<ImmediateField | 'avatar' | null>(null)
   const [failure, setFailure] = useState<{ field: ImmediateField | 'avatar'; message: string } | null>(null)
   const editor = useRef<AvatarEditorRef>(null)
   const fileInput = useRef<HTMLInputElement>(null)
-  const disabled = pending !== null || readingAvatar
+  const backgroundInput = useRef<HTMLInputElement>(null)
+  const disabled = pending !== null || readingAvatar || readingBackground
   const view = { ...settings, ...editing }
   const appearance = view.appearance
+  const palette = resolvedPalette(appearance.palette, view.theme)
+  const customBackground = view.themeBackground?.palette === palette ? view.themeBackground.dataUrl : null
   useSettingsActivity(report, !!avatar, disabled)
   useEffect(() => {
     if (!saved) return
@@ -52,7 +57,7 @@ export default function GeneralSection({ settings, save, report }: SectionProps)
   }
 
   const status = (field: ImmediateField | 'avatar') => <span className="preferences-flash" role="status">
-    {pending === field ? '保存中…' : saved === field ? '已保存' : null}
+    {pending === field ? '保存中…' : field === 'themeBackground' && readingBackground ? '读取图片中…' : saved === field ? '已保存' : null}
     {failure?.field === field ? <span className="preferences-error">{failure.message}</span> : null}
   </span>
 
@@ -69,15 +74,39 @@ export default function GeneralSection({ settings, save, report }: SectionProps)
     }
   }
 
+  const setBackgroundFromFile = async (file: File): Promise<void> => {
+    setReadingBackground(true)
+    setFailure(null)
+    setSaved(null)
+    try {
+      const dataUrl = await readThemeBackgroundFile(file)
+      await persist('themeBackground', { themeBackground: { palette, dataUrl } })
+    } catch (error) {
+      setFailure({ field: 'themeBackground', message: settingsError(error, '无法读取背景图片。') })
+    } finally { setReadingBackground(false) }
+  }
+
   return <>
     <SettingsGroup title="外观">
       <SettingsRow title="界面主题" target="theme" status={status('theme')}>
-        <PaletteChoices value={resolvedPalette(appearance.palette, view.theme)}
+        <PaletteChoices value={palette}
           disabled={disabled} onChange={palette => void persist('theme', { appearance: { ...appearance, palette } })} />
       </SettingsRow>
       <SettingsRow title="跟随系统外观" htmlFor="workbench-system" description="浅色 Mist，深色 Orbit">
         <input id="workbench-system" type="checkbox" role="switch" disabled={disabled} checked={appearance.palette === 'system'}
           onChange={event => void persist('theme', { appearance: { ...appearance, palette: event.target.checked ? 'system' : defaultPalette(view.theme) } })} />
+      </SettingsRow>
+      <SettingsRow title="主题背景" target="theme-background" status={status('themeBackground')}
+        description={`${PALETTE_INFO[palette].name} · ${customBackground ? '自定义背景' : '默认背景'}${appearance.reduceTransparency ? ' · 降低透明度开启时隐藏' : ''}`}>
+        {customBackground ? <img className="preferences-theme-background" src={customBackground} alt={`${PALETTE_INFO[palette].name} 背景预览`} /> : null}
+        <button type="button" disabled={disabled} onClick={() => backgroundInput.current?.click()}>选择图片…</button>
+        {customBackground ? <button type="button" disabled={disabled}
+          onClick={() => void persist('themeBackground', { themeBackground: { palette, dataUrl: null } })}>恢复默认</button> : null}
+        <input ref={backgroundInput} hidden type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/avif,image/bmp" onChange={event => {
+          const file = event.currentTarget.files?.[0]
+          event.currentTarget.value = ''
+          if (file && !disabled) void setBackgroundFromFile(file)
+        }} />
       </SettingsRow>
       {(['reduceTransparency', 'largeText'] as const).map(key => <SettingsRow key={key} htmlFor={`workbench-${key}`}
         title={key === 'reduceTransparency' ? '降低透明度' : '放大对话和终端文字'}>

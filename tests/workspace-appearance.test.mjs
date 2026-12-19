@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { Script } from 'node:vm'
 import ts from 'typescript'
-import { defaultPalette, isAppearance, paletteTheme, readAppearance } from '../src/shared/appearance.ts'
+import { defaultPalette, isAppearance, isThemeBackground, paletteTheme, readAppearance, readThemeBackground, resolvedPalette, themeBackgroundSettingKey } from '../src/shared/appearance.ts'
 import { readLayout, sessionLayoutKey } from '../src/renderer/src/workspace-layout.ts'
 import { subscribeWithSnapshot } from '../src/renderer/src/subscribe-with-snapshot.ts'
 import { executionStatus } from '../src/renderer/src/execution-status.ts'
@@ -29,6 +29,25 @@ test('stored palette and readability options survive without losing the system p
     assert.ok(isAppearance(saved))
     if (palette !== 'system') assert.equal(paletteTheme(palette), ['orbit', 'pulse'].includes(palette) ? 'dark' : 'light')
   }
+})
+
+test('theme backgrounds are replaced and reset independently for each resolved palette', () => {
+  const orbit = 'data:image/jpeg;base64,/9j/2Q=='
+  const mist = 'data:image/jpeg;base64,/9j/4AA='
+  const saved = { [themeBackgroundSettingKey('orbit')]: orbit, [themeBackgroundSettingKey('mist')]: mist }
+  assert.deepEqual(readThemeBackground(store(saved), resolvedPalette('system', 'dark')), { palette: 'orbit', dataUrl: orbit })
+  assert.deepEqual(readThemeBackground(store(saved), resolvedPalette('system', 'light')), { palette: 'mist', dataUrl: mist })
+  assert.equal(readThemeBackground(store(saved), 'forge'), undefined)
+  saved[themeBackgroundSettingKey('orbit')] = mist
+  assert.deepEqual(readThemeBackground(store(saved), 'orbit'), { palette: 'orbit', dataUrl: mist })
+  saved[themeBackgroundSettingKey('orbit')] = ''
+  assert.equal(readThemeBackground(store(saved), 'orbit'), undefined)
+  assert.deepEqual(readThemeBackground(store(saved), 'mist'), { palette: 'mist', dataUrl: mist })
+  assert.equal(isThemeBackground({ palette: 'orbit', dataUrl: null }), true)
+  for (const candidate of [
+    { palette: 'system', dataUrl: orbit }, { palette: 'orbit', dataUrl: 'https://example.test/background.jpg' },
+    { palette: 'orbit', dataUrl: 'data:image/svg+xml;base64,PHN2Zz4=' }, { palette: 'orbit', dataUrl: orbit + '\n' }
+  ]) assert.equal(isThemeBackground(candidate), false)
 })
 
 test('layouts and panel preferences are isolated by session and layout, retaining legacy split keys', () => {

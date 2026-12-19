@@ -46,6 +46,9 @@ function draw(node: string | FocusLayoutNode, key: number): ReactNode {
 export default function FocusLayout({ data }: { data: FocusLayoutData }): JSX.Element {
   const viewport = useRef<HTMLDivElement>(null)
   const [overflow, setOverflow] = useState(false)
+  const classes = ['focus-layout']
+  if (data.kind) classes.push('focus-layout--' + data.kind)
+  if (data.kind === 'gallery' && data.sourceMessageId.startsWith('image-turn:')) classes.push('focus-layout--generated-images')
   useLayoutEffect(() => {
     const element = viewport.current
     if (!element) return
@@ -56,7 +59,7 @@ export default function FocusLayout({ data }: { data: FocusLayoutData }): JSX.El
     read()
     return () => observer.disconnect()
   }, [data])
-  return <section className={'focus-layout' + (data.kind ? ' focus-layout--' + data.kind : '')} aria-label={data.label || '智能界面布局'}>
+  return <section className={classes.join(' ')} aria-label={data.label || '智能界面布局'}>
     <div className="focus-layout__viewport" ref={viewport} tabIndex={overflow ? 0 : undefined}
       role={overflow ? 'region' : undefined} aria-label={overflow ? '可左右滚动的界面布局' : undefined}>
       <div className="focus-layout__canvas" style={{ minWidth: data.kind ? 0 : Math.min(data.width, 560) }}>{draw(data.root, 0)}</div>

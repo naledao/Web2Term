@@ -20,6 +20,33 @@ export interface Appearance {
   largeText: boolean
 }
 
+export interface ThemeBackground {
+  palette: Palette
+  dataUrl: string | null
+}
+
+export const MAX_THEME_BACKGROUND_LENGTH = 2 * 1024 * 1024
+
+export function isThemeBackgroundDataUrl(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= MAX_THEME_BACKGROUND_LENGTH && value === value.trim() &&
+    /^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]*={0,2}$/.test(value) && (value.length - 'data:image/jpeg;base64,'.length) % 4 === 0
+}
+
+export function isThemeBackground(value: unknown): value is ThemeBackground {
+  if (!value || typeof value !== 'object') return false
+  const { palette, dataUrl } = value as Partial<ThemeBackground>
+  return PALETTES.some(id => id === palette) && (dataUrl === null || isThemeBackgroundDataUrl(dataUrl))
+}
+
+export function themeBackgroundSettingKey(palette: Palette): string {
+  return `appearance.background.${palette}`
+}
+
+export function readThemeBackground(store: { getSetting(key: string): string | null }, palette: Palette): ThemeBackground | undefined {
+  const dataUrl = store.getSetting(themeBackgroundSettingKey(palette))
+  return isThemeBackgroundDataUrl(dataUrl) ? { palette, dataUrl } : undefined
+}
+
 export const DEFAULT_APPEARANCE: Appearance = { palette: 'mist', reduceTransparency: false, largeText: false }
 
 export function isAppearance(value: unknown): value is Appearance {

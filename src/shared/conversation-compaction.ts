@@ -1,7 +1,7 @@
 import { cleanFocusAnswer, cleanFocusUserText, stripClaudeReplyFooter } from './focus-chat'
 import type { FocusOwner, FocusTurn } from './focus-chat'
 import type { ConversationMessage, ExecutionRecord } from './types'
-import { estimateContextText } from './focus-token-usage'
+import { estimateContextText, focusTextWithoutPresentation } from './focus-token-usage'
 import type { SelectionQuestionPlatform } from './deepseek-question'
 
 export type CompactionPhase = 'preparing' | 'opening' | 'uploading' | 'summarizing' | 'saving' | 'importing' | 'ready-to-export' | 'completed' | 'paused' | 'failed' | 'cancelled' | 'uncertain'
@@ -117,7 +117,8 @@ export function compactionSourceMarkdown(input: CompactionSource): { markdown: s
   for (const message of input.messages) {
     if (hidden.has(message.id) || userIds.has(message.id) || message.sourceMessageId &&
       (sourceIds.has(message.sourceMessageId) || executions.has(message.sourceMessageId) || message.sourceMessageId.startsWith('read-files:'))) continue
-    const body = message.role === 'user' ? cleanFocusUserText(message.content) : cleanFocusAnswer(message.content, input.owner.platformId)
+    const body = message.role === 'user' ? cleanFocusUserText(message.content) :
+      focusTextWithoutPresentation(cleanFocusAnswer(message.content, input.owner.platformId))
     if (body.trim() || message.attachments.length) entries.push({ at: message.createdAt,
       body: `### ${message.role === 'user' ? '用户' : 'AI'}\n\n${body}${attachments(message.attachments)}` })
   }
@@ -125,7 +126,7 @@ export function compactionSourceMarkdown(input: CompactionSource): { markdown: s
     const saved = input.messages.find(message => message.id === turn.userMessageId)
     entries.push({ at: turn.createdAt, body: `### 用户\n\n${cleanFocusUserText(turn.userText)}${attachments(turn.userAttachments?.length ? turn.userAttachments : saved?.attachments ?? [])}` })
     for (const segment of turn.segments) {
-      const answer = cleanFocusAnswer(segment.answer, input.owner.platformId).trim()
+      const answer = focusTextWithoutPresentation(cleanFocusAnswer(segment.answer, input.owner.platformId)).trim()
       if (answer && (!segment.sourceMessageId || !executions.has(segment.sourceMessageId))) entries.push({ at: turn.createdAt,
         body: `### AI${!segment.settled ? '（记录未确认完整）' : ''}\n\n${answer}` })
     }

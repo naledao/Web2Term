@@ -1462,7 +1462,7 @@ function completionFixture() {
   f.context.state.taskActive = true
   const api = Object.fromEntries(['beginFileSend', 'beginFocusFileSend', 'prepareFocusFileSendCaption', 'releaseFileSend']
     .map(name => [name, method(name, f.context)]))
-  return { ...f, api, timers,
+  return { ...f, api, timers, reply,
     queueCompletion() { arrow('settleAssistantReply', f.context)(reply.id, reply.body) },
     beginUpload() { return api.beginFocusFileSend('new-upload', [{ fileName: 'image.png', mimeType: 'image/png', sizeBytes: 3 }], '新附件', '/a/chat/s/one') },
     tick() { for (const callback of timers.splice(0)) callback() }
@@ -1493,6 +1493,53 @@ test('a queued previous completion cannot end a focus text send or attachment up
     assert.equal(f.reports.some(report => report.event === 'task-finished'), false, kind)
     assert.equal(f.timers.length, 0, kind)
   }
+})
+
+test('the live scan finishes a decoded ChatGPT gallery after the newest user row', () => {
+  const f = completionFixture()
+  const image = { complete: false, naturalWidth: 0, naturalHeight: 0 }
+  let followsUser = false
+  Object.assign(f.reply, { id: 'image-turn:7ccb76a6-3320-41a9-8ce4-ff99225645b0', body: '', markdown: '> 图片已生成',
+    contains: () => false, matches: selector => selector === CHATGPT_PAGE.answerImages.replySelector })
+  Object.assign(f.context, {
+    PAGE: CHATGPT_PAGE, answerImagesOf: () => [{ image }], messageIdOf: row => row.id,
+    lastReplyScanAt: 0, flushFallbackMarkdown() {}, reportedHistoryMarkdown: new Map(),
+    queryAll: () => [{ compareDocumentPosition: () => followsUser ? f.context.Node.DOCUMENT_POSITION_FOLLOWING : 0 }],
+    continueCutOffReply: () => assert.fail('the gallery must not enter the native tool reply path'),
+    looksLikeComputerReply: () => false, looksLikeDsmlToolCall: () => false
+  })
+  for (const name of ['readyAnswerImage', 'hasCurrentAnswerImage']) f.context[name] = arrow(name, f.context)
+  f.context.settleAssistantReply = arrow('settleAssistantReply', f.context)
+  const scan = arrow('checkForCommand', f.context)
+  scan()
+  f.tick()
+  assert.equal(f.context.state.awaitingReplySince, 123)
+  assert.equal(f.reports.some(report => report.event === 'assistant-message'), false)
+
+  Object.assign(image, { complete: true, naturalWidth: 1672, naturalHeight: 941 })
+  scan()
+  f.tick()
+  assert.equal(f.context.state.awaitingReplySince, 123, 'a gallery above the newest user row is history')
+
+  followsUser = true
+  scan()
+  f.tick()
+  assert.equal(f.context.state.awaitingReplySince, 0)
+  assert.equal(f.context.state.taskActive, false)
+  assert.equal(f.reports.find(report => report.event === 'assistant-message')?.text, '> 图片已生成')
+  assert.equal(f.reports.filter(report => report.event === 'task-finished' && report.completed).length, 1)
+
+  const syncHistory = arrow('syncRenderedAssistantHistory', f.context)
+  syncHistory()
+  assert.equal(f.reports.some(report => report.imageReply), false, 'while main acknowledges the task boundary')
+  f.context.state.programmatic = false
+  syncHistory()
+  syncHistory()
+  const images = f.reports.filter(report => report.event === 'assistant-history-markdown')
+  assert.equal(images.length, 1)
+  assert.equal(images[0].imageReply, true)
+  assert.equal(images[0].messageId, f.reply.id)
+  assert.equal(images[0].computerPageEpoch, 'page-one')
 })
 
 test('a completion first observed during an upload waits and resumes if the upload is abandoned', () => {

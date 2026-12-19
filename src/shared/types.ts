@@ -164,6 +164,7 @@ export const IpcChannels = {
   commandRecoveryRetry: 'interceptor:retry-command-recovery',
   interceptorEvent: 'interceptor:event',
   appearanceChanged: 'settings:appearance-changed',
+  themeBackgroundMenu: 'settings:theme-background-menu',
   adminConfirm: 'admin:confirm',
   settingsGet: 'settings:get',
   settingsUpdate: 'settings:update',
@@ -716,6 +717,8 @@ export interface AppSettings extends ComputerUsePreferences {
   /** Overall appearance of the application chrome. */
   theme: AppTheme
   appearance: import('./appearance').Appearance
+  /** Settings snapshots carry the current palette's custom background. Patches address one palette. */
+  themeBackground?: import('./appearance').ThemeBackground
   /** Effective web2term API base address, controlled by forceDefaultBackendUrl. */
   backendUrl: string
   /** Default true. Overwrite saved addresses with the built-in backend at startup and on save. */
@@ -1653,6 +1656,8 @@ export interface InterceptorPageEvent {
   text?: string
   /** True when assistant-message fell back to plain text because readReplyMarkdown returned empty. */
   fallback?: boolean
+  /** An already rendered ChatGPT image reply may be missing from local history. */
+  imageReply?: boolean
   /** Token for a page-side batch of user image attachments, on user-message. */
   attachmentToken?: string
   focusFiles?: FocusAttachmentInfo[]
@@ -2864,6 +2869,7 @@ export interface AppApi {
 
   /** Persisted app settings, including the web2term backend address. */
   onAppearanceChanged(listener: (appearance: import('./appearance').WindowAppearance) => void): () => void
+  showThemeBackgroundMenu(palette: import('./appearance').Palette, anchor: { x: number; y: number }): Promise<boolean>
   confirmAdminAction(text: string, accept: string): Promise<boolean>
   getSettings(): Promise<AppSettings>
   updateSettings(patch: AppSettingsPatch): Promise<AppSettings>
