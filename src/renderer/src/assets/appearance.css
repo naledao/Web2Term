@@ -234,10 +234,10 @@
       background: linear-gradient(var(--reading-glass), var(--reading-veil)) !important;
     }
     & .app .panel :is(.terminal-pane, .terminal-pane__output) { background: transparent !important; }
-    /* Feather the paper behind both scrollable messages and the composer.
-       Never mask the messages themselves or their scroll controls. */
-    & .focus-chat { isolation: isolate; }
-    & .focus-chat::before {
+    /* Keep the paper behind the messages and composer. The toolbar model
+       controls also use .focus-chat. */
+    & .stage .focus-chat { isolation: isolate; }
+    & .stage .focus-chat::before {
       content: '';
       position: absolute;
       inset: 0;
@@ -246,7 +246,7 @@
       background: linear-gradient(var(--reading-veil), color-mix(in srgb, var(--reading-paper) 60%, transparent) 50%, var(--reading-veil) calc(100% - 150px), transparent);
       mask-image: linear-gradient(to right, transparent, currentColor min(5%, 46px), currentColor max(95%, 100% - 46px), transparent);
     }
-    & .focus-chat:has(.focus-chat__empty)::before, & .workspace-empty-state {
+    & .stage .focus-chat:has(.focus-chat__empty)::before, & .workspace-empty-state {
       background: radial-gradient(ellipse at 50% 44%, var(--reading-veil), transparent 70%);
     }
     & .app .statusbar, & .workspace__transferbar {
