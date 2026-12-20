@@ -169,6 +169,7 @@ export const IpcChannels = {
   focusChatImageDownload: 'focus-chat:image-download',
   themeBackgroundHistoryList: 'settings:theme-background-history-list',
   themeBackgroundHistoryRemove: 'settings:theme-background-history-remove',
+  themeBackgroundFolderOpen: 'settings:theme-background-folder-open',
   adminConfirm: 'admin:confirm',
   settingsGet: 'settings:get',
   settingsUpdate: 'settings:update',
@@ -2881,6 +2882,7 @@ export interface AppApi {
   showThemeBackgroundMenu(palette: import('./appearance').Palette, anchor: { x: number; y: number }): Promise<boolean>
   listThemeBackgroundHistory(palette: import('./appearance').Palette): Promise<import('./appearance').ThemeBackgroundHistoryItem[]>
   removeThemeBackgroundHistory(palette: import('./appearance').Palette, id: string): Promise<import('./appearance').ThemeBackgroundHistoryItem[]>
+  openThemeBackgroundFolder(): Promise<void>
   confirmAdminAction(text: string, accept: string): Promise<boolean>
   getSettings(): Promise<AppSettings>
   updateSettings(patch: AppSettingsPatch): Promise<AppSettings>
