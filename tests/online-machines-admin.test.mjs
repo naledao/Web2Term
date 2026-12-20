@@ -29,6 +29,7 @@ const deps = {
   '../../../../shared/admin': adminShared
 }
 const { AdminService } = load('../src/main/admin.ts', deps)
+const { desktopPresenceOs } = load('../src/main/desktop-presence.ts', { '../shared/backend-url': {}, './software-network': {} })
 const utils = load('../src/renderer/src/components/admin/online-machines-utils.ts', deps)
 
 const BASE = 'https://example.invalid/backend'
@@ -39,12 +40,17 @@ const jsonResponse = (data, status = 200) => new Response(JSON.stringify(data), 
 })
 
 test('listOnlineMachines builds query params and parses full and compact responses', async () => {
+  assert.equal(desktopPresenceOs('win32'), 'windows')
+  assert.equal(desktopPresenceOs('darwin'), 'macos')
+  assert.equal(desktopPresenceOs('linux'), 'unknown')
   const calls = []
   const sampleItem = {
     id: 42,
     sampledAt: 1793145600000,
     onlineCount: 2,
     deviceIds: ['aaaa-1111', 'bbbb-2222'],
+    deviceOs: { 'AAAA-1111': 'windows', 'bbbb-2222': 'macos' },
+    osCounts: { windows: 1, macos: 1, unknown: 0 },
     source: 'auto',
     createdAt: 1793145600123
   }
@@ -57,11 +63,13 @@ test('listOnlineMachines builds query params and parses full and compact respons
       return jsonResponse({
         currentOnline: 2,
         currentDeviceIds: ['aaaa-1111', 'bbbb-2222'],
+        currentDeviceOs: { 'aaaa-1111': 'windows', 'bbbb-2222': 'macos' },
+        currentOsCounts: { windows: 1, macos: 1, unknown: 0 },
         intervalMinutes: 30,
         nextSampleAt: 1793147400000,
         serverNow: 1793145605000,
         summary: { count: 1, peak: 2, peakAt: 1793145600000, min: 2, avg: 2 },
-        items: [include ? sampleItem : { id: 42, sampledAt: 1793145600000, onlineCount: 2, source: 'auto', createdAt: 1793145600123 }],
+        items: [include ? sampleItem : { id: 42, sampledAt: 1793145600000, onlineCount: 2, osCounts: { windows: 1, macos: 1, unknown: 0 }, source: 'auto', createdAt: 1793145600123 }],
         total: 1,
         limit: Number(parsed.searchParams.get('limit')),
         offset: Number(parsed.searchParams.get('offset'))
@@ -86,6 +94,9 @@ test('listOnlineMachines builds query params and parses full and compact respons
   assert.equal(url0.searchParams.get('to'), '2000000000000')
   assert.equal(full.value.items[0].id, '42')
   assert.deepEqual(plain(full.value.items[0].deviceIds), ['aaaa-1111', 'bbbb-2222'])
+  assert.deepEqual(plain(full.value.items[0].deviceOs), { 'aaaa-1111': 'windows', 'bbbb-2222': 'macos' })
+  assert.deepEqual(plain(full.value.items[0].osCounts), { windows: 1, macos: 1, unknown: 0 })
+  assert.deepEqual(plain(full.value.currentOsCounts), { windows: 1, macos: 1, unknown: 0 })
 
   const compact = await admin.listOnlineMachines({ source: 'all', limit: 5000, offset: 0, includeDeviceIds: false })
   assert.equal(compact.ok, true)
@@ -94,6 +105,39 @@ test('listOnlineMachines builds query params and parses full and compact respons
   assert.equal(url1.searchParams.get('source'), null)
   assert.equal(url1.searchParams.get('limit'), '5000')
   assert.equal(compact.value.items[0].deviceIds, undefined)
+  assert.equal(compact.value.items[0].deviceOs, undefined)
+  assert.deepEqual(plain(compact.value.items[0].osCounts), { windows: 1, macos: 1, unknown: 0 })
+
+  // Pre-upgrade backend responses without OS fields remain accepted.
+  const legacyAdmin = new AdminService(
+    () => ({ backendUrl: BASE, accessToken: 'tok' }),
+    async () => jsonResponse({
+      currentOnline: 1,
+      currentDeviceIds: ['aaaa-1111'],
+      intervalMinutes: 30,
+      nextSampleAt: 1793147400000,
+      serverNow: 1793145605000,
+      summary: { count: 1, peak: 1, peakAt: 1793145600000, min: 1, avg: 1 },
+      items: [{ id: 1, sampledAt: 1793145600000, onlineCount: 1, deviceIds: ['aaaa-1111'], source: 'auto', createdAt: 1793145600000 }],
+      total: 1, limit: 50, offset: 0
+    })
+  )
+  const legacyRes = await legacyAdmin.listOnlineMachines({ limit: 50, offset: 0 })
+  assert.equal(legacyRes.ok, true)
+  assert.equal(legacyRes.value.currentOsCounts, undefined)
+  assert.equal(legacyRes.value.items[0].deviceOs, undefined)
+
+  // Invalid OS value is rejected.
+  const badOsAdmin = new AdminService(
+    () => ({ backendUrl: BASE, accessToken: 'tok' }),
+    async () => jsonResponse({
+      currentOnline: 1, currentDeviceIds: ['a'], currentDeviceOs: { a: 'solaris' },
+      intervalMinutes: 30, nextSampleAt: 1793147400000, serverNow: 1793145605000,
+      summary: { count: 0, peak: 0, peakAt: null, min: 0, avg: 0 },
+      items: [], total: 0, limit: 50, offset: 0
+    })
+  )
+  assert.equal((await badOsAdmin.listOnlineMachines({ limit: 50, offset: 0 })).ok, false)
 })
 
 test('online machine admin methods validate inputs and map errors', async () => {
@@ -102,7 +146,7 @@ test('online machine admin methods validate inputs and map errors', async () => 
     () => ({ backendUrl: BASE, accessToken: 'tok' }),
     async (url, options) => {
       calls.push({ url, method: options.method, body: options.body })
-      if (url.includes('/unique-devices')) return jsonResponse({ to: 1793145600000, uniqueDeviceCount: 7 })
+      if (url.includes('/unique-devices')) return jsonResponse({ to: 1793145600000, uniqueDeviceCount: 7, osCounts: { windows: 4, macos: 2, unknown: 1 } })
       if (options.method === 'POST') return jsonResponse({ id: 9, sampledAt: 1793145600000, onlineCount: 3, deviceIds: ['a', 'b', 'c'], source: 'manual', createdAt: 1793145600000 }, 201)
       if (options.method === 'DELETE') return new Response(null, { status: 204 })
       return jsonResponse({ id: 9, sampledAt: 1793145600000, onlineCount: 3, deviceIds: ['a', 'b', 'c'], source: 'manual', createdAt: 1793145600000 })
@@ -121,7 +165,7 @@ test('online machine admin methods validate inputs and map errors', async () => 
 
   const unique = await admin.countOnlineUniqueDevices(1793145600000)
   assert.equal(unique.ok, true)
-  assert.deepEqual(plain(unique.value), { to: 1793145600000, uniqueDeviceCount: 7 })
+  assert.deepEqual(plain(unique.value), { to: 1793145600000, uniqueDeviceCount: 7, osCounts: { windows: 4, macos: 2, unknown: 1 } })
 
   const created = await admin.createOnlineMachineSnapshot()
   assert.equal(created.ok, true)
@@ -224,15 +268,27 @@ test('online-machines utils format Beijing time, compute diffs, and encode CSV',
   assert.deepEqual(plain(utils.filterCompareEntries(diff, 'same', 'all', '')), [{ id: 'b', kind: 'same' }])
 
   const csv = utils.buildSnapshotsCsv([{
-    id: '1', sampledAt: tsMs, onlineCount: 2, deviceIds: ['u1', 'u"2'], source: 'manual', createdAt: tsMs
+    id: '1', sampledAt: tsMs, onlineCount: 2, deviceIds: ['u1', 'u"2'],
+    deviceOs: { u1: 'windows', 'u"2': 'macos' }, osCounts: { windows: 1, macos: 1, unknown: 0 },
+    source: 'manual', createdAt: tsMs
   }])
   assert.ok(csv.startsWith('\uFEFF'))
+  assert.ok(csv.includes('"Windows数","macOS数","未知系统数"'))
   assert.ok(csv.includes('"u1; u""2"'))
+  assert.ok(csv.includes('"u1:Windows; u""2:macOS"'))
   assert.ok(csv.includes('"手动采集"'))
 
-  const cmpCsv = utils.buildComparisonCsv({ id: '1', sampledAt: tsMs }, { id: '2', sampledAt: tsMs + 1800_000 }, diff)
+  const mergedOs = utils.mergeCompareDeviceOs(
+    { deviceOs: { a: 'windows', b: 'unknown' } },
+    { deviceOs: { b: 'macos', c: 'windows' } }
+  )
+  assert.deepEqual(plain(mergedOs), { a: 'windows', b: 'macos', c: 'windows' })
+  assert.equal(utils.formatOsCountsSummary({ windows: 2, macos: 1, unknown: 0 }), 'Win 2 · Mac 1')
+  assert.equal(utils.formatOsCountsSummary({ windows: 2, macos: 1, unknown: 3 }), 'Win 2 · Mac 1 · 未知 3')
+
+  const cmpCsv = utils.buildComparisonCsv({ id: '1', sampledAt: tsMs }, { id: '2', sampledAt: tsMs + 1800_000 }, diff, mergedOs)
   assert.ok(cmpCsv.startsWith('\uFEFF'))
-  assert.ok(cmpCsv.includes('"b","相同（A与B均在线）","在线","在线"'))
-  assert.ok(cmpCsv.includes('"a","不同（仅时间点A在线）","在线","离线"'))
-  assert.ok(cmpCsv.includes('"c","不同（仅时间点B在线）","离线","在线"'))
+  assert.ok(cmpCsv.includes('"b","macOS","相同（A与B均在线）","在线","在线"'))
+  assert.ok(cmpCsv.includes('"a","Windows","不同（仅时间点A在线）","在线","离线"'))
+  assert.ok(cmpCsv.includes('"c","Windows","不同（仅时间点B在线）","离线","在线"'))
 })

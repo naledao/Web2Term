@@ -4,6 +4,7 @@ CREATE TABLE IF NOT EXISTS online_machine_snapshot (
     sampled_at   INTEGER NOT NULL UNIQUE,
     online_count INTEGER NOT NULL CHECK (online_count >= 0),
     device_ids   TEXT NOT NULL DEFAULT '[]',
+    device_os    TEXT NOT NULL DEFAULT '{}',
     source       TEXT NOT NULL DEFAULT 'auto' CHECK (source IN ('auto', 'manual')),
     created_at   INTEGER NOT NULL
 );

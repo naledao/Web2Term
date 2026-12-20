@@ -10,12 +10,6 @@
   .admin-page__header h1 {
     white-space: nowrap;
   }
-  .admin-online__header-actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-shrink: 0;
-  }
   .admin-online__live-pill {
     display: inline-flex;
     align-items: center;
@@ -236,6 +230,35 @@
   .admin-online__drag-btn:active {
     cursor: grabbing;
   }
+  .admin-online__chart-legend {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    flex-wrap: wrap;
+    font-size: var(--small);
+    color: var(--muted);
+  }
+  .admin-online__chart-legend span {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .admin-online__chart-legend i {
+    display: inline-block;
+    width: 14px;
+    height: 0;
+    border-top: 2px solid currentColor;
+  }
+  .admin-online__chart-legend i.is-total {
+    border-top-color: var(--accent);
+  }
+  .admin-online__chart-legend i.is-windows {
+    border-top-style: dashed;
+    border-top-color: var(--ok);
+  }
+  .admin-online__chart-legend i.is-macos {
+    border-top-color: var(--workbench-secondary);
+  }
   .admin-online__chart-box {
     width: 100%;
     height: 256px;
@@ -320,6 +343,10 @@
     font-weight: 700;
     user-select: none;
   }
+  .admin-online__count-wrap {
+    display: grid;
+    gap: 4px;
+  }
   .admin-online__count-cell {
     display: inline-flex;
     align-items: center;
@@ -347,17 +374,22 @@
     max-width: 360px;
   }
   .admin-online__device-chip {
-    display: inline-block;
-    padding: 2px 7px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 7px 2px 4px;
     border-radius: 5px;
     background: var(--soft);
     border: 1px solid var(--line);
     font-size: calc(var(--small) - 1px);
     color: var(--text);
-    max-width: 146px;
+    max-width: 186px;
+    vertical-align: middle;
+  }
+  .admin-online__device-chip-id {
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
-    vertical-align: middle;
   }
   .admin-online__source-tag {
     display: inline-block;
@@ -661,6 +693,10 @@
     background: var(--soft);
     flex-wrap: wrap;
   }
+  .admin-online-modal__os-tabs button {
+    font-size: var(--small);
+    padding: 3px 9px;
+  }
   .admin-online-modal__tools input {
     flex: 1;
     min-width: 180px;
@@ -678,6 +714,40 @@
     display: grid;
     gap: 6px;
   }
+}
+
+.admin[data-palette] .admin-online__os-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.admin[data-palette] .admin-online__os-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  font-size: calc(var(--small) - 1px);
+  font-weight: 600;
+  line-height: 1.45;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.admin[data-palette] .admin-online__os-tag.is-windows {
+  background: var(--ok-soft);
+  border-color: var(--ok-border);
+  color: var(--ok);
+}
+.admin[data-palette] .admin-online__os-tag.is-macos {
+  background: var(--secondary-soft);
+  border-color: color-mix(in srgb, var(--workbench-secondary) 36%, var(--border));
+  color: var(--workbench-secondary);
+}
+.admin[data-palette] .admin-online__os-tag.is-unknown {
+  background: var(--soft);
+  border-color: var(--line);
+  color: var(--muted);
 }
 
 .admin[data-palette] .admin-online-device-row {

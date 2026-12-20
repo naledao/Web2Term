@@ -7,6 +7,7 @@ import {
   ONLINE_MACHINE_DEVICE_QUERY_PATTERN,
   type AdminOnlineMachineSnapshot,
   type AdminOnlineMachinesPage,
+  type OnlineMachineOS,
   type OnlineMachineSourceFilter
 } from '../../../../shared/admin'
 import AdminRefresh from './AdminRefresh'
@@ -15,6 +16,7 @@ import {
   buildSnapshotsCsv,
   computeSnapshotDiff,
   DAY_MS,
+  deviceOsValue,
   downloadCsvFile,
   filterCompareEntries,
   fmtBeijingDateTime,
@@ -22,16 +24,22 @@ import {
   fmtBeijingShortDateTime,
   fmtBeijingTime,
   formatCountdown,
+  formatOsCountsSummary,
   HOUR_MS,
+  machineOsFullLabel,
+  machineOsShortLabel,
+  mergeCompareDeviceOs,
   ONLINE_EXPORT_CHUNK_SIZE,
   ONLINE_EXPORT_MAX_ROWS,
   ONLINE_PAGE_SIZE,
   ONLINE_SERIES_LIMIT,
   parseBeijingInput,
   resolveOnlineTimeRange,
+  resolveOsCounts,
   snapshotsExportFilename,
   type CompareDiffScope,
   type CompareTab,
+  type OnlineOsFilter,
   type OnlineRangeKey
 } from './online-machines-utils'
 import './AdminOnlineMachines.css'
@@ -58,11 +66,20 @@ interface DevicesModalState {
   title: string
   subtitle: string
   ids: string[]
+  deviceOs?: Record<string, OnlineMachineOS>
   emptyText: string
 }
 
 function sourceLabel(source: AdminOnlineMachineSnapshot['source']): string {
   return source === 'manual' ? '手动采集' : '定时采集'
+}
+
+function OsTag({ os, count }: { os: OnlineMachineOS; count?: number }) {
+  return (
+    <span className={`admin-online__os-tag is-${os}`} title={machineOsFullLabel(os)}>
+      {machineOsShortLabel(os)}{count !== undefined ? ` ${count.toLocaleString('zh-CN')}` : ''}
+    </span>
+  )
 }
 
 export default function AdminOnlineMachines({ active }: { active: boolean }) {
@@ -110,6 +127,7 @@ export default function AdminOnlineMachines({ active }: { active: boolean }) {
   // Device IDs modal
   const [modal, setModal] = useState<DevicesModalState | null>(null)
   const [modalFilter, setModalFilter] = useState('')
+  const [modalOsFilter, setModalOsFilter] = useState<OnlineOsFilter>('all')
 
   // Two-snapshot comparison floating window
   const [compareOpen, setCompareOpen] = useState(false)
@@ -343,14 +361,18 @@ export default function AdminOnlineMachines({ active }: { active: boolean }) {
 
   const openSnapshotModal = useCallback((snapshot: AdminOnlineMachineSnapshot) => {
     const ids = Array.isArray(snapshot.deviceIds) ? snapshot.deviceIds : []
+    const counts = resolveOsCounts(ids, snapshot.deviceOs, snapshot.osCounts)
+    const osText = ids.length > 0 ? ` · ${formatOsCountsSummary(counts, ' / ')}` : ''
     const emptyText = snapshot.onlineCount > 0
       ? '该快照保存于设备 ID 采集上线之前，未包含设备 ID 明细。'
       : '该时刻在线设备数为 0。'
     setModalFilter('')
+    setModalOsFilter('all')
     setModal({
       title: `快照 #${snapshot.id} 在线设备 ID`,
-      subtitle: `${fmtBeijingDateTime(snapshot.sampledAt)} · ${snapshot.onlineCount.toLocaleString('zh-CN')} 台 · ${sourceLabel(snapshot.source)}`,
+      subtitle: `${fmtBeijingDateTime(snapshot.sampledAt)} · ${snapshot.onlineCount.toLocaleString('zh-CN')} 台${osText} · ${sourceLabel(snapshot.source)}`,
       ids,
+      deviceOs: snapshot.deviceOs,
       emptyText
     })
   }, [])
@@ -359,11 +381,15 @@ export default function AdminOnlineMachines({ active }: { active: boolean }) {
     const data = seriesData ?? tableData
     if (!data) return
     const ids = data.currentDeviceIds
+    const counts = resolveOsCounts(ids, data.currentDeviceOs, data.currentOsCounts)
+    const osText = data.currentOnline > 0 ? `（${formatOsCountsSummary(counts, ' / ')}）` : ''
     setModalFilter('')
+    setModalOsFilter('all')
     setModal({
       title: '当前实时在线设备 ID',
-      subtitle: `共 ${data.currentOnline.toLocaleString('zh-CN')} 台 · 桌面端 /ws/client-presence 实时连接`,
+      subtitle: `共 ${data.currentOnline.toLocaleString('zh-CN')} 台${osText} · 桌面端 /ws/client-presence 实时连接`,
       ids,
+      deviceOs: data.currentDeviceOs,
       emptyText: '当前没有在线桌面设备'
     })
   }, [seriesData, tableData])
@@ -494,7 +520,10 @@ export default function AdminOnlineMachines({ active }: { active: boolean }) {
         return
       }
       const countText = res.value.uniqueDeviceCount.toLocaleString('zh-CN')
-      setUniqueResult({ text: `截至 ${fmtBeijingDateTime(to)}，共记录到 ${countText} 台设备。`, isError: false })
+      const osSuffix = res.value.osCounts && res.value.uniqueDeviceCount > 0
+        ? `（${formatOsCountsSummary(res.value.osCounts)}）`
+        : ''
+      setUniqueResult({ text: `截至 ${fmtBeijingDateTime(to)}，共记录到 ${countText} 台设备${osSuffix}。`, isError: false })
     } catch {
       if (alive.current && revision === uniqueSeq.current) {
         setUniqueResult({ text: '网络请求失败，请稍后重试。', isError: true })
@@ -650,6 +679,11 @@ export default function AdminOnlineMachines({ active }: { active: boolean }) {
     return computeSnapshotDiff(slotA.snapshot.deviceIds ?? [], slotB.snapshot.deviceIds ?? [])
   }, [slotA, slotB])
 
+  const compareDeviceOs = useMemo(
+    () => mergeCompareDeviceOs(slotA?.snapshot ?? null, slotB?.snapshot ?? null),
+    [slotA, slotB]
+  )
+
   const compareEntries = useMemo(
     () => filterCompareEntries(compareDiff, compareTab, compareDiffScope, compareFilter),
     [compareDiff, compareTab, compareDiffScope, compareFilter]
@@ -669,15 +703,23 @@ export default function AdminOnlineMachines({ active }: { active: boolean }) {
     return warnings
   }, [slotA, slotB])
 
+  const modalOsCounts = useMemo(
+    () => modal ? resolveOsCounts(modal.ids, modal.deviceOs) : { windows: 0, macos: 0, unknown: 0 },
+    [modal]
+  )
+
   const modalFilteredIds = useMemo(() => {
     if (!modal) return []
     const needle = modalFilter.trim().toLowerCase()
-    return needle ? modal.ids.filter(id => id.toLowerCase().includes(needle)) : modal.ids
-  }, [modal, modalFilter])
+    return modal.ids.filter(id => {
+      if (modalOsFilter !== 'all' && deviceOsValue(modal.deviceOs, id) !== modalOsFilter) return false
+      return !needle || id.toLowerCase().includes(needle)
+    })
+  }, [modal, modalFilter, modalOsFilter])
 
   const handleExportCompareCsv = () => {
     if (!compareDiff || !slotA || !slotB) return
-    const csv = buildComparisonCsv(slotA.snapshot, slotB.snapshot, compareDiff)
+    const csv = buildComparisonCsv(slotA.snapshot, slotB.snapshot, compareDiff, compareDeviceOs)
     downloadCsvFile(`web2term-compare-${slotA.snapshot.id}-vs-${slotB.snapshot.id}.csv`, csv)
   }
 
@@ -692,6 +734,20 @@ export default function AdminOnlineMachines({ active }: { active: boolean }) {
   }
 
   const currentOnline = seriesData?.currentOnline ?? 0
+  const currentOsCounts = useMemo(
+    () => resolveOsCounts(seriesData?.currentDeviceIds, seriesData?.currentDeviceOs, seriesData?.currentOsCounts),
+    [seriesData]
+  )
+  const hasKnownOsSeries = useMemo(
+    () => points.some(p => (p.osCounts?.windows ?? 0) > 0 || (p.osCounts?.macos ?? 0) > 0),
+    [points]
+  )
+  const activePointOsCounts = activePoint
+    ? resolveOsCounts(activePoint.deviceIds, activePoint.deviceOs, activePoint.osCounts)
+    : null
+  const activePointOsTotal = activePointOsCounts
+    ? activePointOsCounts.windows + activePointOsCounts.macos + activePointOsCounts.unknown
+    : 0
   const summary = seriesData?.summary ?? { count: 0, peak: 0, peakAt: null, min: 0, avg: 0 }
   const tableItems = tableData?.items ?? []
   const total = tableData?.total ?? 0
@@ -727,6 +783,12 @@ export default function AdminOnlineMachines({ active }: { active: boolean }) {
   const areaPath = points.length > 1
     ? `M${xOf(0).toFixed(1)},${baselineY} L${coords.join(' L')} L${xOf(points.length - 1).toFixed(1)},${baselineY} Z`
     : ''
+  const winCoords = hasKnownOsSeries
+    ? points.map((p, idx) => `${xOf(idx).toFixed(1)},${yOf(p.osCounts?.windows ?? 0).toFixed(1)}`)
+    : []
+  const macCoords = hasKnownOsSeries
+    ? points.map((p, idx) => `${xOf(idx).toFixed(1)},${yOf(p.osCounts?.macos ?? 0).toFixed(1)}`)
+    : []
   const xLabelIndices: number[] = []
   const xLabelCount = Math.min(points.length, 5)
   for (let i = 0; i < xLabelCount; i++) {
@@ -775,7 +837,7 @@ export default function AdminOnlineMachines({ active }: { active: boolean }) {
             <div className="admin-online-compare__slot-meta">
               {slot.loading
                 ? `#${slot.snapshot.id} · 正在加载设备 ID…`
-                : `#${slot.snapshot.id} · ${slot.snapshot.onlineCount.toLocaleString('zh-CN')} 台（${slot.snapshot.deviceIds?.length ?? 0} 个 ID）`}
+                : `#${slot.snapshot.id} · ${slot.snapshot.onlineCount.toLocaleString('zh-CN')} 台（${slot.snapshot.deviceIds?.length ?? 0} 个 ID${(slot.snapshot.deviceIds?.length ?? 0) > 0 ? ` · ${formatOsCountsSummary(resolveOsCounts(slot.snapshot.deviceIds, slot.snapshot.deviceOs, slot.snapshot.osCounts), ' / ')}` : ''}）`}
             </div>
           </>
         ) : (
@@ -798,12 +860,14 @@ export default function AdminOnlineMachines({ active }: { active: boolean }) {
             onClick={openLiveDevicesModal}
           >
             <span className="admin-online__live-dot" aria-hidden="true" />
-            <span>{seriesData ? `当前在线 ${currentOnline.toLocaleString('zh-CN')} 台` : '当前在线 — 台'}</span>
+            <span>
+              {seriesData
+                ? `当前在线 ${currentOnline.toLocaleString('zh-CN')} 台${currentOnline > 0 && (currentOsCounts.windows > 0 || currentOsCounts.macos > 0) ? ` · ${formatOsCountsSummary(currentOsCounts, ' / ')}` : ''}`
+                : '当前在线 — 台'}
+            </span>
           </button>
         </div>
-        <div className="admin-online__header-actions">
-          <AdminRefresh loading={loading} onClick={() => void loadData()} />
-        </div>
+        <AdminRefresh loading={loading} onClick={() => void loadData()} />
       </header>
 
       <div className="admin-online__scroll">
@@ -822,6 +886,13 @@ export default function AdminOnlineMachines({ active }: { active: boolean }) {
                 {seriesData ? `查看设备 ID (${currentOnline.toLocaleString('zh-CN')})` : '查看设备 ID'}
               </button>
             </div>
+            {seriesData && (
+              <div className="admin-online__os-row">
+                <OsTag os="windows" count={currentOsCounts.windows} />
+                <OsTag os="macos" count={currentOsCounts.macos} />
+                {currentOsCounts.unknown > 0 && <OsTag os="unknown" count={currentOsCounts.unknown} />}
+              </div>
+            )}
             <span className="admin-online__kpi-sub">
               {lastLoadedAt ? `更新于 ${fmtBeijingTime(lastLoadedAt)} · 每 30 秒自动刷新` : '桌面端 /ws/client-presence 连接'}
             </span>
@@ -1003,6 +1074,9 @@ export default function AdminOnlineMachines({ active }: { active: boolean }) {
                   <>
                     <span>{fmtBeijingDateTime(activePoint.sampledAt)} · </span>
                     <strong>{activePoint.onlineCount.toLocaleString('zh-CN')} 台在线</strong>
+                    {activePointOsCounts && activePointOsTotal > 0 && (
+                      <span>（{formatOsCountsSummary(activePointOsCounts, ' / ')}）</span>
+                    )}
                     <span> · {sourceLabel(activePoint.source)}</span>
                   </>
                 ) : (
@@ -1035,6 +1109,13 @@ export default function AdminOnlineMachines({ active }: { active: boolean }) {
             </div>
           </div>
 
+          {hasKnownOsSeries && points.length > 0 && (
+            <div className="admin-online__chart-legend" aria-label="趋势图图例">
+              <span><i className="is-total" aria-hidden="true" />总计</span>
+              <span><i className="is-windows" aria-hidden="true" />Windows</span>
+              <span><i className="is-macos" aria-hidden="true" />macOS</span>
+            </div>
+          )}
           <div ref={chartBoxRef} className="admin-online__chart-box">
             {points.length === 0 ? (
               <div className="admin-online__chart-empty">
@@ -1117,6 +1198,27 @@ export default function AdminOnlineMachines({ active }: { active: boolean }) {
                       strokeLinejoin="round"
                       strokeLinecap="round"
                     />
+                    {hasKnownOsSeries && (
+                      <>
+                        <polyline
+                          points={winCoords.join(' ')}
+                          fill="none"
+                          stroke="var(--ok)"
+                          strokeWidth={1.6}
+                          strokeDasharray="4 3"
+                          strokeLinejoin="round"
+                          strokeLinecap="round"
+                        />
+                        <polyline
+                          points={macCoords.join(' ')}
+                          fill="none"
+                          stroke="var(--workbench-secondary)"
+                          strokeWidth={1.6}
+                          strokeLinejoin="round"
+                          strokeLinecap="round"
+                        />
+                      </>
+                    )}
                   </>
                 )}
                 {effectiveActiveIndex !== null && (
@@ -1142,14 +1244,36 @@ export default function AdminOnlineMachines({ active }: { active: boolean }) {
                   />
                 ))}
                 {activePoint && effectiveActiveIndex !== null && (
-                  <circle
-                    cx={xOf(effectiveActiveIndex)}
-                    cy={yOf(activePoint.onlineCount)}
-                    r={5.2}
-                    fill={activePoint.source === 'manual' ? 'var(--busy)' : 'var(--accent)'}
-                    stroke="var(--panel)"
-                    strokeWidth={2}
-                  />
+                  <>
+                    <circle
+                      cx={xOf(effectiveActiveIndex)}
+                      cy={yOf(activePoint.onlineCount)}
+                      r={5.2}
+                      fill={activePoint.source === 'manual' ? 'var(--busy)' : 'var(--accent)'}
+                      stroke="var(--panel)"
+                      strokeWidth={2}
+                    />
+                    {hasKnownOsSeries && (
+                      <>
+                        <circle
+                          cx={xOf(effectiveActiveIndex)}
+                          cy={yOf(activePoint.osCounts?.windows ?? 0)}
+                          r={3.8}
+                          fill="var(--ok)"
+                          stroke="var(--panel)"
+                          strokeWidth={1.5}
+                        />
+                        <circle
+                          cx={xOf(effectiveActiveIndex)}
+                          cy={yOf(activePoint.osCounts?.macos ?? 0)}
+                          r={3.8}
+                          fill="var(--workbench-secondary)"
+                          stroke="var(--panel)"
+                          strokeWidth={1.5}
+                        />
+                      </>
+                    )}
+                  </>
                 )}
                 <rect
                   x={padLeft}
@@ -1200,6 +1324,8 @@ export default function AdminOnlineMachines({ active }: { active: boolean }) {
                   </tr>
                 ) : tableItems.map(row => {
                   const devIds = Array.isArray(row.deviceIds) ? row.deviceIds : []
+                  const rowOsCounts = resolveOsCounts(devIds, row.deviceOs, row.osCounts)
+                  const rowOsTotal = rowOsCounts.windows + rowOsCounts.macos + rowOsCounts.unknown
                   const pct = row.onlineCount === 0 ? 0 : Math.max(4, Math.min(100, Math.round((row.onlineCount / peakForBar) * 100)))
                   return (
                     <tr
@@ -1215,19 +1341,34 @@ export default function AdminOnlineMachines({ active }: { active: boolean }) {
                         <span>{fmtBeijingDateTime(row.sampledAt)}</span>
                       </td>
                       <td>
-                        <span className="admin-online__count-cell">
-                          <strong>{row.onlineCount.toLocaleString('zh-CN')} 台</strong>
-                          <span className="admin-online__bar-track" aria-hidden="true">
-                            <span className="admin-online__bar-fill" style={{ width: `${pct}%` }} />
+                        <div className="admin-online__count-wrap">
+                          <span className="admin-online__count-cell">
+                            <strong>{row.onlineCount.toLocaleString('zh-CN')} 台</strong>
+                            <span className="admin-online__bar-track" aria-hidden="true">
+                              <span className="admin-online__bar-fill" style={{ width: `${pct}%` }} />
+                            </span>
                           </span>
-                        </span>
+                          {rowOsTotal > 0 && (
+                            <div className="admin-online__os-row">
+                              {rowOsCounts.windows > 0 && <OsTag os="windows" count={rowOsCounts.windows} />}
+                              {rowOsCounts.macos > 0 && <OsTag os="macos" count={rowOsCounts.macos} />}
+                              {rowOsCounts.unknown > 0 && <OsTag os="unknown" count={rowOsCounts.unknown} />}
+                            </div>
+                          )}
+                        </div>
                       </td>
                       <td>
                         {devIds.length > 0 ? (
                           <div className="admin-online__devices-cell">
-                            {devIds.slice(0, 2).map(did => (
-                              <span key={did} className="admin-online__device-chip admin-mono" title={did}>{did}</span>
-                            ))}
+                            {devIds.slice(0, 2).map(did => {
+                              const os = deviceOsValue(row.deviceOs, did)
+                              return (
+                                <span key={did} className="admin-online__device-chip" title={`${did} · ${machineOsFullLabel(os)}`}>
+                                  <OsTag os={os} />
+                                  <span className="admin-online__device-chip-id admin-mono">{did}</span>
+                                </span>
+                              )
+                            })}
                             <button type="button" className="admin-btn admin-btn--small" onClick={() => openSnapshotModal(row)}>
                               {devIds.length > 2 ? `查看全部 (${devIds.length})` : '详情'}
                             </button>
@@ -1396,6 +1537,7 @@ export default function AdminOnlineMachines({ active }: { active: boolean }) {
               return (
                 <div key={rowKey} className="admin-online-device-row">
                   <div className="admin-online-device-row__left">
+                    <OsTag os={deviceOsValue(compareDeviceOs, entry.id)} />
                     <span className="admin-online-device-row__id admin-mono">{entry.id}</span>
                     <span className={`admin-online-compare__diff-badge ${entry.kind === 'same' ? 'is-same' : entry.kind === 'onlyA' ? 'is-only-a' : 'is-only-b'}`}>
                       {entry.kind === 'same' ? 'A & B 相同' : entry.kind === 'onlyA' ? '仅在时间点 A' : '仅在时间点 B'}
@@ -1429,6 +1571,24 @@ export default function AdminOnlineMachines({ active }: { active: boolean }) {
               <button type="button" className="admin-btn" onClick={() => setModal(null)}>关闭</button>
             </div>
             <div className="admin-online-modal__tools">
+              <div className="admin-tabs admin-online-modal__os-tabs" role="group" aria-label="按系统筛选">
+                {([
+                  ['all', `全部 (${modal.ids.length})`],
+                  ['windows', `Win (${modalOsCounts.windows})`],
+                  ['macos', `Mac (${modalOsCounts.macos})`],
+                  ...(modalOsCounts.unknown > 0 || modalOsFilter === 'unknown' ? [['unknown', `未知 (${modalOsCounts.unknown})`]] : [])
+                ] as [OnlineOsFilter, string][]).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    aria-pressed={modalOsFilter === key}
+                    className={modalOsFilter === key ? 'is-selected' : ''}
+                    onClick={() => setModalOsFilter(key)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
               <input
                 ref={modalFilterRef}
                 type="search"
@@ -1456,7 +1616,10 @@ export default function AdminOnlineMachines({ active }: { active: boolean }) {
                 const rowKey = `modal-${id}`
                 return (
                   <div key={id} className="admin-online-device-row">
-                    <span className="admin-online-device-row__id admin-mono">{id}</span>
+                    <div className="admin-online-device-row__left">
+                      <OsTag os={deviceOsValue(modal.deviceOs, id)} />
+                      <span className="admin-online-device-row__id admin-mono">{id}</span>
+                    </div>
                     <button type="button" className="admin-btn admin-btn--small" onClick={() => void copyText(id, rowKey)}>
                       {copiedKey === rowKey ? '已复制' : '复制'}
                     </button>

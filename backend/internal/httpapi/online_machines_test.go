@@ -145,11 +145,15 @@ func TestOnlineMachineStatsAuthPageAndCRUD(t *testing.T) {
 	agentConn := dial(t, wsURL, "agent", testDevice, "Bearer "+adminToken)
 	heartbeat(t, agentConn)
 
-	openDesktop := func(id string) *websocket.Conn {
+	openDesktop := func(id, os string) *websocket.Conn {
 		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 		defer cancel()
+		headers := http.Header{"X-Device-Id": {id}}
+		if os != "" {
+			headers.Set("X-Device-Os", os)
+		}
 		conn, _, err := websocket.Dial(ctx, wsURL+"/ws/client-presence", &websocket.DialOptions{
-			HTTPHeader: http.Header{"X-Device-Id": {id}},
+			HTTPHeader: headers,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -161,9 +165,9 @@ func TestOnlineMachineStatsAuthPageAndCRUD(t *testing.T) {
 		}
 		return conn
 	}
-	_ = openDesktop(testDesktop)
-	_ = openDesktop(strings.ToUpper(testDesktop)) // duplicate ID must count once
-	_ = openDesktop(testDevice)
+	_ = openDesktop(testDesktop, "windows")
+	_ = openDesktop(strings.ToUpper(testDesktop), "") // duplicate ID must count once and keep known OS
+	_ = openDesktop(testDevice, "macos")
 
 	deadline := time.Now().Add(3 * time.Second)
 	for api.hub.desktopOnlineCount() != 2 {
@@ -182,7 +186,9 @@ func TestOnlineMachineStatsAuthPageAndCRUD(t *testing.T) {
 		t.Fatal(err)
 	}
 	if autoSnap.OnlineCount != 2 || autoSnap.Source != store.OnlineMachineSnapshotAuto ||
-		autoSnap.SampledAt != boundary.UnixMilli() || !slices.Equal(autoSnap.DeviceIDs, wantIDs) {
+		autoSnap.SampledAt != boundary.UnixMilli() || !slices.Equal(autoSnap.DeviceIDs, wantIDs) ||
+		autoSnap.DeviceOS[testDesktop] != store.OnlineMachineOSWindows || autoSnap.DeviceOS[testDevice] != store.OnlineMachineOSMacOS ||
+		autoSnap.OSCounts != (store.OnlineMachineOSCounts{Windows: 1, MacOS: 1, Unknown: 0}) {
 		t.Fatalf("unexpected auto snapshot: %+v", autoSnap)
 	}
 
@@ -194,7 +200,8 @@ func TestOnlineMachineStatsAuthPageAndCRUD(t *testing.T) {
 	var manualSnap store.OnlineMachineSnapshot
 	if err := json.Unmarshal(snapRes.Body.Bytes(), &manualSnap); err != nil ||
 		manualSnap.OnlineCount != 2 || manualSnap.Source != store.OnlineMachineSnapshotManual ||
-		!slices.Equal(manualSnap.DeviceIDs, wantIDs) {
+		!slices.Equal(manualSnap.DeviceIDs, wantIDs) ||
+		manualSnap.OSCounts != (store.OnlineMachineOSCounts{Windows: 1, MacOS: 1, Unknown: 0}) {
 		t.Fatalf("unexpected manual response: %s (%v)", snapRes.Body.String(), err)
 	}
 
@@ -202,40 +209,59 @@ func TestOnlineMachineStatsAuthPageAndCRUD(t *testing.T) {
 	detailRes := call(http.MethodGet, "/api/v1/admin/online-machines/"+strconv.FormatInt(manualSnap.ID, 10), "", adminToken)
 	var detailGot store.OnlineMachineSnapshot
 	if detailRes.Code != http.StatusOK || json.Unmarshal(detailRes.Body.Bytes(), &detailGot) != nil ||
-		detailGot.ID != manualSnap.ID || !slices.Equal(detailGot.DeviceIDs, wantIDs) {
+		detailGot.ID != manualSnap.ID || !slices.Equal(detailGot.DeviceIDs, wantIDs) ||
+		detailGot.DeviceOS[testDesktop] != store.OnlineMachineOSWindows {
 		t.Fatalf("detail failed: %d %s", detailRes.Code, detailRes.Body.String())
 	}
 
-	// List & summary check (with deviceIds + currentDeviceIds).
+	// List & summary check (with deviceIds + currentDeviceIds + OS breakdown).
 	listRes := call(http.MethodGet, "/api/v1/admin/online-machines", "", adminToken)
 	if listRes.Code != http.StatusOK {
 		t.Fatalf("list failed: %d %s", listRes.Code, listRes.Body.String())
 	}
 	var payload struct {
-		CurrentOnline    int                              `json:"currentOnline"`
-		CurrentDeviceIDs []string                         `json:"currentDeviceIds"`
-		IntervalMinutes  int                              `json:"intervalMinutes"`
-		NextSampleAt     int64                            `json:"nextSampleAt"`
-		ServerNow        int64                            `json:"serverNow"`
+		CurrentOnline    int                                `json:"currentOnline"`
+		CurrentDeviceIDs []string                           `json:"currentDeviceIds"`
+		CurrentDeviceOS  map[string]string                  `json:"currentDeviceOs"`
+		CurrentOSCounts  store.OnlineMachineOSCounts        `json:"currentOsCounts"`
+		IntervalMinutes  int                                `json:"intervalMinutes"`
+		NextSampleAt     int64                              `json:"nextSampleAt"`
+		ServerNow        int64                              `json:"serverNow"`
 		Summary          store.OnlineMachineSnapshotSummary `json:"summary"`
-		Items            []store.OnlineMachineSnapshot    `json:"items"`
-		Total            int                              `json:"total"`
+		Items            []store.OnlineMachineSnapshot      `json:"items"`
+		Total            int                                `json:"total"`
 	}
 	if err := json.Unmarshal(listRes.Body.Bytes(), &payload); err != nil {
 		t.Fatal(err)
 	}
 	wantNext := time.Date(2026, 12, 17, 2, 30, 0, 0, time.UTC).UnixMilli()
 	if payload.CurrentOnline != 2 || !slices.Equal(payload.CurrentDeviceIDs, wantIDs) ||
+		payload.CurrentDeviceOS[testDesktop] != store.OnlineMachineOSWindows ||
+		payload.CurrentDeviceOS[testDevice] != store.OnlineMachineOSMacOS ||
+		payload.CurrentOSCounts != (store.OnlineMachineOSCounts{Windows: 1, MacOS: 1, Unknown: 0}) ||
 		payload.IntervalMinutes != 30 || payload.NextSampleAt != wantNext ||
 		payload.Total != 2 || len(payload.Items) != 2 || payload.Summary.Peak != 2 ||
 		!slices.Equal(payload.Items[0].DeviceIDs, wantIDs) {
 		t.Fatalf("unexpected list payload: %+v", payload)
 	}
 
-	// Compact list (includeDeviceIds=0) omits deviceIds on items.
+	// Compact list (includeDeviceIds=0) omits deviceIds/deviceOs on items while keeping osCounts.
 	compactRes := call(http.MethodGet, "/api/v1/admin/online-machines?includeDeviceIds=0", "", adminToken)
-	if compactRes.Code != http.StatusOK || strings.Contains(compactRes.Body.String(), `"items":[{"id":`+strconv.FormatInt(manualSnap.ID, 10)+`,"sampledAt":`+strconv.FormatInt(manualSnap.SampledAt, 10)+`,"onlineCount":2,"deviceIds"`) {
+	var compactPayload struct {
+		Items []map[string]any `json:"items"`
+	}
+	if compactRes.Code != http.StatusOK || json.Unmarshal(compactRes.Body.Bytes(), &compactPayload) != nil ||
+		len(compactPayload.Items) != 2 {
+		t.Fatalf("compact list decode failed: %d %s", compactRes.Code, compactRes.Body.String())
+	}
+	if _, hasIDs := compactPayload.Items[0]["deviceIds"]; hasIDs {
 		t.Fatalf("compact list did not omit item deviceIds: %s", compactRes.Body.String())
+	}
+	if _, hasOS := compactPayload.Items[0]["deviceOs"]; hasOS {
+		t.Fatalf("compact list did not omit item deviceOs: %s", compactRes.Body.String())
+	}
+	if _, hasCounts := compactPayload.Items[0]["osCounts"]; !hasCounts {
+		t.Fatalf("compact list omitted item osCounts: %s", compactRes.Body.String())
 	}
 
 	// Search by device ID substring.
@@ -249,32 +275,34 @@ func TestOnlineMachineStatsAuthPageAndCRUD(t *testing.T) {
 	}
 
 	legacyAt := autoSnap.SampledAt - 1
-	if _, err := db.RecordOnlineMachineSnapshot(t.Context(), legacyAt, 5, nil, store.OnlineMachineSnapshotAuto, legacyAt); err != nil {
+	if _, err := db.RecordOnlineMachineSnapshot(t.Context(), legacyAt, 5, nil, nil, store.OnlineMachineSnapshotAuto, legacyAt); err != nil {
 		t.Fatal(err)
 	}
 	laterAt := manualSnap.SampledAt + 1
 	const laterDevice = "cccccccc-3333-4333-8333-333333333333"
-	if _, err := db.RecordManualOnlineMachineSnapshot(t.Context(), adminID, laterAt, 2, []string{testDesktop, laterDevice}); err != nil {
+	if _, err := db.RecordManualOnlineMachineSnapshot(t.Context(), adminID, laterAt, 2, []string{testDesktop, laterDevice}, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
 		to   int64
 		want int
+		os   store.OnlineMachineOSCounts
 	}{
-		{0, 0},
-		{legacyAt, 0},
-		{autoSnap.SampledAt, 2},
-		{manualSnap.SampledAt, 2},
-		{laterAt, 3},
+		{0, 0, store.OnlineMachineOSCounts{}},
+		{legacyAt, 0, store.OnlineMachineOSCounts{}},
+		{autoSnap.SampledAt, 2, store.OnlineMachineOSCounts{Windows: 1, MacOS: 1, Unknown: 0}},
+		{manualSnap.SampledAt, 2, store.OnlineMachineOSCounts{Windows: 1, MacOS: 1, Unknown: 0}},
+		{laterAt, 3, store.OnlineMachineOSCounts{Windows: 1, MacOS: 1, Unknown: 1}},
 	} {
 		res := call(http.MethodGet, uniqueDevicesPath+"?to="+strconv.FormatInt(tc.to, 10), "", adminToken)
 		var got struct {
-			To                int64 `json:"to"`
-			UniqueDeviceCount int   `json:"uniqueDeviceCount"`
+			To                int64                       `json:"to"`
+			UniqueDeviceCount int                         `json:"uniqueDeviceCount"`
+			OSCounts          store.OnlineMachineOSCounts `json:"osCounts"`
 		}
 		if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &got) != nil ||
-			got.To != tc.to || got.UniqueDeviceCount != tc.want {
-			t.Fatalf("unique devices through %d: want %d, got HTTP %d %s", tc.to, tc.want, res.Code, res.Body.String())
+			got.To != tc.to || got.UniqueDeviceCount != tc.want || got.OSCounts != tc.os {
+			t.Fatalf("unique devices through %d: want %d %+v, got HTTP %d %s", tc.to, tc.want, tc.os, res.Code, res.Body.String())
 		}
 	}
 

@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+
+	"web2term/backend/internal/store"
 )
 
 const (
@@ -17,6 +19,7 @@ const (
 
 type desktopPresencePeer struct {
 	id     string
+	os     string
 	source netip.Addr
 	conn   *websocket.Conn
 	online bool
@@ -28,7 +31,11 @@ func (s *Server) desktopPresence(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid device id")
 		return
 	}
-	p := &desktopPresencePeer{id: id, source: desktopPresenceSource(r.RemoteAddr)}
+	p := &desktopPresencePeer{
+		id:     id,
+		os:     store.NormalizeOnlineMachineOS(r.Header.Get("X-Device-Os")),
+		source: desktopPresenceSource(r.RemoteAddr),
+	}
 	if status := s.hub.reserveDesktopPresence(p); status != 0 {
 		writeError(w, status, http.StatusText(status))
 		return
@@ -109,8 +116,17 @@ func (h *hub) attachDesktopPresence(p *desktopPresencePeer, conn *websocket.Conn
 func (h *hub) markDesktopPresenceOnline(p *desktopPresencePeer) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if p.os == "" {
+		p.os = store.OnlineMachineOSUnknown
+	}
 	p.online = true
 	h.onlineDesktops[p.id]++
+	counts := h.onlineDesktopOS[p.id]
+	if counts == nil {
+		counts = make(map[string]int)
+		h.onlineDesktopOS[p.id] = counts
+	}
+	counts[p.os]++
 }
 
 func (h *hub) leaveDesktopPresence(p *desktopPresencePeer) {
@@ -124,9 +140,35 @@ func (h *hub) leaveDesktopPresence(p *desktopPresencePeer) {
 	}
 	if p.online {
 		h.onlineDesktops[p.id]--
+		if counts := h.onlineDesktopOS[p.id]; counts != nil {
+			counts[p.os]--
+			if counts[p.os] <= 0 {
+				delete(counts, p.os)
+			}
+			if len(counts) == 0 {
+				delete(h.onlineDesktopOS, p.id)
+			}
+		}
 		if h.onlineDesktops[p.id] == 0 {
 			delete(h.onlineDesktops, p.id)
 		}
+	}
+}
+
+func resolveDesktopOS(counts map[string]int) string {
+	win := counts[store.OnlineMachineOSWindows]
+	mac := counts[store.OnlineMachineOSMacOS]
+	switch {
+	case win > 0 && mac == 0:
+		return store.OnlineMachineOSWindows
+	case mac > 0 && win == 0:
+		return store.OnlineMachineOSMacOS
+	case mac > win:
+		return store.OnlineMachineOSMacOS
+	case win > 0:
+		return store.OnlineMachineOSWindows
+	default:
+		return store.OnlineMachineOSUnknown
 	}
 }
 
@@ -136,7 +178,7 @@ func (h *hub) desktopOnlineCount() int {
 	return len(h.onlineDesktops)
 }
 
-func (h *hub) desktopOnlineSnapshot() (int, []string) {
+func (h *hub) desktopOnlineSnapshot() (int, []string, map[string]string, store.OnlineMachineOSCounts) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	ids := make([]string, 0, len(h.onlineDesktops))
@@ -144,5 +186,20 @@ func (h *hub) desktopOnlineSnapshot() (int, []string) {
 		ids = append(ids, id)
 	}
 	slices.Sort(ids)
-	return len(ids), ids
+	deviceOS := make(map[string]string)
+	var counts store.OnlineMachineOSCounts
+	for _, id := range ids {
+		os := resolveDesktopOS(h.onlineDesktopOS[id])
+		switch os {
+		case store.OnlineMachineOSWindows:
+			counts.Windows++
+			deviceOS[id] = os
+		case store.OnlineMachineOSMacOS:
+			counts.MacOS++
+			deviceOS[id] = os
+		default:
+			counts.Unknown++
+		}
+	}
+	return len(ids), ids, deviceOS, counts
 }

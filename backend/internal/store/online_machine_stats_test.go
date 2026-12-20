@@ -37,43 +37,46 @@ func TestOnlineMachineSnapshotsSchemaPersistenceAndQueries(t *testing.T) {
 	const devB = "bbbbbbbb-2222-4222-8222-222222222222"
 	const devC = "cccccccc-3333-4333-8333-333333333333"
 
-	first, err := s.RecordOnlineMachineSnapshot(ctx, slot1, 2, []string{devB, "  " + devA + " ", devB}, OnlineMachineSnapshotAuto, slot1+5)
+	first, err := s.RecordOnlineMachineSnapshot(ctx, slot1, 2, []string{devB, "  " + devA + " ", devB}, map[string]string{devA: "win32", devB: "darwin"}, OnlineMachineSnapshotAuto, slot1+5)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if first.SampledAt != slot1 || first.OnlineCount != 2 || first.Source != OnlineMachineSnapshotAuto ||
-		!slices.Equal(first.DeviceIDs, []string{devA, devB}) {
+		!slices.Equal(first.DeviceIDs, []string{devA, devB}) ||
+		first.DeviceOS[devA] != OnlineMachineOSWindows || first.DeviceOS[devB] != OnlineMachineOSMacOS ||
+		first.OSCounts != (OnlineMachineOSCounts{Windows: 1, MacOS: 1, Unknown: 0}) {
 		t.Fatalf("unexpected first snapshot: %+v", first)
 	}
 
 	// Re-recording the same scheduled slot must keep the existing snapshot idempotently.
-	dup, err := s.RecordOnlineMachineSnapshot(ctx, slot1, 99, []string{devC}, OnlineMachineSnapshotAuto, slot1+50)
+	dup, err := s.RecordOnlineMachineSnapshot(ctx, slot1, 99, []string{devC}, map[string]string{devC: "macos"}, OnlineMachineSnapshotAuto, slot1+50)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if dup.ID != first.ID || dup.OnlineCount != first.OnlineCount || !slices.Equal(dup.DeviceIDs, first.DeviceIDs) {
+	if dup.ID != first.ID || dup.OnlineCount != first.OnlineCount || !slices.Equal(dup.DeviceIDs, first.DeviceIDs) || dup.OSCounts != first.OSCounts {
 		t.Fatalf("expected idempotent slot %+v, got %+v", first, dup)
 	}
 
-	if _, err := s.RecordOnlineMachineSnapshot(ctx, slot2, 1, []string{devC}, OnlineMachineSnapshotAuto, slot2+4); err != nil {
+	if _, err := s.RecordOnlineMachineSnapshot(ctx, slot2, 1, []string{devC}, nil, OnlineMachineSnapshotAuto, slot2+4); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.RecordOnlineMachineSnapshot(ctx, slot3, 0, nil, OnlineMachineSnapshotAuto, slot3+3); err != nil {
+	if _, err := s.RecordOnlineMachineSnapshot(ctx, slot3, 0, nil, nil, OnlineMachineSnapshotAuto, slot3+3); err != nil {
 		t.Fatal(err)
 	}
 
 	// Manual snapshot at the exact same timestamp as slot1 must allocate a distinct millisecond.
-	manual, err := s.RecordManualOnlineMachineSnapshot(ctx, 9, slot1, 3, []string{devC, devA, devB})
+	manual, err := s.RecordManualOnlineMachineSnapshot(ctx, 9, slot1, 3, []string{devC, devA, devB}, map[string]string{devA: "windows", devB: "macos", devC: "macos"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if manual.SampledAt <= slot1 || manual.OnlineCount != 3 || manual.Source != OnlineMachineSnapshotManual ||
-		!slices.Equal(manual.DeviceIDs, []string{devA, devB, devC}) {
+		!slices.Equal(manual.DeviceIDs, []string{devA, devB, devC}) ||
+		manual.OSCounts != (OnlineMachineOSCounts{Windows: 1, MacOS: 2, Unknown: 0}) {
 		t.Fatalf("unexpected manual snapshot: %+v", manual)
 	}
 
 	fetched, err := s.GetOnlineMachineSnapshot(ctx, manual.ID)
-	if err != nil || fetched.ID != manual.ID || !slices.Equal(fetched.DeviceIDs, manual.DeviceIDs) {
+	if err != nil || fetched.ID != manual.ID || !slices.Equal(fetched.DeviceIDs, manual.DeviceIDs) || fetched.OSCounts != manual.OSCounts {
 		t.Fatalf("get snapshot mismatch: %+v (%v)", fetched, err)
 	}
 
@@ -108,8 +111,15 @@ func TestOnlineMachineSnapshotsSchemaPersistenceAndQueries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if autoTotal != 2 || len(autoOnly) != 2 || autoOnly[0].DeviceIDs != nil || autoSummary.Peak != 1 || autoSummary.Min != 0 || autoSummary.Avg != 0.5 {
+	if autoTotal != 2 || len(autoOnly) != 2 || autoOnly[0].DeviceIDs != nil || autoOnly[0].DeviceOS != nil ||
+		autoOnly[1].OSCounts != (OnlineMachineOSCounts{Windows: 0, MacOS: 0, Unknown: 1}) ||
+		autoSummary.Peak != 1 || autoSummary.Min != 0 || autoSummary.Avg != 0.5 {
 		t.Fatalf("unexpected filtered query: total=%d summary=%+v items=%+v", autoTotal, autoSummary, autoOnly)
+	}
+	// Distinct device OS resolution prefers a known OS over unknown.
+	distinctCount, distinctOS, err := s.CountDistinctOnlineMachineDevices(ctx, slot3)
+	if err != nil || distinctCount != 3 || distinctOS != (OnlineMachineOSCounts{Windows: 1, MacOS: 2, Unknown: 0}) {
+		t.Fatalf("unexpected distinct OS counts: count=%d os=%+v err=%v", distinctCount, distinctOS, err)
 	}
 
 	// Delete snapshot and verify audit log.
@@ -180,7 +190,8 @@ func TestOnlineMachineSnapshotDeviceIDsMigrationFromPreviousSchema(t *testing.T)
 		t.Fatalf("expected user_version 8 after migration, got %d (%v)", version, err)
 	}
 	items, total, _, err := migrated.ListOnlineMachineSnapshots(ctx, OnlineMachineSnapshotFilter{}, 10, 0, true)
-	if err != nil || total != 1 || len(items) != 1 || items[0].OnlineCount != 5 || len(items[0].DeviceIDs) != 0 {
+	if err != nil || total != 1 || len(items) != 1 || items[0].OnlineCount != 5 || len(items[0].DeviceIDs) != 0 ||
+		items[0].OSCounts != (OnlineMachineOSCounts{}) {
 		t.Fatalf("unexpected migrated snapshot: total=%d items=%+v err=%v", total, items, err)
 	}
 }

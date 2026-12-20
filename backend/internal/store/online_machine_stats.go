@@ -13,15 +13,38 @@ import (
 const (
 	OnlineMachineSnapshotAuto   = "auto"
 	OnlineMachineSnapshotManual = "manual"
+
+	OnlineMachineOSWindows = "windows"
+	OnlineMachineOSMacOS   = "macos"
+	OnlineMachineOSUnknown = "unknown"
 )
 
+type OnlineMachineOSCounts struct {
+	Windows int `json:"windows"`
+	MacOS   int `json:"macos"`
+	Unknown int `json:"unknown"`
+}
+
+func NormalizeOnlineMachineOS(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "windows", "win32", "win":
+		return OnlineMachineOSWindows
+	case "macos", "darwin", "mac", "osx":
+		return OnlineMachineOSMacOS
+	default:
+		return OnlineMachineOSUnknown
+	}
+}
+
 type OnlineMachineSnapshot struct {
-	ID          int64    `json:"id"`
-	SampledAt   int64    `json:"sampledAt"`
-	OnlineCount int      `json:"onlineCount"`
-	DeviceIDs   []string `json:"deviceIds"`
-	Source      string   `json:"source"`
-	CreatedAt   int64    `json:"createdAt"`
+	ID          int64                 `json:"id"`
+	SampledAt   int64                 `json:"sampledAt"`
+	OnlineCount int                   `json:"onlineCount"`
+	DeviceIDs   []string              `json:"deviceIds"`
+	DeviceOS    map[string]string     `json:"deviceOs,omitempty"`
+	OSCounts    OnlineMachineOSCounts `json:"osCounts"`
+	Source      string                `json:"source"`
+	CreatedAt   int64                 `json:"createdAt"`
 }
 
 type OnlineMachineSnapshotFilter struct {
@@ -79,34 +102,103 @@ func unmarshalSnapshotDeviceIDs(raw string) []string {
 	return ids
 }
 
+func normalizeSnapshotDeviceOS(ids []string, raw map[string]string) (map[string]string, OnlineMachineOSCounts) {
+	out := make(map[string]string)
+	var counts OnlineMachineOSCounts
+	if len(ids) == 0 {
+		return out, counts
+	}
+	var lookup map[string]string
+	if len(raw) > 0 {
+		lookup = make(map[string]string, len(raw))
+		for k, v := range raw {
+			key := strings.ToLower(strings.TrimSpace(k))
+			if key == "" {
+				continue
+			}
+			os := NormalizeOnlineMachineOS(v)
+			if existing, ok := lookup[key]; ok && existing != OnlineMachineOSUnknown && os == OnlineMachineOSUnknown {
+				continue
+			}
+			lookup[key] = os
+		}
+	}
+	for _, id := range ids {
+		os := OnlineMachineOSUnknown
+		if lookup != nil {
+			if candidate, ok := lookup[id]; ok {
+				os = candidate
+			}
+		}
+		switch os {
+		case OnlineMachineOSWindows:
+			counts.Windows++
+			out[id] = os
+		case OnlineMachineOSMacOS:
+			counts.MacOS++
+			out[id] = os
+		default:
+			counts.Unknown++
+		}
+	}
+	return out, counts
+}
+
+func marshalSnapshotDeviceOS(ids []string, raw map[string]string) (string, error) {
+	normalized, _ := normalizeSnapshotDeviceOS(ids, raw)
+	encoded, err := json.Marshal(normalized)
+	if err != nil {
+		return "", err
+	}
+	return string(encoded), nil
+}
+
+func unmarshalSnapshotDeviceOS(ids []string, raw string) (map[string]string, OnlineMachineOSCounts) {
+	if len(ids) == 0 {
+		return map[string]string{}, OnlineMachineOSCounts{}
+	}
+	var parsed map[string]string
+	if strings.TrimSpace(raw) != "" {
+		_ = json.Unmarshal([]byte(raw), &parsed)
+	}
+	return normalizeSnapshotDeviceOS(ids, parsed)
+}
+
 func scanOnlineMachineSnapshot(row scanner, withDeviceIDs bool) (OnlineMachineSnapshot, error) {
 	var item OnlineMachineSnapshot
-	var err error
-	if withDeviceIDs {
-		var rawIDs string
-		err = row.Scan(&item.ID, &item.SampledAt, &item.OnlineCount, &rawIDs, &item.Source, &item.CreatedAt)
-		if err == nil {
-			item.DeviceIDs = unmarshalSnapshotDeviceIDs(rawIDs)
-		}
-	} else {
-		err = row.Scan(&item.ID, &item.SampledAt, &item.OnlineCount, &item.Source, &item.CreatedAt)
-	}
+	var rawIDs, rawOS string
+	err := row.Scan(&item.ID, &item.SampledAt, &item.OnlineCount, &rawIDs, &rawOS, &item.Source, &item.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return item, ErrNotFound
 	}
-	return item, err
+	if err != nil {
+		return item, err
+	}
+	ids := unmarshalSnapshotDeviceIDs(rawIDs)
+	deviceOS, counts := unmarshalSnapshotDeviceOS(ids, rawOS)
+	item.OSCounts = counts
+	if withDeviceIDs {
+		item.DeviceIDs = ids
+		item.DeviceOS = deviceOS
+	}
+	return item, nil
 }
 
 // RecordOnlineMachineSnapshot persists a scheduled 30-minute snapshot idempotently
 // for the given sampledAt boundary. If a row already exists at sampledAt, it is kept.
-func (s *Store) RecordOnlineMachineSnapshot(ctx context.Context, sampledAt int64, onlineCount int, deviceIDs []string, source string, createdAt int64) (OnlineMachineSnapshot, error) {
+func (s *Store) RecordOnlineMachineSnapshot(ctx context.Context, sampledAt int64, onlineCount int, deviceIDs []string, deviceOS map[string]string, source string, createdAt int64) (OnlineMachineSnapshot, error) {
 	if onlineCount < 0 {
 		onlineCount = 0
 	}
 	if source != OnlineMachineSnapshotManual {
 		source = OnlineMachineSnapshotAuto
 	}
-	encodedIDs, err := marshalSnapshotDeviceIDs(deviceIDs)
+	normalizedIDs := normalizeSnapshotDeviceIDs(deviceIDs)
+	encodedIDs, err := json.Marshal(normalizedIDs)
+	if err != nil {
+		return OnlineMachineSnapshot{}, err
+	}
+	encodedOS, err := marshalSnapshotDeviceOS(normalizedIDs, deviceOS)
 	if err != nil {
 		return OnlineMachineSnapshot{}, err
 	}
@@ -116,12 +208,12 @@ func (s *Store) RecordOnlineMachineSnapshot(ctx context.Context, sampledAt int64
 	}
 	defer tx.Rollback()
 
-	if _, err := tx.ExecContext(ctx, `INSERT INTO online_machine_snapshot (sampled_at, online_count, device_ids, source, created_at)
-		VALUES (?, ?, ?, ?, ?) ON CONFLICT(sampled_at) DO NOTHING`, sampledAt, onlineCount, encodedIDs, source, createdAt); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO online_machine_snapshot (sampled_at, online_count, device_ids, device_os, source, created_at)
+		VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(sampled_at) DO NOTHING`, sampledAt, onlineCount, string(encodedIDs), encodedOS, source, createdAt); err != nil {
 		return OnlineMachineSnapshot{}, err
 	}
 	item, err := scanOnlineMachineSnapshot(tx.QueryRowContext(ctx,
-		`SELECT id, sampled_at, online_count, device_ids, source, created_at FROM online_machine_snapshot WHERE sampled_at = ?`, sampledAt), true)
+		`SELECT id, sampled_at, online_count, device_ids, device_os, source, created_at FROM online_machine_snapshot WHERE sampled_at = ?`, sampledAt), true)
 	if err != nil {
 		return OnlineMachineSnapshot{}, err
 	}
@@ -133,11 +225,16 @@ func (s *Store) RecordOnlineMachineSnapshot(ctx context.Context, sampledAt int64
 
 // RecordManualOnlineMachineSnapshot inserts a manually triggered snapshot without
 // overwriting an existing scheduled boundary, and logs the action in admin_audit_log.
-func (s *Store) RecordManualOnlineMachineSnapshot(ctx context.Context, actorID, sampledAt int64, onlineCount int, deviceIDs []string) (OnlineMachineSnapshot, error) {
+func (s *Store) RecordManualOnlineMachineSnapshot(ctx context.Context, actorID, sampledAt int64, onlineCount int, deviceIDs []string, deviceOS map[string]string) (OnlineMachineSnapshot, error) {
 	if onlineCount < 0 {
 		onlineCount = 0
 	}
-	encodedIDs, err := marshalSnapshotDeviceIDs(deviceIDs)
+	normalizedIDs := normalizeSnapshotDeviceIDs(deviceIDs)
+	encodedIDs, err := json.Marshal(normalizedIDs)
+	if err != nil {
+		return OnlineMachineSnapshot{}, err
+	}
+	encodedOS, err := marshalSnapshotDeviceOS(normalizedIDs, deviceOS)
 	if err != nil {
 		return OnlineMachineSnapshot{}, err
 	}
@@ -151,9 +248,9 @@ func (s *Store) RecordManualOnlineMachineSnapshot(ctx context.Context, actorID, 
 	var inserted OnlineMachineSnapshot
 	saved := false
 	for range 100 {
-		res, err := tx.ExecContext(ctx, `INSERT INTO online_machine_snapshot (sampled_at, online_count, device_ids, source, created_at)
-			VALUES (?, ?, ?, ?, ?) ON CONFLICT(sampled_at) DO NOTHING`,
-			candidate, onlineCount, encodedIDs, OnlineMachineSnapshotManual, sampledAt)
+		res, err := tx.ExecContext(ctx, `INSERT INTO online_machine_snapshot (sampled_at, online_count, device_ids, device_os, source, created_at)
+			VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(sampled_at) DO NOTHING`,
+			candidate, onlineCount, string(encodedIDs), encodedOS, OnlineMachineSnapshotManual, sampledAt)
 		if err != nil {
 			return OnlineMachineSnapshot{}, err
 		}
@@ -163,7 +260,7 @@ func (s *Store) RecordManualOnlineMachineSnapshot(ctx context.Context, actorID, 
 		}
 		if affected == 1 {
 			inserted, err = scanOnlineMachineSnapshot(tx.QueryRowContext(ctx,
-				`SELECT id, sampled_at, online_count, device_ids, source, created_at FROM online_machine_snapshot WHERE sampled_at = ?`, candidate), true)
+				`SELECT id, sampled_at, online_count, device_ids, device_os, source, created_at FROM online_machine_snapshot WHERE sampled_at = ?`, candidate), true)
 			if err != nil {
 				return OnlineMachineSnapshot{}, err
 			}
@@ -197,18 +294,66 @@ func (s *Store) RecordManualOnlineMachineSnapshot(ctx context.Context, actorID, 
 
 func (s *Store) GetOnlineMachineSnapshot(ctx context.Context, id int64) (OnlineMachineSnapshot, error) {
 	return scanOnlineMachineSnapshot(s.db.QueryRowContext(ctx,
-		`SELECT id, sampled_at, online_count, device_ids, source, created_at FROM online_machine_snapshot WHERE id = ?`, id), true)
+		`SELECT id, sampled_at, online_count, device_ids, device_os, source, created_at FROM online_machine_snapshot WHERE id = ?`, id), true)
 }
 
-func (s *Store) CountDistinctOnlineMachineDevices(ctx context.Context, to int64) (int, error) {
-	var count int
-	err := s.db.QueryRowContext(ctx, `
-		SELECT COUNT(DISTINCT device.value)
-		FROM online_machine_snapshot AS snapshot
-		CROSS JOIN json_each(snapshot.device_ids) AS device
-		WHERE snapshot.sampled_at <= ?
-	`, to).Scan(&count)
-	return count, err
+func (s *Store) CountDistinctOnlineMachineDevices(ctx context.Context, to int64) (int, OnlineMachineOSCounts, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		WITH device_states AS (
+			SELECT
+				device.value AS device_id,
+				CASE os_entry.value
+					WHEN 'windows' THEN 'windows'
+					WHEN 'macos' THEN 'macos'
+					ELSE 'unknown'
+				END AS os,
+				snapshot.sampled_at AS sampled_at
+			FROM online_machine_snapshot AS snapshot
+			CROSS JOIN json_each(snapshot.device_ids) AS device
+			LEFT JOIN json_each(snapshot.device_os) AS os_entry
+				ON os_entry.key = device.value
+			WHERE snapshot.sampled_at <= ?
+		),
+		ranked AS (
+			SELECT
+				device_id,
+				os,
+				ROW_NUMBER() OVER (
+					PARTITION BY device_id
+					ORDER BY CASE os WHEN 'windows' THEN 1 WHEN 'macos' THEN 1 ELSE 0 END DESC, sampled_at DESC
+				) AS rn
+			FROM device_states
+		)
+		SELECT os, COUNT(*)
+		FROM ranked
+		WHERE rn = 1
+		GROUP BY os
+	`, to)
+	if err != nil {
+		return 0, OnlineMachineOSCounts{}, err
+	}
+	defer rows.Close()
+
+	var counts OnlineMachineOSCounts
+	for rows.Next() {
+		var os string
+		var n int
+		if err := rows.Scan(&os, &n); err != nil {
+			return 0, OnlineMachineOSCounts{}, err
+		}
+		switch os {
+		case OnlineMachineOSWindows:
+			counts.Windows += n
+		case OnlineMachineOSMacOS:
+			counts.MacOS += n
+		default:
+			counts.Unknown += n
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return 0, OnlineMachineOSCounts{}, err
+	}
+	return counts.Windows + counts.MacOS + counts.Unknown, counts, nil
 }
 
 func buildOnlineMachineSnapshotWhere(filter OnlineMachineSnapshotFilter) (string, []any) {
@@ -269,10 +414,7 @@ func (s *Store) ListOnlineMachineSnapshots(ctx context.Context, filter OnlineMac
 		summary.PeakAt = &peakAt
 	}
 
-	cols := "id, sampled_at, online_count, source, created_at"
-	if includeDeviceIDs {
-		cols = "id, sampled_at, online_count, device_ids, source, created_at"
-	}
+	cols := "id, sampled_at, online_count, device_ids, device_os, source, created_at"
 	rows, err := tx.QueryContext(ctx,
 		"SELECT "+cols+" FROM online_machine_snapshot"+clause+" ORDER BY sampled_at DESC, id DESC LIMIT ? OFFSET ?",
 		append(args, limit, offset)...)
@@ -305,8 +447,13 @@ func (s *Store) DeleteOnlineMachineSnapshot(ctx context.Context, actorID, id, no
 	}
 	defer tx.Rollback()
 
-	existing, err := scanOnlineMachineSnapshot(tx.QueryRowContext(ctx,
-		`SELECT id, sampled_at, online_count, source, created_at FROM online_machine_snapshot WHERE id = ?`, id), false)
+	var existing OnlineMachineSnapshot
+	err = tx.QueryRowContext(ctx,
+		`SELECT id, sampled_at, online_count, source, created_at FROM online_machine_snapshot WHERE id = ?`, id,
+	).Scan(&existing.ID, &existing.SampledAt, &existing.OnlineCount, &existing.Source, &existing.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
 	if err != nil {
 		return err
 	}

@@ -11,7 +11,7 @@ import {
 import type {
   AdminAuditEntry, AdminFeedbackItem, AdminFeedbackPage, AdminFeedbackPatch, AdminFeedbackQuery, AdminMachine, AdminMachinesPage,
   AdminMachinesQuery, AdminOnlineMachineSnapshot, AdminOnlineMachineSummary, AdminOnlineMachinesPage, AdminOnlineMachinesQuery,
-  AdminOnlineUniqueDevicesResult, AdminReleaseNote, AdminReleaseNoteInput, AdminReleaseNotesPage, AdminReleaseNotesQuery,
+  AdminOnlineUniqueDevicesResult, OnlineMachineOS, OnlineMachineOSCounts, AdminReleaseNote, AdminReleaseNoteInput, AdminReleaseNotesPage, AdminReleaseNotesQuery,
   AdminReleaseNoteUpdate, AdminResult, AdminRevokeResult, AdminStats, AdminUser, AdminUserDetail, AdminUserDevice, AdminUserPatch,
   AdminUsersPage, AdminUsersQuery
 } from '../shared/admin'
@@ -155,6 +155,32 @@ const deviceIdList = (value: unknown): string[] => {
   return value.map(item => text(item, 128) ? item : invalid())
 }
 
+function onlineMachineOS(value: unknown): OnlineMachineOS {
+  if (value === 'windows' || value === 'macos' || value === 'unknown') return value
+  return invalid()
+}
+
+function onlineMachineOSCounts(value: unknown): OnlineMachineOSCounts | undefined {
+  if (value === undefined || value === null) return undefined
+  const row = object(value)
+  return {
+    windows: count(row.windows),
+    macos: count(row.macos),
+    unknown: count(row.unknown)
+  }
+}
+
+function onlineMachineDeviceOS(value: unknown): Record<string, OnlineMachineOS> | undefined {
+  if (value === undefined || value === null) return undefined
+  const row = object(value)
+  const out: Record<string, OnlineMachineOS> = {}
+  for (const [id, os] of Object.entries(row)) {
+    if (!text(id, 128)) return invalid()
+    out[id.toLowerCase()] = onlineMachineOS(os)
+  }
+  return out
+}
+
 function onlineMachineSnapshot(value: unknown, requireDeviceIds: boolean): AdminOnlineMachineSnapshot {
   const row = object(value)
   const id = positiveId(row.id)
@@ -171,6 +197,10 @@ function onlineMachineSnapshot(value: unknown, requireDeviceIds: boolean): Admin
   } else if (row.deviceIds !== undefined && row.deviceIds !== null) {
     base.deviceIds = deviceIdList(row.deviceIds)
   }
+  const deviceOs = onlineMachineDeviceOS(row.deviceOs)
+  if (deviceOs !== undefined) base.deviceOs = deviceOs
+  const osCounts = onlineMachineOSCounts(row.osCounts)
+  if (osCounts !== undefined) base.osCounts = osCounts
   return base
 }
 
@@ -508,9 +538,13 @@ export class AdminService {
 
       const page = object(await this.send(`${ONLINE_MACHINES_API}?${params}`, { method: 'GET' }, 200))
       if (!Array.isArray(page.items) || page.items.length > limit || !integer(page.total) || page.limit !== limit || page.offset !== offset) return invalid()
+      const currentDeviceOs = onlineMachineDeviceOS(page.currentDeviceOs)
+      const currentOsCounts = onlineMachineOSCounts(page.currentOsCounts)
       return {
         currentOnline: count(page.currentOnline),
         currentDeviceIds: page.currentDeviceIds === null ? [] : deviceIdList(page.currentDeviceIds),
+        ...(currentDeviceOs !== undefined ? { currentDeviceOs } : {}),
+        ...(currentOsCounts !== undefined ? { currentOsCounts } : {}),
         intervalMinutes: count(page.intervalMinutes),
         nextSampleAt: timestamp(page.nextSampleAt),
         serverNow: timestamp(page.serverNow),
@@ -529,7 +563,12 @@ export class AdminService {
       const body = object(await this.send(`${ONLINE_MACHINES_API}/unique-devices?to=${to}`, { method: 'GET' }, 200))
       const returnedTo = timestamp(body.to)
       if (returnedTo !== to) return invalid()
-      return { to: returnedTo, uniqueDeviceCount: count(body.uniqueDeviceCount) }
+      const osCounts = onlineMachineOSCounts(body.osCounts)
+      return {
+        to: returnedTo,
+        uniqueDeviceCount: count(body.uniqueDeviceCount),
+        ...(osCounts !== undefined ? { osCounts } : {})
+      }
     }, '读取累计上线设备数失败，请重试。')
   }
 

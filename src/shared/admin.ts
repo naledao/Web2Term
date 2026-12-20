@@ -128,6 +128,12 @@ export interface AdminMachinesPage { items: AdminMachine[]; total: number; limit
 
 export type OnlineMachineSnapshotSource = 'auto' | 'manual'
 export type OnlineMachineSourceFilter = 'all' | OnlineMachineSnapshotSource
+export type OnlineMachineOS = 'windows' | 'macos' | 'unknown'
+export interface OnlineMachineOSCounts {
+  windows: number
+  macos: number
+  unknown: number
+}
 export const ONLINE_MACHINE_SNAPSHOT_MAX_LIMIT = 5000
 export const ONLINE_MACHINE_SNAPSHOT_DEFAULT_LIMIT = 2000
 export const ONLINE_MACHINE_MAX_TIMESTAMP_MS = 8_640_000_000_000_000
@@ -140,6 +146,10 @@ export interface AdminOnlineMachineSnapshot {
   onlineCount: number
   /** Present when fetched with `includeDeviceIds: true`, from detail endpoint, or on snapshot creation. */
   deviceIds?: string[]
+  /** Present when returned by a backend supporting OS reporting alongside `deviceIds`. */
+  deviceOs?: Record<string, OnlineMachineOS>
+  /** Present when returned by a backend supporting OS reporting. */
+  osCounts?: OnlineMachineOSCounts
   source: OnlineMachineSnapshotSource
   createdAt: number
 }
@@ -162,6 +172,8 @@ export interface AdminOnlineMachinesQuery {
 export interface AdminOnlineMachinesPage {
   currentOnline: number
   currentDeviceIds: string[]
+  currentDeviceOs?: Record<string, OnlineMachineOS>
+  currentOsCounts?: OnlineMachineOSCounts
   intervalMinutes: number
   nextSampleAt: number
   serverNow: number
@@ -174,4 +186,5 @@ export interface AdminOnlineMachinesPage {
 export interface AdminOnlineUniqueDevicesResult {
   to: number
   uniqueDeviceCount: number
+  osCounts?: OnlineMachineOSCounts
 }

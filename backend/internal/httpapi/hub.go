@@ -30,6 +30,7 @@ type hub struct {
 	desktopPresence         map[*desktopPresencePeer]struct{}
 	desktopPresenceBySource map[netip.Addr]int
 	onlineDesktops          map[string]int
+	onlineDesktopOS         map[string]map[string]int
 	closing                 bool
 }
 
@@ -37,7 +38,7 @@ func newHub(devices DeviceStore) *hub {
 	return &hub{devices: devices, agents: make(map[string]*peer),
 		desktops: make(map[string]*peer), bindings: make(map[string]*peer),
 		desktopPresence: make(map[*desktopPresencePeer]struct{}), desktopPresenceBySource: make(map[netip.Addr]int),
-		onlineDesktops: make(map[string]int)}
+		onlineDesktops: make(map[string]int), onlineDesktopOS: make(map[string]map[string]int)}
 }
 
 func (h *hub) enterAgent() bool {

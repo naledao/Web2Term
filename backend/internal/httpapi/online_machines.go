@@ -25,11 +25,11 @@ const (
 var onlineMachinesHTML []byte
 
 type OnlineMachineStatsStore interface {
-	RecordOnlineMachineSnapshot(context.Context, int64, int, []string, string, int64) (store.OnlineMachineSnapshot, error)
-	RecordManualOnlineMachineSnapshot(context.Context, int64, int64, int, []string) (store.OnlineMachineSnapshot, error)
+	RecordOnlineMachineSnapshot(context.Context, int64, int, []string, map[string]string, string, int64) (store.OnlineMachineSnapshot, error)
+	RecordManualOnlineMachineSnapshot(context.Context, int64, int64, int, []string, map[string]string) (store.OnlineMachineSnapshot, error)
 	GetOnlineMachineSnapshot(context.Context, int64) (store.OnlineMachineSnapshot, error)
 	ListOnlineMachineSnapshots(context.Context, store.OnlineMachineSnapshotFilter, int, int, bool) ([]store.OnlineMachineSnapshot, int, store.OnlineMachineSnapshotSummary, error)
-	CountDistinctOnlineMachineDevices(context.Context, int64) (int, error)
+	CountDistinctOnlineMachineDevices(context.Context, int64) (int, store.OnlineMachineOSCounts, error)
 	DeleteOnlineMachineSnapshot(context.Context, int64, int64, int64) error
 }
 
@@ -125,8 +125,8 @@ func (a *onlineMachinesAPI) runSampler(ctx context.Context, hub *hub, log *slog.
 }
 
 func (a *onlineMachinesAPI) sampleBoundary(ctx context.Context, hub *hub, boundary, createdAt time.Time) (store.OnlineMachineSnapshot, error) {
-	count, deviceIDs := hub.desktopOnlineSnapshot()
-	return a.store.RecordOnlineMachineSnapshot(ctx, boundary.UnixMilli(), count, deviceIDs, store.OnlineMachineSnapshotAuto, createdAt.UnixMilli())
+	count, deviceIDs, deviceOS, _ := hub.desktopOnlineSnapshot()
+	return a.store.RecordOnlineMachineSnapshot(ctx, boundary.UnixMilli(), count, deviceIDs, deviceOS, store.OnlineMachineSnapshotAuto, createdAt.UnixMilli())
 }
 
 func (s *Server) adminRedirectOnlineMachines(w http.ResponseWriter, r *http.Request) {
@@ -175,11 +175,12 @@ func parseOptionalBoolParam(r *http.Request, name string, fallback bool) (bool, 
 }
 
 type onlineMachineSnapshotSeriesItem struct {
-	ID          int64  `json:"id"`
-	SampledAt   int64  `json:"sampledAt"`
-	OnlineCount int    `json:"onlineCount"`
-	Source      string `json:"source"`
-	CreatedAt   int64  `json:"createdAt"`
+	ID          int64                       `json:"id"`
+	SampledAt   int64                       `json:"sampledAt"`
+	OnlineCount int                         `json:"onlineCount"`
+	OSCounts    store.OnlineMachineOSCounts `json:"osCounts"`
+	Source      string                      `json:"source"`
+	CreatedAt   int64                       `json:"createdAt"`
 }
 
 func (s *Server) adminListOnlineMachines(w http.ResponseWriter, r *http.Request) {
@@ -242,6 +243,7 @@ func (s *Server) adminListOnlineMachines(w http.ResponseWriter, r *http.Request)
 				ID:          item.ID,
 				SampledAt:   item.SampledAt,
 				OnlineCount: item.OnlineCount,
+				OSCounts:    item.OSCounts,
 				Source:      item.Source,
 				CreatedAt:   item.CreatedAt,
 			})
@@ -249,10 +251,12 @@ func (s *Server) adminListOnlineMachines(w http.ResponseWriter, r *http.Request)
 		responseItems = compact
 	}
 	now := s.onlineMachines.now()
-	currentOnline, currentDeviceIDs := s.hub.desktopOnlineSnapshot()
+	currentOnline, currentDeviceIDs, currentDeviceOS, currentOSCounts := s.hub.desktopOnlineSnapshot()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"currentOnline":    currentOnline,
 		"currentDeviceIds": currentDeviceIDs,
+		"currentDeviceOs":  currentDeviceOS,
+		"currentOsCounts":  currentOSCounts,
 		"intervalMinutes":  int(onlineSnapshotInterval / time.Minute),
 		"nextSampleAt":     nextHalfHourSlot(now).UnixMilli(),
 		"serverNow":        now.UnixMilli(),
@@ -274,7 +278,7 @@ func (s *Server) adminCountDistinctOnlineMachineDevices(w http.ResponseWriter, r
 		return
 	}
 
-	count, err := s.onlineMachines.store.CountDistinctOnlineMachineDevices(r.Context(), *to)
+	count, osCounts, err := s.onlineMachines.store.CountDistinctOnlineMachineDevices(r.Context(), *to)
 	switch {
 	case store.IsBusy(err):
 		feedbackFailure(w, http.StatusServiceUnavailable, "DATABASE_BUSY", "服务繁忙，请稍后重试")
@@ -282,7 +286,7 @@ func (s *Server) adminCountDistinctOnlineMachineDevices(w http.ResponseWriter, r
 		s.log.Error("admin distinct online machine device count failed", "error", err)
 		feedbackFailure(w, http.StatusInternalServerError, "INTERNAL_ERROR", "读取累计上线设备数失败，请稍后重试")
 	default:
-		writeJSON(w, http.StatusOK, map[string]any{"to": *to, "uniqueDeviceCount": count})
+		writeJSON(w, http.StatusOK, map[string]any{"to": *to, "uniqueDeviceCount": count, "osCounts": osCounts})
 	}
 }
 
@@ -314,8 +318,8 @@ func (s *Server) adminCreateOnlineMachineSnapshot(w http.ResponseWriter, r *http
 		return
 	}
 	now := s.onlineMachines.now().UnixMilli()
-	count, deviceIDs := s.hub.desktopOnlineSnapshot()
-	item, err := s.onlineMachines.store.RecordManualOnlineMachineSnapshot(r.Context(), actor.ID, now, count, deviceIDs)
+	count, deviceIDs, deviceOS, _ := s.hub.desktopOnlineSnapshot()
+	item, err := s.onlineMachines.store.RecordManualOnlineMachineSnapshot(r.Context(), actor.ID, now, count, deviceIDs, deviceOS)
 	if err != nil {
 		if store.IsBusy(err) {
 			feedbackFailure(w, http.StatusServiceUnavailable, "DATABASE_BUSY", "服务繁忙，请稍后重试")

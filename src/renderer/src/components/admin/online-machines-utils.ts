@@ -1,4 +1,9 @@
-import { ONLINE_MACHINE_MAX_TIMESTAMP_MS, type AdminOnlineMachineSnapshot } from '../../../../shared/admin'
+import {
+  ONLINE_MACHINE_MAX_TIMESTAMP_MS,
+  type AdminOnlineMachineSnapshot,
+  type OnlineMachineOS,
+  type OnlineMachineOSCounts
+} from '../../../../shared/admin'
 
 export const HOUR_MS = 3600 * 1000
 export const DAY_MS = 24 * HOUR_MS
@@ -10,6 +15,61 @@ export const ONLINE_EXPORT_MAX_ROWS = 5000
 export type OnlineRangeKey = '24h' | '7d' | '30d' | 'all' | 'custom'
 export type CompareTab = 'diff' | 'same'
 export type CompareDiffScope = 'all' | 'onlyA' | 'onlyB'
+export type OnlineOsFilter = 'all' | OnlineMachineOS
+
+export function deviceOsValue(deviceOs: Readonly<Record<string, OnlineMachineOS>> | undefined, id: string): OnlineMachineOS {
+  const raw = deviceOs?.[id] ?? deviceOs?.[id.toLowerCase()]
+  return raw === 'windows' || raw === 'macos' ? raw : 'unknown'
+}
+
+export function machineOsShortLabel(os: OnlineMachineOS): string {
+  if (os === 'windows') return 'Win'
+  if (os === 'macos') return 'Mac'
+  return '未知'
+}
+
+export function machineOsFullLabel(os: OnlineMachineOS): string {
+  if (os === 'windows') return 'Windows'
+  if (os === 'macos') return 'macOS'
+  return '未知系统'
+}
+
+export function resolveOsCounts(
+  deviceIds?: readonly string[],
+  deviceOs?: Readonly<Record<string, OnlineMachineOS>>,
+  osCounts?: OnlineMachineOSCounts
+): OnlineMachineOSCounts {
+  if (osCounts) return osCounts
+  const counts: OnlineMachineOSCounts = { windows: 0, macos: 0, unknown: 0 }
+  if (!Array.isArray(deviceIds) || deviceIds.length === 0) return counts
+  for (const id of deviceIds) {
+    const os = deviceOsValue(deviceOs, id)
+    counts[os]++
+  }
+  return counts
+}
+
+export function formatOsCountsSummary(counts: OnlineMachineOSCounts, separator = ' · '): string {
+  const parts = [`Win ${counts.windows.toLocaleString('zh-CN')}`, `Mac ${counts.macos.toLocaleString('zh-CN')}`]
+  if (counts.unknown > 0) parts.push(`未知 ${counts.unknown.toLocaleString('zh-CN')}`)
+  return parts.join(separator)
+}
+
+export function mergeCompareDeviceOs(
+  slotA: Pick<AdminOnlineMachineSnapshot, 'deviceOs'> | null,
+  slotB: Pick<AdminOnlineMachineSnapshot, 'deviceOs'> | null
+): Record<string, OnlineMachineOS> {
+  const merged: Record<string, OnlineMachineOS> = {}
+  for (const source of [slotA?.deviceOs, slotB?.deviceOs]) {
+    if (!source) continue
+    for (const [rawId, os] of Object.entries(source)) {
+      const id = rawId.toLowerCase()
+      if (os === 'windows' || os === 'macos') merged[id] = os
+      else if (!(id in merged)) merged[id] = 'unknown'
+    }
+  }
+  return merged
+}
 
 export interface CompareDiff {
   same: string[]
@@ -137,14 +197,21 @@ export function encodeCsv(rows: readonly (readonly string[])[]): string {
 }
 
 export function buildSnapshotsCsv(items: readonly AdminOnlineMachineSnapshot[]): string {
-  const rows: string[][] = [['ID', '统计时间(北京时间)', '在线机器数', '在线设备ID', '采集方式', '写入时间(北京时间)']]
+  const rows: string[][] = [['ID', '统计时间(北京时间)', '在线机器数', 'Windows数', 'macOS数', '未知系统数', '在线设备ID', '设备系统', '采集方式', '写入时间(北京时间)']]
   for (const item of items) {
-    const ids = Array.isArray(item.deviceIds) ? item.deviceIds.join('; ') : ''
+    const devIds = Array.isArray(item.deviceIds) ? item.deviceIds : []
+    const counts = resolveOsCounts(devIds, item.deviceOs, item.osCounts)
+    const ids = devIds.join('; ')
+    const osPairs = devIds.map(id => `${id}:${machineOsFullLabel(deviceOsValue(item.deviceOs, id))}`).join('; ')
     rows.push([
       item.id,
       fmtBeijingDateTime(item.sampledAt),
       String(item.onlineCount),
+      String(counts.windows),
+      String(counts.macos),
+      String(counts.unknown),
       ids,
+      osPairs,
       item.source === 'manual' ? '手动采集' : '定时采集',
       fmtBeijingDateTime(item.createdAt)
     ])
@@ -155,14 +222,18 @@ export function buildSnapshotsCsv(items: readonly AdminOnlineMachineSnapshot[]):
 export function buildComparisonCsv(
   slotA: Pick<AdminOnlineMachineSnapshot, 'id' | 'sampledAt'>,
   slotB: Pick<AdminOnlineMachineSnapshot, 'id' | 'sampledAt'>,
-  diff: CompareDiff
+  diff: CompareDiff,
+  deviceOs?: Readonly<Record<string, OnlineMachineOS>>
 ): string {
   const timeA = fmtBeijingDateTime(slotA.sampledAt)
   const timeB = fmtBeijingDateTime(slotB.sampledAt)
-  const rows: string[][] = [['设备ID', '对比结论', `时间点A(${timeA})`, `时间点B(${timeB})`]]
-  for (const id of diff.same) rows.push([id, '相同（A与B均在线）', '在线', '在线'])
-  for (const id of diff.onlyA) rows.push([id, '不同（仅时间点A在线）', '在线', '离线'])
-  for (const id of diff.onlyB) rows.push([id, '不同（仅时间点B在线）', '离线', '在线'])
+  const rows: string[][] = [['设备ID', '系统', '对比结论', `时间点A(${timeA})`, `时间点B(${timeB})`]]
+  const pushRow = (id: string, verdict: string, statusA: string, statusB: string) => {
+    rows.push([id, machineOsFullLabel(deviceOsValue(deviceOs, id)), verdict, statusA, statusB])
+  }
+  for (const id of diff.same) pushRow(id, '相同（A与B均在线）', '在线', '在线')
+  for (const id of diff.onlyA) pushRow(id, '不同（仅时间点A在线）', '在线', '离线')
+  for (const id of diff.onlyB) pushRow(id, '不同（仅时间点B在线）', '离线', '在线')
   return encodeCsv(rows)
 }
 
