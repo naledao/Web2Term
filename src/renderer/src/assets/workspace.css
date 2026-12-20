@@ -12,6 +12,7 @@
 .workbench-nav-tools button,.workbench-nav-tools label { display: flex; align-items: center; height: 34px; background: none; border: 0; border-radius: 8px; gap: 10px; padding-inline: 9px; }
 .workbench-nav-tools svg,.workspace[data-palette] .workspace-navigation__folder svg { color: var(--text-muted); }
 .workbench-nav-tools input { width: 100%; min-width: 0; padding: 0; background: transparent; color: var(--text); border: 0; font: inherit; outline: 0; user-select: text; }
+.workspace-navigation .workbench-nav-tools input:focus-visible { outline: 0; }
 .workbench-nav-tools input::placeholder { color: var(--text-muted); }
 .workbench-nav-tools label:focus-within { box-shadow: 0 0 0 2px var(--accent); background: var(--bg-elevated); }
 .workbench-nav-tools :is(button,label):hover { background: var(--workbench-subtle); }
