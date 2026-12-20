@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	_ "embed"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -20,9 +19,6 @@ const (
 	onlineSnapshotMaxLimit       = 5000
 	maxOnlineSnapshotTimestampMs = 8_640_000_000_000_000
 )
-
-//go:embed online_machines.html
-var onlineMachinesHTML []byte
 
 type OnlineMachineStatsStore interface {
 	RecordOnlineMachineSnapshot(context.Context, int64, int, []string, map[string]string, string, int64) (store.OnlineMachineSnapshot, error)
@@ -127,25 +123,6 @@ func (a *onlineMachinesAPI) runSampler(ctx context.Context, hub *hub, log *slog.
 func (a *onlineMachinesAPI) sampleBoundary(ctx context.Context, hub *hub, boundary, createdAt time.Time) (store.OnlineMachineSnapshot, error) {
 	count, deviceIDs, deviceOS, _ := hub.desktopOnlineSnapshot()
 	return a.store.RecordOnlineMachineSnapshot(ctx, boundary.UnixMilli(), count, deviceIDs, deviceOS, store.OnlineMachineSnapshotAuto, createdAt.UnixMilli())
-}
-
-func (s *Server) adminRedirectOnlineMachines(w http.ResponseWriter, r *http.Request) {
-	target := strings.TrimSuffix(r.URL.Path, "/") + "/online-machines"
-	if target == "/online-machines" {
-		target = "/admin/online-machines"
-	}
-	http.Redirect(w, r, target, http.StatusFound)
-}
-
-func (s *Server) adminOnlineMachinesPage(w http.ResponseWriter, _ *http.Request) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("X-Frame-Options", "DENY")
-	w.Header().Set("Referrer-Policy", "no-referrer")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(onlineMachinesHTML)
 }
 
 func parseOptionalMillisParam(r *http.Request, name string) (*int64, bool) {

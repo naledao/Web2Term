@@ -101,23 +101,19 @@ func TestOnlineMachineStatsAuthPageAndCRUD(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// HTML page and redirects.
-	for _, redirectPath := range []string{"/admin", "/admin/"} {
-		w := call(http.MethodGet, redirectPath, "", "")
-		if w.Code != http.StatusFound || w.Header().Get("Location") != "/admin/online-machines" {
-			t.Fatalf("redirect %s: got %d Location=%q", redirectPath, w.Code, w.Header().Get("Location"))
+	// HTML admin console pages.
+	for _, pagePath := range []string{"/admin", "/admin/", "/admin/online-machines"} {
+		page := call(http.MethodGet, pagePath, "", "")
+		if page.Code != http.StatusOK ||
+			!strings.Contains(page.Header().Get("Content-Type"), "text/html") ||
+			page.Header().Get("Cache-Control") != "no-store" ||
+			page.Header().Get("Content-Security-Policy") == "" ||
+			!strings.Contains(page.Body.String(), "/api/user/login/code") ||
+			!strings.Contains(page.Body.String(), "/api/v1/admin/online-machines") ||
+			!strings.Contains(page.Body.String(), "device-count-form") ||
+			!strings.Contains(page.Body.String(), "compare-window") {
+			t.Fatalf("html page %s invalid: status=%d headers=%v", pagePath, page.Code, page.Header())
 		}
-	}
-	page := call(http.MethodGet, "/admin/online-machines", "", "")
-	if page.Code != http.StatusOK ||
-		!strings.Contains(page.Header().Get("Content-Type"), "text/html") ||
-		page.Header().Get("Cache-Control") != "no-store" ||
-		page.Header().Get("Content-Security-Policy") == "" ||
-		!strings.Contains(page.Body.String(), "/api/user/login/code") ||
-		!strings.Contains(page.Body.String(), "/api/v1/admin/online-machines") ||
-		!strings.Contains(page.Body.String(), "device-count-form") ||
-		!strings.Contains(page.Body.String(), "compare-window") {
-		t.Fatalf("html page invalid: status=%d headers=%v", page.Code, page.Header())
 	}
 
 	// Auth checks on API endpoints.

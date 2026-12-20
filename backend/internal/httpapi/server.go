@@ -123,10 +123,10 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("GET /api/v1/admin/deepseek-model", s.adminGetDeepSeekModel)
 		mux.HandleFunc("PUT /api/v1/admin/deepseek-model", s.adminUpdateDeepSeekModel)
 	}
+	if s.admin != nil || s.onlineMachines != nil {
+		s.registerAdminWebRoutes(mux)
+	}
 	if s.onlineMachines != nil {
-		mux.HandleFunc("GET /admin", s.adminRedirectOnlineMachines)
-		mux.HandleFunc("GET /admin/{$}", s.adminRedirectOnlineMachines)
-		mux.HandleFunc("GET /admin/online-machines", s.adminOnlineMachinesPage)
 		mux.HandleFunc("GET /api/v1/admin/online-machines", s.adminListOnlineMachines)
 		mux.HandleFunc("GET /api/v1/admin/online-machines/unique-devices", s.adminCountDistinctOnlineMachineDevices)
 		mux.HandleFunc("GET /api/v1/admin/online-machines/{id}", s.adminGetOnlineMachineSnapshot)
