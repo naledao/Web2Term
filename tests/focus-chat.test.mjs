@@ -1452,3 +1452,58 @@ test('FocusChat.stop settles active Gemini progress and mergeFocusChatUpdate cle
   const closed = history.mergeFocusChatUpdate(opened, { ...base, cancelDialog: null, generating: 'idle', waiting: false })
   assert.equal(closed.cancelDialog, null)
 })
+
+test('standalone review_report JSON is formatted as readable Markdown instead of being hidden', () => {
+  const report = {
+    type: 'review_report',
+    turn: 'W2T_REVIEW_' + 'a'.repeat(32),
+    summary: '发现 1 个 P1 问题',
+    notes: ['本次为纯静态审查。'],
+    findings: [{
+      priority: 'P1',
+      title: 'application.yaml 误删工具调用指引',
+      trigger: 'MCP 客户端读取 instructions',
+      impact: '模型可能跳过 prepare_quiz_question',
+      suggestion: '恢复原出题场景指引',
+      location: { comparison: 'C1', side: 'new', path: 'backend/src/main/resources/application.yaml', from: 12, to: 20 },
+      related: [{ comparison: 'C1', side: 'old', path: 'backend/src/test/GuidanceTest.java', from: 5, to: 5 }],
+      resolved: false
+    }]
+  }
+  const json = JSON.stringify(report, null, 2)
+  const wrapped = '【任务完成】\n\n```json\n' + json + '\n```'
+  const expected = [
+    '审查发现',
+    '发现 1 个 P1 问题',
+    '**[P1] F01 application.yaml 误删工具调用指引**\n`C1 · backend/src/main/resources/application.yaml:12–20`\n- 触发条件 MCP 客户端读取 instructions\n- 影响 模型可能跳过 prepare_quiz_question\n- 建议 恢复原出题场景指引\n- 相关位置 `C1 · backend/src/test/GuidanceTest.java:5（旧侧）`',
+    '- 本次为纯静态审查。'
+  ].join('\n\n')
+  for (const input of [json, 'JSON\n\n' + json, '```json\n' + json + '\n```', wrapped]) {
+    assert.equal(shared.cleanFocusAnswer(input, 'gemini'), expected)
+    assert.equal(shared.standaloneReviewReportMarkdown(input, 'gemini'), expected)
+  }
+  assert.equal(shared.cleanFocusAnswer('{"type":"review_report","summary":"","findings":[],"notes":[]}'), '审查发现\n\n未列出具体发现。')
+  assert.equal(shared.cleanFocusAnswer('{"type":"review_report"}'), '{"type":"review_report"}')
+  assert.equal(shared.cleanFocusAnswer('```json\n{"type":"review_report","summary":"生成中'), '')
+  assert.equal(shared.cleanFocusAnswer('{"type":"review_tools","turn":"W2T_REVIEW_' + 'a'.repeat(32) + '"}'), '')
+  assert.equal(shared.cleanFocusAnswer('{"type":"repair_patch","turn":"W2T_REVIEW_' + 'a'.repeat(32) + '","patch":""}'), '')
+  const example = '下面是示例：\n\n```json\n' + json + '\n```'
+  assert.equal(shared.cleanFocusAnswer(example, 'gemini'), example)
+  assert.equal(shared.standaloneReviewReportMarkdown(example, 'gemini'), '')
+
+  const { chat, store, rows } = fixture()
+  const turnId = chat.begin('gemini', 'chat-review', '继续')
+  chat.command('gemini', 'cmd-1', true)
+  chat.rawSent('gemini')
+  chat.settled('gemini', 'report-1', wrapped)
+  assert.equal(chat.turns('gemini', 'chat-review')[0].segments[1].answer, expected)
+
+  // Simulate an older run where cleanFocusAnswer hid the settled report as ''.
+  rows.get(turnId).turn.segments[1].answer = ''
+  const restored = new FocusChat('workspace-1', store)
+  restored.refreshAnswer('gemini', 'chat-review', 'report-1', wrapped)
+  restored.refreshAnswer('gemini', 'chat-review', 'cmd-1', wrapped)
+  const reloaded = restored.turns('gemini', 'chat-review')[0]
+  assert.equal(reloaded.segments[0].answer, '', 'command segment stays empty')
+  assert.equal(reloaded.segments[1].answer, expected, 'blanked review_report segment is restored')
+})

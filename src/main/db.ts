@@ -22,6 +22,7 @@ import { interruptRunningCommands, recoverInterruptedExecutions } from './execut
 import type { StoredFileReadRequest, FileDeliveryStatus } from '../shared/file-requests'
 import { isRecentCommandPayload, recentToolKind, terminalNotesOwnerKey } from '../shared/types'
 import type { TerminalNotesOwner } from '../shared/types'
+import { isProjectRuleReceipt, standaloneReviewReportMarkdown } from '../shared/focus-chat'
 import type { FocusTurn } from '../shared/focus-chat'
 import { cleanAiStudioConversationTitle, cleanGeminiConversationTitle, validGeminiFocusProgress } from '../shared/focus-chat'
 import { validReviewReport } from '../shared/focus-review'
@@ -1438,6 +1439,17 @@ export class ConversationStore {
         turn.executionCycles ??= {}
         for (const segment of turn.segments) {
           if (segment.reviewReport && !validReviewReport(segment.reviewReport)) delete segment.reviewReport
+          if (segment.settled && !segment.answer && !segment.reviewReport && !isProjectRuleReceipt(turn, segment) &&
+            turn.status === 'answered' && segment.sourceMessageId &&
+            !turn.executionIds.includes(segment.sourceMessageId) &&
+            !turn.toolCalls?.some(call => call.sourceMessageId === segment.sourceMessageId) &&
+            !turn.parseFailures?.some(failure => failure.messageId === segment.sourceMessageId)) {
+            const message = this.db.prepare(
+              "SELECT content FROM conversation_messages WHERE conversation_id = ? AND role = 'assistant' AND source_message_id = ?"
+            ).get(conversationId, segment.sourceMessageId) as { content: string } | undefined
+            const report = message ? standaloneReviewReportMarkdown(message.content, platformId) : ''
+            if (report) segment.answer = report
+          }
         }
         return [turn]
       } catch { return [] }
