@@ -141,6 +141,22 @@ captures network/storage/cookies, or starts the application injection pipeline.
 
 默认复用 `persist:gemini` 分区及 Web2Term 中的 Gemini 代理设置（可用 `PROBE_PARTITION`、`PROBE_PROXY`、`PROBE_START_URL`、`PROBE_USER_DATA` 覆盖）。日志位于 `%TEMP%\gpt-login-diag\gemini-cancel-dialog-*.log`。只记录界面控件与弹窗结构，不读取对话正文、输入框文本、Cookie、存储或网络请求体。
 
+## gemini-json-tree-probe.cjs
+
+用于采集 Gemini JSON 代码块在 `Tree` 与 `代码` 两种视图下的 DOM 结构、切换控件属性、隐藏/shadow DOM `<pre><code>` 存在性，以及现有 `send-interceptor.js` 协议检测规则在两种视图下的匹配结果。
+先从系统托盘退出 Web2Term，然后在仓库根目录的 PowerShell 中运行：
+
+```powershell
+$env:PROBE_START_URL = 'https://gemini.google.com/app/<会话ID>'
+.\node_modules\electron\dist\electron.exe .\tools\diag\gemini-json-tree-probe.cjs
+```
+
+1. 打开包含 JSON `Tree | 代码` 卡片的会话，在默认 `Tree` 视图下停留约 2 秒（可按 `F8` 手动补采）。
+2. 点击卡片右上角 **`代码`** 切到源码视图，停留约 2 秒（可再按 `F8`）。
+3. 再点回 **`Tree`**，停留约 2 秒（可选：展开一个 `options` 查看 DOM 变化），最后关闭探针窗口。
+
+默认复用 `persist:gemini` 分区及 Web2Term 中的 Gemini 代理设置（可用 `PROBE_PARTITION`、`PROBE_PROXY`、`PROBE_START_URL`、`PROBE_USER_DATA`、`PROBE_LOG_DIR` 覆盖）。日志同步追加到 `%TEMP%\gpt-login-diag\gemini-json-tree-*.log`。纯观察，不点击、不输入、不发送、不读写剪贴板；不记录对话正文、提问/选项内容、Cookie、存储或网络请求体。
+
 ## deepseek-edit-probe.cjs
 
 User-run, passive capture of DeepSeek's native edit-and-resend: the unlabelled edit icon, the
