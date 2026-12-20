@@ -61,11 +61,12 @@ import type { FocusCitationRequest, FocusCitationResult, FocusCitationOpenReques
 import { validFocusFileLinkTarget, validFocusFilePreviewToken } from '../shared/focus-file-links'
 import type { FocusFileLinkRequest, FocusFilePreviewRequest, FocusFilePreviewHandle, FocusFilePreviewResult } from '../shared/focus-file-links'
 import type { CapturedFocusFile } from './focus-file-preview'
+import { validFocusImageTarget, type FocusImageDownloadResult } from '../shared/focus-image-download'
 import type { FocusUiRequest } from '../shared/focus-smart-ui'
 import type { GeminiUsageResult } from '../shared/gemini-usage'
 import type { FocusCancelDialogChoice, FocusComposerModeRequest, FocusModelSettingsRequest, FocusModelSettingsResult, FocusStopOutcome, GeminiComposerMode, GeminiPreferredModel } from '../shared/focus-chat'
 import { focusOwnerAccountId, geminiComposerModeKey, geminiPreferredModelKey, parseGeminiPreferredModel, validFocusCancelDialogChoice, validFocusModelLabel, validFocusModelSettingsRequest, validFocusModelValue, validGeminiComposerMode } from '../shared/focus-chat'
-import { focusPromptInjectionState, estimateFocusConversation, estimateContextText } from '../shared/focus-token-usage'
+import { focusPromptInjectionState, estimateFocusConversation, estimateContextText, focusTextWithoutPresentation } from '../shared/focus-token-usage'
 import { validFocusToolSkills, focusSkillUnavailable, focusSkillMessage, focusSkillPrefix, supportsDotFocusSkill } from '../shared/focus-skills'
 import type { ContextUsageEntry } from '../shared/context-usage'
 import { writeFile } from 'node:fs/promises'
@@ -1554,14 +1555,17 @@ export class SessionRuntime {
           }
         }, command)
       },
-      onAssistantHistoryMarkdown: (messageId, text, replyStatusTitle) => {
+      onAssistantHistoryMarkdown: (messageId, text, replyStatusTitle, imageReply) => {
         if (!isCurrent()) return
         const conversationId = entry.conversationId
         if (!conversationId) return
         const savedId = platform.id === 'claude' && replyStatusTitle
           ? this.focusChat.claudeHistoryAnswerId(conversationId, messageId, text, replyStatusTitle)
           : messageId
-        this.options.store.refreshAssistantMessageMarkdown(conversationId, savedId, text)
+        const refreshed = this.options.store.refreshAssistantMessageMarkdown(conversationId, savedId, text)
+        if (imageReply && !refreshed) {
+          this.options.store.appendConversationMessage(conversationId, 'assistant', text, savedId, Date.now())
+        }
         if (supportsFocusView(platform.id)) this.focusChat.refreshAnswer(platform.id, conversationId, savedId, text)
       },
       hasConversationPrompt: conversationId => isCurrent() && this.conversationTools.hasInjectedPrompt(platform.id, conversationId),
@@ -4249,6 +4253,23 @@ export class SessionRuntime {
     } finally { this.focusSending = false }
   }
 
+  async downloadFocusImage(target: unknown): Promise<FocusImageDownloadResult> {
+    if (!validFocusImageTarget(target)) return { outcome: 'invalid' }
+    if (!this.active || this.activePlatformId !== 'chatgpt') return { outcome: 'unavailable' }
+    const embed = this.embed
+    const conversationId = embed.getState().conversationId
+    if (!conversationId) return { outcome: 'unavailable' }
+    if (this.hasModelPageWork()) return { outcome: 'busy' }
+    const owner = this.reviewOwner('chatgpt', conversationId)
+    const current = (): boolean => this.active && this.ownsFocus(owner) && this.embed === embed
+    this.focusSending = true
+    try {
+      const result = await embed.downloadFocusImage(target, current)
+      return current() ? result : { outcome: 'cancelled' }
+    } catch { return { outcome: current() ? 'unavailable' : 'cancelled' } }
+    finally { this.focusSending = false }
+  }
+
   async previewFocusFile(request: FocusFilePreviewRequest): Promise<FocusFilePreviewResult> {
     if (!this.active || !this.ownsFocus(request) || request.platformId !== 'chatgpt' || !request.conversationId) return { outcome: 'unavailable' }
     if (!validFocusFileLinkTarget(request) || !validFocusFilePreviewToken(request.token)) return { outcome: 'invalid' }
@@ -5616,7 +5637,8 @@ export class SessionRuntime {
     focusTurnId?: string
   ): void {
     if (text.trim() === '' && attachments.length === 0) return
-    this.updateInjectionLedger(platformId, ledger => addInjectionTraffic(ledger, text.length))
+    const characters = role === 'assistant' ? focusTextWithoutPresentation(text).length : text.length
+    this.updateInjectionLedger(platformId, ledger => addInjectionTraffic(ledger, characters))
     const conversationId = this.embeds.get(platformId)?.conversationId ?? null
     if (conversationId) {
       const savedId = this.options.store.appendConversationMessage(

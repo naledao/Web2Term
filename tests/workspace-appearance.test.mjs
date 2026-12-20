@@ -1,10 +1,13 @@
 // User-run only: node --experimental-strip-types --test tests/workspace-appearance.test.mjs
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import { Script } from 'node:vm'
 import ts from 'typescript'
-import { defaultPalette, isAppearance, paletteTheme, readAppearance } from '../src/shared/appearance.ts'
+import { defaultPalette, isAppearance, isPalette, isThemeBackground, MAX_THEME_BACKGROUND_HISTORY, paletteTheme, readAppearance, readThemeBackground, resolvedPalette, themeBackgroundSettingKey, themeBackgroundUrl } from '../src/shared/appearance.ts'
 import { readLayout, sessionLayoutKey } from '../src/renderer/src/workspace-layout.ts'
 import { subscribeWithSnapshot } from '../src/renderer/src/subscribe-with-snapshot.ts'
 import { executionStatus } from '../src/renderer/src/execution-status.ts'
@@ -17,17 +20,168 @@ test('legacy themes keep their brightness and unknown preferences fall back safe
     assert.equal(readAppearance(store(), theme).palette, expected)
     assert.equal(readAppearance(store({ 'appearance.palette': 'invalid' }), theme).palette, expected)
   }
-  assert.equal(isAppearance({ palette: 'pulse', largeText: '1', reduceTransparency: false }), false)
-  assert.equal(isAppearance({ palette: 'invalid', largeText: true, reduceTransparency: false }), false)
+  assert.equal(isAppearance({ palette: 'pulse', largeText: '1', transparency: 100 }), false)
+  assert.equal(isAppearance({ palette: 'invalid', largeText: true, transparency: 100 }), false)
 })
 
 test('stored palette and readability options survive without losing the system preference', () => {
   for (const palette of ['orbit', 'mist', 'pulse', 'forge', 'system']) {
     const saved = readAppearance(store({ 'appearance.palette': palette,
       'appearance.largeText': '1', 'appearance.reduceTransparency': '1' }), 'light')
-    assert.deepEqual(saved, { palette, largeText: true, reduceTransparency: true })
+    assert.deepEqual(saved, { palette, largeText: true, transparency: 0 })
     assert.ok(isAppearance(saved))
     if (palette !== 'system') assert.equal(paletteTheme(palette), ['orbit', 'pulse'].includes(palette) ? 'dark' : 'light')
+  }
+})
+
+test('transparency accepts whole percentages and falls back to the previous switch', () => {
+  for (const [values, percent] of [
+    [{}, 100],
+    [{ 'appearance.reduceTransparency': '0' }, 100],
+    [{ 'appearance.transparency': '0', 'appearance.reduceTransparency': '0' }, 0],
+    [{ 'appearance.transparency': '37', 'appearance.reduceTransparency': '1' }, 37],
+    [{ 'appearance.transparency': '100', 'appearance.reduceTransparency': '1' }, 100],
+    [{ 'appearance.transparency': '101', 'appearance.reduceTransparency': '1' }, 0],
+    [{ 'appearance.transparency': '' }, 100]
+  ]) {
+    const saved = readAppearance(store(values), 'dark')
+    assert.equal(saved.transparency, percent)
+    assert.ok(isAppearance(saved))
+  }
+  for (const transparency of [-1, 101, 12.5, NaN, '37', undefined]) {
+    assert.equal(isAppearance({ palette: 'orbit', largeText: false, transparency }), false)
+  }
+})
+
+test('theme backgrounds are replaced and reset independently for each resolved palette', () => {
+  const orbit = 'a'.repeat(64) + '.jpg'
+  const mist = 'b'.repeat(64) + '.png'
+  const saved = { [themeBackgroundSettingKey('orbit')]: orbit, [themeBackgroundSettingKey('mist')]: mist }
+  assert.deepEqual(readThemeBackground(store(saved), resolvedPalette('system', 'dark')), { palette: 'orbit', fileName: orbit })
+  assert.deepEqual(readThemeBackground(store(saved), resolvedPalette('system', 'light')), { palette: 'mist', fileName: mist })
+  assert.equal(readThemeBackground(store(saved), 'forge'), undefined)
+  saved[themeBackgroundSettingKey('orbit')] = mist
+  assert.deepEqual(readThemeBackground(store(saved), 'orbit'), { palette: 'orbit', fileName: mist })
+  saved[themeBackgroundSettingKey('orbit')] = ''
+  assert.equal(readThemeBackground(store(saved), 'orbit'), undefined)
+  assert.deepEqual(readThemeBackground(store(saved), 'mist'), { palette: 'mist', fileName: mist })
+  assert.equal(isThemeBackground({ palette: 'orbit', fileName: null }), true)
+  assert.equal(isPalette('orbit'), true)
+  assert.equal(isPalette('system'), false)
+  assert.equal(isPalette('unknown'), false)
+  for (const candidate of [
+    { palette: 'system', fileName: orbit }, { palette: 'orbit', fileName: 'https://example.test/background.jpg' },
+    { palette: 'orbit', fileName: 'data:image/jpeg;base64,/9j/2Q==' }, { palette: 'orbit', fileName: orbit + '\n' },
+    { palette: 'orbit', fileName: '../' + orbit }
+  ]) assert.equal(isThemeBackground(candidate), false)
+})
+
+test('theme backgrounds migrate to raster files and history retains references after reset', async () => {
+  const nodeRequire = createRequire(import.meta.url)
+  const cache = new Map()
+  const loadTs = (relPath) => {
+    const fileUrl = relPath instanceof URL ? relPath : new URL(relPath, import.meta.url)
+    const key = fileUrl.href
+    if (cache.has(key)) return cache.get(key).exports
+    const mod = { exports: {} }
+    cache.set(key, mod)
+    const code = ts.transpileModule(readFileSync(fileUrl, 'utf8'), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+    }).outputText
+    new Script(code, { filename: fileUrl.pathname }).runInNewContext({
+      module: mod, exports: mod.exports, Buffer, console, URL, Response,
+      require(name) {
+        if (name === 'electron') return { nativeImage: {} }
+        if (name.startsWith('.')) return loadTs(new URL(name + (name.endsWith('.ts') ? '' : '.ts'), fileUrl))
+        return nodeRequire(name)
+      }
+    })
+    return mod.exports
+  }
+  const { ConversationStore } = loadTs('../src/main/db.ts')
+  const { migrateThemeBackgroundData, serveThemeBackground, writeThemeBackgroundFile } = loadTs('../src/main/theme-background-files.ts')
+  const { DatabaseSync } = nodeRequire('node:sqlite')
+  const tempDir = mkdtempSync(join(tmpdir(), 'web2term-bg-history-'))
+  const dbPath = join(tempDir, 'conversations.db')
+  const directory = join(tempDir, 'theme-backgrounds')
+  let db
+  try {
+    const old = new DatabaseSync(dbPath)
+    const oldJpeg = 'data:image/jpeg;base64,/9j/4AA='
+    const pulseKey = themeBackgroundSettingKey('pulse')
+    old.exec(`CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE theme_background_history (id TEXT PRIMARY KEY, palette TEXT NOT NULL,
+        sha256 TEXT NOT NULL, data_url TEXT NOT NULL, last_used_at INTEGER NOT NULL, UNIQUE(palette, sha256));`)
+    old.prepare('INSERT INTO settings VALUES (?, ?)').run(pulseKey, oldJpeg)
+    old.prepare('INSERT INTO theme_background_history VALUES (?, ?, ?, ?, ?)').run('legacy', 'pulse', 'legacy-hash', oldJpeg, 800)
+    old.close()
+    db = new ConversationStore(dbPath)
+    assert.throws(() => db.migrateThemeBackgroundFiles([pulseKey], () => { throw Error('disk failure') }), /disk failure/)
+    assert.equal(db.getSetting(pulseKey), oldJpeg)
+    db.migrateThemeBackgroundFiles([pulseKey], value => migrateThemeBackgroundData(directory, value))
+    const migrated = db.getSetting(pulseKey)
+    assert.match(migrated, /^[0-9a-f]{64}\.jpg$/)
+    assert.deepEqual(readFileSync(join(directory, migrated)), Buffer.from('/9j/4AA=', 'base64'))
+    const oldHistory = db.listThemeBackgroundHistory('pulse', 10)[0]
+    assert.equal(oldHistory.id, 'legacy')
+    assert.equal(oldHistory.lastUsedAt, 800)
+    assert.equal(oldHistory.fileName, migrated)
+    db.migrateThemeBackgroundFiles([pulseKey], () => assert.fail('file reference must not be migrated again'))
+
+    const original = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aU9sAAAAASUVORK5CYII=', 'base64')
+    const imgA = writeThemeBackgroundFile(directory, original)
+    assert.match(imgA, /\.png$/)
+    assert.equal(writeThemeBackgroundFile(directory, original), imgA)
+    const response = await serveThemeBackground(directory, new Request(themeBackgroundUrl(imgA)))
+    assert.equal(response.headers.get('content-type'), 'image/png')
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), original)
+    const privatePath = new Request('theme-background://images/../conversations.db')
+    assert.equal((await serveThemeBackground(directory, privatePath)).status, 404)
+    assert.throws(() => writeThemeBackgroundFile(directory, Buffer.from('not an image')), /无法读取/)
+    const imgB = 'b'.repeat(64) + '.jpg'
+    const imgC = 'c'.repeat(64) + '.jpg'
+    const imgD = 'd'.repeat(64) + '.jpg'
+
+    // Legacy background migration helper semantics: idempotent history seeding without changing settings.
+    db.setSetting(themeBackgroundSettingKey('orbit'), imgA)
+    db.recordThemeBackgroundHistory('orbit', imgA, 1000, MAX_THEME_BACKGROUND_HISTORY)
+    db.recordThemeBackgroundHistory('orbit', imgA, 1001, MAX_THEME_BACKGROUND_HISTORY)
+    assert.deepEqual(Array.from(db.listThemeBackgroundHistory('orbit', 10), item => item.fileName), [imgA])
+    assert.deepEqual(db.listThemeBackgroundHistory('mist', 10), [])
+
+    // Rapid same-timestamp updates preserve strict MRU order and isolate themes.
+    db.setThemeBackground(themeBackgroundSettingKey('orbit'), 'orbit', imgB, 2000, 3)
+    db.setThemeBackground(themeBackgroundSettingKey('orbit'), 'orbit', imgC, 2000, 3)
+    db.setThemeBackground(themeBackgroundSettingKey('mist'), 'mist', imgD, 2000, 3)
+    assert.deepEqual(Array.from(db.listThemeBackgroundHistory('orbit', 10), item => item.fileName), [imgC, imgB, imgA])
+    assert.deepEqual(Array.from(db.listThemeBackgroundHistory('mist', 10), item => item.fileName), [imgD])
+
+    // Re-applying an older entry deduplicates and promotes it to the front.
+    db.setThemeBackground(themeBackgroundSettingKey('orbit'), 'orbit', imgA, 2000, 3)
+    assert.deepEqual(Array.from(db.listThemeBackgroundHistory('orbit', 10), item => item.fileName), [imgA, imgC, imgB])
+    assert.deepEqual(readThemeBackground(db, 'orbit'), { palette: 'orbit', fileName: imgA })
+
+    // Resetting active background to default leaves history intact so entries can be re-applied.
+    db.setSetting(themeBackgroundSettingKey('orbit'), '')
+    assert.equal(readThemeBackground(db, 'orbit'), undefined)
+    assert.deepEqual(Array.from(db.listThemeBackgroundHistory('orbit', 10), item => item.fileName), [imgA, imgC, imgB])
+
+    // Adding beyond the cap prunes only the oldest item for that theme.
+    db.setThemeBackground(themeBackgroundSettingKey('orbit'), 'orbit', imgD, 3000, 3)
+    assert.deepEqual(Array.from(db.listThemeBackgroundHistory('orbit', 10), item => item.fileName), [imgD, imgA, imgC])
+    assert.deepEqual(Array.from(db.listThemeBackgroundHistory('mist', 10), item => item.fileName), [imgD])
+
+    // Removal is strictly scoped to (palette, id).
+    const mistId = db.listThemeBackgroundHistory('mist', 10)[0].id
+    db.removeThemeBackgroundHistory('orbit', mistId)
+    assert.equal(db.listThemeBackgroundHistory('mist', 10).length, 1)
+    assert.equal(db.listThemeBackgroundHistory('orbit', 10).length, 3)
+    const orbitOldestId = db.listThemeBackgroundHistory('orbit', 10)[2].id
+    db.removeThemeBackgroundHistory('orbit', orbitOldestId)
+    assert.deepEqual(Array.from(db.listThemeBackgroundHistory('orbit', 10), item => item.fileName), [imgD, imgA])
+  } finally {
+    db?.close()
+    rmSync(tempDir, { recursive: true, force: true })
   }
 })
 

@@ -194,6 +194,7 @@ export interface PageAdapter {
    * scattered through its SVG. Selectors inside `rootSelector` are queried from that root.
    */
   answerCharts?: { rootSelector: string; titleSelector: string; dataItemSelector: string; captionSelector?: string }
+  answerImages?: { replySelector: string; imageSelector: string; turnIdAttr: string; userSelector: string }
   /**
    * Exact visible text of the control that resumes a reply the SERVER cut off.
    * While the app waits for its own reply, such a control is pressed instead of
@@ -867,6 +868,14 @@ export const CHATGPT_PAGE: PageAdapter = {
   messageSelectors: ['[data-content-search-unit-key]', '[data-chatgpt-selection-message-id]', '[data-dil-response][data-dil-message-id]'],
   messageIdAttr: 'data-chatgpt-selection-message-id',
   messageIdAttrs: ['data-chatgpt-selection-message-id', 'data-dil-message-id'],
+  // 2026-12-19 image probe: the gallery has no assistant text or message ID marker.
+  // Its response body follows the user row inside the same UUID-keyed turn.
+  answerImages: {
+    replySelector: '[data-response-body][data-chatgpt-search-message-ids]:has([data-testid="generated-image-gallery"])',
+    imageSelector: '[data-testid="generated-image-gallery"] [data-testid="generated-image-preview"] img',
+    turnIdAttr: 'data-turn-key',
+    userSelector: '[data-message-author-role="user"], [data-content-search-unit-key$=":user"], [class~="group/user-message"]'
+  },
   // 2026-10-05 attachment probe: cards are siblings of the empty text unit.
   // The text unit disappears during send; this outer user wrapper remains.
   fileUserTurnSelector: '[class~="group/user-message"][data-chatgpt-search-unit-key]',

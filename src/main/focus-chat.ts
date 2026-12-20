@@ -26,6 +26,18 @@ export interface DotReplyRecovery {
   includeAnchor?: boolean
   fileResult?: string
 }
+function isGeneratedImageAnswer(answer: string): boolean {
+  if (answer.trim() === '图片已生成，可在原始网页查看。') return true
+  for (const match of answer.matchAll(/<!--focus-layout (\{[^\n]*\}) -->\n(?:>[^\n]*(?:\n|$))*/g)) {
+    try {
+      const data = JSON.parse(match[1]) as { version?: unknown; kind?: unknown; sourceMessageId?: unknown }
+      if (data?.version === 1 && data.kind === 'gallery' && typeof data.sourceMessageId === 'string' &&
+        /^image-turn:[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(data.sourceMessageId)) return true
+    } catch { /* Ignore malformed layout comments. */ }
+  }
+  return false
+}
+
 export class FocusChat {
   private readonly entries = new Map<string, Entry>()
   private revision = 0
@@ -328,7 +340,13 @@ export class FocusChat {
     let changed = false
     for (const turn of entry.turns) {
       for (const segment of turn.segments) {
-        if (segment.sourceMessageId !== messageId || !segment.settled || !segment.answer || segment.reviewReport || isProjectRuleReceipt(turn, segment)) continue
+        if (segment.sourceMessageId !== messageId || !segment.settled || segment.reviewReport || isProjectRuleReceipt(turn, segment)) continue
+        const fillEmptyImage = !segment.answer && turn.status === 'answered' &&
+          !turn.executionIds.includes(messageId) &&
+          !turn.toolCalls?.some(call => call.sourceMessageId === messageId) &&
+          !turn.parseFailures?.some(failure => failure.messageId === messageId) &&
+          isGeneratedImageAnswer(answer)
+        if (!segment.answer && !fillEmptyImage) continue
         const parts = focusReplyParts(text, platformId, segment.parts)
         if (segment.answer === answer && !segment.fallback && JSON.stringify(segment.parts) === JSON.stringify(parts)) continue
         segment.answer = answer

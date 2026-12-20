@@ -48,7 +48,7 @@ function fixture() {
     exports, __dirname: src, console, setTimeout, clearTimeout,
     require(name) { assert.ok(name in modules); return modules[name] }
   })
-  const appearance = { palette: 'forge', largeText: false, reduceTransparency: true }
+  const appearance = { palette: 'forge', largeText: false, transparency: 0 }
   const dialogs = new exports.AppDialogs(() => appearance)
   const owner = new FakeWindow()
   const ask = signal => dialogs.show(owner, { message: '标题', detail: '说明', buttons: ['取消', '继续'] }, signal)

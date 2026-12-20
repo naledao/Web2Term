@@ -47,6 +47,8 @@ import type { FocusCitationTarget, FocusCitationResult, FocusCitationOpenRequest
 import { openNativeFocusFileLink } from './focus-file-link'
 import type { FocusFileLinkTarget } from '../shared/focus-file-links'
 import { captureNativeFocusFile } from './focus-file-preview'
+import { downloadNativeFocusImage } from './focus-image-download'
+import type { FocusImageDownloadResult, FocusImageTarget } from '../shared/focus-image-download'
 import type { CapturedFocusFileResult, FocusFileCaptureDiagnostic } from './focus-file-preview'
 import { dispatchFocusModelClick } from './focus-model-click'
 import { readGeminiUsage } from './gemini-usage'
@@ -57,7 +59,7 @@ import { parseReadFilesRequest } from '../shared/file-requests'
 import type { FileSendOutcome } from '../shared/file-requests'
 import type { PreparedFileResult, PreparedAttachment } from './file-access'
 import { CHATGPT_DOT_HOME, CHATGPT_DOT_SURFACE, FALLBACK_ENVIRONMENT, buildTerminalPromptParts, fileReadingPlatform, isChatgptDotUrl, isConversationId,
-  REPLY_PROTOCOL_VERSION, REPLY_PROTOCOL_SECTION, replyProtocolReminderFor, withReplyProtocol } from '../shared/types'
+  REPLY_PROTOCOL_VERSION, REPLY_PROTOCOL_SECTION, TERMINAL_PROMPT_ROLE_SECTION, replyProtocolReminderFor, withReplyProtocol } from '../shared/types'
 import { CHATGPT_DOT_PAGE } from '../shared/platforms'
 import type { ChatPlatform } from '../shared/platforms'
 import type {
@@ -483,7 +485,7 @@ export interface EmbedHandlers {
   onReviewReply?(messageId: string, text: string, token: string, pageCurrent: () => boolean, command?: ParsedCommand): void
   onDotReplySettled?(messageId: string): void
   /** Re-read Markdown for an already stored assistant turn in restored history. */
-  onAssistantHistoryMarkdown(messageId: string, text: string, replyStatusTitle?: string): void
+  onAssistantHistoryMarkdown(messageId: string, text: string, replyStatusTitle?: string, imageReply?: boolean): void
   /** The model's reply contained a command. */
   onCommand(command: ParsedAction): void
   /** Raw desktop envelope recognition, kept separate from all executable command types. */
@@ -1714,6 +1716,7 @@ export class ChatGptEmbed {
       // Which site's DOM to work against. The injected script is source text, so the
       // platform cannot be imported there — this is the only route it has.
       dotSurfacePattern: this.platform.id === 'chatgpt' ? CHATGPT_DOT_SURFACE : null,
+      chatgptHomePromptStart: this.platform.id === 'chatgpt' && !dot ? TERMINAL_PROMPT_ROLE_SECTION : '',
       page: focusInterceptorPage(this.platform.id, page)
     })
 
@@ -2218,6 +2221,18 @@ export class ChatGptEmbed {
     finally { this.focusThinkingExpanding = false }
   }
   private focusCitationOutbound: { token: string; receive(url: string): void } | null = null
+  async downloadFocusImage(target: FocusImageTarget, isCurrent: () => boolean): Promise<FocusImageDownloadResult> {
+    const contents = this.focusPage()
+    if (!contents || this.platform.id !== 'chatgpt' || this.isDotPage()) return { outcome: 'unavailable' }
+    if (this.focusEditToken) return { outcome: 'busy' }
+    const token = randomUUID(), epoch = this.computerPageEpoch
+    this.focusEditToken = token
+    this.setIdleBackgroundThrottling(false)
+    try {
+      return await downloadNativeFocusImage(contents, target,
+        () => isCurrent() && this.focusEditToken === token && this.computerPageEpoch === epoch && this.focusPage() === contents)
+    } finally { if (this.focusEditToken === token) this.focusEditToken = null }
+  }
   async previewFocusFile(target: FocusFileLinkTarget, isCurrent: () => boolean,
     diagnose?: (details: FocusFileCaptureDiagnostic) => void): Promise<CapturedFocusFileResult> {
     const contents = this.focusPage()
@@ -3489,6 +3504,15 @@ export class ChatGptEmbed {
       }
       case 'assistant-history-markdown': {
         const title = payload.replyStatusTitle
+        if (payload.imageReply === true) {
+          const location = this.allowedPagePath(this.liveContents())
+          if (this.platform.id !== 'chatgpt' || this.interceptorOnDot || !location || !this.conversationIdAtPath(location.pathname) ||
+            payload.pagePath !== location.pathname || payload.computerPageEpoch !== this.computerPageEpoch ||
+            typeof payload.messageId !== 'string' || !/^image-turn:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(payload.messageId) ||
+            typeof payload.text !== 'string' || !payload.text.trim() || payload.text.length > 250000) break
+          this.handlers.onAssistantHistoryMarkdown(payload.messageId, payload.text, undefined, true)
+          break
+        }
         if (title !== undefined) {
           const location = this.allowedPagePath(this.liveContents())
           if (this.platform.id !== 'claude' || !location || payload.computerPageEpoch !== this.computerPageEpoch ||

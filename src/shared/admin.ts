@@ -123,3 +123,68 @@ export interface AdminStats {
 export interface AdminMachine { machineId: string; firstReadAt: number; lastReadAt: number; readCount: number; feedbackCount: number }
 export interface AdminMachinesQuery { q?: string; limit?: number; offset?: number }
 export interface AdminMachinesPage { items: AdminMachine[]; total: number; limit: number; offset: number }
+
+/* ---------------- Online machine statistics ---------------- */
+
+export type OnlineMachineSnapshotSource = 'auto' | 'manual'
+export type OnlineMachineSourceFilter = 'all' | OnlineMachineSnapshotSource
+export type OnlineMachineOS = 'windows' | 'macos' | 'unknown'
+export interface OnlineMachineOSCounts {
+  windows: number
+  macos: number
+  unknown: number
+}
+export const ONLINE_MACHINE_SNAPSHOT_MAX_LIMIT = 5000
+export const ONLINE_MACHINE_SNAPSHOT_DEFAULT_LIMIT = 2000
+export const ONLINE_MACHINE_MAX_TIMESTAMP_MS = 8_640_000_000_000_000
+export const ONLINE_MACHINE_DEVICE_QUERY_MAX_CHARS = 36
+export const ONLINE_MACHINE_DEVICE_QUERY_PATTERN = /^[0-9a-fA-F-]*$/
+
+export interface AdminOnlineMachineSnapshot {
+  id: string
+  sampledAt: number
+  onlineCount: number
+  /** Present when fetched with `includeDeviceIds: true`, from detail endpoint, or on snapshot creation. */
+  deviceIds?: string[]
+  /** Present when returned by a backend supporting OS reporting alongside `deviceIds`. */
+  deviceOs?: Record<string, OnlineMachineOS>
+  /** Present when returned by a backend supporting OS reporting. */
+  osCounts?: OnlineMachineOSCounts
+  source: OnlineMachineSnapshotSource
+  createdAt: number
+}
+export interface AdminOnlineMachineSummary {
+  count: number
+  peak: number
+  peakAt: number | null
+  min: number
+  avg: number
+}
+export interface AdminOnlineMachinesQuery {
+  from?: number | null
+  to?: number | null
+  source?: OnlineMachineSourceFilter
+  q?: string
+  includeDeviceIds?: boolean
+  limit?: number
+  offset?: number
+}
+export interface AdminOnlineMachinesPage {
+  currentOnline: number
+  currentDeviceIds: string[]
+  currentDeviceOs?: Record<string, OnlineMachineOS>
+  currentOsCounts?: OnlineMachineOSCounts
+  intervalMinutes: number
+  nextSampleAt: number
+  serverNow: number
+  summary: AdminOnlineMachineSummary
+  items: AdminOnlineMachineSnapshot[]
+  total: number
+  limit: number
+  offset: number
+}
+export interface AdminOnlineUniqueDevicesResult {
+  to: number
+  uniqueDeviceCount: number
+  osCounts?: OnlineMachineOSCounts
+}

@@ -1162,6 +1162,25 @@ test('a re-rendered history answer replaces only the saved prose of that same an
   assert.equal(turns.length, 2)
 })
 
+test('a completion-only empty answer can be backfilled with a generated image gallery, while protocol segments stay empty', () => {
+  const { chat, store } = fixture()
+  const imageLayout = '<!--focus-layout {"version":1,"sourceMessageId":"image-turn:6b279c95-7358-83e8-aa04-7d1370e9d8b2","label":"生成的图片","width":960,"kind":"gallery","root":{"tag":"figure","children":[{"tag":"img","attrs":{"src":"data:image/webp;base64,YQ==","alt":"雪山湖泊"}}]}} -->\n> 图片已生成，可在原始网页查看。'
+  chat.begin('chatgpt', 'chat-1', '生成一张风景图')
+  chat.settled('chatgpt', 'msg-image-done', '【任务完成】')
+  chat.begin('chatgpt', 'chat-1', '普通完成')
+  chat.settled('chatgpt', 'msg-plain-done', '【任务完成】')
+  chat.begin('chatgpt', 'chat-1', '执行命令')
+  chat.command('chatgpt', 'msg-command', true)
+  const restarted = new FocusChat('workspace-1', store)
+  restarted.refreshAnswer('chatgpt', 'chat-1', 'msg-image-done', '【任务完成】\n\n' + imageLayout)
+  restarted.refreshAnswer('chatgpt', 'chat-1', 'msg-plain-done', '不应写入普通文本')
+  restarted.refreshAnswer('chatgpt', 'chat-1', 'msg-command', imageLayout)
+  const turns = new FocusChat('workspace-1', store).turns('chatgpt', 'chat-1')
+  assert.equal(turns[0].segments[0].answer, imageLayout)
+  assert.equal(turns[1].segments[0].answer, '')
+  assert.equal(turns[2].segments[0].answer, '')
+})
+
 test('a Claude search card is removed from saved prose even when the rendered text key changed', () => {
   const { chat, store } = fixture()
   const title = 'Searched the web, read 3 pages'

@@ -14,11 +14,11 @@ import type { ToolboxInvocation, ToolboxMethod } from '../shared/toolbox'
 import type { AppApi } from '../shared/types'
 import type { BackgroundTasksState, BackgroundTaskStopResult } from '../shared/background-tasks'
 import { join, posix } from 'node:path'
-import { appendFileSync, mkdirSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerMonitor, safeStorage, screen, shell, Tray, webContents } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerMonitor, protocol, safeStorage, screen, shell, Tray, webContents } from 'electron'
 import { APP_NAME, configureAppIdentity, installedWorkspacePath, portableWorkspace, workspacePath } from './app-identity'
 import { acquireWorkspaceLock, INSTALLED_WORKSPACE_LOCK, markPortableWorkspaceInitialized } from './portable-workspace'
 import { confirmPortableUpdateStartup, requestPortableRestart } from './portable-update'
@@ -50,7 +50,7 @@ import { getGithubRepositoryPage } from './github-repositories'
 import { cloneGithubRepository } from './github-clone'
 import { validGithubCloneRequest } from '../shared/github'
 import type { GithubCloneRequest, GithubCloneResult } from '../shared/github'
-import { registerPdfAssetHandler, registerPdfAssetScheme } from './pdf-assets'
+import { registerPdfAssetHandler, registerLocalAssetSchemes } from './pdf-assets'
 import { sshWorkingDirectory } from '../shared/ssh-directory'
 import { nodeFallback } from './environment'
 import { DEFAULT_BACKEND_URL } from '../shared/backend-url'
@@ -135,7 +135,9 @@ import { applyChatPartitionProxy, clearPlatformAccountPartition, listPlatformAcc
 import { ACCOUNT_PLATFORMS, DEFAULT_PLATFORM_ACCOUNT_ID, isPlatformAccountId, supportsPlatformAccounts } from '../shared/platform-accounts'
 import type { AccountPlatformId } from '../shared/platform-accounts'
 import { ConversationStore } from './db'
-import { DEFAULT_APPEARANCE, defaultPalette, isAppearance, paletteTheme, readAppearance, resolvedPalette, type Appearance, type WindowAppearance } from '../shared/appearance'
+import { DEFAULT_APPEARANCE, MAX_THEME_BACKGROUND_HISTORY, PALETTES, THEME_BACKGROUND_SCHEME, defaultPalette, isAppearance, isPalette, isThemeBackground, isThemeBackgroundFileName, paletteTheme, readAppearance, readThemeBackground, resolvedPalette, themeBackgroundSettingKey, type Appearance, type Palette, type ThemeBackgroundHistoryItem, type WindowAppearance } from '../shared/appearance'
+import { migrateThemeBackgroundData, serveThemeBackground, writeThemeBackgroundFile } from './theme-background-files'
+import type { FocusThemeBackgroundResult } from '../shared/types'
 import { readStartupTheme } from './startup-theme'
 import { AppDialogs } from './app-dialog'
 import { workspaceDirectory, workspaceProjectDraft, workspaceSessionOptions } from './workspace-projects'
@@ -196,9 +198,11 @@ if (unresolvableHosts.length > 0) {
 const rendererDevServerUrl = process.env['ELECTRON_RENDERER_URL']
 const appDialogs = new AppDialogs(windowAppearance, rendererDevServerUrl)
 const isDev = !app.isPackaged
-registerPdfAssetScheme()
+registerLocalAssetSchemes()
+const themeBackgroundDirectory = join(workspacePath(), 'theme-backgrounds')
 const SETTING_EXECUTION_MODE = 'executionMode'
 const SETTING_THEME = 'theme'
+const SETTING_THEME_BACKGROUND_HISTORY_MIGRATED = 'appearance.backgroundHistoryMigrated'
 /**
  * The pre-per-platform embed proxy key.
  *
@@ -968,8 +972,32 @@ function resolveTheme(appearance: Appearance): AppTheme {
 
 // Only send resolved window preferences, not the full settings, to the administration renderer.
 function windowAppearance(): WindowAppearance {
-  const { palette, largeText, reduceTransparency } = settings.appearance
-  return { palette: resolvedPalette(palette, settings.theme), largeText, reduceTransparency }
+  const { palette, largeText, transparency } = settings.appearance
+  return { palette: resolvedPalette(palette, settings.theme), largeText, transparency }
+}
+
+function appSettingsSnapshot(): AppSettings {
+  const palette = resolvedPalette(settings.appearance.palette, settings.theme)
+  return { ...settings, themeBackground: store ? readThemeBackground(store, palette) : undefined }
+}
+
+function readThemeBackgroundHistory(targetStore: ConversationStore, palette: Palette): ThemeBackgroundHistoryItem[] {
+  return targetStore.listThemeBackgroundHistory(palette, MAX_THEME_BACKGROUND_HISTORY)
+    .filter((item): item is ThemeBackgroundHistoryItem => item.palette === palette && isThemeBackgroundFileName(item.fileName))
+}
+
+function migrateThemeBackgroundHistory(targetStore: ConversationStore): void {
+  targetStore.migrateThemeBackgroundFiles(PALETTES.map(themeBackgroundSettingKey),
+    dataUrl => migrateThemeBackgroundData(themeBackgroundDirectory, dataUrl))
+  if (targetStore.getSetting(SETTING_THEME_BACKGROUND_HISTORY_MIGRATED) === '1') return
+  const now = Date.now()
+  for (const palette of PALETTES) {
+    const current = readThemeBackground(targetStore, palette)
+    if (current?.fileName) {
+      targetStore.recordThemeBackgroundHistory(palette, current.fileName, now, MAX_THEME_BACKGROUND_HISTORY)
+    }
+  }
+  targetStore.setSetting(SETTING_THEME_BACKGROUND_HISTORY_MIGRATED, '1')
 }
 
 function syncAuxiliaryAppearance(): void {
@@ -1776,8 +1804,8 @@ function openAdminWindow(): void {
   })
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', (event, url) => { if (url !== window.webContents.getURL()) event.preventDefault() })
-  const { palette, largeText, reduceTransparency } = windowAppearance()
-  const query = { theme, palette, largeText: String(largeText), reduceTransparency: String(reduceTransparency) }
+  const { palette, largeText, transparency } = windowAppearance()
+  const query = { theme, palette, largeText: String(largeText), transparency: String(transparency) }
   window.webContents.on('did-finish-load', syncAuxiliaryAppearance)
   if (rendererDevServerUrl) void window.loadURL(`${rendererDevServerUrl.replace(/\/$/u, '')}/admin.html?${new URLSearchParams(query)}`)
   else void window.loadFile(join(__dirname, '../renderer/admin.html'), { query })
@@ -2396,6 +2424,17 @@ function registerIpcHandlers(): void {
     focusRuntime(event, request)?.readFocusReviewSource(request) ?? null)
   ipcMain.handle(IpcChannels.focusChatFilePreview, (event, request) =>
     focusRuntime(event, request)?.previewFocusFile(request) ?? { outcome: 'unavailable' })
+  ipcMain.handle(IpcChannels.focusChatImageDownload, async (event, sessionId: unknown, target: unknown, palette: unknown): Promise<FocusThemeBackgroundResult> => {
+    if (typeof sessionId !== 'string' || sessionId.length > 128 || !isPalette(palette)) return { outcome: 'invalid' }
+    const runtime = questionRuntime(event, sessionId), targetStore = store
+    if (!runtime || !targetStore) return { outcome: 'cancelled' }
+    const downloaded = await runtime.downloadFocusImage(target)
+    if (downloaded.outcome !== 'ok') return downloaded
+    if (questionRuntime(event, sessionId) !== runtime || store !== targetStore) return { outcome: 'cancelled' }
+    const fileName = writeThemeBackgroundFile(themeBackgroundDirectory, downloaded.bytes)
+    targetStore.setThemeBackground(themeBackgroundSettingKey(palette), palette, fileName, Date.now(), MAX_THEME_BACKGROUND_HISTORY)
+    return { outcome: 'ok', settings: appSettingsSnapshot() }
+  })
   ipcMain.handle(IpcChannels.focusChatFileSave, (event, request) =>
     focusRuntime(event, request)?.saveFocusFilePreview(request) ?? 'unavailable')
   ipcMain.handle(IpcChannels.focusChatFileRelease, (event, request) =>
@@ -3054,7 +3093,27 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IpcChannels.qqMailVerify, (event, draft: QqMailSettingsDraft) => requireQqMailClient(event).verify(draft))
   ipcMain.handle(IpcChannels.qqMailRecipientSave, (event, recipientEmail: unknown) => updateQqMail(event, service => service.saveRecipient(recipientEmail)))
   ipcMain.handle(IpcChannels.qqMailRecipientClear, event => updateQqMail(event, service => service.clearRecipient()))
-  ipcMain.handle(IpcChannels.settingsGet, (event): AppSettings => isManagerEvent(event) ? { ...settings } : { ...DEFAULT_COMPUTER_USE_PREFERENCES, appearance: DEFAULT_APPEARANCE, theme: 'light', backendUrl: '', forceDefaultBackendUrl: true, softwareProxy: '', embedProxy: {}, sshProxy: '', updateProxy: '', userAvatarDataUrl: '', userAvatarSourceDataUrl: '', userAvatarPositionX: 50, userAvatarPositionY: 50, userAvatarScale: 1, defaultPlatformId: DEFAULT_PLATFORM_ID, defaultChatView: DEFAULT_CHAT_VIEW, loadAllSessionPagesOnStartup: false })
+  ipcMain.handle(IpcChannels.settingsGet, (event): AppSettings => isManagerEvent(event) ? appSettingsSnapshot() : { ...DEFAULT_COMPUTER_USE_PREFERENCES, appearance: DEFAULT_APPEARANCE, theme: 'light', backendUrl: '', forceDefaultBackendUrl: true, softwareProxy: '', embedProxy: {}, sshProxy: '', updateProxy: '', userAvatarDataUrl: '', userAvatarSourceDataUrl: '', userAvatarPositionX: 50, userAvatarPositionY: 50, userAvatarScale: 1, defaultPlatformId: DEFAULT_PLATFORM_ID, defaultChatView: DEFAULT_CHAT_VIEW, loadAllSessionPagesOnStartup: false })
+  ipcMain.handle(IpcChannels.themeBackgroundMenu, (event, palette: unknown, anchor?: { x: number; y: number }): boolean | Promise<boolean> => {
+    if (!isManagerEvent(event) || !managerWindow || palette !== windowAppearance().palette ||
+      !anchor || !Number.isFinite(anchor.x) || !Number.isFinite(anchor.y)) return false
+    const window = managerWindow
+    return new Promise(resolve => {
+      const menu = Menu.buildFromTemplate([{ label: '设为当前主题背景', click: () => resolve(true) }])
+      menu.popup({ window, x: Math.round(anchor.x), y: Math.round(anchor.y), callback: () => resolve(false) })
+    })
+  })
+  ipcMain.handle(IpcChannels.themeBackgroundHistoryList, (event, palette: unknown): ThemeBackgroundHistoryItem[] => {
+    if (!isManagerEvent(event) || event.senderFrame !== event.sender.mainFrame || !store || !isPalette(palette)) return []
+    return readThemeBackgroundHistory(store, palette)
+  })
+  ipcMain.handle(IpcChannels.themeBackgroundHistoryRemove, (event, palette: unknown, id: unknown): ThemeBackgroundHistoryItem[] => {
+    if (!isManagerEvent(event) || event.senderFrame !== event.sender.mainFrame || !store || !isPalette(palette)) return []
+    if (typeof id === 'string' && id.trim().length > 0 && id.length <= 128) {
+      store.removeThemeBackgroundHistory(palette, id)
+    }
+    return readThemeBackgroundHistory(store, palette)
+  })
   const deniedReleaseNotes = { ok: false as const, source: '', message: '更新说明仅供主窗口访问。' }
   ipcMain.handle(IpcChannels.releaseNotesList, (event, request) => isManagerEvent(event) ? releaseNotes.list(request) : deniedReleaseNotes)
   ipcMain.handle(IpcChannels.releaseNotesDetail, (event, request) => isManagerEvent(event) ? releaseNotes.detail(request) : deniedReleaseNotes)
@@ -3098,12 +3157,25 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IpcChannels.adminUserRevoke, (event, publicId) => isAdminEvent(event) ? admin.revokeUserSessions(publicId) : deniedAdmin)
   ipcMain.handle(IpcChannels.adminStats, (event) => isAdminEvent(event) ? admin.getStats() : deniedAdmin)
   ipcMain.handle(IpcChannels.adminMachinesList, (event, query) => isAdminEvent(event) ? admin.listMachines(query) : deniedAdmin)
+  ipcMain.handle(IpcChannels.adminOnlineMachinesList, (event, query) => isAdminEvent(event) ? admin.listOnlineMachines(query) : deniedAdmin)
+  ipcMain.handle(IpcChannels.adminOnlineMachinesUniqueDevices, (event, to) => isAdminEvent(event) ? admin.countOnlineUniqueDevices(to) : deniedAdmin)
+  ipcMain.handle(IpcChannels.adminOnlineMachineGet, (event, id) => isAdminEvent(event) ? admin.getOnlineMachineSnapshot(id) : deniedAdmin)
+  ipcMain.handle(IpcChannels.adminOnlineMachineSnapshot, (event) => isAdminEvent(event) ? admin.createOnlineMachineSnapshot() : deniedAdmin)
+  ipcMain.handle(IpcChannels.adminOnlineMachineDelete, (event, id) => isAdminEvent(event) ? admin.deleteOnlineMachineSnapshot(id) : deniedAdmin)
   ipcMain.handle(IpcChannels.adminDeepSeekModelGet, (event) => isAdminEvent(event) ? admin.getDeepSeekModel() : deniedAdmin)
   ipcMain.handle(IpcChannels.adminDeepSeekModelUpdate, (event, input) => isAdminEvent(event) ? admin.updateDeepSeekModel(input) : deniedAdmin)
   ipcMain.handle(IpcChannels.settingsUpdate, async (event, patch: AppSettingsPatch): Promise<AppSettings> => {
     if (!isManagerEvent(event) || event.senderFrame !== event.sender.mainFrame || !store) return { ...settings }
     // Validate before applying any setting so an invalid URL cannot partly save a patch.
     if (patch?.appearance !== undefined && !isAppearance(patch.appearance)) throw new Error('无效的外观设置。')
+    if (patch?.themeBackground !== undefined && !isThemeBackground(patch.themeBackground)) throw new Error('无效的主题背景图片。')
+    let background = patch?.themeBackground
+    if (patch?.themeBackgroundImport !== undefined) {
+      const input = patch.themeBackgroundImport
+      if (background || !isPalette(input?.palette) || !(input.bytes instanceof Uint8Array)) throw new Error('无效的主题背景图片。')
+      background = { palette: input.palette, fileName: writeThemeBackgroundFile(themeBackgroundDirectory, input.bytes) }
+    }
+    if (background?.fileName && !existsSync(join(themeBackgroundDirectory, background.fileName))) throw new Error('主题背景文件已丢失。')
     const computerUsePatch = parseComputerUsePreferencesPatch(patch)
     const backendPatch = { backendUrl: patch?.backendUrl, forceDefaultBackendUrl: patch?.forceDefaultBackendUrl }
     const backendPlan = resolveBackendSettingsPatch(store, backendPatch)
@@ -3132,14 +3204,15 @@ function registerIpcHandlers(): void {
     const nextAppearance = patch?.appearance ?? (patch?.theme === 'light' || patch?.theme === 'dark'
       ? { ...settings.appearance, palette: defaultPalette(patch.theme) } : undefined)
     if (nextAppearance) {
-      const { palette, reduceTransparency, largeText } = nextAppearance
-      const appearance = { palette, reduceTransparency, largeText }
+      const { palette, transparency, largeText } = nextAppearance
+      const appearance = { palette, transparency, largeText }
       const previousTheme = settings.theme
       const previousSource = nativeTheme.themeSource
       const theme = resolveTheme(appearance)
       try {
         store.setSettings({ [SETTING_THEME]: theme, 'appearance.palette': palette,
-          'appearance.reduceTransparency': reduceTransparency ? '1' : '0', 'appearance.largeText': largeText ? '1' : '0' })
+          'appearance.transparency': String(transparency), 'appearance.reduceTransparency': transparency === 0 ? '1' : '0',
+          'appearance.largeText': largeText ? '1' : '0' })
       } catch (error) {
         nativeTheme.themeSource = previousSource
         throw error
@@ -3148,6 +3221,14 @@ function registerIpcHandlers(): void {
       if (theme !== previousTheme) applyAppTheme(theme)
       else if (palette !== 'system' && nativeTheme.themeSource !== theme) nativeTheme.themeSource = theme
       syncAuxiliaryAppearance()
+    }
+    if (background) {
+      const { palette, fileName } = background
+      if (fileName) {
+        store.setThemeBackground(themeBackgroundSettingKey(palette), palette, fileName, Date.now(), MAX_THEME_BACKGROUND_HISTORY)
+      } else {
+        store.setSetting(themeBackgroundSettingKey(palette), '')
+      }
     }
     if (Object.keys(pageProxyChanges).length) {
       const next = { ...settings.embedProxy, ...pageProxyChanges }
@@ -3214,7 +3295,7 @@ function registerIpcHandlers(): void {
       settings = { ...settings, ...computerUsePatch }
       for (const runtime of runtimes.values()) runtime.refreshComputerUseCapabilities()
     }
-    return { ...settings }
+    return appSettingsSnapshot()
   })
 
   // Account data and requests are available only to the desktop's main frame.
@@ -3376,6 +3457,7 @@ function registerIpcHandlers(): void {
 async function initializeApplication(): Promise<void> {
     for (const platform of CHAT_PLATFORMS) blockPlatformWebNotifications(platform)
     registerPdfAssetHandler()
+    protocol.handle(THEME_BACKGROUND_SCHEME, request => serveThemeBackground(themeBackgroundDirectory, request))
     if (!portableWorkspace()) await registerDesktopNotifications(await registerNotificationSound())
     if (quitting) return
 
@@ -3399,6 +3481,8 @@ async function initializeApplication(): Promise<void> {
 
     const portable = portableWorkspace()
     const conversationStore = new ConversationStore(join(workspacePath(), 'conversations.db'), portable)
+    try { migrateThemeBackgroundHistory(conversationStore) }
+    catch (error) { console.error('[theme-backgrounds] Migration failed, existing records were kept.', error) }
     store = conversationStore
     if (portable) markPortableWorkspaceInitialized(portable)
     for (const { platformId, accountId } of conversationStore.deletedPlatformAccounts()) {

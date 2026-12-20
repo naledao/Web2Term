@@ -36,6 +36,8 @@
   color: var(--preferences-text);
   font: 14px/1.5 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', system-ui, sans-serif;
 }
+.preferences-dialog:has(> .workspace__background-notice) { grid-template-rows: auto auto minmax(0, 1fr); }
+.preferences-dialog > .workspace__background-notice { justify-self: center; margin: 12px 0 0; }
 
 .preferences-icon {
   display: block;
@@ -156,6 +158,19 @@
 .preferences-row__label { display: grid; gap: 3px; min-width: 0; }
 .preferences-row__label > :is(strong, label) { font-size: 15px; font-weight: 650; line-height: 1.45; }
 .preferences-row__controls, .preferences-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.preferences-transparency { display: flex; align-items: center; gap: 8px; width: min(236px, 65vw); }
+.preferences-transparency__control { display: flex; align-items: center; flex: 1; min-width: 0; min-height: 28px; padding-inline: 7px; cursor: pointer; }
+.preferences-transparency__track { position: relative; width: 100%; height: 5px; border-radius: 999px; background: var(--preferences-control); }
+.preferences-transparency__fill { border-radius: inherit; background: var(--preferences-accent); }
+.preferences-transparency__thumb { width: 14px; height: 14px; border-radius: 50%; background: var(--preferences-accent); }
+.preferences-transparency__thumb:has(input:focus-visible) { outline: 2px solid var(--preferences-accent); outline-offset: 3px; }
+.preferences-transparency__value { min-width: 4ch; text-align: end; font-variant-numeric: tabular-nums; }
+.preferences-transparency[data-disabled] { opacity: .55; }
+.preferences-transparency[data-disabled] .preferences-transparency__control { cursor: default; }
+.preferences-system-transparency { display: none; }
+@media (prefers-reduced-transparency: reduce) {
+  .preferences-system-transparency { display: block; }
+}
 
 .preferences-dialog :where(button:not(.account-login__link), select, input:not([type='radio'], [type='range'], [type='file'], [type='checkbox']), textarea) {
   box-sizing: border-box;

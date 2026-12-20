@@ -22,5 +22,7 @@
 .focus-layout__canvas tbody tr:last-child td{border-bottom:0}
 .focus-layout__canvas code{padding:2px 5px;border-radius:5px;background:var(--fc-soft);font:0.9em/1.6 Consolas,'Cascadia Code',monospace;white-space:normal}
 .focus-layout--gallery{container:focus-gallery / inline-size}
+.focus-layout--generated-images{max-inline-size:480px}
+.focus-layout--generated-images .focus-layout__image{border-radius:16px}
 @container focus-gallery (max-width:560px){.focus-layout--gallery .focus-layout__canvas>:first-child{grid-template-columns:minmax(0,1fr)!important;flex-direction:column!important}.focus-layout--gallery .focus-layout__canvas>:first-child>*{width:100%!important;max-width:100%!important;flex-basis:auto!important}}
 .focus-layout__hint{margin:6px 0 0;color:var(--fl-muted);font-size:12px;line-height:1.6}

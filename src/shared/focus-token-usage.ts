@@ -61,8 +61,12 @@ export function estimateAttachmentTokens(file: { mimeType: string; sizeBytes: nu
 }
 
 /** Native presentation trees include binary/layout data and a readable text fallback. */
+export function focusTextWithoutPresentation(text: string): string {
+  return text.replace(/<!--focus-(?:chart|ui|layout) \{[^\n]*\} -->\n?/g, '')
+}
+
 export function estimateFocusText(text: string): FocusTextUsage {
-  const readable = text.replace(/<!--focus-(?:chart|ui|layout) \{[^\n]*\} -->\n?/g, '')
+  const readable = focusTextWithoutPresentation(text)
     .replace(/data:image\/[a-z0-9+.-]+(?:;[a-z0-9=+.-]+)*,[^\s)"'<>]+/gi, '').trim()
   return estimateContextText(readable)
 }
