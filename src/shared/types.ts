@@ -171,6 +171,7 @@ export const IpcChannels = {
   themeBackgroundMenu: 'settings:theme-background-menu',
   themeBackgroundHistoryList: 'settings:theme-background-history-list',
   themeBackgroundHistoryRemove: 'settings:theme-background-history-remove',
+  themeBackgroundFolderOpen: 'settings:theme-background-folder-open',
   qqMailGet: 'qq-mail:get',
   qqMailSave: 'qq-mail:save',
   qqMailClear: 'qq-mail:clear',
@@ -2860,6 +2861,7 @@ export interface AppApi {
   showThemeBackgroundMenu(palette: import('./mac-appearance').MacPalette, anchor: { x: number; y: number }): Promise<boolean>
   listThemeBackgroundHistory(palette: import('./mac-appearance').MacPalette): Promise<import('./mac-appearance').ThemeBackgroundHistoryItem[]>
   removeThemeBackgroundHistory(palette: import('./mac-appearance').MacPalette, id: string): Promise<import('./mac-appearance').ThemeBackgroundHistoryItem[]>
+  openThemeBackgroundFolder(): Promise<void>
   updateSettings(patch: AppSettingsPatch): Promise<AppSettings>
   getQqMailSettings(): Promise<QqMailSettings>
   saveQqMailSettings(draft: QqMailSettingsDraft): Promise<QqMailResult>

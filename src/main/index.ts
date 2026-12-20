@@ -2909,6 +2909,14 @@ function registerIpcHandlers(): void {
     if (typeof id === 'string' && id.length <= 128) store.removeThemeBackgroundHistory(palette, id)
     return readThemeBackgroundHistory(store, palette)
   })
+  ipcMain.handle(IpcChannels.themeBackgroundFolderOpen, async (event): Promise<void> => {
+    if (!isManagerEvent(event) || event.senderFrame !== event.sender.mainFrame) {
+      throw new Error('主题背景目录仅供主窗口访问。')
+    }
+    mkdirSync(themeBackgroundDirectory, { recursive: true })
+    const failure = await shell.openPath(themeBackgroundDirectory)
+    if (failure) throw new Error(failure)
+  })
   const deniedReleaseNotes = { ok: false as const, source: '', message: '更新说明仅供主窗口访问。' }
   ipcMain.handle(IpcChannels.releaseNotesList, (event, request) => isManagerEvent(event) ? releaseNotes.list(request) : deniedReleaseNotes)
   ipcMain.handle(IpcChannels.releaseNotesDetail, (event, request) => isManagerEvent(event) ? releaseNotes.detail(request) : deniedReleaseNotes)

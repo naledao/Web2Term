@@ -1463,12 +1463,12 @@ export class SessionRuntime {
       },
       onReviewReply: (messageId, text, token, pageCurrent, command) => {
         const embed = entry.embed
-        if (!embed || !isActive() || !this.active) return
+        if (!embed || !isActive()) return
         const owner = this.reviewOwner(platform.id, entry.conversationId)
         const turn = this.conversationReview.turn(owner, token)
         if (!turn || !owner.conversationId) return
         const resultOptions = { reviewToken: token, dotToolMessageId: messageId }
-        const current = (): boolean => this.active && isActive() && entry.embed === embed && pageCurrent() &&
+        const current = (): boolean => isActive() && entry.embed === embed && pageCurrent() &&
           entry.conversationId === owner.conversationId && this.conversationReview.turn(owner, token) === turn
         void this.conversationReview.reply(turn, messageId, text, {
           current, cwd: () => this.reviewDirectory(),
@@ -1798,7 +1798,6 @@ export class SessionRuntime {
   }
 
   setActive(active: boolean): void {
-    if (!active) this.conversationReview?.stop()
     if (!active) this.compaction?.hide()
     if (!active) this.remoteRipgrepSend?.controller.abort()
     if (!active) { this.focusFileRequest = null; this.focusFileCache = null }

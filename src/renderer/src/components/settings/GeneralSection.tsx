@@ -19,6 +19,7 @@ export default function GeneralSection({ settings, save, report, transparencyPre
   const [avatar, setAvatar] = useState<AvatarDraft | null>(null)
   const [readingAvatar, setReadingAvatar] = useState(false)
   const [readingBackground, setReadingBackground] = useState(false)
+  const [openingBackgroundFolder, setOpeningBackgroundFolder] = useState(false)
   const [backgroundHistory, setBackgroundHistory] = useState<ThemeBackgroundHistoryItem[]>([])
   const [pending, setPending] = useState<ImmediateField | 'avatar' | null>(null)
   const [editing, setEditing] = useState<AppSettingsPatch>({})
@@ -27,7 +28,7 @@ export default function GeneralSection({ settings, save, report, transparencyPre
   const editor = useRef<AvatarEditorRef>(null)
   const fileInput = useRef<HTMLInputElement>(null)
   const backgroundInput = useRef<HTMLInputElement>(null)
-  const disabled = pending !== null || readingAvatar || readingBackground
+  const disabled = pending !== null || readingAvatar || readingBackground || openingBackgroundFolder
   const view = { ...settings, ...editing }
   const appearance = view.macAppearance
   const palette = appearance && resolvedPalette(appearance.palette, view.theme)
@@ -82,6 +83,19 @@ export default function GeneralSection({ settings, save, report, transparencyPre
     } finally { setReadingBackground(false) }
   }
 
+  const openBackgroundFolder = async (): Promise<void> => {
+    if (disabled) return
+    setOpeningBackgroundFolder(true)
+    setFailure(null)
+    try {
+      await window.api.openThemeBackgroundFolder()
+    } catch (error) {
+      setFailure({ field: 'themeBackground', message: settingsError(error, '打开图片文件夹失败，请重试。') })
+    } finally {
+      setOpeningBackgroundFolder(false)
+    }
+  }
+
   const saveAvatar = (): void => {
     if (!avatar || !editor.current) return
     try {
@@ -110,6 +124,7 @@ export default function GeneralSection({ settings, save, report, transparencyPre
           description={`${MAC_PALETTE_INFO[selectedPalette].name} · ${backgroundFileName ? '自定义背景' : '默认背景'}${currentTransparency === 0 ? ' · 已隐藏' : ''}`}>
           {backgroundUrl ? <img className="preferences-theme-background" src={backgroundUrl} alt={`${MAC_PALETTE_INFO[selectedPalette].name} 背景预览`} /> : null}
           <button type="button" disabled={disabled} onClick={() => backgroundInput.current?.click()}>选择图片…</button>
+          <button type="button" disabled={disabled} title="打开背景图片保存目录" onClick={() => void openBackgroundFolder()}>打开文件夹</button>
           {backgroundFileName ? <button type="button" disabled={disabled} onClick={() => void persist('themeBackground', { themeBackground: { palette: selectedPalette, fileName: null } })}>恢复默认</button> : null}
           <input ref={backgroundInput} hidden type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/avif,image/bmp" onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; if (file) void setBackgroundFromFile(file) }} />
           {backgroundHistory.length ? <div className="preferences-theme-background-history">{backgroundHistory.map(item => <span key={item.id}>

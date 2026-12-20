@@ -849,19 +849,13 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
     return option && text ? `${option}；补充：${text}` : option || text
   }
   const currentQuestionAnswered = resolveQuestionAnswer(questionPage) !== ''
-  // The original view's native page covers the chat area, so there the dialog needs the
-  // terminal panel's space. The focus and local views are drawn by the app: it floats there,
-  // and asking a question must not open the side panel.
-  const questionFloats = isFocusView || placeholderToggle
-  const questionDialogVisible = questionFloats || terminalVisible
-  const showQuestionShortcut = Boolean(pendingQuestion && currentQuestion && (questionMinimized || !questionDialogVisible))
+  // Always render the pending-question dialog centered over the workspace without opening the side panel.
+  // While open, it hides the native chat view (see chatSurfaceVisible) so it can sit above the page.
+  const questionModalVisible = Boolean(pendingQuestion && currentQuestion && !questionMinimized)
+  const showQuestionShortcut = Boolean(pendingQuestion && currentQuestion && questionMinimized)
   const focusQuestion = useCallback(() => {
-    if (!questionFloats) {
-      setPanelTab('terminal')
-      setPanelCollapsed(false)
-    }
     setQuestionMinimized(false)
-  }, [questionFloats])
+  }, [])
   const operationNoticeAction = useCallback((action: NonNullable<OperationBlock['action']>) => {
     if (action === 'question') focusQuestion()
     else {
@@ -1355,13 +1349,6 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
     setAnsweringQuestion(false)
     setCancelingQuestion(false)
     setQuestionMinimized(false)
-    // Over the native page the dialog lives on the terminal tab, so a new question opens it
-    // there, as the 待回答 shortcut does; otherwise it would wait behind a status-bar chip.
-    // Where the dialog floats (`questionFloats`) it is already on screen.
-    if (pendingQuestion && !questionFloats) {
-      setPanelTab('terminal')
-      setPanelCollapsed(false)
-    }
   }, [pendingQuestion?.messageId, pendingQuestion?.taskContext?.questionId])
 
   const updateQuestionDraft = useCallback((value: string): void => {
@@ -1880,16 +1867,16 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
     <ConversationAttachmentImage key={attachment.id} attachment={attachment} onPreview={openImagePreview} />, [openImagePreview])
 
   /**
-   * The embedded page is a NATIVE view: it always paints above the DOM. Regular dialogs hide
-   * it while they are open. The recent-command popover is constrained to the terminal column,
-   * as is the pending-question widget, so both leave the chat page usable underneath.
+   * The embedded page is a NATIVE view: it always paints above the DOM. Regular dialogs,
+   * including the centered pending-question modal, hide it while they are open. The
+   * recent-command popover is constrained to the terminal column so it leaves the chat page usable.
    */
   const terminalModalOpen = terminalVisible && sshActive && sshFilesOpen
   const remoteRipgrepRetry = remoteRipgrep?.availability === 'missing' && remoteRipgrep.prompt === 'pending' && remoteRipgrepDeferred === remoteRipgrep.connectionId
   const remoteRipgrepVisible = remoteRipgrep?.availability === 'missing' && ['pending', 'sending', 'uncertain'].includes(remoteRipgrep.prompt) && remoteRipgrepDeferred !== remoteRipgrep.connectionId &&
     !sshDialogOpen && !terminalModalOpen && !pdfPreview && !sshTextEditor && !imagePreview && !globalModalOpen && !promptOpen && !toolsOpen && !toolWindowOpen && !commandPreviewOpen &&
-    !(pendingQuestion && !questionMinimized && questionDialogVisible)
-  const chatSurfaceVisible = !sshDialogOpen && !terminalModalOpen && !pdfPreview && !sshTextEditor && !imagePreview && !globalModalOpen && !promptOpen && !toolsOpen && !toolWindowOpen && !commandPreviewOpen && !remoteRipgrepVisible && !notesAccountDialog
+    !questionModalVisible
+  const chatSurfaceVisible = !sshDialogOpen && !terminalModalOpen && !pdfPreview && !sshTextEditor && !imagePreview && !globalModalOpen && !promptOpen && !toolsOpen && !toolWindowOpen && !commandPreviewOpen && !remoteRipgrepVisible && !notesAccountDialog && !questionModalVisible
   const nativeEmbedVisible = !placeholderToggle && !isFocusView && !leavingView && chatSurfaceVisible
   const showGoogleSignInNotice = !showFocusView && !showLocalView && !switchingPlatform && isGoogleSignInRejected(embed.url)
   useEffect(() => {
@@ -3470,15 +3457,15 @@ ${record.command}`
         {macFooter}
       </footer>
 
-        {pendingQuestion && currentQuestion && !questionMinimized && questionDialogVisible && appContainer ? (
-          <Dialog.Root open modal={questionFloats} disablePointerDismissal onOpenChange={(open, details) => {
+        {questionModalVisible && currentQuestion && workspaceDialogContainer ? (
+          <Dialog.Root open modal disablePointerDismissal onOpenChange={(open, details) => {
             if (open) return
             if (questionBusy) { details.cancel(); return }
             setQuestionMinimized(true)
           }}>
-            <Dialog.Portal container={questionFloats ? workspaceDialogContainer : appContainer}>
+            <Dialog.Portal container={workspaceDialogContainer}>
               <Dialog.Popup
-                className={'modal modal--question' + (questionFloats ? ' modal--question-centered' : '')}
+                className="modal modal--question"
                 aria-label="需要你的回答"
                 onMouseDown={(event) => {
                   if (event.target === event.currentTarget && !questionBusy) setQuestionMinimized(true)

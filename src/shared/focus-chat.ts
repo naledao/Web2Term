@@ -728,7 +728,7 @@ export function focusReplyParts(text: string, platformId: string, parts: FocusPa
   return caption ? [{ kind: 'reasoning', text: caption }, ...parts] : parts
 }
 
-export function cleanFocusAnswer(text: string, platformId?: string): string {
+function stripCompletionPrefix(text: string, platformId?: string): string {
   // Legacy Claude captures serialized the accessibility heading and its duplicate
   // completion line into the same Markdown answer.
   const content = platformId === 'claude'
@@ -737,7 +737,10 @@ export function cleanFocusAnswer(text: string, platformId?: string): string {
       .replace(CLAUDE_THINKING_STATUS, '')
       .replace(CLAUDE_THINKING_PREFIX, '')
     : text
-  const answer = content.replace(/^\s*(?:#{1,6}[ \t]+)?(?:\*\*【任务完成】\*\*|__【任务完成】__|【任务完成】)\s*/, '')
+  return content.replace(/^\s*(?:#{1,6}[ \t]+)?(?:\*\*【任务完成】\*\*|__【任务完成】__|【任务完成】)\s*/, '')
+}
+
+function extractStandaloneTransportBody(answer: string): string | null {
   // Interpret only an entire transport object. Prose explaining JSON and code
   // examples embedded in a normal answer must retain their original formatting.
   let body = answer.trim().replace(/^JSON[ \t]*(?:\r?\n)+/i, '')
@@ -746,12 +749,80 @@ export function cleanFocusAnswer(text: string, platformId?: string): string {
     body = body.slice(opening[0].length)
     const closing = new RegExp('(?:^|\\r?\\n)' + opening[1] + '[ \\t]*(?:\\r?\\n|$)').exec(body)
     if (closing) {
-      if (body.slice(closing.index + closing[0].length).trim()) return answer
+      if (body.slice(closing.index + closing[0].length).trim()) return null
       body = body.slice(0, closing.index)
     }
   }
   body = body.trim()
-  if (!body.startsWith('{')) return answer
+  return body.startsWith('{') ? body : null
+}
+
+function formatReviewLocation(raw: unknown): string {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return ''
+  const loc = raw as Record<string, unknown>
+  const path = typeof loc.path === 'string' ? loc.path.trim().replace(/[\r\n`]/g, ' ') : ''
+  if (!path) return ''
+  const comparison = typeof loc.comparison === 'string' ? loc.comparison.trim().replace(/[\r\n`]/g, ' ') : ''
+  const from = typeof loc.from === 'number' && Number.isSafeInteger(loc.from) && loc.from > 0 ? loc.from : null
+  const to = typeof loc.to === 'number' && Number.isSafeInteger(loc.to) && loc.to >= (from ?? 1) ? loc.to : from
+  const line = from !== null ? `:${from}${to !== null && to > from ? `–${to}` : ''}` : ''
+  const side = loc.side === 'old' ? '（旧侧）' : ''
+  return '`' + (comparison ? `${comparison} · ` : '') + path + line + side + '`'
+}
+
+function formatReviewReport(value: Record<string, unknown>): string {
+  const summary = typeof value.summary === 'string' ? value.summary.trim() : ''
+  const rawFindings = Array.isArray(value.findings) ? value.findings : null
+  const notes = Array.isArray(value.notes)
+    ? value.notes.filter((note): note is string => typeof note === 'string' && !!note.trim()).map(note => note.trim())
+    : []
+  if (!summary && !rawFindings && !notes.length) return ''
+  const lines = ['审查发现']
+  if (summary) lines.push(summary)
+  else if (rawFindings && !rawFindings.length) lines.push('未列出具体发现。')
+  if (rawFindings?.length) {
+    for (const [index, raw] of rawFindings.entries()) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
+      const item = raw as Record<string, unknown>
+      const priority = typeof item.priority === 'string' ? item.priority.trim().replace(/[\r\n]+/g, ' ') : ''
+      const title = typeof item.title === 'string' ? item.title.trim().replace(/[\r\n]+/g, ' ') : ''
+      const trigger = typeof item.trigger === 'string' ? item.trigger.trim() : ''
+      const impact = typeof item.impact === 'string' ? item.impact.trim() : ''
+      const suggestion = typeof item.suggestion === 'string' ? item.suggestion.trim() : ''
+      const location = formatReviewLocation(item.location)
+      const related = Array.isArray(item.related) ? item.related.map(formatReviewLocation).filter(Boolean) : []
+      if (!priority && !title && !trigger && !impact && !suggestion && !location) continue
+      const head = [priority ? `[${priority}]` : '', `F${String(index + 1).padStart(2, '0')}`, title || '未提供问题标题'].filter(Boolean).join(' ')
+      const entry = [
+        `**${head}**${item.resolved === true ? '（后续提交已解决）' : ''}`,
+        location,
+        trigger ? `- 触发条件 ${trigger}` : '',
+        impact ? `- 影响 ${impact}` : '',
+        suggestion ? `- 建议 ${suggestion}` : '',
+        related.length ? `- 相关位置 ${related.join('、')}` : ''
+      ].filter(Boolean).join('\n')
+      lines.push(entry)
+    }
+  }
+  if (notes.length) lines.push(notes.map(note => `- ${note}`).join('\n'))
+  return lines.length > 1 ? lines.join('\n\n') : ''
+}
+
+/** Formats a standalone `review_report` JSON reply as readable Markdown, or '' if not one. */
+export function standaloneReviewReportMarkdown(text: string, platformId?: string): string {
+  const answer = stripCompletionPrefix(text, platformId)
+  const body = extractStandaloneTransportBody(answer)
+  if (!body) return ''
+  let value: unknown
+  try { value = JSON.parse(body) } catch { return '' }
+  if (!value || typeof value !== 'object' || Array.isArray(value) || (value as Record<string, unknown>).type !== 'review_report') return ''
+  return formatReviewReport(value as Record<string, unknown>) || answer
+}
+
+export function cleanFocusAnswer(text: string, platformId?: string): string {
+  const answer = stripCompletionPrefix(text, platformId)
+  const body = extractStandaloneTransportBody(answer)
+  if (!body) return answer
   let value: Record<string, unknown>
   try { value = JSON.parse(body) }
   catch {
@@ -760,7 +831,8 @@ export function cleanFocusAnswer(text: string, platformId?: string): string {
   }
   if (!value || typeof value !== 'object' || Array.isArray(value)) return answer
   if (['read_project_notes', 'rules_list', 'rules_read', 'rules_save'].includes(value.type as string)) return ''
-  if (value.type === 'review_tools' || value.type === 'review_report' || value.type === 'repair_patch') return ''
+  if (value.type === 'review_report') return formatReviewReport(value) || answer
+  if (value.type === 'review_tools' || value.type === 'repair_patch') return ''
   if (typeof value.command === 'string' || value.type === 'read_files' || value.type === 'send_email' || value.type === 'computer') return ''
   if (value.type === 'read_tool_prompt') {
     const tools = Array.isArray(value.tools) ? value.tools.filter((name): name is string => typeof name === 'string' && /^[a-z_]{1,40}$/.test(name)) : []

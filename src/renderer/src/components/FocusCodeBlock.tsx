@@ -4,6 +4,12 @@ import type { AppTheme } from '@shared/types'
 import { isFocusHtmlCode } from '@shared/focus-html-preview'
 
 export const FocusCodeThemeContext = createContext<AppTheme>('light')
+export type FocusMarkdownPreviewRenderer = (source: string, theme: AppTheme) => ReactNode
+export const FocusMarkdownPreviewContext = createContext<FocusMarkdownPreviewRenderer | null>(null)
+
+export function isFocusMarkdownCode(language: string, text: string): boolean {
+  return ['markdown', 'md'].includes(language.toLowerCase()) && Boolean(text.trim())
+}
 
 /** Read Prism's React token tree as plain code, keeping whitespace and line breaks. */
 export function codeBlockText(children: ReactNode): string {
@@ -30,6 +36,8 @@ const FocusCodeBlock = memo(function FocusCodeBlock({ children, node: _node, ...
   const [htmlError, setHtmlError] = useState<{ source: string; message: string } | null>(null)
   const htmlLaunch = useRef(false)
   const theme = useContext(FocusCodeThemeContext)
+  const renderMarkdown = useContext(FocusMarkdownPreviewContext)
+  const [showMarkdownPreview, setShowMarkdownPreview] = useState(false)
   const [showSource, setShowSource] = useState(false)
   const [retry, setRetry] = useState(0)
   const [preview, setPreview] = useState<{ source: string; theme: AppTheme; svg?: string; error?: string } | null>(null)
@@ -66,8 +74,10 @@ const FocusCodeBlock = memo(function FocusCodeBlock({ children, node: _node, ...
 
   const diagram = info.language === 'mermaid'
   const html = isFocusHtmlCode(info.language, info.text)
+  const markdown = Boolean(renderMarkdown) && isFocusMarkdownCode(info.language, info.text)
+  const showingMarkdown = markdown && showMarkdownPreview
   const currentPreview = preview?.source === info.text && preview.theme === theme ? preview : null
-  const showCode = !diagram || showSource || !currentPreview?.svg
+  const showCode = showingMarkdown ? false : !diagram || showSource || !currentPreview?.svg
 
   return <div className="focus-code-block" data-wrap={wrap}>
     <div className="focus-code-block__toolbar">
@@ -87,6 +97,15 @@ const FocusCodeBlock = memo(function FocusCodeBlock({ children, node: _node, ...
           }}>
           <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" aria-hidden="true"><path d="m6 3 11 7-11 7Z" /></svg>
           {htmlOpening ? '正在打开…' : '运行预览'}
+        </button> : null}
+        {markdown ? <button type="button" className="focus-code-block__run" aria-pressed={showingMarkdown}
+          aria-label={showingMarkdown ? '查看 Markdown 源码' : '预览 Markdown'}
+          title={showingMarkdown ? '切换回 Markdown 源码' : '切换为渲染后的 Markdown 预览'}
+          onClick={() => setShowMarkdownPreview(value => !value)}>
+          {showingMarkdown
+            ? <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m8 6-6 6 6 6M16 6l6 6-6 6" /></svg>
+            : <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" aria-hidden="true"><path d="m6 3 11 7-11 7Z" /></svg>}
+          {showingMarkdown ? '查看源码' : '渲染预览'}
         </button> : null}
         {diagram ? <>
           <button type="button" aria-pressed={!showSource} onClick={() => setShowSource(false)}>图表</button>
@@ -113,6 +132,9 @@ const FocusCodeBlock = memo(function FocusCodeBlock({ children, node: _node, ...
       </div> : <p className="focus-mermaid__status" role="status">{currentPreview?.error || '正在生成图表…'}
         {currentPreview?.error ? <button type="button" onClick={() => { setPreview(null); setRetry(value => value + 1) }}>重试</button> : null}
       </p>}
+    </div> : null}
+    {showingMarkdown ? <div className="focus-markdown-preview" role="region" aria-label="Markdown 预览">
+      {renderMarkdown?.(info.text, theme)}
     </div> : null}
     {showCode ? <pre {...props}>{children}</pre> : null}
   </div>

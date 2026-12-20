@@ -633,6 +633,43 @@
     return null
   }
 
+  // Gemini's json-yaml-tree-view renders interactive Tree rows (unquoted keys,
+  // collapsed arrays) while hiding the complete source in a sibling `<pre>`:
+  //   - S5 loading skeleton & S9 Tree view (`data-mode="view"`):
+  //     `pre.only-show-to-message-actions > code` (`display: none`, no `[hidden]`)
+  //   - S9 Tree view backup:
+  //     `json-yaml-tree-view code-block-header-shell[data-mode="view"] .code-pane[hidden] pre > code`
+  // Normal code view (`data-mode="code"`) has neither, so it takes the usual path.
+  const GEMINI_VIEWER_EXCLUDED = 'blockquote, q, cite, .sr-only, thinking-overlay, [hidden], [inert], [aria-hidden="true"]'
+  const geminiViewerCodeBlockOf = (element) => {
+    if (PAGE.focus?.modelSettings?.kind !== 'gemini' || !element || element.nodeType !== Node.ELEMENT_NODE) return null
+    if (String(element.tagName || '').toLowerCase() !== 'code-block') return null
+    if (element.closest?.(GEMINI_VIEWER_EXCLUDED)) return null
+    const rawPre = [...(element.querySelectorAll?.('pre.only-show-to-message-actions') || [])]
+      .find(pre => pre.closest?.('code-block') === element && !pre.closest?.(GEMINI_VIEWER_EXCLUDED))
+    if (rawPre) {
+      const code = rawPre.querySelector?.('code') || rawPre
+      return { block: element, pre: rawPre, code, text: String(code.textContent || '') }
+    }
+    const shell = element.querySelector?.('json-yaml-tree-view code-block-header-shell[data-mode="view"]')
+    if (!shell || shell.closest?.('code-block') !== element || shell.closest?.(GEMINI_VIEWER_EXCLUDED)) return null
+    const pane = [...(shell.querySelectorAll?.('.code-pane[hidden]') || [])]
+      .find(node => node.closest?.('code-block') === element)
+    const fallbackPre = pane?.querySelector?.('pre')
+    if (!fallbackPre || fallbackPre.closest?.('code-block') !== element) return null
+    const excludedOutsidePane = 'blockquote, q, cite, .sr-only, thinking-overlay, [inert], [aria-hidden="true"]'
+    if (fallbackPre.closest?.(excludedOutsidePane)) return null
+    const outerHidden = pane.parentElement?.closest?.('[hidden]')
+    if (outerHidden) return null
+    const code = fallbackPre.querySelector?.('code') || fallbackPre
+    return { block: element, pre: fallbackPre, code, text: String(code.textContent || '') }
+  }
+  const hasGeminiViewerCodeBlock = (root) => {
+    if (PAGE.focus?.modelSettings?.kind !== 'gemini' || !root) return false
+    if (geminiViewerCodeBlockOf(root)) return true
+    return [...(root.querySelectorAll?.('code-block') || [])].some(block => !!geminiViewerCodeBlockOf(block))
+  }
+
   let assistantThinkingPrefix = null
   let assistantThinkingStatus = null
   const readVisibleReplyText = (root, skipSelector = '.sr-only') => {
@@ -648,6 +685,8 @@
       if (current.nodeType !== Node.ELEMENT_NODE) return ''
       const tag = String(current.tagName || '').toLowerCase()
       if (tag === 'script' || tag === 'style' || (skipSelector && current.matches?.(skipSelector))) return ''
+      const viewer = geminiViewerCodeBlockOf(current)
+      if (viewer) return '\n' + viewer.text + '\n'
       if (tag === 'br') return '\n'
       if (tag === 'pre') return '\n' + String(current.innerText || '') + '\n'
       // DeepSeek renders pairs of `$` inside prose (including DSML commands) as KaTeX.
@@ -674,7 +713,7 @@
     // Rendered math nodes are also walked so paired `$` signs round-trip via TeX annotation.
     const skip = ['.sr-only', PAGE.assistantReplyStatusSelector].filter(Boolean).join(', ')
     const hasMath = !!root.querySelector?.('.katex-display, .katex, math')
-    const text = (root.querySelector?.(skip) || hasMath) && root.childNodes ? readVisibleReplyText(root, skip) : String(root.innerText || '')
+    const text = (root.querySelector?.(skip) || hasMath || hasGeminiViewerCodeBlock(root)) && root.childNodes ? readVisibleReplyText(root, skip) : String(root.innerText || '')
     const leadingText = PAGE.assistantReplyAnnouncementPrefix ? text.trimStart() : text
     const announcement = replyAnnouncementOf(root, leadingText)
     let reply = announcement ? leadingText.slice(announcement.length).trimStart() : text
@@ -707,11 +746,14 @@
       }
     }
     const block = blocks.findLast(item => /"command"\s*:/.test(String(item.textContent || '')))
-    const visible = String(block?.innerText || '')
+    const viewerHost = PAGE.focus?.modelSettings?.kind === 'gemini' ? block?.closest?.('code-block') : null
+    const viewer = viewerHost ? geminiViewerCodeBlockOf(viewerHost) : null
+    const sourceBlock = viewer ? viewer.pre : block
+    const visible = viewer ? viewer.text.trim() : String(block?.innerText || '')
     const position = visible ? rendered.lastIndexOf(visible) : -1
     // Do not let an earlier code block hide a later malformed prose request.
-    return block && position >= 0 && !/"(?:command|background)"/.test(rendered.slice(position + visible.length))
-      ? { text: normalizeDsmlToolCalls(String((block.querySelector('code') || block).textContent || '')), source: 'code' }
+    return sourceBlock && position >= 0 && !/"(?:command|background)"/.test(rendered.slice(position + visible.length))
+      ? { text: normalizeDsmlToolCalls(String((sourceBlock.querySelector('code') || sourceBlock).textContent || '')), source: 'code' }
       : { text: rendered, source: 'rendered' }
   }
 
@@ -765,6 +807,8 @@
         return /^(?:json|复制|复制代码|下载|copy|copy code|download)$/i.test(text.trim()) ? '' : text
       }
       if (element.nodeType !== 1 || excluded(element)) return ''
+      const viewer = geminiViewerCodeBlockOf(element)
+      if (viewer) return '\n' + viewer.text + '\n'
       if (element.tagName === 'PRE') {
         const code = element.querySelector('code')
         if (code && excluded(code)) return ''
@@ -1686,7 +1730,7 @@
     }
     const codeLanguage = (element) => {
       if (!element) return ''
-      const declared = element.getAttribute('data-language') || element.getAttribute('data-lang')
+      const declared = element.getAttribute('data-language') || element.getAttribute('data-lang') || element.getAttribute('data-code-language')
       const classes = String(element.getAttribute('class') || element.className || '')
       return languageOf(declared, true) || languageOf(classes.match(/(?:^|\s)(?:language-|lang-)([\w+-]+)/i)?.[1], true)
     }
@@ -1718,8 +1762,17 @@
         if (code) codeCards.set(card, { code, language: codeLanguage(code) })
       }
     }
+    const geminiViewerCards = PAGE.focus?.modelSettings?.kind === 'gemini'
+    if (geminiViewerCards) {
+      const blocks = [...(root.matches?.('code-block') ? [root] : []), ...(root.querySelectorAll?.('code-block') || [])]
+      for (const block of blocks) {
+        const viewer = geminiViewerCodeBlockOf(block)
+        if (viewer) codeCards.set(block, { code: viewer.code, language: codeLanguage(viewer.code) || codeLanguage(viewer.pre) })
+      }
+    }
     for (const pre of pres) {
       if (PAGE.dotChat && codeCards.has(pre.closest('[data-code-block]'))) continue
+      if (geminiViewerCards && codeCards.has(pre.closest('code-block'))) continue
       const code = pre.tagName.toLowerCase() === 'pre' ? pre.querySelector('code') || pre : pre
       let language = codeLanguage(code) || codeLanguage(pre)
       let card = pre
@@ -7192,6 +7245,8 @@
       if (!element) return ''
       if (element.nodeType === 3) return element.nodeValue || ''
       if (element.nodeType !== 1) return ''
+      const viewer = geminiViewerCodeBlockOf(element)
+      if (viewer) return '\n' + viewer.text + '\n'
       if (element.tagName === 'PRE') return '\n' + String((element.querySelector('code') || element).textContent || '') + '\n'
       if (element.matches('script, style, button, [role="button"], svg')) return ''
       // DeepSeek also renders bare span/div labels, without button semantics.
@@ -7211,11 +7266,24 @@
     const gemini = PAGE.focus?.modelSettings?.kind === 'gemini'
     // Code cards (e.g. Gemini and ChatGPT) render a separate JSON label above <pre>.
     // Only discard it when the entire remaining answer is exactly one visible, unquoted code block.
-    const blocks = replyRootOf(node)?.querySelectorAll?.('pre') || []
+    const rawBlocks = [...(replyRootOf(node)?.querySelectorAll?.('pre') || [])]
+    const seenViewerBlocks = new Set()
+    const blocks = []
+    for (const item of rawBlocks) {
+      const host = gemini ? item.closest?.('code-block') : null
+      const viewer = host ? geminiViewerCodeBlockOf(host) : null
+      if (viewer) {
+        if (seenViewerBlocks.has(host)) continue
+        seenViewerBlocks.add(host)
+        blocks.push({ block: viewer.pre, visible: isVisibleElement(host), quoted: !!host.closest('blockquote, q, cite, .sr-only') })
+      } else {
+        blocks.push({ block: item, visible: isVisibleElement(item), quoted: !!item.closest('blockquote, q, cite, .sr-only') })
+      }
+    }
     if (blocks.length) {
-      const block = blocks[0]
-      if (blocks.length !== 1 || !isVisibleElement(block) || block.closest('blockquote, q, cite, .sr-only')) return false
-      const code = (block.querySelector('code') || block).textContent.trim()
+      const entry = blocks[0]
+      if (blocks.length !== 1 || !entry.visible || entry.quoted) return false
+      const code = (entry.block.querySelector('code') || entry.block).textContent.trim()
       if (input !== code && input.replace(/^json\s+/i, '') !== code) return false
       input = code
     }
