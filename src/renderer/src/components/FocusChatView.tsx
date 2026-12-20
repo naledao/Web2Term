@@ -32,7 +32,7 @@ import FocusMessageSkills from './FocusMessageSkills'
 import { DEFAULT_RULE_MIGRATION_TASK, isExclusiveFocusSkill, FOCUS_SKILLS, focusSkillQuery, validFocusToolSkills, focusSkillUnavailable, supportsDotFocusSkill } from '@shared/focus-skills'
 import type { FocusSkillId, FocusSkillReference, FocusToolSkill } from '@shared/focus-skills'
 import type { ConversationToolsState } from '@shared/conversation-tools'
-import FocusCodeBlock, { FocusCodeThemeContext } from './FocusCodeBlock'
+import FocusCodeBlock, { FocusCodeThemeContext, FocusMarkdownPreviewContext } from './FocusCodeBlock'
 import FocusTokenUsage, { formatEstimatedTokens } from './FocusTokenUsage'
 import WorkspaceIcon from './WorkspaceIcon'
 import FocusExecutionOutput from './FocusExecutionOutput'
@@ -379,6 +379,18 @@ const mathRehypePlugins: NonNullable<ComponentProps<typeof MDEditor.Markdown>['r
   rehypeFocusFileLinks,
   [rehypeKatex, { trust: false, strict: 'ignore', maxExpand: 1000, maxSize: 20 }]
 ]
+const markdownPreviewRehypePlugins: NonNullable<ComponentProps<typeof MDEditor.Markdown>['rehypePlugins']> = [
+  [rehypeKatex, { trust: false, strict: 'ignore', maxExpand: 1000, maxSize: 20 }]
+]
+function FocusMarkdownPreviewLink({ href, title, children }: ComponentProps<'a'>): JSX.Element {
+  return <a href={href} title={title} target={href?.startsWith('#') ? undefined : '_blank'} rel="noopener noreferrer">{children}</a>
+}
+function renderFocusMarkdownPreview(source: string, theme: AppTheme): ReactNode {
+  return <MDEditor.Markdown source={normalizeMathDelimiters(source)} skipHtml disableCopy
+    components={{ pre: FocusCodeBlock, a: FocusMarkdownPreviewLink }}
+    remarkPlugins={mathRemarkPlugins} rehypePlugins={markdownPreviewRehypePlugins}
+    wrapperElement={{ 'data-color-mode': theme }} />
+}
 /** DeepSeek commonly emits LaTeX delimiters instead of Markdown math delimiters. */
 function normalizeMathDelimiters(markdown: string): string {
   return markdown.replace(/(```[\s\S]*?```|~~~[\s\S]*?~~~|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\))/g, token => {
@@ -438,13 +450,13 @@ const Markdown = memo(function Markdown({ text, theme, platformId, onOriginal = 
     blocks.push(source.slice(last, match.index), block)
     last = match.index + match[0].length
   }
-  if (!blocks.length) return <FocusCodeThemeContext.Provider value={theme}><MDEditor.Markdown source={source} skipHtml disableCopy components={{ pre: FocusCodeBlock, a: FocusMessageLink }} remarkPlugins={mathRemarkPlugins} rehypePlugins={mathRehypePlugins} wrapperElement={{ 'data-color-mode': theme }} /></FocusCodeThemeContext.Provider>
+  if (!blocks.length) return <FocusCodeThemeContext.Provider value={theme}><FocusMarkdownPreviewContext.Provider value={renderFocusMarkdownPreview}><MDEditor.Markdown source={source} skipHtml disableCopy components={{ pre: FocusCodeBlock, a: FocusMessageLink }} remarkPlugins={mathRemarkPlugins} rehypePlugins={mathRehypePlugins} wrapperElement={{ 'data-color-mode': theme }} /></FocusMarkdownPreviewContext.Provider></FocusCodeThemeContext.Provider>
   blocks.push(source.slice(last))
-  return <FocusCodeThemeContext.Provider value={theme}>{blocks.map((block, index) => typeof block === 'string'
+  return <FocusCodeThemeContext.Provider value={theme}><FocusMarkdownPreviewContext.Provider value={renderFocusMarkdownPreview}>{blocks.map((block, index) => typeof block === 'string'
     ? block.trim() ? <MDEditor.Markdown key={index} source={block} skipHtml disableCopy components={{ pre: FocusCodeBlock, a: FocusMessageLink }} remarkPlugins={mathRemarkPlugins} rehypePlugins={mathRehypePlugins} wrapperElement={{ 'data-color-mode': theme }} /> : null
     : block.kind === 'chart' ? <FocusChart key={index} data={block.data} /> : block.kind === 'rich' ?
       <FocusRichBlock key={index} title={block.data.title} content={block.content} theme={theme} onOriginal={onOriginal} /> : block.kind === 'layout'
-      ? <FocusLayout key={index} data={block.data} /> : <FocusSmartUi key={index} data={block.data} />)}</FocusCodeThemeContext.Provider>
+      ? <FocusLayout key={index} data={block.data} /> : <FocusSmartUi key={index} data={block.data} />)}</FocusMarkdownPreviewContext.Provider></FocusCodeThemeContext.Provider>
 })
 
 interface AskContext { range: Range; answer: HTMLElement; text: string; answerText: string; sourceMessageId: string; backward: boolean }

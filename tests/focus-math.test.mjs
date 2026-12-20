@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { pathToFileURL } from 'node:url'
 import { Script } from 'node:vm'
 import { test } from 'node:test'
 import React from 'react'
@@ -16,7 +17,7 @@ import ts from 'typescript'
 
 const require = createRequire(import.meta.url)
 const previewRequire = createRequire(require.resolve('@uiw/react-markdown-preview'))
-const { default: ReactMarkdown } = await import(previewRequire.resolve('react-markdown'))
+const { default: ReactMarkdown } = await import(pathToFileURL(previewRequire.resolve('react-markdown')).href)
 const page = ts.createSourceFile('page.js', readFileSync(new URL('../src/main/injected/send-interceptor.js', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
 const view = ts.createSourceFile('view.tsx', readFileSync(new URL('../src/renderer/src/components/FocusChatView.tsx', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
 function initializer(file, name) {
@@ -74,14 +75,17 @@ new Script(ts.transpileModule(readFileSync(new URL('../src/renderer/src/componen
 }).outputText).runInNewContext({ exports: codeExports, require(name) {
   return name === '@shared/focus-html-preview' ? htmlPreviewExports : require(name)
 } })
-const declarations = ['RICH_BLOCK', 'CHART_MARKER', 'mathRemarkPlugins', 'mathRehypePlugins', 'Markdown']
+const declarations = ['RICH_BLOCK', 'CHART_MARKER', 'mathRemarkPlugins', 'mathRehypePlugins', 'markdownPreviewRehypePlugins', 'Markdown']
 const normalizeMath = view.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'normalizeMathDelimiters').getText(view)
-new Script(ts.transpileModule(normalizeMath + '\n' + declarations.map(name => `const ${name} = ${initializer(view, name)};`).join('\n') + '\nexports.Markdown = Markdown;', {
+const previewLink = view.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'FocusMarkdownPreviewLink').getText(view)
+const renderPreview = view.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'renderFocusMarkdownPreview').getText(view)
+new Script(ts.transpileModule(normalizeMath + '\n' + previewLink + '\n' + renderPreview + '\n' + declarations.map(name => `const ${name} = ${initializer(view, name)};`).join('\n') + '\nexports.Markdown = Markdown;', {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX }
 }).outputText).runInNewContext({ exports, require, memo: React.memo, remarkMath, rehypeKatex,
   FocusCodeBlock: codeExports.default,
   FocusMessageLink: 'a', rehypeFocusFileLinks: fileLinks.rehypeFocusFileLinks,
   FocusCodeThemeContext: codeExports.FocusCodeThemeContext,
+  FocusMarkdownPreviewContext: codeExports.FocusMarkdownPreviewContext,
   cleanFocusAnswer: value => value,
   MDEditor: { Markdown: ({ source, wrapperElement, ...props }) => React.createElement('div', wrapperElement, React.createElement(ReactMarkdown, props, source)) },
   parseFocusChart: JSON.parse, FocusChart: () => React.createElement('figure', null, 'chart')
