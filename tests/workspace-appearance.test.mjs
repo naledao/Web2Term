@@ -1,10 +1,13 @@
 // User-run only: node --experimental-strip-types --test tests/workspace-appearance.test.mjs
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import { Script } from 'node:vm'
 import ts from 'typescript'
-import { defaultPalette, isAppearance, isThemeBackground, paletteTheme, readAppearance, readThemeBackground, resolvedPalette, themeBackgroundSettingKey } from '../src/shared/appearance.ts'
+import { defaultPalette, isAppearance, isPalette, isThemeBackground, MAX_THEME_BACKGROUND_HISTORY, paletteTheme, readAppearance, readThemeBackground, resolvedPalette, themeBackgroundSettingKey } from '../src/shared/appearance.ts'
 import { readLayout, sessionLayoutKey } from '../src/renderer/src/workspace-layout.ts'
 import { subscribeWithSnapshot } from '../src/renderer/src/subscribe-with-snapshot.ts'
 import { executionStatus } from '../src/renderer/src/execution-status.ts'
@@ -44,10 +47,88 @@ test('theme backgrounds are replaced and reset independently for each resolved p
   assert.equal(readThemeBackground(store(saved), 'orbit'), undefined)
   assert.deepEqual(readThemeBackground(store(saved), 'mist'), { palette: 'mist', dataUrl: mist })
   assert.equal(isThemeBackground({ palette: 'orbit', dataUrl: null }), true)
+  assert.equal(isPalette('orbit'), true)
+  assert.equal(isPalette('system'), false)
+  assert.equal(isPalette('unknown'), false)
   for (const candidate of [
     { palette: 'system', dataUrl: orbit }, { palette: 'orbit', dataUrl: 'https://example.test/background.jpg' },
     { palette: 'orbit', dataUrl: 'data:image/svg+xml;base64,PHN2Zz4=' }, { palette: 'orbit', dataUrl: orbit + '\n' }
   ]) assert.equal(isThemeBackground(candidate), false)
+})
+
+test('theme background history is isolated per theme, deduplicated, capped, and survives reset', () => {
+  const nodeRequire = createRequire(import.meta.url)
+  const cache = new Map()
+  const loadTs = (relPath) => {
+    const fileUrl = relPath instanceof URL ? relPath : new URL(relPath, import.meta.url)
+    const key = fileUrl.href
+    if (cache.has(key)) return cache.get(key).exports
+    const mod = { exports: {} }
+    cache.set(key, mod)
+    const code = ts.transpileModule(readFileSync(fileUrl, 'utf8'), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+    }).outputText
+    new Script(code, { filename: fileUrl.pathname }).runInNewContext({
+      module: mod, exports: mod.exports, Buffer, console,
+      require(name) {
+        if (name === 'electron') return { nativeImage: {} }
+        if (name.startsWith('.')) return loadTs(new URL(name + (name.endsWith('.ts') ? '' : '.ts'), fileUrl))
+        return nodeRequire(name)
+      }
+    })
+    return mod.exports
+  }
+  const { ConversationStore } = loadTs('../src/main/db.ts')
+  const tempDir = mkdtempSync(join(tmpdir(), 'web2term-bg-history-'))
+  let db
+  try {
+    db = new ConversationStore(join(tempDir, 'conversations.db'))
+    const imgA = 'data:image/jpeg;base64,/9j/2Q=='
+    const imgB = 'data:image/jpeg;base64,/9j/4AA='
+    const imgC = 'data:image/jpeg;base64,/9j/4QA='
+    const imgD = 'data:image/jpeg;base64,/9j/4gA='
+
+    // Legacy background migration helper semantics: idempotent history seeding without changing settings.
+    db.setSetting(themeBackgroundSettingKey('orbit'), imgA)
+    db.recordThemeBackgroundHistory('orbit', imgA, 1000, MAX_THEME_BACKGROUND_HISTORY)
+    db.recordThemeBackgroundHistory('orbit', imgA, 1001, MAX_THEME_BACKGROUND_HISTORY)
+    assert.deepEqual(db.listThemeBackgroundHistory('orbit', 10).map(item => item.dataUrl), [imgA])
+    assert.deepEqual(db.listThemeBackgroundHistory('mist', 10), [])
+
+    // Rapid same-timestamp updates preserve strict MRU order and isolate themes.
+    db.setThemeBackground(themeBackgroundSettingKey('orbit'), 'orbit', imgB, 2000, 3)
+    db.setThemeBackground(themeBackgroundSettingKey('orbit'), 'orbit', imgC, 2000, 3)
+    db.setThemeBackground(themeBackgroundSettingKey('mist'), 'mist', imgD, 2000, 3)
+    assert.deepEqual(db.listThemeBackgroundHistory('orbit', 10).map(item => item.dataUrl), [imgC, imgB, imgA])
+    assert.deepEqual(db.listThemeBackgroundHistory('mist', 10).map(item => item.dataUrl), [imgD])
+
+    // Re-applying an older entry deduplicates and promotes it to the front.
+    db.setThemeBackground(themeBackgroundSettingKey('orbit'), 'orbit', imgA, 2000, 3)
+    assert.deepEqual(db.listThemeBackgroundHistory('orbit', 10).map(item => item.dataUrl), [imgA, imgC, imgB])
+    assert.deepEqual(readThemeBackground(db, 'orbit'), { palette: 'orbit', dataUrl: imgA })
+
+    // Resetting active background to default leaves history intact so entries can be re-applied.
+    db.setSetting(themeBackgroundSettingKey('orbit'), '')
+    assert.equal(readThemeBackground(db, 'orbit'), undefined)
+    assert.deepEqual(db.listThemeBackgroundHistory('orbit', 10).map(item => item.dataUrl), [imgA, imgC, imgB])
+
+    // Adding beyond the cap prunes only the oldest item for that theme.
+    db.setThemeBackground(themeBackgroundSettingKey('orbit'), 'orbit', imgD, 3000, 3)
+    assert.deepEqual(db.listThemeBackgroundHistory('orbit', 10).map(item => item.dataUrl), [imgD, imgA, imgC])
+    assert.deepEqual(db.listThemeBackgroundHistory('mist', 10).map(item => item.dataUrl), [imgD])
+
+    // Removal is strictly scoped to (palette, id).
+    const mistId = db.listThemeBackgroundHistory('mist', 10)[0].id
+    db.removeThemeBackgroundHistory('orbit', mistId)
+    assert.equal(db.listThemeBackgroundHistory('mist', 10).length, 1)
+    assert.equal(db.listThemeBackgroundHistory('orbit', 10).length, 3)
+    const orbitOldestId = db.listThemeBackgroundHistory('orbit', 10)[2].id
+    db.removeThemeBackgroundHistory('orbit', orbitOldestId)
+    assert.deepEqual(db.listThemeBackgroundHistory('orbit', 10).map(item => item.dataUrl), [imgD, imgA])
+  } finally {
+    db?.close()
+    rmSync(tempDir, { recursive: true, force: true })
+  }
 })
 
 test('layouts and panel preferences are isolated by session and layout, retaining legacy split keys', () => {

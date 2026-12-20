@@ -165,6 +165,8 @@ export const IpcChannels = {
   interceptorEvent: 'interceptor:event',
   appearanceChanged: 'settings:appearance-changed',
   themeBackgroundMenu: 'settings:theme-background-menu',
+  themeBackgroundHistoryList: 'settings:theme-background-history-list',
+  themeBackgroundHistoryRemove: 'settings:theme-background-history-remove',
   adminConfirm: 'admin:confirm',
   settingsGet: 'settings:get',
   settingsUpdate: 'settings:update',
@@ -2870,6 +2872,8 @@ export interface AppApi {
   /** Persisted app settings, including the web2term backend address. */
   onAppearanceChanged(listener: (appearance: import('./appearance').WindowAppearance) => void): () => void
   showThemeBackgroundMenu(palette: import('./appearance').Palette, anchor: { x: number; y: number }): Promise<boolean>
+  listThemeBackgroundHistory(palette: import('./appearance').Palette): Promise<import('./appearance').ThemeBackgroundHistoryItem[]>
+  removeThemeBackgroundHistory(palette: import('./appearance').Palette, id: string): Promise<import('./appearance').ThemeBackgroundHistoryItem[]>
   confirmAdminAction(text: string, accept: string): Promise<boolean>
   getSettings(): Promise<AppSettings>
   updateSettings(patch: AppSettingsPatch): Promise<AppSettings>

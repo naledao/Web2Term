@@ -128,7 +128,7 @@ import { applyChatPartitionProxy, clearPlatformAccountPartition, listPlatformAcc
 import { ACCOUNT_PLATFORMS, DEFAULT_PLATFORM_ACCOUNT_ID, isPlatformAccountId, supportsPlatformAccounts } from '../shared/platform-accounts'
 import type { AccountPlatformId } from '../shared/platform-accounts'
 import { ConversationStore } from './db'
-import { DEFAULT_APPEARANCE, defaultPalette, isAppearance, isThemeBackground, paletteTheme, readAppearance, readThemeBackground, resolvedPalette, themeBackgroundSettingKey, type Appearance, type WindowAppearance } from '../shared/appearance'
+import { DEFAULT_APPEARANCE, MAX_THEME_BACKGROUND_HISTORY, PALETTES, defaultPalette, isAppearance, isPalette, isThemeBackground, isThemeBackgroundDataUrl, paletteTheme, readAppearance, readThemeBackground, resolvedPalette, themeBackgroundSettingKey, type Appearance, type Palette, type ThemeBackgroundHistoryItem, type WindowAppearance } from '../shared/appearance'
 import { readStartupTheme } from './startup-theme'
 import { AppDialogs } from './app-dialog'
 import { workspaceDirectory, workspaceProjectDraft, workspaceSessionOptions } from './workspace-projects'
@@ -177,6 +177,7 @@ const isDev = !app.isPackaged
 registerPdfAssetScheme()
 const SETTING_EXECUTION_MODE = 'executionMode'
 const SETTING_THEME = 'theme'
+const SETTING_THEME_BACKGROUND_HISTORY_MIGRATED = 'appearance.backgroundHistoryMigrated'
 /**
  * The pre-per-platform embed proxy key.
  *
@@ -976,6 +977,23 @@ function windowAppearance(): WindowAppearance {
 function appSettingsSnapshot(): AppSettings {
   const palette = resolvedPalette(settings.appearance.palette, settings.theme)
   return { ...settings, themeBackground: store ? readThemeBackground(store, palette) : undefined }
+}
+
+function readThemeBackgroundHistory(targetStore: ConversationStore, palette: Palette): ThemeBackgroundHistoryItem[] {
+  return targetStore.listThemeBackgroundHistory(palette, MAX_THEME_BACKGROUND_HISTORY)
+    .filter((item): item is ThemeBackgroundHistoryItem => item.palette === palette && isThemeBackgroundDataUrl(item.dataUrl))
+}
+
+function migrateThemeBackgroundHistory(targetStore: ConversationStore): void {
+  if (targetStore.getSetting(SETTING_THEME_BACKGROUND_HISTORY_MIGRATED) === '1') return
+  const now = Date.now()
+  for (const palette of PALETTES) {
+    const current = readThemeBackground(targetStore, palette)
+    if (current?.dataUrl) {
+      targetStore.recordThemeBackgroundHistory(palette, current.dataUrl, now, MAX_THEME_BACKGROUND_HISTORY)
+    }
+  }
+  targetStore.setSetting(SETTING_THEME_BACKGROUND_HISTORY_MIGRATED, '1')
 }
 
 function syncAuxiliaryAppearance(): void {
@@ -2820,6 +2838,17 @@ function registerIpcHandlers(): void {
       menu.popup({ window, x: Math.round(anchor.x), y: Math.round(anchor.y), callback: () => resolve(false) })
     })
   })
+  ipcMain.handle(IpcChannels.themeBackgroundHistoryList, (event, palette: unknown): ThemeBackgroundHistoryItem[] => {
+    if (!isManagerEvent(event) || event.senderFrame !== event.sender.mainFrame || !store || !isPalette(palette)) return []
+    return readThemeBackgroundHistory(store, palette)
+  })
+  ipcMain.handle(IpcChannels.themeBackgroundHistoryRemove, (event, palette: unknown, id: unknown): ThemeBackgroundHistoryItem[] => {
+    if (!isManagerEvent(event) || event.senderFrame !== event.sender.mainFrame || !store || !isPalette(palette)) return []
+    if (typeof id === 'string' && id.trim().length > 0 && id.length <= 128) {
+      store.removeThemeBackgroundHistory(palette, id)
+    }
+    return readThemeBackgroundHistory(store, palette)
+  })
   const deniedReleaseNotes = { ok: false as const, source: '', message: '更新说明仅供主窗口访问。' }
   ipcMain.handle(IpcChannels.releaseNotesList, (event, request) => isManagerEvent(event) ? releaseNotes.list(request) : deniedReleaseNotes)
   ipcMain.handle(IpcChannels.releaseNotesDetail, (event, request) => isManagerEvent(event) ? releaseNotes.detail(request) : deniedReleaseNotes)
@@ -2922,7 +2951,11 @@ function registerIpcHandlers(): void {
     }
     if (patch?.themeBackground) {
       const { palette, dataUrl } = patch.themeBackground
-      store.setSetting(themeBackgroundSettingKey(palette), dataUrl ?? '')
+      if (dataUrl) {
+        store.setThemeBackground(themeBackgroundSettingKey(palette), palette, dataUrl, Date.now(), MAX_THEME_BACKGROUND_HISTORY)
+      } else {
+        store.setSetting(themeBackgroundSettingKey(palette), '')
+      }
     }
     if (Object.keys(pageProxyChanges).length) {
       const next = { ...settings.embedProxy, ...pageProxyChanges }
@@ -3179,6 +3212,7 @@ async function initializeApplication(): Promise<void> {
     }
 
     const conversationStore = new ConversationStore(join(app.getPath('userData'), 'conversations.db'))
+    migrateThemeBackgroundHistory(conversationStore)
     store = conversationStore
     for (const account of listPlatformAccounts(conversationStore, 'gemini')) {
       blockPlatformWebNotifications(platformForAccount('gemini', account.id))

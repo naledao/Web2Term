@@ -350,6 +350,17 @@ CREATE TABLE IF NOT EXISTS settings (
   value TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS theme_background_history (
+  id           TEXT PRIMARY KEY,
+  palette      TEXT NOT NULL,
+  sha256       TEXT NOT NULL,
+  data_url     TEXT NOT NULL,
+  last_used_at INTEGER NOT NULL,
+  UNIQUE(palette, sha256)
+);
+CREATE INDEX IF NOT EXISTS idx_theme_background_history_palette
+  ON theme_background_history (palette, last_used_at DESC);
+
 -- SSH targets. The password never lands here in the clear: the secret column
 -- holds base64 of Electron's safeStorage ciphertext (DPAPI-backed on Windows),
 -- or an empty string when no password is stored.
@@ -2571,6 +2582,78 @@ export class ConversationStore {
       this.db.exec('ROLLBACK')
       throw error
     }
+  }
+
+  private upsertThemeBackgroundHistory(palette: string, dataUrl: string, now: number, maxItems: number): void {
+    const limit = Math.max(1, Math.floor(maxItems))
+    const sha256 = createHash('sha256').update(dataUrl).digest('hex')
+    const maxRow = this.db.prepare(
+      'SELECT MAX(last_used_at) AS max_used FROM theme_background_history WHERE palette = ?'
+    ).get(palette) as { max_used: number | null } | undefined
+    const usedAt = Math.max(now, (maxRow?.max_used ?? 0) + 1)
+    const existing = this.db.prepare(
+      'SELECT id FROM theme_background_history WHERE palette = ? AND sha256 = ?'
+    ).get(palette, sha256) as { id: string } | undefined
+    if (existing) {
+      this.db.prepare(
+        'UPDATE theme_background_history SET data_url = ?, last_used_at = ? WHERE id = ?'
+      ).run(dataUrl, usedAt, existing.id)
+    } else {
+      this.db.prepare(
+        'INSERT INTO theme_background_history (id, palette, sha256, data_url, last_used_at) VALUES (?, ?, ?, ?, ?)'
+      ).run(randomUUID(), palette, sha256, dataUrl, usedAt)
+    }
+    this.db.prepare(
+      `DELETE FROM theme_background_history
+       WHERE palette = ? AND id NOT IN (
+         SELECT id FROM theme_background_history
+         WHERE palette = ?
+         ORDER BY last_used_at DESC
+         LIMIT ?
+       )`
+    ).run(palette, palette, limit)
+  }
+
+  /** Record a background in a theme's history without changing the active setting. */
+  recordThemeBackgroundHistory(palette: string, dataUrl: string, now: number, maxItems: number): void {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      this.upsertThemeBackgroundHistory(palette, dataUrl, now, maxItems)
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  /** Atomically save a theme's active background and promote it to the front of that theme's history. */
+  setThemeBackground(settingKey: string, palette: string, dataUrl: string, now: number, maxItems: number): void {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      this.setSetting(settingKey, dataUrl)
+      this.upsertThemeBackgroundHistory(palette, dataUrl, now, maxItems)
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  listThemeBackgroundHistory(palette: string, limit: number): Array<{ id: string; palette: string; dataUrl: string; lastUsedAt: number }> {
+    const capped = Math.floor(limit)
+    if (capped <= 0) return []
+    const rows = this.db.prepare(
+      `SELECT id, palette, data_url, last_used_at
+       FROM theme_background_history
+       WHERE palette = ?
+       ORDER BY last_used_at DESC
+       LIMIT ?`
+    ).all(palette, capped) as unknown as Array<{ id: string; palette: string; data_url: string; last_used_at: number }>
+    return rows.map(row => ({ id: row.id, palette: row.palette, dataUrl: row.data_url, lastUsedAt: row.last_used_at }))
+  }
+
+  removeThemeBackgroundHistory(palette: string, id: string): void {
+    this.db.prepare('DELETE FROM theme_background_history WHERE palette = ? AND id = ?').run(palette, id)
   }
 
   close(): void {

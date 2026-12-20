@@ -5,8 +5,10 @@ import type { AvatarEditorRef } from 'react-avatar-editor'
 import { CHAT_PLATFORMS } from '@shared/platforms'
 import { focusPlatformLabels } from '@shared/focus-chat'
 import type { AppSettingsPatch } from '@shared/types'
-import { defaultPalette, PALETTE_INFO, resolvedPalette } from '@shared/appearance'
+import { defaultPalette, MAX_THEME_BACKGROUND_HISTORY, PALETTE_INFO, resolvedPalette } from '@shared/appearance'
+import type { Palette, ThemeBackgroundHistoryItem } from '@shared/appearance'
 import { PaletteChoices } from '../AppearancePicker'
+import WorkspaceIcon from '../WorkspaceIcon'
 import SettingsIcon from './SettingsIcon'
 import SettingsRow, { SettingsGroup, settingsError, useSettingsActivity } from './SettingsRow'
 import type { SectionProps } from './SettingsRow'
@@ -14,11 +16,18 @@ import { readThemeBackgroundFile } from '../../theme-background-image'
 
 type ImmediateField = 'theme' | 'themeBackground' | 'defaultPlatformId' | 'defaultChatView' | 'loadAllSessionPagesOnStartup'
 type AvatarDraft = { image: string; x: number; y: number; scale: number }
+type HistoryState = { palette: Palette; items: ThemeBackgroundHistoryItem[]; loading: boolean; error: string }
+
+const historyTimeFormat = new Intl.DateTimeFormat('zh-CN', {
+  year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false
+})
 
 export default function GeneralSection({ settings, save, report }: SectionProps): JSX.Element {
   const [avatar, setAvatar] = useState<AvatarDraft | null>(null)
   const [readingAvatar, setReadingAvatar] = useState(false)
   const [readingBackground, setReadingBackground] = useState(false)
+  const [removingHistoryId, setRemovingHistoryId] = useState<string | null>(null)
+  const [historyRetry, setHistoryRetry] = useState(0)
   const [pending, setPending] = useState<ImmediateField | 'avatar' | null>(null)
   const [editing, setEditing] = useState<AppSettingsPatch>({})
   const [saved, setSaved] = useState<ImmediateField | 'avatar' | null>(null)
@@ -26,12 +35,35 @@ export default function GeneralSection({ settings, save, report }: SectionProps)
   const editor = useRef<AvatarEditorRef>(null)
   const fileInput = useRef<HTMLInputElement>(null)
   const backgroundInput = useRef<HTMLInputElement>(null)
-  const disabled = pending !== null || readingAvatar || readingBackground
+  const historyRequestRef = useRef(0)
+  const disabled = pending !== null || readingAvatar || readingBackground || removingHistoryId !== null
   const view = { ...settings, ...editing }
   const appearance = view.appearance
   const palette = resolvedPalette(appearance.palette, view.theme)
   const customBackground = view.themeBackground?.palette === palette ? view.themeBackground.dataUrl : null
+  const [historyState, setHistoryState] = useState<HistoryState>({ palette, items: [], loading: true, error: '' })
+  const historyItems = historyState.palette === palette ? historyState.items : []
+  const historyLoading = historyState.palette !== palette || historyState.loading
+  const historyError = historyState.palette === palette ? historyState.error : ''
   useSettingsActivity(report, !!avatar, disabled)
+  useEffect(() => {
+    const requestId = ++historyRequestRef.current
+    setHistoryState(previous => previous.palette === palette
+      ? { ...previous, loading: true, error: '' }
+      : { palette, items: [], loading: true, error: '' })
+    window.api.listThemeBackgroundHistory(palette).then(items => {
+      if (requestId !== historyRequestRef.current) return
+      setHistoryState({ palette, items, loading: false, error: '' })
+    }).catch(error => {
+      if (requestId !== historyRequestRef.current) return
+      setHistoryState(previous => ({
+        palette,
+        items: previous.palette === palette ? previous.items : [],
+        loading: false,
+        error: settingsError(error, '读取背景历史失败，请重试。')
+      }))
+    })
+  }, [palette, settings.themeBackground, historyRetry])
   useEffect(() => {
     if (!saved) return
     const timeout = window.setTimeout(() => setSaved(null), 2000)
@@ -86,6 +118,31 @@ export default function GeneralSection({ settings, save, report }: SectionProps)
     } finally { setReadingBackground(false) }
   }
 
+  const removeHistoryBackground = async (item: ThemeBackgroundHistoryItem): Promise<void> => {
+    if (disabled) return
+    const targetPalette = palette
+    const requestId = ++historyRequestRef.current
+    setRemovingHistoryId(item.id)
+    setHistoryState(previous => previous.palette === targetPalette ? { ...previous, error: '' } : previous)
+    try {
+      const items = await window.api.removeThemeBackgroundHistory(targetPalette, item.id)
+      if (requestId === historyRequestRef.current) {
+        setHistoryState({ palette: targetPalette, items, loading: false, error: '' })
+      }
+    } catch (error) {
+      if (requestId === historyRequestRef.current) {
+        setHistoryState(previous => ({
+          palette: targetPalette,
+          items: previous.palette === targetPalette ? previous.items : [],
+          loading: false,
+          error: settingsError(error, '移除历史背景失败，请重试。')
+        }))
+      }
+    } finally {
+      setRemovingHistoryId(null)
+    }
+  }
+
   return <>
     <SettingsGroup title="外观">
       <SettingsRow title="界面主题" target="theme" status={status('theme')}>
@@ -108,6 +165,46 @@ export default function GeneralSection({ settings, save, report }: SectionProps)
           if (file && !disabled) void setBackgroundFromFile(file)
         }} />
       </SettingsRow>
+      <div className="preferences-theme-background-history" aria-label={`${PALETTE_INFO[palette].name} 背景历史记录`}>
+        <div className="preferences-theme-background-history__head">
+          <span className="preferences-theme-background-history__title">
+            {PALETTE_INFO[palette].name} 背景历史
+            {!historyLoading || historyItems.length > 0
+              ? <span className="preferences-theme-background-history__count">{historyItems.length} / {MAX_THEME_BACKGROUND_HISTORY}</span>
+              : null}
+          </span>
+          {historyItems.length > 0 ? <span className="preferences-description">点击缩略图重新设为背景</span> : null}
+        </div>
+        {historyError ? <div className="preferences-theme-background-history__status">
+          <span className="preferences-error">{historyError}</span>
+          <button type="button" className="preferences-theme-background-history__retry" disabled={disabled}
+            onClick={() => setHistoryRetry(value => value + 1)}>重试</button>
+        </div> : null}
+        {historyLoading && historyItems.length === 0 ? <p className="preferences-description">加载历史记录中…</p>
+          : historyItems.length === 0 && !historyError ? <p className="preferences-description">暂无历史记录，设置背景后会自动保存在这里。</p>
+            : historyItems.length > 0 ? <div className="preferences-theme-background-history__grid" role="group" aria-label={`${PALETTE_INFO[palette].name} 历史背景`}>
+              {historyItems.map((item, index) => {
+                const isActive = customBackground === item.dataUrl
+                const usedAt = historyTimeFormat.format(item.lastUsedAt)
+                return <div key={item.id} className="preferences-theme-background-history__item" data-active={isActive || undefined}>
+                  <button type="button" className="preferences-theme-background-history__apply"
+                    aria-pressed={isActive} disabled={disabled}
+                    aria-label={isActive ? `${PALETTE_INFO[palette].name} 当前背景 ${index + 1}` : `将第 ${index + 1} 张历史背景设为 ${PALETTE_INFO[palette].name} 背景`}
+                    title={isActive ? `${usedAt} · 当前背景` : `${usedAt} · 点击设为背景`}
+                    onClick={() => { if (!isActive && !disabled) void persist('themeBackground', { themeBackground: { palette, dataUrl: item.dataUrl } }) }}>
+                    <img src={item.dataUrl} alt="" loading="lazy" decoding="async" />
+                    {isActive ? <span className="preferences-theme-background-history__badge"><WorkspaceIcon name="Check" size={11} />当前</span> : null}
+                  </button>
+                  <button type="button" className="preferences-theme-background-history__remove"
+                    disabled={disabled} title="从历史记录中移除"
+                    aria-label={`移除 ${PALETTE_INFO[palette].name} 的第 ${index + 1} 张历史背景`}
+                    onClick={() => void removeHistoryBackground(item)}>
+                    <WorkspaceIcon name="X" size={12} />
+                  </button>
+                </div>
+              })}
+            </div> : null}
+      </div>
       {(['reduceTransparency', 'largeText'] as const).map(key => <SettingsRow key={key} htmlFor={`workbench-${key}`}
         title={key === 'reduceTransparency' ? '降低透明度' : '放大对话和终端文字'}>
         <input id={`workbench-${key}`} type="checkbox" role="switch" disabled={disabled} checked={appearance[key]}

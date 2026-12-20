@@ -25,7 +25,19 @@ export interface ThemeBackground {
   dataUrl: string | null
 }
 
+export interface ThemeBackgroundHistoryItem {
+  id: string
+  palette: Palette
+  dataUrl: string
+  lastUsedAt: number
+}
+
 export const MAX_THEME_BACKGROUND_LENGTH = 2 * 1024 * 1024
+export const MAX_THEME_BACKGROUND_HISTORY = 20
+
+export function isPalette(value: unknown): value is Palette {
+  return PALETTES.some(id => id === value)
+}
 
 export function isThemeBackgroundDataUrl(value: unknown): value is string {
   return typeof value === 'string' && value.length <= MAX_THEME_BACKGROUND_LENGTH && value === value.trim() &&
@@ -35,7 +47,7 @@ export function isThemeBackgroundDataUrl(value: unknown): value is string {
 export function isThemeBackground(value: unknown): value is ThemeBackground {
   if (!value || typeof value !== 'object') return false
   const { palette, dataUrl } = value as Partial<ThemeBackground>
-  return PALETTES.some(id => id === palette) && (dataUrl === null || isThemeBackgroundDataUrl(dataUrl))
+  return isPalette(palette) && (dataUrl === null || isThemeBackgroundDataUrl(dataUrl))
 }
 
 export function themeBackgroundSettingKey(palette: Palette): string {
