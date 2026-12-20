@@ -1,5 +1,5 @@
 import { defaultPalette } from '@shared/mac-appearance'
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
 import type { AdminAccount } from '../../../../shared/admin'
 import type { MacWindowAppearance } from '@shared/mac-appearance'
 import MacIcon from '../MacIcon'
@@ -7,6 +7,7 @@ import Web2termWordmark from '../Web2termWordmark'
 import AdminFeedback from './AdminFeedback'
 import type { FeedbackPreset } from './AdminFeedback'
 import AdminMachines from './AdminMachines'
+import AdminOnlineMachines from './AdminOnlineMachines'
 import AdminDeepSeekModel from './AdminDeepSeekModel'
 import AdminOverview from './AdminOverview'
 import type { AdminJump } from './AdminOverview'
@@ -24,6 +25,7 @@ const SECTIONS = [
   { id: 'release-notes', label: '更新说明', icon: 'FileText' },
   { id: 'users', label: '用户', icon: 'UserRound' },
   { id: 'machines', label: '机器', icon: 'Monitor' },
+  { id: 'online-machines', label: '在线统计', icon: 'Activity' },
   { id: 'deepseek-model', label: '模型配置', icon: 'Settings2' }
 ] as const
 type Section = typeof SECTIONS[number]['id']
@@ -76,7 +78,7 @@ export default function AdminApp({ theme, appearance }: { theme: 'light' | 'dark
   }, [])
 
   return <div className="admin" data-theme={theme} data-palette={appearance?.palette} data-large-text={appearance?.largeText || undefined}
-    data-solid={appearance?.reduceTransparency || undefined} data-collapsed={collapsed || undefined}>
+    data-solid={(appearance?.transparency ?? (appearance?.reduceTransparency ? 0 : 100)) === 0 || undefined} data-transparency={appearance?.transparency ?? (appearance?.reduceTransparency ? 0 : 100)} style={{ '--mac-nav-alpha': `${((appearance?.transparency ?? (appearance?.reduceTransparency ? 0 : 100)) * 0.78)}%` } as CSSProperties} data-collapsed={collapsed || undefined}>
     <aside className="admin__nav" id="admin-nav" hidden={collapsed} aria-label="管理后台导航">
       <div className="admin__brand">
         {appearance ? <div className="admin__logo">
@@ -110,6 +112,7 @@ export default function AdminApp({ theme, appearance }: { theme: 'light' | 'dark
           onShowFeedback={email => { setFeedbackPreset({ status: null, q: email, nonce: ++nonce.current }); setSection('feedback') }} />
       </div>
       <div className="admin__section" hidden={section !== 'machines'}><AdminMachines mac={!!appearance} /></div>
+      <div className="admin__section" hidden={section !== 'online-machines'}><AdminOnlineMachines active={section === 'online-machines'} /></div>
       <div className="admin__section" hidden={section !== 'deepseek-model'}><AdminDeepSeekModel /></div>
     </main>
   </div>

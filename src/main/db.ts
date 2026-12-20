@@ -350,6 +350,17 @@ CREATE TABLE IF NOT EXISTS settings (
   value TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS theme_background_history (
+  id           TEXT PRIMARY KEY,
+  palette      TEXT NOT NULL,
+  sha256       TEXT NOT NULL,
+  file_name    TEXT NOT NULL,
+  last_used_at INTEGER NOT NULL,
+  UNIQUE(palette, sha256)
+);
+CREATE INDEX IF NOT EXISTS idx_theme_background_history_palette
+  ON theme_background_history (palette, last_used_at DESC);
+
 -- SSH targets. The password never lands here in the clear: the secret column
 -- holds base64 of Electron's safeStorage ciphertext (DPAPI-backed on Windows),
 -- or an empty string when no password is stored.
@@ -722,6 +733,10 @@ export class ConversationStore {
    * install would be missing it and every query touching it would throw.
    */
   private migrate(): void {
+    const themeBackgroundColumns = this.db.prepare('PRAGMA table_info(theme_background_history)').all()
+    if (themeBackgroundColumns.some(column => column.name === 'data_url')) {
+      this.db.exec('ALTER TABLE theme_background_history RENAME COLUMN data_url TO file_name')
+    }
     const sshColumns = this.db.prepare('PRAGMA table_info(ssh_hosts)').all() as unknown as Array<{
       name: string
     }>
@@ -2568,6 +2583,112 @@ export class ConversationStore {
       this.db.exec('ROLLBACK')
       throw error
     }
+  }
+
+  migrateThemeBackgroundFiles(keys: readonly string[], writeFile: (dataUrl: string) => string): void {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      for (const key of keys) {
+        const value = this.getSetting(key)
+        if (value?.startsWith('data:')) this.setSetting(key, writeFile(value))
+      }
+      const legacy = this.db.prepare("SELECT id, palette, file_name, last_used_at FROM theme_background_history WHERE file_name LIKE 'data:%' LIMIT 8")
+      const find = this.db.prepare('SELECT id FROM theme_background_history WHERE palette = ? AND sha256 = ? AND id != ?')
+      const reuse = this.db.prepare('UPDATE theme_background_history SET last_used_at = MAX(last_used_at, ?) WHERE id = ?')
+      const update = this.db.prepare('UPDATE theme_background_history SET file_name = ?, sha256 = ? WHERE id = ?')
+      const remove = this.db.prepare('DELETE FROM theme_background_history WHERE id = ?')
+      for (;;) {
+        const rows = legacy.all() as Array<{ id: string; palette: string; file_name: string; last_used_at: number }>
+        if (!rows.length) break
+        for (const row of rows) {
+          const fileName = writeFile(row.file_name)
+          const sha256 = fileName.slice(0, 64)
+          const existing = find.get(row.palette, sha256, row.id) as { id: string } | undefined
+          if (existing) {
+            reuse.run(row.last_used_at, existing.id)
+            remove.run(row.id)
+          } else {
+            update.run(fileName, sha256, row.id)
+          }
+        }
+      }
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  private upsertThemeBackgroundHistory(palette: string, fileName: string, now: number, maxItems: number): void {
+    const limit = Math.max(1, Math.floor(maxItems))
+    const sha256 = fileName.slice(0, 64)
+    const maxRow = this.db.prepare(
+      'SELECT MAX(last_used_at) AS max_used FROM theme_background_history WHERE palette = ?'
+    ).get(palette) as { max_used: number | null } | undefined
+    const usedAt = Math.max(now, (maxRow?.max_used ?? 0) + 1)
+    const existing = this.db.prepare(
+      'SELECT id FROM theme_background_history WHERE palette = ? AND sha256 = ?'
+    ).get(palette, sha256) as { id: string } | undefined
+    if (existing) {
+      this.db.prepare(
+        'UPDATE theme_background_history SET file_name = ?, last_used_at = ? WHERE id = ?'
+      ).run(fileName, usedAt, existing.id)
+    } else {
+      this.db.prepare(
+        'INSERT INTO theme_background_history (id, palette, sha256, file_name, last_used_at) VALUES (?, ?, ?, ?, ?)'
+      ).run(randomUUID(), palette, sha256, fileName, usedAt)
+    }
+    this.db.prepare(
+      `DELETE FROM theme_background_history
+       WHERE palette = ? AND id NOT IN (
+         SELECT id FROM theme_background_history
+         WHERE palette = ?
+         ORDER BY last_used_at DESC
+         LIMIT ?
+       )`
+    ).run(palette, palette, limit)
+  }
+
+  /** Record a background in a theme's history without changing the active setting. */
+  recordThemeBackgroundHistory(palette: string, fileName: string, now: number, maxItems: number): void {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      this.upsertThemeBackgroundHistory(palette, fileName, now, maxItems)
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  /** Atomically save a theme's active background and promote it to the front of that theme's history. */
+  setThemeBackground(settingKey: string, palette: string, fileName: string, now: number, maxItems: number): void {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      this.setSetting(settingKey, fileName)
+      this.upsertThemeBackgroundHistory(palette, fileName, now, maxItems)
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  listThemeBackgroundHistory(palette: string, limit: number): Array<{ id: string; palette: string; fileName: string; lastUsedAt: number }> {
+    const capped = Math.floor(limit)
+    if (capped <= 0) return []
+    const rows = this.db.prepare(
+      `SELECT id, palette, file_name, last_used_at
+       FROM theme_background_history
+       WHERE palette = ?
+       ORDER BY last_used_at DESC
+       LIMIT ?`
+    ).all(palette, capped) as unknown as Array<{ id: string; palette: string; file_name: string; last_used_at: number }>
+    return rows.map(row => ({ id: row.id, palette: row.palette, fileName: row.file_name, lastUsedAt: row.last_used_at }))
+  }
+
+  removeThemeBackgroundHistory(palette: string, id: string): void {
+    this.db.prepare('DELETE FROM theme_background_history WHERE palette = ? AND id = ?').run(palette, id)
   }
 
   close(): void {

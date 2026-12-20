@@ -264,6 +264,7 @@
   let focusCancelDialogPending = null
   let focusCitationOperation = null
   let focusFileControl = null
+  let focusImageDownload = null
   let focusModelCache = null
   // Editing can remove the latest reply and temporarily expose an older one. It must
   // never be mistaken for the new reply or re-executed as a fresh command.
@@ -726,10 +727,14 @@
         : [...document.querySelectorAll('[' + attribute + ']')]
       return nodes.map(node => node.getAttribute(attribute)).filter(Boolean)
     })
+    const imageTurnAttr = PAGE.answerImages?.turnIdAttr
+    const imageTurnIds = imageTurnAttr ? new Set(queryAll(['[' + imageTurnAttr + ']'])
+      .map(node => answerImageTurnId(node.getAttribute(imageTurnAttr))).filter(Boolean)) : null
     const users = PAGE.computerUseRequests && PAGE.computerPositionUserBoundary
       ? fileUserTurns().filter(isVisibleElement).map(fileUserTurnPosition).filter(position => position !== null) : []
     return { path: location.pathname, positions: new Set(positions), maxPosition: positions.length && positions.every(value => /^\d+$/.test(value))
       ? Math.max(...positions.map(Number)) : null, ids: new Set(ids),
+      ...(imageTurnIds ? { imageTurnIds } : {}),
       ...(PAGE.computerPositionUserBoundary ? { maxUserPosition: users.length ? Math.max(...users) : null } : {}) }
   }
 
@@ -955,6 +960,29 @@
 
   // Reuse copies across focus polling; weak keys release them with their native image elements.
   const focusLayoutImageCopies = new WeakMap()
+  const copyRenderedImage = (image, source, limit) => {
+    const width = image.naturalWidth, height = image.naturalHeight
+    if (!image.complete || width <= 0 || height <= 0 || limit < 1024) return ''
+    const saved = focusLayoutImageCopies.get(image)
+    if (saved?.source === source && saved.width === width && saved.height === height && saved.limit === limit) return saved.value
+    let value = ''
+    try {
+      const canvas = document.createElement('canvas')
+      for (const edge of [1600, 1024, 640, 400]) {
+        const scale = Math.min(1, edge / width, edge / height)
+        canvas.width = Math.max(1, Math.round(width * scale)); canvas.height = Math.max(1, Math.round(height * scale))
+        const context = canvas.getContext('2d')
+        if (!context) break
+        context.drawImage(image, 0, 0, canvas.width, canvas.height)
+        const png = canvas.toDataURL('image/png')
+        if (png.length <= limit && png.startsWith('data:image/png;base64,')) { value = png; break }
+        const webp = canvas.toDataURL('image/webp', .85)
+        if (webp.length <= limit && /^data:image\/(?:webp|png);base64,/.test(webp)) { value = webp; break }
+      }
+    } catch { /* A cross-origin image may not expose its decoded pixels. */ }
+    focusLayoutImageCopies.set(image, { source, width, height, limit, value })
+    return value
+  }
 
   // User-measured DIL file entries are pressable spans, with no downloadable href.
   const focusNativeFileLinksOf = node => {
@@ -1058,27 +1086,8 @@
         const oversized = /^data:image\/(?:png|jpe?g|gif|webp|avif|bmp|svg\+xml)[;,]/i.test(source)
         if (!remote && !temporary && !oversized) continue
         // Copy only decoded native pixels. No fetch, navigation or access to another session is needed.
-        const width = image.naturalWidth, height = image.naturalHeight
-        if (image.complete && width > 0 && height > 0 && limit >= 1024) {
-          const saved = focusLayoutImageCopies.get(image)
-          if (saved?.source === source && saved.width === width && saved.height === height && saved.limit === limit) return saved.value || remote
-          let value = ''
-          try {
-            const canvas = document.createElement('canvas')
-            for (const edge of [1600, 1024, 640]) {
-              const scale = Math.min(1, edge / width, edge / height)
-              canvas.width = Math.max(1, Math.round(width * scale)); canvas.height = Math.max(1, Math.round(height * scale))
-              const context = canvas.getContext('2d')
-              if (!context) break
-              context.drawImage(image, 0, 0, canvas.width, canvas.height)
-              value = inlineImageOf(canvas.toDataURL('image/png'), limit)
-              if (!value) value = inlineImageOf(canvas.toDataURL('image/webp', .85), limit)
-              if (value) break
-            }
-          } catch { /* Tainted remote images keep their validated HTTPS source. */ }
-          focusLayoutImageCopies.set(image, { source, width, height, limit, value })
-          if (value) return value
-        }
+        const value = copyRenderedImage(image, source, limit)
+        if (value) return value
         if (remote) return remote
       }
       return ''
@@ -1387,8 +1396,130 @@
       })
     })
   }
-  const layoutMarkdown = layout => '\n\n<!--focus-layout ' + JSON.stringify(layout.data).replace(/</g, '\\u003c') + ' -->\n' +
+  const layoutMarkdown = layout => '\n\n<!--focus-layout ' + JSON.stringify(layout.data).replace(/</g, '\\u003c').replace(/--/g, '\\u002d\\u002d') + ' -->\n' +
     layout.fallback.split('\n').map(line => '> ' + line).join('\n') + '\n\n'
+
+  const answerImageSource = image => {
+    const source = image?.currentSrc || image?.getAttribute?.('src')
+    if (!source || source.length > 4096 || /[\s\u0000-\u001f\u007f]/.test(source)) return null
+    try {
+      const url = new URL(source, location.href)
+      if (url.username || url.password) return null
+      const samePage = url.origin === location.origin
+      if (url.protocol === 'blob:') return samePage ? url : null
+      return url.protocol === 'https:' && (samePage && url.pathname.startsWith('/backend-api/') ||
+        /(?:^|\.)oaiusercontent\.com$/.test(url.hostname)) ? url : null
+    } catch { return null }
+  }
+
+  const answerImageScopesOf = node => {
+    const rules = PAGE.answerImages
+    if (!rules || !node || node.closest?.(rules.userSelector)) return []
+    const direct = node.closest?.(rules.replySelector)
+    if (direct) return messageIdOf(direct) ? [direct] : []
+    const assistantMarkers = [...(PAGE.assistantSelectors || []), ...(PAGE.assistantReplySelectors || [])]
+    if (!assistantMarkers.some(selector => node.matches?.(selector))) return []
+    const turn = node.closest?.('[' + rules.turnIdAttr + ']')
+    if (!turn || !answerImageTurnId(turn.getAttribute(rules.turnIdAttr))) return []
+    const scopes = [...turn.querySelectorAll(rules.replySelector)].filter(scope =>
+      scope.closest?.('[' + rules.turnIdAttr + ']') === turn &&
+      !scope.closest?.(rules.userSelector) &&
+      !!messageIdOf(scope) &&
+      !!(scope.compareDocumentPosition?.(node) & Node.DOCUMENT_POSITION_FOLLOWING)
+    )
+    if (!scopes.length) return []
+    // Only the last visible assistant node in this turn claims preceding sibling galleries.
+    const peers = queryAllAssistant().filter(peer =>
+      peer !== node &&
+      !node.contains?.(peer) &&
+      peer.closest?.('[' + rules.turnIdAttr + ']') === turn &&
+      !peer.matches?.(rules.replySelector) &&
+      !scopes.some(scope => scope.contains?.(peer)) &&
+      isVisibleElement(peer) &&
+      !!(node.compareDocumentPosition?.(peer) & Node.DOCUMENT_POSITION_FOLLOWING)
+    )
+    return peers.length ? [] : scopes
+  }
+
+  const answerImageItemsOf = node => {
+    const rules = PAGE.answerImages
+    if (!rules) return []
+    const excluded = `${rules.userSelector}, .sr-only, blockquote, [hidden], [inert], [aria-hidden="true"]`
+    return answerImageScopesOf(node).flatMap(scope => {
+      const scopeMessageId = messageIdOf(scope)
+      return [...scope.querySelectorAll(rules.imageSelector)].flatMap(image => {
+        if (image.closest(excluded) || !isVisibleElement(image)) return []
+        const source = answerImageSource(image)
+        return source ? [{ image, source, scopeMessageId }] : []
+      })
+    })
+  }
+
+  const answerImagesOf = node => answerImageItemsOf(node).map(({ image, source }) => ({ image, source }))
+
+  const readyAnswerImage = ({ image }) => image.complete && Math.min(image.naturalWidth, image.naturalHeight) >= 192
+
+  const readAnswerImageMarkdown = (node, layouts) => {
+    const images = answerImageItemsOf(node).filter(item => readyAnswerImage(item) &&
+      !layouts.some(layout => layout.element.contains(item.image)))
+    const unique = [...new Map(images.map(item => [item.source.href, item])).values()].slice(0, 4)
+    if (!unique.length) return ''
+    const fallback = '图片已生成，可在原始网页查看。'
+    const sourceMessageId = unique[0].scopeMessageId
+    if (!/^[a-zA-Z0-9_:-]{1,160}$/.test(sourceMessageId || '')) return '\n\n' + fallback
+    const children = unique.flatMap(({ image, source }) => {
+      const preview = copyRenderedImage(image, source.href, Math.min(125000, Math.floor(160000 / unique.length))) ||
+        (source.protocol === 'https:' ? source.href : '')
+      return preview ? [{ tag: 'img', attrs: { src: preview, alt: collapse(image.getAttribute('alt')).slice(0, 300) || '生成的图片' } }] : []
+    })
+    return children.length ? layoutMarkdown({ fallback, data: { version: 1, sourceMessageId, label: '生成的图片',
+      width: 960, kind: 'gallery', root: { tag: 'figure', children } } }) : '\n\n' + fallback
+  }
+
+  const focusImageDialogs = 'dialog[open], [role="dialog"], [aria-modal="true"]'
+  const captureImageBudgets = [125000, 80000, 53333, 40000]
+  const findFocusImage = (reply, previewSource) => {
+    const images = answerImagesOf(reply)
+    const unique = [...new Map(images.filter(readyAnswerImage).map(item => [item.source.href, item])).values()].slice(0, 4)
+    if (!unique.length) return null
+    const select = matches => matches.length === 1 ? matches[0] : null
+    if (!previewSource.startsWith('data:')) return select(unique.filter(item => item.source.href === previewSource))
+    const usual = captureImageBudgets[unique.length - 1]
+    const find = budget => unique.filter(({ image, source }) => copyRenderedImage(image, source.href, budget) === previewSource)
+    for (const budget of [usual, ...captureImageBudgets.filter(value => value !== usual)]) {
+      const matches = find(budget)
+      if (matches.length) return select(matches)
+    }
+    return null
+  }
+
+  const focusImageViewer = operation => {
+    const dialogs = [...document.querySelectorAll(focusImageDialogs)].filter(dialog => !operation.before.has(dialog) && isVisibleElement(dialog))
+    const viewers = dialogs.flatMap(dialog => {
+      const buttons = [...dialog.querySelectorAll('button[aria-label]')].filter(button =>
+        button.closest(focusImageDialogs) === dialog && isVisibleElement(button))
+      const download = buttons.filter(button => /下载|\bdownload\b/i.test(button.getAttribute('aria-label') || ''))
+      if (download.length !== 1) return []
+      const images = [...dialog.querySelectorAll('img')].filter(image => image.closest(focusImageDialogs) === dialog && isVisibleElement(image))
+      const primary = images.filter(image => {
+        const box = image.getBoundingClientRect()
+        return !image.closest('[data-image-thumbnail]') && box.width >= 120 && box.height >= 80
+      })
+      const selected = primary.length ? primary : images.filter(image => {
+        const thumbnail = image.closest('[data-image-thumbnail][aria-current]')
+        return thumbnail && thumbnail.getAttribute('aria-current') !== 'false'
+      })
+      if (!selected.some(image => {
+        if (!readyAnswerImage({ image })) return false
+        const source = answerImageSource(image)?.href
+        return source && (source === operation.source || (operation.preview.startsWith('data:') &&
+          captureImageBudgets.some(budget => copyRenderedImage(image, source, budget) === operation.preview)))
+      })) return []
+      const close = buttons.filter(button => /关闭|\bclose\b/i.test(button.getAttribute('aria-label') || ''))
+      return [{ dialog, download: download[0], close: close.length === 1 ? close[0] : null }]
+    })
+    return viewers.length === 1 ? viewers[0] : null
+  }
 
   /** Preserve the rendered answer structure as Markdown for the app-owned transcript. */
   /** Plain links only; popover HTML, handlers and page-private objects never cross the bridge. */
@@ -1774,9 +1905,11 @@
       .trim()
       .replace(/(^|\n)([ \t]*)\u0000focus-code:(\d+)\u0000/g, (_, before, indent, index) =>
         before + indent + codeMarkdown[Number(index)].replace(/\n/g, '\n' + indent))
+    const imageMarkdown = !rawRoot && PAGE.answerImages && !replyIsGenerating(node) ? readAnswerImageMarkdown(node, layouts) : ''
+    const answer = imageMarkdown ? (markdown + imageMarkdown).trim() : markdown
     const thinkingStatus = typeof PAGE !== 'undefined' && PAGE.assistantThinkingStatusPattern
       ? new RegExp(PAGE.assistantThinkingStatusPattern) : null
-    return thinkingStatus ? markdown.replace(thinkingStatus, '').trim() : markdown
+    return thinkingStatus ? answer.replace(thinkingStatus, '').trim() : answer
   }
   /** True when this turn is an ASSISTANT one, decided by structure rather than by class. */
   const isAssistantTurn = (node) => {
@@ -1790,7 +1923,8 @@
     if (roles && roles.length > 0) return roles.some((selector) => node.matches(selector))
     const markers = PAGE.assistantReplySelectors
     if (!markers || markers.length === 0) return true
-    return markers.some((selector) => node.matches(selector) || node.querySelector(selector) !== null)
+    return markers.some((selector) => node.matches(selector) || node.querySelector(selector) !== null) ||
+      (!!PAGE.answerImages && answerImagesOf(node).length > 0)
   }
 
   /**
@@ -1833,7 +1967,9 @@
     // position we cannot control. See `selectAllIn`.
     selectAllIn(element)
     // Keep focus/selection honest so ProseMirror records a real edit.
-    document.execCommand('insertText', false, text)
+    // Chromium can ignore an empty insertText, leaving the selected text in the editor.
+    if (text === '') document.execCommand('delete', false)
+    else document.execCommand('insertText', false, text)
     return composerMatches(element, text)
   }
 
@@ -1917,7 +2053,10 @@
     })
   }
 
-  const queryAllAssistant = () => queryAll(PAGE.assistantSelectors)
+  const queryAllAssistant = () => {
+    const extra = PAGE.answerImages?.replySelector
+    return queryAll(extra ? [...PAGE.assistantSelectors, extra] : PAGE.assistantSelectors)
+  }
   const queryAllMessages = () => queryAll(PAGE.messageSelectors)
 
   // ChatGPT can keep hidden old turns after the active thread in document order.
@@ -1941,17 +2080,31 @@
    * because an empty answer here must never become an empty identity.
    */
   const messageIdAttrs = () => [...new Set([PAGE.messageIdAttr, ...(PAGE.messageIdAttrs || [])].filter(Boolean))]
+  const answerImageTurnId = turnKey => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(turnKey || '') ? 'image-turn:' + turnKey : null
   const messageIdOf = (node) => {
     if (!node) return null
     for (const attribute of messageIdAttrs()) {
       const value = node.getAttribute(attribute)
       if (value) return value
     }
-    return null
+    const rules = PAGE.answerImages
+    if (!rules || !node.matches?.(rules.replySelector)) return null
+    const turnKey = node.closest('[' + rules.turnIdAttr + ']')?.getAttribute(rules.turnIdAttr)
+    return answerImageTurnId(turnKey)
+  }
+
+  const hasCurrentAnswerImage = node => {
+    const rules = PAGE.answerImages
+    const images = answerImagesOf(node)
+    if (!rules || images.some(({ image }) => !image.complete) || !images.some(readyAnswerImage)) return false
+    const newestUser = queryAll([rules.userSelector]).filter(isVisibleElement).at(-1)
+    return !!newestUser && !node.contains(newestUser) &&
+      !!(newestUser.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING)
   }
 
   const pageReplyAttrs = () => [...new Set([
     ...messageIdAttrs(),
+    ...(PAGE.answerImages ? [PAGE.answerImages.turnIdAttr, 'data-testid', 'data-response-body', 'data-chatgpt-search-message-ids'] : []),
     PAGE.replyStreamingAttribute,
     ...(PAGE.dotChat ? ['data-dot-message', 'data-message-render-skipped', 'data-dot-typing', 'data-visible', 'data-replacing'] : []),
     ...(PAGE.focus?.thinkingDisclosure ? ['data-state', 'aria-expanded', 'data-open'] : []),
@@ -4500,6 +4653,25 @@
    */
   const USER_TEXT_SENTINEL = '\u2063\u2063'
 
+  let chatgptHomePromptStart = ''
+  const restoreChatgptHomeDraft = () => {
+    if (!chatgptHomePromptStart || location.origin !== 'https://chatgpt.com' || location.pathname !== '/' ||
+        state.programmatic || fileSend || focusEditing) return
+    const composer = getComposer()
+    const draft = readComposer(composer)
+    if (!draft) return
+    const boundary = draft.indexOf(USER_TEXT_SENTINEL)
+    const prefix = collapse(boundary < 0 ? draft : draft.slice(0, boundary))
+    const exact = !!state.prefix && prefix === collapse(state.prefix)
+    // The home draft can have been saved with another workspace's environment or tools.
+    // Require the app's role, its protocol sections and the recorded user-text boundary.
+    const marked = boundary >= 0 && prefix.startsWith(chatgptHomePromptStart + ' 【任务路由】 ') &&
+      prefix.includes(' 【需要执行时】 ') && prefix.includes(' 【执行环境】 ')
+    if ((!exact && !marked) || draftAttachmentEvidence() || hasDraftImageAttachment() || findStopButton()) return
+    const userDraft = boundary < 0 ? '' : draft.slice(boundary + USER_TEXT_SENTINEL.length)
+    insertText(composer, userDraft)
+  }
+
   /**
    * True once composing this draft has failed.
    *
@@ -6414,10 +6586,11 @@
   const computerTurnIsNew = (node, wait) => {
     if (!node?.isConnected || !isVisibleElement(node)) return false
     if (messageIdAttrs().length) {
-      if (!wait.baseline.ids?.size && !isComputerNewChatPath(wait.baseline.path)) return false
       const id = messageIdOf(node)
+      const baselineIds = PAGE.answerImages && id?.startsWith('image-turn:') ? wait.baseline.imageTurnIds : wait.baseline.ids
+      if (!baselineIds?.size && !isComputerNewChatPath(wait.baseline.path)) return false
       // History rendered later lands above the newest turn; only the newest can be this send's reply.
-      return !!id && !wait.baseline.ids.has(id) && latestReplyNode(queryAllAssistant()) === node
+      return !!id && !baselineIds?.has(id) && latestReplyNode(queryAllAssistant()) === node
     }
     // An empty virtual list in an existing conversation proves no history boundary.
     // Only a new chat's home route may start from an empty baseline.
@@ -7141,18 +7314,23 @@
     if (onDotSurface() || PAGE.dotChat) return
     const statusSelector = PAGE.assistantReplyStatusSelector
     if ((!PAGE.messageIdAttr && !statusSelector) || findStopButton()) return
-    for (const node of queryAllAssistant()) {
+    const nodes = queryAllAssistant()
+    const latest = PAGE.answerImages ? latestReplyNode(nodes) : null
+    for (const node of nodes) {
       if (!isAssistantTurn(node) || replyIsGenerating(node)) continue
       const status = statusSelector && node.querySelector(statusSelector)
       const replyStatusTitle = status && replyRootOf(node) !== node ? readDisclosureTitle(status, PAGE.focus?.thinkingDisclosure) : ''
       const messageId = messageIdOf(node) || (replyStatusTitle && turnKeyOf(node))
       if (!messageId) continue
+      const imageReply = PAGE.answerImages && messageId.startsWith('image-turn:')
+      if (imageReply && (node !== latest || state.awaitingReplySince || state.programmatic || !hasCurrentAnswerImage(node))) continue
       const text = readReplyMarkdown(node)
       if (!text || looksLikeCommandReply(text) || looksLikeQuestionReply(text) || looksLikeComputerReply(text) ||
         looksLikeReviewReply(text) || looksLikeStandaloneProjectRulesReply(text) ||
         looksLikeDsmlToolCall(text) || reportedHistoryMarkdown.get(messageId) === text) continue
       reportedHistoryMarkdown.set(messageId, text)
       report({ event: 'assistant-history-markdown', messageId, text,
+        ...(imageReply ? { imageReply: true, pagePath: location.pathname, computerPageEpoch } : {}),
         ...(replyStatusTitle ? { replyStatusTitle, pagePath: location.pathname, computerPageEpoch } : {}) })
     }
   }
@@ -7686,8 +7864,8 @@
   }
 
   /** Final prose and leaked analysis both settle without inspecting nested command examples. */
-  const settleAssistantReply = (messageId, text, checkSettledRequest = null) => {
-    if (!text.trim() || pendingAssistantCompletion?.messageId === messageId) return
+  const settleAssistantReply = (messageId, text, checkSettledRequest = null, imageReply = false) => {
+    if ((!text.trim() && !imageReply) || pendingAssistantCompletion?.messageId === messageId) return
     if (state.awaitingReplySince === 0) {
       const latest = latestReplyNode(queryAllAssistant())
       if (latest && isAssistantTurn(latest) && !replyIsGenerating(latest)) scheduleAutoExpandThinking(latest, 120)
@@ -7710,12 +7888,14 @@
       const nodes = queryAllAssistant()
       const latest = latestReplyNode(nodes)
       if (!latest || !isAssistantTurn(latest) || !latest.isConnected) return
-      if (!focusReviewToken && continueCutOffReply(latest)) return
-      if (PAGE.replyError && replyErrorWait === state.awaitingReplySince) {
-        if (finishFailedReply()) return
-      } else if (!focusReviewToken && retryFailedReply(latest)) return
-      const unrenderedProtocol = !focusReviewToken && typeof hasUnrenderedProtocolCodeBlock === 'function' && hasUnrenderedProtocolCodeBlock(latest)
-      if (replyIsGenerating(latest) || turnKeyOf(latest) !== messageId || readReplyText(latest) !== text) {
+      if (!imageReply) {
+        if (!focusReviewToken && continueCutOffReply(latest)) return
+        if (PAGE.replyError && replyErrorWait === state.awaitingReplySince) {
+          if (finishFailedReply()) return
+        } else if (!focusReviewToken && retryFailedReply(latest)) return
+      }
+      const unrenderedProtocol = !imageReply && !focusReviewToken && typeof hasUnrenderedProtocolCodeBlock === 'function' && hasUnrenderedProtocolCodeBlock(latest)
+      if (replyIsGenerating(latest) || turnKeyOf(latest) !== messageId || (!imageReply && readReplyText(latest) !== text)) {
         scheduleCheck()
         return
       }
@@ -7724,11 +7904,13 @@
             typeof scheduleEmptyTextRetry === 'function' && scheduleEmptyTextRetry(latest, messageId)) return
         if (hasUnrenderedProtocolCodeBlock(latest, false)) return
       }
-      if (handleSafetyLeak(messageId, text, latest)) return
+      if (!imageReply && handleSafetyLeak(messageId, text, latest)) return
       if (!focusReviewToken && checkSettledRequest?.(latest)) return
+      if (imageReply && (focusReviewToken || !hasCurrentAnswerImage(latest))) return
       const { markdown, fallback } = readSettledReply(latest, text)
+      if (imageReply && !markdown.trim()) return
       const unquotedMarkdown = markdown.replace(/^[ \t]*>.*$/gm, '')
-      if (!focusReviewToken && typeof looksLikeProtocolCode === 'function' && !looksLikeProtocolCode(text) && looksLikeProtocolCode(unquotedMarkdown)) {
+      if (!imageReply && !focusReviewToken && typeof looksLikeProtocolCode === 'function' && !looksLikeProtocolCode(text) && looksLikeProtocolCode(unquotedMarkdown)) {
         if (typeof emptyTextRetryExhausted === 'function' && !emptyTextRetryExhausted(messageId) &&
             typeof scheduleEmptyTextRetry === 'function' && scheduleEmptyTextRetry(latest, messageId)) return
         return
@@ -7747,7 +7929,7 @@
       }
       // Claude's plain-text read can flatten the thinking caption and the first
       // answer line. The settled Markdown preserves that boundary.
-      const completed = /^(?:#{1,6}\s*)?(?:\*\*)?(?:【任务完成】|任务完成(?=$|[\s。！!：:]))/.test(text.trimStart()) ||
+      const completed = imageReply || /^(?:#{1,6}\s*)?(?:\*\*)?(?:【任务完成】|任务完成(?=$|[\s。！!：:]))/.test(text.trimStart()) ||
         (assistantThinkingPrefix !== null &&
           /^【任务完成】[ \t]*(?:\r?\n|$)/.test(markdown.replace(assistantThinkingPrefix, '').trimStart()))
       const refusal = geminiRefusalAfterCommand(messageId, markdown, latest)
@@ -7821,6 +8003,12 @@
     const completedReply = completionKeyOf(node)
     if (completedReply && reportedCompletions.has(completedReply)) {
       noteScan(turnKeyOf(node), 'completed-reply-history')
+      return
+    }
+    if (PAGE.answerImages && node.matches?.(PAGE.answerImages.replySelector)) {
+      const messageId = messageIdOf(node)
+      if (messageId && messageId !== state.lastCommandMessageId && !focusReviewToken && !state.pendingQuestion &&
+        !replyIsGenerating(node) && hasCurrentAnswerImage(node)) settleAssistantReply(messageId, '', null, true)
       return
     }
     // Before the role check: a turn cut off while thinking may have no answer marker yet.
@@ -8249,6 +8437,7 @@
   }
   const observer = new MutationObserver(() => {
     lastReplyMutationAt = Date.now()
+    restoreChatgptHomeDraft()
     if (PAGE.focus?.thinkingDisclosure) {
       const latest = latestReplyNode(queryAllAssistant().filter(isAssistantTurn))
       if (latest) focusDisclosureProgressOf(latest, PAGE.focus.thinkingDisclosure, focusGenerationState())
@@ -8277,6 +8466,13 @@
     attributeFilter: pageReplyAttrs()
   })
   observeReplyMutations()
+  // Decoding a generated image can finish without another DOM mutation.
+  document.addEventListener('load', event => {
+    const rules = PAGE.answerImages
+    if (!rules || !event.target?.matches?.(rules.imageSelector)) return
+    scheduleCheck()
+    if (!state.awaitingReplySince) scheduleRenderedAssistantHistory()
+  }, true)
 
   /**
    * Last resort for 结束任务: click the composer's primary action, when nothing else found a
@@ -9615,6 +9811,7 @@
       }
       if (typeof config.promptInjectionEnabled === 'boolean') state.promptInjectionEnabled = config.promptInjectionEnabled
       if (typeof config.prefix === 'string') state.prefix = config.prefix
+      if (typeof config.chatgptHomePromptStart === 'string') chatgptHomePromptStart = collapse(config.chatgptHomePromptStart)
       if (['full', 'delta', 'reminder', 'none', null].includes(config.injectionMode)) state.injectionMode = config.injectionMode
       if (typeof config.injectionReason === 'string' || config.injectionReason === null) state.injectionReason = config.injectionReason
       if (typeof config.injectionPlanToken === 'string' || config.injectionPlanToken === null) state.injectionPlanToken = config.injectionPlanToken
@@ -9676,7 +9873,7 @@
           fileSend = null
         }
         PAGE = { ...PAGE, dotChat: false, computerUseRequests: false, computerPositionUserBoundary: false, computerReplyIgnoreSelectors: [], computerReplyAllRoots: false, conversationPathPattern: '', newChatPathPattern: '', ignoreHiddenReplyNodes: false, assistantRoleSelectors: [], replyStreamingAttribute: '', messageIdAttrs: [], disabledControlSelectors: [], conversationLinkSelectors: [], syncVisibleConversationLinks: false, continueButtonLabels: [], stoppedReplyLabels: [], replyError: null, failedReplyRetry: null, focus: null, nativeEdit: null, answerCharts: null, fileTurnPositionAttr: '', fileTurnPositionSelector: '', fileAssistantSelectors: [], fileUserTurnSelector: '', fileUserTurnFallbackSelector: '', fileUserTurnKeyAttr: '', fileUserTurnIdAttr: '', fileImagesMayUseNames: false, fileDuplicateNameSuffix: false, fileSplitNameCards: false, fileAttachmentCardSelector: '', fileDraftCardSelector: '', fileDraftIgnoreSelector: '', fileDraftImageSelector: '', fileSentImageSelector: '', fileDraftNameReferenceAttribute: '', fileUploadProgressSelector: '', fileComposerRootSelector: '', fileUploadMenuSelectors: [], fileLocalUploadSelector: '', fileLocalUploadLabels: [],
-          fileGroupedUserTurns: null, fileApprovalDialogSelector: '', fileInputSelector: '',
+          answerImages: null, fileGroupedUserTurns: null, fileApprovalDialogSelector: '', fileInputSelector: '',
           assistantReplyHasSections: false, assistantReplyStatusSelector: '', assistantReplyAnnouncementPrefix: '', assistantThinkingPrefixPattern: '', assistantThinkingStatusPattern: '', ...selectors }
         assistantThinkingPrefix = selectors.assistantThinkingPrefixPattern ? new RegExp(selectors.assistantThinkingPrefixPattern) : null
         assistantThinkingStatus = selectors.assistantThinkingStatusPattern ? new RegExp(selectors.assistantThinkingStatusPattern) : null
@@ -9706,6 +9903,7 @@
       if (PAGE.computerUseRequests && PAGE.focus?.composerModeChoice) sampleGeminiComputerMode()
       if (PAGE.syncVisibleConversationLinks) scheduleVisibleHistorySync()
       scheduleRenderedAssistantHistory()
+      restoreChatgptHomeDraft()
       return { ...state }
     },
 
@@ -10895,6 +11093,64 @@
       return outcome === 'ok' && !restored ? 'unknown' : outcome
     },
 
+    /** Open and download only the generated photo that matches the selected transcript preview. */
+    controlFocusImageDownload(request, expectedPath) {
+      if (!PAGE.answerImages || location.pathname !== expectedPath ||
+        !request || !/^[0-9a-f-]{36}$/i.test(request.token || '')) return 'cancelled'
+      const operation = focusImageDownload
+      if (request.action === 'close') {
+        if (operation?.token !== request.token) return 'cancelled'
+        focusImageDownload = null
+        const viewer = operation.viewer ? focusImageViewer(operation) : null
+        if (viewer?.dialog === operation.viewer?.dialog) viewer?.close?.click()
+        return 'ok'
+      }
+      if (focusFileControl || focusCitationOperation || focusEditing || focusModeChanging || state.programmatic || fileSend) return 'busy'
+      if (request.action === 'prepare') {
+        const { sourceMessageId, previewSource } = request.target || {}
+        if (!/^image-turn:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(sourceMessageId || '') ||
+          typeof previewSource !== 'string' || previewSource.length > 125000 || !/^(?:https:\/\/|data:image\/(?:png|webp);base64,)/.test(previewSource) ||
+          !Number.isSafeInteger(request.deadline) || request.deadline <= Date.now() || request.deadline > Date.now() + 21000) return 'invalid'
+        if (operation && operation.deadline > Date.now()) return 'busy'
+        const before = new Set([...document.querySelectorAll(focusImageDialogs)].filter(isVisibleElement))
+        if (before.size) return 'busy'
+        const replies = queryAllAssistant().filter(node => node.matches(PAGE.answerImages.replySelector) &&
+          messageIdOf(node) === sourceMessageId && isVisibleElement(node))
+        if (replies.length !== 1) return 'unavailable'
+        const reply = replies[0]
+        focusImageDownload = { token: request.token, deadline: request.deadline, generation: state.taskPromptGeneration,
+          reply, sourceMessageId, preview: previewSource, before, source: '', viewer: null, clicked: false }
+        reply.scrollIntoView({ block: 'nearest', behavior: 'instant' })
+        return 'ok'
+      }
+      if (!operation || operation.token !== request.token || operation.deadline <= Date.now() ||
+        operation.generation !== state.taskPromptGeneration) return 'cancelled'
+      if (request.action === 'open') {
+        if (operation.source) return 'ok'
+        if (!operation.reply.isConnected || messageIdOf(operation.reply) !== operation.sourceMessageId) return 'unavailable'
+        const selected = findFocusImage(operation.reply, operation.preview)
+        const button = selected?.image.closest('button[data-testid="generated-image-preview"]')
+        if (!button) return 'pending'
+        if (!operation.reply.contains(button) || button.disabled || !isVisibleElement(button)) return 'unavailable'
+        operation.source = selected.source.href
+        button.click()
+        return 'ok'
+      }
+      if (!operation.source) return 'unavailable'
+      const viewer = focusImageViewer(operation)
+      if (request.action === 'ready') {
+        if (!viewer || viewer.download.disabled || viewer.download.getAttribute('aria-busy') === 'true' || viewer.download.getAttribute('aria-disabled') === 'true') return 'pending'
+        operation.viewer = viewer
+        return 'ok'
+      }
+      if (request.action !== 'download' || !operation.viewer || !viewer || viewer.dialog !== operation.viewer.dialog ||
+        viewer.download !== operation.viewer.download || viewer.download.disabled || viewer.download.getAttribute('aria-busy') === 'true' ||
+        viewer.download.getAttribute('aria-disabled') === 'true' || operation.clicked) return 'unavailable'
+      operation.clicked = true
+      viewer.download.click()
+      return 'ok'
+    },
+
     /** Replay only the file link the user selected, through the page's existing authenticated handler. */
     openFocusFileLink(request, expectedPath) {
       if (!PAGE.focus || !request || !/^[a-zA-Z0-9_:-]{1,160}$/.test(request.sourceMessageId || '') ||
@@ -11367,14 +11623,7 @@
       const element = getComposer()
       if (!element) return false
       if (!collapse(readComposer(element))) return true
-      insertText(element, '')
-      if (collapse(readComposer(element)) && element.tagName !== 'TEXTAREA' && element.tagName !== 'INPUT') {
-        // An empty insertText can be a no-op in contenteditable editors; delete the selection instead.
-        element.focus()
-        selectAllIn(element)
-        document.execCommand('delete', false)
-      }
-      return !collapse(readComposer(element))
+      return insertText(element, '')
     },
     rendererThrottleProbeState() {
       return { visibility: document.visibilityState, idle: !!getComposer() && !focusEditing && !focusModeChanging && !fileSend &&
@@ -11420,6 +11669,7 @@
       }
       // Every page-specific read below comes from the platform's measured focus rules.
       const rules = PAGE.focus || { reasoningSelectors: [] }
+      restoreChatgptHomeDraft()
       const composer = getComposer()
       const sendFailure = focusSendFailureOf()?.data ?? null
       const pageModes = rules.composerModes && !rules.runSettings ? focusComposerModesOf(composer).map(mode => mode.data) : undefined

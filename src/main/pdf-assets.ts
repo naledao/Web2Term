@@ -3,11 +3,15 @@ import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { app, protocol } from 'electron'
 import { PDF_ASSETS, PDF_ASSET_SCHEME } from '../shared/pdf-assets'
+import { THEME_BACKGROUND_SCHEME } from '../shared/mac-appearance'
 
-export function registerPdfAssetScheme(): void {
+export function registerLocalAssetSchemes(): void {
   protocol.registerSchemesAsPrivileged([{
     scheme: PDF_ASSET_SCHEME,
     privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true }
+  }, {
+    scheme: THEME_BACKGROUND_SCHEME,
+    privileges: { standard: true, secure: true }
   }])
 }
 

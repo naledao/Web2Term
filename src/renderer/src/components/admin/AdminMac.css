@@ -12,7 +12,7 @@
   --gutter: clamp(20px, 2.4vw, 42px);
   --window-inset: 0px;
   --title-start: calc(56px + var(--window-inset));
-  --nav-material: color-mix(in srgb, var(--bg-chrome) 78%, transparent);
+  --nav-material: color-mix(in srgb, var(--bg-chrome) var(--mac-nav-alpha, 78%), transparent);
   grid-template-columns: clamp(192px, 16vw, 236px) minmax(0, 1fr);
   font: var(--body)/1.5 -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif;
   font-variant-numeric: tabular-nums;
@@ -180,7 +180,7 @@
   padding-bottom: 0; gap: 0; container: overview / inline-size;
   .admin-page__header > div { gap: 18px; }
   .admin-page__header h1 { margin-right: auto; }
-  .admin-overview__online { font-size: var(--small); color: var(--muted); -webkit-app-region: no-drag; }
+  .admin-overview__online { border: 0; padding: 0; background: transparent; font-size: var(--small); color: var(--muted); -webkit-app-region: no-drag; cursor: pointer; }
   .admin-overview__online[data-online]::before {
     content: ''; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--ok); vertical-align: 1px;
   }

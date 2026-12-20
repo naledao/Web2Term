@@ -5,36 +5,51 @@ import type { AvatarEditorRef } from 'react-avatar-editor'
 import { CHAT_PLATFORMS } from '@shared/platforms'
 import { focusPlatformLabels } from '@shared/focus-chat'
 import type { AppSettingsPatch } from '@shared/types'
-import { defaultPalette, resolvedPalette } from '@shared/mac-appearance'
+import { MAC_PALETTE_INFO, defaultPalette, resolvedPalette, themeBackgroundUrl, type ThemeBackgroundHistoryItem } from '@shared/mac-appearance'
+import { readThemeBackgroundFile } from '../../theme-background-image'
 import { PaletteChoices } from '../MacAppearancePicker'
 import SettingsIcon from './SettingsIcon'
 import SettingsRow, { SettingsGroup, settingsError, useSettingsActivity } from './SettingsRow'
 import type { SectionProps } from './SettingsRow'
 
-type ImmediateField = 'theme' | 'defaultPlatformId' | 'defaultChatView' | 'loadAllSessionPagesOnStartup'
+type ImmediateField = 'theme' | 'themeBackground' | 'defaultPlatformId' | 'defaultChatView' | 'loadAllSessionPagesOnStartup'
 type AvatarDraft = { image: string; x: number; y: number; scale: number }
 
-export default function GeneralSection({ settings, save, report }: SectionProps): JSX.Element {
+export default function GeneralSection({ settings, save, report, transparencyPreview, setTransparencyPreview }: SectionProps & { transparencyPreview?: number | null; setTransparencyPreview?: (value: number | null) => void }): JSX.Element {
   const [avatar, setAvatar] = useState<AvatarDraft | null>(null)
   const [readingAvatar, setReadingAvatar] = useState(false)
+  const [readingBackground, setReadingBackground] = useState(false)
+  const [backgroundHistory, setBackgroundHistory] = useState<ThemeBackgroundHistoryItem[]>([])
   const [pending, setPending] = useState<ImmediateField | 'avatar' | null>(null)
   const [editing, setEditing] = useState<AppSettingsPatch>({})
   const [saved, setSaved] = useState<ImmediateField | 'avatar' | null>(null)
   const [failure, setFailure] = useState<{ field: ImmediateField | 'avatar'; message: string } | null>(null)
   const editor = useRef<AvatarEditorRef>(null)
   const fileInput = useRef<HTMLInputElement>(null)
-  const disabled = pending !== null || readingAvatar
+  const backgroundInput = useRef<HTMLInputElement>(null)
+  const disabled = pending !== null || readingAvatar || readingBackground
   const view = { ...settings, ...editing }
   const appearance = view.macAppearance
+  const palette = appearance && resolvedPalette(appearance.palette, view.theme)
+  const selectedPalette = palette ?? defaultPalette(view.theme)
+  const currentTransparency = transparencyPreview ?? appearance?.transparency ?? (appearance?.reduceTransparency ? 0 : 100)
+  const backgroundFileName = palette && view.themeBackground?.palette === selectedPalette ? view.themeBackground.fileName : null
+  const backgroundUrl = backgroundFileName ? themeBackgroundUrl(backgroundFileName) : null
   useSettingsActivity(report, !!avatar, disabled)
   useEffect(() => {
     if (!saved) return
     const timeout = window.setTimeout(() => setSaved(null), 2000)
     return () => window.clearTimeout(timeout)
   }, [saved])
+  useEffect(() => {
+    if (!appearance) { setBackgroundHistory([]); return }
+    let alive = true
+    void window.api.listThemeBackgroundHistory(selectedPalette).then(items => { if (alive) setBackgroundHistory(items) }).catch(() => { if (alive) setBackgroundHistory([]) })
+    return () => { alive = false }
+  }, [selectedPalette, saved, appearance])
 
   const persist = async (field: ImmediateField | 'avatar', patch: AppSettingsPatch): Promise<void> => {
-    if (disabled) return
+    if (pending !== null || readingAvatar || (readingBackground && field !== 'themeBackground')) return
     setPending(field)
     if (field !== 'avatar') setEditing(patch)
     setSaved(null)
@@ -55,6 +70,17 @@ export default function GeneralSection({ settings, save, report }: SectionProps)
     {pending === field ? '保存中…' : saved === field ? '已保存' : null}
     {failure?.field === field ? <span className="preferences-error">{failure.message}</span> : null}
   </span>
+
+  const setBackgroundFromFile = async (file: File): Promise<void> => {
+    if (!palette) return
+    setReadingBackground(true); setFailure(null); setSaved(null)
+    try {
+      const bytes = await readThemeBackgroundFile(file)
+      await persist('themeBackground', { themeBackgroundImport: { palette: selectedPalette, bytes } })
+    } catch (error) {
+      setFailure({ field: 'themeBackground', message: settingsError(error, '无法读取背景图片。') })
+    } finally { setReadingBackground(false) }
+  }
 
   const saveAvatar = (): void => {
     if (!avatar || !editor.current) return
@@ -80,11 +106,26 @@ export default function GeneralSection({ settings, save, report }: SectionProps)
           <input id="mac-system" type="checkbox" role="switch" disabled={disabled} checked={appearance.palette === 'system'}
             onChange={event => void persist('theme', { macAppearance: { ...appearance, palette: event.target.checked ? 'system' : defaultPalette(view.theme) } })} />
         </SettingsRow>
-        {(['reduceTransparency', 'largeText'] as const).map(key => <SettingsRow key={key} htmlFor={`mac-${key}`}
-          title={key === 'reduceTransparency' ? '降低透明度' : '放大对话和终端文字'}>
-          <input id={`mac-${key}`} type="checkbox" role="switch" disabled={disabled} checked={appearance[key]}
-            onChange={event => void persist('theme', { macAppearance: { ...appearance, [key]: event.target.checked } })} />
-        </SettingsRow>)}
+        <SettingsRow title="主题背景" target="theme-background" status={status('themeBackground')}
+          description={`${MAC_PALETTE_INFO[selectedPalette].name} · ${backgroundFileName ? '自定义背景' : '默认背景'}${currentTransparency === 0 ? ' · 已隐藏' : ''}`}>
+          {backgroundUrl ? <img className="preferences-theme-background" src={backgroundUrl} alt={`${MAC_PALETTE_INFO[selectedPalette].name} 背景预览`} /> : null}
+          <button type="button" disabled={disabled} onClick={() => backgroundInput.current?.click()}>选择图片…</button>
+          {backgroundFileName ? <button type="button" disabled={disabled} onClick={() => void persist('themeBackground', { themeBackground: { palette: selectedPalette, fileName: null } })}>恢复默认</button> : null}
+          <input ref={backgroundInput} hidden type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/avif,image/bmp" onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; if (file) void setBackgroundFromFile(file) }} />
+          {backgroundHistory.length ? <div className="preferences-theme-background-history">{backgroundHistory.map(item => <span key={item.id}>
+            <button type="button" title="应用此背景" disabled={disabled} onClick={() => void persist('themeBackground', { themeBackground: { palette: selectedPalette, fileName: item.fileName } })}><img src={themeBackgroundUrl(item.fileName)} alt="" /></button>
+            <button type="button" className="preferences-danger" title="删除此背景" disabled={disabled} onClick={async () => setBackgroundHistory(await window.api.removeThemeBackgroundHistory(selectedPalette, item.id))}>×</button>
+          </span>)}</div> : null}
+        </SettingsRow>
+        <SettingsRow title={`透明度 ${currentTransparency}%`} htmlFor="mac-transparency" description="0% 最不透明，100% 保留完整背景透明度。">
+          <input id="mac-transparency" type="range" min="0" max="100" step="1" value={currentTransparency} disabled={disabled}
+            onInput={event => setTransparencyPreview?.(Number(event.currentTarget.value))}
+            onChange={event => { const value = Number(event.currentTarget.value); setTransparencyPreview?.(null); void persist('theme', { macAppearance: { ...appearance, transparency: value, reduceTransparency: value === 0 } }) }} />
+        </SettingsRow>
+        <SettingsRow htmlFor="mac-largeText" title="放大对话和终端文字">
+          <input id="mac-largeText" type="checkbox" role="switch" disabled={disabled} checked={appearance.largeText}
+            onChange={event => void persist('theme', { macAppearance: { ...appearance, largeText: event.target.checked } })} />
+        </SettingsRow>
       </> : <SettingsRow title="界面主题" target="theme" description="切换后立即生效。" status={status('theme')}>
         <div className="preferences-segment" role="group" aria-label="界面主题">
           <button type="button" disabled={disabled} aria-pressed={view.theme === 'light'} onClick={() => void persist('theme', { theme: 'light' })}><SettingsIcon name="light" />浅色</button>

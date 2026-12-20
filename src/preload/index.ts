@@ -148,6 +148,11 @@ const api: AppApi = {
   revokeAdminUserSessions: publicId => ipcRenderer.invoke(IpcChannels.adminUserRevoke, publicId),
   getAdminStats: () => ipcRenderer.invoke(IpcChannels.adminStats),
   listAdminMachines: query => ipcRenderer.invoke(IpcChannels.adminMachinesList, query),
+  listAdminOnlineMachines: query => ipcRenderer.invoke(IpcChannels.adminOnlineMachinesList, query),
+  countAdminOnlineUniqueDevices: to => ipcRenderer.invoke(IpcChannels.adminOnlineMachinesUniqueDevices, to),
+  getAdminOnlineMachineSnapshot: id => ipcRenderer.invoke(IpcChannels.adminOnlineMachineGet, id),
+  createAdminOnlineMachineSnapshot: () => ipcRenderer.invoke(IpcChannels.adminOnlineMachineSnapshot),
+  deleteAdminOnlineMachineSnapshot: id => ipcRenderer.invoke(IpcChannels.adminOnlineMachineDelete, id),
   getAdminDeepSeekModel: () => ipcRenderer.invoke(IpcChannels.adminDeepSeekModelGet),
   updateAdminDeepSeekModel: input => ipcRenderer.invoke(IpcChannels.adminDeepSeekModelUpdate, input),
   getAppInfo: (): Promise<AppInfo> => ipcRenderer.invoke(IpcChannels.getAppInfo),
@@ -307,6 +312,7 @@ const api: AppApi = {
   openFocusFileLink: (request: FocusFileLinkRequest): Promise<FocusSendOutcome> => ipcRenderer.invoke(IpcChannels.focusChatFileLink, request),
   readFocusReviewSource: (request: ReviewSourceRequest): Promise<ReviewSourceLine[] | null> => ipcRenderer.invoke(IpcChannels.focusChatReviewSource, request),
   previewFocusFile: (request: FocusFilePreviewRequest): Promise<FocusFilePreviewResult> => ipcRenderer.invoke(IpcChannels.focusChatFilePreview, request),
+  downloadFocusImage: (sessionId, target, palette) => ipcRenderer.invoke(IpcChannels.focusChatImageDownload, sessionId, target, palette),
   saveFocusFilePreview: (owner: FocusFilePreviewHandle): Promise<FocusSendOutcome> => ipcRenderer.invoke(IpcChannels.focusChatFileSave, owner),
   releaseFocusFilePreview: (owner: FocusFilePreviewHandle): Promise<void> => ipcRenderer.invoke(IpcChannels.focusChatFileRelease, owner),
   previewFocusHtml: (request: FocusHtmlPreviewRequest): Promise<FocusHtmlPreviewOutcome> => ipcRenderer.invoke(IpcChannels.focusHtmlPreview, request),
@@ -416,6 +422,9 @@ removeConversation: (id: string): Promise<Conversation[]> =>
 
   confirmAdminAction: (text, accept) => ipcRenderer.invoke(IpcChannels.adminConfirm, text, accept),
   getSettings: (): Promise<AppSettings> => ipcRenderer.invoke(IpcChannels.settingsGet),
+  showThemeBackgroundMenu: (palette, anchor) => ipcRenderer.invoke(IpcChannels.themeBackgroundMenu, palette, anchor),
+  listThemeBackgroundHistory: palette => ipcRenderer.invoke(IpcChannels.themeBackgroundHistoryList, palette),
+  removeThemeBackgroundHistory: (palette, id) => ipcRenderer.invoke(IpcChannels.themeBackgroundHistoryRemove, palette, id),
   onMacAppearanceChanged: listener => {
     const handler = (_event: IpcRendererEvent, appearance: import('../shared/mac-appearance').MacWindowAppearance): void => listener(appearance)
     ipcRenderer.on(IpcChannels.macAppearanceChanged, handler)

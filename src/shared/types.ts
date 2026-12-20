@@ -5,7 +5,12 @@ import type { FeedbackDraft, FeedbackItem, FeedbackPage, FeedbackPageRequest, Fe
 import type {
   AccountTerminalNote, AccountTerminalNoteCursor, AccountTerminalNoteImport, AccountTerminalNoteSummary, AccountTerminalNotesPage, AccountTerminalNotesResult
 } from './account-terminal-notes'
-import type { AdminAccount, AdminFeedbackItem, AdminFeedbackPage, AdminFeedbackPatch, AdminFeedbackQuery, AdminMachinesPage, AdminMachinesQuery, AdminReleaseNote, AdminReleaseNoteInput, AdminReleaseNotesPage, AdminReleaseNotesQuery, AdminReleaseNoteUpdate, AdminResult, AdminRevokeResult, AdminStats, AdminUser, AdminUserDetail, AdminUserPatch, AdminUsersPage, AdminUsersQuery } from './admin'
+import type {
+  AdminAccount, AdminFeedbackItem, AdminFeedbackPage, AdminFeedbackPatch, AdminFeedbackQuery, AdminMachinesPage, AdminMachinesQuery,
+  AdminOnlineMachineSnapshot, AdminOnlineMachinesPage, AdminOnlineMachinesQuery, AdminOnlineUniqueDevicesResult,
+  AdminReleaseNote, AdminReleaseNoteInput, AdminReleaseNotesPage, AdminReleaseNotesQuery, AdminReleaseNoteUpdate,
+  AdminResult, AdminRevokeResult, AdminStats, AdminUser, AdminUserDetail, AdminUserPatch, AdminUsersPage, AdminUsersQuery
+} from './admin'
 import type { QqMailResult, QqMailSettings, QqMailSettingsDraft } from './qq-mail'
 import type { ToolboxInvocation } from './toolbox'
 import type { SshTextFile, SshTextFileTarget, SshTextFileSaveRequest, SshTextFileSaveResult } from './ssh-file-edit'
@@ -67,6 +72,11 @@ export const IpcChannels = {
   adminUserRevoke: 'admin:user-revoke',
   adminStats: 'admin:stats',
   adminMachinesList: 'admin:machines-list',
+  adminOnlineMachinesList: 'admin:online-machines-list',
+  adminOnlineMachinesUniqueDevices: 'admin:online-machines-unique-devices',
+  adminOnlineMachineGet: 'admin:online-machine-get',
+  adminOnlineMachineSnapshot: 'admin:online-machine-snapshot',
+  adminOnlineMachineDelete: 'admin:online-machine-delete',
   adminDeepSeekModelGet: 'admin:deepseek-model-get',
   adminDeepSeekModelUpdate: 'admin:deepseek-model-update',
   githubCliGetState: 'github-cli:get-state',
@@ -102,6 +112,7 @@ export const IpcChannels = {
   focusChatFilePreview: 'focus-chat:file-preview',
   focusChatFileSave: 'focus-chat:file-save',
   focusChatFileRelease: 'focus-chat:file-release',
+  focusChatImageDownload: 'focus-chat:image-download',
   focusHtmlPreview: 'focus-html:preview',
   focusChatComposerMode: 'focus-chat:composer-mode',
   focusChatModelSettings: 'focus-chat:model-settings',
@@ -157,6 +168,9 @@ export const IpcChannels = {
   settingsGet: 'settings:get',
   settingsUpdate: 'settings:update',
   macAppearanceChanged: 'settings:mac-appearance-changed',
+  themeBackgroundMenu: 'settings:theme-background-menu',
+  themeBackgroundHistoryList: 'settings:theme-background-history-list',
+  themeBackgroundHistoryRemove: 'settings:theme-background-history-remove',
   qqMailGet: 'qq-mail:get',
   qqMailSave: 'qq-mail:save',
   qqMailClear: 'qq-mail:clear',
@@ -678,6 +692,8 @@ export interface AppSettings extends ComputerUsePreferences {
   theme: AppTheme
   /** Only present on macOS. Embedded pages still receive the resolved light/dark theme. */
   macAppearance?: import('./mac-appearance').MacAppearance
+  /** Current theme's managed background image, when one is active. */
+  themeBackground?: import('./mac-appearance').ThemeBackground
   /** Effective web2term API base address, controlled by forceDefaultBackendUrl. */
   backendUrl: string
   /** Default true. Overwrite saved addresses with the built-in backend at startup and on save. */
@@ -733,7 +749,13 @@ export interface AppSettings extends ComputerUsePreferences {
 }
 
 /** Everything the renderer may change; every field is optional. */
-export type AppSettingsPatch = Partial<AppSettings>
+export interface ThemeBackgroundImport { palette: import('./mac-appearance').MacPalette; bytes: Uint8Array }
+export type AppSettingsPatch = Partial<AppSettings> & { themeBackgroundImport?: ThemeBackgroundImport }
+
+export const TERMINAL_PROMPT_ROLE_SECTION = [
+  '【角色】',
+  '协助用户完成当前目标。按需直接回答、查询资料或使用当前可用工具；以实际结果为依据推进，具体处理方式遵循【任务路由】。'
+].join('\n')
 
 export interface BackendUser {
   publicId: string
@@ -1615,6 +1637,8 @@ export interface InterceptorPageEvent {
   text?: string
   /** True when assistant-message fell back to plain text because readReplyMarkdown returned empty. */
   fallback?: boolean
+  /** An already rendered ChatGPT image reply may be missing from local history. */
+  imageReply?: boolean
   /** Token for a page-side batch of user image attachments, on user-message. */
   attachmentToken?: string
   focusFiles?: FocusAttachmentInfo[]
@@ -2598,6 +2622,10 @@ export interface NacosSaveResult extends NacosConnectionsState {
  * This is the single source of truth: the preload implements it and the
  * renderer consumes it, so the two can never drift apart.
  */
+export type FocusThemeBackgroundResult =
+  | { outcome: 'ok'; settings: AppSettings }
+  | { outcome: 'invalid' | 'cancelled' | 'unavailable' | 'busy' | 'timeout' | 'too-large' }
+
 export interface AppApi {
   listReleaseNotes(request?: ReleaseNotesPageRequest): Promise<ReleaseNotesResult<ReleaseNotesPage>>
   getReleaseNote(request: ReleaseNoteRequest): Promise<ReleaseNotesResult<ReleaseNoteDetail>>
@@ -2631,6 +2659,11 @@ export interface AppApi {
   revokeAdminUserSessions(publicId: string): Promise<AdminResult<AdminRevokeResult>>
   getAdminStats(): Promise<AdminResult<AdminStats>>
   listAdminMachines(query: AdminMachinesQuery): Promise<AdminResult<AdminMachinesPage>>
+  listAdminOnlineMachines(query: AdminOnlineMachinesQuery): Promise<AdminResult<AdminOnlineMachinesPage>>
+  countAdminOnlineUniqueDevices(to: number): Promise<AdminResult<AdminOnlineUniqueDevicesResult>>
+  getAdminOnlineMachineSnapshot(id: string): Promise<AdminResult<AdminOnlineMachineSnapshot>>
+  createAdminOnlineMachineSnapshot(): Promise<AdminResult<AdminOnlineMachineSnapshot>>
+  deleteAdminOnlineMachineSnapshot(id: string): Promise<AdminResult<null>>
   getAdminDeepSeekModel(): Promise<AdminResult<DeepSeekModelConfig>>
   updateAdminDeepSeekModel(input: DeepSeekModelInput): Promise<AdminResult<DeepSeekModelConfig>>
   invokeToolbox(request: ToolboxInvocation): Promise<unknown>
@@ -2733,6 +2766,7 @@ export interface AppApi {
   openFocusFileLink(request: FocusFileLinkRequest): Promise<FocusSendOutcome>
   readFocusReviewSource(request: ReviewSourceRequest): Promise<ReviewSourceLine[] | null>
   previewFocusFile(request: FocusFilePreviewRequest): Promise<FocusFilePreviewResult>
+  downloadFocusImage(sessionId: string, target: import('./focus-image-download').FocusImageTarget, palette: import('./mac-appearance').MacPalette): Promise<FocusThemeBackgroundResult>
   saveFocusFilePreview(owner: FocusFilePreviewHandle): Promise<FocusSendOutcome>
   releaseFocusFilePreview(owner: FocusFilePreviewHandle): Promise<void>
   previewFocusHtml(request: FocusHtmlPreviewRequest): Promise<FocusHtmlPreviewOutcome>
@@ -2823,6 +2857,9 @@ export interface AppApi {
   confirmAdminAction(text: string, accept: string): Promise<boolean>
   getSettings(): Promise<AppSettings>
   onMacAppearanceChanged(listener: (appearance: import('./mac-appearance').MacWindowAppearance) => void): () => void
+  showThemeBackgroundMenu(palette: import('./mac-appearance').MacPalette, anchor: { x: number; y: number }): Promise<boolean>
+  listThemeBackgroundHistory(palette: import('./mac-appearance').MacPalette): Promise<import('./mac-appearance').ThemeBackgroundHistoryItem[]>
+  removeThemeBackgroundHistory(palette: import('./mac-appearance').MacPalette, id: string): Promise<import('./mac-appearance').ThemeBackgroundHistoryItem[]>
   updateSettings(patch: AppSettingsPatch): Promise<AppSettings>
   getQqMailSettings(): Promise<QqMailSettings>
   saveQqMailSettings(draft: QqMailSettingsDraft): Promise<QqMailResult>

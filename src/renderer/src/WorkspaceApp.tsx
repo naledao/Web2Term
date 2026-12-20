@@ -5,7 +5,7 @@ import AppPopover from './components/AppPopover'
 import { requestUpdateInstall } from './update-drafts'
 import { clearImportedDrafts, macNoteDrafts } from './mac-note-drafts'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactElement } from 'react'
+import type { CSSProperties, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactElement } from 'react'
 import type { AppInfo, AppSettings, AppSettingsPatch, ManagedSessionSummary, SshTransferTask, UpdateStatus, WorkspaceState, WorkspaceProject } from '../../shared/types'
 import brandIcon from './assets/brand-icon.png'
 import WorkspaceNavigation from './components/WorkspaceNavigation'
@@ -23,7 +23,9 @@ import LoginDialog, { LogoutDialog } from './components/account/LoginDialog'
 import { useBackendAccount } from './components/account/useBackendAccount'
 import SettingsDialog from './components/settings/SettingsDialog'
 import type { SettingsSection } from './components/settings/SettingsRow'
-import { defaultPalette, resolvedPalette } from '@shared/mac-appearance'
+import { MAC_PALETTE_INFO, defaultPalette, resolvedPalette, themeBackgroundUrl } from '@shared/mac-appearance'
+import { copyThemeBackgroundImage } from './theme-background-image'
+import { validFocusImageTarget } from '@shared/focus-image-download'
 import MacAppearancePicker from './components/MacAppearancePicker'
 import type { MacLayout } from './components/MacAppearancePicker'
 import MacIcon from './components/MacIcon'
@@ -128,8 +130,15 @@ export default function WorkspaceApp(): ReactElement {
   const [logoutRequest, setLogoutRequest] = useState<{ origin: 'workspace' | 'settings'; trigger: HTMLElement | null } | null>(null)
   const theme = settings?.theme ?? 'light'
   const appearance = settings?.macAppearance
-  useEffect(() => appearance ? window.api.onTerminalNotesAccountChanged(clearImportedDrafts) : undefined, [!!appearance])
+  const [transparencyPreview, setTransparencyPreview] = useState<number | null>(null)
+  const transparency = transparencyPreview ?? appearance?.transparency ?? (appearance?.reduceTransparency ? 0 : 100)
+  useEffect(() => window.api.onTerminalNotesAccountChanged(clearImportedDrafts), [])
   const palette = appearance && resolvedPalette(appearance.palette, theme)
+  const savedBackground = settings?.themeBackground
+  const themeBackgroundFile = savedBackground && savedBackground.palette === palette ? savedBackground.fileName : null
+  const themeBackground = themeBackgroundFile ? themeBackgroundUrl(themeBackgroundFile) : null
+  const [backgroundNotice, setBackgroundNotice] = useState<{ text: string; error?: boolean; working?: boolean } | null>(null)
+  const backgroundMenu = useRef(false)
   const [appearanceOpen, setAppearanceOpen] = useState<'layout' | 'palette' | null>(null)
   const [layouts, setLayouts] = useState<Record<string, MacLayout>>({})
   const layout = useMemo(() => workspace.sessionId ? layouts[workspace.sessionId] ?? readLayout(workspace.sessionId) : 'split',
@@ -161,6 +170,52 @@ export default function WorkspaceApp(): ReactElement {
   }, [])
   useEffect(refreshSettings, [refreshSettings, auth?.status, auth?.backendUrl, auth?.expiresAt])
   useEffect(() => window.api.onMacAppearanceChanged(refreshSettings), [refreshSettings])
+
+  useEffect(() => {
+    if (!backgroundNotice || backgroundNotice.working) return
+    const timer = window.setTimeout(() => setBackgroundNotice(null), 5000)
+    return () => window.clearTimeout(timer)
+  }, [backgroundNotice])
+
+  const showBackgroundMenu = async (event: ReactMouseEvent<HTMLDivElement>): Promise<void> => {
+    const image = event.target
+    if (!(image instanceof HTMLImageElement) || !image.matches(
+      '.conversation-attachment-preview__image, .conversation-message__body img, .focus-user__bubble img, .focus-answer img, .focus-history--assistant img:not(.focus-assistant__head img)')) return
+    event.preventDefault()
+    if (!settings || !palette || backgroundMenu.current) return
+    backgroundMenu.current = true
+    const source = image.currentSrc
+    const generatedTurn = image.closest<HTMLElement>('[data-focus-image-turn]')?.dataset.focusImageTurn
+    const sessionId = workspace.sessionId
+    try {
+      if (!await window.api.showThemeBackgroundMenu(palette, { x: event.clientX, y: event.clientY })) return
+      if (!image.isConnected || image.currentSrc !== source) throw new Error('图片已切换，请重新右击选中的图片。')
+      let next: AppSettings
+      if (generatedTurn) {
+        const target = { sourceMessageId: generatedTurn, previewSource: image.getAttribute('src') ?? '' }
+        if (!sessionId || !validFocusImageTarget(target)) throw new Error('无法定位这张图片的 ChatGPT 原图。')
+        setBackgroundNotice({ text: '正在下载 ChatGPT 原图…', working: true })
+        const downloaded = await window.api.downloadFocusImage(sessionId, target, palette)
+        if (downloaded.outcome !== 'ok') {
+          const messages = { busy: 'ChatGPT 页面正在使用中，请稍后重试。', cancelled: '会话已切换，原图下载已取消。', invalid: '无法定位这张图片的 ChatGPT 原图。', timeout: '等待 ChatGPT 原图下载超时，请重新右击重试。', 'too-large': 'ChatGPT 原图超过 25 MB。', unavailable: 'ChatGPT 原图下载失败，请重新打开对应会话后重试。' }
+          throw new Error(messages[downloaded.outcome])
+        }
+        next = downloaded.settings
+        setSettings(next)
+      } else {
+        const bytes = await copyThemeBackgroundImage(image)
+        if (!image.isConnected || image.currentSrc !== source) throw new Error('图片已切换，请重新右击选中的图片。')
+        next = await saveSettings({ themeBackgroundImport: { palette, bytes } })
+      }
+      const hidden = (next.macAppearance?.transparency ?? (next.macAppearance?.reduceTransparency ? 0 : 100)) === 0 || window.matchMedia('(prefers-reduced-transparency: reduce)').matches
+      const saved = `已保存 ${MAC_PALETTE_INFO[palette].name} 的背景`
+      setBackgroundNotice({ text: hidden ? saved + '，当前透明度设置会隐藏背景图。' : saved })
+    } catch (error) {
+      setBackgroundNotice({ error: true, text: error instanceof Error ? error.message : '无法保存主题背景，请重试。' })
+    } finally {
+      backgroundMenu.current = false
+    }
+  }
 
   const openSettings = useCallback((section?: SettingsSection, trigger?: HTMLElement | null): void => {
     window.api.setEmbedVisible(false)
@@ -489,8 +544,9 @@ export default function WorkspaceApp(): ReactElement {
     <ToolWindowsProvider sessionIds={sessions.map((item) => item.id)}>
     <div ref={workspaceRoot} className={'workspace workspace--titlebar' + (navCollapsed ? ' workspace--nav-collapsed' : '')}
       data-theme={theme} data-palette={palette} data-layout={appearance ? layout : undefined}
-      data-solid={appearance?.reduceTransparency || undefined} data-large-text={appearance?.largeText || undefined}
-      style={{ '--nav-width': `${navWidth}px` } as CSSProperties}>
+      data-solid={transparency === 0 || undefined} data-large-text={appearance?.largeText || undefined}
+      style={{ '--nav-width': `${navWidth}px`, '--mac-transparency': `${transparency}%`, '--mac-transparency-opacity': transparency / 100, ...(themeBackground ? { '--theme-background': `url(\"${themeBackground}\") center / cover no-repeat var(--reading-paper)` } : {}) } as CSSProperties}
+      onContextMenu={event => void showBackgroundMenu(event)}>
       <header className="workspace__titlebar">
         <div className="workspace__titlebar-content">
           <span className="workspace__window-title">
@@ -697,6 +753,8 @@ export default function WorkspaceApp(): ReactElement {
         returnFocus={() => settingsTrigger.current?.isConnected ? settingsTrigger.current : document.getElementById('workspace-settings-trigger')}
         section={settingsSection} onSelect={setSettingsSection} onClose={() => setSettingsOpen(false)}
         settings={settings} loadError={settingsError} onRetry={refreshSettings} save={saveSettings}
+        transparencyPreview={transparencyPreview} setTransparencyPreview={setTransparencyPreview}
+        backgroundNotice={backgroundNotice ? <span className={`workspace__background-notice${backgroundNotice.error ? ' preferences-error' : ''}`} role="status">{backgroundNotice.text}</span> : null}
         auth={auth} authError={authError} onRetryAuth={refreshAuth}
         onLogin={trigger => openLogin(trigger, 'settings')} onLogout={trigger => openLogout(trigger, 'settings')}
         sessions={sessions} activeSession={activeSession} version={appVersion}

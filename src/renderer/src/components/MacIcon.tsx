@@ -68,6 +68,7 @@ const paths = {
   SquareTerminal: <><path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/></>,
   Plus: <><path d="M5 12h14"/><path d="M12 5v14"/></>,
   Monitor: <><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></>,
+  Activity: <path d="M22 12h-4l-3 9L9 3l-3 9H2"/>,
   Columns2: <><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M12 3v18"/></>,
   PanelBottom: <><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 15h18"/></>,
   PanelRight: <><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/></>,

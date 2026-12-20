@@ -56,10 +56,13 @@ test('skill trigger respects line starts, URLs, search text and caret position',
 test('active-branch export deduplicates rows, excludes reasoning and retains executor evidence and missing attachments', () => {
   const input = source()
   input.messages.push({ ...input.messages[0], id: 'replaced', content: '撤销的旧分支', createdAt: 2 },
-    { ...input.messages[0], id: 'a1', role: 'assistant', sourceMessageId: 'reply-a', content: '重复存储的旧答案', createdAt: 3 })
+    { ...input.messages[0], id: 'a1', role: 'assistant', sourceMessageId: 'reply-a', content: '重复存储的旧答案', createdAt: 3 },
+    { ...input.messages[0], id: 'a2', role: 'assistant', sourceMessageId: 'reply-b', createdAt: 4,
+      content: '<!--focus-layout {"src":"https://file.oaiusercontent.com/image?sig=private"} -->\n> 第二张图片已生成' })
   input.hiddenMessageIds = ['replaced']
   input.turns = [{ id: 'turn-a', userMessageId: 'u1', userText: input.messages[0].content, createdAt: 1, status: 'answered',
-    userAttachments: [{ fileName: '设计.pdf' }], segments: [{ cycle: 0, sourceMessageId: 'reply-a', answer: '构建通过，等待测试',
+    userAttachments: [{ fileName: '设计.pdf' }], segments: [{ cycle: 0, sourceMessageId: 'reply-a',
+      answer: '构建通过，等待测试\n\n<!--focus-layout {"src":"data:image/png;base64,YQ=="} -->\n> 第一张图片已生成',
       settled: true, parts: [{ kind: 'reasoning', text: '不导出的思考内容' }] }], toolCalls: [], executionIds: [] }]
   input.executions = [{ messageId: 'exec-1', conversationId: owner.conversationId, kind: 'command', command: 'npm run build',
     description: '构建', status: 'done', exitCode: 0, output: 'build passed', deliveryStatus: 'sent', fileRequest: null }]
@@ -68,7 +71,8 @@ test('active-branch export deduplicates rows, excludes reasoning and retains exe
   assert.ok(markdown.includes('构建通过，等待测试'))
   assert.ok(markdown.includes('npm run build') && markdown.includes('build passed'))
   assert.ok(markdown.includes('设计.pdf') && markdown.includes('不包含原附件字节'))
-  for (const excluded of ['撤销的旧分支', '重复存储的旧答案', '不导出的思考内容']) assert.ok(!markdown.includes(excluded))
+  assert.ok(markdown.includes('第一张图片已生成') && markdown.includes('第二张图片已生成'))
+  for (const excluded of ['撤销的旧分支', '重复存储的旧答案', '不导出的思考内容', 'data:image', 'sig=private']) assert.ok(!markdown.includes(excluded))
   assert.throws(() => shared.compactionSourceMarkdown({ ...input, messages: [{ ...input.messages[0], conversationId: 'another' }] }), /其他会话/)
 })
 

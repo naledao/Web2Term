@@ -18,5 +18,5 @@ function render(appearance?: MacWindowAppearance): void {
 
 if (palette) window.api.onMacAppearanceChanged(render)
 render(palette ? {
-  palette, largeText: query.get('largeText') === 'true', reduceTransparency: query.get('reduceTransparency') === 'true'
+  palette, largeText: query.get('largeText') === 'true', reduceTransparency: query.get('reduceTransparency') === 'true', transparency: Number(query.get('transparency') ?? (query.get('reduceTransparency') === 'true' ? 0 : 100))
 } : undefined)

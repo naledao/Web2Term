@@ -30,6 +30,54 @@ function arrow(name, context) {
   return new Script('(' + node.initializer.getText(file) + ')').runInContext(context)
 }
 const USER_TEXT_SENTINEL = arrow('USER_TEXT_SENTINEL', createContext({}))
+
+test('the ChatGPT image action opens the matching gallery image and downloads only its selected viewer', () => {
+  const path = '/c/original'
+  const sourceMessageId = 'image-turn:7ccb76a6-3320-41a9-8ce4-ff99225645b0'
+  const previewSource = 'data:image/webp;base64,YQ=='
+  const source = 'blob:https://chatgpt.com/selected'
+  const wrongSource = 'blob:https://chatgpt.com/other'
+  const previewButton = { click: () => { opened++ } }
+  const galleryImage = { closest: () => previewButton }
+  const reply = { isConnected: true, matches: () => true, contains: node => node === previewButton, scrollIntoView() {} }
+  let opened = 0, downloaded = 0, closed = 0, dialogs = []
+  const dialog = {
+    querySelectorAll: selector => selector === 'img' ? [primary] : [download, close]
+  }
+  const download = { getAttribute: name => name === 'aria-label' ? '下载图片' : null, closest: () => dialog, click: () => { downloaded++ } }
+  const close = { getAttribute: name => name === 'aria-label' ? '关闭' : null, closest: () => dialog, click: () => { closed++ } }
+  const primary = { complete: true, naturalWidth: 1711, naturalHeight: 919, src: wrongSource,
+    getBoundingClientRect: () => ({ width: 1275, height: 685 }), closest: selector => selector.startsWith('dialog') ? dialog : null }
+  const context = createContext({
+    PAGE: CHATGPT_PAGE, location: { pathname: path }, state: { taskPromptGeneration: 1 },
+    focusImageDownload: null, focusFileControl: null, focusCitationOperation: null, focusEditing: null, focusModeChanging: null, fileSend: null,
+    isVisibleElement: () => true, queryAllAssistant: () => [reply], messageIdOf: () => sourceMessageId,
+    document: { querySelectorAll: () => dialogs }, answerImageSource: image => ({ href: image.src }),
+    answerImagesOf: () => [{ image: {}, source: { href: wrongSource } }, { image: galleryImage, source: { href: source } }],
+    copyRenderedImage: (_image, url) => url === source ? previewSource : 'data:image/webp;base64,Yg=='
+  })
+  galleryImage.complete = true; galleryImage.naturalWidth = 1711; galleryImage.naturalHeight = 919
+  for (const name of ['readyAnswerImage', 'captureImageBudgets', 'focusImageDialogs', 'findFocusImage', 'focusImageViewer']) {
+    context[name] = arrow(name, context)
+  }
+  const action = method('controlFocusImageDownload', context)
+  const request = { token: '927a8ceb-8228-44ff-9e22-66e889a4262a', target: { sourceMessageId, previewSource }, deadline: Date.now() + 10000 }
+  assert.equal(action({ ...request, action: 'prepare' }, path), 'ok')
+  assert.equal(action({ ...request, action: 'open' }, path), 'ok')
+  assert.equal(opened, 1)
+  dialogs = [dialog]
+  assert.equal(action({ ...request, action: 'ready' }, path), 'pending')
+  assert.equal(action({ ...request, action: 'download' }, path), 'unavailable')
+  assert.equal(downloaded, 0)
+  primary.src = source
+  assert.equal(action({ ...request, action: 'ready' }, path), 'ok')
+  assert.equal(action({ ...request, action: 'download' }, path), 'ok')
+  assert.equal(action({ ...request, action: 'download' }, path), 'unavailable')
+  assert.equal(downloaded, 1)
+  assert.equal(action({ ...request, action: 'close' }, path), 'ok')
+  assert.equal(closed, 1)
+})
+
 function fixture() {
   const composer = { draft: '' }, calls = [], reports = []
   const context = createContext({
@@ -40,6 +88,7 @@ function fixture() {
       injectedCount: 0, taskPromptGeneration: 1, programmatic: false, awaitingReplySince: 0, pendingQuestion: null },
     USER_TEXT_SENTINEL, SEND_TIMEOUT_MS: 6000, SEND_BUTTON_GRACE_MS: 500,
     fileSend: null, computerResultToken: null, scopedUserSend: null, userTurns: () => [], focusEditing: null, focusModeChanging: null, focusReviewToken: null,
+    chatgptHomePromptStart: '',
     nativeEditRetry: null, serverUnavailableTimer: null, serverUnavailableRetry: null, safetyLeak: { busy: false }, focusEditExcludedIds: new Set(), focusReplyBaseline: null, focusBaselinePosition: null, focusReplyPosition: null,
     onDotSurface: () => false, scheduleAutoExpandThinking() {}, getComposer: () => composer, collapse: text => String(text).replace(/\s+/g, ' ').trim(),
     readComposer: node => node.draft, findStopButton: () => null,
@@ -63,6 +112,7 @@ function fixture() {
   context.confirmedInjectionPlans = new Set()
   context.fileApprovalState = arrow('fileApprovalState', context)
   context.userTextOf = arrow('userTextOf', context)
+  context.restoreChatgptHomeDraft = arrow('restoreChatgptHomeDraft', context)
   for (const name of ['looksLikeReadFilesReply', 'looksLikeQuestionReply', 'looksLikeCommandReply', 'looksLikeReviewReply', 'looksLikeStandaloneProjectRulesReply', 'resetServerUnavailableRetry', 'messageIdAttrs', 'messageIdOf', 'focusRowPosition', 'focusReplyAnchor', 'replyIsGenerating', 'focusGenerationState', 'focusGeminiProgressOf', 'outermostElements', 'readVisibleReplyText', 'readDisclosureTitle', 'readThinkingPanelMarkdown', 'focusDisclosureProgressOf', 'buildReplyParts', 'conversationPromptInHistory', 'userPromptInjection', 'reportUserInjection', 'confirmPromptInjection']) context[name] = arrow(name, context)
   return { context, composer, calls, reports, send: method('sendUser', context), snapshot: method('focusSnapshot', context) }
 }
@@ -585,6 +635,64 @@ test('a new ChatGPT composer can be ready before its model trigger without reque
   assert.equal(f.snapshot().modelSettingsReady, false, 'a still-loading trigger must not start the automatic menu read')
   assert.equal(f.calls.length, 0)
   assert.equal(f.reports.length, 0)
+})
+
+test('ChatGPT home removes a restored terminal prompt from the native editor and preserves user drafts', () => {
+  const f = fixture()
+  f.context.PAGE = CHATGPT_PAGE
+  f.context.location.origin = 'https://chatgpt.com'
+  f.context.location.pathname = '/'
+  f.context.chatgptHomePromptStart = '【角色】 Web2Term 的角色说明'
+  const prefix = '【角色】\nWeb2Term 的角色说明\n\n【任务路由】\n规则\n\n【需要执行时】\n格式\n\n【执行环境】\n旧工作目录\n\n'
+  f.context.state.prefix = prefix.replace('旧工作目录', '新工作目录')
+
+  // ChatGPT can rehydrate a draft after the empty composer has already appeared.
+  assert.equal(f.snapshot().nativeDraft, false)
+  f.composer.draft = prefix + USER_TEXT_SENTINEL
+  assert.equal(f.snapshot().nativeDraft, false)
+  assert.equal(f.composer.draft, '')
+
+  f.composer.draft = f.context.state.prefix
+  assert.equal(f.snapshot().nativeDraft, false, 'an exact current prefix does not need a boundary when there is no user text')
+  assert.equal(f.composer.draft, '')
+
+  const personal = '  保留缩进\n和换行' + USER_TEXT_SENTINEL + '以及正文里的分隔符'
+  f.composer.draft = prefix + USER_TEXT_SENTINEL + personal
+  assert.equal(f.snapshot().nativeDraft, true)
+  assert.equal(f.composer.draft, personal)
+
+  const unrelated = '【角色】\n我正在写自己的提示词' + USER_TEXT_SENTINEL + '草稿'
+  f.composer.draft = unrelated
+  assert.equal(f.snapshot().nativeDraft, true)
+  assert.equal(f.composer.draft, unrelated)
+
+  f.composer.draft = prefix + USER_TEXT_SENTINEL
+  f.context.state.programmatic = true
+  assert.equal(f.snapshot().nativeDraft, false)
+  assert.equal(f.composer.draft, prefix + USER_TEXT_SENTINEL, 'keep an in-flight submission intact')
+  f.context.state.programmatic = false
+  f.context.draftAttachmentEvidence = () => true
+  assert.equal(f.snapshot().nativeDraft, true)
+  assert.equal(f.composer.draft, prefix + USER_TEXT_SENTINEL, 'retain a draft with attachments')
+
+  f.context.draftAttachmentEvidence = () => false
+  f.context.location.pathname = '/c/existing'
+  assert.equal(f.snapshot().nativeDraft, true)
+  assert.equal(f.composer.draft, prefix + USER_TEXT_SENTINEL, 'retain drafts in existing chats')
+})
+
+test('clearing a contenteditable draft deletes the selection through the native editing pipeline', () => {
+  const f = fixture()
+  f.composer.tagName = 'DIV'
+  f.composer.focus = () => {}
+  f.composer.draft = '待清理'
+  f.context.selectAllIn = node => assert.equal(node, f.composer)
+  f.context.document = { execCommand(command) {
+    assert.equal(command, 'delete')
+    f.composer.draft = ''
+  } }
+  assert.equal(arrow('writeComposer', f.context)(f.composer, ''), true)
+  assert.equal(f.composer.draft, '')
 })
 
 test('the user-text boundary uses invisible separators and still reads legacy messages without changing user wording', () => {
@@ -1462,7 +1570,7 @@ function completionFixture() {
   f.context.state.taskActive = true
   const api = Object.fromEntries(['beginFileSend', 'beginFocusFileSend', 'prepareFocusFileSendCaption', 'releaseFileSend']
     .map(name => [name, method(name, f.context)]))
-  return { ...f, api, timers,
+  return { ...f, api, timers, reply,
     queueCompletion() { arrow('settleAssistantReply', f.context)(reply.id, reply.body) },
     beginUpload() { return api.beginFocusFileSend('new-upload', [{ fileName: 'image.png', mimeType: 'image/png', sizeBytes: 3 }], '新附件', '/a/chat/s/one') },
     tick() { for (const callback of timers.splice(0)) callback() }
@@ -1493,6 +1601,53 @@ test('a queued previous completion cannot end a focus text send or attachment up
     assert.equal(f.reports.some(report => report.event === 'task-finished'), false, kind)
     assert.equal(f.timers.length, 0, kind)
   }
+})
+
+test('the live scan finishes a decoded ChatGPT gallery after the newest user row', () => {
+  const f = completionFixture()
+  const image = { complete: false, naturalWidth: 0, naturalHeight: 0 }
+  let followsUser = false
+  Object.assign(f.reply, { id: 'image-turn:7ccb76a6-3320-41a9-8ce4-ff99225645b0', body: '', markdown: '> 图片已生成',
+    contains: () => false, matches: selector => selector === CHATGPT_PAGE.answerImages.replySelector })
+  Object.assign(f.context, {
+    PAGE: CHATGPT_PAGE, answerImagesOf: () => [{ image }], messageIdOf: row => row.id,
+    lastReplyScanAt: 0, flushFallbackMarkdown() {}, reportedHistoryMarkdown: new Map(),
+    queryAll: () => [{ compareDocumentPosition: () => followsUser ? f.context.Node.DOCUMENT_POSITION_FOLLOWING : 0 }],
+    continueCutOffReply: () => assert.fail('the gallery must not enter the native tool reply path'),
+    looksLikeComputerReply: () => false, looksLikeDsmlToolCall: () => false
+  })
+  for (const name of ['readyAnswerImage', 'hasCurrentAnswerImage']) f.context[name] = arrow(name, f.context)
+  f.context.settleAssistantReply = arrow('settleAssistantReply', f.context)
+  const scan = arrow('checkForCommand', f.context)
+  scan()
+  f.tick()
+  assert.equal(f.context.state.awaitingReplySince, 123)
+  assert.equal(f.reports.some(report => report.event === 'assistant-message'), false)
+
+  Object.assign(image, { complete: true, naturalWidth: 1672, naturalHeight: 941 })
+  scan()
+  f.tick()
+  assert.equal(f.context.state.awaitingReplySince, 123, 'a gallery above the newest user row is history')
+
+  followsUser = true
+  scan()
+  f.tick()
+  assert.equal(f.context.state.awaitingReplySince, 0)
+  assert.equal(f.context.state.taskActive, false)
+  assert.equal(f.reports.find(report => report.event === 'assistant-message')?.text, '> 图片已生成')
+  assert.equal(f.reports.filter(report => report.event === 'task-finished' && report.completed).length, 1)
+
+  const syncHistory = arrow('syncRenderedAssistantHistory', f.context)
+  syncHistory()
+  assert.equal(f.reports.some(report => report.imageReply), false, 'while main acknowledges the task boundary')
+  f.context.state.programmatic = false
+  syncHistory()
+  syncHistory()
+  const images = f.reports.filter(report => report.event === 'assistant-history-markdown')
+  assert.equal(images.length, 1)
+  assert.equal(images[0].imageReply, true)
+  assert.equal(images[0].messageId, f.reply.id)
+  assert.equal(images[0].computerPageEpoch, 'page-one')
 })
 
 test('a completion first observed during an upload waits and resumes if the upload is abandoned', () => {

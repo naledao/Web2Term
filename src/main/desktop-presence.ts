@@ -6,6 +6,14 @@ const INITIAL_RETRY_MS = 1_000
 const MAX_RETRY_MS = 60_000
 const SERVER_PING_TIMEOUT_MS = 45_000
 
+export type DesktopPresenceOs = 'windows' | 'macos' | 'unknown'
+
+export function desktopPresenceOs(platform: string = process.platform): DesktopPresenceOs {
+  if (platform === 'win32') return 'windows'
+  if (platform === 'darwin') return 'macos'
+  return 'unknown'
+}
+
 /** Keep the desktop installation visible to its configured backend while the app runs. */
 export class DesktopPresence {
   private backendUrl = ''
@@ -14,7 +22,7 @@ export class DesktopPresence {
   private pingTimeout: ReturnType<typeof setTimeout> | undefined
   private retryDelay = INITIAL_RETRY_MS
 
-  constructor(private readonly machineId: string) {}
+  constructor(private readonly machineId: string, private readonly platform: string = process.platform) {}
 
   setBackendUrl(value: string): void {
     const url = readBackendUrl(value)
@@ -41,7 +49,7 @@ export class DesktopPresence {
     url.pathname = url.pathname.replace(/\/+$/u, '') + '/ws/client-presence'
     try {
       const socket = createSoftwareSocket(url.href, {
-        headers: { 'X-Device-Id': this.machineId }, followRedirects: false,
+        headers: { 'X-Device-Id': this.machineId, 'X-Device-Os': desktopPresenceOs(this.platform) }, followRedirects: false,
         handshakeTimeout: 10_000, maxPayload: 1024, perMessageDeflate: false
       })
       this.socket = socket

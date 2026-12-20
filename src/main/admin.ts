@@ -3,11 +3,17 @@ import type { FeedbackCategory } from '../shared/feedback'
 import { isReleaseNotePlatform, readReleaseNotePlatform } from '../shared/release-notes'
 import { deepSeekModelInputProblem, isValidDeepSeekModelName, isValidDeepSeekThinkingEffort } from '../shared/deepseek-model'
 import type { DeepSeekModelConfig, DeepSeekModelInput } from '../shared/deepseek-model'
-import { ADMIN_NOTE_MAX_CHARS, ADMIN_QUERY_MAX_CHARS, RELEASE_NOTE_HTML_MAX_BYTES, releaseNoteInputProblem } from '../shared/admin'
+import {
+  ADMIN_NOTE_MAX_CHARS, ADMIN_QUERY_MAX_CHARS, ONLINE_MACHINE_DEVICE_QUERY_MAX_CHARS, ONLINE_MACHINE_DEVICE_QUERY_PATTERN,
+  ONLINE_MACHINE_MAX_TIMESTAMP_MS, ONLINE_MACHINE_SNAPSHOT_DEFAULT_LIMIT, ONLINE_MACHINE_SNAPSHOT_MAX_LIMIT,
+  RELEASE_NOTE_HTML_MAX_BYTES, releaseNoteInputProblem
+} from '../shared/admin'
 import type {
   AdminAuditEntry, AdminFeedbackItem, AdminFeedbackPage, AdminFeedbackPatch, AdminFeedbackQuery, AdminMachine, AdminMachinesPage,
-  AdminMachinesQuery, AdminReleaseNote, AdminReleaseNoteInput, AdminReleaseNotesPage, AdminReleaseNotesQuery, AdminReleaseNoteUpdate,
-  AdminResult, AdminRevokeResult, AdminStats, AdminUser, AdminUserDetail, AdminUserDevice, AdminUserPatch, AdminUsersPage, AdminUsersQuery
+  AdminMachinesQuery, AdminOnlineMachineSnapshot, AdminOnlineMachineSummary, AdminOnlineMachinesPage, AdminOnlineMachinesQuery,
+  AdminOnlineUniqueDevicesResult, OnlineMachineOS, OnlineMachineOSCounts, AdminReleaseNote, AdminReleaseNoteInput, AdminReleaseNotesPage, AdminReleaseNotesQuery,
+  AdminReleaseNoteUpdate, AdminResult, AdminRevokeResult, AdminStats, AdminUser, AdminUserDetail, AdminUserDevice, AdminUserPatch,
+  AdminUsersPage, AdminUsersQuery
 } from '../shared/admin'
 import type { FeedbackItem } from '../shared/feedback'
 import type { BackendConnectionCredentials } from './backend-auth'
@@ -15,6 +21,7 @@ import type { BackendConnectionCredentials } from './backend-auth'
 const FEEDBACK_API = '/api/v1/admin/feedback'
 const RELEASE_NOTES_API = '/api/v1/admin/release-notes'
 const USERS_API = '/api/v1/admin/users'
+const ONLINE_MACHINES_API = '/api/v1/admin/online-machines'
 const DEEPSEEK_MODEL_API = '/api/v1/admin/deepseek-model'
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 
@@ -136,6 +143,74 @@ function machine(value: unknown): AdminMachine {
   const row = object(value)
   if (!text(row.machineId, 64)) return invalid()
   return { machineId: row.machineId, firstReadAt: count(row.firstReadAt), lastReadAt: count(row.lastReadAt), readCount: count(row.readCount), feedbackCount: count(row.feedbackCount) }
+}
+
+const timestamp = (value: unknown): number => integer(value) && value <= ONLINE_MACHINE_MAX_TIMESTAMP_MS ? value : invalid()
+const deviceIdList = (value: unknown): string[] => {
+  if (!Array.isArray(value)) return invalid()
+  return value.map(item => text(item, 128) ? item : invalid())
+}
+
+function onlineMachineOS(value: unknown): OnlineMachineOS {
+  if (value === 'windows' || value === 'macos' || value === 'unknown') return value
+  return invalid()
+}
+
+function onlineMachineOSCounts(value: unknown): OnlineMachineOSCounts | undefined {
+  if (value === undefined || value === null) return undefined
+  const row = object(value)
+  return {
+    windows: count(row.windows),
+    macos: count(row.macos),
+    unknown: count(row.unknown)
+  }
+}
+
+function onlineMachineDeviceOS(value: unknown): Record<string, OnlineMachineOS> | undefined {
+  if (value === undefined || value === null) return undefined
+  const row = object(value)
+  const out: Record<string, OnlineMachineOS> = {}
+  for (const [id, os] of Object.entries(row)) {
+    if (!text(id, 128)) return invalid()
+    out[id.toLowerCase()] = onlineMachineOS(os)
+  }
+  return out
+}
+
+function onlineMachineSnapshot(value: unknown, requireDeviceIds: boolean): AdminOnlineMachineSnapshot {
+  const row = object(value)
+  const id = positiveId(row.id)
+  if (row.source !== 'auto' && row.source !== 'manual') return invalid()
+  const base: AdminOnlineMachineSnapshot = {
+    id,
+    sampledAt: timestamp(row.sampledAt),
+    onlineCount: count(row.onlineCount),
+    source: row.source,
+    createdAt: timestamp(row.createdAt)
+  }
+  if (requireDeviceIds) {
+    base.deviceIds = row.deviceIds === null ? [] : deviceIdList(row.deviceIds)
+  } else if (row.deviceIds !== undefined && row.deviceIds !== null) {
+    base.deviceIds = deviceIdList(row.deviceIds)
+  }
+  const deviceOs = onlineMachineDeviceOS(row.deviceOs)
+  if (deviceOs !== undefined) base.deviceOs = deviceOs
+  const osCounts = onlineMachineOSCounts(row.osCounts)
+  if (osCounts !== undefined) base.osCounts = osCounts
+  return base
+}
+
+function onlineMachineSummary(value: unknown): AdminOnlineMachineSummary {
+  const row = object(value)
+  const avg = row.avg
+  if (typeof avg !== 'number' || !Number.isFinite(avg) || avg < 0) return invalid()
+  return {
+    count: count(row.count),
+    peak: count(row.peak),
+    peakAt: row.peakAt === null || row.peakAt === undefined ? null : timestamp(row.peakAt),
+    min: count(row.min),
+    avg
+  }
 }
 
 function deepSeekModelConfig(value: unknown): DeepSeekModelConfig {
@@ -424,6 +499,94 @@ export class AdminService {
       if (!Array.isArray(page.items) || page.items.length > limit || !integer(page.total) || page.limit !== limit || page.offset !== offset) return invalid()
       return { items: page.items.map(machine), total: page.total, limit, offset }
     }, '读取机器列表失败，请重试。')
+  }
+
+  /* ---------------- Online machine statistics ---------------- */
+
+  listOnlineMachines(input: AdminOnlineMachinesQuery = {}): Promise<AdminResult<AdminOnlineMachinesPage>> {
+    return this.run(async () => {
+      const limit = input?.limit ?? ONLINE_MACHINE_SNAPSHOT_DEFAULT_LIMIT
+      const offset = input?.offset ?? 0
+      if (!integer(limit) || limit < 1 || limit > ONLINE_MACHINE_SNAPSHOT_MAX_LIMIT || !integer(offset) || offset > 1_000_000) {
+        throw new AdminError('分页参数无效。')
+      }
+      const includeDeviceIds = input?.includeDeviceIds ?? true
+      if (typeof includeDeviceIds !== 'boolean') throw new AdminError('参数无效。')
+      const params = new URLSearchParams({ limit: String(limit), offset: String(offset), includeDeviceIds: includeDeviceIds ? '1' : '0' })
+
+      const from = input?.from ?? null
+      const to = input?.to ?? null
+      if (from !== null && (!integer(from) || from > ONLINE_MACHINE_MAX_TIMESTAMP_MS)) throw new AdminError('开始时间参数无效。')
+      if (to !== null && (!integer(to) || to > ONLINE_MACHINE_MAX_TIMESTAMP_MS)) throw new AdminError('结束时间参数无效。')
+      if (from !== null && to !== null && from > to) throw new AdminError('开始时间不能晚于结束时间。')
+      if (from !== null) params.set('from', String(from))
+      if (to !== null) params.set('to', String(to))
+
+      const source = input?.source ?? 'all'
+      if (source !== 'all' && source !== 'auto' && source !== 'manual') throw new AdminError('采集来源参数无效。')
+      if (source !== 'all') params.set('source', source)
+
+      const q = typeof input?.q === 'string' ? input.q.trim() : ''
+      if (q.length > ONLINE_MACHINE_DEVICE_QUERY_MAX_CHARS || !ONLINE_MACHINE_DEVICE_QUERY_PATTERN.test(q)) {
+        throw new AdminError('设备 ID 只能包含十六进制字符和连字符（最多 36 位）。')
+      }
+      if (q) params.set('q', q)
+
+      const page = object(await this.send(`${ONLINE_MACHINES_API}?${params}`, { method: 'GET' }, 200))
+      if (!Array.isArray(page.items) || page.items.length > limit || !integer(page.total) || page.limit !== limit || page.offset !== offset) return invalid()
+      const currentDeviceOs = onlineMachineDeviceOS(page.currentDeviceOs)
+      const currentOsCounts = onlineMachineOSCounts(page.currentOsCounts)
+      return {
+        currentOnline: count(page.currentOnline),
+        currentDeviceIds: page.currentDeviceIds === null ? [] : deviceIdList(page.currentDeviceIds),
+        ...(currentDeviceOs !== undefined ? { currentDeviceOs } : {}),
+        ...(currentOsCounts !== undefined ? { currentOsCounts } : {}),
+        intervalMinutes: count(page.intervalMinutes),
+        nextSampleAt: timestamp(page.nextSampleAt),
+        serverNow: timestamp(page.serverNow),
+        summary: onlineMachineSummary(page.summary),
+        items: page.items.map(item => onlineMachineSnapshot(item, includeDeviceIds)),
+        total: page.total,
+        limit,
+        offset
+      }
+    }, '读取在线机器统计失败，请重试。')
+  }
+
+  countOnlineUniqueDevices(to: unknown): Promise<AdminResult<AdminOnlineUniqueDevicesResult>> {
+    return this.run(async () => {
+      if (!integer(to) || to > ONLINE_MACHINE_MAX_TIMESTAMP_MS) throw new AdminError('请选择有效的截止时间。')
+      const body = object(await this.send(`${ONLINE_MACHINES_API}/unique-devices?to=${to}`, { method: 'GET' }, 200))
+      const returnedTo = timestamp(body.to)
+      if (returnedTo !== to) return invalid()
+      const osCounts = onlineMachineOSCounts(body.osCounts)
+      return {
+        to: returnedTo,
+        uniqueDeviceCount: count(body.uniqueDeviceCount),
+        ...(osCounts !== undefined ? { osCounts } : {})
+      }
+    }, '读取累计上线设备数失败，请重试。')
+  }
+
+  getOnlineMachineSnapshot(id: unknown): Promise<AdminResult<AdminOnlineMachineSnapshot>> {
+    return this.run(async () => {
+      if (!validId(id)) throw new AdminError('统计记录 ID 无效。')
+      return onlineMachineSnapshot(await this.send(`${ONLINE_MACHINES_API}/${id}`, { method: 'GET' }, 200), true)
+    }, '读取统计记录详情失败，请重试。')
+  }
+
+  createOnlineMachineSnapshot(): Promise<AdminResult<AdminOnlineMachineSnapshot>> {
+    return this.run(async () => {
+      return onlineMachineSnapshot(await this.send(`${ONLINE_MACHINES_API}/snapshot`, { method: 'POST', body: '{}' }, 201), true)
+    }, '保存快照失败，请重试。')
+  }
+
+  deleteOnlineMachineSnapshot(id: unknown): Promise<AdminResult<null>> {
+    return this.run(async () => {
+      if (!validId(id)) throw new AdminError('统计记录 ID 无效。')
+      await this.send(`${ONLINE_MACHINES_API}/${id}`, { method: 'DELETE' }, 204)
+      return null
+    }, '删除统计记录失败，请重试。')
   }
 
   /* ---------------- DeepSeek model ---------------- */

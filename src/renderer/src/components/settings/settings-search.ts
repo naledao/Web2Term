@@ -13,6 +13,7 @@ type Entry = [target: string, title: string, keywords: string]
 const entries: Record<SettingsSection, Entry[]> = {
   general: [
     ['theme', '界面主题', '外观 色彩 深色 浅色 dark light'],
+    ['theme-background', '主题背景', '背景 图片 原图 历史 透明度'] ,
     ['avatar', '对话头像', '外观 图片 avatar'],
     ['default-platform', '默认平台', '新对话 模型'],
     ['default-view', '默认对话视图', '专注对话 原始页面 会话摘要'],
@@ -59,7 +60,7 @@ export function searchSettings(query: string, sections: readonly { id: SettingsS
   if (!terms.length) return []
   return sections.flatMap(({ id, label }) => entries[id].flatMap(([target, title, keywords]) => {
     if (target === 'portable-zip' && !canDownloadPortableZip) return []
-    const extra = macAppearance && target === 'theme' ? `跟随系统外观 降低透明度 放大 字体 文字 ${MAC_PALETTES.map(id => MAC_PALETTE_INFO[id].name).join(' ')}` : ''
+    const extra = macAppearance && target === 'theme' ? `跟随系统外观 主题背景 透明度 降低透明度 放大 字体 文字 ${MAC_PALETTES.map(id => MAC_PALETTE_INFO[id].name).join(' ')}` : ''
     const text = `${label} ${title} ${keywords} ${extra}`.toLowerCase()
     return terms.every(term => text.includes(term)) ? [{ section: id, target, title }] : []
   }))

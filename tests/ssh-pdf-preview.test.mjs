@@ -111,21 +111,26 @@ test('the packaged asset protocol exposes only its bundled viewer resources', as
   const assets = load('../src/shared/pdf-assets.ts')
   const files = []
   let handler
-  let scheme
+  let schemes
   const source = load('../src/main/pdf-assets.ts', {
     'node:path': path,
     'node:fs/promises': { async readFile(filename) { files.push(filename); return Buffer.from('fixture asset') } },
     'node:module': { createRequire() { return { resolve() { throw new Error('packaged viewer must not read node_modules') } } } },
     electron: {
       app: { isPackaged: true, getAppPath: () => path.resolve('fixture-app') },
-      protocol: { registerSchemesAsPrivileged(value) { scheme = value[0] }, handle(_scheme, callback) { handler = callback } }
+      protocol: { registerSchemesAsPrivileged(value) { schemes = value }, handle(_scheme, callback) { handler = callback } }
     },
-    '../shared/pdf-assets': assets
+    '../shared/pdf-assets': assets,
+    '../shared/mac-appearance': load('../src/shared/mac-appearance.ts')
   })
-  source.registerPdfAssetScheme()
+  source.registerLocalAssetSchemes()
   source.registerPdfAssetHandler()
+  const scheme = schemes.find(item => item.scheme === 'pdf-asset')
   assert.equal(scheme.privileges.supportFetchAPI, true)
   assert.equal(scheme.privileges.bypassCSP, undefined)
+  const backgroundScheme = schemes.find(item => item.scheme === 'theme-background')
+  assert.equal(backgroundScheme.privileges.secure, true)
+  assert.equal(backgroundScheme.privileges.bypassCSP, undefined)
   const valid = await handler({ url: 'pdf-asset://viewer/pdfium.wasm', method: 'GET' })
   assert.equal(valid.status, 200)
   assert.equal(valid.headers.get('Content-Type'), 'application/wasm')
