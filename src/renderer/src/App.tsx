@@ -466,7 +466,7 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
   const [panelWidth, setPanelWidth] = useState(() => Math.max(
     PANEL_MIN_WIDTH,
     // A session without its own saved width starts at the minimum, not a legacy shared width.
-    readStoredNumber(sessionLayoutKey(STORAGE_PANEL_WIDTH, sessionId), 380)
+    readStoredNumber(sessionLayoutKey(STORAGE_PANEL_WIDTH, sessionId), PANEL_MIN_WIDTH)
   ))
   // All chat views share the same sidebar layout within this session.
   const panelKey = (key: string, preset: WorkspaceLayout): string =>

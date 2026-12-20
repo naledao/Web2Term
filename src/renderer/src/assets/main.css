@@ -40,7 +40,7 @@ body {
 .app {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) var(--panel-width, 400px);
+  grid-template-columns: minmax(0, 1fr) var(--panel-width, 320px);
   grid-template-rows: auto minmax(0, 1fr) auto;
   grid-template-areas:
     'topbar topbar'
