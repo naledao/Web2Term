@@ -17,6 +17,7 @@ function load(path, dependencies = {}) {
   return exports
 }
 const fileLinks = load('../src/shared/focus-file-links.ts')
+const imageDownloads = load('../src/shared/focus-image-download.ts')
 const citations = load('../src/shared/focus-citations.ts')
 const { CHATGPT_PAGE } = load('../src/shared/platforms.ts')
 const { parseFocusLayout, validFocusLayoutUrl } = load('../src/shared/focus-layout.ts', { './focus-file-links': fileLinks, './focus-citations': citations })
@@ -28,7 +29,7 @@ const messageLinks = load('../src/renderer/src/components/FocusMessageLink.tsx',
       : React.createElement('a', { href: props.href }, props.children) },
   './FocusFilePreview': { FocusFilePreviewContext: React.createContext(null) } })
 const { default: FocusLayout } = load('../src/renderer/src/components/FocusLayout.tsx', { react: React, 'react/jsx-runtime': jsxRuntime,
-  '@shared/focus-file-links': fileLinks, '@shared/focus-citations': citations, './FocusMessageLink': messageLinks })
+  '@shared/focus-file-links': fileLinks, '@shared/focus-image-download': imageDownloads, '@shared/focus-citations': citations, './FocusMessageLink': messageLinks })
 const source = readFileSync(new URL('../src/main/injected/send-interceptor.js', import.meta.url), 'utf8')
 const ast = ts.createSourceFile('page.js', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
 function find(predicate, node = ast) { return predicate(node) ? node : ts.forEachChild(node, child => find(predicate, child)) }
@@ -141,7 +142,7 @@ test('ChatGPT image-only galleries use their enclosing turn ID and render a boun
     document: { createElement: () => ({ getContext: () => ({ drawImage() {} }), toDataURL: () => 'data:image/png;base64,YQ==' }) }
   })
   for (const name of ['messageIdAttrs', 'messageIdOf', 'answerImageTurnId', 'queryAllAssistant', 'isAssistantTurn',
-    'answerImageSource', 'answerImagesOf', 'readyAnswerImage', 'readAnswerImageMarkdown']) {
+    'answerImageSource', 'answerImageScopesOf', 'answerImageItemsOf', 'answerImagesOf', 'readyAnswerImage', 'readAnswerImageMarkdown']) {
     context[name] = helper(name, context)
   }
   assert.deepEqual([...context.queryAllAssistant()], [reply])
@@ -156,7 +157,94 @@ test('ChatGPT image-only galleries use their enclosing turn ID and render a boun
   assert.equal(data.root.children[0].attrs.alt, '山间日出')
   const html = renderToStaticMarkup(React.createElement(FocusLayout, { data }))
   assert.match(html, /focus-layout--generated-images/)
+  assert.ok(html.includes(`data-focus-image-turn="image-turn:${turnId}"`))
   assert.match(html, /<img .*src="data:image\/png;base64,YQ=="/)
+  assert.ok(imageDownloads.validFocusImageTarget({ sourceMessageId: data.sourceMessageId, previewSource: data.root.children[0].attrs.src }))
+  assert.equal(imageDownloads.validFocusImageTarget({ sourceMessageId: data.sourceMessageId, previewSource: 'https://foreign.example/image.png' }), false)
+})
+
+test('ChatGPT mixed image and completion-marker replies keep the gallery preview and turn image ID', () => {
+  const { context, markdown } = fixture()
+  const Node = { TEXT_NODE: 3, ELEMENT_NODE: 1, DOCUMENT_POSITION_PRECEDING: 2, DOCUMENT_POSITION_FOLLOWING: 4, DOCUMENT_POSITION_CONTAINS: 8, DOCUMENT_POSITION_CONTAINED_BY: 16 }
+  const image = (src, alt = '雪山湖泊') => Object.assign(new Element('img', { src, alt }), {
+    complete: true, naturalWidth: 1672, naturalHeight: 941
+  })
+  const source = 'blob:https://chatgpt.com/landscape'
+  const gallery = new Element('div', { 'data-response-body': '', 'data-chatgpt-search-message-ids': 'generated' }, [
+    new Element('div', { 'data-testid': 'generated-image-gallery' }, [
+      new Element('div', { 'data-image-preview-tile': '' }, [
+        new Element('button', { 'data-testid': 'generated-image-preview', 'aria-hidden': 'false' }, [image(source), '编辑'])
+      ])
+    ])
+  ])
+  const turnId = '6b279c95-7358-83e8-aa04-7d1370e9d8b2'
+  const user = new Element('div', { 'data-message-author-role': 'user' }, [image('blob:https://chatgpt.com/user-photo')])
+  const preamble = new Element('div', { 'data-chatgpt-selection-message-id': 'preamble-id', 'data-markdown-text-style': 'assistant-message' }, ['准备生成'])
+  const between = new Element('div', { 'data-chatgpt-selection-message-id': 'between-id', 'data-markdown-text-style': 'assistant-message' }, ['图片已完成'])
+  const finalInner = new Element('div', { 'data-dil-response': '', 'data-dil-message-id': '3abb920d-6bfe-4c0d-9db3-edbccd93fe22' }, ['【任务完成】'])
+  const finalOuter = new Element('div', { 'data-chatgpt-selection-message-id': '3abb920d-6bfe-4c0d-9db3-edbccd93fe22' }, [finalInner])
+  const trailingNonAssistant = new Element('div', {}, ['底部按钮'])
+  const group = new Element('div', { 'data-turn-key': turnId }, [user, preamble, gallery, between, finalOuter, trailingNonAssistant])
+  const nextTurnText = new Element('div', { 'data-chatgpt-selection-message-id': 'next-turn-id', 'data-markdown-text-style': 'assistant-message' }, ['下一轮回答'])
+  const nextGroup = new Element('div', { 'data-turn-key': '11111111-2222-3333-4444-555555555555' }, [nextTurnText])
+  const thread = new Element('div', {}, [group, nextGroup])
+  const order = new Map()
+  const walk = node => { order.set(node, order.size); for (const child of node.children) walk(child) }
+  walk(thread)
+  Element.prototype.compareDocumentPosition = function (other) {
+    if (this === other) return 0
+    if (this.contains(other)) return Node.DOCUMENT_POSITION_CONTAINED_BY | Node.DOCUMENT_POSITION_FOLLOWING
+    if (other.contains(this)) return Node.DOCUMENT_POSITION_CONTAINS | Node.DOCUMENT_POSITION_PRECEDING
+    return (order.get(this) ?? -1) < (order.get(other) ?? -1) ? Node.DOCUMENT_POSITION_FOLLOWING : Node.DOCUMENT_POSITION_PRECEDING
+  }
+  try {
+    Object.assign(context, {
+      PAGE: { ...CHATGPT_PAGE, focus: null }, Node, replyRootOf: node => node, replyIsGenerating: () => false,
+      location: { href: 'https://chatgpt.com/c/' + turnId, origin: 'https://chatgpt.com' },
+      queryAll: selectors => thread.querySelectorAll(selectors.join(', ')),
+      document: { createElement: () => ({ getContext: () => ({ drawImage() {} }), toDataURL: () => 'data:image/webp;base64,YQ==' }) }
+    })
+    for (const name of ['messageIdAttrs', 'messageIdOf', 'answerImageTurnId', 'queryAllAssistant', 'isAssistantTurn',
+      'answerImageSource', 'answerImageScopesOf', 'answerImageItemsOf', 'answerImagesOf', 'readyAnswerImage', 'readAnswerImageMarkdown']) {
+      context[name] = helper(name, context)
+    }
+    assert.equal(context.answerImagesOf(preamble).length, 0, 'text before gallery does not claim it')
+    assert.equal(context.answerImagesOf(between).length, 0, 'earlier text does not duplicate gallery claimed by later text')
+    assert.equal(context.answerImagesOf(user).length, 0)
+    assert.equal(context.answerImagesOf(trailingNonAssistant).length, 0)
+    assert.equal(context.isAssistantTurn(trailingNonAssistant), false)
+    assert.equal(context.answerImagesOf(nextTurnText).length, 0, 'next turn does not cross turn boundary')
+    assert.equal(context.answerImagesOf(finalOuter).length, 1)
+    assert.equal(context.answerImagesOf(finalInner).length, 1)
+
+    const rendered = markdown(finalOuter)
+    const cleaned = cleanFocusAnswer(rendered, 'chatgpt')
+    assert.doesNotMatch(cleaned, /【任务完成】/)
+    const data = parseFocusLayout(/<!--focus-layout (.+) -->/.exec(cleaned)?.[1] ?? '')
+    assert.equal(data?.sourceMessageId, 'image-turn:' + turnId)
+    assert.equal(data.kind, 'gallery')
+    assert.equal(data.root.children[0].attrs.alt, '雪山湖泊')
+    const html = renderToStaticMarkup(React.createElement(FocusLayout, { data }))
+    assert.match(html, /focus-layout--generated-images/)
+    assert.ok(html.includes(`data-focus-image-turn="image-turn:${turnId}"`))
+
+    // Nested text inside the same gallery response body also keeps the image-turn ID.
+    const nestedText = new Element('div', { 'data-chatgpt-selection-message-id': 'nested-id' }, ['【任务完成】'])
+    const nestedGallery = new Element('div', { 'data-response-body': '', 'data-chatgpt-search-message-ids': 'generated' }, [
+      new Element('div', { 'data-testid': 'generated-image-gallery' }, [
+        new Element('div', { 'data-image-preview-tile': '' }, [
+          new Element('button', { 'data-testid': 'generated-image-preview', 'aria-hidden': 'false' }, [image(source), '编辑'])
+        ])
+      ]),
+      nestedText
+    ])
+    new Element('div', { 'data-turn-key': turnId }, [nestedGallery])
+    const nestedRendered = markdown(nestedText)
+    const nestedData = parseFocusLayout(/<!--focus-layout (.+) -->/.exec(cleanFocusAnswer(nestedRendered, 'chatgpt'))?.[1] ?? '')
+    assert.equal(nestedData?.sourceMessageId, 'image-turn:' + turnId)
+  } finally {
+    delete Element.prototype.compareDocumentPosition
+  }
 })
 
 function stageList(tag = 'div') {
@@ -295,7 +383,7 @@ test('image discovery accepts image-only galleries and lazy images without mista
   assert.match(css, /@container focus-gallery \(max-width:560px\)/)
   assert.match(css, /grid-template-columns:minmax\(0,1fr\)!important/)
   const renderer = readFileSync(new URL('../src/renderer/index.html', import.meta.url), 'utf8')
-  assert.match(renderer, /img-src 'self' data: blob: https:;/)
+  assert.match(renderer, /img-src 'self' data: blob: https: theme-background:;/)
   assert.match(renderer, /connect-src 'self' ws: wss: pdf-asset:;/)
 })
 

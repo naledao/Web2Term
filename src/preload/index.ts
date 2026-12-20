@@ -312,6 +312,7 @@ const api: AppApi = {
   openFocusFileLink: (request: FocusFileLinkRequest): Promise<FocusSendOutcome> => ipcRenderer.invoke(IpcChannels.focusChatFileLink, request),
   readFocusReviewSource: (request: ReviewSourceRequest): Promise<ReviewSourceLine[] | null> => ipcRenderer.invoke(IpcChannels.focusChatReviewSource, request),
   previewFocusFile: (request: FocusFilePreviewRequest): Promise<FocusFilePreviewResult> => ipcRenderer.invoke(IpcChannels.focusChatFilePreview, request),
+  downloadFocusImage: (sessionId, target, palette) => ipcRenderer.invoke(IpcChannels.focusChatImageDownload, sessionId, target, palette),
   saveFocusFilePreview: (owner: FocusFilePreviewHandle): Promise<FocusSendOutcome> => ipcRenderer.invoke(IpcChannels.focusChatFileSave, owner),
   releaseFocusFilePreview: (owner: FocusFilePreviewHandle): Promise<void> => ipcRenderer.invoke(IpcChannels.focusChatFileRelease, owner),
   previewFocusHtml: (request: FocusHtmlPreviewRequest): Promise<FocusHtmlPreviewOutcome> => ipcRenderer.invoke(IpcChannels.focusHtmlPreview, request),

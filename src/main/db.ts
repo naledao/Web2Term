@@ -354,7 +354,7 @@ CREATE TABLE IF NOT EXISTS theme_background_history (
   id           TEXT PRIMARY KEY,
   palette      TEXT NOT NULL,
   sha256       TEXT NOT NULL,
-  data_url     TEXT NOT NULL,
+  file_name    TEXT NOT NULL,
   last_used_at INTEGER NOT NULL,
   UNIQUE(palette, sha256)
 );
@@ -733,6 +733,10 @@ export class ConversationStore {
    * install would be missing it and every query touching it would throw.
    */
   private migrate(): void {
+    const themeBackgroundColumns = this.db.prepare('PRAGMA table_info(theme_background_history)').all()
+    if (themeBackgroundColumns.some(column => column.name === 'data_url')) {
+      this.db.exec('ALTER TABLE theme_background_history RENAME COLUMN data_url TO file_name')
+    }
     const sshColumns = this.db.prepare('PRAGMA table_info(ssh_hosts)').all() as unknown as Array<{
       name: string
     }>
@@ -2584,9 +2588,43 @@ export class ConversationStore {
     }
   }
 
-  private upsertThemeBackgroundHistory(palette: string, dataUrl: string, now: number, maxItems: number): void {
+  migrateThemeBackgroundFiles(keys: readonly string[], writeFile: (dataUrl: string) => string): void {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      for (const key of keys) {
+        const value = this.getSetting(key)
+        if (value?.startsWith('data:')) this.setSetting(key, writeFile(value))
+      }
+      const legacy = this.db.prepare("SELECT id, palette, file_name, last_used_at FROM theme_background_history WHERE file_name LIKE 'data:%' LIMIT 8")
+      const find = this.db.prepare('SELECT id FROM theme_background_history WHERE palette = ? AND sha256 = ? AND id != ?')
+      const reuse = this.db.prepare('UPDATE theme_background_history SET last_used_at = MAX(last_used_at, ?) WHERE id = ?')
+      const update = this.db.prepare('UPDATE theme_background_history SET file_name = ?, sha256 = ? WHERE id = ?')
+      const remove = this.db.prepare('DELETE FROM theme_background_history WHERE id = ?')
+      for (;;) {
+        const rows = legacy.all() as Array<{ id: string; palette: string; file_name: string; last_used_at: number }>
+        if (!rows.length) break
+        for (const row of rows) {
+          const fileName = writeFile(row.file_name)
+          const sha256 = fileName.slice(0, 64)
+          const existing = find.get(row.palette, sha256, row.id) as { id: string } | undefined
+          if (existing) {
+            reuse.run(row.last_used_at, existing.id)
+            remove.run(row.id)
+          } else {
+            update.run(fileName, sha256, row.id)
+          }
+        }
+      }
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  private upsertThemeBackgroundHistory(palette: string, fileName: string, now: number, maxItems: number): void {
     const limit = Math.max(1, Math.floor(maxItems))
-    const sha256 = createHash('sha256').update(dataUrl).digest('hex')
+    const sha256 = fileName.slice(0, 64)
     const maxRow = this.db.prepare(
       'SELECT MAX(last_used_at) AS max_used FROM theme_background_history WHERE palette = ?'
     ).get(palette) as { max_used: number | null } | undefined
@@ -2596,12 +2634,12 @@ export class ConversationStore {
     ).get(palette, sha256) as { id: string } | undefined
     if (existing) {
       this.db.prepare(
-        'UPDATE theme_background_history SET data_url = ?, last_used_at = ? WHERE id = ?'
-      ).run(dataUrl, usedAt, existing.id)
+        'UPDATE theme_background_history SET file_name = ?, last_used_at = ? WHERE id = ?'
+      ).run(fileName, usedAt, existing.id)
     } else {
       this.db.prepare(
-        'INSERT INTO theme_background_history (id, palette, sha256, data_url, last_used_at) VALUES (?, ?, ?, ?, ?)'
-      ).run(randomUUID(), palette, sha256, dataUrl, usedAt)
+        'INSERT INTO theme_background_history (id, palette, sha256, file_name, last_used_at) VALUES (?, ?, ?, ?, ?)'
+      ).run(randomUUID(), palette, sha256, fileName, usedAt)
     }
     this.db.prepare(
       `DELETE FROM theme_background_history
@@ -2615,10 +2653,10 @@ export class ConversationStore {
   }
 
   /** Record a background in a theme's history without changing the active setting. */
-  recordThemeBackgroundHistory(palette: string, dataUrl: string, now: number, maxItems: number): void {
+  recordThemeBackgroundHistory(palette: string, fileName: string, now: number, maxItems: number): void {
     this.db.exec('BEGIN IMMEDIATE')
     try {
-      this.upsertThemeBackgroundHistory(palette, dataUrl, now, maxItems)
+      this.upsertThemeBackgroundHistory(palette, fileName, now, maxItems)
       this.db.exec('COMMIT')
     } catch (error) {
       this.db.exec('ROLLBACK')
@@ -2627,11 +2665,11 @@ export class ConversationStore {
   }
 
   /** Atomically save a theme's active background and promote it to the front of that theme's history. */
-  setThemeBackground(settingKey: string, palette: string, dataUrl: string, now: number, maxItems: number): void {
+  setThemeBackground(settingKey: string, palette: string, fileName: string, now: number, maxItems: number): void {
     this.db.exec('BEGIN IMMEDIATE')
     try {
-      this.setSetting(settingKey, dataUrl)
-      this.upsertThemeBackgroundHistory(palette, dataUrl, now, maxItems)
+      this.setSetting(settingKey, fileName)
+      this.upsertThemeBackgroundHistory(palette, fileName, now, maxItems)
       this.db.exec('COMMIT')
     } catch (error) {
       this.db.exec('ROLLBACK')
@@ -2639,17 +2677,17 @@ export class ConversationStore {
     }
   }
 
-  listThemeBackgroundHistory(palette: string, limit: number): Array<{ id: string; palette: string; dataUrl: string; lastUsedAt: number }> {
+  listThemeBackgroundHistory(palette: string, limit: number): Array<{ id: string; palette: string; fileName: string; lastUsedAt: number }> {
     const capped = Math.floor(limit)
     if (capped <= 0) return []
     const rows = this.db.prepare(
-      `SELECT id, palette, data_url, last_used_at
+      `SELECT id, palette, file_name, last_used_at
        FROM theme_background_history
        WHERE palette = ?
        ORDER BY last_used_at DESC
        LIMIT ?`
-    ).all(palette, capped) as unknown as Array<{ id: string; palette: string; data_url: string; last_used_at: number }>
-    return rows.map(row => ({ id: row.id, palette: row.palette, dataUrl: row.data_url, lastUsedAt: row.last_used_at }))
+    ).all(palette, capped) as unknown as Array<{ id: string; palette: string; file_name: string; last_used_at: number }>
+    return rows.map(row => ({ id: row.id, palette: row.palette, fileName: row.file_name, lastUsedAt: row.last_used_at }))
   }
 
   removeThemeBackgroundHistory(palette: string, id: string): void {

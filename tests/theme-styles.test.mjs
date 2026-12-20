@@ -53,6 +53,11 @@ test('panorama rules respect reduced transparency and keep non-focus stage opaqu
   const selectors = []
   panoramaMedia.walkRules(rule => { selectors.push(...rule.selectors) })
   assert.ok(selectors.some(sel => sel.includes('.workspace[data-palette][data-theme]:not([data-solid])')))
+  let sceneOpacity
+  panoramaMedia.walkDecls('opacity', declaration => {
+    if (declaration.parent.selector === '&::before') sceneOpacity = declaration.value
+  })
+  assert.equal(sceneOpacity, 'var(--workbench-transparency, 100%)')
   assert.ok(!selectors.some(sel => sel.includes('.stage__slot') && !sel.includes('.app--focus')))
   assert.ok(!selectors.some(sel => sel.includes('.stage__alternate-card')))
   const focusBackdrops = selectors.filter(sel => sel.includes('.focus-chat') && sel.endsWith('::before'))

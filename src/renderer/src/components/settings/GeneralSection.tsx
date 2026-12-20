@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
-import type { JSX } from 'react'
+import type { Dispatch, JSX, SetStateAction } from 'react'
+import { Slider } from '@base-ui/react/slider'
 import AvatarEditor from 'react-avatar-editor'
 import type { AvatarEditorRef } from 'react-avatar-editor'
 import { CHAT_PLATFORMS } from '@shared/platforms'
 import { focusPlatformLabels } from '@shared/focus-chat'
 import type { AppSettingsPatch } from '@shared/types'
-import { defaultPalette, MAX_THEME_BACKGROUND_HISTORY, PALETTE_INFO, resolvedPalette } from '@shared/appearance'
+import { defaultPalette, MAX_THEME_BACKGROUND_HISTORY, PALETTE_INFO, resolvedPalette, themeBackgroundUrl } from '@shared/appearance'
 import type { Palette, ThemeBackgroundHistoryItem } from '@shared/appearance'
 import { PaletteChoices } from '../AppearancePicker'
 import WorkspaceIcon from '../WorkspaceIcon'
@@ -14,7 +15,7 @@ import SettingsRow, { SettingsGroup, settingsError, useSettingsActivity } from '
 import type { SectionProps } from './SettingsRow'
 import { readThemeBackgroundFile } from '../../theme-background-image'
 
-type ImmediateField = 'theme' | 'themeBackground' | 'defaultPlatformId' | 'defaultChatView' | 'loadAllSessionPagesOnStartup'
+type ImmediateField = 'theme' | 'transparency' | 'themeBackground' | 'defaultPlatformId' | 'defaultChatView' | 'loadAllSessionPagesOnStartup'
 type AvatarDraft = { image: string; x: number; y: number; scale: number }
 type HistoryState = { palette: Palette; items: ThemeBackgroundHistoryItem[]; loading: boolean; error: string }
 
@@ -22,7 +23,10 @@ const historyTimeFormat = new Intl.DateTimeFormat('zh-CN', {
   year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false
 })
 
-export default function GeneralSection({ settings, save, report }: SectionProps): JSX.Element {
+export default function GeneralSection({ settings, save, report, transparencyPreview, setTransparencyPreview }: SectionProps & {
+  transparencyPreview: number | null
+  setTransparencyPreview: Dispatch<SetStateAction<number | null>>
+}): JSX.Element {
   const [avatar, setAvatar] = useState<AvatarDraft | null>(null)
   const [readingAvatar, setReadingAvatar] = useState(false)
   const [readingBackground, setReadingBackground] = useState(false)
@@ -36,11 +40,13 @@ export default function GeneralSection({ settings, save, report }: SectionProps)
   const fileInput = useRef<HTMLInputElement>(null)
   const backgroundInput = useRef<HTMLInputElement>(null)
   const historyRequestRef = useRef(0)
+  const saveRequestRef = useRef(0)
   const disabled = pending !== null || readingAvatar || readingBackground || removingHistoryId !== null
   const view = { ...settings, ...editing }
   const appearance = view.appearance
+  const transparency = transparencyPreview ?? appearance.transparency
   const palette = resolvedPalette(appearance.palette, view.theme)
-  const customBackground = view.themeBackground?.palette === palette ? view.themeBackground.dataUrl : null
+  const customBackground = view.themeBackground?.palette === palette ? view.themeBackground.fileName : null
   const [historyState, setHistoryState] = useState<HistoryState>({ palette, items: [], loading: true, error: '' })
   const historyItems = historyState.palette === palette ? historyState.items : []
   const historyLoading = historyState.palette !== palette || historyState.loading
@@ -71,20 +77,27 @@ export default function GeneralSection({ settings, save, report }: SectionProps)
   }, [saved])
 
   const persist = async (field: ImmediateField | 'avatar', patch: AppSettingsPatch): Promise<void> => {
-    if (disabled) return
+    if (disabled && !(field === 'transparency' && pending === 'transparency')) return
+    const request = ++saveRequestRef.current
     setPending(field)
-    if (field !== 'avatar') setEditing(patch)
+    if (field !== 'avatar' && !patch.themeBackgroundImport) setEditing(patch)
     setSaved(null)
     setFailure(null)
     try {
       await save(patch)
+      if (request !== saveRequestRef.current) return
       if (field === 'avatar') setAvatar(null)
       setSaved(field)
     } catch (error) {
-      setFailure({ field, message: settingsError(error, '保存失败，请重试。') })
+      if (request === saveRequestRef.current) setFailure({ field, message: settingsError(error, '保存失败，请重试。') })
     } finally {
-      setEditing({})
-      setPending(null)
+      if (request === saveRequestRef.current) {
+        if (field === 'transparency') {
+          setTransparencyPreview(current => current === patch.appearance?.transparency ? null : current)
+        }
+        setEditing({})
+        setPending(null)
+      }
     }
   }
 
@@ -111,8 +124,8 @@ export default function GeneralSection({ settings, save, report }: SectionProps)
     setFailure(null)
     setSaved(null)
     try {
-      const dataUrl = await readThemeBackgroundFile(file)
-      await persist('themeBackground', { themeBackground: { palette, dataUrl } })
+      const bytes = await readThemeBackgroundFile(file)
+      await persist('themeBackground', { themeBackgroundImport: { palette, bytes } })
     } catch (error) {
       setFailure({ field: 'themeBackground', message: settingsError(error, '无法读取背景图片。') })
     } finally { setReadingBackground(false) }
@@ -153,12 +166,27 @@ export default function GeneralSection({ settings, save, report }: SectionProps)
         <input id="workbench-system" type="checkbox" role="switch" disabled={disabled} checked={appearance.palette === 'system'}
           onChange={event => void persist('theme', { appearance: { ...appearance, palette: event.target.checked ? 'system' : defaultPalette(view.theme) } })} />
       </SettingsRow>
+      <SettingsRow title="界面透明度" target="transparency" status={status('transparency')}
+        description={<>0% 为纯色，数值越高，背景图越明显。<span className="preferences-system-transparency">系统已启用减少透明度，当前以系统设置为准。</span></>}>
+        <Slider.Root className="preferences-transparency" value={transparency} min={0} max={100} step={1}
+          disabled={disabled && pending !== 'transparency'}
+          onValueChange={value => setTransparencyPreview(value)}
+          onValueCommitted={value => void persist('transparency', { appearance: { ...appearance, transparency: value } })}>
+          <Slider.Control className="preferences-transparency__control">
+            <Slider.Track className="preferences-transparency__track">
+              <Slider.Indicator className="preferences-transparency__fill" />
+              <Slider.Thumb className="preferences-transparency__thumb" getAriaLabel={() => '界面透明度'} getAriaValueText={(_, value) => `${value}%`} />
+            </Slider.Track>
+          </Slider.Control>
+          <span className="preferences-transparency__value" aria-hidden="true">{transparency}%</span>
+        </Slider.Root>
+      </SettingsRow>
       <SettingsRow title="主题背景" target="theme-background" status={status('themeBackground')}
-        description={`${PALETTE_INFO[palette].name} · ${customBackground ? '自定义背景' : '默认背景'}${appearance.reduceTransparency ? ' · 降低透明度开启时隐藏' : ''}`}>
-        {customBackground ? <img className="preferences-theme-background" src={customBackground} alt={`${PALETTE_INFO[palette].name} 背景预览`} /> : null}
+        description={`${PALETTE_INFO[palette].name} · ${customBackground ? '自定义背景' : '默认背景'}${transparency === 0 ? ' · 当前背景已隐藏' : ''}`}>
+        {customBackground ? <img className="preferences-theme-background" src={themeBackgroundUrl(customBackground)} alt={`${PALETTE_INFO[palette].name} 背景预览`} /> : null}
         <button type="button" disabled={disabled} onClick={() => backgroundInput.current?.click()}>选择图片…</button>
         {customBackground ? <button type="button" disabled={disabled}
-          onClick={() => void persist('themeBackground', { themeBackground: { palette, dataUrl: null } })}>恢复默认</button> : null}
+          onClick={() => void persist('themeBackground', { themeBackground: { palette, fileName: null } })}>恢复默认</button> : null}
         <input ref={backgroundInput} hidden type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/avif,image/bmp" onChange={event => {
           const file = event.currentTarget.files?.[0]
           event.currentTarget.value = ''
@@ -184,15 +212,15 @@ export default function GeneralSection({ settings, save, report }: SectionProps)
           : historyItems.length === 0 && !historyError ? <p className="preferences-description">暂无历史记录，设置背景后会自动保存在这里。</p>
             : historyItems.length > 0 ? <div className="preferences-theme-background-history__grid" role="group" aria-label={`${PALETTE_INFO[palette].name} 历史背景`}>
               {historyItems.map((item, index) => {
-                const isActive = customBackground === item.dataUrl
+                const isActive = customBackground === item.fileName
                 const usedAt = historyTimeFormat.format(item.lastUsedAt)
                 return <div key={item.id} className="preferences-theme-background-history__item" data-active={isActive || undefined}>
                   <button type="button" className="preferences-theme-background-history__apply"
                     aria-pressed={isActive} disabled={disabled}
                     aria-label={isActive ? `${PALETTE_INFO[palette].name} 当前背景 ${index + 1}` : `将第 ${index + 1} 张历史背景设为 ${PALETTE_INFO[palette].name} 背景`}
                     title={isActive ? `${usedAt} · 当前背景` : `${usedAt} · 点击设为背景`}
-                    onClick={() => { if (!isActive && !disabled) void persist('themeBackground', { themeBackground: { palette, dataUrl: item.dataUrl } }) }}>
-                    <img src={item.dataUrl} alt="" loading="lazy" decoding="async" />
+                    onClick={() => { if (!isActive && !disabled) void persist('themeBackground', { themeBackground: { palette, fileName: item.fileName } }) }}>
+                    <img src={themeBackgroundUrl(item.fileName)} alt="" loading="lazy" decoding="async" />
                     {isActive ? <span className="preferences-theme-background-history__badge"><WorkspaceIcon name="Check" size={11} />当前</span> : null}
                   </button>
                   <button type="button" className="preferences-theme-background-history__remove"
@@ -205,11 +233,10 @@ export default function GeneralSection({ settings, save, report }: SectionProps)
               })}
             </div> : null}
       </div>
-      {(['reduceTransparency', 'largeText'] as const).map(key => <SettingsRow key={key} htmlFor={`workbench-${key}`}
-        title={key === 'reduceTransparency' ? '降低透明度' : '放大对话和终端文字'}>
-        <input id={`workbench-${key}`} type="checkbox" role="switch" disabled={disabled} checked={appearance[key]}
-          onChange={event => void persist('theme', { appearance: { ...appearance, [key]: event.target.checked } })} />
-      </SettingsRow>)}
+      <SettingsRow title="放大对话和终端文字" htmlFor="workbench-largeText">
+        <input id="workbench-largeText" type="checkbox" role="switch" disabled={disabled} checked={appearance.largeText}
+          onChange={event => void persist('theme', { appearance: { ...appearance, largeText: event.target.checked } })} />
+      </SettingsRow>
       <SettingsRow title="对话头像" target="avatar" description="显示在本机的对话中。" status={status('avatar')}>
         {settings.userAvatarDataUrl ? <img className="preferences-avatar" src={settings.userAvatarDataUrl} alt="当前本机对话头像" />
           : <span className="preferences-avatar preferences-avatar--empty"><SettingsIcon name="account" /></span>}

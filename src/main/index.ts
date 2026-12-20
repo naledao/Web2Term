@@ -13,10 +13,10 @@ import type { ToolboxInvocation, ToolboxMethod } from '../shared/toolbox'
 import type { AppApi } from '../shared/types'
 import type { BackgroundTasksState, BackgroundTaskStopResult } from '../shared/background-tasks'
 import { join, posix } from 'node:path'
-import { appendFileSync, mkdirSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerMonitor, safeStorage, screen, shell, Tray } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerMonitor, protocol, safeStorage, screen, shell, Tray } from 'electron'
 import { APP_NAME, configureAppIdentity } from './app-identity'
 import { registerDesktopNotifications } from './desktop-notifications'
 import { validSshTextFileTarget } from '../shared/ssh-file-edit'
@@ -43,7 +43,7 @@ import { getGithubRepositoryPage } from './github-repositories'
 import { cloneGithubRepository } from './github-clone'
 import { validGithubCloneRequest } from '../shared/github'
 import type { GithubCloneRequest, GithubCloneResult } from '../shared/github'
-import { registerPdfAssetHandler, registerPdfAssetScheme } from './pdf-assets'
+import { registerPdfAssetHandler, registerLocalAssetSchemes } from './pdf-assets'
 import { sshWorkingDirectory } from '../shared/ssh-directory'
 import { nodeFallback } from './environment'
 import { DEFAULT_BACKEND_URL } from '../shared/backend-url'
@@ -128,7 +128,9 @@ import { applyChatPartitionProxy, clearPlatformAccountPartition, listPlatformAcc
 import { ACCOUNT_PLATFORMS, DEFAULT_PLATFORM_ACCOUNT_ID, isPlatformAccountId, supportsPlatformAccounts } from '../shared/platform-accounts'
 import type { AccountPlatformId } from '../shared/platform-accounts'
 import { ConversationStore } from './db'
-import { DEFAULT_APPEARANCE, MAX_THEME_BACKGROUND_HISTORY, PALETTES, defaultPalette, isAppearance, isPalette, isThemeBackground, isThemeBackgroundDataUrl, paletteTheme, readAppearance, readThemeBackground, resolvedPalette, themeBackgroundSettingKey, type Appearance, type Palette, type ThemeBackgroundHistoryItem, type WindowAppearance } from '../shared/appearance'
+import { DEFAULT_APPEARANCE, MAX_THEME_BACKGROUND_HISTORY, PALETTES, THEME_BACKGROUND_SCHEME, defaultPalette, isAppearance, isPalette, isThemeBackground, isThemeBackgroundFileName, paletteTheme, readAppearance, readThemeBackground, resolvedPalette, themeBackgroundSettingKey, type Appearance, type Palette, type ThemeBackgroundHistoryItem, type WindowAppearance } from '../shared/appearance'
+import { migrateThemeBackgroundData, serveThemeBackground, writeThemeBackgroundFile } from './theme-background-files'
+import type { FocusThemeBackgroundResult } from '../shared/types'
 import { readStartupTheme } from './startup-theme'
 import { AppDialogs } from './app-dialog'
 import { workspaceDirectory, workspaceProjectDraft, workspaceSessionOptions } from './workspace-projects'
@@ -174,7 +176,8 @@ if (unresolvableHosts.length > 0) {
 const rendererDevServerUrl = process.env['ELECTRON_RENDERER_URL']
 const appDialogs = new AppDialogs(windowAppearance, rendererDevServerUrl)
 const isDev = !app.isPackaged
-registerPdfAssetScheme()
+registerLocalAssetSchemes()
+const themeBackgroundDirectory = join(app.getPath('userData'), 'theme-backgrounds')
 const SETTING_EXECUTION_MODE = 'executionMode'
 const SETTING_THEME = 'theme'
 const SETTING_THEME_BACKGROUND_HISTORY_MIGRATED = 'appearance.backgroundHistoryMigrated'
@@ -970,8 +973,8 @@ function resolveTheme(appearance: Appearance): AppTheme {
 
 // Only send resolved window preferences, not the full settings, to the administration renderer.
 function windowAppearance(): WindowAppearance {
-  const { palette, largeText, reduceTransparency } = settings.appearance
-  return { palette: resolvedPalette(palette, settings.theme), largeText, reduceTransparency }
+  const { palette, largeText, transparency } = settings.appearance
+  return { palette: resolvedPalette(palette, settings.theme), largeText, transparency }
 }
 
 function appSettingsSnapshot(): AppSettings {
@@ -981,16 +984,18 @@ function appSettingsSnapshot(): AppSettings {
 
 function readThemeBackgroundHistory(targetStore: ConversationStore, palette: Palette): ThemeBackgroundHistoryItem[] {
   return targetStore.listThemeBackgroundHistory(palette, MAX_THEME_BACKGROUND_HISTORY)
-    .filter((item): item is ThemeBackgroundHistoryItem => item.palette === palette && isThemeBackgroundDataUrl(item.dataUrl))
+    .filter((item): item is ThemeBackgroundHistoryItem => item.palette === palette && isThemeBackgroundFileName(item.fileName))
 }
 
 function migrateThemeBackgroundHistory(targetStore: ConversationStore): void {
+  targetStore.migrateThemeBackgroundFiles(PALETTES.map(themeBackgroundSettingKey),
+    dataUrl => migrateThemeBackgroundData(themeBackgroundDirectory, dataUrl))
   if (targetStore.getSetting(SETTING_THEME_BACKGROUND_HISTORY_MIGRATED) === '1') return
   const now = Date.now()
   for (const palette of PALETTES) {
     const current = readThemeBackground(targetStore, palette)
-    if (current?.dataUrl) {
-      targetStore.recordThemeBackgroundHistory(palette, current.dataUrl, now, MAX_THEME_BACKGROUND_HISTORY)
+    if (current?.fileName) {
+      targetStore.recordThemeBackgroundHistory(palette, current.fileName, now, MAX_THEME_BACKGROUND_HISTORY)
     }
   }
   targetStore.setSetting(SETTING_THEME_BACKGROUND_HISTORY_MIGRATED, '1')
@@ -1680,8 +1685,8 @@ function openAdminWindow(): void {
   })
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', (event, url) => { if (url !== window.webContents.getURL()) event.preventDefault() })
-  const { palette, largeText, reduceTransparency } = windowAppearance()
-  const query = { theme, palette, largeText: String(largeText), reduceTransparency: String(reduceTransparency) }
+  const { palette, largeText, transparency } = windowAppearance()
+  const query = { theme, palette, largeText: String(largeText), transparency: String(transparency) }
   window.webContents.on('did-finish-load', syncAuxiliaryAppearance)
   if (rendererDevServerUrl) void window.loadURL(`${rendererDevServerUrl.replace(/\/$/u, '')}/admin.html?${new URLSearchParams(query)}`)
   else void window.loadFile(join(__dirname, '../renderer/admin.html'), { query })
@@ -2176,6 +2181,17 @@ function registerIpcHandlers(): void {
     focusRuntime(event, request)?.readFocusReviewSource(request) ?? null)
   ipcMain.handle(IpcChannels.focusChatFilePreview, (event, request) =>
     focusRuntime(event, request)?.previewFocusFile(request) ?? { outcome: 'unavailable' })
+  ipcMain.handle(IpcChannels.focusChatImageDownload, async (event, sessionId: unknown, target: unknown, palette: unknown): Promise<FocusThemeBackgroundResult> => {
+    if (typeof sessionId !== 'string' || sessionId.length > 128 || !isPalette(palette)) return { outcome: 'invalid' }
+    const runtime = questionRuntime(event, sessionId), targetStore = store
+    if (!runtime || !targetStore) return { outcome: 'cancelled' }
+    const downloaded = await runtime.downloadFocusImage(target)
+    if (downloaded.outcome !== 'ok') return downloaded
+    if (questionRuntime(event, sessionId) !== runtime || store !== targetStore) return { outcome: 'cancelled' }
+    const fileName = writeThemeBackgroundFile(themeBackgroundDirectory, downloaded.bytes)
+    targetStore.setThemeBackground(themeBackgroundSettingKey(palette), palette, fileName, Date.now(), MAX_THEME_BACKGROUND_HISTORY)
+    return { outcome: 'ok', settings: appSettingsSnapshot() }
+  })
   ipcMain.handle(IpcChannels.focusChatFileSave, (event, request) =>
     focusRuntime(event, request)?.saveFocusFilePreview(request) ?? 'unavailable')
   ipcMain.handle(IpcChannels.focusChatFileRelease, (event, request) =>
@@ -2904,6 +2920,13 @@ function registerIpcHandlers(): void {
     // Validate before applying any setting so an invalid URL cannot partly save a patch.
     if (patch?.appearance !== undefined && !isAppearance(patch.appearance)) throw new Error('无效的外观设置。')
     if (patch?.themeBackground !== undefined && !isThemeBackground(patch.themeBackground)) throw new Error('无效的主题背景图片。')
+    let background = patch?.themeBackground
+    if (patch?.themeBackgroundImport !== undefined) {
+      const input = patch.themeBackgroundImport
+      if (background || !isPalette(input?.palette) || !(input.bytes instanceof Uint8Array)) throw new Error('无效的主题背景图片。')
+      background = { palette: input.palette, fileName: writeThemeBackgroundFile(themeBackgroundDirectory, input.bytes) }
+    }
+    if (background?.fileName && !existsSync(join(themeBackgroundDirectory, background.fileName))) throw new Error('主题背景文件已丢失。')
     const computerUsePatch = parseComputerUsePreferencesPatch(patch)
     const backendPatch = { backendUrl: patch?.backendUrl, forceDefaultBackendUrl: patch?.forceDefaultBackendUrl }
     const backendPlan = resolveBackendSettingsPatch(store, backendPatch)
@@ -2932,14 +2955,15 @@ function registerIpcHandlers(): void {
     const nextAppearance = patch?.appearance ?? (patch?.theme === 'light' || patch?.theme === 'dark'
       ? { ...settings.appearance, palette: defaultPalette(patch.theme) } : undefined)
     if (nextAppearance) {
-      const { palette, reduceTransparency, largeText } = nextAppearance
-      const appearance = { palette, reduceTransparency, largeText }
+      const { palette, transparency, largeText } = nextAppearance
+      const appearance = { palette, transparency, largeText }
       const previousTheme = settings.theme
       const previousSource = nativeTheme.themeSource
       const theme = resolveTheme(appearance)
       try {
         store.setSettings({ [SETTING_THEME]: theme, 'appearance.palette': palette,
-          'appearance.reduceTransparency': reduceTransparency ? '1' : '0', 'appearance.largeText': largeText ? '1' : '0' })
+          'appearance.transparency': String(transparency), 'appearance.reduceTransparency': transparency === 0 ? '1' : '0',
+          'appearance.largeText': largeText ? '1' : '0' })
       } catch (error) {
         nativeTheme.themeSource = previousSource
         throw error
@@ -2949,10 +2973,10 @@ function registerIpcHandlers(): void {
       else if (palette !== 'system' && nativeTheme.themeSource !== theme) nativeTheme.themeSource = theme
       syncAuxiliaryAppearance()
     }
-    if (patch?.themeBackground) {
-      const { palette, dataUrl } = patch.themeBackground
-      if (dataUrl) {
-        store.setThemeBackground(themeBackgroundSettingKey(palette), palette, dataUrl, Date.now(), MAX_THEME_BACKGROUND_HISTORY)
+    if (background) {
+      const { palette, fileName } = background
+      if (fileName) {
+        store.setThemeBackground(themeBackgroundSettingKey(palette), palette, fileName, Date.now(), MAX_THEME_BACKGROUND_HISTORY)
       } else {
         store.setSetting(themeBackgroundSettingKey(palette), '')
       }
@@ -3190,6 +3214,7 @@ function registerIpcHandlers(): void {
 async function initializeApplication(): Promise<void> {
     for (const platform of CHAT_PLATFORMS) blockPlatformWebNotifications(platform)
     registerPdfAssetHandler()
+    protocol.handle(THEME_BACKGROUND_SCHEME, request => serveThemeBackground(themeBackgroundDirectory, request))
     await registerDesktopNotifications(await registerNotificationSound())
     if (quitting) return
 
@@ -3212,7 +3237,8 @@ async function initializeApplication(): Promise<void> {
     }
 
     const conversationStore = new ConversationStore(join(app.getPath('userData'), 'conversations.db'))
-    migrateThemeBackgroundHistory(conversationStore)
+    try { migrateThemeBackgroundHistory(conversationStore) }
+    catch (error) { console.error('[theme-backgrounds] Migration failed, existing records were kept.', error) }
     store = conversationStore
     for (const account of listPlatformAccounts(conversationStore, 'gemini')) {
       blockPlatformWebNotifications(platformForAccount('gemini', account.id))

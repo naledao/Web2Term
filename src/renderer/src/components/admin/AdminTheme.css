@@ -11,7 +11,7 @@
   --body: 14px;
   --gutter: clamp(20px, 2.4vw, 42px);
   --title-start: 56px;
-  --nav-material: color-mix(in srgb, var(--bg-chrome) 78%, transparent);
+  --nav-material: color-mix(in srgb, var(--bg-chrome), color-mix(in srgb, var(--bg-chrome) 78%, transparent) var(--workbench-transparency));
   grid-template-columns: clamp(192px, 16vw, 236px) minmax(0, 1fr);
   font: var(--body)/1.5 'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', sans-serif;
   font-variant-numeric: tabular-nums;
@@ -19,7 +19,6 @@
   background: var(--bg);
 
   &[data-large-text] { --small: 14px; --body: 16px; }
-  &[data-solid] { --nav-material: var(--bg-chrome); }
   @media (prefers-reduced-transparency: reduce) { & { --nav-material: var(--bg-chrome); } }
   &[data-collapsed] { grid-template-columns: minmax(0, 1fr); }
   :is(button, input, select, textarea) { font-variant-numeric: tabular-nums; }

@@ -61,6 +61,7 @@ import type { FocusCitationRequest, FocusCitationResult, FocusCitationOpenReques
 import { validFocusFileLinkTarget, validFocusFilePreviewToken } from '../shared/focus-file-links'
 import type { FocusFileLinkRequest, FocusFilePreviewRequest, FocusFilePreviewHandle, FocusFilePreviewResult } from '../shared/focus-file-links'
 import type { CapturedFocusFile } from './focus-file-preview'
+import { validFocusImageTarget, type FocusImageDownloadResult } from '../shared/focus-image-download'
 import type { FocusUiRequest } from '../shared/focus-smart-ui'
 import type { GeminiUsageResult } from '../shared/gemini-usage'
 import type { FocusCancelDialogChoice, FocusComposerModeRequest, FocusModelSettingsRequest, FocusModelSettingsResult, FocusStopOutcome, GeminiComposerMode, GeminiPreferredModel } from '../shared/focus-chat'
@@ -4186,6 +4187,23 @@ export class SessionRuntime {
       })
       return resolved
     } finally { this.focusSending = false }
+  }
+
+  async downloadFocusImage(target: unknown): Promise<FocusImageDownloadResult> {
+    if (!validFocusImageTarget(target)) return { outcome: 'invalid' }
+    if (!this.active || this.activePlatformId !== 'chatgpt') return { outcome: 'unavailable' }
+    const embed = this.embed
+    const conversationId = embed.getState().conversationId
+    if (!conversationId) return { outcome: 'unavailable' }
+    if (this.hasModelPageWork()) return { outcome: 'busy' }
+    const owner = this.reviewOwner('chatgpt', conversationId)
+    const current = (): boolean => this.active && this.ownsFocus(owner) && this.embed === embed
+    this.focusSending = true
+    try {
+      const result = await embed.downloadFocusImage(target, current)
+      return current() ? result : { outcome: 'cancelled' }
+    } catch { return { outcome: current() ? 'unavailable' : 'cancelled' } }
+    finally { this.focusSending = false }
   }
 
   async previewFocusFile(request: FocusFilePreviewRequest): Promise<FocusFilePreviewResult> {

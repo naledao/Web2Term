@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { JSX, KeyboardEvent, ReactNode, RefObject } from 'react'
+import type { Dispatch, JSX, KeyboardEvent, ReactNode, RefObject, SetStateAction } from 'react'
 import { Dialog } from '@base-ui/react/dialog'
 import type { AppSettings, BackendAuthState, ManagedSessionSummary } from '@shared/types'
 import brandIcon from '../../assets/brand-icon.png'
@@ -42,7 +42,7 @@ export function unsavedSections(activity: Partial<Record<SettingsSection, Settin
 }
 
 export default function SettingsDialog({ container, returnFocus, section, onSelect, onClose, settings, loadError, onRetry,
-  save, auth, authError, onRetryAuth, onLogin, onLogout, sessions, activeSession, version, canDownloadPortableZip, onOpenNotes, onArchivedPurged, children }: {
+  save, transparencyPreview, setTransparencyPreview, backgroundNotice, auth, authError, onRetryAuth, onLogin, onLogout, sessions, activeSession, version, canDownloadPortableZip, onOpenNotes, onArchivedPurged, children }: {
   container: RefObject<HTMLDivElement | null>
   returnFocus(): HTMLElement | null
   section: SettingsSection
@@ -52,6 +52,9 @@ export default function SettingsDialog({ container, returnFocus, section, onSele
   loadError: string
   onRetry(): void
   save: SettingsSave
+  transparencyPreview: number | null
+  setTransparencyPreview: Dispatch<SetStateAction<number | null>>
+  backgroundNotice?: ReactNode
   auth: BackendAuthState | null
   authError: string
   onRetryAuth(): void
@@ -150,7 +153,7 @@ export default function SettingsDialog({ container, returnFocus, section, onSele
     switch (id) {
       case 'account': return <AccountSection {...props} auth={auth} authError={authError}
         onRetryAuth={onRetryAuth} onLogin={onLogin} onLogout={onLogout} />
-      case 'general': return <GeneralSection {...props} />
+      case 'general': return <GeneralSection {...props} transparencyPreview={transparencyPreview} setTransparencyPreview={setTransparencyPreview} />
       case 'archived': return <ArchivedSessionsSection active={section === id && !searching && !loadError}
         container={container} report={reporters.archived} onPurged={onArchivedPurged} />
       case 'devices': return <Web2termDevicesSettings auth={auth} authError={authError} active={section === id && !searching && !loadError}
@@ -202,6 +205,7 @@ export default function SettingsDialog({ container, returnFocus, section, onSele
             </button>
           </div>
         </div>
+        {backgroundNotice}
         <div className="preferences-dialog__layout">
           <div className="preferences-navigation" role="tablist" aria-orientation="vertical" aria-label="设置页面">
             {groups.map(group => <div className="preferences-navigation__group" key={group.title} role="presentation">

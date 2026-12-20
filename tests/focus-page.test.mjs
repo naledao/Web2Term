@@ -30,6 +30,54 @@ function arrow(name, context) {
   return new Script('(' + node.initializer.getText(file) + ')').runInContext(context)
 }
 const USER_TEXT_SENTINEL = arrow('USER_TEXT_SENTINEL', createContext({}))
+
+test('the ChatGPT image action opens the matching gallery image and downloads only its selected viewer', () => {
+  const path = '/c/original'
+  const sourceMessageId = 'image-turn:7ccb76a6-3320-41a9-8ce4-ff99225645b0'
+  const previewSource = 'data:image/webp;base64,YQ=='
+  const source = 'blob:https://chatgpt.com/selected'
+  const wrongSource = 'blob:https://chatgpt.com/other'
+  const previewButton = { click: () => { opened++ } }
+  const galleryImage = { closest: () => previewButton }
+  const reply = { isConnected: true, matches: () => true, contains: node => node === previewButton, scrollIntoView() {} }
+  let opened = 0, downloaded = 0, closed = 0, dialogs = []
+  const dialog = {
+    querySelectorAll: selector => selector === 'img' ? [primary] : [download, close]
+  }
+  const download = { getAttribute: name => name === 'aria-label' ? '下载图片' : null, closest: () => dialog, click: () => { downloaded++ } }
+  const close = { getAttribute: name => name === 'aria-label' ? '关闭' : null, closest: () => dialog, click: () => { closed++ } }
+  const primary = { complete: true, naturalWidth: 1711, naturalHeight: 919, src: wrongSource,
+    getBoundingClientRect: () => ({ width: 1275, height: 685 }), closest: selector => selector.startsWith('dialog') ? dialog : null }
+  const context = createContext({
+    PAGE: CHATGPT_PAGE, location: { pathname: path }, state: { taskPromptGeneration: 1 },
+    focusImageDownload: null, focusFileControl: null, focusCitationOperation: null, focusEditing: null, focusModeChanging: null, fileSend: null,
+    isVisibleElement: () => true, queryAllAssistant: () => [reply], messageIdOf: () => sourceMessageId,
+    document: { querySelectorAll: () => dialogs }, answerImageSource: image => ({ href: image.src }),
+    answerImagesOf: () => [{ image: {}, source: { href: wrongSource } }, { image: galleryImage, source: { href: source } }],
+    copyRenderedImage: (_image, url) => url === source ? previewSource : 'data:image/webp;base64,Yg=='
+  })
+  galleryImage.complete = true; galleryImage.naturalWidth = 1711; galleryImage.naturalHeight = 919
+  for (const name of ['readyAnswerImage', 'captureImageBudgets', 'focusImageDialogs', 'findFocusImage', 'focusImageViewer']) {
+    context[name] = arrow(name, context)
+  }
+  const action = method('controlFocusImageDownload', context)
+  const request = { token: '927a8ceb-8228-44ff-9e22-66e889a4262a', target: { sourceMessageId, previewSource }, deadline: Date.now() + 10000 }
+  assert.equal(action({ ...request, action: 'prepare' }, path), 'ok')
+  assert.equal(action({ ...request, action: 'open' }, path), 'ok')
+  assert.equal(opened, 1)
+  dialogs = [dialog]
+  assert.equal(action({ ...request, action: 'ready' }, path), 'pending')
+  assert.equal(action({ ...request, action: 'download' }, path), 'unavailable')
+  assert.equal(downloaded, 0)
+  primary.src = source
+  assert.equal(action({ ...request, action: 'ready' }, path), 'ok')
+  assert.equal(action({ ...request, action: 'download' }, path), 'ok')
+  assert.equal(action({ ...request, action: 'download' }, path), 'unavailable')
+  assert.equal(downloaded, 1)
+  assert.equal(action({ ...request, action: 'close' }, path), 'ok')
+  assert.equal(closed, 1)
+})
+
 function fixture() {
   const composer = { draft: '' }, calls = [], reports = []
   const context = createContext({
@@ -40,6 +88,7 @@ function fixture() {
       injectedCount: 0, taskPromptGeneration: 1, programmatic: false, awaitingReplySince: 0, pendingQuestion: null },
     USER_TEXT_SENTINEL, SEND_TIMEOUT_MS: 6000, SEND_BUTTON_GRACE_MS: 500,
     fileSend: null, computerResultToken: null, scopedUserSend: null, userTurns: () => [], focusEditing: null, focusModeChanging: null, focusReviewToken: null,
+    chatgptHomePromptStart: '',
     nativeEditRetry: null, serverUnavailableTimer: null, serverUnavailableRetry: null, safetyLeak: { busy: false }, focusEditExcludedIds: new Set(), focusReplyBaseline: null, focusBaselinePosition: null, focusReplyPosition: null,
     onDotSurface: () => false, scheduleAutoExpandThinking() {}, getComposer: () => composer, collapse: text => String(text).replace(/\s+/g, ' ').trim(),
     readComposer: node => node.draft, findStopButton: () => null,
@@ -63,6 +112,7 @@ function fixture() {
   context.confirmedInjectionPlans = new Set()
   context.fileApprovalState = arrow('fileApprovalState', context)
   context.userTextOf = arrow('userTextOf', context)
+  context.restoreChatgptHomeDraft = arrow('restoreChatgptHomeDraft', context)
   for (const name of ['looksLikeReadFilesReply', 'looksLikeQuestionReply', 'looksLikeCommandReply', 'looksLikeReviewReply', 'looksLikeStandaloneProjectRulesReply', 'resetServerUnavailableRetry', 'messageIdAttrs', 'messageIdOf', 'focusRowPosition', 'focusReplyAnchor', 'replyIsGenerating', 'focusGenerationState', 'focusGeminiProgressOf', 'outermostElements', 'readVisibleReplyText', 'readDisclosureTitle', 'readThinkingPanelMarkdown', 'focusDisclosureProgressOf', 'buildReplyParts', 'conversationPromptInHistory', 'userPromptInjection', 'reportUserInjection', 'confirmPromptInjection']) context[name] = arrow(name, context)
   return { context, composer, calls, reports, send: method('sendUser', context), snapshot: method('focusSnapshot', context) }
 }
@@ -585,6 +635,64 @@ test('a new ChatGPT composer can be ready before its model trigger without reque
   assert.equal(f.snapshot().modelSettingsReady, false, 'a still-loading trigger must not start the automatic menu read')
   assert.equal(f.calls.length, 0)
   assert.equal(f.reports.length, 0)
+})
+
+test('ChatGPT home removes a restored terminal prompt from the native editor and preserves user drafts', () => {
+  const f = fixture()
+  f.context.PAGE = CHATGPT_PAGE
+  f.context.location.origin = 'https://chatgpt.com'
+  f.context.location.pathname = '/'
+  f.context.chatgptHomePromptStart = '【角色】 Web2Term 的角色说明'
+  const prefix = '【角色】\nWeb2Term 的角色说明\n\n【任务路由】\n规则\n\n【需要执行时】\n格式\n\n【执行环境】\n旧工作目录\n\n'
+  f.context.state.prefix = prefix.replace('旧工作目录', '新工作目录')
+
+  // ChatGPT can rehydrate a draft after the empty composer has already appeared.
+  assert.equal(f.snapshot().nativeDraft, false)
+  f.composer.draft = prefix + USER_TEXT_SENTINEL
+  assert.equal(f.snapshot().nativeDraft, false)
+  assert.equal(f.composer.draft, '')
+
+  f.composer.draft = f.context.state.prefix
+  assert.equal(f.snapshot().nativeDraft, false, 'an exact current prefix does not need a boundary when there is no user text')
+  assert.equal(f.composer.draft, '')
+
+  const personal = '  保留缩进\n和换行' + USER_TEXT_SENTINEL + '以及正文里的分隔符'
+  f.composer.draft = prefix + USER_TEXT_SENTINEL + personal
+  assert.equal(f.snapshot().nativeDraft, true)
+  assert.equal(f.composer.draft, personal)
+
+  const unrelated = '【角色】\n我正在写自己的提示词' + USER_TEXT_SENTINEL + '草稿'
+  f.composer.draft = unrelated
+  assert.equal(f.snapshot().nativeDraft, true)
+  assert.equal(f.composer.draft, unrelated)
+
+  f.composer.draft = prefix + USER_TEXT_SENTINEL
+  f.context.state.programmatic = true
+  assert.equal(f.snapshot().nativeDraft, false)
+  assert.equal(f.composer.draft, prefix + USER_TEXT_SENTINEL, 'keep an in-flight submission intact')
+  f.context.state.programmatic = false
+  f.context.draftAttachmentEvidence = () => true
+  assert.equal(f.snapshot().nativeDraft, true)
+  assert.equal(f.composer.draft, prefix + USER_TEXT_SENTINEL, 'retain a draft with attachments')
+
+  f.context.draftAttachmentEvidence = () => false
+  f.context.location.pathname = '/c/existing'
+  assert.equal(f.snapshot().nativeDraft, true)
+  assert.equal(f.composer.draft, prefix + USER_TEXT_SENTINEL, 'retain drafts in existing chats')
+})
+
+test('clearing a contenteditable draft deletes the selection through the native editing pipeline', () => {
+  const f = fixture()
+  f.composer.tagName = 'DIV'
+  f.composer.focus = () => {}
+  f.composer.draft = '待清理'
+  f.context.selectAllIn = node => assert.equal(node, f.composer)
+  f.context.document = { execCommand(command) {
+    assert.equal(command, 'delete')
+    f.composer.draft = ''
+  } }
+  assert.equal(arrow('writeComposer', f.context)(f.composer, ''), true)
+  assert.equal(f.composer.draft, '')
 })
 
 test('the user-text boundary uses invisible separators and still reads legacy messages without changing user wording', () => {

@@ -12,42 +12,50 @@ export const PALETTES = Object.keys(PALETTE_INFO) as readonly Palette[]
 export interface WindowAppearance {
   palette: Palette
   largeText: boolean
-  reduceTransparency: boolean
+  transparency: number
 }
 export interface Appearance {
   palette: Palette | 'system'
-  reduceTransparency: boolean
+  transparency: number
   largeText: boolean
 }
 
 export interface ThemeBackground {
   palette: Palette
-  dataUrl: string | null
+  fileName: string | null
 }
 
 export interface ThemeBackgroundHistoryItem {
   id: string
   palette: Palette
-  dataUrl: string
+  fileName: string
   lastUsedAt: number
 }
 
-export const MAX_THEME_BACKGROUND_LENGTH = 2 * 1024 * 1024
+export const THEME_BACKGROUND_SCHEME = 'theme-background'
+export const MAX_THEME_BACKGROUND_BYTES = 25 * 1024 * 1024
 export const MAX_THEME_BACKGROUND_HISTORY = 20
+export const THEME_BACKGROUND_MIME = {
+  png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', avif: 'image/avif', bmp: 'image/bmp'
+} as const
 
 export function isPalette(value: unknown): value is Palette {
   return PALETTES.some(id => id === value)
 }
 
-export function isThemeBackgroundDataUrl(value: unknown): value is string {
-  return typeof value === 'string' && value.length <= MAX_THEME_BACKGROUND_LENGTH && value === value.trim() &&
-    /^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]*={0,2}$/.test(value) && (value.length - 'data:image/jpeg;base64,'.length) % 4 === 0
+export function isThemeBackgroundFileName(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 69 && value === value.trim() &&
+    /^[0-9a-f]{64}\.(?:png|jpg|webp|gif|avif|bmp)$/.test(value)
+}
+
+export function themeBackgroundUrl(fileName: string): string {
+  return `${THEME_BACKGROUND_SCHEME}://images/${fileName}`
 }
 
 export function isThemeBackground(value: unknown): value is ThemeBackground {
   if (!value || typeof value !== 'object') return false
-  const { palette, dataUrl } = value as Partial<ThemeBackground>
-  return isPalette(palette) && (dataUrl === null || isThemeBackgroundDataUrl(dataUrl))
+  const { palette, fileName } = value as Partial<ThemeBackground>
+  return isPalette(palette) && (fileName === null || isThemeBackgroundFileName(fileName))
 }
 
 export function themeBackgroundSettingKey(palette: Palette): string {
@@ -55,17 +63,27 @@ export function themeBackgroundSettingKey(palette: Palette): string {
 }
 
 export function readThemeBackground(store: { getSetting(key: string): string | null }, palette: Palette): ThemeBackground | undefined {
-  const dataUrl = store.getSetting(themeBackgroundSettingKey(palette))
-  return isThemeBackgroundDataUrl(dataUrl) ? { palette, dataUrl } : undefined
+  const fileName = store.getSetting(themeBackgroundSettingKey(palette))
+  return isThemeBackgroundFileName(fileName) ? { palette, fileName } : undefined
 }
 
-export const DEFAULT_APPEARANCE: Appearance = { palette: 'mist', reduceTransparency: false, largeText: false }
+export const DEFAULT_APPEARANCE: Appearance = { palette: 'mist', transparency: 100, largeText: false }
+
+function isTransparency(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 100
+}
+
+export function readTransparency(value: string | null): number | undefined {
+  if (value === null || !/^\d{1,3}$/.test(value)) return undefined
+  const percent = Number(value)
+  return isTransparency(percent) ? percent : undefined
+}
 
 export function isAppearance(value: unknown): value is Appearance {
   if (!value || typeof value !== 'object') return false
   const candidate = value as Partial<Appearance>
   return (candidate.palette === 'system' || PALETTES.some(id => id === candidate.palette)) &&
-    typeof candidate.reduceTransparency === 'boolean' && typeof candidate.largeText === 'boolean'
+    isTransparency(candidate.transparency) && typeof candidate.largeText === 'boolean'
 }
 
 export function defaultPalette(theme: AppTheme): Palette {
@@ -83,5 +101,7 @@ export function resolvedPalette(palette: Appearance['palette'], theme: AppTheme)
 export function readAppearance(store: { getSetting(key: string): string | null }, legacyTheme: AppTheme): Appearance {
   const saved = store.getSetting('appearance.palette')
   const palette = saved === 'system' ? saved : PALETTES.find(id => id === saved) ?? defaultPalette(legacyTheme)
-  return { palette, reduceTransparency: store.getSetting('appearance.reduceTransparency') === '1', largeText: store.getSetting('appearance.largeText') === '1' }
+  const transparency = readTransparency(store.getSetting('appearance.transparency')) ??
+    (store.getSetting('appearance.reduceTransparency') === '1' ? 0 : DEFAULT_APPEARANCE.transparency)
+  return { palette, transparency, largeText: store.getSetting('appearance.largeText') === '1' }
 }

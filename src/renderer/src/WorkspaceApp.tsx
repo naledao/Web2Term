@@ -19,13 +19,14 @@ import LoginDialog, { LogoutDialog } from './components/account/LoginDialog'
 import { useBackendAccount } from './components/account/useBackendAccount'
 import SettingsDialog from './components/settings/SettingsDialog'
 import type { SettingsSection } from './components/settings/SettingsRow'
-import { DEFAULT_APPEARANCE, PALETTE_INFO, resolvedPalette } from '@shared/appearance'
+import { DEFAULT_APPEARANCE, PALETTE_INFO, resolvedPalette, themeBackgroundUrl } from '@shared/appearance'
 import AppearancePicker from './components/AppearancePicker'
 import { subscribeWithSnapshot } from './subscribe-with-snapshot'
 import { useCollapseMotion } from './use-collapse-motion'
 import { readLayout, sessionLayoutKey, type WorkspaceLayout } from './workspace-layout'
 import WorkspaceIcon from './components/WorkspaceIcon'
-import { encodeThemeBackground } from './theme-background-image'
+import { copyThemeBackgroundImage } from './theme-background-image'
+import { validFocusImageTarget } from '@shared/focus-image-download'
 import './assets/workspace-empty.css'
 import './assets/workspace-brand.css'
 import './assets/workspace-updates.css'
@@ -120,6 +121,7 @@ export default function WorkspaceApp(): ReactElement {
   const [settingsError, setSettingsError] = useState('')
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('general')
+  const [transparencyPreview, setTransparencyPreview] = useState<number | null>(null)
   const settingsTrigger = useRef<HTMLElement | null>(null)
   const settingsQueue = useRef<Promise<void>>(Promise.resolve())
   const [accountMenuOpen, setAccountMenuOpen] = useState(false)
@@ -128,9 +130,10 @@ export default function WorkspaceApp(): ReactElement {
   const theme = settings?.theme ?? 'light'
   useEffect(() => window.api.onTerminalNotesAccountChanged(clearImportedDrafts), [])
   const appearance = settings?.appearance ?? DEFAULT_APPEARANCE
+  const transparency = transparencyPreview ?? appearance.transparency
   const palette = resolvedPalette(appearance.palette, theme)
-  const themeBackground = settings?.themeBackground?.palette === palette ? settings.themeBackground.dataUrl : null
-  const [backgroundNotice, setBackgroundNotice] = useState<{ text: string; error?: boolean } | null>(null)
+  const themeBackground = settings?.themeBackground?.palette === palette ? settings.themeBackground.fileName : null
+  const [backgroundNotice, setBackgroundNotice] = useState<{ text: string; error?: boolean; working?: boolean } | null>(null)
   const backgroundMenu = useRef(false)
   const [appearanceOpen, setAppearanceOpen] = useState<'layout' | 'palette' | null>(null)
   const [layouts, setLayouts] = useState<Record<string, WorkspaceLayout>>({})
@@ -152,19 +155,21 @@ export default function WorkspaceApp(): ReactElement {
     })
     settingsQueue.current = request
   }, [])
-  const saveSettings = useCallback((patch: AppSettingsPatch): Promise<AppSettings> => {
+  const runSettingsUpdate = useCallback((update: () => Promise<AppSettings>): Promise<AppSettings> => {
     const request = settingsQueue.current.then(async () => {
-      const next = await window.api.updateSettings(patch)
+      const next = await update()
       setSettings(next)
       return next
     })
     settingsQueue.current = request.then(() => {}, () => {})
     return request
   }, [])
+  const saveSettings = useCallback((patch: AppSettingsPatch): Promise<AppSettings> =>
+    runSettingsUpdate(() => window.api.updateSettings(patch)), [runSettingsUpdate])
   useEffect(refreshSettings, [refreshSettings, auth?.status, auth?.backendUrl, auth?.expiresAt])
   useEffect(() => window.api.onAppearanceChanged(refreshSettings), [refreshSettings])
   useEffect(() => {
-    if (!backgroundNotice) return
+    if (!backgroundNotice || backgroundNotice.working) return
     const timer = window.setTimeout(() => setBackgroundNotice(null), 5000)
     return () => window.clearTimeout(timer)
   }, [backgroundNotice])
@@ -177,14 +182,33 @@ export default function WorkspaceApp(): ReactElement {
     if (!settings || backgroundMenu.current) return
     backgroundMenu.current = true
     const source = image.currentSrc
+    const generatedTurn = image.closest<HTMLElement>('[data-focus-image-turn]')?.dataset.focusImageTurn
+    const sessionId = workspace.sessionId
     const { clientX: x, clientY: y } = event
     try {
       if (!await window.api.showThemeBackgroundMenu(palette, { x, y })) return
       if (!image.isConnected || image.currentSrc !== source) throw new Error('图片已切换，请重新右击选中的图片。')
-      const next = await saveSettings({ themeBackground: { palette, dataUrl: encodeThemeBackground(image) } })
-      const hidden = next.appearance.reduceTransparency || window.matchMedia('(prefers-reduced-transparency: reduce)').matches
+      let next: AppSettings
+      if (generatedTurn) {
+        const target = { sourceMessageId: generatedTurn, previewSource: image.getAttribute('src') ?? '' }
+        if (!sessionId || !validFocusImageTarget(target)) throw new Error('无法定位这张图片的 ChatGPT 原图。')
+        setBackgroundNotice({ text: '正在下载 ChatGPT 原图…', working: true })
+        next = await runSettingsUpdate(async () => {
+          const downloaded = await window.api.downloadFocusImage(sessionId, target, palette)
+          if (downloaded.outcome === 'ok') return downloaded.settings
+          const messages = { busy: 'ChatGPT 页面正在使用中，请稍后重试。', cancelled: '会话已切换，原图下载已取消。',
+            invalid: '无法定位这张图片的 ChatGPT 原图。', timeout: '等待 ChatGPT 原图下载超时，请重新右击重试。',
+            'too-large': 'ChatGPT 原图超过 25 MB。', unavailable: 'ChatGPT 原图下载失败，请重新打开对应会话后重试。' }
+          throw new Error(messages[downloaded.outcome])
+        })
+      } else {
+        const bytes = await copyThemeBackgroundImage(image)
+        if (!image.isConnected || image.currentSrc !== source) throw new Error('图片已切换，请重新右击选中的图片。')
+        next = await saveSettings({ themeBackgroundImport: { palette, bytes } })
+      }
+      const hidden = next.appearance.transparency === 0 || window.matchMedia('(prefers-reduced-transparency: reduce)').matches
       const saved = `已保存 ${PALETTE_INFO[palette].name} 的背景`
-      setBackgroundNotice({ text: hidden ? saved + '，降低透明度开启时会隐藏背景图。' : saved })
+      setBackgroundNotice({ text: hidden ? saved + '，当前透明度设置会隐藏背景图。' : saved })
     } catch (error) {
       setBackgroundNotice({ error: true, text: error instanceof Error ? error.message : '无法保存主题背景，请重试。' })
     } finally {
@@ -496,6 +520,13 @@ export default function WorkspaceApp(): ReactElement {
     onOpenSettings={section => { setLoginRequest(null); openSettings(section, loginRequest.trigger) }} /> : null
   const logoutDialog = logoutRequest ? <LogoutDialog container={workspaceRoot}
     returnFocus={() => dialogReturn(logoutRequest)} onClose={() => setLogoutRequest(null)} /> : null
+  const backgroundNoticeElement = backgroundNotice ? (
+    <div className="workspace__background-notice" role={backgroundNotice.error ? 'alert' : 'status'}
+      data-state={backgroundNotice.error ? 'error' : backgroundNotice.working ? 'working' : 'saved'}>
+      <WorkspaceIcon name={backgroundNotice.error ? 'X' : backgroundNotice.working ? 'RefreshCw' : 'Check'} size={18} />
+      <span>{backgroundNotice.text}</span>
+    </div>
+  ) : null
   const transferControls = <>
     <button type="button" className="workspace__transfer-button" onClick={() => { window.api.setEmbedVisible(false); setTransfersOpen(true) }}
       title="查看所有会话的上传和下载任务">
@@ -514,9 +545,9 @@ export default function WorkspaceApp(): ReactElement {
     <ToolWindowsProvider sessionIds={sessions.map((item) => item.id)}>
     <div ref={workspaceRoot} className={'workspace workspace--titlebar' + (navCollapsed ? ' workspace--nav-collapsed' : '')}
       data-theme={theme} data-palette={palette} data-layout={layout}
-      data-solid={appearance.reduceTransparency || undefined} data-large-text={appearance.largeText || undefined}
-      style={{ '--nav-width': `${navWidth}px`, ...(themeBackground ? {
-        '--theme-background': `url("${themeBackground}") center / cover no-repeat var(--reading-paper)`
+      data-solid={transparency === 0 || undefined} data-large-text={appearance.largeText || undefined}
+      style={{ '--nav-width': `${navWidth}px`, '--workbench-transparency': `${transparency}%`, ...(themeBackground ? {
+        '--theme-background': `url("${themeBackgroundUrl(themeBackground)}") center / cover no-repeat var(--reading-paper)`
       } : {}) } as CSSProperties} onContextMenu={event => void showBackgroundMenu(event)}>
       <header className="workspace__titlebar">
         <div className="workspace__titlebar-content">
@@ -539,6 +570,7 @@ export default function WorkspaceApp(): ReactElement {
             onSettings={trigger => openSettings('general', trigger)} save={saveSettings} />
         </div>
       </header>
+      {!settingsOpen ? backgroundNoticeElement : null}
       <nav ref={navigationRef} className="workspace__nav">
         <WorkspaceNavigation sessions={sessions} projects={projects} activeId={workspace.sessionId} container={workspaceRoot} creating={creating}
           newChatButton={newSessionButton} status={navigationError}
@@ -561,9 +593,6 @@ export default function WorkspaceApp(): ReactElement {
       </nav>
 
       <section className="workspace__content">
-        {backgroundNotice ? <div className="workspace__background-notice" role={backgroundNotice.error ? 'alert' : 'status'}>
-          {backgroundNotice.text}
-        </div> : null}
         {workspace.sessionId ? (
           <App
             key={workspace.sessionId}
@@ -705,8 +734,10 @@ export default function WorkspaceApp(): ReactElement {
       </Web2termDeviceDialog> : null}
       {settingsOpen ? <SettingsDialog container={workspaceRoot}
         returnFocus={() => settingsTrigger.current?.isConnected ? settingsTrigger.current : document.getElementById('workspace-settings-trigger')}
-        section={settingsSection} onSelect={setSettingsSection} onClose={() => setSettingsOpen(false)}
+        section={settingsSection} onSelect={setSettingsSection} onClose={() => { setTransparencyPreview(null); setSettingsOpen(false) }}
         settings={settings} loadError={settingsError} onRetry={refreshSettings} save={saveSettings}
+        backgroundNotice={backgroundNoticeElement}
+        transparencyPreview={transparencyPreview} setTransparencyPreview={setTransparencyPreview}
         auth={auth} authError={authError} onRetryAuth={refreshAuth}
         onLogin={trigger => openLogin(trigger, 'settings')} onLogout={trigger => openLogout(trigger, 'settings')}
         sessions={sessions} activeSession={activeSession} version={appVersion}

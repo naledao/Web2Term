@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
 import type { AdminAccount } from '../../../../shared/admin'
 import type { WindowAppearance } from '@shared/appearance'
 import WorkspaceIcon from '../WorkspaceIcon'
@@ -77,7 +77,7 @@ export default function AdminApp({ theme, appearance }: { theme: 'light' | 'dark
   }, [])
 
   return <div className="admin" data-theme={theme} data-palette={appearance.palette} data-large-text={appearance.largeText || undefined}
-    data-solid={appearance.reduceTransparency || undefined} data-collapsed={collapsed || undefined}>
+    data-collapsed={collapsed || undefined} style={{ '--workbench-transparency': `${appearance.transparency}%` } as CSSProperties}>
     <aside className="admin__nav" id="admin-nav" hidden={collapsed} aria-label="管理后台导航">
       <div className="admin__brand">
         <div className="admin__logo">

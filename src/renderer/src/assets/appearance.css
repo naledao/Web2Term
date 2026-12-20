@@ -110,11 +110,21 @@
 .workbench-picker [role=alert],.workbench-picker-error { color: var(--danger); font-size: 12px; }
 .workbench-picker-error { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .workspace__background-notice {
-  position: absolute; z-index: 50; inset: 56px 12px auto auto; max-width: calc(100% - 24px);
-  padding: 9px 12px; border: 1px solid var(--border); border-radius: 10px;
-  background: var(--bg-elevated); color: var(--text); box-shadow: var(--workbench-shadow); font-size: 13px;
+  --notice-accent: var(--ok);
+  display: flex; align-items: center; gap: 10px; box-sizing: border-box;
+  max-width: min(560px, calc(100% - 24px)); padding: 10px 16px;
+  border: 1px solid color-mix(in srgb, var(--notice-accent) 45%, var(--border)); border-radius: 12px;
+  background: color-mix(in srgb, var(--notice-accent) 9%, var(--bg-elevated));
+  color: var(--text); font-size: 14px; font-weight: 650; line-height: 1.45;
+  overflow-wrap: anywhere;
 }
-.workspace__background-notice[role=alert] { color: var(--danger); }
+.workspace__background-notice[data-state=working] { --notice-accent: var(--accent); }
+.workspace__background-notice[data-state=error] { --notice-accent: var(--danger); }
+.workspace__background-notice svg { flex: none; color: var(--notice-accent); }
+.workspace > .workspace__background-notice {
+  position: fixed; z-index: 1100; top: calc(var(--workspace-titlebar-height) + 12px); left: 50%; transform: translateX(-50%);
+  width: max-content; pointer-events: none; box-shadow: 0 5px 20px var(--dialog-shadow);
+}
 
 .workbench-palettes { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px 16px; }
 .workbench-palettes button[data-sample] { display: grid; gap: 7px; min-width: 0; padding: 0; border: 0; font-size: 13px; font-weight: 500; color: var(--text); background: none; border-radius: 8px; }
@@ -226,7 +236,7 @@
     --reading-veil: color-mix(in srgb, var(--reading-paper) 80%, transparent);
     --reading-glass: color-mix(in srgb, var(--bg-elevated) 82%, transparent);
     isolation: isolate;
-    background: var(--reading-paper) !important;
+    background: color-mix(in srgb, var(--bg-chrome), var(--reading-paper) var(--workbench-transparency, 100%)) !important;
     /* Keep the full-window panorama on its own static compositor layer so
        grid-template-columns transitions never repaint the 3072x1800 image. */
     &::before {
@@ -236,6 +246,7 @@
       z-index: -1;
       pointer-events: none;
       background: var(--theme-background, var(--panorama) center / 100% 100% no-repeat var(--reading-paper));
+      opacity: var(--workbench-transparency, 100%);
       transform: translateZ(0);
     }
 
