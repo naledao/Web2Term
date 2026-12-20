@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { pathToFileURL } from 'node:url'
 import { Script } from 'node:vm'
 import { test } from 'node:test'
 import React from 'react'
@@ -12,8 +13,8 @@ import ts from 'typescript'
 
 const require = createRequire(import.meta.url)
 const previewRequire = createRequire(require.resolve('@uiw/react-markdown-preview'))
-const { default: ReactMarkdown } = await import(previewRequire.resolve('react-markdown'))
-const { default: prism } = await import(previewRequire.resolve('rehype-prism-plus'))
+const { default: ReactMarkdown } = await import(pathToFileURL(previewRequire.resolve('react-markdown')).href)
+const { default: prism } = await import(pathToFileURL(previewRequire.resolve('rehype-prism-plus')).href)
 const source = ts.createSourceFile('page.js', readFileSync(new URL('../src/main/injected/send-interceptor.js', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
 function initializer(node, name) {
   if (ts.isVariableDeclaration(node) && node.name.getText(source) === name) return node.initializer.getText(source)
@@ -266,4 +267,115 @@ test('HTML preview is available in shared code cards without platform metadata a
     ['xml', '<svg></svg>'], ['css', 'body { color: red }'], ['html', '']]) {
     assert.doesNotMatch(render('```' + language + '\n' + text + '\n```'), /运行 HTML 预览/)
   }
+})
+
+test('Markdown preview button targets non-empty md/markdown fences and toggles between source and rendered output', () => {
+  const sample = '# 操作上下文\n\n## 运行环境\n\n- 安卓手机\n\n<script>alert(1)</script>\n\n~~~bash\nadb shell\n~~~\n\n```markdown\n# 嵌套文档\n```'
+  const renderPreview = (source, theme) => React.createElement('div', { className: 'wmde-markdown', 'data-color-mode': theme },
+    React.createElement(ReactMarkdown, {
+      skipHtml: true, rehypePlugins: [[prism, { ignoreMissing: true }]], components: { pre: codeExports.default }
+    }, source))
+  const renderWithPreview = markdown => renderToStaticMarkup(
+    React.createElement(codeExports.FocusMarkdownPreviewContext.Provider, { value: renderPreview },
+      React.createElement(ReactMarkdown, {
+        skipHtml: true, rehypePlugins: [[prism, { ignoreMissing: true }]], components: { pre: codeExports.default }
+      }, markdown)))
+
+  for (const language of ['markdown', 'md', 'Markdown', 'MD']) {
+    assert.equal(codeExports.isFocusMarkdownCode(language, sample), true, language)
+  }
+  for (const [language, text] of [['markdown', ' \n'], ['md', ''], ['text', '# 注释'], ['', '# 注释'],
+    ['bash', '#!/bin/sh\n# install'], ['html', '<h1>标题</h1>'], ['mdx', '# 组件']]) {
+    assert.equal(codeExports.isFocusMarkdownCode(language, text), false, language)
+  }
+
+  // Without a renderer provider, no dead preview button is rendered.
+  assert.doesNotMatch(render('````markdown\n' + sample + '\n````'), /预览 Markdown/)
+
+  // With a renderer provider, source is shown by default with the run-styled toggle button.
+  const initial = renderWithPreview('````markdown\n' + sample + '\n````')
+  assert.match(initial, /class="focus-code-block__run"/)
+  assert.match(initial, /aria-pressed="false"/)
+  assert.match(initial, /aria-label="预览 Markdown"/)
+  assert.match(initial, />渲染预览</)
+  assert.match(initial, /aria-label="代码自动换行"/)
+  assert.match(initial, /aria-label="复制代码"/)
+  assert.doesNotMatch(initial, /class="focus-markdown-preview"/)
+  assert.match(renderWithPreview('```md\n# 简写\n```'), /aria-label="预览 Markdown"/)
+  assert.doesNotMatch(renderWithPreview('```text\n# 注释\n```'), /预览 Markdown/)
+  assert.doesNotMatch(renderWithPreview('```markdown\n   \n```'), /预览 Markdown/)
+
+  // Exercise the actual FocusCodeBlock toggle handler from source -> preview -> source.
+  const states = []
+  let cursor = 0
+  const interactiveExports = {}
+  const hookReact = {
+    ...React,
+    memo: fn => fn,
+    createContext: React.createContext,
+    useContext(ctx) {
+      if (ctx === interactiveExports.FocusCodeThemeContext) return 'dark'
+      if (ctx === interactiveExports.FocusMarkdownPreviewContext) return renderPreview
+      return React.useContext(ctx)
+    },
+    useState(initialValue) {
+      const index = cursor++
+      if (!(index in states)) states[index] = initialValue
+      const setState = value => { states[index] = typeof value === 'function' ? value(states[index]) : value }
+      return [states[index], setState]
+    },
+    useMemo: fn => fn(),
+    useRef: value => ({ current: value }),
+    useEffect() {}
+  }
+  new Script(ts.transpileModule(readFileSync(new URL('../src/renderer/src/components/FocusCodeBlock.tsx', import.meta.url), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX }
+  }).outputText).runInNewContext({ exports: interactiveExports, require(name) {
+    if (name === 'react') return hookReact
+    if (name === '@shared/focus-html-preview') return htmlPreviewExports
+    return require(name)
+  } })
+  const findButton = (node, label) => {
+    if (!node || typeof node !== 'object') return null
+    if (node.type === 'button' && node.props?.['aria-label'] === label) return node
+    const children = node.props?.children
+    for (const child of Array.isArray(children) ? children : [children]) {
+      const found = findButton(child, label)
+      if (found) return found
+    }
+    return null
+  }
+  const blockProps = { children: React.createElement('code', { className: 'language-markdown' }, sample) }
+  cursor = 0
+  const sourceTree = interactiveExports.default(blockProps)
+  const previewButton = findButton(sourceTree, '预览 Markdown')
+  assert.ok(previewButton)
+  previewButton.props.onClick()
+
+  cursor = 0
+  const previewTree = interactiveExports.default(blockProps)
+  const sourceButton = findButton(previewTree, '查看 Markdown 源码')
+  assert.ok(sourceButton)
+  assert.equal(sourceButton.props['aria-pressed'], true)
+  assert.equal(findButton(previewTree, '代码自动换行'), null)
+  assert.ok(findButton(previewTree, '复制代码'))
+  const previewHtml = renderToStaticMarkup(previewTree)
+  assert.match(previewHtml, /class="focus-markdown-preview"/)
+  assert.match(previewHtml, /data-color-mode="dark"/)
+  assert.match(previewHtml, /<h1>操作上下文<\/h1>/)
+  assert.match(previewHtml, /<h2>运行环境<\/h2>/)
+  assert.match(previewHtml, /<li>安卓手机<\/li>/)
+  assert.match(previewHtml, /focus-code-block__language">Bash</)
+  assert.match(previewHtml, /focus-code-block__language">Markdown</)
+  assert.doesNotMatch(previewHtml, /<script>/)
+  assert.doesNotMatch(previewHtml, /<pre><code class="language-markdown">/)
+  assert.match(previewHtml, /adb shell/)
+
+  // Toggling back restores the raw source view.
+  sourceButton.props.onClick()
+  cursor = 0
+  const restoredTree = interactiveExports.default(blockProps)
+  assert.ok(findButton(restoredTree, '预览 Markdown'))
+  assert.ok(findButton(restoredTree, '代码自动换行'))
+  assert.doesNotMatch(renderToStaticMarkup(restoredTree), /class="focus-markdown-preview"/)
 })

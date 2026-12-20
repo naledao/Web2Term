@@ -63,9 +63,9 @@
 .focus-chat__notice button,.focus-chat__error button{padding:4px 8px;border:1px solid var(--fc-border);border-radius:6px;background:var(--fc-bg);font-size:11px}
 .focus-chat__muted{color:var(--fc-muted)}
 .focus-chat__transcript{position:relative;flex:1;min-height:0;overflow:hidden}
-.focus-chat .conversation-transcript{height:100%;width:100%;padding:30px clamp(20px,4.5vw,58px) 42px;background:var(--fc-bg);color:var(--fc-text)}
+.focus-chat .conversation-transcript{height:100%;width:100%;padding:0 clamp(20px,4.5vw,58px) 42px;background:var(--fc-bg);color:var(--fc-text)}
 .workspace[data-theme=dark] .focus-chat .conversation-transcript{background:var(--fc-bg)!important;color:var(--fc-text)!important}
-.focus-chat .conversation-transcript__content{max-width:980px;margin:0 auto}
+.focus-chat .conversation-transcript__content{box-sizing:border-box;max-width:980px;margin:0 auto;padding-top:30px}
 .focus-chat .conversation-transcript__bottom-button{bottom:12px}
 .focus-turn{margin-bottom:32px}
 .focus-user,.focus-history--user{margin:0 0 24px auto;max-width:min(82%,760px);width:fit-content;color:var(--fc-text);font-size:15px;line-height:1.8;overflow-wrap:anywhere}
@@ -142,8 +142,11 @@
 .focus-smart-ui__status button,.focus-smart-ui__error button{padding:3px 6px;border:0;border-radius:4px;background:transparent;text-decoration:underline;text-underline-offset:3px}
 .focus-chat .wmde-markdown{background:transparent;color:var(--fc-text);font-size:15px;line-height:1.95}
 .focus-chat .wmde-markdown pre{background:var(--fc-soft);overflow:auto;max-width:100%}
-.focus-chat .wmde-markdown .focus-code-block{min-width:0;max-width:100%;margin:16px 0;border:1px solid var(--fc-border);border-radius:14px;overflow:hidden;background:var(--fc-soft)}
-.focus-code-block__toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 16px;font-size:12px;line-height:1.5;color:var(--fc-text)}
+.focus-chat .wmde-markdown .focus-code-block{min-width:0;max-width:100%;margin:16px 0;border:1px solid var(--fc-border);border-radius:14px;background:var(--fc-soft);isolation:isolate}
+.focus-code-block__toolbar{position:sticky;top:0;z-index:1;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 16px;border-top-left-radius:inherit;border-top-right-radius:inherit;background:var(--fc-soft);font-size:12px;line-height:1.5;color:var(--fc-text)}
+.focus-markdown-preview .focus-code-block__toolbar{position:static;z-index:auto}
+.focus-code-block:has(>.focus-markdown-preview)>.focus-code-block__toolbar{border-bottom:1px solid var(--fc-border)}
+.focus-chat .wmde-markdown .focus-code-block>:last-child{border-bottom-left-radius:inherit;border-bottom-right-radius:inherit}
 .focus-code-block__language{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
 .focus-code-block__actions{display:flex;align-items:center;gap:4px;flex:none}
 .focus-code-block__actions button{display:inline-flex;align-items:center;justify-content:center;min-width:28px;height:28px;padding:4px 6px;border:0;border-radius:6px;background:transparent;font-size:11px;color:var(--fc-muted)}
@@ -151,10 +154,14 @@
 .focus-code-block__actions .focus-code-block__run{gap:5px;color:var(--fc-accent)}
 .focus-code-block__actions button:disabled{cursor:wait;opacity:.6}
 .focus-code-block__error{margin:0;padding:4px 20px 12px;font-size:12px;color:var(--danger)}
-.focus-chat .wmde-markdown .focus-code-block pre{margin:0;padding:4px 20px 18px;border:0;border-radius:0;font:13px/1.8 Consolas,'Cascadia Code',monospace;white-space:pre;overflow-x:auto}
-.focus-chat .wmde-markdown .focus-code-block pre code{padding:0;border:0;background:transparent;font:inherit;white-space:inherit;word-break:normal;overflow-wrap:normal;overflow:visible;max-width:none}
-.focus-chat .wmde-markdown .focus-code-block[data-wrap=true] pre,.focus-chat .wmde-markdown .focus-code-block[data-wrap=true] pre code{white-space:pre-wrap;overflow-wrap:anywhere}
-.focus-mermaid__viewport{max-height:75vh;overflow:auto;overscroll-behavior:contain;padding:16px;background:var(--fc-bg)}
+.focus-chat .wmde-markdown .focus-code-block > pre{margin:0;padding:4px 20px 18px;border:0;border-radius:0;font:13px/1.8 Consolas,'Cascadia Code',monospace;white-space:pre;overflow-x:auto}
+.focus-chat .wmde-markdown .focus-code-block > pre code{padding:0;border:0;background:transparent;font:inherit;white-space:inherit;word-break:normal;overflow-wrap:normal;overflow:visible;max-width:none}
+.focus-chat .wmde-markdown .focus-code-block[data-wrap=true] > pre,.focus-chat .wmde-markdown .focus-code-block[data-wrap=true] > pre code{white-space:pre-wrap;overflow-wrap:anywhere}
+.focus-markdown-preview{padding:16px 20px 20px;background:var(--fc-bg);overflow-x:auto;overflow-wrap:anywhere}
+.focus-markdown-preview>.wmde-markdown>:first-child{margin-top:0}
+.focus-markdown-preview>.wmde-markdown>:last-child{margin-bottom:0}
+.focus-mermaid{border-bottom-left-radius:inherit;border-bottom-right-radius:inherit}
+.focus-mermaid__viewport{max-height:75vh;overflow:auto;overscroll-behavior:contain;padding:16px;background:var(--fc-bg);border-bottom-left-radius:inherit;border-bottom-right-radius:inherit}
 .focus-mermaid__viewport:focus-visible{outline:2px solid var(--fc-accent);outline-offset:-2px}
 .focus-chat .wmde-markdown .focus-mermaid__image{display:block;width:100%;height:auto;margin:0}
 .focus-mermaid__status{margin:0;padding:8px 20px 16px;color:var(--fc-text);font-size:12px;line-height:1.7}
@@ -303,8 +310,8 @@
 .focus-chat__status{color:var(--fc-accent)}
 .focus-chat__pulse{width:6px;height:6px;background:var(--fc-accent);border-radius:50%;animation:focus-chat-pulse 900ms ease-in-out infinite alternate;flex:none}
 @keyframes focus-chat-pulse{to{opacity:.3}}
-@media(max-width:1050px){.workspace .app .toolbar .chat-view-switch button{padding:0 7px;font-size:10px}.focus-chat__header{gap:8px;padding:8px 15px}.focus-chat .conversation-transcript{padding:20px 18px 38px}.focus-chat .conversation-transcript__content{max-width:900px}.focus-user,.focus-history--user{max-width:min(86%,760px)}}
-@media(max-width:680px){.focus-chat__header{gap:7px;padding:8px 12px}.focus-chat__header .focus-chat__brand-icon{width:32px;height:32px}.focus-chat__new-chat{width:32px;height:32px}.focus-chat__model-controls{order:3;width:100%;margin-left:0;gap:6px 10px}.focus-chat__model-info{order:3;width:100%;margin-left:0}.focus-chat__model-field{font-size:11px}.focus-chat__model-select select{min-height:30px;padding:4px 24px 4px 7px}.focus-chat__token-usage{margin-left:auto;font-size:10px}.focus-chat__token-usage strong{font-size:11px}.focus-chat .conversation-transcript{padding:18px 12px 30px}.focus-user,.focus-history--user{max-width:92%;font-size:14px}.focus-user__bubble{padding:13px 15px;border-radius:18px}.focus-rich-block{border-radius:18px}.focus-rich-block__header{min-height:44px;padding:5px 10px 5px 14px}.focus-rich-block__body{padding:13px 15px 16px}.focus-chat__bottom{padding:8px 12px 10px}.focus-composer{border-radius:20px;padding:11px 13px 9px}.focus-composer__tools{gap:6px}.focus-composer__left{gap:6px}.focus-chat .focus-composer__hint{font-size:10px}}
+@media(max-width:1050px){.workspace .app .toolbar .chat-view-switch button{padding:0 7px;font-size:10px}.focus-chat__header{gap:8px;padding:8px 15px}.focus-chat .conversation-transcript{padding:0 18px 38px}.focus-chat .conversation-transcript__content{max-width:900px;padding-top:20px}.focus-user,.focus-history--user{max-width:min(86%,760px)}}
+@media(max-width:680px){.focus-chat__header{gap:7px;padding:8px 12px}.focus-chat__header .focus-chat__brand-icon{width:32px;height:32px}.focus-chat__new-chat{width:32px;height:32px}.focus-chat__model-controls{order:3;width:100%;margin-left:0;gap:6px 10px}.focus-chat__model-info{order:3;width:100%;margin-left:0}.focus-chat__model-field{font-size:11px}.focus-chat__model-select select{min-height:30px;padding:4px 24px 4px 7px}.focus-chat__token-usage{margin-left:auto;font-size:10px}.focus-chat__token-usage strong{font-size:11px}.focus-chat .conversation-transcript{padding:0 12px 30px}.focus-chat .conversation-transcript__content{padding-top:18px}.focus-user,.focus-history--user{max-width:92%;font-size:14px}.focus-user__bubble{padding:13px 15px;border-radius:18px}.focus-rich-block{border-radius:18px}.focus-rich-block__header{min-height:44px;padding:5px 10px 5px 14px}.focus-rich-block__body{padding:13px 15px 16px}.focus-chat__bottom{padding:8px 12px 10px}.focus-composer{border-radius:20px;padding:11px 13px 9px}.focus-composer__tools{gap:6px}.focus-composer__left{gap:6px}.focus-chat .focus-composer__hint{font-size:10px}}
 @media(prefers-reduced-motion:reduce){.focus-chat__pulse{animation:none}}
 /* 询问 AI on a selection: the same panel the page shows, drawn with this view's tokens. */
 .focus-ask{position:absolute;z-index:1000;box-sizing:border-box;width:360px;max-width:calc(100% - 24px);max-height:calc(100% - 24px);overflow:auto;padding:12px;border:1px solid var(--fc-border);border-radius:12px;background:var(--fc-bg);color:var(--fc-text);box-shadow:0 10px 36px rgba(28,43,76,.2);font-size:13px;line-height:1.5}

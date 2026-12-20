@@ -272,7 +272,8 @@
 .workspace[data-palette] .focus-chat__header { gap: 7px; }
 .workspace[data-palette] .focus-chat__new-chat,.workspace[data-palette] .focus-chat__account { min-height: 29px; height: 29px; font-size: 12px; }
 .workspace[data-palette] .focus-chat__new-chat { width: 29px; }
-.workspace[data-palette] .focus-chat .conversation-transcript { padding: 21px clamp(14px, 5cqw, 46px) 28px; }
+.workspace[data-palette] .focus-chat .conversation-transcript { padding: 0 clamp(14px, 5cqw, 46px) 28px; }
+.workspace[data-palette] .focus-chat .conversation-transcript__content { padding-top: 21px; }
 .workspace[data-palette] .focus-chat :is(.conversation-transcript__content,.focus-queue,.focus-send-failure,.focus-chat__notice,.focus-chat__error) { max-width: var(--workbench-chat-width); }
 .workspace[data-palette] .focus-chat .conversation-transcript__bottom-button { right: max(16px, (100% - var(--workbench-chat-width)) / 2); }
 .workspace[data-palette] .focus-process { margin: 6px 0 12px; }
