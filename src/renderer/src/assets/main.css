@@ -40,7 +40,7 @@ body {
 .app {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) var(--panel-width, 400px);
+  grid-template-columns: minmax(0, 1fr) var(--panel-width, 320px);
   grid-template-rows: auto minmax(0, 1fr) auto;
   grid-template-areas:
     'topbar topbar'
@@ -4847,27 +4847,12 @@ body {
 .terminal__prompt-link:hover { color: var(--text); }
 .terminal__prompt-link:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
 
-/* Model clarification widget, aligned with the right sidebar beside the native chat page. */
+/* Centered model clarification dialog mounted under the workspace, outside clipped session content. */
 .modal--question {
-  position: absolute;
-  inset: auto 10px 36px auto;
-  display: flex;
-  align-items: flex-end;
-  justify-content: flex-start;
-  width: var(--panel-width, 400px);
-  max-width: 100vw;
-  height: auto;
-  padding: 10px;
-  z-index: 360;
-  background: transparent;
-  pointer-events: none;
-}
-
-/* Centered questions mount under the workspace, outside the clipped session content. */
-.modal--question-centered {
   position: fixed;
   inset: 0;
   z-index: 1300;
+  display: flex;
   align-items: center;
   justify-content: center;
   width: auto;
@@ -4881,8 +4866,8 @@ body {
 .question-modal {
   display: flex;
   flex-direction: column;
-  width: min(420px, calc(100% - 20px));
-  max-height: min(680px, calc(100vh - 70px));
+  width: min(560px, 100%);
+  max-height: min(760px, 100%);
   overflow: hidden;
   border: 1px solid var(--border);
   border-radius: 18px;
@@ -4890,11 +4875,6 @@ body {
   color: var(--text);
   box-shadow: 0 26px 80px rgba(15, 23, 42, .3);
   pointer-events: auto;
-}
-
-.modal--question-centered .question-modal {
-  width: min(560px, 100%);
-  max-height: min(760px, 100%);
 }
 
 .question-modal__head {
@@ -5089,8 +5069,7 @@ body {
 .question-modal__input:disabled { cursor: default; opacity: .55; }
 
 @media (max-width: 600px) {
-  .modal--question-centered { padding: 12px; }
-  .question-modal { width: min(420px, calc(100% - 20px)); max-height: calc(100vh - 70px); }
+  .modal--question { padding: 12px; }
   .question-modal__head, .question-modal__body, .question-modal__foot { padding-left: 16px; padding-right: 16px; }
   .question-modal__foot { flex-wrap: wrap; }
   .question-modal__hint { display: none; }

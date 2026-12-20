@@ -437,6 +437,7 @@ removeConversation: (id: string): Promise<Conversation[]> =>
   showThemeBackgroundMenu: (palette, anchor) => ipcRenderer.invoke(IpcChannels.themeBackgroundMenu, palette, anchor),
   listThemeBackgroundHistory: palette => ipcRenderer.invoke(IpcChannels.themeBackgroundHistoryList, palette),
   removeThemeBackgroundHistory: (palette, id) => ipcRenderer.invoke(IpcChannels.themeBackgroundHistoryRemove, palette, id),
+  openThemeBackgroundFolder: () => ipcRenderer.invoke(IpcChannels.themeBackgroundFolderOpen),
   onAppearanceChanged: listener => {
     const handler = (_event: IpcRendererEvent, appearance: import('../shared/appearance').WindowAppearance): void => listener(appearance)
     ipcRenderer.on(IpcChannels.appearanceChanged, handler)

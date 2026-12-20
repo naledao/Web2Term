@@ -3,7 +3,7 @@ import type { FocusTurn, FocusSegment, FocusPageSnapshot, FocusPart, FocusDelive
 import type { GeminiFocusProgressReply } from '../shared/focus-chat'
 import type { CommandRecoveryState, ExecutionRecord, InterceptorPageEvent } from '../shared/types'
 import type { FocusSkillReference } from '../shared/focus-skills'
-import { cleanFocusAnswer, cleanFocusUserText, focusReplyParts, isProjectRuleReceipt, geminiProgressPart, mergeSettledFocusParts, settleFocusParts, supportsFocusView, validFocusToolCall } from '../shared/focus-chat'
+import { cleanFocusAnswer, cleanFocusUserText, focusReplyParts, isProjectRuleReceipt, geminiProgressPart, mergeSettledFocusParts, settleFocusParts, standaloneReviewReportMarkdown, supportsFocusView, validFocusToolCall } from '../shared/focus-chat'
 
 interface FocusStore {
   listFocusTurns(sessionId: string, platformId: string, conversationId: string): FocusTurn[]
@@ -341,12 +341,12 @@ export class FocusChat {
     for (const turn of entry.turns) {
       for (const segment of turn.segments) {
         if (segment.sourceMessageId !== messageId || !segment.settled || segment.reviewReport || isProjectRuleReceipt(turn, segment)) continue
-        const fillEmptyImage = !segment.answer && turn.status === 'answered' &&
+        const fillEmpty = !segment.answer && turn.status === 'answered' &&
           !turn.executionIds.includes(messageId) &&
           !turn.toolCalls?.some(call => call.sourceMessageId === messageId) &&
           !turn.parseFailures?.some(failure => failure.messageId === messageId) &&
-          isGeneratedImageAnswer(answer)
-        if (!segment.answer && !fillEmptyImage) continue
+          (isGeneratedImageAnswer(answer) || !!standaloneReviewReportMarkdown(text, platformId))
+        if (!segment.answer && !fillEmpty) continue
         const parts = focusReplyParts(text, platformId, segment.parts)
         if (segment.answer === answer && !segment.fallback && JSON.stringify(segment.parts) === JSON.stringify(parts)) continue
         segment.answer = answer

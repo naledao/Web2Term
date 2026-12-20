@@ -43,6 +43,8 @@ function fixture() {
       submit(input) { state.submissions++; assert.equal(input.capability.scopeSupported, false); return null } },
     focusChat: { begin(_platform, _conversation, text) { turns.push(text); return 'turn-a' } },
     mailNotifications: { busy: false, cancel: () => cancellations.push('mail') },
+    reviewOwner: (platformId, conversationId) => ({ sessionId: owner.sessionId, platformId, conversationId }),
+    conversationReview: { protected: () => false, stop: () => { state.reviewStopped = (state.reviewStopped ?? 0) + 1 } },
     toolPromptReads: { busy: false, cancel: () => cancellations.push('tools') },
     scheduledTaskTools: { busy: false, cancel: () => cancellations.push('plans') }, backgroundTaskResults: { isSending: false },
     syncWindowsHelperDemand() {}, applyVisibility() {}, flushTaskTools() {}, interruptTaskControl() { state.interrupted++ },
@@ -96,6 +98,7 @@ test('switching workspace preserves a terminal send and its tool replies without
   const f = fixture(), abort = new AbortController()
   f.runtime.scheduledSendAbort = abort
   f.runtime.setActive(false)
+  assert.equal(f.state.reviewStopped ?? 0, 0)
   assert.equal(abort.signal.aborted, false)
   assert.deepEqual(f.cancellations, [])
   assert.equal(f.state.interrupted, 0)

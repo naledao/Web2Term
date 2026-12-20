@@ -130,7 +130,7 @@ test('a malformed live project notes request stops the timer without sending an 
   const f = fixture('gemini'), updates = [], stopped = []
   const entry = { platform: f.embed.platform, embed: f.embed, conversationId: 'chat-a' }
   const runtime = Object.assign(new Runtime(), {
-    activePlatformId: 'gemini', embeds: new Map([['gemini', entry]]), embed: f.embed, promptInjectionEnabled: true,
+    options: {}, activePlatformId: 'gemini', embeds: new Map([['gemini', entry]]), embed: f.embed, promptInjectionEnabled: true,
     conversationReview: { protected: () => false }, reviewOwner: () => ({ conversationId: 'chat-a' }),
     toolPromptReadCurrent: () => true, observeFocusTool: () => update => updates.push(update),
     focusChat: { stop: platform => stopped.push(platform) }, replyProjectNotes: () => assert.fail('no attachment or automatic send')
@@ -173,7 +173,7 @@ test('a malformed live project notes request stops the timer without sending an 
   const f = fixture('gemini'), updates = [], stopped = []
   const entry = { platform: f.embed.platform, embed: f.embed, conversationId: 'chat-a' }
   const runtime = Object.assign(new Runtime(), {
-    activePlatformId: 'gemini', embeds: new Map([['gemini', entry]]), embed: f.embed, promptInjectionEnabled: true,
+    options: {}, activePlatformId: 'gemini', embeds: new Map([['gemini', entry]]), embed: f.embed, promptInjectionEnabled: true,
     conversationReview: { protected: () => false }, reviewOwner: () => ({ conversationId: 'chat-a' }),
     toolPromptReadCurrent: () => true, observeFocusTool: () => update => updates.push(update),
     focusChat: { stop: platform => stopped.push(platform) }, replyProjectNotes: () => assert.fail('no attachment or automatic send')
@@ -209,7 +209,7 @@ test('a review report with zero findings finishes the task and a late report can
   const turn = { turnId: 'focus-review-turn' }
   let activeToken, finishReview
   const runtime = Object.assign(new Runtime(), {
-    active: true, activePlatformId: owner.platformId, embeds: new Map([[owner.platformId, entry]]), reviewOwner: () => owner,
+    options: {}, active: true, activePlatformId: owner.platformId, embeds: new Map([[owner.platformId, entry]]), reviewOwner: () => owner,
     conversationReview: {
       turn: (_owner, token) => token === activeToken ? turn : null,
       reply(_turn, _messageId, text, handlers, command) {
@@ -256,6 +256,26 @@ test('a review report with zero findings finishes the task and a late report can
   assert.equal(embed.interceptor.taskFinishedAt, null)
   assert.equal(embed.taskPromptGeneration, 4)
   assert.equal(settled.length, 1)
+
+  // Switching to another workspace hides this session (`active = false`),
+  // but must not drop a review command or final report from the active platform.
+  now = 7000
+  runtime.active = false
+  activeToken = 'W2T_REVIEW_' + 'c'.repeat(32)
+  submit('继续检查', activeToken)
+  reply('command', { command: 'git diff --stat HEAD~1 HEAD', live: true })
+  assert.deepEqual(commands, ['git show --stat b779b2c', 'git diff --stat HEAD~1 HEAD'])
+  reply('review_report')
+  now = 8000
+  finishReview()
+  assert.equal(embed.interceptor.taskFinishedAt, 8000)
+  assert.equal(settled.length, 2)
+  runtime.activePlatformId = 'chatgpt'
+  commands.length = 0
+  activeToken = 'W2T_REVIEW_' + 'd'.repeat(32)
+  submit('切换平台后忽略', activeToken)
+  reply('command', { command: 'git status', live: true })
+  assert.deepEqual(commands, [])
 })
 
 test('coordinator completion that already resets the embed advances the boundary once', () => {
