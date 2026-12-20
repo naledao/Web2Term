@@ -1,6 +1,6 @@
 (() => {
   const {
-    h, makeRefreshButton, makeBlockedView, fmtLocalDateTime, codePointLen, confirmAction,
+    h, setChildren, makeRefreshButton, makeBlockedView, fmtLocalDateTime, codePointLen, confirmAction,
     deepSeekModelInputProblem, DEEPSEEK_MODEL_NAME_MAX_CHARS, DEEPSEEK_THINKING_EFFORT_MAX_CHARS
   } = Admin;
 
@@ -45,7 +45,7 @@
 
   function render() {
     scrollWrap.setAttribute('aria-busy', String(loading || saving));
-    errorWrap.replaceChildren(
+    setChildren(errorWrap,
       loadError
         ? h('div', { className: 'admin-error', role: 'alert' },
           loadError,

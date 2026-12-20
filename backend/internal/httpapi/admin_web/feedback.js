@@ -1,6 +1,6 @@
 (() => {
   const {
-    h, makeRefreshButton, makeBlockedView, fmtLocalDateTime, codePointLen, confirmAction,
+    h, setChildren, addChildren, makeRefreshButton, makeBlockedView, fmtLocalDateTime, codePointLen, confirmAction,
     FEEDBACK_CATEGORIES, FEEDBACK_CATEGORY_LABELS, FEEDBACK_STATUSES, FEEDBACK_STATUS_LABELS,
     ADMIN_NOTE_MAX_CHARS, ADMIN_QUERY_MAX_CHARS
   } = Admin;
@@ -54,7 +54,7 @@
 
   function renderTabs() {
     const allCount = FEEDBACK_STATUSES.reduce((sum, val) => sum + (page.statusCounts[val] || 0), 0);
-    tabsEl.replaceChildren(
+    setChildren(tabsEl,
       h('button', {
         type: 'button',
         role: 'tab',
@@ -244,7 +244,7 @@
       ? `${sel.user.email}${sel.user.nickname && sel.user.nickname !== sel.user.email ? `（${sel.user.nickname}）` : ''}`
       : sel.email;
 
-    detailPane.append(
+    addChildren(detailPane,
       h('div', { className: 'admin-detail__head' },
         h('span', { className: 'admin-tag' }, FEEDBACK_CATEGORY_LABELS[sel.category] || sel.category),
         h('span', { className: 'admin-muted' }, `#${sel.id}`),

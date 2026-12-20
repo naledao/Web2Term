@@ -1,6 +1,6 @@
 (() => {
   const {
-    h, makeIcon, makeRefreshButton, makeBlockedView, fmtLocalDateTime,
+    h, setChildren, makeIcon, makeRefreshButton, makeBlockedView, fmtLocalDateTime,
     toLocalDatetimeInput, fromLocalDatetimeInput, textBytes, formatNum,
     releaseNoteInputProblem, releaseNotesDocument, confirmAction,
     RELEASE_NOTE_PLATFORMS, RELEASE_NOTE_PLATFORM_LABELS, RELEASE_NOTE_STATUSES,
@@ -102,7 +102,7 @@
   }
 
   function renderTabs() {
-    tabsEl.replaceChildren(
+    setChildren(tabsEl,
       h('button', {
         type: 'button',
         role: 'tab',

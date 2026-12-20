@@ -1,6 +1,6 @@
 (() => {
   const {
-    h, makeRefreshButton, makeBlockedView, fmtLocalDateTime, confirmAction,
+    h, setChildren, addChildren, makeRefreshButton, makeBlockedView, fmtLocalDateTime, confirmAction,
     FEEDBACK_CATEGORY_LABELS, FEEDBACK_STATUS_LABELS, ADMIN_QUERY_MAX_CHARS
   } = Admin;
 
@@ -63,7 +63,7 @@
 
   function renderTabs() {
     const items = [[null, '全部'], [true, '已启用'], [false, '已禁用']];
-    tabsEl.replaceChildren(items.map(([value, label]) =>
+    setChildren(tabsEl, items.map(([value, label]) =>
       h('button', {
         type: 'button',
         role: 'tab',
@@ -171,7 +171,7 @@
     const recentFeedback = Array.isArray(detail.recentFeedback) ? detail.recentFeedback : [];
     const auditEntries = Array.isArray(detail.audit) ? detail.audit : [];
 
-    detailPane.append(
+    addChildren(detailPane,
       h('div', { className: 'admin-detail__head' },
         detail.role === 'ADMIN' ? h('span', { className: 'admin-tag' }, '管理员') : h('span', { className: 'admin-status' }, '普通用户'),
         detail.enabled ? h('span', { className: 'admin-status admin-status--2' }, '已启用') : h('span', { className: 'admin-user-disabled' }, '已禁用'),

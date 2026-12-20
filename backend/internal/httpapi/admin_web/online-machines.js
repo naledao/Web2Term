@@ -1,6 +1,6 @@
 (() => {
   const {
-    byId, h, svgEl, makeRefreshButton, makeBlockedView, formatNum,
+    byId, h, setChildren, svgEl, makeRefreshButton, makeBlockedView, formatNum,
     fmtBeijingDateTime, fmtBeijingShortDateTime, fmtBeijingTime, fmtBeijingInput, parseBeijingInput,
     encodeCsv, downloadCsvFile, copyText, confirmAction,
     HOUR_MS, DAY_MS, ONLINE_MACHINE_DEVICE_QUERY_MAX_CHARS, ONLINE_MACHINE_DEVICE_QUERY_PATTERN
@@ -311,7 +311,7 @@
     if (counts.unknown > 0 || modalOsFilter === 'unknown') {
       osTabDefs.push(['unknown', `未知 (${counts.unknown})`]);
     }
-    devicesModalOsTabs.replaceChildren(osTabDefs.map(([key, label]) =>
+    setChildren(devicesModalOsTabs, osTabDefs.map(([key, label]) =>
       h('button', {
         type: 'button',
         'aria-pressed': String(modalOsFilter === key),
@@ -716,7 +716,7 @@
     const pt = active.point;
     const osCounts = resolveOsCounts(pt.deviceIds, pt.deviceOs, pt.osCounts);
     const osTotal = osCounts.windows + osCounts.macos + osCounts.unknown;
-    chartReadout.replaceChildren(
+    setChildren(chartReadout,
       h('span', null, `${fmtBeijingDateTime(pt.sampledAt)} · `),
       h('strong', null, `${formatNum(pt.onlineCount)} 台在线`),
       osTotal > 0 ? h('span', null, `（${formatOsCountsSummary(osCounts, ' / ')}）`) : null,

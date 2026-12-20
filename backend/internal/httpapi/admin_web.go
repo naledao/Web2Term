@@ -3,13 +3,14 @@ package httpapi
 import (
 	"bytes"
 	"embed"
+	"encoding/base64"
 	"net/http"
 	"strings"
 )
 
 const adminWebCSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
-//go:embed admin_web/index.html admin_web/styles.css admin_web/core.js admin_web/overview.js admin_web/feedback.js admin_web/release-notes.js admin_web/users.js admin_web/machines.js admin_web/online-machines.js admin_web/deepseek-model.js admin_web/app.js
+//go:embed admin_web/index.html admin_web/styles.css admin_web/brand-icon.png admin_web/core.js admin_web/overview.js admin_web/feedback.js admin_web/release-notes.js admin_web/users.js admin_web/machines.js admin_web/online-machines.js admin_web/deepseek-model.js admin_web/app.js
 var adminWebFS embed.FS
 
 var adminWebJSFiles = []string{
@@ -38,6 +39,16 @@ func buildAdminConsoleHTML() []byte {
 	if strings.Contains(strings.ToLower(string(cssBytes)), "</style") {
 		panic("admin_web/styles.css contains forbidden </style sequence")
 	}
+	iconBytes, err := adminWebFS.ReadFile("admin_web/brand-icon.png")
+	if err != nil {
+		panic("admin_web/brand-icon.png missing: " + err.Error())
+	}
+	iconDataURI := []byte("data:image/png;base64," + base64.StdEncoding.EncodeToString(iconBytes))
+	const iconMarker = "__BRAND_ICON_DATA_URI__"
+	if bytes.Count(cssBytes, []byte(iconMarker)) == 0 {
+		panic("admin_web/styles.css missing brand icon placeholder")
+	}
+	cssBytes = bytes.ReplaceAll(cssBytes, []byte(iconMarker), iconDataURI)
 
 	var jsBuf bytes.Buffer
 	jsBuf.WriteString("(function () {\n'use strict';\n")
@@ -65,6 +76,7 @@ func buildAdminConsoleHTML() []byte {
 	}
 	out := bytes.Replace(htmlBytes, []byte(cssMarker), cssBytes, 1)
 	out = bytes.Replace(out, []byte(jsMarker), jsBuf.Bytes(), 1)
+	out = bytes.ReplaceAll(out, []byte(iconMarker), iconDataURI)
 	return out
 }
 

@@ -81,6 +81,19 @@ function appendChild(parent, child) {
   parent.appendChild(child instanceof Node ? child : document.createTextNode(String(child)));
 }
 
+function setChildren(parent, ...children) {
+  if (!parent) return parent;
+  parent.replaceChildren();
+  for (const child of children) appendChild(parent, child);
+  return parent;
+}
+
+function addChildren(parent, ...children) {
+  if (!parent) return parent;
+  for (const child of children) appendChild(parent, child);
+  return parent;
+}
+
 function h(tag, attrs, ...children) {
   const node = document.createElement(tag);
   if (attrs) {
@@ -454,6 +467,8 @@ const Admin = {
   },
   sections: {},
   byId,
+  setChildren,
+  addChildren,
   h,
   svgEl,
   makeIcon,

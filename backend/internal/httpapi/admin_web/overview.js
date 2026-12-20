@@ -1,5 +1,5 @@
 (() => {
-  const { h, svgEl, makeIcon, makeRefreshButton, makeBlockedView, formatNum, beijingDay, RELEASE_NOTE_PLATFORM_LABELS } = Admin;
+  const { h, setChildren, addChildren, svgEl, makeIcon, makeRefreshButton, makeBlockedView, formatNum, beijingDay, RELEASE_NOTE_PLATFORM_LABELS } = Admin;
 
   let container = null;
   let refreshBtn = null;
@@ -178,7 +178,7 @@
       const active = days[cursor];
       readoutEl.replaceChildren();
       if (active) {
-        readoutEl.append(
+        addChildren(readoutEl,
           h('span', null, `${active.date.slice(5)}　首次阅读 `, h('strong', null, `${formatNum(active.count)} 台`)),
           hasReleaseMarker ? h('span', { className: 'admin-trend__marker' },
             releaseDays.has(active.date) ? `发布 ${releaseDays.get(active.date).join('、')}` : `最近 ${releases.length} 条说明的发布日`
@@ -203,7 +203,7 @@
       const active = days[cursor];
       readoutEl.replaceChildren();
       if (active) {
-        readoutEl.append(
+        addChildren(readoutEl,
           h('span', null, `${active.date.slice(5)}　首次阅读 `, h('strong', null, `${formatNum(active.count)} 台`)),
           hasReleaseMarker ? h('span', { className: 'admin-trend__marker' },
             releaseDays.has(active.date) ? `发布 ${releaseDays.get(active.date).join('、')}` : `最近 ${releases.length} 条说明的发布日`
@@ -354,7 +354,7 @@
 
   function renderStats() {
     if (!stats) {
-      bodyWrap.replaceChildren(loading ? h('p', { className: 'admin-empty', role: 'status' }, '正在加载…') : null);
+      setChildren(bodyWrap, loading ? h('p', { className: 'admin-empty', role: 'status' }, '正在加载…') : null);
       onlineBtn.hidden = true;
       return;
     }
@@ -465,7 +465,7 @@
       ])
     );
 
-    bodyWrap.replaceChildren(
+    setChildren(bodyWrap,
       h('div', { className: 'admin-trend' }, trendMain, trendSummary),
       queueItems.length ? h('div', { className: 'admin-trend__queue' }, queueItems) : null,
       renderVersionReach(machines),

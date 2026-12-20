@@ -1,5 +1,5 @@
 (() => {
-  const { h, makeRefreshButton, makeBlockedView, fmtLocalDateTime, formatNum, ONLINE_MACHINE_DEVICE_QUERY_PATTERN } = Admin;
+  const { h, setChildren, addChildren, makeRefreshButton, makeBlockedView, fmtLocalDateTime, formatNum, ONLINE_MACHINE_DEVICE_QUERY_PATTERN } = Admin;
 
   const PAGE_SIZE = 50;
 
@@ -37,7 +37,7 @@
 
   function render() {
     totalEl.textContent = `共 ${formatNum(total)} 台`;
-    errorWrap.replaceChildren(
+    setChildren(errorWrap,
       listError
         ? h('div', { className: 'admin-error', role: 'alert' },
           listError,
@@ -75,7 +75,7 @@
     detailPane.replaceChildren();
     detailPane.classList.toggle('is-empty-state', !selected);
     if (selected) {
-      detailPane.append(
+      addChildren(detailPane,
         h('h2', null, '机器详情'),
         h('p', { className: 'admin-mono' }, selected.machineId),
         h('dl', { className: 'admin-detail__meta' },
@@ -89,7 +89,7 @@
     }
 
     const to = offset + items.length;
-    pagerWrap.replaceChildren(
+    setChildren(pagerWrap,
       total > PAGE_SIZE
         ? h('div', { className: 'admin-pager admin-pager--flat' },
           h('span', null, `第 ${total ? offset + 1 : 0}–${to} 条，共 ${total} 条`),
