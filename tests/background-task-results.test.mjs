@@ -515,3 +515,25 @@ test('a failing status journal cannot retain cancelled outbox entries or revive 
   f.setCanSend(true); await f.tick()
   assert.equal(f.sends.length, 0)
 })
+
+test('discardTask aborts in-flight notifications, drops queued ones, and blocks late captures without status writes', async t => {
+  const f = fixture(t)
+  let finish
+  f.outcomes.push(() => new Promise(resolve => { finish = resolve }))
+  const lateCreated = f.queue.capture(owner, () => true, 'created')
+  const lateFinished = f.queue.capture(owner)
+  lateCreated(task({ status: 'running', exitCode: null }))
+  await f.tick()
+  lateFinished(task())
+  const statusCount = f.statuses.length
+  f.queue.discardTask('task-a')
+  assert.equal(f.signals[0].aborted, true)
+  assert.equal(f.statuses.length, statusCount, 'discardTask must not write delivery status back to a deleted task')
+  finish('stale'); await settle()
+  lateCreated(task({ status: 'running', exitCode: null }))
+  lateFinished(task())
+  await f.tick()
+  assert.equal(f.sends.length, 1)
+  assert.equal(f.statuses.length, statusCount)
+  assert.equal(f.timers.size, 0)
+})
