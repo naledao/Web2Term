@@ -52,13 +52,13 @@ export function powerShellExitInitialize(prefix: 'ct' | 'w2t'): string {
   return `$${prefix}ExitSource = 'success'; $${prefix}NativeExitCode = 0; $${prefix}ExitErrors = @()`
 }
 
-/** Preserve the existing exit policy, taking a snapshot before diagnostic work can affect $Error. */
+/** Preserve real failures while ignoring native stderr and errors suppressed by SilentlyContinue/try-catch. */
 export function powerShellExitStatus(prefix: 'ct' | 'w2t'): string {
   const variable = '$' + prefix
   return [
     `${variable}NativeExitCode = $LASTEXITCODE; ${variable}ExitErrors = @($Error)`,
     `if (${variable}NativeExitCode -ne 0) { ${variable}Code = ${variable}NativeExitCode; ${variable}ExitSource = 'native-exit' }`,
-    `elseif (@(${variable}ExitErrors | Where-Object { $_.FullyQualifiedErrorId -notlike '*NativeCommandError*' }).Count -gt 0) { ${variable}Code = 1; ${variable}ExitSource = 'powershell-error' }`
+    `elseif (@(${variable}ExitErrors | Where-Object { $_.FullyQualifiedErrorId -notlike '*NativeCommandError*' -and $null -ne $_.PSObject.Properties['writeErrorStream'] -and $_.PSObject.Properties['writeErrorStream'].Value -eq $true }).Count -gt 0) { ${variable}Code = 1; ${variable}ExitSource = 'powershell-error' }`
   ].join('\n')
 }
 
@@ -71,7 +71,8 @@ export function powerShellExitReport(tokenExpression: string, seqExpression: str
   const variable = '$' + prefix
   return [
     'try {',
-    `${variable}ExitFiltered = @(${variable}ExitErrors | Where-Object { $_.FullyQualifiedErrorId -notlike '*NativeCommandError*' })`,
+    `${variable}ExitNativeErrors = @(${variable}ExitErrors | Where-Object { $_.FullyQualifiedErrorId -like '*NativeCommandError*' })`,
+    `${variable}ExitFiltered = @(${variable}ExitErrors | Where-Object { $_.FullyQualifiedErrorId -notlike '*NativeCommandError*' -and (${variable}ExitSource -eq 'exception' -or ($null -ne $_.PSObject.Properties['writeErrorStream'] -and $_.PSObject.Properties['writeErrorStream'].Value -eq $true)) })`,
     `${variable}ExitDetails = @(${variable}ExitFiltered | Select-Object -First 5 | ForEach-Object {`,
     `${variable}ExitId = [string]$_.FullyQualifiedErrorId`,
     `if (${variable}ExitId -cnotmatch '^[A-Za-z0-9_.:,-]{1,160}$') { ${variable}ExitId = 'unknown' }`,
@@ -79,7 +80,7 @@ export function powerShellExitReport(tokenExpression: string, seqExpression: str
     `if (${variable}ExitCommand -cnotmatch '^[A-Za-z][A-Za-z0-9]{0,39}-[A-Za-z][A-Za-z0-9]{0,79}$') { ${variable}ExitCommand = 'unknown' }`,
     `@{ errorId = ${variable}ExitId; category = [string]$_.CategoryInfo.Category; commandName = ${variable}ExitCommand; lineNumber = [int]$_.InvocationInfo.ScriptLineNumber }`,
     '})',
-    `${variable}ExitDiagnostic = @{ exitCode = ${variable}Code; source = ${variable}ExitSource; nativeExitCode = ${variable}NativeExitCode; errorCount = ${variable}ExitFiltered.Count; ignoredNativeErrorCount = (${variable}ExitErrors.Count - ${variable}ExitFiltered.Count); errorsTruncated = (${variable}ExitFiltered.Count -gt 5); errors = @(${variable}ExitDetails) }`,
+    `${variable}ExitDiagnostic = @{ exitCode = ${variable}Code; source = ${variable}ExitSource; nativeExitCode = ${variable}NativeExitCode; errorCount = ${variable}ExitFiltered.Count; ignoredNativeErrorCount = ${variable}ExitNativeErrors.Count; errorsTruncated = (${variable}ExitFiltered.Count -gt 5); errors = @(${variable}ExitDetails) }`,
     `[Console]::WriteLine([Environment]::NewLine + '__CT_PS_EXIT_' + ${tokenExpression} + '_' + ${seqExpression} + '__ ' + (ConvertTo-Json -InputObject ${variable}ExitDiagnostic -Compress -Depth 4))`,
     '} catch { }'
   ].join('\n')

@@ -105,6 +105,11 @@ export interface BackgroundTaskStopResult {
   message: string
 }
 
+export interface BackgroundTaskDeleteResult {
+  ok: boolean
+  message: string
+}
+
 /**
  * Enough to reopen a task's observer after a restart: WHERE it runs, never a live shell.
  * An SSH or Web2Term task is observed again only once that same host or device is back.
@@ -133,6 +138,15 @@ export interface StoredBackgroundTask {
 
 const STATUSES: readonly BackgroundTaskStatus[] = ['checking', 'running', 'completed', 'failed', 'exited', 'stopped', 'unknown']
 const DELIVERIES: readonly BackgroundTaskDeliveryStatus[] = ['pending', 'sending', 'sent', 'needs-attention', 'cancelled', 'superseded']
+
+/** Count tasks that are still checking or running, matching the workspace summary and restart warning. */
+export function countActiveBackgroundTasks(tasks: readonly Pick<BackgroundTask, 'status'>[]): number {
+  let count = 0
+  for (const task of tasks) {
+    if (task.status === 'checking' || task.status === 'running') count += 1
+  }
+  return count
+}
 
 /** A stored row as read back from disk, or null when any part of it is unusable. */
 export function parseStoredBackgroundTask(raw: string): StoredBackgroundTask | null {

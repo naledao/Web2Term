@@ -10,6 +10,12 @@ export interface PanelTabItem<Id extends string> {
   closable?: boolean
   closeDisabled?: boolean
   closeTitle?: string
+  badgeCount?: number
+  badgeLabel?: string
+}
+
+export function formatPanelBadgeCount(count: number): string {
+  return count > 99 ? '99+' : String(count)
 }
 
 interface PanelTabsProps<Id extends string> {
@@ -37,20 +43,49 @@ export default function PanelTabs<Id extends string>({ items, active, containerR
   const closeFocusRef = useRef<{ id: Id; index: number; inList: boolean } | null>(null)
   const selectedFromListRef = useRef<Id | null>(null)
   const previousLayoutRef = useRef<{ active: Id; ids: Id[] }>({ active, ids: [] })
-  const [edges, setEdges] = useState({ left: false, right: false, overflow: false })
+  const itemsRef = useRef(items)
+  itemsRef.current = items
+  const [edges, setEdges] = useState({ left: false, right: false, overflow: false, hiddenBadgeCount: 0, hiddenBadgeLabel: '' })
   // Terminal status updates must not pull a manually scrolled strip back to its selection.
   const layoutKey = JSON.stringify(items.map(item => [item.id, item.title, item.closable]))
+  const badgeKey = JSON.stringify(items.map(item => [item.id, item.badgeCount ?? 0, item.badgeLabel ?? '']))
   const shown = open && visible
 
   const updateEdges = useCallback((): void => {
     const strip = stripRef.current
     if (!strip) return
+    const bounds = strip.getBoundingClientRect()
+    let hiddenBadgeCount = 0
+    let singleHiddenBadgeLabel = ''
+    let hiddenBadgeItems = 0
+    if (strip.clientWidth > 0) {
+      for (const item of itemsRef.current) {
+        if (!item.badgeCount || item.badgeCount <= 0) continue
+        const labelEl = labelsRef.current.get(item.id)
+        const target = labelEl?.querySelector<HTMLElement>('.panel-badge') ?? labelEl
+        if (!target) continue
+        const rect = target.getBoundingClientRect()
+        if (rect.width > 0 && (rect.left < bounds.left - 1 || rect.right > bounds.right + 1)) {
+          hiddenBadgeCount += item.badgeCount
+          hiddenBadgeItems += 1
+          singleHiddenBadgeLabel = item.badgeLabel ?? `${item.badgeCount} 项进行中`
+        }
+      }
+    }
+    const hiddenBadgeLabel = hiddenBadgeItems === 1
+      ? singleHiddenBadgeLabel
+      : hiddenBadgeCount > 0 ? `${hiddenBadgeCount} 项进行中` : ''
     const next = {
       left: strip.scrollLeft > 1,
       right: strip.scrollLeft + strip.clientWidth < strip.scrollWidth - 1,
-      overflow: strip.scrollWidth > strip.clientWidth + 1
+      overflow: strip.scrollWidth > strip.clientWidth + 1,
+      hiddenBadgeCount,
+      hiddenBadgeLabel
     }
-    setEdges(previous => previous.left === next.left && previous.right === next.right && previous.overflow === next.overflow ? previous : next)
+    setEdges(previous =>
+      previous.left === next.left && previous.right === next.right && previous.overflow === next.overflow
+      && previous.hiddenBadgeCount === next.hiddenBadgeCount && previous.hiddenBadgeLabel === next.hiddenBadgeLabel
+        ? previous : next)
   }, [])
 
   const reveal = useCallback((element: HTMLElement | null): void => {
@@ -79,6 +114,10 @@ export default function PanelTabs<Id extends string>({ items, active, containerR
     if (!removedInactive) reveal(labelsRef.current.get(active) ?? null)
     updateEdges()
   }, [active, layoutKey, reveal, updateEdges])
+
+  useLayoutEffect(() => {
+    updateEdges()
+  }, [badgeKey, updateEdges])
 
   useLayoutEffect(() => {
     const strip = stripRef.current
@@ -183,22 +222,34 @@ export default function PanelTabs<Id extends string>({ items, active, containerR
       <div className="panel-tabs__viewport" data-left={edges.left} data-right={edges.right}>
         <div ref={stripRef} className="panel-tabs__strip" role="group" aria-label="工具面板页签"
           onScroll={updateEdges} onKeyDown={navigate}>
-          {items.map((item, index) => <span key={item.id} className="panel-tabs__tab" data-panel-tab={item.id} data-active={active === item.id}>
-            <button type="button" className="panel-tabs__label" data-tab-label="" aria-pressed={active === item.id} title={item.title}
-              ref={element => { if (element) labelsRef.current.set(item.id, element); else labelsRef.current.delete(item.id) }}
-              onFocus={event => reveal(event.currentTarget)} onClick={() => { reveal(labelsRef.current.get(item.id) ?? null); onSelect(item.id) }}>{item.title}</button>
-            {item.closable ? <button type="button" className="panel-tabs__close" disabled={item.closeDisabled}
-              aria-label={`关闭${item.title}页签`} title={item.closeTitle ?? `关闭${item.title}`}
-              onFocus={event => reveal(event.currentTarget)} onClick={() => close(item, index, false)}><TabIcon name="close" /></button> : null}
-          </span>)}
+          {items.map((item, index) => {
+            const badgeCount = item.badgeCount && item.badgeCount > 0 ? item.badgeCount : 0
+            const badgeLabel = badgeCount > 0 ? (item.badgeLabel ?? `${badgeCount} 项进行中`) : ''
+            return <span key={item.id} className="panel-tabs__tab" data-panel-tab={item.id} data-active={active === item.id}>
+              <button type="button" className="panel-tabs__label" data-tab-label="" aria-pressed={active === item.id}
+                title={badgeCount > 0 ? `${item.title} · ${badgeLabel}` : item.title}
+                aria-label={badgeCount > 0 ? `${item.title}，${badgeLabel}` : undefined}
+                ref={element => { if (element) labelsRef.current.set(item.id, element); else labelsRef.current.delete(item.id) }}
+                onFocus={event => reveal(event.currentTarget)} onClick={() => { reveal(labelsRef.current.get(item.id) ?? null); onSelect(item.id) }}>
+                <span className="panel-tabs__label-text">{item.title}</span>
+                {badgeCount > 0 ? <span className="panel-badge" aria-hidden="true">{formatPanelBadgeCount(badgeCount)}</span> : null}
+              </button>
+              {item.closable ? <button type="button" className="panel-tabs__close" disabled={item.closeDisabled}
+                aria-label={`关闭${item.title}页签`} title={item.closeTitle ?? `关闭${item.title}`}
+                onFocus={event => reveal(event.currentTarget)} onClick={() => close(item, index, false)}><TabIcon name="close" /></button> : null}
+            </span>
+          })}
         </div>
       </div>
       <button type="button" className="panel-tabs__page" hidden={!edges.overflow} disabled={!edges.right}
         aria-label="向右翻页" title="向右翻页" onClick={() => page(1)}><TabIcon name="next" /></button>
     </div>
     <Popover.Root open={shown} onOpenChange={next => { selectedFromListRef.current = null; onOpenChange(next) }}>
-      <Popover.Trigger className="panel-tabs__list-trigger" aria-label={`全部页签，共 ${items.length} 个`} title={`全部页签（${items.length}）`}>
+      <Popover.Trigger className="panel-tabs__list-trigger"
+        aria-label={edges.hiddenBadgeCount > 0 ? `全部页签，共 ${items.length} 个，${edges.hiddenBadgeLabel}` : `全部页签，共 ${items.length} 个`}
+        title={edges.hiddenBadgeCount > 0 ? `全部页签（${items.length}） · ${edges.hiddenBadgeLabel}` : `全部页签（${items.length}）`}>
         <TabIcon name="list" />
+        {edges.hiddenBadgeCount > 0 ? <span className="panel-badge panel-badge--corner" aria-hidden="true">{formatPanelBadgeCount(edges.hiddenBadgeCount)}</span> : null}
       </Popover.Trigger>
       <Popover.Portal container={containerRef} className="terminal-actions__portal">
         <Popover.Positioner positionMethod="fixed" side="bottom" align="end" sideOffset={8} collisionPadding={8}
@@ -208,15 +259,23 @@ export default function PanelTabs<Id extends string>({ items, active, containerR
             finalFocus={() => visible ? (selectedFromListRef.current ? labelsRef.current.get(selectedFromListRef.current) ?? true : true) : false}
             onKeyDown={event => navigate(event, true)}>
             <Popover.Title className="terminal-actions__heading panel-tabs__list-title">全部页签 <span>{items.length}</span></Popover.Title>
-            {items.map((item, index) => <div key={item.id} className="panel-tabs__choice-row" data-active={active === item.id}>
-              <button type="button" className="panel-tabs__choice" data-tab-choice={item.id} aria-pressed={active === item.id} title={item.title}
-                onClick={() => { selectedFromListRef.current = item.id; onSelect(item.id); onOpenChange(false) }}>
-                <span className="panel-tabs__check"><TabIcon name="check" /></span><span className="panel-tabs__choice-title">{item.title}</span>
-              </button>
-              {item.closable ? <button type="button" className="panel-tabs__close" disabled={item.closeDisabled}
-                aria-label={`关闭${item.title}页签`} title={item.closeTitle ?? `关闭${item.title}`}
-                onClick={() => close(item, index, true)}><TabIcon name="close" /></button> : null}
-            </div>)}
+            {items.map((item, index) => {
+              const badgeCount = item.badgeCount && item.badgeCount > 0 ? item.badgeCount : 0
+              const badgeLabel = badgeCount > 0 ? (item.badgeLabel ?? `${badgeCount} 项进行中`) : ''
+              return <div key={item.id} className="panel-tabs__choice-row" data-active={active === item.id}>
+                <button type="button" className="panel-tabs__choice" data-tab-choice={item.id} aria-pressed={active === item.id}
+                  title={badgeCount > 0 ? `${item.title} · ${badgeLabel}` : item.title}
+                  aria-label={badgeCount > 0 ? `${item.title}，${badgeLabel}` : undefined}
+                  onClick={() => { selectedFromListRef.current = item.id; onSelect(item.id); onOpenChange(false) }}>
+                  <span className="panel-tabs__check"><TabIcon name="check" /></span>
+                  <span className="panel-tabs__choice-title">{item.title}</span>
+                  {badgeCount > 0 ? <span className="panel-badge" aria-hidden="true">{formatPanelBadgeCount(badgeCount)}</span> : null}
+                </button>
+                {item.closable ? <button type="button" className="panel-tabs__close" disabled={item.closeDisabled}
+                  aria-label={`关闭${item.title}页签`} title={item.closeTitle ?? `关闭${item.title}`}
+                  onClick={() => close(item, index, true)}><TabIcon name="close" /></button> : null}
+              </div>
+            })}
           </Popover.Popup>
         </Popover.Positioner>
       </Popover.Portal>

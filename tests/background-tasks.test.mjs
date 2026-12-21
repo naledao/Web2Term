@@ -600,3 +600,75 @@ test('a manual stop awaiting confirmation survives restart and settles as stoppe
   assert.equal(completed.length, 1)
   assert.equal(completed[0].status, 'stopped')
 })
+
+test('delete removes a task locally without sending any command, releases idle monitor, and cleans up persistence', async t => {
+  const f = fixture(t)
+  const saved = [], removed = [], deleted = []
+  const manager = new f.exports.BackgroundTasks(state => f.pushes.push(state), stored => saved.push(stored), undefined,
+    id => removed.push(id), id => deleted.push(id))
+  t.after(() => manager.dispose())
+  f.pending.push(sample())
+  manager.register(registration(), record, { ...f.target, descriptor }, undefined, undefined, owner)
+  await flush()
+  const id = manager.getState().tasks[0].id
+  const commandsBefore = f.calls.commands.length
+  const disposesBefore = f.calls.disposes
+  const result = manager.delete(id)
+  assert.equal(result.ok, true)
+  assert.equal(manager.getState().tasks.length, 0)
+  assert.equal(f.calls.commands.length, commandsBefore, 'delete must never send a command to the target')
+  assert.equal(f.calls.disposes, disposesBefore + 1, 'idle observer shell is released')
+  assert.equal(f.timers.size, 0, 'polling stops once no unsettled tasks remain')
+  assert.deepEqual(removed, [id])
+  assert.deepEqual(deleted, [id])
+  assert.equal(manager.delete(id).ok, false)
+})
+
+test('deleting during an in-flight sample or pending stop prevents stop commands, saves and late callbacks', async t => {
+  const f = fixture(t)
+  const saved = [], completed = [], created = [], removed = [], deleted = []
+  const manager = new f.exports.BackgroundTasks(state => f.pushes.push(state), stored => saved.push(stored), undefined,
+    id => removed.push(id), id => deleted.push(id))
+  t.after(() => manager.dispose())
+  let release
+  f.pending.push(() => new Promise(resolve => { release = resolve }))
+  manager.registerTasks(
+    [{ pid: 12345, name: '卡住任务', log_path: '/tmp/stuck.log' }],
+    record, { ...f.target, descriptor }, task => completed.push(task), task => created.push(task), owner, true
+  )
+  await flush()
+  const id = manager.getState().tasks[0].id
+  const pendingStop = manager.stop(id)
+  await flush()
+  const savedBeforeDelete = saved.length
+  const commandsBeforeDelete = f.calls.commands.length
+  assert.equal(manager.delete(id).ok, true)
+  assert.equal(manager.getState().tasks.length, 0)
+  release(sample({ alive: true }))
+  await pendingStop
+  await flush()
+  assert.equal(f.calls.commands.length, commandsBeforeDelete, 'deleted task must never receive a stop command after sample resolves')
+  assert.equal(saved.length, savedBeforeDelete, 'deleted task must never be persisted again')
+  assert.equal(created.length, 0)
+  assert.equal(completed.length, 0)
+  assert.deepEqual(removed, [id])
+  assert.deepEqual(deleted, [id])
+})
+
+test('deleting one task keeps another task on the same target running and observable', async t => {
+  const f = fixture(t)
+  f.pending.push(sample(), sample())
+  f.manager.register(
+    registration({ pid: 100, log_path: '/tmp/a.log' }) + '\n' + registration({ pid: 200, log_path: '/tmp/b.log' }),
+    record, f.target
+  )
+  await flush()
+  const [first, second] = f.manager.getState().tasks
+  const disposesBefore = f.calls.disposes
+  assert.equal(f.manager.delete(first.id).ok, true)
+  assert.deepEqual(plain(f.manager.getState().tasks.map(task => task.id)), [second.id])
+  assert.equal(f.calls.disposes, disposesBefore, 'shared observer shell stays open for remaining tasks')
+  f.pending.push(sample({ alive: false, exitCode: 0 }))
+  await f.tick()
+  assert.equal(f.manager.getState().tasks[0].status, 'completed')
+})

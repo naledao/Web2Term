@@ -34,7 +34,7 @@ import type { GeminiUsageResult } from './gemini-usage'
 import type { RemoteRipgrepState, RemoteRipgrepRequest, RemoteRipgrepTaskResult } from './remote-ripgrep'
 import type { QuestionChatAction, QuestionChatState } from './deepseek-question'
 import type { GithubCliState, GithubCloneProgressEvent, GithubCloneRequest, GithubCloneResult, GithubLoginTaskResult, GithubLogoutResult, GithubRepositoryPage, GithubRepositoryRequest } from './github'
-import type { BackgroundTasksState, BackgroundTaskStopResult, BackgroundCommandOptions } from './background-tasks'
+import type { BackgroundTasksState, BackgroundTaskStopResult, BackgroundTaskDeleteResult, BackgroundCommandOptions } from './background-tasks'
 /**
  * Types shared between the Electron main process, the preload bridge and the
  * React renderer. Keep this module free of runtime dependencies on `electron`
@@ -259,6 +259,7 @@ export const IpcChannels = {
   extraTerminalPtyOpen: 'extra-terminals:pty-open',
   backgroundTasksGet: 'background-tasks:get',
   backgroundTaskStop: 'background-tasks:stop',
+  backgroundTaskDelete: 'background-tasks:delete',
   backgroundTasksChanged: 'background-tasks:changed',
   scheduledTasksGet: 'scheduled-tasks:get',
   scheduledTaskSave: 'scheduled-tasks:save',
@@ -2991,6 +2992,7 @@ export interface AppApi {
   actOnScheduledTask(sessionId: string, id: string, action: ScheduledTaskAction, runId?: string): Promise<ScheduledTasksState>
   onScheduledTasksChanged(listener: (state: ScheduledTasksState, sessionId: string) => void): () => void
   stopBackgroundTask(sessionId: string, taskId: string): Promise<BackgroundTaskStopResult>
+  deleteBackgroundTask(sessionId: string, taskId: string): Promise<BackgroundTaskDeleteResult>
   onBackgroundTasksChanged(listener: (state: BackgroundTasksState, sessionId: string) => void): () => void
 
   /**

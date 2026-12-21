@@ -11,7 +11,7 @@ import type { CompactionAction } from '../shared/conversation-compaction'
 import type { StoredCompaction } from './conversation-compaction'
 import type { ToolboxInvocation, ToolboxMethod } from '../shared/toolbox'
 import type { AppApi } from '../shared/types'
-import type { BackgroundTasksState, BackgroundTaskStopResult } from '../shared/background-tasks'
+import type { BackgroundTasksState, BackgroundTaskStopResult, BackgroundTaskDeleteResult } from '../shared/background-tasks'
 import { join, posix } from 'node:path'
 import { appendFileSync, existsSync, mkdirSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
@@ -2574,6 +2574,13 @@ function registerIpcHandlers(): void {
       return { ok: false, message: '后台任务不属于当前工作区。' }
     }
     return runtime.backgroundTasks.stop(taskId)
+  })
+  ipcMain.handle(IpcChannels.backgroundTaskDelete, (event, sessionId: string, taskId: string): BackgroundTaskDeleteResult => {
+    const runtime = runtimeForEvent(event)
+    if (!runtime || runtime.id !== sessionId || typeof taskId !== 'string' || !taskId || taskId.length > 128) {
+      return { ok: false, message: '后台任务不属于当前工作区。' }
+    }
+    return runtime.backgroundTasks.delete(taskId)
   })
   ipcMain.handle(IpcChannels.extraTerminalCreate, (event, sessionId: string, sshHostId: string | null): { state: ExtraTerminalsState; id: string } | null => {
     const runtime = runtimeForEvent(event)

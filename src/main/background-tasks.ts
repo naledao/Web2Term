@@ -3,7 +3,7 @@ import { posix, win32 } from 'node:path'
 import { parseBackgroundTaskRegistrations } from '../shared/background-tasks'
 import type {
   BackgroundTask, BackgroundTaskDeliveryStatus, BackgroundTaskNotificationKind, BackgroundTasksState,
-  BackgroundTaskTargetDescriptor, BackgroundTaskStopResult, StoredBackgroundTask
+  BackgroundTaskTargetDescriptor, BackgroundTaskStopResult, BackgroundTaskDeleteResult, StoredBackgroundTask
 } from '../shared/background-tasks'
 import type { BackgroundTaskRegistration } from '../shared/background-tasks'
 import type { EnvironmentKind, ExecutionRecord } from '../shared/types'
@@ -234,7 +234,25 @@ export class BackgroundTasks {
 
   constructor(private readonly onChanged: (state: BackgroundTasksState) => void,
     private readonly persist?: (stored: StoredBackgroundTask) => void,
-    private readonly captureStartup?: (owner: BackgroundTaskOwner, target: BackgroundTaskTarget) => (task: BackgroundTask, kind: 'ready' | 'startup-timeout') => void) {}
+    private readonly captureStartup?: (owner: BackgroundTaskOwner, target: BackgroundTaskTarget) => (task: BackgroundTask, kind: 'ready' | 'startup-timeout') => void,
+    private readonly removePersisted?: (id: string) => void,
+    private readonly onDeleted?: (id: string) => void) {}
+
+  private isCurrent(entry: Entry): boolean {
+    if (this.disposed) return false
+    for (const item of this.entries.values()) {
+      if (item === entry) return true
+    }
+    return false
+  }
+
+  private releaseMonitorIfIdle(targetKey: string): void {
+    if ([...this.entries.values()].some(item => item.target.key === targetKey && !item.settled)) return
+    const shell = this.monitors.get(targetKey)
+    if (!shell) return
+    this.monitors.delete(targetKey)
+    shell.dispose()
+  }
 
   getState(): BackgroundTasksState {
     return { tasks: [...this.entries.values()].map(entry => ({ ...entry.task, resultSettled: entry.settled, stopInProgress: this.stops.has(entry.task.id),
@@ -258,7 +276,34 @@ export class BackgroundTasks {
     this.stops.set(id, operation)
     this.onChanged(this.getState())
     try { return await operation }
-    finally { this.stops.delete(id); if (!this.disposed) this.onChanged(this.getState()) }
+    finally {
+      if (this.stops.get(id) === operation) this.stops.delete(id)
+      if (!this.disposed) this.onChanged(this.getState())
+    }
+  }
+
+  /** Remove a task from the list locally without sending any command to its target machine. */
+  delete(id: string): BackgroundTaskDeleteResult {
+    if (this.disposed) return { ok: false, message: '后台任务观察已关闭。' }
+    const found = [...this.entries].find(([, item]) => item.task.id === id)
+    if (!found) return { ok: false, message: '后台任务不存在或已删除。' }
+    const [key, entry] = found
+    this.entries.delete(key)
+    this.stops.delete(id)
+    entry.onCreated = undefined
+    entry.onSettled = undefined
+    entry.onStartup = undefined
+    this.releaseMonitorIfIdle(entry.target.key)
+    if (![...this.entries.values()].some(item => !item.settled) && this.timer) {
+      clearTimeout(this.timer)
+      this.timer = null
+    }
+    try { this.onDeleted?.(id) }
+    catch (error) { console.warn('[background] delete callback failed:', error instanceof Error ? error.name : 'Error') }
+    try { this.removePersisted?.(id) }
+    catch (error) { console.warn('[background] delete persist failed:', error instanceof Error ? error.name : 'Error') }
+    this.onChanged(this.getState())
+    return { ok: true, message: '已从列表中删除，未向设备发送任何命令。' }
   }
 
   private async onTarget<T>(key: string, work: () => Promise<T>): Promise<T> {
@@ -275,25 +320,33 @@ export class BackgroundTasks {
       shell?.dispose()
       shell = await target.open(this.abort.signal)
       if (this.disposed || !target.available()) { shell.dispose(); throw new Error('任务所属连接已失效。') }
+      if (![...this.entries.values()].some(item => item.target.key === target.key && !item.settled)) {
+        shell.dispose()
+        throw new Error('任务已删除。')
+      }
       this.monitors.set(target.key, shell)
     }
     return shell
   }
 
   private async stopOnce(entry: Entry): Promise<BackgroundTaskStopResult> {
-    if (this.disposed) return { ok: false, message: '后台任务观察已关闭。' }
+    if (!this.isCurrent(entry)) return { ok: false, message: this.disposed ? '后台任务观察已关闭。' : '后台任务已删除。' }
     if (ended(entry.task) || entry.settled) return { ok: true, message: '任务已经结束。' }
     if (entry.task.stopRequestedAt !== undefined) return { ok: true, message: '停止请求已发送，正在确认进程退出。' }
     try {
       if (!entry.target.available()) throw new Error('任务所属的连接已断开或已切换；请恢复原连接后重试。')
       // Refresh an existing identity without ever replacing it with a reused PID's identity.
       await this.sample(entry)
-      if (this.disposed) return { ok: false, message: '后台任务观察已关闭。' }
+      if (!this.isCurrent(entry)) return { ok: false, message: this.disposed ? '后台任务观察已关闭。' : '后台任务已删除。' }
       if (ended(entry.task)) return { ok: true, message: '任务已经结束。' }
       if (entry.task.status !== 'running' || !entry.identity) throw new Error('尚未确认任务的进程身份，请等待状态更新后重试。')
       const shell = await this.monitor(entry.target)
+      if (!this.isCurrent(entry)) {
+        this.releaseMonitorIfIdle(entry.target.key)
+        return { ok: false, message: this.disposed ? '后台任务观察已关闭。' : '后台任务已删除。' }
+      }
       const result = await shell.run(backgroundStopCommand(entry.task.pid, entry.identity, entry.target.kind), 15000)
-      if (this.disposed) return { ok: false, message: '后台任务观察已关闭。' }
+      if (!this.isCurrent(entry)) return { ok: false, message: this.disposed ? '后台任务观察已关闭。' : '后台任务已删除。' }
       if (result.rejected || result.interrupted || result.timedOut || result.sessionLost || result.exitCode !== 0) {
         this.monitors.delete(entry.target.key)
         shell.dispose()
@@ -312,7 +365,7 @@ export class BackgroundTasks {
     } catch (error) {
       return { ok: false, message: error instanceof Error ? error.message : '停止后台任务失败，请重试。' }
     } finally {
-      if (!this.disposed) {
+      if (!this.disposed && this.isCurrent(entry)) {
         this.onChanged(this.getState())
         if (!this.polling) {
           if (this.timer) clearTimeout(this.timer)
@@ -450,7 +503,7 @@ export class BackgroundTasks {
    * which a pending result notification still has to carry.
    */
   private save(entry: Entry): void {
-    if (!this.persist || this.disposed || !entry.target.descriptor || !entry.owner) return
+    if (!this.persist || !this.isCurrent(entry) || !entry.target.descriptor || !entry.owner) return
     const task = entry.settled ? { ...entry.task } : { ...entry.task, output: '', errorOutput: '' }
     try {
       this.persist({ task, target: entry.target.descriptor, messageId: entry.messageId, identity: entry.identity,
@@ -477,7 +530,7 @@ export class BackgroundTasks {
       await Promise.allSettled(targets.map(async key => {
         for (const entry of this.entries.values()) {
           if (this.disposed) return
-          if (entry.target.key === key && !entry.settled) await this.onTarget(key, () => this.sample(entry))
+          if (entry.target.key === key && !entry.settled && this.isCurrent(entry)) await this.onTarget(key, () => this.sample(entry))
         }
       }))
       if (!this.disposed) this.onChanged(this.getState())
@@ -496,10 +549,12 @@ export class BackgroundTasks {
   }
 
   private async sample(entry: Entry): Promise<void> {
+    if (!this.isCurrent(entry)) return
     const before = JSON.stringify([entry.task.status, entry.task.exitCode, entry.identity, entry.settled, entry.task.startup, entry.task.backgroundOptions])
     try {
       await this.sampleOnce(entry)
     } finally {
+      if (!this.isCurrent(entry)) return
       this.publishCreated(entry)
       // Status, identity and settlement are what a restart needs; log tails are not.
       if (JSON.stringify([entry.task.status, entry.task.exitCode, entry.identity, entry.settled, entry.task.startup, entry.task.backgroundOptions]) !== before) this.save(entry)
@@ -507,7 +562,7 @@ export class BackgroundTasks {
   }
 
   private publishCreated(entry: Entry, force = false): void {
-    if (!entry.onCreated || this.disposed) return
+    if (!entry.onCreated || !this.isCurrent(entry)) return
     if (!force && !entry.task.output.trim() && !entry.task.errorOutput.trim() && Date.now() < (entry.creationDeadline ?? 0)) return
     const notify = entry.onCreated
     entry.onCreated = undefined
@@ -524,8 +579,12 @@ export class BackgroundTasks {
         throw new Error('任务所属的连接已断开或已切换；恢复原连接后继续读取。')
       }
       const shell = await this.monitor(target)
+      if (!this.isCurrent(entry)) {
+        this.releaseMonitorIfIdle(target.key)
+        return
+      }
       const result = await shell.run(backgroundSampleCommand(task, target.kind, entry.stdoutStamp, entry.stderrStamp), 30000)
-      if (this.disposed) return
+      if (!this.isCurrent(entry)) return
       if (result.rejected || result.interrupted || result.timedOut || result.sessionLost || result.exitCode !== 0) {
         this.monitors.delete(target.key)
         shell.dispose()
@@ -580,7 +639,7 @@ export class BackgroundTasks {
         await this.checkStartup(entry, shell)
       }
     } catch (error) {
-      if (this.disposed) return
+      if (!this.isCurrent(entry)) return
       task.status = 'unknown'
       task.message = error instanceof Error ? error.message : String(error)
     }
@@ -592,7 +651,7 @@ export class BackgroundTasks {
     if (!startup || !['starting', 'timeout'].includes(startup.state) || (startup.state === 'timeout' && task.backgroundOptions?.kind !== 'service')) return
     // Entries without an owner/callback are used by embedders that only requested observation.
     if (!entry.onStartup) return
-    const current = (): boolean => !this.disposed && entry.target.available() && !this.stops.has(task.id) && task.stopRequestedAt === undefined
+    const current = (): boolean => this.isCurrent(entry) && entry.target.available() && !this.stops.has(task.id) && task.stopRequestedAt === undefined
     try {
       try {
         const logs = await shell.run(backgroundStartupLogCommand(task, entry.target.kind), 10000)

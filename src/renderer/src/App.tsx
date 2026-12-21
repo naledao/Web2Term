@@ -47,8 +47,9 @@ import ScheduledTasksPane from './components/ScheduledTasksPane'
 import type { ScheduledTasksState } from '@shared/scheduled-tasks'
 import GithubRepositoriesPane from './components/GithubRepositoriesPane'
 import type { BackgroundTasksState } from '@shared/background-tasks'
+import { countActiveBackgroundTasks } from '@shared/background-tasks'
 import PanelAddMenu from './components/PanelAddMenu'
-import PanelTabs from './components/PanelTabs'
+import PanelTabs, { formatPanelBadgeCount } from './components/PanelTabs'
 import type { PanelTabItem } from './components/PanelTabs'
 import type { TerminalActionId } from './components/TerminalActionsMenu'
 import type { ToolKind } from './tool-window-state'
@@ -477,6 +478,7 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
     readStoredBool(panelKey(STORAGE_PANEL_COLLAPSED, preset), preset === 'review')
   const [panelCollapsed, setPanelCollapsed] = useState(() => readCollapsed(layout))
   const [backgroundTasksOpen, setBackgroundTasksOpen] = useState(() => readStoredBool(sessionLayoutKey(STORAGE_BACKGROUND_TASKS_OPEN, sessionId), false))
+  const [activeBackgroundTaskCount, setActiveBackgroundTaskCount] = useState(0)
   const [scheduledTasksOpen, setScheduledTasksOpen] = useState(() => readStoredBool(sessionLayoutKey(STORAGE_SCHEDULED_TASKS_OPEN, sessionId), false))
   const [githubRepositoriesOpen, setGithubRepositoriesOpen] = useState(() => readStoredBool(sessionLayoutKey(STORAGE_GITHUB_REPOSITORIES_OPEN, sessionId), false))
   const readPanelTab = (preset: MacLayout): PanelTab => {
@@ -931,22 +933,24 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
     setExtraError('')
   }, error => setExtraError(error instanceof Error ? error.message : '读取附加终端失败。')), [])
 
-  // Observe registrations even while the background pane is closed. Remember
-  // the latest task so log/status pushes and session remounts do not steal focus.
+  // Observe registrations even while the background pane is closed. Open the tab
+  // without expanding or switching to it, and remember the latest task so log/status
+  // pushes and session remounts do not reopen a tab the user closed.
   useEffect(() => {
     let cancelled = false
     let receivedPush = false
+    setActiveBackgroundTaskCount(0)
     const key = sessionLayoutKey(STORAGE_BACKGROUND_TASK_LATEST, sessionId)
     let latestSeen = ''
     try { latestSeen = window.localStorage.getItem(key) ?? '' } catch { /* Optional layout storage. */ }
     const apply = (state: BackgroundTasksState): void => {
+      if (cancelled) return
+      setActiveBackgroundTaskCount(countActiveBackgroundTasks(state.tasks))
       const latest = state.tasks.at(-1)?.id
-      if (cancelled || !latest || latest === latestSeen) return
+      if (!latest || latest === latestSeen) return
       latestSeen = latest
       try { window.localStorage.setItem(key, latest) } catch { /* Keep the in-memory guard. */ }
       setBackgroundTasksOpen(true)
-      setPanelCollapsed(false)
-      setPanelTab('background')
     }
     const off = window.api.onBackgroundTasksChanged((state, ownerId) => {
       if (ownerId !== sessionId || cancelled) return
@@ -994,12 +998,19 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
     ]
     if (questionChatOpen) items.push({ id: 'question', title: '侧边聊天', closable: true, closeDisabled: questionChatCreating })
     if (monitorOpen) items.push({ id: 'monitor', title: '任务管理器', closable: true })
-    if (backgroundTasksOpen) items.push({ id: 'background', title: '后台任务', closable: true, closeTitle: '关闭后台任务页签（任务继续运行）' })
+    if (backgroundTasksOpen) items.push({
+      id: 'background',
+      title: '后台任务',
+      closable: true,
+      closeTitle: '关闭后台任务页签（任务继续运行）',
+      badgeCount: activeBackgroundTaskCount,
+      badgeLabel: `${activeBackgroundTaskCount} 个后台任务运行中`
+    })
     if (scheduledTasksOpen) items.push({ id: 'scheduled', title: '定时任务', closable: true, closeTitle: '关闭定时任务页签（计划继续运行）' })
     if (githubRepositoriesOpen) items.push({ id: 'github', title: 'GitHub 仓库管理', closable: true })
     for (const item of extraTerminals ?? []) items.push({ id: `extra:${item.id}`, title: item.title, closable: true })
     return items
-  }, [macLayout, questionChatOpen, questionChatCreating, monitorOpen, backgroundTasksOpen, scheduledTasksOpen, githubRepositoriesOpen, extraTerminals])
+  }, [macLayout, questionChatOpen, questionChatCreating, monitorOpen, backgroundTasksOpen, activeBackgroundTaskCount, scheduledTasksOpen, githubRepositoriesOpen, extraTerminals])
   const panelTabIds = useMemo(() => panelTabs.map(item => item.id), [panelTabs])
   const panelTabIdsRef = useRef(panelTabIds)
   panelTabIdsRef.current = panelTabIds
@@ -2201,6 +2212,10 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
     }
   })
   const showPanelChrome = !panelCollapsed || panelMotion.phase === 'collapsing'
+  const collapsedBackgroundTaskCount = !showPanelChrome ? activeBackgroundTaskCount : 0
+  const collapsedPanelLabel = (panelCollapsed ? '展开' : '折叠') + panelLabel
+  const dockedShowToolsTitle = panelTabs.find(item => item.id === panelTab)?.title ?? '工具面板'
+  const collapseButtonBadgeCount = !docked ? collapsedBackgroundTaskCount : 0
 
   // Capture the pointer on the separator so crossing the native page does not end a drag.
   const startResize = (event: ReactPointerEvent<HTMLDivElement>, kind: 'panel' | 'review' | 'pair'): void => {
@@ -2595,8 +2610,12 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
           />
         )}
         <div className="panel__collapse-head">
-          {docked && !showPanelChrome && <button type="button" className="mac-show-tools" onClick={() => setPanelCollapsed(false)}>
-            <MacIcon name="SquareTerminal" />{panelTabs.find(item => item.id === panelTab)?.title ?? '工具面板'}
+          {docked && !showPanelChrome && <button type="button" className="mac-show-tools"
+            title={collapsedBackgroundTaskCount > 0 ? `${dockedShowToolsTitle} · ${collapsedBackgroundTaskCount} 个后台任务运行中` : undefined}
+            aria-label={collapsedBackgroundTaskCount > 0 ? `${dockedShowToolsTitle}，${collapsedBackgroundTaskCount} 个后台任务运行中` : undefined}
+            onClick={() => setPanelCollapsed(false)}>
+            <MacIcon name="SquareTerminal" />{dockedShowToolsTitle}
+            {collapsedBackgroundTaskCount > 0 ? <span className="panel-badge" aria-hidden="true">{formatPanelBadgeCount(collapsedBackgroundTaskCount)}</span> : null}
           </button>}
           {!showPanelChrome ? null : (
             <PanelTabs
@@ -2618,6 +2637,7 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
               questionChatAvailable={supportsSelectionQuestion(platformId)}
               sshConnected={sshConnected}
               terminalBlock={extraBlocked}
+              backgroundTaskCount={backgroundTasksOpen ? 0 : activeBackgroundTaskCount}
               onOpenChange={open => { setPanelAddMenuOpen(open); if (open) setPanelTabListOpen(false) }}
               onAdd={item => {
                 if (item === 'monitor') openSshMonitor()
@@ -2642,8 +2662,8 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
           <button
             type="button"
             className="panel__sync panel__collapse-button"
-            title={(panelCollapsed ? '展开' : '折叠') + panelLabel}
-            aria-label={(panelCollapsed ? '展开' : '折叠') + panelLabel}
+            title={collapseButtonBadgeCount > 0 ? `${collapsedPanelLabel} · ${collapseButtonBadgeCount} 个后台任务运行中` : collapsedPanelLabel}
+            aria-label={collapseButtonBadgeCount > 0 ? `${collapsedPanelLabel}，${collapseButtonBadgeCount} 个后台任务运行中` : collapsedPanelLabel}
             onClick={() => {
               setPanelCollapsed((value) => !value)
               setPanelAddMenuOpen(false)
@@ -2651,6 +2671,7 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
             }}
           >
             {macLayout ? <MacIcon name={docked ? (panelCollapsed !== dual ? 'ChevronUp' : 'ChevronDown') : 'PanelRight'} /> : panelCollapsed ? '«' : '»'}
+            {collapseButtonBadgeCount > 0 ? <span className="panel-badge panel-badge--corner" aria-hidden="true">{formatPanelBadgeCount(collapseButtonBadgeCount)}</span> : null}
           </button>
         </div>
         {extraError && (!pairing || paired) && showPanelChrome && <p className="terminal-actions__error" role="alert">{extraError}</p>}

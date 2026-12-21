@@ -213,7 +213,8 @@ export class QuestionChat {
       this.stopPolling()
       this.status('正在上传本地对话 Markdown 并发送问题…', false)
       writeQuestionLog('CHAT-SEND-START', { platformId: this.platform.id, context: 'local-markdown', promptLength: this.prompt.length })
-      const timeout = setTimeout(() => this.uploadAbort.abort(), 150000)
+      // Keep outer abort above page-files.ts's 300s attachment upload wait plus chooser/caption/confirm headroom.
+      const timeout = setTimeout(() => this.uploadAbort.abort(), 360_000)
       let result: FileSendOutcome
       try {
         result = await this.sendChat(contents, this.contextPath, this.prompt, this.uploadAbort.signal,

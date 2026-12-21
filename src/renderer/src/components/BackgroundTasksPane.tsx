@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { JSX } from 'react'
 import { formatTaskDuration } from '@shared/background-tasks'
 import type { BackgroundTask, BackgroundTasksState, BackgroundTaskStatus } from '@shared/background-tasks'
+import ConfirmDialog from './ConfirmDialog'
 import './BackgroundTasksPane.css'
 
 const STATUS_LABELS: Record<BackgroundTaskStatus, string> = {
@@ -40,9 +41,14 @@ export default function BackgroundTasksPane({ sessionId, visible }: { sessionId:
   const [followOutput, setFollowOutput] = useState(true)
   const [stoppingIds, setStoppingIds] = useState<Set<string>>(new Set())
   const [stopErrors, setStopErrors] = useState<Record<string, string>>({})
+  const [deletingIds, setDeletingIds] = useState<Set<string>>(new Set())
+  const [deleteErrors, setDeleteErrors] = useState<Record<string, string>>({})
+  const [pendingDelete, setPendingDelete] = useState<{ task: BackgroundTask; anchor: HTMLButtonElement | null } | null>(null)
   const [now, setNow] = useState(() => Date.now())
   const stopLocks = useRef(new Set<string>())
+  const deleteLocks = useRef(new Set<string>())
   const stopScope = useRef({ active: true })
+  const sectionRef = useRef<HTMLElement>(null)
   const outputRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -52,6 +58,9 @@ export default function BackgroundTasksPane({ sessionId, visible }: { sessionId:
     setSelectedId(null)
     setStoppingIds(new Set())
     setStopErrors({})
+    setDeletingIds(new Set())
+    setDeleteErrors({})
+    setPendingDelete(null)
     return () => { scope.active = false }
   }, [sessionId])
 
@@ -81,6 +90,14 @@ export default function BackgroundTasksPane({ sessionId, visible }: { sessionId:
   const output = selectedLog === 'stderr' ? selected?.errorOutput : selected?.output
   const truncated = selectedLog === 'stderr' ? selected?.errorOutputTruncated : selected?.outputTruncated
   const selectedAttention = selected ? taskAttentionNotice(selected, now) : null
+
+  useEffect(() => {
+    if (!visible) {
+      setPendingDelete(null)
+      return
+    }
+    if (pendingDelete && !tasks.some(task => task.id === pendingDelete.task.id)) setPendingDelete(null)
+  }, [visible, tasks, pendingDelete])
 
   useEffect(() => {
     if (!visible || !running.length) return
@@ -116,7 +133,44 @@ export default function BackgroundTasksPane({ sessionId, visible }: { sessionId:
     }
   }
 
-  return <section className="background-tasks panel__view" hidden={!visible} aria-label="后台任务">
+  const deleteTask = async (task: BackgroundTask): Promise<void> => {
+    if (deleteLocks.current.has(task.id)) return
+    const scope = stopScope.current
+    deleteLocks.current.add(task.id)
+    setDeletingIds(ids => new Set(ids).add(task.id))
+    setDeleteErrors(errors => { const next = { ...errors }; delete next[task.id]; return next })
+    setStopErrors(errors => { const next = { ...errors }; delete next[task.id]; return next })
+    try {
+      const result = await window.api.deleteBackgroundTask(sessionId, task.id)
+      if (!scope.active) return
+      if (result.ok) {
+        setPendingDelete(current => current?.task.id === task.id ? null : current)
+        setSelectedId(current => current === task.id ? null : current)
+      } else {
+        setPendingDelete(null)
+        setDeleteErrors(errors => ({ ...errors, [task.id]: result.message }))
+      }
+    } catch {
+      if (scope.active) {
+        setPendingDelete(null)
+        setDeleteErrors(errors => ({ ...errors, [task.id]: '删除失败，请重试。' }))
+      }
+    } finally {
+      deleteLocks.current.delete(task.id)
+      if (scope.active) setDeletingIds(ids => { const next = new Set(ids); next.delete(task.id); return next })
+    }
+  }
+
+  const requestDeleteTask = (task: BackgroundTask, anchor: HTMLButtonElement | null): void => {
+    if (deleteLocks.current.has(task.id)) return
+    if (finished(task)) {
+      void deleteTask(task)
+      return
+    }
+    setPendingDelete({ task, anchor })
+  }
+
+  return <section ref={sectionRef} className="background-tasks panel__view" hidden={!visible} aria-label="后台任务">
     <div className="background-tasks__heading">
       {selected ? <button type="button" className="background-tasks__button" onClick={() => setSelectedId(null)}>‹ 任务列表</button> : <strong>后台任务</strong>}
       <span className="background-tasks__count">{starting.length > 0 ? `${starting.length} 个启动中 · ` : ''}{running.length - starting.length} 个运行中 · {ended.length} 个已结束</span>
@@ -126,7 +180,10 @@ export default function BackgroundTasksPane({ sessionId, visible }: { sessionId:
       <div className="background-tasks__detail">
         <div className="background-tasks__title"><strong>{selected.name}</strong><span className="background-tasks__status" data-status={selected.status} data-startup={selected.startup?.state}>{taskStatusLabel(selected)}</span></div>
         <div className="background-tasks__meta">PID {selected.pid} · {selected.targetLabel}{!finished(selected) && Number.isFinite(selected.createdAt) ? ` · 已运行 ${formatTaskDuration(now - selected.createdAt)}` : ''}{selected.exitCode !== null ? ` · 退出码 ${selected.exitCode}` : ''}</div>
-        {!finished(selected) ? <div className="background-tasks__detail-actions"><StopTaskButton task={selected} pending={stoppingIds.has(selected.id)} onStop={stopTask} /></div> : null}
+        <div className="background-tasks__detail-actions">
+          <StopTaskButton task={selected} pending={stoppingIds.has(selected.id)} onStop={stopTask} />
+          <DeleteTaskButton task={selected} pending={deletingIds.has(selected.id)} onDelete={requestDeleteTask} />
+        </div>
         <details className="background-tasks__info">
           <summary>任务信息与日志路径</summary>
           <dl>
@@ -144,6 +201,7 @@ export default function BackgroundTasksPane({ sessionId, visible }: { sessionId:
         </details>
       </div>
       {stopErrors[selected.id] ? <p className="background-tasks__stop-error" role="alert">{stopErrors[selected.id]}</p> : null}
+      {deleteErrors[selected.id] ? <p className="background-tasks__stop-error" role="alert">{deleteErrors[selected.id]}</p> : null}
       {selectedAttention ? <p className="background-tasks__attention" role="status">{selectedAttention}</p> : null}
       {selected.message ? <p className="background-tasks__notice" role="status">{selected.message}</p> : null}
       {selected.creationDeliveryMessage ? <p className="background-tasks__notice" role="status">{selected.creationDeliveryMessage}</p> : null}
@@ -164,17 +222,36 @@ export default function BackgroundTasksPane({ sessionId, visible }: { sessionId:
       </div>
     </> : <div className="background-tasks__list">
       {state === null && !loadError ? <p className="background-tasks__empty">正在读取后台任务…</p> : null}
-      {running.map(task => <TaskRow key={task.id} task={task} now={now} onOpen={openTask} onStop={stopTask} pending={stoppingIds.has(task.id)} error={stopErrors[task.id]} />)}
+      {running.map(task => <TaskRow key={task.id} task={task} now={now} onOpen={openTask} onStop={stopTask} onDelete={requestDeleteTask} pending={stoppingIds.has(task.id)} deleting={deletingIds.has(task.id)} error={stopErrors[task.id] || deleteErrors[task.id]} />)}
       {ended.length > 0 ? <>
         <button type="button" className="background-tasks__history" aria-expanded={showFinished} onClick={() => setShowFinished(value => !value)}>{showFinished ? '收起' : '查看'}已结束任务（{ended.length}）</button>
-        {showFinished ? ended.map(task => <TaskRow key={task.id} task={task} now={now} onOpen={openTask} onStop={stopTask} pending={false} />) : null}
+        {showFinished ? ended.map(task => <TaskRow key={task.id} task={task} now={now} onOpen={openTask} onStop={stopTask} onDelete={requestDeleteTask} pending={false} deleting={deletingIds.has(task.id)} error={deleteErrors[task.id]} />) : null}
       </> : null}
     </div>}
+    <ConfirmDialog
+      open={pendingDelete !== null}
+      title="删除后台任务记录？"
+      description="仅从列表中删除并停止监控与自动回传，不会向设备发送任何命令；原进程和日志文件会保留。"
+      confirmLabel="删除记录"
+      cancelLabel="取消"
+      danger
+      busy={pendingDelete !== null && deletingIds.has(pendingDelete.task.id)}
+      anchor={pendingDelete?.anchor ?? null}
+      containerRef={sectionRef}
+      items={pendingDelete ? [
+        { icon: null, label: '任务', value: pendingDelete.task.name },
+        { icon: null, label: 'PID', value: String(pendingDelete.task.pid) },
+        { icon: null, label: '目标', value: pendingDelete.task.targetLabel }
+      ] : []}
+      onConfirm={() => { if (pendingDelete) void deleteTask(pendingDelete.task) }}
+      onCancel={() => { if (!pendingDelete || !deletingIds.has(pendingDelete.task.id)) setPendingDelete(null) }}
+    />
   </section>
 }
 
-function TaskRow({ task, now, onOpen, onStop, pending, error }: {
-  task: BackgroundTask; now: number; onOpen: (task: BackgroundTask) => void; onStop: (task: BackgroundTask) => void; pending: boolean; error?: string
+function TaskRow({ task, now, onOpen, onStop, onDelete, pending, deleting, error }: {
+  task: BackgroundTask; now: number; onOpen: (task: BackgroundTask) => void; onStop: (task: BackgroundTask) => void
+  onDelete: (task: BackgroundTask, anchor: HTMLButtonElement | null) => void; pending: boolean; deleting: boolean; error?: string
 }): JSX.Element {
   const attention = taskAttentionNotice(task, now)
   return <article className="background-tasks__task">
@@ -191,7 +268,10 @@ function TaskRow({ task, now, onOpen, onStop, pending, error }: {
     </button>
     <div className="background-tasks__task-actions">
       <span className="background-tasks__status" data-status={task.status} data-startup={task.startup?.state}>{taskStatusLabel(task)}</span>
-      <StopTaskButton task={task} pending={pending} onStop={onStop} />
+      <div className="background-tasks__action-buttons">
+        <StopTaskButton task={task} pending={pending} onStop={onStop} />
+        <DeleteTaskButton task={task} pending={deleting} onDelete={onDelete} />
+      </div>
     </div>
     {error ? <p className="background-tasks__stop-error" role="alert">{error}</p> : null}
   </article>
@@ -204,4 +284,13 @@ function StopTaskButton({ task, pending, onStop }: {
   const stopping = pending || task.stopInProgress || task.stopRequestedAt !== undefined
   return <button type="button" className="background-tasks__button background-tasks__stop" disabled={stopping}
     aria-label={`停止${task.name}，PID ${task.pid}`} onClick={() => onStop(task)}>{stopping ? '停止中…' : '停止'}</button>
+}
+
+function DeleteTaskButton({ task, pending, onDelete }: {
+  task: BackgroundTask; pending: boolean; onDelete: (task: BackgroundTask, anchor: HTMLButtonElement | null) => void
+}): JSX.Element {
+  return <button type="button" className="background-tasks__button background-tasks__delete" disabled={pending}
+    title="仅从列表移除，不终止进程、不发送任何命令"
+    aria-label={`从列表中删除${task.name}，PID ${task.pid}（不向设备发送命令）`}
+    onClick={event => onDelete(task, event.currentTarget)}>{pending ? '删除中…' : '删除'}</button>
 }

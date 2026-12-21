@@ -3,31 +3,38 @@ import type { JSX, RefObject } from 'react'
 import { Popover } from '@base-ui/react/popover'
 import GitHubIcon from './GitHubIcon'
 import MacIcon from './MacIcon'
+import { formatPanelBadgeCount } from './PanelTabs'
 import './TerminalActionsMenu.css'
 import './PanelAddMenu.css'
 
 export type PanelAddItem = 'terminal' | 'monitor' | 'background' | 'scheduled' | 'question' | 'github'
 
 /** The + beside the right panel's tabs: opens a menu of tabs that can be added. */
-export default function PanelAddMenu({ containerRef, visible, open, questionChatAvailable, sshConnected, terminalBlock, onOpenChange, onAdd }: {
+export default function PanelAddMenu({ containerRef, visible, open, questionChatAvailable, sshConnected, terminalBlock, backgroundTaskCount = 0, onOpenChange, onAdd }: {
   containerRef: RefObject<HTMLElement | null>
   visible: boolean
   open: boolean
   questionChatAvailable: boolean
   sshConnected: boolean
   terminalBlock?: string
+  backgroundTaskCount?: number
   onOpenChange: (open: boolean) => void
   onAdd: (item: PanelAddItem) => void
 }): JSX.Element {
   const shown = open && visible
+  const badgeCount = backgroundTaskCount > 0 ? backgroundTaskCount : 0
+  const badgeText = badgeCount > 0 ? formatPanelBadgeCount(badgeCount) : ''
 
   useEffect(() => {
     if (open && !visible) onOpenChange(false)
   }, [open, visible, onOpenChange])
 
   return <Popover.Root open={shown} onOpenChange={onOpenChange}>
-    <Popover.Trigger className="panel-add__trigger" title="新增页签" aria-label="新增页签">
+    <Popover.Trigger className="panel-add__trigger"
+      title={badgeCount > 0 ? `新增页签 · ${badgeCount} 个后台任务运行中` : '新增页签'}
+      aria-label={badgeCount > 0 ? `新增页签，${badgeCount} 个后台任务运行中` : '新增页签'}>
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+      {badgeCount > 0 ? <span className="panel-badge panel-badge--corner" aria-hidden="true">{badgeText}</span> : null}
     </Popover.Trigger>
     <Popover.Portal container={containerRef} className="terminal-actions__portal">
       <Popover.Positioner positionMethod="fixed" side="bottom" align="start" sideOffset={8} collisionPadding={8}
@@ -51,7 +58,10 @@ export default function PanelAddMenu({ containerRef, visible, open, questionChat
             <span className="terminal-actions__icon"><MacIcon name="Monitor" /></span>
             <span className="terminal-actions__label">任务管理器</span>
           </button> : null}
-          <button type="button" className="terminal-actions__item" onClick={() => {
+          <button type="button" className="terminal-actions__item"
+            title={badgeCount > 0 ? `${badgeCount} 个后台任务运行中` : undefined}
+            aria-label={badgeCount > 0 ? `后台任务，${badgeCount} 个后台任务运行中` : undefined}
+            onClick={() => {
             onOpenChange(false)
             onAdd('background')
           }}>
@@ -59,6 +69,7 @@ export default function PanelAddMenu({ containerRef, visible, open, questionChat
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3" /><path d="M7 9h4M7 13h3M15 10v6m-2-2 2 2 2-2" /></svg>
             </span>
             <span className="terminal-actions__label">后台任务</span>
+            {badgeCount > 0 ? <span className="panel-badge" aria-hidden="true">{badgeText}</span> : null}
           </button>
           <button type="button" className="terminal-actions__item" onClick={() => {
             onOpenChange(false)
