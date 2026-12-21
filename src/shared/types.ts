@@ -317,6 +317,34 @@ export const IpcChannels = {
   managerSessionDeletePermanently: 'manager:session-delete-permanently',
   managerSessionsChanged: 'manager:sessions-changed',
   managerSessionMove: 'manager:session-move',
+  groupsList: 'groups:list',
+  groupsChanged: 'groups:changed',
+  groupSnapshotGet: 'group:snapshot-get',
+  groupSnapshotChanged: 'group:snapshot-changed',
+  groupCreate: 'group:create',
+  groupExpandSession: 'group:expand-session',
+  groupOpen: 'group:open',
+  groupSelectView: 'group:select-view',
+  groupUpdate: 'group:update',
+  groupArchive: 'group:archive',
+  groupsArchivedList: 'groups:archived-list',
+  groupsArchivedChanged: 'groups:archived-changed',
+  groupUnarchive: 'group:unarchive',
+  groupDeletePermanently: 'group:delete-permanently',
+  groupAddAgent: 'group:add-agent',
+  groupAddExistingSession: 'group:add-existing-session',
+  groupAddPlatformAccount: 'group:add-platform-account',
+  groupUpdateAgent: 'group:update-agent',
+  groupRemoveAgent: 'group:remove-agent',
+  groupUnloadAgentPages: 'group:unload-agent-pages',
+  groupSendMessage: 'group:send-message',
+  groupComposerTyping: 'group:composer-typing',
+  groupForceAgentSpeak: 'group:force-agent-speak',
+  groupRetryMessage: 'group:retry-message',
+  groupCancelDelivery: 'group:cancel-delivery',
+  groupStopAll: 'group:stop-all',
+  groupRunExecution: 'group:run-execution',
+  groupSkipExecution: 'group:skip-execution',
   workspaceProjectsList: 'workspace:projects-list',
   workspaceProjectSave: 'workspace:project-save',
   workspaceProjectReveal: 'workspace:project-reveal',
@@ -406,8 +434,10 @@ export type DiagnosticLogsExportResult =
 
 /** State of the single-window workspace shell. */
 export interface WorkspaceState {
-  view: 'manager' | 'session'
+  view: 'manager' | 'session' | 'group'
   sessionId: string | null
+  groupId?: string | null
+  groupAgentSessionId?: string | null
   windowVisible: boolean
   openSshDialog: boolean
   /** Transient request telling the target session to expand its background tasks tab. */
@@ -3151,6 +3181,35 @@ export interface AppApi {
   onPortableZipDownloadChanged(listener: (state: PortableZipDownloadState) => void): () => void
   /** Ask where to save, then zip the last few days of diagnostic logs there. */
   exportDiagnosticLogs(): Promise<DiagnosticLogsExportResult>
+
+  listGroups(): Promise<import('./group-chat').GroupSummary[]>
+  onGroupsChanged(listener: (items: import('./group-chat').GroupSummary[]) => void): () => void
+  getGroupSnapshot(groupId: string): Promise<import('./group-chat').GroupSnapshot | null>
+  onGroupSnapshotChanged(listener: (snapshot: import('./group-chat').GroupSnapshot) => void): () => void
+  createGroup(draft: import('./group-chat').CreateGroupDraft): Promise<import('./group-chat').AgentGroup>
+  expandSessionToGroup(sessionId: string, title?: string): Promise<import('./group-chat').AgentGroup>
+  openGroup(groupId: string, agentSessionId?: string | null): Promise<boolean>
+  selectGroupView(groupId: string, agentSessionId: string | null): Promise<boolean>
+  updateGroup(groupId: string, patch: import('./group-chat').UpdateGroupDraft): Promise<import('./group-chat').AgentGroup>
+  archiveGroup(groupId: string): Promise<boolean>
+  listArchivedGroups(): Promise<import('./group-chat').ArchivedGroupSummary[]>
+  onArchivedGroupsChanged(listener: (items: import('./group-chat').ArchivedGroupSummary[]) => void): () => void
+  unarchiveGroup(groupId: string): Promise<boolean>
+  deleteArchivedGroup(groupId: string): Promise<boolean>
+  addGroupAgent(groupId: string, draft: import('./group-chat').AddGroupAgentDraft): Promise<import('./group-chat').GroupAgent>
+  addExistingSessionToGroup(groupId: string, sessionId: string, options?: { name?: string; color?: string; rolePrompt?: string }): Promise<import('./group-chat').GroupAgent>
+  addGroupPlatformAccount(platformId: AccountPlatformId, label: string): Promise<PlatformAccount>
+  updateGroupAgent(agentId: string, patch: import('./group-chat').UpdateGroupAgentDraft): Promise<import('./group-chat').GroupAgent>
+  removeGroupAgent(agentId: string): Promise<boolean>
+  unloadGroupAgentPages(agentId: string): Promise<void>
+  sendGroupMessage(groupId: string, draft: import('./group-chat').SendGroupMessageDraft): Promise<import('./group-chat').GroupMessage>
+  notifyGroupComposerTyping(groupId: string): void
+  forceGroupAgentSpeak(groupId: string, agentId: string, hint?: string): Promise<void>
+  retryGroupMessage(groupId: string, messageId: string): Promise<void>
+  cancelGroupDelivery(groupId: string, deliveryId: string): Promise<boolean>
+  stopAllInGroup(groupId: string): Promise<void>
+  runGroupExecution(groupId: string, sessionId: string, messageId: string): Promise<void>
+  skipGroupExecution(groupId: string, sessionId: string, messageId: string): Promise<void>
 }
 
 /** One cancellable PDF read bound to its original SSH host. */

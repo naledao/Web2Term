@@ -124,7 +124,10 @@ import type {
   DiagnosticLogsExportResult
 } from '../shared/types'
 import { embedAuthState, importCookieSet, importSessionToken, previewSessionImport } from './session-import'
-import { applyChatPartitionProxy, clearPlatformAccountPartition, listPlatformAccounts, newPlatformAccount, platformForAccount, removePlatformAccount, setPlatformAccountQuota } from './platform-accounts'
+import { applyChatPartitionProxy, clearPlatformAccountPartition, listPlatformAccounts, newPlatformAccount, platformForAccount, removePlatformAccount, savePlatformAccount, setPlatformAccountQuota } from './platform-accounts'
+import { AccountSendCoordinator, ResourceLeaseCoordinator } from './group-coordinators'
+import { GroupManager, type GroupRuntimeAdapter } from './group-manager'
+import type { AddGroupAgentDraft, CreateGroupDraft, SendGroupMessageDraft, UpdateGroupAgentDraft, UpdateGroupDraft } from '../shared/group-chat'
 import { ACCOUNT_PLATFORMS, DEFAULT_PLATFORM_ACCOUNT_ID, isPlatformAccountId, supportsPlatformAccounts } from '../shared/platform-accounts'
 import type { AccountPlatformId } from '../shared/platform-accounts'
 import { ConversationStore } from './db'
@@ -204,6 +207,7 @@ const SETTING_USER_AVATAR_POSITION_Y = 'userAvatarPositionY'
 const SETTING_USER_AVATAR_SCALE = 'userAvatarScale'
 const SETTING_LOCAL_MACHINE_ID = 'localMachineId'
 const SETTING_WORKSPACE_SESSION_ID = 'workspaceSessionId'
+const SETTING_WORKSPACE_GROUP_ID = 'workspaceGroupId'
 const SETTING_WORKSPACE_OPEN_SSH_DIALOG = 'workspaceOpenSshDialog'
 const SETTING_PENDING_UPDATE_ATTEMPT = 'pendingUpdateAttempt'
 
@@ -243,6 +247,10 @@ let desktopPresence: DesktopPresence | null = null
 let qqMail: QqMailService | null = null
 let web2termConnection: Web2termConnection | null = null
 let windowsAgent: WindowsAgent | null = null
+let groupManager: GroupManager | null = null
+let currentGroupId: string | null = null
+const accountSendCoordinator = new AccountSendCoordinator()
+const resourceLeaseCoordinator = new ResourceLeaseCoordinator()
 let localMachineId = ''
 let settings: AppSettings = { ...DEFAULT_COMPUTER_USE_PREFERENCES, appearance: DEFAULT_APPEARANCE, theme: 'light', backendUrl: DEFAULT_BACKEND_URL, forceDefaultBackendUrl: true, softwareProxy: DEFAULT_SOFTWARE_PROXY, embedProxy: {}, sshProxy: '', updateProxy: '', userAvatarDataUrl: '', userAvatarSourceDataUrl: '', userAvatarPositionX: 50, userAvatarPositionY: 50, userAvatarScale: 1, defaultPlatformId: DEFAULT_PLATFORM_ID, defaultChatView: DEFAULT_CHAT_VIEW, loadAllSessionPagesOnStartup: false }
 const runtimes = new Map<string, SessionRuntime>()
@@ -1018,6 +1026,7 @@ function syncSystemTheme(): void {
 
 function managedSessions(): ManagedSessionSummary[] {
   return [...runtimes.values()]
+    .filter((runtime) => !runtime.getGroupId())
     .map((runtime) => ({ ...runtime.summary(), unseenCompletedCount: unseenCompletedTasks.get(runtime.id) ?? 0 }))
     .sort((a, b) => a.createdAt - b.createdAt)
 }
@@ -1027,11 +1036,56 @@ function broadcastManagedSessions(): void {
   managerWindow.webContents.send(IpcChannels.managerSessionsChanged, managedSessions())
 }
 
+function broadcastGroups(): void {
+  if (!managerWindow || managerWindow.isDestroyed() || !groupManager) return
+  managerWindow.webContents.send(IpcChannels.groupsChanged, groupManager.listSummaries())
+}
+
+function broadcastArchivedGroups(): void {
+  if (!managerWindow || managerWindow.isDestroyed() || !groupManager) return
+  managerWindow.webContents.send(IpcChannels.groupsArchivedChanged, groupManager.listArchivedSummaries())
+}
+
+function broadcastGroupSnapshot(groupId: string): void {
+  if (!managerWindow || managerWindow.isDestroyed() || !groupManager) return
+  const snapshot = groupManager.getSnapshot(groupId)
+  if (snapshot) managerWindow.webContents.send(IpcChannels.groupSnapshotChanged, snapshot)
+}
+
+function asGroupAdapter(runtime: SessionRuntime): GroupRuntimeAdapter {
+  return {
+    id: runtime.id,
+    getGroupId: () => runtime.getGroupId(),
+    setGroupId: (groupId) => runtime.setGroupId(groupId),
+    getTitle: () => runtime.getTitle(),
+    getPlatformId: () => runtime.getPlatformId(),
+    getAccountId: (platformId) => runtime.getAccountId(platformId),
+    getConversationId: () => runtime.getConversationId(),
+    getKind: () => runtime.getKind(),
+    getTarget: () => runtime.getTarget(),
+    getCwd: () => runtime.getCwd(),
+    getLocalCwd: () => runtime.getLocalCwd(),
+    getSshHostId: () => runtime.getSshHostId(),
+    getProjectId: () => runtime.getProjectId(),
+    isLoaded: () => runtime.isLoaded(),
+    isBusy: () => runtime.isBusy(),
+    isTaskRunning: () => runtime.isTaskRunning(),
+    isDisposed: () => runtime.isDisposed(),
+    listPendingExecutions: () => runtime.listPendingExecutions(),
+    ensureLoadedForGroup: (bounds) => runtime.ensureLoadedForGroup(bounds),
+    sendGroupTurn: (request) => runtime.sendGroupTurn(request),
+    runExecutionFromGroup: (messageId) => runtime.runExecutionFromGroup(messageId),
+    skipExecutionFromGroup: (messageId) => runtime.skipExecutionFromGroup(messageId),
+    stopGroupGeneration: () => runtime.stopGroupGeneration(),
+    unloadChatPages: () => runtime.unloadChatPages()
+  }
+}
+
 function archivedManagedSessions(): ArchivedManagedSessionSummary[] {
   if (!store) return []
   const projects = new Map(store.listWorkspaceProjects().map(project => [project.id, project.name]))
   const sshHosts = new Map(store.listSshHosts().map(host => [host.id, host.name || host.host]))
-  return store.listArchivedManagedSessions().map(record => {
+  return store.listArchivedManagedSessions().filter(record => !record.groupId).map(record => {
     const binding = parseWeb2termBinding(store!.getSetting(`web2termSession:${record.id}`))
     const kind: ArchivedManagedSessionSummary['kind'] = binding ? 'web2term' : record.sshAttached ? 'ssh' : 'local'
     const target = binding
@@ -1091,8 +1145,10 @@ function broadcastSshTransfers(): void {
 
 function workspaceState(): WorkspaceState {
   return {
-    view: currentSessionId ? 'session' : 'manager',
+    view: currentGroupId ? 'group' : currentSessionId ? 'session' : 'manager',
     sessionId: currentSessionId,
+    groupId: currentGroupId,
+    groupAgentSessionId: currentGroupId ? currentSessionId : null,
     windowVisible: !!managerWindow && !managerWindow.isDestroyed() && managerWindow.isVisible() && !managerWindow.isMinimized(),
     openSshDialog: workspaceOpenSshDialog,
     backgroundTasksFocus: workspaceBackgroundTasksFocus
@@ -1107,6 +1163,7 @@ function broadcastWorkspaceState(): void {
 function persistWorkspaceState(): void {
   if (!store) return
   store.setSetting(SETTING_WORKSPACE_SESSION_ID, currentSessionId ?? '')
+  store.setSetting(SETTING_WORKSPACE_GROUP_ID, currentGroupId ?? '')
   store.setSetting(SETTING_WORKSPACE_OPEN_SSH_DIALOG, workspaceOpenSshDialog ? '1' : '0')
 }
 
@@ -1201,6 +1258,7 @@ function showEmptyWorkspace(): boolean {
   if (currentSessionId) runtimes.get(currentSessionId)?.setActive(false)
   for (const view of nacosViews.values()) view.setVisible(false)
   currentSessionId = null
+  currentGroupId = null
   workspaceOpenSshDialog = false
   workspaceBackgroundTasksFocus = null
   persistWorkspaceState()
@@ -1217,20 +1275,65 @@ function showEmptyWorkspace(): boolean {
 }
 
 function showWorkspaceManager(): boolean {
-  const firstId = runtimes.keys().next().value as string | undefined
-  return firstId ? selectSession(firstId) : showEmptyWorkspace()
+  const firstStandalone = [...runtimes.values()].find(runtime => !runtime.getGroupId())?.id
+  if (firstStandalone) return selectSession(firstStandalone)
+  const firstGroup = store?.groups.listGroups()[0]?.id
+  if (firstGroup) return selectGroup(firstGroup)
+  return showEmptyWorkspace()
 }
 
-function restoreWorkspaceSelection(savedId: string, openSshDialog: boolean): void {
-  if (savedId && runtimes.has(savedId)) selectSession(savedId, openSshDialog)
-  else showWorkspaceManager()
+function restoreWorkspaceSelection(savedId: string, openSshDialog: boolean, savedGroupId = ''): void {
+  if (savedGroupId && store?.groups.getGroup(savedGroupId)?.archivedAt === null) {
+    const memberValid = savedId && runtimes.get(savedId)?.getGroupId() === savedGroupId
+    selectGroup(savedGroupId, memberValid ? savedId : null)
+  } else if (savedId && runtimes.has(savedId)) {
+    const ownerGroupId = runtimes.get(savedId)?.getGroupId()
+    if (ownerGroupId) selectGroup(ownerGroupId, savedId)
+    else selectSession(savedId, openSshDialog)
+  } else {
+    showWorkspaceManager()
+  }
+}
+
+function selectGroup(groupId: string, agentSessionId: string | null = null): boolean {
+  const group = store?.groups.getGroup(groupId)
+  if (!group || group.archivedAt !== null) return false
+  const validAgentSessionId = agentSessionId && runtimes.get(agentSessionId)?.getGroupId() === groupId ? agentSessionId : null
+  if (currentSessionId && currentSessionId !== validAgentSessionId) runtimes.get(currentSessionId)?.setActive(false)
+  for (const [owner, view] of nacosViews) if (owner !== validAgentSessionId) view.setVisible(false)
+  currentGroupId = groupId
+  currentSessionId = validAgentSessionId
+  workspaceOpenSshDialog = false
+  workspaceBackgroundTasksFocus = null
+  if (validAgentSessionId) {
+    runtimes.get(validAgentSessionId)?.setActive(true)
+    if (managerWindow?.isFocused()) markSessionViewed(validAgentSessionId)
+  } else {
+    closeSplashWindow()
+  }
+  persistWorkspaceState()
+  broadcastWorkspaceState()
+  broadcastGroupSnapshot(groupId)
+  if (managerWindow && !managerWindow.isDestroyed()) {
+    if (splashWindow) {
+      showManagerWhenReady()
+    } else {
+      if (managerWindow.isMinimized()) managerWindow.restore()
+      managerWindow.show()
+      managerWindow.focus()
+    }
+  }
+  return true
 }
 
 function selectSession(id: string, openSshDialog = false): boolean {
   const runtime = runtimes.get(id)
   if (!runtime) return false
+  const ownerGroupId = runtime.getGroupId()
+  if (ownerGroupId) return selectGroup(ownerGroupId, id)
   if (currentSessionId && currentSessionId !== id) runtimes.get(currentSessionId)?.setActive(false)
   for (const [owner, view] of nacosViews) if (owner !== id) view.setVisible(false)
+  currentGroupId = null
   currentSessionId = id
   workspaceOpenSshDialog = openSshDialog
   if (workspaceBackgroundTasksFocus?.sessionId !== id) workspaceBackgroundTasksFocus = null
@@ -1327,7 +1430,7 @@ function createSession(
   restored?: ReturnType<ConversationStore['listManagedSessions']>[number],
   platform: ChatPlatform = CHATGPT_PLATFORM,
   web2termBinding?: Web2termSessionBinding,
-  creation?: { projectId: string | null; localCwd: string }
+  creation?: { projectId: string | null; localCwd: string; groupId?: string | null; initialAccountId?: string }
 ): SessionRuntime | null {
   if (!store) return null
   const binding = web2termBinding ?? (restored ? parseWeb2termBinding(store.getSetting(`web2termSession:${restored.id}`)) : null)
@@ -1337,6 +1440,26 @@ function createSession(
   let runtime: SessionRuntime | null = null
   runtime = new SessionRuntime({
     appDialogs,
+    groupId: restored?.groupId ?? creation?.groupId ?? null,
+    initialAccountId: creation?.initialAccountId,
+    accountSendCoordinator,
+    acquireSharedCommand: async (_record, resourceKey, signal, onWaiting) => {
+      if (!runtime?.getGroupId()) return () => {}
+      const label = runtime.getTitle() || runtime.id.slice(0, 8)
+      const permit = await resourceLeaseCoordinator.acquire(resourceKey, runtime.id, label, signal, reason => {
+        groupManager?.setCommandWaitingReason(runtime!.id, reason)
+        onWaiting(reason)
+      })
+      groupManager?.setCommandWaitingReason(runtime.id, '')
+      return () => permit.release()
+    },
+    excludedGroupAccountIds: platformId => runtime ? (groupManager?.excludedAccountIdsForSession(runtime.id, platformId) ?? new Set()) : new Set(),
+    onGroupAssistantSettled: (messageId, text) => { if (runtime?.getGroupId()) groupManager?.onAgentReplySettled(runtime.id, messageId, text) },
+    onGroupTurnStopped: () => { if (runtime?.getGroupId()) groupManager?.onAgentTurnStopped(runtime.id) },
+    onGroupDirectUserMessage: text => { if (runtime?.getGroupId()) groupManager?.onAgentDirectUserMessage(runtime.id, text) },
+    onGroupExecutionChanged: records => { if (runtime?.getGroupId()) groupManager?.onAgentExecutionChanged(runtime.id, records) },
+    onGroupBackgroundResult: summary => { if (runtime?.getGroupId()) groupManager?.onAgentBackgroundResult(runtime.id, summary) },
+    onGroupAccountChanged: (platformId, accountId) => { if (runtime?.getGroupId()) groupManager?.syncAgentIdentityFromSession(runtime.id, platformId, accountId) },
     onCompactionTarget: createCompactionTarget,
     onCompactionTargetOpen: id => { selectSession(id) },
     onPlatformAccountsChanged: platformId => { broadcastPlatformAccounts(platformId) },
@@ -1388,6 +1511,10 @@ function createSession(
     onSummaryChanged: () => {
       if (runtime) persistManagedSession(runtime)
       broadcastManagedSessions()
+      if (runtime?.getGroupId()) {
+        broadcastGroups()
+        broadcastGroupSnapshot(runtime.getGroupId()!)
+      }
     },
     onTransfersChanged: broadcastSshTransfers,
     terminalNoteAccount,
@@ -1920,8 +2047,10 @@ function registerIpcHandlers(): void {
     }
     const removed = store.removeWorkspaceProject(id)
     for (const runtime of runtimes.values()) if (runtime.summary().projectId === id) runtime.setProjectId(null)
+    groupManager?.clearProject(id)
     broadcastWorkspaceProjects()
     broadcastArchivedSessions()
+    broadcastArchivedGroups()
     return removed
   })
   ipcMain.handle(IpcChannels.managerSessionMove, (event, id: string, projectId: string | null): boolean => {
@@ -1960,6 +2089,129 @@ function registerIpcHandlers(): void {
     if (!fromManager(event)) return false
     return deleteArchivedSession(String(id))
   })
+  ipcMain.handle(IpcChannels.groupsList, event => fromManager(event) ? groupManager?.listSummaries() ?? [] : [])
+  ipcMain.handle(IpcChannels.groupSnapshotGet, (event, groupId: string) =>
+    fromManager(event) && typeof groupId === 'string' ? groupManager?.getSnapshot(groupId) ?? null : null)
+  ipcMain.handle(IpcChannels.groupCreate, (event, draft: CreateGroupDraft) => {
+    if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
+    return groupManager.createGroup(draft)
+  })
+  ipcMain.handle(IpcChannels.groupExpandSession, (event, sessionId: string, title?: string) => {
+    if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
+    const group = groupManager.expandSessionToGroup(String(sessionId), typeof title === 'string' ? title : undefined)
+    selectGroup(group.id, null)
+    return group
+  })
+  ipcMain.handle(IpcChannels.groupOpen, (event, groupId: string, agentSessionId?: string | null) =>
+    fromManager(event) && typeof groupId === 'string'
+      ? selectGroup(groupId, typeof agentSessionId === 'string' ? agentSessionId : null)
+      : false)
+  ipcMain.handle(IpcChannels.groupSelectView, (event, groupId: string, agentSessionId: string | null) =>
+    fromManager(event) && typeof groupId === 'string'
+      ? selectGroup(groupId, typeof agentSessionId === 'string' ? agentSessionId : null)
+      : false)
+  ipcMain.handle(IpcChannels.groupUpdate, (event, groupId: string, patch: UpdateGroupDraft) => {
+    if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
+    return groupManager.updateGroup(String(groupId), patch)
+  })
+  ipcMain.handle(IpcChannels.groupArchive, (event, groupId: string) => {
+    if (!fromManager(event) || !groupManager) return false
+    const id = String(groupId)
+    const wasCurrent = currentGroupId === id
+    if (wasCurrent) {
+      currentGroupId = null
+      currentSessionId = null
+    }
+    const archived = groupManager.archiveGroup(id)
+    if (archived && wasCurrent) {
+      showWorkspaceManager()
+    } else if (!archived && wasCurrent) {
+      currentGroupId = id
+    }
+    broadcastArchivedGroups()
+    return archived
+  })
+  ipcMain.handle(IpcChannels.groupsArchivedList, event =>
+    fromManager(event) ? groupManager?.listArchivedSummaries() ?? [] : [])
+  ipcMain.handle(IpcChannels.groupUnarchive, (event, groupId: string) => {
+    if (!fromManager(event) || !groupManager) return false
+    const ok = groupManager.unarchiveGroup(String(groupId))
+    broadcastArchivedGroups()
+    return ok
+  })
+  ipcMain.handle(IpcChannels.groupDeletePermanently, (event, groupId: string) => {
+    if (!fromManager(event) || !groupManager) return false
+    const ok = groupManager.deleteArchivedGroup(String(groupId))
+    broadcastArchivedGroups()
+    return ok
+  })
+  ipcMain.handle(IpcChannels.groupAddAgent, (event, groupId: string, draft: AddGroupAgentDraft) => {
+    if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
+    return groupManager.addAgent(String(groupId), draft)
+  })
+  ipcMain.handle(IpcChannels.groupAddExistingSession, (event, groupId: string, sessionId: string, options?: { name?: string; color?: string; rolePrompt?: string }) => {
+    if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
+    return groupManager.addExistingSessionToGroup(String(groupId), String(sessionId), options)
+  })
+  ipcMain.handle(IpcChannels.groupAddPlatformAccount, (event, platformId: unknown, label: unknown) => serializeAccountOperation(async () => {
+    if (!fromManager(event) || event.senderFrame !== event.sender.mainFrame || !store || typeof platformId !== 'string' || !supportsPlatformAccounts(platformId)) {
+      throw new Error('当前平台不支持添加多账号。')
+    }
+    const account = newPlatformAccount(label)
+    const platform = platformForAccount(platformId, account.id)
+    await applyChatPartitionProxy(platform.partition, settings.embedProxy[platformId] ?? '')
+    blockPlatformWebNotifications(platform)
+    savePlatformAccount(store, platformId, account)
+    broadcastPlatformAccounts(platformId)
+    return account
+  }))
+  ipcMain.handle(IpcChannels.groupUpdateAgent, (event, agentId: string, patch: UpdateGroupAgentDraft) => {
+    if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
+    return groupManager.updateAgent(String(agentId), patch)
+  })
+  ipcMain.handle(IpcChannels.groupRemoveAgent, (event, agentId: string) => {
+    if (!fromManager(event) || !groupManager) return false
+    const currentAgent = store?.groups.getAgent(String(agentId))
+    const ok = groupManager.removeAgent(String(agentId))
+    if (ok && currentAgent && currentSessionId === currentAgent.sessionId && currentGroupId === currentAgent.groupId) {
+      selectGroup(currentAgent.groupId, null)
+    }
+    return ok
+  })
+  ipcMain.handle(IpcChannels.groupUnloadAgentPages, async (event, agentId: string) => {
+    if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
+    await groupManager.unloadAgentPages(String(agentId))
+  })
+  ipcMain.handle(IpcChannels.groupSendMessage, (event, groupId: string, draft: SendGroupMessageDraft) => {
+    if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
+    return groupManager.sendUserMessage(String(groupId), draft)
+  })
+  ipcMain.on(IpcChannels.groupComposerTyping, (event, groupId: string) => {
+    if (!fromManager(event) || typeof groupId !== 'string') return
+    groupManager?.notifyComposerTyping(groupId)
+  })
+  ipcMain.handle(IpcChannels.groupForceAgentSpeak, (event, groupId: string, agentId: string, hint?: string) => {
+    if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
+    groupManager.forceAgentSpeak(String(groupId), String(agentId), typeof hint === 'string' ? hint : undefined)
+  })
+  ipcMain.handle(IpcChannels.groupRetryMessage, (event, groupId: string, messageId: string) => {
+    if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
+    groupManager.retryMessageDelivery(String(groupId), String(messageId))
+  })
+  ipcMain.handle(IpcChannels.groupCancelDelivery, (event, groupId: string, deliveryId: string) =>
+    fromManager(event) && groupManager ? groupManager.cancelDelivery(String(groupId), String(deliveryId)) : false)
+  ipcMain.handle(IpcChannels.groupStopAll, (event, groupId: string) => {
+    if (!fromManager(event) || !groupManager) return
+    groupManager.stopAllInGroup(String(groupId))
+  })
+  ipcMain.handle(IpcChannels.groupRunExecution, async (event, groupId: string, sessionId: string, messageId: string) => {
+    if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
+    await groupManager.runExecution(String(groupId), String(sessionId), String(messageId))
+  })
+  ipcMain.handle(IpcChannels.groupSkipExecution, async (event, groupId: string, sessionId: string, messageId: string) => {
+    if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
+    await groupManager.skipExecution(String(groupId), String(sessionId), String(messageId))
+  })
   ipcMain.handle(
     IpcChannels.sessionShowModelMenu,
     (event, currentId: string, anchor?: { x: number; y: number }): Promise<string | null> =>
@@ -1995,6 +2247,7 @@ function registerIpcHandlers(): void {
      */
     const platform = platformById(String(platformId ?? ''))
     if (!platform) return false
+    if (runtime.getGroupId()) groupManager?.assertCanSwitchSessionPlatform(runtime.id, platform.id)
     const switched = runtime.switchPlatform(platform.id)
     // Persist immediately: the stored platformId/url is what a restart reopens, and a switch
     // that is not written back would come back as the old site.
@@ -2059,6 +2312,7 @@ function registerIpcHandlers(): void {
     const platformId = owner.platformId
     const account = listPlatformAccounts(store, platformId).find(item => item.id === accountId)
     if (!account) throw new Error(`${ACCOUNT_PLATFORMS[platformId].label} 账号不可用。`)
+    if (runtime.getGroupId()) groupManager?.assertCanSwitchSessionAccount(runtime.id, platformId, account.id)
     await runtime.switchAccount(owner, account)
   }))
   ipcMain.handle(IpcChannels.platformAccountRemove, (event, owner, accountId) => serializeAccountOperation(async () => {
@@ -2074,7 +2328,12 @@ function registerIpcHandlers(): void {
       const accounts = listPlatformAccounts(store, platformId)
       if (!accounts.some(item => item.id === accountId)) throw new Error(`${label} 账号不可用。`)
       if (scheduledTasks?.hasSendingPlatformAccount(platformId, accountId)) throw new Error(`该 ${label} 账号有定时任务正在投递，请稍后再试。`)
-      for (const item of runtimes.values()) item.assertAccountRemovableSync(platformId, accountId)
+    for (const item of runtimes.values()) {
+      if (item.getGroupId() && item.getPlatformId() === platformId && item.getAccountId(platformId) === accountId) {
+        groupManager?.assertCanSwitchSessionAccount(item.id, platformId, DEFAULT_PLATFORM_ACCOUNT_ID)
+      }
+      item.assertAccountRemovableSync(platformId, accountId)
+    }
     }
     checkRemovable()
     await Promise.all([...runtimes.values()].map(item => item.assertAccountPageIdle(platformId, accountId)))
@@ -2099,7 +2358,12 @@ function registerIpcHandlers(): void {
       for (const item of runtimes.values()) item.detachAccountPage(platformId, accountId)
       await clearPlatformAccountPartition(platformId, accountId)
       // The caller may now be on the default account by design.
-      for (const item of runtimes.values()) item.assertAccountRemovableSync(platformId, accountId)
+    for (const item of runtimes.values()) {
+      if (item.getGroupId() && item.getPlatformId() === platformId && item.getAccountId(platformId) === accountId) {
+        groupManager?.assertCanSwitchSessionAccount(item.id, platformId, DEFAULT_PLATFORM_ACCOUNT_ID)
+      }
+      item.assertAccountRemovableSync(platformId, accountId)
+    }
       if (scheduledTasks.hasSendingPlatformAccount(platformId, accountId)) throw new Error('定时任务正在投递。')
       if (JSON.stringify(tasks) !== JSON.stringify(scheduledTasks.platformAccountTaskIds(platformId, accountId))) {
         throw new Error('定时任务已变化，请重新确认。')
@@ -3384,7 +3648,50 @@ async function initializeApplication(): Promise<void> {
     // First check fires immediately unless we are surfacing a failed prior install attempt.
     startUpdateSchedule(pendingFailedUpdateAttempt !== null)
     const savedWorkspaceSessionId = conversationStore.getSetting(SETTING_WORKSPACE_SESSION_ID) ?? ''
+    const savedWorkspaceGroupId = conversationStore.getSetting(SETTING_WORKSPACE_GROUP_ID) ?? ''
     const savedWorkspaceOpenSshDialog = conversationStore.getSetting(SETTING_WORKSPACE_OPEN_SSH_DIALOG) === '1'
+    groupManager = new GroupManager({
+      store: conversationStore.groups,
+      accountSendCoordinator,
+      resourceLeaseCoordinator,
+      listAccounts: platformId => listPlatformAccounts(conversationStore, platformId),
+      listProjectNames: () => new Map(conversationStore.listWorkspaceProjects().map(project => [project.id, project.name])),
+      getRuntime: sessionId => {
+        const runtime = runtimes.get(sessionId)
+        return runtime ? asGroupAdapter(runtime) : undefined
+      },
+      createMemberRuntime: ({ group, platformId, accountId, name }) => {
+        const platform = platformById(platformId) ?? newChatPlatform()
+        const project = group.projectId ? conversationStore.listWorkspaceProjects().find(item => item.id === group.projectId) : null
+        const localCwd = group.localCwd || project?.directory || ''
+        const runtime = createSession('local', false, undefined, platform, undefined, {
+          projectId: group.projectId,
+          localCwd,
+          groupId: group.id,
+          initialAccountId: accountId
+        })
+        if (!runtime) throw new Error('无法创建 Agent 底层会话。')
+        runtime.setTitle(name)
+        return asGroupAdapter(runtime)
+      },
+      getLastSlotBounds: () => {
+        if (!managerWindow || managerWindow.isDestroyed()) return null
+        const [width, height] = managerWindow.getContentSize()
+        return { x: 0, y: 0, width: Math.max(800, Math.min(1280, width - 260)), height: Math.max(500, height - 120) }
+      },
+      archiveMemberSession: sessionId => { archiveSession(sessionId) },
+      unarchiveMemberSession: sessionId => {
+        if (runtimes.has(sessionId)) return
+        const record = conversationStore.getManagedSession(sessionId)
+        if (!record || record.archivedAt !== null) return
+        const platform = platformById(record.platformId) ?? CHATGPT_PLATFORM
+        createSession('local', false, record, platform)
+      },
+      purgeArchivedMemberSession: sessionId => { deleteArchivedSession(sessionId) },
+      onGroupsChanged: broadcastGroups,
+      onGroupSnapshotChanged: broadcastGroupSnapshot,
+      onSessionsChanged: broadcastManagedSessions
+    })
     const savedSessions = conversationStore.listManagedSessions()
     inheritWorkspaceProjectNotes(conversationStore)
     for (const savedSession of savedSessions) {
@@ -3395,7 +3702,7 @@ async function initializeApplication(): Promise<void> {
         createSession('local', false, savedSession, platform)
     }
 
-    restoreWorkspaceSelection(savedWorkspaceSessionId, savedWorkspaceOpenSshDialog)
+    restoreWorkspaceSelection(savedWorkspaceSessionId, savedWorkspaceOpenSshDialog, savedWorkspaceGroupId)
     notificationActivations.markReady()
     scheduledTasks.start()
 

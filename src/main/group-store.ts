@@ -1,0 +1,737 @@
+import { randomUUID } from 'node:crypto'
+import type { DatabaseSync } from 'node:sqlite'
+import {
+  GROUP_MAX_RELAY_TURNS_DEFAULT,
+  clampMaxRelayTurns,
+  isGroupAllOrder,
+  isGroupColor,
+  isGroupDispatchMode,
+  normalizeGroupAgentName,
+  normalizeGroupTitle,
+  normalizeRolePrompt,
+  pickNextAgentColor
+} from '../shared/group-chat'
+import type {
+  AgentGroup,
+  GroupAgent,
+  GroupAllOrder,
+  GroupDispatchMode,
+  GroupExecutionSummary,
+  GroupMessage,
+  GroupMessageSenderKind,
+  GroupMessageStatus
+} from '../shared/group-chat'
+
+const GROUP_SCHEMA = `
+CREATE TABLE IF NOT EXISTS agent_groups (
+  id                TEXT PRIMARY KEY,
+  title             TEXT NOT NULL DEFAULT '',
+  workspace_project_id TEXT,
+  default_agent_id  TEXT,
+  dispatch_mode     TEXT NOT NULL DEFAULT 'mention' CHECK(dispatch_mode IN ('mention', 'round_robin', 'auto_relay')),
+  all_order         TEXT NOT NULL DEFAULT 'serial' CHECK(all_order IN ('serial', 'parallel')),
+  max_relay_turns   INTEGER NOT NULL DEFAULT 3,
+  paused            INTEGER NOT NULL DEFAULT 0,
+  local_cwd         TEXT NOT NULL DEFAULT '',
+  ssh_host_id       TEXT NOT NULL DEFAULT '',
+  created_at        INTEGER NOT NULL,
+  updated_at        INTEGER NOT NULL,
+  archived_at       INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_agent_groups_archived
+  ON agent_groups (archived_at, created_at ASC);
+
+CREATE TABLE IF NOT EXISTS group_agents (
+  id                    TEXT PRIMARY KEY,
+  group_id              TEXT NOT NULL REFERENCES agent_groups(id) ON DELETE CASCADE,
+  session_id            TEXT NOT NULL UNIQUE,
+  name                  TEXT NOT NULL,
+  color                 TEXT NOT NULL DEFAULT '#2f81f7',
+  role_prompt           TEXT NOT NULL DEFAULT '',
+  platform_id           TEXT NOT NULL,
+  account_id            TEXT NOT NULL DEFAULT 'default',
+  muted                 INTEGER NOT NULL DEFAULT 0,
+  sync_direct_messages  INTEGER NOT NULL DEFAULT 0,
+  sync_task_results     INTEGER NOT NULL DEFAULT 0,
+  last_seen_group_seq   INTEGER NOT NULL DEFAULT 0,
+  sort_order            INTEGER NOT NULL DEFAULT 0,
+  created_at            INTEGER NOT NULL,
+  updated_at            INTEGER NOT NULL,
+  UNIQUE(group_id, platform_id, account_id)
+);
+CREATE INDEX IF NOT EXISTS idx_group_agents_group
+  ON group_agents (group_id, sort_order ASC, created_at ASC);
+
+CREATE TABLE IF NOT EXISTS group_messages (
+  id                  TEXT PRIMARY KEY,
+  group_id            TEXT NOT NULL REFERENCES agent_groups(id) ON DELETE CASCADE,
+  seq                 INTEGER NOT NULL,
+  sender_kind         TEXT NOT NULL CHECK(sender_kind IN ('user', 'agent', 'system', 'tool')),
+  sender_agent_id     TEXT,
+  sender_name         TEXT NOT NULL DEFAULT '',
+  sender_color        TEXT NOT NULL DEFAULT '',
+  sender_platform_id  TEXT,
+  target_agent_ids    TEXT NOT NULL DEFAULT '[]',
+  target_all          INTEGER NOT NULL DEFAULT 0,
+  reply_to_seq        INTEGER,
+  text                TEXT NOT NULL DEFAULT '',
+  status              TEXT NOT NULL DEFAULT 'done' CHECK(status IN ('pending', 'queued', 'sending', 'working', 'done', 'failed', 'stopped', 'cancelled')),
+  error               TEXT NOT NULL DEFAULT '',
+  sync_count          INTEGER NOT NULL DEFAULT 0,
+  executions_json     TEXT NOT NULL DEFAULT '[]',
+  created_at          INTEGER NOT NULL,
+  updated_at          INTEGER NOT NULL,
+  UNIQUE(group_id, seq)
+);
+CREATE INDEX IF NOT EXISTS idx_group_messages_group_seq
+  ON group_messages (group_id, seq ASC);
+`
+
+interface GroupRow {
+  id: string
+  title: string
+  workspace_project_id: string | null
+  default_agent_id: string | null
+  dispatch_mode: string
+  all_order: string
+  max_relay_turns: number
+  paused: number
+  local_cwd: string
+  ssh_host_id: string
+  created_at: number
+  updated_at: number
+  archived_at: number | null
+}
+
+interface GroupAgentRow {
+  id: string
+  group_id: string
+  session_id: string
+  name: string
+  color: string
+  role_prompt: string
+  platform_id: string
+  account_id: string
+  muted: number
+  sync_direct_messages: number
+  sync_task_results: number
+  last_seen_group_seq: number
+  sort_order: number
+  created_at: number
+  updated_at: number
+}
+
+interface GroupMessageRow {
+  id: string
+  group_id: string
+  seq: number
+  sender_kind: GroupMessageSenderKind
+  sender_agent_id: string | null
+  sender_name: string
+  sender_color: string
+  sender_platform_id: string | null
+  target_agent_ids: string
+  target_all: number
+  reply_to_seq: number | null
+  text: string
+  status: GroupMessageStatus
+  error: string
+  sync_count: number
+  executions_json: string
+  created_at: number
+  updated_at: number
+}
+
+function parseArray<T>(raw: string | null | undefined): T[] {
+  if (!raw) return []
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed as T[] : []
+  } catch {
+    return []
+  }
+}
+
+function mapGroup(row: GroupRow): AgentGroup {
+  return {
+    id: row.id,
+    title: row.title,
+    projectId: row.workspace_project_id,
+    defaultAgentId: row.default_agent_id,
+    dispatchMode: isGroupDispatchMode(row.dispatch_mode) ? row.dispatch_mode : 'mention',
+    allOrder: isGroupAllOrder(row.all_order) ? row.all_order : 'serial',
+    maxRelayTurns: clampMaxRelayTurns(row.max_relay_turns),
+    paused: row.paused !== 0,
+    localCwd: row.local_cwd,
+    sshHostId: row.ssh_host_id,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    archivedAt: row.archived_at ?? null
+  }
+}
+
+function mapAgent(row: GroupAgentRow): GroupAgent {
+  return {
+    id: row.id,
+    groupId: row.group_id,
+    sessionId: row.session_id,
+    name: row.name,
+    color: isGroupColor(row.color) ? row.color : '#2f81f7',
+    rolePrompt: row.role_prompt,
+    platformId: row.platform_id,
+    accountId: row.account_id || 'default',
+    muted: row.muted !== 0,
+    syncDirectMessages: row.sync_direct_messages !== 0,
+    syncTaskResults: row.sync_task_results !== 0,
+    lastSeenGroupSeq: row.last_seen_group_seq,
+    sortOrder: row.sort_order,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  }
+}
+
+function mapMessage(row: GroupMessageRow): GroupMessage {
+  return {
+    id: row.id,
+    groupId: row.group_id,
+    seq: row.seq,
+    senderKind: row.sender_kind,
+    senderAgentId: row.sender_agent_id,
+    senderName: row.sender_name,
+    senderColor: row.sender_color,
+    senderPlatformId: row.sender_platform_id,
+    targetAgentIds: parseArray<string>(row.target_agent_ids).filter(item => typeof item === 'string'),
+    targetAll: row.target_all !== 0,
+    replyToSeq: row.reply_to_seq ?? null,
+    text: row.text,
+    status: row.status,
+    error: row.error,
+    syncCount: row.sync_count,
+    executions: parseArray<GroupExecutionSummary>(row.executions_json),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  }
+}
+
+function isUniqueConstraintError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error)
+  return /UNIQUE constraint failed/i.test(message)
+}
+
+export class GroupAccountConflictError extends Error {
+  constructor(ownerName?: string) {
+    super(
+      ownerName
+        ? `同一个账号在同一个群聊内只能创建 1 个 Agent（当前已被「${ownerName}」占用）。请切换其他平台或先添加新的隔离账号。`
+        : '同一个账号在同一个群聊内只能创建 1 个 Agent。请切换其他平台或先添加新的隔离账号。'
+    )
+    this.name = 'GroupAccountConflictError'
+  }
+}
+
+export interface CreateGroupInput {
+  id?: string
+  title: string
+  projectId?: string | null
+  dispatchMode?: GroupDispatchMode
+  allOrder?: GroupAllOrder
+  maxRelayTurns?: number
+  localCwd?: string
+  sshHostId?: string
+}
+
+export interface UpdateGroupInput {
+  title?: string
+  projectId?: string | null
+  defaultAgentId?: string | null
+  dispatchMode?: GroupDispatchMode
+  allOrder?: GroupAllOrder
+  maxRelayTurns?: number
+  paused?: boolean
+}
+
+export interface AddGroupAgentInput {
+  id?: string
+  groupId: string
+  sessionId: string
+  name: string
+  color?: string
+  rolePrompt?: string
+  platformId: string
+  accountId: string
+  muted?: boolean
+  syncDirectMessages?: boolean
+  syncTaskResults?: boolean
+  lastSeenGroupSeq?: number
+  sortOrder?: number
+}
+
+export interface UpdateGroupAgentInput {
+  name?: string
+  color?: string
+  rolePrompt?: string
+  muted?: boolean
+  syncDirectMessages?: boolean
+  syncTaskResults?: boolean
+  sortOrder?: number
+}
+
+export interface AppendGroupMessageInput {
+  id?: string
+  groupId: string
+  senderKind: GroupMessageSenderKind
+  senderAgentId?: string | null
+  senderName: string
+  senderColor?: string
+  senderPlatformId?: string | null
+  targetAgentIds?: string[]
+  targetAll?: boolean
+  replyToSeq?: number | null
+  text: string
+  status?: GroupMessageStatus
+  error?: string
+  syncCount?: number
+  executions?: GroupExecutionSummary[]
+  createdAt?: number
+}
+
+export interface UpdateGroupMessageInput {
+  text?: string
+  status?: GroupMessageStatus
+  error?: string
+  syncCount?: number
+  executions?: GroupExecutionSummary[]
+}
+
+/** SQLite persistence for multi-agent group chats, enforcing one agent per account per group. */
+export class GroupStore {
+  private readonly db: DatabaseSync
+
+  constructor(db: DatabaseSync) {
+    this.db = db
+    this.db.exec('PRAGMA foreign_keys = ON;')
+    this.db.exec(GROUP_SCHEMA)
+  }
+
+  createGroup(input: CreateGroupInput): AgentGroup {
+    const id = input.id || randomUUID()
+    const now = Date.now()
+    const title = normalizeGroupTitle(input.title) || '新群聊'
+    const dispatchMode: GroupDispatchMode = isGroupDispatchMode(input.dispatchMode) ? input.dispatchMode : 'mention'
+    const allOrder: GroupAllOrder = isGroupAllOrder(input.allOrder) ? input.allOrder : 'serial'
+    const maxRelayTurns = clampMaxRelayTurns(input.maxRelayTurns ?? GROUP_MAX_RELAY_TURNS_DEFAULT)
+    this.db
+      .prepare(
+        `INSERT INTO agent_groups (id, title, workspace_project_id, default_agent_id, dispatch_mode, all_order, max_relay_turns, paused, local_cwd, ssh_host_id, created_at, updated_at, archived_at)
+         VALUES (?, ?, ?, NULL, ?, ?, ?, 0, ?, ?, ?, ?, NULL)`
+      )
+      .run(id, title, input.projectId ?? null, dispatchMode, allOrder, maxRelayTurns, input.localCwd ?? '', input.sshHostId ?? '', now, now)
+    return this.getGroup(id)!
+  }
+
+  getGroup(id: string): AgentGroup | null {
+    const row = this.db.prepare('SELECT * FROM agent_groups WHERE id = ?').get(id) as unknown as GroupRow | undefined
+    return row ? mapGroup(row) : null
+  }
+
+  listGroups(): AgentGroup[] {
+    const rows = this.db
+      .prepare('SELECT * FROM agent_groups WHERE archived_at IS NULL ORDER BY created_at ASC')
+      .all() as unknown as GroupRow[]
+    return rows.map(mapGroup)
+  }
+
+  listArchivedGroups(): AgentGroup[] {
+    const rows = this.db
+      .prepare('SELECT * FROM agent_groups WHERE archived_at IS NOT NULL ORDER BY archived_at DESC, updated_at DESC')
+      .all() as unknown as GroupRow[]
+    return rows.map(mapGroup)
+  }
+
+  updateGroup(id: string, patch: UpdateGroupInput): AgentGroup | null {
+    const current = this.getGroup(id)
+    if (!current) return null
+    const now = Date.now()
+    const title = patch.title !== undefined ? normalizeGroupTitle(patch.title) || current.title : current.title
+    const projectId = patch.projectId !== undefined ? patch.projectId : current.projectId
+    const defaultAgentId = patch.defaultAgentId !== undefined ? patch.defaultAgentId : current.defaultAgentId
+    const dispatchMode = patch.dispatchMode !== undefined && isGroupDispatchMode(patch.dispatchMode)
+      ? patch.dispatchMode : current.dispatchMode
+    const allOrder = patch.allOrder !== undefined && isGroupAllOrder(patch.allOrder)
+      ? patch.allOrder : current.allOrder
+    const maxRelayTurns = patch.maxRelayTurns !== undefined ? clampMaxRelayTurns(patch.maxRelayTurns) : current.maxRelayTurns
+    const paused = patch.paused !== undefined ? patch.paused : current.paused
+    this.db
+      .prepare(
+        `UPDATE agent_groups
+            SET title = ?, workspace_project_id = ?, default_agent_id = ?, dispatch_mode = ?, all_order = ?, max_relay_turns = ?, paused = ?, updated_at = ?
+          WHERE id = ?`
+      )
+      .run(title, projectId ?? null, defaultAgentId ?? null, dispatchMode, allOrder, maxRelayTurns, paused ? 1 : 0, now, id)
+    return this.getGroup(id)
+  }
+
+  clearProject(projectId: string): void {
+    this.db
+      .prepare('UPDATE agent_groups SET workspace_project_id = NULL, updated_at = ? WHERE workspace_project_id = ?')
+      .run(Date.now(), projectId)
+  }
+
+  archiveGroup(id: string, archivedAt = Date.now()): string[] {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const group = this.getGroup(id)
+      if (!group || group.archivedAt !== null) {
+        this.db.exec('ROLLBACK')
+        return []
+      }
+      const memberSessionIds = (
+        this.db.prepare('SELECT session_id FROM group_agents WHERE group_id = ?').all(id) as unknown as Array<{ session_id: string }>
+      ).map(row => row.session_id)
+      this.db
+        .prepare('UPDATE agent_groups SET archived_at = ?, paused = 1, updated_at = ? WHERE id = ?')
+        .run(archivedAt, archivedAt, id)
+      const archiveSession = this.db.prepare(
+        'UPDATE managed_sessions SET archived_at = ?, updated_at = ? WHERE id = ? AND archived_at IS NULL'
+      )
+      for (const sessionId of memberSessionIds) archiveSession.run(archivedAt, archivedAt, sessionId)
+      this.db.exec('COMMIT')
+      return memberSessionIds
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  unarchiveGroup(id: string, now = Date.now()): string[] {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const group = this.getGroup(id)
+      if (!group || group.archivedAt === null) {
+        this.db.exec('ROLLBACK')
+        return []
+      }
+      const memberSessionIds = (
+        this.db.prepare('SELECT session_id FROM group_agents WHERE group_id = ?').all(id) as unknown as Array<{ session_id: string }>
+      ).map(row => row.session_id)
+      this.db
+        .prepare('UPDATE agent_groups SET archived_at = NULL, updated_at = ? WHERE id = ?')
+        .run(now, id)
+      const unarchiveSession = this.db.prepare(
+        'UPDATE managed_sessions SET archived_at = NULL, updated_at = ? WHERE id = ? AND archived_at IS NOT NULL'
+      )
+      for (const sessionId of memberSessionIds) unarchiveSession.run(now, sessionId)
+      this.db.exec('COMMIT')
+      return memberSessionIds
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  /** Returns member session IDs that must be purged via ConversationStore.purgeArchivedManagedSession. */
+  deleteArchivedGroup(id: string): string[] {
+    const group = this.getGroup(id)
+    if (!group || group.archivedAt === null) return []
+    const memberSessionIds = (
+      this.db.prepare('SELECT session_id FROM group_agents WHERE group_id = ?').all(id) as unknown as Array<{ session_id: string }>
+    ).map(row => row.session_id)
+    this.db.prepare('DELETE FROM agent_groups WHERE id = ?').run(id)
+    return memberSessionIds
+  }
+
+  listAgents(groupId: string): GroupAgent[] {
+    const rows = this.db
+      .prepare('SELECT * FROM group_agents WHERE group_id = ? ORDER BY sort_order ASC, created_at ASC')
+      .all(groupId) as unknown as GroupAgentRow[]
+    return rows.map(mapAgent)
+  }
+
+  getAgent(agentId: string): GroupAgent | null {
+    const row = this.db.prepare('SELECT * FROM group_agents WHERE id = ?').get(agentId) as unknown as GroupAgentRow | undefined
+    return row ? mapAgent(row) : null
+  }
+
+  getAgentBySessionId(sessionId: string): GroupAgent | null {
+    const row = this.db.prepare('SELECT * FROM group_agents WHERE session_id = ?').get(sessionId) as unknown as GroupAgentRow | undefined
+    return row ? mapAgent(row) : null
+  }
+
+  findAgentByAccount(groupId: string, platformId: string, accountId: string, excludeAgentId?: string): GroupAgent | null {
+    const normalizedAccount = accountId || 'default'
+    const row = excludeAgentId
+      ? this.db
+        .prepare('SELECT * FROM group_agents WHERE group_id = ? AND platform_id = ? AND account_id = ? AND id != ?')
+        .get(groupId, platformId, normalizedAccount, excludeAgentId) as unknown as GroupAgentRow | undefined
+      : this.db
+        .prepare('SELECT * FROM group_agents WHERE group_id = ? AND platform_id = ? AND account_id = ?')
+        .get(groupId, platformId, normalizedAccount) as unknown as GroupAgentRow | undefined
+    return row ? mapAgent(row) : null
+  }
+
+  occupiedAccountsInGroup(groupId: string, platformId?: string, excludeAgentId?: string): Set<string> {
+    const rows = this.db
+      .prepare('SELECT id, platform_id, account_id FROM group_agents WHERE group_id = ?')
+      .all(groupId) as unknown as Array<{ id: string; platform_id: string; account_id: string }>
+    const occupied = new Set<string>()
+    for (const row of rows) {
+      if (excludeAgentId && row.id === excludeAgentId) continue
+      if (platformId && row.platform_id !== platformId) continue
+      occupied.add(platformId ? (row.account_id || 'default') : `${row.platform_id}:${row.account_id || 'default'}`)
+    }
+    return occupied
+  }
+
+  addAgent(input: AddGroupAgentInput): GroupAgent {
+    const name = normalizeGroupAgentName(input.name)
+    if (!name) throw new Error('Agent 名称不能为空。')
+    const accountId = input.accountId || 'default'
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const existing = this.listAgents(input.groupId)
+      const conflict = existing.find(agent => agent.platformId === input.platformId && agent.accountId === accountId)
+      if (conflict) throw new GroupAccountConflictError(conflict.name)
+      const sessionConflict = existing.find(agent => agent.sessionId === input.sessionId)
+      if (sessionConflict) throw new Error('该会话已在本群中。')
+      const id = input.id || randomUUID()
+      const now = Date.now()
+      const color = isGroupColor(input.color) ? input.color : pickNextAgentColor(existing.map(agent => agent.color))
+      const sortOrder = input.sortOrder ?? (existing.length ? Math.max(...existing.map(agent => agent.sortOrder)) + 1 : 0)
+      const lastSeenGroupSeq = input.lastSeenGroupSeq ?? this.getLatestSeq(input.groupId)
+      this.db
+        .prepare(
+          `INSERT INTO group_agents
+           (id, group_id, session_id, name, color, role_prompt, platform_id, account_id, muted, sync_direct_messages, sync_task_results, last_seen_group_seq, sort_order, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          id,
+          input.groupId,
+          input.sessionId,
+          name,
+          color,
+          normalizeRolePrompt(input.rolePrompt ?? ''),
+          input.platformId,
+          accountId,
+          input.muted ? 1 : 0,
+          input.syncDirectMessages ? 1 : 0,
+          input.syncTaskResults ? 1 : 0,
+          lastSeenGroupSeq,
+          sortOrder,
+          now,
+          now
+        )
+      this.db
+        .prepare('UPDATE managed_sessions SET group_id = ?, updated_at = ? WHERE id = ?')
+        .run(input.groupId, now, input.sessionId)
+      const group = this.getGroup(input.groupId)
+      if (group && !group.defaultAgentId) {
+        this.db.prepare('UPDATE agent_groups SET default_agent_id = ?, updated_at = ? WHERE id = ?').run(id, now, input.groupId)
+      }
+      this.db.exec('COMMIT')
+      return this.getAgent(id)!
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      if (isUniqueConstraintError(error)) {
+        const conflict = this.findAgentByAccount(input.groupId, input.platformId, accountId)
+        throw new GroupAccountConflictError(conflict?.name)
+      }
+      throw error
+    }
+  }
+
+  updateAgent(agentId: string, patch: UpdateGroupAgentInput): GroupAgent | null {
+    const current = this.getAgent(agentId)
+    if (!current) return null
+    const now = Date.now()
+    const name = patch.name !== undefined ? normalizeGroupAgentName(patch.name) : current.name
+    if (!name) throw new Error('Agent 名称不能为空。')
+    const color = patch.color !== undefined && isGroupColor(patch.color) ? patch.color : current.color
+    const rolePrompt = patch.rolePrompt !== undefined ? normalizeRolePrompt(patch.rolePrompt) : current.rolePrompt
+    const muted = patch.muted !== undefined ? patch.muted : current.muted
+    const syncDirectMessages = patch.syncDirectMessages !== undefined ? patch.syncDirectMessages : current.syncDirectMessages
+    const syncTaskResults = patch.syncTaskResults !== undefined ? patch.syncTaskResults : current.syncTaskResults
+    const sortOrder = patch.sortOrder !== undefined && Number.isFinite(patch.sortOrder) ? Math.round(patch.sortOrder) : current.sortOrder
+    this.db
+      .prepare(
+        `UPDATE group_agents
+            SET name = ?, color = ?, role_prompt = ?, muted = ?, sync_direct_messages = ?, sync_task_results = ?, sort_order = ?, updated_at = ?
+          WHERE id = ?`
+      )
+      .run(name, color, rolePrompt, muted ? 1 : 0, syncDirectMessages ? 1 : 0, syncTaskResults ? 1 : 0, sortOrder, now, agentId)
+    return this.getAgent(agentId)
+  }
+
+  /** Atomically sync an agent's bound `(platformId, accountId)` after its underlying session switches platform/account. */
+  updateAgentIdentity(agentId: string, platformId: string, accountId: string): GroupAgent {
+    const normalizedAccount = accountId || 'default'
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const current = this.getAgent(agentId)
+      if (!current) throw new Error('Agent 已不在群聊中。')
+      if (current.platformId === platformId && current.accountId === normalizedAccount) {
+        this.db.exec('COMMIT')
+        return current
+      }
+      const conflict = this.findAgentByAccount(current.groupId, platformId, normalizedAccount, agentId)
+      if (conflict) throw new GroupAccountConflictError(conflict.name)
+      this.db
+        .prepare('UPDATE group_agents SET platform_id = ?, account_id = ?, updated_at = ? WHERE id = ?')
+        .run(platformId, normalizedAccount, Date.now(), agentId)
+      this.db.exec('COMMIT')
+      return this.getAgent(agentId)!
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      if (isUniqueConstraintError(error)) {
+        const current = this.getAgent(agentId)
+        const conflict = current ? this.findAgentByAccount(current.groupId, platformId, normalizedAccount, agentId) : null
+        throw new GroupAccountConflictError(conflict?.name)
+      }
+      throw error
+    }
+  }
+
+  updateAgentLastSeen(agentId: string, seq: number): void {
+    if (!Number.isSafeInteger(seq) || seq < 0) return
+    this.db
+      .prepare('UPDATE group_agents SET last_seen_group_seq = MAX(last_seen_group_seq, ?), updated_at = ? WHERE id = ?')
+      .run(seq, Date.now(), agentId)
+  }
+
+  /** Removes the agent row (immediately freeing the account slot) and returns its unlinked sessionId. */
+  removeAgent(agentId: string): { groupId: string; sessionId: string } | null {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const current = this.getAgent(agentId)
+      if (!current) {
+        this.db.exec('ROLLBACK')
+        return null
+      }
+      const now = Date.now()
+      this.db.prepare('DELETE FROM group_agents WHERE id = ?').run(agentId)
+      this.db.prepare('UPDATE managed_sessions SET group_id = NULL, updated_at = ? WHERE id = ?').run(now, current.sessionId)
+      const group = this.getGroup(current.groupId)
+      if (group && group.defaultAgentId === agentId) {
+        const next = this.listAgents(current.groupId).find(agent => !agent.muted) ?? this.listAgents(current.groupId)[0] ?? null
+        this.db.prepare('UPDATE agent_groups SET default_agent_id = ?, updated_at = ? WHERE id = ?').run(next?.id ?? null, now, current.groupId)
+      }
+      this.db.exec('COMMIT')
+      return { groupId: current.groupId, sessionId: current.sessionId }
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  getLatestSeq(groupId: string): number {
+    const row = this.db
+      .prepare('SELECT COALESCE(MAX(seq), 0) AS max_seq FROM group_messages WHERE group_id = ?')
+      .get(groupId) as unknown as { max_seq: number } | undefined
+    return Number(row?.max_seq ?? 0)
+  }
+
+  appendMessage(input: AppendGroupMessageInput): GroupMessage {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const id = input.id || randomUUID()
+      const now = input.createdAt ?? Date.now()
+      const seq = this.getLatestSeq(input.groupId) + 1
+      this.db
+        .prepare(
+          `INSERT INTO group_messages
+           (id, group_id, seq, sender_kind, sender_agent_id, sender_name, sender_color, sender_platform_id, target_agent_ids, target_all, reply_to_seq, text, status, error, sync_count, executions_json, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          id,
+          input.groupId,
+          seq,
+          input.senderKind,
+          input.senderAgentId ?? null,
+          input.senderName,
+          input.senderColor ?? '',
+          input.senderPlatformId ?? null,
+          JSON.stringify(input.targetAgentIds ?? []),
+          input.targetAll ? 1 : 0,
+          input.replyToSeq ?? null,
+          input.text,
+          input.status ?? 'done',
+          input.error ?? '',
+          input.syncCount ?? 0,
+          JSON.stringify(input.executions ?? []),
+          now,
+          now
+        )
+      this.db.prepare('UPDATE agent_groups SET updated_at = ? WHERE id = ?').run(now, input.groupId)
+      this.db.exec('COMMIT')
+      return this.getMessage(id)!
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  getMessage(id: string): GroupMessage | null {
+    const row = this.db.prepare('SELECT * FROM group_messages WHERE id = ?').get(id) as unknown as GroupMessageRow | undefined
+    return row ? mapMessage(row) : null
+  }
+
+  updateMessage(id: string, patch: UpdateGroupMessageInput): GroupMessage | null {
+    const current = this.getMessage(id)
+    if (!current) return null
+    const now = Date.now()
+    this.db
+      .prepare(
+        `UPDATE group_messages
+            SET text = ?, status = ?, error = ?, sync_count = ?, executions_json = ?, updated_at = ?
+          WHERE id = ?`
+      )
+      .run(
+        patch.text ?? current.text,
+        patch.status ?? current.status,
+        patch.error ?? current.error,
+        patch.syncCount ?? current.syncCount,
+        JSON.stringify(patch.executions ?? current.executions),
+        now,
+        id
+      )
+    return this.getMessage(id)
+  }
+
+  listMessages(groupId: string, limit = 200): GroupMessage[] {
+    const safeLimit = Math.max(1, Math.min(1000, Math.round(limit)))
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM (
+           SELECT * FROM group_messages WHERE group_id = ? ORDER BY seq DESC LIMIT ?
+         ) ORDER BY seq ASC`
+      )
+      .all(groupId, safeLimit) as unknown as GroupMessageRow[]
+    return rows.map(mapMessage)
+  }
+
+  listUnreadMessages(groupId: string, afterSeq: number, excludeAgentId?: string): GroupMessage[] {
+    const rows = excludeAgentId
+      ? this.db
+        .prepare(
+          `SELECT * FROM group_messages
+            WHERE group_id = ? AND seq > ? AND (sender_agent_id IS NULL OR sender_agent_id != ?)
+              AND sender_kind != 'system'
+              AND (sender_kind = 'user' OR status = 'done')
+              AND trim(text) != ''
+            ORDER BY seq ASC`
+        )
+        .all(groupId, afterSeq, excludeAgentId) as unknown as GroupMessageRow[]
+      : this.db
+        .prepare(
+          `SELECT * FROM group_messages
+            WHERE group_id = ? AND seq > ?
+              AND sender_kind != 'system'
+              AND (sender_kind = 'user' OR status = 'done')
+              AND trim(text) != ''
+            ORDER BY seq ASC`
+        )
+        .all(groupId, afterSeq) as unknown as GroupMessageRow[]
+    return rows.map(mapMessage)
+  }
+}
