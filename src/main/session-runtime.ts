@@ -475,7 +475,8 @@ export class SessionRuntime {
       catch { this.taskCoordinator.fail(this.activePlatformId, this.embed?.getState().conversationId ?? null) }
     }
   },
-    stored => this.persistBackgroundTask(stored), (owner, target) => this.backgroundStartupNotification(owner, target))
+    stored => this.persistBackgroundTask(stored), (owner, target) => this.backgroundStartupNotification(owner, target),
+    id => this.deletePersistedBackgroundTask(id), id => this.backgroundTaskResults.discardTask(id))
   private readonly backgroundTaskResults = new BackgroundTaskResults({
     current: (task, owner) => this.backgroundNotificationCurrent(task, owner),
     canSend: (owner, task) => {
@@ -1096,6 +1097,10 @@ export class SessionRuntime {
   private persistBackgroundTask(stored: StoredBackgroundTask): void {
     const active = !stored.settled || [stored.task.deliveryStatus, stored.task.creationDeliveryStatus, stored.task.readinessDeliveryStatus, stored.task.timeoutDeliveryStatus].some(status => status === 'pending' || status === 'sending')
     this.options.store.saveBackgroundTask(this.id, stored.task.id, stored.task.createdAt, JSON.stringify(stored), active)
+  }
+
+  private deletePersistedBackgroundTask(id: string): void {
+    this.options.store.deleteBackgroundTask(this.id, id)
   }
 
   private backgroundTaskOwner(conversationId: string): BackgroundTaskOwner {

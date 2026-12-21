@@ -105,6 +105,11 @@ export interface BackgroundTaskStopResult {
   message: string
 }
 
+export interface BackgroundTaskDeleteResult {
+  ok: boolean
+  message: string
+}
+
 /**
  * Enough to reopen a task's observer after a restart: WHERE it runs, never a live shell.
  * An SSH or Web2Term task is observed again only once that same host or device is back.

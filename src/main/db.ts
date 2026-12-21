@@ -1492,6 +1492,10 @@ export class ConversationStore {
     ).run(sessionId, sessionId)
   }
 
+  deleteBackgroundTask(sessionId: string, id: string): boolean {
+    return this.db.prepare('DELETE FROM background_tasks WHERE session_id = ? AND id = ?').run(sessionId, id).changes > 0
+  }
+
   /** Persist one clean chat turn plus any user image attachments. */
   appendConversationMessage(
     conversationId: string,

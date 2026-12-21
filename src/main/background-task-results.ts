@@ -119,6 +119,19 @@ export class BackgroundTaskResults {
     }
   }
 
+  /** Drop queued or in-flight notifications for a task removed from the list without writing status back. */
+  discardTask(taskId: string): void {
+    let abortSending = false
+    for (const kind of ['created', 'ready', 'startup-timeout', 'finished'] as const) {
+      const id = `${kind}:${taskId}`
+      this.known.add(id)
+      this.pending.delete(id)
+      if (this.sendingId === id) abortSending = true
+    }
+    if (abortSending) this.sendAbort?.abort()
+    if (!this.pending.size && this.timer) { clearTimeout(this.timer); this.timer = null }
+  }
+
   reconcile(): void {
     for (const [id, entry] of this.pending) if (this.deps.current && !this.deps.current(entry.task, entry.owner)) {
       if (this.sendingId === id) this.sendAbort?.abort()

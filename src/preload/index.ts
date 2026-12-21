@@ -7,7 +7,7 @@ import type { ScheduledTasksState, ScheduledTaskDraft, ScheduledTaskAction } fro
 import type { AutonomousTaskState, TaskResumeRequest } from '../shared/autonomous-task'
 import type { TaskLease } from '../shared/autonomous-task'
 import type { TaskActivity, TaskObservationRequest, TaskArtifactRequest } from '../shared/task-presentation'
-import type { BackgroundTasksState, BackgroundTaskStopResult } from '../shared/background-tasks'
+import type { BackgroundTasksState, BackgroundTaskStopResult, BackgroundTaskDeleteResult } from '../shared/background-tasks'
 import type { GithubCliState, GithubCloneProgressEvent, GithubCloneRequest, GithubCloneResult, GithubLoginTaskResult, GithubLogoutResult, GithubRepositoryPage, GithubRepositoryRequest } from '../shared/github'
 import type { FocusOwner, FocusChatState, FocusChatUpdate, FocusHistoryCursor, FocusSelectionRequest, FocusSendRequest, FocusEditRequest, FocusSendOutcome, FocusStopOutcome, FocusCancelDialogChoice, FocusModelSettingsResult, FocusOutboundQueueAction } from '../shared/focus-chat'
 import type { FocusUiRequest } from '../shared/focus-smart-ui'
@@ -690,6 +690,7 @@ removeConversation: (id: string): Promise<Conversation[]> =>
     return () => ipcRenderer.removeListener(IpcChannels.scheduledTasksChanged, handler)
   },
   stopBackgroundTask: (sessionId: string, taskId: string): Promise<BackgroundTaskStopResult> => ipcRenderer.invoke(IpcChannels.backgroundTaskStop, sessionId, taskId),
+  deleteBackgroundTask: (sessionId: string, taskId: string): Promise<BackgroundTaskDeleteResult> => ipcRenderer.invoke(IpcChannels.backgroundTaskDelete, sessionId, taskId),
   onBackgroundTasksChanged: (listener: (state: BackgroundTasksState, sessionId: string) => void): (() => void) => {
     const handler = (_event: IpcRendererEvent, state: BackgroundTasksState, sessionId: string): void => listener(state, sessionId)
     ipcRenderer.on(IpcChannels.backgroundTasksChanged, handler)
