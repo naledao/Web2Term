@@ -2057,14 +2057,19 @@ body {
 
 .current__head {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 8px;
+  gap: 6px 8px;
   min-width: 0;
 }
 
+.current__head .badge {
+  white-space: nowrap;
+}
+
 .current__desc {
-  flex: 1;
-  min-width: 0;
+  flex: 1 1 140px;
+  min-width: min(140px, 100%);
   color: var(--text);
   font-size: 12px;
   line-height: 1.5;
@@ -2077,6 +2082,7 @@ body {
   color: var(--text-muted);
   font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace;
   font-size: 10.5px;
+  white-space: nowrap;
 }
 
 .current__command {
@@ -6607,8 +6613,8 @@ body {
 }
 .workspace:not(.workspace--manager) .current__head {
   min-height: 42px;
-  padding: 0 12px;
-  gap: 10px;
+  padding: 8px 12px;
+  gap: 6px 10px;
   border-bottom: 1px solid var(--border);
 }
 .workspace:not(.workspace--manager) .current__desc {
@@ -6846,7 +6852,7 @@ body {
 }
 .workspace:not(.workspace--manager) .current__head {
   min-height: 46px;
-  padding: 0 15px;
+  padding: 10px 15px;
   border-bottom-color: var(--border);
   background: var(--bg-elevated);
 }
