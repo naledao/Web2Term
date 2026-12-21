@@ -40,6 +40,9 @@
 .panel-tabs__tab:hover { background: var(--accent-soft); }
 .panel-tabs__tab[data-active='true'] { background: var(--accent-soft); color: var(--accent); }
 .panel-tabs__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   min-width: 0;
   padding: 5px 10px;
   border: 0;
@@ -49,9 +52,13 @@
   font: inherit;
   font-weight: 600;
   white-space: nowrap;
+  cursor: pointer;
+}
+.panel-tabs__label-text {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  cursor: pointer;
+  white-space: nowrap;
 }
 .panel-tabs__page,
 .panel-tabs__list-trigger {
@@ -68,7 +75,7 @@
   color: var(--text-muted);
   cursor: pointer;
 }
-.panel-tabs__list-trigger { width: 30px; border-left: 1px solid var(--border); border-radius: 0 6px 6px 0; }
+.panel-tabs__list-trigger { position: relative; width: 30px; border-left: 1px solid var(--border); border-radius: 0 6px 6px 0; }
 .panel-tabs__page[hidden] { display: none; }
 .panel-tabs__page:disabled { opacity: .3; cursor: default; }
 .panel-tabs__page:hover:not(:disabled),
@@ -123,7 +130,7 @@
 }
 .panel-tabs__check { display: inline-flex; flex: none; width: 16px; opacity: 0; }
 .panel-tabs__choice-row[data-active='true'] .panel-tabs__check { opacity: 1; }
-.panel-tabs__choice-title { min-width: 0; overflow-wrap: anywhere; }
+.panel-tabs__choice-title { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 
 /* Keep a useful label viewport when fixed actions consume most of a narrow header. */
 @container (max-width: 255px) {
