@@ -286,7 +286,7 @@ test('replays when the URL switches from new_chat to a saved prompt while sample
   assert.equal(h.events.projectNotes[0].conversationId, CONVERSATION_ID)
 })
 
-function loadSendPageFiles() {
+function loadSendPageFiles(globals = {}) {
   const logs = []
   const exports = {}
   const source = readFileSync(new URL('../src/main/page-files.ts', import.meta.url), 'utf8')
@@ -301,10 +301,11 @@ function loadSendPageFiles() {
     '../shared/deepseek-question': { isQuestionChatHome: () => false, selectionQuestionConversation: () => null },
     '../shared/platforms': { isEphemeralConversation: () => false, platformById: () => undefined }
   }
-  new Function('exports', 'require', compile(source))(exports, name => {
+  const names = Object.keys(globals)
+  new Function('exports', 'require', ...names, compile(source))(exports, name => {
     assert.ok(Object.hasOwn(deps, name), `Unexpected dependency: ${name}`)
     return deps[name]
-  })
+  }, ...names.map(name => globals[name]))
   return { sendPageFiles: exports.sendPageFiles, logs }
 }
 
@@ -378,4 +379,77 @@ test('sendPageFiles keeps AI Studio uploads alive when ?save is removed mid-uplo
   assert.equal(pathDiag?.route, 'changed')
   assert.equal(pathDiag?.urlMatches, false)
   assert.equal('url' in pathDiag, false)
+})
+
+test('sendPageFiles waits beyond 120s for slow uploads, handles ready at the deadline, and times out at 300s', async () => {
+  async function runUploadAt(readyAtMs, jumpToDeadlineOnReadyCheck = false) {
+    let now = 1_000_000
+    const start = now
+    const fakeDate = class extends Date {
+      constructor(...args) { super(...(args.length ? args : [now])) }
+      static now() { return now }
+    }
+    const fakeSetTimeout = (fn, ms = 0) => {
+      if (ms === 5000) return { unref() {} }
+      now += ms
+      queueMicrotask(fn)
+      return { unref() {} }
+    }
+    const fakeClearTimeout = () => {}
+    const { sendPageFiles, logs } = loadSendPageFiles({
+      Date: fakeDate,
+      setTimeout: fakeSetTimeout,
+      clearTimeout: fakeClearTimeout
+    })
+    let submitted = false
+    const contents = {
+      isDestroyed: () => false,
+      getURL: () => SAVED_CHAT_URL,
+      debugger: {
+        isAttached: () => false,
+        attach() {},
+        detach() {},
+        on() {},
+        removeListener() {},
+        sendCommand: async method => method === 'DOM.getDocument' ? { root: { nodeId: 1 } }
+          : method === 'DOM.querySelector' ? { nodeId: 2 } : {}
+      },
+      executeJavaScript: async code => {
+        if (code.includes('beginFileSend')) return 'ok'
+        if (code.includes('refreshFileInput')) return true
+        if (code.includes('fileSelectionApplied')) return true
+        if (code.includes('fileSendStatus')) {
+          if (submitted) return { status: 'sent' }
+          const elapsed = now - start
+          if (elapsed >= readyAtMs) {
+            if (jumpToDeadlineOnReadyCheck && elapsed >= readyAtMs + 1000) now = start + 300_000
+            return { status: 'ready', namesSeen: true }
+          }
+          return { status: 'uploading', namesSeen: false }
+        }
+        if (code.includes('attachmentDiagnostics')) return {}
+        if (code.includes('prepareFileSendCaption')) return true
+        if (code.includes('submitFileSend')) { submitted = true; return true }
+        if (code.includes('releaseFileSend')) return true
+        return null
+      }
+    }
+    const attachments = [{ path: '/tmp/large.bin', fileName: 'large.bin', mimeType: 'application/octet-stream', sizeBytes: 1024 }]
+    const outcome = await sendPageFiles(contents, 'chatgpt', attachments, 'tok-slow', () => true, new AbortController().signal)
+    return { outcome, finish: logs.findLast(entry => entry.event === 'finish'), elapsedMs: now - start }
+  }
+
+  const slowOk = await runUploadAt(180_000)
+  assert.equal(slowOk.outcome, 'ok')
+  assert.equal(slowOk.finish?.reason, 'message-confirmed')
+  assert.ok(slowOk.elapsedMs >= 181_000)
+
+  const boundaryOk = await runUploadAt(298_500, true)
+  assert.equal(boundaryOk.outcome, 'ok')
+  assert.equal(boundaryOk.finish?.reason, 'message-confirmed')
+
+  const timedOut = await runUploadAt(305_000)
+  assert.equal(timedOut.outcome, 'upload-failed')
+  assert.equal(timedOut.finish?.reason, 'upload-ready-timeout')
+  assert.ok(timedOut.elapsedMs >= 300_000 && timedOut.elapsedMs < 305_000)
 })

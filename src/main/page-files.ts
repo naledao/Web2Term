@@ -11,6 +11,7 @@ import { isQuestionChatHome, selectionQuestionConversation } from '../shared/dee
 import { isEphemeralConversation, platformById } from '../shared/platforms'
 
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+const ATTACHMENT_UPLOAD_WAIT_TIMEOUT_MS = 300_000
 const diagnosticLogPaths = new Map<FileReadingPlatform['id'], string>()
 type NativeChooserClick = { status: 'activated' | 'waiting'; kind: string; x: number; y: number; target?: Record<string, unknown> }
 
@@ -676,7 +677,8 @@ export async function sendPageFiles(
       log('files-selected', { count: attachments.length })
     }
     stage = 'upload-wait'
-    const deadline = Date.now() + (attachments.length ? 120000 : 10000)
+    const deadline = Date.now() + (attachments.length ? ATTACHMENT_UPLOAD_WAIT_TIMEOUT_MS : 10000)
+    let ready = false
     let readySince = 0
     let previousSnapshot = ''
     let lastSnapshotAt = 0
@@ -708,11 +710,11 @@ export async function sendPageFiles(
       if (snapshot?.status === 'stale' || snapshot?.status === 'no-composer' || snapshot?.status === 'upload-failed') return finish('upload-failed', snapshot.status)
       if (snapshot?.status === 'ready' && pending.size === 0) {
         readySince ||= Date.now()
-        if (Date.now() - readySince >= 1000) break
+        if (Date.now() - readySince >= 1000) { ready = true; break }
       } else readySince = 0
       await pause(250)
     }
-    if (!readySince || Date.now() >= deadline) return finish('upload-failed', 'upload-ready-timeout')
+    if (!ready) return finish('upload-failed', 'upload-ready-timeout')
     if (!current() || signal.aborted) return finish('cancelled', 'context-changed')
     // Even an attachment-only result may need the conversation's due full prompt.
     {

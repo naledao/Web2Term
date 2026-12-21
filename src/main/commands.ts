@@ -1048,7 +1048,7 @@ export class CommandRunner {
       return true
     }
     const key = parsed.messageId.trim() || `files:${createHash('sha256').update(conversationId + JSON.stringify(validated)).digest('hex')}`
-    const created = this.deps.store.createExecution({ messageId: key, conversationId, command: `读取文件：\n${validated.files.map((file) => file.path).join('\n')}`, description: validated.description, timeoutSeconds: 180, status: 'pending', createdAt: Date.now(), fileRequest: { ...validated, context }, ...(taskContext ? { taskContext } : {}) })
+    const created = this.deps.store.createExecution({ messageId: key, conversationId, command: `读取文件：\n${validated.files.map((file) => file.path).join('\n')}`, description: validated.description, timeoutSeconds: 540, status: 'pending', createdAt: Date.now(), fileRequest: { ...validated, context }, ...(taskContext ? { taskContext } : {}) })
     if (!created) return true
     this.appendLine({ kind: 'notice', text: `检测到文件读取请求（${validated.files.length} 个文件，${context.scope === 'ssh' ? 'SSH' : '本机'}）` })
     this.broadcastExecutions(conversationId)
@@ -1077,7 +1077,8 @@ export class CommandRunner {
       } catch { return false }
     }
     const token = `files-${createHash('sha256').update(record.conversationId + record.messageId).digest('hex').slice(0, 24)}`
-    const timeout = setTimeout(() => controller.abort(), 180000)
+    // Budget covers up to 3 file reads (SSH: 60s each), the 300s attachment upload wait, and chooser/caption/confirm headroom.
+    const timeout = setTimeout(() => controller.abort(), 540_000)
     let result = this.fileResults.get(record.messageId)
     const reused = !!result
     try {
