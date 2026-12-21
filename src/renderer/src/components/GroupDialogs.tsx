@@ -157,7 +157,7 @@ export function GroupSettingsDialog({ group, agents, projects, onClose, onSaved,
     setBusy(true)
     setError('')
     try {
-      await window.api.archiveGroup(group.id)
+      if (!await window.api.archiveGroup(group.id)) throw new Error('群聊已归档或不可用。')
       onArchived()
     } catch (cause) {
       setError(cleanError(cause))

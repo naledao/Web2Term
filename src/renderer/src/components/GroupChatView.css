@@ -9,6 +9,13 @@
   color: var(--text);
 }
 
+.group-shell > .app {
+  flex: 1;
+  width: 100%;
+  height: auto;
+  min-height: 0;
+}
+
 .group-tabs {
   display: flex;
   align-items: center;

@@ -35,7 +35,7 @@
 .workspace[data-palette][data-theme] :is(.workspace__content,.app,.stage,.stage__slot,.stage__alternate-card,.conversation-transcript) {
   background: var(--bg) !important; color: var(--text) !important; border-color: var(--border) !important;
 }
-.workspace[data-palette] .workspace__content > .app { padding: 0; gap: 0; grid-template-rows: minmax(46px,auto) minmax(0,1fr) auto; }
+.workspace[data-palette] :is(.workspace__content, .group-shell) > .app { padding: 0; gap: 0; grid-template-rows: minmax(46px,auto) minmax(0,1fr) auto; }
 .workspace[data-palette] .app .topbar { container: workbench-content / inline-size; }
 .workspace[data-palette] .app:not(.app--panel-collapsed) { grid-template-columns: minmax(0,1fr) clamp(min(320px,50%),var(--panel-width),max(min(320px,50%),100% - 360px)); }
 .workspace[data-palette][data-theme] .app :is(.topbar,.stage,.panel,.statusbar) { border: 0; box-shadow: none; border-radius: 0; min-width: 0; min-height: 0; }
@@ -113,21 +113,21 @@
 }
 
 /* All four arrangements keep the very same stage, composer, tabs and PTY inputs mounted. */
-.workspace[data-palette][data-layout]:not([data-layout=split]) .workspace__content > .app {
+.workspace[data-palette][data-layout]:not([data-layout=split]) :is(.workspace__content, .group-shell) > .app {
   --dock: clamp(196px, var(--dock-height, 29%), max(196px, 100% - 288px));
   grid-template-columns: minmax(0,1fr); grid-template-rows: minmax(46px,auto) minmax(0,1fr) var(--dock) auto;
   grid-template-areas: 'topbar' 'stage' 'panel' 'status';
 }
-.workspace[data-palette][data-layout=review]:not([data-layout=split]) .workspace__content > .app {
+.workspace[data-palette][data-layout=review]:not([data-layout=split]) :is(.workspace__content, .group-shell) > .app {
   grid-template-columns: minmax(0,1fr) clamp(280px,var(--review-chat-width, clamp(310px,34%,520px)),100% - 290px);
   grid-template-areas: 'topbar topbar' 'review stage' 'panel panel' 'status status';
 }
-.workspace[data-palette][data-layout=dual]:not([data-layout=split]) .workspace__content > .app {
+.workspace[data-palette][data-layout=dual]:not([data-layout=split]) :is(.workspace__content, .group-shell) > .app {
   --dock: clamp(196px,var(--dock-height, 52%),max(196px,100% - 310px));
   grid-template-rows: minmax(46px,auto) var(--dock) minmax(0,1fr) auto;
   grid-template-areas: 'topbar' 'panel' 'stage' 'status';
 }
-.workspace[data-palette][data-layout]:not([data-layout=split]) .workspace__content > .app.app--panel-collapsed { --dock: 34px; }
+.workspace[data-palette][data-layout]:not([data-layout=split]) :is(.workspace__content, .group-shell) > .app.app--panel-collapsed { --dock: 34px; }
 .workspace[data-palette][data-theme] .app .panel { padding: 0; background: var(--workbench-paper) !important; color: var(--text) !important; border-left: 1px solid var(--border); }
 .workspace[data-palette]:not([data-layout=split]) .app .panel { border-top: 1px solid var(--border); border-left: 0; }
 .workspace[data-palette]:not([data-layout=split]) .panel__resizer { inset: -3px 0 auto; height: 6px; width: auto; cursor: ns-resize; z-index: 3; }
@@ -494,11 +494,11 @@
     animation: sidebar-in-left 200ms var(--sidebar-motion-ease) 40ms both;
   }
 
-  .workspace[data-palette][data-layout=split] .workspace__content > .app[data-panel-animating] {
+  .workspace[data-palette][data-layout=split] :is(.workspace__content, .group-shell) > .app[data-panel-animating] {
     grid-template-columns: minmax(0, 1fr) var(--panel-anim-size);
     transition: grid-template-columns var(--sidebar-motion-duration) var(--sidebar-motion-ease);
   }
-  .workspace[data-palette][data-layout]:not([data-layout=split]) .workspace__content > .app[data-panel-animating] {
+  .workspace[data-palette][data-layout]:not([data-layout=split]) :is(.workspace__content, .group-shell) > .app[data-panel-animating] {
     --dock: var(--panel-anim-size);
     transition: grid-template-rows var(--sidebar-motion-duration) var(--sidebar-motion-ease);
   }

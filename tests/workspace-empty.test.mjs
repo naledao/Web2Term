@@ -16,7 +16,7 @@ const code = functions.map(name => {
 }).join('\n')
 const compiled = ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
 
-function fixture(ids = [], current = ids[0] ?? null) {
+function fixture(ids = [], current = ids[0] ?? null, groups = []) {
   const disposed = []
   const snapshots = []
   const persisted = []
@@ -30,13 +30,14 @@ function fixture(ids = [], current = ids[0] ?? null) {
   let archivedBroadcasts = 0
   let splashCloses = 0
   let shown = 0
-  const runtimes = new Map(ids.map(id => [id, { web2term: null, dispose() { disposed.push(id) }, setActive() {} }]))
+  const runtimes = new Map(ids.map(id => [id, { id, web2term: null, getGroupId: () => null, dispose() { disposed.push(id) }, setActive() {} }]))
   const context = {
-    runtimes, currentSessionId: current, workspaceOpenSshDialog: true,
+    runtimes, currentSessionId: current, currentGroupId: null, workspaceOpenSshDialog: true,
     managerWindow: { isDestroyed: () => false, isMinimized: () => false, show() { shown++ }, focus() {}, restore() {} },
     nacosViews: new Map(), pendingQuestionsBySession: new Map(), web2termConnection: null,
     scheduledTasks: { pauseSession(id) { paused.push(id) } },
     store: {
+      groups: { listGroups: () => groups, getGroup: id => groups.find(group => group.id === id) },
       getManagedSession(id) { return savedRecords.get(id) ?? null },
       archiveManagedSession(id, ts) { archived.push({ id, ts }); const row = savedRecords.get(id); if (row) row.archivedAt = ts ?? 1; return true },
       unarchiveManagedSession(id) { unarchived.push(id); const row = savedRecords.get(id); if (row) row.archivedAt = null; return true },
@@ -55,6 +56,7 @@ function fixture(ids = [], current = ids[0] ?? null) {
     broadcastManagedSessions() {}, broadcastArchivedSessions() { archivedBroadcasts++ }, broadcastSshTransfers() {},
     createSession() { throw new Error('An implicit chat must never be created') },
     disconnectUnusedWeb2term() { throw new Error('Unexpected remote disconnect') },
+    selectGroup(id, memberId = null) { context.currentGroupId = id; context.currentSessionId = memberId; return true },
     selectSession(id, sshDialog = false) { selected.push(id); context.currentSessionId = id; context.workspaceOpenSshDialog = sshDialog; return true }
   }
   const actions = new Script(`${compiled}\n({ showEmptyWorkspace, showWorkspaceManager, restoreWorkspaceSelection, archiveSession, unarchiveSession, deleteArchivedSession })`).runInNewContext(context)
@@ -144,4 +146,16 @@ test('startup restores an existing selection and SSH dialog, or falls back to an
   app.actions.restoreWorkspaceSelection('missing', false)
   assert.equal(app.context.currentSessionId, 'first')
   assert.equal(app.splashCloses, 0)
+})
+
+
+test('restoring a group keeps only a member belonging to that group selected', () => {
+  const app = fixture(['member', 'standalone'], null, [{ id: 'group', archivedAt: null }])
+  app.runtimes.get('member').getGroupId = () => 'group'
+  app.actions.restoreWorkspaceSelection('member', false, 'group')
+  assert.equal(app.context.currentGroupId, 'group')
+  assert.equal(app.context.currentSessionId, 'member')
+  app.actions.restoreWorkspaceSelection('standalone', false, 'group')
+  assert.equal(app.context.currentGroupId, 'group')
+  assert.equal(app.context.currentSessionId, null)
 })

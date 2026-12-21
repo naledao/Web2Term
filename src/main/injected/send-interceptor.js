@@ -311,7 +311,9 @@
         pendingQuestionFound: state.pendingQuestion !== null,
         lastHandledMessageId: state.lastCommandMessageId
       } : {}
-      const event = { ...diagnostic, ...submission, ...payload }
+      const groupTurnId = ['assistant-message', 'reply-error'].includes(payload.event) && !PAGE.dotChat && !onDotSurface() &&
+        mailSourceSubmissionId?.startsWith('user:group:') ? mailSourceSubmissionId.slice('user:group:'.length) : undefined
+      const event = { ...diagnostic, ...submission, ...(groupTurnId ? { groupTurnId } : {}), ...payload }
       if (event.event === 'user-message') {
         mailSourceSubmissionId = event.submissionId
         if (event.submissionKind === 'goal') computerSourceSubmissionId = event.submissionId
@@ -4480,6 +4482,7 @@
         scheduleScrollToBottom()
       }
       if (ok && !isRaw) report({ event: 'user-message', text: userTextOf(text), attachmentToken: attachmentToken || undefined,
+        ...(sendContext.scope?.group ? { submissionId: 'user:group:' + sendContext.scope.token } : {}),
         ...(sendContext.userSkills ? { userSkills: sendContext.userSkills } : {}),
         ...(sendContext.reviewToken ? { reviewToken: sendContext.reviewToken, taskPromptGeneration: sendContext.taskPromptGeneration } : {}),
         ...(sendContext.scheduledRunId ? { scheduledRunId: sendContext.scheduledRunId, submissionId: 'user:scheduled:' + sendContext.scheduledRunId } : {}),
@@ -4523,6 +4526,12 @@
         (sendContext.computerResultToken !== undefined && sendContext.computerResultToken !== computerResultToken) ||
         (sendContext.path !== undefined && sendContext.path !== location.pathname)) {
       finish(false)
+      return
+    }
+
+    if (sendContext.scope?.group && location.pathname !== sendContext.scope.path) {
+      state.programmatic = false
+      if (done) done(sendContext.scope.attempted ? 'stuck' : 'cancelled')
       return
     }
 
@@ -5269,8 +5278,9 @@
     dotUnsentResult = null
     const scheduled = !!send?.scheduledRunId || (send?.terminal === true && send?.result === true && dotReply?.scheduled === true)
     const backgroundMessageIds = send?.terminal && send?.result ? dotReply?.backgroundMessageIds : undefined
+    const groupTurnId = send?.scope?.group ? send.scope.token : send?.result && !send.backgroundReplyAnchor ? dotReply?.groupTurnId : undefined
     dotReply = { ...operation, userId: messageIdOf(row), replies: new Map(), terminal: send?.terminal === true, scheduled,
-      backgroundMessageIds, backgroundReplyAnchor: send?.backgroundReplyAnchor, reviewToken: send?.reviewToken }
+      backgroundMessageIds, backgroundReplyAnchor: send?.backgroundReplyAnchor, reviewToken: send?.reviewToken, groupTurnId }
     if (send?.backgroundMessageId && dotReply.terminal) {
       dotReply.backgroundMessageIds ??= new Set()
       dotReply.backgroundMessageIds.add(send.backgroundMessageId)
@@ -5296,6 +5306,7 @@
       const scheduledRunId = send?.scheduledRunId
       const text = userTextOf(data.text)
       dotReport('user-message', operation, { ...data, text, dotTerminal: dotReply.terminal,
+        ...(groupTurnId ? { submissionId: 'user:group:' + groupTurnId } : {}),
         ...(send?.userSkills?.length ? { userSkills: send.userSkills } : {}),
         ...(send?.reviewToken ? { reviewToken: send.reviewToken } : {}),
         ...(scheduledRunId ? { scheduledRunId, submissionId: 'user:scheduled:' + scheduledRunId } : {}),
@@ -5618,13 +5629,13 @@
     let deadline = startedAt + (dispatched ? DOT_SEND_CONFIRM_TIMEOUT_MS : SEND_TIMEOUT_MS)
     try {
       while (Date.now() < deadline) {
-        if (operation.cancelled || !dotDocumentCurrent(operation) || (send?.resultToken !== undefined && send.resultToken !== computerResultToken)) {
+        if (operation.cancelled || send?.scope?.cancelled || !dotDocumentCurrent(operation) || (send?.resultToken !== undefined && send.resultToken !== computerResultToken)) {
           const composer = getComposer()
           const sameDocument = operation.path === location.pathname && operation.epoch === computerPageEpoch
           if (sameDocument && !dispatched && !operation.edited && composer && matchesDraft(composer)) {
             insertText(composer, send?.nativeDraft ? send.text : '')
           }
-          return dispatched ? 'stuck' : 'stale'
+          return dispatched ? 'stuck' : send?.scope?.cancelled ? 'cancelled' : 'stale'
         }
         const composer = getComposer()
         if (!dispatched) {
@@ -5729,7 +5740,7 @@
   }
 
   function submitDotText(composer, text, { result = false, nativeDraft = false, question = null, resultToken,
-    userSkills, scheduledRunId, conversationPromptInjected = false, backgroundMessageId, backgroundReplyAnchor, reviewToken, computerResult, dotToolMessageId, reuseInjection = null } = {}) {
+    userSkills, scheduledRunId, conversationPromptInjected = false, backgroundMessageId, backgroundReplyAnchor, reviewToken, computerResult, dotToolMessageId, reuseInjection = null, scope } = {}) {
     if (question && (question !== state.pendingQuestion || question.dot !== dotReply ||
       !dotDocumentCurrent(question.dot) || messageIdOf(dotUserRows().at(-1)) !== question.dot.userId)) return Promise.resolve('stale')
     const ownedDraft = question && state.answerDraft?.messageId === question.messageId ? state.answerDraft.text : null
@@ -5749,6 +5760,7 @@
         composerTextLength: readComposer(composer).length })
       return Promise.resolve('insert-failed')
     }
+    if (scope) scope.payload = payload
     if (!reuseInjection) reportDotInjection(dotDocumentScope(), injection)
     dotUnsentResult = null
     return observeDotSend(payload, liveComposer => {
@@ -5759,7 +5771,7 @@
       pressButton(button)
       return true
     }, { text, terminal, injection, result, nativeDraft, question, resultToken, userSkills, scheduledRunId,
-      backgroundMessageId, backgroundReplyAnchor, reviewToken, computerResult, dotToolMessageId }).then(outcome => {
+      backgroundMessageId, backgroundReplyAnchor, reviewToken, computerResult, dotToolMessageId, scope }).then(outcome => {
       if (outcome === 'stuck' && question && state.pendingQuestion === question &&
         composerMatches(getComposer(), payload)) state.answerDraft = { messageId: question.messageId, text: payload }
       return outcome
@@ -5907,6 +5919,12 @@
         pending.replies.set(messageId, text)
         pending.lastReplyChangeAt = Date.now()
         dotReport(event, pending, { messageId, text, dotReplyAnchor: pending.anchorId ?? pending.backgroundReplyAnchor })
+      }
+      if (pending.groupTurnId && !pending.groupReplyReported && row === rows.at(-1) &&
+        (!pending.terminal || terminal) && !dotTyping() && !dotReplacingActivity()) {
+        if (Date.now() - pending.lastReplyChangeAt < REPLY_SETTLE_MS) { scheduleCheck(); continue }
+        pending.groupReplyReported = true
+        dotReport('group-reply-settled', pending, { groupTurnId: pending.groupTurnId, messageId, text })
       }
       if ((!terminal && !(pending.backgroundReplyAnchor && row === rows.at(-1))) || dotTyping() || dotReplacingActivity()) continue
       if (pending.waitingForCompletionBody) {
@@ -10187,7 +10205,8 @@
         if (scheduledRunId && (!state.enabled || !state.promptInjectionEnabled || state.awaitingReplySince !== 0 ||
           computerResultToken !== 'scheduled:' + scheduledRunId || options.computerResultToken !== computerResultToken)) return 'busy'
         return submitDotText(element, normalizeLineEndings(text), { userSkills: options.userSkills, scheduledRunId, reviewToken,
-          resultToken: options.computerResultToken, conversationPromptInjected: !!scheduledRunId && options.conversationPromptInjected === true })
+          resultToken: options.computerResultToken, conversationPromptInjected: !!scheduledRunId && options.conversationPromptInjected === true,
+          scope: options.scope })
       }
       // Same guards as before, each now named in the raw-send log: a bare 'busy' left
       // "the focus view cannot send after startup" with nothing to read.
@@ -10237,12 +10256,12 @@
       ))
     },
 
-    sendScopedUser(text, expectedPath, token, allowNewConversation = false) {
+    sendScopedUser(text, expectedPath, token, allowNewConversation = false, group = false) {
       if (typeof token !== 'string' || !/^[\w-]{1,128}$/.test(token)) return Promise.resolve('invalid')
       if (scopedUserSend || state.programmatic) return Promise.resolve('busy')
-      const scope = { token, path: expectedPath, allowNewConversation, cancelled: false, attempted: false, payload: null }
+      const scope = { token, path: expectedPath, allowNewConversation, group, cancelled: false, attempted: false, payload: null }
       scopedUserSend = scope
-      return this.sendUser(text, expectedPath, { scope }).finally(() => {
+      return this.sendUser(text, expectedPath, { scope, fromFocus: group }).finally(() => {
         if (scopedUserSend === scope) scopedUserSend = null
       })
     },

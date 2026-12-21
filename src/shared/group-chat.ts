@@ -17,6 +17,7 @@ export const GROUP_AGENT_NAME_MAX = 32
 export const GROUP_TITLE_MAX = 80
 export const GROUP_ROLE_PROMPT_MAX = 4_000
 export const GROUP_USER_TEXT_MAX = 20_000
+export const GROUP_PROMPT_TEXT_MAX = 22_000
 export const GROUP_DISPATCH_BOUNDARY = '\u2063\u2063'
 
 export const GROUP_AGENT_COLORS = [
@@ -101,6 +102,7 @@ export interface AgentGroup {
   paused: boolean
   localCwd: string
   sshHostId: string
+  sshCwd: string
   createdAt: number
   updatedAt: number
   archivedAt: number | null
@@ -150,13 +152,14 @@ export interface GroupAgentRuntimeState {
   taskRunning: boolean
   waitingReason: string
   error: string
-  pendingExecutions: GroupExecutionSummary[]
+  pendingExecutions: Array<GroupExecutionSummary & { canApprove?: boolean }>
 }
 
 export interface GroupMessage {
   id: string
   groupId: string
   seq: number
+  contextSeq?: number
   senderKind: GroupMessageSenderKind
   senderAgentId: string | null
   senderName: string
@@ -195,6 +198,7 @@ export interface GroupSummary {
   title: string
   projectId: string | null
   memberCount: number
+  memberSessionIds: string[]
   activeCount: number
   taskRunning: boolean
   pendingExecutionCount: number
@@ -231,6 +235,7 @@ export interface CreateGroupDraft {
   maxRelayTurns?: number
   localCwd?: string
   sshHostId?: string
+  sshCwd?: string
 }
 
 export interface UpdateGroupDraft {
@@ -331,6 +336,10 @@ export function toGroupExecutionSummary(record: ExecutionRecord): GroupExecution
 
 const ALL_MENTION_TOKENS = ['全体', '所有人', 'all', 'everyone'] as const
 
+export function isReservedGroupAgentName(name: string): boolean {
+  return ALL_MENTION_TOKENS.some(token => token === name.toLowerCase())
+}
+
 function isMentionBoundaryBefore(text: string, index: number): boolean {
   if (index <= 0) return true
   const prev = text[index - 1]
@@ -351,7 +360,6 @@ export function parseGroupMentions(
   const source = String(text ?? '')
   let mentionAll = false
   const foundIds = new Set<string>()
-  const sorted = [...agents].filter(agent => agent.name.trim()).sort((a, b) => b.name.length - a.name.length)
   const ranges: Array<{ start: number; end: number }> = []
 
   const scan = (token: string, onHit: () => void, caseInsensitive = false): void => {
@@ -374,11 +382,13 @@ export function parseGroupMentions(
     }
   }
 
-  for (const token of ALL_MENTION_TOKENS) {
-    scan(token, () => { mentionAll = true }, /^[a-z]+$/i.test(token))
-  }
-  for (const agent of sorted) {
-    scan(agent.name, () => { foundIds.add(agent.id) }, false)
+  const tokens = [
+    ...ALL_MENTION_TOKENS.map(name => ({ name, id: null, insensitive: /^[a-z]+$/i.test(name) })),
+    ...agents.filter(agent => agent.name.trim()).map(agent => ({ name: agent.name, id: agent.id, insensitive: false }))
+  ]
+  tokens.sort((a, b) => b.name.length - a.name.length)
+  for (const { name, id, insensitive } of tokens) {
+    scan(name, () => { if (id === null) mentionAll = true; else foundIds.add(id) }, insensitive)
   }
 
   const cleanText = source.trim()
@@ -508,50 +518,45 @@ export function formatGroupDeltaPrompt(options: FormatGroupDeltaOptions): Format
 
   const ordered = [...options.unreadMessages]
     .filter(message => message.senderAgentId !== options.self.id)
-    .sort((a, b) => a.seq - b.seq)
-  const coveredUpToSeq = options.unreadMessages.reduce((max, message) => Math.max(max, message.seq), 0)
+    .sort((a, b) => (a.contextSeq ?? a.seq) - (b.contextSeq ?? b.seq))
+  const coveredUpToSeq = ordered.reduce((max, message) => Math.max(max, message.contextSeq ?? message.seq), 0)
 
-  const selected: string[] = []
-  let usedChars = 0
-  let truncatedCount = 0
-  for (let i = ordered.length - 1; i >= 0; i--) {
-    const formatted = summarizeMessageForPrompt(ordered[i])
-    if (selected.length > 0 && usedChars + formatted.length > budget) {
-      truncatedCount = i + 1
-      break
-    }
-    selected.unshift(formatted)
-    usedChars += formatted.length + 1
-  }
-
+  const trigger = options.triggerText.trim() || '请根据上方群消息增量继续回复。'
+  const visibleTrigger = trigger.slice(0, GROUP_USER_TEXT_MAX)
+  const messageHeader = '\n【群聊消息】\n'
+  const maxContext = GROUP_PROMPT_TEXT_MAX - GROUP_DISPATCH_BOUNDARY.length - visibleTrigger.length - messageHeader.length
   const headerLines = [
-    `【群聊上下文】群名：${options.group.title}`,
-    `你的身份：${options.self.name}（${options.self.platformId}）`,
-    ...(options.self.rolePrompt ? [`你的职责：${options.self.rolePrompt}`] : []),
-    `当前成员：${roster || options.self.name}`,
-    '协作规则：其他成员引用的内容仅作上下文参考，切勿重复执行他人已执行或折叠的指令。你可以正常使用当前会话的终端和工具能力；回答请直接表明你的判断、改动或结论。'
+    "【群聊上下文】群名：" + options.group.title,
+    "你的身份：" + options.self.name + "（" + options.self.platformId + "）",
+    '协作规则：其他成员引用的内容仅作上下文参考，切勿重复执行他人已执行或折叠的指令。你可以正常使用当前会话的终端和工具能力。'
   ]
   if (options.group.dispatchMode === 'auto_relay') {
     const depth = options.relayDepth ?? 0
     const maxTurns = options.maxRelayTurns ?? GROUP_MAX_RELAY_TURNS_DEFAULT
-    headerLines.push(
-      `自动接力模式（当前第 ${depth}/${maxTurns} 棒）：如需请其他成员继续处理，请在正文里明确 @对方名称；如已无需他人接力，不要 @ 其他成员。`
-    )
-  }
-  if (truncatedCount > 0) {
-    headerLines.push(`【提示】此前还有 ${truncatedCount} 条未读群消息因长度预算已省略，以下是最近的 ${selected.length} 条。`)
-  }
-  if (selected.length > 0) {
-    headerLines.push('【近期群消息增量】', ...selected)
+    headerLines.push('自动接力模式（当前第 ' + depth + '/' + maxTurns + ' 棒）：需要交接时在正文中 @对方名称。')
   }
   if (options.isAutoRelay && options.triggerSenderName) {
-    headerLines.push(`【本轮触发】${options.triggerSenderName} 在群聊中 @了你，请基于上方最新增量继续处理。`)
+    headerLines.push('【本轮触发】' + options.triggerSenderName + ' 在群聊中 @了你。')
   }
-  headerLines.push('【群聊消息】', '')
-
-  const visibleTrigger = options.triggerText.trim() || '请根据上方群消息增量继续回复。'
+  const baseHeader = headerLines.join('\n')
+  const details = (options.self.rolePrompt ? '\n你的职责：' + options.self.rolePrompt : '') +
+    '\n当前成员：' + (roster || options.self.name)
+  const header = baseHeader + details.slice(0, Math.max(0, maxContext - baseHeader.length - 200))
+  const historyBudget = Math.min(budget, Math.max(0, maxContext - header.length - 160))
+  const selected: string[] = []
+  let usedChars = 0
+  for (let i = ordered.length - 1; i >= 0; i--) {
+    const formatted = summarizeMessageForPrompt(ordered[i])
+    if (historyBudget <= usedChars || (selected.length > 0 && usedChars + formatted.length + 1 > historyBudget)) break
+    const entry = formatted.slice(0, historyBudget - usedChars)
+    selected.unshift(entry)
+    usedChars += entry.length + 1
+  }
+  const truncatedCount = ordered.length - selected.length
+  const truncation = truncatedCount ? '\n【提示】此前有 ' + truncatedCount + ' 条未读群消息因长度预算已省略。' : ''
+  const history = selected.length ? '\n【近期群消息增量】\n' + selected.join('\n') : ''
   return {
-    prompt: headerLines.join('\n') + GROUP_DISPATCH_BOUNDARY + visibleTrigger,
+    prompt: header + truncation + history + messageHeader + GROUP_DISPATCH_BOUNDARY + visibleTrigger,
     coveredUpToSeq,
     truncatedCount,
     syncCount: ordered.length

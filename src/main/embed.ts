@@ -477,8 +477,9 @@ export interface EmbedHandlers {
   /** Attachments the page sent, as an estimate of the context they take, in characters. */
   onContextTraffic?(chars: number): void
   /** An assistant message that belongs in the app's conversation transcript. */
-  onAssistantMessage(messageId: string, text: string, fallback?: boolean, dotReplyAnchor?: string): void
-  onReplyError?(): void
+  onAssistantMessage(messageId: string, text: string, fallback?: boolean, dotReplyAnchor?: string, groupTurnId?: string): void
+  onGroupReplySettled?(groupTurnId: string, text: string): void
+  onReplyError?(groupTurnId?: string): void
   onReplyRerun?(): void
   /** Expanded thinking/search parts captured after deferred disclosure expansion. */
   onAssistantReasoning?(messageId: string, parts: FocusPart[]): void
@@ -2509,10 +2510,10 @@ export class ChatGptEmbed {
   }
 
   /** A dialog approval belongs to one live target, including throughout page-side retries. */
-  async sendScopedUserTask(text: string, signal: AbortSignal, isCurrent: () => boolean): Promise<FocusSendOutcome> {
+  async sendScopedUserTask(text: string, signal: AbortSignal, isCurrent: () => boolean, groupTurnId?: string): Promise<FocusSendOutcome> {
     const contents = this.liveContents()
     if (!contents) return 'unavailable'
-    const token = randomUUID(), generation = this.taskPromptGeneration, epoch = this.computerPageEpoch
+    const token = groupTurnId ?? randomUUID(), generation = this.taskPromptGeneration, epoch = this.computerPageEpoch
     const current = (): boolean => !signal.aborted && isCurrent() && !contents.isDestroyed() &&
       generation === this.taskPromptGeneration && epoch === this.computerPageEpoch
     const cancel = (): void => {
@@ -2529,8 +2530,9 @@ export class ChatGptEmbed {
       attempted = true
       const outcome: unknown = await this.runUserSendScript(
         contents,
-        `window.__cmdTerminalInterceptor?.sendScopedUser(${JSON.stringify(text)},${JSON.stringify(url.pathname)},${JSON.stringify(token)},${allowNewConversation}) ?? 'unavailable'`)
+        `window.__cmdTerminalInterceptor?.sendScopedUser(${JSON.stringify(text)},${JSON.stringify(url.pathname)},${JSON.stringify(token)},${allowNewConversation},${!!groupTurnId}) ?? 'unavailable'`)
       if (outcome === 'cancelled') return 'cancelled'
+      if (groupTurnId && outcome === 'ok') return 'ok'
       if (!current()) return 'unknown'
       return ['ok', 'busy', 'stuck', 'no-composer', 'insert-failed', 'unavailable', 'invalid'].includes(String(outcome)) ? outcome as FocusSendOutcome : 'unknown'
     } catch { return attempted ? 'unknown' : 'cancelled' }
@@ -3320,7 +3322,7 @@ export class ChatGptEmbed {
         const location = this.allowedPagePath(this.liveContents())
         if (!location || payload.pagePath !== location.pathname || payload.computerPageEpoch !== this.computerPageEpoch ||
           payload.taskPromptGeneration !== this.taskPromptGeneration) return
-        const chatEvent = ['user-message', 'assistant-message', 'assistant-history-markdown', 'question-cleared', 'dot-send-failed', 'focus-ui-click'].includes(payload.event)
+        const chatEvent = ['user-message', 'assistant-message', 'group-reply-settled', 'assistant-history-markdown', 'question-cleared', 'dot-send-failed', 'focus-ui-click'].includes(payload.event)
         if (!chatEvent) {
           const taskEvents = ['command', 'read-files', 'task-finished', 'question', 'tool-prompt-read', 'project-notes-read', 'project-rules-request', 'scheduled-task', 'mail-notification',
             'focus-review-reply', 'computer-request', 'dot-reply-settled']
@@ -3363,6 +3365,7 @@ export class ChatGptEmbed {
     let completionBoundarySynced: boolean | undefined
     // A confirmed send replans at once; the log line describes the plan the send carried.
     const injectionMode = (payload.injectionPlanToken ? this.injectionPlans?.get(payload.injectionPlanToken)?.plan?.mode : null) ?? this.injectionPlan?.mode ?? null
+    const groupTurnId = typeof payload.groupTurnId === 'string' && /^[0-9a-f-]{36}$/i.test(payload.groupTurnId) ? payload.groupTurnId : undefined
     switch (payload.event) {
       case 'installed':
         this.interceptor.installed = true
@@ -3484,8 +3487,11 @@ export class ChatGptEmbed {
         if (payload.dotReplyAnchor !== undefined && (!this.interceptorOnDot || typeof payload.dotReplyAnchor !== 'string' ||
           !payload.dotReplyAnchor || payload.dotReplyAnchor.length > 512)) break
         if (payload.messageId && typeof payload.text === 'string' && payload.text.trim() !== '') {
-          this.handlers.onAssistantMessage(payload.messageId, payload.text, payload.fallback === true, payload.dotReplyAnchor)
+          this.handlers.onAssistantMessage(payload.messageId, payload.text, payload.fallback === true, payload.dotReplyAnchor, groupTurnId)
         }
+        break
+      case 'group-reply-settled':
+        if (dotReport && groupTurnId && typeof payload.text === 'string') this.handlers.onGroupReplySettled?.(groupTurnId, payload.text)
         break
       case 'dot-reply-settled':
         if (dotReport && this.taskActionSource(payload) && typeof payload.messageId === 'string' && payload.messageId && payload.messageId.length <= 512)
@@ -3687,7 +3693,7 @@ export class ChatGptEmbed {
           if (!this.platform.allowedOriginPattern.test(url.href) || payload.pagePath !== url.pathname) break
         } catch { break }
         if (payload.event === 'reply-error') {
-          this.handlers.onReplyError?.()
+          this.handlers.onReplyError?.(groupTurnId)
           this.completeTask()
         } else {
           this.handlers.onReplyRerun?.()

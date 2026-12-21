@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import {
+  GROUP_AGENT_NAME_MAX,
   GROUP_MAX_RELAY_TURNS_DEFAULT,
   clampMaxRelayTurns,
   isGroupAllOrder,
   isGroupColor,
   isGroupDispatchMode,
+  isReservedGroupAgentName,
   normalizeGroupAgentName,
   normalizeGroupTitle,
   normalizeRolePrompt,
@@ -34,6 +36,7 @@ CREATE TABLE IF NOT EXISTS agent_groups (
   paused            INTEGER NOT NULL DEFAULT 0,
   local_cwd         TEXT NOT NULL DEFAULT '',
   ssh_host_id       TEXT NOT NULL DEFAULT '',
+  ssh_cwd           TEXT NOT NULL DEFAULT '',
   created_at        INTEGER NOT NULL,
   updated_at        INTEGER NOT NULL,
   archived_at       INTEGER
@@ -66,6 +69,7 @@ CREATE TABLE IF NOT EXISTS group_messages (
   id                  TEXT PRIMARY KEY,
   group_id            TEXT NOT NULL REFERENCES agent_groups(id) ON DELETE CASCADE,
   seq                 INTEGER NOT NULL,
+  context_seq         INTEGER,
   sender_kind         TEXT NOT NULL CHECK(sender_kind IN ('user', 'agent', 'system', 'tool')),
   sender_agent_id     TEXT,
   sender_name         TEXT NOT NULL DEFAULT '',
@@ -98,6 +102,7 @@ interface GroupRow {
   paused: number
   local_cwd: string
   ssh_host_id: string
+  ssh_cwd: string
   created_at: number
   updated_at: number
   archived_at: number | null
@@ -125,6 +130,7 @@ interface GroupMessageRow {
   id: string
   group_id: string
   seq: number
+  context_seq: number | null
   sender_kind: GroupMessageSenderKind
   sender_agent_id: string | null
   sender_name: string
@@ -164,6 +170,7 @@ function mapGroup(row: GroupRow): AgentGroup {
     paused: row.paused !== 0,
     localCwd: row.local_cwd,
     sshHostId: row.ssh_host_id,
+    sshCwd: row.ssh_cwd,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     archivedAt: row.archived_at ?? null
@@ -195,6 +202,7 @@ function mapMessage(row: GroupMessageRow): GroupMessage {
     id: row.id,
     groupId: row.group_id,
     seq: row.seq,
+    contextSeq: row.context_seq ?? 0,
     senderKind: row.sender_kind,
     senderAgentId: row.sender_agent_id,
     senderName: row.sender_name,
@@ -238,6 +246,7 @@ export interface CreateGroupInput {
   maxRelayTurns?: number
   localCwd?: string
   sshHostId?: string
+  sshCwd?: string
 }
 
 export interface UpdateGroupInput {
@@ -311,6 +320,37 @@ export class GroupStore {
     this.db = db
     this.db.exec('PRAGMA foreign_keys = ON;')
     this.db.exec(GROUP_SCHEMA)
+    const hasColumn = (table: string, column: string): boolean =>
+      (this.db.prepare('PRAGMA table_info(' + table + ')').all() as Array<{ name: string }>).some(item => item.name === column)
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      if (!hasColumn('agent_groups', 'ssh_cwd')) {
+        this.db.exec("ALTER TABLE agent_groups ADD COLUMN ssh_cwd TEXT NOT NULL DEFAULT ''")
+        this.db.exec("UPDATE agent_groups SET ssh_cwd = COALESCE((SELECT ssh_cwd FROM managed_sessions WHERE group_id = agent_groups.id AND ssh_host_id = agent_groups.ssh_host_id LIMIT 1), '') WHERE ssh_host_id != ''")
+      }
+      if (!hasColumn('group_messages', 'context_seq')) {
+        this.db.exec('ALTER TABLE group_messages ADD COLUMN context_seq INTEGER')
+        this.db.exec("UPDATE group_messages SET context_seq = seq WHERE sender_kind != 'system' AND status = 'done' AND trim(text) != ''")
+      }
+      this.db.exec('CREATE INDEX IF NOT EXISTS idx_group_messages_context_seq ON group_messages (group_id, context_seq)')
+      this.db.exec("UPDATE group_messages SET status = 'stopped', error = '应用退出时派发尚未结束。请先核对原始网页，再决定是否重试。' WHERE status IN ('pending', 'queued', 'sending', 'working')")
+      for (const group of [...this.listGroups(), ...this.listArchivedGroups()]) {
+        const taken = new Set<string>()
+        for (const agent of this.listAgents(group.id)) {
+          let name = agent.name
+          for (let suffix = 2; taken.has(name.toLowerCase()) || isReservedGroupAgentName(name); suffix++) {
+            const label = ' ' + suffix
+            name = agent.name.slice(0, GROUP_AGENT_NAME_MAX - label.length) + label
+          }
+          taken.add(name.toLowerCase())
+          if (name !== agent.name) this.db.prepare('UPDATE group_agents SET name = ? WHERE id = ?').run(name, agent.id)
+        }
+      }
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
   }
 
   createGroup(input: CreateGroupInput): AgentGroup {
@@ -322,10 +362,10 @@ export class GroupStore {
     const maxRelayTurns = clampMaxRelayTurns(input.maxRelayTurns ?? GROUP_MAX_RELAY_TURNS_DEFAULT)
     this.db
       .prepare(
-        `INSERT INTO agent_groups (id, title, workspace_project_id, default_agent_id, dispatch_mode, all_order, max_relay_turns, paused, local_cwd, ssh_host_id, created_at, updated_at, archived_at)
-         VALUES (?, ?, ?, NULL, ?, ?, ?, 0, ?, ?, ?, ?, NULL)`
+        `INSERT INTO agent_groups (id, title, workspace_project_id, default_agent_id, dispatch_mode, all_order, max_relay_turns, paused, local_cwd, ssh_host_id, ssh_cwd, created_at, updated_at, archived_at)
+         VALUES (?, ?, ?, NULL, ?, ?, ?, 0, ?, ?, ?, ?, ?, NULL)`
       )
-      .run(id, title, input.projectId ?? null, dispatchMode, allOrder, maxRelayTurns, input.localCwd ?? '', input.sshHostId ?? '', now, now)
+      .run(id, title, input.projectId ?? null, dispatchMode, allOrder, maxRelayTurns, input.localCwd ?? '', input.sshHostId ?? '', input.sshCwd ?? '', now, now)
     return this.getGroup(id)!
   }
 
@@ -469,6 +509,14 @@ export class GroupStore {
     return row ? mapAgent(row) : null
   }
 
+  archivedAgentForAccount(platformId: string, accountId: string): GroupAgent | null {
+    const row = this.db.prepare(
+      'SELECT group_agents.* FROM group_agents JOIN agent_groups ON agent_groups.id = group_agents.group_id ' +
+      'WHERE agent_groups.archived_at IS NOT NULL AND group_agents.platform_id = ? AND group_agents.account_id = ? LIMIT 1'
+    ).get(platformId, accountId) as unknown as GroupAgentRow | undefined
+    return row ? mapAgent(row) : null
+  }
+
   occupiedAccountsInGroup(groupId: string, platformId?: string, excludeAgentId?: string): Set<string> {
     const rows = this.db
       .prepare('SELECT id, platform_id, account_id FROM group_agents WHERE group_id = ?')
@@ -489,6 +537,7 @@ export class GroupStore {
     this.db.exec('BEGIN IMMEDIATE')
     try {
       const existing = this.listAgents(input.groupId)
+      this.assertAgentName(name, existing)
       const conflict = existing.find(agent => agent.platformId === input.platformId && agent.accountId === accountId)
       if (conflict) throw new GroupAccountConflictError(conflict.name)
       const sessionConflict = existing.find(agent => agent.sessionId === input.sessionId)
@@ -497,7 +546,7 @@ export class GroupStore {
       const now = Date.now()
       const color = isGroupColor(input.color) ? input.color : pickNextAgentColor(existing.map(agent => agent.color))
       const sortOrder = input.sortOrder ?? (existing.length ? Math.max(...existing.map(agent => agent.sortOrder)) + 1 : 0)
-      const lastSeenGroupSeq = input.lastSeenGroupSeq ?? this.getLatestSeq(input.groupId)
+      const lastSeenGroupSeq = input.lastSeenGroupSeq ?? this.getLatestContextSeq(input.groupId)
       this.db
         .prepare(
           `INSERT INTO group_agents
@@ -546,6 +595,7 @@ export class GroupStore {
     const now = Date.now()
     const name = patch.name !== undefined ? normalizeGroupAgentName(patch.name) : current.name
     if (!name) throw new Error('Agent 名称不能为空。')
+    if (patch.name !== undefined) this.assertAgentName(name, this.listAgents(current.groupId).filter(agent => agent.id !== agentId))
     const color = patch.color !== undefined && isGroupColor(patch.color) ? patch.color : current.color
     const rolePrompt = patch.rolePrompt !== undefined ? normalizeRolePrompt(patch.rolePrompt) : current.rolePrompt
     const muted = patch.muted !== undefined ? patch.muted : current.muted
@@ -560,6 +610,13 @@ export class GroupStore {
       )
       .run(name, color, rolePrompt, muted ? 1 : 0, syncDirectMessages ? 1 : 0, syncTaskResults ? 1 : 0, sortOrder, now, agentId)
     return this.getAgent(agentId)
+  }
+
+  assertAgentName(name: string, existing: GroupAgent[]): void {
+    if (isReservedGroupAgentName(name)) throw new Error('此名称保留用于 @全体，请使用其他名称。')
+    if (existing.some(agent => agent.name.toLowerCase() === name.toLowerCase())) {
+      throw new Error('本群已有同名 Agent，请使用不同的名称以便点名。')
+    }
   }
 
   /** Atomically sync an agent's bound `(platformId, accountId)` after its underlying session switches platform/account. */
@@ -630,22 +687,37 @@ export class GroupStore {
     return Number(row?.max_seq ?? 0)
   }
 
+  private getLatestContextSeq(groupId: string): number {
+    const row = this.db.prepare('SELECT COALESCE(MAX(context_seq), 0) AS seq FROM group_messages WHERE group_id = ?')
+      .get(groupId) as { seq: number }
+    return Math.max(row.seq, this.getLatestSeq(groupId))
+  }
+
+  getMessageBySeq(groupId: string, seq: number): GroupMessage | null {
+    const row = this.db.prepare('SELECT * FROM group_messages WHERE group_id = ? AND seq = ?').get(groupId, seq) as unknown as GroupMessageRow | undefined
+    return row ? mapMessage(row) : null
+  }
+
   appendMessage(input: AppendGroupMessageInput): GroupMessage {
     this.db.exec('BEGIN IMMEDIATE')
     try {
       const id = input.id || randomUUID()
       const now = input.createdAt ?? Date.now()
       const seq = this.getLatestSeq(input.groupId) + 1
+      const status = input.status ?? 'done'
+      const contextSeq = status === 'done' && input.senderKind !== 'system' && input.text.trim()
+        ? this.getLatestContextSeq(input.groupId) + 1 : null
       this.db
         .prepare(
           `INSERT INTO group_messages
-           (id, group_id, seq, sender_kind, sender_agent_id, sender_name, sender_color, sender_platform_id, target_agent_ids, target_all, reply_to_seq, text, status, error, sync_count, executions_json, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           (id, group_id, seq, context_seq, sender_kind, sender_agent_id, sender_name, sender_color, sender_platform_id, target_agent_ids, target_all, reply_to_seq, text, status, error, sync_count, executions_json, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           id,
           input.groupId,
           seq,
+          contextSeq,
           input.senderKind,
           input.senderAgentId ?? null,
           input.senderName,
@@ -655,7 +727,7 @@ export class GroupStore {
           input.targetAll ? 1 : 0,
           input.replyToSeq ?? null,
           input.text,
-          input.status ?? 'done',
+          status,
           input.error ?? '',
           input.syncCount ?? 0,
           JSON.stringify(input.executions ?? []),
@@ -680,15 +752,20 @@ export class GroupStore {
     const current = this.getMessage(id)
     if (!current) return null
     const now = Date.now()
+    const text = patch.text ?? current.text
+    const status = patch.status ?? current.status
+    const contextSeq = current.contextSeq || (status === 'done' && current.senderKind !== 'system' && text.trim()
+      ? this.getLatestContextSeq(current.groupId) + 1 : null)
     this.db
       .prepare(
         `UPDATE group_messages
-            SET text = ?, status = ?, error = ?, sync_count = ?, executions_json = ?, updated_at = ?
+            SET text = ?, status = ?, context_seq = ?, error = ?, sync_count = ?, executions_json = ?, updated_at = ?
           WHERE id = ?`
       )
       .run(
-        patch.text ?? current.text,
-        patch.status ?? current.status,
+        text,
+        status,
+        contextSeq,
         patch.error ?? current.error,
         patch.syncCount ?? current.syncCount,
         JSON.stringify(patch.executions ?? current.executions),
@@ -715,21 +792,21 @@ export class GroupStore {
       ? this.db
         .prepare(
           `SELECT * FROM group_messages
-            WHERE group_id = ? AND seq > ? AND (sender_agent_id IS NULL OR sender_agent_id != ?)
+            WHERE group_id = ? AND context_seq > ? AND (sender_agent_id IS NULL OR sender_agent_id != ?)
               AND sender_kind != 'system'
               AND (sender_kind = 'user' OR status = 'done')
               AND trim(text) != ''
-            ORDER BY seq ASC`
+            ORDER BY context_seq ASC`
         )
         .all(groupId, afterSeq, excludeAgentId) as unknown as GroupMessageRow[]
       : this.db
         .prepare(
           `SELECT * FROM group_messages
-            WHERE group_id = ? AND seq > ?
+            WHERE group_id = ? AND context_seq > ?
               AND sender_kind != 'system'
               AND (sender_kind = 'user' OR status = 'done')
               AND trim(text) != ''
-            ORDER BY seq ASC`
+            ORDER BY context_seq ASC`
         )
         .all(groupId, afterSeq) as unknown as GroupMessageRow[]
     return rows.map(mapMessage)

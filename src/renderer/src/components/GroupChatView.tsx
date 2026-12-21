@@ -49,10 +49,26 @@ function cleanError(error: unknown): string {
   )
 }
 
-function ExecutionCard({ groupId, sessionId, exec, onError }: {
+type MarkdownNode = { type: string; children?: MarkdownNode[] }
+
+function stripRawHtml() {
+  return (tree: MarkdownNode): void => {
+    const visit = (node: MarkdownNode): void => {
+      if (!node.children) return
+      node.children = node.children.filter(child => child.type !== 'html')
+      for (const child of node.children) visit(child)
+    }
+    visit(tree)
+  }
+}
+
+const groupMarkdownPlugins = [stripRawHtml]
+
+function ExecutionCard({ groupId, sessionId, exec, canApprove, onError }: {
   groupId: string
   sessionId: string
   exec: GroupExecutionSummary
+  canApprove: boolean
   onError(message: string): void
 }): ReactElement {
   const isPending = exec.status === 'pending' || exec.status === 'blocked'
@@ -75,7 +91,7 @@ function ExecutionCard({ groupId, sessionId, exec, onError }: {
     </div>
     {exec.command ? <pre className="group-exec-card__cmd">{exec.command}</pre> : null}
     {exec.outputPreview ? <pre className="group-exec-card__out">{exec.outputPreview}</pre> : null}
-    {isPending ? <div className="group-exec-card__actions">
+    {isPending && canApprove ? <div className="group-exec-card__actions">
       <button type="button" className="group-chat__btn is-primary" disabled={busy} onClick={() => void act('run')}>运行</button>
       <button type="button" className="group-chat__btn" disabled={busy} onClick={() => void act('skip')}>跳过</button>
     </div> : null}
@@ -120,7 +136,8 @@ export default function GroupChatView({
   theme,
   onSelectAgentView,
   onGroupArchived,
-  addAgentSignal
+  addAgentOpen,
+  onCloseAddAgent
 }: {
   snapshot: GroupSnapshot
   projects: WorkspaceProject[]
@@ -128,7 +145,8 @@ export default function GroupChatView({
   theme: AppTheme
   onSelectAgentView(sessionId: string): void
   onGroupArchived(): void
-  addAgentSignal: number
+  addAgentOpen: boolean
+  onCloseAddAgent(): void
 }): ReactElement {
   const { group, agents, agentStates, messages, deliveries } = snapshot
   const [rosterOpen, setRosterOpen] = useState(true)
@@ -143,14 +161,6 @@ export default function GroupChatView({
   const [settingsOpen, setSettingsOpen] = useState(false)
   const listRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
-  const lastSignalRef = useRef(addAgentSignal)
-
-  useEffect(() => {
-    if (addAgentSignal !== lastSignalRef.current) {
-      lastSignalRef.current = addAgentSignal
-      setAgentDialog({ open: true, editing: null })
-    }
-  }, [addAgentSignal])
 
   useEffect(() => {
     const el = listRef.current
@@ -232,7 +242,7 @@ export default function GroupChatView({
       }
       if (event.key === 'Enter' || event.key === 'Tab') {
         event.preventDefault()
-        insertMention(mentionOptions[mentionIndex].insert)
+        insertMention(mentionOptions[Math.min(mentionIndex, mentionOptions.length - 1)].insert)
         return
       }
       if (event.key === 'Escape') {
@@ -304,7 +314,7 @@ export default function GroupChatView({
               {message.syncCount > 0 ? <span>同步 {message.syncCount} 条未读</span> : null}
             </div>
             <div className="group-msg__bubble">
-              {message.text ? <MDEditor.Markdown source={message.text} /> : <span className="group-msg__status">
+              {message.text ? <MDEditor.Markdown source={message.text} remarkPlugins={groupMarkdownPlugins} skipHtml /> : <span className="group-msg__status">
                 {message.status === 'queued' ? '排队等待发送…' : message.status === 'sending' ? '正在发送到网页…' : message.status === 'working' ? '正在思考与回复…' : '（无内容）'}
               </span>}
               {message.error ? <div className="group-msg__error">
@@ -313,7 +323,8 @@ export default function GroupChatView({
                 {senderAgent ? <button type="button" className="group-chat__btn" onClick={() => onSelectAgentView(senderAgent.sessionId)}>打开视图</button> : null}
               </div> : null}
             </div>
-            {senderAgent && message.executions.map(exec => <ExecutionCard key={exec.messageId} groupId={group.id} sessionId={senderAgent.sessionId} exec={exec} onError={setError} />)}
+            {senderAgent && message.executions.map(exec => <ExecutionCard key={exec.messageId} groupId={group.id} sessionId={senderAgent.sessionId} exec={exec}
+              canApprove={stateByAgent.get(senderAgent.id)?.pendingExecutions.some(item => item.messageId === exec.messageId && item.canApprove) ?? false} onError={setError} />)}
           </article>
         })}
 
@@ -321,7 +332,7 @@ export default function GroupChatView({
           <strong>待确认的命令 / 文件请求（{pendingExecs.length}）</strong>
           {pendingExecs.map(({ state, exec }) => <div key={`${state.sessionId}:${exec.messageId}`}>
             <small>{agentById.get(state.agentId)?.name ?? 'Agent'}：</small>
-            <ExecutionCard groupId={group.id} sessionId={state.sessionId} exec={exec} onError={setError} />
+            <ExecutionCard groupId={group.id} sessionId={state.sessionId} exec={exec} canApprove={!!exec.canApprove} onError={setError} />
           </div>)}
         </div> : null}
       </div>
@@ -424,13 +435,13 @@ export default function GroupChatView({
       </div>
     </aside> : null}
 
-    {agentDialog.open ? <GroupAgentDialog
+    {agentDialog.open || addAgentOpen ? <GroupAgentDialog
       groupId={group.id}
       existingAgents={agents}
       standaloneSessions={standaloneSessions}
       editingAgent={agentDialog.editing}
-      onClose={() => setAgentDialog({ open: false, editing: null })}
-      onSaved={() => setAgentDialog({ open: false, editing: null })}
+      onClose={() => { setAgentDialog({ open: false, editing: null }); onCloseAddAgent() }}
+      onSaved={() => { setAgentDialog({ open: false, editing: null }); onCloseAddAgent() }}
     /> : null}
     {settingsOpen ? <GroupSettingsDialog
       group={group}

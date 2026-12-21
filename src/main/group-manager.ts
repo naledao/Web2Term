@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import {
   GROUP_USER_TEXT_MAX,
+  isReservedGroupAgentName,
+  neutralizeForeignCodeBlocks,
   accountSlotKey,
   extractRelayTargets,
   formatGroupDeltaPrompt,
@@ -52,19 +54,33 @@ export interface GroupRuntimeAdapter {
   isTaskRunning(): boolean
   isDisposed(): boolean
   listPendingExecutions(): ExecutionRecord[]
+  canApproveGroupExecution(messageId: string): boolean
   ensureLoadedForGroup(bounds?: EmbedBounds | null): void
-  sendGroupTurn(request: { text: string; groupTurnId: string; platformId?: string }): Promise<FocusSendOutcome>
+  sendGroupTurn(request: GroupTurnRequest): Promise<FocusSendOutcome>
   runExecutionFromGroup(messageId: string): Promise<void>
   skipExecutionFromGroup(messageId: string): Promise<void>
-  stopGroupGeneration(): Promise<FocusStopOutcome>
+  stopGroupGeneration(groupTurnId: string): Promise<FocusStopOutcome>
   unloadChatPages(): Promise<void>
+}
+
+export interface GroupTurnRequest {
+  groupId: string
+  groupTurnId: string
+  platformId: string
+  accountId: string
+  text: string
+  signal: AbortSignal
 }
 
 interface InternalDelivery extends GroupDeliveryItem {
   triggerText: string
   triggerSenderName: string
-  sourceMessageId: string
-  replyMessageId: string | null
+  sourceContextSeq: number
+  parallel: boolean
+  relayEpoch: number
+  replyMessageId: string
+  sending?: Promise<FocusSendOutcome>
+  stopping?: Promise<void>
   coveredSeq: number
   abort: AbortController
   force: boolean
@@ -106,19 +122,17 @@ const DELIVERY_ERROR_LABELS: Record<string, string> = {
 
 export class GroupManager {
   private readonly deliveries = new Map<string, InternalDelivery[]>()
-  private readonly activeDeliveries = new Map<string, InternalDelivery>()
-  private readonly serialPumping = new Set<string>()
+  private readonly pumping = new Set<string>()
   private readonly lastRoundRobinSpeaker = new Map<string, string>()
   private readonly relayCounters = new Map<string, number>()
-  private readonly activeReplyMessages = new Map<string, { groupId: string; agentId: string; deliveryId: string; messageId: string }>()
-  private readonly pendingWaitingReasons = new Map<string, string>()
+  private readonly relayEpochs = new Map<string, number>()
+  private readonly activeReplyMessages = new Map<string, InternalDelivery>()
+  private readonly archiving = new Set<string>()
+  private readonly removingAgents = new Set<string>()
   private readonly commandWaitingReasons = new Map<string, string>()
   private readonly agentErrors = new Map<string, string>()
 
-  constructor(private readonly deps: GroupManagerDeps) {
-    this.deps.accountSendCoordinator.onChanged(() => this.emitActiveGroups())
-    this.deps.resourceLeaseCoordinator.onChanged(() => this.emitActiveGroups())
-  }
+  constructor(private readonly deps: GroupManagerDeps) {}
 
   listSummaries(): GroupSummary[] {
     return this.deps.store.listGroups().map(group => {
@@ -141,6 +155,7 @@ export class GroupManager {
         title: group.title,
         projectId: group.projectId,
         memberCount: agents.length,
+        memberSessionIds: agents.map(agent => agent.sessionId),
         activeCount,
         taskRunning: taskRunning || hasActiveDelivery,
         pendingExecutionCount,
@@ -191,7 +206,8 @@ export class GroupManager {
       allOrder: draft.allOrder,
       maxRelayTurns: draft.maxRelayTurns,
       localCwd: draft.localCwd ?? '',
-      sshHostId: draft.sshHostId ?? ''
+      sshHostId: draft.sshHostId ?? '',
+      sshCwd: draft.sshCwd ?? ''
     })
     this.deps.store.appendMessage({
       groupId: group.id,
@@ -212,14 +228,16 @@ export class GroupManager {
       title: groupTitle,
       projectId: runtime.getProjectId(),
       localCwd: runtime.getLocalCwd(),
-      sshHostId: runtime.getSshHostId()
+      sshHostId: runtime.getKind() === 'ssh' ? runtime.getSshHostId() : '',
+      sshCwd: runtime.getKind() === 'ssh' ? runtime.getCwd() : ''
     })
     const platformId = runtime.getPlatformId()
     const accountId = runtime.getAccountId(platformId)
+    const name = normalizeGroupAgentName(runtime.getTitle()) || '成员 1'
     const agent = this.deps.store.addAgent({
       groupId: group.id,
       sessionId: runtime.id,
-      name: normalizeGroupAgentName(runtime.getTitle()) || '成员 1',
+      name: isReservedGroupAgentName(name) ? name + ' 1' : name,
       platformId,
       accountId,
       lastSeenGroupSeq: 0
@@ -238,13 +256,13 @@ export class GroupManager {
 
   updateGroup(groupId: string, patch: UpdateGroupDraft): AgentGroup {
     const existing = this.deps.store.getGroup(groupId)
-    if (!existing || existing.archivedAt !== null) throw new Error('群聊不存在或已归档。')
+    if (!existing || existing.archivedAt !== null || this.archiving.has(groupId)) throw new Error('群聊不可用。')
     if (patch.defaultAgentId !== undefined && patch.defaultAgentId !== null) {
       const member = this.deps.store.getAgent(patch.defaultAgentId)
       if (!member || member.groupId !== groupId) throw new Error('默认发言 Agent 不属于本群。')
     }
     const updated = this.deps.store.updateGroup(groupId, patch)!
-    if (patch.paused === true) {
+    if (patch.paused === true || updated.dispatchMode !== existing.dispatchMode) {
       this.haltPendingRelays(groupId)
     }
     this.deps.onGroupsChanged()
@@ -257,21 +275,23 @@ export class GroupManager {
     this.deps.onGroupsChanged()
   }
 
-  archiveGroup(groupId: string): boolean {
-    this.stopAllInGroup(groupId)
-    const memberSessionIds = this.deps.store.archiveGroup(groupId)
-    if (!memberSessionIds.length && !this.deps.store.getGroup(groupId)?.archivedAt) return false
-    for (const sessionId of memberSessionIds) {
-      this.deps.accountSendCoordinator.releaseOwner(sessionId)
-      this.deps.resourceLeaseCoordinator.releaseOwner(sessionId)
-      this.deps.archiveMemberSession(sessionId)
+  async archiveGroup(groupId: string): Promise<boolean> {
+    if (this.archiving.has(groupId) || this.deps.store.getGroup(groupId)?.archivedAt !== null) return false
+    this.archiving.add(groupId)
+    try {
+      await this.stopAllInGroup(groupId)
+      const memberSessionIds = this.deps.store.archiveGroup(groupId)
+      for (const sessionId of memberSessionIds) this.deps.archiveMemberSession(sessionId)
+      this.deliveries.delete(groupId)
+      this.relayCounters.delete(groupId)
+      this.relayEpochs.delete(groupId)
+      this.lastRoundRobinSpeaker.delete(groupId)
+      this.deps.onSessionsChanged()
+      this.deps.onGroupsChanged()
+      return true
+    } finally {
+      this.archiving.delete(groupId)
     }
-    this.deliveries.delete(groupId)
-    this.relayCounters.delete(groupId)
-    this.lastRoundRobinSpeaker.delete(groupId)
-    this.deps.onSessionsChanged()
-    this.deps.onGroupsChanged()
-    return true
   }
 
   unarchiveGroup(groupId: string): boolean {
@@ -300,10 +320,16 @@ export class GroupManager {
 
   addAgent(groupId: string, draft: AddGroupAgentDraft): GroupAgent {
     const group = this.deps.store.getGroup(groupId)
-    if (!group || group.archivedAt !== null) throw new Error('群聊不存在或已归档。')
+    if (!group || group.archivedAt !== null || this.archiving.has(groupId)) throw new Error('群聊不可用。')
     const name = normalizeGroupAgentName(draft.name)
     if (!name) throw new Error('请输入 Agent 名称。')
+    this.deps.store.assertAgentName(name, this.deps.store.listAgents(groupId))
     const accountId = draft.accountId || DEFAULT_PLATFORM_ACCOUNT_ID
+    if (supportsPlatformAccounts(draft.platformId) && !this.deps.listAccounts(draft.platformId)
+      .some(account => account.id === accountId && !account.cleanupPending)) throw new Error('所选账号已不可用，请重新选择。')
+    if (!supportsPlatformAccounts(draft.platformId) && accountId !== DEFAULT_PLATFORM_ACCOUNT_ID) {
+      throw new Error('该平台仅支持默认账号。')
+    }
     const conflict = this.deps.store.findAgentByAccount(groupId, draft.platformId, accountId)
     if (conflict) throw new GroupAccountConflictError(conflict.name)
 
@@ -330,6 +356,7 @@ export class GroupManager {
       this.deps.archiveMemberSession(runtime.id)
       throw error
     }
+    if (runtime.getGroupId() !== groupId) runtime.setGroupId(groupId)
     this.deps.store.appendMessage({
       groupId,
       senderKind: 'system',
@@ -348,7 +375,7 @@ export class GroupManager {
     options: { name?: string; color?: string; rolePrompt?: string } = {}
   ): GroupAgent {
     const group = this.deps.store.getGroup(groupId)
-    if (!group || group.archivedAt !== null) throw new Error('群聊不存在或已归档。')
+    if (!group || group.archivedAt !== null || this.archiving.has(groupId)) throw new Error('群聊不可用。')
     const runtime = this.deps.getRuntime(sessionId)
     if (!runtime || runtime.isDisposed()) throw new Error('所选会话不存在或已关闭。')
     if (runtime.getGroupId()) throw new Error('该会话已加入其他群聊。')
@@ -387,15 +414,21 @@ export class GroupManager {
     return updated
   }
 
-  removeAgent(agentId: string): boolean {
+  async removeAgent(agentId: string): Promise<boolean> {
     const current = this.deps.store.getAgent(agentId)
-    if (!current) return false
-    this.cancelAgentDeliveries(current.groupId, agentId)
+    if (!current || this.removingAgents.has(agentId) || this.archiving.has(current.groupId)) return false
+    this.removingAgents.add(agentId)
+    try {
+      const items = (this.deliveries.get(current.groupId) ?? []).filter(item => item.agentId === agentId && this.isActive(item))
+      for (const item of items) item.abort.abort()
+      await Promise.all(items.map(item => this.stopDelivery(item)))
+    } finally {
+      this.removingAgents.delete(agentId)
+    }
     const removed = this.deps.store.removeAgent(agentId)
     if (!removed) return false
     const runtime = this.deps.getRuntime(removed.sessionId)
     runtime?.setGroupId(null)
-    this.deps.accountSendCoordinator.releaseOwner(removed.sessionId)
     this.deps.resourceLeaseCoordinator.releaseOwner(removed.sessionId)
     this.agentErrors.delete(agentId)
     this.deps.store.appendMessage({
@@ -407,6 +440,7 @@ export class GroupManager {
     this.deps.onSessionsChanged()
     this.deps.onGroupsChanged()
     this.deps.onGroupSnapshotChanged(removed.groupId)
+    this.pump(removed.groupId)
     return true
   }
 
@@ -466,7 +500,7 @@ export class GroupManager {
 
   sendUserMessage(groupId: string, draft: SendGroupMessageDraft): GroupMessage {
     const group = this.deps.store.getGroup(groupId)
-    if (!group || group.archivedAt !== null) throw new Error('群聊不存在或已归档。')
+    if (!group || group.archivedAt !== null || this.archiving.has(groupId)) throw new Error('群聊不可用。')
     const text = String(draft.text ?? '').trim()
     if (!text) throw new Error('请输入消息内容。')
     if (text.length > GROUP_USER_TEXT_MAX) throw new Error(`消息长度不能超过 ${GROUP_USER_TEXT_MAX} 个字符。`)
@@ -544,7 +578,7 @@ export class GroupManager {
   forceAgentSpeak(groupId: string, agentId: string, hint = '请结合上方群消息发言。'): void {
     const group = this.deps.store.getGroup(groupId)
     const agent = this.deps.store.getAgent(agentId)
-    if (!group || !agent || agent.groupId !== groupId) throw new Error('目标 Agent 不存在。')
+    if (!group || group.archivedAt !== null || this.archiving.has(groupId) || !agent || agent.groupId !== groupId) throw new Error('目标 Agent 不存在。')
     const message = this.deps.store.appendMessage({
       groupId,
       senderKind: 'system',
@@ -567,20 +601,22 @@ export class GroupManager {
   retryMessageDelivery(groupId: string, messageId: string): void {
     const group = this.deps.store.getGroup(groupId)
     const message = this.deps.store.getMessage(messageId)
-    if (!group || !message || message.groupId !== groupId) throw new Error('消息不存在。')
-    if (message.senderKind !== 'agent' || !message.senderAgentId) throw new Error('仅支持重试失败的 Agent 回复。')
+    if (!group || group.archivedAt !== null || this.archiving.has(groupId) || !message || message.groupId !== groupId) throw new Error('消息不存在。')
+    if (message.senderKind !== 'agent' || !message.senderAgentId || !['failed', 'stopped', 'cancelled'].includes(message.status)) {
+      throw new Error('仅支持重试已失败或中断的 Agent 回复。')
+    }
     const agent = this.deps.store.getAgent(message.senderAgentId)
     if (!agent) throw new Error('对应 Agent 已移出群聊。')
     const source = message.replyToSeq
-      ? this.deps.store.listMessages(groupId, 300).find(item => item.seq === message.replyToSeq) ?? message
+      ? this.deps.store.getMessageBySeq(groupId, message.replyToSeq) ?? message
       : message
-    this.deps.store.updateMessage(message.id, { status: 'queued', error: '' })
+    this.deps.store.updateMessage(message.id, { status: 'queued', error: '', executions: [] })
     this.enqueueDelivery({
       groupId,
       agent,
       sourceMessage: source,
       kind: 'retry',
-      triggerText: source.senderKind === 'system' ? '请继续处理上一条群消息。' : source.text,
+      triggerText: source.senderKind === 'system' ? '请继续处理上一条群消息。' : source.senderKind === 'agent' ? neutralizeForeignCodeBlocks(source.text) : source.text,
       triggerSenderName: source.senderName || '用户',
       relayDepth: 0,
       force: true,
@@ -589,52 +625,54 @@ export class GroupManager {
     this.deps.onGroupSnapshotChanged(groupId)
   }
 
-  cancelDelivery(groupId: string, deliveryId: string): boolean {
-    const list = this.deliveries.get(groupId)
-    if (!list) return false
-    const item = list.find(entry => entry.id === deliveryId)
-    if (!item || item.status === 'done' || item.status === 'cancelled' || item.status === 'failed') return false
+  async cancelDelivery(groupId: string, deliveryId: string): Promise<boolean> {
+    const item = this.deliveries.get(groupId)?.find(entry => entry.id === deliveryId)
+    if (!item || !this.isActive(item) || item.abort.signal.aborted) return false
     item.abort.abort()
-    item.status = 'cancelled'
-    item.waitingReason = ''
-    if (item.replyMessageId) {
-      this.deps.store.updateMessage(item.replyMessageId, { status: 'cancelled', error: '已取消发送。' })
-      this.activeReplyMessages.delete(item.agentId)
-    }
-    this.pruneDeliveries(groupId)
-    this.deps.onGroupsChanged()
-    this.deps.onGroupSnapshotChanged(groupId)
+    await this.stopDelivery(item)
     return true
   }
 
-  stopAllInGroup(groupId: string): void {
+  async stopAllInGroup(groupId: string): Promise<void> {
+    const items = (this.deliveries.get(groupId) ?? []).filter(item => this.isActive(item))
+    for (const item of items) item.abort.abort()
     this.haltPendingRelays(groupId)
-    const list = this.deliveries.get(groupId) ?? []
-    for (const item of list) {
-      if (item.status === 'queued' || item.status === 'waiting' || item.status === 'sending' || item.status === 'working') {
-        item.abort.abort()
-        item.status = 'cancelled'
-        item.waitingReason = ''
-        if (item.replyMessageId) {
-          this.deps.store.updateMessage(item.replyMessageId, { status: 'stopped', error: '已停止生成。' })
-        }
+    const results = await Promise.allSettled(items.map(item => this.stopDelivery(item)))
+    const failure = results.find(result => result.status === 'rejected')
+    if (failure?.status === 'rejected') throw failure.reason
+  }
+
+  private stopDelivery(item: InternalDelivery): Promise<void> {
+    item.stopping ??= this.stopDeliveryOnce(item)
+    return item.stopping
+  }
+
+  private async stopDeliveryOnce(item: InternalDelivery): Promise<void> {
+    const wasWorking = item.status === 'working'
+    const outcome = item.sending ? await item.sending : undefined
+    const agent = this.deps.store.getAgent(item.agentId)
+    const runtime = agent && this.deps.getRuntime(agent.sessionId)
+    let stopped: FocusStopOutcome | undefined
+    try {
+      if (runtime && (wasWorking || outcome === 'ok' || outcome === 'unknown' || outcome === 'stuck')) {
+        stopped = await runtime.stopGroupGeneration(item.id)
       }
-    }
-    for (const agent of this.deps.store.listAgents(groupId)) {
-      this.activeReplyMessages.delete(agent.id)
-      const runtime = this.deps.getRuntime(agent.sessionId)
-      if (runtime && runtime.isTaskRunning()) {
-        void runtime.stopGroupGeneration()
+      if ((stopped && stopped !== 'ok') || (!wasWorking && (outcome === 'unknown' || outcome === 'stuck'))) {
+        throw new Error('消息可能已提交或生成尚未停止，请切入成员原始视图核对。')
       }
+      this.finishDelivery(item, 'cancelled', wasWorking || outcome === 'ok' ? 'stopped' : 'cancelled',
+        wasWorking || outcome === 'ok' ? '本轮已停止。' : '已取消发送。')
+    } catch (error) {
+      this.finishDelivery(item, 'failed', 'stopped', error instanceof Error ? error.message : String(error))
+      throw error
     }
-    this.pruneDeliveries(groupId)
-    this.deps.onGroupsChanged()
-    this.deps.onGroupSnapshotChanged(groupId)
   }
 
   async runExecution(groupId: string, sessionId: string, messageId: string): Promise<void> {
     const agent = this.deps.store.getAgentBySessionId(sessionId)
-    if (!agent || agent.groupId !== groupId) throw new Error('该执行请求不属于此群聊。')
+    if (!agent || agent.groupId !== groupId || this.archiving.has(groupId) || this.removingAgents.has(agent.id)) {
+      throw new Error('该执行请求在此群聊中已不可用。')
+    }
     const runtime = this.deps.getRuntime(sessionId)
     if (!runtime) throw new Error('Agent 会话不可用。')
     await runtime.runExecutionFromGroup(messageId)
@@ -643,34 +681,33 @@ export class GroupManager {
 
   async skipExecution(groupId: string, sessionId: string, messageId: string): Promise<void> {
     const agent = this.deps.store.getAgentBySessionId(sessionId)
-    if (!agent || agent.groupId !== groupId) throw new Error('该执行请求不属于此群聊。')
+    if (!agent || agent.groupId !== groupId || this.archiving.has(groupId) || this.removingAgents.has(agent.id)) {
+      throw new Error('该执行请求在此群聊中已不可用。')
+    }
     const runtime = this.deps.getRuntime(sessionId)
     if (!runtime) throw new Error('Agent 会话不可用。')
     await runtime.skipExecutionFromGroup(messageId)
     this.deps.onGroupSnapshotChanged(groupId)
   }
 
-  onAgentReplySettled(sessionId: string, _messageId: string, text: string): void {
+  onAgentReplySettled(sessionId: string, text: string, groupTurnId?: string): void {
     const agent = this.deps.store.getAgentBySessionId(sessionId)
     if (!agent) return
     const active = this.activeReplyMessages.get(agent.id)
+    if (groupTurnId && (active?.id !== groupTurnId || active.abort.signal.aborted)) return
     const group = this.deps.store.getGroup(agent.groupId)
     if (!group || group.archivedAt !== null) return
 
     let replyMessage: GroupMessage | null = null
-    if (active) {
-      replyMessage = this.deps.store.updateMessage(active.messageId, {
+    if (active && groupTurnId) {
+      replyMessage = this.deps.store.updateMessage(active.replyMessageId, {
         text: text.trim() || '（无文字回复）',
         status: 'done',
         error: ''
       })
-      const delivery = (this.deliveries.get(agent.groupId) ?? []).find(item => item.id === active.deliveryId)
-      if (delivery) {
-        if (delivery.coveredSeq > 0) this.deps.store.updateAgentLastSeen(agent.id, delivery.coveredSeq)
-        delivery.status = 'done'
-        delivery.waitingReason = ''
-        this.activeDeliveries.delete(delivery.id)
-      }
+      this.deps.store.updateAgentLastSeen(agent.id, active.coveredSeq)
+      active.status = 'done'
+      active.waitingReason = ''
       this.activeReplyMessages.delete(agent.id)
       this.lastRoundRobinSpeaker.set(group.id, agent.id)
       this.pruneDeliveries(group.id)
@@ -687,7 +724,8 @@ export class GroupManager {
       })
     }
 
-    if (active && replyMessage && group.dispatchMode === 'auto_relay' && !group.paused) {
+    if (active && groupTurnId && replyMessage && active.relayEpoch === (this.relayEpochs.get(group.id) ?? 0) &&
+      group.dispatchMode === 'auto_relay' && !group.paused) {
       const currentDepth = this.relayCounters.get(group.id) ?? 0
       if (currentDepth < group.maxRelayTurns) {
         const agents = this.deps.store.listAgents(group.id)
@@ -708,7 +746,7 @@ export class GroupManager {
               agent: target,
               sourceMessage: replyMessage,
               kind: 'relay',
-              triggerText: text,
+              triggerText: neutralizeForeignCodeBlocks(text),
               triggerSenderName: agent.name,
               relayDepth: nextDepth,
               force: false
@@ -730,26 +768,14 @@ export class GroupManager {
 
     this.deps.onGroupsChanged()
     this.deps.onGroupSnapshotChanged(group.id)
-    void this.pumpSerial(group.id)
+    this.pump(group.id)
   }
 
-  onAgentTurnStopped(sessionId: string): void {
+  onAgentTurnStopped(sessionId: string, groupTurnId: string): void {
     const agent = this.deps.store.getAgentBySessionId(sessionId)
-    if (!agent) return
-    const active = this.activeReplyMessages.get(agent.id)
-    if (!active) return
-    this.deps.store.updateMessage(active.messageId, { status: 'stopped', error: '回复已中断或出错。' })
-    const delivery = (this.deliveries.get(agent.groupId) ?? []).find(item => item.id === active.deliveryId)
-    if (delivery) {
-      delivery.status = 'failed'
-      delivery.error = '回复已中断或出错。'
-      this.activeDeliveries.delete(delivery.id)
-    }
-    this.activeReplyMessages.delete(agent.id)
-    this.pruneDeliveries(agent.groupId)
-    this.deps.onGroupsChanged()
-    this.deps.onGroupSnapshotChanged(agent.groupId)
-    void this.pumpSerial(agent.groupId)
+    const active = agent && this.activeReplyMessages.get(agent.id)
+    if (!active || active.id !== groupTurnId || active.abort.signal.aborted) return
+    this.finishDelivery(active, 'failed', 'stopped', '回复已中断或出错。')
   }
 
   onAgentDirectUserMessage(sessionId: string, text: string): void {
@@ -772,9 +798,9 @@ export class GroupManager {
     const agent = this.deps.store.getAgentBySessionId(sessionId)
     if (!agent) return
     const active = this.activeReplyMessages.get(agent.id)
-    if (active) {
+    if (active && this.deps.getRuntime(sessionId)?.getConversationId() === records[0]?.conversationId) {
       const summaries = records.slice(-12).map(toGroupExecutionSummary)
-      this.deps.store.updateMessage(active.messageId, { executions: summaries })
+      this.deps.store.updateMessage(active.replyMessageId, { executions: summaries })
     }
     this.deps.onGroupsChanged()
     this.deps.onGroupSnapshotChanged(agent.groupId)
@@ -847,7 +873,9 @@ export class GroupManager {
       createdAt: Date.now(),
       triggerText: input.triggerText,
       triggerSenderName: input.triggerSenderName,
-      sourceMessageId: input.sourceMessage.id,
+      sourceContextSeq: input.sourceMessage.contextSeq ?? input.sourceMessage.seq,
+      parallel: runInParallel,
+      relayEpoch: this.relayEpochs.get(input.groupId) ?? 0,
       replyMessageId,
       coveredSeq: 0,
       abort: new AbortController(),
@@ -857,72 +885,58 @@ export class GroupManager {
     list.push(delivery)
     this.deliveries.set(input.groupId, list)
 
-    if (runInParallel) {
-      void this.executeDelivery(delivery)
-    } else {
-      void this.pumpSerial(input.groupId)
-    }
+    this.pump(input.groupId)
   }
 
-  private async pumpSerial(groupId: string): Promise<void> {
-    if (this.serialPumping.has(groupId)) return
+  private pump(groupId: string): void {
     const list = this.deliveries.get(groupId)
-    if (!list) return
-    const hasWorking = list.some(item => item.status === 'sending' || item.status === 'working' || item.status === 'waiting')
-    if (hasWorking) return
-    const next = list.find(item => item.status === 'queued')
-    if (!next) return
-    this.serialPumping.add(groupId)
+    if (!list || this.pumping.has(groupId) || this.archiving.has(groupId)) return
+    this.pumping.add(groupId)
     try {
-      await this.executeDelivery(next)
+      for (const item of list) {
+        if (item.status !== 'queued' || item.abort.signal.aborted) continue
+        if (this.removingAgents.has(item.agentId)) {
+          this.finishDelivery(item, 'cancelled', 'cancelled', '成员正在移出群聊。')
+          continue
+        }
+        const busy = list.some(other => this.isActive(other) && other.status !== 'queued' &&
+          (!item.parallel || !other.parallel || other.agentId === item.agentId))
+        if (busy && !item.parallel) break
+        if (busy) continue
+        void this.executeDelivery(item).catch(error => {
+          if (!item.abort.signal.aborted) this.finishDelivery(item, 'failed', 'failed', error instanceof Error ? error.message : String(error))
+        })
+        if (!item.parallel && this.isActive(item)) break
+      }
     } finally {
-      this.serialPumping.delete(groupId)
+      this.pumping.delete(groupId)
     }
   }
 
   private async executeDelivery(delivery: InternalDelivery): Promise<void> {
     const group = this.deps.store.getGroup(delivery.groupId)
     const agent = this.deps.store.getAgent(delivery.agentId)
-    if (!group || group.archivedAt !== null || !agent || delivery.abort.signal.aborted) {
-      delivery.status = 'cancelled'
-      if (delivery.replyMessageId) {
-        this.deps.store.updateMessage(delivery.replyMessageId, { status: 'cancelled', error: '已取消。' })
-      }
-      this.pruneDeliveries(delivery.groupId)
-      this.deps.onGroupSnapshotChanged(delivery.groupId)
-      void this.pumpSerial(delivery.groupId)
-      return
-    }
-    if (agent.muted && !delivery.force) {
-      delivery.status = 'cancelled'
-      if (delivery.replyMessageId) {
-        this.deps.store.updateMessage(delivery.replyMessageId, { status: 'cancelled', error: '成员已静音。' })
-      }
-      this.pruneDeliveries(delivery.groupId)
-      this.deps.onGroupSnapshotChanged(delivery.groupId)
-      void this.pumpSerial(delivery.groupId)
+    if (!group || group.archivedAt !== null || !agent || delivery.abort.signal.aborted || (agent.muted && !delivery.force)) {
+      this.finishDelivery(delivery, 'cancelled', 'cancelled', agent?.muted ? '成员已静音。' : '已取消。')
       return
     }
     const runtime = this.deps.getRuntime(agent.sessionId)
-    if (!runtime || runtime.isDisposed()) {
-      this.failDelivery(delivery, agent, 'Agent 底层会话已关闭。')
+    if (!runtime || runtime.isDisposed() || runtime.getGroupId() !== group.id) {
+      this.finishDelivery(delivery, 'failed', 'failed', 'Agent 底层会话不可用。')
+      return
+    }
+    if (runtime.getPlatformId() !== agent.platformId || runtime.getAccountId() !== agent.accountId) {
+      this.finishDelivery(delivery, 'failed', 'failed', '成员的账号或平台已变化，请在完整视图选择可用账号后重试。')
       return
     }
 
-    delivery.attempt += 1
+    delivery.attempt++
     delivery.status = 'sending'
-    delivery.waitingReason = ''
     this.agentErrors.delete(agent.id)
-    this.activeDeliveries.set(delivery.id, delivery)
-    this.deps.store.updateMessage(delivery.replyMessageId!, { status: 'sending', error: '' })
+    this.activeReplyMessages.set(agent.id, delivery)
+    this.deps.store.updateMessage(delivery.replyMessageId, { status: 'sending', error: '' })
     this.deps.onGroupSnapshotChanged(delivery.groupId)
-
-    try {
-      runtime.ensureLoadedForGroup(this.deps.getLastSlotBounds())
-    } catch (error) {
-      this.failDelivery(delivery, agent, `加载网页失败：${error instanceof Error ? error.message : String(error)}`)
-      return
-    }
+    runtime.ensureLoadedForGroup(this.deps.getLastSlotBounds())
 
     const allAgents = this.deps.store.listAgents(group.id)
     const unread = this.deps.store.listUnreadMessages(group.id, agent.lastSeenGroupSeq, agent.id)
@@ -938,122 +952,67 @@ export class GroupManager {
       relayDepth: delivery.relayDepth,
       maxRelayTurns: group.maxRelayTurns
     })
-    delivery.coveredSeq = Math.max(formatted.coveredUpToSeq, delivery.sourceSeq)
-    this.deps.store.updateMessage(delivery.replyMessageId!, { syncCount: formatted.syncCount })
+    delivery.coveredSeq = Math.max(formatted.coveredUpToSeq, delivery.sourceContextSeq)
+    this.deps.store.updateMessage(delivery.replyMessageId, { syncCount: formatted.syncCount })
 
-    const accountKey = accountSlotKey(agent.platformId, agent.accountId)
-    const holder = this.deps.accountSendCoordinator.holder(accountKey)
+    const holder = this.deps.accountSendCoordinator.holder(accountSlotKey(agent.platformId, agent.accountId))
     if (holder && holder.ownerId !== agent.sessionId) {
       delivery.status = 'waiting'
-      delivery.waitingReason = `等待同账号「${holder.ownerLabel}」发送完成…`
-      this.pendingWaitingReasons.set(agent.id, delivery.waitingReason)
+      delivery.waitingReason = '等待同账号「' + holder.ownerLabel + '」发送完成…'
       this.deps.onGroupSnapshotChanged(delivery.groupId)
     }
-
-    this.activeReplyMessages.set(agent.id, {
+    delivery.sending = runtime.sendGroupTurn({
       groupId: group.id,
-      agentId: agent.id,
-      deliveryId: delivery.id,
-      messageId: delivery.replyMessageId!
-    })
-
-    let outcome: FocusSendOutcome
-    try {
-      outcome = await runtime.sendGroupTurn({
-        text: formatted.prompt,
-        groupTurnId: delivery.id,
-        platformId: agent.platformId
-      })
-    } catch (error) {
-      this.pendingWaitingReasons.delete(agent.id)
-      this.failDelivery(delivery, agent, error instanceof Error ? error.message : String(error))
+      text: formatted.prompt,
+      groupTurnId: delivery.id,
+      platformId: agent.platformId,
+      accountId: agent.accountId,
+      signal: delivery.abort.signal
+    }).catch(() => 'unknown')
+    const outcome = await delivery.sending
+    if (delivery.abort.signal.aborted || !this.isActive(delivery)) return
+    if (outcome !== 'ok') {
+      this.finishDelivery(delivery, 'failed', 'failed', DELIVERY_ERROR_LABELS[outcome] || '发送失败：' + outcome)
       return
     }
-
-    this.pendingWaitingReasons.delete(agent.id)
-    if (delivery.abort.signal.aborted) {
-      this.activeReplyMessages.delete(agent.id)
-      this.activeDeliveries.delete(delivery.id)
-      delivery.status = 'cancelled'
-      this.deps.store.updateMessage(delivery.replyMessageId!, { status: 'cancelled', error: '已取消。' })
-      this.pruneDeliveries(delivery.groupId)
-      this.deps.onGroupSnapshotChanged(delivery.groupId)
-      void this.pumpSerial(delivery.groupId)
-      return
-    }
-
-    if (outcome === 'ok' || outcome === 'queued') {
-      // Advance cursor only after Web2Term accepts/confirms submission.
-      if (outcome === 'ok') this.deps.store.updateAgentLastSeen(agent.id, delivery.coveredSeq)
-      if (delivery.status === 'sending' || delivery.status === 'waiting') {
-        delivery.status = 'working'
-        delivery.waitingReason = ''
-        this.deps.store.updateMessage(delivery.replyMessageId!, { status: 'working', error: '' })
-      }
-      this.deps.onGroupsChanged()
-      this.deps.onGroupSnapshotChanged(delivery.groupId)
-      return
-    }
-
-    this.failDelivery(delivery, agent, DELIVERY_ERROR_LABELS[outcome] || `发送失败：${outcome}`)
-  }
-
-  private failDelivery(delivery: InternalDelivery, agent: GroupAgent, error: string): void {
-    this.activeReplyMessages.delete(agent.id)
-    this.activeDeliveries.delete(delivery.id)
-    this.pendingWaitingReasons.delete(agent.id)
-    delivery.status = 'failed'
+    this.deps.store.updateAgentLastSeen(agent.id, delivery.coveredSeq)
+    delivery.status = 'working'
     delivery.waitingReason = ''
-    delivery.error = error
-    this.agentErrors.set(agent.id, error)
-    if (delivery.replyMessageId) {
-      this.deps.store.updateMessage(delivery.replyMessageId, { status: 'failed', error })
-    }
-    this.pruneDeliveries(delivery.groupId)
+    this.deps.store.updateMessage(delivery.replyMessageId, { status: 'working', error: '' })
     this.deps.onGroupsChanged()
     this.deps.onGroupSnapshotChanged(delivery.groupId)
-    void this.pumpSerial(delivery.groupId)
+  }
+
+  private isActive(item: InternalDelivery): boolean {
+    return item.status === 'queued' || item.status === 'waiting' || item.status === 'sending' || item.status === 'working'
+  }
+
+  private finishDelivery(item: InternalDelivery, status: 'failed' | 'cancelled', messageStatus: GroupMessage['status'], error: string): void {
+    if (this.activeReplyMessages.get(item.agentId) === item) this.activeReplyMessages.delete(item.agentId)
+    item.status = status
+    item.waitingReason = ''
+    item.error = error
+    if (status === 'failed') this.agentErrors.set(item.agentId, error)
+    this.deps.store.updateMessage(item.replyMessageId, { status: messageStatus, error })
+    this.pruneDeliveries(item.groupId)
+    this.deps.onGroupsChanged()
+    this.deps.onGroupSnapshotChanged(item.groupId)
+    this.pump(item.groupId)
   }
 
   private haltPendingRelays(groupId: string): boolean {
-    const list = this.deliveries.get(groupId)
-    if (!list) return false
-    let changed = false
-    for (const item of list) {
-      if (item.kind === 'relay' && (item.status === 'queued' || item.status === 'waiting')) {
-        item.abort.abort()
-        item.status = 'cancelled'
-        item.waitingReason = ''
-        if (item.replyMessageId) {
-          this.deps.store.updateMessage(item.replyMessageId, { status: 'cancelled', error: '用户打断，已暂停自动接力。' })
-        }
-        changed = true
-      }
-    }
-    if (changed) this.pruneDeliveries(groupId)
-    return changed
-  }
-
-  private cancelAgentDeliveries(groupId: string, agentId: string): void {
-    const list = this.deliveries.get(groupId) ?? []
-    for (const item of list) {
-      if (item.agentId === agentId && (item.status === 'queued' || item.status === 'waiting' || item.status === 'sending' || item.status === 'working')) {
-        item.abort.abort()
-        item.status = 'cancelled'
-        item.waitingReason = ''
-        if (item.replyMessageId) {
-          this.deps.store.updateMessage(item.replyMessageId, { status: 'cancelled', error: '成员已移出群聊。' })
-        }
-      }
-    }
-    this.activeReplyMessages.delete(agentId)
-    this.pruneDeliveries(groupId)
+    this.relayEpochs.set(groupId, (this.relayEpochs.get(groupId) ?? 0) + 1)
+    const items = (this.deliveries.get(groupId) ?? []).filter(item => item.kind === 'relay' &&
+      this.isActive(item) && item.status !== 'working' && !item.abort.signal.aborted)
+    for (const item of items) item.abort.abort()
+    for (const item of items) void this.stopDelivery(item).catch(() => {})
+    return items.length > 0
   }
 
   private pruneDeliveries(groupId: string): void {
     const list = this.deliveries.get(groupId)
     if (!list) return
-    const active = list.filter(item => item.status === 'queued' || item.status === 'waiting' || item.status === 'sending' || item.status === 'working')
+    const active = list.filter(item => this.isActive(item))
     const finished = list.filter(item => !active.includes(item)).slice(-MAX_FINISHED_DELIVERIES_KEPT)
     this.deliveries.set(groupId, [...active, ...finished])
   }
@@ -1081,7 +1040,7 @@ export class GroupManager {
     const accountLabel = supportsPlatformAccounts(agent.platformId)
       ? this.deps.listAccounts(agent.platformId).find(item => item.id === agent.accountId)?.label ?? (agent.accountId === DEFAULT_PLATFORM_ACCOUNT_ID ? '默认账号' : agent.accountId.slice(0, 8))
       : '默认账号'
-    const waitingReason = this.pendingWaitingReasons.get(agent.id) || this.commandWaitingReasons.get(agent.sessionId) || ''
+    const waitingReason = this.activeReplyMessages.get(agent.id)?.waitingReason || this.commandWaitingReasons.get(agent.sessionId) || ''
     return {
       agentId: agent.id,
       sessionId: agent.sessionId,
@@ -1097,13 +1056,10 @@ export class GroupManager {
       taskRunning: (runtime?.isTaskRunning() ?? false) || this.activeReplyMessages.has(agent.id),
       waitingReason,
       error: this.agentErrors.get(agent.id) ?? '',
-      pendingExecutions: (runtime?.listPendingExecutions() ?? []).map(toGroupExecutionSummary)
+      pendingExecutions: (runtime?.listPendingExecutions() ?? []).map(record => ({
+        ...toGroupExecutionSummary(record), canApprove: runtime?.canApproveGroupExecution(record.messageId) ?? false
+      }))
     }
   }
 
-  private emitActiveGroups(): void {
-    for (const group of this.deps.store.listGroups()) {
-      this.deps.onGroupSnapshotChanged(group.id)
-    }
-  }
 }

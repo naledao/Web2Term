@@ -89,7 +89,7 @@ export default function WorkspaceApp(): ReactElement {
   const [groups, setGroups] = useState<GroupSummary[]>([])
   const [groupSnapshot, setGroupSnapshot] = useState<GroupSnapshot | null>(null)
   const [createGroupProjectId, setCreateGroupProjectId] = useState<string | null | undefined>(undefined)
-  const [addAgentSignal, setAddAgentSignal] = useState(0)
+  const [addAgentGroupId, setAddAgentGroupId] = useState<string | null>(null)
   const [pendingArchiveGroup, setPendingArchiveGroup] = useState<GroupSummary | null>(null)
   const [projects, setProjects] = useState<WorkspaceProject[]>([])
   const [projectEditor, setProjectEditor] = useState<{ project: WorkspaceProject | null } | null>(null)
@@ -350,18 +350,17 @@ export default function WorkspaceApp(): ReactElement {
 
   useEffect(() => {
     const groupId = workspace.view === 'group' ? workspace.groupId ?? null : null
+    setAddAgentGroupId(current => current === groupId ? current : null)
     if (!groupId) {
       setGroupSnapshot(null)
       return
     }
-    let mounted = true
-    void window.api.getGroupSnapshot(groupId).then(next => {
-      if (mounted) setGroupSnapshot(next)
-    }).catch(() => {})
-    const off = window.api.onGroupSnapshotChanged(next => {
-      if (mounted && next.group.id === groupId) setGroupSnapshot(next)
-    })
-    return () => { mounted = false; off() }
+    return subscribeWithSnapshot(
+      () => window.api.getGroupSnapshot(groupId),
+      listener => window.api.onGroupSnapshotChanged(next => { if (next.group.id === groupId) listener(next) }),
+      setGroupSnapshot,
+      () => setNavigationError('读取群聊消息失败，请重新打开群聊。')
+    )
   }, [workspace.view, workspace.groupId])
 
 
@@ -531,11 +530,12 @@ export default function WorkspaceApp(): ReactElement {
     || createGroupProjectId !== undefined || pendingArchiveGroup !== null
   const newSessionProject = projects.find(project => project.id === newSessionProjectId)
   const activeGroup = workspace.view === 'group' ? groups.find(item => item.id === workspace.groupId) : undefined
+  const visibleGroupSnapshot = groupSnapshot?.group.id === workspace.groupId ? groupSnapshot : null
   const activeGroupAgentState = workspace.view === 'group' && workspace.sessionId
-    ? groupSnapshot?.agentStates.find(item => item.sessionId === workspace.sessionId)
+    ? visibleGroupSnapshot?.agentStates.find(item => item.sessionId === workspace.sessionId)
     : undefined
   const activeGroupAgent = workspace.view === 'group' && workspace.sessionId
-    ? groupSnapshot?.agents.find(item => item.sessionId === workspace.sessionId)
+    ? visibleGroupSnapshot?.agents.find(item => item.sessionId === workspace.sessionId)
     : undefined
   const activeSession = sessions.find(item => item.id === workspace.sessionId)
   const activeProject = projects.find(project => project.id === (activeGroup?.projectId ?? activeSession?.projectId))
@@ -578,9 +578,10 @@ export default function WorkspaceApp(): ReactElement {
 
   const toolSessionIds = useMemo(() => {
     const ids = new Set(sessions.map(item => item.id))
+    for (const group of groups) for (const id of group.memberSessionIds) ids.add(id)
     if (workspace.sessionId) ids.add(workspace.sessionId)
     return [...ids]
-  }, [sessions, workspace.sessionId])
+  }, [sessions, groups, workspace.sessionId])
 
   return (
     <ToolWindowsProvider sessionIds={toolSessionIds}>
@@ -645,15 +646,16 @@ export default function WorkspaceApp(): ReactElement {
       </nav>
 
       <section className="workspace__content">
-        {workspace.view === 'group' && workspace.groupId && groupSnapshot ? (
+        {workspace.view === 'group' ? (workspace.groupId && visibleGroupSnapshot ? (
           <div className="group-shell">
             <GroupTabStrip
-              snapshot={groupSnapshot}
+              snapshot={visibleGroupSnapshot}
               activeAgentSessionId={workspace.sessionId}
               onSelectView={agentSessionId => { void window.api.selectGroupView(workspace.groupId!, agentSessionId) }}
               onAddAgent={() => {
-                if (workspace.sessionId) void window.api.selectGroupView(workspace.groupId!, null)
-                setAddAgentSignal(n => n + 1)
+                const groupId = visibleGroupSnapshot.group.id
+                setAddAgentGroupId(groupId)
+                if (workspace.sessionId) void window.api.selectGroupView(groupId, null)
               }}
             />
             {workspace.sessionId ? (
@@ -680,17 +682,19 @@ export default function WorkspaceApp(): ReactElement {
               />
             ) : (
               <GroupChatView
-                snapshot={groupSnapshot}
+                key={visibleGroupSnapshot.group.id}
+                snapshot={visibleGroupSnapshot}
                 projects={projects}
                 standaloneSessions={sessions}
                 theme={theme}
-                addAgentSignal={addAgentSignal}
+                addAgentOpen={addAgentGroupId === visibleGroupSnapshot.group.id}
+                onCloseAddAgent={() => setAddAgentGroupId(null)}
                 onSelectAgentView={agentSessionId => { void window.api.selectGroupView(workspace.groupId!, agentSessionId) }}
                 onGroupArchived={() => { /* main process switches workspace automatically */ }}
               />
             )}
           </div>
-        ) : workspace.sessionId ? (
+        ) : <div className="workspace-empty-state" role="status">正在读取群聊…</div>) : workspace.sessionId ? (
           <App
             key={workspace.sessionId}
             sessionId={workspace.sessionId}
@@ -893,7 +897,9 @@ export default function WorkspaceApp(): ReactElement {
         onConfirm={() => {
           const target = pendingArchiveGroup
           setPendingArchiveGroup(null)
-          if (target) void window.api.archiveGroup(target.id)
+          if (target) void window.api.archiveGroup(target.id).catch(cause => {
+            setNavigationError(cause instanceof Error ? cause.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') : '归档群聊失败。')
+          })
         }}
       />
       <ToolWindowsHost sessionId={workspace.sessionId} theme={theme} blocked={workspaceModalOpen} />

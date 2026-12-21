@@ -65,6 +65,7 @@ const {
 const { AccountSendCoordinator, ResourceLeaseCoordinator, normalizeResourceKey } = coordinators
 const { GroupAccountConflictError, GroupStore } = groupStoreMod
 const { GroupManager } = groupManagerMod
+const tick = () => new Promise(resolve => setImmediate(resolve))
 
 function createTestDb() {
   const db = new DatabaseSync(':memory:')
@@ -79,7 +80,7 @@ function createTestDb() {
   return db
 }
 
-function createFakeRuntime({ id, title, platformId = 'chatgpt', accountId = 'default', groupId = null, onSend }) {
+function createFakeRuntime({ id, title, platformId = 'chatgpt', accountId = 'default', groupId = null, onSend, onStop }) {
   let currentGroupId = groupId
   let loaded = false
   let running = false
@@ -102,6 +103,7 @@ function createFakeRuntime({ id, title, platformId = 'chatgpt', accountId = 'def
     isTaskRunning: () => running,
     isDisposed: () => false,
     listPendingExecutions: () => [],
+    canApproveGroupExecution: () => false,
     ensureLoadedForGroup: () => { loaded = true },
     sendGroupTurn: async req => {
       running = true
@@ -114,7 +116,7 @@ function createFakeRuntime({ id, title, platformId = 'chatgpt', accountId = 'def
     },
     runExecutionFromGroup: async () => {},
     skipExecutionFromGroup: async () => {},
-    stopGroupGeneration: async () => { running = false; return 'ok' },
+    stopGroupGeneration: async turnId => { running = false; return onStop?.(turnId) ?? 'ok' },
     unloadChatPages: async () => { loaded = false },
     __markIdle: () => { running = false }
   }
@@ -137,6 +139,10 @@ test('parseGroupMentions handles prefix overlap, @全体, @all, and email addres
   const res3 = parseGroupMentions('@all and @Reviewer check this', agents)
   assert.equal(res3.mentionAll, true)
   assert.deepEqual(res3.agentIds, ['a3'])
+
+  const named = parseGroupMentions('@全体 负责人 请检查', [{ id: 'a4', name: '全体 负责人' }])
+  assert.equal(named.mentionAll, false)
+  assert.deepEqual(named.agentIds, ['a4'])
 })
 
 test('groupMentionQuery detects active @ token at caret', () => {
@@ -329,12 +335,13 @@ test('GroupStore enforces UNIQUE(group_id, platform_id, account_id) and releases
   db.close()
 })
 
-test('GroupManager serializes @全体, enforces auto-relay hop cap, and supports expand + remove', async () => {
+function createGroupFixture(onSend = () => 'ok') {
   const db = createTestDb()
   const store = new GroupStore(db)
   const runtimes = new Map()
   const sentPrompts = []
   let seqId = 0
+  const stopped = []
 
   const manager = new GroupManager({
     store,
@@ -351,7 +358,11 @@ test('GroupManager serializes @全体, enforces auto-relay hop cap, and supports
         title: name,
         platformId,
         accountId,
-        onSend: async req => { sentPrompts.push({ id, text: req.text }); return 'ok' }
+        onSend: async req => {
+          sentPrompts.push({ id, text: req.text, turnId: req.groupTurnId })
+          return onSend(req)
+        },
+        onStop: turnId => { stopped.push(turnId) }
       })
       runtimes.set(id, rt)
       return rt
@@ -365,6 +376,11 @@ test('GroupManager serializes @全体, enforces auto-relay hop cap, and supports
     onSessionsChanged: () => {}
   })
 
+  return { db, store, runtimes, sentPrompts, stopped, manager }
+}
+
+test('GroupManager serializes @全体, enforces auto-relay hop cap, and supports expand + remove', async () => {
+  const { db, runtimes, sentPrompts, manager } = createGroupFixture()
   // Expand an existing standalone session into a group.
   db.prepare('INSERT INTO managed_sessions (id, group_id, archived_at, updated_at) VALUES (?, NULL, NULL, 1)').run('origin')
   const originRt = createFakeRuntime({
@@ -372,7 +388,7 @@ test('GroupManager serializes @全体, enforces auto-relay hop cap, and supports
     title: '架构师',
     platformId: 'claude',
     accountId: 'default',
-    onSend: async req => { sentPrompts.push({ id: 'origin', text: req.text }); return 'ok' }
+    onSend: async req => { sentPrompts.push({ id: 'origin', text: req.text, turnId: req.groupTurnId }); return 'ok' }
   })
   runtimes.set('origin', originRt)
   const group = manager.expandSessionToGroup('origin', '协作群')
@@ -391,7 +407,7 @@ test('GroupManager serializes @全体, enforces auto-relay hop cap, and supports
 
   // Settling 架构师's reply with @开发者 triggers relay #1 (capped at 1) AND wakes next serial delivery.
   originRt.__markIdle()
-  manager.onAgentReplySettled('origin', 'reply-1', '请 @开发者 继续落实方案。')
+  manager.onAgentReplySettled('origin', '请 @开发者 继续落实方案。', sentPrompts[0].turnId)
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(sentPrompts.length, 2)
   assert.equal(sentPrompts[1].id, dev.sessionId)
@@ -399,15 +415,135 @@ test('GroupManager serializes @全体, enforces auto-relay hop cap, and supports
 
   // Settling 开发者 mentioning @架构师 must NOT trigger relay #2 (cap reached = 1).
   runtimes.get(dev.sessionId).__markIdle()
-  manager.onAgentReplySettled(dev.sessionId, 'reply-2', '@架构师 已经落实。')
+  manager.onAgentReplySettled(dev.sessionId, '@架构师 已经落实。', sentPrompts[1].turnId)
   await new Promise(resolve => setImmediate(resolve))
   const snapshot = manager.getSnapshot(group.id)
   assert.equal(snapshot.messages.some(msg => msg.text.includes('达到自动接力上限')), true)
 
   // Removing 开发者 frees the slot and returns session to standalone.
-  assert.equal(manager.removeAgent(dev.id), true)
+  assert.equal(await manager.removeAgent(dev.id), true)
   assert.equal(runtimes.get(dev.sessionId).getGroupId(), null)
   const dev2 = manager.addAgent(group.id, { name: '开发者2', platformId: 'chatgpt', accountId: 'default' })
   assert.equal(dev2.accountId, 'default')
   db.close()
+})
+
+
+function addTestMembers(manager, groupId) {
+  const a = manager.addAgent(groupId, { name: '架构师', platformId: 'chatgpt', accountId: 'default' })
+  const b = manager.addAgent(groupId, { name: '开发者', platformId: 'claude', accountId: 'default' })
+  return { a, b }
+}
+
+test('the next serial recipient starts after a terminal send refusal', async () => {
+  const { db, manager, sentPrompts } = createGroupFixture(req => req.platformId === 'chatgpt' ? 'no-composer' : 'ok')
+  const group = manager.createGroup({ title: '串行群' })
+  const { a, b } = addTestMembers(manager, group.id)
+  manager.sendUserMessage(group.id, { text: '开始', targetAll: true })
+  await tick()
+  assert.deepEqual(sentPrompts.map(item => item.id), [a.sessionId, b.sessionId])
+  assert.equal(manager.getSnapshot(group.id).deliveries.find(item => item.agentId === a.id).status, 'failed')
+  db.close()
+})
+
+test('a parallel broadcast waits for the same agent and accepts only its matching reply', async () => {
+  const { db, manager, sentPrompts, runtimes } = createGroupFixture()
+  const group = manager.createGroup({ title: '并行群', allOrder: 'parallel' })
+  const { a } = addTestMembers(manager, group.id)
+  const first = manager.sendUserMessage(group.id, { text: '第一轮', targetAll: true })
+  const second = manager.sendUserMessage(group.id, { text: '第二轮', targetAll: true })
+  await tick()
+  assert.equal(sentPrompts.length, 2)
+  const firstTurn = sentPrompts.find(item => item.id === a.sessionId)
+  manager.onAgentReplySettled(a.sessionId, '早先单聊回复')
+  manager.onAgentReplySettled(a.sessionId, '旧轮次回复', 'older-group-turn')
+  assert.equal(manager.getSnapshot(group.id).messages.find(item => item.senderAgentId === a.id && item.replyToSeq === first.seq).status, 'working')
+  runtimes.get(a.sessionId).__markIdle()
+  manager.onAgentReplySettled(a.sessionId, '第一轮回复', firstTurn.turnId)
+  await tick()
+  assert.equal(sentPrompts.length, 3)
+  const messages = manager.getSnapshot(group.id).messages
+  assert.equal(messages.find(item => item.senderAgentId === a.id && item.replyToSeq === first.seq).text, '第一轮回复')
+  assert.equal(messages.find(item => item.senderAgentId === a.id && item.replyToSeq === second.seq).status, 'working')
+  db.close()
+})
+
+test('cancelling a sending delivery propagates the abort and stopping a confirmed round calls its runtime', async () => {
+  let observedAbort = false
+  const { db, manager, stopped } = createGroupFixture(req => req.platformId === 'chatgpt'
+    ? new Promise(resolve => req.signal.addEventListener('abort', () => { observedAbort = true; resolve('cancelled') }, { once: true }))
+    : 'ok')
+  const group = manager.createGroup({ title: '取消派发' })
+  const { a, b } = addTestMembers(manager, group.id)
+  manager.sendUserMessage(group.id, { text: '开始', targetAll: true })
+  await tick()
+  const first = manager.getSnapshot(group.id).deliveries.find(item => item.agentId === a.id)
+  assert.equal(await manager.cancelDelivery(group.id, first.id), true)
+  assert.equal(observedAbort, true)
+  await tick()
+  const second = manager.getSnapshot(group.id).deliveries.find(item => item.agentId === b.id)
+  assert.equal(second.status, 'working')
+  await manager.stopAllInGroup(group.id)
+  assert.deepEqual(stopped, [second.id])
+  db.close()
+})
+
+test('typing interrupts an older relay and a later relay folds foreign executable examples', async () => {
+  const { db, manager, sentPrompts, runtimes } = createGroupFixture()
+  const group = manager.createGroup({ title: '接力群', dispatchMode: 'auto_relay' })
+  const { a, b } = addTestMembers(manager, group.id)
+  manager.sendUserMessage(group.id, { text: '第一轮' })
+  await tick()
+  manager.notifyComposerTyping(group.id)
+  runtimes.get(a.sessionId).__markIdle()
+  manager.onAgentReplySettled(a.sessionId, '请 @开发者 接手。', sentPrompts[0].turnId)
+  await tick()
+  assert.equal(sentPrompts.length, 1)
+
+  manager.sendUserMessage(group.id, { text: '第二轮' })
+  await tick()
+  runtimes.get(a.sessionId).__markIdle()
+  const reply = ['请 @开发者 接手。', '~~~json', '{"command":"example","description":"示例"}', '~~~'].join('\n')
+  manager.onAgentReplySettled(a.sessionId, reply, sentPrompts[1].turnId)
+  await tick()
+  assert.equal(sentPrompts[2].id, b.sessionId)
+  assert.match(sentPrompts[2].text, /指令已折叠/)
+  assert.doesNotMatch(sentPrompts[2].text, /"command"/)
+  db.close()
+})
+
+test('published context follows completion order and unfinished messages recover as stopped', () => {
+  const db = createTestDb()
+  const store = new GroupStore(db)
+  const group = store.createGroup({ title: '延迟回复' })
+  const late = store.appendMessage({ groupId: group.id, senderKind: 'agent', senderName: 'Agent', text: '', status: 'working' })
+  const user = store.appendMessage({ groupId: group.id, senderKind: 'user', senderName: '用户', text: '后续请求' })
+  const pending = store.appendMessage({ groupId: group.id, senderKind: 'agent', senderName: 'Agent', text: '', status: 'queued' })
+  const resolved = store.updateMessage(late.id, { status: 'done', text: '迟到的回复' })
+  assert.ok(resolved.seq < user.seq && resolved.contextSeq > user.contextSeq)
+  assert.deepEqual(store.listUnreadMessages(group.id, user.contextSeq).map(item => item.id), [late.id])
+  const restored = new GroupStore(db)
+  assert.equal(restored.getMessage(pending.id).status, 'stopped')
+  assert.match(restored.getMessage(pending.id).error, /原始网页/)
+  db.close()
+})
+
+test('duplicate and broadcast aliases cannot become ambiguous group member names', () => {
+  const { db, manager } = createGroupFixture()
+  const group = manager.createGroup({ title: '名称' })
+  const { b } = addTestMembers(manager, group.id)
+  assert.throws(() => manager.addAgent(group.id, { name: '开发者', platformId: 'gemini', accountId: 'default' }), /同名/)
+  assert.throws(() => manager.updateAgent(b.id, { name: 'ALL' }), /保留/)
+  db.close()
+})
+
+test('the complete prompt fits the composer limit while retaining the entire accepted user message', () => {
+  const text = 'T'.repeat(groupChat.GROUP_USER_TEXT_MAX)
+  const result = formatGroupDeltaPrompt({
+    group: { title: '测试群', dispatchMode: 'auto_relay' },
+    self: { id: 'a', name: '开发者', rolePrompt: 'R'.repeat(4000), platformId: 'chatgpt' },
+    agents: [], unreadMessages: [], triggerText: text
+  })
+  assert.ok(result.prompt.length <= groupChat.GROUP_PROMPT_TEXT_MAX)
+  assert.ok(result.prompt.endsWith(GROUP_DISPATCH_BOUNDARY + text))
 })

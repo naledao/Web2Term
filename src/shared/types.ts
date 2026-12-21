@@ -1631,6 +1631,7 @@ export interface InterceptorPageEvent {
   /** A saved native Dot reply anchoring later bubbles from the same user turn. */
   dotReplyAnchor?: string
   dotTerminal?: boolean
+  groupTurnId?: string
   /** Complete JSON payload of a detected command or question. */
   rawJson?: string
   event:
@@ -1642,6 +1643,7 @@ export interface InterceptorPageEvent {
     | 'user-message'
     | 'user-image-capture'
     | 'assistant-message'
+    | 'group-reply-settled'
     | 'dot-reply-settled'
     | 'assistant-reasoning'
     | 'focus-review-reply'

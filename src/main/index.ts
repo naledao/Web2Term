@@ -1047,7 +1047,7 @@ function broadcastArchivedGroups(): void {
 }
 
 function broadcastGroupSnapshot(groupId: string): void {
-  if (!managerWindow || managerWindow.isDestroyed() || !groupManager) return
+  if (!managerWindow || managerWindow.isDestroyed() || !groupManager || groupId !== currentGroupId) return
   const snapshot = groupManager.getSnapshot(groupId)
   if (snapshot) managerWindow.webContents.send(IpcChannels.groupSnapshotChanged, snapshot)
 }
@@ -1072,11 +1072,12 @@ function asGroupAdapter(runtime: SessionRuntime): GroupRuntimeAdapter {
     isTaskRunning: () => runtime.isTaskRunning(),
     isDisposed: () => runtime.isDisposed(),
     listPendingExecutions: () => runtime.listPendingExecutions(),
+    canApproveGroupExecution: messageId => runtime.canApproveGroupExecution(messageId),
     ensureLoadedForGroup: (bounds) => runtime.ensureLoadedForGroup(bounds),
     sendGroupTurn: (request) => runtime.sendGroupTurn(request),
     runExecutionFromGroup: (messageId) => runtime.runExecutionFromGroup(messageId),
     skipExecutionFromGroup: (messageId) => runtime.skipExecutionFromGroup(messageId),
-    stopGroupGeneration: () => runtime.stopGroupGeneration(),
+    stopGroupGeneration: groupTurnId => runtime.stopGroupGeneration(groupTurnId),
     unloadChatPages: () => runtime.unloadChatPages()
   }
 }
@@ -1430,7 +1431,7 @@ function createSession(
   restored?: ReturnType<ConversationStore['listManagedSessions']>[number],
   platform: ChatPlatform = CHATGPT_PLATFORM,
   web2termBinding?: Web2termSessionBinding,
-  creation?: { projectId: string | null; localCwd: string; groupId?: string | null; initialAccountId?: string }
+  creation?: { projectId: string | null; localCwd: string; groupId?: string | null; initialAccountId?: string; sshHostId?: string; sshCwd?: string }
 ): SessionRuntime | null {
   if (!store) return null
   const binding = web2termBinding ?? (restored ? parseWeb2termBinding(store.getSetting(`web2termSession:${restored.id}`)) : null)
@@ -1446,16 +1447,27 @@ function createSession(
     acquireSharedCommand: async (_record, resourceKey, signal, onWaiting) => {
       if (!runtime?.getGroupId()) return () => {}
       const label = runtime.getTitle() || runtime.id.slice(0, 8)
-      const permit = await resourceLeaseCoordinator.acquire(resourceKey, runtime.id, label, signal, reason => {
-        groupManager?.setCommandWaitingReason(runtime!.id, reason)
-        onWaiting(reason)
-      })
-      groupManager?.setCommandWaitingReason(runtime.id, '')
-      return () => permit.release()
+      const sessionId = runtime.id
+      try {
+        const permit = await resourceLeaseCoordinator.acquire(resourceKey, sessionId, label, signal, reason => {
+          groupManager?.setCommandWaitingReason(sessionId, reason)
+          onWaiting(reason)
+        })
+        return () => permit.release()
+      } finally {
+        groupManager?.setCommandWaitingReason(sessionId, '')
+      }
     },
     excludedGroupAccountIds: platformId => runtime ? (groupManager?.excludedAccountIdsForSession(runtime.id, platformId) ?? new Set()) : new Set(),
-    onGroupAssistantSettled: (messageId, text) => { if (runtime?.getGroupId()) groupManager?.onAgentReplySettled(runtime.id, messageId, text) },
-    onGroupTurnStopped: () => { if (runtime?.getGroupId()) groupManager?.onAgentTurnStopped(runtime.id) },
+    assertGroupAccountAvailable: (platformId, accountId) => {
+      if (runtime?.getGroupId()) groupManager?.assertCanSwitchSessionAccount(runtime.id, platformId, accountId)
+    },
+    onGroupAssistantSettled: (text, groupTurnId) => {
+      if (runtime?.getGroupId()) groupManager?.onAgentReplySettled(runtime.id, text, groupTurnId)
+    },
+    onGroupTurnStopped: groupTurnId => {
+      if (runtime?.getGroupId()) groupManager?.onAgentTurnStopped(runtime.id, groupTurnId)
+    },
     onGroupDirectUserMessage: text => { if (runtime?.getGroupId()) groupManager?.onAgentDirectUserMessage(runtime.id, text) },
     onGroupExecutionChanged: records => { if (runtime?.getGroupId()) groupManager?.onAgentExecutionChanged(runtime.id, records) },
     onGroupBackgroundResult: summary => { if (runtime?.getGroupId()) groupManager?.onAgentBackgroundResult(runtime.id, summary) },
@@ -1498,10 +1510,10 @@ function createSession(
     initialPaused: restored?.paused ?? false,
     initialPromptInjectionEnabled: restored?.promptInjectionEnabled ?? true,
     initialLocalCwd: restored?.localCwd ?? creation?.localCwd ?? '',
-    initialSshHostId: restored?.sshHostId ?? '',
-    initialSshAttached: restored?.sshAttached ?? false,
-    initialSshReconnect: restored?.sshReconnect ?? false,
-    initialSshCwd: restored?.sshCwd ?? '',
+    initialSshHostId: restored?.sshHostId ?? creation?.sshHostId ?? '',
+    initialSshAttached: restored?.sshAttached ?? !!creation?.sshHostId,
+    initialSshReconnect: restored?.sshReconnect ?? !!creation?.sshHostId,
+    initialSshCwd: restored?.sshCwd ?? creation?.sshCwd ?? '',
     initialSendDelaySeconds: restored?.sendDelaySeconds,
     initialSendDelayCustomized: restored?.sendDelayCustomized,
     store,
@@ -1533,6 +1545,7 @@ function createSession(
     onEmbedReady: () => closeSplashWindow()
   })
   runtimes.set(runtime.id, runtime)
+  if (restored?.groupId) groupManager?.syncAgentIdentityFromSession(runtime.id, runtime.getPlatformId(), runtime.getAccountId())
   restoreUnseenCompletedCount(runtime.id)
   emergencyStop.sessionAdded(runtime)
   if (runtime.web2term && web2termConnection) {
@@ -2114,20 +2127,11 @@ function registerIpcHandlers(): void {
     if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
     return groupManager.updateGroup(String(groupId), patch)
   })
-  ipcMain.handle(IpcChannels.groupArchive, (event, groupId: string) => {
+  ipcMain.handle(IpcChannels.groupArchive, async (event, groupId: string) => {
     if (!fromManager(event) || !groupManager) return false
     const id = String(groupId)
-    const wasCurrent = currentGroupId === id
-    if (wasCurrent) {
-      currentGroupId = null
-      currentSessionId = null
-    }
-    const archived = groupManager.archiveGroup(id)
-    if (archived && wasCurrent) {
-      showWorkspaceManager()
-    } else if (!archived && wasCurrent) {
-      currentGroupId = id
-    }
+    const archived = await groupManager.archiveGroup(id)
+    if (archived && currentGroupId === id) showWorkspaceManager()
     broadcastArchivedGroups()
     return archived
   })
@@ -2169,10 +2173,10 @@ function registerIpcHandlers(): void {
     if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
     return groupManager.updateAgent(String(agentId), patch)
   })
-  ipcMain.handle(IpcChannels.groupRemoveAgent, (event, agentId: string) => {
+  ipcMain.handle(IpcChannels.groupRemoveAgent, async (event, agentId: string) => {
     if (!fromManager(event) || !groupManager) return false
     const currentAgent = store?.groups.getAgent(String(agentId))
-    const ok = groupManager.removeAgent(String(agentId))
+    const ok = await groupManager.removeAgent(String(agentId))
     if (ok && currentAgent && currentSessionId === currentAgent.sessionId && currentGroupId === currentAgent.groupId) {
       selectGroup(currentAgent.groupId, null)
     }
@@ -2200,9 +2204,9 @@ function registerIpcHandlers(): void {
   })
   ipcMain.handle(IpcChannels.groupCancelDelivery, (event, groupId: string, deliveryId: string) =>
     fromManager(event) && groupManager ? groupManager.cancelDelivery(String(groupId), String(deliveryId)) : false)
-  ipcMain.handle(IpcChannels.groupStopAll, (event, groupId: string) => {
+  ipcMain.handle(IpcChannels.groupStopAll, async (event, groupId: string) => {
     if (!fromManager(event) || !groupManager) return
-    groupManager.stopAllInGroup(String(groupId))
+    await groupManager.stopAllInGroup(String(groupId))
   })
   ipcMain.handle(IpcChannels.groupRunExecution, async (event, groupId: string, sessionId: string, messageId: string) => {
     if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
@@ -2326,14 +2330,16 @@ function registerIpcHandlers(): void {
       if (accountId === DEFAULT_PLATFORM_ACCOUNT_ID) throw new Error('默认账号不能删除。')
       if (!isPlatformAccountId(accountId)) throw new Error(`${label} 账号不可用。`)
       const accounts = listPlatformAccounts(store, platformId)
+      const archivedAgent = store.groups.archivedAgentForAccount(platformId, accountId)
+      if (archivedAgent) throw new Error('此账号仍绑定已归档群聊的 Agent「' + archivedAgent.name + '」。请先恢复群聊并更换其账号。')
       if (!accounts.some(item => item.id === accountId)) throw new Error(`${label} 账号不可用。`)
       if (scheduledTasks?.hasSendingPlatformAccount(platformId, accountId)) throw new Error(`该 ${label} 账号有定时任务正在投递，请稍后再试。`)
-    for (const item of runtimes.values()) {
-      if (item.getGroupId() && item.getPlatformId() === platformId && item.getAccountId(platformId) === accountId) {
-        groupManager?.assertCanSwitchSessionAccount(item.id, platformId, DEFAULT_PLATFORM_ACCOUNT_ID)
+      for (const item of runtimes.values()) {
+        if (item.getGroupId() && item.getPlatformId() === platformId && item.getAccountId(platformId) === accountId) {
+          groupManager?.assertCanSwitchSessionAccount(item.id, platformId, DEFAULT_PLATFORM_ACCOUNT_ID)
+        }
+        item.assertAccountRemovableSync(platformId, accountId)
       }
-      item.assertAccountRemovableSync(platformId, accountId)
-    }
     }
     checkRemovable()
     await Promise.all([...runtimes.values()].map(item => item.assertAccountPageIdle(platformId, accountId)))
@@ -2358,12 +2364,7 @@ function registerIpcHandlers(): void {
       for (const item of runtimes.values()) item.detachAccountPage(platformId, accountId)
       await clearPlatformAccountPartition(platformId, accountId)
       // The caller may now be on the default account by design.
-    for (const item of runtimes.values()) {
-      if (item.getGroupId() && item.getPlatformId() === platformId && item.getAccountId(platformId) === accountId) {
-        groupManager?.assertCanSwitchSessionAccount(item.id, platformId, DEFAULT_PLATFORM_ACCOUNT_ID)
-      }
-      item.assertAccountRemovableSync(platformId, accountId)
-    }
+      for (const item of runtimes.values()) item.assertAccountRemovableSync(platformId, accountId)
       if (scheduledTasks.hasSendingPlatformAccount(platformId, accountId)) throw new Error('定时任务正在投递。')
       if (JSON.stringify(tasks) !== JSON.stringify(scheduledTasks.platformAccountTaskIds(platformId, accountId))) {
         throw new Error('定时任务已变化，请重新确认。')
@@ -3661,14 +3662,20 @@ async function initializeApplication(): Promise<void> {
         return runtime ? asGroupAdapter(runtime) : undefined
       },
       createMemberRuntime: ({ group, platformId, accountId, name }) => {
-        const platform = platformById(platformId) ?? newChatPlatform()
+        const platform = platformById(platformId)
+        if (!platform) throw new Error('所选平台不可用。')
+        if (group.sshHostId && !conversationStore.listSshHosts().some(host => host.id === group.sshHostId)) {
+          throw new Error('群聊配置的 SSH 主机已不存在，请核对主机设置。')
+        }
         const project = group.projectId ? conversationStore.listWorkspaceProjects().find(item => item.id === group.projectId) : null
         const localCwd = group.localCwd || project?.directory || ''
         const runtime = createSession('local', false, undefined, platform, undefined, {
           projectId: group.projectId,
           localCwd,
           groupId: group.id,
-          initialAccountId: accountId
+          initialAccountId: accountId,
+          sshHostId: group.sshHostId,
+          sshCwd: group.sshCwd
         })
         if (!runtime) throw new Error('无法创建 Agent 底层会话。')
         runtime.setTitle(name)
