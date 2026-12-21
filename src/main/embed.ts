@@ -39,6 +39,7 @@ import { writeInjectionPlanDiagnostic, writePromptDiagnostic } from './prompt-lo
 import type { InjectionPlan } from '../shared/prompt-injection'
 import { writeReplyDiagnostic } from './reply-log'
 import type { CompletionDisposition } from './reply-log'
+import { describeNavUrl, writeNavDiagnostic } from './nav-diag-log'
 import { observeFocusEditRequest, observeFocusPageRequest } from './focus-edit-request'
 import { smartUiSubmission } from './focus-ui-request'
 import { dispatchFocusUiClick } from './focus-ui-click'
@@ -843,6 +844,18 @@ export class ChatGptEmbed {
       })
     }
     contents.on('did-start-navigation', (details) => {
+      if (details.isMainFrame || /^https:\/\/claude\.ai(\/|$)/i.test(details.url)) {
+        const currentUrl = contents.getURL()
+        this.recordNavDiag('did-start-navigation', {
+          isMainFrame: details.isMainFrame,
+          isSameDocument: details.isSameDocument,
+          eventUrl: describeNavUrl(details.url),
+          currentUrl: describeNavUrl(currentUrl),
+          eventConv: this.conversationIdAtUrl(details.url),
+          currentConv: this.conversationIdAtUrl(currentUrl),
+          isLoading: contents.isLoading()
+        })
+      }
       if (!details.isMainFrame) return
       // Match the navigation which consumed the input, then verify the committed URL below.
       const requested = this.requestedNavigationUrl === details.url ||
@@ -860,6 +873,13 @@ export class ChatGptEmbed {
     contents.on('did-redirect-navigation', (details) => {
       if (details.isMainFrame) {
         requestedUrl = null
+        const currentUrl = contents.getURL()
+        this.recordNavDiag('did-redirect-navigation', {
+          eventUrl: describeNavUrl(details.url),
+          currentUrl: describeNavUrl(currentUrl),
+          eventConv: this.conversationIdAtUrl(details.url),
+          currentConv: this.conversationIdAtUrl(currentUrl)
+        })
         followGoogleAuthIdentity(details.url, false, 'redirect')
       }
     })
@@ -1012,8 +1032,22 @@ export class ChatGptEmbed {
 
     // NOTE: `did-navigate-in-page` is the one that fires for ChatGPT's
     // client-side route changes (`/` -> `/c/<uuid>` without a page load).
-    contents.on('did-start-loading', () => this.publishState())
+    contents.on('did-start-loading', () => {
+      const currentUrl = contents.getURL()
+      this.recordNavDiag('did-start-loading', {
+        currentUrl: describeNavUrl(currentUrl),
+        currentConv: this.conversationIdAtUrl(currentUrl),
+        isLoading: contents.isLoading()
+      })
+      this.publishState()
+    })
     contents.on('did-stop-loading', () => {
+      const currentUrl = contents.getURL()
+      this.recordNavDiag('did-stop-loading', {
+        currentUrl: describeNavUrl(currentUrl),
+        currentConv: this.conversationIdAtUrl(currentUrl),
+        isLoading: contents.isLoading()
+      })
       this.publishState()
       this.captureCurrentConversation()
       this.autoSync()
@@ -1028,10 +1062,29 @@ export class ChatGptEmbed {
       }
     })
     contents.on('did-navigate', (_event, url) => {
+      const currentUrl = contents.getURL()
+      this.recordNavDiag('did-navigate', {
+        eventUrl: describeNavUrl(url),
+        currentUrl: describeNavUrl(currentUrl),
+        eventConv: this.conversationIdAtUrl(url),
+        currentConv: this.conversationIdAtUrl(currentUrl),
+        isLoading: contents.isLoading()
+      })
       this.publishState(userNavigation(url))
       this.captureCurrentConversation()
     })
     contents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
+      if (isMainFrame || /^https:\/\/claude\.ai(\/|$)/i.test(url)) {
+        const currentUrl = contents.getURL()
+        this.recordNavDiag('did-navigate-in-page', {
+          isMainFrame,
+          eventUrl: describeNavUrl(url),
+          currentUrl: describeNavUrl(currentUrl),
+          eventConv: this.conversationIdAtUrl(url),
+          currentConv: this.conversationIdAtUrl(currentUrl),
+          isLoading: contents.isLoading()
+        })
+      }
       if (!isMainFrame) return
       const changedChatSurface = this.platform.id === 'chatgpt' && isChatgptDotUrl(url) !== this.interceptorOnDot
       if (changedChatSurface) {
@@ -1051,6 +1104,12 @@ export class ChatGptEmbed {
       if (changedChatSurface) void this.installInterceptor(true)
     })
     contents.on('page-title-updated', () => {
+      const currentUrl = contents.getURL()
+      this.recordNavDiag('page-title-updated', {
+        currentUrl: describeNavUrl(currentUrl),
+        currentConv: this.conversationIdAtUrl(currentUrl),
+        isLoading: contents.isLoading()
+      })
       this.publishState()
       this.captureCurrentConversation()
       // The challenge page often finishes loading BEFORE it swaps its title in, so this is the
@@ -1615,6 +1674,11 @@ export class ChatGptEmbed {
     }
     this.taskPromptInjected = false
     this.taskPromptGeneration += 1
+    const contents = this.liveContents?.() ?? null
+    this.recordNavDiag?.('reset-task-prompt', {
+      rawCurrentUrl: contents ? contents.getURL() : '',
+      currentConv: contents ? this.conversationIdAtUrl(contents.getURL()) : null
+    }, true)
     // Only update the prompt boundary: a fast next user send may already be awaiting
     // its reply when this configuration reaches the page.
     if (this.liveContents()) void this.installInterceptor(false)
@@ -1741,6 +1805,13 @@ export class ChatGptEmbed {
     const conversationId = this.conversationIdAtUrl(url)
     this.injectionPlan = this.handlers.planInjection?.(this.interceptor.prefix, conversationId) ?? null
     const prefix = withReplyProtocol(this.injectionPlan ? this.injectionPlan.prefix : this.interceptor.prefix, this.platform.id)
+    this.recordNavDiag?.('plan-prefix', {
+      rawUrl: url,
+      conv: conversationId,
+      mode: this.injectionPlan?.mode ?? null,
+      reason: this.injectionPlan?.reason ?? null,
+      prefixLength: prefix.length
+    })
     // Commit the actual prefix (including a short contract on deltas/anchors), not an estimate.
     if (this.injectionPlan) this.injectionPlan = { ...this.injectionPlan, prefix }
     // Keep the exact transmitted plan until acknowledgement. Traffic or settings may
@@ -4181,6 +4252,18 @@ export class ChatGptEmbed {
     // Reassert hidden-but-painting AFTER hiding, with the real viewport already applied.
     if (!this.visible && !this.idleBackgroundThrottled) this.keepRenderingWhileHidden()
     this.hiddenViewProbe?.note(this.visible ? 'shown' : 'hidden')
+  }
+
+  recordNavDiag(event: string, details: Record<string, unknown> = {}, includeStack = false): void {
+    if (this.platform.id !== 'claude') return
+    const { rawUrl, rawCurrentUrl, rawStateUrl, ...rest } = details
+    writeNavDiagnostic(this.platform.id, event, {
+      mainGen: this.taskPromptGeneration,
+      ...rest,
+      ...(typeof rawUrl === 'string' ? { url: describeNavUrl(rawUrl) } : {}),
+      ...(typeof rawCurrentUrl === 'string' ? { currentUrl: describeNavUrl(rawCurrentUrl) } : {}),
+      ...(typeof rawStateUrl === 'string' ? { stateUrl: describeNavUrl(rawStateUrl) } : {})
+    }, includeStack)
   }
 
   private publishState(userNavigation = false): void {

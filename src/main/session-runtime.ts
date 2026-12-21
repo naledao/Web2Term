@@ -249,6 +249,14 @@ function isRestorableUrl(raw: string): boolean {
  * `/a/chat/s/<uuid>`, and neither is meaningful on the other site. Keeping one pair for the
  * session would make the two views overwrite each other's location on every switch.
  */
+/**
+ * Claude's SPA router momentarily bounces a newly created chat `/new -> /chat/<id> -> /new -> /chat/<id>`
+ * via same-document navigations (~85-111ms after creation, staying on /new for ~14-23ms).
+ * Hold that transient /new transition briefly so it does not reset taskPromptGeneration or abort the send.
+ */
+const CLAUDE_NEW_CHAT_BOUNCE_WINDOW_MS = 5_000
+const CLAUDE_NEW_CHAT_BOUNCE_GRACE_MS = 500
+
 interface PlatformEmbed {
   readonly platform: ChatPlatform
   /** The controller can exist before its WebContents is loaded. */
@@ -259,6 +267,8 @@ interface PlatformEmbed {
   url: string
   title: string
   terminalModeEnabled?: boolean
+  recentNewChat?: { id: string; at: number }
+  pendingNewChatResetTimer?: ReturnType<typeof setTimeout>
 }
 
 export const EMPTY_SSH_STATE: SshState = {
@@ -1237,75 +1247,136 @@ export class SessionRuntime {
           this.pendingCompaction = null
           this.refreshComputerUseCapabilities()
         }
-        /*
-         * Remember the URL ONLY when it is one a restart should reopen.
-         *
-         * This used to store any non-empty URL, and that is how a session got stuck: claude.ai
-         * redirected through an involuntary logout to
-         * `/login?from=logout&reauth=1&returnTo=%2Fnew%3F`, that URL was written to the session
-         * row, and every later start loaded it again. Loading a `reauth=1` URL asks the site to
-         * log out and start over — so the app re-entered the auth flow (and its Cloudflare
-         * challenge) on every launch instead of entering at the clean URL a probe used, where the
-         * same challenge cleared in ~24 seconds.
-         *
-         * A persisted URL is a promise that reopening it is useful. A redirect dead end is not.
-         */
-        const accountPlatformId = supportsPlatformAccounts(platform.id) ? platform.id : null
-        const location = accountPlatformId ? platformConversationLocation(accountPlatformId, state.url) : null
-        const restorableUrl = accountPlatformId ? !!location : state.url !== '' && isRestorableUrl(state.url)
-        const recovery = this.options.portable ? recoverPortableConversation(entry, state, restorableUrl, userNavigation) : null
-        if (recovery) {
-          entry.restoringConversationId = recovery.restoringConversationId
-          entry.localOnlyConversationId = recovery.localOnlyConversationId
-        } else if (state.conversationId && state.conversationId !== entry.conversationId) entry.localOnlyConversationId = undefined
-        if (recovery?.rememberLocation !== false) {
-          if (accountPlatformId && location) {
-            entry.url = location.url
-            this.accountLocations(accountPlatformId).set(this.accountIdFor(accountPlatformId), location.url)
-          } else if (!accountPlatformId && restorableUrl) entry.url = state.url
-        }
-
-        /*
-         * Only the visible view drives the UI. A background platform keeps its own state
-         * (url, conversation id) so switching back lands where it was, but pushing its
-         * `embed:state` would overwrite the address bar and status line of the view the
-         * user is actually looking at.
-         */
-        if (isActive()) this.send(IpcChannels.embedState, this.decorateEmbedState(state))
-
-        if (state.conversationId !== entry.conversationId) {
-          entry.title = ''
-          const previousConversationId = entry.conversationId
-          const createdNewChat = previousConversationId === null && state.conversationId !== null
-          if (createdNewChat) this.aiOutboundQueue.bindUnassigned(platform.id, state.conversationId!)
-          if (!createdNewChat && isActive()) this.remoteRipgrepSend?.controller.abort()
-          if (!createdNewChat) this.interruptTaskControl(platform.id)
-          this.conversationTools.bind(platform.id, previousConversationId, state.conversationId)
-          entry.conversationId = state.conversationId
-          this.syncAutonomousTask(platform.id, state.conversationId)
-          if (supportsFocusView(platform.id)) this.focusChat.context(platform.id, state.conversationId)
-          // The first send creates its conversation id; keep that task's injection.
-          // A real conversation change starts with an unused prompt in every execution mode.
-          if (!createdNewChat) {
-            const hadTaskError = Boolean(entry.embed?.getInterceptorStatus?.().taskError)
-            entry.embed?.resetTaskPrompt()
-            if (hadTaskError && isActive() && entry.embed) this.send(IpcChannels.interceptorEvent, entry.embed.getInterceptorStatus())
-          }
-          else entry.embed?.refreshInjectionPlan()
-          this.refreshComputerUseCapabilities()
+        const applyState = (nextState: EmbedState, nextUserNavigation = false): void => {
           /*
-           * Arming the baseline on a background view would be wasted work, and skipping it
-           * is safe: showing a platform again re-arms through `switchPlatform`.
+           * Remember the URL ONLY when it is one a restart should reopen.
+           *
+           * This used to store any non-empty URL, and that is how a session got stuck: claude.ai
+           * redirected through an involuntary logout to
+           * `/login?from=logout&reauth=1&returnTo=%2Fnew%3F`, that URL was written to the session
+           * row, and every later start loaded it again. Loading a `reauth=1` URL asks the site to
+           * log out and start over — so the app re-entered the auth flow (and its Cloudflare
+           * challenge) on every launch instead of entering at the clean URL a probe used, where the
+           * same challenge cleared in ~24 seconds.
+           *
+           * A persisted URL is a promise that reopening it is useful. A redirect dead end is not.
            */
-          if (!createdNewChat && isActive() && this.runner?.getAutomation().mode === 'auto') {
-            // `entry.embed` exists whenever a handler can fire: the handlers are passed to the
-            // embed's own constructor, so this event came from it.
-            void entry.embed?.armCommandBaseline()
+          const accountPlatformId = supportsPlatformAccounts(platform.id) ? platform.id : null
+          const location = accountPlatformId ? platformConversationLocation(accountPlatformId, nextState.url) : null
+          const restorableUrl = accountPlatformId ? !!location : nextState.url !== '' && isRestorableUrl(nextState.url)
+          const recovery = this.options.portable ? recoverPortableConversation(entry, nextState, restorableUrl, nextUserNavigation) : null
+          if (recovery) {
+            entry.restoringConversationId = recovery.restoringConversationId
+            entry.localOnlyConversationId = recovery.localOnlyConversationId
+          } else if (nextState.conversationId && nextState.conversationId !== entry.conversationId) entry.localOnlyConversationId = undefined
+          if (recovery?.rememberLocation !== false) {
+            if (accountPlatformId && location) {
+              entry.url = location.url
+              this.accountLocations(accountPlatformId).set(this.accountIdFor(accountPlatformId), location.url)
+            } else if (!accountPlatformId && restorableUrl) entry.url = nextState.url
+          }
+
+          /*
+           * Only the visible view drives the UI. A background platform keeps its own state
+           * (url, conversation id) so switching back lands where it was, but pushing its
+           * `embed:state` would overwrite the address bar and status line of the view the
+           * user is actually looking at.
+           */
+          if (isActive()) this.send(IpcChannels.embedState, this.decorateEmbedState(nextState))
+
+          if (nextState.conversationId !== entry.conversationId) {
+            entry.title = ''
+            const previousConversationId = entry.conversationId
+            const createdNewChat = previousConversationId === null && nextState.conversationId !== null
+            entry.recentNewChat = platform.id === 'claude' && createdNewChat
+              ? { id: nextState.conversationId!, at: Date.now() }
+              : undefined
+            entry.embed?.recordNavDiag?.('on-state-conv-change', {
+              previousConversationId,
+              nextConversationId: nextState.conversationId,
+              createdNewChat,
+              rawStateUrl: nextState.url,
+              isLoading: nextState.isLoading
+            })
+            if (createdNewChat) this.aiOutboundQueue.bindUnassigned(platform.id, nextState.conversationId!)
+            if (!createdNewChat && isActive()) this.remoteRipgrepSend?.controller.abort()
+            if (!createdNewChat) this.interruptTaskControl(platform.id)
+            this.conversationTools.bind(platform.id, previousConversationId, nextState.conversationId)
+            entry.conversationId = nextState.conversationId
+            this.syncAutonomousTask(platform.id, nextState.conversationId)
+            if (supportsFocusView(platform.id)) this.focusChat.context(platform.id, nextState.conversationId)
+            // The first send creates its conversation id; keep that task's injection.
+            // A real conversation change starts with an unused prompt in every execution mode.
+            if (!createdNewChat) {
+              const hadTaskError = Boolean(entry.embed?.getInterceptorStatus?.().taskError)
+              entry.embed?.resetTaskPrompt()
+              if (hadTaskError && isActive() && entry.embed) this.send(IpcChannels.interceptorEvent, entry.embed.getInterceptorStatus())
+            }
+            else entry.embed?.refreshInjectionPlan()
+            this.refreshComputerUseCapabilities()
+            /*
+             * Arming the baseline on a background view would be wasted work, and skipping it
+             * is safe: showing a platform again re-arms through `switchPlatform`.
+             */
+            if (!createdNewChat && isActive() && this.runner?.getAutomation().mode === 'auto') {
+              // `entry.embed` exists whenever a handler can fire: the handlers are passed to the
+              // embed's own constructor, so this event came from it.
+              void entry.embed?.armCommandBaseline()
+            }
+          }
+          if (nextState.conversationId && nextState.title) entry.title = nextState.title
+          else if (recovery?.localOnlyConversationId && !entry.title) entry.title = this.options.store.conversationTitle(recovery.localOnlyConversationId)
+          this.options.onSummaryChanged()
+        }
+
+        const previousConversationId = entry.conversationId
+        if (platform.id === 'claude' && previousConversationId !== null && state.conversationId === null) {
+          const recent = entry.recentNewChat
+          let onNewChatPath = false
+          if (recent && recent.id === previousConversationId && Date.now() - recent.at < CLAUDE_NEW_CHAT_BOUNCE_WINDOW_MS) {
+            try {
+              const parsed = new URL(state.url)
+              onNewChatPath = /^\/new\/?$/.test(parsed.pathname) && platform.allowedOriginPattern.test(parsed.href)
+            } catch { onNewChatPath = false }
+          }
+          if (onNewChatPath) {
+            if (!entry.pendingNewChatResetTimer) {
+              const deferredUserNavigation = Boolean(userNavigation)
+              const deferredUrl = state.url
+              entry.embed?.recordNavDiag?.('new-chat-bounce-deferred', {
+                previousConversationId,
+                rawStateUrl: state.url,
+                graceMs: CLAUDE_NEW_CHAT_BOUNCE_GRACE_MS
+              })
+              entry.pendingNewChatResetTimer = setTimeout(() => {
+                entry.pendingNewChatResetTimer = undefined
+                if (this.disposed || !isCurrent()) return
+                const latest = entry.embed?.getState()
+                if (!latest || (latest.conversationId === null && (!latest.url || latest.url === 'about:blank')) ||
+                  latest.conversationId === entry.conversationId) return
+                entry.embed?.recordNavDiag?.('new-chat-bounce-committed', {
+                  previousConversationId: entry.conversationId,
+                  nextConversationId: latest.conversationId,
+                  rawStateUrl: latest.url
+                })
+                applyState(latest, deferredUserNavigation && latest.url === deferredUrl)
+              }, CLAUDE_NEW_CHAT_BOUNCE_GRACE_MS)
+              entry.pendingNewChatResetTimer.unref?.()
+            }
+            return
           }
         }
-        if (state.conversationId && state.title) entry.title = state.title
-        else if (recovery?.localOnlyConversationId && !entry.title) entry.title = this.options.store.conversationTitle(recovery.localOnlyConversationId)
-        this.options.onSummaryChanged()
+        if (entry.pendingNewChatResetTimer) {
+          clearTimeout(entry.pendingNewChatResetTimer)
+          entry.pendingNewChatResetTimer = undefined
+          if (state.conversationId === entry.conversationId) {
+            entry.embed?.recordNavDiag?.('new-chat-bounce-cancelled', {
+              conversationId: state.conversationId,
+              rawStateUrl: state.url
+            })
+          }
+        }
+        applyState(state, userNavigation)
       },
       onReady: () => {
         if (isCurrent() && platform.id === 'chatgpt') this.refreshChatGptBackgroundRendering?.()
@@ -1693,6 +1764,11 @@ export class SessionRuntime {
       },
       onComputerDocumentChanged: () => {
         if (!isCurrent()) return
+        if (entry.pendingNewChatResetTimer) {
+          clearTimeout(entry.pendingNewChatResetTimer)
+          entry.pendingNewChatResetTimer = undefined
+        }
+        entry.recentNewChat = undefined
         pageReady = false
         if (platform.id === 'gemini') {
           this.clearGeminiHomeBaseline()
@@ -2583,6 +2659,11 @@ export class SessionRuntime {
     if (this.disposed) return 'unavailable'
     if (this.taskRunning()) return 'busy'
     const entry = this.activeEmbed()
+    if (entry.pendingNewChatResetTimer) {
+      clearTimeout(entry.pendingNewChatResetTimer)
+      entry.pendingNewChatResetTimer = undefined
+    }
+    entry.recentNewChat = undefined
     if (entry.platform.id === 'chatgpt' && entry.embed?.isDotPage()) {
       return await this.startDotSoftwareNewChat(entry)
     }
@@ -2593,6 +2674,12 @@ export class SessionRuntime {
   navigateEmbed(url: string): EmbedActionResult {
     if (this.disposed) return 'unavailable'
     if (this.taskRunning()) return 'busy'
+    const entry = this.activeEmbed()
+    if (entry.pendingNewChatResetTimer) {
+      clearTimeout(entry.pendingNewChatResetTimer)
+      entry.pendingNewChatResetTimer = undefined
+    }
+    entry.recentNewChat = undefined
     this.pendingCompaction = null
     return this.embed.navigate(url) ? 'ok' : 'unavailable'
   }
@@ -5175,6 +5262,11 @@ export class SessionRuntime {
     this.toolPromptReads?.cancel(); this.scheduledTaskTools?.cancel()
     this.scheduledSendAbort?.abort()
     const task = this.taskCoordinator.current(platformId)
+    this.embeds.get(platformId)?.embed?.recordNavDiag?.('interrupt-task-control', {
+      hasTask: Boolean(task),
+      taskConversationId: task?.conversationId ?? null,
+      taskStatus: task?.status ?? null
+    }, true)
     this.stopAutonomousTask(platformId, 'interrupted')
     if (!task) return
     if (platformId === this.activePlatformId) { this.taskEnded = true; this.deferredCommands.clear() }
@@ -6786,6 +6878,13 @@ export class SessionRuntime {
       for (const entry of this.embeds.values()) entry.embed?.destroy(window)
     }
     this.ssh.dispose()
+    for (const entry of this.embeds.values()) {
+      if (entry.pendingNewChatResetTimer) {
+        clearTimeout(entry.pendingNewChatResetTimer)
+        entry.pendingNewChatResetTimer = undefined
+      }
+      entry.recentNewChat = undefined
+    }
     this.embeds.clear()
     this.window = null
     this.remoteShell = null
