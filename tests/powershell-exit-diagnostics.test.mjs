@@ -83,10 +83,14 @@ function wrapper() {
 
 const windows = { skip: process.platform !== 'win32', timeout: 15000 }
 for (const transport of ['pipe', 'envelope']) {
-  test(`${transport} PowerShell records hidden errors, exceptions and native codes without changing outcomes`, windows, () => {
+  test(`${transport} PowerShell ignores suppressed/caught errors while recording streamed errors, exceptions and native codes`, windows, () => {
     const cases = [
       { command: "'SUCCESS'", source: 'success', code: 0, errors: 0 },
       { command: "Write-Error -Message 'private-error-message' -ErrorId FixtureError -ErrorAction SilentlyContinue; 'SUCCESS'",
+        source: 'success', code: 0, errors: 0 },
+      { command: "try { Write-Error -Message 'private-caught-message' -ErrorId CaughtError -ErrorAction Stop } catch { 'CAUGHT' }",
+        source: 'success', code: 0, errors: 0 },
+      { command: "Write-Error -Message 'private-error-message' -ErrorId FixtureError -ErrorAction Continue; 'SUCCESS'",
         source: 'powershell-error', code: 1, errors: 1 },
       { command: "throw 'private-exception-message'", source: 'exception', code: 1, errors: 1 },
       { command: 'cmd.exe /c exit 7', source: 'native-exit', code: 7, errors: 0 }
@@ -109,6 +113,7 @@ for (const transport of ['pipe', 'envelope']) {
       assert.equal(diagnostic.errorCount >= item.errors, true)
       assert.match(output, new RegExp(`__CT_DONE_fixture_1__ ${item.code} `))
       assert.equal(line.includes('private-error-message'), false)
+      assert.equal(line.includes('private-caught-message'), false)
       assert.equal(line.includes('private-exception-message'), false)
       if (item.source === 'powershell-error') {
         assert.match(output, /SUCCESS/)
