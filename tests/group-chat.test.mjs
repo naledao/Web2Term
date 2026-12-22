@@ -1783,3 +1783,63 @@ test('group manager exposes pending questions and delegates answers and cancella
   assert.deepEqual(cancelled, [{ messageId: 'q-2', owner: undefined }])
   assert.equal(manager.listSummaries().find(item => item.id === group.id).pendingQuestionCount, 0)
 })
+
+test('shouldEndTaskForHandoff accepts valid trailing auto-relay markers and rejects non-handoff or non-auto-relay turns', () => {
+  const db = createTestDb()
+  const store = new GroupStore(db)
+  const runtimes = new Map()
+  const manager = new GroupManager({
+    store,
+    accountSendCoordinator: new AccountSendCoordinator(),
+    resourceLeaseCoordinator: new ResourceLeaseCoordinator(),
+    listAccounts: () => [
+      { id: 'default', label: '默认账号', hasQuota: true },
+      { id: 'acc-2', label: '账号2', hasQuota: true },
+      { id: 'acc-3', label: '账号3', hasQuota: true }
+    ],
+    listProjectNames: () => new Map(),
+    getRuntime: id => runtimes.get(id) ?? null,
+    createMemberRuntime: ({ name, platformId, accountId }) => {
+      const runtime = createFakeRuntime({ id: randomUUID(), title: name, platformId, accountId })
+      runtimes.set(runtime.id, runtime)
+      return runtime
+    },
+    getLastSlotBounds: () => null,
+    archiveMemberSession() {},
+    unarchiveMemberSession() {},
+    purgeArchivedMemberSession() {},
+    onGroupsChanged() {},
+    onGroupSnapshotChanged() {},
+    onSessionsChanged() {}
+  })
+  const group = manager.createGroup({ title: '开发', dispatchMode: 'auto_relay' })
+  const coordinator = manager.addAgent(group.id, { name: '任务协调员', platformId: 'gemini', accountId: 'default' })
+  const architect = manager.addAgent(group.id, { name: '架构师', platformId: 'gemini', accountId: 'acc-2' })
+  const muted = manager.updateAgent(
+    manager.addAgent(group.id, { name: '静音员', platformId: 'gemini', accountId: 'acc-3' }).id,
+    { muted: true }
+  )
+  assert.equal(muted.muted, true)
+
+  assert.equal(manager.shouldEndTaskForHandoff(coordinator.sessionId, '收到。\n【交接】@架构师'), true)
+  assert.equal(manager.shouldEndTaskForHandoff(coordinator.sessionId, '已完成。\n【汇总】@架构师'), true)
+  assert.equal(manager.shouldEndTaskForHandoff(coordinator.sessionId, '正文中提到 @架构师，尚未完成。'), false)
+  assert.equal(manager.shouldEndTaskForHandoff(coordinator.sessionId, '```md\n【交接】@架构师\n```'), false)
+  assert.equal(manager.shouldEndTaskForHandoff(coordinator.sessionId, '【交接】@任务协调员'), false)
+  assert.equal(manager.shouldEndTaskForHandoff(coordinator.sessionId, `【交接】@${muted.name}`), false)
+  assert.equal(manager.shouldEndTaskForHandoff('missing-session', '【交接】@架构师'), false)
+
+  // Paused groups still let the already-finished sender exit "working".
+  manager.updateGroup(group.id, { paused: true })
+  assert.equal(manager.shouldEndTaskForHandoff(coordinator.sessionId, '收到。\n【交接】@架构师'), true)
+
+  // Non-auto-relay groups do not treat 【交接】 as an end-of-turn protocol marker.
+  manager.updateGroup(group.id, { dispatchMode: 'mention' })
+  assert.equal(manager.shouldEndTaskForHandoff(coordinator.sessionId, '收到。\n【交接】@架构师'), false)
+
+  // Direct replies in member tabs must still not trigger auto-relay.
+  assert.equal(architect.muted, false)
+  manager.updateGroup(group.id, { dispatchMode: 'auto_relay', paused: false })
+  assert.equal(manager.onAgentReplySettled(coordinator.sessionId, '收到。\n【交接】@架构师'), undefined)
+  assert.equal(manager.getSnapshot(group.id).deliveries.length, 0)
+})

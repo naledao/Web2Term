@@ -1517,6 +1517,8 @@ function createSession(
     },
     onGroupAssistantSettled: (text, groupTurnId) =>
       runtime?.getGroupId() ? groupManager?.onAgentReplySettled(runtime.id, text, groupTurnId) : undefined,
+    shouldEndGroupTaskOnReply: text =>
+      runtime?.getGroupId() ? groupManager?.shouldEndTaskForHandoff(runtime.id, text) === true : false,
     onGroupTurnStopped: (groupTurnId, error) => {
       if (runtime?.getGroupId()) groupManager?.onAgentTurnStopped(runtime.id, groupTurnId, error)
     },

@@ -10400,6 +10400,14 @@
       return { ...state }
     },
 
+    /** Clear taskActive for a settled generation without touching a newer turn or live wait. */
+    finishIdleTask(expectedGeneration) {
+      if (!Number.isSafeInteger(expectedGeneration) || expectedGeneration !== state.taskPromptGeneration ||
+          state.awaitingReplySince !== 0 || state.programmatic || state.pendingQuestion) return false
+      state.taskActive = false
+      return true
+    },
+
     /** Cancel the current task and use the page's native stop control when available. */
     endTask(generation = null) {
       const dot = onDotSurface() || PAGE.dotChat

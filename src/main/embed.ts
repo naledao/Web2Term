@@ -498,6 +498,8 @@ export interface EmbedHandlers {
   onQuestionRecorded(messageId: string, rawJson: string): void
   onTaskQuestion?(question: TaskQuestion, source: TaskQuestionSource): void
   onTaskCompleted(messageId?: string, source?: import('../shared/types').TaskActionSource): boolean | void
+  /** Whether a settled non-completion reply explicitly ended a group member's turn via handoff. */
+  shouldEndGroupHandoffTask?(messageId: string): boolean
   /**
    * This view finished loading its page for the first time since it was created.
    *
@@ -3787,7 +3789,12 @@ export class ChatGptEmbed {
           break
         }
         const dotScheduledReply = dotReport && payload.completed === false && payload.sourceSubmissionId?.startsWith('user:scheduled:')
-        if (payload.completed === true || dotScheduledReply) {
+        const groupHandoffCandidate = !dotReport && payload.completed === false && payload.live === true &&
+          typeof payload.messageId === 'string' && payload.messageId.trim() !== '' && payload.messageId.length <= 512 &&
+          payload.taskPromptGeneration === this.taskPromptGeneration &&
+          payload.computerPageEpoch === this.computerPageEpoch &&
+          this.handlers.shouldEndGroupHandoffTask?.(payload.messageId) === true
+        if (payload.completed === true || dotScheduledReply || groupHandoffCandidate) {
           if (payload.live !== true || typeof payload.messageId !== 'string' || !payload.messageId.trim() || payload.messageId.length > 512) {
             completionDisposition = 'invalid-event'
             break
@@ -3814,6 +3821,17 @@ export class ChatGptEmbed {
             // Acknowledge their boundary without reopening its timer or notifying again.
             if (this.interceptor.taskStartedAt === null || this.interceptor.taskFinishedAt !== null) {
               completionDisposition = 'already-finished'
+              break
+            }
+            if (groupHandoffCandidate) {
+              completionDisposition = 'accepted'
+              const pageContents = this.liveContents()
+              if (pageContents && typeof pageContents.executeJavaScript === 'function') {
+                void pageContents.executeJavaScript(
+                  `window.__cmdTerminalInterceptor?.finishIdleTask?.(${generation}) ?? false`
+                ).catch(() => {})
+              }
+              if (this.taskPromptGeneration === generation) this.completeTask()
               break
             }
             const source = this.taskActionSource(payload)

@@ -273,6 +273,7 @@ interface PlatformEmbed {
   recentNewChat?: { id: string; at: number }
   pendingNewChatResetTimer?: ReturnType<typeof setTimeout>
   groupTimelineReply?: { messageId: string; groupId: string }
+  groupHandoffReply?: string
 }
 
 export const EMPTY_SSH_STATE: SshState = {
@@ -325,6 +326,7 @@ export interface SessionRuntimeOptions {
   excludedGroupAccountIds?: (platformId: string) => ReadonlySet<string>
   assertGroupAccountAvailable?: (platformId: string, accountId: string) => void
   onGroupAssistantSettled?: (text: string, groupTurnId?: string) => string | undefined
+  shouldEndGroupTaskOnReply?: (text: string) => boolean
   onGroupTurnStopped?: (groupTurnId: string, error?: string) => void
   onGroupDirectUserMessage?: (text: string) => void
   onGroupExecutionChanged?: (records: ExecutionRecord[]) => void
@@ -1318,7 +1320,10 @@ export class SessionRuntime {
             entry.title = ''
             const previousConversationId = entry.conversationId
             const createdNewChat = previousConversationId === null && nextState.conversationId !== null
-            if (!createdNewChat) entry.groupTimelineReply = undefined
+            if (!createdNewChat) {
+              entry.groupTimelineReply = undefined
+              entry.groupHandoffReply = undefined
+            }
             entry.recentNewChat = platform.id === 'claude' && createdNewChat
               ? { id: nextState.conversationId!, at: Date.now() }
               : undefined
@@ -1438,6 +1443,7 @@ export class SessionRuntime {
       onUserStarted: (text, files, editToken, submission, scheduledRunId, userSkills, reviewToken) => {
         if (!isCurrent()) return undefined
         entry.groupTimelineReply = undefined
+        entry.groupHandoffReply = undefined
         const groupSend = this.groupSend
         const groupSubmission = submission?.id.startsWith('user:group:') === true
         if (isActive() && groupSend?.entry === entry && submission?.id === 'user:group:' + groupSend.request.groupTurnId) {
@@ -1754,6 +1760,14 @@ export class SessionRuntime {
         if (capability.scopeSupported && capability.computerUseEnabled) {
           return this.completeComputerTaskFromModel(platform.id, messageId, source)
         } else this.notifyTaskCompleted('任务已完成', messageId)
+      },
+      shouldEndGroupHandoffTask: (messageId) => {
+        if (!isActive() || !this._groupId || entry.groupHandoffReply !== messageId) return false
+        if (entry.embed?.getInterceptorStatus().pendingQuestion) return false
+        if (this.runner.hasInFlightWork() || this.listPendingExecutions().length > 0) return false
+        if (this.taskCoordinator.current(platform.id)) return false
+        entry.groupHandoffReply = undefined
+        return true
       },
       /*
        * ONLY the visible platform feeds the command loop.
@@ -7086,6 +7100,9 @@ export class SessionRuntime {
     }
     const groupId = this.options.onGroupAssistantSettled?.(text, groupTurnId)
     if (groupId) entry.groupTimelineReply = { messageId, groupId }
+    entry.groupHandoffReply = !entry.embed?.isDotPage?.() && this.options.shouldEndGroupTaskOnReply?.(text) === true
+      ? messageId
+      : undefined
   }
 
   private interruptGroupTurn(entry: PlatformEmbed, error?: string): void {
@@ -7171,6 +7188,7 @@ export class SessionRuntime {
       entry.conversationId = null
       entry.localOnlyConversationId = undefined
       entry.groupTimelineReply = undefined
+      entry.groupHandoffReply = undefined
       entry.title = ''
       if (supportsPlatformAccounts(entry.platform.id)) {
         this.accountLocations(entry.platform.id).set(this.accountIdFor(entry.platform.id), homeUrl)

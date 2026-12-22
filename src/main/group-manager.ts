@@ -1206,6 +1206,17 @@ export class GroupManager {
     this.deps.onGroupSnapshotChanged(groupId)
   }
 
+  /** Whether a settled reply explicitly ended this agent's turn with a valid auto-relay marker. */
+  shouldEndTaskForHandoff(sessionId: string, text: string): boolean {
+    const agent = this.deps.store.getAgentBySessionId(sessionId)
+    if (!agent) return false
+    const group = this.deps.store.getGroup(agent.groupId)
+    if (!group || group.archivedAt !== null || this.resetting.has(group.id)) return false
+    if (group.dispatchMode !== 'auto_relay') return false
+    const agents = this.deps.store.listAgents(group.id)
+    return extractRelayAction(text, agent.id, agents).targetIds.length > 0
+  }
+
   onAgentReplySettled(sessionId: string, text: string, groupTurnId?: string): string | undefined {
     const agent = this.deps.store.getAgentBySessionId(sessionId)
     if (!agent) {

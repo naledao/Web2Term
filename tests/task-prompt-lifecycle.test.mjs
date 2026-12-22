@@ -360,3 +360,73 @@ test('a human send after refused completion creates its own focus turn and canno
   assert.equal(turns[1].segments[0].answer, '完全可以不安装 Android Studio。')
   assert.equal(saved.size, 2)
 })
+
+test('group handoff replies finish the sender task cleanly without completion notifications, while plain replies stay open', () => {
+  const f = fixture('gemini')
+  const pageScripts = []
+  f.embed.liveContents = () => ({
+    getURL: () => 'https://chat.example/c/chat-a',
+    executeJavaScript: async script => { pageScripts.push(script); return true }
+  })
+  let handoffId = null
+  f.embed.handlers.shouldEndGroupHandoffTask = messageId => {
+    if (messageId !== handoffId) return false
+    handoffId = null
+    return true
+  }
+
+  // Plain non-completion reply keeps task running and boundary unchanged.
+  f.report({ event: 'task-finished', messageId: 'plain-reply', completed: false, live: true })
+  assert.equal(f.embed.interceptor.taskFinishedAt, null)
+  assert.equal(f.embed.taskPromptGeneration, 3)
+  assert.equal(f.notifications(), 0)
+  assert.equal(pageScripts.length, 0)
+
+  // Stale generation handoff must be ignored without consuming the pending handoff marker.
+  handoffId = 'handoff-reply'
+  f.report({ event: 'task-finished', messageId: 'handoff-reply', completed: false, live: true, taskPromptGeneration: 2 })
+  assert.equal(f.embed.interceptor.taskFinishedAt, null)
+  assert.equal(f.embed.taskPromptGeneration, 3)
+  assert.equal(handoffId, 'handoff-reply')
+
+  // Live handoff reply clears page taskActive for the old generation, sets taskFinishedAt,
+  // advances the prompt boundary once, and does not trigger a "task completed" notification.
+  now = 2500
+  f.report({ event: 'task-finished', messageId: 'handoff-reply', completed: false, live: true })
+  assert.equal(f.embed.interceptor.taskFinishedAt, 2500)
+  assert.equal(f.embed.taskPromptGeneration, 4)
+  assert.deepEqual(f.configurations, [4])
+  assert.deepEqual(pageScripts, ['window.__cmdTerminalInterceptor?.finishIdleTask?.(3) ?? false'])
+  assert.equal(f.notifications(), 0)
+  const diagnostic = f.diagnostics().at(-1).context
+  assert.equal(diagnostic.completionDisposition, 'accepted')
+  assert.equal(diagnostic.completionBoundarySynced, true)
+
+  // Replaying the same message is ignored cleanly.
+  f.report({ event: 'task-finished', messageId: 'handoff-reply', completed: false, live: true })
+  assert.equal(f.embed.taskPromptGeneration, 4)
+  assert.equal(pageScripts.length, 1)
+})
+
+test('finishIdleTask only clears taskActive for an idle matching generation', () => {
+  const source = readFileSync(new URL('../src/main/injected/send-interceptor.js', import.meta.url), 'utf8')
+  const match = /finishIdleTask\(expectedGeneration\) \{[\s\S]*?\n    \},/.exec(source)
+  assert.ok(match, 'finishIdleTask method exists')
+  const state = { taskPromptGeneration: 3, awaitingReplySince: 0, programmatic: false, pendingQuestion: null, taskActive: true }
+  const api = new Script(`({ ${match[0]} })`).runInNewContext({ state })
+
+  assert.equal(api.finishIdleTask(2), false)
+  assert.equal(state.taskActive, true)
+  state.awaitingReplySince = 123
+  assert.equal(api.finishIdleTask(3), false)
+  assert.equal(state.taskActive, true)
+  state.awaitingReplySince = 0
+  state.programmatic = true
+  assert.equal(api.finishIdleTask(3), false)
+  state.programmatic = false
+  state.pendingQuestion = { id: 'q1' }
+  assert.equal(api.finishIdleTask(3), false)
+  state.pendingQuestion = null
+  assert.equal(api.finishIdleTask(3), true)
+  assert.equal(state.taskActive, false)
+})
