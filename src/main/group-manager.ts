@@ -177,7 +177,8 @@ const DELIVERY_ERROR_LABELS: Record<string, string> = {
   cancelled: '已取消发送。',
   invalid: '消息内容无效或过长。',
   'upload-failed': '群聊记录附件上传失败，请检查当前平台是否支持附件或切入完整视图核对。',
-  'unsupported-file-type': '当前平台不支持上传 Markdown 附件。'
+  'unsupported-file-type': '当前平台不支持上传 Markdown 附件。',
+  'model-switch-failed': '当前模型与已记录的 Gemini 首选模型不一致，且后台视图无法自动切换模型。请点击「打开视图」核对或切回模型后再重试。'
 }
 
 export class GroupManager {

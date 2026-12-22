@@ -1651,3 +1651,44 @@ test('editing an agent waits for account creation and never shows the old platfo
   await tick()
   assert.equal(dialog.render().filter(node => node.type === 'select')[1].props.value, 'default')
 })
+
+test('group manager formats model-switch-failed as an actionable Gemini model error', async () => {
+  const db = createTestDb()
+  const store = new GroupStore(db)
+  const runtimes = new Map()
+  const manager = new GroupManager({
+    store,
+    accountSendCoordinator: new AccountSendCoordinator(),
+    resourceLeaseCoordinator: new ResourceLeaseCoordinator(),
+    listAccounts: () => [{ id: 'default', label: '默认账号', hasQuota: true }],
+    listProjectNames: () => new Map(),
+    getRuntime: id => runtimes.get(id),
+    createMemberRuntime: ({ name }) => {
+      const runtime = createFakeRuntime({
+        id: 'sess-' + randomUUID().slice(0, 8),
+        title: name,
+        platformId: 'gemini',
+        onSend: async () => 'model-switch-failed'
+      })
+      runtimes.set(runtime.id, runtime)
+      return runtime
+    },
+    getLastSlotBounds: () => null,
+    archiveMemberSession() {},
+    unarchiveMemberSession() {},
+    purgeArchivedMemberSession() {},
+    onGroupsChanged() {},
+    onGroupSnapshotChanged() {},
+    onSessionsChanged() {}
+  })
+  const group = manager.createGroup({ title: '测试群' })
+  manager.addAgent(group.id, { name: '任务协调员', platformId: 'gemini', accountId: 'default' })
+  manager.sendUserMessage(group.id, { text: '@任务协调员 测试' })
+  await tick()
+  await tick()
+  const reply = manager.getSnapshot(group.id).messages.find(msg => msg.senderKind === 'agent')
+  assert.equal(reply.status, 'failed')
+  assert.match(reply.error, /Gemini 首选模型/)
+  assert.match(reply.error, /打开视图/)
+  assert.doesNotMatch(reply.error, /已取消发送|model-switch-failed/)
+})

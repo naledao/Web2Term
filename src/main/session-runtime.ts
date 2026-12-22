@@ -4322,7 +4322,12 @@ export class SessionRuntime {
     }
   }
 
-  private async ensureGeminiPreferredModel(embed: ChatGptEmbed, owner: FocusOwner, signal: AbortSignal): Promise<{ ok: true } | { ok: false; outcome: FocusSendOutcome }> {
+  private async ensureGeminiPreferredModel(
+    embed: ChatGptEmbed,
+    owner: FocusOwner,
+    signal: AbortSignal,
+    options?: { fromGroup?: boolean }
+  ): Promise<{ ok: true } | { ok: false; outcome: FocusSendOutcome }> {
     if (owner.platformId !== 'gemini') return { ok: true }
     const savedMode = this.savedGeminiComposerMode(owner.conversationId)
     const page = await embed.readFocusSnapshot(savedMode && owner.conversationId
@@ -4355,6 +4360,25 @@ export class SessionRuntime {
     if (this.stoppingTask || this.focusRevision || this.runner.hasInFlightWork() || status.pendingQuestion ||
       (taskBusy && (page?.generating === 'active' || page?.waiting))) {
       return { ok: false, outcome: 'busy' }
+    }
+    if (options?.fromGroup && (!this.active || !this.window || this.window.isDestroyed() || !this.window.isFocused())) {
+      // Native model menu input requires an active, focused view. For background group sends,
+      // avoid cancelling on an unread cache, and fail clearly when a drift is actually known.
+      if (currentModel === null) {
+        console.info('[group] gemini model check skipped: inactive/unfocused view and current model unread', {
+          sessionId: this.id,
+          conversationId: owner.conversationId,
+          mode,
+          targetModel: preferred.value
+        })
+        return { ok: true }
+      }
+      writeFocusDiagnostic(owner, {
+        event: 'model-setting-outcome', setting: 'model', modelSource: 'auto', modelTrigger: 'send',
+        previousModel: currentModel, targetModel: preferred.value, resultModel: currentModel,
+        outcome: 'unavailable', reason: 'native-click-window-unfocused', geminiModelMode: mode
+      })
+      return { ok: false, outcome: 'model-switch-failed' }
     }
     const result = await this.runFocusModelSettings(embed, { ...owner, kind: 'model', value: preferred.value }, 'auto', { previousModel: currentModel, mode, trigger: 'send' })
     if (result.outcome === 'ok' && result.settings?.model === preferred.value) {
@@ -6950,7 +6974,7 @@ export class SessionRuntime {
         }
         if (!current()) return 'cancelled'
         if (this.conversationReview.protected(owner) || this.stoppingTask || this.runner.hasInFlightWork()) return 'busy'
-        const modelCheck = await this.ensureGeminiPreferredModel(embed, owner, signal)
+        const modelCheck = await this.ensureGeminiPreferredModel(embed, owner, signal, { fromGroup: true })
         if (!modelCheck.ok) return modelCheck.outcome
         if (!current() || signal.aborted) return 'cancelled'
         const sending = { request, entry }

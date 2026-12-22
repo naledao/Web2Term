@@ -314,7 +314,8 @@ function makeRuntime(initialSettings = {}) {
     validFocusModelValue: shared.validFocusModelValue,
     validFocusModelLabel: shared.validFocusModelLabel,
     writeFocusDiagnostic: (owner, payload) => diagnostics.push({ owner, payload }),
-    randomUUID: () => 'tok-1'
+    randomUUID: () => 'tok-1',
+    console: { info() {} }
   })
   const runtime = {
     id: 'sess-1',
@@ -377,7 +378,8 @@ function makeRuntime(initialSettings = {}) {
     setLiveMode: next => { liveMode = next },
     setSnapshot: next => { snapshot = next },
     setInterceptorStatus: next => { interceptorStatus = next },
-    setUpdateResult: fn => { updateResult = fn }
+    setUpdateResult: fn => { updateResult = fn },
+    setActive: next => { active = next }
   }
 }
 
@@ -642,4 +644,49 @@ test('Gemini restores before sending a queued file result and honors cancellatio
   cancelDuringRestore = true
   assert.equal(await h.runtime.enqueueFileResult(result, 'file-2', () => true, controller.signal, 'message-2'), 'cancelled')
   assert.deepEqual(events, ['restore', 'send-file', 'restore'])
+})
+
+test('group sends handle inactive or unfocused Gemini views without falsely returning cancelled', async () => {
+  const preferenceKey = shared.geminiPreferredModelKey(undefined, 'task')
+  const h = makeRuntime({ [preferenceKey]: JSON.stringify({ value: 'hydrogen', label: '4 Hydrogen', updatedAt: 100 }) })
+  const owner = { sessionId: 'sess-1', platformId: 'gemini', conversationId: '0123456789abcdef', accountId: undefined }
+  const models = [{ value: 'hydrogen', label: '4 Hydrogen' }, { value: 'flash', label: '3 Flash' }]
+
+  // Inactive group member view with unread cache (model: null) proceeds without calling native menu click.
+  h.setActive(false)
+  h.setSnapshot({
+    path: '/app/0123456789abcdef', ready: true, nativeDraft: false, waiting: false, generating: 'idle', reply: null, composerMode: 'task',
+    modelSettings: { model: null, effort: null, models: [], efforts: [] }
+  })
+  assert.deepEqual(plain(await h.runtime.ensureGeminiPreferredModel(h.embed, owner, new AbortController().signal, { fromGroup: true })), { ok: true })
+  assert.equal(h.modelCalls.length, 0)
+
+  // Active view in an unfocused window with unread cache also skips native menu click during group send.
+  h.setActive(true)
+  h.setFocused(false)
+  assert.deepEqual(plain(await h.runtime.ensureGeminiPreferredModel(h.embed, owner, new AbortController().signal, { fromGroup: true })), { ok: true })
+  assert.equal(h.modelCalls.length, 0)
+
+  // Inactive group member view with a known drifted model fails clearly with model-switch-failed (not cancelled).
+  h.setActive(false)
+  h.setFocused(true)
+  h.setSnapshot({
+    path: '/app/0123456789abcdef', ready: true, nativeDraft: false, waiting: false, generating: 'idle', reply: null, composerMode: 'task',
+    modelSettings: { model: 'flash', effort: null, models, efforts: [] }
+  })
+  assert.deepEqual(
+    plain(await h.runtime.ensureGeminiPreferredModel(h.embed, owner, new AbortController().signal, { fromGroup: true })),
+    { ok: false, outcome: 'model-switch-failed' }
+  )
+  assert.equal(h.modelCalls.length, 0)
+  assert.equal(h.diagnostics.at(-1).payload.outcome, 'unavailable')
+  assert.equal(h.diagnostics.at(-1).payload.reason, 'native-click-window-unfocused')
+  assert.equal(shared.parseGeminiPreferredModel(h.settings.get(preferenceKey))?.value, 'hydrogen')
+
+  // Active focused group member view still switches back to the preferred model before sending.
+  h.setActive(true)
+  h.setFocused(true)
+  assert.deepEqual(plain(await h.runtime.ensureGeminiPreferredModel(h.embed, owner, new AbortController().signal, { fromGroup: true })), { ok: true })
+  assert.equal(h.modelCalls.length, 1)
+  assert.equal(h.modelCalls[0].value, 'hydrogen')
 })
