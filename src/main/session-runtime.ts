@@ -366,7 +366,7 @@ export interface SessionRuntimeOptions {
   terminalNoteHasConflict?: (ownerKey: string, account: TerminalNoteAccount, noteId: string, remoteRevision: number | null) => boolean
   onTerminalNotesSaved: (owner: TerminalNotesOwner) => void
   onPendingQuestionsChanged: (id: string, platformId: string, count: number) => void
-  onTaskCompleted: (id: string, groupId?: string) => void
+  onTaskCompleted: (id: string, groupId?: string) => boolean | void
   onActivate: (id: string) => void
   /**
    * The ACTIVE platform's view loaded its page for the first time.
@@ -7358,8 +7358,8 @@ export class SessionRuntime {
     const window = this.window
     const groupReply = this.activeEmbed().groupTimelineReply
     const groupId = groupReply && groupReply.messageId === messageId ? groupReply.groupId : undefined
-    this.options.onTaskCompleted(this.id, groupId)
-    if (this.active && window && !window.isDestroyed() && window.isFocused()) return
+    const viewed = this.options.onTaskCompleted(this.id, groupId) === true
+    if (viewed || (this.active && window && !window.isDestroyed() && window.isFocused())) return
     const target = this.notificationTarget()
     showDesktopNotification(target, 'Web2Term', body, () => { this.focusNotification(target) })
   }

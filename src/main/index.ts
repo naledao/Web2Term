@@ -416,10 +416,10 @@ function markCurrentViewViewed(): void {
   }
 }
 
-function recordCompletedTask(id: string, groupId?: string): void {
+function recordCompletedTask(id: string, groupId?: string): boolean {
   const timelineGroupId = groupId && runtimes.get(id)?.getGroupId() === groupId ? groupId : undefined
   if (managerWindow && !managerWindow.isDestroyed() && managerWindow.isFocused() &&
-    (id === currentSessionId || (timelineGroupId && timelineGroupId === currentGroupId && currentSessionId === null))) return
+    (id === currentSessionId || (timelineGroupId && timelineGroupId === currentGroupId && currentSessionId === null))) return true
   const previous = unseenCompletedTasks.get(id)
   const total = Math.min(Number.MAX_SAFE_INTEGER, (previous?.total ?? 0) + 1)
   const group = timelineGroupId ? {
@@ -429,6 +429,7 @@ function recordCompletedTask(id: string, groupId?: string): void {
   setUnseenCompletedCount(id, { total, group })
   broadcastManagedSessions()
   refreshTaskbarCount()
+  return false
 }
 let workspaceOpenSshDialog = false
 let workspaceBackgroundTasksFocus: { sessionId: string; nonce: number } | null = null

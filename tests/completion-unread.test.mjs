@@ -79,13 +79,43 @@ test('the group overview consumes only completions recorded in its timeline', ()
   reopened.context.managerWindow.isFocused = () => true
   reopened.actions.markCurrentViewViewed()
   assert.equal(reopened.counts.get('member')?.total, 1)
-  reopened.actions.recordCompletedTask('member', 'group-a')
+  assert.equal(reopened.actions.recordCompletedTask('member', 'group-a'), true, 'focused group overview suppresses unread and toast')
   assert.equal(reopened.counts.get('member')?.total, 1)
-  reopened.actions.recordCompletedTask('member')
+  assert.equal(reopened.actions.recordCompletedTask('member'), false, 'direct completion outside group overview still notifies')
   assert.equal(reopened.counts.get('member')?.total, 2)
   reopened.context.currentSessionId = 'member'
   reopened.actions.markCurrentViewViewed()
   assert.equal(reopened.counts.has('member'), false)
+})
+
+test('notifyTaskCompleted suppresses desktop toast when onTaskCompleted reports the group timeline is already focused', () => {
+  const runtimeAst = ts.createSourceFile('session-runtime.ts', readFileSync(new URL('../src/main/session-runtime.ts', import.meta.url), 'utf8'), ts.ScriptTarget.ES2022, true)
+  const runtimeClass = runtimeAst.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'SessionRuntime')
+  const method = runtimeClass.members.find(node => node.name?.getText(runtimeAst) === 'notifyTaskCompleted').getText(runtimeAst)
+  const compiledMethod = ts.transpileModule(`class Subject { ${method} }\nmodule.exports = Subject`, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+  }).outputText
+  for (const viewed of [true, false]) {
+    const notifications = []
+    const recorded = []
+    const mod = { exports: {} }
+    new Script(compiledMethod).runInNewContext({
+      module: mod, exports: mod.exports,
+      showDesktopNotification: (...args) => notifications.push(args)
+    })
+    const subject = Object.assign(new mod.exports(), {
+      id: 'member', active: false, taskEnded: false, activePlatformId: 'claude', window: { isDestroyed: () => false, isFocused: () => true },
+      embed: { getState: () => ({ conversationId: 'conv-1' }) },
+      activeEmbed: () => ({ groupTimelineReply: { messageId: 'msg-1', groupId: 'group-a' } }),
+      completedTaskNotifications: new Set(),
+      taskCoordinator: { hasError: () => false, completionNotificationAllowed: () => true, completedTaskId: () => null },
+      options: { onTaskCompleted: (id, groupId) => { recorded.push([id, groupId]); return viewed } },
+      notificationTarget: () => ({ sessionId: 'member', platformId: 'claude', conversationId: 'conv-1' })
+    })
+    subject.notifyTaskCompleted('任务已完成', 'msg-1')
+    assert.deepEqual(recorded, [['member', 'group-a']])
+    assert.equal(notifications.length, viewed ? 0 : 1)
+  }
 })
 
 test('missing and corrupt persisted counts cannot recreate phantom unread badges', () => {
