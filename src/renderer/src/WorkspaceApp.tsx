@@ -7,9 +7,12 @@ import { clearImportedDrafts, macNoteDrafts } from './mac-note-drafts'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactElement } from 'react'
 import type { AppInfo, AppSettings, AppSettingsPatch, ManagedSessionSummary, SshTransferTask, UpdateStatus, WorkspaceState, WorkspaceProject } from '../../shared/types'
+import type { GroupSnapshot, GroupSummary } from '../../shared/group-chat'
 import brandIcon from './assets/brand-icon.png'
 import WorkspaceNavigation from './components/WorkspaceNavigation'
 import WorkspaceProjectDialog from './components/WorkspaceProjectDialog'
+import GroupChatView, { GroupTabStrip } from './components/GroupChatView'
+import { CreateGroupDialog } from './components/GroupDialogs'
 import App from './App'
 import { ToolWindowsProvider, ToolWindowsHost } from './components/ToolWindows'
 import Web2termDeviceDialog from './components/Web2termDeviceDialog'
@@ -85,6 +88,11 @@ export default function WorkspaceApp(): ReactElement {
   }, [])
   const [workspace, setWorkspace] = useState<WorkspaceState>(INITIAL_WORKSPACE)
   const [sessions, setSessions] = useState<ManagedSessionSummary[]>([])
+  const [groups, setGroups] = useState<GroupSummary[]>([])
+  const [groupSnapshot, setGroupSnapshot] = useState<GroupSnapshot | null>(null)
+  const [createGroupProjectId, setCreateGroupProjectId] = useState<string | null | undefined>(undefined)
+  const [addAgentGroupId, setAddAgentGroupId] = useState<string | null>(null)
+  const [pendingArchiveGroup, setPendingArchiveGroup] = useState<GroupSummary | null>(null)
   const [projects, setProjects] = useState<WorkspaceProject[]>([])
   const [projectEditor, setProjectEditor] = useState<{ project: WorkspaceProject | null } | null>(null)
   const [pendingProjectDelete, setPendingProjectDelete] = useState<WorkspaceProject | null>(null)
@@ -325,6 +333,8 @@ export default function WorkspaceApp(): ReactElement {
     let navigationCurrent = true
     const offSessions = subscribeWithSnapshot(window.api.listManagedSessions, window.api.onManagedSessionsChanged, setSessions,
       () => setNavigationError('读取对话失败，请重新打开应用。'))
+    const offGroups = subscribeWithSnapshot(window.api.listGroups, window.api.onGroupsChanged, setGroups,
+      () => setNavigationError('读取群聊失败，请重新打开应用。'))
     const offProjects = subscribeWithSnapshot(window.api.listWorkspaceProjects, window.api.onWorkspaceProjectsChanged, setProjects,
       () => setNavigationError('读取项目失败，请重新打开应用。'))
     const offWorkspace = subscribeWithSnapshot(window.api.getWorkspaceState, window.api.onWorkspaceChanged, setWorkspace,
@@ -335,10 +345,26 @@ export default function WorkspaceApp(): ReactElement {
       navigationCurrent = false
       offWorkspace()
       offSessions()
+      offGroups()
       offProjects()
       offTransfers()
     }
   }, [])
+
+  useEffect(() => {
+    const groupId = workspace.view === 'group' ? workspace.groupId ?? null : null
+    setAddAgentGroupId(current => current === groupId ? current : null)
+    if (!groupId) {
+      setGroupSnapshot(null)
+      return
+    }
+    return subscribeWithSnapshot(
+      () => window.api.getGroupSnapshot(groupId),
+      listener => window.api.onGroupSnapshotChanged(next => { if (next.group.id === groupId) listener(next) }),
+      setGroupSnapshot,
+      () => setNavigationError('读取群聊消息失败，请重新打开群聊。')
+    )
+  }, [workspace.view, workspace.groupId])
 
 
   useEffect(() => {
@@ -506,10 +532,19 @@ export default function WorkspaceApp(): ReactElement {
   const otherModalOpen = transfersOpen || newSessionOpen || web2termDeviceDialogOpen
     || projectEditor !== null || movingSession !== null || releaseNotesOpen || feedbackOpen
     || settingsOpen || loginRequest !== null || logoutRequest !== null || accountMenuOpen
+    || createGroupProjectId !== undefined || pendingArchiveGroup !== null
   const workspaceModalOpen = otherModalOpen || appearanceOpen !== null
   const newSessionProject = projects.find(project => project.id === newSessionProjectId)
+  const activeGroup = workspace.view === 'group' ? groups.find(item => item.id === workspace.groupId) : undefined
+  const visibleGroupSnapshot = groupSnapshot?.group.id === workspace.groupId ? groupSnapshot : null
+  const activeGroupAgentState = workspace.view === 'group' && workspace.sessionId
+    ? visibleGroupSnapshot?.agentStates.find(item => item.sessionId === workspace.sessionId)
+    : undefined
+  const activeGroupAgent = workspace.view === 'group' && workspace.sessionId
+    ? visibleGroupSnapshot?.agents.find(item => item.sessionId === workspace.sessionId)
+    : undefined
   const activeSession = sessions.find(item => item.id === workspace.sessionId)
-  const activeProject = projects.find(project => project.id === activeSession?.projectId)
+  const activeProject = projects.find(project => project.id === (activeGroup?.projectId ?? activeSession?.projectId))
   const accountTrigger = (): HTMLElement | null => document.getElementById('workspace-account-trigger')
   const dialogReturn = (request: { trigger: HTMLElement | null; origin: LoginOrigin }): HTMLElement | null => {
     if (request.trigger?.isConnected) return request.trigger
@@ -540,8 +575,15 @@ export default function WorkspaceApp(): ReactElement {
     {appVersion ? <span className="workspace__version" title="应用版本号">v{appVersion}</span> : null}
   </>
 
+  const toolSessionIds = useMemo(() => {
+    const ids = new Set(sessions.map(item => item.id))
+    for (const group of groups) for (const id of group.memberSessionIds) ids.add(id)
+    if (workspace.sessionId) ids.add(workspace.sessionId)
+    return [...ids]
+  }, [sessions, groups, workspace.sessionId])
+
   return (
-    <ToolWindowsProvider sessionIds={sessions.map((item) => item.id)}>
+    <ToolWindowsProvider sessionIds={toolSessionIds}>
     <div ref={workspaceRoot} className={'workspace workspace--titlebar' + (navCollapsed ? ' workspace--nav-collapsed' : '')}
       data-theme={theme} data-palette={palette} data-layout={appearance ? layout : undefined}
       data-solid={transparency === 0 || undefined} data-large-text={appearance?.largeText || undefined}
@@ -557,7 +599,7 @@ export default function WorkspaceApp(): ReactElement {
             aria-label="项目侧栏" aria-expanded={!navCollapsed} onClick={() => setNavCollapsed(value => !value)}><MacIcon name="PanelLeft" /></button>}
           {appearance && <>
             {activeProject && <span className="mac-project-name" title={activeProject.name}>{activeProject.name}</span>}
-            <strong className="mac-session-title" title={activeSession?.title}>{activeSession?.title}</strong>
+            <strong className="mac-session-title" title={activeGroup?.title ?? activeSession?.title}>{activeGroup?.title ?? activeSession?.title}</strong>
           </>}
           {isAdmin && !appearance ? <button type="button" className="workspace__release-notes-button workspace__admin-button" disabled={adminOpening}
             title="打开管理后台" onClick={() => void openAdmin()}>管理后台</button> : null}
@@ -586,12 +628,23 @@ export default function WorkspaceApp(): ReactElement {
             {navCollapsed ? '»' : '«'}
           </button>
         </div>}
-        <WorkspaceNavigation sessions={sessions} projects={projects} activeId={workspace.sessionId} container={workspaceRoot} creating={creating} mac={!!appearance}
+        <WorkspaceNavigation sessions={sessions} groups={groups} projects={projects} activeId={workspace.view === 'group' ? null : workspace.sessionId}
+          activeGroupId={workspace.view === 'group' ? workspace.groupId ?? null : null} container={workspaceRoot} creating={creating} mac={!!appearance}
           newChatButton={newSessionButton} status={navigationError}
-          onNewChat={requestNewChat} onNewProject={() => editProject(null)} onEditProject={editProject}
+          onNewChat={requestNewChat}
+          onNewGroup={projectId => { window.api.setEmbedVisible(false); setNavigationError(''); setCreateGroupProjectId(projectId) }}
+          onExpandToGroup={item => {
+            window.api.setEmbedVisible(false)
+            setNavigationError('')
+            void window.api.expandSessionToGroup(item.id).catch(cause => {
+              setNavigationError(cause instanceof Error ? cause.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') : '扩展为群聊失败。')
+            })
+          }}
+          onNewProject={() => editProject(null)} onEditProject={editProject}
           onRemoveProject={(project, anchor) => { removeProjectTrigger.current = anchor; setNavigationError(''); setPendingProjectDelete(project) }}
           onMoveSession={item => { setNavigationError(''); window.api.setEmbedVisible(false); setMoveTarget(item.projectId ?? ''); setMovingSession(item) }}
-          onDeleteSession={(item, anchor) => { deleteSessionTrigger.current = anchor; setPendingDelete(item) }} />
+          onDeleteSession={(item, anchor) => { deleteSessionTrigger.current = anchor; setPendingDelete(item) }}
+          onArchiveGroup={group => { window.api.setEmbedVisible(false); setPendingArchiveGroup(group) }} />
         <AccountEntry auth={auth} error={authError} container={workspaceRoot} menuOpen={accountMenuOpen}
           onMenuChange={toggleAccountMenu} onRetry={refreshAuth} onLogin={openLogin}
           onSettings={trigger => openSettings(undefined, trigger)} onAccount={() => openSettings('account', accountTrigger())}
@@ -607,7 +660,55 @@ export default function WorkspaceApp(): ReactElement {
       </nav>
 
       <section className="workspace__content">
-        {workspace.sessionId ? (
+        {workspace.view === 'group' ? (workspace.groupId && visibleGroupSnapshot ? (
+          <div className="group-shell">
+            {workspace.sessionId ? <>
+              <GroupTabStrip
+                snapshot={visibleGroupSnapshot}
+                activeAgentSessionId={workspace.sessionId}
+                onSelectView={agentSessionId => { void window.api.selectGroupView(visibleGroupSnapshot.group.id, agentSessionId) }}
+                onAddAgent={() => {
+                  setAddAgentGroupId(visibleGroupSnapshot.group.id)
+                  void window.api.selectGroupView(visibleGroupSnapshot.group.id, null)
+                }}
+              />
+              <App
+                key={workspace.sessionId}
+                sessionId={workspace.sessionId}
+                windowVisible={workspace.windowVisible}
+                sessionKind={activeGroupAgentState?.kind}
+                project={activeProject}
+                theme={theme}
+                macLayout={appearance ? layout : undefined}
+                macFooter={appearance && transferControls}
+                onLayout={selectLayout}
+                settings={settings}
+                accountStatus={auth?.status ?? null}
+                onOpenSettings={trigger => openSettings(undefined, trigger)}
+                onOpenLogin={openLogin}
+                onOpenWeb2termConnection={openWeb2termDeviceDialog}
+                initialSshDialogOpen={workspace.openSshDialog}
+                backgroundTasksFocusNonce={workspace.backgroundTasksFocus?.sessionId === workspace.sessionId ? workspace.backgroundTasksFocus.nonce : 0}
+                shouldHandleBackgroundTasksFocus={shouldHandleBackgroundTasksFocus}
+                onBackgroundTasksFocusHandled={onBackgroundTasksFocusHandled}
+                globalModalOpen={workspaceModalOpen}
+                platformId={activeGroupAgentState?.platformId ?? activeGroupAgent?.platformId}
+              />
+            </> : (
+              <GroupChatView
+                key={visibleGroupSnapshot.group.id}
+                snapshot={visibleGroupSnapshot}
+                projects={projects}
+                standaloneSessions={sessions}
+                theme={theme}
+                addAgentOpen={addAgentGroupId === visibleGroupSnapshot.group.id}
+                onCloseAddAgent={() => setAddAgentGroupId(null)}
+                onSelectView={agentSessionId => { void window.api.selectGroupView(visibleGroupSnapshot.group.id, agentSessionId) }}
+                onGroupArchived={() => { /* main process switches workspace automatically */ }}
+              />
+            )}
+          </div>
+        ) : <div className="workspace-empty-state" role="status">正在读取群聊…</div>) : workspace.sessionId ? (
           <App
             key={workspace.sessionId}
             sessionId={workspace.sessionId}
@@ -642,6 +743,7 @@ export default function WorkspaceApp(): ReactElement {
           {!appearance && <p>新建聊天，或在项目中开始一个对话。</p>}
           <div className="workspace-empty-state__actions">
             <button type="button" disabled={creating} onClick={() => requestNewChat(null)}>{appearance ? '新建工作区' : '新建聊天'}</button>
+            <button type="button" title="新建多 Agent 群聊（预览功能）" onClick={() => { setNavigationError(''); setCreateGroupProjectId(null) }}>新建群聊<span className="group-preview-badge">预览</span></button>
             <button type="button" onClick={() => editProject(null)}>新建项目</button>
           </div>
           {auth && auth.status !== 'signed-in' ? <button type="button" className="workspace-empty-state__login"
@@ -794,6 +896,28 @@ export default function WorkspaceApp(): ReactElement {
         confirmLabel="归档"
         onCancel={() => setPendingDelete(null)}
         onConfirm={() => { if (pendingDelete) void deleteSession(pendingDelete) }}
+      />
+      {createGroupProjectId !== undefined ? <CreateGroupDialog
+        projects={projects}
+        initialProjectId={createGroupProjectId}
+        onClose={() => setCreateGroupProjectId(undefined)}
+        onCreated={group => { setCreateGroupProjectId(undefined); void window.api.openGroup(group.id) }}
+      /> : null}
+      <ConfirmDialog
+        open={pendingArchiveGroup !== null}
+        anchor={null}
+        containerRef={navigationRef}
+        title={`归档群聊“${pendingArchiveGroup?.title || '群聊'}”？`}
+        description="将停止群内派发并一并归档群内所有 Agent 的底层会话，可在「设置 → 已归档对话」中恢复或彻底删除。网页对话保留。"
+        confirmLabel="归档"
+        onCancel={() => setPendingArchiveGroup(null)}
+        onConfirm={() => {
+          const target = pendingArchiveGroup
+          setPendingArchiveGroup(null)
+          if (target) void window.api.archiveGroup(target.id).catch(cause => {
+            setNavigationError(cause instanceof Error ? cause.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') : '归档群聊失败。')
+          })
+        }}
       />
       <ToolWindowsHost sessionId={workspace.sessionId} theme={theme} blocked={workspaceModalOpen} mac={!!appearance} />
     </div>

@@ -76,7 +76,7 @@ class ElementFixture {
     const excluded = [...selector.matchAll(/:not\(([^()]*)\)/g)].map((match) => match[1])
     if (excluded.some((part) => this.matches(part))) return false
     selector = selector.replace(/:not\([^()]*\)/g, '')
-    selector = selector.replace(/(\[[^\]]*\])|\.([a-zA-Z_][\w-]*)/g, (all, attribute, name) => attribute || '[class~="' + name + '"]')
+    selector = selector.replace(/(\[[^\]]*\])|#([a-zA-Z_][\w-]*)|\.([a-zA-Z_][\w-]*)/g, (all, attribute, id, name) => attribute || (id ? '[id="' + id + '"]' : '[class~="' + name + '"]'))
     if (selector === '*') return true
     const tag = /^[a-z][\w-]*/i.exec(selector)?.[0] || ''
     if (tag && this.tagName.toLowerCase() !== tag.toLowerCase()) return false
@@ -137,7 +137,7 @@ function fixture(files = requestedFiles, pageOverrides = {}, composerTag = 'div'
   const document = {
     body, activeElement: composer,
     createRange: () => ({ selectNodeContents() {} }),
-    execCommand: (_command, _ui, text) => { composer.replaceChildren(text); return true },
+    execCommand: (_command, _ui, text) => { if (text) composer.replaceChildren(text); else composer.replaceChildren(); return true },
     addEventListener(type, callback) {
       listeners.set(type, [...(listeners.get(type) || []), callback])
     },
@@ -1063,6 +1063,45 @@ test('duplicate-name compatibility is opt-in and does not carry across page reco
   assert.equal(app.status().namesSeen, false)
 })
 
+test('Claude underscore duplicate counters and 6-hex suffixes match safely and stay opt-in', () => {
+  const file = { fileName: 'group-context-10-20.md', mimeType: 'text/markdown', sizeBytes: 7912 }
+  assert.equal(platformExports.CLAUDE_PAGE.fileDuplicateNameSuffix, true)
+
+  for (const renamed of ['group-context-10-20_1.md', 'group-context-10-20_71a8c6.md', 'group-context-1…_71a8c6.md']) {
+    const app = fixture([file], { fileDuplicateNameSuffix: true })
+    app.render([renamed])
+    assert.equal(app.status().status, 'ready', renamed)
+    assert.equal(app.status().missingNameCount, 0, renamed)
+    assert.deepEqual(Array.from(app.status().nameEvidence, (name) => name.method), [renamed.includes('…') ? 'truncated' : 'renamed'], renamed)
+    app.confirmOnSend()
+    assert.equal(app.submit(), true, renamed)
+    assert.equal(app.status().status, 'sent', renamed)
+  }
+
+  for (const renamed of ['group-context-10-20_1.md', 'group-context-10-20_71a8c6.md']) {
+    const disabled = fixture([file], { fileDuplicateNameSuffix: false })
+    disabled.render([renamed])
+    assert.equal(disabled.status().namesSeen, false, renamed)
+  }
+
+  for (const bad of [
+    'group-context-10-20_0.md', 'group-context-10-20_01.md', 'group-context-10-20_copy.md',
+    'group-context-10-20_1.txt', 'group-context-10-20_71a8c67.md', 'group-context-10-20_71a8cg.md',
+    'group-context-10-20_71A8C6.md', 'group-context-10-20_71a8c6.txt'
+  ]) {
+    const check = fixture([file], { fileDuplicateNameSuffix: true })
+    check.render([bad])
+    assert.equal(check.status().namesSeen, false, bad)
+  }
+
+  for (const suffixed of ['group-context-10-20_1.md', 'group-context-10-20_71a8c6.md']) {
+    const pair = [file, { fileName: suffixed, mimeType: 'text/markdown', sizeBytes: 1 }]
+    const ambiguous = fixture(pair, { fileDuplicateNameSuffix: true })
+    ambiguous.render([suffixed])
+    assert.deepEqual(Array.from(ambiguous.status().nameEvidence, (name) => name.method), ['missing', 'exact'], suffixed)
+  }
+})
+
 test('unrelated names, invalid counters, and changed extensions are not duplicate aliases', () => {
   const file = requestedFiles[1]
   for (const name of [
@@ -1356,4 +1395,341 @@ test('Gemini unselected same-token retry stays busy without setting programmatic
   assert.equal(app.controller.beginFileSend(retryToken, mdFiles), 'busy')
   assert.equal(app.controller.fileChooserDiagnostics(retryToken).programmatic, false)
   assert.equal(app.controller.fileChooserDiagnostics(retryToken).fileSendSelected, false)
+})
+
+test('focus file send confirms when ChatGPT strips inline code backticks in the rendered user bubble', () => {
+  const mdFiles = [{ fileName: 'group-context-1-3.md', mimeType: 'text/markdown', sizeBytes: 4585 }]
+  const reply = '1. 检查 `KnowledgeSearchService.java:226-230` 中 `raw` 与 `bodyLength` 的关系。\n' +
+    '2. 运行 `KnowledgeSearchServiceTests` 与 `MarkdownTextTests`。\n' +
+    '**验收要求**\n- 不要执行 `git push`。\n' +
+    '说明：' + '保留中文注释并确认边界行为。'.repeat(30)
+  const focusText = '【群聊上下文】\n【群聊消息】\n\u2063\u2063' + reply
+  for (const mode of ['full', 'prefix', 'wrong']) {
+    const app = fixture(mdFiles)
+    app.controller.releaseFileSend(token)
+    app.controller.configure({ prefix: 'SYSTEM\n\n' })
+    assert.equal(app.controller.beginFocusFileSend('relay-md', mdFiles, focusText, '/c/offline-fixture', [], true), 'ok')
+    app.controller.fileSelectionApplied('relay-md')
+    app.render(['group-context-1-3.md'])
+    assert.equal(app.controller.prepareFocusFileSendCaption('relay-md'), true)
+    app.send.onClick = () => {
+      app.composer.replaceChildren()
+      const selectedCards = [...app.cards.childNodes]
+      app.cards.replaceChildren()
+      const stripped = reply.replace(/`/g, '')
+      const rendered = mode === 'full' ? stripped : mode === 'prefix' ? stripped.slice(0, 320) : '完全不同的另一条消息'
+      const userTurn = element('div', { class: 'group/user-message', 'data-chatgpt-search-unit-key': 'new-user' },
+        [element('div', {}, selectedCards), element('p', {}, rendered)])
+      app.body.replaceChildren(userTurn, app.root)
+    }
+    assert.equal(app.controller.submitFileSend('relay-md'), true)
+    const status = app.controller.fileSendStatus('relay-md')
+    if (mode === 'wrong') {
+      assert.equal(status.status, 'confirming')
+      assert.equal(status.captionSeen, false)
+    } else {
+      assert.equal(status.status, 'sent')
+    }
+  }
+})
+
+test('clearGroupDraft unconditionally clears idle drafts while protecting live uploads, and releaseFileSend clears unsubmitted group captions', () => {
+  const app = fixture()
+  app.controller.releaseFileSend(token)
+
+  const personalDraft = 'SYSTEM\n\n\u2063\u2063我自己的私人草稿，提到【群聊消息】'
+  app.composer.replaceChildren(personalDraft)
+  assert.equal(app.controller.clearGroupDraft(), true)
+  assert.equal(app.composer.textContent, '')
+
+  app.composer.replaceChildren()
+  app.controller.configure({ prefix: 'SYSTEM\n\n' })
+  const caption = '【群聊消息】\n\u2063\u2063开始开发'
+  assert.equal(app.controller.beginFocusFileSend('group-draft', requestedFiles, caption, '/c/offline-fixture', [], true), 'ok')
+  app.controller.fileSelectionApplied('group-draft')
+  app.render(requestedFiles.map(file => file.fileName))
+  assert.equal(app.controller.prepareFocusFileSendCaption('group-draft'), true)
+  assert.equal(app.controller.clearGroupDraft(), false, 'a live upload owns its draft')
+  app.controller.releaseFileSend('group-draft')
+  assert.equal(app.composer.textContent, '', 'unsubmitted group upload caption must be cleared on release')
+
+  app.composer.replaceChildren('用户修改过或重启后遗留的草稿')
+  assert.equal(app.controller.clearGroupDraft(), true)
+  assert.equal(app.composer.textContent, '')
+  assert.equal(app.controller.clearGroupDraft(), true, 'already empty composer succeeds')
+})
+
+test('Claude confirms focus file send when user bubble renders Markdown lists, bold, and inline code', () => {
+  const mdFiles = [{ fileName: 'group-context-10-20.md', mimeType: 'text/markdown', sizeBytes: 7912 }]
+  const reply = '条目详情页优化已完成实现、问题修复及代码审查复核，现交由通用软件优化专家查看是否符合预期方案：\n' +
+    '- **改动范围**：仅修改 `frontend/src/views/QuestionDetailView.vue`（未提交、未推送、未动后端接口）。\n' +
+    '- **已核对的实现要点**：\n' +
+    '  - `loadQuestion` 在拿到 `getQuestion` 结果并通过 `requestVersion` 校验后立即展示正文并撤掉骨架屏。\n' +
+    '  - 关联请求通过 `Promise.allSettled` 隔离异常，失败仅记录日志，不影响正文阅读。\n' +
+    '- **验证状态**：`npm --prefix frontend run build`（`vue-tsc -b && vite build`）实测通过。' +
+    '补充说明：'.repeat(30) + '\n【交接】@通用软件优化专家'
+  const focusText = '【群聊上下文】群名：知识库优化\n【群聊消息】\n\u2063\u2063' + reply
+  const renderedNodes = () => [
+    element('p', {}, '条目详情页优化已完成实现、问题修复及代码审查复核，现交由通用软件优化专家查看是否符合预期方案：'),
+    element('ul', {}, [
+      element('li', {}, [element('strong', {}, '改动范围'), '：仅修改 ', element('code', {}, 'frontend/src/views/QuestionDetailView.vue'), '（未提交、未推送、未动后端接口）。']),
+      element('li', {}, [
+        element('strong', {}, '已核对的实现要点'), '：',
+        element('ul', {}, [
+          element('li', {}, [element('code', {}, 'loadQuestion'), ' 在拿到 ', element('code', {}, 'getQuestion'), ' 结果并通过 ', element('code', {}, 'requestVersion'), ' 校验后立即展示正文并撤掉骨架屏。']),
+          element('li', {}, ['关联请求通过 ', element('code', {}, 'Promise.allSettled'), ' 隔离异常，失败仅记录日志，不影响正文阅读。'])
+        ])
+      ]),
+      element('li', {}, [
+        element('strong', {}, '验证状态'), '：', element('code', {}, 'npm --prefix frontend run build'), '（', element('code', {}, 'vue-tsc -b && vite build'), '）实测通过。' + '补充说明：'.repeat(30)
+      ])
+    ]),
+    element('p', {}, '【交接】@通用软件优化专家')
+  ]
+  for (const mode of ['full', 'prefix', 'wrong']) {
+    const app = fixture(mdFiles, platformExports.CLAUDE_PAGE, 'div', '', '/chat/50588b1c-1023-3a84-bef3-00fd57e46c1a')
+    app.send.setAttribute('aria-label', 'Send message')
+    app.controller.releaseFileSend(token)
+    app.controller.configure({ prefix: '【终端助手】\n\n' })
+    assert.equal(app.controller.beginFocusFileSend('claude-md-confirm', mdFiles, focusText, '/chat/50588b1c-1023-3a84-bef3-00fd57e46c1a', [], true), 'ok')
+    app.controller.fileSelectionApplied('claude-md-confirm')
+    app.cards.replaceChildren(element('div', { 'data-testid': 'file-thumbnail', 'aria-label': 'group-context-10-20_71a8c6.md' }, 'group-context-10-20_71a8c6.md'))
+    assert.equal(app.controller.prepareFocusFileSendCaption('claude-md-confirm'), true)
+    app.send.onClick = () => {
+      app.composer.replaceChildren()
+      app.cards.replaceChildren()
+      const fileCard = element('div', { 'data-testid': 'file-thumbnail', 'aria-label': 'group-context-10-20_71a8c6.md' }, 'group-context-10-20_71a8c6.md')
+      const body = mode === 'full'
+        ? renderedNodes()
+        : mode === 'prefix'
+          ? [element('p', {}, '条目详情页优化已完成实现、问题修复及代码审查复核，现交由通用软件优化专家查看是否符合预期方案：'),
+             element('ul', {}, [
+               element('li', {}, [element('strong', {}, '改动范围'), '：仅修改 ', element('code', {}, 'frontend/src/views/QuestionDetailView.vue'), '（未提交、未推送、未动后端接口）。']),
+               element('li', {}, [element('strong', {}, '已核对的实现要点'), '：']),
+               element('li', {}, [element('code', {}, 'loadQuestion'), ' 在拿到 ', element('code', {}, 'getQuestion'), ' 结果并通过 ', element('code', {}, 'requestVersion'), ' 校验后立即展示正文并撤掉骨架屏。']),
+               element('li', {}, ['关联请求通过 ', element('code', {}, 'Promise.allSettled'), ' 隔离异常，失败仅记录日志，不影响正文阅读。']),
+               element('li', {}, [element('strong', {}, '验证状态'), '：', element('code', {}, 'npm --prefix frontend run build'), '（', element('code', {}, 'vue-tsc -b && vite build'), '）实测通过。' + '补充说明：'.repeat(12)])
+             ])]
+          : [element('p', {}, '完全不同的另一条消息')]
+      const userMessage = element('div', { 'data-testid': 'user-message' }, body)
+      const row = element('div', { 'data-testid': 'transcript-row', 'data-rs-index': '48' }, [
+        element('div', { class: 'group/message-row ms-auto' }, [fileCard, userMessage, element('button', {}, 'Show more')])
+      ])
+      app.body.replaceChildren(row, app.root)
+    }
+    assert.equal(app.controller.submitFileSend('claude-md-confirm'), true, mode)
+    const status = app.controller.fileSendStatus('claude-md-confirm')
+    if (mode === 'wrong') {
+      assert.equal(status.status, 'confirming')
+      assert.equal(status.captionSeen, false)
+    } else {
+      assert.equal(status.status, 'sent', mode)
+    }
+  }
+})
+
+test('Claude confirming mismatch reports metadata-only captionDiag and page-files whitelists it safely', () => {
+  const mdFiles = [{ fileName: 'group-context-10-20.md', mimeType: 'text/markdown', sizeBytes: 7912 }]
+  const reply = '条目详情页优化已完成审查：\n- **改动范围**：仅修改 `QuestionDetailView.vue`。\n- **验证状态**：构建通过，可以交给专家复核。'
+  const focusText = '【群聊上下文】群名：知识库优化\n【群聊消息】\n\u2063\u2063' + reply
+  const app = fixture(mdFiles, platformExports.CLAUDE_PAGE, 'div', '', '/chat/50588b1c-1023-3a84-bef3-00fd57e46c1a')
+  app.send.setAttribute('aria-label', 'Send message')
+  app.controller.releaseFileSend(token)
+  app.controller.configure({ prefix: '【终端助手】\n\n' })
+  assert.equal(app.controller.beginFocusFileSend('claude-caption-diag', mdFiles, focusText, '/chat/50588b1c-1023-3a84-bef3-00fd57e46c1a', [], true), 'ok')
+  app.controller.fileSelectionApplied('claude-caption-diag')
+  app.cards.replaceChildren(element('div', { 'data-testid': 'file-thumbnail', 'aria-label': 'group-context-10-20_1.md' }, 'group-context-10-20_1.md'))
+  assert.equal(app.controller.prepareFocusFileSendCaption('claude-caption-diag'), true)
+  app.send.onClick = () => {
+    app.composer.replaceChildren()
+    app.cards.replaceChildren()
+    const fileCard = element('div', { 'data-testid': 'file-thumbnail', 'aria-label': 'group-context-10-20_1.md' }, 'group-context-10-20_1.md')
+    // Render with an altered token so confirmation stays pending and emits captionDiag.
+    const userMessage = element('div', { 'data-testid': 'user-message' }, [
+      element('p', {}, '条目详情页优化已完成审查：'),
+      element('ul', {}, [
+        element('li', {}, [element('strong', {}, '改动范围'), '：仅修改 ', element('code', {}, 'OtherView.vue'), '。']),
+        element('li', {}, [element('strong', {}, '验证状态'), '：构建通过，可以交给专家复核。'])
+      ])
+    ])
+    const row = element('div', { 'data-testid': 'transcript-row', 'data-rs-index': '46' }, [
+      element('div', { class: 'group/message-row ms-auto' }, [
+        fileCard,
+        userMessage,
+        element('button', {}, 'Show more')
+      ])
+    ])
+    app.body.replaceChildren(row, app.root)
+  }
+  assert.equal(app.controller.submitFileSend('claude-caption-diag'), true)
+  const status = app.controller.fileSendStatus('claude-caption-diag')
+  assert.equal(status.status, 'confirming')
+  assert.equal(status.newTurnSeen, true)
+  assert.equal(status.turnFilesSeen, true)
+  assert.equal(status.captionSeen, false)
+  assert.equal(status.captionDiag.userMessageFound, true)
+  assert.equal(status.captionDiag.plainMatchedPrefixLength, '条目详情页优化已完成审查：'.length)
+  assert.equal(status.captionDiag.expectedCharKind, 'dash')
+  assert.equal(status.captionDiag.actualCharKind, 'han')
+  assert.equal(status.captionDiag.mdFullSeen, false)
+  assert.equal(status.captionDiag.wordFullSeen, false)
+  assert.equal(status.captionDiag.ulCount, 1)
+  assert.equal(status.captionDiag.liCount, 2)
+  assert.equal(status.captionDiag.strongCount, 2)
+  assert.equal(status.captionDiag.codeCount, 1)
+  assert.equal(status.captionDiag.collapseToggleSeen, true)
+  assert.equal(status.captionDiag.expectedHasListMarker, true)
+  assert.equal(status.captionDiag.expectedHasAsterisk, true)
+  assert.equal(status.captionDiag.expectedHasBacktick, true)
+  assert.equal(JSON.stringify(status.captionDiag).includes('改动范围'), false)
+
+  const pageFilesSource = readFileSync(new URL('../src/main/page-files.ts', import.meta.url), 'utf8')
+  const start = pageFilesSource.indexOf('function diagnosticSnapshot(')
+  const end = pageFilesSource.indexOf('\n/** Upload through', start)
+  assert.ok(start > 0 && end > start)
+  const fnCode = ts.transpileModule(pageFilesSource.slice(start, end), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+  }).outputText
+  const sanitize = new Script(`${fnCode}\ndiagnosticSnapshot`).runInNewContext({
+    sanitizeChooserDiagnostics() {}
+  })
+  const sanitized = sanitize({
+    ...status,
+    captionDiag: { ...status.captionDiag, rawTextLeak: 'secret', expectedCharKind: 'dash', actualCharKind: 'secret' }
+  })
+  assert.equal(sanitized.captionDiag.expectedCharKind, 'dash')
+  assert.equal('actualCharKind' in sanitized.captionDiag, false)
+  assert.equal('rawTextLeak' in sanitized.captionDiag, false)
+  assert.equal(sanitized.captionDiag.mdFullSeen, false)
+  assert.equal(sanitized.captionDiag.ulCount, 1)
+})
+
+test('ChatGPT pre-hydration shell returns page-loading instead of false busy, then accepts uploads once hydrated', () => {
+  const mdFiles = [{ fileName: 'group-context-1-2.md', mimeType: 'text/markdown', sizeBytes: 414 }]
+  const app = fixture(mdFiles, platformExports.CHATGPT_PAGE, 'div', '', '/')
+  app.controller.releaseFileSend(token)
+  const placeholder = element('textarea', { id: 'pending-home-input' })
+  const shell = element('div', {}, [
+    placeholder,
+    element('div', {}, 'window.bootstrap = "file.js ..."; '.repeat(400)),
+    element('button', {}, 'a'),
+    element('button', {}, 'b')
+  ])
+  app.body.replaceChildren(shell)
+  app.document.activeElement = placeholder
+  assert.equal(app.controller.beginFileSend('chatgpt-shell-1', mdFiles), 'page-loading')
+
+  // Even without #pending-home-input, an unhydrated composer shell with no form, send button, or file input reports page-loading.
+  const unhydratedComposer = element('div', { contenteditable: 'true', role: 'textbox' })
+  shell.replaceChildren(unhydratedComposer, element('div', {}, 'window.bootstrap = "file.js ..."; '.repeat(400)), element('button', {}, 'a'), element('button', {}, 'b'))
+  app.document.activeElement = unhydratedComposer
+  assert.equal(app.controller.beginFileSend('chatgpt-shell-2', mdFiles), 'page-loading')
+
+  // Once the real composer, form, send button, and file input hydrate, beginFileSend succeeds.
+  const composer = element('div', { contenteditable: 'true', role: 'textbox' })
+  const send = element('button', { 'aria-label': '发送' })
+  const input = element('input', { type: 'file', multiple: '' })
+  app.body.replaceChildren(element('form', {}, [composer, send, input]))
+  app.document.activeElement = composer
+  assert.equal(app.controller.beginFileSend('chatgpt-hydrated', mdFiles), 'ok')
+  app.controller.releaseFileSend('chatgpt-hydrated')
+
+  // A real text draft on the hydrated composer still blocks as busy.
+  composer.replaceChildren('草稿')
+  assert.equal(app.controller.beginFileSend('chatgpt-real-draft', mdFiles), 'busy')
+})
+
+test('sendPageFiles bounds hung executeJavaScript calls, honors abort, and maps page-loading to retryable busy', async () => {
+  const pageFilesSource = readFileSync(new URL('../src/main/page-files.ts', import.meta.url), 'utf8')
+  const code = ts.transpileModule(pageFilesSource, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+  }).outputText
+  const loadPageFiles = () => {
+    const exports = {}
+    const timers = []
+    const fakeSetTimeout = (fn, ms) => {
+      const entry = { fn, ms, cleared: false }
+      timers.push(entry)
+      // Trigger timeouts synchronously on microtask queue for call timeouts only, keeping the test instant.
+      if (ms >= 3000) queueMicrotask(() => { if (!entry.cleared) fn() })
+      return entry
+    }
+    const fakeClearTimeout = (entry) => { if (entry) entry.cleared = true }
+    new Script(code).runInNewContext({
+      exports,
+      module: { exports },
+      require(id) {
+        if (id === 'electron') return { BrowserWindow: { fromWebContents: () => null } }
+        if (id === 'node:fs') return { appendFileSync() {}, mkdirSync() {} }
+        if (id === 'node:os') return { tmpdir: () => 'C:\\tmp' }
+        if (id === 'node:path') return { join: (...parts) => parts.join('\\') }
+        if (id === '../shared/deepseek-question') return {
+          isQuestionChatHome: () => true,
+          selectionQuestionConversation: () => null
+        }
+        if (id === '../shared/platforms') return {
+          isEphemeralConversation: () => false,
+          platformById: (pid) => pid === 'chatgpt' ? platformExports.CHATGPT_PLATFORM : undefined
+        }
+        throw new Error('Unexpected require: ' + id)
+      },
+      setTimeout: fakeSetTimeout,
+      clearTimeout: fakeClearTimeout,
+      Date, URL, JSON, Error, Promise, Set, Map, Number, String, Array, Object, Boolean, Math, RegExp, console: { warn() {} }
+    })
+    return { sendPageFiles: exports.sendPageFiles, timers }
+  }
+  const makeContents = (handler) => ({
+    isDestroyed: () => false,
+    getURL: () => 'https://chatgpt.com/',
+    executeJavaScript: handler,
+    debugger: { isAttached: () => false, attach() {}, detach() {}, on() {}, removeListener() {}, sendCommand: async () => ({}) }
+  })
+  const files = [{ path: 'C:\\tmp\\ctx.md', fileName: 'ctx.md', mimeType: 'text/markdown', sizeBytes: 100, sha256: 'abc' }]
+
+  // 1) Hung executeJavaScript during begin times out cleanly as busy/page-unresponsive (and release times out cleanly too).
+  {
+    const { sendPageFiles } = loadPageFiles()
+    const reasons = []
+    const controller = new AbortController()
+    const outcome = await sendPageFiles(
+      makeContents(() => new Promise(() => {})),
+      'chatgpt', files, 'tok-timeout', () => true, controller.signal,
+      { userText: 'hi', group: true, onFailureReason: reason => reasons.push(reason) }
+    )
+    assert.equal(outcome, 'busy')
+    assert.deepEqual(reasons, ['page-unresponsive'])
+  }
+
+  // 2) Aborting while executeJavaScript hangs during begin cancels cleanly.
+  {
+    const { sendPageFiles } = loadPageFiles()
+    const controller = new AbortController()
+    const promise = sendPageFiles(
+      makeContents(script => {
+        if (script.includes('beginFocusFileSend')) {
+          queueMicrotask(() => controller.abort())
+          return new Promise(() => {})
+        }
+        return Promise.resolve(true)
+      }),
+      'chatgpt', files, 'tok-abort', () => true, controller.signal,
+      { userText: 'hi', group: true }
+    )
+    assert.equal(await promise, 'cancelled')
+  }
+
+  // 3) begin returning page-loading maps to retryable busy with reason page-loading.
+  {
+    const { sendPageFiles } = loadPageFiles()
+    const reasons = []
+    const controller = new AbortController()
+    const outcome = await sendPageFiles(
+      makeContents(script => script.includes('beginFocusFileSend') ? Promise.resolve('page-loading') : Promise.resolve({})),
+      'chatgpt', files, 'tok-loading', () => true, controller.signal,
+      { userText: 'hi', group: true, onFailureReason: reason => reasons.push(reason) }
+    )
+    assert.equal(outcome, 'busy')
+    assert.deepEqual(reasons, ['page-loading'])
+  }
 })

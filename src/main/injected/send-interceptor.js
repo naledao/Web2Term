@@ -74,6 +74,7 @@
     messageIdAttr: 'data-chatgpt-selection-message-id',
     messageIdAttrs: ['data-chatgpt-selection-message-id', 'data-dil-message-id'],
     fileDraftIgnoreSelector: 'button[aria-label="选择 ChatGPT 模型"], button[aria-haspopup="menu"][data-selected-reasoning-effort]',
+    filePlaceholderComposerSelectors: ['textarea#pending-home-input'],
     disabledControlSelectors: [],
     fileTurnPositionAttr: '',
     fileTurnPositionSelector: '',
@@ -292,6 +293,7 @@
   let computerResultToken = null
   // Object identity keeps cancelled dialog sends separate from any later user send.
   let scopedUserSend = null
+  let groupDraft = null
   const report = (payload) => {
     try {
       if (payload.event === 'user-message') computerResultToken = null
@@ -311,8 +313,11 @@
         pendingQuestionFound: state.pendingQuestion !== null,
         lastHandledMessageId: state.lastCommandMessageId
       } : {}
-      const event = { ...diagnostic, ...submission, ...payload }
+      const groupTurnId = ['assistant-message', 'reply-error', 'task-finished'].includes(payload.event) && !PAGE.dotChat && !onDotSurface() &&
+        mailSourceSubmissionId?.startsWith('user:group:') ? mailSourceSubmissionId.slice('user:group:'.length) : undefined
+      const event = { ...diagnostic, ...submission, ...(groupTurnId ? { groupTurnId } : {}), ...payload }
       if (event.event === 'user-message') {
+        groupDraft = null
         mailSourceSubmissionId = event.submissionId
         if (event.submissionKind === 'goal') computerSourceSubmissionId = event.submissionId
         if (computerReplyWait) computerReplyWait.sourceSubmissionId = computerSourceSubmissionId
@@ -4480,6 +4485,7 @@
         scheduleScrollToBottom()
       }
       if (ok && !isRaw) report({ event: 'user-message', text: userTextOf(text), attachmentToken: attachmentToken || undefined,
+        ...(sendContext.scope?.group ? { submissionId: 'user:group:' + sendContext.scope.token } : {}),
         ...(sendContext.userSkills ? { userSkills: sendContext.userSkills } : {}),
         ...(sendContext.reviewToken ? { reviewToken: sendContext.reviewToken, taskPromptGeneration: sendContext.taskPromptGeneration } : {}),
         ...(sendContext.scheduledRunId ? { scheduledRunId: sendContext.scheduledRunId, submissionId: 'user:scheduled:' + sendContext.scheduledRunId } : {}),
@@ -4523,6 +4529,12 @@
         (sendContext.computerResultToken !== undefined && sendContext.computerResultToken !== computerResultToken) ||
         (sendContext.path !== undefined && sendContext.path !== location.pathname)) {
       finish(false)
+      return
+    }
+
+    if (sendContext.scope?.group && location.pathname !== sendContext.scope.path) {
+      state.programmatic = false
+      if (done) done(sendContext.scope.attempted ? 'stuck' : 'cancelled')
       return
     }
 
@@ -4707,22 +4719,49 @@
   const USER_TEXT_SENTINEL = '\u2063\u2063'
 
   let chatgptHomePromptStart = ''
-  const restoreChatgptHomeDraft = () => {
-    if (!chatgptHomePromptStart || location.origin !== 'https://chatgpt.com' || location.pathname !== '/' ||
-        state.programmatic || fileSend || focusEditing) return
+  let homeDraftPath = location.pathname
+  let userEditedHomeComposer = false
+  let attemptedHomeDrafts = new Set()
+  let restoringHomeDraft = false
+  const resetHomeDraftState = () => {
+    if (location.pathname !== homeDraftPath) {
+      homeDraftPath = location.pathname
+      userEditedHomeComposer = false
+      attemptedHomeDrafts.clear()
+    }
+  }
+  const NON_EDIT_HOME_KEYS = new Set(['Tab', 'Shift', 'Control', 'Alt', 'Meta', 'Escape', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown', 'CapsLock'])
+  const markUserEditedHomeComposer = (event) => {
+    if (!event?.isTrusted || state.programmatic || fileSend || focusEditing) return
+    if (location.origin !== 'https://chatgpt.com' || location.pathname !== '/') return
+    if (event.type === 'keydown' && (NON_EDIT_HOME_KEYS.has(event.key) || event.ctrlKey || event.metaKey || event.altKey)) return
     const composer = getComposer()
-    const draft = readComposer(composer)
-    if (!draft) return
-    const boundary = draft.indexOf(USER_TEXT_SENTINEL)
-    const prefix = collapse(boundary < 0 ? draft : draft.slice(0, boundary))
-    const exact = !!state.prefix && prefix === collapse(state.prefix)
-    // The home draft can have been saved with another workspace's environment or tools.
-    // Require the app's role, its protocol sections and the recorded user-text boundary.
-    const marked = boundary >= 0 && prefix.startsWith(chatgptHomePromptStart + ' 【任务路由】 ') &&
-      prefix.includes(' 【需要执行时】 ') && prefix.includes(' 【执行环境】 ')
-    if ((!exact && !marked) || draftAttachmentEvidence() || hasDraftImageAttachment() || findStopButton()) return
-    const userDraft = boundary < 0 ? '' : draft.slice(boundary + USER_TEXT_SENTINEL.length)
-    insertText(composer, userDraft)
+    if (!composer) return
+    const target = event.target
+    if (target === composer || composer.contains?.(target)) userEditedHomeComposer = true
+  }
+  for (const type of ['keydown', 'beforeinput', 'paste', 'compositionstart', 'drop']) {
+    document.addEventListener(type, markUserEditedHomeComposer, true)
+  }
+  const restoreChatgptHomeDraft = () => {
+    resetHomeDraftState()
+    if (restoringHomeDraft || !chatgptHomePromptStart || location.origin !== 'https://chatgpt.com' || location.pathname !== '/' ||
+        state.programmatic || fileSend || focusEditing || userEditedHomeComposer) return
+    const composer = getComposer()
+    if (!composer || PAGE.filePlaceholderComposerSelectors?.some((selector) => composer.matches?.(selector))) return
+    const collapsed = collapse(readComposer(composer))
+    // An empty ProseMirror editor reports innerText === '\n'. Require non-whitespace text and cap
+    // clear attempts per visit so MutationObserver can never loop on an empty or controlled editor.
+    if (!collapsed || attemptedHomeDrafts.size >= 3 || attemptedHomeDrafts.has(collapsed) ||
+        draftAttachmentEvidence() || hasDraftImageAttachment() || findStopButton()) return
+    attemptedHomeDrafts.add(collapsed)
+    restoringHomeDraft = true
+    try {
+      insertText(composer, '')
+      groupDraft = null
+    } finally {
+      restoringHomeDraft = false
+    }
   }
 
   /**
@@ -5269,8 +5308,9 @@
     dotUnsentResult = null
     const scheduled = !!send?.scheduledRunId || (send?.terminal === true && send?.result === true && dotReply?.scheduled === true)
     const backgroundMessageIds = send?.terminal && send?.result ? dotReply?.backgroundMessageIds : undefined
+    const groupTurnId = send?.scope?.group ? send.scope.token : send?.result && !send.backgroundReplyAnchor ? dotReply?.groupTurnId : undefined
     dotReply = { ...operation, userId: messageIdOf(row), replies: new Map(), terminal: send?.terminal === true, scheduled,
-      backgroundMessageIds, backgroundReplyAnchor: send?.backgroundReplyAnchor, reviewToken: send?.reviewToken }
+      backgroundMessageIds, backgroundReplyAnchor: send?.backgroundReplyAnchor, reviewToken: send?.reviewToken, groupTurnId }
     if (send?.backgroundMessageId && dotReply.terminal) {
       dotReply.backgroundMessageIds ??= new Set()
       dotReply.backgroundMessageIds.add(send.backgroundMessageId)
@@ -5296,6 +5336,7 @@
       const scheduledRunId = send?.scheduledRunId
       const text = userTextOf(data.text)
       dotReport('user-message', operation, { ...data, text, dotTerminal: dotReply.terminal,
+        ...(groupTurnId ? { submissionId: 'user:group:' + groupTurnId } : {}),
         ...(send?.userSkills?.length ? { userSkills: send.userSkills } : {}),
         ...(send?.reviewToken ? { reviewToken: send.reviewToken } : {}),
         ...(scheduledRunId ? { scheduledRunId, submissionId: 'user:scheduled:' + scheduledRunId } : {}),
@@ -5618,13 +5659,13 @@
     let deadline = startedAt + (dispatched ? DOT_SEND_CONFIRM_TIMEOUT_MS : SEND_TIMEOUT_MS)
     try {
       while (Date.now() < deadline) {
-        if (operation.cancelled || !dotDocumentCurrent(operation) || (send?.resultToken !== undefined && send.resultToken !== computerResultToken)) {
+        if (operation.cancelled || send?.scope?.cancelled || !dotDocumentCurrent(operation) || (send?.resultToken !== undefined && send.resultToken !== computerResultToken)) {
           const composer = getComposer()
           const sameDocument = operation.path === location.pathname && operation.epoch === computerPageEpoch
           if (sameDocument && !dispatched && !operation.edited && composer && matchesDraft(composer)) {
             insertText(composer, send?.nativeDraft ? send.text : '')
           }
-          return dispatched ? 'stuck' : 'stale'
+          return dispatched ? 'stuck' : send?.scope?.cancelled ? 'cancelled' : 'stale'
         }
         const composer = getComposer()
         if (!dispatched) {
@@ -5729,7 +5770,7 @@
   }
 
   function submitDotText(composer, text, { result = false, nativeDraft = false, question = null, resultToken,
-    userSkills, scheduledRunId, conversationPromptInjected = false, backgroundMessageId, backgroundReplyAnchor, reviewToken, computerResult, dotToolMessageId, reuseInjection = null } = {}) {
+    userSkills, scheduledRunId, conversationPromptInjected = false, backgroundMessageId, backgroundReplyAnchor, reviewToken, computerResult, dotToolMessageId, reuseInjection = null, scope } = {}) {
     if (question && (question !== state.pendingQuestion || question.dot !== dotReply ||
       !dotDocumentCurrent(question.dot) || messageIdOf(dotUserRows().at(-1)) !== question.dot.userId)) return Promise.resolve('stale')
     const ownedDraft = question && state.answerDraft?.messageId === question.messageId ? state.answerDraft.text : null
@@ -5749,6 +5790,8 @@
         composerTextLength: readComposer(composer).length })
       return Promise.resolve('insert-failed')
     }
+    if (scope) scope.payload = payload
+    if (scope?.group) groupDraft = { path: location.pathname, text: readComposer(composer) }
     if (!reuseInjection) reportDotInjection(dotDocumentScope(), injection)
     dotUnsentResult = null
     return observeDotSend(payload, liveComposer => {
@@ -5759,7 +5802,7 @@
       pressButton(button)
       return true
     }, { text, terminal, injection, result, nativeDraft, question, resultToken, userSkills, scheduledRunId,
-      backgroundMessageId, backgroundReplyAnchor, reviewToken, computerResult, dotToolMessageId }).then(outcome => {
+      backgroundMessageId, backgroundReplyAnchor, reviewToken, computerResult, dotToolMessageId, scope }).then(outcome => {
       if (outcome === 'stuck' && question && state.pendingQuestion === question &&
         composerMatches(getComposer(), payload)) state.answerDraft = { messageId: question.messageId, text: payload }
       return outcome
@@ -5907,6 +5950,12 @@
         pending.replies.set(messageId, text)
         pending.lastReplyChangeAt = Date.now()
         dotReport(event, pending, { messageId, text, dotReplyAnchor: pending.anchorId ?? pending.backgroundReplyAnchor })
+      }
+      if (pending.groupTurnId && !pending.groupReplyReported && row === rows.at(-1) &&
+        (!pending.terminal || terminal) && !dotTyping() && !dotReplacingActivity()) {
+        if (Date.now() - pending.lastReplyChangeAt < REPLY_SETTLE_MS) { scheduleCheck(); continue }
+        pending.groupReplyReported = true
+        dotReport('group-reply-settled', pending, { groupTurnId: pending.groupTurnId, messageId, text })
       }
       if ((!terminal && !(pending.backgroundReplyAnchor && row === rows.at(-1))) || dotTyping() || dotReplacingActivity()) continue
       if (pending.waitingForCompletionBody) {
@@ -6248,15 +6297,35 @@
     if (!row.contains(element)) return { nativeEditControlState: 'outside-row' }
     if (!isVisibleElement(element)) return { nativeEditControlState: 'hidden' }
     if (controlDisabled(element)) return { nativeEditControlState: 'disabled' }
+    const coveredElementHint = (hit) => {
+      if (!hit || typeof hit.tagName !== 'string') return undefined
+      const tag = hit.tagName.toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 30)
+      if (!tag) return undefined
+      const rawClass = typeof hit.className === 'string' ? hit.className : (typeof hit.className?.baseVal === 'string' ? hit.className.baseVal : '')
+      const classes = rawClass.trim().split(/\s+/).filter(name => /^[a-z0-9_-]{1,40}$/i.test(name)).slice(0, 3)
+      const label = classes.length ? `${tag}.${classes.join('.')}` : tag
+      return label.slice(0, 80)
+    }
+    const measure = () => {
+      const rect = element.getBoundingClientRect()
+      const x = Math.round(rect.left + rect.width / 2)
+      const y = Math.round(rect.top + rect.height / 2)
+      if (!Number.isFinite(x) || !Number.isFinite(y) || rect.width <= 0 || rect.height <= 0 ||
+        x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) return { nativeEditControlState: 'out-of-viewport' }
+      const hit = document.elementFromPoint(x, y)
+      if (!hit || !(element.contains(hit) || hit.contains(element))) {
+        const coveredBy = coveredElementHint(hit)
+        return { nativeEditControlState: 'covered', ...(coveredBy ? { coveredBy } : {}) }
+      }
+      return { nativeEditControlState: 'ready', x, y }
+    }
     try { element.scrollIntoView({ behavior: 'instant', block: 'nearest', inline: 'nearest' }) } catch (_) { /* measured as-is */ }
-    const rect = element.getBoundingClientRect()
-    const x = Math.round(rect.left + rect.width / 2)
-    const y = Math.round(rect.top + rect.height / 2)
-    if (!Number.isFinite(x) || !Number.isFinite(y) || rect.width <= 0 || rect.height <= 0 ||
-      x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) return { nativeEditControlState: 'out-of-viewport' }
-    const hit = document.elementFromPoint(x, y)
-    if (!hit || !(element.contains(hit) || hit.contains(element))) return { nativeEditControlState: 'covered' }
-    return { nativeEditControlState: 'ready', x, y }
+    let result = measure()
+    if (result.nativeEditControlState === 'covered' || result.nativeEditControlState === 'out-of-viewport') {
+      try { element.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' }) } catch (_) { /* measured as-is */ }
+      result = measure()
+    }
+    return result
   }
   const nativeEditWait = async (probe, ms, current = () => true) => {
     const end = Date.now() + ms
@@ -6301,7 +6370,25 @@
       queryAll([PAGE.nativeEdit.editorSelector]).some(isVisibleElement)) return fail('row')
     const latest = latestReplyNode(queryAllAssistant())
     if (!current() || !latest || turnKeyOf(latest) !== messageId) return fail('context')
-    const editControl = nativeEditControl(row.querySelector(PAGE.nativeEdit.buttonSelector), row)
+    let editControl = nativeEditControl(row.querySelector(PAGE.nativeEdit.buttonSelector), row)
+    if (editControl.nativeEditControlState === 'covered' || editControl.nativeEditControlState === 'out-of-viewport') {
+      const editCurrent = () => {
+        const activeRow = latestUserRow()
+        return current() && !!activeRow && activeRow.getAttribute(PAGE.fileTurnPositionAttr) === rowKey
+      }
+      const recovered = await nativeEditWait(() => {
+        const activeRow = latestUserRow()
+        const control = activeRow ? nativeEditControl(activeRow.querySelector(PAGE.nativeEdit.buttonSelector), activeRow) : { nativeEditControlState: 'missing' }
+        if (control.nativeEditControlState === 'ready') return control
+        editControl = control
+        return null
+      }, 600, editCurrent)
+      const latestAfterWait = latestReplyNode(queryAllAssistant())
+      if (!current() || !latestAfterWait || turnKeyOf(latestAfterWait) !== messageId) return fail('context')
+      const activeRow = latestUserRow()
+      if (!activeRow || activeRow.getAttribute(PAGE.fileTurnPositionAttr) !== rowKey) return fail('row-changed')
+      if (recovered) editControl = recovered
+    }
     if (editControl.nativeEditControlState !== 'ready') return fail('edit-button', editControl)
     report({ event: 'native-edit', reason: `${nativeRetryPrefix(kind)}-edit-click`, messageId, pagePath: path, x: editControl.x, y: editControl.y })
     const editor = await nativeEditWait(() => nativeEditor(latestUserRow()), 3000, current)
@@ -8005,22 +8092,26 @@
       replyScanSnapshot = snapshotReplyScan(latest, nodes)
       state.lastCommandMessageId = messageId
       setReplyWaiting(0, 'non-command-reply', messageId)
-      if (completed) {
+      const dsmlSuppressed = dsmlInProse(text, latest)
+      if (completed || dsmlSuppressed) {
         state.taskActive = false
-        const key = completionKeyOf(latest)
-        if (key) {
-          reportedCompletions.add(key)
-          if (reportedCompletions.size > 256) reportedCompletions.delete(reportedCompletions.values().next().value)
+        if (completed) {
+          const key = completionKeyOf(latest)
+          if (key) {
+            reportedCompletions.add(key)
+            if (reportedCompletions.size > 256) reportedCompletions.delete(reportedCompletions.values().next().value)
+          }
+          waitForCompletionBoundary()
         }
-        waitForCompletionBoundary()
       }
       // A resend that gave up still ends the task, but its raw DSML never enters the transcript.
-      if (!dsmlInProse(text, latest)) {
+      if (!dsmlSuppressed) {
         report({ event: 'assistant-message', messageId, text: markdown, ...(fallback ? { fallback: true } : {}) })
         if (PAGE.focus?.reasoningTurnSelector) reportAiStudioReasoning(latest, messageId)
         if (fallback) watchFallbackMarkdown(latest, messageId, completion.path)
       }
       report({ event: 'task-finished', messageId, completed, live: true,
+        ...(dsmlSuppressed ? { dsmlSuppressed: true } : {}),
         taskPromptGeneration: completion.generation, pagePath: completion.path,
         ...completionSource, computerPageEpoch })
       if (refusal) {
@@ -8815,12 +8906,13 @@
       const dot = name.lastIndexOf('.')
       return { stem: dot > 0 ? name.slice(0, dot) : name, extension: dot > 0 ? name.slice(dot) : '' }
     })
+    const DUPLICATE_SUFFIX_SOURCE = '(?: ?\\([1-9]\\d*\\)|_[1-9]\\d*|_[0-9a-f]{6})'
     const duplicatePatterns = PAGE.fileDuplicateNameSuffix ? nameParts.map(({ stem, extension }) =>
-      `${escapePattern(stem)} ?\\([1-9]\\d*\\)${escapePattern(extension)}`) : []
+      `${escapePattern(stem)}${DUPLICATE_SUFFIX_SOURCE}${escapePattern(extension)}`) : []
     const duplicateNames = duplicatePatterns.map((pattern) => new RegExp(`^${pattern}$`, 'u'))
-    // ChatGPT can replace the original upload label with name(1).ext after
-    // processing. Accept only a unique alias in THIS batch; report(1).md may
-    // itself be another requested file and must not also acknowledge report.md.
+    // ChatGPT appends name(1).ext; Claude appends name_1.ext and then name_<6-hex>.ext on repeated uploads.
+    // Accept only a unique alias in THIS batch; report(1).md or report_1.md may itself
+    // be another requested file and must not also acknowledge report.md.
     duplicatePatterns.forEach((pattern, index) => {
       if (evidence[index].method !== 'missing') return
       for (const source of normalized) {
@@ -8850,7 +8942,7 @@
           // Remove only the observed counter immediately before this extension.
           const extension = nameParts[index].extension
           const suffix = PAGE.fileDuplicateNameSuffix && extension
-            ? after.replace(new RegExp(` ?\\([1-9]\\d*\\)(?=${escapePattern(extension)}(?:$|[^\\p{L}\\p{N}_.-]))`, 'u'), '')
+            ? after.replace(new RegExp(`${DUPLICATE_SUFFIX_SOURCE}(?=${escapePattern(extension)}(?:$|[^\\p{L}\\p{N}_.-]))`, 'u'), '')
             : after
           let tail = Math.min(name.length - head - 1, suffix.length)
           while (tail > 0 && !suffix.startsWith(name.slice(-tail))) tail--
@@ -9144,15 +9236,42 @@
       const captionToMatch = fileSend.focus ? userTextOf(fileSend.focus.text) : dotResult?.text ?? fileSend.computer?.caption ?? fileSend.caption
       const expectedCaption = captionToMatch ? captionToMatch.replace(/\s+/g, '') : ''
       const computerReceipt = dotResult?.computer ? dotComputerResultReceipt(dotResult.text) : ''
+      // ChatGPT and Claude render Markdown inside submitted user bubbles (dropping inline backticks,
+      // bold/strike markers, and leading list/heading/quote markers) while keeping raw text in the
+      // composer before submit (2026-12-21 ChatGPT and 2026-12-22 Claude captionDiag logs).
+      const stripRenderedMarkup = (value) => value.replace(/~{3,}|`+/g, '').replace(/[\u200b-\u200d\u2060\u2063\ufeff]+/g, '')
+      const stripMarkdownLines = (value) => String(value || '')
+        .split(/\r?\n/)
+        .map((line) => line
+          .replace(/^\s{0,3}#{1,6}\s+/, '')
+          .replace(/^\s*>\s?/, '')
+          .replace(/^\s*(?:[-*+•◦▪‣]|\d+[.)])\s+/, '')
+          .replace(/^\s*[-*_]{3,}\s*$/, ''))
+        .join('')
+        .replace(/~{3,}|`+/g, '')
+        .replace(/\*\*|__|~~/g, '')
+        .replace(/[\u200b-\u200d\u2060\u2063\ufeff]+/g, '')
+        .replace(/\s+/g, '')
+      const allowMarkdownMatch = !dot && !fileSend.computer && !computerReceipt
+      const mdExpected = stripMarkdownLines(captionToMatch)
       // ChatGPT folds a long user message (… 显示更多) and keeps only its start in the DOM
       // (2026-10-27: an 11043-character result was sent but never confirmed). Its opening
       // characters, together with the new turn, its files and the cleared draft, still identify it.
       const captionIn = (turn) => {
         const dotBody = dot ? turn?.querySelector('.message-text') : null
         const text = (dot ? dotBody?.innerText ?? '' : turn ? fileTurnText(turn) : '').replace(/\s+/g, '')
-        const prefix = expectedCaption.length > FILE_CAPTION_PREFIX && !text.includes(expectedCaption) && text.includes(expectedCaption.slice(0, FILE_CAPTION_PREFIX))
-        const receiptSeen = computerReceipt && dotComputerResultVisible(computerReceipt, text, dotBody?.textContent)
-        return { text, prefix, seen: !captionToMatch || (!!turn && (text.includes(expectedCaption) || prefix || receiptSeen)) }
+        const exactSeen = text.includes(expectedCaption)
+        const exactPrefix = expectedCaption.length > FILE_CAPTION_PREFIX && !exactSeen && text.includes(expectedCaption.slice(0, FILE_CAPTION_PREFIX))
+        const plainText = stripRenderedMarkup(text)
+        const plainExpected = stripRenderedMarkup(expectedCaption)
+        const plainExactSeen = plainExpected.length > 0 && plainText.includes(plainExpected)
+        const plainPrefix = plainExpected.length > FILE_CAPTION_PREFIX && !plainExactSeen && plainText.includes(plainExpected.slice(0, FILE_CAPTION_PREFIX))
+        const mdText = allowMarkdownMatch ? plainText.replace(/\*\*|__|~~/g, '') : ''
+        const mdExactSeen = allowMarkdownMatch && mdExpected.length > 0 && mdText.includes(mdExpected)
+        const mdPrefix = allowMarkdownMatch && mdExpected.length > FILE_CAPTION_PREFIX && !mdExactSeen && mdText.includes(mdExpected.slice(0, FILE_CAPTION_PREFIX))
+        const prefix = exactPrefix || plainPrefix || mdPrefix
+        const receiptSeen = Boolean(computerReceipt && dotComputerResultVisible(computerReceipt, text, dotBody?.textContent))
+        return { text, prefix, seen: !captionToMatch || (!!turn && (exactSeen || exactPrefix || plainExactSeen || plainPrefix || mdExactSeen || mdPrefix || receiptSeen)) }
       }
       // Gemini can append a follow-up user query without assigning a row id. Correlate
       // the single new tail row against the previous tail, full caption and visible files.
@@ -9207,7 +9326,8 @@
         }
         if (dot) {
           confirmDotUserMessage(dot, newest, { text: focus.text, focusFiles, focusSendToken: token },
-            { terminal: focus.dotTerminal && state.enabled, injection: focus.injection, userSkills: focus.userSkills })
+            { terminal: focus.dotTerminal && state.enabled, injection: focus.injection, userSkills: focus.userSkills,
+              ...(focus.group ? { scope: { group: true, token } } : {}) })
           return { status: 'sent' }
         }
         if (focus) {
@@ -9216,7 +9336,8 @@
           draftRejected = false
           state.replyActionDetected = false
           report({ event: 'user-message', text: userText, focusFiles, focusSendToken: token, attachmentToken: focus.attachmentToken,
-            submissionKind: focus.submissionKind, userSkills: focus.userSkills })
+            submissionKind: focus.submissionKind, userSkills: focus.userSkills,
+            ...(focus.group ? { submissionId: 'user:group:' + token } : {}) })
           report({ event: 'sent', text: userText.slice(0, 400), promptInjected: focus.promptInjected,
             ...focus.injection.metadata, taskPromptGeneration: focus.generation })
         } else {
@@ -9230,6 +9351,117 @@
         scheduleScrollToBottom()
         return filesPending ? { status: 'sent', filesPending: true } : { status: 'sent' }
       }
+      let captionDiag
+      if (!captionSeen && !dot && !grouped && newest && expectedCaption.length > 0) {
+        const longestPrefix = (haystack, needle) => {
+          let low = 0, high = needle.length
+          while (low < high) {
+            const mid = (low + high + 1) >> 1
+            if (haystack.includes(needle.slice(0, mid))) low = mid
+            else high = mid - 1
+          }
+          return low
+        }
+        const charKind = (character) => {
+          if (!character) return 'end'
+          if (character === '`') return 'backtick'
+          if (character === '~') return 'tilde'
+          if (character === '*') return 'asterisk'
+          if (character === '_') return 'underscore'
+          if (character === '-') return 'dash'
+          if (character === '+') return 'plus'
+          if (character === '#') return 'hash'
+          if (character === '>') return 'gt'
+          if (character === '<') return 'lt'
+          if (character === '&') return 'amp'
+          if (character === '[' || character === ']') return 'bracket'
+          if (character === '(' || character === ')') return 'paren'
+          if (character === '（' || character === '）') return 'cjk-paren'
+          if (character === ':' || character === '：') return 'colon'
+          if (character === '|') return 'pipe'
+          if (character === '•' || character === '·') return 'bullet'
+          if (character === '\\') return 'backslash'
+          if (/["'“”‘’]/.test(character)) return 'quote'
+          if (/[\u200b-\u200d\u2060\u2063\ufeff]/.test(character)) return 'invisible'
+          if (/[\p{Script=Han}]/u.test(character)) return 'han'
+          if (/[A-Za-z0-9]/.test(character)) return 'alnum'
+          return 'other'
+        }
+        const wordsOnly = (value) => String(value || '').replace(/[^\p{L}\p{N}]+/gu, '')
+        const rootText = String(newest.textContent || '').replace(/\s+/g, '')
+        const rootInnerText = String(newest.innerText || '').replace(/\s+/g, '')
+        const fallbackSelector = PAGE.fileUserTurnFallbackSelector
+        const fallbackNode = fallbackSelector
+          ? (newest.matches?.(fallbackSelector) ? newest : newest.querySelector?.(fallbackSelector) || null)
+          : null
+        const userMessageText = fallbackNode ? String(fallbackNode.textContent || '').replace(/\s+/g, '') : ''
+        const plainTurn = stripRenderedMarkup(turnText)
+        const plainRoot = stripRenderedMarkup(rootText)
+        const plainExpected = stripRenderedMarkup(expectedCaption)
+        const rawMatchedPrefixLength = longestPrefix(turnText, expectedCaption)
+        const plainMatchedPrefixLength = longestPrefix(plainTurn, plainExpected)
+        const rootPlainMatchedPrefixLength = longestPrefix(plainRoot, plainExpected)
+        const compareHaystack = rootPlainMatchedPrefixLength === plainMatchedPrefixLength ? plainRoot : plainTurn
+        const matchAt = plainMatchedPrefixLength > 0
+          ? compareHaystack.indexOf(plainExpected.slice(0, plainMatchedPrefixLength))
+          : -1
+        const mdRoot = plainRoot.replace(/\*\*|__|~~/g, '')
+        const mdFullSeen = mdExpected.length > 0 && mdRoot.includes(mdExpected)
+        const mdPrefixSeen = mdExpected.length > FILE_CAPTION_PREFIX && !mdFullSeen && mdRoot.includes(mdExpected.slice(0, FILE_CAPTION_PREFIX))
+        const mdMatchedPrefixLength = longestPrefix(mdRoot, mdExpected)
+        const wordExpected = wordsOnly(captionToMatch)
+        const wordRoot = wordsOnly(rootText)
+        const wordFullSeen = wordExpected.length > 0 && wordRoot.includes(wordExpected)
+        const wordPrefixSeen = wordExpected.length > FILE_CAPTION_PREFIX && !wordFullSeen && wordRoot.includes(wordExpected.slice(0, FILE_CAPTION_PREFIX))
+        const wordMatchedPrefixLength = longestPrefix(wordRoot, wordExpected)
+        const scope = fallbackNode || newest
+        const countTag = (selector) => scope.querySelectorAll?.(selector)?.length || 0
+        const midStart = Math.floor(plainExpected.length / 2) - 12
+        captionDiag = {
+          rootTextLength: rootText.length,
+          rootInnerTextLength: rootInnerText.length,
+          userMessageFound: !!fallbackNode,
+          userMessageTextLength: userMessageText.length,
+          plainExpectedLength: plainExpected.length,
+          plainTurnLength: plainTurn.length,
+          plainRootLength: plainRoot.length,
+          mdExpectedLength: mdExpected.length,
+          wordExpectedLength: wordExpected.length,
+          rawMatchedPrefixLength,
+          plainMatchedPrefixLength,
+          rootPlainMatchedPrefixLength,
+          mdMatchedPrefixLength,
+          wordMatchedPrefixLength,
+          mdFullSeen,
+          mdPrefixSeen,
+          wordFullSeen,
+          wordPrefixSeen,
+          rootHead24Seen: plainExpected.length >= 24 && plainRoot.includes(plainExpected.slice(0, 24)),
+          rootMid24Seen: plainExpected.length >= 60 && plainRoot.includes(plainExpected.slice(midStart, midStart + 24)),
+          rootTail24Seen: plainExpected.length >= 24 && plainRoot.includes(plainExpected.slice(-24)),
+          expectedCharKind: charKind(plainExpected[plainMatchedPrefixLength]),
+          actualCharKind: matchAt >= 0 ? charKind(compareHaystack[matchAt + plainMatchedPrefixLength]) : 'none',
+          expectedNextKind: charKind(plainExpected[plainMatchedPrefixLength + 1]),
+          actualNextKind: matchAt >= 0 ? charKind(compareHaystack[matchAt + plainMatchedPrefixLength + 1]) : 'none',
+          pCount: countTag('p'),
+          ulCount: countTag('ul'),
+          olCount: countTag('ol'),
+          liCount: countTag('li'),
+          codeCount: countTag('code'),
+          preCount: countTag('pre'),
+          strongCount: countTag('strong'),
+          emCount: countTag('em'),
+          blockquoteCount: countTag('blockquote'),
+          buttonCount: newest.querySelectorAll?.('button')?.length || 0,
+          collapseToggleSeen: [...(newest.querySelectorAll?.('button') || [])].some((button) => /show more|expand|展开|显示更多/i.test(button.textContent || '')),
+          expectedHasBacktick: /`/.test(captionToMatch),
+          expectedHasAsterisk: /\*/.test(captionToMatch),
+          expectedHasListMarker: /(?:^|\n)\s*[-*+]\s+/.test(captionToMatch),
+          expectedHasNewline: /\r?\n/.test(captionToMatch),
+          expectedHasSentinel: String(captionToMatch || '').includes('\u2063'),
+          turnHasSentinel: rootText.includes('\u2063')
+        }
+      }
       return {
         status: 'confirming', draftCleared, newTurnSeen, turnFilesSeen, captionSeen, captionPrefixSeen,
         turnTextLength: turnText.length, captionLength: expectedCaption.length, edited: fileSend.edited,
@@ -9241,7 +9473,8 @@
         turnPosition: fileUserTurnPosition(newest), baselinePosition: fileSend.baselineUser.maxPosition,
         turnKeyPresent: !!fileUserTurnKey(newest), turnKeyKnown: fileSend.baselineUser.keys.has(fileUserTurnKey(newest)),
         baselineKeyCount: fileSend.baselineUser.keys.size, userTurnCount: turns.length,
-        baselinePositionAvailable: fileSend.baselineUser.maxPosition !== null
+        baselinePositionAvailable: fileSend.baselineUser.maxPosition !== null,
+        ...(captionDiag ? { captionDiag } : {})
       }
     }
     // Whitespace-blind, like the confirmation's captionSeen: ChatGPT's composer adds a space before a URL it
@@ -9286,6 +9519,8 @@
       if (approval === 'pending') return 'attachment-approval-pending'
       const composer = getComposer()
       if (!composer) return 'no-composer'
+      if (state.programmatic) return 'busy'
+      if (PAGE.filePlaceholderComposerSelectors?.some((selector) => composer.matches?.(selector))) return 'page-loading'
       if (fileSend?.token === token && !fileSend.submitted && composerMatches(composer, '')) {
         if (fileSend.edited) return 'busy'
         if (typeof focusCancelDialogBusy === 'function' && focusCancelDialogBusy()) return 'busy'
@@ -9305,9 +9540,12 @@
         if (!fileSend.selected) { fileSend.chooserControls = new WeakSet(); fileSend.chooserSteps = {}; fileSend.lastChooserClick = null }
         return fileSend.selected ? 'resume' : 'ok'
       }
-      if (state.programmatic || (typeof focusCancelDialogBusy === 'function' && focusCancelDialogBusy()) || findStopButton() ||
+      const root = attachmentRoot()
+      if (!root) return 'no-composer'
+      if (!PAGE.fileLocalUploadSelector && !findSendButton() && !root.matches?.('form') &&
+        !document.querySelector(PAGE.fileInputSelector || 'input[type="file"]')) return 'page-loading'
+      if ((typeof focusCancelDialogBusy === 'function' && focusCancelDialogBusy()) || findStopButton() ||
         collapse(readComposer(composer)) !== '' || draftAttachmentEvidence()) return 'busy'
-      if (!attachmentRoot()) return 'no-composer'
       const input = PAGE.fileLocalUploadSelector ? null : files.length ? findAttachmentInput(files) : null
       if (files.length && !input && !PAGE.fileLocalUploadSelector) {
         const candidates = [...document.querySelectorAll('input[type="file"]')].filter((item) => !item.disabled && (files.length === 1 || item.multiple))
@@ -9347,7 +9585,7 @@
       }
       return result
     },
-    beginFocusFileSend(token, files, text, expectedPath, userSkills = []) {
+    beginFocusFileSend(token, files, text, expectedPath, userSkills = [], group = false) {
       const dot = onDotSurface() || PAGE.dotChat
       if (dot && (!dotThread() || dotSend || dotTyping() || dotReplacingActivity() || !dotSkillsReady(userSkills))) return 'busy'
       if (location.pathname !== expectedPath || typeof text !== 'string' || text.length > 22000 ||
@@ -9357,7 +9595,7 @@
       if (state.enabled && state.promptInjectionEnabled && !state.prefix) return 'busy'
       const result = this.beginFileSend(token, files)
       if (result === 'ok' || result === 'resume') {
-        fileSend.focus = { text: normalizeLineEndings(text), userSkills, generation: state.taskPromptGeneration, prepared: false,
+        fileSend.focus = { text: normalizeLineEndings(text), userSkills, group: group === true, generation: state.taskPromptGeneration, prepared: false,
           dot: dot ? dotDocumentScope() : null, dotTerminal: dot && state.enabled,
           submissionKind: state.pendingQuestion ? 'clarification' : 'goal' }
       }
@@ -9375,7 +9613,15 @@
       if (focus.promptInjected && !state.prefix) return false
       if (focus.injection.prefix) fileSend.caption = focus.injection.prefix + USER_TEXT_SENTINEL + focus.text
       fileSend.captionComposer = composer
-      if (fileSend.caption && !insertText(composer, fileSend.caption)) { fileSend.edited = true; return false }
+      if (fileSend.caption && !insertText(composer, fileSend.caption)) {
+        if (focus.group) {
+          insertText(composer, '')
+          groupDraft = null
+        }
+        fileSend.edited = true
+        return false
+      }
+      if (focus.group) groupDraft = { path: location.pathname, text: readComposer(composer) }
       focus.prepared = true
       if (focus.dot) reportDotInjection(focus.dot, focus.injection)
       else reportUserInjection(focus.injection)
@@ -9826,6 +10072,11 @@
       if (fileSend?.token === token) {
         state.programmatic = false
         if ((fileSend.focus || fileSend.dotResult || fileSend.projectNotes) && !fileSend.submitted) {
+          if (fileSend.focus?.group && !fileSend.edited) {
+            const composer = getComposer()
+            if (composer && !findStopButton()) insertText(composer, '')
+            groupDraft = null
+          }
           discardUserImageCapture(fileSend.focus?.attachmentToken)
           fileSend = null
           return true
@@ -10187,7 +10438,8 @@
         if (scheduledRunId && (!state.enabled || !state.promptInjectionEnabled || state.awaitingReplySince !== 0 ||
           computerResultToken !== 'scheduled:' + scheduledRunId || options.computerResultToken !== computerResultToken)) return 'busy'
         return submitDotText(element, normalizeLineEndings(text), { userSkills: options.userSkills, scheduledRunId, reviewToken,
-          resultToken: options.computerResultToken, conversationPromptInjected: !!scheduledRunId && options.conversationPromptInjected === true })
+          resultToken: options.computerResultToken, conversationPromptInjected: !!scheduledRunId && options.conversationPromptInjected === true,
+          scope: options.scope })
       }
       // Same guards as before, each now named in the raw-send log: a bare 'busy' left
       // "the focus view cannot send after startup" with nothing to read.
@@ -10226,10 +10478,15 @@
         ...(options?.scheduledRunId ? { scheduledRunId: options.scheduledRunId, computerResultToken: options.computerResultToken, path: expectedPath } : {}) }
       state.programmatic = true
       if (!insertText(element, payload) || !composerMatches(element, payload)) {
+        if (options?.scope?.group) {
+          insertText(element, '')
+          groupDraft = null
+        }
         state.programmatic = false
         return Promise.resolve('insert-failed')
       }
       if (options?.scope) options.scope.payload = payload
+      if (options?.scope?.group) groupDraft = { path: location.pathname, text: readComposer(element) }
       reportUserInjection(injection)
       return new Promise(resolve => submitWithRetry(
         payload, 0, false, resolve, Date.now() + SEND_TIMEOUT_MS, 0,
@@ -10237,12 +10494,12 @@
       ))
     },
 
-    sendScopedUser(text, expectedPath, token, allowNewConversation = false) {
+    sendScopedUser(text, expectedPath, token, allowNewConversation = false, group = false) {
       if (typeof token !== 'string' || !/^[\w-]{1,128}$/.test(token)) return Promise.resolve('invalid')
       if (scopedUserSend || state.programmatic) return Promise.resolve('busy')
-      const scope = { token, path: expectedPath, allowNewConversation, cancelled: false, attempted: false, payload: null }
+      const scope = { token, path: expectedPath, allowNewConversation, group, cancelled: false, attempted: false, payload: null }
       scopedUserSend = scope
-      return this.sendUser(text, expectedPath, { scope }).finally(() => {
+      return this.sendUser(text, expectedPath, { scope, fromFocus: group }).finally(() => {
         if (scopedUserSend === scope) scopedUserSend = null
       })
     },
@@ -12191,6 +12448,17 @@
       return true
     },
     userSendBlock: () => lastUserSendBlock,
+    clearGroupDraft() {
+      const element = getComposer()
+      if (!element || findStopButton() || state.programmatic) return false
+      if (collapse(readComposer(element)) === '') {
+        groupDraft = null
+        return true
+      }
+      if (!insertText(element, '')) return false
+      groupDraft = null
+      return true
+    },
     checkNow,
     armBaseline,
     status: () => ({ ...state })

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { DragEvent, ReactElement, ReactNode, RefObject } from 'react'
 import { Menu } from '@base-ui/react/menu'
 import type { ManagedSessionSummary, WorkspaceProject } from '@shared/types'
+import type { GroupSummary } from '@shared/group-chat'
 import { platformById } from '@shared/platforms'
 import MacIcon from './MacIcon'
 import './WorkspaceNavigation.css'
@@ -17,11 +18,12 @@ function compactionBadge(item: Pick<ManagedSessionSummary, 'compacting' | 'gener
   return null
 }
 
-function Icon({ kind }: { kind: 'folder' | 'open' | 'plus' | 'more' }): ReactElement {
+function Icon({ kind }: { kind: 'folder' | 'open' | 'plus' | 'more' | 'group' }): ReactElement {
   return <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     {kind === 'folder' || kind === 'open' ? <><path d="M3 8V6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2" />{kind === 'open' ? <path d="M3 9h17a1 1 0 0 1 1 1.3l-2 8a2 2 0 0 1-2 1.7H5a2 2 0 0 1-2-2z" /> : <path d="M3 8h18v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />}</> : null}
     {kind === 'plus' ? <path d="M12 5v14M5 12h14" /> : null}
     {kind === 'more' ? <><circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /></> : null}
+    {kind === 'group' ? <><circle cx="9" cy="8" r="3" /><circle cx="16.5" cy="9.5" r="2.2" /><path d="M3.5 18.5c0-2.6 2.5-4.5 5.5-4.5s5.5 1.9 5.5 4.5" /><path d="M15.2 14.3c2.4.2 4.3 1.7 4.3 3.7" /></> : null}
   </svg>
 }
 
@@ -43,21 +45,26 @@ function Actions({ label, container, children }: {
   </Menu.Root>
 }
 
-export default function WorkspaceNavigation({ sessions, projects, activeId, container, creating, mac, newChatButton, status, onNewChat, onNewProject, onEditProject, onRemoveProject, onMoveSession, onDeleteSession }: {
+export default function WorkspaceNavigation({ sessions, groups = [], projects, activeId, activeGroupId = null, container, creating, mac, newChatButton, status, onNewChat, onNewGroup, onExpandToGroup, onNewProject, onEditProject, onRemoveProject, onMoveSession, onDeleteSession, onArchiveGroup }: {
   mac?: boolean
   sessions: ManagedSessionSummary[]
+  groups?: GroupSummary[]
   projects: WorkspaceProject[]
   activeId: string | null
+  activeGroupId?: string | null
   container: RefObject<HTMLDivElement | null>
   creating: boolean
   newChatButton: RefObject<HTMLButtonElement | null>
   status: string
   onNewChat(projectId: string | null): void
+  onNewGroup?(projectId: string | null): void
+  onExpandToGroup?(session: ManagedSessionSummary): void
   onNewProject(): void
   onEditProject(project: WorkspaceProject): void
   onRemoveProject(project: WorkspaceProject, anchor: HTMLButtonElement | null): void
   onMoveSession(session: ManagedSessionSummary): void
   onDeleteSession(session: ManagedSessionSummary, anchor: HTMLButtonElement | null): void
+  onArchiveGroup?(group: GroupSummary): void
 }): ReactElement {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() => {
     try {
@@ -129,6 +136,7 @@ export default function WorkspaceNavigation({ sessions, projects, activeId, cont
       <Actions label={`${item.title}的操作`} container={container}>
         {trigger => <>
           <Menu.Item onClick={() => rename(item)}>重命名</Menu.Item>
+          {onExpandToGroup ? <Menu.Item className="workspace-navigation-menu__item-with-badge" onClick={() => onExpandToGroup(item)}><span>扩展为群聊…</span><span className="group-preview-badge" title="多 Agent 群聊为预览功能">预览</span></Menu.Item> : null}
           <Menu.Item onClick={() => onMoveSession(item)}>移动到项目…</Menu.Item>
           {item.id !== activeId && item.hasLoadedChatPages &&
             <Menu.Item onClick={() => void run(() => window.api.unloadManagedSessionPages(item.id))}>释放网页内存</Menu.Item>}
@@ -137,6 +145,25 @@ export default function WorkspaceNavigation({ sessions, projects, activeId, cont
       </Actions>
     </>}
   </div>
+  }
+  const groupRow = (group: GroupSummary): ReactElement => {
+    const isActive = group.id === activeGroupId
+    return <div key={'group:' + group.id} className={'workspace-navigation__chat' + (isActive ? ' is-active' : '')}>
+      <button type="button" className="workspace-navigation__chat-link" aria-current={isActive ? 'page' : undefined}
+        title={`${group.title}\n群聊（预览） · ${group.memberCount} 个 Agent${group.taskRunning ? ' · 运行中' : ''}`}
+        onClick={() => void run(async () => { if (!await window.api.openGroup(group.id)) throw new Error('群聊已关闭或已归档。') })}>
+        <Icon kind="group" />
+        <span className="workspace-navigation__title">{group.title || '群聊'}</span>
+        <span className="workspace-navigation__background" title={`${group.memberCount} 个 Agent`}>{group.memberCount}</span>
+        {group.pendingExecutionCount > 0 ? <span className="workspace-navigation__unseen" title={`${group.pendingExecutionCount} 个待审批请求`}>{group.pendingExecutionCount}</span> : null}
+        {group.taskRunning ? <span className="workspace-navigation__running" role="img" aria-label="执行中" title="执行中" /> : null}
+      </button>
+      {onArchiveGroup ? <Actions label={`${group.title}的操作`} container={container}>
+        {() => <>
+          <Menu.Item className="is-danger" onClick={() => onArchiveGroup(group)}>归档群聊…</Menu.Item>
+        </>}
+      </Actions> : null}
+    </div>
   }
   const drop = (event: DragEvent, projectId: string | null): void => {
     event.preventDefault()
@@ -150,28 +177,35 @@ export default function WorkspaceNavigation({ sessions, projects, activeId, cont
   }
   const term = query.trim().toLowerCase()
   const matches = (item: ManagedSessionSummary): boolean => !term || `${item.title} ${item.target}`.toLowerCase().includes(term)
+  const matchesGroup = (group: GroupSummary): boolean => !term || group.title.toLowerCase().includes(term)
   const ungrouped = sessions.filter(item => matches(item) && (!item.projectId || !projects.some(project => project.id === item.projectId)))
+  const ungroupedGroups = groups.filter(group => matchesGroup(group) && (!group.projectId || !projects.some(project => project.id === group.projectId)))
   const projectRows = projects.map(project => {
     const all = `${project.name} ${project.directory}`.toLowerCase().includes(term)
     const chats = sessions.filter(item => item.projectId === project.id && (all || matches(item)))
-    return { project, chats, all }
-  }).filter(group => group.all || group.chats.length)
+    const projectGroups = groups.filter(group => group.projectId === project.id && (all || matchesGroup(group)))
+    return { project, chats, projectGroups, all }
+  }).filter(group => group.all || group.chats.length || group.projectGroups.length)
   return <div className="workspace-navigation">
     {mac && <div className="mac-nav-tools">
       <button type="button" disabled={creating} onClick={() => onNewChat(activeProject ?? null)}>
         <MacIcon name="Plus" />新建工作区
       </button>
+      {onNewGroup ? <button type="button" disabled={creating} title="新建多 Agent 群聊（预览功能）" onClick={() => onNewGroup(activeProject ?? null)}>
+        <Icon kind="group" />新建群聊
+        <span className="group-preview-badge">预览</span>
+      </button> : null}
       <label><MacIcon name="Search" /><input type="search" value={query} placeholder="搜索项目和工作区" aria-label="搜索项目和工作区"
         onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (event.key === 'Escape' && !event.nativeEvent.isComposing && event.keyCode !== 229) setQuery('') }} /></label>
     </div>}
     <div className="workspace-navigation__list">
-      {term && !projectRows.length && !ungrouped.length && <p className="mac-nav-empty" role="status">没有匹配的项目或工作区</p>}
+      {term && !projectRows.length && !ungrouped.length && !ungroupedGroups.length && <p className="mac-nav-empty" role="status">没有匹配的项目、工作区或群聊</p>}
       <div className="workspace-navigation__section-head">
         <h2>项目</h2>
         <button type="button" className="workspace-navigation__icon" aria-label="新建项目" title="新建项目"
           onClick={onNewProject}><Icon kind="plus" /></button>
       </div>
-      {projectRows.map(({ project, chats }) => <section className="workspace-navigation__project" key={project.id} onDragOver={dragOver} onDrop={event => drop(event, project.id)}>
+      {projectRows.map(({ project, chats, projectGroups }) => <section className="workspace-navigation__project" key={project.id} onDragOver={dragOver} onDrop={event => drop(event, project.id)}>
         <div className="workspace-navigation__project-head">
           <button type="button" className="workspace-navigation__folder" title={project.directory ? `${project.name}\n${project.directory}` : `${project.name}\n默认目录`}
             aria-expanded={!!term || !collapsed[project.id]} aria-controls={`workspace-project-${project.id}`}
@@ -184,6 +218,7 @@ export default function WorkspaceNavigation({ sessions, projects, activeId, cont
           <Actions label={`${project.name}的项目操作`} container={container}>
             {trigger => <>
               <Menu.Item disabled={creating} onClick={() => onNewChat(project.id)}>{mac ? '新建工作区' : '新建对话'}</Menu.Item>
+              {onNewGroup ? <Menu.Item className="workspace-navigation-menu__item-with-badge" disabled={creating} onClick={() => onNewGroup(project.id)}><span>新建群聊…</span><span className="group-preview-badge" title="多 Agent 群聊为预览功能">预览</span></Menu.Item> : null}
               {mac && project.directory && <Menu.Item onClick={() => void run(() => window.api.revealWorkspaceProject(project.id))}>
                 在访达中显示
               </Menu.Item>}
@@ -193,6 +228,7 @@ export default function WorkspaceNavigation({ sessions, projects, activeId, cont
           </Actions>
         </div>
         <div id={`workspace-project-${project.id}`} className="workspace-navigation__children" hidden={!term && !!collapsed[project.id]}>
+          {projectGroups.map(groupRow)}
           {chats.map(row)}
         </div>
       </section>)}
@@ -202,6 +238,7 @@ export default function WorkspaceNavigation({ sessions, projects, activeId, cont
           <button type="button" ref={newChatButton} className="workspace-navigation__icon" disabled={creating} aria-label={mac ? '在本电脑中新建工作区' : '在本电脑中新建聊天'} title={mac ? '新建工作区' : '新建聊天'}
             onClick={() => onNewChat(null)}><Icon kind="plus" /></button>
         </div>
+        {ungroupedGroups.map(groupRow)}
         {ungrouped.map(row)}
       </section>
     </div>

@@ -28,7 +28,9 @@ function embedClass(globals = {}) {
     'conversationIdAtUrl',
     'captureCurrentConversation',
     'isDotPage',
-    'resetTaskPrompt'
+    'resetTaskPrompt',
+    'clearGroupDraft',
+    'startNewChatForGroup'
   ]
   const body = names.map(name => {
     const member = declaration.members.find(node => node.name?.getText(ast) === name)
@@ -142,6 +144,7 @@ function createHarness(options = {}) {
 
   return {
     embed,
+    contents,
     events,
     scripts,
     timers,
@@ -158,6 +161,31 @@ function createHarness(options = {}) {
     }
   }
 }
+
+test('group new-chat reset waits for navigation and rejects a failed or redirected load', async () => {
+  const h = createHarness({ url: SAVED_CHAT_URL })
+  let publishCount = 0
+  h.embed.platformHomeUrl = () => NEW_CHAT_URL
+  h.embed.publishState = () => { publishCount++ }
+  h.contents.loadURL = async () => { throw new Error('fake load failure') }
+  assert.equal(await h.embed.startNewChatForGroup(), false)
+  assert.equal(publishCount, 0)
+
+  h.contents.loadURL = async () => { h.setUrl(LIBRARY_URL) }
+  assert.equal(await h.embed.startNewChatForGroup(), false)
+  assert.equal(publishCount, 0)
+
+  let finishLoad
+  h.contents.loadURL = url => new Promise(resolve => {
+    finishLoad = () => { h.setUrl(url); resolve() }
+  })
+  const result = h.embed.startNewChatForGroup()
+  await new Promise(setImmediate)
+  assert.equal(publishCount, 0)
+  finishLoad()
+  assert.equal(await result, true)
+  assert.equal(publishCount, 1)
+})
 
 function basePayload(event, overrides = {}) {
   return {
@@ -288,7 +316,7 @@ test('replays when the URL switches from new_chat to a saved prompt while sample
   assert.equal(h.events.projectNotes[0].conversationId, CONVERSATION_ID)
 })
 
-function loadSendPageFiles(globals = {}) {
+function loadSendPageFiles(globals = {}, questionRoutes = {}) {
   const logs = []
   const exports = {}
   const source = readFileSync(new URL('../src/main/page-files.ts', import.meta.url), 'utf8')
@@ -300,7 +328,7 @@ function loadSendPageFiles(globals = {}) {
     },
     'node:os': { tmpdir: () => 'C:\\temp' },
     'node:path': { join: (...parts) => parts.join('\\') },
-    '../shared/deepseek-question': { isQuestionChatHome: () => false, selectionQuestionConversation: () => null },
+    '../shared/deepseek-question': { isQuestionChatHome: () => false, selectionQuestionConversation: () => null, ...questionRoutes },
     '../shared/platforms': { isEphemeralConversation: () => false, platformById: () => undefined }
   }
   const names = Object.keys(globals)
@@ -383,6 +411,52 @@ test('sendPageFiles keeps AI Studio uploads alive when ?save is removed mid-uplo
   assert.equal('url' in pathDiag, false)
 })
 
+test('the first group attachment waits for its receipt after a new conversation binds', async () => {
+  const home = 'https://chat.deepseek.com/'
+  const conversation = home + 'a/chat/s/new-chat'
+  for (const changeToOtherConversation of [false, true]) {
+    let now = 1_000, url = home, confirmations = 0
+    const { sendPageFiles, logs } = loadSendPageFiles({
+      Date: class extends Date { static now() { return now } },
+      setTimeout(fn, ms) {
+        if (ms < 5000) { now += ms; queueMicrotask(fn) }
+      },
+      clearTimeout() {}
+    }, {
+      isQuestionChatHome: (_platform, target) => target === home,
+      selectionQuestionConversation: (_platform, target) => target.startsWith(home + 'a/chat/s/') ? { id: target.split('/').at(-1) } : null
+    })
+    const contents = {
+      getURL: () => url,
+      isDestroyed: () => false,
+      debugger: {
+        isAttached: () => false, attach() {}, on() {}, removeListener() {},
+        sendCommand: async method => method === 'DOM.getDocument' ? { root: { nodeId: 1 } } : { nodeId: 2 }
+      },
+      executeJavaScript: async code => {
+        if (code.includes('beginFocusFileSend')) return 'ok'
+        if (code.includes('submitFileSend')) url = conversation
+        if (code.includes('fileSendStatus')) {
+          if (url === home) return { status: 'ready', namesSeen: true }
+          if (++confirmations === 1) {
+            if (changeToOtherConversation) url = home + 'a/chat/s/other-chat'
+            return { status: 'confirming' }
+          }
+          return { status: 'sent' }
+        }
+        return true
+      }
+    }
+    const files = [{ path: '/tmp/context.md', fileName: 'context.md', mimeType: 'text/markdown', sizeBytes: 10 }]
+    const result = await sendPageFiles(contents, 'deepseek', files, 'first-group-send', () => url === home,
+      new AbortController().signal, { userText: '群聊消息', group: true, allowNewConversation: true, confirmationCurrent: () => true })
+    assert.equal(result, changeToOtherConversation ? 'unknown' : 'ok')
+    assert.equal(confirmations, changeToOtherConversation ? 1 : 2)
+    assert.equal(logs.findLast(entry => entry.event === 'finish')?.reason,
+      changeToOtherConversation ? 'page-changed-after-submit' : 'message-confirmed')
+  }
+})
+
 test('sendPageFiles waits beyond 120s for slow uploads, handles ready at the deadline, and times out at 300s', async () => {
   async function runUploadAt(readyAtMs, jumpToDeadlineOnReadyCheck = false) {
     let now = 1_000_000
@@ -392,7 +466,7 @@ test('sendPageFiles waits beyond 120s for slow uploads, handles ready at the dea
       static now() { return now }
     }
     const fakeSetTimeout = (fn, ms = 0) => {
-      if (ms === 5000) return { unref() {} }
+      if (ms >= 3000) return { unref() {} }
       now += ms
       queueMicrotask(fn)
       return { unref() {} }
