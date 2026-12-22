@@ -191,6 +191,52 @@
   background: var(--accent-soft);
 }
 
+.group-queue__jump {
+  align-items: stretch;
+  margin: -4px 0 -4px -4px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.group-queue__jump:hover .focus-queue__text {
+  color: var(--fc-accent);
+}
+
+.group-queue__jump:focus-visible {
+  outline: 2px solid var(--fc-accent);
+  outline-offset: -1px;
+}
+
+.group-chat .focus-history[data-jump-highlight] {
+  border-radius: 12px;
+  animation: group-message-jump-highlight 1.6s ease-out;
+}
+
+@keyframes group-message-jump-highlight {
+  0%, 22% {
+    background: color-mix(in srgb, var(--fc-accent) 18%, transparent);
+    box-shadow: 0 0 0 8px color-mix(in srgb, var(--fc-accent) 18%, transparent), 0 0 0 9px color-mix(in srgb, var(--fc-accent) 45%, transparent);
+  }
+  100% {
+    background: transparent;
+    box-shadow: 0 0 0 8px transparent, 0 0 0 9px transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .group-chat .focus-history[data-jump-highlight] {
+    animation: none;
+    background: color-mix(in srgb, var(--fc-accent) 14%, transparent);
+    box-shadow: 0 0 0 8px color-mix(in srgb, var(--fc-accent) 14%, transparent), 0 0 0 9px color-mix(in srgb, var(--fc-accent) 40%, transparent);
+  }
+}
+
 .group-chat__platform,
 .group-chat__user-source,
 .group-chat__reply-status {

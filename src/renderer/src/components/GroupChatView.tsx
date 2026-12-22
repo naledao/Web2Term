@@ -15,7 +15,7 @@ import type {
 } from '@shared/group-chat'
 import type { AppTheme, ManagedSessionSummary, PendingQuestion, WorkspaceProject } from '@shared/types'
 import { useUpdateDraft } from '../update-drafts'
-import ConversationTranscript from './ConversationTranscript'
+import ConversationTranscript, { type ConversationTranscriptHandle } from './ConversationTranscript'
 import { FOCUS_ICONS, FocusMarkdownPreview } from './FocusChatView'
 import WorkspaceIcon from './WorkspaceIcon'
 import { GroupAgentDialog, GroupSettingsDialog } from './GroupDialogs'
@@ -163,9 +163,10 @@ export function GroupTabStrip({ snapshot, activeAgentSessionId, onSelectView, on
   </header>
 }
 
-function GroupQueue({ active, onCancel }: {
+function GroupQueue({ active, onCancel, onSelect }: {
   active: GroupDeliveryItem[]
   onCancel(id: string): void
+  onSelect(messageId: string): void
 }): ReactElement | null {
   const [open, setOpen] = useState(false)
   if (!active.length) return null
@@ -188,10 +189,12 @@ function GroupQueue({ active, onCancel }: {
       <span className="focus-queue__chevron"><WorkspaceIcon name="ChevronDown" size={13} /></span>
     </button>
     {open ? <ul className="focus-queue__list">{active.map(item => <li key={item.id} className="focus-queue__item">
-      <div className="focus-queue__body">
+      <button type="button" className="focus-queue__body group-queue__jump"
+        title={`定位到「${item.agentName}」的对应消息`}
+        onClick={() => onSelect(item.messageId)}>
         <span className="focus-queue__text">{item.agentName} · {DELIVERY_STATUS_LABELS[item.status]}</span>
         {item.waitingReason ? <span className="focus-queue__meta">{item.waitingReason}</span> : null}
-      </div>
+      </button>
       <div className="focus-queue__actions">
         <button type="button" onClick={() => onCancel(item.id)}>取消</button>
       </div>
@@ -206,12 +209,13 @@ interface RecipientOption {
   detail: string
 }
 
-function GroupComposer({ group, agents, active, error, onError }: {
+function GroupComposer({ group, agents, active, error, onError, onSelectDelivery }: {
   group: AgentGroup
   agents: GroupAgent[]
   active: GroupDeliveryItem[]
   error: string
   onError(message: string): void
+  onSelectDelivery(messageId: string): void
 }): ReactElement {
   const [draft, setDraft] = useState('')
   const [caret, setCaret] = useState(-1)
@@ -366,7 +370,7 @@ function GroupComposer({ group, agents, active, error, onError }: {
 
   return <div className="focus-chat__bottom">
     {error ? <div className="focus-chat__error" role="alert">{error}</div> : null}
-    <GroupQueue active={active} onCancel={id => void cancel(id)} />
+    <GroupQueue active={active} onCancel={id => void cancel(id)} onSelect={onSelectDelivery} />
     <form ref={composer} className={'focus-composer' + (active.length ? ' has-queue' : '')}
       onSubmit={event => { event.preventDefault(); void send() }}>
       {menuOpen ? <div ref={picker} popover="manual" className="focus-skills group-recipient-menu" id={listId}
@@ -515,6 +519,41 @@ export default function GroupChatView({
   const [answeringQuestionKey, setAnsweringQuestionKey] = useState('')
   const [cancelingQuestionKey, setCancelingQuestionKey] = useState('')
   const rosterId = useId()
+  const transcriptRef = useRef<ConversationTranscriptHandle>(null)
+  const transcriptWrapRef = useRef<HTMLDivElement>(null)
+  const highlightTimerRef = useRef<number | null>(null)
+  const highlightedElRef = useRef<HTMLElement | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current)
+        highlightTimerRef.current = null
+      }
+      highlightedElRef.current?.removeAttribute('data-jump-highlight')
+      highlightedElRef.current = null
+    }
+  }, [group.id])
+
+  const jumpToMessage = (messageId: string): void => {
+    if (!transcriptRef.current?.scrollToMessage(messageId)) return
+    const target = Array.from(transcriptWrapRef.current?.querySelectorAll<HTMLElement>('[data-message-id]') ?? [])
+      .find(element => element.dataset.messageId === messageId)
+    if (!target) return
+    if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current)
+    if (highlightedElRef.current && highlightedElRef.current !== target) {
+      highlightedElRef.current.removeAttribute('data-jump-highlight')
+    }
+    target.removeAttribute('data-jump-highlight')
+    void target.offsetWidth
+    target.setAttribute('data-jump-highlight', '')
+    highlightedElRef.current = target
+    highlightTimerRef.current = window.setTimeout(() => {
+      target.removeAttribute('data-jump-highlight')
+      if (highlightedElRef.current === target) highlightedElRef.current = null
+      highlightTimerRef.current = null
+    }, 1600)
+  }
 
   const stateByAgent = useMemo(() => new Map(agentStates.map(item => [item.agentId, item])), [agentStates])
   const agentById = useMemo(() => new Map(agents.map(item => [item.id, item])), [agents])
@@ -736,8 +775,8 @@ export default function GroupChatView({
             正文中普通的 @ 仅作引用；回复末行写「【交接】@成员名」会立即/并行交接，写「【汇总】@成员名」会等待同批并行成员全部完成后再汇总。开始打字或暂停接力，会停止尚未发出的交接。
             {group.maxRelayTurns === GROUP_MAX_RELAY_TURNS_UNLIMITED ? '当前未设接力次数上限。' : ''}
           </div> : null}
-          <div className="focus-chat__transcript">
-            <ConversationTranscript scrollKey={'group:' + group.id} ready>
+          <div className="focus-chat__transcript" ref={transcriptWrapRef}>
+            <ConversationTranscript ref={transcriptRef} scrollKey={'group:' + group.id} ready>
               {!visibleMessages.length && !pendingExecs.length && !standalonePendingQuestions.length ? <div className="focus-chat__empty group-chat__empty">
                 <WorkspaceIcon name="MessageSquare" size={42} />
                 <h2>{agents.length ? '从一个目标开始' : '添加第一个 Agent'}</h2>
@@ -825,7 +864,7 @@ export default function GroupChatView({
               </section>)}
             </ConversationTranscript>
           </div>
-          <GroupComposer group={group} agents={agents} active={activeDeliveries} error={error} onError={setError} />
+          <GroupComposer group={group} agents={agents} active={activeDeliveries} error={error} onError={setError} onSelectDelivery={jumpToMessage} />
         </section>
       </div>
 
