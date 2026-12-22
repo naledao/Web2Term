@@ -16,6 +16,22 @@
 .workbench-nav-tools input::placeholder { color: var(--text-muted); }
 .workbench-nav-tools label:focus-within { box-shadow: 0 0 0 2px var(--accent); background: var(--bg-elevated); }
 .workbench-nav-tools :is(button,label):hover { background: var(--workbench-subtle); }
+.workbench-nav-tools .group-preview-badge { margin-left: auto; }
+.group-preview-badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  padding: 1px 6px;
+  border: 1px solid color-mix(in srgb, var(--workbench-secondary) 30%, transparent);
+  border-radius: 999px;
+  background: var(--secondary-soft);
+  color: var(--workbench-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+  letter-spacing: 0;
+}
 .workbench-nav-empty { margin: 4px 10px; font-size: 12px; color: var(--text-muted); }
 .workspace[data-palette] .workspace-navigation__folder { font-weight: 600; }
 .workspace[data-palette] .workspace-navigation__folder:disabled { opacity: 1; cursor: default; }

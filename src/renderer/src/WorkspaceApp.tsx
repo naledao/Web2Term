@@ -725,7 +725,7 @@ export default function WorkspaceApp(): ReactElement {
           <h1>暂无工作区</h1>
           <div className="workspace-empty-state__actions">
             <button type="button" disabled={creating} onClick={() => requestNewChat(null)}>新建工作区</button>
-            <button type="button" onClick={() => { setNavigationError(''); setCreateGroupProjectId(null) }}>新建群聊</button>
+            <button type="button" title="新建多 Agent 群聊（预览功能）" onClick={() => { setNavigationError(''); setCreateGroupProjectId(null) }}>新建群聊<span className="group-preview-badge">预览</span></button>
             <button type="button" onClick={() => editProject(null)}>新建项目</button>
           </div>
           {auth && auth.status !== 'signed-in' ? <button type="button" className="workspace-empty-state__login"

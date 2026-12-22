@@ -140,6 +140,7 @@ export function GroupTabStrip({ snapshot, activeAgentSessionId, onSelectView, on
         </button>
       })}
     </div>
+    <span className="group-preview-badge" title="多 Agent 群聊为预览功能，部分调度与交互仍在完善中">预览功能</span>
     <div className="group-toolbar__actions">
       {onAddAgent ? <button type="button" className="group-toolbar__button" aria-label="添加 Agent" title="添加 Agent" onClick={onAddAgent}>
         <WorkspaceIcon name="Plus" />

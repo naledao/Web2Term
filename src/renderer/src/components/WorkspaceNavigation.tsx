@@ -135,7 +135,7 @@ export default function WorkspaceNavigation({ sessions, groups = [], projects, a
       <Actions label={`${item.title}的操作`} container={container}>
         {trigger => <>
           <Menu.Item onClick={() => rename(item)}>重命名</Menu.Item>
-          {onExpandToGroup ? <Menu.Item onClick={() => onExpandToGroup(item)}>扩展为群聊…</Menu.Item> : null}
+          {onExpandToGroup ? <Menu.Item className="workspace-navigation-menu__item-with-badge" onClick={() => onExpandToGroup(item)}><span>扩展为群聊…</span><span className="group-preview-badge" title="多 Agent 群聊为预览功能">预览</span></Menu.Item> : null}
           <Menu.Item onClick={() => onMoveSession(item)}>移动到项目…</Menu.Item>
           {item.id !== activeId && item.hasLoadedChatPages &&
             <Menu.Item onClick={() => void run(() => window.api.unloadManagedSessionPages(item.id))}>释放网页内存</Menu.Item>}
@@ -149,7 +149,7 @@ export default function WorkspaceNavigation({ sessions, groups = [], projects, a
     const isActive = group.id === activeGroupId
     return <div key={'group:' + group.id} className={'workspace-navigation__chat' + (isActive ? ' is-active' : '')}>
       <button type="button" className="workspace-navigation__chat-link" aria-current={isActive ? 'page' : undefined}
-        title={`${group.title}\n群聊 · ${group.memberCount} 个 Agent${group.taskRunning ? ' · 运行中' : ''}`}
+        title={`${group.title}\n群聊（预览） · ${group.memberCount} 个 Agent${group.taskRunning ? ' · 运行中' : ''}`}
         onClick={() => void run(async () => { if (!await window.api.openGroup(group.id)) throw new Error('群聊已关闭或已归档。') })}>
         <Icon kind="group" />
         <span className="workspace-navigation__title">{group.title || '群聊'}</span>
@@ -190,8 +190,9 @@ export default function WorkspaceNavigation({ sessions, groups = [], projects, a
       <button type="button" disabled={creating} onClick={() => onNewChat(activeProject ?? null)}>
         <WorkspaceIcon name="Plus" />新建工作区
       </button>
-      {onNewGroup ? <button type="button" disabled={creating} onClick={() => onNewGroup(activeProject ?? null)}>
+      {onNewGroup ? <button type="button" disabled={creating} title="新建多 Agent 群聊（预览功能）" onClick={() => onNewGroup(activeProject ?? null)}>
         <Icon kind="group" />新建群聊
+        <span className="group-preview-badge">预览</span>
       </button> : null}
       <label><WorkspaceIcon name="Search" /><input type="search" value={query} placeholder="搜索项目和工作区" aria-label="搜索项目和工作区"
         onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (event.key === 'Escape' && !event.nativeEvent.isComposing && event.keyCode !== 229) setQuery('') }} /></label>
@@ -216,7 +217,7 @@ export default function WorkspaceNavigation({ sessions, groups = [], projects, a
           <Actions label={`${project.name}的项目操作`} container={container}>
             {trigger => <>
               <Menu.Item disabled={creating} onClick={() => onNewChat(project.id)}>新建工作区</Menu.Item>
-              {onNewGroup ? <Menu.Item disabled={creating} onClick={() => onNewGroup(project.id)}>新建群聊…</Menu.Item> : null}
+              {onNewGroup ? <Menu.Item className="workspace-navigation-menu__item-with-badge" disabled={creating} onClick={() => onNewGroup(project.id)}><span>新建群聊…</span><span className="group-preview-badge" title="多 Agent 群聊为预览功能">预览</span></Menu.Item> : null}
               {project.directory.trim() ? <Menu.Item onClick={() => void run(() => window.api.revealWorkspaceProject(project.id))}>
                 在资源管理器中显示
               </Menu.Item> : null}

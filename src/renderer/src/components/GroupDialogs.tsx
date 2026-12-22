@@ -125,9 +125,13 @@ export function CreateGroupDialog({ projects, initialProjectId, onClose, onCreat
   return <AppPopover className="modal group-dialog" aria-label="新建群聊" onClose={onClose} busy={busy}>
     <form className="group-dialog__box" onSubmit={event => void submit(event)}>
       <div className="group-dialog__head">
-        <h2>新建群聊</h2>
+        <div className="group-dialog__title">
+          <h2>新建群聊</h2>
+          <span className="group-preview-badge">预览</span>
+        </div>
         <button type="button" className="group-dialog__close" aria-label="关闭" onClick={onClose}>×</button>
       </div>
+      <p className="group-dialog__preview-note" role="note">多 Agent 群聊目前为预览功能，部分调度与交互仍在完善中。</p>
       <label className="group-dialog__field">
         <span>群聊名称</span>
         <input autoFocus value={title} maxLength={80} placeholder="例如：项目重构协作群" onChange={event => setTitle(event.target.value)} />
@@ -238,7 +242,10 @@ export function GroupSettingsDialog({ group, agents, projects, onClose, onSaved,
   return <AppPopover className="modal group-dialog" aria-label="群聊设置" onClose={onClose} busy={busy}>
     <form className="group-dialog__box" onSubmit={event => void submit(event)}>
       <div className="group-dialog__head">
-        <h2>群聊设置</h2>
+        <div className="group-dialog__title">
+          <h2>群聊设置</h2>
+          <span className="group-preview-badge">预览</span>
+        </div>
         <button type="button" className="group-dialog__close" aria-label="关闭" onClick={onClose}>×</button>
       </div>
       <label className="group-dialog__field">
