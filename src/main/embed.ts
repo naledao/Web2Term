@@ -2079,6 +2079,10 @@ export class ChatGptEmbed {
     this.handlers.onGeminiComposerMode?.(mode, path)
   }
 
+  hasChosenGeminiFocusHome(): boolean {
+    return this.geminiFocusHome.chosen
+  }
+
   needsDefaultGeminiFocusMode(page: FocusPageSnapshot): boolean {
     if (this.geminiFocusHome.chosen) return false
     if (page.composerMode === 'task') {

@@ -372,6 +372,7 @@ test('Gemini runtime rejects mode changes with an active task, queued message or
 test('Gemini Focus defaults to Tasks once and preserves a manual Chat choice', async () => {
   const context = createContext({ URL, setTimeout, clearTimeout, validGeminiComposerMode: shared.validGeminiComposerMode })
   const path = '../src/main/embed.ts'
+  const hasChosen = actual(path, 'hasChosenGeminiFocusHome', context, true)
   const needsDefault = actual(path, 'needsDefaultGeminiFocusMode', context, true)
   const changeMode = actual(path, 'setFocusComposerMode', context, true)
   const scripts = []
@@ -384,8 +385,10 @@ test('Gemini Focus defaults to Tasks once and preserves a manual Chat choice', a
     composerModes: [{ id: 'chat', active: true, disabled: false }, { id: 'task', active: false, disabled: false }] }
   assert.equal(needsDefault.call(embed, { ...snapshot, nativeDraft: true }), false)
   assert.equal(needsDefault.call(embed, { ...snapshot, composerModes: [] }), false)
+  assert.equal(hasChosen.call(embed), false)
   assert.equal(needsDefault.call(embed, snapshot), true)
   assert.equal(await changeMode.call(embed, 'task', true, true), 'ok')
+  assert.equal(hasChosen.call(embed), true)
   assert.equal(needsDefault.call(embed, snapshot), false)
   assert.equal(await changeMode.call(embed, 'chat', true), 'ok')
   assert.equal(embed.geminiComposerMode.mode, 'chat')

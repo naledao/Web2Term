@@ -4363,6 +4363,62 @@ export class SessionRuntime {
     }
   }
 
+  private async ensureDefaultGeminiGroupTaskMode(
+    embed: ChatGptEmbed,
+    owner: FocusOwner,
+    signal: AbortSignal,
+    current: () => boolean,
+    getWaitDeadline: () => number | null,
+    setWaitDeadline: (deadline: number) => void,
+    onWaitingReason?: (reason: string) => void
+  ): Promise<{ ok: true } | { ok: false; outcome: FocusSendOutcome }> {
+    if (owner.platformId !== 'gemini' || owner.conversationId !== null) return { ok: true }
+    if (!current() || signal.aborted) return { ok: false, outcome: 'cancelled' }
+    if (this.focusSending || this.focusRevision || this.stoppingTask || this.runner.hasInFlightWork() ||
+      embed.getInterceptorStatus().pendingQuestion) {
+      return { ok: false, outcome: 'busy' }
+    }
+    const priorDeadline = getWaitDeadline()
+    const deadline = priorDeadline ?? Date.now() + 10_000
+    if (priorDeadline === null) setWaitDeadline(deadline)
+    const page = await embed.readFocusSnapshot()
+    if (!current() || signal.aborted) return { ok: false, outcome: 'cancelled' }
+    if (!page) {
+      if (Date.now() < deadline) {
+        onWaitingReason?.('等待 Gemini 任务模式控件就绪…')
+        return { ok: false, outcome: 'busy' }
+      }
+      if (priorDeadline !== null) onWaitingReason?.('')
+      return { ok: true }
+    }
+    if (embed.needsDefaultGeminiFocusMode(page)) {
+      if (this.focusSending || this.focusRevision || this.stoppingTask || this.runner.hasInFlightWork() ||
+        embed.getInterceptorStatus().pendingQuestion) {
+        return { ok: false, outcome: 'busy' }
+      }
+      writeFocusDiagnostic(owner, { event: 'composer-mode-request', composerMode: 'task', active: true })
+      const outcome = await this.withFocusSending(() => embed.setFocusComposerMode('task', true, true))
+      const resolved = current() && !signal.aborted ? outcome : 'cancelled'
+      writeFocusDiagnostic(owner, { event: 'composer-mode-outcome', composerMode: 'task', active: true, outcome: resolved })
+      if (resolved === 'cancelled') return { ok: false, outcome: 'cancelled' }
+      if (resolved === 'busy' || (resolved === 'unavailable' && Date.now() < deadline)) {
+        onWaitingReason?.('等待 Gemini 切换到任务模式…')
+        return { ok: false, outcome: 'busy' }
+      }
+      if (priorDeadline !== null) onWaitingReason?.('')
+      return { ok: true }
+    }
+    if (page.composerMode !== 'task' && !embed.hasChosenGeminiFocusHome() && !page.nativeDraft && !page.sendFailure &&
+      (!page.ready || page.waiting || page.generating !== 'idle' ||
+        !page.composerModes?.some(mode => mode.id === 'task' && !mode.disabled)) &&
+      Date.now() < deadline) {
+      onWaitingReason?.('等待 Gemini 任务模式控件就绪…')
+      return { ok: false, outcome: 'busy' }
+    }
+    if (priorDeadline !== null) onWaitingReason?.('')
+    return { ok: true }
+  }
+
   private async ensureGeminiPreferredModel(
     embed: ChatGptEmbed,
     owner: FocusOwner,
@@ -7027,6 +7083,7 @@ export class SessionRuntime {
       accountId: this.accountScope(request.platformId)
     }
     const queuedAt = Date.now()
+    let modeWaitDeadline: number | null = null
     const groupScopeCurrent = (): boolean => !this.disposed && !request.signal.aborted && this._groupId === request.groupId &&
       this.activeEmbed() === entry && this.accountScope(owner.platformId) === owner.accountId
     const sessionCurrent = (): boolean => groupScopeCurrent() && entry.conversationId === owner.conversationId
@@ -7048,6 +7105,10 @@ export class SessionRuntime {
         }
         if (!current()) return 'cancelled'
         if (this.conversationReview.protected(owner) || this.stoppingTask || this.runner.hasInFlightWork()) return 'busy'
+        const modeCheck = await this.ensureDefaultGeminiGroupTaskMode(
+          embed, owner, signal, current, () => modeWaitDeadline, next => { modeWaitDeadline = next }, request.onWaitingReason
+        )
+        if (!modeCheck.ok) return modeCheck.outcome
         const modelCheck = await this.ensureGeminiPreferredModel(embed, owner, signal, { fromGroup: true })
         if (!modelCheck.ok) return modelCheck.outcome
         if (!current() || signal.aborted) return 'cancelled'
