@@ -88,7 +88,7 @@ function fixture() {
       injectedCount: 0, taskPromptGeneration: 1, programmatic: false, awaitingReplySince: 0, pendingQuestion: null },
     USER_TEXT_SENTINEL, SEND_TIMEOUT_MS: 6000, SEND_BUTTON_GRACE_MS: 500,
     fileSend: null, computerResultToken: null, scopedUserSend: null, userTurns: () => [], focusEditing: null, focusModeChanging: null, focusReviewToken: null,
-    chatgptHomePromptStart: '',
+    chatgptHomePromptStart: '', homeDraftPath: '/a/chat/s/one', userEditedHomeComposer: false, groupDraft: null,
     nativeEditRetry: null, serverUnavailableTimer: null, serverUnavailableRetry: null, safetyLeak: { busy: false }, focusEditExcludedIds: new Set(), focusReplyBaseline: null, focusBaselinePosition: null, focusReplyPosition: null,
     onDotSurface: () => false, scheduleAutoExpandThinking() {}, getComposer: () => composer, collapse: text => String(text).replace(/\s+/g, ' ').trim(),
     readComposer: node => node.draft, findStopButton: () => null,
@@ -112,6 +112,7 @@ function fixture() {
   context.confirmedInjectionPlans = new Set()
   context.fileApprovalState = arrow('fileApprovalState', context)
   context.userTextOf = arrow('userTextOf', context)
+  context.resetHomeDraftState = arrow('resetHomeDraftState', context)
   context.restoreChatgptHomeDraft = arrow('restoreChatgptHomeDraft', context)
   for (const name of ['looksLikeReadFilesReply', 'looksLikeQuestionReply', 'looksLikeCommandReply', 'looksLikeReviewReply', 'looksLikeStandaloneProjectRulesReply', 'resetServerUnavailableRetry', 'messageIdAttrs', 'messageIdOf', 'focusRowPosition', 'focusReplyAnchor', 'replyIsGenerating', 'focusGenerationState', 'focusGeminiProgressOf', 'outermostElements', 'readVisibleReplyText', 'readDisclosureTitle', 'readThinkingPanelMarkdown', 'focusDisclosureProgressOf', 'buildReplyParts', 'conversationPromptInHistory', 'userPromptInjection', 'reportUserInjection', 'confirmPromptInjection']) context[name] = arrow(name, context)
   return { context, composer, calls, reports, send: method('sendUser', context), snapshot: method('focusSnapshot', context) }
@@ -637,7 +638,7 @@ test('a new ChatGPT composer can be ready before its model trigger without reque
   assert.equal(f.reports.length, 0)
 })
 
-test('ChatGPT home removes a restored terminal prompt from the native editor and preserves user drafts', () => {
+test('ChatGPT home clears untouched restored drafts on new chats while keeping active typing, attachments, and existing-chat drafts', () => {
   const f = fixture()
   f.context.PAGE = CHATGPT_PAGE
   f.context.location.origin = 'https://chatgpt.com'
@@ -652,19 +653,28 @@ test('ChatGPT home removes a restored terminal prompt from the native editor and
   assert.equal(f.snapshot().nativeDraft, false)
   assert.equal(f.composer.draft, '')
 
-  f.composer.draft = f.context.state.prefix
-  assert.equal(f.snapshot().nativeDraft, false, 'an exact current prefix does not need a boundary when there is no user text')
+  // Group dispatch leftovers and personal drafts are both cleared on an untouched home composer.
+  f.composer.draft = prefix + USER_TEXT_SENTINEL + '【群聊上下文】群名：测试\n【群聊消息】\n' + USER_TEXT_SENTINEL + '旧群消息'
+  assert.equal(f.snapshot().nativeDraft, false)
   assert.equal(f.composer.draft, '')
 
-  const personal = '  保留缩进\n和换行' + USER_TEXT_SENTINEL + '以及正文里的分隔符'
-  f.composer.draft = prefix + USER_TEXT_SENTINEL + personal
-  assert.equal(f.snapshot().nativeDraft, true)
-  assert.equal(f.composer.draft, personal)
+  f.composer.draft = '我自己的未发送私人草稿'
+  assert.equal(f.snapshot().nativeDraft, false)
+  assert.equal(f.composer.draft, '')
 
-  const unrelated = '【角色】\n我正在写自己的提示词' + USER_TEXT_SENTINEL + '草稿'
-  f.composer.draft = unrelated
+  // Once the user starts typing natively on '/', keep their live input intact until navigation.
+  f.context.userEditedHomeComposer = true
+  f.composer.draft = '正在输入的文字'
   assert.equal(f.snapshot().nativeDraft, true)
-  assert.equal(f.composer.draft, unrelated)
+  assert.equal(f.composer.draft, '正在输入的文字')
+
+  // Returning to '/' from an existing conversation resets the guard and clears stale drafts again.
+  f.context.location.pathname = '/c/existing'
+  assert.equal(f.snapshot().nativeDraft, true)
+  assert.equal(f.composer.draft, '正在输入的文字', 'retain drafts in existing chats')
+  f.context.location.pathname = '/'
+  assert.equal(f.snapshot().nativeDraft, false)
+  assert.equal(f.composer.draft, '')
 
   f.composer.draft = prefix + USER_TEXT_SENTINEL
   f.context.state.programmatic = true

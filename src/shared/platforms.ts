@@ -1329,6 +1329,10 @@ export const CLAUDE_PAGE: PageAdapter = {
   fileTurnPositionAttr: 'data-rs-index',
   fileAttachmentCardSelector: '[data-testid="file-thumbnail"]',
   fileImagesMayUseNames: true,
+  // 2026-12-22 live logs: Claude renamed repeated uploads of group-context-10-20.md
+  // to group-context-10-20_1.md (2nd) and group-context-10-20_71a8c6.md (3rd),
+  // stalling upload-wait on attachment-names-missing.
+  fileDuplicateNameSuffix: true,
   focus: {
     rowPositionAttr: 'data-rs-index',
     rowPositionSelector: '[data-testid="transcript-row"]',

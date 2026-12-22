@@ -1357,9 +1357,16 @@ export class ChatGptEmbed {
   }
 
   async startNewChat(): Promise<boolean> {
-    if (this.platform.id !== 'aistudio' || this.isDotPage()) return this.command('home')
     const contents = this.liveContents()
     if (!contents) return false
+    await this.clearGroupDraft()
+    if (this.liveContents() !== contents || contents.isDestroyed()) return false
+    if (this.platform.id !== 'aistudio' || this.isDotPage()) {
+      await contents.loadURL(this.platformHomeUrl(contents.getURL())).catch(() => {})
+      if (this.liveContents() !== contents || contents.isDestroyed()) return false
+      await this.clearGroupDraft()
+      return true
+    }
     const url = contents.getURL()
     let clicked = false
     let sameOrigin = false
@@ -1372,10 +1379,12 @@ export class ChatGptEmbed {
     }
     if (this.liveContents() !== contents || contents.isDestroyed()) return false
     if (clicked) {
-      setTimeout(() => { void this.sampleEphemeralChat?.() }, 150)
+      setTimeout(() => { void this.sampleEphemeralChat?.(); void this.clearGroupDraft() }, 150)
       return true
     }
-    void contents.loadURL(this.platformHomeUrl(url)).catch(() => {})
+    await contents.loadURL(this.platformHomeUrl(url)).catch(() => {})
+    if (this.liveContents() !== contents || contents.isDestroyed()) return false
+    await this.clearGroupDraft()
     return true
   }
 
@@ -1383,11 +1392,14 @@ export class ChatGptEmbed {
     const contents = this.liveContents()
     if (!contents) return false
     try {
+      await this.clearGroupDraft()
+      if (this.liveContents() !== contents || contents.isDestroyed()) return false
       const home = new URL(this.platformHomeUrl(contents.getURL()))
       await contents.loadURL(home.href)
-      if (this.liveContents() !== contents) return false
+      if (this.liveContents() !== contents || contents.isDestroyed()) return false
       const current = new URL(contents.getURL())
       if (current.origin !== home.origin || current.pathname.replace(/\/$/, '') !== home.pathname.replace(/\/$/, '')) return false
+      await this.clearGroupDraft()
       this.ephemeralConversationId = null
       this.publishState()
       return this.conversationIdAtUrl(current.href) === null

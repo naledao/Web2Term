@@ -4718,22 +4718,36 @@
   const USER_TEXT_SENTINEL = '\u2063\u2063'
 
   let chatgptHomePromptStart = ''
+  let homeDraftPath = location.pathname
+  let userEditedHomeComposer = false
+  const resetHomeDraftState = () => {
+    if (location.pathname !== homeDraftPath) {
+      homeDraftPath = location.pathname
+      userEditedHomeComposer = false
+    }
+  }
+  const NON_EDIT_HOME_KEYS = new Set(['Tab', 'Shift', 'Control', 'Alt', 'Meta', 'Escape', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown', 'CapsLock'])
+  const markUserEditedHomeComposer = (event) => {
+    if (!event?.isTrusted || state.programmatic || fileSend || focusEditing) return
+    if (location.origin !== 'https://chatgpt.com' || location.pathname !== '/') return
+    if (event.type === 'keydown' && (NON_EDIT_HOME_KEYS.has(event.key) || event.ctrlKey || event.metaKey || event.altKey)) return
+    const composer = getComposer()
+    if (!composer) return
+    const target = event.target
+    if (target === composer || composer.contains?.(target)) userEditedHomeComposer = true
+  }
+  for (const type of ['keydown', 'beforeinput', 'paste', 'compositionstart', 'drop']) {
+    document.addEventListener(type, markUserEditedHomeComposer, true)
+  }
   const restoreChatgptHomeDraft = () => {
+    resetHomeDraftState()
     if (!chatgptHomePromptStart || location.origin !== 'https://chatgpt.com' || location.pathname !== '/' ||
-        state.programmatic || fileSend || focusEditing) return
+        state.programmatic || fileSend || focusEditing || userEditedHomeComposer) return
     const composer = getComposer()
     const draft = readComposer(composer)
-    if (!draft) return
-    const boundary = draft.indexOf(USER_TEXT_SENTINEL)
-    const prefix = collapse(boundary < 0 ? draft : draft.slice(0, boundary))
-    const exact = !!state.prefix && prefix === collapse(state.prefix)
-    // The home draft can have been saved with another workspace's environment or tools.
-    // Require the app's role, its protocol sections and the recorded user-text boundary.
-    const marked = boundary >= 0 && prefix.startsWith(chatgptHomePromptStart + ' 【任务路由】 ') &&
-      prefix.includes(' 【需要执行时】 ') && prefix.includes(' 【执行环境】 ')
-    if ((!exact && !marked) || draftAttachmentEvidence() || hasDraftImageAttachment() || findStopButton()) return
-    const userDraft = boundary < 0 ? '' : draft.slice(boundary + USER_TEXT_SENTINEL.length)
-    insertText(composer, userDraft)
+    if (!draft || draftAttachmentEvidence() || hasDraftImageAttachment() || findStopButton()) return
+    insertText(composer, '')
+    groupDraft = null
   }
 
   /**
@@ -8878,12 +8892,13 @@
       const dot = name.lastIndexOf('.')
       return { stem: dot > 0 ? name.slice(0, dot) : name, extension: dot > 0 ? name.slice(dot) : '' }
     })
+    const DUPLICATE_SUFFIX_SOURCE = '(?: ?\\([1-9]\\d*\\)|_[1-9]\\d*|_[0-9a-f]{6})'
     const duplicatePatterns = PAGE.fileDuplicateNameSuffix ? nameParts.map(({ stem, extension }) =>
-      `${escapePattern(stem)} ?\\([1-9]\\d*\\)${escapePattern(extension)}`) : []
+      `${escapePattern(stem)}${DUPLICATE_SUFFIX_SOURCE}${escapePattern(extension)}`) : []
     const duplicateNames = duplicatePatterns.map((pattern) => new RegExp(`^${pattern}$`, 'u'))
-    // ChatGPT can replace the original upload label with name(1).ext after
-    // processing. Accept only a unique alias in THIS batch; report(1).md may
-    // itself be another requested file and must not also acknowledge report.md.
+    // ChatGPT appends name(1).ext; Claude appends name_1.ext and then name_<6-hex>.ext on repeated uploads.
+    // Accept only a unique alias in THIS batch; report(1).md or report_1.md may itself
+    // be another requested file and must not also acknowledge report.md.
     duplicatePatterns.forEach((pattern, index) => {
       if (evidence[index].method !== 'missing') return
       for (const source of normalized) {
@@ -8913,7 +8928,7 @@
           // Remove only the observed counter immediately before this extension.
           const extension = nameParts[index].extension
           const suffix = PAGE.fileDuplicateNameSuffix && extension
-            ? after.replace(new RegExp(` ?\\([1-9]\\d*\\)(?=${escapePattern(extension)}(?:$|[^\\p{L}\\p{N}_.-]))`, 'u'), '')
+            ? after.replace(new RegExp(`${DUPLICATE_SUFFIX_SOURCE}(?=${escapePattern(extension)}(?:$|[^\\p{L}\\p{N}_.-]))`, 'u'), '')
             : after
           let tail = Math.min(name.length - head - 1, suffix.length)
           while (tail > 0 && !suffix.startsWith(name.slice(-tail))) tail--
@@ -9207,6 +9222,24 @@
       const captionToMatch = fileSend.focus ? userTextOf(fileSend.focus.text) : dotResult?.text ?? fileSend.computer?.caption ?? fileSend.caption
       const expectedCaption = captionToMatch ? captionToMatch.replace(/\s+/g, '') : ''
       const computerReceipt = dotResult?.computer ? dotComputerResultReceipt(dotResult.text) : ''
+      // ChatGPT and Claude render Markdown inside submitted user bubbles (dropping inline backticks,
+      // bold/strike markers, and leading list/heading/quote markers) while keeping raw text in the
+      // composer before submit (2026-12-21 ChatGPT and 2026-12-22 Claude captionDiag logs).
+      const stripRenderedMarkup = (value) => value.replace(/~{3,}|`+/g, '').replace(/[\u200b-\u200d\u2060\u2063\ufeff]+/g, '')
+      const stripMarkdownLines = (value) => String(value || '')
+        .split(/\r?\n/)
+        .map((line) => line
+          .replace(/^\s{0,3}#{1,6}\s+/, '')
+          .replace(/^\s*>\s?/, '')
+          .replace(/^\s*(?:[-*+•◦▪‣]|\d+[.)])\s+/, '')
+          .replace(/^\s*[-*_]{3,}\s*$/, ''))
+        .join('')
+        .replace(/~{3,}|`+/g, '')
+        .replace(/\*\*|__|~~/g, '')
+        .replace(/[\u200b-\u200d\u2060\u2063\ufeff]+/g, '')
+        .replace(/\s+/g, '')
+      const allowMarkdownMatch = !dot && !fileSend.computer && !computerReceipt
+      const mdExpected = stripMarkdownLines(captionToMatch)
       // ChatGPT folds a long user message (… 显示更多) and keeps only its start in the DOM
       // (2026-10-27: an 11043-character result was sent but never confirmed). Its opening
       // characters, together with the new turn, its files and the cleared draft, still identify it.
@@ -9215,16 +9248,16 @@
         const text = (dot ? dotBody?.innerText ?? '' : turn ? fileTurnText(turn) : '').replace(/\s+/g, '')
         const exactSeen = text.includes(expectedCaption)
         const exactPrefix = expectedCaption.length > FILE_CAPTION_PREFIX && !exactSeen && text.includes(expectedCaption.slice(0, FILE_CAPTION_PREFIX))
-        // ChatGPT renders inline `code` spans inside a submitted user bubble without backticks
-        // while keeping raw text in the composer before submit (2026-12-21 group auto-relay log).
-        const stripRenderedMarkup = (value) => value.replace(/~{3,}|`+/g, '').replace(/[\u200b-\u200d\u2060\u2063\ufeff]+/g, '')
         const plainText = stripRenderedMarkup(text)
         const plainExpected = stripRenderedMarkup(expectedCaption)
         const plainExactSeen = plainExpected.length > 0 && plainText.includes(plainExpected)
         const plainPrefix = plainExpected.length > FILE_CAPTION_PREFIX && !plainExactSeen && plainText.includes(plainExpected.slice(0, FILE_CAPTION_PREFIX))
-        const prefix = exactPrefix || plainPrefix
+        const mdText = allowMarkdownMatch ? plainText.replace(/\*\*|__|~~/g, '') : ''
+        const mdExactSeen = allowMarkdownMatch && mdExpected.length > 0 && mdText.includes(mdExpected)
+        const mdPrefix = allowMarkdownMatch && mdExpected.length > FILE_CAPTION_PREFIX && !mdExactSeen && mdText.includes(mdExpected.slice(0, FILE_CAPTION_PREFIX))
+        const prefix = exactPrefix || plainPrefix || mdPrefix
         const receiptSeen = Boolean(computerReceipt && dotComputerResultVisible(computerReceipt, text, dotBody?.textContent))
-        return { text, prefix, seen: !captionToMatch || (!!turn && (exactSeen || exactPrefix || plainExactSeen || plainPrefix || receiptSeen)) }
+        return { text, prefix, seen: !captionToMatch || (!!turn && (exactSeen || exactPrefix || plainExactSeen || plainPrefix || mdExactSeen || mdPrefix || receiptSeen)) }
       }
       // Gemini can append a follow-up user query without assigning a row id. Correlate
       // the single new tail row against the previous tail, full caption and visible files.
@@ -9304,6 +9337,117 @@
         scheduleScrollToBottom()
         return filesPending ? { status: 'sent', filesPending: true } : { status: 'sent' }
       }
+      let captionDiag
+      if (!captionSeen && !dot && !grouped && newest && expectedCaption.length > 0) {
+        const longestPrefix = (haystack, needle) => {
+          let low = 0, high = needle.length
+          while (low < high) {
+            const mid = (low + high + 1) >> 1
+            if (haystack.includes(needle.slice(0, mid))) low = mid
+            else high = mid - 1
+          }
+          return low
+        }
+        const charKind = (character) => {
+          if (!character) return 'end'
+          if (character === '`') return 'backtick'
+          if (character === '~') return 'tilde'
+          if (character === '*') return 'asterisk'
+          if (character === '_') return 'underscore'
+          if (character === '-') return 'dash'
+          if (character === '+') return 'plus'
+          if (character === '#') return 'hash'
+          if (character === '>') return 'gt'
+          if (character === '<') return 'lt'
+          if (character === '&') return 'amp'
+          if (character === '[' || character === ']') return 'bracket'
+          if (character === '(' || character === ')') return 'paren'
+          if (character === '（' || character === '）') return 'cjk-paren'
+          if (character === ':' || character === '：') return 'colon'
+          if (character === '|') return 'pipe'
+          if (character === '•' || character === '·') return 'bullet'
+          if (character === '\\') return 'backslash'
+          if (/["'“”‘’]/.test(character)) return 'quote'
+          if (/[\u200b-\u200d\u2060\u2063\ufeff]/.test(character)) return 'invisible'
+          if (/[\p{Script=Han}]/u.test(character)) return 'han'
+          if (/[A-Za-z0-9]/.test(character)) return 'alnum'
+          return 'other'
+        }
+        const wordsOnly = (value) => String(value || '').replace(/[^\p{L}\p{N}]+/gu, '')
+        const rootText = String(newest.textContent || '').replace(/\s+/g, '')
+        const rootInnerText = String(newest.innerText || '').replace(/\s+/g, '')
+        const fallbackSelector = PAGE.fileUserTurnFallbackSelector
+        const fallbackNode = fallbackSelector
+          ? (newest.matches?.(fallbackSelector) ? newest : newest.querySelector?.(fallbackSelector) || null)
+          : null
+        const userMessageText = fallbackNode ? String(fallbackNode.textContent || '').replace(/\s+/g, '') : ''
+        const plainTurn = stripRenderedMarkup(turnText)
+        const plainRoot = stripRenderedMarkup(rootText)
+        const plainExpected = stripRenderedMarkup(expectedCaption)
+        const rawMatchedPrefixLength = longestPrefix(turnText, expectedCaption)
+        const plainMatchedPrefixLength = longestPrefix(plainTurn, plainExpected)
+        const rootPlainMatchedPrefixLength = longestPrefix(plainRoot, plainExpected)
+        const compareHaystack = rootPlainMatchedPrefixLength === plainMatchedPrefixLength ? plainRoot : plainTurn
+        const matchAt = plainMatchedPrefixLength > 0
+          ? compareHaystack.indexOf(plainExpected.slice(0, plainMatchedPrefixLength))
+          : -1
+        const mdRoot = plainRoot.replace(/\*\*|__|~~/g, '')
+        const mdFullSeen = mdExpected.length > 0 && mdRoot.includes(mdExpected)
+        const mdPrefixSeen = mdExpected.length > FILE_CAPTION_PREFIX && !mdFullSeen && mdRoot.includes(mdExpected.slice(0, FILE_CAPTION_PREFIX))
+        const mdMatchedPrefixLength = longestPrefix(mdRoot, mdExpected)
+        const wordExpected = wordsOnly(captionToMatch)
+        const wordRoot = wordsOnly(rootText)
+        const wordFullSeen = wordExpected.length > 0 && wordRoot.includes(wordExpected)
+        const wordPrefixSeen = wordExpected.length > FILE_CAPTION_PREFIX && !wordFullSeen && wordRoot.includes(wordExpected.slice(0, FILE_CAPTION_PREFIX))
+        const wordMatchedPrefixLength = longestPrefix(wordRoot, wordExpected)
+        const scope = fallbackNode || newest
+        const countTag = (selector) => scope.querySelectorAll?.(selector)?.length || 0
+        const midStart = Math.floor(plainExpected.length / 2) - 12
+        captionDiag = {
+          rootTextLength: rootText.length,
+          rootInnerTextLength: rootInnerText.length,
+          userMessageFound: !!fallbackNode,
+          userMessageTextLength: userMessageText.length,
+          plainExpectedLength: plainExpected.length,
+          plainTurnLength: plainTurn.length,
+          plainRootLength: plainRoot.length,
+          mdExpectedLength: mdExpected.length,
+          wordExpectedLength: wordExpected.length,
+          rawMatchedPrefixLength,
+          plainMatchedPrefixLength,
+          rootPlainMatchedPrefixLength,
+          mdMatchedPrefixLength,
+          wordMatchedPrefixLength,
+          mdFullSeen,
+          mdPrefixSeen,
+          wordFullSeen,
+          wordPrefixSeen,
+          rootHead24Seen: plainExpected.length >= 24 && plainRoot.includes(plainExpected.slice(0, 24)),
+          rootMid24Seen: plainExpected.length >= 60 && plainRoot.includes(plainExpected.slice(midStart, midStart + 24)),
+          rootTail24Seen: plainExpected.length >= 24 && plainRoot.includes(plainExpected.slice(-24)),
+          expectedCharKind: charKind(plainExpected[plainMatchedPrefixLength]),
+          actualCharKind: matchAt >= 0 ? charKind(compareHaystack[matchAt + plainMatchedPrefixLength]) : 'none',
+          expectedNextKind: charKind(plainExpected[plainMatchedPrefixLength + 1]),
+          actualNextKind: matchAt >= 0 ? charKind(compareHaystack[matchAt + plainMatchedPrefixLength + 1]) : 'none',
+          pCount: countTag('p'),
+          ulCount: countTag('ul'),
+          olCount: countTag('ol'),
+          liCount: countTag('li'),
+          codeCount: countTag('code'),
+          preCount: countTag('pre'),
+          strongCount: countTag('strong'),
+          emCount: countTag('em'),
+          blockquoteCount: countTag('blockquote'),
+          buttonCount: newest.querySelectorAll?.('button')?.length || 0,
+          collapseToggleSeen: [...(newest.querySelectorAll?.('button') || [])].some((button) => /show more|expand|展开|显示更多/i.test(button.textContent || '')),
+          expectedHasBacktick: /`/.test(captionToMatch),
+          expectedHasAsterisk: /\*/.test(captionToMatch),
+          expectedHasListMarker: /(?:^|\n)\s*[-*+]\s+/.test(captionToMatch),
+          expectedHasNewline: /\r?\n/.test(captionToMatch),
+          expectedHasSentinel: String(captionToMatch || '').includes('\u2063'),
+          turnHasSentinel: rootText.includes('\u2063')
+        }
+      }
       return {
         status: 'confirming', draftCleared, newTurnSeen, turnFilesSeen, captionSeen, captionPrefixSeen,
         turnTextLength: turnText.length, captionLength: expectedCaption.length, edited: fileSend.edited,
@@ -9315,7 +9459,8 @@
         turnPosition: fileUserTurnPosition(newest), baselinePosition: fileSend.baselineUser.maxPosition,
         turnKeyPresent: !!fileUserTurnKey(newest), turnKeyKnown: fileSend.baselineUser.keys.has(fileUserTurnKey(newest)),
         baselineKeyCount: fileSend.baselineUser.keys.size, userTurnCount: turns.length,
-        baselinePositionAvailable: fileSend.baselineUser.maxPosition !== null
+        baselinePositionAvailable: fileSend.baselineUser.maxPosition !== null,
+        ...(captionDiag ? { captionDiag } : {})
       }
     }
     // Whitespace-blind, like the confirmation's captionSeen: ChatGPT's composer adds a space before a URL it
@@ -9449,7 +9594,14 @@
       if (focus.promptInjected && !state.prefix) return false
       if (focus.injection.prefix) fileSend.caption = focus.injection.prefix + USER_TEXT_SENTINEL + focus.text
       fileSend.captionComposer = composer
-      if (fileSend.caption && !insertText(composer, fileSend.caption)) { fileSend.edited = true; return false }
+      if (fileSend.caption && !insertText(composer, fileSend.caption)) {
+        if (focus.group) {
+          insertText(composer, '')
+          groupDraft = null
+        }
+        fileSend.edited = true
+        return false
+      }
       if (focus.group) groupDraft = { path: location.pathname, text: readComposer(composer) }
       focus.prepared = true
       if (focus.dot) reportDotInjection(focus.dot, focus.injection)
@@ -9901,6 +10053,11 @@
       if (fileSend?.token === token) {
         state.programmatic = false
         if ((fileSend.focus || fileSend.dotResult || fileSend.projectNotes) && !fileSend.submitted) {
+          if (fileSend.focus?.group && !fileSend.edited) {
+            const composer = getComposer()
+            if (composer && !findStopButton()) insertText(composer, '')
+            groupDraft = null
+          }
           discardUserImageCapture(fileSend.focus?.attachmentToken)
           fileSend = null
           return true
@@ -10302,6 +10459,10 @@
         ...(options?.scheduledRunId ? { scheduledRunId: options.scheduledRunId, computerResultToken: options.computerResultToken, path: expectedPath } : {}) }
       state.programmatic = true
       if (!insertText(element, payload) || !composerMatches(element, payload)) {
+        if (options?.scope?.group) {
+          insertText(element, '')
+          groupDraft = null
+        }
         state.programmatic = false
         return Promise.resolve('insert-failed')
       }
@@ -12270,8 +12431,11 @@
     userSendBlock: () => lastUserSendBlock,
     clearGroupDraft() {
       const element = getComposer()
-      if (!element || findStopButton() || state.programmatic || !groupDraft?.text ||
-        location.pathname !== groupDraft.path || readComposer(element) !== groupDraft.text) return false
+      if (!element || findStopButton() || state.programmatic) return false
+      if (collapse(readComposer(element)) === '') {
+        groupDraft = null
+        return true
+      }
       if (!insertText(element, '')) return false
       groupDraft = null
       return true

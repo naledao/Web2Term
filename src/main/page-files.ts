@@ -256,6 +256,25 @@ function diagnosticSnapshot(value: unknown): Record<string, unknown> {
     }
     return safe
   })
+  if (snapshot.captionDiag && typeof snapshot.captionDiag === 'object') {
+    const raw = snapshot.captionDiag as Record<string, unknown>
+    const safe: Record<string, boolean | number | string> = {
+      ...pick(raw, [
+        'rootTextLength', 'rootInnerTextLength', 'userMessageTextLength', 'plainExpectedLength', 'plainTurnLength', 'plainRootLength',
+        'mdExpectedLength', 'wordExpectedLength', 'rawMatchedPrefixLength', 'plainMatchedPrefixLength', 'rootPlainMatchedPrefixLength',
+        'mdMatchedPrefixLength', 'wordMatchedPrefixLength', 'pCount', 'ulCount', 'olCount', 'liCount', 'codeCount', 'preCount',
+        'strongCount', 'emCount', 'blockquoteCount', 'buttonCount', 'userMessageFound', 'mdFullSeen', 'mdPrefixSeen', 'wordFullSeen',
+        'wordPrefixSeen', 'rootHead24Seen', 'rootMid24Seen', 'rootTail24Seen', 'collapseToggleSeen', 'expectedHasBacktick',
+        'expectedHasAsterisk', 'expectedHasListMarker', 'expectedHasNewline', 'expectedHasSentinel', 'turnHasSentinel'
+      ])
+    }
+    const charKinds = ['end', 'none', 'backtick', 'tilde', 'asterisk', 'underscore', 'dash', 'plus', 'hash', 'gt', 'lt', 'amp',
+      'bracket', 'paren', 'cjk-paren', 'colon', 'pipe', 'bullet', 'backslash', 'quote', 'invisible', 'han', 'alnum', 'other']
+    for (const key of ['expectedCharKind', 'actualCharKind', 'expectedNextKind', 'actualNextKind']) {
+      if (charKinds.includes(String(raw[key]))) safe[key] = String(raw[key])
+    }
+    if (Object.keys(safe).length) result.captionDiag = safe
+  }
   return result
 }
 

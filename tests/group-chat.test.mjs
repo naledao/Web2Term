@@ -61,6 +61,7 @@ const groupManagerMod = loadTs('../src/main/group-manager.ts', {
 })
 
 const {
+  GROUP_DEFAULT_AGENT_FIRST,
   GROUP_DISPATCH_BOUNDARY,
   GROUP_MAX_RELAY_DISPATCHES_PER_TURN,
   GROUP_USER_TEXT_MAX,
@@ -684,12 +685,13 @@ test('unread group history is uploaded as a temporary markdown attachment, clean
   db.close()
 })
 
-test('unmentioned message defaults to the last unmuted speaking agent and skips muted or removed speakers', async () => {
+test('unmentioned message respects defaultAgentId modes: latest speaker (default), pinned agent, and first unmuted', async () => {
   const { db, manager, sentPrompts, runtimes } = createGroupFixture()
   const group = manager.createGroup({ title: '默认续聊群', dispatchMode: 'mention' })
+  assert.equal(group.defaultAgentId, null)
   const { a, b } = addTestMembers(manager, group.id)
 
-  // No speaker yet -> falls back to the first unmuted member (a).
+  // No speaker yet in default (latest speaker) mode -> falls back to first unmuted member (a).
   manager.sendUserMessage(group.id, { text: '第一句' })
   await tick()
   assert.equal(sentPrompts[0].id, a.sessionId)
@@ -697,7 +699,7 @@ test('unmentioned message defaults to the last unmuted speaking agent and skips 
   manager.onAgentReplySettled(a.sessionId, 'A 回复。', sentPrompts[0].turnId)
   await tick()
 
-  // Explicitly mention b and let b reply -> b becomes the last speaking agent.
+  // Explicitly mention b and let b reply -> b becomes the latest speaking agent.
   manager.sendUserMessage(group.id, { text: '@开发者 请补充' })
   await tick()
   assert.equal(sentPrompts[1].id, b.sessionId)
@@ -705,8 +707,7 @@ test('unmentioned message defaults to the last unmuted speaking agent and skips 
   manager.onAgentReplySettled(b.sessionId, 'B 回复。', sentPrompts[1].turnId)
   await tick()
 
-  // Even if defaultAgentId is pinned to a, an unmentioned follow-up targets b (last speaker).
-  manager.updateGroup(group.id, { defaultAgentId: a.id })
+  // Default mode (null) follows the latest unmuted speaker (b).
   manager.sendUserMessage(group.id, { text: '继续说说' })
   await tick()
   assert.equal(sentPrompts[2].id, b.sessionId)
@@ -714,20 +715,68 @@ test('unmentioned message defaults to the last unmuted speaking agent and skips 
   manager.onAgentReplySettled(b.sessionId, 'B 继续。', sentPrompts[2].turnId)
   await tick()
 
-  // If b is muted, fall back to the next most recent unmuted speaker (a).
+  // Pinning defaultAgentId to a sends unmentioned messages to a even though b spoke last.
+  manager.updateGroup(group.id, { defaultAgentId: a.id })
+  manager.sendUserMessage(group.id, { text: '按固定默认发言' })
+  await tick()
+  assert.equal(sentPrompts[3].id, a.sessionId)
+  runtimes.get(a.sessionId).__markIdle()
+  manager.onAgentReplySettled(a.sessionId, 'A 回复。', sentPrompts[3].turnId)
+  await tick()
+
+  // Selecting GROUP_DEFAULT_AGENT_FIRST always picks the first unmuted member even if b spoke last.
+  manager.sendUserMessage(group.id, { text: '@开发者 再补充' })
+  await tick()
+  runtimes.get(b.sessionId).__markIdle()
+  manager.onAgentReplySettled(b.sessionId, 'B 最新。', sentPrompts[4].turnId)
+  await tick()
+  manager.updateGroup(group.id, { defaultAgentId: GROUP_DEFAULT_AGENT_FIRST })
+  manager.sendUserMessage(group.id, { text: '选首个未静音' })
+  await tick()
+  assert.equal(sentPrompts[5].id, a.sessionId)
+  runtimes.get(a.sessionId).__markIdle()
+  manager.onAgentReplySettled(a.sessionId, 'A 首个。', sentPrompts[5].turnId)
+  await tick()
+
+  // Switching back to null (latest speaker) follows a (who just spoke at step 5), then b after b replies; muting b falls back to a.
+  manager.updateGroup(group.id, { defaultAgentId: null })
+  manager.sendUserMessage(group.id, { text: '切回最新发言' })
+  await tick()
+  assert.equal(sentPrompts[6].id, a.sessionId)
+  runtimes.get(a.sessionId).__markIdle()
+  manager.onAgentReplySettled(a.sessionId, 'A 收到。', sentPrompts[6].turnId)
+  await tick()
+  manager.sendUserMessage(group.id, { text: '@开发者 再次发言' })
+  await tick()
+  runtimes.get(b.sessionId).__markIdle()
+  manager.onAgentReplySettled(b.sessionId, 'B 收到。', sentPrompts[7].turnId)
+  await tick()
+  manager.sendUserMessage(group.id, { text: '应跟随 B' })
+  await tick()
+  assert.equal(sentPrompts[8].id, b.sessionId)
+  runtimes.get(b.sessionId).__markIdle()
+  manager.onAgentReplySettled(b.sessionId, 'B 确认。', sentPrompts[8].turnId)
+  await tick()
   manager.updateAgent(b.id, { muted: true })
   manager.sendUserMessage(group.id, { text: '换你来' })
   await tick()
-  assert.equal(sentPrompts[3].id, a.sessionId)
+  assert.equal(sentPrompts[9].id, a.sessionId)
+  runtimes.get(a.sessionId).__markIdle()
+  manager.onAgentReplySettled(a.sessionId, 'A 接手。', sentPrompts[9].turnId)
+  await tick()
+
+  // Removing a pinned default agent resets defaultAgentId back to null (latest speaker mode).
+  manager.updateGroup(group.id, { defaultAgentId: a.id })
+  await manager.removeAgent(a.id)
+  assert.equal(manager.getSnapshot(group.id).group.defaultAgentId, null)
   db.close()
 })
 
 test('newer replies from muted members cannot hide the latest eligible speaker', async () => {
   const { db, manager, store, sentPrompts } = createGroupFixture()
   const group = manager.createGroup({ title: '默认续聊群' })
-  const { a, b } = addTestMembers(manager, group.id)
+  const { b } = addTestMembers(manager, group.id)
   const muted = manager.addAgent(group.id, { name: '审查员', platformId: 'gemini' })
-  manager.updateGroup(group.id, { defaultAgentId: a.id })
   store.appendMessage({ groupId: group.id, senderKind: 'agent', senderAgentId: b.id, senderName: b.name, text: '早先回复' })
   for (let index = 0; index < 50; index++) {
     store.appendMessage({ groupId: group.id, senderKind: 'agent', senderAgentId: muted.id, senderName: muted.name, text: '较新回复' })

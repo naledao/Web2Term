@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, posix, win32 } from 'node:path'
 import type { PreparedAttachment } from './file-access'
 import {
+  GROUP_DEFAULT_AGENT_FIRST,
   GROUP_HANDOFF_MARKER,
   GROUP_JOIN_MARKER,
   GROUP_MAX_RELAY_DISPATCHES_PER_TURN,
@@ -319,7 +320,7 @@ export class GroupManager {
   updateGroup(groupId: string, patch: UpdateGroupDraft): AgentGroup {
     const existing = this.deps.store.getGroup(groupId)
     if (!existing || existing.archivedAt !== null || this.archiving.has(groupId) || this.resetting.has(groupId)) throw new Error('群聊不可用。')
-    if (patch.defaultAgentId !== undefined && patch.defaultAgentId !== null) {
+    if (patch.defaultAgentId !== undefined && patch.defaultAgentId !== null && patch.defaultAgentId !== GROUP_DEFAULT_AGENT_FIRST) {
       const member = this.deps.store.getAgent(patch.defaultAgentId)
       if (!member || member.groupId !== groupId) throw new Error('默认发言 Agent 不属于本群。')
     }
@@ -880,10 +881,17 @@ export class GroupManager {
       if (next) targets = [next]
       kind = 'round_robin'
     } else {
-      const lastSpeakerId = this.deps.store.latestUnmutedAgentSpeakerId(groupId)
-      const fallback = agents.find(agent => agent.id === lastSpeakerId)
-        ?? agents.find(agent => agent.id === group.defaultAgentId && !agent.muted)
-        ?? agents.find(agent => !agent.muted)
+      let fallback: GroupAgent | undefined
+      if (group.defaultAgentId === GROUP_DEFAULT_AGENT_FIRST) {
+        fallback = agents.find(agent => !agent.muted)
+      } else if (group.defaultAgentId) {
+        fallback = agents.find(agent => agent.id === group.defaultAgentId && !agent.muted)
+          ?? agents.find(agent => !agent.muted)
+      } else {
+        const lastSpeakerId = this.deps.store.latestUnmutedAgentSpeakerId(groupId)
+        fallback = agents.find(agent => agent.id === lastSpeakerId)
+          ?? agents.find(agent => !agent.muted)
+      }
       if (fallback) targets = [fallback]
       kind = 'user'
     }

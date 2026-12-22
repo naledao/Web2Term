@@ -6,6 +6,7 @@ import { DEFAULT_PLATFORM_ACCOUNT_ID, supportsPlatformAccounts } from '@shared/p
 import type { AccountPlatformId, PlatformAccount } from '@shared/platform-accounts'
 import {
   GROUP_AGENT_COLORS,
+  GROUP_DEFAULT_AGENT_FIRST,
   GROUP_MAX_RELAY_TURNS_DEFAULT,
   GROUP_MAX_RELAY_TURNS_MAX,
   GROUP_MAX_RELAY_TURNS_MIN,
@@ -252,9 +253,10 @@ export function GroupSettingsDialog({ group, agents, projects, onClose, onSaved,
           </select>
         </label>
         <label className="group-dialog__field">
-          <span>默认发言 Agent（未 @ 且无人发言时）</span>
+          <span>默认发言 Agent（未 @ 时）</span>
           <select value={defaultAgentId} onChange={event => setDefaultAgentId(event.target.value)}>
-            <option value="">自动选择首个未静音成员</option>
+            <option value="">最新发言的 Agent（默认）</option>
+            <option value={GROUP_DEFAULT_AGENT_FIRST}>自动选择首个未静音成员</option>
             {agents.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
           </select>
         </label>

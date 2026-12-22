@@ -716,8 +716,7 @@ export class GroupStore {
       this.db.prepare('UPDATE managed_sessions SET group_id = NULL, updated_at = ? WHERE id = ?').run(now, current.sessionId)
       const group = this.getGroup(current.groupId)
       if (group && group.defaultAgentId === agentId) {
-        const next = this.listAgents(current.groupId).find(agent => !agent.muted) ?? this.listAgents(current.groupId)[0] ?? null
-        this.db.prepare('UPDATE agent_groups SET default_agent_id = ?, updated_at = ? WHERE id = ?').run(next?.id ?? null, now, current.groupId)
+        this.db.prepare('UPDATE agent_groups SET default_agent_id = NULL, updated_at = ? WHERE id = ?').run(now, current.groupId)
       }
       this.db.exec('COMMIT')
       return { groupId: current.groupId, sessionId: current.sessionId }
