@@ -3678,7 +3678,9 @@
       const exact = data.models.filter(option => option.label.toLowerCase() === label.toLowerCase())
       const matching = exact.length ? exact : data.models.filter(option => focusGeminiModelName(option.label) === focusGeminiModelName(label))
       data.model = checked.length === 1 ? checked[0].value : matching.length === 1 ? matching[0].value : null
-      if (data.effortSupported === false) return { ...data, models: data.models.slice(), efforts: [] }
+      // The closed picker may show the active label before the options have been read.
+      const visibleLabel = data.model === null && label && label.length <= 100 && !/[\u0000-\u001f]/.test(label) ? { modelLabel: label } : {}
+      if (data.effortSupported === false) return { ...data, ...visibleLabel, models: data.models.slice(), efforts: [] }
       if (focusModelCache.effortModel !== data.model) {
         data.efforts = []
         focusModelCache.effortModel = data.model
@@ -3694,7 +3696,7 @@
         if (checkedEfforts.length === 1) selected = checkedEfforts[0].value
       }
       data.effort = data.efforts.some(option => option.value === selected) ? selected : null
-      return { ...data, models: data.models.slice(), efforts: data.efforts.slice() }
+      return { ...data, ...visibleLabel, models: data.models.slice(), efforts: data.efforts.slice() }
     }
     if (menu) {
       // Both tracks stay mounted, and a legacy submenu can mount additional radios.

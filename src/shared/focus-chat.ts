@@ -264,6 +264,21 @@ export function validFocusModelValue(value: unknown): value is string {
 export function validFocusModelLabel(label: unknown): label is string {
   return typeof label === 'string' && label.trim().length > 0 && label.length <= 100 && !/[\u0000-\u001f]/.test(label)
 }
+export function geminiModelLabelsDiffer(current: string, preferred: string): boolean {
+  const splitLabel = (label: string) => {
+    const trimmed = label.trim()
+    const prefix = /^(?:Gemini\s+)?(\d+(?:\.\d+)*)\s+/i.exec(trimmed)
+    return {
+      version: prefix?.[1],
+      name: trimmed.slice(prefix?.[0].length ?? 0).replace(/[\s-]+/g, '').toLowerCase()
+    }
+  }
+  const currentModel = splitLabel(current)
+  const preferredModel = splitLabel(preferred)
+  // A closed picker can omit the version shown in the menu.
+  return currentModel.name !== preferredModel.name ||
+    (currentModel.version !== undefined && preferredModel.version !== undefined && currentModel.version !== preferredModel.version)
+}
 export interface GeminiPreferredModel {
   value: string
   label: string
@@ -296,6 +311,8 @@ export function validFocusComposerModes(value: unknown): value is FocusComposerM
 export interface FocusModelOption { value: string; label: string }
 export interface FocusModelSettings {
   model: string | null
+  /** Visible Gemini picker label when the current model ID cannot be resolved. */
+  modelLabel?: string
   effort: string | null
   models: FocusModelOption[]
   efforts: FocusModelOption[]
@@ -430,6 +447,7 @@ export function validFocusModelSettings(value: unknown): value is FocusModelSett
     (settings.effortSupported === undefined || typeof settings.effortSupported === 'boolean') &&
     (settings.effortSupported !== false || (settings.effort === null && settings.efforts.length === 0)) &&
     (settings.model === null || settings.models.some(item => item.value === settings.model)) &&
+    (settings.modelLabel === undefined || (settings.model === null && validFocusModelLabel(settings.modelLabel))) &&
     (settings.effort === null || settings.efforts.some(item => item.value === settings.effort))
 }
 export function validFocusModelSettingsRequest(request: FocusModelSettingsRequest): boolean {
@@ -569,7 +587,7 @@ export function focusDelivery(record: ExecutionRecord, delivery?: FocusDelivery)
     record.deliveryStatus === 'failed' || record.deliveryStatus === 'unknown' ? 'failed' :
       record.deliveryStatus === 'pending' || record.deliveryStatus === 'uploading' ? 'pending' : undefined
 }
-export type FocusSendOutcome = 'ok' | 'queued' | 'busy' | 'stuck' | 'no-composer' | 'insert-failed' | 'unavailable' | 'invalid' | 'upload-failed' | 'attachment-approval-required' | 'unsupported-file-type' | 'unknown' | 'cancelled' | 'helper-not-ready' | 'model-switch-failed'
+export type FocusSendOutcome = 'ok' | 'queued' | 'busy' | 'stuck' | 'no-composer' | 'insert-failed' | 'unavailable' | 'invalid' | 'upload-failed' | 'attachment-approval-required' | 'unsupported-file-type' | 'unknown' | 'cancelled' | 'helper-not-ready' | 'model-switch-failed' | 'model-switch-requires-focus'
 export type FocusStopOutcome = FocusSendOutcome | 'confirm-required'
 export interface FocusOutboundQueueItem {
   id: string

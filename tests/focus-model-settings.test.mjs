@@ -1135,17 +1135,25 @@ test('new documents and client-side navigation keep the hidden view painting wit
     ts.forEachChild(node, visit)
   }
   visit(file)
-  const settings = [], context = createContext({ URL })
+  const settings = []
+  const conversationId = '0123456789abcdef'
+  const conversationUrl = 'https://gemini.google.com/app/' + conversationId
+  const contents = {
+    getURL: () => conversationUrl,
+    isLoading: () => false,
+    setBackgroundThrottling: value => settings.push(value)
+  }
+  const context = createContext({ URL, contents, conversationUrl, describeNavUrl: url => url })
   const keepRendering = actual('keepRenderingWhileHidden', context, true, path)
   const embed = { platform: { id: 'gemini', page: GEMINI_PAGE }, geminiFocusHome: { chosen: true },
-    liveContents: () => ({ setBackgroundThrottling: value => settings.push(value) }),
+    liveContents: () => contents, conversationIdAtUrl: () => conversationId, recordNavDiag() {},
     installInterceptor() {}, installTheme() {}, installSelectionQuestion() {}, publishState() {}, captureCurrentConversation() {},
     dismissSelectionQuestion() {}, flushPendingConversationReports() {}, stopThrottleProbe() {} }
   embed.keepRenderingWhileHidden = () => keepRendering.call(embed)
   context.embed = embed
   for (const event of ['dom-ready', 'did-finish-load', 'did-navigate-in-page']) {
     assert.ok(handlers.has(event), event)
-    new Script('(function () { (' + handlers.get(event).getText(file) + ')(null, "https://gemini.google.com/app/0123456789abcdef", true) }).call(embed)').runInContext(context)
+    new Script('(function () { (' + handlers.get(event).getText(file) + ')(null, conversationUrl, true) }).call(embed)').runInContext(context)
     if (event === 'dom-ready' || event === 'did-navigate-in-page') assert.equal(embed.geminiFocusHome.chosen, false)
     embed.geminiFocusHome.chosen = true
   }

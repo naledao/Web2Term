@@ -16,6 +16,8 @@ function loadTs(path, dependencies = {}) {
 
 const plain = value => JSON.parse(JSON.stringify(value))
 const shared = loadTs('../src/shared/focus-chat.ts')
+const { accountSlotKey } = loadTs('../src/shared/group-chat.ts')
+const { DEFAULT_PLATFORM_ACCOUNT_ID } = loadTs('../src/shared/platform-accounts.ts')
 const { GEMINI_PAGE } = loadTs('../src/shared/platforms.ts')
 const interceptorPath = '../src/main/injected/send-interceptor.js'
 const runtimePath = '../src/main/session-runtime.ts'
@@ -306,7 +308,10 @@ function makeRuntime(initialSettings = {}) {
     }
   }
   const context = createContext({
+    accountSlotKey,
+    DEFAULT_PLATFORM_ACCOUNT_ID,
     geminiComposerModeKey: shared.geminiComposerModeKey,
+    geminiModelLabelsDiffer: shared.geminiModelLabelsDiffer,
     geminiPreferredModelKey: shared.geminiPreferredModelKey,
     parseGeminiPreferredModel: shared.parseGeminiPreferredModel,
     validGeminiComposerMode: shared.validGeminiComposerMode,
@@ -365,7 +370,8 @@ function makeRuntime(initialSettings = {}) {
     'runFocusModelSettings',
     'updateFocusModelSettings',
     'enqueueFileResult',
-    'queueSend'
+    'queueSend',
+    'sendGroupTurn'
   ]) {
     runtime[name] = extract(name, context, true, runtimePath).bind(runtime)
   }
@@ -667,7 +673,7 @@ test('group sends handle inactive or unfocused Gemini views without falsely retu
   assert.deepEqual(plain(await h.runtime.ensureGeminiPreferredModel(h.embed, owner, new AbortController().signal, { fromGroup: true })), { ok: true })
   assert.equal(h.modelCalls.length, 0)
 
-  // Inactive group member view with a known drifted model fails clearly with model-switch-failed (not cancelled).
+  // A known mismatch in an inactive view asks the user to open the view.
   h.setActive(false)
   h.setFocused(true)
   h.setSnapshot({
@@ -676,7 +682,7 @@ test('group sends handle inactive or unfocused Gemini views without falsely retu
   })
   assert.deepEqual(
     plain(await h.runtime.ensureGeminiPreferredModel(h.embed, owner, new AbortController().signal, { fromGroup: true })),
-    { ok: false, outcome: 'model-switch-failed' }
+    { ok: false, outcome: 'model-switch-requires-focus' }
   )
   assert.equal(h.modelCalls.length, 0)
   assert.equal(h.diagnostics.at(-1).payload.outcome, 'unavailable')
@@ -689,4 +695,60 @@ test('group sends handle inactive or unfocused Gemini views without falsely retu
   assert.deepEqual(plain(await h.runtime.ensureGeminiPreferredModel(h.embed, owner, new AbortController().signal, { fromGroup: true })), { ok: true })
   assert.equal(h.modelCalls.length, 1)
   assert.equal(h.modelCalls[0].value, 'hydrogen')
+
+  // A missing option in the focused picker reports a switch failure.
+  h.setSnapshot({ composerMode: 'task', modelSettings: { model: 'flash', effort: null, models, efforts: [] } })
+  h.setUpdateResult(() => ({ outcome: 'invalid', reason: 'option-unavailable', settings: null }))
+  assert.deepEqual(
+    plain(await h.runtime.ensureGeminiPreferredModel(h.embed, owner, new AbortController().signal, { fromGroup: true })),
+    { ok: false, outcome: 'model-switch-failed' }
+  )
+})
+
+test('a cold Gemini cache still checks the closed picker label before a background group send', async () => {
+  const preferenceKey = shared.geminiPreferredModelKey(undefined, 'task')
+  const h = makeRuntime({ [preferenceKey]: JSON.stringify({ value: 'hydrogen', label: '4 Hydrogen', updatedAt: 100 }) })
+  const conversationId = h.embed.getState().conversationId
+  const path = '/app/' + conversationId
+  const rules = GEMINI_PAGE.focus.modelSettings
+  let label = '3 Flash'
+  const trigger = { querySelector: selector => selector === rules.triggerLabelSelector ? { textContent: label } : null }
+  const page = createContext({
+    PAGE: GEMINI_PAGE, location: { pathname: path }, focusModelCache: null, fileSend: null,
+    state: { programmatic: false, awaitingReplySince: 0 },
+    collapse: text => String(text ?? '').trim(),
+    focusModelPickerParts: () => ({ trigger, menu: null })
+  })
+  page.focusGeminiModelLabel = extract('focusGeminiModelLabel', page)
+  const readModelSettings = extract('focusModelSettingsOf', page)
+  let sends = 0
+  const entry = { conversationId, embed: h.embed }
+  Object.assign(h.runtime, {
+    _groupId: 'group-1', activeEmbed: () => entry, getAccountId: () => DEFAULT_PLATFORM_ACCOUNT_ID,
+    conversationReview: { protected: () => false }, withFocusSending: execute => execute(),
+    aiOutboundQueue: { enqueue: request => ({ completion: request.execute(request.signal) }) }
+  })
+  h.embed.contents = () => ({ isLoadingMainFrame: () => false })
+  h.embed.sendScopedUserTask = async () => { sends++; return 'ok' }
+  h.setInterceptorStatus({ installed: true, taskStartedAt: null, taskFinishedAt: null, pendingQuestion: false })
+  h.setActive(false)
+
+  for (const [visibleLabel, expected] of [
+    ['3 Flash', 'model-switch-requires-focus'],
+    ['3 Hydrogen', 'model-switch-requires-focus'],
+    ['Hydrogen', 'ok']
+  ]) {
+    label = visibleLabel
+    const modelSettings = readModelSettings('task')
+    assert.equal(modelSettings.model, null)
+    assert.equal(modelSettings.modelLabel, visibleLabel)
+    assert.equal(shared.validFocusModelSettings(modelSettings), true)
+    h.setSnapshot({ path, ready: true, waiting: false, generating: 'idle', composerMode: 'task', modelSettings })
+    assert.equal(await h.runtime.sendGroupTurn({
+      groupId: 'group-1', groupTurnId: visibleLabel, platformId: 'gemini', accountId: DEFAULT_PLATFORM_ACCOUNT_ID,
+      text: 'test', signal: new AbortController().signal
+    }), expected)
+  }
+  assert.equal(sends, 1)
+  assert.equal(h.modelCalls.length, 0)
 })

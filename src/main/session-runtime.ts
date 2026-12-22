@@ -65,7 +65,7 @@ import { validFocusImageTarget, type FocusImageDownloadResult } from '../shared/
 import type { FocusUiRequest } from '../shared/focus-smart-ui'
 import type { GeminiUsageResult } from '../shared/gemini-usage'
 import type { FocusCancelDialogChoice, FocusComposerModeRequest, FocusModelSettingsRequest, FocusModelSettingsResult, FocusStopOutcome, GeminiComposerMode, GeminiPreferredModel } from '../shared/focus-chat'
-import { focusOwnerAccountId, geminiComposerModeKey, geminiPreferredModelKey, parseGeminiPreferredModel, validFocusCancelDialogChoice, validFocusModelLabel, validFocusModelSettingsRequest, validFocusModelValue, validGeminiComposerMode } from '../shared/focus-chat'
+import { focusOwnerAccountId, geminiComposerModeKey, geminiModelLabelsDiffer, geminiPreferredModelKey, parseGeminiPreferredModel, validFocusCancelDialogChoice, validFocusModelLabel, validFocusModelSettingsRequest, validFocusModelValue, validGeminiComposerMode } from '../shared/focus-chat'
 import { focusPromptInjectionState, estimateFocusConversation, estimateContextText, focusTextWithoutPresentation } from '../shared/focus-token-usage'
 import { validFocusToolSkills, focusSkillUnavailable, focusSkillMessage, focusSkillPrefix, supportsDotFocusSkill } from '../shared/focus-skills'
 import type { ContextUsageEntry } from '../shared/context-usage'
@@ -4362,10 +4362,12 @@ export class SessionRuntime {
       return { ok: false, outcome: 'busy' }
     }
     if (options?.fromGroup && (!this.active || !this.window || this.window.isDestroyed() || !this.window.isFocused())) {
-      // Native model menu input requires an active, focused view. For background group sends,
-      // avoid cancelling on an unread cache, and fail clearly when a drift is actually known.
-      if (currentModel === null) {
-        console.info('[group] gemini model check skipped: inactive/unfocused view and current model unread', {
+      const visibleLabel = page?.modelSettings?.modelLabel
+      // A saved label can be the fallback model ID if the menu supplied no label.
+      const labelMismatch = visibleLabel && preferred.label !== preferred.value &&
+        geminiModelLabelsDiffer(visibleLabel, preferred.label)
+      if (currentModel === null && !labelMismatch) {
+        console.info('[group] gemini model check skipped: inactive/unfocused view and current model ID unread', {
           sessionId: this.id,
           conversationId: owner.conversationId,
           mode,
@@ -4376,9 +4378,10 @@ export class SessionRuntime {
       writeFocusDiagnostic(owner, {
         event: 'model-setting-outcome', setting: 'model', modelSource: 'auto', modelTrigger: 'send',
         previousModel: currentModel, targetModel: preferred.value, resultModel: currentModel,
+        modelLabel: visibleLabel,
         outcome: 'unavailable', reason: 'native-click-window-unfocused', geminiModelMode: mode
       })
-      return { ok: false, outcome: 'model-switch-failed' }
+      return { ok: false, outcome: 'model-switch-requires-focus' }
     }
     const result = await this.runFocusModelSettings(embed, { ...owner, kind: 'model', value: preferred.value }, 'auto', { previousModel: currentModel, mode, trigger: 'send' })
     if (result.outcome === 'ok' && result.settings?.model === preferred.value) {
