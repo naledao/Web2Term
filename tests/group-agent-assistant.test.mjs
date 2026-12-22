@@ -208,8 +208,10 @@ function deferred() {
 function assistantSession() {
   let now = 0, poll, sequence = 0, state, snapshot = {}, contents
   let startSend = () => 'ok'
+  let clearDraft = () => 'ok'
+  let sendBlock = null
   let beforeSnapshot = () => {}
-  const sends = [], cancels = [], configurations = []
+  const sends = [], clears = [], cancels = [], configurations = []
   class Contents extends EventEmitter {
     location = new URL('about:blank')
     setUserAgent() {}
@@ -232,12 +234,17 @@ function assistantSession() {
       await beforeSnapshot()
       if (origin !== contents.location.origin || pathname !== contents.location.pathname) return null
       const { answer, replyError, ...base } = snapshot
-      return { path: pathname, ready: true, generating: 'idle', userMarker: '', hasHistory: false, ...base,
+      return { path: pathname, ready: true, nativeDraft: false, generating: 'idle', userMarker: '', hasHistory: false, ...base,
         ...(marker && marker === base.userMarker ? { answer, replyError } : {}) }
     },
+    clearAgentAssistantDraft(...args) {
+      clears.push(args)
+      return clearDraft(...args)
+    },
+    userSendBlock() { return sendBlock },
     sendAgentAssistant(...args) {
       sends.push(args)
-      return startSend()
+      return startSend(...args)
     },
     cancelScopedUser(token) { cancels.push(token) }
   }
@@ -259,7 +266,7 @@ function assistantSession() {
     },
     './injected/send-interceptor.js?raw': { default: '' },
     './injected/theme.js?raw': { default: '' }
-  }, { Date: { now: () => now }, setInterval(fn) { poll = fn; return 1 }, clearInterval() { poll = undefined } })
+  }, { Date: { now: () => now }, setInterval(fn) { poll = fn; return 1 }, clearInterval() { poll = undefined }, setTimeout(fn) { queueMicrotask(fn); return 1 }, clearTimeout() {} })
 
   const parent = Object.assign(new EventEmitter(), {
     isDestroyed: () => false, getContentSize: () => [1440, 900], contentView: { addChildView() {}, removeChildView() {} }
@@ -268,7 +275,7 @@ function assistantSession() {
   const service = new GroupAgentAssistantService({}, 'light', next => { state = next })
   const { id } = service.start(parent, owner, { platformId: 'test' })
   return {
-    sends, cancels, configurations, get state() { return state },
+    sends, clears, cancels, configurations, get state() { return state },
     navigate(path, pageSnapshot = {}, isSameDocument = false) {
       contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument })
       contents.location = new URL(path, contents.location)
@@ -277,6 +284,8 @@ function assistantSession() {
     snapshot(value) { snapshot = value },
     beforeSnapshot(value) { beforeSnapshot = value },
     startSend(value) { startSend = value },
+    onClear(value) { clearDraft = value },
+    setSendBlock(value) { sendBlock = value },
     send(text = '帮我起草') { return service.send(owner, { sessionId: id, text, context }) },
     stop() { service.stopWaiting(owner, id) },
     marker() { return /【(W2T_AGENT_[a-f0-9]{32})】/.exec(sends.at(-1)[0])[1] },
@@ -386,18 +395,45 @@ test('the injected bridge checks the current user row for both dispatch and repl
   const currentReply = { index: 3, text: turn }
   const location = new URL(fakePlatform.homeUrl)
   let users = [userRow(0, '上一轮'), user], replies = [olderReply, currentReply], failure = null
+  let draft = '遗留草稿', generating = 'idle', stopButton = null, hasAttachment = false, hasImage = false
   const sandbox = createContext({
     location, Node: { DOCUMENT_POSITION_FOLLOWING: 4 }, PAGE: { replyError: {} },
     fileUserTurns: () => users, queryAllMessages: () => [...users, ...replies],
     queryAllAssistant: () => replies, latestReplyNode: rows => rows.at(-1),
     isVisibleElement: () => true, isAssistantTurn: () => true,
-    getComposer: () => ({}), focusGenerationState: () => 'idle',
+    getComposer: () => ({}), focusGenerationState: () => generating,
+    collapse: value => String(value || '').replace(/\s+/g, ' ').trim(),
+    readComposer: () => draft,
+    insertText: (_element, value) => { draft = value; return true },
+    scopedUserSend: null, state: { programmatic: false, pendingQuestion: null }, fileSend: null,
+    focusEditing: false, focusModeChanging: false, nativeEditRetry: null, safetyLeak: { busy: false },
+    findStopButton: () => stopButton,
+    draftAttachmentEvidence: () => hasAttachment, hasDraftImageAttachment: () => hasImage,
+    groupDraft: null,
     latestReplyError: () => failure, focusSendFailureOf: () => null,
     readReplyMarkdown: node => node.text, readReplyText: node => node.text
   })
   sandbox.agentAssistantBoundary = new Script(boundary.initializer.getText(file)).runInContext(sandbox)
-  const bridge = new Script(`({${method('sendAgentAssistant')}, ${method('agentAssistantSnapshot')}})`).runInContext(sandbox)
+  const bridge = new Script(`({${method('sendAgentAssistant')}, ${method('clearAgentAssistantDraft')}, ${method('agentAssistantSnapshot')}})`).runInContext(sandbox)
   const snapshot = () => bridge.agentAssistantSnapshot(location.origin, location.pathname, marker)
+
+  assert.equal(snapshot().nativeDraft, true)
+  assert.equal(bridge.clearAgentAssistantDraft(location.origin, location.pathname, ''), 'conversation-changed')
+  generating = 'active'
+  assert.equal(bridge.clearAgentAssistantDraft(location.origin, location.pathname, marker), 'busy')
+  generating = 'idle'
+  stopButton = {}
+  assert.equal(bridge.clearAgentAssistantDraft(location.origin, location.pathname, marker), 'busy')
+  stopButton = null
+  hasAttachment = true
+  assert.equal(bridge.clearAgentAssistantDraft(location.origin, location.pathname, marker), 'busy')
+  hasAttachment = false
+  hasImage = true
+  assert.equal(bridge.clearAgentAssistantDraft(location.origin, location.pathname, marker), 'busy')
+  hasImage = false
+  assert.equal(bridge.clearAgentAssistantDraft(location.origin, location.pathname, marker), 'ok')
+  assert.equal(draft, '')
+  assert.equal(snapshot().nativeDraft, false)
 
   assert.equal(snapshot().answer, turn)
   replies = [olderReply]
@@ -414,6 +450,62 @@ test('the injected bridge checks the current user row for both dispatch and repl
   users = [...users, userRow(4, '另一个对话中的用户消息')]
   assert.equal(canSubmit(), false)
   assert.equal(snapshot().replyError, undefined)
+})
+
+test('the assistant clears unsent composer text before sending and retries when a draft appears late', async () => {
+  const page = assistantSession()
+  await page.tick()
+  page.snapshot({ nativeDraft: true })
+  page.onClear(() => {
+    if (page.clears.length >= 2) page.snapshot({ nativeDraft: false })
+    return 'ok'
+  })
+  assert.equal((await page.send('重新发送')).ok, true)
+  assert.equal(page.clears.length, 2)
+  assert.equal(page.sends.length, 1)
+
+  const stuck = assistantSession()
+  await stuck.tick()
+  stuck.snapshot({ nativeDraft: true })
+  stuck.onClear(() => 'ok')
+  const failed = await stuck.send('无法清空')
+  assert.equal(failed.ok, false)
+  assert.match(failed.error, /未能清空/)
+  assert.equal(stuck.clears.length, 3)
+  assert.equal(stuck.sends.length, 0)
+
+  const race = assistantSession()
+  await race.tick()
+  let attempts = 0
+  race.startSend(() => {
+    attempts++
+    if (attempts === 1) {
+      race.snapshot({ nativeDraft: true })
+      race.setSendBlock('text-draft')
+      return 'busy'
+    }
+    race.setSendBlock(null)
+    return 'ok'
+  })
+  race.onClear(() => {
+    race.snapshot({ nativeDraft: false })
+    return 'ok'
+  })
+  assert.equal((await race.send('竞态草稿')).ok, true)
+  assert.equal(race.clears.length, 1)
+  assert.equal(race.sends.length, 2)
+
+  const history = assistantSession()
+  await history.tick()
+  history.snapshot({ nativeDraft: true, hasHistory: true })
+  assert.equal((await history.send('不要清别的对话')).ok, false)
+  assert.equal(history.clears.length, 0)
+
+  const busy = assistantSession()
+  await busy.tick()
+  busy.snapshot({ nativeDraft: true, generating: 'active' })
+  assert.equal((await busy.send('生成中不要清')).ok, false)
+  assert.equal(busy.clears.length, 0)
 })
 
 function mountAssistantPanel(api) {

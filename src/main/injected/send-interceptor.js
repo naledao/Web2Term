@@ -12086,12 +12086,32 @@
       if (!canSubmit()) return 'conversation-changed'
       return this.sendScopedUser(text, path, token, allowNewConversation, true, canSubmit)
     },
+    /** Clear any unsent text draft on the inspected assistant route before sending. */
+    clearAgentAssistantDraft(origin, path, homeMarker) {
+      if (location.origin !== origin || location.pathname !== path) return 'conversation-changed'
+      if (homeMarker !== null) {
+        const boundary = agentAssistantBoundary()
+        if (homeMarker ? boundary.marker !== homeMarker : boundary.hasHistory) return 'conversation-changed'
+      }
+      if (scopedUserSend || state.programmatic || fileSend || state.pendingQuestion ||
+          (typeof focusCancelDialogBusy === 'function' && focusCancelDialogBusy()) ||
+          focusGenerationState() !== 'idle' || focusEditing || focusModeChanging || nativeEditRetry || safetyLeak.busy ||
+          findStopButton()) return 'busy'
+      const element = getComposer()
+      if (!element) return 'no-composer'
+      if (collapse(readComposer(element)) === '') return 'ok'
+      if (draftAttachmentEvidence() || hasDraftImageAttachment()) return 'busy'
+      if (!insertText(element, '')) return 'clear-failed'
+      groupDraft = null
+      return 'ok'
+    },
     /** Only read a reply or an error after the user row belonging to this send. */
     agentAssistantSnapshot(origin, path, marker) {
       if (location.origin !== origin || location.pathname !== path) return null
       const boundary = agentAssistantBoundary()
-      const snapshot = { path, ready: !!getComposer(), generating: focusGenerationState(),
-        userMarker: boundary.marker, hasHistory: boundary.hasHistory }
+      const composer = getComposer()
+      const snapshot = { path, ready: !!composer, nativeDraft: !!composer && !!collapse(readComposer(composer)),
+        generating: focusGenerationState(), userMarker: boundary.marker, hasHistory: boundary.hasHistory }
       if (!marker || marker !== boundary.marker) return snapshot
 
       const follows = node => !!node && !!(boundary.user.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING)

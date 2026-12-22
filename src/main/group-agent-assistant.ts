@@ -32,6 +32,7 @@ import themeSource from './injected/theme.js?raw'
 interface AssistantPageSnapshot {
   path: string
   ready: boolean
+  nativeDraft?: boolean
   generating: 'active' | 'idle' | 'unknown'
   userMarker: string
   hasHistory: boolean
@@ -60,6 +61,8 @@ const SETTLE_IDLE_MS = 1_400
 const SETTLE_UNKNOWN_MS = 3_000
 const GENERATION_TIMEOUT_MS = 180_000
 const SEND_CALL_TIMEOUT_MS = 15_000
+const MAX_DRAFT_CLEAR_ATTEMPTS = 3
+const DRAFT_CLEAR_RETRY_MS = 120
 const MAX_ASSISTANT_MESSAGES = 80
 const CONVERSATION_CHANGED = '网页已切换到其他对话，请返回助手原对话，或点「新开对话」。'
 
@@ -68,7 +71,9 @@ function mapSendFailureMessage(outcome: string, label: string): string {
     case 'no-composer':
       return `未检测到 ${label} 输入框，请点「打开网页」确认登录状态或页面是否加载完成。`
     case 'busy':
-      return `${label} 当前正忙或输入框里已有未发送草稿，请点「打开网页」检查后再试。`
+      return `${label} 当前正忙或输入框里有未发送附件，请点「打开网页」检查后再试。`
+    case 'clear-failed':
+      return `未能清空 ${label} 输入框中的已有内容，请点「打开网页」检查后再试。`
     case 'insert-failed':
       return `未能将内容填入 ${label} 输入框，请点「打开网页」手动检查。`
     case 'stuck':
@@ -292,7 +297,7 @@ class AssistantSession {
     this.stopPolling()
     this.setStatus('sending', `正在向 ${this.platform.label} 发送…`, '')
     const revision = this.navigationRevision
-    const before = await this.readSnapshot(route, this.lastSubmission?.marker).catch(() => null)
+    let before = await this.readSnapshot(route, this.lastSubmission?.marker).catch(() => null)
     if (this.sendingToken !== token) return { ok: false, cancelled: true }
     if (!this.isCurrentRoute(route, revision)) return this.failSend(token, 'conversation-changed')
     if (!before) return this.failSend(token, 'unavailable')
@@ -308,6 +313,37 @@ class AssistantSession {
     if (!before.ready) return this.failSend(token, 'no-composer')
     if (before.generating === 'active') return this.failSend(token, 'busy')
 
+    let clearAttempts = 0
+    const clearComposerDraft = async (): Promise<string | null> => {
+      while (clearAttempts < MAX_DRAFT_CLEAR_ATTEMPTS) {
+        clearAttempts++
+        const cleared = await this.clearDraft(route, homeMarker)
+        if (this.sendingToken !== token) return 'cancelled'
+        if (!this.isCurrentRoute(route, revision)) return 'conversation-changed'
+        if (cleared !== 'ok' && cleared !== 'clear-failed') return cleared
+        await new Promise(resolve => setTimeout(resolve, DRAFT_CLEAR_RETRY_MS))
+        if (this.sendingToken !== token) return 'cancelled'
+        if (!this.isCurrentRoute(route, revision)) return 'conversation-changed'
+        before = await this.readSnapshot(route, this.lastSubmission?.marker).catch(() => null)
+        if (this.sendingToken !== token) return 'cancelled'
+        if (!this.isCurrentRoute(route, revision)) return 'conversation-changed'
+        if (!before) return 'unavailable'
+        if (homeMarker !== null && (!route.isHome || (homeMarker ? before.userMarker !== homeMarker : before.hasHistory))) {
+          return 'conversation-changed'
+        }
+        if (!before.ready) return 'no-composer'
+        if (before.generating === 'active') return 'busy'
+        if (!before.nativeDraft) return null
+      }
+      return 'clear-failed'
+    }
+
+    if (before.nativeDraft) {
+      const failure = await clearComposerDraft()
+      if (failure === 'cancelled') return { ok: false, cancelled: true }
+      if (failure) return this.failSend(token, failure)
+    }
+
     const prompt = this.hasSentPrompt
       ? buildAgentAssistantFollowUpPrompt(userText)
       : buildAgentAssistantInitialPrompt(userText, request.context)
@@ -317,15 +353,33 @@ class AssistantSession {
       message: { id: token, role: 'user', text: prompt, displayText: userText, draft: null, createdAt: Date.now() }
     }
     const previousSubmission = this.lastSubmission
-    this.lastSubmission = submission
     const args = [`【${submission.marker}】\n\n${prompt}`, this.expectedOrigin, route.url.pathname, token, route.isHome, homeMarker]
-    const outcome = await questionPageCall<string>(
-      contents,
-      `window.__cmdTerminalInterceptor?.sendAgentAssistant(...${JSON.stringify(args)}) ?? 'no-composer'`,
-      SEND_CALL_TIMEOUT_MS
-    ).catch(() => 'stuck')
-
-    if (this.sendingToken !== token) return { ok: false, cancelled: true }
+    let outcome: string
+    for (;;) {
+      this.lastSubmission = submission
+      outcome = await questionPageCall<string>(
+        contents,
+        `window.__cmdTerminalInterceptor?.sendAgentAssistant(...${JSON.stringify(args)}) ?? 'no-composer'`,
+        SEND_CALL_TIMEOUT_MS
+      ).catch(() => 'stuck')
+      if (this.sendingToken !== token) return { ok: false, cancelled: true }
+      if (outcome !== 'busy' || clearAttempts >= MAX_DRAFT_CLEAR_ATTEMPTS || !this.isCurrentRoute(route, revision)) break
+      const block = await questionPageCall<string | null>(
+        contents,
+        'window.__cmdTerminalInterceptor?.userSendBlock?.() ?? null',
+        SEND_CALL_TIMEOUT_MS
+      ).catch(() => null)
+      if (this.sendingToken !== token) return { ok: false, cancelled: true }
+      if (!this.isCurrentRoute(route, revision)) {
+        this.lastSubmission = previousSubmission
+        return this.failSend(token, 'conversation-changed')
+      }
+      if (block !== 'text-draft') break
+      this.lastSubmission = previousSubmission
+      const failure = await clearComposerDraft()
+      if (failure === 'cancelled') return { ok: false, cancelled: true }
+      if (failure) return this.failSend(token, failure)
+    }
     // A full navigation after the press can destroy the page-side confirmation promise.
     // In that case the new document must show this exact submission before we adopt it.
     const awaitingReceipt = outcome === 'stuck' && !this.isCurrentRoute(route, revision)
@@ -496,6 +550,15 @@ class AssistantSession {
     if (!installed || !this.isCurrentRoute(route, revision)) return false
     this.configuredUrl = route.url.href
     return true
+  }
+
+  private async clearDraft(route: AssistantRoute, homeMarker: string | null): Promise<string> {
+    const args = [this.expectedOrigin, route.url.pathname, homeMarker]
+    return await questionPageCall<string>(
+      this.view.webContents,
+      `window.__cmdTerminalInterceptor?.clearAgentAssistantDraft(...${JSON.stringify(args)}) ?? 'no-composer'`,
+      SEND_CALL_TIMEOUT_MS
+    ).catch(() => 'unavailable')
   }
 
   private async readSnapshot(route: AssistantRoute, marker?: string): Promise<AssistantPageSnapshot | null> {
