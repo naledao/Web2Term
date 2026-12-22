@@ -900,6 +900,52 @@ removeConversation: (id: string): Promise<Conversation[]> =>
   },
   exportDiagnosticLogs: (): Promise<DiagnosticLogsExportResult> => ipcRenderer.invoke(IpcChannels.diagnosticLogsExport),
 
+  listGroups: () => ipcRenderer.invoke(IpcChannels.groupsList),
+  onGroupsChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, items: import('../shared/group-chat').GroupSummary[]): void => listener(items)
+    ipcRenderer.on(IpcChannels.groupsChanged, handler)
+    return () => ipcRenderer.removeListener(IpcChannels.groupsChanged, handler)
+  },
+  getGroupSnapshot: (groupId) => ipcRenderer.invoke(IpcChannels.groupSnapshotGet, groupId),
+  onGroupSnapshotChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, snapshot: import('../shared/group-chat').GroupSnapshot): void => listener(snapshot)
+    ipcRenderer.on(IpcChannels.groupSnapshotChanged, handler)
+    return () => ipcRenderer.removeListener(IpcChannels.groupSnapshotChanged, handler)
+  },
+  createGroup: (draft) => ipcRenderer.invoke(IpcChannels.groupCreate, draft),
+  expandSessionToGroup: (sessionId, title) => ipcRenderer.invoke(IpcChannels.groupExpandSession, sessionId, title),
+  openGroup: (groupId, agentSessionId) => ipcRenderer.invoke(IpcChannels.groupOpen, groupId, agentSessionId),
+  selectGroupView: (groupId, agentSessionId) => ipcRenderer.invoke(IpcChannels.groupSelectView, groupId, agentSessionId),
+  updateGroup: (groupId, patch) => ipcRenderer.invoke(IpcChannels.groupUpdate, groupId, patch),
+  resetGroup: (groupId) => ipcRenderer.invoke(IpcChannels.groupReset, groupId),
+  archiveGroup: (groupId) => ipcRenderer.invoke(IpcChannels.groupArchive, groupId),
+  listArchivedGroups: () => ipcRenderer.invoke(IpcChannels.groupsArchivedList),
+  onArchivedGroupsChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, items: import('../shared/group-chat').ArchivedGroupSummary[]): void => listener(items)
+    ipcRenderer.on(IpcChannels.groupsArchivedChanged, handler)
+    return () => ipcRenderer.removeListener(IpcChannels.groupsArchivedChanged, handler)
+  },
+  unarchiveGroup: (groupId) => ipcRenderer.invoke(IpcChannels.groupUnarchive, groupId),
+  deleteArchivedGroup: (groupId) => ipcRenderer.invoke(IpcChannels.groupDeletePermanently, groupId),
+  addGroupAgent: (groupId, draft) => ipcRenderer.invoke(IpcChannels.groupAddAgent, groupId, draft),
+  addExistingSessionToGroup: (groupId, sessionId, options) => ipcRenderer.invoke(IpcChannels.groupAddExistingSession, groupId, sessionId, options),
+  addGroupPlatformAccount: (platformId, label) => ipcRenderer.invoke(IpcChannels.groupAddPlatformAccount, platformId, label),
+  updateGroupAgent: (agentId, patch) => ipcRenderer.invoke(IpcChannels.groupUpdateAgent, agentId, patch),
+  setGroupAgentCwd: (agentId, cwd) => ipcRenderer.invoke(IpcChannels.groupSetAgentCwd, agentId, cwd),
+  createGroupAgentWorktree: (agentId, options) => ipcRenderer.invoke(IpcChannels.groupCreateAgentWorktree, agentId, options),
+  removeGroupAgentWorktree: (agentId, options) => ipcRenderer.invoke(IpcChannels.groupRemoveAgentWorktree, agentId, options),
+  getGroupAgentWorktreeStatus: (agentId) => ipcRenderer.invoke(IpcChannels.groupGetAgentWorktreeStatus, agentId),
+  removeGroupAgent: (agentId) => ipcRenderer.invoke(IpcChannels.groupRemoveAgent, agentId),
+  unloadGroupAgentPages: (agentId) => ipcRenderer.invoke(IpcChannels.groupUnloadAgentPages, agentId),
+  sendGroupMessage: (groupId, draft) => ipcRenderer.invoke(IpcChannels.groupSendMessage, groupId, draft),
+  notifyGroupComposerTyping: (groupId) => { ipcRenderer.send(IpcChannels.groupComposerTyping, groupId) },
+  forceGroupAgentSpeak: (groupId, agentId, hint) => ipcRenderer.invoke(IpcChannels.groupForceAgentSpeak, groupId, agentId, hint),
+  retryGroupMessage: (groupId, messageId) => ipcRenderer.invoke(IpcChannels.groupRetryMessage, groupId, messageId),
+  cancelGroupDelivery: (groupId, deliveryId) => ipcRenderer.invoke(IpcChannels.groupCancelDelivery, groupId, deliveryId),
+  stopAllInGroup: (groupId) => ipcRenderer.invoke(IpcChannels.groupStopAll, groupId),
+  runGroupExecution: (groupId, sessionId, messageId) => ipcRenderer.invoke(IpcChannels.groupRunExecution, groupId, sessionId, messageId),
+  skipGroupExecution: (groupId, sessionId, messageId) => ipcRenderer.invoke(IpcChannels.groupSkipExecution, groupId, sessionId, messageId),
+
   onUpdateChanged: (listener: (status: UpdateStatus) => void): (() => void) => {
     const handler = (_event: IpcRendererEvent, status: UpdateStatus): void => listener(status)
     ipcRenderer.on(IpcChannels.updateChanged, handler)

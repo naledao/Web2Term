@@ -162,10 +162,10 @@ function embedFixture(fileSend = async () => 'ok') {
     if (outcome instanceof Error) throw outcome
     return outcome
   } }
-  const Embed = embedMethods(['conversationIdAtPath', 'sendRaw', 'sendTaskResult', 'sendFileResult', 'sendTaskObservation', 'handlePageReport', 'confirmInjection'], {
+  const Embed = embedMethods(['conversationIdAtPath', 'sendRaw', 'sendTaskResult', 'sendFileResult', 'sendTaskObservation', 'sendFocusFiles', 'handlePageReport', 'confirmInjection'], {
     ...reportGlobals, fileReadingPlatform: id => ({ id }), sendPageFiles: fileSend
   })
-  const embed = Object.assign(new Embed(), { liveContents: () => contents, taskPromptGeneration: 1, computerPageEpoch: 'page-a',
+  const embed = Object.assign(new Embed(), { liveContents: () => contents, focusPage: () => contents, focusSendImages: new Map(), taskPromptGeneration: 1, computerPageEpoch: 'page-a',
     interceptorOnDot: false, isDotPage: () => new URL(url).pathname.startsWith('/dots/'),
     platform: { id: 'chatgpt', page: { computerUseRequests: true }, homeUrl: 'https://chatgpt.com/', conversationIdFromPath: path => path.split('/').at(-1) },
     interceptor: { injectedCount: 0, pendingQuestion: null, taskStartedAt: null, taskFinishedAt: null },
@@ -188,6 +188,21 @@ test('Gemini marks task command results and attached observations for reply reco
   assert.doesNotMatch(f.scripts.at(-1), /"commandResult"/)
   assert.equal(await f.embed.sendTaskObservation('桌面观察', 'chat-a', signal, [{}], 'img_test', () => true), 'ok')
   assert.equal(uploads[0].computerResult.commandResult, true)
+})
+
+test('group attachment uploads request background clicks while the member view is hidden', async () => {
+  const uploads = []
+  const f = embedFixture(async (...args) => { uploads.push(args.at(-1)); return 'ok' })
+  f.embed.platform.id = 'gemini'
+  const signal = new AbortController().signal
+  const group = { confirmationCurrent: () => true, onFailureReason() {} }
+  for (const visible of [false, true]) {
+    f.embed.visible = visible
+    assert.equal(await f.embed.sendFocusFiles('群聊消息', [{}], 'group-test', () => true, signal, [], [], group), 'ok')
+    assert.equal(uploads.at(-1).background, !visible)
+    assert.equal(uploads.at(-1).group, true)
+    assert.equal(uploads.at(-1).confirmationCurrent, group.confirmationCurrent)
+  }
 })
 
 test('real send methods exclude blocked sends and preserve unknown outcomes without changing delivery behavior', async () => {

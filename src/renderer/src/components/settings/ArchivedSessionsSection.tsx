@@ -3,6 +3,7 @@ import type { JSX, RefObject } from 'react'
 import { Dialog } from '@base-ui/react/dialog'
 import { platformById } from '@shared/platforms'
 import type { ArchivedManagedSessionSummary } from '@shared/types'
+import type { ArchivedGroupSummary } from '@shared/group-chat'
 import SettingsRow, { SettingsGroup, settingsError, useSettingsActivity } from './SettingsRow'
 import type { SectionProps } from './SettingsRow'
 
@@ -35,10 +36,12 @@ export default function ArchivedSessionsSection({ active, container, report, onP
   onPurged(id: string): void
 }): JSX.Element {
   const [items, setItems] = useState<ArchivedManagedSessionSummary[]>([])
+  const [groups, setGroups] = useState<ArchivedGroupSummary[]>([])
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [busyId, setBusyId] = useState<string | null>(null)
   const [pendingPurge, setPendingPurge] = useState<ArchivedManagedSessionSummary | null>(null)
+  const [pendingGroupPurge, setPendingGroupPurge] = useState<ArchivedGroupSummary | null>(null)
   const [feedback, setFeedback] = useState<{ error: boolean; message: string } | null>(null)
 
   useSettingsActivity(report, false, busyId !== null)
@@ -48,7 +51,12 @@ export default function ArchivedSessionsSection({ active, container, report, onP
     setLoadError('')
     if (clearNotice) setFeedback(null)
     try {
-      setItems(await window.api.listArchivedManagedSessions())
+      const [nextItems, nextGroups] = await Promise.all([
+        window.api.listArchivedManagedSessions(),
+        window.api.listArchivedGroups()
+      ])
+      setItems(nextItems)
+      setGroups(nextGroups)
     } catch (error) {
       setLoadError(settingsError(error, '读取已归档对话失败，请重试。'))
     } finally {
@@ -64,7 +72,11 @@ export default function ArchivedSessionsSection({ active, container, report, onP
       setLoading(false)
       setLoadError('')
     })
-    return () => { mounted = false; off() }
+    const offGroups = window.api.onArchivedGroupsChanged(next => {
+      if (!mounted) return
+      setGroups(next)
+    })
+    return () => { mounted = false; off(); offGroups() }
   }, [])
 
   useEffect(() => {
@@ -114,6 +126,36 @@ export default function ArchivedSessionsSection({ active, container, report, onP
     }
   }
 
+  const unarchiveGroup = async (item: ArchivedGroupSummary): Promise<void> => {
+    if (busyId !== null) return
+    setBusyId('group:' + item.id)
+    setFeedback(null)
+    try {
+      const ok = await window.api.unarchiveGroup(item.id)
+      if (!ok) { setFeedback({ error: true, message: '该群聊已不在归档列表中，请刷新查看。' }); await refresh(); return }
+      setGroups(current => current.filter(entry => entry.id !== item.id))
+      setFeedback({ error: false, message: `已取消归档群聊“${item.title || '群聊'}”，可在左侧列表打开。` })
+    } catch (error) {
+      setFeedback({ error: true, message: settingsError(error, '取消归档群聊失败，请重试。') })
+    } finally { setBusyId(null) }
+  }
+
+  const purgeGroup = async (item: ArchivedGroupSummary): Promise<void> => {
+    if (busyId !== null) return
+    setBusyId('group:' + item.id)
+    setFeedback(null)
+    try {
+      const ok = await window.api.deleteArchivedGroup(item.id)
+      setPendingGroupPurge(null)
+      if (!ok) { setFeedback({ error: true, message: '该群聊已不在归档列表中，请刷新查看。' }); await refresh(); return }
+      setGroups(current => current.filter(entry => entry.id !== item.id))
+      setFeedback({ error: false, message: `已彻底删除群聊“${item.title || '群聊'}”的本地数据。` })
+    } catch (error) {
+      setPendingGroupPurge(null)
+      setFeedback({ error: true, message: settingsError(error, '彻底删除群聊失败，请重试。') })
+    } finally { setBusyId(null) }
+  }
+
   const notice = feedback ? (
     <p className={feedback.error ? 'preferences-error' : 'preferences-flash'} role="status">{feedback.message}</p>
   ) : null
@@ -157,6 +199,44 @@ export default function ArchivedSessionsSection({ active, container, report, onP
         </SettingsRow>
       ))}
     </SettingsGroup>
+
+    {groups.length > 0 ? <SettingsGroup title={`已归档群聊（${groups.length}）`}>
+      {groups.map(item => (
+        <SettingsRow
+          key={item.id}
+          title={item.title || '群聊'}
+          description={[`${item.memberCount} 个 Agent`, item.projectName ? `项目：${item.projectName}` : '', `归档于 ${formatArchivedAt(item.archivedAt)}`].filter(Boolean).join(' · ')}
+        >
+          <button type="button" disabled={busyId !== null} onClick={() => void unarchiveGroup(item)}>
+            {busyId === 'group:' + item.id ? '处理中…' : '取消归档'}
+          </button>
+          <button type="button" className="preferences-danger" disabled={busyId !== null} onClick={() => setPendingGroupPurge(item)}>
+            彻底删除
+          </button>
+        </SettingsRow>
+      ))}
+    </SettingsGroup> : null}
+
+    <Dialog.Root open={pendingGroupPurge !== null} onOpenChange={open => { if (!open && busyId === null) setPendingGroupPurge(null) }}>
+      <Dialog.Portal container={container}>
+        <Dialog.Backdrop className="account-dialog__backdrop" />
+        <Dialog.Popup className="account-dialog">
+          <div className="account-dialog__heading">
+            <Dialog.Title>{`彻底删除群聊“${pendingGroupPurge?.title || '群聊'}”？`}</Dialog.Title>
+          </div>
+          <Dialog.Description>
+            将彻底删除该群聊及群内 {pendingGroupPurge?.memberCount ?? 0} 个 Agent 的本地记录与消息历史，操作无法恢复；AI 网站上的网页对话不会被删除。
+          </Dialog.Description>
+          <div className="account-login__actions">
+            <Dialog.Close disabled={busyId !== null}>取消</Dialog.Close>
+            <button className="account-login__danger" type="button" disabled={busyId !== null}
+              onClick={() => { if (pendingGroupPurge) void purgeGroup(pendingGroupPurge) }}>
+              {busyId !== null ? '删除中…' : '彻底删除'}
+            </button>
+          </div>
+        </Dialog.Popup>
+      </Dialog.Portal>
+    </Dialog.Root>
 
     <Dialog.Root open={pendingPurge !== null} onOpenChange={open => { if (!open && busyId === null) setPendingPurge(null) }}>
       <Dialog.Portal container={container}>

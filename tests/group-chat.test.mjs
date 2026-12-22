@@ -1,0 +1,1651 @@
+// Isolated offline tests only: no Electron, user database, shell, or network.
+// Run with Node.js 22.12+ using: node --experimental-sqlite --test tests/group-chat.test.mjs
+import assert from 'node:assert/strict'
+import { createHash, randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import * as os from 'node:os'
+import * as path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { test } from 'node:test'
+import { Script } from 'node:vm'
+import ts from 'typescript'
+
+const compile = source => ts.transpileModule(source, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX }
+}).outputText
+
+function loadTs(relativePath, deps = {}, globals = {}) {
+  const exports = {}
+  const module = { exports }
+  const code = compile(readFileSync(new URL(relativePath, import.meta.url), 'utf8'))
+  new Script(code, { filename: relativePath }).runInNewContext({
+    exports,
+    module,
+    Date,
+    Math,
+    Map,
+    Set,
+    JSON,
+    Number,
+    String,
+    Array,
+    Object,
+    Error,
+    Promise,
+    AbortController,
+    AbortSignal,
+    RegExp,
+    Buffer,
+    console: { log() {}, info() {}, warn() {}, error() {}, debug() {} },
+    structuredClone,
+    ...globals,
+    require(name) {
+      if (Object.hasOwn(deps, name)) return deps[name]
+      if (name === 'node:crypto') return { createHash, randomUUID }
+      if (name === 'node:fs') return { mkdirSync, rmSync, writeFileSync }
+      if (name === 'node:os') return os
+      if (name === 'node:path') return path
+      throw new Error('Unexpected test dependency: ' + name)
+    }
+  })
+  return module.exports
+}
+
+const groupChat = loadTs('../src/shared/group-chat.ts')
+const platformAccounts = loadTs('../src/shared/platform-accounts.ts')
+const coordinators = loadTs('../src/main/group-coordinators.ts')
+const groupStoreMod = loadTs('../src/main/group-store.ts', { '../shared/group-chat': groupChat })
+const groupManagerMod = loadTs('../src/main/group-manager.ts', {
+  '../shared/group-chat': groupChat,
+  '../shared/platform-accounts': platformAccounts,
+  './group-store': groupStoreMod
+})
+
+const {
+  GROUP_DEFAULT_AGENT_FIRST,
+  GROUP_DISPATCH_BOUNDARY,
+  GROUP_MAX_RELAY_DISPATCHES_PER_TURN,
+  GROUP_USER_TEXT_MAX,
+  clampMaxRelayTurns,
+  diagnoseRelayMentions,
+  extractRelayAction,
+  extractRelayTargets,
+  formatGroupDeltaPrompt,
+  groupMentionQuery,
+  neutralizeForeignCodeBlocks,
+  nextRoundRobinAgent,
+  parseGroupMentions,
+  suggestDuplicateAgentName
+} = groupChat
+const { AccountSendCoordinator, ResourceLeaseCoordinator, normalizeResourceKey } = coordinators
+const { GroupAccountConflictError, GroupStore } = groupStoreMod
+const { GroupManager } = groupManagerMod
+const tick = () => new Promise(resolve => setImmediate(resolve))
+
+function createTestDb() {
+  const db = new DatabaseSync(':memory:')
+  db.exec(`
+    CREATE TABLE managed_sessions (
+      id TEXT PRIMARY KEY,
+      group_id TEXT,
+      archived_at INTEGER,
+      updated_at INTEGER
+    );
+  `)
+  return db
+}
+
+function createFakeRuntime({ id, title, platformId = 'chatgpt', accountId = 'default', groupId = null, cwd = 'C:\\repo', onSend, onStop, onReset, onSetCwd, onSwitchIdentity }) {
+  let currentGroupId = groupId
+  let currentPlatformId = platformId
+  let currentAccountId = accountId
+  let loaded = false
+  let running = false
+  let currentCwd = cwd
+  return {
+    id,
+    getGroupId: () => currentGroupId,
+    setGroupId: next => { currentGroupId = next },
+    getTitle: () => title,
+    getPlatformId: () => currentPlatformId,
+    getAccountId: () => currentAccountId,
+    getConversationId: () => 'conv-' + id,
+    getKind: () => 'local',
+    getTarget: () => '本机',
+    getCwd: () => currentCwd,
+    getLocalCwd: () => currentCwd,
+    getSshHostId: () => '',
+    getProjectId: () => null,
+    setWorkingDirectory: async next => {
+      if (onSetCwd) await onSetCwd(next)
+      currentCwd = next
+      return currentCwd
+    },
+    switchIdentity: async (nextPlatformId, nextAccountId) => {
+      if (onSwitchIdentity) await onSwitchIdentity(nextPlatformId, nextAccountId)
+      currentPlatformId = nextPlatformId
+      currentAccountId = nextAccountId
+    },
+    isLoaded: () => loaded,
+    isBusy: () => running,
+    isTaskRunning: () => running,
+    isDisposed: () => false,
+    listPendingExecutions: () => [],
+    canApproveGroupExecution: () => false,
+    ensureLoadedForGroup: () => { loaded = true },
+    sendGroupTurn: async req => {
+      running = true
+      if (onSend) {
+        const outcome = await onSend(req)
+        if (outcome !== 'ok' && outcome !== 'queued') running = false
+        return outcome
+      }
+      return 'ok'
+    },
+    runExecutionFromGroup: async () => {},
+    skipExecutionFromGroup: async () => {},
+    stopGroupGeneration: async turnId => { running = false; return onStop?.(turnId) ?? 'ok' },
+    resetForGroup: async () => { running = false; await onReset?.() },
+    unloadChatPages: async () => { loaded = false },
+    __markIdle: () => { running = false }
+  }
+}
+
+test('parseGroupMentions handles prefix overlap, @全体, @all, and email addresses', () => {
+  const agents = [
+    { id: 'a1', name: '前端' },
+    { id: 'a2', name: '前端开发' },
+    { id: 'a3', name: 'Reviewer' }
+  ]
+  const res1 = parseGroupMentions('@前端开发 帮我看下这个页面，联系 foo@前端.com', agents)
+  assert.equal(res1.mentionAll, false)
+  assert.deepEqual([...res1.agentIds], ['a2'])
+
+  const res2 = parseGroupMentions('@全体 讨论一下方案', agents)
+  assert.equal(res2.mentionAll, true)
+  assert.deepEqual([...res2.agentIds], [])
+
+  const res3 = parseGroupMentions('@all and @Reviewer check this', agents)
+  assert.equal(res3.mentionAll, true)
+  assert.deepEqual([...res3.agentIds], ['a3'])
+
+  const named = parseGroupMentions('@全体 负责人 请检查', [{ id: 'a4', name: '全体 负责人' }])
+  assert.equal(named.mentionAll, false)
+  assert.deepEqual([...named.agentIds], ['a4'])
+})
+
+test('groupMentionQuery detects active @ token at caret', () => {
+  assert.deepEqual({ ...groupMentionQuery('@', 1) }, { start: 0, end: 1, query: '' })
+  assert.deepEqual({ ...groupMentionQuery('请 @架', 4) }, { start: 2, end: 4, query: '架' })
+  assert.equal(groupMentionQuery('mail@example.com', 16), null)
+  assert.equal(groupMentionQuery('hello world', 11), null)
+})
+
+test('neutralizeForeignCodeBlocks folds executable JSON and DSML blocks without leaking raw JSON', () => {
+  const input = [
+    '我刚才执行了：',
+    '```json',
+    '{"command":"npm run build","description":"build"}',
+    '```',
+    '也看下普通代码：',
+    '```ts',
+    'const answer = 42',
+    '```',
+    '```xml',
+    '<｜DSML｜invoke name="shell">',
+    '```'
+  ].join('\n')
+  const out = neutralizeForeignCodeBlocks(input)
+  assert.match(out, /引用其他成员的指令已折叠（build/)
+  assert.match(out, /const answer = 42/)
+  assert.equal(out.includes('"command"'), false)
+  assert.equal(out.includes('DSML｜invoke'), false)
+})
+
+test('extractRelayTargets only triggers on a trailing 【交接】 line and ignores prose, code, muted members, and self', () => {
+  const agents = [
+    { id: 'a1', name: '架构师', muted: false },
+    { id: 'a2', name: '开发者', muted: false },
+    { id: 'a3', name: '审查员', muted: true }
+  ]
+  const proseOnly = [
+    '示例代码里写着 `@开发者` 不要触发。',
+    '```md',
+    '【交接】@开发者',
+    '```',
+    '审查点已吸收 @审查员 的建议，完成后我 @开发者 逐行过。'
+  ].join('\n')
+  assert.deepEqual([...extractRelayTargets(proseOnly, 'a1', agents)], [])
+  const middleHandoff = ['【交接】@开发者', '后面还有补充说明，不是末尾行。'].join('\n')
+  assert.deepEqual([...extractRelayTargets(middleHandoff, 'a1', agents)], [])
+  const handoffBeforeCode = ['【交接】@开发者', '~~~md', '后面还有代码示例。', '~~~', '【任务完成】'].join('\n')
+  assert.deepEqual([...extractRelayTargets(handoffBeforeCode, 'a1', agents)], [])
+  assert.deepEqual([...diagnoseRelayMentions(handoffBeforeCode, 'a1', agents).targetIds], [])
+  assert.deepEqual([...extractRelayTargets('    【交接】@开发者', 'a1', agents)], [])
+  assert.deepEqual([...extractRelayTargets('~~~md\n示例\n~~~~\n【交接】@开发者', 'a1', agents)], ['a2'])
+  const backtickHandoff = '请看示例 `【交接】@开发者`'
+  assert.deepEqual([...extractRelayTargets(backtickHandoff, 'a1', agents)], [])
+  const leadingNoAt = '【交接】完成后再 @开发者'
+  assert.deepEqual([...extractRelayTargets(leadingNoAt, 'a1', agents)], [])
+
+  assert.deepEqual([...extractRelayTargets('正文里提到 @审查员。\n【交接】@审查员 @架构师 @开发者', 'a1', agents)], ['a2'])
+  assert.deepEqual([...extractRelayTargets('方案已定。\n**【交接】@开发者（chatgpt）**\n【任务完成】', 'a1', agents)], ['a2'])
+  assert.deepEqual([...extractRelayTargets('已拆解。\n【交接】@开发者，完成后再 @审查员', 'a1', agents)], ['a2'])
+})
+
+test('formatGroupDeltaPrompt excludes self, applies budget keeping newest, and includes boundary', () => {
+  const self = { id: 'a2', name: '开发者', rolePrompt: '负责编码', platformId: 'claude' }
+  const agents = [
+    { id: 'a1', name: '架构师', platformId: 'chatgpt', muted: false },
+    { id: 'a2', name: '开发者', platformId: 'claude', muted: false }
+  ]
+  const mkMsg = (seq, senderAgentId, senderName, text) => ({
+    id: 'm' + seq,
+    groupId: 'g1',
+    seq,
+    senderKind: senderAgentId ? 'agent' : 'user',
+    senderAgentId,
+    senderName,
+    senderColor: '#2f81f7',
+    senderPlatformId: senderAgentId ? 'chatgpt' : null,
+    targetAgentIds: [],
+    targetAll: false,
+    replyToSeq: null,
+    text,
+    status: 'done',
+    error: '',
+    syncCount: 0,
+    executions: [],
+    createdAt: seq,
+    updatedAt: seq
+  })
+  const unread = [
+    mkMsg(1, 'a1', '架构师', 'A'.repeat(400)),
+    mkMsg(2, 'a2', '开发者', '我自己的发言'),
+    mkMsg(3, 'a1', '架构师', 'B'.repeat(400))
+  ]
+  const result = formatGroupDeltaPrompt({
+    group: { title: '测试群', dispatchMode: 'auto_relay' },
+    self,
+    agents,
+    unreadMessages: unread,
+    triggerText: '@开发者 开始实现',
+    isAutoRelay: true,
+    relayDepth: 1,
+    maxRelayTurns: 3,
+    budgetChars: 550
+  })
+  assert.equal(result.syncCount, 2)
+  assert.equal(result.coveredUpToSeq, 3)
+  assert.equal(result.truncatedCount, 1)
+  assert.equal(result.historyFileName, 'group-context-3.md')
+  assert.ok(result.historyMarkdown)
+  assert.equal(result.prompt.includes('我自己的发言'), false)
+  assert.equal(result.prompt.includes('B'.repeat(100)), false)
+  assert.equal(result.prompt.includes('group-context-3.md'), true)
+  assert.equal(result.historyMarkdown.includes('我自己的发言'), false)
+  assert.equal(result.historyMarkdown.includes('B'.repeat(100)), true)
+  assert.match(result.historyMarkdown, /此前有 1 条未读群消息因长度预算已省略/)
+  assert.equal(result.prompt.includes(GROUP_DISPATCH_BOUNDARY + '@开发者 开始实现'), true)
+  assert.match(result.prompt, /第 1\/3 棒/)
+})
+
+test('nextRoundRobinAgent skips muted members and wraps around', () => {
+  const agents = [
+    { id: 'a1', muted: false, sortOrder: 0, createdAt: 1 },
+    { id: 'a2', muted: true, sortOrder: 1, createdAt: 2 },
+    { id: 'a3', muted: false, sortOrder: 2, createdAt: 3 }
+  ]
+  assert.equal(nextRoundRobinAgent(agents, null)?.id, 'a1')
+  assert.equal(nextRoundRobinAgent(agents, 'a1')?.id, 'a3')
+  assert.equal(nextRoundRobinAgent(agents, 'a3')?.id, 'a1')
+})
+
+test('AccountSendCoordinator serializes same account and runs distinct accounts concurrently', async () => {
+  const coord = new AccountSendCoordinator()
+  const order = []
+  const waitReasons = []
+
+  const p1 = await coord.acquire('chatgpt:default', 's1', '群A')
+  order.push('s1-start')
+  const p2Promise = coord.acquire('chatgpt:default', 's2', '单聊', undefined, reason => waitReasons.push(reason))
+    .then(permit => { order.push('s2-start'); return permit })
+  const pOther = await coord.acquire('claude:default', 's3', '群B')
+  order.push('s3-start')
+  pOther.release()
+
+  assert.deepEqual(order, ['s1-start', 's3-start'])
+  assert.equal(waitReasons.length, 1)
+  assert.match(waitReasons[0], /群A/)
+
+  p1.release()
+  const p2 = await p2Promise
+  assert.deepEqual(order, ['s1-start', 's3-start', 's2-start'])
+  p2.release()
+})
+
+test('ResourceLeaseCoordinator handles Windows path normalization and abort while waiting', async () => {
+  const coord = new ResourceLeaseCoordinator()
+  const winKey = normalizeResourceKey('local', 'm1', 'C:/Repo/App/')
+  assert.equal(winKey, normalizeResourceKey('local', 'm1', 'c:\\repo\\app'))
+
+  const p1 = await coord.acquire(winKey, 's1', '架构师')
+  const controller = new AbortController()
+  const cancelled = coord.acquire(winKey, 's2', '开发者', controller.signal)
+  controller.abort()
+  await assert.rejects(cancelled, /lease-cancelled/)
+  assert.equal(coord.waitingCount(winKey), 0)
+  p1.release()
+})
+
+test('GroupStore enforces UNIQUE(group_id, platform_id, account_id) and releases slot on removal', () => {
+  const db = createTestDb()
+  for (const id of ['s1', 's2', 's3', 's4']) {
+    db.prepare('INSERT INTO managed_sessions (id, group_id, archived_at, updated_at) VALUES (?, NULL, NULL, 1)').run(id)
+  }
+  const store = new GroupStore(db)
+  const g1 = store.createGroup({ title: '研发群' })
+  const g2 = store.createGroup({ title: '评审群' })
+
+  const a1 = store.addAgent({ groupId: g1.id, sessionId: 's1', name: '架构师', platformId: 'chatgpt', accountId: 'default' })
+  assert.throws(
+    () => store.addAgent({ groupId: g1.id, sessionId: 's2', name: '分身', platformId: 'chatgpt', accountId: 'default' }),
+    GroupAccountConflictError
+  )
+  const a2 = store.addAgent({ groupId: g1.id, sessionId: 's2', name: '开发者', platformId: 'chatgpt', accountId: 'acc-2' })
+  store.addAgent({ groupId: g2.id, sessionId: 's3', name: '评审官', platformId: 'chatgpt', accountId: 'default' })
+  assert.deepEqual([...store.occupiedAccountsInGroup(g1.id, 'chatgpt', a1.id)], ['acc-2'])
+  assert.throws(() => store.updateAgentIdentity(a2.id, 'chatgpt', 'default'), GroupAccountConflictError)
+
+  store.updateAgent(a1.id, { muted: true })
+  assert.throws(
+    () => store.addAgent({ groupId: g1.id, sessionId: 's4', name: '替补', platformId: 'chatgpt', accountId: 'default' }),
+    GroupAccountConflictError
+  )
+
+  const removed = store.removeAgent(a1.id)
+  assert.deepEqual({ ...removed }, { groupId: g1.id, sessionId: 's1' })
+  assert.equal(db.prepare('SELECT group_id FROM managed_sessions WHERE id = ?').get('s1').group_id, null)
+  const replacement = store.addAgent({ groupId: g1.id, sessionId: 's4', name: '新架构师', platformId: 'chatgpt', accountId: 'default' })
+  assert.equal(replacement.accountId, 'default')
+
+  const m1 = store.appendMessage({ groupId: g1.id, senderKind: 'user', senderName: '我', text: '大家好' })
+  store.appendMessage({ groupId: g1.id, senderKind: 'system', senderName: '系统', text: '提示' })
+  store.appendMessage({ groupId: g1.id, senderKind: 'agent', senderAgentId: a2.id, senderName: '开发者', text: '', status: 'working' })
+  const m4 = store.appendMessage({ groupId: g1.id, senderKind: 'agent', senderAgentId: a2.id, senderName: '开发者', text: '收到', status: 'done' })
+  assert.equal(m1.seq, 1)
+  assert.equal(m4.seq, 4)
+  assert.deepEqual(store.listUnreadMessages(g1.id, 0, replacement.id).map(item => item.seq), [1, 4])
+  assert.deepEqual(store.listUnreadMessages(g1.id, 0, a2.id).map(item => item.seq), [1])
+
+  assert.deepEqual(store.archiveGroup(g1.id).sort(), ['s2', 's4'])
+  assert.notEqual(db.prepare('SELECT archived_at FROM managed_sessions WHERE id = ?').get('s2').archived_at, null)
+  store.unarchiveGroup(g1.id)
+  assert.equal(db.prepare('SELECT archived_at FROM managed_sessions WHERE id = ?').get('s2').archived_at, null)
+  db.close()
+})
+
+function createGroupFixture(onSend = () => 'ok', extraDeps = {}) {
+  const db = createTestDb()
+  const store = new GroupStore(db)
+  const runtimes = new Map()
+  const sentPrompts = []
+  let seqId = 0
+  const stopped = []
+
+  const manager = new GroupManager({
+    store,
+    accountSendCoordinator: new AccountSendCoordinator(),
+    resourceLeaseCoordinator: new ResourceLeaseCoordinator(),
+    listAccounts: () => [{ id: 'default', label: '默认账号', hasQuota: true }],
+    listProjectNames: () => new Map(),
+    getRuntime: id => runtimes.get(id),
+    createMemberRuntime: ({ platformId, accountId, name, localCwd }) => {
+      const id = 's' + (++seqId)
+      db.prepare('INSERT INTO managed_sessions (id, group_id, archived_at, updated_at) VALUES (?, NULL, NULL, 1)').run(id)
+      const rt = createFakeRuntime({
+        id,
+        title: name,
+        platformId,
+        accountId,
+        ...(localCwd ? { cwd: localCwd } : {}),
+        onSend: async req => {
+          const capturedAttachments = (req.attachments ?? []).map(file => ({
+            ...file,
+            content: readFileSync(file.path, 'utf8')
+          }))
+          sentPrompts.push({ id, text: req.text, turnId: req.groupTurnId, attachments: capturedAttachments })
+          return onSend(req)
+        },
+        onStop: turnId => { stopped.push(turnId) }
+      })
+      runtimes.set(id, rt)
+      return rt
+    },
+    getLastSlotBounds: () => ({ x: 0, y: 0, width: 1000, height: 700 }),
+    archiveMemberSession: () => {},
+    unarchiveMemberSession: () => {},
+    purgeArchivedMemberSession: () => {},
+    onGroupsChanged: () => {},
+    onGroupSnapshotChanged: () => {},
+    onSessionsChanged: () => {},
+    ...extraDeps
+  })
+
+  return { db, store, runtimes, sentPrompts, stopped, manager }
+}
+
+test('GroupManager serializes @全体, enforces auto-relay hop cap, and supports expand + remove', async () => {
+  const { db, runtimes, sentPrompts, manager } = createGroupFixture()
+  // Expand an existing standalone session into a group.
+  db.prepare('INSERT INTO managed_sessions (id, group_id, archived_at, updated_at) VALUES (?, NULL, NULL, 1)').run('origin')
+  const originRt = createFakeRuntime({
+    id: 'origin',
+    title: '架构师',
+    platformId: 'claude',
+    accountId: 'default',
+    onSend: async req => { sentPrompts.push({ id: 'origin', text: req.text, turnId: req.groupTurnId }); return 'ok' }
+  })
+  runtimes.set('origin', originRt)
+  const group = manager.expandSessionToGroup('origin', '协作群')
+  manager.updateGroup(group.id, { dispatchMode: 'auto_relay', maxRelayTurns: 1, allOrder: 'serial' })
+
+  assert.throws(() => manager.addAgent(group.id, { name: '冲突号', platformId: 'claude', accountId: 'default' }), GroupAccountConflictError)
+  const dev = manager.addAgent(group.id, { name: '开发者', platformId: 'chatgpt', accountId: 'default' })
+  assert.deepEqual([...manager.excludedAccountIdsForSession('origin', 'claude')], [])
+  assert.throws(() => manager.assertCanSwitchSessionPlatform(dev.sessionId, 'claude'), GroupAccountConflictError)
+
+  // Send @全体 in serial mode: only 架构师 starts first.
+  manager.sendUserMessage(group.id, { text: '@全体 请评审方案', targetAll: true })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(sentPrompts.length, 1)
+  assert.equal(sentPrompts[0].id, 'origin')
+
+  // Settling 架构师's reply with trailing 【交接】@开发者 triggers relay #1 (capped at 1) AND wakes next serial delivery.
+  originRt.__markIdle()
+  manager.onAgentReplySettled('origin', '请落实方案。\n【交接】@开发者', sentPrompts[0].turnId)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(sentPrompts.length, 2)
+  assert.equal(sentPrompts[1].id, dev.sessionId)
+  assert.equal(sentPrompts[1].attachments.length, 1)
+  assert.match(sentPrompts[1].text, /见附件 `group-context-\d+\.md`/)
+  assert.match(sentPrompts[1].attachments[0].content, /【交接】@开发者/)
+
+  // Settling 开发者 handing off to @架构师 must NOT trigger relay #2 (cap reached = 1).
+  runtimes.get(dev.sessionId).__markIdle()
+  manager.onAgentReplySettled(dev.sessionId, '已经落实。\n【交接】@架构师', sentPrompts[1].turnId)
+  await new Promise(resolve => setImmediate(resolve))
+  const snapshot = manager.getSnapshot(group.id)
+  assert.equal(snapshot.messages.some(msg => msg.text.includes('达到自动接力上限')), true)
+
+  // Removing 开发者 frees the slot and returns session to standalone.
+  assert.equal(await manager.removeAgent(dev.id), true)
+  assert.equal(runtimes.get(dev.sessionId).getGroupId(), null)
+  const dev2 = manager.addAgent(group.id, { name: '开发者2', platformId: 'chatgpt', accountId: 'default' })
+  assert.equal(dev2.accountId, 'default')
+  db.close()
+})
+
+
+function addTestMembers(manager, groupId) {
+  const a = manager.addAgent(groupId, { name: '架构师', platformId: 'chatgpt', accountId: 'default' })
+  const b = manager.addAgent(groupId, { name: '开发者', platformId: 'claude', accountId: 'default' })
+  return { a, b }
+}
+
+test('the next serial recipient starts after a terminal send refusal', async () => {
+  const { db, manager, sentPrompts } = createGroupFixture(req => req.platformId === 'chatgpt' ? 'no-composer' : 'ok')
+  const group = manager.createGroup({ title: '串行群', allOrder: 'serial' })
+  const { a, b } = addTestMembers(manager, group.id)
+  manager.sendUserMessage(group.id, { text: '开始', targetAll: true })
+  await tick()
+  assert.deepEqual(sentPrompts.map(item => item.id), [a.sessionId, b.sessionId])
+  assert.equal(manager.getSnapshot(group.id).deliveries.find(item => item.agentId === a.id).status, 'failed')
+  db.close()
+})
+
+test('a parallel broadcast waits for the same agent and accepts only its matching reply', async () => {
+  const { db, manager, sentPrompts, runtimes } = createGroupFixture()
+  const group = manager.createGroup({ title: '并行群', allOrder: 'parallel' })
+  const { a } = addTestMembers(manager, group.id)
+  const first = manager.sendUserMessage(group.id, { text: '第一轮', targetAll: true })
+  const second = manager.sendUserMessage(group.id, { text: '第二轮', targetAll: true })
+  await tick()
+  assert.equal(sentPrompts.length, 2)
+  const firstTurn = sentPrompts.find(item => item.id === a.sessionId)
+  manager.onAgentReplySettled(a.sessionId, '早先单聊回复')
+  manager.onAgentReplySettled(a.sessionId, '旧轮次回复', 'older-group-turn')
+  assert.equal(manager.getSnapshot(group.id).messages.find(item => item.senderAgentId === a.id && item.replyToSeq === first.seq).status, 'working')
+  runtimes.get(a.sessionId).__markIdle()
+  manager.onAgentReplySettled(a.sessionId, '第一轮回复', firstTurn.turnId)
+  await tick()
+  assert.equal(sentPrompts.length, 3)
+  const messages = manager.getSnapshot(group.id).messages
+  assert.equal(messages.find(item => item.senderAgentId === a.id && item.replyToSeq === first.seq).text, '第一轮回复')
+  assert.equal(messages.find(item => item.senderAgentId === a.id && item.replyToSeq === second.seq).status, 'working')
+  db.close()
+})
+
+test('cancelling a sending delivery propagates the abort and stopping a confirmed round calls its runtime', async () => {
+  let observedAbort = false
+  const { db, manager, stopped } = createGroupFixture(req => req.platformId === 'chatgpt'
+    ? new Promise(resolve => req.signal.addEventListener('abort', () => { observedAbort = true; resolve('cancelled') }, { once: true }))
+    : 'ok')
+  const group = manager.createGroup({ title: '取消派发', allOrder: 'serial' })
+  const { a, b } = addTestMembers(manager, group.id)
+  manager.sendUserMessage(group.id, { text: '开始', targetAll: true })
+  await tick()
+  const first = manager.getSnapshot(group.id).deliveries.find(item => item.agentId === a.id)
+  assert.equal(await manager.cancelDelivery(group.id, first.id), true)
+  assert.equal(observedAbort, true)
+  await tick()
+  const second = manager.getSnapshot(group.id).deliveries.find(item => item.agentId === b.id)
+  assert.equal(second.status, 'working')
+  await manager.stopAllInGroup(group.id)
+  assert.deepEqual(stopped, [second.id])
+  db.close()
+})
+
+test('typing interrupts an older relay and a later relay folds foreign executable examples', async () => {
+  const { db, manager, sentPrompts, runtimes } = createGroupFixture()
+  const group = manager.createGroup({ title: '接力群', dispatchMode: 'auto_relay' })
+  const { a, b } = addTestMembers(manager, group.id)
+  manager.sendUserMessage(group.id, { text: '第一轮' })
+  await tick()
+  manager.notifyComposerTyping(group.id)
+  runtimes.get(a.sessionId).__markIdle()
+  manager.onAgentReplySettled(a.sessionId, '请接手。\n【交接】@开发者', sentPrompts[0].turnId)
+  await tick()
+  assert.equal(sentPrompts.length, 1)
+
+  manager.sendUserMessage(group.id, { text: '第二轮' })
+  await tick()
+  runtimes.get(a.sessionId).__markIdle()
+  const reply = ['~~~json', '{"command":"example","description":"示例"}', '~~~', '【交接】@开发者'].join('\n')
+  manager.onAgentReplySettled(a.sessionId, reply, sentPrompts[1].turnId)
+  await tick()
+  assert.equal(sentPrompts[2].id, b.sessionId)
+  assert.match(sentPrompts[2].text, /指令已折叠/)
+  assert.doesNotMatch(sentPrompts[2].text, /"command"/)
+  db.close()
+})
+
+test('published context follows completion order and unfinished messages recover as stopped', () => {
+  const db = createTestDb()
+  const store = new GroupStore(db)
+  const group = store.createGroup({ title: '延迟回复' })
+  const late = store.appendMessage({ groupId: group.id, senderKind: 'agent', senderName: 'Agent', text: '', status: 'working' })
+  const user = store.appendMessage({ groupId: group.id, senderKind: 'user', senderName: '用户', text: '后续请求' })
+  const pending = store.appendMessage({ groupId: group.id, senderKind: 'agent', senderName: 'Agent', text: '', status: 'queued' })
+  const resolved = store.updateMessage(late.id, { status: 'done', text: '迟到的回复' })
+  assert.ok(resolved.seq < user.seq && resolved.contextSeq > user.contextSeq)
+  assert.deepEqual(store.listUnreadMessages(group.id, user.contextSeq).map(item => item.id), [late.id])
+  const restored = new GroupStore(db)
+  assert.equal(restored.getMessage(pending.id).status, 'stopped')
+  assert.match(restored.getMessage(pending.id).error, /原始网页/)
+  db.close()
+})
+
+test('duplicate and broadcast aliases cannot become ambiguous group member names', () => {
+  const { db, manager } = createGroupFixture()
+  const group = manager.createGroup({ title: '名称' })
+  const { b } = addTestMembers(manager, group.id)
+  assert.throws(() => manager.addAgent(group.id, { name: '开发者', platformId: 'gemini', accountId: 'default' }), /同名/)
+  assert.throws(() => manager.updateAgent(b.id, { name: 'ALL' }), /保留/)
+  db.close()
+})
+
+test('the complete prompt fits the composer limit while retaining the entire accepted user message', () => {
+  const text = 'T'.repeat(groupChat.GROUP_USER_TEXT_MAX)
+  const result = formatGroupDeltaPrompt({
+    group: { title: '测试群', dispatchMode: 'auto_relay' },
+    self: { id: 'a', name: '开发者', rolePrompt: 'R'.repeat(4000), platformId: 'chatgpt' },
+    agents: [], unreadMessages: [], triggerText: text
+  })
+  assert.ok(result.prompt.length <= groupChat.GROUP_PROMPT_TEXT_MAX)
+  assert.ok(result.prompt.endsWith(GROUP_DISPATCH_BOUNDARY + text))
+})
+
+test('unlimited auto-relay (maxRelayTurns = 0) formats without cap and continues past finite limits', async () => {
+  assert.equal(clampMaxRelayTurns(0), 0)
+  assert.equal(clampMaxRelayTurns(-2), 1)
+  assert.equal(clampMaxRelayTurns(99), 10)
+  const delta = formatGroupDeltaPrompt({
+    group: { title: '无限群', dispatchMode: 'auto_relay' },
+    self: { id: 'a', name: '架构师', rolePrompt: '', platformId: 'chatgpt' },
+    agents: [{ id: 'a', name: '架构师', platformId: 'chatgpt', muted: false }],
+    unreadMessages: [],
+    triggerText: '开始',
+    isAutoRelay: true,
+    relayDepth: 4,
+    maxRelayTurns: 0
+  })
+  assert.match(delta.prompt, /第 4 棒，无上限/)
+
+  const { db, manager, sentPrompts, runtimes } = createGroupFixture()
+  const group = manager.createGroup({ title: '无限测试', dispatchMode: 'auto_relay', maxRelayTurns: 0 })
+  const { a, b } = addTestMembers(manager, group.id)
+  manager.sendUserMessage(group.id, { text: '@架构师 开始' })
+  await tick()
+  for (let hop = 1; hop <= 4; hop++) {
+    const speaker = hop % 2 === 1 ? a : b
+    const next = hop % 2 === 1 ? b : a
+    const last = sentPrompts[sentPrompts.length - 1]
+    runtimes.get(speaker.sessionId).__markIdle()
+    manager.onAgentReplySettled(speaker.sessionId, `第 ${hop} 棒完成。\n【交接】@${next.name}`, last.turnId)
+    await tick()
+  }
+  const snapshot = manager.getSnapshot(group.id)
+  assert.equal(snapshot.relayCount, 4)
+  assert.equal(snapshot.messages.some(msg => msg.text.includes('达到自动接力上限')), false)
+  assert.equal(snapshot.messages.some(msg => msg.text.includes('第 4 棒，无上限')), true)
+  db.close()
+})
+
+test('unread group history is uploaded as a temporary markdown attachment, cleaned up after send, and does not advance cursor on upload failure', async () => {
+  let sendOutcome = 'ok'
+  const { db, manager, sentPrompts, runtimes } = createGroupFixture(() => sendOutcome)
+  const group = manager.createGroup({ title: '附件共享群', dispatchMode: 'auto_relay' })
+  const { a, b } = addTestMembers(manager, group.id)
+
+  // First turn has no unread history -> no attachment.
+  manager.sendUserMessage(group.id, { text: '@架构师 开始' })
+  await tick()
+  assert.equal(sentPrompts.length, 1)
+  assert.equal(sentPrompts[0].attachments.length, 0)
+
+  // Agent A replies with executable code and hands off to Agent B -> unread history goes into .md attachment.
+  runtimes.get(a.sessionId).__markIdle()
+  const aReply = ['```json', '{"command":"echo hi","description":"测试命令"}', '```', '【交接】@开发者'].join('\n')
+  manager.onAgentReplySettled(a.sessionId, aReply, sentPrompts[0].turnId)
+  await tick()
+  // Wait for async writeFile + sendGroupTurn + finally rm cleanup.
+  for (let i = 0; i < 6; i++) await tick()
+  assert.equal(sentPrompts.length, 2)
+  const toB = sentPrompts[1]
+  assert.equal(toB.id, b.sessionId)
+  assert.equal(toB.attachments.length, 1)
+  assert.equal(toB.attachments[0].mimeType, 'text/markdown')
+  assert.match(toB.attachments[0].fileName, /^group-context-\d+\.md$/)
+  assert.equal(toB.text.includes(toB.attachments[0].fileName), true)
+  assert.equal(toB.text.includes('@架构师 开始'), false)
+  assert.equal(toB.attachments[0].content.includes('@架构师 开始'), true)
+  assert.equal(existsSync(toB.attachments[0].path), false, 'temporary attachment file must be removed after send finishes')
+
+  // Settle B's reply first so the next delivery runs immediately.
+  runtimes.get(b.sessionId).__markIdle()
+  manager.onAgentReplySettled(b.sessionId, '已收到。', toB.turnId)
+  await tick()
+
+  // Upload failure must clean up temp file and NOT advance lastSeenGroupSeq.
+  const beforeCursor = manager.getSnapshot(group.id).agents.find(agent => agent.id === b.id).lastSeenGroupSeq
+  sendOutcome = 'upload-failed'
+  manager.sendUserMessage(group.id, { text: '新的共享消息' })
+  manager.sendUserMessage(group.id, { text: '@开发者 看看新消息' })
+  await tick()
+  const failedCall = sentPrompts[sentPrompts.length - 1]
+  assert.equal(failedCall.attachments.length, 1)
+  assert.equal(existsSync(failedCall.attachments[0].path), false)
+  const afterAgent = manager.getSnapshot(group.id).agents.find(agent => agent.id === b.id)
+  assert.equal(afterAgent.lastSeenGroupSeq, beforeCursor)
+  const failedMsg = manager.getSnapshot(group.id).messages.find(msg => msg.senderAgentId === b.id && msg.status === 'failed')
+  assert.ok(failedMsg)
+  assert.match(failedMsg.error, /附件上传失败/)
+  db.close()
+})
+
+test('unmentioned message respects defaultAgentId modes: latest speaker (default), pinned agent, and first unmuted', async () => {
+  const { db, manager, sentPrompts, runtimes } = createGroupFixture()
+  const group = manager.createGroup({ title: '默认续聊群', dispatchMode: 'mention' })
+  assert.equal(group.defaultAgentId, null)
+  const { a, b } = addTestMembers(manager, group.id)
+
+  // No speaker yet in default (latest speaker) mode -> falls back to first unmuted member (a).
+  manager.sendUserMessage(group.id, { text: '第一句' })
+  await tick()
+  assert.equal(sentPrompts[0].id, a.sessionId)
+  runtimes.get(a.sessionId).__markIdle()
+  manager.onAgentReplySettled(a.sessionId, 'A 回复。', sentPrompts[0].turnId)
+  await tick()
+
+  // Explicitly mention b and let b reply -> b becomes the latest speaking agent.
+  manager.sendUserMessage(group.id, { text: '@开发者 请补充' })
+  await tick()
+  assert.equal(sentPrompts[1].id, b.sessionId)
+  runtimes.get(b.sessionId).__markIdle()
+  manager.onAgentReplySettled(b.sessionId, 'B 回复。', sentPrompts[1].turnId)
+  await tick()
+
+  // Default mode (null) follows the latest unmuted speaker (b).
+  manager.sendUserMessage(group.id, { text: '继续说说' })
+  await tick()
+  assert.equal(sentPrompts[2].id, b.sessionId)
+  runtimes.get(b.sessionId).__markIdle()
+  manager.onAgentReplySettled(b.sessionId, 'B 继续。', sentPrompts[2].turnId)
+  await tick()
+
+  // Pinning defaultAgentId to a sends unmentioned messages to a even though b spoke last.
+  manager.updateGroup(group.id, { defaultAgentId: a.id })
+  manager.sendUserMessage(group.id, { text: '按固定默认发言' })
+  await tick()
+  assert.equal(sentPrompts[3].id, a.sessionId)
+  runtimes.get(a.sessionId).__markIdle()
+  manager.onAgentReplySettled(a.sessionId, 'A 回复。', sentPrompts[3].turnId)
+  await tick()
+
+  // Selecting GROUP_DEFAULT_AGENT_FIRST always picks the first unmuted member even if b spoke last.
+  manager.sendUserMessage(group.id, { text: '@开发者 再补充' })
+  await tick()
+  runtimes.get(b.sessionId).__markIdle()
+  manager.onAgentReplySettled(b.sessionId, 'B 最新。', sentPrompts[4].turnId)
+  await tick()
+  manager.updateGroup(group.id, { defaultAgentId: GROUP_DEFAULT_AGENT_FIRST })
+  manager.sendUserMessage(group.id, { text: '选首个未静音' })
+  await tick()
+  assert.equal(sentPrompts[5].id, a.sessionId)
+  runtimes.get(a.sessionId).__markIdle()
+  manager.onAgentReplySettled(a.sessionId, 'A 首个。', sentPrompts[5].turnId)
+  await tick()
+
+  // Switching back to null (latest speaker) follows a (who just spoke at step 5), then b after b replies; muting b falls back to a.
+  manager.updateGroup(group.id, { defaultAgentId: null })
+  manager.sendUserMessage(group.id, { text: '切回最新发言' })
+  await tick()
+  assert.equal(sentPrompts[6].id, a.sessionId)
+  runtimes.get(a.sessionId).__markIdle()
+  manager.onAgentReplySettled(a.sessionId, 'A 收到。', sentPrompts[6].turnId)
+  await tick()
+  manager.sendUserMessage(group.id, { text: '@开发者 再次发言' })
+  await tick()
+  runtimes.get(b.sessionId).__markIdle()
+  manager.onAgentReplySettled(b.sessionId, 'B 收到。', sentPrompts[7].turnId)
+  await tick()
+  manager.sendUserMessage(group.id, { text: '应跟随 B' })
+  await tick()
+  assert.equal(sentPrompts[8].id, b.sessionId)
+  runtimes.get(b.sessionId).__markIdle()
+  manager.onAgentReplySettled(b.sessionId, 'B 确认。', sentPrompts[8].turnId)
+  await tick()
+  manager.updateAgent(b.id, { muted: true })
+  manager.sendUserMessage(group.id, { text: '换你来' })
+  await tick()
+  assert.equal(sentPrompts[9].id, a.sessionId)
+  runtimes.get(a.sessionId).__markIdle()
+  manager.onAgentReplySettled(a.sessionId, 'A 接手。', sentPrompts[9].turnId)
+  await tick()
+
+  // Removing a pinned default agent resets defaultAgentId back to null (latest speaker mode).
+  manager.updateGroup(group.id, { defaultAgentId: a.id })
+  await manager.removeAgent(a.id)
+  assert.equal(manager.getSnapshot(group.id).group.defaultAgentId, null)
+  db.close()
+})
+
+test('newer replies from muted members cannot hide the latest eligible speaker', async () => {
+  const { db, manager, store, sentPrompts } = createGroupFixture()
+  const group = manager.createGroup({ title: '默认续聊群' })
+  const { b } = addTestMembers(manager, group.id)
+  const muted = manager.addAgent(group.id, { name: '审查员', platformId: 'gemini' })
+  store.appendMessage({ groupId: group.id, senderKind: 'agent', senderAgentId: b.id, senderName: b.name, text: '早先回复' })
+  for (let index = 0; index < 50; index++) {
+    store.appendMessage({ groupId: group.id, senderKind: 'agent', senderAgentId: muted.id, senderName: muted.name, text: '较新回复' })
+  }
+  manager.updateAgent(muted.id, { muted: true })
+  manager.sendUserMessage(group.id, { text: '继续讨论' })
+  await tick()
+  assert.equal(sentPrompts[0].id, b.sessionId)
+  db.close()
+})
+
+test('diagnoseRelayMentions reports no-handoff-line, boundary, muted, self, and code reasons without prefix false positives', () => {
+  const agents = [
+    { id: 'a1', name: '全栈开发', muted: false },
+    { id: 'a2', name: '代码审查', muted: false },
+    { id: 'a3', name: '静音审查', muted: true },
+    { id: 'a4', name: '前端', muted: false },
+    { id: 'a5', name: '前端开发', muted: false }
+  ]
+  const prose = diagnoseRelayMentions('@全栈开发 @代码审查请看 @静音审查 `@前端开发` @前端开发x', 'a1', agents)
+  assert.deepEqual([...prose.targetIds], [])
+  assert.deepEqual(JSON.parse(JSON.stringify(prose.skipped.map(item => [item.name, item.reason, item.nextChar ?? '']))), [
+    ['全栈开发', 'no-handoff-line', ''],
+    ['静音审查', 'no-handoff-line', ''],
+    ['代码审查', 'boundary', '请'],
+    ['前端开发', 'boundary', 'x']
+  ])
+  const handoff = diagnoseRelayMentions('【交接】@全栈开发 @静音审查 @代码审查请看', 'a1', agents)
+  assert.deepEqual([...handoff.targetIds], [])
+  assert.deepEqual(JSON.parse(JSON.stringify(handoff.skipped.map(item => [item.name, item.reason, item.nextChar ?? '']))), [
+    ['全栈开发', 'self', ''],
+    ['静音审查', 'muted', ''],
+    ['代码审查', 'boundary', '请']
+  ])
+  const codeOnly = diagnoseRelayMentions('示例 `@代码审查`', 'a1', agents)
+  assert.deepEqual(JSON.parse(JSON.stringify(codeOnly.skipped.map(item => [item.name, item.reason]))), [['代码审查', 'code']])
+})
+
+test('resetGroup clears messages, cursors, relay state, and starts new chats while keeping roles and config', async () => {
+  const { db, manager, store, runtimes, sentPrompts, stopped } = createGroupFixture()
+  const resetOrder = []
+  let failResetFor = ''
+  const group = manager.createGroup({ title: '协作群', dispatchMode: 'auto_relay', maxRelayTurns: 0 })
+  const { a, b } = addTestMembers(manager, group.id)
+  manager.updateAgent(a.id, { rolePrompt: '负责架构设计', muted: false })
+  manager.updateAgent(b.id, { rolePrompt: '负责编码实现', muted: true })
+
+  // Mark member a loaded (running after send), member b unloaded; hook resetForGroup.
+  for (const agent of [a, b]) {
+    const rt = runtimes.get(agent.sessionId)
+    rt.resetForGroup = async () => {
+      if (failResetFor === agent.id) throw new Error('页面正忙')
+      resetOrder.push(`${agent.name}:${rt.isLoaded() ? 'loaded' : 'unloaded'}`)
+      rt.__markIdle()
+    }
+  }
+
+  manager.sendUserMessage(group.id, { text: '@架构师 第一轮' })
+  await tick()
+  manager.updateGroup(group.id, { paused: true })
+  assert.ok(store.listMessages(group.id).length >= 2)
+
+  // If a loaded member fails to reset, messages and cursors must NOT be wiped and unloaded member stays untouched.
+  failResetFor = a.id
+  await assert.rejects(() => manager.resetGroup(group.id), /架构师.*页面正忙/)
+  assert.equal(resetOrder.length, 0)
+  assert.ok(store.listMessages(group.id).some(msg => msg.text.includes('第一轮')))
+
+  // Successful reset stops active delivery, resets loaded before unloaded, clears messages/cursors/paused, keeps roles.
+  failResetFor = ''
+  assert.equal(await manager.resetGroup(group.id), true)
+  assert.equal(stopped.length, 1)
+  assert.deepEqual(resetOrder, ['架构师:loaded', '开发者:unloaded'])
+
+  const snap = manager.getSnapshot(group.id)
+  assert.equal(snap.group.title, '协作群')
+  assert.equal(snap.group.dispatchMode, 'auto_relay')
+  assert.equal(snap.group.maxRelayTurns, 0)
+  assert.equal(snap.group.paused, false)
+  assert.equal(snap.relayCount, 0)
+  assert.equal(snap.deliveries.length, 0)
+  assert.equal(snap.agents.length, 2)
+  assert.equal(snap.agents.find(item => item.id === a.id).rolePrompt, '负责架构设计')
+  assert.equal(snap.agents.find(item => item.id === a.id).lastSeenGroupSeq, 0)
+  assert.equal(snap.agents.find(item => item.id === b.id).rolePrompt, '负责编码实现')
+  assert.equal(snap.agents.find(item => item.id === b.id).muted, true)
+  assert.equal(snap.agents.find(item => item.id === b.id).lastSeenGroupSeq, 0)
+  assert.equal(snap.messages.some(msg => msg.senderKind !== 'system'), false)
+  assert.match(snap.messages[0].text, /已重置/)
+  assert.equal(snap.messages[0].seq, 1)
+
+  // Subsequent user message works cleanly and starts right after the reset notice.
+  manager.sendUserMessage(group.id, { text: '@架构师 新一轮' })
+  await tick()
+  assert.equal(sentPrompts.length, 2)
+  assert.match(sentPrompts[1].text, /新一轮/)
+  assert.equal(store.listMessages(group.id).at(-2).seq, 2)
+  db.close()
+})
+
+test('a partially reset group resends retained history to members that switched conversations', async () => {
+  const { db, manager, store, runtimes, sentPrompts } = createGroupFixture()
+  const group = manager.createGroup({ title: '协作群' })
+  const { a, b } = addTestMembers(manager, group.id)
+  manager.sendUserMessage(group.id, { text: '@全体 保留这段群历史' })
+  await tick()
+  for (const [index, agent] of [a, b].entries()) {
+    runtimes.get(agent.sessionId).__markIdle()
+    manager.onAgentReplySettled(agent.sessionId, agent.name + '已收到。', sentPrompts[index].turnId)
+    await tick()
+  }
+  const previous = store.getAgent(b.id).lastSeenGroupSeq
+  assert.ok(store.getAgent(a.id).lastSeenGroupSeq > 0 && previous > 0)
+  runtimes.get(a.sessionId).resetForGroup = async () => {}
+  runtimes.get(b.sessionId).resetForGroup = async () => { throw new Error('页面导航失败') }
+  await assert.rejects(manager.resetGroup(group.id), /页面导航失败/)
+  assert.equal(store.getAgent(a.id).lastSeenGroupSeq, 0)
+  assert.equal(store.getAgent(b.id).lastSeenGroupSeq, previous)
+  manager.sendUserMessage(group.id, { text: '@架构师 继续' })
+  await tick()
+  assert.match(sentPrompts[2].attachments[0].content, /保留这段群历史/)
+  assert.match(sentPrompts[2].attachments[0].content, /架构师已收到/)
+  db.close()
+})
+
+test('onWaitingReason surfaces draft-blocking retry reasons in snapshot and clears once sent', async () => {
+  let resolveSend
+  const { db, manager } = createGroupFixture(req => new Promise(resolve => {
+    req.onWaitingReason?.('目标输入框有未发送草稿，请切入成员视图清空后自动继续…')
+    resolveSend = () => {
+      req.onWaitingReason?.('')
+      resolve('ok')
+    }
+  }))
+  const group = manager.createGroup({ title: '草稿阻塞' })
+  addTestMembers(manager, group.id)
+  manager.sendUserMessage(group.id, { text: '@架构师 你好' })
+  await tick()
+  assert.equal(manager.getSnapshot(group.id).deliveries[0].waitingReason, '目标输入框有未发送草稿，请切入成员视图清空后自动继续…')
+  resolveSend()
+  await tick()
+  assert.equal(manager.getSnapshot(group.id).deliveries[0].status, 'working')
+  assert.equal(manager.getSnapshot(group.id).deliveries[0].waitingReason, '')
+  db.close()
+})
+
+test('onAgentTurnStopped preserves explicit DSML failure reason on the stopped message', async () => {
+  const { db, manager, sentPrompts } = createGroupFixture()
+  const group = manager.createGroup({ title: '停止原因' })
+  const { a } = addTestMembers(manager, group.id)
+  manager.sendUserMessage(group.id, { text: '@架构师 检查' })
+  await tick()
+  const reason = '模型输出了无法解析的 DSML 工具调用且未能自动重发，请切入原始网页点击「重新生成」后重试。'
+  manager.onAgentTurnStopped(a.sessionId, sentPrompts[0].turnId, reason)
+  const msg = manager.getSnapshot(group.id).messages.find(item => item.senderAgentId === a.id)
+  assert.equal(msg.status, 'stopped')
+  assert.equal(msg.error, reason)
+  db.close()
+})
+
+test('parseGroupMentions and trailing handoff accept opening brackets while prose mentions stay inert', () => {
+  const agents = [
+    { id: 'self', name: '软件优化专家', muted: false },
+    { id: 'short', name: '全栈', muted: false },
+    { id: 'dev', name: '全栈开发', muted: false },
+    { id: 'rev', name: '代码审查', muted: false }
+  ]
+  const reply = '完成后把 diff 和单测结果发出来，我 @代码审查（gemini）逐行过。\n【交接】@全栈开发（chatgpt）'
+  assert.deepEqual([...extractRelayTargets(reply, 'self', agents)], ['dev'])
+  assert.deepEqual([...extractRelayTargets('【交接】：@全栈开发（chatgpt）、@代码审查（gemini）', 'self', agents)], ['dev', 'rev'])
+  assert.deepEqual([...extractRelayTargets('【交接】：@代码审查（gemini）、@全栈开发（chatgpt）', 'self', agents)], ['rev', 'dev'])
+  assert.deepEqual([...parseGroupMentions('@全栈开发(chatgpt) @代码审查[gemini] @全栈开发【备注】', agents).agentIds], ['dev', 'rev'])
+  assert.deepEqual([...parseGroupMentions('@代码审查(gemini) @全栈开发(chatgpt)', agents).agentIds], ['rev', 'dev'])
+  assert.deepEqual(JSON.parse(JSON.stringify(extractRelayAction('**【汇总】@代码审查 @全栈开发**\n【任务完成】', 'self', agents))), {
+    mode: 'join',
+    targetIds: ['rev', 'dev']
+  })
+  assert.deepEqual(JSON.parse(JSON.stringify(diagnoseRelayMentions(reply, 'self', agents))), {
+    targetIds: ['dev'],
+    skipped: []
+  })
+})
+
+test('explicit multi-@ defaults to parallel with peer awareness, supports per-message serial override in mention order, and never blocks unrelated agents', async () => {
+  const { db, manager, sentPrompts, runtimes } = createGroupFixture()
+  const group = manager.createGroup({ title: '真实并行群' })
+  assert.equal(group.allOrder, 'parallel')
+  const { a, b } = addTestMembers(manager, group.id)
+  const c = manager.addAgent(group.id, { name: '审查员', platformId: 'gemini', accountId: 'default' })
+
+  // Explicit @开发者 @架构师 starts both immediately in parallel with sibling & shared-cwd hints.
+  manager.sendUserMessage(group.id, { text: '@开发者 @架构师 各自分析' })
+  await tick()
+  assert.deepEqual(sentPrompts.map(item => item.id), [b.sessionId, a.sessionId])
+  assert.match(sentPrompts[0].text, /【并行协作】本轮同时并行派发给了：架构师/)
+  assert.match(sentPrompts[0].text, /【目录提示】你与 架构师 共享同一工作目录/)
+  assert.match(sentPrompts[1].text, /【并行协作】本轮同时并行派发给了：开发者/)
+
+  // While a & b are working, an unrelated @审查员 starts immediately without waiting.
+  manager.sendUserMessage(group.id, { text: '@审查员 顺便查下规范' })
+  await tick()
+  assert.equal(sentPrompts.length, 3)
+  assert.equal(sentPrompts[2].id, c.sessionId)
+
+  // Retry & forceAgentSpeak also run independently once their target agent is free.
+  for (const agent of [a, b, c]) {
+    runtimes.get(agent.sessionId).__markIdle()
+    const turn = sentPrompts.find(item => item.id === agent.sessionId)
+    manager.onAgentReplySettled(agent.sessionId, agent.name + ' 完成。', turn.turnId)
+  }
+  await tick()
+
+  // Per-message serial override follows @ mention order (@开发者 before @架构师) and lets @审查员 run independently.
+  sentPrompts.length = 0
+  manager.sendUserMessage(group.id, { text: '@开发者 @架构师 先出实现再评审', dispatchOrder: 'serial' })
+  await tick()
+  assert.deepEqual(sentPrompts.map(item => item.id), [b.sessionId])
+
+  manager.forceAgentSpeak(group.id, c.id, '独立补充')
+  await tick()
+  assert.deepEqual(sentPrompts.map(item => item.id), [b.sessionId, c.sessionId])
+
+  // Failing c and retrying c while b is still busy must start c immediately too.
+  runtimes.get(c.sessionId).__markIdle()
+  manager.onAgentTurnStopped(c.sessionId, sentPrompts[1].turnId, '临时错误')
+  const failedMsg = manager.getSnapshot(group.id).messages.find(msg => msg.senderAgentId === c.id && msg.status === 'stopped')
+  manager.retryMessageDelivery(group.id, failedMsg.id)
+  await tick()
+  assert.deepEqual(sentPrompts.map(item => item.id), [b.sessionId, c.sessionId, c.sessionId])
+
+  runtimes.get(b.sessionId).__markIdle()
+  manager.onAgentReplySettled(b.sessionId, '开发者实现完毕。', sentPrompts[0].turnId)
+  await tick()
+  assert.deepEqual(sentPrompts.map(item => item.id), [b.sessionId, c.sessionId, c.sessionId, a.sessionId])
+  assert.match(sentPrompts[3].attachments[0].content, /开发者实现完毕/)
+  db.close()
+})
+
+test('auto-relay 【交接】 fans out in parallel, uses wave depth, and 【汇总】 waits for all siblings and coalesces into one turn', async () => {
+  const { db, manager, sentPrompts, runtimes } = createGroupFixture()
+  const group = manager.createGroup({ title: '菱形协作群', dispatchMode: 'auto_relay', maxRelayTurns: 2 })
+  const arch = manager.addAgent(group.id, { name: '架构师', platformId: 'chatgpt', accountId: 'default' })
+  const fe = manager.addAgent(group.id, { name: '前端', platformId: 'claude', accountId: 'default' })
+  const be = manager.addAgent(group.id, { name: '后端', platformId: 'gemini', accountId: 'default' })
+  const rev = manager.addAgent(group.id, { name: '审查员', platformId: 'deepseek', accountId: 'default' })
+
+  manager.sendUserMessage(group.id, { text: '@架构师 拆解需求' })
+  await tick()
+  assert.equal(sentPrompts.length, 1)
+
+  // Wave 1: 架构师 fans out to 前端 & 后端 in parallel!
+  runtimes.get(arch.sessionId).__markIdle()
+  manager.onAgentReplySettled(arch.sessionId, '分头开发。\n【交接】@前端 @后端', sentPrompts[0].turnId)
+  await tick()
+  assert.deepEqual(sentPrompts.slice(1).map(item => item.id), [fe.sessionId, be.sessionId])
+  assert.equal(manager.getSnapshot(group.id).relayCount, 1)
+  assert.match(sentPrompts[1].text, /【汇总】@成员名/)
+
+  // 前端 finishes first and requests 【汇总】@审查员 -> MUST wait for 后端!
+  runtimes.get(fe.sessionId).__markIdle()
+  manager.onAgentReplySettled(fe.sessionId, '前端好了。\n【汇总】@审查员', sentPrompts[1].turnId)
+  await tick()
+  assert.equal(sentPrompts.length, 3, 'reviewer must wait for parallel sibling 后端')
+  const waiting = manager.getSnapshot(group.id).deliveries.find(item => item.agentId === rev.id)
+  assert.equal(waiting.status, 'waiting')
+  assert.match(waiting.waitingReason, /后端/)
+
+  // 后端 finishes and also requests 【汇总】@审查员 -> coalesces into ONE wave-2 delivery!
+  runtimes.get(be.sessionId).__markIdle()
+  manager.onAgentReplySettled(be.sessionId, '后端好了。\n【汇总】@审查员', sentPrompts[2].turnId)
+  await tick()
+  assert.equal(sentPrompts.length, 4, 'coalesced join must send exactly once')
+  assert.equal(sentPrompts[3].id, rev.sessionId)
+  assert.equal(manager.getSnapshot(group.id).relayCount, 2)
+  assert.match(sentPrompts[3].text, /前端好了/)
+  assert.match(sentPrompts[3].text, /后端好了/)
+
+  // Wave 2 is at maxRelayTurns = 2, so handing off again is blocked cleanly.
+  runtimes.get(rev.sessionId).__markIdle()
+  manager.onAgentReplySettled(rev.sessionId, '需继续。\n【交接】@架构师', sentPrompts[3].turnId)
+  await tick()
+  assert.equal(sentPrompts.length, 4)
+  assert.equal(manager.getSnapshot(group.id).messages.some(msg => msg.text.includes('达到自动接力上限')), true)
+  db.close()
+})
+
+test('【汇总】 releases cleanly with an incomplete-sibling note when a peer fails', async () => {
+  const { db, manager, sentPrompts, runtimes } = createGroupFixture()
+  const group = manager.createGroup({ title: '失败不死锁', dispatchMode: 'auto_relay', maxRelayTurns: 3 })
+  const a = manager.addAgent(group.id, { name: '前端', platformId: 'chatgpt', accountId: 'default' })
+  const b = manager.addAgent(group.id, { name: '后端', platformId: 'claude', accountId: 'default' })
+  const c = manager.addAgent(group.id, { name: '审查员', platformId: 'gemini', accountId: 'default' })
+
+  manager.sendUserMessage(group.id, { text: '@前端 @后端 并行开发' })
+  await tick()
+  runtimes.get(a.sessionId).__markIdle()
+  manager.onAgentReplySettled(a.sessionId, '前端完成。\n【汇总】@审查员', sentPrompts[0].turnId)
+  await tick()
+  assert.equal(sentPrompts.length, 2)
+
+  // Peer b stops/fails -> barrier releases c with status note!
+  runtimes.get(b.sessionId).__markIdle()
+  manager.onAgentTurnStopped(b.sessionId, sentPrompts[1].turnId, '网络超时')
+  await tick()
+  assert.equal(sentPrompts.length, 3)
+  assert.equal(sentPrompts[2].id, c.sessionId)
+  assert.match(sentPrompts[2].text, /后端（失败）/)
+  db.close()
+})
+
+test('a summary can target a sibling whose turn is still queued', async t => {
+  const { db, manager, sentPrompts, runtimes } = createGroupFixture()
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '排队汇总', dispatchMode: 'auto_relay' })
+  const { a, b } = addTestMembers(manager, group.id)
+  manager.sendUserMessage(group.id, { text: `@${b.name} 先处理旧任务` })
+  await tick()
+  manager.sendUserMessage(group.id, { text: `@${a.name} @${b.name} 并行处理新任务` })
+  await tick()
+  runtimes.get(a.sessionId).__markIdle()
+  manager.onAgentReplySettled(a.sessionId, `A 完成。\n【汇总】@${b.name}`, sentPrompts[1].turnId)
+  await tick()
+  assert.equal(sentPrompts.length, 2)
+  runtimes.get(b.sessionId).__markIdle()
+  manager.onAgentReplySettled(b.sessionId, 'B 的旧任务完成。', sentPrompts[0].turnId)
+  await tick()
+  assert.equal(sentPrompts[2].id, b.sessionId)
+  assert.match(sentPrompts[2].text, /并行处理新任务/)
+  runtimes.get(b.sessionId).__markIdle()
+  manager.onAgentReplySettled(b.sessionId, 'B 的新任务完成。', sentPrompts[2].turnId)
+  await tick()
+  assert.equal(sentPrompts[3].id, b.sessionId)
+  assert.match(sentPrompts[3].text, /A 完成/)
+})
+
+test('an immediate handoff runs separately from a pending summary and the summary includes earlier failures', async t => {
+  const { db, manager, sentPrompts, runtimes } = createGroupFixture()
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '交接独立派发', dispatchMode: 'auto_relay' })
+  const a = manager.addAgent(group.id, { name: 'A', platformId: 'chatgpt', accountId: 'default' })
+  const b = manager.addAgent(group.id, { name: 'B', platformId: 'claude', accountId: 'default' })
+  const c = manager.addAgent(group.id, { name: 'C', platformId: 'gemini', accountId: 'default' })
+  const d = manager.addAgent(group.id, { name: 'D', platformId: 'deepseek', accountId: 'default' })
+  manager.sendUserMessage(group.id, { text: '@A @B @D 并行执行' })
+  await tick()
+  runtimes.get(a.sessionId).__markIdle()
+  manager.onAgentReplySettled(a.sessionId, 'A 完成。\n【汇总】@C', sentPrompts[0].turnId)
+  runtimes.get(b.sessionId).__markIdle()
+  manager.onAgentReplySettled(b.sessionId, '独立交接。\n【交接】@C', sentPrompts[1].turnId)
+  await tick()
+  assert.equal(sentPrompts[3].id, c.sessionId)
+  assert.match(sentPrompts[3].text, /独立交接/)
+  assert.equal(manager.getSnapshot(group.id).deliveries.find(item => item.agentId === c.id && item.status === 'waiting').waitingReason.includes('D'), true)
+  runtimes.get(c.sessionId).__markIdle()
+  manager.onAgentReplySettled(c.sessionId, '交接完成。', sentPrompts[3].turnId)
+  runtimes.get(d.sessionId).__markIdle()
+  manager.onAgentTurnStopped(d.sessionId, sentPrompts[2].turnId, '网络中断')
+  await tick()
+  assert.match(sentPrompts[4].text, /D（失败）/)
+
+  manager.sendUserMessage(group.id, { text: '@A @B 再试一次' })
+  await tick()
+  runtimes.get(b.sessionId).__markIdle()
+  manager.onAgentTurnStopped(b.sessionId, sentPrompts[6].turnId, '网络中断')
+  runtimes.get(a.sessionId).__markIdle()
+  manager.onAgentReplySettled(a.sessionId, 'A 最后完成。\n【汇总】@D', sentPrompts[5].turnId)
+  await tick()
+  assert.equal(sentPrompts[7].id, d.sessionId)
+  assert.match(sentPrompts[7].text, /B（失败）/)
+})
+
+test('a long merged summary keeps every source in its attachment', async t => {
+  const { db, manager, sentPrompts, runtimes } = createGroupFixture()
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '长汇总', dispatchMode: 'auto_relay' })
+  const { a, b } = addTestMembers(manager, group.id)
+  const c = manager.addAgent(group.id, { name: '审查员', platformId: 'gemini', accountId: 'default' })
+  manager.sendUserMessage(group.id, { text: `@${a.name} @${b.name} 执行` })
+  await tick()
+  const longReply = '细节'.repeat(GROUP_USER_TEXT_MAX / 2) + '第一份结论'
+  runtimes.get(a.sessionId).__markIdle()
+  manager.onAgentReplySettled(a.sessionId, `${longReply}\n【汇总】@审查员`, sentPrompts[0].turnId)
+  runtimes.get(b.sessionId).__markIdle()
+  manager.onAgentReplySettled(b.sessionId, '第二份结论\n【汇总】@审查员', sentPrompts[1].turnId)
+  await tick()
+  const summary = sentPrompts[2]
+  assert.equal(summary.id, c.sessionId)
+  assert.match(summary.text, /随消息上传的附件/)
+  assert.ok(summary.attachments[0].content.includes(longReply))
+  assert.match(summary.attachments[0].content, /第二份结论/)
+})
+
+test('merging pending summaries does not consume a slot or stop at the dispatch cap', async t => {
+  const cap = GROUP_MAX_RELAY_DISPATCHES_PER_TURN
+  const accounts = Array.from({ length: cap + 4 }, (_, index) => ({ id: `account-${index}`, label: `账号 ${index}` }))
+  const { db, manager, sentPrompts, runtimes } = createGroupFixture(() => 'ok', { listAccounts: () => accounts })
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '额度与合并', dispatchMode: 'auto_relay' })
+  const agents = accounts.map((account, index) => manager.addAgent(group.id, { name: `M${index}`, platformId: 'chatgpt', accountId: account.id }))
+  const firstTargets = agents.slice(3, cap + 2).map(agent => `@${agent.name}`).join(' ')
+  const lastSlot = agents[cap + 2]
+  const overCap = agents[cap + 3]
+  manager.sendUserMessage(group.id, { text: '@M0 @M1 @M2 启动' })
+  await tick()
+  for (const [index, text] of [
+    `第一份结果\n【汇总】${firstTargets}`,
+    `第二份结果\n【汇总】@M3 @${lastSlot.name}`,
+    `第三份结果\n【汇总】@M3 @${overCap.name}`
+  ].entries()) {
+    runtimes.get(agents[index].sessionId).__markIdle()
+    manager.onAgentReplySettled(agents[index].sessionId, text, sentPrompts[index].turnId)
+  }
+  await tick()
+  const merged = sentPrompts.find(item => item.id === agents[3].sessionId)
+  assert.match(merged.text, /第二份结果/)
+  assert.match(merged.text, /第三份结果/)
+  assert.equal(sentPrompts.some(item => item.id === lastSlot.sessionId), true)
+  assert.equal(sentPrompts.some(item => item.id === overCap.sessionId), false)
+})
+
+test('a stale explicit recipient cannot turn into a default recipient', async t => {
+  const { db, manager, sentPrompts } = createGroupFixture()
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '过期点名' })
+  const { b } = addTestMembers(manager, group.id)
+  await manager.removeAgent(b.id)
+  assert.throws(() => manager.sendUserMessage(group.id, { text: '发给原收件人', targetAgentIds: [b.id] }), /已移出群聊/)
+  await tick()
+  assert.equal(sentPrompts.length, 0)
+  assert.equal(manager.getSnapshot(group.id).messages.some(message => message.text === '发给原收件人'), false)
+})
+
+test('normal parallel 【交接】 coalesces duplicate queued targets and safety cap stops runaway fan-out', async () => {
+  const { db, manager, sentPrompts, runtimes } = createGroupFixture()
+  const group = manager.createGroup({ title: '防爆与去重', dispatchMode: 'auto_relay', maxRelayTurns: 10 })
+  const a = manager.addAgent(group.id, { name: 'A', platformId: 'chatgpt', accountId: 'default' })
+  const b = manager.addAgent(group.id, { name: 'B', platformId: 'claude', accountId: 'default' })
+  const c = manager.addAgent(group.id, { name: 'C', platformId: 'gemini', accountId: 'default' })
+
+  // Keep C busy with an unrelated message while A and B both finish and hand off to C.
+  manager.sendUserMessage(group.id, { text: '@C 先忙别的' })
+  await tick()
+  manager.sendUserMessage(group.id, { text: '@A @B 各自检查' })
+  await tick()
+  const turnA = sentPrompts.find(item => item.id === a.sessionId)
+  const turnB = sentPrompts.find(item => item.id === b.sessionId)
+  const turnC = sentPrompts.find(item => item.id === c.sessionId)
+  runtimes.get(a.sessionId).__markIdle()
+  manager.onAgentReplySettled(a.sessionId, 'A 结论。\n【交接】@C', turnA.turnId)
+  runtimes.get(b.sessionId).__markIdle()
+  manager.onAgentReplySettled(b.sessionId, 'B 结论。\n【交接】@C', turnB.turnId)
+  await tick()
+  const queuedForC = manager.getSnapshot(group.id).deliveries.filter(item => item.agentId === c.id && item.status === 'queued')
+  assert.equal(queuedForC.length, 1, 'duplicate queued handoffs from same batch should coalesce')
+
+  runtimes.get(c.sessionId).__markIdle()
+  manager.onAgentReplySettled(c.sessionId, 'C 忙完了。', turnC.turnId)
+  await tick()
+  const mergedTurn = sentPrompts.at(-1)
+  assert.equal(mergedTurn.id, c.sessionId)
+  assert.match(mergedTurn.text, /A 结论/)
+  assert.match(mergedTurn.text, /B 结论/)
+
+  // Verify runaway fan-out safety cap triggers before infinite explosion.
+  const limitGroup = manager.createGroup({ title: '保护上限', dispatchMode: 'auto_relay', maxRelayTurns: 10 })
+  const x = manager.addAgent(limitGroup.id, { name: 'X', platformId: 'chatgpt', accountId: 'default' })
+  const y = manager.addAgent(limitGroup.id, { name: 'Y', platformId: 'claude', accountId: 'default' })
+  const z = manager.addAgent(limitGroup.id, { name: 'Z', platformId: 'gemini', accountId: 'default' })
+  manager.sendUserMessage(limitGroup.id, { text: '@X 启动' })
+  await tick()
+  const startLen = sentPrompts.length
+  let cursor = startLen - 1
+  for (let i = 0; i < GROUP_MAX_RELAY_DISPATCHES_PER_TURN + 4 && cursor < sentPrompts.length; i++, cursor++) {
+    const cur = sentPrompts[cursor]
+    const speaker = [x, y, z].find(item => item.sessionId === cur.id)
+    const others = [x, y, z].filter(item => item.id !== speaker.id).map(item => '@' + item.name).join(' ')
+    runtimes.get(cur.id).__markIdle()
+    manager.onAgentReplySettled(cur.id, `第 ${i} 次。\n【交接】${others}`, cur.turnId)
+    await tick()
+  }
+  assert.equal(
+    manager.getSnapshot(limitGroup.id).messages.some(msg => msg.text.includes('总接力派发保护上限')),
+    true
+  )
+  db.close()
+})
+
+test('worktree isolation clears sharesCwdWith, injects worktree prompt, rolls back on create failure, and keeps files on removeAgent', async () => {
+  let failCreate = false
+  const removedCalls = []
+  const worktreeService = {
+    isDirectory: () => true,
+    createWorktree: async opts => {
+      if (failCreate) throw new Error('不是 Git 仓库')
+      return {
+        repoRoot: 'C:\\repo',
+        worktreePath: `C:\\repo-worktrees\\${opts.agentId.slice(0, 6)}`,
+        branch: opts.branchName || `group/${opts.groupId.slice(0, 6)}/${opts.agentId.slice(0, 6)}`
+      }
+    },
+    removeWorktree: async opts => {
+      removedCalls.push(opts)
+      return { removed: true, branchDeleted: true }
+    },
+    getStatus: async () => ({ exists: true, dirty: false, changedCount: 0, branch: 'feat/a' })
+  }
+  const { db, manager, sentPrompts, runtimes } = createGroupFixture(() => 'ok', { worktreeService })
+  const group = manager.createGroup({ title: '并行编码群', localCwd: 'C:\\repo' })
+  const a = manager.addAgent(group.id, { name: '前端', platformId: 'chatgpt', accountId: 'default' })
+  const b = manager.addAgent(group.id, { name: '后端', platformId: 'claude', accountId: 'default' })
+
+  // Initially sharing C:\repo.
+  let snap = manager.getSnapshot(group.id)
+  assert.deepEqual(snap.agentStates.find(s => s.agentId === a.id).sharesCwdWith, ['后端'])
+
+  // Rolling back addAgentAsync if worktree creation fails leaves no orphan agent.
+  failCreate = true
+  await assert.rejects(
+    () => manager.addAgentAsync(group.id, { name: '测试', platformId: 'gemini', accountId: 'default', createWorktree: true }),
+    /不是 Git 仓库/
+  )
+  assert.equal(manager.getSnapshot(group.id).agents.length, 2)
+  failCreate = false
+
+  // Creating a worktree isolates 前端, clears sharesCwdWith, and tells the prompt about its branch.
+  const isolated = await manager.createAgentWorktree(a.id, { branchName: 'feat/frontend' })
+  assert.equal(isolated.worktreeBranch, 'feat/frontend')
+  snap = manager.getSnapshot(group.id)
+  assert.deepEqual(snap.agentStates.find(s => s.agentId === a.id).sharesCwdWith, [])
+  assert.deepEqual(snap.agentStates.find(s => s.agentId === b.id).sharesCwdWith, [])
+
+  manager.sendUserMessage(group.id, { text: '@前端 @后端 开始写代码' })
+  await tick()
+  assert.match(sentPrompts.find(p => p.id === a.sessionId).text, /你的独立工作区：.*feat\/frontend/)
+  assert.doesNotMatch(sentPrompts.find(p => p.id === a.sessionId).text, /【目录提示】/)
+
+  // Removing cwd change while running is blocked.
+  await assert.rejects(() => manager.removeAgentWorktree(a.id), /当前任务完成后/)
+
+  // Mark idle, removeAgent keeps the worktree on disk (never auto-deletes) and notifies user.
+  runtimes.get(a.sessionId).__markIdle()
+  manager.onAgentReplySettled(a.sessionId, '前端好了。', sentPrompts.find(p => p.id === a.sessionId).turnId)
+  await tick()
+  await manager.removeAgent(a.id)
+  assert.equal(removedCalls.length, 0)
+  assert.equal(manager.getSnapshot(group.id).messages.some(msg => msg.text.includes('独立 worktree 已保留未删除')), true)
+  db.close()
+})
+
+test('worktree operations hold only the affected member and restore the directory if deletion fails', async t => {
+  let finishCreate
+  let failRemove
+  const worktreeService = {
+    isDirectory: () => true,
+    createWorktree: () => new Promise(resolve => { finishCreate = resolve }),
+    removeWorktree: () => new Promise((_resolve, reject) => { failRemove = reject })
+  }
+  const { db, manager, sentPrompts, runtimes } = createGroupFixture(() => 'ok', { worktreeService })
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '工作目录操作与派发' })
+  const { a, b } = addTestMembers(manager, group.id)
+  assert.throws(() => manager.addAgent(group.id, {
+    name: '测试', platformId: 'gemini', accountId: 'default', localCwd: '  '
+  }), /请输入或选择本机工作目录/)
+
+  const creating = manager.createAgentWorktree(a.id)
+  manager.sendUserMessage(group.id, { text: `@${a.name} @${b.name} 开始` })
+  await tick()
+  assert.deepEqual(sentPrompts.map(item => item.id), [b.sessionId])
+  await assert.rejects(() => manager.removeAgent(a.id), /工作目录操作完成/)
+  finishCreate({ repoRoot: 'C:\\repo', worktreePath: 'C:\\repo-wt', branch: 'feat/worktree' })
+  await creating
+  await tick()
+  assert.equal(sentPrompts[1].id, a.sessionId)
+  assert.match(sentPrompts[1].text, /独立工作区/)
+  runtimes.get(a.sessionId).__markIdle()
+  manager.onAgentReplySettled(a.sessionId, '已完成。', sentPrompts[1].turnId)
+
+  const removing = manager.removeAgentWorktree(a.id)
+  await tick()
+  assert.equal(runtimes.get(a.sessionId).getCwd(), 'C:\\repo')
+  manager.sendUserMessage(group.id, { text: `@${a.name} 下一项` })
+  await tick()
+  assert.equal(sentPrompts.length, 2)
+  failRemove(new Error('还有未提交改动'))
+  await assert.rejects(removing, /还有未提交改动/)
+  await tick()
+  assert.equal(runtimes.get(a.sessionId).getCwd(), 'C:\\repo-wt')
+  assert.equal(sentPrompts[2].id, a.sessionId)
+  assert.match(sentPrompts[2].text, /独立工作区/)
+})
+
+test('a member outside its recorded worktree loses the isolation hint and stays in its current directory on removal', async t => {
+  const worktreeService = {
+    isDirectory: () => true,
+    createWorktree: async () => ({ repoRoot: 'C:\\repo', worktreePath: 'C:\\repo-wt', branch: 'feat/worktree' }),
+    removeWorktree: async () => ({ removed: true, branchDeleted: false })
+  }
+  const { db, manager, sentPrompts, runtimes } = createGroupFixture(() => 'ok', { worktreeService })
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '实时目录' })
+  const { a } = addTestMembers(manager, group.id)
+  const runtime = runtimes.get(a.sessionId)
+  await manager.createAgentWorktree(a.id)
+  await runtime.setWorkingDirectory('C:\\repo-wt\\src')
+  assert.equal(manager.getSnapshot(group.id).agentStates[0].usingWorktree, true)
+  await runtime.setWorkingDirectory('C:\\repo-wt-other')
+  assert.equal(manager.getSnapshot(group.id).agentStates[0].usingWorktree, false)
+  manager.sendUserMessage(group.id, { text: `@${a.name} 开始` })
+  await tick()
+  assert.doesNotMatch(sentPrompts[0].text, /独立工作区/)
+  runtime.__markIdle()
+  manager.onAgentReplySettled(a.sessionId, '完成。', sentPrompts[0].turnId)
+  await manager.removeAgentWorktree(a.id)
+  assert.equal(runtime.getCwd(), 'C:\\repo-wt-other')
+})
+
+test('suggestDuplicateAgentName generates unique bounded copy names', () => {
+  assert.equal(suggestDuplicateAgentName('通用软件优化专家', [{ name: '通用软件优化专家' }]), '通用软件优化专家 2')
+  assert.equal(
+    suggestDuplicateAgentName('通用软件优化专家', [{ name: '通用软件优化专家' }, { name: '通用软件优化专家 2' }]),
+    '通用软件优化专家 3'
+  )
+  assert.equal(
+    suggestDuplicateAgentName('开发 2', [{ name: '开发' }, { name: '开发 2' }]),
+    '开发 3'
+  )
+  const longName = '一'.repeat(32)
+  const suggested = suggestDuplicateAgentName(longName, [{ name: longName }])
+  assert.ok(suggested.length <= 32)
+  assert.ok(suggested.endsWith(' 2'))
+})
+
+test('updateAgentAsync switches platform or account, enforces uniqueness/idle guards, and resets lastSeenGroupSeq', async t => {
+  const accountsByPlatform = {
+    chatgpt: [
+      { id: 'default', label: '默认账号', hasQuota: true },
+      { id: 'acc-2', label: '工作号 2', hasQuota: true },
+      { id: 'acc-pending', label: '清理中', hasQuota: true, cleanupPending: true }
+    ],
+    claude: [
+      { id: 'default', label: 'Claude 默认', hasQuota: true },
+      { id: 'claude-2', label: 'Claude 备号', hasQuota: true }
+    ]
+  }
+  const { db, manager, store, sentPrompts, runtimes } = createGroupFixture(() => 'ok', {
+    listAccounts: platformId => accountsByPlatform[platformId] ?? [{ id: 'default', label: '默认账号', hasQuota: true }]
+  })
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '切换身份' })
+  const a = manager.addAgent(group.id, { name: '开发', platformId: 'chatgpt', accountId: 'default' })
+  const b = manager.addAgent(group.id, { name: '审查', platformId: 'claude', accountId: 'default' })
+
+  // Advance a's cursor so we can verify identity switch resets it to 0.
+  manager.sendUserMessage(group.id, { text: `@${a.name} 首轮消息` })
+  await tick()
+  runtimes.get(a.sessionId).__markIdle()
+  manager.onAgentReplySettled(a.sessionId, '已收到。', sentPrompts[0].turnId)
+  assert.ok(store.getAgent(a.id).lastSeenGroupSeq > 0)
+
+  // Synchronous updateAgent rejects identity changes.
+  assert.throws(() => manager.updateAgent(a.id, { platformId: 'claude', accountId: 'claude-2' }), /异步更新/)
+  // Non-identity sync edit preserves lastSeenGroupSeq.
+  const kept = await manager.updateAgentAsync(a.id, { rolePrompt: '专注后端' })
+  assert.ok(kept.lastSeenGroupSeq > 0)
+  // Cleanup-pending account and occupied slot are rejected before touching runtime.
+  await assert.rejects(() => manager.updateAgentAsync(a.id, { platformId: 'chatgpt', accountId: 'acc-pending' }), /不可用/)
+  await assert.rejects(() => manager.updateAgentAsync(a.id, { platformId: 'claude', accountId: 'default' }), /审查/)
+  // Reserved/duplicate name is rejected before switching runtime.
+  await assert.rejects(() => manager.updateAgentAsync(a.id, { name: '审查', platformId: 'chatgpt', accountId: 'acc-2' }), /同名/)
+  assert.equal(runtimes.get(a.sessionId).getPlatformId(), 'chatgpt')
+  assert.equal(runtimes.get(a.sessionId).getAccountId(), 'default')
+
+  // Same-platform switch to another account updates identity, name, prompt, resets cursor and logs system message.
+  const sameSwitched = await manager.updateAgentAsync(a.id, {
+    name: '后端开发',
+    rolePrompt: '负责 API 与数据库',
+    platformId: 'chatgpt',
+    accountId: 'acc-2'
+  })
+  assert.equal(sameSwitched.name, '后端开发')
+  assert.equal(sameSwitched.platformId, 'chatgpt')
+  assert.equal(sameSwitched.accountId, 'acc-2')
+  assert.equal(sameSwitched.lastSeenGroupSeq, 0)
+  assert.equal(runtimes.get(a.sessionId).getAccountId(), 'acc-2')
+
+  // Cross-platform switch while the other platform's default account is occupied by b.
+  let finishSwitch
+  const originalSwitch = runtimes.get(a.sessionId).switchIdentity
+  runtimes.get(a.sessionId).switchIdentity = async (nextPlatformId, nextAccountId) => {
+    await new Promise(resolve => { finishSwitch = resolve })
+    await originalSwitch(nextPlatformId, nextAccountId)
+  }
+  const switching = manager.updateAgentAsync(a.id, { platformId: 'claude', accountId: 'claude-2' })
+  await tick()
+  // While switching, queued delivery and removeAgent must wait / be blocked.
+  manager.sendUserMessage(group.id, { text: `@${sameSwitched.name} 切完再执行` })
+  await tick()
+  assert.equal(sentPrompts.length, 1)
+  await assert.rejects(() => manager.removeAgent(a.id), /切换平台或账号/)
+  finishSwitch()
+  const crossSwitched = await switching
+  await tick()
+  assert.equal(crossSwitched.platformId, 'claude')
+  assert.equal(crossSwitched.accountId, 'claude-2')
+  assert.equal(crossSwitched.lastSeenGroupSeq, 0)
+  assert.equal(runtimes.get(a.sessionId).getPlatformId(), 'claude')
+  assert.equal(runtimes.get(a.sessionId).getAccountId(), 'claude-2')
+  assert.equal(sentPrompts.length, 2)
+  assert.ok(sentPrompts[1].attachments.length > 0, 'fresh identity receives unread group history delta attachment')
+  assert.match(manager.getSnapshot(group.id).messages.filter(m => m.senderKind === 'system').map(m => m.text).join('\n'), /已切换为 claude（Claude 备号）/)
+  assert.equal(store.getAgent(b.id).accountId, 'default')
+})
+
+test('a failed identity switch resumes an automatic relay on the original platform', async t => {
+  const { db, manager, store, runtimes, sentPrompts } = createGroupFixture()
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '切换失败的接力', dispatchMode: 'auto_relay' })
+  const sender = manager.addAgent(group.id, { name: '架构师', platformId: 'claude' })
+  const recipient = manager.addAgent(group.id, { name: '开发', platformId: 'chatgpt' })
+  let rejectSwitch
+  runtimes.get(recipient.sessionId).switchIdentity = () => new Promise((_resolve, reject) => { rejectSwitch = reject })
+
+  manager.sendUserMessage(group.id, { text: '@架构师 开始' })
+  await tick()
+  const switching = manager.updateAgentAsync(recipient.id, { name: '新开发', platformId: 'gemini' })
+  runtimes.get(sender.sessionId).__markIdle()
+  manager.onAgentReplySettled(sender.sessionId, '请接手。\n【交接】@开发', sentPrompts[0].turnId)
+  assert.equal(manager.getSnapshot(group.id).deliveries.find(item => item.agentId === recipient.id).status, 'queued')
+
+  const conflict = new Error('网页仍在回答')
+  rejectSwitch(conflict)
+  await assert.rejects(switching, /仍在回答/)
+  await tick()
+  assert.equal(store.getAgent(recipient.id).platformId, 'chatgpt')
+  assert.equal(sentPrompts[1]?.id, recipient.sessionId)
+  assert.equal(manager.getSnapshot(group.id).deliveries.find(item => item.agentId === recipient.id).status, 'working')
+  assert.equal(manager.updateAgent(sender.id, { name: '新开发' }).name, '新开发', 'a rejected switch releases the pending name')
+})
+
+test('a pending identity edit reserves its name against concurrent rename and add operations', async t => {
+  const { db, manager, store, runtimes } = createGroupFixture()
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '切换身份和名称' })
+  const agent = manager.addAgent(group.id, { name: 'A', platformId: 'chatgpt' })
+  const other = manager.addAgent(group.id, { name: 'B', platformId: 'claude' })
+  const standalone = createFakeRuntime({ id: 'standalone', title: 'Reviewer', platformId: 'deepseek' })
+  runtimes.set(standalone.id, standalone)
+  const runtime = runtimes.get(agent.sessionId)
+  const originalSwitch = runtime.switchIdentity
+  let finishSwitch
+  runtime.switchIdentity = async (platformId, accountId) => {
+    await new Promise(resolve => { finishSwitch = resolve })
+    await originalSwitch(platformId, accountId)
+  }
+
+  const switching = manager.updateAgentAsync(agent.id, { name: 'Reviewer', platformId: 'gemini' })
+  assert.throws(() => manager.updateAgent(other.id, { name: 'reviewer' }), /同名/)
+  assert.throws(() => manager.addAgent(group.id, { name: 'reviewer', platformId: 'deepseek' }), /同名/)
+  assert.throws(() => manager.addExistingSessionToGroup(group.id, standalone.id), /同名/)
+  finishSwitch()
+
+  const updated = await switching
+  assert.equal(updated.name, 'Reviewer')
+  assert.equal(updated.platformId, 'gemini')
+  assert.equal(runtime.getPlatformId(), 'gemini')
+  assert.equal(store.getAgent(other.id).name, 'B')
+})
+
+function mountAgentDialog(props, api) {
+  const slots = []
+  let cursor = 0
+  let accountEffect, portalEffect
+  const useSlot = initialize => {
+    const index = cursor++
+    if (!(index in slots)) slots[index] = initialize()
+    return index
+  }
+  const jsx = (type, props) => ({ type, props })
+  const { GroupAgentDialog } = loadTs('../src/renderer/src/components/GroupDialogs.tsx', {
+    react: {
+      useState(initial) {
+        const index = useSlot(() => typeof initial === 'function' ? initial() : initial)
+        return [slots[index], value => { slots[index] = typeof value === 'function' ? value(slots[index]) : value }]
+      },
+      useRef(initial) { return slots[useSlot(() => ({ current: initial }))] },
+      useMemo: calculate => calculate(),
+      useEffect: effect => { accountEffect = effect },
+      useLayoutEffect: effect => { portalEffect = effect }
+    },
+    'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'fragment' },
+    '@base-ui/react/dialog': { Dialog: { Root: 'root', Portal: 'portal', Popup: 'popup', Backdrop: 'backdrop', Title: 'title' } },
+    '@shared/platforms': { CHAT_PLATFORMS: ['chatgpt', 'claude'].map(id => ({ id, label: id })) },
+    '@shared/platform-accounts': platformAccounts,
+    '@shared/group-chat': groupChat,
+    './AppPopover': {},
+    './GroupDialogs.css': {}
+  }, { window: { api } })
+
+  const render = () => {
+    cursor = 0
+    const tree = GroupAgentDialog({ groupId: 'group', standaloneSessions: [], editingAgent: null, ...props })
+    const elements = []
+    const visit = node => {
+      if (Array.isArray(node)) node.forEach(visit)
+      else if (node?.props) { elements.push(node); visit(node.props.children) }
+    }
+    visit(tree)
+    return elements
+  }
+  render().find(node => node.type === 'span' && node.props.hidden).props.ref.current = { closest: () => ({}) }
+  portalEffect()
+  render()
+  return { render, loadAccounts: () => accountEffect() }
+}
+
+const defaultAccount = { id: 'default', label: '默认账号', hasQuota: true }
+const originalAgent = { id: 'agent', name: '开发', platformId: 'chatgpt', accountId: 'default', color: '#ffffff' }
+const freeAccount = { id: 'free', label: '空闲账号', hasQuota: true }
+
+test('replaying the initial account effect still preselects an unused account for a role copy', async () => {
+  const dialog = mountAgentDialog({ existingAgents: [originalAgent], cloneFromAgent: originalAgent }, {
+    listPlatformAccounts: async () => [defaultAccount, freeAccount]
+  })
+  dialog.loadAccounts()()
+  dialog.loadAccounts()
+  await tick()
+  const elements = dialog.render()
+  assert.equal(elements.filter(node => node.type === 'select')[1].props.value, 'free')
+  assert.equal(elements.find(node => node.props.type === 'submit').props.disabled, false)
+})
+
+test('editing an agent waits for account creation and never shows the old platform account list', async () => {
+  const newAccount = { id: 'new', label: 'ChatGPT 新账号', hasQuota: true }
+  let finishAdd
+  const dialog = mountAgentDialog({ existingAgents: [originalAgent], editingAgent: originalAgent }, {
+    listPlatformAccounts: async id => id === 'chatgpt' ? [defaultAccount, freeAccount] : [defaultAccount],
+    addGroupPlatformAccount(id) {
+      assert.equal(id, 'chatgpt')
+      return new Promise(resolve => { finishAdd = resolve })
+    }
+  })
+  const cleanup = dialog.loadAccounts()
+  await tick()
+  dialog.render().find(node => node.props.placeholder === '例如：工作号 2').props.onChange({ target: { value: newAccount.label } })
+  dialog.render().find(node => node.props.children === '新增隔离账号').props.onClick()
+  const elements = dialog.render()
+  assert.equal(elements.filter(node => node.type === 'select')[0].props.disabled, true)
+  assert.equal(elements.find(node => node.props.type === 'submit').props.disabled, true)
+
+  finishAdd(newAccount)
+  await tick()
+  const [platform, account] = dialog.render().filter(node => node.type === 'select')
+  assert.equal(account.props.value, 'new')
+  platform.props.onChange({ target: { value: 'claude' } })
+  cleanup()
+  const loading = dialog.render()
+  assert.equal(loading.some(node => node.type === 'option' && node.props.value === 'new'), false)
+  assert.equal(loading.find(node => node.props.type === 'submit').props.disabled, true)
+  dialog.loadAccounts()
+  await tick()
+  assert.equal(dialog.render().filter(node => node.type === 'select')[1].props.value, 'default')
+})

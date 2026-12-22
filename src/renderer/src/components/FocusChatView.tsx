@@ -59,7 +59,7 @@ import geminiIcon from '../assets/Gemini.svg'
 import claudeIcon from '../assets/Claude.svg'
 import aiStudioIcon from '../../../../svg/AIStudio.svg'
 // The view's brand icon per focus platform (`FOCUS_PLATFORMS`); a platform without one shows its name.
-const FOCUS_ICONS: Readonly<Record<string, string>> = { deepseek: deepseekIcon, chatgpt: chatgptIcon, gemini: geminiIcon, claude: claudeIcon, aistudio: aiStudioIcon }
+export const FOCUS_ICONS: Readonly<Record<string, string>> = { deepseek: deepseekIcon, chatgpt: chatgptIcon, gemini: geminiIcon, claude: claudeIcon, aistudio: aiStudioIcon }
 import type { AppTheme, ConversationAttachment, ConversationMessage, ExecutionRecord } from '@shared/types'
 import type { FocusChatState, FocusChatUpdate, FocusOwner, FocusTurn, FocusDelivery, FocusToolCall, GeminiFocusProgress } from '@shared/focus-chat'
 import { cleanFocusAnswer, cleanFocusUserText, focusOwnerKey, focusDelivery, focusPlatformLabel, focusReplyParts, supportsFocusEdit } from '@shared/focus-chat'
@@ -386,12 +386,36 @@ const markdownPreviewRehypePlugins: NonNullable<ComponentProps<typeof MDEditor.M
 function FocusMarkdownPreviewLink({ href, title, children }: ComponentProps<'a'>): JSX.Element {
   return <a href={href} title={title} target={href?.startsWith('#') ? undefined : '_blank'} rel="noopener noreferrer">{children}</a>
 }
-function renderFocusMarkdownPreview(source: string, theme: AppTheme): ReactNode {
+type MarkdownNode = { type: string; children?: MarkdownNode[] }
+
+function stripMarkdownHtml() {
+  return (tree: MarkdownNode): void => {
+    const visit = (node: MarkdownNode): void => {
+      if (!node.children) return
+      node.children = node.children.filter(child => child.type !== 'html')
+      for (const child of node.children) visit(child)
+    }
+    visit(tree)
+  }
+}
+
+const previewRemarkPlugins = [stripMarkdownHtml, ...mathRemarkPlugins]
+function renderFocusMarkdownPreview(source: string, theme: AppTheme, stripHtml = false): ReactNode {
   return <MDEditor.Markdown source={normalizeMathDelimiters(source)} skipHtml disableCopy
     components={{ pre: FocusCodeBlock, a: FocusMarkdownPreviewLink }}
-    remarkPlugins={mathRemarkPlugins} rehypePlugins={markdownPreviewRehypePlugins}
+    remarkPlugins={stripHtml ? previewRemarkPlugins : mathRemarkPlugins} rehypePlugins={markdownPreviewRehypePlugins}
     wrapperElement={{ 'data-color-mode': theme }} />
 }
+const renderGroupMarkdown = (source: string, theme: AppTheme): ReactNode => renderFocusMarkdownPreview(source, theme, true)
+
+export const FocusMarkdownPreview = memo(function FocusMarkdownPreview({ text, theme }: { text: string; theme: AppTheme }): JSX.Element {
+  return <FocusCodeThemeContext.Provider value={theme}>
+    <FocusMarkdownPreviewContext.Provider value={renderGroupMarkdown}>
+      {renderGroupMarkdown(text, theme)}
+    </FocusMarkdownPreviewContext.Provider>
+  </FocusCodeThemeContext.Provider>
+})
+
 /** DeepSeek commonly emits LaTeX delimiters instead of Markdown math delimiters. */
 function normalizeMathDelimiters(markdown: string): string {
   return markdown.replace(/(```[\s\S]*?```|~~~[\s\S]*?~~~|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\))/g, token => {

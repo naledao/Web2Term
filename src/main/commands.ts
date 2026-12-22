@@ -154,6 +154,8 @@ const FILE_REQUEST_ERRORS: Record<FileRequestIssue, string> = {
 
 export interface CommandRunnerDeps {
   acquireLocalCommand?(record: ExecutionRecord, signal: AbortSignal, conditions: { current(): boolean; eligible(): boolean; waiting(): void }): Promise<import('./desktop-coordinator').DesktopPermit>
+  needsRemoteCommandAdmission?: () => boolean
+  acquireRemoteCommand?: CommandRunnerDeps['acquireLocalCommand']
   onAdmissionChanged?: () => void
   store: ConversationStore
   /** Current conversation id, or null when the page is not on a conversation. */
@@ -906,7 +908,7 @@ export class CommandRunner {
   }
 
   /** Run a stored command that is still waiting (pending or blocked). */
-  async runExecution(messageId: string): Promise<void> {
+  async runExecution(messageId: string, approvalCurrent?: () => boolean): Promise<void> {
     const record = this.deps.store.getExecution(messageId)
     if (!record) return
     const admission = this.commandAdmissions.get(messageId)
@@ -929,7 +931,7 @@ export class CommandRunner {
       this.appendLine({ kind: 'notice', text: '这条命令已经不是待执行状态，不会重复运行。' })
       return
     }
-    await this.execute(messageId, true)
+    await this.execute(messageId, true, approvalCurrent)
   }
 
   skipExecution(messageId: string): void {
@@ -958,8 +960,8 @@ export class CommandRunner {
    * Run one stored command and, when it finishes, hand the output back to the
    * model. Serialised per conversation by the shell itself.
    */
-  private async execute(messageId: string, confirmed = false): Promise<void> {
-    if (this.deps.executionAllowed?.() === false) return
+  private async execute(messageId: string, confirmed = false, approvalCurrent?: () => boolean): Promise<void> {
+    if (this.deps.executionAllowed?.() === false || approvalCurrent?.() === false) return
     if (this.deps.ownsExecution?.(messageId) === false) {
       const file = this.deps.store.getExecution(messageId)?.fileRequest
       this.refreshTerminal(file && this.deps.portableFileRequestIssue?.(file) === 'file-origin-unknown'
@@ -1037,15 +1039,21 @@ export class CommandRunner {
     let permit: import('./desktop-coordinator').DesktopPermit | undefined
     const shells = new Set<ExecutionShell>()
     try {
-      if (record.kind !== 'read_files' && !this.deps.remoteShell() && this.deps.acquireLocalCommand) {
+      const remote = this.deps.remoteShell()
+      const sharedRemote = remote && this.deps.needsRemoteCommandAdmission?.()
+      const acquireCommand = sharedRemote ? this.deps.acquireRemoteCommand : remote ? undefined : this.deps.acquireLocalCommand
+      let commandCurrent = approvalCurrent
+      if (record.kind !== 'read_files' && acquireCommand) {
         const admission = { record, controller: new AbortController(), confirmed, started: false }
         this.commandAdmissions.set(messageId, admission)
         const current = (): boolean => !this.disposed && !admission.controller.signal.aborted && request === this.executionRequest && this.taskCurrent(record) &&
-          !this.deps.remoteShell() && this.deps.currentConversationId() === record.conversationId && ['pending', 'blocked', 'running'].includes(this.deps.store.getExecution(messageId)?.status ?? '')
+          this.deps.remoteShell() === remote && approvalCurrent?.() !== false && this.deps.currentConversationId() === record.conversationId &&
+          ['pending', 'blocked', 'running'].includes(this.deps.store.getExecution(messageId)?.status ?? '')
         const eligible = (): boolean => !this.automation.paused && this.terminalModeOn() && (this.automation.mode === 'auto' || admission.confirmed)
-        try { permit = await this.deps.acquireLocalCommand(record, admission.controller.signal, { current, eligible, waiting: () => {
-          this.appendLine({ kind: 'notice', text: '等待全局桌面协调放行，本机命令尚未准备或执行。' })
-          this.taskEvent(record, { stage: 'waiting-desktop', execution: 'not_executed', message: '等待全局桌面协调放行，本机命令尚未执行。' })
+        try { permit = await acquireCommand(record, admission.controller.signal, { current, eligible, waiting: () => {
+          const message = sharedRemote ? '等待共享远端终端放行，命令尚未执行。' : '等待全局桌面协调放行，本机命令尚未执行。'
+          this.appendLine({ kind: 'notice', text: message })
+          if (!sharedRemote) this.taskEvent(record, { stage: 'waiting-desktop', execution: 'not_executed', message })
           this.broadcastExecutions(record.conversationId)
         } }) } catch {
           if (record.taskContext) this.taskEvent(record, { stage: 'cancelled', execution: 'not_executed', message: '排队命令已取消或归属失效，未准备或执行。' })
@@ -1055,9 +1063,10 @@ export class CommandRunner {
         }
         if (!current() || !eligible()) return
         admission.started = true
+        if (remote) commandCurrent = current
       }
       if (record.kind === 'read_files') await this.runFileRecord(record, request)
-      else await this.runRecord(record, request, shell => shells.add(shell))
+      else await this.runRecord(record, request, shell => shells.add(shell), undefined, commandCurrent)
     } catch (error) {
       this.taskEvent(record, { stage: 'uncertain', execution: 'unknown', message: '原工具执行或交付异常，请先核对实际状态，不自动重放。' })
       const stored = record.taskContext ? this.deps.store.getExecution(messageId) : null
@@ -1249,11 +1258,11 @@ export class CommandRunner {
   }
 
   private async runRecord(record: ExecutionRecord, request: number, observed?: (shell: ExecutionShell) => void,
-    review?: PendingReviewCommand): Promise<void> {
+    review?: PendingReviewCommand, commandCurrent?: () => boolean): Promise<void> {
     const conversationId = record.conversationId
     const messageId = record.messageId
     this.diagnostic({ event: 'preparing', messageId, ownerConversationId: conversationId, requestId: request })
-    const current = (): boolean => review ? !review.signal.aborted && review.current() : this.taskCurrent(record)
+    const current = (): boolean => review ? !review.signal.aborted && review.current() : this.taskCurrent(record) && commandCurrent?.() !== false
     if (!current()) return
     const shell = review ? null : await this.prepareExecutionShell()
     if (shell) observed?.(shell)
@@ -1270,7 +1279,7 @@ export class CommandRunner {
       this.diagnostic({ event: 'skipped', reason: 'no-shell', messageId, ownerConversationId: conversationId })
       return
     }
-    if (shell && !this.taskCurrent(record, shell)) {
+    if (shell && (!this.taskCurrent(record, shell) || commandCurrent?.() === false)) {
       this.taskEvent(record, { stage: 'cancelled', execution: 'not_executed', message: '准备期间原任务或本机后端已变化，未执行命令。' })
       return
     }
@@ -1569,9 +1578,9 @@ export class CommandRunner {
    * environment the model is told about, so moving the terminal makes the
    * previously sent prompt wrong.
    */
-  async setTerminalCwd(path: string): Promise<TerminalState> {
+  async setTerminalCwd(path: string): Promise<{ state: TerminalState; ok: boolean }> {
     const target = path.trim()
-    if (target === '') return this.getTerminalState()
+    if (target === '') return { state: this.getTerminalState(), ok: false }
 
     const shell = this.ensureShell()
     // Two dialects, two ways of saying the same thing. Guessing here would send
@@ -1584,13 +1593,14 @@ export class CommandRunner {
     this.appendLine({ kind: 'command', text: command })
 
     const result = await this.runOnShell(shell, command)
+    const ok = result.exitCode === 0 && !result.rejected && !result.sessionLost && !result.timedOut && !result.interrupted
     this.appendLine(
-      result.exitCode === 0 && !result.rejected && !result.sessionLost
+      ok
         ? { kind: 'notice', text: `目录已切换到 ${shell.cwd || target}` }
         : summariseResult(result)
     )
     this.flushTerminal()
-    return this.getTerminalState()
+    return { state: this.getTerminalState(), ok }
   }
 
   /**

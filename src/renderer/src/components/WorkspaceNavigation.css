@@ -37,6 +37,7 @@
 .workspace-navigation-menu-positioner { z-index: 180; }
 .workspace-navigation-menu { width: 178px; padding: 4px; border: 1px solid var(--border); border-radius: 9px; background: var(--bg-elevated); color: var(--text); box-shadow: 0 6px 24px #0002; font-size: 13px; outline: none; }
 .workspace-navigation-menu [role='menuitem'] { padding: 7px 9px; border-radius: 5px; cursor: pointer; outline: none; }
+.workspace-navigation-menu__item-with-badge { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .workspace-navigation-menu [data-highlighted] { background: var(--accent-soft); }
 .workspace-navigation-menu [data-disabled] { opacity: .5; }
 .workspace-navigation-menu .is-danger { color: var(--danger); }

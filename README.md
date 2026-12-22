@@ -93,6 +93,7 @@ AI 可以通过终端修改组件、运行构建，并根据报错继续排查�
 | 场景 | 用法 |
 | --- | --- |
 | 管理长对话 | 按项目共享说明，通过 `//` [压缩会话或交接到另一个账号](docs/guide.md#按需技能)。 |
+| 多 Agent 群聊（预览） | 在群聊中添加多个平台或账号的 Agent，支持 `@点名`、`@全体`、并行派发、自动接力、角色复制与独立 Git worktree，部分调度与交互仍在完善中。 |
 | 审查代码 | 查看本机或 SSH 仓库的 Git 差异，在本机项目里让 AI [审查指定提交](docs/focus-git-review-design.md)。 |
 | 远程开发 | 通过 SSH 浏览文件、用 SFTP 编辑文本、查看 Linux 主机资源。也可以连接 [Linux 设备](docs/web2term-desktop-connection.md) 或 [Windows 远程终端](docs/windows-agent.md)。 |
 | 运行长任务 | 将构建交给[后台任务](docs/background-tasks.md)，完成后把结果发回原对话。 |

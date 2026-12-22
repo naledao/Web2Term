@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite'
 import { ScheduledTaskStore } from './scheduled-task-store'
 import { ContextUsageStore } from './context-usage-store'
+import { GroupStore } from './group-store'
 import { parseAutonomousTask, parseTaskToolContext } from '../shared/autonomous-task'
 import type { AutonomousTask, TaskToolContext, TaskLease } from '../shared/autonomous-task'
 import { validComputerActionClaim } from '../shared/computer-actions'
@@ -337,6 +338,7 @@ CREATE TABLE IF NOT EXISTS managed_sessions (
   chatgpt_workspace TEXT,
   aistudio_workspace TEXT,
   workspace_project_id TEXT,
+  group_id        TEXT,
   paused          INTEGER NOT NULL DEFAULT 0,
   prompt_injection_enabled INTEGER NOT NULL DEFAULT 1,
   local_cwd       TEXT NOT NULL DEFAULT '',
@@ -580,6 +582,7 @@ interface ExecutionRow {
 export interface ManagedSessionRecord {
   id: string
   projectId?: string | null
+  groupId?: string | null
   title: string
   url: string
   conversationId: string | null
@@ -617,6 +620,7 @@ interface ManagedSessionRow {
   chatgpt_workspace: string | null
   aistudio_workspace: string | null
   workspace_project_id: string | null
+  group_id: string | null
   paused: number
   prompt_injection_enabled: number
   local_cwd: string
@@ -631,7 +635,7 @@ interface ManagedSessionRow {
   updated_at: number
 }
 
-const MANAGED_SESSION_COLUMNS = 'id, title, url, conversation_id, platform_id, claude_workspace, gemini_workspace, deepseek_workspace, chatgpt_workspace, aistudio_workspace, workspace_project_id, paused, prompt_injection_enabled, local_cwd, ssh_host_id, ssh_attached, ssh_reconnect, ssh_cwd, send_delay_seconds, send_delay_customized, archived_at, created_at, updated_at'
+const MANAGED_SESSION_COLUMNS = 'id, title, url, conversation_id, platform_id, claude_workspace, gemini_workspace, deepseek_workspace, chatgpt_workspace, aistudio_workspace, workspace_project_id, group_id, paused, prompt_injection_enabled, local_cwd, ssh_host_id, ssh_attached, ssh_reconnect, ssh_cwd, send_delay_seconds, send_delay_customized, archived_at, created_at, updated_at'
 
 function mapManagedSessionRow(row: ManagedSessionRow): ManagedSessionRecord {
   return {
@@ -646,6 +650,7 @@ function mapManagedSessionRow(row: ManagedSessionRow): ManagedSessionRecord {
     chatgptWorkspace: row.chatgpt_workspace ?? undefined,
     aistudioWorkspace: row.aistudio_workspace ?? undefined,
     projectId: row.workspace_project_id,
+    groupId: row.group_id ?? null,
     paused: row.paused !== 0,
     promptInjectionEnabled: row.prompt_injection_enabled !== 0,
     localCwd: row.local_cwd,
@@ -739,6 +744,7 @@ export class ConversationStore {
   private readonly executionRevisions = new Map<string, number>()
   readonly contextUsage: ContextUsageStore
   readonly scheduledTasks: ScheduledTaskStore
+  readonly groups: GroupStore
   private readonly attachmentsDir: string
   private readonly portableCredentials?: PortableConnectionCredentials
 
@@ -759,6 +765,7 @@ export class ConversationStore {
       this.contextUsage = new ContextUsageStore(this.db)
       this.scheduledTasks = new ScheduledTaskStore(this.db)
       this.migrate()
+      this.groups = new GroupStore(this.db)
       if (migrationOnly) return
       if (portable) {
         this.portableCredentials = new PortableConnectionCredentials(this.db)
@@ -844,6 +851,7 @@ export class ConversationStore {
       .all() as unknown as Array<{ name: string }>
     const managedSessionMigrations: Array<[string, string]> = [
       ['workspace_project_id', 'TEXT'],
+      ['group_id', 'TEXT'],
       ['paused', 'INTEGER NOT NULL DEFAULT 0'],
       ['prompt_injection_enabled', 'INTEGER NOT NULL DEFAULT 1'],
       ['local_cwd', "TEXT NOT NULL DEFAULT ''"],
@@ -866,6 +874,7 @@ export class ConversationStore {
       }
     }
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_managed_sessions_archived_at ON managed_sessions (archived_at DESC)')
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_managed_sessions_group_id ON managed_sessions (group_id)')
 
     const executionColumns = this.db
       .prepare('PRAGMA table_info(executions)')
@@ -2440,12 +2449,16 @@ export class ConversationStore {
     return row ? mapManagedSessionRow(row) : null
   }
 
+  setManagedSessionGroupId(id: string, groupId: string | null): void {
+    this.db.prepare('UPDATE managed_sessions SET group_id = ?, updated_at = ? WHERE id = ?').run(groupId, Date.now(), id)
+  }
+
   upsertManagedSession(record: Omit<ManagedSessionRecord, 'updatedAt'>): void {
     const now = Date.now()
     this.db
       .prepare(
-        `INSERT INTO managed_sessions (id, title, url, conversation_id, platform_id, claude_workspace, gemini_workspace, deepseek_workspace, chatgpt_workspace, aistudio_workspace, workspace_project_id, paused, prompt_injection_enabled, local_cwd, ssh_host_id, ssh_attached, ssh_reconnect, ssh_cwd, send_delay_seconds, send_delay_customized, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO managed_sessions (id, title, url, conversation_id, platform_id, claude_workspace, gemini_workspace, deepseek_workspace, chatgpt_workspace, aistudio_workspace, workspace_project_id, group_id, paused, prompt_injection_enabled, local_cwd, ssh_host_id, ssh_attached, ssh_reconnect, ssh_cwd, send_delay_seconds, send_delay_customized, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            title = excluded.title,
            url = excluded.url,
@@ -2457,6 +2470,7 @@ export class ConversationStore {
            chatgpt_workspace = excluded.chatgpt_workspace,
            aistudio_workspace = excluded.aistudio_workspace,
            workspace_project_id = excluded.workspace_project_id,
+           group_id = COALESCE(excluded.group_id, managed_sessions.group_id),
            paused = excluded.paused,
            prompt_injection_enabled = excluded.prompt_injection_enabled,
            local_cwd = excluded.local_cwd,
@@ -2480,6 +2494,7 @@ export class ConversationStore {
         record.chatgptWorkspace ?? null,
         record.aistudioWorkspace ?? null,
         record.projectId ?? null,
+        record.groupId ?? null,
         record.paused ? 1 : 0,
         record.promptInjectionEnabled ? 1 : 0,
         record.localCwd,

@@ -1,8 +1,8 @@
-.workspace .app .toolbar .chat-view-switch{display:flex;flex:none;align-items:center;gap:2px;padding:3px;border:1px solid var(--border);border-radius:8px;background:var(--bg-chrome)}
-.workspace .app .toolbar .chat-view-switch button{width:auto;height:27px;padding:0 10px;border:0;border-radius:5px;background:transparent;font-size:11px;white-space:nowrap;color:var(--text-muted);cursor:pointer}
-.workspace .app .toolbar .chat-view-switch button[aria-selected=true]{color:var(--accent);background:var(--accent-soft);box-shadow:inset 0 -2px var(--accent)}
-.workspace .app .toolbar .chat-view-switch button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
-.workspace[data-theme=dark] .app .toolbar .chat-view-switch button[aria-selected=true]{color:var(--accent)!important;background:var(--accent-soft)!important}
+.workspace :is(.app .toolbar, .group-toolbar) .chat-view-switch{display:flex;flex:none;align-items:center;gap:2px;padding:3px;border:1px solid var(--border);border-radius:8px;background:var(--bg-chrome)}
+.workspace :is(.app .toolbar, .group-toolbar) .chat-view-switch button{width:auto;height:27px;padding:0 10px;border:0;border-radius:5px;background:transparent;font-size:11px;white-space:nowrap;color:var(--text-muted);cursor:pointer}
+.workspace :is(.app .toolbar, .group-toolbar) .chat-view-switch button[aria-selected=true]{color:var(--accent);background:var(--accent-soft);box-shadow:inset 0 -2px var(--accent)}
+.workspace :is(.app .toolbar, .group-toolbar) .chat-view-switch button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.workspace[data-theme=dark] :is(.app .toolbar, .group-toolbar) .chat-view-switch button[aria-selected=true]{color:var(--accent)!important;background:var(--accent-soft)!important}
 .focus-chat{position:absolute;inset:0;display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;border-radius:inherit;background:var(--fc-bg);color:var(--fc-text);user-select:text}
 .focus-chat button{font:inherit;cursor:pointer;color:inherit}
 .focus-chat button:disabled{opacity:.45;cursor:default}
@@ -310,7 +310,7 @@
 .focus-chat__status{color:var(--fc-accent)}
 .focus-chat__pulse{width:6px;height:6px;background:var(--fc-accent);border-radius:50%;animation:focus-chat-pulse 900ms ease-in-out infinite alternate;flex:none}
 @keyframes focus-chat-pulse{to{opacity:.3}}
-@media(max-width:1050px){.workspace .app .toolbar .chat-view-switch button{padding:0 7px;font-size:10px}.focus-chat__header{gap:8px;padding:8px 15px}.focus-chat .conversation-transcript{padding:0 18px 38px}.focus-chat .conversation-transcript__content{max-width:900px;padding-top:20px}.focus-user,.focus-history--user{max-width:min(86%,760px)}}
+@media(max-width:1050px){.workspace :is(.app .toolbar, .group-toolbar) .chat-view-switch button{padding:0 7px;font-size:10px}.focus-chat__header{gap:8px;padding:8px 15px}.focus-chat .conversation-transcript{padding:0 18px 38px}.focus-chat .conversation-transcript__content{max-width:900px;padding-top:20px}.focus-user,.focus-history--user{max-width:min(86%,760px)}}
 @media(max-width:680px){.focus-chat__header{gap:7px;padding:8px 12px}.focus-chat__header .focus-chat__brand-icon{width:32px;height:32px}.focus-chat__new-chat{width:32px;height:32px}.focus-chat__model-controls{order:3;width:100%;margin-left:0;gap:6px 10px}.focus-chat__model-info{order:3;width:100%;margin-left:0}.focus-chat__model-field{font-size:11px}.focus-chat__model-select select{min-height:30px;padding:4px 24px 4px 7px}.focus-chat__token-usage{margin-left:auto;font-size:10px}.focus-chat__token-usage strong{font-size:11px}.focus-chat .conversation-transcript{padding:0 12px 30px}.focus-chat .conversation-transcript__content{padding-top:18px}.focus-user,.focus-history--user{max-width:92%;font-size:14px}.focus-user__bubble{padding:13px 15px;border-radius:18px}.focus-rich-block{border-radius:18px}.focus-rich-block__header{min-height:44px;padding:5px 10px 5px 14px}.focus-rich-block__body{padding:13px 15px 16px}.focus-chat__bottom{padding:8px 12px 10px}.focus-composer{border-radius:20px;padding:11px 13px 9px}.focus-composer__tools{gap:6px}.focus-composer__left{gap:6px}.focus-chat .focus-composer__hint{font-size:10px}}
 @media(prefers-reduced-motion:reduce){.focus-chat__pulse{animation:none}}
 /* 询问 AI on a selection: the same panel the page shows, drawn with this view's tokens. */
@@ -334,8 +334,8 @@
    (App keeps it mounted ~160 ms). The switch's highlight eases instead of jumping. */
 .stage__view{position:absolute;inset:0;animation:stage-alternate-enter 180ms cubic-bezier(.22,1,.36,1) both}
 .stage__view--leaving{pointer-events:none;animation:stage-alternate-leave 150ms cubic-bezier(.4,0,1,1) both}
-.workspace .app .toolbar .chat-view-switch button{transition:background-color 180ms ease,color 180ms ease,box-shadow 180ms ease}
-@media(prefers-reduced-motion:reduce){.stage__view,.stage__view--leaving{animation-duration:1ms}.workspace .app .toolbar .chat-view-switch button{transition:none}}
+.workspace :is(.app .toolbar, .group-toolbar) .chat-view-switch button{transition:background-color 180ms ease,color 180ms ease,box-shadow 180ms ease}
+@media(prefers-reduced-motion:reduce){.stage__view,.stage__view--leaving{animation-duration:1ms}.workspace :is(.app .toolbar, .group-toolbar) .chat-view-switch button{transition:none}}
 /* The empty-box line: no paragraph margins, and padding that, with the box's own 6px at the
    bottom, leaves equal space above and below so it sits in the middle. */
 .focus-process__body .focus-process__empty{margin:0;padding:10px 12px 4px;line-height:1.6}

@@ -120,6 +120,7 @@ function fixture(t, options = {}) {
       return 'ok'
     },
     remoteShell: () => remoteShell,
+    terminalTransport: options.terminalTransport,
     onTaskStarted: () => events.push('task-started'),
     captureBackgroundTasks: options.captureBackgroundTasks,
     startBackgroundTask: options.startBackgroundTask,
@@ -140,6 +141,43 @@ function fixture(t, options = {}) {
     }
   }
 }
+
+test('group directory changes accept the resolved SSH path and reject failed shell commands', async t => {
+  const readTs = relative => {
+    const url = new URL(relative, import.meta.url)
+    return ts.createSourceFile(url.pathname, readFileSync(url, 'utf8'), ts.ScriptTarget.ES2022, true)
+  }
+  const runtimeSource = readTs('../src/main/session-runtime.ts')
+  const runtimeClass = runtimeSource.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'SessionRuntime')
+  const method = runtimeClass.members.find(node => node.name?.getText(runtimeSource) === 'changeTerminalCwd')
+  const indexSource = readTs('../src/main/index.ts')
+  const adapter = indexSource.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'asGroupAdapter')
+  const code = `class Runtime { ${method.getText(runtimeSource)} }; ${adapter.getText(indexSource)}; ({ Runtime, asGroupAdapter })`
+  const { Runtime, asGroupAdapter } = new Script(ts.transpileModule(code, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 }
+  }).outputText).runInNewContext({ Error })
+  const transport = () => ({ kind: 'ssh', status: 'connected' })
+  for (const exitCode of [0, 1]) {
+    const resolved = exitCode === 0 ? '/remote/shared' : '/remote/current'
+    const { runner, remoteShell, calls } = fixture(t, {
+      remote: true, terminalTransport: transport, result: { cwd: resolved, exitCode }
+    })
+    const ptyDirectories = []
+    const runtime = Object.assign(new Runtime(), {
+      runner, remoteShell, getKind: () => 'ssh', probeEnvironment: async () => {},
+      ssh: { setPtyCwd: async cwd => { ptyDirectories.push(cwd) } }
+    })
+    const change = asGroupAdapter(runtime).setWorkingDirectory('../shared')
+    if (exitCode === 0) {
+      assert.equal(await change, resolved)
+      assert.deepEqual(ptyDirectories, [resolved])
+    } else {
+      await assert.rejects(change, /切换工作目录失败/)
+      assert.deepEqual(ptyDirectories, [])
+    }
+    assert.equal(calls[0].command, "cd '../shared'")
+  }
+})
 
 test('terminal state returns a bounded snapshot and reset clears its truncation marker', t => {
   const { runner } = fixture(t)
