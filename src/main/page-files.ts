@@ -282,7 +282,7 @@ function diagnosticSnapshot(value: unknown): Record<string, unknown> {
     const raw = snapshot.groupedDiag as Record<string, unknown>
     const safe: Record<string, boolean | number | string> = {
       ...pick(raw, [
-        'priorRowsWalked', 'cardsFound', 'imagesFound', 'expectedFiles', 'expectedImages',
+        'priorRowsWalked', 'cardsFound', 'imagesFound', 'previewCardsFound', 'previewImagesFound', 'expectedFiles', 'expectedImages',
         'priorCaptionLength', 'priorChunkCount', 'priorChunkWithIdCount', 'priorNewChunkCount', 'priorCardCount'
       ])
     }
@@ -321,6 +321,7 @@ export async function sendPageFiles(
   let submitted = false
   let sendClicked = false
   let detached = false
+  let confirmDiagnosticsActive = false
   let uploadError = false
   let chooserIntercepted = false
   let chooser: { backendNodeId: number | null; mode: string } | null = null
@@ -820,12 +821,26 @@ export async function sendPageFiles(
     if (clicked !== true) { submitted = false; return finish('upload-failed', 'submit-not-confirmed') }
     sendClicked = true
     stage = 'confirm'
+    confirmDiagnosticsActive = true
     // Creating a new chat alone has taken ~4 s, and the page may then wait out an attachment
     // preview grace period before it confirms; 10 s timed out on messages that were sent.
     const confirmDeadline = Date.now() + 20000
     let previousConfirmation = ''
     let previousNavigation = ''
     let lastConfirmDiagnosticsAt = 0
+    let confirmDiagnosticsInFlight = false
+    const captureConfirmationDiagnostics = async (): Promise<void> => {
+      try {
+        const snapshot = await evalWithTimeout<unknown>(
+          'window.__cmdTerminalInterceptor?.attachmentDiagnostics()', false, CONFIRM_CALL_TIMEOUT_MS, true
+        )
+        if (confirmDiagnosticsActive && !detached && !signal.aborted) log('confirmation-diagnostics', diagnosticSnapshot(snapshot))
+      } catch {
+        if (confirmDiagnosticsActive && !detached && !signal.aborted) log('confirmation-diagnostics-unavailable')
+      } finally {
+        confirmDiagnosticsInFlight = false
+      }
+    }
     while (Date.now() < confirmDeadline) {
       const context = pageContext()
       const navigation = JSON.stringify(context)
@@ -866,19 +881,11 @@ export async function sendPageFiles(
         }
       }
       if (!(options.confirmationCurrent ?? isCurrent)() || signal.aborted) return finish('unknown', 'context-changed-after-submit')
-      if (afterRead.matches && diagnostics.newTurnSeen === true && diagnostics.turnFilesSeen === false && (!lastConfirmDiagnosticsAt || Date.now() - lastConfirmDiagnosticsAt >= 3000)) {
-        try {
-          if ((options.confirmationCurrent ?? isCurrent)() && !signal.aborted && !contents.isDestroyed()) {
-            lastCallMethod = 'attachmentDiagnostics'
-            log('confirmation-diagnostics', diagnosticSnapshot(await evalWithTimeout<unknown>(
-              'window.__cmdTerminalInterceptor?.attachmentDiagnostics()',
-              false,
-              CONFIRM_CALL_TIMEOUT_MS,
-              false
-            )))
-          }
-        } catch { log('confirmation-diagnostics-unavailable') }
+      if (afterRead.matches && diagnostics.newTurnSeen === true && diagnostics.turnFilesSeen === false &&
+          !confirmDiagnosticsInFlight && (!lastConfirmDiagnosticsAt || Date.now() - lastConfirmDiagnosticsAt >= 3000)) {
         lastConfirmDiagnosticsAt = Date.now()
+        confirmDiagnosticsInFlight = true
+        void captureConfirmationDiagnostics()
       }
       await pause(150)
     }
@@ -894,6 +901,7 @@ export async function sendPageFiles(
     log('exception', { message })
     return finish(submitted ? 'unknown' : signal.aborted || !current() ? 'cancelled' : 'upload-failed', 'exception')
   } finally {
+    confirmDiagnosticsActive = false
     if (!contents.isDestroyed()) {
       try {
         const released = await evalWithTimeout<unknown>(`window.__cmdTerminalInterceptor?.releaseFileSend(${JSON.stringify(token)})`, false, RELEASE_CALL_TIMEOUT_MS, false)

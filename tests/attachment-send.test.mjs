@@ -303,6 +303,10 @@ test('AI Studio can confirm a reused user row only with fresh attachment chunks 
     }
     assert.equal(app.submit(), true)
     assert.equal(app.status().status, fresh ? 'sent' : 'confirming')
+    if (!fresh) {
+      app.advanceTime(5000)
+      assert.equal(app.status().status, 'confirming', 'an old attachment row cannot qualify for the preview grace period')
+    }
     assert.equal(app.submit(), false)
     assert.equal(app.send.clicks, 1)
   }
@@ -1433,6 +1437,23 @@ test('focus file send confirms when ChatGPT strips inline code backticks in the 
   }
 })
 
+test('file confirmation preserves literal table delimiters within rendered fenced code', () => {
+  const app = fixture()
+  const code = '| A | B |\n| --- | --- |\n| C | D |'
+  app.render(requestedFiles.map(file => file.fileName))
+  assert.equal(app.controller.prepareFileSendCaption(token, ['# Example', '', '```markdown', code, '```'].join('\n')), true)
+  app.send.onClick = () => {
+    const cards = [...app.cards.childNodes]
+    app.composer.replaceChildren()
+    app.cards.replaceChildren()
+    app.body.replaceChildren(element('div', { class: 'group/user-message', 'data-chatgpt-search-unit-key': 'new-user' }, [
+      element('h1', {}, 'Example'), element('pre', {}, element('code', {}, code)), ...cards
+    ]), app.root)
+  }
+  assert.equal(app.submit(), true)
+  assert.equal(app.status().status, 'sent')
+})
+
 test('clearGroupDraft unconditionally clears idle drafts while protecting live uploads, and releaseFileSend clears unsubmitted group captions', () => {
   const app = fixture()
   app.controller.releaseFileSend(token)
@@ -1739,6 +1760,8 @@ test('AI Studio grouped file confirmation matches rendered Markdown tables/inlin
   const reply = [
     '| 指标 | 结果 |',
     '| --- | --- |',
+    '| - | - |',
+    '| A \\| B | 已核对 |',
     '| 浏览器实际跳转耗时 | 尚未实测 |',
     '',
     '提交号：`61f5460`',
@@ -1749,7 +1772,11 @@ test('AI Studio grouped file confirmation matches rendered Markdown tables/inlin
   const renderedReply = [
     element('table', {}, [
       element('thead', {}, element('tr', {}, [element('th', {}, '指标'), element('th', {}, '结果')])),
-      element('tbody', {}, element('tr', {}, [element('td', {}, '浏览器实际跳转耗时'), element('td', {}, '尚未实测')]))
+      element('tbody', {}, [
+        element('tr', {}, [element('td', {}, '-'), element('td', {}, '-')]),
+        element('tr', {}, [element('td', {}, 'A | B'), element('td', {}, '已核对')]),
+        element('tr', {}, [element('td', {}, '浏览器实际跳转耗时'), element('td', {}, '尚未实测')])
+      ])
     ]),
     element('p', {}, ['提交号：', element('code', {}, '61f5460')]),
     element('p', {}, ['提交说明：', element('code', {}, 'perf(router): 首屏绘制后空闲预加载常用路由')]),
@@ -1811,10 +1838,12 @@ test('AI Studio grouped file confirmation matches rendered Markdown tables/inlin
     assert.equal(status.captionDiag.tableCount, 1)
     assert.equal(JSON.stringify(status.captionDiag).includes('61f5460'), false)
     assert.deepEqual(JSON.parse(JSON.stringify(status.groupedDiag)), {
-      priorRowsWalked: 0,
-      breakReason: 'no-new-card',
+      priorRowsWalked: 1,
+      breakReason: 'start',
       cardsFound: 0,
       imagesFound: 0,
+      previewCardsFound: 1,
+      previewImagesFound: 0,
       expectedFiles: 1,
       expectedImages: 0,
       priorRole: 'user',
@@ -1949,13 +1978,67 @@ test('AI Studio grouped file confirmation matches rendered Markdown tables/inlin
   }
 })
 
-test('page-files whitelists groupedDiag and captures confirmation-diagnostics under confirmationCurrent', async () => {
+test('AI Studio does not count a reused row rendering its previous caption as a new caption', () => {
+  const app = studioFixture()
+  const caption = '# Review attachments'
+  const cards = [studioChunk('image-new', 'ms-image-chunk'), studioChunk('file-new-1', 'ms-file-chunk'), studioChunk('file-new-2', 'ms-file-chunk')]
+  const renderedCaption = () => element('h1', {}, 'Review attachments')
+  app.body.replaceChildren(studioTurn('turn-user', 'User', [studioChunk('caption-old', 'ms-text-chunk', caption)]), app.root)
+  app.cards.replaceChildren(...studioFiles.map(({ fileName }) => element('ms-prompt-media', {}, fileName)))
+  assert.equal(app.controller.prepareFileSendCaption(token, caption), true)
+  app.send.onClick = () => {
+    app.composer.replaceChildren()
+    app.cards.replaceChildren()
+    app.body.replaceChildren(studioTurn('turn-user', 'User', [...cards, studioChunk('caption-old', 'ms-text-chunk', renderedCaption())]), app.root)
+  }
+  assert.equal(app.submit(), true)
+  const renderedOnly = app.status()
+  assert.equal(renderedOnly.status, 'confirming')
+  assert.equal(renderedOnly.turnFilesSeen, true)
+  assert.equal(renderedOnly.captionSeen, false)
+  app.body.replaceChildren(studioTurn('turn-user', 'User', [...cards,
+    studioChunk('caption-old', 'ms-text-chunk', renderedCaption()), studioChunk('caption-new', 'ms-text-chunk', renderedCaption())
+  ]), app.root)
+  assert.equal(app.status().status, 'sent')
+})
+
+test('AI Studio allows preview grace only for the expected number and types of fresh cards', () => {
+  const image = () => studioTurn('turn-image', 'User', [studioChunk('image-new', 'ms-image-chunk')])
+  const file = (id) => studioTurn('turn-' + id, 'User', [element('ms-prompt-chunk', {}, element('ms-file-chunk'))])
+  for (const [name, makeTurns, complete] of [
+    ['matching previews', () => [image(), file('first'), file('second')], true],
+    ['missing file', () => [image(), file('first')], false],
+    ['wrong type', () => [file('first'), file('second'), file('third')], false],
+    ['extra file', () => [image(), file('first'), file('second'), file('third')], false]
+  ]) {
+    const app = studioFixture()
+    app.cards.replaceChildren(...studioFiles.map(({ fileName }) => element('ms-prompt-media', {}, fileName)))
+    assert.equal(app.controller.prepareFileSendCaption(token, 'Read attachments'), true)
+    app.send.onClick = () => {
+      app.composer.replaceChildren()
+      app.cards.replaceChildren()
+      app.body.replaceChildren(...makeTurns(), studioTurn('turn-caption', 'User', [studioChunk('caption-new', 'ms-text-chunk', 'Read attachments')]), app.root)
+    }
+    assert.equal(app.submit(), true, name)
+    const initial = app.status()
+    assert.equal(initial.status, 'confirming', name)
+    assert.equal(initial.captionSeen, true, name)
+    assert.equal(initial.turnFilesSeen, false, name)
+    app.advanceTime(5000)
+    const confirmed = app.status()
+    assert.equal(confirmed.status, complete ? 'sent' : 'confirming', name)
+    assert.equal(confirmed.filesPending, complete ? true : undefined, name)
+  }
+})
+
+async function runAiStudioConfirmationDiagnostics({ slow = false } = {}) {
   const pageFilesSource = readFileSync(new URL('../src/main/page-files.ts', import.meta.url), 'utf8')
   const code = ts.transpileModule(pageFilesSource, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
   }).outputText
   const logs = []
   let fakeNow = Date.parse('2026-12-22T13:25:30.000Z')
+  let diagnosticPending = false
   const FakeDate = class extends Date {
     constructor(...args) { super(...(args.length ? args : [fakeNow])) }
     static now() { return fakeNow }
@@ -1980,11 +2063,15 @@ test('page-files whitelists groupedDiag and captures confirmation-diagnostics un
       throw new Error('Unexpected require: ' + id)
     },
     setTimeout: (fn, ms = 0) => {
-      if (ms < 1000) fakeNow += ms
-      queueMicrotask(fn)
-      return 1
+      if (ms < 1000) {
+        fakeNow += ms
+        queueMicrotask(fn)
+      } else if (diagnosticPending) {
+        return setImmediate(() => { fakeNow += ms; fn() })
+      }
+      return undefined
     },
-    clearTimeout() {},
+    clearTimeout: clearImmediate,
     Date: FakeDate, process: { pid: 1234 }, URL, JSON, Error, Promise, Set, Map, Number, String, Array, Object, Boolean, Math, RegExp, console: { warn() {} }
   })
 
@@ -2009,11 +2096,12 @@ test('page-files whitelists groupedDiag and captures confirmation-diagnostics un
         // isCurrent() flips false while confirmationCurrent() stays true.
         ownerCurrent = false
         if (statusCalls === 1) {
+          if (slow) fakeNow += 17500
           return {
             status: 'confirming', newTurnSeen: true, turnFilesSeen: false, captionSeen: true,
             groupedDiag: {
               priorRowsWalked: 0, breakReason: 'has-caption', cardsFound: 0, imagesFound: 0,
-              expectedFiles: 1, expectedImages: 0, priorRole: 'user',
+              expectedFiles: 1, expectedImages: 0, previewCardsFound: 1, priorRole: 'user',
               priorCaptionLength: 12, priorChunkCount: 1, priorChunkWithIdCount: 1,
               priorNewChunkCount: 1, priorCardCount: 1, secretText: 'drop-me', badEnum: 'drop-me'
             }
@@ -2023,6 +2111,10 @@ test('page-files whitelists groupedDiag and captures confirmation-diagnostics un
       }
       if (script.includes('attachmentDiagnostics')) {
         diagCalls += 1
+        if (slow && submitted) {
+          diagnosticPending = true
+          return new Promise(() => {})
+        }
         return { rootFound: true, cards: 0, namesSeen: false }
       }
       return {}
@@ -2045,14 +2137,27 @@ test('page-files whitelists groupedDiag and captures confirmation-diagnostics un
       conversationIdAtPath: () => submitted ? 'e16f8c4a-9edf-4828-bed3-ade458241f9a' : null
     }
   )
+  return { outcome, statusCalls, diagCalls, joined: logs.join('\n') }
+}
+
+test('page-files whitelists groupedDiag and captures confirmation-diagnostics under confirmationCurrent', async () => {
+  const { outcome, diagCalls, joined } = await runAiStudioConfirmationDiagnostics()
   assert.equal(outcome, 'ok')
   // Once for upload-wait page-diagnostics-ready, once for confirmation-diagnostics after submit.
   assert.equal(diagCalls, 2)
-  const joined = logs.join('\n')
   assert.equal(joined.includes('"confirmation-diagnostics"'), true)
   assert.equal(joined.includes('"confirmation-diagnostics-unavailable"'), false)
   assert.equal(joined.includes('"breakReason":"has-caption"'), true)
+  assert.equal(joined.includes('"previewCardsFound":1'), true)
   assert.equal(joined.includes('secretText'), false)
   assert.equal(joined.includes('badEnum'), false)
   assert.equal(joined.includes('message-confirmed-attachment-preview-pending'), true)
+})
+
+test('page-files reads the acknowledgement within its deadline while confirmation diagnostics are pending', async () => {
+  const { outcome, statusCalls, diagCalls, joined } = await runAiStudioConfirmationDiagnostics({ slow: true })
+  assert.equal(outcome, 'ok')
+  assert.equal(statusCalls, 2)
+  assert.equal(diagCalls, 2)
+  assert.equal(joined.includes('message-confirm-timeout'), false)
 })

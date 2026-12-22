@@ -1693,7 +1693,7 @@ export const AISTUDIO_PAGE: PageAdapter = {
   fileUserTurnSelector: 'ms-chat-turn:has([data-turn-role="User"])',
   fileUserTurnKeyAttr: 'id',
   fileAssistantSelectors: ['[data-turn-role="Model"]'],
-  fileGroupedUserTurns: { captionSelector: 'ms-text-chunk', chunkSelector: 'ms-prompt-chunk[id]', imageCardSelector: 'ms-image-chunk' },
+  fileGroupedUserTurns: { captionSelector: 'ms-text-chunk', chunkSelector: 'ms-prompt-chunk', imageCardSelector: 'ms-image-chunk' },
   // The visible dialogs in the December 3 run. The background Drive nudge alone never blocks sending.
   fileApprovalDialogSelector: 'ms-copyright-acknowledgement-dialog, ms-auth-request-dialog',
   // 2026-12-02 AI Studio probe: `.model-error` starts with the icon ligature `error`.

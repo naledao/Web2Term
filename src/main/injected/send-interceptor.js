@@ -9172,48 +9172,80 @@
   const stripRenderedMarkup = (value) => String(value || '')
     .replace(/~{3,}|`+/g, '')
     .replace(/[\u200b-\u200d\u2060\u2063\ufeff]+/g, '')
-  const isMarkdownTableSeparator = (line) =>
-    /^\s*\|?(?:\s*:?-{1,}:?\s*\|)+\s*(?::?-{1,}:?\s*\|?)?\s*$/.test(line) ||
-    /^\s*\|\s*:?-{1,}:?\s*\|\s*$/.test(line)
+  const markdownTableCells = (value) => {
+    const line = value.trim()
+    const cells = []
+    let start = 0
+    for (const match of line.matchAll(/\\.|\|/g)) {
+      if (match[0] !== '|') continue
+      if (match.index > 0) cells.push(line.slice(start, match.index))
+      start = match.index + 1
+    }
+    if (!start) return null
+    if (start < line.length) cells.push(line.slice(start))
+    return cells
+  }
+  const stripInlineMarkdown = (value) => stripRenderedMarkup(value).replace(/\*\*|__|~~/g, '')
   // Normalize Markdown syntax that chat UIs strip when rendering submitted user bubbles:
   // headings, blockquotes, list markers, thematic breaks, code fences/backticks, emphasis,
-  // strike markers, and table separator rows / pipes (only inside blocks with a separator row).
+  // strike markers, and delimiters of tables outside code fences.
   const stripMarkdownLines = (value) => {
     const lines = String(value || '').split(/\r?\n/)
-    const tableLines = new Set()
+    const normalized = []
+    let fence = ''
+    let tableColumns = 0
     for (let i = 0; i < lines.length; i++) {
-      if (!isMarkdownTableSeparator(lines[i])) continue
-      tableLines.add(i)
-      for (let j = i - 1; j >= 0 && lines[j].includes('|'); j--) tableLines.add(j)
-      for (let j = i + 1; j < lines.length && lines[j].includes('|'); j++) tableLines.add(j)
-    }
-    return lines
-      .map((line, index) => {
-        if (tableLines.has(index)) {
-          return isMarkdownTableSeparator(line) ? '' : line.replace(/\|/g, '')
+      const line = lines[i]
+      const fenceMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
+      if (fence) {
+        if (fenceMatch?.[1].startsWith(fence) && !fenceMatch[2].trim()) fence = ''
+        else normalized.push(line)
+        continue
+      }
+      if (fenceMatch && (fenceMatch[1][0] === '~' || !fenceMatch[2].includes('`'))) {
+        fence = fenceMatch[1]
+        tableColumns = 0
+        continue
+      }
+      const startsBlock = /^(?: {4}|\t| {0,3}(?:#{1,6}(?:\s|$)|>|(?:[-*+]|\d+[.)])\s))/.test(line)
+      const cells = startsBlock ? null : markdownTableCells(line)
+      if (tableColumns && cells?.length) {
+        normalized.push(cells.slice(0, tableColumns).join('').replace(/\\([\\|])/g, '$1'))
+      } else {
+        tableColumns = 0
+        const header = cells ?? (!startsBlock && line.trim() ? [line] : [])
+        const separator = header.length && i + 1 < lines.length ? markdownTableCells(lines[i + 1]) : null
+        if (separator?.length === header.length && separator.every(cell => /^:?-+:?$/.test(cell.trim()))) {
+          tableColumns = header.length
+          normalized.push(header.join('').replace(/\\([\\|])/g, '$1'))
+          i++
+        } else {
+          normalized.push(line
+            .replace(/^\s{0,3}#{1,6}\s+/, '')
+            .replace(/^\s*>\s?/, '')
+            .replace(/^\s*(?:[-*+•◦▪‣]|\d+[.)])\s+/, '')
+            .replace(/^\s*[-*_]{3,}\s*$/, ''))
         }
-        return line
-          .replace(/^\s{0,3}#{1,6}\s+/, '')
-          .replace(/^\s*>\s?/, '')
-          .replace(/^\s*(?:[-*+•◦▪‣]|\d+[.)])\s+/, '')
-          .replace(/^\s*[-*_]{3,}\s*$/, '')
-      })
-      .join('')
-      .replace(/~{3,}|`+/g, '')
-      .replace(/\*\*|__|~~/g, '')
-      .replace(/[\u200b-\u200d\u2060\u2063\ufeff]+/g, '')
-      .replace(/\s+/g, '')
+      }
+    }
+    return stripInlineMarkdown(normalized.join('')).replace(/\s+/g, '')
   }
   const groupedFileCaption = (node, rules) => [...node.querySelectorAll(rules.captionSelector)]
-    .map(chunk => String(chunk.innerText || '').replace(/\s+/g, '')).join('')
-  const groupedFileBaseline = (turns, rules) => ({
-    captions: new Map(turns.map(turn => [fileUserTurnKey(turn), groupedFileCaption(turn, rules)])),
-    chunks: new Set(turns.flatMap(turn => [...turn.querySelectorAll(rules.chunkSelector)].map(chunk => chunk.id)).filter(Boolean))
-  })
+    .map(chunk => String(chunk.innerText || '')).join('\n')
+  const groupedFileBaseline = (turns, rules) => {
+    const captions = new Map()
+    for (const turn of turns) {
+      const caption = groupedFileCaption(turn, rules)
+      const key = fileUserTurnKey(turn)
+      captions.set(turn, caption)
+      if (key) captions.set(key, caption)
+    }
+    return { captions, chunks: new Set(turns.flatMap(turn => [...turn.querySelectorAll(rules.chunkSelector)].map(chunk => chunk.id)).filter(Boolean)) }
+  }
   // AI Studio puts each attachment before the caption in separate User rows.
   // Stable chunk ids prove which cards were added by this submission even when
   // a retry causes the page to reuse the last user row (December 3 probe).
-  const groupedFileConfirmation = (baseline, files, expectedCaption, matchOptions = null) => {
+  const groupedFileConfirmation = (baseline, files, { expectedCaption, allowMarkdownMatch, plainExpected, mdExpected }) => {
     const rules = PAGE.fileGroupedUserTurns
     const rows = queryAllMessages()
     const user = node => node.matches(PAGE.fileUserTurnSelector)
@@ -9222,46 +9254,40 @@
     const imagesExpected = files.filter(file => file.mimeType.startsWith('image/')).length
     if (!turn) {
       return {
-        turn: null, newTurnSeen: false, turnFilesSeen: false, text: '', prefix: false, seen: false,
+        turn: null, newTurnSeen: false, turnFilesSeen: false, previewsMatch: false, text: '', prefix: false, seen: false,
         groupedDiag: {
-          priorRowsWalked: 0, breakReason: 'none', cardsFound: 0, imagesFound: 0,
+          priorRowsWalked: 0, breakReason: 'none', cardsFound: 0, imagesFound: 0, previewCardsFound: 0, previewImagesFound: 0,
           expectedFiles: files.length, expectedImages: imagesExpected, priorRole: 'none',
           priorCaptionLength: 0, priorChunkCount: 0, priorChunkWithIdCount: 0,
           priorNewChunkCount: 0, priorCardCount: 0
         }
       }
     }
-    const text = groupedFileCaption(turn, rules)
-    const previous = baseline.captions.get(fileUserTurnKey(turn))
-    const allowMarkdownMatch = matchOptions?.allowMarkdownMatch === true
-    const plainExpected = matchOptions?.plainExpected ?? stripRenderedMarkup(expectedCaption)
-    const mdExpected = allowMarkdownMatch ? (matchOptions?.mdExpected ?? '') : ''
+    const text = groupedFileCaption(turn, rules).replace(/\s+/g, '')
+    const previous = baseline.captions.get(turn) ?? baseline.captions.get(fileUserTurnKey(turn))
     const plainText = stripRenderedMarkup(text)
-    const mdText = allowMarkdownMatch ? plainText.replace(/\*\*|__|~~/g, '') : ''
+    const mdText = allowMarkdownMatch ? stripInlineMarkdown(text) : ''
     let rawAdded = text
     let plainAdded = plainText
     let mdAdded = mdText
-    let hasAddedText = text !== ''
     if (previous !== undefined) {
-      const plainPrevious = stripRenderedMarkup(previous)
-      const mdPrevious = allowMarkdownMatch ? plainPrevious.replace(/\*\*|__|~~/g, '') : ''
-      if (text.startsWith(previous)) {
-        rawAdded = text.slice(previous.length)
+      const rawPrevious = previous.replace(/\s+/g, '')
+      const plainPrevious = stripRenderedMarkup(rawPrevious)
+      if (text.startsWith(rawPrevious)) {
+        rawAdded = text.slice(rawPrevious.length)
         plainAdded = stripRenderedMarkup(rawAdded)
-        mdAdded = allowMarkdownMatch ? plainAdded.replace(/\*\*|__|~~/g, '') : ''
-        hasAddedText = rawAdded !== ''
-      } else if (plainPrevious && plainText.startsWith(plainPrevious)) {
-        rawAdded = ''
-        plainAdded = plainText.slice(plainPrevious.length)
-        mdAdded = allowMarkdownMatch ? plainAdded.replace(/\*\*|__|~~/g, '') : ''
-        hasAddedText = plainAdded !== ''
-      } else if (allowMarkdownMatch && mdPrevious && mdText.startsWith(mdPrevious)) {
-        rawAdded = ''
-        plainAdded = ''
-        mdAdded = mdText.slice(mdPrevious.length)
-        hasAddedText = mdAdded !== ''
+        mdAdded = allowMarkdownMatch ? stripInlineMarkdown(rawAdded) : ''
       } else {
-        hasAddedText = text !== previous
+        // A reused row may render its original Markdown while the new caption is still pending.
+        // An unrecognized prefix makes that row's text ambiguous until a new caption row arrives.
+        rawAdded = ''
+        plainAdded = plainPrevious && plainText.startsWith(plainPrevious) ? plainText.slice(plainPrevious.length) : ''
+        mdAdded = allowMarkdownMatch ? stripInlineMarkdown(plainAdded) : ''
+        if (!plainAdded && allowMarkdownMatch) {
+          const previousMarkdown = [stripInlineMarkdown(rawPrevious), stripMarkdownLines(previous)]
+            .find(candidate => candidate && mdText.startsWith(candidate))
+          mdAdded = previousMarkdown ? mdText.slice(previousMarkdown.length) : ''
+        }
       }
     }
     const exactSeen = expectedCaption ? rawAdded.includes(expectedCaption) : !text
@@ -9275,41 +9301,54 @@
       mdAdded.includes(mdExpected.slice(0, FILE_CAPTION_PREFIX))
     const prefix = exactPrefix || plainPrefix || mdPrefix
     const seen = expectedCaption ? (exactSeen || exactPrefix || plainExactSeen || plainPrefix || mdExactSeen || mdPrefix) : !text
-    let cards = 0, images = 0, priorRowsWalked = 0, breakReason = 'none'
+    let cards = 0, images = 0, previewCards = 0, previewImages = 0, priorRowsWalked = 0, breakReason = 'none'
     for (let i = index; i >= 0; i--) {
       if (index - i > files.length) { breakReason = 'limit'; break }
       const row = rows[i]
       if (!user(row)) { breakReason = 'non-user'; break }
       if (!isVisibleElement(row)) { breakReason = 'hidden'; break }
-      if (i !== index && groupedFileCaption(row, rules)) { breakReason = 'has-caption'; break }
-      const chunks = [...row.querySelectorAll(rules.chunkSelector)].filter(chunk => chunk.id && !baseline.chunks.has(chunk.id))
-      const newCards = new Set(chunks.flatMap(chunk => [...chunk.querySelectorAll(PAGE.fileAttachmentCardSelector)]))
+      if (i !== index && groupedFileCaption(row, rules).trim()) { breakReason = 'has-caption'; break }
+      const rowKey = fileUserTurnKey(row)
+      const newKeyedRow = rowKey && !baseline.captions.has(rowKey) && !baseline.captions.has(row)
+      let rowCards = 0
+      for (const card of row.querySelectorAll(PAGE.fileAttachmentCardSelector)) {
+        const chunk = card.closest(rules.chunkSelector)
+        if (!chunk || (chunk.id ? baseline.chunks.has(chunk.id) : !newKeyedRow)) continue
+        const image = card.matches(rules.imageCardSelector)
+        rowCards++
+        if (chunk.id) {
+          cards++
+          if (image) images++
+        } else {
+          previewCards++
+          if (image) previewImages++
+        }
+      }
       // A text-only caption may have no attachment. A preceding, unchanged
       // upload row is a boundary and cannot supply evidence for a later send.
-      if (i !== index && !newCards.size) { breakReason = 'no-new-card'; break }
+      if (i !== index && !rowCards) { breakReason = 'no-new-card'; break }
       if (i !== index) priorRowsWalked += 1
-      cards += newCards.size
-      images += [...newCards].filter(card => card.matches(rules.imageCardSelector)).length
       if (i === 0) breakReason = 'start'
     }
-    const turnFilesSeen = cards === files.length && images === imagesExpected
+    const previewsMatch = cards + previewCards === files.length && images + previewImages === imagesExpected
+    const turnFilesSeen = previewsMatch && previewCards === 0
     const prior = index > 0 ? rows[index - 1] : null
     const priorRole = !prior ? 'none'
       : user(prior) ? 'user'
         : prior.querySelector?.('[data-turn-role="Model"]') ? 'model' : 'other'
-    const priorAllChunks = prior ? [...prior.querySelectorAll('ms-prompt-chunk')] : []
-    const priorDiagChunks = prior ? [...prior.querySelectorAll(rules.chunkSelector)] : []
+    const priorAllChunks = prior ? [...prior.querySelectorAll(rules.chunkSelector)] : []
+    const priorDiagChunks = priorAllChunks.filter(chunk => chunk.id)
     const groupedDiag = turnFilesSeen ? undefined : {
-      priorRowsWalked, breakReason, cardsFound: cards, imagesFound: images,
+      priorRowsWalked, breakReason, cardsFound: cards, imagesFound: images, previewCardsFound: previewCards, previewImagesFound: previewImages,
       expectedFiles: files.length, expectedImages: imagesExpected, priorRole,
-      priorCaptionLength: prior && user(prior) ? groupedFileCaption(prior, rules).length : 0,
+      priorCaptionLength: prior && user(prior) ? groupedFileCaption(prior, rules).replace(/\s+/g, '').length : 0,
       priorChunkCount: priorAllChunks.length,
       priorChunkWithIdCount: priorDiagChunks.length,
       priorNewChunkCount: priorDiagChunks.filter(chunk => chunk.id && !baseline.chunks.has(chunk.id)).length,
       priorCardCount: prior ? prior.querySelectorAll(PAGE.fileAttachmentCardSelector).length : 0
     }
-    return { turn, newTurnSeen: previous === undefined || hasAddedText || cards > 0,
-      turnFilesSeen, text, prefix, seen, ...(groupedDiag ? { groupedDiag } : {}) }
+    return { turn, newTurnSeen: previous === undefined || !!(rawAdded || plainAdded || mdAdded) || cards > 0,
+      turnFilesSeen, previewsMatch, text, prefix, seen, ...(groupedDiag ? { groupedDiag } : {}) }
   }
   let fileSend = null
   const confirmedFileSends = new Set()
@@ -9354,11 +9393,17 @@
       // Correlate the human text, new user turn, attachments and cleared draft;
       // comparing the skill prefix strands an already-sent message as "confirming".
       const captionToMatch = fileSend.focus ? userTextOf(fileSend.focus.text) : dotResult?.text ?? fileSend.computer?.caption ?? fileSend.caption
-      const expectedCaption = captionToMatch ? captionToMatch.replace(/\s+/g, '') : ''
       const computerReceipt = dotResult?.computer ? dotComputerResultReceipt(dotResult.text) : ''
-      const allowMarkdownMatch = !dot && !fileSend.computer && !computerReceipt
-      const plainExpected = stripRenderedMarkup(expectedCaption)
-      const mdExpected = stripMarkdownLines(captionToMatch)
+      if (!fileSend.captionMatch) {
+        const expectedCaption = captionToMatch ? captionToMatch.replace(/\s+/g, '') : ''
+        fileSend.captionMatch = {
+          expectedCaption,
+          allowMarkdownMatch: !dot && !fileSend.computer && !computerReceipt,
+          plainExpected: stripRenderedMarkup(expectedCaption),
+          mdExpected: stripMarkdownLines(captionToMatch)
+        }
+      }
+      const { expectedCaption, allowMarkdownMatch, plainExpected, mdExpected } = fileSend.captionMatch
       // ChatGPT folds a long user message (… 显示更多) and keeps only its start in the DOM
       // (2026-10-27: an 11043-character result was sent but never confirmed). Its opening
       // characters, together with the new turn, its files and the cleared draft, still identify it.
@@ -9370,7 +9415,7 @@
         const plainText = stripRenderedMarkup(text)
         const plainExactSeen = plainExpected.length > 0 && plainText.includes(plainExpected)
         const plainPrefix = plainExpected.length > FILE_CAPTION_PREFIX && !plainExactSeen && plainText.includes(plainExpected.slice(0, FILE_CAPTION_PREFIX))
-        const mdText = allowMarkdownMatch ? plainText.replace(/\*\*|__|~~/g, '') : ''
+        const mdText = allowMarkdownMatch ? stripInlineMarkdown(text) : ''
         const mdExactSeen = allowMarkdownMatch && mdExpected.length > 0 && mdText.includes(mdExpected)
         const mdPrefix = allowMarkdownMatch && mdExpected.length > FILE_CAPTION_PREFIX && !mdExactSeen && mdText.includes(mdExpected.slice(0, FILE_CAPTION_PREFIX))
         const prefix = exactPrefix || plainPrefix || mdPrefix
@@ -9388,9 +9433,7 @@
         draftCleared && expectedCaption && captionIn(tail).text.includes(expectedCaption) && turnShowsFiles(tail, fileSend.files)
         ? tail : null
       const isNew = (turn) => (keylessTail !== null && turn === keylessTail) || isNewFileUserTurn(turn, turns, baseline)
-      const grouped = PAGE.fileGroupedUserTurns && groupedFileConfirmation(baseline.grouped, fileSend.files, expectedCaption, {
-        allowMarkdownMatch, plainExpected, mdExpected
-      })
+      const grouped = PAGE.fileGroupedUserTurns && groupedFileConfirmation(baseline.grouped, fileSend.files, fileSend.captionMatch)
       // Prefer the new user row carrying the attachments and this caption, not a nested text node, an
       // assistant placeholder without an answer marker yet, or older history rendered after the send.
       const newest = grouped ? grouped.turn : turns.find((turn) => isNew(turn) && turnShowsFiles(turn, fileSend.files) && captionIn(turn).seen) ||
@@ -9407,10 +9450,13 @@
       // that state holds for FILE_RENDER_GRACE_MS, confirm it and flag the attachments as not yet visible.
       // A desktop step needs the observation image in the conversation before authorizing the next action.
       const turnSent = !fileSend.edited && draftCleared && newTurnSeen && captionSeen
-      const captionedTurnSent = turnSent && !!captionToMatch && !fileSend.computer && !fileSend.projectNotes && !dot
-      if (captionedTurnSent && !turnFilesSeen) fileSend.textSentSince ||= Date.now()
+      // In grouped turns an unkeyed card on a new row can be a preview while its chunk id loads.
+      // Keep waiting if the combined cards disagree with the submitted number or types.
+      const waitingForPreviews = turnSent && !!captionToMatch && !fileSend.computer && !fileSend.projectNotes && !dot &&
+        !turnFilesSeen && (!grouped || grouped.previewsMatch)
+      if (waitingForPreviews) fileSend.textSentSince ||= Date.now()
       else fileSend.textSentSince = 0
-      const filesPending = captionedTurnSent && !turnFilesSeen && !!fileSend.textSentSince && Date.now() - fileSend.textSentSince >= FILE_RENDER_GRACE_MS
+      const filesPending = waitingForPreviews && Date.now() - fileSend.textSentSince >= FILE_RENDER_GRACE_MS
       const sent = turnSent && (turnFilesSeen || filesPending)
       if (sent) {
         const focus = fileSend.focus
@@ -9503,7 +9549,6 @@
         const userMessageText = fallbackNode ? String(fallbackNode.textContent || '').replace(/\s+/g, '') : ''
         const plainTurn = stripRenderedMarkup(turnText)
         const plainRoot = stripRenderedMarkup(rootText)
-        const plainExpected = stripRenderedMarkup(expectedCaption)
         const rawMatchedPrefixLength = longestPrefix(turnText, expectedCaption)
         const plainMatchedPrefixLength = longestPrefix(plainTurn, plainExpected)
         const rootPlainMatchedPrefixLength = longestPrefix(plainRoot, plainExpected)
@@ -12058,7 +12103,7 @@
         const prior = rows[rows.indexOf(user) - 1]
         requestFound = hasMarker(user) && (turnShowsFiles(user, files) ||
           (!!prior?.matches(PAGE.fileUserTurnSelector) && isVisibleElement(prior) &&
-            !groupedFileCaption(prior, grouped) && turnShowsFiles(prior, files)))
+            !groupedFileCaption(prior, grouped).trim() && turnShowsFiles(prior, files)))
       }
       const failure = PAGE.replyError && latestReplyError()
       const ownedFailure = failure && (!user || !!(user.compareDocumentPosition(failure.node) & Node.DOCUMENT_POSITION_FOLLOWING))
