@@ -95,13 +95,14 @@ function createTestDb() {
   return db
 }
 
-function createFakeRuntime({ id, title, platformId = 'chatgpt', accountId = 'default', groupId = null, cwd = 'C:\\repo', onSend, onStop, onReset, onSetCwd, onSwitchIdentity }) {
+function createFakeRuntime({ id, title, platformId = 'chatgpt', accountId = 'default', groupId = null, cwd = 'C:\\repo', onSend, onStop, onReset, onSetCwd, onSwitchIdentity, onAnswerQuestion, onCancelQuestion }) {
   let currentGroupId = groupId
   let currentPlatformId = platformId
   let currentAccountId = accountId
   let loaded = false
   let running = false
   let currentCwd = cwd
+  let pendingQuestion = null
   return {
     id,
     getGroupId: () => currentGroupId,
@@ -132,6 +133,7 @@ function createFakeRuntime({ id, title, platformId = 'chatgpt', accountId = 'def
     isDisposed: () => false,
     listPendingExecutions: () => [],
     canApproveGroupExecution: () => false,
+    getPendingQuestion: () => pendingQuestion,
     ensureLoadedForGroup: () => { loaded = true },
     sendGroupTurn: async req => {
       running = true
@@ -144,10 +146,21 @@ function createFakeRuntime({ id, title, platformId = 'chatgpt', accountId = 'def
     },
     runExecutionFromGroup: async () => {},
     skipExecutionFromGroup: async () => {},
+    answerQuestionFromGroup: async (messageId, answer, owner) => {
+      if (onAnswerQuestion) await onAnswerQuestion(messageId, answer, owner)
+      pendingQuestion = null
+      return { pendingQuestion: null }
+    },
+    cancelQuestionFromGroup: async (messageId, owner) => {
+      if (onCancelQuestion) await onCancelQuestion(messageId, owner)
+      pendingQuestion = null
+      return { pendingQuestion: null }
+    },
     stopGroupGeneration: async turnId => { running = false; return onStop?.(turnId) ?? 'ok' },
     resetForGroup: async () => { running = false; await onReset?.() },
     unloadChatPages: async () => { loaded = false },
-    __markIdle: () => { running = false }
+    __markIdle: () => { running = false },
+    __setPendingQuestion: next => { pendingQuestion = next }
   }
 }
 
@@ -1699,4 +1712,74 @@ test('group manager distinguishes background Gemini model mismatches from switch
     assert.doesNotMatch(reply.error, /已取消发送|model-switch-/)
     if (failure === 'model-switch-failed') assert.doesNotMatch(reply.error, /后台视图/)
   }
+})
+
+test('group manager exposes pending questions and delegates answers and cancellations', async () => {
+  const db = createTestDb()
+  const store = new GroupStore(db)
+  const runtimes = new Map()
+  const answered = []
+  const cancelled = []
+  let groupsChanged = 0
+  let snapshotChanged = 0
+  const manager = new GroupManager({
+    store,
+    accountSendCoordinator: new AccountSendCoordinator(),
+    resourceLeaseCoordinator: new ResourceLeaseCoordinator(),
+    listAccounts: () => [{ id: 'default', label: '默认账号', hasQuota: true }],
+    listProjectNames: () => new Map(),
+    getRuntime: id => runtimes.get(id),
+    createMemberRuntime: ({ name }) => {
+      const runtime = createFakeRuntime({
+        id: 'sess-' + randomUUID().slice(0, 8),
+        title: name,
+        platformId: 'gemini',
+        onAnswerQuestion: async (messageId, answer, owner) => { answered.push({ messageId, answer, owner }) },
+        onCancelQuestion: async (messageId, owner) => { cancelled.push({ messageId, owner }) }
+      })
+      runtimes.set(runtime.id, runtime)
+      return runtime
+    },
+    getLastSlotBounds: () => null,
+    archiveMemberSession() {},
+    unarchiveMemberSession() {},
+    purgeArchivedMemberSession() {},
+    onGroupsChanged() { groupsChanged++ },
+    onGroupSnapshotChanged() { snapshotChanged++ },
+    onSessionsChanged() {}
+  })
+  const group = manager.createGroup({ title: '问答群' })
+  const agent = manager.addAgent(group.id, { name: '任务协调员', platformId: 'gemini', accountId: 'default' })
+  const otherGroup = manager.createGroup({ title: '其他群' })
+  const runtime = runtimes.get(agent.sessionId)
+  const question = {
+    messageId: 'q-1',
+    questions: [{ question: '当前页面最不友好的地方是？', placeholder: '补充说明', options: ['布局混乱', '不够直观'] }],
+    taskContext: { sessionId: agent.sessionId, platformId: 'gemini', conversationId: 'conv-1', taskId: 'task-1', generation: 1, questionId: 'qid-1' }
+  }
+  runtime.__setPendingQuestion(question)
+  groupsChanged = 0
+  snapshotChanged = 0
+  manager.onAgentPendingQuestionChanged('missing-session')
+  assert.equal(groupsChanged, 0)
+  assert.equal(snapshotChanged, 0)
+  manager.onAgentPendingQuestionChanged(agent.sessionId)
+  assert.equal(groupsChanged, 1)
+  assert.equal(snapshotChanged, 1)
+
+  const summary = manager.listSummaries().find(item => item.id === group.id)
+  assert.equal(summary.pendingQuestionCount, 1)
+  const snapshot = manager.getSnapshot(group.id)
+  assert.deepEqual(snapshot.agentStates[0].pendingQuestion, question)
+
+  await assert.rejects(() => manager.answerQuestion(otherGroup.id, agent.sessionId, 'q-1', '布局混乱', question.taskContext), /已不可用/)
+  await manager.answerQuestion(group.id, agent.sessionId, 'q-1', '布局混乱', question.taskContext)
+  assert.deepEqual(answered, [{ messageId: 'q-1', answer: '布局混乱', owner: question.taskContext }])
+  assert.equal(manager.listSummaries().find(item => item.id === group.id).pendingQuestionCount, 0)
+  assert.equal(manager.getSnapshot(group.id).agentStates[0].pendingQuestion, null)
+
+  runtime.__setPendingQuestion({ messageId: 'q-2', questions: [{ question: '是否继续？', placeholder: '', options: ['继续'] }] })
+  await manager.cancelQuestion(group.id, agent.sessionId, 'q-2')
+  assert.deepEqual(cancelled, [{ messageId: 'q-2', owner: undefined }])
+  assert.equal(manager.listSummaries().find(item => item.id === group.id).pendingQuestionCount, 0)
 })

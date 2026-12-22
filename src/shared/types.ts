@@ -350,6 +350,8 @@ export const IpcChannels = {
   groupStopAll: 'group:stop-all',
   groupRunExecution: 'group:run-execution',
   groupSkipExecution: 'group:skip-execution',
+  groupAnswerQuestion: 'group:answer-question',
+  groupCancelQuestion: 'group:cancel-question',
   groupAgentAssistantStart: 'group:agent-assistant-start',
   groupAgentAssistantSend: 'group:agent-assistant-send',
   groupAgentAssistantViewport: 'group:agent-assistant-viewport',
@@ -3231,6 +3233,8 @@ export interface AppApi {
   stopAllInGroup(groupId: string): Promise<void>
   runGroupExecution(groupId: string, sessionId: string, messageId: string): Promise<void>
   skipGroupExecution(groupId: string, sessionId: string, messageId: string): Promise<void>
+  answerGroupQuestion(groupId: string, sessionId: string, messageId: string, answer: string, owner?: import('./task-clarification').TaskQuestionRequest): Promise<void>
+  cancelGroupQuestion(groupId: string, sessionId: string, messageId: string, owner?: import('./task-clarification').TaskQuestionRequest): Promise<void>
   startGroupAgentAssistant(request: import('./group-agent-assistant').GroupAgentAssistantStartRequest): Promise<import('./group-agent-assistant').GroupAgentAssistantState>
   sendGroupAgentAssistantMessage(request: import('./group-agent-assistant').GroupAgentAssistantSendRequest): Promise<import('./group-agent-assistant').GroupAgentAssistantSendResult>
   setGroupAgentAssistantViewport(sessionId: string, bounds: EmbedBounds | null, visible: boolean): void

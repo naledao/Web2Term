@@ -1121,10 +1121,13 @@ function asGroupAdapter(runtime: SessionRuntime): GroupRuntimeAdapter {
     isDisposed: () => runtime.isDisposed(),
     listPendingExecutions: () => runtime.listPendingExecutions(),
     canApproveGroupExecution: messageId => runtime.canApproveGroupExecution(messageId),
+    getPendingQuestion: () => runtime.getPendingQuestion(),
     ensureLoadedForGroup: (bounds) => runtime.ensureLoadedForGroup(bounds),
     sendGroupTurn: (request) => runtime.sendGroupTurn(request),
     runExecutionFromGroup: (messageId) => runtime.runExecutionFromGroup(messageId),
     skipExecutionFromGroup: (messageId) => runtime.skipExecutionFromGroup(messageId),
+    answerQuestionFromGroup: (messageId, answer, owner) => runtime.answerQuestionFromGroup(messageId, answer, owner),
+    cancelQuestionFromGroup: (messageId, owner) => runtime.cancelQuestionFromGroup(messageId, owner),
     stopGroupGeneration: groupTurnId => runtime.stopGroupGeneration(groupTurnId),
     resetForGroup: () => runtime.resetForGroup(),
     unloadChatPages: () => runtime.unloadChatPages()
@@ -1519,6 +1522,7 @@ function createSession(
     },
     onGroupDirectUserMessage: text => { if (runtime?.getGroupId()) groupManager?.onAgentDirectUserMessage(runtime.id, text) },
     onGroupExecutionChanged: records => { if (runtime?.getGroupId()) groupManager?.onAgentExecutionChanged(runtime.id, records) },
+    onGroupPendingQuestionChanged: () => { if (runtime?.getGroupId()) groupManager?.onAgentPendingQuestionChanged(runtime.id) },
     onGroupBackgroundResult: summary => { if (runtime?.getGroupId()) groupManager?.onAgentBackgroundResult(runtime.id, summary) },
     onGroupAccountChanged: (platformId, accountId) => { if (runtime?.getGroupId()) groupManager?.syncAgentIdentityFromSession(runtime.id, platformId, accountId) },
     onCompactionTarget: createCompactionTarget,
@@ -2286,6 +2290,16 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IpcChannels.groupSkipExecution, async (event, groupId: string, sessionId: string, messageId: string) => {
     if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
     await groupManager.skipExecution(String(groupId), String(sessionId), String(messageId))
+  })
+  ipcMain.handle(IpcChannels.groupAnswerQuestion, async (event, groupId: string, sessionId: string, messageId: string, answer: string, owner) => {
+    if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
+    if (typeof messageId !== 'string' || typeof answer !== 'string') throw new Error('问题参数无效。')
+    await groupManager.answerQuestion(String(groupId), String(sessionId), messageId, answer, owner)
+  })
+  ipcMain.handle(IpcChannels.groupCancelQuestion, async (event, groupId: string, sessionId: string, messageId: string, owner) => {
+    if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
+    if (typeof messageId !== 'string') throw new Error('问题参数无效。')
+    await groupManager.cancelQuestion(String(groupId), String(sessionId), messageId, owner)
   })
   ipcMain.handle(IpcChannels.groupAgentAssistantStart, (event, request: GroupAgentAssistantStartRequest) => {
     if (!fromManager(event) || event.senderFrame !== event.sender.mainFrame || !managerWindow || managerWindow.isDestroyed() || !groupAgentAssistant) {

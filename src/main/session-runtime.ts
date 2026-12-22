@@ -120,6 +120,7 @@ import type {
   ExecutionMode,
   ExecutionRecord,
   InterceptorStatus,
+  PendingQuestion,
   ManagedSessionSummary,
   MysqlConnectionDraft,
   MysqlConnectionsState,
@@ -327,6 +328,7 @@ export interface SessionRuntimeOptions {
   onGroupTurnStopped?: (groupTurnId: string, error?: string) => void
   onGroupDirectUserMessage?: (text: string) => void
   onGroupExecutionChanged?: (records: ExecutionRecord[]) => void
+  onGroupPendingQuestionChanged?: () => void
   onGroupBackgroundResult?: (summary: string) => void
   onGroupAccountChanged?: (platformId: string, accountId: string) => void
   createdAt?: number
@@ -581,6 +583,7 @@ export class SessionRuntime {
   private customTitle: string
   private projectId: string | null
   private _groupId: string | null = null
+  private lastGroupPendingQuestionKey = ''
   private groupSend: { request: GroupTurnRequest; entry: PlatformEmbed } | null = null
   private groupTurn: { id: string; entry: PlatformEmbed; conversationId: string | null } | null = null
   private readonly groupExecutionOwners = new Map<string, string>()
@@ -1716,6 +1719,7 @@ export class SessionRuntime {
         this.toolPromptReads?.reconcile(); this.scheduledTaskTools?.reconcile()
         this.captureGoal(status.lastSentText)
         if (!this.disposed) this.options.onPendingQuestionsChanged(this.id, platform.id, status.pendingQuestion?.questions.length ?? 0)
+        if (isActive()) this.notifyGroupPendingQuestionChanged(status.pendingQuestion)
         const taskRunning = status.taskStartedAt !== null && status.taskFinishedAt === null
         if (isActive() && taskRunning !== this.lastSummaryTaskRunning) {
           this.lastSummaryTaskRunning = taskRunning
@@ -2060,6 +2064,7 @@ export class SessionRuntime {
     this.send(IpcChannels.interceptorEvent, nextStatus)
     this.send(IpcChannels.questionChatState, embed.getQuestionChatState())
     this.syncAutonomousTask(platformId, embed.getState().conversationId)
+    this.notifyGroupPendingQuestionChanged(nextStatus.pendingQuestion)
     this.options.onGroupAccountChanged?.(platformId, supportsPlatformAccounts(platformId) ? this.accountIdFor(platformId) : DEFAULT_PLATFORM_ACCOUNT_ID)
     this.options.onSummaryChanged()
     return true
@@ -5193,7 +5198,7 @@ export class SessionRuntime {
 
   /** `beforeSubmit` runs right before the answer reaches the page; earlier throws are pre-send validation. */
   private async performAnswerQuestion(messageId: string, answer: string, owner?: TaskQuestionRequest, alreadySending = false,
-    beforeSubmit: () => void = () => {}): Promise<InterceptorStatus> {
+    beforeSubmit: () => void = () => {}, allowBackground = false): Promise<InterceptorStatus> {
     const task = this.taskCoordinator.current(this.activePlatformId), question = task && pendingTaskQuestion(task)
     if (!task || !question) {
       if (owner !== undefined) throw new Error('原任务的问题已失效，请查看当前会话。')
@@ -5204,8 +5209,13 @@ export class SessionRuntime {
     if (!validTaskQuestionRequest(owner) || !this.taskCoordinator.owns(owner) || owner.questionId !== question.id) throw new Error('弹窗所属任务或问题已变化，请重新打开当前任务的问题。')
     if (typeof answer !== 'string' || !answer.trim() || answer.length > 20000) throw new Error('请输入回答（最多 20000 个字符）。')
     const pending = this.embed.getInterceptorStatus().pendingQuestion
-    if (this.disposed || !this.active || !task.conversationId || question.messageId !== messageId || pending?.messageId !== messageId ||
-      JSON.stringify(pending.questions) !== JSON.stringify(question.questions) || question.source.pageEpoch !== this.embed.getComputerUsePageEpoch()) throw new Error('问题或原会话已变化，请查看当前任务。')
+    const activeAllowed = this.active || (allowBackground && this.canRunConversationInBackground(this.activePlatformId))
+    if (this.disposed || !activeAllowed || !task.conversationId || question.messageId !== messageId || pending?.messageId !== messageId ||
+      JSON.stringify(pending.questions) !== JSON.stringify(question.questions) || question.source.pageEpoch !== this.embed.getComputerUsePageEpoch()) {
+      throw new Error(!this.active && allowBackground && !this.canRunConversationInBackground(this.activePlatformId)
+        ? '该问题属于桌面操作任务，请切入成员视图处理。'
+        : '问题或原会话已变化，请查看当前任务。')
+    }
     const lease = { sessionId: this.id, platformId: this.activePlatformId, conversationId: task.conversationId, taskId: task.id, generation: task.generation }
     if (!alreadySending && !this.taskCoordinator.questionState(lease, messageId, 'sending')) throw new Error('回答正在提交或上次发送尚未确认，请先核对原对话；不会重复发送。')
     const answered = (): boolean => this.taskCoordinator.owns(lease) && this.taskCoordinator.current(lease.platformId)?.clarifications?.items.some(q => q.id === question.id && q.state === 'answered') === true
@@ -5224,7 +5234,7 @@ export class SessionRuntime {
     }
   }
 
-  async answerQuestion(messageId: string, answer: string, owner?: TaskQuestionRequest): Promise<InterceptorStatus> {
+  async answerQuestion(messageId: string, answer: string, owner?: TaskQuestionRequest, allowBackground = false): Promise<InterceptorStatus> {
     const task = this.taskCoordinator.current(this.activePlatformId), question = task && pendingTaskQuestion(task)
     const queueOwner: AiOutboundOwner = owner
       ? { sessionId: owner.sessionId, platformId: owner.platformId, conversationId: owner.conversationId }
@@ -5247,7 +5257,7 @@ export class SessionRuntime {
         // Only the first attempt rides on the claim made above. A failed attempt hands the question back
         // to 'pending', so a retry has to claim 'sending' again rather than send from 'pending'.
         const alreadySending = claimed && attempts++ === 0
-        try { return { status: await this.performAnswerQuestion(messageId, answer, owner, alreadySending, () => { submitted = true }) } }
+        try { return { status: await this.performAnswerQuestion(messageId, answer, owner, alreadySending, () => { submitted = true }, allowBackground) } }
         catch (error) { return { error, submitted } }
       },
       retryable: result => ['busy', 'insert-failed', 'no-composer'].includes(outcomeOf(result)),
@@ -6896,10 +6906,23 @@ export class SessionRuntime {
     return this.disposed
   }
 
+  private groupPendingQuestionKey(question: PendingQuestion | null): string {
+    return question ? JSON.stringify([this.activePlatformId, question.messageId, question.taskContext?.questionId ?? '', question.questions]) : ''
+  }
+  private notifyGroupPendingQuestionChanged(question: PendingQuestion | null): void {
+    if (!this._groupId) return
+    const key = this.groupPendingQuestionKey(question)
+    if (key === this.lastGroupPendingQuestionKey) return
+    this.lastGroupPendingQuestionKey = key
+    this.options.onGroupPendingQuestionChanged?.()
+  }
   getGroupId(): string | null { return this._groupId }
   setGroupId(groupId: string | null): void {
     if (this._groupId !== groupId) this.interruptGroupTurn(this.activeEmbed())
     this._groupId = groupId
+    this.lastGroupPendingQuestionKey = groupId
+      ? this.groupPendingQuestionKey(this.activeEmbed().embed?.getInterceptorStatus().pendingQuestion ?? null)
+      : ''
     this.options.onSummaryChanged()
   }
   getTitle(): string { return this.summary().title }
@@ -6928,6 +6951,18 @@ export class SessionRuntime {
     if (!conversationId) return []
     return this.options.store.listExecutions(conversationId, false)
       .filter(record => record.status === 'pending' || record.status === 'blocked')
+  }
+  getPendingQuestion(): PendingQuestion | null {
+    const question = this.activeEmbed().embed?.getInterceptorStatus().pendingQuestion ?? null
+    return question ? structuredClone(question) : null
+  }
+  async answerQuestionFromGroup(messageId: string, answer: string, owner?: TaskQuestionRequest): Promise<InterceptorStatus> {
+    if (!this._groupId) throw new Error('当前会话不属于群聊。')
+    return this.answerQuestion(messageId, answer, owner, true)
+  }
+  async cancelQuestionFromGroup(messageId: string, owner?: TaskQuestionRequest): Promise<InterceptorStatus> {
+    if (!this._groupId) throw new Error('当前会话不属于群聊。')
+    return this.cancelQuestion(messageId, owner)
   }
   ensureLoadedForGroup(bounds?: EmbedBounds | null): void {
     if (this.disposed) return

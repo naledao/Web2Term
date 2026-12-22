@@ -8,6 +8,7 @@ import type { GroupSnapshot, GroupSummary } from '../../shared/group-chat'
 import WorkspaceNavigation from './components/WorkspaceNavigation'
 import WorkspaceProjectDialog from './components/WorkspaceProjectDialog'
 import GroupChatView, { GroupTabStrip } from './components/GroupChatView'
+import { QuestionShortcutButton, type QuestionShortcut } from './components/QuestionModal'
 import { CreateGroupDialog } from './components/GroupDialogs'
 import App from './App'
 import { ToolWindowsProvider, ToolWindowsHost } from './components/ToolWindows'
@@ -90,6 +91,7 @@ export default function WorkspaceApp(): ReactElement {
   const [groupSnapshot, setGroupSnapshot] = useState<GroupSnapshot | null>(null)
   const [createGroupProjectId, setCreateGroupProjectId] = useState<string | null | undefined>(undefined)
   const [addAgentGroupId, setAddAgentGroupId] = useState<string | null>(null)
+  const [groupQuestionShortcut, setGroupQuestionShortcut] = useState<QuestionShortcut | null>(null)
   const [pendingArchiveGroup, setPendingArchiveGroup] = useState<GroupSummary | null>(null)
   const [projects, setProjects] = useState<WorkspaceProject[]>([])
   const [projectEditor, setProjectEditor] = useState<{ project: WorkspaceProject | null } | null>(null)
@@ -686,8 +688,11 @@ export default function WorkspaceApp(): ReactElement {
                 projects={projects}
                 standaloneSessions={sessions}
                 theme={theme}
+                dialogContainer={workspaceRoot}
+                coveredByModal={workspaceModalOpen}
                 addAgentOpen={addAgentGroupId === visibleGroupSnapshot.group.id}
                 onCloseAddAgent={() => setAddAgentGroupId(null)}
+                onQuestionShortcut={setGroupQuestionShortcut}
                 onSelectView={agentSessionId => { void window.api.selectGroupView(visibleGroupSnapshot.group.id, agentSessionId) }}
                 onGroupArchived={() => { /* main process switches workspace automatically */ }}
               />
@@ -733,7 +738,11 @@ export default function WorkspaceApp(): ReactElement {
         </div>}
       </section>
 
-      {!workspace.sessionId && <footer className="workspace__transferbar">{transferControls}</footer>}
+      {!workspace.sessionId && <footer className="workspace__transferbar">
+        <span className="statusbar__spacer" />
+        {groupQuestionShortcut ? <QuestionShortcutButton shortcut={groupQuestionShortcut} /> : null}
+        {transferControls}
+      </footer>}
 
       {transfersOpen ? (
         <AppPopover

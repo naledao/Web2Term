@@ -1,4 +1,4 @@
-import type { ExecutionRecord } from './types'
+import type { ExecutionRecord, PendingQuestion } from './types'
 
 export type GroupDispatchMode = 'mention' | 'round_robin' | 'auto_relay'
 export type GroupAllOrder = 'serial' | 'parallel'
@@ -161,6 +161,7 @@ export interface GroupAgentRuntimeState {
   waitingReason: string
   error: string
   pendingExecutions: Array<GroupExecutionSummary & { canApprove?: boolean }>
+  pendingQuestion: PendingQuestion | null
 }
 
 export interface GroupMessage {
@@ -210,6 +211,7 @@ export interface GroupSummary {
   activeCount: number
   taskRunning: boolean
   pendingExecutionCount: number
+  pendingQuestionCount: number
   dispatchMode: GroupDispatchMode
   paused: boolean
   createdAt: number

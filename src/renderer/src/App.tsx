@@ -59,6 +59,13 @@ import { DEFAULT_CHAT_VIEW, FOCUS_TOOL_LABELS, focusPlatformLabels, supportsFocu
 import { ACCOUNT_PLATFORM_IDS, DEFAULT_PLATFORM_ACCOUNT, DEFAULT_PLATFORM_ACCOUNT_ID, supportsPlatformAccounts } from '@shared/platform-accounts'
 import type { AccountPlatformId, PlatformAccount } from '@shared/platform-accounts'
 import QuestionChatPanel from './components/QuestionChatPanel'
+import {
+  PRIMARY_SHORTCUT_MODIFIER,
+  QuestionModal,
+  QuestionShortcutButton,
+  buildQuestionSubmission,
+  resolveQuestionAnswer
+} from './components/QuestionModal'
 import type { QuestionChatState } from '@shared/deepseek-question'
 import { supportsSelectionQuestion } from '@shared/deepseek-question'
 import type { CommandLanguage } from './components/CommandViewer'
@@ -99,8 +106,6 @@ import type {
 
 const CommandViewer = lazy(() => import('./components/CommandViewer'))
 const SshFileEditor = lazy(() => import('./components/SshFileEditor'))
-const PRIMARY_SHORTCUT_MODIFIER = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent)
-  ? '⌘' : 'Ctrl'
 
 const INITIAL_EMBED_STATE: EmbedState = {
   url: '',
@@ -839,15 +844,7 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
   const questionBusy = answeringQuestion || cancelingQuestion
   const questionCount = pendingQuestion?.questions.length ?? 0
   const currentQuestion = pendingQuestion?.questions[questionPage] ?? null
-  const currentQuestionDraft = questionDrafts[questionPage] ?? ''
-  const currentQuestionChoice = questionChoices[questionPage] ?? -1
-  // The answer for one page: the picked option, the free text, or both ("option；补充：text").
-  const resolveQuestionAnswer = (index: number): string => {
-    const text = (questionDrafts[index] ?? '').trim()
-    const option = pendingQuestion?.questions[index]?.options[questionChoices[index] ?? -1] ?? ''
-    return option && text ? `${option}；补充：${text}` : option || text
-  }
-  const currentQuestionAnswered = resolveQuestionAnswer(questionPage) !== ''
+  const currentQuestionAnswered = resolveQuestionAnswer(pendingQuestion, questionDrafts, questionChoices, questionPage) !== ''
   // Always render the pending-question dialog centered over the workspace without opening the side panel.
   // While open, it hides the native chat view (see chatSurfaceVisible) so it can sit above the page.
   const questionModalVisible = Boolean(pendingQuestion && currentQuestion && !questionMinimized)
@@ -1388,24 +1385,16 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
 
   const answerQuestion = useCallback(async (): Promise<void> => {
     if (!pendingQuestion || questionBusy) return
-    const answers = pendingQuestion.questions.map((_, index) => resolveQuestionAnswer(index))
-    const missingIndex = answers.findIndex((answer) => answer === '')
-    if (missingIndex >= 0) {
-      setQuestionPage(missingIndex)
-      setQuestionError('请先回答当前问题。')
-      return
-    }
-    const answer = answers.length === 1
-      ? answers[0]
-      : answers.map((value, index) => `第${index + 1}题：${value}`).join('\n')
-    if (answer.length > 20000) {
-      setQuestionError('回答内容过长，请压缩后再发送（最多 20000 个字符）。')
+    const submission = buildQuestionSubmission(pendingQuestion, questionDrafts, questionChoices)
+    if (!submission.ok) {
+      if (submission.missingIndex !== undefined) setQuestionPage(submission.missingIndex)
+      setQuestionError(submission.error)
       return
     }
     setAnsweringQuestion(true)
     setQuestionError('')
     try {
-      const next = await window.api.answerQuestion(pendingQuestion.messageId, answer, pendingQuestion.taskContext)
+      const next = await window.api.answerQuestion(pendingQuestion.messageId, submission.answer, pendingQuestion.taskContext)
       setInterceptor(current => current?.pendingQuestion?.messageId === pendingQuestion.messageId &&
         current.pendingQuestion.taskContext?.questionId === pendingQuestion.taskContext?.questionId ? next : current)
     } catch (error) {
@@ -3430,120 +3419,44 @@ ${record.command}`
         <span className="statusbar__spacer" />
         <ToolWindowDock sessionId={sessionId} />
         {showQuestionShortcut ? (
-          <button
-            type="button"
-            className="statusbar__question"
-            title="展开待回答问题"
-            aria-label={`展开待回答问题，第 ${questionPage + 1} 题，共 ${questionCount} 题`}
-            onClick={focusQuestion}
-          >
-            <span className="question-modal__icon" aria-hidden="true">?</span>
-            <span>待回答 · {questionPage + 1}/{questionCount}</span>
-          </button>
+          <QuestionShortcutButton
+            shortcut={{
+              label: `待回答 · ${questionPage + 1}/${questionCount}`,
+              ariaLabel: `展开待回答问题，第 ${questionPage + 1} 题，共 ${questionCount} 题`,
+              title: '展开待回答问题',
+              onOpen: focusQuestion
+            }}
+          />
         ) : null}
         {transferControls}
       </footer>
 
-        {questionModalVisible && currentQuestion && workspaceDialogContainer ? (
-          <Dialog.Root open modal disablePointerDismissal onOpenChange={(open, details) => {
-            if (open) return
-            if (questionBusy) { details.cancel(); return }
-            setQuestionMinimized(true)
-          }}>
-            <Dialog.Portal container={workspaceDialogContainer}>
-              <Dialog.Popup
-                className="modal modal--question"
-                aria-label="需要你的回答"
-                onMouseDown={(event) => {
-                  if (event.target === event.currentTarget && !questionBusy) setQuestionMinimized(true)
-                }}>
-              <div className="question-modal">
-                <div className="question-modal__head">
-                  <span className="question-modal__icon" aria-hidden="true">?</span>
-                  <div>
-                    <h2 className="question-modal__title">模型需要你的回答</h2>
-                    <p className="question-modal__subtitle">回答完全部问题后会发送回当前对话，并继续执行任务。</p>
-                  </div>
-                  <button
-                    type="button"
-                    className="question-modal__minimize"
-                    title="收起问题弹框，继续操作主页面"
-                    aria-label="收起问题弹框，继续操作主页面"
-                    onClick={() => setQuestionMinimized(true)}
-                  >
-                    收起
-                  </button>
-                </div>
-                <div className="question-modal__body">
-                  <div className="question-modal__progress">第 {questionPage + 1} / {questionCount} 题</div>
-                  <div className="question-modal__question">
-                    <MDEditor.Markdown source={currentQuestion.question} wrapperElement={{ 'data-color-mode': theme }} />
-                  </div>
-                  {currentQuestion.options.length > 0 ? (
-                    <div className="question-modal__options" role="radiogroup" aria-label="可选答案">
-                      {currentQuestion.options.map((option, optionIndex) => (
-                        <button
-                          key={optionIndex}
-                          type="button"
-                          role="radio"
-                          aria-checked={currentQuestionChoice === optionIndex}
-                          className={currentQuestionChoice === optionIndex ? 'question-modal__option question-modal__option--on' : 'question-modal__option'}
-                          disabled={questionBusy}
-                          onClick={() => {
-                            setQuestionChoices((previous) => {
-                              const next = [...previous]
-                              next[questionPage] = previous[questionPage] === optionIndex ? -1 : optionIndex
-                              return next
-                            })
-                            setQuestionError('')
-                          }}
-                        >
-                          {option}
-                        </button>
-                      ))}
-                    </div>
-                  ) : null}
-                  <textarea
-                    key={questionPage}
-                    className="question-modal__input"
-                    value={currentQuestionDraft}
-                    placeholder={currentQuestion.placeholder || (currentQuestion.options.length > 0 ? '或输入自定义答案…' : '输入你的回答…')}
-                    aria-label="回答模型的问题"
-                    disabled={questionBusy}
-                    onChange={(event) => {
-                      updateQuestionDraft(event.currentTarget.value)
-                    }}
-                    onKeyDown={(event) => {
-                      if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
-                        event.preventDefault()
-                        if (questionPage + 1 < questionCount) nextQuestion()
-                        else void answerQuestion()
-                      }
-                    }}
-                  />
-                  {questionError ? <p className="question-modal__error" role="alert">{questionError}</p> : null}
-                </div>
-                <div className="question-modal__foot">
-                  <button type="button" className="question-modal__cancel" disabled={questionBusy} onClick={() => void cancelQuestion()}>取消</button>
-                  <span className="panel__spacer" />
-                  <button type="button" className="question-modal__back" disabled={questionBusy || questionPage === 0} onClick={previousQuestion}>上一题</button>
-                  <span className="question-modal__hint">{PRIMARY_SHORTCUT_MODIFIER} + Enter {questionPage + 1 < questionCount ? '下一题' : '发送'}</span>
-                  <button
-                    type="button"
-                    className="question-modal__confirm"
-                    disabled={questionBusy || !currentQuestionAnswered}
-                    onClick={() => {
-                      if (questionPage + 1 < questionCount) nextQuestion()
-                      else void answerQuestion()
-                    }}
-                  >
-                    {answeringQuestion ? '发送中…' : questionPage + 1 < questionCount ? '下一题' : '确认并发送'}
-                  </button>
-                </div>
-              </div>
-              </Dialog.Popup>
-            </Dialog.Portal>
-          </Dialog.Root>
+        {questionModalVisible && pendingQuestion && currentQuestion && workspaceDialogContainer ? (
+          <QuestionModal
+            container={workspaceDialogContainer}
+            theme={theme}
+            pendingQuestion={pendingQuestion}
+            questionPage={questionPage}
+            drafts={questionDrafts}
+            choices={questionChoices}
+            error={questionError}
+            answering={answeringQuestion}
+            canceling={cancelingQuestion}
+            onMinimize={() => setQuestionMinimized(true)}
+            onDraftChange={updateQuestionDraft}
+            onChoiceToggle={(optionIndex) => {
+              setQuestionChoices((previous) => {
+                const next = [...previous]
+                next[questionPage] = previous[questionPage] === optionIndex ? -1 : optionIndex
+                return next
+              })
+              setQuestionError('')
+            }}
+            onPrevious={previousQuestion}
+            onNext={nextQuestion}
+            onSubmit={() => { void answerQuestion() }}
+            onCancel={() => { void cancelQuestion() }}
+          />
         ) : null}
 
         {toolsOpen && appContainer ? <ToolPromptsDialog key={JSON.stringify([sessionId, platformId, embed.conversationId, toolsSkill, accountScope])}

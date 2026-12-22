@@ -149,11 +149,12 @@ export default function WorkspaceNavigation({ sessions, groups = [], projects, a
     const isActive = group.id === activeGroupId
     return <div key={'group:' + group.id} className={'workspace-navigation__chat' + (isActive ? ' is-active' : '')}>
       <button type="button" className="workspace-navigation__chat-link" aria-current={isActive ? 'page' : undefined}
-        title={`${group.title}\n群聊（预览） · ${group.memberCount} 个 Agent${group.taskRunning ? ' · 运行中' : ''}`}
+        title={`${group.title}\n群聊（预览） · ${group.memberCount} 个 Agent${group.taskRunning ? ' · 运行中' : ''}${group.pendingQuestionCount > 0 ? ` · ${group.pendingQuestionCount} 个待回答` : ''}`}
         onClick={() => void run(async () => { if (!await window.api.openGroup(group.id)) throw new Error('群聊已关闭或已归档。') })}>
         <Icon kind="group" />
         <span className="workspace-navigation__title">{group.title || '群聊'}</span>
         <span className="workspace-navigation__background" title={`${group.memberCount} 个 Agent`}>{group.memberCount}</span>
+        {group.pendingQuestionCount > 0 ? <span className="workspace-navigation__question" title={`${group.pendingQuestionCount} 个待回答问题`} aria-label={`${group.pendingQuestionCount} 个待回答问题`}>?{group.pendingQuestionCount > 1 ? group.pendingQuestionCount : ''}</span> : null}
         {group.pendingExecutionCount > 0 ? <span className="workspace-navigation__unseen" title={`${group.pendingExecutionCount} 个待审批请求`}>{group.pendingExecutionCount}</span> : null}
         {group.taskRunning ? <span className="workspace-navigation__running" role="img" aria-label="执行中" title="执行中" /> : null}
       </button>

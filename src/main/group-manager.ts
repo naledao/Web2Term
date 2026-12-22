@@ -45,7 +45,8 @@ import type {
 } from '../shared/group-chat'
 import type { AccountPlatformId, PlatformAccount } from '../shared/platform-accounts'
 import { DEFAULT_PLATFORM_ACCOUNT_ID, supportsPlatformAccounts } from '../shared/platform-accounts'
-import type { EmbedBounds, ExecutionRecord } from '../shared/types'
+import type { EmbedBounds, ExecutionRecord, InterceptorStatus, PendingQuestion } from '../shared/types'
+import type { TaskQuestionRequest } from '../shared/task-clarification'
 import type { FocusSendOutcome, FocusStopOutcome } from '../shared/focus-chat'
 import { GroupAccountConflictError, type GroupStore } from './group-store'
 import type { AccountSendCoordinator, ResourceLeaseCoordinator } from './group-coordinators'
@@ -73,10 +74,13 @@ export interface GroupRuntimeAdapter {
   isDisposed(): boolean
   listPendingExecutions(): ExecutionRecord[]
   canApproveGroupExecution(messageId: string): boolean
+  getPendingQuestion(): PendingQuestion | null
   ensureLoadedForGroup(bounds?: EmbedBounds | null): void
   sendGroupTurn(request: GroupTurnRequest): Promise<FocusSendOutcome>
   runExecutionFromGroup(messageId: string): Promise<void>
   skipExecutionFromGroup(messageId: string): Promise<void>
+  answerQuestionFromGroup(messageId: string, answer: string, owner?: TaskQuestionRequest): Promise<InterceptorStatus>
+  cancelQuestionFromGroup(messageId: string, owner?: TaskQuestionRequest): Promise<InterceptorStatus>
   stopGroupGeneration(groupTurnId: string): Promise<FocusStopOutcome>
   resetForGroup(): Promise<void>
   unloadChatPages(): Promise<void>
@@ -207,12 +211,14 @@ export class GroupManager {
       let activeCount = 0
       let taskRunning = false
       let pendingExecutionCount = 0
+      let pendingQuestionCount = 0
       for (const agent of agents) {
         const runtime = this.deps.getRuntime(agent.sessionId)
         if (!runtime) continue
         if (runtime.isLoaded()) activeCount++
         if (runtime.isTaskRunning()) taskRunning = true
         pendingExecutionCount += runtime.listPendingExecutions().length
+        if (runtime.getPendingQuestion()) pendingQuestionCount++
       }
       const hasActiveDelivery = (this.deliveries.get(group.id) ?? []).some(item =>
         item.status === 'queued' || item.status === 'waiting' || item.status === 'sending' || item.status === 'working'
@@ -226,6 +232,7 @@ export class GroupManager {
         activeCount,
         taskRunning: taskRunning || hasActiveDelivery,
         pendingExecutionCount,
+        pendingQuestionCount,
         dispatchMode: group.dispatchMode,
         paused: group.paused,
         createdAt: group.createdAt,
@@ -1175,6 +1182,30 @@ export class GroupManager {
     this.deps.onGroupSnapshotChanged(groupId)
   }
 
+  async answerQuestion(groupId: string, sessionId: string, messageId: string, answer: string, owner?: TaskQuestionRequest): Promise<void> {
+    const agent = this.deps.store.getAgentBySessionId(sessionId)
+    if (!agent || agent.groupId !== groupId || this.archiving.has(groupId) || this.resetting.has(groupId) || this.removingAgents.has(agent.id)) {
+      throw new Error('该待回答问题在此群聊中已不可用。')
+    }
+    const runtime = this.deps.getRuntime(sessionId)
+    if (!runtime || runtime.isDisposed()) throw new Error('Agent 会话不可用。')
+    await runtime.answerQuestionFromGroup(messageId, answer, owner)
+    this.deps.onGroupsChanged()
+    this.deps.onGroupSnapshotChanged(groupId)
+  }
+
+  async cancelQuestion(groupId: string, sessionId: string, messageId: string, owner?: TaskQuestionRequest): Promise<void> {
+    const agent = this.deps.store.getAgentBySessionId(sessionId)
+    if (!agent || agent.groupId !== groupId || this.archiving.has(groupId) || this.resetting.has(groupId) || this.removingAgents.has(agent.id)) {
+      throw new Error('该待回答问题在此群聊中已不可用。')
+    }
+    const runtime = this.deps.getRuntime(sessionId)
+    if (!runtime || runtime.isDisposed()) throw new Error('Agent 会话不可用。')
+    await runtime.cancelQuestionFromGroup(messageId, owner)
+    this.deps.onGroupsChanged()
+    this.deps.onGroupSnapshotChanged(groupId)
+  }
+
   onAgentReplySettled(sessionId: string, text: string, groupTurnId?: string): string | undefined {
     const agent = this.deps.store.getAgentBySessionId(sessionId)
     if (!agent) {
@@ -1438,6 +1469,13 @@ export class GroupManager {
       const summaries = records.slice(-12).map(toGroupExecutionSummary)
       this.deps.store.updateMessage(active.replyMessageId, { executions: summaries })
     }
+    this.deps.onGroupsChanged()
+    this.deps.onGroupSnapshotChanged(agent.groupId)
+  }
+
+  onAgentPendingQuestionChanged(sessionId: string): void {
+    const agent = this.deps.store.getAgentBySessionId(sessionId)
+    if (!agent) return
     this.deps.onGroupsChanged()
     this.deps.onGroupSnapshotChanged(agent.groupId)
   }
@@ -1985,7 +2023,8 @@ export class GroupManager {
       error: this.agentErrors.get(agent.id) ?? '',
       pendingExecutions: (runtime?.listPendingExecutions() ?? []).map(record => ({
         ...toGroupExecutionSummary(record), canApprove: runtime?.canApproveGroupExecution(record.messageId) ?? false
-      }))
+      })),
+      pendingQuestion: runtime?.getPendingQuestion() ?? null
     }
   }
 

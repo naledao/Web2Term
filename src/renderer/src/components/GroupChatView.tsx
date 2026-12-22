@@ -1,22 +1,30 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { CSSProperties, KeyboardEvent, ReactElement, ReactNode } from 'react'
+import type { CSSProperties, KeyboardEvent, ReactElement, ReactNode, RefObject } from 'react'
 import { platformById } from '@shared/platforms'
 import { GROUP_MAX_RELAY_TURNS_UNLIMITED, findGroupMentionRanges, groupMentionQuery, parseGroupMentions } from '@shared/group-chat'
 import { cleanFocusAnswer } from '@shared/focus-chat'
 import type {
   AgentGroup,
   GroupAgent,
+  GroupAgentRuntimeState,
   GroupAllOrder,
   GroupDeliveryItem,
   GroupDispatchMode,
   GroupExecutionSummary,
   GroupSnapshot
 } from '@shared/group-chat'
-import type { AppTheme, ManagedSessionSummary, WorkspaceProject } from '@shared/types'
+import type { AppTheme, ManagedSessionSummary, PendingQuestion, WorkspaceProject } from '@shared/types'
+import { useUpdateDraft } from '../update-drafts'
 import ConversationTranscript from './ConversationTranscript'
 import { FOCUS_ICONS, FocusMarkdownPreview } from './FocusChatView'
 import WorkspaceIcon from './WorkspaceIcon'
 import { GroupAgentDialog, GroupSettingsDialog } from './GroupDialogs'
+import {
+  QuestionModal,
+  buildQuestionSubmission,
+  resolveQuestionAnswer,
+  type QuestionShortcut
+} from './QuestionModal'
 import './GroupChatView.css'
 
 const MODE_LABELS: Record<GroupDispatchMode, string> = {
@@ -130,8 +138,9 @@ export function GroupTabStrip({ snapshot, activeAgentSessionId, onSelectView, on
       {snapshot.agents.map(agent => {
         const state = stateByAgent.get(agent.id)
         const pending = state?.pendingExecutions.length ?? 0
+        const hasQuestion = Boolean(state?.pendingQuestion)
         return <button key={agent.id} type="button" role="tab" aria-selected={activeAgentSessionId === agent.sessionId}
-          title={agent.name + ' · ' + (platformById(agent.platformId)?.label ?? agent.platformId) + (state?.taskRunning ? '（工作中）' : '')}
+          title={agent.name + ' · ' + (platformById(agent.platformId)?.label ?? agent.platformId) + (state?.taskRunning ? '（工作中）' : '') + (hasQuestion ? '（待回答）' : '')}
           onClick={() => onSelectView(agent.sessionId)}>
           <span className="group-agent-dot" style={{ backgroundColor: agent.color }} aria-hidden="true" />
           <span className="group-tab-name">{agent.name}</span>
@@ -139,6 +148,7 @@ export function GroupTabStrip({ snapshot, activeAgentSessionId, onSelectView, on
             <span className="group-tab-live__spinner" aria-hidden="true" />
             <span>工作中</span>
           </span> : null}
+          {hasQuestion ? <span className="group-tab-question" aria-label="等待回答" title="等待回答">?</span> : null}
           {pending > 0 ? <span className="group-tab-count" aria-label={pending + ' 条待确认请求'}>{pending}</span> : null}
         </button>
       })}
@@ -439,11 +449,43 @@ function GroupComposer({ group, agents, active, error, onError }: {
   </div>
 }
 
+interface GroupQuestionDraftState {
+  drafts: string[]
+  choices: number[]
+  page: number
+  error: string
+  minimized: boolean
+}
+
+interface PendingGroupQuestionEntry {
+  key: string
+  agent: GroupAgent
+  state: GroupAgentRuntimeState
+  question: PendingQuestion
+}
+
+function groupQuestionKey(sessionId: string, question: PendingQuestion): string {
+  return `${sessionId}:${question.messageId}:${question.taskContext?.questionId ?? ''}`
+}
+
+function emptyQuestionState(question: PendingQuestion): GroupQuestionDraftState {
+  return {
+    drafts: question.questions.map(() => ''),
+    choices: question.questions.map(() => -1),
+    page: 0,
+    error: '',
+    minimized: false
+  }
+}
+
 export default function GroupChatView({
   snapshot,
   projects,
   standaloneSessions,
   theme,
+  dialogContainer,
+  coveredByModal = false,
+  onQuestionShortcut,
   onSelectView,
   onGroupArchived,
   addAgentOpen,
@@ -453,6 +495,9 @@ export default function GroupChatView({
   projects: WorkspaceProject[]
   standaloneSessions: ManagedSessionSummary[]
   theme: AppTheme
+  dialogContainer?: RefObject<HTMLElement | null>
+  coveredByModal?: boolean
+  onQuestionShortcut?(shortcut: QuestionShortcut | null): void
   onSelectView(sessionId: string | null): void
   onGroupArchived(): void
   addAgentOpen: boolean
@@ -465,12 +510,154 @@ export default function GroupChatView({
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [relayHelpOpen, setRelayHelpOpen] = useState(false)
   const [copiedId, setCopiedId] = useState('')
+  const [questionStates, setQuestionStates] = useState<Record<string, GroupQuestionDraftState>>({})
+  const [selectedQuestionKey, setSelectedQuestionKey] = useState('')
+  const [answeringQuestionKey, setAnsweringQuestionKey] = useState('')
+  const [cancelingQuestionKey, setCancelingQuestionKey] = useState('')
   const rosterId = useId()
 
   const stateByAgent = useMemo(() => new Map(agentStates.map(item => [item.agentId, item])), [agentStates])
   const agentById = useMemo(() => new Map(agents.map(item => [item.id, item])), [agents])
   const editingAgent = agentDialog.editing ? agentById.get(agentDialog.editing.id) ?? agentDialog.editing : null
   const cloneFromAgent = !editingAgent && agentDialog.cloneFrom ? agentById.get(agentDialog.cloneFrom.id) ?? agentDialog.cloneFrom : null
+
+  const pendingQuestions = useMemo<PendingGroupQuestionEntry[]>(() => {
+    const items: PendingGroupQuestionEntry[] = []
+    for (const state of agentStates) {
+      if (!state.pendingQuestion) continue
+      const agent = agentById.get(state.agentId)
+      if (!agent) continue
+      items.push({
+        key: groupQuestionKey(state.sessionId, state.pendingQuestion),
+        agent,
+        state,
+        question: state.pendingQuestion
+      })
+    }
+    return items
+  }, [agentStates, agentById])
+
+  const activeQuestionEntry = pendingQuestions.find(item => item.key === selectedQuestionKey) ?? pendingQuestions[0] ?? null
+  const activeQuestionState = activeQuestionEntry
+    ? (questionStates[activeQuestionEntry.key] ?? emptyQuestionState(activeQuestionEntry.question))
+    : null
+  const hasQuestionDraft = pendingQuestions.some(item => (questionStates[item.key]?.drafts ?? []).some(Boolean))
+  useUpdateDraft(hasQuestionDraft)
+
+  useEffect(() => {
+    const liveKeys = new Set(pendingQuestions.map(item => item.key))
+    setQuestionStates(previous => {
+      let changed = false
+      const next: Record<string, GroupQuestionDraftState> = {}
+      for (const [key, value] of Object.entries(previous)) {
+        if (liveKeys.has(key)) next[key] = value
+        else changed = true
+      }
+      return changed ? next : previous
+    })
+    setSelectedQuestionKey(current => (liveKeys.has(current) ? current : (pendingQuestions[0]?.key ?? '')))
+    setAnsweringQuestionKey(current => (liveKeys.has(current) ? current : ''))
+    setCancelingQuestionKey(current => (liveKeys.has(current) ? current : ''))
+  }, [pendingQuestions])
+
+  const patchQuestionState = (
+    entry: PendingGroupQuestionEntry,
+    updater: (current: GroupQuestionDraftState) => GroupQuestionDraftState
+  ): void => {
+    setQuestionStates(previous => {
+      const current = previous[entry.key] ?? emptyQuestionState(entry.question)
+      return { ...previous, [entry.key]: updater(current) }
+    })
+  }
+
+  const openQuestionFor = (sessionId: string): void => {
+    const target = pendingQuestions.find(item => item.state.sessionId === sessionId)
+    if (!target) return
+    setSelectedQuestionKey(target.key)
+    patchQuestionState(target, current => ({ ...current, minimized: false }))
+  }
+
+  const openQuestionShortcutRef = useRef<() => void>(() => {})
+  openQuestionShortcutRef.current = () => {
+    const target = (activeQuestionEntry && activeQuestionState?.minimized ? activeQuestionEntry : null)
+      ?? pendingQuestions.find(item => questionStates[item.key]?.minimized)
+      ?? pendingQuestions[0]
+    if (!target) return
+    setSelectedQuestionKey(target.key)
+    patchQuestionState(target, current => ({ ...current, minimized: false }))
+  }
+
+  const activeQuestionBusy = Boolean(
+    activeQuestionEntry && (answeringQuestionKey === activeQuestionEntry.key || cancelingQuestionKey === activeQuestionEntry.key)
+  )
+  const questionCovered = coveredByModal || agentDialog.open || addAgentOpen || settingsOpen
+  const questionModalVisible = Boolean(
+    activeQuestionEntry && activeQuestionState && !activeQuestionState.minimized && !questionCovered && dialogContainer?.current
+  )
+  const shortcutEntry = activeQuestionEntry && activeQuestionState?.minimized ? activeQuestionEntry : null
+  const shortcutPage = shortcutEntry ? (questionStates[shortcutEntry.key]?.page ?? 0) : 0
+  const shortcutCount = shortcutEntry?.question.questions.length ?? 0
+  const shortcutTotal = pendingQuestions.length
+  const shortcutAgentName = shortcutEntry?.agent.name ?? ''
+  const questionShortcut = useMemo<QuestionShortcut | null>(() => {
+    if (!shortcutEntry || !shortcutCount) return null
+    return {
+      label: shortcutTotal > 1
+        ? `待回答 · ${shortcutTotal} 个成员`
+        : `${shortcutAgentName} · 待回答 ${shortcutPage + 1}/${shortcutCount}`,
+      ariaLabel: `展开 ${shortcutAgentName} 的待回答问题，第 ${shortcutPage + 1} 题，共 ${shortcutCount} 题`,
+      title: `展开「${shortcutAgentName}」的待回答问题`,
+      onOpen: () => openQuestionShortcutRef.current()
+    }
+  }, [shortcutEntry?.key, shortcutTotal, shortcutAgentName, shortcutPage, shortcutCount])
+
+  useEffect(() => {
+    if (!onQuestionShortcut) return
+    onQuestionShortcut(questionShortcut)
+  }, [onQuestionShortcut, questionShortcut])
+  useEffect(() => {
+    if (!onQuestionShortcut) return
+    return () => onQuestionShortcut(null)
+  }, [onQuestionShortcut])
+
+  const submitActiveQuestion = async (): Promise<void> => {
+    if (!activeQuestionEntry || !activeQuestionState || activeQuestionBusy) return
+    const entry = activeQuestionEntry
+    const submission = buildQuestionSubmission(entry.question, activeQuestionState.drafts, activeQuestionState.choices)
+    if (!submission.ok) {
+      patchQuestionState(entry, current => ({
+        ...current,
+        ...(submission.missingIndex !== undefined ? { page: submission.missingIndex } : {}),
+        error: submission.error
+      }))
+      return
+    }
+    setAnsweringQuestionKey(entry.key)
+    patchQuestionState(entry, current => ({ ...current, error: '' }))
+    try {
+      await window.api.answerGroupQuestion(group.id, entry.state.sessionId, entry.question.messageId, submission.answer, entry.question.taskContext)
+    } catch (cause) {
+      const message = cleanError(cause) || '回答发送失败，请重试。'
+      patchQuestionState(entry, current => ({ ...current, error: message }))
+    } finally {
+      setAnsweringQuestionKey(current => (current === entry.key ? '' : current))
+    }
+  }
+
+  const cancelActiveQuestion = async (): Promise<void> => {
+    if (!activeQuestionEntry || activeQuestionBusy) return
+    const entry = activeQuestionEntry
+    setCancelingQuestionKey(entry.key)
+    patchQuestionState(entry, current => ({ ...current, error: '' }))
+    try {
+      await window.api.cancelGroupQuestion(group.id, entry.state.sessionId, entry.question.messageId, entry.question.taskContext)
+    } catch (cause) {
+      const message = cleanError(cause) || '取消问题失败，请重试。'
+      patchQuestionState(entry, current => ({ ...current, error: message }))
+    } finally {
+      setCancelingQuestionKey(current => (current === entry.key ? '' : current))
+    }
+  }
 
   const activeDeliveries = useMemo(
     () => deliveries.filter(item => item.status === 'queued' || item.status === 'waiting' || item.status === 'sending' || item.status === 'working'),
@@ -494,6 +681,14 @@ export default function GroupChatView({
   const pendingExecs = agentStates.flatMap(state => state.pendingExecutions
     .filter(exec => !linkedExecutionIds.has(state.sessionId + ':' + exec.messageId))
     .map(exec => ({ state, exec })))
+  const linkedQuestionSessionIds = new Set(visibleMessages.flatMap(message => {
+    const working = ['pending', 'queued', 'sending', 'working'].includes(message.status)
+    const agent = message.senderAgentId ? agentById.get(message.senderAgentId) : undefined
+    const state = agent ? stateByAgent.get(agent.id) : undefined
+    const answer = working ? cleanFocusAnswer(message.text, message.senderPlatformId ?? undefined) : ''
+    return working && !answer && state?.pendingQuestion ? [state.sessionId] : []
+  }))
+  const standalonePendingQuestions = pendingQuestions.filter(item => !linkedQuestionSessionIds.has(item.state.sessionId))
 
   const addAgent = (): void => setAgentDialog({ open: true, editing: null, cloneFrom: null })
   const closeAgentDialog = (): void => {
@@ -543,7 +738,7 @@ export default function GroupChatView({
           </div> : null}
           <div className="focus-chat__transcript">
             <ConversationTranscript scrollKey={'group:' + group.id} ready>
-              {!visibleMessages.length && !pendingExecs.length ? <div className="focus-chat__empty group-chat__empty">
+              {!visibleMessages.length && !pendingExecs.length && !standalonePendingQuestions.length ? <div className="focus-chat__empty group-chat__empty">
                 <WorkspaceIcon name="MessageSquare" size={42} />
                 <h2>{agents.length ? '从一个目标开始' : '添加第一个 Agent'}</h2>
                 {agents.length ? <p>输入 @ 点名成员，或直接发消息开始讨论。</p> :
@@ -590,7 +785,10 @@ export default function GroupChatView({
                   {answer ? <div className="focus-answer"><FocusMarkdownPreview text={answer} theme={theme} /></div> : null}
                   {working && !answer ? <div className="group-chat__reply-status" role="status">
                     <span className="focus-chat__pulse" aria-hidden="true" />
-                    {activeDeliveryByMessage.get(message.id)?.waitingReason || (message.status === 'working' ? '正在处理…' : message.status === 'sending' ? '正在发送…' : '排队等待发送…')}
+                    {agentState?.pendingQuestion ? <>
+                      <span>等待你的回答…</span>
+                      <button type="button" className="group-chat__question-link" onClick={() => openQuestionFor(agentState.sessionId)}>回答问题</button>
+                    </> : activeDeliveryByMessage.get(message.id)?.waitingReason || (message.status === 'working' ? '正在处理…' : message.status === 'sending' ? '正在发送…' : '排队等待发送…')}
                   </div> : null}
                   {message.error ? <div className="focus-chat__error" role="status">
                     {message.error}
@@ -610,6 +808,20 @@ export default function GroupChatView({
               {pendingExecs.map(({ state, exec }) => <section className="focus-history focus-history--assistant" key={state.sessionId + ':' + exec.messageId}>
                 <div className="focus-assistant__head">{agentById.get(state.agentId)?.name ?? 'Agent'} · 待确认</div>
                 <ExecutionCard groupId={group.id} sessionId={state.sessionId} exec={exec} canApprove={!!exec.canApprove} onError={setError} />
+              </section>)}
+              {standalonePendingQuestions.map(item => <section className="focus-history focus-history--assistant" key={'question:' + item.key}>
+                <div className="focus-assistant__head">{item.agent.name} · 待回答</div>
+                <div className="focus-execution focus-execution--attention group-chat__question-card">
+                  <div className="focus-execution__head">
+                    <strong>模型需要你的回答</strong>
+                    <span>共 {item.question.questions.length} 题</span>
+                  </div>
+                  <p>{item.question.questions[0]?.question}</p>
+                  <div className="focus-chat__actions">
+                    <button type="button" onClick={() => openQuestionFor(item.state.sessionId)}>回答问题</button>
+                    <button type="button" onClick={() => onSelectView(item.state.sessionId)}>查看原会话</button>
+                  </div>
+                </div>
               </section>)}
             </ConversationTranscript>
           </div>
@@ -647,10 +859,12 @@ export default function GroupChatView({
               <div className="group-agent-card__status">
                 {state?.taskRunning ? '运行中' : state?.loaded ? '已加载' : '未加载'}
                 {agent.muted ? ' · 已静音' : ''}
+                {state?.pendingQuestion ? ' · 待回答' : ''}
                 {state?.pendingExecutions.length ? ' · 待审批 ' + state.pendingExecutions.length : ''}
                 {state?.waitingReason ? ' · ' + state.waitingReason : ''}
               </div>
               <div className="group-agent-card__actions">
+                {state?.pendingQuestion ? <button type="button" onClick={() => openQuestionFor(state.sessionId)}>回答</button> : null}
                 <button type="button" onClick={() => void runAction(() => window.api.forceGroupAgentSpeak(group.id, agent.id))}>强制发言</button>
                 <button type="button" onClick={() => void runAction(() => window.api.updateGroupAgent(agent.id, { muted: !agent.muted }))}>
                   {agent.muted ? '取消静音' : '静音'}
@@ -689,5 +903,66 @@ export default function GroupChatView({
       onSaved={() => setSettingsOpen(false)}
       onArchived={() => { setSettingsOpen(false); onGroupArchived() }}
     /> : null}
+    {questionModalVisible && activeQuestionEntry && activeQuestionState && dialogContainer?.current ? (
+      <QuestionModal
+        container={dialogContainer.current}
+        theme={theme}
+        pendingQuestion={activeQuestionEntry.question}
+        questionPage={activeQuestionState.page}
+        drafts={activeQuestionState.drafts}
+        choices={activeQuestionState.choices}
+        error={activeQuestionState.error}
+        answering={answeringQuestionKey === activeQuestionEntry.key}
+        canceling={cancelingQuestionKey === activeQuestionEntry.key}
+        agent={{ name: activeQuestionEntry.agent.name, color: activeQuestionEntry.agent.color }}
+        queue={pendingQuestions.length > 1 ? pendingQuestions.map(item => ({
+          key: item.key,
+          agentName: item.agent.name,
+          agentColor: item.agent.color,
+          count: item.question.questions.length,
+          active: item.key === activeQuestionEntry.key,
+          onSelect: () => {
+            setSelectedQuestionKey(item.key)
+            patchQuestionState(item, current => ({ ...current, minimized: false }))
+          }
+        })) : undefined}
+        onOpenAgentView={() => onSelectView(activeQuestionEntry.state.sessionId)}
+        onMinimize={() => patchQuestionState(activeQuestionEntry, current => ({ ...current, minimized: true }))}
+        onDraftChange={value => patchQuestionState(activeQuestionEntry, current => {
+          const drafts = [...current.drafts]
+          drafts[current.page] = value
+          return { ...current, drafts, error: '' }
+        })}
+        onChoiceToggle={optionIndex => patchQuestionState(activeQuestionEntry, current => {
+          const choices = [...current.choices]
+          choices[current.page] = current.choices[current.page] === optionIndex ? -1 : optionIndex
+          return { ...current, choices, error: '' }
+        })}
+        onPrevious={() => patchQuestionState(activeQuestionEntry, current => ({
+          ...current,
+          page: Math.max(0, current.page - 1),
+          error: ''
+        }))}
+        onNext={() => {
+          const answered = resolveQuestionAnswer(
+            activeQuestionEntry.question,
+            activeQuestionState.drafts,
+            activeQuestionState.choices,
+            activeQuestionState.page
+          ) !== ''
+          if (!answered) {
+            patchQuestionState(activeQuestionEntry, current => ({ ...current, error: '请先回答当前问题。' }))
+            return
+          }
+          patchQuestionState(activeQuestionEntry, current => ({
+            ...current,
+            page: Math.min(activeQuestionEntry.question.questions.length - 1, current.page + 1),
+            error: ''
+          }))
+        }}
+        onSubmit={() => { void submitActiveQuestion() }}
+        onCancel={() => { void cancelActiveQuestion() }}
+      />
+    ) : null}
   </>
 }
