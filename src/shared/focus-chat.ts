@@ -528,6 +528,7 @@ export interface FocusPageSnapshot {
   /** The current page has one rendered, enabled model trigger; independent of the composer. */
   modelSettingsReady?: boolean
 }
+export type FocusModelSettingsWaitReason = 'control' | 'unfocused'
 export interface FocusChatState extends FocusOwner {
   dotChoice?: import('./focus-smart-ui').FocusUiWidget
   projectRulesSupported?: boolean
@@ -555,6 +556,7 @@ export interface FocusChatState extends FocusOwner {
   composerMode?: GeminiComposerMode
   modelSettings?: FocusModelSettings
   modelSettingsReady?: boolean
+  modelSettingsWaitReason?: FocusModelSettingsWaitReason
   /** Display-only snapshot of the same planner that owns the next task's prefix. */
   promptInjection?: FocusPromptInjectionState
   contextUsage?: ContextUsageSummary

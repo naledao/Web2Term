@@ -1657,6 +1657,20 @@ test('model settings diagnostics log the requested effort and bounded result met
   assert.equal(Object.hasOwn(filtered, 'modelCount'), false)
   assert.deepEqual(filtered.modelOptions, outcome.modelOptions.slice(0, 19))
   assert.doesNotMatch(JSON.stringify(filtered), /private/)
+
+  writeFocusDiagnostic(owner, {
+    event: 'view-state',
+    ready: true,
+    modelSettingsReady: false,
+    pageModelSettingsReady: true,
+    sessionActive: true,
+    windowFocused: false
+  })
+  const viewState = records.at(-1)
+  assert.equal(viewState.modelSettingsReady, false)
+  assert.equal(viewState.pageModelSettingsReady, true)
+  assert.equal(viewState.sessionActive, true)
+  assert.equal(viewState.windowFocused, false)
 })
 test('request and settings validation reject stale/malformed selections and oversized lists', () => {
   assert.equal(shared.validFocusModelSettingsRequest({ kind: 'read' }), true)
@@ -1682,6 +1696,71 @@ test('header renders two labelled native selects, actual options, and a recovera
   assert.match(waiting, /正在等待模型控件/)
   assert.match(waiting, /读取中…/)
   assert.doesNotMatch(waiting, /尚未读取/)
+
+  const blockedTask = renderToStaticMarkup(Controls({
+    settings: null, disabled: true, pending: null, waiting: true, waitingReason: 'blocked',
+    block: { reason: 'task', message: '任务正在运行。', action: 'control' }, onChange() {}, onRefresh() {}
+  }))
+  assert.match(blockedTask, /待读取/)
+  assert.match(blockedTask, /任务结束后读取/)
+  assert.doesNotMatch(blockedTask, /读取中…|正在等待模型控件/)
+
+  const blockedAnswer = renderToStaticMarkup(Controls({
+    settings: null, disabled: true, pending: null, waiting: true, waitingReason: 'blocked',
+    block: { reason: 'answering', message: '模型正在回答。', action: null }, onChange() {}, onRefresh() {}
+  }))
+  assert.match(blockedAnswer, /待读取/)
+  assert.match(blockedAnswer, /回答结束后读取/)
+  assert.doesNotMatch(blockedAnswer, /读取中…|正在等待模型控件/)
+
+  const blockedOther = renderToStaticMarkup(Controls({
+    settings: null, disabled: true, pending: null, waiting: true, waitingReason: 'blocked',
+    block: null, onChange() {}, onRefresh() {}
+  }))
+  assert.match(blockedOther, /待读取/)
+  assert.match(blockedOther, /当前操作结束后读取/)
+
+  const unfocused = renderToStaticMarkup(Controls({
+    settings: null, disabled: false, pending: null, waiting: true, waitingReason: 'unfocused',
+    onChange() {}, onRefresh() {}
+  }))
+  assert.match(unfocused, /待读取/)
+  assert.match(unfocused, /切回窗口后读取/)
+  assert.doesNotMatch(unfocused, /读取中…|正在等待模型控件/)
+
+  const waitControl = renderToStaticMarkup(Controls({
+    settings: null, disabled: false, pending: null, waiting: true, waitingReason: 'control',
+    onChange() {}, onRefresh() {}
+  }))
+  assert.match(waitControl, /读取中…/)
+  assert.match(waitControl, /正在等待模型控件/)
+})
+
+test('FocusChatView reports blocked or unfocused instead of pretending to wait for model controls', () => {
+  const evalReason = overrides => actual('modelWaitingReason', createContext({
+    modelSettingsKind: 'chatgpt',
+    ready: true,
+    state: { modelSettings: null, modelSettingsReady: true },
+    modelReadAttempted: { current: false },
+    settingPending: null,
+    modelSettingsBlocked: false,
+    sending: false,
+    ...overrides
+  }), false, '../src/renderer/src/components/FocusChatView.tsx')
+
+  assert.equal(evalReason({ modelSettingsBlocked: true }), 'blocked')
+  assert.equal(evalReason({ sending: true }), 'blocked')
+  assert.equal(evalReason({ state: { modelSettings: null, modelSettingsReady: false, modelSettingsWaitReason: 'unfocused' } }), 'unfocused')
+  assert.equal(evalReason({ state: { modelSettings: null, modelSettingsReady: false, modelSettingsWaitReason: 'control' } }), 'control')
+  assert.equal(evalReason({ state: { modelSettings: null, modelSettingsReady: true } }), 'control')
+  assert.equal(evalReason({ modelSettingsKind: 'gemini', state: { modelSettings: null, modelSettingsReady: undefined } }), null)
+  assert.equal(evalReason({ modelSettingsKind: 'gemini', state: { modelSettings: null, modelSettingsReady: false, modelSettingsWaitReason: 'unfocused' } }), 'unfocused')
+  assert.equal(evalReason({ modelSettingsKind: 'gemini', state: { modelSettings: null, modelSettingsReady: false, modelSettingsWaitReason: 'control' } }), 'control')
+  assert.equal(evalReason({ modelSettingsKind: 'chatgpt', state: { modelSettings: null, modelSettingsReady: undefined } }), 'control')
+  assert.equal(evalReason({ ready: false }), null)
+  assert.equal(evalReason({ modelReadAttempted: { current: true } }), null)
+  assert.equal(evalReason({ settingPending: 'read' }), null)
+  assert.equal(evalReason({ state: { modelSettings: { model: 'GPT-6' }, modelSettingsReady: true } }), null)
 })
 
 test('Gemini renders both settings with native labels and disables them during a task', () => {

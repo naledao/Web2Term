@@ -1702,6 +1702,18 @@ function FocusChatView(props: Props): JSX.Element {
     {owner.platformId === 'gemini' ? <FocusGeminiUsage key={ownerKey} owner={owner} visible={visible} /> : null}
     <FocusTokenUsage usage={tokenUsage} injection={state?.promptInjection} loading={!messagesReady || state === null} />
   </>
+  const modelWaitingReason: 'control' | 'blocked' | 'unfocused' | null =
+    !modelSettingsKind || !ready || state?.modelSettings?.model || modelReadAttempted.current || settingPending !== null
+      ? null
+      : modelSettingsBlocked || sending
+        ? 'blocked'
+        : state?.modelSettingsReady === true
+          ? 'control'
+          : state?.modelSettingsWaitReason === 'unfocused'
+            ? 'unfocused'
+            : state?.modelSettingsReady === false || modelSettingsKind === 'chatgpt'
+              ? 'control'
+              : null
   const header = <header className="focus-chat__header">
       {supportsPlatformAccounts(owner.platformId) && props.dialogContainer ? <PlatformAccountPicker
         platformId={owner.platformId}
@@ -1726,8 +1738,8 @@ function FocusChatView(props: Props): JSX.Element {
       {modelSettingsKind ? <FocusModelSettings settings={state?.modelSettings ?? null} platformLabel={modelLabel}
         disabled={modelSettingsBlocked || sending} block={modelBlock} onBlocked={block => showStageBlock(block, 'model')}
         pending={settingPending} showEffort={showEffort}
-        waiting={ready && (modelSettingsKind === 'chatgpt' || state?.modelSettingsReady === true) && !state?.modelSettings?.model &&
-          !modelReadAttempted.current && settingPending === null}
+        waiting={modelWaitingReason !== null}
+        waitingReason={modelWaitingReason ?? undefined}
         onChange={(kind, value) => { void updateModelSettings(kind, value) }} onRefresh={refreshModel} /> : null}
       <button type="button" className="workbench-usage-trigger" popoverTarget={usageId} title="查看用量与上下文估算">
           用量{messagesReady && state && <span>≈{formatEstimatedTokens(tokenUsage.estimatedTokens)}</span>}

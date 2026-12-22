@@ -3445,8 +3445,14 @@ export class SessionRuntime {
     }
     // Automatic model reads need native input. A ready DOM in a background window
     // must not consume the focus view's initialization attempts after compaction.
-    const modelSettingsReady = page?.modelSettingsReady === undefined ? undefined :
-      page.modelSettingsReady && this.active && !!this.window && !this.window.isDestroyed() && this.window.isFocused()
+    const pageModelSettingsReady = page?.modelSettingsReady
+    const sessionActive = pageModelSettingsReady === undefined ? undefined : this.active
+    const windowFocused = pageModelSettingsReady === undefined ? undefined :
+      !!this.window && !this.window.isDestroyed() && this.window.isFocused()
+    const modelSettingsReady = pageModelSettingsReady === undefined ? undefined :
+      pageModelSettingsReady && sessionActive === true && windowFocused === true
+    const modelSettingsWaitReason = pageModelSettingsReady === undefined || modelSettingsReady ? undefined :
+      !pageModelSettingsReady ? 'control' as const : 'unfocused' as const
     const focusTurns = this.focusChat.turns(owner.platformId, owner.conversationId)
     if (owner.platformId === 'gemini' && page?.modelSettings) {
       if (owner.conversationId && (page.waiting || page.generating === 'active')) {
@@ -3469,6 +3475,9 @@ export class SessionRuntime {
     if (owner.platformId === 'aistudio') embed.recordAiStudioThinkingSnapshot(page, focusTurns)
     writeFocusDiagnostic(owner, { event: 'view-state', ready: page?.ready === true,
       modelSettingsReady,
+      pageModelSettingsReady,
+      sessionActive,
+      windowFocused,
       ...(page?.modelSettings ? {
         model: page.modelSettings.model,
         modelLabel: page.modelSettings.model ? page.modelSettings.models.find(item => item.value === page.modelSettings!.model)?.label ?? null : null,
@@ -3517,6 +3526,7 @@ export class SessionRuntime {
       composerMode,
       modelSettings: page?.modelSettings,
       modelSettingsReady,
+      modelSettingsWaitReason,
       promptInjection: focusPromptInjectionState(owner.platformId,
         this.conversationTools.injectionLedger(owner.platformId, owner.conversationId), this.embed.getInterceptorStatus()),
       contextUsage,

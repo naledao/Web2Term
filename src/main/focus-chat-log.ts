@@ -33,6 +33,9 @@ interface FocusDiagnostic extends FocusEditDiagnostic, Omit<FocusModelSettingDia
   taskOpen?: boolean
   ready?: boolean
   modelSettingsReady?: boolean
+  pageModelSettingsReady?: boolean
+  sessionActive?: boolean
+  windowFocused?: boolean
   dotAvatarStatus?: DotAvatarStatus
   dotChoiceReady?: boolean
   nativeDraft?: boolean
@@ -64,7 +67,7 @@ export function writeFocusDiagnostic(owner: FocusOwner, payload: FocusDiagnostic
     const details: Record<string, string | number | boolean | null | string[]> = {
       event: payload.event, sessionId: identifier(owner.sessionId), conversationId: identifier(owner.conversationId)
     }
-    for (const key of ['ready', 'modelSettingsReady', 'dotChoiceReady', 'composerModesAvailable', 'nativeDraft', 'waiting', 'sendFailed', 'retryable', 'taskOpen', 'anchored', 'submitted', 'originalMatches', 'draftMatches',
+    for (const key of ['ready', 'modelSettingsReady', 'pageModelSettingsReady', 'sessionActive', 'windowFocused', 'dotChoiceReady', 'composerModesAvailable', 'nativeDraft', 'waiting', 'sendFailed', 'retryable', 'taskOpen', 'anchored', 'submitted', 'originalMatches', 'draftMatches',
       'requestBodyReadable', 'requestTextMatches', 'requestOriginalMatches', 'requestStateMatches', 'requestStatePresent', 'requestPathMatches',
       'nativeClickReceived', 'clickTrusted', 'clickPrevented'] as const) if (typeof payload[key] === 'boolean') details[key] = payload[key]!
     if (payload.action === 'choose' || payload.action === 'submit') details.action = payload.action
