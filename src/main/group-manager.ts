@@ -193,7 +193,7 @@ export class GroupManager {
   private readonly resetting = new Set<string>()
   private readonly removingAgents = new Set<string>()
   private readonly changingAgentDirectories = new Map<string, string>()
-  private readonly changingAgentIdentities = new Set<string>()
+  private readonly changingAgentIdentities = new Map<string, { groupId: string; name?: string }>()
   private readonly commandWaitingReasons = new Map<string, string>()
   private readonly agentErrors = new Map<string, string>()
 
@@ -477,6 +477,7 @@ export class GroupManager {
     if (!group || group.archivedAt !== null || this.archiving.has(groupId) || this.resetting.has(groupId)) throw new Error('群聊不可用。')
     const name = normalizeGroupAgentName(draft.name)
     if (!name) throw new Error('请输入 Agent 名称。')
+    this.assertAgentNameNotReserved(groupId, name)
     this.deps.store.assertAgentName(name, this.deps.store.listAgents(groupId))
     const accountId = draft.accountId || DEFAULT_PLATFORM_ACCOUNT_ID
     if (supportsPlatformAccounts(draft.platformId) && !this.deps.listAccounts(draft.platformId)
@@ -592,6 +593,7 @@ export class GroupManager {
     const conflict = this.deps.store.findAgentByAccount(groupId, platformId, accountId)
     if (conflict) throw new GroupAccountConflictError(conflict.name)
     const name = normalizeGroupAgentName(options.name ?? runtime.getTitle()) || '新成员'
+    this.assertAgentNameNotReserved(groupId, name)
     const agent = this.deps.store.addAgent({
       groupId,
       sessionId: runtime.id,
@@ -623,6 +625,9 @@ export class GroupManager {
       : (targetPlatformId === previous.platformId ? previous.accountId : DEFAULT_PLATFORM_ACCOUNT_ID)
     if (targetPlatformId !== previous.platformId || targetAccountId !== previous.accountId) {
       throw new Error('切换平台或账号请使用异步更新接口。')
+    }
+    if (patch.name !== undefined) {
+      this.assertAgentNameNotReserved(previous.groupId, normalizeGroupAgentName(patch.name), agentId)
     }
     const updated = this.deps.store.updateAgent(agentId, patch)
     if (!updated) throw new Error('Agent 已不在群聊中。')
@@ -658,9 +663,10 @@ export class GroupManager {
     if (this.changingAgentDirectories.has(agentId)) throw new Error('请等待该成员的工作目录操作完成。')
     if (this.changingAgentIdentities.has(agentId)) throw new Error('正在切换该成员的平台或账号，请稍候。')
 
-    if (patch.name !== undefined) {
-      const nextName = normalizeGroupAgentName(patch.name)
+    const nextName = patch.name === undefined ? undefined : normalizeGroupAgentName(patch.name)
+    if (nextName !== undefined) {
       if (!nextName) throw new Error('Agent 名称不能为空。')
+      this.assertAgentNameNotReserved(group.id, nextName, agentId)
       this.deps.store.assertAgentName(nextName, this.deps.store.listAgents(group.id).filter(agent => agent.id !== agentId))
     }
     if (supportsPlatformAccounts(targetPlatformId)) {
@@ -684,8 +690,7 @@ export class GroupManager {
       throw new Error('该成员正在发送或执行任务，请等待完成后再切换平台或账号。')
     }
 
-    this.changingAgentIdentities.add(agentId)
-    let result: GroupAgent
+    this.changingAgentIdentities.set(agentId, { groupId: group.id, name: nextName?.toLowerCase() })
     try {
       await runtime.switchIdentity(targetPlatformId, targetAccountId)
       this.deps.store.updateAgentIdentity(agentId, targetPlatformId, targetAccountId)
@@ -713,12 +718,20 @@ export class GroupManager {
       this.deps.onSessionsChanged()
       this.deps.onGroupsChanged()
       this.deps.onGroupSnapshotChanged(group.id)
-      result = this.deps.store.getAgent(agentId)!
+      return this.deps.store.getAgent(agentId)!
     } finally {
       this.changingAgentIdentities.delete(agentId)
+      this.pump(group.id)
     }
-    this.pump(group.id)
-    return result
+  }
+
+  private assertAgentNameNotReserved(groupId: string, name: string, agentId?: string): void {
+    const normalizedName = name.toLowerCase()
+    for (const [changingAgentId, pending] of this.changingAgentIdentities) {
+      if (pending.groupId === groupId && changingAgentId !== agentId && pending.name === normalizedName) {
+        throw new Error('本群有成员正在切换平台或账号并保存同名设定，请使用其他名称或稍后重试。')
+      }
+    }
   }
 
   async removeAgent(agentId: string): Promise<boolean> {

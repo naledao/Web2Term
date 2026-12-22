@@ -11,10 +11,10 @@ import { Script } from 'node:vm'
 import ts from 'typescript'
 
 const compile = source => ts.transpileModule(source, {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX }
 }).outputText
 
-function loadTs(relativePath, deps = {}) {
+function loadTs(relativePath, deps = {}, globals = {}) {
   const exports = {}
   const module = { exports }
   const code = compile(readFileSync(new URL(relativePath, import.meta.url), 'utf8'))
@@ -38,6 +38,7 @@ function loadTs(relativePath, deps = {}) {
     Buffer,
     console: { log() {}, info() {}, warn() {}, error() {}, debug() {} },
     structuredClone,
+    ...globals,
     require(name) {
       if (Object.hasOwn(deps, name)) return deps[name]
       if (name === 'node:crypto') return { createHash, randomUUID }
@@ -1497,4 +1498,154 @@ test('updateAgentAsync switches platform or account, enforces uniqueness/idle gu
   assert.ok(sentPrompts[1].attachments.length > 0, 'fresh identity receives unread group history delta attachment')
   assert.match(manager.getSnapshot(group.id).messages.filter(m => m.senderKind === 'system').map(m => m.text).join('\n'), /已切换为 claude（Claude 备号）/)
   assert.equal(store.getAgent(b.id).accountId, 'default')
+})
+
+test('a failed identity switch resumes an automatic relay on the original platform', async t => {
+  const { db, manager, store, runtimes, sentPrompts } = createGroupFixture()
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '切换失败的接力', dispatchMode: 'auto_relay' })
+  const sender = manager.addAgent(group.id, { name: '架构师', platformId: 'claude' })
+  const recipient = manager.addAgent(group.id, { name: '开发', platformId: 'chatgpt' })
+  let rejectSwitch
+  runtimes.get(recipient.sessionId).switchIdentity = () => new Promise((_resolve, reject) => { rejectSwitch = reject })
+
+  manager.sendUserMessage(group.id, { text: '@架构师 开始' })
+  await tick()
+  const switching = manager.updateAgentAsync(recipient.id, { name: '新开发', platformId: 'gemini' })
+  runtimes.get(sender.sessionId).__markIdle()
+  manager.onAgentReplySettled(sender.sessionId, '请接手。\n【交接】@开发', sentPrompts[0].turnId)
+  assert.equal(manager.getSnapshot(group.id).deliveries.find(item => item.agentId === recipient.id).status, 'queued')
+
+  const conflict = new Error('网页仍在回答')
+  rejectSwitch(conflict)
+  await assert.rejects(switching, /仍在回答/)
+  await tick()
+  assert.equal(store.getAgent(recipient.id).platformId, 'chatgpt')
+  assert.equal(sentPrompts[1]?.id, recipient.sessionId)
+  assert.equal(manager.getSnapshot(group.id).deliveries.find(item => item.agentId === recipient.id).status, 'working')
+  assert.equal(manager.updateAgent(sender.id, { name: '新开发' }).name, '新开发', 'a rejected switch releases the pending name')
+})
+
+test('a pending identity edit reserves its name against concurrent rename and add operations', async t => {
+  const { db, manager, store, runtimes } = createGroupFixture()
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '切换身份和名称' })
+  const agent = manager.addAgent(group.id, { name: 'A', platformId: 'chatgpt' })
+  const other = manager.addAgent(group.id, { name: 'B', platformId: 'claude' })
+  const standalone = createFakeRuntime({ id: 'standalone', title: 'Reviewer', platformId: 'deepseek' })
+  runtimes.set(standalone.id, standalone)
+  const runtime = runtimes.get(agent.sessionId)
+  const originalSwitch = runtime.switchIdentity
+  let finishSwitch
+  runtime.switchIdentity = async (platformId, accountId) => {
+    await new Promise(resolve => { finishSwitch = resolve })
+    await originalSwitch(platformId, accountId)
+  }
+
+  const switching = manager.updateAgentAsync(agent.id, { name: 'Reviewer', platformId: 'gemini' })
+  assert.throws(() => manager.updateAgent(other.id, { name: 'reviewer' }), /同名/)
+  assert.throws(() => manager.addAgent(group.id, { name: 'reviewer', platformId: 'deepseek' }), /同名/)
+  assert.throws(() => manager.addExistingSessionToGroup(group.id, standalone.id), /同名/)
+  finishSwitch()
+
+  const updated = await switching
+  assert.equal(updated.name, 'Reviewer')
+  assert.equal(updated.platformId, 'gemini')
+  assert.equal(runtime.getPlatformId(), 'gemini')
+  assert.equal(store.getAgent(other.id).name, 'B')
+})
+
+function mountAgentDialog(props, api) {
+  const slots = []
+  let cursor = 0
+  let accountEffect, portalEffect
+  const useSlot = initialize => {
+    const index = cursor++
+    if (!(index in slots)) slots[index] = initialize()
+    return index
+  }
+  const jsx = (type, props) => ({ type, props })
+  const { GroupAgentDialog } = loadTs('../src/renderer/src/components/GroupDialogs.tsx', {
+    react: {
+      useState(initial) {
+        const index = useSlot(() => typeof initial === 'function' ? initial() : initial)
+        return [slots[index], value => { slots[index] = typeof value === 'function' ? value(slots[index]) : value }]
+      },
+      useRef(initial) { return slots[useSlot(() => ({ current: initial }))] },
+      useMemo: calculate => calculate(),
+      useEffect: effect => { accountEffect = effect },
+      useLayoutEffect: effect => { portalEffect = effect }
+    },
+    'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'fragment' },
+    '@base-ui/react/dialog': { Dialog: { Root: 'root', Portal: 'portal', Popup: 'popup', Backdrop: 'backdrop', Title: 'title' } },
+    '@shared/platforms': { CHAT_PLATFORMS: ['chatgpt', 'claude'].map(id => ({ id, label: id })) },
+    '@shared/platform-accounts': platformAccounts,
+    '@shared/group-chat': groupChat,
+    './AppPopover': {},
+    './GroupDialogs.css': {}
+  }, { window: { api } })
+
+  const render = () => {
+    cursor = 0
+    const tree = GroupAgentDialog({ groupId: 'group', standaloneSessions: [], editingAgent: null, ...props })
+    const elements = []
+    const visit = node => {
+      if (Array.isArray(node)) node.forEach(visit)
+      else if (node?.props) { elements.push(node); visit(node.props.children) }
+    }
+    visit(tree)
+    return elements
+  }
+  render().find(node => node.type === 'span' && node.props.hidden).props.ref.current = { closest: () => ({}) }
+  portalEffect()
+  render()
+  return { render, loadAccounts: () => accountEffect() }
+}
+
+const defaultAccount = { id: 'default', label: '默认账号', hasQuota: true }
+const originalAgent = { id: 'agent', name: '开发', platformId: 'chatgpt', accountId: 'default', color: '#ffffff' }
+const freeAccount = { id: 'free', label: '空闲账号', hasQuota: true }
+
+test('replaying the initial account effect still preselects an unused account for a role copy', async () => {
+  const dialog = mountAgentDialog({ existingAgents: [originalAgent], cloneFromAgent: originalAgent }, {
+    listPlatformAccounts: async () => [defaultAccount, freeAccount]
+  })
+  dialog.loadAccounts()()
+  dialog.loadAccounts()
+  await tick()
+  const elements = dialog.render()
+  assert.equal(elements.filter(node => node.type === 'select')[1].props.value, 'free')
+  assert.equal(elements.find(node => node.props.type === 'submit').props.disabled, false)
+})
+
+test('editing an agent waits for account creation and never shows the old platform account list', async () => {
+  const newAccount = { id: 'new', label: 'ChatGPT 新账号', hasQuota: true }
+  let finishAdd
+  const dialog = mountAgentDialog({ existingAgents: [originalAgent], editingAgent: originalAgent }, {
+    listPlatformAccounts: async id => id === 'chatgpt' ? [defaultAccount, freeAccount] : [defaultAccount],
+    addGroupPlatformAccount(id) {
+      assert.equal(id, 'chatgpt')
+      return new Promise(resolve => { finishAdd = resolve })
+    }
+  })
+  const cleanup = dialog.loadAccounts()
+  await tick()
+  dialog.render().find(node => node.props.placeholder === '例如：工作号 2').props.onChange({ target: { value: newAccount.label } })
+  dialog.render().find(node => node.props.children === '新增隔离账号').props.onClick()
+  const elements = dialog.render()
+  assert.equal(elements.filter(node => node.type === 'select')[0].props.disabled, true)
+  assert.equal(elements.find(node => node.props.type === 'submit').props.disabled, true)
+
+  finishAdd(newAccount)
+  await tick()
+  const [platform, account] = dialog.render().filter(node => node.type === 'select')
+  assert.equal(account.props.value, 'new')
+  platform.props.onChange({ target: { value: 'claude' } })
+  cleanup()
+  const loading = dialog.render()
+  assert.equal(loading.some(node => node.type === 'option' && node.props.value === 'new'), false)
+  assert.equal(loading.find(node => node.props.type === 'submit').props.disabled, true)
+  dialog.loadAccounts()
+  await tick()
+  assert.equal(dialog.render().filter(node => node.type === 'select')[1].props.value, 'default')
 })

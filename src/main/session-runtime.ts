@@ -2154,9 +2154,13 @@ export class SessionRuntime {
   private checkAccountSwitch(owner: FocusOwner, platformId: AccountPlatformId): void {
     const label = ACCOUNT_PLATFORMS[platformId].label
     if (!this.ownsAccountFocus(owner, platformId)) throw new Error(`当前 ${label} 对话已切换。`)
+    this.assertAccountSwitchIdle(platformId, owner.conversationId)
+  }
+
+  private assertAccountSwitchIdle(platformId: string, conversationId: string | null): void {
     if (this.hasActiveRuntimeWork() || this.taskCoordinator.current(platformId) ||
         [...this.compactions.values()].some(task => task.busy || task.inProgress) ||
-        !!owner.conversationId && this.backgroundTasks.getState().tasks.some(task => task.conversationId === owner.conversationId &&
+        !!conversationId && this.backgroundTasks.getState().tasks.some(task => task.conversationId === conversationId &&
           ['checking', 'running'].includes(task.status))) {
       throw new Error('任务正在运行，请等待完成或结束任务后再切换账号。')
     }
@@ -2333,7 +2337,8 @@ export class SessionRuntime {
 
   /** Switch a group member session's platform and/or account atomically without firing an intermediate slot conflict. */
   async switchGroupIdentity(platformId: string, accountId: string): Promise<void> {
-    if (!this.embeds.has(platformId)) throw new Error('不支持切换到目标 AI 平台。')
+    const target = this.embeds.get(platformId)
+    if (!target) throw new Error('不支持切换到目标 AI 平台。')
     const normalizedAccount = accountId.trim() || DEFAULT_PLATFORM_ACCOUNT_ID
     if (supportsPlatformAccounts(platformId)) {
       const account = listPlatformAccounts(this.options.store, platformId).find(item => item.id === normalizedAccount)
@@ -2343,42 +2348,47 @@ export class SessionRuntime {
     }
     const platformChanged = platformId !== this.activePlatformId
     const currentTargetAccount = supportsPlatformAccounts(platformId) ? this.accountIdFor(platformId) : DEFAULT_PLATFORM_ACCOUNT_ID
-    if (!platformChanged && normalizedAccount === currentTargetAccount) {
+    const accountChanged = normalizedAccount !== currentTargetAccount
+    if (!platformChanged && !accountChanged) {
       this.options.assertGroupAccountAvailable?.(platformId, normalizedAccount)
       return
     }
     if (this.switchingAccountPlatform) throw new Error('正在切换平台或账号，请稍候。')
-    if (this.focusSending || this.taskRunning()) throw new Error('该成员正在发送或执行任务，请等待完成后再切换平台或账号。')
+    const previous = this.activeEmbed()
+    this.assertAccountSwitchIdle(previous.platform.id, previous.conversationId)
     this.switchingAccountPlatform = platformId
     try {
-      const previous = this.activeEmbed()
-      if (previous.embed) {
+      const entries = platformChanged && accountChanged ? [previous, target] : [previous]
+      const pages = await Promise.all(entries.map(async entry => {
+        const embed = entry.embed
         const [page, sideBusy] = await Promise.all([
-          previous.embed.readFocusSnapshot(), previous.embed.questionChatGenerating()
+          embed?.readFocusSnapshot(), embed?.questionChatGenerating()
         ])
-        if (this.disposed || this.activeEmbed() !== previous) throw new Error('当前成员会话已变化，请重试。')
-        if (this.focusSending || this.taskRunning()) throw new Error('该成员正在发送或执行任务，请等待完成后再切换平台或账号。')
+        return { entry, embed, page, sideBusy }
+      }))
+      if (this.disposed || this.activeEmbed() !== previous || this.embeds.get(platformId) !== target ||
+          pages.some(({ entry, embed }) => entry.embed !== embed)) {
+        throw new Error('当前成员会话已变化，请重试。')
+      }
+      this.assertAccountSwitchIdle(previous.platform.id, previous.conversationId)
+      for (const { entry, page, sideBusy } of pages) {
         if (page?.generating === 'active' || page?.waiting || sideBusy) {
-          throw new Error('该成员仍在回答，请等待完成或停止生成后再切换平台或账号。')
+          throw new Error(`${entry.platform.label} 仍在回答，请等待完成或停止生成后再切换平台或账号。`)
+        }
+        if (accountChanged && entry === target && page?.nativeDraft) {
+          throw new Error(`${entry.platform.label} 原始页面有草稿，请先处理草稿再切换账号。`)
         }
       }
+      this.options.assertGroupAccountAvailable?.(platformId, normalizedAccount)
       if (isEphemeralConversation(previous.platform, previous.conversationId) && supportsPlatformAccounts(previous.platform.id)) {
         this.accountLocations(previous.platform.id).set(this.accountIdFor(previous.platform.id), previous.platform.homeUrl)
       }
-      this.options.assertGroupAccountAvailable?.(platformId, normalizedAccount)
-      if (!platformChanged) {
-        this.activateAccount(platformId as AccountPlatformId, normalizedAccount, true, previous.embed)
-        return
+      if (supportsPlatformAccounts(platformId) && accountChanged) {
+        this.activateAccount(platformId, normalizedAccount, !platformChanged, target.embed)
       }
-      const prevDormantAccount = supportsPlatformAccounts(platformId) ? this.accountIdFor(platformId) : DEFAULT_PLATFORM_ACCOUNT_ID
-      const swappedDormant = supportsPlatformAccounts(platformId) && prevDormantAccount !== normalizedAccount
-      if (swappedDormant) {
-        this.activateAccount(platformId, normalizedAccount, false, this.embeds.get(platformId)?.embed)
-      }
-      const switched = this.switchPlatform(platformId)
-      if (!switched) {
-        if (swappedDormant && supportsPlatformAccounts(platformId)) {
-          this.activateAccount(platformId, prevDormantAccount, false, this.embeds.get(platformId)?.embed)
+      if (platformChanged && !this.switchPlatform(platformId)) {
+        if (supportsPlatformAccounts(platformId) && accountChanged) {
+          this.activateAccount(platformId, currentTargetAccount, false, this.embeds.get(platformId)?.embed)
         }
         throw new Error('切换平台失败，请确认成员空闲后重试。')
       }

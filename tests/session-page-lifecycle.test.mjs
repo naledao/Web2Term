@@ -27,13 +27,15 @@ const source = ts.createSourceFile(path, readFileSync(new URL(path, import.meta.
 const declaration = source.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'SessionRuntime')
 const methods = ['activeEmbed', 'loadEmbed', 'attach', 'setActive', 'reloadLoadedPage', 'summary', 'taskRunning', 'getAutonomousTask',
   'hasActiveRuntimeWork', 'activeBackgroundTasks', 'pendingWorkReasons', 'hasPendingWork', 'loadedPagesIdle', 'canUnloadChatPages', 'unloadChatPages', 'activateAccount', 'detachAccountPage', 'releaseAccount',
-  'restoreBackgroundTasks', 'cancelBackgroundAccountNotifications']
+  'restoreBackgroundTasks', 'cancelBackgroundAccountNotifications', 'switchGroupIdentity', 'assertAccountSwitchIdle', 'interruptGroupTurn']
 const body = methods.map(name => declaration.members.find(node => node.name?.getText(source) === name).getText(source)).join('\n')
 const Runtime = new Script(ts.transpileModule(`class Runtime { ${body} }; Runtime`, {
   compilerOptions: { target: ts.ScriptTarget.ES2022 }
 }).outputText).runInNewContext({
   DEFAULT_PLATFORM_ACCOUNT_ID: 'default', IpcChannels: {}, parseStoredBackgroundTask: JSON.parse, formatTaskDuration,
   isEphemeralConversation: platforms.isEphemeralConversation,
+  supportsPlatformAccounts: platformId => ['chatgpt', 'claude'].includes(platformId),
+  listPlatformAccounts: () => [{ id: 'default' }, { id: 'isolated' }],
   blockPlatformWebNotifications: platform => preparedPlatforms.add(platform),
   compactionStorageKey: (sessionId, accountId) => `compaction:${sessionId}:${accountId}`
 })
@@ -62,6 +64,8 @@ function fixture(platform = platforms.CHATGPT_PLATFORM) {
         contents: () => loaded ? contents : null,
         getComputerUsePageEpoch: () => 'document',
         getInterceptorStatus: () => ({ taskStartedAt: null, taskFinishedAt: null, enabled: slot.terminalModeEnabled ?? true }),
+        readFocusSnapshot: async () => ({ generating: 'idle', nativeDraft: false }),
+        questionChatGenerating: async () => false,
         canUnloadPage: async () => true
       }
       return slot
@@ -162,6 +166,48 @@ test('a page with pending delivery, an unsafe draft state or a concurrent select
   await assert.rejects(unload, /网页尚未确认空闲/)
   assert.equal(f.runtime.summary().hasLoadedChatPages, true)
   assert.deepEqual(f.events, [['open', f.entry.url]])
+})
+
+test('group identity switches preserve drafts on both active and dormant pages', async () => {
+  const f = fixture()
+  f.runtime.attach(f.window, true)
+  const claude = { platform: platforms.CLAUDE_PLATFORM, url: platforms.CLAUDE_PLATFORM.homeUrl, conversationId: null }
+  f.runtime.embeds.set('claude', claude)
+  f.runtime.loadEmbed('claude')
+  const changes = []
+  f.runtime.accountIdFor = () => 'default'
+  f.runtime.activateAccount = (platformId, accountId, active, embed) => changes.push([platformId, accountId, active, embed])
+  f.runtime.switchPlatform = platformId => { changes.push([platformId]); return true }
+
+  const draft = async () => ({ generating: 'idle', nativeDraft: true })
+  f.entry.embed.readFocusSnapshot = draft
+  claude.embed.readFocusSnapshot = draft
+  await assert.rejects(f.runtime.switchGroupIdentity('chatgpt', 'isolated'), /ChatGPT.*有草稿/)
+  await assert.rejects(f.runtime.switchGroupIdentity('claude', 'isolated'), /Claude.*有草稿/)
+  assert.deepEqual(changes, [])
+  assert.equal(f.runtime.switchingAccountPlatform, null)
+
+  claude.embed.readFocusSnapshot = async () => ({ generating: 'idle', nativeDraft: false })
+  await f.runtime.switchGroupIdentity('claude', 'isolated')
+  assert.deepEqual(changes, [['claude', 'isolated', false, claude.embed], ['claude']], 'switching platforms keeps the old source page and its draft')
+})
+
+test('group identity switches check for compaction before and after the page probe', async () => {
+  const f = fixture()
+  f.runtime.attach(f.window, true)
+  f.runtime.accountIdFor = () => 'default'
+  f.runtime.activateAccount = () => assert.fail('replaced the account during a compaction')
+  f.runtime.compactions.set('default', { busy: false, inProgress: true })
+  await assert.rejects(f.runtime.switchGroupIdentity('chatgpt', 'isolated'), /任务正在运行/)
+
+  f.runtime.compactions.clear()
+  let finishProbe
+  f.entry.embed.readFocusSnapshot = () => new Promise(resolve => { finishProbe = resolve })
+  const switching = f.runtime.switchGroupIdentity('chatgpt', 'isolated')
+  f.runtime.compactions.set('default', { busy: true, inProgress: false })
+  finishProbe({ generating: 'idle', nativeDraft: false })
+  await assert.rejects(switching, /任务正在运行/)
+  assert.equal(f.runtime.switchingAccountPlatform, null)
 })
 
 test('deleting an account resets a cold workspace without opening its replacement page', async () => {
