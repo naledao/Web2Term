@@ -9169,6 +9169,41 @@
     if (PAGE.fileImagesMayUseNames && names.every((name) => name.method !== 'missing')) return true
     return images.length >= imagesExpected && files.every((file, index) => file.mimeType.startsWith('image/') || names[index].method !== 'missing')
   }
+  const stripRenderedMarkup = (value) => String(value || '')
+    .replace(/~{3,}|`+/g, '')
+    .replace(/[\u200b-\u200d\u2060\u2063\ufeff]+/g, '')
+  const isMarkdownTableSeparator = (line) =>
+    /^\s*\|?(?:\s*:?-{1,}:?\s*\|)+\s*(?::?-{1,}:?\s*\|?)?\s*$/.test(line) ||
+    /^\s*\|\s*:?-{1,}:?\s*\|\s*$/.test(line)
+  // Normalize Markdown syntax that chat UIs strip when rendering submitted user bubbles:
+  // headings, blockquotes, list markers, thematic breaks, code fences/backticks, emphasis,
+  // strike markers, and table separator rows / pipes (only inside blocks with a separator row).
+  const stripMarkdownLines = (value) => {
+    const lines = String(value || '').split(/\r?\n/)
+    const tableLines = new Set()
+    for (let i = 0; i < lines.length; i++) {
+      if (!isMarkdownTableSeparator(lines[i])) continue
+      tableLines.add(i)
+      for (let j = i - 1; j >= 0 && lines[j].includes('|'); j--) tableLines.add(j)
+      for (let j = i + 1; j < lines.length && lines[j].includes('|'); j++) tableLines.add(j)
+    }
+    return lines
+      .map((line, index) => {
+        if (tableLines.has(index)) {
+          return isMarkdownTableSeparator(line) ? '' : line.replace(/\|/g, '')
+        }
+        return line
+          .replace(/^\s{0,3}#{1,6}\s+/, '')
+          .replace(/^\s*>\s?/, '')
+          .replace(/^\s*(?:[-*+•◦▪‣]|\d+[.)])\s+/, '')
+          .replace(/^\s*[-*_]{3,}\s*$/, '')
+      })
+      .join('')
+      .replace(/~{3,}|`+/g, '')
+      .replace(/\*\*|__|~~/g, '')
+      .replace(/[\u200b-\u200d\u2060\u2063\ufeff]+/g, '')
+      .replace(/\s+/g, '')
+  }
   const groupedFileCaption = (node, rules) => [...node.querySelectorAll(rules.captionSelector)]
     .map(chunk => String(chunk.innerText || '').replace(/\s+/g, '')).join('')
   const groupedFileBaseline = (turns, rules) => ({
@@ -9178,33 +9213,103 @@
   // AI Studio puts each attachment before the caption in separate User rows.
   // Stable chunk ids prove which cards were added by this submission even when
   // a retry causes the page to reuse the last user row (December 3 probe).
-  const groupedFileConfirmation = (baseline, files, expectedCaption) => {
+  const groupedFileConfirmation = (baseline, files, expectedCaption, matchOptions = null) => {
     const rules = PAGE.fileGroupedUserTurns
     const rows = queryAllMessages()
     const user = node => node.matches(PAGE.fileUserTurnSelector)
     const index = rows.findLastIndex(row => user(row) && isVisibleElement(row))
     const turn = rows[index]
-    if (!turn) return { turn: null, newTurnSeen: false, turnFilesSeen: false, text: '', prefix: false, seen: false }
+    const imagesExpected = files.filter(file => file.mimeType.startsWith('image/')).length
+    if (!turn) {
+      return {
+        turn: null, newTurnSeen: false, turnFilesSeen: false, text: '', prefix: false, seen: false,
+        groupedDiag: {
+          priorRowsWalked: 0, breakReason: 'none', cardsFound: 0, imagesFound: 0,
+          expectedFiles: files.length, expectedImages: imagesExpected, priorRole: 'none',
+          priorCaptionLength: 0, priorChunkCount: 0, priorChunkWithIdCount: 0,
+          priorNewChunkCount: 0, priorCardCount: 0
+        }
+      }
+    }
     const text = groupedFileCaption(turn, rules)
     const previous = baseline.captions.get(fileUserTurnKey(turn))
-    const added = previous && text.startsWith(previous) ? text.slice(previous.length) : text
-    const prefix = expectedCaption.length > FILE_CAPTION_PREFIX && !added.includes(expectedCaption) && added.includes(expectedCaption.slice(0, FILE_CAPTION_PREFIX))
-    const seen = expectedCaption ? added.includes(expectedCaption) || prefix : !text
-    let cards = 0, images = 0
-    for (let i = index; i >= 0 && index - i <= files.length; i--) {
+    const allowMarkdownMatch = matchOptions?.allowMarkdownMatch === true
+    const plainExpected = matchOptions?.plainExpected ?? stripRenderedMarkup(expectedCaption)
+    const mdExpected = allowMarkdownMatch ? (matchOptions?.mdExpected ?? '') : ''
+    const plainText = stripRenderedMarkup(text)
+    const mdText = allowMarkdownMatch ? plainText.replace(/\*\*|__|~~/g, '') : ''
+    let rawAdded = text
+    let plainAdded = plainText
+    let mdAdded = mdText
+    let hasAddedText = text !== ''
+    if (previous !== undefined) {
+      const plainPrevious = stripRenderedMarkup(previous)
+      const mdPrevious = allowMarkdownMatch ? plainPrevious.replace(/\*\*|__|~~/g, '') : ''
+      if (text.startsWith(previous)) {
+        rawAdded = text.slice(previous.length)
+        plainAdded = stripRenderedMarkup(rawAdded)
+        mdAdded = allowMarkdownMatch ? plainAdded.replace(/\*\*|__|~~/g, '') : ''
+        hasAddedText = rawAdded !== ''
+      } else if (plainPrevious && plainText.startsWith(plainPrevious)) {
+        rawAdded = ''
+        plainAdded = plainText.slice(plainPrevious.length)
+        mdAdded = allowMarkdownMatch ? plainAdded.replace(/\*\*|__|~~/g, '') : ''
+        hasAddedText = plainAdded !== ''
+      } else if (allowMarkdownMatch && mdPrevious && mdText.startsWith(mdPrevious)) {
+        rawAdded = ''
+        plainAdded = ''
+        mdAdded = mdText.slice(mdPrevious.length)
+        hasAddedText = mdAdded !== ''
+      } else {
+        hasAddedText = text !== previous
+      }
+    }
+    const exactSeen = expectedCaption ? rawAdded.includes(expectedCaption) : !text
+    const exactPrefix = !!expectedCaption && expectedCaption.length > FILE_CAPTION_PREFIX && !exactSeen &&
+      rawAdded.includes(expectedCaption.slice(0, FILE_CAPTION_PREFIX))
+    const plainExactSeen = !!expectedCaption && plainExpected.length > 0 && plainAdded.includes(plainExpected)
+    const plainPrefix = !!expectedCaption && plainExpected.length > FILE_CAPTION_PREFIX && !plainExactSeen &&
+      plainAdded.includes(plainExpected.slice(0, FILE_CAPTION_PREFIX))
+    const mdExactSeen = allowMarkdownMatch && !!expectedCaption && mdExpected.length > 0 && mdAdded.includes(mdExpected)
+    const mdPrefix = allowMarkdownMatch && !!expectedCaption && mdExpected.length > FILE_CAPTION_PREFIX && !mdExactSeen &&
+      mdAdded.includes(mdExpected.slice(0, FILE_CAPTION_PREFIX))
+    const prefix = exactPrefix || plainPrefix || mdPrefix
+    const seen = expectedCaption ? (exactSeen || exactPrefix || plainExactSeen || plainPrefix || mdExactSeen || mdPrefix) : !text
+    let cards = 0, images = 0, priorRowsWalked = 0, breakReason = 'none'
+    for (let i = index; i >= 0; i--) {
+      if (index - i > files.length) { breakReason = 'limit'; break }
       const row = rows[i]
-      if (!user(row) || !isVisibleElement(row) || (i !== index && groupedFileCaption(row, rules))) break
+      if (!user(row)) { breakReason = 'non-user'; break }
+      if (!isVisibleElement(row)) { breakReason = 'hidden'; break }
+      if (i !== index && groupedFileCaption(row, rules)) { breakReason = 'has-caption'; break }
       const chunks = [...row.querySelectorAll(rules.chunkSelector)].filter(chunk => chunk.id && !baseline.chunks.has(chunk.id))
       const newCards = new Set(chunks.flatMap(chunk => [...chunk.querySelectorAll(PAGE.fileAttachmentCardSelector)]))
       // A text-only caption may have no attachment. A preceding, unchanged
       // upload row is a boundary and cannot supply evidence for a later send.
-      if (i !== index && !newCards.size) break
+      if (i !== index && !newCards.size) { breakReason = 'no-new-card'; break }
+      if (i !== index) priorRowsWalked += 1
       cards += newCards.size
       images += [...newCards].filter(card => card.matches(rules.imageCardSelector)).length
+      if (i === 0) breakReason = 'start'
     }
-    const imagesExpected = files.filter(file => file.mimeType.startsWith('image/')).length
-    return { turn, newTurnSeen: previous === undefined || added !== '' || cards > 0,
-      turnFilesSeen: cards === files.length && images === imagesExpected, text, prefix, seen }
+    const turnFilesSeen = cards === files.length && images === imagesExpected
+    const prior = index > 0 ? rows[index - 1] : null
+    const priorRole = !prior ? 'none'
+      : user(prior) ? 'user'
+        : prior.querySelector?.('[data-turn-role="Model"]') ? 'model' : 'other'
+    const priorAllChunks = prior ? [...prior.querySelectorAll('ms-prompt-chunk')] : []
+    const priorDiagChunks = prior ? [...prior.querySelectorAll(rules.chunkSelector)] : []
+    const groupedDiag = turnFilesSeen ? undefined : {
+      priorRowsWalked, breakReason, cardsFound: cards, imagesFound: images,
+      expectedFiles: files.length, expectedImages: imagesExpected, priorRole,
+      priorCaptionLength: prior && user(prior) ? groupedFileCaption(prior, rules).length : 0,
+      priorChunkCount: priorAllChunks.length,
+      priorChunkWithIdCount: priorDiagChunks.length,
+      priorNewChunkCount: priorDiagChunks.filter(chunk => chunk.id && !baseline.chunks.has(chunk.id)).length,
+      priorCardCount: prior ? prior.querySelectorAll(PAGE.fileAttachmentCardSelector).length : 0
+    }
+    return { turn, newTurnSeen: previous === undefined || hasAddedText || cards > 0,
+      turnFilesSeen, text, prefix, seen, ...(groupedDiag ? { groupedDiag } : {}) }
   }
   let fileSend = null
   const confirmedFileSends = new Set()
@@ -9251,23 +9356,8 @@
       const captionToMatch = fileSend.focus ? userTextOf(fileSend.focus.text) : dotResult?.text ?? fileSend.computer?.caption ?? fileSend.caption
       const expectedCaption = captionToMatch ? captionToMatch.replace(/\s+/g, '') : ''
       const computerReceipt = dotResult?.computer ? dotComputerResultReceipt(dotResult.text) : ''
-      // ChatGPT and Claude render Markdown inside submitted user bubbles (dropping inline backticks,
-      // bold/strike markers, and leading list/heading/quote markers) while keeping raw text in the
-      // composer before submit (2026-12-21 ChatGPT and 2026-12-22 Claude captionDiag logs).
-      const stripRenderedMarkup = (value) => value.replace(/~{3,}|`+/g, '').replace(/[\u200b-\u200d\u2060\u2063\ufeff]+/g, '')
-      const stripMarkdownLines = (value) => String(value || '')
-        .split(/\r?\n/)
-        .map((line) => line
-          .replace(/^\s{0,3}#{1,6}\s+/, '')
-          .replace(/^\s*>\s?/, '')
-          .replace(/^\s*(?:[-*+•◦▪‣]|\d+[.)])\s+/, '')
-          .replace(/^\s*[-*_]{3,}\s*$/, ''))
-        .join('')
-        .replace(/~{3,}|`+/g, '')
-        .replace(/\*\*|__|~~/g, '')
-        .replace(/[\u200b-\u200d\u2060\u2063\ufeff]+/g, '')
-        .replace(/\s+/g, '')
       const allowMarkdownMatch = !dot && !fileSend.computer && !computerReceipt
+      const plainExpected = stripRenderedMarkup(expectedCaption)
       const mdExpected = stripMarkdownLines(captionToMatch)
       // ChatGPT folds a long user message (… 显示更多) and keeps only its start in the DOM
       // (2026-10-27: an 11043-character result was sent but never confirmed). Its opening
@@ -9278,7 +9368,6 @@
         const exactSeen = text.includes(expectedCaption)
         const exactPrefix = expectedCaption.length > FILE_CAPTION_PREFIX && !exactSeen && text.includes(expectedCaption.slice(0, FILE_CAPTION_PREFIX))
         const plainText = stripRenderedMarkup(text)
-        const plainExpected = stripRenderedMarkup(expectedCaption)
         const plainExactSeen = plainExpected.length > 0 && plainText.includes(plainExpected)
         const plainPrefix = plainExpected.length > FILE_CAPTION_PREFIX && !plainExactSeen && plainText.includes(plainExpected.slice(0, FILE_CAPTION_PREFIX))
         const mdText = allowMarkdownMatch ? plainText.replace(/\*\*|__|~~/g, '') : ''
@@ -9299,7 +9388,9 @@
         draftCleared && expectedCaption && captionIn(tail).text.includes(expectedCaption) && turnShowsFiles(tail, fileSend.files)
         ? tail : null
       const isNew = (turn) => (keylessTail !== null && turn === keylessTail) || isNewFileUserTurn(turn, turns, baseline)
-      const grouped = PAGE.fileGroupedUserTurns && groupedFileConfirmation(baseline.grouped, fileSend.files, expectedCaption)
+      const grouped = PAGE.fileGroupedUserTurns && groupedFileConfirmation(baseline.grouped, fileSend.files, expectedCaption, {
+        allowMarkdownMatch, plainExpected, mdExpected
+      })
       // Prefer the new user row carrying the attachments and this caption, not a nested text node, an
       // assistant placeholder without an answer marker yet, or older history rendered after the send.
       const newest = grouped ? grouped.turn : turns.find((turn) => isNew(turn) && turnShowsFiles(turn, fileSend.files) && captionIn(turn).seen) ||
@@ -9319,7 +9410,7 @@
       const captionedTurnSent = turnSent && !!captionToMatch && !fileSend.computer && !fileSend.projectNotes && !dot
       if (captionedTurnSent && !turnFilesSeen) fileSend.textSentSince ||= Date.now()
       else fileSend.textSentSince = 0
-      const filesPending = !grouped && captionedTurnSent && !turnFilesSeen && !!fileSend.textSentSince && Date.now() - fileSend.textSentSince >= FILE_RENDER_GRACE_MS
+      const filesPending = captionedTurnSent && !turnFilesSeen && !!fileSend.textSentSince && Date.now() - fileSend.textSentSince >= FILE_RENDER_GRACE_MS
       const sent = turnSent && (turnFilesSeen || filesPending)
       if (sent) {
         const focus = fileSend.focus
@@ -9367,7 +9458,7 @@
         return filesPending ? { status: 'sent', filesPending: true } : { status: 'sent' }
       }
       let captionDiag
-      if (!captionSeen && !dot && !grouped && newest && expectedCaption.length > 0) {
+      if (!captionSeen && !dot && newest && expectedCaption.length > 0) {
         const longestPrefix = (haystack, needle) => {
           let low = 0, high = needle.length
           while (low < high) {
@@ -9467,6 +9558,7 @@
           strongCount: countTag('strong'),
           emCount: countTag('em'),
           blockquoteCount: countTag('blockquote'),
+          tableCount: countTag('table'),
           buttonCount: newest.querySelectorAll?.('button')?.length || 0,
           collapseToggleSeen: [...(newest.querySelectorAll?.('button') || [])].some((button) => /show more|expand|展开|显示更多/i.test(button.textContent || '')),
           expectedHasBacktick: /`/.test(captionToMatch),
@@ -9489,7 +9581,8 @@
         turnKeyPresent: !!fileUserTurnKey(newest), turnKeyKnown: fileSend.baselineUser.keys.has(fileUserTurnKey(newest)),
         baselineKeyCount: fileSend.baselineUser.keys.size, userTurnCount: turns.length,
         baselinePositionAvailable: fileSend.baselineUser.maxPosition !== null,
-        ...(captionDiag ? { captionDiag } : {})
+        ...(captionDiag ? { captionDiag } : {}),
+        ...(grouped?.groupedDiag ? { groupedDiag: grouped.groupedDiag } : {})
       }
     }
     // Whitespace-blind, like the confirmation's captionSeen: ChatGPT's composer adds a space before a URL it

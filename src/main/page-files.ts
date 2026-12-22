@@ -266,7 +266,7 @@ function diagnosticSnapshot(value: unknown): Record<string, unknown> {
         'rootTextLength', 'rootInnerTextLength', 'userMessageTextLength', 'plainExpectedLength', 'plainTurnLength', 'plainRootLength',
         'mdExpectedLength', 'wordExpectedLength', 'rawMatchedPrefixLength', 'plainMatchedPrefixLength', 'rootPlainMatchedPrefixLength',
         'mdMatchedPrefixLength', 'wordMatchedPrefixLength', 'pCount', 'ulCount', 'olCount', 'liCount', 'codeCount', 'preCount',
-        'strongCount', 'emCount', 'blockquoteCount', 'buttonCount', 'userMessageFound', 'mdFullSeen', 'mdPrefixSeen', 'wordFullSeen',
+        'strongCount', 'emCount', 'blockquoteCount', 'tableCount', 'buttonCount', 'userMessageFound', 'mdFullSeen', 'mdPrefixSeen', 'wordFullSeen',
         'wordPrefixSeen', 'rootHead24Seen', 'rootMid24Seen', 'rootTail24Seen', 'collapseToggleSeen', 'expectedHasBacktick',
         'expectedHasAsterisk', 'expectedHasListMarker', 'expectedHasNewline', 'expectedHasSentinel', 'turnHasSentinel'
       ])
@@ -277,6 +277,22 @@ function diagnosticSnapshot(value: unknown): Record<string, unknown> {
       if (charKinds.includes(String(raw[key]))) safe[key] = String(raw[key])
     }
     if (Object.keys(safe).length) result.captionDiag = safe
+  }
+  if (snapshot.groupedDiag && typeof snapshot.groupedDiag === 'object') {
+    const raw = snapshot.groupedDiag as Record<string, unknown>
+    const safe: Record<string, boolean | number | string> = {
+      ...pick(raw, [
+        'priorRowsWalked', 'cardsFound', 'imagesFound', 'expectedFiles', 'expectedImages',
+        'priorCaptionLength', 'priorChunkCount', 'priorChunkWithIdCount', 'priorNewChunkCount', 'priorCardCount'
+      ])
+    }
+    if (['start', 'non-user', 'hidden', 'has-caption', 'no-new-card', 'limit', 'none'].includes(String(raw.breakReason))) {
+      safe.breakReason = String(raw.breakReason)
+    }
+    if (['user', 'model', 'other', 'none'].includes(String(raw.priorRole))) {
+      safe.priorRole = String(raw.priorRole)
+    }
+    if (Object.keys(safe).length) result.groupedDiag = safe
   }
   return result
 }
@@ -851,7 +867,17 @@ export async function sendPageFiles(
       }
       if (!(options.confirmationCurrent ?? isCurrent)() || signal.aborted) return finish('unknown', 'context-changed-after-submit')
       if (afterRead.matches && diagnostics.newTurnSeen === true && diagnostics.turnFilesSeen === false && (!lastConfirmDiagnosticsAt || Date.now() - lastConfirmDiagnosticsAt >= 3000)) {
-        try { log('confirmation-diagnostics', diagnosticSnapshot(await call('attachmentDiagnostics'))) } catch { log('confirmation-diagnostics-unavailable') }
+        try {
+          if ((options.confirmationCurrent ?? isCurrent)() && !signal.aborted && !contents.isDestroyed()) {
+            lastCallMethod = 'attachmentDiagnostics'
+            log('confirmation-diagnostics', diagnosticSnapshot(await evalWithTimeout<unknown>(
+              'window.__cmdTerminalInterceptor?.attachmentDiagnostics()',
+              false,
+              CONFIRM_CALL_TIMEOUT_MS,
+              false
+            )))
+          }
+        } catch { log('confirmation-diagnostics-unavailable') }
         lastConfirmDiagnosticsAt = Date.now()
       }
       await pause(150)

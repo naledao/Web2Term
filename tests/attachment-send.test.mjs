@@ -1733,3 +1733,326 @@ test('sendPageFiles bounds hung executeJavaScript calls, honors abort, and maps 
     assert.deepEqual(reasons, ['page-loading'])
   }
 })
+
+test('AI Studio grouped file confirmation matches rendered Markdown tables/inline code, emits captionDiag on mismatch, and respects filesPending grace safely', () => {
+  const mdFiles = [{ fileName: 'group-context-1-2.md', mimeType: 'text/markdown', sizeBytes: 6415 }]
+  const reply = [
+    '| 指标 | 结果 |',
+    '| --- | --- |',
+    '| 浏览器实际跳转耗时 | 尚未实测 |',
+    '',
+    '提交号：`61f5460`',
+    '提交说明：`perf(router): 首屏绘制后空闲预加载常用路由`',
+    '【交接】@代码评审'
+  ].join('\n')
+  const focusText = '【群聊上下文】群名：开发\n【近期群消息增量】见附件 `group-context-1-2.md`。\n【群聊消息】\n\u2063\u2063' + reply
+  const renderedReply = [
+    element('table', {}, [
+      element('thead', {}, element('tr', {}, [element('th', {}, '指标'), element('th', {}, '结果')])),
+      element('tbody', {}, element('tr', {}, [element('td', {}, '浏览器实际跳转耗时'), element('td', {}, '尚未实测')]))
+    ]),
+    element('p', {}, ['提交号：', element('code', {}, '61f5460')]),
+    element('p', {}, ['提交说明：', element('code', {}, 'perf(router): 首屏绘制后空闲预加载常用路由')]),
+    element('p', {}, '【交接】@代码评审')
+  ]
+
+  // 1) Rendered Markdown table + inline code matches immediately when attachment row is present.
+  {
+    const app = fixture(mdFiles, { ...platformExports.AISTUDIO_PAGE, sendButtonSelectors: ['button[aria-label="发送"]'] },
+      'textarea', '.md,text/*', '/prompts/new_chat')
+    app.controller.releaseFileSend(token)
+    app.controller.configure({ prefix: '【终端助手】\n\n' })
+    assert.equal(app.controller.beginFocusFileSend('aistudio-md-table', mdFiles, focusText, '/prompts/new_chat', [], true), 'ok')
+    app.controller.fileSelectionApplied('aistudio-md-table')
+    app.cards.replaceChildren(element('ms-prompt-media', {}, 'group-context-1-2.md'))
+    assert.equal(app.controller.prepareFocusFileSendCaption('aistudio-md-table'), true)
+    app.send.onClick = () => {
+      app.composer.replaceChildren()
+      app.cards.replaceChildren()
+      app.body.replaceChildren(
+        studioTurn('turn-file', 'User', [studioChunk('file-1', 'ms-file-chunk')]),
+        studioTurn('turn-caption', 'User', [studioChunk('cap-1', 'ms-text-chunk', renderedReply)]),
+        app.root
+      )
+    }
+    assert.equal(app.controller.submitFileSend('aistudio-md-table'), true)
+    const status = app.controller.fileSendStatus('aistudio-md-table')
+    assert.equal(status.status, 'sent')
+    assert.equal(status.filesPending, undefined)
+    assert.equal(app.reports.filter(event => event.event === 'user-message' && event.submissionId === 'user:group:aistudio-md-table').length, 1)
+  }
+
+  // 2) Altered text stays confirming and emits metadata-only captionDiag + groupedDiag (including when table is absent).
+  {
+    const app = fixture(mdFiles, { ...platformExports.AISTUDIO_PAGE, sendButtonSelectors: ['button[aria-label="发送"]'] },
+      'textarea', '.md,text/*', '/prompts/new_chat')
+    app.controller.releaseFileSend(token)
+    app.controller.configure({ prefix: '【终端助手】\n\n' })
+    assert.equal(app.controller.beginFocusFileSend('aistudio-md-mismatch', mdFiles, focusText, '/prompts/new_chat', [], true), 'ok')
+    app.controller.fileSelectionApplied('aistudio-md-mismatch')
+    app.cards.replaceChildren(element('ms-prompt-media', {}, 'group-context-1-2.md'))
+    assert.equal(app.controller.prepareFocusFileSendCaption('aistudio-md-mismatch'), true)
+    app.send.onClick = () => {
+      app.composer.replaceChildren()
+      app.cards.replaceChildren()
+      app.body.replaceChildren(
+        studioTurn('turn-file', 'User', [element('ms-prompt-chunk', {}, [element('ms-file-chunk', {})])]),
+        studioTurn('turn-caption', 'User', [studioChunk('cap-1', 'ms-text-chunk', [
+          element('table', {}, element('tbody', {}, element('tr', {}, element('td', {}, '其他内容'))))
+        ])]),
+        app.root
+      )
+    }
+    assert.equal(app.controller.submitFileSend('aistudio-md-mismatch'), true)
+    const status = app.controller.fileSendStatus('aistudio-md-mismatch')
+    assert.equal(status.status, 'confirming')
+    assert.equal(status.captionSeen, false)
+    assert.equal(status.turnFilesSeen, false)
+    assert.equal(status.captionDiag.tableCount, 1)
+    assert.equal(JSON.stringify(status.captionDiag).includes('61f5460'), false)
+    assert.deepEqual(JSON.parse(JSON.stringify(status.groupedDiag)), {
+      priorRowsWalked: 0,
+      breakReason: 'no-new-card',
+      cardsFound: 0,
+      imagesFound: 0,
+      expectedFiles: 1,
+      expectedImages: 0,
+      priorRole: 'user',
+      priorCaptionLength: 0,
+      priorChunkCount: 1,
+      priorChunkWithIdCount: 0,
+      priorNewChunkCount: 0,
+      priorCardCount: 1
+    })
+    assert.equal(app.controller.releaseFileSend('aistudio-md-mismatch'), true)
+  }
+
+  // 3) Reused AI Studio row where baseline had raw Markdown and post-submit renders it still confirms only the added caption.
+  {
+    const oldRaw = '旧消息 `old`'
+    const newRaw = '新消息 `new`'
+    const app = fixture(mdFiles, { ...platformExports.AISTUDIO_PAGE, sendButtonSelectors: ['button[aria-label="发送"]'] },
+      'textarea', '.md,text/*', '/prompts/new_chat')
+    app.controller.releaseFileSend(token)
+    app.controller.configure({ prefix: '【终端助手】\n\n' })
+    app.body.replaceChildren(
+      studioTurn('turn-user', 'User', [studioChunk('cap-old', 'ms-text-chunk', oldRaw)]),
+      app.root
+    )
+    assert.equal(app.controller.beginFocusFileSend('aistudio-reused-md', mdFiles, newRaw, '/prompts/new_chat', [], true), 'ok')
+    app.controller.fileSelectionApplied('aistudio-reused-md')
+    app.cards.replaceChildren(element('ms-prompt-media', {}, 'group-context-1-2.md'))
+    assert.equal(app.controller.prepareFocusFileSendCaption('aistudio-reused-md'), true)
+    app.send.onClick = () => {
+      app.composer.replaceChildren()
+      app.cards.replaceChildren()
+      app.body.replaceChildren(
+        studioTurn('turn-user', 'User', [
+          studioChunk('file-new', 'ms-file-chunk'),
+          studioChunk('cap-old', 'ms-text-chunk', [
+            element('p', {}, ['旧消息 ', element('code', {}, 'old')]),
+            element('p', {}, ['新消息 ', element('code', {}, 'new')])
+          ])
+        ]),
+        app.root
+      )
+    }
+    assert.equal(app.controller.submitFileSend('aistudio-reused-md'), true)
+    assert.equal(app.controller.fileSendStatus('aistudio-reused-md').status, 'sent')
+  }
+
+  // 4) Non-computer / non-projectNotes AI Studio captioned send waits for FILE_RENDER_GRACE_MS before confirming filesPending.
+  {
+    const app = fixture(mdFiles, { ...platformExports.AISTUDIO_PAGE, sendButtonSelectors: ['button[aria-label="发送"]'] },
+      'textarea', '.md,text/*', '/prompts/new_chat')
+    app.controller.releaseFileSend(token)
+    app.controller.configure({ prefix: '【终端助手】\n\n' })
+    assert.equal(app.controller.beginFocusFileSend('aistudio-files-pending', mdFiles, focusText, '/prompts/new_chat', [], true), 'ok')
+    app.controller.fileSelectionApplied('aistudio-files-pending')
+    app.cards.replaceChildren(element('ms-prompt-media', {}, 'group-context-1-2.md'))
+    assert.equal(app.controller.prepareFocusFileSendCaption('aistudio-files-pending'), true)
+    app.send.onClick = () => {
+      app.composer.replaceChildren()
+      app.cards.replaceChildren()
+      app.body.replaceChildren(
+        studioTurn('turn-file', 'User', [element('ms-prompt-chunk', {}, [element('ms-file-chunk', {})])]),
+        studioTurn('turn-caption', 'User', [studioChunk('cap-1', 'ms-text-chunk', renderedReply)]),
+        app.root
+      )
+    }
+    assert.equal(app.controller.submitFileSend('aistudio-files-pending'), true)
+    const initial = app.controller.fileSendStatus('aistudio-files-pending')
+    assert.equal(initial.status, 'confirming')
+    assert.equal(initial.captionSeen, true)
+    assert.equal(initial.turnFilesSeen, false)
+    app.advanceTime(3999)
+    assert.equal(app.controller.fileSendStatus('aistudio-files-pending').status, 'confirming')
+    app.advanceTime(1)
+    const confirmed = app.controller.fileSendStatus('aistudio-files-pending')
+    assert.equal(confirmed.status, 'sent')
+    assert.equal(confirmed.filesPending, true)
+    assert.equal(app.reports.filter(event => event.event === 'user-message' && event.submissionId === 'user:group:aistudio-files-pending').length, 1)
+  }
+
+  // 5) projectNotes on AI Studio still strictly requires turnFilesSeen even after FILE_RENDER_GRACE_MS.
+  {
+    const notesFiles = [{ fileName: 'project-notes.md', mimeType: 'text/markdown', sizeBytes: 512 }]
+    const app = fixture(notesFiles, { ...platformExports.AISTUDIO_PAGE, sendButtonSelectors: ['button[aria-label="发送"]'] },
+      'textarea', '.md,text/*', '/prompts/new_chat')
+    app.controller.releaseFileSend(token)
+    app.controller.configure({ enabled: true, promptInjectionEnabled: true, taskPromptGeneration: 1, computerPageEpoch: 'epoch-1', prefix: '【终端助手】\n\n' })
+    assert.equal(app.controller.beginProjectNotesSend('notes-strict', notesFiles, {
+      path: '/prompts/new_chat', epoch: 'epoch-1', generation: 1
+    }), 'ok')
+    app.controller.fileSelectionApplied('notes-strict')
+    app.cards.replaceChildren(element('ms-prompt-media', {}, 'project-notes.md'))
+    assert.equal(app.controller.prepareFileSendCaption('notes-strict', '【项目补充说明附件】请读取 project-notes.md'), true)
+    app.send.onClick = () => {
+      app.composer.replaceChildren()
+      app.cards.replaceChildren()
+      app.body.replaceChildren(
+        studioTurn('turn-caption', 'User', [studioChunk('cap-1', 'ms-text-chunk', '【项目补充说明附件】请读取 project-notes.md')]),
+        app.root
+      )
+    }
+    assert.equal(app.controller.submitFileSend('notes-strict'), true)
+    assert.equal(app.controller.fileSendStatus('notes-strict').status, 'confirming')
+    app.advanceTime(5000)
+    assert.equal(app.controller.fileSendStatus('notes-strict').status, 'confirming')
+    app.controller.releaseFileSend('notes-strict')
+  }
+
+  // 6) Non-table pipe text (e.g. shell pipe) is NOT stripped by stripMarkdownLines.
+  {
+    const pipeText = '执行 ls | grep foo'
+    const app = fixture(mdFiles, { ...platformExports.AISTUDIO_PAGE, sendButtonSelectors: ['button[aria-label="发送"]'] },
+      'textarea', '.md,text/*', '/prompts/new_chat')
+    app.controller.releaseFileSend(token)
+    app.controller.configure({ prefix: '【终端助手】\n\n' })
+    assert.equal(app.controller.beginFocusFileSend('aistudio-pipe-strict', mdFiles, pipeText, '/prompts/new_chat', [], true), 'ok')
+    app.controller.fileSelectionApplied('aistudio-pipe-strict')
+    app.cards.replaceChildren(element('ms-prompt-media', {}, 'group-context-1-2.md'))
+    assert.equal(app.controller.prepareFocusFileSendCaption('aistudio-pipe-strict'), true)
+    app.send.onClick = () => {
+      app.composer.replaceChildren()
+      app.cards.replaceChildren()
+      app.body.replaceChildren(
+        studioTurn('turn-file', 'User', [studioChunk('file-1', 'ms-file-chunk')]),
+        studioTurn('turn-caption', 'User', [studioChunk('cap-1', 'ms-text-chunk', '执行 ls grep foo')]),
+        app.root
+      )
+    }
+    assert.equal(app.controller.submitFileSend('aistudio-pipe-strict'), true)
+    assert.equal(app.controller.fileSendStatus('aistudio-pipe-strict').status, 'confirming')
+    assert.equal(app.controller.fileSendStatus('aistudio-pipe-strict').captionSeen, false)
+    app.controller.releaseFileSend('aistudio-pipe-strict')
+  }
+})
+
+test('page-files whitelists groupedDiag and captures confirmation-diagnostics under confirmationCurrent', async () => {
+  const pageFilesSource = readFileSync(new URL('../src/main/page-files.ts', import.meta.url), 'utf8')
+  const code = ts.transpileModule(pageFilesSource, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+  }).outputText
+  const logs = []
+  let fakeNow = Date.parse('2026-12-22T13:25:30.000Z')
+  const FakeDate = class extends Date {
+    constructor(...args) { super(...(args.length ? args : [fakeNow])) }
+    static now() { return fakeNow }
+  }
+  const exports = {}
+  new Script(code).runInNewContext({
+    exports,
+    module: { exports },
+    require(id) {
+      if (id === 'electron') return { BrowserWindow: { fromWebContents: () => null } }
+      if (id === 'node:fs') return { appendFileSync: (_p, line) => logs.push(line), mkdirSync() {} }
+      if (id === 'node:os') return { tmpdir: () => 'C:\\tmp' }
+      if (id === 'node:path') return { join: (...parts) => parts.join('\\') }
+      if (id === '../shared/deepseek-question') return {
+        isQuestionChatHome: () => false,
+        selectionQuestionConversation: () => null
+      }
+      if (id === '../shared/platforms') return {
+        isEphemeralConversation: (_platform, id) => /^[0-9a-f-]{36}$/.test(id),
+        platformById: (pid) => pid === 'aistudio' ? platformExports.AISTUDIO_PLATFORM : undefined
+      }
+      throw new Error('Unexpected require: ' + id)
+    },
+    setTimeout: (fn, ms = 0) => {
+      if (ms < 1000) fakeNow += ms
+      queueMicrotask(fn)
+      return 1
+    },
+    clearTimeout() {},
+    Date: FakeDate, process: { pid: 1234 }, URL, JSON, Error, Promise, Set, Map, Number, String, Array, Object, Boolean, Math, RegExp, console: { warn() {} }
+  })
+
+  let submitted = false
+  let ownerCurrent = true
+  let statusCalls = 0
+  let diagCalls = 0
+  const contents = {
+    isDestroyed: () => false,
+    getURL: () => 'https://aistudio.google.com/prompts/new_chat',
+    executeJavaScript: async (script) => {
+      if (script.includes('beginFocusFileSend')) return 'ok'
+      if (script.includes('refreshFileInput')) return true
+      if (script.includes('fileSelectionApplied')) return true
+      if (script.includes('prepareFocusFileSendCaption')) return true
+      if (script.includes('submitFileSend')) { submitted = true; return true }
+      if (script.includes('releaseFileSend')) return true
+      if (script.includes('fileSendStatus')) {
+        if (!submitted) return { status: 'ready', namesSeen: true }
+        statusCalls += 1
+        // Simulate temporary chat binding conversationId null -> uuid right after submit:
+        // isCurrent() flips false while confirmationCurrent() stays true.
+        ownerCurrent = false
+        if (statusCalls === 1) {
+          return {
+            status: 'confirming', newTurnSeen: true, turnFilesSeen: false, captionSeen: true,
+            groupedDiag: {
+              priorRowsWalked: 0, breakReason: 'has-caption', cardsFound: 0, imagesFound: 0,
+              expectedFiles: 1, expectedImages: 0, priorRole: 'user',
+              priorCaptionLength: 12, priorChunkCount: 1, priorChunkWithIdCount: 1,
+              priorNewChunkCount: 1, priorCardCount: 1, secretText: 'drop-me', badEnum: 'drop-me'
+            }
+          }
+        }
+        return { status: 'sent', filesPending: true }
+      }
+      if (script.includes('attachmentDiagnostics')) {
+        diagCalls += 1
+        return { rootFound: true, cards: 0, namesSeen: false }
+      }
+      return {}
+    },
+    debugger: {
+      isAttached: () => false, attach() {}, detach() {}, on() {}, removeListener() {},
+      sendCommand: async (method) => {
+        if (method === 'DOM.getDocument') return { root: { nodeId: 1 } }
+        if (method === 'DOM.querySelector') return { nodeId: 2 }
+        return {}
+      }
+    }
+  }
+  const files = [{ path: 'C:\\tmp\\ctx.md', fileName: 'ctx.md', mimeType: 'text/markdown', sizeBytes: 100, sha256: 'abc' }]
+  const outcome = await exports.sendPageFiles(
+    contents, 'aistudio', files, 'tok-aistudio-confirm', () => ownerCurrent, new AbortController().signal,
+    {
+      userText: 'hi', group: true, allowNewConversation: true,
+      confirmationCurrent: () => true,
+      conversationIdAtPath: () => submitted ? 'e16f8c4a-9edf-4828-bed3-ade458241f9a' : null
+    }
+  )
+  assert.equal(outcome, 'ok')
+  // Once for upload-wait page-diagnostics-ready, once for confirmation-diagnostics after submit.
+  assert.equal(diagCalls, 2)
+  const joined = logs.join('\n')
+  assert.equal(joined.includes('"confirmation-diagnostics"'), true)
+  assert.equal(joined.includes('"confirmation-diagnostics-unavailable"'), false)
+  assert.equal(joined.includes('"breakReason":"has-caption"'), true)
+  assert.equal(joined.includes('secretText'), false)
+  assert.equal(joined.includes('badEnum'), false)
+  assert.equal(joined.includes('message-confirmed-attachment-preview-pending'), true)
+})
