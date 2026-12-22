@@ -416,7 +416,7 @@ test('the first group attachment waits for its receipt after a new conversation 
     const { sendPageFiles, logs } = loadSendPageFiles({
       Date: class extends Date { static now() { return now } },
       setTimeout(fn, ms) {
-        if (ms < 5000) { now += ms; queueMicrotask(fn) }
+        if (ms <= 250) { now += ms; queueMicrotask(fn) }
       },
       clearTimeout() {}
     }, {
@@ -451,6 +451,63 @@ test('the first group attachment waits for its receipt after a new conversation 
     assert.equal(confirmations, changeToOtherConversation ? 1 : 2)
     assert.equal(logs.findLast(entry => entry.event === 'finish')?.reason,
       changeToOtherConversation ? 'page-changed-after-submit' : 'message-confirmed')
+  }
+})
+
+test('sendPageFiles waits out a brief Claude /new bounce after accepting the new conversation', async () => {
+  for (const mode of ['bounce-back', 'stay-home', 'other-chat']) {
+    let now = 1_000_000
+    const home = 'https://claude.ai/new'
+    const chatA = 'https://claude.ai/chat/109efdbb-03f1-3a06-8076-ca96cb397b66'
+    const chatB = 'https://claude.ai/chat/209efdbb-03f1-3a06-8076-ca96cb397b66'
+    let url = home
+    let confirmations = 0
+    const { sendPageFiles, logs } = loadSendPageFiles({
+      Date: class extends Date { static now() { return now } },
+      setTimeout(fn, ms) {
+        if (ms <= 250) { now += ms; queueMicrotask(fn) }
+      },
+      clearTimeout() {}
+    }, {
+      isQuestionChatHome: (_platform, target) => target === home,
+      selectionQuestionConversation: (_platform, target) => target.startsWith('https://claude.ai/chat/') ? { id: target.split('/').at(-1) } : null
+    })
+    const contents = {
+      getURL: () => url,
+      isDestroyed: () => false,
+      debugger: {
+        isAttached: () => false, attach() {}, on() {}, removeListener() {},
+        sendCommand: async method => method === 'DOM.getDocument' ? { root: { nodeId: 1 } } : { nodeId: 2 }
+      },
+      executeJavaScript: async code => {
+        if (code.includes('beginFocusFileSend')) return 'ok'
+        if (code.includes('submitFileSend')) url = chatA
+        if (code.includes('fileSendStatus')) {
+          if (url === home && confirmations === 0) return { status: 'ready', namesSeen: true }
+          confirmations += 1
+          if (confirmations === 1) {
+            url = mode === 'other-chat' ? chatB : home
+            return { status: 'confirming', newTurnSeen: true, turnFilesSeen: true, captionSeen: true, draftCleared: false }
+          }
+          if (mode === 'bounce-back' && confirmations === 2) {
+            url = chatA
+            return { status: 'confirming', newTurnSeen: true, turnFilesSeen: true, captionSeen: true, draftCleared: false }
+          }
+          if (mode === 'stay-home') {
+            now += 1600
+            return { status: 'sent' }
+          }
+          return { status: 'sent' }
+        }
+        return true
+      }
+    }
+    const files = [{ path: '/tmp/group-context-4-6.md', fileName: 'group-context-4-6.md', mimeType: 'text/markdown', sizeBytes: 542 }]
+    const result = await sendPageFiles(contents, 'claude', files, 'claude-bounce-' + mode, () => url === home,
+      new AbortController().signal, { userText: '群聊消息', group: true, allowNewConversation: true, confirmationCurrent: () => true })
+    assert.equal(result, mode === 'bounce-back' ? 'ok' : 'unknown', mode)
+    assert.equal(logs.findLast(entry => entry.event === 'finish')?.reason,
+      mode === 'bounce-back' ? 'message-confirmed' : 'page-changed-after-submit', mode)
   }
 })
 

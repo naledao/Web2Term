@@ -333,6 +333,9 @@ export async function sendPageFiles(
   const createsConversation = options.allowNewConversation === true && (isQuestionChatHome(platformId, ownerUrl) ||
     (!!temporaryHome && isTemporaryHome(new URL(ownerUrl))))
   let acceptedConversationId: string | null = null
+  let homeBounceSince = 0
+  let domEnabled = false
+  const HOME_BOUNCE_GRACE_MS = 1_500
   const normalizeAiStudioSave = (value: URL): string => {
     const copy = new URL(value.href)
     copy.searchParams.delete('save')
@@ -364,10 +367,21 @@ export async function sendPageFiles(
         // Pin its identity rather than its first absolute URL, and never borrow
         // the acknowledgement from a different conversation.
         const matches = !acceptedConversationId || acceptedConversationId === conversationId
-        if (matches) acceptedConversationId = conversationId
+        if (matches) {
+          acceptedConversationId = conversationId
+          homeBounceSince = 0
+        }
         return { matches, transitioning: false, route: 'conversation', sameOrigin: true, conversationAccepted: true }
       }
-      if (isQuestionChatHome(platformId, url) || isTemporaryHome(after)) return { ...rejected, matches: !acceptedConversationId, route: 'home', sameOrigin: true }
+      if (isQuestionChatHome(platformId, url) || isTemporaryHome(after)) {
+        if (!acceptedConversationId) return { ...rejected, matches: true, route: 'home', sameOrigin: true }
+        // A newly created conversation (e.g. Claude /chat/<id> -> /new -> /chat/<id>) can briefly
+        // bounce back to the home route before settling on the same chat id. Keep polling within a
+        // short grace window, without allowing confirmation while on the home route.
+        if (!homeBounceSince) homeBounceSince = Date.now()
+        const withinBounceGrace = Date.now() - homeBounceSince < HOME_BOUNCE_GRACE_MS
+        return { ...rejected, matches: false, transitioning: withinBounceGrace, route: 'home', sameOrigin: true }
+      }
       // A same-origin intermediate route may precede the final conversation.
       // Only read the owned send token while waiting; this route cannot confirm
       // success and does not authorize any upload, text insertion or submission.
@@ -522,6 +536,10 @@ export async function sendPageFiles(
   }
   const flattenedChooserInput = async (): Promise<{ backendNodeId: number | null; nodeId: number | null } | null> => {
     try {
+      if (!domEnabled) {
+        await command('DOM.enable')
+        domEnabled = true
+      }
       const flattened = await command('DOM.getFlattenedDocument', { depth: -1, pierce: true })
       const nodes = Array.isArray(flattened.nodes) ? flattened.nodes as Array<Record<string, unknown>> : []
       const parsedInputs = nodes.flatMap((node) => {
