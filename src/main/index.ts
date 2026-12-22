@@ -127,7 +127,8 @@ import { embedAuthState, importCookieSet, importSessionToken, previewSessionImpo
 import { applyChatPartitionProxy, clearPlatformAccountPartition, listPlatformAccounts, newPlatformAccount, platformForAccount, removePlatformAccount, savePlatformAccount, setPlatformAccountQuota } from './platform-accounts'
 import { AccountSendCoordinator, ResourceLeaseCoordinator } from './group-coordinators'
 import { GroupManager, type GroupRuntimeAdapter } from './group-manager'
-import type { AddGroupAgentDraft, CreateGroupDraft, SendGroupMessageDraft, UpdateGroupAgentDraft, UpdateGroupDraft } from '../shared/group-chat'
+import { createGitWorktree, getWorktreeStatus, isLocalDirectory, pathsEqual, removeGitWorktree } from './group-worktree'
+import type { AddGroupAgentDraft, CreateGroupDraft, GroupWorktreeOptions, GroupWorktreeRemoveOptions, SendGroupMessageDraft, UpdateGroupAgentDraft, UpdateGroupDraft } from '../shared/group-chat'
 import { ACCOUNT_PLATFORMS, DEFAULT_PLATFORM_ACCOUNT_ID, isPlatformAccountId, supportsPlatformAccounts } from '../shared/platform-accounts'
 import type { AccountPlatformId } from '../shared/platform-accounts'
 import { ConversationStore } from './db'
@@ -1099,6 +1100,17 @@ function asGroupAdapter(runtime: SessionRuntime): GroupRuntimeAdapter {
     getLocalCwd: () => runtime.getLocalCwd(),
     getSshHostId: () => runtime.getSshHostId(),
     getProjectId: () => runtime.getProjectId(),
+    getResourceKey: () => runtime.currentResourceKey(),
+    setWorkingDirectory: async (cwd) => {
+      const state = await runtime.setTerminalCwd(cwd)
+      const matched = runtime.getKind() === 'local'
+        ? pathsEqual(state.cwd, cwd)
+        : (state.cwd.trim().replace(/\/+$/, '') || '/') === (cwd.trim().replace(/\/+$/, '') || '/')
+      if (!matched) {
+        throw new Error(`切换工作目录失败，请确认目录存在且终端空闲：${cwd}`)
+      }
+      return state.cwd
+    },
     isLoaded: () => runtime.isLoaded(),
     isBusy: () => runtime.isBusy(),
     isTaskRunning: () => runtime.isTaskRunning(),
@@ -2188,7 +2200,7 @@ function registerIpcHandlers(): void {
   })
   ipcMain.handle(IpcChannels.groupAddAgent, (event, groupId: string, draft: AddGroupAgentDraft) => {
     if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
-    return groupManager.addAgent(String(groupId), draft)
+    return groupManager.addAgentAsync(String(groupId), draft)
   })
   ipcMain.handle(IpcChannels.groupAddExistingSession, (event, groupId: string, sessionId: string, options?: { name?: string; color?: string; rolePrompt?: string }) => {
     if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
@@ -2209,6 +2221,22 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IpcChannels.groupUpdateAgent, (event, agentId: string, patch: UpdateGroupAgentDraft) => {
     if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
     return groupManager.updateAgent(String(agentId), patch)
+  })
+  ipcMain.handle(IpcChannels.groupSetAgentCwd, (event, agentId: string, cwd: string) => {
+    if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
+    return groupManager.setAgentWorkingDirectory(String(agentId), String(cwd ?? ''))
+  })
+  ipcMain.handle(IpcChannels.groupCreateAgentWorktree, (event, agentId: string, options?: GroupWorktreeOptions) => {
+    if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
+    return groupManager.createAgentWorktree(String(agentId), options)
+  })
+  ipcMain.handle(IpcChannels.groupRemoveAgentWorktree, (event, agentId: string, options?: GroupWorktreeRemoveOptions) => {
+    if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
+    return groupManager.removeAgentWorktree(String(agentId), options)
+  })
+  ipcMain.handle(IpcChannels.groupGetAgentWorktreeStatus, (event, agentId: string) => {
+    if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
+    return groupManager.getAgentWorktreeStatus(String(agentId))
   })
   ipcMain.handle(IpcChannels.groupRemoveAgent, async (event, agentId: string) => {
     if (!fromManager(event) || !groupManager) return false
@@ -3698,14 +3726,14 @@ async function initializeApplication(): Promise<void> {
         const runtime = runtimes.get(sessionId)
         return runtime ? asGroupAdapter(runtime) : undefined
       },
-      createMemberRuntime: ({ group, platformId, accountId, name }) => {
+      createMemberRuntime: ({ group, platformId, accountId, name, localCwd: overrideLocalCwd }) => {
         const platform = platformById(platformId)
         if (!platform) throw new Error('所选平台不可用。')
         if (group.sshHostId && !conversationStore.listSshHosts().some(host => host.id === group.sshHostId)) {
           throw new Error('群聊配置的 SSH 主机已不存在，请核对主机设置。')
         }
         const project = group.projectId ? conversationStore.listWorkspaceProjects().find(item => item.id === group.projectId) : null
-        const localCwd = group.localCwd || project?.directory || ''
+        const localCwd = overrideLocalCwd || group.localCwd || project?.directory || ''
         const runtime = createSession('local', false, undefined, platform, undefined, {
           projectId: group.projectId,
           localCwd,
@@ -3717,6 +3745,16 @@ async function initializeApplication(): Promise<void> {
         if (!runtime) throw new Error('无法创建 Agent 底层会话。')
         runtime.setTitle(name)
         return asGroupAdapter(runtime)
+      },
+      worktreeService: {
+        isDirectory: isLocalDirectory,
+        createWorktree: createGitWorktree,
+        removeWorktree: removeGitWorktree,
+        getStatus: getWorktreeStatus
+      },
+      getGroupBaseDirectory: group => {
+        const project = group.projectId ? conversationStore.listWorkspaceProjects().find(item => item.id === group.projectId) : null
+        return group.localCwd || project?.directory || ''
       },
       getLastSlotBounds: () => {
         if (!managerWindow || managerWindow.isDestroyed()) return null

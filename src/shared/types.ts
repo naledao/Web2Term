@@ -336,6 +336,10 @@ export const IpcChannels = {
   groupAddExistingSession: 'group:add-existing-session',
   groupAddPlatformAccount: 'group:add-platform-account',
   groupUpdateAgent: 'group:update-agent',
+  groupSetAgentCwd: 'group:set-agent-cwd',
+  groupCreateAgentWorktree: 'group:create-agent-worktree',
+  groupRemoveAgentWorktree: 'group:remove-agent-worktree',
+  groupGetAgentWorktreeStatus: 'group:get-agent-worktree-status',
   groupRemoveAgent: 'group:remove-agent',
   groupUnloadAgentPages: 'group:unload-agent-pages',
   groupSendMessage: 'group:send-message',
@@ -3207,6 +3211,10 @@ export interface AppApi {
   addExistingSessionToGroup(groupId: string, sessionId: string, options?: { name?: string; color?: string; rolePrompt?: string }): Promise<import('./group-chat').GroupAgent>
   addGroupPlatformAccount(platformId: AccountPlatformId, label: string): Promise<PlatformAccount>
   updateGroupAgent(agentId: string, patch: import('./group-chat').UpdateGroupAgentDraft): Promise<import('./group-chat').GroupAgent>
+  setGroupAgentCwd(agentId: string, cwd: string): Promise<import('./group-chat').GroupAgent>
+  createGroupAgentWorktree(agentId: string, options?: import('./group-chat').GroupWorktreeOptions): Promise<import('./group-chat').GroupAgent>
+  removeGroupAgentWorktree(agentId: string, options?: import('./group-chat').GroupWorktreeRemoveOptions): Promise<import('./group-chat').GroupAgent>
+  getGroupAgentWorktreeStatus(agentId: string): Promise<import('./group-chat').GroupWorktreeStatus>
   removeGroupAgent(agentId: string): Promise<boolean>
   unloadGroupAgentPages(agentId: string): Promise<void>
   sendGroupMessage(groupId: string, draft: import('./group-chat').SendGroupMessageDraft): Promise<import('./group-chat').GroupMessage>

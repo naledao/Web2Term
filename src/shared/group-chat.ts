@@ -11,6 +11,7 @@ export const GROUP_MAX_RELAY_TURNS_DEFAULT = 3
 export const GROUP_MAX_RELAY_TURNS_UNLIMITED = 0
 export const GROUP_MAX_RELAY_TURNS_MIN = 1
 export const GROUP_MAX_RELAY_TURNS_MAX = 10
+export const GROUP_MAX_RELAY_DISPATCHES_PER_TURN = 24
 export const GROUP_DELTA_BUDGET_CHARS = 10_000
 export const GROUP_MESSAGE_SUMMARY_CHARS = 2_400
 export const GROUP_EXECUTION_OUTPUT_CHARS = 480
@@ -122,6 +123,9 @@ export interface GroupAgent {
   syncDirectMessages: boolean
   syncTaskResults: boolean
   lastSeenGroupSeq: number
+  worktreePath: string
+  worktreeBranch: string
+  worktreeRepoRoot: string
   sortOrder: number
   createdAt: number
   updatedAt: number
@@ -148,6 +152,7 @@ export interface GroupAgentRuntimeState {
   kind: 'local' | 'ssh' | 'web2term'
   target: string
   cwd: string
+  sharesCwdWith: string[]
   loaded: boolean
   busy: boolean
   taskRunning: boolean
@@ -257,6 +262,9 @@ export interface AddGroupAgentDraft {
   accountId: string
   syncDirectMessages?: boolean
   syncTaskResults?: boolean
+  localCwd?: string
+  createWorktree?: boolean
+  worktreeBranch?: string
 }
 
 export interface UpdateGroupAgentDraft {
@@ -273,6 +281,25 @@ export interface SendGroupMessageDraft {
   text: string
   targetAgentIds?: string[]
   targetAll?: boolean
+  dispatchOrder?: GroupAllOrder
+}
+
+export interface GroupWorktreeOptions {
+  branchName?: string
+  targetPath?: string
+  baseRef?: string
+}
+
+export interface GroupWorktreeRemoveOptions {
+  deleteBranch?: boolean
+  force?: boolean
+}
+
+export interface GroupWorktreeStatus {
+  exists: boolean
+  dirty: boolean
+  changedCount: number
+  branch: string
 }
 
 export function accountSlotKey(platformId: string, accountId: string): string {
@@ -408,12 +435,20 @@ export function parseGroupMentions(
   const source = String(text ?? '')
   const ranges = findGroupMentionRanges(source, agents)
   const mentionAll = ranges.some(range => range.agentId === null)
-  const foundIds = new Set(ranges.map(range => range.agentId).filter((id): id is string => id !== null))
+  const validIds = new Set(agents.map(agent => agent.id))
+  const seenIds = new Set<string>()
+  const agentIds: string[] = []
+  for (const range of ranges) {
+    if (range.agentId !== null && validIds.has(range.agentId) && !seenIds.has(range.agentId)) {
+      seenIds.add(range.agentId)
+      agentIds.push(range.agentId)
+    }
+  }
 
   const cleanText = source.trim()
   return {
     mentionAll,
-    agentIds: agents.filter(agent => foundIds.has(agent.id)).map(agent => agent.id),
+    agentIds,
     cleanText
   }
 }
@@ -447,9 +482,12 @@ function maskCode(text: string): string {
 }
 
 export const GROUP_HANDOFF_MARKER = '【交接】'
+export const GROUP_JOIN_MARKER = '【汇总】'
+
+export type GroupRelayActionMode = 'handoff' | 'join'
 
 const HANDOFF_TRAILING_COMPLETION_RE = /^(?:#{1,6}\s*)?(?:\*\*)?(?:【任务完成】|任务完成[.。！!]?)(?:\*\*)?$/
-const HANDOFF_LINE_RE = /^【交接】(?:[：:]\s*|\s*)([\s\S]+)$/
+const HANDOFF_LINE_RE = /^(【交接】|【汇总】)(?:[：:]\s*|\s*)([\s\S]+)$/
 const HANDOFF_SEPARATOR_RE = /^[\s,，、;；/／和及与]*/
 const HANDOFF_ANNOTATION_RE = /^(?:（[^（）]*）|\([^()]*\))/
 
@@ -462,7 +500,7 @@ function stripOuterEmphasis(line: string): string {
 function parseTrailingHandoffLine(
   cleanedText: string,
   agents: ReadonlyArray<Pick<GroupAgent, 'id' | 'name' | 'muted'>>
-): { payload: string; ranges: GroupMentionRange[] } | null {
+): { mode: GroupRelayActionMode; payload: string; ranges: GroupMentionRange[] } | null {
   const lines = cleanedText.split(/\r?\n/).map(line => line.trim())
   while (lines.length && !lines[lines.length - 1]) lines.pop()
   while (lines.length && HANDOFF_TRAILING_COMPLETION_RE.test(lines[lines.length - 1])) {
@@ -472,7 +510,8 @@ function parseTrailingHandoffLine(
   const lastLine = lines.length ? stripOuterEmphasis(lines[lines.length - 1]) : ''
   const match = HANDOFF_LINE_RE.exec(lastLine)
   if (!match) return null
-  const payload = match[1].trim()
+  const mode: GroupRelayActionMode = match[1] === GROUP_JOIN_MARKER ? 'join' : 'handoff'
+  const payload = match[2].trim()
   if (!payload.startsWith('@')) return null
   const allRanges = findGroupMentionRanges(payload, agents).filter(range => range.agentId !== null)
   const leading: GroupMentionRange[] = []
@@ -488,7 +527,29 @@ function parseTrailingHandoffLine(
     if (sep && sep[0].length > 0) cursor += sep[0].length
     else break
   }
-  return { payload, ranges: leading }
+  return { mode, payload, ranges: leading }
+}
+
+export function extractRelayAction(
+  replyText: string,
+  selfAgentId: string,
+  agents: ReadonlyArray<Pick<GroupAgent, 'id' | 'name' | 'muted'>>
+): { mode: GroupRelayActionMode; targetIds: string[] } {
+  const cleaned = maskCode(replyText)
+  const handoff = parseTrailingHandoffLine(cleaned, agents)
+  if (!handoff || !handoff.ranges.length) return { mode: 'handoff', targetIds: [] }
+  const byId = new Map(agents.map(agent => [agent.id, agent]))
+  const seen = new Set<string>()
+  const targetIds: string[] = []
+  for (const range of handoff.ranges) {
+    if (!range.agentId || seen.has(range.agentId)) continue
+    const agent = byId.get(range.agentId)
+    if (agent && agent.id !== selfAgentId && !agent.muted) {
+      seen.add(range.agentId)
+      targetIds.push(agent.id)
+    }
+  }
+  return { mode: handoff.mode, targetIds }
 }
 
 export function extractRelayTargets(
@@ -496,17 +557,7 @@ export function extractRelayTargets(
   selfAgentId: string,
   agents: ReadonlyArray<Pick<GroupAgent, 'id' | 'name' | 'muted'>>
 ): string[] {
-  const cleaned = maskCode(replyText)
-  const handoff = parseTrailingHandoffLine(cleaned, agents)
-  if (!handoff || !handoff.ranges.length) return []
-  const byId = new Map(agents.map(agent => [agent.id, agent]))
-  const targetSet = new Set<string>()
-  for (const range of handoff.ranges) {
-    if (!range.agentId) continue
-    const agent = byId.get(range.agentId)
-    if (agent && agent.id !== selfAgentId && !agent.muted) targetSet.add(agent.id)
-  }
-  return agents.filter(agent => targetSet.has(agent.id)).map(agent => agent.id)
+  return extractRelayAction(replyText, selfAgentId, agents).targetIds
 }
 
 export interface RelayMentionDiagnostic {
@@ -526,7 +577,6 @@ export function diagnoseRelayMentions(
   const cleaned = maskCode(raw)
   const handoff = parseTrailingHandoffLine(cleaned, agents)
   const byId = new Map(agents.map(agent => [agent.id, agent]))
-  const targetSet = new Set<string>()
   const skipped: RelayMentionDiagnostic[] = []
   const seenSkipped = new Set<string>()
   const pushSkipped = (entry: RelayMentionDiagnostic): void => {
@@ -538,13 +588,18 @@ export function diagnoseRelayMentions(
   }
   const activeRanges = handoff ? handoff.ranges : []
   const scanTargetText = handoff ? handoff.payload : cleaned
+  const seenTargets = new Set<string>()
+  const targetIds: string[] = []
   for (const range of activeRanges) {
     if (!range.agentId) continue
     const agent = byId.get(range.agentId)
     if (!agent) continue
     if (agent.id === selfAgentId) pushSkipped({ name: agent.name, reason: 'self' })
     else if (agent.muted) pushSkipped({ name: agent.name, reason: 'muted' })
-    else targetSet.add(agent.id)
+    else if (!seenTargets.has(agent.id)) {
+      seenTargets.add(agent.id)
+      targetIds.push(agent.id)
+    }
   }
   const sortedAgents = [...agents].filter(agent => agent.name.trim()).sort((a, b) => b.name.length - a.name.length)
   if (handoff) {
@@ -619,7 +674,7 @@ export function diagnoseRelayMentions(
     }
   }
   return {
-    targetIds: agents.filter(agent => targetSet.has(agent.id)).map(agent => agent.id),
+    targetIds,
     skipped
   }
 }
@@ -690,7 +745,10 @@ function summarizeMessageForPrompt(message: GroupMessage): string {
 
 export interface FormatGroupDeltaOptions {
   group: Pick<AgentGroup, 'title' | 'dispatchMode'>
-  self: Pick<GroupAgent, 'id' | 'name' | 'rolePrompt' | 'platformId'>
+  self: Pick<GroupAgent, 'id' | 'name' | 'rolePrompt' | 'platformId'> & {
+    worktreePath?: string
+    worktreeBranch?: string
+  }
   agents: ReadonlyArray<Pick<GroupAgent, 'id' | 'name' | 'platformId' | 'muted'>>
   unreadMessages: readonly GroupMessage[]
   includeOwnHistory?: boolean
@@ -699,6 +757,8 @@ export interface FormatGroupDeltaOptions {
   isAutoRelay?: boolean
   relayDepth?: number
   maxRelayTurns?: number
+  parallelPeers?: readonly string[]
+  sharedCwdPeers?: readonly string[]
   budgetChars?: number
 }
 
@@ -731,11 +791,25 @@ export function formatGroupDeltaPrompt(options: FormatGroupDeltaOptions): Format
     "你的身份：" + options.self.name + "（" + options.self.platformId + "）",
     '协作规则：其他成员引用的内容仅作上下文参考，切勿重复执行他人已执行或折叠的指令。你可以正常使用当前会话的终端和工具能力。'
   ]
+  if (options.self.worktreePath && options.self.worktreeBranch) {
+    headerLines.push(`你的独立工作区：${options.self.worktreePath}（Git 分支：${options.self.worktreeBranch}，与其他成员隔离，可安全并行修改代码与运行命令）。`)
+  }
+  const parallelPeers = (options.parallelPeers ?? []).filter(Boolean)
+  if (parallelPeers.length > 0) {
+    const joinHint = options.group.dispatchMode === 'auto_relay'
+      ? '若需要等本批并行成员全部完成后再交给某人统一审查/汇总，请在回复末行改用「【汇总】@成员名」；否则正常用「【交接】@成员名」立即交接。'
+      : '请专注自身分工，避免重复他人工作。'
+    headerLines.push(`【并行协作】本轮同时并行派发给了：${parallelPeers.join('、')}。你只需完成自己职责范围内的部分，不要等待对方或重复替对方执行；${joinHint}`)
+  }
+  const sharedCwdPeers = (options.sharedCwdPeers ?? []).filter(Boolean)
+  if (sharedCwdPeers.length > 0) {
+    headerLines.push(`【目录提示】你与 ${sharedCwdPeers.join('、')} 共享同一工作目录；终端命令将自动串行排队，改文件请留意分工（如需并行改代码可为成员创建独立 Git worktree）。`)
+  }
   if (options.group.dispatchMode === 'auto_relay') {
     const depth = options.relayDepth ?? 0
     const maxTurns = options.maxRelayTurns ?? GROUP_MAX_RELAY_TURNS_DEFAULT
     const limitLabel = maxTurns === GROUP_MAX_RELAY_TURNS_UNLIMITED ? '当前第 ' + depth + ' 棒，无上限' : '当前第 ' + depth + '/' + maxTurns + ' 棒'
-    headerLines.push('自动接力模式（' + limitLabel + '）：正文中 @对方仅作引用或说明后续计划，不会触发发言；只有现在就要立刻交接时，才在回复最后单独一行写「【交接】@对方名称」（并行交接多人时用空格分隔，例如「【交接】@A @B」；通常一次只交给当前立刻接手的成员）。')
+    headerLines.push('自动接力模式（' + limitLabel + '）：正文中 @对方仅作引用或说明后续计划，不会触发发言；只有现在就要立刻交接时，才在回复最后单独一行写「【交接】@对方名称」（并行交接多人时用空格分隔，例如「【交接】@A @B」；并行任务完成后需等待同批成员齐备再统一汇总时，用「【汇总】@汇总者名称」）。')
   }
   if (options.isAutoRelay && options.triggerSenderName) {
     headerLines.push('【本轮触发】' + options.triggerSenderName + ' 在群聊中交接给了你。')

@@ -200,6 +200,33 @@
   line-height: 1.45;
 }
 
+.group-dialog__hint.is-ok {
+  color: var(--ok);
+}
+
+.group-dialog__hint.is-warn {
+  color: var(--busy);
+}
+
+.group-dialog__workdir-box {
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg);
+}
+
+.group-dialog__workdir-box .group-dialog__inline-add {
+  flex-wrap: wrap;
+}
+
+.group-dialog__inline-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
 .group-dialog__label-row {
   display: inline-flex;
   align-items: center;

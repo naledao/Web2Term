@@ -17,8 +17,10 @@ import {
 import type {
   AgentGroup,
   GroupAgent,
+  GroupAgentRuntimeState,
   GroupAllOrder,
-  GroupDispatchMode
+  GroupDispatchMode,
+  GroupWorktreeStatus
 } from '@shared/group-chat'
 import type { ManagedSessionSummary, WorkspaceProject } from '@shared/types'
 import AppPopover from './AppPopover'
@@ -55,9 +57,9 @@ function RelayLimitField({ label, value, onChange }: {
       </label>
     </div>
     {helpOpen ? <div className="group-dialog__help-panel" role="note">
-      <p><strong>什么是自动接力：</strong>当调度模式设为「自动接力」时，正文中普通的 @成员仅作引用，不会触发发言；只有 Agent 在回复最后单独一行写 <code>【交接】@成员名称</code> 时，才会把任务交给对方（可接多个未静音成员）。</p>
-      <p><strong>棒数上限：</strong>指你每发送一条消息后，最多允许连续自动交接几次；达到上限后会暂停并提示你决定是否继续。</p>
-      <p><strong>无上限：</strong>不限制连续交接次数，直到 Agent 不再输出 <code>【交接】@成员</code> 为止。注意可能会持续消耗网页额度；随时在输入框打字或点右上角「暂停接力」即可停止后续派发。</p>
+      <p><strong>什么是自动接力：</strong>当调度模式设为「自动接力」时，正文中普通的 @成员仅作引用，不会触发发言；回复末行写 <code>【交接】@成员名</code> 会立即（多个空格分隔则并行）交给对方；并行任务中若需等待同批成员全部完成后再汇总，请改用 <code>【汇总】@成员名</code>。</p>
+      <p><strong>棒数上限：</strong>指你每发送一条消息后，接力链最多连续推进几波（同一次并行扇出记作 1 波；设有限上限时另有单轮总派发保护上限防止循环膨胀）。</p>
+      <p><strong>无上限：</strong>不限制连续接力波数，直到 Agent 不再输出交接指令为止。注意可能会持续消耗网页额度；随时在输入框打字或点右上角「暂停接力」即可停止后续派发。</p>
     </div> : null}
   </div>
 }
@@ -92,7 +94,7 @@ export function CreateGroupDialog({ projects, initialProjectId, onClose, onCreat
   const [title, setTitle] = useState('')
   const [projectId, setProjectId] = useState(initialProjectId ?? '')
   const [dispatchMode, setDispatchMode] = useState<GroupDispatchMode>('mention')
-  const [allOrder, setAllOrder] = useState<GroupAllOrder>('serial')
+  const [allOrder, setAllOrder] = useState<GroupAllOrder>('parallel')
   const [maxRelayTurns, setMaxRelayTurns] = useState(GROUP_MAX_RELAY_TURNS_DEFAULT)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -145,10 +147,10 @@ export function CreateGroupDialog({ projects, initialProjectId, onClose, onCreat
           </select>
         </label>
         <label className="group-dialog__field">
-          <span>@全体 执行方式</span>
+          <span>多人 @ / @全体 派发方式</span>
           <select value={allOrder} onChange={event => setAllOrder(event.target.value as GroupAllOrder)}>
-            <option value="serial">串行（后者可见前者回复）</option>
-            <option value="parallel">并行（不同账号同时发）</option>
+            <option value="parallel">并行（同时派发，推荐）</option>
+            <option value="serial">串行（按顺序等待前序回复）</option>
           </select>
         </label>
       </div>
@@ -267,10 +269,10 @@ export function GroupSettingsDialog({ group, agents, projects, onClose, onSaved,
           </select>
         </label>
         <label className="group-dialog__field">
-          <span>@全体 执行方式</span>
+          <span>多人 @ / @全体 派发方式</span>
           <select value={allOrder} onChange={event => setAllOrder(event.target.value as GroupAllOrder)}>
-            <option value="serial">串行（可见前序回复）</option>
-            <option value="parallel">并行（同时发送）</option>
+            <option value="parallel">并行（同时派发，推荐）</option>
+            <option value="serial">串行（按顺序等待前序回复）</option>
           </select>
         </label>
       </div>
@@ -294,11 +296,13 @@ export function GroupSettingsDialog({ group, agents, projects, onClose, onSaved,
   </AppPopover>
 }
 
-export function GroupAgentDialog({ groupId, existingAgents, standaloneSessions, editingAgent, onClose, onSaved }: {
+export function GroupAgentDialog({ groupId, groupIsSsh = false, existingAgents, standaloneSessions, editingAgent, editingState = null, onClose, onSaved }: {
   groupId: string
+  groupIsSsh?: boolean
   existingAgents: GroupAgent[]
   standaloneSessions: ManagedSessionSummary[]
   editingAgent: GroupAgent | null
+  editingState?: GroupAgentRuntimeState | null
   onClose(): void
   onSaved(): void
 }): ReactElement {
@@ -312,6 +316,13 @@ export function GroupAgentDialog({ groupId, existingAgents, standaloneSessions, 
   const [accountId, setAccountId] = useState(editingAgent?.accountId ?? DEFAULT_PLATFORM_ACCOUNT_ID)
   const [syncDirectMessages, setSyncDirectMessages] = useState(editingAgent?.syncDirectMessages ?? false)
   const [syncTaskResults, setSyncTaskResults] = useState(editingAgent?.syncTaskResults ?? false)
+  const [workdirMode, setWorkdirMode] = useState<'inherit' | 'worktree' | 'custom'>('inherit')
+  const [worktreeBranch, setWorktreeBranch] = useState('')
+  const [customCwd, setCustomCwd] = useState(editingState?.cwd ?? '')
+  const [removeStatus, setRemoveStatus] = useState<GroupWorktreeStatus | null>(null)
+  const [deleteBranchOnRemove, setDeleteBranchOnRemove] = useState(true)
+  const [forceRemoveDirty, setForceRemoveDirty] = useState(false)
+  const [workdirBusy, setWorkdirBusy] = useState(false)
   const [newAccountLabel, setNewAccountLabel] = useState('')
   const [addingAccount, setAddingAccount] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -400,7 +411,9 @@ export function GroupAgentDialog({ groupId, existingAgents, standaloneSessions, 
           platformId,
           accountId,
           syncDirectMessages,
-          syncTaskResults
+          syncTaskResults,
+          ...(!groupIsSsh && workdirMode === 'worktree' ? { createWorktree: true, ...(worktreeBranch.trim() ? { worktreeBranch: worktreeBranch.trim() } : {}) } : {}),
+          ...(!groupIsSsh && workdirMode === 'custom' && customCwd.trim() ? { localCwd: customCwd.trim() } : {})
         })
       }
       onSaved()
@@ -408,6 +421,85 @@ export function GroupAgentDialog({ groupId, existingAgents, standaloneSessions, 
       setError(cleanError(cause))
     } finally {
       setBusy(false)
+    }
+  }
+
+  const pickCustomDir = async (applyToExisting = false): Promise<void> => {
+    setError('')
+    const selected = await window.api.selectDirectory()
+    if (!selected) return
+    setCustomCwd(selected)
+    if (applyToExisting && editingAgent) {
+      setWorkdirBusy(true)
+      try {
+        await window.api.setGroupAgentCwd(editingAgent.id, selected)
+      } catch (cause) {
+        setError(cleanError(cause))
+      } finally {
+        setWorkdirBusy(false)
+      }
+    }
+  }
+
+  const applyManualCwd = async (): Promise<void> => {
+    if (!editingAgent || !customCwd.trim() || workdirBusy) return
+    setWorkdirBusy(true)
+    setError('')
+    try {
+      await window.api.setGroupAgentCwd(editingAgent.id, customCwd.trim())
+    } catch (cause) {
+      setError(cleanError(cause))
+    } finally {
+      setWorkdirBusy(false)
+    }
+  }
+
+  const createWorktree = async (): Promise<void> => {
+    if (!editingAgent || workdirBusy) return
+    setWorkdirBusy(true)
+    setError('')
+    try {
+      await window.api.createGroupAgentWorktree(editingAgent.id, worktreeBranch.trim() ? { branchName: worktreeBranch.trim() } : undefined)
+      setWorktreeBranch('')
+      onSaved()
+    } catch (cause) {
+      setError(cleanError(cause))
+    } finally {
+      setWorkdirBusy(false)
+    }
+  }
+
+  const promptRemoveWorktree = async (): Promise<void> => {
+    if (!editingAgent || workdirBusy) return
+    setWorkdirBusy(true)
+    setError('')
+    try {
+      const status = await window.api.getGroupAgentWorktreeStatus(editingAgent.id)
+      setRemoveStatus(status)
+      setForceRemoveDirty(false)
+      setDeleteBranchOnRemove(true)
+    } catch (cause) {
+      setError(cleanError(cause))
+    } finally {
+      setWorkdirBusy(false)
+    }
+  }
+
+  const confirmRemoveWorktree = async (): Promise<void> => {
+    if (!editingAgent || workdirBusy) return
+    setWorkdirBusy(true)
+    setError('')
+    try {
+      await window.api.removeGroupAgentWorktree(editingAgent.id, {
+        deleteBranch: deleteBranchOnRemove,
+        force: forceRemoveDirty
+      })
+      setRemoveStatus(null)
+      onSaved()
+    } catch (cause) {
+      setError(cleanError(cause))
+    } finally {
+      setWorkdirBusy(false)
     }
   }
 
@@ -502,6 +594,65 @@ export function GroupAgentDialog({ groupId, existingAgents, standaloneSessions, 
           <span>角色职责提示词（可选）</span>
           <textarea value={rolePrompt} maxLength={4000} placeholder="描述该 Agent 在群聊中的职责、风格或关注重点…" onChange={event => setRolePrompt(event.target.value)} />
         </label>
+        {!isEdit && !groupIsSsh ? <div className="group-dialog__field">
+          <span>工作目录隔离（并行改代码）</span>
+          <select value={workdirMode} onChange={event => setWorkdirMode(event.target.value as 'inherit' | 'worktree' | 'custom')}>
+            <option value="inherit">继承群目录（默认，同目录成员终端命令排队）</option>
+            <option value="worktree">自动创建独立 Git worktree（推荐并行改代码）</option>
+            <option value="custom">指定独立本机目录</option>
+          </select>
+          {workdirMode === 'worktree' ? <input value={worktreeBranch} maxLength={80}
+            placeholder="分支名（可选，留空自动生成）" onChange={event => setWorktreeBranch(event.target.value)} /> : null}
+          {workdirMode === 'custom' ? <div className="group-dialog__inline-add">
+            <input value={customCwd} placeholder="输入或选择绝对路径…" onChange={event => setCustomCwd(event.target.value)} />
+            <button type="button" className="group-dialog__btn" disabled={busy} onClick={() => void pickCustomDir(false)}>选择…</button>
+          </div> : null}
+        </div> : null}
+        {isEdit && editingAgent ? <div className="group-dialog__field group-dialog__workdir-box">
+          <span>工作目录与并行隔离</span>
+          <p className="group-dialog__hint">当前目录：{editingState?.cwd || '（未获取）'}</p>
+          {editingAgent.worktreePath ? <>
+            <p className="group-dialog__hint is-ok">独立 Git worktree · 分支 <code>{editingAgent.worktreeBranch}</code>（与其他成员隔离，命令可并行）</p>
+            {removeStatus ? <div className="group-dialog__help-panel" role="alertdialog" aria-label="确认移除 Worktree">
+              <p>{removeStatus.dirty
+                ? `检测到 ${removeStatus.changedCount} 处未提交改动。移除后未提交改动将丢失，请确认是否继续。`
+                : '工作区干净，移除后会切回主仓库目录。'}</p>
+              <label className="group-dialog__check">
+                <input type="checkbox" checked={deleteBranchOnRemove} onChange={event => setDeleteBranchOnRemove(event.target.checked)} />
+                <span>同时删除已合并分支（未合并会自动保留）</span>
+              </label>
+              {removeStatus.dirty ? <label className="group-dialog__check">
+                <input type="checkbox" checked={forceRemoveDirty} onChange={event => setForceRemoveDirty(event.target.checked)} />
+                <span>强制移除脏工作区</span>
+              </label> : null}
+              <div className="group-dialog__inline-actions">
+                <button type="button" className="group-dialog__btn" disabled={workdirBusy} onClick={() => setRemoveStatus(null)}>取消</button>
+                <button type="button" className="group-dialog__btn is-danger" disabled={workdirBusy || (removeStatus.dirty && !forceRemoveDirty)}
+                  onClick={() => void confirmRemoveWorktree()}>{workdirBusy ? '移除中…' : '确认移除'}</button>
+              </div>
+            </div> : <div className="group-dialog__inline-actions">
+              <button type="button" className="group-dialog__btn is-danger" disabled={workdirBusy || busy}
+                onClick={() => void promptRemoveWorktree()}>{workdirBusy ? '检查中…' : '移除 Worktree'}</button>
+            </div>}
+          </> : <>
+            {editingState?.sharesCwdWith?.length ? <p className="group-dialog__hint is-warn">
+              与「{editingState.sharesCwdWith.join('、')}」共享同一目录，终端命令会串行排队。
+            </p> : null}
+            <div className="group-dialog__inline-add">
+              <input value={customCwd} placeholder="输入或选择目录路径…" onChange={event => setCustomCwd(event.target.value)} />
+              {(editingState?.kind ?? (groupIsSsh ? 'ssh' : 'local')) === 'local'
+                ? <button type="button" className="group-dialog__btn" disabled={workdirBusy || busy} onClick={() => void pickCustomDir(true)}>选择并切换</button>
+                : null}
+              <button type="button" className="group-dialog__btn" disabled={workdirBusy || busy || !customCwd.trim()} onClick={() => void applyManualCwd()}>切换目录</button>
+            </div>
+            {(editingState?.kind ?? (groupIsSsh ? 'ssh' : 'local')) === 'local' ? <div className="group-dialog__inline-add">
+              <input value={worktreeBranch} maxLength={80} placeholder="新 Worktree 分支名（可选，留空自动生成）" onChange={event => setWorktreeBranch(event.target.value)} />
+              <button type="button" className="group-dialog__btn" disabled={workdirBusy || busy} onClick={() => void createWorktree()}>
+                {workdirBusy ? '创建中…' : '创建独立 Worktree'}
+              </button>
+            </div> : null}
+          </>}
+        </div> : null}
         <SyncOptionCheck
           checked={syncDirectMessages}
           label="把该 Agent 自身单聊视图里直接发起的消息与回复同步到群时间线"
@@ -527,7 +678,7 @@ export function GroupAgentDialog({ groupId, existingAgents, standaloneSessions, 
         {error ? <p className="group-dialog__error" role="alert">{error}</p> : null}
         <div className="group-dialog__footer">
           <button type="button" className="group-dialog__btn" disabled={busy} onClick={onClose}>取消</button>
-          <button type="submit" className="group-dialog__btn is-primary" disabled={busy || (!isEdit && Boolean(selectedOccupiedBy))}>
+          <button type="submit" className="group-dialog__btn is-primary" disabled={busy || workdirBusy || (!isEdit && Boolean(selectedOccupiedBy))}>
             {busy ? '保存中…' : isEdit ? '保存设定' : '添加到群聊'}
           </button>
         </div>

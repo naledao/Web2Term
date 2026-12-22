@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS agent_groups (
   workspace_project_id TEXT,
   default_agent_id  TEXT,
   dispatch_mode     TEXT NOT NULL DEFAULT 'mention' CHECK(dispatch_mode IN ('mention', 'round_robin', 'auto_relay')),
-  all_order         TEXT NOT NULL DEFAULT 'serial' CHECK(all_order IN ('serial', 'parallel')),
+  all_order         TEXT NOT NULL DEFAULT 'parallel' CHECK(all_order IN ('serial', 'parallel')),
   max_relay_turns   INTEGER NOT NULL DEFAULT 3,
   paused            INTEGER NOT NULL DEFAULT 0,
   local_cwd         TEXT NOT NULL DEFAULT '',
@@ -57,6 +57,9 @@ CREATE TABLE IF NOT EXISTS group_agents (
   sync_direct_messages  INTEGER NOT NULL DEFAULT 0,
   sync_task_results     INTEGER NOT NULL DEFAULT 0,
   last_seen_group_seq   INTEGER NOT NULL DEFAULT 0,
+  worktree_path         TEXT NOT NULL DEFAULT '',
+  worktree_branch       TEXT NOT NULL DEFAULT '',
+  worktree_repo_root    TEXT NOT NULL DEFAULT '',
   sort_order            INTEGER NOT NULL DEFAULT 0,
   created_at            INTEGER NOT NULL,
   updated_at            INTEGER NOT NULL,
@@ -121,6 +124,9 @@ interface GroupAgentRow {
   sync_direct_messages: number
   sync_task_results: number
   last_seen_group_seq: number
+  worktree_path: string
+  worktree_branch: string
+  worktree_repo_root: string
   sort_order: number
   created_at: number
   updated_at: number
@@ -165,7 +171,7 @@ function mapGroup(row: GroupRow): AgentGroup {
     projectId: row.workspace_project_id,
     defaultAgentId: row.default_agent_id,
     dispatchMode: isGroupDispatchMode(row.dispatch_mode) ? row.dispatch_mode : 'mention',
-    allOrder: isGroupAllOrder(row.all_order) ? row.all_order : 'serial',
+    allOrder: isGroupAllOrder(row.all_order) ? row.all_order : 'parallel',
     maxRelayTurns: clampMaxRelayTurns(row.max_relay_turns),
     paused: row.paused !== 0,
     localCwd: row.local_cwd,
@@ -191,6 +197,9 @@ function mapAgent(row: GroupAgentRow): GroupAgent {
     syncDirectMessages: row.sync_direct_messages !== 0,
     syncTaskResults: row.sync_task_results !== 0,
     lastSeenGroupSeq: row.last_seen_group_seq,
+    worktreePath: row.worktree_path || '',
+    worktreeBranch: row.worktree_branch || '',
+    worktreeRepoRoot: row.worktree_repo_root || '',
     sortOrder: row.sort_order,
     createdAt: row.created_at,
     updatedAt: row.updated_at
@@ -328,6 +337,15 @@ export class GroupStore {
         this.db.exec("ALTER TABLE agent_groups ADD COLUMN ssh_cwd TEXT NOT NULL DEFAULT ''")
         this.db.exec("UPDATE agent_groups SET ssh_cwd = COALESCE((SELECT ssh_cwd FROM managed_sessions WHERE group_id = agent_groups.id AND ssh_host_id = agent_groups.ssh_host_id LIMIT 1), '') WHERE ssh_host_id != ''")
       }
+      if (!hasColumn('group_agents', 'worktree_path')) {
+        this.db.exec("ALTER TABLE group_agents ADD COLUMN worktree_path TEXT NOT NULL DEFAULT ''")
+      }
+      if (!hasColumn('group_agents', 'worktree_branch')) {
+        this.db.exec("ALTER TABLE group_agents ADD COLUMN worktree_branch TEXT NOT NULL DEFAULT ''")
+      }
+      if (!hasColumn('group_agents', 'worktree_repo_root')) {
+        this.db.exec("ALTER TABLE group_agents ADD COLUMN worktree_repo_root TEXT NOT NULL DEFAULT ''")
+      }
       if (!hasColumn('group_messages', 'context_seq')) {
         this.db.exec('ALTER TABLE group_messages ADD COLUMN context_seq INTEGER')
         this.db.exec("UPDATE group_messages SET context_seq = seq WHERE sender_kind != 'system' AND status = 'done' AND trim(text) != ''")
@@ -358,7 +376,7 @@ export class GroupStore {
     const now = Date.now()
     const title = normalizeGroupTitle(input.title) || '新群聊'
     const dispatchMode: GroupDispatchMode = isGroupDispatchMode(input.dispatchMode) ? input.dispatchMode : 'mention'
-    const allOrder: GroupAllOrder = isGroupAllOrder(input.allOrder) ? input.allOrder : 'serial'
+    const allOrder: GroupAllOrder = isGroupAllOrder(input.allOrder) ? input.allOrder : 'parallel'
     const maxRelayTurns = clampMaxRelayTurns(input.maxRelayTurns ?? GROUP_MAX_RELAY_TURNS_DEFAULT)
     this.db
       .prepare(
@@ -673,6 +691,15 @@ export class GroupStore {
 
   resetAgentLastSeen(agentId: string): void {
     this.db.prepare('UPDATE group_agents SET last_seen_group_seq = 0, updated_at = ? WHERE id = ?').run(Date.now(), agentId)
+  }
+
+  updateAgentWorktree(agentId: string, worktree: { path: string; branch: string; repoRoot: string }): GroupAgent | null {
+    const current = this.getAgent(agentId)
+    if (!current) return null
+    this.db
+      .prepare('UPDATE group_agents SET worktree_path = ?, worktree_branch = ?, worktree_repo_root = ?, updated_at = ? WHERE id = ?')
+      .run(worktree.path, worktree.branch, worktree.repoRoot, Date.now(), agentId)
+    return this.getAgent(agentId)
   }
 
   /** Removes the agent row (immediately freeing the account slot) and returns its unlinked sessionId. */

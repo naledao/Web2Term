@@ -1,11 +1,12 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, KeyboardEvent, ReactElement, ReactNode } from 'react'
 import { platformById } from '@shared/platforms'
-import { GROUP_MAX_RELAY_TURNS_UNLIMITED, findGroupMentionRanges, groupMentionQuery } from '@shared/group-chat'
+import { GROUP_MAX_RELAY_TURNS_UNLIMITED, findGroupMentionRanges, groupMentionQuery, parseGroupMentions } from '@shared/group-chat'
 import { cleanFocusAnswer } from '@shared/focus-chat'
 import type {
   AgentGroup,
   GroupAgent,
+  GroupAllOrder,
   GroupDeliveryItem,
   GroupDispatchMode,
   GroupExecutionSummary,
@@ -154,12 +155,22 @@ function GroupQueue({ active, onCancel }: {
 }): ReactElement | null {
   const [open, setOpen] = useState(false)
   if (!active.length) return null
+  const runningCount = active.filter(item => item.status === 'sending' || item.status === 'working').length
+  const waitingCount = active.filter(item => item.status === 'waiting').length
+  const queuedCount = active.filter(item => item.status === 'queued').length
+  const summaryParts: string[] = []
+  if (runningCount > 0) summaryParts.push(`${runningCount} 进行中`)
+  if (waitingCount > 0) summaryParts.push(`${waitingCount} 等待`)
+  if (queuedCount > 0) summaryParts.push(`${queuedCount} 排队`)
+  const peekText = active.length > 1
+    ? summaryParts.join(' · ')
+    : `${active[0].agentName} · ${active[0].waitingReason || DELIVERY_STATUS_LABELS[active[0].status]}`
   return <section className={'focus-queue' + (open ? '' : ' is-collapsed')} aria-label="群聊派发队列">
     <button type="button" className="focus-queue__head" aria-expanded={open} onClick={() => setOpen(value => !value)}>
       <span className="focus-queue__dot" aria-hidden="true" />
-      <span className="focus-queue__title">派发队列</span>
+      <span className="focus-queue__title">派发任务</span>
       <span className="focus-queue__count">{active.length}</span>
-      <span className="focus-queue__peek">{active[0].agentName} · {active[0].waitingReason || DELIVERY_STATUS_LABELS[active[0].status]}</span>
+      <span className="focus-queue__peek">{peekText}</span>
       <span className="focus-queue__chevron"><WorkspaceIcon name="ChevronDown" size={13} /></span>
     </button>
     {open ? <ul className="focus-queue__list">{active.map(item => <li key={item.id} className="focus-queue__item">
@@ -192,6 +203,7 @@ function GroupComposer({ group, agents, active, error, onError }: {
   const [caret, setCaret] = useState(-1)
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [everyone, setEveryone] = useState(false)
+  const [dispatchOrderOverride, setDispatchOrderOverride] = useState<GroupAllOrder | null>(null)
   const [pickerOpen, setPickerOpen] = useState(false)
   const [mentionIndex, setMentionIndex] = useState(0)
   const [sending, setSending] = useState(false)
@@ -219,16 +231,21 @@ function GroupComposer({ group, agents, active, error, onError }: {
     return () => observer.disconnect()
   }, [draft, agents.length])
   const highlightedDraft = useMemo(() => renderMentionText(draft, agents, 'group-mention-mark'), [draft, agents])
+  const parsedMentions = useMemo(() => parseGroupMentions(draft, agents), [draft, agents])
+  const multiTargetCount = everyone || parsedMentions.mentionAll
+    ? agents.filter(agent => !agent.muted).length
+    : new Set([...selectedIds, ...parsedMentions.agentIds]).size
+  const effectiveDispatchOrder: GroupAllOrder = dispatchOrderOverride ?? group.allOrder
   const mention = !pickerOpen && agents.length ? groupMentionQuery(draft, caret) : null
   const recipientOptions = useMemo<RecipientOption[]>(() => [
-    { id: '', name: '全体', detail: group.allOrder === 'parallel' ? '并行' : '串行' },
+    { id: '', name: '全体', detail: effectiveDispatchOrder === 'parallel' ? '并行' : '串行' },
     ...agents.map(agent => ({
       id: agent.id,
       name: agent.name,
       color: agent.color,
       detail: (platformById(agent.platformId)?.label ?? agent.platformId) + (agent.muted ? ' · 静音' : '')
     }))
-  ], [agents, group.allOrder])
+  ], [agents, effectiveDispatchOrder])
   const options = mention?.query ? recipientOptions.filter(option =>
     (option.name + ' ' + option.detail).toLowerCase().includes(mention.query)
   ) : recipientOptions
@@ -287,12 +304,14 @@ function GroupComposer({ group, agents, active, error, onError }: {
       await window.api.sendGroupMessage(group.id, {
         text: draft,
         targetAll: everyone,
-        targetAgentIds: everyone ? [] : recipients.map(option => option.id)
+        targetAgentIds: everyone ? [] : recipients.map(option => option.id),
+        ...(multiTargetCount > 1 ? { dispatchOrder: effectiveDispatchOrder } : {})
       })
       setDraft('')
       setCaret(-1)
       setSelectedIds([])
       setEveryone(false)
+      setDispatchOrderOverride(null)
       setPickerOpen(false)
     } catch (cause) { onError(cleanError(cause)) }
     finally { setSending(false) }
@@ -392,6 +411,15 @@ function GroupComposer({ group, agents, active, error, onError }: {
             aria-label={'取消点名' + option.name} aria-pressed="true" disabled={sending} onClick={() => toggleRecipient(option.id)}>
             @{option.name}<WorkspaceIcon name="X" size={12} />
           </button>)}
+          {multiTargetCount > 1 ? <button type="button" className="focus-composer__mode group-order-toggle"
+            disabled={sending}
+            aria-pressed={effectiveDispatchOrder === 'parallel'}
+            title={effectiveDispatchOrder === 'parallel'
+              ? '当前并行派发：同时发给多名成员（点击切换为本条串行）'
+              : '当前串行派发：按顺序等待前序回复后再发下一位（点击切换为本条并行）'}
+            onClick={() => setDispatchOrderOverride(effectiveDispatchOrder === 'parallel' ? 'serial' : 'parallel')}>
+            {effectiveDispatchOrder === 'parallel' ? '并行' : '串行'}
+          </button> : null}
         </div>
         {active.length > 0 ? <button type="button" className="focus-composer__send" disabled={stopping}
           onClick={() => void cancel()} aria-label="停止全部派发" title="停止全部派发">
@@ -478,8 +506,8 @@ export default function GroupChatView({
     <GroupTabStrip snapshot={snapshot} activeAgentSessionId={null} onSelectView={onSelectView}
       onAddAgent={agents.length ? addAgent : undefined}
       actions={<>
-        {agents.length > 0 ? <span className="group-toolbar__mode" title={'@全体 · ' + (group.allOrder === 'parallel' ? '并行' : '串行')}>
-          {MODE_LABELS[group.dispatchMode]}
+        {agents.length > 0 ? <span className="group-toolbar__mode" title={'多人 / @全体 · ' + (group.allOrder === 'parallel' ? '并行' : '串行')}>
+          {MODE_LABELS[group.dispatchMode]} · {group.allOrder === 'parallel' ? '并行' : '串行'}
         </span> : null}
         {agents.length > 0 && group.dispatchMode === 'auto_relay' ? <>
           <button type="button" className="group-toolbar__button" aria-expanded={relayHelpOpen}
@@ -504,7 +532,7 @@ export default function GroupChatView({
       <div className="group-chat__main">
         <section className="focus-chat" aria-label="群聊对话" data-theme={theme}>
           {relayHelpOpen && group.dispatchMode === 'auto_relay' ? <div className="focus-chat__notice group-chat__relay-help" role="note">
-            正文中普通的 @ 仅作引用，只有回复最后单独一行写「【交接】@成员名」才会自动交接。开始打字或暂停接力，会停止尚未发出的交接。
+            正文中普通的 @ 仅作引用；回复末行写「【交接】@成员名」会立即/并行交接，写「【汇总】@成员名」会等待同批并行成员全部完成后再汇总。开始打字或暂停接力，会停止尚未发出的交接。
             {group.maxRelayTurns === GROUP_MAX_RELAY_TURNS_UNLIMITED ? '当前未设接力次数上限。' : ''}
           </div> : null}
           <div className="focus-chat__transcript">
@@ -605,6 +633,11 @@ export default function GroupChatView({
               <div className="group-agent-card__meta" title={state?.cwd || state?.target || '本机'}>
                 {state?.target ?? '本机'}{state?.cwd ? ' · ' + state.cwd : ''}
               </div>
+              {agent.worktreeBranch ? <div className="group-agent-card__badge is-isolated" title={`独立 Git worktree：${agent.worktreePath}`}>
+                独立分支 · {agent.worktreeBranch}
+              </div> : state?.sharesCwdWith?.length ? <div className="group-agent-card__badge is-shared" title={`与 ${state.sharesCwdWith.join('、')} 共享同一工作目录，终端命令将串行排队；点「编辑」可创建独立 Git worktree`}>
+                共享目录 · 命令排队
+              </div> : null}
               <div className="group-agent-card__status">
                 {state?.taskRunning ? '运行中' : state?.loaded ? '已加载' : '未加载'}
                 {agent.muted ? ' · 已静音' : ''}
@@ -628,9 +661,11 @@ export default function GroupChatView({
 
     {agentDialog.open || addAgentOpen ? <GroupAgentDialog
       groupId={group.id}
+      groupIsSsh={Boolean(group.sshHostId)}
       existingAgents={agents}
       standaloneSessions={standaloneSessions}
       editingAgent={agentDialog.editing}
+      editingState={agentDialog.editing ? stateByAgent.get(agentDialog.editing.id) ?? null : null}
       onClose={closeAgentDialog}
       onSaved={closeAgentDialog}
     /> : null}

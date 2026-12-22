@@ -317,13 +317,22 @@
 }
 
 .group-agent-card__meta,
-.group-agent-card__status {
+.group-agent-card__status,
+.group-agent-card__badge {
   min-width: 0;
   overflow: hidden;
   color: var(--text-muted);
   font-size: 12px;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+.group-agent-card__badge.is-isolated {
+  color: var(--ok);
+}
+
+.group-agent-card__badge.is-shared {
+  color: var(--busy);
 }
 
 .group-agent-card__actions {
