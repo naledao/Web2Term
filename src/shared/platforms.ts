@@ -296,6 +296,8 @@ export interface PageAdapter {
   fileDraftCardSelector?: string
   /** Measured toolbar controls whose text and labels are not attachment names. */
   fileDraftIgnoreSelector?: string
+  /** Bootstrap placeholder composers shown before the real editor and upload controls hydrate. */
+  filePlaceholderComposerSelectors?: string[]
   fileDraftImageSelector?: string
   fileSentImageSelector?: string
   /** Read filename hints only through references on the current native card. */
@@ -898,6 +900,9 @@ export const CHATGPT_PAGE: PageAdapter = {
   // Version text such as GPT-6.1 must not look like a file draft or uncleared upload.
   // The data attribute matches the same button whatever the UI language (2026-11-23 English page).
   fileDraftIgnoreSelector: 'button[aria-label="选择 ChatGPT 模型"], button[aria-haspopup="menu"][data-selected-reasoning-effort]',
+  // 2026-12-22 live log: before ChatGPT hydrates, textarea#pending-home-input widened
+  // attachmentRoot() to 13KB of page shell text and triggered a false busy/draft error.
+  filePlaceholderComposerSelectors: ['textarea#pending-home-input'],
   /*
    * The focus view's reads. The stop button decides generating, and the stable message id
    * anchors the reply to a send.

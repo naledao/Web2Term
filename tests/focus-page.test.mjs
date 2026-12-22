@@ -88,7 +88,7 @@ function fixture() {
       injectedCount: 0, taskPromptGeneration: 1, programmatic: false, awaitingReplySince: 0, pendingQuestion: null },
     USER_TEXT_SENTINEL, SEND_TIMEOUT_MS: 6000, SEND_BUTTON_GRACE_MS: 500,
     fileSend: null, computerResultToken: null, scopedUserSend: null, userTurns: () => [], focusEditing: null, focusModeChanging: null, focusReviewToken: null,
-    chatgptHomePromptStart: '', homeDraftPath: '/a/chat/s/one', userEditedHomeComposer: false, groupDraft: null,
+    chatgptHomePromptStart: '', homeDraftPath: '/a/chat/s/one', userEditedHomeComposer: false, attemptedHomeDrafts: new Set(), restoringHomeDraft: false, groupDraft: null,
     nativeEditRetry: null, serverUnavailableTimer: null, serverUnavailableRetry: null, safetyLeak: { busy: false }, focusEditExcludedIds: new Set(), focusReplyBaseline: null, focusBaselinePosition: null, focusReplyPosition: null,
     onDotSurface: () => false, scheduleAutoExpandThinking() {}, getComposer: () => composer, collapse: text => String(text).replace(/\s+/g, ' ').trim(),
     readComposer: node => node.draft, findStopButton: () => null,
@@ -689,6 +689,52 @@ test('ChatGPT home clears untouched restored drafts on new chats while keeping a
   f.context.location.pathname = '/c/existing'
   assert.equal(f.snapshot().nativeDraft, true)
   assert.equal(f.composer.draft, prefix + USER_TEXT_SENTINEL, 'retain drafts in existing chats')
+})
+
+test('ChatGPT home draft clearing ignores empty newlines, skips bootstrap textarea, and never loops on stubborn editors', () => {
+  const f = fixture()
+  let insertCalls = 0
+  f.context.PAGE = CHATGPT_PAGE
+  f.context.location.origin = 'https://chatgpt.com'
+  f.context.location.pathname = '/'
+  f.context.chatgptHomePromptStart = '【角色】 Web2Term 的角色说明'
+  f.context.insertText = () => { insertCalls++; return false }
+
+  // Empty ProseMirror contenteditable reports innerText === '\n'; it must never trigger insertText.
+  for (const empty of ['', '\n', '\n\n', '  \t \n ']) {
+    f.composer.draft = empty
+    assert.equal(f.snapshot().nativeDraft, false)
+  }
+  assert.equal(insertCalls, 0)
+
+  // Pre-hydration textarea#pending-home-input must be ignored until the real editor mounts.
+  f.composer.matches = selector => selector === 'textarea#pending-home-input'
+  f.composer.draft = '预水合草稿'
+  assert.equal(f.snapshot().nativeDraft, true)
+  assert.equal(insertCalls, 0)
+
+  // A stubborn editor that refuses to clear (or restores the exact same text) is only tried once per visit.
+  f.composer.matches = () => false
+  f.composer.draft = '顽固草稿'
+  f.snapshot()
+  f.snapshot()
+  f.snapshot()
+  assert.equal(insertCalls, 1)
+
+  // Even distinct rehydrated drafts are capped per visit so MutationObserver cannot loop forever.
+  for (const text of ['变化草稿 A', '变化草稿 B', '变化草稿 C', '变化草稿 D']) {
+    f.composer.draft = text
+    f.snapshot()
+  }
+  assert.equal(insertCalls, 3)
+
+  // Navigating away and back resets the guard for the next new chat.
+  f.context.location.pathname = '/c/existing'
+  f.snapshot()
+  f.context.location.pathname = '/'
+  f.composer.draft = '新页面遗留草稿'
+  f.snapshot()
+  assert.equal(insertCalls, 4)
 })
 
 test('clearing a contenteditable draft deletes the selection through the native editing pipeline', () => {

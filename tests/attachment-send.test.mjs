@@ -76,7 +76,7 @@ class ElementFixture {
     const excluded = [...selector.matchAll(/:not\(([^()]*)\)/g)].map((match) => match[1])
     if (excluded.some((part) => this.matches(part))) return false
     selector = selector.replace(/:not\([^()]*\)/g, '')
-    selector = selector.replace(/(\[[^\]]*\])|\.([a-zA-Z_][\w-]*)/g, (all, attribute, name) => attribute || '[class~="' + name + '"]')
+    selector = selector.replace(/(\[[^\]]*\])|#([a-zA-Z_][\w-]*)|\.([a-zA-Z_][\w-]*)/g, (all, attribute, id, name) => attribute || (id ? '[id="' + id + '"]' : '[class~="' + name + '"]'))
     if (selector === '*') return true
     const tag = /^[a-z][\w-]*/i.exec(selector)?.[0] || ''
     if (tag && this.tagName.toLowerCase() !== tag.toLowerCase()) return false
@@ -1602,4 +1602,134 @@ test('Claude confirming mismatch reports metadata-only captionDiag and page-file
   assert.equal('rawTextLeak' in sanitized.captionDiag, false)
   assert.equal(sanitized.captionDiag.mdFullSeen, false)
   assert.equal(sanitized.captionDiag.ulCount, 1)
+})
+
+test('ChatGPT pre-hydration shell returns page-loading instead of false busy, then accepts uploads once hydrated', () => {
+  const mdFiles = [{ fileName: 'group-context-1-2.md', mimeType: 'text/markdown', sizeBytes: 414 }]
+  const app = fixture(mdFiles, platformExports.CHATGPT_PAGE, 'div', '', '/')
+  app.controller.releaseFileSend(token)
+  const placeholder = element('textarea', { id: 'pending-home-input' })
+  const shell = element('div', {}, [
+    placeholder,
+    element('div', {}, 'window.bootstrap = "file.js ..."; '.repeat(400)),
+    element('button', {}, 'a'),
+    element('button', {}, 'b')
+  ])
+  app.body.replaceChildren(shell)
+  app.document.activeElement = placeholder
+  assert.equal(app.controller.beginFileSend('chatgpt-shell-1', mdFiles), 'page-loading')
+
+  // Even without #pending-home-input, an unhydrated composer shell with no form, send button, or file input reports page-loading.
+  const unhydratedComposer = element('div', { contenteditable: 'true', role: 'textbox' })
+  shell.replaceChildren(unhydratedComposer, element('div', {}, 'window.bootstrap = "file.js ..."; '.repeat(400)), element('button', {}, 'a'), element('button', {}, 'b'))
+  app.document.activeElement = unhydratedComposer
+  assert.equal(app.controller.beginFileSend('chatgpt-shell-2', mdFiles), 'page-loading')
+
+  // Once the real composer, form, send button, and file input hydrate, beginFileSend succeeds.
+  const composer = element('div', { contenteditable: 'true', role: 'textbox' })
+  const send = element('button', { 'aria-label': '发送' })
+  const input = element('input', { type: 'file', multiple: '' })
+  app.body.replaceChildren(element('form', {}, [composer, send, input]))
+  app.document.activeElement = composer
+  assert.equal(app.controller.beginFileSend('chatgpt-hydrated', mdFiles), 'ok')
+  app.controller.releaseFileSend('chatgpt-hydrated')
+
+  // A real text draft on the hydrated composer still blocks as busy.
+  composer.replaceChildren('草稿')
+  assert.equal(app.controller.beginFileSend('chatgpt-real-draft', mdFiles), 'busy')
+})
+
+test('sendPageFiles bounds hung executeJavaScript calls, honors abort, and maps page-loading to retryable busy', async () => {
+  const pageFilesSource = readFileSync(new URL('../src/main/page-files.ts', import.meta.url), 'utf8')
+  const code = ts.transpileModule(pageFilesSource, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+  }).outputText
+  const loadPageFiles = () => {
+    const exports = {}
+    const timers = []
+    const fakeSetTimeout = (fn, ms) => {
+      const entry = { fn, ms, cleared: false }
+      timers.push(entry)
+      // Trigger timeouts synchronously on microtask queue for call timeouts only, keeping the test instant.
+      if (ms >= 3000) queueMicrotask(() => { if (!entry.cleared) fn() })
+      return entry
+    }
+    const fakeClearTimeout = (entry) => { if (entry) entry.cleared = true }
+    new Script(code).runInNewContext({
+      exports,
+      module: { exports },
+      require(id) {
+        if (id === 'electron') return { BrowserWindow: { fromWebContents: () => null } }
+        if (id === 'node:fs') return { appendFileSync() {}, mkdirSync() {} }
+        if (id === 'node:os') return { tmpdir: () => 'C:\\tmp' }
+        if (id === 'node:path') return { join: (...parts) => parts.join('\\') }
+        if (id === '../shared/deepseek-question') return {
+          isQuestionChatHome: () => true,
+          selectionQuestionConversation: () => null
+        }
+        if (id === '../shared/platforms') return {
+          isEphemeralConversation: () => false,
+          platformById: (pid) => pid === 'chatgpt' ? platformExports.CHATGPT_PLATFORM : undefined
+        }
+        throw new Error('Unexpected require: ' + id)
+      },
+      setTimeout: fakeSetTimeout,
+      clearTimeout: fakeClearTimeout,
+      Date, URL, JSON, Error, Promise, Set, Map, Number, String, Array, Object, Boolean, Math, RegExp, console: { warn() {} }
+    })
+    return { sendPageFiles: exports.sendPageFiles, timers }
+  }
+  const makeContents = (handler) => ({
+    isDestroyed: () => false,
+    getURL: () => 'https://chatgpt.com/',
+    executeJavaScript: handler,
+    debugger: { isAttached: () => false, attach() {}, detach() {}, on() {}, removeListener() {}, sendCommand: async () => ({}) }
+  })
+  const files = [{ path: 'C:\\tmp\\ctx.md', fileName: 'ctx.md', mimeType: 'text/markdown', sizeBytes: 100, sha256: 'abc' }]
+
+  // 1) Hung executeJavaScript during begin times out cleanly as busy/page-unresponsive (and release times out cleanly too).
+  {
+    const { sendPageFiles } = loadPageFiles()
+    const reasons = []
+    const controller = new AbortController()
+    const outcome = await sendPageFiles(
+      makeContents(() => new Promise(() => {})),
+      'chatgpt', files, 'tok-timeout', () => true, controller.signal,
+      { userText: 'hi', group: true, onFailureReason: reason => reasons.push(reason) }
+    )
+    assert.equal(outcome, 'busy')
+    assert.deepEqual(reasons, ['page-unresponsive'])
+  }
+
+  // 2) Aborting while executeJavaScript hangs during begin cancels cleanly.
+  {
+    const { sendPageFiles } = loadPageFiles()
+    const controller = new AbortController()
+    const promise = sendPageFiles(
+      makeContents(script => {
+        if (script.includes('beginFocusFileSend')) {
+          queueMicrotask(() => controller.abort())
+          return new Promise(() => {})
+        }
+        return Promise.resolve(true)
+      }),
+      'chatgpt', files, 'tok-abort', () => true, controller.signal,
+      { userText: 'hi', group: true }
+    )
+    assert.equal(await promise, 'cancelled')
+  }
+
+  // 3) begin returning page-loading maps to retryable busy with reason page-loading.
+  {
+    const { sendPageFiles } = loadPageFiles()
+    const reasons = []
+    const controller = new AbortController()
+    const outcome = await sendPageFiles(
+      makeContents(script => script.includes('beginFocusFileSend') ? Promise.resolve('page-loading') : Promise.resolve({})),
+      'chatgpt', files, 'tok-loading', () => true, controller.signal,
+      { userText: 'hi', group: true, onFailureReason: reason => reasons.push(reason) }
+    )
+    assert.equal(outcome, 'busy')
+    assert.deepEqual(reasons, ['page-loading'])
+  }
 })

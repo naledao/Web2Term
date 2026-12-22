@@ -12,6 +12,9 @@ import { isEphemeralConversation, platformById } from '../shared/platforms'
 
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 const ATTACHMENT_UPLOAD_WAIT_TIMEOUT_MS = 300_000
+const PAGE_CALL_TIMEOUT_MS = 8000
+const CONFIRM_CALL_TIMEOUT_MS = 5000
+const RELEASE_CALL_TIMEOUT_MS = 3000
 const diagnosticLogPaths = new Map<FileReadingPlatform['id'], string>()
 type NativeChooserClick = { status: 'activated' | 'waiting'; kind: string; x: number; y: number; target?: Record<string, unknown> }
 
@@ -382,9 +385,33 @@ export async function sendPageFiles(
   }
   log('start', { attachmentCount: attachments.length, attachments: attachments.map(({ mimeType, sizeBytes, textNameAlias }) => ({ mimeType, sizeBytes, textNameAlias: !!textNameAlias })) })
   const pending = new Set<string>()
+  let lastCallMethod = ''
+  const evalWithTimeout = <T>(script: string, userGesture: boolean, timeoutMs: number, abortable: boolean): Promise<T> => {
+    if (contents.isDestroyed()) return Promise.reject(new Error('destroyed'))
+    let timer: NodeJS.Timeout | undefined
+    let onAbort: (() => void) | undefined
+    const race: Promise<T>[] = [
+      contents.executeJavaScript(script, userGesture) as Promise<T>,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error('page-call-timeout')), timeoutMs)
+      })
+    ]
+    if (abortable) {
+      race.push(new Promise<never>((_resolve, reject) => {
+        if (signal.aborted) { reject(new Error('cancelled')); return }
+        onAbort = () => reject(new Error('cancelled'))
+        signal.addEventListener('abort', onAbort, { once: true })
+      }))
+    }
+    return Promise.race(race).finally(() => {
+      if (timer) clearTimeout(timer)
+      if (onAbort) signal.removeEventListener('abort', onAbort)
+    })
+  }
   const call = async (method: string, ...args: unknown[]): Promise<unknown> => {
     if (!current() || signal.aborted || contents.isDestroyed()) throw new Error('cancelled')
-    return contents.executeJavaScript(`window.__cmdTerminalInterceptor?.${method}(${args.map((arg) => JSON.stringify(arg)).join(',')})`, method === 'openFileChooser')
+    lastCallMethod = method
+    return evalWithTimeout(`window.__cmdTerminalInterceptor?.${method}(${args.map((arg) => JSON.stringify(arg)).join(',')})`, method === 'openFileChooser', PAGE_CALL_TIMEOUT_MS, true)
   }
   let lastFlattenedSignature = ''
   const command = async (method: string, params: Record<string, unknown> = {}): Promise<Record<string, unknown>> => {
@@ -559,6 +586,7 @@ export async function sendPageFiles(
         diag = diagnosticSnapshot(await call('attachmentDiagnostics', attachments.map(({ fileName, mimeType, sizeBytes }) => ({ fileName, mimeType, sizeBytes }))))
         log('page-diagnostics', diag)
       } catch { log('page-diagnostics-unavailable') }
+      if (begin === 'page-loading') return finish('busy', 'page-loading')
       if (begin === 'busy' && (Number(diag?.cards) > 0 || Number(diag?.images) > 0 || Number(diag?.inputFiles) > 0)) {
         reason = 'draft-attachment-present'
       } else if (begin === 'busy' && diag?.draftEmpty === false) {
@@ -788,7 +816,24 @@ export async function sendPageFiles(
       if (navigation !== previousNavigation) { log('confirm-navigation', context); previousNavigation = navigation }
       if ((!context.matches && !context.transitioning) || detached) return finish('unknown', 'page-changed-after-submit')
       // A fast next action can supersede this run; still read the acknowledgement.
-      const snapshot = await contents.executeJavaScript(`window.__cmdTerminalInterceptor?.fileSendStatus(${JSON.stringify(token)})`) as { status?: string; filesPending?: boolean }
+      lastCallMethod = 'fileSendStatus'
+      let snapshot: { status?: string; filesPending?: boolean }
+      try {
+        snapshot = await evalWithTimeout<{ status?: string; filesPending?: boolean }>(
+          `window.__cmdTerminalInterceptor?.fileSendStatus(${JSON.stringify(token)})`,
+          false,
+          CONFIRM_CALL_TIMEOUT_MS,
+          false
+        )
+      } catch (error) {
+        if ((error as Error)?.message === 'page-call-timeout') {
+          log('confirm-read-timeout', { method: lastCallMethod })
+          if (!(options.confirmationCurrent ?? isCurrent)() || signal.aborted) return finish('unknown', 'context-changed-after-submit')
+          await pause(150)
+          continue
+        }
+        throw error
+      }
       const diagnostics = diagnosticSnapshot(snapshot)
       const signature = JSON.stringify(diagnostics)
       if (signature !== previousConfirmation) { log('confirm-state', diagnostics); previousConfirmation = signature }
@@ -813,12 +858,19 @@ export async function sendPageFiles(
     }
     return finish('unknown', 'message-confirm-timeout')
   } catch (error) {
-    log('exception', { message: (error as Error).message?.slice(0, 500) })
+    const message = (error as Error)?.message?.slice(0, 500) || ''
+    if (message === 'page-call-timeout') {
+      log('page-call-timeout', { method: lastCallMethod, submitted })
+      if (submitted) return finish('unknown', 'page-call-timeout')
+      if (signal.aborted || !current()) return finish('cancelled', 'context-changed')
+      return finish(stage === 'begin' ? 'busy' : 'upload-failed', stage === 'begin' ? 'page-unresponsive' : 'page-call-timeout')
+    }
+    log('exception', { message })
     return finish(submitted ? 'unknown' : signal.aborted || !current() ? 'cancelled' : 'upload-failed', 'exception')
   } finally {
     if (!contents.isDestroyed()) {
       try {
-        const released = await contents.executeJavaScript(`window.__cmdTerminalInterceptor?.releaseFileSend(${JSON.stringify(token)})`)
+        const released = await evalWithTimeout<unknown>(`window.__cmdTerminalInterceptor?.releaseFileSend(${JSON.stringify(token)})`, false, RELEASE_CALL_TIMEOUT_MS, false)
         log('release-result', { released: released === true, submitted })
       } catch { log('release-unavailable') }
     }

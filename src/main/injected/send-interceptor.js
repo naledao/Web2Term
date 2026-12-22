@@ -74,6 +74,7 @@
     messageIdAttr: 'data-chatgpt-selection-message-id',
     messageIdAttrs: ['data-chatgpt-selection-message-id', 'data-dil-message-id'],
     fileDraftIgnoreSelector: 'button[aria-label="选择 ChatGPT 模型"], button[aria-haspopup="menu"][data-selected-reasoning-effort]',
+    filePlaceholderComposerSelectors: ['textarea#pending-home-input'],
     disabledControlSelectors: [],
     fileTurnPositionAttr: '',
     fileTurnPositionSelector: '',
@@ -4720,10 +4721,13 @@
   let chatgptHomePromptStart = ''
   let homeDraftPath = location.pathname
   let userEditedHomeComposer = false
+  let attemptedHomeDrafts = new Set()
+  let restoringHomeDraft = false
   const resetHomeDraftState = () => {
     if (location.pathname !== homeDraftPath) {
       homeDraftPath = location.pathname
       userEditedHomeComposer = false
+      attemptedHomeDrafts.clear()
     }
   }
   const NON_EDIT_HOME_KEYS = new Set(['Tab', 'Shift', 'Control', 'Alt', 'Meta', 'Escape', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown', 'CapsLock'])
@@ -4741,13 +4745,23 @@
   }
   const restoreChatgptHomeDraft = () => {
     resetHomeDraftState()
-    if (!chatgptHomePromptStart || location.origin !== 'https://chatgpt.com' || location.pathname !== '/' ||
+    if (restoringHomeDraft || !chatgptHomePromptStart || location.origin !== 'https://chatgpt.com' || location.pathname !== '/' ||
         state.programmatic || fileSend || focusEditing || userEditedHomeComposer) return
     const composer = getComposer()
-    const draft = readComposer(composer)
-    if (!draft || draftAttachmentEvidence() || hasDraftImageAttachment() || findStopButton()) return
-    insertText(composer, '')
-    groupDraft = null
+    if (!composer || PAGE.filePlaceholderComposerSelectors?.some((selector) => composer.matches?.(selector))) return
+    const collapsed = collapse(readComposer(composer))
+    // An empty ProseMirror editor reports innerText === '\n'. Require non-whitespace text and cap
+    // clear attempts per visit so MutationObserver can never loop on an empty or controlled editor.
+    if (!collapsed || attemptedHomeDrafts.size >= 3 || attemptedHomeDrafts.has(collapsed) ||
+        draftAttachmentEvidence() || hasDraftImageAttachment() || findStopButton()) return
+    attemptedHomeDrafts.add(collapsed)
+    restoringHomeDraft = true
+    try {
+      insertText(composer, '')
+      groupDraft = null
+    } finally {
+      restoringHomeDraft = false
+    }
   }
 
   /**
@@ -9505,6 +9519,8 @@
       if (approval === 'pending') return 'attachment-approval-pending'
       const composer = getComposer()
       if (!composer) return 'no-composer'
+      if (state.programmatic) return 'busy'
+      if (PAGE.filePlaceholderComposerSelectors?.some((selector) => composer.matches?.(selector))) return 'page-loading'
       if (fileSend?.token === token && !fileSend.submitted && composerMatches(composer, '')) {
         if (fileSend.edited) return 'busy'
         if (typeof focusCancelDialogBusy === 'function' && focusCancelDialogBusy()) return 'busy'
@@ -9524,9 +9540,12 @@
         if (!fileSend.selected) { fileSend.chooserControls = new WeakSet(); fileSend.chooserSteps = {}; fileSend.lastChooserClick = null }
         return fileSend.selected ? 'resume' : 'ok'
       }
-      if (state.programmatic || (typeof focusCancelDialogBusy === 'function' && focusCancelDialogBusy()) || findStopButton() ||
+      const root = attachmentRoot()
+      if (!root) return 'no-composer'
+      if (!PAGE.fileLocalUploadSelector && !findSendButton() && !root.matches?.('form') &&
+        !document.querySelector(PAGE.fileInputSelector || 'input[type="file"]')) return 'page-loading'
+      if ((typeof focusCancelDialogBusy === 'function' && focusCancelDialogBusy()) || findStopButton() ||
         collapse(readComposer(composer)) !== '' || draftAttachmentEvidence()) return 'busy'
-      if (!attachmentRoot()) return 'no-composer'
       const input = PAGE.fileLocalUploadSelector ? null : files.length ? findAttachmentInput(files) : null
       if (files.length && !input && !PAGE.fileLocalUploadSelector) {
         const candidates = [...document.querySelectorAll('input[type="file"]')].filter((item) => !item.disabled && (files.length === 1 || item.multiple))

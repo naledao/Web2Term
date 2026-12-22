@@ -6968,6 +6968,8 @@ export class SessionRuntime {
             return '等待目标页面当前任务完成…'
           }
           if (reason === 'no-composer') return '未找到网页输入框，请切入成员视图检查登录或加载状态…'
+          if (reason === 'page-loading') return '等待目标页面加载完成…'
+          if (reason === 'page-unresponsive') return '目标页面响应超时，正在重试…'
           if (reason === 'insert-failed') return '网页暂未接受输入，正在重试…'
           return '目标页面正忙，正在重试…'
         }
