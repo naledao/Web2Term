@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactElement } from 'react'
 import { CHAT_PLATFORMS, platformById } from '@shared/platforms'
 import { DEFAULT_PLATFORM_ACCOUNT_ID, supportsPlatformAccounts } from '@shared/platform-accounts'
@@ -95,6 +95,7 @@ export default function GroupAgentAssistantPanel({
   const [appliedMarks, setAppliedMarks] = useState<Record<string, 'all' | 'name' | 'role'>>({})
 
   const activeSessionIdRef = useRef<string | null>(null)
+  const submissionRef = useRef<symbol | null>(null)
   const webViewportRef = useRef<HTMLDivElement>(null)
   const messagesEndRef = useRef<HTMLDivElement>(null)
 
@@ -158,13 +159,14 @@ export default function GroupAgentAssistantPanel({
   }, [])
 
   // Start (or restart) the isolated assistant page whenever platform/account/reset changes.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!hasSelection) return
     let active = true
     setStartError('')
     setSendError('')
     setAppliedMarks({})
     setAssistantState(null)
+    setSubmitting(false)
     activeSessionIdRef.current = null
 
     let createdId: string | null = null
@@ -188,12 +190,12 @@ export default function GroupAgentAssistantPanel({
 
     return () => {
       active = false
-      const toClose = createdId ?? activeSessionIdRef.current
-      if (toClose) {
-        window.api.setGroupAgentAssistantViewport(toClose, null, false)
-        window.api.closeGroupAgentAssistant(toClose)
+      submissionRef.current = null
+      if (createdId) {
+        window.api.setGroupAgentAssistantViewport(createdId, null, false)
+        window.api.closeGroupAgentAssistant(createdId)
       }
-      if (activeSessionIdRef.current === toClose) activeSessionIdRef.current = null
+      if (activeSessionIdRef.current === createdId) activeSessionIdRef.current = null
     }
   }, [groupId, mode, platformId, selectedAccountId, hasSelection, sessionEpoch])
 
@@ -249,14 +251,17 @@ export default function GroupAgentAssistantPanel({
     input.trim().length > 0
   )
 
-  const sendMessage = useCallback(async (overrideText?: string): Promise<void> => {
+  const sendMessage = useCallback(async (): Promise<void> => {
     const sessionId = assistantState?.id
-    const text = (overrideText ?? input).trim()
-    if (!sessionId || !text || isBusy || startError) return
+    const text = input.trim()
+    if (!sessionId || activeSessionIdRef.current !== sessionId || submissionRef.current || !text || isBusy || startError) return
     if (text.length > GROUP_AGENT_ASSISTANT_MAX_INPUT) {
       setSendError(`输入内容过长，请控制在 ${GROUP_AGENT_ASSISTANT_MAX_INPUT} 字以内。`)
       return
     }
+    const submission = Symbol()
+    submissionRef.current = submission
+    const isCurrent = (): boolean => activeSessionIdRef.current === sessionId && submissionRef.current === submission
     setSubmitting(true)
     setSendError('')
     try {
@@ -283,16 +288,20 @@ export default function GroupAgentAssistantPanel({
           includeGroupContext
         }
       })
+      if (!isCurrent()) return
       if (!result.ok) {
-        setSendError(result.error || '发送失败，请重试。')
+        if (!result.cancelled) setSendError(result.error || '发送失败，请重试。')
         return
       }
-      if (overrideText === undefined) setInput('')
+      if (!result.keepInput) setInput(current => current === input ? '' : current)
       setShowWebView(false)
     } catch (cause) {
-      setSendError(cleanError(cause))
+      if (isCurrent()) setSendError(cleanError(cause))
     } finally {
-      setSubmitting(false)
+      if (isCurrent()) {
+        submissionRef.current = null
+        setSubmitting(false)
+      }
     }
   }, [
     assistantState?.id,
@@ -327,6 +336,8 @@ export default function GroupAgentAssistantPanel({
   }
 
   const resetConversation = (): void => {
+    submissionRef.current = null
+    setSubmitting(false)
     setShowWebView(false)
     setSendError('')
     setSessionEpoch(epoch => epoch + 1)
@@ -334,6 +345,8 @@ export default function GroupAgentAssistantPanel({
 
   const stopWaiting = (): void => {
     if (!assistantState?.id) return
+    submissionRef.current = null
+    setSubmitting(false)
     window.api.stopGroupAgentAssistant(assistantState.id)
   }
 

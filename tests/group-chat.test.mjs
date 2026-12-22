@@ -1571,6 +1571,7 @@ function mountAgentDialog(props, api) {
         const index = useSlot(() => typeof initial === 'function' ? initial() : initial)
         return [slots[index], value => { slots[index] = typeof value === 'function' ? value(slots[index]) : value }]
       },
+      useId: () => 'agent-name',
       useRef(initial) { return slots[useSlot(() => ({ current: initial }))] },
       useMemo: calculate => calculate(),
       useEffect: effect => { accountEffect = effect },
@@ -1582,6 +1583,7 @@ function mountAgentDialog(props, api) {
     '@shared/platform-accounts': platformAccounts,
     '@shared/group-chat': groupChat,
     './AppPopover': {},
+    './GroupAgentAssistantPanel': { default: () => null },
     './GroupDialogs.css': {}
   }, { window: { api } })
 

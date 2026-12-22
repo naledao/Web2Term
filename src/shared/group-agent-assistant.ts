@@ -80,10 +80,9 @@ export interface GroupAgentAssistantSendRequest {
   context: GroupAgentAssistantContext
 }
 
-export interface GroupAgentAssistantSendResult {
-  ok: boolean
-  error?: string
-}
+export type GroupAgentAssistantSendResult =
+  | { ok: true; keepInput?: boolean }
+  | { ok: false; error?: string; cancelled?: boolean }
 
 export const GROUP_AGENT_ASSISTANT_MAX_INPUT = 6_000
 export const GROUP_AGENT_ASSISTANT_MAX_CONTEXT_AGENTS = 20
@@ -132,13 +131,15 @@ export function buildAgentAssistantInitialPrompt(
     '3. 请勿输出可执行命令 JSON 或工具调用 JSON 代码块。',
     '',
     '【输出格式要求】',
-    '可以在结构化块外用 1-3 句简短说明设计思路。只要给出候选方案，就请用以下标签包裹输出：',
+    '可以在代码块外用 1-3 句简短说明设计思路。只要给出候选方案，请把完整草案放在一个带 xml 标记的 Markdown 代码块里，让标签按原文显示：',
+    '```xml',
     '<agent_draft>',
     '<name>Agent名称</name>',
     '<role_prompt>',
     '角色职责提示词正文',
     '</role_prompt>',
     '</agent_draft>',
+    '```',
     '如果用户的需求过于模糊、确实需要先追问澄清，也可以先不输出 <agent_draft> 标签，直接简短提问。'
   ]
 
@@ -183,10 +184,12 @@ export function buildAgentAssistantInitialPrompt(
 /** Build a follow-up turn prompt while keeping the user's bubble clean. */
 export function buildAgentAssistantFollowUpPrompt(userInput: string): string {
   const need = String(userInput ?? '').trim()
-  return `${need}\n\n（如果本轮给出新版名称或职责提示词建议，请继续用 <agent_draft><name>…</name><role_prompt>…</role_prompt></agent_draft> 包裹输出。）`
+  return `${need}\n\n（如果本轮给出新版名称或职责提示词建议，请把完整的 <agent_draft><name>…</name><role_prompt>…</role_prompt></agent_draft> 放在一个带 xml 标记的 Markdown 代码块里。）`
 }
 
-const DRAFT_BLOCK_RE = /(?:```[a-zA-Z0-9_-]*\s*\n)?<agent_draft>\s*([\s\S]*?)\s*<\/agent_draft>(?:\s*\n```)?/gi
+const DRAFT_BLOCK_RE = /<agent_draft>\s*([\s\S]*?)\s*<\/agent_draft>/gi
+const OPEN_DRAFT_FENCE_RE = /(?:^|\n)[ \t]*(`{3,}|~{3,})[a-zA-Z0-9_-]*[ \t]*\n[ \t]*$/
+const CLOSE_DRAFT_FENCE_RE = /^[ \t]*\n[ \t]*(`{3,}|~{3,})[ \t]*(?=\n|$)/
 const NAME_TAG_RE = /<name>\s*([\s\S]*?)\s*<\/name>/i
 const ROLE_TAG_RE = /<role_prompt>\s*([\s\S]*?)\s*<\/role_prompt>/i
 
@@ -224,8 +227,14 @@ export function parseAgentDraftFromReply(replyText: string): {
       }
     }
     if (lastValidDraft && lastValidMatch && lastValidMatch.index !== undefined) {
-      const before = raw.slice(0, lastValidMatch.index)
-      const after = raw.slice(lastValidMatch.index + lastValidMatch[0].length)
+      let before = raw.slice(0, lastValidMatch.index)
+      let after = raw.slice(lastValidMatch.index + lastValidMatch[0].length)
+      const opening = OPEN_DRAFT_FENCE_RE.exec(before)
+      const closing = CLOSE_DRAFT_FENCE_RE.exec(after)
+      if (opening && closing && opening[1][0] === closing[1][0] && closing[1].length >= opening[1].length) {
+        before = before.slice(0, opening.index)
+        after = after.slice(closing[0].length)
+      }
       const displayText = `${before}\n\n${after}`.replace(/\n{3,}/g, '\n\n').trim()
       return { displayText, draft: lastValidDraft }
     }

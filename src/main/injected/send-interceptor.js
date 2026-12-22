@@ -4538,6 +4538,15 @@
       return
     }
 
+    if (sendContext.scope?.canSubmit && !sendContext.scope.canSubmit()) {
+      const current = getComposer()
+      if (current && composerMatches(current, text)) insertText(current, '')
+      groupDraft = null
+      state.programmatic = false
+      if (done) done(sendContext.scope.attempted ? 'stuck' : 'conversation-changed')
+      return
+    }
+
     const button = findSendButton()
     const element = getComposer()
     const generating = findStopButton() !== null
@@ -9086,6 +9095,12 @@
     if (PAGE.fileUserTurnSelector && /:assistant$/.test(String(roleNode?.getAttribute('data-content-search-unit-key') || ''))) return false
     return !(PAGE.fileAssistantSelectors || []).some((selector) => node.matches?.(selector) || node.querySelector?.(selector))
   })
+  const agentAssistantBoundary = () => {
+    const user = fileUserTurns().filter(isVisibleElement).sort((a, b) =>
+      a === b ? 0 : a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1).at(-1)
+    const marker = String(user?.textContent || '').match(/【(W2T_AGENT_[a-f0-9]{32})】/)?.[1] || ''
+    return { user, marker, hasHistory: !!user || queryAllMessages().some(isVisibleElement) }
+  }
   const fileTurnBoundary = (parent, unit) => ({
     hasOtherMessages: [...PAGE.messageSelectors, ...(PAGE.fileUserTurnSelector ? [PAGE.fileUserTurnSelector] : [])].some((selector) => parent.matches(selector) || [...parent.querySelectorAll(selector)].some((message) => message !== unit && !unit.contains(message))),
     hasAssistant: PAGE.assistantReplySelectors.some((selector) => parent.matches(selector) || parent.querySelector(selector)),
@@ -10494,10 +10509,10 @@
       ))
     },
 
-    sendScopedUser(text, expectedPath, token, allowNewConversation = false, group = false) {
+    sendScopedUser(text, expectedPath, token, allowNewConversation = false, group = false, canSubmit = null) {
       if (typeof token !== 'string' || !/^[\w-]{1,128}$/.test(token)) return Promise.resolve('invalid')
       if (scopedUserSend || state.programmatic) return Promise.resolve('busy')
-      const scope = { token, path: expectedPath, allowNewConversation, group, cancelled: false, attempted: false, payload: null }
+      const scope = { token, path: expectedPath, allowNewConversation, group, canSubmit, cancelled: false, attempted: false, payload: null }
       scopedUserSend = scope
       return this.sendUser(text, expectedPath, { scope, fromFocus: group }).finally(() => {
         if (scopedUserSend === scope) scopedUserSend = null
@@ -11900,6 +11915,35 @@
       }
       pendingNativeExpand = null
       return { outcome: 'done' }
+    },
+    /** Submit to the inspected route, including when a site keeps temporary chats on one URL. */
+    sendAgentAssistant(text, origin, path, token, allowNewConversation, homeMarker) {
+      const canSubmit = () => {
+        if (location.origin !== origin || location.pathname !== path) return false
+        if (homeMarker === null) return true
+        const boundary = agentAssistantBoundary()
+        return homeMarker ? boundary.marker === homeMarker : !boundary.hasHistory
+      }
+      if (!canSubmit()) return 'conversation-changed'
+      return this.sendScopedUser(text, path, token, allowNewConversation, true, canSubmit)
+    },
+    /** Only read a reply or an error after the user row belonging to this send. */
+    agentAssistantSnapshot(origin, path, marker) {
+      if (location.origin !== origin || location.pathname !== path) return null
+      const boundary = agentAssistantBoundary()
+      const snapshot = { path, ready: !!getComposer(), generating: focusGenerationState(),
+        userMarker: boundary.marker, hasHistory: boundary.hasHistory }
+      if (!marker || marker !== boundary.marker) return snapshot
+
+      const follows = node => !!node && !!(boundary.user.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING)
+      const latest = latestReplyNode(queryAllAssistant().filter(node => isAssistantTurn(node) && isVisibleElement(node)))
+      const failure = PAGE.replyError && latestReplyError()
+      const sendFailure = focusSendFailureOf()
+      const replyError = failure && follows(failure.node) ? { message: failure.message } : null
+      const answer = !replyError && follows(latest) ? readReplyMarkdown(latest) || readReplyText(latest) : ''
+      return { ...snapshot, answer: answer.slice(0, 250000), replyError,
+        sendFailure: sendFailure && (boundary.user === sendFailure.row || boundary.user.contains(sendFailure.row) ||
+          sendFailure.row.contains(boundary.user)) ? sendFailure.data : null }
     },
     /** Read the worker reply, optionally rerunning a refused reply for the owned request. */
     compactionSnapshot(marker, fileName, retryPath) {

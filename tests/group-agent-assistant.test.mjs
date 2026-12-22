@@ -1,16 +1,17 @@
 // Isolated offline tests only: no Electron, user database, shell, or network.
 // Run with Node.js 22.12+ using: node --test tests/group-agent-assistant.test.mjs
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { Script } from 'node:vm'
+import { Script, createContext } from 'node:vm'
 import ts from 'typescript'
 
 const compile = source => ts.transpileModule(source, {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX }
 }).outputText
 
-function loadModule(relativePath, deps = {}) {
+function loadModule(relativePath, deps = {}, globals = {}) {
   const exports = {}
   const module = { exports }
   const code = compile(readFileSync(new URL(relativePath, import.meta.url), 'utf8'))
@@ -28,6 +29,8 @@ function loadModule(relativePath, deps = {}) {
     Object,
     Error,
     RegExp,
+    URL,
+    ...globals,
     require(name) {
       if (Object.hasOwn(deps, name)) return deps[name]
       throw new Error('Unexpected test dependency: ' + name)
@@ -69,6 +72,7 @@ test('buildAgentAssistantInitialPrompt includes group context and excludes self 
   })
 
   assert.match(prompt, /<agent_draft>/)
+  assert.match(prompt, /```xml\n<agent_draft>\n<name>Agent名称<\/name>[\s\S]+<\/agent_draft>\n```/)
   assert.match(prompt, /群名：知识库优化/)
   assert.match(prompt, /自动接力/)
   assert.match(prompt, /代码审查（gemini）/)
@@ -99,6 +103,7 @@ test('buildAgentAssistantFollowUpPrompt preserves user text and tag reminder', (
   const prompt = assistant.buildAgentAssistantFollowUpPrompt('名字改成再短一点')
   assert.match(prompt, /^名字改成再短一点/)
   assert.match(prompt, /<agent_draft>/)
+  assert.match(prompt, /xml.*Markdown 代码块/)
 })
 
 test('parseAgentDraftFromReply extracts structured draft and cleans prose', () => {
@@ -141,6 +146,14 @@ test('parseAgentDraftFromReply supports fenced block and picks the last valid dr
   assert.doesNotMatch(parsed.displayText, /新提示词/)
 })
 
+test('parseAgentDraftFromReply removes the outer fence and preserves code in the role prompt', () => {
+  const rolePrompt = ['检查前先给出示例：', '```text', '示例', '```'].join('\n')
+  const reply = ['可直接使用。', '````xml', '<agent_draft><name>审查员</name>', '<role_prompt>', rolePrompt,
+    '</role_prompt></agent_draft>', '````'].join('\n')
+  assert.deepEqual({ ...assistant.parseAgentDraftFromReply(reply).draft }, { name: '审查员', rolePrompt })
+  assert.equal(assistant.parseAgentDraftFromReply(reply).displayText, '可直接使用。')
+})
+
 test('parseAgentDraftFromReply supports partial draft and fallback without wrapper', () => {
   const partial = assistant.parseAgentDraftFromReply('仅改提示词：\n<agent_draft><role_prompt>只关注性能指标。</role_prompt></agent_draft>')
   assert.deepEqual({ ...partial.draft }, { name: '', rolePrompt: '只关注性能指标。' })
@@ -175,4 +188,322 @@ test('validateDraftNameForGroup detects reserved and duplicate names while exclu
   assert.match(assistant.validateDraftNameForGroup('architect', existing) ?? '', /重名/)
   assert.equal(assistant.validateDraftNameForGroup('Architect', existing, 'a2'), null)
   assert.equal(assistant.validateDraftNameForGroup('数据库顾问', existing), null)
+})
+
+const fakePlatform = {
+  id: 'test', label: '测试平台', homeUrl: 'https://assistant.invalid/prompts/new_chat',
+  page: { newChatPathPattern: '^(?:/u/1)?/prompts/new_chat$' },
+  conversationIdFromPath: path => /^(?:\/u\/1)?\/prompts\/(new-thread|other-thread)\/?$/.exec(path)?.[1] ?? null
+}
+const context = { mode: 'create', includeGroupContext: false }
+const turn = '<agent_draft><name>审查员</name><role_prompt>检查回归风险。</role_prompt></agent_draft>'
+const drain = () => new Promise(resolve => setImmediate(resolve))
+
+function deferred() {
+  let resolve, reject
+  const promise = new Promise((complete, fail) => { resolve = complete; reject = fail })
+  return { promise, resolve, reject }
+}
+
+function assistantSession() {
+  let now = 0, poll, sequence = 0, state, snapshot = {}, contents
+  let startSend = () => 'ok'
+  let beforeSnapshot = () => {}
+  const sends = [], cancels = [], configurations = []
+  class Contents extends EventEmitter {
+    location = new URL('about:blank')
+    setUserAgent() {}
+    setWindowOpenHandler() {}
+    setBackgroundThrottling() {}
+    isDestroyed() { return false }
+    getURL() { return this.location.href }
+    async loadURL(url) { this.location = new URL(url) }
+  }
+  class View {
+    webContents = new Contents()
+    constructor() { contents = this.webContents }
+    setBackgroundColor() {}
+    setBounds() {}
+    setVisible() {}
+  }
+  const bridge = {
+    configure(options) { configurations.push(options) },
+    async agentAssistantSnapshot(origin, pathname, marker) {
+      await beforeSnapshot()
+      if (origin !== contents.location.origin || pathname !== contents.location.pathname) return null
+      const { answer, replyError, ...base } = snapshot
+      return { path: pathname, ready: true, generating: 'idle', userMarker: '', hasHistory: false, ...base,
+        ...(marker && marker === base.userMarker ? { answer, replyError } : {}) }
+    },
+    sendAgentAssistant(...args) {
+      sends.push(args)
+      return startSend()
+    },
+    cancelScopedUser(token) { cancels.push(token) }
+  }
+  const { GroupAgentAssistantService } = loadModule('../src/main/group-agent-assistant.ts', {
+    electron: { WebContentsView: View },
+    'node:crypto': { randomUUID: () => (++sequence).toString(16).padStart(32, '0') },
+    '../shared/deepseek-question': {},
+    '../shared/focus-chat': { focusInterceptorPage: (_id, page) => page },
+    '../shared/group-agent-assistant': assistant,
+    '../shared/platform-accounts': { supportsPlatformAccounts: () => false, DEFAULT_PLATFORM_ACCOUNT_ID: 'default' },
+    '../shared/platforms': { platformById: () => fakePlatform },
+    './embed': { prepareChatBrowserIdentity() {} },
+    './embed-permissions': { blockPlatformWebNotifications() {} },
+    './platform-accounts': {},
+    './question-chat-page': {
+      async questionPageCall(page, source) {
+        return new Script(source).runInNewContext({ location: page.location, window: { __cmdTerminalInterceptor: bridge } })
+      }
+    },
+    './injected/send-interceptor.js?raw': { default: '' },
+    './injected/theme.js?raw': { default: '' }
+  }, { Date: { now: () => now }, setInterval(fn) { poll = fn; return 1 }, clearInterval() { poll = undefined } })
+
+  const parent = Object.assign(new EventEmitter(), {
+    isDestroyed: () => false, getContentSize: () => [1440, 900], contentView: { addChildView() {}, removeChildView() {} }
+  })
+  const owner = new Contents()
+  const service = new GroupAgentAssistantService({}, 'light', next => { state = next })
+  const { id } = service.start(parent, owner, { platformId: 'test' })
+  return {
+    sends, cancels, configurations, get state() { return state },
+    navigate(path, pageSnapshot = {}, isSameDocument = false) {
+      contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument })
+      contents.location = new URL(path, contents.location)
+      snapshot = pageSnapshot
+    },
+    snapshot(value) { snapshot = value },
+    beforeSnapshot(value) { beforeSnapshot = value },
+    startSend(value) { startSend = value },
+    send(text = '帮我起草') { return service.send(owner, { sessionId: id, text, context }) },
+    stop() { service.stopWaiting(owner, id) },
+    marker() { return /【(W2T_AGENT_[a-f0-9]{32})】/.exec(sends.at(-1)[0])[1] },
+    async tick(ms = 0) { now += ms; poll?.(); await drain() }
+  }
+}
+
+test('the assistant refuses history before the first send and rechecks the route after reading the page', async () => {
+  const page = assistantSession()
+  await page.tick()
+  page.navigate('/prompts/other-thread')
+  assert.equal((await page.send()).ok, false)
+  assert.equal(page.sends.length, 0)
+
+  page.navigate('/u/1/prompts/new_chat', { hasHistory: true })
+  assert.equal((await page.send()).ok, false)
+  assert.equal(page.sends.length, 0)
+
+  page.snapshot({})
+  const read = deferred()
+  page.beforeSnapshot(() => read.promise)
+  const pending = page.send()
+  await drain()
+  page.navigate('/prompts/other-thread')
+  read.resolve()
+  assert.equal((await pending).ok, false)
+  assert.equal(page.sends.length, 0)
+})
+
+test('the assistant binds only the new thread with its prompt and accepts repeated answers on new user turns', async () => {
+  const page = assistantSession()
+  await page.tick()
+  assert.equal((await page.send()).ok, true)
+  const first = page.marker()
+  page.navigate('/prompts/other-thread', { hasHistory: true, answer: '不相关的回答' }, true)
+  await page.tick(3000)
+  assert.equal(page.state.messages.length, 1)
+  page.navigate('/prompts/new-thread', { hasHistory: true, userMarker: first, answer: turn })
+  await page.tick()
+  await page.tick(1500)
+  assert.equal(page.state.messages.at(-1).draft.name, '审查员')
+  assert.equal(page.state.status, 'ready')
+
+  page.navigate('/prompts/other-thread')
+  assert.equal((await page.send()).ok, false)
+  assert.equal(page.sends.length, 1)
+  page.navigate('/prompts/new-thread', { hasHistory: true, userMarker: first, answer: turn })
+  assert.equal((await page.send('原样再发一遍')).ok, true)
+  assert.notEqual(page.marker(), first)
+  assert.equal(page.sends.at(-1)[4], false)
+  page.snapshot({ hasHistory: true, userMarker: page.marker(), answer: turn })
+  await page.tick()
+  await page.tick(1500)
+  assert.equal(page.state.messages.filter(message => message.role === 'assistant').length, 2)
+  assert.equal(page.state.status, 'ready')
+})
+
+test('stopping while a send is unconfirmed cancels its token and drops the late result', async () => {
+  const page = assistantSession()
+  const outcome = deferred()
+  await page.tick()
+  page.startSend(() => outcome.promise)
+  const pending = page.send()
+  await drain()
+  assert.equal(page.state.status, 'sending')
+  page.stop()
+  assert.equal(page.state.status, 'ready')
+  assert.equal(page.cancels.at(-1), page.sends.at(-1)[3])
+  outcome.resolve('ok')
+  assert.equal((await pending).cancelled, true)
+  await page.tick(2000)
+  assert.equal(page.state.status, 'ready')
+  assert.equal(page.state.messages.length, 0)
+})
+
+test('a full navigation after the first press keeps waiting for the owned reply error', async () => {
+  const page = assistantSession()
+  await page.tick()
+  page.startSend(() => {
+    page.navigate('/u/1/prompts/new-thread', {
+      hasHistory: true, userMarker: page.marker(), replyError: { message: 'Permission denied' }
+    })
+    throw new Error('page reloaded')
+  })
+  const result = await page.send()
+  assert.equal(result.ok, true)
+  assert.equal(result.keepInput, true)
+  await page.tick()
+  assert.equal(page.state.status, 'error')
+  assert.equal(page.state.error, 'Permission denied')
+  assert.ok(page.configurations.length >= 2)
+  assert.ok(page.configurations.every(config => !config.armBaseline))
+})
+
+test('the injected bridge checks the current user row for both dispatch and reply ownership', () => {
+  const source = readFileSync(new URL('../src/main/injected/send-interceptor.js', import.meta.url), 'utf8')
+  const file = ts.createSourceFile('send-interceptor.js', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
+  const find = (node, predicate) => predicate(node) ? node : ts.forEachChild(node, child => find(child, predicate))
+  const method = name => find(file, node => ts.isMethodDeclaration(node) && node.name.getText(file) === name).getText(file)
+  const boundary = find(file, node => ts.isVariableDeclaration(node) && node.name.getText(file) === 'agentAssistantBoundary')
+
+  const marker = 'W2T_AGENT_' + 'a'.repeat(32)
+  const userRow = (index, textContent) => ({ index, textContent,
+    compareDocumentPosition: other => index < other.index ? 4 : 2 })
+  const user = userRow(2, `【${marker}】需求`)
+  const olderReply = { index: 1, text: turn }
+  const currentReply = { index: 3, text: turn }
+  const location = new URL(fakePlatform.homeUrl)
+  let users = [userRow(0, '上一轮'), user], replies = [olderReply, currentReply], failure = null
+  const sandbox = createContext({
+    location, Node: { DOCUMENT_POSITION_FOLLOWING: 4 }, PAGE: { replyError: {} },
+    fileUserTurns: () => users, queryAllMessages: () => [...users, ...replies],
+    queryAllAssistant: () => replies, latestReplyNode: rows => rows.at(-1),
+    isVisibleElement: () => true, isAssistantTurn: () => true,
+    getComposer: () => ({}), focusGenerationState: () => 'idle',
+    latestReplyError: () => failure, focusSendFailureOf: () => null,
+    readReplyMarkdown: node => node.text, readReplyText: node => node.text
+  })
+  sandbox.agentAssistantBoundary = new Script(boundary.initializer.getText(file)).runInContext(sandbox)
+  const bridge = new Script(`({${method('sendAgentAssistant')}, ${method('agentAssistantSnapshot')}})`).runInContext(sandbox)
+  const snapshot = () => bridge.agentAssistantSnapshot(location.origin, location.pathname, marker)
+
+  assert.equal(snapshot().answer, turn)
+  replies = [olderReply]
+  assert.equal(snapshot().answer, '')
+  failure = { node: currentReply, message: 'Permission denied' }
+  assert.equal(snapshot().replyError.message, 'Permission denied')
+
+  let canSubmit
+  bridge.sendScopedUser = (...args) => { canSubmit = args.at(-1); return 'ok' }
+  const send = previousMarker => bridge.sendAgentAssistant('下一轮', location.origin, location.pathname, 'token', true, previousMarker)
+  assert.equal(send(''), 'conversation-changed')
+  assert.equal(send(marker), 'ok')
+  assert.equal(canSubmit(), true)
+  users = [...users, userRow(4, '另一个对话中的用户消息')]
+  assert.equal(canSubmit(), false)
+  assert.equal(snapshot().replyError, undefined)
+})
+
+function mountAssistantPanel(api) {
+  const slots = []
+  let cursor = 0, effects
+  const useSlot = initialize => {
+    const index = cursor++
+    if (!(index in slots)) slots[index] = initialize()
+    return index
+  }
+  const useEffect = (effect, deps) => {
+    const slot = slots[useSlot(() => ({}))]
+    if (slot.deps && deps.every((value, i) => Object.is(value, slot.deps[i]))) return
+    effects.push(() => {
+      slot.cleanup?.()
+      slot.deps = deps
+      slot.cleanup = effect()
+    })
+  }
+  const jsx = (type, props) => ({ type, props })
+  const { default: Panel } = loadModule('../src/renderer/src/components/GroupAgentAssistantPanel.tsx', {
+    react: {
+      useState(initial) {
+        const index = useSlot(() => typeof initial === 'function' ? initial() : initial)
+        return [slots[index], next => { slots[index] = typeof next === 'function' ? next(slots[index]) : next }]
+      },
+      useRef(initial) { return slots[useSlot(() => ({ current: initial }))] },
+      useCallback: callback => callback, useMemo: calculate => calculate(),
+      useEffect, useLayoutEffect: useEffect
+    },
+    'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'fragment' },
+    '@shared/platforms': { CHAT_PLATFORMS: [fakePlatform], platformById: () => fakePlatform },
+    '@shared/platform-accounts': { DEFAULT_PLATFORM_ACCOUNT_ID: 'default', supportsPlatformAccounts: () => false },
+    '@shared/group-chat': groupChat,
+    '@shared/group-agent-assistant': assistant,
+    './GroupAgentAssistantPanel.css': {}
+  }, { window: { api } })
+  const props = { groupId: 'group', groupTitle: '测试群聊', mode: 'create', targetPlatformId: 'claude', existingAgents: [] }
+  return () => {
+    cursor = 0
+    effects = []
+    const tree = Panel(props)
+    effects.forEach(run => run())
+    const elements = []
+    const visit = item => {
+      if (Array.isArray(item)) item.forEach(visit)
+      else if (item?.props) { elements.push(item); visit(item.props.children) }
+    }
+    visit(tree)
+    return elements
+  }
+}
+
+test('a replaced assistant session ignores old success and error callbacks and preserves newly typed input', async () => {
+  let session = 0
+  const sends = []
+  const render = mountAssistantPanel({
+    async startGroupAgentAssistant() { return { id: String(++session), status: 'ready', messages: [] } },
+    onGroupAgentAssistantState() { return () => {} },
+    setGroupAgentAssistantViewport() {},
+    closeGroupAgentAssistant() {},
+    sendGroupAgentAssistantMessage(request) {
+      const reply = deferred()
+      sends.push({ ...reply, sessionId: request.sessionId })
+      return reply.promise
+    }
+  })
+  const button = label => render().find(item => item.type === 'button' && item.props.children === label).props
+  const input = () => render().find(item => item.type === 'textarea').props
+  render()
+  render()
+  await drain()
+  input().onChange({ target: { value: '原请求' } })
+  button('发送').onClick()
+  button('新开对话').onClick()
+  render()
+  await drain()
+  input().onChange({ target: { value: '新会话的请求' } })
+  assert.equal(button('发送').disabled, false)
+  button('发送').onClick()
+  sends[0].resolve({ ok: true })
+  await drain()
+  assert.equal(input().value, '新会话的请求')
+  assert.equal(button('发送中…').disabled, true)
+  button('新开对话').onClick()
+  render()
+  await drain()
+  sends[1].resolve({ ok: false, error: '旧会话已关闭' })
+  await drain()
+  assert.equal(render().some(item => item.props.role === 'alert'), false)
+  assert.equal(button('发送').disabled, false)
+  assert.deepEqual(sends.map(send => send.sessionId), ['1', '2'])
 })

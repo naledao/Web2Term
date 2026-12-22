@@ -29,19 +29,27 @@ import { questionPageCall } from './question-chat-page'
 import interceptorSource from './injected/send-interceptor.js?raw'
 import themeSource from './injected/theme.js?raw'
 
-interface AssistantSnapshotReply {
-  sourceMessageId?: string
-  answer?: string
-}
-
 interface AssistantPageSnapshot {
-  path?: string
-  ready?: boolean
-  generating?: 'active' | 'idle' | 'unknown'
-  waiting?: boolean
-  reply?: AssistantSnapshotReply | null
+  path: string
+  ready: boolean
+  generating: 'active' | 'idle' | 'unknown'
+  userMarker: string
+  hasHistory: boolean
+  answer?: string
   sendFailure?: { message?: string } | null
   replyError?: { message?: string } | null
+}
+
+interface AssistantRoute {
+  url: URL
+  isHome: boolean
+  conversationPath: string | null
+}
+
+interface AssistantSubmission {
+  token: string
+  marker: string
+  message: GroupAgentAssistantMessage
 }
 
 const READINESS_POLL_MS = 600
@@ -53,6 +61,7 @@ const SETTLE_UNKNOWN_MS = 3_000
 const GENERATION_TIMEOUT_MS = 180_000
 const SEND_CALL_TIMEOUT_MS = 15_000
 const MAX_ASSISTANT_MESSAGES = 80
+const CONVERSATION_CHANGED = '网页已切换到其他对话，请返回助手原对话，或点「新开对话」。'
 
 function mapSendFailureMessage(outcome: string, label: string): string {
   switch (outcome) {
@@ -68,6 +77,10 @@ function mapSendFailureMessage(outcome: string, label: string): string {
       return '输入内容为空或超过平台长度限制，请精简后再试。'
     case 'cancelled':
       return '本次发送已取消。'
+    case 'conversation-changed':
+      return CONVERSATION_CHANGED
+    case 'unavailable':
+      return `暂时无法读取 ${label} 页面，请点「打开网页」检查或重试。`
     default:
       return `发送给 ${label} 失败（${outcome}），请点「打开网页」查看。`
   }
@@ -77,8 +90,10 @@ class AssistantSession {
   readonly id = randomUUID()
   private readonly view: WebContentsView
   private readonly expectedOrigin: string
+  private readonly homePath: RegExp
   private readonly createdAt = Date.now()
   private configuredUrl = ''
+  private navigationRevision = 0
   private timer: NodeJS.Timeout | null = null
   private polling = false
   private disposed = false
@@ -89,12 +104,15 @@ class AssistantSession {
   private error = ''
   private messages: GroupAgentAssistantMessage[] = []
   private hasSentPrompt = false
+  private conversationPath: string | null = null
+  private lastSubmission: AssistantSubmission | null = null
+  private confirmedMarker = ''
+  private sendingToken: string | null = null
   private pendingTurn: {
+    submission: AssistantSubmission
     startedAt: number
-    prevReplyId: string
     lastAnswer: string
     lastAnswerChangedAt: number
-    sawActive: boolean
   } | null = null
   private readonly parentClosed = (): void => this.close()
   private readonly ownerDestroyed = (): void => this.close()
@@ -109,7 +127,9 @@ class AssistantSession {
     private readonly onState: (state: GroupAgentAssistantState) => void,
     private readonly onClosed: (id: string) => void
   ) {
-    this.expectedOrigin = new URL(platform.homeUrl).origin
+    const home = new URL(platform.homeUrl)
+    this.expectedOrigin = home.origin
+    this.homePath = new RegExp(platform.page.newChatPathPattern ?? '^/$')
     this.statusText = `正在打开 ${platform.label} 独立会话…`
 
     blockPlatformWebNotifications(platform)
@@ -150,7 +170,9 @@ class AssistantSession {
       return { action: 'deny' }
     })
     contents.on('did-start-navigation', details => {
-      if (details.isMainFrame && !details.isSameDocument) this.configuredUrl = ''
+      if (!details.isMainFrame) return
+      this.navigationRevision++
+      if (!details.isSameDocument) this.configuredUrl = ''
     })
     contents.on('dom-ready', () => {
       this.keepRenderingWhileHidden()
@@ -160,6 +182,7 @@ class AssistantSession {
     contents.on('did-fail-load', (_event, code, _description, _url, isMain) => {
       if (isMain && code !== -3 && !this.disposed) {
         this.configuredUrl = ''
+        this.cancelSend()
         this.pendingTurn = null
         this.stopPolling()
         this.setStatus('error', '页面加载失败', `${platform.label} 加载失败（${code}），请检查网络或切换其他平台。`)
@@ -168,6 +191,7 @@ class AssistantSession {
     contents.on('render-process-gone', () => {
       if (this.disposed) return
       this.configuredUrl = ''
+      this.cancelSend()
       this.pendingTurn = null
       this.stopPolling()
       this.setStatus('error', '页面进程已退出', `${platform.label} 页面进程已退出，请点击「新开对话」或切换平台。`)
@@ -207,7 +231,6 @@ class AssistantSession {
     this.theme = theme
     if (this.disposed) return
     this.view.setBackgroundColor(theme === 'dark' ? '#141a25' : '#ffffff')
-    this.configuredUrl = ''
     void this.installTheme()
   }
 
@@ -234,6 +257,7 @@ class AssistantSession {
   stopWaiting(): void {
     if (this.disposed) return
     if (this.status !== 'generating' && this.status !== 'sending') return
+    this.cancelSend()
     this.pendingTurn = null
     this.stopPolling()
     this.setStatus('ready', '已停止等待，可点「打开网页」查看或继续提问。', '')
@@ -252,87 +276,79 @@ class AssistantSession {
 
     const contents = this.view.webContents
     if (contents.isDestroyed()) return { ok: false, error: '辅助页面已关闭，请新开对话。' }
-    const url = contents.getURL()
-    let parsedUrl: URL
-    try {
-      parsedUrl = new URL(url)
-    } catch {
+    const route = this.readRoute()
+    if (!route || route.url.href === 'about:blank') {
       return { ok: false, error: `${this.platform.label} 页面尚未就绪，请稍候。` }
     }
-    if (parsedUrl.origin !== this.expectedOrigin) {
+    if (route.url.origin !== this.expectedOrigin) {
       this.setStatus('needs-login', `请先完成 ${this.platform.label} 登录或验证（点「打开网页」处理）。`, '')
       this.startPolling(LOGIN_POLL_MS)
       return { ok: false, error: `请先完成 ${this.platform.label} 登录或验证。` }
     }
+    if (!this.canReadRoute(route)) return { ok: false, error: CONVERSATION_CHANGED }
 
-    const promptToSend = this.hasSentPrompt
-      ? buildAgentAssistantFollowUpPrompt(userText)
-      : buildAgentAssistantInitialPrompt(userText, request.context)
-
-    let prevReplyId = ''
-    try {
-      await this.ensureConfigured(url)
-      const before = await this.readSnapshot()
-      if (this.disposed) return { ok: false, error: 'AI 助手会话已关闭。' }
-      if (!before?.ready) {
-        this.setStatus('needs-login', `尚未检测到 ${this.platform.label} 输入框，请点「打开网页」检查登录状态。`, '')
-        this.startPolling(LOGIN_POLL_MS)
-        return { ok: false, error: `尚未检测到 ${this.platform.label} 输入框，请先登录或等待页面加载完成。` }
-      }
-      if (before.generating === 'active') {
-        return { ok: false, error: `${this.platform.label} 仍在生成上一条回复，请稍候。` }
-      }
-      prevReplyId = String(before.reply?.sourceMessageId ?? '')
-    } catch {
-      return { ok: false, error: `暂时无法读取 ${this.platform.label} 页面，请点「打开网页」检查或重试。` }
-    }
-
+    const token = randomUUID()
+    this.sendingToken = token
     this.stopPolling()
     this.setStatus('sending', `正在向 ${this.platform.label} 发送…`, '')
-    const token = randomUUID()
-    let outcome = 'stuck'
-    try {
-      const currentPath = new URL(contents.getURL()).pathname
-      outcome = String(await questionPageCall<unknown>(
-        contents,
-        `window.__cmdTerminalInterceptor?.sendScopedUser(${JSON.stringify(promptToSend)}, ${JSON.stringify(currentPath)}, ${JSON.stringify(token)}, true, true) ?? 'no-composer'`,
-        SEND_CALL_TIMEOUT_MS
-      ))
-    } catch {
-      outcome = 'stuck'
-    }
+    const revision = this.navigationRevision
+    const before = await this.readSnapshot(route, this.lastSubmission?.marker).catch(() => null)
+    if (this.sendingToken !== token) return { ok: false, cancelled: true }
+    if (!this.isCurrentRoute(route, revision)) return this.failSend(token, 'conversation-changed')
+    if (!before) return this.failSend(token, 'unavailable')
 
-    if (this.disposed) return { ok: false, error: 'AI 助手会话已关闭。' }
-    if (outcome !== 'ok') {
-      const message = mapSendFailureMessage(outcome, this.platform.label)
-      this.setStatus(outcome === 'no-composer' ? 'needs-login' : 'error', '发送未完成', message)
-      if (outcome === 'no-composer') this.startPolling(LOGIN_POLL_MS)
-      return { ok: false, error: message }
+    // Recover the receipt when the site accepted a previous send after its IPC was cancelled.
+    if (this.lastSubmission && before.userMarker === this.lastSubmission.marker) {
+      this.confirmSubmission(route, this.lastSubmission)
     }
+    const homeMarker = this.conversationPath === null ? this.confirmedMarker : null
+    if (homeMarker !== null && (!route.isHome || (homeMarker ? before.userMarker !== homeMarker : before.hasHistory))) {
+      return this.failSend(token, 'conversation-changed')
+    }
+    if (!before.ready) return this.failSend(token, 'no-composer')
+    if (before.generating === 'active') return this.failSend(token, 'busy')
 
-    this.hasSentPrompt = true
-    this.pushMessage({
-      id: randomUUID(),
-      role: 'user',
-      text: promptToSend,
-      displayText: userText,
-      draft: null,
-      createdAt: Date.now()
-    })
+    const prompt = this.hasSentPrompt
+      ? buildAgentAssistantFollowUpPrompt(userText)
+      : buildAgentAssistantInitialPrompt(userText, request.context)
+    const submission: AssistantSubmission = {
+      token,
+      marker: `W2T_AGENT_${token.replace(/-/g, '')}`,
+      message: { id: token, role: 'user', text: prompt, displayText: userText, draft: null, createdAt: Date.now() }
+    }
+    const previousSubmission = this.lastSubmission
+    this.lastSubmission = submission
+    const args = [`【${submission.marker}】\n\n${prompt}`, this.expectedOrigin, route.url.pathname, token, route.isHome, homeMarker]
+    const outcome = await questionPageCall<string>(
+      contents,
+      `window.__cmdTerminalInterceptor?.sendAgentAssistant(...${JSON.stringify(args)}) ?? 'no-composer'`,
+      SEND_CALL_TIMEOUT_MS
+    ).catch(() => 'stuck')
+
+    if (this.sendingToken !== token) return { ok: false, cancelled: true }
+    // A full navigation after the press can destroy the page-side confirmation promise.
+    // In that case the new document must show this exact submission before we adopt it.
+    const awaitingReceipt = outcome === 'stuck' && !this.isCurrentRoute(route, revision)
+    if (outcome !== 'ok' && !awaitingReceipt) {
+      if (outcome !== 'stuck') this.lastSubmission = previousSubmission
+      return this.failSend(token, outcome)
+    }
+    this.sendingToken = null
+    if (outcome === 'ok') this.noteDispatched(submission)
     this.pendingTurn = {
+      submission,
       startedAt: Date.now(),
-      prevReplyId,
       lastAnswer: '',
-      lastAnswerChangedAt: 0,
-      sawActive: false
+      lastAnswerChangedAt: 0
     }
     this.setStatus('generating', `正在等待 ${this.platform.label} 回复…`, '')
     this.startPolling(GENERATION_POLL_MS)
-    return { ok: true }
+    return { ok: true, ...(awaitingReceipt && { keepInput: true }) }
   }
 
   close(): void {
     if (this.disposed) return
+    this.cancelSend()
     this.disposed = true
     this.pendingTurn = null
     this.stopPolling()
@@ -348,6 +364,39 @@ class AssistantSession {
 
   private pushMessage(message: GroupAgentAssistantMessage): void {
     this.messages = [...this.messages, message].slice(-MAX_ASSISTANT_MESSAGES)
+  }
+
+  private noteDispatched(submission: AssistantSubmission): boolean {
+    this.hasSentPrompt = true
+    if (this.messages.some(message => message.id === submission.token)) return false
+    this.pushMessage(submission.message)
+    return true
+  }
+
+  private confirmSubmission(route: AssistantRoute, submission: AssistantSubmission): void {
+    this.confirmedMarker = submission.marker
+    this.conversationPath ??= route.conversationPath
+    if (this.noteDispatched(submission)) this.emit()
+  }
+
+  private failSend(token: string, outcome: string): GroupAgentAssistantSendResult {
+    if (this.sendingToken !== token) return { ok: false, cancelled: true }
+    this.sendingToken = null
+    const message = mapSendFailureMessage(outcome, this.platform.label)
+    this.setStatus(outcome === 'no-composer' ? 'needs-login' : 'error', '发送未完成', message)
+    if (outcome === 'no-composer') this.startPolling(LOGIN_POLL_MS)
+    return { ok: false, error: message }
+  }
+
+  private cancelSend(): void {
+    const token = this.sendingToken
+    this.sendingToken = null
+    if (!token || this.lastSubmission?.token !== token) return
+    const contents = this.view.webContents
+    if (!contents.isDestroyed()) {
+      void questionPageCall(contents,
+        `window.__cmdTerminalInterceptor?.cancelScopedUser(${JSON.stringify(token)})`).catch(() => {})
+    }
   }
 
   private setStatus(status: GroupAgentAssistantStatus, statusText: string, error: string): void {
@@ -400,39 +449,66 @@ class AssistantSession {
     ).catch(() => {})
   }
 
-  private async ensureConfigured(url: string): Promise<void> {
-    if (this.configuredUrl === url) return
+  private readRoute(): AssistantRoute | null {
+    try {
+      const url = new URL(this.view.webContents.getURL())
+      const sameOrigin = url.origin === this.expectedOrigin
+      return {
+        url,
+        isHome: sameOrigin && this.homePath.test(url.pathname),
+        conversationPath: sameOrigin && this.platform.conversationIdFromPath(url.pathname)
+          ? url.pathname.replace(/\/$/, '') : null
+      }
+    } catch { return null }
+  }
+
+  private canReadRoute(route: AssistantRoute): boolean {
+    if (this.conversationPath) return route.conversationPath === this.conversationPath
+    return route.isHome || !!(this.lastSubmission && route.conversationPath)
+  }
+
+  private isCurrentRoute(route: AssistantRoute, revision: number): boolean {
+    return !this.disposed && !this.view.webContents.isDestroyed() &&
+      revision === this.navigationRevision && route.url.href === this.view.webContents.getURL()
+  }
+
+  private async ensureConfigured(route: AssistantRoute, revision: number): Promise<boolean> {
+    if (this.configuredUrl === route.url.href) return true
     const contents = this.view.webContents
-    const rules = this.platform.page.theme
     // Configure the interceptor with every automation/command/injection flag disabled.
     // No console listener is attached to this WebContentsView, so nothing can execute.
-    await questionPageCall(
+    const installed = await questionPageCall<boolean>(
       contents,
-      `${interceptorSource}\n;window.__cmdTerminalInterceptor.configure(${JSON.stringify({
+      `(() => {
+        if (location.origin !== ${JSON.stringify(this.expectedOrigin)} ||
+            location.pathname !== ${JSON.stringify(route.url.pathname)}) return false;
+        ${interceptorSource}\n;window.__cmdTerminalInterceptor.configure(${JSON.stringify({
         enabled: false,
         computerUseEnabled: false,
         promptInjectionEnabled: false,
         prefix: '',
-        armBaseline: true,
         compactionWorker: true,
         page: focusInterceptorPage(this.platform.id, this.platform.page)
-      })});${themeSource}\n;window.__cmdTerminalTheme.configure(${JSON.stringify({
-        theme: this.theme,
-        dark: rules?.dark ?? [],
-        light: rules?.light ?? [],
-        storage: rules?.storage ?? []
-      })});true`
+      })});
+        return true;
+      })()`
     )
-    this.configuredUrl = url
+    if (!installed || !this.isCurrentRoute(route, revision)) return false
+    this.configuredUrl = route.url.href
+    return true
   }
 
-  private async readSnapshot(): Promise<AssistantPageSnapshot | null> {
+  private async readSnapshot(route: AssistantRoute, marker?: string): Promise<AssistantPageSnapshot | null> {
+    const revision = this.navigationRevision
     const contents = this.view.webContents
-    if (this.disposed || contents.isDestroyed()) return null
-    return await questionPageCall<AssistantPageSnapshot | null>(
+    if (!this.isCurrentRoute(route, revision) || !await this.ensureConfigured(route, revision) ||
+        !this.isCurrentRoute(route, revision)) return null
+    const args = [this.expectedOrigin, route.url.pathname, marker ?? '']
+    const snapshot = await questionPageCall<AssistantPageSnapshot | null>(
       contents,
-      'window.__cmdTerminalInterceptor?.focusSnapshot(undefined, false) ?? null'
+      `window.__cmdTerminalInterceptor?.agentAssistantSnapshot(...${JSON.stringify(args)}) ?? null`
     )
+    return this.isCurrentRoute(route, revision) && snapshot?.path === route.url.pathname ? snapshot : null
   }
 
   private async poll(): Promise<void> {
@@ -441,24 +517,21 @@ class AssistantSession {
     if (contents.isDestroyed()) return
     this.polling = true
     try {
-      const url = contents.getURL()
-      let parsedUrl: URL | null = null
-      try {
-        if (url && url !== 'about:blank') parsedUrl = new URL(url)
-      } catch {
-        parsedUrl = null
-      }
-
+      const route = this.readRoute()
       if (this.status === 'loading' || this.status === 'needs-login') {
-        if (!parsedUrl) return
-        if (parsedUrl.origin !== this.expectedOrigin) {
+        if (!route || route.url.href === 'about:blank') return
+        if (route.url.origin !== this.expectedOrigin) {
           this.setStatus('needs-login', `请先完成 ${this.platform.label} 登录或验证（点「打开网页」处理）。`, '')
           this.startPolling(LOGIN_POLL_MS)
           return
         }
-        await this.ensureConfigured(url)
-        const snapshot = await this.readSnapshot()
-        if (this.disposed) return
+        if (!this.canReadRoute(route)) {
+          this.stopPolling()
+          this.setStatus('error', '网页已切换对话', CONVERSATION_CHANGED)
+          return
+        }
+        const snapshot = await this.readSnapshot(route)
+        if (this.disposed || (this.status !== 'loading' && this.status !== 'needs-login')) return
         if (snapshot?.ready) {
           this.stopPolling()
           this.setStatus('ready', `已就绪（${this.platform.label} · ${this.accountLabel}）`, '')
@@ -479,10 +552,23 @@ class AssistantSession {
           this.setStatus('error', '等待回复超时', `等待 ${this.platform.label} 回复超时，可点「打开网页」查看实际状态。`)
           return
         }
-        if (!parsedUrl || parsedUrl.origin !== this.expectedOrigin) return
-        await this.ensureConfigured(url)
-        const snapshot = await this.readSnapshot()
+        if (!route || route.url.href === 'about:blank') return
+        if (!this.canReadRoute(route)) {
+          this.pendingTurn = null
+          this.stopPolling()
+          this.setStatus('error', '网页已切换对话', CONVERSATION_CHANGED)
+          return
+        }
+        if (this.confirmedMarker !== pending.submission.marker && Date.now() - pending.startedAt >= SEND_CALL_TIMEOUT_MS) {
+          this.pendingTurn = null
+          this.stopPolling()
+          this.setStatus('error', '未确认发送', mapSendFailureMessage('stuck', this.platform.label))
+          return
+        }
+        const snapshot = await this.readSnapshot(route, pending.submission.marker)
         if (this.disposed || !snapshot || this.pendingTurn !== pending) return
+        if (snapshot.userMarker !== pending.submission.marker) return
+        this.confirmSubmission(route, pending.submission)
 
         if (snapshot.sendFailure) {
           this.pendingTurn = null
@@ -492,15 +578,8 @@ class AssistantSession {
           return
         }
 
-        if (snapshot.generating === 'active') {
-          pending.sawActive = true
-          if (pending.lastAnswer) pending.lastAnswerChangedAt = Date.now()
-        }
-
-        const reply = snapshot.reply
-        const replyId = String(reply?.sourceMessageId ?? '')
-        const isDistinctReply = !pending.prevReplyId || !replyId || replyId !== pending.prevReplyId
-        const answer = isDistinctReply ? String(reply?.answer ?? '').trim() : ''
+        if (snapshot.generating === 'active') pending.lastAnswerChangedAt = Date.now()
+        const answer = String(snapshot.answer ?? '').trim()
 
         if (answer) {
           if (answer !== pending.lastAnswer) {
@@ -532,10 +611,6 @@ class AssistantSession {
           const msg = snapshot.replyError.message?.trim() || `${this.platform.label} 返回错误，请点「打开网页」查看。`
           this.setStatus('error', '生成失败', msg)
           return
-        }
-
-        if (pending.sawActive && snapshot.generating === 'idle') {
-          this.setStatus('generating', `正在整理 ${this.platform.label} 回复…`, '')
         }
       }
     } catch {
