@@ -417,6 +417,26 @@ export class GroupStore {
       .run(Date.now(), projectId)
   }
 
+  /** Clears group messages, read cursors, and paused state while keeping group settings and all members. */
+  resetGroup(id: string, now = Date.now()): AgentGroup | null {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const group = this.getGroup(id)
+      if (!group || group.archivedAt !== null) {
+        this.db.exec('ROLLBACK')
+        return null
+      }
+      this.db.prepare('DELETE FROM group_messages WHERE group_id = ?').run(id)
+      this.db.prepare('UPDATE group_agents SET last_seen_group_seq = 0, updated_at = ? WHERE group_id = ?').run(now, id)
+      this.db.prepare('UPDATE agent_groups SET paused = 0, updated_at = ? WHERE id = ?').run(now, id)
+      this.db.exec('COMMIT')
+      return this.getGroup(id)
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
   archiveGroup(id: string, archivedAt = Date.now()): string[] {
     this.db.exec('BEGIN IMMEDIATE')
     try {
@@ -573,10 +593,6 @@ export class GroupStore {
       this.db
         .prepare('UPDATE managed_sessions SET group_id = ?, updated_at = ? WHERE id = ?')
         .run(input.groupId, now, input.sessionId)
-      const group = this.getGroup(input.groupId)
-      if (group && !group.defaultAgentId) {
-        this.db.prepare('UPDATE agent_groups SET default_agent_id = ?, updated_at = ? WHERE id = ?').run(id, now, input.groupId)
-      }
       this.db.exec('COMMIT')
       return this.getAgent(id)!
     } catch (error) {
@@ -785,6 +801,18 @@ export class GroupStore {
       )
       .all(groupId, safeLimit) as unknown as GroupMessageRow[]
     return rows.map(mapMessage)
+  }
+
+  listRecentAgentSpeakerIds(groupId: string): string[] {
+    const rows = this.db
+      .prepare(
+        `SELECT sender_agent_id FROM group_messages
+          WHERE group_id = ? AND sender_kind = 'agent' AND sender_agent_id IS NOT NULL AND status = 'done'
+          ORDER BY COALESCE(context_seq, 0) DESC, seq DESC
+          LIMIT 50`
+      )
+      .all(groupId) as unknown as Array<{ sender_agent_id: string }>
+    return rows.map(row => row.sender_agent_id)
   }
 
   listUnreadMessages(groupId: string, afterSeq: number, excludeAgentId?: string): GroupMessage[] {

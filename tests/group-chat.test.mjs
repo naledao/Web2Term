@@ -1,8 +1,10 @@
 // Isolated offline tests only: no Electron, user database, shell, or network.
 // Run with Node.js 22.12+ using: node --experimental-sqlite --test tests/group-chat.test.mjs
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import * as os from 'node:os'
+import * as path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { Script } from 'node:vm'
@@ -33,10 +35,15 @@ function loadTs(relativePath, deps = {}) {
     AbortController,
     AbortSignal,
     RegExp,
+    Buffer,
+    console: { log() {}, info() {}, warn() {}, error() {}, debug() {} },
     structuredClone,
     require(name) {
       if (Object.hasOwn(deps, name)) return deps[name]
-      if (name === 'node:crypto') return { randomUUID }
+      if (name === 'node:crypto') return { createHash, randomUUID }
+      if (name === 'node:fs') return { mkdirSync, rmSync, writeFileSync }
+      if (name === 'node:os') return os
+      if (name === 'node:path') return path
       throw new Error('Unexpected test dependency: ' + name)
     }
   })
@@ -55,6 +62,8 @@ const groupManagerMod = loadTs('../src/main/group-manager.ts', {
 
 const {
   GROUP_DISPATCH_BOUNDARY,
+  clampMaxRelayTurns,
+  diagnoseRelayMentions,
   extractRelayTargets,
   formatGroupDeltaPrompt,
   groupMentionQuery,
@@ -80,7 +89,7 @@ function createTestDb() {
   return db
 }
 
-function createFakeRuntime({ id, title, platformId = 'chatgpt', accountId = 'default', groupId = null, onSend, onStop }) {
+function createFakeRuntime({ id, title, platformId = 'chatgpt', accountId = 'default', groupId = null, onSend, onStop, onReset }) {
   let currentGroupId = groupId
   let loaded = false
   let running = false
@@ -117,6 +126,7 @@ function createFakeRuntime({ id, title, platformId = 'chatgpt', accountId = 'def
     runExecutionFromGroup: async () => {},
     skipExecutionFromGroup: async () => {},
     stopGroupGeneration: async turnId => { running = false; return onStop?.(turnId) ?? 'ok' },
+    resetForGroup: async () => { running = false; await onReset?.() },
     unloadChatPages: async () => { loaded = false },
     __markIdle: () => { running = false }
   }
@@ -173,20 +183,30 @@ test('neutralizeForeignCodeBlocks folds executable JSON and DSML blocks without 
   assert.equal(out.includes('DSML｜invoke'), false)
 })
 
-test('extractRelayTargets ignores code fences, inline code, muted members, and self', () => {
+test('extractRelayTargets only triggers on a trailing 【交接】 line and ignores prose, code, muted members, and self', () => {
   const agents = [
     { id: 'a1', name: '架构师', muted: false },
     { id: 'a2', name: '开发者', muted: false },
     { id: 'a3', name: '审查员', muted: true }
   ]
-  const reply = [
+  const proseOnly = [
     '示例代码里写着 `@开发者` 不要触发。',
     '```md',
-    '@开发者 这里也只是示例',
+    '【交接】@开发者',
     '```',
-    '请 @开发者 和 @审查员 以及 @架构师 看一下。'
+    '审查点已吸收 @审查员 的建议，完成后我 @开发者 逐行过。'
   ].join('\n')
-  assert.deepEqual(extractRelayTargets(reply, 'a1', agents), ['a2'])
+  assert.deepEqual([...extractRelayTargets(proseOnly, 'a1', agents)], [])
+  const middleHandoff = ['【交接】@开发者', '后面还有补充说明，不是末尾行。'].join('\n')
+  assert.deepEqual([...extractRelayTargets(middleHandoff, 'a1', agents)], [])
+  const backtickHandoff = '请看示例 `【交接】@开发者`'
+  assert.deepEqual([...extractRelayTargets(backtickHandoff, 'a1', agents)], [])
+  const leadingNoAt = '【交接】完成后再 @开发者'
+  assert.deepEqual([...extractRelayTargets(leadingNoAt, 'a1', agents)], [])
+
+  assert.deepEqual([...extractRelayTargets('正文里提到 @审查员。\n【交接】@审查员 @架构师 @开发者', 'a1', agents)], ['a2'])
+  assert.deepEqual([...extractRelayTargets('方案已定。\n**【交接】@开发者（chatgpt）**\n【任务完成】', 'a1', agents)], ['a2'])
+  assert.deepEqual([...extractRelayTargets('已拆解。\n【交接】@开发者，完成后再 @审查员', 'a1', agents)], ['a2'])
 })
 
 test('formatGroupDeltaPrompt excludes self, applies budget keeping newest, and includes boundary', () => {
@@ -234,8 +254,14 @@ test('formatGroupDeltaPrompt excludes self, applies budget keeping newest, and i
   assert.equal(result.syncCount, 2)
   assert.equal(result.coveredUpToSeq, 3)
   assert.equal(result.truncatedCount, 1)
+  assert.equal(result.historyFileName, 'group-context-3.md')
+  assert.ok(result.historyMarkdown)
   assert.equal(result.prompt.includes('我自己的发言'), false)
-  assert.equal(result.prompt.includes('B'.repeat(100)), true)
+  assert.equal(result.prompt.includes('B'.repeat(100)), false)
+  assert.equal(result.prompt.includes('group-context-3.md'), true)
+  assert.equal(result.historyMarkdown.includes('我自己的发言'), false)
+  assert.equal(result.historyMarkdown.includes('B'.repeat(100)), true)
+  assert.match(result.historyMarkdown, /此前有 1 条未读群消息因长度预算已省略/)
   assert.equal(result.prompt.includes(GROUP_DISPATCH_BOUNDARY + '@开发者 开始实现'), true)
   assert.match(result.prompt, /第 1\/3 棒/)
 })
@@ -359,7 +385,11 @@ function createGroupFixture(onSend = () => 'ok') {
         platformId,
         accountId,
         onSend: async req => {
-          sentPrompts.push({ id, text: req.text, turnId: req.groupTurnId })
+          const capturedAttachments = (req.attachments ?? []).map(file => ({
+            ...file,
+            content: readFileSync(file.path, 'utf8')
+          }))
+          sentPrompts.push({ id, text: req.text, turnId: req.groupTurnId, attachments: capturedAttachments })
           return onSend(req)
         },
         onStop: turnId => { stopped.push(turnId) }
@@ -405,17 +435,19 @@ test('GroupManager serializes @全体, enforces auto-relay hop cap, and supports
   assert.equal(sentPrompts.length, 1)
   assert.equal(sentPrompts[0].id, 'origin')
 
-  // Settling 架构师's reply with @开发者 triggers relay #1 (capped at 1) AND wakes next serial delivery.
+  // Settling 架构师's reply with trailing 【交接】@开发者 triggers relay #1 (capped at 1) AND wakes next serial delivery.
   originRt.__markIdle()
-  manager.onAgentReplySettled('origin', '请 @开发者 继续落实方案。', sentPrompts[0].turnId)
+  manager.onAgentReplySettled('origin', '请落实方案。\n【交接】@开发者', sentPrompts[0].turnId)
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(sentPrompts.length, 2)
   assert.equal(sentPrompts[1].id, dev.sessionId)
-  assert.match(sentPrompts[1].text, /请 @开发者 继续落实方案/)
+  assert.equal(sentPrompts[1].attachments.length, 1)
+  assert.match(sentPrompts[1].text, /见附件 `group-context-\d+\.md`/)
+  assert.match(sentPrompts[1].attachments[0].content, /【交接】@开发者/)
 
-  // Settling 开发者 mentioning @架构师 must NOT trigger relay #2 (cap reached = 1).
+  // Settling 开发者 handing off to @架构师 must NOT trigger relay #2 (cap reached = 1).
   runtimes.get(dev.sessionId).__markIdle()
-  manager.onAgentReplySettled(dev.sessionId, '@架构师 已经落实。', sentPrompts[1].turnId)
+  manager.onAgentReplySettled(dev.sessionId, '已经落实。\n【交接】@架构师', sentPrompts[1].turnId)
   await new Promise(resolve => setImmediate(resolve))
   const snapshot = manager.getSnapshot(group.id)
   assert.equal(snapshot.messages.some(msg => msg.text.includes('达到自动接力上限')), true)
@@ -496,14 +528,14 @@ test('typing interrupts an older relay and a later relay folds foreign executabl
   await tick()
   manager.notifyComposerTyping(group.id)
   runtimes.get(a.sessionId).__markIdle()
-  manager.onAgentReplySettled(a.sessionId, '请 @开发者 接手。', sentPrompts[0].turnId)
+  manager.onAgentReplySettled(a.sessionId, '请接手。\n【交接】@开发者', sentPrompts[0].turnId)
   await tick()
   assert.equal(sentPrompts.length, 1)
 
   manager.sendUserMessage(group.id, { text: '第二轮' })
   await tick()
   runtimes.get(a.sessionId).__markIdle()
-  const reply = ['请 @开发者 接手。', '~~~json', '{"command":"example","description":"示例"}', '~~~'].join('\n')
+  const reply = ['~~~json', '{"command":"example","description":"示例"}', '~~~', '【交接】@开发者'].join('\n')
   manager.onAgentReplySettled(a.sessionId, reply, sentPrompts[1].turnId)
   await tick()
   assert.equal(sentPrompts[2].id, b.sessionId)
@@ -546,4 +578,271 @@ test('the complete prompt fits the composer limit while retaining the entire acc
   })
   assert.ok(result.prompt.length <= groupChat.GROUP_PROMPT_TEXT_MAX)
   assert.ok(result.prompt.endsWith(GROUP_DISPATCH_BOUNDARY + text))
+})
+
+test('unlimited auto-relay (maxRelayTurns = 0) formats without cap and continues past finite limits', async () => {
+  assert.equal(clampMaxRelayTurns(0), 0)
+  assert.equal(clampMaxRelayTurns(-2), 1)
+  assert.equal(clampMaxRelayTurns(99), 10)
+  const delta = formatGroupDeltaPrompt({
+    group: { title: '无限群', dispatchMode: 'auto_relay' },
+    self: { id: 'a', name: '架构师', rolePrompt: '', platformId: 'chatgpt' },
+    agents: [{ id: 'a', name: '架构师', platformId: 'chatgpt', muted: false }],
+    unreadMessages: [],
+    triggerText: '开始',
+    isAutoRelay: true,
+    relayDepth: 4,
+    maxRelayTurns: 0
+  })
+  assert.match(delta.prompt, /第 4 棒，无上限/)
+
+  const { db, manager, sentPrompts, runtimes } = createGroupFixture()
+  const group = manager.createGroup({ title: '无限测试', dispatchMode: 'auto_relay', maxRelayTurns: 0 })
+  const { a, b } = addTestMembers(manager, group.id)
+  manager.sendUserMessage(group.id, { text: '@架构师 开始' })
+  await tick()
+  for (let hop = 1; hop <= 4; hop++) {
+    const speaker = hop % 2 === 1 ? a : b
+    const next = hop % 2 === 1 ? b : a
+    const last = sentPrompts[sentPrompts.length - 1]
+    runtimes.get(speaker.sessionId).__markIdle()
+    manager.onAgentReplySettled(speaker.sessionId, `第 ${hop} 棒完成。\n【交接】@${next.name}`, last.turnId)
+    await tick()
+  }
+  const snapshot = manager.getSnapshot(group.id)
+  assert.equal(snapshot.relayCount, 4)
+  assert.equal(snapshot.messages.some(msg => msg.text.includes('达到自动接力上限')), false)
+  assert.equal(snapshot.messages.some(msg => msg.text.includes('第 4 棒，无上限')), true)
+  db.close()
+})
+
+test('unread group history is uploaded as a temporary markdown attachment, cleaned up after send, and does not advance cursor on upload failure', async () => {
+  let sendOutcome = 'ok'
+  const { db, manager, sentPrompts, runtimes } = createGroupFixture(() => sendOutcome)
+  const group = manager.createGroup({ title: '附件共享群', dispatchMode: 'auto_relay' })
+  const { a, b } = addTestMembers(manager, group.id)
+
+  // First turn has no unread history -> no attachment.
+  manager.sendUserMessage(group.id, { text: '@架构师 开始' })
+  await tick()
+  assert.equal(sentPrompts.length, 1)
+  assert.equal(sentPrompts[0].attachments.length, 0)
+
+  // Agent A replies with executable code and hands off to Agent B -> unread history goes into .md attachment.
+  runtimes.get(a.sessionId).__markIdle()
+  const aReply = ['```json', '{"command":"echo hi","description":"测试命令"}', '```', '【交接】@开发者'].join('\n')
+  manager.onAgentReplySettled(a.sessionId, aReply, sentPrompts[0].turnId)
+  await tick()
+  // Wait for async writeFile + sendGroupTurn + finally rm cleanup.
+  for (let i = 0; i < 6; i++) await tick()
+  assert.equal(sentPrompts.length, 2)
+  const toB = sentPrompts[1]
+  assert.equal(toB.id, b.sessionId)
+  assert.equal(toB.attachments.length, 1)
+  assert.equal(toB.attachments[0].mimeType, 'text/markdown')
+  assert.match(toB.attachments[0].fileName, /^group-context-\d+\.md$/)
+  assert.equal(toB.text.includes(toB.attachments[0].fileName), true)
+  assert.equal(toB.text.includes('@架构师 开始'), false)
+  assert.equal(toB.attachments[0].content.includes('@架构师 开始'), true)
+  assert.equal(existsSync(toB.attachments[0].path), false, 'temporary attachment file must be removed after send finishes')
+
+  // Settle B's reply first so the next delivery runs immediately.
+  runtimes.get(b.sessionId).__markIdle()
+  manager.onAgentReplySettled(b.sessionId, '已收到。', toB.turnId)
+  await tick()
+
+  // Upload failure must clean up temp file and NOT advance lastSeenGroupSeq.
+  const beforeCursor = manager.getSnapshot(group.id).agents.find(agent => agent.id === b.id).lastSeenGroupSeq
+  sendOutcome = 'upload-failed'
+  manager.sendUserMessage(group.id, { text: '新的共享消息' })
+  manager.sendUserMessage(group.id, { text: '@开发者 看看新消息' })
+  await tick()
+  const failedCall = sentPrompts[sentPrompts.length - 1]
+  assert.equal(failedCall.attachments.length, 1)
+  assert.equal(existsSync(failedCall.attachments[0].path), false)
+  const afterAgent = manager.getSnapshot(group.id).agents.find(agent => agent.id === b.id)
+  assert.equal(afterAgent.lastSeenGroupSeq, beforeCursor)
+  const failedMsg = manager.getSnapshot(group.id).messages.find(msg => msg.senderAgentId === b.id && msg.status === 'failed')
+  assert.ok(failedMsg)
+  assert.match(failedMsg.error, /附件上传失败/)
+  db.close()
+})
+
+test('unmentioned message defaults to the last unmuted speaking agent and skips muted or removed speakers', async () => {
+  const { db, manager, sentPrompts, runtimes } = createGroupFixture()
+  const group = manager.createGroup({ title: '默认续聊群', dispatchMode: 'mention' })
+  const { a, b } = addTestMembers(manager, group.id)
+
+  // No speaker yet -> falls back to the first unmuted member (a).
+  manager.sendUserMessage(group.id, { text: '第一句' })
+  await tick()
+  assert.equal(sentPrompts[0].id, a.sessionId)
+  runtimes.get(a.sessionId).__markIdle()
+  manager.onAgentReplySettled(a.sessionId, 'A 回复。', sentPrompts[0].turnId)
+  await tick()
+
+  // Explicitly mention b and let b reply -> b becomes the last speaking agent.
+  manager.sendUserMessage(group.id, { text: '@开发者 请补充' })
+  await tick()
+  assert.equal(sentPrompts[1].id, b.sessionId)
+  runtimes.get(b.sessionId).__markIdle()
+  manager.onAgentReplySettled(b.sessionId, 'B 回复。', sentPrompts[1].turnId)
+  await tick()
+
+  // Even if defaultAgentId is pinned to a, an unmentioned follow-up targets b (last speaker).
+  manager.updateGroup(group.id, { defaultAgentId: a.id })
+  manager.sendUserMessage(group.id, { text: '继续说说' })
+  await tick()
+  assert.equal(sentPrompts[2].id, b.sessionId)
+  runtimes.get(b.sessionId).__markIdle()
+  manager.onAgentReplySettled(b.sessionId, 'B 继续。', sentPrompts[2].turnId)
+  await tick()
+
+  // If b is muted, fall back to the next most recent unmuted speaker (a).
+  manager.updateAgent(b.id, { muted: true })
+  manager.sendUserMessage(group.id, { text: '换你来' })
+  await tick()
+  assert.equal(sentPrompts[3].id, a.sessionId)
+  db.close()
+})
+
+test('diagnoseRelayMentions reports no-handoff-line, boundary, muted, self, and code reasons without prefix false positives', () => {
+  const agents = [
+    { id: 'a1', name: '全栈开发', muted: false },
+    { id: 'a2', name: '代码审查', muted: false },
+    { id: 'a3', name: '静音审查', muted: true },
+    { id: 'a4', name: '前端', muted: false },
+    { id: 'a5', name: '前端开发', muted: false }
+  ]
+  const prose = diagnoseRelayMentions('@全栈开发 @代码审查请看 @静音审查 `@前端开发` @前端开发x', 'a1', agents)
+  assert.deepEqual([...prose.targetIds], [])
+  assert.deepEqual(JSON.parse(JSON.stringify(prose.skipped.map(item => [item.name, item.reason, item.nextChar ?? '']))), [
+    ['全栈开发', 'no-handoff-line', ''],
+    ['静音审查', 'no-handoff-line', ''],
+    ['代码审查', 'boundary', '请'],
+    ['前端开发', 'boundary', 'x']
+  ])
+  const handoff = diagnoseRelayMentions('【交接】@全栈开发 @静音审查 @代码审查请看', 'a1', agents)
+  assert.deepEqual([...handoff.targetIds], [])
+  assert.deepEqual(JSON.parse(JSON.stringify(handoff.skipped.map(item => [item.name, item.reason, item.nextChar ?? '']))), [
+    ['全栈开发', 'self', ''],
+    ['静音审查', 'muted', ''],
+    ['代码审查', 'boundary', '请']
+  ])
+  const codeOnly = diagnoseRelayMentions('示例 `@代码审查`', 'a1', agents)
+  assert.deepEqual(JSON.parse(JSON.stringify(codeOnly.skipped.map(item => [item.name, item.reason]))), [['代码审查', 'code']])
+})
+
+test('resetGroup clears messages, cursors, relay state, and starts new chats while keeping roles and config', async () => {
+  const { db, manager, store, runtimes, sentPrompts, stopped } = createGroupFixture()
+  const resetOrder = []
+  let failResetFor = ''
+  const group = manager.createGroup({ title: '协作群', dispatchMode: 'auto_relay', maxRelayTurns: 0 })
+  const { a, b } = addTestMembers(manager, group.id)
+  manager.updateAgent(a.id, { rolePrompt: '负责架构设计', muted: false })
+  manager.updateAgent(b.id, { rolePrompt: '负责编码实现', muted: true })
+
+  // Mark member a loaded (running after send), member b unloaded; hook resetForGroup.
+  for (const agent of [a, b]) {
+    const rt = runtimes.get(agent.sessionId)
+    rt.resetForGroup = async () => {
+      if (failResetFor === agent.id) throw new Error('页面正忙')
+      resetOrder.push(`${agent.name}:${rt.isLoaded() ? 'loaded' : 'unloaded'}`)
+      rt.__markIdle()
+    }
+  }
+
+  manager.sendUserMessage(group.id, { text: '@架构师 第一轮' })
+  await tick()
+  manager.updateGroup(group.id, { paused: true })
+  assert.ok(store.listMessages(group.id).length >= 2)
+
+  // If a loaded member fails to reset, messages and cursors must NOT be wiped and unloaded member stays untouched.
+  failResetFor = a.id
+  await assert.rejects(() => manager.resetGroup(group.id), /架构师.*页面正忙/)
+  assert.equal(resetOrder.length, 0)
+  assert.ok(store.listMessages(group.id).some(msg => msg.text.includes('第一轮')))
+
+  // Successful reset stops active delivery, resets loaded before unloaded, clears messages/cursors/paused, keeps roles.
+  failResetFor = ''
+  assert.equal(await manager.resetGroup(group.id), true)
+  assert.equal(stopped.length, 1)
+  assert.deepEqual(resetOrder, ['架构师:loaded', '开发者:unloaded'])
+
+  const snap = manager.getSnapshot(group.id)
+  assert.equal(snap.group.title, '协作群')
+  assert.equal(snap.group.dispatchMode, 'auto_relay')
+  assert.equal(snap.group.maxRelayTurns, 0)
+  assert.equal(snap.group.paused, false)
+  assert.equal(snap.relayCount, 0)
+  assert.equal(snap.deliveries.length, 0)
+  assert.equal(snap.agents.length, 2)
+  assert.equal(snap.agents.find(item => item.id === a.id).rolePrompt, '负责架构设计')
+  assert.equal(snap.agents.find(item => item.id === a.id).lastSeenGroupSeq, 0)
+  assert.equal(snap.agents.find(item => item.id === b.id).rolePrompt, '负责编码实现')
+  assert.equal(snap.agents.find(item => item.id === b.id).muted, true)
+  assert.equal(snap.agents.find(item => item.id === b.id).lastSeenGroupSeq, 0)
+  assert.equal(snap.messages.some(msg => msg.senderKind !== 'system'), false)
+  assert.match(snap.messages[0].text, /已重置/)
+  assert.equal(snap.messages[0].seq, 1)
+
+  // Subsequent user message works cleanly and starts right after the reset notice.
+  manager.sendUserMessage(group.id, { text: '@架构师 新一轮' })
+  await tick()
+  assert.equal(sentPrompts.length, 2)
+  assert.match(sentPrompts[1].text, /新一轮/)
+  assert.equal(store.listMessages(group.id).at(-2).seq, 2)
+  db.close()
+})
+
+test('onWaitingReason surfaces draft-blocking retry reasons in snapshot and clears once sent', async () => {
+  let resolveSend
+  const { db, manager } = createGroupFixture(req => new Promise(resolve => {
+    req.onWaitingReason?.('目标输入框有未发送草稿，请切入成员视图清空后自动继续…')
+    resolveSend = () => {
+      req.onWaitingReason?.('')
+      resolve('ok')
+    }
+  }))
+  const group = manager.createGroup({ title: '草稿阻塞' })
+  addTestMembers(manager, group.id)
+  manager.sendUserMessage(group.id, { text: '@架构师 你好' })
+  await tick()
+  assert.equal(manager.getSnapshot(group.id).deliveries[0].waitingReason, '目标输入框有未发送草稿，请切入成员视图清空后自动继续…')
+  resolveSend()
+  await tick()
+  assert.equal(manager.getSnapshot(group.id).deliveries[0].status, 'working')
+  assert.equal(manager.getSnapshot(group.id).deliveries[0].waitingReason, '')
+  db.close()
+})
+
+test('onAgentTurnStopped preserves explicit DSML failure reason on the stopped message', async () => {
+  const { db, manager, sentPrompts } = createGroupFixture()
+  const group = manager.createGroup({ title: '停止原因' })
+  const { a } = addTestMembers(manager, group.id)
+  manager.sendUserMessage(group.id, { text: '@架构师 检查' })
+  await tick()
+  const reason = '模型输出了无法解析的 DSML 工具调用且未能自动重发，请切入原始网页点击「重新生成」后重试。'
+  manager.onAgentTurnStopped(a.sessionId, sentPrompts[0].turnId, reason)
+  const msg = manager.getSnapshot(group.id).messages.find(item => item.senderAgentId === a.id)
+  assert.equal(msg.status, 'stopped')
+  assert.equal(msg.error, reason)
+  db.close()
+})
+
+test('parseGroupMentions and trailing handoff accept opening brackets while prose mentions stay inert', () => {
+  const agents = [
+    { id: 'self', name: '软件优化专家', muted: false },
+    { id: 'short', name: '全栈', muted: false },
+    { id: 'dev', name: '全栈开发', muted: false },
+    { id: 'rev', name: '代码审查', muted: false }
+  ]
+  const reply = '完成后把 diff 和单测结果发出来，我 @代码审查（gemini）逐行过。\n【交接】@全栈开发（chatgpt）'
+  assert.deepEqual(extractRelayTargets(reply, 'self', agents), ['dev'])
+  assert.deepEqual(extractRelayTargets('【交接】：@全栈开发（chatgpt）、@代码审查（gemini）', 'self', agents), ['dev', 'rev'])
+  assert.deepEqual(parseGroupMentions('@全栈开发(chatgpt) @代码审查[gemini] @全栈开发【备注】', agents).agentIds, ['dev', 'rev'])
+  assert.deepEqual(JSON.parse(JSON.stringify(diagnoseRelayMentions(reply, 'self', agents))), {
+    targetIds: ['dev'],
+    skipped: []
+  })
 })

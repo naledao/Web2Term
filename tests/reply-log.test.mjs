@@ -67,6 +67,14 @@ test('native resend diagnostics retain readiness failures and bounded wait durat
   for (const step of ['context', 'row-changed']) {
     assert.equal(replyDiagnosticMetadata('deepseek', { event: 'native-edit', reason: 'stopped-retry-failed', step }, context).step, step)
   }
+  assert.equal(
+    replyDiagnosticMetadata('deepseek', { event: 'native-edit', reason: 'stopped-retry-failed', nativeEditControlState: 'covered', coveredBy: 'div.ds-scroll-btn.floating' }, context).coveredBy,
+    'div.ds-scroll-btn.floating'
+  )
+  assert.equal(
+    replyDiagnosticMetadata('deepseek', { event: 'native-edit', reason: 'stopped-retry-failed', nativeEditControlState: 'covered', coveredBy: 'div private text' }, context).coveredBy,
+    undefined
+  )
 })
 
 test('computer recognition retains outcome and acceptance without raw JSON or paths', () => {

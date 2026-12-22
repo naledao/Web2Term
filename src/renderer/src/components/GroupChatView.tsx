@@ -1,17 +1,20 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import type { KeyboardEvent, ReactElement } from 'react'
-import MDEditor from '@uiw/react-md-editor'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { CSSProperties, KeyboardEvent, ReactElement, ReactNode } from 'react'
 import { platformById } from '@shared/platforms'
-import { groupMentionQuery } from '@shared/group-chat'
+import { GROUP_MAX_RELAY_TURNS_UNLIMITED, findGroupMentionRanges, groupMentionQuery } from '@shared/group-chat'
+import { cleanFocusAnswer } from '@shared/focus-chat'
 import type {
+  AgentGroup,
   GroupAgent,
-  GroupAgentRuntimeState,
+  GroupDeliveryItem,
   GroupDispatchMode,
   GroupExecutionSummary,
-  GroupMessage,
   GroupSnapshot
 } from '@shared/group-chat'
 import type { AppTheme, ManagedSessionSummary, WorkspaceProject } from '@shared/types'
+import ConversationTranscript from './ConversationTranscript'
+import { FOCUS_ICONS, FocusMarkdownPreview } from './FocusChatView'
+import WorkspaceIcon from './WorkspaceIcon'
 import { GroupAgentDialog, GroupSettingsDialog } from './GroupDialogs'
 import './GroupChatView.css'
 
@@ -42,27 +45,37 @@ const DELIVERY_STATUS_LABELS: Record<string, string> = {
   cancelled: '已取消'
 }
 
+function renderMentionText(
+  text: string,
+  agents: ReadonlyArray<Pick<GroupAgent, 'id' | 'name' | 'color'>>,
+  className: string
+): ReactNode {
+  const ranges = findGroupMentionRanges(text, agents)
+  if (!ranges.length) return text
+  const colorById = new Map(agents.map(agent => [agent.id, agent.color]))
+  const nodes: ReactNode[] = []
+  let cursor = 0
+  for (const range of ranges) {
+    if (range.start > cursor) nodes.push(text.slice(cursor, range.start))
+    const color = range.agentId ? colorById.get(range.agentId) : undefined
+    nodes.push(
+      <mark key={range.start} className={className}
+        style={color ? ({ '--mention-color': color } as CSSProperties) : undefined}>
+        {text.slice(range.start, range.end)}
+      </mark>
+    )
+    cursor = range.end
+  }
+  if (cursor < text.length) nodes.push(text.slice(cursor))
+  return nodes
+}
+
 function cleanError(error: unknown): string {
   return (error instanceof Error ? error.message : String(error)).replace(
     /^Error invoking remote method '[^']+': (?:Error: )?/,
     ''
   )
 }
-
-type MarkdownNode = { type: string; children?: MarkdownNode[] }
-
-function stripRawHtml() {
-  return (tree: MarkdownNode): void => {
-    const visit = (node: MarkdownNode): void => {
-      if (!node.children) return
-      node.children = node.children.filter(child => child.type !== 'html')
-      for (const child of node.children) visit(child)
-    }
-    visit(tree)
-  }
-}
-
-const groupMarkdownPlugins = [stripRawHtml]
 
 function ExecutionCard({ groupId, sessionId, exec, canApprove, onError }: {
   groupId: string
@@ -84,165 +97,226 @@ function ExecutionCard({ groupId, sessionId, exec, canApprove, onError }: {
       setBusy(false)
     }
   }
-  return <div className={'group-exec-card' + (isPending ? ' is-pending' : '')}>
-    <div className="group-exec-card__top">
-      <strong>{exec.description || (exec.kind === 'read_files' ? '读取文件' : '终端命令')}</strong>
-      <span className="group-chat__pill">{EXEC_STATUS_LABELS[exec.status] ?? exec.status}{exec.exitCode !== null ? ` · 退出码 ${exec.exitCode}` : ''}</span>
+  return <div className={'focus-execution' + (isPending ? ' focus-execution--attention' : '')}>
+    <div className="focus-execution__head">
+      <strong>{exec.description || (exec.kind === 'read_files' ? '读取文件' : '执行命令')}</strong>
+      <span>{EXEC_STATUS_LABELS[exec.status] ?? exec.status}</span>
     </div>
-    {exec.command ? <pre className="group-exec-card__cmd">{exec.command}</pre> : null}
-    {exec.outputPreview ? <pre className="group-exec-card__out">{exec.outputPreview}</pre> : null}
-    {isPending && canApprove ? <div className="group-exec-card__actions">
-      <button type="button" className="group-chat__btn is-primary" disabled={busy} onClick={() => void act('run')}>运行</button>
-      <button type="button" className="group-chat__btn" disabled={busy} onClick={() => void act('skip')}>跳过</button>
+    {isPending && exec.command ? <pre>{exec.command}</pre> : null}
+    {((!isPending && exec.command) || exec.outputPreview) ? <details>
+      <summary>查看命令与输出{exec.exitCode !== null ? ' · 退出码 ' + exec.exitCode : ''}</summary>
+      {!isPending && exec.command ? <pre>{exec.command}</pre> : null}
+      {exec.outputPreview ? <pre className="focus-execution__output">{exec.outputPreview}</pre> : null}
+    </details> : null}
+    {isPending && canApprove ? <div className="focus-chat__actions">
+      <button type="button" disabled={busy} onClick={() => void act('run')}>运行</button>
+      <button type="button" disabled={busy} onClick={() => void act('skip')}>跳过</button>
     </div> : null}
   </div>
 }
 
-export function GroupTabStrip({ snapshot, activeAgentSessionId, onSelectView, onAddAgent }: {
+export function GroupTabStrip({ snapshot, activeAgentSessionId, onSelectView, onAddAgent, actions }: {
   snapshot: GroupSnapshot
   activeAgentSessionId: string | null
   onSelectView(agentSessionId: string | null): void
-  onAddAgent(): void
+  onAddAgent?(): void
+  actions?: ReactNode
 }): ReactElement {
-  const stateByAgent = useMemo(() => new Map(snapshot.agentStates.map(item => [item.agentId, item])), [snapshot.agentStates])
-  return <div className="group-tabs" role="tablist" aria-label="群聊与成员视图切换">
-    <button type="button" role="tab" aria-selected={activeAgentSessionId === null}
-      className={'group-tabs__item' + (activeAgentSessionId === null ? ' is-active' : '')}
-      onClick={() => onSelectView(null)}>
-      群聊（{snapshot.agents.length}）
-    </button>
-    {snapshot.agents.map(agent => {
-      const state = stateByAgent.get(agent.id)
-      const pending = state?.pendingExecutions.length ?? 0
-      return <button key={agent.id} type="button" role="tab" aria-selected={activeAgentSessionId === agent.sessionId}
-        className={'group-tabs__item' + (activeAgentSessionId === agent.sessionId ? ' is-active' : '')}
-        title={`${agent.name} · ${platformById(agent.platformId)?.label ?? agent.platformId}（完整会话视图）`}
-        onClick={() => onSelectView(agent.sessionId)}>
-        <span className="group-tabs__dot" style={{ backgroundColor: agent.color }} aria-hidden="true" />
-        <span>{agent.name}</span>
-        {state?.taskRunning ? <span className="group-tabs__live" aria-label="生成中" /> : null}
-        {pending > 0 ? <span className="group-tabs__badge">{pending}</span> : null}
-      </button>
-    })}
-    <span className="group-tabs__spacer" />
-    <button type="button" className="group-tabs__add" onClick={onAddAgent}>+ 添加 Agent</button>
-  </div>
+  const stateByAgent = useMemo(() => new Map(snapshot.agentStates.map(state => [state.agentId, state])), [snapshot.agentStates])
+  return <header className="group-toolbar">
+    <div className="chat-view-switch group-tabs" role="tablist" aria-label="群聊与成员视图切换">
+      <button type="button" role="tab" aria-selected={activeAgentSessionId === null} onClick={() => onSelectView(null)}>群聊</button>
+      {snapshot.agents.map(agent => {
+        const state = stateByAgent.get(agent.id)
+        const pending = state?.pendingExecutions.length ?? 0
+        return <button key={agent.id} type="button" role="tab" aria-selected={activeAgentSessionId === agent.sessionId}
+          title={agent.name + ' · ' + (platformById(agent.platformId)?.label ?? agent.platformId)}
+          onClick={() => onSelectView(agent.sessionId)}>
+          <span className="group-agent-dot" style={{ backgroundColor: agent.color }} aria-hidden="true" />
+          <span className="group-tab-name">{agent.name}</span>
+          {state?.taskRunning ? <span className="group-tab-live" role="img" aria-label="生成中" /> : null}
+          {pending > 0 ? <span className="group-tab-count" aria-label={pending + ' 条待确认请求'}>{pending}</span> : null}
+        </button>
+      })}
+    </div>
+    <div className="group-toolbar__actions">
+      {onAddAgent ? <button type="button" className="group-toolbar__button" aria-label="添加 Agent" title="添加 Agent" onClick={onAddAgent}>
+        <WorkspaceIcon name="Plus" />
+      </button> : null}
+      {actions}
+    </div>
+  </header>
 }
 
-export default function GroupChatView({
-  snapshot,
-  projects,
-  standaloneSessions,
-  theme,
-  onSelectAgentView,
-  onGroupArchived,
-  addAgentOpen,
-  onCloseAddAgent
-}: {
-  snapshot: GroupSnapshot
-  projects: WorkspaceProject[]
-  standaloneSessions: ManagedSessionSummary[]
-  theme: AppTheme
-  onSelectAgentView(sessionId: string): void
-  onGroupArchived(): void
-  addAgentOpen: boolean
-  onCloseAddAgent(): void
+function GroupQueue({ active, onCancel }: {
+  active: GroupDeliveryItem[]
+  onCancel(id: string): void
+}): ReactElement | null {
+  const [open, setOpen] = useState(false)
+  if (!active.length) return null
+  return <section className={'focus-queue' + (open ? '' : ' is-collapsed')} aria-label="群聊派发队列">
+    <button type="button" className="focus-queue__head" aria-expanded={open} onClick={() => setOpen(value => !value)}>
+      <span className="focus-queue__dot" aria-hidden="true" />
+      <span className="focus-queue__title">派发队列</span>
+      <span className="focus-queue__count">{active.length}</span>
+      <span className="focus-queue__peek">{active[0].agentName} · {active[0].waitingReason || DELIVERY_STATUS_LABELS[active[0].status]}</span>
+      <span className="focus-queue__chevron"><WorkspaceIcon name="ChevronDown" size={13} /></span>
+    </button>
+    {open ? <ul className="focus-queue__list">{active.map(item => <li key={item.id} className="focus-queue__item">
+      <div className="focus-queue__body">
+        <span className="focus-queue__text">{item.agentName} · {DELIVERY_STATUS_LABELS[item.status]}</span>
+        {item.waitingReason ? <span className="focus-queue__meta">{item.waitingReason}</span> : null}
+      </div>
+      <div className="focus-queue__actions">
+        <button type="button" onClick={() => onCancel(item.id)}>取消</button>
+      </div>
+    </li>)}</ul> : null}
+  </section>
+}
+
+interface RecipientOption {
+  id: string
+  name: string
+  color?: string
+  detail: string
+}
+
+function GroupComposer({ group, agents, active, error, onError }: {
+  group: AgentGroup
+  agents: GroupAgent[]
+  active: GroupDeliveryItem[]
+  error: string
+  onError(message: string): void
 }): ReactElement {
-  const { group, agents, agentStates, messages, deliveries } = snapshot
-  const [rosterOpen, setRosterOpen] = useState(true)
   const [draft, setDraft] = useState('')
-  const [caret, setCaret] = useState(0)
-  const [selectedTargetIds, setSelectedTargetIds] = useState<string[]>([])
-  const [targetAll, setTargetAll] = useState(false)
+  const [caret, setCaret] = useState(-1)
+  const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [everyone, setEveryone] = useState(false)
+  const [pickerOpen, setPickerOpen] = useState(false)
   const [mentionIndex, setMentionIndex] = useState(0)
   const [sending, setSending] = useState(false)
-  const [error, setError] = useState('')
-  const [agentDialog, setAgentDialog] = useState<{ open: boolean; editing: GroupAgent | null }>({ open: false, editing: null })
-  const [settingsOpen, setSettingsOpen] = useState(false)
-  const listRef = useRef<HTMLDivElement>(null)
-  const inputRef = useRef<HTMLTextAreaElement>(null)
+  const [stopping, setStopping] = useState(false)
+  const composer = useRef<HTMLFormElement>(null)
+  const input = useRef<HTMLTextAreaElement>(null)
+  const mirror = useRef<HTMLDivElement>(null)
+  const mirrorInner = useRef<HTMLDivElement>(null)
+  const picker = useRef<HTMLDivElement>(null)
+  const listId = useId()
+  const syncMirror = (): void => {
+    const field = input.current
+    const frame = mirror.current
+    const inner = mirrorInner.current
+    if (!field || !frame || !inner) return
+    frame.style.width = field.clientWidth + 'px'
+    inner.style.transform = `translate3d(${-field.scrollLeft}px, ${-field.scrollTop}px, 0)`
+  }
+  useLayoutEffect(() => {
+    syncMirror()
+    const field = input.current
+    if (!field || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(syncMirror)
+    observer.observe(field)
+    return () => observer.disconnect()
+  }, [draft, agents.length])
+  const highlightedDraft = useMemo(() => renderMentionText(draft, agents, 'group-mention-mark'), [draft, agents])
+  const mention = !pickerOpen && agents.length ? groupMentionQuery(draft, caret) : null
+  const recipientOptions = useMemo<RecipientOption[]>(() => [
+    { id: '', name: '全体', detail: group.allOrder === 'parallel' ? '并行' : '串行' },
+    ...agents.map(agent => ({
+      id: agent.id,
+      name: agent.name,
+      color: agent.color,
+      detail: (platformById(agent.platformId)?.label ?? agent.platformId) + (agent.muted ? ' · 静音' : '')
+    }))
+  ], [agents, group.allOrder])
+  const options = mention?.query ? recipientOptions.filter(option =>
+    (option.name + ' ' + option.detail).toLowerCase().includes(mention.query)
+  ) : recipientOptions
+  const activeIndex = Math.min(mentionIndex, options.length - 1)
+  const menuOpen = agents.length > 0 && (pickerOpen || (!!mention && options.length > 0))
+  const recipients = everyone ? recipientOptions.slice(0, 1) : recipientOptions.filter(option => selectedIds.includes(option.id))
 
   useEffect(() => {
-    const el = listRef.current
-    if (el) el.scrollTop = el.scrollHeight
-  }, [messages.length])
+    const menu = picker.current
+    if (!menuOpen || !menu) return
+    menu.showPopover()
+    const closeOnOutside = (event: PointerEvent): void => {
+      if (event.target instanceof Node && !composer.current?.contains(event.target)) {
+        setPickerOpen(false)
+        setCaret(-1)
+      }
+    }
+    document.addEventListener('pointerdown', closeOnOutside)
+    return () => {
+      menu.hidePopover()
+      document.removeEventListener('pointerdown', closeOnOutside)
+    }
+  }, [menuOpen])
 
-  const stateByAgent = useMemo(() => new Map(agentStates.map(item => [item.agentId, item])), [agentStates])
-  const agentById = useMemo(() => new Map(agents.map(item => [item.id, item])), [agents])
+  useEffect(() => {
+    if (pickerOpen) picker.current?.querySelector('button')?.focus()
+  }, [pickerOpen])
 
-  const activeDeliveries = useMemo(
-    () => deliveries.filter(item => item.status === 'queued' || item.status === 'waiting' || item.status === 'sending' || item.status === 'working'),
-    [deliveries]
-  )
-
-  const mention = useMemo(() => groupMentionQuery(draft, caret), [draft, caret])
-  const mentionOptions = useMemo(() => {
-    if (!mention) return []
-    const items: Array<{ key: string; label: string; insert: string; color?: string; meta: string }> = [
-      { key: '__all__', label: '全体', insert: '全体 ', meta: `${group.allOrder === 'parallel' ? '并行' : '串行'}` },
-      ...agents.map(agent => ({
-        key: agent.id,
-        label: agent.name,
-        insert: agent.name + ' ',
-        color: agent.color,
-        meta: (platformById(agent.platformId)?.label ?? agent.platformId) + (agent.muted ? ' · 静音' : '')
-      }))
-    ]
-    if (!mention.query) return items
-    return items.filter(item => (item.label + ' ' + item.meta).toLowerCase().includes(mention.query))
-  }, [mention, agents, group.allOrder])
-
-  useEffect(() => { setMentionIndex(0) }, [mention?.query])
-
-  const insertMention = (insertText: string): void => {
+  const insertMention = (option: RecipientOption): void => {
     if (!mention) return
-    const next = draft.slice(0, mention.start) + '@' + insertText + draft.slice(mention.end)
-    const nextCaret = mention.start + 1 + insertText.length
-    setDraft(next)
+    const replacement = '@' + option.name + ' '
+    const nextCaret = mention.start + replacement.length
+    setDraft(draft.slice(0, mention.start) + replacement + draft.slice(mention.end))
     setCaret(nextCaret)
-    requestAnimationFrame(() => {
-      inputRef.current?.focus()
-      inputRef.current?.setSelectionRange(nextCaret, nextCaret)
-    })
+    requestAnimationFrame(() => input.current?.setSelectionRange(nextCaret, nextCaret))
   }
-
+  const toggleRecipient = (id: string): void => {
+    if (id === '') {
+      setEveryone(value => !value)
+      setSelectedIds([])
+    } else {
+      setEveryone(false)
+      setSelectedIds(current => current.includes(id) ? current.filter(candidate => candidate !== id) : [...current, id])
+    }
+  }
   const send = async (): Promise<void> => {
-    if (sending || !draft.trim()) return
+    if (sending || !agents.length || !draft.trim()) return
+    if (!everyone && recipients.length !== selectedIds.length) {
+      setSelectedIds(recipients.map(option => option.id))
+      onError('部分点名成员已移出群聊，请重新确认收件成员。')
+      return
+    }
     setSending(true)
-    setError('')
+    onError('')
     try {
       await window.api.sendGroupMessage(group.id, {
         text: draft,
-        targetAll,
-        targetAgentIds: targetAll ? [] : selectedTargetIds
+        targetAll: everyone,
+        targetAgentIds: everyone ? [] : recipients.map(option => option.id)
       })
       setDraft('')
-      setCaret(0)
-      setSelectedTargetIds([])
-      setTargetAll(false)
-    } catch (cause) {
-      setError(cleanError(cause))
-    } finally {
-      setSending(false)
-    }
+      setCaret(-1)
+      setSelectedIds([])
+      setEveryone(false)
+      setPickerOpen(false)
+    } catch (cause) { onError(cleanError(cause)) }
+    finally { setSending(false) }
   }
-
+  const cancel = async (id?: string): Promise<void> => {
+    onError('')
+    if (id === undefined) setStopping(true)
+    try {
+      if (id === undefined) await window.api.stopAllInGroup(group.id)
+      else await window.api.cancelGroupDelivery(group.id, id)
+    } catch (cause) { onError(cleanError(cause)) }
+    finally { if (id === undefined) setStopping(false) }
+  }
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return
-    if (mention && mentionOptions.length > 0) {
-      if (event.key === 'ArrowDown') {
+    if (mention && options.length) {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault()
-        setMentionIndex(index => (index + 1) % mentionOptions.length)
+        setMentionIndex((activeIndex + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length)
         return
       }
-      if (event.key === 'ArrowUp') {
+      if ((event.key === 'Enter' && !event.shiftKey) || event.key === 'Tab') {
         event.preventDefault()
-        setMentionIndex(index => (index - 1 + mentionOptions.length) % mentionOptions.length)
-        return
-      }
-      if (event.key === 'Enter' || event.key === 'Tab') {
-        event.preventDefault()
-        insertMention(mentionOptions[Math.min(mentionIndex, mentionOptions.length - 1)].insert)
+        insertMention(options[activeIndex])
         return
       }
       if (event.key === 'Escape') {
@@ -257,191 +331,307 @@ export default function GroupChatView({
     }
   }
 
-  const toggleTarget = (agentId: string): void => {
-    setTargetAll(false)
-    setSelectedTargetIds(current => current.includes(agentId) ? current.filter(id => id !== agentId) : [...current, agentId])
-  }
+  return <div className="focus-chat__bottom">
+    {error ? <div className="focus-chat__error" role="alert">{error}</div> : null}
+    <GroupQueue active={active} onCancel={id => void cancel(id)} />
+    <form ref={composer} className={'focus-composer' + (active.length ? ' has-queue' : '')}
+      onSubmit={event => { event.preventDefault(); void send() }}>
+      {menuOpen ? <div ref={picker} popover="manual" className="focus-skills group-recipient-menu" id={listId}
+        role={pickerOpen ? 'group' : 'listbox'} aria-label="点名成员"
+        onKeyDown={event => {
+          if (event.key !== 'Escape') return
+          event.preventDefault()
+          setPickerOpen(false)
+          input.current?.focus()
+        }}>
+        {options.map((option, index) => <button key={option.id} type="button" className="focus-skills__item"
+          id={listId + '-' + index}
+          role={pickerOpen ? undefined : 'option'} tabIndex={pickerOpen ? undefined : -1}
+          aria-pressed={pickerOpen ? (option.id ? selectedIds.includes(option.id) : everyone) : undefined}
+          aria-selected={pickerOpen ? undefined : index === activeIndex}
+          onMouseDown={event => { if (!pickerOpen) event.preventDefault() }}
+          onPointerMove={event => { if (!pickerOpen && (event.movementX || event.movementY)) setMentionIndex(index) }}
+          onClick={() => { if (pickerOpen) toggleRecipient(option.id); else insertMention(option) }}>
+          {option.color ? <span className="group-agent-dot" style={{ backgroundColor: option.color }} /> : <span aria-hidden="true">@</span>}
+          <span className="focus-skills__body"><strong>{option.name}</strong><small>{option.detail}</small></span>
+          {pickerOpen && (option.id ? selectedIds.includes(option.id) : everyone) ? <WorkspaceIcon name="Check" size={14} /> : null}
+        </button>)}
+        {pickerOpen ? <div className="focus-chat__actions group-recipient-menu__footer">
+          <button type="button" onClick={() => { setPickerOpen(false); input.current?.focus() }}>完成</button>
+        </div> : null}
+      </div> : null}
+      <div className="group-composer__input-wrap">
+        <div ref={mirror} className="group-composer__mirror" aria-hidden="true">
+          <div ref={mirrorInner} className="group-composer__mirror-inner">
+            {highlightedDraft}{draft.endsWith('\n') ? '\u200b' : null}
+          </div>
+        </div>
+        <textarea ref={input} aria-label="群聊消息"
+          aria-controls={menuOpen && !pickerOpen ? listId : undefined}
+          aria-activedescendant={menuOpen && !pickerOpen ? listId + '-' + activeIndex : undefined}
+          value={draft} rows={2} disabled={!agents.length} readOnly={sending}
+          placeholder={agents.length ? '描述你想完成的任务… 输入 @ 点名' : '添加 Agent 后即可发送消息'}
+          onChange={event => {
+            const value = event.target.value
+            setDraft(value)
+            setCaret(event.target.selectionStart)
+            setMentionIndex(0)
+            setPickerOpen(false)
+            if (value.length > draft.length && group.dispatchMode === 'auto_relay') window.api.notifyGroupComposerTyping(group.id)
+          }}
+          onScroll={syncMirror}
+          onSelect={event => { if (!pickerOpen) setCaret(event.currentTarget.selectionStart) }}
+          onKeyDown={handleKeyDown} />
+      </div>
+      <div className="focus-composer__tools">
+        <div className="focus-composer__left">
+          <button type="button" className="focus-composer__attachment" aria-expanded={pickerOpen}
+            aria-controls={pickerOpen ? listId : undefined} disabled={!agents.length || sending}
+            onClick={() => { setCaret(-1); setPickerOpen(open => !open) }}>@ 点名</button>
+          {recipients.map(option => <button key={option.id} type="button" className="focus-composer__mode group-recipient-chip"
+            aria-label={'取消点名' + option.name} aria-pressed="true" disabled={sending} onClick={() => toggleRecipient(option.id)}>
+            @{option.name}<WorkspaceIcon name="X" size={12} />
+          </button>)}
+        </div>
+        {active.length > 0 ? <button type="button" className="focus-composer__send" disabled={stopping}
+          onClick={() => void cancel()} aria-label="停止全部派发" title="停止全部派发">
+          {stopping ? '…' : <svg className="focus-composer__stop-icon" viewBox="0 0 16 16" aria-hidden="true">
+            <rect x="3" y="3" width="10" height="10" rx="0.5" fill="currentColor" />
+          </svg>}
+        </button> : null}
+        {!active.length || draft.trim() ? <button type="submit" className="focus-composer__send"
+          disabled={!agents.length || !draft.trim() || sending} aria-label={sending ? '正在发送' : '发送消息'}
+          title="Enter 发送 · Shift+Enter 换行">{sending ? '…' : '↑'}</button> : null}
+      </div>
+    </form>
+  </div>
+}
+
+export default function GroupChatView({
+  snapshot,
+  projects,
+  standaloneSessions,
+  theme,
+  onSelectView,
+  onGroupArchived,
+  addAgentOpen,
+  onCloseAddAgent
+}: {
+  snapshot: GroupSnapshot
+  projects: WorkspaceProject[]
+  standaloneSessions: ManagedSessionSummary[]
+  theme: AppTheme
+  onSelectView(sessionId: string | null): void
+  onGroupArchived(): void
+  addAgentOpen: boolean
+  onCloseAddAgent(): void
+}): ReactElement {
+  const { group, agents, agentStates, messages, deliveries } = snapshot
+  const [rosterOpen, setRosterOpen] = useState(false)
+  const [error, setError] = useState('')
+  const [agentDialog, setAgentDialog] = useState<{ open: boolean; editing: GroupAgent | null }>({ open: false, editing: null })
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [relayHelpOpen, setRelayHelpOpen] = useState(false)
+  const [copiedId, setCopiedId] = useState('')
+  const rosterId = useId()
+
+  const stateByAgent = useMemo(() => new Map(agentStates.map(item => [item.agentId, item])), [agentStates])
+  const agentById = useMemo(() => new Map(agents.map(item => [item.id, item])), [agents])
+
+  const activeDeliveries = useMemo(
+    () => deliveries.filter(item => item.status === 'queued' || item.status === 'waiting' || item.status === 'sending' || item.status === 'working'),
+    [deliveries]
+  )
+  const activeDeliveryByMessage = useMemo(
+    () => new Map(activeDeliveries.map(item => [item.messageId, item])),
+    [activeDeliveries]
+  )
 
   const runAction = async (action: () => Promise<unknown>): Promise<void> => {
     setError('')
     try { await action() } catch (cause) { setError(cleanError(cause)) }
   }
 
-  const pendingExecs = useMemo(
-    () => agentStates.flatMap(state => state.pendingExecutions.map(exec => ({ state, exec }))),
-    [agentStates]
-  )
+  const visibleMessages = messages.some(message => message.senderKind !== 'system') ? messages : []
+  const linkedExecutionIds = new Set(visibleMessages.flatMap(message => {
+    const agent = message.senderAgentId && agentById.get(message.senderAgentId)
+    return agent ? message.executions.map(exec => agent.sessionId + ':' + exec.messageId) : []
+  }))
+  const pendingExecs = agentStates.flatMap(state => state.pendingExecutions
+    .filter(exec => !linkedExecutionIds.has(state.sessionId + ':' + exec.messageId))
+    .map(exec => ({ state, exec })))
 
-  return <div className="group-chat" data-color-mode={theme}>
-    <div className="group-chat__main">
-      <header className="group-chat__header">
-        <h2 className="group-chat__title">{group.title}</h2>
-        <span className="group-chat__pill">{MODE_LABELS[group.dispatchMode]}</span>
-        <span className="group-chat__pill">@全体：{group.allOrder === 'parallel' ? '并行' : '串行'}</span>
-        {group.dispatchMode === 'auto_relay' ? <span className="group-chat__pill">接力 {snapshot.relayCount}/{group.maxRelayTurns}</span> : null}
-        <span className="group-chat__header-spacer" />
-        <button type="button" className="group-chat__btn" onClick={() => void runAction(() => window.api.updateGroup(group.id, { paused: !group.paused }))}>
-          {group.paused ? '恢复派发' : '暂停接力'}
+  const addAgent = (): void => setAgentDialog({ open: true, editing: null })
+  const closeAgentDialog = (): void => {
+    setAgentDialog({ open: false, editing: null })
+    onCloseAddAgent()
+  }
+  const copyReply = async (id: string, text: string): Promise<void> => {
+    await runAction(async () => {
+      await navigator.clipboard.writeText(text)
+      setCopiedId(id)
+      window.setTimeout(() => setCopiedId(current => current === id ? '' : current), 1800)
+    })
+  }
+
+  return <>
+    <GroupTabStrip snapshot={snapshot} activeAgentSessionId={null} onSelectView={onSelectView}
+      onAddAgent={agents.length ? addAgent : undefined}
+      actions={<>
+        {agents.length > 0 ? <span className="group-toolbar__mode" title={'@全体 · ' + (group.allOrder === 'parallel' ? '并行' : '串行')}>
+          {MODE_LABELS[group.dispatchMode]}
+        </span> : null}
+        {agents.length > 0 && group.dispatchMode === 'auto_relay' ? <>
+          <button type="button" className="group-toolbar__button" aria-expanded={relayHelpOpen}
+            title="查看自动接力说明" onClick={() => setRelayHelpOpen(open => !open)}>
+            接力 {snapshot.relayCount}/{group.maxRelayTurns === GROUP_MAX_RELAY_TURNS_UNLIMITED ? '∞' : group.maxRelayTurns}
+          </button>
+          <button type="button" className="group-toolbar__button"
+            onClick={() => void runAction(() => window.api.updateGroup(group.id, { paused: !group.paused }))}>
+            {group.paused ? '恢复接力' : '暂停接力'}
+          </button>
+        </> : null}
+        {agents.length > 0 ? <button type="button" className="group-toolbar__button"
+          aria-label={rosterOpen ? '隐藏成员' : '显示成员'} aria-expanded={rosterOpen} aria-controls={rosterOpen ? rosterId : undefined}
+          title={rosterOpen ? '隐藏成员' : '显示成员'} onClick={() => setRosterOpen(open => !open)}>
+          <WorkspaceIcon name="PanelRight" />
+        </button> : null}
+        <button type="button" className="group-toolbar__button" aria-label="群设置" title="群设置" onClick={() => setSettingsOpen(true)}>
+          <WorkspaceIcon name="Settings2" />
         </button>
-        {activeDeliveries.length > 0 ? <button type="button" className="group-chat__btn is-danger" onClick={() => void runAction(() => window.api.stopAllInGroup(group.id))}>停止全部</button> : null}
-        <button type="button" className="group-chat__btn" onClick={() => setSettingsOpen(true)}>群设置</button>
-        <button type="button" className="group-chat__btn" onClick={() => setRosterOpen(open => !open)}>{rosterOpen ? '隐藏成员' : `成员 (${agents.length})`}</button>
-      </header>
-
-      <div className="group-chat__timeline" ref={listRef}>
-        {agents.length === 0 ? <div className="group-chat__empty">
-          <h3>还没有群成员</h3>
-          <p>每个加入群聊的 Agent 都是完整的 Web2Term 会话（拥有独立专注/原始视图、终端与全部工具）。同一个账号在本群内最多只能创建 1 个 Agent。</p>
-          <button type="button" className="group-chat__btn is-primary" onClick={() => setAgentDialog({ open: true, editing: null })}>+ 添加第一个 Agent</button>
-        </div> : null}
-
-        {messages.map((message: GroupMessage) => {
-          if (message.senderKind === 'system') {
-            return <div key={message.id} className="group-msg group-msg--system" role="status">{message.text}</div>
-          }
-          const senderAgent = message.senderAgentId ? agentById.get(message.senderAgentId) : undefined
-          const targetLabels = message.targetAll
-            ? ['@全体']
-            : message.targetAgentIds.map(id => '@' + (agentById.get(id)?.name ?? '已移出'))
-          return <article key={message.id} className={`group-msg group-msg--${message.senderKind}`}>
-            <div className="group-msg__meta">
-              {message.senderKind !== 'user' ? <span className="group-msg__avatar" style={{ borderColor: message.senderColor || 'var(--accent)' }}>
-                {message.senderName.slice(0, 1)}
-              </span> : null}
-              <span className="group-msg__name">{message.senderName}</span>
-              {message.senderPlatformId ? <span>{platformById(message.senderPlatformId)?.label ?? message.senderPlatformId}</span> : null}
-              {targetLabels.map(label => <span key={label} className="group-msg__tag">{label}</span>)}
-              {message.syncCount > 0 ? <span>同步 {message.syncCount} 条未读</span> : null}
-            </div>
-            <div className="group-msg__bubble">
-              {message.text ? <MDEditor.Markdown source={message.text} remarkPlugins={groupMarkdownPlugins} skipHtml /> : <span className="group-msg__status">
-                {message.status === 'queued' ? '排队等待发送…' : message.status === 'sending' ? '正在发送到网页…' : message.status === 'working' ? '正在思考与回复…' : '（无内容）'}
-              </span>}
-              {message.error ? <div className="group-msg__error">
-                <span>{message.error}</span>
-                {message.senderKind === 'agent' && senderAgent ? <button type="button" className="group-chat__btn" onClick={() => void runAction(() => window.api.retryGroupMessage(group.id, message.id))}>重试</button> : null}
-                {senderAgent ? <button type="button" className="group-chat__btn" onClick={() => onSelectAgentView(senderAgent.sessionId)}>打开视图</button> : null}
+      </>} />
+    <div className="group-chat">
+      <div className="group-chat__main">
+        <section className="focus-chat" aria-label="群聊对话" data-theme={theme}>
+          {relayHelpOpen && group.dispatchMode === 'auto_relay' ? <div className="focus-chat__notice group-chat__relay-help" role="note">
+            正文中普通的 @ 仅作引用，只有回复最后单独一行写「【交接】@成员名」才会自动交接。开始打字或暂停接力，会停止尚未发出的交接。
+            {group.maxRelayTurns === GROUP_MAX_RELAY_TURNS_UNLIMITED ? '当前未设接力次数上限。' : ''}
+          </div> : null}
+          <div className="focus-chat__transcript">
+            <ConversationTranscript scrollKey={'group:' + group.id} ready>
+              {!visibleMessages.length && !pendingExecs.length ? <div className="focus-chat__empty group-chat__empty">
+                <WorkspaceIcon name="MessageSquare" size={42} />
+                <h2>{agents.length ? '从一个目标开始' : '添加第一个 Agent'}</h2>
+                {agents.length ? <p>输入 @ 点名成员，或直接发消息开始讨论。</p> :
+                  <div className="focus-chat__actions"><button type="button" onClick={addAgent}>
+                    <WorkspaceIcon name="Plus" size={15} />添加 Agent
+                  </button></div>}
               </div> : null}
-            </div>
-            {senderAgent && message.executions.map(exec => <ExecutionCard key={exec.messageId} groupId={group.id} sessionId={senderAgent.sessionId} exec={exec}
-              canApprove={stateByAgent.get(senderAgent.id)?.pendingExecutions.some(item => item.messageId === exec.messageId && item.canApprove) ?? false} onError={setError} />)}
-          </article>
-        })}
-
-        {pendingExecs.length > 0 ? <div className="group-queue" role="region" aria-label="待确认执行请求">
-          <strong>待确认的命令 / 文件请求（{pendingExecs.length}）</strong>
-          {pendingExecs.map(({ state, exec }) => <div key={`${state.sessionId}:${exec.messageId}`}>
-            <small>{agentById.get(state.agentId)?.name ?? 'Agent'}：</small>
-            <ExecutionCard groupId={group.id} sessionId={state.sessionId} exec={exec} canApprove={!!exec.canApprove} onError={setError} />
-          </div>)}
-        </div> : null}
+              {visibleMessages.map(message => {
+                if (message.senderKind === 'system') return <p key={message.id} data-message-id={message.id}
+                  className="focus-chat__compacted" role="note">{message.text}</p>
+                if (message.senderKind === 'user') {
+                  const targets = message.targetAll ? ['全体'] : message.targetAgentIds.map(id => agentById.get(id)?.name ?? '已移出成员')
+                  return <article key={message.id} data-message-id={message.id} className="focus-history focus-history--user">
+                    {targets.length ? <ul className="focus-user__skills" aria-label="收件成员">
+                      {targets.map((target, index) => <li key={index}>@{target}</li>)}
+                    </ul> : null}
+                    <div className="focus-user__bubble"><p>{renderMentionText(message.text, agents, 'group-mention-pill')}</p></div>
+                  </article>
+                }
+                const agent = message.senderAgentId ? agentById.get(message.senderAgentId) : undefined
+                const agentState = agent && stateByAgent.get(agent.id)
+                const platform = message.senderPlatformId
+                const icon = platform ? FOCUS_ICONS[platform] : undefined
+                const answer = cleanFocusAnswer(message.text, platform ?? undefined)
+                const working = ['pending', 'queued', 'sending', 'working'].includes(message.status)
+                return <article key={message.id} data-message-id={message.id} className="focus-history focus-history--assistant">
+                  <div className="focus-assistant__head">
+                    {icon ? <img src={icon} alt="" /> : <WorkspaceIcon name="SquareTerminal" size={20} />}
+                    <span>{message.senderName}</span>
+                    {platform ? <span className="group-chat__platform">{platformById(platform)?.label ?? platform}</span> : null}
+                  </div>
+                  {message.executions.length > 0 ? <details className="focus-process" open={working || undefined}>
+                    <summary>{working ? '执行过程' : '查看执行过程'} · {message.executions.length} 条记录 <WorkspaceIcon name="ChevronRight" size={13} /></summary>
+                    <div className="focus-process__body">
+                      {message.executions.map(exec => {
+                        const pending = agentState?.pendingExecutions.find(item => item.messageId === exec.messageId)
+                        return agent ? <ExecutionCard key={exec.messageId} groupId={group.id} sessionId={agent.sessionId}
+                          exec={pending ?? exec} canApprove={!!pending?.canApprove} onError={setError} /> :
+                          <div key={exec.messageId} className="focus-execution"><strong>{exec.description || exec.command}</strong></div>
+                      })}
+                    </div>
+                  </details> : null}
+                  {answer ? <div className="focus-answer"><FocusMarkdownPreview text={answer} theme={theme} /></div> : null}
+                  {working && !answer ? <div className="group-chat__reply-status" role="status">
+                    <span className="focus-chat__pulse" aria-hidden="true" />
+                    {activeDeliveryByMessage.get(message.id)?.waitingReason || (message.status === 'working' ? '正在处理…' : message.status === 'sending' ? '正在发送…' : '排队等待发送…')}
+                  </div> : null}
+                  {message.error ? <div className="focus-chat__error" role="status">
+                    {message.error}
+                    {agent ? <>
+                      <button type="button" onClick={() => void runAction(() => window.api.retryGroupMessage(group.id, message.id))}>重试</button>
+                      <button type="button" onClick={() => onSelectView(agent.sessionId)}>打开视图</button>
+                    </> : null}
+                  </div> : null}
+                  {answer && !working ? <div className="focus-chat__actions">
+                    <button type="button" onClick={() => void copyReply(message.id, answer)}>
+                      <WorkspaceIcon name={copiedId === message.id ? 'Check' : 'Copy'} size={14} />
+                      {copiedId === message.id ? '已复制' : '复制回答'}
+                    </button>
+                  </div> : null}
+                </article>
+              })}
+              {pendingExecs.map(({ state, exec }) => <section className="focus-history focus-history--assistant" key={state.sessionId + ':' + exec.messageId}>
+                <div className="focus-assistant__head">{agentById.get(state.agentId)?.name ?? 'Agent'} · 待确认</div>
+                <ExecutionCard groupId={group.id} sessionId={state.sessionId} exec={exec} canApprove={!!exec.canApprove} onError={setError} />
+              </section>)}
+            </ConversationTranscript>
+          </div>
+          <GroupComposer group={group} agents={agents} active={activeDeliveries} error={error} onError={setError} />
+        </section>
       </div>
 
-      {activeDeliveries.length > 0 ? <div className="group-queue" aria-label="群聊派发队列">
-        {activeDeliveries.map(item => <div key={item.id} className="group-queue__item">
-          <span className="group-chat__pill">{item.agentName}</span>
-          <span>{DELIVERY_STATUS_LABELS[item.status] ?? item.status}</span>
-          <span className="group-queue__reason">{item.waitingReason || (item.kind === 'relay' ? `自动接力第 ${item.relayDepth} 棒` : '')}</span>
-          <button type="button" className="group-chat__btn" onClick={() => void runAction(() => window.api.cancelGroupDelivery(group.id, item.id))}>取消</button>
-        </div>)}
-      </div> : null}
-
-      {error ? <div className="group-chat__error-bar" role="alert">{error}</div> : null}
-
-      <div className="group-composer">
-        {mention && mentionOptions.length > 0 ? <div className="group-mention-menu" role="listbox" aria-label="点名成员">
-          {mentionOptions.map((option, index) => <button key={option.key} type="button" role="option" aria-selected={index === mentionIndex}
-            className={'group-mention-menu__item' + (index === mentionIndex ? ' is-active' : '')}
-            onMouseDown={event => { event.preventDefault(); insertMention(option.insert) }}>
-            {option.color ? <span className="group-tabs__dot" style={{ backgroundColor: option.color }} /> : <span>@</span>}
-            <span>{option.label}</span>
-            <small>{option.meta}</small>
-          </button>)}
-        </div> : null}
-
-        <div className="group-composer__chips">
-          <button type="button" className={'group-chip' + (targetAll ? ' is-selected' : '')} onClick={() => { setTargetAll(value => !value); setSelectedTargetIds([]) }}>@全体</button>
-          {agents.map(agent => <button key={agent.id} type="button"
-            className={'group-chip' + (!targetAll && selectedTargetIds.includes(agent.id) ? ' is-selected' : '')}
-            onClick={() => toggleTarget(agent.id)}>
-            <span className="group-tabs__dot" style={{ backgroundColor: agent.color }} />@{agent.name}
-          </button>)}
-        </div>
-
-        <div className="group-composer__box">
-          <textarea
-            ref={inputRef}
-            className="group-composer__input"
-            value={draft}
-            placeholder={agents.length ? '输入消息，输入 @ 点名成员（Enter 发送，Shift+Enter 换行）…' : '请先添加至少 1 个 Agent'}
-            disabled={!agents.length}
-            onChange={event => {
-              const next = event.target.value
-              setDraft(next)
-              setCaret(event.target.selectionStart ?? next.length)
-              if (next.length > draft.length && group.dispatchMode === 'auto_relay') {
-                window.api.notifyGroupComposerTyping(group.id)
-              }
-            }}
-            onClick={event => setCaret(event.currentTarget.selectionStart ?? draft.length)}
-            onKeyUp={event => setCaret(event.currentTarget.selectionStart ?? draft.length)}
-            onKeyDown={handleKeyDown}
-          />
-          <button type="button" className="group-chat__btn is-primary" disabled={sending || !draft.trim() || !agents.length} onClick={() => void send()}>
-            {sending ? '发送中…' : '发送'}
+      {rosterOpen && agents.length ? <aside className="group-roster" id={rosterId} aria-label="群成员列表">
+        <div className="group-roster__head">
+          <strong>成员（{agents.length}）</strong>
+          <button type="button" className="group-toolbar__button" aria-label="关闭成员列表" title="关闭成员列表" onClick={() => setRosterOpen(false)}>
+            <WorkspaceIcon name="X" />
           </button>
         </div>
-      </div>
+        <div className="group-roster__list">
+          {agents.map(agent => {
+            const state = stateByAgent.get(agent.id)
+            const platformLabel = platformById(agent.platformId)?.label ?? agent.platformId
+            return <section key={agent.id} className={'group-agent-card' + (agent.muted ? ' is-muted' : '')}>
+              <div className="group-agent-card__top">
+                <span className="group-agent-dot" style={{ backgroundColor: agent.color }} aria-hidden="true" />
+                <button type="button" title="打开完整视图" onClick={() => onSelectView(agent.sessionId)}>{agent.name}</button>
+              </div>
+              <div className="group-agent-card__meta" title={platformLabel + ' · ' + (state?.accountLabel ?? agent.accountId)}>
+                {platformLabel} · {state?.accountLabel ?? agent.accountId}
+              </div>
+              <div className="group-agent-card__meta" title={state?.cwd || state?.target || '本机'}>
+                {state?.target ?? '本机'}{state?.cwd ? ' · ' + state.cwd : ''}
+              </div>
+              <div className="group-agent-card__status">
+                {state?.taskRunning ? '运行中' : state?.loaded ? '已加载' : '未加载'}
+                {agent.muted ? ' · 已静音' : ''}
+                {state?.pendingExecutions.length ? ' · 待审批 ' + state.pendingExecutions.length : ''}
+                {state?.waitingReason ? ' · ' + state.waitingReason : ''}
+              </div>
+              <div className="group-agent-card__actions">
+                <button type="button" onClick={() => void runAction(() => window.api.forceGroupAgentSpeak(group.id, agent.id))}>强制发言</button>
+                <button type="button" onClick={() => void runAction(() => window.api.updateGroupAgent(agent.id, { muted: !agent.muted }))}>
+                  {agent.muted ? '取消静音' : '静音'}
+                </button>
+                <button type="button" onClick={() => setAgentDialog({ open: true, editing: agent })}>编辑</button>
+                {state?.loaded ? <button type="button" onClick={() => void runAction(() => window.api.unloadGroupAgentPages(agent.id))}>释放内存</button> : null}
+                <button type="button" className="is-danger" onClick={() => void runAction(() => window.api.removeGroupAgent(agent.id))}>移出</button>
+              </div>
+            </section>
+          })}
+        </div>
+      </aside> : null}
     </div>
-
-    {rosterOpen ? <aside className="group-roster" aria-label="群成员列表">
-      <div className="group-roster__head">
-        <strong>成员（{agents.length}）</strong>
-        <button type="button" className="group-chat__btn" onClick={() => setAgentDialog({ open: true, editing: null })}>+ 添加</button>
-      </div>
-      <div className="group-roster__list">
-        {agents.map(agent => {
-          const state: GroupAgentRuntimeState | undefined = stateByAgent.get(agent.id)
-          const platformLabel = platformById(agent.platformId)?.label ?? agent.platformId
-          return <section key={agent.id} className={'group-agent-card' + (agent.muted ? ' is-muted' : '')}>
-            <div className="group-agent-card__top">
-              <span className="group-msg__avatar" style={{ borderColor: agent.color }}>{agent.name.slice(0, 1)}</span>
-              <span className="group-agent-card__name" title={agent.name}>{agent.name}</span>
-            </div>
-            <div className="group-agent-card__meta" title={`${platformLabel} · ${state?.accountLabel ?? agent.accountId}`}>
-              {platformLabel} · {state?.accountLabel ?? agent.accountId}
-            </div>
-            <div className="group-agent-card__meta" title={state?.cwd || state?.target || '本机'}>
-              {state?.target ?? '本机'}{state?.cwd ? ` · ${state.cwd}` : ''}
-            </div>
-            <div className="group-agent-card__status">
-              <span className="group-chat__pill">{state?.taskRunning ? '生成中' : state?.loaded ? '已加载' : '未加载'}</span>
-              {agent.muted ? <span className="group-chat__pill">已静音</span> : null}
-              {state?.pendingExecutions.length ? <span className="group-chat__pill">待审批 {state.pendingExecutions.length}</span> : null}
-              {state?.waitingReason ? <span className="group-chat__pill">{state.waitingReason}</span> : null}
-            </div>
-            <div className="group-agent-card__actions">
-              <button type="button" onClick={() => onSelectAgentView(agent.sessionId)}>完整视图</button>
-              <button type="button" onClick={() => void runAction(() => window.api.forceGroupAgentSpeak(group.id, agent.id))}>强制发言</button>
-              <button type="button" onClick={() => void runAction(() => window.api.updateGroupAgent(agent.id, { muted: !agent.muted }))}>
-                {agent.muted ? '取消静音' : '静音'}
-              </button>
-              <button type="button" onClick={() => setAgentDialog({ open: true, editing: agent })}>编辑</button>
-              {state?.loaded ? <button type="button" onClick={() => void runAction(() => window.api.unloadGroupAgentPages(agent.id))}>释放内存</button> : null}
-              <button type="button" className="is-danger" onClick={() => void runAction(() => window.api.removeGroupAgent(agent.id))}>移出</button>
-            </div>
-          </section>
-        })}
-      </div>
-    </aside> : null}
 
     {agentDialog.open || addAgentOpen ? <GroupAgentDialog
       groupId={group.id}
       existingAgents={agents}
       standaloneSessions={standaloneSessions}
       editingAgent={agentDialog.editing}
-      onClose={() => { setAgentDialog({ open: false, editing: null }); onCloseAddAgent() }}
-      onSaved={() => { setAgentDialog({ open: false, editing: null }); onCloseAddAgent() }}
+      onClose={closeAgentDialog}
+      onSaved={closeAgentDialog}
     /> : null}
     {settingsOpen ? <GroupSettingsDialog
       group={group}
@@ -451,5 +641,5 @@ export default function GroupChatView({
       onSaved={() => setSettingsOpen(false)}
       onArchived={() => { setSettingsOpen(false); onGroupArchived() }}
     /> : null}
-  </div>
+  </>
 }

@@ -1,9 +1,15 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { PreparedAttachment } from './file-access'
 import {
+  GROUP_HANDOFF_MARKER,
   GROUP_USER_TEXT_MAX,
   isReservedGroupAgentName,
   neutralizeForeignCodeBlocks,
   accountSlotKey,
+  diagnoseRelayMentions,
   extractRelayTargets,
   formatGroupDeltaPrompt,
   nextRoundRobinAgent,
@@ -60,6 +66,7 @@ export interface GroupRuntimeAdapter {
   runExecutionFromGroup(messageId: string): Promise<void>
   skipExecutionFromGroup(messageId: string): Promise<void>
   stopGroupGeneration(groupTurnId: string): Promise<FocusStopOutcome>
+  resetForGroup(): Promise<void>
   unloadChatPages(): Promise<void>
 }
 
@@ -69,6 +76,8 @@ export interface GroupTurnRequest {
   platformId: string
   accountId: string
   text: string
+  attachments?: PreparedAttachment[]
+  onWaitingReason?: (reason: string) => void
   signal: AbortSignal
 }
 
@@ -117,7 +126,9 @@ const DELIVERY_ERROR_LABELS: Record<string, string> = {
   unavailable: '当前 Agent 网页不可用，请打开其完整视图检查。',
   unknown: '发送结果未确认，请切入该 Agent 原始网页核对。',
   cancelled: '已取消发送。',
-  invalid: '消息内容无效或过长。'
+  invalid: '消息内容无效或过长。',
+  'upload-failed': '群聊记录附件上传失败，请检查当前平台是否支持附件或切入完整视图核对。',
+  'unsupported-file-type': '当前平台不支持上传 Markdown 附件。'
 }
 
 export class GroupManager {
@@ -128,6 +139,7 @@ export class GroupManager {
   private readonly relayEpochs = new Map<string, number>()
   private readonly activeReplyMessages = new Map<string, InternalDelivery>()
   private readonly archiving = new Set<string>()
+  private readonly resetting = new Set<string>()
   private readonly removingAgents = new Set<string>()
   private readonly commandWaitingReasons = new Map<string, string>()
   private readonly agentErrors = new Map<string, string>()
@@ -213,7 +225,7 @@ export class GroupManager {
       groupId: group.id,
       senderKind: 'system',
       senderName: '系统',
-      text: `群聊「${group.title}」已创建。每个 Agent 都是完整会话；同一个账号在本群内最多创建 1 个 Agent。`
+      text: `群聊「${group.title}」已创建。同一个账号在本群内最多创建 1 个 Agent。`
     })
     this.deps.onGroupsChanged()
     return group
@@ -256,14 +268,26 @@ export class GroupManager {
 
   updateGroup(groupId: string, patch: UpdateGroupDraft): AgentGroup {
     const existing = this.deps.store.getGroup(groupId)
-    if (!existing || existing.archivedAt !== null || this.archiving.has(groupId)) throw new Error('群聊不可用。')
+    if (!existing || existing.archivedAt !== null || this.archiving.has(groupId) || this.resetting.has(groupId)) throw new Error('群聊不可用。')
     if (patch.defaultAgentId !== undefined && patch.defaultAgentId !== null) {
       const member = this.deps.store.getAgent(patch.defaultAgentId)
       if (!member || member.groupId !== groupId) throw new Error('默认发言 Agent 不属于本群。')
     }
     const updated = this.deps.store.updateGroup(groupId, patch)!
+    if (patch.paused !== undefined && patch.paused !== existing.paused ||
+      updated.dispatchMode !== existing.dispatchMode ||
+      updated.maxRelayTurns !== existing.maxRelayTurns) {
+      console.info('[group] group updated', {
+        groupId,
+        dispatchMode: updated.dispatchMode,
+        prevDispatchMode: existing.dispatchMode,
+        paused: updated.paused,
+        prevPaused: existing.paused,
+        maxRelayTurns: updated.maxRelayTurns
+      })
+    }
     if (patch.paused === true || updated.dispatchMode !== existing.dispatchMode) {
-      this.haltPendingRelays(groupId)
+      this.haltPendingRelays(groupId, patch.paused === true ? 'pause' : 'mode-change')
     }
     this.deps.onGroupsChanged()
     this.deps.onGroupSnapshotChanged(groupId)
@@ -275,8 +299,68 @@ export class GroupManager {
     this.deps.onGroupsChanged()
   }
 
+  async resetGroup(groupId: string): Promise<boolean> {
+    const group = this.deps.store.getGroup(groupId)
+    if (!group || group.archivedAt !== null || this.archiving.has(groupId) || this.resetting.has(groupId)) {
+      throw new Error('群聊不可用或正在重置。')
+    }
+    this.resetting.add(groupId)
+    try {
+      await this.stopAllInGroup(groupId)
+      const agents = this.deps.store.listAgents(groupId)
+      const entries = agents.map(agent => ({ agent, runtime: this.deps.getRuntime(agent.sessionId) }))
+      const unavailable = entries.filter(item => !item.runtime || item.runtime.isDisposed()).map(item => `「${item.agent.name}」`)
+      if (unavailable.length > 0) {
+        throw new Error(`以下成员底层会话不可用，未清空群聊记录：${unavailable.join('、')}`)
+      }
+      const loaded = entries.filter(item => item.runtime!.isLoaded())
+      const unloaded = entries.filter(item => !item.runtime!.isLoaded())
+      const runBatch = async (batch: typeof entries): Promise<void> => {
+        if (!batch.length) return
+        const results = await Promise.allSettled(batch.map(item => item.runtime!.resetForGroup()))
+        const failures: string[] = []
+        results.forEach((result, index) => {
+          if (result.status === 'rejected') {
+            const detail = result.reason instanceof Error ? result.reason.message : String(result.reason)
+            failures.push(`「${batch[index].agent.name}」（${detail}）`)
+          }
+        })
+        if (failures.length > 0) {
+          throw new Error(`以下成员新开对话失败，未清空群聊记录：${failures.join('；')}`)
+        }
+      }
+      await runBatch(loaded)
+      await runBatch(unloaded)
+
+      const reset = this.deps.store.resetGroup(groupId)
+      if (!reset) throw new Error('群聊不可用。')
+      this.deliveries.delete(groupId)
+      this.relayCounters.delete(groupId)
+      this.relayEpochs.set(groupId, (this.relayEpochs.get(groupId) ?? 0) + 1)
+      this.lastRoundRobinSpeaker.delete(groupId)
+      for (const agent of agents) {
+        this.activeReplyMessages.delete(agent.id)
+        this.agentErrors.delete(agent.id)
+        this.commandWaitingReasons.delete(agent.sessionId)
+      }
+      this.deps.store.appendMessage({
+        groupId,
+        senderKind: 'system',
+        senderName: '系统',
+        text: '群聊记录已重置，所有成员已切换到新对话，角色配置已保留。'
+      })
+      console.info('[group] group reset', { groupId, memberCount: agents.length, loadedCount: loaded.length })
+      this.deps.onSessionsChanged()
+      this.deps.onGroupsChanged()
+      this.deps.onGroupSnapshotChanged(groupId)
+      return true
+    } finally {
+      this.resetting.delete(groupId)
+    }
+  }
+
   async archiveGroup(groupId: string): Promise<boolean> {
-    if (this.archiving.has(groupId) || this.deps.store.getGroup(groupId)?.archivedAt !== null) return false
+    if (this.archiving.has(groupId) || this.resetting.has(groupId) || this.deps.store.getGroup(groupId)?.archivedAt !== null) return false
     this.archiving.add(groupId)
     try {
       await this.stopAllInGroup(groupId)
@@ -320,7 +404,7 @@ export class GroupManager {
 
   addAgent(groupId: string, draft: AddGroupAgentDraft): GroupAgent {
     const group = this.deps.store.getGroup(groupId)
-    if (!group || group.archivedAt !== null || this.archiving.has(groupId)) throw new Error('群聊不可用。')
+    if (!group || group.archivedAt !== null || this.archiving.has(groupId) || this.resetting.has(groupId)) throw new Error('群聊不可用。')
     const name = normalizeGroupAgentName(draft.name)
     if (!name) throw new Error('请输入 Agent 名称。')
     this.deps.store.assertAgentName(name, this.deps.store.listAgents(groupId))
@@ -375,7 +459,7 @@ export class GroupManager {
     options: { name?: string; color?: string; rolePrompt?: string } = {}
   ): GroupAgent {
     const group = this.deps.store.getGroup(groupId)
-    if (!group || group.archivedAt !== null || this.archiving.has(groupId)) throw new Error('群聊不可用。')
+    if (!group || group.archivedAt !== null || this.archiving.has(groupId) || this.resetting.has(groupId)) throw new Error('群聊不可用。')
     const runtime = this.deps.getRuntime(sessionId)
     if (!runtime || runtime.isDisposed()) throw new Error('所选会话不存在或已关闭。')
     if (runtime.getGroupId()) throw new Error('该会话已加入其他群聊。')
@@ -407,8 +491,18 @@ export class GroupManager {
   }
 
   updateAgent(agentId: string, patch: UpdateGroupAgentDraft): GroupAgent {
+    const previous = this.deps.store.getAgent(agentId)
     const updated = this.deps.store.updateAgent(agentId, patch)
     if (!updated) throw new Error('Agent 已不在群聊中。')
+    if (previous && (previous.muted !== updated.muted || previous.name !== updated.name)) {
+      console.info('[group] agent updated', {
+        groupId: updated.groupId,
+        agent: updated.name,
+        prevName: previous.name,
+        muted: updated.muted,
+        prevMuted: previous.muted
+      })
+    }
     this.deps.onGroupsChanged()
     this.deps.onGroupSnapshotChanged(updated.groupId)
     return updated
@@ -416,7 +510,7 @@ export class GroupManager {
 
   async removeAgent(agentId: string): Promise<boolean> {
     const current = this.deps.store.getAgent(agentId)
-    if (!current || this.removingAgents.has(agentId) || this.archiving.has(current.groupId)) return false
+    if (!current || this.removingAgents.has(agentId) || this.archiving.has(current.groupId) || this.resetting.has(current.groupId)) return false
     this.removingAgents.add(agentId)
     try {
       const items = (this.deliveries.get(current.groupId) ?? []).filter(item => item.agentId === agentId && this.isActive(item))
@@ -493,14 +587,14 @@ export class GroupManager {
   notifyComposerTyping(groupId: string): void {
     const group = this.deps.store.getGroup(groupId)
     if (!group || group.dispatchMode !== 'auto_relay') return
-    if (this.haltPendingRelays(groupId)) {
+    if (this.haltPendingRelays(groupId, 'composer-typing')) {
       this.deps.onGroupSnapshotChanged(groupId)
     }
   }
 
   sendUserMessage(groupId: string, draft: SendGroupMessageDraft): GroupMessage {
     const group = this.deps.store.getGroup(groupId)
-    if (!group || group.archivedAt !== null || this.archiving.has(groupId)) throw new Error('群聊不可用。')
+    if (!group || group.archivedAt !== null || this.archiving.has(groupId) || this.resetting.has(groupId)) throw new Error('群聊不可用。')
     const text = String(draft.text ?? '').trim()
     if (!text) throw new Error('请输入消息内容。')
     if (text.length > GROUP_USER_TEXT_MAX) throw new Error(`消息长度不能超过 ${GROUP_USER_TEXT_MAX} 个字符。`)
@@ -509,7 +603,7 @@ export class GroupManager {
     if (!agents.length) throw new Error('群里还没有 Agent，请先点击「添加 Agent」。')
 
     // Safety interlock: a fresh user turn cancels stale auto-relay hops and resets the budget.
-    this.haltPendingRelays(groupId)
+    this.haltPendingRelays(groupId, 'user-message')
     this.relayCounters.set(groupId, 0)
     if (group.paused) this.deps.store.updateGroup(groupId, { paused: false })
 
@@ -530,9 +624,13 @@ export class GroupManager {
       if (next) targets = [next]
       kind = 'round_robin'
     } else {
-      const defaultAgent = (group.defaultAgentId && agents.find(agent => agent.id === group.defaultAgentId && !agent.muted))
+      const lastSpeakerId = this.deps.store
+        .listRecentAgentSpeakerIds(groupId)
+        .find(id => agents.some(agent => agent.id === id && !agent.muted))
+      const fallback = (lastSpeakerId && agents.find(agent => agent.id === lastSpeakerId))
+        ?? (group.defaultAgentId && agents.find(agent => agent.id === group.defaultAgentId && !agent.muted))
         ?? agents.find(agent => !agent.muted)
-      if (defaultAgent) targets = [defaultAgent]
+      if (fallback) targets = [fallback]
       kind = 'user'
     }
 
@@ -558,6 +656,16 @@ export class GroupManager {
     }
 
     const isParallel = mentionAll && group.allOrder === 'parallel'
+    console.info('[group] user message dispatched', {
+      groupId,
+      seq: message.seq,
+      dispatchMode: group.dispatchMode,
+      paused: group.paused,
+      kind,
+      mentionAll,
+      parallel: isParallel,
+      targets: targets.map(agent => agent.name)
+    })
     for (const target of targets) {
       this.enqueueDelivery({
         groupId,
@@ -578,7 +686,7 @@ export class GroupManager {
   forceAgentSpeak(groupId: string, agentId: string, hint = '请结合上方群消息发言。'): void {
     const group = this.deps.store.getGroup(groupId)
     const agent = this.deps.store.getAgent(agentId)
-    if (!group || group.archivedAt !== null || this.archiving.has(groupId) || !agent || agent.groupId !== groupId) throw new Error('目标 Agent 不存在。')
+    if (!group || group.archivedAt !== null || this.archiving.has(groupId) || this.resetting.has(groupId) || !agent || agent.groupId !== groupId) throw new Error('目标 Agent 不存在。')
     const message = this.deps.store.appendMessage({
       groupId,
       senderKind: 'system',
@@ -601,7 +709,7 @@ export class GroupManager {
   retryMessageDelivery(groupId: string, messageId: string): void {
     const group = this.deps.store.getGroup(groupId)
     const message = this.deps.store.getMessage(messageId)
-    if (!group || group.archivedAt !== null || this.archiving.has(groupId) || !message || message.groupId !== groupId) throw new Error('消息不存在。')
+    if (!group || group.archivedAt !== null || this.archiving.has(groupId) || this.resetting.has(groupId) || !message || message.groupId !== groupId) throw new Error('消息不存在。')
     if (message.senderKind !== 'agent' || !message.senderAgentId || !['failed', 'stopped', 'cancelled'].includes(message.status)) {
       throw new Error('仅支持重试已失败或中断的 Agent 回复。')
     }
@@ -636,7 +744,7 @@ export class GroupManager {
   async stopAllInGroup(groupId: string): Promise<void> {
     const items = (this.deliveries.get(groupId) ?? []).filter(item => this.isActive(item))
     for (const item of items) item.abort.abort()
-    this.haltPendingRelays(groupId)
+    this.haltPendingRelays(groupId, 'stop-all')
     const results = await Promise.allSettled(items.map(item => this.stopDelivery(item)))
     const failure = results.find(result => result.status === 'rejected')
     if (failure?.status === 'rejected') throw failure.reason
@@ -692,11 +800,26 @@ export class GroupManager {
 
   onAgentReplySettled(sessionId: string, text: string, groupTurnId?: string): void {
     const agent = this.deps.store.getAgentBySessionId(sessionId)
-    if (!agent) return
+    if (!agent) {
+      if (groupTurnId) console.info('[group] reply ignored: no-agent', { sessionId, groupTurnId })
+      return
+    }
     const active = this.activeReplyMessages.get(agent.id)
-    if (groupTurnId && (active?.id !== groupTurnId || active.abort.signal.aborted)) return
+    if (groupTurnId && (active?.id !== groupTurnId || active.abort.signal.aborted)) {
+      console.info('[group] reply ignored: turn-mismatch', {
+        groupId: agent.groupId,
+        agent: agent.name,
+        groupTurnId,
+        activeTurnId: active?.id ?? null,
+        aborted: active?.abort.signal.aborted ?? false
+      })
+      return
+    }
     const group = this.deps.store.getGroup(agent.groupId)
-    if (!group || group.archivedAt !== null) return
+    if (!group || group.archivedAt !== null || this.resetting.has(group.id)) {
+      if (groupTurnId) console.info('[group] reply ignored: group-unavailable', { groupId: agent.groupId, agent: agent.name, groupTurnId })
+      return
+    }
 
     let replyMessage: GroupMessage | null = null
     if (active && groupTurnId) {
@@ -724,21 +847,66 @@ export class GroupManager {
       })
     }
 
-    if (active && groupTurnId && replyMessage && active.relayEpoch === (this.relayEpochs.get(group.id) ?? 0) &&
-      group.dispatchMode === 'auto_relay' && !group.paused) {
+    const currentEpoch = this.relayEpochs.get(group.id) ?? 0
+    if (!active || !groupTurnId || !replyMessage) {
+      if (text.includes('@')) {
+        console.info('[group] relay skipped: non-group-turn', {
+          groupId: group.id,
+          from: agent.name,
+          hasActive: Boolean(active),
+          hasGroupTurnId: Boolean(groupTurnId),
+          hasReplyMessage: Boolean(replyMessage)
+        })
+      }
+    } else if (active.relayEpoch !== currentEpoch) {
+      console.info('[group] relay skipped: epoch-changed', {
+        groupId: group.id,
+        from: agent.name,
+        turnId: groupTurnId,
+        deliveryEpoch: active.relayEpoch,
+        currentEpoch,
+        hasAt: text.includes('@')
+      })
+    } else if (group.dispatchMode !== 'auto_relay') {
+      if (text.includes('@')) {
+        console.info('[group] relay skipped: mode', {
+          groupId: group.id,
+          from: agent.name,
+          turnId: groupTurnId,
+          dispatchMode: group.dispatchMode
+        })
+      }
+    } else if (group.paused) {
+      console.info('[group] relay skipped: paused', {
+        groupId: group.id,
+        from: agent.name,
+        turnId: groupTurnId,
+        hasAt: text.includes('@')
+      })
+    } else {
       const currentDepth = this.relayCounters.get(group.id) ?? 0
-      if (currentDepth < group.maxRelayTurns) {
-        const agents = this.deps.store.listAgents(group.id)
-        const relayIds = extractRelayTargets(text, agent.id, agents)
+      const unlimited = group.maxRelayTurns === 0
+      const agents = this.deps.store.listAgents(group.id)
+      const relayIds = extractRelayTargets(text, agent.id, agents)
+      if (unlimited || currentDepth < group.maxRelayTurns) {
         if (relayIds.length > 0) {
           const nextDepth = currentDepth + 1
           this.relayCounters.set(group.id, nextDepth)
           const targetAgents = agents.filter(item => relayIds.includes(item.id))
+          const stepLabel = unlimited ? `第 ${nextDepth} 棒，无上限` : `第 ${nextDepth}/${group.maxRelayTurns} 棒`
+          console.info('[group] relay triggered', {
+            groupId: group.id,
+            from: agent.name,
+            turnId: groupTurnId,
+            depth: nextDepth,
+            maxRelayTurns: group.maxRelayTurns,
+            targets: targetAgents.map(item => item.name)
+          })
           this.deps.store.appendMessage({
             groupId: group.id,
             senderKind: 'system',
             senderName: '系统',
-            text: `「${agent.name}」已自动交接给 ${targetAgents.map(item => `「${item.name}」`).join('、')}（第 ${nextDepth}/${group.maxRelayTurns} 棒）。`
+            text: `「${agent.name}」已自动交接给 ${targetAgents.map(item => `「${item.name}」`).join('、')}（${stepLabel}）。`
           })
           for (const target of targetAgents) {
             this.enqueueDelivery({
@@ -752,17 +920,32 @@ export class GroupManager {
               force: false
             }, false)
           }
-        }
-      } else {
-        const agents = this.deps.store.listAgents(group.id)
-        if (extractRelayTargets(text, agent.id, agents).length > 0) {
-          this.deps.store.appendMessage({
+        } else if (text.includes('@') || text.includes(GROUP_HANDOFF_MARKER)) {
+          const diagnosis = diagnoseRelayMentions(text, agent.id, agents)
+          console.info('[group] relay skipped: no-valid-target', {
             groupId: group.id,
-            senderKind: 'system',
-            senderName: '系统',
-            text: `已达到自动接力上限（${group.maxRelayTurns} 棒），已暂停继续派发。你可以继续发消息或点名指定下一位。`
+            from: agent.name,
+            turnId: groupTurnId,
+            textLength: text.length,
+            skipped: diagnosis.skipped,
+            knownAgents: agents.map(item => ({ name: item.name, muted: item.muted }))
           })
         }
+      } else if (relayIds.length > 0) {
+        console.info('[group] relay skipped: cap-reached', {
+          groupId: group.id,
+          from: agent.name,
+          turnId: groupTurnId,
+          depth: currentDepth,
+          maxRelayTurns: group.maxRelayTurns,
+          targets: agents.filter(item => relayIds.includes(item.id)).map(item => item.name)
+        })
+        this.deps.store.appendMessage({
+          groupId: group.id,
+          senderKind: 'system',
+          senderName: '系统',
+          text: `已达到自动接力上限（${group.maxRelayTurns} 棒），已暂停继续派发。你可以继续发消息或点名指定下一位。`
+        })
       }
     }
 
@@ -771,11 +954,11 @@ export class GroupManager {
     this.pump(group.id)
   }
 
-  onAgentTurnStopped(sessionId: string, groupTurnId: string): void {
+  onAgentTurnStopped(sessionId: string, groupTurnId: string, error?: string): void {
     const agent = this.deps.store.getAgentBySessionId(sessionId)
     const active = agent && this.activeReplyMessages.get(agent.id)
     if (!active || active.id !== groupTurnId || active.abort.signal.aborted) return
-    this.finishDelivery(active, 'failed', 'stopped', '回复已中断或出错。')
+    this.finishDelivery(active, 'failed', 'stopped', error || '回复已中断或出错。')
   }
 
   onAgentDirectUserMessage(sessionId: string, text: string): void {
@@ -890,7 +1073,7 @@ export class GroupManager {
 
   private pump(groupId: string): void {
     const list = this.deliveries.get(groupId)
-    if (!list || this.pumping.has(groupId) || this.archiving.has(groupId)) return
+    if (!list || this.pumping.has(groupId) || this.archiving.has(groupId) || this.resetting.has(groupId)) return
     this.pumping.add(groupId)
     try {
       for (const item of list) {
@@ -955,21 +1138,59 @@ export class GroupManager {
     delivery.coveredSeq = Math.max(formatted.coveredUpToSeq, delivery.sourceContextSeq)
     this.deps.store.updateMessage(delivery.replyMessageId, { syncCount: formatted.syncCount })
 
+    let tempDir: string | null = null
+    let attachments: PreparedAttachment[] | undefined
+    if (formatted.historyMarkdown && formatted.historyFileName) {
+      const content = Buffer.from(formatted.historyMarkdown, 'utf8')
+      const dir = join(tmpdir(), 'web2term-group-context', randomUUID())
+      const filePath = join(dir, formatted.historyFileName)
+      try {
+        mkdirSync(dir, { recursive: true })
+        writeFileSync(filePath, content, { flag: 'wx', mode: 0o600 })
+        tempDir = dir
+        attachments = [{
+          path: filePath,
+          fileName: formatted.historyFileName,
+          mimeType: 'text/markdown',
+          sizeBytes: content.byteLength,
+          sha256: createHash('sha256').update(content).digest('hex')
+        }]
+      } catch {
+        try { rmSync(dir, { recursive: true, force: true }) } catch { /* best-effort cleanup */ }
+        this.finishDelivery(delivery, 'failed', 'failed', '生成群聊记录附件失败，请检查本地磁盘后重试。')
+        return
+      }
+    }
+
     const holder = this.deps.accountSendCoordinator.holder(accountSlotKey(agent.platformId, agent.accountId))
     if (holder && holder.ownerId !== agent.sessionId) {
       delivery.status = 'waiting'
       delivery.waitingReason = '等待同账号「' + holder.ownerLabel + '」发送完成…'
       this.deps.onGroupSnapshotChanged(delivery.groupId)
     }
-    delivery.sending = runtime.sendGroupTurn({
-      groupId: group.id,
-      text: formatted.prompt,
-      groupTurnId: delivery.id,
-      platformId: agent.platformId,
-      accountId: agent.accountId,
-      signal: delivery.abort.signal
-    }).catch(() => 'unknown')
-    const outcome = await delivery.sending
+    let outcome: FocusSendOutcome
+    try {
+      delivery.sending = runtime.sendGroupTurn({
+        groupId: group.id,
+        text: formatted.prompt,
+        attachments,
+        groupTurnId: delivery.id,
+        platformId: agent.platformId,
+        accountId: agent.accountId,
+        onWaitingReason: reason => {
+          if (delivery.abort.signal.aborted || !this.isActive(delivery) || delivery.status === 'working') return
+          if (delivery.waitingReason === reason) return
+          delivery.waitingReason = reason
+          this.deps.onGroupSnapshotChanged(delivery.groupId)
+        },
+        signal: delivery.abort.signal
+      }).catch(() => 'unknown')
+      outcome = await delivery.sending
+    } finally {
+      if (tempDir) {
+        try { rmSync(tempDir, { recursive: true, force: true }) } catch { /* best-effort cleanup */ }
+      }
+    }
     if (delivery.abort.signal.aborted || !this.isActive(delivery)) return
     if (outcome !== 'ok') {
       this.finishDelivery(delivery, 'failed', 'failed', DELIVERY_ERROR_LABELS[outcome] || '发送失败：' + outcome)
@@ -1000,12 +1221,16 @@ export class GroupManager {
     this.pump(item.groupId)
   }
 
-  private haltPendingRelays(groupId: string): boolean {
-    this.relayEpochs.set(groupId, (this.relayEpochs.get(groupId) ?? 0) + 1)
+  private haltPendingRelays(groupId: string, reason: string): boolean {
+    const nextEpoch = (this.relayEpochs.get(groupId) ?? 0) + 1
+    this.relayEpochs.set(groupId, nextEpoch)
     const items = (this.deliveries.get(groupId) ?? []).filter(item => item.kind === 'relay' &&
       this.isActive(item) && item.status !== 'working' && !item.abort.signal.aborted)
     for (const item of items) item.abort.abort()
     for (const item of items) void this.stopDelivery(item).catch(() => {})
+    if (reason !== 'user-message' || items.length > 0) {
+      console.info('[group] relay epoch bumped', { groupId, reason, epoch: nextEpoch, cancelledPending: items.length })
+    }
     return items.length > 0
   }
 

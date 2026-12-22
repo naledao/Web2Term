@@ -383,6 +383,12 @@ function setUnseenCompletedCount(id: string, count: number): void {
   else unseenCompletedTasks.delete(id)
 }
 
+function isSessionCurrentlyViewed(id: string): boolean {
+  if (!managerWindow || managerWindow.isDestroyed() || !managerWindow.isFocused()) return false
+  if (id === currentSessionId) return true
+  return currentGroupId !== null && currentSessionId === null && runtimes.get(id)?.getGroupId() === currentGroupId
+}
+
 function markSessionViewed(id: string | null): void {
   if (id && unseenCompletedTasks.has(id)) {
     setUnseenCompletedCount(id, 0)
@@ -391,8 +397,27 @@ function markSessionViewed(id: string | null): void {
   }
 }
 
+function markCurrentViewViewed(): void {
+  if (currentSessionId) {
+    markSessionViewed(currentSessionId)
+    return
+  }
+  if (!currentGroupId) return
+  let changed = false
+  for (const [id, runtime] of runtimes) {
+    if (runtime.getGroupId() === currentGroupId && unseenCompletedTasks.has(id)) {
+      setUnseenCompletedCount(id, 0)
+      changed = true
+    }
+  }
+  if (changed) {
+    refreshTaskbarCount()
+    broadcastManagedSessions()
+  }
+}
+
 function recordCompletedTask(id: string): void {
-  if (id === currentSessionId && managerWindow && !managerWindow.isDestroyed() && managerWindow.isFocused()) return
+  if (isSessionCurrentlyViewed(id)) return
   setUnseenCompletedCount(id, Math.min(Number.MAX_SAFE_INTEGER, (unseenCompletedTasks.get(id) ?? 0) + 1))
   broadcastManagedSessions()
   refreshTaskbarCount()
@@ -1078,6 +1103,7 @@ function asGroupAdapter(runtime: SessionRuntime): GroupRuntimeAdapter {
     runExecutionFromGroup: (messageId) => runtime.runExecutionFromGroup(messageId),
     skipExecutionFromGroup: (messageId) => runtime.skipExecutionFromGroup(messageId),
     stopGroupGeneration: groupTurnId => runtime.stopGroupGeneration(groupTurnId),
+    resetForGroup: () => runtime.resetForGroup(),
     unloadChatPages: () => runtime.unloadChatPages()
   }
 }
@@ -1310,6 +1336,7 @@ function selectGroup(groupId: string, agentSessionId: string | null = null): boo
     runtimes.get(validAgentSessionId)?.setActive(true)
     if (managerWindow?.isFocused()) markSessionViewed(validAgentSessionId)
   } else {
+    if (managerWindow?.isFocused()) markCurrentViewViewed()
     closeSplashWindow()
   }
   persistWorkspaceState()
@@ -1465,8 +1492,8 @@ function createSession(
     onGroupAssistantSettled: (text, groupTurnId) => {
       if (runtime?.getGroupId()) groupManager?.onAgentReplySettled(runtime.id, text, groupTurnId)
     },
-    onGroupTurnStopped: groupTurnId => {
-      if (runtime?.getGroupId()) groupManager?.onAgentTurnStopped(runtime.id, groupTurnId)
+    onGroupTurnStopped: (groupTurnId, error) => {
+      if (runtime?.getGroupId()) groupManager?.onAgentTurnStopped(runtime.id, groupTurnId, error)
     },
     onGroupDirectUserMessage: text => { if (runtime?.getGroupId()) groupManager?.onAgentDirectUserMessage(runtime.id, text) },
     onGroupExecutionChanged: records => { if (runtime?.getGroupId()) groupManager?.onAgentExecutionChanged(runtime.id, records) },
@@ -1733,7 +1760,7 @@ function createManagerWindow(): void {
   window.on('show', broadcastWorkspaceState)
   window.on('minimize', broadcastWorkspaceState)
   window.on('restore', broadcastWorkspaceState)
-  window.on('focus', () => markSessionViewed(currentSessionId))
+  window.on('focus', () => markCurrentViewViewed())
   window.on('closed', () => {
     if (computerUseOverlayWindow && !computerUseOverlayWindow.isDestroyed()) computerUseOverlayWindow.close()
     for (const runtime of runtimes.values()) runtime.dispose()
@@ -2126,6 +2153,10 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IpcChannels.groupUpdate, (event, groupId: string, patch: UpdateGroupDraft) => {
     if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
     return groupManager.updateGroup(String(groupId), patch)
+  })
+  ipcMain.handle(IpcChannels.groupReset, async (event, groupId: string) => {
+    if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
+    return await groupManager.resetGroup(String(groupId))
   })
   ipcMain.handle(IpcChannels.groupArchive, async (event, groupId: string) => {
     if (!fromManager(event) || !groupManager) return false

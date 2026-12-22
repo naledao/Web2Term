@@ -904,6 +904,7 @@ removeConversation: (id: string): Promise<Conversation[]> =>
   openGroup: (groupId, agentSessionId) => ipcRenderer.invoke(IpcChannels.groupOpen, groupId, agentSessionId),
   selectGroupView: (groupId, agentSessionId) => ipcRenderer.invoke(IpcChannels.groupSelectView, groupId, agentSessionId),
   updateGroup: (groupId, patch) => ipcRenderer.invoke(IpcChannels.groupUpdate, groupId, patch),
+  resetGroup: (groupId) => ipcRenderer.invoke(IpcChannels.groupReset, groupId),
   archiveGroup: (groupId) => ipcRenderer.invoke(IpcChannels.groupArchive, groupId),
   listArchivedGroups: () => ipcRenderer.invoke(IpcChannels.groupsArchivedList),
   onArchivedGroupsChanged: (listener) => {

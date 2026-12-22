@@ -268,7 +268,7 @@ export async function sendPageFiles(
   isCurrent: () => boolean,
   signal: AbortSignal,
   options: {
-    caption?: string; allowNewConversation?: boolean; userText?: string; userSkills?: FocusToolSkill[]
+    caption?: string; allowNewConversation?: boolean; userText?: string; userSkills?: FocusToolSkill[]; group?: boolean
     computerResult?: { path: string; generation: number; commandResult?: boolean }
     projectNotes?: { path: string; epoch: string; generation: number; reviewToken?: string }
     dotResult?: { path: string; epoch: string; generation: number; messageId: string; computer?: boolean; projectNotes?: boolean; reviewToken?: string }
@@ -518,7 +518,7 @@ export async function sendPageFiles(
       : options.computerResult
         ? call('beginComputerFileSend', token, fileInfo, options.computerResult)
         : options.userText !== undefined
-          ? call('beginFocusFileSend', token, fileInfo, options.userText, new URL(ownerUrl).pathname, options.userSkills ?? [])
+          ? call('beginFocusFileSend', token, fileInfo, options.userText, new URL(ownerUrl).pathname, options.userSkills ?? [], options.group === true)
           : call('beginFileSend', token, fileInfo)
     let begin = await beginUpload()
     if (begin === 'attachment-approval-pending') {
@@ -541,6 +541,8 @@ export async function sendPageFiles(
       } catch { log('page-diagnostics-unavailable') }
       if (begin === 'busy' && (Number(diag?.cards) > 0 || Number(diag?.images) > 0 || Number(diag?.inputFiles) > 0)) {
         reason = 'draft-attachment-present'
+      } else if (begin === 'busy' && diag?.draftEmpty === false) {
+        reason = 'text-draft'
       }
       return finish(begin === 'cancelled' || begin === 'busy' || begin === 'no-composer' || begin === 'insert-failed' || begin === 'unsupported-file-type' ||
         begin === 'attachment-approval-required' ? begin : 'upload-failed', reason)

@@ -648,17 +648,16 @@ export default function WorkspaceApp(): ReactElement {
       <section className="workspace__content">
         {workspace.view === 'group' ? (workspace.groupId && visibleGroupSnapshot ? (
           <div className="group-shell">
-            <GroupTabStrip
-              snapshot={visibleGroupSnapshot}
-              activeAgentSessionId={workspace.sessionId}
-              onSelectView={agentSessionId => { void window.api.selectGroupView(workspace.groupId!, agentSessionId) }}
-              onAddAgent={() => {
-                const groupId = visibleGroupSnapshot.group.id
-                setAddAgentGroupId(groupId)
-                if (workspace.sessionId) void window.api.selectGroupView(groupId, null)
-              }}
-            />
-            {workspace.sessionId ? (
+            {workspace.sessionId ? <>
+              <GroupTabStrip
+                snapshot={visibleGroupSnapshot}
+                activeAgentSessionId={workspace.sessionId}
+                onSelectView={agentSessionId => { void window.api.selectGroupView(visibleGroupSnapshot.group.id, agentSessionId) }}
+                onAddAgent={() => {
+                  setAddAgentGroupId(visibleGroupSnapshot.group.id)
+                  void window.api.selectGroupView(visibleGroupSnapshot.group.id, null)
+                }}
+              />
               <App
                 key={workspace.sessionId}
                 sessionId={workspace.sessionId}
@@ -680,7 +679,7 @@ export default function WorkspaceApp(): ReactElement {
                 globalModalOpen={workspaceModalOpen}
                 platformId={activeGroupAgentState?.platformId ?? activeGroupAgent?.platformId}
               />
-            ) : (
+            </> : (
               <GroupChatView
                 key={visibleGroupSnapshot.group.id}
                 snapshot={visibleGroupSnapshot}
@@ -689,7 +688,7 @@ export default function WorkspaceApp(): ReactElement {
                 theme={theme}
                 addAgentOpen={addAgentGroupId === visibleGroupSnapshot.group.id}
                 onCloseAddAgent={() => setAddAgentGroupId(null)}
-                onSelectAgentView={agentSessionId => { void window.api.selectGroupView(workspace.groupId!, agentSessionId) }}
+                onSelectView={agentSessionId => { void window.api.selectGroupView(visibleGroupSnapshot.group.id, agentSessionId) }}
                 onGroupArchived={() => { /* main process switches workspace automatically */ }}
               />
             )}

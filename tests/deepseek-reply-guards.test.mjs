@@ -993,7 +993,8 @@ test('unreadable DSML never shows as a focus answer or enters the transcript, ev
   app.tick(250)
   assert.equal(app.controller.focusSnapshot().reply.answer, '')
   assert.equal(app.events.some(event => event.event === 'assistant-message'), false)
-  assert.ok(app.events.some(event => event.event === 'task-finished'))
+  assert.ok(app.events.some(event => event.event === 'task-finished' && event.dsmlSuppressed === true))
+  assert.equal(app.controller.status().taskActive, false)
 })
 
 // DeepSeek ended a reply by itself mid-thinking: the reasoning header reads 已停止, no answer, no 继续生成.

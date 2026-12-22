@@ -183,6 +183,36 @@ test('drafts, disabled/covered buttons and open questions never submit a retry',
   }
 })
 
+test('covered edit button falls back to center scrollIntoView and waits briefly before recording coveredBy', async () => {
+  const f = fixture()
+  const scrollBlocks = []
+  let uncovered = false
+  f.edit.scrollIntoView = options => {
+    scrollBlocks.push(options?.block)
+    if (options?.block === 'center') uncovered = true
+  }
+  const origElementFromPoint = f.context.document.elementFromPoint
+  f.context.document.elementFromPoint = x =>
+    x === 15 && !uncovered ? { tagName: 'BUTTON', className: 'ds-scroll-bottom floating', contains: () => false } : origElementFromPoint(x)
+  f.context.api.retryReplyByEditing(f.reply.id, 'stopped')
+  await ready(f)
+  assert.deepEqual(scrollBlocks, ['nearest', 'center'])
+  assert.deepEqual(f.sent, [f.editor.value])
+
+  const f2 = fixture()
+  const blocks2 = []
+  f2.edit.scrollIntoView = options => { blocks2.push(options?.block) }
+  f2.context.document.elementFromPoint = () => ({ tagName: 'DIV', className: 'overlay-bar secret-ignored extra one two', contains: () => false })
+  f2.context.api.retryReplyByEditing(f2.reply.id, 'stopped'); await tick()
+  for (let i = 0; i < 6; i++) { f2.advance(100); await tick() }
+  assert.equal(f2.sent.length, 0)
+  assert.ok(blocks2.includes('center'))
+  const failure = f2.events.find(event => event.reason === 'stopped-retry-failed')
+  assert.equal(failure.step, 'edit-button')
+  assert.equal(failure.nativeEditControlState, 'covered')
+  assert.equal(failure.coveredBy, 'div.overlay-bar.secret-ignored.extra')
+})
+
 test('conversation, task, native Stop, row or generation changes while opening the editor cancel resend', async () => {
   for (const condition of ['path', 'generation', 'stop', 'native-stop', 'row', 'new-send']) {
     const f = fixture()

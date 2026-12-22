@@ -259,10 +259,11 @@
       &:hover, &:focus-within { background-color: var(--reading-glass); }
     }
     & .workspace-account { background: var(--reading-glass); }
-    & .workspace__content, & .app, & .app--focus :is(.stage, .stage__slot, .focus-chat, .focus-chat__bottom, .conversation-transcript) {
+    & .workspace__content, & .app, & .app--focus :is(.stage, .stage__slot, .focus-chat, .focus-chat__bottom, .conversation-transcript),
+    & .group-chat :is(.focus-chat, .focus-chat__bottom, .conversation-transcript) {
       background: transparent !important;
     }
-    & .app .topbar, & .app .panel .panel__collapse-head {
+    & .app .topbar, & .app .panel .panel__collapse-head, & .group-toolbar, & .group-roster {
       background: var(--reading-glass) !important;
     }
     & .app .panel .panel__collapse-head { --panel-tabs-surface: transparent; }
@@ -272,8 +273,8 @@
     & .app .panel :is(.terminal-pane, .terminal-pane__output) { background: transparent !important; }
     /* Keep the paper behind the messages and composer. The toolbar model
        controls also use .focus-chat. */
-    & .stage .focus-chat { isolation: isolate; }
-    & .stage .focus-chat::before {
+    & :is(.stage, .group-chat__main) .focus-chat { isolation: isolate; }
+    & :is(.stage, .group-chat__main) .focus-chat::before {
       content: '';
       position: absolute;
       inset: 0;
@@ -282,7 +283,7 @@
       background: linear-gradient(var(--reading-veil), color-mix(in srgb, var(--reading-paper) 60%, transparent) 50%, var(--reading-veil) calc(100% - 150px), transparent);
       mask-image: linear-gradient(to right, transparent, currentColor min(5%, 46px), currentColor max(95%, 100% - 46px), transparent);
     }
-    & .stage .focus-chat:has(.focus-chat__empty)::before, & .workspace-empty-state {
+    & :is(.stage, .group-chat__main) .focus-chat:has(.focus-chat__empty)::before, & .workspace-empty-state {
       background: radial-gradient(ellipse at 50% 44%, var(--reading-veil), transparent 70%);
     }
     & .app .statusbar, & .workspace__transferbar {

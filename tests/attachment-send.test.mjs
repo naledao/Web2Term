@@ -137,7 +137,7 @@ function fixture(files = requestedFiles, pageOverrides = {}, composerTag = 'div'
   const document = {
     body, activeElement: composer,
     createRange: () => ({ selectNodeContents() {} }),
-    execCommand: (_command, _ui, text) => { composer.replaceChildren(text); return true },
+    execCommand: (_command, _ui, text) => { if (text) composer.replaceChildren(text); else composer.replaceChildren(); return true },
     addEventListener(type, callback) {
       listeners.set(type, [...(listeners.get(type) || []), callback])
     },
@@ -1356,4 +1356,55 @@ test('Gemini unselected same-token retry stays busy without setting programmatic
   assert.equal(app.controller.beginFileSend(retryToken, mdFiles), 'busy')
   assert.equal(app.controller.fileChooserDiagnostics(retryToken).programmatic, false)
   assert.equal(app.controller.fileChooserDiagnostics(retryToken).fileSendSelected, false)
+})
+
+test('focus file send confirms when ChatGPT strips inline code backticks in the rendered user bubble', () => {
+  const mdFiles = [{ fileName: 'group-context-1-3.md', mimeType: 'text/markdown', sizeBytes: 4585 }]
+  const reply = '1. 检查 `KnowledgeSearchService.java:226-230` 中 `raw` 与 `bodyLength` 的关系。\n' +
+    '2. 运行 `KnowledgeSearchServiceTests` 与 `MarkdownTextTests`。\n' +
+    '**验收要求**\n- 不要执行 `git push`。\n' +
+    '说明：' + '保留中文注释并确认边界行为。'.repeat(30)
+  const focusText = '【群聊上下文】\n【群聊消息】\n\u2063\u2063' + reply
+  for (const mode of ['full', 'prefix', 'wrong']) {
+    const app = fixture(mdFiles)
+    app.controller.releaseFileSend(token)
+    app.controller.configure({ prefix: 'SYSTEM\n\n' })
+    assert.equal(app.controller.beginFocusFileSend('relay-md', mdFiles, focusText, '/c/offline-fixture', [], true), 'ok')
+    app.controller.fileSelectionApplied('relay-md')
+    app.render(['group-context-1-3.md'])
+    assert.equal(app.controller.prepareFocusFileSendCaption('relay-md'), true)
+    app.send.onClick = () => {
+      app.composer.replaceChildren()
+      const selectedCards = [...app.cards.childNodes]
+      app.cards.replaceChildren()
+      const stripped = reply.replace(/`/g, '')
+      const rendered = mode === 'full' ? stripped : mode === 'prefix' ? stripped.slice(0, 320) : '完全不同的另一条消息'
+      const userTurn = element('div', { class: 'group/user-message', 'data-chatgpt-search-unit-key': 'new-user' },
+        [element('div', {}, selectedCards), element('p', {}, rendered)])
+      app.body.replaceChildren(userTurn, app.root)
+    }
+    assert.equal(app.controller.submitFileSend('relay-md'), true)
+    const status = app.controller.fileSendStatus('relay-md')
+    if (mode === 'wrong') {
+      assert.equal(status.status, 'confirming')
+      assert.equal(status.captionSeen, false)
+    } else {
+      assert.equal(status.status, 'sent')
+    }
+  }
+})
+
+test('clearGroupDraft clears only stale group dispatch drafts and leaves personal drafts intact', () => {
+  const app = fixture()
+  app.composer.replaceChildren('【群聊消息】\n\n进行中的任务')
+  assert.equal(app.controller.clearGroupDraft(), false, 'must not clear while programmatic upload is active')
+  app.controller.releaseFileSend(token)
+
+  app.composer.replaceChildren('我自己的私人草稿')
+  assert.equal(app.controller.clearGroupDraft(), false)
+  assert.equal(app.composer.textContent, '我自己的私人草稿')
+
+  app.composer.replaceChildren('- 工具/命令：查找 excerpt\n\n【群聊消息】\n\n让全栈开发开始开发')
+  assert.equal(app.controller.clearGroupDraft(), true)
+  assert.equal(app.composer.textContent, '')
 })

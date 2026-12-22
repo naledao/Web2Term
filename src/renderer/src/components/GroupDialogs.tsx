@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent, ReactElement } from 'react'
+import { Dialog } from '@base-ui/react/dialog'
 import { CHAT_PLATFORMS, platformById } from '@shared/platforms'
 import { DEFAULT_PLATFORM_ACCOUNT_ID, supportsPlatformAccounts } from '@shared/platform-accounts'
 import type { AccountPlatformId, PlatformAccount } from '@shared/platform-accounts'
@@ -8,6 +9,7 @@ import {
   GROUP_MAX_RELAY_TURNS_DEFAULT,
   GROUP_MAX_RELAY_TURNS_MAX,
   GROUP_MAX_RELAY_TURNS_MIN,
+  GROUP_MAX_RELAY_TURNS_UNLIMITED,
   GROUP_ROLE_PRESETS,
   accountSlotKey,
   pickNextAgentColor
@@ -27,6 +29,58 @@ function cleanError(error: unknown): string {
     /^Error invoking remote method '[^']+': (?:Error: )?/,
     ''
   )
+}
+
+function RelayLimitField({ label, value, onChange }: {
+  label: string
+  value: number
+  onChange(next: number): void
+}): ReactElement {
+  const [helpOpen, setHelpOpen] = useState(false)
+  const unlimited = value === GROUP_MAX_RELAY_TURNS_UNLIMITED
+  return <div className="group-dialog__field">
+    <span className="group-dialog__label-row">
+      <span>{label}（{unlimited ? '无上限' : `${GROUP_MAX_RELAY_TURNS_MIN}–${GROUP_MAX_RELAY_TURNS_MAX} 棒`}）</span>
+      <button type="button" className="group-dialog__help-btn" aria-label="查看自动接力说明"
+        aria-expanded={helpOpen} title="查看自动接力说明" onClick={() => setHelpOpen(open => !open)}>?</button>
+    </span>
+    <div className="group-dialog__relay-row">
+      <input type="number" min={GROUP_MAX_RELAY_TURNS_MIN} max={GROUP_MAX_RELAY_TURNS_MAX}
+        disabled={unlimited} value={unlimited ? GROUP_MAX_RELAY_TURNS_DEFAULT : value}
+        onChange={event => onChange(Math.max(GROUP_MAX_RELAY_TURNS_MIN, Math.min(GROUP_MAX_RELAY_TURNS_MAX, Math.round(Number(event.target.value) || GROUP_MAX_RELAY_TURNS_DEFAULT))))} />
+      <label className="group-dialog__relay-unlimited">
+        <input type="checkbox" checked={unlimited}
+          onChange={event => onChange(event.target.checked ? GROUP_MAX_RELAY_TURNS_UNLIMITED : GROUP_MAX_RELAY_TURNS_DEFAULT)} />
+        <span>无上限</span>
+      </label>
+    </div>
+    {helpOpen ? <div className="group-dialog__help-panel" role="note">
+      <p><strong>什么是自动接力：</strong>当调度模式设为「自动接力」时，正文中普通的 @成员仅作引用，不会触发发言；只有 Agent 在回复最后单独一行写 <code>【交接】@成员名称</code> 时，才会把任务交给对方（可接多个未静音成员）。</p>
+      <p><strong>棒数上限：</strong>指你每发送一条消息后，最多允许连续自动交接几次；达到上限后会暂停并提示你决定是否继续。</p>
+      <p><strong>无上限：</strong>不限制连续交接次数，直到 Agent 不再输出 <code>【交接】@成员</code> 为止。注意可能会持续消耗网页额度；随时在输入框打字或点右上角「暂停接力」即可停止后续派发。</p>
+    </div> : null}
+  </div>
+}
+
+function SyncOptionCheck({ checked, label, helpLabel, children, onChange }: {
+  checked: boolean
+  label: string
+  helpLabel: string
+  children: ReactElement
+  onChange(next: boolean): void
+}): ReactElement {
+  const [helpOpen, setHelpOpen] = useState(false)
+  return <div className="group-dialog__check-item">
+    <div className="group-dialog__check-row">
+      <label className="group-dialog__check">
+        <input type="checkbox" checked={checked} onChange={event => onChange(event.target.checked)} />
+        <span>{label}</span>
+      </label>
+      <button type="button" className="group-dialog__help-btn" aria-label={helpLabel}
+        aria-expanded={helpOpen} title={helpLabel} onClick={() => setHelpOpen(open => !open)}>?</button>
+    </div>
+    {helpOpen ? <div className="group-dialog__help-panel" role="note">{children}</div> : null}
+  </div>
 }
 
 export function CreateGroupDialog({ projects, initialProjectId, onClose, onCreated }: {
@@ -70,7 +124,6 @@ export function CreateGroupDialog({ projects, initialProjectId, onClose, onCreat
         <h2>新建群聊</h2>
         <button type="button" className="group-dialog__close" aria-label="关闭" onClick={onClose}>×</button>
       </div>
-      <p className="group-dialog__hint">群聊里的每个 Agent 都会集成完整的 Web2Term 会话能力；同一个账号在本群内最多只能创建 1 个 Agent。</p>
       <label className="group-dialog__field">
         <span>群聊名称</span>
         <input autoFocus value={title} maxLength={80} placeholder="例如：项目重构协作群" onChange={event => setTitle(event.target.value)} />
@@ -88,7 +141,7 @@ export function CreateGroupDialog({ projects, initialProjectId, onClose, onCreat
           <select value={dispatchMode} onChange={event => setDispatchMode(event.target.value as GroupDispatchMode)}>
             <option value="mention">仅 @点名（推荐）</option>
             <option value="round_robin">顺序轮询</option>
-            <option value="auto_relay">自动接力（@成员交接）</option>
+            <option value="auto_relay">自动接力（末行【交接】@成员）</option>
           </select>
         </label>
         <label className="group-dialog__field">
@@ -99,11 +152,7 @@ export function CreateGroupDialog({ projects, initialProjectId, onClose, onCreat
           </select>
         </label>
       </div>
-      {dispatchMode === 'auto_relay' ? <label className="group-dialog__field">
-        <span>单轮自动接力上限（{GROUP_MAX_RELAY_TURNS_MIN}–{GROUP_MAX_RELAY_TURNS_MAX} 棒）</span>
-        <input type="number" min={GROUP_MAX_RELAY_TURNS_MIN} max={GROUP_MAX_RELAY_TURNS_MAX} value={maxRelayTurns}
-          onChange={event => setMaxRelayTurns(Number(event.target.value))} />
-      </label> : null}
+      {dispatchMode === 'auto_relay' ? <RelayLimitField label="单轮自动接力上限" value={maxRelayTurns} onChange={setMaxRelayTurns} /> : null}
       {error ? <p className="group-dialog__error" role="alert">{error}</p> : null}
       <div className="group-dialog__footer">
         <button type="button" className="group-dialog__btn" disabled={busy} onClick={onClose}>取消</button>
@@ -128,6 +177,7 @@ export function GroupSettingsDialog({ group, agents, projects, onClose, onSaved,
   const [allOrder, setAllOrder] = useState<GroupAllOrder>(group.allOrder)
   const [maxRelayTurns, setMaxRelayTurns] = useState(group.maxRelayTurns)
   const [busy, setBusy] = useState(false)
+  const [confirmReset, setConfirmReset] = useState(false)
   const [error, setError] = useState('')
 
   const submit = async (event: FormEvent): Promise<void> => {
@@ -145,6 +195,21 @@ export function GroupSettingsDialog({ group, agents, projects, onClose, onSaved,
         maxRelayTurns
       })
       onSaved(updated)
+    } catch (cause) {
+      setError(cleanError(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const reset = async (): Promise<void> => {
+    if (busy) return
+    setBusy(true)
+    setError('')
+    try {
+      await window.api.resetGroup(group.id)
+      setConfirmReset(false)
+      onClose()
     } catch (cause) {
       setError(cleanError(cause))
     } finally {
@@ -185,7 +250,7 @@ export function GroupSettingsDialog({ group, agents, projects, onClose, onSaved,
           </select>
         </label>
         <label className="group-dialog__field">
-          <span>默认发言 Agent（未 @ 时）</span>
+          <span>默认发言 Agent（未 @ 且无人发言时）</span>
           <select value={defaultAgentId} onChange={event => setDefaultAgentId(event.target.value)}>
             <option value="">自动选择首个未静音成员</option>
             {agents.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
@@ -198,7 +263,7 @@ export function GroupSettingsDialog({ group, agents, projects, onClose, onSaved,
           <select value={dispatchMode} onChange={event => setDispatchMode(event.target.value as GroupDispatchMode)}>
             <option value="mention">仅 @点名</option>
             <option value="round_robin">顺序轮询</option>
-            <option value="auto_relay">自动接力（@成员交接）</option>
+            <option value="auto_relay">自动接力（末行【交接】@成员）</option>
           </select>
         </label>
         <label className="group-dialog__field">
@@ -209,18 +274,22 @@ export function GroupSettingsDialog({ group, agents, projects, onClose, onSaved,
           </select>
         </label>
       </div>
-      <label className="group-dialog__field">
-        <span>自动接力上限（{GROUP_MAX_RELAY_TURNS_MIN}–{GROUP_MAX_RELAY_TURNS_MAX} 棒）</span>
-        <input type="number" min={GROUP_MAX_RELAY_TURNS_MIN} max={GROUP_MAX_RELAY_TURNS_MAX} value={maxRelayTurns}
-          onChange={event => setMaxRelayTurns(Number(event.target.value))} />
-      </label>
+      <RelayLimitField label="自动接力上限" value={maxRelayTurns} onChange={setMaxRelayTurns} />
       {error ? <p className="group-dialog__error" role="alert">{error}</p> : null}
-      <div className="group-dialog__footer">
+      {confirmReset ? <div className="group-dialog__help-panel" role="alertdialog" aria-label="确认重置群聊">
+        <p><strong>确认重置群聊？</strong></p>
+        <p>将停止当前派发、清空本群聊天记录，并为所有已加入成员新开对话（未加载的成员将在下次加载时进入新对话页）。角色名、职责提示词、平台与账号配置会保留，旧对话仍留在历史记录中。</p>
+        <div className="group-dialog__footer">
+          <button type="button" className="group-dialog__btn" disabled={busy} onClick={() => setConfirmReset(false)}>取消</button>
+          <button type="button" className="group-dialog__btn is-danger" disabled={busy} onClick={() => void reset()}>{busy ? '重置中…' : '确认重置'}</button>
+        </div>
+      </div> : <div className="group-dialog__footer">
+        <button type="button" className="group-dialog__btn is-danger" disabled={busy} onClick={() => { setError(''); setConfirmReset(true) }}>重置群聊</button>
         <button type="button" className="group-dialog__btn is-danger" disabled={busy} onClick={() => void archive()}>归档群聊</button>
         <span className="group-dialog__spacer" />
         <button type="button" className="group-dialog__btn" disabled={busy} onClick={onClose}>取消</button>
         <button type="submit" className="group-dialog__btn is-primary" disabled={busy}>{busy ? '保存中…' : '保存'}</button>
-      </div>
+      </div>}
     </form>
   </AppPopover>
 }
@@ -247,6 +316,11 @@ export function GroupAgentDialog({ groupId, existingAgents, standaloneSessions, 
   const [addingAccount, setAddingAccount] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const portalMarker = useRef<HTMLSpanElement>(null)
+  const [portalContainer, setPortalContainer] = useState<HTMLElement | null>(null)
+  useLayoutEffect(() => {
+    setPortalContainer((portalMarker.current?.closest('.workspace') as HTMLElement | null) ?? portalMarker.current?.parentElement ?? null)
+  }, [])
 
   const occupiedMap = useMemo(() => {
     const map = new Map<string, string>()
@@ -355,12 +429,21 @@ export function GroupAgentDialog({ groupId, existingAgents, standaloneSessions, 
     }
   }
 
-  return <AppPopover className="modal group-dialog" aria-label={isEdit ? '编辑 Agent' : '添加 Agent'} onClose={onClose} busy={busy}>
-    <div className="group-dialog__box">
-      <div className="group-dialog__head">
-        <h2>{isEdit ? `编辑「${editingAgent.name}」` : '添加 Agent'}</h2>
-        <button type="button" className="group-dialog__close" aria-label="关闭" onClick={onClose}>×</button>
-      </div>
+  return <>
+    <span hidden ref={portalMarker} />
+    <Dialog.Root open modal onOpenChange={(next, details) => {
+      if (next) return
+      if (busy) details.cancel()
+      else onClose()
+    }}>
+      {portalContainer ? <Dialog.Portal container={portalContainer}>
+        <Dialog.Backdrop className="group-dialog__backdrop" />
+        <Dialog.Popup className="group-dialog__popup" aria-label={isEdit ? '编辑 Agent' : '添加 Agent'}>
+          <div className="group-dialog__box">
+            <div className="group-dialog__head">
+              <Dialog.Title>{isEdit ? `编辑「${editingAgent.name}」` : '添加 Agent'}</Dialog.Title>
+              <button type="button" className="group-dialog__close" aria-label="关闭" disabled={busy} onClick={onClose}>×</button>
+            </div>
       {!isEdit ? <div className="group-dialog__tabs" role="tablist">
         <button type="button" role="tab" aria-selected={tab === 'new'} className={'group-dialog__tab' + (tab === 'new' ? ' is-active' : '')} onClick={() => setTab('new')}>新建 Agent</button>
         <button type="button" role="tab" aria-selected={tab === 'existing'} className={'group-dialog__tab' + (tab === 'existing' ? ' is-active' : '')} onClick={() => setTab('existing')}>拉入已有单聊</button>
@@ -419,14 +502,28 @@ export function GroupAgentDialog({ groupId, existingAgents, standaloneSessions, 
           <span>角色职责提示词（可选）</span>
           <textarea value={rolePrompt} maxLength={4000} placeholder="描述该 Agent 在群聊中的职责、风格或关注重点…" onChange={event => setRolePrompt(event.target.value)} />
         </label>
-        <label className="group-dialog__check">
-          <input type="checkbox" checked={syncDirectMessages} onChange={event => setSyncDirectMessages(event.target.checked)} />
-          <span>把该 Agent 自身单聊视图里直接发起的消息与回复同步到群时间线</span>
-        </label>
-        <label className="group-dialog__check">
-          <input type="checkbox" checked={syncTaskResults} onChange={event => setSyncTaskResults(event.target.checked)} />
-          <span>把该 Agent 的后台任务结果摘要自动同步到群时间线</span>
-        </label>
+        <SyncOptionCheck
+          checked={syncDirectMessages}
+          label="把该 Agent 自身单聊视图里直接发起的消息与回复同步到群时间线"
+          helpLabel="查看单聊同步说明"
+          onChange={setSyncDirectMessages}
+        >
+          <>
+            <p><strong>勾选后：</strong>当你切到该 Agent 的独立单聊视图直接发消息时，你的提问（标记为「我 → Agent名（直聊）」）与它的回复会同步写入群时间线，方便回看和共享背景。</p>
+            <p><strong>不勾选：</strong>这段直聊只保留在它自己的单聊视图里。此选项仅同步展示，不会触发自动接力。</p>
+          </>
+        </SyncOptionCheck>
+        <SyncOptionCheck
+          checked={syncTaskResults}
+          label="把该 Agent 的后台任务结果摘要自动同步到群时间线"
+          helpLabel="查看后台任务同步说明"
+          onChange={setSyncTaskResults}
+        >
+          <>
+            <p><strong>勾选后：</strong>该 Agent 触发的后台任务或定时任务产生结果摘要时，会自动作为「Agent名（后台/定时任务）」消息追加到群时间线。</p>
+            <p><strong>不勾选：</strong>结果只保留在它自己的会话里。此选项仅同步展示，不会触发自动接力。</p>
+          </>
+        </SyncOptionCheck>
         {error ? <p className="group-dialog__error" role="alert">{error}</p> : null}
         <div className="group-dialog__footer">
           <button type="button" className="group-dialog__btn" disabled={busy} onClick={onClose}>取消</button>
@@ -453,6 +550,9 @@ export function GroupAgentDialog({ groupId, existingAgents, standaloneSessions, 
           <button type="button" className="group-dialog__btn" onClick={onClose}>关闭</button>
         </div>
       </div>}
-    </div>
-  </AppPopover>
+          </div>
+        </Dialog.Popup>
+      </Dialog.Portal> : null}
+    </Dialog.Root>
+  </>
 }

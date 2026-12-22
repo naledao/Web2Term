@@ -479,7 +479,7 @@ export interface EmbedHandlers {
   /** An assistant message that belongs in the app's conversation transcript. */
   onAssistantMessage(messageId: string, text: string, fallback?: boolean, dotReplyAnchor?: string, groupTurnId?: string): void
   onGroupReplySettled?(groupTurnId: string, text: string): void
-  onReplyError?(groupTurnId?: string): void
+  onReplyError?(groupTurnId?: string, error?: string): void
   onReplyRerun?(): void
   /** Expanded thinking/search parts captured after deferred disclosure expansion. */
   onAssistantReasoning?(messageId: string, parts: FocusPart[]): void
@@ -1377,6 +1377,15 @@ export class ChatGptEmbed {
     }
     void contents.loadURL(this.platformHomeUrl(url)).catch(() => {})
     return true
+  }
+
+  async clearGroupDraft(): Promise<boolean> {
+    const contents = this.liveContents()
+    if (!contents) return false
+    try {
+      const cleared: unknown = await contents.executeJavaScript('window.__cmdTerminalInterceptor?.clearGroupDraft?.() === true')
+      return cleared === true
+    } catch { return false }
   }
 
   navigate(input: string): boolean {
@@ -2510,7 +2519,13 @@ export class ChatGptEmbed {
   }
 
   /** A dialog approval belongs to one live target, including throughout page-side retries. */
-  async sendScopedUserTask(text: string, signal: AbortSignal, isCurrent: () => boolean, groupTurnId?: string): Promise<FocusSendOutcome> {
+  async sendScopedUserTask(
+    text: string,
+    signal: AbortSignal,
+    isCurrent: () => boolean,
+    groupTurnId?: string,
+    onFailureReason?: (reason: string) => void
+  ): Promise<FocusSendOutcome> {
     const contents = this.liveContents()
     if (!contents) return 'unavailable'
     const token = groupTurnId ?? randomUUID(), generation = this.taskPromptGeneration, epoch = this.computerPageEpoch
@@ -2532,6 +2547,12 @@ export class ChatGptEmbed {
         contents,
         `window.__cmdTerminalInterceptor?.sendScopedUser(${JSON.stringify(text)},${JSON.stringify(url.pathname)},${JSON.stringify(token)},${allowNewConversation},${!!groupTurnId}) ?? 'unavailable'`)
       if (outcome === 'cancelled') return 'cancelled'
+      if (outcome === 'busy' && onFailureReason && !contents.isDestroyed()) {
+        try {
+          const reason: unknown = await contents.executeJavaScript('window.__cmdTerminalInterceptor?.userSendBlock?.() ?? ""')
+          if (typeof reason === 'string' && reason) onFailureReason(reason)
+        } catch { /* diagnostic reason only */ }
+      }
       if (groupTurnId && outcome === 'ok') return 'ok'
       if (!current()) return 'unknown'
       return ['ok', 'busy', 'stuck', 'no-composer', 'insert-failed', 'unavailable', 'invalid'].includes(String(outcome)) ? outcome as FocusSendOutcome : 'unknown'
@@ -2575,7 +2596,8 @@ export class ChatGptEmbed {
   }
 
   async sendFocusFiles(text: string, files: PreparedAttachment[], token: string, current: () => boolean, signal: AbortSignal,
-    images: ConversationImageAttachmentInput[] = [], userSkills: FocusToolSkill[] = []): Promise<FocusSendOutcome> {
+    images: ConversationImageAttachmentInput[] = [], userSkills: FocusToolSkill[] = [], group = false,
+    onFailureReason?: (reason: string) => void): Promise<FocusSendOutcome> {
     const contents = this.focusPage()
     if (!contents) return 'unavailable'
     const filePlatform = fileReadingPlatform(this.platform.id)
@@ -2583,7 +2605,7 @@ export class ChatGptEmbed {
     try {
       this.focusSendImages.set(token, images)
       const outcome = await sendPageFiles(contents, filePlatform.id, files, token, current, signal,
-        { userText: text, userSkills, allowNewConversation: !this.interceptorOnDot, conversationIdAtPath: pathname => this.conversationIdAtPath(pathname) })
+        { userText: text, userSkills, group, allowNewConversation: !this.interceptorOnDot, conversationIdAtPath: pathname => this.conversationIdAtPath(pathname), onFailureReason })
       if (outcome === 'ok') this.noteAttachmentTraffic(files)
       if (outcome === 'awaiting-conversation') return 'unknown'
       return outcome === 'not-submitted' ? 'upload-failed' : outcome
@@ -3710,8 +3732,30 @@ export class ChatGptEmbed {
          */
         console.info(
           `[embed:${this.platform.id}] task-finished completed=${payload.completed === true} ` +
+            `${payload.dsmlSuppressed === true ? 'dsmlSuppressed=true ' : ''}` +
             `messageId=${payload.messageId ?? '?'}`
         )
+        if (payload.dsmlSuppressed === true) {
+          if (payload.live !== true || typeof payload.messageId !== 'string' || !payload.messageId.trim() || payload.messageId.length > 512) {
+            completionDisposition = 'invalid-event'
+            break
+          }
+          if (payload.taskPromptGeneration !== this.taskPromptGeneration) { completionDisposition = 'stale-generation'; break }
+          if (payload.computerPageEpoch !== this.computerPageEpoch) { completionDisposition = 'stale-document'; break }
+          try {
+            const contents = this.liveContents()
+            if (!contents) { completionDisposition = 'stale-page'; break }
+            const url = new URL(contents.getURL())
+            if (!this.platform.allowedOriginPattern.test(url.href) || payload.pagePath !== url.pathname) {
+              completionDisposition = 'stale-page'
+              break
+            }
+          } catch { completionDisposition = 'stale-page'; break }
+          const error = '模型输出了无法解析的 DSML 工具调用且未能自动重发，请切入原始网页点击「重新生成」后重试。'
+          this.handlers.onReplyError?.(groupTurnId, error)
+          this.completeTask(error)
+          break
+        }
         const dotScheduledReply = dotReport && payload.completed === false && payload.sourceSubmissionId?.startsWith('user:scheduled:')
         if (payload.completed === true || dotScheduledReply) {
           if (payload.live !== true || typeof payload.messageId !== 'string' || !payload.messageId.trim() || payload.messageId.length > 512) {

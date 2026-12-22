@@ -323,7 +323,7 @@ export interface SessionRuntimeOptions {
   excludedGroupAccountIds?: (platformId: string) => ReadonlySet<string>
   assertGroupAccountAvailable?: (platformId: string, accountId: string) => void
   onGroupAssistantSettled?: (text: string, groupTurnId?: string) => void
-  onGroupTurnStopped?: (groupTurnId: string) => void
+  onGroupTurnStopped?: (groupTurnId: string, error?: string) => void
   onGroupDirectUserMessage?: (text: string) => void
   onGroupExecutionChanged?: (records: ExecutionRecord[]) => void
   onGroupBackgroundResult?: (summary: string) => void
@@ -583,7 +583,7 @@ export class SessionRuntime {
   private groupSend: { request: GroupTurnRequest; entry: PlatformEmbed } | null = null
   private groupTurn: { id: string; entry: PlatformEmbed; conversationId: string | null } | null = null
   private readonly groupExecutionOwners = new Map<string, string>()
-  private readonly groupExecutionStartedAt = Date.now()
+  private groupExecutionStartedAt = Date.now()
   private sshCwd: string
   private lastPersistedLocalCwd: string
   private lastDirectoryNotes: TerminalNotes | null = null
@@ -1607,11 +1607,11 @@ export class SessionRuntime {
       onDotReplySettled: messageId => {
         if (isActive()) this.noteAutonomousReply(platform.id, messageId, 'response')
       },
-      onReplyError: (groupTurnId) => {
+      onReplyError: (groupTurnId, error) => {
         if (!isCurrent()) return
         this.conversationReview?.stop(this.reviewOwner(platform.id, entry.conversationId))
         this.focusChat.stop(platform.id)
-        if (groupTurnId === this.groupTurn?.id) this.interruptGroupTurn(entry)
+        if (groupTurnId === this.groupTurn?.id) this.interruptGroupTurn(entry, error)
       },
       onReplyRerun: () => {
         if (isCurrent()) this.focusChat.rerunReply(platform.id)
@@ -6866,6 +6866,7 @@ export class SessionRuntime {
       owner,
       sourceId: 'group:' + request.groupTurnId,
       text: request.text,
+      ...(request.attachments?.length ? { attachments: request.attachments.map(file => ({ name: file.fileName, size: file.sizeBytes })) } : {}),
       signal: request.signal,
       execute: async signal => {
         if (!sessionCurrent() || signal.aborted) return 'cancelled'
@@ -6882,8 +6883,31 @@ export class SessionRuntime {
         if (!current() || signal.aborted) return 'cancelled'
         const sending = { request, entry }
         this.groupSend = sending
+        let failureReason = ''
+        const formatBusyReason = (reason: string): string => {
+          if (reason === 'text-draft') return '目标输入框有未发送草稿，请切入成员视图清空后自动继续…'
+          if (reason === 'draft-attachment-present' || reason === 'image-draft' || reason === 'attachment-draft') {
+            return '目标输入框有未发送附件，请切入成员视图处理后自动继续…'
+          }
+          if (reason === 'caption-draft-changed' || reason === 'draft-changed') {
+            return '目标输入框内容正在变化，请切入成员视图处理后自动继续…'
+          }
+          if (reason === 'model-generating' || reason === 'awaiting-reply' || reason === 'file-send' || reason === 'programmatic-send') {
+            return '等待目标页面当前任务完成…'
+          }
+          if (reason === 'no-composer') return '未找到网页输入框，请切入成员视图检查登录或加载状态…'
+          if (reason === 'insert-failed') return '网页暂未接受输入，正在重试…'
+          return '目标页面正忙，正在重试…'
+        }
         try {
-          return await this.withFocusSending(() => embed.sendScopedUserTask(request.text, signal, current, request.groupTurnId))
+          const outcome = await this.withFocusSending(() => request.attachments?.length
+            ? embed.sendFocusFiles(request.text, request.attachments, request.groupTurnId, current, signal, [], [], true, reason => { failureReason = reason })
+            : embed.sendScopedUserTask(request.text, signal, current, request.groupTurnId, reason => { failureReason = reason }))
+          if (outcome === 'ok' || outcome === 'cancelled') request.onWaitingReason?.('')
+          else if (outcome === 'busy' || outcome === 'no-composer' || outcome === 'insert-failed') {
+            request.onWaitingReason?.(formatBusyReason(failureReason || outcome))
+          }
+          return outcome
         } finally {
           if (this.groupSend === sending) this.groupSend = null
         }
@@ -6899,17 +6923,35 @@ export class SessionRuntime {
   private reportGroupReply(entry: PlatformEmbed, text: string, groupTurnId?: string): void {
     if (!this._groupId) return
     if (groupTurnId) {
-      if (this.groupTurn?.id !== groupTurnId || this.groupTurn.entry !== entry) return
+      if (this.groupTurn?.id !== groupTurnId || this.groupTurn.entry !== entry) {
+        console.info('[group] runtime reply dropped', {
+          sessionId: this.id,
+          groupId: this._groupId,
+          groupTurnId,
+          activeTurnId: this.groupTurn?.id ?? null,
+          sameEntry: this.groupTurn?.entry === entry
+        })
+        return
+      }
       this.groupTurn = null
-    } else if (this.groupTurn) return
+    } else if (this.groupTurn) {
+      if (text.includes('@')) {
+        console.info('[group] runtime reply dropped: missing groupTurnId while turn active', {
+          sessionId: this.id,
+          groupId: this._groupId,
+          activeTurnId: this.groupTurn.id
+        })
+      }
+      return
+    }
     this.options.onGroupAssistantSettled?.(text, groupTurnId)
   }
 
-  private interruptGroupTurn(entry: PlatformEmbed): void {
+  private interruptGroupTurn(entry: PlatformEmbed, error?: string): void {
     const turn = this.groupTurn
     if (turn?.entry !== entry) return
     this.groupTurn = null
-    this.options.onGroupTurnStopped?.(turn.id)
+    this.options.onGroupTurnStopped?.(turn.id, error)
   }
 
   private groupExecutionOwner(): string {
@@ -6954,6 +6996,76 @@ export class SessionRuntime {
     if (turn?.id !== groupTurnId || turn.entry !== this.activeEmbed()) return 'unavailable'
     await this.stopAutomation('user-ended', false)
     return 'ok'
+  }
+
+  async resetForGroup(): Promise<void> {
+    if (this.disposed) throw new Error('Agent 底层会话已关闭。')
+    const entry = this.activeEmbed()
+    const label = this.customTitle || entry.platform.label
+    const homeUrl = entry.platform.homeUrl
+    if (entry.pendingNewChatResetTimer) {
+      clearTimeout(entry.pendingNewChatResetTimer)
+      entry.pendingNewChatResetTimer = undefined
+    }
+    entry.recentNewChat = undefined
+    this.pendingCompaction = null
+    this.remoteRipgrepSend?.controller.abort()
+    this.focusFileRequest = null
+    this.focusFileCache = null
+    this.pendingGoal = ''
+    this.deferredCommands.clear()
+    this.pendingConversationMessages.delete(entry.platform.id)
+    this.pendingContextUsage.delete(entry.platform.id)
+    this.lastSubmissions.delete(entry.platform.id)
+    if (this.focusUiRecoveredTurn?.platformId === entry.platform.id) this.focusUiRecoveredTurn = null
+    this.groupSend = null
+    this.groupTurn = null
+    this.groupExecutionOwners.clear()
+    this.groupExecutionStartedAt = Date.now()
+    this.taskEnded = false
+
+    const resetLocationState = (): void => {
+      entry.url = homeUrl
+      entry.conversationId = null
+      entry.localOnlyConversationId = undefined
+      entry.title = ''
+      if (supportsPlatformAccounts(entry.platform.id)) {
+        this.accountLocations(entry.platform.id).set(this.accountIdFor(entry.platform.id), homeUrl)
+      }
+      this.focusChat.context(entry.platform.id, null)
+      this.syncAutonomousTask(entry.platform.id, null)
+      this.options.onSummaryChanged()
+    }
+
+    if (entry.embed?.contents()) {
+      if (this.taskRunning()) {
+        await this.stopAutomation('user-ended', false)
+      }
+      if (this.disposed || this.activeEmbed() !== entry || !entry.embed?.contents()) {
+        resetLocationState()
+        return
+      }
+      if (entry.platform.id === 'chatgpt' && entry.embed.isDotPage()) {
+        const result = await this.startDotSoftwareNewChat(entry)
+        if (result !== 'ok') throw new Error(`「${label}」新开对话失败（${result === 'busy' ? '页面正忙' : '页面不可用'}）。`)
+        this.options.onSummaryChanged()
+        return
+      }
+      await entry.embed.clearGroupDraft()
+      this.pageLifecycleEpoch++
+      const ok = await entry.embed.startNewChat()
+      if (!ok) throw new Error(`「${label}」新开对话失败，请切入完整视图核对。`)
+      resetLocationState()
+      return
+    }
+
+    // Unloaded member: do not spin up a browser view just to reset; clear its stored location so next load starts fresh.
+    this.pageLifecycleEpoch++
+    if (entry.embed) {
+      if (this.window && !this.window.isDestroyed()) entry.embed.destroy(this.window)
+      entry.embed = null
+    }
+    resetLocationState()
   }
 
   dispose(): void {

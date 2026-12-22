@@ -311,7 +311,7 @@
         pendingQuestionFound: state.pendingQuestion !== null,
         lastHandledMessageId: state.lastCommandMessageId
       } : {}
-      const groupTurnId = ['assistant-message', 'reply-error'].includes(payload.event) && !PAGE.dotChat && !onDotSurface() &&
+      const groupTurnId = ['assistant-message', 'reply-error', 'task-finished'].includes(payload.event) && !PAGE.dotChat && !onDotSurface() &&
         mailSourceSubmissionId?.startsWith('user:group:') ? mailSourceSubmissionId.slice('user:group:'.length) : undefined
       const event = { ...diagnostic, ...submission, ...(groupTurnId ? { groupTurnId } : {}), ...payload }
       if (event.event === 'user-message') {
@@ -6266,15 +6266,35 @@
     if (!row.contains(element)) return { nativeEditControlState: 'outside-row' }
     if (!isVisibleElement(element)) return { nativeEditControlState: 'hidden' }
     if (controlDisabled(element)) return { nativeEditControlState: 'disabled' }
+    const coveredElementHint = (hit) => {
+      if (!hit || typeof hit.tagName !== 'string') return undefined
+      const tag = hit.tagName.toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 30)
+      if (!tag) return undefined
+      const rawClass = typeof hit.className === 'string' ? hit.className : (typeof hit.className?.baseVal === 'string' ? hit.className.baseVal : '')
+      const classes = rawClass.trim().split(/\s+/).filter(name => /^[a-z0-9_-]{1,40}$/i.test(name)).slice(0, 3)
+      const label = classes.length ? `${tag}.${classes.join('.')}` : tag
+      return label.slice(0, 80)
+    }
+    const measure = () => {
+      const rect = element.getBoundingClientRect()
+      const x = Math.round(rect.left + rect.width / 2)
+      const y = Math.round(rect.top + rect.height / 2)
+      if (!Number.isFinite(x) || !Number.isFinite(y) || rect.width <= 0 || rect.height <= 0 ||
+        x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) return { nativeEditControlState: 'out-of-viewport' }
+      const hit = document.elementFromPoint(x, y)
+      if (!hit || !(element.contains(hit) || hit.contains(element))) {
+        const coveredBy = coveredElementHint(hit)
+        return { nativeEditControlState: 'covered', ...(coveredBy ? { coveredBy } : {}) }
+      }
+      return { nativeEditControlState: 'ready', x, y }
+    }
     try { element.scrollIntoView({ behavior: 'instant', block: 'nearest', inline: 'nearest' }) } catch (_) { /* measured as-is */ }
-    const rect = element.getBoundingClientRect()
-    const x = Math.round(rect.left + rect.width / 2)
-    const y = Math.round(rect.top + rect.height / 2)
-    if (!Number.isFinite(x) || !Number.isFinite(y) || rect.width <= 0 || rect.height <= 0 ||
-      x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) return { nativeEditControlState: 'out-of-viewport' }
-    const hit = document.elementFromPoint(x, y)
-    if (!hit || !(element.contains(hit) || hit.contains(element))) return { nativeEditControlState: 'covered' }
-    return { nativeEditControlState: 'ready', x, y }
+    let result = measure()
+    if (result.nativeEditControlState === 'covered' || result.nativeEditControlState === 'out-of-viewport') {
+      try { element.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' }) } catch (_) { /* measured as-is */ }
+      result = measure()
+    }
+    return result
   }
   const nativeEditWait = async (probe, ms, current = () => true) => {
     const end = Date.now() + ms
@@ -6319,7 +6339,25 @@
       queryAll([PAGE.nativeEdit.editorSelector]).some(isVisibleElement)) return fail('row')
     const latest = latestReplyNode(queryAllAssistant())
     if (!current() || !latest || turnKeyOf(latest) !== messageId) return fail('context')
-    const editControl = nativeEditControl(row.querySelector(PAGE.nativeEdit.buttonSelector), row)
+    let editControl = nativeEditControl(row.querySelector(PAGE.nativeEdit.buttonSelector), row)
+    if (editControl.nativeEditControlState === 'covered' || editControl.nativeEditControlState === 'out-of-viewport') {
+      const editCurrent = () => {
+        const activeRow = latestUserRow()
+        return current() && !!activeRow && activeRow.getAttribute(PAGE.fileTurnPositionAttr) === rowKey
+      }
+      const recovered = await nativeEditWait(() => {
+        const activeRow = latestUserRow()
+        const control = activeRow ? nativeEditControl(activeRow.querySelector(PAGE.nativeEdit.buttonSelector), activeRow) : { nativeEditControlState: 'missing' }
+        if (control.nativeEditControlState === 'ready') return control
+        editControl = control
+        return null
+      }, 600, editCurrent)
+      const latestAfterWait = latestReplyNode(queryAllAssistant())
+      if (!current() || !latestAfterWait || turnKeyOf(latestAfterWait) !== messageId) return fail('context')
+      const activeRow = latestUserRow()
+      if (!activeRow || activeRow.getAttribute(PAGE.fileTurnPositionAttr) !== rowKey) return fail('row-changed')
+      if (recovered) editControl = recovered
+    }
     if (editControl.nativeEditControlState !== 'ready') return fail('edit-button', editControl)
     report({ event: 'native-edit', reason: `${nativeRetryPrefix(kind)}-edit-click`, messageId, pagePath: path, x: editControl.x, y: editControl.y })
     const editor = await nativeEditWait(() => nativeEditor(latestUserRow()), 3000, current)
@@ -8023,22 +8061,26 @@
       replyScanSnapshot = snapshotReplyScan(latest, nodes)
       state.lastCommandMessageId = messageId
       setReplyWaiting(0, 'non-command-reply', messageId)
-      if (completed) {
+      const dsmlSuppressed = dsmlInProse(text, latest)
+      if (completed || dsmlSuppressed) {
         state.taskActive = false
-        const key = completionKeyOf(latest)
-        if (key) {
-          reportedCompletions.add(key)
-          if (reportedCompletions.size > 256) reportedCompletions.delete(reportedCompletions.values().next().value)
+        if (completed) {
+          const key = completionKeyOf(latest)
+          if (key) {
+            reportedCompletions.add(key)
+            if (reportedCompletions.size > 256) reportedCompletions.delete(reportedCompletions.values().next().value)
+          }
+          waitForCompletionBoundary()
         }
-        waitForCompletionBoundary()
       }
       // A resend that gave up still ends the task, but its raw DSML never enters the transcript.
-      if (!dsmlInProse(text, latest)) {
+      if (!dsmlSuppressed) {
         report({ event: 'assistant-message', messageId, text: markdown, ...(fallback ? { fallback: true } : {}) })
         if (PAGE.focus?.reasoningTurnSelector) reportAiStudioReasoning(latest, messageId)
         if (fallback) watchFallbackMarkdown(latest, messageId, completion.path)
       }
       report({ event: 'task-finished', messageId, completed, live: true,
+        ...(dsmlSuppressed ? { dsmlSuppressed: true } : {}),
         taskPromptGeneration: completion.generation, pagePath: completion.path,
         ...completionSource, computerPageEpoch })
       if (refusal) {
@@ -9168,9 +9210,18 @@
       const captionIn = (turn) => {
         const dotBody = dot ? turn?.querySelector('.message-text') : null
         const text = (dot ? dotBody?.innerText ?? '' : turn ? fileTurnText(turn) : '').replace(/\s+/g, '')
-        const prefix = expectedCaption.length > FILE_CAPTION_PREFIX && !text.includes(expectedCaption) && text.includes(expectedCaption.slice(0, FILE_CAPTION_PREFIX))
-        const receiptSeen = computerReceipt && dotComputerResultVisible(computerReceipt, text, dotBody?.textContent)
-        return { text, prefix, seen: !captionToMatch || (!!turn && (text.includes(expectedCaption) || prefix || receiptSeen)) }
+        const exactSeen = text.includes(expectedCaption)
+        const exactPrefix = expectedCaption.length > FILE_CAPTION_PREFIX && !exactSeen && text.includes(expectedCaption.slice(0, FILE_CAPTION_PREFIX))
+        // ChatGPT renders inline `code` spans inside a submitted user bubble without backticks
+        // while keeping raw text in the composer before submit (2026-12-21 group auto-relay log).
+        const stripRenderedMarkup = (value) => value.replace(/~{3,}|`+/g, '').replace(/[\u200b-\u200d\u2060\u2063\ufeff]+/g, '')
+        const plainText = stripRenderedMarkup(text)
+        const plainExpected = stripRenderedMarkup(expectedCaption)
+        const plainExactSeen = plainExpected.length > 0 && plainText.includes(plainExpected)
+        const plainPrefix = plainExpected.length > FILE_CAPTION_PREFIX && !plainExactSeen && plainText.includes(plainExpected.slice(0, FILE_CAPTION_PREFIX))
+        const prefix = exactPrefix || plainPrefix
+        const receiptSeen = Boolean(computerReceipt && dotComputerResultVisible(computerReceipt, text, dotBody?.textContent))
+        return { text, prefix, seen: !captionToMatch || (!!turn && (exactSeen || exactPrefix || plainExactSeen || plainPrefix || receiptSeen)) }
       }
       // Gemini can append a follow-up user query without assigning a row id. Correlate
       // the single new tail row against the previous tail, full caption and visible files.
@@ -9225,7 +9276,8 @@
         }
         if (dot) {
           confirmDotUserMessage(dot, newest, { text: focus.text, focusFiles, focusSendToken: token },
-            { terminal: focus.dotTerminal && state.enabled, injection: focus.injection, userSkills: focus.userSkills })
+            { terminal: focus.dotTerminal && state.enabled, injection: focus.injection, userSkills: focus.userSkills,
+              ...(focus.group ? { scope: { group: true, token } } : {}) })
           return { status: 'sent' }
         }
         if (focus) {
@@ -9234,7 +9286,8 @@
           draftRejected = false
           state.replyActionDetected = false
           report({ event: 'user-message', text: userText, focusFiles, focusSendToken: token, attachmentToken: focus.attachmentToken,
-            submissionKind: focus.submissionKind, userSkills: focus.userSkills })
+            submissionKind: focus.submissionKind, userSkills: focus.userSkills,
+            ...(focus.group ? { submissionId: 'user:group:' + token } : {}) })
           report({ event: 'sent', text: userText.slice(0, 400), promptInjected: focus.promptInjected,
             ...focus.injection.metadata, taskPromptGeneration: focus.generation })
         } else {
@@ -9365,7 +9418,7 @@
       }
       return result
     },
-    beginFocusFileSend(token, files, text, expectedPath, userSkills = []) {
+    beginFocusFileSend(token, files, text, expectedPath, userSkills = [], group = false) {
       const dot = onDotSurface() || PAGE.dotChat
       if (dot && (!dotThread() || dotSend || dotTyping() || dotReplacingActivity() || !dotSkillsReady(userSkills))) return 'busy'
       if (location.pathname !== expectedPath || typeof text !== 'string' || text.length > 22000 ||
@@ -9375,7 +9428,7 @@
       if (state.enabled && state.promptInjectionEnabled && !state.prefix) return 'busy'
       const result = this.beginFileSend(token, files)
       if (result === 'ok' || result === 'resume') {
-        fileSend.focus = { text: normalizeLineEndings(text), userSkills, generation: state.taskPromptGeneration, prepared: false,
+        fileSend.focus = { text: normalizeLineEndings(text), userSkills, group: group === true, generation: state.taskPromptGeneration, prepared: false,
           dot: dot ? dotDocumentScope() : null, dotTerminal: dot && state.enabled,
           submissionKind: state.pendingQuestion ? 'clarification' : 'goal' }
       }
@@ -12210,6 +12263,14 @@
       return true
     },
     userSendBlock: () => lastUserSendBlock,
+    clearGroupDraft() {
+      const element = getComposer()
+      if (!element || findStopButton() || state.programmatic) return false
+      const draft = readComposer(element)
+      if (!collapse(draft)) return false
+      if (!/【群聊(?:消息|上下文)】|\u2063\u2063/.test(draft)) return false
+      return insertText(element, '')
+    },
     checkNow,
     armBaseline,
     status: () => ({ ...state })

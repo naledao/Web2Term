@@ -104,6 +104,10 @@ export function replyDiagnosticMetadata(
   if (['missing', 'outside-row', 'hidden', 'disabled', 'out-of-viewport', 'covered', 'unstable', 'ready'].includes(payload.nativeEditControlState ?? '')) {
     details.nativeEditControlState = payload.nativeEditControlState!
   }
+  if (typeof payload.coveredBy === 'string' && payload.coveredBy.length <= 80 &&
+    /^[a-z][a-z0-9-]{0,30}(?:\.[a-z0-9_-]{1,40}){0,3}$/i.test(payload.coveredBy)) {
+    details.coveredBy = payload.coveredBy
+  }
   for (const key of ['replyKind', 'lastVisibleReplyKind', 'visibleAnswerKind'] as const) {
     if (['empty', 'questions', 'read-files', 'command', 'computer', 'prose'].includes(payload[key] ?? '')) details[key] = payload[key]!
   }

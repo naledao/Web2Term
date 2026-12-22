@@ -5,9 +5,28 @@
   padding: 18px;
 }
 
+.group-dialog__backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1250;
+  background: var(--dialog-backdrop);
+}
+
+.group-dialog__popup {
+  position: fixed;
+  z-index: 1251;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  max-width: calc(100vw - 36px);
+  max-height: calc(100dvh - 48px);
+  outline: none;
+}
+
 .group-dialog__box {
+  box-sizing: border-box;
   width: min(560px, calc(100vw - 36px));
-  max-height: calc(100vh - 48px);
+  max-height: calc(100dvh - 48px);
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -181,6 +200,86 @@
   line-height: 1.45;
 }
 
+.group-dialog__label-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.group-dialog__help-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 17px;
+  height: 17px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 50%;
+  background: var(--bg);
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.group-dialog__help-btn:hover,
+.group-dialog__help-btn[aria-expanded='true'] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.group-dialog__help-panel {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.group-dialog__help-panel p {
+  margin: 0;
+}
+
+.group-dialog__help-panel p + p {
+  margin-top: 4px;
+}
+
+.group-dialog__relay-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.group-dialog__relay-row input[type='number'] {
+  flex: 1;
+}
+
+.group-dialog__relay-row input[type='number']:disabled {
+  opacity: .55;
+  cursor: not-allowed;
+}
+
+.group-dialog__relay-unlimited {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  font-size: 13px;
+  color: var(--text);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.group-dialog__relay-unlimited input {
+  width: auto;
+}
+
 .group-dialog__error {
   margin: 0;
   padding: 7px 10px;
@@ -189,6 +288,18 @@
   background: var(--danger-soft);
   color: var(--danger);
   font-size: 12px;
+}
+
+.group-dialog__check-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.group-dialog__check-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .group-dialog__check {
@@ -258,20 +369,28 @@
   flex: 1;
 }
 
+.group-dialog__btn.is-primary,
 .group-dialog button.is-primary {
   background: var(--accent);
   color: var(--on-accent);
   border-color: transparent;
 }
 
-.group-dialog button.is-primary:hover {
+.group-dialog__btn.is-primary:hover:not(:disabled),
+.group-dialog button.is-primary:hover:not(:disabled) {
   background: var(--accent-hover);
 }
 
+.group-dialog__btn.is-danger,
 .group-dialog button.is-danger {
   color: var(--danger);
   border-color: var(--danger-border);
   background: var(--danger-soft);
+}
+
+.group-dialog__btn.is-danger:hover:not(:disabled),
+.group-dialog button.is-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 18%, var(--bg));
 }
 
 .group-dialog__btn {
@@ -285,7 +404,7 @@
   cursor: pointer;
 }
 
-.group-dialog__btn:hover:not(:disabled) {
+.group-dialog__btn:hover:not(:disabled):not(.is-primary):not(.is-danger) {
   background: var(--bg-hover);
 }
 

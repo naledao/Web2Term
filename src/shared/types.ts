@@ -326,6 +326,7 @@ export const IpcChannels = {
   groupOpen: 'group:open',
   groupSelectView: 'group:select-view',
   groupUpdate: 'group:update',
+  groupReset: 'group:reset',
   groupArchive: 'group:archive',
   groupsArchivedList: 'groups:archived-list',
   groupsArchivedChanged: 'groups:archived-changed',
@@ -1698,6 +1699,8 @@ export interface InterceptorPageEvent {
   text?: string
   /** True when assistant-message fell back to plain text because readReplyMarkdown returned empty. */
   fallback?: boolean
+  /** True when task-finished suppressed leaked unreadable DSML markup instead of emitting assistant-message. */
+  dsmlSuppressed?: boolean
   /** An already rendered ChatGPT image reply may be missing from local history. */
   imageReply?: boolean
   /** Token for a page-side batch of user image attachments, on user-message. */
@@ -1810,6 +1813,7 @@ export interface InterceptorPageEvent {
   step?: string
   /** Content-free native edit/send readiness diagnostics; no DOM text or selectors. */
   nativeEditControlState?: 'missing' | 'outside-row' | 'hidden' | 'disabled' | 'out-of-viewport' | 'covered' | 'unstable' | 'ready'
+  coveredBy?: string
   nativeEditWaitMs?: number
   /** Which recovery action the failing pass used, or null when none had run yet. */
   recoveryTried?: string | null
@@ -3193,6 +3197,7 @@ export interface AppApi {
   openGroup(groupId: string, agentSessionId?: string | null): Promise<boolean>
   selectGroupView(groupId: string, agentSessionId: string | null): Promise<boolean>
   updateGroup(groupId: string, patch: import('./group-chat').UpdateGroupDraft): Promise<import('./group-chat').AgentGroup>
+  resetGroup(groupId: string): Promise<boolean>
   archiveGroup(groupId: string): Promise<boolean>
   listArchivedGroups(): Promise<import('./group-chat').ArchivedGroupSummary[]>
   onArchivedGroupsChanged(listener: (items: import('./group-chat').ArchivedGroupSummary[]) => void): () => void
