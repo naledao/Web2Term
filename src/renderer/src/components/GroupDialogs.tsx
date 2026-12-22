@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent, ReactElement } from 'react'
 import { Dialog } from '@base-ui/react/dialog'
 import { CHAT_PLATFORMS, platformById } from '@shared/platforms'
@@ -26,6 +26,7 @@ import type {
 } from '@shared/group-chat'
 import type { ManagedSessionSummary, WorkspaceProject } from '@shared/types'
 import AppPopover from './AppPopover'
+import GroupAgentAssistantPanel from './GroupAgentAssistantPanel'
 import './GroupDialogs.css'
 
 function cleanError(error: unknown): string {
@@ -306,8 +307,10 @@ export function GroupSettingsDialog({ group, agents, projects, onClose, onSaved,
   </AppPopover>
 }
 
-export function GroupAgentDialog({ groupId, groupIsSsh = false, existingAgents, standaloneSessions, editingAgent, editingState = null, cloneFromAgent = null, onCloneRole, onClose, onSaved }: {
+export function GroupAgentDialog({ groupId, groupTitle = '', groupDispatchMode = 'mention', groupIsSsh = false, existingAgents, standaloneSessions, editingAgent, editingState = null, cloneFromAgent = null, onCloneRole, onClose, onSaved }: {
   groupId: string
+  groupTitle?: string
+  groupDispatchMode?: GroupDispatchMode
   groupIsSsh?: boolean
   existingAgents: GroupAgent[]
   standaloneSessions: ManagedSessionSummary[]
@@ -346,6 +349,9 @@ export function GroupAgentDialog({ groupId, groupIsSsh = false, existingAgents, 
   const [addingAccount, setAddingAccount] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [assistantOpen, setAssistantOpen] = useState(false)
+  const nameInputId = useId()
+  const showAssistant = assistantOpen && (tab === 'new' || isEdit)
   const portalMarker = useRef<HTMLSpanElement>(null)
   const [portalContainer, setPortalContainer] = useState<HTMLElement | null>(null)
   useLayoutEffect(() => {
@@ -579,14 +585,15 @@ export function GroupAgentDialog({ groupId, groupIsSsh = false, existingAgents, 
       {portalContainer ? <Dialog.Portal container={portalContainer}>
         <Dialog.Backdrop className="group-dialog__backdrop" />
         <Dialog.Popup className="group-dialog__popup" aria-label={isEdit ? '编辑 Agent' : '添加 Agent'}>
-          <div className="group-dialog__box">
+          <div className={'group-dialog__box' + (showAssistant ? ' is-with-assistant' : '')}>
+            <div className="group-dialog__main-pane">
             <div className="group-dialog__head">
               <Dialog.Title>{isEdit ? `编辑「${editingAgent.name}」` : cloneFromAgent ? `复制角色 · ${cloneFromAgent.name}` : '添加 Agent'}</Dialog.Title>
               <button type="button" className="group-dialog__close" aria-label="关闭" disabled={interactionBusy} onClick={onClose}>×</button>
             </div>
       {!isEdit ? <div className="group-dialog__tabs" role="tablist">
         <button type="button" role="tab" aria-selected={tab === 'new'} disabled={interactionBusy} className={'group-dialog__tab' + (tab === 'new' ? ' is-active' : '')} onClick={() => setTab('new')}>新建 Agent</button>
-        <button type="button" role="tab" aria-selected={tab === 'existing'} disabled={interactionBusy} className={'group-dialog__tab' + (tab === 'existing' ? ' is-active' : '')} onClick={() => setTab('existing')}>拉入已有单聊</button>
+        <button type="button" role="tab" aria-selected={tab === 'existing'} disabled={interactionBusy} className={'group-dialog__tab' + (tab === 'existing' ? ' is-active' : '')} onClick={() => { setTab('existing'); setAssistantOpen(false) }}>拉入已有单聊</button>
       </div> : null}
 
       {tab === 'new' || isEdit ? <form onSubmit={event => void submit(event)} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
@@ -594,10 +601,21 @@ export function GroupAgentDialog({ groupId, groupIsSsh = false, existingAgents, 
           {GROUP_ROLE_PRESETS.map(preset => <button key={preset.id} type="button" className="group-dialog__preset" title={preset.summary}
             onClick={() => { setName(preset.name); setColor(preset.color); setRolePrompt(preset.rolePrompt) }}>{preset.name}</button>)}
         </div> : null}
-        <label className="group-dialog__field">
-          <span>Agent 名称</span>
-          <input autoFocus value={name} maxLength={32} placeholder="例如：架构师、后端开发、代码审查" onChange={event => setName(event.target.value)} />
-        </label>
+        <div className="group-dialog__field">
+          <div className="group-dialog__field-head">
+            <label htmlFor={nameInputId}>Agent 名称</label>
+            <button
+              type="button"
+              className={'group-dialog__ai-btn' + (assistantOpen ? ' is-active' : '')}
+              disabled={interactionBusy}
+              title="让其他平台的 AI 通过多轮对话帮你生成或优化名称与职责提示词"
+              onClick={() => setAssistantOpen(open => !open)}
+            >
+              {assistantOpen ? '收起 AI 助手' : isEdit ? 'AI 优化' : 'AI 帮写'}
+            </button>
+          </div>
+          <input id={nameInputId} autoFocus value={name} maxLength={32} placeholder="例如：架构师、后端开发、代码审查" onChange={event => setName(event.target.value)} />
+        </div>
         <div className="group-dialog__field">
           <span>身份色标</span>
           <div className="group-dialog__colors">
@@ -765,6 +783,24 @@ export function GroupAgentDialog({ groupId, groupIsSsh = false, existingAgents, 
           <button type="button" className="group-dialog__btn" onClick={onClose}>关闭</button>
         </div>
       </div>}
+            </div>
+            {showAssistant ? <GroupAgentAssistantPanel
+              groupId={groupId}
+              groupTitle={groupTitle}
+              groupDispatchMode={groupDispatchMode}
+              mode={isEdit ? 'edit' : 'create'}
+              targetPlatformId={platformId}
+              existingAgents={existingAgents}
+              editingAgentId={editingAgent?.id ?? null}
+              currentName={name}
+              currentRolePrompt={rolePrompt}
+              onApplyDraft={patch => {
+                if (patch.name !== undefined) setName(patch.name)
+                if (patch.rolePrompt !== undefined) setRolePrompt(patch.rolePrompt)
+                setError('')
+              }}
+              onClose={() => setAssistantOpen(false)}
+            /> : null}
           </div>
         </Dialog.Popup>
       </Dialog.Portal> : null}

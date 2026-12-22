@@ -932,6 +932,16 @@ removeConversation: (id: string): Promise<Conversation[]> =>
   stopAllInGroup: (groupId) => ipcRenderer.invoke(IpcChannels.groupStopAll, groupId),
   runGroupExecution: (groupId, sessionId, messageId) => ipcRenderer.invoke(IpcChannels.groupRunExecution, groupId, sessionId, messageId),
   skipGroupExecution: (groupId, sessionId, messageId) => ipcRenderer.invoke(IpcChannels.groupSkipExecution, groupId, sessionId, messageId),
+  startGroupAgentAssistant: (request) => ipcRenderer.invoke(IpcChannels.groupAgentAssistantStart, request),
+  sendGroupAgentAssistantMessage: (request) => ipcRenderer.invoke(IpcChannels.groupAgentAssistantSend, request),
+  setGroupAgentAssistantViewport: (sessionId, bounds, visible) => { ipcRenderer.send(IpcChannels.groupAgentAssistantViewport, sessionId, bounds, visible) },
+  stopGroupAgentAssistant: (sessionId) => { ipcRenderer.send(IpcChannels.groupAgentAssistantStop, sessionId) },
+  closeGroupAgentAssistant: (sessionId) => { ipcRenderer.send(IpcChannels.groupAgentAssistantClose, sessionId) },
+  onGroupAgentAssistantState: (listener) => {
+    const handler = (_event: IpcRendererEvent, state: import('../shared/group-agent-assistant').GroupAgentAssistantState): void => listener(state)
+    ipcRenderer.on(IpcChannels.groupAgentAssistantState, handler)
+    return () => ipcRenderer.removeListener(IpcChannels.groupAgentAssistantState, handler)
+  },
 
   onUpdateChanged: (listener: (status: UpdateStatus) => void): (() => void) => {
     const handler = (_event: IpcRendererEvent, status: UpdateStatus): void => listener(status)

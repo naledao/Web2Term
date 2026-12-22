@@ -350,6 +350,12 @@ export const IpcChannels = {
   groupStopAll: 'group:stop-all',
   groupRunExecution: 'group:run-execution',
   groupSkipExecution: 'group:skip-execution',
+  groupAgentAssistantStart: 'group:agent-assistant-start',
+  groupAgentAssistantSend: 'group:agent-assistant-send',
+  groupAgentAssistantViewport: 'group:agent-assistant-viewport',
+  groupAgentAssistantStop: 'group:agent-assistant-stop',
+  groupAgentAssistantClose: 'group:agent-assistant-close',
+  groupAgentAssistantState: 'group:agent-assistant-state',
   workspaceProjectsList: 'workspace:projects-list',
   workspaceProjectSave: 'workspace:project-save',
   workspaceProjectReveal: 'workspace:project-reveal',
@@ -3225,6 +3231,12 @@ export interface AppApi {
   stopAllInGroup(groupId: string): Promise<void>
   runGroupExecution(groupId: string, sessionId: string, messageId: string): Promise<void>
   skipGroupExecution(groupId: string, sessionId: string, messageId: string): Promise<void>
+  startGroupAgentAssistant(request: import('./group-agent-assistant').GroupAgentAssistantStartRequest): Promise<import('./group-agent-assistant').GroupAgentAssistantState>
+  sendGroupAgentAssistantMessage(request: import('./group-agent-assistant').GroupAgentAssistantSendRequest): Promise<import('./group-agent-assistant').GroupAgentAssistantSendResult>
+  setGroupAgentAssistantViewport(sessionId: string, bounds: EmbedBounds | null, visible: boolean): void
+  stopGroupAgentAssistant(sessionId: string): void
+  closeGroupAgentAssistant(sessionId: string): void
+  onGroupAgentAssistantState(listener: (state: import('./group-agent-assistant').GroupAgentAssistantState) => void): () => void
 }
 
 /** One cancellable PDF read bound to its original SSH host. */

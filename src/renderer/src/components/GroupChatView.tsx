@@ -666,6 +666,8 @@ export default function GroupChatView({
     {agentDialog.open || addAgentOpen ? <GroupAgentDialog
       key={editingAgent ? `edit:${editingAgent.id}` : cloneFromAgent ? `clone:${cloneFromAgent.id}` : 'add'}
       groupId={group.id}
+      groupTitle={group.title}
+      groupDispatchMode={group.dispatchMode}
       groupIsSsh={Boolean(group.sshHostId)}
       existingAgents={agents}
       standaloneSessions={standaloneSessions}

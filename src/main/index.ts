@@ -127,6 +127,8 @@ import { embedAuthState, importCookieSet, importSessionToken, previewSessionImpo
 import { applyChatPartitionProxy, clearPlatformAccountPartition, listPlatformAccounts, newPlatformAccount, platformForAccount, removePlatformAccount, savePlatformAccount, setPlatformAccountQuota } from './platform-accounts'
 import { AccountSendCoordinator, ResourceLeaseCoordinator } from './group-coordinators'
 import { GroupManager, type GroupRuntimeAdapter } from './group-manager'
+import { GroupAgentAssistantService } from './group-agent-assistant'
+import type { GroupAgentAssistantSendRequest, GroupAgentAssistantStartRequest } from '../shared/group-agent-assistant'
 import { createGitWorktree, getWorktreeStatus, isLocalDirectory, pathsEqual, removeGitWorktree } from './group-worktree'
 import type { AddGroupAgentDraft, CreateGroupDraft, GroupWorktreeOptions, GroupWorktreeRemoveOptions, SendGroupMessageDraft, UpdateGroupAgentDraft, UpdateGroupDraft } from '../shared/group-chat'
 import { ACCOUNT_PLATFORMS, DEFAULT_PLATFORM_ACCOUNT_ID, isPlatformAccountId, supportsPlatformAccounts } from '../shared/platform-accounts'
@@ -249,6 +251,7 @@ let qqMail: QqMailService | null = null
 let web2termConnection: Web2termConnection | null = null
 let windowsAgent: WindowsAgent | null = null
 let groupManager: GroupManager | null = null
+let groupAgentAssistant: GroupAgentAssistantService | null = null
 let currentGroupId: string | null = null
 const accountSendCoordinator = new AccountSendCoordinator()
 const resourceLeaseCoordinator = new ResourceLeaseCoordinator()
@@ -1004,6 +1007,7 @@ function applyAppTheme(theme: AppTheme): void {
 
   for (const runtime of runtimes.values()) runtime.setTheme(theme)
   for (const view of nacosViews.values()) view.setTheme(theme)
+  groupAgentAssistant?.setTheme(theme)
 }
 
 function resolveTheme(appearance: Appearance): AppTheme {
@@ -2282,6 +2286,30 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IpcChannels.groupSkipExecution, async (event, groupId: string, sessionId: string, messageId: string) => {
     if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
     await groupManager.skipExecution(String(groupId), String(sessionId), String(messageId))
+  })
+  ipcMain.handle(IpcChannels.groupAgentAssistantStart, (event, request: GroupAgentAssistantStartRequest) => {
+    if (!fromManager(event) || event.senderFrame !== event.sender.mainFrame || !managerWindow || managerWindow.isDestroyed() || !groupAgentAssistant) {
+      throw new Error('AI 助手服务不可用。')
+    }
+    return groupAgentAssistant.start(managerWindow, event.sender, request)
+  })
+  ipcMain.handle(IpcChannels.groupAgentAssistantSend, (event, request: GroupAgentAssistantSendRequest) => {
+    if (!fromManager(event) || event.senderFrame !== event.sender.mainFrame || !groupAgentAssistant) {
+      return { ok: false, error: 'AI 助手服务不可用。' }
+    }
+    return groupAgentAssistant.send(event.sender, request)
+  })
+  ipcMain.on(IpcChannels.groupAgentAssistantViewport, (event, sessionId: string, bounds: unknown, visible: boolean) => {
+    if (!fromManager(event) || typeof sessionId !== 'string') return
+    groupAgentAssistant?.setViewport(event.sender, sessionId, bounds, visible === true)
+  })
+  ipcMain.on(IpcChannels.groupAgentAssistantStop, (event, sessionId: string) => {
+    if (!fromManager(event) || typeof sessionId !== 'string') return
+    groupAgentAssistant?.stopWaiting(event.sender, sessionId)
+  })
+  ipcMain.on(IpcChannels.groupAgentAssistantClose, (event, sessionId: string) => {
+    if (!fromManager(event) || typeof sessionId !== 'string') return
+    groupAgentAssistant?.close(event.sender, sessionId)
   })
   ipcMain.handle(
     IpcChannels.sessionShowModelMenu,
@@ -3776,6 +3804,11 @@ async function initializeApplication(): Promise<void> {
       onGroupSnapshotChanged: broadcastGroupSnapshot,
       onSessionsChanged: broadcastManagedSessions
     })
+    groupAgentAssistant = new GroupAgentAssistantService(conversationStore, settings.theme, state => {
+      if (managerWindow && !managerWindow.isDestroyed()) {
+        managerWindow.webContents.send(IpcChannels.groupAgentAssistantState, state)
+      }
+    })
     const savedSessions = conversationStore.listManagedSessions()
     inheritWorkspaceProjectNotes(conversationStore)
     for (const savedSession of savedSessions) {
@@ -3880,6 +3913,8 @@ app.on('before-quit', event => {
 })
 
 app.on('will-quit', () => {
+  groupAgentAssistant?.dispose()
+  groupAgentAssistant = null
   desktopPresence?.dispose()
   desktopPresence = null
   destroySplashWindow()
