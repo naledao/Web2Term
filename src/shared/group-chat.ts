@@ -277,6 +277,8 @@ export interface UpdateGroupAgentDraft {
   syncDirectMessages?: boolean
   syncTaskResults?: boolean
   sortOrder?: number
+  platformId?: string
+  accountId?: string
 }
 
 export interface SendGroupMessageDraft {
@@ -347,6 +349,23 @@ export function pickNextAgentColor(existingColors: readonly string[]): string {
   const used = new Set(existingColors.map(color => color.toLowerCase()))
   const free = GROUP_AGENT_COLORS.find(color => !used.has(color.toLowerCase()))
   return free ?? GROUP_AGENT_COLORS[existingColors.length % GROUP_AGENT_COLORS.length]
+}
+
+export function suggestDuplicateAgentName(
+  sourceName: string,
+  existingAgents: ReadonlyArray<Pick<GroupAgent, 'name'>>
+): string {
+  const cleaned = normalizeGroupAgentName(sourceName) || '新成员'
+  const base = cleaned.replace(/\s+\d+$/, '').trim() || cleaned
+  const taken = new Set(existingAgents.map(agent => agent.name.toLowerCase()))
+  for (let index = 2; index < 1000; index++) {
+    const suffix = ` ${index}`
+    const candidate = normalizeGroupAgentName(base.slice(0, Math.max(1, GROUP_AGENT_NAME_MAX - suffix.length)).trim() + suffix)
+    if (candidate && !isReservedGroupAgentName(candidate) && !taken.has(candidate.toLowerCase())) {
+      return candidate
+    }
+  }
+  return cleaned.slice(0, GROUP_AGENT_NAME_MAX)
 }
 
 export function toGroupExecutionSummary(record: ExecutionRecord): GroupExecutionSummary {

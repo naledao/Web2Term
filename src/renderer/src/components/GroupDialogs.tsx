@@ -13,7 +13,8 @@ import {
   GROUP_MAX_RELAY_TURNS_UNLIMITED,
   GROUP_ROLE_PRESETS,
   accountSlotKey,
-  pickNextAgentColor
+  pickNextAgentColor,
+  suggestDuplicateAgentName
 } from '@shared/group-chat'
 import type {
   AgentGroup,
@@ -298,26 +299,32 @@ export function GroupSettingsDialog({ group, agents, projects, onClose, onSaved,
   </AppPopover>
 }
 
-export function GroupAgentDialog({ groupId, groupIsSsh = false, existingAgents, standaloneSessions, editingAgent, editingState = null, onClose, onSaved }: {
+export function GroupAgentDialog({ groupId, groupIsSsh = false, existingAgents, standaloneSessions, editingAgent, editingState = null, cloneFromAgent = null, onCloneRole, onClose, onSaved }: {
   groupId: string
   groupIsSsh?: boolean
   existingAgents: GroupAgent[]
   standaloneSessions: ManagedSessionSummary[]
   editingAgent: GroupAgent | null
   editingState?: GroupAgentRuntimeState | null
+  cloneFromAgent?: GroupAgent | null
+  onCloneRole?(agent: GroupAgent): void
   onClose(): void
   onSaved(): void
 }): ReactElement {
   const isEdit = editingAgent !== null
+  const seedAgent = editingAgent ?? cloneFromAgent
   const [tab, setTab] = useState<'new' | 'existing'>('new')
-  const [name, setName] = useState(editingAgent?.name ?? '')
+  const [name, setName] = useState(() =>
+    editingAgent ? editingAgent.name : cloneFromAgent ? suggestDuplicateAgentName(cloneFromAgent.name, existingAgents) : ''
+  )
   const [color, setColor] = useState(editingAgent?.color ?? pickNextAgentColor(existingAgents.map(item => item.color)))
-  const [rolePrompt, setRolePrompt] = useState(editingAgent?.rolePrompt ?? '')
-  const [platformId, setPlatformId] = useState(editingAgent?.platformId ?? CHAT_PLATFORMS[0].id)
+  const [rolePrompt, setRolePrompt] = useState(seedAgent?.rolePrompt ?? '')
+  const [platformId, setPlatformId] = useState(seedAgent?.platformId ?? CHAT_PLATFORMS[0].id)
   const [accounts, setAccounts] = useState<PlatformAccount[]>([])
   const [accountId, setAccountId] = useState(editingAgent?.accountId ?? DEFAULT_PLATFORM_ACCOUNT_ID)
-  const [syncDirectMessages, setSyncDirectMessages] = useState(editingAgent?.syncDirectMessages ?? false)
-  const [syncTaskResults, setSyncTaskResults] = useState(editingAgent?.syncTaskResults ?? false)
+  const loadedPlatformRef = useRef<string | null>(null)
+  const [syncDirectMessages, setSyncDirectMessages] = useState(seedAgent?.syncDirectMessages ?? false)
+  const [syncTaskResults, setSyncTaskResults] = useState(seedAgent?.syncTaskResults ?? false)
   const [workdirMode, setWorkdirMode] = useState<'inherit' | 'worktree' | 'custom'>('inherit')
   const [worktreeBranch, setWorktreeBranch] = useState('')
   const [customCwdDraft, setCustomCwdDraft] = useState<string | null>(null)
@@ -344,10 +351,17 @@ export function GroupAgentDialog({ groupId, groupIsSsh = false, existingAgents, 
     }
     return map
   }, [existingAgents, editingAgent])
+  const occupiedRef = useRef(occupiedMap)
+  occupiedRef.current = occupiedMap
+
+  const editingAgentId = editingAgent?.id ?? null
+  const editingPlatformId = editingAgent?.platformId ?? null
+  const editingAccountId = editingAgent?.accountId ?? null
 
   useEffect(() => {
-    if (isEdit) return
     let active = true
+    const platformChanged = loadedPlatformRef.current !== platformId
+    loadedPlatformRef.current = platformId
     if (!supportsPlatformAccounts(platformId)) {
       setAccounts([{ id: DEFAULT_PLATFORM_ACCOUNT_ID, label: '默认账号', hasQuota: true }])
       setAccountId(DEFAULT_PLATFORM_ACCOUNT_ID)
@@ -357,17 +371,24 @@ export function GroupAgentDialog({ groupId, groupIsSsh = false, existingAgents, 
       if (!active) return
       const valid = list.filter(item => !item.cleanupPending)
       setAccounts(valid)
-      const firstFree = valid.find(item => !occupiedMap.has(accountSlotKey(platformId, item.id)))
-      setAccountId(firstFree?.id ?? valid[0]?.id ?? DEFAULT_PLATFORM_ACCOUNT_ID)
+      setAccountId(current => {
+        if (!platformChanged && valid.some(item => item.id === current)) return current
+        if (editingAgentId && platformId === editingPlatformId && editingAccountId && valid.some(item => item.id === editingAccountId)) {
+          return editingAccountId
+        }
+        const firstFree = valid.find(item => !occupiedRef.current.has(accountSlotKey(platformId, item.id)))
+        return firstFree?.id ?? valid[0]?.id ?? DEFAULT_PLATFORM_ACCOUNT_ID
+      })
     }).catch(() => {
       if (!active) return
       setAccounts([{ id: DEFAULT_PLATFORM_ACCOUNT_ID, label: '默认账号', hasQuota: true }])
       setAccountId(DEFAULT_PLATFORM_ACCOUNT_ID)
     })
     return () => { active = false }
-  }, [platformId, isEdit, occupiedMap])
+  }, [platformId, editingAgentId, editingPlatformId, editingAccountId])
 
-  const selectedOccupiedBy = !isEdit ? occupiedMap.get(accountSlotKey(platformId, accountId)) : undefined
+  const selectedOccupiedBy = occupiedMap.get(accountSlotKey(platformId, accountId))
+  const identityChanged = Boolean(isEdit && editingAgent && (platformId !== editingAgent.platformId || accountId !== editingAgent.accountId))
 
   const addIsolatedAccount = async (): Promise<void> => {
     if (addingAccount || !supportsPlatformAccounts(platformId)) return
@@ -396,7 +417,7 @@ export function GroupAgentDialog({ groupId, groupIsSsh = false, existingAgents, 
       setError('请输入或选择本机工作目录。')
       return
     }
-    if (!isEdit && selectedOccupiedBy) {
+    if (selectedOccupiedBy) {
       setError(`该账号已被本群「${selectedOccupiedBy}」占用。同一个账号在本群内只能创建 1 个 Agent。`)
       return
     }
@@ -409,7 +430,8 @@ export function GroupAgentDialog({ groupId, groupIsSsh = false, existingAgents, 
           color,
           rolePrompt,
           syncDirectMessages,
-          syncTaskResults
+          syncTaskResults,
+          ...(identityChanged ? { platformId, accountId } : {})
         })
       } else {
         await window.api.addGroupAgent(groupId, {
@@ -544,7 +566,7 @@ export function GroupAgentDialog({ groupId, groupIsSsh = false, existingAgents, 
         <Dialog.Popup className="group-dialog__popup" aria-label={isEdit ? '编辑 Agent' : '添加 Agent'}>
           <div className="group-dialog__box">
             <div className="group-dialog__head">
-              <Dialog.Title>{isEdit ? `编辑「${editingAgent.name}」` : '添加 Agent'}</Dialog.Title>
+              <Dialog.Title>{isEdit ? `编辑「${editingAgent.name}」` : cloneFromAgent ? `复制角色 · ${cloneFromAgent.name}` : '添加 Agent'}</Dialog.Title>
               <button type="button" className="group-dialog__close" aria-label="关闭" disabled={busy || workdirBusy} onClick={onClose}>×</button>
             </div>
       {!isEdit ? <div className="group-dialog__tabs" role="tablist">
@@ -568,18 +590,19 @@ export function GroupAgentDialog({ groupId, groupIsSsh = false, existingAgents, 
               style={{ backgroundColor: item }} aria-label={`选择颜色 ${item}`} onClick={() => setColor(item)} />)}
           </div>
         </div>
-        {!isEdit ? <>
           <div className="group-dialog__row">
             <label className="group-dialog__field">
               <span>模型平台</span>
-              <select value={platformId} onChange={event => setPlatformId(event.target.value)}>
+              <select value={platformId} disabled={busy || workdirBusy} onChange={event => setPlatformId(event.target.value)}>
                 {CHAT_PLATFORMS.map(platform => <option key={platform.id} value={platform.id}>{platform.label}</option>)}
               </select>
             </label>
             <label className="group-dialog__field">
               <span>绑定账号（同群唯一）</span>
-              <select value={accountId} onChange={event => setAccountId(event.target.value)}>
-                {accounts.map(account => {
+              <select value={accountId} disabled={busy || workdirBusy} onChange={event => setAccountId(event.target.value)}>
+                {accounts.length === 0 ? <option value={accountId}>
+                  {isEdit && editingAgent && platformId === editingAgent.platformId ? (editingState?.accountLabel || '默认账号') : '加载中…'}
+                </option> : accounts.map(account => {
                   const owner = occupiedMap.get(accountSlotKey(platformId, account.id))
                   return <option key={account.id} value={account.id} disabled={Boolean(owner)}>
                     {account.label}{owner ? `（已在本群中 · ${owner}）` : ''}{account.hasQuota ? '' : '（无额度）'}
@@ -588,6 +611,9 @@ export function GroupAgentDialog({ groupId, groupIsSsh = false, existingAgents, 
               </select>
             </label>
           </div>
+          {identityChanged ? <p className="group-dialog__hint is-warn">
+            保存设定后将切换底层会话的平台/账号，并重置已读游标（下次发言重新同步群聊上下文）。
+          </p> : null}
           {supportsPlatformAccounts(platformId) ? <div className="group-dialog__field">
             <span>没有空闲账号？直接新建隔离账号</span>
             <div className="group-dialog__inline-add">
@@ -600,7 +626,6 @@ export function GroupAgentDialog({ groupId, groupIsSsh = false, existingAgents, 
           {selectedOccupiedBy ? <p className="group-dialog__error" role="alert">
             该账号已被「{selectedOccupiedBy}」占用。同一个账号在同一个群聊内最多只能创建 1 个 Agent。
           </p> : null}
-        </> : <p className="group-dialog__hint">当前绑定：{platformById(editingAgent.platformId)?.label ?? editingAgent.platformId}。如需切换平台或账号，可点成员的「完整视图」切换（同样受同群账号唯一限制）。</p>}
         <label className="group-dialog__field">
           <span>角色职责提示词（可选）</span>
           <textarea value={rolePrompt} maxLength={4000} placeholder="描述该 Agent 在群聊中的职责、风格或关注重点…" onChange={event => setRolePrompt(event.target.value)} />
@@ -691,8 +716,12 @@ export function GroupAgentDialog({ groupId, groupIsSsh = false, existingAgents, 
         </SyncOptionCheck>
         {error ? <p className="group-dialog__error" role="alert">{error}</p> : null}
         <div className="group-dialog__footer">
+          {isEdit && editingAgent && onCloneRole ? <>
+            <button type="button" className="group-dialog__btn" disabled={busy || workdirBusy} onClick={() => onCloneRole(editingAgent)}>复制角色</button>
+            <span className="group-dialog__spacer" />
+          </> : null}
           <button type="button" className="group-dialog__btn" disabled={busy || workdirBusy} onClick={onClose}>取消</button>
-          <button type="submit" className="group-dialog__btn is-primary" disabled={busy || workdirBusy || (!isEdit && Boolean(selectedOccupiedBy))}>
+          <button type="submit" className="group-dialog__btn is-primary" disabled={busy || workdirBusy || Boolean(selectedOccupiedBy)}>
             {busy ? '保存中…' : isEdit ? '保存设定' : '添加到群聊'}
           </button>
         </div>

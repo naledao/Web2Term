@@ -73,7 +73,8 @@ const {
   groupMentionQuery,
   neutralizeForeignCodeBlocks,
   nextRoundRobinAgent,
-  parseGroupMentions
+  parseGroupMentions,
+  suggestDuplicateAgentName
 } = groupChat
 const { AccountSendCoordinator, ResourceLeaseCoordinator, normalizeResourceKey } = coordinators
 const { GroupAccountConflictError, GroupStore } = groupStoreMod
@@ -93,8 +94,10 @@ function createTestDb() {
   return db
 }
 
-function createFakeRuntime({ id, title, platformId = 'chatgpt', accountId = 'default', groupId = null, cwd = 'C:\\repo', onSend, onStop, onReset, onSetCwd }) {
+function createFakeRuntime({ id, title, platformId = 'chatgpt', accountId = 'default', groupId = null, cwd = 'C:\\repo', onSend, onStop, onReset, onSetCwd, onSwitchIdentity }) {
   let currentGroupId = groupId
+  let currentPlatformId = platformId
+  let currentAccountId = accountId
   let loaded = false
   let running = false
   let currentCwd = cwd
@@ -103,8 +106,8 @@ function createFakeRuntime({ id, title, platformId = 'chatgpt', accountId = 'def
     getGroupId: () => currentGroupId,
     setGroupId: next => { currentGroupId = next },
     getTitle: () => title,
-    getPlatformId: () => platformId,
-    getAccountId: () => accountId,
+    getPlatformId: () => currentPlatformId,
+    getAccountId: () => currentAccountId,
     getConversationId: () => 'conv-' + id,
     getKind: () => 'local',
     getTarget: () => '本机',
@@ -116,6 +119,11 @@ function createFakeRuntime({ id, title, platformId = 'chatgpt', accountId = 'def
       if (onSetCwd) await onSetCwd(next)
       currentCwd = next
       return currentCwd
+    },
+    switchIdentity: async (nextPlatformId, nextAccountId) => {
+      if (onSwitchIdentity) await onSwitchIdentity(nextPlatformId, nextAccountId)
+      currentPlatformId = nextPlatformId
+      currentAccountId = nextAccountId
     },
     isLoaded: () => loaded,
     isBusy: () => running,
@@ -1392,4 +1400,101 @@ test('a member outside its recorded worktree loses the isolation hint and stays 
   manager.onAgentReplySettled(a.sessionId, '完成。', sentPrompts[0].turnId)
   await manager.removeAgentWorktree(a.id)
   assert.equal(runtime.getCwd(), 'C:\\repo-wt-other')
+})
+
+test('suggestDuplicateAgentName generates unique bounded copy names', () => {
+  assert.equal(suggestDuplicateAgentName('通用软件优化专家', [{ name: '通用软件优化专家' }]), '通用软件优化专家 2')
+  assert.equal(
+    suggestDuplicateAgentName('通用软件优化专家', [{ name: '通用软件优化专家' }, { name: '通用软件优化专家 2' }]),
+    '通用软件优化专家 3'
+  )
+  assert.equal(
+    suggestDuplicateAgentName('开发 2', [{ name: '开发' }, { name: '开发 2' }]),
+    '开发 3'
+  )
+  const longName = '一'.repeat(32)
+  const suggested = suggestDuplicateAgentName(longName, [{ name: longName }])
+  assert.ok(suggested.length <= 32)
+  assert.ok(suggested.endsWith(' 2'))
+})
+
+test('updateAgentAsync switches platform or account, enforces uniqueness/idle guards, and resets lastSeenGroupSeq', async t => {
+  const accountsByPlatform = {
+    chatgpt: [
+      { id: 'default', label: '默认账号', hasQuota: true },
+      { id: 'acc-2', label: '工作号 2', hasQuota: true },
+      { id: 'acc-pending', label: '清理中', hasQuota: true, cleanupPending: true }
+    ],
+    claude: [
+      { id: 'default', label: 'Claude 默认', hasQuota: true },
+      { id: 'claude-2', label: 'Claude 备号', hasQuota: true }
+    ]
+  }
+  const { db, manager, store, sentPrompts, runtimes } = createGroupFixture(() => 'ok', {
+    listAccounts: platformId => accountsByPlatform[platformId] ?? [{ id: 'default', label: '默认账号', hasQuota: true }]
+  })
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '切换身份' })
+  const a = manager.addAgent(group.id, { name: '开发', platformId: 'chatgpt', accountId: 'default' })
+  const b = manager.addAgent(group.id, { name: '审查', platformId: 'claude', accountId: 'default' })
+
+  // Advance a's cursor so we can verify identity switch resets it to 0.
+  manager.sendUserMessage(group.id, { text: `@${a.name} 首轮消息` })
+  await tick()
+  runtimes.get(a.sessionId).__markIdle()
+  manager.onAgentReplySettled(a.sessionId, '已收到。', sentPrompts[0].turnId)
+  assert.ok(store.getAgent(a.id).lastSeenGroupSeq > 0)
+
+  // Synchronous updateAgent rejects identity changes.
+  assert.throws(() => manager.updateAgent(a.id, { platformId: 'claude', accountId: 'claude-2' }), /异步更新/)
+  // Non-identity sync edit preserves lastSeenGroupSeq.
+  const kept = await manager.updateAgentAsync(a.id, { rolePrompt: '专注后端' })
+  assert.ok(kept.lastSeenGroupSeq > 0)
+  // Cleanup-pending account and occupied slot are rejected before touching runtime.
+  await assert.rejects(() => manager.updateAgentAsync(a.id, { platformId: 'chatgpt', accountId: 'acc-pending' }), /不可用/)
+  await assert.rejects(() => manager.updateAgentAsync(a.id, { platformId: 'claude', accountId: 'default' }), /审查/)
+  // Reserved/duplicate name is rejected before switching runtime.
+  await assert.rejects(() => manager.updateAgentAsync(a.id, { name: '审查', platformId: 'chatgpt', accountId: 'acc-2' }), /同名/)
+  assert.equal(runtimes.get(a.sessionId).getPlatformId(), 'chatgpt')
+  assert.equal(runtimes.get(a.sessionId).getAccountId(), 'default')
+
+  // Same-platform switch to another account updates identity, name, prompt, resets cursor and logs system message.
+  const sameSwitched = await manager.updateAgentAsync(a.id, {
+    name: '后端开发',
+    rolePrompt: '负责 API 与数据库',
+    platformId: 'chatgpt',
+    accountId: 'acc-2'
+  })
+  assert.equal(sameSwitched.name, '后端开发')
+  assert.equal(sameSwitched.platformId, 'chatgpt')
+  assert.equal(sameSwitched.accountId, 'acc-2')
+  assert.equal(sameSwitched.lastSeenGroupSeq, 0)
+  assert.equal(runtimes.get(a.sessionId).getAccountId(), 'acc-2')
+
+  // Cross-platform switch while the other platform's default account is occupied by b.
+  let finishSwitch
+  const originalSwitch = runtimes.get(a.sessionId).switchIdentity
+  runtimes.get(a.sessionId).switchIdentity = async (nextPlatformId, nextAccountId) => {
+    await new Promise(resolve => { finishSwitch = resolve })
+    await originalSwitch(nextPlatformId, nextAccountId)
+  }
+  const switching = manager.updateAgentAsync(a.id, { platformId: 'claude', accountId: 'claude-2' })
+  await tick()
+  // While switching, queued delivery and removeAgent must wait / be blocked.
+  manager.sendUserMessage(group.id, { text: `@${sameSwitched.name} 切完再执行` })
+  await tick()
+  assert.equal(sentPrompts.length, 1)
+  await assert.rejects(() => manager.removeAgent(a.id), /切换平台或账号/)
+  finishSwitch()
+  const crossSwitched = await switching
+  await tick()
+  assert.equal(crossSwitched.platformId, 'claude')
+  assert.equal(crossSwitched.accountId, 'claude-2')
+  assert.equal(crossSwitched.lastSeenGroupSeq, 0)
+  assert.equal(runtimes.get(a.sessionId).getPlatformId(), 'claude')
+  assert.equal(runtimes.get(a.sessionId).getAccountId(), 'claude-2')
+  assert.equal(sentPrompts.length, 2)
+  assert.ok(sentPrompts[1].attachments.length > 0, 'fresh identity receives unread group history delta attachment')
+  assert.match(manager.getSnapshot(group.id).messages.filter(m => m.senderKind === 'system').map(m => m.text).join('\n'), /已切换为 claude（Claude 备号）/)
+  assert.equal(store.getAgent(b.id).accountId, 'default')
 })

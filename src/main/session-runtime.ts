@@ -444,7 +444,7 @@ export class SessionRuntime {
   private pendingGeminiHomeBaseline: { account: string | undefined; mode: GeminiComposerMode; value: string; label: string; at: number } | null = null
   private lastObservedGeminiConversationId: string | null = null
   private readonly geminiAutoRestoreCooldown = new Map<string, { until: number; kind: 'ok' | 'fail' }>()
-  private switchingAccountPlatform: AccountPlatformId | null = null
+  private switchingAccountPlatform: string | null = null
 
   private accountWorkspace(platformId: AccountPlatformId): { accountId: string; locations: Map<string, string> } {
     return this.accountWorkspaces.get(platformId)!
@@ -2329,6 +2329,62 @@ export class SessionRuntime {
       if (adding) savePlatformAccount(this.options.store, platformId, account)
       this.activateAccount(platformId, account.id, true, previous.embed)
     } finally { this.switchingAccountPlatform = null }
+  }
+
+  /** Switch a group member session's platform and/or account atomically without firing an intermediate slot conflict. */
+  async switchGroupIdentity(platformId: string, accountId: string): Promise<void> {
+    if (!this.embeds.has(platformId)) throw new Error('不支持切换到目标 AI 平台。')
+    const normalizedAccount = accountId.trim() || DEFAULT_PLATFORM_ACCOUNT_ID
+    if (supportsPlatformAccounts(platformId)) {
+      const account = listPlatformAccounts(this.options.store, platformId).find(item => item.id === normalizedAccount)
+      if (!account || account.cleanupPending) throw new Error('所选账号已不可用，请重新选择。')
+    } else if (normalizedAccount !== DEFAULT_PLATFORM_ACCOUNT_ID) {
+      throw new Error('该平台仅支持默认账号。')
+    }
+    const platformChanged = platformId !== this.activePlatformId
+    const currentTargetAccount = supportsPlatformAccounts(platformId) ? this.accountIdFor(platformId) : DEFAULT_PLATFORM_ACCOUNT_ID
+    if (!platformChanged && normalizedAccount === currentTargetAccount) {
+      this.options.assertGroupAccountAvailable?.(platformId, normalizedAccount)
+      return
+    }
+    if (this.switchingAccountPlatform) throw new Error('正在切换平台或账号，请稍候。')
+    if (this.focusSending || this.taskRunning()) throw new Error('该成员正在发送或执行任务，请等待完成后再切换平台或账号。')
+    this.switchingAccountPlatform = platformId
+    try {
+      const previous = this.activeEmbed()
+      if (previous.embed) {
+        const [page, sideBusy] = await Promise.all([
+          previous.embed.readFocusSnapshot(), previous.embed.questionChatGenerating()
+        ])
+        if (this.disposed || this.activeEmbed() !== previous) throw new Error('当前成员会话已变化，请重试。')
+        if (this.focusSending || this.taskRunning()) throw new Error('该成员正在发送或执行任务，请等待完成后再切换平台或账号。')
+        if (page?.generating === 'active' || page?.waiting || sideBusy) {
+          throw new Error('该成员仍在回答，请等待完成或停止生成后再切换平台或账号。')
+        }
+      }
+      if (isEphemeralConversation(previous.platform, previous.conversationId) && supportsPlatformAccounts(previous.platform.id)) {
+        this.accountLocations(previous.platform.id).set(this.accountIdFor(previous.platform.id), previous.platform.homeUrl)
+      }
+      this.options.assertGroupAccountAvailable?.(platformId, normalizedAccount)
+      if (!platformChanged) {
+        this.activateAccount(platformId as AccountPlatformId, normalizedAccount, true, previous.embed)
+        return
+      }
+      const prevDormantAccount = supportsPlatformAccounts(platformId) ? this.accountIdFor(platformId) : DEFAULT_PLATFORM_ACCOUNT_ID
+      const swappedDormant = supportsPlatformAccounts(platformId) && prevDormantAccount !== normalizedAccount
+      if (swappedDormant) {
+        this.activateAccount(platformId, normalizedAccount, false, this.embeds.get(platformId)?.embed)
+      }
+      const switched = this.switchPlatform(platformId)
+      if (!switched) {
+        if (swappedDormant && supportsPlatformAccounts(platformId)) {
+          this.activateAccount(platformId, prevDormantAccount, false, this.embeds.get(platformId)?.embed)
+        }
+        throw new Error('切换平台失败，请确认成员空闲后重试。')
+      }
+    } finally {
+      this.switchingAccountPlatform = null
+    }
   }
 
   /** Which platform this session is currently showing. */

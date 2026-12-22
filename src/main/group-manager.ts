@@ -66,6 +66,7 @@ export interface GroupRuntimeAdapter {
   getProjectId(): string | null
   getResourceKey?(): string
   setWorkingDirectory?(cwd: string): Promise<string>
+  switchIdentity?(platformId: string, accountId: string): Promise<void>
   isLoaded(): boolean
   isBusy(): boolean
   isTaskRunning(): boolean
@@ -192,6 +193,7 @@ export class GroupManager {
   private readonly resetting = new Set<string>()
   private readonly removingAgents = new Set<string>()
   private readonly changingAgentDirectories = new Map<string, string>()
+  private readonly changingAgentIdentities = new Set<string>()
   private readonly commandWaitingReasons = new Map<string, string>()
   private readonly agentErrors = new Map<string, string>()
 
@@ -614,9 +616,17 @@ export class GroupManager {
 
   updateAgent(agentId: string, patch: UpdateGroupAgentDraft): GroupAgent {
     const previous = this.deps.store.getAgent(agentId)
+    if (!previous) throw new Error('Agent 已不在群聊中。')
+    const targetPlatformId = patch.platformId !== undefined ? String(patch.platformId) : previous.platformId
+    const targetAccountId = patch.accountId !== undefined
+      ? (String(patch.accountId).trim() || DEFAULT_PLATFORM_ACCOUNT_ID)
+      : (targetPlatformId === previous.platformId ? previous.accountId : DEFAULT_PLATFORM_ACCOUNT_ID)
+    if (targetPlatformId !== previous.platformId || targetAccountId !== previous.accountId) {
+      throw new Error('切换平台或账号请使用异步更新接口。')
+    }
     const updated = this.deps.store.updateAgent(agentId, patch)
     if (!updated) throw new Error('Agent 已不在群聊中。')
-    if (previous && (previous.muted !== updated.muted || previous.name !== updated.name)) {
+    if (previous.muted !== updated.muted || previous.name !== updated.name) {
       console.info('[group] agent updated', {
         groupId: updated.groupId,
         agent: updated.name,
@@ -630,10 +640,92 @@ export class GroupManager {
     return updated
   }
 
+  async updateAgentAsync(agentId: string, patch: UpdateGroupAgentDraft): Promise<GroupAgent> {
+    const previous = this.deps.store.getAgent(agentId)
+    if (!previous) throw new Error('Agent 已不在群聊中。')
+    const targetPlatformId = patch.platformId !== undefined ? String(patch.platformId) : previous.platformId
+    const targetAccountId = patch.accountId !== undefined
+      ? (String(patch.accountId).trim() || DEFAULT_PLATFORM_ACCOUNT_ID)
+      : (targetPlatformId === previous.platformId ? previous.accountId : DEFAULT_PLATFORM_ACCOUNT_ID)
+    const identityChanged = targetPlatformId !== previous.platformId || targetAccountId !== previous.accountId
+    if (!identityChanged) return this.updateAgent(agentId, patch)
+
+    const group = this.deps.store.getGroup(previous.groupId)
+    if (!group || group.archivedAt !== null || this.archiving.has(group.id) || this.resetting.has(group.id)) {
+      throw new Error('群聊不可用。')
+    }
+    if (this.removingAgents.has(agentId)) throw new Error('成员正在移出群聊。')
+    if (this.changingAgentDirectories.has(agentId)) throw new Error('请等待该成员的工作目录操作完成。')
+    if (this.changingAgentIdentities.has(agentId)) throw new Error('正在切换该成员的平台或账号，请稍候。')
+
+    if (patch.name !== undefined) {
+      const nextName = normalizeGroupAgentName(patch.name)
+      if (!nextName) throw new Error('Agent 名称不能为空。')
+      this.deps.store.assertAgentName(nextName, this.deps.store.listAgents(group.id).filter(agent => agent.id !== agentId))
+    }
+    if (supportsPlatformAccounts(targetPlatformId)) {
+      const account = this.deps.listAccounts(targetPlatformId).find(item => item.id === targetAccountId && !item.cleanupPending)
+      if (!account) throw new Error('所选账号已不可用，请重新选择。')
+    } else if (targetAccountId !== DEFAULT_PLATFORM_ACCOUNT_ID) {
+      throw new Error('该平台仅支持默认账号。')
+    }
+    const conflict = this.deps.store.findAgentByAccount(group.id, targetPlatformId, targetAccountId, agentId)
+    if (conflict) throw new GroupAccountConflictError(conflict.name)
+
+    const runtime = this.deps.getRuntime(previous.sessionId)
+    if (!runtime || runtime.isDisposed() || runtime.getGroupId() !== group.id) {
+      throw new Error('Agent 底层会话不可用。')
+    }
+    if (!runtime.switchIdentity) throw new Error('当前会话不支持切换平台或账号。')
+    const hasActiveDelivery = (this.deliveries.get(group.id) ?? []).some(item =>
+      item.agentId === agentId && (item.status === 'sending' || item.status === 'working')
+    )
+    if (hasActiveDelivery || this.activeReplyMessages.has(agentId) || runtime.isBusy() || runtime.isTaskRunning()) {
+      throw new Error('该成员正在发送或执行任务，请等待完成后再切换平台或账号。')
+    }
+
+    this.changingAgentIdentities.add(agentId)
+    let result: GroupAgent
+    try {
+      await runtime.switchIdentity(targetPlatformId, targetAccountId)
+      this.deps.store.updateAgentIdentity(agentId, targetPlatformId, targetAccountId)
+      const updated = this.deps.store.updateAgent(agentId, patch)
+      if (!updated) throw new Error('Agent 已不在群聊中。')
+      this.deps.store.resetAgentLastSeen(agentId)
+      this.agentErrors.delete(agentId)
+      const accountLabel = supportsPlatformAccounts(targetPlatformId)
+        ? (this.deps.listAccounts(targetPlatformId).find(item => item.id === targetAccountId)?.label ?? targetAccountId)
+        : '默认账号'
+      this.deps.store.appendMessage({
+        groupId: group.id,
+        senderKind: 'system',
+        senderName: '系统',
+        text: `成员「${updated.name}」已切换为 ${targetPlatformId}（${accountLabel}），下次发言将重新同步群聊上下文。`
+      })
+      console.info('[group] agent identity switched', {
+        groupId: group.id,
+        agent: updated.name,
+        fromPlatform: previous.platformId,
+        fromAccount: previous.accountId,
+        toPlatform: targetPlatformId,
+        toAccount: targetAccountId
+      })
+      this.deps.onSessionsChanged()
+      this.deps.onGroupsChanged()
+      this.deps.onGroupSnapshotChanged(group.id)
+      result = this.deps.store.getAgent(agentId)!
+    } finally {
+      this.changingAgentIdentities.delete(agentId)
+    }
+    this.pump(group.id)
+    return result
+  }
+
   async removeAgent(agentId: string): Promise<boolean> {
     const current = this.deps.store.getAgent(agentId)
     if (!current || this.removingAgents.has(agentId) || this.archiving.has(current.groupId) || this.resetting.has(current.groupId)) return false
     if (this.changingAgentDirectories.has(agentId)) throw new Error('请等待该成员的工作目录操作完成。')
+    if (this.changingAgentIdentities.has(agentId)) throw new Error('请等待该成员切换平台或账号完成。')
     this.removingAgents.add(agentId)
     try {
       const items = (this.deliveries.get(current.groupId) ?? []).filter(item => item.agentId === agentId && this.isActive(item))
@@ -1472,6 +1564,14 @@ export class GroupManager {
         if (sameAgentBusy) continue
         if (this.changingAgentDirectories.has(item.agentId)) {
           const reason = '等待成员的工作目录操作完成…'
+          if (item.waitingReason !== reason) {
+            item.waitingReason = reason
+            waitingChanged = true
+          }
+          continue
+        }
+        if (this.changingAgentIdentities.has(item.agentId)) {
+          const reason = '等待成员切换平台或账号完成…'
           if (item.waitingReason !== reason) {
             item.waitingReason = reason
             waitingChanged = true

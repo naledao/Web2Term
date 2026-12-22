@@ -457,7 +457,7 @@ export default function GroupChatView({
   const { group, agents, agentStates, messages, deliveries } = snapshot
   const [rosterOpen, setRosterOpen] = useState(false)
   const [error, setError] = useState('')
-  const [agentDialog, setAgentDialog] = useState<{ open: boolean; editing: GroupAgent | null }>({ open: false, editing: null })
+  const [agentDialog, setAgentDialog] = useState<{ open: boolean; editing: GroupAgent | null; cloneFrom: GroupAgent | null }>({ open: false, editing: null, cloneFrom: null })
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [relayHelpOpen, setRelayHelpOpen] = useState(false)
   const [copiedId, setCopiedId] = useState('')
@@ -466,6 +466,7 @@ export default function GroupChatView({
   const stateByAgent = useMemo(() => new Map(agentStates.map(item => [item.agentId, item])), [agentStates])
   const agentById = useMemo(() => new Map(agents.map(item => [item.id, item])), [agents])
   const editingAgent = agentDialog.editing ? agentById.get(agentDialog.editing.id) ?? agentDialog.editing : null
+  const cloneFromAgent = !editingAgent && agentDialog.cloneFrom ? agentById.get(agentDialog.cloneFrom.id) ?? agentDialog.cloneFrom : null
 
   const activeDeliveries = useMemo(
     () => deliveries.filter(item => item.status === 'queued' || item.status === 'waiting' || item.status === 'sending' || item.status === 'working'),
@@ -490,9 +491,9 @@ export default function GroupChatView({
     .filter(exec => !linkedExecutionIds.has(state.sessionId + ':' + exec.messageId))
     .map(exec => ({ state, exec })))
 
-  const addAgent = (): void => setAgentDialog({ open: true, editing: null })
+  const addAgent = (): void => setAgentDialog({ open: true, editing: null, cloneFrom: null })
   const closeAgentDialog = (): void => {
-    setAgentDialog({ open: false, editing: null })
+    setAgentDialog({ open: false, editing: null, cloneFrom: null })
     onCloseAddAgent()
   }
   const copyReply = async (id: string, text: string): Promise<void> => {
@@ -650,7 +651,8 @@ export default function GroupChatView({
                 <button type="button" onClick={() => void runAction(() => window.api.updateGroupAgent(agent.id, { muted: !agent.muted }))}>
                   {agent.muted ? '取消静音' : '静音'}
                 </button>
-                <button type="button" onClick={() => setAgentDialog({ open: true, editing: agent })}>编辑</button>
+                <button type="button" onClick={() => setAgentDialog({ open: true, editing: agent, cloneFrom: null })}>编辑</button>
+                <button type="button" onClick={() => setAgentDialog({ open: true, editing: null, cloneFrom: agent })}>复制</button>
                 {state?.loaded ? <button type="button" onClick={() => void runAction(() => window.api.unloadGroupAgentPages(agent.id))}>释放内存</button> : null}
                 <button type="button" className="is-danger" onClick={() => void runAction(() => window.api.removeGroupAgent(agent.id))}>移出</button>
               </div>
@@ -661,12 +663,15 @@ export default function GroupChatView({
     </div>
 
     {agentDialog.open || addAgentOpen ? <GroupAgentDialog
+      key={editingAgent ? `edit:${editingAgent.id}` : cloneFromAgent ? `clone:${cloneFromAgent.id}` : 'add'}
       groupId={group.id}
       groupIsSsh={Boolean(group.sshHostId)}
       existingAgents={agents}
       standaloneSessions={standaloneSessions}
       editingAgent={editingAgent}
       editingState={editingAgent ? stateByAgent.get(editingAgent.id) ?? null : null}
+      cloneFromAgent={cloneFromAgent}
+      onCloneRole={agent => setAgentDialog({ open: true, editing: null, cloneFrom: agent })}
       onClose={closeAgentDialog}
       onSaved={closeAgentDialog}
     /> : null}

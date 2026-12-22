@@ -1109,6 +1109,7 @@ function asGroupAdapter(runtime: SessionRuntime): GroupRuntimeAdapter {
       }
       return state.cwd
     },
+    switchIdentity: (platformId, accountId) => runtime.switchGroupIdentity(platformId, accountId),
     isLoaded: () => runtime.isLoaded(),
     isBusy: () => runtime.isBusy(),
     isTaskRunning: () => runtime.isTaskRunning(),
@@ -2218,7 +2219,9 @@ function registerIpcHandlers(): void {
   }))
   ipcMain.handle(IpcChannels.groupUpdateAgent, (event, agentId: string, patch: UpdateGroupAgentDraft) => {
     if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
-    return groupManager.updateAgent(String(agentId), patch)
+    const needsAccountLock = patch?.platformId !== undefined || patch?.accountId !== undefined
+    const run = () => groupManager!.updateAgentAsync(String(agentId), patch)
+    return needsAccountLock ? serializeAccountOperation(run) : run()
   })
   ipcMain.handle(IpcChannels.groupSetAgentCwd, (event, agentId: string, cwd: string) => {
     if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
