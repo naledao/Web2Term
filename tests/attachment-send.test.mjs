@@ -2031,6 +2031,60 @@ test('AI Studio allows preview grace only for the expected number and types of f
   }
 })
 
+test('AI Studio allows preview grace for exact brand-new cardless attachment rows when caption row is new', () => {
+  const mdFile = [{ fileName: 'group-context-1-2.md', mimeType: 'text/markdown', sizeBytes: 1200 }]
+  const cardlessRow = id => studioTurn(id, 'User', [])
+  const oldRow = cardlessRow('turn-old-file')
+  const captionRow = (id = 'turn-caption') => studioTurn(id, 'User', [studioChunk('caption-new', 'ms-text-chunk', 'Read attachments')])
+  const cases = [
+    ['1 file with 1 new cardless row', mdFile, () => [], () => [cardlessRow('turn-file-1'), captionRow()], true],
+    ['1 file with no new attachment row', mdFile, () => [], () => [captionRow()], false],
+    ['1 file with old cardless row only', mdFile, () => [oldRow], () => [oldRow, captionRow()], false],
+    ['2 files with only 1 new cardless row', mdFile.concat([{ fileName: 'other.md', mimeType: 'text/markdown', sizeBytes: 200 }]), () => [], () => [cardlessRow('turn-file-1'), captionRow()], false],
+    ['1 file with 2 new cardless rows', mdFile, () => [], () => [cardlessRow('turn-file-1'), cardlessRow('turn-file-2'), captionRow()], false],
+    ['1 file with reused caption row', mdFile, () => [studioTurn('turn-caption', 'User', [studioChunk('caption-old', 'ms-text-chunk', 'Old')])], () => [cardlessRow('turn-file-1'), studioTurn('turn-caption', 'User', [studioChunk('caption-old', 'ms-text-chunk', 'Old\nRead attachments')])], false]
+  ]
+  for (const [name, files, makeBefore, makeAfter, expectSent] of cases) {
+    const app = fixture(files, { ...platformExports.AISTUDIO_PAGE, sendButtonSelectors: ['button[aria-label="发送"]'] },
+      'textarea', '.md,text/*', '/prompts/new_chat')
+    app.body.replaceChildren(...makeBefore(), app.root)
+    app.cards.replaceChildren(...files.map(({ fileName }) => element('ms-prompt-media', {}, fileName)))
+    assert.equal(app.controller.prepareFileSendCaption(token, 'Read attachments'), true, name)
+    app.send.onClick = () => {
+      app.composer.replaceChildren()
+      app.cards.replaceChildren()
+      app.body.replaceChildren(...makeAfter(), app.root)
+    }
+    assert.equal(app.submit(), true, name)
+    const initial = app.status()
+    assert.equal(initial.status, 'confirming', name)
+    assert.equal(initial.turnFilesSeen, false, name)
+    app.advanceTime(5000)
+    const after = app.status()
+    assert.equal(after.status, expectSent ? 'sent' : 'confirming', name)
+    assert.equal(after.filesPending, expectSent ? true : undefined, name)
+  }
+
+  // Real attachment chunk arriving before grace expires confirms immediately without filesPending.
+  {
+    const app = fixture(mdFile, { ...platformExports.AISTUDIO_PAGE, sendButtonSelectors: ['button[aria-label="发送"]'] },
+      'textarea', '.md,text/*', '/prompts/new_chat')
+    app.cards.replaceChildren(element('ms-prompt-media', {}, mdFile[0].fileName))
+    assert.equal(app.controller.prepareFileSendCaption(token, 'Read attachments'), true)
+    app.send.onClick = () => {
+      app.composer.replaceChildren()
+      app.cards.replaceChildren()
+      app.body.replaceChildren(cardlessRow('turn-file-1'), captionRow(), app.root)
+    }
+    assert.equal(app.submit(), true)
+    assert.equal(app.status().status, 'confirming')
+    app.body.replaceChildren(studioTurn('turn-file-1', 'User', [studioChunk('file-1', 'ms-file-chunk')]), captionRow(), app.root)
+    const settled = app.status()
+    assert.equal(settled.status, 'sent')
+    assert.equal(settled.filesPending, undefined)
+  }
+})
+
 async function runAiStudioConfirmationDiagnostics({ slow = false } = {}) {
   const pageFilesSource = readFileSync(new URL('../src/main/page-files.ts', import.meta.url), 'utf8')
   const code = ts.transpileModule(pageFilesSource, {

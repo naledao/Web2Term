@@ -9256,7 +9256,7 @@
     const imagesExpected = files.filter(file => file.mimeType.startsWith('image/')).length
     if (!turn) {
       return {
-        turn: null, newTurnSeen: false, turnFilesSeen: false, previewsMatch: false, text: '', prefix: false, seen: false,
+        turn: null, newTurnSeen: false, turnFilesSeen: false, previewsMatch: false, unmatchedRowsMatch: false, text: '', prefix: false, seen: false,
         groupedDiag: {
           priorRowsWalked: 0, breakReason: 'none', cardsFound: 0, imagesFound: 0, previewCardsFound: 0, previewImagesFound: 0,
           expectedFiles: files.length, expectedImages: imagesExpected, priorRole: 'none',
@@ -9334,6 +9334,25 @@
     }
     const previewsMatch = cards + previewCards === files.length && images + previewImages === imagesExpected
     const turnFilesSeen = previewsMatch && previewCards === 0
+    // AI Studio may render newly submitted attachment rows without matching ms-prompt-chunk /
+    // file-card elements yet (2026-12-22 live logs: newTurnCount=2, priorRole=user, priorChunkCount=0,
+    // priorCardCount=0). Only allow the render grace window when a brand-new keyed caption row is
+    // preceded by the exact count of brand-new empty, cardless user rows.
+    const isNewCardlessUserRow = row => {
+      if (!row || !user(row) || !isVisibleElement(row) || groupedFileCaption(row, rules).trim()) return false
+      const key = fileUserTurnKey(row)
+      return Boolean(key && !baseline.captions.has(key) && !baseline.captions.has(row) &&
+        row.querySelectorAll(PAGE.fileAttachmentCardSelector).length === 0)
+    }
+    let unmatchedRows = 0
+    if (files.length > 0 && cards === 0 && previewCards === 0 && previous === undefined &&
+        fileUserTurnKey(turn) && turn.querySelectorAll(PAGE.fileAttachmentCardSelector).length === 0) {
+      while (unmatchedRows < files.length && isNewCardlessUserRow(rows[index - 1 - unmatchedRows])) {
+        unmatchedRows++
+      }
+      if (unmatchedRows === files.length && isNewCardlessUserRow(rows[index - 1 - unmatchedRows])) unmatchedRows++
+    }
+    const unmatchedRowsMatch = files.length > 0 && unmatchedRows === files.length
     const prior = index > 0 ? rows[index - 1] : null
     const priorRole = !prior ? 'none'
       : user(prior) ? 'user'
@@ -9350,7 +9369,7 @@
       priorCardCount: prior ? prior.querySelectorAll(PAGE.fileAttachmentCardSelector).length : 0
     }
     return { turn, newTurnSeen: previous === undefined || !!(rawAdded || plainAdded || mdAdded) || cards > 0,
-      turnFilesSeen, previewsMatch, text, prefix, seen, ...(groupedDiag ? { groupedDiag } : {}) }
+      turnFilesSeen, previewsMatch, unmatchedRowsMatch, text, prefix, seen, ...(groupedDiag ? { groupedDiag } : {}) }
   }
   let fileSend = null
   const confirmedFileSends = new Set()
@@ -9455,7 +9474,7 @@
       // In grouped turns an unkeyed card on a new row can be a preview while its chunk id loads.
       // Keep waiting if the combined cards disagree with the submitted number or types.
       const waitingForPreviews = turnSent && !!captionToMatch && !fileSend.computer && !fileSend.projectNotes && !dot &&
-        !turnFilesSeen && (!grouped || grouped.previewsMatch)
+        !turnFilesSeen && (!grouped || grouped.previewsMatch || grouped.unmatchedRowsMatch)
       if (waitingForPreviews) fileSend.textSentSince ||= Date.now()
       else fileSend.textSentSince = 0
       const filesPending = waitingForPreviews && Date.now() - fileSend.textSentSince >= FILE_RENDER_GRACE_MS
