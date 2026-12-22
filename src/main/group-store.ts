@@ -671,6 +671,10 @@ export class GroupStore {
       .run(seq, Date.now(), agentId)
   }
 
+  resetAgentLastSeen(agentId: string): void {
+    this.db.prepare('UPDATE group_agents SET last_seen_group_seq = 0, updated_at = ? WHERE id = ?').run(Date.now(), agentId)
+  }
+
   /** Removes the agent row (immediately freeing the account slot) and returns its unlinked sessionId. */
   removeAgent(agentId: string): { groupId: string; sessionId: string } | null {
     this.db.exec('BEGIN IMMEDIATE')
@@ -803,16 +807,17 @@ export class GroupStore {
     return rows.map(mapMessage)
   }
 
-  listRecentAgentSpeakerIds(groupId: string): string[] {
-    const rows = this.db
+  latestUnmutedAgentSpeakerId(groupId: string): string | null {
+    const row = this.db
       .prepare(
-        `SELECT sender_agent_id FROM group_messages
-          WHERE group_id = ? AND sender_kind = 'agent' AND sender_agent_id IS NOT NULL AND status = 'done'
-          ORDER BY COALESCE(context_seq, 0) DESC, seq DESC
-          LIMIT 50`
+        `SELECT message.sender_agent_id FROM group_messages AS message
+          JOIN group_agents AS agent ON agent.id = message.sender_agent_id AND agent.group_id = message.group_id
+          WHERE message.group_id = ? AND message.sender_kind = 'agent' AND message.status = 'done' AND agent.muted = 0
+          ORDER BY message.context_seq DESC, message.seq DESC
+          LIMIT 1`
       )
-      .all(groupId) as unknown as Array<{ sender_agent_id: string }>
-    return rows.map(row => row.sender_agent_id)
+      .get(groupId) as { sender_agent_id: string } | undefined
+    return row?.sender_agent_id ?? null
   }
 
   listUnreadMessages(groupId: string, afterSeq: number, excludeAgentId?: string): GroupMessage[] {

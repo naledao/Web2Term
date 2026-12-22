@@ -1396,15 +1396,27 @@ test('focus file send confirms when ChatGPT strips inline code backticks in the 
 
 test('clearGroupDraft clears only stale group dispatch drafts and leaves personal drafts intact', () => {
   const app = fixture()
-  app.composer.replaceChildren('【群聊消息】\n\n进行中的任务')
-  assert.equal(app.controller.clearGroupDraft(), false, 'must not clear while programmatic upload is active')
   app.controller.releaseFileSend(token)
 
-  app.composer.replaceChildren('我自己的私人草稿')
+  const personalDraft = 'SYSTEM\n\n\u2063\u2063我自己的私人草稿，提到【群聊消息】'
+  app.composer.replaceChildren(personalDraft)
   assert.equal(app.controller.clearGroupDraft(), false)
-  assert.equal(app.composer.textContent, '我自己的私人草稿')
+  assert.equal(app.composer.textContent, personalDraft)
 
-  app.composer.replaceChildren('- 工具/命令：查找 excerpt\n\n【群聊消息】\n\n让全栈开发开始开发')
+  app.composer.replaceChildren()
+  app.controller.configure({ prefix: 'SYSTEM\n\n' })
+  const caption = '【群聊消息】\n\u2063\u2063开始开发'
+  assert.equal(app.controller.beginFocusFileSend('group-draft', requestedFiles, caption, '/c/offline-fixture', [], true), 'ok')
+  app.controller.fileSelectionApplied('group-draft')
+  app.render(requestedFiles.map(file => file.fileName))
+  assert.equal(app.controller.prepareFocusFileSendCaption('group-draft'), true)
+  const prepared = app.composer.textContent
+  assert.equal(app.controller.clearGroupDraft(), false, 'a live upload owns its draft')
+  app.controller.releaseFileSend('group-draft')
+
+  app.composer.replaceChildren(prepared + '，加上我的修改')
+  assert.equal(app.controller.clearGroupDraft(), false, 'an edited draft belongs to the user')
+  app.composer.replaceChildren(prepared)
   assert.equal(app.controller.clearGroupDraft(), true)
   assert.equal(app.composer.textContent, '')
 })

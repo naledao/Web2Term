@@ -271,6 +271,7 @@ interface PlatformEmbed {
   terminalModeEnabled?: boolean
   recentNewChat?: { id: string; at: number }
   pendingNewChatResetTimer?: ReturnType<typeof setTimeout>
+  groupTimelineReply?: { messageId: string; groupId: string }
 }
 
 export const EMPTY_SSH_STATE: SshState = {
@@ -322,7 +323,7 @@ export interface SessionRuntimeOptions {
   acquireSharedCommand?: (record: ExecutionRecord, resourceKey: string, signal: AbortSignal, onWaiting: (reason: string) => void) => Promise<() => void>
   excludedGroupAccountIds?: (platformId: string) => ReadonlySet<string>
   assertGroupAccountAvailable?: (platformId: string, accountId: string) => void
-  onGroupAssistantSettled?: (text: string, groupTurnId?: string) => void
+  onGroupAssistantSettled?: (text: string, groupTurnId?: string) => string | undefined
   onGroupTurnStopped?: (groupTurnId: string, error?: string) => void
   onGroupDirectUserMessage?: (text: string) => void
   onGroupExecutionChanged?: (records: ExecutionRecord[]) => void
@@ -365,7 +366,7 @@ export interface SessionRuntimeOptions {
   terminalNoteHasConflict?: (ownerKey: string, account: TerminalNoteAccount, noteId: string, remoteRevision: number | null) => boolean
   onTerminalNotesSaved: (owner: TerminalNotesOwner) => void
   onPendingQuestionsChanged: (id: string, platformId: string, count: number) => void
-  onTaskCompleted: (id: string) => void
+  onTaskCompleted: (id: string, groupId?: string) => void
   onActivate: (id: string) => void
   /**
    * The ACTIVE platform's view loaded its page for the first time.
@@ -770,7 +771,10 @@ export class SessionRuntime {
       this.refreshComputerUseStepContext(state.platformId)
       if (state.task?.status === 'completed') {
         void this.embeds.get(state.platformId)?.embed?.endTask()
-        if (completedNow && state.platformId === this.activePlatformId) this.notifyTaskCompleted(state.task.modelCompletion ? '任务已完成' : state.task.completion?.report?.summary ?? '任务已完成')
+        if (completedNow && state.platformId === this.activePlatformId) {
+          this.notifyTaskCompleted(state.task.modelCompletion ? '任务已完成' : state.task.completion?.report?.summary ?? '任务已完成',
+            state.task.modelCompletion?.messageId)
+        }
       }
       if (state.platformId === this.activePlatformId) {
         this.send(IpcChannels.autonomousTaskChanged, state)
@@ -1311,6 +1315,7 @@ export class SessionRuntime {
             entry.title = ''
             const previousConversationId = entry.conversationId
             const createdNewChat = previousConversationId === null && nextState.conversationId !== null
+            if (!createdNewChat) entry.groupTimelineReply = undefined
             entry.recentNewChat = platform.id === 'claude' && createdNewChat
               ? { id: nextState.conversationId!, at: Date.now() }
               : undefined
@@ -1429,6 +1434,7 @@ export class SessionRuntime {
       },
       onUserStarted: (text, files, editToken, submission, scheduledRunId, userSkills, reviewToken) => {
         if (!isCurrent()) return undefined
+        entry.groupTimelineReply = undefined
         const groupSend = this.groupSend
         const groupSubmission = submission?.id.startsWith('user:group:') === true
         if (isActive() && groupSend?.entry === entry && submission?.id === 'user:group:' + groupSend.request.groupTurnId) {
@@ -1594,16 +1600,16 @@ export class SessionRuntime {
         if (platform.id === 'chatgpt' && entry.conversationId?.startsWith('dot:')) {
           if (this.focusChat.settled(platform.id, messageId, text, { appendReply: true, anchorMessageId: dotReplyAnchor })) {
             this.captureConversationMessage(platform.id, 'assistant', text, messageId)
-            if (isActive() && !this.groupTurn) this.options.onGroupAssistantSettled?.(text)
+            if (isActive() && !this.groupTurn) this.reportGroupReply(entry, messageId, text)
           }
           return
         }
         this.captureConversationMessage(platform.id, 'assistant', text, messageId)
         this.focusChat.settled(platform.id, messageId, text, fallback ? { fallback: true } : undefined)
-        if (isActive()) this.reportGroupReply(entry, text, groupTurnId)
+        if (isActive()) this.reportGroupReply(entry, messageId, text, groupTurnId)
         this.noteAutonomousReply(platform.id, messageId, 'response')
       },
-      onGroupReplySettled: (groupTurnId, text) => { if (isActive()) this.reportGroupReply(entry, text, groupTurnId) },
+      onGroupReplySettled: (groupTurnId, messageId, text) => { if (isActive()) this.reportGroupReply(entry, messageId, text, groupTurnId) },
       onDotReplySettled: messageId => {
         if (isActive()) this.noteAutonomousReply(platform.id, messageId, 'response')
       },
@@ -1743,7 +1749,7 @@ export class SessionRuntime {
         const capability = this.getComputerUseCapability(platform.id)
         if (capability.scopeSupported && capability.computerUseEnabled) {
           return this.completeComputerTaskFromModel(platform.id, messageId, source)
-        } else this.notifyTaskCompleted('任务已完成')
+        } else this.notifyTaskCompleted('任务已完成', messageId)
       },
       /*
        * ONLY the visible platform feeds the command loop.
@@ -6858,8 +6864,9 @@ export class SessionRuntime {
       accountId: this.accountScope(request.platformId)
     }
     const queuedAt = Date.now()
-    const sessionCurrent = (): boolean => !this.disposed && !request.signal.aborted && this._groupId === request.groupId &&
-      this.activeEmbed() === entry && entry.conversationId === owner.conversationId && this.accountScope(owner.platformId) === owner.accountId
+    const groupScopeCurrent = (): boolean => !this.disposed && !request.signal.aborted && this._groupId === request.groupId &&
+      this.activeEmbed() === entry && this.accountScope(owner.platformId) === owner.accountId
+    const sessionCurrent = (): boolean => groupScopeCurrent() && entry.conversationId === owner.conversationId
     const current = (): boolean => sessionCurrent() && this.ownsFocus(owner)
     return this.queueSend<FocusSendOutcome>({
       kind: 'user',
@@ -6900,9 +6907,13 @@ export class SessionRuntime {
           return '目标页面正忙，正在重试…'
         }
         try {
+          const onFailureReason = (reason: string): void => { failureReason = reason }
+          // sendPageFiles pins the first conversation created by this submission. Keep the original
+          // conversation guard before submission and allow its single transition during confirmation.
+          const confirmationCurrent = (): boolean => entry.embed === embed && (owner.conversationId === null ? groupScopeCurrent() : current())
           const outcome = await this.withFocusSending(() => request.attachments?.length
-            ? embed.sendFocusFiles(request.text, request.attachments, request.groupTurnId, current, signal, [], [], true, reason => { failureReason = reason })
-            : embed.sendScopedUserTask(request.text, signal, current, request.groupTurnId, reason => { failureReason = reason }))
+            ? embed.sendFocusFiles(request.text, request.attachments, request.groupTurnId, current, signal, [], [], { confirmationCurrent, onFailureReason })
+            : embed.sendScopedUserTask(request.text, signal, current, request.groupTurnId, onFailureReason))
           if (outcome === 'ok' || outcome === 'cancelled') request.onWaitingReason?.('')
           else if (outcome === 'busy' || outcome === 'no-composer' || outcome === 'insert-failed') {
             request.onWaitingReason?.(formatBusyReason(failureReason || outcome))
@@ -6920,7 +6931,7 @@ export class SessionRuntime {
     }).completion
   }
 
-  private reportGroupReply(entry: PlatformEmbed, text: string, groupTurnId?: string): void {
+  private reportGroupReply(entry: PlatformEmbed, messageId: string, text: string, groupTurnId?: string): void {
     if (!this._groupId) return
     if (groupTurnId) {
       if (this.groupTurn?.id !== groupTurnId || this.groupTurn.entry !== entry) {
@@ -6944,7 +6955,8 @@ export class SessionRuntime {
       }
       return
     }
-    this.options.onGroupAssistantSettled?.(text, groupTurnId)
+    const groupId = this.options.onGroupAssistantSettled?.(text, groupTurnId)
+    if (groupId) entry.groupTimelineReply = { messageId, groupId }
   }
 
   private interruptGroupTurn(entry: PlatformEmbed, error?: string): void {
@@ -7002,7 +7014,9 @@ export class SessionRuntime {
     if (this.disposed) throw new Error('Agent 底层会话已关闭。')
     const entry = this.activeEmbed()
     const label = this.customTitle || entry.platform.label
-    const homeUrl = entry.platform.homeUrl
+    const embed = entry.embed
+    const accountId = this.getAccountId()
+    const current = (): boolean => !this.disposed && this.activeEmbed() === entry && entry.embed === embed && this.getAccountId() === accountId
     if (entry.pendingNewChatResetTimer) {
       clearTimeout(entry.pendingNewChatResetTimer)
       entry.pendingNewChatResetTimer = undefined
@@ -7022,40 +7036,39 @@ export class SessionRuntime {
     this.groupTurn = null
     this.groupExecutionOwners.clear()
     this.groupExecutionStartedAt = Date.now()
-    this.taskEnded = false
 
-    const resetLocationState = (): void => {
+    const resetLocationState = (homeUrl: string): void => {
       entry.url = homeUrl
       entry.conversationId = null
       entry.localOnlyConversationId = undefined
+      entry.groupTimelineReply = undefined
       entry.title = ''
       if (supportsPlatformAccounts(entry.platform.id)) {
         this.accountLocations(entry.platform.id).set(this.accountIdFor(entry.platform.id), homeUrl)
       }
       this.focusChat.context(entry.platform.id, null)
       this.syncAutonomousTask(entry.platform.id, null)
+      this.taskEnded = false
       this.options.onSummaryChanged()
     }
 
-    if (entry.embed?.contents()) {
+    if (embed?.contents()) {
+      this.pageLifecycleEpoch++
       if (this.taskRunning()) {
         await this.stopAutomation('user-ended', false)
       }
-      if (this.disposed || this.activeEmbed() !== entry || !entry.embed?.contents()) {
-        resetLocationState()
-        return
-      }
-      if (entry.platform.id === 'chatgpt' && entry.embed.isDotPage()) {
+      const failed = (): Error => new Error(`「${label}」新开对话失败，请切入完整视图核对。`)
+      if (!current() || !embed.contents()) throw failed()
+      await embed.clearGroupDraft()
+      if (!current() || !embed.contents()) throw failed()
+      if (entry.platform.id === 'chatgpt' && embed.isDotPage()) {
         const result = await this.startDotSoftwareNewChat(entry)
         if (result !== 'ok') throw new Error(`「${label}」新开对话失败（${result === 'busy' ? '页面正忙' : '页面不可用'}）。`)
         this.options.onSummaryChanged()
         return
       }
-      await entry.embed.clearGroupDraft()
-      this.pageLifecycleEpoch++
-      const ok = await entry.embed.startNewChat()
-      if (!ok) throw new Error(`「${label}」新开对话失败，请切入完整视图核对。`)
-      resetLocationState()
+      if (!await embed.startNewChatForGroup() || !current()) throw failed()
+      resetLocationState(embed.getState().url)
       return
     }
 
@@ -7065,7 +7078,7 @@ export class SessionRuntime {
       if (this.window && !this.window.isDestroyed()) entry.embed.destroy(this.window)
       entry.embed = null
     }
-    resetLocationState()
+    resetLocationState(entry.platform.homeUrl)
   }
 
   dispose(): void {
@@ -7265,7 +7278,7 @@ export class SessionRuntime {
     showDesktopNotification(target, '有问题等待回答', count > 1 ? `共 ${count} 个问题：${excerpt}` : excerpt,
       () => { this.focusNotification(target) })
   }
-  private notifyTaskCompleted(body: string): void {
+  private notifyTaskCompleted(body: string, messageId?: string): void {
     if (this.taskEnded) return
     if (this.taskCoordinator.hasError(this.activePlatformId, this.embed.getState().conversationId) ||
       !this.taskCoordinator.completionNotificationAllowed(this.activePlatformId, this.embed.getState().conversationId)) return
@@ -7276,7 +7289,9 @@ export class SessionRuntime {
       if (this.completedTaskNotifications.size > 256) this.completedTaskNotifications.delete(this.completedTaskNotifications.values().next().value!)
     }
     const window = this.window
-    this.options.onTaskCompleted(this.id)
+    const groupReply = this.activeEmbed().groupTimelineReply
+    const groupId = groupReply && groupReply.messageId === messageId ? groupReply.groupId : undefined
+    this.options.onTaskCompleted(this.id, groupId)
     if (this.active && window && !window.isDestroyed() && window.isFocused()) return
     const target = this.notificationTarget()
     showDesktopNotification(target, 'Web2Term', body, () => { this.focusNotification(target) })

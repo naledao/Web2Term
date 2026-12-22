@@ -523,6 +523,7 @@ export default function GroupChatView({
                 if (message.senderKind === 'user') {
                   const targets = message.targetAll ? ['全体'] : message.targetAgentIds.map(id => agentById.get(id)?.name ?? '已移出成员')
                   return <article key={message.id} data-message-id={message.id} className="focus-history focus-history--user">
+                    {message.senderName !== '我' ? <div className="group-chat__user-source">{message.senderName}</div> : null}
                     {targets.length ? <ul className="focus-user__skills" aria-label="收件成员">
                       {targets.map((target, index) => <li key={index}>@{target}</li>)}
                     </ul> : null}

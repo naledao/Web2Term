@@ -305,6 +305,7 @@ export class GroupManager {
       throw new Error('群聊不可用或正在重置。')
     }
     this.resetting.add(groupId)
+    const resetAgentIds: string[] = []
     try {
       await this.stopAllInGroup(groupId)
       const agents = this.deps.store.listAgents(groupId)
@@ -320,13 +321,15 @@ export class GroupManager {
         const results = await Promise.allSettled(batch.map(item => item.runtime!.resetForGroup()))
         const failures: string[] = []
         results.forEach((result, index) => {
+          const agent = batch[index].agent
           if (result.status === 'rejected') {
             const detail = result.reason instanceof Error ? result.reason.message : String(result.reason)
-            failures.push(`「${batch[index].agent.name}」（${detail}）`)
-          }
+            failures.push(`「${agent.name}」（${detail}）`)
+          } else resetAgentIds.push(agent.id)
         })
         if (failures.length > 0) {
-          throw new Error(`以下成员新开对话失败，未清空群聊记录：${failures.join('；')}`)
+          const resync = resetAgentIds.length ? '。已切换的成员下次派发时会重新同步群历史。' : ''
+          throw new Error(`以下成员新开对话失败，未清空群聊记录：${failures.join('；')}${resync}`)
         }
       }
       await runBatch(loaded)
@@ -354,6 +357,14 @@ export class GroupManager {
       this.deps.onGroupsChanged()
       this.deps.onGroupSnapshotChanged(groupId)
       return true
+    } catch (error) {
+      if (resetAgentIds.length > 0) {
+        // The group timeline survived, but these members need its context in their new conversations.
+        for (const agentId of resetAgentIds) this.deps.store.resetAgentLastSeen(agentId)
+        this.deps.onGroupsChanged()
+        this.deps.onGroupSnapshotChanged(groupId)
+      }
+      throw error
     } finally {
       this.resetting.delete(groupId)
     }
@@ -541,6 +552,7 @@ export class GroupManager {
   async unloadAgentPages(agentId: string): Promise<void> {
     const agent = this.deps.store.getAgent(agentId)
     if (!agent) throw new Error('Agent 已不在群聊中。')
+    if (this.resetting.has(agent.groupId)) throw new Error('群聊正在重置。')
     const runtime = this.deps.getRuntime(agent.sessionId)
     if (!runtime) throw new Error('Agent 会话未就绪。')
     await runtime.unloadChatPages()
@@ -624,11 +636,9 @@ export class GroupManager {
       if (next) targets = [next]
       kind = 'round_robin'
     } else {
-      const lastSpeakerId = this.deps.store
-        .listRecentAgentSpeakerIds(groupId)
-        .find(id => agents.some(agent => agent.id === id && !agent.muted))
-      const fallback = (lastSpeakerId && agents.find(agent => agent.id === lastSpeakerId))
-        ?? (group.defaultAgentId && agents.find(agent => agent.id === group.defaultAgentId && !agent.muted))
+      const lastSpeakerId = this.deps.store.latestUnmutedAgentSpeakerId(groupId)
+      const fallback = agents.find(agent => agent.id === lastSpeakerId)
+        ?? agents.find(agent => agent.id === group.defaultAgentId && !agent.muted)
         ?? agents.find(agent => !agent.muted)
       if (fallback) targets = [fallback]
       kind = 'user'
@@ -798,7 +808,7 @@ export class GroupManager {
     this.deps.onGroupSnapshotChanged(groupId)
   }
 
-  onAgentReplySettled(sessionId: string, text: string, groupTurnId?: string): void {
+  onAgentReplySettled(sessionId: string, text: string, groupTurnId?: string): string | undefined {
     const agent = this.deps.store.getAgentBySessionId(sessionId)
     if (!agent) {
       if (groupTurnId) console.info('[group] reply ignored: no-agent', { sessionId, groupTurnId })
@@ -952,6 +962,7 @@ export class GroupManager {
     this.deps.onGroupsChanged()
     this.deps.onGroupSnapshotChanged(group.id)
     this.pump(group.id)
+    return replyMessage?.groupId
   }
 
   onAgentTurnStopped(sessionId: string, groupTurnId: string, error?: string): void {
@@ -1122,13 +1133,16 @@ export class GroupManager {
     runtime.ensureLoadedForGroup(this.deps.getLastSlotBounds())
 
     const allAgents = this.deps.store.listAgents(group.id)
-    const unread = this.deps.store.listUnreadMessages(group.id, agent.lastSeenGroupSeq, agent.id)
+    // A reset member's fresh conversation is missing its own past replies too.
+    const includeOwnHistory = agent.lastSeenGroupSeq === 0
+    const unread = this.deps.store.listUnreadMessages(group.id, agent.lastSeenGroupSeq, includeOwnHistory ? undefined : agent.id)
       .filter(msg => msg.seq !== delivery.sourceSeq)
     const formatted = formatGroupDeltaPrompt({
       group,
       self: agent,
       agents: allAgents,
       unreadMessages: unread,
+      includeOwnHistory,
       triggerText: delivery.triggerText,
       triggerSenderName: delivery.triggerSenderName,
       isAutoRelay: delivery.kind === 'relay',

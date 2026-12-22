@@ -199,6 +199,11 @@ test('extractRelayTargets only triggers on a trailing 【交接】 line and igno
   assert.deepEqual([...extractRelayTargets(proseOnly, 'a1', agents)], [])
   const middleHandoff = ['【交接】@开发者', '后面还有补充说明，不是末尾行。'].join('\n')
   assert.deepEqual([...extractRelayTargets(middleHandoff, 'a1', agents)], [])
+  const handoffBeforeCode = ['【交接】@开发者', '~~~md', '后面还有代码示例。', '~~~', '【任务完成】'].join('\n')
+  assert.deepEqual([...extractRelayTargets(handoffBeforeCode, 'a1', agents)], [])
+  assert.deepEqual([...diagnoseRelayMentions(handoffBeforeCode, 'a1', agents).targetIds], [])
+  assert.deepEqual([...extractRelayTargets('    【交接】@开发者', 'a1', agents)], [])
+  assert.deepEqual([...extractRelayTargets('~~~md\n示例\n~~~~\n【交接】@开发者', 'a1', agents)], ['a2'])
   const backtickHandoff = '请看示例 `【交接】@开发者`'
   assert.deepEqual([...extractRelayTargets(backtickHandoff, 'a1', agents)], [])
   const leadingNoAt = '【交接】完成后再 @开发者'
@@ -706,6 +711,23 @@ test('unmentioned message defaults to the last unmuted speaking agent and skips 
   db.close()
 })
 
+test('newer replies from muted members cannot hide the latest eligible speaker', async () => {
+  const { db, manager, store, sentPrompts } = createGroupFixture()
+  const group = manager.createGroup({ title: '默认续聊群' })
+  const { a, b } = addTestMembers(manager, group.id)
+  const muted = manager.addAgent(group.id, { name: '审查员', platformId: 'gemini' })
+  manager.updateGroup(group.id, { defaultAgentId: a.id })
+  store.appendMessage({ groupId: group.id, senderKind: 'agent', senderAgentId: b.id, senderName: b.name, text: '早先回复' })
+  for (let index = 0; index < 50; index++) {
+    store.appendMessage({ groupId: group.id, senderKind: 'agent', senderAgentId: muted.id, senderName: muted.name, text: '较新回复' })
+  }
+  manager.updateAgent(muted.id, { muted: true })
+  manager.sendUserMessage(group.id, { text: '继续讨论' })
+  await tick()
+  assert.equal(sentPrompts[0].id, b.sessionId)
+  db.close()
+})
+
 test('diagnoseRelayMentions reports no-handoff-line, boundary, muted, self, and code reasons without prefix false positives', () => {
   const agents = [
     { id: 'a1', name: '全栈开发', muted: false },
@@ -792,6 +814,31 @@ test('resetGroup clears messages, cursors, relay state, and starts new chats whi
   assert.equal(sentPrompts.length, 2)
   assert.match(sentPrompts[1].text, /新一轮/)
   assert.equal(store.listMessages(group.id).at(-2).seq, 2)
+  db.close()
+})
+
+test('a partially reset group resends retained history to members that switched conversations', async () => {
+  const { db, manager, store, runtimes, sentPrompts } = createGroupFixture()
+  const group = manager.createGroup({ title: '协作群' })
+  const { a, b } = addTestMembers(manager, group.id)
+  manager.sendUserMessage(group.id, { text: '@全体 保留这段群历史' })
+  await tick()
+  for (const [index, agent] of [a, b].entries()) {
+    runtimes.get(agent.sessionId).__markIdle()
+    manager.onAgentReplySettled(agent.sessionId, agent.name + '已收到。', sentPrompts[index].turnId)
+    await tick()
+  }
+  const previous = store.getAgent(b.id).lastSeenGroupSeq
+  assert.ok(store.getAgent(a.id).lastSeenGroupSeq > 0 && previous > 0)
+  runtimes.get(a.sessionId).resetForGroup = async () => {}
+  runtimes.get(b.sessionId).resetForGroup = async () => { throw new Error('页面导航失败') }
+  await assert.rejects(manager.resetGroup(group.id), /页面导航失败/)
+  assert.equal(store.getAgent(a.id).lastSeenGroupSeq, 0)
+  assert.equal(store.getAgent(b.id).lastSeenGroupSeq, previous)
+  manager.sendUserMessage(group.id, { text: '@架构师 继续' })
+  await tick()
+  assert.match(sentPrompts[2].attachments[0].content, /保留这段群历史/)
+  assert.match(sentPrompts[2].attachments[0].content, /架构师已收到/)
   db.close()
 })
 

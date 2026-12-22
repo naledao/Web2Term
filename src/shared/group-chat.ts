@@ -427,10 +427,23 @@ export function groupMentionQuery(text: string, caret: number): { start: number;
   return { start, end: caret, query: match[2].trim().toLowerCase() }
 }
 
-function stripCodeAndInline(text: string): string {
-  // Strip fenced blocks first so code examples never trigger auto-relay handoffs.
-  const withoutFences = text.replace(/(`{3,}|~{3,})[\s\S]*?(?:\1|$)/g, ' ')
-  return withoutFences.replace(/`[^`\n]*`/g, ' ')
+function maskCode(text: string): string {
+  // Keep occupied lines in place so a trailing example cannot expose an earlier handoff.
+  const code = '\uFFFC'
+  let fence = ''
+  return text.split(/\r?\n/).map(line => {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
+    if (fence) {
+      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) fence = ''
+      return code
+    }
+    if (marker && (marker[1][0] === '~' || !marker[2].includes('`'))) {
+      fence = marker[1]
+      return code
+    }
+    if (line.trim() && /^(?: {4}|\t)/.test(line)) return code
+    return line.replace(/`[^`\n]*`/g, code)
+  }).join('\n')
 }
 
 export const GROUP_HANDOFF_MARKER = '【交接】'
@@ -483,7 +496,7 @@ export function extractRelayTargets(
   selfAgentId: string,
   agents: ReadonlyArray<Pick<GroupAgent, 'id' | 'name' | 'muted'>>
 ): string[] {
-  const cleaned = stripCodeAndInline(replyText)
+  const cleaned = maskCode(replyText)
   const handoff = parseTrailingHandoffLine(cleaned, agents)
   if (!handoff || !handoff.ranges.length) return []
   const byId = new Map(agents.map(agent => [agent.id, agent]))
@@ -510,7 +523,7 @@ export function diagnoseRelayMentions(
   agents: ReadonlyArray<Pick<GroupAgent, 'id' | 'name' | 'muted'>>
 ): { targetIds: string[]; skipped: RelayMentionDiagnostic[] } {
   const raw = String(replyText ?? '')
-  const cleaned = stripCodeAndInline(raw)
+  const cleaned = maskCode(raw)
   const handoff = parseTrailingHandoffLine(cleaned, agents)
   const byId = new Map(agents.map(agent => [agent.id, agent]))
   const targetSet = new Set<string>()
@@ -680,6 +693,7 @@ export interface FormatGroupDeltaOptions {
   self: Pick<GroupAgent, 'id' | 'name' | 'rolePrompt' | 'platformId'>
   agents: ReadonlyArray<Pick<GroupAgent, 'id' | 'name' | 'platformId' | 'muted'>>
   unreadMessages: readonly GroupMessage[]
+  includeOwnHistory?: boolean
   triggerText: string
   triggerSenderName?: string
   isAutoRelay?: boolean
@@ -704,7 +718,7 @@ export function formatGroupDeltaPrompt(options: FormatGroupDeltaOptions): Format
     .join('、')
 
   const ordered = [...options.unreadMessages]
-    .filter(message => message.senderAgentId !== options.self.id)
+    .filter(message => options.includeOwnHistory || message.senderAgentId !== options.self.id)
     .sort((a, b) => (a.contextSeq ?? a.seq) - (b.contextSeq ?? b.seq))
   const coveredUpToSeq = ordered.reduce((max, message) => Math.max(max, message.contextSeq ?? message.seq), 0)
 

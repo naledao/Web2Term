@@ -478,7 +478,7 @@ export interface EmbedHandlers {
   onContextTraffic?(chars: number): void
   /** An assistant message that belongs in the app's conversation transcript. */
   onAssistantMessage(messageId: string, text: string, fallback?: boolean, dotReplyAnchor?: string, groupTurnId?: string): void
-  onGroupReplySettled?(groupTurnId: string, text: string): void
+  onGroupReplySettled?(groupTurnId: string, messageId: string, text: string): void
   onReplyError?(groupTurnId?: string, error?: string): void
   onReplyRerun?(): void
   /** Expanded thinking/search parts captured after deferred disclosure expansion. */
@@ -1377,6 +1377,21 @@ export class ChatGptEmbed {
     }
     void contents.loadURL(this.platformHomeUrl(url)).catch(() => {})
     return true
+  }
+
+  async startNewChatForGroup(): Promise<boolean> {
+    const contents = this.liveContents()
+    if (!contents) return false
+    try {
+      const home = new URL(this.platformHomeUrl(contents.getURL()))
+      await contents.loadURL(home.href)
+      if (this.liveContents() !== contents) return false
+      const current = new URL(contents.getURL())
+      if (current.origin !== home.origin || current.pathname.replace(/\/$/, '') !== home.pathname.replace(/\/$/, '')) return false
+      this.ephemeralConversationId = null
+      this.publishState()
+      return this.conversationIdAtUrl(current.href) === null
+    } catch { return false }
   }
 
   async clearGroupDraft(): Promise<boolean> {
@@ -2596,8 +2611,8 @@ export class ChatGptEmbed {
   }
 
   async sendFocusFiles(text: string, files: PreparedAttachment[], token: string, current: () => boolean, signal: AbortSignal,
-    images: ConversationImageAttachmentInput[] = [], userSkills: FocusToolSkill[] = [], group = false,
-    onFailureReason?: (reason: string) => void): Promise<FocusSendOutcome> {
+    images: ConversationImageAttachmentInput[] = [], userSkills: FocusToolSkill[] = [],
+    group?: { confirmationCurrent: () => boolean; onFailureReason: (reason: string) => void }): Promise<FocusSendOutcome> {
     const contents = this.focusPage()
     if (!contents) return 'unavailable'
     const filePlatform = fileReadingPlatform(this.platform.id)
@@ -2605,7 +2620,8 @@ export class ChatGptEmbed {
     try {
       this.focusSendImages.set(token, images)
       const outcome = await sendPageFiles(contents, filePlatform.id, files, token, current, signal,
-        { userText: text, userSkills, group, allowNewConversation: !this.interceptorOnDot, conversationIdAtPath: pathname => this.conversationIdAtPath(pathname), onFailureReason })
+        { userText: text, userSkills, allowNewConversation: !this.interceptorOnDot, conversationIdAtPath: pathname => this.conversationIdAtPath(pathname),
+          ...(group ? { ...group, group: true, background: !this.visible } : {}) })
       if (outcome === 'ok') this.noteAttachmentTraffic(files)
       if (outcome === 'awaiting-conversation') return 'unknown'
       return outcome === 'not-submitted' ? 'upload-failed' : outcome
@@ -3513,7 +3529,9 @@ export class ChatGptEmbed {
         }
         break
       case 'group-reply-settled':
-        if (dotReport && groupTurnId && typeof payload.text === 'string') this.handlers.onGroupReplySettled?.(groupTurnId, payload.text)
+        if (dotReport && groupTurnId && typeof payload.messageId === 'string' && payload.messageId && typeof payload.text === 'string') {
+          this.handlers.onGroupReplySettled?.(groupTurnId, payload.messageId, payload.text)
+        }
         break
       case 'dot-reply-settled':
         if (dotReport && this.taskActionSource(payload) && typeof payload.messageId === 'string' && payload.messageId && payload.messageId.length <= 512)

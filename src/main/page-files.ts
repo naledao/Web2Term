@@ -273,6 +273,7 @@ export async function sendPageFiles(
     projectNotes?: { path: string; epoch: string; generation: number; reviewToken?: string }
     dotResult?: { path: string; epoch: string; generation: number; messageId: string; computer?: boolean; projectNotes?: boolean; reviewToken?: string }
     beforeSubmit?: () => void; background?: boolean; allowPendingConversation?: boolean
+    confirmationCurrent?: () => boolean
     conversationIdAtPath?: (path: string) => string | null
     onFailureReason?: (reason: string) => void
   } = {}
@@ -784,7 +785,7 @@ export async function sendPageFiles(
           return finish('awaiting-conversation', 'message-confirmed-awaiting-conversation')
         }
       }
-      if (!isCurrent() || signal.aborted) return finish('unknown', 'context-changed-after-submit')
+      if (!(options.confirmationCurrent ?? isCurrent)() || signal.aborted) return finish('unknown', 'context-changed-after-submit')
       if (afterRead.matches && diagnostics.newTurnSeen === true && diagnostics.turnFilesSeen === false && (!lastConfirmDiagnosticsAt || Date.now() - lastConfirmDiagnosticsAt >= 3000)) {
         try { log('confirmation-diagnostics', diagnosticSnapshot(await call('attachmentDiagnostics'))) } catch { log('confirmation-diagnostics-unavailable') }
         lastConfirmDiagnosticsAt = Date.now()

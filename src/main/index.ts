@@ -341,12 +341,13 @@ windowsHelper.subscribe(() => {
 windowsHelper.subscribe(() => emergencyStop.refresh())
 desktopCoordinator.subscribe(() => emergencyStop.refresh())
 let currentSessionId: string | null = null
-const unseenCompletedTasks = new Map<string, number>()
+type UnseenCompletionCount = { total: number; group?: { id: string; count: number } }
+const unseenCompletedTasks = new Map<string, UnseenCompletionCount>()
 const pendingQuestionsBySession = new Map<string, Map<string, number>>()
 
 function refreshTaskbarCount(): void {
   if (process.platform !== 'win32' || !managerWindow || managerWindow.isDestroyed()) return
-  const completedCount = [...unseenCompletedTasks.values()].reduce((sum, value) => sum + value, 0)
+  const completedCount = [...unseenCompletedTasks.values()].reduce((sum, value) => sum + value.total, 0)
   const pendingCount = [...pendingQuestionsBySession.values()].reduce((sum, platforms) => sum + [...platforms.values()].reduce((total, value) => total + value, 0), 0)
   const overlay = pendingCount > 0 ? taskbarCountIcon(pendingCount, 'orange') : completedCount > 0 ? taskbarCountIcon(completedCount) : null
   const description = pendingCount > 0 ? `${pendingCount} 个问题等待处理` : completedCount > 0 ? `${completedCount} 个已完成任务尚未查看` : ''
@@ -370,28 +371,26 @@ function recordPendingQuestions(id: string, platformId: string, count: number): 
 
 function restoreUnseenCompletedCount(id: string): void {
   try {
-    const count = Number(store?.getSetting(`unseenCompletedCount:${id}`))
-    if (Number.isSafeInteger(count) && count > 0) unseenCompletedTasks.set(id, count)
-    else unseenCompletedTasks.delete(id)
+    const saved = JSON.parse(store?.getSetting(`unseenCompletedCount:${id}`) || '0') as number | UnseenCompletionCount | null
+    const total = typeof saved === 'number' ? saved : saved?.total ?? 0
+    const group = typeof saved === 'object' ? saved?.group : undefined
+    if (Number.isSafeInteger(total) && total > 0) {
+      unseenCompletedTasks.set(id, group && typeof group.id === 'string' && Number.isSafeInteger(group.count) &&
+        group.count > 0 && group.count <= total ? { total, group } : { total })
+    } else unseenCompletedTasks.delete(id)
   } catch { console.warn('[notification] failed to restore unread completion count') }
 }
 
-function setUnseenCompletedCount(id: string, count: number): void {
-  try { store?.setSetting(`unseenCompletedCount:${id}`, String(count)) }
+function setUnseenCompletedCount(id: string, count: UnseenCompletionCount): void {
+  try { store?.setSetting(`unseenCompletedCount:${id}`, JSON.stringify(count.group ? count : count.total)) }
   catch { console.warn('[notification] failed to save unread completion count') }
-  if (count > 0) unseenCompletedTasks.set(id, count)
+  if (count.total > 0) unseenCompletedTasks.set(id, count)
   else unseenCompletedTasks.delete(id)
-}
-
-function isSessionCurrentlyViewed(id: string): boolean {
-  if (!managerWindow || managerWindow.isDestroyed() || !managerWindow.isFocused()) return false
-  if (id === currentSessionId) return true
-  return currentGroupId !== null && currentSessionId === null && runtimes.get(id)?.getGroupId() === currentGroupId
 }
 
 function markSessionViewed(id: string | null): void {
   if (id && unseenCompletedTasks.has(id)) {
-    setUnseenCompletedCount(id, 0)
+    setUnseenCompletedCount(id, { total: 0 })
     refreshTaskbarCount()
     broadcastManagedSessions()
   }
@@ -404,9 +403,9 @@ function markCurrentViewViewed(): void {
   }
   if (!currentGroupId) return
   let changed = false
-  for (const [id, runtime] of runtimes) {
-    if (runtime.getGroupId() === currentGroupId && unseenCompletedTasks.has(id)) {
-      setUnseenCompletedCount(id, 0)
+  for (const [id, count] of unseenCompletedTasks) {
+    if (count.group?.id === currentGroupId && runtimes.get(id)?.getGroupId() === currentGroupId) {
+      setUnseenCompletedCount(id, { total: count.total - count.group.count })
       changed = true
     }
   }
@@ -416,9 +415,17 @@ function markCurrentViewViewed(): void {
   }
 }
 
-function recordCompletedTask(id: string): void {
-  if (isSessionCurrentlyViewed(id)) return
-  setUnseenCompletedCount(id, Math.min(Number.MAX_SAFE_INTEGER, (unseenCompletedTasks.get(id) ?? 0) + 1))
+function recordCompletedTask(id: string, groupId?: string): void {
+  const timelineGroupId = groupId && runtimes.get(id)?.getGroupId() === groupId ? groupId : undefined
+  if (managerWindow && !managerWindow.isDestroyed() && managerWindow.isFocused() &&
+    (id === currentSessionId || (timelineGroupId && timelineGroupId === currentGroupId && currentSessionId === null))) return
+  const previous = unseenCompletedTasks.get(id)
+  const total = Math.min(Number.MAX_SAFE_INTEGER, (previous?.total ?? 0) + 1)
+  const group = timelineGroupId ? {
+    id: timelineGroupId,
+    count: Math.min(total, (previous?.group?.id === timelineGroupId ? previous.group.count : 0) + 1)
+  } : previous?.group
+  setUnseenCompletedCount(id, { total, group })
   broadcastManagedSessions()
   refreshTaskbarCount()
 }
@@ -1052,7 +1059,7 @@ function syncSystemTheme(): void {
 function managedSessions(): ManagedSessionSummary[] {
   return [...runtimes.values()]
     .filter((runtime) => !runtime.getGroupId())
-    .map((runtime) => ({ ...runtime.summary(), unseenCompletedCount: unseenCompletedTasks.get(runtime.id) ?? 0 }))
+    .map((runtime) => ({ ...runtime.summary(), unseenCompletedCount: unseenCompletedTasks.get(runtime.id)?.total ?? 0 }))
     .sort((a, b) => a.createdAt - b.createdAt)
 }
 
@@ -1489,9 +1496,8 @@ function createSession(
     assertGroupAccountAvailable: (platformId, accountId) => {
       if (runtime?.getGroupId()) groupManager?.assertCanSwitchSessionAccount(runtime.id, platformId, accountId)
     },
-    onGroupAssistantSettled: (text, groupTurnId) => {
-      if (runtime?.getGroupId()) groupManager?.onAgentReplySettled(runtime.id, text, groupTurnId)
-    },
+    onGroupAssistantSettled: (text, groupTurnId) =>
+      runtime?.getGroupId() ? groupManager?.onAgentReplySettled(runtime.id, text, groupTurnId) : undefined,
     onGroupTurnStopped: (groupTurnId, error) => {
       if (runtime?.getGroupId()) groupManager?.onAgentTurnStopped(runtime.id, groupTurnId, error)
     },

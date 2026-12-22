@@ -292,6 +292,7 @@
   let computerResultToken = null
   // Object identity keeps cancelled dialog sends separate from any later user send.
   let scopedUserSend = null
+  let groupDraft = null
   const report = (payload) => {
     try {
       if (payload.event === 'user-message') computerResultToken = null
@@ -315,6 +316,7 @@
         mailSourceSubmissionId?.startsWith('user:group:') ? mailSourceSubmissionId.slice('user:group:'.length) : undefined
       const event = { ...diagnostic, ...submission, ...(groupTurnId ? { groupTurnId } : {}), ...payload }
       if (event.event === 'user-message') {
+        groupDraft = null
         mailSourceSubmissionId = event.submissionId
         if (event.submissionKind === 'goal') computerSourceSubmissionId = event.submissionId
         if (computerReplyWait) computerReplyWait.sourceSubmissionId = computerSourceSubmissionId
@@ -5761,6 +5763,7 @@
       return Promise.resolve('insert-failed')
     }
     if (scope) scope.payload = payload
+    if (scope?.group) groupDraft = { path: location.pathname, text: readComposer(composer) }
     if (!reuseInjection) reportDotInjection(dotDocumentScope(), injection)
     dotUnsentResult = null
     return observeDotSend(payload, liveComposer => {
@@ -9447,6 +9450,7 @@
       if (focus.injection.prefix) fileSend.caption = focus.injection.prefix + USER_TEXT_SENTINEL + focus.text
       fileSend.captionComposer = composer
       if (fileSend.caption && !insertText(composer, fileSend.caption)) { fileSend.edited = true; return false }
+      if (focus.group) groupDraft = { path: location.pathname, text: readComposer(composer) }
       focus.prepared = true
       if (focus.dot) reportDotInjection(focus.dot, focus.injection)
       else reportUserInjection(focus.injection)
@@ -10302,6 +10306,7 @@
         return Promise.resolve('insert-failed')
       }
       if (options?.scope) options.scope.payload = payload
+      if (options?.scope?.group) groupDraft = { path: location.pathname, text: readComposer(element) }
       reportUserInjection(injection)
       return new Promise(resolve => submitWithRetry(
         payload, 0, false, resolve, Date.now() + SEND_TIMEOUT_MS, 0,
@@ -12265,11 +12270,11 @@
     userSendBlock: () => lastUserSendBlock,
     clearGroupDraft() {
       const element = getComposer()
-      if (!element || findStopButton() || state.programmatic) return false
-      const draft = readComposer(element)
-      if (!collapse(draft)) return false
-      if (!/【群聊(?:消息|上下文)】|\u2063\u2063/.test(draft)) return false
-      return insertText(element, '')
+      if (!element || findStopButton() || state.programmatic || !groupDraft?.text ||
+        location.pathname !== groupDraft.path || readComposer(element) !== groupDraft.text) return false
+      if (!insertText(element, '')) return false
+      groupDraft = null
+      return true
     },
     checkNow,
     armBaseline,
