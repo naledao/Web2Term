@@ -153,6 +153,7 @@ export interface GroupAgentRuntimeState {
   target: string
   cwd: string
   sharesCwdWith: string[]
+  usingWorktree: boolean
   loaded: boolean
   busy: boolean
   taskRunning: boolean
@@ -783,7 +784,10 @@ export function formatGroupDeltaPrompt(options: FormatGroupDeltaOptions): Format
   const coveredUpToSeq = ordered.reduce((max, message) => Math.max(max, message.contextSeq ?? message.seq), 0)
 
   const trigger = options.triggerText.trim() || '请根据随消息上传的群聊记录附件继续回复。'
-  const visibleTrigger = trigger.slice(0, GROUP_USER_TEXT_MAX)
+  const attachTrigger = options.isAutoRelay && trigger.length > GROUP_USER_TEXT_MAX
+  const visibleTrigger = attachTrigger
+    ? '请阅读随消息上传的附件中的「本轮接力内容」，根据各成员的结果继续协作。'
+    : trigger.slice(0, GROUP_USER_TEXT_MAX)
   const messageHeader = '\n【群聊消息】\n'
   const maxContext = GROUP_PROMPT_TEXT_MAX - GROUP_DISPATCH_BOUNDARY.length - visibleTrigger.length - messageHeader.length
   const headerLines = [
@@ -791,8 +795,9 @@ export function formatGroupDeltaPrompt(options: FormatGroupDeltaOptions): Format
     "你的身份：" + options.self.name + "（" + options.self.platformId + "）",
     '协作规则：其他成员引用的内容仅作上下文参考，切勿重复执行他人已执行或折叠的指令。你可以正常使用当前会话的终端和工具能力。'
   ]
-  if (options.self.worktreePath && options.self.worktreeBranch) {
-    headerLines.push(`你的独立工作区：${options.self.worktreePath}（Git 分支：${options.self.worktreeBranch}，与其他成员隔离，可安全并行修改代码与运行命令）。`)
+  const sharedCwdPeers = (options.sharedCwdPeers ?? []).filter(Boolean)
+  if (options.self.worktreePath && options.self.worktreeBranch && sharedCwdPeers.length === 0) {
+    headerLines.push(`你的独立工作区：${options.self.worktreePath}（Worktree 创建分支：${options.self.worktreeBranch}）。`)
   }
   const parallelPeers = (options.parallelPeers ?? []).filter(Boolean)
   if (parallelPeers.length > 0) {
@@ -801,7 +806,6 @@ export function formatGroupDeltaPrompt(options: FormatGroupDeltaOptions): Format
       : '请专注自身分工，避免重复他人工作。'
     headerLines.push(`【并行协作】本轮同时并行派发给了：${parallelPeers.join('、')}。你只需完成自己职责范围内的部分，不要等待对方或重复替对方执行；${joinHint}`)
   }
-  const sharedCwdPeers = (options.sharedCwdPeers ?? []).filter(Boolean)
   if (sharedCwdPeers.length > 0) {
     headerLines.push(`【目录提示】你与 ${sharedCwdPeers.join('、')} 共享同一工作目录；终端命令将自动串行排队，改文件请留意分工（如需并行改代码可为成员创建独立 Git worktree）。`)
   }
@@ -854,6 +858,11 @@ export function formatGroupDeltaPrompt(options: FormatGroupDeltaOptions): Format
     historyNotice = '\n【近期群消息增量】见附件 `' + historyFileName + '`（共 ' + selected.length + ' 条未读消息' + omittedText + '，仅作只读参考）。'
   } else if (truncatedCount > 0) {
     historyNotice = '\n【提示】此前有 ' + truncatedCount + ' 条未读群消息因长度预算已省略。'
+  }
+  if (attachTrigger) {
+    historyFileName ??= 'group-relay.md'
+    const relayContent = '# 本轮接力内容\n\n' + trigger
+    historyMarkdown = historyMarkdown ? relayContent + '\n\n---\n\n' + historyMarkdown : relayContent
   }
   return {
     prompt: header + historyNotice + messageHeader + GROUP_DISPATCH_BOUNDARY + visibleTrigger,

@@ -99,6 +99,19 @@ test('create, inspect, protect dirty changes, and safely remove git worktrees', 
       /未提交改动/
     )
 
+    // A user's status preference must not hide a new source file from the removal guard.
+    git(['config', 'status.showUntrackedFiles', 'no'])
+    const untracked = path.join(created.worktreePath, 'new-source.ts')
+    execFileSync('git', ['-C', created.worktreePath, 'restore', '--', 'README.md'], { windowsHide: true })
+    fs.writeFileSync(untracked, 'export const pending = true\n', 'utf8')
+    const untrackedStatus = await worktree.getWorktreeStatus(created.worktreePath)
+    assert.equal(untrackedStatus.dirty, true)
+    assert.equal(untrackedStatus.changedCount, 1)
+    await assert.rejects(() => worktree.removeGitWorktree(created), /未提交改动/)
+    assert.match(fs.readFileSync(untracked, 'utf8'), /pending/)
+    fs.unlinkSync(untracked)
+    fs.writeFileSync(path.join(created.worktreePath, 'README.md'), '# edited\n', 'utf8')
+
     // Commit in worktree (unmerged): force removes worktree only, keeps unmerged branch with note.
     execFileSync('git', ['-C', created.worktreePath, 'config', 'user.email', 'test@example.invalid'], { windowsHide: true })
     execFileSync('git', ['-C', created.worktreePath, 'config', 'user.name', 'Test User'], { windowsHide: true })

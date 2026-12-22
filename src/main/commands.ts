@@ -1505,9 +1505,9 @@ export class CommandRunner {
    * environment the model is told about, so moving the terminal makes the
    * previously sent prompt wrong.
    */
-  async setTerminalCwd(path: string): Promise<TerminalState> {
+  async setTerminalCwd(path: string): Promise<{ state: TerminalState; ok: boolean }> {
     const target = path.trim()
-    if (target === '') return this.getTerminalState()
+    if (target === '') return { state: this.getTerminalState(), ok: false }
 
     const shell = this.ensureShell()
     // Two dialects, two ways of saying the same thing. Guessing here would send
@@ -1520,13 +1520,14 @@ export class CommandRunner {
     this.appendLine({ kind: 'command', text: command })
 
     const result = await this.runOnShell(shell, command)
+    const ok = result.exitCode === 0 && !result.rejected && !result.sessionLost && !result.timedOut && !result.interrupted
     this.appendLine(
-      result.exitCode === 0 && !result.rejected && !result.sessionLost
+      ok
         ? { kind: 'notice', text: `目录已切换到 ${shell.cwd || target}` }
         : summariseResult(result)
     )
     this.flushTerminal()
-    return this.getTerminalState()
+    return { state: this.getTerminalState(), ok }
   }
 
   /**

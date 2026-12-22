@@ -465,6 +465,7 @@ export default function GroupChatView({
 
   const stateByAgent = useMemo(() => new Map(agentStates.map(item => [item.agentId, item])), [agentStates])
   const agentById = useMemo(() => new Map(agents.map(item => [item.id, item])), [agents])
+  const editingAgent = agentDialog.editing ? agentById.get(agentDialog.editing.id) ?? agentDialog.editing : null
 
   const activeDeliveries = useMemo(
     () => deliveries.filter(item => item.status === 'queued' || item.status === 'waiting' || item.status === 'sending' || item.status === 'working'),
@@ -633,10 +634,10 @@ export default function GroupChatView({
               <div className="group-agent-card__meta" title={state?.cwd || state?.target || '本机'}>
                 {state?.target ?? '本机'}{state?.cwd ? ' · ' + state.cwd : ''}
               </div>
-              {agent.worktreeBranch ? <div className="group-agent-card__badge is-isolated" title={`独立 Git worktree：${agent.worktreePath}`}>
-                独立分支 · {agent.worktreeBranch}
-              </div> : state?.sharesCwdWith?.length ? <div className="group-agent-card__badge is-shared" title={`与 ${state.sharesCwdWith.join('、')} 共享同一工作目录，终端命令将串行排队；点「编辑」可创建独立 Git worktree`}>
+              {state?.sharesCwdWith.length ? <div className="group-agent-card__badge is-shared" title={`与 ${state.sharesCwdWith.join('、')} 共享同一工作目录，终端命令将串行排队`}>
                 共享目录 · 命令排队
+              </div> : state?.usingWorktree ? <div className="group-agent-card__badge is-isolated" title={`独立 Git worktree：${agent.worktreePath}`}>
+                独立分支 · {agent.worktreeBranch}
               </div> : null}
               <div className="group-agent-card__status">
                 {state?.taskRunning ? '运行中' : state?.loaded ? '已加载' : '未加载'}
@@ -664,8 +665,8 @@ export default function GroupChatView({
       groupIsSsh={Boolean(group.sshHostId)}
       existingAgents={agents}
       standaloneSessions={standaloneSessions}
-      editingAgent={agentDialog.editing}
-      editingState={agentDialog.editing ? stateByAgent.get(agentDialog.editing.id) ?? null : null}
+      editingAgent={editingAgent}
+      editingState={editingAgent ? stateByAgent.get(editingAgent.id) ?? null : null}
       onClose={closeAgentDialog}
       onSaved={closeAgentDialog}
     /> : null}

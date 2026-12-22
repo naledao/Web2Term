@@ -1102,11 +1102,9 @@ function asGroupAdapter(runtime: SessionRuntime): GroupRuntimeAdapter {
     getProjectId: () => runtime.getProjectId(),
     getResourceKey: () => runtime.currentResourceKey(),
     setWorkingDirectory: async (cwd) => {
-      const state = await runtime.setTerminalCwd(cwd)
-      const matched = runtime.getKind() === 'local'
-        ? pathsEqual(state.cwd, cwd)
-        : (state.cwd.trim().replace(/\/+$/, '') || '/') === (cwd.trim().replace(/\/+$/, '') || '/')
-      if (!matched) {
+      const kind = runtime.getKind()
+      const { state, ok } = await runtime.changeTerminalCwd(cwd)
+      if (!ok || !state.cwd || runtime.getKind() !== kind || (kind === 'local' && !pathsEqual(state.cwd, cwd))) {
         throw new Error(`切换工作目录失败，请确认目录存在且终端空闲：${cwd}`)
       }
       return state.cwd

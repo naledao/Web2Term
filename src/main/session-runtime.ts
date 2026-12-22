@@ -5868,22 +5868,21 @@ export class SessionRuntime {
   }
 
   async setTerminalCwd(path: string): Promise<TerminalState> {
-    const target = path.trim()
-    const remote = this.remoteShell
-    const previousRemoteCwd = remote?.cwd ?? ''
-    const state = await this.runner.setTerminalCwd(path)
+    const { state } = await this.changeTerminalCwd(path)
+    return state
+  }
 
-    // SSH has separate model-exec and interactive PTY channels. Mirror the cwd only
-    // when the model-side cd actually changed directory, or selected the current one.
-    if (remote !== null && remote === this.remoteShell && remote.alive) {
-      const nextRemoteCwd = remote.cwd
-      if (nextRemoteCwd !== '' && (nextRemoteCwd !== previousRemoteCwd || target === nextRemoteCwd)) {
-        await this.ssh.setPtyCwd(nextRemoteCwd)
-      }
+  async changeTerminalCwd(path: string): Promise<{ state: TerminalState; ok: boolean }> {
+    const remote = this.remoteShell
+    const result = await this.runner.setTerminalCwd(path)
+
+    // Mirror the resolved directory to the interactive SSH terminal after a successful model-side cd.
+    if (result.ok && remote !== null && remote === this.remoteShell && remote.alive && remote.cwd) {
+      await this.ssh.setPtyCwd(remote.cwd)
     }
 
     await this.probeEnvironment()
-    return state
+    return result
   }
 
   /** Pace the loop without touching any stored state or the environment probe. */

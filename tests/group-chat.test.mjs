@@ -63,6 +63,7 @@ const groupManagerMod = loadTs('../src/main/group-manager.ts', {
 const {
   GROUP_DISPATCH_BOUNDARY,
   GROUP_MAX_RELAY_DISPATCHES_PER_TURN,
+  GROUP_USER_TEXT_MAX,
   clampMaxRelayTurns,
   diagnoseRelayMentions,
   extractRelayAction,
@@ -1037,6 +1038,128 @@ test('【汇总】 releases cleanly with an incomplete-sibling note when a peer 
   db.close()
 })
 
+test('a summary can target a sibling whose turn is still queued', async t => {
+  const { db, manager, sentPrompts, runtimes } = createGroupFixture()
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '排队汇总', dispatchMode: 'auto_relay' })
+  const { a, b } = addTestMembers(manager, group.id)
+  manager.sendUserMessage(group.id, { text: `@${b.name} 先处理旧任务` })
+  await tick()
+  manager.sendUserMessage(group.id, { text: `@${a.name} @${b.name} 并行处理新任务` })
+  await tick()
+  runtimes.get(a.sessionId).__markIdle()
+  manager.onAgentReplySettled(a.sessionId, `A 完成。\n【汇总】@${b.name}`, sentPrompts[1].turnId)
+  await tick()
+  assert.equal(sentPrompts.length, 2)
+  runtimes.get(b.sessionId).__markIdle()
+  manager.onAgentReplySettled(b.sessionId, 'B 的旧任务完成。', sentPrompts[0].turnId)
+  await tick()
+  assert.equal(sentPrompts[2].id, b.sessionId)
+  assert.match(sentPrompts[2].text, /并行处理新任务/)
+  runtimes.get(b.sessionId).__markIdle()
+  manager.onAgentReplySettled(b.sessionId, 'B 的新任务完成。', sentPrompts[2].turnId)
+  await tick()
+  assert.equal(sentPrompts[3].id, b.sessionId)
+  assert.match(sentPrompts[3].text, /A 完成/)
+})
+
+test('an immediate handoff runs separately from a pending summary and the summary includes earlier failures', async t => {
+  const { db, manager, sentPrompts, runtimes } = createGroupFixture()
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '交接独立派发', dispatchMode: 'auto_relay' })
+  const a = manager.addAgent(group.id, { name: 'A', platformId: 'chatgpt', accountId: 'default' })
+  const b = manager.addAgent(group.id, { name: 'B', platformId: 'claude', accountId: 'default' })
+  const c = manager.addAgent(group.id, { name: 'C', platformId: 'gemini', accountId: 'default' })
+  const d = manager.addAgent(group.id, { name: 'D', platformId: 'deepseek', accountId: 'default' })
+  manager.sendUserMessage(group.id, { text: '@A @B @D 并行执行' })
+  await tick()
+  runtimes.get(a.sessionId).__markIdle()
+  manager.onAgentReplySettled(a.sessionId, 'A 完成。\n【汇总】@C', sentPrompts[0].turnId)
+  runtimes.get(b.sessionId).__markIdle()
+  manager.onAgentReplySettled(b.sessionId, '独立交接。\n【交接】@C', sentPrompts[1].turnId)
+  await tick()
+  assert.equal(sentPrompts[3].id, c.sessionId)
+  assert.match(sentPrompts[3].text, /独立交接/)
+  assert.equal(manager.getSnapshot(group.id).deliveries.find(item => item.agentId === c.id && item.status === 'waiting').waitingReason.includes('D'), true)
+  runtimes.get(c.sessionId).__markIdle()
+  manager.onAgentReplySettled(c.sessionId, '交接完成。', sentPrompts[3].turnId)
+  runtimes.get(d.sessionId).__markIdle()
+  manager.onAgentTurnStopped(d.sessionId, sentPrompts[2].turnId, '网络中断')
+  await tick()
+  assert.match(sentPrompts[4].text, /D（失败）/)
+
+  manager.sendUserMessage(group.id, { text: '@A @B 再试一次' })
+  await tick()
+  runtimes.get(b.sessionId).__markIdle()
+  manager.onAgentTurnStopped(b.sessionId, sentPrompts[6].turnId, '网络中断')
+  runtimes.get(a.sessionId).__markIdle()
+  manager.onAgentReplySettled(a.sessionId, 'A 最后完成。\n【汇总】@D', sentPrompts[5].turnId)
+  await tick()
+  assert.equal(sentPrompts[7].id, d.sessionId)
+  assert.match(sentPrompts[7].text, /B（失败）/)
+})
+
+test('a long merged summary keeps every source in its attachment', async t => {
+  const { db, manager, sentPrompts, runtimes } = createGroupFixture()
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '长汇总', dispatchMode: 'auto_relay' })
+  const { a, b } = addTestMembers(manager, group.id)
+  const c = manager.addAgent(group.id, { name: '审查员', platformId: 'gemini', accountId: 'default' })
+  manager.sendUserMessage(group.id, { text: `@${a.name} @${b.name} 执行` })
+  await tick()
+  const longReply = '细节'.repeat(GROUP_USER_TEXT_MAX / 2) + '第一份结论'
+  runtimes.get(a.sessionId).__markIdle()
+  manager.onAgentReplySettled(a.sessionId, `${longReply}\n【汇总】@审查员`, sentPrompts[0].turnId)
+  runtimes.get(b.sessionId).__markIdle()
+  manager.onAgentReplySettled(b.sessionId, '第二份结论\n【汇总】@审查员', sentPrompts[1].turnId)
+  await tick()
+  const summary = sentPrompts[2]
+  assert.equal(summary.id, c.sessionId)
+  assert.match(summary.text, /随消息上传的附件/)
+  assert.ok(summary.attachments[0].content.includes(longReply))
+  assert.match(summary.attachments[0].content, /第二份结论/)
+})
+
+test('merging pending summaries does not consume a slot or stop at the dispatch cap', async t => {
+  const cap = GROUP_MAX_RELAY_DISPATCHES_PER_TURN
+  const accounts = Array.from({ length: cap + 4 }, (_, index) => ({ id: `account-${index}`, label: `账号 ${index}` }))
+  const { db, manager, sentPrompts, runtimes } = createGroupFixture(() => 'ok', { listAccounts: () => accounts })
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '额度与合并', dispatchMode: 'auto_relay' })
+  const agents = accounts.map((account, index) => manager.addAgent(group.id, { name: `M${index}`, platformId: 'chatgpt', accountId: account.id }))
+  const firstTargets = agents.slice(3, cap + 2).map(agent => `@${agent.name}`).join(' ')
+  const lastSlot = agents[cap + 2]
+  const overCap = agents[cap + 3]
+  manager.sendUserMessage(group.id, { text: '@M0 @M1 @M2 启动' })
+  await tick()
+  for (const [index, text] of [
+    `第一份结果\n【汇总】${firstTargets}`,
+    `第二份结果\n【汇总】@M3 @${lastSlot.name}`,
+    `第三份结果\n【汇总】@M3 @${overCap.name}`
+  ].entries()) {
+    runtimes.get(agents[index].sessionId).__markIdle()
+    manager.onAgentReplySettled(agents[index].sessionId, text, sentPrompts[index].turnId)
+  }
+  await tick()
+  const merged = sentPrompts.find(item => item.id === agents[3].sessionId)
+  assert.match(merged.text, /第二份结果/)
+  assert.match(merged.text, /第三份结果/)
+  assert.equal(sentPrompts.some(item => item.id === lastSlot.sessionId), true)
+  assert.equal(sentPrompts.some(item => item.id === overCap.sessionId), false)
+})
+
+test('a stale explicit recipient cannot turn into a default recipient', async t => {
+  const { db, manager, sentPrompts } = createGroupFixture()
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '过期点名' })
+  const { b } = addTestMembers(manager, group.id)
+  await manager.removeAgent(b.id)
+  assert.throws(() => manager.sendUserMessage(group.id, { text: '发给原收件人', targetAgentIds: [b.id] }), /已移出群聊/)
+  await tick()
+  assert.equal(sentPrompts.length, 0)
+  assert.equal(manager.getSnapshot(group.id).messages.some(message => message.text === '发给原收件人'), false)
+})
+
 test('normal parallel 【交接】 coalesces duplicate queued targets and safety cap stops runaway fan-out', async () => {
   const { db, manager, sentPrompts, runtimes } = createGroupFixture()
   const group = manager.createGroup({ title: '防爆与去重', dispatchMode: 'auto_relay', maxRelayTurns: 10 })
@@ -1152,4 +1275,72 @@ test('worktree isolation clears sharesCwdWith, injects worktree prompt, rolls ba
   assert.equal(removedCalls.length, 0)
   assert.equal(manager.getSnapshot(group.id).messages.some(msg => msg.text.includes('独立 worktree 已保留未删除')), true)
   db.close()
+})
+
+test('worktree operations hold only the affected member and restore the directory if deletion fails', async t => {
+  let finishCreate
+  let failRemove
+  const worktreeService = {
+    isDirectory: () => true,
+    createWorktree: () => new Promise(resolve => { finishCreate = resolve }),
+    removeWorktree: () => new Promise((_resolve, reject) => { failRemove = reject })
+  }
+  const { db, manager, sentPrompts, runtimes } = createGroupFixture(() => 'ok', { worktreeService })
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '工作目录操作与派发' })
+  const { a, b } = addTestMembers(manager, group.id)
+  assert.throws(() => manager.addAgent(group.id, {
+    name: '测试', platformId: 'gemini', accountId: 'default', localCwd: '  '
+  }), /请输入或选择本机工作目录/)
+
+  const creating = manager.createAgentWorktree(a.id)
+  manager.sendUserMessage(group.id, { text: `@${a.name} @${b.name} 开始` })
+  await tick()
+  assert.deepEqual(sentPrompts.map(item => item.id), [b.sessionId])
+  await assert.rejects(() => manager.removeAgent(a.id), /工作目录操作完成/)
+  finishCreate({ repoRoot: 'C:\\repo', worktreePath: 'C:\\repo-wt', branch: 'feat/worktree' })
+  await creating
+  await tick()
+  assert.equal(sentPrompts[1].id, a.sessionId)
+  assert.match(sentPrompts[1].text, /独立工作区/)
+  runtimes.get(a.sessionId).__markIdle()
+  manager.onAgentReplySettled(a.sessionId, '已完成。', sentPrompts[1].turnId)
+
+  const removing = manager.removeAgentWorktree(a.id)
+  await tick()
+  assert.equal(runtimes.get(a.sessionId).getCwd(), 'C:\\repo')
+  manager.sendUserMessage(group.id, { text: `@${a.name} 下一项` })
+  await tick()
+  assert.equal(sentPrompts.length, 2)
+  failRemove(new Error('还有未提交改动'))
+  await assert.rejects(removing, /还有未提交改动/)
+  await tick()
+  assert.equal(runtimes.get(a.sessionId).getCwd(), 'C:\\repo-wt')
+  assert.equal(sentPrompts[2].id, a.sessionId)
+  assert.match(sentPrompts[2].text, /独立工作区/)
+})
+
+test('a member outside its recorded worktree loses the isolation hint and stays in its current directory on removal', async t => {
+  const worktreeService = {
+    isDirectory: () => true,
+    createWorktree: async () => ({ repoRoot: 'C:\\repo', worktreePath: 'C:\\repo-wt', branch: 'feat/worktree' }),
+    removeWorktree: async () => ({ removed: true, branchDeleted: false })
+  }
+  const { db, manager, sentPrompts, runtimes } = createGroupFixture(() => 'ok', { worktreeService })
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '实时目录' })
+  const { a } = addTestMembers(manager, group.id)
+  const runtime = runtimes.get(a.sessionId)
+  await manager.createAgentWorktree(a.id)
+  await runtime.setWorkingDirectory('C:\\repo-wt\\src')
+  assert.equal(manager.getSnapshot(group.id).agentStates[0].usingWorktree, true)
+  await runtime.setWorkingDirectory('C:\\repo-wt-other')
+  assert.equal(manager.getSnapshot(group.id).agentStates[0].usingWorktree, false)
+  manager.sendUserMessage(group.id, { text: `@${a.name} 开始` })
+  await tick()
+  assert.doesNotMatch(sentPrompts[0].text, /独立工作区/)
+  runtime.__markIdle()
+  manager.onAgentReplySettled(a.sessionId, '完成。', sentPrompts[0].turnId)
+  await manager.removeAgentWorktree(a.id)
+  assert.equal(runtime.getCwd(), 'C:\\repo-wt-other')
 })

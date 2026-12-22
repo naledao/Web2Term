@@ -318,7 +318,8 @@ export function GroupAgentDialog({ groupId, groupIsSsh = false, existingAgents, 
   const [syncTaskResults, setSyncTaskResults] = useState(editingAgent?.syncTaskResults ?? false)
   const [workdirMode, setWorkdirMode] = useState<'inherit' | 'worktree' | 'custom'>('inherit')
   const [worktreeBranch, setWorktreeBranch] = useState('')
-  const [customCwd, setCustomCwd] = useState(editingState?.cwd ?? '')
+  const [customCwdDraft, setCustomCwdDraft] = useState<string | null>(null)
+  const customCwd = customCwdDraft ?? editingState?.cwd ?? ''
   const [removeStatus, setRemoveStatus] = useState<GroupWorktreeStatus | null>(null)
   const [deleteBranchOnRemove, setDeleteBranchOnRemove] = useState(true)
   const [forceRemoveDirty, setForceRemoveDirty] = useState(false)
@@ -386,8 +387,13 @@ export function GroupAgentDialog({ groupId, groupIsSsh = false, existingAgents, 
 
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault()
-    if (busy) return
+    if (busy || workdirBusy) return
     if (!name.trim()) { setError('请输入 Agent 名称。'); return }
+    const useCustomCwd = !isEdit && !groupIsSsh && workdirMode === 'custom'
+    if (useCustomCwd && !customCwd.trim()) {
+      setError('请输入或选择本机工作目录。')
+      return
+    }
     if (!isEdit && selectedOccupiedBy) {
       setError(`该账号已被本群「${selectedOccupiedBy}」占用。同一个账号在本群内只能创建 1 个 Agent。`)
       return
@@ -413,7 +419,7 @@ export function GroupAgentDialog({ groupId, groupIsSsh = false, existingAgents, 
           syncDirectMessages,
           syncTaskResults,
           ...(!groupIsSsh && workdirMode === 'worktree' ? { createWorktree: true, ...(worktreeBranch.trim() ? { worktreeBranch: worktreeBranch.trim() } : {}) } : {}),
-          ...(!groupIsSsh && workdirMode === 'custom' && customCwd.trim() ? { localCwd: customCwd.trim() } : {})
+          ...(useCustomCwd ? { localCwd: customCwd.trim() } : {})
         })
       }
       onSaved()
@@ -425,19 +431,21 @@ export function GroupAgentDialog({ groupId, groupIsSsh = false, existingAgents, 
   }
 
   const pickCustomDir = async (applyToExisting = false): Promise<void> => {
+    if (busy || workdirBusy) return
     setError('')
-    const selected = await window.api.selectDirectory()
-    if (!selected) return
-    setCustomCwd(selected)
-    if (applyToExisting && editingAgent) {
-      setWorkdirBusy(true)
-      try {
+    setWorkdirBusy(true)
+    try {
+      const selected = await window.api.selectDirectory()
+      if (!selected) return
+      setCustomCwdDraft(selected)
+      if (applyToExisting && editingAgent) {
         await window.api.setGroupAgentCwd(editingAgent.id, selected)
-      } catch (cause) {
-        setError(cleanError(cause))
-      } finally {
-        setWorkdirBusy(false)
+        setCustomCwdDraft(null)
       }
+    } catch (cause) {
+      setError(cleanError(cause))
+    } finally {
+      setWorkdirBusy(false)
     }
   }
 
@@ -447,6 +455,7 @@ export function GroupAgentDialog({ groupId, groupIsSsh = false, existingAgents, 
     setError('')
     try {
       await window.api.setGroupAgentCwd(editingAgent.id, customCwd.trim())
+      setCustomCwdDraft(null)
     } catch (cause) {
       setError(cleanError(cause))
     } finally {
@@ -461,7 +470,7 @@ export function GroupAgentDialog({ groupId, groupIsSsh = false, existingAgents, 
     try {
       await window.api.createGroupAgentWorktree(editingAgent.id, worktreeBranch.trim() ? { branchName: worktreeBranch.trim() } : undefined)
       setWorktreeBranch('')
-      onSaved()
+      setCustomCwdDraft(null)
     } catch (cause) {
       setError(cleanError(cause))
     } finally {
@@ -495,7 +504,7 @@ export function GroupAgentDialog({ groupId, groupIsSsh = false, existingAgents, 
         force: forceRemoveDirty
       })
       setRemoveStatus(null)
-      onSaved()
+      setCustomCwdDraft(null)
     } catch (cause) {
       setError(cleanError(cause))
     } finally {
@@ -525,7 +534,7 @@ export function GroupAgentDialog({ groupId, groupIsSsh = false, existingAgents, 
     <span hidden ref={portalMarker} />
     <Dialog.Root open modal onOpenChange={(next, details) => {
       if (next) return
-      if (busy) details.cancel()
+      if (busy || workdirBusy) details.cancel()
       else onClose()
     }}>
       {portalContainer ? <Dialog.Portal container={portalContainer}>
@@ -534,7 +543,7 @@ export function GroupAgentDialog({ groupId, groupIsSsh = false, existingAgents, 
           <div className="group-dialog__box">
             <div className="group-dialog__head">
               <Dialog.Title>{isEdit ? `编辑「${editingAgent.name}」` : '添加 Agent'}</Dialog.Title>
-              <button type="button" className="group-dialog__close" aria-label="关闭" disabled={busy} onClick={onClose}>×</button>
+              <button type="button" className="group-dialog__close" aria-label="关闭" disabled={busy || workdirBusy} onClick={onClose}>×</button>
             </div>
       {!isEdit ? <div className="group-dialog__tabs" role="tablist">
         <button type="button" role="tab" aria-selected={tab === 'new'} className={'group-dialog__tab' + (tab === 'new' ? ' is-active' : '')} onClick={() => setTab('new')}>新建 Agent</button>
@@ -604,19 +613,22 @@ export function GroupAgentDialog({ groupId, groupIsSsh = false, existingAgents, 
           {workdirMode === 'worktree' ? <input value={worktreeBranch} maxLength={80}
             placeholder="分支名（可选，留空自动生成）" onChange={event => setWorktreeBranch(event.target.value)} /> : null}
           {workdirMode === 'custom' ? <div className="group-dialog__inline-add">
-            <input value={customCwd} placeholder="输入或选择绝对路径…" onChange={event => setCustomCwd(event.target.value)} />
-            <button type="button" className="group-dialog__btn" disabled={busy} onClick={() => void pickCustomDir(false)}>选择…</button>
+            <input value={customCwd} placeholder="输入或选择绝对路径…" onChange={event => setCustomCwdDraft(event.target.value)} />
+            <button type="button" className="group-dialog__btn" disabled={busy || workdirBusy} onClick={() => void pickCustomDir(false)}>选择…</button>
           </div> : null}
         </div> : null}
         {isEdit && editingAgent ? <div className="group-dialog__field group-dialog__workdir-box">
           <span>工作目录与并行隔离</span>
           <p className="group-dialog__hint">当前目录：{editingState?.cwd || '（未获取）'}</p>
           {editingAgent.worktreePath ? <>
-            <p className="group-dialog__hint is-ok">独立 Git worktree · 分支 <code>{editingAgent.worktreeBranch}</code>（与其他成员隔离，命令可并行）</p>
+            <p className={'group-dialog__hint' + (editingState?.usingWorktree ? ' is-ok' : '')}>
+              Git worktree · 创建分支 <code>{editingAgent.worktreeBranch}</code>
+              {editingState?.usingWorktree ? '（当前在此工作区）' : '（当前目录在此工作区之外）'}
+            </p>
             {removeStatus ? <div className="group-dialog__help-panel" role="alertdialog" aria-label="确认移除 Worktree">
               <p>{removeStatus.dirty
                 ? `检测到 ${removeStatus.changedCount} 处未提交改动。移除后未提交改动将丢失，请确认是否继续。`
-                : '工作区干净，移除后会切回主仓库目录。'}</p>
+                : editingState?.usingWorktree ? '工作区干净，移除后会切回主仓库目录。' : '工作区干净，可以移除。'}</p>
               <label className="group-dialog__check">
                 <input type="checkbox" checked={deleteBranchOnRemove} onChange={event => setDeleteBranchOnRemove(event.target.checked)} />
                 <span>同时删除已合并分支（未合并会自动保留）</span>
@@ -639,7 +651,7 @@ export function GroupAgentDialog({ groupId, groupIsSsh = false, existingAgents, 
               与「{editingState.sharesCwdWith.join('、')}」共享同一目录，终端命令会串行排队。
             </p> : null}
             <div className="group-dialog__inline-add">
-              <input value={customCwd} placeholder="输入或选择目录路径…" onChange={event => setCustomCwd(event.target.value)} />
+              <input value={customCwd} placeholder="输入或选择目录路径…" onChange={event => setCustomCwdDraft(event.target.value)} />
               {(editingState?.kind ?? (groupIsSsh ? 'ssh' : 'local')) === 'local'
                 ? <button type="button" className="group-dialog__btn" disabled={workdirBusy || busy} onClick={() => void pickCustomDir(true)}>选择并切换</button>
                 : null}
@@ -677,7 +689,7 @@ export function GroupAgentDialog({ groupId, groupIsSsh = false, existingAgents, 
         </SyncOptionCheck>
         {error ? <p className="group-dialog__error" role="alert">{error}</p> : null}
         <div className="group-dialog__footer">
-          <button type="button" className="group-dialog__btn" disabled={busy} onClick={onClose}>取消</button>
+          <button type="button" className="group-dialog__btn" disabled={busy || workdirBusy} onClick={onClose}>取消</button>
           <button type="submit" className="group-dialog__btn is-primary" disabled={busy || workdirBusy || (!isEdit && Boolean(selectedOccupiedBy))}>
             {busy ? '保存中…' : isEdit ? '保存设定' : '添加到群聊'}
           </button>

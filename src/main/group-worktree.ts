@@ -195,13 +195,8 @@ export async function getWorktreeStatus(worktreePath: string): Promise<GroupWork
   if (!worktreePath || !isLocalDirectory(worktreePath)) {
     return { exists: false, dirty: false, changedCount: 0, branch: '' }
   }
-  let statusOutput = ''
+  const statusOutput = await runGit(worktreePath, ['status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none'])
   let branch = ''
-  try {
-    statusOutput = await runGit(worktreePath, ['status', '--porcelain'])
-  } catch {
-    return { exists: true, dirty: false, changedCount: 0, branch: '' }
-  }
   try {
     branch = (await runGit(worktreePath, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim()
   } catch {
@@ -308,7 +303,8 @@ export async function removeGitWorktree(options: RemoveGitWorktreeOptions): Prom
   let removed = false
   if (matchedIndex > 0) {
     if (dirExists) {
-      const args = ['worktree', 'remove']
+      // Git checks status again during removal. Keep untracked files visible to that check too.
+      const args = ['-c', 'status.showUntrackedFiles=all', 'worktree', 'remove']
       if (options.force) args.push('--force')
       args.push('--', worktreePath)
       await runGit(repoRoot, args)

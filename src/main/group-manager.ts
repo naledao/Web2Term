@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, posix, win32 } from 'node:path'
 import type { PreparedAttachment } from './file-access'
 import {
   GROUP_HANDOFF_MARKER,
@@ -32,6 +32,7 @@ import type {
   GroupDeliveryItem,
   GroupDeliveryKind,
   GroupMessage,
+  GroupRelayActionMode,
   GroupSnapshot,
   GroupSummary,
   GroupWorktreeOptions,
@@ -104,6 +105,7 @@ interface InternalDelivery extends GroupDeliveryItem {
   batchId: string
   serialBatchId: string | null
   originBatchId: string | null
+  relayMode: GroupRelayActionMode | null
   waitForBatchId: string | null
   peerAgentNames: string[]
   relaySources: RelaySourceNote[]
@@ -188,6 +190,7 @@ export class GroupManager {
   private readonly archiving = new Set<string>()
   private readonly resetting = new Set<string>()
   private readonly removingAgents = new Set<string>()
+  private readonly changingAgentDirectories = new Map<string, string>()
   private readonly commandWaitingReasons = new Map<string, string>()
   private readonly agentErrors = new Map<string, string>()
 
@@ -351,6 +354,7 @@ export class GroupManager {
     if (!group || group.archivedAt !== null || this.archiving.has(groupId) || this.resetting.has(groupId)) {
       throw new Error('群聊不可用或正在重置。')
     }
+    this.assertGroupDirectoriesIdle(groupId)
     this.resetting.add(groupId)
     const resetAgentIds: string[] = []
     try {
@@ -421,6 +425,7 @@ export class GroupManager {
 
   async archiveGroup(groupId: string): Promise<boolean> {
     if (this.archiving.has(groupId) || this.resetting.has(groupId) || this.deps.store.getGroup(groupId)?.archivedAt !== null) return false
+    this.assertGroupDirectoriesIdle(groupId)
     this.archiving.add(groupId)
     try {
       await this.stopAllInGroup(groupId)
@@ -480,6 +485,9 @@ export class GroupManager {
     if (conflict) throw new GroupAccountConflictError(conflict.name)
 
     const requestedLocalCwd = draft.localCwd?.trim() || ''
+    if (draft.localCwd !== undefined && !requestedLocalCwd) {
+      throw new Error('请输入或选择本机工作目录。')
+    }
     if (requestedLocalCwd) {
       if (group.sshHostId) {
         throw new Error('SSH 群聊不支持为新成员指定本机目录。')
@@ -538,24 +546,25 @@ export class GroupManager {
       this.rollbackNewAgent(agent.id)
       throw new Error('Agent 底层会话未就绪。')
     }
-    try {
-      agent = await this.createAgentWorktreeInternal(group, agent, runtime, {
-        branchName: draft.worktreeBranch
+    return this.withAgentDirectoryChange(agent, async () => {
+      try {
+        agent = await this.createAgentWorktreeInternal(group, agent, runtime, {
+          branchName: draft.worktreeBranch
+        })
+      } catch (error) {
+        this.rollbackNewAgent(agent.id)
+        throw error
+      }
+      this.deps.store.appendMessage({
+        groupId,
+        senderKind: 'system',
+        senderName: '系统',
+        text: `已添加成员「${agent.name}」（${agent.platformId}），并创建独立 Git worktree（分支 ${agent.worktreeBranch}）：${agent.worktreePath}。`
       })
-    } catch (error) {
-      this.rollbackNewAgent(agent.id)
-      throw error
-    }
-    this.deps.store.appendMessage({
-      groupId,
-      senderKind: 'system',
-      senderName: '系统',
-      text: `已添加成员「${agent.name}」（${agent.platformId}），并创建独立 Git worktree（分支 ${agent.worktreeBranch}）：${agent.worktreePath}。`
+      this.deps.onSessionsChanged()
+      this.deps.onGroupsChanged()
+      return agent
     })
-    this.deps.onSessionsChanged()
-    this.deps.onGroupsChanged()
-    this.deps.onGroupSnapshotChanged(groupId)
-    return agent
   }
 
   private rollbackNewAgent(agentId: string): void {
@@ -623,6 +632,7 @@ export class GroupManager {
   async removeAgent(agentId: string): Promise<boolean> {
     const current = this.deps.store.getAgent(agentId)
     if (!current || this.removingAgents.has(agentId) || this.archiving.has(current.groupId) || this.resetting.has(current.groupId)) return false
+    if (this.changingAgentDirectories.has(agentId)) throw new Error('请等待该成员的工作目录操作完成。')
     this.removingAgents.add(agentId)
     try {
       const items = (this.deliveries.get(current.groupId) ?? []).filter(item => item.agentId === agentId && this.isActive(item))
@@ -666,24 +676,26 @@ export class GroupManager {
     if (runtime.getKind() === 'local' && this.deps.worktreeService && !this.deps.worktreeService.isDirectory(target)) {
       throw new Error(`目标本机目录不存在：${target}`)
     }
-    if (!runtime.setWorkingDirectory) {
+    const setWorkingDirectory = runtime.setWorkingDirectory
+    if (!setWorkingDirectory) {
       throw new Error('当前会话不支持切换工作目录。')
     }
-    const nextCwd = await runtime.setWorkingDirectory(target)
-    const clearedWorktree = Boolean(agent.worktreePath && !this.samePath(agent.worktreePath, nextCwd))
-    const updated = clearedWorktree
-      ? this.deps.store.updateAgentWorktree(agent.id, { path: '', branch: '', repoRoot: '' })!
-      : agent
-    this.deps.store.appendMessage({
-      groupId: group.id,
-      senderKind: 'system',
-      senderName: '系统',
-      text: `成员「${agent.name}」的工作目录已切换为：${nextCwd}${clearedWorktree ? '（原 worktree 记录已解绑，目录本身未删除）。' : '。'}`
+    return this.withAgentDirectoryChange(agent, async () => {
+      const nextCwd = await setWorkingDirectory.call(runtime, target)
+      const clearedWorktree = Boolean(agent.worktreePath && !this.usesWorktree(agent, runtime))
+      const updated = clearedWorktree
+        ? this.deps.store.updateAgentWorktree(agent.id, { path: '', branch: '', repoRoot: '' })!
+        : agent
+      this.deps.store.appendMessage({
+        groupId: group.id,
+        senderKind: 'system',
+        senderName: '系统',
+        text: `成员「${agent.name}」的工作目录已切换为：${nextCwd}${clearedWorktree ? '（原 worktree 记录已解绑，目录本身未删除）。' : '。'}`
+      })
+      this.deps.onSessionsChanged()
+      this.deps.onGroupsChanged()
+      return updated
     })
-    this.deps.onSessionsChanged()
-    this.deps.onGroupsChanged()
-    this.deps.onGroupSnapshotChanged(group.id)
-    return updated
   }
 
   async createAgentWorktree(agentId: string, options: GroupWorktreeOptions = {}): Promise<GroupAgent> {
@@ -697,17 +709,18 @@ export class GroupManager {
     if (agent.worktreePath && this.deps.worktreeService?.isDirectory(agent.worktreePath)) {
       throw new Error(`该成员已绑定独立 worktree：${agent.worktreePath}。如需更换，请先移除原 worktree。`)
     }
-    const updated = await this.createAgentWorktreeInternal(group, agent, runtime, options)
-    this.deps.store.appendMessage({
-      groupId: group.id,
-      senderKind: 'system',
-      senderName: '系统',
-      text: `已为「${updated.name}」创建独立 Git worktree（分支 ${updated.worktreeBranch}）：${updated.worktreePath}。现在可与其他成员并行执行终端命令。`
+    return this.withAgentDirectoryChange(agent, async () => {
+      const updated = await this.createAgentWorktreeInternal(group, agent, runtime, options)
+      this.deps.store.appendMessage({
+        groupId: group.id,
+        senderKind: 'system',
+        senderName: '系统',
+        text: `已为「${updated.name}」创建独立 Git worktree（分支 ${updated.worktreeBranch}）：${updated.worktreePath}。`
+      })
+      this.deps.onSessionsChanged()
+      this.deps.onGroupsChanged()
+      return updated
     })
-    this.deps.onSessionsChanged()
-    this.deps.onGroupsChanged()
-    this.deps.onGroupSnapshotChanged(group.id)
-    return updated
   }
 
   async getAgentWorktreeStatus(agentId: string): Promise<GroupWorktreeStatus> {
@@ -731,40 +744,48 @@ export class GroupManager {
     if (!agent.worktreePath || !agent.worktreeRepoRoot) {
       throw new Error('该成员当前没有绑定独立 worktree。')
     }
-    if (!this.deps.worktreeService) {
+    const worktreeService = this.deps.worktreeService
+    if (!worktreeService) {
       throw new Error('Git worktree 服务不可用。')
     }
     const runtime = this.assertRuntimeIdleForCwdChange(agent)
-    const result = await this.deps.worktreeService.removeWorktree({
-      repoRoot: agent.worktreeRepoRoot,
-      worktreePath: agent.worktreePath,
-      branch: agent.worktreeBranch,
-      deleteBranch: options.deleteBranch,
-      force: options.force
-    })
-    let switchWarning = ''
-    if (runtime.setWorkingDirectory && this.deps.worktreeService.isDirectory(agent.worktreeRepoRoot)) {
-      try {
+    return this.withAgentDirectoryChange(agent, async () => {
+      const previousCwd = this.usesWorktree(agent, runtime) ? runtime.getLocalCwd() : ''
+      if (previousCwd) {
+        if (!runtime.setWorkingDirectory) throw new Error('当前会话不支持切换工作目录。')
         await runtime.setWorkingDirectory(agent.worktreeRepoRoot)
-      } catch (error) {
-        switchWarning = `（回到主目录失败：${error instanceof Error ? error.message : String(error)}）`
       }
-    }
-    const updated = this.deps.store.updateAgentWorktree(agent.id, { path: '', branch: '', repoRoot: '' })!
-    const notes = [
-      result.branchDeleted ? `分支「${agent.worktreeBranch}」已删除` : result.branchNote || '',
-      switchWarning
-    ].filter(Boolean).join('；')
-    this.deps.store.appendMessage({
-      groupId: group.id,
-      senderKind: 'system',
-      senderName: '系统',
-      text: `已移除「${updated.name}」的独立 worktree（${agent.worktreePath}）${notes ? '，' + notes : ''}。`
+      let result: Awaited<ReturnType<GroupWorktreeService['removeWorktree']>>
+      try {
+        result = await worktreeService.removeWorktree({
+          repoRoot: agent.worktreeRepoRoot,
+          worktreePath: agent.worktreePath,
+          branch: agent.worktreeBranch,
+          deleteBranch: options.deleteBranch,
+          force: options.force
+        })
+      } catch (error) {
+        if (previousCwd && worktreeService.isDirectory(previousCwd)) {
+          try {
+            await runtime.setWorkingDirectory?.(previousCwd)
+          } catch (restoreError) {
+            throw new Error(`${error instanceof Error ? error.message : String(error)}\n恢复原工作目录失败：${restoreError instanceof Error ? restoreError.message : String(restoreError)}`)
+          }
+        }
+        throw error
+      }
+      const updated = this.deps.store.updateAgentWorktree(agent.id, { path: '', branch: '', repoRoot: '' })!
+      const note = result.branchDeleted ? `分支「${agent.worktreeBranch}」已删除` : result.branchNote
+      this.deps.store.appendMessage({
+        groupId: group.id,
+        senderKind: 'system',
+        senderName: '系统',
+        text: `已移除「${updated.name}」的独立 worktree（${agent.worktreePath}）${note ? '，' + note : ''}。`
+      })
+      this.deps.onSessionsChanged()
+      this.deps.onGroupsChanged()
+      return updated
     })
-    this.deps.onSessionsChanged()
-    this.deps.onGroupsChanged()
-    this.deps.onGroupSnapshotChanged(group.id)
-    return updated
   }
 
   async unloadAgentPages(agentId: string): Promise<void> {
@@ -832,31 +853,27 @@ export class GroupManager {
     const agents = this.deps.store.listAgents(groupId)
     if (!agents.length) throw new Error('群里还没有 Agent，请先点击「添加 Agent」。')
 
+    const parsed = parseGroupMentions(text, agents)
+    const agentById = new Map(agents.map(agent => [agent.id, agent]))
+    const mentionAll = Boolean(draft.targetAll || parsed.mentionAll)
+    const explicitIds = new Set([...parsed.agentIds, ...(draft.targetAgentIds ?? [])])
+    if (!mentionAll && [...explicitIds].some(id => !agentById.has(id))) {
+      throw new Error('部分点名成员已移出群聊，请重新确认收件成员。')
+    }
+
     // Safety interlock: a fresh user turn cancels stale auto-relay hops and resets the budget.
     this.haltPendingRelays(groupId, 'user-message')
     this.relayCounters.set(groupId, 0)
     this.relayDispatches.set(groupId, 0)
     if (group.paused) this.deps.store.updateGroup(groupId, { paused: false })
 
-    const parsed = parseGroupMentions(text, agents)
-    const agentById = new Map(agents.map(agent => [agent.id, agent]))
-    const orderedExplicitIds: string[] = []
-    const explicitIds = new Set<string>()
-    for (const id of [...parsed.agentIds, ...(draft.targetAgentIds ?? [])]) {
-      if (agentById.has(id) && !explicitIds.has(id)) {
-        explicitIds.add(id)
-        orderedExplicitIds.push(id)
-      }
-    }
-    const mentionAll = Boolean(draft.targetAll || parsed.mentionAll)
-
     let targets: GroupAgent[] = []
     let kind: GroupDeliveryKind = 'user'
     if (mentionAll) {
       targets = agents.filter(agent => !agent.muted)
       kind = 'all'
-    } else if (orderedExplicitIds.length > 0) {
-      targets = orderedExplicitIds.map(id => agentById.get(id)!).filter(Boolean)
+    } else if (explicitIds.size > 0) {
+      targets = [...explicitIds].map(id => agentById.get(id)!)
       kind = 'user'
     } else if (group.dispatchMode === 'round_robin') {
       const next = nextRoundRobinAgent(agents, this.lastRoundRobinSpeaker.get(groupId) ?? null)
@@ -1143,47 +1160,44 @@ export class GroupManager {
         : Math.max(active.relayDepth, currentMaxDepth)
       const nextDepth = baseDepth + 1
       const depthAllowed = unlimited || baseDepth < group.maxRelayTurns
-      const dispatchAllowed = unlimited || currentDispatches < GROUP_MAX_RELAY_DISPATCHES_PER_TURN
-      if (targetAgents.length > 0 && depthAllowed && dispatchAllowed) {
+      if (targetAgents.length > 0 && depthAllowed) {
         const neutralizedText = neutralizeForeignCodeBlocks(text)
         const list = this.deliveries.get(group.id) ?? []
-        const activeSiblings = list.filter(other => other !== active && other.batchId === active.batchId && this.isActive(other))
-        const shouldWaitForBatch = relayAction.mode === 'join' && activeSiblings.length > 0
-        const waitForBatchId = shouldWaitForBatch ? active.batchId : null
+        const waitForBatchId = relayAction.mode === 'join' && isParallelSource ? active.batchId : null
+        const activeSiblings = waitForBatchId
+          ? list.filter(other => other.batchId === waitForBatchId && this.isActive(other))
+          : []
         const relayBatchId = randomUUID()
         const spawnedTargets: GroupAgent[] = []
         const mergedTargets: GroupAgent[] = []
-        const remainingBudget = unlimited
-          ? targetAgents.length
-          : Math.max(0, GROUP_MAX_RELAY_DISPATCHES_PER_TURN - currentDispatches)
-        const allowedTargets = targetAgents.slice(0, remainingBudget)
-        const skippedForBudget = targetAgents.slice(remainingBudget)
-
-        const created: GroupAgent[] = []
-        for (const target of allowedTargets) {
+        const skippedForBudget: GroupAgent[] = []
+        const source = {
+          agentName: agent.name,
+          sourceSeq: replyMessage.seq,
+          sourceContextSeq: replyMessage.contextSeq ?? replyMessage.seq,
+          triggerText: neutralizedText
+        }
+        for (const target of targetAgents) {
           const existing = list.find(item =>
             item.agentId === target.id &&
             item.kind === 'relay' &&
             item.relayEpoch === currentEpoch &&
             item.originBatchId === active.batchId &&
+            item.relayMode === relayAction.mode &&
             !item.abort.signal.aborted &&
             (item.status === 'queued' || (item.status === 'waiting' && item.waitForBatchId !== null))
           )
           if (existing) {
-            this.mergeRelaySource(existing, {
-              agentName: agent.name,
-              sourceSeq: replyMessage.seq,
-              sourceContextSeq: replyMessage.contextSeq ?? replyMessage.seq,
-              triggerText: neutralizedText
-            }, nextDepth, waitForBatchId)
+            this.mergeRelaySource(existing, source, nextDepth)
             mergedTargets.push(target)
-          } else {
-            created.push(target)
+          } else if (unlimited || currentDispatches + spawnedTargets.length < GROUP_MAX_RELAY_DISPATCHES_PER_TURN) {
             spawnedTargets.push(target)
+          } else {
+            skippedForBudget.push(target)
           }
         }
-        const isParallelFanOut = created.length > 1
-        for (const target of created) {
+        const isParallelFanOut = spawnedTargets.length > 1
+        for (const target of spawnedTargets) {
           this.enqueueDelivery({
             groupId: group.id,
             agent: target,
@@ -1196,17 +1210,13 @@ export class GroupManager {
             batchId: relayBatchId,
             serialBatchId: null,
             originBatchId: active.batchId,
+            relayMode: relayAction.mode,
             waitForBatchId,
-            peerAgentNames: isParallelFanOut ? created.filter(item => item.id !== target.id).map(item => item.name) : [],
-            initialWaitingReason: waitForBatchId
+            peerAgentNames: isParallelFanOut ? spawnedTargets.filter(item => item.id !== target.id).map(item => item.name) : [],
+            initialWaitingReason: activeSiblings.length > 0
               ? `等待并行成员（${activeSiblings.map(item => item.agentName).join('、')}）完成后汇总…`
               : '',
-            relaySources: [{
-              agentName: agent.name,
-              sourceSeq: replyMessage.seq,
-              sourceContextSeq: replyMessage.contextSeq ?? replyMessage.seq,
-              triggerText: neutralizedText
-            }]
+            relaySources: [source]
           }, false)
         }
         if (spawnedTargets.length > 0 || mergedTargets.length > 0) {
@@ -1229,12 +1239,12 @@ export class GroupManager {
         const parts: string[] = []
         if (spawnedTargets.length > 0) {
           const actionLabel = relayAction.mode === 'join'
-            ? (waitForBatchId ? `已登记汇总交接（等待 ${activeSiblings.map(item => item.agentName).join('、')} 完成后触发）` : '已触发汇总交接')
+            ? (activeSiblings.length > 0 ? `已登记汇总交接（等待 ${activeSiblings.map(item => item.agentName).join('、')} 完成后触发）` : '已触发汇总交接')
             : (isParallelFanOut ? '已并行自动交接' : '已自动交接')
           parts.push(`「${agent.name}」${actionLabel}给 ${spawnedTargets.map(item => `「${item.name}」`).join('、')}（${stepLabel}）。`)
         }
         if (mergedTargets.length > 0) {
-          parts.push(`「${agent.name}」的接力内容已合并到 ${mergedTargets.map(item => `「${item.name}」`).join('、')} 的待发汇总中。`)
+          parts.push(`「${agent.name}」的接力内容已合并到 ${mergedTargets.map(item => `「${item.name}」`).join('、')} 的待发${relayAction.mode === 'join' ? '汇总' : '交接'}中。`)
         }
         if (skippedForBudget.length > 0) {
           parts.push(`已达本轮总接力派发保护上限（${GROUP_MAX_RELAY_DISPATCHES_PER_TURN} 次），已跳过：${skippedForBudget.map(item => `「${item.name}」`).join('、')}。`)
@@ -1258,9 +1268,6 @@ export class GroupManager {
           knownAgents: agents.map(item => ({ name: item.name, muted: item.muted }))
         })
       } else if (targetAgents.length > 0) {
-        const reasonText = !depthAllowed
-          ? `已达到自动接力上限（${group.maxRelayTurns} 棒），已暂停继续派发。你可以继续发消息或点名指定下一位。`
-          : `已达到本轮总接力派发保护上限（${GROUP_MAX_RELAY_DISPATCHES_PER_TURN} 次），已暂停继续派发以防并行循环爆炸。你可以继续发消息或点名指定下一位。`
         console.info('[group] relay skipped: cap-reached', {
           groupId: group.id,
           from: agent.name,
@@ -1274,7 +1281,7 @@ export class GroupManager {
           groupId: group.id,
           senderKind: 'system',
           senderName: '系统',
-          text: reasonText
+          text: `已达到自动接力上限（${group.maxRelayTurns} 棒），已暂停继续派发。你可以继续发消息或点名指定下一位。`
         })
       }
     }
@@ -1359,6 +1366,7 @@ export class GroupManager {
       batchId?: string
       serialBatchId?: string | null
       originBatchId?: string | null
+      relayMode?: GroupRelayActionMode
       waitForBatchId?: string | null
       peerAgentNames?: string[]
       initialWaitingReason?: string
@@ -1399,6 +1407,7 @@ export class GroupManager {
       batchId: input.batchId ?? randomUUID(),
       serialBatchId: input.serialBatchId ?? null,
       originBatchId: input.originBatchId ?? null,
+      relayMode: input.relayMode ?? null,
       waitForBatchId,
       peerAgentNames: input.peerAgentNames ?? [],
       relaySources: input.relaySources ?? [],
@@ -1445,14 +1454,22 @@ export class GroupManager {
           this.finishDelivery(item, 'cancelled', 'cancelled', '成员正在移出群聊。')
           continue
         }
-        // Rule 1: each agent runs at most one turn at a time (FIFO per agent).
+        // Keep FIFO for ready work. A summary still waiting for its batch has no claim on the agent.
         const sameAgentBusy = list.some((other, otherIndex) =>
-          other !== item &&
+          otherIndex < index &&
           this.isActive(other) &&
-          other.agentId === item.agentId &&
-          (other.status !== 'queued' || otherIndex < index)
-        )
+          !other.waitForBatchId &&
+          other.agentId === item.agentId
+        ) || this.activeReplyMessages.has(item.agentId)
         if (sameAgentBusy) continue
+        if (this.changingAgentDirectories.has(item.agentId)) {
+          const reason = '等待成员的工作目录操作完成…'
+          if (item.waitingReason !== reason) {
+            item.waitingReason = reason
+            waitingChanged = true
+          }
+          continue
+        }
         // Rule 2: serial batches strictly wait for earlier items in the SAME batch only.
         const earlierSerialBusy = item.serialBatchId !== null && list.some((other, otherIndex) =>
           otherIndex < index &&
@@ -1490,6 +1507,7 @@ export class GroupManager {
 
     delivery.attempt++
     delivery.status = 'sending'
+    delivery.waitingReason = ''
     this.agentErrors.delete(agent.id)
     this.activeReplyMessages.set(agent.id, delivery)
     this.deps.store.updateMessage(delivery.replyMessageId, { status: 'sending', error: '' })
@@ -1506,7 +1524,7 @@ export class GroupManager {
     const sharedCwdPeers = parallelPeers.length > 0 ? this.findSharedCwdPeers(agent, allAgents, parallelPeers) : []
     const formatted = formatGroupDeltaPrompt({
       group,
-      self: agent,
+      self: this.usesWorktree(agent, runtime) ? agent : { ...agent, worktreePath: '', worktreeBranch: '' },
       agents: allAgents,
       unreadMessages: unread,
       includeOwnHistory,
@@ -1647,8 +1665,7 @@ export class GroupManager {
   private mergeRelaySource(
     target: InternalDelivery,
     source: RelaySourceNote,
-    nextDepth: number,
-    waitForBatchId: string | null
+    nextDepth: number
   ): void {
     target.relaySources.push(source)
     target.relayDepth = Math.max(target.relayDepth, nextDepth)
@@ -1657,10 +1674,6 @@ export class GroupManager {
     target.triggerText = target.relaySources
       .map(item => `【来自 ${item.agentName}（#${item.sourceSeq}）】\n${item.triggerText}`)
       .join('\n\n---\n\n')
-    if (waitForBatchId && !target.waitForBatchId) {
-      target.waitForBatchId = waitForBatchId
-      target.status = 'waiting'
-    }
   }
 
   private releaseBarrierDelivery(item: InternalDelivery): void {
@@ -1705,13 +1718,31 @@ export class GroupManager {
 
   private assertRuntimeIdleForCwdChange(agent: GroupAgent): GroupRuntimeAdapter {
     const runtime = this.deps.getRuntime(agent.sessionId)
-    if (!runtime || runtime.isDisposed()) throw new Error('Agent 底层会话不可用。')
+    if (!runtime || runtime.isDisposed() || this.removingAgents.has(agent.id)) throw new Error('Agent 底层会话不可用。')
     const hasActiveDelivery = (this.deliveries.get(agent.groupId) ?? [])
       .some(item => item.agentId === agent.id && this.isActive(item))
     if (hasActiveDelivery || this.activeReplyMessages.has(agent.id) || runtime.isBusy() || runtime.isTaskRunning()) {
       throw new Error('请等待该成员当前任务完成后再切换或修改工作目录。')
     }
     return runtime
+  }
+
+  private assertGroupDirectoriesIdle(groupId: string): void {
+    for (const changingGroupId of this.changingAgentDirectories.values()) {
+      if (changingGroupId === groupId) throw new Error('请等待群成员的工作目录操作完成。')
+    }
+  }
+
+  private async withAgentDirectoryChange<T>(agent: GroupAgent, change: () => Promise<T>): Promise<T> {
+    if (this.changingAgentDirectories.has(agent.id)) throw new Error('请等待该成员的工作目录操作完成。')
+    this.changingAgentDirectories.set(agent.id, agent.groupId)
+    try {
+      return await change()
+    } finally {
+      this.changingAgentDirectories.delete(agent.id)
+      this.pump(agent.groupId)
+      this.deps.onGroupSnapshotChanged(agent.groupId)
+    }
   }
 
   private async createAgentWorktreeInternal(
@@ -1726,6 +1757,9 @@ export class GroupManager {
     if (!this.deps.worktreeService) {
       throw new Error('Git worktree 服务不可用。')
     }
+    if (!runtime.setWorkingDirectory) {
+      throw new Error('当前会话不支持切换工作目录。')
+    }
     const sourceDir = runtime.getLocalCwd() || this.deps.getGroupBaseDirectory?.(group) || group.localCwd
     if (!sourceDir) {
       throw new Error('无法确定主仓库目录，请先为群聊归属本地 Git 项目或手动指定目录。')
@@ -1739,19 +1773,17 @@ export class GroupManager {
       targetPath: options.targetPath,
       baseRef: options.baseRef
     })
-    if (runtime.setWorkingDirectory) {
-      try {
-        await runtime.setWorkingDirectory(created.worktreePath)
-      } catch (error) {
-        await this.deps.worktreeService.removeWorktree({
-          repoRoot: created.repoRoot,
-          worktreePath: created.worktreePath,
-          branch: created.branch,
-          deleteBranch: true,
-          force: false
-        }).catch(() => {})
-        throw error
-      }
+    try {
+      await runtime.setWorkingDirectory(created.worktreePath)
+    } catch (error) {
+      await this.deps.worktreeService.removeWorktree({
+        repoRoot: created.repoRoot,
+        worktreePath: created.worktreePath,
+        branch: created.branch,
+        deleteBranch: true,
+        force: false
+      }).catch(() => {})
+      throw error
     }
     return this.deps.store.updateAgentWorktree(agent.id, {
       path: created.worktreePath,
@@ -1760,15 +1792,13 @@ export class GroupManager {
     })!
   }
 
-  private samePath(a: string, b: string): boolean {
-    const norm = (value: string): string => {
-      const trimmed = value.trim()
-      if (!trimmed) return ''
-      return /^[A-Za-z]:/.test(trimmed)
-        ? trimmed.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
-        : trimmed.replace(/\/+$/, '') || '/'
-    }
-    return Boolean(a && b && norm(a) === norm(b))
+  private usesWorktree(agent: GroupAgent, runtime?: GroupRuntimeAdapter): boolean {
+    if (!agent.worktreePath || runtime?.getKind() !== 'local') return false
+    const cwd = runtime.getLocalCwd()
+    const path = /^(?:[A-Za-z]:|\\\\)/.test(agent.worktreePath) ? win32 : posix
+    if (!path.isAbsolute(cwd)) return false
+    const relativeCwd = path.relative(agent.worktreePath, cwd)
+    return relativeCwd !== '..' && !relativeCwd.startsWith('..' + path.sep) && !path.isAbsolute(relativeCwd)
   }
 
   private computeAgentCwdKey(agent: GroupAgent): string {
@@ -1824,6 +1854,7 @@ export class GroupManager {
       target: runtime?.getTarget() ?? '本机',
       cwd: runtime?.getCwd() ?? '',
       sharesCwdWith,
+      usingWorktree: this.usesWorktree(agent, runtime),
       loaded: runtime?.isLoaded() ?? false,
       busy: runtime?.isBusy() ?? false,
       taskRunning: (runtime?.isTaskRunning() ?? false) || this.activeReplyMessages.has(agent.id),
