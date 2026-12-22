@@ -30,7 +30,9 @@ const runtimeClass = runtimeSource.statements.find(node => ts.isClassDeclaration
 const embedHandlers = runtimeClass.members.find(node => node.name?.getText(runtimeSource) === 'embedHandlers')
 const Runtime = new Script(ts.transpileModule(`class Actual { ${embedHandlers.getText(runtimeSource)} }; Actual`, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
-}).outputText).runInNewContext({})
+}).outputText).runInNewContext({
+  pendingTaskQuestion: task => task?.question ?? null
+})
 
 function fixture(platformId = 'chatgpt') {
   now = 1000
@@ -364,6 +366,7 @@ test('a human send after refused completion creates its own focus turn and canno
 test('group handoff replies finish the sender task cleanly without completion notifications, while plain replies stay open', () => {
   const f = fixture('gemini')
   const pageScripts = []
+  let handoffEnded = 0
   f.embed.liveContents = () => ({
     getURL: () => 'https://chat.example/c/chat-a',
     executeJavaScript: async script => { pageScripts.push(script); return true }
@@ -374,6 +377,7 @@ test('group handoff replies finish the sender task cleanly without completion no
     handoffId = null
     return true
   }
+  f.embed.handlers.onGroupHandoffTaskEnded = () => { handoffEnded++ }
 
   // Plain non-completion reply keeps task running and boundary unchanged.
   f.report({ event: 'task-finished', messageId: 'plain-reply', completed: false, live: true })
@@ -381,6 +385,7 @@ test('group handoff replies finish the sender task cleanly without completion no
   assert.equal(f.embed.taskPromptGeneration, 3)
   assert.equal(f.notifications(), 0)
   assert.equal(pageScripts.length, 0)
+  assert.equal(handoffEnded, 0)
 
   // Stale generation handoff must be ignored without consuming the pending handoff marker.
   handoffId = 'handoff-reply'
@@ -388,15 +393,17 @@ test('group handoff replies finish the sender task cleanly without completion no
   assert.equal(f.embed.interceptor.taskFinishedAt, null)
   assert.equal(f.embed.taskPromptGeneration, 3)
   assert.equal(handoffId, 'handoff-reply')
+  assert.equal(handoffEnded, 0)
 
-  // Live handoff reply clears page taskActive for the old generation, sets taskFinishedAt,
-  // advances the prompt boundary once, and does not trigger a "task completed" notification.
+  // Live handoff reply closes idle task state, clears page taskActive for the old generation,
+  // sets taskFinishedAt, advances the prompt boundary once, and does not notify task completed.
   now = 2500
   f.report({ event: 'task-finished', messageId: 'handoff-reply', completed: false, live: true })
   assert.equal(f.embed.interceptor.taskFinishedAt, 2500)
   assert.equal(f.embed.taskPromptGeneration, 4)
   assert.deepEqual(f.configurations, [4])
   assert.deepEqual(pageScripts, ['window.__cmdTerminalInterceptor?.finishIdleTask?.(3) ?? false'])
+  assert.equal(handoffEnded, 1)
   assert.equal(f.notifications(), 0)
   const diagnostic = f.diagnostics().at(-1).context
   assert.equal(diagnostic.completionDisposition, 'accepted')
@@ -406,6 +413,52 @@ test('group handoff replies finish the sender task cleanly without completion no
   f.report({ event: 'task-finished', messageId: 'handoff-reply', completed: false, live: true })
   assert.equal(f.embed.taskPromptGeneration, 4)
   assert.equal(pageScripts.length, 1)
+  assert.equal(handoffEnded, 1)
+})
+
+test('shouldEndGroupHandoffTask allows an idle recorded task and closes it on handoff, while blocking active steps', () => {
+  const stopped = []
+  let currentTask = { progress: { currentStep: null }, backgroundDependencies: [] }
+  const entry = {
+    platform: { id: 'gemini' },
+    groupHandoffReply: 'msg-1',
+    embed: { getInterceptorStatus: () => ({ pendingQuestion: null }) }
+  }
+  const host = Object.assign(new Runtime(), {
+    disposed: false,
+    embeds: new Map([['gemini', entry]]),
+    _groupId: 'group-1',
+    activePlatformId: 'gemini',
+    runner: { hasInFlightWork: () => false },
+    listPendingExecutions: () => [],
+    pendingTaskComputer: null,
+    pendingTaskCommand: null,
+    pendingTaskReply: null,
+    taskCoordinator: { current: () => currentTask },
+    stopAutonomousTask: (platformId, status) => { stopped.push({ platformId, status }); currentTask = null }
+  })
+  const handlers = host.embedHandlers(entry)
+
+  // Active step blocks handoff completion without consuming groupHandoffReply.
+  currentTask = { progress: { currentStep: { status: 'executing' } }, backgroundDependencies: [] }
+  assert.equal(handlers.shouldEndGroupHandoffTask('msg-1'), false)
+  assert.equal(entry.groupHandoffReply, 'msg-1')
+
+  // Waiting background dependency blocks handoff completion.
+  currentTask = { progress: { currentStep: null }, backgroundDependencies: [{ state: 'waiting' }] }
+  assert.equal(handlers.shouldEndGroupHandoffTask('msg-1'), false)
+
+  // Pending task tool blocks handoff completion.
+  currentTask = { progress: { currentStep: null }, backgroundDependencies: [] }
+  host.pendingTaskComputer = { platformId: 'gemini' }
+  assert.equal(handlers.shouldEndGroupHandoffTask('msg-1'), false)
+  host.pendingTaskComputer = null
+
+  // Passively recorded task (no active step/tool/question/wait) allows handoff end and is stopped.
+  assert.equal(handlers.shouldEndGroupHandoffTask('msg-1'), true)
+  assert.equal(entry.groupHandoffReply, undefined)
+  handlers.onGroupHandoffTaskEnded()
+  assert.deepEqual(stopped, [{ platformId: 'gemini', status: 'stopped' }])
 })
 
 test('finishIdleTask only clears taskActive for an idle matching generation', () => {

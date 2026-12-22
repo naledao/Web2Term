@@ -1765,9 +1765,31 @@ export class SessionRuntime {
         if (!isActive() || !this._groupId || entry.groupHandoffReply !== messageId) return false
         if (entry.embed?.getInterceptorStatus().pendingQuestion) return false
         if (this.runner.hasInFlightWork() || this.listPendingExecutions().length > 0) return false
-        if (this.taskCoordinator.current(platform.id)) return false
+        const task = this.taskCoordinator.current(platform.id)
+        if (task) {
+          const step = task.progress?.currentStep
+          const hasActiveStep = !!step && step.status !== 'delivered'
+          const hasPendingTaskTool = this.pendingTaskComputer?.platformId === platform.id ||
+            this.pendingTaskCommand?.lease.platformId === platform.id ||
+            this.pendingTaskReply?.lease.platformId === platform.id
+          if (hasActiveStep || hasPendingTaskTool || pendingTaskQuestion(task) ||
+            task.backgroundDependencies?.some(dep => dep.state === 'waiting')) return false
+        }
         entry.groupHandoffReply = undefined
         return true
+      },
+      onGroupHandoffTaskEnded: () => {
+        const task = this.taskCoordinator.current(platform.id)
+        if (!task) return
+        const step = task.progress?.currentStep
+        if ((!step || step.status === 'delivered') &&
+          this.pendingTaskComputer?.platformId !== platform.id &&
+          this.pendingTaskCommand?.lease.platformId !== platform.id &&
+          this.pendingTaskReply?.lease.platformId !== platform.id &&
+          !pendingTaskQuestion(task) &&
+          !task.backgroundDependencies?.some(dep => dep.state === 'waiting')) {
+          this.stopAutonomousTask(platform.id, 'stopped')
+        }
       },
       /*
        * ONLY the visible platform feeds the command loop.

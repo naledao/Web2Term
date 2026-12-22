@@ -500,6 +500,8 @@ export interface EmbedHandlers {
   onTaskCompleted(messageId?: string, source?: import('../shared/types').TaskActionSource): boolean | void
   /** Whether a settled non-completion reply explicitly ended a group member's turn via handoff. */
   shouldEndGroupHandoffTask?(messageId: string): boolean
+  /** Cleanly close an idle passively recorded task right before finishing a group handoff turn. */
+  onGroupHandoffTaskEnded?(): void
   /**
    * This view finished loading its page for the first time since it was created.
    *
@@ -3825,6 +3827,7 @@ export class ChatGptEmbed {
             }
             if (groupHandoffCandidate) {
               completionDisposition = 'accepted'
+              this.handlers.onGroupHandoffTaskEnded?.()
               const pageContents = this.liveContents()
               if (pageContents && typeof pageContents.executeJavaScript === 'function') {
                 void pageContents.executeJavaScript(
