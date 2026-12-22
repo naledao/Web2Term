@@ -131,11 +131,14 @@ export function GroupTabStrip({ snapshot, activeAgentSessionId, onSelectView, on
         const state = stateByAgent.get(agent.id)
         const pending = state?.pendingExecutions.length ?? 0
         return <button key={agent.id} type="button" role="tab" aria-selected={activeAgentSessionId === agent.sessionId}
-          title={agent.name + ' · ' + (platformById(agent.platformId)?.label ?? agent.platformId)}
+          title={agent.name + ' · ' + (platformById(agent.platformId)?.label ?? agent.platformId) + (state?.taskRunning ? '（工作中）' : '')}
           onClick={() => onSelectView(agent.sessionId)}>
           <span className="group-agent-dot" style={{ backgroundColor: agent.color }} aria-hidden="true" />
           <span className="group-tab-name">{agent.name}</span>
-          {state?.taskRunning ? <span className="group-tab-live" role="img" aria-label="生成中" /> : null}
+          {state?.taskRunning ? <span className="group-tab-live" aria-label="工作中">
+            <span className="group-tab-live__spinner" aria-hidden="true" />
+            <span>工作中</span>
+          </span> : null}
           {pending > 0 ? <span className="group-tab-count" aria-label={pending + ' 条待确认请求'}>{pending}</span> : null}
         </button>
       })}
