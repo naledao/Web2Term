@@ -48,7 +48,7 @@ import { DEFAULT_PLATFORM_ACCOUNT_ID, supportsPlatformAccounts } from '../shared
 import type { EmbedBounds, ExecutionRecord, InterceptorStatus, PendingQuestion } from '../shared/types'
 import type { TaskQuestionRequest } from '../shared/task-clarification'
 import type { FocusSendOutcome, FocusStopOutcome } from '../shared/focus-chat'
-import { GroupAccountConflictError, type GroupStore } from './group-store'
+import type { GroupStore } from './group-store'
 import type { AccountSendCoordinator, ResourceLeaseCoordinator } from './group-coordinators'
 
 export interface GroupRuntimeAdapter {
@@ -287,7 +287,7 @@ export class GroupManager {
       groupId: group.id,
       senderKind: 'system',
       senderName: '系统',
-      text: `群聊「${group.title}」已创建。同一个账号在本群内最多创建 1 个 Agent。`
+      text: `群聊「${group.title}」已创建。`
     })
     this.deps.onGroupsChanged()
     return group
@@ -494,8 +494,6 @@ export class GroupManager {
     if (!supportsPlatformAccounts(draft.platformId) && accountId !== DEFAULT_PLATFORM_ACCOUNT_ID) {
       throw new Error('该平台仅支持默认账号。')
     }
-    const conflict = this.deps.store.findAgentByAccount(groupId, draft.platformId, accountId)
-    if (conflict) throw new GroupAccountConflictError(conflict.name)
 
     const requestedLocalCwd = draft.localCwd?.trim() || ''
     if (draft.localCwd !== undefined && !requestedLocalCwd) {
@@ -599,8 +597,6 @@ export class GroupManager {
     if (runtime.getGroupId()) throw new Error('该会话已加入其他群聊。')
     const platformId = runtime.getPlatformId()
     const accountId = runtime.getAccountId(platformId)
-    const conflict = this.deps.store.findAgentByAccount(groupId, platformId, accountId)
-    if (conflict) throw new GroupAccountConflictError(conflict.name)
     const name = normalizeGroupAgentName(options.name ?? runtime.getTitle()) || '新成员'
     this.assertAgentNameNotReserved(groupId, name)
     const agent = this.deps.store.addAgent({
@@ -684,8 +680,6 @@ export class GroupManager {
     } else if (targetAccountId !== DEFAULT_PLATFORM_ACCOUNT_ID) {
       throw new Error('该平台仅支持默认账号。')
     }
-    const conflict = this.deps.store.findAgentByAccount(group.id, targetPlatformId, targetAccountId, agentId)
-    if (conflict) throw new GroupAccountConflictError(conflict.name)
 
     const runtime = this.deps.getRuntime(previous.sessionId)
     if (!runtime || runtime.isDisposed() || runtime.getGroupId() !== group.id) {
@@ -769,7 +763,7 @@ export class GroupManager {
       groupId: removed.groupId,
       senderKind: 'system',
       senderName: '系统',
-      text: `成员「${current.name}」已移出群聊，其账号槽位已释放，底层会话已回到单聊列表。${worktreeNote}`
+      text: `成员「${current.name}」已移出群聊，底层会话已回到单聊列表。${worktreeNote}`
     })
     this.deps.onSessionsChanged()
     this.deps.onGroupsChanged()
@@ -918,22 +912,6 @@ export class GroupManager {
     const agent = this.deps.store.getAgentBySessionId(sessionId)
     if (!agent) return new Set()
     return this.deps.store.occupiedAccountsInGroup(agent.groupId, platformId, agent.id)
-  }
-
-  assertCanSwitchSessionPlatform(sessionId: string, nextPlatformId: string): void {
-    const agent = this.deps.store.getAgentBySessionId(sessionId)
-    if (!agent) return
-    const runtime = this.deps.getRuntime(sessionId)
-    const nextAccountId = runtime?.getAccountId(nextPlatformId) || DEFAULT_PLATFORM_ACCOUNT_ID
-    const conflict = this.deps.store.findAgentByAccount(agent.groupId, nextPlatformId, nextAccountId, agent.id)
-    if (conflict) throw new GroupAccountConflictError(conflict.name)
-  }
-
-  assertCanSwitchSessionAccount(sessionId: string, platformId: string, nextAccountId: string): void {
-    const agent = this.deps.store.getAgentBySessionId(sessionId)
-    if (!agent) return
-    const conflict = this.deps.store.findAgentByAccount(agent.groupId, platformId, nextAccountId, agent.id)
-    if (conflict) throw new GroupAccountConflictError(conflict.name)
   }
 
   syncAgentIdentityFromSession(sessionId: string, platformId: string, accountId: string): void {
@@ -1752,7 +1730,11 @@ export class GroupManager {
         accountId: agent.accountId,
         onWaitingReason: reason => {
           if (delivery.abort.signal.aborted || !this.isActive(delivery) || delivery.status === 'working') return
-          if (delivery.waitingReason === reason) return
+          const nextStatus = reason.startsWith('等待同账号')
+            ? 'waiting'
+            : (delivery.status === 'waiting' && !delivery.waitForBatchId ? 'sending' : delivery.status)
+          if (delivery.waitingReason === reason && delivery.status === nextStatus) return
+          delivery.status = nextStatus
           delivery.waitingReason = reason
           this.deps.onGroupSnapshotChanged(delivery.groupId)
         },

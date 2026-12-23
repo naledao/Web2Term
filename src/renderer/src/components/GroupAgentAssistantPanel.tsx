@@ -100,9 +100,12 @@ export default function GroupAgentAssistantPanel({
   const messagesEndRef = useRef<HTMLDivElement>(null)
 
   const occupiedMap = useMemo(() => {
-    const map = new Map<string, string>()
+    const map = new Map<string, string[]>()
     for (const agent of existingAgents) {
-      map.set(accountSlotKey(agent.platformId, agent.accountId), agent.name)
+      const key = accountSlotKey(agent.platformId, agent.accountId)
+      const names = map.get(key)
+      if (names) names.push(agent.name)
+      else map.set(key, [agent.name])
     }
     return map
   }, [existingAgents])
@@ -416,9 +419,9 @@ export default function GroupAgentAssistantPanel({
           {!selection?.accounts.length ? (
             <option value={selectedAccountId}>加载账号…</option>
           ) : selection.accounts.map(account => {
-            const owner = occupiedMap.get(accountSlotKey(platformId, account.id))
+            const owners = occupiedMap.get(accountSlotKey(platformId, account.id))
             return <option key={account.id} value={account.id}>
-              {account.label}{owner ? `（同群·${owner}）` : ''}{account.hasQuota ? '' : '（无额度）'}
+              {account.label}{owners?.length ? `（同群·${owners.join('、')}）` : ''}{account.hasQuota ? '' : '（无额度）'}
             </option>
           })}
         </select>

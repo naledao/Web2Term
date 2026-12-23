@@ -1512,9 +1512,6 @@ function createSession(
       }
     },
     excludedGroupAccountIds: platformId => runtime ? (groupManager?.excludedAccountIdsForSession(runtime.id, platformId) ?? new Set()) : new Set(),
-    assertGroupAccountAvailable: (platformId, accountId) => {
-      if (runtime?.getGroupId()) groupManager?.assertCanSwitchSessionAccount(runtime.id, platformId, accountId)
-    },
     onGroupAssistantSettled: (text, groupTurnId) =>
       runtime?.getGroupId() ? groupManager?.onAgentReplySettled(runtime.id, text, groupTurnId) : undefined,
     shouldEndGroupTaskOnReply: text =>
@@ -2362,7 +2359,6 @@ function registerIpcHandlers(): void {
      */
     const platform = platformById(String(platformId ?? ''))
     if (!platform) return false
-    if (runtime.getGroupId()) groupManager?.assertCanSwitchSessionPlatform(runtime.id, platform.id)
     const switched = runtime.switchPlatform(platform.id)
     // Persist immediately: the stored platformId/url is what a restart reopens, and a switch
     // that is not written back would come back as the old site.
@@ -2427,7 +2423,6 @@ function registerIpcHandlers(): void {
     const platformId = owner.platformId
     const account = listPlatformAccounts(store, platformId).find(item => item.id === accountId)
     if (!account) throw new Error(`${ACCOUNT_PLATFORMS[platformId].label} 账号不可用。`)
-    if (runtime.getGroupId()) groupManager?.assertCanSwitchSessionAccount(runtime.id, platformId, account.id)
     await runtime.switchAccount(owner, account)
   }))
   ipcMain.handle(IpcChannels.platformAccountRemove, (event, owner, accountId) => serializeAccountOperation(async () => {
@@ -2441,14 +2436,14 @@ function registerIpcHandlers(): void {
       if (accountId === DEFAULT_PLATFORM_ACCOUNT_ID) throw new Error('默认账号不能删除。')
       if (!isPlatformAccountId(accountId)) throw new Error(`${label} 账号不可用。`)
       const accounts = listPlatformAccounts(store, platformId)
-      const archivedAgent = store.groups.archivedAgentForAccount(platformId, accountId)
-      if (archivedAgent) throw new Error('此账号仍绑定已归档群聊的 Agent「' + archivedAgent.name + '」。请先恢复群聊并更换其账号。')
+      const archivedAgents = store.groups.archivedAgentsForAccount(platformId, accountId)
+      if (archivedAgents.length > 0) {
+        const names = archivedAgents.map(agent => `「${agent.name}」`).join('、')
+        throw new Error(`此账号仍绑定已归档群聊的 Agent ${names}。请先恢复群聊并更换其账号。`)
+      }
       if (!accounts.some(item => item.id === accountId)) throw new Error(`${label} 账号不可用。`)
       if (scheduledTasks?.hasSendingPlatformAccount(platformId, accountId)) throw new Error(`该 ${label} 账号有定时任务正在投递，请稍后再试。`)
       for (const item of runtimes.values()) {
-        if (item.getGroupId() && item.getPlatformId() === platformId && item.getAccountId(platformId) === accountId) {
-          groupManager?.assertCanSwitchSessionAccount(item.id, platformId, DEFAULT_PLATFORM_ACCOUNT_ID)
-        }
         item.assertAccountRemovableSync(platformId, accountId)
       }
     }

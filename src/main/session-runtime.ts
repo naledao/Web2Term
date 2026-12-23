@@ -203,7 +203,9 @@ import { statSync } from 'node:fs'
 
 /** An AI send whose retry/pause/abort/throw handling falls back to SessionRuntime.queueSend's defaults. */
 type QueuedSend<T> = Omit<AiOutboundEnqueue<T>, 'retryable' | 'blockOnFailure' | 'aborted' | 'failed'> &
-  Partial<Pick<AiOutboundEnqueue<T>, 'retryable' | 'blockOnFailure' | 'aborted' | 'failed'>>
+  Partial<Pick<AiOutboundEnqueue<T>, 'retryable' | 'blockOnFailure' | 'aborted' | 'failed'>> & {
+    onAccountWaiting?: (reason: string) => void
+  }
 
 const SETTING_EXECUTION_MODE = 'executionMode'
 const SETTING_LOCAL_NOTES = 'localTerminalNotes'
@@ -324,7 +326,6 @@ export interface SessionRuntimeOptions {
   accountSendCoordinator?: AccountSendCoordinator
   acquireSharedCommand?: (record: ExecutionRecord, resourceKey: string, signal: AbortSignal, onWaiting: (reason: string) => void) => Promise<() => void>
   excludedGroupAccountIds?: (platformId: string) => ReadonlySet<string>
-  assertGroupAccountAvailable?: (platformId: string, accountId: string) => void
   onGroupAssistantSettled?: (text: string, groupTurnId?: string) => string | undefined
   shouldEndGroupTaskOnReply?: (text: string) => boolean
   onGroupTurnStopped?: (groupTurnId: string, error?: string) => void
@@ -2349,7 +2350,6 @@ export class SessionRuntime {
     if (this.switchingAccountPlatform) throw new Error(`正在切换 ${label} 账号。`)
     this.checkAccountSwitch(owner, platformId)
     if (account.id === this.accountIdFor(platformId)) {
-      this.options.assertGroupAccountAvailable?.(platformId, account.id)
       return
     }
     this.switchingAccountPlatform = platformId
@@ -2370,7 +2370,6 @@ export class SessionRuntime {
       if (isEphemeralConversation(previous.platform, owner.conversationId)) {
         this.accountLocations(platformId).set(this.accountIdFor(platformId), previous.platform.homeUrl)
       }
-      this.options.assertGroupAccountAvailable?.(platformId, account.id)
       if (adding) savePlatformAccount(this.options.store, platformId, account)
       this.activateAccount(platformId, account.id, true, previous.embed)
     } finally { this.switchingAccountPlatform = null }
@@ -2391,7 +2390,6 @@ export class SessionRuntime {
     const currentTargetAccount = supportsPlatformAccounts(platformId) ? this.accountIdFor(platformId) : DEFAULT_PLATFORM_ACCOUNT_ID
     const accountChanged = normalizedAccount !== currentTargetAccount
     if (!platformChanged && !accountChanged) {
-      this.options.assertGroupAccountAvailable?.(platformId, normalizedAccount)
       return
     }
     if (this.switchingAccountPlatform) throw new Error('正在切换平台或账号，请稍候。')
@@ -2420,7 +2418,6 @@ export class SessionRuntime {
           throw new Error(`${entry.platform.label} 原始页面有草稿，请先处理草稿再切换账号。`)
         }
       }
-      this.options.assertGroupAccountAvailable?.(platformId, normalizedAccount)
       if (isEphemeralConversation(previous.platform, previous.conversationId) && supportsPlatformAccounts(previous.platform.id)) {
         this.accountLocations(previous.platform.id).set(this.accountIdFor(previous.platform.id), previous.platform.homeUrl)
       }
@@ -3106,7 +3103,6 @@ export class SessionRuntime {
       const platformId = owner.platformId as AccountPlatformId
       const targetAccount = listPlatformAccounts(this.options.store, platformId).find(item => item.id === targetAccountId)
       if (!targetAccount || targetAccount.cleanupPending) throw new Error('目标账号不可用，请取消后重新交接。')
-      this.options.assertGroupAccountAvailable?.(platformId, targetAccountId)
       this.options.store.upsert({ id: target.id, url: job.handoffUrl!, title: this.customTitle || job.seed.session.title })
       rememberHandoffMode()
       this.continuity.install(job, summary, { targetAccountLabel: targetAccount.label })
@@ -3200,14 +3196,13 @@ export class SessionRuntime {
     if (handoff) {
       if (!supportsPlatformAccounts(owner.platformId)) throw new Error('当前平台不支持多账号交接。')
       const platformId = owner.platformId
+      const accounts = listPlatformAccounts(this.options.store, platformId)
       const excluded = this.options.excludedGroupAccountIds?.(platformId) ?? new Set<string>()
-      const candidates = listPlatformAccounts(this.options.store, platformId)
-        .filter(account => account.id === this.accountIdFor(platformId) || !excluded.has(account.id))
-      const nextAccount = nextAvailablePlatformAccount(candidates, this.accountIdFor(platformId))
+      const preferred = accounts.filter(account => account.id === this.accountIdFor(platformId) || !excluded.has(account.id))
+      const nextAccount = nextAvailablePlatformAccount(preferred, this.accountIdFor(platformId))
+        ?? nextAvailablePlatformAccount(accounts, this.accountIdFor(platformId))
       if (!nextAccount) {
-        throw new Error(excluded.size > 0
-          ? `当前 ${ACCOUNT_PLATFORMS[platformId].label} 其他有额度的账号均已在本群中占用，请先添加新的隔离账号。`
-          : `当前 ${ACCOUNT_PLATFORMS[platformId].label} 没有其他有额度的账号，请先在账号管理中添加账号或标记可用额度。`)
+        throw new Error(`当前 ${ACCOUNT_PLATFORMS[platformId].label} 没有其他有额度的账号，请先在账号管理中添加账号或标记可用额度。`)
       }
       targetAccountId = nextAccount.id
     }
@@ -3759,12 +3754,22 @@ export class SessionRuntime {
       ...request,
       execute: coordinator
         ? async (signal, item) => {
-          const permit = await coordinator.acquire(accountKey, this.id, this.summary().title || this.id.slice(0, 8), signal)
-            .catch(error => {
-              if (signal.aborted) return null
-              throw error
-            })
+          let waitedForAccount = false
+          const permit = await coordinator.acquire(
+            accountKey,
+            this.id,
+            this.summary().title || this.id.slice(0, 8),
+            signal,
+            reason => {
+              waitedForAccount = true
+              request.onAccountWaiting?.(reason)
+            }
+          ).catch(error => {
+            if (signal.aborted) return null
+            throw error
+          })
           if (!permit) return request.cancelled()
+          if (waitedForAccount) request.onAccountWaiting?.('')
           try { return await request.execute(signal, item) }
           finally { permit.release() }
         }
@@ -7103,6 +7108,7 @@ export class SessionRuntime {
       owner,
       sourceId: 'group:' + request.groupTurnId,
       text: request.text,
+      onAccountWaiting: request.onWaitingReason,
       ...(request.attachments?.length ? { attachments: request.attachments.map(file => ({ name: file.fileName, size: file.sizeBytes })) } : {}),
       signal: request.signal,
       execute: async signal => {

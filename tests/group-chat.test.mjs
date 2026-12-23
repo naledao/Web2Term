@@ -78,7 +78,7 @@ const {
   suggestDuplicateAgentName
 } = groupChat
 const { AccountSendCoordinator, ResourceLeaseCoordinator, normalizeResourceKey } = coordinators
-const { GroupAccountConflictError, GroupStore } = groupStoreMod
+const { GroupStore } = groupStoreMod
 const { GroupManager } = groupManagerMod
 const tick = () => new Promise(resolve => setImmediate(resolve))
 
@@ -351,7 +351,7 @@ test('ResourceLeaseCoordinator handles Windows path normalization and abort whil
   p1.release()
 })
 
-test('GroupStore enforces UNIQUE(group_id, platform_id, account_id) and releases slot on removal', () => {
+test('GroupStore allows multiple agents per account in one group, preserves session/name uniqueness, and migrates legacy UNIQUE constraint', () => {
   const db = createTestDb()
   for (const id of ['s1', 's2', 's3', 's4']) {
     db.prepare('INSERT INTO managed_sessions (id, group_id, archived_at, updated_at) VALUES (?, NULL, NULL, 1)').run(id)
@@ -361,26 +361,27 @@ test('GroupStore enforces UNIQUE(group_id, platform_id, account_id) and releases
   const g2 = store.createGroup({ title: '评审群' })
 
   const a1 = store.addAgent({ groupId: g1.id, sessionId: 's1', name: '架构师', platformId: 'chatgpt', accountId: 'default' })
+  const aDup = store.addAgent({ groupId: g1.id, sessionId: 's2', name: '分身', platformId: 'chatgpt', accountId: 'default' })
+  assert.equal(aDup.accountId, 'default')
   assert.throws(
-    () => store.addAgent({ groupId: g1.id, sessionId: 's2', name: '分身', platformId: 'chatgpt', accountId: 'default' }),
-    GroupAccountConflictError
+    () => store.addAgent({ groupId: g1.id, sessionId: 's1', name: '重复会话', platformId: 'claude', accountId: 'default' }),
+    /该会话已在本群中|UNIQUE constraint failed/
   )
-  const a2 = store.addAgent({ groupId: g1.id, sessionId: 's2', name: '开发者', platformId: 'chatgpt', accountId: 'acc-2' })
-  store.addAgent({ groupId: g2.id, sessionId: 's3', name: '评审官', platformId: 'chatgpt', accountId: 'default' })
-  assert.deepEqual([...store.occupiedAccountsInGroup(g1.id, 'chatgpt', a1.id)], ['acc-2'])
-  assert.throws(() => store.updateAgentIdentity(a2.id, 'chatgpt', 'default'), GroupAccountConflictError)
-
-  store.updateAgent(a1.id, { muted: true })
   assert.throws(
-    () => store.addAgent({ groupId: g1.id, sessionId: 's4', name: '替补', platformId: 'chatgpt', accountId: 'default' }),
-    GroupAccountConflictError
+    () => store.addAgent({ groupId: g1.id, sessionId: 's3', name: '架构师', platformId: 'claude', accountId: 'default' }),
+    /同名/
   )
+  const a2 = store.addAgent({ groupId: g1.id, sessionId: 's3', name: '开发者', platformId: 'chatgpt', accountId: 'acc-2' })
+  store.addAgent({ groupId: g2.id, sessionId: 's4', name: '评审官', platformId: 'chatgpt', accountId: 'default' })
+  assert.deepEqual([...store.occupiedAccountsInGroup(g1.id, 'chatgpt', a1.id)].sort(), ['acc-2', 'default'])
+  const switched = store.updateAgentIdentity(a2.id, 'chatgpt', 'default')
+  assert.equal(switched.accountId, 'default')
 
   const removed = store.removeAgent(a1.id)
   assert.deepEqual({ ...removed }, { groupId: g1.id, sessionId: 's1' })
   assert.equal(db.prepare('SELECT group_id FROM managed_sessions WHERE id = ?').get('s1').group_id, null)
-  const replacement = store.addAgent({ groupId: g1.id, sessionId: 's4', name: '新架构师', platformId: 'chatgpt', accountId: 'default' })
-  assert.equal(replacement.accountId, 'default')
+  assert.equal(store.getAgent(aDup.id)?.accountId, 'default')
+  assert.equal(store.getAgent(a2.id)?.accountId, 'default')
 
   const m1 = store.appendMessage({ groupId: g1.id, senderKind: 'user', senderName: '我', text: '大家好' })
   store.appendMessage({ groupId: g1.id, senderKind: 'system', senderName: '系统', text: '提示' })
@@ -388,14 +389,67 @@ test('GroupStore enforces UNIQUE(group_id, platform_id, account_id) and releases
   const m4 = store.appendMessage({ groupId: g1.id, senderKind: 'agent', senderAgentId: a2.id, senderName: '开发者', text: '收到', status: 'done' })
   assert.equal(m1.seq, 1)
   assert.equal(m4.seq, 4)
-  assert.deepEqual(store.listUnreadMessages(g1.id, 0, replacement.id).map(item => item.seq), [1, 4])
+  assert.deepEqual(store.listUnreadMessages(g1.id, 0, aDup.id).map(item => item.seq), [1, 4])
   assert.deepEqual(store.listUnreadMessages(g1.id, 0, a2.id).map(item => item.seq), [1])
 
-  assert.deepEqual(store.archiveGroup(g1.id).sort(), ['s2', 's4'])
+  assert.deepEqual(store.archiveGroup(g1.id).sort(), ['s2', 's3'])
+  assert.deepEqual(store.archivedAgentsForAccount('chatgpt', 'default').map(item => item.name), ['分身', '开发者'])
   assert.notEqual(db.prepare('SELECT archived_at FROM managed_sessions WHERE id = ?').get('s2').archived_at, null)
   store.unarchiveGroup(g1.id)
   assert.equal(db.prepare('SELECT archived_at FROM managed_sessions WHERE id = ?').get('s2').archived_at, null)
   db.close()
+
+  // Verify migration drops legacy UNIQUE(group_id, platform_id, account_id) without losing rows or session_id uniqueness.
+  const legacyDb = createTestDb()
+  for (const id of ['ls1', 'ls2']) {
+    legacyDb.prepare('INSERT INTO managed_sessions (id, group_id, archived_at, updated_at) VALUES (?, NULL, NULL, 1)').run(id)
+  }
+  legacyDb.exec(`
+    CREATE TABLE agent_groups (
+      id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', workspace_project_id TEXT, default_agent_id TEXT,
+      dispatch_mode TEXT NOT NULL DEFAULT 'mention', all_order TEXT NOT NULL DEFAULT 'parallel',
+      max_relay_turns INTEGER NOT NULL DEFAULT 3, paused INTEGER NOT NULL DEFAULT 0,
+      local_cwd TEXT NOT NULL DEFAULT '', ssh_host_id TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, archived_at INTEGER
+    );
+    CREATE TABLE group_agents (
+      id TEXT PRIMARY KEY,
+      group_id TEXT NOT NULL REFERENCES agent_groups(id) ON DELETE CASCADE,
+      session_id TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      color TEXT NOT NULL DEFAULT '#2f81f7',
+      role_prompt TEXT NOT NULL DEFAULT '',
+      platform_id TEXT NOT NULL,
+      account_id TEXT NOT NULL DEFAULT 'default',
+      muted INTEGER NOT NULL DEFAULT 0,
+      sync_direct_messages INTEGER NOT NULL DEFAULT 0,
+      sync_task_results INTEGER NOT NULL DEFAULT 0,
+      last_seen_group_seq INTEGER NOT NULL DEFAULT 0,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      UNIQUE(group_id, platform_id, account_id)
+    );
+    INSERT INTO agent_groups (id, title, created_at, updated_at) VALUES ('lg1', '旧群', 1, 1);
+    INSERT INTO group_agents (id, group_id, session_id, name, role_prompt, platform_id, account_id, sort_order, created_at, updated_at)
+      VALUES ('la1', 'lg1', 'ls1', '旧成员', '原提示词', 'chatgpt', 'default', 5, 1, 1);
+  `)
+  const migratedStore = new GroupStore(legacyDb)
+  const migratedFirst = migratedStore.getAgent('la1')
+  assert.equal(migratedFirst?.rolePrompt, '原提示词')
+  assert.equal(migratedFirst?.sortOrder, 5)
+  assert.equal(migratedFirst?.worktreePath, '')
+  const migratedSecond = migratedStore.addAgent({
+    groupId: 'lg1', sessionId: 'ls2', name: '新成员', platformId: 'chatgpt', accountId: 'default'
+  })
+  assert.equal(migratedSecond.accountId, 'default')
+  assert.throws(
+    () => legacyDb.prepare(
+      "INSERT INTO group_agents (id, group_id, session_id, name, platform_id, account_id, created_at, updated_at) VALUES ('la3', 'lg1', 'ls1', '重会话', 'claude', 'default', 2, 2)"
+    ).run(),
+    /UNIQUE constraint failed/
+  )
+  legacyDb.close()
 })
 
 function createGroupFixture(onSend = () => 'ok', extraDeps = {}) {
@@ -463,10 +517,11 @@ test('GroupManager serializes @全体, enforces auto-relay hop cap, and supports
   const group = manager.expandSessionToGroup('origin', '协作群')
   manager.updateGroup(group.id, { dispatchMode: 'auto_relay', maxRelayTurns: 1, allOrder: 'serial' })
 
-  assert.throws(() => manager.addAgent(group.id, { name: '冲突号', platformId: 'claude', accountId: 'default' }), GroupAccountConflictError)
+  const claudeTwin = manager.addAgent(group.id, { name: '同号助手', platformId: 'claude', accountId: 'default' })
+  assert.equal(claudeTwin.accountId, 'default')
+  assert.equal(await manager.removeAgent(claudeTwin.id), true)
   const dev = manager.addAgent(group.id, { name: '开发者', platformId: 'chatgpt', accountId: 'default' })
   assert.deepEqual([...manager.excludedAccountIdsForSession('origin', 'claude')], [])
-  assert.throws(() => manager.assertCanSwitchSessionPlatform(dev.sessionId, 'claude'), GroupAccountConflictError)
 
   // Send @全体 in serial mode: only 架构师 starts first.
   manager.sendUserMessage(group.id, { text: '@全体 请评审方案', targetAll: true })
@@ -1464,13 +1519,17 @@ test('updateAgentAsync switches platform or account, enforces uniqueness/idle gu
   // Non-identity sync edit preserves lastSeenGroupSeq.
   const kept = await manager.updateAgentAsync(a.id, { rolePrompt: '专注后端' })
   assert.ok(kept.lastSeenGroupSeq > 0)
-  // Cleanup-pending account and occupied slot are rejected before touching runtime.
+  // Cleanup-pending account and duplicate name are rejected before touching runtime.
   await assert.rejects(() => manager.updateAgentAsync(a.id, { platformId: 'chatgpt', accountId: 'acc-pending' }), /不可用/)
-  await assert.rejects(() => manager.updateAgentAsync(a.id, { platformId: 'claude', accountId: 'default' }), /审查/)
-  // Reserved/duplicate name is rejected before switching runtime.
   await assert.rejects(() => manager.updateAgentAsync(a.id, { name: '审查', platformId: 'chatgpt', accountId: 'acc-2' }), /同名/)
   assert.equal(runtimes.get(a.sessionId).getPlatformId(), 'chatgpt')
   assert.equal(runtimes.get(a.sessionId).getAccountId(), 'default')
+
+  // Switching onto an account already used by another member in the same group is allowed.
+  const sharedSwitched = await manager.updateAgentAsync(a.id, { platformId: 'claude', accountId: 'default' })
+  assert.equal(sharedSwitched.platformId, 'claude')
+  assert.equal(sharedSwitched.accountId, 'default')
+  assert.equal(store.getAgent(b.id).accountId, 'default')
 
   // Same-platform switch to another account updates identity, name, prompt, resets cursor and logs system message.
   const sameSwitched = await manager.updateAgentAsync(a.id, {
@@ -1620,6 +1679,71 @@ function mountAgentDialog(props, api) {
 const defaultAccount = { id: 'default', label: '默认账号', hasQuota: true }
 const originalAgent = { id: 'agent', name: '开发', platformId: 'chatgpt', accountId: 'default', color: '#ffffff' }
 const freeAccount = { id: 'free', label: '空闲账号', hasQuota: true }
+
+test('parallel dispatch for same-account agents serializes submit and clears waiting state once sending starts', async () => {
+  const coordinator = new AccountSendCoordinator()
+  const activeSends = []
+  let maxConcurrentSends = 0
+  const releaseSend = []
+  const { db, manager } = createGroupFixture(async req => {
+    const key = `${req.platformId}:${req.accountId}`
+    const permit = await coordinator.acquire(key, req.groupTurnId, req.groupTurnId, req.signal, req.onWaitingReason)
+    try {
+      req.onWaitingReason?.('')
+      activeSends.push(req.groupTurnId)
+      maxConcurrentSends = Math.max(maxConcurrentSends, activeSends.length)
+      await new Promise(resolve => releaseSend.push(resolve))
+      const idx = activeSends.indexOf(req.groupTurnId)
+      if (idx >= 0) activeSends.splice(idx, 1)
+      return 'ok'
+    } finally {
+      permit.release()
+    }
+  }, { accountSendCoordinator: coordinator })
+
+  const group = manager.createGroup({ title: '同号并行群', allOrder: 'parallel' })
+  const a = manager.addAgent(group.id, { name: '开发A', platformId: 'chatgpt', accountId: 'default' })
+  const b = manager.addAgent(group.id, { name: '开发B', platformId: 'chatgpt', accountId: 'default' })
+  manager.sendUserMessage(group.id, { text: '@全体 并行检查', targetAll: true })
+  await tick()
+
+  assert.equal(maxConcurrentSends, 1)
+  let deliveries = manager.getSnapshot(group.id).deliveries
+  assert.equal(deliveries.find(item => item.agentId === a.id).status, 'sending')
+  const bWaiting = deliveries.find(item => item.agentId === b.id)
+  assert.equal(bWaiting.status, 'waiting')
+  assert.match(bWaiting.waitingReason, /等待同账号/)
+
+  // Once A finishes submitting, B clears waitingReason and moves into sending.
+  releaseSend.shift()()
+  await tick()
+  deliveries = manager.getSnapshot(group.id).deliveries
+  assert.equal(deliveries.find(item => item.agentId === a.id).status, 'working')
+  assert.equal(deliveries.find(item => item.agentId === b.id).status, 'sending')
+  assert.equal(deliveries.find(item => item.agentId === b.id).waitingReason, '')
+
+  releaseSend.shift()()
+  await tick()
+  deliveries = manager.getSnapshot(group.id).deliveries
+  assert.equal(deliveries.find(item => item.agentId === b.id).status, 'working')
+  db.close()
+})
+
+test('GroupAgentDialog allows reusing accounts already in the group and lists all sharing members', async () => {
+  const peer = { id: 'peer', name: '评审', platformId: 'chatgpt', accountId: 'default', color: '#000000' }
+  const dialog = mountAgentDialog({ existingAgents: [originalAgent, peer] }, {
+    listPlatformAccounts: async () => [defaultAccount]
+  })
+  dialog.loadAccounts()
+  await tick()
+  const elements = dialog.render()
+  const accountSelect = elements.filter(node => node.type === 'select')[1]
+  assert.equal(accountSelect.props.value, 'default')
+  const defaultOption = elements.find(node => node.type === 'option' && node.props.value === 'default')
+  assert.equal(Boolean(defaultOption.props.disabled), false)
+  assert.match(defaultOption.props.children.join(''), /同群已有：开发、评审/)
+  assert.equal(elements.find(node => node.props.type === 'submit').props.disabled, false)
+})
 
 test('replaying the initial account effect still preselects an unused account for a role copy', async () => {
   const dialog = mountAgentDialog({ existingAgents: [originalAgent], cloneFromAgent: originalAgent }, {

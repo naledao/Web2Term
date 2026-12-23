@@ -359,10 +359,13 @@ export function GroupAgentDialog({ groupId, groupTitle = '', groupDispatchMode =
   }, [])
 
   const occupiedMap = useMemo(() => {
-    const map = new Map<string, string>()
+    const map = new Map<string, string[]>()
     for (const agent of existingAgents) {
       if (editingAgent && agent.id === editingAgent.id) continue
-      map.set(accountSlotKey(agent.platformId, agent.accountId), agent.name)
+      const key = accountSlotKey(agent.platformId, agent.accountId)
+      const names = map.get(key)
+      if (names) names.push(agent.name)
+      else map.set(key, [agent.name])
     }
     return map
   }, [existingAgents, editingAgent])
@@ -406,7 +409,6 @@ export function GroupAgentDialog({ groupId, groupTitle = '', groupDispatchMode =
     return () => { active = false }
   }, [platformId, originalAccountId, editingAccountLabel])
 
-  const selectedOccupiedBy = occupiedMap.get(accountSlotKey(platformId, accountId))
   const identityChanged = Boolean(isEdit && editingAgent && (platformId !== editingAgent.platformId || accountId !== editingAgent.accountId))
 
   const addIsolatedAccount = async (): Promise<void> => {
@@ -436,10 +438,6 @@ export function GroupAgentDialog({ groupId, groupTitle = '', groupDispatchMode =
     const useCustomCwd = !isEdit && !groupIsSsh && workdirMode === 'custom'
     if (useCustomCwd && !customCwd.trim()) {
       setError('请输入或选择本机工作目录。')
-      return
-    }
-    if (selectedOccupiedBy) {
-      setError(`该账号已被本群「${selectedOccupiedBy}」占用。同一个账号在本群内只能创建 1 个 Agent。`)
       return
     }
     setBusy(true)
@@ -634,7 +632,7 @@ export function GroupAgentDialog({ groupId, groupTitle = '', groupDispatchMode =
               </select>
             </label>
             <label className="group-dialog__field">
-              <span>绑定账号（同群唯一）</span>
+              <span>绑定账号</span>
               <select value={accountId} disabled={interactionBusy || !selection} onChange={event => {
                 const accountId = event.target.value
                 setAccountSelection(current => current?.platformId === platformId ? { ...current, accountId } : current)
@@ -642,9 +640,9 @@ export function GroupAgentDialog({ groupId, groupTitle = '', groupDispatchMode =
                 {!selection?.accounts.length ? <option value={accountId}>
                   {originalAccountId ? editingAccountLabel : '加载中…'}
                 </option> : selection.accounts.map(account => {
-                  const owner = occupiedMap.get(accountSlotKey(platformId, account.id))
-                  return <option key={account.id} value={account.id} disabled={Boolean(owner)}>
-                    {account.label}{owner ? `（已在本群中 · ${owner}）` : ''}{account.hasQuota ? '' : '（无额度）'}
+                  const owners = occupiedMap.get(accountSlotKey(platformId, account.id))
+                  return <option key={account.id} value={account.id}>
+                    {account.label}{owners?.length ? `（同群已有：${owners.join('、')}）` : ''}{account.hasQuota ? '' : '（无额度）'}
                   </option>
                 })}
               </select>
@@ -654,7 +652,7 @@ export function GroupAgentDialog({ groupId, groupTitle = '', groupDispatchMode =
             保存设定后将切换底层会话的平台/账号，并重置已读游标（下次发言重新同步群聊上下文）。
           </p> : null}
           {supportsPlatformAccounts(platformId) ? <div className="group-dialog__field">
-            <span>没有空闲账号？直接新建隔离账号</span>
+            <span>需要独立账号隔离？新增隔离账号</span>
             <div className="group-dialog__inline-add">
               <input value={newAccountLabel} maxLength={40} placeholder="例如：工作号 2" onChange={event => setNewAccountLabel(event.target.value)} />
               <button type="button" className="group-dialog__btn" disabled={interactionBusy || !selection || !newAccountLabel.trim()} onClick={() => void addIsolatedAccount()}>
@@ -662,9 +660,6 @@ export function GroupAgentDialog({ groupId, groupTitle = '', groupDispatchMode =
               </button>
             </div>
           </div> : null}
-          {selectedOccupiedBy ? <p className="group-dialog__error" role="alert">
-            该账号已被「{selectedOccupiedBy}」占用。同一个账号在同一个群聊内最多只能创建 1 个 Agent。
-          </p> : null}
         <label className="group-dialog__field">
           <span>角色职责提示词（可选）</span>
           <textarea value={rolePrompt} maxLength={4000} placeholder="描述该 Agent 在群聊中的职责、风格或关注重点…" onChange={event => setRolePrompt(event.target.value)} />
@@ -760,12 +755,12 @@ export function GroupAgentDialog({ groupId, groupTitle = '', groupDispatchMode =
             <span className="group-dialog__spacer" />
           </> : null}
           <button type="button" className="group-dialog__btn" disabled={interactionBusy} onClick={onClose}>取消</button>
-          <button type="submit" className="group-dialog__btn is-primary" disabled={interactionBusy || needsAccountSelection || Boolean(selectedOccupiedBy)}>
+          <button type="submit" className="group-dialog__btn is-primary" disabled={interactionBusy || needsAccountSelection}>
             {busy ? '保存中…' : isEdit ? '保存设定' : '添加到群聊'}
           </button>
         </div>
       </form> : <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-        <p className="group-dialog__hint">把现有独立单聊拉入群聊（保留历史、终端与工具状态）。若其账号已被本群占用，会置灰阻止拉入。</p>
+        <p className="group-dialog__hint">把现有独立单聊拉入群聊（保留历史、终端与工具状态，支持与本群成员共用同一账号）。</p>
         <div className="group-dialog__existing-list">
           {standaloneSessions.length === 0 ? <p className="group-dialog__hint">暂无可拉入的独立单聊会话。</p> : standaloneSessions.map(session => {
             const label = platformById(session.platformId)?.label ?? session.platformId
