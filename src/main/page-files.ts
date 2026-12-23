@@ -573,50 +573,60 @@ export async function sendPageFiles(
       pending.delete(id)
     }
   }
-  const dispatchNativeChooserClick = async (value: NativeChooserClick): Promise<boolean> => {
+  type ChooserClickDispatch =
+    | { ok: true; method: 'cdp' | 'send-input'; ownerFocused?: boolean | null; fallback?: 'cdp-unfocused' }
+    | { ok: false }
+  const dispatchCdpClick = async (x: number, y: number): Promise<boolean> => {
+    for (const event of [
+      { type: 'mouseMoved' },
+      { type: 'mousePressed', button: 'left', buttons: 1, clickCount: 1 },
+      { type: 'mouseReleased', button: 'left', buttons: 0, clickCount: 1 }
+    ]) {
+      if (!current() || signal.aborted || detached) return false
+      await command('Input.dispatchMouseEvent', { ...event, x, y })
+    }
+    return true
+  }
+  const dispatchNativeChooserClick = async (value: NativeChooserClick): Promise<ChooserClickDispatch> => {
     if (contents.isDestroyed() || ![value.x, value.y].every((coordinate) => Number.isFinite(coordinate) && coordinate >= 0 && coordinate <= 100000)) {
       log('chooser-native-click-blocked', { reason: contents.isDestroyed() ? 'destroyed' : 'invalid-coords', background: !!options.background })
-      return false
+      return { ok: false }
     }
     if (options.background) {
       // Target the background page through its existing debugger session. CDP
       // takes viewport CSS pixels and needs no top-level window activation.
-      const { x, y } = value
-      for (const event of [
-        { type: 'mouseMoved' },
-        { type: 'mousePressed', button: 'left', buttons: 1, clickCount: 1 },
-        { type: 'mouseReleased', button: 'left', buttons: 0, clickCount: 1 }
-      ]) {
-        if (!current() || signal.aborted || detached) return false
-        await command('Input.dispatchMouseEvent', { ...event, x, y })
-      }
-      return true
+      return await dispatchCdpClick(value.x, value.y) ? { ok: true, method: 'cdp' } : { ok: false }
+    }
+    let ownerFocused: boolean | null = null
+    let pageFocused = false
+    try {
+      ownerFocused = BrowserWindow.fromWebContents(contents)?.isFocused() ?? null
+      pageFocused = contents.isFocused()
+    } catch (error) {
+      log('chooser-native-click-blocked', { reason: 'exception', message: (error as Error)?.message?.slice(0, 120) || 'error', background: false })
+      return { ok: false }
+    }
+    if (ownerFocused === false || !pageFocused) {
+      // Avoid stealing OS foreground focus or failing synchronously when Electron
+      // has not focused the embedded page; reuse the attached CDP session instead.
+      return await dispatchCdpClick(value.x, value.y)
+        ? { ok: true, method: 'cdp', ownerFocused, fallback: 'cdp-unfocused' }
+        : { ok: false }
     }
     const zoom = contents.getZoomFactor()
     if (!Number.isFinite(zoom) || zoom <= 0 || value.x * zoom > 100000 || value.y * zoom > 100000) {
       log('chooser-native-click-blocked', { reason: 'invalid-zoom', background: false })
-      return false
+      return { ok: false }
     }
     const position = { x: Math.round(value.x * zoom), y: Math.round(value.y * zoom) }
     try {
-      // Electron drops sendInputEvent when its BrowserWindow/webContents is not
-      // focused. Gemini's file chooser is especially strict about this because
-      // it requires a live user activation, so make the embedded page the input
-      // target before dispatching the trusted mouse sequence.
-      const ownerWindow = BrowserWindow.fromWebContents(contents)
-      if (ownerWindow && !ownerWindow.isFocused()) ownerWindow.focus()
-      if (!contents.isFocused()) contents.focus()
-      if (!contents.isFocused()) {
-        log('chooser-native-click-blocked', { reason: 'not-focused', ownerFocused: ownerWindow?.isFocused() ?? null, background: false })
-        return false
-      }
       contents.sendInputEvent({ type: 'mouseMove', ...position })
       contents.sendInputEvent({ type: 'mouseDown', ...position, button: 'left', clickCount: 1 })
       contents.sendInputEvent({ type: 'mouseUp', ...position, button: 'left', clickCount: 1 })
-      return true
+      return { ok: true, method: 'send-input', ownerFocused }
     } catch (error) {
       log('chooser-native-click-blocked', { reason: 'exception', message: (error as Error)?.message?.slice(0, 120) || 'error', background: false })
-      return false
+      return { ok: false }
     }
   }
   const flattenedChooserInput = async (): Promise<{
@@ -790,6 +800,7 @@ export async function sendPageFiles(
         const chooserDeadline = chooserStartedAt + 8000
         let entryActivated = false
         let lastNativeClickAt = 0
+        let lastNativeClickKind = ''
         let lastInputProbeAt = 0
         let chooserClickAttempts = 0
         let lastEntryState = ''
@@ -810,18 +821,24 @@ export async function sendPageFiles(
             if (entryState !== lastEntryState) { log('chooser-entry-state', { state: entryState }); lastEntryState = entryState }
             if (result !== true && result !== 'waiting') {
               if (nativeClick) {
-                if (!await dispatchNativeChooserClick(nativeClick)) {
+                const click = await dispatchNativeChooserClick(nativeClick)
+                if (!click.ok) {
                   try { log('chooser-diagnostics', diagnosticSnapshot(await call('fileChooserDiagnostics', token))) } catch { log('chooser-diagnostics-unavailable') }
                   return finish('upload-failed', 'native-click-dispatch-failed')
                 }
                 chooserClickAttempts += 1
                 lastNativeClickAt = Date.now()
+                lastNativeClickKind = nativeClick.kind
                 const target = safeClickTarget(nativeClick.target)
                 const measured = safeClickMeasured(nativeClick.measured)
                 log('chooser-native-click', {
                   kind: nativeClick.kind, attempt: chooserClickAttempts,
                   x: Math.round(nativeClick.x), y: Math.round(nativeClick.y),
-                  background: !!options.background, ...(target ? { target } : {}), ...(measured ? { measured } : {})
+                  background: !!options.background,
+                  method: click.method,
+                  ...(click.ownerFocused !== undefined ? { ownerFocused: click.ownerFocused } : {}),
+                  ...(click.fallback ? { fallback: click.fallback } : {}),
+                  ...(target ? { target } : {}), ...(measured ? { measured } : {})
                 })
                 if (nativeClick.status === 'activated') {
                   entryActivated = true
@@ -839,8 +856,13 @@ export async function sendPageFiles(
             }
           }
           if (chooser) break
-          if (lastNativeClickAt && Date.now() - lastNativeClickAt >= 250 && Date.now() - lastInputProbeAt >= 250) {
+          if (lastNativeClickAt && (lastNativeClickKind === 'caption' || lastNativeClickKind === 'native') &&
+              Date.now() - lastNativeClickAt >= 250 && Date.now() - lastInputProbeAt >= 250) {
             lastInputProbeAt = Date.now()
+            if (await call('hasExternalPicker') === true) {
+              try { log('chooser-diagnostics', diagnosticSnapshot(await call('fileChooserDiagnostics', token))) } catch { log('chooser-diagnostics-unavailable') }
+              return finish('upload-failed', 'external-picker-open')
+            }
             const input = await flattenedChooserInput()
             if (input) {
               chooser = { backendNodeId: input.backendNodeId, mode: 'selectMultiple' }
@@ -877,6 +899,7 @@ export async function sendPageFiles(
             } catch { log('chooser-retry-unavailable', { attempt: chooserClickAttempts }) }
             entryActivated = false
             lastNativeClickAt = 0
+            lastNativeClickKind = ''
           }
           await pause(50)
         }

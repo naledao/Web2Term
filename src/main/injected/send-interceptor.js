@@ -10219,7 +10219,7 @@
           fileSend.selected = false
         }
         state.programmatic = true
-        if (!fileSend.selected) { fileSend.chooserControls = new WeakSet(); fileSend.chooserSteps = {}; fileSend.lastChooserClick = null }
+        if (!fileSend.selected) { fileSend.chooserControls = new WeakSet(); fileSend.chooserSteps = {}; fileSend.lastChooserClick = null; fileSend.chooserStabilization = null }
         return fileSend.selected ? 'resume' : 'ok'
       }
       const root = attachmentRoot()
@@ -10237,7 +10237,7 @@
       input?.setAttribute('data-codex-file-input', token)
       state.programmatic = true
       fileSend = { token, files, input, selected: false, edited: false, submitted: false, baselineUser: null, baselineAssistant: null,
-        chooserControls: new WeakSet(), chooserSteps: {}, lastChooserClick: null }
+        chooserControls: new WeakSet(), chooserSteps: {}, lastChooserClick: null, chooserStabilization: null }
       return 'ok'
     },
     fileSendStatus,
@@ -10364,11 +10364,61 @@
         clone.querySelectorAll('svg, mat-icon, gem-icon, [aria-hidden="true"]').forEach((icon) => icon.remove())
         return labels.includes(collapse(node.getAttribute('aria-label') || '')) || labels.includes(collapse(clone.textContent || ''))
       })
+      const rectSnapshotOf = (node, menuHost) => {
+        const rect = node.getBoundingClientRect?.()
+        if (!rect || !Number.isFinite(rect.left) || !Number.isFinite(rect.top) || !Number.isFinite(rect.width) ||
+          !Number.isFinite(rect.height) || rect.width <= 0 || rect.height <= 0) return null
+        const menuRect = menuHost?.getBoundingClientRect?.()
+        const hasMenuRect = menuRect && Number.isFinite(menuRect.left) && Number.isFinite(menuRect.top) &&
+          Number.isFinite(menuRect.width) && Number.isFinite(menuRect.height) && menuRect.width > 0 && menuRect.height > 0
+        return {
+          left: rect.left, top: rect.top, width: rect.width, height: rect.height,
+          menuLeft: hasMenuRect ? menuRect.left : null, menuTop: hasMenuRect ? menuRect.top : null,
+          menuWidth: hasMenuRect ? menuRect.width : null, menuHeight: hasMenuRect ? menuRect.height : null
+        }
+      }
+      const boxesClose = (a, b) => !!a && !!b &&
+        ['left', 'top', 'width', 'height', 'menuLeft', 'menuTop', 'menuWidth', 'menuHeight'].every((key) =>
+          (a[key] === null && b[key] === null) ||
+          (typeof a[key] === 'number' && typeof b[key] === 'number' && Math.abs(a[key] - b[key]) <= 1))
+      const hasRunningMenuAnimation = (node, menuHost) => {
+        const target = menuHost || node
+        if (!target || typeof target.getAnimations !== 'function') return false
+        try {
+          return target.getAnimations({ subtree: true }).some((anim) =>
+            anim?.playState === 'running' && anim.effect?.getTiming?.().iterations !== Infinity)
+        } catch (_) {
+          return false
+        }
+      }
+      const waitForStableMenuItem = (node) => {
+        try { node.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }) } catch (_) { /* use the measured rect */ }
+        const menuHost = node.closest?.('[role="menu"], gem-menu, .mat-mdc-menu-panel')
+        const box = rectSnapshotOf(node, menuHost)
+        if (!box) return false
+        const now = Date.now()
+        const prev = fileSend.chooserStabilization
+        if (!prev || prev.node !== node || !boxesClose(prev.box, box)) {
+          fileSend.chooserStabilization = { node, box, firstSeenAt: now, stableSince: now }
+          return false
+        }
+        prev.box = box
+        if (now - prev.firstSeenAt < 800 && (now - prev.stableSince < 100 || hasRunningMenuAnimation(node, menuHost))) {
+          return false
+        }
+        return true
+      }
       // Only the unique local upload entry in a visible menu qualifies. Drive/photos,
       // hidden helper buttons and filenames mentioned in history cannot qualify.
-      // It can open a chooser directly OR expose the measured local submenu;
-      // the main process polls until the native chooser event arrives.
-      if (candidates.length === 1 && !fileSend.chooserSteps.caption && unused(candidates[0])) return clickOnce('caption', candidates[0], 'waiting')
+      // Wait for upward-opening menu animations to settle before returning a point,
+      // otherwise the measured local-upload rect can shift onto Google Drive mid-click.
+      if (candidates.length === 1 && !fileSend.chooserSteps.caption && unused(candidates[0])) {
+        if (!waitForStableMenuItem(candidates[0])) return 'waiting'
+        const click = clickOnce('caption', candidates[0], 'waiting')
+        if (click) fileSend.chooserStabilization = null
+        return click
+      }
+      if (!menus.length) fileSend.chooserStabilization = null
       if (!menus.length && !local.length && !fileSend.chooserSteps.menu) {
         const root = attachmentRoot()
         const menu = (PAGE.fileUploadMenuSelectors || []).flatMap((selector) => [...(root?.querySelectorAll(selector) || [])]).find(unused)
@@ -10386,7 +10436,11 @@
       fileSend.chooserControls.delete(click.node)
       delete fileSend.chooserSteps[click.kind]
       fileSend.lastChooserClick = null
+      if (click.kind === 'caption') fileSend.chooserStabilization = null
       return true
+    },
+    hasExternalPicker() {
+      return [...document.querySelectorAll('[role="dialog"].google-picker, .google-picker.modal-dialog')].some((node) => isVisibleElement(node))
     },
     fileChooserDiagnostics(token) {
       const root = attachmentRoot()

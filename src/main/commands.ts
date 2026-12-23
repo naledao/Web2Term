@@ -1169,6 +1169,8 @@ export class CommandRunner {
           : outcome === 'unsupported-file-type' ? `${platform.label} 的附件入口不接受本次文件类型，尚未上传。${logHint}`
           : failureReason === 'upload-network-error' ? `${platform.label} 附件上传请求失败（连接中断或服务端报错），尚未发送。请检查网络或代理，并先确认网页未残留失败附件后再重试回传；${logHint}`
           : failureReason === 'local-upload-entry-blocked' ? `${platform.label} 的本地上传入口不可用或被页面状态拦截，尚未上传。请检查网页状态后重试回传；${logHint}`
+          : failureReason === 'native-click-dispatch-failed' ? `未能向 ${platform.label} 派发附件入口点击（页面焦点、坐标或调试会话状态异常），尚未上传。请检查页面状态后重试回传；${logHint}`
+          : failureReason === 'external-picker-open' ? `${platform.label} 打开了云端硬盘/外部文件弹窗，未写入本地附件。请关闭弹窗后重试回传；${logHint}`
           : `附件入口、上传状态或发送未确认。可重试回传；${logHint}`
         this.appendLine({ kind: 'error', text: outcome === 'attachment-approval-required'
           ? 'AI Studio 有附件使用确认或 Google Drive 授权弹窗。请到原始视图处理并检查上传草稿。' : reason })
