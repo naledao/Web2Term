@@ -52,11 +52,13 @@ function loadTs(relativePath, deps = {}, globals = {}) {
 }
 
 const groupChat = loadTs('../src/shared/group-chat.ts')
+const groupRoleSync = loadTs('../src/shared/group-role-sync.ts')
 const platformAccounts = loadTs('../src/shared/platform-accounts.ts')
 const coordinators = loadTs('../src/main/group-coordinators.ts')
 const groupStoreMod = loadTs('../src/main/group-store.ts', { '../shared/group-chat': groupChat })
 const groupManagerMod = loadTs('../src/main/group-manager.ts', {
   '../shared/group-chat': groupChat,
+  '../shared/group-role-sync': groupRoleSync,
   '../shared/platform-accounts': platformAccounts,
   './group-store': groupStoreMod
 })
@@ -1654,6 +1656,7 @@ function mountAgentDialog(props, api) {
     '@shared/platforms': { CHAT_PLATFORMS: ['chatgpt', 'claude'].map(id => ({ id, label: id })) },
     '@shared/platform-accounts': platformAccounts,
     '@shared/group-chat': groupChat,
+    '@shared/group-role-sync': groupRoleSync,
     './AppPopover': {},
     './GroupAgentAssistantPanel': { default: () => null },
     './GroupDialogs.css': {}

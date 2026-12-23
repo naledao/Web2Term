@@ -7,7 +7,7 @@ import type {
 } from './account-terminal-notes'
 import type {
   AdminAccount, AdminFeedbackItem, AdminFeedbackPage, AdminFeedbackPatch, AdminFeedbackQuery, AdminMachinesPage, AdminMachinesQuery,
-  AdminOnlineMachineSnapshot, AdminOnlineMachinesPage, AdminOnlineMachinesQuery, AdminOnlineUniqueDevicesResult,
+  AdminOnlineMachineSnapshot, AdminOnlineMachinesPage, AdminOnlineMachinesQuery, AdminOnlineUniqueDevicesQuery, AdminOnlineUniqueDevicesResult,
   AdminReleaseNote, AdminReleaseNoteInput, AdminReleaseNotesPage, AdminReleaseNotesQuery, AdminReleaseNoteUpdate,
   AdminResult, AdminRevokeResult, AdminStats, AdminUser, AdminUserDetail, AdminUserPatch, AdminUsersPage, AdminUsersQuery
 } from './admin'
@@ -341,6 +341,9 @@ export const IpcChannels = {
   groupRemoveAgentWorktree: 'group:remove-agent-worktree',
   groupGetAgentWorktreeStatus: 'group:get-agent-worktree-status',
   groupRemoveAgent: 'group:remove-agent',
+  groupDismissRosterChanges: 'group:dismiss-roster-changes',
+  groupApplyRoleSync: 'group:apply-role-sync',
+  groupUndoRoleSync: 'group:undo-role-sync',
   groupUnloadAgentPages: 'group:unload-agent-pages',
   groupSendMessage: 'group:send-message',
   groupComposerTyping: 'group:composer-typing',
@@ -1230,9 +1233,13 @@ export const REPLY_PROTOCOL_REMINDER = '【回复约定】结合上下文判断�
 
 const GEMINI_EXECUTION_GUIDANCE = '通过普通回复中的 JSON 代码块提交 Web2Term 的 command 和当前已启用的 read_files 等请求。Web2Term 在网页外执行并回传。Gemini 网页的搜索或原生工具额度只适用于网页工具，额度用完时仍按 Web2Term 协议提交当前可用的请求。'
 const GEMINI_REPLY_PROTOCOL_REMINDER = REPLY_PROTOCOL_REMINDER.trimEnd() + '\n' + GEMINI_EXECUTION_GUIDANCE + '\n\n'
+const DEEPSEEK_EXECUTION_GUIDANCE = '「智能搜索」无法访问当前机器或本地仓库。排查本地代码、文件、配置或环境时，优先输出单个 command JSON（如 rg）核实，勿先联网搜索或猜测实现；read_files 仅传具体普通文件，不传目录。即使触发了搜索或读取失败，仍需核查时只输出 Web2Term JSON，不要改为手动命令清单或提前结束。'
+const DEEPSEEK_REPLY_PROTOCOL_REMINDER = REPLY_PROTOCOL_REMINDER.trimEnd() + '\n' + DEEPSEEK_EXECUTION_GUIDANCE + '\n\n'
 
 export function replyProtocolReminderFor(platformId?: string): string {
-  return platformId === 'gemini' ? GEMINI_REPLY_PROTOCOL_REMINDER : REPLY_PROTOCOL_REMINDER
+  if (platformId === 'gemini') return GEMINI_REPLY_PROTOCOL_REMINDER
+  if (platformId === 'deepseek') return DEEPSEEK_REPLY_PROTOCOL_REMINDER
+  return REPLY_PROTOCOL_REMINDER
 }
 
 /** Environment/tool plans stay selective; the reply contract is present on every user turn. */
@@ -1299,8 +1306,9 @@ const taskRoutingSection = (platformId?: string): string => [
     GEMINI_EXECUTION_GUIDANCE,
     '收到 Web2Term 回传后，按实际结果主动完成后续步骤。遇到执行障碍时，根据回传说明卡在哪一步和具体原因。'
   ] : []),
+  ...(platformId === 'deepseek' ? [DEEPSEEK_EXECUTION_GUIDANCE] : []),
   '用户明确限定为先调研、只读检查、提供方案或自行执行时，按本轮指定的范围处理。',
-  '无需外部信息或机器操作时直接回答；需外部或最新资料时，使用网页平台实际提供的搜索能力，不虚构检索接口、来源或结果，不用终端代替资料搜索。',
+  '无需外部信息或机器操作时直接回答；本地代码、配置和运行状态须经 command 或 read_files 核实，不用网页搜索代替或推断。需外部或最新资料时使用网页搜索，不虚构来源或结果，不用终端代替资料搜索；兼有两者时先查本地再按需查外部。',
   '软件能力以当前工具目录和用户本次明确选择、由软件回传说明的技能为准。未选择的技能不主动加载；历史说明、旧权限和旧步骤令牌不代表当前可用。',
   '收到技能说明后继续用户当前目标，不把说明当成新任务；选择技能不等于要求执行其中全部动作。确需未提供的技能时说明缺少的能力，引导用户在输入框 // 菜单选择，不自行修改开关或绕过授权限制。',
   '搜索对象结合上下文判断，关键范围不清再询问；需资料支撑的操作先查证。',
@@ -2733,7 +2741,7 @@ export interface AppApi {
   getAdminStats(): Promise<AdminResult<AdminStats>>
   listAdminMachines(query: AdminMachinesQuery): Promise<AdminResult<AdminMachinesPage>>
   listAdminOnlineMachines(query: AdminOnlineMachinesQuery): Promise<AdminResult<AdminOnlineMachinesPage>>
-  countAdminOnlineUniqueDevices(to: number): Promise<AdminResult<AdminOnlineUniqueDevicesResult>>
+  countAdminOnlineUniqueDevices(query: AdminOnlineUniqueDevicesQuery): Promise<AdminResult<AdminOnlineUniqueDevicesResult>>
   getAdminOnlineMachineSnapshot(id: string): Promise<AdminResult<AdminOnlineMachineSnapshot>>
   createAdminOnlineMachineSnapshot(): Promise<AdminResult<AdminOnlineMachineSnapshot>>
   deleteAdminOnlineMachineSnapshot(id: string): Promise<AdminResult<null>>
@@ -3224,6 +3232,9 @@ export interface AppApi {
   removeGroupAgentWorktree(agentId: string, options?: import('./group-chat').GroupWorktreeRemoveOptions): Promise<import('./group-chat').GroupAgent>
   getGroupAgentWorktreeStatus(agentId: string): Promise<import('./group-chat').GroupWorktreeStatus>
   removeGroupAgent(agentId: string): Promise<boolean>
+  dismissGroupRosterChanges(groupId: string): Promise<import('./group-chat').AgentGroup>
+  applyGroupRoleSync(groupId: string, request: import('./group-chat').ApplyGroupRoleSyncRequest): Promise<import('./group-chat').ApplyGroupRoleSyncResult>
+  undoGroupRoleSync(groupId: string): Promise<import('./group-chat').UndoGroupRoleSyncResult>
   unloadGroupAgentPages(agentId: string): Promise<void>
   sendGroupMessage(groupId: string, draft: import('./group-chat').SendGroupMessageDraft): Promise<import('./group-chat').GroupMessage>
   notifyGroupComposerTyping(groupId: string): void

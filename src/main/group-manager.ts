@@ -25,6 +25,8 @@ import {
 import type {
   AddGroupAgentDraft,
   AgentGroup,
+  ApplyGroupRoleSyncRequest,
+  ApplyGroupRoleSyncResult,
   ArchivedGroupSummary,
   CreateGroupDraft,
   GroupAgent,
@@ -34,15 +36,24 @@ import type {
   GroupDeliveryKind,
   GroupMessage,
   GroupRelayActionMode,
+  GroupRoleSyncUndoInfo,
+  GroupRosterChange,
   GroupSnapshot,
   GroupSummary,
   GroupWorktreeOptions,
   GroupWorktreeRemoveOptions,
   GroupWorktreeStatus,
   SendGroupMessageDraft,
+  UndoGroupRoleSyncResult,
   UpdateGroupAgentDraft,
   UpdateGroupDraft
 } from '../shared/group-chat'
+import {
+  collectKnownMemberNames,
+  compactRosterChanges,
+  findMemberNameReferences,
+  replaceMemberNameReferences
+} from '../shared/group-role-sync'
 import type { AccountPlatformId, PlatformAccount } from '../shared/platform-accounts'
 import { DEFAULT_PLATFORM_ACCOUNT_ID, supportsPlatformAccounts } from '../shared/platform-accounts'
 import type { EmbedBounds, ExecutionRecord, InterceptorStatus, PendingQuestion } from '../shared/types'
@@ -202,6 +213,11 @@ export class GroupManager {
   private readonly changingAgentIdentities = new Map<string, { groupId: string; name?: string }>()
   private readonly commandWaitingReasons = new Map<string, string>()
   private readonly agentErrors = new Map<string, string>()
+  private readonly roleSyncUndos = new Map<string, {
+    info: GroupRoleSyncUndoInfo
+    items: Array<{ agentId: string; name: string; previousPrompt: string; appliedPrompt: string }>
+    previousPendingChanges: GroupRosterChange[] | null
+  }>()
 
   constructor(private readonly deps: GroupManagerDeps) {}
 
@@ -267,7 +283,8 @@ export class GroupManager {
       agentStates,
       messages,
       deliveries: list,
-      relayCount: this.relayCounters.get(groupId) ?? 0
+      relayCount: this.relayCounters.get(groupId) ?? 0,
+      roleSyncUndo: this.roleSyncUndos.get(groupId)?.info ?? null
     }
   }
 
@@ -405,6 +422,7 @@ export class GroupManager {
       this.relayDispatches.delete(groupId)
       this.relayEpochs.set(groupId, (this.relayEpochs.get(groupId) ?? 0) + 1)
       this.lastRoundRobinSpeaker.delete(groupId)
+      this.roleSyncUndos.delete(groupId)
       this.cleanupBatchOutcomes(groupId)
       for (const agent of agents) {
         this.activeReplyMessages.delete(agent.id)
@@ -448,6 +466,7 @@ export class GroupManager {
       this.relayDispatches.delete(groupId)
       this.relayEpochs.delete(groupId)
       this.lastRoundRobinSpeaker.delete(groupId)
+      this.roleSyncUndos.delete(groupId)
       this.cleanupBatchOutcomes(groupId)
       this.deps.onSessionsChanged()
       this.deps.onGroupsChanged()
@@ -507,6 +526,7 @@ export class GroupManager {
         throw new Error(`指定的本机工作目录不存在：${requestedLocalCwd}`)
       }
     }
+    const existingAgentsBeforeAdd = this.deps.store.listAgents(groupId)
     const runtime = this.deps.createMemberRuntime({
       group,
       platformId: draft.platformId,
@@ -533,6 +553,14 @@ export class GroupManager {
     }
     if (runtime.getGroupId() !== groupId) runtime.setGroupId(groupId)
     if (!draft.createWorktree) {
+      this.recordRosterChange(groupId, {
+        id: randomUUID(),
+        kind: 'added',
+        agentId: agent.id,
+        name: agent.name,
+        platformId: agent.platformId,
+        createdAt: Date.now()
+      }, existingAgentsBeforeAdd)
       this.deps.store.appendMessage({
         groupId,
         senderKind: 'system',
@@ -566,6 +594,15 @@ export class GroupManager {
         this.rollbackNewAgent(agent.id)
         throw error
       }
+      const otherAgents = this.deps.store.listAgents(groupId).filter(item => item.id !== agent.id)
+      this.recordRosterChange(groupId, {
+        id: randomUUID(),
+        kind: 'added',
+        agentId: agent.id,
+        name: agent.name,
+        platformId: agent.platformId,
+        createdAt: Date.now()
+      }, otherAgents)
       this.deps.store.appendMessage({
         groupId,
         senderKind: 'system',
@@ -599,6 +636,7 @@ export class GroupManager {
     const accountId = runtime.getAccountId(platformId)
     const name = normalizeGroupAgentName(options.name ?? runtime.getTitle()) || '新成员'
     this.assertAgentNameNotReserved(groupId, name)
+    const existingAgentsBeforeAdd = this.deps.store.listAgents(groupId)
     const agent = this.deps.store.addAgent({
       groupId,
       sessionId: runtime.id,
@@ -609,6 +647,14 @@ export class GroupManager {
       accountId
     })
     runtime.setGroupId(groupId)
+    this.recordRosterChange(groupId, {
+      id: randomUUID(),
+      kind: 'added',
+      agentId: agent.id,
+      name: agent.name,
+      platformId: agent.platformId,
+      createdAt: Date.now()
+    }, existingAgentsBeforeAdd)
     this.deps.store.appendMessage({
       groupId,
       senderKind: 'system',
@@ -636,6 +682,9 @@ export class GroupManager {
     }
     const updated = this.deps.store.updateAgent(agentId, patch)
     if (!updated) throw new Error('Agent 已不在群聊中。')
+    if (previous.name !== updated.name) {
+      this.handleAgentRenamed(updated.groupId, previous, updated, patch.syncRenamedReferences === true)
+    }
     if (previous.muted !== updated.muted || previous.name !== updated.name) {
       console.info('[group] agent updated', {
         groupId: updated.groupId,
@@ -647,7 +696,7 @@ export class GroupManager {
     }
     this.deps.onGroupsChanged()
     this.deps.onGroupSnapshotChanged(updated.groupId)
-    return updated
+    return this.deps.store.getAgent(agentId)!
   }
 
   async updateAgentAsync(agentId: string, patch: UpdateGroupAgentDraft): Promise<GroupAgent> {
@@ -699,6 +748,9 @@ export class GroupManager {
       this.deps.store.updateAgentIdentity(agentId, targetPlatformId, targetAccountId)
       const updated = this.deps.store.updateAgent(agentId, patch)
       if (!updated) throw new Error('Agent 已不在群聊中。')
+      if (previous.name !== updated.name) {
+        this.handleAgentRenamed(group.id, previous, updated, patch.syncRenamedReferences === true)
+      }
       this.deps.store.resetAgentLastSeen(agentId)
       this.agentErrors.delete(agentId)
       const accountLabel = supportsPlatformAccounts(targetPlatformId)
@@ -756,20 +808,227 @@ export class GroupManager {
     runtime?.setGroupId(null)
     this.deps.resourceLeaseCoordinator.releaseOwner(removed.sessionId)
     this.agentErrors.delete(agentId)
+    const remainingAgents = this.deps.store.listAgents(removed.groupId)
+    const knownNames = collectKnownMemberNames(remainingAgents, [
+      { id: '', kind: 'removed', agentId: current.id, name: current.name, platformId: current.platformId, createdAt: 0 }
+    ])
+    const refHits = remainingAgents.filter(agent =>
+      findMemberNameReferences(agent.rolePrompt, current.name, knownNames).count > 0
+    ).length
+    this.recordRosterChange(removed.groupId, {
+      id: randomUUID(),
+      kind: 'removed',
+      agentId: current.id,
+      name: current.name,
+      platformId: current.platformId,
+      removedRolePrompt: current.rolePrompt,
+      createdAt: Date.now()
+    }, remainingAgents)
     const worktreeNote = current.worktreePath
       ? `（独立 worktree 已保留未删除：${current.worktreePath}${current.worktreeBranch ? '，分支 ' + current.worktreeBranch : ''}）`
+      : ''
+    const refNote = refHits > 0
+      ? ` 检测到 ${refHits} 位成员的职责提示词仍引用了「${current.name}」，可通过上方提示同步更新。`
       : ''
     this.deps.store.appendMessage({
       groupId: removed.groupId,
       senderKind: 'system',
       senderName: '系统',
-      text: `成员「${current.name}」已移出群聊，底层会话已回到单聊列表。${worktreeNote}`
+      text: `成员「${current.name}」已移出群聊，底层会话已回到单聊列表。${worktreeNote}${refNote}`
     })
     this.deps.onSessionsChanged()
     this.deps.onGroupsChanged()
     this.deps.onGroupSnapshotChanged(removed.groupId)
     this.pump(removed.groupId)
     return true
+  }
+
+  private recordRosterChange(
+    groupId: string,
+    change: GroupRosterChange,
+    peerAgents: readonly GroupAgent[]
+  ): void {
+    const group = this.deps.store.getGroup(groupId)
+    if (!group || group.archivedAt !== null) return
+    const existing = group.pendingRosterChanges ?? []
+    const hasExistingEntry = existing.some(item => item.agentId === change.agentId)
+    if (!hasExistingEntry && change.kind !== 'renamed' && !peerAgents.some(agent => agent.rolePrompt.trim().length > 0)) {
+      return
+    }
+    const next = compactRosterChanges(existing, change)
+    this.deps.store.setPendingRosterChanges(groupId, next)
+  }
+
+  private handleAgentRenamed(
+    groupId: string,
+    previous: GroupAgent,
+    updated: GroupAgent,
+    syncReferences: boolean
+  ): void {
+    const group = this.deps.store.getGroup(groupId)
+    if (!group || group.archivedAt !== null) return
+    const allAgents = this.deps.store.listAgents(groupId)
+    const knownNames = collectKnownMemberNames(allAgents, [
+      { id: '', kind: 'renamed', agentId: updated.id, name: updated.name, previousName: previous.name, platformId: updated.platformId, createdAt: 0 },
+      ...(group.pendingRosterChanges ?? [])
+    ])
+    const existing = group.pendingRosterChanges ?? []
+    const existingEntry = existing.find(item => item.agentId === updated.id)
+
+    if (syncReferences) {
+      const updates = allAgents
+        .map(agent => {
+          const replaced = replaceMemberNameReferences(agent.rolePrompt, previous.name, updated.name, knownNames)
+          return replaced.changed ? { agentId: agent.id, rolePrompt: replaced.text } : null
+        })
+        .filter((item): item is { agentId: string; rolePrompt: string } => item !== null)
+      if (updates.length > 0) {
+        const result = this.deps.store.batchUpdateAgentRoles(groupId, updates)
+        if (result.updated.length > 0) {
+          const names = result.previous.map(item => item.name)
+          this.roleSyncUndos.set(groupId, {
+            info: { updatedCount: result.updated.length, updatedNames: names, at: Date.now() },
+            items: result.previous,
+            previousPendingChanges: null
+          })
+          this.deps.store.appendMessage({
+            groupId,
+            senderKind: 'system',
+            senderName: '系统',
+            text: `成员「${previous.name}」已重命名为「${updated.name}」，并已同步更新 ${result.updated.length} 位成员职责提示词中的名称引用（${names.join('、')}）。`
+          })
+        }
+      }
+      if (existingEntry?.kind === 'added') {
+        this.deps.store.setPendingRosterChanges(groupId, compactRosterChanges(existing, {
+          id: randomUUID(),
+          kind: 'renamed',
+          agentId: updated.id,
+          name: updated.name,
+          previousName: previous.name,
+          platformId: updated.platformId,
+          createdAt: Date.now()
+        }))
+      }
+      return
+    }
+
+    const hasReferenceHit = allAgents.some(agent =>
+      findMemberNameReferences(agent.rolePrompt, previous.name, knownNames).count > 0
+    )
+    if (!hasReferenceHit && existingEntry?.kind !== 'added' && existingEntry?.kind !== 'renamed') {
+      return
+    }
+    const next = compactRosterChanges(existing, {
+      id: randomUUID(),
+      kind: 'renamed',
+      agentId: updated.id,
+      name: updated.name,
+      previousName: previous.name,
+      platformId: updated.platformId,
+      createdAt: Date.now()
+    })
+    this.deps.store.setPendingRosterChanges(groupId, next)
+  }
+
+  dismissRosterChanges(groupId: string): AgentGroup {
+    const group = this.deps.store.getGroup(groupId)
+    if (!group || group.archivedAt !== null || this.archiving.has(groupId) || this.resetting.has(groupId)) {
+      throw new Error('群聊不可用。')
+    }
+    const updated = this.deps.store.setPendingRosterChanges(groupId, [])!
+    this.deps.onGroupsChanged()
+    this.deps.onGroupSnapshotChanged(groupId)
+    return updated
+  }
+
+  applyRoleSync(groupId: string, request: ApplyGroupRoleSyncRequest): ApplyGroupRoleSyncResult {
+    const group = this.deps.store.getGroup(groupId)
+    if (!group || group.archivedAt !== null || this.archiving.has(groupId) || this.resetting.has(groupId)) {
+      throw new Error('群聊不可用。')
+    }
+    const clearPending = request?.clearPendingChanges !== false
+    const previousPendingChanges = [...(group.pendingRosterChanges ?? [])]
+    const result = this.deps.store.batchUpdateAgentRoles(groupId, request?.updates ?? [])
+    if (clearPending && previousPendingChanges.length > 0) {
+      this.deps.store.setPendingRosterChanges(groupId, [])
+    }
+    let undo: GroupRoleSyncUndoInfo | null = null
+    if (result.updated.length > 0) {
+      const updatedNames = result.previous.map(item => item.name)
+      undo = {
+        updatedCount: result.updated.length,
+        updatedNames,
+        at: Date.now()
+      }
+      this.roleSyncUndos.set(groupId, {
+        info: undo,
+        items: result.previous,
+        previousPendingChanges: clearPending ? previousPendingChanges : null
+      })
+      this.deps.store.appendMessage({
+        groupId,
+        senderKind: 'system',
+        senderName: '系统',
+        text: `已同步更新 ${result.updated.length} 位成员的职责提示词（${updatedNames.join('、')}），会话未重置，下次发言生效。`
+      })
+    }
+    this.deps.onGroupsChanged()
+    this.deps.onGroupSnapshotChanged(groupId)
+    return {
+      updatedCount: result.updated.length,
+      updatedNames: result.previous.map(item => item.name),
+      undo
+    }
+  }
+
+  undoLastRoleSync(groupId: string): UndoGroupRoleSyncResult {
+    const group = this.deps.store.getGroup(groupId)
+    if (!group || group.archivedAt !== null || this.archiving.has(groupId) || this.resetting.has(groupId)) {
+      throw new Error('群聊不可用。')
+    }
+    const entry = this.roleSyncUndos.get(groupId)
+    if (!entry) {
+      return { restoredCount: 0, restoredNames: [], skippedNames: [] }
+    }
+    const restoreUpdates: Array<{ agentId: string; rolePrompt: string; expectedUpdatedAt: number }> = []
+    const skippedNames: string[] = []
+    for (const item of entry.items) {
+      const current = this.deps.store.getAgent(item.agentId)
+      if (!current || current.groupId !== groupId || current.rolePrompt !== item.appliedPrompt) {
+        skippedNames.push(item.name)
+        continue
+      }
+      restoreUpdates.push({
+        agentId: current.id,
+        rolePrompt: item.previousPrompt,
+        expectedUpdatedAt: current.updatedAt
+      })
+    }
+    const restored = restoreUpdates.length > 0
+      ? this.deps.store.batchUpdateAgentRoles(groupId, restoreUpdates)
+      : { updated: [], previous: [] }
+    if (entry.previousPendingChanges && entry.previousPendingChanges.length > 0) {
+      this.deps.store.setPendingRosterChanges(groupId, entry.previousPendingChanges)
+    }
+    this.roleSyncUndos.delete(groupId)
+    const restoredNames = restored.previous.map(item => item.name)
+    if (restored.updated.length > 0) {
+      const skipNote = skippedNames.length > 0 ? `；另有 ${skippedNames.join('、')} 已被后续修改，已跳过` : ''
+      this.deps.store.appendMessage({
+        groupId,
+        senderKind: 'system',
+        senderName: '系统',
+        text: `已撤销上次职责提示词更新（恢复 ${restoredNames.join('、')}${skipNote}）。`
+      })
+    }
+    this.deps.onGroupsChanged()
+    this.deps.onGroupSnapshotChanged(groupId)
+    return {
+      restoredCount: restored.updated.length,
+      restoredNames,
+      skippedNames
+    }
   }
 
   async setAgentWorkingDirectory(agentId: string, cwd: string): Promise<GroupAgent> {

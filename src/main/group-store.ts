@@ -15,13 +15,15 @@ import {
 } from '../shared/group-chat'
 import type {
   AgentGroup,
+  ApplyGroupRoleSyncItem,
   GroupAgent,
   GroupAllOrder,
   GroupDispatchMode,
   GroupExecutionSummary,
   GroupMessage,
   GroupMessageSenderKind,
-  GroupMessageStatus
+  GroupMessageStatus,
+  GroupRosterChange
 } from '../shared/group-chat'
 
 const GROUP_SCHEMA = `
@@ -37,6 +39,7 @@ CREATE TABLE IF NOT EXISTS agent_groups (
   local_cwd         TEXT NOT NULL DEFAULT '',
   ssh_host_id       TEXT NOT NULL DEFAULT '',
   ssh_cwd           TEXT NOT NULL DEFAULT '',
+  pending_roster_changes_json TEXT NOT NULL DEFAULT '[]',
   created_at        INTEGER NOT NULL,
   updated_at        INTEGER NOT NULL,
   archived_at       INTEGER
@@ -105,6 +108,7 @@ interface GroupRow {
   local_cwd: string
   ssh_host_id: string
   ssh_cwd: string
+  pending_roster_changes_json?: string
   created_at: number
   updated_at: number
   archived_at: number | null
@@ -176,6 +180,9 @@ function mapGroup(row: GroupRow): AgentGroup {
     localCwd: row.local_cwd,
     sshHostId: row.ssh_host_id,
     sshCwd: row.ssh_cwd,
+    pendingRosterChanges: parseArray<GroupRosterChange>(row.pending_roster_changes_json).filter(item =>
+      item && typeof item === 'object' && typeof item.id === 'string' && typeof item.agentId === 'string' && typeof item.name === 'string'
+    ),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     archivedAt: row.archived_at ?? null
@@ -332,6 +339,9 @@ export class GroupStore {
         this.db.exec("ALTER TABLE agent_groups ADD COLUMN ssh_cwd TEXT NOT NULL DEFAULT ''")
         this.db.exec("UPDATE agent_groups SET ssh_cwd = COALESCE((SELECT ssh_cwd FROM managed_sessions WHERE group_id = agent_groups.id AND ssh_host_id = agent_groups.ssh_host_id LIMIT 1), '') WHERE ssh_host_id != ''")
       }
+      if (!hasColumn('agent_groups', 'pending_roster_changes_json')) {
+        this.db.exec("ALTER TABLE agent_groups ADD COLUMN pending_roster_changes_json TEXT NOT NULL DEFAULT '[]'")
+      }
       if (!hasColumn('group_agents', 'worktree_path')) {
         this.db.exec("ALTER TABLE group_agents ADD COLUMN worktree_path TEXT NOT NULL DEFAULT ''")
       }
@@ -479,7 +489,7 @@ export class GroupStore {
       }
       this.db.prepare('DELETE FROM group_messages WHERE group_id = ?').run(id)
       this.db.prepare('UPDATE group_agents SET last_seen_group_seq = 0, updated_at = ? WHERE group_id = ?').run(now, id)
-      this.db.prepare('UPDATE agent_groups SET paused = 0, updated_at = ? WHERE id = ?').run(now, id)
+      this.db.prepare("UPDATE agent_groups SET paused = 0, pending_roster_changes_json = '[]', updated_at = ? WHERE id = ?").run(now, id)
       this.db.exec('COMMIT')
       return this.getGroup(id)
     } catch (error) {
@@ -660,6 +670,69 @@ export class GroupStore {
       )
       .run(name, color, rolePrompt, muted ? 1 : 0, syncDirectMessages ? 1 : 0, syncTaskResults ? 1 : 0, sortOrder, now, agentId)
     return this.getAgent(agentId)
+  }
+
+  setPendingRosterChanges(groupId: string, changes: readonly GroupRosterChange[]): AgentGroup | null {
+    const current = this.getGroup(groupId)
+    if (!current) return null
+    this.db
+      .prepare('UPDATE agent_groups SET pending_roster_changes_json = ?, updated_at = ? WHERE id = ?')
+      .run(JSON.stringify(changes), Date.now(), groupId)
+    return this.getGroup(groupId)
+  }
+
+  /** Atomically update multiple members' role prompts with optional optimistic timestamp checks. */
+  batchUpdateAgentRoles(
+    groupId: string,
+    updates: readonly ApplyGroupRoleSyncItem[]
+  ): {
+    updated: GroupAgent[]
+    previous: Array<{ agentId: string; name: string; previousPrompt: string; appliedPrompt: string }>
+  } {
+    const seen = new Set<string>()
+    const deduped: ApplyGroupRoleSyncItem[] = []
+    for (let i = updates.length - 1; i >= 0; i--) {
+      const item = updates[i]
+      if (!item?.agentId || seen.has(item.agentId)) continue
+      seen.add(item.agentId)
+      deduped.unshift(item)
+    }
+    if (!deduped.length) return { updated: [], previous: [] }
+
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const now = Date.now()
+      const updated: GroupAgent[] = []
+      const previous: Array<{ agentId: string; name: string; previousPrompt: string; appliedPrompt: string }> = []
+      const updateStmt = this.db.prepare('UPDATE group_agents SET role_prompt = ?, updated_at = ? WHERE id = ?')
+      for (const item of deduped) {
+        const current = this.getAgent(item.agentId)
+        if (!current || current.groupId !== groupId) {
+          throw new Error('部分成员已不在当前群聊中，请重新打开同步面板后再试。')
+        }
+        if (item.expectedUpdatedAt !== undefined && current.updatedAt !== item.expectedUpdatedAt) {
+          throw new Error(`成员「${current.name}」的设定已在别处被修改，请刷新后再应用。`)
+        }
+        const nextPrompt = normalizeRolePrompt(item.rolePrompt)
+        if (nextPrompt === current.rolePrompt) continue
+        updateStmt.run(nextPrompt, now, current.id)
+        updated.push(this.getAgent(current.id)!)
+        previous.push({
+          agentId: current.id,
+          name: current.name,
+          previousPrompt: current.rolePrompt,
+          appliedPrompt: nextPrompt
+        })
+      }
+      if (updated.length > 0) {
+        this.db.prepare('UPDATE agent_groups SET updated_at = ? WHERE id = ?').run(now, groupId)
+      }
+      this.db.exec('COMMIT')
+      return { updated, previous }
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
   }
 
   assertAgentName(name: string, existing: GroupAgent[]): void {

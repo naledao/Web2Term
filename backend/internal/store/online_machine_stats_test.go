@@ -117,9 +117,25 @@ func TestOnlineMachineSnapshotsSchemaPersistenceAndQueries(t *testing.T) {
 		t.Fatalf("unexpected filtered query: total=%d summary=%+v items=%+v", autoTotal, autoSummary, autoOnly)
 	}
 	// Distinct device OS resolution prefers a known OS over unknown.
-	distinctCount, distinctOS, err := s.CountDistinctOnlineMachineDevices(ctx, slot3)
+	distinctCount, distinctOS, err := s.CountDistinctOnlineMachineDevices(ctx, nil, slot3)
 	if err != nil || distinctCount != 3 || distinctOS != (OnlineMachineOSCounts{Windows: 1, MacOS: 2, Unknown: 0}) {
 		t.Fatalf("unexpected distinct OS counts: count=%d os=%+v err=%v", distinctCount, distinctOS, err)
+	}
+	// Range filtering is inclusive on both ends and resolves OS within the selected window.
+	rangeStart, rangeEnd := slot2, slot3
+	rangeCount, rangeOS, err := s.CountDistinctOnlineMachineDevices(ctx, &rangeStart, rangeEnd)
+	if err != nil || rangeCount != 1 || rangeOS != (OnlineMachineOSCounts{Windows: 0, MacOS: 0, Unknown: 1}) {
+		t.Fatalf("unexpected range distinct counts [slot2,slot3]: count=%d os=%+v err=%v", rangeCount, rangeOS, err)
+	}
+	singleFrom := manual.SampledAt
+	singleCount, singleOS, err := s.CountDistinctOnlineMachineDevices(ctx, &singleFrom, slot1+100)
+	if err != nil || singleCount != 3 || singleOS != (OnlineMachineOSCounts{Windows: 1, MacOS: 2, Unknown: 0}) {
+		t.Fatalf("unexpected range distinct counts around manual: count=%d os=%+v err=%v", singleCount, singleOS, err)
+	}
+	emptyFrom := slot3 + 1
+	emptyCount, emptyOS, err := s.CountDistinctOnlineMachineDevices(ctx, &emptyFrom, slot3+1000)
+	if err != nil || emptyCount != 0 || emptyOS != (OnlineMachineOSCounts{}) {
+		t.Fatalf("unexpected empty range distinct counts: count=%d os=%+v err=%v", emptyCount, emptyOS, err)
 	}
 
 	// Delete snapshot and verify audit log.

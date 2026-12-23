@@ -297,7 +297,13 @@ func (s *Store) GetOnlineMachineSnapshot(ctx context.Context, id int64) (OnlineM
 		`SELECT id, sampled_at, online_count, device_ids, device_os, source, created_at FROM online_machine_snapshot WHERE id = ?`, id), true)
 }
 
-func (s *Store) CountDistinctOnlineMachineDevices(ctx context.Context, to int64) (int, OnlineMachineOSCounts, error) {
+func (s *Store) CountDistinctOnlineMachineDevices(ctx context.Context, from *int64, to int64) (int, OnlineMachineOSCounts, error) {
+	where := "WHERE snapshot.sampled_at <= ?"
+	args := []any{to}
+	if from != nil {
+		where = "WHERE snapshot.sampled_at >= ? AND snapshot.sampled_at <= ?"
+		args = []any{*from, to}
+	}
 	rows, err := s.db.QueryContext(ctx, `
 		WITH device_states AS (
 			SELECT
@@ -312,7 +318,7 @@ func (s *Store) CountDistinctOnlineMachineDevices(ctx context.Context, to int64)
 			CROSS JOIN json_each(snapshot.device_ids) AS device
 			LEFT JOIN json_each(snapshot.device_os) AS os_entry
 				ON os_entry.key = device.value
-			WHERE snapshot.sampled_at <= ?
+			`+where+`
 		),
 		ranked AS (
 			SELECT
@@ -328,7 +334,7 @@ func (s *Store) CountDistinctOnlineMachineDevices(ctx context.Context, to int64)
 		FROM ranked
 		WHERE rn = 1
 		GROUP BY os
-	`, to)
+	`, args...)
 	if err != nil {
 		return 0, OnlineMachineOSCounts{}, err
 	}

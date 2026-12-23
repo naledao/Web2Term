@@ -25,7 +25,7 @@ type OnlineMachineStatsStore interface {
 	RecordManualOnlineMachineSnapshot(context.Context, int64, int64, int, []string, map[string]string) (store.OnlineMachineSnapshot, error)
 	GetOnlineMachineSnapshot(context.Context, int64) (store.OnlineMachineSnapshot, error)
 	ListOnlineMachineSnapshots(context.Context, store.OnlineMachineSnapshotFilter, int, int, bool) ([]store.OnlineMachineSnapshot, int, store.OnlineMachineSnapshotSummary, error)
-	CountDistinctOnlineMachineDevices(context.Context, int64) (int, store.OnlineMachineOSCounts, error)
+	CountDistinctOnlineMachineDevices(context.Context, *int64, int64) (int, store.OnlineMachineOSCounts, error)
 	DeleteOnlineMachineSnapshot(context.Context, int64, int64, int64) error
 }
 
@@ -249,13 +249,22 @@ func (s *Server) adminCountDistinctOnlineMachineDevices(w http.ResponseWriter, r
 	if !s.requireAdmin(w, r) {
 		return
 	}
-	to, ok := parseOptionalMillisParam(r, "to")
-	if !ok || to == nil {
-		feedbackFailure(w, http.StatusBadRequest, "INVALID_TIME_RANGE", "请选择有效的截止时间")
+	from, okFrom := parseOptionalMillisParam(r, "from")
+	if !okFrom {
+		feedbackFailure(w, http.StatusBadRequest, "INVALID_TIME_RANGE", "请选择有效的开始时间")
+		return
+	}
+	to, okTo := parseOptionalMillisParam(r, "to")
+	if !okTo || to == nil {
+		feedbackFailure(w, http.StatusBadRequest, "INVALID_TIME_RANGE", "请选择有效的结束时间")
+		return
+	}
+	if from != nil && *from > *to {
+		feedbackFailure(w, http.StatusBadRequest, "INVALID_TIME_RANGE", "开始时间不能晚于结束时间")
 		return
 	}
 
-	count, osCounts, err := s.onlineMachines.store.CountDistinctOnlineMachineDevices(r.Context(), *to)
+	count, osCounts, err := s.onlineMachines.store.CountDistinctOnlineMachineDevices(r.Context(), from, *to)
 	switch {
 	case store.IsBusy(err):
 		feedbackFailure(w, http.StatusServiceUnavailable, "DATABASE_BUSY", "服务繁忙，请稍后重试")
@@ -263,7 +272,11 @@ func (s *Server) adminCountDistinctOnlineMachineDevices(w http.ResponseWriter, r
 		s.log.Error("admin distinct online machine device count failed", "error", err)
 		feedbackFailure(w, http.StatusInternalServerError, "INTERNAL_ERROR", "读取累计上线设备数失败，请稍后重试")
 	default:
-		writeJSON(w, http.StatusOK, map[string]any{"to": *to, "uniqueDeviceCount": count, "osCounts": osCounts})
+		payload := map[string]any{"to": *to, "uniqueDeviceCount": count, "osCounts": osCounts}
+		if from != nil {
+			payload["from"] = *from
+		}
+		writeJSON(w, http.StatusOK, payload)
 	}
 }
 

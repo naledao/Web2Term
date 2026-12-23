@@ -7,10 +7,15 @@ import {
   GROUP_AGENT_ASSISTANT_MAX_INPUT,
   buildAgentAssistantFollowUpPrompt,
   buildAgentAssistantInitialPrompt,
-  parseAgentDraftFromReply
+  buildRoleSyncAssistantFollowUpPrompt,
+  buildRoleSyncAssistantInitialPrompt,
+  parseAgentDraftFromReply,
+  parseRoleUpdatesFromReply
 } from '../shared/group-agent-assistant'
 import type {
+  GroupAgentAssistantContextMember,
   GroupAgentAssistantMessage,
+  GroupAgentAssistantMode,
   GroupAgentAssistantSendRequest,
   GroupAgentAssistantSendResult,
   GroupAgentAssistantStartRequest,
@@ -118,6 +123,8 @@ class AssistantSession {
     startedAt: number
     lastAnswer: string
     lastAnswerChangedAt: number
+    mode: GroupAgentAssistantMode
+    roleMembers: GroupAgentAssistantContextMember[]
   } | null = null
   private readonly parentClosed = (): void => this.close()
   private readonly ownerDestroyed = (): void => this.close()
@@ -344,9 +351,22 @@ class AssistantSession {
       if (failure) return this.failSend(token, failure)
     }
 
+    const mode = request.context.mode
     const prompt = this.hasSentPrompt
-      ? buildAgentAssistantFollowUpPrompt(userText)
-      : buildAgentAssistantInitialPrompt(userText, request.context)
+      ? (mode === 'sync_roles'
+        ? buildRoleSyncAssistantFollowUpPrompt(userText)
+        : buildAgentAssistantFollowUpPrompt(userText))
+      : (mode === 'sync_roles'
+        ? buildRoleSyncAssistantInitialPrompt(userText, request.context)
+        : buildAgentAssistantInitialPrompt(userText, request.context))
+    const roleMembers = mode === 'sync_roles'
+      ? request.context.existingAgents.map(agent => ({
+          id: agent.id,
+          name: agent.name,
+          platformId: agent.platformId,
+          rolePrompt: agent.rolePrompt
+        }))
+      : []
     const submission: AssistantSubmission = {
       token,
       marker: `W2T_AGENT_${token.replace(/-/g, '')}`,
@@ -393,7 +413,9 @@ class AssistantSession {
       submission,
       startedAt: Date.now(),
       lastAnswer: '',
-      lastAnswerChangedAt: 0
+      lastAnswerChangedAt: 0,
+      mode,
+      roleMembers
     }
     this.setStatus('generating', `正在等待 ${this.platform.label} 回复…`, '')
     this.startPolling(GENERATION_POLL_MS)
@@ -652,17 +674,30 @@ class AssistantSession {
           }
           const settleMs = snapshot.generating === 'idle' ? SETTLE_IDLE_MS : SETTLE_UNKNOWN_MS
           if (snapshot.generating !== 'active' && Date.now() - pending.lastAnswerChangedAt >= settleMs) {
-            const parsed = parseAgentDraftFromReply(pending.lastAnswer)
             this.pendingTurn = null
             this.stopPolling()
-            this.pushMessage({
-              id: randomUUID(),
-              role: 'assistant',
-              text: pending.lastAnswer,
-              displayText: parsed.displayText,
-              draft: parsed.draft,
-              createdAt: Date.now()
-            })
+            if (pending.mode === 'sync_roles') {
+              const parsed = parseRoleUpdatesFromReply(pending.lastAnswer, pending.roleMembers)
+              this.pushMessage({
+                id: randomUUID(),
+                role: 'assistant',
+                text: pending.lastAnswer,
+                displayText: parsed.displayText,
+                draft: null,
+                roleUpdates: parsed.roleUpdates,
+                createdAt: Date.now()
+              })
+            } else {
+              const parsed = parseAgentDraftFromReply(pending.lastAnswer)
+              this.pushMessage({
+                id: randomUUID(),
+                role: 'assistant',
+                text: pending.lastAnswer,
+                displayText: parsed.displayText,
+                draft: parsed.draft,
+                createdAt: Date.now()
+              })
+            }
             this.setStatus('ready', `已就绪（${this.platform.label} · ${this.accountLabel}）`, '')
           }
           return

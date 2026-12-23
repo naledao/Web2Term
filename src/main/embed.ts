@@ -1768,7 +1768,7 @@ export class ChatGptEmbed {
       contextPrefixUsage: estimateContextText(prefix + '\u2063\u2063'),
       contextReminderUsage: estimateContextText(reminder + '\u2063\u2063'),
       replyProtocolPrefix: reminder,
-      replyProtocolOnToolResults: this.platform.id === 'gemini',
+      replyProtocolOnToolResults: this.platform.id === 'gemini' || this.platform.id === 'deepseek',
       replyProtocolVersion: REPLY_PROTOCOL_VERSION,
       prefixIncludesReplyProtocol: prefix.includes(REPLY_PROTOCOL_SECTION),
       replyProtocolFullLength: REPLY_PROTOCOL_SECTION.length,

@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 're
 import type { CSSProperties, KeyboardEvent, ReactElement, ReactNode, RefObject } from 'react'
 import { platformById } from '@shared/platforms'
 import { GROUP_MAX_RELAY_TURNS_UNLIMITED, findGroupMentionRanges, groupMentionQuery, parseGroupMentions } from '@shared/group-chat'
+import { analyzeMemberRoleImpacts, formatRosterChangeSummary } from '@shared/group-role-sync'
 import { cleanFocusAnswer } from '@shared/focus-chat'
 import type {
   AgentGroup,
@@ -19,6 +20,7 @@ import ConversationTranscript, { type ConversationTranscriptHandle } from './Con
 import { FOCUS_ICONS, FocusMarkdownPreview } from './FocusChatView'
 import WorkspaceIcon from './WorkspaceIcon'
 import { GroupAgentDialog, GroupSettingsDialog } from './GroupDialogs'
+import GroupRoleSyncDialog from './GroupRoleSyncDialog'
 import {
   QuestionModal,
   buildQuestionSubmission,
@@ -512,6 +514,8 @@ export default function GroupChatView({
   const [error, setError] = useState('')
   const [agentDialog, setAgentDialog] = useState<{ open: boolean; editing: GroupAgent | null; cloneFrom: GroupAgent | null }>({ open: false, editing: null, cloneFrom: null })
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [roleSyncOpen, setRoleSyncOpen] = useState(false)
+  const [dismissedUndoAt, setDismissedUndoAt] = useState(0)
   const [relayHelpOpen, setRelayHelpOpen] = useState(false)
   const [copiedId, setCopiedId] = useState('')
   const [questionStates, setQuestionStates] = useState<Record<string, GroupQuestionDraftState>>({})
@@ -557,6 +561,22 @@ export default function GroupChatView({
 
   const stateByAgent = useMemo(() => new Map(agentStates.map(item => [item.agentId, item])), [agentStates])
   const agentById = useMemo(() => new Map(agents.map(item => [item.id, item])), [agents])
+  const pendingRosterChanges = group.pendingRosterChanges ?? []
+  const roleImpacts = useMemo(
+    () => analyzeMemberRoleImpacts(agents, pendingRosterChanges),
+    [agents, pendingRosterChanges]
+  )
+  const roleImpactById = useMemo(
+    () => new Map(roleImpacts.map(item => [item.agentId, item])),
+    [roleImpacts]
+  )
+  const brokenRoleCount = useMemo(
+    () => roleImpacts.filter(item => item.severity === 'broken').length,
+    [roleImpacts]
+  )
+  const activeRoleUndo = snapshot.roleSyncUndo && snapshot.roleSyncUndo.at !== dismissedUndoAt
+    ? snapshot.roleSyncUndo
+    : null
   const editingAgent = agentDialog.editing ? agentById.get(agentDialog.editing.id) ?? agentDialog.editing : null
   const cloneFromAgent = !editingAgent && agentDialog.cloneFrom ? agentById.get(agentDialog.cloneFrom.id) ?? agentDialog.cloneFrom : null
 
@@ -629,7 +649,7 @@ export default function GroupChatView({
   const activeQuestionBusy = Boolean(
     activeQuestionEntry && (answeringQuestionKey === activeQuestionEntry.key || cancelingQuestionKey === activeQuestionEntry.key)
   )
-  const questionCovered = coveredByModal || agentDialog.open || addAgentOpen || settingsOpen
+  const questionCovered = coveredByModal || agentDialog.open || addAgentOpen || settingsOpen || roleSyncOpen
   const questionModalVisible = Boolean(
     activeQuestionEntry && activeQuestionState && !activeQuestionState.minimized && !questionCovered && dialogContainer?.current
   )
@@ -775,6 +795,24 @@ export default function GroupChatView({
             正文中普通的 @ 仅作引用；回复末行写「【交接】@成员名」会立即/并行交接，写「【汇总】@成员名」会等待同批并行成员全部完成后再汇总。开始打字或暂停接力，会停止尚未发出的交接。
             {group.maxRelayTurns === GROUP_MAX_RELAY_TURNS_UNLIMITED ? '当前未设接力次数上限。' : ''}
           </div> : null}
+          {pendingRosterChanges.length > 0 && agents.length > 0 ? <div className={'group-role-sync-bar' + (brokenRoleCount > 0 ? ' is-warn' : '')} role="status">
+            <span className="group-role-sync-bar__text">
+              成员变动待同步：{formatRosterChangeSummary(pendingRosterChanges)}
+              {brokenRoleCount > 0 ? `（${brokenRoleCount} 位成员引用已失效）` : ''}
+            </span>
+            <div className="group-role-sync-bar__actions">
+              <button type="button" className="is-primary" onClick={() => setRoleSyncOpen(true)}>同步职责</button>
+              <button type="button" onClick={() => void runAction(() => window.api.dismissGroupRosterChanges(group.id))}>忽略</button>
+            </div>
+          </div> : activeRoleUndo ? <div className="group-role-sync-bar is-undo" role="status">
+            <span className="group-role-sync-bar__text">
+              已更新 {activeRoleUndo.updatedCount} 位成员的职责提示词（{activeRoleUndo.updatedNames.join('、')}）
+            </span>
+            <div className="group-role-sync-bar__actions">
+              <button type="button" onClick={() => void runAction(() => window.api.undoGroupRoleSync(group.id))}>撤销</button>
+              <button type="button" onClick={() => setDismissedUndoAt(activeRoleUndo.at)}>知道了</button>
+            </div>
+          </div> : null}
           <div className="focus-chat__transcript" ref={transcriptWrapRef}>
             <ConversationTranscript ref={transcriptRef} scrollKey={'group:' + group.id} ready>
               {!visibleMessages.length && !pendingExecs.length && !standalonePendingQuestions.length ? <div className="focus-chat__empty group-chat__empty">
@@ -871,19 +909,35 @@ export default function GroupChatView({
       {rosterOpen && agents.length ? <aside className="group-roster" id={rosterId} aria-label="群成员列表">
         <div className="group-roster__head">
           <strong>成员（{agents.length}）</strong>
-          <button type="button" className="group-toolbar__button" aria-label="关闭成员列表" title="关闭成员列表" onClick={() => setRosterOpen(false)}>
-            <WorkspaceIcon name="X" />
-          </button>
+          <div className="group-roster__head-actions">
+            <button type="button" className="group-roster__sync-btn" title="并排预览或批量调整全体成员的职责提示词" onClick={() => setRoleSyncOpen(true)}>
+              调整职责
+            </button>
+            <button type="button" className="group-toolbar__button" aria-label="关闭成员列表" title="关闭成员列表" onClick={() => setRosterOpen(false)}>
+              <WorkspaceIcon name="X" />
+            </button>
+          </div>
         </div>
         <div className="group-roster__list">
           {agents.map(agent => {
             const state = stateByAgent.get(agent.id)
+            const roleImpact = roleImpactById.get(agent.id)
             const platformLabel = platformById(agent.platformId)?.label ?? agent.platformId
             return <section key={agent.id} className={'group-agent-card' + (agent.muted ? ' is-muted' : '')}>
               <div className="group-agent-card__top">
                 <span className="group-agent-dot" style={{ backgroundColor: agent.color }} aria-hidden="true" />
                 <button type="button" title="打开完整视图" onClick={() => onSelectView(agent.sessionId)}>{agent.name}</button>
               </div>
+              {roleImpact?.severity === 'broken' ? (
+                <button
+                  type="button"
+                  className="group-agent-card__badge is-role-warn"
+                  title={roleImpact.reasons.join('；')}
+                  onClick={() => setRoleSyncOpen(true)}
+                >
+                  引用已失效 · 点此同步
+                </button>
+              ) : null}
               <div className="group-agent-card__meta" title={platformLabel + ' · ' + (state?.accountLabel ?? agent.accountId)}>
                 {platformLabel} · {state?.accountLabel ?? agent.accountId}
               </div>
@@ -941,6 +995,15 @@ export default function GroupChatView({
       onClose={() => setSettingsOpen(false)}
       onSaved={() => setSettingsOpen(false)}
       onArchived={() => { setSettingsOpen(false); onGroupArchived() }}
+    /> : null}
+    {roleSyncOpen ? <GroupRoleSyncDialog
+      groupId={group.id}
+      groupTitle={group.title}
+      groupDispatchMode={group.dispatchMode}
+      agents={agents}
+      pendingChanges={pendingRosterChanges}
+      onClose={() => setRoleSyncOpen(false)}
+      onApplied={() => setRoleSyncOpen(false)}
     /> : null}
     {questionModalVisible && activeQuestionEntry && activeQuestionState && dialogContainer?.current ? (
       <QuestionModal

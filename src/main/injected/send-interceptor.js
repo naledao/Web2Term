@@ -451,6 +451,42 @@
     return node
   }
 
+  const replySectionExclusions = () => [
+    'blockquote', 'q', 'cite', '.sr-only', '[hidden]', '[inert]', '[aria-hidden="true"]',
+    ...(PAGE.focus?.reasoningSelectors || [])
+  ].join(', ')
+
+  /** All visible answer sections for sites (like Claude) that split one turn across tool calls. */
+  const replySectionsOf = (node) => {
+    if (!node) return []
+    if (!PAGE.assistantReplyHasSections) {
+      const root = replyRootOf(node)
+      return root ? [root] : []
+    }
+    const markers = PAGE.assistantReplySelectors || []
+    if (!markers.length) return [node]
+    const excluded = replySectionExclusions()
+    let sawMatch = false
+    for (const selector of markers) {
+      let matches = []
+      try {
+        matches = [
+          ...(node.matches?.(selector) ? [node] : []),
+          ...(node.querySelectorAll?.(selector) || [])
+        ]
+      } catch (_) {
+        continue
+      }
+      if (!matches.length) continue
+      sawMatch = true
+      // Keep only the highest-priority marker family with visible non-excluded sections,
+      // and drop nested duplicates so one answer chunk is never concatenated twice.
+      const visible = matches.filter(section => isVisibleElement(section) && !section.closest?.(excluded))
+      if (visible.length) return outermostElements(visible)
+    }
+    return sawMatch ? [] : [node]
+  }
+
   let pendingAssistantCompletion = null
   let completionBoundaryTimer = null
   const reportedCompletions = new Set()
@@ -710,8 +746,7 @@
     }
     return walk(root).replace(/[ \t]*\n[ \t]*(?:\n[ \t]*)+/g, '\n\n').trim()
   }
-  const readReplyText = (node) => {
-    const root = replyRootOf(node)
+  const readReplySectionText = (root) => {
     if (!root) return ''
     // Screen-reader badges lacking the announcement prefix (e.g. Claude's "running"
     // status) still appear in `innerText`; read non-sr text when `.sr-only` is present.
@@ -726,6 +761,12 @@
     if (thinkingStatus) reply = reply.replace(thinkingStatus, '')
     // Keep the caption in the Markdown capture so the focus view can show it as reasoning.
     return normalizeDsmlToolCalls(assistantThinkingPrefix ? reply.replace(assistantThinkingPrefix, '') : reply)
+  }
+  const readReplyText = (node) => {
+    const roots = replySectionsOf(node)
+    if (roots.length === 0) return ''
+    if (roots.length === 1) return readReplySectionText(roots[0])
+    return roots.map(root => readReplySectionText(root).trim()).filter(Boolean).join('\n\n')
   }
 
   // Code preserves JSON escapes; prose has already passed through Markdown.
@@ -1711,17 +1752,13 @@
   }
 
   const readReplyMarkdown = (node, rawRoot = false) => {
-    const root = rawRoot ? node : replyRootOf(node)
-    if (!root) return ''
+    const roots = rawRoot ? (node ? [node] : []) : replySectionsOf(node)
+    if (roots.length === 0) return ''
     const statusSelector = rawRoot ? '' : PAGE.assistantReplyStatusSelector
-    const announcement = PAGE.assistantReplyAnnouncementPrefix
-      ? replyAnnouncementOf(root, String(root.innerText || '').trimStart())?.element : null
     const smartCards = PAGE.focus?.smartUi ? smartUiCardsOf(node) : []
     const layouts = PAGE.focus?.smartUi ? smartUiLayoutsOf(node) : []
     const citations = PAGE.focus?.citations ? focusCitationGroupsOf(node) : []
     const nativeFiles = PAGE.focus?.files ? focusNativeFileLinksOf(node) : []
-    const codeCards = new Map()
-    const codeMarkdown = []
     const languageAliases = { 'c++': 'cpp', 'c#': 'csharp', cs: 'csharp', js: 'javascript', ts: 'typescript',
       py: 'python', sh: 'bash', shell: 'bash', 'shell script': 'bash', ps1: 'powershell',
       yml: 'yaml', md: 'markdown', 'plain text': 'text', plaintext: 'text', txt: 'text' }
@@ -1757,212 +1794,222 @@
       return ['block', 'flex', 'grid'].includes(display) &&
         (PAGE.dotChat || (!!PAGE.focus?.smartUi && !!element.closest(PAGE.focus.smartUi.rootSelector)))
     }
-    const pres = [...(root.tagName?.toLowerCase() === 'pre' || blockCode(root) ? [root] : []), ...(root.querySelectorAll?.('pre, code') || [])]
-      .filter(element => element.tagName?.toLowerCase() === 'pre' || blockCode(element))
-    const blockCount = element => pres.filter(block => block === element || element.contains(block)).length
-    // Dot's native card is a code element inside a scroll container, with a localized toolbar.
-    if (PAGE.dotChat) {
-      for (const card of root.querySelectorAll('[data-code-block]')) {
-        const code = card.querySelector('[data-code-block-source]')?.querySelector('code')
-        if (code) codeCards.set(card, { code, language: codeLanguage(code) })
-      }
-    }
-    const geminiViewerCards = PAGE.focus?.modelSettings?.kind === 'gemini'
-    if (geminiViewerCards) {
-      const blocks = [...(root.matches?.('code-block') ? [root] : []), ...(root.querySelectorAll?.('code-block') || [])]
-      for (const block of blocks) {
-        const viewer = geminiViewerCodeBlockOf(block)
-        if (viewer) codeCards.set(block, { code: viewer.code, language: codeLanguage(viewer.code) || codeLanguage(viewer.pre) })
-      }
-    }
-    for (const pre of pres) {
-      if (PAGE.dotChat && codeCards.has(pre.closest('[data-code-block]'))) continue
-      if (geminiViewerCards && codeCards.has(pre.closest('code-block'))) continue
-      const code = pre.tagName.toLowerCase() === 'pre' ? pre.querySelector('code') || pre : pre
-      let language = codeLanguage(code) || codeLanguage(pre)
-      let card = pre
-      let parent = pre === root ? null : pre.parentElement
-      // User screenshot 2026-11-08: ChatGPT's newer code card (`</> powershell` with wrap/copy
-      // icons) was not matched, leaking the label as prose. Its exact nesting is unmeasured, so
-      // climb further and accept a lone language label even when the controls sit elsewhere.
-      for (let depth = 0; parent && depth < 6; depth++, parent = parent.parentElement) {
-        if (blockCount(parent) !== 1) break
-        const headers = [...parent.children].filter(child => child !== pre && !child.contains(pre))
-        const labels = headers.map(child => headerText(child).trim()).filter(Boolean)
-        const headerLanguage = labels.map(label => languageOf(label)).find(Boolean)
-        const controls = headers.some(child => child.querySelector('button, [role="button"]'))
-        if (headerLanguage && (controls || labels.length === 1) && labels.every(label => languageOf(label))) {
-          language = language || headerLanguage
-          card = parent
-          break
+    const renderRoot = (root) => {
+      const announcement = PAGE.assistantReplyAnnouncementPrefix
+        ? replyAnnouncementOf(root, String(root.innerText || '').trimStart())?.element : null
+      const codeCards = new Map()
+      const codeMarkdown = []
+      const pres = [...(root.tagName?.toLowerCase() === 'pre' || blockCode(root) ? [root] : []), ...(root.querySelectorAll?.('pre, code') || [])]
+        .filter(element => element.tagName?.toLowerCase() === 'pre' || blockCode(element))
+      const blockCount = element => pres.filter(block => block === element || element.contains(block)).length
+      // Dot's native card is a code element inside a scroll container, with a localized toolbar.
+      if (PAGE.dotChat) {
+        for (const card of root.querySelectorAll('[data-code-block]')) {
+          const code = card.querySelector('[data-code-block-source]')?.querySelector('code')
+          if (code) codeCards.set(card, { code, language: codeLanguage(code) })
         }
-        language = language || codeLanguage(parent)
-        if (parent === root) break
       }
-      codeCards.set(card, { code, language })
-    }
-    const renderCode = (code, language) => {
-      const raw = String(code.textContent || '').replace(/\r\n?/g, '\n').replace(/\n$/, '')
-      let length = 3
-      for (const match of raw.matchAll(/`{3,}/g)) length = Math.max(length, match[0].length + 1)
-      const fence = '`'.repeat(length)
-      const index = codeMarkdown.push(`${fence}${language}\n${raw}\n${fence}`) - 1
-      // Protect literal code from the prose whitespace normalisation below.
-      return `\n\n\u0000focus-code:${index}\u0000\n\n`
-    }
-    const richBlockMarkdown = copied => {
-      const metadata = JSON.stringify({ title: '写作' }).replace(/</g, '\\u003c').replace(/--/g, '\\u002d\\u002d')
-      const fallback = copied.split(/\r?\n/).map(line => '> ' + line).join('\n')
-      return '\n\n<!--focus-rich ' + metadata + ' -->\n' + fallback + '\n\n'
-    }
-
-    const render = (current, depth = 0, strongContext = false) => {
-      if (!current || current === announcement) return ''
-      if (current.nodeType === Node.TEXT_NODE) return String(current.nodeValue || '')
-      if (current.nodeType !== Node.ELEMENT_NODE) return ''
-
-      const element = current
-      if (statusSelector && element.matches(statusSelector)) return ''
-      const codeCard = codeCards.get(element)
-      if (codeCard) return renderCode(codeCard.code, codeCard.language)
-      // ChatGPT's writing blocks expose an authoritative Markdown copy. It avoids
-      // leaking the block header, editor chrome and contenteditable implementation
-      // into the focus transcript when this newer renderer is used.
-      if (element.getAttribute('data-markdown-copy') === 'rich-block') {
-        const copied = element.getAttribute('data-markdown-copy-text')
-        if (copied !== null) return richBlockMarkdown(copied)
-      }
-      const nativeFile = nativeFiles.find(item => item.element === element)
-      if (nativeFile) return '[' + nativeFile.data.label.replace(/[\\\[\]]/g, '\\$&') + '](' + focusNativeFileHref(nativeFile.data) + ')'
-      const citation = citations.find(item => item.element === element)
-      if (citation) return focusCitationMarkdown(citation.data)
-      const smart = smartCards.find(card => card.element === element)
-      if (smart) return smartUiMarkdown(smart.data)
-      const layout = layouts.find(item => item.element === element)
-      if (layout) return layoutMarkdown(layout)
-      const tag = element.tagName.toLowerCase()
-      if (tag === 'script' || tag === 'style') return ''
-      if (tag === 'button' || element.getAttribute('role') === 'button' || element.getAttribute('aria-hidden') === 'true') return ''
-      if (element.matches?.('.sr-only') && !(PAGE.answerCharts && element.matches?.(PAGE.answerCharts.rootSelector))) return ''
-      if (tag === 'svg') {
-        const diagram = /^(?:chatgpt-)?mermaid[-_]/i.test(element.getAttribute('id') || '') ||
-          !!element.getAttribute('aria-roledescription')
-        return diagram ? nativeMermaidMarkdown(element, messageIdOf(node)) : ''
-      }
-      // KaTeX contains three representations of the SAME formula: MathML, its TeX
-      // annotation and visual HTML. Consume the outer formula once, before walking
-      // children, otherwise every expression is concatenated two or three times.
-      if (element.matches('.katex-display, .katex, math')) {
-        const annotation = element.querySelector('annotation[encoding="application/x-tex"]')
-        let tex = String(annotation?.textContent || '').trim()
-        const display = element.matches('.katex-display') || element.getAttribute('display') === 'block'
-        // A native box can surround an annotation containing only its inner TeX.
-        // Without TeX, recover a whole-expression box from its readable label.
-        const readable = current => {
-          if (current.nodeType === Node.TEXT_NODE) return String(current.nodeValue || '')
-          if (current.nodeType !== Node.ELEMENT_NODE || /^(annotation|annotation-xml|style|script)$/i.test(current.tagName)) return ''
-          return [...current.childNodes].map(readable).join('')
+      const geminiViewerCards = PAGE.focus?.modelSettings?.kind === 'gemini'
+      if (geminiViewerCards) {
+        const blocks = [...(root.matches?.('code-block') ? [root] : []), ...(root.querySelectorAll?.('code-block') || [])]
+        for (const block of blocks) {
+          const viewer = geminiViewerCodeBlockOf(block)
+          if (viewer) codeCards.set(block, { code: viewer.code, language: codeLanguage(viewer.code) || codeLanguage(viewer.pre) })
         }
-        const visual = element.querySelector('.katex-html') || (tag === 'math' ? element : element.querySelector('math')) || element.querySelector('mrow')
-        const text = String((visual ? readable(visual) : '') || element.getAttribute('aria-label') || '')
-        const comparable = value => value.replace(/[\s\u200b\u2060]/g, '')
-        const sameLabel = current => !!comparable(text) && comparable(readable(current)) === comparable(text)
-        const boxed = [...element.querySelectorAll('menclose')].some(current =>
-          String(current.getAttribute('notation') || '').split(/\s+/).includes('box') && sameLabel(current)) ||
-          !!visual?.querySelector('.fbox') && [...visual.querySelectorAll('.boxpad')].some(sameLabel)
-        if (boxed && !tex) {
-          const escapes = { '\\': '\\textbackslash{}', '{': '\\{', '}': '\\}', '$': '\\$', '&': '\\&', '#': '\\#',
-            '%': '\\%', '_': '\\_', '^': '\\textasciicircum{}', '~': '\\textasciitilde{}' }
-          tex = '\\text{' + text.replace(/[\\{}$&#%_^~]/g, value => escapes[value]) + '}'
+      }
+      for (const pre of pres) {
+        if (PAGE.dotChat && codeCards.has(pre.closest('[data-code-block]'))) continue
+        if (geminiViewerCards && codeCards.has(pre.closest('code-block'))) continue
+        const code = pre.tagName.toLowerCase() === 'pre' ? pre.querySelector('code') || pre : pre
+        let language = codeLanguage(code) || codeLanguage(pre)
+        let card = pre
+        let parent = pre === root ? null : pre.parentElement
+        // User screenshot 2026-11-08: ChatGPT's newer code card (`</> powershell` with wrap/copy
+        // icons) was not matched, leaking the label as prose. Its exact nesting is unmeasured, so
+        // climb further and accept a lone language label even when the controls sit elsewhere.
+        for (let depth = 0; parent && depth < 6; depth++, parent = parent.parentElement) {
+          if (blockCount(parent) !== 1) break
+          const headers = [...parent.children].filter(child => child !== pre && !child.contains(pre))
+          const labels = headers.map(child => headerText(child).trim()).filter(Boolean)
+          const headerLanguage = labels.map(label => languageOf(label)).find(Boolean)
+          const controls = headers.some(child => child.querySelector('button, [role="button"]'))
+          if (headerLanguage && (controls || labels.length === 1) && labels.every(label => languageOf(label))) {
+            language = language || headerLanguage
+            card = parent
+            break
+          }
+          language = language || codeLanguage(parent)
+          if (parent === root) break
         }
-        if (boxed && !/\\(?:boxed|fbox|fcolorbox)\b/.test(tex)) tex = '\\boxed{' + tex + '}'
-        if (tex) return display ? '\n\n$$\n' + tex + '\n$$\n\n' : '$' + tex.replace(/\s*\n\s*/g, ' ') + '$'
-        // A partial/native formula without TeX still has one readable version.
-        // Never fall back to all descendants, which includes accessibility copies.
-        return text
+        codeCards.set(card, { code, language })
       }
-      const heading = /^h[1-6]$/.test(tag)
-      // DIL Text uses p/span with an explicit strong marker or a computed weight;
-      // treating these as plain wrappers loses emphasis outside the layout cards.
-      const strong = tag === 'strong' || tag === 'b' || element.getAttribute('data-d-default-strong') !== null ||
-        (PAGE.focus?.smartUi && (tag === 'p' || tag === 'span') && element.getAttribute('data-d-component') === 'Text' &&
-          Number.parseFloat(getComputedStyle(element).fontWeight) >= 600)
-      const children = () => [...element.childNodes].map((child) => render(child, depth, strongContext || strong || heading)).join('')
-      const emphasis = body => {
-        if (!strong || strongContext || !body.trim()) return body
-        // Delimiters must touch non-whitespace, especially in inline Text spans.
-        return body.replace(/^(\s*)([\s\S]*?\S)(\s*)$/, (_, before, text, after) => before + '**' + text + '**' + after)
+      const renderCode = (code, language) => {
+        const raw = String(code.textContent || '').replace(/\r\n?/g, '\n').replace(/\n$/, '')
+        let length = 3
+        for (const match of raw.matchAll(/`{3,}/g)) length = Math.max(length, match[0].length + 1)
+        const fence = '`'.repeat(length)
+        const index = codeMarkdown.push(`${fence}${language}\n${raw}\n${fence}`) - 1
+        // Protect literal code from the prose whitespace normalisation below.
+        return `\n\n\u0000focus-code:${index}\u0000\n\n`
       }
-      const chart = PAGE.answerCharts
-      if (chart && element.matches(chart.rootSelector)) return chartMarkdown(element, chart)
-      // ChatGPT's current renderer uses a span marker for inline code instead of a
-      // semantic <code> element. Preserve the Markdown delimiter so the backup transcript
-      // renders the same gray monospace pill as the native page.
-      if (element.getAttribute('data-markdown-copy') === 'inline-code') {
-        return `\`${String(element.textContent || '').replace(/\`/g, '\\\`')}\``
+      const richBlockMarkdown = copied => {
+        const metadata = JSON.stringify({ title: '写作' }).replace(/</g, '\\u003c').replace(/--/g, '\\u002d\\u002d')
+        const fallback = copied.split(/\r?\n/).map(line => '> ' + line).join('\n')
+        return '\n\n<!--focus-rich ' + metadata + ' -->\n' + fallback + '\n\n'
       }
 
-      if (tag === 'br') return '\n'
-      if (tag === 'hr') return '\n\n---\n\n'
-      if (tag === 'pre') {
-        const code = element.querySelector('code')
-        return renderCode(code || element, codeLanguage(code) || codeLanguage(element))
+      const render = (current, depth = 0, strongContext = false) => {
+        if (!current || current === announcement) return ''
+        if (current.nodeType === Node.TEXT_NODE) return String(current.nodeValue || '')
+        if (current.nodeType !== Node.ELEMENT_NODE) return ''
+
+        const element = current
+        if (statusSelector && element.matches(statusSelector)) return ''
+        const codeCard = codeCards.get(element)
+        if (codeCard) return renderCode(codeCard.code, codeCard.language)
+        // ChatGPT's writing blocks expose an authoritative Markdown copy. It avoids
+        // leaking the block header, editor chrome and contenteditable implementation
+        // into the focus transcript when this newer renderer is used.
+        if (element.getAttribute('data-markdown-copy') === 'rich-block') {
+          const copied = element.getAttribute('data-markdown-copy-text')
+          if (copied !== null) return richBlockMarkdown(copied)
+        }
+        const nativeFile = nativeFiles.find(item => item.element === element)
+        if (nativeFile) return '[' + nativeFile.data.label.replace(/[\\\[\]]/g, '\\$&') + '](' + focusNativeFileHref(nativeFile.data) + ')'
+        const citation = citations.find(item => item.element === element)
+        if (citation) return focusCitationMarkdown(citation.data)
+        const smart = smartCards.find(card => card.element === element)
+        if (smart) return smartUiMarkdown(smart.data)
+        const layout = layouts.find(item => item.element === element)
+        if (layout) return layoutMarkdown(layout)
+        const tag = element.tagName.toLowerCase()
+        if (tag === 'script' || tag === 'style') return ''
+        if (tag === 'button' || element.getAttribute('role') === 'button' || element.getAttribute('aria-hidden') === 'true') return ''
+        if (element.matches?.('.sr-only') && !(PAGE.answerCharts && element.matches?.(PAGE.answerCharts.rootSelector))) return ''
+        if (tag === 'svg') {
+          const diagram = /^(?:chatgpt-)?mermaid[-_]/i.test(element.getAttribute('id') || '') ||
+            !!element.getAttribute('aria-roledescription')
+          return diagram ? nativeMermaidMarkdown(element, messageIdOf(node)) : ''
+        }
+        // KaTeX contains three representations of the SAME formula: MathML, its TeX
+        // annotation and visual HTML. Consume the outer formula once, before walking
+        // children, otherwise every expression is concatenated two or three times.
+        if (element.matches('.katex-display, .katex, math')) {
+          const annotation = element.querySelector('annotation[encoding="application/x-tex"]')
+          let tex = String(annotation?.textContent || '').trim()
+          const display = element.matches('.katex-display') || element.getAttribute('display') === 'block'
+          // A native box can surround an annotation containing only its inner TeX.
+          // Without TeX, recover a whole-expression box from its readable label.
+          const readable = current => {
+            if (current.nodeType === Node.TEXT_NODE) return String(current.nodeValue || '')
+            if (current.nodeType !== Node.ELEMENT_NODE || /^(annotation|annotation-xml|style|script)$/i.test(current.tagName)) return ''
+            return [...current.childNodes].map(readable).join('')
+          }
+          const visual = element.querySelector('.katex-html') || (tag === 'math' ? element : element.querySelector('math')) || element.querySelector('mrow')
+          const text = String((visual ? readable(visual) : '') || element.getAttribute('aria-label') || '')
+          const comparable = value => value.replace(/[\s\u200b\u2060]/g, '')
+          const sameLabel = current => !!comparable(text) && comparable(readable(current)) === comparable(text)
+          const boxed = [...element.querySelectorAll('menclose')].some(current =>
+            String(current.getAttribute('notation') || '').split(/\s+/).includes('box') && sameLabel(current)) ||
+            !!visual?.querySelector('.fbox') && [...visual.querySelectorAll('.boxpad')].some(sameLabel)
+          if (boxed && !tex) {
+            const escapes = { '\\': '\\textbackslash{}', '{': '\\{', '}': '\\}', '$': '\\$', '&': '\\&', '#': '\\#',
+              '%': '\\%', '_': '\\_', '^': '\\textasciicircum{}', '~': '\\textasciitilde{}' }
+            tex = '\\text{' + text.replace(/[\\{}$&#%_^~]/g, value => escapes[value]) + '}'
+          }
+          if (boxed && !/\\(?:boxed|fbox|fcolorbox)\b/.test(tex)) tex = '\\boxed{' + tex + '}'
+          if (tex) return display ? '\n\n$$\n' + tex + '\n$$\n\n' : '$' + tex.replace(/\s*\n\s*/g, ' ') + '$'
+          // A partial/native formula without TeX still has one readable version.
+          // Never fall back to all descendants, which includes accessibility copies.
+          return text
+        }
+        const heading = /^h[1-6]$/.test(tag)
+        // DIL Text uses p/span with an explicit strong marker or a computed weight;
+        // treating these as plain wrappers loses emphasis outside the layout cards.
+        const strong = tag === 'strong' || tag === 'b' || element.getAttribute('data-d-default-strong') !== null ||
+          (PAGE.focus?.smartUi && (tag === 'p' || tag === 'span') && element.getAttribute('data-d-component') === 'Text' &&
+            Number.parseFloat(getComputedStyle(element).fontWeight) >= 600)
+        const children = () => [...element.childNodes].map((child) => render(child, depth, strongContext || strong || heading)).join('')
+        const emphasis = body => {
+          if (!strong || strongContext || !body.trim()) return body
+          // Delimiters must touch non-whitespace, especially in inline Text spans.
+          return body.replace(/^(\s*)([\s\S]*?\S)(\s*)$/, (_, before, text, after) => before + '**' + text + '**' + after)
+        }
+        const chart = PAGE.answerCharts
+        if (chart && element.matches(chart.rootSelector)) return chartMarkdown(element, chart)
+        // ChatGPT's current renderer uses a span marker for inline code instead of a
+        // semantic <code> element. Preserve the Markdown delimiter so the backup transcript
+        // renders the same gray monospace pill as the native page.
+        if (element.getAttribute('data-markdown-copy') === 'inline-code') {
+          return `\`${String(element.textContent || '').replace(/\`/g, '\\\`')}\``
+        }
+
+        if (tag === 'br') return '\n'
+        if (tag === 'hr') return '\n\n---\n\n'
+        if (tag === 'pre') {
+          const code = element.querySelector('code')
+          return renderCode(code || element, codeLanguage(code) || codeLanguage(element))
+        }
+        if (tag === 'code') return `\`${String(element.textContent || '').replace(/\`/g, '\\`')}\``
+        if (tag === 'strong' || tag === 'b') return emphasis(children())
+        if (tag === 'em' || tag === 'i') return `*${children()}*`
+        if (tag === 'del' || tag === 's') return `~~${children()}~~`
+        if (tag === 'a') {
+          const label = children().trim() || String(element.getAttribute('href') || '')
+          const href = String(element.getAttribute('href') || '')
+          return href ? `[${label}](${href})` : label
+        }
+        if (heading) return `\n\n${'#'.repeat(Number(tag[1]))} ${children().trim()}\n\n`
+        if (tag === 'blockquote') {
+          const body = children().trim().split('\n').map((line) => `> ${line}`).join('\n')
+          return `\n\n${body}\n\n`
+        }
+        if (tag === 'ul' || tag === 'ol') {
+          // AI Studio wraps every <li> in its own `ms-cmark-node` element, so the list had no direct
+          // items and the whole list vanished from the focus view (user screenshot 2026-12-02). Only
+          // when there are no direct items, take the items that belong to THIS list, not a nested one.
+          const direct = [...element.children].filter((child) => child.tagName.toLowerCase() === 'li')
+          const owned = direct.length ? direct : [...element.querySelectorAll('li')].filter((item) => item.parentElement?.closest('ul, ol') === element)
+          const items = owned
+            .map((child, index) => {
+              const prefix = tag === 'ol' ? `${index + 1}. ` : '- '
+              // Continuation paragraphs (including display math) belong to this item.
+              // Render nested lists relative to it, then indent every continuation.
+              const body = render(child, 0, strongContext).trim()
+              const indent = ' '.repeat(prefix.length)
+              return prefix + body.replace(/\n/g, '\n' + indent)
+            })
+            .join('\n')
+          return `\n${items}\n`
+        }
+        if (tag === 'li') return children()
+        if (tag === 'p') return `\n\n${emphasis(children().trim())}\n\n`
+        if (tag === 'table') {
+          const rows = [...element.querySelectorAll('tr')].map((row) =>
+            [...row.querySelectorAll(':scope > th, :scope > td')].map((cell) => render(cell, depth, strongContext).trim().replace(/\s*\n+\s*/g, ' ').replace(/\|/g, '\\|'))
+          )
+          if (rows.length === 0) return children()
+          const width = Math.max(...rows.map((row) => row.length))
+          const normalized = rows.map((row) => [...row, ...Array(Math.max(0, width - row.length)).fill('')])
+          const header = normalized[0]
+          const body = normalized.slice(1)
+          return `\n\n| ${header.join(' | ')} |\n| ${header.map(() => '---').join(' | ')} |${body.length ? `\n${body.map((row) => `| ${row.join(' | ')} |`).join('\n')}` : ''}\n\n`
+        }
+        if (tag === 'div' || tag === 'section' || tag === 'article') return emphasis(children())
+        return emphasis(children())
       }
-      if (tag === 'code') return `\`${String(element.textContent || '').replace(/\`/g, '\\`')}\``
-      if (tag === 'strong' || tag === 'b') return emphasis(children())
-      if (tag === 'em' || tag === 'i') return `*${children()}*`
-      if (tag === 'del' || tag === 's') return `~~${children()}~~`
-      if (tag === 'a') {
-        const label = children().trim() || String(element.getAttribute('href') || '')
-        const href = String(element.getAttribute('href') || '')
-        return href ? `[${label}](${href})` : label
-      }
-      if (heading) return `\n\n${'#'.repeat(Number(tag[1]))} ${children().trim()}\n\n`
-      if (tag === 'blockquote') {
-        const body = children().trim().split('\n').map((line) => `> ${line}`).join('\n')
-        return `\n\n${body}\n\n`
-      }
-      if (tag === 'ul' || tag === 'ol') {
-        // AI Studio wraps every <li> in its own `ms-cmark-node` element, so the list had no direct
-        // items and the whole list vanished from the focus view (user screenshot 2026-12-02). Only
-        // when there are no direct items, take the items that belong to THIS list, not a nested one.
-        const direct = [...element.children].filter((child) => child.tagName.toLowerCase() === 'li')
-        const owned = direct.length ? direct : [...element.querySelectorAll('li')].filter((item) => item.parentElement?.closest('ul, ol') === element)
-        const items = owned
-          .map((child, index) => {
-            const prefix = tag === 'ol' ? `${index + 1}. ` : '- '
-            // Continuation paragraphs (including display math) belong to this item.
-            // Render nested lists relative to it, then indent every continuation.
-            const body = render(child, 0, strongContext).trim()
-            const indent = ' '.repeat(prefix.length)
-            return prefix + body.replace(/\n/g, '\n' + indent)
-          })
-          .join('\n')
-        return `\n${items}\n`
-      }
-      if (tag === 'li') return children()
-      if (tag === 'p') return `\n\n${emphasis(children().trim())}\n\n`
-      if (tag === 'table') {
-        const rows = [...element.querySelectorAll('tr')].map((row) =>
-          [...row.querySelectorAll(':scope > th, :scope > td')].map((cell) => render(cell, depth, strongContext).trim().replace(/\s*\n+\s*/g, ' ').replace(/\|/g, '\\|'))
-        )
-        if (rows.length === 0) return children()
-        const width = Math.max(...rows.map((row) => row.length))
-        const normalized = rows.map((row) => [...row, ...Array(Math.max(0, width - row.length)).fill('')])
-        const header = normalized[0]
-        const body = normalized.slice(1)
-        return `\n\n| ${header.join(' | ')} |\n| ${header.map(() => '---').join(' | ')} |${body.length ? `\n${body.map((row) => `| ${row.join(' | ')} |`).join('\n')}` : ''}\n\n`
-      }
-      if (tag === 'div' || tag === 'section' || tag === 'article') return emphasis(children())
-      return emphasis(children())
+
+      return render(root)
+        .replace(/[ \t]+\n/g, '\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim()
+        .replace(/(^|\n)([ \t]*)\u0000focus-code:(\d+)\u0000/g, (_, before, indent, index) =>
+          before + indent + codeMarkdown[Number(index)].replace(/\n/g, '\n' + indent))
     }
 
-    const markdown = render(root)
-      .replace(/[ \t]+\n/g, '\n')
-      .replace(/\n{3,}/g, '\n\n')
-      .trim()
-      .replace(/(^|\n)([ \t]*)\u0000focus-code:(\d+)\u0000/g, (_, before, indent, index) =>
-        before + indent + codeMarkdown[Number(index)].replace(/\n/g, '\n' + indent))
+    const markdown = roots.length === 1
+      ? renderRoot(roots[0])
+      : roots.map(renderRoot).filter(Boolean).join('\n\n')
     const imageMarkdown = !rawRoot && PAGE.answerImages && !replyIsGenerating(node) ? readAnswerImageMarkdown(node, layouts) : ''
     const answer = imageMarkdown ? (markdown + imageMarkdown).trim() : markdown
     const thinkingStatus = typeof PAGE !== 'undefined' && PAGE.assistantThinkingStatusPattern
@@ -4009,13 +4056,14 @@
   }
 
   const buildReplyParts = (node, answer, reasoningRoot, progress, rules) => {
+    const answerRoots = PAGE.assistantReplyHasSections && node && answer ? replySectionsOf(node) : (answer ? [answer] : [])
     const rawThoughts = [...new Set((rules.reasoningSelectors || []).flatMap(selector => [...(reasoningRoot.querySelectorAll?.(selector) || [])]))]
-      .filter(thought => (!answer || (thought !== answer && !answer.contains(thought) && !thought.contains(answer))) &&
+      .filter(thought => !answerRoots.some(root => thought === root || root.contains(thought) || thought.contains(root)) &&
         (!progress || (!progress.panel.contains?.(thought) && !thought.contains?.(progress.panel))))
     const thoughts = outermostElements(rawThoughts)
     // A pending group also holds the user's own message: its links are not sources.
     const sources = node ? [...(node.querySelectorAll?.('a[href]') || [])].filter(link =>
-      !answer?.contains(link) && !thoughts.some(thought => thought.contains(link))) : []
+      !answerRoots.some(root => root.contains(link)) && !thoughts.some(thought => thought.contains(link))) : []
     const ordered = [...thoughts.map(element => ({ kind: 'reasoning', element })),
       ...(progress ? [{ kind: 'reasoning', element: progress.panel, progress: progress.progress }] : []),
       ...sources.map(element => ({ kind: 'search', element }))]

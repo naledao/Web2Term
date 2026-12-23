@@ -177,6 +177,70 @@
   margin: 10px 14px 0;
 }
 
+.group-role-sync-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin: 10px 14px 0;
+  padding: 7px 11px;
+  border: 1px solid var(--accent-border);
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.group-role-sync-bar.is-warn {
+  border-color: color-mix(in srgb, var(--busy) 45%, transparent);
+  background: color-mix(in srgb, var(--busy) 12%, transparent);
+}
+
+.group-role-sync-bar.is-undo {
+  border-color: color-mix(in srgb, var(--ok) 38%, transparent);
+  background: color-mix(in srgb, var(--ok) 10%, transparent);
+}
+
+.group-role-sync-bar__text {
+  min-width: 0;
+  flex: 1;
+}
+
+.group-role-sync-bar__actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.group-role-sync-bar__actions button {
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 3px 10px;
+  background: var(--bg-elevated);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.group-role-sync-bar__actions button:hover {
+  background: var(--bg-hover);
+}
+
+.group-role-sync-bar__actions button.is-primary {
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.group-role-sync-bar__actions button.is-primary:hover {
+  background: var(--accent-hover);
+}
+
 .group-chat .group-chat__empty > svg {
   color: var(--fc-accent);
   margin-bottom: 12px;
@@ -404,6 +468,30 @@
   font-size: 13px;
 }
 
+.group-roster__head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.group-roster__sync-btn {
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 3px 8px;
+  background: var(--bg);
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.group-roster__sync-btn:hover {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
 .group-roster__list {
   overflow: auto;
 }
@@ -452,6 +540,22 @@
 
 .group-agent-card__badge.is-shared {
   color: var(--busy);
+}
+
+.group-agent-card__badge.is-role-warn {
+  justify-self: start;
+  padding: 1px 7px;
+  border: 1px solid var(--danger-border);
+  border-radius: 999px;
+  background: var(--danger-soft);
+  color: var(--danger);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.group-agent-card__badge.is-role-warn:hover {
+  background: color-mix(in srgb, var(--danger) 18%, transparent);
 }
 
 .group-agent-card__actions {

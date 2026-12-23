@@ -5,10 +5,10 @@ import {
   normalizeGroupAgentName,
   normalizeRolePrompt
 } from './group-chat'
-import type { GroupDispatchMode } from './group-chat'
+import type { GroupDispatchMode, GroupRosterChange } from './group-chat'
 import type { ChatPlatform } from './platforms'
 
-export type GroupAgentAssistantMode = 'create' | 'edit'
+export type GroupAgentAssistantMode = 'create' | 'edit' | 'sync_roles'
 
 export type GroupAgentAssistantStatus =
   | 'idle'
@@ -24,12 +24,20 @@ export interface GroupAgentDraftSuggestion {
   rolePrompt: string
 }
 
+export interface GroupRoleUpdateSuggestion {
+  agentId: string
+  name: string
+  rolePrompt: string
+  reason: string
+}
+
 export interface GroupAgentAssistantMessage {
   id: string
   role: 'user' | 'assistant'
   text: string
   displayText: string
   draft: GroupAgentDraftSuggestion | null
+  roleUpdates?: GroupRoleUpdateSuggestion[] | null
   createdAt: number
 }
 
@@ -52,6 +60,7 @@ export interface GroupAgentAssistantContext {
     rolePrompt: string
     platformId: string
   }
+  rosterChanges?: GroupRosterChange[]
   includeGroupContext: boolean
 }
 
@@ -257,6 +266,164 @@ export function parseAgentDraftFromReply(replyText: string): {
   }
 
   return { displayText: raw, draft: null }
+}
+
+export function buildRoleSyncAssistantInitialPrompt(
+  userInput: string,
+  context: GroupAgentAssistantContext
+): string {
+  const need = String(userInput ?? '').trim() || '请根据本次群成员变动，同步调整受影响成员的职责提示词。'
+  const changes = context.rosterChanges ?? []
+  const members = context.existingAgents.slice(0, GROUP_AGENT_ASSISTANT_MAX_CONTEXT_AGENTS)
+  const totalRoleBudget = 12_000
+  const perMemberLimit = members.length > 0
+    ? Math.max(400, Math.min(GROUP_ROLE_PROMPT_MAX, Math.floor(totalRoleBudget / members.length)))
+    : GROUP_ROLE_PROMPT_MAX
+
+  const lines: string[] = [
+    '你是一个多 Agent 群聊协作与分工设计助手。群聊成员发生变动（或用户想梳理分工）时，请审查全体当前成员的「职责提示词」，只为确实需要修改的成员给出新版提示词。',
+    '',
+    '【修改原则】',
+    '1. 保持原有风格与合理约束，不要无意义改写本来已经清晰且不受影响的成员。',
+    '2. 确保任何成员的职责提示词中不再引用已移出成员或旧名称；如有新增成员，适当收窄重叠边界并补充协作/交接关系。',
+    '3. 使用第二人称（「你是……」），简洁具体，单个成员职责提示词不超过 ' + GROUP_ROLE_PROMPT_MAX + ' 字符。',
+    '4. 请勿输出可执行命令 JSON 或工具调用 JSON 代码块。',
+    '',
+    '【输出格式要求】',
+    '可以先用 1-3 句简短说明整体调整思路。只要给出了需要更新的成员，请把完整结果放在一个带 xml 标记的 Markdown 代码块里，`id` 必须原样复制下方成员 ID：',
+    '```xml',
+    '<role_updates>',
+    '<member id="成员ID" name="当前成员名">',
+    '<reason>一句话说明为何修改</reason>',
+    '<role_prompt>',
+    '该成员完整的新版职责提示词正文',
+    '</role_prompt>',
+    '</member>',
+    '</role_updates>',
+    '```',
+    '如果所有成员都无需修改，请直接说明原因，不要输出 `<role_updates>` 标签。'
+  ]
+
+  lines.push('', '【当前群聊背景】')
+  if (context.groupTitle.trim()) lines.push(`- 群名：${clipOneLine(context.groupTitle, 80)}`)
+  lines.push(`- 调度模式：${dispatchModeSummary(context.dispatchMode)}`)
+
+  if (changes.length > 0) {
+    lines.push('', '【本次人员变动】')
+    for (const change of changes) {
+      if (change.kind === 'added') {
+        lines.push(`- 新增成员：${change.name}（${change.platformId}）`)
+      } else if (change.kind === 'renamed') {
+        lines.push(`- 成员改名：${change.previousName ?? '（旧名）'} → ${change.name}（${change.platformId}）`)
+      } else {
+        const oldSuffix = change.previousName && change.previousName !== change.name ? `，原名 ${change.previousName}` : ''
+        const removedDuty = change.removedRolePrompt?.trim()
+          ? `；原职责摘要：${clipOneLine(change.removedRolePrompt, 240)}`
+          : ''
+        lines.push(`- 移出成员：${change.name}（${change.platformId}${oldSuffix}）${removedDuty}`)
+      }
+    }
+  }
+
+  lines.push('', '【当前群内全部成员与现有职责提示词】')
+  if (members.length === 0) {
+    lines.push('（暂无成员）')
+  } else {
+    for (const member of members) {
+      const promptBody = member.rolePrompt.trim()
+        ? member.rolePrompt.trim().slice(0, perMemberLimit)
+        : '（未填写职责）'
+      lines.push(`- id=${member.id} | 名称=${member.name} | 平台=${member.platformId}`)
+      lines.push('  原职责：')
+      lines.push(promptBody.split('\n').map(line => '  ' + line).join('\n'))
+    }
+  }
+
+  lines.push('', '【用户补充说明】', need)
+  return lines.join('\n')
+}
+
+export function buildRoleSyncAssistantFollowUpPrompt(userInput: string): string {
+  const need = String(userInput ?? '').trim()
+  return `${need}\n\n（如果本轮给出新版职责提示词建议，请把所有需要更新的成员完整放进一个带 xml 标记的 \`<role_updates><member id="原成员ID" name="当前成员名"><reason>…</reason><role_prompt>…</role_prompt></member></role_updates>\` 代码块里。）`
+}
+
+const ROLE_UPDATES_BLOCK_RE = /<role_updates>\s*([\s\S]*?)\s*<\/role_updates>/gi
+const MEMBER_BLOCK_RE = /<member\b([^>]*)>\s*([\s\S]*?)\s*<\/member>/gi
+const ATTR_ID_RE = /\bid\s*=\s*["']([^"']+)["']/i
+const ATTR_NAME_RE = /\bname\s*=\s*["']([^"']+)["']/i
+const REASON_TAG_RE = /<reason>\s*([\s\S]*?)\s*<\/reason>/i
+
+function stripOuterFenceAroundSpan(raw: string, start: number, end: number): string {
+  let before = raw.slice(0, start)
+  let after = raw.slice(end)
+  const opening = OPEN_DRAFT_FENCE_RE.exec(before)
+  const closing = CLOSE_DRAFT_FENCE_RE.exec(after)
+  if (opening && closing && opening[1][0] === closing[1][0] && closing[1].length >= opening[1].length) {
+    before = before.slice(0, opening.index)
+    after = after.slice(closing[0].length)
+  }
+  return `${before}\n\n${after}`.replace(/\n{3,}/g, '\n\n').trim()
+}
+
+/**
+ * Extract the last structured `<role_updates>` batch from an assistant reply,
+ * resolving each entry strictly against the active group members.
+ */
+export function parseRoleUpdatesFromReply(
+  replyText: string,
+  activeAgents: ReadonlyArray<{ id: string; name: string; rolePrompt?: string }>
+): {
+  displayText: string
+  roleUpdates: GroupRoleUpdateSuggestion[] | null
+} {
+  const raw = String(replyText ?? '').replace(/\r\n/g, '\n').trim()
+  if (!raw) return { displayText: '', roleUpdates: null }
+
+  const matches = [...raw.matchAll(ROLE_UPDATES_BLOCK_RE)]
+  if (!matches.length) return { displayText: raw, roleUpdates: null }
+
+  const byId = new Map(activeAgents.map(agent => [agent.id, agent]))
+  const byName = new Map(activeAgents.map(agent => [agent.name.toLowerCase(), agent]))
+
+  for (let i = matches.length - 1; i >= 0; i--) {
+    const match = matches[i]
+    const inner = match[1]
+    const memberMatches = [...inner.matchAll(MEMBER_BLOCK_RE)]
+    if (!memberMatches.length) continue
+
+    const parsedById = new Map<string, GroupRoleUpdateSuggestion>()
+    for (const memberMatch of memberMatches) {
+      const attrs = memberMatch[1] ?? ''
+      const body = memberMatch[2] ?? ''
+      const roleMatch = ROLE_TAG_RE.exec(body)
+      if (!roleMatch) continue
+      const rolePrompt = normalizeRolePrompt(roleMatch[1])
+      if (!rolePrompt) continue
+      const rawId = ATTR_ID_RE.exec(attrs)?.[1]?.trim() ?? ''
+      const rawName = (ATTR_NAME_RE.exec(attrs)?.[1] ?? NAME_TAG_RE.exec(body)?.[1] ?? '').trim()
+      const resolved = (rawId ? byId.get(rawId) : undefined)
+        ?? (rawName ? byName.get(normalizeGroupAgentName(rawName).toLowerCase()) : undefined)
+      if (!resolved) continue
+      const currentPrompt = normalizeRolePrompt(resolved.rolePrompt ?? '')
+      if (rolePrompt === currentPrompt) continue
+      const reason = clipOneLine(REASON_TAG_RE.exec(body)?.[1] ?? '', 120)
+      parsedById.set(resolved.id, {
+        agentId: resolved.id,
+        name: resolved.name,
+        rolePrompt,
+        reason
+      })
+    }
+
+    if (match.index !== undefined) {
+      const displayText = stripOuterFenceAroundSpan(raw, match.index, match.index + match[0].length)
+      const list = [...parsedById.values()]
+      return { displayText, roleUpdates: list.length > 0 ? list : null }
+    }
+  }
+
+  return { displayText: raw, roleUpdates: null }
 }
 
 /** Validate a suggested Agent name against group rules and existing members. */

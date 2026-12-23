@@ -2256,6 +2256,18 @@ function registerIpcHandlers(): void {
     }
     return ok
   })
+  ipcMain.handle(IpcChannels.groupDismissRosterChanges, (event, groupId: string) => {
+    if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
+    return groupManager.dismissRosterChanges(String(groupId))
+  })
+  ipcMain.handle(IpcChannels.groupApplyRoleSync, (event, groupId: string, request) => {
+    if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
+    return groupManager.applyRoleSync(String(groupId), request)
+  })
+  ipcMain.handle(IpcChannels.groupUndoRoleSync, (event, groupId: string) => {
+    if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
+    return groupManager.undoLastRoleSync(String(groupId))
+  })
   ipcMain.handle(IpcChannels.groupUnloadAgentPages, async (event, agentId: string) => {
     if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
     await groupManager.unloadAgentPages(String(agentId))
@@ -3295,7 +3307,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IpcChannels.adminStats, (event) => isAdminEvent(event) ? admin.getStats() : deniedAdmin)
   ipcMain.handle(IpcChannels.adminMachinesList, (event, query) => isAdminEvent(event) ? admin.listMachines(query) : deniedAdmin)
   ipcMain.handle(IpcChannels.adminOnlineMachinesList, (event, query) => isAdminEvent(event) ? admin.listOnlineMachines(query) : deniedAdmin)
-  ipcMain.handle(IpcChannels.adminOnlineMachinesUniqueDevices, (event, to) => isAdminEvent(event) ? admin.countOnlineUniqueDevices(to) : deniedAdmin)
+  ipcMain.handle(IpcChannels.adminOnlineMachinesUniqueDevices, (event, query) => isAdminEvent(event) ? admin.countOnlineUniqueDevices(query) : deniedAdmin)
   ipcMain.handle(IpcChannels.adminOnlineMachineGet, (event, id) => isAdminEvent(event) ? admin.getOnlineMachineSnapshot(id) : deniedAdmin)
   ipcMain.handle(IpcChannels.adminOnlineMachineSnapshot, (event) => isAdminEvent(event) ? admin.createOnlineMachineSnapshot() : deniedAdmin)
   ipcMain.handle(IpcChannels.adminOnlineMachineDelete, (event, id) => isAdminEvent(event) ? admin.deleteOnlineMachineSnapshot(id) : deniedAdmin)

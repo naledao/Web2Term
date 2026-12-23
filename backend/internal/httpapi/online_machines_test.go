@@ -280,25 +280,37 @@ func TestOnlineMachineStatsAuthPageAndCRUD(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
+		from *int64
 		to   int64
 		want int
 		os   store.OnlineMachineOSCounts
 	}{
-		{0, 0, store.OnlineMachineOSCounts{}},
-		{legacyAt, 0, store.OnlineMachineOSCounts{}},
-		{autoSnap.SampledAt, 2, store.OnlineMachineOSCounts{Windows: 1, MacOS: 1, Unknown: 0}},
-		{manualSnap.SampledAt, 2, store.OnlineMachineOSCounts{Windows: 1, MacOS: 1, Unknown: 0}},
-		{laterAt, 3, store.OnlineMachineOSCounts{Windows: 1, MacOS: 1, Unknown: 1}},
+		{nil, 0, 0, store.OnlineMachineOSCounts{}},
+		{nil, legacyAt, 0, store.OnlineMachineOSCounts{}},
+		{nil, autoSnap.SampledAt, 2, store.OnlineMachineOSCounts{Windows: 1, MacOS: 1, Unknown: 0}},
+		{nil, manualSnap.SampledAt, 2, store.OnlineMachineOSCounts{Windows: 1, MacOS: 1, Unknown: 0}},
+		{nil, laterAt, 3, store.OnlineMachineOSCounts{Windows: 1, MacOS: 1, Unknown: 1}},
+		{&laterAt, laterAt, 2, store.OnlineMachineOSCounts{Windows: 0, MacOS: 0, Unknown: 2}},
+		{&manualSnap.SampledAt, laterAt, 3, store.OnlineMachineOSCounts{Windows: 1, MacOS: 1, Unknown: 1}},
+		{&autoSnap.SampledAt, autoSnap.SampledAt, 2, store.OnlineMachineOSCounts{Windows: 1, MacOS: 1, Unknown: 0}},
 	} {
-		res := call(http.MethodGet, uniqueDevicesPath+"?to="+strconv.FormatInt(tc.to, 10), "", adminToken)
+		url := uniqueDevicesPath + "?to=" + strconv.FormatInt(tc.to, 10)
+		if tc.from != nil {
+			url += "&from=" + strconv.FormatInt(*tc.from, 10)
+		}
+		res := call(http.MethodGet, url, "", adminToken)
 		var got struct {
+			From              *int64                      `json:"from"`
 			To                int64                       `json:"to"`
 			UniqueDeviceCount int                         `json:"uniqueDeviceCount"`
 			OSCounts          store.OnlineMachineOSCounts `json:"osCounts"`
 		}
-		if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &got) != nil ||
-			got.To != tc.to || got.UniqueDeviceCount != tc.want || got.OSCounts != tc.os {
-			t.Fatalf("unique devices through %d: want %d %+v, got HTTP %d %s", tc.to, tc.want, tc.os, res.Code, res.Body.String())
+		if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &got) != nil {
+			t.Fatalf("unique devices %s: decode failed HTTP %d %s", url, res.Code, res.Body.String())
+		}
+		fromMatches := (tc.from == nil && got.From == nil) || (tc.from != nil && got.From != nil && *tc.from == *got.From)
+		if !fromMatches || got.To != tc.to || got.UniqueDeviceCount != tc.want || got.OSCounts != tc.os {
+			t.Fatalf("unique devices %s: want %d %+v, got HTTP %d %s", url, tc.want, tc.os, res.Code, res.Body.String())
 		}
 	}
 
@@ -314,6 +326,9 @@ func TestOnlineMachineStatsAuthPageAndCRUD(t *testing.T) {
 		{http.MethodGet, "/api/v1/admin/online-machines?q=not-hex!", http.StatusBadRequest},
 		{http.MethodGet, "/api/v1/admin/online-machines?includeDeviceIds=maybe", http.StatusBadRequest},
 		{http.MethodGet, uniqueDevicesPath, http.StatusBadRequest},
+		{http.MethodGet, uniqueDevicesPath + "?from=abc&to=100", http.StatusBadRequest},
+		{http.MethodGet, uniqueDevicesPath + "?from=-1&to=100", http.StatusBadRequest},
+		{http.MethodGet, uniqueDevicesPath + "?from=200&to=100", http.StatusBadRequest},
 		{http.MethodGet, uniqueDevicesPath + "?to=-1", http.StatusBadRequest},
 		{http.MethodGet, "/api/v1/admin/online-machines/abc", http.StatusNotFound},
 		{http.MethodGet, "/api/v1/admin/online-machines/999999", http.StatusNotFound},

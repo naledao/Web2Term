@@ -4,7 +4,7 @@ import { CHAT_PLATFORMS, platformById } from '@shared/platforms'
 import { DEFAULT_PLATFORM_ACCOUNT_ID, supportsPlatformAccounts } from '@shared/platform-accounts'
 import type { PlatformAccount } from '@shared/platform-accounts'
 import { accountSlotKey } from '@shared/group-chat'
-import type { GroupAgent, GroupDispatchMode } from '@shared/group-chat'
+import type { GroupAgent, GroupDispatchMode, GroupRosterChange } from '@shared/group-chat'
 import {
   GROUP_AGENT_ASSISTANT_MAX_INPUT,
   pickDefaultAssistantPlatformId,
@@ -13,7 +13,8 @@ import {
 import type {
   GroupAgentAssistantMode,
   GroupAgentAssistantState,
-  GroupAgentAssistantStatus
+  GroupAgentAssistantStatus,
+  GroupRoleUpdateSuggestion
 } from '@shared/group-agent-assistant'
 import './GroupAgentAssistantPanel.css'
 
@@ -53,6 +54,12 @@ const EDIT_CHIPS = [
   '帮我起一个更简短、更好 @ 点名的名称'
 ]
 
+const SYNC_ROLES_CHIPS = [
+  '根据本次人员变动，同步调整受影响成员的分工边界与交接规则',
+  '把已移出成员的职责合理分配给现有成员，避免遗漏',
+  '收窄与新成员重叠的职责，明确协作与交接顺序'
+]
+
 export default function GroupAgentAssistantPanel({
   groupId,
   groupTitle,
@@ -63,7 +70,9 @@ export default function GroupAgentAssistantPanel({
   editingAgentId,
   currentName,
   currentRolePrompt,
+  rosterChanges,
   onApplyDraft,
+  onApplyRoleUpdates,
   onClose
 }: {
   groupId: string
@@ -75,7 +84,9 @@ export default function GroupAgentAssistantPanel({
   editingAgentId: string | null
   currentName: string
   currentRolePrompt: string
-  onApplyDraft(patch: { name?: string; rolePrompt?: string }): void
+  rosterChanges?: GroupRosterChange[]
+  onApplyDraft?(patch: { name?: string; rolePrompt?: string }): void
+  onApplyRoleUpdates?(updates: GroupRoleUpdateSuggestion[]): void
   onClose(): void
 }): ReactElement {
   const [platformId, setPlatformId] = useState<string>(() => pickDefaultAssistantPlatformId(targetPlatformId))
@@ -93,6 +104,8 @@ export default function GroupAgentAssistantPanel({
   const [includeGroupContext, setIncludeGroupContext] = useState(true)
   const [showWebView, setShowWebView] = useState(false)
   const [appliedMarks, setAppliedMarks] = useState<Record<string, 'all' | 'name' | 'role'>>({})
+  const [appliedRoleIds, setAppliedRoleIds] = useState<Record<string, string[]>>({})
+  const isRoleSync = mode === 'sync_roles'
 
   const activeSessionIdRef = useRef<string | null>(null)
   const submissionRef = useRef<symbol | null>(null)
@@ -168,6 +181,7 @@ export default function GroupAgentAssistantPanel({
     setStartError('')
     setSendError('')
     setAppliedMarks({})
+    setAppliedRoleIds({})
     setAssistantState(null)
     setSubmitting(false)
     activeSessionIdRef.current = null
@@ -282,13 +296,14 @@ export default function GroupAgentAssistantPanel({
             platformId: agent.platformId,
             rolePrompt: agent.rolePrompt
           })),
-          currentAgent: {
+          currentAgent: isRoleSync ? undefined : {
             ...(editingAgentId ? { id: editingAgentId } : {}),
             name: currentName,
             rolePrompt: currentRolePrompt,
             platformId: targetPlatformId
           },
-          includeGroupContext
+          ...(isRoleSync && rosterChanges?.length ? { rosterChanges } : {}),
+          includeGroupContext: isRoleSync ? true : includeGroupContext
         }
       })
       if (!isCurrent()) return
@@ -319,6 +334,8 @@ export default function GroupAgentAssistantPanel({
     input,
     isBusy,
     mode,
+    isRoleSync,
+    rosterChanges,
     startError,
     targetPlatformId
   ])
@@ -334,8 +351,18 @@ export default function GroupAgentAssistantPanel({
     if ((scope === 'all' || scope === 'name') && name) patch.name = name
     if ((scope === 'all' || scope === 'role') && rolePrompt) patch.rolePrompt = rolePrompt
     if (Object.keys(patch).length === 0) return
-    onApplyDraft(patch)
+    onApplyDraft?.(patch)
     setAppliedMarks(current => ({ ...current, [messageId]: scope }))
+  }
+
+  const applyRoleSuggestions = (messageId: string, updates: GroupRoleUpdateSuggestion[]): void => {
+    if (!updates.length || !onApplyRoleUpdates) return
+    onApplyRoleUpdates(updates)
+    setAppliedRoleIds(current => {
+      const next = new Set(current[messageId] ?? [])
+      for (const item of updates) next.add(item.agentId)
+      return { ...current, [messageId]: [...next] }
+    })
   }
 
   const resetConversation = (): void => {
@@ -354,12 +381,14 @@ export default function GroupAgentAssistantPanel({
   }
 
   const combinedError = startError || sendError || assistantState?.error || ''
-  const chips = mode === 'edit' ? EDIT_CHIPS : CREATE_CHIPS
+  const chips = isRoleSync ? SYNC_ROLES_CHIPS : mode === 'edit' ? EDIT_CHIPS : CREATE_CHIPS
+  const panelTitle = isRoleSync ? 'AI 批量调整职责' : mode === 'edit' ? 'AI 协助优化' : 'AI 协助起草'
+  const panelAria = isRoleSync ? 'AI 协助批量调整群成员职责' : mode === 'edit' ? 'AI 协助优化 Agent' : 'AI 协助起草 Agent'
 
-  return <aside className="group-agent-assistant" aria-label={mode === 'edit' ? 'AI 协助优化 Agent' : 'AI 协助起草 Agent'}>
+  return <aside className="group-agent-assistant" aria-label={panelAria}>
     <div className="group-agent-assistant__head">
       <div className="group-agent-assistant__title">
-        <h3>{mode === 'edit' ? 'AI 协助优化' : 'AI 协助起草'}</h3>
+        <h3>{panelTitle}</h3>
         <span className={`group-agent-assistant__badge ${badge.tone}`}>{badge.label}</span>
       </div>
       <div className="group-agent-assistant__head-actions">
@@ -427,15 +456,21 @@ export default function GroupAgentAssistantPanel({
         </select>
       </div>
       <div className="group-agent-assistant__meta-row">
-        <label className="group-agent-assistant__context-check" title="勾选后，首轮对话会携带群名、调度模式及现有成员名称与职责摘要，发往上方所选平台。">
-          <input
-            type="checkbox"
-            checked={includeGroupContext}
-            disabled={(assistantState?.messages.length ?? 0) > 0}
-            onChange={event => setIncludeGroupContext(event.target.checked)}
-          />
-          <span>首轮带入群背景与现有成员（发往 {platformLabel}）</span>
-        </label>
+        {isRoleSync ? (
+          <span className="group-agent-assistant__context-check">
+            首轮会自动带入本次变动与全体成员职责（发往 {platformLabel}）
+          </span>
+        ) : (
+          <label className="group-agent-assistant__context-check" title="勾选后，首轮对话会携带群名、调度模式及现有成员名称与职责摘要，发往上方所选平台。">
+            <input
+              type="checkbox"
+              checked={includeGroupContext}
+              disabled={(assistantState?.messages.length ?? 0) > 0}
+              onChange={event => setIncludeGroupContext(event.target.checked)}
+            />
+            <span>首轮带入群背景与现有成员（发往 {platformLabel}）</span>
+          </label>
+        )}
       </div>
       <p className={
         'group-agent-assistant__status'
@@ -460,9 +495,11 @@ export default function GroupAgentAssistantPanel({
         <div className="group-agent-assistant__messages">
           {!assistantState?.messages.length ? <div className="group-agent-assistant__empty">
             <p>
-              {mode === 'edit'
-                ? '描述你想怎么优化当前 Agent（首轮会自动携带当前名称与职责提示词），可多轮修改直到满意再点「确认写入」。'
-                : '描述这个 Agent 要做什么，模型会产出「Agent 名称」和「职责提示词」。不满意可继续聊，满意后再点「确认写入」。'}
+              {isRoleSync
+                ? '说明你的分工偏好（例如把已移出成员的工作交给谁），模型会只输出确实需要更新的成员草案，写入左侧后你可以先看 Diff 再决定应用哪些。'
+                : mode === 'edit'
+                  ? '描述你想怎么优化当前 Agent（首轮会自动携带当前名称与职责提示词），可多轮修改直到满意再点「确认写入」。'
+                  : '描述这个 Agent 要做什么，模型会产出「Agent 名称」和「职责提示词」。不满意可继续聊，满意后再点「确认写入」。'}
             </p>
             <p>底层使用独立新会话，不挂载终端工具，不会影响本群成员现有对话。</p>
             <div className="group-agent-assistant__chips">
@@ -486,6 +523,8 @@ export default function GroupAgentAssistantPanel({
               </div>
             }
             const draft = message.draft
+            const roleUpdates = message.roleUpdates ?? null
+            const appliedIds = appliedRoleIds[message.id] ?? []
             const nameWarning = draft?.name
               ? validateDraftNameForGroup(draft.name, existingAgents, editingAgentId)
               : null
@@ -499,6 +538,38 @@ export default function GroupAgentAssistantPanel({
                   : ''
             return <div key={message.id} className="group-agent-assistant__msg is-assistant">
               {message.displayText ? <div className="group-agent-assistant__bubble">{message.displayText}</div> : null}
+              {roleUpdates && roleUpdates.length > 0 ? <div className="group-agent-assistant__draft" role="region" aria-label="批量职责更新建议">
+                <div className="group-agent-assistant__draft-head">
+                  <span>建议更新 {roleUpdates.length} 位成员</span>
+                  {appliedIds.length >= roleUpdates.length ? <span className="group-agent-assistant__draft-applied">已全部写入左侧</span> : null}
+                </div>
+                {roleUpdates.map(item => {
+                  const done = appliedIds.includes(item.agentId)
+                  return <div key={item.agentId} className="group-agent-assistant__draft-field">
+                    <div className="group-agent-assistant__field-line">
+                      <strong>{item.name}{done ? ' · 已写入' : ''}</strong>
+                      <button
+                        type="button"
+                        className="group-agent-assistant__mini-btn"
+                        onClick={() => applyRoleSuggestions(message.id, [item])}
+                      >
+                        {done ? '重新写入' : '仅写入'}
+                      </button>
+                    </div>
+                    {item.reason ? <span>{item.reason}</span> : null}
+                    <pre className="group-agent-assistant__draft-prompt">{item.rolePrompt}</pre>
+                  </div>
+                })}
+                <div className="group-agent-assistant__draft-actions">
+                  <button
+                    type="button"
+                    className="group-dialog__btn is-primary"
+                    onClick={() => applyRoleSuggestions(message.id, roleUpdates)}
+                  >
+                    全部写入左侧预览
+                  </button>
+                </div>
+              </div> : null}
               {draft ? <div className="group-agent-assistant__draft" role="region" aria-label="Agent 草案建议">
                 <div className="group-agent-assistant__draft-head">
                   <span>建议方案</span>
@@ -569,16 +640,22 @@ export default function GroupAgentAssistantPanel({
             maxLength={GROUP_AGENT_ASSISTANT_MAX_INPUT}
             placeholder={
               (assistantState?.messages.length ?? 0) > 0
-                ? '继续提修改意见，直到得到想要的名称与职责提示词…'
-                : mode === 'edit'
-                  ? '描述想怎么调整当前 Agent，例如：职责更偏向代码审查、名字再简短一点…'
-                  : '描述这个 Agent 要做什么，例如：专门审查 SQL 与接口性能，给出风险建议…'
+                ? (isRoleSync
+                  ? '继续提调整意见，例如：某位成员保留原有语气、把前端审查交给另一个人…'
+                  : '继续提修改意见，直到得到想要的名称与职责提示词…')
+                : isRoleSync
+                  ? '补充分工偏好（也可直接点上方芯片发送）…'
+                  : mode === 'edit'
+                    ? '描述想怎么调整当前 Agent，例如：职责更偏向代码审查、名字再简短一点…'
+                    : '描述这个 Agent 要做什么，例如：专门审查 SQL 与接口性能，给出风险建议…'
             }
             onChange={event => setInput(event.target.value)}
             onKeyDown={handleComposerKeyDown}
           />
           <div className="group-agent-assistant__composer-foot">
-            <span className="group-agent-assistant__composer-hint">Enter 发送 · Shift+Enter 换行 · 写入后需再点左侧保存</span>
+            <span className="group-agent-assistant__composer-hint">
+              {isRoleSync ? 'Enter 发送 · Shift+Enter 换行 · 写入后需在左侧点「应用修改」' : 'Enter 发送 · Shift+Enter 换行 · 写入后需再点左侧保存'}
+            </span>
             <button
               type="button"
               className="group-dialog__btn is-primary"

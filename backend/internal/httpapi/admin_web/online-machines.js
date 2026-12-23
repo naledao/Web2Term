@@ -113,6 +113,7 @@
   let kpiAvgSub = null;
   let kpiNextVal = null;
   let kpiNextSub = null;
+  let uniqueStartInput = null;
   let uniqueEndInput = null;
   let uniqueBtn = null;
   let uniqueOutput = null;
@@ -169,6 +170,7 @@
   let loadSeq = 0;
   let tableSeq = 0;
   let uniqueSeq = 0;
+  let uniqueDefaultsApplied = false;
   let slotSeq = { a: 0, b: 0 };
   let clockOffsetMs = 0;
   let lastLoadedAt = 0;
@@ -1055,7 +1057,11 @@
     lastLoadedAt = Date.now();
     points = (Array.isArray(seriesData.items) ? seriesData.items.slice() : []).sort((a, b) => a.sampledAt - b.sampledAt);
     activeIndex = null;
-    if (!uniqueEndInput.value) uniqueEndInput.value = fmtBeijingInput(seriesData.serverNow);
+    if (!uniqueDefaultsApplied) {
+      uniqueDefaultsApplied = true;
+      if (!uniqueStartInput.value) uniqueStartInput.value = fmtBeijingInput(Math.max(0, seriesData.serverNow - DAY_MS));
+      if (!uniqueEndInput.value) uniqueEndInput.value = fmtBeijingInput(seriesData.serverNow);
+    }
     if (!silent) setNotice('', '');
 
     renderHeaderAndKpis();
@@ -1070,18 +1076,32 @@
 
   async function handleUniqueQuery(event) {
     event.preventDefault();
+    const rawStart = uniqueStartInput.value.trim();
+    const from = rawStart ? parseBeijingInput(rawStart) : null;
+    if (rawStart && from === null) {
+      uniqueOutput.className = 'is-error';
+      uniqueOutput.textContent = '请选择有效的开始时间。';
+      return;
+    }
     const to = parseBeijingInput(uniqueEndInput.value);
     if (to === null) {
       uniqueOutput.className = 'is-error';
-      uniqueOutput.textContent = '请选择有效的截止时间。';
+      uniqueOutput.textContent = '请选择有效的结束时间。';
       return;
     }
+    if (from !== null && from > to) {
+      uniqueOutput.className = 'is-error';
+      uniqueOutput.textContent = '开始时间不能晚于结束时间。';
+      return;
+    }
+    const params = new URLSearchParams({ to: String(to) });
+    if (from !== null) params.set('from', String(from));
     const rev = ++uniqueSeq;
     uniqueBtn.disabled = true;
     uniqueBtn.textContent = '统计中…';
     uniqueOutput.className = '';
     uniqueOutput.textContent = '正在统计…';
-    const res = await Admin.apiFetch(`/api/v1/admin/online-machines/unique-devices?to=${to}`);
+    const res = await Admin.apiFetch(`/api/v1/admin/online-machines/unique-devices?${params.toString()}`);
     if (rev !== uniqueSeq) return;
     uniqueBtn.disabled = false;
     uniqueBtn.textContent = '查询';
@@ -1092,10 +1112,20 @@
       uniqueOutput.textContent = res.message || '读取累计上线设备数失败。';
       return;
     }
+    if (res.body.to !== to || (from !== null && res.body.from !== from)) {
+      uniqueOutput.className = 'is-error';
+      uniqueOutput.textContent = from !== null && (res.body.from === undefined || res.body.from === null)
+        ? '当前后端版本暂不支持开始时间筛选，请先升级后端。'
+        : '统计响应异常，请重试。';
+      return;
+    }
     const count = res.body.uniqueDeviceCount;
     const osSuffix = res.body.osCounts && count > 0 ? `（${formatOsCountsSummary(resolveOsCounts(null, null, res.body.osCounts))}）` : '';
+    const rangeLabel = from !== null
+      ? `${fmtBeijingDateTime(from)} 至 ${fmtBeijingDateTime(to)}`
+      : `截至 ${fmtBeijingDateTime(to)}`;
     uniqueOutput.className = '';
-    uniqueOutput.textContent = `截至 ${fmtBeijingDateTime(to)}，共记录到 ${formatNum(count)} 台设备${osSuffix}。`;
+    uniqueOutput.textContent = `${rangeLabel}，共记录到 ${formatNum(count)} 台设备${osSuffix}。`;
   }
 
   async function handleCreateSnapshot() {
@@ -1346,9 +1376,10 @@
     kpiNextVal = h('strong', { className: 'admin-online__kpi-value' }, '—');
     kpiNextSub = h('span', { className: 'admin-online__kpi-sub' }, '每 30 分钟整点/半点保存');
 
-    uniqueEndInput = h('input', { id: 'device-count-end', type: 'datetime-local', required: true });
+    uniqueStartInput = h('input', { id: 'device-count-start', type: 'datetime-local', 'aria-label': '开始时间（北京时间）' });
+    uniqueEndInput = h('input', { id: 'device-count-end', type: 'datetime-local', 'aria-label': '结束时间（北京时间）', required: true });
     uniqueBtn = h('button', { type: 'submit', className: 'admin-btn' }, '查询');
-    uniqueOutput = h('output', { htmlFor: 'device-count-end', role: 'status' }, '— 台');
+    uniqueOutput = h('output', { htmlFor: 'device-count-start device-count-end', role: 'status' }, '— 台');
 
     rangeButtons = RANGE_OPTIONS.map(opt => h('button', {
       type: 'button',
@@ -1549,14 +1580,17 @@
               className: 'admin-online__unique-form',
               onSubmit: event => void handleUniqueQuery(event)
             },
-              h('label', { htmlFor: 'device-count-end' }, '截止时间（北京时间）'),
+              h('label', { htmlFor: 'device-count-start' }, '开始时间'),
+              uniqueStartInput,
+              h('label', { htmlFor: 'device-count-end' }, '结束时间'),
               uniqueEndInput,
+              h('span', null, '（北京时间）'),
               uniqueBtn
             )
           ),
           h('div', { className: 'admin-online__unique-readout' },
             uniqueOutput,
-            h('span', { className: 'admin-online__kpi-sub' }, '统计截止时间及之前的自动和手动快照。同一设备 ID 只计一次。')
+            h('span', { className: 'admin-online__kpi-sub' }, '统计所选时间区间（北京时间，含起止时刻）内的自动和手动快照；留空开始时间则统计截止时间及之前的全部记录。同一设备 ID 只计一次。')
           )
         ),
         h('section', { className: 'admin-online__panel', 'aria-label': '筛选与趋势' },
@@ -1655,7 +1689,9 @@
       devicesModal.hidden = true;
       compareWindow.hidden = true;
       delete compareWindow.dataset.hiddenByRoute;
+      uniqueDefaultsApplied = false;
       if (uniqueOutput) { uniqueOutput.className = ''; uniqueOutput.textContent = '— 台'; }
+      if (uniqueStartInput) uniqueStartInput.value = '';
       if (uniqueEndInput) uniqueEndInput.value = '';
       if (blockedWrap) blockedWrap.hidden = true;
       if (pageSection) pageSection.hidden = false;

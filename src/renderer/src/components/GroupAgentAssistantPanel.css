@@ -295,6 +295,18 @@
   color: var(--text-muted);
 }
 
+.group-agent-assistant__field-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.group-agent-assistant__field-line strong {
+  font-size: 12.5px;
+  color: var(--text);
+}
+
 .group-agent-assistant__draft-name {
   font-size: 13px;
   font-weight: 600;

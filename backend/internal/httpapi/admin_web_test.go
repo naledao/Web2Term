@@ -49,6 +49,8 @@ func TestAdminWebConsoleRoutesAndHeaders(t *testing.T) {
 		"/api/v1/admin/online-machines",
 		"/api/v1/admin/deepseek-model",
 		"device-count-form",
+		"device-count-start",
+		"device-count-end",
 		"compare-window",
 		"devices-modal",
 		"confirm-modal",

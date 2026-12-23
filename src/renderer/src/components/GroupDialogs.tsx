@@ -13,9 +13,11 @@ import {
   GROUP_MAX_RELAY_TURNS_UNLIMITED,
   GROUP_ROLE_PRESETS,
   accountSlotKey,
+  normalizeGroupAgentName,
   pickNextAgentColor,
   suggestDuplicateAgentName
 } from '@shared/group-chat'
+import { findMemberNameReferences } from '@shared/group-role-sync'
 import type {
   AgentGroup,
   GroupAgent,
@@ -350,6 +352,7 @@ export function GroupAgentDialog({ groupId, groupTitle = '', groupDispatchMode =
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [assistantOpen, setAssistantOpen] = useState(false)
+  const [syncRenamedReferences, setSyncRenamedReferences] = useState(true)
   const nameInputId = useId()
   const showAssistant = assistantOpen && (tab === 'new' || isEdit)
   const portalMarker = useRef<HTMLSpanElement>(null)
@@ -410,6 +413,16 @@ export function GroupAgentDialog({ groupId, groupTitle = '', groupDispatchMode =
   }, [platformId, originalAccountId, editingAccountLabel])
 
   const identityChanged = Boolean(isEdit && editingAgent && (platformId !== editingAgent.platformId || accountId !== editingAgent.accountId))
+  const normalizedName = normalizeGroupAgentName(name)
+  const renamePending = Boolean(isEdit && editingAgent && normalizedName && normalizedName !== editingAgent.name)
+  const renameHitAgents = useMemo(() => {
+    if (!renamePending || !editingAgent) return []
+    const knownNames = [editingAgent.name, normalizedName, ...existingAgents.map(agent => agent.name)]
+    return existingAgents.filter(agent => {
+      const prompt = agent.id === editingAgent.id ? rolePrompt : agent.rolePrompt
+      return findMemberNameReferences(prompt, editingAgent.name, knownNames).count > 0
+    })
+  }, [renamePending, editingAgent, normalizedName, existingAgents, rolePrompt])
 
   const addIsolatedAccount = async (): Promise<void> => {
     if (interactionBusy || !selection || !supportsPlatformAccounts(platformId)) return
@@ -450,7 +463,8 @@ export function GroupAgentDialog({ groupId, groupTitle = '', groupDispatchMode =
           rolePrompt,
           syncDirectMessages,
           syncTaskResults,
-          ...(identityChanged ? { platformId, accountId } : {})
+          ...(identityChanged ? { platformId, accountId } : {}),
+          ...(renameHitAgents.length > 0 ? { syncRenamedReferences } : {})
         })
       } else {
         await window.api.addGroupAgent(groupId, {
@@ -613,6 +627,20 @@ export function GroupAgentDialog({ groupId, groupTitle = '', groupDispatchMode =
             </button>
           </div>
           <input id={nameInputId} autoFocus value={name} maxLength={32} placeholder="例如：架构师、后端开发、代码审查" onChange={event => setName(event.target.value)} />
+          {renameHitAgents.length > 0 && editingAgent ? (
+            <label className="group-dialog__check" style={{ marginTop: '4px', fontSize: '12px' }}>
+              <input
+                type="checkbox"
+                checked={syncRenamedReferences}
+                disabled={interactionBusy}
+                onChange={event => setSyncRenamedReferences(event.target.checked)}
+              />
+              <span>
+                同时把 {renameHitAgents.length} 位成员职责中的「{editingAgent.name}」替换为「{normalizedName}」
+                （{renameHitAgents.map(agent => agent.id === editingAgent.id ? `${agent.name}·自身` : agent.name).join('、')}）
+              </span>
+            </label>
+          ) : null}
         </div>
         <div className="group-dialog__field">
           <span>身份色标</span>

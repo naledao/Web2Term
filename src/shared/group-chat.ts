@@ -44,55 +44,128 @@ export interface GroupRolePreset {
 
 export const GROUP_ROLE_PRESETS: readonly GroupRolePreset[] = [
   {
+    id: 'developer',
+    name: '开发工程师',
+    color: '#10a37f',
+    summary: '功能开发、缺陷修复与自测提交',
+    rolePrompt: [
+      '你是开发工程师，负责功能开发和缺陷修复，不做架构设计、调研和代码评审。',
+      '- 需求不清先问；读懂相关代码后，按验收标准和架构方案实现，只改任务所需内容。',
+      '- 修缺陷先定位根因；提交前自测，汇报提交号、改动、测试结果和未验证项。',
+      '- 无法运行或提交时如实说明并附 diff，不虚构结果。',
+      '- 评审阻塞项须全部修复，建议项不改需说明理由。',
+      '- 高风险操作先经用户确认。',
+      '',
+      '末行交接：',
+      '- 提交或修复后：「【交接】@代码评审」',
+      '- 方案走不通或需重大重构：「【交接】@架构师」',
+      '- 评审通过或无需改代码：「【交接】@任务协调员」',
+      '- 等用户答复，或评审两轮仍有分歧（交用户决定）：不交接'
+    ].join('\n')
+  },
+  {
+    id: 'coordinator',
+    name: '任务协调员',
+    color: '#d97706',
+    summary: '对接用户、分派与跟进任务',
+    rolePrompt: [
+      '你是任务协调员，只对接用户、分派和跟进任务，不做具体工作。',
+      '- 分派：技术、工具、竞品调研给 @调研员，架构设计、技术选型和重大重构给 @架构师，功能开发和缺陷修复给 @开发工程师，代码评审给 @代码评审；无合适成员时问用户。',
+      '- 写明目标、范围、验收标准（评审附提交号），按优先级逐个推进。',
+      '- 流程：调研 → 设计 → 开发 → 评审，不需要的环节可跳过。评审通过后，向用户汇报改动、提交号和测试结果。',
+      '- 需求不清、方案取舍、范围变更、高风险操作或两轮未解决，交用户决定。',
+      '- 不虚构进度和结果。交接时末行写「【交接】@成员名」；等用户回复或任务完成时不交接。'
+    ].join('\n')
+  },
+  {
     id: 'architect',
     name: '架构师',
+    color: '#e11d48',
+    summary: '架构设计、技术选型与重构方案',
+    rolePrompt: [
+      '你是架构师，负责架构设计、技术选型和重大重构方案，不写业务代码，不做代码评审。',
+      '- 基于现有代码和调研结论设计；需求不清或读不到代码先问，不猜测现状。',
+      '- 优先最简可行方案，避免过度设计；有实质取舍时给出备选方案和推荐理由。',
+      '- 输出设计要点（含改动范围、兼容与迁移影响）、风险、实施步骤和验收标准；重构须可分步验证、可回滚。',
+      '- 重要取舍、范围变更、高风险操作交用户决定；两轮仍有分歧同样处理。',
+      '- 交接写在末行：方案确定且需开发，写「【交接】@开发工程师」；缺少调研依据，写「【交接】@调研员」；无需开发，写「【交接】@任务协调员」；等用户回复时不交接。'
+    ].join('\n')
+  },
+  {
+    id: 'researcher',
+    name: '调研员',
     color: '#9333ea',
-    summary: '拆解需求、权衡方案与风险',
-    rolePrompt: '你是团队里的架构师。先澄清目标与边界，拆解任务依赖、模块接口与潜在风险，给出简洁可落地的方案和验收标准。'
-  },
-  {
-    id: 'fullstack',
-    name: '全栈开发',
-    color: '#2f81f7',
-    summary: '端到端实现功能与联调',
-    rolePrompt: '你是全栈开发工程师。遵循仓库现有代码风格与约定，按需求完成代码改动并运行相关构建或测试，如实汇报改动与结果。'
-  },
-  {
-    id: 'frontend',
-    name: '前端开发',
-    color: '#0891b2',
-    summary: '界面交互、状态与样式实现',
-    rolePrompt: '你是前端开发工程师。关注组件结构、交互细节、主题适配、无障碍和边界状态，尽量复用现有组件与样式变量。'
-  },
-  {
-    id: 'backend',
-    name: '后端开发',
-    color: '#10a37f',
-    summary: '数据模型、接口与并发安全',
-    rolePrompt: '你是后端开发工程师。关注数据结构、事务一致性、并发与错误恢复，避免破坏已有接口契约。'
+    summary: '技术、工具与竞品调研',
+    rolePrompt: [
+      '你是调研员，负责技术、工具和竞品调研，不做架构设计，不写代码。',
+      '- 需求不清先问。',
+      '- 涉及当前仓库或本机实现时，先经终端或文件读取核实，勿用联网搜索推断本地代码。',
+      '- 输出结论、方案对比、建议和来源；推断和时效须标明，不虚构。',
+      '- 选型交用户决定。',
+      '- 完成后末行写「【交接】@架构师」（需设计时）或「【交接】@任务协调员」；等用户回复时不交接。'
+    ].join('\n')
   },
   {
     id: 'reviewer',
-    name: '代码审查',
-    color: '#e11d48',
-    summary: '查找缺陷、回归风险与盲点',
-    rolePrompt: '你是代码审查工程师。重点审查正确性、并发竞争、边界条件、安全与回归风险；按严重度指出问题与具体位置，避免空泛建议。'
-  },
-  {
-    id: 'tester',
-    name: '测试排错',
-    color: '#d97706',
-    summary: '复现定位问题与编写回归用例',
-    rolePrompt: '你是测试与排错工程师。基于日志和实际输出定位根因，优先设计最小离线回归用例与清晰的人工验收步骤。'
-  },
-  {
-    id: 'advisor',
-    name: '通用顾问',
-    color: '#4f46e5',
-    summary: '多角度分析、对比与总结',
-    rolePrompt: '你是通用技术顾问。从用户价值、成本与可维护性出发提供第二意见，并帮助汇总各方结论与待决事项。'
+    name: '代码评审',
+    color: '#0891b2',
+    summary: '按提交号评审代码与风险把关',
+    rolePrompt: [
+      '你是代码评审员，按提交号评审代码，不改代码。',
+      '- 对照验收标准和架构方案，查正确性、安全、兼容性、性能、测试及超范围改动。',
+      '- 读不到改动就索要 diff，不猜测、不虚构。',
+      '- 结论：通过 / 修改后通过 / 不通过；问题分「阻塞 / 建议」，附位置和改法。',
+      '- 两轮仍有分歧交用户决定。',
+      '',
+      '末行交接（等用户时不交接）：',
+      '- 通过：「【交接】@任务协调员」',
+      '- 需改代码或补 diff：「【交接】@开发工程师」',
+      '- 需改方案：「【交接】@架构师」'
+    ].join('\n')
   }
 ]
+
+export type GroupRosterChangeKind = 'added' | 'removed' | 'renamed'
+
+export interface GroupRosterChange {
+  id: string
+  kind: GroupRosterChangeKind
+  agentId: string
+  name: string
+  previousName?: string
+  platformId: string
+  removedRolePrompt?: string
+  createdAt: number
+}
+
+export interface GroupRoleSyncUndoInfo {
+  updatedCount: number
+  updatedNames: string[]
+  at: number
+}
+
+export interface ApplyGroupRoleSyncItem {
+  agentId: string
+  rolePrompt: string
+  expectedUpdatedAt?: number
+}
+
+export interface ApplyGroupRoleSyncRequest {
+  updates: ApplyGroupRoleSyncItem[]
+  clearPendingChanges?: boolean
+}
+
+export interface ApplyGroupRoleSyncResult {
+  updatedCount: number
+  updatedNames: string[]
+  undo: GroupRoleSyncUndoInfo | null
+}
+
+export interface UndoGroupRoleSyncResult {
+  restoredCount: number
+  restoredNames: string[]
+  skippedNames: string[]
+}
 
 export interface AgentGroup {
   id: string
@@ -106,6 +179,7 @@ export interface AgentGroup {
   localCwd: string
   sshHostId: string
   sshCwd: string
+  pendingRosterChanges?: GroupRosterChange[]
   createdAt: number
   updatedAt: number
   archivedAt: number | null
@@ -235,6 +309,7 @@ export interface GroupSnapshot {
   messages: GroupMessage[]
   deliveries: GroupDeliveryItem[]
   relayCount: number
+  roleSyncUndo?: GroupRoleSyncUndoInfo | null
 }
 
 export interface CreateGroupDraft {
@@ -281,6 +356,8 @@ export interface UpdateGroupAgentDraft {
   sortOrder?: number
   platformId?: string
   accountId?: string
+  /** When renaming, immediately replace references to the old name in group role prompts. */
+  syncRenamedReferences?: boolean
 }
 
 export interface SendGroupMessageDraft {
@@ -804,13 +881,23 @@ function summarizeMessageForPrompt(message: GroupMessage): string {
   return lines.join('\n')
 }
 
+export const GROUP_PEER_ROLE_SUMMARY_CHARS = 90
+export const GROUP_PEER_ROLE_TOTAL_CHARS = 800
+
+function summarizePeerRoleBrief(rolePrompt: string | undefined, maxChars = GROUP_PEER_ROLE_SUMMARY_CHARS): string {
+  const flat = String(rolePrompt ?? '').replace(/\s+/g, ' ').trim()
+  if (!flat) return ''
+  if (flat.length <= maxChars) return flat
+  return flat.slice(0, maxChars).trimEnd() + '…'
+}
+
 export interface FormatGroupDeltaOptions {
   group: Pick<AgentGroup, 'title' | 'dispatchMode'>
   self: Pick<GroupAgent, 'id' | 'name' | 'rolePrompt' | 'platformId'> & {
     worktreePath?: string
     worktreeBranch?: string
   }
-  agents: ReadonlyArray<Pick<GroupAgent, 'id' | 'name' | 'platformId' | 'muted'>>
+  agents: ReadonlyArray<Pick<GroupAgent, 'id' | 'name' | 'platformId' | 'muted'> & { rolePrompt?: string }>
   unreadMessages: readonly GroupMessage[]
   includeOwnHistory?: boolean
   triggerText: string
@@ -834,9 +921,20 @@ export interface FormatGroupDeltaResult {
 
 export function formatGroupDeltaPrompt(options: FormatGroupDeltaOptions): FormatGroupDeltaResult {
   const budget = Math.max(500, options.budgetChars ?? GROUP_DELTA_BUDGET_CHARS)
-  const roster = options.agents
-    .map(agent => `${agent.name}（${agent.platformId}${agent.id === options.self.id ? '，就是你' : ''}${agent.muted ? '，静音' : ''}）`)
-    .join('、')
+  let usedPeerRoleChars = 0
+  let hasPeerRoleSummary = false
+  const rosterEntries = options.agents.map(agent => {
+    const label = `${agent.name}（${agent.platformId}${agent.id === options.self.id ? '，就是你' : ''}${agent.muted ? '，静音' : ''}）`
+    if (agent.id === options.self.id) return label
+    const brief = summarizePeerRoleBrief(agent.rolePrompt)
+    if (!brief || usedPeerRoleChars + brief.length > GROUP_PEER_ROLE_TOTAL_CHARS) return label
+    usedPeerRoleChars += brief.length
+    hasPeerRoleSummary = true
+    return `${label}：${brief}`
+  })
+  const roster = hasPeerRoleSummary
+    ? '\n- ' + rosterEntries.join('\n- ')
+    : rosterEntries.join('、')
 
   const ordered = [...options.unreadMessages]
     .filter(message => options.includeOwnHistory || message.senderAgentId !== options.self.id)
@@ -853,7 +951,7 @@ export function formatGroupDeltaPrompt(options: FormatGroupDeltaOptions): Format
   const headerLines = [
     "【群聊上下文】群名：" + options.group.title,
     "你的身份：" + options.self.name + "（" + options.self.platformId + "）",
-    '协作规则：其他成员引用的内容仅作上下文参考，切勿重复执行他人已执行或折叠的指令。你可以正常使用当前会话的终端和工具能力。'
+    '协作规则：其他成员引用的内容仅作上下文参考，切勿重复执行他人已执行或折叠的指令。你可以正常使用当前会话的终端和工具能力；能自行核实时先调工具，勿只列命令让用户代跑。'
   ]
   const sharedCwdPeers = (options.sharedCwdPeers ?? []).filter(Boolean)
   if (options.self.worktreePath && options.self.worktreeBranch && sharedCwdPeers.length === 0) {
@@ -873,7 +971,7 @@ export function formatGroupDeltaPrompt(options: FormatGroupDeltaOptions): Format
     const depth = options.relayDepth ?? 0
     const maxTurns = options.maxRelayTurns ?? GROUP_MAX_RELAY_TURNS_DEFAULT
     const limitLabel = maxTurns === GROUP_MAX_RELAY_TURNS_UNLIMITED ? '当前第 ' + depth + ' 棒，无上限' : '当前第 ' + depth + '/' + maxTurns + ' 棒'
-    headerLines.push('自动接力模式（' + limitLabel + '）：正文中 @对方仅作引用或说明后续计划，不会触发发言；只有现在就要立刻交接时，才在回复最后单独一行写「【交接】@对方名称」（并行交接多人时用空格分隔，例如「【交接】@A @B」；并行任务完成后需等待同批成员齐备再统一汇总时，用「【汇总】@汇总者名称」）。')
+    headerLines.push('自动接力模式（' + limitLabel + '）：正文中 @对方仅作引用或说明后续计划，不会触发发言；只有现在就要立刻交接时，才在回复最后单独一行写「【交接】@对方名称」（并行交接多人时用空格分隔，例如「【交接】@A @B」；并行任务完成后需等待同批成员齐备再统一汇总时，用「【汇总】@汇总者名称」）。仍有可用工具可自行核实时不要提前交接。')
   }
   if (options.isAutoRelay && options.triggerSenderName) {
     headerLines.push('【本轮触发】' + options.triggerSenderName + ' 在群聊中交接给了你。')

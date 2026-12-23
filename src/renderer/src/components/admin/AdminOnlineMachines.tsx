@@ -87,6 +87,7 @@ export default function AdminOnlineMachines({ active }: { active: boolean }) {
   const loadSeq = useRef(0)
   const tableSeq = useRef(0)
   const uniqueSeq = useRef(0)
+  const uniqueDefaultsApplied = useRef(false)
   const slotSeq = useRef<{ a: number; b: number }>({ a: 0, b: 0 })
   const clockOffsetRef = useRef(0)
   const draggingRef = useRef<AdminOnlineMachineSnapshot | null>(null)
@@ -120,6 +121,7 @@ export default function AdminOnlineMachines({ active }: { active: boolean }) {
   const [chartSize, setChartSize] = useState({ width: 800, height: 256 })
 
   // Cumulative unique devices query
+  const [uniqueStartInput, setUniqueStartInput] = useState('')
   const [uniqueEndInput, setUniqueEndInput] = useState('')
   const [uniqueLoading, setUniqueLoading] = useState(false)
   const [uniqueResult, setUniqueResult] = useState<{ text: string; isError: boolean }>({ text: '— 台', isError: false })
@@ -246,7 +248,11 @@ export default function AdminOnlineMachines({ active }: { active: boolean }) {
       setLastLoadedAt(loadedAt)
       setTickNow(loadedAt)
       setActiveIndex(null)
-      setUniqueEndInput(current => current || fmtBeijingInput(seriesRes.value.serverNow))
+      if (!uniqueDefaultsApplied.current) {
+        uniqueDefaultsApplied.current = true
+        setUniqueStartInput(current => current || fmtBeijingInput(Math.max(0, seriesRes.value.serverNow - DAY_MS)))
+        setUniqueEndInput(current => current || fmtBeijingInput(seriesRes.value.serverNow))
+      }
       if (!silent) setNotice(null)
       if (tableRes.value.items.length === 0 && tableRes.value.total > 0 && targetPage > 1) {
         const clampedPage = Math.max(1, Math.ceil(tableRes.value.total / ONLINE_PAGE_SIZE))
@@ -504,16 +510,29 @@ export default function AdminOnlineMachines({ active }: { active: boolean }) {
 
   const handleUniqueQuery = async (event: FormEvent) => {
     event.preventDefault()
+    const rawStart = uniqueStartInput.trim()
+    const from = rawStart ? parseBeijingInput(rawStart) : null
+    if (rawStart && from === null) {
+      setUniqueResult({ text: '请选择有效的开始时间。', isError: true })
+      return
+    }
     const to = parseBeijingInput(uniqueEndInput)
     if (to === null) {
-      setUniqueResult({ text: '请选择有效的截止时间。', isError: true })
+      setUniqueResult({ text: '请选择有效的结束时间。', isError: true })
+      return
+    }
+    if (from !== null && from > to) {
+      setUniqueResult({ text: '开始时间不能晚于结束时间。', isError: true })
       return
     }
     const revision = ++uniqueSeq.current
     setUniqueLoading(true)
     setUniqueResult({ text: '正在统计…', isError: false })
     try {
-      const res = await window.api.countAdminOnlineUniqueDevices(to)
+      const res = await window.api.countAdminOnlineUniqueDevices({
+        ...(from !== null ? { from } : {}),
+        to
+      })
       if (!alive.current || revision !== uniqueSeq.current) return
       if (!res.ok) {
         if (!handleFailure(res)) setUniqueResult({ text: res.message, isError: true })
@@ -523,7 +542,10 @@ export default function AdminOnlineMachines({ active }: { active: boolean }) {
       const osSuffix = res.value.osCounts && res.value.uniqueDeviceCount > 0
         ? `（${formatOsCountsSummary(res.value.osCounts)}）`
         : ''
-      setUniqueResult({ text: `截至 ${fmtBeijingDateTime(to)}，共记录到 ${countText} 台设备${osSuffix}。`, isError: false })
+      const rangeLabel = from !== null
+        ? `${fmtBeijingDateTime(from)} 至 ${fmtBeijingDateTime(to)}`
+        : `截至 ${fmtBeijingDateTime(to)}`
+      setUniqueResult({ text: `${rangeLabel}，共记录到 ${countText} 台设备${osSuffix}。`, isError: false })
     } catch {
       if (alive.current && revision === uniqueSeq.current) {
         setUniqueResult({ text: '网络请求失败，请稍后重试。', isError: true })
@@ -934,14 +956,24 @@ export default function AdminOnlineMachines({ active }: { active: boolean }) {
           <div className="admin-online__panel-head">
             <h2 id="online-unique-heading">累计上线设备</h2>
             <form className="admin-online__unique-form" onSubmit={event => void handleUniqueQuery(event)}>
-              <label htmlFor="online-unique-end">截止时间（北京时间）</label>
+              <label htmlFor="online-unique-start">开始时间</label>
+              <input
+                id="online-unique-start"
+                type="datetime-local"
+                aria-label="开始时间（北京时间）"
+                value={uniqueStartInput}
+                onChange={event => setUniqueStartInput(event.target.value)}
+              />
+              <label htmlFor="online-unique-end">结束时间</label>
               <input
                 id="online-unique-end"
                 type="datetime-local"
+                aria-label="结束时间（北京时间）"
                 required
                 value={uniqueEndInput}
                 onChange={event => setUniqueEndInput(event.target.value)}
               />
+              <span>（北京时间）</span>
               <button type="submit" className="admin-btn" disabled={uniqueLoading}>
                 {uniqueLoading ? '统计中…' : '查询'}
               </button>
@@ -949,13 +981,13 @@ export default function AdminOnlineMachines({ active }: { active: boolean }) {
           </div>
           <div className="admin-online__unique-readout">
             <output
-              htmlFor="online-unique-end"
+              htmlFor="online-unique-start online-unique-end"
               role="status"
               className={uniqueResult.isError ? 'is-error' : undefined}
             >
               {uniqueResult.text}
             </output>
-            <span className="admin-online__kpi-sub">统计截止时间及之前的自动和手动快照。同一设备 ID 只计一次。</span>
+            <span className="admin-online__kpi-sub">统计所选时间区间（北京时间，含起止时刻）内的自动和手动快照；留空开始时间则统计截止时间及之前的全部记录。同一设备 ID 只计一次。</span>
           </div>
         </section>
 

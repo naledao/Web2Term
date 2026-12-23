@@ -81,7 +81,7 @@ UPDATE user_account SET role = 'ADMIN' WHERE email = 'admin@example.com';
 | `GET` | `/admin`、`/admin/` | 页面公开、数据接口需 `ADMIN` | 后端内嵌的完整管理后台 HTML 页面（默认打开“运营概览”），复刻客户端全部 7 个管理模块：概览、反馈管理、更新说明（含沙盒 HTML 预览）、用户、机器、在线统计（含操作系统分布与双快照对比）、模型配置；登录沿用管理员账号（邮箱 + 6 位验证码），校验 `user_account.role = 'ADMIN'` 的 JWT |
 | `GET` | `/admin/{overview,feedback,release-notes,users,machines,online-machines,deepseek-model}` | 页面公开、数据接口需 `ADMIN` | 直接打开管理后台对应模块（例如 `/admin/online-machines` 直接进入“在线统计”） |
 | `GET` | `/api/v1/admin/online-machines?from=&to=&source=&q=&includeDeviceIds=1&limit=2000&offset=0` | `ADMIN` | 返回当前实时在线数（`currentOnline`）、实时在线设备 ID（`currentDeviceIds`）、下次统计时间（`nextSampleAt`）、区间汇总（`summary`）及采样明细（`items`）；`source` 支持 `all` / `auto` / `manual`，`q` 按设备 UUID 片段筛选，`includeDeviceIds=0` 可省略列表项中的 `deviceIds` |
-| `GET` | `/api/v1/admin/online-machines/unique-devices?to=` | `ADMIN` | 必填 `to` 为 Unix 毫秒时间戳。返回 `to` 和 `uniqueDeviceCount`，对截止时间及之前所有快照中保存的设备 ID 去重 |
+| `GET` | `/api/v1/admin/online-machines/unique-devices?from=&to=` | `ADMIN` | 必填 `to` 为结束时间（Unix 毫秒），可选 `from` 为开始时间（Unix 毫秒，省略时不限开始时间）。返回 `to`、可选 `from`、`uniqueDeviceCount` 及 `osCounts`，对区间内（含起止时刻）所有快照中保存的设备 ID 去重 |
 | `GET` | `/api/v1/admin/online-machines/{id}` | `ADMIN` | 读取单条快照完整详情（含 `deviceIds`） |
 | `POST` | `/api/v1/admin/online-machines/snapshot` | `ADMIN` | 立即手动采集并保存一条含实时设备 ID 的快照（`source = 'manual'`），同时记录 `admin_audit_log`（`online_machine_snapshot.create`） |
 | `DELETE` | `/api/v1/admin/online-machines/{id}` | `ADMIN` | 删除指定采样记录，并写入 `admin_audit_log`（`online_machine_snapshot.delete`） |
