@@ -80,9 +80,12 @@ export function attachConversationScroll(
   content: HTMLElement,
   key: string,
   onAwayFromBottom: (away: boolean) => void
-): { toBottom: () => void; dispose: () => void } {
+): { toBottom: () => void; scrollToMessage: (messageId: string) => boolean; dispose: () => void } {
   let snapshot = loadSnapshot(key) ?? { scrollTop: 0, stickToBottom: true }
   let expectedTop: number | null = null
+  let programmaticTarget: number | null = null
+  let programmaticTimer: number | null = null
+  let pendingResize = false
   let layoutFrame: number | null = null
   let saveFrame: number | null = null
   let disposed = false
@@ -99,9 +102,42 @@ export function attachConversationScroll(
     expectedTop = element.scrollTop
     onAwayFromBottom(distanceFromBottom(element) > BOTTOM_THRESHOLD)
   }
+  const onProgrammaticInterrupt = (): void => {
+    stopProgrammatic(false)
+  }
+  const onProgrammaticEnd = (): void => {
+    stopProgrammatic(true)
+  }
+  const stopProgrammatic = (settle: boolean): void => {
+    if (programmaticTarget === null && programmaticTimer === null) return
+    programmaticTarget = null
+    if (programmaticTimer !== null) {
+      window.clearTimeout(programmaticTimer)
+      programmaticTimer = null
+    }
+    element.removeEventListener('wheel', onProgrammaticInterrupt)
+    element.removeEventListener('touchstart', onProgrammaticInterrupt)
+    element.removeEventListener('pointerdown', onProgrammaticInterrupt)
+    element.removeEventListener('keydown', onProgrammaticInterrupt)
+    element.removeEventListener('scrollend', onProgrammaticEnd)
+    const shouldSettle = settle && pendingResize
+    pendingResize = false
+    if (shouldSettle && !disposed) {
+      applyPosition()
+      saveSnapshot(key, snapshot)
+    }
+  }
   const onScroll = (): void => {
     if (disposed) return
     onAwayFromBottom(distanceFromBottom(element) > BOTTOM_THRESHOLD)
+    if (programmaticTarget !== null) {
+      // Keep the intended destination locked while smooth-scrolling past intermediate frames.
+      if (Math.abs(element.scrollTop - programmaticTarget) < 1) {
+        expectedTop = element.scrollTop
+        stopProgrammatic(true)
+      }
+      return
+    }
     // A restore/resize must not replace the desired anchor with a temporarily clamped one.
     if (expectedTop !== null && Math.abs(element.scrollTop - expectedTop) < 1) return
     expectedTop = null
@@ -112,7 +148,12 @@ export function attachConversationScroll(
     })
   }
   const observer = new ResizeObserver(() => {
-    if (layoutFrame !== null || disposed) return
+    if (disposed) return
+    if (programmaticTarget !== null) {
+      pendingResize = true
+      return
+    }
+    if (layoutFrame !== null) return
     layoutFrame = window.requestAnimationFrame(() => {
       layoutFrame = null
       applyPosition()
@@ -127,12 +168,58 @@ export function attachConversationScroll(
 
   return {
     toBottom: () => {
+      stopProgrammatic(false)
+      if (layoutFrame !== null) {
+        window.cancelAnimationFrame(layoutFrame)
+        layoutFrame = null
+      }
       snapshot = { scrollTop: element.scrollHeight, stickToBottom: true }
       applyPosition()
       saveSnapshot(key, snapshot)
     },
+    scrollToMessage: (messageId: string): boolean => {
+      if (disposed) return false
+      const target = Array.from(element.querySelectorAll<HTMLElement>('[data-message-id]'))
+        .find(message => message.dataset.messageId === messageId)
+      if (!target) return false
+      stopProgrammatic(false)
+      if (layoutFrame !== null) {
+        window.cancelAnimationFrame(layoutFrame)
+        layoutFrame = null
+      }
+      const viewportRect = element.getBoundingClientRect()
+      const targetRect = target.getBoundingClientRect()
+      const preferredOffset = Math.min(96, Math.max(24, (element.clientHeight - targetRect.height) / 3))
+      const rawTop = element.scrollTop + targetRect.top - viewportRect.top - preferredOffset
+      const maxTop = Math.max(0, element.scrollHeight - element.clientHeight)
+      const nextTop = Math.min(Math.max(0, rawTop), maxTop)
+      const actualAnchorOffset = targetRect.top - viewportRect.top - (nextTop - element.scrollTop)
+      const stickToBottom = maxTop - nextTop <= BOTTOM_THRESHOLD
+      snapshot = stickToBottom
+        ? { scrollTop: nextTop, stickToBottom: true }
+        : { scrollTop: nextTop, stickToBottom: false, anchorId: messageId, anchorOffset: actualAnchorOffset }
+      saveSnapshot(key, snapshot)
+      const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
+      if (reducedMotion || Math.abs(element.scrollTop - nextTop) < 1 || typeof element.scrollTo !== 'function') {
+        element.scrollTop = nextTop
+        expectedTop = element.scrollTop
+        onAwayFromBottom(distanceFromBottom(element) > BOTTOM_THRESHOLD)
+        return true
+      }
+      expectedTop = null
+      programmaticTarget = nextTop
+      element.addEventListener('wheel', onProgrammaticInterrupt, { passive: true })
+      element.addEventListener('touchstart', onProgrammaticInterrupt, { passive: true })
+      element.addEventListener('pointerdown', onProgrammaticInterrupt, { passive: true })
+      element.addEventListener('keydown', onProgrammaticInterrupt)
+      element.addEventListener('scrollend', onProgrammaticEnd, { once: true })
+      programmaticTimer = window.setTimeout(() => stopProgrammatic(false), 1500)
+      element.scrollTo({ top: nextTop, behavior: 'smooth' })
+      return true
+    },
     dispose: () => {
       disposed = true
+      stopProgrammatic(false)
       element.removeEventListener('scroll', onScroll)
       observer.disconnect()
       if (layoutFrame !== null) window.cancelAnimationFrame(layoutFrame)

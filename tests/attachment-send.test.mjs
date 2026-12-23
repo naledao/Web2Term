@@ -303,6 +303,10 @@ test('AI Studio can confirm a reused user row only with fresh attachment chunks 
     }
     assert.equal(app.submit(), true)
     assert.equal(app.status().status, fresh ? 'sent' : 'confirming')
+    if (!fresh) {
+      app.advanceTime(5000)
+      assert.equal(app.status().status, 'confirming', 'an old attachment row cannot qualify for the preview grace period')
+    }
     assert.equal(app.submit(), false)
     assert.equal(app.send.clicks, 1)
   }
@@ -1301,6 +1305,8 @@ test('Gemini targets the visible Upload files item when the legacy button is hid
   assert.equal(diag.chooserMenus[0].items[0].primaryLabel, '上传文件')
   assert.equal(diag.chooserMenus[0].items[1].primaryLabel.startsWith('[file:'), true)
   assert.equal(diag.chooserMenus[0].items[1].text.startsWith('[len:'), true)
+  assert.equal(app.controller.openFileChooser(uploadToken), 'waiting', 'first observation waits for menu geometry to stabilize')
+  app.advanceTime(100)
   const click = app.controller.openFileChooser(uploadToken)
   assert.equal(click.kind, 'caption')
   assert.equal(click.target.tag, 'gem-menu-item')
@@ -1431,6 +1437,23 @@ test('focus file send confirms when ChatGPT strips inline code backticks in the 
       assert.equal(status.status, 'sent')
     }
   }
+})
+
+test('file confirmation preserves literal table delimiters within rendered fenced code', () => {
+  const app = fixture()
+  const code = '| A | B |\n| --- | --- |\n| C | D |'
+  app.render(requestedFiles.map(file => file.fileName))
+  assert.equal(app.controller.prepareFileSendCaption(token, ['# Example', '', '```markdown', code, '```'].join('\n')), true)
+  app.send.onClick = () => {
+    const cards = [...app.cards.childNodes]
+    app.composer.replaceChildren()
+    app.cards.replaceChildren()
+    app.body.replaceChildren(element('div', { class: 'group/user-message', 'data-chatgpt-search-unit-key': 'new-user' }, [
+      element('h1', {}, 'Example'), element('pre', {}, element('code', {}, code)), ...cards
+    ]), app.root)
+  }
+  assert.equal(app.submit(), true)
+  assert.equal(app.status().status, 'sent')
 })
 
 test('clearGroupDraft unconditionally clears idle drafts while protecting live uploads, and releaseFileSend clears unsubmitted group captions', () => {
@@ -1732,4 +1755,965 @@ test('sendPageFiles bounds hung executeJavaScript calls, honors abort, and maps 
     assert.equal(outcome, 'busy')
     assert.deepEqual(reasons, ['page-loading'])
   }
+})
+
+test('AI Studio grouped file confirmation matches rendered Markdown tables/inline code, emits captionDiag on mismatch, and respects filesPending grace safely', () => {
+  const mdFiles = [{ fileName: 'group-context-1-2.md', mimeType: 'text/markdown', sizeBytes: 6415 }]
+  const reply = [
+    '| 指标 | 结果 |',
+    '| --- | --- |',
+    '| - | - |',
+    '| A \\| B | 已核对 |',
+    '| 浏览器实际跳转耗时 | 尚未实测 |',
+    '',
+    '提交号：`61f5460`',
+    '提交说明：`perf(router): 首屏绘制后空闲预加载常用路由`',
+    '【交接】@代码评审'
+  ].join('\n')
+  const focusText = '【群聊上下文】群名：开发\n【近期群消息增量】见附件 `group-context-1-2.md`。\n【群聊消息】\n\u2063\u2063' + reply
+  const renderedReply = [
+    element('table', {}, [
+      element('thead', {}, element('tr', {}, [element('th', {}, '指标'), element('th', {}, '结果')])),
+      element('tbody', {}, [
+        element('tr', {}, [element('td', {}, '-'), element('td', {}, '-')]),
+        element('tr', {}, [element('td', {}, 'A | B'), element('td', {}, '已核对')]),
+        element('tr', {}, [element('td', {}, '浏览器实际跳转耗时'), element('td', {}, '尚未实测')])
+      ])
+    ]),
+    element('p', {}, ['提交号：', element('code', {}, '61f5460')]),
+    element('p', {}, ['提交说明：', element('code', {}, 'perf(router): 首屏绘制后空闲预加载常用路由')]),
+    element('p', {}, '【交接】@代码评审')
+  ]
+
+  // 1) Rendered Markdown table + inline code matches immediately when attachment row is present.
+  {
+    const app = fixture(mdFiles, { ...platformExports.AISTUDIO_PAGE, sendButtonSelectors: ['button[aria-label="发送"]'] },
+      'textarea', '.md,text/*', '/prompts/new_chat')
+    app.controller.releaseFileSend(token)
+    app.controller.configure({ prefix: '【终端助手】\n\n' })
+    assert.equal(app.controller.beginFocusFileSend('aistudio-md-table', mdFiles, focusText, '/prompts/new_chat', [], true), 'ok')
+    app.controller.fileSelectionApplied('aistudio-md-table')
+    app.cards.replaceChildren(element('ms-prompt-media', {}, 'group-context-1-2.md'))
+    assert.equal(app.controller.prepareFocusFileSendCaption('aistudio-md-table'), true)
+    app.send.onClick = () => {
+      app.composer.replaceChildren()
+      app.cards.replaceChildren()
+      app.body.replaceChildren(
+        studioTurn('turn-file', 'User', [studioChunk('file-1', 'ms-file-chunk')]),
+        studioTurn('turn-caption', 'User', [studioChunk('cap-1', 'ms-text-chunk', renderedReply)]),
+        app.root
+      )
+    }
+    assert.equal(app.controller.submitFileSend('aistudio-md-table'), true)
+    const status = app.controller.fileSendStatus('aistudio-md-table')
+    assert.equal(status.status, 'sent')
+    assert.equal(status.filesPending, undefined)
+    assert.equal(app.reports.filter(event => event.event === 'user-message' && event.submissionId === 'user:group:aistudio-md-table').length, 1)
+  }
+
+  // 2) Altered text stays confirming and emits metadata-only captionDiag + groupedDiag (including when table is absent).
+  {
+    const app = fixture(mdFiles, { ...platformExports.AISTUDIO_PAGE, sendButtonSelectors: ['button[aria-label="发送"]'] },
+      'textarea', '.md,text/*', '/prompts/new_chat')
+    app.controller.releaseFileSend(token)
+    app.controller.configure({ prefix: '【终端助手】\n\n' })
+    assert.equal(app.controller.beginFocusFileSend('aistudio-md-mismatch', mdFiles, focusText, '/prompts/new_chat', [], true), 'ok')
+    app.controller.fileSelectionApplied('aistudio-md-mismatch')
+    app.cards.replaceChildren(element('ms-prompt-media', {}, 'group-context-1-2.md'))
+    assert.equal(app.controller.prepareFocusFileSendCaption('aistudio-md-mismatch'), true)
+    app.send.onClick = () => {
+      app.composer.replaceChildren()
+      app.cards.replaceChildren()
+      app.body.replaceChildren(
+        studioTurn('turn-file', 'User', [element('ms-prompt-chunk', {}, [element('ms-file-chunk', {})])]),
+        studioTurn('turn-caption', 'User', [studioChunk('cap-1', 'ms-text-chunk', [
+          element('table', {}, element('tbody', {}, element('tr', {}, element('td', {}, '其他内容'))))
+        ])]),
+        app.root
+      )
+    }
+    assert.equal(app.controller.submitFileSend('aistudio-md-mismatch'), true)
+    const status = app.controller.fileSendStatus('aistudio-md-mismatch')
+    assert.equal(status.status, 'confirming')
+    assert.equal(status.captionSeen, false)
+    assert.equal(status.turnFilesSeen, false)
+    assert.equal(status.captionDiag.tableCount, 1)
+    assert.equal(JSON.stringify(status.captionDiag).includes('61f5460'), false)
+    assert.deepEqual(JSON.parse(JSON.stringify(status.groupedDiag)), {
+      priorRowsWalked: 1,
+      breakReason: 'start',
+      cardsFound: 0,
+      imagesFound: 0,
+      previewCardsFound: 1,
+      previewImagesFound: 0,
+      expectedFiles: 1,
+      expectedImages: 0,
+      priorRole: 'user',
+      priorCaptionLength: 0,
+      priorChunkCount: 1,
+      priorChunkWithIdCount: 0,
+      priorNewChunkCount: 0,
+      priorCardCount: 1
+    })
+    assert.equal(app.controller.releaseFileSend('aistudio-md-mismatch'), true)
+  }
+
+  // 3) Reused AI Studio row where baseline had raw Markdown and post-submit renders it still confirms only the added caption.
+  {
+    const oldRaw = '旧消息 `old`'
+    const newRaw = '新消息 `new`'
+    const app = fixture(mdFiles, { ...platformExports.AISTUDIO_PAGE, sendButtonSelectors: ['button[aria-label="发送"]'] },
+      'textarea', '.md,text/*', '/prompts/new_chat')
+    app.controller.releaseFileSend(token)
+    app.controller.configure({ prefix: '【终端助手】\n\n' })
+    app.body.replaceChildren(
+      studioTurn('turn-user', 'User', [studioChunk('cap-old', 'ms-text-chunk', oldRaw)]),
+      app.root
+    )
+    assert.equal(app.controller.beginFocusFileSend('aistudio-reused-md', mdFiles, newRaw, '/prompts/new_chat', [], true), 'ok')
+    app.controller.fileSelectionApplied('aistudio-reused-md')
+    app.cards.replaceChildren(element('ms-prompt-media', {}, 'group-context-1-2.md'))
+    assert.equal(app.controller.prepareFocusFileSendCaption('aistudio-reused-md'), true)
+    app.send.onClick = () => {
+      app.composer.replaceChildren()
+      app.cards.replaceChildren()
+      app.body.replaceChildren(
+        studioTurn('turn-user', 'User', [
+          studioChunk('file-new', 'ms-file-chunk'),
+          studioChunk('cap-old', 'ms-text-chunk', [
+            element('p', {}, ['旧消息 ', element('code', {}, 'old')]),
+            element('p', {}, ['新消息 ', element('code', {}, 'new')])
+          ])
+        ]),
+        app.root
+      )
+    }
+    assert.equal(app.controller.submitFileSend('aistudio-reused-md'), true)
+    assert.equal(app.controller.fileSendStatus('aistudio-reused-md').status, 'sent')
+  }
+
+  // 4) Non-computer / non-projectNotes AI Studio captioned send waits for FILE_RENDER_GRACE_MS before confirming filesPending.
+  {
+    const app = fixture(mdFiles, { ...platformExports.AISTUDIO_PAGE, sendButtonSelectors: ['button[aria-label="发送"]'] },
+      'textarea', '.md,text/*', '/prompts/new_chat')
+    app.controller.releaseFileSend(token)
+    app.controller.configure({ prefix: '【终端助手】\n\n' })
+    assert.equal(app.controller.beginFocusFileSend('aistudio-files-pending', mdFiles, focusText, '/prompts/new_chat', [], true), 'ok')
+    app.controller.fileSelectionApplied('aistudio-files-pending')
+    app.cards.replaceChildren(element('ms-prompt-media', {}, 'group-context-1-2.md'))
+    assert.equal(app.controller.prepareFocusFileSendCaption('aistudio-files-pending'), true)
+    app.send.onClick = () => {
+      app.composer.replaceChildren()
+      app.cards.replaceChildren()
+      app.body.replaceChildren(
+        studioTurn('turn-file', 'User', [element('ms-prompt-chunk', {}, [element('ms-file-chunk', {})])]),
+        studioTurn('turn-caption', 'User', [studioChunk('cap-1', 'ms-text-chunk', renderedReply)]),
+        app.root
+      )
+    }
+    assert.equal(app.controller.submitFileSend('aistudio-files-pending'), true)
+    const initial = app.controller.fileSendStatus('aistudio-files-pending')
+    assert.equal(initial.status, 'confirming')
+    assert.equal(initial.captionSeen, true)
+    assert.equal(initial.turnFilesSeen, false)
+    app.advanceTime(3999)
+    assert.equal(app.controller.fileSendStatus('aistudio-files-pending').status, 'confirming')
+    app.advanceTime(1)
+    const confirmed = app.controller.fileSendStatus('aistudio-files-pending')
+    assert.equal(confirmed.status, 'sent')
+    assert.equal(confirmed.filesPending, true)
+    assert.equal(app.reports.filter(event => event.event === 'user-message' && event.submissionId === 'user:group:aistudio-files-pending').length, 1)
+  }
+
+  // 5) projectNotes on AI Studio still strictly requires turnFilesSeen even after FILE_RENDER_GRACE_MS.
+  {
+    const notesFiles = [{ fileName: 'project-notes.md', mimeType: 'text/markdown', sizeBytes: 512 }]
+    const app = fixture(notesFiles, { ...platformExports.AISTUDIO_PAGE, sendButtonSelectors: ['button[aria-label="发送"]'] },
+      'textarea', '.md,text/*', '/prompts/new_chat')
+    app.controller.releaseFileSend(token)
+    app.controller.configure({ enabled: true, promptInjectionEnabled: true, taskPromptGeneration: 1, computerPageEpoch: 'epoch-1', prefix: '【终端助手】\n\n' })
+    assert.equal(app.controller.beginProjectNotesSend('notes-strict', notesFiles, {
+      path: '/prompts/new_chat', epoch: 'epoch-1', generation: 1
+    }), 'ok')
+    app.controller.fileSelectionApplied('notes-strict')
+    app.cards.replaceChildren(element('ms-prompt-media', {}, 'project-notes.md'))
+    assert.equal(app.controller.prepareFileSendCaption('notes-strict', '【项目补充说明附件】请读取 project-notes.md'), true)
+    app.send.onClick = () => {
+      app.composer.replaceChildren()
+      app.cards.replaceChildren()
+      app.body.replaceChildren(
+        studioTurn('turn-caption', 'User', [studioChunk('cap-1', 'ms-text-chunk', '【项目补充说明附件】请读取 project-notes.md')]),
+        app.root
+      )
+    }
+    assert.equal(app.controller.submitFileSend('notes-strict'), true)
+    assert.equal(app.controller.fileSendStatus('notes-strict').status, 'confirming')
+    app.advanceTime(5000)
+    assert.equal(app.controller.fileSendStatus('notes-strict').status, 'confirming')
+    app.controller.releaseFileSend('notes-strict')
+  }
+
+  // 6) Non-table pipe text (e.g. shell pipe) is NOT stripped by stripMarkdownLines.
+  {
+    const pipeText = '执行 ls | grep foo'
+    const app = fixture(mdFiles, { ...platformExports.AISTUDIO_PAGE, sendButtonSelectors: ['button[aria-label="发送"]'] },
+      'textarea', '.md,text/*', '/prompts/new_chat')
+    app.controller.releaseFileSend(token)
+    app.controller.configure({ prefix: '【终端助手】\n\n' })
+    assert.equal(app.controller.beginFocusFileSend('aistudio-pipe-strict', mdFiles, pipeText, '/prompts/new_chat', [], true), 'ok')
+    app.controller.fileSelectionApplied('aistudio-pipe-strict')
+    app.cards.replaceChildren(element('ms-prompt-media', {}, 'group-context-1-2.md'))
+    assert.equal(app.controller.prepareFocusFileSendCaption('aistudio-pipe-strict'), true)
+    app.send.onClick = () => {
+      app.composer.replaceChildren()
+      app.cards.replaceChildren()
+      app.body.replaceChildren(
+        studioTurn('turn-file', 'User', [studioChunk('file-1', 'ms-file-chunk')]),
+        studioTurn('turn-caption', 'User', [studioChunk('cap-1', 'ms-text-chunk', '执行 ls grep foo')]),
+        app.root
+      )
+    }
+    assert.equal(app.controller.submitFileSend('aistudio-pipe-strict'), true)
+    assert.equal(app.controller.fileSendStatus('aistudio-pipe-strict').status, 'confirming')
+    assert.equal(app.controller.fileSendStatus('aistudio-pipe-strict').captionSeen, false)
+    app.controller.releaseFileSend('aistudio-pipe-strict')
+  }
+})
+
+test('AI Studio does not count a reused row rendering its previous caption as a new caption', () => {
+  const app = studioFixture()
+  const caption = '# Review attachments'
+  const cards = [studioChunk('image-new', 'ms-image-chunk'), studioChunk('file-new-1', 'ms-file-chunk'), studioChunk('file-new-2', 'ms-file-chunk')]
+  const renderedCaption = () => element('h1', {}, 'Review attachments')
+  app.body.replaceChildren(studioTurn('turn-user', 'User', [studioChunk('caption-old', 'ms-text-chunk', caption)]), app.root)
+  app.cards.replaceChildren(...studioFiles.map(({ fileName }) => element('ms-prompt-media', {}, fileName)))
+  assert.equal(app.controller.prepareFileSendCaption(token, caption), true)
+  app.send.onClick = () => {
+    app.composer.replaceChildren()
+    app.cards.replaceChildren()
+    app.body.replaceChildren(studioTurn('turn-user', 'User', [...cards, studioChunk('caption-old', 'ms-text-chunk', renderedCaption())]), app.root)
+  }
+  assert.equal(app.submit(), true)
+  const renderedOnly = app.status()
+  assert.equal(renderedOnly.status, 'confirming')
+  assert.equal(renderedOnly.turnFilesSeen, true)
+  assert.equal(renderedOnly.captionSeen, false)
+  app.body.replaceChildren(studioTurn('turn-user', 'User', [...cards,
+    studioChunk('caption-old', 'ms-text-chunk', renderedCaption()), studioChunk('caption-new', 'ms-text-chunk', renderedCaption())
+  ]), app.root)
+  assert.equal(app.status().status, 'sent')
+})
+
+test('AI Studio allows preview grace only for the expected number and types of fresh cards', () => {
+  const image = () => studioTurn('turn-image', 'User', [studioChunk('image-new', 'ms-image-chunk')])
+  const file = (id) => studioTurn('turn-' + id, 'User', [element('ms-prompt-chunk', {}, element('ms-file-chunk'))])
+  for (const [name, makeTurns, complete] of [
+    ['matching previews', () => [image(), file('first'), file('second')], true],
+    ['missing file', () => [image(), file('first')], false],
+    ['wrong type', () => [file('first'), file('second'), file('third')], false],
+    ['extra file', () => [image(), file('first'), file('second'), file('third')], false]
+  ]) {
+    const app = studioFixture()
+    app.cards.replaceChildren(...studioFiles.map(({ fileName }) => element('ms-prompt-media', {}, fileName)))
+    assert.equal(app.controller.prepareFileSendCaption(token, 'Read attachments'), true)
+    app.send.onClick = () => {
+      app.composer.replaceChildren()
+      app.cards.replaceChildren()
+      app.body.replaceChildren(...makeTurns(), studioTurn('turn-caption', 'User', [studioChunk('caption-new', 'ms-text-chunk', 'Read attachments')]), app.root)
+    }
+    assert.equal(app.submit(), true, name)
+    const initial = app.status()
+    assert.equal(initial.status, 'confirming', name)
+    assert.equal(initial.captionSeen, true, name)
+    assert.equal(initial.turnFilesSeen, false, name)
+    app.advanceTime(5000)
+    const confirmed = app.status()
+    assert.equal(confirmed.status, complete ? 'sent' : 'confirming', name)
+    assert.equal(confirmed.filesPending, complete ? true : undefined, name)
+  }
+})
+
+test('AI Studio allows preview grace for exact brand-new cardless attachment rows when caption row is new', () => {
+  const mdFile = [{ fileName: 'group-context-1-2.md', mimeType: 'text/markdown', sizeBytes: 1200 }]
+  const cardlessRow = id => studioTurn(id, 'User', [])
+  const oldRow = cardlessRow('turn-old-file')
+  const captionRow = (id = 'turn-caption') => studioTurn(id, 'User', [studioChunk('caption-new', 'ms-text-chunk', 'Read attachments')])
+  const cases = [
+    ['1 file with 1 new cardless row', mdFile, () => [], () => [cardlessRow('turn-file-1'), captionRow()], true],
+    ['1 file with no new attachment row', mdFile, () => [], () => [captionRow()], false],
+    ['1 file with old cardless row only', mdFile, () => [oldRow], () => [oldRow, captionRow()], false],
+    ['2 files with only 1 new cardless row', mdFile.concat([{ fileName: 'other.md', mimeType: 'text/markdown', sizeBytes: 200 }]), () => [], () => [cardlessRow('turn-file-1'), captionRow()], false],
+    ['1 file with 2 new cardless rows', mdFile, () => [], () => [cardlessRow('turn-file-1'), cardlessRow('turn-file-2'), captionRow()], false],
+    ['1 file with reused caption row', mdFile, () => [studioTurn('turn-caption', 'User', [studioChunk('caption-old', 'ms-text-chunk', 'Old')])], () => [cardlessRow('turn-file-1'), studioTurn('turn-caption', 'User', [studioChunk('caption-old', 'ms-text-chunk', 'Old\nRead attachments')])], false]
+  ]
+  for (const [name, files, makeBefore, makeAfter, expectSent] of cases) {
+    const app = fixture(files, { ...platformExports.AISTUDIO_PAGE, sendButtonSelectors: ['button[aria-label="发送"]'] },
+      'textarea', '.md,text/*', '/prompts/new_chat')
+    app.body.replaceChildren(...makeBefore(), app.root)
+    app.cards.replaceChildren(...files.map(({ fileName }) => element('ms-prompt-media', {}, fileName)))
+    assert.equal(app.controller.prepareFileSendCaption(token, 'Read attachments'), true, name)
+    app.send.onClick = () => {
+      app.composer.replaceChildren()
+      app.cards.replaceChildren()
+      app.body.replaceChildren(...makeAfter(), app.root)
+    }
+    assert.equal(app.submit(), true, name)
+    const initial = app.status()
+    assert.equal(initial.status, 'confirming', name)
+    assert.equal(initial.turnFilesSeen, false, name)
+    app.advanceTime(5000)
+    const after = app.status()
+    assert.equal(after.status, expectSent ? 'sent' : 'confirming', name)
+    assert.equal(after.filesPending, expectSent ? true : undefined, name)
+  }
+
+  // Real attachment chunk arriving before grace expires confirms immediately without filesPending.
+  {
+    const app = fixture(mdFile, { ...platformExports.AISTUDIO_PAGE, sendButtonSelectors: ['button[aria-label="发送"]'] },
+      'textarea', '.md,text/*', '/prompts/new_chat')
+    app.cards.replaceChildren(element('ms-prompt-media', {}, mdFile[0].fileName))
+    assert.equal(app.controller.prepareFileSendCaption(token, 'Read attachments'), true)
+    app.send.onClick = () => {
+      app.composer.replaceChildren()
+      app.cards.replaceChildren()
+      app.body.replaceChildren(cardlessRow('turn-file-1'), captionRow(), app.root)
+    }
+    assert.equal(app.submit(), true)
+    assert.equal(app.status().status, 'confirming')
+    app.body.replaceChildren(studioTurn('turn-file-1', 'User', [studioChunk('file-1', 'ms-file-chunk')]), captionRow(), app.root)
+    const settled = app.status()
+    assert.equal(settled.status, 'sent')
+    assert.equal(settled.filesPending, undefined)
+  }
+})
+
+async function runAiStudioConfirmationDiagnostics({ slow = false } = {}) {
+  const pageFilesSource = readFileSync(new URL('../src/main/page-files.ts', import.meta.url), 'utf8')
+  const code = ts.transpileModule(pageFilesSource, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+  }).outputText
+  const logs = []
+  let fakeNow = Date.parse('2026-12-22T13:25:30.000Z')
+  let diagnosticPending = false
+  const FakeDate = class extends Date {
+    constructor(...args) { super(...(args.length ? args : [fakeNow])) }
+    static now() { return fakeNow }
+  }
+  const exports = {}
+  new Script(code).runInNewContext({
+    exports,
+    module: { exports },
+    require(id) {
+      if (id === 'electron') return { BrowserWindow: { fromWebContents: () => null } }
+      if (id === 'node:fs') return { appendFileSync: (_p, line) => logs.push(line), mkdirSync() {} }
+      if (id === 'node:os') return { tmpdir: () => 'C:\\tmp' }
+      if (id === 'node:path') return { join: (...parts) => parts.join('\\') }
+      if (id === '../shared/deepseek-question') return {
+        isQuestionChatHome: () => false,
+        selectionQuestionConversation: () => null
+      }
+      if (id === '../shared/platforms') return {
+        isEphemeralConversation: (_platform, id) => /^[0-9a-f-]{36}$/.test(id),
+        platformById: (pid) => pid === 'aistudio' ? platformExports.AISTUDIO_PLATFORM : undefined
+      }
+      throw new Error('Unexpected require: ' + id)
+    },
+    setTimeout: (fn, ms = 0) => {
+      if (ms < 1000) {
+        fakeNow += ms
+        queueMicrotask(fn)
+      } else if (diagnosticPending) {
+        return setImmediate(() => { fakeNow += ms; fn() })
+      }
+      return undefined
+    },
+    clearTimeout: clearImmediate,
+    Date: FakeDate, process: { pid: 1234 }, URL, JSON, Error, Promise, Set, Map, Number, String, Array, Object, Boolean, Math, RegExp, console: { warn() {} }
+  })
+
+  let submitted = false
+  let ownerCurrent = true
+  let statusCalls = 0
+  let diagCalls = 0
+  const contents = {
+    isDestroyed: () => false,
+    getURL: () => 'https://aistudio.google.com/prompts/new_chat',
+    executeJavaScript: async (script) => {
+      if (script.includes('beginFocusFileSend')) return 'ok'
+      if (script.includes('refreshFileInput')) return true
+      if (script.includes('fileSelectionApplied')) return true
+      if (script.includes('prepareFocusFileSendCaption')) return true
+      if (script.includes('submitFileSend')) { submitted = true; return true }
+      if (script.includes('releaseFileSend')) return true
+      if (script.includes('fileSendStatus')) {
+        if (!submitted) return { status: 'ready', namesSeen: true }
+        statusCalls += 1
+        // Simulate temporary chat binding conversationId null -> uuid right after submit:
+        // isCurrent() flips false while confirmationCurrent() stays true.
+        ownerCurrent = false
+        if (statusCalls === 1) {
+          if (slow) fakeNow += 17500
+          return {
+            status: 'confirming', newTurnSeen: true, turnFilesSeen: false, captionSeen: true,
+            groupedDiag: {
+              priorRowsWalked: 0, breakReason: 'has-caption', cardsFound: 0, imagesFound: 0,
+              expectedFiles: 1, expectedImages: 0, previewCardsFound: 1, priorRole: 'user',
+              priorCaptionLength: 12, priorChunkCount: 1, priorChunkWithIdCount: 1,
+              priorNewChunkCount: 1, priorCardCount: 1, secretText: 'drop-me', badEnum: 'drop-me'
+            }
+          }
+        }
+        return { status: 'sent', filesPending: true }
+      }
+      if (script.includes('attachmentDiagnostics')) {
+        diagCalls += 1
+        if (slow && submitted) {
+          diagnosticPending = true
+          return new Promise(() => {})
+        }
+        return { rootFound: true, cards: 0, namesSeen: false }
+      }
+      return {}
+    },
+    debugger: {
+      isAttached: () => false, attach() {}, detach() {}, on() {}, removeListener() {},
+      sendCommand: async (method) => {
+        if (method === 'DOM.getDocument') return { root: { nodeId: 1 } }
+        if (method === 'DOM.querySelector') return { nodeId: 2 }
+        return {}
+      }
+    }
+  }
+  const files = [{ path: 'C:\\tmp\\ctx.md', fileName: 'ctx.md', mimeType: 'text/markdown', sizeBytes: 100, sha256: 'abc' }]
+  const outcome = await exports.sendPageFiles(
+    contents, 'aistudio', files, 'tok-aistudio-confirm', () => ownerCurrent, new AbortController().signal,
+    {
+      userText: 'hi', group: true, allowNewConversation: true,
+      confirmationCurrent: () => true,
+      conversationIdAtPath: () => submitted ? 'e16f8c4a-9edf-4828-bed3-ade458241f9a' : null
+    }
+  )
+  return { outcome, statusCalls, diagCalls, joined: logs.join('\n') }
+}
+
+test('page-files whitelists groupedDiag and captures confirmation-diagnostics under confirmationCurrent', async () => {
+  const { outcome, diagCalls, joined } = await runAiStudioConfirmationDiagnostics()
+  assert.equal(outcome, 'ok')
+  // Once for upload-wait page-diagnostics-ready, once for confirmation-diagnostics after submit.
+  assert.equal(diagCalls, 2)
+  assert.equal(joined.includes('"confirmation-diagnostics"'), true)
+  assert.equal(joined.includes('"confirmation-diagnostics-unavailable"'), false)
+  assert.equal(joined.includes('"breakReason":"has-caption"'), true)
+  assert.equal(joined.includes('"previewCardsFound":1'), true)
+  assert.equal(joined.includes('secretText'), false)
+  assert.equal(joined.includes('badEnum'), false)
+  assert.equal(joined.includes('message-confirmed-attachment-preview-pending'), true)
+})
+
+test('page-files reads the acknowledgement within its deadline while confirmation diagnostics are pending', async () => {
+  const { outcome, statusCalls, diagCalls, joined } = await runAiStudioConfirmationDiagnostics({ slow: true })
+  assert.equal(outcome, 'ok')
+  assert.equal(statusCalls, 2)
+  assert.equal(diagCalls, 2)
+  assert.equal(joined.includes('message-confirm-timeout'), false)
+})
+
+test('Gemini openFileChooser reports measured rect, hitTag and menuClasses while attachmentDiagnostics captures no-composer visibility blockers', () => {
+  const mdFiles = [{ fileName: 'group-context.md', mimeType: 'text/markdown', sizeBytes: 512 }]
+  const app = fixture(mdFiles, platformExports.GEMINI_PAGE, 'div', '', '/app')
+  app.controller.releaseFileSend(token)
+  const label = element('span', { class: 'label' }, '上传文件')
+  const local = element('gem-menu-item', { role: 'menuitem', 'aria-haspopup': 'false', 'aria-label': '上传文件' }, [label])
+  local.getBoundingClientRect = () => ({ left: 356, top: 735, width: 112, height: 19 })
+  app.document.elementFromPoint = (x, y) => x === 412 && y === 744.5 ? label : null
+  const gemMenu = element('gem-menu', { role: 'menu', class: 'gem-menu ng-star-inserted opening-upward' }, [local])
+  const overlay = element('div', { class: 'cdk-overlay-pane' }, [gemMenu])
+  const orchestrator = element('chat-app-orchestrator')
+  app.root.replaceChildren(app.composer, app.send)
+  app.body.replaceChildren(orchestrator, overlay)
+  orchestrator.replaceChildren(app.root)
+
+  const diagToken = `${token}-gemini-vis-diag`
+  assert.equal(app.controller.beginFileSend(diagToken, mdFiles), 'ok')
+  assert.equal(app.controller.openFileChooser(diagToken), 'waiting')
+  app.advanceTime(100)
+  const click = app.controller.openFileChooser(diagToken)
+  assert.equal(click.kind, 'caption')
+  assert.deepEqual(JSON.parse(JSON.stringify(click.measured)), {
+    rect: { x: 356, y: 735, width: 112, height: 19 },
+    hitTag: 'span',
+    menuClasses: ['gem-menu', 'ng-star-inserted', 'opening-upward']
+  })
+
+  // Simulate CDK hiding the app container while a non-cancel dialog is open.
+  orchestrator.setAttribute('aria-hidden', 'true')
+  const dialogHost = element('custom-upload-dialog', {}, ['private dialog text'])
+  const dialog = element('mat-dialog-container', { role: 'dialog', 'aria-modal': 'true', class: 'mat-mdc-dialog-container' }, [dialogHost])
+  dialog.getBoundingClientRect = () => ({ left: 200, top: 180, width: 420, height: 240 })
+  const backdrop = element('div', { class: 'cdk-overlay-backdrop' })
+  backdrop.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1280, height: 912 })
+  overlay.replaceChildren(dialog)
+  app.body.replaceChildren(orchestrator, backdrop, overlay)
+
+  assert.equal(app.controller.fileSendStatus(diagToken).status, 'no-composer')
+  const diag = app.controller.attachmentDiagnostics(mdFiles)
+  assert.equal(diag.composerFound, false)
+  assert.ok(diag.composerVisibility)
+  assert.equal(diag.composerVisibility.selectorMatches, 1)
+  assert.equal(diag.composerVisibility.candidates[0].ariaHiddenAncestor, true)
+  assert.equal(diag.composerVisibility.candidates[0].blockedBy[0].tag, 'chat-app-orchestrator')
+  assert.equal(diag.composerVisibility.candidates[0].blockedBy[0].ariaHidden, true)
+  assert.equal(diag.composerVisibility.overlayBackdropCount, 1)
+  assert.equal(diag.composerVisibility.dialogs.length, 1)
+  assert.equal(diag.composerVisibility.dialogs[0].tag, 'mat-dialog-container')
+  assert.equal(diag.composerVisibility.dialogs[0].childTags.includes('custom-upload-dialog'), true)
+  assert.equal(JSON.stringify(diag.composerVisibility).includes('private dialog text'), false)
+})
+
+test('page-files logs measured chooser clicks, flattened input lineage and page-diagnostics-no-composer without changing outcome', async () => {
+  const pageFilesSource = readFileSync(new URL('../src/main/page-files.ts', import.meta.url), 'utf8')
+  const code = ts.transpileModule(pageFilesSource, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+  }).outputText
+  const logs = []
+  let fakeNow = Date.parse('2026-12-23T13:19:29.934Z')
+  const FakeDate = class extends Date {
+    constructor(...args) { super(...(args.length ? args : [fakeNow])) }
+    static now() { return fakeNow }
+  }
+  const exports = {}
+  new Script(code).runInNewContext({
+    exports,
+    module: { exports },
+    require(id) {
+      if (id === 'electron') return { BrowserWindow: { fromWebContents: () => null } }
+      if (id === 'node:fs') return { appendFileSync: (_p, line) => logs.push(line), mkdirSync() {} }
+      if (id === 'node:os') return { tmpdir: () => 'C:\\tmp' }
+      if (id === 'node:path') return { join: (...parts) => parts.join('\\') }
+      if (id === '../shared/deepseek-question') return {
+        isQuestionChatHome: () => false,
+        selectionQuestionConversation: () => null
+      }
+      if (id === '../shared/platforms') return {
+        isEphemeralConversation: () => false,
+        platformById: (pid) => pid === 'gemini' ? platformExports.GEMINI_PAGE : undefined
+      }
+      throw new Error('Unexpected require: ' + id)
+    },
+    setTimeout: (fn, ms = 0) => {
+      if (ms < 1000) {
+        fakeNow += ms
+        queueMicrotask(fn)
+      }
+      return undefined
+    },
+    clearTimeout() {},
+    Date: FakeDate, process: { pid: 4321 }, URL, JSON, Error, Promise, Set, Map, Number, String, Array, Object, Boolean, Math, RegExp, console: { warn() {} }
+  })
+
+  const flattenedNodes = [
+    { nodeId: 1, nodeName: 'DIV', attributes: [] },
+    { nodeId: 2, parentId: 1, nodeName: 'UPLOADER', attributes: [] },
+    { nodeId: 3, parentId: 2, nodeName: 'IMAGES-FILES-UPLOADER', attributes: ['data-test-id', 'uploader-images'] },
+    { nodeId: 4, parentId: 3, nodeName: 'INPUT', backendNodeId: 40, attributes: ['type', 'file', 'multiple', '', 'accept', '.txt,.md'] },
+    { nodeId: 5, parentId: 2, nodeName: 'INPUT', backendNodeId: 50, attributes: ['type', 'file', 'multiple', '', 'accept', '.txt,.md'] }
+  ]
+  const contents = {
+    isDestroyed: () => false,
+    getURL: () => 'https://gemini.google.com/app/f164ff3ea276d91b',
+    executeJavaScript: async (script) => {
+      if (script.includes('beginFocusFileSend')) return 'ok'
+      if (script.includes('openFileChooser')) {
+        return {
+          status: 'waiting', kind: 'caption', x: 426, y: 732,
+          target: { tag: 'gem-menu-item', ariaHaspopup: 'false' },
+          measured: { rect: { x: 356, y: 735, width: 112, height: 19 }, hitTag: 'span', menuClasses: ['gem-menu', 'opening-upward'] }
+        }
+      }
+      if (script.includes('fileSelectionApplied')) return true
+      if (script.includes('fileSendStatus')) return { status: 'no-composer' }
+      if (script.includes('attachmentDiagnostics')) {
+        return {
+          composerFound: false,
+          composerVisibility: {
+            visibilityState: 'visible', hasFocus: true, activeTag: 'body', selectorMatches: 1, overlayBackdropCount: 1,
+            candidates: [{
+              tag: 'div', connected: true, rectCount: 1, visibility: 'visible', inEditTurn: false,
+              hiddenAncestor: false, inertAncestor: false, ariaHiddenAncestor: true,
+              blockedBy: [{ depth: 5, tag: 'chat-app-orchestrator', ariaHidden: true, visibility: 'visible', secret: 'drop-me' }]
+            }],
+            dialogs: [{ tag: 'mat-dialog-container', role: 'dialog', ariaModal: 'true', visible: true, textLength: 24, childTags: ['custom-upload-dialog'], leak: 'drop-me' }],
+            overlays: [{ tag: 'div', classes: ['cdk-overlay-pane'], visible: true, textLength: 24, childTags: ['mat-dialog-container'] }]
+          }
+        }
+      }
+      if (script.includes('releaseFileSend')) return true
+      return {}
+    },
+    debugger: {
+      isAttached: () => false, attach() {}, detach() {}, on() {}, removeListener() {},
+      sendCommand: async (method) => {
+        if (method === 'DOM.getFlattenedDocument') return { nodes: flattenedNodes }
+        return {}
+      }
+    }
+  }
+  const files = [{ path: 'C:\\tmp\\group-context.md', fileName: 'group-context.md', mimeType: 'text/markdown', sizeBytes: 15115, sha256: 'abc' }]
+  const outcome = await exports.sendPageFiles(
+    contents, 'gemini', files, 'tok-gemini-no-composer', () => true, new AbortController().signal,
+    { userText: 'hi', group: true, background: true }
+  )
+  assert.equal(outcome, 'upload-failed')
+  const events = logs.map((line) => JSON.parse(line.slice(line.indexOf('{'))))
+  const clickEvent = events.find((event) => event.event === 'chooser-native-click')
+  assert.deepEqual(clickEvent.measured, {
+    rect: { x: 356, y: 735, width: 112, height: 19 },
+    hitTag: 'span',
+    menuClasses: ['gem-menu', 'opening-upward']
+  })
+  const probeEvent = events.find((event) => event.event === 'flattened-input-probe')
+  assert.equal(probeEvent.selectedIndex, 1)
+  assert.equal(probeEvent.inputs[0].parentTag, 'images-files-uploader')
+  assert.equal(probeEvent.inputs[0].parentDataTestId, 'uploader-images')
+  assert.deepEqual(probeEvent.inputs[0].ancestors, ['images-files-uploader', 'uploader', 'div'])
+  const fallbackEvent = events.find((event) => event.event === 'file-chooser-dom-fallback')
+  assert.equal(fallbackEvent.selectedIndex, 1)
+  assert.equal(fallbackEvent.parentTag, 'uploader')
+  assert.deepEqual(fallbackEvent.ancestors, ['uploader', 'div'])
+  const noComposerEvent = events.find((event) => event.event === 'page-diagnostics-no-composer')
+  assert.ok(noComposerEvent)
+  assert.equal(noComposerEvent.composerVisibility.candidates[0].blockedBy[0].tag, 'chat-app-orchestrator')
+  assert.equal(noComposerEvent.composerVisibility.candidates[0].blockedBy[0].ariaHidden, true)
+  assert.equal(noComposerEvent.composerVisibility.dialogs[0].childTags[0], 'custom-upload-dialog')
+  assert.equal(JSON.stringify(noComposerEvent).includes('drop-me'), false)
+  assert.equal(noComposerEvent.pendingRequests, 0)
+  assert.equal(noComposerEvent.pageContext.route, 'owner')
+  const finishEvent = events.find((event) => event.event === 'finish')
+  assert.equal(finishEvent.outcome, 'upload-failed')
+  assert.equal(finishEvent.reason, 'no-composer')
+})
+
+test('page-files falls back to CDP click without stealing focus when window or page is unfocused, and keeps sendInputEvent when focused', async () => {
+  const pageFilesSource = readFileSync(new URL('../src/main/page-files.ts', import.meta.url), 'utf8')
+  const code = ts.transpileModule(pageFilesSource, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+  }).outputText
+  const files = [{ path: 'C:\\tmp\\a.java', fileName: 'a.java', mimeType: 'text/plain', sizeBytes: 120, sha256: 'abc' }]
+
+  const runCase = async ({ ownerFocused, pageFocused, hasOwnerWindow = true }) => {
+    const logs = []
+    const cdpCalls = []
+    const sendInputCalls = []
+    let ownerFocusCalls = 0
+    let pageFocusCalls = 0
+    let submitted = false
+    let fakeNow = Date.parse('2026-12-23T14:09:55.252Z')
+    const FakeDate = class extends Date {
+      constructor(...args) { super(...(args.length ? args : [fakeNow])) }
+      static now() { return fakeNow }
+    }
+    const ownerWindow = hasOwnerWindow ? {
+      isFocused: () => ownerFocused,
+      focus: () => { ownerFocusCalls++ }
+    } : null
+    const listeners = new Map()
+    const exports = {}
+    new Script(code).runInNewContext({
+      exports,
+      module: { exports },
+      require(id) {
+        if (id === 'electron') return { BrowserWindow: { fromWebContents: () => ownerWindow } }
+        if (id === 'node:fs') return { appendFileSync: (_p, line) => logs.push(line), mkdirSync() {} }
+        if (id === 'node:os') return { tmpdir: () => 'C:\\tmp' }
+        if (id === 'node:path') return { join: (...parts) => parts.join('\\') }
+        if (id === '../shared/deepseek-question') return {
+          isQuestionChatHome: () => false,
+          selectionQuestionConversation: () => null
+        }
+        if (id === '../shared/platforms') return {
+          isEphemeralConversation: () => false,
+          platformById: (pid) => pid === 'gemini' ? platformExports.GEMINI_PAGE : undefined
+        }
+        throw new Error('Unexpected require: ' + id)
+      },
+      setTimeout: (fn, ms = 0) => {
+        const entry = { cleared: false }
+        if (ms < 1000) {
+          queueMicrotask(() => {
+            if (!entry.cleared) {
+              fakeNow += ms
+              fn()
+            }
+          })
+        }
+        return entry
+      },
+      clearTimeout: (entry) => { if (entry) entry.cleared = true },
+      Date: FakeDate, process: { pid: 99 }, URL, JSON, Error, Promise, Set, Map, Number, String, Array, Object, Boolean, Math, RegExp, console: { warn() {} }
+    })
+    const emitChooser = () => {
+      for (const listener of listeners.get('message') ?? []) {
+        listener({}, 'Page.fileChooserOpened', { backendNodeId: 40, mode: 'selectMultiple' })
+      }
+    }
+    const contents = {
+      isDestroyed: () => false,
+      getURL: () => 'https://gemini.google.com/app/f164ff3ea276d91b',
+      getZoomFactor: () => 1.25,
+      isFocused: () => pageFocused,
+      focus: () => { pageFocusCalls++ },
+      sendInputEvent: (event) => {
+        sendInputCalls.push(event)
+        if (event.type === 'mouseUp') emitChooser()
+      },
+      executeJavaScript: async (script) => {
+        if (script.includes('beginFileSend')) return 'ok'
+        if (script.includes('openFileChooser')) return { status: 'activated', kind: 'menu', x: 400, y: 760 }
+        if (script.includes('fileSelectionApplied')) return true
+        if (script.includes('prepareFileSendCaption')) return true
+        if (script.includes('submitFileSend')) { submitted = true; return true }
+        if (script.includes('fileSendStatus')) return { status: submitted ? 'sent' : 'ready' }
+        if (script.includes('releaseFileSend')) return true
+        return {}
+      },
+      debugger: {
+        isAttached: () => false,
+        attach() {},
+        detach() {},
+        on: (event, fn) => {
+          const list = listeners.get(event) ?? []
+          list.push(fn)
+          listeners.set(event, list)
+        },
+        removeListener: (event, fn) => {
+          listeners.set(event, (listeners.get(event) ?? []).filter((item) => item !== fn))
+        },
+        sendCommand: async (method, params) => {
+          if (method === 'Input.dispatchMouseEvent') {
+            cdpCalls.push(params)
+            if (params.type === 'mouseReleased') emitChooser()
+          }
+          return {}
+        }
+      }
+    }
+    const outcome = await exports.sendPageFiles(
+      contents, 'gemini', files, 'tok-focus-' + ownerFocused + '-' + pageFocused, () => true, new AbortController().signal,
+      { background: false }
+    )
+    const events = logs.map((line) => JSON.parse(line.slice(line.indexOf('{'))))
+    return {
+      outcome,
+      ownerFocusCalls,
+      pageFocusCalls,
+      cdpCalls,
+      sendInputCalls,
+      clickEvent: events.find((event) => event.event === 'chooser-native-click'),
+      blockedEvent: events.find((event) => event.event === 'chooser-native-click-blocked')
+    }
+  }
+
+  // 1) Unfocused OS window and page: CDP fallback with unscaled CSS pixels, no focus stealing.
+  const unfocusedWindow = await runCase({ ownerFocused: false, pageFocused: false })
+  assert.equal(unfocusedWindow.outcome, 'ok')
+  assert.equal(unfocusedWindow.ownerFocusCalls, 0)
+  assert.equal(unfocusedWindow.pageFocusCalls, 0)
+  assert.equal(unfocusedWindow.sendInputCalls.length, 0)
+  assert.equal(unfocusedWindow.blockedEvent, undefined)
+  assert.deepEqual(unfocusedWindow.cdpCalls.map((call) => [call.type, call.x, call.y]), [
+    ['mouseMoved', 400, 760],
+    ['mousePressed', 400, 760],
+    ['mouseReleased', 400, 760]
+  ])
+  assert.equal(unfocusedWindow.clickEvent.method, 'cdp')
+  assert.equal(unfocusedWindow.clickEvent.ownerFocused, false)
+  assert.equal(unfocusedWindow.clickEvent.fallback, 'cdp-unfocused')
+
+  // 2) Focused window, unfocused embedded page: CDP fallback without stealing focus from terminal/UI.
+  const unfocusedPage = await runCase({ ownerFocused: true, pageFocused: false })
+  assert.equal(unfocusedPage.outcome, 'ok')
+  assert.equal(unfocusedPage.ownerFocusCalls, 0)
+  assert.equal(unfocusedPage.pageFocusCalls, 0)
+  assert.equal(unfocusedPage.sendInputCalls.length, 0)
+  assert.equal(unfocusedPage.cdpCalls.length, 3)
+  assert.equal(unfocusedPage.clickEvent.method, 'cdp')
+  assert.equal(unfocusedPage.clickEvent.ownerFocused, true)
+  assert.equal(unfocusedPage.clickEvent.fallback, 'cdp-unfocused')
+
+  // 3) Focused window and page: preserve sendInputEvent with zoom-scaled coordinates.
+  const focused = await runCase({ ownerFocused: true, pageFocused: true })
+  assert.equal(focused.outcome, 'ok')
+  assert.equal(focused.ownerFocusCalls, 0)
+  assert.equal(focused.pageFocusCalls, 0)
+  assert.equal(focused.cdpCalls.length, 0)
+  assert.deepEqual(focused.sendInputCalls.map((call) => [call.type, call.x, call.y]), [
+    ['mouseMove', 500, 950],
+    ['mouseDown', 500, 950],
+    ['mouseUp', 500, 950]
+  ])
+  assert.equal(focused.clickEvent.method, 'send-input')
+  assert.equal(focused.clickEvent.ownerFocused, true)
+  assert.equal(focused.clickEvent.fallback, undefined)
+
+  // 4) Missing owner window and unfocused page: CDP fallback still works cleanly.
+  const noOwnerUnfocused = await runCase({ ownerFocused: false, pageFocused: false, hasOwnerWindow: false })
+  assert.equal(noOwnerUnfocused.outcome, 'ok')
+  assert.equal(noOwnerUnfocused.sendInputCalls.length, 0)
+  assert.equal(noOwnerUnfocused.cdpCalls.length, 3)
+  assert.equal(noOwnerUnfocused.clickEvent.ownerFocused, null)
+  assert.equal(noOwnerUnfocused.clickEvent.fallback, 'cdp-unfocused')
+})
+
+test('Gemini openFileChooser waits for opening-upward menu animation to stabilize before returning caption coordinates', () => {
+  const mdFiles = [{ fileName: 'a.java', mimeType: 'text/plain', sizeBytes: 120 }]
+  const app = fixture(mdFiles, platformExports.GEMINI_PAGE, 'div', '', '/app')
+  app.controller.releaseFileSend(token)
+  let menuRect = { left: 392, top: 681, width: 120, height: 64 }
+  let itemRect = { left: 396, top: 685, width: 112, height: 19 }
+  let runningAnimations = []
+  const label = element('span', { class: 'label' }, '上传文件')
+  const local = element('gem-menu-item', { role: 'menuitem', 'aria-haspopup': 'false', 'aria-label': '上传文件' }, [label])
+  local.getBoundingClientRect = () => itemRect
+  app.document.elementFromPoint = (x, y) => (
+    x >= itemRect.left && x <= itemRect.left + itemRect.width &&
+    y >= itemRect.top && y <= itemRect.top + itemRect.height
+  ) ? label : null
+  const gemMenu = element('gem-menu', { role: 'menu', class: 'gem-menu ng-star-inserted opening-upward' }, [local])
+  gemMenu.getBoundingClientRect = () => menuRect
+  gemMenu.getAnimations = () => runningAnimations
+  const overlay = element('div', { class: 'cdk-overlay-pane' }, [gemMenu])
+  app.root.replaceChildren(app.composer, app.send)
+  app.body.replaceChildren(app.root, overlay)
+
+  const animToken = `${token}-gemini-menu-anim`
+  assert.equal(app.controller.beginFileSend(animToken, mdFiles), 'ok')
+
+  // Poll 1: scaled down to ~0.5x -> wait.
+  assert.equal(app.controller.openFileChooser(animToken), 'waiting')
+  app.advanceTime(50)
+  // Poll 2: scaled up to ~0.75x -> rect changed, keep waiting.
+  menuRect = { left: 392, top: 649, width: 180, height: 96 }
+  itemRect = { left: 398, top: 655, width: 168, height: 28 }
+  assert.equal(app.controller.openFileChooser(animToken), 'waiting')
+  app.advanceTime(50)
+  // Poll 3: final ~1.0x geometry, finite animation still running -> keep waiting.
+  menuRect = { left: 392, top: 617, width: 240, height: 128 }
+  itemRect = { left: 400, top: 625, width: 224, height: 38 }
+  runningAnimations = [{ playState: 'running', effect: { getTiming: () => ({ iterations: 1 }) } }]
+  assert.equal(app.controller.openFileChooser(animToken), 'waiting')
+
+  app.advanceTime(100)
+  // Still blocked while finite animation is running.
+  assert.equal(app.controller.openFileChooser(animToken), 'waiting')
+
+  // Infinite animations do not block once geometry has been stable for >= 100 ms.
+  runningAnimations = [{ playState: 'running', effect: { getTiming: () => ({ iterations: Infinity }) } }]
+  const click = app.controller.openFileChooser(animToken)
+  assert.equal(click.kind, 'caption')
+  assert.equal(click.x, 512)
+  assert.equal(click.y, 644)
+  assert.deepEqual(JSON.parse(JSON.stringify(click.measured.rect)), { x: 400, y: 625, width: 224, height: 38 })
+
+  // A stuck finite animation still releases after the 800 ms cap so the chooser cannot hang.
+  assert.equal(app.controller.resetFileChooserAttempt(animToken), true)
+  runningAnimations = [{ playState: 'running', effect: { getTiming: () => ({ iterations: 1 }) } }]
+  assert.equal(app.controller.openFileChooser(animToken), 'waiting')
+  app.advanceTime(799)
+  assert.equal(app.controller.openFileChooser(animToken), 'waiting')
+  app.advanceTime(1)
+  assert.equal(app.controller.openFileChooser(animToken).kind, 'caption')
+
+  // hasExternalPicker stays false without a Google Picker dialog and flips true once visible.
+  assert.equal(app.controller.hasExternalPicker(), false)
+  const picker = element('div', { role: 'dialog', class: 'google-picker modal-dialog' })
+  app.body.replaceChildren(app.root, picker)
+  assert.equal(app.controller.hasExternalPicker(), true)
+})
+
+test('page-files skips DOM fallback after menu click and aborts cleanly as external-picker-open when Google Picker is open', async () => {
+  const pageFilesSource = readFileSync(new URL('../src/main/page-files.ts', import.meta.url), 'utf8')
+  const code = ts.transpileModule(pageFilesSource, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+  }).outputText
+  const files = [{ path: 'C:\\tmp\\a.java', fileName: 'a.java', mimeType: 'text/plain', sizeBytes: 120, sha256: 'abc' }]
+
+  const runScenario = async ({ pickerOpen }) => {
+    const logs = []
+    let flattenedCalls = 0
+    let setFilesCalls = 0
+    let openCalls = 0
+    let fakeNow = Date.parse('2026-12-23T14:27:57.977Z')
+    const FakeDate = class extends Date {
+      constructor(...args) { super(...(args.length ? args : [fakeNow])) }
+      static now() { return fakeNow }
+    }
+    const exports = {}
+    new Script(code).runInNewContext({
+      exports,
+      module: { exports },
+      require(id) {
+        if (id === 'electron') return { BrowserWindow: { fromWebContents: () => ({ isFocused: () => false, focus() {} }) } }
+        if (id === 'node:fs') return { appendFileSync: (_p, line) => logs.push(line), mkdirSync() {} }
+        if (id === 'node:os') return { tmpdir: () => 'C:\\tmp' }
+        if (id === 'node:path') return { join: (...parts) => parts.join('\\') }
+        if (id === '../shared/deepseek-question') return { isQuestionChatHome: () => false, selectionQuestionConversation: () => null }
+        if (id === '../shared/platforms') return { isEphemeralConversation: () => false, platformById: (pid) => pid === 'gemini' ? platformExports.GEMINI_PAGE : undefined }
+        throw new Error('Unexpected require: ' + id)
+      },
+      setTimeout: (fn, ms = 0) => {
+        const entry = { cleared: false }
+        if (ms < 1000) queueMicrotask(() => { if (!entry.cleared) { fakeNow += ms; fn() } })
+        return entry
+      },
+      clearTimeout: (entry) => { if (entry) entry.cleared = true },
+      Date: FakeDate, process: { pid: 100 }, URL, JSON, Error, Promise, Set, Map, Number, String, Array, Object, Boolean, Math, RegExp, console: { warn() {} }
+    })
+    const reasons = []
+    const contents = {
+      isDestroyed: () => false,
+      getURL: () => 'https://gemini.google.com/app/f164ff3ea276d91b',
+      getZoomFactor: () => 1,
+      isFocused: () => false,
+      executeJavaScript: async (script) => {
+        if (script.includes('beginFileSend')) return 'ok'
+        if (script.includes('openFileChooser')) {
+          openCalls += 1
+          if (openCalls === 1) return { status: 'waiting', kind: 'menu', x: 408, y: 776 }
+          // Simulate waiting 350 ms for the menu animation before returning the caption click.
+          if (openCalls < 8) return 'waiting'
+          if (openCalls === 8) return { status: 'waiting', kind: 'caption', x: 512, y: 644 }
+          return 'waiting'
+        }
+        if (script.includes('hasExternalPicker')) return pickerOpen
+        if (script.includes('fileChooserDiagnostics')) return { menuCount: 0 }
+        if (script.includes('resetFileChooserAttempt')) return true
+        if (script.includes('releaseFileSend')) return true
+        return {}
+      },
+      debugger: {
+        isAttached: () => false, attach() {}, detach() {}, on() {}, removeListener() {},
+        sendCommand: async (method) => {
+          if (method === 'DOM.getFlattenedDocument') {
+            flattenedCalls += 1
+            return { nodes: [{ nodeId: 1, nodeName: 'INPUT', backendNodeId: 40, attributes: ['type', 'file', 'multiple', ''] }] }
+          }
+          if (method === 'DOM.setFileInputFiles') setFilesCalls += 1
+          return {}
+        }
+      }
+    }
+    const outcome = await exports.sendPageFiles(
+      contents, 'gemini', files, 'tok-picker-' + pickerOpen, () => true, new AbortController().signal,
+      { background: false, onFailureReason: (reason) => reasons.push(reason) }
+    )
+    return { outcome, reasons, flattenedCalls, setFilesCalls, openCalls }
+  }
+
+  // With Google Picker open after caption click: abort immediately without touching DOM file inputs.
+  const blocked = await runScenario({ pickerOpen: true })
+  assert.equal(blocked.outcome, 'upload-failed')
+  assert.deepEqual(blocked.reasons, ['external-picker-open'])
+  assert.equal(blocked.openCalls >= 8, true, 'must keep waiting through menu click stabilization without falling back early')
+  assert.equal(blocked.flattenedCalls, 0)
+  assert.equal(blocked.setFilesCalls, 0)
 })

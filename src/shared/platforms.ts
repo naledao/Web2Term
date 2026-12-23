@@ -267,6 +267,8 @@ export interface PageAdapter {
       stepMs: number
     }
   }
+  /** Passively capture unrendered raw response text from same-origin chat streams (DeepSeek). */
+  rawResponseCapture?: 'deepseek'
   /** Attachment acknowledgements only; never used as command message identities. */
   fileTurnPositionAttr?: string
   /** The list position can live on a surrounding row rather than the user wrapper. */
@@ -1084,6 +1086,7 @@ export const DEEPSEEK_PAGE: PageAdapter = {
    * and a 继续生成 button sits on its action row. Matched by text — its classes were
    * not captured.
    */
+  rawResponseCapture: 'deepseek',
   continueButtonLabels: ['继续生成'],
   /*
    * From the user's 2026-10-26 screenshot and reply log: the reasoning header read 已停止, the
@@ -1693,7 +1696,7 @@ export const AISTUDIO_PAGE: PageAdapter = {
   fileUserTurnSelector: 'ms-chat-turn:has([data-turn-role="User"])',
   fileUserTurnKeyAttr: 'id',
   fileAssistantSelectors: ['[data-turn-role="Model"]'],
-  fileGroupedUserTurns: { captionSelector: 'ms-text-chunk', chunkSelector: 'ms-prompt-chunk[id]', imageCardSelector: 'ms-image-chunk' },
+  fileGroupedUserTurns: { captionSelector: 'ms-text-chunk', chunkSelector: 'ms-prompt-chunk', imageCardSelector: 'ms-image-chunk' },
   // The visible dialogs in the December 3 run. The background Drive nudge alone never blocks sending.
   fileApprovalDialogSelector: 'ms-copyright-acknowledgement-dialog, ms-auth-request-dialog',
   // 2026-12-02 AI Studio probe: `.model-error` starts with the icon ligature `error`.

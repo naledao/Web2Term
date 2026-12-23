@@ -30,6 +30,7 @@ import { validSshTextFileTarget } from '../shared/ssh-file-edit'
 import type { SshTextFileTarget, SshTextFileSaveRequest } from '../shared/ssh-file-edit'
 import type { SshMonitorRequest, SshMonitorResult } from '../shared/ssh-monitor'
 import { blockPlatformWebNotifications } from './embed-permissions'
+import { roundBounds, sanitizeRendererEmbedVisibilityDiag, writeEmbedVisibilityDiagnostic } from './embed-visibility-log'
 import { openFocusHtmlPreview } from './focus-html-preview'
 import { configureWindowsAppDetails } from './windows-app-details'
 import { registerNotificationSound } from './notification-sound'
@@ -134,6 +135,8 @@ import { embedAuthState, importCookieSet, importSessionToken, previewSessionImpo
 import { applyChatPartitionProxy, clearPlatformAccountPartition, listPlatformAccounts, newPlatformAccount, platformForAccount, removePlatformAccount, savePlatformAccount, setPlatformAccountQuota } from './platform-accounts'
 import { AccountSendCoordinator, ResourceLeaseCoordinator } from './group-coordinators'
 import { GroupManager, type GroupRuntimeAdapter } from './group-manager'
+import { GroupAgentAssistantService } from './group-agent-assistant'
+import type { GroupAgentAssistantSendRequest, GroupAgentAssistantStartRequest } from '../shared/group-agent-assistant'
 import { createGitWorktree, getWorktreeStatus, isLocalDirectory, pathsEqual, removeGitWorktree } from './group-worktree'
 import type { AddGroupAgentDraft, CreateGroupDraft, GroupWorktreeOptions, GroupWorktreeRemoveOptions, SendGroupMessageDraft, UpdateGroupAgentDraft, UpdateGroupDraft } from '../shared/group-chat'
 import { ACCOUNT_PLATFORMS, DEFAULT_PLATFORM_ACCOUNT_ID, isPlatformAccountId, supportsPlatformAccounts } from '../shared/platform-accounts'
@@ -271,6 +274,7 @@ let qqMail: QqMailService | null = null
 let web2termConnection: Web2termConnection | null = null
 let windowsAgent: WindowsAgent | null = null
 let groupManager: GroupManager | null = null
+let groupAgentAssistant: GroupAgentAssistantService | null = null
 let currentGroupId: string | null = null
 const accountSendCoordinator = new AccountSendCoordinator()
 const resourceLeaseCoordinator = new ResourceLeaseCoordinator()
@@ -1003,6 +1007,7 @@ function applyAppTheme(theme: AppTheme): void {
 
   for (const runtime of runtimes.values()) runtime.setTheme(theme)
   for (const view of nacosViews.values()) view.setTheme(theme)
+  groupAgentAssistant?.setTheme(theme)
 }
 
 function resolveTheme(appearance: Appearance): AppTheme {
@@ -1116,11 +1121,18 @@ function asGroupAdapter(runtime: SessionRuntime): GroupRuntimeAdapter {
     isDisposed: () => runtime.isDisposed(),
     listPendingExecutions: () => runtime.listPendingExecutions(),
     canApproveGroupExecution: messageId => runtime.canApproveGroupExecution(messageId),
+    getPendingQuestion: () => runtime.getPendingQuestion(),
     ensureLoadedForGroup: (bounds) => runtime.ensureLoadedForGroup(bounds),
     sendGroupTurn: (request) => runtime.sendGroupTurn(request),
     runExecutionFromGroup: (messageId) => runtime.runExecutionFromGroup(messageId),
     skipExecutionFromGroup: (messageId) => runtime.skipExecutionFromGroup(messageId),
+    answerQuestionFromGroup: (messageId, answer, owner) => runtime.answerQuestionFromGroup(messageId, answer, owner),
+    cancelQuestionFromGroup: (messageId, owner) => runtime.cancelQuestionFromGroup(messageId, owner),
     stopGroupGeneration: groupTurnId => runtime.stopGroupGeneration(groupTurnId),
+    detachGroupTurn: groupTurnId => runtime.detachGroupTurn(groupTurnId),
+    readGroupSyncSnapshot: options => runtime.readGroupSyncSnapshot(options),
+    reloadGroupPageAndWait: () => runtime.reloadGroupPageAndWait(),
+    attachGroupLateReplyMonitor: (baselineReplyId, groupTurnId) => runtime.attachGroupLateReplyMonitor(baselineReplyId, groupTurnId),
     resetForGroup: () => runtime.resetForGroup(),
     unloadChatPages: () => runtime.unloadChatPages()
   }
@@ -1300,6 +1312,7 @@ async function confirmRestart(unsaved: boolean): Promise<boolean> {
 }
 
 function showEmptyWorkspace(): boolean {
+  writeEmbedVisibilityDiagnostic('select-empty', { prevGroupId: currentGroupId, prevSessionId: currentSessionId })
   if (currentSessionId) runtimes.get(currentSessionId)?.setActive(false)
   for (const view of nacosViews.values()) view.setVisible(false)
   currentSessionId = null
@@ -1344,6 +1357,10 @@ function selectGroup(groupId: string, agentSessionId: string | null = null): boo
   const group = store?.groups.getGroup(groupId)
   if (!group || group.archivedAt !== null) return false
   const validAgentSessionId = agentSessionId && runtimes.get(agentSessionId)?.getGroupId() === groupId ? agentSessionId : null
+  writeEmbedVisibilityDiagnostic('select-group', {
+    prevGroupId: currentGroupId, prevSessionId: currentSessionId,
+    nextGroupId: groupId, nextSessionId: validAgentSessionId, requestedAgentSessionId: agentSessionId
+  })
   if (currentSessionId && currentSessionId !== validAgentSessionId) runtimes.get(currentSessionId)?.setActive(false)
   for (const [owner, view] of nacosViews) if (owner !== validAgentSessionId) view.setVisible(false)
   currentGroupId = groupId
@@ -1377,6 +1394,10 @@ function selectSession(id: string, openSshDialog = false): boolean {
   if (!runtime) return false
   const ownerGroupId = runtime.getGroupId()
   if (ownerGroupId) return selectGroup(ownerGroupId, id)
+  writeEmbedVisibilityDiagnostic('select-session', {
+    prevGroupId: currentGroupId, prevSessionId: currentSessionId,
+    nextGroupId: null, nextSessionId: id, openSshDialog
+  })
   if (currentSessionId && currentSessionId !== id) runtimes.get(currentSessionId)?.setActive(false)
   for (const [owner, view] of nacosViews) if (owner !== id) view.setVisible(false)
   currentGroupId = null
@@ -1534,16 +1555,31 @@ function createSession(
       }
     },
     excludedGroupAccountIds: platformId => runtime ? (groupManager?.excludedAccountIdsForSession(runtime.id, platformId) ?? new Set()) : new Set(),
-    assertGroupAccountAvailable: (platformId, accountId) => {
-      if (runtime?.getGroupId()) groupManager?.assertCanSwitchSessionAccount(runtime.id, platformId, accountId)
+    onGroupAssistantSettled: (text, groupTurnId, externalReplyId, conversationId, options) =>
+      runtime?.getGroupId() ? groupManager?.onAgentReplySettled(runtime.id, text, groupTurnId, externalReplyId, conversationId, options) : undefined,
+    onGroupTurnResumed: groupTurnId => {
+      if (runtime?.getGroupId()) groupManager?.onAgentTurnResumed(runtime.id, groupTurnId)
     },
-    onGroupAssistantSettled: (text, groupTurnId) =>
-      runtime?.getGroupId() ? groupManager?.onAgentReplySettled(runtime.id, text, groupTurnId) : undefined,
+    onGroupSendAnchored: (groupTurnId, conversationId, baselineReplyId) => {
+      if (runtime?.getGroupId()) groupManager?.onAgentSendAnchored(runtime.id, groupTurnId, conversationId, baselineReplyId)
+    },
+    onGroupTurnConversationBound: (groupTurnId, conversationId) => {
+      if (runtime?.getGroupId()) groupManager?.onAgentTurnConversationBound(runtime.id, groupTurnId, conversationId)
+    },
+    onGroupLateReplyAvailable: (groupTurnId, conversationId, baselineReplyId, externalReplyId) => {
+      if (runtime?.getGroupId()) groupManager?.onAgentLateReplyAvailable(runtime.id, groupTurnId, conversationId, baselineReplyId, externalReplyId)
+    },
+    onGroupPageReloaded: conversationId => {
+      if (runtime?.getGroupId()) void groupManager?.onAgentPageReloaded(runtime.id, conversationId)
+    },
+    shouldEndGroupTaskOnReply: text =>
+      runtime?.getGroupId() ? groupManager?.shouldEndTaskForHandoff(runtime.id, text) === true : false,
     onGroupTurnStopped: (groupTurnId, error) => {
       if (runtime?.getGroupId()) groupManager?.onAgentTurnStopped(runtime.id, groupTurnId, error)
     },
     onGroupDirectUserMessage: text => { if (runtime?.getGroupId()) groupManager?.onAgentDirectUserMessage(runtime.id, text) },
     onGroupExecutionChanged: records => { if (runtime?.getGroupId()) groupManager?.onAgentExecutionChanged(runtime.id, records) },
+    onGroupPendingQuestionChanged: () => { if (runtime?.getGroupId()) groupManager?.onAgentPendingQuestionChanged(runtime.id) },
     onGroupBackgroundResult: summary => { if (runtime?.getGroupId()) groupManager?.onAgentBackgroundResult(runtime.id, summary) },
     onGroupAccountChanged: (platformId, accountId) => { if (runtime?.getGroupId()) groupManager?.syncAgentIdentityFromSession(runtime.id, platformId, accountId) },
     onCompactionTarget: createCompactionTarget,
@@ -2491,6 +2527,23 @@ function registerIpcHandlers(): void {
     }
     return ok
   })
+  ipcMain.handle(IpcChannels.groupDismissRosterChanges, (event, groupId: string) => {
+    if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
+    return groupManager.dismissRosterChanges(String(groupId))
+  })
+  ipcMain.handle(IpcChannels.groupApplyRoleSync, (event, groupId: string, request) => {
+    if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
+    return groupManager.applyRoleSync(String(groupId), request)
+  })
+  ipcMain.handle(IpcChannels.groupUndoRoleSync, (event, groupId: string) => {
+    if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
+    return groupManager.undoLastRoleSync(String(groupId))
+  })
+  ipcMain.handle(IpcChannels.groupDismissRoleSyncUndo, (event, groupId: string, expectedAt?: number) => {
+    if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
+    const at = typeof expectedAt === 'number' && Number.isFinite(expectedAt) ? expectedAt : undefined
+    return groupManager.dismissRoleSyncUndo(String(groupId), at)
+  })
   ipcMain.handle(IpcChannels.groupUnloadAgentPages, async (event, agentId: string) => {
     if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
     await groupManager.unloadAgentPages(String(agentId))
@@ -2511,6 +2564,14 @@ function registerIpcHandlers(): void {
     if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
     groupManager.retryMessageDelivery(String(groupId), String(messageId))
   })
+  ipcMain.handle(IpcChannels.groupSyncMessage, async (event, groupId: string, messageId: string, options) => {
+    if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
+    return groupManager.syncMessageFromPage(String(groupId), String(messageId), options && typeof options === 'object' ? options : undefined)
+  })
+  ipcMain.handle(IpcChannels.groupTriggerHandoff, (event, groupId: string, messageId: string) => {
+    if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
+    return groupManager.triggerMessageHandoff(String(groupId), String(messageId))
+  })
   ipcMain.handle(IpcChannels.groupCancelDelivery, (event, groupId: string, deliveryId: string) =>
     fromManager(event) && groupManager ? groupManager.cancelDelivery(String(groupId), String(deliveryId)) : false)
   ipcMain.handle(IpcChannels.groupStopAll, async (event, groupId: string) => {
@@ -2524,6 +2585,40 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IpcChannels.groupSkipExecution, async (event, groupId: string, sessionId: string, messageId: string) => {
     if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
     await groupManager.skipExecution(String(groupId), String(sessionId), String(messageId))
+  })
+  ipcMain.handle(IpcChannels.groupAnswerQuestion, async (event, groupId: string, sessionId: string, messageId: string, answer: string, owner) => {
+    if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
+    if (typeof messageId !== 'string' || typeof answer !== 'string') throw new Error('问题参数无效。')
+    await groupManager.answerQuestion(String(groupId), String(sessionId), messageId, answer, owner)
+  })
+  ipcMain.handle(IpcChannels.groupCancelQuestion, async (event, groupId: string, sessionId: string, messageId: string, owner) => {
+    if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
+    if (typeof messageId !== 'string') throw new Error('问题参数无效。')
+    await groupManager.cancelQuestion(String(groupId), String(sessionId), messageId, owner)
+  })
+  ipcMain.handle(IpcChannels.groupAgentAssistantStart, (event, request: GroupAgentAssistantStartRequest) => {
+    if (!fromManager(event) || event.senderFrame !== event.sender.mainFrame || !managerWindow || managerWindow.isDestroyed() || !groupAgentAssistant) {
+      throw new Error('AI 助手服务不可用。')
+    }
+    return groupAgentAssistant.start(managerWindow, event.sender, request)
+  })
+  ipcMain.handle(IpcChannels.groupAgentAssistantSend, (event, request: GroupAgentAssistantSendRequest) => {
+    if (!fromManager(event) || event.senderFrame !== event.sender.mainFrame || !groupAgentAssistant) {
+      return { ok: false, error: 'AI 助手服务不可用。' }
+    }
+    return groupAgentAssistant.send(event.sender, request)
+  })
+  ipcMain.on(IpcChannels.groupAgentAssistantViewport, (event, sessionId: string, bounds: unknown, visible: boolean) => {
+    if (!fromManager(event) || typeof sessionId !== 'string') return
+    groupAgentAssistant?.setViewport(event.sender, sessionId, bounds, visible === true)
+  })
+  ipcMain.on(IpcChannels.groupAgentAssistantStop, (event, sessionId: string) => {
+    if (!fromManager(event) || typeof sessionId !== 'string') return
+    groupAgentAssistant?.stopWaiting(event.sender, sessionId)
+  })
+  ipcMain.on(IpcChannels.groupAgentAssistantClose, (event, sessionId: string) => {
+    if (!fromManager(event) || typeof sessionId !== 'string') return
+    groupAgentAssistant?.close(event.sender, sessionId)
   })
   ipcMain.handle(
     IpcChannels.sessionShowModelMenu,
@@ -2560,7 +2655,6 @@ function registerIpcHandlers(): void {
      */
     const platform = platformById(String(platformId ?? ''))
     if (!platform) return false
-    if (runtime.getGroupId()) groupManager?.assertCanSwitchSessionPlatform(runtime.id, platform.id)
     const switched = runtime.switchPlatform(platform.id)
     // Persist immediately: the stored platformId/url is what a restart reopens, and a switch
     // that is not written back would come back as the old site.
@@ -2568,8 +2662,42 @@ function registerIpcHandlers(): void {
     return switched
   })
 
-  ipcMain.on(IpcChannels.embedSetBounds, (event, bounds: EmbedBounds) => runtimeForEvent(event)?.setEmbedBounds(bounds))
-  ipcMain.on(IpcChannels.embedSetVisible, (event, visible: boolean) => runtimeForEvent(event)?.setEmbedVisible(Boolean(visible)))
+  ipcMain.on(IpcChannels.embedSetBounds, (event, bounds: EmbedBounds, sessionId?: unknown) => {
+    const runtime = runtimeForEvent(event)
+    const callerSessionId = typeof sessionId === 'string' && sessionId ? sessionId : null
+    if (!runtime || (callerSessionId && callerSessionId !== runtime.id)) {
+      writeEmbedVisibilityDiagnostic('ipc-set-embed-bounds-dropped', {
+        currentGroupId, currentSessionId, callerSessionId,
+        reason: !runtime ? 'no-runtime' : 'session-mismatch',
+        bounds: roundBounds(bounds)
+      })
+      return
+    }
+    runtime.setEmbedBounds(bounds)
+  })
+  ipcMain.on(IpcChannels.embedSetVisible, (event, visible: boolean, sessionId?: unknown) => {
+    const runtime = runtimeForEvent(event)
+    const callerSessionId = typeof sessionId === 'string' && sessionId ? sessionId : null
+    if (!runtime || (callerSessionId && callerSessionId !== runtime.id)) {
+      writeEmbedVisibilityDiagnostic('ipc-set-embed-visible-dropped', {
+        currentGroupId, currentSessionId, callerSessionId,
+        reason: !runtime ? 'no-runtime' : 'session-mismatch',
+        requestedVisible: Boolean(visible)
+      })
+      return
+    }
+    runtime.setEmbedVisible(Boolean(visible))
+  })
+  ipcMain.on(IpcChannels.embedVisibilityDiag, (event, payload: unknown) => {
+    if (!isManagerEvent(event)) return
+    const parsed = sanitizeRendererEmbedVisibilityDiag(payload)
+    if (!parsed) return
+    writeEmbedVisibilityDiagnostic(parsed.event, {
+      ...parsed.details,
+      currentGroupId,
+      currentSessionId
+    })
+  })
   ipcMain.handle(IpcChannels.embedCommand, (event, command: EmbedCommand) =>
     runtimeForEvent(event)?.sendEmbedCommand(command) ?? 'unavailable')
   ipcMain.handle(IpcChannels.focusChatNewChat, (event) =>
@@ -2625,7 +2753,6 @@ function registerIpcHandlers(): void {
     const platformId = owner.platformId
     const account = listPlatformAccounts(store, platformId).find(item => item.id === accountId)
     if (!account) throw new Error(`${ACCOUNT_PLATFORMS[platformId].label} 账号不可用。`)
-    if (runtime.getGroupId()) groupManager?.assertCanSwitchSessionAccount(runtime.id, platformId, account.id)
     await runtime.switchAccount(owner, account)
   }))
   ipcMain.handle(IpcChannels.platformAccountRemove, (event, owner, accountId) => serializeAccountOperation(async () => {
@@ -2639,14 +2766,14 @@ function registerIpcHandlers(): void {
       if (accountId === DEFAULT_PLATFORM_ACCOUNT_ID) throw new Error('默认账号不能删除。')
       if (!isPlatformAccountId(accountId)) throw new Error(`${label} 账号不可用。`)
       const accounts = listPlatformAccounts(store, platformId)
-      const archivedAgent = store.groups.archivedAgentForAccount(platformId, accountId)
-      if (archivedAgent) throw new Error('此账号仍绑定已归档群聊的 Agent「' + archivedAgent.name + '」。请先恢复群聊并更换其账号。')
+      const archivedAgents = store.groups.archivedAgentsForAccount(platformId, accountId)
+      if (archivedAgents.length > 0) {
+        const names = archivedAgents.map(agent => `「${agent.name}」`).join('、')
+        throw new Error(`此账号仍绑定已归档群聊的 Agent ${names}。请先恢复群聊并更换其账号。`)
+      }
       if (!accounts.some(item => item.id === accountId)) throw new Error(`${label} 账号不可用。`)
       if (scheduledTasks?.hasSendingPlatformAccount(platformId, accountId)) throw new Error(`该 ${label} 账号有定时任务正在投递，请稍后再试。`)
       for (const item of runtimes.values()) {
-        if (item.getGroupId() && item.getPlatformId() === platformId && item.getAccountId(platformId) === accountId) {
-          groupManager?.assertCanSwitchSessionAccount(item.id, platformId, DEFAULT_PLATFORM_ACCOUNT_ID)
-        }
         item.assertAccountRemovableSync(platformId, accountId)
       }
     }
@@ -3505,7 +3632,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IpcChannels.adminStats, (event) => isAdminEvent(event) ? admin.getStats() : deniedAdmin)
   ipcMain.handle(IpcChannels.adminMachinesList, (event, query) => isAdminEvent(event) ? admin.listMachines(query) : deniedAdmin)
   ipcMain.handle(IpcChannels.adminOnlineMachinesList, (event, query) => isAdminEvent(event) ? admin.listOnlineMachines(query) : deniedAdmin)
-  ipcMain.handle(IpcChannels.adminOnlineMachinesUniqueDevices, (event, to) => isAdminEvent(event) ? admin.countOnlineUniqueDevices(to) : deniedAdmin)
+  ipcMain.handle(IpcChannels.adminOnlineMachinesUniqueDevices, (event, query) => isAdminEvent(event) ? admin.countOnlineUniqueDevices(query) : deniedAdmin)
   ipcMain.handle(IpcChannels.adminOnlineMachineGet, (event, id) => isAdminEvent(event) ? admin.getOnlineMachineSnapshot(id) : deniedAdmin)
   ipcMain.handle(IpcChannels.adminOnlineMachineSnapshot, (event) => isAdminEvent(event) ? admin.createOnlineMachineSnapshot() : deniedAdmin)
   ipcMain.handle(IpcChannels.adminOnlineMachineDelete, (event, id) => isAdminEvent(event) ? admin.deleteOnlineMachineSnapshot(id) : deniedAdmin)
@@ -4031,6 +4158,11 @@ async function initializeApplication(): Promise<void> {
       onGroupSnapshotChanged: broadcastGroupSnapshot,
       onSessionsChanged: broadcastManagedSessions
     })
+    groupAgentAssistant = new GroupAgentAssistantService(conversationStore, settings.theme, state => {
+      if (managerWindow && !managerWindow.isDestroyed()) {
+        managerWindow.webContents.send(IpcChannels.groupAgentAssistantState, state)
+      }
+    })
     const savedSessions = conversationStore.listManagedSessions()
     inheritWorkspaceProjectNotes(conversationStore)
     for (const savedSession of savedSessions) {
@@ -4161,6 +4293,8 @@ app.on('before-quit', (event) => {
 })
 
 app.on('will-quit', () => {
+  groupAgentAssistant?.dispose()
+  groupAgentAssistant = null
   desktopPresence?.dispose()
   desktopPresence = null
   destroySplashWindow()

@@ -1745,6 +1745,10 @@ test('confirmed attachment upload reports one human message and never sent-raw',
   const turn = {}
   Object.assign(f.context, {
     FILE_CAPTION_PREFIX: arrow('FILE_CAPTION_PREFIX', f.context),
+    stripRenderedMarkup: arrow('stripRenderedMarkup', f.context),
+    markdownTableCells: arrow('markdownTableCells', f.context),
+    stripInlineMarkdown: arrow('stripInlineMarkdown', f.context),
+    stripMarkdownLines: arrow('stripMarkdownLines', f.context),
     confirmedFileSends: new Set(), lastDraftImageCapturedAt: 0, lastDraftImagePromise: Promise.resolve([]),
     fileUserTurns: () => [turn], isNewFileUserTurn: () => true, turnShowsFiles: () => true,
     fileTurnText: () => 'SYSTEM\n\n阅读附件', scheduleCheck: () => {}, scheduleScrollToBottom: () => {},

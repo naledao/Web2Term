@@ -1097,6 +1097,11 @@ test('Gemini chooser timeouts log CDP errors, click targets, mid-loop menu snaps
   assert.equal(await fixture.send(), 'upload-failed')
   const events = fixture.logs.map(line => JSON.parse(line.slice(line.indexOf(' ') + 1)))
   assert.ok(events.some(entry => entry.event === 'cdp-error' && entry.method === 'DOM.getFlattenedDocument' && entry.message.includes('DOM agent')))
+  assert.equal(fixture.commands.filter(entry => entry.method === 'DOM.enable').length, 1)
+  assert.ok(
+    fixture.commands.findIndex(entry => entry.method === 'DOM.enable') <
+    fixture.commands.findIndex(entry => entry.method === 'DOM.getFlattenedDocument')
+  )
   assert.ok(events.some(entry => entry.event === 'chooser-native-click' && entry.background === true && entry.target?.tag === 'button'))
   assert.ok(events.some(entry => entry.event === 'chooser-progress' && entry.chooserMenus?.[0]?.items?.[0]?.dataTestId === 'synthetic-upload'))
   const finalDiag = events.find(entry => entry.event === 'chooser-diagnostics')

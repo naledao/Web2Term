@@ -146,7 +146,16 @@ test('online machine admin methods validate inputs and map errors', async () => 
     () => ({ backendUrl: BASE, accessToken: 'tok' }),
     async (url, options) => {
       calls.push({ url, method: options.method, body: options.body })
-      if (url.includes('/unique-devices')) return jsonResponse({ to: 1793145600000, uniqueDeviceCount: 7, osCounts: { windows: 4, macos: 2, unknown: 1 } })
+      if (url.includes('/unique-devices')) {
+        const parsed = new URL(url)
+        const from = parsed.searchParams.get('from')
+        return jsonResponse({
+          ...(from !== null ? { from: Number(from) } : {}),
+          to: Number(parsed.searchParams.get('to')),
+          uniqueDeviceCount: 7,
+          osCounts: { windows: 4, macos: 2, unknown: 1 }
+        })
+      }
       if (options.method === 'POST') return jsonResponse({ id: 9, sampledAt: 1793145600000, onlineCount: 3, deviceIds: ['a', 'b', 'c'], source: 'manual', createdAt: 1793145600000 }, 201)
       if (options.method === 'DELETE') return new Response(null, { status: 204 })
       return jsonResponse({ id: 9, sampledAt: 1793145600000, onlineCount: 3, deviceIds: ['a', 'b', 'c'], source: 'manual', createdAt: 1793145600000 })
@@ -159,13 +168,23 @@ test('online machine admin methods validate inputs and map errors', async () => 
   assert.equal((await admin.listOnlineMachines({ q: 'not-hex!' })).ok, false)
   assert.equal((await admin.listOnlineMachines({ q: 'a'.repeat(37) })).ok, false)
   assert.equal((await admin.countOnlineUniqueDevices(-1)).ok, false)
+  assert.equal((await admin.countOnlineUniqueDevices({ to: -1 })).ok, false)
+  assert.equal((await admin.countOnlineUniqueDevices({ from: -1, to: 100 })).ok, false)
+  assert.equal((await admin.countOnlineUniqueDevices({ from: 200, to: 100 })).ok, false)
   assert.equal((await admin.getOnlineMachineSnapshot('0')).ok, false)
   assert.equal((await admin.deleteOnlineMachineSnapshot('abc')).ok, false)
   assert.equal(calls.length, 0)
 
-  const unique = await admin.countOnlineUniqueDevices(1793145600000)
+  const unique = await admin.countOnlineUniqueDevices({ to: 1793145600000 })
   assert.equal(unique.ok, true)
   assert.deepEqual(plain(unique.value), { to: 1793145600000, uniqueDeviceCount: 7, osCounts: { windows: 4, macos: 2, unknown: 1 } })
+  assert.equal(new URL(calls[0].url).searchParams.get('from'), null)
+
+  const ranged = await admin.countOnlineUniqueDevices({ from: 1793059200000, to: 1793145600000 })
+  assert.equal(ranged.ok, true)
+  assert.deepEqual(plain(ranged.value), { from: 1793059200000, to: 1793145600000, uniqueDeviceCount: 7, osCounts: { windows: 4, macos: 2, unknown: 1 } })
+  assert.equal(new URL(calls[1].url).searchParams.get('from'), '1793059200000')
+  assert.equal(new URL(calls[1].url).searchParams.get('to'), '1793145600000')
 
   const created = await admin.createOnlineMachineSnapshot()
   assert.equal(created.ok, true)
@@ -181,12 +200,18 @@ test('online machine admin methods validate inputs and map errors', async () => 
   assert.equal(deleted.ok, true)
   assert.equal(deleted.value, null)
 
-  // Malformed response and mismatched unique-devices timestamp are rejected
+  // Malformed response and mismatched/missing unique-devices timestamps are rejected
   const bad = new AdminService(
     () => ({ backendUrl: BASE, accessToken: 'tok' }),
     async () => jsonResponse({ to: 1234, uniqueDeviceCount: 1 })
   )
-  assert.equal((await bad.countOnlineUniqueDevices(5678)).ok, false)
+  assert.equal((await bad.countOnlineUniqueDevices({ to: 5678 })).ok, false)
+  assert.equal((await bad.countOnlineUniqueDevices({ from: 100, to: 1234 })).ok, false)
+  const badFrom = new AdminService(
+    () => ({ backendUrl: BASE, accessToken: 'tok' }),
+    async () => jsonResponse({ from: 99, to: 1234, uniqueDeviceCount: 1 })
+  )
+  assert.equal((await badFrom.countOnlineUniqueDevices({ from: 100, to: 1234 })).ok, false)
 
   const forbidden = new AdminService(
     () => ({ backendUrl: BASE, accessToken: 'tok' }),

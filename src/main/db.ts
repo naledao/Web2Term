@@ -556,7 +556,7 @@ function isStandaloneProjectRulesReply(content: string): boolean {
 function isAssistantCommandReply(content: string): boolean {
   if (isStandaloneProjectRulesReply(content)) return true
   return /\{\s*["']command["']\s*:\s*["']/s.test(String(content || '')) || /"type"\s*:\s*"(?:read_files|scheduled_task|send_email|read_tool_prompt|read_project_notes)"/.test(content) ||
-    /<\s*[\s|｜]*DSML[\s|｜]*invoke\s+name\s*=/.test(content)
+    /<\s*[\s|｜]*DSML[\s|｜]*(?:invoke\s+name\s*=|\w*calls\s*>\s*<\s*[\s|｜]*DSML[\s|｜]*parameter\s+name\s*=)/.test(content)
 }
 
 interface ExecutionRow {

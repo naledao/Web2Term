@@ -735,7 +735,12 @@ export class SshManager {
         sftp.stat(remotePath, (statError, info) => {
           if (settled) return
           if (statError) { finish(statError); return }
-          if (!info.isFile()) { finish(new Error('远端路径不是普通文件。')); return }
+          if (!info.isFile()) {
+            finish(new Error(info.isDirectory()
+              ? '远端路径是目录，不是普通文件。请改用单个 command JSON（如 rg --files 或 rg -n）定位具体文件，勿改用网页搜索。'
+              : '远端路径不是普通文件。'))
+            return
+          }
           if (info.size > maxBytes) { finish(new Error('远端文件超过本次读取大小上限。')); return }
           const chunks: Buffer[] = []
           let total = 0

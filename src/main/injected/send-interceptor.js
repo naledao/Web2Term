@@ -213,10 +213,12 @@
   // A native edit-and-resend of the last user message that is waiting for generation to start.
   let nativeEditRetry = null
   // Abnormal tagged replies share a bounded unchanged-resend budget; reset by a genuine send.
-  let safetyLeak = { count: 0, busy: false, failedKey: null }
+  let safetyLeak = { count: 0, busy: false, failedKey: null, exhausted: false }
   // Server-unavailable user rows retry by edit-and-resend with linear backoff (+stepMs) and no cap.
   let serverUnavailableRetry = { count: 0, pressedAt: 0, errorAt: 0, failedKey: null }
   let serverUnavailableTimer = null
+  let dsmlRawWait = null
+  let lastReplyWaitReason = ''
   const resetServerUnavailableRetry = () => {
     if (serverUnavailableTimer) { clearTimeout(serverUnavailableTimer); serverUnavailableTimer = null }
     serverUnavailableRetry = { count: 0, pressedAt: 0, errorAt: 0, failedKey: null }
@@ -250,7 +252,8 @@
   const replyDiagnosticEvents = new Set([
     'installed', 'configured', 'sent', 'sent-raw', 'scan', 'reply-state', 'question',
     'question-cleared', 'command', 'read-files', 'project-notes-read', 'project-rules-request', 'computer-request', 'parse-failed', 'task-finished', 'end-task', 'reply-watchdog',
-    'continue-generation', 'command-recovery', 'native-edit', 'gemini-refusal', 'dot-send-failed', 'focus-review-reply'
+    'continue-generation', 'command-recovery', 'native-edit', 'gemini-refusal', 'dot-send-failed', 'focus-review-reply',
+    'reply-unconfirmed', 'late-reply-available'
   ])
   const replyScanEvents = new Set(['scan', 'question', 'command', 'read-files', 'project-notes-read', 'project-rules-request', 'computer-request', 'parse-failed', 'task-finished'])
   let replyScanSnapshot = {}
@@ -260,6 +263,8 @@
   let focusReplyBaseline = null
   let focusBaselinePosition = null
   let focusReplyPosition = null
+  let pendingSendCheck = null
+  let lateReplyWatch = null
   let focusEditing = null
   let focusModeChanging = null
   let focusCancelDialogPending = null
@@ -313,7 +318,7 @@
         pendingQuestionFound: state.pendingQuestion !== null,
         lastHandledMessageId: state.lastCommandMessageId
       } : {}
-      const groupTurnId = ['assistant-message', 'reply-error', 'task-finished'].includes(payload.event) && !PAGE.dotChat && !onDotSurface() &&
+      const groupTurnId = ['assistant-message', 'reply-error', 'task-finished', 'reply-unconfirmed', 'late-reply-available'].includes(payload.event) && !PAGE.dotChat && !onDotSurface() &&
         mailSourceSubmissionId?.startsWith('user:group:') ? mailSourceSubmissionId.slice('user:group:'.length) : undefined
       const event = { ...diagnostic, ...submission, ...(groupTurnId ? { groupTurnId } : {}), ...payload }
       if (event.event === 'user-message') {
@@ -451,6 +456,42 @@
     return node
   }
 
+  const replySectionExclusions = () => [
+    'blockquote', 'q', 'cite', '.sr-only', '[hidden]', '[inert]', '[aria-hidden="true"]',
+    ...(PAGE.focus?.reasoningSelectors || [])
+  ].join(', ')
+
+  /** All visible answer sections for sites (like Claude) that split one turn across tool calls. */
+  const replySectionsOf = (node) => {
+    if (!node) return []
+    if (!PAGE.assistantReplyHasSections) {
+      const root = replyRootOf(node)
+      return root ? [root] : []
+    }
+    const markers = PAGE.assistantReplySelectors || []
+    if (!markers.length) return [node]
+    const excluded = replySectionExclusions()
+    let sawMatch = false
+    for (const selector of markers) {
+      let matches = []
+      try {
+        matches = [
+          ...(node.matches?.(selector) ? [node] : []),
+          ...(node.querySelectorAll?.(selector) || [])
+        ]
+      } catch (_) {
+        continue
+      }
+      if (!matches.length) continue
+      sawMatch = true
+      // Keep only the highest-priority marker family with visible non-excluded sections,
+      // and drop nested duplicates so one answer chunk is never concatenated twice.
+      const visible = matches.filter(section => isVisibleElement(section) && !section.closest?.(excluded))
+      if (visible.length) return outermostElements(visible)
+    }
+    return sawMatch ? [] : [node]
+  }
+
   let pendingAssistantCompletion = null
   let completionBoundaryTimer = null
   const reportedCompletions = new Set()
@@ -473,13 +514,99 @@
   const EMPTY_TEXT_RETRY_DELAYS_MS = [400, 600, 800, 1200, 2000, 3000, 5000, 8000]
   let emptyTextRetry = null
   let geminiRefusal = null
-  const setReplyWaiting = (since, reason, messageId = null, computerBaseline = null, commandResult = false) => {
+  const STOP_GONE_NO_USER_GRACE_MS = 20_000
+  const STOP_GONE_NO_REPLY_GRACE_MS = 35_000
+  const NO_STOP_NO_TURN_GRACE_MS = 30_000
+  const NO_STOP_QUIET_MS = 10_000
+  const normalizeSyncHint = (value) => collapse(String(value || '')).slice(0, 120)
+  const sortInDocumentOrder = (nodes) => [...nodes].sort((a, b) =>
+    a === b ? 0 : (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1))
+  const snapshotUserTail = () => {
+    try {
+      const turns = sortInDocumentOrder(userTurns().filter(isVisibleElement))
+      const tail = turns.at(-1) || null
+      return {
+        count: turns.length,
+        node: tail,
+        key: tail ? fileUserTurnKey(tail) : '',
+        text: tail ? collapse(userTextOf(tail.textContent || tail.innerText || '')).slice(-80) : ''
+      }
+    } catch (_) {
+      return { count: 0, node: null, key: '', text: '' }
+    }
+  }
+  const detectNewUserTurn = (check) => {
+    if (!check) return false
+    try {
+      const turns = sortInDocumentOrder(userTurns().filter(isVisibleElement))
+      const tail = turns.at(-1) || null
+      if (!tail) return false
+      const key = fileUserTurnKey(tail)
+      if (key && key !== check.baselineUserTailKey) return true
+      if (turns.length > check.baselineUserCount) return true
+      if (check.expectedHint) {
+        const snippet = check.expectedHint.slice(0, 40)
+        const tailText = collapse(userTextOf(tail.textContent || tail.innerText || ''))
+        if (snippet && tailText.includes(snippet) &&
+            (tail !== check.baselineUserNode || tailText.slice(-80) !== check.baselineUserTailText)) {
+          return true
+        }
+      }
+      return false
+    } catch (_) {
+      return false
+    }
+  }
+  const detectNewAssistantTurn = (check, node) => {
+    if (!check || !node || !isAssistantTurn(node)) return false
+    const key = messageIdOf(node) || turnKeyOf(node)
+    const completedKey = completionKeyOf(node)
+    if (!key || key === check.baselineReplyId) return false
+    if (completedKey && reportedCompletions.has(completedKey)) return false
+    return true
+  }
+  const findBaselineAssistantNode = (nodes, baselineReplyId) => {
+    if (!baselineReplyId) return null
+    return nodes.find((candidate) =>
+      messageIdOf(candidate) === baselineReplyId || turnKeyOf(candidate) === baselineReplyId
+    ) || null
+  }
+  const setReplyWaiting = (since, reason, messageId = null, computerBaseline = null, commandResult = false, sendMeta = null) => {
     pendingAssistantCompletion = null
     pendingComputerRecognition = null
     emptyTextRetry = null
+    dsmlRawWait = null
+    lastReplyWaitReason = reason
     geminiRefusal = commandResult ? { path: location.pathname, generation: state.taskPromptGeneration, pageEpoch: computerPageEpoch, since } : null
     // Manual checkNow is allowed for legacy commands, but cannot re-arm desktop history.
     const confirmedSend = ['user-sent', 'result-sent', 'file-send-submitted', 'smart-ui-sent', 'user-edited'].includes(reason)
+    if (since === 0) {
+      pendingSendCheck = null
+      if (reason !== 'send-unconfirmed' && reason !== 'reply-missing') lateReplyWatch = null
+    } else if (confirmedSend) {
+      lateReplyWatch = null
+      if (!PAGE.dotChat && !onDotSurface() && (reason === 'user-sent' || reason === 'file-send-submitted')) {
+        const userTail = snapshotUserTail()
+        pendingSendCheck = {
+          since,
+          path: location.pathname,
+          generation: state.taskPromptGeneration,
+          baselineReplyId: sendMeta?.baselineReplyId ?? focusReplyBaseline ?? null,
+          baselineUserCount: userTail.count,
+          baselineUserNode: userTail.node,
+          baselineUserTailKey: userTail.key,
+          baselineUserTailText: userTail.text,
+          sawStopButton: false,
+          stopGoneAt: null,
+          sawNewUserTurn: reason === 'file-send-submitted',
+          sawNewAssistantTurn: false,
+          groupTurnId: sendMeta?.groupTurnId ?? null,
+          expectedHint: normalizeSyncHint(sendMeta?.expectedHint || '')
+        }
+      } else {
+        pendingSendCheck = null
+      }
+    }
     if (PAGE.replyError) {
       replyErrorWait = confirmedSend || reason === 'reply-rerun' ? since : 0
       if (since || ['history-baseline', 'configured-baseline', 'task-ended'].includes(reason)) focusReplyError = null
@@ -490,7 +617,7 @@
     }
     // Only a new message starts a fresh retry budget; a resend of the same one keeps counting.
     if (confirmedSend && reason !== 'user-edited') {
-      safetyLeak = { count: 0, busy: false, failedKey: null }
+      safetyLeak = { count: 0, busy: false, failedKey: null, exhausted: false }
       resetServerUnavailableRetry()
     }
     if (reason === 'message-retry') resetServerUnavailableRetry()
@@ -530,13 +657,26 @@
   const DSML_OPEN = String.raw`<\s*[\s|｜]*DSML[\s|｜]*`
   const DSML_CLOSE = String.raw`<\s*\/[\s|｜]*DSML[\s|｜]*`
   const DSML_INVOKE = new RegExp(`${DSML_OPEN}(invoke|invocation)\\s+name\\s*=\\s*"([^"]+)"\\s*>([\\s\\S]*?)${DSML_CLOSE}\\1\\s*>`, 'g')
-  const DSML_PARAMETER = new RegExp(`${DSML_OPEN}parameter\\s+name\\s*=\\s*"([^"]+)"([^>]*)>([\\s\\S]*?)${DSML_CLOSE}parameter\\s*>`, 'g')
+  // Allow a closing `parameter>` that lost its leading `</` only at a real parameter/block boundary.
+  const DSML_PARAMETER = new RegExp(`${DSML_OPEN}parameter\\s+name\\s*=\\s*"([^"]+)"([^>]*)>([\\s\\S]*?)(?:${DSML_CLOSE}parameter\\s*>|(?:${DSML_OPEN}|[|｜][\\s|｜]*DSML[\\s|｜]*)parameter\\s*>(?=\\s*(?:$|${DSML_OPEN}parameter\\s+name\\s*=|${DSML_CLOSE}(?:invoke|invocation|\\w*calls)\\s*>)))`, 'g')
   const DSML_WRAPPER = new RegExp(`(?:${DSML_OPEN}|${DSML_CLOSE})\\w*calls\\s*>`, 'g')
   const DSML_INVOKE_START = new RegExp(`${DSML_OPEN}(?:invoke|invocation)\\s+name\\s*=`)
+  // DeepSeek sometimes drops `<｜DSML｜invoke name="command">`, `</｜DSML｜invoke>`, or both while keeping the calls wrapper.
+  const DSML_ORPHAN_INVOKE_START = new RegExp(`${DSML_OPEN}\\w*calls\\s*>\\s*${DSML_OPEN}parameter\\s+name\\s*=`)
+  const DSML_ORPHAN_INVOKE = new RegExp(
+    `${DSML_OPEN}(\\w*calls)\\s*>\\s*(?:${DSML_OPEN}(invoke|invocation)\\s+name\\s*=\\s*"([^"]+)"\\s*>\\s*)?(${DSML_OPEN}parameter\\s+name\\s*=[\\s\\S]*?)(?:${DSML_CLOSE}(?:invoke|invocation)\\s*>\\s*)?${DSML_CLOSE}\\1\\s*>`,
+    'g'
+  )
+  const DSML_PARAM_OPEN_RE = new RegExp(`${DSML_OPEN}parameter\\s+name\\s*=\\s*"[^"]+"[^>]*>`, 'g')
+  const DSML_PARAM_CLOSE_RE = new RegExp(`(?:${DSML_CLOSE}|[|｜][\\s|｜]*DSML[\\s|｜]*)parameter\\s*>`, 'g')
   const DSML_COMPUTER_START = new RegExp(`${DSML_OPEN}(?:invoke|invocation)\\s+name\\s*=\\s*"\\s*computer\\s*"`)
   const DSML_TOOLS = ['read_files', 'questions', 'question', 'read_tool_prompt', 'read_project_notes', 'rules_list', 'rules_read', 'rules_save']
+  const DSML_COMMAND_KEYS = new Set(['command', 'description', 'timeout_seconds', 'background', 'background_kind', 'readiness'])
   const looksLikeJsonEnvelope = (text) => /^(?:```(?:json)?\s*)?(?:\{|\[)/i.test(String(text || '').trimStart())
-  const looksLikeDsmlToolCall = (text) => DSML_INVOKE_START.test(String(text || ''))
+  const looksLikeDsmlToolCall = (text) => {
+    const raw = String(text || '')
+    return DSML_INVOKE_START.test(raw) || DSML_ORPHAN_INVOKE_START.test(raw)
+  }
   const looksLikeDsmlComputerCall = (text) => !looksLikeJsonEnvelope(text) && DSML_COMPUTER_START.test(String(text || ''))
   // Any DSML tag still present after normalization: an unknown tool, or a malformed invoke/close tag
   // (user screenshot 2026-11-03: `invoke name="command">rg …</｜DSML｜parameter>`, no parameter tag;
@@ -552,21 +692,27 @@
     }
     return null
   }
-  const dsmlRequest = (name, body) => {
-    const tool = name.trim()
+  const parseDsmlParameters = (body, rejectDuplicates = false) => {
     const params = Object.create(null)
     let offset = 0
     for (const match of body.matchAll(DSML_PARAMETER)) {
       if (body.slice(offset, match.index).trim()) return null
       const [, key, attributes, rawValue] = match
+      const name = key.trim()
+      if (rejectDuplicates && Object.prototype.hasOwnProperty.call(params, name)) return null
       const raw = rawValue.trim()
       if (DSML_MARKUP.test(raw)) return null
       const string = /string\s*=\s*"(true|false)"/.exec(attributes)?.[1]
       const json = string === 'true' ? null : string === 'false' || /^[[{]/.test(raw) ? dsmlJson(raw) : null
-      params[key.trim()] = json ? json.value : raw
+      params[name] = json ? json.value : raw
       offset = match.index + match[0].length
     }
-    if (body.slice(offset).trim()) return null
+    return body.slice(offset).trim() ? null : params
+  }
+  const dsmlRequest = (name, body) => {
+    const tool = name.trim()
+    const params = parseDsmlParameters(body)
+    if (!params) return null
     if (tool === 'read_files') {
       // Native DSML sometimes uses paths:string[] without the JSON contract's description.
       // Adapt only an unambiguous list; the normal file validator still enforces every limit.
@@ -580,6 +726,22 @@
     // The command tool has no `type`; its discriminator is a leading `command` field.
     if (typeof params.command === 'string') return { command: params.command, ...params }
     return null
+  }
+  // Recover only unambiguous calls when DeepSeek omitted the opening and/or closing invoke tag.
+  const dsmlOrphanRequest = (name, body) => {
+    if (typeof name === 'string') {
+      const tool = name.trim()
+      if (tool === 'computer') return null
+      const params = parseDsmlParameters(body, true)
+      if (!params) return null
+      if (DSML_TOOLS.includes(tool)) return { type: tool, ...params }
+      if (typeof params.command === 'string') return { command: params.command, ...params }
+      return null
+    }
+    const params = parseDsmlParameters(body, true)
+    if (!params || typeof params.command !== 'string') return null
+    if (!Object.keys(params).every(key => DSML_COMMAND_KEYS.has(key))) return null
+    return { command: params.command, ...params }
   }
   // The native tool name supplies type=computer, and this adapter speaks protocol v1.
   // Preserve duplicate fields and typed JSON bytes for the shared strict validator;
@@ -618,6 +780,11 @@
       if (!request) return match
       converted = true
       return computer ? request : JSON.stringify(request)
+    }).replace(DSML_ORPHAN_INVOKE, (match, _wrapper, _invokeTag, name, body) => {
+      const request = dsmlOrphanRequest(name, body)
+      if (!request) return match
+      converted = true
+      return JSON.stringify(request)
     })
     return converted ? replaced.replace(DSML_WRAPPER, '').replace(/\n{3,}/g, '\n\n').trim() : text
   }
@@ -677,23 +844,200 @@
 
   let assistantThinkingPrefix = null
   let assistantThinkingStatus = null
-  const readVisibleReplyText = (root, skipSelector = '.sr-only') => {
+  const isAsciiWord = (ch) => !!ch && /[A-Za-z0-9]/.test(ch)
+  const updateDsmlParamState = (dsmlState, text) => {
+    if (!dsmlState || !text.includes('DSML')) return
+    const events = []
+    for (const match of text.matchAll(DSML_PARAM_OPEN_RE)) events.push([match.index ?? 0, true])
+    for (const match of text.matchAll(DSML_PARAM_CLOSE_RE)) events.push([match.index ?? 0, false])
+    events.sort((a, b) => a[0] - b[0])
+    for (const [, open] of events) dsmlState.inParam = open
+  }
+  const nextVisibleChar = (node, root, skipSelector) => {
+    const block = /^(?:p|div|section|article|blockquote|li|h[1-6]|tr|table|ul|ol|figure)$/
+    const firstChar = (current) => {
+      if (!current) return ''
+      if (current.nodeType === Node.TEXT_NODE) return String(current.nodeValue || '')[0] || ''
+      if (current.nodeType !== Node.ELEMENT_NODE) return ''
+      const tag = String(current.tagName || '').toLowerCase()
+      if (tag === 'script' || tag === 'style' || (skipSelector && current.matches?.(skipSelector))) return ''
+      if (tag === 'br' || block.test(tag)) return '\n'
+      for (const child of current.childNodes || []) {
+        const ch = firstChar(child)
+        if (ch) return ch
+      }
+      return ''
+    }
+    for (let cur = node; cur && cur !== root; cur = cur.parentElement) {
+      const parent = cur.parentElement
+      if (!parent?.childNodes) break
+      const index = [...parent.childNodes].indexOf(cur)
+      for (let i = index + 1; i < parent.childNodes.length; i += 1) {
+        const ch = firstChar(parent.childNodes[i])
+        if (ch) return ch
+      }
+      if (block.test(String(parent.tagName || '').toLowerCase())) return '\n'
+    }
+    return ''
+  }
+  const RAW_CAPTURE_KEY = '__w2tDeepSeekRawCapture'
+  const DEEPSEEK_RAW_MAX_RECORDS = 24
+  const DEEPSEEK_RAW_MAX_TEXT = 512_000
+  const rawMatchKey = (text) => String(text || '')
+    .replace(/(?:<\s*\/?\s*)?[\s|｜]*DSML[\s|｜]*(?=(?:invoke|invocation|parameter|\w*calls)\b)/g, 'DSML')
+    .replace(/⇒/g, '=>')
+    .replace(/→/g, '->')
+    .replace(/←/g, '<-')
+    .replace(/≠/g, '!=')
+    .replace(/≤/g, '<=')
+    .replace(/≥/g, '>=')
+    .replace(/×/g, '*')
+    .replace(/—/g, '--')
+    .replace(/–/g, '-')
+    .replace(/[‘’]/g, "'")
+    .replace(/[“”]/g, '"')
+    .replace(/[\s|｜*_`~$]+/g, '')
+  const rawMatchKeyRelaxed = (text) => rawMatchKey(
+    String(text || '').replace(/^[ \t]*(?:#{1,6}|>|[-+])[ \t]+/gm, '')
+  )
+  const ensureDeepSeekRawStore = () => {
+    if (typeof window === 'undefined') return null
+    if (!window[RAW_CAPTURE_KEY]) {
+      window[RAW_CAPTURE_KEY] = {
+        attached: false,
+        pending: 0,
+        lastSeenEndpoint: '',
+        lastError: '',
+        records: []
+      }
+    }
+    return window[RAW_CAPTURE_KEY]
+  }
+  const deepSeekRawStore = () => (typeof window !== 'undefined' ? window[RAW_CAPTURE_KEY] || null : null)
+  const pushDeepSeekRawRecord = (store, record) => {
+    if (!store || !record || typeof record !== 'object') return false
+    const rawText = typeof record.rawText === 'string' ? record.rawText.slice(0, DEEPSEEK_RAW_MAX_TEXT) : ''
+    const boundPath = typeof record.boundPath === 'string' ? record.boundPath : ''
+    const endpoint = typeof record.endpoint === 'string' ? record.endpoint : ''
+    if (!rawText || !boundPath || !endpoint) return false
+    store.records.push({
+      endpoint,
+      boundPath,
+      capturedAt: Number.isFinite(record.capturedAt) ? Number(record.capturedAt) : Date.now(),
+      messageId: Number.isSafeInteger(record.messageId) ? record.messageId : null,
+      rawText,
+      matchKey: rawMatchKey(rawText),
+      relaxedKey: rawMatchKeyRelaxed(rawText)
+    })
+    if (store.records.length > DEEPSEEK_RAW_MAX_RECORDS) {
+      store.records.splice(0, store.records.length - DEEPSEEK_RAW_MAX_RECORDS)
+    }
+    return true
+  }
+  const rawRecordMatchesCurrentPath = (rec) => {
+    const path = location?.pathname || ''
+    if (rec.boundPath === path) return true
+    return rec.boundPath === '/' && path.startsWith('/a/chat/s/') &&
+      (state.awaitingReplySince === 0 || (rec.capturedAt ?? 0) >= state.awaitingReplySince - 5000)
+  }
+  const hasPendingRawDeepSeekReply = () => {
+    const store = deepSeekRawStore()
+    return !!store && store.pending > 0
+  }
+  const findMatchingRawDeepSeekReply = (domText) => {
+    const store = deepSeekRawStore()
+    if (!store || !store.records.length || !DSML_MARKUP.test(String(domText || ''))) return null
+    const domKey = rawMatchKey(domText)
+    const domRelaxed = rawMatchKeyRelaxed(domText)
+    if (!domKey) return null
+    const requireFresh = state.awaitingReplySince > 0 && lastReplyWaitReason !== 'manual-resume'
+    let relaxedHit = null
+    for (let i = store.records.length - 1; i >= 0; i -= 1) {
+      const rec = store.records[i]
+      if (!rawRecordMatchesCurrentPath(rec)) continue
+      if (requireFresh && (rec.endpoint === 'history_messages' || rec.capturedAt < state.awaitingReplySince - 2000)) continue
+      if (rec.matchKey === domKey) return rec.rawText
+      if (!relaxedHit && domRelaxed && rec.relaxedKey === domRelaxed) relaxedHit = rec.rawText
+    }
+    return relaxedHit
+  }
+  const dsmlRawMismatchInfo = (domText) => {
+    const store = deepSeekRawStore()
+    if (!store || !store.records.length) return null
+    const candidate = [...store.records].reverse().find(rawRecordMatchesCurrentPath)
+    if (!candidate) return null
+    const domKey = rawMatchKey(domText)
+    const rawKey = candidate.matchKey
+    const minLen = Math.min(domKey.length, rawKey.length)
+    let diffAt = minLen
+    for (let i = 0; i < minLen; i += 1) {
+      if (domKey[i] !== rawKey[i]) { diffAt = i; break }
+    }
+    return {
+      domLen: String(domText || '').length,
+      domKeyLen: domKey.length,
+      rawLen: candidate.rawText.length,
+      rawKeyLen: rawKey.length,
+      diffAt,
+      domCode: diffAt < domKey.length ? domKey.charCodeAt(diffAt) : -1,
+      rawCode: diffAt < rawKey.length ? rawKey.charCodeAt(diffAt) : -1,
+      recordCount: store.records.length,
+      endpoint: candidate.endpoint,
+      ageMs: Math.max(0, Date.now() - (candidate.capturedAt || 0)),
+      awaitingAgeMs: state.awaitingReplySince > 0 ? Math.max(0, Date.now() - state.awaitingReplySince) : -1,
+      lastReplyWaitReason
+    }
+  }
+  const dsmlRawDiagnostics = (rawMatch) => {
+    const store = deepSeekRawStore()
+    const status = rawMatch ? 'matched'
+      : hasPendingRawDeepSeekReply() ? 'pending'
+      : !store?.attached ? 'no-hook'
+      : !store.lastSeenEndpoint ? 'no-response'
+      : 'missing'
+    return {
+      dsmlRawStatus: status,
+      ...(store?.lastSeenEndpoint ? { dsmlRawEndpoint: store.lastSeenEndpoint } : {})
+    }
+  }
+
+  const DSML_INLINE_MARKDOWN_SELECTOR = 'em, i, strong, b, del, s, code'
+  const readVisibleReplyText = (root, skipSelector = '.sr-only', dsmlState = null) => {
     const block = /^(?:p|div|section|article|blockquote|li|h[1-6]|tr|table|ul|ol|figure)$/
     const readableMath = (current) => {
       if (current.nodeType === Node.TEXT_NODE) return String(current.nodeValue || '')
       if (current.nodeType !== Node.ELEMENT_NODE || /^(?:annotation|annotation-xml|style|script)$/i.test(String(current.tagName || ''))) return ''
       return [...(current.childNodes || [])].map(readableMath).join('')
     }
-    const walk = (current) => {
+    const noteChar = (value, active) => {
+      if (active && value) active.lastChar = value[value.length - 1]
+    }
+    const walk = (current, active = dsmlState) => {
       if (!current) return ''
-      if (current.nodeType === Node.TEXT_NODE) return String(current.nodeValue || '')
+      if (current.nodeType === Node.TEXT_NODE) {
+        const text = String(current.nodeValue || '')
+        updateDsmlParamState(active, text)
+        noteChar(text, active)
+        return text
+      }
       if (current.nodeType !== Node.ELEMENT_NODE) return ''
       const tag = String(current.tagName || '').toLowerCase()
       if (tag === 'script' || tag === 'style' || (skipSelector && current.matches?.(skipSelector))) return ''
       const viewer = geminiViewerCodeBlockOf(current)
-      if (viewer) return '\n' + viewer.text + '\n'
-      if (tag === 'br') return '\n'
-      if (tag === 'pre') return '\n' + String(current.innerText || '') + '\n'
+      if (viewer) {
+        const out = '\n' + viewer.text + '\n'
+        noteChar(out, active)
+        return out
+      }
+      if (tag === 'br') {
+        noteChar('\n', active)
+        return '\n'
+      }
+      if (tag === 'pre') {
+        const out = '\n' + String(current.innerText || '') + '\n'
+        noteChar(out, active)
+        return out
+      }
       // DeepSeek renders pairs of `$` inside prose (including DSML commands) as KaTeX.
       // Restore the exact TeX source without trimming spaces so PowerShell variables stay intact,
       // and never concatenate MathML + visual HTML.
@@ -701,31 +1045,109 @@
         const annotation = current.querySelector?.('annotation[encoding="application/x-tex"]')
         const tex = String(annotation?.textContent || '')
         const display = current.matches('.katex-display') || current.getAttribute?.('display') === 'block'
-        if (tex) return display ? '$$' + tex + '$$' : '$' + tex + '$'
+        if (tex) {
+          const out = display ? '$$' + tex + '$$' : '$' + tex + '$'
+          noteChar(out, active)
+          return out
+        }
         const visual = current.querySelector?.('.katex-html') || (tag === 'math' ? current : current.querySelector?.('math')) || current.querySelector?.('mrow')
-        return String((visual ? readableMath(visual) : '') || current.getAttribute?.('aria-label') || '')
+        const out = String((visual ? readableMath(visual) : '') || current.getAttribute?.('aria-label') || '')
+        noteChar(out, active)
+        return out
       }
-      const body = [...(current.childNodes || [])].map(walk).join('')
-      return block.test(tag) ? '\n' + body + '\n' : body
+      // Quoted blockquotes may contain literal DSML examples; never flip param tracking inside them.
+      if (tag === 'blockquote') {
+        const body = [...(current.childNodes || [])].map((child) => walk(child, null)).join('')
+        const out = '\n' + body + '\n'
+        noteChar(out, active)
+        return out
+      }
+      // DeepSeek renders DSML prose as Markdown, stripping inline formatting delimiters.
+      // Inside a DSML parameter, restore only provably unambiguous delimiters (CommonMark §6.2);
+      // flag ambiguous ones (e.g. non-intraword `*` vs `_`, `**` vs `__`, `<del>`, ambiguous backticks).
+      if (active?.inParam && (tag === 'em' || tag === 'i' || tag === 'strong' || tag === 'b' || tag === 'del' || tag === 's')) {
+        const prevChar = active.lastChar
+        const nextChar = nextVisibleChar(current, root, skipSelector)
+        const body = [...(current.childNodes || [])].map((child) => walk(child, active)).join('')
+        if (!body) {
+          active.ambiguous = true
+          return body
+        }
+        if ((tag === 'em' || tag === 'i') && (isAsciiWord(prevChar) || isAsciiWord(nextChar))) {
+          const out = '*' + body + '*'
+          noteChar(out, active)
+          return out
+        }
+        if ((tag === 'strong' || tag === 'b') && (isAsciiWord(prevChar) || isAsciiWord(nextChar))) {
+          const out = '**' + body + '**'
+          noteChar(out, active)
+          return out
+        }
+        active.ambiguous = true
+        return body
+      }
+      if (tag === 'code') {
+        if (!active?.inParam) return [...(current.childNodes || [])].map((child) => walk(child, null)).join('')
+        const body = [...(current.childNodes || [])].map((child) => walk(child, null)).join('')
+        if (body && !body.includes('`') && body.trim() === body) {
+          const out = '`' + body + '`'
+          noteChar(out, active)
+          return out
+        }
+        active.ambiguous = true
+        noteChar(body, active)
+        return body
+      }
+      const body = [...(current.childNodes || [])].map((child) => walk(child, active)).join('')
+      const out = block.test(tag) ? '\n' + body + '\n' : body
+      if (block.test(tag)) noteChar('\n', active)
+      return out
     }
     return walk(root).replace(/[ \t]*\n[ \t]*(?:\n[ \t]*)+/g, '\n\n').trim()
   }
-  const readReplyText = (node) => {
-    const root = replyRootOf(node)
+  const dsmlHasCorruptedMarkdown = (root) => {
+    if (!root || !root.childNodes || !root.querySelector?.(DSML_INLINE_MARKDOWN_SELECTOR)) return false
+    if (!DSML_MARKUP.test(String(root.textContent || ''))) return false
+    const skip = ['.sr-only', PAGE.assistantReplyStatusSelector].filter(Boolean).join(', ')
+    const dsmlState = { inParam: false, ambiguous: false, lastChar: '' }
+    readVisibleReplyText(root, skip, dsmlState)
+    return dsmlState.ambiguous
+  }
+  const readReplySectionText = (root) => {
     if (!root) return ''
     // Screen-reader badges lacking the announcement prefix (e.g. Claude's "running"
     // status) still appear in `innerText`; read non-sr text when `.sr-only` is present.
-    // Rendered math nodes are also walked so paired `$` signs round-trip via TeX annotation.
+    // Rendered math nodes and DSML inline Markdown nodes are walked so delimiters round-trip safely.
     const skip = ['.sr-only', PAGE.assistantReplyStatusSelector].filter(Boolean).join(', ')
     const hasMath = !!root.querySelector?.('.katex-display, .katex, math')
-    const text = (root.querySelector?.(skip) || hasMath || hasGeminiViewerCodeBlock(root)) && root.childNodes ? readVisibleReplyText(root, skip) : String(root.innerText || '')
+    const hasDsmlInline = DSML_MARKUP.test(String(root.textContent || '')) && !!root.querySelector?.(DSML_INLINE_MARKDOWN_SELECTOR)
+    const dsmlState = hasDsmlInline ? { inParam: false, ambiguous: false, lastChar: '' } : null
+    const text = (root.querySelector?.(skip) || hasMath || hasDsmlInline || hasGeminiViewerCodeBlock(root)) && root.childNodes
+      ? readVisibleReplyText(root, skip, dsmlState)
+      : String(root.innerText || '')
     const leadingText = PAGE.assistantReplyAnnouncementPrefix ? text.trimStart() : text
     const announcement = replyAnnouncementOf(root, leadingText)
     let reply = announcement ? leadingText.slice(announcement.length).trimStart() : text
     const thinkingStatus = assistantThinkingStatus || (PAGE.assistantThinkingStatusPattern ? new RegExp(PAGE.assistantThinkingStatusPattern) : null)
     if (thinkingStatus) reply = reply.replace(thinkingStatus, '')
     // Keep the caption in the Markdown capture so the focus view can show it as reasoning.
-    return normalizeDsmlToolCalls(assistantThinkingPrefix ? reply.replace(assistantThinkingPrefix, '') : reply)
+    const stripped = assistantThinkingPrefix ? reply.replace(assistantThinkingPrefix, '') : reply
+    // Prefer the verbatim unrendered DeepSeek response when passively captured for this turn,
+    // so Markdown italic/KaTeX/backticks never alter DSML command text.
+    if (PAGE.rawResponseCapture === 'deepseek' && DSML_MARKUP.test(stripped)) {
+      const rawMatch = findMatchingRawDeepSeekReply(stripped)
+      if (rawMatch) {
+        const normalized = normalizeDsmlToolCalls(rawMatch)
+        return DSML_MARKUP.test(normalized) ? rawMatch : normalized
+      }
+    }
+    return dsmlState?.ambiguous ? stripped : normalizeDsmlToolCalls(stripped)
+  }
+  const readReplyText = (node) => {
+    const roots = replySectionsOf(node)
+    if (roots.length === 0) return ''
+    if (roots.length === 1) return readReplySectionText(roots[0])
+    return roots.map(root => readReplySectionText(root).trim()).filter(Boolean).join('\n\n')
   }
 
   // Code preserves JSON escapes; prose has already passed through Markdown.
@@ -1711,17 +2133,13 @@
   }
 
   const readReplyMarkdown = (node, rawRoot = false) => {
-    const root = rawRoot ? node : replyRootOf(node)
-    if (!root) return ''
+    const roots = rawRoot ? (node ? [node] : []) : replySectionsOf(node)
+    if (roots.length === 0) return ''
     const statusSelector = rawRoot ? '' : PAGE.assistantReplyStatusSelector
-    const announcement = PAGE.assistantReplyAnnouncementPrefix
-      ? replyAnnouncementOf(root, String(root.innerText || '').trimStart())?.element : null
     const smartCards = PAGE.focus?.smartUi ? smartUiCardsOf(node) : []
     const layouts = PAGE.focus?.smartUi ? smartUiLayoutsOf(node) : []
     const citations = PAGE.focus?.citations ? focusCitationGroupsOf(node) : []
     const nativeFiles = PAGE.focus?.files ? focusNativeFileLinksOf(node) : []
-    const codeCards = new Map()
-    const codeMarkdown = []
     const languageAliases = { 'c++': 'cpp', 'c#': 'csharp', cs: 'csharp', js: 'javascript', ts: 'typescript',
       py: 'python', sh: 'bash', shell: 'bash', 'shell script': 'bash', ps1: 'powershell',
       yml: 'yaml', md: 'markdown', 'plain text': 'text', plaintext: 'text', txt: 'text' }
@@ -1757,212 +2175,222 @@
       return ['block', 'flex', 'grid'].includes(display) &&
         (PAGE.dotChat || (!!PAGE.focus?.smartUi && !!element.closest(PAGE.focus.smartUi.rootSelector)))
     }
-    const pres = [...(root.tagName?.toLowerCase() === 'pre' || blockCode(root) ? [root] : []), ...(root.querySelectorAll?.('pre, code') || [])]
-      .filter(element => element.tagName?.toLowerCase() === 'pre' || blockCode(element))
-    const blockCount = element => pres.filter(block => block === element || element.contains(block)).length
-    // Dot's native card is a code element inside a scroll container, with a localized toolbar.
-    if (PAGE.dotChat) {
-      for (const card of root.querySelectorAll('[data-code-block]')) {
-        const code = card.querySelector('[data-code-block-source]')?.querySelector('code')
-        if (code) codeCards.set(card, { code, language: codeLanguage(code) })
-      }
-    }
-    const geminiViewerCards = PAGE.focus?.modelSettings?.kind === 'gemini'
-    if (geminiViewerCards) {
-      const blocks = [...(root.matches?.('code-block') ? [root] : []), ...(root.querySelectorAll?.('code-block') || [])]
-      for (const block of blocks) {
-        const viewer = geminiViewerCodeBlockOf(block)
-        if (viewer) codeCards.set(block, { code: viewer.code, language: codeLanguage(viewer.code) || codeLanguage(viewer.pre) })
-      }
-    }
-    for (const pre of pres) {
-      if (PAGE.dotChat && codeCards.has(pre.closest('[data-code-block]'))) continue
-      if (geminiViewerCards && codeCards.has(pre.closest('code-block'))) continue
-      const code = pre.tagName.toLowerCase() === 'pre' ? pre.querySelector('code') || pre : pre
-      let language = codeLanguage(code) || codeLanguage(pre)
-      let card = pre
-      let parent = pre === root ? null : pre.parentElement
-      // User screenshot 2026-11-08: ChatGPT's newer code card (`</> powershell` with wrap/copy
-      // icons) was not matched, leaking the label as prose. Its exact nesting is unmeasured, so
-      // climb further and accept a lone language label even when the controls sit elsewhere.
-      for (let depth = 0; parent && depth < 6; depth++, parent = parent.parentElement) {
-        if (blockCount(parent) !== 1) break
-        const headers = [...parent.children].filter(child => child !== pre && !child.contains(pre))
-        const labels = headers.map(child => headerText(child).trim()).filter(Boolean)
-        const headerLanguage = labels.map(label => languageOf(label)).find(Boolean)
-        const controls = headers.some(child => child.querySelector('button, [role="button"]'))
-        if (headerLanguage && (controls || labels.length === 1) && labels.every(label => languageOf(label))) {
-          language = language || headerLanguage
-          card = parent
-          break
+    const renderRoot = (root) => {
+      const announcement = PAGE.assistantReplyAnnouncementPrefix
+        ? replyAnnouncementOf(root, String(root.innerText || '').trimStart())?.element : null
+      const codeCards = new Map()
+      const codeMarkdown = []
+      const pres = [...(root.tagName?.toLowerCase() === 'pre' || blockCode(root) ? [root] : []), ...(root.querySelectorAll?.('pre, code') || [])]
+        .filter(element => element.tagName?.toLowerCase() === 'pre' || blockCode(element))
+      const blockCount = element => pres.filter(block => block === element || element.contains(block)).length
+      // Dot's native card is a code element inside a scroll container, with a localized toolbar.
+      if (PAGE.dotChat) {
+        for (const card of root.querySelectorAll('[data-code-block]')) {
+          const code = card.querySelector('[data-code-block-source]')?.querySelector('code')
+          if (code) codeCards.set(card, { code, language: codeLanguage(code) })
         }
-        language = language || codeLanguage(parent)
-        if (parent === root) break
       }
-      codeCards.set(card, { code, language })
-    }
-    const renderCode = (code, language) => {
-      const raw = String(code.textContent || '').replace(/\r\n?/g, '\n').replace(/\n$/, '')
-      let length = 3
-      for (const match of raw.matchAll(/`{3,}/g)) length = Math.max(length, match[0].length + 1)
-      const fence = '`'.repeat(length)
-      const index = codeMarkdown.push(`${fence}${language}\n${raw}\n${fence}`) - 1
-      // Protect literal code from the prose whitespace normalisation below.
-      return `\n\n\u0000focus-code:${index}\u0000\n\n`
-    }
-    const richBlockMarkdown = copied => {
-      const metadata = JSON.stringify({ title: '写作' }).replace(/</g, '\\u003c').replace(/--/g, '\\u002d\\u002d')
-      const fallback = copied.split(/\r?\n/).map(line => '> ' + line).join('\n')
-      return '\n\n<!--focus-rich ' + metadata + ' -->\n' + fallback + '\n\n'
-    }
-
-    const render = (current, depth = 0, strongContext = false) => {
-      if (!current || current === announcement) return ''
-      if (current.nodeType === Node.TEXT_NODE) return String(current.nodeValue || '')
-      if (current.nodeType !== Node.ELEMENT_NODE) return ''
-
-      const element = current
-      if (statusSelector && element.matches(statusSelector)) return ''
-      const codeCard = codeCards.get(element)
-      if (codeCard) return renderCode(codeCard.code, codeCard.language)
-      // ChatGPT's writing blocks expose an authoritative Markdown copy. It avoids
-      // leaking the block header, editor chrome and contenteditable implementation
-      // into the focus transcript when this newer renderer is used.
-      if (element.getAttribute('data-markdown-copy') === 'rich-block') {
-        const copied = element.getAttribute('data-markdown-copy-text')
-        if (copied !== null) return richBlockMarkdown(copied)
-      }
-      const nativeFile = nativeFiles.find(item => item.element === element)
-      if (nativeFile) return '[' + nativeFile.data.label.replace(/[\\\[\]]/g, '\\$&') + '](' + focusNativeFileHref(nativeFile.data) + ')'
-      const citation = citations.find(item => item.element === element)
-      if (citation) return focusCitationMarkdown(citation.data)
-      const smart = smartCards.find(card => card.element === element)
-      if (smart) return smartUiMarkdown(smart.data)
-      const layout = layouts.find(item => item.element === element)
-      if (layout) return layoutMarkdown(layout)
-      const tag = element.tagName.toLowerCase()
-      if (tag === 'script' || tag === 'style') return ''
-      if (tag === 'button' || element.getAttribute('role') === 'button' || element.getAttribute('aria-hidden') === 'true') return ''
-      if (element.matches?.('.sr-only') && !(PAGE.answerCharts && element.matches?.(PAGE.answerCharts.rootSelector))) return ''
-      if (tag === 'svg') {
-        const diagram = /^(?:chatgpt-)?mermaid[-_]/i.test(element.getAttribute('id') || '') ||
-          !!element.getAttribute('aria-roledescription')
-        return diagram ? nativeMermaidMarkdown(element, messageIdOf(node)) : ''
-      }
-      // KaTeX contains three representations of the SAME formula: MathML, its TeX
-      // annotation and visual HTML. Consume the outer formula once, before walking
-      // children, otherwise every expression is concatenated two or three times.
-      if (element.matches('.katex-display, .katex, math')) {
-        const annotation = element.querySelector('annotation[encoding="application/x-tex"]')
-        let tex = String(annotation?.textContent || '').trim()
-        const display = element.matches('.katex-display') || element.getAttribute('display') === 'block'
-        // A native box can surround an annotation containing only its inner TeX.
-        // Without TeX, recover a whole-expression box from its readable label.
-        const readable = current => {
-          if (current.nodeType === Node.TEXT_NODE) return String(current.nodeValue || '')
-          if (current.nodeType !== Node.ELEMENT_NODE || /^(annotation|annotation-xml|style|script)$/i.test(current.tagName)) return ''
-          return [...current.childNodes].map(readable).join('')
+      const geminiViewerCards = PAGE.focus?.modelSettings?.kind === 'gemini'
+      if (geminiViewerCards) {
+        const blocks = [...(root.matches?.('code-block') ? [root] : []), ...(root.querySelectorAll?.('code-block') || [])]
+        for (const block of blocks) {
+          const viewer = geminiViewerCodeBlockOf(block)
+          if (viewer) codeCards.set(block, { code: viewer.code, language: codeLanguage(viewer.code) || codeLanguage(viewer.pre) })
         }
-        const visual = element.querySelector('.katex-html') || (tag === 'math' ? element : element.querySelector('math')) || element.querySelector('mrow')
-        const text = String((visual ? readable(visual) : '') || element.getAttribute('aria-label') || '')
-        const comparable = value => value.replace(/[\s\u200b\u2060]/g, '')
-        const sameLabel = current => !!comparable(text) && comparable(readable(current)) === comparable(text)
-        const boxed = [...element.querySelectorAll('menclose')].some(current =>
-          String(current.getAttribute('notation') || '').split(/\s+/).includes('box') && sameLabel(current)) ||
-          !!visual?.querySelector('.fbox') && [...visual.querySelectorAll('.boxpad')].some(sameLabel)
-        if (boxed && !tex) {
-          const escapes = { '\\': '\\textbackslash{}', '{': '\\{', '}': '\\}', '$': '\\$', '&': '\\&', '#': '\\#',
-            '%': '\\%', '_': '\\_', '^': '\\textasciicircum{}', '~': '\\textasciitilde{}' }
-          tex = '\\text{' + text.replace(/[\\{}$&#%_^~]/g, value => escapes[value]) + '}'
+      }
+      for (const pre of pres) {
+        if (PAGE.dotChat && codeCards.has(pre.closest('[data-code-block]'))) continue
+        if (geminiViewerCards && codeCards.has(pre.closest('code-block'))) continue
+        const code = pre.tagName.toLowerCase() === 'pre' ? pre.querySelector('code') || pre : pre
+        let language = codeLanguage(code) || codeLanguage(pre)
+        let card = pre
+        let parent = pre === root ? null : pre.parentElement
+        // User screenshot 2026-11-08: ChatGPT's newer code card (`</> powershell` with wrap/copy
+        // icons) was not matched, leaking the label as prose. Its exact nesting is unmeasured, so
+        // climb further and accept a lone language label even when the controls sit elsewhere.
+        for (let depth = 0; parent && depth < 6; depth++, parent = parent.parentElement) {
+          if (blockCount(parent) !== 1) break
+          const headers = [...parent.children].filter(child => child !== pre && !child.contains(pre))
+          const labels = headers.map(child => headerText(child).trim()).filter(Boolean)
+          const headerLanguage = labels.map(label => languageOf(label)).find(Boolean)
+          const controls = headers.some(child => child.querySelector('button, [role="button"]'))
+          if (headerLanguage && (controls || labels.length === 1) && labels.every(label => languageOf(label))) {
+            language = language || headerLanguage
+            card = parent
+            break
+          }
+          language = language || codeLanguage(parent)
+          if (parent === root) break
         }
-        if (boxed && !/\\(?:boxed|fbox|fcolorbox)\b/.test(tex)) tex = '\\boxed{' + tex + '}'
-        if (tex) return display ? '\n\n$$\n' + tex + '\n$$\n\n' : '$' + tex.replace(/\s*\n\s*/g, ' ') + '$'
-        // A partial/native formula without TeX still has one readable version.
-        // Never fall back to all descendants, which includes accessibility copies.
-        return text
+        codeCards.set(card, { code, language })
       }
-      const heading = /^h[1-6]$/.test(tag)
-      // DIL Text uses p/span with an explicit strong marker or a computed weight;
-      // treating these as plain wrappers loses emphasis outside the layout cards.
-      const strong = tag === 'strong' || tag === 'b' || element.getAttribute('data-d-default-strong') !== null ||
-        (PAGE.focus?.smartUi && (tag === 'p' || tag === 'span') && element.getAttribute('data-d-component') === 'Text' &&
-          Number.parseFloat(getComputedStyle(element).fontWeight) >= 600)
-      const children = () => [...element.childNodes].map((child) => render(child, depth, strongContext || strong || heading)).join('')
-      const emphasis = body => {
-        if (!strong || strongContext || !body.trim()) return body
-        // Delimiters must touch non-whitespace, especially in inline Text spans.
-        return body.replace(/^(\s*)([\s\S]*?\S)(\s*)$/, (_, before, text, after) => before + '**' + text + '**' + after)
+      const renderCode = (code, language) => {
+        const raw = String(code.textContent || '').replace(/\r\n?/g, '\n').replace(/\n$/, '')
+        let length = 3
+        for (const match of raw.matchAll(/`{3,}/g)) length = Math.max(length, match[0].length + 1)
+        const fence = '`'.repeat(length)
+        const index = codeMarkdown.push(`${fence}${language}\n${raw}\n${fence}`) - 1
+        // Protect literal code from the prose whitespace normalisation below.
+        return `\n\n\u0000focus-code:${index}\u0000\n\n`
       }
-      const chart = PAGE.answerCharts
-      if (chart && element.matches(chart.rootSelector)) return chartMarkdown(element, chart)
-      // ChatGPT's current renderer uses a span marker for inline code instead of a
-      // semantic <code> element. Preserve the Markdown delimiter so the backup transcript
-      // renders the same gray monospace pill as the native page.
-      if (element.getAttribute('data-markdown-copy') === 'inline-code') {
-        return `\`${String(element.textContent || '').replace(/\`/g, '\\\`')}\``
+      const richBlockMarkdown = copied => {
+        const metadata = JSON.stringify({ title: '写作' }).replace(/</g, '\\u003c').replace(/--/g, '\\u002d\\u002d')
+        const fallback = copied.split(/\r?\n/).map(line => '> ' + line).join('\n')
+        return '\n\n<!--focus-rich ' + metadata + ' -->\n' + fallback + '\n\n'
       }
 
-      if (tag === 'br') return '\n'
-      if (tag === 'hr') return '\n\n---\n\n'
-      if (tag === 'pre') {
-        const code = element.querySelector('code')
-        return renderCode(code || element, codeLanguage(code) || codeLanguage(element))
+      const render = (current, depth = 0, strongContext = false) => {
+        if (!current || current === announcement) return ''
+        if (current.nodeType === Node.TEXT_NODE) return String(current.nodeValue || '')
+        if (current.nodeType !== Node.ELEMENT_NODE) return ''
+
+        const element = current
+        if (statusSelector && element.matches(statusSelector)) return ''
+        const codeCard = codeCards.get(element)
+        if (codeCard) return renderCode(codeCard.code, codeCard.language)
+        // ChatGPT's writing blocks expose an authoritative Markdown copy. It avoids
+        // leaking the block header, editor chrome and contenteditable implementation
+        // into the focus transcript when this newer renderer is used.
+        if (element.getAttribute('data-markdown-copy') === 'rich-block') {
+          const copied = element.getAttribute('data-markdown-copy-text')
+          if (copied !== null) return richBlockMarkdown(copied)
+        }
+        const nativeFile = nativeFiles.find(item => item.element === element)
+        if (nativeFile) return '[' + nativeFile.data.label.replace(/[\\\[\]]/g, '\\$&') + '](' + focusNativeFileHref(nativeFile.data) + ')'
+        const citation = citations.find(item => item.element === element)
+        if (citation) return focusCitationMarkdown(citation.data)
+        const smart = smartCards.find(card => card.element === element)
+        if (smart) return smartUiMarkdown(smart.data)
+        const layout = layouts.find(item => item.element === element)
+        if (layout) return layoutMarkdown(layout)
+        const tag = element.tagName.toLowerCase()
+        if (tag === 'script' || tag === 'style') return ''
+        if (tag === 'button' || element.getAttribute('role') === 'button' || element.getAttribute('aria-hidden') === 'true') return ''
+        if (element.matches?.('.sr-only') && !(PAGE.answerCharts && element.matches?.(PAGE.answerCharts.rootSelector))) return ''
+        if (tag === 'svg') {
+          const diagram = /^(?:chatgpt-)?mermaid[-_]/i.test(element.getAttribute('id') || '') ||
+            !!element.getAttribute('aria-roledescription')
+          return diagram ? nativeMermaidMarkdown(element, messageIdOf(node)) : ''
+        }
+        // KaTeX contains three representations of the SAME formula: MathML, its TeX
+        // annotation and visual HTML. Consume the outer formula once, before walking
+        // children, otherwise every expression is concatenated two or three times.
+        if (element.matches('.katex-display, .katex, math')) {
+          const annotation = element.querySelector('annotation[encoding="application/x-tex"]')
+          let tex = String(annotation?.textContent || '').trim()
+          const display = element.matches('.katex-display') || element.getAttribute('display') === 'block'
+          // A native box can surround an annotation containing only its inner TeX.
+          // Without TeX, recover a whole-expression box from its readable label.
+          const readable = current => {
+            if (current.nodeType === Node.TEXT_NODE) return String(current.nodeValue || '')
+            if (current.nodeType !== Node.ELEMENT_NODE || /^(annotation|annotation-xml|style|script)$/i.test(current.tagName)) return ''
+            return [...current.childNodes].map(readable).join('')
+          }
+          const visual = element.querySelector('.katex-html') || (tag === 'math' ? element : element.querySelector('math')) || element.querySelector('mrow')
+          const text = String((visual ? readable(visual) : '') || element.getAttribute('aria-label') || '')
+          const comparable = value => value.replace(/[\s\u200b\u2060]/g, '')
+          const sameLabel = current => !!comparable(text) && comparable(readable(current)) === comparable(text)
+          const boxed = [...element.querySelectorAll('menclose')].some(current =>
+            String(current.getAttribute('notation') || '').split(/\s+/).includes('box') && sameLabel(current)) ||
+            !!visual?.querySelector('.fbox') && [...visual.querySelectorAll('.boxpad')].some(sameLabel)
+          if (boxed && !tex) {
+            const escapes = { '\\': '\\textbackslash{}', '{': '\\{', '}': '\\}', '$': '\\$', '&': '\\&', '#': '\\#',
+              '%': '\\%', '_': '\\_', '^': '\\textasciicircum{}', '~': '\\textasciitilde{}' }
+            tex = '\\text{' + text.replace(/[\\{}$&#%_^~]/g, value => escapes[value]) + '}'
+          }
+          if (boxed && !/\\(?:boxed|fbox|fcolorbox)\b/.test(tex)) tex = '\\boxed{' + tex + '}'
+          if (tex) return display ? '\n\n$$\n' + tex + '\n$$\n\n' : '$' + tex.replace(/\s*\n\s*/g, ' ') + '$'
+          // A partial/native formula without TeX still has one readable version.
+          // Never fall back to all descendants, which includes accessibility copies.
+          return text
+        }
+        const heading = /^h[1-6]$/.test(tag)
+        // DIL Text uses p/span with an explicit strong marker or a computed weight;
+        // treating these as plain wrappers loses emphasis outside the layout cards.
+        const strong = tag === 'strong' || tag === 'b' || element.getAttribute('data-d-default-strong') !== null ||
+          (PAGE.focus?.smartUi && (tag === 'p' || tag === 'span') && element.getAttribute('data-d-component') === 'Text' &&
+            Number.parseFloat(getComputedStyle(element).fontWeight) >= 600)
+        const children = () => [...element.childNodes].map((child) => render(child, depth, strongContext || strong || heading)).join('')
+        const emphasis = body => {
+          if (!strong || strongContext || !body.trim()) return body
+          // Delimiters must touch non-whitespace, especially in inline Text spans.
+          return body.replace(/^(\s*)([\s\S]*?\S)(\s*)$/, (_, before, text, after) => before + '**' + text + '**' + after)
+        }
+        const chart = PAGE.answerCharts
+        if (chart && element.matches(chart.rootSelector)) return chartMarkdown(element, chart)
+        // ChatGPT's current renderer uses a span marker for inline code instead of a
+        // semantic <code> element. Preserve the Markdown delimiter so the backup transcript
+        // renders the same gray monospace pill as the native page.
+        if (element.getAttribute('data-markdown-copy') === 'inline-code') {
+          return `\`${String(element.textContent || '').replace(/\`/g, '\\\`')}\``
+        }
+
+        if (tag === 'br') return '\n'
+        if (tag === 'hr') return '\n\n---\n\n'
+        if (tag === 'pre') {
+          const code = element.querySelector('code')
+          return renderCode(code || element, codeLanguage(code) || codeLanguage(element))
+        }
+        if (tag === 'code') return `\`${String(element.textContent || '').replace(/\`/g, '\\`')}\``
+        if (tag === 'strong' || tag === 'b') return emphasis(children())
+        if (tag === 'em' || tag === 'i') return `*${children()}*`
+        if (tag === 'del' || tag === 's') return `~~${children()}~~`
+        if (tag === 'a') {
+          const label = children().trim() || String(element.getAttribute('href') || '')
+          const href = String(element.getAttribute('href') || '')
+          return href ? `[${label}](${href})` : label
+        }
+        if (heading) return `\n\n${'#'.repeat(Number(tag[1]))} ${children().trim()}\n\n`
+        if (tag === 'blockquote') {
+          const body = children().trim().split('\n').map((line) => `> ${line}`).join('\n')
+          return `\n\n${body}\n\n`
+        }
+        if (tag === 'ul' || tag === 'ol') {
+          // AI Studio wraps every <li> in its own `ms-cmark-node` element, so the list had no direct
+          // items and the whole list vanished from the focus view (user screenshot 2026-12-02). Only
+          // when there are no direct items, take the items that belong to THIS list, not a nested one.
+          const direct = [...element.children].filter((child) => child.tagName.toLowerCase() === 'li')
+          const owned = direct.length ? direct : [...element.querySelectorAll('li')].filter((item) => item.parentElement?.closest('ul, ol') === element)
+          const items = owned
+            .map((child, index) => {
+              const prefix = tag === 'ol' ? `${index + 1}. ` : '- '
+              // Continuation paragraphs (including display math) belong to this item.
+              // Render nested lists relative to it, then indent every continuation.
+              const body = render(child, 0, strongContext).trim()
+              const indent = ' '.repeat(prefix.length)
+              return prefix + body.replace(/\n/g, '\n' + indent)
+            })
+            .join('\n')
+          return `\n${items}\n`
+        }
+        if (tag === 'li') return children()
+        if (tag === 'p') return `\n\n${emphasis(children().trim())}\n\n`
+        if (tag === 'table') {
+          const rows = [...element.querySelectorAll('tr')].map((row) =>
+            [...row.querySelectorAll(':scope > th, :scope > td')].map((cell) => render(cell, depth, strongContext).trim().replace(/\s*\n+\s*/g, ' ').replace(/\|/g, '\\|'))
+          )
+          if (rows.length === 0) return children()
+          const width = Math.max(...rows.map((row) => row.length))
+          const normalized = rows.map((row) => [...row, ...Array(Math.max(0, width - row.length)).fill('')])
+          const header = normalized[0]
+          const body = normalized.slice(1)
+          return `\n\n| ${header.join(' | ')} |\n| ${header.map(() => '---').join(' | ')} |${body.length ? `\n${body.map((row) => `| ${row.join(' | ')} |`).join('\n')}` : ''}\n\n`
+        }
+        if (tag === 'div' || tag === 'section' || tag === 'article') return emphasis(children())
+        return emphasis(children())
       }
-      if (tag === 'code') return `\`${String(element.textContent || '').replace(/\`/g, '\\`')}\``
-      if (tag === 'strong' || tag === 'b') return emphasis(children())
-      if (tag === 'em' || tag === 'i') return `*${children()}*`
-      if (tag === 'del' || tag === 's') return `~~${children()}~~`
-      if (tag === 'a') {
-        const label = children().trim() || String(element.getAttribute('href') || '')
-        const href = String(element.getAttribute('href') || '')
-        return href ? `[${label}](${href})` : label
-      }
-      if (heading) return `\n\n${'#'.repeat(Number(tag[1]))} ${children().trim()}\n\n`
-      if (tag === 'blockquote') {
-        const body = children().trim().split('\n').map((line) => `> ${line}`).join('\n')
-        return `\n\n${body}\n\n`
-      }
-      if (tag === 'ul' || tag === 'ol') {
-        // AI Studio wraps every <li> in its own `ms-cmark-node` element, so the list had no direct
-        // items and the whole list vanished from the focus view (user screenshot 2026-12-02). Only
-        // when there are no direct items, take the items that belong to THIS list, not a nested one.
-        const direct = [...element.children].filter((child) => child.tagName.toLowerCase() === 'li')
-        const owned = direct.length ? direct : [...element.querySelectorAll('li')].filter((item) => item.parentElement?.closest('ul, ol') === element)
-        const items = owned
-          .map((child, index) => {
-            const prefix = tag === 'ol' ? `${index + 1}. ` : '- '
-            // Continuation paragraphs (including display math) belong to this item.
-            // Render nested lists relative to it, then indent every continuation.
-            const body = render(child, 0, strongContext).trim()
-            const indent = ' '.repeat(prefix.length)
-            return prefix + body.replace(/\n/g, '\n' + indent)
-          })
-          .join('\n')
-        return `\n${items}\n`
-      }
-      if (tag === 'li') return children()
-      if (tag === 'p') return `\n\n${emphasis(children().trim())}\n\n`
-      if (tag === 'table') {
-        const rows = [...element.querySelectorAll('tr')].map((row) =>
-          [...row.querySelectorAll(':scope > th, :scope > td')].map((cell) => render(cell, depth, strongContext).trim().replace(/\s*\n+\s*/g, ' ').replace(/\|/g, '\\|'))
-        )
-        if (rows.length === 0) return children()
-        const width = Math.max(...rows.map((row) => row.length))
-        const normalized = rows.map((row) => [...row, ...Array(Math.max(0, width - row.length)).fill('')])
-        const header = normalized[0]
-        const body = normalized.slice(1)
-        return `\n\n| ${header.join(' | ')} |\n| ${header.map(() => '---').join(' | ')} |${body.length ? `\n${body.map((row) => `| ${row.join(' | ')} |`).join('\n')}` : ''}\n\n`
-      }
-      if (tag === 'div' || tag === 'section' || tag === 'article') return emphasis(children())
-      return emphasis(children())
+
+      return render(root)
+        .replace(/[ \t]+\n/g, '\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim()
+        .replace(/(^|\n)([ \t]*)\u0000focus-code:(\d+)\u0000/g, (_, before, indent, index) =>
+          before + indent + codeMarkdown[Number(index)].replace(/\n/g, '\n' + indent))
     }
 
-    const markdown = render(root)
-      .replace(/[ \t]+\n/g, '\n')
-      .replace(/\n{3,}/g, '\n\n')
-      .trim()
-      .replace(/(^|\n)([ \t]*)\u0000focus-code:(\d+)\u0000/g, (_, before, indent, index) =>
-        before + indent + codeMarkdown[Number(index)].replace(/\n/g, '\n' + indent))
+    const markdown = roots.length === 1
+      ? renderRoot(roots[0])
+      : roots.map(renderRoot).filter(Boolean).join('\n\n')
     const imageMarkdown = !rawRoot && PAGE.answerImages && !replyIsGenerating(node) ? readAnswerImageMarkdown(node, layouts) : ''
     const answer = imageMarkdown ? (markdown + imageMarkdown).trim() : markdown
     const thinkingStatus = typeof PAGE !== 'undefined' && PAGE.assistantThinkingStatusPattern
@@ -3678,7 +4106,9 @@
       const exact = data.models.filter(option => option.label.toLowerCase() === label.toLowerCase())
       const matching = exact.length ? exact : data.models.filter(option => focusGeminiModelName(option.label) === focusGeminiModelName(label))
       data.model = checked.length === 1 ? checked[0].value : matching.length === 1 ? matching[0].value : null
-      if (data.effortSupported === false) return { ...data, models: data.models.slice(), efforts: [] }
+      // The closed picker may show the active label before the options have been read.
+      const visibleLabel = data.model === null && label && label.length <= 100 && !/[\u0000-\u001f]/.test(label) ? { modelLabel: label } : {}
+      if (data.effortSupported === false) return { ...data, ...visibleLabel, models: data.models.slice(), efforts: [] }
       if (focusModelCache.effortModel !== data.model) {
         data.efforts = []
         focusModelCache.effortModel = data.model
@@ -3694,7 +4124,7 @@
         if (checkedEfforts.length === 1) selected = checkedEfforts[0].value
       }
       data.effort = data.efforts.some(option => option.value === selected) ? selected : null
-      return { ...data, models: data.models.slice(), efforts: data.efforts.slice() }
+      return { ...data, ...visibleLabel, models: data.models.slice(), efforts: data.efforts.slice() }
     }
     if (menu) {
       // Both tracks stay mounted, and a legacy submenu can mount additional radios.
@@ -4007,13 +4437,14 @@
   }
 
   const buildReplyParts = (node, answer, reasoningRoot, progress, rules) => {
+    const answerRoots = PAGE.assistantReplyHasSections && node && answer ? replySectionsOf(node) : (answer ? [answer] : [])
     const rawThoughts = [...new Set((rules.reasoningSelectors || []).flatMap(selector => [...(reasoningRoot.querySelectorAll?.(selector) || [])]))]
-      .filter(thought => (!answer || (thought !== answer && !answer.contains(thought) && !thought.contains(answer))) &&
+      .filter(thought => !answerRoots.some(root => thought === root || root.contains(thought) || thought.contains(root)) &&
         (!progress || (!progress.panel.contains?.(thought) && !thought.contains?.(progress.panel))))
     const thoughts = outermostElements(rawThoughts)
     // A pending group also holds the user's own message: its links are not sources.
     const sources = node ? [...(node.querySelectorAll?.('a[href]') || [])].filter(link =>
-      !answer?.contains(link) && !thoughts.some(thought => thought.contains(link))) : []
+      !answerRoots.some(root => root.contains(link)) && !thoughts.some(thought => thought.contains(link))) : []
     const ordered = [...thoughts.map(element => ({ kind: 'reasoning', element })),
       ...(progress ? [{ kind: 'reasoning', element: progress.panel, progress: progress.progress }] : []),
       ...sources.map(element => ({ kind: 'search', element }))]
@@ -4471,7 +4902,16 @@
           state.commandRecoveryUsed = false
         }
         // Once a message actually goes out, the next assistant turn is ours.
-        setReplyWaiting(Date.now(), isRaw ? 'result-sent' : 'user-sent', null, sendContext.computerBaseline, sendContext.commandResult === true)
+        const sendGroupTurnId = sendContext.scope?.group ? sendContext.scope.token : null
+        const sendUserText = isRaw ? '' : userTextOf(text)
+        setReplyWaiting(
+          Date.now(),
+          isRaw ? 'result-sent' : 'user-sent',
+          null,
+          sendContext.computerBaseline,
+          sendContext.commandResult === true,
+          isRaw ? null : { baselineReplyId: replyBaselineId || null, groupTurnId: sendGroupTurnId, expectedHint: sendUserText }
+        )
         state.taskActive = true
         // Ignore only the assistant turn that existed BEFORE this send. Never
         // baseline the new placeholder/reply that may already have appeared.
@@ -4485,6 +4925,7 @@
         scheduleScrollToBottom()
       }
       if (ok && !isRaw) report({ event: 'user-message', text: userTextOf(text), attachmentToken: attachmentToken || undefined,
+        baselineReplyId: replyBaselineId || null,
         ...(sendContext.scope?.group ? { submissionId: 'user:group:' + sendContext.scope.token } : {}),
         ...(sendContext.userSkills ? { userSkills: sendContext.userSkills } : {}),
         ...(sendContext.reviewToken ? { reviewToken: sendContext.reviewToken, taskPromptGeneration: sendContext.taskPromptGeneration } : {}),
@@ -4504,6 +4945,7 @@
                 taskPromptGeneration: sendContext.taskPromptGeneration }
             : {
                 event: 'sent', text: userTextOf(text).slice(0, 400),
+                baselineReplyId: replyBaselineId || null,
                 promptInjected: sendContext.promptInjected,
                 injectionPlanToken: sendContext.injectionPlanToken,
                 replyProtocolVersion: sendContext.replyProtocolVersion,
@@ -4535,6 +4977,15 @@
     if (sendContext.scope?.group && location.pathname !== sendContext.scope.path) {
       state.programmatic = false
       if (done) done(sendContext.scope.attempted ? 'stuck' : 'cancelled')
+      return
+    }
+
+    if (sendContext.scope?.canSubmit && !sendContext.scope.canSubmit()) {
+      const current = getComposer()
+      if (current && composerMatches(current, text)) insertText(current, '')
+      groupDraft = null
+      state.programmatic = false
+      if (done) done(sendContext.scope.attempted ? 'stuck' : 'conversation-changed')
       return
     }
 
@@ -6510,8 +6961,13 @@
   }
   const dsmlInProse = (text, node) => {
     if (!DSML_MARKUP.test(String(text || '')) || looksLikeJsonEnvelope(text)) return false
+    if (typeof findMatchingRawDeepSeekReply === 'function') {
+      const rawMatch = findMatchingRawDeepSeekReply(text)
+      if (rawMatch) return DSML_MARKUP.test(normalizeDsmlToolCalls(rawMatch))
+    }
     const root = node ? replyRootOf(node) : null
     if (!root) return true
+    if (typeof dsmlHasCorruptedMarkdown === 'function' && dsmlHasCorruptedMarkdown(root)) return true
     let prose = String(root.textContent || '')
     for (const quoted of root.querySelectorAll('pre, code, blockquote')) {
       if (!quoted.parentElement?.closest('pre, code, blockquote')) prose = prose.replace(String(quoted.textContent || ''), '')
@@ -6545,6 +7001,7 @@
     report({ event: 'native-edit', reason: `${nativeRetryPrefix(kind)}-detected`, messageId, attempt: safetyLeak.count })
     if (safetyLeak.count >= 2) {
       safetyLeak.failedKey = messageId
+      safetyLeak.exhausted = true
       report({ event: 'native-edit', reason: `${nativeRetryPrefix(kind)}-limit`, messageId, attempt: safetyLeak.count })
       return false
     }
@@ -7154,6 +7611,10 @@
         position: PAGE.fileTurnPositionAttr ? node.getAttribute(PAGE.fileTurnPositionAttr) : null }
       // The model has finished this reply. It is no longer generating a command.
       setReplyWaiting(0, 'command-format-error', messageId)
+    } else if (issue.reason === 'invalid-question' && state.awaitingReplySince !== 0 && !state.replyActionDetected) {
+      // Live clarification still runs with terminal mode off; release the waiting state
+      // so an unusable question does not stay stuck as "working".
+      setReplyWaiting(0, 'command-format-error', messageId)
     }
     report({ event: 'parse-failed', messageId, live, ...issue, commandSource: input.source,
       parseFailureToken: failure.token, recoveryStatus: failure.status,
@@ -7181,7 +7642,7 @@
           pending.actionDetected !== state.replyActionDetected) return
       const latest = latestReplyNode(queryAllAssistant())
       if (!latest || !latest.isConnected || !isAssistantTurn(latest)) return
-      const current = input.issue?.reason === 'invalid-read-files'
+      const current = input.issue?.reason === 'invalid-read-files' || input.issue?.reason === 'invalid-question'
         ? { text: readReplyText(latest), source: 'rendered' }
         : readCommandText(latest)
       if (replyIsGenerating(latest) || turnKeyOf(latest) !== messageId ||
@@ -7253,6 +7714,12 @@
     if (!Array.isArray(items) || items.length < 1 || items.length > 20) return null
     const questions = []
     for (const item of items) {
+      if (typeof item === 'string') {
+        const text = item.trim()
+        if (!text || text.length > 16000) return null
+        questions.push({ question: text, placeholder: '', options: [] })
+        continue
+      }
       if (!item || typeof item !== 'object') return null
       if (typeof item.question !== 'string' || !item.question.trim() || item.question.length > 16000) return null
       if (item.placeholder !== undefined && (typeof item.placeholder !== 'string' || item.placeholder.length > 1000)) return null
@@ -8093,6 +8560,17 @@
       state.lastCommandMessageId = messageId
       setReplyWaiting(0, 'non-command-reply', messageId)
       const dsmlSuppressed = dsmlInProse(text, latest)
+      const dsmlRawMatch = dsmlSuppressed ? findMatchingRawDeepSeekReply(text) : null
+      const dsmlSuppressedReason = !dsmlSuppressed ? undefined
+        : !PAGE.nativeEdit?.retryDsmlByEditing ? 'disabled'
+        : safetyLeak.exhausted && safetyLeak.failedKey === messageId ? 'limit'
+        : 'failed'
+      const dsmlCorruptedMarkdown = dsmlSuppressed && !dsmlRawMatch && dsmlHasCorruptedMarkdown(replyRootOf(latest))
+      const dsmlRawMeta = dsmlSuppressed && PAGE.rawResponseCapture === 'deepseek' ? dsmlRawDiagnostics(dsmlRawMatch) : null
+      if (dsmlSuppressed && PAGE.rawResponseCapture === 'deepseek' && !dsmlRawMatch) {
+        const mismatch = dsmlRawMismatchInfo(text)
+        if (mismatch) report({ event: 'dsml-raw-mismatch', ...mismatch })
+      }
       if (completed || dsmlSuppressed) {
         state.taskActive = false
         if (completed) {
@@ -8111,7 +8589,13 @@
         if (fallback) watchFallbackMarkdown(latest, messageId, completion.path)
       }
       report({ event: 'task-finished', messageId, completed, live: true,
-        ...(dsmlSuppressed ? { dsmlSuppressed: true } : {}),
+        ...(dsmlSuppressed ? {
+          dsmlSuppressed: true,
+          dsmlSuppressedReason,
+          dsmlRetryCount: safetyLeak.count,
+          ...(dsmlCorruptedMarkdown ? { dsmlCorruptedMarkdown: true } : {}),
+          ...(dsmlRawMeta || {})
+        } : {}),
         taskPromptGeneration: completion.generation, pagePath: completion.path,
         ...completionSource, computerPageEpoch })
       if (refusal) {
@@ -8157,6 +8641,9 @@
       noteScan('', 'no-visible-turns')
       return
     }
+    // Update pending send tracking before completed-reply-history can exit early,
+    // so short stop-button transitions between watchdog ticks are still observed.
+    updatePendingSendCheck(node, false)
     // A newer turn can temporarily disappear while the site updates its visible branch.
     // A previously reported completion must never consume the current reply wait.
     const completedReply = completionKeyOf(node)
@@ -8247,6 +8734,15 @@
       noteScan(messageId, 'still-generating')
       return
     }
+    if (PAGE.rawResponseCapture === 'deepseek' && DSML_MARKUP.test(text) && hasPendingRawDeepSeekReply()) {
+      if (!dsmlRawWait || dsmlRawWait.messageId !== messageId) dsmlRawWait = { messageId, startedAt: Date.now() }
+      if (Date.now() - dsmlRawWait.startedAt < 2000) {
+        scheduleCheck()
+        return
+      }
+    } else {
+      dsmlRawWait = null
+    }
     const unrenderedProtocol = !focusReviewToken && hasUnrenderedProtocolCodeBlock(node)
     if (text.trim()) {
       if (!unrenderedProtocol) emptyTextRetry = null
@@ -8310,25 +8806,27 @@
       return
     }
     if (looksLikeQuestionReply(text)) {
+      const question = extractQuestion(text)
+      if (question) restoreFailedCommandWait(node, messageId)
       // Live clarification continues even when terminal command execution is disabled.
       if (state.awaitingReplySince === 0) {
         state.lastCommandMessageId = messageId
         noteScan(messageId, 'question-not-live')
         // Not asked again, but kept for 重新执行指令 — an old question can still be replayed.
-        const history = extractQuestion(text)
-        if (history) report({ event: 'question-history', messageId, rawJson: history.rawJson })
+        if (question) report({ event: 'question-history', messageId, rawJson: question.rawJson })
         scheduleAutoExpandThinking(node, 120)
         return
       }
-      const question = extractQuestion(text)
       if (!question) {
-        if (state.lastUnparsedMessageId !== messageId) {
-          state.lastUnparsedMessageId = messageId
-          report({ event: 'parse-failed', text: text.slice(0, 2000), reason: 'invalid-question' })
-        }
+        commandParseFailed(node, messageId, { text, source: 'rendered', issue: {
+          reason: 'invalid-question', parseErrorCode: 'invalid-question', parseErrorField: 'questions', parseErrorOffset: 0
+        } })
         return
       }
+      pendingCommandFailure = null
       state.lastCommandMessageId = messageId
+      state.failedCommand = null
+      state.commandRecoveryUsed = false
       const { sourceSubmissionId, taskPromptGeneration, pagePath, computerPageEpoch: pageEpoch } = legacyTaskSource(node)
       const taskSource = sourceSubmissionId ? { sourceSubmissionId, taskPromptGeneration, pagePath, pageEpoch } : null
       setReplyWaiting(0, 'question-detected', messageId)
@@ -9086,6 +9584,12 @@
     if (PAGE.fileUserTurnSelector && /:assistant$/.test(String(roleNode?.getAttribute('data-content-search-unit-key') || ''))) return false
     return !(PAGE.fileAssistantSelectors || []).some((selector) => node.matches?.(selector) || node.querySelector?.(selector))
   })
+  const agentAssistantBoundary = () => {
+    const user = fileUserTurns().filter(isVisibleElement).sort((a, b) =>
+      a === b ? 0 : a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1).at(-1)
+    const marker = String(user?.textContent || '').match(/【(W2T_AGENT_[a-f0-9]{32})】/)?.[1] || ''
+    return { user, marker, hasHistory: !!user || queryAllMessages().some(isVisibleElement) }
+  }
   const fileTurnBoundary = (parent, unit) => ({
     hasOtherMessages: [...PAGE.messageSelectors, ...(PAGE.fileUserTurnSelector ? [PAGE.fileUserTurnSelector] : [])].some((selector) => parent.matches(selector) || [...parent.querySelectorAll(selector)].some((message) => message !== unit && !unit.contains(message))),
     hasAssistant: PAGE.assistantReplySelectors.some((selector) => parent.matches(selector) || parent.querySelector(selector)),
@@ -9154,42 +9658,205 @@
     if (PAGE.fileImagesMayUseNames && names.every((name) => name.method !== 'missing')) return true
     return images.length >= imagesExpected && files.every((file, index) => file.mimeType.startsWith('image/') || names[index].method !== 'missing')
   }
+  const stripRenderedMarkup = (value) => String(value || '')
+    .replace(/~{3,}|`+/g, '')
+    .replace(/[\u200b-\u200d\u2060\u2063\ufeff]+/g, '')
+  const markdownTableCells = (value) => {
+    const line = value.trim()
+    const cells = []
+    let start = 0
+    for (const match of line.matchAll(/\\.|\|/g)) {
+      if (match[0] !== '|') continue
+      if (match.index > 0) cells.push(line.slice(start, match.index))
+      start = match.index + 1
+    }
+    if (!start) return null
+    if (start < line.length) cells.push(line.slice(start))
+    return cells
+  }
+  const stripInlineMarkdown = (value) => stripRenderedMarkup(value).replace(/\*\*|__|~~/g, '')
+  // Normalize Markdown syntax that chat UIs strip when rendering submitted user bubbles:
+  // headings, blockquotes, list markers, thematic breaks, code fences/backticks, emphasis,
+  // strike markers, and delimiters of tables outside code fences.
+  const stripMarkdownLines = (value) => {
+    const lines = String(value || '').split(/\r?\n/)
+    const normalized = []
+    let fence = ''
+    let tableColumns = 0
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i]
+      const fenceMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
+      if (fence) {
+        if (fenceMatch?.[1].startsWith(fence) && !fenceMatch[2].trim()) fence = ''
+        else normalized.push(line)
+        continue
+      }
+      if (fenceMatch && (fenceMatch[1][0] === '~' || !fenceMatch[2].includes('`'))) {
+        fence = fenceMatch[1]
+        tableColumns = 0
+        continue
+      }
+      const startsBlock = /^(?: {4}|\t| {0,3}(?:#{1,6}(?:\s|$)|>|(?:[-*+]|\d+[.)])\s))/.test(line)
+      const cells = startsBlock ? null : markdownTableCells(line)
+      if (tableColumns && cells?.length) {
+        normalized.push(cells.slice(0, tableColumns).join('').replace(/\\([\\|])/g, '$1'))
+      } else {
+        tableColumns = 0
+        const header = cells ?? (!startsBlock && line.trim() ? [line] : [])
+        const separator = header.length && i + 1 < lines.length ? markdownTableCells(lines[i + 1]) : null
+        if (separator?.length === header.length && separator.every(cell => /^:?-+:?$/.test(cell.trim()))) {
+          tableColumns = header.length
+          normalized.push(header.join('').replace(/\\([\\|])/g, '$1'))
+          i++
+        } else {
+          normalized.push(line
+            .replace(/^\s{0,3}#{1,6}\s+/, '')
+            .replace(/^\s*>\s?/, '')
+            .replace(/^\s*(?:[-*+•◦▪‣]|\d+[.)])\s+/, '')
+            .replace(/^\s*[-*_]{3,}\s*$/, ''))
+        }
+      }
+    }
+    return stripInlineMarkdown(normalized.join('')).replace(/\s+/g, '')
+  }
   const groupedFileCaption = (node, rules) => [...node.querySelectorAll(rules.captionSelector)]
-    .map(chunk => String(chunk.innerText || '').replace(/\s+/g, '')).join('')
-  const groupedFileBaseline = (turns, rules) => ({
-    captions: new Map(turns.map(turn => [fileUserTurnKey(turn), groupedFileCaption(turn, rules)])),
-    chunks: new Set(turns.flatMap(turn => [...turn.querySelectorAll(rules.chunkSelector)].map(chunk => chunk.id)).filter(Boolean))
-  })
+    .map(chunk => String(chunk.innerText || '')).join('\n')
+  const groupedFileBaseline = (turns, rules) => {
+    const captions = new Map()
+    for (const turn of turns) {
+      const caption = groupedFileCaption(turn, rules)
+      const key = fileUserTurnKey(turn)
+      captions.set(turn, caption)
+      if (key) captions.set(key, caption)
+    }
+    return { captions, chunks: new Set(turns.flatMap(turn => [...turn.querySelectorAll(rules.chunkSelector)].map(chunk => chunk.id)).filter(Boolean)) }
+  }
   // AI Studio puts each attachment before the caption in separate User rows.
   // Stable chunk ids prove which cards were added by this submission even when
   // a retry causes the page to reuse the last user row (December 3 probe).
-  const groupedFileConfirmation = (baseline, files, expectedCaption) => {
+  const groupedFileConfirmation = (baseline, files, { expectedCaption, allowMarkdownMatch, plainExpected, mdExpected }) => {
     const rules = PAGE.fileGroupedUserTurns
     const rows = queryAllMessages()
     const user = node => node.matches(PAGE.fileUserTurnSelector)
     const index = rows.findLastIndex(row => user(row) && isVisibleElement(row))
     const turn = rows[index]
-    if (!turn) return { turn: null, newTurnSeen: false, turnFilesSeen: false, text: '', prefix: false, seen: false }
-    const text = groupedFileCaption(turn, rules)
-    const previous = baseline.captions.get(fileUserTurnKey(turn))
-    const added = previous && text.startsWith(previous) ? text.slice(previous.length) : text
-    const prefix = expectedCaption.length > FILE_CAPTION_PREFIX && !added.includes(expectedCaption) && added.includes(expectedCaption.slice(0, FILE_CAPTION_PREFIX))
-    const seen = expectedCaption ? added.includes(expectedCaption) || prefix : !text
-    let cards = 0, images = 0
-    for (let i = index; i >= 0 && index - i <= files.length; i--) {
+    const imagesExpected = files.filter(file => file.mimeType.startsWith('image/')).length
+    if (!turn) {
+      return {
+        turn: null, newTurnSeen: false, turnFilesSeen: false, previewsMatch: false, unmatchedRowsMatch: false, text: '', prefix: false, seen: false,
+        groupedDiag: {
+          priorRowsWalked: 0, breakReason: 'none', cardsFound: 0, imagesFound: 0, previewCardsFound: 0, previewImagesFound: 0,
+          expectedFiles: files.length, expectedImages: imagesExpected, priorRole: 'none',
+          priorCaptionLength: 0, priorChunkCount: 0, priorChunkWithIdCount: 0,
+          priorNewChunkCount: 0, priorCardCount: 0
+        }
+      }
+    }
+    const text = groupedFileCaption(turn, rules).replace(/\s+/g, '')
+    const previous = baseline.captions.get(turn) ?? baseline.captions.get(fileUserTurnKey(turn))
+    const plainText = stripRenderedMarkup(text)
+    const mdText = allowMarkdownMatch ? stripInlineMarkdown(text) : ''
+    let rawAdded = text
+    let plainAdded = plainText
+    let mdAdded = mdText
+    if (previous !== undefined) {
+      const rawPrevious = previous.replace(/\s+/g, '')
+      const plainPrevious = stripRenderedMarkup(rawPrevious)
+      if (text.startsWith(rawPrevious)) {
+        rawAdded = text.slice(rawPrevious.length)
+        plainAdded = stripRenderedMarkup(rawAdded)
+        mdAdded = allowMarkdownMatch ? stripInlineMarkdown(rawAdded) : ''
+      } else {
+        // A reused row may render its original Markdown while the new caption is still pending.
+        // An unrecognized prefix makes that row's text ambiguous until a new caption row arrives.
+        rawAdded = ''
+        plainAdded = plainPrevious && plainText.startsWith(plainPrevious) ? plainText.slice(plainPrevious.length) : ''
+        mdAdded = allowMarkdownMatch ? stripInlineMarkdown(plainAdded) : ''
+        if (!plainAdded && allowMarkdownMatch) {
+          const previousMarkdown = [stripInlineMarkdown(rawPrevious), stripMarkdownLines(previous)]
+            .find(candidate => candidate && mdText.startsWith(candidate))
+          mdAdded = previousMarkdown ? mdText.slice(previousMarkdown.length) : ''
+        }
+      }
+    }
+    const exactSeen = expectedCaption ? rawAdded.includes(expectedCaption) : !text
+    const exactPrefix = !!expectedCaption && expectedCaption.length > FILE_CAPTION_PREFIX && !exactSeen &&
+      rawAdded.includes(expectedCaption.slice(0, FILE_CAPTION_PREFIX))
+    const plainExactSeen = !!expectedCaption && plainExpected.length > 0 && plainAdded.includes(plainExpected)
+    const plainPrefix = !!expectedCaption && plainExpected.length > FILE_CAPTION_PREFIX && !plainExactSeen &&
+      plainAdded.includes(plainExpected.slice(0, FILE_CAPTION_PREFIX))
+    const mdExactSeen = allowMarkdownMatch && !!expectedCaption && mdExpected.length > 0 && mdAdded.includes(mdExpected)
+    const mdPrefix = allowMarkdownMatch && !!expectedCaption && mdExpected.length > FILE_CAPTION_PREFIX && !mdExactSeen &&
+      mdAdded.includes(mdExpected.slice(0, FILE_CAPTION_PREFIX))
+    const prefix = exactPrefix || plainPrefix || mdPrefix
+    const seen = expectedCaption ? (exactSeen || exactPrefix || plainExactSeen || plainPrefix || mdExactSeen || mdPrefix) : !text
+    let cards = 0, images = 0, previewCards = 0, previewImages = 0, priorRowsWalked = 0, breakReason = 'none'
+    for (let i = index; i >= 0; i--) {
+      if (index - i > files.length) { breakReason = 'limit'; break }
       const row = rows[i]
-      if (!user(row) || !isVisibleElement(row) || (i !== index && groupedFileCaption(row, rules))) break
-      const chunks = [...row.querySelectorAll(rules.chunkSelector)].filter(chunk => chunk.id && !baseline.chunks.has(chunk.id))
-      const newCards = new Set(chunks.flatMap(chunk => [...chunk.querySelectorAll(PAGE.fileAttachmentCardSelector)]))
+      if (!user(row)) { breakReason = 'non-user'; break }
+      if (!isVisibleElement(row)) { breakReason = 'hidden'; break }
+      if (i !== index && groupedFileCaption(row, rules).trim()) { breakReason = 'has-caption'; break }
+      const rowKey = fileUserTurnKey(row)
+      const newKeyedRow = rowKey && !baseline.captions.has(rowKey) && !baseline.captions.has(row)
+      let rowCards = 0
+      for (const card of row.querySelectorAll(PAGE.fileAttachmentCardSelector)) {
+        const chunk = card.closest(rules.chunkSelector)
+        if (!chunk || (chunk.id ? baseline.chunks.has(chunk.id) : !newKeyedRow)) continue
+        const image = card.matches(rules.imageCardSelector)
+        rowCards++
+        if (chunk.id) {
+          cards++
+          if (image) images++
+        } else {
+          previewCards++
+          if (image) previewImages++
+        }
+      }
       // A text-only caption may have no attachment. A preceding, unchanged
       // upload row is a boundary and cannot supply evidence for a later send.
-      if (i !== index && !newCards.size) break
-      cards += newCards.size
-      images += [...newCards].filter(card => card.matches(rules.imageCardSelector)).length
+      if (i !== index && !rowCards) { breakReason = 'no-new-card'; break }
+      if (i !== index) priorRowsWalked += 1
+      if (i === 0) breakReason = 'start'
     }
-    const imagesExpected = files.filter(file => file.mimeType.startsWith('image/')).length
-    return { turn, newTurnSeen: previous === undefined || added !== '' || cards > 0,
-      turnFilesSeen: cards === files.length && images === imagesExpected, text, prefix, seen }
+    const previewsMatch = cards + previewCards === files.length && images + previewImages === imagesExpected
+    const turnFilesSeen = previewsMatch && previewCards === 0
+    // AI Studio may render newly submitted attachment rows without matching ms-prompt-chunk /
+    // file-card elements yet (2026-12-22 live logs: newTurnCount=2, priorRole=user, priorChunkCount=0,
+    // priorCardCount=0). Only allow the render grace window when a brand-new keyed caption row is
+    // preceded by the exact count of brand-new empty, cardless user rows.
+    const isNewCardlessUserRow = row => {
+      if (!row || !user(row) || !isVisibleElement(row) || groupedFileCaption(row, rules).trim()) return false
+      const key = fileUserTurnKey(row)
+      return Boolean(key && !baseline.captions.has(key) && !baseline.captions.has(row) &&
+        row.querySelectorAll(PAGE.fileAttachmentCardSelector).length === 0)
+    }
+    let unmatchedRows = 0
+    if (files.length > 0 && cards === 0 && previewCards === 0 && previous === undefined &&
+        fileUserTurnKey(turn) && turn.querySelectorAll(PAGE.fileAttachmentCardSelector).length === 0) {
+      while (unmatchedRows < files.length && isNewCardlessUserRow(rows[index - 1 - unmatchedRows])) {
+        unmatchedRows++
+      }
+      if (unmatchedRows === files.length && isNewCardlessUserRow(rows[index - 1 - unmatchedRows])) unmatchedRows++
+    }
+    const unmatchedRowsMatch = files.length > 0 && unmatchedRows === files.length
+    const prior = index > 0 ? rows[index - 1] : null
+    const priorRole = !prior ? 'none'
+      : user(prior) ? 'user'
+        : prior.querySelector?.('[data-turn-role="Model"]') ? 'model' : 'other'
+    const priorAllChunks = prior ? [...prior.querySelectorAll(rules.chunkSelector)] : []
+    const priorDiagChunks = priorAllChunks.filter(chunk => chunk.id)
+    const groupedDiag = turnFilesSeen ? undefined : {
+      priorRowsWalked, breakReason, cardsFound: cards, imagesFound: images, previewCardsFound: previewCards, previewImagesFound: previewImages,
+      expectedFiles: files.length, expectedImages: imagesExpected, priorRole,
+      priorCaptionLength: prior && user(prior) ? groupedFileCaption(prior, rules).replace(/\s+/g, '').length : 0,
+      priorChunkCount: priorAllChunks.length,
+      priorChunkWithIdCount: priorDiagChunks.length,
+      priorNewChunkCount: priorDiagChunks.filter(chunk => chunk.id && !baseline.chunks.has(chunk.id)).length,
+      priorCardCount: prior ? prior.querySelectorAll(PAGE.fileAttachmentCardSelector).length : 0
+    }
+    return { turn, newTurnSeen: previous === undefined || !!(rawAdded || plainAdded || mdAdded) || cards > 0,
+      turnFilesSeen, previewsMatch, unmatchedRowsMatch, text, prefix, seen, ...(groupedDiag ? { groupedDiag } : {}) }
   }
   let fileSend = null
   const confirmedFileSends = new Set()
@@ -9234,26 +9901,17 @@
       // Correlate the human text, new user turn, attachments and cleared draft;
       // comparing the skill prefix strands an already-sent message as "confirming".
       const captionToMatch = fileSend.focus ? userTextOf(fileSend.focus.text) : dotResult?.text ?? fileSend.computer?.caption ?? fileSend.caption
-      const expectedCaption = captionToMatch ? captionToMatch.replace(/\s+/g, '') : ''
       const computerReceipt = dotResult?.computer ? dotComputerResultReceipt(dotResult.text) : ''
-      // ChatGPT and Claude render Markdown inside submitted user bubbles (dropping inline backticks,
-      // bold/strike markers, and leading list/heading/quote markers) while keeping raw text in the
-      // composer before submit (2026-12-21 ChatGPT and 2026-12-22 Claude captionDiag logs).
-      const stripRenderedMarkup = (value) => value.replace(/~{3,}|`+/g, '').replace(/[\u200b-\u200d\u2060\u2063\ufeff]+/g, '')
-      const stripMarkdownLines = (value) => String(value || '')
-        .split(/\r?\n/)
-        .map((line) => line
-          .replace(/^\s{0,3}#{1,6}\s+/, '')
-          .replace(/^\s*>\s?/, '')
-          .replace(/^\s*(?:[-*+•◦▪‣]|\d+[.)])\s+/, '')
-          .replace(/^\s*[-*_]{3,}\s*$/, ''))
-        .join('')
-        .replace(/~{3,}|`+/g, '')
-        .replace(/\*\*|__|~~/g, '')
-        .replace(/[\u200b-\u200d\u2060\u2063\ufeff]+/g, '')
-        .replace(/\s+/g, '')
-      const allowMarkdownMatch = !dot && !fileSend.computer && !computerReceipt
-      const mdExpected = stripMarkdownLines(captionToMatch)
+      if (!fileSend.captionMatch) {
+        const expectedCaption = captionToMatch ? captionToMatch.replace(/\s+/g, '') : ''
+        fileSend.captionMatch = {
+          expectedCaption,
+          allowMarkdownMatch: !dot && !fileSend.computer && !computerReceipt,
+          plainExpected: stripRenderedMarkup(expectedCaption),
+          mdExpected: stripMarkdownLines(captionToMatch)
+        }
+      }
+      const { expectedCaption, allowMarkdownMatch, plainExpected, mdExpected } = fileSend.captionMatch
       // ChatGPT folds a long user message (… 显示更多) and keeps only its start in the DOM
       // (2026-10-27: an 11043-character result was sent but never confirmed). Its opening
       // characters, together with the new turn, its files and the cleared draft, still identify it.
@@ -9263,10 +9921,9 @@
         const exactSeen = text.includes(expectedCaption)
         const exactPrefix = expectedCaption.length > FILE_CAPTION_PREFIX && !exactSeen && text.includes(expectedCaption.slice(0, FILE_CAPTION_PREFIX))
         const plainText = stripRenderedMarkup(text)
-        const plainExpected = stripRenderedMarkup(expectedCaption)
         const plainExactSeen = plainExpected.length > 0 && plainText.includes(plainExpected)
         const plainPrefix = plainExpected.length > FILE_CAPTION_PREFIX && !plainExactSeen && plainText.includes(plainExpected.slice(0, FILE_CAPTION_PREFIX))
-        const mdText = allowMarkdownMatch ? plainText.replace(/\*\*|__|~~/g, '') : ''
+        const mdText = allowMarkdownMatch ? stripInlineMarkdown(text) : ''
         const mdExactSeen = allowMarkdownMatch && mdExpected.length > 0 && mdText.includes(mdExpected)
         const mdPrefix = allowMarkdownMatch && mdExpected.length > FILE_CAPTION_PREFIX && !mdExactSeen && mdText.includes(mdExpected.slice(0, FILE_CAPTION_PREFIX))
         const prefix = exactPrefix || plainPrefix || mdPrefix
@@ -9284,7 +9941,7 @@
         draftCleared && expectedCaption && captionIn(tail).text.includes(expectedCaption) && turnShowsFiles(tail, fileSend.files)
         ? tail : null
       const isNew = (turn) => (keylessTail !== null && turn === keylessTail) || isNewFileUserTurn(turn, turns, baseline)
-      const grouped = PAGE.fileGroupedUserTurns && groupedFileConfirmation(baseline.grouped, fileSend.files, expectedCaption)
+      const grouped = PAGE.fileGroupedUserTurns && groupedFileConfirmation(baseline.grouped, fileSend.files, fileSend.captionMatch)
       // Prefer the new user row carrying the attachments and this caption, not a nested text node, an
       // assistant placeholder without an answer marker yet, or older history rendered after the send.
       const newest = grouped ? grouped.turn : turns.find((turn) => isNew(turn) && turnShowsFiles(turn, fileSend.files) && captionIn(turn).seen) ||
@@ -9301,10 +9958,13 @@
       // that state holds for FILE_RENDER_GRACE_MS, confirm it and flag the attachments as not yet visible.
       // A desktop step needs the observation image in the conversation before authorizing the next action.
       const turnSent = !fileSend.edited && draftCleared && newTurnSeen && captionSeen
-      const captionedTurnSent = turnSent && !!captionToMatch && !fileSend.computer && !fileSend.projectNotes && !dot
-      if (captionedTurnSent && !turnFilesSeen) fileSend.textSentSince ||= Date.now()
+      // In grouped turns an unkeyed card on a new row can be a preview while its chunk id loads.
+      // Keep waiting if the combined cards disagree with the submitted number or types.
+      const waitingForPreviews = turnSent && !!captionToMatch && !fileSend.computer && !fileSend.projectNotes && !dot &&
+        !turnFilesSeen && (!grouped || grouped.previewsMatch || grouped.unmatchedRowsMatch)
+      if (waitingForPreviews) fileSend.textSentSince ||= Date.now()
       else fileSend.textSentSince = 0
-      const filesPending = !grouped && captionedTurnSent && !turnFilesSeen && !!fileSend.textSentSince && Date.now() - fileSend.textSentSince >= FILE_RENDER_GRACE_MS
+      const filesPending = waitingForPreviews && Date.now() - fileSend.textSentSince >= FILE_RENDER_GRACE_MS
       const sent = turnSent && (turnFilesSeen || filesPending)
       if (sent) {
         const focus = fileSend.focus
@@ -9313,6 +9973,7 @@
         const resultInjection = fileSend.resultInjection
         const resultTextLength = fileSend.resultTextLength ?? 0
         const resultScope = fileSend.resultScope
+        const baselineAssistant = fileSend.baselineAssistant || null
         confirmedFileSends.add(token)
         if (confirmedFileSends.size > 8) confirmedFileSends.delete(confirmedFileSends.values().next().value)
         state.programmatic = false
@@ -9336,9 +9997,10 @@
           draftRejected = false
           state.replyActionDetected = false
           report({ event: 'user-message', text: userText, focusFiles, focusSendToken: token, attachmentToken: focus.attachmentToken,
+            baselineReplyId: baselineAssistant,
             submissionKind: focus.submissionKind, userSkills: focus.userSkills,
             ...(focus.group ? { submissionId: 'user:group:' + token } : {}) })
-          report({ event: 'sent', text: userText.slice(0, 400), promptInjected: focus.promptInjected,
+          report({ event: 'sent', text: userText.slice(0, 400), baselineReplyId: baselineAssistant, promptInjected: focus.promptInjected,
             ...focus.injection.metadata, taskPromptGeneration: focus.generation })
         } else {
           if (resultInjection) confirmPromptInjection(resultInjection.metadata)
@@ -9352,7 +10014,7 @@
         return filesPending ? { status: 'sent', filesPending: true } : { status: 'sent' }
       }
       let captionDiag
-      if (!captionSeen && !dot && !grouped && newest && expectedCaption.length > 0) {
+      if (!captionSeen && !dot && newest && expectedCaption.length > 0) {
         const longestPrefix = (haystack, needle) => {
           let low = 0, high = needle.length
           while (low < high) {
@@ -9397,7 +10059,6 @@
         const userMessageText = fallbackNode ? String(fallbackNode.textContent || '').replace(/\s+/g, '') : ''
         const plainTurn = stripRenderedMarkup(turnText)
         const plainRoot = stripRenderedMarkup(rootText)
-        const plainExpected = stripRenderedMarkup(expectedCaption)
         const rawMatchedPrefixLength = longestPrefix(turnText, expectedCaption)
         const plainMatchedPrefixLength = longestPrefix(plainTurn, plainExpected)
         const rootPlainMatchedPrefixLength = longestPrefix(plainRoot, plainExpected)
@@ -9452,6 +10113,7 @@
           strongCount: countTag('strong'),
           emCount: countTag('em'),
           blockquoteCount: countTag('blockquote'),
+          tableCount: countTag('table'),
           buttonCount: newest.querySelectorAll?.('button')?.length || 0,
           collapseToggleSeen: [...(newest.querySelectorAll?.('button') || [])].some((button) => /show more|expand|展开|显示更多/i.test(button.textContent || '')),
           expectedHasBacktick: /`/.test(captionToMatch),
@@ -9474,7 +10136,8 @@
         turnKeyPresent: !!fileUserTurnKey(newest), turnKeyKnown: fileSend.baselineUser.keys.has(fileUserTurnKey(newest)),
         baselineKeyCount: fileSend.baselineUser.keys.size, userTurnCount: turns.length,
         baselinePositionAvailable: fileSend.baselineUser.maxPosition !== null,
-        ...(captionDiag ? { captionDiag } : {})
+        ...(captionDiag ? { captionDiag } : {}),
+        ...(grouped?.groupedDiag ? { groupedDiag: grouped.groupedDiag } : {})
       }
     }
     // Whitespace-blind, like the confirmation's captionSeen: ChatGPT's composer adds a space before a URL it
@@ -9508,6 +10171,25 @@
       dotReply.toolMessageId === scope.messageId && dotReply.fileRequestId === scope.messageId)
 
   window[STATE_KEY] = {
+    updateDeepSeekRawState(meta) {
+      const store = ensureDeepSeekRawStore()
+      if (!store || !meta || typeof meta !== 'object') return false
+      if (typeof meta.attached === 'boolean') store.attached = meta.attached
+      if (Number.isSafeInteger(meta.pending) && meta.pending >= 0) store.pending = meta.pending
+      if (typeof meta.lastSeenEndpoint === 'string') store.lastSeenEndpoint = meta.lastSeenEndpoint
+      if (typeof meta.lastError === 'string') store.lastError = meta.lastError
+      return true
+    },
+    ingestDeepSeekRawReplies(records) {
+      const store = ensureDeepSeekRawStore()
+      if (!store || !Array.isArray(records)) return 0
+      let added = 0
+      for (const record of records) {
+        if (pushDeepSeekRawRecord(store, record)) added += 1
+      }
+      if (added > 0) scheduleCheck()
+      return added
+    },
     questionSourceMessageId(answer) {
       const node = queryAllAssistant().find(candidate => replyRootOf(candidate) === answer)
       return node ? turnKeyOf(node) : null
@@ -9537,7 +10219,7 @@
           fileSend.selected = false
         }
         state.programmatic = true
-        if (!fileSend.selected) { fileSend.chooserControls = new WeakSet(); fileSend.chooserSteps = {}; fileSend.lastChooserClick = null }
+        if (!fileSend.selected) { fileSend.chooserControls = new WeakSet(); fileSend.chooserSteps = {}; fileSend.lastChooserClick = null; fileSend.chooserStabilization = null }
         return fileSend.selected ? 'resume' : 'ok'
       }
       const root = attachmentRoot()
@@ -9555,7 +10237,7 @@
       input?.setAttribute('data-codex-file-input', token)
       state.programmatic = true
       fileSend = { token, files, input, selected: false, edited: false, submitted: false, baselineUser: null, baselineAssistant: null,
-        chooserControls: new WeakSet(), chooserSteps: {}, lastChooserClick: null }
+        chooserControls: new WeakSet(), chooserSteps: {}, lastChooserClick: null, chooserStabilization: null }
       return 'ok'
     },
     fileSendStatus,
@@ -9653,6 +10335,10 @@
         fileSend.chooserSteps[kind] = true
         fileSend.chooserControls.add(node)
         fileSend.lastChooserClick = { kind, node }
+        const menuHost = node.closest?.('[role="menu"], gem-menu, .mat-mdc-menu-panel')
+        const menuClasses = menuHost
+          ? (menuHost.getAttribute?.('class') || '').trim().split(/\s+/).filter((name) => /^[a-zA-Z0-9_-]{1,48}$/.test(name)).slice(0, 8)
+          : []
         return {
           status: result, kind, x, y,
           target: {
@@ -9660,6 +10346,11 @@
             dataTestId: node.getAttribute('data-test-id') || node.getAttribute('data-testid') || '',
             ariaExpanded: node.getAttribute('aria-expanded') || '',
             ariaHaspopup: node.getAttribute('aria-haspopup') || ''
+          },
+          measured: {
+            rect: { x: Math.round(rect.left), y: Math.round(rect.top), width: Math.round(rect.width), height: Math.round(rect.height) },
+            hitTag: hit?.tagName?.toLowerCase?.() || '',
+            ...(menuClasses.length ? { menuClasses } : {})
           }
         }
       }
@@ -9673,11 +10364,61 @@
         clone.querySelectorAll('svg, mat-icon, gem-icon, [aria-hidden="true"]').forEach((icon) => icon.remove())
         return labels.includes(collapse(node.getAttribute('aria-label') || '')) || labels.includes(collapse(clone.textContent || ''))
       })
+      const rectSnapshotOf = (node, menuHost) => {
+        const rect = node.getBoundingClientRect?.()
+        if (!rect || !Number.isFinite(rect.left) || !Number.isFinite(rect.top) || !Number.isFinite(rect.width) ||
+          !Number.isFinite(rect.height) || rect.width <= 0 || rect.height <= 0) return null
+        const menuRect = menuHost?.getBoundingClientRect?.()
+        const hasMenuRect = menuRect && Number.isFinite(menuRect.left) && Number.isFinite(menuRect.top) &&
+          Number.isFinite(menuRect.width) && Number.isFinite(menuRect.height) && menuRect.width > 0 && menuRect.height > 0
+        return {
+          left: rect.left, top: rect.top, width: rect.width, height: rect.height,
+          menuLeft: hasMenuRect ? menuRect.left : null, menuTop: hasMenuRect ? menuRect.top : null,
+          menuWidth: hasMenuRect ? menuRect.width : null, menuHeight: hasMenuRect ? menuRect.height : null
+        }
+      }
+      const boxesClose = (a, b) => !!a && !!b &&
+        ['left', 'top', 'width', 'height', 'menuLeft', 'menuTop', 'menuWidth', 'menuHeight'].every((key) =>
+          (a[key] === null && b[key] === null) ||
+          (typeof a[key] === 'number' && typeof b[key] === 'number' && Math.abs(a[key] - b[key]) <= 1))
+      const hasRunningMenuAnimation = (node, menuHost) => {
+        const target = menuHost || node
+        if (!target || typeof target.getAnimations !== 'function') return false
+        try {
+          return target.getAnimations({ subtree: true }).some((anim) =>
+            anim?.playState === 'running' && anim.effect?.getTiming?.().iterations !== Infinity)
+        } catch (_) {
+          return false
+        }
+      }
+      const waitForStableMenuItem = (node) => {
+        try { node.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }) } catch (_) { /* use the measured rect */ }
+        const menuHost = node.closest?.('[role="menu"], gem-menu, .mat-mdc-menu-panel')
+        const box = rectSnapshotOf(node, menuHost)
+        if (!box) return false
+        const now = Date.now()
+        const prev = fileSend.chooserStabilization
+        if (!prev || prev.node !== node || !boxesClose(prev.box, box)) {
+          fileSend.chooserStabilization = { node, box, firstSeenAt: now, stableSince: now }
+          return false
+        }
+        prev.box = box
+        if (now - prev.firstSeenAt < 800 && (now - prev.stableSince < 100 || hasRunningMenuAnimation(node, menuHost))) {
+          return false
+        }
+        return true
+      }
       // Only the unique local upload entry in a visible menu qualifies. Drive/photos,
       // hidden helper buttons and filenames mentioned in history cannot qualify.
-      // It can open a chooser directly OR expose the measured local submenu;
-      // the main process polls until the native chooser event arrives.
-      if (candidates.length === 1 && !fileSend.chooserSteps.caption && unused(candidates[0])) return clickOnce('caption', candidates[0], 'waiting')
+      // Wait for upward-opening menu animations to settle before returning a point,
+      // otherwise the measured local-upload rect can shift onto Google Drive mid-click.
+      if (candidates.length === 1 && !fileSend.chooserSteps.caption && unused(candidates[0])) {
+        if (!waitForStableMenuItem(candidates[0])) return 'waiting'
+        const click = clickOnce('caption', candidates[0], 'waiting')
+        if (click) fileSend.chooserStabilization = null
+        return click
+      }
+      if (!menus.length) fileSend.chooserStabilization = null
       if (!menus.length && !local.length && !fileSend.chooserSteps.menu) {
         const root = attachmentRoot()
         const menu = (PAGE.fileUploadMenuSelectors || []).flatMap((selector) => [...(root?.querySelectorAll(selector) || [])]).find(unused)
@@ -9695,7 +10436,11 @@
       fileSend.chooserControls.delete(click.node)
       delete fileSend.chooserSteps[click.kind]
       fileSend.lastChooserClick = null
+      if (click.kind === 'caption') fileSend.chooserStabilization = null
       return true
+    },
+    hasExternalPicker() {
+      return [...document.querySelectorAll('[role="dialog"].google-picker, .google-picker.modal-dialog')].some((node) => isVisibleElement(node))
     },
     fileChooserDiagnostics(token) {
       const root = attachmentRoot()
@@ -9978,7 +10723,109 @@
           }
           return ancestors
         })(),
-        ...attachmentInputDiagnostics(files, composer, root)
+        ...attachmentInputDiagnostics(files, composer, root),
+        ...(!composer ? {
+          composerVisibility: (() => {
+            const safeToken = (raw) => (typeof raw === 'string' && /^[a-zA-Z0-9_.:-]{1,80}$/.test(raw) ? raw : '')
+            const safeTag = (node) => safeToken(node?.tagName?.toLowerCase?.() || '')
+            const safeClasses = (node) => (node?.getAttribute?.('class') || '').trim().split(/\s+/).filter((name) => /^[a-zA-Z0-9_-]{1,48}$/.test(name)).slice(0, 6)
+            const rectInfo = (node) => {
+              const rects = typeof node?.getClientRects === 'function' ? node.getClientRects() : null
+              const rectCount = rects ? rects.length : null
+              const box = typeof node?.getBoundingClientRect === 'function' ? node.getBoundingClientRect() : null
+              const rect = box && [box.left, box.top, box.width, box.height].every(Number.isFinite)
+                ? { x: Math.round(box.left), y: Math.round(box.top), width: Math.round(box.width), height: Math.round(box.height) }
+                : null
+              return { rectCount, rect }
+            }
+            const visibilityOf = (node) => {
+              if (!node || typeof getComputedStyle !== 'function') return ''
+              try { return safeToken(getComputedStyle(node).visibility) } catch { return '' }
+            }
+            const childCustomTags = (rootNode) => {
+              const tags = []
+              const seen = new Set()
+              for (const child of [...(rootNode?.querySelectorAll?.('*') || [])].slice(0, 120)) {
+                const tag = safeTag(child)
+                if (!tag || !tag.includes('-') || seen.has(tag)) continue
+                seen.add(tag)
+                tags.push(tag)
+                if (tags.length >= 6) break
+              }
+              return tags
+            }
+            const editTurnSelector = PAGE.focus?.edit?.turnSelector || ':not(*)'
+            const nativeEditSelector = PAGE.nativeEdit?.rowSelector || ':not(*)'
+            const rawCandidates = [...new Set((PAGE.composerSelectors || []).flatMap((selector) => [...document.querySelectorAll(selector)]))]
+            const candidates = rawCandidates.slice(0, 6).map((node) => {
+              const { rectCount, rect } = rectInfo(node)
+              const blockedBy = []
+              for (let cur = node, depth = 0; cur && cur !== document && depth < 24; cur = cur.parentElement, depth++) {
+                const hasHidden = !!cur.hasAttribute?.('hidden')
+                const hasInert = !!cur.hasAttribute?.('inert')
+                const ariaHidden = cur.getAttribute?.('aria-hidden') === 'true'
+                const vis = visibilityOf(cur)
+                if (hasHidden || hasInert || ariaHidden || vis === 'hidden' || vis === 'collapse') {
+                  blockedBy.push({
+                    depth, tag: safeTag(cur), role: safeToken(cur.getAttribute?.('role') || ''),
+                    dataTestId: safeToken(cur.getAttribute?.('data-test-id') || cur.getAttribute?.('data-testid') || ''),
+                    classes: safeClasses(cur), hasHidden, hasInert, ariaHidden, visibility: vis
+                  })
+                  if (blockedBy.length >= 6) break
+                }
+              }
+              return {
+                tag: safeTag(node),
+                connected: node.isConnected !== false,
+                rectCount, rect,
+                visibility: visibilityOf(node),
+                inEditTurn: !!(node.closest?.(editTurnSelector) || node.closest?.(nativeEditSelector)),
+                hiddenAncestor: !!node.closest?.('[hidden]'),
+                inertAncestor: !!node.closest?.('[inert]'),
+                ariaHiddenAncestor: !!node.closest?.('[aria-hidden="true"]'),
+                blockedBy
+              }
+            })
+            const dialogs = [...document.querySelectorAll('[role="dialog"], mat-dialog-container, [aria-modal="true"]')]
+              .filter((node) => {
+                const { rectCount } = rectInfo(node)
+                return (rectCount ?? 0) > 0 || !!node.hasAttribute?.('open')
+              })
+              .slice(0, 4).map((node) => {
+                const { rect } = rectInfo(node)
+                return {
+                  tag: safeTag(node), role: safeToken(node.getAttribute?.('role') || ''),
+                  dataTestId: safeToken(node.getAttribute?.('data-test-id') || node.getAttribute?.('data-testid') || ''),
+                  ariaModal: safeToken(node.getAttribute?.('aria-modal') || ''),
+                  classes: safeClasses(node), rect, visible: isVisibleElement(node),
+                  textLength: collapse(node.textContent || '').length,
+                  childTags: childCustomTags(node)
+                }
+              })
+            const overlays = [...document.querySelectorAll('.cdk-overlay-pane')]
+              .filter((node) => (rectInfo(node).rectCount ?? 0) > 0)
+              .slice(0, 6).map((node) => {
+                const { rect } = rectInfo(node)
+                const directTags = [...(node.childNodes || [])].filter((child) => child.nodeType === 1).slice(0, 4).map(safeTag).filter(Boolean)
+                const childTags = [...new Set([...directTags, ...childCustomTags(node)])].slice(0, 6)
+                return {
+                  tag: safeTag(node), role: safeToken(node.getAttribute?.('role') || ''),
+                  dataTestId: safeToken(node.getAttribute?.('data-test-id') || node.getAttribute?.('data-testid') || ''),
+                  classes: safeClasses(node), rect, visible: isVisibleElement(node),
+                  textLength: collapse(node.textContent || '').length, childTags
+                }
+              })
+            const overlayBackdropCount = [...document.querySelectorAll('.cdk-overlay-backdrop')]
+              .filter((node) => (rectInfo(node).rectCount ?? 0) > 0).length
+            return {
+              visibilityState: typeof document.visibilityState === 'string' ? document.visibilityState : '',
+              hasFocus: typeof document.hasFocus === 'function' ? document.hasFocus() : null,
+              activeTag: safeTag(document.activeElement),
+              selectorMatches: rawCandidates.length,
+              candidates, dialogs, overlays, overlayBackdropCount
+            }
+          })()
+        } : {})
       }
     },
     prepareFileSendCaption(token, caption) {
@@ -10062,7 +10909,12 @@
       // The acknowledgement records those bytes, without scraping a thumbnail from the page.
       // Mark the reply before clicking: a synchronous new assistant turn must not be baselined.
       if (fileSend.computer || fileSend.projectNotes) state.replyActionDetected = false
-      setReplyWaiting(Date.now(), 'file-send-submitted', null, null, fileSend.computer?.commandResult === true)
+      const fileSendMeta = fileSend.focus ? {
+        baselineReplyId: fileSend.baselineAssistant || null,
+        groupTurnId: fileSend.focus.group ? fileSend.token : null,
+        expectedHint: userTextOf(fileSend.focus.text)
+      } : null
+      setReplyWaiting(Date.now(), 'file-send-submitted', null, null, fileSend.computer?.commandResult === true, fileSendMeta)
       state.taskActive = true
       state.lastCommandMessageId = fileSend.baselineAssistant
       pressButton(button)
@@ -10101,6 +10953,8 @@
         pendingComputerRecognition = null
         computerSourceSubmissionId = null
         mailSourceSubmissionId = null
+        pendingSendCheck = null
+        lateReplyWatch = null
         dotSend = null
         dotReply = null
         dotChoiceContinuation = null
@@ -10191,11 +11045,12 @@
           state.programmatic = false
           fileSend = null
         }
-        PAGE = { ...PAGE, dotChat: false, computerUseRequests: false, computerPositionUserBoundary: false, computerReplyIgnoreSelectors: [], computerReplyAllRoots: false, conversationPathPattern: '', newChatPathPattern: '', ignoreHiddenReplyNodes: false, assistantRoleSelectors: [], replyStreamingAttribute: '', messageIdAttrs: [], disabledControlSelectors: [], conversationLinkSelectors: [], syncVisibleConversationLinks: false, continueButtonLabels: [], stoppedReplyLabels: [], replyError: null, failedReplyRetry: null, focus: null, nativeEdit: null, answerCharts: null, fileTurnPositionAttr: '', fileTurnPositionSelector: '', fileAssistantSelectors: [], fileUserTurnSelector: '', fileUserTurnFallbackSelector: '', fileUserTurnKeyAttr: '', fileUserTurnIdAttr: '', fileImagesMayUseNames: false, fileDuplicateNameSuffix: false, fileSplitNameCards: false, fileAttachmentCardSelector: '', fileDraftCardSelector: '', fileDraftIgnoreSelector: '', fileDraftImageSelector: '', fileSentImageSelector: '', fileDraftNameReferenceAttribute: '', fileUploadProgressSelector: '', fileComposerRootSelector: '', fileUploadMenuSelectors: [], fileLocalUploadSelector: '', fileLocalUploadLabels: [],
+        PAGE = { ...PAGE, dotChat: false, computerUseRequests: false, computerPositionUserBoundary: false, computerReplyIgnoreSelectors: [], computerReplyAllRoots: false, conversationPathPattern: '', newChatPathPattern: '', ignoreHiddenReplyNodes: false, assistantRoleSelectors: [], replyStreamingAttribute: '', messageIdAttrs: [], disabledControlSelectors: [], conversationLinkSelectors: [], syncVisibleConversationLinks: false, continueButtonLabels: [], stoppedReplyLabels: [], replyError: null, failedReplyRetry: null, focus: null, nativeEdit: null, rawResponseCapture: '', answerCharts: null, fileTurnPositionAttr: '', fileTurnPositionSelector: '', fileAssistantSelectors: [], fileUserTurnSelector: '', fileUserTurnFallbackSelector: '', fileUserTurnKeyAttr: '', fileUserTurnIdAttr: '', fileImagesMayUseNames: false, fileDuplicateNameSuffix: false, fileSplitNameCards: false, fileAttachmentCardSelector: '', fileDraftCardSelector: '', fileDraftIgnoreSelector: '', fileDraftImageSelector: '', fileSentImageSelector: '', fileDraftNameReferenceAttribute: '', fileUploadProgressSelector: '', fileComposerRootSelector: '', fileUploadMenuSelectors: [], fileLocalUploadSelector: '', fileLocalUploadLabels: [],
           answerImages: null, fileGroupedUserTurns: null, fileApprovalDialogSelector: '', fileInputSelector: '',
           assistantReplyHasSections: false, assistantReplyStatusSelector: '', assistantReplyAnnouncementPrefix: '', assistantThinkingPrefixPattern: '', assistantThinkingStatusPattern: '', ...selectors }
         assistantThinkingPrefix = selectors.assistantThinkingPrefixPattern ? new RegExp(selectors.assistantThinkingPrefixPattern) : null
         assistantThinkingStatus = selectors.assistantThinkingStatusPattern ? new RegExp(selectors.assistantThinkingStatusPattern) : null
+        if (PAGE.rawResponseCapture === 'deepseek') ensureDeepSeekRawStore()
         observeReplyMutations()
       }
       // A freshly (re)loaded page has no message of ours outstanding, so nothing
@@ -10224,6 +11079,14 @@
       scheduleRenderedAssistantHistory()
       restoreChatgptHomeDraft()
       return { ...state }
+    },
+
+    /** Clear taskActive for a settled generation without touching a newer turn or live wait. */
+    finishIdleTask(expectedGeneration) {
+      if (!Number.isSafeInteger(expectedGeneration) || expectedGeneration !== state.taskPromptGeneration ||
+          state.awaitingReplySince !== 0 || state.programmatic || state.pendingQuestion) return false
+      state.taskActive = false
+      return true
     },
 
     /** Cancel the current task and use the page's native stop control when available. */
@@ -10494,10 +11357,10 @@
       ))
     },
 
-    sendScopedUser(text, expectedPath, token, allowNewConversation = false, group = false) {
+    sendScopedUser(text, expectedPath, token, allowNewConversation = false, group = false, canSubmit = null) {
       if (typeof token !== 'string' || !/^[\w-]{1,128}$/.test(token)) return Promise.resolve('invalid')
       if (scopedUserSend || state.programmatic) return Promise.resolve('busy')
-      const scope = { token, path: expectedPath, allowNewConversation, group, cancelled: false, attempted: false, payload: null }
+      const scope = { token, path: expectedPath, allowNewConversation, group, canSubmit, cancelled: false, attempted: false, payload: null }
       scopedUserSend = scope
       return this.sendUser(text, expectedPath, { scope, fromFocus: group }).finally(() => {
         if (scopedUserSend === scope) scopedUserSend = null
@@ -11901,6 +12764,55 @@
       pendingNativeExpand = null
       return { outcome: 'done' }
     },
+    /** Submit to the inspected route, including when a site keeps temporary chats on one URL. */
+    sendAgentAssistant(text, origin, path, token, allowNewConversation, homeMarker) {
+      const canSubmit = () => {
+        if (location.origin !== origin || location.pathname !== path) return false
+        if (homeMarker === null) return true
+        const boundary = agentAssistantBoundary()
+        return homeMarker ? boundary.marker === homeMarker : !boundary.hasHistory
+      }
+      if (!canSubmit()) return 'conversation-changed'
+      return this.sendScopedUser(text, path, token, allowNewConversation, true, canSubmit)
+    },
+    /** Clear any unsent text draft on the inspected assistant route before sending. */
+    clearAgentAssistantDraft(origin, path, homeMarker) {
+      if (location.origin !== origin || location.pathname !== path) return 'conversation-changed'
+      if (homeMarker !== null) {
+        const boundary = agentAssistantBoundary()
+        if (homeMarker ? boundary.marker !== homeMarker : boundary.hasHistory) return 'conversation-changed'
+      }
+      if (scopedUserSend || state.programmatic || fileSend || state.pendingQuestion ||
+          (typeof focusCancelDialogBusy === 'function' && focusCancelDialogBusy()) ||
+          focusGenerationState() !== 'idle' || focusEditing || focusModeChanging || nativeEditRetry || safetyLeak.busy ||
+          findStopButton()) return 'busy'
+      const element = getComposer()
+      if (!element) return 'no-composer'
+      if (collapse(readComposer(element)) === '') return 'ok'
+      if (draftAttachmentEvidence() || hasDraftImageAttachment()) return 'busy'
+      if (!insertText(element, '')) return 'clear-failed'
+      groupDraft = null
+      return 'ok'
+    },
+    /** Only read a reply or an error after the user row belonging to this send. */
+    agentAssistantSnapshot(origin, path, marker) {
+      if (location.origin !== origin || location.pathname !== path) return null
+      const boundary = agentAssistantBoundary()
+      const composer = getComposer()
+      const snapshot = { path, ready: !!composer, nativeDraft: !!composer && !!collapse(readComposer(composer)),
+        generating: focusGenerationState(), userMarker: boundary.marker, hasHistory: boundary.hasHistory }
+      if (!marker || marker !== boundary.marker) return snapshot
+
+      const follows = node => !!node && !!(boundary.user.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING)
+      const latest = latestReplyNode(queryAllAssistant().filter(node => isAssistantTurn(node) && isVisibleElement(node)))
+      const failure = PAGE.replyError && latestReplyError()
+      const sendFailure = focusSendFailureOf()
+      const replyError = failure && follows(failure.node) ? { message: failure.message } : null
+      const answer = !replyError && follows(latest) ? readReplyMarkdown(latest) || readReplyText(latest) : ''
+      return { ...snapshot, answer: answer.slice(0, 250000), replyError,
+        sendFailure: sendFailure && (boundary.user === sendFailure.row || boundary.user.contains(sendFailure.row) ||
+          sendFailure.row.contains(boundary.user)) ? sendFailure.data : null }
+    },
     /** Read the worker reply, optionally rerunning a refused reply for the owned request. */
     compactionSnapshot(marker, fileName, retryPath) {
       if (typeof marker !== 'string' || !/^W2T_(?:COMPACT|HANDOFF)_[0-9a-f]{32}$/.test(marker) ||
@@ -11921,7 +12833,7 @@
         const prior = rows[rows.indexOf(user) - 1]
         requestFound = hasMarker(user) && (turnShowsFiles(user, files) ||
           (!!prior?.matches(PAGE.fileUserTurnSelector) && isVisibleElement(prior) &&
-            !groupedFileCaption(prior, grouped) && turnShowsFiles(prior, files)))
+            !groupedFileCaption(prior, grouped).trim() && turnShowsFiles(prior, files)))
       }
       const failure = PAGE.replyError && latestReplyError()
       const ownedFailure = failure && (!user || !!(user.compareDocumentPosition(failure.node) & Node.DOCUMENT_POSITION_FOLLOWING))
@@ -12172,9 +13084,15 @@
           '{"type":"read_files","files":[{"path":"文件的完整路径"}],"description":"说明读取目的"}',
           '使用 files 数组，不要使用 paths；一次读取 1–3 个文件，每项包含非空 path，description 为非空字符串。Windows 路径中的反斜杠必须正确转义。',
           '只修正这次文件读取请求，不要重新执行已完成的命令或重新启动后台任务，不要报告任务完成。'].join('\n')
-        : ['【指令格式错误：未执行】', labels[failure.parseErrorCode] || '指令格式无效',
-          '本条请求没有启动进程。请仅重新提交最后一条请求的完整合法 JSON，保留原命令意图和 background 执行属性。',
-          '使用 json 代码块，Windows 路径中的反斜杠必须正确转义。不要改为前台执行，不要报告任务完成。'].join('\n')
+        : failure.parseErrorCode === 'invalid-question'
+          ? ['【提问格式错误：未展示】',
+            '本条提问格式无效，没有向用户弹出问题。请单独输出一个完整的 json 代码块：',
+            '{"type":"questions","questions":[{"question":"需要确认的问题","options":["选项A","选项B"]}]}',
+            'questions 为 1–20 项，每项为包含非空 question 字符串的对象；options 可省略（最多 8 个短字符串），placeholder 可选。',
+            '只修正这次提问，不要执行命令或报告任务完成。'].join('\n')
+          : ['【指令格式错误：未执行】', labels[failure.parseErrorCode] || '指令格式无效',
+            '本条请求没有启动进程。请仅重新提交最后一条请求的完整合法 JSON，保留原命令意图和 background 执行属性。',
+            '使用 json 代码块，Windows 路径中的反斜杠必须正确转义。不要改为前台执行，不要报告任务完成。'].join('\n')
       failure.sending = true
       state.commandRecoveryUsed = true
       // Consume exactly this failed reply so a DOM redraw cannot resubmit it.
@@ -12448,6 +13366,78 @@
       return true
     },
     userSendBlock: () => lastUserSendBlock,
+    readSyncSnapshot(options = {}) {
+      const baselineReplyId = typeof options?.baselineReplyId === 'string' && options.baselineReplyId.trim()
+        ? options.baselineReplyId.trim()
+        : null
+      const expectedHint = normalizeSyncHint(options?.expectedPromptHint || '')
+      const maxTurns = Math.max(1, Math.min(12, Number.isSafeInteger(options?.maxTurns) ? Number(options.maxTurns) : 6))
+      const rawAssistants = sortInDocumentOrder(queryAllAssistant().filter(isVisibleElement))
+      const assistantNodes = []
+      const seenIds = new Set()
+      for (const candidate of rawAssistants) {
+        if (!isAssistantTurn(candidate)) continue
+        const id = messageIdOf(candidate) || turnKeyOf(candidate)
+        if (!id) continue
+        if (seenIds.has(id)) continue
+        seenIds.add(id)
+        assistantNodes.push({ node: candidate, id })
+      }
+      const visibleUsers = sortInDocumentOrder(userTurns().filter(isVisibleElement))
+      const toCandidate = ({ node, id }) => {
+        let matchedUser = null
+        for (const userNode of visibleUsers) {
+          if (userNode.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING) matchedUser = userNode
+          else break
+        }
+        const userText = matchedUser ? collapse(userTextOf(matchedUser.textContent || matchedUser.innerText || '')) : ''
+        const assistantText = String(readReplyMarkdown(node) || readReplyText(node) || '').slice(0, 250_000)
+        const hintSnippet = expectedHint.slice(0, 40)
+        return {
+          assistantId: id,
+          assistantText,
+          userTextPreview: userText.slice(0, 200),
+          isGenerating: replyIsGenerating(node),
+          matchesPromptHint: Boolean(hintSnippet && userText.includes(hintSnippet))
+        }
+      }
+      const baselineIndex = baselineReplyId
+        ? assistantNodes.findIndex(item => item.id === baselineReplyId || turnKeyOf(item.node) === baselineReplyId)
+        : -1
+      const baselineFound = baselineIndex >= 0
+      const turnsAfterBaseline = baselineFound
+        ? assistantNodes.slice(baselineIndex + 1).map(toCandidate)
+        : []
+      const recentTurns = assistantNodes.slice(-maxTurns).map(toCandidate)
+      const composer = getComposer()
+      const replyError = PAGE.replyError ? (latestReplyError()?.message || null) : null
+      const generating = focusGenerationState()
+      return {
+        origin: location.origin,
+        path: location.pathname,
+        generating: generating === 'active' || generating === 'idle' ? generating : 'unknown',
+        composerHasDraft: !!composer && !!collapse(readComposer(composer)),
+        replyError,
+        baselineFound,
+        turnsAfterBaseline,
+        recentTurns
+      }
+    },
+    attachLateReplyMonitor(baselineReplyId, groupTurnId = null) {
+      const normalized = typeof baselineReplyId === 'string' && baselineReplyId.trim() ? baselineReplyId.trim() : null
+      if (!normalized || PAGE.dotChat || onDotSurface()) {
+        lateReplyWatch = null
+        return false
+      }
+      lateReplyWatch = {
+        path: location.pathname,
+        baselineReplyId: normalized,
+        groupTurnId: typeof groupTurnId === 'string' && /^[0-9a-f-]{36}$/i.test(groupTurnId) ? groupTurnId : null,
+        since: Date.now(),
+        reportedIds: new Set()
+      }
+      return true
+    },
     clearGroupDraft() {
       const element = getComposer()
       if (!element || findStopButton() || state.programmatic) return false
@@ -12464,6 +13454,102 @@
     status: () => ({ ...state })
   }
 
+  const updatePendingSendCheck = (node, allowConverge) => {
+    const check = pendingSendCheck
+    if (!check) return {}
+    if (check.path !== location.pathname || check.generation !== state.taskPromptGeneration ||
+        check.since !== state.awaitingReplySince || state.awaitingReplySince === 0) {
+      pendingSendCheck = null
+      return {}
+    }
+    const now = Date.now()
+    const generating = replyIsGenerating(node) || !!findStopButton()
+    if (generating) {
+      check.sawStopButton = true
+      check.stopGoneAt = null
+    } else if (check.sawStopButton && check.stopGoneAt === null) {
+      check.stopGoneAt = now
+    }
+    if (!check.sawNewUserTurn && detectNewUserTurn(check)) check.sawNewUserTurn = true
+    if (!check.sawNewAssistantTurn && detectNewAssistantTurn(check, node)) check.sawNewAssistantTurn = true
+    const stopGoneAgeMs = check.stopGoneAt !== null ? Math.max(0, now - check.stopGoneAt) : null
+    const telemetry = {
+      sawStopButton: check.sawStopButton,
+      stopGoneAgeMs,
+      sawNewUserTurn: check.sawNewUserTurn,
+      sawNewAssistantTurn: check.sawNewAssistantTurn
+    }
+    if (!allowConverge || PAGE.dotChat || onDotSurface() || fileSend?.submitted || state.programmatic ||
+        state.pendingQuestion || focusEditing || focusModeChanging || nativeEditRetry || safetyLeak.busy ||
+        focusReviewToken || settleTimer !== null || generating || check.sawNewAssistantTurn) {
+      return telemetry
+    }
+    const quietMs = lastReplyMutationAt ? Math.max(0, now - lastReplyMutationAt) : Math.max(0, now - check.since)
+    let reason = null
+    if (check.sawStopButton && stopGoneAgeMs !== null) {
+      if (!check.sawNewUserTurn && stopGoneAgeMs >= STOP_GONE_NO_USER_GRACE_MS && quietMs >= 8_000) {
+        reason = 'send-unconfirmed'
+      } else if (check.sawNewUserTurn && stopGoneAgeMs >= STOP_GONE_NO_REPLY_GRACE_MS && quietMs >= 10_000) {
+        reason = 'reply-missing'
+      }
+    } else if (!check.sawStopButton && !check.sawNewUserTurn &&
+        now - check.since >= NO_STOP_NO_TURN_GRACE_MS && quietMs >= NO_STOP_QUIET_MS) {
+      reason = 'send-unconfirmed'
+    }
+    if (reason) {
+      const watchBaseline = check.baselineReplyId || null
+      const watchGroupTurnId = check.groupTurnId || null
+      lateReplyWatch = {
+        path: check.path,
+        baselineReplyId: watchBaseline,
+        groupTurnId: watchGroupTurnId,
+        since: check.since,
+        reportedIds: new Set()
+      }
+      pendingSendCheck = null
+      setReplyWaiting(0, reason)
+      state.taskActive = false
+      report({
+        event: 'reply-unconfirmed',
+        reason,
+        baselineReplyId: watchBaseline,
+        ...(watchGroupTurnId ? { groupTurnId: watchGroupTurnId } : {}),
+        sawStopButton: telemetry.sawStopButton,
+        sawNewUserTurn: telemetry.sawNewUserTurn,
+        pagePath: location.pathname,
+        taskPromptGeneration: state.taskPromptGeneration,
+        computerPageEpoch
+      })
+    }
+    return telemetry
+  }
+
+  const checkLateReplyWatch = () => {
+    const watch = lateReplyWatch
+    if (!watch || pendingSendCheck || PAGE.dotChat || onDotSurface() || state.awaitingReplySince !== 0 ||
+        state.programmatic || fileSend?.submitted || location.pathname !== watch.path) return
+    const visibleAssistants = sortInDocumentOrder(queryAllAssistant().filter(isVisibleElement)).filter(isAssistantTurn)
+    if (!visibleAssistants.length) return
+    const baselineNode = findBaselineAssistantNode(visibleAssistants, watch.baselineReplyId)
+    if (watch.baselineReplyId && !baselineNode) return
+    const latest = latestReplyNode(visibleAssistants)
+    if (!latest || replyIsGenerating(latest)) return
+    const id = messageIdOf(latest) || turnKeyOf(latest)
+    if (!id || id === watch.baselineReplyId || watch.reportedIds.has(id)) return
+    if (baselineNode && !(baselineNode.compareDocumentPosition(latest) & Node.DOCUMENT_POSITION_FOLLOWING)) return
+    const text = String(readReplyMarkdown(latest) || readReplyText(latest) || '').trim()
+    if (!text) return
+    watch.reportedIds.add(id)
+    report({
+      event: 'late-reply-available',
+      baselineReplyId: watch.baselineReplyId || null,
+      messageId: id,
+      ...(watch.groupTurnId ? { groupTurnId: watch.groupTurnId } : {}),
+      pagePath: location.pathname,
+      computerPageEpoch
+    })
+  }
+
   // Passive snapshots still run when continuous mutations postpone the settle timer.
   // They never parse, accept or execute a command, and stop recording when the task is idle.
   const replyWatchdog = () => {
@@ -12472,15 +13558,19 @@
         const nodes = queryAllAssistant()
         const node = latestReplyNode(nodes)
         const now = Date.now()
+        const sendCheck = updatePendingSendCheck(node, true)
         report({
           event: 'reply-watchdog',
           ...snapshotReplyScan(node, nodes),
+          ...sendCheck,
           messageId: node ? turnKeyOf(node) : null,
           lastScanAgeMs: lastReplyScanAt ? Math.max(0, now - lastReplyScanAt) : null,
           lastMutationAgeMs: lastReplyMutationAt ? Math.max(0, now - lastReplyMutationAt) : null,
           replySettlePending: settleTimer !== null,
           fileSendPending: fileSend?.submitted === true
         })
+      } else if (lateReplyWatch) {
+        checkLateReplyWatch()
       }
     } catch (_) {
       report({ event: 'reply-watchdog', replySnapshotAvailable: false })

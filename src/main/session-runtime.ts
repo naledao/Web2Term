@@ -30,6 +30,7 @@ import { recheckCompletionFile } from './task-completion'
 import { TaskCoordinator } from './task-coordinator'
 import { ConversationTools } from './conversation-tools'
 import { writeInjectionLedgerDiagnostic } from './prompt-log'
+import { roundBounds, sameBounds, writeEmbedVisibilityDiagnostic } from './embed-visibility-log'
 import { addInjectionTraffic, commitInjection, noteInjectionViolation, planInjection } from '../shared/prompt-injection'
 import type { InjectionLedger } from '../shared/prompt-injection'
 import { MailNotifications } from './mail-notifications'
@@ -65,7 +66,7 @@ import { validFocusImageTarget, type FocusImageDownloadResult } from '../shared/
 import type { FocusUiRequest } from '../shared/focus-smart-ui'
 import type { GeminiUsageResult } from '../shared/gemini-usage'
 import type { FocusCancelDialogChoice, FocusComposerModeRequest, FocusModelSettingsRequest, FocusModelSettingsResult, FocusStopOutcome, GeminiComposerMode, GeminiPreferredModel } from '../shared/focus-chat'
-import { focusOwnerAccountId, geminiComposerModeKey, geminiPreferredModelKey, parseGeminiPreferredModel, validFocusCancelDialogChoice, validFocusModelLabel, validFocusModelSettingsRequest, validFocusModelValue, validGeminiComposerMode } from '../shared/focus-chat'
+import { focusOwnerAccountId, geminiComposerModeKey, geminiModelLabelsDiffer, geminiPreferredModelKey, parseGeminiPreferredModel, validFocusCancelDialogChoice, validFocusModelLabel, validFocusModelSettingsRequest, validFocusModelValue, validGeminiComposerMode } from '../shared/focus-chat'
 import { focusPromptInjectionState, estimateFocusConversation, estimateContextText, focusTextWithoutPresentation } from '../shared/focus-token-usage'
 import { validFocusToolSkills, focusSkillUnavailable, focusSkillMessage, focusSkillPrefix, supportsDotFocusSkill } from '../shared/focus-skills'
 import type { ContextUsageEntry } from '../shared/context-usage'
@@ -120,6 +121,7 @@ import type {
   ExecutionMode,
   ExecutionRecord,
   InterceptorStatus,
+  PendingQuestion,
   ManagedSessionSummary,
   MysqlConnectionDraft,
   MysqlConnectionsState,
@@ -204,7 +206,9 @@ import { statSync } from 'node:fs'
 
 /** An AI send whose retry/pause/abort/throw handling falls back to SessionRuntime.queueSend's defaults. */
 type QueuedSend<T> = Omit<AiOutboundEnqueue<T>, 'retryable' | 'blockOnFailure' | 'aborted' | 'failed'> &
-  Partial<Pick<AiOutboundEnqueue<T>, 'retryable' | 'blockOnFailure' | 'aborted' | 'failed'>>
+  Partial<Pick<AiOutboundEnqueue<T>, 'retryable' | 'blockOnFailure' | 'aborted' | 'failed'>> & {
+    onAccountWaiting?: (reason: string) => void
+  }
 
 const SETTING_EXECUTION_MODE = 'executionMode'
 const SETTING_LOCAL_NOTES = 'localTerminalNotes'
@@ -275,6 +279,7 @@ interface PlatformEmbed {
   recentNewChat?: { id: string; at: number }
   pendingNewChatResetTimer?: ReturnType<typeof setTimeout>
   groupTimelineReply?: { messageId: string; groupId: string }
+  groupHandoffReply?: string
 }
 
 export const EMPTY_SSH_STATE: SshState = {
@@ -325,11 +330,23 @@ export interface SessionRuntimeOptions {
   accountSendCoordinator?: AccountSendCoordinator
   acquireSharedCommand?: (record: ExecutionRecord, resourceKey: string, signal: AbortSignal, onWaiting: (reason: string) => void) => Promise<() => void>
   excludedGroupAccountIds?: (platformId: string) => ReadonlySet<string>
-  assertGroupAccountAvailable?: (platformId: string, accountId: string) => void
-  onGroupAssistantSettled?: (text: string, groupTurnId?: string) => string | undefined
+  onGroupAssistantSettled?: (
+    text: string,
+    groupTurnId?: string,
+    externalReplyId?: string | null,
+    conversationId?: string | null,
+    options?: { interim?: boolean; waitingReason?: string }
+  ) => string | undefined
+  onGroupTurnResumed?: (groupTurnId: string) => void
+  onGroupSendAnchored?: (groupTurnId: string, conversationId: string | null, baselineReplyId: string | null) => void
+  onGroupTurnConversationBound?: (groupTurnId: string, conversationId: string) => void
+  onGroupLateReplyAvailable?: (groupTurnId: string | undefined, conversationId: string | null, baselineReplyId: string | null, externalReplyId: string) => void
+  onGroupPageReloaded?: (conversationId: string | null) => void
+  shouldEndGroupTaskOnReply?: (text: string) => boolean
   onGroupTurnStopped?: (groupTurnId: string, error?: string) => void
   onGroupDirectUserMessage?: (text: string) => void
   onGroupExecutionChanged?: (records: ExecutionRecord[]) => void
+  onGroupPendingQuestionChanged?: () => void
   onGroupBackgroundResult?: (summary: string) => void
   onGroupAccountChanged?: (platformId: string, accountId: string) => void
   createdAt?: number
@@ -496,6 +513,7 @@ export class SessionRuntime {
       try { this.taskCoordinator.reconcileCompletionDependencies(this.activePlatformId, state.tasks) }
       catch { this.taskCoordinator.fail(this.activePlatformId, this.embed?.getState().conversationId ?? null) }
     }
+    this.reconcileDeferredGroupTurn()
   },
     stored => this.persistBackgroundTask(stored), (owner, target) => this.backgroundStartupNotification(owner, target),
     id => this.deletePersistedBackgroundTask(id), id => this.backgroundTaskResults.discardTask(id))
@@ -514,21 +532,39 @@ export class SessionRuntime {
       return Boolean(page?.conversationId === owner.conversationId && !page.isLoading &&
         status?.installed && status.enabled && !status.pendingQuestion)
     },
-    send: (text, owner, task, signal) => {
+    send: async (text, owner, task, signal) => {
       if (this._groupId) this.options.onGroupBackgroundResult?.(text)
       const route = { sessionId: this.id, platformId: owner.platformId, conversationId: owner.conversationId, accountId: owner.accountId }
-      if (owner.platformId === 'chatgpt' && owner.conversationId.startsWith('dot:')) {
-        const messageId = this.backgroundTasks.sourceMessageId(task.id, owner)
-        if (!messageId) return Promise.resolve('stale')
-        return this.enqueueTaskResult(text, route, signal,
-          () => this.activePlatformId === 'chatgpt' && (owner.accountId === undefined || this.accountIdFor('chatgpt') === owner.accountId) &&
-            this.backgroundNotificationCurrent(task, owner), undefined, { dotToolMessageId: messageId, dotBackgroundResult: true })
+      const isDot = owner.platformId === 'chatgpt' && owner.conversationId.startsWith('dot:')
+      const targetTurn = !isDot && this.groupTurn &&
+        this.groupTurn.entry === this.embeds.get(owner.platformId) &&
+        this.groupTurn.conversationId === owner.conversationId &&
+        (owner.accountId === undefined || (supportsPlatformAccounts(owner.platformId) && this.accountIdFor(owner.platformId) === owner.accountId))
+        ? this.groupTurn
+        : null
+      const outcome = await (isDot
+        ? (() => {
+            const messageId = this.backgroundTasks.sourceMessageId(task.id, owner)
+            if (!messageId) return Promise.resolve('stale' as const)
+            return this.enqueueTaskResult(text, route, signal,
+              () => this.activePlatformId === 'chatgpt' && (owner.accountId === undefined || this.accountIdFor('chatgpt') === owner.accountId) &&
+                this.backgroundNotificationCurrent(task, owner), undefined, { dotToolMessageId: messageId, dotBackgroundResult: true })
+          })()
+        : task.taskContext
+          ? this.enqueueTaskResult(text, route, signal,
+            () => (this.active || this.canRunConversationInBackground(owner.platformId)) && !this.taskEnded && this.activePlatformId === owner.platformId && this.backgroundNotificationCurrent(task, owner),
+            task.id + ':' + (task.deliveryStatus ?? 'finished'))
+          : this.enqueueRawResult(text, route, { conversationId: owner.conversationId, requireIdle: true }, signal))
+      if (targetTurn && this.groupTurn === targetTurn) {
+        if (outcome === 'ok') {
+          this.resumeDeferredGroupTurn(targetTurn.entry)
+        } else if (outcome === 'stuck' || outcome === 'insert-failed' || outcome === 'unknown') {
+          if (targetTurn.deferredReply) {
+            this.interruptGroupTurn(targetTurn.entry, '后台任务结果自动回传未确认，请切入成员视图核对后再继续。')
+          }
+        }
       }
-      return task.taskContext
-        ? this.enqueueTaskResult(text, route, signal,
-          () => (this.active || this.canRunConversationInBackground(owner.platformId)) && !this.taskEnded && this.activePlatformId === owner.platformId && this.backgroundNotificationCurrent(task, owner),
-          task.id + ':' + (task.deliveryStatus ?? 'finished'))
-        : this.enqueueRawResult(text, route, { conversationId: owner.conversationId, requireIdle: true }, signal)
+      return outcome
     },
     onStatus: (id, status, message, kind) => this.backgroundTasks.setDelivery(id, status, message, kind),
     onOutcome: (task, outcome) => {
@@ -536,7 +572,7 @@ export class SessionRuntime {
         if (task.taskContext && outcome !== 'busy' && outcome !== 'no-composer') this.taskCoordinator.noteBackgroundDelivery(task.taskContext, outcome !== 'ok')
       } catch { if (task.taskContext) this.taskCoordinator.fail(task.taskContext.platformId, task.taskContext.conversationId) }
     },
-    onIdle: () => queueMicrotask(() => { this.flushTaskTools(); void this.taskProgression?.wake() }),
+    onIdle: () => queueMicrotask(() => { this.flushTaskTools(); void this.taskProgression?.wake(); this.reconcileDeferredGroupTurn() }),
     latest: id => this.backgroundTasks.getState().tasks.find(task => task.id === id)
   })
   /** User-opened terminals beside the model's; each takes the transport and directory it has right now. */
@@ -585,8 +621,19 @@ export class SessionRuntime {
   private customTitle: string
   private projectId: string | null
   private _groupId: string | null = null
+  private lastGroupPendingQuestionKey = ''
   private groupSend: { request: GroupTurnRequest; entry: PlatformEmbed } | null = null
-  private groupTurn: { id: string; entry: PlatformEmbed; conversationId: string | null } | null = null
+  private groupTurn: {
+    id: string
+    entry: PlatformEmbed
+    conversationId: string | null
+    deferredReply?: {
+      messageId: string
+      text: string
+      externalReplyId: string | null
+      conversationId: string | null
+    } | null
+  } | null = null
   private readonly groupExecutionOwners = new Map<string, string>()
   private groupExecutionStartedAt = Date.now()
   private sshCwd: string
@@ -606,9 +653,12 @@ export class SessionRuntime {
     ? undefined : () => this.updateChatGptBackgroundRendering()
   private lastSummaryTaskRunning = false
   private lastActiveBackgroundTaskCount = 0
-  private embedVisible = true
+  private embedVisible = false
+  private hasRealSlotBounds = false
+  private snapshotHideInFlight = false
   /** Orders hide requests, so a late snapshot never hides a page that was shown again meanwhile. */
   private embedSnapshotSerial = 0
+  private lastBoundsDiagSig = ''
   /**
    * Last rectangle the renderer reported for the slot.
    *
@@ -1001,7 +1051,7 @@ export class SessionRuntime {
           catch (error) { this.taskCoordinator.fail(context.platformId, context.conversationId); throw error }
         },
       },
-      onIdle: () => { options.desktopCoordinator?.reconcile(); this.flushTaskTools(); void this.taskProgression.wake(); this.refreshRemoteRipgrep() },
+      onIdle: () => { options.desktopCoordinator?.reconcile(); this.flushTaskTools(); void this.taskProgression.wake(); this.refreshRemoteRipgrep(); this.reconcileDeferredGroupTurn() },
       fileContext: () => this.fileReadContext(),
       bindPortableFilePaths: portableRoot ? request => bindPortableFilePaths(portableRoot, request) : undefined,
       portableFileRequestIssue: portableRoot ? request => portableFileRequestIssue(portableRoot, request) : undefined,
@@ -1028,6 +1078,7 @@ export class SessionRuntime {
         this.refreshChatGptBackgroundRendering?.()
         this.send(IpcChannels.executionChanged, records)
         this.options.onGroupExecutionChanged?.(records)
+        this.reconcileDeferredGroupTurn()
       },
       captureBackgroundTasks: (record, shell) => {
         if (!this.conversationTools.read(this.activePlatformId, record.conversationId).backgroundTasksEnabled) return () => 0
@@ -1357,7 +1408,10 @@ export class SessionRuntime {
             entry.title = ''
             const previousConversationId = entry.conversationId
             const createdNewChat = previousConversationId === null && nextState.conversationId !== null
-            if (!createdNewChat) entry.groupTimelineReply = undefined
+            if (!createdNewChat) {
+              entry.groupTimelineReply = undefined
+              entry.groupHandoffReply = undefined
+            }
             entry.recentNewChat = platform.id === 'claude' && createdNewChat
               ? { id: nextState.conversationId!, at: Date.now() }
               : undefined
@@ -1396,8 +1450,10 @@ export class SessionRuntime {
           }
           const turn = this.groupTurn
           if (turn?.entry === entry && turn.conversationId !== nextState.conversationId) {
-            if (turn.conversationId === null && nextState.conversationId) turn.conversationId = nextState.conversationId
-            else this.interruptGroupTurn(entry)
+            if (turn.conversationId === null && nextState.conversationId) {
+              turn.conversationId = nextState.conversationId
+              this.options.onGroupTurnConversationBound?.(turn.id, nextState.conversationId)
+            } else this.interruptGroupTurn(entry)
           }
           if (nextState.conversationId && nextState.title) entry.title = nextState.title
           else if (recovery?.localOnlyConversationId && !entry.title) entry.title = this.options.store.conversationTitle(recovery.localOnlyConversationId)
@@ -1480,6 +1536,7 @@ export class SessionRuntime {
       onUserStarted: (text, files, editToken, submission, scheduledRunId, userSkills, reviewToken) => {
         if (!isCurrent()) return undefined
         entry.groupTimelineReply = undefined
+        entry.groupHandoffReply = undefined
         const groupSend = this.groupSend
         const groupSubmission = submission?.id.startsWith('user:group:') === true
         if (isActive() && groupSend?.entry === entry && submission?.id === 'user:group:' + groupSend.request.groupTurnId) {
@@ -1655,6 +1712,21 @@ export class SessionRuntime {
         this.noteAutonomousReply(platform.id, messageId, 'response')
       },
       onGroupReplySettled: (groupTurnId, messageId, text) => { if (isActive()) this.reportGroupReply(entry, messageId, text, groupTurnId) },
+      onGroupSendAnchored: (groupTurnId, baselineReplyId) => {
+        if (isActive() && this._groupId) this.options.onGroupSendAnchored?.(groupTurnId, entry.conversationId, baselineReplyId)
+      },
+      onReplyUnconfirmed: (groupTurnId, _reason, _baselineReplyId, error) => {
+        if (!isCurrent()) return
+        this.conversationReview?.stop(this.reviewOwner(platform.id, entry.conversationId))
+        this.focusChat.stop(platform.id)
+        if (groupTurnId && groupTurnId === this.groupTurn?.id) this.interruptGroupTurn(entry, error)
+      },
+      onLateReplyAvailable: (groupTurnId, baselineReplyId, messageId) => {
+        if (isActive() && this._groupId) this.options.onGroupLateReplyAvailable?.(groupTurnId, entry.conversationId, baselineReplyId, messageId)
+      },
+      onPageFinishedLoad: conversationId => {
+        if (isActive() && this._groupId) this.options.onGroupPageReloaded?.(conversationId)
+      },
       onDotReplySettled: messageId => {
         if (isActive()) this.noteAutonomousReply(platform.id, messageId, 'response')
       },
@@ -1761,6 +1833,7 @@ export class SessionRuntime {
         this.toolPromptReads?.reconcile(); this.scheduledTaskTools?.reconcile()
         this.captureGoal(status.lastSentText)
         if (!this.disposed) this.options.onPendingQuestionsChanged(this.id, platform.id, status.pendingQuestion?.questions.length ?? 0)
+        if (isActive()) this.notifyGroupPendingQuestionChanged(status.pendingQuestion)
         const taskRunning = status.taskStartedAt !== null && status.taskFinishedAt === null
         if (isActive() && taskRunning !== this.lastSummaryTaskRunning) {
           this.lastSummaryTaskRunning = taskRunning
@@ -1790,11 +1863,42 @@ export class SessionRuntime {
       onTaskQuestion: (question, source) => { if (isCurrent()) this.recordTaskQuestion(platform.id, question, source) },
       onTaskCompleted: (messageId, source) => {
         if (!isActive()) return
+        this.finalizeDeferredGroupTurn(entry, messageId)
         this.refreshRemoteRipgrep()
         const capability = this.getComputerUseCapability(platform.id)
         if (capability.scopeSupported && capability.computerUseEnabled) {
           return this.completeComputerTaskFromModel(platform.id, messageId, source)
         } else this.notifyTaskCompleted('任务已完成', messageId)
+      },
+      shouldEndGroupHandoffTask: (messageId) => {
+        if (!isActive() || !this._groupId || entry.groupHandoffReply !== messageId) return false
+        if (entry.embed?.getInterceptorStatus().pendingQuestion) return false
+        if (this.runner.hasInFlightWork() || this.listPendingExecutions().length > 0) return false
+        const task = this.taskCoordinator.current(platform.id)
+        if (task) {
+          const step = task.progress?.currentStep
+          const hasActiveStep = !!step && step.status !== 'delivered'
+          const hasPendingTaskTool = this.pendingTaskComputer?.platformId === platform.id ||
+            this.pendingTaskCommand?.lease.platformId === platform.id ||
+            this.pendingTaskReply?.lease.platformId === platform.id
+          if (hasActiveStep || hasPendingTaskTool || pendingTaskQuestion(task) ||
+            task.backgroundDependencies?.some(dep => dep.state === 'waiting')) return false
+        }
+        entry.groupHandoffReply = undefined
+        return true
+      },
+      onGroupHandoffTaskEnded: () => {
+        const task = this.taskCoordinator.current(platform.id)
+        if (!task) return
+        const step = task.progress?.currentStep
+        if ((!step || step.status === 'delivered') &&
+          this.pendingTaskComputer?.platformId !== platform.id &&
+          this.pendingTaskCommand?.lease.platformId !== platform.id &&
+          this.pendingTaskReply?.lease.platformId !== platform.id &&
+          !pendingTaskQuestion(task) &&
+          !task.backgroundDependencies?.some(dep => dep.state === 'waiting')) {
+          this.stopAutonomousTask(platform.id, 'stopped')
+        }
       },
       /*
        * ONLY the visible platform feeds the command loop.
@@ -1945,6 +2049,7 @@ export class SessionRuntime {
       this.embedHandlers(entry),
       entry.url || entry.platform.homeUrl
     )
+    entry.embed.setVisibilityDiagOwner?.(() => ({ sessionId: this.id, groupId: this._groupId }))
     if (entry.terminalModeEnabled === false) entry.embed.setInterceptorEnabled(false)
     entry.embed.setPromptInjectionEnabled(this.promptInjectionEnabled)
     const capability = this.getComputerUseCapability(platformId)
@@ -1997,10 +2102,23 @@ export class SessionRuntime {
       }
       blockPlatformWebNotifications(entry.platform)
       this.pageLifecycleEpoch++
+      this.recordVisibilityDiag?.('runtime-load-embed', {
+        platformId, lastBounds: this.lastBounds ? { ...this.lastBounds } : null
+      })
       embed.attach(window)
       this.options.onSummaryChanged()
     }
     return embed
+  }
+
+  private recordVisibilityDiag(event: string, details: Record<string, unknown> = {}): void {
+    writeEmbedVisibilityDiagnostic(event, {
+      sessionId: this.id,
+      groupId: this._groupId,
+      active: this.active,
+      embedVisible: this.embedVisible,
+      ...details
+    })
   }
 
   reloadLoadedPage(): void {
@@ -2026,8 +2144,22 @@ export class SessionRuntime {
       this.scheduledSendAbort?.abort()
       if (this.active) this.interruptTaskControl(this.activePlatformId)
     }
+    const prevActive = this.active
     if (this.active !== active) this.pageLifecycleEpoch++
     this.active = active
+    if (!active) {
+      // Invalidate any pending snapshot hide and require the next mounted App view
+      // to report both real slot bounds and its desired visibility before revealing.
+      this.embedSnapshotSerial++
+      this.snapshotHideInFlight = false
+      this.hasRealSlotBounds = false
+      this.embedVisible = false
+    }
+    writeEmbedVisibilityDiagnostic('runtime-set-active', {
+      sessionId: this.id, groupId: this._groupId, platformId: this.activePlatformId,
+      prevActive, nextActive: active, embedVisible: this.embedVisible, hasRealSlotBounds: this.hasRealSlotBounds,
+      hasEmbed: Boolean(this.activeEmbed().embed), lastBounds: roundBounds(this.lastBounds)
+    })
     if (active) this.loadEmbed(this.activePlatformId)
     this.refreshChatGptBackgroundRendering?.()
     this.syncWindowsHelperDemand()
@@ -2073,6 +2205,10 @@ export class SessionRuntime {
     if (!this.sendDelayCustomized) this.preferredSendDelaySeconds = defaultTerminalSendDelaySeconds(platformId)
     this.runner.setSendDelay(this.preferredSendDelaySeconds)
     const embed = this.loadEmbed(platformId)
+    writeEmbedVisibilityDiagnostic('runtime-switch-platform', {
+      sessionId: this.id, groupId: this._groupId, platformId,
+      active: this.active, embedVisible: this.embedVisible, lastBounds: roundBounds(this.lastBounds)
+    })
     /*
      * Re-pushed on every switch, not just at creation: this view may have been created before
      * the last environment probe or SSH handover, in which case its copy of the prompt is stale
@@ -2108,6 +2244,7 @@ export class SessionRuntime {
     this.send(IpcChannels.interceptorEvent, nextStatus)
     this.send(IpcChannels.questionChatState, embed.getQuestionChatState())
     this.syncAutonomousTask(platformId, embed.getState().conversationId)
+    this.notifyGroupPendingQuestionChanged(nextStatus.pendingQuestion)
     this.options.onGroupAccountChanged?.(platformId, supportsPlatformAccounts(platformId) ? this.accountIdFor(platformId) : DEFAULT_PLATFORM_ACCOUNT_ID)
     this.options.onSummaryChanged()
     return true
@@ -2357,7 +2494,6 @@ export class SessionRuntime {
     if (this.switchingAccountPlatform) throw new Error(`正在切换 ${label} 账号。`)
     this.checkAccountSwitch(owner, platformId)
     if (account.id === this.accountIdFor(platformId)) {
-      this.options.assertGroupAccountAvailable?.(platformId, account.id)
       return
     }
     this.switchingAccountPlatform = platformId
@@ -2378,7 +2514,6 @@ export class SessionRuntime {
       if (isEphemeralConversation(previous.platform, owner.conversationId)) {
         this.accountLocations(platformId).set(this.accountIdFor(platformId), previous.platform.homeUrl)
       }
-      this.options.assertGroupAccountAvailable?.(platformId, account.id)
       if (adding) savePlatformAccount(this.options.store, platformId, account)
       this.activateAccount(platformId, account.id, true, previous.embed)
     } finally { this.switchingAccountPlatform = null }
@@ -2399,7 +2534,6 @@ export class SessionRuntime {
     const currentTargetAccount = supportsPlatformAccounts(platformId) ? this.accountIdFor(platformId) : DEFAULT_PLATFORM_ACCOUNT_ID
     const accountChanged = normalizedAccount !== currentTargetAccount
     if (!platformChanged && !accountChanged) {
-      this.options.assertGroupAccountAvailable?.(platformId, normalizedAccount)
       return
     }
     if (this.switchingAccountPlatform) throw new Error('正在切换平台或账号，请稍候。')
@@ -2428,7 +2562,6 @@ export class SessionRuntime {
           throw new Error(`${entry.platform.label} 原始页面有草稿，请先处理草稿再切换账号。`)
         }
       }
-      this.options.assertGroupAccountAvailable?.(platformId, normalizedAccount)
       if (isEphemeralConversation(previous.platform, previous.conversationId) && supportsPlatformAccounts(previous.platform.id)) {
         this.accountLocations(previous.platform.id).set(this.accountIdFor(previous.platform.id), previous.platform.homeUrl)
       }
@@ -2456,8 +2589,16 @@ export class SessionRuntime {
       // A platform that was never switched to has no view yet, and must not get one merely
       // because visibility was recalculated.
       if (!entry.embed) continue
-      const visible = this.active && this.embedVisible && entry.platform.id === this.activePlatformId
+      const visible = this.active && this.embedVisible && this.hasRealSlotBounds && entry.platform.id === this.activePlatformId
+      const before = entry.embed.getVisibilityDiagState()
       entry.embed.setVisible(visible)
+      if (before.visible !== visible || before.nativeVisible !== visible) {
+        writeEmbedVisibilityDiagnostic('apply-visibility', {
+          sessionId: this.id, groupId: this._groupId, platformId: entry.platform.id,
+          activePlatformId: this.activePlatformId, active: this.active, embedVisible: this.embedVisible,
+          intendedVisible: visible, beforeVisible: before.visible, beforeNativeVisible: before.nativeVisible
+        })
+      }
     }
   }
 
@@ -2698,8 +2839,33 @@ export class SessionRuntime {
      * has no view yet; and once created, `ensureEmbed` gives it the slot rectangle the first
      * time it is shown â€” so a stale rectangle cannot be applied to a view that is not there.
      */
-    this.activeEmbed().embed?.setBounds(bounds)
-    this.lastBounds = bounds
+    const activeEntry = this.activeEmbed()
+    const rounded = roundBounds(bounds)
+    const prevLastBounds = roundBounds(this.lastBounds)
+    const isZero = !rounded || rounded.width < 1 || rounded.height < 1
+    const changed = !sameBounds(prevLastBounds, rounded)
+    if (!isZero) {
+      this.hasRealSlotBounds = true
+      this.lastBounds = bounds
+    }
+    // While waiting on captureSnapshot() to hide the page, do not call embed.setBounds():
+    // embed.visible is still true for capturePage(), so applying bounds would flash it back on screen.
+    if (!this.snapshotHideInFlight) {
+      activeEntry.embed?.setBounds(bounds)
+      if (!isZero && this.active && this.embedVisible) this.applyVisibility()
+    }
+    const sig = `${this.active}|${this.embedVisible}|${this.hasRealSlotBounds}|${this.snapshotHideInFlight}|${Boolean(activeEntry.embed)}|${rounded?.x},${rounded?.y},${rounded?.width},${rounded?.height}`
+    if (isZero || changed || !this.active || !this.embedVisible || this.snapshotHideInFlight || sig !== this.lastBoundsDiagSig) {
+      this.lastBoundsDiagSig = sig
+      writeEmbedVisibilityDiagnostic('runtime-set-embed-bounds', {
+        sessionId: this.id, groupId: this._groupId, platformId: activeEntry.platform.id,
+        active: this.active, embedVisible: this.embedVisible, hasRealSlotBounds: this.hasRealSlotBounds,
+        snapshotHideInFlight: this.snapshotHideInFlight,
+        hasEmbed: Boolean(activeEntry.embed),
+        isZero, bounds: rounded, prevLastBounds,
+        embedState: activeEntry.embed?.getVisibilityDiagState() ?? null
+      })
+    }
   }
 
   setEmbedVisible(visible: boolean): void {
@@ -2708,18 +2874,52 @@ export class SessionRuntime {
      * session in front, and is this platform the shown one). Applying `visible` to the active
      * view alone would lose the request when it arrives while the session is in the manager.
      */
+    const activeEntry = this.activeEmbed()
     // Several dialogs may each ask to hide; a repeat must not cancel the picture being taken.
-    if (!visible && !this.embedVisible) return
+    if (!visible && !this.embedVisible) {
+      writeEmbedVisibilityDiagnostic('runtime-set-embed-visible', {
+        sessionId: this.id, groupId: this._groupId, platformId: activeEntry.platform.id,
+        requestedVisible: visible, active: this.active, embedVisibleBefore: this.embedVisible,
+        ignoredAlreadyHidden: true, hasEmbed: Boolean(activeEntry.embed)
+      })
+      return
+    }
     const serial = ++this.embedSnapshotSerial
-    const shown = this.active && this.embedVisible
+    const shown = this.active && this.embedVisible && this.hasRealSlotBounds
+    const prevEmbedVisible = this.embedVisible
     this.embedVisible = visible
-    const embed = this.activeEmbed().embed
-    if (visible || !shown || !embed) { this.applyVisibility(); return }
+    const embed = activeEntry.embed
+    const willCapture = Boolean(!visible && shown && embed)
+    if (visible) {
+      const wasCapturing = this.snapshotHideInFlight
+      this.snapshotHideInFlight = false
+      if (wasCapturing && this.hasRealSlotBounds && this.lastBounds && embed) {
+        embed.setBounds(this.lastBounds)
+      }
+    }
+    writeEmbedVisibilityDiagnostic('runtime-set-embed-visible', {
+      sessionId: this.id, groupId: this._groupId, platformId: activeEntry.platform.id,
+      requestedVisible: visible, active: this.active, embedVisibleBefore: prevEmbedVisible,
+      embedVisibleAfter: visible, hasRealSlotBounds: this.hasRealSlotBounds, shownBefore: shown, hasEmbed: Boolean(embed), serial,
+      willCaptureSnapshot: willCapture
+    })
+    if (!willCapture) { this.applyVisibility(); return }
+    this.snapshotHideInFlight = true
     // The page paints above the DOM, so a dialog hides it. Its slot shows a still picture of it
     // instead of the loading hint; hiding waits briefly for that picture.
-    const timeout = new Promise<null>(resolve => setTimeout(() => resolve(null), 200))
-    void Promise.race([embed.captureSnapshot(), timeout]).catch(() => null).then(snapshot => {
-      if (serial !== this.embedSnapshotSerial || this.disposed) return
+    const startedAt = Date.now()
+    let timedOut = false
+    const timeout = new Promise<null>(resolve => setTimeout(() => { timedOut = true; resolve(null) }, 200))
+    void Promise.race([embed!.captureSnapshot(), timeout]).catch(() => null).then(snapshot => {
+      const stale = serial !== this.embedSnapshotSerial || this.disposed
+      if (!stale) this.snapshotHideInFlight = false
+      writeEmbedVisibilityDiagnostic('runtime-snapshot-done', {
+        sessionId: this.id, groupId: this._groupId, platformId: activeEntry.platform.id,
+        serial, currentSerial: this.embedSnapshotSerial, stale, disposed: this.disposed,
+        captured: Boolean(snapshot), timedOut, elapsedMs: Date.now() - startedAt,
+        active: this.active, embedVisible: this.embedVisible
+      })
+      if (stale) return
       if (snapshot) this.send(IpcChannels.embedSnapshot, snapshot)
       this.applyVisibility()
     })
@@ -3131,7 +3331,6 @@ export class SessionRuntime {
       const platformId = owner.platformId as AccountPlatformId
       const targetAccount = listPlatformAccounts(this.options.store, platformId).find(item => item.id === targetAccountId)
       if (!targetAccount || targetAccount.cleanupPending) throw new Error('目标账号不可用，请取消后重新交接。')
-      this.options.assertGroupAccountAvailable?.(platformId, targetAccountId)
       this.options.store.upsert({ id: target.id, url: job.handoffUrl!, title: this.customTitle || job.seed.session.title })
       rememberHandoffMode()
       this.continuity.install(job, summary, { targetAccountLabel: targetAccount.label })
@@ -3225,14 +3424,13 @@ export class SessionRuntime {
     if (handoff) {
       if (!supportsPlatformAccounts(owner.platformId)) throw new Error('当前平台不支持多账号交接。')
       const platformId = owner.platformId
+      const accounts = listPlatformAccounts(this.options.store, platformId)
       const excluded = this.options.excludedGroupAccountIds?.(platformId) ?? new Set<string>()
-      const candidates = listPlatformAccounts(this.options.store, platformId)
-        .filter(account => account.id === this.accountIdFor(platformId) || !excluded.has(account.id))
-      const nextAccount = nextAvailablePlatformAccount(candidates, this.accountIdFor(platformId))
+      const preferred = accounts.filter(account => account.id === this.accountIdFor(platformId) || !excluded.has(account.id))
+      const nextAccount = nextAvailablePlatformAccount(preferred, this.accountIdFor(platformId))
+        ?? nextAvailablePlatformAccount(accounts, this.accountIdFor(platformId))
       if (!nextAccount) {
-        throw new Error(excluded.size > 0
-          ? `当前 ${ACCOUNT_PLATFORMS[platformId].label} 其他有额度的账号均已在本群中占用，请先添加新的隔离账号。`
-          : `当前 ${ACCOUNT_PLATFORMS[platformId].label} 没有其他有额度的账号，请先在账号管理中添加账号或标记可用额度。`)
+        throw new Error(`当前 ${ACCOUNT_PLATFORMS[platformId].label} 没有其他有额度的账号，请先在账号管理中添加账号或标记可用额度。`)
       }
       targetAccountId = nextAccount.id
     }
@@ -3470,8 +3668,14 @@ export class SessionRuntime {
     }
     // Automatic model reads need native input. A ready DOM in a background window
     // must not consume the focus view's initialization attempts after compaction.
-    const modelSettingsReady = page?.modelSettingsReady === undefined ? undefined :
-      page.modelSettingsReady && this.active && !!this.window && !this.window.isDestroyed() && this.window.isFocused()
+    const pageModelSettingsReady = page?.modelSettingsReady
+    const sessionActive = pageModelSettingsReady === undefined ? undefined : this.active
+    const windowFocused = pageModelSettingsReady === undefined ? undefined :
+      !!this.window && !this.window.isDestroyed() && this.window.isFocused()
+    const modelSettingsReady = pageModelSettingsReady === undefined ? undefined :
+      pageModelSettingsReady && sessionActive === true && windowFocused === true
+    const modelSettingsWaitReason = pageModelSettingsReady === undefined || modelSettingsReady ? undefined :
+      !pageModelSettingsReady ? 'control' as const : 'unfocused' as const
     const focusTurns = this.focusChat.turns(owner.platformId, owner.conversationId)
     if (owner.platformId === 'gemini' && page?.modelSettings) {
       if (owner.conversationId && (page.waiting || page.generating === 'active')) {
@@ -3494,6 +3698,9 @@ export class SessionRuntime {
     if (owner.platformId === 'aistudio') embed.recordAiStudioThinkingSnapshot(page, focusTurns)
     writeFocusDiagnostic(owner, { event: 'view-state', ready: page?.ready === true,
       modelSettingsReady,
+      pageModelSettingsReady,
+      sessionActive,
+      windowFocused,
       ...(page?.modelSettings ? {
         model: page.modelSettings.model,
         modelLabel: page.modelSettings.model ? page.modelSettings.models.find(item => item.value === page.modelSettings!.model)?.label ?? null : null,
@@ -3542,6 +3749,7 @@ export class SessionRuntime {
       composerMode,
       modelSettings: page?.modelSettings,
       modelSettingsReady,
+      modelSettingsWaitReason,
       promptInjection: focusPromptInjectionState(owner.platformId,
         this.conversationTools.injectionLedger(owner.platformId, owner.conversationId), this.embed.getInterceptorStatus()),
       contextUsage,
@@ -3774,12 +3982,22 @@ export class SessionRuntime {
       ...request,
       execute: coordinator
         ? async (signal, item) => {
-          const permit = await coordinator.acquire(accountKey, this.id, this.summary().title || this.id.slice(0, 8), signal)
-            .catch(error => {
-              if (signal.aborted) return null
-              throw error
-            })
+          let waitedForAccount = false
+          const permit = await coordinator.acquire(
+            accountKey,
+            this.id,
+            this.summary().title || this.id.slice(0, 8),
+            signal,
+            reason => {
+              waitedForAccount = true
+              request.onAccountWaiting?.(reason)
+            }
+          ).catch(error => {
+            if (signal.aborted) return null
+            throw error
+          })
           if (!permit) return request.cancelled()
+          if (waitedForAccount) request.onAccountWaiting?.('')
           try { return await request.execute(signal, item) }
           finally { permit.release() }
         }
@@ -4388,7 +4606,68 @@ export class SessionRuntime {
     }
   }
 
-  private async ensureGeminiPreferredModel(embed: ChatGptEmbed, owner: FocusOwner, signal: AbortSignal): Promise<{ ok: true } | { ok: false; outcome: FocusSendOutcome }> {
+  private async ensureDefaultGeminiGroupTaskMode(
+    embed: ChatGptEmbed,
+    owner: FocusOwner,
+    signal: AbortSignal,
+    current: () => boolean,
+    getWaitDeadline: () => number | null,
+    setWaitDeadline: (deadline: number) => void,
+    onWaitingReason?: (reason: string) => void
+  ): Promise<{ ok: true } | { ok: false; outcome: FocusSendOutcome }> {
+    if (owner.platformId !== 'gemini' || owner.conversationId !== null) return { ok: true }
+    if (!current() || signal.aborted) return { ok: false, outcome: 'cancelled' }
+    if (this.focusSending || this.focusRevision || this.stoppingTask || this.runner.hasInFlightWork() ||
+      embed.getInterceptorStatus().pendingQuestion) {
+      return { ok: false, outcome: 'busy' }
+    }
+    const priorDeadline = getWaitDeadline()
+    const deadline = priorDeadline ?? Date.now() + 10_000
+    if (priorDeadline === null) setWaitDeadline(deadline)
+    const page = await embed.readFocusSnapshot()
+    if (!current() || signal.aborted) return { ok: false, outcome: 'cancelled' }
+    if (!page) {
+      if (Date.now() < deadline) {
+        onWaitingReason?.('等待 Gemini 任务模式控件就绪…')
+        return { ok: false, outcome: 'busy' }
+      }
+      if (priorDeadline !== null) onWaitingReason?.('')
+      return { ok: true }
+    }
+    if (embed.needsDefaultGeminiFocusMode(page)) {
+      if (this.focusSending || this.focusRevision || this.stoppingTask || this.runner.hasInFlightWork() ||
+        embed.getInterceptorStatus().pendingQuestion) {
+        return { ok: false, outcome: 'busy' }
+      }
+      writeFocusDiagnostic(owner, { event: 'composer-mode-request', composerMode: 'task', active: true })
+      const outcome = await this.withFocusSending(() => embed.setFocusComposerMode('task', true, true))
+      const resolved = current() && !signal.aborted ? outcome : 'cancelled'
+      writeFocusDiagnostic(owner, { event: 'composer-mode-outcome', composerMode: 'task', active: true, outcome: resolved })
+      if (resolved === 'cancelled') return { ok: false, outcome: 'cancelled' }
+      if (resolved === 'busy' || (resolved === 'unavailable' && Date.now() < deadline)) {
+        onWaitingReason?.('等待 Gemini 切换到任务模式…')
+        return { ok: false, outcome: 'busy' }
+      }
+      if (priorDeadline !== null) onWaitingReason?.('')
+      return { ok: true }
+    }
+    if (page.composerMode !== 'task' && !embed.hasChosenGeminiFocusHome() && !page.nativeDraft && !page.sendFailure &&
+      (!page.ready || page.waiting || page.generating !== 'idle' ||
+        !page.composerModes?.some(mode => mode.id === 'task' && !mode.disabled)) &&
+      Date.now() < deadline) {
+      onWaitingReason?.('等待 Gemini 任务模式控件就绪…')
+      return { ok: false, outcome: 'busy' }
+    }
+    if (priorDeadline !== null) onWaitingReason?.('')
+    return { ok: true }
+  }
+
+  private async ensureGeminiPreferredModel(
+    embed: ChatGptEmbed,
+    owner: FocusOwner,
+    signal: AbortSignal,
+    options?: { fromGroup?: boolean }
+  ): Promise<{ ok: true } | { ok: false; outcome: FocusSendOutcome }> {
     if (owner.platformId !== 'gemini') return { ok: true }
     const savedMode = this.savedGeminiComposerMode(owner.conversationId)
     const page = await embed.readFocusSnapshot(savedMode && owner.conversationId
@@ -4421,6 +4700,38 @@ export class SessionRuntime {
     if (this.stoppingTask || this.focusRevision || this.runner.hasInFlightWork() || status.pendingQuestion ||
       (taskBusy && (page?.generating === 'active' || page?.waiting))) {
       return { ok: false, outcome: 'busy' }
+    }
+    if (options?.fromGroup && (!this.active || !this.window || this.window.isDestroyed() || !this.window.isFocused())) {
+      const visibleLabel = page?.modelSettings?.modelLabel
+      // A saved label can be the fallback model ID if the menu supplied no label.
+      const labelMismatch = visibleLabel && preferred.label !== preferred.value &&
+        geminiModelLabelsDiffer(visibleLabel, preferred.label)
+      if (currentModel === null && !labelMismatch) {
+        console.info('[group] gemini model check skipped: inactive/unfocused view and current model ID unread', {
+          sessionId: this.id,
+          conversationId: owner.conversationId,
+          mode,
+          targetModel: preferred.value
+        })
+        return { ok: true }
+      }
+      // Background group views cannot use native menu clicks to switch models;
+      // record the drift and continue sending with the page's live model.
+      writeFocusDiagnostic(owner, {
+        event: 'model-setting-outcome', setting: 'model', modelSource: 'auto', modelTrigger: 'send',
+        previousModel: currentModel, targetModel: preferred.value, resultModel: currentModel,
+        modelLabel: visibleLabel,
+        outcome: 'unavailable', reason: 'native-click-window-unfocused', geminiModelMode: mode
+      })
+      console.info('[group] gemini model switch skipped: sending with live model in inactive/unfocused view', {
+        sessionId: this.id,
+        conversationId: owner.conversationId,
+        mode,
+        currentModel,
+        modelLabel: visibleLabel ?? null,
+        targetModel: preferred.value
+      })
+      return { ok: true }
     }
     const result = await this.runFocusModelSettings(embed, { ...owner, kind: 'model', value: preferred.value }, 'auto', { previousModel: currentModel, mode, trigger: 'send' })
     if (result.outcome === 'ok' && result.settings?.model === preferred.value) {
@@ -5239,7 +5550,7 @@ export class SessionRuntime {
 
   /** `beforeSubmit` runs right before the answer reaches the page; earlier throws are pre-send validation. */
   private async performAnswerQuestion(messageId: string, answer: string, owner?: TaskQuestionRequest, alreadySending = false,
-    beforeSubmit: () => void = () => {}): Promise<InterceptorStatus> {
+    beforeSubmit: () => void = () => {}, allowBackground = false): Promise<InterceptorStatus> {
     const task = this.taskCoordinator.current(this.activePlatformId), question = task && pendingTaskQuestion(task)
     if (!task || !question) {
       if (owner !== undefined) throw new Error('原任务的问题已失效，请查看当前会话。')
@@ -5250,8 +5561,13 @@ export class SessionRuntime {
     if (!validTaskQuestionRequest(owner) || !this.taskCoordinator.owns(owner) || owner.questionId !== question.id) throw new Error('弹窗所属任务或问题已变化，请重新打开当前任务的问题。')
     if (typeof answer !== 'string' || !answer.trim() || answer.length > 20000) throw new Error('请输入回答（最多 20000 个字符）。')
     const pending = this.embed.getInterceptorStatus().pendingQuestion
-    if (this.disposed || !this.active || !task.conversationId || question.messageId !== messageId || pending?.messageId !== messageId ||
-      JSON.stringify(pending.questions) !== JSON.stringify(question.questions) || question.source.pageEpoch !== this.embed.getComputerUsePageEpoch()) throw new Error('问题或原会话已变化，请查看当前任务。')
+    const activeAllowed = this.active || (allowBackground && this.canRunConversationInBackground(this.activePlatformId))
+    if (this.disposed || !activeAllowed || !task.conversationId || question.messageId !== messageId || pending?.messageId !== messageId ||
+      JSON.stringify(pending.questions) !== JSON.stringify(question.questions) || question.source.pageEpoch !== this.embed.getComputerUsePageEpoch()) {
+      throw new Error(!this.active && allowBackground && !this.canRunConversationInBackground(this.activePlatformId)
+        ? '该问题属于桌面操作任务，请切入成员视图处理。'
+        : '问题或原会话已变化，请查看当前任务。')
+    }
     const lease = { sessionId: this.id, platformId: this.activePlatformId, conversationId: task.conversationId, taskId: task.id, generation: task.generation }
     if (!alreadySending && !this.taskCoordinator.questionState(lease, messageId, 'sending')) throw new Error('回答正在提交或上次发送尚未确认，请先核对原对话；不会重复发送。')
     const answered = (): boolean => this.taskCoordinator.owns(lease) && this.taskCoordinator.current(lease.platformId)?.clarifications?.items.some(q => q.id === question.id && q.state === 'answered') === true
@@ -5270,7 +5586,7 @@ export class SessionRuntime {
     }
   }
 
-  async answerQuestion(messageId: string, answer: string, owner?: TaskQuestionRequest): Promise<InterceptorStatus> {
+  async answerQuestion(messageId: string, answer: string, owner?: TaskQuestionRequest, allowBackground = false): Promise<InterceptorStatus> {
     const task = this.taskCoordinator.current(this.activePlatformId), question = task && pendingTaskQuestion(task)
     const queueOwner: AiOutboundOwner = owner
       ? { sessionId: owner.sessionId, platformId: owner.platformId, conversationId: owner.conversationId }
@@ -5293,7 +5609,7 @@ export class SessionRuntime {
         // Only the first attempt rides on the claim made above. A failed attempt hands the question back
         // to 'pending', so a retry has to claim 'sending' again rather than send from 'pending'.
         const alreadySending = claimed && attempts++ === 0
-        try { return { status: await this.performAnswerQuestion(messageId, answer, owner, alreadySending, () => { submitted = true }) } }
+        try { return { status: await this.performAnswerQuestion(messageId, answer, owner, alreadySending, () => { submitted = true }, allowBackground) } }
         catch (error) { return { error, submitted } }
       },
       retryable: result => ['busy', 'insert-failed', 'no-composer'].includes(outcomeOf(result)),
@@ -7026,10 +7342,23 @@ export class SessionRuntime {
     return this.disposed
   }
 
+  private groupPendingQuestionKey(question: PendingQuestion | null): string {
+    return question ? JSON.stringify([this.activePlatformId, question.messageId, question.taskContext?.questionId ?? '', question.questions]) : ''
+  }
+  private notifyGroupPendingQuestionChanged(question: PendingQuestion | null): void {
+    if (!this._groupId) return
+    const key = this.groupPendingQuestionKey(question)
+    if (key === this.lastGroupPendingQuestionKey) return
+    this.lastGroupPendingQuestionKey = key
+    this.options.onGroupPendingQuestionChanged?.()
+  }
   getGroupId(): string | null { return this._groupId }
   setGroupId(groupId: string | null): void {
     if (this._groupId !== groupId) this.interruptGroupTurn(this.activeEmbed())
     this._groupId = groupId
+    this.lastGroupPendingQuestionKey = groupId
+      ? this.groupPendingQuestionKey(this.activeEmbed().embed?.getInterceptorStatus().pendingQuestion ?? null)
+      : ''
     this.options.onSummaryChanged()
   }
   getTitle(): string { return this.summary().title }
@@ -7059,6 +7388,18 @@ export class SessionRuntime {
     return this.options.store.listExecutions(conversationId, false)
       .filter(record => record.status === 'pending' || record.status === 'blocked')
   }
+  getPendingQuestion(): PendingQuestion | null {
+    const question = this.activeEmbed().embed?.getInterceptorStatus().pendingQuestion ?? null
+    return question ? structuredClone(question) : null
+  }
+  async answerQuestionFromGroup(messageId: string, answer: string, owner?: TaskQuestionRequest): Promise<InterceptorStatus> {
+    if (!this._groupId) throw new Error('当前会话不属于群聊。')
+    return this.answerQuestion(messageId, answer, owner, true)
+  }
+  async cancelQuestionFromGroup(messageId: string, owner?: TaskQuestionRequest): Promise<InterceptorStatus> {
+    if (!this._groupId) throw new Error('当前会话不属于群聊。')
+    return this.cancelQuestion(messageId, owner)
+  }
   ensureLoadedForGroup(bounds?: EmbedBounds | null): void {
     if (this.disposed) return
     if (bounds && bounds.width > 0 && bounds.height > 0 && !this.lastBounds) {
@@ -7068,7 +7409,13 @@ export class SessionRuntime {
       this.lastBounds = { x: 0, y: 0, width: 1200, height: 760 }
     }
     const entry = this.ensureEmbed(this.activePlatformId)
-    if (!entry.embed?.contents()) {
+    const hadContents = Boolean(entry.embed?.contents())
+    writeEmbedVisibilityDiagnostic('runtime-ensure-loaded-for-group', {
+      sessionId: this.id, groupId: this._groupId, platformId: this.activePlatformId,
+      active: this.active, embedVisible: this.embedVisible, passedBounds: roundBounds(bounds),
+      lastBounds: roundBounds(this.lastBounds), hadContents
+    })
+    if (!hadContents) {
       entry.embed?.setBounds(this.lastBounds)
       entry.embed?.setVisible(false)
     }
@@ -7086,6 +7433,7 @@ export class SessionRuntime {
       accountId: this.accountScope(request.platformId)
     }
     const queuedAt = Date.now()
+    let modeWaitDeadline: number | null = null
     const groupScopeCurrent = (): boolean => !this.disposed && !request.signal.aborted && this._groupId === request.groupId &&
       this.activeEmbed() === entry && this.accountScope(owner.platformId) === owner.accountId
     const sessionCurrent = (): boolean => groupScopeCurrent() && entry.conversationId === owner.conversationId
@@ -7095,6 +7443,7 @@ export class SessionRuntime {
       owner,
       sourceId: 'group:' + request.groupTurnId,
       text: request.text,
+      onAccountWaiting: request.onWaitingReason,
       ...(request.attachments?.length ? { attachments: request.attachments.map(file => ({ name: file.fileName, size: file.sizeBytes })) } : {}),
       signal: request.signal,
       execute: async signal => {
@@ -7107,7 +7456,11 @@ export class SessionRuntime {
         }
         if (!current()) return 'cancelled'
         if (this.conversationReview.protected(owner) || this.stoppingTask || this.runner.hasInFlightWork()) return 'busy'
-        const modelCheck = await this.ensureGeminiPreferredModel(embed, owner, signal)
+        const modeCheck = await this.ensureDefaultGeminiGroupTaskMode(
+          embed, owner, signal, current, () => modeWaitDeadline, next => { modeWaitDeadline = next }, request.onWaitingReason
+        )
+        if (!modeCheck.ok) return modeCheck.outcome
+        const modelCheck = await this.ensureGeminiPreferredModel(embed, owner, signal, { fromGroup: true })
         if (!modelCheck.ok) return modelCheck.outcome
         if (!current() || signal.aborted) return 'cancelled'
         const sending = { request, entry }
@@ -7155,8 +7508,63 @@ export class SessionRuntime {
     }).completion
   }
 
+  private pendingGroupContinuationReason(entry: PlatformEmbed): string | null {
+    if (this.disposed || this.taskEnded || entry.embed?.isDotPage?.()) return null
+    if (entry.embed?.getInterceptorStatus().pendingQuestion) return null
+    if (this.runner.hasInFlightWork() || this.listPendingExecutions().length > 0) {
+      return '等待终端命令执行完成，继续处理中…'
+    }
+    const conversationId = entry.conversationId
+    if (!conversationId) return null
+    const owner: BackgroundTaskOwner = {
+      platformId: entry.platform.id,
+      conversationId,
+      ...(supportsPlatformAccounts(entry.platform.id) ? { accountId: this.accountIdFor(entry.platform.id) } : {})
+    }
+    if (this.backgroundTaskResults.hasPending(owner) || this.backgroundTasks.hasPendingGroupContinuation(owner)) {
+      return '等待后台任务完成，继续处理中…'
+    }
+    return null
+  }
+
+  private resumeDeferredGroupTurn(entry: PlatformEmbed): void {
+    const turn = this.groupTurn
+    if (!turn || turn.entry !== entry || !turn.deferredReply) return
+    turn.deferredReply = null
+    this.options.onGroupTurnResumed?.(turn.id)
+  }
+
+  private finalizeDeferredGroupTurn(entry: PlatformEmbed, messageId?: string): void {
+    const turn = this.groupTurn
+    const deferred = turn?.deferredReply
+    if (!turn || !deferred || turn.entry !== entry) return
+    if (messageId !== undefined && deferred.messageId !== messageId) return
+    this.groupTurn = null
+    const groupId = this.options.onGroupAssistantSettled?.(
+      deferred.text,
+      turn.id,
+      deferred.externalReplyId,
+      deferred.conversationId,
+      { interim: false }
+    )
+    if (groupId) entry.groupTimelineReply = { messageId: deferred.messageId, groupId }
+    entry.groupHandoffReply = !entry.embed?.isDotPage?.() && this.options.shouldEndGroupTaskOnReply?.(deferred.text) === true
+      ? deferred.messageId
+      : undefined
+  }
+
+  private reconcileDeferredGroupTurn(): void {
+    const turn = this.groupTurn
+    if (!turn?.deferredReply || this.disposed) return
+    if (turn.entry !== this.activeEmbed()) return
+    if (turn.entry.embed?.getInterceptorStatus().pendingQuestion) return
+    if (this.pendingGroupContinuationReason(turn.entry)) return
+    this.finalizeDeferredGroupTurn(turn.entry)
+  }
+
   private reportGroupReply(entry: PlatformEmbed, messageId: string, text: string, groupTurnId?: string): void {
     if (!this._groupId) return
+    let isHandoff: boolean | undefined
     if (groupTurnId) {
       if (this.groupTurn?.id !== groupTurnId || this.groupTurn.entry !== entry) {
         console.info('[group] runtime reply dropped', {
@@ -7167,6 +7575,25 @@ export class SessionRuntime {
           sameEntry: this.groupTurn?.entry === entry
         })
         return
+      }
+      isHandoff = !entry.embed?.isDotPage?.() && this.options.shouldEndGroupTaskOnReply?.(text) === true
+      if (!isHandoff) {
+        const waitingReason = this.pendingGroupContinuationReason(entry)
+        if (waitingReason) {
+          this.groupTurn.deferredReply = {
+            messageId,
+            text,
+            externalReplyId: messageId || null,
+            conversationId: entry.conversationId
+          }
+          const groupId = this.options.onGroupAssistantSettled?.(text, groupTurnId, messageId || null, entry.conversationId, {
+            interim: true,
+            waitingReason
+          })
+          if (groupId) entry.groupTimelineReply = { messageId, groupId }
+          entry.groupHandoffReply = undefined
+          return
+        }
       }
       this.groupTurn = null
     } else if (this.groupTurn) {
@@ -7179,8 +7606,45 @@ export class SessionRuntime {
       }
       return
     }
-    const groupId = this.options.onGroupAssistantSettled?.(text, groupTurnId)
+    const groupId = this.options.onGroupAssistantSettled?.(text, groupTurnId, messageId || null, entry.conversationId)
     if (groupId) entry.groupTimelineReply = { messageId, groupId }
+    entry.groupHandoffReply = (isHandoff ?? (!entry.embed?.isDotPage?.() && this.options.shouldEndGroupTaskOnReply?.(text) === true))
+      ? messageId
+      : undefined
+  }
+
+  detachGroupTurn(groupTurnId: string): void {
+    if (this.groupTurn?.id === groupTurnId) {
+      this.groupTurn = null
+    }
+  }
+
+  async readGroupSyncSnapshot(options: {
+    baselineReplyId?: string | null
+    expectedPromptHint?: string
+    maxTurns?: number
+  }): Promise<import('../shared/group-chat').GroupSyncSnapshot | null> {
+    const entry = this.activeEmbed()
+    const embed = entry.embed
+    if (!embed) return null
+    const snapshot = await embed.readSyncSnapshot(options)
+    if (!snapshot) return null
+    return {
+      ...snapshot,
+      conversationId: snapshot.conversationId ?? entry.conversationId
+    }
+  }
+
+  async reloadGroupPageAndWait(): Promise<boolean> {
+    const embed = this.activeEmbed().embed
+    if (!embed) return false
+    return embed.reloadAndWaitReady()
+  }
+
+  async attachGroupLateReplyMonitor(baselineReplyId: string | null, groupTurnId?: string | null): Promise<boolean> {
+    const embed = this.activeEmbed().embed
+    if (!embed) return false
+    return embed.attachLateReplyMonitor(baselineReplyId, groupTurnId)
   }
 
   private interruptGroupTurn(entry: PlatformEmbed, error?: string): void {
@@ -7266,6 +7730,7 @@ export class SessionRuntime {
       entry.conversationId = null
       entry.localOnlyConversationId = undefined
       entry.groupTimelineReply = undefined
+      entry.groupHandoffReply = undefined
       entry.title = ''
       if (supportsPlatformAccounts(entry.platform.id)) {
         this.accountLocations(entry.platform.id).set(this.accountIdFor(entry.platform.id), homeUrl)

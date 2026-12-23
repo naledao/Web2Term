@@ -15,13 +15,15 @@ import {
 } from '../shared/group-chat'
 import type {
   AgentGroup,
+  ApplyGroupRoleSyncItem,
   GroupAgent,
   GroupAllOrder,
   GroupDispatchMode,
   GroupExecutionSummary,
   GroupMessage,
   GroupMessageSenderKind,
-  GroupMessageStatus
+  GroupMessageStatus,
+  GroupRosterChange
 } from '../shared/group-chat'
 
 const GROUP_SCHEMA = `
@@ -37,6 +39,7 @@ CREATE TABLE IF NOT EXISTS agent_groups (
   local_cwd         TEXT NOT NULL DEFAULT '',
   ssh_host_id       TEXT NOT NULL DEFAULT '',
   ssh_cwd           TEXT NOT NULL DEFAULT '',
+  pending_roster_changes_json TEXT NOT NULL DEFAULT '[]',
   created_at        INTEGER NOT NULL,
   updated_at        INTEGER NOT NULL,
   archived_at       INTEGER
@@ -62,8 +65,7 @@ CREATE TABLE IF NOT EXISTS group_agents (
   worktree_repo_root    TEXT NOT NULL DEFAULT '',
   sort_order            INTEGER NOT NULL DEFAULT 0,
   created_at            INTEGER NOT NULL,
-  updated_at            INTEGER NOT NULL,
-  UNIQUE(group_id, platform_id, account_id)
+  updated_at            INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_group_agents_group
   ON group_agents (group_id, sort_order ASC, created_at ASC);
@@ -86,6 +88,10 @@ CREATE TABLE IF NOT EXISTS group_messages (
   error               TEXT NOT NULL DEFAULT '',
   sync_count          INTEGER NOT NULL DEFAULT 0,
   executions_json     TEXT NOT NULL DEFAULT '[]',
+  conversation_id     TEXT,
+  baseline_reply_id   TEXT,
+  external_reply_id   TEXT,
+  expected_prompt_hint TEXT NOT NULL DEFAULT '',
   created_at          INTEGER NOT NULL,
   updated_at          INTEGER NOT NULL,
   UNIQUE(group_id, seq)
@@ -106,6 +112,7 @@ interface GroupRow {
   local_cwd: string
   ssh_host_id: string
   ssh_cwd: string
+  pending_roster_changes_json?: string
   created_at: number
   updated_at: number
   archived_at: number | null
@@ -150,6 +157,10 @@ interface GroupMessageRow {
   error: string
   sync_count: number
   executions_json: string
+  conversation_id?: string | null
+  baseline_reply_id?: string | null
+  external_reply_id?: string | null
+  expected_prompt_hint?: string
   created_at: number
   updated_at: number
 }
@@ -177,6 +188,9 @@ function mapGroup(row: GroupRow): AgentGroup {
     localCwd: row.local_cwd,
     sshHostId: row.ssh_host_id,
     sshCwd: row.ssh_cwd,
+    pendingRosterChanges: parseArray<GroupRosterChange>(row.pending_roster_changes_json).filter(item =>
+      item && typeof item === 'object' && typeof item.id === 'string' && typeof item.agentId === 'string' && typeof item.name === 'string'
+    ),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     archivedAt: row.archived_at ?? null
@@ -225,24 +239,12 @@ function mapMessage(row: GroupMessageRow): GroupMessage {
     error: row.error,
     syncCount: row.sync_count,
     executions: parseArray<GroupExecutionSummary>(row.executions_json),
+    conversationId: row.conversation_id ?? null,
+    baselineReplyId: row.baseline_reply_id ?? null,
+    externalReplyId: row.external_reply_id ?? null,
+    expectedPromptHint: row.expected_prompt_hint ?? '',
     createdAt: row.created_at,
     updatedAt: row.updated_at
-  }
-}
-
-function isUniqueConstraintError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error)
-  return /UNIQUE constraint failed/i.test(message)
-}
-
-export class GroupAccountConflictError extends Error {
-  constructor(ownerName?: string) {
-    super(
-      ownerName
-        ? `同一个账号在同一个群聊内只能创建 1 个 Agent（当前已被「${ownerName}」占用）。请切换其他平台或先添加新的隔离账号。`
-        : '同一个账号在同一个群聊内只能创建 1 个 Agent。请切换其他平台或先添加新的隔离账号。'
-    )
-    this.name = 'GroupAccountConflictError'
   }
 }
 
@@ -310,6 +312,10 @@ export interface AppendGroupMessageInput {
   error?: string
   syncCount?: number
   executions?: GroupExecutionSummary[]
+  conversationId?: string | null
+  baselineReplyId?: string | null
+  externalReplyId?: string | null
+  expectedPromptHint?: string
   createdAt?: number
 }
 
@@ -319,9 +325,13 @@ export interface UpdateGroupMessageInput {
   error?: string
   syncCount?: number
   executions?: GroupExecutionSummary[]
+  conversationId?: string | null
+  baselineReplyId?: string | null
+  externalReplyId?: string | null
+  expectedPromptHint?: string
 }
 
-/** SQLite persistence for multi-agent group chats, enforcing one agent per account per group. */
+/** SQLite persistence for multi-agent group chats. */
 export class GroupStore {
   private readonly db: DatabaseSync
 
@@ -331,11 +341,26 @@ export class GroupStore {
     this.db.exec(GROUP_SCHEMA)
     const hasColumn = (table: string, column: string): boolean =>
       (this.db.prepare('PRAGMA table_info(' + table + ')').all() as Array<{ name: string }>).some(item => item.name === column)
+    const hasGroupAccountUniqueConstraint = (): boolean => {
+      const indexes = this.db.prepare("PRAGMA index_list('group_agents')").all() as Array<{ name: string; unique: number }>
+      for (const index of indexes) {
+        if (!index.unique) continue
+        const escapedName = index.name.replace(/"/g, '""')
+        const cols = (this.db.prepare(`PRAGMA index_info("${escapedName}")`).all() as Array<{ name: string }>).map(item => item.name)
+        if (cols.length === 3 && cols.includes('group_id') && cols.includes('platform_id') && cols.includes('account_id')) {
+          return true
+        }
+      }
+      return false
+    }
     this.db.exec('BEGIN IMMEDIATE')
     try {
       if (!hasColumn('agent_groups', 'ssh_cwd')) {
         this.db.exec("ALTER TABLE agent_groups ADD COLUMN ssh_cwd TEXT NOT NULL DEFAULT ''")
         this.db.exec("UPDATE agent_groups SET ssh_cwd = COALESCE((SELECT ssh_cwd FROM managed_sessions WHERE group_id = agent_groups.id AND ssh_host_id = agent_groups.ssh_host_id LIMIT 1), '') WHERE ssh_host_id != ''")
+      }
+      if (!hasColumn('agent_groups', 'pending_roster_changes_json')) {
+        this.db.exec("ALTER TABLE agent_groups ADD COLUMN pending_roster_changes_json TEXT NOT NULL DEFAULT '[]'")
       }
       if (!hasColumn('group_agents', 'worktree_path')) {
         this.db.exec("ALTER TABLE group_agents ADD COLUMN worktree_path TEXT NOT NULL DEFAULT ''")
@@ -346,11 +371,62 @@ export class GroupStore {
       if (!hasColumn('group_agents', 'worktree_repo_root')) {
         this.db.exec("ALTER TABLE group_agents ADD COLUMN worktree_repo_root TEXT NOT NULL DEFAULT ''")
       }
+      if (hasGroupAccountUniqueConstraint()) {
+        this.db.exec(`
+          CREATE TABLE group_agents_new (
+            id                    TEXT PRIMARY KEY,
+            group_id              TEXT NOT NULL REFERENCES agent_groups(id) ON DELETE CASCADE,
+            session_id            TEXT NOT NULL UNIQUE,
+            name                  TEXT NOT NULL,
+            color                 TEXT NOT NULL DEFAULT '#2f81f7',
+            role_prompt           TEXT NOT NULL DEFAULT '',
+            platform_id           TEXT NOT NULL,
+            account_id            TEXT NOT NULL DEFAULT 'default',
+            muted                 INTEGER NOT NULL DEFAULT 0,
+            sync_direct_messages  INTEGER NOT NULL DEFAULT 0,
+            sync_task_results     INTEGER NOT NULL DEFAULT 0,
+            last_seen_group_seq   INTEGER NOT NULL DEFAULT 0,
+            worktree_path         TEXT NOT NULL DEFAULT '',
+            worktree_branch       TEXT NOT NULL DEFAULT '',
+            worktree_repo_root    TEXT NOT NULL DEFAULT '',
+            sort_order            INTEGER NOT NULL DEFAULT 0,
+            created_at            INTEGER NOT NULL,
+            updated_at            INTEGER NOT NULL
+          );
+          INSERT INTO group_agents_new (
+            id, group_id, session_id, name, color, role_prompt, platform_id, account_id,
+            muted, sync_direct_messages, sync_task_results, last_seen_group_seq,
+            worktree_path, worktree_branch, worktree_repo_root, sort_order, created_at, updated_at
+          )
+          SELECT
+            id, group_id, session_id, name, color, role_prompt, platform_id, account_id,
+            muted, sync_direct_messages, sync_task_results, last_seen_group_seq,
+            worktree_path, worktree_branch, worktree_repo_root, sort_order, created_at, updated_at
+          FROM group_agents;
+          DROP TABLE group_agents;
+          ALTER TABLE group_agents_new RENAME TO group_agents;
+          CREATE INDEX IF NOT EXISTS idx_group_agents_group
+            ON group_agents (group_id, sort_order ASC, created_at ASC);
+        `)
+      }
       if (!hasColumn('group_messages', 'context_seq')) {
         this.db.exec('ALTER TABLE group_messages ADD COLUMN context_seq INTEGER')
         this.db.exec("UPDATE group_messages SET context_seq = seq WHERE sender_kind != 'system' AND status = 'done' AND trim(text) != ''")
       }
+      if (!hasColumn('group_messages', 'conversation_id')) {
+        this.db.exec('ALTER TABLE group_messages ADD COLUMN conversation_id TEXT')
+      }
+      if (!hasColumn('group_messages', 'baseline_reply_id')) {
+        this.db.exec('ALTER TABLE group_messages ADD COLUMN baseline_reply_id TEXT')
+      }
+      if (!hasColumn('group_messages', 'external_reply_id')) {
+        this.db.exec('ALTER TABLE group_messages ADD COLUMN external_reply_id TEXT')
+      }
+      if (!hasColumn('group_messages', 'expected_prompt_hint')) {
+        this.db.exec("ALTER TABLE group_messages ADD COLUMN expected_prompt_hint TEXT NOT NULL DEFAULT ''")
+      }
       this.db.exec('CREATE INDEX IF NOT EXISTS idx_group_messages_context_seq ON group_messages (group_id, context_seq)')
+      this.db.exec('CREATE INDEX IF NOT EXISTS idx_group_messages_external_reply ON group_messages (group_id, sender_agent_id, conversation_id, external_reply_id)')
       this.db.exec("UPDATE group_messages SET status = 'stopped', error = '应用退出时派发尚未结束。请先核对原始网页，再决定是否重试。' WHERE status IN ('pending', 'queued', 'sending', 'working')")
       for (const group of [...this.listGroups(), ...this.listArchivedGroups()]) {
         const taken = new Set<string>()
@@ -446,7 +522,7 @@ export class GroupStore {
       }
       this.db.prepare('DELETE FROM group_messages WHERE group_id = ?').run(id)
       this.db.prepare('UPDATE group_agents SET last_seen_group_seq = 0, updated_at = ? WHERE group_id = ?').run(now, id)
-      this.db.prepare('UPDATE agent_groups SET paused = 0, updated_at = ? WHERE id = ?').run(now, id)
+      this.db.prepare("UPDATE agent_groups SET paused = 0, pending_roster_changes_json = '[]', updated_at = ? WHERE id = ?").run(now, id)
       this.db.exec('COMMIT')
       return this.getGroup(id)
     } catch (error) {
@@ -535,24 +611,13 @@ export class GroupStore {
     return row ? mapAgent(row) : null
   }
 
-  findAgentByAccount(groupId: string, platformId: string, accountId: string, excludeAgentId?: string): GroupAgent | null {
-    const normalizedAccount = accountId || 'default'
-    const row = excludeAgentId
-      ? this.db
-        .prepare('SELECT * FROM group_agents WHERE group_id = ? AND platform_id = ? AND account_id = ? AND id != ?')
-        .get(groupId, platformId, normalizedAccount, excludeAgentId) as unknown as GroupAgentRow | undefined
-      : this.db
-        .prepare('SELECT * FROM group_agents WHERE group_id = ? AND platform_id = ? AND account_id = ?')
-        .get(groupId, platformId, normalizedAccount) as unknown as GroupAgentRow | undefined
-    return row ? mapAgent(row) : null
-  }
-
-  archivedAgentForAccount(platformId: string, accountId: string): GroupAgent | null {
-    const row = this.db.prepare(
+  archivedAgentsForAccount(platformId: string, accountId: string): GroupAgent[] {
+    const rows = this.db.prepare(
       'SELECT group_agents.* FROM group_agents JOIN agent_groups ON agent_groups.id = group_agents.group_id ' +
-      'WHERE agent_groups.archived_at IS NOT NULL AND group_agents.platform_id = ? AND group_agents.account_id = ? LIMIT 1'
-    ).get(platformId, accountId) as unknown as GroupAgentRow | undefined
-    return row ? mapAgent(row) : null
+      'WHERE agent_groups.archived_at IS NOT NULL AND group_agents.platform_id = ? AND group_agents.account_id = ? ' +
+      'ORDER BY group_agents.created_at ASC'
+    ).all(platformId, accountId) as unknown as GroupAgentRow[]
+    return rows.map(mapAgent)
   }
 
   occupiedAccountsInGroup(groupId: string, platformId?: string, excludeAgentId?: string): Set<string> {
@@ -576,8 +641,6 @@ export class GroupStore {
     try {
       const existing = this.listAgents(input.groupId)
       this.assertAgentName(name, existing)
-      const conflict = existing.find(agent => agent.platformId === input.platformId && agent.accountId === accountId)
-      if (conflict) throw new GroupAccountConflictError(conflict.name)
       const sessionConflict = existing.find(agent => agent.sessionId === input.sessionId)
       if (sessionConflict) throw new Error('该会话已在本群中。')
       const id = input.id || randomUUID()
@@ -615,10 +678,6 @@ export class GroupStore {
       return this.getAgent(id)!
     } catch (error) {
       this.db.exec('ROLLBACK')
-      if (isUniqueConstraintError(error)) {
-        const conflict = this.findAgentByAccount(input.groupId, input.platformId, accountId)
-        throw new GroupAccountConflictError(conflict?.name)
-      }
       throw error
     }
   }
@@ -646,6 +705,69 @@ export class GroupStore {
     return this.getAgent(agentId)
   }
 
+  setPendingRosterChanges(groupId: string, changes: readonly GroupRosterChange[]): AgentGroup | null {
+    const current = this.getGroup(groupId)
+    if (!current) return null
+    this.db
+      .prepare('UPDATE agent_groups SET pending_roster_changes_json = ?, updated_at = ? WHERE id = ?')
+      .run(JSON.stringify(changes), Date.now(), groupId)
+    return this.getGroup(groupId)
+  }
+
+  /** Atomically update multiple members' role prompts with optional optimistic timestamp checks. */
+  batchUpdateAgentRoles(
+    groupId: string,
+    updates: readonly ApplyGroupRoleSyncItem[]
+  ): {
+    updated: GroupAgent[]
+    previous: Array<{ agentId: string; name: string; previousPrompt: string; appliedPrompt: string }>
+  } {
+    const seen = new Set<string>()
+    const deduped: ApplyGroupRoleSyncItem[] = []
+    for (let i = updates.length - 1; i >= 0; i--) {
+      const item = updates[i]
+      if (!item?.agentId || seen.has(item.agentId)) continue
+      seen.add(item.agentId)
+      deduped.unshift(item)
+    }
+    if (!deduped.length) return { updated: [], previous: [] }
+
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const now = Date.now()
+      const updated: GroupAgent[] = []
+      const previous: Array<{ agentId: string; name: string; previousPrompt: string; appliedPrompt: string }> = []
+      const updateStmt = this.db.prepare('UPDATE group_agents SET role_prompt = ?, updated_at = ? WHERE id = ?')
+      for (const item of deduped) {
+        const current = this.getAgent(item.agentId)
+        if (!current || current.groupId !== groupId) {
+          throw new Error('部分成员已不在当前群聊中，请重新打开同步面板后再试。')
+        }
+        if (item.expectedUpdatedAt !== undefined && current.updatedAt !== item.expectedUpdatedAt) {
+          throw new Error(`成员「${current.name}」的设定已在别处被修改，请刷新后再应用。`)
+        }
+        const nextPrompt = normalizeRolePrompt(item.rolePrompt)
+        if (nextPrompt === current.rolePrompt) continue
+        updateStmt.run(nextPrompt, now, current.id)
+        updated.push(this.getAgent(current.id)!)
+        previous.push({
+          agentId: current.id,
+          name: current.name,
+          previousPrompt: current.rolePrompt,
+          appliedPrompt: nextPrompt
+        })
+      }
+      if (updated.length > 0) {
+        this.db.prepare('UPDATE agent_groups SET updated_at = ? WHERE id = ?').run(now, groupId)
+      }
+      this.db.exec('COMMIT')
+      return { updated, previous }
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
   assertAgentName(name: string, existing: GroupAgent[]): void {
     if (isReservedGroupAgentName(name)) throw new Error('此名称保留用于 @全体，请使用其他名称。')
     if (existing.some(agent => agent.name.toLowerCase() === name.toLowerCase())) {
@@ -664,8 +786,6 @@ export class GroupStore {
         this.db.exec('COMMIT')
         return current
       }
-      const conflict = this.findAgentByAccount(current.groupId, platformId, normalizedAccount, agentId)
-      if (conflict) throw new GroupAccountConflictError(conflict.name)
       this.db
         .prepare('UPDATE group_agents SET platform_id = ?, account_id = ?, updated_at = ? WHERE id = ?')
         .run(platformId, normalizedAccount, Date.now(), agentId)
@@ -673,11 +793,6 @@ export class GroupStore {
       return this.getAgent(agentId)!
     } catch (error) {
       this.db.exec('ROLLBACK')
-      if (isUniqueConstraintError(error)) {
-        const current = this.getAgent(agentId)
-        const conflict = current ? this.findAgentByAccount(current.groupId, platformId, normalizedAccount, agentId) : null
-        throw new GroupAccountConflictError(conflict?.name)
-      }
       throw error
     }
   }
@@ -702,7 +817,7 @@ export class GroupStore {
     return this.getAgent(agentId)
   }
 
-  /** Removes the agent row (immediately freeing the account slot) and returns its unlinked sessionId. */
+  /** Removes the agent row and returns its unlinked sessionId. */
   removeAgent(agentId: string): { groupId: string; sessionId: string } | null {
     this.db.exec('BEGIN IMMEDIATE')
     try {
@@ -756,8 +871,8 @@ export class GroupStore {
       this.db
         .prepare(
           `INSERT INTO group_messages
-           (id, group_id, seq, context_seq, sender_kind, sender_agent_id, sender_name, sender_color, sender_platform_id, target_agent_ids, target_all, reply_to_seq, text, status, error, sync_count, executions_json, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           (id, group_id, seq, context_seq, sender_kind, sender_agent_id, sender_name, sender_color, sender_platform_id, target_agent_ids, target_all, reply_to_seq, text, status, error, sync_count, executions_json, conversation_id, baseline_reply_id, external_reply_id, expected_prompt_hint, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           id,
@@ -777,6 +892,10 @@ export class GroupStore {
           input.error ?? '',
           input.syncCount ?? 0,
           JSON.stringify(input.executions ?? []),
+          input.conversationId ?? null,
+          input.baselineReplyId ?? null,
+          input.externalReplyId ?? null,
+          input.expectedPromptHint ?? '',
           now,
           now
         )
@@ -805,7 +924,8 @@ export class GroupStore {
     this.db
       .prepare(
         `UPDATE group_messages
-            SET text = ?, status = ?, context_seq = ?, error = ?, sync_count = ?, executions_json = ?, updated_at = ?
+            SET text = ?, status = ?, context_seq = ?, error = ?, sync_count = ?, executions_json = ?,
+                conversation_id = ?, baseline_reply_id = ?, external_reply_id = ?, expected_prompt_hint = ?, updated_at = ?
           WHERE id = ?`
       )
       .run(
@@ -815,10 +935,40 @@ export class GroupStore {
         patch.error ?? current.error,
         patch.syncCount ?? current.syncCount,
         JSON.stringify(patch.executions ?? current.executions),
+        patch.conversationId !== undefined ? patch.conversationId : (current.conversationId ?? null),
+        patch.baselineReplyId !== undefined ? patch.baselineReplyId : (current.baselineReplyId ?? null),
+        patch.externalReplyId !== undefined ? patch.externalReplyId : (current.externalReplyId ?? null),
+        patch.expectedPromptHint !== undefined ? patch.expectedPromptHint : (current.expectedPromptHint ?? ''),
         now,
         id
       )
     return this.getMessage(id)
+  }
+
+  hasExternalReply(groupId: string, agentId: string, conversationId: string, externalReplyId: string): boolean {
+    if (!conversationId || !externalReplyId) return false
+    const row = this.db
+      .prepare(
+        `SELECT 1 FROM group_messages
+          WHERE group_id = ? AND sender_agent_id = ? AND conversation_id = ? AND external_reply_id = ?
+          LIMIT 1`
+      )
+      .get(groupId, agentId, conversationId, externalReplyId)
+    return Boolean(row)
+  }
+
+  listPendingSyncMessages(groupId: string, agentId: string, conversationId: string): GroupMessage[] {
+    if (!conversationId) return []
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM group_messages
+          WHERE group_id = ? AND sender_agent_id = ? AND sender_kind = 'agent'
+            AND conversation_id = ? AND status != 'done' AND external_reply_id IS NULL
+          ORDER BY seq DESC
+          LIMIT 5`
+      )
+      .all(groupId, agentId, conversationId) as unknown as GroupMessageRow[]
+    return rows.map(mapMessage)
   }
 
   listMessages(groupId: string, limit = 200): GroupMessage[] {

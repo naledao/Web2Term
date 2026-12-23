@@ -206,11 +206,23 @@ test('Gemini gets its execution guidance in full prompts, saved-conversation upd
   assert.ok(!types.replyProtocolReminderFor('deepseek').includes(guidance))
 })
 
+test('DeepSeek carries its own concise search and file guidance in prompt routing and reminders', () => {
+  const guidance = '「智能搜索」无法访问当前机器或本地仓库。排查本地代码、文件、配置或环境时，优先输出单个 command JSON（如 rg）核实，勿先联网搜索或猜测实现；read_files 仅传具体普通文件，不传目录。即使触发了搜索或读取失败，仍需核查时只输出 Web2Term JSON，不要改为手动命令清单或提前结束。'
+  const full = types.buildTerminalPromptParts(linux, tools, 'deepseek').prefix
+  const updated = planInjection(sent(null, planInjection(null, prefix(), 'deepseek')), full, 'deepseek')
+  assert.equal(updated.mode, 'delta')
+  assert.ok(updated.prefix.includes(guidance))
+  assert.ok(types.replyProtocolReminderFor('deepseek').includes(guidance))
+  assert.ok(!types.replyProtocolReminderFor('chatgpt').includes(guidance))
+  assert.ok(!types.replyProtocolReminderFor('gemini').includes(guidance))
+})
+
 test('confirmed short reminders count context once while planned prefixes commit their own full size', () => {
   const traffic = [], committed = []
   const ledger = sent(null, planInjection(null, prefix(), 'deepseek'))
   const plan = planInjection(ledger, prefix(), 'deepseek')
-  const actual = { ...plan, prefix: types.withReplyProtocol(plan.prefix) }
+  const actual = { ...plan, prefix: types.withReplyProtocol(plan.prefix, 'deepseek') }
+  const deepseekReminder = types.replyProtocolReminderFor('deepseek')
   const embed = Object.assign(new EmbedReports(), {
     platform: { id: 'deepseek' }, taskPromptGeneration: 1, taskPromptInjected: true,
     injectionPlan: actual, pushedPrefix: actual.prefix,
@@ -223,17 +235,17 @@ test('confirmed short reminders count context once while planned prefixes commit
   })
   const report = payload => embed.handlePageReport('[cmd-terminal] ' + JSON.stringify({ taskPromptGeneration: 1, ...payload }))
   const reminder = { promptInjected: false, replyProtocolKind: 'short', replyProtocolVersion: types.REPLY_PROTOCOL_VERSION,
-    replyProtocolLength: types.REPLY_PROTOCOL_REMINDER.length }
-  report({ event: 'injected', prefixLength: types.REPLY_PROTOCOL_REMINDER.length, ...reminder })
+    replyProtocolLength: deepseekReminder.length }
+  report({ event: 'injected', prefixLength: deepseekReminder.length, ...reminder })
   report({ event: 'sent', ...reminder })
-  assert.deepEqual(traffic, [types.REPLY_PROTOCOL_REMINDER.length])
+  assert.deepEqual(traffic, [deepseekReminder.length])
   assert.equal(committed.length, 0)
   assert.equal(embed.taskPromptGeneration, 1)
   report({ event: 'injected', prefixLength: actual.prefix.length, ...reminder, promptInjected: true })
   report({ event: 'sent', ...reminder, promptInjected: true })
   assert.equal(committed[0].prefix, actual.prefix)
   assert.equal(sent(ledger, committed[0]).charsSinceFull - ledger.charsSinceFull, actual.prefix.length)
-  assert.deepEqual(traffic, [types.REPLY_PROTOCOL_REMINDER.length], 'the planned prefix already includes its short contract')
+  assert.deepEqual(traffic, [deepseekReminder.length], 'the planned prefix already includes its short contract')
 })
 
 test('Gemini counts the platform reminder on confirmed result sends without consuming the full refresh', () => {

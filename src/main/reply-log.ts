@@ -24,7 +24,8 @@ export interface ReplyDiagnosticContext {
 const events = new Set([
   'installed', 'configured', 'sent', 'sent-raw', 'scan', 'reply-state', 'question',
   'question-cleared', 'command', 'read-files', 'tool-prompt-read', 'project-notes-read', 'project-rules-request', 'computer-request', 'parse-failed', 'task-finished', 'end-task', 'reply-watchdog',
-  'continue-generation', 'command-recovery', 'native-edit', 'gemini-refusal', 'dot-send-failed', 'focus-review-reply'
+  'continue-generation', 'command-recovery', 'native-edit', 'gemini-refusal', 'dot-send-failed', 'focus-review-reply',
+  'reply-unconfirmed', 'late-reply-available'
 ])
 const reasons = new Set([
   'no-turns', 'no-visible-turns', 'not-assistant-turn', 'no-key', 'already-handled', 'completed-reply-history', 'question-still-generating',
@@ -44,6 +45,7 @@ const reasons = new Set([
   'server-unavailable-retry-send-click', 'server-unavailable-retry-failed',
   'gemini-refusal-matched', 'gemini-refusal-send',
   'failed-reply-retry', 'failed-reply-retry-missing', 'reply-error', 'reply-rerun',
+  'send-unconfirmed', 'reply-missing',
   'dot-insert-failed', 'dot-editor-unavailable', 'dot-draft-mismatch', 'dot-draft-edited', 'dot-send-not-ready', 'dot-send-unconfirmed'
 ])
 
@@ -76,15 +78,15 @@ export function replyDiagnosticMetadata(
     if (typeof context.completionBoundarySynced === 'boolean') details.completionBoundarySynced = context.completionBoundarySynced
   }
   if (payload.reason !== undefined) details.reason = reasons.has(payload.reason) ? payload.reason : 'unknown'
-  for (const key of ['messageId', 'lastHandledMessageId', 'lastMatchedMessageId', 'lastVisibleMessageId', 'visibleAnswerOwnerMessageId'] as const) {
+  for (const key of ['messageId', 'baselineReplyId', 'lastHandledMessageId', 'lastMatchedMessageId', 'lastVisibleMessageId', 'visibleAnswerOwnerMessageId'] as const) {
     if (payload[key] !== undefined) details[key] = identifier(payload[key])
   }
   for (const key of [
     'taskPromptGeneration', 'assistantTurnCount', 'hiddenTurnCount', 'replyTextLength', 'codeBlockCount', 'textLength', 'objectCount',
     'selectedNodeTextLength', 'replyTextContentLength', 'visibleAssistantTurnCount', 'lastVisibleReplyTextLength',
     'lastVisibleReplyCodeBlockCount', 'visibleAnswerMarkerCount', 'visibleAnswerTextLength',
-    'visibleAnswerCodeBlockCount', 'visibleCodeBlockCount', 'lastScanAgeMs', 'lastMutationAgeMs', 'attempt', 'delayMs', 'parseErrorOffset', 'parseFailureToken',
-    'nativeEditWaitMs', 'composerTextLength', 'dotDraftMismatchAt', 'dotSendElapsedMs', 'dotSendBaselineCount',
+    'visibleAnswerCodeBlockCount', 'visibleCodeBlockCount', 'lastScanAgeMs', 'lastMutationAgeMs', 'stopGoneAgeMs', 'attempt', 'delayMs', 'parseErrorOffset', 'parseFailureToken',
+    'nativeEditWaitMs', 'dsmlRetryCount', 'composerTextLength', 'dotDraftMismatchAt', 'dotSendElapsedMs', 'dotSendBaselineCount',
     'dotSendUserRowCount', 'dotSendNewRowCount', 'dotSendConfirmedNewRowCount', 'dotSendPendingNewRowCount',
     'dotSendMissingIdNewRowCount', 'dotSendPendingClassNewRowCount', 'dotSendRenderSkippedNewRowCount'
   ] as const) {
@@ -94,11 +96,21 @@ export function replyDiagnosticMetadata(
   for (const key of [
     'enabled', 'awaitingReply', 'awaitingReplyBefore', 'taskActive', 'pendingQuestionFound', 'replySnapshotAvailable',
     'answerMarkerFound', 'replyRootIsTurn', 'stopButtonFound', 'stopButtonOnPage',
-    'composerFound', 'toolbarRootFound', 'bracesBalanced', 'live', 'completed', 'selectedNodeVisible',
+    'sawStopButton', 'sawNewUserTurn', 'sawNewAssistantTurn',
+    'composerFound', 'toolbarRootFound', 'bracesBalanced', 'live', 'completed', 'dsmlSuppressed', 'dsmlCorruptedMarkdown', 'selectedNodeVisible',
     'selectedReplyVisible', 'selectedMatchesLastVisible', 'selectedFromRenderedTurns', 'replySettlePending', 'fileSendPending',
     'dotSendDispatched', 'dotSendCleared', 'dotSendTyping'
   ] as const) {
     if (typeof payload[key] === 'boolean') details[key] = payload[key]!
+  }
+  if (['limit', 'failed', 'disabled'].includes(payload.dsmlSuppressedReason ?? '')) {
+    details.dsmlSuppressedReason = payload.dsmlSuppressedReason!
+  }
+  if (['matched', 'pending', 'missing', 'no-response', 'no-hook'].includes(payload.dsmlRawStatus ?? '')) {
+    details.dsmlRawStatus = payload.dsmlRawStatus!
+  }
+  if (['completion', 'edit_message', 'regenerate', 'resume_stream', 'continue', 'history_messages', 'stream'].includes(payload.dsmlRawEndpoint ?? '')) {
+    details.dsmlRawEndpoint = payload.dsmlRawEndpoint!
   }
   if (['row', 'row-changed', 'context', 'edit-button', 'editor', 'submit', 'task', 'generation', 'error'].includes(payload.step ?? '')) details.step = payload.step!
   if (['missing', 'outside-row', 'hidden', 'disabled', 'out-of-viewport', 'covered', 'unstable', 'ready'].includes(payload.nativeEditControlState ?? '')) {
@@ -111,7 +123,7 @@ export function replyDiagnosticMetadata(
   for (const key of ['replyKind', 'lastVisibleReplyKind', 'visibleAnswerKind'] as const) {
     if (['empty', 'questions', 'read-files', 'command', 'computer', 'prose'].includes(payload[key] ?? '')) details[key] = payload[key]!
   }
-  for (const key of ['lastScanAgeMs', 'lastMutationAgeMs'] as const) {
+  for (const key of ['lastScanAgeMs', 'lastMutationAgeMs', 'stopGoneAgeMs'] as const) {
     if (payload[key] === null) details[key] = null
   }
   if (['true', 'false', 'missing', 'unknown'].includes(payload.replyStreamingState ?? '')) details.replyStreamingState = payload.replyStreamingState!

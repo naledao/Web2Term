@@ -106,6 +106,14 @@ export class BackgroundTaskResults {
   constructor(private readonly deps: ResultDeliveryDeps) {}
   get isSending(): boolean { return this.sendingId !== null }
 
+  hasPending(owner: BackgroundTaskResultOwner): boolean {
+    for (const entry of this.pending.values()) {
+      if (entry.owner.platformId === owner.platformId && entry.owner.conversationId === owner.conversationId &&
+        entry.owner.accountId === owner.accountId) return true
+    }
+    return false
+  }
+
   /** Milestones returned by wait_for use its ordinary result delivery, never a second notification. */
   consume(taskId: string, kinds: BackgroundTaskNotificationKind[]): void {
     for (const kind of kinds) {

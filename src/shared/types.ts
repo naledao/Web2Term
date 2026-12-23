@@ -9,7 +9,7 @@ import type {
 } from './account-terminal-notes'
 import type {
   AdminAccount, AdminFeedbackItem, AdminFeedbackPage, AdminFeedbackPatch, AdminFeedbackQuery, AdminMachinesPage, AdminMachinesQuery,
-  AdminOnlineMachineSnapshot, AdminOnlineMachinesPage, AdminOnlineMachinesQuery, AdminOnlineUniqueDevicesResult,
+  AdminOnlineMachineSnapshot, AdminOnlineMachinesPage, AdminOnlineMachinesQuery, AdminOnlineUniqueDevicesQuery, AdminOnlineUniqueDevicesResult,
   AdminReleaseNote, AdminReleaseNoteInput, AdminReleaseNotesPage, AdminReleaseNotesQuery, AdminReleaseNoteUpdate,
   AdminResult, AdminRevokeResult, AdminStats, AdminUser, AdminUserDetail, AdminUserPatch, AdminUsersPage, AdminUsersQuery
 } from './admin'
@@ -104,6 +104,7 @@ export const IpcChannels = {
   githubRepositoryCloneProgress: 'github-repositories:clone-progress',
   embedSetBounds: 'embed:set-bounds',
   embedSetVisible: 'embed:set-visible',
+  embedVisibilityDiag: 'embed:visibility-diag',
   embedSnapshot: 'embed:snapshot',
   embedCommand: 'embed:command',
   embedNavigate: 'embed:navigate',
@@ -356,15 +357,29 @@ export const IpcChannels = {
   groupRemoveAgentWorktree: 'group:remove-agent-worktree',
   groupGetAgentWorktreeStatus: 'group:get-agent-worktree-status',
   groupRemoveAgent: 'group:remove-agent',
+  groupDismissRosterChanges: 'group:dismiss-roster-changes',
+  groupApplyRoleSync: 'group:apply-role-sync',
+  groupUndoRoleSync: 'group:undo-role-sync',
+  groupDismissRoleSyncUndo: 'group:dismiss-role-sync-undo',
   groupUnloadAgentPages: 'group:unload-agent-pages',
   groupSendMessage: 'group:send-message',
   groupComposerTyping: 'group:composer-typing',
   groupForceAgentSpeak: 'group:force-agent-speak',
   groupRetryMessage: 'group:retry-message',
+  groupSyncMessage: 'group:sync-message',
+  groupTriggerHandoff: 'group:trigger-handoff',
   groupCancelDelivery: 'group:cancel-delivery',
   groupStopAll: 'group:stop-all',
   groupRunExecution: 'group:run-execution',
   groupSkipExecution: 'group:skip-execution',
+  groupAnswerQuestion: 'group:answer-question',
+  groupCancelQuestion: 'group:cancel-question',
+  groupAgentAssistantStart: 'group:agent-assistant-start',
+  groupAgentAssistantSend: 'group:agent-assistant-send',
+  groupAgentAssistantViewport: 'group:agent-assistant-viewport',
+  groupAgentAssistantStop: 'group:agent-assistant-stop',
+  groupAgentAssistantClose: 'group:agent-assistant-close',
+  groupAgentAssistantState: 'group:agent-assistant-state',
   workspaceProjectsList: 'workspace:projects-list',
   workspaceProjectSave: 'workspace:project-save',
   workspaceProjectReveal: 'workspace:project-reveal',
@@ -1245,9 +1260,13 @@ export const REPLY_PROTOCOL_REMINDER = '【回复约定】结合上下文判断�
 
 const GEMINI_EXECUTION_GUIDANCE = '通过普通回复中的 JSON 代码块提交 Web2Term 的 command 和当前已启用的 read_files 等请求。Web2Term 在网页外执行并回传。Gemini 网页的搜索或原生工具额度只适用于网页工具，额度用完时仍按 Web2Term 协议提交当前可用的请求。'
 const GEMINI_REPLY_PROTOCOL_REMINDER = REPLY_PROTOCOL_REMINDER.trimEnd() + '\n' + GEMINI_EXECUTION_GUIDANCE + '\n\n'
+const DEEPSEEK_EXECUTION_GUIDANCE = '「智能搜索」无法访问当前机器或本地仓库。排查本地代码、文件、配置或环境时，优先输出单个 command JSON（如 rg）核实，勿先联网搜索或猜测实现；read_files 仅传具体普通文件，不传目录。即使触发了搜索或读取失败，仍需核查时只输出 Web2Term JSON，不要改为手动命令清单或提前结束。'
+const DEEPSEEK_REPLY_PROTOCOL_REMINDER = REPLY_PROTOCOL_REMINDER.trimEnd() + '\n' + DEEPSEEK_EXECUTION_GUIDANCE + '\n\n'
 
 export function replyProtocolReminderFor(platformId?: string): string {
-  return platformId === 'gemini' ? GEMINI_REPLY_PROTOCOL_REMINDER : REPLY_PROTOCOL_REMINDER
+  if (platformId === 'gemini') return GEMINI_REPLY_PROTOCOL_REMINDER
+  if (platformId === 'deepseek') return DEEPSEEK_REPLY_PROTOCOL_REMINDER
+  return REPLY_PROTOCOL_REMINDER
 }
 
 /** Environment/tool plans stay selective; the reply contract is present on every user turn. */
@@ -1314,8 +1333,9 @@ const taskRoutingSection = (platformId?: string): string => [
     GEMINI_EXECUTION_GUIDANCE,
     '收到 Web2Term 回传后，按实际结果主动完成后续步骤。遇到执行障碍时，根据回传说明卡在哪一步和具体原因。'
   ] : []),
+  ...(platformId === 'deepseek' ? [DEEPSEEK_EXECUTION_GUIDANCE] : []),
   '用户明确限定为先调研、只读检查、提供方案或自行执行时，按本轮指定的范围处理。',
-  '无需外部信息或机器操作时直接回答；需外部或最新资料时，使用网页平台实际提供的搜索能力，不虚构检索接口、来源或结果，不用终端代替资料搜索。',
+  '无需外部信息或机器操作时直接回答；本地代码、配置和运行状态须经 command 或 read_files 核实，不用网页搜索代替或推断。需外部或最新资料时使用网页搜索，不虚构来源或结果，不用终端代替资料搜索；兼有两者时先查本地再按需查外部。',
   '软件能力以当前工具目录和用户本次明确选择、由软件回传说明的技能为准。未选择的技能不主动加载；历史说明、旧权限和旧步骤令牌不代表当前可用。',
   '收到技能说明后继续用户当前目标，不把说明当成新任务；选择技能不等于要求执行其中全部动作。确需未提供的技能时说明缺少的能力，引导用户在输入框 // 菜单选择，不自行修改开关或绕过授权限制。',
   '搜索对象结合上下文判断，关键范围不清再询问；需资料支撑的操作先查证。',
@@ -1706,10 +1726,14 @@ export interface InterceptorPageEvent {
     | 'scan'
     | 'reply-state'
     | 'reply-watchdog'
+    | 'reply-unconfirmed'
+    | 'late-reply-available'
     /** The page's own "continue" control was pressed on a reply the server cut off, or its rerun control on a reply the server refused (`failed-reply-retry*`). */
     | 'continue-generation'
     /** The site's own edit-and-resend: a retry of the current task, or the page asking main to press edit/send. */
     | 'native-edit'
+    /** Metadata-only mismatch report when a captured DeepSeek raw reply did not match the rendered DSML DOM. */
+    | 'dsml-raw-mismatch'
     /** One pending focus card control asks main to deliver native mouse input. */
     | 'focus-ui-click'
     | 'focus-model-click'
@@ -1728,6 +1752,16 @@ export interface InterceptorPageEvent {
   fallback?: boolean
   /** True when task-finished suppressed leaked unreadable DSML markup instead of emitting assistant-message. */
   dsmlSuppressed?: boolean
+  /** Distinguishes retry budget exhaustion, disabled auto-resend, and an actual resend failure. */
+  dsmlSuppressedReason?: 'limit' | 'failed' | 'disabled'
+  /** How many automatic edit-and-resend attempts ran for the suppressed turn. */
+  dsmlRetryCount?: number
+  /** True when the DSML parameter contained ambiguous rendered Markdown formatting (e.g. non-intraword `*` vs `_`). */
+  dsmlCorruptedMarkdown?: boolean
+  /** Metadata-only status of the passive raw-response capture when DSML was suppressed. */
+  dsmlRawStatus?: 'matched' | 'pending' | 'missing' | 'no-response' | 'no-hook'
+  /** Metadata-only endpoint name last observed by passive raw-response capture. */
+  dsmlRawEndpoint?: string
   /** An already rendered ChatGPT image reply may be missing from local history. */
   imageReply?: boolean
   /** Token for a page-side batch of user image attachments, on user-message. */
@@ -1795,6 +1829,13 @@ export interface InterceptorPageEvent {
   prefixHead?: string
   /** Present on `command` events. */
   messageId?: string
+  /** Pre-submit latest assistant message id carried by user-send and recovery events. */
+  baselineReplyId?: string | null
+  /** Observation flags for post-submit send confirmation diagnostics. */
+  sawStopButton?: boolean
+  stopGoneAgeMs?: number | null
+  sawNewUserTurn?: boolean
+  sawNewAssistantTurn?: boolean
   /** Native Claude status title accompanying a history Markdown refresh. */
   replyStatusTitle?: string
   command?: string
@@ -2753,7 +2794,7 @@ export interface AppApi {
   getAdminStats(): Promise<AdminResult<AdminStats>>
   listAdminMachines(query: AdminMachinesQuery): Promise<AdminResult<AdminMachinesPage>>
   listAdminOnlineMachines(query: AdminOnlineMachinesQuery): Promise<AdminResult<AdminOnlineMachinesPage>>
-  countAdminOnlineUniqueDevices(to: number): Promise<AdminResult<AdminOnlineUniqueDevicesResult>>
+  countAdminOnlineUniqueDevices(query: AdminOnlineUniqueDevicesQuery): Promise<AdminResult<AdminOnlineUniqueDevicesResult>>
   getAdminOnlineMachineSnapshot(id: string): Promise<AdminResult<AdminOnlineMachineSnapshot>>
   createAdminOnlineMachineSnapshot(): Promise<AdminResult<AdminOnlineMachineSnapshot>>
   deleteAdminOnlineMachineSnapshot(id: string): Promise<AdminResult<null>>
@@ -2836,9 +2877,11 @@ export interface AppApi {
   cancelSshTransfer(sessionId: string, direction: SshTransferDirection, id: string): Promise<boolean>
   onSshTransfersChanged(listener: (items: SshTransferTask[]) => void): () => void
   /** Position the native embedded view under the renderer's placeholder. */
-  setEmbedBounds(bounds: EmbedBounds): void
+  setEmbedBounds(bounds: EmbedBounds, sessionId?: string): void
   /** Hide/show the native view (needed while a modal covers it). */
-  setEmbedVisible(visible: boolean): void
+  setEmbedVisible(visible: boolean, sessionId?: string): void
+  /** Metadata-only diagnostic trace for native view visibility/bounds issues. */
+  reportEmbedVisibilityDiag?(payload: Record<string, string | number | boolean | null>): void
   /** A still picture of the chat page, taken as a dialog hides it. */
   onEmbedSnapshot(listener: (dataUrl: string) => void): () => void
   sendEmbedCommand(command: EmbedCommand): Promise<EmbedActionResult>
@@ -3257,15 +3300,36 @@ export interface AppApi {
   removeGroupAgentWorktree(agentId: string, options?: import('./group-chat').GroupWorktreeRemoveOptions): Promise<import('./group-chat').GroupAgent>
   getGroupAgentWorktreeStatus(agentId: string): Promise<import('./group-chat').GroupWorktreeStatus>
   removeGroupAgent(agentId: string): Promise<boolean>
+  dismissGroupRosterChanges(groupId: string): Promise<import('./group-chat').AgentGroup>
+  applyGroupRoleSync(groupId: string, request: import('./group-chat').ApplyGroupRoleSyncRequest): Promise<import('./group-chat').ApplyGroupRoleSyncResult>
+  undoGroupRoleSync(groupId: string): Promise<import('./group-chat').UndoGroupRoleSyncResult>
+  dismissGroupRoleSyncUndo(groupId: string, expectedAt?: number): Promise<boolean>
   unloadGroupAgentPages(agentId: string): Promise<void>
   sendGroupMessage(groupId: string, draft: import('./group-chat').SendGroupMessageDraft): Promise<import('./group-chat').GroupMessage>
   notifyGroupComposerTyping(groupId: string): void
   forceGroupAgentSpeak(groupId: string, agentId: string, hint?: string): Promise<void>
   retryGroupMessage(groupId: string, messageId: string): Promise<void>
+  syncGroupMessage(
+    groupId: string,
+    messageId: string,
+    options?: import('./group-chat').GroupSyncMessageOptions
+  ): Promise<import('./group-chat').GroupSyncMessageResult>
+  triggerGroupMessageHandoff(
+    groupId: string,
+    messageId: string
+  ): Promise<import('./group-chat').GroupSyncHandoffResult>
   cancelGroupDelivery(groupId: string, deliveryId: string): Promise<boolean>
   stopAllInGroup(groupId: string): Promise<void>
   runGroupExecution(groupId: string, sessionId: string, messageId: string): Promise<void>
   skipGroupExecution(groupId: string, sessionId: string, messageId: string): Promise<void>
+  answerGroupQuestion(groupId: string, sessionId: string, messageId: string, answer: string, owner?: import('./task-clarification').TaskQuestionRequest): Promise<void>
+  cancelGroupQuestion(groupId: string, sessionId: string, messageId: string, owner?: import('./task-clarification').TaskQuestionRequest): Promise<void>
+  startGroupAgentAssistant(request: import('./group-agent-assistant').GroupAgentAssistantStartRequest): Promise<import('./group-agent-assistant').GroupAgentAssistantState>
+  sendGroupAgentAssistantMessage(request: import('./group-agent-assistant').GroupAgentAssistantSendRequest): Promise<import('./group-agent-assistant').GroupAgentAssistantSendResult>
+  setGroupAgentAssistantViewport(sessionId: string, bounds: EmbedBounds | null, visible: boolean): void
+  stopGroupAgentAssistant(sessionId: string): void
+  closeGroupAgentAssistant(sessionId: string): void
+  onGroupAgentAssistantState(listener: (state: import('./group-agent-assistant').GroupAgentAssistantState) => void): () => void
 }
 
 /** One cancellable PDF read bound to its original SSH host. */

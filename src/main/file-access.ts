@@ -96,7 +96,11 @@ async function readLocalFile(path: string, maxBytes: number, signal: AbortSignal
   const handle = await open(path, 'r')
   try {
     const info = await handle.stat()
-    if (!info.isFile()) throw new Error('路径不是普通文件。')
+    if (!info.isFile()) {
+      throw new Error(info.isDirectory()
+        ? '路径是目录，不是普通文件。请改用单个 command JSON（如 rg --files 或 rg -n）定位具体文件，勿改用网页搜索。'
+        : '路径不是普通文件。')
+    }
     if (info.size > maxBytes) throw new Error(maxBytes < MAX_FILE_BYTES ? '本次附件合计超过 25 MiB。' : '文件超过 20 MiB 上限。')
     // Read one extra byte so growth between stat and read cannot bypass the cap.
     const chunks: Buffer[] = []

@@ -718,4 +718,26 @@ test('leftover draft attachments halt task auto-retry and upload failure reasons
   await blocked.settled()
   assert.equal(blocked.records.get('entry-blocked').deliveryStatus, 'failed')
   assert.ok(blocked.terminalLines.some(line => line.includes('本地上传入口不可用或被页面状态拦截')))
+
+  const clickFailed = fixture(t, {
+    upload: (_result, _current, _signal, onFailureReason) => {
+      onFailureReason?.('native-click-dispatch-failed')
+      return 'upload-failed'
+    }
+  })
+  clickFailed.route(clickFailed.command('click-failed', { type: 'read_files', files: [{ path: 'README.md' }] }))
+  await clickFailed.settled()
+  assert.equal(clickFailed.records.get('click-failed').deliveryStatus, 'failed')
+  assert.ok(clickFailed.terminalLines.some(line => line.includes('未能向') && line.includes('派发附件入口点击')))
+
+  const pickerOpen = fixture(t, {
+    upload: (_result, _current, _signal, onFailureReason) => {
+      onFailureReason?.('external-picker-open')
+      return 'upload-failed'
+    }
+  })
+  pickerOpen.route(pickerOpen.command('picker-open', { type: 'read_files', files: [{ path: 'README.md' }] }))
+  await pickerOpen.settled()
+  assert.equal(pickerOpen.records.get('picker-open').deliveryStatus, 'failed')
+  assert.ok(pickerOpen.terminalLines.some(line => line.includes('云端硬盘/外部文件弹窗')))
 })
