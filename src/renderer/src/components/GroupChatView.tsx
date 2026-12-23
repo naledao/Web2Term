@@ -957,7 +957,7 @@ export default function GroupChatView({
                     </div>
                   </details> : null}
                   {answer ? <div className="focus-answer"><FocusMarkdownPreview text={answer} theme={theme} /></div> : null}
-                  {working && !answer ? <div className="group-chat__reply-status" role="status">
+                  {working ? <div className="group-chat__reply-status" role="status">
                     <span className="focus-chat__pulse" aria-hidden="true" />
                     {agentState?.pendingQuestion ? <>
                       <span>等待你的回答…</span>

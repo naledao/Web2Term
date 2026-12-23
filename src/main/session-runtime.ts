@@ -30,6 +30,7 @@ import { recheckCompletionFile } from './task-completion'
 import { TaskCoordinator } from './task-coordinator'
 import { ConversationTools } from './conversation-tools'
 import { writeInjectionLedgerDiagnostic } from './prompt-log'
+import { roundBounds, sameBounds, writeEmbedVisibilityDiagnostic } from './embed-visibility-log'
 import { addInjectionTraffic, commitInjection, noteInjectionViolation, planInjection } from '../shared/prompt-injection'
 import type { InjectionLedger } from '../shared/prompt-injection'
 import { MailNotifications } from './mail-notifications'
@@ -326,7 +327,14 @@ export interface SessionRuntimeOptions {
   accountSendCoordinator?: AccountSendCoordinator
   acquireSharedCommand?: (record: ExecutionRecord, resourceKey: string, signal: AbortSignal, onWaiting: (reason: string) => void) => Promise<() => void>
   excludedGroupAccountIds?: (platformId: string) => ReadonlySet<string>
-  onGroupAssistantSettled?: (text: string, groupTurnId?: string, externalReplyId?: string | null, conversationId?: string | null) => string | undefined
+  onGroupAssistantSettled?: (
+    text: string,
+    groupTurnId?: string,
+    externalReplyId?: string | null,
+    conversationId?: string | null,
+    options?: { interim?: boolean; waitingReason?: string }
+  ) => string | undefined
+  onGroupTurnResumed?: (groupTurnId: string) => void
   onGroupSendAnchored?: (groupTurnId: string, conversationId: string | null, baselineReplyId: string | null) => void
   onGroupTurnConversationBound?: (groupTurnId: string, conversationId: string) => void
   onGroupLateReplyAvailable?: (groupTurnId: string | undefined, conversationId: string | null, baselineReplyId: string | null, externalReplyId: string) => void
@@ -501,6 +509,7 @@ export class SessionRuntime {
       try { this.taskCoordinator.reconcileCompletionDependencies(this.activePlatformId, state.tasks) }
       catch { this.taskCoordinator.fail(this.activePlatformId, this.embed?.getState().conversationId ?? null) }
     }
+    this.reconcileDeferredGroupTurn()
   },
     stored => this.persistBackgroundTask(stored), (owner, target) => this.backgroundStartupNotification(owner, target),
     id => this.deletePersistedBackgroundTask(id), id => this.backgroundTaskResults.discardTask(id))
@@ -519,21 +528,39 @@ export class SessionRuntime {
       return Boolean(page?.conversationId === owner.conversationId && !page.isLoading &&
         status?.installed && status.enabled && !status.pendingQuestion)
     },
-    send: (text, owner, task, signal) => {
+    send: async (text, owner, task, signal) => {
       if (this._groupId) this.options.onGroupBackgroundResult?.(text)
       const route = { sessionId: this.id, platformId: owner.platformId, conversationId: owner.conversationId, accountId: owner.accountId }
-      if (owner.platformId === 'chatgpt' && owner.conversationId.startsWith('dot:')) {
-        const messageId = this.backgroundTasks.sourceMessageId(task.id, owner)
-        if (!messageId) return Promise.resolve('stale')
-        return this.enqueueTaskResult(text, route, signal,
-          () => this.activePlatformId === 'chatgpt' && (owner.accountId === undefined || this.accountIdFor('chatgpt') === owner.accountId) &&
-            this.backgroundNotificationCurrent(task, owner), undefined, { dotToolMessageId: messageId, dotBackgroundResult: true })
+      const isDot = owner.platformId === 'chatgpt' && owner.conversationId.startsWith('dot:')
+      const targetTurn = !isDot && this.groupTurn &&
+        this.groupTurn.entry === this.embeds.get(owner.platformId) &&
+        this.groupTurn.conversationId === owner.conversationId &&
+        (owner.accountId === undefined || (supportsPlatformAccounts(owner.platformId) && this.accountIdFor(owner.platformId) === owner.accountId))
+        ? this.groupTurn
+        : null
+      const outcome = await (isDot
+        ? (() => {
+            const messageId = this.backgroundTasks.sourceMessageId(task.id, owner)
+            if (!messageId) return Promise.resolve('stale' as const)
+            return this.enqueueTaskResult(text, route, signal,
+              () => this.activePlatformId === 'chatgpt' && (owner.accountId === undefined || this.accountIdFor('chatgpt') === owner.accountId) &&
+                this.backgroundNotificationCurrent(task, owner), undefined, { dotToolMessageId: messageId, dotBackgroundResult: true })
+          })()
+        : task.taskContext
+          ? this.enqueueTaskResult(text, route, signal,
+            () => (this.active || this.canRunConversationInBackground(owner.platformId)) && !this.taskEnded && this.activePlatformId === owner.platformId && this.backgroundNotificationCurrent(task, owner),
+            task.id + ':' + (task.deliveryStatus ?? 'finished'))
+          : this.enqueueRawResult(text, route, { conversationId: owner.conversationId, requireIdle: true }, signal))
+      if (targetTurn && this.groupTurn === targetTurn) {
+        if (outcome === 'ok') {
+          this.resumeDeferredGroupTurn(targetTurn.entry)
+        } else if (outcome === 'stuck' || outcome === 'insert-failed' || outcome === 'unknown') {
+          if (targetTurn.deferredReply) {
+            this.interruptGroupTurn(targetTurn.entry, '后台任务结果自动回传未确认，请切入成员视图核对后再继续。')
+          }
+        }
       }
-      return task.taskContext
-        ? this.enqueueTaskResult(text, route, signal,
-          () => (this.active || this.canRunConversationInBackground(owner.platformId)) && !this.taskEnded && this.activePlatformId === owner.platformId && this.backgroundNotificationCurrent(task, owner),
-          task.id + ':' + (task.deliveryStatus ?? 'finished'))
-        : this.enqueueRawResult(text, route, { conversationId: owner.conversationId, requireIdle: true }, signal)
+      return outcome
     },
     onStatus: (id, status, message, kind) => this.backgroundTasks.setDelivery(id, status, message, kind),
     onOutcome: (task, outcome) => {
@@ -541,7 +568,7 @@ export class SessionRuntime {
         if (task.taskContext && outcome !== 'busy' && outcome !== 'no-composer') this.taskCoordinator.noteBackgroundDelivery(task.taskContext, outcome !== 'ok')
       } catch { if (task.taskContext) this.taskCoordinator.fail(task.taskContext.platformId, task.taskContext.conversationId) }
     },
-    onIdle: () => queueMicrotask(() => { this.flushTaskTools(); void this.taskProgression?.wake() }),
+    onIdle: () => queueMicrotask(() => { this.flushTaskTools(); void this.taskProgression?.wake(); this.reconcileDeferredGroupTurn() }),
     latest: id => this.backgroundTasks.getState().tasks.find(task => task.id === id)
   })
   /** User-opened terminals beside the model's; each takes the transport and directory it has right now. */
@@ -592,7 +619,17 @@ export class SessionRuntime {
   private _groupId: string | null = null
   private lastGroupPendingQuestionKey = ''
   private groupSend: { request: GroupTurnRequest; entry: PlatformEmbed } | null = null
-  private groupTurn: { id: string; entry: PlatformEmbed; conversationId: string | null } | null = null
+  private groupTurn: {
+    id: string
+    entry: PlatformEmbed
+    conversationId: string | null
+    deferredReply?: {
+      messageId: string
+      text: string
+      externalReplyId: string | null
+      conversationId: string | null
+    } | null
+  } | null = null
   private readonly groupExecutionOwners = new Map<string, string>()
   private groupExecutionStartedAt = Date.now()
   private sshCwd: string
@@ -611,9 +648,12 @@ export class SessionRuntime {
     ? undefined : () => this.updateChatGptBackgroundRendering()
   private lastSummaryTaskRunning = false
   private lastActiveBackgroundTaskCount = 0
-  private embedVisible = true
+  private embedVisible = false
+  private hasRealSlotBounds = false
+  private snapshotHideInFlight = false
   /** Orders hide requests, so a late snapshot never hides a page that was shown again meanwhile. */
   private embedSnapshotSerial = 0
+  private lastBoundsDiagSig = ''
   /**
    * Last rectangle the renderer reported for the slot.
    *
@@ -1003,7 +1043,7 @@ export class SessionRuntime {
           catch (error) { this.taskCoordinator.fail(context.platformId, context.conversationId); throw error }
         },
       },
-      onIdle: () => { options.desktopCoordinator?.reconcile(); this.flushTaskTools(); void this.taskProgression.wake(); this.refreshRemoteRipgrep() },
+      onIdle: () => { options.desktopCoordinator?.reconcile(); this.flushTaskTools(); void this.taskProgression.wake(); this.refreshRemoteRipgrep(); this.reconcileDeferredGroupTurn() },
       fileContext: () => this.fileReadContext(),
       filePlatform: () => this.web2term || !this.toolPreferences().fileReadingEnabled ? null : fileReadingPlatform(this.activePlatform.id),
       prepareFiles: (request, signal) => prepareFiles(request, signal, (path, limit, abort) => this.ssh.readFileForModel(path, request.context.hostId, limit, abort), fileReadingPlatform(this.activePlatform.id)?.id),
@@ -1020,6 +1060,7 @@ export class SessionRuntime {
         this.refreshChatGptBackgroundRendering?.()
         this.send(IpcChannels.executionChanged, records)
         this.options.onGroupExecutionChanged?.(records)
+        this.reconcileDeferredGroupTurn()
       },
       captureBackgroundTasks: (record, shell) => {
         if (!this.conversationTools.read(this.activePlatformId, record.conversationId).backgroundTasksEnabled) return () => 0
@@ -1777,6 +1818,7 @@ export class SessionRuntime {
       onTaskQuestion: (question, source) => { if (isCurrent()) this.recordTaskQuestion(platform.id, question, source) },
       onTaskCompleted: (messageId, source) => {
         if (!isActive()) return
+        this.finalizeDeferredGroupTurn(entry, messageId)
         this.refreshRemoteRipgrep()
         const capability = this.getComputerUseCapability(platform.id)
         if (capability.scopeSupported && capability.computerUseEnabled) {
@@ -1962,6 +2004,7 @@ export class SessionRuntime {
       this.embedHandlers(entry),
       entry.url || entry.platform.homeUrl
     )
+    entry.embed.setVisibilityDiagOwner?.(() => ({ sessionId: this.id, groupId: this._groupId }))
     if (entry.terminalModeEnabled === false) entry.embed.setInterceptorEnabled(false)
     entry.embed.setPromptInjectionEnabled(this.promptInjectionEnabled)
     const capability = this.getComputerUseCapability(platformId)
@@ -2011,10 +2054,23 @@ export class SessionRuntime {
       }
       blockPlatformWebNotifications(entry.platform)
       this.pageLifecycleEpoch++
+      this.recordVisibilityDiag?.('runtime-load-embed', {
+        platformId, lastBounds: this.lastBounds ? { ...this.lastBounds } : null
+      })
       embed.attach(window)
       this.options.onSummaryChanged()
     }
     return embed
+  }
+
+  private recordVisibilityDiag(event: string, details: Record<string, unknown> = {}): void {
+    writeEmbedVisibilityDiagnostic(event, {
+      sessionId: this.id,
+      groupId: this._groupId,
+      active: this.active,
+      embedVisible: this.embedVisible,
+      ...details
+    })
   }
 
   reloadLoadedPage(): void {
@@ -2040,8 +2096,22 @@ export class SessionRuntime {
       this.scheduledSendAbort?.abort()
       if (this.active) this.interruptTaskControl(this.activePlatformId)
     }
+    const prevActive = this.active
     if (this.active !== active) this.pageLifecycleEpoch++
     this.active = active
+    if (!active) {
+      // Invalidate any pending snapshot hide and require the next mounted App view
+      // to report both real slot bounds and its desired visibility before revealing.
+      this.embedSnapshotSerial++
+      this.snapshotHideInFlight = false
+      this.hasRealSlotBounds = false
+      this.embedVisible = false
+    }
+    writeEmbedVisibilityDiagnostic('runtime-set-active', {
+      sessionId: this.id, groupId: this._groupId, platformId: this.activePlatformId,
+      prevActive, nextActive: active, embedVisible: this.embedVisible, hasRealSlotBounds: this.hasRealSlotBounds,
+      hasEmbed: Boolean(this.activeEmbed().embed), lastBounds: roundBounds(this.lastBounds)
+    })
     if (active) this.loadEmbed(this.activePlatformId)
     this.refreshChatGptBackgroundRendering?.()
     this.syncWindowsHelperDemand()
@@ -2087,6 +2157,10 @@ export class SessionRuntime {
     if (!this.sendDelayCustomized) this.preferredSendDelaySeconds = defaultTerminalSendDelaySeconds(platformId)
     this.runner.setSendDelay(this.preferredSendDelaySeconds)
     const embed = this.loadEmbed(platformId)
+    writeEmbedVisibilityDiagnostic('runtime-switch-platform', {
+      sessionId: this.id, groupId: this._groupId, platformId,
+      active: this.active, embedVisible: this.embedVisible, lastBounds: roundBounds(this.lastBounds)
+    })
     /*
      * Re-pushed on every switch, not just at creation: this view may have been created before
      * the last environment probe or SSH handover, in which case its copy of the prompt is stale
@@ -2466,8 +2540,16 @@ export class SessionRuntime {
       // A platform that was never switched to has no view yet, and must not get one merely
       // because visibility was recalculated.
       if (!entry.embed) continue
-      const visible = this.active && this.embedVisible && entry.platform.id === this.activePlatformId
+      const visible = this.active && this.embedVisible && this.hasRealSlotBounds && entry.platform.id === this.activePlatformId
+      const before = entry.embed.getVisibilityDiagState()
       entry.embed.setVisible(visible)
+      if (before.visible !== visible || before.nativeVisible !== visible) {
+        writeEmbedVisibilityDiagnostic('apply-visibility', {
+          sessionId: this.id, groupId: this._groupId, platformId: entry.platform.id,
+          activePlatformId: this.activePlatformId, active: this.active, embedVisible: this.embedVisible,
+          intendedVisible: visible, beforeVisible: before.visible, beforeNativeVisible: before.nativeVisible
+        })
+      }
     }
   }
 
@@ -2706,8 +2788,33 @@ export class SessionRuntime {
      * has no view yet; and once created, `ensureEmbed` gives it the slot rectangle the first
      * time it is shown â€” so a stale rectangle cannot be applied to a view that is not there.
      */
-    this.activeEmbed().embed?.setBounds(bounds)
-    this.lastBounds = bounds
+    const activeEntry = this.activeEmbed()
+    const rounded = roundBounds(bounds)
+    const prevLastBounds = roundBounds(this.lastBounds)
+    const isZero = !rounded || rounded.width < 1 || rounded.height < 1
+    const changed = !sameBounds(prevLastBounds, rounded)
+    if (!isZero) {
+      this.hasRealSlotBounds = true
+      this.lastBounds = bounds
+    }
+    // While waiting on captureSnapshot() to hide the page, do not call embed.setBounds():
+    // embed.visible is still true for capturePage(), so applying bounds would flash it back on screen.
+    if (!this.snapshotHideInFlight) {
+      activeEntry.embed?.setBounds(bounds)
+      if (!isZero && this.active && this.embedVisible) this.applyVisibility()
+    }
+    const sig = `${this.active}|${this.embedVisible}|${this.hasRealSlotBounds}|${this.snapshotHideInFlight}|${Boolean(activeEntry.embed)}|${rounded?.x},${rounded?.y},${rounded?.width},${rounded?.height}`
+    if (isZero || changed || !this.active || !this.embedVisible || this.snapshotHideInFlight || sig !== this.lastBoundsDiagSig) {
+      this.lastBoundsDiagSig = sig
+      writeEmbedVisibilityDiagnostic('runtime-set-embed-bounds', {
+        sessionId: this.id, groupId: this._groupId, platformId: activeEntry.platform.id,
+        active: this.active, embedVisible: this.embedVisible, hasRealSlotBounds: this.hasRealSlotBounds,
+        snapshotHideInFlight: this.snapshotHideInFlight,
+        hasEmbed: Boolean(activeEntry.embed),
+        isZero, bounds: rounded, prevLastBounds,
+        embedState: activeEntry.embed?.getVisibilityDiagState() ?? null
+      })
+    }
   }
 
   setEmbedVisible(visible: boolean): void {
@@ -2716,18 +2823,52 @@ export class SessionRuntime {
      * session in front, and is this platform the shown one). Applying `visible` to the active
      * view alone would lose the request when it arrives while the session is in the manager.
      */
+    const activeEntry = this.activeEmbed()
     // Several dialogs may each ask to hide; a repeat must not cancel the picture being taken.
-    if (!visible && !this.embedVisible) return
+    if (!visible && !this.embedVisible) {
+      writeEmbedVisibilityDiagnostic('runtime-set-embed-visible', {
+        sessionId: this.id, groupId: this._groupId, platformId: activeEntry.platform.id,
+        requestedVisible: visible, active: this.active, embedVisibleBefore: this.embedVisible,
+        ignoredAlreadyHidden: true, hasEmbed: Boolean(activeEntry.embed)
+      })
+      return
+    }
     const serial = ++this.embedSnapshotSerial
-    const shown = this.active && this.embedVisible
+    const shown = this.active && this.embedVisible && this.hasRealSlotBounds
+    const prevEmbedVisible = this.embedVisible
     this.embedVisible = visible
-    const embed = this.activeEmbed().embed
-    if (visible || !shown || !embed) { this.applyVisibility(); return }
+    const embed = activeEntry.embed
+    const willCapture = Boolean(!visible && shown && embed)
+    if (visible) {
+      const wasCapturing = this.snapshotHideInFlight
+      this.snapshotHideInFlight = false
+      if (wasCapturing && this.hasRealSlotBounds && this.lastBounds && embed) {
+        embed.setBounds(this.lastBounds)
+      }
+    }
+    writeEmbedVisibilityDiagnostic('runtime-set-embed-visible', {
+      sessionId: this.id, groupId: this._groupId, platformId: activeEntry.platform.id,
+      requestedVisible: visible, active: this.active, embedVisibleBefore: prevEmbedVisible,
+      embedVisibleAfter: visible, hasRealSlotBounds: this.hasRealSlotBounds, shownBefore: shown, hasEmbed: Boolean(embed), serial,
+      willCaptureSnapshot: willCapture
+    })
+    if (!willCapture) { this.applyVisibility(); return }
+    this.snapshotHideInFlight = true
     // The page paints above the DOM, so a dialog hides it. Its slot shows a still picture of it
     // instead of the loading hint; hiding waits briefly for that picture.
-    const timeout = new Promise<null>(resolve => setTimeout(() => resolve(null), 200))
-    void Promise.race([embed.captureSnapshot(), timeout]).catch(() => null).then(snapshot => {
-      if (serial !== this.embedSnapshotSerial || this.disposed) return
+    const startedAt = Date.now()
+    let timedOut = false
+    const timeout = new Promise<null>(resolve => setTimeout(() => { timedOut = true; resolve(null) }, 200))
+    void Promise.race([embed!.captureSnapshot(), timeout]).catch(() => null).then(snapshot => {
+      const stale = serial !== this.embedSnapshotSerial || this.disposed
+      if (!stale) this.snapshotHideInFlight = false
+      writeEmbedVisibilityDiagnostic('runtime-snapshot-done', {
+        sessionId: this.id, groupId: this._groupId, platformId: activeEntry.platform.id,
+        serial, currentSerial: this.embedSnapshotSerial, stale, disposed: this.disposed,
+        captured: Boolean(snapshot), timedOut, elapsedMs: Date.now() - startedAt,
+        active: this.active, embedVisible: this.embedVisible
+      })
+      if (stale) return
       if (snapshot) this.send(IpcChannels.embedSnapshot, snapshot)
       this.applyVisibility()
     })
@@ -7111,7 +7252,13 @@ export class SessionRuntime {
       this.lastBounds = { x: 0, y: 0, width: 1200, height: 760 }
     }
     const entry = this.ensureEmbed(this.activePlatformId)
-    if (!entry.embed?.contents()) {
+    const hadContents = Boolean(entry.embed?.contents())
+    writeEmbedVisibilityDiagnostic('runtime-ensure-loaded-for-group', {
+      sessionId: this.id, groupId: this._groupId, platformId: this.activePlatformId,
+      active: this.active, embedVisible: this.embedVisible, passedBounds: roundBounds(bounds),
+      lastBounds: roundBounds(this.lastBounds), hadContents
+    })
+    if (!hadContents) {
       entry.embed?.setBounds(this.lastBounds)
       entry.embed?.setVisible(false)
     }
@@ -7204,8 +7351,63 @@ export class SessionRuntime {
     }).completion
   }
 
+  private pendingGroupContinuationReason(entry: PlatformEmbed): string | null {
+    if (this.disposed || this.taskEnded || entry.embed?.isDotPage?.()) return null
+    if (entry.embed?.getInterceptorStatus().pendingQuestion) return null
+    if (this.runner.hasInFlightWork() || this.listPendingExecutions().length > 0) {
+      return '等待终端命令执行完成，继续处理中…'
+    }
+    const conversationId = entry.conversationId
+    if (!conversationId) return null
+    const owner: BackgroundTaskOwner = {
+      platformId: entry.platform.id,
+      conversationId,
+      ...(supportsPlatformAccounts(entry.platform.id) ? { accountId: this.accountIdFor(entry.platform.id) } : {})
+    }
+    if (this.backgroundTaskResults.hasPending(owner) || this.backgroundTasks.hasPendingGroupContinuation(owner)) {
+      return '等待后台任务完成，继续处理中…'
+    }
+    return null
+  }
+
+  private resumeDeferredGroupTurn(entry: PlatformEmbed): void {
+    const turn = this.groupTurn
+    if (!turn || turn.entry !== entry || !turn.deferredReply) return
+    turn.deferredReply = null
+    this.options.onGroupTurnResumed?.(turn.id)
+  }
+
+  private finalizeDeferredGroupTurn(entry: PlatformEmbed, messageId?: string): void {
+    const turn = this.groupTurn
+    const deferred = turn?.deferredReply
+    if (!turn || !deferred || turn.entry !== entry) return
+    if (messageId !== undefined && deferred.messageId !== messageId) return
+    this.groupTurn = null
+    const groupId = this.options.onGroupAssistantSettled?.(
+      deferred.text,
+      turn.id,
+      deferred.externalReplyId,
+      deferred.conversationId,
+      { interim: false }
+    )
+    if (groupId) entry.groupTimelineReply = { messageId: deferred.messageId, groupId }
+    entry.groupHandoffReply = !entry.embed?.isDotPage?.() && this.options.shouldEndGroupTaskOnReply?.(deferred.text) === true
+      ? deferred.messageId
+      : undefined
+  }
+
+  private reconcileDeferredGroupTurn(): void {
+    const turn = this.groupTurn
+    if (!turn?.deferredReply || this.disposed) return
+    if (turn.entry !== this.activeEmbed()) return
+    if (turn.entry.embed?.getInterceptorStatus().pendingQuestion) return
+    if (this.pendingGroupContinuationReason(turn.entry)) return
+    this.finalizeDeferredGroupTurn(turn.entry)
+  }
+
   private reportGroupReply(entry: PlatformEmbed, messageId: string, text: string, groupTurnId?: string): void {
     if (!this._groupId) return
+    let isHandoff: boolean | undefined
     if (groupTurnId) {
       if (this.groupTurn?.id !== groupTurnId || this.groupTurn.entry !== entry) {
         console.info('[group] runtime reply dropped', {
@@ -7216,6 +7418,25 @@ export class SessionRuntime {
           sameEntry: this.groupTurn?.entry === entry
         })
         return
+      }
+      isHandoff = !entry.embed?.isDotPage?.() && this.options.shouldEndGroupTaskOnReply?.(text) === true
+      if (!isHandoff) {
+        const waitingReason = this.pendingGroupContinuationReason(entry)
+        if (waitingReason) {
+          this.groupTurn.deferredReply = {
+            messageId,
+            text,
+            externalReplyId: messageId || null,
+            conversationId: entry.conversationId
+          }
+          const groupId = this.options.onGroupAssistantSettled?.(text, groupTurnId, messageId || null, entry.conversationId, {
+            interim: true,
+            waitingReason
+          })
+          if (groupId) entry.groupTimelineReply = { messageId, groupId }
+          entry.groupHandoffReply = undefined
+          return
+        }
       }
       this.groupTurn = null
     } else if (this.groupTurn) {
@@ -7230,7 +7451,7 @@ export class SessionRuntime {
     }
     const groupId = this.options.onGroupAssistantSettled?.(text, groupTurnId, messageId || null, entry.conversationId)
     if (groupId) entry.groupTimelineReply = { messageId, groupId }
-    entry.groupHandoffReply = !entry.embed?.isDotPage?.() && this.options.shouldEndGroupTaskOnReply?.(text) === true
+    entry.groupHandoffReply = (isHandoff ?? (!entry.embed?.isDotPage?.() && this.options.shouldEndGroupTaskOnReply?.(text) === true))
       ? messageId
       : undefined
   }

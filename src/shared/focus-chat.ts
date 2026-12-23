@@ -866,10 +866,15 @@ export function cleanFocusAnswer(text: string, platformId?: string): string {
     return ''
   }
   if (value.type !== 'question' && value.type !== 'questions') return answer
-  const questions = value.type === 'questions' ? value.questions : [{ question: value.question }]
-  if (!Array.isArray(questions) || questions.length < 1 || questions.length > 20 ||
-    questions.some(item => !item || typeof item.question !== 'string' || !item.question.trim() || item.question.length > 16000)) return ''
-  return questions.map((item, index) => `${index + 1}. ${item.question.trim()}`).join('\n')
+  const rawQuestions = value.type === 'questions' ? value.questions : [value.question]
+  if (!Array.isArray(rawQuestions) || rawQuestions.length < 1 || rawQuestions.length > 20) return ''
+  const texts = rawQuestions.map(item =>
+    typeof item === 'string' ? item
+      : item && typeof item === 'object' ? (item as { question?: unknown }).question
+        : null
+  )
+  if (texts.some(text => typeof text !== 'string' || !text.trim() || text.length > 16000)) return ''
+  return (texts as string[]).map((text, index) => `${index + 1}. ${text.trim()}`).join('\n')
 }
 export function cleanFocusUserText(text: string): string {
   const marker = '\u2063\u2063'

@@ -27,11 +27,24 @@ const Embed = new Script(ts.transpileModule(`class Actual { ${methods} }; Actual
 const runtimeSource = ts.createSourceFile('session-runtime.ts', readFileSync(new URL('../src/main/session-runtime.ts', import.meta.url), 'utf8'),
   ts.ScriptTarget.ES2022, true)
 const runtimeClass = runtimeSource.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'SessionRuntime')
-const embedHandlers = runtimeClass.members.find(node => node.name?.getText(runtimeSource) === 'embedHandlers')
-const Runtime = new Script(ts.transpileModule(`class Actual { ${embedHandlers.getText(runtimeSource)} }; Actual`, {
+const runtimeMethods = [
+  'embedHandlers',
+  'pendingGroupContinuationReason',
+  'resumeDeferredGroupTurn',
+  'finalizeDeferredGroupTurn',
+  'reconcileDeferredGroupTurn',
+  'reportGroupReply'
+].map(name => {
+  const method = runtimeClass.members.find(node => node.name?.getText(runtimeSource) === name)
+  assert.ok(method, name)
+  return method.getText(runtimeSource)
+}).join('\n')
+const Runtime = new Script(ts.transpileModule(`class Actual { ${runtimeMethods} }; Actual`, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
 }).outputText).runInNewContext({
-  pendingTaskQuestion: task => task?.question ?? null
+  pendingTaskQuestion: task => task?.question ?? null,
+  supportsPlatformAccounts: () => true,
+  console: { info() {}, warn() {} }
 })
 
 function fixture(platformId = 'chatgpt') {
@@ -482,4 +495,84 @@ test('finishIdleTask only clears taskActive for an idle matching generation', ()
   state.pendingQuestion = null
   assert.equal(api.finishIdleTask(3), true)
   assert.equal(state.taskActive, false)
+})
+
+test('reportGroupReply holds groupTurn open during pending background continuation and finalizes on completion, handoff, or idle', () => {
+  const settled = []
+  const resumed = []
+  const entry = {
+    platform: { id: 'chatgpt' },
+    conversationId: 'conv-1',
+    embed: { isDotPage: () => false, getInterceptorStatus: () => ({ pendingQuestion: null }) }
+  }
+  let bgPending = true
+  let resultPending = false
+  let inFlight = false
+  let isHandoff = false
+  const host = Object.assign(new Runtime(), {
+    disposed: false,
+    taskEnded: false,
+    _groupId: 'g-1',
+    activePlatformId: 'chatgpt',
+    embeds: new Map([['chatgpt', entry]]),
+    activeEmbed: () => entry,
+    accountIdFor: () => 'default',
+    groupTurn: { id: 'turn-1', entry, conversationId: 'conv-1' },
+    runner: { hasInFlightWork: () => inFlight },
+    listPendingExecutions: () => [],
+    backgroundTaskResults: { hasPending: () => resultPending },
+    backgroundTasks: { hasPendingGroupContinuation: () => bgPending },
+    options: {
+      onGroupAssistantSettled: (text, groupTurnId, externalReplyId, conversationId, options) => {
+        settled.push({ text, groupTurnId, externalReplyId, conversationId, options })
+        return 'g-1'
+      },
+      shouldEndGroupTaskOnReply: () => isHandoff,
+      onGroupTurnResumed: turnId => resumed.push(turnId)
+    }
+  })
+
+  // Interim reply while background task is pending keeps groupTurn active.
+  host.reportGroupReply(entry, 'msg-1', '等待第二个独立实例就绪', 'turn-1')
+  assert.equal(host.groupTurn?.id, 'turn-1')
+  assert.equal(settled.length, 1)
+  assert.deepEqual({ ...settled[0].options }, { interim: true, waitingReason: '等待后台任务完成，继续处理中…' })
+  assert.equal(entry.groupHandoffReply, undefined)
+
+  // Background notification sent: clears deferredReply so onChanged after sent does not finalize early.
+  host.resumeDeferredGroupTurn(entry)
+  assert.equal(host.groupTurn?.deferredReply, null)
+  assert.deepEqual(resumed, ['turn-1'])
+  bgPending = false
+  host.reconcileDeferredGroupTurn()
+  assert.equal(host.groupTurn?.id, 'turn-1', 'must stay open while model is answering resumed notification')
+
+  // Implicit task timeout after a deferred reply finalizes cleanly when nothing else is pending.
+  bgPending = true
+  host.reportGroupReply(entry, 'msg-2', '仍在等待', 'turn-1')
+  assert.equal(host.groupTurn?.deferredReply?.messageId, 'msg-2')
+  bgPending = false
+  host.reconcileDeferredGroupTurn()
+  assert.equal(host.groupTurn, null)
+  assert.deepEqual({ ...settled.at(-1).options }, { interim: false })
+  assert.equal(settled.at(-1).externalReplyId, 'msg-2')
+
+  // Explicit 【任务完成】 finalizes deferred reply immediately even while a background job is still running.
+  bgPending = true
+  host.groupTurn = { id: 'turn-2', entry, conversationId: 'conv-1' }
+  host.reportGroupReply(entry, 'msg-3', '【任务完成】\n已完成。', 'turn-2')
+  assert.equal(host.groupTurn?.id, 'turn-2')
+  host.finalizeDeferredGroupTurn(entry, 'msg-3')
+  assert.equal(host.groupTurn, null)
+  assert.deepEqual({ ...settled.at(-1).options }, { interim: false })
+  assert.equal(settled.at(-1).externalReplyId, 'msg-3')
+
+  // Explicit 【交接】 bypasses background hold immediately.
+  bgPending = true
+  isHandoff = true
+  host.groupTurn = { id: 'turn-3', entry, conversationId: 'conv-1' }
+  host.reportGroupReply(entry, 'msg-4', '先交接。\n【交接】@任务协调员', 'turn-3')
+  assert.equal(host.groupTurn, null)
+  assert.equal(settled.at(-1).options, undefined)
+  assert.equal(entry.groupHandoffReply, 'msg-4')
 })

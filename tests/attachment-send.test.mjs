@@ -2215,3 +2215,176 @@ test('page-files reads the acknowledgement within its deadline while confirmatio
   assert.equal(diagCalls, 2)
   assert.equal(joined.includes('message-confirm-timeout'), false)
 })
+
+test('Gemini openFileChooser reports measured rect, hitTag and menuClasses while attachmentDiagnostics captures no-composer visibility blockers', () => {
+  const mdFiles = [{ fileName: 'group-context.md', mimeType: 'text/markdown', sizeBytes: 512 }]
+  const app = fixture(mdFiles, platformExports.GEMINI_PAGE, 'div', '', '/app')
+  app.controller.releaseFileSend(token)
+  const label = element('span', { class: 'label' }, '上传文件')
+  const local = element('gem-menu-item', { role: 'menuitem', 'aria-haspopup': 'false', 'aria-label': '上传文件' }, [label])
+  local.getBoundingClientRect = () => ({ left: 356, top: 735, width: 112, height: 19 })
+  app.document.elementFromPoint = (x, y) => x === 412 && y === 744.5 ? label : null
+  const gemMenu = element('gem-menu', { role: 'menu', class: 'gem-menu ng-star-inserted opening-upward' }, [local])
+  const overlay = element('div', { class: 'cdk-overlay-pane' }, [gemMenu])
+  const orchestrator = element('chat-app-orchestrator')
+  app.root.replaceChildren(app.composer, app.send)
+  app.body.replaceChildren(orchestrator, overlay)
+  orchestrator.replaceChildren(app.root)
+
+  const diagToken = `${token}-gemini-vis-diag`
+  assert.equal(app.controller.beginFileSend(diagToken, mdFiles), 'ok')
+  const click = app.controller.openFileChooser(diagToken)
+  assert.equal(click.kind, 'caption')
+  assert.deepEqual(JSON.parse(JSON.stringify(click.measured)), {
+    rect: { x: 356, y: 735, width: 112, height: 19 },
+    hitTag: 'span',
+    menuClasses: ['gem-menu', 'ng-star-inserted', 'opening-upward']
+  })
+
+  // Simulate CDK hiding the app container while a non-cancel dialog is open.
+  orchestrator.setAttribute('aria-hidden', 'true')
+  const dialogHost = element('custom-upload-dialog', {}, ['private dialog text'])
+  const dialog = element('mat-dialog-container', { role: 'dialog', 'aria-modal': 'true', class: 'mat-mdc-dialog-container' }, [dialogHost])
+  dialog.getBoundingClientRect = () => ({ left: 200, top: 180, width: 420, height: 240 })
+  const backdrop = element('div', { class: 'cdk-overlay-backdrop' })
+  backdrop.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1280, height: 912 })
+  overlay.replaceChildren(dialog)
+  app.body.replaceChildren(orchestrator, backdrop, overlay)
+
+  assert.equal(app.controller.fileSendStatus(diagToken).status, 'no-composer')
+  const diag = app.controller.attachmentDiagnostics(mdFiles)
+  assert.equal(diag.composerFound, false)
+  assert.ok(diag.composerVisibility)
+  assert.equal(diag.composerVisibility.selectorMatches, 1)
+  assert.equal(diag.composerVisibility.candidates[0].ariaHiddenAncestor, true)
+  assert.equal(diag.composerVisibility.candidates[0].blockedBy[0].tag, 'chat-app-orchestrator')
+  assert.equal(diag.composerVisibility.candidates[0].blockedBy[0].ariaHidden, true)
+  assert.equal(diag.composerVisibility.overlayBackdropCount, 1)
+  assert.equal(diag.composerVisibility.dialogs.length, 1)
+  assert.equal(diag.composerVisibility.dialogs[0].tag, 'mat-dialog-container')
+  assert.equal(diag.composerVisibility.dialogs[0].childTags.includes('custom-upload-dialog'), true)
+  assert.equal(JSON.stringify(diag.composerVisibility).includes('private dialog text'), false)
+})
+
+test('page-files logs measured chooser clicks, flattened input lineage and page-diagnostics-no-composer without changing outcome', async () => {
+  const pageFilesSource = readFileSync(new URL('../src/main/page-files.ts', import.meta.url), 'utf8')
+  const code = ts.transpileModule(pageFilesSource, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+  }).outputText
+  const logs = []
+  let fakeNow = Date.parse('2026-12-23T13:19:29.934Z')
+  const FakeDate = class extends Date {
+    constructor(...args) { super(...(args.length ? args : [fakeNow])) }
+    static now() { return fakeNow }
+  }
+  const exports = {}
+  new Script(code).runInNewContext({
+    exports,
+    module: { exports },
+    require(id) {
+      if (id === 'electron') return { BrowserWindow: { fromWebContents: () => null } }
+      if (id === 'node:fs') return { appendFileSync: (_p, line) => logs.push(line), mkdirSync() {} }
+      if (id === 'node:os') return { tmpdir: () => 'C:\\tmp' }
+      if (id === 'node:path') return { join: (...parts) => parts.join('\\') }
+      if (id === '../shared/deepseek-question') return {
+        isQuestionChatHome: () => false,
+        selectionQuestionConversation: () => null
+      }
+      if (id === '../shared/platforms') return {
+        isEphemeralConversation: () => false,
+        platformById: (pid) => pid === 'gemini' ? platformExports.GEMINI_PAGE : undefined
+      }
+      throw new Error('Unexpected require: ' + id)
+    },
+    setTimeout: (fn, ms = 0) => {
+      if (ms < 1000) {
+        fakeNow += ms
+        queueMicrotask(fn)
+      }
+      return undefined
+    },
+    clearTimeout() {},
+    Date: FakeDate, process: { pid: 4321 }, URL, JSON, Error, Promise, Set, Map, Number, String, Array, Object, Boolean, Math, RegExp, console: { warn() {} }
+  })
+
+  const flattenedNodes = [
+    { nodeId: 1, nodeName: 'DIV', attributes: [] },
+    { nodeId: 2, parentId: 1, nodeName: 'UPLOADER', attributes: [] },
+    { nodeId: 3, parentId: 2, nodeName: 'IMAGES-FILES-UPLOADER', attributes: ['data-test-id', 'uploader-images'] },
+    { nodeId: 4, parentId: 3, nodeName: 'INPUT', backendNodeId: 40, attributes: ['type', 'file', 'multiple', '', 'accept', '.txt,.md'] },
+    { nodeId: 5, parentId: 2, nodeName: 'INPUT', backendNodeId: 50, attributes: ['type', 'file', 'multiple', '', 'accept', '.txt,.md'] }
+  ]
+  const contents = {
+    isDestroyed: () => false,
+    getURL: () => 'https://gemini.google.com/app/f164ff3ea276d91b',
+    executeJavaScript: async (script) => {
+      if (script.includes('beginFocusFileSend')) return 'ok'
+      if (script.includes('openFileChooser')) {
+        return {
+          status: 'waiting', kind: 'caption', x: 426, y: 732,
+          target: { tag: 'gem-menu-item', ariaHaspopup: 'false' },
+          measured: { rect: { x: 356, y: 735, width: 112, height: 19 }, hitTag: 'span', menuClasses: ['gem-menu', 'opening-upward'] }
+        }
+      }
+      if (script.includes('fileSelectionApplied')) return true
+      if (script.includes('fileSendStatus')) return { status: 'no-composer' }
+      if (script.includes('attachmentDiagnostics')) {
+        return {
+          composerFound: false,
+          composerVisibility: {
+            visibilityState: 'visible', hasFocus: true, activeTag: 'body', selectorMatches: 1, overlayBackdropCount: 1,
+            candidates: [{
+              tag: 'div', connected: true, rectCount: 1, visibility: 'visible', inEditTurn: false,
+              hiddenAncestor: false, inertAncestor: false, ariaHiddenAncestor: true,
+              blockedBy: [{ depth: 5, tag: 'chat-app-orchestrator', ariaHidden: true, visibility: 'visible', secret: 'drop-me' }]
+            }],
+            dialogs: [{ tag: 'mat-dialog-container', role: 'dialog', ariaModal: 'true', visible: true, textLength: 24, childTags: ['custom-upload-dialog'], leak: 'drop-me' }],
+            overlays: [{ tag: 'div', classes: ['cdk-overlay-pane'], visible: true, textLength: 24, childTags: ['mat-dialog-container'] }]
+          }
+        }
+      }
+      if (script.includes('releaseFileSend')) return true
+      return {}
+    },
+    debugger: {
+      isAttached: () => false, attach() {}, detach() {}, on() {}, removeListener() {},
+      sendCommand: async (method) => {
+        if (method === 'DOM.getFlattenedDocument') return { nodes: flattenedNodes }
+        return {}
+      }
+    }
+  }
+  const files = [{ path: 'C:\\tmp\\group-context.md', fileName: 'group-context.md', mimeType: 'text/markdown', sizeBytes: 15115, sha256: 'abc' }]
+  const outcome = await exports.sendPageFiles(
+    contents, 'gemini', files, 'tok-gemini-no-composer', () => true, new AbortController().signal,
+    { userText: 'hi', group: true, background: true }
+  )
+  assert.equal(outcome, 'upload-failed')
+  const events = logs.map((line) => JSON.parse(line.slice(line.indexOf('{'))))
+  const clickEvent = events.find((event) => event.event === 'chooser-native-click')
+  assert.deepEqual(clickEvent.measured, {
+    rect: { x: 356, y: 735, width: 112, height: 19 },
+    hitTag: 'span',
+    menuClasses: ['gem-menu', 'opening-upward']
+  })
+  const probeEvent = events.find((event) => event.event === 'flattened-input-probe')
+  assert.equal(probeEvent.selectedIndex, 1)
+  assert.equal(probeEvent.inputs[0].parentTag, 'images-files-uploader')
+  assert.equal(probeEvent.inputs[0].parentDataTestId, 'uploader-images')
+  assert.deepEqual(probeEvent.inputs[0].ancestors, ['images-files-uploader', 'uploader', 'div'])
+  const fallbackEvent = events.find((event) => event.event === 'file-chooser-dom-fallback')
+  assert.equal(fallbackEvent.selectedIndex, 1)
+  assert.equal(fallbackEvent.parentTag, 'uploader')
+  assert.deepEqual(fallbackEvent.ancestors, ['uploader', 'div'])
+  const noComposerEvent = events.find((event) => event.event === 'page-diagnostics-no-composer')
+  assert.ok(noComposerEvent)
+  assert.equal(noComposerEvent.composerVisibility.candidates[0].blockedBy[0].tag, 'chat-app-orchestrator')
+  assert.equal(noComposerEvent.composerVisibility.candidates[0].blockedBy[0].ariaHidden, true)
+  assert.equal(noComposerEvent.composerVisibility.dialogs[0].childTags[0], 'custom-upload-dialog')
+  assert.equal(JSON.stringify(noComposerEvent).includes('drop-me'), false)
+  assert.equal(noComposerEvent.pendingRequests, 0)
+  assert.equal(noComposerEvent.pageContext.route, 'owner')
+  const finishEvent = events.find((event) => event.event === 'finish')
+  assert.equal(finishEvent.outcome, 'upload-failed')
+  assert.equal(finishEvent.reason, 'no-composer')
+})

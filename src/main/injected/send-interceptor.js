@@ -7611,6 +7611,10 @@
         position: PAGE.fileTurnPositionAttr ? node.getAttribute(PAGE.fileTurnPositionAttr) : null }
       // The model has finished this reply. It is no longer generating a command.
       setReplyWaiting(0, 'command-format-error', messageId)
+    } else if (issue.reason === 'invalid-question' && state.awaitingReplySince !== 0 && !state.replyActionDetected) {
+      // Live clarification still runs with terminal mode off; release the waiting state
+      // so an unusable question does not stay stuck as "working".
+      setReplyWaiting(0, 'command-format-error', messageId)
     }
     report({ event: 'parse-failed', messageId, live, ...issue, commandSource: input.source,
       parseFailureToken: failure.token, recoveryStatus: failure.status,
@@ -7638,7 +7642,7 @@
           pending.actionDetected !== state.replyActionDetected) return
       const latest = latestReplyNode(queryAllAssistant())
       if (!latest || !latest.isConnected || !isAssistantTurn(latest)) return
-      const current = input.issue?.reason === 'invalid-read-files'
+      const current = input.issue?.reason === 'invalid-read-files' || input.issue?.reason === 'invalid-question'
         ? { text: readReplyText(latest), source: 'rendered' }
         : readCommandText(latest)
       if (replyIsGenerating(latest) || turnKeyOf(latest) !== messageId ||
@@ -7710,6 +7714,12 @@
     if (!Array.isArray(items) || items.length < 1 || items.length > 20) return null
     const questions = []
     for (const item of items) {
+      if (typeof item === 'string') {
+        const text = item.trim()
+        if (!text || text.length > 16000) return null
+        questions.push({ question: text, placeholder: '', options: [] })
+        continue
+      }
       if (!item || typeof item !== 'object') return null
       if (typeof item.question !== 'string' || !item.question.trim() || item.question.length > 16000) return null
       if (item.placeholder !== undefined && (typeof item.placeholder !== 'string' || item.placeholder.length > 1000)) return null
@@ -8796,25 +8806,27 @@
       return
     }
     if (looksLikeQuestionReply(text)) {
+      const question = extractQuestion(text)
+      if (question) restoreFailedCommandWait(node, messageId)
       // Live clarification continues even when terminal command execution is disabled.
       if (state.awaitingReplySince === 0) {
         state.lastCommandMessageId = messageId
         noteScan(messageId, 'question-not-live')
         // Not asked again, but kept for 重新执行指令 — an old question can still be replayed.
-        const history = extractQuestion(text)
-        if (history) report({ event: 'question-history', messageId, rawJson: history.rawJson })
+        if (question) report({ event: 'question-history', messageId, rawJson: question.rawJson })
         scheduleAutoExpandThinking(node, 120)
         return
       }
-      const question = extractQuestion(text)
       if (!question) {
-        if (state.lastUnparsedMessageId !== messageId) {
-          state.lastUnparsedMessageId = messageId
-          report({ event: 'parse-failed', text: text.slice(0, 2000), reason: 'invalid-question' })
-        }
+        commandParseFailed(node, messageId, { text, source: 'rendered', issue: {
+          reason: 'invalid-question', parseErrorCode: 'invalid-question', parseErrorField: 'questions', parseErrorOffset: 0
+        } })
         return
       }
+      pendingCommandFailure = null
       state.lastCommandMessageId = messageId
+      state.failedCommand = null
+      state.commandRecoveryUsed = false
       const { sourceSubmissionId, taskPromptGeneration, pagePath, computerPageEpoch: pageEpoch } = legacyTaskSource(node)
       const taskSource = sourceSubmissionId ? { sourceSubmissionId, taskPromptGeneration, pagePath, pageEpoch } : null
       setReplyWaiting(0, 'question-detected', messageId)
@@ -10323,6 +10335,10 @@
         fileSend.chooserSteps[kind] = true
         fileSend.chooserControls.add(node)
         fileSend.lastChooserClick = { kind, node }
+        const menuHost = node.closest?.('[role="menu"], gem-menu, .mat-mdc-menu-panel')
+        const menuClasses = menuHost
+          ? (menuHost.getAttribute?.('class') || '').trim().split(/\s+/).filter((name) => /^[a-zA-Z0-9_-]{1,48}$/.test(name)).slice(0, 8)
+          : []
         return {
           status: result, kind, x, y,
           target: {
@@ -10330,6 +10346,11 @@
             dataTestId: node.getAttribute('data-test-id') || node.getAttribute('data-testid') || '',
             ariaExpanded: node.getAttribute('aria-expanded') || '',
             ariaHaspopup: node.getAttribute('aria-haspopup') || ''
+          },
+          measured: {
+            rect: { x: Math.round(rect.left), y: Math.round(rect.top), width: Math.round(rect.width), height: Math.round(rect.height) },
+            hitTag: hit?.tagName?.toLowerCase?.() || '',
+            ...(menuClasses.length ? { menuClasses } : {})
           }
         }
       }
@@ -10648,7 +10669,109 @@
           }
           return ancestors
         })(),
-        ...attachmentInputDiagnostics(files, composer, root)
+        ...attachmentInputDiagnostics(files, composer, root),
+        ...(!composer ? {
+          composerVisibility: (() => {
+            const safeToken = (raw) => (typeof raw === 'string' && /^[a-zA-Z0-9_.:-]{1,80}$/.test(raw) ? raw : '')
+            const safeTag = (node) => safeToken(node?.tagName?.toLowerCase?.() || '')
+            const safeClasses = (node) => (node?.getAttribute?.('class') || '').trim().split(/\s+/).filter((name) => /^[a-zA-Z0-9_-]{1,48}$/.test(name)).slice(0, 6)
+            const rectInfo = (node) => {
+              const rects = typeof node?.getClientRects === 'function' ? node.getClientRects() : null
+              const rectCount = rects ? rects.length : null
+              const box = typeof node?.getBoundingClientRect === 'function' ? node.getBoundingClientRect() : null
+              const rect = box && [box.left, box.top, box.width, box.height].every(Number.isFinite)
+                ? { x: Math.round(box.left), y: Math.round(box.top), width: Math.round(box.width), height: Math.round(box.height) }
+                : null
+              return { rectCount, rect }
+            }
+            const visibilityOf = (node) => {
+              if (!node || typeof getComputedStyle !== 'function') return ''
+              try { return safeToken(getComputedStyle(node).visibility) } catch { return '' }
+            }
+            const childCustomTags = (rootNode) => {
+              const tags = []
+              const seen = new Set()
+              for (const child of [...(rootNode?.querySelectorAll?.('*') || [])].slice(0, 120)) {
+                const tag = safeTag(child)
+                if (!tag || !tag.includes('-') || seen.has(tag)) continue
+                seen.add(tag)
+                tags.push(tag)
+                if (tags.length >= 6) break
+              }
+              return tags
+            }
+            const editTurnSelector = PAGE.focus?.edit?.turnSelector || ':not(*)'
+            const nativeEditSelector = PAGE.nativeEdit?.rowSelector || ':not(*)'
+            const rawCandidates = [...new Set((PAGE.composerSelectors || []).flatMap((selector) => [...document.querySelectorAll(selector)]))]
+            const candidates = rawCandidates.slice(0, 6).map((node) => {
+              const { rectCount, rect } = rectInfo(node)
+              const blockedBy = []
+              for (let cur = node, depth = 0; cur && cur !== document && depth < 24; cur = cur.parentElement, depth++) {
+                const hasHidden = !!cur.hasAttribute?.('hidden')
+                const hasInert = !!cur.hasAttribute?.('inert')
+                const ariaHidden = cur.getAttribute?.('aria-hidden') === 'true'
+                const vis = visibilityOf(cur)
+                if (hasHidden || hasInert || ariaHidden || vis === 'hidden' || vis === 'collapse') {
+                  blockedBy.push({
+                    depth, tag: safeTag(cur), role: safeToken(cur.getAttribute?.('role') || ''),
+                    dataTestId: safeToken(cur.getAttribute?.('data-test-id') || cur.getAttribute?.('data-testid') || ''),
+                    classes: safeClasses(cur), hasHidden, hasInert, ariaHidden, visibility: vis
+                  })
+                  if (blockedBy.length >= 6) break
+                }
+              }
+              return {
+                tag: safeTag(node),
+                connected: node.isConnected !== false,
+                rectCount, rect,
+                visibility: visibilityOf(node),
+                inEditTurn: !!(node.closest?.(editTurnSelector) || node.closest?.(nativeEditSelector)),
+                hiddenAncestor: !!node.closest?.('[hidden]'),
+                inertAncestor: !!node.closest?.('[inert]'),
+                ariaHiddenAncestor: !!node.closest?.('[aria-hidden="true"]'),
+                blockedBy
+              }
+            })
+            const dialogs = [...document.querySelectorAll('[role="dialog"], mat-dialog-container, [aria-modal="true"]')]
+              .filter((node) => {
+                const { rectCount } = rectInfo(node)
+                return (rectCount ?? 0) > 0 || !!node.hasAttribute?.('open')
+              })
+              .slice(0, 4).map((node) => {
+                const { rect } = rectInfo(node)
+                return {
+                  tag: safeTag(node), role: safeToken(node.getAttribute?.('role') || ''),
+                  dataTestId: safeToken(node.getAttribute?.('data-test-id') || node.getAttribute?.('data-testid') || ''),
+                  ariaModal: safeToken(node.getAttribute?.('aria-modal') || ''),
+                  classes: safeClasses(node), rect, visible: isVisibleElement(node),
+                  textLength: collapse(node.textContent || '').length,
+                  childTags: childCustomTags(node)
+                }
+              })
+            const overlays = [...document.querySelectorAll('.cdk-overlay-pane')]
+              .filter((node) => (rectInfo(node).rectCount ?? 0) > 0)
+              .slice(0, 6).map((node) => {
+                const { rect } = rectInfo(node)
+                const directTags = [...(node.childNodes || [])].filter((child) => child.nodeType === 1).slice(0, 4).map(safeTag).filter(Boolean)
+                const childTags = [...new Set([...directTags, ...childCustomTags(node)])].slice(0, 6)
+                return {
+                  tag: safeTag(node), role: safeToken(node.getAttribute?.('role') || ''),
+                  dataTestId: safeToken(node.getAttribute?.('data-test-id') || node.getAttribute?.('data-testid') || ''),
+                  classes: safeClasses(node), rect, visible: isVisibleElement(node),
+                  textLength: collapse(node.textContent || '').length, childTags
+                }
+              })
+            const overlayBackdropCount = [...document.querySelectorAll('.cdk-overlay-backdrop')]
+              .filter((node) => (rectInfo(node).rectCount ?? 0) > 0).length
+            return {
+              visibilityState: typeof document.visibilityState === 'string' ? document.visibilityState : '',
+              hasFocus: typeof document.hasFocus === 'function' ? document.hasFocus() : null,
+              activeTag: safeTag(document.activeElement),
+              selectorMatches: rawCandidates.length,
+              candidates, dialogs, overlays, overlayBackdropCount
+            }
+          })()
+        } : {})
       }
     },
     prepareFileSendCaption(token, caption) {
@@ -12907,9 +13030,15 @@
           '{"type":"read_files","files":[{"path":"文件的完整路径"}],"description":"说明读取目的"}',
           '使用 files 数组，不要使用 paths；一次读取 1–3 个文件，每项包含非空 path，description 为非空字符串。Windows 路径中的反斜杠必须正确转义。',
           '只修正这次文件读取请求，不要重新执行已完成的命令或重新启动后台任务，不要报告任务完成。'].join('\n')
-        : ['【指令格式错误：未执行】', labels[failure.parseErrorCode] || '指令格式无效',
-          '本条请求没有启动进程。请仅重新提交最后一条请求的完整合法 JSON，保留原命令意图和 background 执行属性。',
-          '使用 json 代码块，Windows 路径中的反斜杠必须正确转义。不要改为前台执行，不要报告任务完成。'].join('\n')
+        : failure.parseErrorCode === 'invalid-question'
+          ? ['【提问格式错误：未展示】',
+            '本条提问格式无效，没有向用户弹出问题。请单独输出一个完整的 json 代码块：',
+            '{"type":"questions","questions":[{"question":"需要确认的问题","options":["选项A","选项B"]}]}',
+            'questions 为 1–20 项，每项为包含非空 question 字符串的对象；options 可省略（最多 8 个短字符串），placeholder 可选。',
+            '只修正这次提问，不要执行命令或报告任务完成。'].join('\n')
+          : ['【指令格式错误：未执行】', labels[failure.parseErrorCode] || '指令格式无效',
+            '本条请求没有启动进程。请仅重新提交最后一条请求的完整合法 JSON，保留原命令意图和 background 执行属性。',
+            '使用 json 代码块，Windows 路径中的反斜杠必须正确转义。不要改为前台执行，不要报告任务完成。'].join('\n')
       failure.sending = true
       state.commandRecoveryUsed = true
       // Consume exactly this failed reply so a DOM redraw cannot resubmit it.

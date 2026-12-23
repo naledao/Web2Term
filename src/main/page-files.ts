@@ -16,7 +16,7 @@ const PAGE_CALL_TIMEOUT_MS = 8000
 const CONFIRM_CALL_TIMEOUT_MS = 5000
 const RELEASE_CALL_TIMEOUT_MS = 3000
 const diagnosticLogPaths = new Map<FileReadingPlatform['id'], string>()
-type NativeChooserClick = { status: 'activated' | 'waiting'; kind: string; x: number; y: number; target?: Record<string, unknown> }
+type NativeChooserClick = { status: 'activated' | 'waiting'; kind: string; x: number; y: number; target?: Record<string, unknown>; measured?: Record<string, unknown> }
 
 const safeDiagToken = (value: unknown): string | undefined =>
   typeof value === 'string' && /^[a-zA-Z0-9_.:-]{1,80}$/.test(value) ? value : undefined
@@ -43,6 +43,21 @@ const safeClickTarget = (raw: unknown): Record<string, string> | undefined => {
   for (const key of ['tag', 'dataTestId', 'ariaExpanded', 'ariaHaspopup']) {
     const token = safeDiagToken(target[key])
     if (token) safe[key] = token
+  }
+  return Object.keys(safe).length ? safe : undefined
+}
+
+const safeClickMeasured = (raw: unknown): Record<string, unknown> | undefined => {
+  if (!raw || typeof raw !== 'object') return undefined
+  const measured = raw as Record<string, unknown>
+  const safe: Record<string, unknown> = {}
+  const rect = safeDiagBox(measured.rect)
+  if (rect) safe.rect = rect
+  const hitTag = safeDiagToken(measured.hitTag)
+  if (hitTag) safe.hitTag = hitTag
+  if (Array.isArray(measured.menuClasses)) {
+    const menuClasses = measured.menuClasses.map((item) => safeDiagToken(item)).filter((item): item is string => !!item).slice(0, 8)
+    if (menuClasses.length) safe.menuClasses = menuClasses
   }
   return Object.keys(safe).length ? safe : undefined
 }
@@ -169,6 +184,73 @@ function diagnosticSnapshot(value: unknown): Record<string, unknown> {
     if (typeof snapshot[key] === 'boolean' || typeof snapshot[key] === 'number' || (key === 'status' && typeof snapshot[key] === 'string')) result[key] = snapshot[key]
   }
   sanitizeChooserDiagnostics(snapshot, result)
+  if (snapshot.composerVisibility && typeof snapshot.composerVisibility === 'object') {
+    const source = snapshot.composerVisibility as Record<string, unknown>
+    const safe: Record<string, unknown> = {}
+    if (['visible', 'hidden', 'prerender'].includes(String(source.visibilityState))) safe.visibilityState = source.visibilityState
+    if (typeof source.hasFocus === 'boolean' || source.hasFocus === null) safe.hasFocus = source.hasFocus
+    const activeTag = safeDiagToken(source.activeTag)
+    if (activeTag) safe.activeTag = activeTag
+    if (typeof source.selectorMatches === 'number' && Number.isFinite(source.selectorMatches)) safe.selectorMatches = source.selectorMatches
+    if (typeof source.overlayBackdropCount === 'number' && Number.isFinite(source.overlayBackdropCount)) safe.overlayBackdropCount = source.overlayBackdropCount
+    const sanitizeTokens = (items: unknown, limit: number): string[] =>
+      Array.isArray(items) ? items.map((item) => safeDiagToken(item)).filter((item): item is string => !!item).slice(0, limit) : []
+    if (Array.isArray(source.candidates)) {
+      safe.candidates = source.candidates.slice(0, 6).map((item) => {
+        const candidate = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>
+        const row: Record<string, unknown> = {}
+        for (const key of ['tag', 'visibility']) {
+          const token = safeDiagToken(candidate[key])
+          if (token) row[key] = token
+        }
+        for (const key of ['connected', 'inEditTurn', 'hiddenAncestor', 'inertAncestor', 'ariaHiddenAncestor']) {
+          if (typeof candidate[key] === 'boolean') row[key] = candidate[key]
+        }
+        if (typeof candidate.rectCount === 'number' && Number.isFinite(candidate.rectCount)) row.rectCount = candidate.rectCount
+        const rect = safeDiagBox(candidate.rect)
+        if (rect) row.rect = rect
+        if (Array.isArray(candidate.blockedBy)) {
+          row.blockedBy = candidate.blockedBy.slice(0, 6).map((hopRaw) => {
+            const hop = (hopRaw && typeof hopRaw === 'object' ? hopRaw : {}) as Record<string, unknown>
+            const safeHop: Record<string, unknown> = {}
+            if (typeof hop.depth === 'number' && Number.isFinite(hop.depth)) safeHop.depth = hop.depth
+            for (const key of ['tag', 'role', 'dataTestId', 'visibility']) {
+              const token = safeDiagToken(hop[key])
+              if (token) safeHop[key] = token
+            }
+            for (const key of ['hasHidden', 'hasInert', 'ariaHidden']) {
+              if (typeof hop[key] === 'boolean') safeHop[key] = hop[key]
+            }
+            const classes = sanitizeTokens(hop.classes, 6)
+            if (classes.length) safeHop.classes = classes
+            return safeHop
+          })
+        }
+        return row
+      })
+    }
+    const sanitizeSurfaceList = (items: unknown, limit: number, includeAriaModal: boolean): Record<string, unknown>[] =>
+      Array.isArray(items) ? items.slice(0, limit).map((item) => {
+        const entry = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>
+        const row: Record<string, unknown> = {}
+        for (const key of includeAriaModal ? ['tag', 'role', 'dataTestId', 'ariaModal'] : ['tag', 'role', 'dataTestId']) {
+          const token = safeDiagToken(entry[key])
+          if (token) row[key] = token
+        }
+        if (typeof entry.visible === 'boolean') row.visible = entry.visible
+        if (typeof entry.textLength === 'number' && Number.isFinite(entry.textLength)) row.textLength = entry.textLength
+        const rect = safeDiagBox(entry.rect)
+        if (rect) row.rect = rect
+        const classes = sanitizeTokens(entry.classes, 6)
+        if (classes.length) row.classes = classes
+        const childTags = sanitizeTokens(entry.childTags, 6)
+        if (childTags.length) row.childTags = childTags
+        return row
+      }) : []
+    if (Array.isArray(source.dialogs)) safe.dialogs = sanitizeSurfaceList(source.dialogs, 4, true)
+    if (Array.isArray(source.overlays)) safe.overlays = sanitizeSurfaceList(source.overlays, 6, false)
+    if (Object.keys(safe).length) result.composerVisibility = safe
+  }
   if (['none', 'fallback', 'id', 'other'].includes(String(snapshot.turnKeyShape))) result.turnKeyShape = snapshot.turnKeyShape
   if (['', 'files-not-selected', 'attachment-root-missing', 'attachment-names-missing', 'upload-in-progress', 'send-button-missing', 'send-button-disabled', 'still-generating'].includes(String(snapshot.readyBlockReason))) {
     result.readyBlockReason = snapshot.readyBlockReason
@@ -537,7 +619,9 @@ export async function sendPageFiles(
       return false
     }
   }
-  const flattenedChooserInput = async (): Promise<{ backendNodeId: number | null; nodeId: number | null } | null> => {
+  const flattenedChooserInput = async (): Promise<{
+    backendNodeId: number | null; nodeId: number | null; selectedIndex: number; parentTag?: string; parentDataTestId?: string; ancestors?: string[]
+  } | null> => {
     try {
       if (!domEnabled) {
         await command('DOM.enable')
@@ -545,29 +629,72 @@ export async function sendPageFiles(
       }
       const flattened = await command('DOM.getFlattenedDocument', { depth: -1, pierce: true })
       const nodes = Array.isArray(flattened.nodes) ? flattened.nodes as Array<Record<string, unknown>> : []
-      const parsedInputs = nodes.flatMap((node) => {
-        if (String(node.nodeName ?? '').toUpperCase() !== 'INPUT') return []
+      const nodeById = new Map<number, Record<string, unknown>>()
+      for (const node of nodes) {
+        if (typeof node.nodeId === 'number') nodeById.set(node.nodeId, node)
+      }
+      const attrsOf = (node: Record<string, unknown>): Map<string, string> => {
         const attrs = Array.isArray(node.attributes) ? node.attributes as unknown[] : []
         const values = new Map<string, string>()
         for (let index = 0; index + 1 < attrs.length; index += 2) values.set(String(attrs[index]).toLowerCase(), String(attrs[index + 1]))
+        return values
+      }
+      const parentChainOf = (node: Record<string, unknown>): { parentTag?: string; parentDataTestId?: string; ancestors: string[] } => {
+        const ancestors: string[] = []
+        let parentTag: string | undefined
+        let parentDataTestId: string | undefined
+        let parentId = typeof node.parentId === 'number' ? node.parentId : null
+        for (let depth = 0; parentId !== null && depth < 4; depth++) {
+          const parent = nodeById.get(parentId)
+          if (!parent) break
+          const tag = safeDiagToken(String(parent.nodeName ?? '').toLowerCase())
+          if (tag) {
+            ancestors.push(tag)
+            if (depth === 0) {
+              parentTag = tag
+              const parentAttrs = attrsOf(parent)
+              parentDataTestId = safeDiagToken(parentAttrs.get('data-test-id') ?? parentAttrs.get('data-testid'))
+            }
+          }
+          parentId = typeof parent.parentId === 'number' ? parent.parentId : null
+        }
+        return { ...(parentTag ? { parentTag } : {}), ...(parentDataTestId ? { parentDataTestId } : {}), ancestors }
+      }
+      let fileInputIndex = 0
+      const parsedInputs = nodes.flatMap((node) => {
+        if (String(node.nodeName ?? '').toUpperCase() !== 'INPUT') return []
+        const values = attrsOf(node)
         if (values.get('type')?.toLowerCase() !== 'file') return []
+        const index = fileInputIndex++
         const disabled = values.has('disabled')
         const multiple = values.has('multiple')
-        return [{ node, disabled, multiple, accept: String(values.get('accept') ?? '').slice(0, 100),
-          compatible: !disabled && (attachments.length === 1 || multiple) }]
+        const lineage = parentChainOf(node)
+        return [{ node, index, disabled, multiple, accept: String(values.get('accept') ?? '').slice(0, 100),
+          compatible: !disabled && (attachments.length === 1 || multiple), ...lineage }]
       })
+      const selected = parsedInputs.filter((item) => item.compatible).at(-1)
       const probe = {
         totalNodes: nodes.length, allFileInputs: parsedInputs.length,
         compatibleFileInputs: parsedInputs.filter((item) => item.compatible).length,
-        inputs: parsedInputs.slice(0, 6).map(({ accept, multiple, disabled, compatible }) => ({ accept, multiple, disabled, compatible }))
+        ...(selected ? { selectedIndex: selected.index } : {}),
+        inputs: parsedInputs.slice(0, 6).map(({ index, accept, multiple, disabled, compatible, parentTag, parentDataTestId, ancestors }) => ({
+          index, accept, multiple, disabled, compatible,
+          ...(parentTag ? { parentTag } : {}),
+          ...(parentDataTestId ? { parentDataTestId } : {}),
+          ...(ancestors.length ? { ancestors } : {})
+        }))
       }
       const probeSignature = JSON.stringify(probe)
       if (probeSignature !== lastFlattenedSignature) { lastFlattenedSignature = probeSignature; log('flattened-input-probe', probe) }
-      const candidate = parsedInputs.filter((item) => item.compatible).at(-1)?.node
-      if (!candidate) return null
+      if (!selected) return null
+      const candidate = selected.node
       return {
         backendNodeId: typeof candidate.backendNodeId === 'number' && candidate.backendNodeId > 0 ? candidate.backendNodeId : null,
-        nodeId: typeof candidate.nodeId === 'number' && candidate.nodeId > 0 ? candidate.nodeId : null
+        nodeId: typeof candidate.nodeId === 'number' && candidate.nodeId > 0 ? candidate.nodeId : null,
+        selectedIndex: selected.index,
+        ...(selected.parentTag ? { parentTag: selected.parentTag } : {}),
+        ...(selected.parentDataTestId ? { parentDataTestId: selected.parentDataTestId } : {}),
+        ...(selected.ancestors.length ? { ancestors: selected.ancestors } : {})
       }
     } catch { /* Fall through to the explicit timeout reason below. */ }
     return null
@@ -690,10 +817,11 @@ export async function sendPageFiles(
                 chooserClickAttempts += 1
                 lastNativeClickAt = Date.now()
                 const target = safeClickTarget(nativeClick.target)
+                const measured = safeClickMeasured(nativeClick.measured)
                 log('chooser-native-click', {
                   kind: nativeClick.kind, attempt: chooserClickAttempts,
                   x: Math.round(nativeClick.x), y: Math.round(nativeClick.y),
-                  background: !!options.background, ...(target ? { target } : {})
+                  background: !!options.background, ...(target ? { target } : {}), ...(measured ? { measured } : {})
                 })
                 if (nativeClick.status === 'activated') {
                   entryActivated = true
@@ -716,7 +844,13 @@ export async function sendPageFiles(
             const input = await flattenedChooserInput()
             if (input) {
               chooser = { backendNodeId: input.backendNodeId, mode: 'selectMultiple' }
-              log('file-chooser-dom-fallback', { inputFound: true, backendNodeId: input.backendNodeId !== null, nodeId: input.nodeId !== null })
+              log('file-chooser-dom-fallback', {
+                inputFound: true, backendNodeId: input.backendNodeId !== null, nodeId: input.nodeId !== null,
+                selectedIndex: input.selectedIndex,
+                ...(input.parentTag ? { parentTag: input.parentTag } : {}),
+                ...(input.parentDataTestId ? { parentDataTestId: input.parentDataTestId } : {}),
+                ...(input.ancestors?.length ? { ancestors: input.ancestors } : {})
+              })
               break
             }
           }
@@ -803,7 +937,18 @@ export async function sendPageFiles(
       }
       if (snapshot?.status === 'busy') return finish('busy', 'draft-changed')
       if (snapshot?.status === 'attachment-approval-required') return finish('attachment-approval-required', snapshot.status)
-      if (snapshot?.status === 'stale' || snapshot?.status === 'no-composer' || snapshot?.status === 'upload-failed') return finish('upload-failed', snapshot.status)
+      if (snapshot?.status === 'stale' || snapshot?.status === 'no-composer' || snapshot?.status === 'upload-failed') {
+        try {
+          log('page-diagnostics-' + snapshot.status, {
+            ...diagnosticSnapshot(await call('attachmentDiagnostics')),
+            pageContext: pageContext(),
+            pendingRequests: pending.size
+          })
+        } catch {
+          log('page-diagnostics-unavailable', { reason: snapshot.status, pageContext: pageContext(), pendingRequests: pending.size })
+        }
+        return finish('upload-failed', snapshot.status)
+      }
       if (snapshot?.status === 'ready' && pending.size === 0) {
         readySince ||= Date.now()
         if (Date.now() - readySince >= 1000) { ready = true; break }

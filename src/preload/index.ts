@@ -255,12 +255,15 @@ const api: AppApi = {
     return () => ipcRenderer.removeListener(IpcChannels.sshTransfersChanged, handler)
   },
 
-  setEmbedBounds: (bounds: EmbedBounds): void => {
-    ipcRenderer.send(IpcChannels.embedSetBounds, bounds)
+  setEmbedBounds: (bounds: EmbedBounds, sessionId?: string): void => {
+    ipcRenderer.send(IpcChannels.embedSetBounds, bounds, sessionId)
   },
 
-  setEmbedVisible: (visible: boolean): void => {
-    ipcRenderer.send(IpcChannels.embedSetVisible, visible)
+  setEmbedVisible: (visible: boolean, sessionId?: string): void => {
+    ipcRenderer.send(IpcChannels.embedSetVisible, visible, sessionId)
+  },
+  reportEmbedVisibilityDiag: (payload: Record<string, string | number | boolean | null>): void => {
+    ipcRenderer.send(IpcChannels.embedVisibilityDiag, payload)
   },
   onEmbedSnapshot: (listener: (dataUrl: string) => void): (() => void) => {
     const handler = (_event: IpcRendererEvent, dataUrl: string): void => listener(dataUrl)

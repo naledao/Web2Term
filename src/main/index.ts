@@ -23,6 +23,7 @@ import { validSshTextFileTarget } from '../shared/ssh-file-edit'
 import type { SshTextFileTarget, SshTextFileSaveRequest } from '../shared/ssh-file-edit'
 import type { SshMonitorRequest, SshMonitorResult } from '../shared/ssh-monitor'
 import { blockPlatformWebNotifications } from './embed-permissions'
+import { roundBounds, sanitizeRendererEmbedVisibilityDiag, writeEmbedVisibilityDiagnostic } from './embed-visibility-log'
 import { openFocusHtmlPreview } from './focus-html-preview'
 import { configureWindowsAppDetails } from './windows-app-details'
 import { registerNotificationSound } from './notification-sound'
@@ -1312,6 +1313,7 @@ async function confirmRestart(unsaved: boolean): Promise<boolean> {
 }
 
 function showEmptyWorkspace(): boolean {
+  writeEmbedVisibilityDiagnostic('select-empty', { prevGroupId: currentGroupId, prevSessionId: currentSessionId })
   if (currentSessionId) runtimes.get(currentSessionId)?.setActive(false)
   for (const view of nacosViews.values()) view.setVisible(false)
   currentSessionId = null
@@ -1356,6 +1358,10 @@ function selectGroup(groupId: string, agentSessionId: string | null = null): boo
   const group = store?.groups.getGroup(groupId)
   if (!group || group.archivedAt !== null) return false
   const validAgentSessionId = agentSessionId && runtimes.get(agentSessionId)?.getGroupId() === groupId ? agentSessionId : null
+  writeEmbedVisibilityDiagnostic('select-group', {
+    prevGroupId: currentGroupId, prevSessionId: currentSessionId,
+    nextGroupId: groupId, nextSessionId: validAgentSessionId, requestedAgentSessionId: agentSessionId
+  })
   if (currentSessionId && currentSessionId !== validAgentSessionId) runtimes.get(currentSessionId)?.setActive(false)
   for (const [owner, view] of nacosViews) if (owner !== validAgentSessionId) view.setVisible(false)
   currentGroupId = groupId
@@ -1389,6 +1395,10 @@ function selectSession(id: string, openSshDialog = false): boolean {
   if (!runtime) return false
   const ownerGroupId = runtime.getGroupId()
   if (ownerGroupId) return selectGroup(ownerGroupId, id)
+  writeEmbedVisibilityDiagnostic('select-session', {
+    prevGroupId: currentGroupId, prevSessionId: currentSessionId,
+    nextGroupId: null, nextSessionId: id, openSshDialog
+  })
   if (currentSessionId && currentSessionId !== id) runtimes.get(currentSessionId)?.setActive(false)
   for (const [owner, view] of nacosViews) if (owner !== id) view.setVisible(false)
   currentGroupId = null
@@ -1516,8 +1526,11 @@ function createSession(
       }
     },
     excludedGroupAccountIds: platformId => runtime ? (groupManager?.excludedAccountIdsForSession(runtime.id, platformId) ?? new Set()) : new Set(),
-    onGroupAssistantSettled: (text, groupTurnId, externalReplyId, conversationId) =>
-      runtime?.getGroupId() ? groupManager?.onAgentReplySettled(runtime.id, text, groupTurnId, externalReplyId, conversationId) : undefined,
+    onGroupAssistantSettled: (text, groupTurnId, externalReplyId, conversationId, options) =>
+      runtime?.getGroupId() ? groupManager?.onAgentReplySettled(runtime.id, text, groupTurnId, externalReplyId, conversationId, options) : undefined,
+    onGroupTurnResumed: groupTurnId => {
+      if (runtime?.getGroupId()) groupManager?.onAgentTurnResumed(runtime.id, groupTurnId)
+    },
     onGroupSendAnchored: (groupTurnId, conversationId, baselineReplyId) => {
       if (runtime?.getGroupId()) groupManager?.onAgentSendAnchored(runtime.id, groupTurnId, conversationId, baselineReplyId)
     },
@@ -2407,8 +2420,42 @@ function registerIpcHandlers(): void {
     return switched
   })
 
-  ipcMain.on(IpcChannels.embedSetBounds, (event, bounds: EmbedBounds) => runtimeForEvent(event)?.setEmbedBounds(bounds))
-  ipcMain.on(IpcChannels.embedSetVisible, (event, visible: boolean) => runtimeForEvent(event)?.setEmbedVisible(Boolean(visible)))
+  ipcMain.on(IpcChannels.embedSetBounds, (event, bounds: EmbedBounds, sessionId?: unknown) => {
+    const runtime = runtimeForEvent(event)
+    const callerSessionId = typeof sessionId === 'string' && sessionId ? sessionId : null
+    if (!runtime || (callerSessionId && callerSessionId !== runtime.id)) {
+      writeEmbedVisibilityDiagnostic('ipc-set-embed-bounds-dropped', {
+        currentGroupId, currentSessionId, callerSessionId,
+        reason: !runtime ? 'no-runtime' : 'session-mismatch',
+        bounds: roundBounds(bounds)
+      })
+      return
+    }
+    runtime.setEmbedBounds(bounds)
+  })
+  ipcMain.on(IpcChannels.embedSetVisible, (event, visible: boolean, sessionId?: unknown) => {
+    const runtime = runtimeForEvent(event)
+    const callerSessionId = typeof sessionId === 'string' && sessionId ? sessionId : null
+    if (!runtime || (callerSessionId && callerSessionId !== runtime.id)) {
+      writeEmbedVisibilityDiagnostic('ipc-set-embed-visible-dropped', {
+        currentGroupId, currentSessionId, callerSessionId,
+        reason: !runtime ? 'no-runtime' : 'session-mismatch',
+        requestedVisible: Boolean(visible)
+      })
+      return
+    }
+    runtime.setEmbedVisible(Boolean(visible))
+  })
+  ipcMain.on(IpcChannels.embedVisibilityDiag, (event, payload: unknown) => {
+    if (!isManagerEvent(event)) return
+    const parsed = sanitizeRendererEmbedVisibilityDiag(payload)
+    if (!parsed) return
+    writeEmbedVisibilityDiagnostic(parsed.event, {
+      ...parsed.details,
+      currentGroupId,
+      currentSessionId
+    })
+  })
   ipcMain.handle(IpcChannels.embedCommand, (event, command: EmbedCommand) =>
     runtimeForEvent(event)?.sendEmbedCommand(command) ?? 'unavailable')
   ipcMain.handle(IpcChannels.focusChatNewChat, (event) =>

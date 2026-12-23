@@ -537,3 +537,29 @@ test('discardTask aborts in-flight notifications, drops queued ones, and blocks 
   assert.equal(f.statuses.length, statusCount)
   assert.equal(f.timers.size, 0)
 })
+
+test('hasPending matches owner while queued or sending and clears after delivery or discard', async t => {
+  const f = fixture(t)
+  let finish
+  f.setCanSend(false)
+  f.outcomes.push(() => new Promise(resolve => { finish = resolve }))
+  const scopedOwner = { ...owner, accountId: 'acc-1' }
+  assert.equal(f.queue.hasPending(scopedOwner), false)
+  f.queue.capture(scopedOwner)(task())
+  assert.equal(f.queue.hasPending(scopedOwner), true)
+  assert.equal(f.queue.hasPending({ ...scopedOwner, conversationId: 'chat-b' }), false)
+  assert.equal(f.queue.hasPending({ ...scopedOwner, accountId: 'acc-2' }), false)
+
+  f.setCanSend(true)
+  await f.tick()
+  assert.equal(f.queue.hasPending(scopedOwner), true, 'remains pending while send is in flight')
+  finish('ok')
+  await settle()
+  assert.equal(f.queue.hasPending(scopedOwner), false)
+
+  f.setCanSend(false)
+  f.queue.capture(scopedOwner)(task({ id: 'task-b' }))
+  assert.equal(f.queue.hasPending(scopedOwner), true)
+  f.queue.discardTask('task-b')
+  assert.equal(f.queue.hasPending(scopedOwner), false)
+})

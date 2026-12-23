@@ -768,6 +768,25 @@ test('question options written as {label, description} objects become one line e
   assert.equal(detected.rawJson, question)
 })
 
+test('string items in questions are normalized to question objects while empty strings stay invalid', () => {
+  const question = JSON.stringify({ type: 'questions', questions: ['  是否授权初始化知识库？  ', { question: '下一步？', options: ['继续'] }] })
+  const app = fixture([element('div', { 'data-testid': 'assistant-message' }, question)])
+  app.controller.checkNow()
+  const detected = app.events.find((event) => event.event === 'question')
+  assert.equal(detected.live, true)
+  assert.deepEqual(detected.questions, [
+    { question: '是否授权初始化知识库？', placeholder: '', options: [] },
+    { question: '下一步？', placeholder: '', options: ['继续'] }
+  ])
+  assert.equal(detected.rawJson, question)
+  assert.equal(app.controller.replayQuestion('q-empty', '{"type":"questions","questions":["   "]}'), 'invalid')
+  app.controller.clearPendingQuestion?.()
+  assert.equal(app.controller.replayQuestion('q-str', '{"type":"questions","questions":["单条字符串问题"]}'), 'ok')
+  assert.deepEqual(JSON.parse(JSON.stringify(app.controller.status().pendingQuestion.questions)), [
+    { question: '单条字符串问题', placeholder: '', options: [] }
+  ])
+})
+
 test('a restored question is reported for history only and can be replayed as a live question', () => {
   const question = JSON.stringify({ type: 'questions', questions: [{ question: '选择哪个安装方式？', options: ['A', 'B'] }] })
   const app = fixture([element('div', { 'data-testid': 'assistant-message' }, question)])

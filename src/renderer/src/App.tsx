@@ -1166,17 +1166,34 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
    * so no devicePixelRatio scaling is needed here.
    */
   useLayoutEffect(() => {
+    window.api.reportEmbedVisibilityDiag?.({ event: 'renderer-app-mount', sessionId, platformId, layout })
+    return () => {
+      window.api.reportEmbedVisibilityDiag?.({ event: 'renderer-app-unmount', sessionId, platformId })
+    }
+  }, [sessionId])
+
+  useLayoutEffect(() => {
     const element = slotRef.current
-    if (!element) return
+    if (!element) {
+      window.api.reportEmbedVisibilityDiag?.({ event: 'renderer-bounds-report', sessionId, platformId, layout, hasSlot: false })
+      return
+    }
+    let lastBoundsSig = ''
 
     const report = (): void => {
       const rect = element.getBoundingClientRect()
-      window.api.setEmbedBounds({
+      const next = {
         x: Math.round(rect.left),
         y: Math.round(rect.top),
         width: Math.round(rect.width),
         height: Math.round(rect.height)
-      })
+      }
+      const sig = `${next.x},${next.y},${next.width},${next.height}`
+      if (sig !== lastBoundsSig || next.width < 1 || next.height < 1) {
+        lastBoundsSig = sig
+        window.api.reportEmbedVisibilityDiag?.({ event: 'renderer-bounds-report', sessionId, platformId, layout, hasSlot: true, ...next })
+      }
+      window.api.setEmbedBounds(next, sessionId)
     }
 
     report()
@@ -1191,8 +1208,11 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
       observer.disconnect()
       window.removeEventListener('resize', report)
     }
-  }, [layout])
-  useLayoutEffect(() => () => window.api.setEmbedBounds({ x: 0, y: 0, width: 0, height: 0 }), [])
+  }, [layout, sessionId])
+  useLayoutEffect(() => () => {
+    window.api.reportEmbedVisibilityDiag?.({ event: 'renderer-bounds-cleanup', sessionId, platformId, x: 0, y: 0, width: 0, height: 0 })
+    window.api.setEmbedBounds({ x: 0, y: 0, width: 0, height: 0 }, sessionId)
+  }, [sessionId])
 
   const submitAddress = useCallback(
     (event: FormEvent<HTMLFormElement>): void => {
@@ -1881,16 +1901,58 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
   const chatSurfaceVisible = !sshDialogOpen && !terminalModalOpen && !pdfPreview && !sshTextEditor && !imagePreview && !globalModalOpen && !promptOpen && !toolsOpen && !toolWindowOpen && !commandPreviewOpen && !remoteRipgrepVisible && !notesAccountDialog && !questionModalVisible
   const nativeEmbedVisible = !placeholderToggle && !isFocusView && !leavingView && chatSurfaceVisible
   const showGoogleSignInNotice = !showFocusView && !showLocalView && !switchingPlatform && isGoogleSignInRejected(embed.url)
+  const visibilityBlockers = [
+    sshDialogOpen && 'sshDialogOpen',
+    terminalModalOpen && 'terminalModalOpen',
+    pdfPreview && 'pdfPreview',
+    sshTextEditor && 'sshTextEditor',
+    imagePreview && 'imagePreview',
+    globalModalOpen && 'globalModalOpen',
+    promptOpen && 'promptOpen',
+    toolsOpen && 'toolsOpen',
+    toolWindowOpen && 'toolWindowOpen',
+    commandPreviewOpen && 'commandPreviewOpen',
+    remoteRipgrepVisible && 'remoteRipgrepVisible',
+    notesAccountDialog && 'notesAccountDialog',
+    questionModalVisible && 'questionModalVisible'
+  ].filter(Boolean).join(',')
   useEffect(() => {
-    window.api.setEmbedVisible(nativeEmbedVisible)
+    window.api.reportEmbedVisibilityDiag?.({
+      event: 'renderer-set-embed-visible',
+      sessionId, platformId, nativeEmbedVisible, chatSurfaceVisible, sshDialogOpen,
+      isFocusView, leavingView: leavingView ?? '', placeholderToggle, blockers: visibilityBlockers
+    })
+    window.api.setEmbedVisible(nativeEmbedVisible, sessionId)
     window.api.setWorkspaceSshDialogOpen(sshDialogOpen)
-  }, [nativeEmbedVisible, sshDialogOpen])
+  }, [nativeEmbedVisible, sshDialogOpen, sessionId])
 
   // While a dialog hides the page, its slot shows the picture main took just before hiding it.
   const [embedSnapshot, setEmbedSnapshot] = useState<string | null>(null)
   useEffect(() => window.api.onEmbedSnapshot(setEmbedSnapshot), [])
   useEffect(() => { if (nativeEmbedVisible) setEmbedSnapshot(null) }, [nativeEmbedVisible])
   useEffect(() => setEmbedSnapshot(null), [sessionId, platformId])
+  const stageHintVisible = !showFocusView && !showLocalView && !(embedSnapshot && !nativeEmbedVisible) && (showGoogleSignInNotice || embed.isLoading)
+  useEffect(() => {
+    window.api.reportEmbedVisibilityDiag?.({
+      event: 'renderer-stage-state',
+      sessionId, platformId, stageHintVisible,
+      hasSnapshot: Boolean(embedSnapshot),
+      isLoading: embed.isLoading,
+      showGoogleSignInNotice,
+      showFocusView,
+      showLocalView,
+      isFocusView,
+      leavingView: leavingView ?? '',
+      placeholderToggle,
+      chatSurfaceVisible,
+      nativeEmbedVisible,
+      blockers: visibilityBlockers
+    })
+  }, [
+    sessionId, platformId, stageHintVisible, embedSnapshot, embed.isLoading,
+    showGoogleSignInNotice, showFocusView, showLocalView, isFocusView,
+    leavingView, placeholderToggle, chatSurfaceVisible, nativeEmbedVisible, visibilityBlockers
+  ])
 
   // SSH state and saved hosts.
   useEffect(() => {
@@ -2549,7 +2611,7 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
           ) : null}
           {!showFocusView && !showLocalView && embedSnapshot && !nativeEmbedVisible ? (
             <img className="stage__snapshot" src={embedSnapshot} alt="" aria-hidden="true" draggable={false} />
-          ) : !showFocusView && !showLocalView ? (
+          ) : !showFocusView && !showLocalView && (showGoogleSignInNotice || embed.isLoading) ? (
             <div className="stage__hint">
               {showGoogleSignInNotice ? (
                 <p className="stage__hint-title">Google 登录页暂未显示</p>

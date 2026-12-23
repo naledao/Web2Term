@@ -672,3 +672,91 @@ test('deleting one task keeps another task on the same target running and observ
   await f.tick()
   assert.equal(f.manager.getState().tasks[0].status, 'completed')
 })
+
+test('hasPendingGroupContinuation distinguishes active/pending work from ready persistent services and handles ended poll gap', async t => {
+  const f = fixture(t)
+  const taskOwner = { platformId: 'chatgpt', conversationId: 'conv-group', accountId: 'acc-1' }
+  const otherOwner = { platformId: 'chatgpt', conversationId: 'conv-other', accountId: 'acc-1' }
+  const otherAccount = { platformId: 'chatgpt', conversationId: 'conv-group', accountId: 'acc-2' }
+
+  // Checking / starting implicit task holds the group turn open.
+  f.pending.push(sample({ alive: true }))
+  f.manager.registerTasks(
+    [{ pid: 301, name: '后台服务', log_path: '/tmp/svc.log' }],
+    { ...record, conversationId: 'conv-group', backgroundOptions: { kind: 'service' } },
+    f.target, undefined, undefined, taskOwner
+  )
+  await flush()
+  const svcId = f.manager.getState().tasks[0].id
+  assert.equal(f.manager.hasPendingGroupContinuation(taskOwner), true)
+  assert.equal(f.manager.hasPendingGroupContinuation(otherOwner), false)
+  assert.equal(f.manager.hasPendingGroupContinuation(otherAccount), false)
+
+  // Once the service is ready and its readiness notification is sent, it no longer holds the turn open.
+  const entry = [...f.manager.entries.values()][0]
+  entry.task.startup.state = 'ready'
+  f.manager.setDelivery(svcId, 'pending', '待发送', 'ready')
+  assert.equal(f.manager.hasPendingGroupContinuation(taskOwner), true)
+  f.manager.setDelivery(svcId, 'sent', '已发送', 'ready')
+  assert.equal(f.manager.hasPendingGroupContinuation(taskOwner), false)
+
+  // Service timeout holds while pending and releases once sent.
+  entry.task.startup.state = 'timeout'
+  f.manager.setDelivery(svcId, 'pending', '待发送', 'startup-timeout')
+  assert.equal(f.manager.hasPendingGroupContinuation(taskOwner), true)
+  f.manager.setDelivery(svcId, 'sent', '已发送', 'startup-timeout')
+  assert.equal(f.manager.hasPendingGroupContinuation(taskOwner), false)
+
+  // Explicit one-shot job holds open while running until delivery is cancelled or settled.
+  // Poll covers both unsettled tasks (svc + job).
+  f.pending.push(sample({ alive: true }), sample({ alive: true }))
+  f.manager.registerTasks(
+    [{ pid: 302, name: '联调脚本', log_path: '/tmp/job.log' }],
+    { ...record, messageId: 'start-job', conversationId: 'conv-group', backgroundOptions: { kind: 'job' } },
+    f.target, undefined, undefined, taskOwner
+  )
+  await flush()
+  assert.equal(f.manager.getState().tasks[1].status, 'running')
+  assert.equal(f.manager.hasPendingGroupContinuation(taskOwner), true)
+
+  // Poll #1 marks the job ended before Poll #2 flushes logs and settles -> must still hold open.
+  f.pending.push(sample({ alive: true }), sample({ alive: false, exitCode: 0 }))
+  await f.tick()
+  const jobAfterFirstPoll = f.manager.getState().tasks[1]
+  assert.equal(jobAfterFirstPoll.status, 'completed')
+  assert.equal(jobAfterFirstPoll.resultSettled, false)
+  assert.equal(f.manager.hasPendingGroupContinuation(taskOwner), true)
+
+  // Poll #2 settles it; without a pending delivery it releases.
+  f.pending.push(sample({ alive: true }), sample({ alive: false, exitCode: 0 }))
+  await f.tick()
+  assert.equal(f.manager.getState().tasks[1].resultSettled, true)
+  assert.equal(f.manager.hasPendingGroupContinuation(taskOwner), false)
+
+  // If the finished notification is cancelled on a running job, it must not trap the turn.
+  f.pending.push(sample({ alive: true }), sample({ alive: true }))
+  f.manager.registerTasks(
+    [{ pid: 303, name: '已取消通知任务', log_path: '/tmp/job2.log' }],
+    { ...record, messageId: 'start-job-2', conversationId: 'conv-group', backgroundOptions: { kind: 'job' } },
+    f.target, undefined, undefined, taskOwner
+  )
+  await flush()
+  assert.equal(f.manager.getState().tasks[2].status, 'running')
+  assert.equal(f.manager.hasPendingGroupContinuation(taskOwner), true)
+  f.manager.cancelNotifications(taskOwner)
+  assert.equal(f.manager.hasPendingGroupContinuation(taskOwner), false)
+
+  // Implicit task entering startup timeout without notifications releases cleanly.
+  f.pending.push(sample({ alive: true }), sample({ alive: true }), sample({ alive: true }))
+  f.manager.registerTasks(
+    [{ pid: 304, name: '隐式任务', log_path: '/tmp/implicit.log' }],
+    { ...record, messageId: 'start-implicit', conversationId: 'conv-group' },
+    f.target, undefined, undefined, taskOwner
+  )
+  await flush()
+  assert.equal(f.manager.getState().tasks[3].status, 'running')
+  assert.equal(f.manager.hasPendingGroupContinuation(taskOwner), true)
+  const implicitEntry = [...f.manager.entries.values()][3]
+  implicitEntry.task.startup.state = 'timeout'
+  assert.equal(f.manager.hasPendingGroupContinuation(taskOwner), false)
+})

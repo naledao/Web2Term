@@ -89,6 +89,7 @@ export const IpcChannels = {
   githubRepositoryCloneProgress: 'github-repositories:clone-progress',
   embedSetBounds: 'embed:set-bounds',
   embedSetVisible: 'embed:set-visible',
+  embedVisibilityDiag: 'embed:visibility-diag',
   embedSnapshot: 'embed:snapshot',
   embedCommand: 'embed:command',
   embedNavigate: 'embed:navigate',
@@ -2835,9 +2836,11 @@ export interface AppApi {
   cancelSshTransfer(sessionId: string, direction: SshTransferDirection, id: string): Promise<boolean>
   onSshTransfersChanged(listener: (items: SshTransferTask[]) => void): () => void
   /** Position the native embedded view under the renderer's placeholder. */
-  setEmbedBounds(bounds: EmbedBounds): void
+  setEmbedBounds(bounds: EmbedBounds, sessionId?: string): void
   /** Hide/show the native view (needed while a modal covers it). */
-  setEmbedVisible(visible: boolean): void
+  setEmbedVisible(visible: boolean, sessionId?: string): void
+  /** Metadata-only diagnostic trace for native view visibility/bounds issues. */
+  reportEmbedVisibilityDiag?(payload: Record<string, string | number | boolean | null>): void
   /** A still picture of the chat page, taken as a dialog hides it. */
   onEmbedSnapshot(listener: (dataUrl: string) => void): () => void
   sendEmbedCommand(command: EmbedCommand): Promise<EmbedActionResult>

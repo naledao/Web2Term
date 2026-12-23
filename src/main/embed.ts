@@ -42,6 +42,7 @@ import type { InjectionPlan } from '../shared/prompt-injection'
 import { writeReplyDiagnostic } from './reply-log'
 import type { CompletionDisposition } from './reply-log'
 import { describeNavUrl, writeNavDiagnostic } from './nav-diag-log'
+import { roundBounds, sameBounds, writeEmbedVisibilityDiagnostic } from './embed-visibility-log'
 import { observeFocusEditRequest, observeFocusPageRequest } from './focus-edit-request'
 import { smartUiSubmission } from './focus-ui-request'
 import { dispatchFocusUiClick } from './focus-ui-click'
@@ -592,6 +593,10 @@ export class ChatGptEmbed {
   private lastVisibleHistorySyncAt = 0
   /** Whether onReady has already been reported for this view. See EmbedHandlers.onReady. */
   private firstLoadDone = false
+  private visibilityDiagOwner: (() => { sessionId: string; groupId: string | null }) | null = null
+  private lastApplyBoundsDiagSig = ''
+  private lastSetVisibleDiagSig = ''
+  private revealRepaintTimer: ReturnType<typeof setTimeout> | null = null
 
   /**
    * Terminal mode is ON by default: the first user send in each task carries
@@ -983,6 +988,7 @@ export class ChatGptEmbed {
     contents.on('did-fail-load', (_event, code, description, url, isMainFrame) => {
       // -3 is ERR_ABORTED: a navigation superseded by another, which is routine here.
       if (code === -3) return
+      this.recordVisibilityDiag('did-fail-load', { errorCode: code, isMainFrame, isLoading: contents.isLoading(), isLoadingMainFrame: contents.isLoadingMainFrame() })
       console.warn(
         `[embed:${this.platform.id}] load failed ${code} ${description} ` +
           `${isMainFrame ? 'main' : 'sub'} ${url}`
@@ -1030,6 +1036,7 @@ export class ChatGptEmbed {
         currentConv: this.conversationIdAtUrl(currentUrl),
         isLoading: contents.isLoading()
       })
+      this.recordVisibilityDiag('did-start-loading', { isLoading: contents.isLoading(), isLoadingMainFrame: contents.isLoadingMainFrame() })
       this.publishState()
     })
     contents.on('did-stop-loading', () => {
@@ -1039,6 +1046,7 @@ export class ChatGptEmbed {
         currentConv: this.conversationIdAtUrl(currentUrl),
         isLoading: contents.isLoading()
       })
+      this.recordVisibilityDiag('did-stop-loading', { isLoading: contents.isLoading(), isLoadingMainFrame: contents.isLoadingMainFrame(), firstLoadDone: this.firstLoadDone })
       this.publishState()
       this.captureCurrentConversation()
       this.autoSync()
@@ -1107,12 +1115,16 @@ export class ChatGptEmbed {
       // event that catches it. See `reportLanding`.
       void this.reportLanding()
     })
-    contents.on('render-process-gone', () => this.publishState())
+    contents.on('render-process-gone', (_event, details) => {
+      this.recordVisibilityDiag('render-process-gone', { reason: details.reason, exitCode: details.exitCode })
+      this.publishState()
+    })
     this.watchEphemeralChat(contents)
 
     // Allocate the real native content viewport while the new view is still blank,
     // then apply the requested visibility BEFORE any third-party page is loaded.
     // Loading first and setting bounds only after hiding leaves a lazy platform at 0x0.
+    this.recordVisibilityDiag('view-attached', { hasParent: !parent.isDestroyed() })
     this.applyBounds()
     void contents.loadURL(this.initialUrl || this.platform.homeUrl).catch(() => { /* did-fail-load records the error. */ })
   }
@@ -1240,19 +1252,93 @@ export class ChatGptEmbed {
   /** A still picture of the page as shown now, for its slot while a dialog hides it; null when not on screen. */
   async captureSnapshot(): Promise<string | null> {
     const view = this.view
-    if (!view || view.webContents.isDestroyed() || !this.visible || this.bounds.width < 1 || this.bounds.height < 1) return null
+    if (!view || view.webContents.isDestroyed() || !this.visible || this.bounds.width < 1 || this.bounds.height < 1) {
+      this.recordVisibilityDiag('capture-snapshot-skip', {
+        skipReason: !view ? 'no-view' : view.webContents.isDestroyed() ? 'destroyed' : !this.visible ? 'not-visible' : 'zero-bounds'
+      })
+      return null
+    }
+    const startedAt = Date.now()
     try {
       const image = await view.webContents.capturePage()
-      return image.isEmpty() ? null : 'data:image/jpeg;base64,' + image.toJPEG(85).toString('base64')
-    } catch { return null }
+      if (image.isEmpty()) {
+        this.recordVisibilityDiag('capture-snapshot-empty', { elapsedMs: Date.now() - startedAt })
+        return null
+      }
+      const dataUrl = 'data:image/jpeg;base64,' + image.toJPEG(85).toString('base64')
+      this.recordVisibilityDiag('capture-snapshot-ok', { elapsedMs: Date.now() - startedAt, bytes: dataUrl.length })
+      return dataUrl
+    } catch {
+      this.recordVisibilityDiag('capture-snapshot-error', { elapsedMs: Date.now() - startedAt })
+      return null
+    }
+  }
+
+  setVisibilityDiagOwner(reader: () => { sessionId: string; groupId: string | null }): void {
+    this.visibilityDiagOwner = reader
+  }
+
+  getVisibilityDiagState(): Record<string, unknown> {
+    const view = this.view
+    const hasView = Boolean(view)
+    let hasContents = false
+    let nativeVisible: boolean | null = null
+    let actualBounds: { x: number; y: number; width: number; height: number } | null = null
+    let isLoading: boolean | null = null
+    let isLoadingMainFrame: boolean | null = null
+    if (view) {
+      try {
+        hasContents = !view.webContents.isDestroyed()
+        nativeVisible = view.getVisible()
+        actualBounds = view.getBounds()
+        if (hasContents) {
+          isLoading = view.webContents.isLoading()
+          isLoadingMainFrame = view.webContents.isLoadingMainFrame()
+        }
+      } catch { /* View may be tearing down. */ }
+    }
+    return {
+      visible: this.visible,
+      nativeVisible,
+      hasView,
+      hasContents,
+      requestedBounds: {
+        x: Math.round(this.bounds.x),
+        y: Math.round(this.bounds.y),
+        width: Math.round(this.bounds.width),
+        height: Math.round(this.bounds.height)
+      },
+      actualBounds,
+      isLoading,
+      isLoadingMainFrame,
+      firstLoadDone: this.firstLoadDone
+    }
+  }
+
+  private recordVisibilityDiag(event: string, details: Record<string, unknown> = {}): void {
+    const owner = this.visibilityDiagOwner?.()
+    writeEmbedVisibilityDiagnostic(event, {
+      ...(owner ? { sessionId: owner.sessionId, groupId: owner.groupId } : {}),
+      platformId: this.platform.id,
+      ...this.getVisibilityDiagState(),
+      ...details
+    })
   }
 
   setVisible(visible: boolean): void {
+    const prevVisible = this.visible
     this.visible = visible
     this.selectionQuestion?.setVisible(visible)
     if (!visible) this.selectionQuestion?.cancel()
     if (!visible) this.dismissSelectionQuestion()
     this.applyBounds()
+    const state = this.getVisibilityDiagState?.()
+    const mismatch = Boolean(state && state.hasContents && state.nativeVisible !== visible)
+    const sig = `${prevVisible}>${visible}|${state?.nativeVisible}|${mismatch}|${state?.requestedBounds ? JSON.stringify(state.requestedBounds) : ''}`
+    if (prevVisible !== visible || mismatch || sig !== this.lastSetVisibleDiagSig) {
+      this.lastSetVisibleDiagSig = sig
+      this.recordVisibilityDiag?.('embed-set-visible', { prevVisible, nextVisible: visible, mismatch })
+    }
   }
 
   getQuestionChatState(): QuestionChatState | null { return this.selectionQuestion?.getState() ?? null }
@@ -3276,6 +3362,8 @@ export class ChatGptEmbed {
     const view = this.view
     if (!view) return
 
+    this.clearRevealRepaint()
+    this.recordVisibilityDiag('view-destroyed')
     this.view = null
     if (!parent.isDestroyed()) parent.contentView.removeChildView(view)
     if (!view.webContents.isDestroyed()) view.webContents.close()
@@ -3801,6 +3889,10 @@ export class ChatGptEmbed {
               ? [{ question: payload.question, placeholder: payload.placeholder, options: payload.options }]
               : []
           const questions: PendingQuestionItem[] = candidates.map((item) => {
+            if (typeof item === 'string') {
+              const question = item.trim()
+              return question && question.length <= 16000 ? { question, placeholder: '', options: [] } : null
+            }
             if (!item || typeof item !== 'object') return null
             const value = item as { question?: unknown; placeholder?: unknown; options?: unknown }
             if (
@@ -3826,6 +3918,7 @@ export class ChatGptEmbed {
           )
           questionAccepted = validQuestion
           if (validQuestion) {
+            if (payload.questionReplay !== true) this.interceptor.commandRecovery = null
             if (typeof payload.rawJson === 'string' && payload.rawJson.length <= 1_000_000)
               this.contextUsage?.confirmed(payload.rawJson, 'tool-request', messageId!, messageId!)
             const isNewQuestion = this.interceptor.pendingQuestion?.messageId !== messageId
@@ -4463,6 +4556,43 @@ export class ChatGptEmbed {
     } catch { /* A closing page needs nothing. */ }
   }
 
+  private clearRevealRepaint(): void {
+    if (this.revealRepaintTimer) {
+      clearTimeout(this.revealRepaintTimer)
+      this.revealRepaintTimer = null
+    }
+  }
+
+  private scheduleRevealRepaint(view: WebContentsView): void {
+    this.clearRevealRepaint()
+    const timer = setTimeout(() => {
+      if (this.revealRepaintTimer !== timer) return
+      this.revealRepaintTimer = null
+      if (this.view !== view || !this.visible || view.webContents.isDestroyed()) return
+      const width = Math.round(this.bounds.width)
+      const height = Math.round(this.bounds.height)
+      if (width < 1 || height < 1) return
+      const target = {
+        x: Math.round(this.bounds.x),
+        y: Math.round(this.bounds.y),
+        width,
+        height
+      }
+      // On Windows Electron 44.x, toggling WebContentsView setVisible(false -> true)
+      // with unchanged bounds can leave its compositor surface unpresented. Trigger a
+      // 1px surface resize round-trip plus invalidate once the view is shown.
+      const nudged = { ...target, width: width > 1 ? width - 1 : width + 1 }
+      try {
+        view.setBounds(nudged)
+        view.setBounds(target)
+        if (typeof view.webContents.invalidate === 'function') view.webContents.invalidate()
+        this.recordVisibilityDiag('embed-reveal-repaint', { nudgedWidth: nudged.width })
+      } catch { /* View may be tearing down. */ }
+    }, 16)
+    timer.unref?.()
+    this.revealRepaintTimer = timer
+  }
+
   private applyBounds(): void {
     this.stopThrottleProbe(this.visible ? 'view-visible' : 'view-layout-changed')
     const view = this.view
@@ -4470,26 +4600,47 @@ export class ChatGptEmbed {
 
     if (this.visible) this.setIdleBackgroundThrottling(false)
     const { x, y, width, height } = this.bounds
+    const wasNativeVisible = typeof view.getVisible === 'function' ? (() => {
+      try { return view.getVisible() } catch { return undefined }
+    })() : undefined
     // A zero-sized or hidden slot must not keep a native rectangle on screen.
     if (width < 1 || height < 1) {
+      this.clearRevealRepaint?.()
       view.setVisible(false)
       if (!this.idleBackgroundThrottled) this.keepRenderingWhileHidden()
       this.hiddenViewProbe?.note('zero-slot')
+      const state = this.getVisibilityDiagState?.()
+      const sig = `zero|${this.visible}|${state?.nativeVisible}|${Math.round(x)},${Math.round(y)},${Math.round(width)},${Math.round(height)}`
+      if (sig !== this.lastApplyBoundsDiagSig) {
+        this.lastApplyBoundsDiagSig = sig
+        this.recordVisibilityDiag?.('embed-apply-bounds', { zeroSlot: true, idleThrottled: this.idleBackgroundThrottled })
+      }
       return
     }
 
-    view.setBounds({
+    const rounded = {
       x: Math.round(x),
       y: Math.round(y),
       width: Math.round(width),
       height: Math.round(height)
-    })
+    }
+    view.setBounds(rounded)
     // A hidden chat still needs a real viewport for its composer and virtual list.
     view.setVisible(this.visible)
+    if (this.visible && wasNativeVisible === false) this.scheduleRevealRepaint?.(view)
+    else if (!this.visible) this.clearRevealRepaint?.()
     // Native hiding/relayout can happen after dom-ready and navigation hooks.
     // Reassert hidden-but-painting AFTER hiding, with the real viewport already applied.
     if (!this.visible && !this.idleBackgroundThrottled) this.keepRenderingWhileHidden()
     this.hiddenViewProbe?.note(this.visible ? 'shown' : 'hidden')
+    const state = this.getVisibilityDiagState?.()
+    const nativeVisibleMismatch = Boolean(state && state.nativeVisible !== this.visible)
+    const boundsMismatch = Boolean(state && state.actualBounds && !sameBounds(roundBounds(state.actualBounds as { x: number; y: number; width: number; height: number }), rounded))
+    const sig = `${this.visible}|${state?.nativeVisible}|${rounded.x},${rounded.y},${rounded.width},${rounded.height}|${boundsMismatch}|${nativeVisibleMismatch}`
+    if (nativeVisibleMismatch || boundsMismatch || sig !== this.lastApplyBoundsDiagSig) {
+      this.lastApplyBoundsDiagSig = sig
+      this.recordVisibilityDiag?.('embed-apply-bounds', { zeroSlot: false, wasNativeVisible, nativeVisibleMismatch, boundsMismatch, idleThrottled: this.idleBackgroundThrottled })
+    }
   }
 
   recordNavDiag(event: string, details: Record<string, unknown> = {}, includeStack = false): void {

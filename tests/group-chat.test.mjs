@@ -2204,3 +2204,85 @@ test('interrupting a sending delivery aborts it and waits for stop before starti
   assert.match(sentPrompts[1].text, /立刻替换/)
   assert.equal(manager.getSnapshot(group.id).messages.find(msg => msg.senderAgentId === a.id && msg.replyToSeq === first.seq).status, 'cancelled')
 })
+
+test('interim group reply keeps message working, blocks premature relay/join barrier, updates executions, and finalizes cleanly', async t => {
+  const { db, manager, sentPrompts } = createGroupFixture()
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '后台续接群', dispatchMode: 'auto_relay', maxRelayTurns: 3 })
+  const dev = manager.addAgent(group.id, { name: '开发工程师', platformId: 'chatgpt', accountId: 'default' })
+  const peer = manager.addAgent(group.id, { name: '测试工程师', platformId: 'claude', accountId: 'default' })
+  const coord = manager.addAgent(group.id, { name: '任务协调员', platformId: 'gemini', accountId: 'default' })
+
+  manager.sendUserMessage(group.id, { text: '@开发工程师 @测试工程师 并行联调' })
+  await tick()
+  const devTurn = sentPrompts.find(item => item.id === dev.sessionId)
+  const peerTurn = sentPrompts.find(item => item.id === peer.sessionId)
+  assert.ok(devTurn && peerTurn)
+
+  // Peer finishes first and asks to join at 任务协调员 -> must wait for dev.
+  manager.onAgentReplySettled(peer.sessionId, '测试端已就绪。\n【汇总】@任务协调员', peerTurn.turnId, 'peer-final', 'conv-' + peer.sessionId)
+  await tick()
+  assert.equal(sentPrompts.some(item => item.id === coord.sessionId), false)
+
+  // Dev emits an interim status reply while waiting for a background service.
+  manager.onAgentReplySettled(
+    dev.sessionId,
+    '等待第二个独立实例就绪后，继续验证 ES 故障降级。\n【交接】@任务协调员',
+    devTurn.turnId,
+    'dev-interim',
+    'conv-' + dev.sessionId,
+    { interim: true, waitingReason: '等待后台任务完成，继续处理中…' }
+  )
+  await tick()
+
+  let snap = manager.getSnapshot(group.id)
+  let devMsg = snap.messages.find(msg => msg.senderAgentId === dev.id)
+  assert.equal(devMsg.status, 'working')
+  assert.match(devMsg.text, /等待第二个独立实例就绪/)
+  assert.equal(devMsg.externalReplyId, null)
+  assert.equal(snap.deliveries.find(item => item.agentId === dev.id).waitingReason, '等待后台任务完成，继续处理中…')
+  assert.equal(sentPrompts.some(item => item.id === coord.sessionId), false, 'interim reply must not trigger handoff or release join barrier')
+
+  // When the background notification wakes dev, waitingReason clears and new executions keep updating.
+  manager.onAgentTurnResumed(dev.sessionId, devTurn.turnId)
+  snap = manager.getSnapshot(group.id)
+  assert.equal(snap.deliveries.find(item => item.agentId === dev.id).waitingReason, '')
+
+  manager.onAgentExecutionChanged(dev.sessionId, [
+    {
+      messageId: 'exec-13',
+      conversationId: 'conv-' + dev.sessionId,
+      kind: 'command',
+      command: 'echo cleanup',
+      description: '清理故障注入实例',
+      status: 'done',
+      exitCode: 0,
+      output: 'ok',
+      createdAt: Date.now()
+    }
+  ])
+  snap = manager.getSnapshot(group.id)
+  devMsg = snap.messages.find(msg => msg.senderAgentId === dev.id)
+  assert.equal(devMsg.executions.length, 1)
+  assert.equal(devMsg.executions[0].description, '清理故障注入实例')
+
+  // Final reply replaces interim text, stores externalReplyId, releases the join barrier, and hands off.
+  manager.onAgentReplySettled(
+    dev.sessionId,
+    '全部联调通过。\n【汇总】@任务协调员',
+    devTurn.turnId,
+    'dev-final',
+    'conv-' + dev.sessionId
+  )
+  await tick()
+
+  snap = manager.getSnapshot(group.id)
+  devMsg = snap.messages.find(msg => msg.senderAgentId === dev.id)
+  assert.equal(devMsg.status, 'done')
+  assert.match(devMsg.text, /全部联调通过/)
+  assert.equal(devMsg.externalReplyId, 'dev-final')
+  const coordPrompts = sentPrompts.filter(item => item.id === coord.sessionId)
+  assert.equal(coordPrompts.length, 1)
+  assert.match(coordPrompts[0].text, /全部联调通过/)
+  assert.match(coordPrompts[0].text, /测试端已就绪/)
+})

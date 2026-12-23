@@ -1773,7 +1773,14 @@ export class GroupManager {
     return result
   }
 
-  onAgentReplySettled(sessionId: string, text: string, groupTurnId?: string, externalReplyId?: string | null, conversationId?: string | null): string | undefined {
+  onAgentReplySettled(
+    sessionId: string,
+    text: string,
+    groupTurnId?: string,
+    externalReplyId?: string | null,
+    conversationId?: string | null,
+    options?: { interim?: boolean; waitingReason?: string }
+  ): string | undefined {
     const agent = this.deps.store.getAgentBySessionId(sessionId)
     if (!agent) {
       if (groupTurnId) console.info('[group] reply ignored: no-agent', { sessionId, groupTurnId })
@@ -1794,6 +1801,21 @@ export class GroupManager {
     if (!group || group.archivedAt !== null || this.resetting.has(group.id)) {
       if (groupTurnId) console.info('[group] reply ignored: group-unavailable', { groupId: agent.groupId, agent: agent.name, groupTurnId })
       return
+    }
+
+    if (active && groupTurnId && options?.interim) {
+      const replyMessage = this.deps.store.updateMessage(active.replyMessageId, {
+        text: text.trim() || '（无文字回复）',
+        status: 'working',
+        error: '',
+        ...(conversationId ? { conversationId } : {})
+      })
+      this.clearSyncNotice(group.id, active.replyMessageId)
+      active.status = 'working'
+      active.waitingReason = options.waitingReason || '等待后台任务完成，继续处理中…'
+      this.deps.onGroupsChanged()
+      this.deps.onGroupSnapshotChanged(group.id)
+      return replyMessage?.groupId
     }
 
     let replyMessage: GroupMessage | null = null
@@ -2210,6 +2232,15 @@ export class GroupManager {
     const active = agent && this.activeReplyMessages.get(agent.id)
     if (!active || active.id !== groupTurnId || active.abort.signal.aborted) return
     this.finishDelivery(active, 'failed', 'stopped', error || '回复已中断或出错。')
+  }
+
+  onAgentTurnResumed(sessionId: string, groupTurnId: string): void {
+    const agent = this.deps.store.getAgentBySessionId(sessionId)
+    const active = agent && this.activeReplyMessages.get(agent.id)
+    if (!active || active.id !== groupTurnId || active.abort.signal.aborted || active.status !== 'working') return
+    if (!active.waitingReason) return
+    active.waitingReason = ''
+    this.deps.onGroupSnapshotChanged(agent.groupId)
   }
 
   onAgentDirectUserMessage(sessionId: string, text: string): void {
