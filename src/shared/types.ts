@@ -350,6 +350,8 @@ export const IpcChannels = {
   groupComposerTyping: 'group:composer-typing',
   groupForceAgentSpeak: 'group:force-agent-speak',
   groupRetryMessage: 'group:retry-message',
+  groupSyncMessage: 'group:sync-message',
+  groupTriggerHandoff: 'group:trigger-handoff',
   groupCancelDelivery: 'group:cancel-delivery',
   groupStopAll: 'group:stop-all',
   groupRunExecution: 'group:run-execution',
@@ -1700,6 +1702,8 @@ export interface InterceptorPageEvent {
     | 'scan'
     | 'reply-state'
     | 'reply-watchdog'
+    | 'reply-unconfirmed'
+    | 'late-reply-available'
     /** The page's own "continue" control was pressed on a reply the server cut off, or its rerun control on a reply the server refused (`failed-reply-retry*`). */
     | 'continue-generation'
     /** The site's own edit-and-resend: a retry of the current task, or the page asking main to press edit/send. */
@@ -1789,6 +1793,13 @@ export interface InterceptorPageEvent {
   prefixHead?: string
   /** Present on `command` events. */
   messageId?: string
+  /** Pre-submit latest assistant message id carried by user-send and recovery events. */
+  baselineReplyId?: string | null
+  /** Observation flags for post-submit send confirmation diagnostics. */
+  sawStopButton?: boolean
+  stopGoneAgeMs?: number | null
+  sawNewUserTurn?: boolean
+  sawNewAssistantTurn?: boolean
   /** Native Claude status title accompanying a history Markdown refresh. */
   replyStatusTitle?: string
   command?: string
@@ -3242,6 +3253,15 @@ export interface AppApi {
   notifyGroupComposerTyping(groupId: string): void
   forceGroupAgentSpeak(groupId: string, agentId: string, hint?: string): Promise<void>
   retryGroupMessage(groupId: string, messageId: string): Promise<void>
+  syncGroupMessage(
+    groupId: string,
+    messageId: string,
+    options?: import('./group-chat').GroupSyncMessageOptions
+  ): Promise<import('./group-chat').GroupSyncMessageResult>
+  triggerGroupMessageHandoff(
+    groupId: string,
+    messageId: string
+  ): Promise<import('./group-chat').GroupSyncHandoffResult>
   cancelGroupDelivery(groupId: string, deliveryId: string): Promise<boolean>
   stopAllInGroup(groupId: string): Promise<void>
   runGroupExecution(groupId: string, sessionId: string, messageId: string): Promise<void>

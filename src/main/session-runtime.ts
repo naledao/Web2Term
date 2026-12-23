@@ -326,7 +326,11 @@ export interface SessionRuntimeOptions {
   accountSendCoordinator?: AccountSendCoordinator
   acquireSharedCommand?: (record: ExecutionRecord, resourceKey: string, signal: AbortSignal, onWaiting: (reason: string) => void) => Promise<() => void>
   excludedGroupAccountIds?: (platformId: string) => ReadonlySet<string>
-  onGroupAssistantSettled?: (text: string, groupTurnId?: string) => string | undefined
+  onGroupAssistantSettled?: (text: string, groupTurnId?: string, externalReplyId?: string | null, conversationId?: string | null) => string | undefined
+  onGroupSendAnchored?: (groupTurnId: string, conversationId: string | null, baselineReplyId: string | null) => void
+  onGroupTurnConversationBound?: (groupTurnId: string, conversationId: string) => void
+  onGroupLateReplyAvailable?: (groupTurnId: string | undefined, conversationId: string | null, baselineReplyId: string | null, externalReplyId: string) => void
+  onGroupPageReloaded?: (conversationId: string | null) => void
   shouldEndGroupTaskOnReply?: (text: string) => boolean
   onGroupTurnStopped?: (groupTurnId: string, error?: string) => void
   onGroupDirectUserMessage?: (text: string) => void
@@ -1363,8 +1367,10 @@ export class SessionRuntime {
           }
           const turn = this.groupTurn
           if (turn?.entry === entry && turn.conversationId !== nextState.conversationId) {
-            if (turn.conversationId === null && nextState.conversationId) turn.conversationId = nextState.conversationId
-            else this.interruptGroupTurn(entry)
+            if (turn.conversationId === null && nextState.conversationId) {
+              turn.conversationId = nextState.conversationId
+              this.options.onGroupTurnConversationBound?.(turn.id, nextState.conversationId)
+            } else this.interruptGroupTurn(entry)
           }
           if (nextState.conversationId && nextState.title) entry.title = nextState.title
           this.options.onSummaryChanged()
@@ -1620,6 +1626,21 @@ export class SessionRuntime {
         this.noteAutonomousReply(platform.id, messageId, 'response')
       },
       onGroupReplySettled: (groupTurnId, messageId, text) => { if (isActive()) this.reportGroupReply(entry, messageId, text, groupTurnId) },
+      onGroupSendAnchored: (groupTurnId, baselineReplyId) => {
+        if (isActive() && this._groupId) this.options.onGroupSendAnchored?.(groupTurnId, entry.conversationId, baselineReplyId)
+      },
+      onReplyUnconfirmed: (groupTurnId, _reason, _baselineReplyId, error) => {
+        if (!isCurrent()) return
+        this.conversationReview?.stop(this.reviewOwner(platform.id, entry.conversationId))
+        this.focusChat.stop(platform.id)
+        if (groupTurnId && groupTurnId === this.groupTurn?.id) this.interruptGroupTurn(entry, error)
+      },
+      onLateReplyAvailable: (groupTurnId, baselineReplyId, messageId) => {
+        if (isActive() && this._groupId) this.options.onGroupLateReplyAvailable?.(groupTurnId, entry.conversationId, baselineReplyId, messageId)
+      },
+      onPageFinishedLoad: conversationId => {
+        if (isActive() && this._groupId) this.options.onGroupPageReloaded?.(conversationId)
+      },
       onDotReplySettled: messageId => {
         if (isActive()) this.noteAutonomousReply(platform.id, messageId, 'response')
       },
@@ -7207,11 +7228,45 @@ export class SessionRuntime {
       }
       return
     }
-    const groupId = this.options.onGroupAssistantSettled?.(text, groupTurnId)
+    const groupId = this.options.onGroupAssistantSettled?.(text, groupTurnId, messageId || null, entry.conversationId)
     if (groupId) entry.groupTimelineReply = { messageId, groupId }
     entry.groupHandoffReply = !entry.embed?.isDotPage?.() && this.options.shouldEndGroupTaskOnReply?.(text) === true
       ? messageId
       : undefined
+  }
+
+  detachGroupTurn(groupTurnId: string): void {
+    if (this.groupTurn?.id === groupTurnId) {
+      this.groupTurn = null
+    }
+  }
+
+  async readGroupSyncSnapshot(options: {
+    baselineReplyId?: string | null
+    expectedPromptHint?: string
+    maxTurns?: number
+  }): Promise<import('../shared/group-chat').GroupSyncSnapshot | null> {
+    const entry = this.activeEmbed()
+    const embed = entry.embed
+    if (!embed) return null
+    const snapshot = await embed.readSyncSnapshot(options)
+    if (!snapshot) return null
+    return {
+      ...snapshot,
+      conversationId: snapshot.conversationId ?? entry.conversationId
+    }
+  }
+
+  async reloadGroupPageAndWait(): Promise<boolean> {
+    const embed = this.activeEmbed().embed
+    if (!embed) return false
+    return embed.reloadAndWaitReady()
+  }
+
+  async attachGroupLateReplyMonitor(baselineReplyId: string | null, groupTurnId?: string | null): Promise<boolean> {
+    const embed = this.activeEmbed().embed
+    if (!embed) return false
+    return embed.attachLateReplyMonitor(baselineReplyId, groupTurnId)
   }
 
   private interruptGroupTurn(entry: PlatformEmbed, error?: string): void {

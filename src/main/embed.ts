@@ -31,6 +31,7 @@ import type { QuestionChatAction, QuestionChatState, SelectionQuestionDraft } fr
 import type { SavedQuestionContextReader } from '../shared/deepseek-context-markdown'
 import { validFocusModelSettingDiagnostic, type FocusCancelDialogChoice, type FocusPageSnapshot, type FocusPart, type FocusSendOutcome, type FocusStopOutcome, type FocusAttachmentInfo, type FocusComposerModeId, type FocusEditDiagnostic, type FocusModelSettingsRequest, type FocusModelSettingsResult, type FocusTurn, type GeminiComposerMode } from '../shared/focus-chat'
 import { cleanAiStudioConversationTitle, cleanGeminiConversationTitle, focusInterceptorPage, supportsFocusView, validFocusCancelDialog, validFocusComposerModes, validFocusModelLabel, validFocusModelSettings, validFocusModelValue, validFocusParts, validFocusReplyRetry, validFocusSendFailure, validGeminiComposerMode, validGeminiFocusProgress } from '../shared/focus-chat'
+import type { GroupSyncSnapshot } from '../shared/group-chat'
 import type { DotReplyRecovery } from './focus-chat'
 import { sendPageFiles } from './page-files'
 import { sendQuestionChatAttachment } from './question-chat-send'
@@ -479,6 +480,10 @@ export interface EmbedHandlers {
   /** An assistant message that belongs in the app's conversation transcript. */
   onAssistantMessage(messageId: string, text: string, fallback?: boolean, dotReplyAnchor?: string, groupTurnId?: string): void
   onGroupReplySettled?(groupTurnId: string, messageId: string, text: string): void
+  onGroupSendAnchored?(groupTurnId: string, baselineReplyId: string | null): void
+  onReplyUnconfirmed?(groupTurnId: string | undefined, reason: 'send-unconfirmed' | 'reply-missing', baselineReplyId: string | null, error: string): void
+  onLateReplyAvailable?(groupTurnId: string | undefined, baselineReplyId: string | null, messageId: string): void
+  onPageFinishedLoad?(conversationId: string | null): void
   onReplyError?(groupTurnId?: string, error?: string): void
   onReplyRerun?(): void
   /** Expanded thinking/search parts captured after deferred disclosure expansion. */
@@ -988,7 +993,10 @@ export class ChatGptEmbed {
     // Re-inject on every full page load; client-side route changes keep the
     // document-level listeners installed by the previous run.
     contents.on('did-finish-load', () => {
-      void this.installInterceptor()
+      void this.installInterceptor().then(() => {
+        if (this.liveContents() !== contents || contents.isDestroyed()) return
+        this.handlers.onPageFinishedLoad?.(this.conversationIdAtUrl(contents.getURL()))
+      })
       void this.installTheme()
       void this.installSelectionQuestion()
       this.keepRenderingWhileHidden()
@@ -1417,6 +1425,100 @@ export class ChatGptEmbed {
       const cleared: unknown = await contents.executeJavaScript('window.__cmdTerminalInterceptor?.clearGroupDraft?.() === true')
       return cleared === true
     } catch { return false }
+  }
+
+  async readSyncSnapshot(options: {
+    baselineReplyId?: string | null
+    expectedPromptHint?: string
+    maxTurns?: number
+  }): Promise<GroupSyncSnapshot | null> {
+    const contents = this.liveContents()
+    if (!contents) return null
+    try {
+      const raw: unknown = await contents.executeJavaScript(
+        `window.__cmdTerminalInterceptor?.readSyncSnapshot?.(${JSON.stringify(options)}) ?? null`
+      )
+      if (!raw || typeof raw !== 'object') return null
+      const data = raw as Record<string, unknown>
+      const origin = typeof data.origin === 'string' ? data.origin : ''
+      const path = typeof data.path === 'string' ? data.path : ''
+      if (!origin || !path) return null
+      let conversationId: string | null = null
+      try {
+        const url = new URL(path, origin)
+        if (this.platform.allowedOriginPattern.test(url.href)) {
+          conversationId = this.conversationIdAtPath(url.pathname)
+        }
+      } catch { conversationId = null }
+      const parseTurn = (item: unknown): GroupSyncSnapshot['recentTurns'][number] | null => {
+        if (!item || typeof item !== 'object') return null
+        const row = item as Record<string, unknown>
+        if (typeof row.assistantId !== 'string' || !row.assistantId || typeof row.assistantText !== 'string') return null
+        return {
+          assistantId: row.assistantId,
+          assistantText: row.assistantText.slice(0, 250_000),
+          userTextPreview: typeof row.userTextPreview === 'string' ? row.userTextPreview.slice(0, 200) : '',
+          isGenerating: row.isGenerating === true,
+          matchesPromptHint: row.matchesPromptHint === true
+        }
+      }
+      const parseTurns = (list: unknown): GroupSyncSnapshot['recentTurns'] =>
+        Array.isArray(list) ? list.map(parseTurn).filter((item): item is GroupSyncSnapshot['recentTurns'][number] => item !== null) : []
+      return {
+        origin,
+        path,
+        conversationId,
+        generating: data.generating === 'active' || data.generating === 'idle' ? data.generating : 'unknown',
+        composerHasDraft: data.composerHasDraft === true,
+        replyError: typeof data.replyError === 'string' && data.replyError ? data.replyError.slice(0, 500) : null,
+        baselineFound: data.baselineFound === true,
+        turnsAfterBaseline: parseTurns(data.turnsAfterBaseline),
+        recentTurns: parseTurns(data.recentTurns)
+      }
+    } catch { return null }
+  }
+
+  async attachLateReplyMonitor(baselineReplyId: string | null, groupTurnId?: string | null): Promise<boolean> {
+    const contents = this.liveContents()
+    if (!contents || !baselineReplyId) return false
+    try {
+      const ok: unknown = await contents.executeJavaScript(
+        `window.__cmdTerminalInterceptor?.attachLateReplyMonitor?.(${JSON.stringify(baselineReplyId)}, ${JSON.stringify(groupTurnId ?? null)}) === true`
+      )
+      return ok === true
+    } catch { return false }
+  }
+
+  async reloadAndWaitReady(timeoutMs = 15_000): Promise<boolean> {
+    const contents = this.liveContents()
+    if (!contents) return false
+    return new Promise<boolean>((resolve) => {
+      let settled = false
+      const finish = (ok: boolean): void => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        contents.removeListener('did-finish-load', onFinish)
+        contents.removeListener('did-fail-load', onFail)
+        resolve(ok)
+      }
+      const onFinish = (): void => {
+        void this.installInterceptor().then(() => {
+          finish(!contents.isDestroyed() && this.liveContents() === contents)
+        })
+      }
+      const onFail = (_event: unknown, _code: number, _desc: string, _url: string, isMainFrame: boolean): void => {
+        if (isMainFrame) finish(false)
+      }
+      const timer = setTimeout(() => finish(false), Math.max(1_000, timeoutMs))
+      contents.once('did-finish-load', onFinish)
+      contents.once('did-fail-load', onFail)
+      try {
+        contents.reload()
+      } catch {
+        finish(false)
+      }
+    })
   }
 
   navigate(input: string): boolean {
@@ -3520,6 +3622,13 @@ export class ChatGptEmbed {
           const reviewToken = typeof payload.reviewToken === 'string' && /^W2T_(?:REVIEW|RULES)_[0-9a-f]{32}$/.test(payload.reviewToken) ? payload.reviewToken : undefined
           const turnId = this.handlers.onUserStarted?.(text, files, editToken, submission, scheduledRunId, userSkills, ...(reviewToken ? [reviewToken] : []))
           if (editToken && !turnId) break
+          if (submission?.id.startsWith('user:group:') && payload.baselineReplyId !== undefined) {
+            const token = submission.id.slice('user:group:'.length)
+            const baselineId = typeof payload.baselineReplyId === 'string' && payload.baselineReplyId.trim()
+              ? payload.baselineReplyId.trim()
+              : null
+            if (/^[0-9a-f-]{36}$/i.test(token)) this.handlers.onGroupSendAnchored?.(token, baselineId)
+          }
           this.reviewSubmissionToken = reviewToken
           if (payload.contextUsage) this.contextUsage?.confirmedUsage(payload.contextUsage, 'injection', 'prefix:' + payload.contextUsage.id)
           if (submission) {
@@ -3741,6 +3850,41 @@ export class ChatGptEmbed {
           this.handlers.onQuestionRecorded(payload.messageId, payload.rawJson)
         }
         break
+      case 'reply-unconfirmed': {
+        if (payload.taskPromptGeneration !== this.taskPromptGeneration ||
+          payload.computerPageEpoch !== this.computerPageEpoch ||
+          (payload.reason !== 'send-unconfirmed' && payload.reason !== 'reply-missing')) break
+        try {
+          const contents = this.liveContents()
+          if (!contents) break
+          const url = new URL(contents.getURL())
+          if (!this.platform.allowedOriginPattern.test(url.href) || payload.pagePath !== url.pathname) break
+        } catch { break }
+        const baselineReplyId = typeof payload.baselineReplyId === 'string' && payload.baselineReplyId.trim()
+          ? payload.baselineReplyId.trim()
+          : null
+        const message = payload.reason === 'send-unconfirmed'
+          ? '发送后未在原网页确认到新消息（可能被网页回滚或丢弃）。未自动重发，请先点「核对/同步」或「打开视图」确认，必要时再重试。'
+          : '消息已出现在原网页，但长时间未收到回复。未自动重发，可稍后点「核对/同步」获取回复，或「刷新并核对」。'
+        this.handlers.onReplyUnconfirmed?.(groupTurnId, payload.reason, baselineReplyId, message)
+        this.completeTask(message)
+        break
+      }
+      case 'late-reply-available': {
+        if (payload.computerPageEpoch !== this.computerPageEpoch ||
+          typeof payload.messageId !== 'string' || !payload.messageId || payload.messageId.length > 512) break
+        try {
+          const contents = this.liveContents()
+          if (!contents) break
+          const url = new URL(contents.getURL())
+          if (!this.platform.allowedOriginPattern.test(url.href) || payload.pagePath !== url.pathname) break
+        } catch { break }
+        const baselineReplyId = typeof payload.baselineReplyId === 'string' && payload.baselineReplyId.trim()
+          ? payload.baselineReplyId.trim()
+          : null
+        this.handlers.onLateReplyAvailable?.(groupTurnId, baselineReplyId, payload.messageId)
+        break
+      }
       case 'reply-error':
       case 'reply-rerun': {
         if (!this.platform.page.replyError || payload.taskPromptGeneration !== this.taskPromptGeneration ||

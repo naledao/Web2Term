@@ -1129,6 +1129,10 @@ function asGroupAdapter(runtime: SessionRuntime): GroupRuntimeAdapter {
     answerQuestionFromGroup: (messageId, answer, owner) => runtime.answerQuestionFromGroup(messageId, answer, owner),
     cancelQuestionFromGroup: (messageId, owner) => runtime.cancelQuestionFromGroup(messageId, owner),
     stopGroupGeneration: groupTurnId => runtime.stopGroupGeneration(groupTurnId),
+    detachGroupTurn: groupTurnId => runtime.detachGroupTurn(groupTurnId),
+    readGroupSyncSnapshot: options => runtime.readGroupSyncSnapshot(options),
+    reloadGroupPageAndWait: () => runtime.reloadGroupPageAndWait(),
+    attachGroupLateReplyMonitor: (baselineReplyId, groupTurnId) => runtime.attachGroupLateReplyMonitor(baselineReplyId, groupTurnId),
     resetForGroup: () => runtime.resetForGroup(),
     unloadChatPages: () => runtime.unloadChatPages()
   }
@@ -1512,8 +1516,20 @@ function createSession(
       }
     },
     excludedGroupAccountIds: platformId => runtime ? (groupManager?.excludedAccountIdsForSession(runtime.id, platformId) ?? new Set()) : new Set(),
-    onGroupAssistantSettled: (text, groupTurnId) =>
-      runtime?.getGroupId() ? groupManager?.onAgentReplySettled(runtime.id, text, groupTurnId) : undefined,
+    onGroupAssistantSettled: (text, groupTurnId, externalReplyId, conversationId) =>
+      runtime?.getGroupId() ? groupManager?.onAgentReplySettled(runtime.id, text, groupTurnId, externalReplyId, conversationId) : undefined,
+    onGroupSendAnchored: (groupTurnId, conversationId, baselineReplyId) => {
+      if (runtime?.getGroupId()) groupManager?.onAgentSendAnchored(runtime.id, groupTurnId, conversationId, baselineReplyId)
+    },
+    onGroupTurnConversationBound: (groupTurnId, conversationId) => {
+      if (runtime?.getGroupId()) groupManager?.onAgentTurnConversationBound(runtime.id, groupTurnId, conversationId)
+    },
+    onGroupLateReplyAvailable: (groupTurnId, conversationId, baselineReplyId, externalReplyId) => {
+      if (runtime?.getGroupId()) groupManager?.onAgentLateReplyAvailable(runtime.id, groupTurnId, conversationId, baselineReplyId, externalReplyId)
+    },
+    onGroupPageReloaded: conversationId => {
+      if (runtime?.getGroupId()) void groupManager?.onAgentPageReloaded(runtime.id, conversationId)
+    },
     shouldEndGroupTaskOnReply: text =>
       runtime?.getGroupId() ? groupManager?.shouldEndTaskForHandoff(runtime.id, text) === true : false,
     onGroupTurnStopped: (groupTurnId, error) => {
@@ -2292,6 +2308,14 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IpcChannels.groupRetryMessage, (event, groupId: string, messageId: string) => {
     if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
     groupManager.retryMessageDelivery(String(groupId), String(messageId))
+  })
+  ipcMain.handle(IpcChannels.groupSyncMessage, async (event, groupId: string, messageId: string, options) => {
+    if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
+    return groupManager.syncMessageFromPage(String(groupId), String(messageId), options && typeof options === 'object' ? options : undefined)
+  })
+  ipcMain.handle(IpcChannels.groupTriggerHandoff, (event, groupId: string, messageId: string) => {
+    if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
+    return groupManager.triggerMessageHandoff(String(groupId), String(messageId))
   })
   ipcMain.handle(IpcChannels.groupCancelDelivery, (event, groupId: string, deliveryId: string) =>
     fromManager(event) && groupManager ? groupManager.cancelDelivery(String(groupId), String(deliveryId)) : false)

@@ -257,8 +257,59 @@ export interface GroupMessage {
   error: string
   syncCount: number
   executions: GroupExecutionSummary[]
+  conversationId?: string | null
+  baselineReplyId?: string | null
+  externalReplyId?: string | null
+  expectedPromptHint?: string
   createdAt: number
   updatedAt: number
+}
+
+export interface GroupSyncNotice {
+  assistantId: string
+  message: string
+  at: number
+}
+
+export interface GroupSyncTurnCandidate {
+  assistantId: string
+  assistantText: string
+  userTextPreview: string
+  isGenerating: boolean
+  matchesPromptHint: boolean
+}
+
+export interface GroupSyncSnapshot {
+  origin: string
+  path: string
+  conversationId: string | null
+  generating: 'active' | 'idle' | 'unknown'
+  composerHasDraft: boolean
+  replyError: string | null
+  baselineFound: boolean
+  turnsAfterBaseline: GroupSyncTurnCandidate[]
+  recentTurns: GroupSyncTurnCandidate[]
+}
+
+export interface GroupSyncMessageOptions {
+  reload?: boolean
+  externalReplyId?: string
+  syncMode?: 'single' | 'latest' | 'all'
+}
+
+export type GroupSyncMessageResult =
+  | { outcome: 'synced'; messageId: string; syncedCount: number; externalReplyId: string; canHandoff: boolean; message: string }
+  | { outcome: 'still-generating'; message: string }
+  | { outcome: 'no-new-reply'; baselineFound: boolean; message: string }
+  | { outcome: 'needs-selection'; reason: 'multiple' | 'baseline-missing'; candidates: GroupSyncTurnCandidate[]; message: string }
+  | { outcome: 'already-synced'; message: string }
+  | { outcome: 'unavailable'; message: string }
+  | { outcome: 'conversation-mismatch'; message: string }
+
+export interface GroupSyncHandoffResult {
+  outcome: 'dispatched' | 'no-target' | 'disabled' | 'paused' | 'limit-reached'
+  targets: string[]
+  message: string
 }
 
 export interface GroupDeliveryItem {
@@ -313,6 +364,7 @@ export interface GroupSnapshot {
   deliveries: GroupDeliveryItem[]
   relayCount: number
   roleSyncUndo?: GroupRoleSyncUndoInfo | null
+  syncNotices?: Record<string, GroupSyncNotice>
 }
 
 export interface CreateGroupDraft {
@@ -410,6 +462,13 @@ export function isGroupAllOrder(value: unknown): value is GroupAllOrder {
 
 export function isGroupColor(value: unknown): value is string {
   return typeof value === 'string' && /^#[0-9a-fA-F]{6}$/.test(value)
+}
+
+export function extractGroupPromptHint(text: string): string {
+  return String(text ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120)
 }
 
 export function normalizeGroupTitle(value: unknown): string {

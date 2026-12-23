@@ -88,6 +88,10 @@ CREATE TABLE IF NOT EXISTS group_messages (
   error               TEXT NOT NULL DEFAULT '',
   sync_count          INTEGER NOT NULL DEFAULT 0,
   executions_json     TEXT NOT NULL DEFAULT '[]',
+  conversation_id     TEXT,
+  baseline_reply_id   TEXT,
+  external_reply_id   TEXT,
+  expected_prompt_hint TEXT NOT NULL DEFAULT '',
   created_at          INTEGER NOT NULL,
   updated_at          INTEGER NOT NULL,
   UNIQUE(group_id, seq)
@@ -153,6 +157,10 @@ interface GroupMessageRow {
   error: string
   sync_count: number
   executions_json: string
+  conversation_id?: string | null
+  baseline_reply_id?: string | null
+  external_reply_id?: string | null
+  expected_prompt_hint?: string
   created_at: number
   updated_at: number
 }
@@ -231,6 +239,10 @@ function mapMessage(row: GroupMessageRow): GroupMessage {
     error: row.error,
     syncCount: row.sync_count,
     executions: parseArray<GroupExecutionSummary>(row.executions_json),
+    conversationId: row.conversation_id ?? null,
+    baselineReplyId: row.baseline_reply_id ?? null,
+    externalReplyId: row.external_reply_id ?? null,
+    expectedPromptHint: row.expected_prompt_hint ?? '',
     createdAt: row.created_at,
     updatedAt: row.updated_at
   }
@@ -300,6 +312,10 @@ export interface AppendGroupMessageInput {
   error?: string
   syncCount?: number
   executions?: GroupExecutionSummary[]
+  conversationId?: string | null
+  baselineReplyId?: string | null
+  externalReplyId?: string | null
+  expectedPromptHint?: string
   createdAt?: number
 }
 
@@ -309,6 +325,10 @@ export interface UpdateGroupMessageInput {
   error?: string
   syncCount?: number
   executions?: GroupExecutionSummary[]
+  conversationId?: string | null
+  baselineReplyId?: string | null
+  externalReplyId?: string | null
+  expectedPromptHint?: string
 }
 
 /** SQLite persistence for multi-agent group chats. */
@@ -393,7 +413,20 @@ export class GroupStore {
         this.db.exec('ALTER TABLE group_messages ADD COLUMN context_seq INTEGER')
         this.db.exec("UPDATE group_messages SET context_seq = seq WHERE sender_kind != 'system' AND status = 'done' AND trim(text) != ''")
       }
+      if (!hasColumn('group_messages', 'conversation_id')) {
+        this.db.exec('ALTER TABLE group_messages ADD COLUMN conversation_id TEXT')
+      }
+      if (!hasColumn('group_messages', 'baseline_reply_id')) {
+        this.db.exec('ALTER TABLE group_messages ADD COLUMN baseline_reply_id TEXT')
+      }
+      if (!hasColumn('group_messages', 'external_reply_id')) {
+        this.db.exec('ALTER TABLE group_messages ADD COLUMN external_reply_id TEXT')
+      }
+      if (!hasColumn('group_messages', 'expected_prompt_hint')) {
+        this.db.exec("ALTER TABLE group_messages ADD COLUMN expected_prompt_hint TEXT NOT NULL DEFAULT ''")
+      }
       this.db.exec('CREATE INDEX IF NOT EXISTS idx_group_messages_context_seq ON group_messages (group_id, context_seq)')
+      this.db.exec('CREATE INDEX IF NOT EXISTS idx_group_messages_external_reply ON group_messages (group_id, sender_agent_id, conversation_id, external_reply_id)')
       this.db.exec("UPDATE group_messages SET status = 'stopped', error = '应用退出时派发尚未结束。请先核对原始网页，再决定是否重试。' WHERE status IN ('pending', 'queued', 'sending', 'working')")
       for (const group of [...this.listGroups(), ...this.listArchivedGroups()]) {
         const taken = new Set<string>()
@@ -838,8 +871,8 @@ export class GroupStore {
       this.db
         .prepare(
           `INSERT INTO group_messages
-           (id, group_id, seq, context_seq, sender_kind, sender_agent_id, sender_name, sender_color, sender_platform_id, target_agent_ids, target_all, reply_to_seq, text, status, error, sync_count, executions_json, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           (id, group_id, seq, context_seq, sender_kind, sender_agent_id, sender_name, sender_color, sender_platform_id, target_agent_ids, target_all, reply_to_seq, text, status, error, sync_count, executions_json, conversation_id, baseline_reply_id, external_reply_id, expected_prompt_hint, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           id,
@@ -859,6 +892,10 @@ export class GroupStore {
           input.error ?? '',
           input.syncCount ?? 0,
           JSON.stringify(input.executions ?? []),
+          input.conversationId ?? null,
+          input.baselineReplyId ?? null,
+          input.externalReplyId ?? null,
+          input.expectedPromptHint ?? '',
           now,
           now
         )
@@ -887,7 +924,8 @@ export class GroupStore {
     this.db
       .prepare(
         `UPDATE group_messages
-            SET text = ?, status = ?, context_seq = ?, error = ?, sync_count = ?, executions_json = ?, updated_at = ?
+            SET text = ?, status = ?, context_seq = ?, error = ?, sync_count = ?, executions_json = ?,
+                conversation_id = ?, baseline_reply_id = ?, external_reply_id = ?, expected_prompt_hint = ?, updated_at = ?
           WHERE id = ?`
       )
       .run(
@@ -897,10 +935,40 @@ export class GroupStore {
         patch.error ?? current.error,
         patch.syncCount ?? current.syncCount,
         JSON.stringify(patch.executions ?? current.executions),
+        patch.conversationId !== undefined ? patch.conversationId : (current.conversationId ?? null),
+        patch.baselineReplyId !== undefined ? patch.baselineReplyId : (current.baselineReplyId ?? null),
+        patch.externalReplyId !== undefined ? patch.externalReplyId : (current.externalReplyId ?? null),
+        patch.expectedPromptHint !== undefined ? patch.expectedPromptHint : (current.expectedPromptHint ?? ''),
         now,
         id
       )
     return this.getMessage(id)
+  }
+
+  hasExternalReply(groupId: string, agentId: string, conversationId: string, externalReplyId: string): boolean {
+    if (!conversationId || !externalReplyId) return false
+    const row = this.db
+      .prepare(
+        `SELECT 1 FROM group_messages
+          WHERE group_id = ? AND sender_agent_id = ? AND conversation_id = ? AND external_reply_id = ?
+          LIMIT 1`
+      )
+      .get(groupId, agentId, conversationId, externalReplyId)
+    return Boolean(row)
+  }
+
+  listPendingSyncMessages(groupId: string, agentId: string, conversationId: string): GroupMessage[] {
+    if (!conversationId) return []
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM group_messages
+          WHERE group_id = ? AND sender_agent_id = ? AND sender_kind = 'agent'
+            AND conversation_id = ? AND status != 'done' AND external_reply_id IS NULL
+          ORDER BY seq DESC
+          LIMIT 5`
+      )
+      .all(groupId, agentId, conversationId) as unknown as GroupMessageRow[]
+    return rows.map(mapMessage)
   }
 
   listMessages(groupId: string, limit = 200): GroupMessage[] {

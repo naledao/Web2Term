@@ -250,7 +250,8 @@
   const replyDiagnosticEvents = new Set([
     'installed', 'configured', 'sent', 'sent-raw', 'scan', 'reply-state', 'question',
     'question-cleared', 'command', 'read-files', 'project-notes-read', 'project-rules-request', 'computer-request', 'parse-failed', 'task-finished', 'end-task', 'reply-watchdog',
-    'continue-generation', 'command-recovery', 'native-edit', 'gemini-refusal', 'dot-send-failed', 'focus-review-reply'
+    'continue-generation', 'command-recovery', 'native-edit', 'gemini-refusal', 'dot-send-failed', 'focus-review-reply',
+    'reply-unconfirmed', 'late-reply-available'
   ])
   const replyScanEvents = new Set(['scan', 'question', 'command', 'read-files', 'project-notes-read', 'project-rules-request', 'computer-request', 'parse-failed', 'task-finished'])
   let replyScanSnapshot = {}
@@ -260,6 +261,8 @@
   let focusReplyBaseline = null
   let focusBaselinePosition = null
   let focusReplyPosition = null
+  let pendingSendCheck = null
+  let lateReplyWatch = null
   let focusEditing = null
   let focusModeChanging = null
   let focusCancelDialogPending = null
@@ -313,7 +316,7 @@
         pendingQuestionFound: state.pendingQuestion !== null,
         lastHandledMessageId: state.lastCommandMessageId
       } : {}
-      const groupTurnId = ['assistant-message', 'reply-error', 'task-finished'].includes(payload.event) && !PAGE.dotChat && !onDotSurface() &&
+      const groupTurnId = ['assistant-message', 'reply-error', 'task-finished', 'reply-unconfirmed', 'late-reply-available'].includes(payload.event) && !PAGE.dotChat && !onDotSurface() &&
         mailSourceSubmissionId?.startsWith('user:group:') ? mailSourceSubmissionId.slice('user:group:'.length) : undefined
       const event = { ...diagnostic, ...submission, ...(groupTurnId ? { groupTurnId } : {}), ...payload }
       if (event.event === 'user-message') {
@@ -509,13 +512,97 @@
   const EMPTY_TEXT_RETRY_DELAYS_MS = [400, 600, 800, 1200, 2000, 3000, 5000, 8000]
   let emptyTextRetry = null
   let geminiRefusal = null
-  const setReplyWaiting = (since, reason, messageId = null, computerBaseline = null, commandResult = false) => {
+  const STOP_GONE_NO_USER_GRACE_MS = 20_000
+  const STOP_GONE_NO_REPLY_GRACE_MS = 35_000
+  const NO_STOP_NO_TURN_GRACE_MS = 30_000
+  const NO_STOP_QUIET_MS = 10_000
+  const normalizeSyncHint = (value) => collapse(String(value || '')).slice(0, 120)
+  const sortInDocumentOrder = (nodes) => [...nodes].sort((a, b) =>
+    a === b ? 0 : (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1))
+  const snapshotUserTail = () => {
+    try {
+      const turns = sortInDocumentOrder(userTurns().filter(isVisibleElement))
+      const tail = turns.at(-1) || null
+      return {
+        count: turns.length,
+        node: tail,
+        key: tail ? fileUserTurnKey(tail) : '',
+        text: tail ? collapse(userTextOf(tail.textContent || tail.innerText || '')).slice(-80) : ''
+      }
+    } catch (_) {
+      return { count: 0, node: null, key: '', text: '' }
+    }
+  }
+  const detectNewUserTurn = (check) => {
+    if (!check) return false
+    try {
+      const turns = sortInDocumentOrder(userTurns().filter(isVisibleElement))
+      const tail = turns.at(-1) || null
+      if (!tail) return false
+      const key = fileUserTurnKey(tail)
+      if (key && key !== check.baselineUserTailKey) return true
+      if (turns.length > check.baselineUserCount) return true
+      if (check.expectedHint) {
+        const snippet = check.expectedHint.slice(0, 40)
+        const tailText = collapse(userTextOf(tail.textContent || tail.innerText || ''))
+        if (snippet && tailText.includes(snippet) &&
+            (tail !== check.baselineUserNode || tailText.slice(-80) !== check.baselineUserTailText)) {
+          return true
+        }
+      }
+      return false
+    } catch (_) {
+      return false
+    }
+  }
+  const detectNewAssistantTurn = (check, node) => {
+    if (!check || !node || !isAssistantTurn(node)) return false
+    const key = messageIdOf(node) || turnKeyOf(node)
+    const completedKey = completionKeyOf(node)
+    if (!key || key === check.baselineReplyId) return false
+    if (completedKey && reportedCompletions.has(completedKey)) return false
+    return true
+  }
+  const findBaselineAssistantNode = (nodes, baselineReplyId) => {
+    if (!baselineReplyId) return null
+    return nodes.find((candidate) =>
+      messageIdOf(candidate) === baselineReplyId || turnKeyOf(candidate) === baselineReplyId
+    ) || null
+  }
+  const setReplyWaiting = (since, reason, messageId = null, computerBaseline = null, commandResult = false, sendMeta = null) => {
     pendingAssistantCompletion = null
     pendingComputerRecognition = null
     emptyTextRetry = null
     geminiRefusal = commandResult ? { path: location.pathname, generation: state.taskPromptGeneration, pageEpoch: computerPageEpoch, since } : null
     // Manual checkNow is allowed for legacy commands, but cannot re-arm desktop history.
     const confirmedSend = ['user-sent', 'result-sent', 'file-send-submitted', 'smart-ui-sent', 'user-edited'].includes(reason)
+    if (since === 0) {
+      pendingSendCheck = null
+      if (reason !== 'send-unconfirmed' && reason !== 'reply-missing') lateReplyWatch = null
+    } else if (confirmedSend) {
+      lateReplyWatch = null
+      if (!PAGE.dotChat && !onDotSurface() && (reason === 'user-sent' || reason === 'file-send-submitted')) {
+        const userTail = snapshotUserTail()
+        pendingSendCheck = {
+          since,
+          path: location.pathname,
+          generation: state.taskPromptGeneration,
+          baselineReplyId: sendMeta?.baselineReplyId ?? focusReplyBaseline ?? null,
+          baselineUserCount: userTail.count,
+          baselineUserNode: userTail.node,
+          baselineUserTailKey: userTail.key,
+          baselineUserTailText: userTail.text,
+          sawStopButton: false,
+          stopGoneAt: null,
+          sawNewUserTurn: reason === 'file-send-submitted',
+          sawNewAssistantTurn: false,
+          groupTurnId: sendMeta?.groupTurnId ?? null,
+          expectedHint: normalizeSyncHint(sendMeta?.expectedHint || '')
+        }
+      } else {
+        pendingSendCheck = null
+      }
+    }
     if (PAGE.replyError) {
       replyErrorWait = confirmedSend || reason === 'reply-rerun' ? since : 0
       if (since || ['history-baseline', 'configured-baseline', 'task-ended'].includes(reason)) focusReplyError = null
@@ -4521,7 +4608,16 @@
           state.commandRecoveryUsed = false
         }
         // Once a message actually goes out, the next assistant turn is ours.
-        setReplyWaiting(Date.now(), isRaw ? 'result-sent' : 'user-sent', null, sendContext.computerBaseline, sendContext.commandResult === true)
+        const sendGroupTurnId = sendContext.scope?.group ? sendContext.scope.token : null
+        const sendUserText = isRaw ? '' : userTextOf(text)
+        setReplyWaiting(
+          Date.now(),
+          isRaw ? 'result-sent' : 'user-sent',
+          null,
+          sendContext.computerBaseline,
+          sendContext.commandResult === true,
+          isRaw ? null : { baselineReplyId: replyBaselineId || null, groupTurnId: sendGroupTurnId, expectedHint: sendUserText }
+        )
         state.taskActive = true
         // Ignore only the assistant turn that existed BEFORE this send. Never
         // baseline the new placeholder/reply that may already have appeared.
@@ -4535,6 +4631,7 @@
         scheduleScrollToBottom()
       }
       if (ok && !isRaw) report({ event: 'user-message', text: userTextOf(text), attachmentToken: attachmentToken || undefined,
+        baselineReplyId: replyBaselineId || null,
         ...(sendContext.scope?.group ? { submissionId: 'user:group:' + sendContext.scope.token } : {}),
         ...(sendContext.userSkills ? { userSkills: sendContext.userSkills } : {}),
         ...(sendContext.reviewToken ? { reviewToken: sendContext.reviewToken, taskPromptGeneration: sendContext.taskPromptGeneration } : {}),
@@ -4554,6 +4651,7 @@
                 taskPromptGeneration: sendContext.taskPromptGeneration }
             : {
                 event: 'sent', text: userTextOf(text).slice(0, 400),
+                baselineReplyId: replyBaselineId || null,
                 promptInjected: sendContext.promptInjected,
                 injectionPlanToken: sendContext.injectionPlanToken,
                 replyProtocolVersion: sendContext.replyProtocolVersion,
@@ -8216,6 +8314,9 @@
       noteScan('', 'no-visible-turns')
       return
     }
+    // Update pending send tracking before completed-reply-history can exit early,
+    // so short stop-button transitions between watchdog ticks are still observed.
+    updatePendingSendCheck(node, false)
     // A newer turn can temporarily disappear while the site updates its visible branch.
     // A previously reported completion must never consume the current reply wait.
     const completedReply = completionKeyOf(node)
@@ -9534,6 +9635,7 @@
         const resultInjection = fileSend.resultInjection
         const resultTextLength = fileSend.resultTextLength ?? 0
         const resultScope = fileSend.resultScope
+        const baselineAssistant = fileSend.baselineAssistant || null
         confirmedFileSends.add(token)
         if (confirmedFileSends.size > 8) confirmedFileSends.delete(confirmedFileSends.values().next().value)
         state.programmatic = false
@@ -9557,9 +9659,10 @@
           draftRejected = false
           state.replyActionDetected = false
           report({ event: 'user-message', text: userText, focusFiles, focusSendToken: token, attachmentToken: focus.attachmentToken,
+            baselineReplyId: baselineAssistant,
             submissionKind: focus.submissionKind, userSkills: focus.userSkills,
             ...(focus.group ? { submissionId: 'user:group:' + token } : {}) })
-          report({ event: 'sent', text: userText.slice(0, 400), promptInjected: focus.promptInjected,
+          report({ event: 'sent', text: userText.slice(0, 400), baselineReplyId: baselineAssistant, promptInjected: focus.promptInjected,
             ...focus.injection.metadata, taskPromptGeneration: focus.generation })
         } else {
           if (resultInjection) confirmPromptInjection(resultInjection.metadata)
@@ -10284,7 +10387,12 @@
       // The acknowledgement records those bytes, without scraping a thumbnail from the page.
       // Mark the reply before clicking: a synchronous new assistant turn must not be baselined.
       if (fileSend.computer || fileSend.projectNotes) state.replyActionDetected = false
-      setReplyWaiting(Date.now(), 'file-send-submitted', null, null, fileSend.computer?.commandResult === true)
+      const fileSendMeta = fileSend.focus ? {
+        baselineReplyId: fileSend.baselineAssistant || null,
+        groupTurnId: fileSend.focus.group ? fileSend.token : null,
+        expectedHint: userTextOf(fileSend.focus.text)
+      } : null
+      setReplyWaiting(Date.now(), 'file-send-submitted', null, null, fileSend.computer?.commandResult === true, fileSendMeta)
       state.taskActive = true
       state.lastCommandMessageId = fileSend.baselineAssistant
       pressButton(button)
@@ -10323,6 +10431,8 @@
         pendingComputerRecognition = null
         computerSourceSubmissionId = null
         mailSourceSubmissionId = null
+        pendingSendCheck = null
+        lateReplyWatch = null
         dotSend = null
         dotReply = null
         dotChoiceContinuation = null
@@ -12727,6 +12837,78 @@
       return true
     },
     userSendBlock: () => lastUserSendBlock,
+    readSyncSnapshot(options = {}) {
+      const baselineReplyId = typeof options?.baselineReplyId === 'string' && options.baselineReplyId.trim()
+        ? options.baselineReplyId.trim()
+        : null
+      const expectedHint = normalizeSyncHint(options?.expectedPromptHint || '')
+      const maxTurns = Math.max(1, Math.min(12, Number.isSafeInteger(options?.maxTurns) ? Number(options.maxTurns) : 6))
+      const rawAssistants = sortInDocumentOrder(queryAllAssistant().filter(isVisibleElement))
+      const assistantNodes = []
+      const seenIds = new Set()
+      for (const candidate of rawAssistants) {
+        if (!isAssistantTurn(candidate)) continue
+        const id = messageIdOf(candidate) || turnKeyOf(candidate)
+        if (!id) continue
+        if (seenIds.has(id)) continue
+        seenIds.add(id)
+        assistantNodes.push({ node: candidate, id })
+      }
+      const visibleUsers = sortInDocumentOrder(userTurns().filter(isVisibleElement))
+      const toCandidate = ({ node, id }) => {
+        let matchedUser = null
+        for (const userNode of visibleUsers) {
+          if (userNode.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING) matchedUser = userNode
+          else break
+        }
+        const userText = matchedUser ? collapse(userTextOf(matchedUser.textContent || matchedUser.innerText || '')) : ''
+        const assistantText = String(readReplyMarkdown(node) || readReplyText(node) || '').slice(0, 250_000)
+        const hintSnippet = expectedHint.slice(0, 40)
+        return {
+          assistantId: id,
+          assistantText,
+          userTextPreview: userText.slice(0, 200),
+          isGenerating: replyIsGenerating(node),
+          matchesPromptHint: Boolean(hintSnippet && userText.includes(hintSnippet))
+        }
+      }
+      const baselineIndex = baselineReplyId
+        ? assistantNodes.findIndex(item => item.id === baselineReplyId || turnKeyOf(item.node) === baselineReplyId)
+        : -1
+      const baselineFound = baselineIndex >= 0
+      const turnsAfterBaseline = baselineFound
+        ? assistantNodes.slice(baselineIndex + 1).map(toCandidate)
+        : []
+      const recentTurns = assistantNodes.slice(-maxTurns).map(toCandidate)
+      const composer = getComposer()
+      const replyError = PAGE.replyError ? (latestReplyError()?.message || null) : null
+      const generating = focusGenerationState()
+      return {
+        origin: location.origin,
+        path: location.pathname,
+        generating: generating === 'active' || generating === 'idle' ? generating : 'unknown',
+        composerHasDraft: !!composer && !!collapse(readComposer(composer)),
+        replyError,
+        baselineFound,
+        turnsAfterBaseline,
+        recentTurns
+      }
+    },
+    attachLateReplyMonitor(baselineReplyId, groupTurnId = null) {
+      const normalized = typeof baselineReplyId === 'string' && baselineReplyId.trim() ? baselineReplyId.trim() : null
+      if (!normalized || PAGE.dotChat || onDotSurface()) {
+        lateReplyWatch = null
+        return false
+      }
+      lateReplyWatch = {
+        path: location.pathname,
+        baselineReplyId: normalized,
+        groupTurnId: typeof groupTurnId === 'string' && /^[0-9a-f-]{36}$/i.test(groupTurnId) ? groupTurnId : null,
+        since: Date.now(),
+        reportedIds: new Set()
+      }
+      return true
+    },
     clearGroupDraft() {
       const element = getComposer()
       if (!element || findStopButton() || state.programmatic) return false
@@ -12743,6 +12925,102 @@
     status: () => ({ ...state })
   }
 
+  const updatePendingSendCheck = (node, allowConverge) => {
+    const check = pendingSendCheck
+    if (!check) return {}
+    if (check.path !== location.pathname || check.generation !== state.taskPromptGeneration ||
+        check.since !== state.awaitingReplySince || state.awaitingReplySince === 0) {
+      pendingSendCheck = null
+      return {}
+    }
+    const now = Date.now()
+    const generating = replyIsGenerating(node) || !!findStopButton()
+    if (generating) {
+      check.sawStopButton = true
+      check.stopGoneAt = null
+    } else if (check.sawStopButton && check.stopGoneAt === null) {
+      check.stopGoneAt = now
+    }
+    if (!check.sawNewUserTurn && detectNewUserTurn(check)) check.sawNewUserTurn = true
+    if (!check.sawNewAssistantTurn && detectNewAssistantTurn(check, node)) check.sawNewAssistantTurn = true
+    const stopGoneAgeMs = check.stopGoneAt !== null ? Math.max(0, now - check.stopGoneAt) : null
+    const telemetry = {
+      sawStopButton: check.sawStopButton,
+      stopGoneAgeMs,
+      sawNewUserTurn: check.sawNewUserTurn,
+      sawNewAssistantTurn: check.sawNewAssistantTurn
+    }
+    if (!allowConverge || PAGE.dotChat || onDotSurface() || fileSend?.submitted || state.programmatic ||
+        state.pendingQuestion || focusEditing || focusModeChanging || nativeEditRetry || safetyLeak.busy ||
+        focusReviewToken || settleTimer !== null || generating || check.sawNewAssistantTurn) {
+      return telemetry
+    }
+    const quietMs = lastReplyMutationAt ? Math.max(0, now - lastReplyMutationAt) : Math.max(0, now - check.since)
+    let reason = null
+    if (check.sawStopButton && stopGoneAgeMs !== null) {
+      if (!check.sawNewUserTurn && stopGoneAgeMs >= STOP_GONE_NO_USER_GRACE_MS && quietMs >= 8_000) {
+        reason = 'send-unconfirmed'
+      } else if (check.sawNewUserTurn && stopGoneAgeMs >= STOP_GONE_NO_REPLY_GRACE_MS && quietMs >= 10_000) {
+        reason = 'reply-missing'
+      }
+    } else if (!check.sawStopButton && !check.sawNewUserTurn &&
+        now - check.since >= NO_STOP_NO_TURN_GRACE_MS && quietMs >= NO_STOP_QUIET_MS) {
+      reason = 'send-unconfirmed'
+    }
+    if (reason) {
+      const watchBaseline = check.baselineReplyId || null
+      const watchGroupTurnId = check.groupTurnId || null
+      lateReplyWatch = {
+        path: check.path,
+        baselineReplyId: watchBaseline,
+        groupTurnId: watchGroupTurnId,
+        since: check.since,
+        reportedIds: new Set()
+      }
+      pendingSendCheck = null
+      setReplyWaiting(0, reason)
+      state.taskActive = false
+      report({
+        event: 'reply-unconfirmed',
+        reason,
+        baselineReplyId: watchBaseline,
+        ...(watchGroupTurnId ? { groupTurnId: watchGroupTurnId } : {}),
+        sawStopButton: telemetry.sawStopButton,
+        sawNewUserTurn: telemetry.sawNewUserTurn,
+        pagePath: location.pathname,
+        taskPromptGeneration: state.taskPromptGeneration,
+        computerPageEpoch
+      })
+    }
+    return telemetry
+  }
+
+  const checkLateReplyWatch = () => {
+    const watch = lateReplyWatch
+    if (!watch || pendingSendCheck || PAGE.dotChat || onDotSurface() || state.awaitingReplySince !== 0 ||
+        state.programmatic || fileSend?.submitted || location.pathname !== watch.path) return
+    const visibleAssistants = sortInDocumentOrder(queryAllAssistant().filter(isVisibleElement)).filter(isAssistantTurn)
+    if (!visibleAssistants.length) return
+    const baselineNode = findBaselineAssistantNode(visibleAssistants, watch.baselineReplyId)
+    if (watch.baselineReplyId && !baselineNode) return
+    const latest = latestReplyNode(visibleAssistants)
+    if (!latest || replyIsGenerating(latest)) return
+    const id = messageIdOf(latest) || turnKeyOf(latest)
+    if (!id || id === watch.baselineReplyId || watch.reportedIds.has(id)) return
+    if (baselineNode && !(baselineNode.compareDocumentPosition(latest) & Node.DOCUMENT_POSITION_FOLLOWING)) return
+    const text = String(readReplyMarkdown(latest) || readReplyText(latest) || '').trim()
+    if (!text) return
+    watch.reportedIds.add(id)
+    report({
+      event: 'late-reply-available',
+      baselineReplyId: watch.baselineReplyId || null,
+      messageId: id,
+      ...(watch.groupTurnId ? { groupTurnId: watch.groupTurnId } : {}),
+      pagePath: location.pathname,
+      computerPageEpoch
+    })
+  }
+
   // Passive snapshots still run when continuous mutations postpone the settle timer.
   // They never parse, accept or execute a command, and stop recording when the task is idle.
   const replyWatchdog = () => {
@@ -12751,15 +13029,19 @@
         const nodes = queryAllAssistant()
         const node = latestReplyNode(nodes)
         const now = Date.now()
+        const sendCheck = updatePendingSendCheck(node, true)
         report({
           event: 'reply-watchdog',
           ...snapshotReplyScan(node, nodes),
+          ...sendCheck,
           messageId: node ? turnKeyOf(node) : null,
           lastScanAgeMs: lastReplyScanAt ? Math.max(0, now - lastReplyScanAt) : null,
           lastMutationAgeMs: lastReplyMutationAt ? Math.max(0, now - lastReplyMutationAt) : null,
           replySettlePending: settleTimer !== null,
           fileSendPending: fileSend?.submitted === true
         })
+      } else if (lateReplyWatch) {
+        checkLateReplyWatch()
       }
     } catch (_) {
       report({ event: 'reply-watchdog', replySnapshotAvailable: false })

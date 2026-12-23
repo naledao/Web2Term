@@ -9,6 +9,7 @@ import {
   GROUP_JOIN_MARKER,
   GROUP_MAX_RELAY_DISPATCHES_PER_TURN,
   GROUP_USER_TEXT_MAX,
+  extractGroupPromptHint,
   isGroupAllOrder,
   isReservedGroupAgentName,
   neutralizeForeignCodeBlocks,
@@ -40,6 +41,11 @@ import type {
   GroupRosterChange,
   GroupSnapshot,
   GroupSummary,
+  GroupSyncHandoffResult,
+  GroupSyncMessageOptions,
+  GroupSyncMessageResult,
+  GroupSyncNotice,
+  GroupSyncSnapshot,
   GroupWorktreeOptions,
   GroupWorktreeRemoveOptions,
   GroupWorktreeStatus,
@@ -94,6 +100,14 @@ export interface GroupRuntimeAdapter {
   answerQuestionFromGroup(messageId: string, answer: string, owner?: TaskQuestionRequest): Promise<InterceptorStatus>
   cancelQuestionFromGroup(messageId: string, owner?: TaskQuestionRequest): Promise<InterceptorStatus>
   stopGroupGeneration(groupTurnId: string): Promise<FocusStopOutcome>
+  detachGroupTurn?(groupTurnId: string): void
+  readGroupSyncSnapshot?(options: {
+    baselineReplyId?: string | null
+    expectedPromptHint?: string
+    maxTurns?: number
+  }): Promise<GroupSyncSnapshot | null>
+  reloadGroupPageAndWait?(): Promise<boolean>
+  attachGroupLateReplyMonitor?(baselineReplyId: string | null, groupTurnId?: string | null): Promise<boolean>
   resetForGroup(): Promise<void>
   unloadChatPages(): Promise<void>
 }
@@ -213,6 +227,7 @@ export class GroupManager {
   private readonly changingAgentIdentities = new Map<string, { groupId: string; name?: string }>()
   private readonly commandWaitingReasons = new Map<string, string>()
   private readonly agentErrors = new Map<string, string>()
+  private readonly syncNotices = new Map<string, Map<string, GroupSyncNotice>>()
   private readonly roleSyncUndos = new Map<string, {
     info: GroupRoleSyncUndoInfo
     items: Array<{ agentId: string; name: string; previousPrompt: string; appliedPrompt: string }>
@@ -284,6 +299,8 @@ export class GroupManager {
     const agentStates: GroupAgentRuntimeState[] = agents.map(agent => this.buildAgentState(agent))
     const messages = this.deps.store.listMessages(groupId, 300)
     const list = (this.deliveries.get(groupId) ?? []).map(item => this.publicDelivery(item))
+    const noticeMap = this.syncNotices.get(groupId)
+    const syncNotices = noticeMap && noticeMap.size > 0 ? Object.fromEntries(noticeMap.entries()) : undefined
     return {
       group,
       agents,
@@ -291,7 +308,8 @@ export class GroupManager {
       messages,
       deliveries: list,
       relayCount: this.relayCounters.get(groupId) ?? 0,
-      roleSyncUndo: this.roleSyncUndos.get(groupId)?.info ?? null
+      roleSyncUndo: this.roleSyncUndos.get(groupId)?.info ?? null,
+      ...(syncNotices ? { syncNotices } : {})
     }
   }
 
@@ -430,6 +448,7 @@ export class GroupManager {
       this.relayEpochs.set(groupId, (this.relayEpochs.get(groupId) ?? 0) + 1)
       this.lastRoundRobinSpeaker.delete(groupId)
       this.roleSyncUndos.delete(groupId)
+      this.syncNotices.delete(groupId)
       this.cleanupBatchOutcomes(groupId)
       for (const agent of agents) {
         this.activeReplyMessages.delete(agent.id)
@@ -474,6 +493,7 @@ export class GroupManager {
       this.relayEpochs.delete(groupId)
       this.lastRoundRobinSpeaker.delete(groupId)
       this.roleSyncUndos.delete(groupId)
+      this.syncNotices.delete(groupId)
       this.cleanupBatchOutcomes(groupId)
       this.deps.onSessionsChanged()
       this.deps.onGroupsChanged()
@@ -1379,7 +1399,16 @@ export class GroupManager {
     const source = message.replyToSeq
       ? this.deps.store.getMessageBySeq(groupId, message.replyToSeq) ?? message
       : message
-    this.deps.store.updateMessage(message.id, { status: 'queued', error: '', executions: [] })
+    this.clearSyncNotice(groupId, message.id)
+    this.deps.store.updateMessage(message.id, {
+      status: 'queued',
+      error: '',
+      executions: [],
+      conversationId: null,
+      baselineReplyId: null,
+      externalReplyId: null,
+      expectedPromptHint: ''
+    })
     this.enqueueDelivery({
       groupId,
       agent,
@@ -1494,7 +1523,249 @@ export class GroupManager {
     return extractRelayAction(text, agent.id, agents).targetIds.length > 0
   }
 
-  onAgentReplySettled(sessionId: string, text: string, groupTurnId?: string): string | undefined {
+  onAgentSendAnchored(sessionId: string, groupTurnId: string, conversationId: string | null, baselineReplyId: string | null): void {
+    const agent = this.deps.store.getAgentBySessionId(sessionId)
+    if (!agent) return
+    const delivery = (this.deliveries.get(agent.groupId) ?? []).find(item => item.id === groupTurnId && item.agentId === agent.id)
+    if (!delivery) return
+    const patch: { conversationId?: string | null; baselineReplyId?: string | null } = {
+      baselineReplyId: baselineReplyId ?? null
+    }
+    if (conversationId) patch.conversationId = conversationId
+    this.deps.store.updateMessage(delivery.replyMessageId, patch)
+  }
+
+  onAgentTurnConversationBound(sessionId: string, groupTurnId: string, conversationId: string): void {
+    const agent = this.deps.store.getAgentBySessionId(sessionId)
+    if (!agent || !conversationId) return
+    const delivery = (this.deliveries.get(agent.groupId) ?? []).find(item => item.id === groupTurnId && item.agentId === agent.id)
+    if (!delivery) return
+    this.deps.store.updateMessage(delivery.replyMessageId, { conversationId })
+  }
+
+  onAgentLateReplyAvailable(
+    sessionId: string,
+    groupTurnId: string | undefined,
+    conversationId: string | null,
+    baselineReplyId: string | null,
+    externalReplyId: string
+  ): void {
+    const agent = this.deps.store.getAgentBySessionId(sessionId)
+    if (!agent || !conversationId || !externalReplyId) return
+    if (this.deps.store.hasExternalReply(agent.groupId, agent.id, conversationId, externalReplyId)) return
+    const target = this.findPendingAnchorMessage(agent, groupTurnId, conversationId, baselineReplyId)
+    if (!target) return
+    this.setSyncNotice(agent.groupId, target.id, {
+      assistantId: externalReplyId,
+      message: '检测到原网页已有新回复，点击「核对/同步」回填到群聊。',
+      at: Date.now()
+    })
+    this.deps.onGroupSnapshotChanged(agent.groupId)
+  }
+
+  async onAgentPageReloaded(sessionId: string, conversationId: string | null): Promise<void> {
+    const agent = this.deps.store.getAgentBySessionId(sessionId)
+    if (!agent || !conversationId) return
+    const group = this.deps.store.getGroup(agent.groupId)
+    if (!group || group.archivedAt !== null || this.resetting.has(group.id)) return
+    const runtime = this.deps.getRuntime(sessionId)
+    if (!runtime || runtime.isDisposed()) return
+    const pending = this.deps.store.listPendingSyncMessages(agent.groupId, agent.id, conversationId)
+      .find(msg => Boolean(msg.baselineReplyId))
+    if (!pending) return
+    await runtime.attachGroupLateReplyMonitor?.(pending.baselineReplyId ?? null, null)
+    const snapshot = await runtime.readGroupSyncSnapshot?.({
+      baselineReplyId: pending.baselineReplyId ?? null,
+      expectedPromptHint: pending.expectedPromptHint ?? '',
+      maxTurns: 6
+    })
+    if (!snapshot || !snapshot.baselineFound) return
+    const unsynced = snapshot.turnsAfterBaseline.filter(turn =>
+      !turn.isGenerating &&
+      turn.assistantText.trim() !== '' &&
+      !this.deps.store.hasExternalReply(agent.groupId, agent.id, conversationId, turn.assistantId)
+    )
+    if (unsynced.length > 0) {
+      this.setSyncNotice(agent.groupId, pending.id, {
+        assistantId: unsynced.at(-1)!.assistantId,
+        message: unsynced.length === 1
+          ? '刷新后检测到原网页已有新回复，点击「核对/同步」回填到群聊。'
+          : `刷新后检测到原网页新增了 ${unsynced.length} 条回复，点击「核对/同步」选择回填。`,
+        at: Date.now()
+      })
+      this.deps.onGroupSnapshotChanged(agent.groupId)
+    } else if (snapshot.generating === 'active') {
+      this.setSyncNotice(agent.groupId, pending.id, {
+        assistantId: '',
+        message: '刷新后原网页仍在生成中，完成后将提示同步。',
+        at: Date.now()
+      })
+      this.deps.onGroupSnapshotChanged(agent.groupId)
+    }
+  }
+
+  async syncMessageFromPage(
+    groupId: string,
+    messageId: string,
+    options: GroupSyncMessageOptions = {}
+  ): Promise<GroupSyncMessageResult> {
+    const group = this.deps.store.getGroup(groupId)
+    const message = this.deps.store.getMessage(messageId)
+    if (!group || group.archivedAt !== null || this.archiving.has(groupId) || this.resetting.has(groupId) || !message || message.groupId !== groupId) {
+      return { outcome: 'unavailable', message: '群聊或消息不存在。' }
+    }
+    if (message.senderKind !== 'agent' || !message.senderAgentId) {
+      return { outcome: 'unavailable', message: '仅支持从原网页同步 Agent 回复。' }
+    }
+    if (message.status === 'done' && message.externalReplyId && !options.externalReplyId) {
+      return { outcome: 'already-synced', message: '该条回复已与原网页同步。' }
+    }
+    const agent = this.deps.store.getAgent(message.senderAgentId)
+    if (!agent || agent.groupId !== groupId) {
+      return { outcome: 'unavailable', message: '对应成员已不在群聊中。' }
+    }
+    const runtime = this.deps.getRuntime(agent.sessionId)
+    if (!runtime || runtime.isDisposed()) {
+      return { outcome: 'unavailable', message: '对应成员底层会话不可用。' }
+    }
+    if (!runtime.readGroupSyncSnapshot) {
+      return { outcome: 'unavailable', message: '当前会话不支持读取原网页快照。' }
+    }
+    runtime.ensureLoadedForGroup(this.deps.getLastSlotBounds())
+    if (options.reload && runtime.reloadGroupPageAndWait) {
+      const reloaded = await runtime.reloadGroupPageAndWait()
+      if (!reloaded) {
+        return { outcome: 'unavailable', message: '刷新原网页超时或失败，请切入成员视图确认。' }
+      }
+    }
+    const liveConversationId = runtime.getConversationId()
+    if (message.conversationId && liveConversationId && message.conversationId !== liveConversationId) {
+      return {
+        outcome: 'conversation-mismatch',
+        message: '该成员当前打开的已不是发送时的原对话，请先切回原对话再同步。'
+      }
+    }
+    const snapshot = await runtime.readGroupSyncSnapshot({
+      baselineReplyId: message.baselineReplyId ?? null,
+      expectedPromptHint: message.expectedPromptHint ?? '',
+      maxTurns: 6
+    })
+    if (!snapshot) {
+      return { outcome: 'unavailable', message: '未能读取原网页状态，请确认页面加载完成后重试。' }
+    }
+    const conversationId = message.conversationId || snapshot.conversationId || liveConversationId
+    const filterUnsynced = (list: GroupSyncSnapshot['recentTurns']) =>
+      list.filter(turn =>
+        !turn.isGenerating &&
+        turn.assistantText.trim() !== '' &&
+        !(conversationId && this.deps.store.hasExternalReply(groupId, agent.id, conversationId, turn.assistantId))
+      )
+
+    if (options.externalReplyId) {
+      const target = [...snapshot.turnsAfterBaseline, ...snapshot.recentTurns]
+        .find(turn => turn.assistantId === options.externalReplyId)
+      if (!target || target.isGenerating || !target.assistantText.trim()) {
+        return { outcome: 'no-new-reply', baselineFound: snapshot.baselineFound, message: '未找到所选的已完成回复，请刷新后重试。' }
+      }
+      if (conversationId && this.deps.store.hasExternalReply(groupId, agent.id, conversationId, target.assistantId)) {
+        return { outcome: 'already-synced', message: '该条原网页回复已经同步过了。' }
+      }
+      return this.applySyncedTurns(group, agent, message, conversationId, [target])
+    }
+
+    if (snapshot.baselineFound) {
+      const generatingAfter = snapshot.turnsAfterBaseline.some(turn => turn.isGenerating)
+      const unsynced = filterUnsynced(snapshot.turnsAfterBaseline)
+      if (unsynced.length === 0) {
+        if (generatingAfter || snapshot.generating === 'active') {
+          if (message.baselineReplyId) {
+            await runtime.attachGroupLateReplyMonitor?.(message.baselineReplyId, null)
+          }
+          this.setSyncNotice(groupId, message.id, {
+            assistantId: '',
+            message: '原网页仍在生成中，完成后可再次同步。',
+            at: Date.now()
+          })
+          this.deps.onGroupSnapshotChanged(groupId)
+          return { outcome: 'still-generating', message: '原网页仍在生成中，请等待完成后再次同步。' }
+        }
+        if (message.baselineReplyId) {
+          await runtime.attachGroupLateReplyMonitor?.(message.baselineReplyId, null)
+        }
+        const errHint = snapshot.replyError ? `（原网页报错：${snapshot.replyError}）` : ''
+        return {
+          outcome: 'no-new-reply',
+          baselineFound: true,
+          message: `原网页目前仍停在上一条回复，未发现新回复${errHint}。你可以尝试「刷新并核对」或重新派发。`
+        }
+      }
+      if (options.syncMode === 'all') {
+        return this.applySyncedTurns(group, agent, message, conversationId, unsynced)
+      }
+      if (options.syncMode === 'latest' || unsynced.length === 1) {
+        return this.applySyncedTurns(group, agent, message, conversationId, [unsynced.at(-1)!])
+      }
+      return {
+        outcome: 'needs-selection',
+        reason: 'multiple',
+        candidates: unsynced,
+        message: `原网页在锚点之后新增了 ${unsynced.length} 条回复，请选择要同步的条目。`
+      }
+    }
+
+    if (snapshot.generating === 'active') {
+      return { outcome: 'still-generating', message: '原网页仍在生成中，请等待完成后再次同步。' }
+    }
+    const recentUnsynced = filterUnsynced(snapshot.recentTurns)
+    if (recentUnsynced.length === 0) {
+      return {
+        outcome: 'no-new-reply',
+        baselineFound: false,
+        message: '原网页未找到锚点，也没有发现尚未同步的新回复。'
+      }
+    }
+    return {
+      outcome: 'needs-selection',
+      reason: 'baseline-missing',
+      candidates: recentUnsynced,
+      message: '原网页已无法定位发送前的锚点消息（可能因对话较长被折叠），请手动核对并选择要同步的回复。'
+    }
+  }
+
+  triggerMessageHandoff(groupId: string, messageId: string): GroupSyncHandoffResult {
+    const group = this.deps.store.getGroup(groupId)
+    const message = this.deps.store.getMessage(messageId)
+    if (!group || group.archivedAt !== null || this.archiving.has(groupId) || this.resetting.has(groupId) || !message || message.groupId !== groupId) {
+      return { outcome: 'disabled', targets: [], message: '群聊或消息不存在。' }
+    }
+    if (group.dispatchMode !== 'auto_relay') {
+      return { outcome: 'disabled', targets: [], message: '当前群聊未开启自动接力模式。' }
+    }
+    if (group.paused) {
+      return { outcome: 'paused', targets: [], message: '当前群聊已暂停自动接力。' }
+    }
+    if (message.senderKind !== 'agent' || !message.senderAgentId || message.status !== 'done') {
+      return { outcome: 'no-target', targets: [], message: '仅支持对已完成的成员回复触发交接。' }
+    }
+    const agent = this.deps.store.getAgent(message.senderAgentId)
+    if (!agent || agent.groupId !== groupId) {
+      return { outcome: 'no-target', targets: [], message: '对应成员已不在群聊中。' }
+    }
+    const result = this.dispatchRelayFromMessage(group, agent, message, {
+      relayDepth: 0,
+      batchId: randomUUID(),
+      serialBatchId: null,
+      peerAgentNames: [],
+      isRelayKind: false,
+      turnId: 'manual-sync-handoff'
+    })
+    this.deps.onGroupsChanged()
+    this.deps.onGroupSnapshotChanged(group.id)
+    this.pump(group.id)
+    return result
+  }
+
+  onAgentReplySettled(sessionId: string, text: string, groupTurnId?: string, externalReplyId?: string | null, conversationId?: string | null): string | undefined {
     const agent = this.deps.store.getAgentBySessionId(sessionId)
     if (!agent) {
       if (groupTurnId) console.info('[group] reply ignored: no-agent', { sessionId, groupTurnId })
@@ -1522,8 +1793,11 @@ export class GroupManager {
       replyMessage = this.deps.store.updateMessage(active.replyMessageId, {
         text: text.trim() || '（无文字回复）',
         status: 'done',
-        error: ''
+        error: '',
+        ...(externalReplyId ? { externalReplyId } : {}),
+        ...(conversationId ? { conversationId } : {})
       })
+      this.clearSyncNotice(group.id, active.replyMessageId)
       this.deps.store.updateAgentLastSeen(agent.id, active.coveredSeq)
       active.status = 'done'
       active.waitingReason = ''
@@ -1540,7 +1814,9 @@ export class GroupManager {
         senderColor: agent.color,
         senderPlatformId: agent.platformId,
         text: text.trim(),
-        status: 'done'
+        status: 'done',
+        ...(externalReplyId ? { externalReplyId } : {}),
+        ...(conversationId ? { conversationId } : {})
       })
     }
 
@@ -1581,149 +1857,296 @@ export class GroupManager {
         hasAt: text.includes('@')
       })
     } else {
-      const currentMaxDepth = this.relayCounters.get(group.id) ?? 0
-      const currentDispatches = this.relayDispatches.get(group.id) ?? 0
-      const unlimited = group.maxRelayTurns === 0
-      const agents = this.deps.store.listAgents(group.id)
-      const byId = new Map(agents.map(item => [item.id, item]))
-      const relayAction = extractRelayAction(text, agent.id, agents)
-      const targetAgents = relayAction.targetIds.map(id => byId.get(id)!).filter(Boolean)
-      const isParallelSource = active.serialBatchId === null && active.peerAgentNames.length > 0
-      const baseDepth = active.kind === 'relay' || isParallelSource
-        ? active.relayDepth
-        : Math.max(active.relayDepth, currentMaxDepth)
-      const nextDepth = baseDepth + 1
-      const depthAllowed = unlimited || baseDepth < group.maxRelayTurns
-      if (targetAgents.length > 0 && depthAllowed) {
-        const neutralizedText = neutralizeForeignCodeBlocks(text)
-        const list = this.deliveries.get(group.id) ?? []
-        const waitForBatchId = relayAction.mode === 'join' && isParallelSource ? active.batchId : null
-        const activeSiblings = waitForBatchId
-          ? list.filter(other => other.batchId === waitForBatchId && this.isActive(other))
-          : []
-        const relayBatchId = randomUUID()
-        const spawnedTargets: GroupAgent[] = []
-        const mergedTargets: GroupAgent[] = []
-        const skippedForBudget: GroupAgent[] = []
-        const source = {
-          agentName: agent.name,
-          sourceSeq: replyMessage.seq,
-          sourceContextSeq: replyMessage.contextSeq ?? replyMessage.seq,
-          triggerText: neutralizedText
-        }
-        for (const target of targetAgents) {
-          const existing = list.find(item =>
-            item.agentId === target.id &&
-            item.kind === 'relay' &&
-            item.relayEpoch === currentEpoch &&
-            item.originBatchId === active.batchId &&
-            item.relayMode === relayAction.mode &&
-            !item.abort.signal.aborted &&
-            (item.status === 'queued' || (item.status === 'waiting' && item.waitForBatchId !== null))
-          )
-          if (existing) {
-            this.mergeRelaySource(existing, source, nextDepth)
-            mergedTargets.push(target)
-          } else if (unlimited || currentDispatches + spawnedTargets.length < GROUP_MAX_RELAY_DISPATCHES_PER_TURN) {
-            spawnedTargets.push(target)
-          } else {
-            skippedForBudget.push(target)
-          }
-        }
-        const isParallelFanOut = spawnedTargets.length > 1
-        for (const target of spawnedTargets) {
-          this.enqueueDelivery({
-            groupId: group.id,
-            agent: target,
-            sourceMessage: replyMessage,
-            kind: 'relay',
-            triggerText: neutralizedText,
-            triggerSenderName: agent.name,
-            relayDepth: nextDepth,
-            force: false,
-            batchId: relayBatchId,
-            serialBatchId: null,
-            originBatchId: active.batchId,
-            relayMode: relayAction.mode,
-            waitForBatchId,
-            peerAgentNames: isParallelFanOut ? spawnedTargets.filter(item => item.id !== target.id).map(item => item.name) : [],
-            initialWaitingReason: activeSiblings.length > 0
-              ? `等待并行成员（${activeSiblings.map(item => item.agentName).join('、')}）完成后汇总…`
-              : '',
-            relaySources: [source]
-          }, false)
-        }
-        if (spawnedTargets.length > 0 || mergedTargets.length > 0) {
-          this.relayCounters.set(group.id, Math.max(currentMaxDepth, nextDepth))
-          this.relayDispatches.set(group.id, currentDispatches + spawnedTargets.length)
-        }
-        const stepLabel = unlimited ? `第 ${nextDepth} 棒，无上限` : `第 ${nextDepth}/${group.maxRelayTurns} 棒`
-        console.info('[group] relay triggered', {
-          groupId: group.id,
-          from: agent.name,
-          turnId: groupTurnId,
-          mode: relayAction.mode,
-          depth: nextDepth,
-          maxRelayTurns: group.maxRelayTurns,
-          waitForBatchId,
-          spawned: spawnedTargets.map(item => item.name),
-          merged: mergedTargets.map(item => item.name),
-          parallel: isParallelFanOut
-        })
-        const parts: string[] = []
-        if (spawnedTargets.length > 0) {
-          const actionLabel = relayAction.mode === 'join'
-            ? (activeSiblings.length > 0 ? `已登记汇总交接（等待 ${activeSiblings.map(item => item.agentName).join('、')} 完成后触发）` : '已触发汇总交接')
-            : (isParallelFanOut ? '已并行自动交接' : '已自动交接')
-          parts.push(`「${agent.name}」${actionLabel}给 ${spawnedTargets.map(item => `「${item.name}」`).join('、')}（${stepLabel}）。`)
-        }
-        if (mergedTargets.length > 0) {
-          parts.push(`「${agent.name}」的接力内容已合并到 ${mergedTargets.map(item => `「${item.name}」`).join('、')} 的待发${relayAction.mode === 'join' ? '汇总' : '交接'}中。`)
-        }
-        if (skippedForBudget.length > 0) {
-          parts.push(`已达本轮总接力派发保护上限（${GROUP_MAX_RELAY_DISPATCHES_PER_TURN} 次），已跳过：${skippedForBudget.map(item => `「${item.name}」`).join('、')}。`)
-        }
-        if (parts.length > 0) {
-          this.deps.store.appendMessage({
-            groupId: group.id,
-            senderKind: 'system',
-            senderName: '系统',
-            text: parts.join('')
-          })
-        }
-      } else if (targetAgents.length === 0 && (text.includes('@') || text.includes(GROUP_HANDOFF_MARKER) || text.includes(GROUP_JOIN_MARKER))) {
-        const diagnosis = diagnoseRelayMentions(text, agent.id, agents)
-        console.info('[group] relay skipped: no-valid-target', {
-          groupId: group.id,
-          from: agent.name,
-          turnId: groupTurnId,
-          textLength: text.length,
-          skipped: diagnosis.skipped,
-          knownAgents: agents.map(item => ({ name: item.name, muted: item.muted }))
-        })
-      } else if (targetAgents.length > 0) {
-        console.info('[group] relay skipped: cap-reached', {
-          groupId: group.id,
-          from: agent.name,
-          turnId: groupTurnId,
-          depth: baseDepth,
-          dispatches: currentDispatches,
-          maxRelayTurns: group.maxRelayTurns,
-          targets: targetAgents.map(item => item.name)
-        })
-        this.deps.store.appendMessage({
-          groupId: group.id,
-          senderKind: 'system',
-          senderName: '系统',
-          text: `已达到自动接力上限（${group.maxRelayTurns} 棒），已暂停继续派发。你可以继续发消息或点名指定下一位。`
-        })
-      }
+      this.dispatchRelayFromMessage(group, agent, replyMessage, {
+        relayDepth: active.relayDepth,
+        batchId: active.batchId,
+        serialBatchId: active.serialBatchId,
+        peerAgentNames: active.peerAgentNames,
+        isRelayKind: active.kind === 'relay',
+        turnId: groupTurnId,
+        textOverride: text
+      })
     }
 
     this.deps.onGroupsChanged()
     this.deps.onGroupSnapshotChanged(group.id)
     this.pump(group.id)
     return replyMessage?.groupId
+  }
+
+  private dispatchRelayFromMessage(
+    group: AgentGroup,
+    agent: GroupAgent,
+    replyMessage: GroupMessage,
+    origin: {
+      relayDepth: number
+      batchId: string
+      serialBatchId: string | null
+      peerAgentNames: string[]
+      isRelayKind: boolean
+      turnId: string
+      textOverride?: string
+    }
+  ): GroupSyncHandoffResult {
+    const text = origin.textOverride ?? replyMessage.text
+    const currentEpoch = this.relayEpochs.get(group.id) ?? 0
+    const currentMaxDepth = this.relayCounters.get(group.id) ?? 0
+    const currentDispatches = this.relayDispatches.get(group.id) ?? 0
+    const unlimited = group.maxRelayTurns === 0
+    const agents = this.deps.store.listAgents(group.id)
+    const byId = new Map(agents.map(item => [item.id, item]))
+    const relayAction = extractRelayAction(text, agent.id, agents)
+    const targetAgents = relayAction.targetIds.map(id => byId.get(id)!).filter(Boolean)
+    const isParallelSource = origin.serialBatchId === null && origin.peerAgentNames.length > 0
+    const baseDepth = origin.isRelayKind || isParallelSource
+      ? origin.relayDepth
+      : Math.max(origin.relayDepth, currentMaxDepth)
+    const nextDepth = baseDepth + 1
+    const depthAllowed = unlimited || baseDepth < group.maxRelayTurns
+    if (targetAgents.length > 0 && depthAllowed) {
+      const neutralizedText = neutralizeForeignCodeBlocks(text)
+      const list = this.deliveries.get(group.id) ?? []
+      const waitForBatchId = relayAction.mode === 'join' && isParallelSource ? origin.batchId : null
+      const activeSiblings = waitForBatchId
+        ? list.filter(other => other.batchId === waitForBatchId && this.isActive(other))
+        : []
+      const relayBatchId = randomUUID()
+      const spawnedTargets: GroupAgent[] = []
+      const mergedTargets: GroupAgent[] = []
+      const skippedForBudget: GroupAgent[] = []
+      const source = {
+        agentName: agent.name,
+        sourceSeq: replyMessage.seq,
+        sourceContextSeq: replyMessage.contextSeq ?? replyMessage.seq,
+        triggerText: neutralizedText
+      }
+      for (const target of targetAgents) {
+        const existing = list.find(item =>
+          item.agentId === target.id &&
+          item.kind === 'relay' &&
+          item.relayEpoch === currentEpoch &&
+          item.originBatchId === origin.batchId &&
+          item.relayMode === relayAction.mode &&
+          !item.abort.signal.aborted &&
+          (item.status === 'queued' || (item.status === 'waiting' && item.waitForBatchId !== null))
+        )
+        if (existing) {
+          this.mergeRelaySource(existing, source, nextDepth)
+          mergedTargets.push(target)
+        } else if (unlimited || currentDispatches + spawnedTargets.length < GROUP_MAX_RELAY_DISPATCHES_PER_TURN) {
+          spawnedTargets.push(target)
+        } else {
+          skippedForBudget.push(target)
+        }
+      }
+      const isParallelFanOut = spawnedTargets.length > 1
+      for (const target of spawnedTargets) {
+        this.enqueueDelivery({
+          groupId: group.id,
+          agent: target,
+          sourceMessage: replyMessage,
+          kind: 'relay',
+          triggerText: neutralizedText,
+          triggerSenderName: agent.name,
+          relayDepth: nextDepth,
+          force: false,
+          batchId: relayBatchId,
+          serialBatchId: null,
+          originBatchId: origin.batchId,
+          relayMode: relayAction.mode,
+          waitForBatchId,
+          peerAgentNames: isParallelFanOut ? spawnedTargets.filter(item => item.id !== target.id).map(item => item.name) : [],
+          initialWaitingReason: activeSiblings.length > 0
+            ? `等待并行成员（${activeSiblings.map(item => item.agentName).join('、')}）完成后汇总…`
+            : '',
+          relaySources: [source]
+        }, false)
+      }
+      if (spawnedTargets.length > 0 || mergedTargets.length > 0) {
+        this.relayCounters.set(group.id, Math.max(currentMaxDepth, nextDepth))
+        this.relayDispatches.set(group.id, currentDispatches + spawnedTargets.length)
+      }
+      const stepLabel = unlimited ? `第 ${nextDepth} 棒，无上限` : `第 ${nextDepth}/${group.maxRelayTurns} 棒`
+      console.info('[group] relay triggered', {
+        groupId: group.id,
+        from: agent.name,
+        turnId: origin.turnId,
+        mode: relayAction.mode,
+        depth: nextDepth,
+        maxRelayTurns: group.maxRelayTurns,
+        waitForBatchId,
+        spawned: spawnedTargets.map(item => item.name),
+        merged: mergedTargets.map(item => item.name),
+        parallel: isParallelFanOut
+      })
+      const parts: string[] = []
+      if (spawnedTargets.length > 0) {
+        const actionLabel = relayAction.mode === 'join'
+          ? (activeSiblings.length > 0 ? `已登记汇总交接（等待 ${activeSiblings.map(item => item.agentName).join('、')} 完成后触发）` : '已触发汇总交接')
+          : (isParallelFanOut ? '已并行自动交接' : '已自动交接')
+        parts.push(`「${agent.name}」${actionLabel}给 ${spawnedTargets.map(item => `「${item.name}」`).join('、')}（${stepLabel}）。`)
+      }
+      if (mergedTargets.length > 0) {
+        parts.push(`「${agent.name}」的接力内容已合并到 ${mergedTargets.map(item => `「${item.name}」`).join('、')} 的待发${relayAction.mode === 'join' ? '汇总' : '交接'}中。`)
+      }
+      if (skippedForBudget.length > 0) {
+        parts.push(`已达本轮总接力派发保护上限（${GROUP_MAX_RELAY_DISPATCHES_PER_TURN} 次），已跳过：${skippedForBudget.map(item => `「${item.name}」`).join('、')}。`)
+      }
+      if (parts.length > 0) {
+        this.deps.store.appendMessage({
+          groupId: group.id,
+          senderKind: 'system',
+          senderName: '系统',
+          text: parts.join('')
+        })
+      }
+      return {
+        outcome: spawnedTargets.length > 0 || mergedTargets.length > 0 ? 'dispatched' : 'limit-reached',
+        targets: [...spawnedTargets, ...mergedTargets].map(item => item.name),
+        message: parts.join('') || '未触发交接。'
+      }
+    }
+    if (targetAgents.length === 0 && (text.includes('@') || text.includes(GROUP_HANDOFF_MARKER) || text.includes(GROUP_JOIN_MARKER))) {
+      const diagnosis = diagnoseRelayMentions(text, agent.id, agents)
+      console.info('[group] relay skipped: no-valid-target', {
+        groupId: group.id,
+        from: agent.name,
+        turnId: origin.turnId,
+        textLength: text.length,
+        skipped: diagnosis.skipped,
+        knownAgents: agents.map(item => ({ name: item.name, muted: item.muted }))
+      })
+      return { outcome: 'no-target', targets: [], message: '回复中未识别到可交接的群成员。' }
+    }
+    if (targetAgents.length > 0) {
+      console.info('[group] relay skipped: cap-reached', {
+        groupId: group.id,
+        from: agent.name,
+        turnId: origin.turnId,
+        depth: baseDepth,
+        dispatches: currentDispatches,
+        maxRelayTurns: group.maxRelayTurns,
+        targets: targetAgents.map(item => item.name)
+      })
+      this.deps.store.appendMessage({
+        groupId: group.id,
+        senderKind: 'system',
+        senderName: '系统',
+        text: `已达到自动接力上限（${group.maxRelayTurns} 棒），已暂停继续派发。你可以继续发消息或点名指定下一位。`
+      })
+      return {
+        outcome: 'limit-reached',
+        targets: [],
+        message: `已达到自动接力上限（${group.maxRelayTurns} 棒）。`
+      }
+    }
+    return { outcome: 'no-target', targets: [], message: '回复末尾未包含交接指令。' }
+  }
+
+  private applySyncedTurns(
+    group: AgentGroup,
+    agent: GroupAgent,
+    message: GroupMessage,
+    conversationId: string | null,
+    turns: GroupSyncSnapshot['recentTurns']
+  ): GroupSyncMessageResult {
+    const first = turns[0]
+    const activeDelivery = (this.deliveries.get(group.id) ?? []).find(item =>
+      item.replyMessageId === message.id && this.isActive(item)
+    )
+    if (activeDelivery) {
+      const runtime = this.deps.getRuntime(agent.sessionId)
+      runtime?.detachGroupTurn?.(activeDelivery.id)
+      activeDelivery.abort.abort()
+      activeDelivery.status = 'done'
+      activeDelivery.waitingReason = ''
+      activeDelivery.error = ''
+      this.recordBatchOutcome(activeDelivery, 'done')
+      if (this.activeReplyMessages.get(agent.id) === activeDelivery) this.activeReplyMessages.delete(agent.id)
+      if (activeDelivery.coveredSeq > 0) this.deps.store.updateAgentLastSeen(agent.id, activeDelivery.coveredSeq)
+      this.lastRoundRobinSpeaker.set(group.id, agent.id)
+      this.pruneDeliveries(group.id)
+    }
+    this.deps.store.updateMessage(message.id, {
+      text: first.assistantText.trim() || '（无文字回复）',
+      status: 'done',
+      error: '',
+      externalReplyId: first.assistantId,
+      ...(conversationId ? { conversationId } : {})
+    })
+    for (let i = 1; i < turns.length; i++) {
+      const turn = turns[i]
+      this.deps.store.appendMessage({
+        groupId: group.id,
+        senderKind: 'agent',
+        senderAgentId: agent.id,
+        senderName: agent.name,
+        senderColor: agent.color,
+        senderPlatformId: agent.platformId,
+        replyToSeq: message.replyToSeq,
+        text: turn.assistantText.trim() || '（无文字回复）',
+        status: 'done',
+        externalReplyId: turn.assistantId,
+        ...(conversationId ? { conversationId } : {})
+      })
+    }
+    this.clearSyncNotice(group.id, message.id)
+    this.agentErrors.delete(agent.id)
+    const lastText = turns.at(-1)!.assistantText
+    const agents = this.deps.store.listAgents(group.id)
+    const canHandoff = group.dispatchMode === 'auto_relay' &&
+      !group.paused &&
+      extractRelayAction(lastText, agent.id, agents).targetIds.length > 0
+    this.deps.onGroupsChanged()
+    this.deps.onGroupSnapshotChanged(group.id)
+    this.pump(group.id)
+    return {
+      outcome: 'synced',
+      messageId: message.id,
+      syncedCount: turns.length,
+      externalReplyId: turns.at(-1)!.assistantId,
+      canHandoff,
+      message: turns.length === 1
+        ? '已从原网页同步回复（未自动执行命令或触发交接）。'
+        : `已从原网页同步 ${turns.length} 条回复（未自动执行命令或触发交接）。`
+    }
+  }
+
+  private findPendingAnchorMessage(
+    agent: GroupAgent,
+    groupTurnId: string | undefined,
+    conversationId: string,
+    baselineReplyId: string | null
+  ): GroupMessage | null {
+    if (groupTurnId) {
+      const delivery = (this.deliveries.get(agent.groupId) ?? []).find(item => item.id === groupTurnId && item.agentId === agent.id)
+      if (delivery) {
+        const msg = this.deps.store.getMessage(delivery.replyMessageId)
+        if (msg && msg.status !== 'done' && !msg.externalReplyId) return msg
+      }
+    }
+    const candidates = this.deps.store.listPendingSyncMessages(agent.groupId, agent.id, conversationId)
+    if (baselineReplyId) {
+      const matched = candidates.find(msg => msg.baselineReplyId === baselineReplyId)
+      if (matched) return matched
+    }
+    return candidates[0] ?? null
+  }
+
+  private setSyncNotice(groupId: string, messageId: string, notice: GroupSyncNotice): void {
+    let map = this.syncNotices.get(groupId)
+    if (!map) {
+      map = new Map()
+      this.syncNotices.set(groupId, map)
+    }
+    map.set(messageId, notice)
+  }
+
+  private clearSyncNotice(groupId: string, messageId: string): void {
+    const map = this.syncNotices.get(groupId)
+    if (!map) return
+    map.delete(messageId)
+    if (map.size === 0) this.syncNotices.delete(groupId)
   }
 
   onAgentTurnStopped(sessionId: string, groupTurnId: string, error?: string): void {
@@ -1986,7 +2409,11 @@ export class GroupManager {
       sharedCwdPeers
     })
     delivery.coveredSeq = Math.max(formatted.coveredUpToSeq, delivery.sourceContextSeq)
-    this.deps.store.updateMessage(delivery.replyMessageId, { syncCount: formatted.syncCount })
+    this.deps.store.updateMessage(delivery.replyMessageId, {
+      syncCount: formatted.syncCount,
+      conversationId: runtime.getConversationId(),
+      expectedPromptHint: extractGroupPromptHint(delivery.triggerText)
+    })
 
     let tempDir: string | null = null
     let attachments: PreparedAttachment[] | undefined

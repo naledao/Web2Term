@@ -13,7 +13,9 @@ import type {
   GroupDispatchMode,
   GroupExecutionSummary,
   GroupRosterChange,
-  GroupSnapshot
+  GroupSnapshot,
+  GroupSyncMessageOptions,
+  GroupSyncMessageResult
 } from '@shared/group-chat'
 import type { AppTheme, ManagedSessionSummary, PendingQuestion, WorkspaceProject } from '@shared/types'
 import { useUpdateDraft } from '../update-drafts'
@@ -604,6 +606,10 @@ export default function GroupChatView({
     [roleImpacts]
   )
   const activeRoleUndo = snapshot.roleSyncUndo ?? null
+  const syncNotices = snapshot.syncNotices ?? {}
+  const [syncBusyId, setSyncBusyId] = useState('')
+  const [syncResults, setSyncResults] = useState<Record<string, GroupSyncMessageResult>>({})
+  const [handoffBusyId, setHandoffBusyId] = useState('')
   const editingAgent = agentDialog.editing ? agentById.get(agentDialog.editing.id) ?? agentDialog.editing : null
   const cloneFromAgent = !editingAgent && agentDialog.cloneFrom ? agentById.get(agentDialog.cloneFrom.id) ?? agentDialog.cloneFrom : null
 
@@ -759,6 +765,39 @@ export default function GroupChatView({
     try { await action() } catch (cause) { setError(cleanError(cause)) }
   }
 
+  const syncMessage = async (messageId: string, options?: GroupSyncMessageOptions): Promise<void> => {
+    setError('')
+    setSyncBusyId(messageId)
+    try {
+      const result = await window.api.syncGroupMessage(group.id, messageId, options)
+      setSyncResults(prev => ({ ...prev, [messageId]: result }))
+    } catch (cause) {
+      setError(cleanError(cause))
+    } finally {
+      setSyncBusyId(current => (current === messageId ? '' : current))
+    }
+  }
+
+  const triggerSyncedHandoff = async (messageId: string): Promise<void> => {
+    setError('')
+    setHandoffBusyId(messageId)
+    try {
+      const result = await window.api.triggerGroupMessageHandoff(group.id, messageId)
+      setSyncResults(prev => {
+        const current = prev[messageId]
+        if (!current || current.outcome !== 'synced') return prev
+        return {
+          ...prev,
+          [messageId]: { ...current, canHandoff: false, message: result.message }
+        }
+      })
+    } catch (cause) {
+      setError(cleanError(cause))
+    } finally {
+      setHandoffBusyId(current => (current === messageId ? '' : current))
+    }
+  }
+
   const visibleMessages = messages.some(message => message.senderKind !== 'system') ? messages : []
   const linkedExecutionIds = new Set(visibleMessages.flatMap(message => {
     const agent = message.senderAgentId && agentById.get(message.senderAgentId)
@@ -895,6 +934,11 @@ export default function GroupChatView({
                 const icon = platform ? FOCUS_ICONS[platform] : undefined
                 const answer = cleanFocusAnswer(message.text, platform ?? undefined)
                 const working = ['pending', 'queued', 'sending', 'working'].includes(message.status)
+                const syncNotice = syncNotices[message.id]
+                const syncResult = syncResults[message.id]
+                const syncBusy = syncBusyId === message.id
+                const handoffBusy = handoffBusyId === message.id
+                const showSyncControls = Boolean(agent && (syncNotice || message.status === 'working' || (message.error && ['failed', 'stopped'].includes(message.status))))
                 return <article key={message.id} data-message-id={message.id} className="focus-history focus-history--assistant">
                   <div className="focus-assistant__head">
                     {icon ? <img src={icon} alt="" /> : <WorkspaceIcon name="SquareTerminal" size={20} />}
@@ -919,13 +963,66 @@ export default function GroupChatView({
                       <span>等待你的回答…</span>
                       <button type="button" className="group-chat__question-link" onClick={() => openQuestionFor(agentState.sessionId)}>回答问题</button>
                     </> : activeDeliveryByMessage.get(message.id)?.waitingReason || (message.status === 'working' ? '正在处理…' : message.status === 'sending' ? '正在发送…' : '排队等待发送…')}
+                    {agent && message.status === 'working' ? <button type="button" className="group-chat__question-link" disabled={syncBusy}
+                      onClick={() => void syncMessage(message.id)}>{syncBusy ? '核对中…' : '核对/同步'}</button> : null}
+                  </div> : null}
+                  {syncNotice ? <div className="group-sync-notice" role="status">
+                    <span>{syncNotice.message}</span>
+                    {agent ? <button type="button" disabled={syncBusy} onClick={() => void syncMessage(message.id)}>
+                      {syncBusy ? '同步中…' : '立即同步'}
+                    </button> : null}
                   </div> : null}
                   {message.error ? <div className="focus-chat__error" role="status">
                     {message.error}
                     {agent ? <>
+                      {showSyncControls ? <button type="button" disabled={syncBusy} onClick={() => void syncMessage(message.id)}>
+                        {syncBusy ? '核对中…' : '核对/同步'}
+                      </button> : null}
+                      {showSyncControls ? <button type="button" disabled={syncBusy} onClick={() => void syncMessage(message.id, { reload: true })}>
+                        刷新并核对
+                      </button> : null}
                       <button type="button" onClick={() => void runAction(() => window.api.retryGroupMessage(group.id, message.id))}>重试</button>
                       <button type="button" onClick={() => onSelectView(agent.sessionId)}>打开视图</button>
                     </> : null}
+                  </div> : null}
+                  {syncResult ? <div className={'group-sync-result is-' + syncResult.outcome} role="status">
+                    <div className="group-sync-result__head">
+                      <span>{syncResult.message}</span>
+                      <div className="group-sync-result__actions">
+                        {syncResult.outcome === 'synced' && syncResult.canHandoff ? <button type="button" className="is-primary" disabled={handoffBusy}
+                          onClick={() => void triggerSyncedHandoff(message.id)}>
+                          {handoffBusy ? '交接中…' : '按此结果继续交接'}
+                        </button> : null}
+                        {syncResult.outcome === 'no-new-reply' && agent ? <button type="button" disabled={syncBusy}
+                          onClick={() => void syncMessage(message.id, { reload: true })}>
+                          刷新并核对
+                        </button> : null}
+                        {syncResult.outcome === 'needs-selection' && syncResult.reason === 'multiple' ? <>
+                          <button type="button" disabled={syncBusy} onClick={() => void syncMessage(message.id, { syncMode: 'latest' })}>同步最新</button>
+                          <button type="button" disabled={syncBusy} onClick={() => void syncMessage(message.id, { syncMode: 'all' })}>同步全部</button>
+                        </> : null}
+                        <button type="button" className="is-ghost" onClick={() => setSyncResults(prev => {
+                          const next = { ...prev }
+                          delete next[message.id]
+                          return next
+                        })}>关闭</button>
+                      </div>
+                    </div>
+                    {syncResult.outcome === 'needs-selection' ? <ul className="group-sync-candidates">
+                      {syncResult.candidates.map(candidate => <li key={candidate.assistantId} className="group-sync-candidate">
+                        <div className="group-sync-candidate__body">
+                          {candidate.userTextPreview ? <div className="group-sync-candidate__user">
+                            {candidate.matchesPromptHint ? <span className="group-sync-candidate__badge">匹配本条提问</span> : null}
+                            <span>问：{candidate.userTextPreview}</span>
+                          </div> : null}
+                          <div className="group-sync-candidate__reply">答：{candidate.assistantText.replace(/\s+/g, ' ').slice(0, 180)}</div>
+                        </div>
+                        <button type="button" disabled={syncBusy}
+                          onClick={() => void syncMessage(message.id, { externalReplyId: candidate.assistantId })}>
+                          同步此条
+                        </button>
+                      </li>)}
+                    </ul> : null}
                   </div> : null}
                   {answer && !working ? <div className="focus-chat__actions">
                     <button type="button" onClick={() => void copyReply(message.id, answer)}>
