@@ -462,6 +462,7 @@ test('GroupStore allows multiple agents per account in one group, preserves sess
 })
 
 function createGroupFixture(onSend = () => 'ok', extraDeps = {}) {
+  const { onStop, ...deps } = extraDeps
   const db = createTestDb()
   const store = new GroupStore(db)
   const runtimes = new Map()
@@ -493,7 +494,7 @@ function createGroupFixture(onSend = () => 'ok', extraDeps = {}) {
           sentPrompts.push({ id, text: req.text, turnId: req.groupTurnId, attachments: capturedAttachments })
           return onSend(req)
         },
-        onStop: turnId => { stopped.push(turnId) }
+        onStop: turnId => { stopped.push(turnId); return onStop?.(turnId) ?? 'ok' }
       })
       runtimes.set(id, rt)
       return rt
@@ -505,7 +506,7 @@ function createGroupFixture(onSend = () => 'ok', extraDeps = {}) {
     onGroupsChanged: () => {},
     onGroupSnapshotChanged: () => {},
     onSessionsChanged: () => {},
-    ...extraDeps
+    ...deps
   })
 
   return { db, store, runtimes, sentPrompts, stopped, manager }
@@ -538,15 +539,17 @@ test('GroupManager serializes @全体, enforces auto-relay hop cap, and supports
   assert.equal(sentPrompts.length, 1)
   assert.equal(sentPrompts[0].id, 'origin')
 
-  // Settling 架构师's reply with trailing 【交接】@开发者 triggers relay #1 (capped at 1) AND wakes next serial delivery.
+  // Settling 架构师's reply with trailing 【交接】@开发者 interrupts 开发者's queued serial delivery
+  // and dispatches relay #1 immediately (capped at 1) with the prior user message in context.
   originRt.__markIdle()
   manager.onAgentReplySettled('origin', '请落实方案。\n【交接】@开发者', sentPrompts[0].turnId)
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(sentPrompts.length, 2)
   assert.equal(sentPrompts[1].id, dev.sessionId)
   assert.equal(sentPrompts[1].attachments.length, 1)
+  assert.match(sentPrompts[1].text, /【交接】@开发者/)
   assert.match(sentPrompts[1].text, /见附件 `group-context-\d+\.md`/)
-  assert.match(sentPrompts[1].attachments[0].content, /【交接】@开发者/)
+  assert.match(sentPrompts[1].attachments[0].content, /@全体 请评审方案/)
 
   // Settling 开发者 handing off to @架构师 must NOT trigger relay #2 (cap reached = 1).
   runtimes.get(dev.sessionId).__markIdle()
@@ -581,12 +584,12 @@ test('the next serial recipient starts after a terminal send refusal', async () 
   db.close()
 })
 
-test('a parallel broadcast waits for the same agent and accepts only its matching reply', async () => {
+test('an unmentioned follow-up waits for the same agent and accepts only its matching reply', async () => {
   const { db, manager, sentPrompts, runtimes } = createGroupFixture()
   const group = manager.createGroup({ title: '并行群', allOrder: 'parallel' })
   const { a } = addTestMembers(manager, group.id)
   const first = manager.sendUserMessage(group.id, { text: '第一轮', targetAll: true })
-  const second = manager.sendUserMessage(group.id, { text: '第二轮', targetAll: true })
+  const second = manager.sendUserMessage(group.id, { text: '第二轮' })
   await tick()
   assert.equal(sentPrompts.length, 2)
   const firstTurn = sentPrompts.find(item => item.id === a.sessionId)
@@ -1174,7 +1177,11 @@ test('【汇总】 releases cleanly with an incomplete-sibling note when a peer 
 })
 
 test('a summary can target a sibling whose turn is still queued', async t => {
-  const { db, manager, sentPrompts, runtimes } = createGroupFixture()
+  let releaseStop
+  const stopDeferred = new Promise(resolve => { releaseStop = resolve })
+  const { db, manager, sentPrompts, runtimes } = createGroupFixture(undefined, {
+    onStop: () => stopDeferred.then(() => 'ok')
+  })
   t.after(() => db.close())
   const group = manager.createGroup({ title: '排队汇总', dispatchMode: 'auto_relay' })
   const { a, b } = addTestMembers(manager, group.id)
@@ -1182,12 +1189,13 @@ test('a summary can target a sibling whose turn is still queued', async t => {
   await tick()
   manager.sendUserMessage(group.id, { text: `@${a.name} @${b.name} 并行处理新任务` })
   await tick()
+  assert.equal(sentPrompts.length, 2)
+  assert.match(manager.getSnapshot(group.id).deliveries.find(item => item.agentId === b.id && item.status === 'queued').waitingReason, /正在打断上一轮/)
   runtimes.get(a.sessionId).__markIdle()
   manager.onAgentReplySettled(a.sessionId, `A 完成。\n【汇总】@${b.name}`, sentPrompts[1].turnId)
   await tick()
   assert.equal(sentPrompts.length, 2)
-  runtimes.get(b.sessionId).__markIdle()
-  manager.onAgentReplySettled(b.sessionId, 'B 的旧任务完成。', sentPrompts[0].turnId)
+  releaseStop()
   await tick()
   assert.equal(sentPrompts[2].id, b.sessionId)
   assert.match(sentPrompts[2].text, /并行处理新任务/)
@@ -1315,12 +1323,8 @@ test('normal parallel 【交接】 coalesces duplicate queued targets and safety
   runtimes.get(b.sessionId).__markIdle()
   manager.onAgentReplySettled(b.sessionId, 'B 结论。\n【交接】@C', turnB.turnId)
   await tick()
-  const queuedForC = manager.getSnapshot(group.id).deliveries.filter(item => item.agentId === c.id && item.status === 'queued')
-  assert.equal(queuedForC.length, 1, 'duplicate queued handoffs from same batch should coalesce')
-
-  runtimes.get(c.sessionId).__markIdle()
-  manager.onAgentReplySettled(c.sessionId, 'C 忙完了。', turnC.turnId)
-  await tick()
+  const activeForC = manager.getSnapshot(group.id).deliveries.filter(item => item.agentId === c.id && item.status === 'working')
+  assert.equal(activeForC.length, 1, 'duplicate handoffs from same batch should interrupt old work and coalesce into one active turn')
   const mergedTurn = sentPrompts.at(-1)
   assert.equal(mergedTurn.id, c.sessionId)
   assert.match(mergedTurn.text, /A 结论/)
@@ -1331,16 +1335,21 @@ test('normal parallel 【交接】 coalesces duplicate queued targets and safety
   const x = manager.addAgent(limitGroup.id, { name: 'X', platformId: 'chatgpt', accountId: 'default' })
   const y = manager.addAgent(limitGroup.id, { name: 'Y', platformId: 'claude', accountId: 'default' })
   const z = manager.addAgent(limitGroup.id, { name: 'Z', platformId: 'gemini', accountId: 'default' })
+  const w = manager.addAgent(limitGroup.id, { name: 'W', platformId: 'deepseek', accountId: 'default' })
+  const limitMembers = [x, y, z, w]
   manager.sendUserMessage(limitGroup.id, { text: '@X 启动' })
   await tick()
   const startLen = sentPrompts.length
   let cursor = startLen - 1
-  for (let i = 0; i < GROUP_MAX_RELAY_DISPATCHES_PER_TURN + 4 && cursor < sentPrompts.length; i++, cursor++) {
+  for (let i = 0; i < GROUP_MAX_RELAY_DISPATCHES_PER_TURN + 12 && cursor < sentPrompts.length; cursor++) {
     const cur = sentPrompts[cursor]
-    const speaker = [x, y, z].find(item => item.sessionId === cur.id)
-    const others = [x, y, z].filter(item => item.id !== speaker.id).map(item => '@' + item.name).join(' ')
+    const active = manager.getSnapshot(limitGroup.id).deliveries.find(item => item.id === cur.turnId && item.status === 'working')
+    if (!active) continue
+    const speaker = limitMembers.find(item => item.sessionId === cur.id)
+    const others = limitMembers.filter(item => item.id !== speaker.id).map(item => '@' + item.name).join(' ')
     runtimes.get(cur.id).__markIdle()
     manager.onAgentReplySettled(cur.id, `第 ${i} 次。\n【交接】${others}`, cur.turnId)
+    i++
     await tick()
   }
   assert.equal(
@@ -2054,4 +2063,144 @@ test('trailing 【交接】/【汇总】 falls back to unique case-insensitive c
     manager.getSnapshot(group.id).messages.some(msg => msg.text.includes('「开发工程师」已自动交接给 「任务协调员」')),
     true
   )
+})
+
+test('explicit @, @全体, forceAgentSpeak, and 【交接】@ interrupt active deliveries immediately instead of queuing', async t => {
+  const { db, manager, sentPrompts, stopped, runtimes } = createGroupFixture()
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '默认打断', dispatchMode: 'auto_relay', maxRelayTurns: 0 })
+  const coord = manager.addAgent(group.id, { name: '任务协调员', platformId: 'claude', accountId: 'default' })
+  const researcher = manager.addAgent(group.id, { name: '调研员', platformId: 'deepseek', accountId: 'default' })
+
+  // 1. User @调研员 interrupts working turn and ignores late reply from the interrupted turn.
+  const firstUser = manager.sendUserMessage(group.id, { text: '@调研员 第一轮调研' })
+  await tick()
+  const firstTurn = sentPrompts[0]
+  const secondUser = manager.sendUserMessage(group.id, { text: '@调研员 改为调研 Redis' })
+  await tick()
+  assert.deepEqual(stopped, [firstTurn.turnId])
+  assert.equal(sentPrompts.length, 2)
+  assert.equal(sentPrompts[1].id, researcher.sessionId)
+  assert.match(sentPrompts[1].text, /改为调研 Redis/)
+  const firstReply = manager.getSnapshot(group.id).messages.find(msg => msg.senderAgentId === researcher.id && msg.replyToSeq === firstUser.seq)
+  assert.equal(firstReply.status, 'stopped')
+  assert.equal(firstReply.error, '已被新的 @ 消息打断。')
+  manager.onAgentReplySettled(researcher.sessionId, '过期的第一轮回复。\n【交接】@任务协调员', firstTurn.turnId)
+  await tick()
+  assert.equal(sentPrompts.length, 2)
+
+  // 2. Auto-relay 【交接】@调研员 interrupts 调研员's active turn instead of leaving it queued.
+  manager.sendUserMessage(group.id, { text: '@任务协调员 安排部署' })
+  await tick()
+  const coordTurn = sentPrompts[2]
+  runtimes.get(coord.sessionId).__markIdle()
+  manager.onAgentReplySettled(coord.sessionId, '请部署 ES。\n【交接】@调研员', coordTurn.turnId)
+  await tick()
+  assert.equal(sentPrompts.length, 4)
+  assert.equal(sentPrompts[3].id, researcher.sessionId)
+  assert.match(sentPrompts[3].text, /请部署 ES/)
+  const secondReply = manager.getSnapshot(group.id).messages.find(msg => msg.senderAgentId === researcher.id && msg.replyToSeq === secondUser.seq)
+  assert.equal(secondReply.status, 'stopped')
+  assert.equal(secondReply.error, '已被新的 @ 交接打断。')
+  const activeResearcher = manager.getSnapshot(group.id).deliveries.filter(item => item.agentId === researcher.id && ['queued', 'waiting', 'sending', 'working'].includes(item.status))
+  assert.equal(activeResearcher.length, 1)
+  assert.equal(activeResearcher[0].status, 'working')
+
+  // 3. @全体 interrupts all currently working unmuted members immediately.
+  manager.sendUserMessage(group.id, { text: '@任务协调员 另一项任务' })
+  await tick()
+  manager.sendUserMessage(group.id, { text: '@全体 切换新目标', targetAll: true })
+  await tick()
+  assert.equal(sentPrompts.slice(-2).map(item => item.id).sort().join(','), [coord.sessionId, researcher.sessionId].sort().join(','))
+  assert.equal(manager.getSnapshot(group.id).deliveries.filter(item => ['queued', 'waiting', 'sending', 'working'].includes(item.status)).length, 2)
+
+  // 4. forceAgentSpeak interrupts a working member immediately.
+  const beforeForceTurn = sentPrompts.findLast(item => item.id === researcher.sessionId).turnId
+  manager.forceAgentSpeak(group.id, researcher.id, '立即汇报进展')
+  await tick()
+  assert.equal(stopped.includes(beforeForceTurn), true)
+  assert.equal(sentPrompts.at(-1).id, researcher.sessionId)
+  assert.match(sentPrompts.at(-1).text, /立即汇报进展/)
+})
+
+test('same-batch parallel 【交接】 arriving after target already started interrupts and merges both sources', async t => {
+  const { db, manager, sentPrompts, stopped, runtimes } = createGroupFixture()
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '同波合并打断', dispatchMode: 'auto_relay', maxRelayTurns: 3 })
+  const a = manager.addAgent(group.id, { name: 'A', platformId: 'chatgpt', accountId: 'default' })
+  const b = manager.addAgent(group.id, { name: 'B', platformId: 'claude', accountId: 'default' })
+  const c = manager.addAgent(group.id, { name: 'C', platformId: 'gemini', accountId: 'default' })
+
+  manager.sendUserMessage(group.id, { text: '@A @B 并行分析' })
+  await tick()
+  runtimes.get(a.sessionId).__markIdle()
+  manager.onAgentReplySettled(a.sessionId, 'A 的结论。\n【交接】@C', sentPrompts[0].turnId)
+  await tick()
+  const cFirstTurn = sentPrompts[2]
+  assert.equal(cFirstTurn.id, c.sessionId)
+
+  // B finishes after C is already working on A's handoff -> interrupts C and restarts with both A and B.
+  runtimes.get(b.sessionId).__markIdle()
+  manager.onAgentReplySettled(b.sessionId, 'B 的结论。\n【交接】@C', sentPrompts[1].turnId)
+  await tick()
+  assert.equal(stopped.includes(cFirstTurn.turnId), true)
+  assert.equal(sentPrompts.length, 4)
+  assert.equal(sentPrompts[3].id, c.sessionId)
+  assert.match(sentPrompts[3].text, /A 的结论/)
+  assert.match(sentPrompts[3].text, /B 的结论/)
+  assert.equal(manager.getSnapshot(group.id).deliveries.filter(item => item.agentId === c.id && ['queued', 'waiting', 'sending', 'working'].includes(item.status)).length, 1)
+})
+
+test('explicit @ proceeds even when stopping the previous turn cannot be confirmed, and cancels queued work cleanly', async t => {
+  const { db, manager, sentPrompts } = createGroupFixture(undefined, {
+    onStop: () => 'unavailable'
+  })
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '打断容错', allOrder: 'parallel' })
+  const { a, b } = addTestMembers(manager, group.id)
+
+  const first = manager.sendUserMessage(group.id, { text: '@架构师 旧任务' })
+  await tick()
+  manager.sendUserMessage(group.id, { text: '未点名排队' })
+  await tick()
+  assert.equal(sentPrompts.length, 1)
+  manager.sendUserMessage(group.id, { text: '@开发者 别受影响' })
+  await tick()
+  assert.equal(sentPrompts.length, 2)
+
+  // Interrupting 架构师 cancels its queued message, attempts stop on the working turn, and still dispatches the new @ turn.
+  manager.sendUserMessage(group.id, { text: '@架构师 全新任务' })
+  await tick()
+  const aMessages = manager.getSnapshot(group.id).messages.filter(msg => msg.senderAgentId === a.id)
+  assert.equal(aMessages.find(msg => msg.replyToSeq === first.seq).status, 'stopped')
+  assert.equal(aMessages.find(msg => msg.text === '' && msg.status === 'cancelled').error, '已被新的 @ 消息打断。')
+  assert.equal(sentPrompts.at(-1).id, a.sessionId)
+  assert.match(sentPrompts.at(-1).text, /全新任务/)
+  assert.equal(manager.getSnapshot(group.id).deliveries.find(item => item.agentId === b.id).status, 'working')
+})
+
+test('interrupting a sending delivery aborts it and waits for stop before starting the replacement @ turn', async t => {
+  let resolveSend
+  const { db, manager, sentPrompts } = createGroupFixture(req => {
+    if (sentPrompts.length === 1) {
+      return new Promise(resolve => {
+        resolveSend = resolve
+        req.signal.addEventListener('abort', () => resolve('cancelled'), { once: true })
+      })
+    }
+    return 'ok'
+  })
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '发送中打断' })
+  const { a } = addTestMembers(manager, group.id)
+
+  const first = manager.sendUserMessage(group.id, { text: '@架构师 正在发送' })
+  await tick()
+  manager.sendUserMessage(group.id, { text: '@架构师 立刻替换' })
+  await tick()
+  assert.equal(typeof resolveSend, 'function')
+  assert.equal(sentPrompts.length, 2)
+  assert.equal(sentPrompts[1].id, a.sessionId)
+  assert.match(sentPrompts[1].text, /立刻替换/)
+  assert.equal(manager.getSnapshot(group.id).messages.find(msg => msg.senderAgentId === a.id && msg.replyToSeq === first.seq).status, 'cancelled')
 })

@@ -145,6 +145,7 @@ interface InternalDelivery extends GroupDeliveryItem {
   replyMessageId: string
   sending?: Promise<FocusSendOutcome>
   stopping?: Promise<void>
+  interruptReason?: string
   coveredSeq: number
   abort: AbortController
   force: boolean
@@ -1343,6 +1344,12 @@ export class GroupManager {
       parallel: isParallelBatch,
       targets: targets.map(agent => agent.name)
     })
+    const shouldInterruptTargets = mentionAll || explicitIds.size > 0
+    if (shouldInterruptTargets) {
+      for (const target of targets) {
+        this.interruptAgentDeliveries(groupId, target.id, '已被新的 @ 消息打断。')
+      }
+    }
     for (const target of targets) {
       this.enqueueDelivery({
         groupId,
@@ -1374,6 +1381,7 @@ export class GroupManager {
       senderName: '系统',
       text: `已点名「${agent.name}」强制发言。`
     })
+    this.interruptAgentDeliveries(groupId, agent.id, '已被强制发言打断。', { skipBarriers: true })
     this.enqueueDelivery({
       groupId,
       agent,
@@ -1459,7 +1467,7 @@ export class GroupManager {
         throw new Error('消息可能已提交或生成尚未停止，请切入成员原始视图核对。')
       }
       this.finishDelivery(item, 'cancelled', wasWorking || outcome === 'ok' ? 'stopped' : 'cancelled',
-        wasWorking || outcome === 'ok' ? '本轮已停止。' : '已取消发送。')
+        item.interruptReason ?? (wasWorking || outcome === 'ok' ? '本轮已停止。' : '已取消发送。'))
     } catch (error) {
       this.finishDelivery(item, 'failed', 'stopped', error instanceof Error ? error.message : String(error))
       throw error
@@ -1912,6 +1920,7 @@ export class GroupManager {
         : []
       const relayBatchId = randomUUID()
       const spawnedTargets: GroupAgent[] = []
+      const restartingTargets: Array<{ target: GroupAgent; previous: InternalDelivery }> = []
       const mergedTargets: GroupAgent[] = []
       const skippedForBudget: GroupAgent[] = []
       const source = {
@@ -1933,14 +1942,34 @@ export class GroupManager {
         if (existing) {
           this.mergeRelaySource(existing, source, nextDepth)
           mergedTargets.push(target)
+          continue
+        }
+        const activeSameBatchHandoff = relayAction.mode === 'handoff'
+          ? list.find(item =>
+              item.agentId === target.id &&
+              item.kind === 'relay' &&
+              item.relayEpoch === currentEpoch &&
+              item.originBatchId === origin.batchId &&
+              item.relayMode === 'handoff' &&
+              !item.abort.signal.aborted &&
+              this.isActive(item) &&
+              item.waitForBatchId === null
+            )
+          : undefined
+        if (activeSameBatchHandoff) {
+          restartingTargets.push({ target, previous: activeSameBatchHandoff })
         } else if (unlimited || currentDispatches + spawnedTargets.length < GROUP_MAX_RELAY_DISPATCHES_PER_TURN) {
           spawnedTargets.push(target)
         } else {
           skippedForBudget.push(target)
         }
       }
-      const isParallelFanOut = spawnedTargets.length > 1
+      const dispatchedTargets = [...spawnedTargets, ...restartingTargets.map(entry => entry.target)]
+      const isParallelFanOut = dispatchedTargets.length > 1
       for (const target of spawnedTargets) {
+        if (relayAction.mode === 'handoff') {
+          this.interruptAgentDeliveries(group.id, target.id, '已被新的 @ 交接打断。', { skipBarriers: true })
+        }
         this.enqueueDelivery({
           groupId: group.id,
           agent: target,
@@ -1955,14 +1984,37 @@ export class GroupManager {
           originBatchId: origin.batchId,
           relayMode: relayAction.mode,
           waitForBatchId,
-          peerAgentNames: isParallelFanOut ? spawnedTargets.filter(item => item.id !== target.id).map(item => item.name) : [],
+          peerAgentNames: isParallelFanOut ? dispatchedTargets.filter(item => item.id !== target.id).map(item => item.name) : [],
           initialWaitingReason: activeSiblings.length > 0
             ? `等待并行成员（${activeSiblings.map(item => item.agentName).join('、')}）完成后汇总…`
             : '',
           relaySources: [source]
         }, false)
       }
-      if (spawnedTargets.length > 0 || mergedTargets.length > 0) {
+      for (const { target, previous } of restartingTargets) {
+        this.interruptAgentDeliveries(group.id, target.id, '已被新的 @ 交接打断。', { skipBarriers: true })
+        const relaySources = [...previous.relaySources, source]
+        const combined = this.formatRelaySources(relaySources)
+        this.enqueueDelivery({
+          groupId: group.id,
+          agent: target,
+          sourceMessage: replyMessage,
+          sourceContextSeq: Math.max(previous.sourceContextSeq, source.sourceContextSeq),
+          kind: 'relay',
+          triggerText: combined.triggerText,
+          triggerSenderName: combined.triggerSenderName,
+          relayDepth: Math.max(previous.relayDepth, nextDepth),
+          force: false,
+          batchId: relayBatchId,
+          serialBatchId: null,
+          originBatchId: origin.batchId,
+          relayMode: 'handoff',
+          waitForBatchId: null,
+          peerAgentNames: isParallelFanOut ? dispatchedTargets.filter(item => item.id !== target.id).map(item => item.name) : [],
+          relaySources
+        }, false)
+      }
+      if (spawnedTargets.length > 0 || restartingTargets.length > 0 || mergedTargets.length > 0) {
         this.relayCounters.set(group.id, Math.max(currentMaxDepth, nextDepth))
         this.relayDispatches.set(group.id, currentDispatches + spawnedTargets.length)
       }
@@ -1976,6 +2028,7 @@ export class GroupManager {
         maxRelayTurns: group.maxRelayTurns,
         waitForBatchId,
         spawned: spawnedTargets.map(item => item.name),
+        restarted: restartingTargets.map(entry => entry.target.name),
         merged: mergedTargets.map(item => item.name),
         parallel: isParallelFanOut
       })
@@ -1985,6 +2038,9 @@ export class GroupManager {
           ? (activeSiblings.length > 0 ? `已登记汇总交接（等待 ${activeSiblings.map(item => item.agentName).join('、')} 完成后触发）` : '已触发汇总交接')
           : (isParallelFanOut ? '已并行自动交接' : '已自动交接')
         parts.push(`「${agent.name}」${actionLabel}给 ${spawnedTargets.map(item => `「${item.name}」`).join('、')}（${stepLabel}）。`)
+      }
+      if (restartingTargets.length > 0) {
+        parts.push(`「${agent.name}」的接力内容已打断并合并到 ${restartingTargets.map(entry => `「${entry.target.name}」`).join('、')} 的进行中交接（${stepLabel}）。`)
       }
       if (mergedTargets.length > 0) {
         parts.push(`「${agent.name}」的接力内容已合并到 ${mergedTargets.map(item => `「${item.name}」`).join('、')} 的待发${relayAction.mode === 'join' ? '汇总' : '交接'}中。`)
@@ -2001,8 +2057,8 @@ export class GroupManager {
         })
       }
       return {
-        outcome: spawnedTargets.length > 0 || mergedTargets.length > 0 ? 'dispatched' : 'limit-reached',
-        targets: [...spawnedTargets, ...mergedTargets].map(item => item.name),
+        outcome: dispatchedTargets.length > 0 || mergedTargets.length > 0 ? 'dispatched' : 'limit-reached',
+        targets: [...dispatchedTargets, ...mergedTargets].map(item => item.name),
         message: parts.join('') || '未触发交接。'
       }
     }
@@ -2221,6 +2277,7 @@ export class GroupManager {
       groupId: string
       agent: GroupAgent
       sourceMessage: GroupMessage
+      sourceContextSeq?: number
       kind: GroupDeliveryKind
       triggerText: string
       triggerSenderName: string
@@ -2267,7 +2324,7 @@ export class GroupManager {
       createdAt: Date.now(),
       triggerText: input.triggerText,
       triggerSenderName: input.triggerSenderName,
-      sourceContextSeq: input.sourceMessage.contextSeq ?? input.sourceMessage.seq,
+      sourceContextSeq: input.sourceContextSeq ?? input.sourceMessage.contextSeq ?? input.sourceMessage.seq,
       batchId: input.batchId ?? randomUUID(),
       serialBatchId: input.serialBatchId ?? null,
       originBatchId: input.originBatchId ?? null,
@@ -2311,6 +2368,7 @@ export class GroupManager {
             continue
           }
           this.releaseBarrierDelivery(item)
+          this.interruptAgentDeliveries(groupId, item.agentId, '已被汇总交接打断。', { exclude: item, skipBarriers: true })
           waitingChanged = true
         }
         if (item.status !== 'queued' || item.abort.signal.aborted) continue
@@ -2319,13 +2377,23 @@ export class GroupManager {
           continue
         }
         // Keep FIFO for ready work. A summary still waiting for its batch has no claim on the agent.
-        const sameAgentBusy = list.some((other, otherIndex) =>
-          otherIndex < index &&
+        const activeSameAgent = list.filter((other, otherIndex) =>
+          other !== item &&
           this.isActive(other) &&
           !other.waitForBatchId &&
-          other.agentId === item.agentId
-        ) || this.activeReplyMessages.has(item.agentId)
-        if (sameAgentBusy) continue
+          other.agentId === item.agentId &&
+          (otherIndex < index || this.activeReplyMessages.get(item.agentId) === other)
+        )
+        const sameAgentBusy = activeSameAgent.length > 0 || this.activeReplyMessages.has(item.agentId)
+        if (sameAgentBusy) {
+          const interrupting = activeSameAgent.some(other => other.abort.signal.aborted && Boolean(other.stopping))
+          const reason = interrupting ? '正在打断上一轮并准备重新发送…' : ''
+          if (item.waitingReason !== reason) {
+            item.waitingReason = reason
+            waitingChanged = true
+          }
+          continue
+        }
         if (this.changingAgentDirectories.has(item.agentId)) {
           const reason = '等待成员的工作目录操作完成…'
           if (item.waitingReason !== reason) {
@@ -2503,6 +2571,38 @@ export class GroupManager {
     this.pump(item.groupId)
   }
 
+  private interruptAgentDeliveries(
+    groupId: string,
+    agentId: string,
+    reason: string,
+    options: { exclude?: InternalDelivery; skipBarriers?: boolean } = {}
+  ): boolean {
+    const items = (this.deliveries.get(groupId) ?? []).filter(item =>
+      item.agentId === agentId &&
+      item !== options.exclude &&
+      this.isActive(item) &&
+      !(options.skipBarriers && item.waitForBatchId !== null) &&
+      !item.abort.signal.aborted
+    )
+    if (!items.length) return false
+    for (const item of items) {
+      item.interruptReason = reason
+      item.abort.abort()
+      if (item.status === 'working' || item.status === 'sending' || (item.status === 'waiting' && item.waitForBatchId === null)) {
+        item.waitingReason = '正在打断…'
+      }
+    }
+    for (const item of items) void this.stopDelivery(item).catch(() => {})
+    console.info('[group] agent deliveries interrupted', {
+      groupId,
+      agentId,
+      reason,
+      count: items.length,
+      statuses: items.map(item => item.status)
+    })
+    return true
+  }
+
   private haltPendingRelays(groupId: string, reason: string): boolean {
     const nextEpoch = (this.relayEpochs.get(groupId) ?? 0) + 1
     this.relayEpochs.set(groupId, nextEpoch)
@@ -2542,6 +2642,15 @@ export class GroupManager {
     }
   }
 
+  private formatRelaySources(sources: readonly RelaySourceNote[]): { triggerSenderName: string; triggerText: string } {
+    return {
+      triggerSenderName: [...new Set(sources.map(item => item.agentName))].join('、'),
+      triggerText: sources
+        .map(item => `【来自 ${item.agentName}（#${item.sourceSeq}）】\n${item.triggerText}`)
+        .join('\n\n---\n\n')
+    }
+  }
+
   private mergeRelaySource(
     target: InternalDelivery,
     source: RelaySourceNote,
@@ -2550,10 +2659,9 @@ export class GroupManager {
     target.relaySources.push(source)
     target.relayDepth = Math.max(target.relayDepth, nextDepth)
     target.sourceContextSeq = Math.max(target.sourceContextSeq, source.sourceContextSeq)
-    target.triggerSenderName = [...new Set(target.relaySources.map(item => item.agentName))].join('、')
-    target.triggerText = target.relaySources
-      .map(item => `【来自 ${item.agentName}（#${item.sourceSeq}）】\n${item.triggerText}`)
-      .join('\n\n---\n\n')
+    const combined = this.formatRelaySources(target.relaySources)
+    target.triggerSenderName = combined.triggerSenderName
+    target.triggerText = combined.triggerText
   }
 
   private releaseBarrierDelivery(item: InternalDelivery): void {
