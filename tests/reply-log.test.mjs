@@ -276,3 +276,31 @@ test('project notes diagnostics retain read and invalid format reasons', () => {
   assert.equal(event.event, 'project-notes-read')
   assert.equal(event.live, true)
 })
+
+test('DSML suppression metadata retains retry outcome without leaking reply content', () => {
+  for (const dsmlSuppressedReason of ['limit', 'failed', 'disabled']) {
+    const value = replyDiagnosticMetadata('deepseek', {
+      event: 'task-finished', live: true, completed: false,
+      dsmlSuppressed: true, dsmlSuppressedReason, dsmlRetryCount: 2, dsmlCorruptedMarkdown: true,
+      dsmlRawStatus: 'matched', dsmlRawEndpoint: 'completion',
+      text: 'private-dsml-command'
+    }, { ...context, completionDisposition: 'accepted' })
+    assert.equal(value.dsmlSuppressed, true)
+    assert.equal(value.dsmlSuppressedReason, dsmlSuppressedReason)
+    assert.equal(value.dsmlRetryCount, 2)
+    assert.equal(value.dsmlCorruptedMarkdown, true)
+    assert.equal(value.dsmlRawStatus, 'matched')
+    assert.equal(value.dsmlRawEndpoint, 'completion')
+    assert.equal(value.completionDisposition, 'accepted')
+    assert.equal(JSON.stringify(value).includes('private-dsml-command'), false)
+  }
+  const invalid = replyDiagnosticMetadata('deepseek', {
+    event: 'task-finished', dsmlSuppressedReason: 'private-reason', dsmlRetryCount: -1, dsmlCorruptedMarkdown: 'yes',
+    dsmlRawStatus: 'private-status', dsmlRawEndpoint: 'https://private.test'
+  }, context)
+  assert.equal(invalid.dsmlSuppressedReason, undefined)
+  assert.equal(invalid.dsmlRetryCount, undefined)
+  assert.equal(invalid.dsmlCorruptedMarkdown, undefined)
+  assert.equal(invalid.dsmlRawStatus, undefined)
+  assert.equal(invalid.dsmlRawEndpoint, undefined)
+})

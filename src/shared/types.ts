@@ -1708,6 +1708,8 @@ export interface InterceptorPageEvent {
     | 'continue-generation'
     /** The site's own edit-and-resend: a retry of the current task, or the page asking main to press edit/send. */
     | 'native-edit'
+    /** Metadata-only mismatch report when a captured DeepSeek raw reply did not match the rendered DSML DOM. */
+    | 'dsml-raw-mismatch'
     /** One pending focus card control asks main to deliver native mouse input. */
     | 'focus-ui-click'
     | 'focus-model-click'
@@ -1726,6 +1728,16 @@ export interface InterceptorPageEvent {
   fallback?: boolean
   /** True when task-finished suppressed leaked unreadable DSML markup instead of emitting assistant-message. */
   dsmlSuppressed?: boolean
+  /** Distinguishes retry budget exhaustion, disabled auto-resend, and an actual resend failure. */
+  dsmlSuppressedReason?: 'limit' | 'failed' | 'disabled'
+  /** How many automatic edit-and-resend attempts ran for the suppressed turn. */
+  dsmlRetryCount?: number
+  /** True when the DSML parameter contained ambiguous rendered Markdown formatting (e.g. non-intraword `*` vs `_`). */
+  dsmlCorruptedMarkdown?: boolean
+  /** Metadata-only status of the passive raw-response capture when DSML was suppressed. */
+  dsmlRawStatus?: 'matched' | 'pending' | 'missing' | 'no-response' | 'no-hook'
+  /** Metadata-only endpoint name last observed by passive raw-response capture. */
+  dsmlRawEndpoint?: string
   /** An already rendered ChatGPT image reply may be missing from local history. */
   imageReply?: boolean
   /** Token for a page-side batch of user image attachments, on user-message. */

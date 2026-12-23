@@ -120,7 +120,7 @@ const proseTurn = (key, text, button) => element('div', { 'data-virtual-list-ite
 ])
 const userTurn = (key) => element('div', { 'data-virtual-list-item-key': key }, '【上一条命令执行结果】')
 
-function fixture(nodes, page = DEEPSEEK_PAGE) {
+function fixture(nodes, page = DEEPSEEK_PAGE, options = {}) {
   const events = []
   const timers = new Map()
   const listeners = new Map()
@@ -128,8 +128,11 @@ function fixture(nodes, page = DEEPSEEK_PAGE) {
   let notifyMutation
   let now = 1_000_000
   const body = element('body', {}, nodes)
-  const window = {}
-  const location = { pathname: '/a/chat/s/offline-fixture' }
+  const window = options.fetch ? { fetch: options.fetch } : {}
+  const location = {
+    pathname: options.pathname || '/a/chat/s/offline-fixture',
+    ...(options.origin ? { origin: options.origin, href: options.origin + (options.pathname || '/a/chat/s/offline-fixture') } : {})
+  }
   const refreshPositions = () => {
     ;[body, ...body.descendants()].forEach((node, index) => { node.position = index })
   }
@@ -153,7 +156,7 @@ function fixture(nodes, page = DEEPSEEK_PAGE) {
     static now() { return now }
   }
   new Script(instrumentedInterceptor).runInNewContext({
-    window, document, Date: FakeDate,
+    window, document, Date: FakeDate, URL, TextDecoder,
     location,
     Element: ElementFixture,
     Node: { ELEMENT_NODE: 1, TEXT_NODE: 3, DOCUMENT_POSITION_FOLLOWING: 4, DOCUMENT_POSITION_PRECEDING: 2 },
@@ -176,8 +179,8 @@ function fixture(nodes, page = DEEPSEEK_PAGE) {
   const controller = window.__cmdTerminalInterceptor
   controller.configure({ enabled: true, page })
   return {
-    controller, events,
-    navigate(path) { location.pathname = path },
+    controller, events, window,
+    navigate(path) { location.pathname = path; if (location.origin) location.href = location.origin + path },
     confirmSend() {
       window.__replyGuardFixture.state.taskActive = true
       window.__replyGuardFixture.state.replyActionDetected = false
@@ -993,7 +996,8 @@ test('unreadable DSML never shows as a focus answer or enters the transcript, ev
   app.tick(250)
   assert.equal(app.controller.focusSnapshot().reply.answer, '')
   assert.equal(app.events.some(event => event.event === 'assistant-message'), false)
-  assert.ok(app.events.some(event => event.event === 'task-finished' && event.dsmlSuppressed === true))
+  assert.ok(app.events.some(event => event.event === 'task-finished' && event.dsmlSuppressed === true &&
+    event.dsmlSuppressedReason === 'disabled' && event.dsmlRetryCount === 0))
   assert.equal(app.controller.status().taskActive, false)
 })
 
@@ -1377,4 +1381,418 @@ test('DSML parameters containing a malformed closing tag or inter-parameter garb
     assert.equal(app.commands().length, 0, lines.join('\n'))
     assert.ok(app.events.some(event => event.event === 'native-edit' && event.reason === 'dsml-leak-detected'), lines.join('\n'))
   }
+})
+
+test('orphan DSML command calls missing the opening and/or closing invoke tag normalize cleanly when unambiguous', () => {
+  for (const marker of [' | | DSML | | ', '｜DSML｜', '｜｜DSML｜｜']) {
+    for (const wrapper of ['calls', 'function_calls']) {
+      for (const shape of ['missing-open', 'missing-close', 'missing-both']) {
+        const app = fixture([userTurn('1')])
+        app.confirmSend()
+        app.replaceNodes([userTurn('1'), dsmlTurn('2', [
+          '<' + marker + wrapper + '>',
+          ...(shape === 'missing-close' ? ['<' + marker + 'invoke name="command">'] : []),
+          '<' + marker + 'parameter name="command" string="true">Write-Output \'ok\'\ncurl.exe --noproxy \'127.0.0.1\' -s -m 10 http://127.0.0.1:11501/api/tags</' + marker + 'parameter>',
+          '<' + marker + 'parameter name="description" string="true">用 curl --noproxy 验证 Ollama /api/tags</' + marker + 'parameter>',
+          '<' + marker + 'parameter name="timeout_seconds" string="false">30</' + marker + 'parameter>',
+          ...(shape === 'missing-open' ? ['</' + marker + 'invoke>'] : []),
+          '</' + marker + wrapper + '>'
+        ])])
+        app.scan()
+        app.tick(250)
+        assert.deepEqual(app.commands().map(event => [event.command, event.description, event.timeoutSeconds]), [[
+          "Write-Output 'ok'\ncurl.exe --noproxy '127.0.0.1' -s -m 10 http://127.0.0.1:11501/api/tags",
+          '用 curl --noproxy 验证 Ollama /api/tags',
+          30
+        ]], `${marker} ${wrapper} ${shape}`)
+        assert.equal(app.events.some(event => ['parse-failed', 'assistant-message', 'task-finished'].includes(event.event)), false)
+        assert.equal(app.controller.focusSnapshot().reply.answer, '')
+      }
+    }
+  }
+})
+
+test('DSML parameter close tag missing its leading </ normalizes at a real parameter boundary without loosening malformed guards', () => {
+  const app = fixture([userTurn('1')])
+  app.confirmSend()
+  app.replaceNodes([userTurn('1'), dsmlTurn('2', [
+    '< | | DSML | | calls>',
+    '< | | DSML | | invoke name="command">',
+    '< | | DSML | | parameter name="command" string="true">node -v\nRemove-Item x -Force</ | | DSML | | parameter>',
+    '< | | DSML | | parameter name="description" string="true">用 node 实测 /api/embed| | DSML | | parameter>',
+    '< | | DSML | | parameter name="timeout_seconds" string="false">180</ | | DSML | | parameter>',
+    '</ | | DSML | | invoke>',
+    '</ | | DSML | | calls>'
+  ])])
+  app.scan()
+  app.tick(250)
+  assert.deepEqual(app.commands().map(event => [event.command, event.description, event.timeoutSeconds]), [[
+    'node -v\nRemove-Item x -Force',
+    '用 node 实测 /api/embed',
+    180
+  ]])
+})
+
+test('rawMatchKey handles typographic ligature arrows and dashes while executing exact raw ASCII', () => {
+  const rawDsml = [
+    '<｜DSML｜calls>',
+    '<｜DSML｜invoke name="command">',
+    '<｜DSML｜parameter name="command" string="true">node -e "const fn = x => x * 2; console.log(fn(3))"</｜DSML｜parameter>',
+    '<｜DSML｜parameter name="description" string="true">用 node 测试</｜DSML｜parameter>',
+    '<｜DSML｜parameter name="timeout_seconds" string="false">180</｜DSML｜parameter>',
+    '</｜DSML｜calls>'
+  ].join('\n')
+  const app = fixture([userTurn('1')], DEEPSEEK_PAGE, { origin: 'https://chat.deepseek.com' })
+  app.confirmSend()
+  app.controller.updateDeepSeekRawState({ attached: true, pending: 0, lastSeenEndpoint: 'edit_message', lastError: '' })
+  app.controller.ingestDeepSeekRawReplies([{
+    endpoint: 'edit_message', boundPath: '/a/chat/s/offline-fixture', capturedAt: 1_000_005, messageId: 15, rawText: rawDsml
+  }])
+  app.replaceNodes([userTurn('1'), dsmlTurn('2', [
+    '< | | DSML | | calls>',
+    '< | | DSML | | invoke name="command">',
+    '< | | DSML | | parameter name="command" string="true">node -e “const fn = x ⇒ x × 2; console.log(fn(3))”</ | | DSML | | parameter>',
+    '< | | DSML | | parameter name="description" string="true">用 node 测试</ | | DSML | | parameter>',
+    '< | | DSML | | parameter name="timeout_seconds" string="false">180</ | | DSML | | parameter>',
+    '</ | | DSML | | calls>'
+  ])])
+  app.scan()
+  app.tick(250)
+  assert.deepEqual(app.commands().map(event => [event.command, event.description, event.timeoutSeconds]), [[
+    'node -e "const fn = x => x * 2; console.log(fn(3))"',
+    '用 node 测试',
+    180
+  ]])
+})
+
+test('orphan DSML blocks with unknown fields, duplicates, or stray text stay rejected and retry', () => {
+  const cases = [
+    // Duplicate command parameter.
+    [
+      '< | | DSML | | calls>',
+      '< | | DSML | | parameter name="command" string="true">Get-Date</ | | DSML | | parameter>',
+      '< | | DSML | | parameter name="command" string="true">Get-Location</ | | DSML | | parameter>',
+      '</ | | DSML | | invoke>',
+      '</ | | DSML | | calls>'
+    ],
+    // Extra non-command field (`type` / `action` / `query`).
+    [
+      '< | | DSML | | calls>',
+      '< | | DSML | | parameter name="command" string="true">Get-Date</ | | DSML | | parameter>',
+      '< | | DSML | | parameter name="action" string="true">screenshot</ | | DSML | | parameter>',
+      '</ | | DSML | | invoke>',
+      '</ | | DSML | | calls>'
+    ],
+    [
+      '< | | DSML | | calls>',
+      '< | | DSML | | parameter name="query" string="true">天气</ | | DSML | | parameter>',
+      '</ | | DSML | | invoke>',
+      '</ | | DSML | | calls>'
+    ],
+    // Stray text before parameters.
+    [
+      '< | | DSML | | calls>',
+      'unexpected text',
+      '< | | DSML | | parameter name="command" string="true">Get-Date</ | | DSML | | parameter>',
+      '</ | | DSML | | invoke>',
+      '</ | | DSML | | calls>'
+    ],
+    // Nested malformed DSML tag inside command body.
+    [
+      '< | | DSML | | calls>',
+      '< | | DSML | | parameter name="command" string="true">Get-Date</｜｜DSML｜｜ parameter name="description" string="true">x</ | | DSML | | parameter>',
+      '</ | | DSML | | invoke>',
+      '</ | | DSML | | calls>'
+    ]
+  ]
+  for (const lines of cases) {
+    const app = fixture([userTurn('1')])
+    app.confirmSend()
+    app.replaceNodes([userTurn('1'), dsmlTurn('2', lines)])
+    app.scan()
+    app.tick(250)
+    assert.equal(app.commands().length, 0, lines.join('\n'))
+    assert.ok(app.events.some(event => event.event === 'native-edit' && event.reason === 'dsml-leak-detected'), lines.join('\n'))
+  }
+})
+
+test('DSML restores provably unambiguous inline Markdown delimiters and ignores prose formatting outside parameters', () => {
+  const cases = [
+    // Intraword `*` (`<em>` cannot come from `_` per CommonMark §6.2).
+    {
+      label: 'intraword em',
+      intro: [element('p', {}, ['先检查 ', element('em', {}, '关键'), ' 与 ', element('code', {}, 'config'), '：'])],
+      paramParts: ['Get-Item a', element('em', {}, 'b.txt; Get-Item c'), 'd.txt'],
+      expected: 'Get-Item a*b.txt; Get-Item c*d.txt'
+    },
+    // Intraword `**` (`<strong>` cannot come from `__`).
+    {
+      label: 'intraword strong',
+      intro: [],
+      paramParts: ['python -c "print(2', element('strong', {}, '3 + 4'), '5)"'],
+      expected: 'python -c "print(2**3 + 4**5)"'
+    },
+    // Nested intraword `***`.
+    {
+      label: 'nested intraword em+strong',
+      intro: [],
+      paramParts: ['Write-Output a', element('em', {}, [element('strong', {}, 'b')]), 'c'],
+      expected: 'Write-Output a***b***c'
+    },
+    // Unambiguous inline code (no nested backticks or outer whitespace).
+    {
+      label: 'unambiguous inline code',
+      intro: [],
+      paramParts: ['Write-Output "', element('code', {}, 'n'), 't"'],
+      expected: 'Write-Output "`n`t"'
+    }
+  ]
+  for (const { label, intro, paramParts, expected } of cases) {
+    const app = fixture([userTurn('1')])
+    app.confirmSend()
+    app.replaceNodes([userTurn('1'), element('div', { 'data-virtual-list-item-key': '2' }, [
+      element('div', { class: 'ds-assistant-message-main-content' }, [
+        ...intro,
+        element('p', {}, '< | | DSML | | calls>'),
+        element('p', {}, ['< | | DSML | | parameter name="command" string="true">', ...paramParts, '</ | | DSML | | parameter>']),
+        element('p', {}, '< | | DSML | | parameter name="description" string="true">执行命令</ | | DSML | | parameter>'),
+        element('p', {}, '</ | | DSML | | invoke>'),
+        element('p', {}, '</ | | DSML | | calls>')
+      ])
+    ])])
+    app.scan()
+    app.tick(250)
+    assert.deepEqual(app.commands().map(event => event.command), [expected], label)
+    assert.equal(app.events.some(event => event.reason === 'dsml-leak-detected'), false, label)
+  }
+})
+
+test('DSML parameters with ambiguous rendered Markdown never execute silently altered commands', () => {
+  const cases = [
+    // Exact screenshot pattern: `curl.exe --noproxy '*' ... curl.exe --noproxy '*'` rendered across `<em>`.
+    [
+      "Write-Output '=== curl /api/tags with noproxy ==='\ncurl.exe --noproxy '",
+      element('em', {}, [
+        "' -s -m 10 ",
+        element('a', { href: 'http://127.0.0.1:11501/api/tags' }, 'http://127.0.0.1:11501/api/tags'),
+        element('br', {}),
+        "Write-Output ''",
+        element('br', {}),
+        "curl.exe --noproxy '"
+      ]),
+      "' -s -m 10 http://127.0.0.1:11501/api/version"
+    ],
+    // `_build_` vs `*build*` is indistinguishable from `<em>` at punctuation/EOL boundaries.
+    ['rm -rf /tmp/', element('em', {}, 'build')],
+    // `__init__.py` vs `**init**.py` is indistinguishable from `<strong>`.
+    ["python -c \"print('", element('strong', {}, 'init'), ".py')\""],
+    // `<del>` cannot distinguish `~` vs `~~`.
+    ['echo ', element('del', {}, 'old')],
+    // Inline code with outer whitespace or inner backtick is ambiguous (` `` ` vs `` ` ``).
+    ['echo ', element('code', {}, ' spaced ')],
+    // Empty `<em>` must never be silently dropped.
+    ["curl.exe --noproxy '", element('em', {}, ''), "'"]
+  ]
+  for (const paramParts of cases) {
+    // With retry enabled: triggers dsml-leak-detected instead of executing.
+    const app = fixture([userTurn('1')])
+    app.confirmSend()
+    app.replaceNodes([userTurn('1'), element('div', { 'data-virtual-list-item-key': '2' }, [
+      element('div', { class: 'ds-assistant-message-main-content' }, [
+        element('p', {}, '< | | DSML | | calls>'),
+        element('p', {}, '< | | DSML | | invoke name="command">'),
+        element('p', {}, ['< | | DSML | | parameter name="command" string="true">', ...paramParts, '</ | | DSML | | parameter>']),
+        element('p', {}, '< | | DSML | | parameter name="description" string="true">执行命令</ | | DSML | | parameter>'),
+        element('p', {}, '</ | | DSML | | invoke>'),
+        element('p', {}, '</ | | DSML | | calls>')
+      ])
+    ])])
+    app.scan()
+    app.tick(250)
+    assert.equal(app.commands().length, 0)
+    assert.ok(app.events.some(event => event.event === 'native-edit' && event.reason === 'dsml-leak-detected'))
+
+    // With retry disabled: suppressed with `dsmlCorruptedMarkdown: true` and `dsmlSuppressedReason: 'disabled'`.
+    const disabledPage = { ...DEEPSEEK_PAGE, nativeEdit: { ...DEEPSEEK_PAGE.nativeEdit, retryDsmlByEditing: false } }
+    const suppressed = fixture([userTurn('1')], disabledPage)
+    suppressed.confirmSend()
+    suppressed.replaceNodes([userTurn('1'), element('div', { 'data-virtual-list-item-key': '2' }, [
+      element('div', { class: 'ds-assistant-message-main-content' }, [
+        element('p', {}, '< | | DSML | | calls>'),
+        element('p', {}, ['< | | DSML | | parameter name="command" string="true">', ...paramParts, '</ | | DSML | | parameter>']),
+        element('p', {}, '</ | | DSML | | invoke>'),
+        element('p', {}, '</ | | DSML | | calls>')
+      ])
+    ])])
+    suppressed.scan()
+    suppressed.tick(250)
+    assert.equal(suppressed.commands().length, 0)
+    assert.ok(suppressed.events.some(event => event.event === 'task-finished' &&
+      event.dsmlSuppressed === true && event.dsmlSuppressedReason === 'disabled' && event.dsmlCorruptedMarkdown === true))
+    assert.equal(suppressed.events.some(event => event.event === 'assistant-message'), false)
+  }
+})
+
+test('ingested DeepSeek raw replies restore exact unrendered DSML command text including paired * delimiters', () => {
+  const rawCommand = [
+    "Write-Output '=== curl /api/tags (noproxy) ==='",
+    "curl.exe --noproxy '*' -s -m 10 http://127.0.0.1:11501/api/tags",
+    "Write-Output ''",
+    "Write-Output '=== curl /api/version ==='",
+    "curl.exe --noproxy '*' -s -m 10 http://127.0.0.1:11501/api/version",
+    "Write-Output ''",
+    "Write-Output '=== ollama processes ==='",
+    'tasklist /FI "IMAGENAME eq ollama.exe" 2>&1',
+    "Write-Output '=== port 11501 listen ==='",
+    'netstat -ano | findstr 11501'
+  ].join('\n')
+
+  for (const variant of ['invoke', 'orphan']) {
+    const rawDsml = [
+      '<｜DSML｜calls>',
+      ...(variant === 'invoke' ? ['<｜DSML｜invoke name="command">'] : []),
+      `<｜DSML｜parameter name="command" string="true">${rawCommand}</｜DSML｜parameter>`,
+      '<｜DSML｜parameter name="description" string="true">验证 11501 端口 Ollama /api/tags 与 /api/version</｜DSML｜parameter>',
+      '<｜DSML｜parameter name="timeout_seconds" string="false">40</｜DSML｜parameter>',
+      '</｜DSML｜invoke>',
+      '</｜DSML｜calls>'
+    ].join('\n')
+    const app = fixture([userTurn('1')], DEEPSEEK_PAGE, { origin: 'https://chat.deepseek.com' })
+    app.confirmSend()
+    app.controller.updateDeepSeekRawState({ attached: true, pending: 0, lastSeenEndpoint: 'completion', lastError: '' })
+    assert.equal(app.controller.ingestDeepSeekRawReplies([{
+      endpoint: 'completion',
+      boundPath: '/a/chat/s/offline-fixture',
+      capturedAt: 1_000_005,
+      messageId: 12,
+      rawText: rawDsml
+    }]), 1)
+
+    // Rendered DOM mimics the exact user screenshot: `*` stripped and lines 3-5 wrapped in `<em>`.
+    app.replaceNodes([userTurn('1'), element('div', { 'data-virtual-list-item-key': '2' }, [
+      element('div', { class: 'ds-assistant-message-main-content' }, [
+        element('p', {}, '< | | DSML | | calls>'),
+        ...(variant === 'invoke' ? [element('p', {}, '< | | DSML | | invoke name="command">')] : []),
+        element('p', {}, [
+          "< | | DSML | | parameter name=\"command\" string=\"true\">Write-Output '=== curl /api/tags (noproxy) ==='",
+          element('br', {}),
+          "curl.exe --noproxy '' -s -m 10 ",
+          element('a', { href: 'http://127.0.0.1:11501/api/tags' }, 'http://127.0.0.1:11501/api/tags'),
+          element('br', {}),
+          element('em', {}, [
+            "Write-Output ''",
+            element('br', {}),
+            "Write-Output '=== curl /api/version ==='",
+            element('br', {}),
+            "curl.exe --noproxy '' -s -m 10 ",
+            element('a', { href: 'http://127.0.0.1:11501/api/version' }, 'http://127.0.0.1:11501/api/version')
+          ]),
+          element('br', {}),
+          "Write-Output ''",
+          element('br', {}),
+          "Write-Output '=== ollama processes ==='",
+          element('br', {}),
+          'tasklist /FI "IMAGENAME eq ollama.exe" 2>&1',
+          element('br', {}),
+          "Write-Output '=== port 11501 listen ==='",
+          element('br', {}),
+          'netstat -ano | findstr 11501</ | | DSML | | parameter>'
+        ]),
+        element('p', {}, '< | | DSML | | parameter name="description" string="true">验证 11501 端口 Ollama /api/tags 与 /api/version</ | | DSML | | parameter>'),
+        element('p', {}, '< | | DSML | | parameter name="timeout_seconds" string="false">40</ | | DSML | | parameter>'),
+        element('p', {}, '</ | | DSML | | invoke>'),
+        element('p', {}, '</ | | DSML | | calls>')
+      ])
+    ])])
+    app.scan()
+    app.tick(250)
+    assert.deepEqual(app.commands().map(event => [event.command, event.description, event.timeoutSeconds]), [[
+      rawCommand,
+      '验证 11501 端口 Ollama /api/tags 与 /api/version',
+      40
+    ]], variant)
+    assert.equal(app.events.some(event => event.reason === 'dsml-leak-detected'), false, variant)
+    assert.equal(app.events.some(event => event.event === 'task-finished'), false, variant)
+  }
+})
+
+test('ingested DeepSeek raw state defers while CDP read is pending and ignores stale history on live turns', () => {
+  const rawDsml = [
+    '<｜DSML｜calls>',
+    '<｜DSML｜invoke name="command">',
+    "<｜DSML｜parameter name=\"command\" string=\"true\">curl.exe --noproxy '*' http://127.0.0.1:11501/api/tags</｜DSML｜parameter>",
+    '<｜DSML｜parameter name="description" string="true">检查</｜DSML｜parameter>',
+    '</｜DSML｜invoke>',
+    '</｜DSML｜calls>'
+  ].join('\n')
+  const domTurn = () => element('div', { 'data-virtual-list-item-key': '2' }, [
+    element('div', { class: 'ds-assistant-message-main-content' }, [
+      element('p', {}, '< | | DSML | | calls>'),
+      element('p', {}, '< | | DSML | | invoke name="command">'),
+      element('p', {}, ["< | | DSML | | parameter name=\"command\" string=\"true\">curl.exe --noproxy '", element('em', {}, ''), "' http://127.0.0.1:11501/api/tags</ | | DSML | | parameter>"]),
+      element('p', {}, '< | | DSML | | parameter name="description" string="true">检查</ | | DSML | | parameter>'),
+      element('p', {}, '</ | | DSML | | invoke>'),
+      element('p', {}, '</ | | DSML | | calls>')
+    ])
+  ])
+
+  // History record works on manual re-check of a loaded turn.
+  const histApp = fixture([userTurn('1')], DEEPSEEK_PAGE, { origin: 'https://chat.deepseek.com' })
+  histApp.controller.ingestDeepSeekRawReplies([{
+    endpoint: 'history_messages', boundPath: '/a/chat/s/offline-fixture', capturedAt: 999_000, messageId: 2, rawText: rawDsml
+  }])
+  histApp.replaceNodes([userTurn('1'), domTurn()])
+  histApp.controller.checkNow()
+  assert.deepEqual(histApp.commands().map(event => event.command), ["curl.exe --noproxy '*' http://127.0.0.1:11501/api/tags"])
+
+  // A stale history record must NOT substitute for a live send wait.
+  const staleLiveApp = fixture([userTurn('1')], DEEPSEEK_PAGE, { origin: 'https://chat.deepseek.com' })
+  staleLiveApp.controller.ingestDeepSeekRawReplies([{
+    endpoint: 'history_messages', boundPath: '/a/chat/s/offline-fixture', capturedAt: 1_000_005, messageId: 2, rawText: rawDsml
+  }])
+  staleLiveApp.confirmSend()
+  staleLiveApp.replaceNodes([userTurn('1'), domTurn()])
+  staleLiveApp.scan()
+  staleLiveApp.tick(250)
+  assert.equal(staleLiveApp.commands().length, 0, 'stale history ignored on live wait')
+
+  // Pending CDP response read defers leak handling until the raw record arrives.
+  const pendingApp = fixture([userTurn('1')], DEEPSEEK_PAGE, { origin: 'https://chat.deepseek.com' })
+  pendingApp.confirmSend()
+  pendingApp.controller.updateDeepSeekRawState({ attached: true, pending: 1, lastSeenEndpoint: 'completion', lastError: '' })
+  pendingApp.replaceNodes([userTurn('1'), domTurn()])
+  pendingApp.scan()
+  assert.equal(pendingApp.events.some(event => event.reason === 'dsml-leak-detected'), false, 'waits while CDP read is pending')
+  pendingApp.controller.updateDeepSeekRawState({ attached: true, pending: 0, lastSeenEndpoint: 'completion', lastError: '' })
+  pendingApp.controller.ingestDeepSeekRawReplies([{
+    endpoint: 'completion', boundPath: '/a/chat/s/offline-fixture', capturedAt: 1_000_005, messageId: 3, rawText: rawDsml
+  }])
+  pendingApp.tick(800)
+  assert.deepEqual(pendingApp.commands().map(event => event.command), ["curl.exe --noproxy '*' http://127.0.0.1:11501/api/tags"])
+})
+
+test('matched raw source that is still malformed DSML retries without blaming Markdown rewriting', () => {
+  const malformedRaw = [
+    '<｜DSML｜calls>',
+    '<｜DSML｜invoke name="command">rg -n "x" README.md</｜DSML｜parameter>',
+    '</｜DSML｜invoke>',
+    '</｜DSML｜calls>'
+  ].join('\n')
+  const page = { ...DEEPSEEK_PAGE, nativeEdit: { ...DEEPSEEK_PAGE.nativeEdit, retryDsmlByEditing: false } }
+  const app = fixture([userTurn('1')], page, { origin: 'https://chat.deepseek.com' })
+  app.confirmSend()
+  app.controller.updateDeepSeekRawState({ attached: true, pending: 0, lastSeenEndpoint: 'completion', lastError: '' })
+  app.controller.ingestDeepSeekRawReplies([{
+    endpoint: 'completion', boundPath: '/a/chat/s/offline-fixture', capturedAt: 1_000_005, messageId: 4, rawText: malformedRaw
+  }])
+  app.replaceNodes([userTurn('1'), dsmlTurn('2', malformedRaw.split('\n'))])
+  app.scan()
+  app.tick(250)
+  assert.equal(app.commands().length, 0)
+  const finished = app.events.find(event => event.event === 'task-finished')
+  assert.equal(finished.dsmlSuppressed, true)
+  assert.equal(finished.dsmlSuppressedReason, 'disabled')
+  assert.equal(finished.dsmlRawStatus, 'matched')
+  assert.equal(finished.dsmlRawEndpoint, 'completion')
+  assert.equal(finished.dsmlCorruptedMarkdown, undefined)
 })

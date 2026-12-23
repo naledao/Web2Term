@@ -267,6 +267,8 @@ export interface PageAdapter {
       stepMs: number
     }
   }
+  /** Passively capture unrendered raw response text from same-origin chat streams (DeepSeek). */
+  rawResponseCapture?: 'deepseek'
   /** Attachment acknowledgements only; never used as command message identities. */
   fileTurnPositionAttr?: string
   /** The list position can live on a surrounding row rather than the user wrapper. */
@@ -1084,6 +1086,7 @@ export const DEEPSEEK_PAGE: PageAdapter = {
    * and a 继续生成 button sits on its action row. Matched by text — its classes were
    * not captured.
    */
+  rawResponseCapture: 'deepseek',
   continueButtonLabels: ['继续生成'],
   /*
    * From the user's 2026-10-26 screenshot and reply log: the reasoning header read 已停止, the

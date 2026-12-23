@@ -213,10 +213,12 @@
   // A native edit-and-resend of the last user message that is waiting for generation to start.
   let nativeEditRetry = null
   // Abnormal tagged replies share a bounded unchanged-resend budget; reset by a genuine send.
-  let safetyLeak = { count: 0, busy: false, failedKey: null }
+  let safetyLeak = { count: 0, busy: false, failedKey: null, exhausted: false }
   // Server-unavailable user rows retry by edit-and-resend with linear backoff (+stepMs) and no cap.
   let serverUnavailableRetry = { count: 0, pressedAt: 0, errorAt: 0, failedKey: null }
   let serverUnavailableTimer = null
+  let dsmlRawWait = null
+  let lastReplyWaitReason = ''
   const resetServerUnavailableRetry = () => {
     if (serverUnavailableTimer) { clearTimeout(serverUnavailableTimer); serverUnavailableTimer = null }
     serverUnavailableRetry = { count: 0, pressedAt: 0, errorAt: 0, failedKey: null }
@@ -573,6 +575,8 @@
     pendingAssistantCompletion = null
     pendingComputerRecognition = null
     emptyTextRetry = null
+    dsmlRawWait = null
+    lastReplyWaitReason = reason
     geminiRefusal = commandResult ? { path: location.pathname, generation: state.taskPromptGeneration, pageEpoch: computerPageEpoch, since } : null
     // Manual checkNow is allowed for legacy commands, but cannot re-arm desktop history.
     const confirmedSend = ['user-sent', 'result-sent', 'file-send-submitted', 'smart-ui-sent', 'user-edited'].includes(reason)
@@ -613,7 +617,7 @@
     }
     // Only a new message starts a fresh retry budget; a resend of the same one keeps counting.
     if (confirmedSend && reason !== 'user-edited') {
-      safetyLeak = { count: 0, busy: false, failedKey: null }
+      safetyLeak = { count: 0, busy: false, failedKey: null, exhausted: false }
       resetServerUnavailableRetry()
     }
     if (reason === 'message-retry') resetServerUnavailableRetry()
@@ -653,13 +657,26 @@
   const DSML_OPEN = String.raw`<\s*[\s|｜]*DSML[\s|｜]*`
   const DSML_CLOSE = String.raw`<\s*\/[\s|｜]*DSML[\s|｜]*`
   const DSML_INVOKE = new RegExp(`${DSML_OPEN}(invoke|invocation)\\s+name\\s*=\\s*"([^"]+)"\\s*>([\\s\\S]*?)${DSML_CLOSE}\\1\\s*>`, 'g')
-  const DSML_PARAMETER = new RegExp(`${DSML_OPEN}parameter\\s+name\\s*=\\s*"([^"]+)"([^>]*)>([\\s\\S]*?)${DSML_CLOSE}parameter\\s*>`, 'g')
+  // Allow a closing `parameter>` that lost its leading `</` only at a real parameter/block boundary.
+  const DSML_PARAMETER = new RegExp(`${DSML_OPEN}parameter\\s+name\\s*=\\s*"([^"]+)"([^>]*)>([\\s\\S]*?)(?:${DSML_CLOSE}parameter\\s*>|(?:${DSML_OPEN}|[|｜][\\s|｜]*DSML[\\s|｜]*)parameter\\s*>(?=\\s*(?:$|${DSML_OPEN}parameter\\s+name\\s*=|${DSML_CLOSE}(?:invoke|invocation|\\w*calls)\\s*>)))`, 'g')
   const DSML_WRAPPER = new RegExp(`(?:${DSML_OPEN}|${DSML_CLOSE})\\w*calls\\s*>`, 'g')
   const DSML_INVOKE_START = new RegExp(`${DSML_OPEN}(?:invoke|invocation)\\s+name\\s*=`)
+  // DeepSeek sometimes drops `<｜DSML｜invoke name="command">`, `</｜DSML｜invoke>`, or both while keeping the calls wrapper.
+  const DSML_ORPHAN_INVOKE_START = new RegExp(`${DSML_OPEN}\\w*calls\\s*>\\s*${DSML_OPEN}parameter\\s+name\\s*=`)
+  const DSML_ORPHAN_INVOKE = new RegExp(
+    `${DSML_OPEN}(\\w*calls)\\s*>\\s*(?:${DSML_OPEN}(invoke|invocation)\\s+name\\s*=\\s*"([^"]+)"\\s*>\\s*)?(${DSML_OPEN}parameter\\s+name\\s*=[\\s\\S]*?)(?:${DSML_CLOSE}(?:invoke|invocation)\\s*>\\s*)?${DSML_CLOSE}\\1\\s*>`,
+    'g'
+  )
+  const DSML_PARAM_OPEN_RE = new RegExp(`${DSML_OPEN}parameter\\s+name\\s*=\\s*"[^"]+"[^>]*>`, 'g')
+  const DSML_PARAM_CLOSE_RE = new RegExp(`(?:${DSML_CLOSE}|[|｜][\\s|｜]*DSML[\\s|｜]*)parameter\\s*>`, 'g')
   const DSML_COMPUTER_START = new RegExp(`${DSML_OPEN}(?:invoke|invocation)\\s+name\\s*=\\s*"\\s*computer\\s*"`)
   const DSML_TOOLS = ['read_files', 'questions', 'question', 'read_tool_prompt', 'read_project_notes', 'rules_list', 'rules_read', 'rules_save']
+  const DSML_COMMAND_KEYS = new Set(['command', 'description', 'timeout_seconds', 'background', 'background_kind', 'readiness'])
   const looksLikeJsonEnvelope = (text) => /^(?:```(?:json)?\s*)?(?:\{|\[)/i.test(String(text || '').trimStart())
-  const looksLikeDsmlToolCall = (text) => DSML_INVOKE_START.test(String(text || ''))
+  const looksLikeDsmlToolCall = (text) => {
+    const raw = String(text || '')
+    return DSML_INVOKE_START.test(raw) || DSML_ORPHAN_INVOKE_START.test(raw)
+  }
   const looksLikeDsmlComputerCall = (text) => !looksLikeJsonEnvelope(text) && DSML_COMPUTER_START.test(String(text || ''))
   // Any DSML tag still present after normalization: an unknown tool, or a malformed invoke/close tag
   // (user screenshot 2026-11-03: `invoke name="command">rg …</｜DSML｜parameter>`, no parameter tag;
@@ -675,21 +692,27 @@
     }
     return null
   }
-  const dsmlRequest = (name, body) => {
-    const tool = name.trim()
+  const parseDsmlParameters = (body, rejectDuplicates = false) => {
     const params = Object.create(null)
     let offset = 0
     for (const match of body.matchAll(DSML_PARAMETER)) {
       if (body.slice(offset, match.index).trim()) return null
       const [, key, attributes, rawValue] = match
+      const name = key.trim()
+      if (rejectDuplicates && Object.prototype.hasOwnProperty.call(params, name)) return null
       const raw = rawValue.trim()
       if (DSML_MARKUP.test(raw)) return null
       const string = /string\s*=\s*"(true|false)"/.exec(attributes)?.[1]
       const json = string === 'true' ? null : string === 'false' || /^[[{]/.test(raw) ? dsmlJson(raw) : null
-      params[key.trim()] = json ? json.value : raw
+      params[name] = json ? json.value : raw
       offset = match.index + match[0].length
     }
-    if (body.slice(offset).trim()) return null
+    return body.slice(offset).trim() ? null : params
+  }
+  const dsmlRequest = (name, body) => {
+    const tool = name.trim()
+    const params = parseDsmlParameters(body)
+    if (!params) return null
     if (tool === 'read_files') {
       // Native DSML sometimes uses paths:string[] without the JSON contract's description.
       // Adapt only an unambiguous list; the normal file validator still enforces every limit.
@@ -703,6 +726,22 @@
     // The command tool has no `type`; its discriminator is a leading `command` field.
     if (typeof params.command === 'string') return { command: params.command, ...params }
     return null
+  }
+  // Recover only unambiguous calls when DeepSeek omitted the opening and/or closing invoke tag.
+  const dsmlOrphanRequest = (name, body) => {
+    if (typeof name === 'string') {
+      const tool = name.trim()
+      if (tool === 'computer') return null
+      const params = parseDsmlParameters(body, true)
+      if (!params) return null
+      if (DSML_TOOLS.includes(tool)) return { type: tool, ...params }
+      if (typeof params.command === 'string') return { command: params.command, ...params }
+      return null
+    }
+    const params = parseDsmlParameters(body, true)
+    if (!params || typeof params.command !== 'string') return null
+    if (!Object.keys(params).every(key => DSML_COMMAND_KEYS.has(key))) return null
+    return { command: params.command, ...params }
   }
   // The native tool name supplies type=computer, and this adapter speaks protocol v1.
   // Preserve duplicate fields and typed JSON bytes for the shared strict validator;
@@ -741,6 +780,11 @@
       if (!request) return match
       converted = true
       return computer ? request : JSON.stringify(request)
+    }).replace(DSML_ORPHAN_INVOKE, (match, _wrapper, _invokeTag, name, body) => {
+      const request = dsmlOrphanRequest(name, body)
+      if (!request) return match
+      converted = true
+      return JSON.stringify(request)
     })
     return converted ? replaced.replace(DSML_WRAPPER, '').replace(/\n{3,}/g, '\n\n').trim() : text
   }
@@ -800,23 +844,200 @@
 
   let assistantThinkingPrefix = null
   let assistantThinkingStatus = null
-  const readVisibleReplyText = (root, skipSelector = '.sr-only') => {
+  const isAsciiWord = (ch) => !!ch && /[A-Za-z0-9]/.test(ch)
+  const updateDsmlParamState = (dsmlState, text) => {
+    if (!dsmlState || !text.includes('DSML')) return
+    const events = []
+    for (const match of text.matchAll(DSML_PARAM_OPEN_RE)) events.push([match.index ?? 0, true])
+    for (const match of text.matchAll(DSML_PARAM_CLOSE_RE)) events.push([match.index ?? 0, false])
+    events.sort((a, b) => a[0] - b[0])
+    for (const [, open] of events) dsmlState.inParam = open
+  }
+  const nextVisibleChar = (node, root, skipSelector) => {
+    const block = /^(?:p|div|section|article|blockquote|li|h[1-6]|tr|table|ul|ol|figure)$/
+    const firstChar = (current) => {
+      if (!current) return ''
+      if (current.nodeType === Node.TEXT_NODE) return String(current.nodeValue || '')[0] || ''
+      if (current.nodeType !== Node.ELEMENT_NODE) return ''
+      const tag = String(current.tagName || '').toLowerCase()
+      if (tag === 'script' || tag === 'style' || (skipSelector && current.matches?.(skipSelector))) return ''
+      if (tag === 'br' || block.test(tag)) return '\n'
+      for (const child of current.childNodes || []) {
+        const ch = firstChar(child)
+        if (ch) return ch
+      }
+      return ''
+    }
+    for (let cur = node; cur && cur !== root; cur = cur.parentElement) {
+      const parent = cur.parentElement
+      if (!parent?.childNodes) break
+      const index = [...parent.childNodes].indexOf(cur)
+      for (let i = index + 1; i < parent.childNodes.length; i += 1) {
+        const ch = firstChar(parent.childNodes[i])
+        if (ch) return ch
+      }
+      if (block.test(String(parent.tagName || '').toLowerCase())) return '\n'
+    }
+    return ''
+  }
+  const RAW_CAPTURE_KEY = '__w2tDeepSeekRawCapture'
+  const DEEPSEEK_RAW_MAX_RECORDS = 24
+  const DEEPSEEK_RAW_MAX_TEXT = 512_000
+  const rawMatchKey = (text) => String(text || '')
+    .replace(/(?:<\s*\/?\s*)?[\s|｜]*DSML[\s|｜]*(?=(?:invoke|invocation|parameter|\w*calls)\b)/g, 'DSML')
+    .replace(/⇒/g, '=>')
+    .replace(/→/g, '->')
+    .replace(/←/g, '<-')
+    .replace(/≠/g, '!=')
+    .replace(/≤/g, '<=')
+    .replace(/≥/g, '>=')
+    .replace(/×/g, '*')
+    .replace(/—/g, '--')
+    .replace(/–/g, '-')
+    .replace(/[‘’]/g, "'")
+    .replace(/[“”]/g, '"')
+    .replace(/[\s|｜*_`~$]+/g, '')
+  const rawMatchKeyRelaxed = (text) => rawMatchKey(
+    String(text || '').replace(/^[ \t]*(?:#{1,6}|>|[-+])[ \t]+/gm, '')
+  )
+  const ensureDeepSeekRawStore = () => {
+    if (typeof window === 'undefined') return null
+    if (!window[RAW_CAPTURE_KEY]) {
+      window[RAW_CAPTURE_KEY] = {
+        attached: false,
+        pending: 0,
+        lastSeenEndpoint: '',
+        lastError: '',
+        records: []
+      }
+    }
+    return window[RAW_CAPTURE_KEY]
+  }
+  const deepSeekRawStore = () => (typeof window !== 'undefined' ? window[RAW_CAPTURE_KEY] || null : null)
+  const pushDeepSeekRawRecord = (store, record) => {
+    if (!store || !record || typeof record !== 'object') return false
+    const rawText = typeof record.rawText === 'string' ? record.rawText.slice(0, DEEPSEEK_RAW_MAX_TEXT) : ''
+    const boundPath = typeof record.boundPath === 'string' ? record.boundPath : ''
+    const endpoint = typeof record.endpoint === 'string' ? record.endpoint : ''
+    if (!rawText || !boundPath || !endpoint) return false
+    store.records.push({
+      endpoint,
+      boundPath,
+      capturedAt: Number.isFinite(record.capturedAt) ? Number(record.capturedAt) : Date.now(),
+      messageId: Number.isSafeInteger(record.messageId) ? record.messageId : null,
+      rawText,
+      matchKey: rawMatchKey(rawText),
+      relaxedKey: rawMatchKeyRelaxed(rawText)
+    })
+    if (store.records.length > DEEPSEEK_RAW_MAX_RECORDS) {
+      store.records.splice(0, store.records.length - DEEPSEEK_RAW_MAX_RECORDS)
+    }
+    return true
+  }
+  const rawRecordMatchesCurrentPath = (rec) => {
+    const path = location?.pathname || ''
+    if (rec.boundPath === path) return true
+    return rec.boundPath === '/' && path.startsWith('/a/chat/s/') &&
+      (state.awaitingReplySince === 0 || (rec.capturedAt ?? 0) >= state.awaitingReplySince - 5000)
+  }
+  const hasPendingRawDeepSeekReply = () => {
+    const store = deepSeekRawStore()
+    return !!store && store.pending > 0
+  }
+  const findMatchingRawDeepSeekReply = (domText) => {
+    const store = deepSeekRawStore()
+    if (!store || !store.records.length || !DSML_MARKUP.test(String(domText || ''))) return null
+    const domKey = rawMatchKey(domText)
+    const domRelaxed = rawMatchKeyRelaxed(domText)
+    if (!domKey) return null
+    const requireFresh = state.awaitingReplySince > 0 && lastReplyWaitReason !== 'manual-resume'
+    let relaxedHit = null
+    for (let i = store.records.length - 1; i >= 0; i -= 1) {
+      const rec = store.records[i]
+      if (!rawRecordMatchesCurrentPath(rec)) continue
+      if (requireFresh && (rec.endpoint === 'history_messages' || rec.capturedAt < state.awaitingReplySince - 2000)) continue
+      if (rec.matchKey === domKey) return rec.rawText
+      if (!relaxedHit && domRelaxed && rec.relaxedKey === domRelaxed) relaxedHit = rec.rawText
+    }
+    return relaxedHit
+  }
+  const dsmlRawMismatchInfo = (domText) => {
+    const store = deepSeekRawStore()
+    if (!store || !store.records.length) return null
+    const candidate = [...store.records].reverse().find(rawRecordMatchesCurrentPath)
+    if (!candidate) return null
+    const domKey = rawMatchKey(domText)
+    const rawKey = candidate.matchKey
+    const minLen = Math.min(domKey.length, rawKey.length)
+    let diffAt = minLen
+    for (let i = 0; i < minLen; i += 1) {
+      if (domKey[i] !== rawKey[i]) { diffAt = i; break }
+    }
+    return {
+      domLen: String(domText || '').length,
+      domKeyLen: domKey.length,
+      rawLen: candidate.rawText.length,
+      rawKeyLen: rawKey.length,
+      diffAt,
+      domCode: diffAt < domKey.length ? domKey.charCodeAt(diffAt) : -1,
+      rawCode: diffAt < rawKey.length ? rawKey.charCodeAt(diffAt) : -1,
+      recordCount: store.records.length,
+      endpoint: candidate.endpoint,
+      ageMs: Math.max(0, Date.now() - (candidate.capturedAt || 0)),
+      awaitingAgeMs: state.awaitingReplySince > 0 ? Math.max(0, Date.now() - state.awaitingReplySince) : -1,
+      lastReplyWaitReason
+    }
+  }
+  const dsmlRawDiagnostics = (rawMatch) => {
+    const store = deepSeekRawStore()
+    const status = rawMatch ? 'matched'
+      : hasPendingRawDeepSeekReply() ? 'pending'
+      : !store?.attached ? 'no-hook'
+      : !store.lastSeenEndpoint ? 'no-response'
+      : 'missing'
+    return {
+      dsmlRawStatus: status,
+      ...(store?.lastSeenEndpoint ? { dsmlRawEndpoint: store.lastSeenEndpoint } : {})
+    }
+  }
+
+  const DSML_INLINE_MARKDOWN_SELECTOR = 'em, i, strong, b, del, s, code'
+  const readVisibleReplyText = (root, skipSelector = '.sr-only', dsmlState = null) => {
     const block = /^(?:p|div|section|article|blockquote|li|h[1-6]|tr|table|ul|ol|figure)$/
     const readableMath = (current) => {
       if (current.nodeType === Node.TEXT_NODE) return String(current.nodeValue || '')
       if (current.nodeType !== Node.ELEMENT_NODE || /^(?:annotation|annotation-xml|style|script)$/i.test(String(current.tagName || ''))) return ''
       return [...(current.childNodes || [])].map(readableMath).join('')
     }
-    const walk = (current) => {
+    const noteChar = (value, active) => {
+      if (active && value) active.lastChar = value[value.length - 1]
+    }
+    const walk = (current, active = dsmlState) => {
       if (!current) return ''
-      if (current.nodeType === Node.TEXT_NODE) return String(current.nodeValue || '')
+      if (current.nodeType === Node.TEXT_NODE) {
+        const text = String(current.nodeValue || '')
+        updateDsmlParamState(active, text)
+        noteChar(text, active)
+        return text
+      }
       if (current.nodeType !== Node.ELEMENT_NODE) return ''
       const tag = String(current.tagName || '').toLowerCase()
       if (tag === 'script' || tag === 'style' || (skipSelector && current.matches?.(skipSelector))) return ''
       const viewer = geminiViewerCodeBlockOf(current)
-      if (viewer) return '\n' + viewer.text + '\n'
-      if (tag === 'br') return '\n'
-      if (tag === 'pre') return '\n' + String(current.innerText || '') + '\n'
+      if (viewer) {
+        const out = '\n' + viewer.text + '\n'
+        noteChar(out, active)
+        return out
+      }
+      if (tag === 'br') {
+        noteChar('\n', active)
+        return '\n'
+      }
+      if (tag === 'pre') {
+        const out = '\n' + String(current.innerText || '') + '\n'
+        noteChar(out, active)
+        return out
+      }
       // DeepSeek renders pairs of `$` inside prose (including DSML commands) as KaTeX.
       // Restore the exact TeX source without trimming spaces so PowerShell variables stay intact,
       // and never concatenate MathML + visual HTML.
@@ -824,30 +1045,103 @@
         const annotation = current.querySelector?.('annotation[encoding="application/x-tex"]')
         const tex = String(annotation?.textContent || '')
         const display = current.matches('.katex-display') || current.getAttribute?.('display') === 'block'
-        if (tex) return display ? '$$' + tex + '$$' : '$' + tex + '$'
+        if (tex) {
+          const out = display ? '$$' + tex + '$$' : '$' + tex + '$'
+          noteChar(out, active)
+          return out
+        }
         const visual = current.querySelector?.('.katex-html') || (tag === 'math' ? current : current.querySelector?.('math')) || current.querySelector?.('mrow')
-        return String((visual ? readableMath(visual) : '') || current.getAttribute?.('aria-label') || '')
+        const out = String((visual ? readableMath(visual) : '') || current.getAttribute?.('aria-label') || '')
+        noteChar(out, active)
+        return out
       }
-      const body = [...(current.childNodes || [])].map(walk).join('')
-      return block.test(tag) ? '\n' + body + '\n' : body
+      // Quoted blockquotes may contain literal DSML examples; never flip param tracking inside them.
+      if (tag === 'blockquote') {
+        const body = [...(current.childNodes || [])].map((child) => walk(child, null)).join('')
+        const out = '\n' + body + '\n'
+        noteChar(out, active)
+        return out
+      }
+      // DeepSeek renders DSML prose as Markdown, stripping inline formatting delimiters.
+      // Inside a DSML parameter, restore only provably unambiguous delimiters (CommonMark §6.2);
+      // flag ambiguous ones (e.g. non-intraword `*` vs `_`, `**` vs `__`, `<del>`, ambiguous backticks).
+      if (active?.inParam && (tag === 'em' || tag === 'i' || tag === 'strong' || tag === 'b' || tag === 'del' || tag === 's')) {
+        const prevChar = active.lastChar
+        const nextChar = nextVisibleChar(current, root, skipSelector)
+        const body = [...(current.childNodes || [])].map((child) => walk(child, active)).join('')
+        if (!body) {
+          active.ambiguous = true
+          return body
+        }
+        if ((tag === 'em' || tag === 'i') && (isAsciiWord(prevChar) || isAsciiWord(nextChar))) {
+          const out = '*' + body + '*'
+          noteChar(out, active)
+          return out
+        }
+        if ((tag === 'strong' || tag === 'b') && (isAsciiWord(prevChar) || isAsciiWord(nextChar))) {
+          const out = '**' + body + '**'
+          noteChar(out, active)
+          return out
+        }
+        active.ambiguous = true
+        return body
+      }
+      if (tag === 'code') {
+        if (!active?.inParam) return [...(current.childNodes || [])].map((child) => walk(child, null)).join('')
+        const body = [...(current.childNodes || [])].map((child) => walk(child, null)).join('')
+        if (body && !body.includes('`') && body.trim() === body) {
+          const out = '`' + body + '`'
+          noteChar(out, active)
+          return out
+        }
+        active.ambiguous = true
+        noteChar(body, active)
+        return body
+      }
+      const body = [...(current.childNodes || [])].map((child) => walk(child, active)).join('')
+      const out = block.test(tag) ? '\n' + body + '\n' : body
+      if (block.test(tag)) noteChar('\n', active)
+      return out
     }
     return walk(root).replace(/[ \t]*\n[ \t]*(?:\n[ \t]*)+/g, '\n\n').trim()
+  }
+  const dsmlHasCorruptedMarkdown = (root) => {
+    if (!root || !root.childNodes || !root.querySelector?.(DSML_INLINE_MARKDOWN_SELECTOR)) return false
+    if (!DSML_MARKUP.test(String(root.textContent || ''))) return false
+    const skip = ['.sr-only', PAGE.assistantReplyStatusSelector].filter(Boolean).join(', ')
+    const dsmlState = { inParam: false, ambiguous: false, lastChar: '' }
+    readVisibleReplyText(root, skip, dsmlState)
+    return dsmlState.ambiguous
   }
   const readReplySectionText = (root) => {
     if (!root) return ''
     // Screen-reader badges lacking the announcement prefix (e.g. Claude's "running"
     // status) still appear in `innerText`; read non-sr text when `.sr-only` is present.
-    // Rendered math nodes are also walked so paired `$` signs round-trip via TeX annotation.
+    // Rendered math nodes and DSML inline Markdown nodes are walked so delimiters round-trip safely.
     const skip = ['.sr-only', PAGE.assistantReplyStatusSelector].filter(Boolean).join(', ')
     const hasMath = !!root.querySelector?.('.katex-display, .katex, math')
-    const text = (root.querySelector?.(skip) || hasMath || hasGeminiViewerCodeBlock(root)) && root.childNodes ? readVisibleReplyText(root, skip) : String(root.innerText || '')
+    const hasDsmlInline = DSML_MARKUP.test(String(root.textContent || '')) && !!root.querySelector?.(DSML_INLINE_MARKDOWN_SELECTOR)
+    const dsmlState = hasDsmlInline ? { inParam: false, ambiguous: false, lastChar: '' } : null
+    const text = (root.querySelector?.(skip) || hasMath || hasDsmlInline || hasGeminiViewerCodeBlock(root)) && root.childNodes
+      ? readVisibleReplyText(root, skip, dsmlState)
+      : String(root.innerText || '')
     const leadingText = PAGE.assistantReplyAnnouncementPrefix ? text.trimStart() : text
     const announcement = replyAnnouncementOf(root, leadingText)
     let reply = announcement ? leadingText.slice(announcement.length).trimStart() : text
     const thinkingStatus = assistantThinkingStatus || (PAGE.assistantThinkingStatusPattern ? new RegExp(PAGE.assistantThinkingStatusPattern) : null)
     if (thinkingStatus) reply = reply.replace(thinkingStatus, '')
     // Keep the caption in the Markdown capture so the focus view can show it as reasoning.
-    return normalizeDsmlToolCalls(assistantThinkingPrefix ? reply.replace(assistantThinkingPrefix, '') : reply)
+    const stripped = assistantThinkingPrefix ? reply.replace(assistantThinkingPrefix, '') : reply
+    // Prefer the verbatim unrendered DeepSeek response when passively captured for this turn,
+    // so Markdown italic/KaTeX/backticks never alter DSML command text.
+    if (PAGE.rawResponseCapture === 'deepseek' && DSML_MARKUP.test(stripped)) {
+      const rawMatch = findMatchingRawDeepSeekReply(stripped)
+      if (rawMatch) {
+        const normalized = normalizeDsmlToolCalls(rawMatch)
+        return DSML_MARKUP.test(normalized) ? rawMatch : normalized
+      }
+    }
+    return dsmlState?.ambiguous ? stripped : normalizeDsmlToolCalls(stripped)
   }
   const readReplyText = (node) => {
     const roots = replySectionsOf(node)
@@ -6667,8 +6961,13 @@
   }
   const dsmlInProse = (text, node) => {
     if (!DSML_MARKUP.test(String(text || '')) || looksLikeJsonEnvelope(text)) return false
+    if (typeof findMatchingRawDeepSeekReply === 'function') {
+      const rawMatch = findMatchingRawDeepSeekReply(text)
+      if (rawMatch) return DSML_MARKUP.test(normalizeDsmlToolCalls(rawMatch))
+    }
     const root = node ? replyRootOf(node) : null
     if (!root) return true
+    if (typeof dsmlHasCorruptedMarkdown === 'function' && dsmlHasCorruptedMarkdown(root)) return true
     let prose = String(root.textContent || '')
     for (const quoted of root.querySelectorAll('pre, code, blockquote')) {
       if (!quoted.parentElement?.closest('pre, code, blockquote')) prose = prose.replace(String(quoted.textContent || ''), '')
@@ -6702,6 +7001,7 @@
     report({ event: 'native-edit', reason: `${nativeRetryPrefix(kind)}-detected`, messageId, attempt: safetyLeak.count })
     if (safetyLeak.count >= 2) {
       safetyLeak.failedKey = messageId
+      safetyLeak.exhausted = true
       report({ event: 'native-edit', reason: `${nativeRetryPrefix(kind)}-limit`, messageId, attempt: safetyLeak.count })
       return false
     }
@@ -8250,6 +8550,17 @@
       state.lastCommandMessageId = messageId
       setReplyWaiting(0, 'non-command-reply', messageId)
       const dsmlSuppressed = dsmlInProse(text, latest)
+      const dsmlRawMatch = dsmlSuppressed ? findMatchingRawDeepSeekReply(text) : null
+      const dsmlSuppressedReason = !dsmlSuppressed ? undefined
+        : !PAGE.nativeEdit?.retryDsmlByEditing ? 'disabled'
+        : safetyLeak.exhausted && safetyLeak.failedKey === messageId ? 'limit'
+        : 'failed'
+      const dsmlCorruptedMarkdown = dsmlSuppressed && !dsmlRawMatch && dsmlHasCorruptedMarkdown(replyRootOf(latest))
+      const dsmlRawMeta = dsmlSuppressed && PAGE.rawResponseCapture === 'deepseek' ? dsmlRawDiagnostics(dsmlRawMatch) : null
+      if (dsmlSuppressed && PAGE.rawResponseCapture === 'deepseek' && !dsmlRawMatch) {
+        const mismatch = dsmlRawMismatchInfo(text)
+        if (mismatch) report({ event: 'dsml-raw-mismatch', ...mismatch })
+      }
       if (completed || dsmlSuppressed) {
         state.taskActive = false
         if (completed) {
@@ -8268,7 +8579,13 @@
         if (fallback) watchFallbackMarkdown(latest, messageId, completion.path)
       }
       report({ event: 'task-finished', messageId, completed, live: true,
-        ...(dsmlSuppressed ? { dsmlSuppressed: true } : {}),
+        ...(dsmlSuppressed ? {
+          dsmlSuppressed: true,
+          dsmlSuppressedReason,
+          dsmlRetryCount: safetyLeak.count,
+          ...(dsmlCorruptedMarkdown ? { dsmlCorruptedMarkdown: true } : {}),
+          ...(dsmlRawMeta || {})
+        } : {}),
         taskPromptGeneration: completion.generation, pagePath: completion.path,
         ...completionSource, computerPageEpoch })
       if (refusal) {
@@ -8406,6 +8723,15 @@
     if (replyIsGenerating(node)) {
       noteScan(messageId, 'still-generating')
       return
+    }
+    if (PAGE.rawResponseCapture === 'deepseek' && DSML_MARKUP.test(text) && hasPendingRawDeepSeekReply()) {
+      if (!dsmlRawWait || dsmlRawWait.messageId !== messageId) dsmlRawWait = { messageId, startedAt: Date.now() }
+      if (Date.now() - dsmlRawWait.startedAt < 2000) {
+        scheduleCheck()
+        return
+      }
+    } else {
+      dsmlRawWait = null
     }
     const unrenderedProtocol = !focusReviewToken && hasUnrenderedProtocolCodeBlock(node)
     if (text.trim()) {
@@ -9833,6 +10159,25 @@
       dotReply.toolMessageId === scope.messageId && dotReply.fileRequestId === scope.messageId)
 
   window[STATE_KEY] = {
+    updateDeepSeekRawState(meta) {
+      const store = ensureDeepSeekRawStore()
+      if (!store || !meta || typeof meta !== 'object') return false
+      if (typeof meta.attached === 'boolean') store.attached = meta.attached
+      if (Number.isSafeInteger(meta.pending) && meta.pending >= 0) store.pending = meta.pending
+      if (typeof meta.lastSeenEndpoint === 'string') store.lastSeenEndpoint = meta.lastSeenEndpoint
+      if (typeof meta.lastError === 'string') store.lastError = meta.lastError
+      return true
+    },
+    ingestDeepSeekRawReplies(records) {
+      const store = ensureDeepSeekRawStore()
+      if (!store || !Array.isArray(records)) return 0
+      let added = 0
+      for (const record of records) {
+        if (pushDeepSeekRawRecord(store, record)) added += 1
+      }
+      if (added > 0) scheduleCheck()
+      return added
+    },
     questionSourceMessageId(answer) {
       const node = queryAllAssistant().find(candidate => replyRootOf(candidate) === answer)
       return node ? turnKeyOf(node) : null
@@ -10523,11 +10868,12 @@
           state.programmatic = false
           fileSend = null
         }
-        PAGE = { ...PAGE, dotChat: false, computerUseRequests: false, computerPositionUserBoundary: false, computerReplyIgnoreSelectors: [], computerReplyAllRoots: false, conversationPathPattern: '', newChatPathPattern: '', ignoreHiddenReplyNodes: false, assistantRoleSelectors: [], replyStreamingAttribute: '', messageIdAttrs: [], disabledControlSelectors: [], conversationLinkSelectors: [], syncVisibleConversationLinks: false, continueButtonLabels: [], stoppedReplyLabels: [], replyError: null, failedReplyRetry: null, focus: null, nativeEdit: null, answerCharts: null, fileTurnPositionAttr: '', fileTurnPositionSelector: '', fileAssistantSelectors: [], fileUserTurnSelector: '', fileUserTurnFallbackSelector: '', fileUserTurnKeyAttr: '', fileUserTurnIdAttr: '', fileImagesMayUseNames: false, fileDuplicateNameSuffix: false, fileSplitNameCards: false, fileAttachmentCardSelector: '', fileDraftCardSelector: '', fileDraftIgnoreSelector: '', fileDraftImageSelector: '', fileSentImageSelector: '', fileDraftNameReferenceAttribute: '', fileUploadProgressSelector: '', fileComposerRootSelector: '', fileUploadMenuSelectors: [], fileLocalUploadSelector: '', fileLocalUploadLabels: [],
+        PAGE = { ...PAGE, dotChat: false, computerUseRequests: false, computerPositionUserBoundary: false, computerReplyIgnoreSelectors: [], computerReplyAllRoots: false, conversationPathPattern: '', newChatPathPattern: '', ignoreHiddenReplyNodes: false, assistantRoleSelectors: [], replyStreamingAttribute: '', messageIdAttrs: [], disabledControlSelectors: [], conversationLinkSelectors: [], syncVisibleConversationLinks: false, continueButtonLabels: [], stoppedReplyLabels: [], replyError: null, failedReplyRetry: null, focus: null, nativeEdit: null, rawResponseCapture: '', answerCharts: null, fileTurnPositionAttr: '', fileTurnPositionSelector: '', fileAssistantSelectors: [], fileUserTurnSelector: '', fileUserTurnFallbackSelector: '', fileUserTurnKeyAttr: '', fileUserTurnIdAttr: '', fileImagesMayUseNames: false, fileDuplicateNameSuffix: false, fileSplitNameCards: false, fileAttachmentCardSelector: '', fileDraftCardSelector: '', fileDraftIgnoreSelector: '', fileDraftImageSelector: '', fileSentImageSelector: '', fileDraftNameReferenceAttribute: '', fileUploadProgressSelector: '', fileComposerRootSelector: '', fileUploadMenuSelectors: [], fileLocalUploadSelector: '', fileLocalUploadLabels: [],
           answerImages: null, fileGroupedUserTurns: null, fileApprovalDialogSelector: '', fileInputSelector: '',
           assistantReplyHasSections: false, assistantReplyStatusSelector: '', assistantReplyAnnouncementPrefix: '', assistantThinkingPrefixPattern: '', assistantThinkingStatusPattern: '', ...selectors }
         assistantThinkingPrefix = selectors.assistantThinkingPrefixPattern ? new RegExp(selectors.assistantThinkingPrefixPattern) : null
         assistantThinkingStatus = selectors.assistantThinkingStatusPattern ? new RegExp(selectors.assistantThinkingStatusPattern) : null
+        if (PAGE.rawResponseCapture === 'deepseek') ensureDeepSeekRawStore()
         observeReplyMutations()
       }
       // A freshly (re)loaded page has no message of ours outstanding, so nothing

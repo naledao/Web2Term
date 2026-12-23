@@ -314,10 +314,13 @@ export async function sendPageFiles(
     confirmationCurrent?: () => boolean
     conversationIdAtPath?: (path: string) => string | null
     onFailureReason?: (reason: string) => void
+    /** Reuse an already-attached CDP debugger session (e.g. DeepSeek raw capture) without detaching it. */
+    sharedDebugger?: boolean
   } = {}
 ): Promise<FileSendOutcome> {
   const debuggerApi = contents.debugger
   let attached = false
+  let ownsDebugger = false
   let submitted = false
   let sendClicked = false
   let detached = false
@@ -592,7 +595,7 @@ export async function sendPageFiles(
   try {
     if (!current() || signal.aborted) return finish('cancelled', 'context-changed')
     if (!attachments.length) return finish('upload-failed', 'no-attachments')
-    if (attachments.length && debuggerApi.isAttached()) return finish('upload-failed', 'debugger-already-attached')
+    if (attachments.length && !options.sharedDebugger && debuggerApi.isAttached()) return finish('upload-failed', 'debugger-already-attached')
     const fileInfo = attachments.map(({ fileName, mimeType, sizeBytes }) => ({ fileName, mimeType, sizeBytes }))
     const beginUpload = async (): Promise<unknown> => options.dotResult
       ? call('beginDotFileSend', token, fileInfo, options.dotResult)
@@ -632,13 +635,21 @@ export async function sendPageFiles(
     }
     if (attachments.length) {
       stage = 'debugger-attach'
-      // Do not detach someone else's debugger or borrow their Network listeners.
-      if (debuggerApi.isAttached()) return finish('upload-failed', 'debugger-already-attached')
-      debuggerApi.attach('1.3')
-      attached = true
-      debuggerApi.on('detach', onDetach)
-      debuggerApi.on('message', onMessage)
-      await command('Network.enable')
+      if (options.sharedDebugger && debuggerApi.isAttached()) {
+        attached = true
+        ownsDebugger = false
+        debuggerApi.on('detach', onDetach)
+        debuggerApi.on('message', onMessage)
+      } else {
+        // Do not detach someone else's debugger or borrow their Network listeners.
+        if (debuggerApi.isAttached()) return finish('upload-failed', 'debugger-already-attached')
+        debuggerApi.attach('1.3')
+        attached = true
+        ownsDebugger = true
+        debuggerApi.on('detach', onDetach)
+        debuggerApi.on('message', onMessage)
+        await command('Network.enable')
+      }
     }
     if (attachments.length && begin === 'ok') {
       stage = 'file-input'
@@ -932,7 +943,9 @@ export async function sendPageFiles(
       }
       debuggerApi.removeListener('message', onMessage)
       debuggerApi.removeListener('detach', onDetach)
-      try { if (!detached && debuggerApi.isAttached()) debuggerApi.detach() } catch { /* destroyed contents */ }
+      if (ownsDebugger) {
+        try { if (!detached && debuggerApi.isAttached()) debuggerApi.detach() } catch { /* destroyed contents */ }
+      }
     }
   }
 }

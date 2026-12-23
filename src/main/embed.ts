@@ -34,6 +34,7 @@ import { cleanAiStudioConversationTitle, cleanGeminiConversationTitle, focusInte
 import type { GroupSyncSnapshot } from '../shared/group-chat'
 import type { DotReplyRecovery } from './focus-chat'
 import { sendPageFiles } from './page-files'
+import { DeepSeekRawCapture } from './deepseek-raw-capture'
 import { sendQuestionChatAttachment } from './question-chat-send'
 import { writeRawSendDiagnostic } from './raw-send-log'
 import { writeInjectionPlanDiagnostic, writePromptDiagnostic } from './prompt-log'
@@ -550,6 +551,7 @@ export class ChatGptEmbed {
   private idleBackgroundThrottled = false
   private interruptThrottleProbe?: (reason: string) => void
   private selectionQuestion: SelectionQuestion | null = null
+  private deepseekRawCapture: DeepSeekRawCapture | null = null
   private bounds: EmbedBounds = { x: 0, y: 0, width: 0, height: 0 }
   private visible = true
   /** Dedupe key of the last conversation handed to the store. */
@@ -796,6 +798,10 @@ export class ChatGptEmbed {
           ? this.handlers.sendQuestionChat(this.platform, chatContents, contextPath, prompt, signal, isCurrent, beforeSubmit)
           : sendQuestionChatAttachment(chatContents, this.platform, contextPath, prompt, signal, isCurrent, beforeSubmit))
       this.selectionQuestion.setVisible(this.visible)
+    }
+    if (this.platform.id === 'deepseek') {
+      this.deepseekRawCapture = new DeepSeekRawCapture()
+      this.deepseekRawCapture.attach(contents)
     }
 
     /*
@@ -1897,6 +1903,7 @@ export class ChatGptEmbed {
           `${responsePreferenceSource}\n;window.__cmdTerminalResponsePreference.configure(${JSON.stringify(page.responsePreference ?? null)});true` +
           diagnosticSource
       )
+      this.deepseekRawCapture?.syncToPage()
     } catch (error) {
       // A navigation during injection is normal; did-finish-load will retry.
       console.warn('[embed] interceptor injection failed:', (error as Error).message)
@@ -2743,6 +2750,7 @@ export class ChatGptEmbed {
       this.focusSendImages.set(token, images)
       const outcome = await sendPageFiles(contents, filePlatform.id, files, token, current, signal,
         { userText: text, userSkills, allowNewConversation: !this.interceptorOnDot, conversationIdAtPath: pathname => this.conversationIdAtPath(pathname),
+          sharedDebugger: this.deepseekRawCapture?.isAttached(contents) === true,
           ...(group ? { ...group, group: true, background: !this.visible } : {}) })
       if (outcome === 'ok') this.noteAttachmentTraffic(files)
       if (outcome === 'awaiting-conversation') return 'unknown'
@@ -2833,7 +2841,8 @@ export class ChatGptEmbed {
     try {
       const path = new URL(contents.getURL()).pathname
       outcome = await sendPageFiles(contents, filePlatform.id, attachments, 'computer-image:' + imageId, current, signal,
-        { caption: text, ...(this.interceptorOnDot && dotToolMessageId
+        { caption: text, sharedDebugger: this.deepseekRawCapture?.isAttached(contents) === true,
+          ...(this.interceptorOnDot && dotToolMessageId
           ? { dotResult: { path, generation, epoch: pageEpoch, messageId: dotToolMessageId, computer: true } }
           : { computerResult: { path, generation, ...(this.platform.id === 'gemini' ? { commandResult: true } : {}) } }) })
     }
@@ -3024,7 +3033,10 @@ export class ChatGptEmbed {
       files: result.attachments.filter(file => !file.mimeType.startsWith('image/')).length,
       estimatedTokens: result.attachments.reduce((sum, file) => sum + estimateAttachmentTokens(file), 0) })
     let outcome: FileSendOutcome = 'unknown'
-    const options = dotResult ? { dotResult, caption: result.text } : projectNotes ? { projectNotes: scope, caption: result.text } : {}
+    const options = {
+      ...(dotResult ? { dotResult, caption: result.text } : projectNotes ? { projectNotes: scope, caption: result.text } : {}),
+      ...(this.deepseekRawCapture?.isAttached(contents) === true ? { sharedDebugger: true } : {})
+    }
     try { outcome = await sendPageFiles(contents, platform.id, result.attachments, token, guard, signal,
       onFailureReason ? { ...options, onFailureReason } : options) }
     finally { this.contextUsage?.finish(usage, outcome) }
@@ -3252,6 +3264,8 @@ export class ChatGptEmbed {
     this.endBotCheckWait()
     this.stopEphemeralWatch()
     this.clearPendingConversationReports(false)
+    this.deepseekRawCapture?.detach()
+    this.deepseekRawCapture = null
     this.hiddenViewProbe?.stop()
     this.hiddenViewProbe = null
     this.aiStudioThinkingProbe?.stop()
@@ -3905,6 +3919,10 @@ export class ChatGptEmbed {
         }
         break
       }
+      case 'dsml-raw-mismatch': {
+        this.deepseekRawCapture?.logMismatch(payload as unknown as Record<string, unknown>)
+        break
+      }
       case 'task-finished': {
         /*
          * Logged, because this is a STATE TRANSITION with teeth: it is what clears
@@ -3914,7 +3932,7 @@ export class ChatGptEmbed {
          */
         console.info(
           `[embed:${this.platform.id}] task-finished completed=${payload.completed === true} ` +
-            `${payload.dsmlSuppressed === true ? 'dsmlSuppressed=true ' : ''}` +
+            `${payload.dsmlSuppressed === true ? `dsmlSuppressed=true${payload.dsmlSuppressedReason ? ` reason=${payload.dsmlSuppressedReason}` : ''}${Number.isSafeInteger(payload.dsmlRetryCount) ? ` retries=${payload.dsmlRetryCount}` : ''}${payload.dsmlCorruptedMarkdown === true ? ' corruptedMarkdown=true' : ''}${payload.dsmlRawStatus ? ` raw=${payload.dsmlRawStatus}` : ''}${payload.dsmlRawEndpoint ? ` endpoint=${payload.dsmlRawEndpoint}` : ''} ` : ''}` +
             `messageId=${payload.messageId ?? '?'}`
         )
         if (payload.dsmlSuppressed === true) {
@@ -3933,7 +3951,18 @@ export class ChatGptEmbed {
               break
             }
           } catch { completionDisposition = 'stale-page'; break }
-          const error = '模型输出了无法解析的 DSML 工具调用且未能自动重发，请切入原始网页点击「重新生成」后重试。'
+          const retryCount = Number.isSafeInteger(payload.dsmlRetryCount) && Number(payload.dsmlRetryCount) >= 0
+            ? Number(payload.dsmlRetryCount) : 0
+          const error = payload.dsmlSuppressedReason === 'limit'
+            ? payload.dsmlCorruptedMarkdown === true
+              ? `模型连续输出了包含会被网页 Markdown 改写内容（如成对 * 或 _）的 DSML 工具调用（已自动重发 ${retryCount} 次仍未恢复），请切入原始网页点击「重新生成」或要求改用 JSON 代码块后重试。`
+              : `模型连续输出了无法解析的 DSML 工具调用（已自动重发 ${retryCount} 次仍未恢复），请切入原始网页点击「重新生成」或要求改用 JSON 代码块后重试。`
+            : payload.dsmlSuppressedReason === 'disabled'
+              ? '模型输出了无法解析的 DSML 工具调用，请切入原始网页点击「重新生成」或要求改用 JSON 代码块后重试。'
+              : payload.dsmlCorruptedMarkdown === true
+                ? '模型输出的 DSML 工具调用包含会被网页 Markdown 改写的内容且未能自动重发，请切入原始网页点击「重新生成」或要求改用 JSON 代码块后重试。'
+                : '模型输出了无法解析的 DSML 工具调用且未能自动重发，请切入原始网页点击「重新生成」后重试。'
+          completionDisposition = 'accepted'
           this.handlers.onReplyError?.(groupTurnId, error)
           this.completeTask(error)
           break

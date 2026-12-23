@@ -879,7 +879,7 @@ export function diagnoseRelayMentions(
   }
 }
 
-const EXECUTABLE_CODE_RE = /(?:"command"\s*:|"type"\s*:\s*"(?:read_files|scheduled_task|send_email|read_tool_prompt|read_project_notes|rules_list|rules_read|rules_save)"|<\s*[\s|｜]*DSML[\s|｜]*invoke)/i
+const EXECUTABLE_CODE_RE = /(?:"command"\s*:|"type"\s*:\s*"(?:read_files|scheduled_task|send_email|read_tool_prompt|read_project_notes|rules_list|rules_read|rules_save)"|<\s*[\s|｜]*DSML[\s|｜]*(?:invoke|\w*calls\s*>\s*<\s*[\s|｜]*DSML[\s|｜]*parameter\s+name\s*=))/i
 
 /**
  * Neutralize executable JSON/DSML blocks quoted from other agents so the receiving

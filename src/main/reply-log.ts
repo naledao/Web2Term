@@ -86,7 +86,7 @@ export function replyDiagnosticMetadata(
     'selectedNodeTextLength', 'replyTextContentLength', 'visibleAssistantTurnCount', 'lastVisibleReplyTextLength',
     'lastVisibleReplyCodeBlockCount', 'visibleAnswerMarkerCount', 'visibleAnswerTextLength',
     'visibleAnswerCodeBlockCount', 'visibleCodeBlockCount', 'lastScanAgeMs', 'lastMutationAgeMs', 'stopGoneAgeMs', 'attempt', 'delayMs', 'parseErrorOffset', 'parseFailureToken',
-    'nativeEditWaitMs', 'composerTextLength', 'dotDraftMismatchAt', 'dotSendElapsedMs', 'dotSendBaselineCount',
+    'nativeEditWaitMs', 'dsmlRetryCount', 'composerTextLength', 'dotDraftMismatchAt', 'dotSendElapsedMs', 'dotSendBaselineCount',
     'dotSendUserRowCount', 'dotSendNewRowCount', 'dotSendConfirmedNewRowCount', 'dotSendPendingNewRowCount',
     'dotSendMissingIdNewRowCount', 'dotSendPendingClassNewRowCount', 'dotSendRenderSkippedNewRowCount'
   ] as const) {
@@ -97,11 +97,20 @@ export function replyDiagnosticMetadata(
     'enabled', 'awaitingReply', 'awaitingReplyBefore', 'taskActive', 'pendingQuestionFound', 'replySnapshotAvailable',
     'answerMarkerFound', 'replyRootIsTurn', 'stopButtonFound', 'stopButtonOnPage',
     'sawStopButton', 'sawNewUserTurn', 'sawNewAssistantTurn',
-    'composerFound', 'toolbarRootFound', 'bracesBalanced', 'live', 'completed', 'selectedNodeVisible',
+    'composerFound', 'toolbarRootFound', 'bracesBalanced', 'live', 'completed', 'dsmlSuppressed', 'dsmlCorruptedMarkdown', 'selectedNodeVisible',
     'selectedReplyVisible', 'selectedMatchesLastVisible', 'selectedFromRenderedTurns', 'replySettlePending', 'fileSendPending',
     'dotSendDispatched', 'dotSendCleared', 'dotSendTyping'
   ] as const) {
     if (typeof payload[key] === 'boolean') details[key] = payload[key]!
+  }
+  if (['limit', 'failed', 'disabled'].includes(payload.dsmlSuppressedReason ?? '')) {
+    details.dsmlSuppressedReason = payload.dsmlSuppressedReason!
+  }
+  if (['matched', 'pending', 'missing', 'no-response', 'no-hook'].includes(payload.dsmlRawStatus ?? '')) {
+    details.dsmlRawStatus = payload.dsmlRawStatus!
+  }
+  if (['completion', 'edit_message', 'regenerate', 'resume_stream', 'continue', 'history_messages', 'stream'].includes(payload.dsmlRawEndpoint ?? '')) {
+    details.dsmlRawEndpoint = payload.dsmlRawEndpoint!
   }
   if (['row', 'row-changed', 'context', 'edit-button', 'editor', 'submit', 'task', 'generation', 'error'].includes(payload.step ?? '')) details.step = payload.step!
   if (['missing', 'outside-row', 'hidden', 'disabled', 'out-of-viewport', 'covered', 'unstable', 'ready'].includes(payload.nativeEditControlState ?? '')) {
