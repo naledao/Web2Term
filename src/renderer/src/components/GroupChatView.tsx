@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 're
 import type { CSSProperties, KeyboardEvent, ReactElement, ReactNode, RefObject } from 'react'
 import { platformById } from '@shared/platforms'
 import { GROUP_MAX_RELAY_TURNS_UNLIMITED, findGroupMentionRanges, groupMentionQuery, parseGroupMentions } from '@shared/group-chat'
-import { analyzeMemberRoleImpacts, formatRosterChangeSummary } from '@shared/group-role-sync'
+import { analyzeMemberRoleImpacts } from '@shared/group-role-sync'
 import { cleanFocusAnswer } from '@shared/focus-chat'
 import type {
   AgentGroup,
@@ -12,6 +12,7 @@ import type {
   GroupDeliveryItem,
   GroupDispatchMode,
   GroupExecutionSummary,
+  GroupRosterChange,
   GroupSnapshot
 } from '@shared/group-chat'
 import type { AppTheme, ManagedSessionSummary, PendingQuestion, WorkspaceProject } from '@shared/types'
@@ -126,6 +127,13 @@ function ExecutionCard({ groupId, sessionId, exec, canApprove, onError }: {
   </div>
 }
 
+function formatRosterChangePillLabel(change: GroupRosterChange): string {
+  if (change.kind === 'added') return `+ ${change.name}`
+  if (change.kind === 'removed') return `- ${change.name}`
+  if (change.kind === 'role_updated') return `职责 ${change.name}`
+  return `${change.previousName ?? ''} → ${change.name}`.trim()
+}
+
 export function GroupTabStrip({ snapshot, activeAgentSessionId, onSelectView, onAddAgent, actions }: {
   snapshot: GroupSnapshot
   activeAgentSessionId: string | null
@@ -134,9 +142,31 @@ export function GroupTabStrip({ snapshot, activeAgentSessionId, onSelectView, on
   actions?: ReactNode
 }): ReactElement {
   const stateByAgent = useMemo(() => new Map(snapshot.agentStates.map(state => [state.agentId, state])), [snapshot.agentStates])
+  const pendingChanges = snapshot.group.pendingRosterChanges ?? []
+  const brokenRoleCount = useMemo(
+    () => pendingChanges.length > 0 && snapshot.agents.length > 0
+      ? analyzeMemberRoleImpacts(snapshot.agents, pendingChanges).filter(item => item.severity === 'broken').length
+      : 0,
+    [snapshot.agents, pendingChanges]
+  )
   return <header className="group-toolbar">
     <div className="chat-view-switch group-tabs" role="tablist" aria-label="群聊与成员视图切换">
-      <button type="button" role="tab" aria-selected={activeAgentSessionId === null} onClick={() => onSelectView(null)}>群聊</button>
+      <button type="button" role="tab" aria-selected={activeAgentSessionId === null} onClick={() => onSelectView(null)}>
+        <span>群聊</span>
+        {snapshot.agents.length > 0 && pendingChanges.length > 0 ? (
+          <span
+            className={'group-tab-sync ' + (brokenRoleCount > 0 ? 'is-broken' : 'is-pending')}
+            title={brokenRoleCount > 0
+              ? `${brokenRoleCount} 位成员职责引用已失效，请切回群聊同步职责`
+              : `${pendingChanges.length} 项成员或职责变动待同步`}
+            aria-label={brokenRoleCount > 0
+              ? `${brokenRoleCount} 位成员职责引用已失效`
+              : `${pendingChanges.length} 项职责待同步`}
+          >
+            {brokenRoleCount > 0 ? `!${brokenRoleCount}` : pendingChanges.length}
+          </span>
+        ) : null}
+      </button>
       {snapshot.agents.map(agent => {
         const state = stateByAgent.get(agent.id)
         const pending = state?.pendingExecutions.length ?? 0
@@ -514,8 +544,7 @@ export default function GroupChatView({
   const [error, setError] = useState('')
   const [agentDialog, setAgentDialog] = useState<{ open: boolean; editing: GroupAgent | null; cloneFrom: GroupAgent | null }>({ open: false, editing: null, cloneFrom: null })
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [roleSyncOpen, setRoleSyncOpen] = useState(false)
-  const [dismissedUndoAt, setDismissedUndoAt] = useState(0)
+  const [roleSyncState, setRoleSyncState] = useState<{ assistantOpen: boolean } | null>(null)
   const [relayHelpOpen, setRelayHelpOpen] = useState(false)
   const [copiedId, setCopiedId] = useState('')
   const [questionStates, setQuestionStates] = useState<Record<string, GroupQuestionDraftState>>({})
@@ -574,9 +603,7 @@ export default function GroupChatView({
     () => roleImpacts.filter(item => item.severity === 'broken').length,
     [roleImpacts]
   )
-  const activeRoleUndo = snapshot.roleSyncUndo && snapshot.roleSyncUndo.at !== dismissedUndoAt
-    ? snapshot.roleSyncUndo
-    : null
+  const activeRoleUndo = snapshot.roleSyncUndo ?? null
   const editingAgent = agentDialog.editing ? agentById.get(agentDialog.editing.id) ?? agentDialog.editing : null
   const cloneFromAgent = !editingAgent && agentDialog.cloneFrom ? agentById.get(agentDialog.cloneFrom.id) ?? agentDialog.cloneFrom : null
 
@@ -649,7 +676,7 @@ export default function GroupChatView({
   const activeQuestionBusy = Boolean(
     activeQuestionEntry && (answeringQuestionKey === activeQuestionEntry.key || cancelingQuestionKey === activeQuestionEntry.key)
   )
-  const questionCovered = coveredByModal || agentDialog.open || addAgentOpen || settingsOpen || roleSyncOpen
+  const questionCovered = coveredByModal || agentDialog.open || addAgentOpen || settingsOpen || Boolean(roleSyncState)
   const questionModalVisible = Boolean(
     activeQuestionEntry && activeQuestionState && !activeQuestionState.minimized && !questionCovered && dialogContainer?.current
   )
@@ -795,22 +822,48 @@ export default function GroupChatView({
             正文中普通的 @ 仅作引用；回复末行写「【交接】@成员名」会立即/并行交接，写「【汇总】@成员名」会等待同批并行成员全部完成后再汇总。开始打字或暂停接力，会停止尚未发出的交接。
             {group.maxRelayTurns === GROUP_MAX_RELAY_TURNS_UNLIMITED ? '当前未设接力次数上限。' : ''}
           </div> : null}
-          {pendingRosterChanges.length > 0 && agents.length > 0 ? <div className={'group-role-sync-bar' + (brokenRoleCount > 0 ? ' is-warn' : '')} role="status">
-            <span className="group-role-sync-bar__text">
-              成员变动待同步：{formatRosterChangeSummary(pendingRosterChanges)}
-              {brokenRoleCount > 0 ? `（${brokenRoleCount} 位成员引用已失效）` : ''}
+          {pendingRosterChanges.length > 0 && agents.length > 0 ? <div
+            key={pendingRosterChanges.map(item => `${item.id}:${item.createdAt}`).join('|')}
+            className={'group-role-sync-bar ' + (brokenRoleCount > 0 ? 'is-broken' : 'is-pending')}
+            role={brokenRoleCount > 0 ? 'alert' : 'status'}
+          >
+            <span className="group-role-sync-bar__icon" aria-hidden="true">
+              <WorkspaceIcon name={brokenRoleCount > 0 ? 'AlertTriangle' : 'RefreshCw'} size={17} />
             </span>
+            <div className="group-role-sync-bar__content">
+              <strong className="group-role-sync-bar__title">
+                {brokenRoleCount > 0
+                  ? `职责引用已失效（${brokenRoleCount} 位成员受影响）`
+                  : `${pendingRosterChanges.some(item => item.kind === 'role_updated') ? '成员或职责变动待同步' : '成员变动待同步'}（${pendingRosterChanges.length} 项）`}
+              </strong>
+              <div className="group-role-sync-bar__pills">
+                {pendingRosterChanges.slice(0, 5).map(change => (
+                  <span key={change.id} className={`group-role-sync-bar__pill is-${change.kind}`}>
+                    {formatRosterChangePillLabel(change)}
+                  </span>
+                ))}
+                {pendingRosterChanges.length > 5 ? (
+                  <span className="group-role-sync-bar__pill">+{pendingRosterChanges.length - 5} 项</span>
+                ) : null}
+              </div>
+            </div>
             <div className="group-role-sync-bar__actions">
-              <button type="button" className="is-primary" onClick={() => setRoleSyncOpen(true)}>同步职责</button>
-              <button type="button" onClick={() => void runAction(() => window.api.dismissGroupRosterChanges(group.id))}>忽略</button>
+              <button type="button" className="is-ai" onClick={() => setRoleSyncState({ assistantOpen: true })}>AI 帮改</button>
+              <button type="button" className="is-primary" onClick={() => setRoleSyncState({ assistantOpen: false })}>
+                {brokenRoleCount > 0 ? '立即修复职责' : '同步职责'}
+              </button>
+              <button type="button" className="is-ghost" onClick={() => void runAction(() => window.api.dismissGroupRosterChanges(group.id))}>忽略</button>
             </div>
           </div> : activeRoleUndo ? <div className="group-role-sync-bar is-undo" role="status">
+            <span className="group-role-sync-bar__icon" aria-hidden="true">
+              <WorkspaceIcon name="Check" size={16} />
+            </span>
             <span className="group-role-sync-bar__text">
               已更新 {activeRoleUndo.updatedCount} 位成员的职责提示词（{activeRoleUndo.updatedNames.join('、')}）
             </span>
             <div className="group-role-sync-bar__actions">
               <button type="button" onClick={() => void runAction(() => window.api.undoGroupRoleSync(group.id))}>撤销</button>
-              <button type="button" onClick={() => setDismissedUndoAt(activeRoleUndo.at)}>知道了</button>
+              <button type="button" className="is-ghost" onClick={() => void runAction(() => window.api.dismissGroupRoleSyncUndo(group.id, activeRoleUndo.at))}>知道了</button>
             </div>
           </div> : null}
           <div className="focus-chat__transcript" ref={transcriptWrapRef}>
@@ -910,8 +963,18 @@ export default function GroupChatView({
         <div className="group-roster__head">
           <strong>成员（{agents.length}）</strong>
           <div className="group-roster__head-actions">
-            <button type="button" className="group-roster__sync-btn" title="并排预览或批量调整全体成员的职责提示词" onClick={() => setRoleSyncOpen(true)}>
-              调整职责
+            <button
+              type="button"
+              className={'group-roster__sync-btn' + (brokenRoleCount > 0 ? ' is-broken' : pendingRosterChanges.length > 0 ? ' is-pending' : '')}
+              title="并排预览或批量调整全体成员的职责提示词"
+              onClick={() => setRoleSyncState({ assistantOpen: false })}
+            >
+              <span>调整职责</span>
+              {pendingRosterChanges.length > 0 ? (
+                <span className="group-roster__sync-count">
+                  {brokenRoleCount > 0 ? brokenRoleCount : pendingRosterChanges.length}
+                </span>
+              ) : null}
             </button>
             <button type="button" className="group-toolbar__button" aria-label="关闭成员列表" title="关闭成员列表" onClick={() => setRosterOpen(false)}>
               <WorkspaceIcon name="X" />
@@ -933,7 +996,7 @@ export default function GroupChatView({
                   type="button"
                   className="group-agent-card__badge is-role-warn"
                   title={roleImpact.reasons.join('；')}
-                  onClick={() => setRoleSyncOpen(true)}
+                  onClick={() => setRoleSyncState({ assistantOpen: false })}
                 >
                   引用已失效 · 点此同步
                 </button>
@@ -987,6 +1050,10 @@ export default function GroupChatView({
       onCloneRole={agent => setAgentDialog({ open: true, editing: null, cloneFrom: agent })}
       onClose={closeAgentDialog}
       onSaved={closeAgentDialog}
+      onSavedAndSync={() => {
+        closeAgentDialog()
+        setRoleSyncState({ assistantOpen: false })
+      }}
     /> : null}
     {settingsOpen ? <GroupSettingsDialog
       group={group}
@@ -996,14 +1063,15 @@ export default function GroupChatView({
       onSaved={() => setSettingsOpen(false)}
       onArchived={() => { setSettingsOpen(false); onGroupArchived() }}
     /> : null}
-    {roleSyncOpen ? <GroupRoleSyncDialog
+    {roleSyncState ? <GroupRoleSyncDialog
       groupId={group.id}
       groupTitle={group.title}
       groupDispatchMode={group.dispatchMode}
       agents={agents}
       pendingChanges={pendingRosterChanges}
-      onClose={() => setRoleSyncOpen(false)}
-      onApplied={() => setRoleSyncOpen(false)}
+      defaultAssistantOpen={roleSyncState.assistantOpen}
+      onClose={() => setRoleSyncState(null)}
+      onApplied={() => setRoleSyncState(null)}
     /> : null}
     {questionModalVisible && activeQuestionEntry && activeQuestionState && dialogContainer?.current ? (
       <QuestionModal

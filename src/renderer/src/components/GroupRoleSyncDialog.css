@@ -83,6 +83,12 @@
   color: var(--busy);
 }
 
+.group-role-sync__pill.is-role_updated {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
 .group-role-sync__toolbar {
   display: flex;
   flex-wrap: wrap;

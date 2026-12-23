@@ -589,7 +589,7 @@ export function focusDelivery(record: ExecutionRecord, delivery?: FocusDelivery)
     record.deliveryStatus === 'failed' || record.deliveryStatus === 'unknown' ? 'failed' :
       record.deliveryStatus === 'pending' || record.deliveryStatus === 'uploading' ? 'pending' : undefined
 }
-export type FocusSendOutcome = 'ok' | 'queued' | 'busy' | 'stuck' | 'no-composer' | 'insert-failed' | 'unavailable' | 'invalid' | 'upload-failed' | 'attachment-approval-required' | 'unsupported-file-type' | 'unknown' | 'cancelled' | 'helper-not-ready' | 'model-switch-failed' | 'model-switch-requires-focus'
+export type FocusSendOutcome = 'ok' | 'queued' | 'busy' | 'stuck' | 'no-composer' | 'insert-failed' | 'unavailable' | 'invalid' | 'upload-failed' | 'attachment-approval-required' | 'unsupported-file-type' | 'unknown' | 'cancelled' | 'helper-not-ready' | 'model-switch-failed'
 export type FocusStopOutcome = FocusSendOutcome | 'confirm-required'
 export interface FocusOutboundQueueItem {
   id: string

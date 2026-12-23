@@ -35,6 +35,7 @@ export default function GroupRoleSyncDialog({
   groupDispatchMode,
   agents,
   pendingChanges,
+  defaultAssistantOpen = false,
   onClose,
   onApplied
 }: {
@@ -43,6 +44,7 @@ export default function GroupRoleSyncDialog({
   groupDispatchMode: GroupDispatchMode
   agents: GroupAgent[]
   pendingChanges: GroupRosterChange[]
+  defaultAssistantOpen?: boolean
   onClose(): void
   onApplied(): void
 }): ReactElement {
@@ -106,7 +108,7 @@ export default function GroupRoleSyncDialog({
   const [onlyChanged, setOnlyChanged] = useState(false)
   const [clearPending, setClearPending] = useState(hasPendingChanges)
   const [reassignTargetId, setReassignTargetId] = useState(() => agents[0]?.id ?? '')
-  const [assistantOpen, setAssistantOpen] = useState(false)
+  const [assistantOpen, setAssistantOpen] = useState(defaultAssistantOpen)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -372,7 +374,9 @@ export default function GroupRoleSyncDialog({
                       ? `+ ${change.name}`
                       : change.kind === 'removed'
                         ? `- ${change.name}`
-                        : `${change.previousName ?? ''} → ${change.name}`}
+                        : change.kind === 'role_updated'
+                          ? `职责 ${change.name}`
+                          : `${change.previousName ?? ''} → ${change.name}`}
                   </span>
                 ))}
               </div> : <p className="group-dialog__hint">

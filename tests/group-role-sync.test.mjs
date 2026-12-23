@@ -241,6 +241,32 @@ test('compactRosterChanges cancels add+remove and collapses chained renames', ()
   assert.equal(changes[0].kind, 'removed')
   assert.equal(changes[0].name, 'V3')
   assert.equal(changes[0].previousName, 'V1')
+
+  // Role updates preserve earliest previousRolePrompt and combine cleanly with renames.
+  changes = roleSync.compactRosterChanges([], {
+    id: '7', kind: 'role_updated', agentId: 'a3', name: '后端', platformId: 'claude', previousRolePrompt: '原职责v1', createdAt: 7
+  })
+  changes = roleSync.compactRosterChanges(changes, {
+    id: '8', kind: 'role_updated', agentId: 'a3', name: '后端', platformId: 'claude', previousRolePrompt: '原职责v2', createdAt: 8
+  })
+  assert.equal(changes.length, 1)
+  assert.equal(changes[0].kind, 'role_updated')
+  assert.equal(changes[0].previousRolePrompt, '原职责v1')
+
+  changes = roleSync.compactRosterChanges(changes, {
+    id: '9', kind: 'renamed', agentId: 'a3', name: '服务端', previousName: '后端', platformId: 'claude', createdAt: 9
+  })
+  assert.equal(changes.length, 1)
+  assert.equal(changes[0].kind, 'renamed')
+  assert.equal(changes[0].previousName, '后端')
+  assert.equal(changes[0].previousRolePrompt, '原职责v1')
+
+  changes = roleSync.compactRosterChanges(changes, {
+    id: '10', kind: 'renamed', agentId: 'a3', name: '后端', previousName: '服务端', platformId: 'claude', createdAt: 10
+  })
+  assert.equal(changes.length, 1)
+  assert.equal(changes[0].kind, 'role_updated')
+  assert.equal(changes[0].previousRolePrompt, '原职责v1')
 })
 
 test('analyzeMemberRoleImpacts flags broken refs first and skips noise when unaffected', () => {
@@ -261,6 +287,24 @@ test('analyzeMemberRoleImpacts flags broken refs first and skips noise when unaf
   assert.equal(byId.a2.severity, 'possible')
   assert.equal(byId.a3.severity, 'none')
   assert.equal(byId.a4.severity, 'none')
+
+  const roleUpdatedImpacts = roleSync.analyzeMemberRoleImpacts(agents, [
+    { id: 'c3', kind: 'role_updated', agentId: 'a2', name: '架构师', platformId: 'claude', previousRolePrompt: '旧职责', createdAt: 3 }
+  ])
+  const byIdRole = Object.fromEntries(roleUpdatedImpacts.map(item => [item.agentId, item]))
+  assert.equal(byIdRole.a1.severity, 'possible')
+  assert.equal(byIdRole.a2.severity, 'none')
+  assert.equal(byIdRole.a3.severity, 'none')
+  assert.equal(roleSync.formatRosterChangeSummary([
+    { id: 'c3', kind: 'role_updated', agentId: 'a2', name: '架构师', platformId: 'claude', createdAt: 3 }
+  ]), '职责调整 架构师')
+
+  const renamedImpacts = roleSync.analyzeMemberRoleImpacts(agents, [
+    { id: 'c4', kind: 'renamed', agentId: 'a2', name: '系统架构师', previousName: '未被引用的旧名', platformId: 'claude', createdAt: 4 }
+  ])
+  const byIdRename = Object.fromEntries(renamedImpacts.map(item => [item.agentId, item]))
+  assert.equal(byIdRename.a1.severity, 'possible')
+  assert.equal(byIdRename.a2.severity, 'none')
 })
 
 test('computeLineDiff produces clean context, remove, and add lines', () => {
@@ -378,6 +422,41 @@ test('GroupManager tracks pending roster changes, supports atomic rename sync, a
   manager.dismissRosterChanges(group.id)
   assert.equal(store.getGroup(group.id).pendingRosterChanges.length, 0)
 
+  // Updating rolePrompt or renaming (even without literal references) triggers pending changes when peers exist.
+  manager.updateAgent(dev.id, { rolePrompt: '负责实现并写单测，完成后【交接】@审查' })
+  const pendingAfterRole = store.getGroup(group.id).pendingRosterChanges
+  assert.equal(pendingAfterRole.length, 1)
+  assert.equal(pendingAfterRole[0].kind, 'role_updated')
+  assert.equal(pendingAfterRole[0].agentId, dev.id)
+  assert.equal(pendingAfterRole[0].previousRolePrompt, '完成代码后【交接】@审查')
+  const roleSummary = manager.listSummaries().find(item => item.id === group.id)
+  assert.equal(roleSummary.pendingRosterChangeCount, 1)
+  assert.equal(roleSummary.brokenRoleCount, 0)
+  manager.dismissRosterChanges(group.id)
+
+  manager.updateAgent(reviewer.id, { name: '代码评审' })
+  const pendingAfterRenameNoRef = store.getGroup(group.id).pendingRosterChanges
+  // dev literally referenced 审查 -> broken/renamed recorded
+  assert.equal(pendingAfterRenameNoRef.length, 1)
+  assert.equal(pendingAfterRenameNoRef[0].kind, 'renamed')
+  const brokenSummary = manager.listSummaries().find(item => item.id === group.id)
+  assert.equal(brokenSummary.pendingRosterChangeCount, 1)
+  // Both dev ("@审查") and reviewer itself ("负责代码审查") contain the old name "审查".
+  assert.equal(brokenSummary.brokenRoleCount, 2)
+  manager.dismissRosterChanges(group.id)
+
+  // Rename with zero literal references in peer prompts still triggers pending banner (both with and without syncRenamedReferences).
+  manager.updateAgent(reviewer.id, { name: '复核员', syncRenamedReferences: true })
+  const pendingAfterSyncNoRef = store.getGroup(group.id).pendingRosterChanges
+  assert.equal(pendingAfterSyncNoRef.length, 1)
+  assert.equal(pendingAfterSyncNoRef[0].kind, 'renamed')
+  assert.equal(pendingAfterSyncNoRef[0].previousName, '代码评审')
+  assert.equal(pendingAfterSyncNoRef[0].name, '复核员')
+  manager.dismissRosterChanges(group.id)
+
+  manager.updateAgent(reviewer.id, { name: '审查' })
+  manager.dismissRosterChanges(group.id)
+
   await manager.removeAgent(reviewer.id)
   const pendingAfterRemove = store.getGroup(group.id).pendingRosterChanges
   assert.equal(pendingAfterRemove.length, 1)
@@ -398,13 +477,26 @@ test('GroupManager tracks pending roster changes, supports atomic rename sync, a
   assert.equal(applied.updatedCount, 1)
   assert.equal(store.getAgent(dev.id).rolePrompt, '完成代码后自查并总结。')
   assert.equal(store.getGroup(group.id).pendingRosterChanges.length, 0)
+  assert.equal(manager.listSummaries().find(item => item.id === group.id).pendingRosterChangeCount, 0)
+  assert.equal(manager.listSummaries().find(item => item.id === group.id).brokenRoleCount, 0)
   assert.equal(manager.getSnapshot(group.id).roleSyncUndo.updatedCount, 1)
 
   // Undo restores both previous role prompt and cleared pending changes.
   const undone = manager.undoLastRoleSync(group.id)
   assert.equal(undone.restoredCount, 1)
-  assert.equal(store.getAgent(dev.id).rolePrompt, '完成代码后【交接】@审查')
+  assert.equal(store.getAgent(dev.id).rolePrompt, '负责实现并写单测，完成后【交接】@审查')
   assert.equal(store.getGroup(group.id).pendingRosterChanges.length, 1)
+  assert.equal(manager.getSnapshot(group.id).roleSyncUndo, null)
+
+  // Dismissing the undo banner clears it in GroupManager (not just local UI state) and honors expectedAt.
+  const appliedAgain = manager.applyRoleSync(group.id, {
+    updates: [{ agentId: dev.id, rolePrompt: '再次更新职责。' }],
+    clearPendingChanges: true
+  })
+  assert.ok(appliedAgain.undo)
+  assert.equal(manager.dismissRoleSyncUndo(group.id, appliedAgain.undo.at - 1), false)
+  assert.ok(manager.getSnapshot(group.id).roleSyncUndo)
+  assert.equal(manager.dismissRoleSyncUndo(group.id, appliedAgain.undo.at), true)
   assert.equal(manager.getSnapshot(group.id).roleSyncUndo, null)
 
   db.close()

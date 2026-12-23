@@ -4487,13 +4487,23 @@ export class SessionRuntime {
         })
         return { ok: true }
       }
+      // Background group views cannot use native menu clicks to switch models;
+      // record the drift and continue sending with the page's live model.
       writeFocusDiagnostic(owner, {
         event: 'model-setting-outcome', setting: 'model', modelSource: 'auto', modelTrigger: 'send',
         previousModel: currentModel, targetModel: preferred.value, resultModel: currentModel,
         modelLabel: visibleLabel,
         outcome: 'unavailable', reason: 'native-click-window-unfocused', geminiModelMode: mode
       })
-      return { ok: false, outcome: 'model-switch-requires-focus' }
+      console.info('[group] gemini model switch skipped: sending with live model in inactive/unfocused view', {
+        sessionId: this.id,
+        conversationId: owner.conversationId,
+        mode,
+        currentModel,
+        modelLabel: visibleLabel ?? null,
+        targetModel: preferred.value
+      })
+      return { ok: true }
     }
     const result = await this.runFocusModelSettings(embed, { ...owner, kind: 'model', value: preferred.value }, 'auto', { previousModel: currentModel, mode, trigger: 'send' })
     if (result.outcome === 'ok' && result.settings?.model === preferred.value) {

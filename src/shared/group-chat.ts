@@ -125,7 +125,7 @@ export const GROUP_ROLE_PRESETS: readonly GroupRolePreset[] = [
   }
 ]
 
-export type GroupRosterChangeKind = 'added' | 'removed' | 'renamed'
+export type GroupRosterChangeKind = 'added' | 'removed' | 'renamed' | 'role_updated'
 
 export interface GroupRosterChange {
   id: string
@@ -135,6 +135,7 @@ export interface GroupRosterChange {
   previousName?: string
   platformId: string
   removedRolePrompt?: string
+  previousRolePrompt?: string
   createdAt: number
 }
 
@@ -286,6 +287,8 @@ export interface GroupSummary {
   taskRunning: boolean
   pendingExecutionCount: number
   pendingQuestionCount: number
+  pendingRosterChangeCount: number
+  brokenRoleCount: number
   dispatchMode: GroupDispatchMode
   paused: boolean
   createdAt: number

@@ -49,6 +49,7 @@ import type {
   UpdateGroupDraft
 } from '../shared/group-chat'
 import {
+  analyzeMemberRoleImpacts,
   collectKnownMemberNames,
   compactRosterChanges,
   findMemberNameReferences,
@@ -193,8 +194,7 @@ const DELIVERY_ERROR_LABELS: Record<string, string> = {
   invalid: '消息内容无效或过长。',
   'upload-failed': '群聊记录附件上传失败，请检查当前平台是否支持附件或切入完整视图核对。',
   'unsupported-file-type': '当前平台不支持上传 Markdown 附件。',
-  'model-switch-failed': 'Gemini 自动切换模型失败。请点击「打开视图」，确认首选模型可用并选中后再重试。',
-  'model-switch-requires-focus': '当前模型与已记录的 Gemini 首选模型不一致，后台视图无法自动切换。请点击「打开视图」，切回首选模型后再重试。'
+  'model-switch-failed': 'Gemini 自动切换模型失败。请点击「打开视图」，确认首选模型可用并选中后再重试。'
 }
 
 export class GroupManager {
@@ -239,6 +239,11 @@ export class GroupManager {
       const hasActiveDelivery = (this.deliveries.get(group.id) ?? []).some(item =>
         item.status === 'queued' || item.status === 'waiting' || item.status === 'sending' || item.status === 'working'
       )
+      const pendingRosterChanges = group.pendingRosterChanges ?? []
+      const pendingRosterChangeCount = agents.length > 0 ? pendingRosterChanges.length : 0
+      const brokenRoleCount = pendingRosterChangeCount > 0
+        ? analyzeMemberRoleImpacts(agents, pendingRosterChanges).filter(item => item.severity === 'broken').length
+        : 0
       return {
         id: group.id,
         title: group.title,
@@ -249,6 +254,8 @@ export class GroupManager {
         taskRunning: taskRunning || hasActiveDelivery,
         pendingExecutionCount,
         pendingQuestionCount,
+        pendingRosterChangeCount,
+        brokenRoleCount,
         dispatchMode: group.dispatchMode,
         paused: group.paused,
         createdAt: group.createdAt,
@@ -685,6 +692,9 @@ export class GroupManager {
     if (previous.name !== updated.name) {
       this.handleAgentRenamed(updated.groupId, previous, updated, patch.syncRenamedReferences === true)
     }
+    if (previous.rolePrompt !== updated.rolePrompt) {
+      this.handleAgentRoleUpdated(updated.groupId, previous, updated)
+    }
     if (previous.muted !== updated.muted || previous.name !== updated.name) {
       console.info('[group] agent updated', {
         groupId: updated.groupId,
@@ -750,6 +760,9 @@ export class GroupManager {
       if (!updated) throw new Error('Agent 已不在群聊中。')
       if (previous.name !== updated.name) {
         this.handleAgentRenamed(group.id, previous, updated, patch.syncRenamedReferences === true)
+      }
+      if (previous.rolePrompt !== updated.rolePrompt) {
+        this.handleAgentRoleUpdated(group.id, previous, updated)
       }
       this.deps.store.resetAgentLastSeen(agentId)
       this.agentErrors.delete(agentId)
@@ -898,27 +911,22 @@ export class GroupManager {
             text: `成员「${previous.name}」已重命名为「${updated.name}」，并已同步更新 ${result.updated.length} 位成员职责提示词中的名称引用（${names.join('、')}）。`
           })
         }
+        if (existingEntry) {
+          this.deps.store.setPendingRosterChanges(groupId, compactRosterChanges(existing, {
+            id: randomUUID(),
+            kind: 'renamed',
+            agentId: updated.id,
+            name: updated.name,
+            previousName: previous.name,
+            platformId: updated.platformId,
+            createdAt: Date.now()
+          }))
+        }
+        return
       }
-      if (existingEntry?.kind === 'added') {
-        this.deps.store.setPendingRosterChanges(groupId, compactRosterChanges(existing, {
-          id: randomUUID(),
-          kind: 'renamed',
-          agentId: updated.id,
-          name: updated.name,
-          previousName: previous.name,
-          platformId: updated.platformId,
-          createdAt: Date.now()
-        }))
-      }
-      return
     }
 
-    const hasReferenceHit = allAgents.some(agent =>
-      findMemberNameReferences(agent.rolePrompt, previous.name, knownNames).count > 0
-    )
-    if (!hasReferenceHit && existingEntry?.kind !== 'added' && existingEntry?.kind !== 'renamed') {
-      return
-    }
+    if (allAgents.length <= 1 && !existingEntry) return
     const next = compactRosterChanges(existing, {
       id: randomUUID(),
       kind: 'renamed',
@@ -926,6 +934,29 @@ export class GroupManager {
       name: updated.name,
       previousName: previous.name,
       platformId: updated.platformId,
+      createdAt: Date.now()
+    })
+    this.deps.store.setPendingRosterChanges(groupId, next)
+  }
+
+  private handleAgentRoleUpdated(
+    groupId: string,
+    previous: GroupAgent,
+    updated: GroupAgent
+  ): void {
+    const group = this.deps.store.getGroup(groupId)
+    if (!group || group.archivedAt !== null) return
+    const allAgents = this.deps.store.listAgents(groupId)
+    const existing = group.pendingRosterChanges ?? []
+    const existingEntry = existing.find(item => item.agentId === updated.id)
+    if (allAgents.length <= 1 && !existingEntry) return
+    const next = compactRosterChanges(existing, {
+      id: randomUUID(),
+      kind: 'role_updated',
+      agentId: updated.id,
+      name: updated.name,
+      platformId: updated.platformId,
+      previousRolePrompt: previous.rolePrompt,
       createdAt: Date.now()
     })
     this.deps.store.setPendingRosterChanges(groupId, next)
@@ -980,6 +1011,15 @@ export class GroupManager {
       updatedNames: result.previous.map(item => item.name),
       undo
     }
+  }
+
+  dismissRoleSyncUndo(groupId: string, expectedAt?: number): boolean {
+    const entry = this.roleSyncUndos.get(groupId)
+    if (!entry) return false
+    if (expectedAt !== undefined && entry.info.at !== expectedAt) return false
+    this.roleSyncUndos.delete(groupId)
+    this.deps.onGroupSnapshotChanged(groupId)
+    return true
   }
 
   undoLastRoleSync(groupId: string): UndoGroupRoleSyncResult {

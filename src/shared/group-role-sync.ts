@@ -235,6 +235,30 @@ export function compactRosterChanges(
   if (incoming.kind === 'added') {
     if (sameIdIndex >= 0) next.splice(sameIdIndex, 1)
     next.push({ ...incoming })
+  } else if (incoming.kind === 'role_updated') {
+    if (sameIdIndex >= 0) {
+      const prev = next[sameIdIndex]
+      if (prev.kind === 'added') {
+        prev.name = incoming.name
+        prev.platformId = incoming.platformId
+        prev.createdAt = incoming.createdAt
+      } else if (prev.kind === 'renamed') {
+        prev.name = incoming.name
+        prev.platformId = incoming.platformId
+        if (prev.previousRolePrompt === undefined && incoming.previousRolePrompt !== undefined) {
+          prev.previousRolePrompt = incoming.previousRolePrompt
+        }
+        prev.createdAt = incoming.createdAt
+      } else if (prev.kind === 'role_updated') {
+        prev.name = incoming.name
+        prev.platformId = incoming.platformId
+        prev.createdAt = incoming.createdAt
+      } else {
+        next.push({ ...incoming })
+      }
+    } else {
+      next.push({ ...incoming })
+    }
   } else if (incoming.kind === 'renamed') {
     if (sameIdIndex >= 0) {
       const prev = next[sameIdIndex]
@@ -245,12 +269,29 @@ export function compactRosterChanges(
       } else if (prev.kind === 'renamed') {
         const originName = prev.previousName || prev.name
         if (originName === incoming.name) {
-          next.splice(sameIdIndex, 1)
+          if (prev.previousRolePrompt !== undefined) {
+            next[sameIdIndex] = {
+              id: incoming.id,
+              kind: 'role_updated',
+              agentId: incoming.agentId,
+              name: incoming.name,
+              platformId: incoming.platformId,
+              previousRolePrompt: prev.previousRolePrompt,
+              createdAt: incoming.createdAt
+            }
+          } else {
+            next.splice(sameIdIndex, 1)
+          }
         } else {
           prev.name = incoming.name
           prev.previousName = originName
           prev.platformId = incoming.platformId
           prev.createdAt = incoming.createdAt
+        }
+      } else if (prev.kind === 'role_updated') {
+        next[sameIdIndex] = {
+          ...incoming,
+          previousRolePrompt: prev.previousRolePrompt ?? incoming.previousRolePrompt
         }
       } else {
         next.push({ ...incoming })
@@ -305,8 +346,12 @@ export function analyzeMemberRoleImpacts(
 ): GroupRoleImpact[] {
   const knownNames = collectKnownMemberNames(agents, changes)
   const addedIds = new Set(changes.filter(item => item.kind === 'added').map(item => item.agentId))
+  const renamedIds = new Set(changes.filter(item => item.kind === 'renamed').map(item => item.agentId))
+  const roleUpdatedIds = new Set(changes.filter(item => item.kind === 'role_updated').map(item => item.agentId))
   const hasAdded = changes.some(item => item.kind === 'added')
   const hasRemoved = changes.some(item => item.kind === 'removed')
+  const hasRenamed = changes.some(item => item.kind === 'renamed')
+  const hasRoleUpdated = changes.some(item => item.kind === 'role_updated')
 
   return agents.map(agent => {
     const prompt = String(agent.rolePrompt ?? '').trim()
@@ -361,16 +406,20 @@ export function analyzeMemberRoleImpacts(
       }
     }
 
-    if (!hasEmptyRole && !addedIds.has(agent.id) && (hasAdded || hasRemoved)) {
+    if (!hasEmptyRole && !addedIds.has(agent.id)) {
       if (hasAdded) addReason('新增成员后可能需要收窄边界或补充交接')
       if (hasRemoved) addReason('成员移出后可能需要确认是否接手相关职责')
-      return {
-        agentId: agent.id,
-        severity: 'possible' as const,
-        reasons,
-        referencedRemovedNames,
-        referencedOldNames,
-        hasEmptyRole
+      if (hasRenamed && !renamedIds.has(agent.id)) addReason('成员改名后可能需要确认职责与交接表述')
+      if (hasRoleUpdated && !roleUpdatedIds.has(agent.id)) addReason('成员职责调整后可能需要同步分工边界或交接规则')
+      if (reasons.length > 0) {
+        return {
+          agentId: agent.id,
+          severity: 'possible' as const,
+          reasons,
+          referencedRemovedNames,
+          referencedOldNames,
+          hasEmptyRole
+        }
       }
     }
 
@@ -390,6 +439,7 @@ export function formatRosterChangeSummary(changes: readonly GroupRosterChange[])
   const added = changes.filter(item => item.kind === 'added')
   const removed = changes.filter(item => item.kind === 'removed')
   const renamed = changes.filter(item => item.kind === 'renamed')
+  const roleUpdated = changes.filter(item => item.kind === 'role_updated')
   if (added.length > 0) {
     parts.push(`+ ${added.slice(0, 2).map(item => item.name).join('、')}${added.length > 2 ? ` 等 ${added.length} 人` : ''}`)
   }
@@ -403,6 +453,9 @@ export function formatRosterChangeSummary(changes: readonly GroupRosterChange[])
         ? `改名 ${first.previousName ?? ''} → ${first.name}`.trim()
         : `改名 ${renamed.length} 人`
     )
+  }
+  if (roleUpdated.length > 0) {
+    parts.push(`职责调整 ${roleUpdated.slice(0, 2).map(item => item.name).join('、')}${roleUpdated.length > 2 ? ` 等 ${roleUpdated.length} 人` : ''}`)
   }
   return parts.join(' · ')
 }

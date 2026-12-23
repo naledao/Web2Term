@@ -698,7 +698,7 @@ test('group sends handle inactive or unfocused Gemini views without falsely retu
   assert.deepEqual(plain(await h.runtime.ensureGeminiPreferredModel(h.embed, owner, new AbortController().signal, { fromGroup: true })), { ok: true })
   assert.equal(h.modelCalls.length, 0)
 
-  // A known mismatch in an inactive view asks the user to open the view.
+  // A known mismatch in an inactive view logs the drift and proceeds with the live model.
   h.setActive(false)
   h.setFocused(true)
   h.setSnapshot({
@@ -707,7 +707,7 @@ test('group sends handle inactive or unfocused Gemini views without falsely retu
   })
   assert.deepEqual(
     plain(await h.runtime.ensureGeminiPreferredModel(h.embed, owner, new AbortController().signal, { fromGroup: true })),
-    { ok: false, outcome: 'model-switch-requires-focus' }
+    { ok: true }
   )
   assert.equal(h.modelCalls.length, 0)
   assert.equal(h.diagnostics.at(-1).payload.outcome, 'unavailable')
@@ -730,7 +730,7 @@ test('group sends handle inactive or unfocused Gemini views without falsely retu
   )
 })
 
-test('a cold Gemini cache still checks the closed picker label before a background group send', async () => {
+test('a cold Gemini cache records label drift without blocking a background group send', async () => {
   const preferenceKey = shared.geminiPreferredModelKey(undefined, 'task')
   const h = makeRuntime({ [preferenceKey]: JSON.stringify({ value: 'hydrogen', label: '4 Hydrogen', updatedAt: 100 }) })
   const conversationId = h.embed.getState().conversationId
@@ -758,11 +758,12 @@ test('a cold Gemini cache still checks the closed picker label before a backgrou
   h.setInterceptorStatus({ installed: true, taskStartedAt: null, taskFinishedAt: null, pendingQuestion: false })
   h.setActive(false)
 
-  for (const [visibleLabel, expected] of [
-    ['3 Flash', 'model-switch-requires-focus'],
-    ['3 Hydrogen', 'model-switch-requires-focus'],
-    ['Hydrogen', 'ok']
+  for (const [visibleLabel, expectDiagnostic] of [
+    ['3 Flash', true],
+    ['3 Hydrogen', true],
+    ['Hydrogen', false]
   ]) {
+    const diagnosticsBefore = h.diagnostics.length
     label = visibleLabel
     const modelSettings = readModelSettings('task')
     assert.equal(modelSettings.model, null)
@@ -772,9 +773,10 @@ test('a cold Gemini cache still checks the closed picker label before a backgrou
     assert.equal(await h.runtime.sendGroupTurn({
       groupId: 'group-1', groupTurnId: visibleLabel, platformId: 'gemini', accountId: DEFAULT_PLATFORM_ACCOUNT_ID,
       text: 'test', signal: new AbortController().signal
-    }), expected)
+    }), 'ok')
+    assert.equal(h.diagnostics.length > diagnosticsBefore, expectDiagnostic)
   }
-  assert.equal(sends, 1)
+  assert.equal(sends, 3)
   assert.equal(h.modelCalls.length, 0)
 })
 

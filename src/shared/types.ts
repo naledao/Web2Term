@@ -344,6 +344,7 @@ export const IpcChannels = {
   groupDismissRosterChanges: 'group:dismiss-roster-changes',
   groupApplyRoleSync: 'group:apply-role-sync',
   groupUndoRoleSync: 'group:undo-role-sync',
+  groupDismissRoleSyncUndo: 'group:dismiss-role-sync-undo',
   groupUnloadAgentPages: 'group:unload-agent-pages',
   groupSendMessage: 'group:send-message',
   groupComposerTyping: 'group:composer-typing',
@@ -3235,6 +3236,7 @@ export interface AppApi {
   dismissGroupRosterChanges(groupId: string): Promise<import('./group-chat').AgentGroup>
   applyGroupRoleSync(groupId: string, request: import('./group-chat').ApplyGroupRoleSyncRequest): Promise<import('./group-chat').ApplyGroupRoleSyncResult>
   undoGroupRoleSync(groupId: string): Promise<import('./group-chat').UndoGroupRoleSyncResult>
+  dismissGroupRoleSyncUndo(groupId: string, expectedAt?: number): Promise<boolean>
   unloadGroupAgentPages(agentId: string): Promise<void>
   sendGroupMessage(groupId: string, draft: import('./group-chat').SendGroupMessageDraft): Promise<import('./group-chat').GroupMessage>
   notifyGroupComposerTyping(groupId: string): void

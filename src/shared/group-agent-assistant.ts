@@ -281,7 +281,7 @@ export function buildRoleSyncAssistantInitialPrompt(
     : GROUP_ROLE_PROMPT_MAX
 
   const lines: string[] = [
-    '你是一个多 Agent 群聊协作与分工设计助手。群聊成员发生变动（或用户想梳理分工）时，请审查全体当前成员的「职责提示词」，只为确实需要修改的成员给出新版提示词。',
+    '你是一个多 Agent 群聊协作与分工设计助手。群聊成员或职责发生变动（或用户想梳理分工）时，请审查全体当前成员的「职责提示词」，只为确实需要修改的成员给出新版提示词。',
     '',
     '【修改原则】',
     '1. 保持原有风格与合理约束，不要无意义改写本来已经清晰且不受影响的成员。',
@@ -309,12 +309,20 @@ export function buildRoleSyncAssistantInitialPrompt(
   lines.push(`- 调度模式：${dispatchModeSummary(context.dispatchMode)}`)
 
   if (changes.length > 0) {
-    lines.push('', '【本次人员变动】')
+    lines.push('', '【本次人员与职责变动】')
     for (const change of changes) {
       if (change.kind === 'added') {
         lines.push(`- 新增成员：${change.name}（${change.platformId}）`)
       } else if (change.kind === 'renamed') {
-        lines.push(`- 成员改名：${change.previousName ?? '（旧名）'} → ${change.name}（${change.platformId}）`)
+        const oldRole = change.previousRolePrompt?.trim()
+          ? `；原职责摘要：${clipOneLine(change.previousRolePrompt, 240)}`
+          : ''
+        lines.push(`- 成员改名：${change.previousName ?? '（旧名）'} → ${change.name}（${change.platformId}）${oldRole}`)
+      } else if (change.kind === 'role_updated') {
+        const oldRole = change.previousRolePrompt?.trim()
+          ? `；原职责摘要：${clipOneLine(change.previousRolePrompt, 240)}`
+          : ''
+        lines.push(`- 职责调整：${change.name}（${change.platformId}）${oldRole}`)
       } else {
         const oldSuffix = change.previousName && change.previousName !== change.name ? `，原名 ${change.previousName}` : ''
         const removedDuty = change.removedRolePrompt?.trim()

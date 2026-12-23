@@ -2268,6 +2268,11 @@ function registerIpcHandlers(): void {
     if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
     return groupManager.undoLastRoleSync(String(groupId))
   })
+  ipcMain.handle(IpcChannels.groupDismissRoleSyncUndo, (event, groupId: string, expectedAt?: number) => {
+    if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
+    const at = typeof expectedAt === 'number' && Number.isFinite(expectedAt) ? expectedAt : undefined
+    return groupManager.dismissRoleSyncUndo(String(groupId), at)
+  })
   ipcMain.handle(IpcChannels.groupUnloadAgentPages, async (event, agentId: string) => {
     if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
     await groupManager.unloadAgentPages(String(agentId))

@@ -309,7 +309,7 @@ export function GroupSettingsDialog({ group, agents, projects, onClose, onSaved,
   </AppPopover>
 }
 
-export function GroupAgentDialog({ groupId, groupTitle = '', groupDispatchMode = 'mention', groupIsSsh = false, existingAgents, standaloneSessions, editingAgent, editingState = null, cloneFromAgent = null, onCloneRole, onClose, onSaved }: {
+export function GroupAgentDialog({ groupId, groupTitle = '', groupDispatchMode = 'mention', groupIsSsh = false, existingAgents, standaloneSessions, editingAgent, editingState = null, cloneFromAgent = null, onCloneRole, onClose, onSaved, onSavedAndSync }: {
   groupId: string
   groupTitle?: string
   groupDispatchMode?: GroupDispatchMode
@@ -322,6 +322,7 @@ export function GroupAgentDialog({ groupId, groupTitle = '', groupDispatchMode =
   onCloneRole?(agent: GroupAgent): void
   onClose(): void
   onSaved(): void
+  onSavedAndSync?(): void
 }): ReactElement {
   const isEdit = editingAgent !== null
   const seedAgent = editingAgent ?? cloneFromAgent
@@ -415,6 +416,10 @@ export function GroupAgentDialog({ groupId, groupTitle = '', groupDispatchMode =
   const identityChanged = Boolean(isEdit && editingAgent && (platformId !== editingAgent.platformId || accountId !== editingAgent.accountId))
   const normalizedName = normalizeGroupAgentName(name)
   const renamePending = Boolean(isEdit && editingAgent && normalizedName && normalizedName !== editingAgent.name)
+  const roleOrNameChanged = Boolean(
+    isEdit && editingAgent && existingAgents.length > 1 &&
+    (renamePending || rolePrompt !== editingAgent.rolePrompt)
+  )
   const renameHitAgents = useMemo(() => {
     if (!renamePending || !editingAgent) return []
     const knownNames = [editingAgent.name, normalizedName, ...existingAgents.map(agent => agent.name)]
@@ -444,8 +449,7 @@ export function GroupAgentDialog({ groupId, groupTitle = '', groupDispatchMode =
     }
   }
 
-  const submit = async (event: FormEvent): Promise<void> => {
-    event.preventDefault()
+  const saveAgent = async (openSyncAfter: boolean): Promise<void> => {
     if (interactionBusy || needsAccountSelection) return
     if (!name.trim()) { setError('请输入 Agent 名称。'); return }
     const useCustomCwd = !isEdit && !groupIsSsh && workdirMode === 'custom'
@@ -479,12 +483,18 @@ export function GroupAgentDialog({ groupId, groupTitle = '', groupDispatchMode =
           ...(useCustomCwd ? { localCwd: customCwd.trim() } : {})
         })
       }
-      onSaved()
+      if (openSyncAfter && onSavedAndSync) onSavedAndSync()
+      else onSaved()
     } catch (cause) {
       setError(cleanError(cause))
     } finally {
       setBusy(false)
     }
+  }
+
+  const submit = async (event: FormEvent): Promise<void> => {
+    event.preventDefault()
+    await saveAgent(false)
   }
 
   const pickCustomDir = async (applyToExisting = false): Promise<void> => {
@@ -783,6 +793,17 @@ export function GroupAgentDialog({ groupId, groupTitle = '', groupDispatchMode =
             <span className="group-dialog__spacer" />
           </> : null}
           <button type="button" className="group-dialog__btn" disabled={interactionBusy} onClick={onClose}>取消</button>
+          {roleOrNameChanged && onSavedAndSync ? (
+            <button
+              type="button"
+              className="group-dialog__btn"
+              style={{ borderColor: 'var(--busy-border)', background: 'var(--busy-soft)', color: 'var(--busy)' }}
+              disabled={interactionBusy || needsAccountSelection}
+              onClick={() => void saveAgent(true)}
+            >
+              {busy ? '保存中…' : '保存并同步职责'}
+            </button>
+          ) : null}
           <button type="submit" className="group-dialog__btn is-primary" disabled={interactionBusy || needsAccountSelection}>
             {busy ? '保存中…' : isEdit ? '保存设定' : '添加到群聊'}
           </button>

@@ -926,6 +926,7 @@ removeConversation: (id: string): Promise<Conversation[]> =>
   dismissGroupRosterChanges: (groupId) => ipcRenderer.invoke(IpcChannels.groupDismissRosterChanges, groupId),
   applyGroupRoleSync: (groupId, request) => ipcRenderer.invoke(IpcChannels.groupApplyRoleSync, groupId, request),
   undoGroupRoleSync: (groupId) => ipcRenderer.invoke(IpcChannels.groupUndoRoleSync, groupId),
+  dismissGroupRoleSyncUndo: (groupId, expectedAt) => ipcRenderer.invoke(IpcChannels.groupDismissRoleSyncUndo, groupId, expectedAt),
   unloadGroupAgentPages: (agentId) => ipcRenderer.invoke(IpcChannels.groupUnloadAgentPages, agentId),
   sendGroupMessage: (groupId, draft) => ipcRenderer.invoke(IpcChannels.groupSendMessage, groupId, draft),
   notifyGroupComposerTyping: (groupId) => { ipcRenderer.send(IpcChannels.groupComposerTyping, groupId) },
