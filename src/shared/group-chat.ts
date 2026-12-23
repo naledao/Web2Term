@@ -513,6 +513,7 @@ const HANDOFF_TRAILING_COMPLETION_RE = /^(?:#{1,6}\s*)?(?:\*\*)?(?:【任务完�
 const HANDOFF_LINE_RE = /^(【交接】|【汇总】)(?:[：:]\s*|\s*)([\s\S]+)$/
 const HANDOFF_SEPARATOR_RE = /^[\s,，、;；/／和及与]*/
 const HANDOFF_ANNOTATION_RE = /^(?:（[^（）]*）|\([^()]*\))/
+const HANDOFF_MENTION_TOKEN_RE = /^@([^\s,，。.:：;；!！?？、()（）\[\]【】>"'”’@/／\n\r]+)/
 
 function stripOuterEmphasis(line: string): string {
   const trimmed = line.trim()
@@ -520,10 +521,34 @@ function stripOuterEmphasis(line: string): string {
   return (bold ? bold[1] : trimmed).trim()
 }
 
+function matchHandoffContainsRange(
+  payload: string,
+  cursor: number,
+  agents: ReadonlyArray<Pick<GroupAgent, 'id' | 'name' | 'muted'>>
+): { range: GroupMentionRange | null; ambiguous: GroupMentionRange[] } {
+  const tokenMatch = HANDOFF_MENTION_TOKEN_RE.exec(payload.slice(cursor))
+  if (!tokenMatch) return { range: null, ambiguous: [] }
+  const token = tokenMatch[1]
+  if (isReservedGroupAgentName(token)) return { range: null, ambiguous: [] }
+  const needle = token.toLowerCase()
+  const matches = agents.filter(agent => agent.name.trim() && agent.name.toLowerCase().includes(needle))
+  const end = cursor + tokenMatch[0].length
+  if (matches.length === 1) {
+    return { range: { start: cursor, end, agentId: matches[0].id }, ambiguous: [] }
+  }
+  if (matches.length > 1) {
+    return {
+      range: null,
+      ambiguous: matches.map(agent => ({ start: cursor, end, agentId: agent.id }))
+    }
+  }
+  return { range: null, ambiguous: [] }
+}
+
 function parseTrailingHandoffLine(
   cleanedText: string,
   agents: ReadonlyArray<Pick<GroupAgent, 'id' | 'name' | 'muted'>>
-): { mode: GroupRelayActionMode; payload: string; ranges: GroupMentionRange[] } | null {
+): { mode: GroupRelayActionMode; payload: string; ranges: GroupMentionRange[]; ambiguous: GroupMentionRange[] } | null {
   const lines = cleanedText.split(/\r?\n/).map(line => line.trim())
   while (lines.length && !lines[lines.length - 1]) lines.pop()
   while (lines.length && HANDOFF_TRAILING_COMPLETION_RE.test(lines[lines.length - 1])) {
@@ -538,9 +563,16 @@ function parseTrailingHandoffLine(
   if (!payload.startsWith('@')) return null
   const allRanges = findGroupMentionRanges(payload, agents).filter(range => range.agentId !== null)
   const leading: GroupMentionRange[] = []
+  let ambiguous: GroupMentionRange[] = []
   let cursor = 0
   while (cursor < payload.length) {
-    const next = allRanges.find(range => range.start === cursor)
+    const exact = allRanges.find(range => range.start === cursor)
+    let next = exact ?? null
+    if (!next) {
+      const fallback = matchHandoffContainsRange(payload, cursor, agents)
+      next = fallback.range
+      ambiguous = fallback.ambiguous
+    }
     if (!next) break
     leading.push(next)
     cursor = next.end
@@ -550,7 +582,7 @@ function parseTrailingHandoffLine(
     if (sep && sep[0].length > 0) cursor += sep[0].length
     else break
   }
-  return { mode, payload, ranges: leading }
+  return { mode, payload, ranges: leading, ambiguous }
 }
 
 export function extractRelayAction(
@@ -585,7 +617,7 @@ export function extractRelayTargets(
 
 export interface RelayMentionDiagnostic {
   name: string
-  reason: 'muted' | 'self' | 'code' | 'boundary' | 'no-handoff-line'
+  reason: 'muted' | 'self' | 'code' | 'boundary' | 'no-handoff-line' | 'ambiguous'
   prevChar?: string
   nextChar?: string
 }
@@ -626,7 +658,13 @@ export function diagnoseRelayMentions(
   }
   const sortedAgents = [...agents].filter(agent => agent.name.trim()).sort((a, b) => b.name.length - a.name.length)
   if (handoff) {
-    const coveredRanges = [...activeRanges]
+    const coveredRanges = [...activeRanges, ...handoff.ambiguous]
+    for (const range of handoff.ambiguous) {
+      if (!range.agentId) continue
+      const agent = byId.get(range.agentId)
+      if (!agent) continue
+      pushSkipped({ name: agent.name, reason: 'ambiguous' })
+    }
     for (const agent of sortedAgents) {
       const needle = '@' + agent.name
       let from = 0

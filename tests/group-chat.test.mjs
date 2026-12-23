@@ -1843,3 +1843,89 @@ test('shouldEndTaskForHandoff accepts valid trailing auto-relay markers and reje
   assert.equal(manager.onAgentReplySettled(coordinator.sessionId, '收到。\n【交接】@架构师'), undefined)
   assert.equal(manager.getSnapshot(group.id).deliveries.length, 0)
 })
+
+test('trailing 【交接】/【汇总】 falls back to unique case-insensitive contains matching without loosening prose mentions', async t => {
+  const agents = [
+    { id: 'coord', name: '任务协调员', muted: false },
+    { id: 'rev', name: '代码评审', muted: false },
+    { id: 'dev', name: '开发工程师', muted: false },
+    { id: 'arch', name: '架构师', muted: false },
+    { id: 'muted', name: '静音审查', muted: true }
+  ]
+
+  // Unique contains match for 【交接】 and 【汇总】, with annotations and mixed exact/contains targets.
+  assert.deepEqual(JSON.parse(JSON.stringify(extractRelayAction('已完成开发。\n【交接】@协调员', 'dev', agents))), {
+    mode: 'handoff',
+    targetIds: ['coord']
+  })
+  assert.deepEqual(JSON.parse(JSON.stringify(extractRelayAction('并行已完成。\n【汇总】@协调员（gemini） @评审', 'dev', agents))), {
+    mode: 'join',
+    targetIds: ['coord', 'rev']
+  })
+  assert.deepEqual([...extractRelayTargets('【交接】@架构师 @协调员', 'dev', agents)], ['arch', 'coord'])
+
+  // Case-insensitive English contains match; reserved tokens never contains-match members.
+  const enAgents = [
+    { id: 'self', name: 'Developer', muted: false },
+    { id: 'tc', name: 'Task Coordinator', muted: false },
+    { id: 'ar', name: 'all-rounder', muted: false }
+  ]
+  assert.deepEqual([...extractRelayTargets('【交接】@coordinator', 'self', enAgents)], ['tc'])
+  assert.deepEqual([...extractRelayTargets('【交接】@all', 'self', enAgents)], [])
+  assert.deepEqual([...extractRelayTargets('【交接】@全体', 'self', enAgents)], [])
+
+  // Exact match wins over contains; prose mentions stay strict.
+  const overlap = [
+    { id: 'self', name: '架构师', muted: false },
+    { id: 'short', name: '全栈', muted: false },
+    { id: 'full', name: '全栈开发', muted: false }
+  ]
+  assert.deepEqual([...extractRelayTargets('【交接】@全栈', 'self', overlap)], ['short'])
+  assert.deepEqual([...extractRelayTargets('【交接】@全栈开发', 'self', overlap)], ['full'])
+  assert.deepEqual([...parseGroupMentions('@协调员 请看看', agents).agentIds], [])
+  assert.deepEqual([...extractRelayTargets('正文中提到 @协调员', 'dev', agents)], [])
+  assert.deepEqual([...extractRelayTargets('【交接】@协调员\n后面还有正文', 'dev', agents)], [])
+
+  // Unique contains match still enforces self and muted checks and diagnoses accurately.
+  assert.deepEqual(JSON.parse(JSON.stringify(diagnoseRelayMentions('【交接】@协调员', 'coord', agents))), {
+    targetIds: [],
+    skipped: [{ name: '任务协调员', reason: 'self' }]
+  })
+  assert.deepEqual(JSON.parse(JSON.stringify(diagnoseRelayMentions('【交接】@审查', 'dev', agents))), {
+    targetIds: [],
+    skipped: [{ name: '静音审查', reason: 'muted' }]
+  })
+
+  // Ambiguous contains match triggers no one and diagnoses every candidate.
+  const ambiguousAgents = [
+    { id: 'arch', name: '架构师', muted: false },
+    { id: 'fe', name: '前端开发', muted: false },
+    { id: 'be', name: '后端开发', muted: false }
+  ]
+  assert.deepEqual(JSON.parse(JSON.stringify(diagnoseRelayMentions('【交接】@开发', 'arch', ambiguousAgents))), {
+    targetIds: [],
+    skipped: [
+      { name: '前端开发', reason: 'ambiguous' },
+      { name: '后端开发', reason: 'ambiguous' }
+    ]
+  })
+
+  // End-to-end auto-relay via GroupManager triggers 任务协调员 from 【交接】@协调员.
+  const { db, manager, sentPrompts, runtimes } = createGroupFixture()
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '开发', dispatchMode: 'auto_relay' })
+  const dev = manager.addAgent(group.id, { name: '开发工程师', platformId: 'claude', accountId: 'default' })
+  const coord = manager.addAgent(group.id, { name: '任务协调员', platformId: 'gemini', accountId: 'default' })
+  assert.equal(manager.shouldEndTaskForHandoff(dev.sessionId, '已完成。\n【交接】@协调员'), true)
+  manager.sendUserMessage(group.id, { text: '@开发工程师 开始改造' })
+  await tick()
+  runtimes.get(dev.sessionId).__markIdle()
+  manager.onAgentReplySettled(dev.sessionId, '已完成。\n【交接】@协调员', sentPrompts[0].turnId)
+  await tick()
+  assert.equal(sentPrompts.length, 2)
+  assert.equal(sentPrompts[1].id, coord.sessionId)
+  assert.equal(
+    manager.getSnapshot(group.id).messages.some(msg => msg.text.includes('「开发工程师」已自动交接给 「任务协调员」')),
+    true
+  )
+})
