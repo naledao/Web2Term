@@ -63,7 +63,7 @@ test('session handover cancels the owned queues, input bindings and page generat
 })
 
 for (const { mode, customized, seconds, expected } of [
-  { mode: 'automatic', customized: false, seconds: 6, expected: 3 },
+  { mode: 'automatic', customized: false, seconds: 9, expected: 3 },
   { mode: 'custom', customized: true, seconds: 4, expected: 4 }
 ]) {
   test(`a task-associated model switch interrupts the old task before selecting the new platform (${mode} wait)`, t => {

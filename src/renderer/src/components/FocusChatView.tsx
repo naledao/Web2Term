@@ -26,7 +26,7 @@ import type { AccountPlatformId, PlatformAccount } from '@shared/platform-accoun
 import { supportsCompaction } from '@shared/conversation-compaction'
 import type { SelectionQuestionPlatform } from '@shared/deepseek-question'
 import { CHAT_PLATFORMS, isEphemeralConversation, platformById } from '@shared/platforms'
-import { fileReadingPlatform } from '@shared/types'
+import { fileReadingPlatform, formatHumanVerificationSummary, formatUsageLimitSummary } from '@shared/types'
 import FocusSkillIcon from './FocusSkillIcon'
 import FocusMessageSkills from './FocusMessageSkills'
 import { DEFAULT_RULE_MIGRATION_TASK, isExclusiveFocusSkill, FOCUS_SKILLS, focusSkillQuery, validFocusToolSkills, focusSkillUnavailable, supportsDotFocusSkill } from '@shared/focus-skills'
@@ -765,6 +765,9 @@ function FocusChatView(props: Props): JSX.Element {
   const currentAccountId = supportsPlatformAccounts(owner.platformId)
     ? props.accountIds[owner.platformId] ?? DEFAULT_PLATFORM_ACCOUNT_ID
     : DEFAULT_PLATFORM_ACCOUNT_ID
+  const currentAccount = supportsPlatformAccounts(owner.platformId)
+    ? props.platformAccounts[owner.platformId]?.find(account => account.id === currentAccountId)
+    : undefined
   const nextQuotaAccount = supportsPlatformAccounts(owner.platformId)
     ? nextAvailablePlatformAccount(props.platformAccounts[owner.platformId] ?? [], currentAccountId)
     : null
@@ -942,6 +945,8 @@ function FocusChatView(props: Props): JSX.Element {
   const lastTurn = turns.filter(turn => !turn.archived).at(-1)
   const sendFailure = state?.sendFailure
   const replyError = state?.replyError
+  const usageLimit = state?.usageLimit ?? null
+  const humanVerification = state?.humanVerification ?? null
   const working = !sendFailure && (props.needsAnswer || state?.waiting === true || state?.generating === 'active' || lastTurn?.status === 'working')
   const nativeGenerating = !dotChat && state?.generating === 'active'
   const dotChoice = dotChat ? state?.dotChoice : undefined
@@ -1837,6 +1842,31 @@ function FocusChatView(props: Props): JSX.Element {
         <div className="focus-send-failure__actions">
           {replyError.retryable ? <button type="button" disabled={!!actionId || sending || stopping || working || !ready || !!state?.nativeDraft || !!state?.cancelDialog}
             onClick={() => void retrySend('reply')}>{actionId === 'native-reply-rerun' ? '正在重新运行…' : '重新运行'}</button> : null}
+          <button type="button" onClick={props.onOriginal}>查看原始视图</button>
+        </div>
+      </div> : null}
+      {humanVerification ? <div className="focus-send-failure focus-send-failure--warn" role="alert">
+        <div className="focus-send-failure__text">
+          <strong>{formatHumanVerificationSummary(platformById(owner.platformId)?.label ?? owner.platformId)}</strong>
+          <p>{humanVerification.message}</p>
+        </div>
+        <div className="focus-send-failure__actions">
+          <button type="button" onClick={props.onOriginal}>前往原始网页完成验证</button>
+        </div>
+      </div> : null}
+      {usageLimit ? <div className="focus-send-failure focus-send-failure--warn" role="alert">
+        <div className="focus-send-failure__text">
+          <strong>{formatUsageLimitSummary(usageLimit, platformById(owner.platformId)?.label ?? owner.platformId)}</strong>
+          <p>{usageLimit.message}</p>
+        </div>
+        <div className="focus-send-failure__actions">
+          {supportsPlatformAccounts(owner.platformId) ? (
+            accountHasQuota(currentAccount) ? (
+              <button type="button" onClick={() => { void props.onAccountSetQuota(currentAccountId, false).catch(() => {}) }}>标记无额度</button>
+            ) : (
+              <span className="focus-send-failure__tag">已标为无额度</span>
+            )
+          ) : null}
           <button type="button" onClick={props.onOriginal}>查看原始视图</button>
         </div>
       </div> : null}

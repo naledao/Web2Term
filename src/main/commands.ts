@@ -180,6 +180,10 @@ export interface CommandRunnerDeps {
    * can never disagree about which machine is in charge.
    */
   remoteShell: () => ExecutionShell | null
+  /** Stable across exec-channel reopens on the same remote connection; changes on disconnect, reconnect, or host switch. */
+  remoteConnectionKey?: () => unknown
+  /** Whether a required remote execution channel is currently ready to start new commands. */
+  remoteExecutionReady?: () => boolean
   /** A web2term session renders its remote shell through the existing terminal state. */
   terminalTransport?: () => TerminalState['transport']
   /** Mirror one line into the SSH transcript while the remote backend is in use. */
@@ -620,6 +624,11 @@ export class CommandRunner {
     return this.deps.executionAllowed?.() !== false && (this.deps.terminalModeEnabled ? this.deps.terminalModeEnabled() : true)
   }
 
+  /** Whether starting a new command is allowed right now (independent of returning finished results). */
+  private canStartCommand(): boolean {
+    return this.deps.executionAllowed?.() !== false && this.deps.remoteExecutionReady?.() !== false
+  }
+
   /* ---------------- commands from the page ---------------- */
 
   /**
@@ -820,7 +829,7 @@ export class CommandRunner {
     if (this.deps.terminalModeEnabled?.() === false) return 'terminal-mode-off'
     // A task can still be shutting down while the terminal-mode switch remains on.
     // Report that as busy instead of telling the user to enable an already enabled switch.
-    if (this.deps.executionAllowed?.() === false) return 'busy'
+    if (!this.canStartCommand()) return 'busy'
     if (this.automation.paused) return 'paused'
     // A replay must not interrupt other work, including manually entered terminal commands.
     if (this.inFlight.size > 0 || this.activeShell || this.deps.remoteShell()?.running) return 'busy'
@@ -920,7 +929,7 @@ export class CommandRunner {
    * model. Serialised per conversation by the shell itself.
    */
   private async execute(messageId: string, confirmed = false, approvalCurrent?: () => boolean): Promise<void> {
-    if (this.deps.executionAllowed?.() === false || approvalCurrent?.() === false) return
+    if (!this.canStartCommand() || approvalCurrent?.() === false) return
     // Two fast clicks on 运行 would otherwise both pass the status check below
     // and run the command twice.
     if (this.inFlight.has(messageId)) {
@@ -993,16 +1002,25 @@ export class CommandRunner {
     const shells = new Set<ExecutionShell>()
     try {
       const remote = this.deps.remoteShell()
+      const remoteKey = this.deps.remoteConnectionKey?.()
       const sharedRemote = remote && this.deps.needsRemoteCommandAdmission?.()
       const acquireCommand = sharedRemote ? this.deps.acquireRemoteCommand : remote ? undefined : this.deps.acquireLocalCommand
       let commandCurrent = approvalCurrent
+      let deliveryCurrent = approvalCurrent
       if (record.kind !== 'read_files' && acquireCommand) {
         const admission = { record, controller: new AbortController(), confirmed, started: false }
         this.commandAdmissions.set(messageId, admission)
-        const current = (): boolean => !this.disposed && !admission.controller.signal.aborted && request === this.executionRequest && this.taskCurrent(record) &&
-          this.deps.remoteShell() === remote && approvalCurrent?.() !== false && this.deps.currentConversationId() === record.conversationId &&
+        const sameRemoteConnection = (): boolean => this.deps.remoteConnectionKey
+          ? this.deps.remoteConnectionKey() === remoteKey
+          : this.deps.remoteShell() === remote
+        const deliveryOwnershipCurrent = (): boolean => !this.disposed && !admission.controller.signal.aborted &&
+          sameRemoteConnection() && approvalCurrent?.() !== false
+        const ownershipCurrent = (): boolean => deliveryOwnershipCurrent() &&
+          this.deps.remoteShell() === remote
+        const current = (): boolean => ownershipCurrent() && request === this.executionRequest && this.taskCurrent(record) &&
+          this.deps.currentConversationId() === record.conversationId &&
           ['pending', 'blocked', 'running'].includes(this.deps.store.getExecution(messageId)?.status ?? '')
-        const eligible = (): boolean => !this.automation.paused && this.terminalModeOn() && (this.automation.mode === 'auto' || admission.confirmed)
+        const eligible = (): boolean => !this.automation.paused && this.terminalModeOn() && this.deps.remoteExecutionReady?.() !== false && (this.automation.mode === 'auto' || admission.confirmed)
         try { permit = await acquireCommand(record, admission.controller.signal, { current, eligible, waiting: () => {
           const message = sharedRemote ? '等待共享远端终端放行，命令尚未执行。' : '等待全局桌面协调放行，本机命令尚未执行。'
           this.appendLine({ kind: 'notice', text: message })
@@ -1016,10 +1034,15 @@ export class CommandRunner {
         }
         if (!current() || !eligible()) return
         admission.started = true
-        if (remote) commandCurrent = current
+        if (remote) {
+          commandCurrent = current
+          // After finishExecution() writes a terminal status (done/failed/timeout),
+          // delivery must still proceed when the same SSH connection reopens its exec channel.
+          deliveryCurrent = deliveryOwnershipCurrent
+        }
       }
       if (record.kind === 'read_files') await this.runFileRecord(record, request)
-      else await this.runRecord(record, request, shell => shells.add(shell), undefined, commandCurrent)
+      else await this.runRecord(record, request, shell => shells.add(shell), undefined, commandCurrent, deliveryCurrent)
     } catch (error) {
       this.taskEvent(record, { stage: 'uncertain', execution: 'unknown', message: '原工具执行或交付异常，请先核对实际状态，不自动重放。' })
       const stored = record.taskContext ? this.deps.store.getExecution(messageId) : null
@@ -1196,11 +1219,12 @@ export class CommandRunner {
   }
 
   private async runRecord(record: ExecutionRecord, request: number, observed?: (shell: ExecutionShell) => void,
-    review?: PendingReviewCommand, commandCurrent?: () => boolean): Promise<void> {
+    review?: PendingReviewCommand, commandCurrent?: () => boolean, deliveryCurrent: (() => boolean) | undefined = commandCurrent): Promise<void> {
     const conversationId = record.conversationId
     const messageId = record.messageId
     this.diagnostic({ event: 'preparing', messageId, ownerConversationId: conversationId, requestId: request })
     const current = (): boolean => review ? !review.signal.aborted && review.current() : this.taskCurrent(record) && commandCurrent?.() !== false
+    const canDeliver = (): boolean => review ? !review.signal.aborted && review.current() : this.taskCurrent(record) && deliveryCurrent?.() !== false
     if (!current()) return
     const shell = review ? null : await this.prepareExecutionShell()
     if (shell) observed?.(shell)
@@ -1303,7 +1327,14 @@ export class CommandRunner {
     this.taskEvent(record, { stage: 'result-ready', timedOut: Boolean(result.timedOut),
       ...(!record.background ? { commandResult: { exitCode: result.exitCode, output: result.output, timedOut: !!result.timedOut, interrupted: !!result.interrupted, rejected: !!result.rejected, sessionLost: !!result.sessionLost } } : {}), execution: result.rejected || startup?.reused ? 'not_executed' : result.interrupted || result.sessionLost ? 'unknown' : 'executed',
       message: '命令实际结果已记录，等待原对话回传。', resultText: buildResultMessage(result) })
-    if (!current()) return
+    if (!canDeliver()) {
+      if (!this.disposed) {
+        this.diagnostic({ event: 'delivery', reason: 'ownership-changed', messageId, ownerConversationId: conversationId })
+        this.appendLine({ kind: 'error', text: '命令已结束，但原连接、会话或授权已变化，结果未回传给模型。' })
+        this.flushTerminal()
+      }
+      return
+    }
 
     if (request !== this.executionRequest) {
       this.diagnostic({ event: 'delivery', reason: 'superseded', messageId, ownerConversationId: conversationId })
@@ -1408,7 +1439,15 @@ export class CommandRunner {
       this.flushTerminal()
       return
     }
-    if (!current() || !review && !this.taskEvent(record, { stage: 'sending' })) return
+    if (!canDeliver()) {
+      if (!this.disposed) {
+        this.diagnostic({ event: 'delivery', reason: 'ownership-changed', messageId, ownerConversationId: conversationId })
+        this.appendLine({ kind: 'error', text: '命令已结束，但原连接、会话或授权已变化，结果未回传给模型。' })
+        this.flushTerminal()
+      }
+      return
+    }
+    if (!review && !this.taskEvent(record, { stage: 'sending' })) return
     const message = buildResultMessage(result, messageId.startsWith('rerun:') ? record.command : undefined, !!review)
     this.appendLine({ kind: 'notice', text: '正在发送...' })
     const outcome = review ? await review.send(message) : record.taskContext ? await this.deliverTaskText(record, message) :
@@ -1771,6 +1810,11 @@ export class CommandRunner {
           return null
         }
         return this.waitForRemoteReplacement(remote)
+      }
+      if (!remote && this.deps.remoteExecutionReady?.() === false) {
+        this.appendLine({ kind: 'error', text: '远端终端尚未就绪，指令保持待执行，避免误跑到本机。' })
+        this.flushTerminal()
+        return null
       }
       return this.ensureShell()
     }

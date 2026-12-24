@@ -225,6 +225,10 @@
 .focus-send-failure__actions button:first-child{border-color:var(--fc-danger);color:var(--fc-danger)}
 .focus-send-failure__actions button:disabled{opacity:.5;cursor:default}
 .focus-send-failure__actions button:focus-visible{outline:2px solid var(--fc-danger);outline-offset:2px}
+.focus-send-failure--warn{border-color:var(--busy-border,var(--busy));background:var(--busy-soft);color:var(--busy)}
+.focus-send-failure--warn .focus-send-failure__actions button:first-child{border-color:var(--busy-border,var(--busy));color:var(--busy)}
+.focus-send-failure--warn .focus-send-failure__actions button:focus-visible{outline-color:var(--busy)}
+.focus-send-failure__tag{align-self:center;font-size:12px;opacity:.85;white-space:nowrap}
 .focus-cancel-dialog{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;width:100%;max-width:760px;margin:0 auto 12px;padding:14px 16px;border:1px solid color-mix(in srgb,var(--fc-accent) 45%,var(--fc-border));border-radius:12px;background:var(--fc-soft);color:var(--fc-text);font-size:12px;box-sizing:border-box;user-select:text;-webkit-user-select:text}
 .focus-cancel-dialog__text{min-width:0;flex:1 1 260px;overflow-wrap:anywhere}
 .focus-cancel-dialog__text p{margin:4px 0 0;color:var(--fc-muted);line-height:1.5}

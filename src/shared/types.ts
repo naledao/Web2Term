@@ -493,6 +493,8 @@ export interface ManagedSessionSummary {
   handingOffAccount?: boolean
   /** Number of completed tasks not yet viewed in this session. */
   unseenCompletedCount?: number
+  /** True while the session's active embedded page shows a human-verification popup. */
+  humanVerification?: boolean
   createdAt: number
 }
 
@@ -990,6 +992,54 @@ export const EMPTY_NACOS_VIEW_STATE: NacosViewState = {
 }
 
 /** Snapshot of the embedded view, pushed from main to the renderer. */
+export interface PageUsageLimit {
+  /** Concise visible text read from the page's usage-limit banner. */
+  message: string
+  /** Optional reset time/window extracted from the banner (e.g. "3:10 AM"). */
+  resetLabel?: string
+  /** Page pathname where the banner was observed. */
+  path: string
+  /** Epoch milliseconds when this banner appearance was first observed. */
+  detectedAt: number
+}
+
+export function validPageUsageLimit(value: unknown): value is PageUsageLimit {
+  if (!value || typeof value !== 'object') return false
+  const limit = value as PageUsageLimit
+  return typeof limit.message === 'string' && limit.message.trim().length > 0 && limit.message.length <= 260 &&
+    (limit.resetLabel === undefined || (typeof limit.resetLabel === 'string' && limit.resetLabel.trim().length > 0 && limit.resetLabel.length <= 80)) &&
+    typeof limit.path === 'string' && limit.path.startsWith('/') && limit.path.length <= 1000 &&
+    typeof limit.detectedAt === 'number' && Number.isFinite(limit.detectedAt) && limit.detectedAt >= 0
+}
+
+export function formatUsageLimitSummary(limit: Pick<PageUsageLimit, 'resetLabel'>, platformLabel = 'Claude'): string {
+  const reset = limit.resetLabel?.trim()
+  return reset
+    ? `${platformLabel} 消息额度已用完（恢复时间：${reset}）`
+    : `${platformLabel} 消息额度已用完`
+}
+
+export interface PageHumanVerification {
+  /** Concise visible prompt shown by the verification dialog or a safe fallback label. */
+  message: string
+  /** Page pathname where the verification popup was observed. */
+  path: string
+  /** Epoch milliseconds when this popup appearance was first observed. */
+  detectedAt: number
+}
+
+export function validPageHumanVerification(value: unknown): value is PageHumanVerification {
+  if (!value || typeof value !== 'object') return false
+  const item = value as PageHumanVerification
+  return typeof item.message === 'string' && item.message.trim().length > 0 && item.message.length <= 160 &&
+    typeof item.path === 'string' && item.path.startsWith('/') && item.path.length <= 1000 &&
+    typeof item.detectedAt === 'number' && Number.isFinite(item.detectedAt) && item.detectedAt >= 0
+}
+
+export function formatHumanVerificationSummary(platformLabel = 'DeepSeek'): string {
+  return `${platformLabel} 需要完成真人验证`
+}
+
 export interface EmbedState {
   accountIds?: Partial<Record<AccountPlatformId, string>>
   claudeAccountId?: string
@@ -1017,6 +1067,10 @@ export interface EmbedState {
    * Epoch milliseconds when the check was first seen, or null when there is none.
    */
   botCheckSince: number | null
+  /** Present while the page visibly shows a message/usage limit banner (e.g. Claude free-message cap). */
+  usageLimit?: PageUsageLimit | null
+  /** Present while the page visibly shows a human-verification / CAPTCHA popup requiring user action. */
+  humanVerification?: PageHumanVerification | null
 }
 
 /** The machine + working-directory project a conversation belongs to. */
@@ -1705,6 +1759,8 @@ export interface InterceptorPageEvent {
     | 'reply-watchdog'
     | 'reply-unconfirmed'
     | 'late-reply-available'
+    | 'usage-limit'
+    | 'human-verification'
     /** The page's own "continue" control was pressed on a reply the server cut off, or its rerun control on a reply the server refused (`failed-reply-retry*`). */
     | 'continue-generation'
     /** The site's own edit-and-resend: a retry of the current task, or the page asking main to press edit/send. */
@@ -1828,6 +1884,13 @@ export interface InterceptorPageEvent {
   questions?: PendingQuestionItem[]
   /** Present on command events: absolute runtime limit selected for this command, in seconds. */
   timeoutSeconds?: number
+  /** Present on `usage-limit` events; true while the page shows a visible limit banner. */
+  usageLimitActive?: boolean
+  usageLimitMessage?: string
+  usageLimitResetLabel?: string
+  /** Present on `human-verification` events; true while a verification popup is visible. */
+  humanVerificationActive?: boolean
+  humanVerificationMessage?: string
   /** Present on `command` events: true when it answers a message we just sent. */
   live?: boolean
   /** Present on `task-finished`: true for a live model declaration of task completion. */
@@ -1883,6 +1946,21 @@ export interface InterceptorPageEvent {
   attachmentInputFiles?: number
   attachmentImages?: number
   attachmentUploading?: boolean
+  attachmentRootDepth?: number
+  attachmentRootTag?: string
+  attachmentRootControls?: number
+  attachmentRootIsForm?: boolean
+  attachmentRootHasNavigation?: boolean
+  attachmentRootHasLinks?: boolean
+  attachmentMatchKind?: 'extension' | 'ellipsis' | 'none'
+  attachmentMatchSource?: 'text' | 'title' | 'aria-label' | 'alt' | 'reference' | 'none'
+  attachmentMatchTag?: string
+  attachmentMatchVisible?: boolean
+  attachmentMatchAriaHidden?: boolean
+  attachmentMatchHiddenAttr?: boolean
+  attachmentMatchTextLength?: number
+  attachmentMatchTokenLength?: number
+  attachmentMatchHasExtensionLetters?: boolean
   /** What was still sitting in the composer, truncated. */
   composerLeft?: string
   sendButtonFound?: boolean

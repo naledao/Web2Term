@@ -7,6 +7,10 @@ import type { InterceptorPageEvent } from '../shared/types'
 const logPaths = new Map<ChatPlatform['id'], string>()
 const reasons = ['programmatic-send', 'model-generating', 'image-draft', 'attachment-draft', 'text-draft',
   'conversation-changed', 'awaiting-reply', 'file-send']
+const matchKinds = ['extension', 'ellipsis', 'none']
+const matchSources = ['text', 'title', 'aria-label', 'alt', 'reference', 'none']
+const safeTag = (value: unknown): string | null =>
+  typeof value === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(value) ? value : null
 
 /** Persist only raw-send guard metadata, even when the optional app log is off. */
 export function writeRawSendDiagnostic(platformId: ChatPlatform['id'], payload: InterceptorPageEvent): string | null {
@@ -15,13 +19,27 @@ export function writeRawSendDiagnostic(platformId: ChatPlatform['id'], payload: 
     event: 'raw-busy',
     reason: reasons.includes(payload.reason ?? '') ? payload.reason! : 'unknown'
   }
-  for (const key of ['composerTextLength', 'attachmentCards', 'attachmentInputFiles', 'attachmentImages'] as const) {
+  for (const key of ['composerTextLength', 'attachmentCards', 'attachmentInputFiles', 'attachmentImages',
+    'attachmentRootDepth', 'attachmentRootControls', 'attachmentMatchTextLength', 'attachmentMatchTokenLength'] as const) {
     const value = payload[key]
     if (Number.isSafeInteger(value) && Number(value) >= 0) details[key] = Number(value)
   }
-  for (const key of ['stopButtonFound', 'attachmentRootFound', 'attachmentUploading'] as const) {
+  for (const key of ['stopButtonFound', 'attachmentRootFound', 'attachmentUploading',
+    'attachmentRootIsForm', 'attachmentRootHasNavigation', 'attachmentRootHasLinks',
+    'attachmentMatchVisible', 'attachmentMatchAriaHidden', 'attachmentMatchHiddenAttr',
+    'attachmentMatchHasExtensionLetters'] as const) {
     if (typeof payload[key] === 'boolean') details[key] = payload[key]
   }
+  if (typeof payload.attachmentMatchKind === 'string' && matchKinds.includes(payload.attachmentMatchKind)) {
+    details.attachmentMatchKind = payload.attachmentMatchKind
+  }
+  if (typeof payload.attachmentMatchSource === 'string' && matchSources.includes(payload.attachmentMatchSource)) {
+    details.attachmentMatchSource = payload.attachmentMatchSource
+  }
+  const rootTag = safeTag(payload.attachmentRootTag)
+  if (rootTag) details.attachmentRootTag = rootTag
+  const matchTag = safeTag(payload.attachmentMatchTag)
+  if (matchTag) details.attachmentMatchTag = matchTag
   try {
     let logPath = logPaths.get(platformId)
     if (!logPath) {

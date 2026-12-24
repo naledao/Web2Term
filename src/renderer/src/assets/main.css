@@ -251,6 +251,75 @@ body {
   cursor: not-allowed;
 }
 
+.stage__usage-limit-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-bottom: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--busy-border, var(--busy));
+  border-radius: 8px;
+  background: var(--busy-soft);
+  color: var(--busy);
+  font-size: 12.5px;
+}
+
+.stage__human-verification-notice {
+  border-color: var(--danger-border, var(--danger));
+  border-left: 4px solid var(--danger);
+  background: var(--danger-soft, var(--busy-soft));
+  color: var(--danger);
+}
+
+.stage__usage-limit-text {
+  display: flex;
+  flex: 1 1 280px;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  min-width: 0;
+}
+
+.stage__usage-limit-detail {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: 0.85;
+  font-size: 12px;
+}
+
+.stage__usage-limit-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+}
+
+.stage__usage-limit-tag {
+  font-size: 12px;
+  opacity: 0.85;
+  white-space: nowrap;
+}
+
+.stage__usage-limit-dismiss {
+  padding: 4px 10px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  opacity: 0.85;
+}
+
+.stage__usage-limit-dismiss:hover {
+  background: var(--bg-hover);
+  opacity: 1;
+}
+
 /*
   The chatgpt.com WebContentsView is positioned by the main process to sit
   exactly on top of this element. Deliberately square: a native view cannot be
@@ -2263,6 +2332,31 @@ body {
   background: var(--busy-soft);
   color: var(--busy);
   white-space: nowrap;
+}
+
+.usage-limit-pill {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--busy-border);
+  background: var(--busy-soft);
+  color: var(--busy);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.usage-limit-pill:hover {
+  filter: brightness(1.06);
+}
+
+.human-verification-pill {
+  border-color: var(--danger-border, var(--danger));
+  background: var(--danger-soft, var(--busy-soft));
+  color: var(--danger);
 }
 
 @keyframes pulse {

@@ -65,6 +65,12 @@ npm run dev
 
 想记录的经验**先说出来**，由用户决定要不要落盘、落到哪里。
 
+## 不要使用 CDP
+
+**以后不要在项目中使用 CDP（Chrome DevTools Protocol，包括 `contents.debugger.attach` / `sendCommand`）实现页面监听、抓取或交互功能。**
+
+与页面相关的监听、响应抓取和交互统一使用脚本注入方式（`src/main/injected/` + `executeJavaScript`），与项目现有其他功能保持一致。
+
 ## 常用命令
 
 ```bash

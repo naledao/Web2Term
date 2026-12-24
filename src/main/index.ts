@@ -349,14 +349,43 @@ let currentSessionId: string | null = null
 type UnseenCompletionCount = { total: number; group?: { id: string; count: number } }
 const unseenCompletedTasks = new Map<string, UnseenCompletionCount>()
 const pendingQuestionsBySession = new Map<string, Map<string, number>>()
+const humanVerificationsBySession = new Map<string, Set<string>>()
 
 function refreshTaskbarCount(): void {
   if (process.platform !== 'win32' || !managerWindow || managerWindow.isDestroyed()) return
   const completedCount = [...unseenCompletedTasks.values()].reduce((sum, value) => sum + value.total, 0)
   const pendingCount = [...pendingQuestionsBySession.values()].reduce((sum, platforms) => sum + [...platforms.values()].reduce((total, value) => total + value, 0), 0)
-  const overlay = pendingCount > 0 ? taskbarCountIcon(pendingCount, 'orange') : completedCount > 0 ? taskbarCountIcon(completedCount) : null
-  const description = pendingCount > 0 ? `${pendingCount} 个问题等待处理` : completedCount > 0 ? `${completedCount} 个已完成任务尚未查看` : ''
+  const verificationCount = [...humanVerificationsBySession.values()].reduce((sum, platforms) => sum + platforms.size, 0)
+  const attentionCount = pendingCount + verificationCount
+  const overlay = attentionCount > 0 ? taskbarCountIcon(attentionCount, 'orange') : completedCount > 0 ? taskbarCountIcon(completedCount) : null
+  const description = verificationCount > 0 && pendingCount > 0
+    ? `${verificationCount} 个真人验证、${pendingCount} 个问题等待处理`
+    : verificationCount > 0
+      ? `${verificationCount} 个真人验证等待处理`
+      : pendingCount > 0
+        ? `${pendingCount} 个问题等待处理`
+        : completedCount > 0
+          ? `${completedCount} 个已完成任务尚未查看`
+          : ''
   managerWindow.setOverlayIcon(overlay, description)
+  if (verificationCount === 0) managerWindow.flashFrame(false)
+}
+
+function recordHumanVerification(id: string, platformId: string, active: boolean): void {
+  let platforms = humanVerificationsBySession.get(id)
+  if (!platforms && active) {
+    platforms = new Set()
+    humanVerificationsBySession.set(id, platforms)
+  }
+  if (!platforms) return
+  const had = platforms.has(platformId)
+  if (had === active) return
+  if (active) platforms.add(platformId)
+  else {
+    platforms.delete(platformId)
+    if (platforms.size === 0) humanVerificationsBySession.delete(id)
+  }
+  refreshTaskbarCount()
 }
 
 function recordPendingQuestions(id: string, platformId: string, count: number): void {
@@ -868,7 +897,9 @@ const EMPTY_EMBED_STATE: EmbedState = {
   canGoBack: false,
   canGoForward: false,
   conversationId: null,
-  botCheckSince: null
+  botCheckSince: null,
+  usageLimit: null,
+  humanVerification: null
 }
 
 const FALLBACK_INTERCEPTOR_STATE: InterceptorStatus = {
@@ -1123,6 +1154,8 @@ function asGroupAdapter(runtime: SessionRuntime): GroupRuntimeAdapter {
     listPendingExecutions: () => runtime.listPendingExecutions(),
     canApproveGroupExecution: messageId => runtime.canApproveGroupExecution(messageId),
     getPendingQuestion: () => runtime.getPendingQuestion(),
+    getUsageLimit: () => runtime.getUsageLimit(),
+    getHumanVerification: () => runtime.getHumanVerification(),
     ensureLoadedForGroup: (bounds) => runtime.ensureLoadedForGroup(bounds),
     sendGroupTurn: (request) => runtime.sendGroupTurn(request),
     runExecutionFromGroup: (messageId) => runtime.runExecutionFromGroup(messageId),
@@ -1551,6 +1584,8 @@ function createSession(
     onGroupDirectUserMessage: text => { if (runtime?.getGroupId()) groupManager?.onAgentDirectUserMessage(runtime.id, text) },
     onGroupExecutionChanged: records => { if (runtime?.getGroupId()) groupManager?.onAgentExecutionChanged(runtime.id, records) },
     onGroupPendingQuestionChanged: () => { if (runtime?.getGroupId()) groupManager?.onAgentPendingQuestionChanged(runtime.id) },
+    onGroupUsageLimitChanged: () => { if (runtime?.getGroupId()) groupManager?.onAgentUsageLimitChanged(runtime.id) },
+    onGroupHumanVerificationChanged: () => { if (runtime?.getGroupId()) groupManager?.onAgentHumanVerificationChanged(runtime.id) },
     onGroupBackgroundResult: summary => { if (runtime?.getGroupId()) groupManager?.onAgentBackgroundResult(runtime.id, summary) },
     onGroupAccountChanged: (platformId, accountId) => { if (runtime?.getGroupId()) groupManager?.syncAgentIdentityFromSession(runtime.id, platformId, accountId) },
     onCompactionTarget: createCompactionTarget,
@@ -1617,6 +1652,7 @@ function createSession(
       void terminalNoteSync.sync(terminalNotesOwnerKey(owner))
     },
     onPendingQuestionsChanged: recordPendingQuestions,
+    onHumanVerificationChanged: recordHumanVerification,
     onTaskCompleted: recordCompletedTask,
     onActivate: (id) => { selectSession(id) },
     /*
@@ -1692,7 +1728,7 @@ function archiveSession(id: string): boolean {
   }
 
   markSessionViewed(id)
-  if (pendingQuestionsBySession.delete(id)) refreshTaskbarCount()
+  if (pendingQuestionsBySession.delete(id) || humanVerificationsBySession.delete(id)) refreshTaskbarCount()
   if (managerWindow && !managerWindow.isDestroyed()) nacosViews.get(id)?.destroy(managerWindow)
   nacosViews.delete(id)
   runtimes.delete(id)

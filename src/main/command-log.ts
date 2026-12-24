@@ -14,7 +14,7 @@ const reasons = [
   'disposed', 'no-shell', 'superseded', 'conversation-changed', 'rejected', 'interrupted', 'exception',
   'task-ended', 'automation-blocked', 'waiting-user', 'tool-disabled', 'invalid-message-id',
   'task-context-unavailable', 'task-source-mismatch', 'task-missing', 'task-source-untracked', 'task-conversation-mismatch', 'interceptor-disabled',
-  'waiting-task-result', 'pending-task-command', 'task-step-unavailable'
+  'waiting-task-result', 'pending-task-command', 'task-step-unavailable', 'ownership-changed'
 ] as const
 
 export interface CommandDiagnostic {

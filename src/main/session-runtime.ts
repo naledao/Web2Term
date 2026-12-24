@@ -108,6 +108,7 @@ import type { FileReadContext, FileSendOutcome } from '../shared/file-requests'
 import { prepareFiles } from './file-access'
 import { homedir } from 'node:os'
 import type { ChatPlatform } from '../shared/platforms'
+import { formatHumanVerificationSummary, formatUsageLimitSummary } from '../shared/types'
 import type {
   AppTheme,
   AutomationState,
@@ -121,6 +122,8 @@ import type {
   ExecutionMode,
   ExecutionRecord,
   InterceptorStatus,
+  PageHumanVerification,
+  PageUsageLimit,
   PendingQuestion,
   ManagedSessionSummary,
   MysqlConnectionDraft,
@@ -294,7 +297,7 @@ export const EMPTY_SSH_STATE: SshState = {
 }
 
 function defaultTerminalSendDelaySeconds(platformId: string): number {
-  return platformId === 'deepseek' ? 6 : 3
+  return platformId === 'deepseek' ? 9 : 3
 }
 
 export interface SessionRuntimeOptions {
@@ -344,6 +347,8 @@ export interface SessionRuntimeOptions {
   onGroupDirectUserMessage?: (text: string) => void
   onGroupExecutionChanged?: (records: ExecutionRecord[]) => void
   onGroupPendingQuestionChanged?: () => void
+  onGroupUsageLimitChanged?: () => void
+  onGroupHumanVerificationChanged?: () => void
   onGroupBackgroundResult?: (summary: string) => void
   onGroupAccountChanged?: (platformId: string, accountId: string) => void
   createdAt?: number
@@ -383,6 +388,7 @@ export interface SessionRuntimeOptions {
   terminalNoteHasConflict?: (ownerKey: string, account: TerminalNoteAccount, noteId: string, remoteRevision: number | null) => boolean
   onTerminalNotesSaved: (owner: TerminalNotesOwner) => void
   onPendingQuestionsChanged: (id: string, platformId: string, count: number) => void
+  onHumanVerificationChanged?: (id: string, platformId: string, active: boolean) => void
   onTaskCompleted: (id: string, groupId?: string) => boolean | void
   onActivate: (id: string) => void
   /**
@@ -682,6 +688,9 @@ export class SessionRuntime {
   private stoppingTask: Promise<InterceptorStatus> | null = null
   private computerUseStop: Promise<void> | null = null
   private readonly completedTaskNotifications = new Set<string>()
+  private readonly usageLimitNotifications = new Map<string, string>()
+  private readonly activeHumanVerifications = new Set<string>()
+  private readonly humanVerificationNotifiedAt = new Map<string, number>()
   private readonly computerOverlayLifetime = new ComputerOverlayLifetime()
   private readonly taskCoordinator: TaskCoordinator
   private readonly taskProgression: TaskProgression
@@ -1048,10 +1057,12 @@ export class SessionRuntime {
       filePlatform: () => this.web2term || !this.toolPreferences().fileReadingEnabled ? null : fileReadingPlatform(this.activePlatform.id),
       prepareFiles: (request, signal) => prepareFiles(request, signal, (path, limit, abort) => this.ssh.readFileForModel(path, request.context.hostId, limit, abort), fileReadingPlatform(this.activePlatform.id)?.id),
       sendFilesToPage: (result, token, current, signal, messageId, onFailureReason) => this.enqueueFileResult(result, token, current, signal, messageId, onFailureReason),
-      executionAllowed: () => !this.stoppingTask && (!this._groupId || !this.ssh?.getState().attached || !!this.remoteShell),
+      executionAllowed: () => !this.stoppingTask,
+      remoteExecutionReady: () => !this._groupId || !this.ssh?.getState().attached || !!this.remoteShell,
       reviewProtected: conversationId => this.conversationReview.protected(this.reviewOwner(this.activePlatformId, conversationId)),
       terminalModeEnabled: () => !this.disposed && this.embed.getInterceptorStatus().enabled,
       remoteShell: () => this.web2term ?? this.remoteShell,
+      remoteConnectionKey: () => this.web2term ?? this.ssh.connectionKey,
       terminalTransport: () => this.web2term?.transport,
       onRemoteLine: (line) => { if (!this.web2term) this.ssh.pushModelLine(line) },
       onRemoteOutput: (chunk) => { if (!this.web2term) this.ssh.pushModelOutput(chunk) },
@@ -1694,6 +1705,51 @@ export class SessionRuntime {
       onReplyRerun: () => {
         if (isCurrent()) this.focusChat.rerunReply(platform.id)
       },
+      onUsageLimit: limit => {
+        if (!isCurrent()) return
+        const accountId = supportsPlatformAccounts(platform.id) ? this.accountIdFor(platform.id) : DEFAULT_PLATFORM_ACCOUNT_ID
+        const key = `${platform.id}:${accountId}`
+        if (!limit) {
+          this.usageLimitNotifications.delete(key)
+        } else if (isActive()) {
+          const signature = `${limit.message}\n${limit.resetLabel ?? ''}`
+          if (this.usageLimitNotifications.get(key) !== signature) {
+            this.usageLimitNotifications.set(key, signature)
+            this.notifyUsageLimit(platform.label, limit)
+          }
+        }
+        if (isActive() && this._groupId) this.options.onGroupUsageLimitChanged?.()
+      },
+      onUsageLimitBlocked: (limit, groupTurnId) => {
+        if (!isCurrent()) return
+        this.conversationReview?.stop(this.reviewOwner(platform.id, entry.conversationId))
+        this.focusChat.stop(platform.id)
+        if (groupTurnId && groupTurnId === this.groupTurn?.id) {
+          this.interruptGroupTurn(entry, formatUsageLimitSummary(limit, platform.label))
+        }
+      },
+      onHumanVerification: verification => {
+        if (!isCurrent()) return
+        const accountId = supportsPlatformAccounts(platform.id) ? this.accountIdFor(platform.id) : DEFAULT_PLATFORM_ACCOUNT_ID
+        const key = `${platform.id}:${accountId}`
+        if (!verification) {
+          this.activeHumanVerifications.delete(key)
+        } else if (isActive()) {
+          if (!this.activeHumanVerifications.has(key)) {
+            this.activeHumanVerifications.add(key)
+            const now = Date.now()
+            if (now - (this.humanVerificationNotifiedAt.get(key) ?? 0) >= 15_000) {
+              this.humanVerificationNotifiedAt.set(key, now)
+              this.notifyHumanVerification(platform.label, verification)
+            }
+          }
+        }
+        if (isActive()) {
+          if (!this.disposed) this.options.onHumanVerificationChanged?.(this.id, platform.id, Boolean(verification))
+          this.options.onSummaryChanged()
+          if (this._groupId) this.options.onGroupHumanVerificationChanged?.()
+        }
+      },
       onAssistantReasoning: (messageId, parts) => {
         if (!isCurrent() || !supportsFocusView(platform.id)) return
         this.focusChat.refreshReasoning(platform.id, entry.conversationId, messageId, parts)
@@ -2152,6 +2208,7 @@ export class SessionRuntime {
     this.pendingCompaction = null
     this.interruptGroupTurn(this.activeEmbed())
     this.interruptTaskControl(this.activePlatformId)
+    const previousPlatformId = this.activePlatformId
     this.activePlatformId = platformId
     this.syncWindowsHelperDemand()
     if (!this.sendDelayCustomized) this.preferredSendDelaySeconds = defaultTerminalSendDelaySeconds(platformId)
@@ -2197,6 +2254,11 @@ export class SessionRuntime {
     this.send(IpcChannels.questionChatState, embed.getQuestionChatState())
     this.syncAutonomousTask(platformId, embed.getState().conversationId)
     this.notifyGroupPendingQuestionChanged(nextStatus.pendingQuestion)
+    if (!this.disposed) {
+      this.options.onHumanVerificationChanged?.(this.id, previousPlatformId, false)
+      this.options.onHumanVerificationChanged?.(this.id, platformId, Boolean(embed.getHumanVerification()))
+    }
+    if (this._groupId) this.options.onGroupHumanVerificationChanged?.()
     this.options.onGroupAccountChanged?.(platformId, supportsPlatformAccounts(platformId) ? this.accountIdFor(platformId) : DEFAULT_PLATFORM_ACCOUNT_ID)
     this.options.onSummaryChanged()
     return true
@@ -2689,6 +2751,7 @@ export class SessionRuntime {
       taskRunning: !!status && status.taskStartedAt !== null && status.taskFinishedAt === null,
       activeBackgroundTaskCount: this.activeBackgroundTasks().length,
       hasLoadedChatPages: [...this.embeds.values()].some(page => !!page.embed?.contents()),
+      humanVerification: Boolean(entry.embed?.getHumanVerification()),
       compacting: [...this.compactions.values()].some(task => task.inProgress && !task.isExport && !task.isAccountHandoff),
       generatingHandoff: [...this.compactions.values()].some(task => task.inProgress && task.isExport && !task.isAccountHandoff),
       handingOffAccount: [...this.compactions.values()].some(task => task.inProgress && task.isAccountHandoff),
@@ -2777,9 +2840,12 @@ export class SessionRuntime {
       // Replace the entry first so late callbacks from the closed page lose ownership.
       this.embeds.set(entry.platform.id, { ...entry, embed: null, terminalModeEnabled: embed.getInterceptorStatus().enabled })
       embed.destroy(window)
+      this.options.onHumanVerificationChanged?.(this.id, entry.platform.id, false)
     }
+    this.activeHumanVerifications.clear()
     this.refreshChatGptBackgroundRendering?.()
     this.options.onSummaryChanged()
+    if (this._groupId) this.options.onGroupHumanVerificationChanged?.()
   }
 
   setEmbedBounds(bounds: EmbedBounds): void {
@@ -3670,6 +3736,8 @@ export class SessionRuntime {
       historyCursor,
       sendFailure: page?.sendFailure ?? null,
       replyError: page?.replyError ?? null,
+      usageLimit: page?.usageLimit ?? this.embed.getUsageLimit(),
+      humanVerification: page?.humanVerification ?? this.embed.getHumanVerification(),
       replyRetry: page?.replyRetry ?? null,
       cancelDialog: page?.cancelDialog ?? null,
       generating: page?.generating ?? 'unknown', waiting: page?.waiting === true,
@@ -7231,6 +7299,12 @@ export class SessionRuntime {
     return this.options.store.listExecutions(conversationId, false)
       .filter(record => record.status === 'pending' || record.status === 'blocked')
   }
+  getUsageLimit(): PageUsageLimit | null {
+    return this.activeEmbed().embed?.getUsageLimit() ?? null
+  }
+  getHumanVerification(): PageHumanVerification | null {
+    return this.activeEmbed().embed?.getHumanVerification() ?? null
+  }
   getPendingQuestion(): PendingQuestion | null {
     const question = this.activeEmbed().embed?.getInterceptorStatus().pendingQuestion ?? null
     return question ? structuredClone(question) : null
@@ -7275,7 +7349,9 @@ export class SessionRuntime {
       conversationId: entry.conversationId,
       accountId: this.accountScope(request.platformId)
     }
-    const queuedAt = Date.now()
+    let loadWaitStartedAt: number | null = null
+    let interceptorWaitStartedAt: number | null = null
+    let notifiedLoadWait = false
     let modeWaitDeadline: number | null = null
     const groupScopeCurrent = (): boolean => !this.disposed && !request.signal.aborted && this._groupId === request.groupId &&
       this.activeEmbed() === entry && this.accountScope(owner.platformId) === owner.accountId
@@ -7293,9 +7369,36 @@ export class SessionRuntime {
         if (!sessionCurrent() || signal.aborted) return 'cancelled'
         const embed = entry.embed
         const contents = embed?.contents()
-        if (!contents || !embed) return 'unavailable'
-        if (contents.isLoadingMainFrame() || !embed.getInterceptorStatus().installed) {
-          return Date.now() - queuedAt < 30_000 ? 'busy' : 'unavailable'
+        if (!contents || !embed) {
+          request.onFailureReason?.('')
+          return 'unavailable'
+        }
+        if (contents.isLoadingMainFrame()) {
+          interceptorWaitStartedAt = null
+          loadWaitStartedAt ??= Date.now()
+          if (Date.now() - loadWaitStartedAt < 120_000) {
+            notifiedLoadWait = true
+            request.onWaitingReason?.('等待目标页面加载完成…')
+            return 'busy'
+          }
+          request.onFailureReason?.('page-load-timeout')
+          return 'unavailable'
+        }
+        if (!embed.getInterceptorStatus().installed) {
+          interceptorWaitStartedAt ??= Date.now()
+          if (Date.now() - interceptorWaitStartedAt < 30_000) {
+            notifiedLoadWait = true
+            request.onWaitingReason?.('等待页面脚本就绪…')
+            return 'busy'
+          }
+          request.onFailureReason?.('interceptor-not-ready')
+          return 'unavailable'
+        }
+        loadWaitStartedAt = null
+        interceptorWaitStartedAt = null
+        if (notifiedLoadWait) {
+          notifiedLoadWait = false
+          request.onWaitingReason?.('')
         }
         if (!current()) return 'cancelled'
         if (this.conversationReview.protected(owner) || this.stoppingTask || this.runner.hasInFlightWork()) return 'busy'
@@ -7309,6 +7412,7 @@ export class SessionRuntime {
         const sending = { request, entry }
         this.groupSend = sending
         let failureReason = ''
+        request.onFailureReason?.('')
         const formatBusyReason = (reason: string): string => {
           if (reason === 'text-draft') return '目标输入框有未发送草稿，请切入成员视图清空后自动继续…'
           if (reason === 'draft-attachment-present' || reason === 'image-draft' || reason === 'attachment-draft') {
@@ -7327,7 +7431,10 @@ export class SessionRuntime {
           return '目标页面正忙，正在重试…'
         }
         try {
-          const onFailureReason = (reason: string): void => { failureReason = reason }
+          const onFailureReason = (reason: string): void => {
+            failureReason = reason
+            request.onFailureReason?.(reason)
+          }
           // sendPageFiles pins the first conversation created by this submission. Keep the original
           // conversation guard before submission and allow its single transition during confirmation.
           const confirmationCurrent = (): boolean => entry.embed === embed && (owner.conversationId === null ? groupScopeCurrent() : current())
@@ -7631,6 +7738,8 @@ export class SessionRuntime {
     for (const queue of this.pageQueues.values()) queue.dispose()
     this.pageQueues.clear()
     this.disposed = true
+    this.activeHumanVerifications.clear()
+    this.options.onHumanVerificationChanged?.(this.id, this.activePlatformId, false)
     this.refreshChatGptBackgroundRendering?.()
     this.remoteRipgrep.observe(null)
     this.options.desktopCoordinator?.releaseSession(this.id)
@@ -7800,6 +7909,26 @@ export class SessionRuntime {
     this.send(IpcChannels.conversationsChanged, this.currentMachineConversations())
   }
 
+  private notifyUsageLimit(platformLabel: string, limit: PageUsageLimit): void {
+    const window = this.window
+    if (this.active && window && !window.isDestroyed() && window.isFocused()) return
+    const title = formatUsageLimitSummary(limit, platformLabel)
+    const body = limit.message
+    const target = this.notificationTarget()
+    showDesktopNotification(target, title, body, () => { this.focusNotification(target) })
+  }
+  private notifyHumanVerification(platformLabel: string, verification: PageHumanVerification): void {
+    if (this.disposed) return
+    const window = this.window
+    if (window && !window.isDestroyed() && (!this.active || !window.isFocused()) && typeof window.flashFrame === 'function') {
+      window.flashFrame(true)
+    }
+    const title = formatHumanVerificationSummary(platformLabel)
+    const label = this.customTitle.trim()
+    const body = `${label ? `「${label}」` : ''}${verification.message}，点击前往处理`
+    const target = this.notificationTarget()
+    showDesktopNotification(target, title, body, () => { this.focusNotification(target) })
+  }
   private notifyQuestion(question: string, count: number): void {
     if (this.taskEnded) return
     const window = this.window

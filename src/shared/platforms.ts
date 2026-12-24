@@ -93,6 +93,30 @@ export interface PageThemeRules {
   storage: { key: string; dark: string; light: string }[]
 }
 
+export interface PageUsageLimitRules {
+  /** Selectors whose subtrees are never inspected for a usage-limit banner. */
+  ignoreSelectors: string[]
+  /** Case-insensitive regex sources matching the full visible limit phrase. */
+  patterns: string[]
+  /** Optional case-insensitive regex source whose capture group 1 extracts a reset time/window. */
+  resetPattern?: string
+  /** Maximum collapsed character length of a matched banner element (defaults to 260). */
+  maxTextLength?: number
+}
+
+export interface PageHumanVerificationRules {
+  /** Selectors whose subtrees are never inspected for verification-modal text (chat turns, composer, etc.). */
+  ignoreSelectors: string[]
+  /** Case-insensitive regex sources matching a visible verification modal heading/prompt. */
+  patterns: string[]
+  /** CSS selectors for embedded CAPTCHA iframes checked strictly for visibility and on-screen size. */
+  iframeSelectors: string[]
+  /** Fallback message when a visible CAPTCHA iframe is detected without matching modal text. */
+  defaultMessage: string
+  /** Maximum collapsed character length of a matched text element (defaults to 160). */
+  maxTextLength?: number
+}
+
 /**
  * Selectors and DOM behaviour for one chat site's page.
  *
@@ -224,6 +248,10 @@ export interface PageAdapter {
     errorSelector: string
     errorIconPrefix?: string
   }
+  /** Visible message/usage limit banner detection outside conversation content and editors. */
+  usageLimit?: PageUsageLimitRules
+  /** Interactive human-verification / CAPTCHA popup detection outside conversation content and editors. */
+  humanVerification?: PageHumanVerificationRules
   failedReplyRetry?: {
     /** Inside the assistant turn: the error line. */
     errorSelector: string
@@ -1198,6 +1226,50 @@ export const DEEPSEEK_PAGE: PageAdapter = {
    */
   messageIdAttr: '',
   /*
+   * User screenshot 2026-12-24: DeepSeek pops up an in-page modal headed `请完成真人验证后继续`
+   * containing an hCaptcha challenge iframe. Unlike a Cloudflare interstitial, this requires manual
+   * user action and can appear mid-conversation or while running in the background.
+   */
+  humanVerification: {
+    ignoreSelectors: [
+      'textarea',
+      'input',
+      '[contenteditable="true"]',
+      '[data-virtual-list-item-key]',
+      '[class~="ds-message"]',
+      '.ds-markdown',
+      'pre',
+      'code',
+      'script',
+      'style',
+      'noscript',
+      'svg',
+      'nav',
+      'aside',
+      'a[href^="/a/chat/s/"]'
+    ],
+    patterns: [
+      '请完成真人验证后继续',
+      '请完成人机验证后继续',
+      '请完成安全验证后继续',
+      '完成真人验证后继续',
+      'please complete (?:the )?(?:human|security) verification(?: to continue)?',
+      'complete (?:the )?(?:human|security) verification to continue',
+      'please verify (?:that )?you are human(?: to continue)?'
+    ],
+    iframeSelectors: [
+      'iframe[src*="hcaptcha.com"]',
+      'iframe[src*="challenges.cloudflare.com"]',
+      'iframe[src*="recaptcha"]',
+      'iframe[title*="hcaptcha" i]',
+      'iframe[title*="human verification" i]',
+      'iframe[title*="真人验证"]',
+      'iframe[title*="人机验证"]'
+    ],
+    defaultMessage: '检测到人机验证，请在原始网页完成验证后继续',
+    maxTextLength: 160
+  },
+  /*
    * MEASURED — the only platform whose theme rules are filled in, and the source of the
    * method used for the rest. See `DEEPSEEK_THEME` for the diff this was copied from.
    */
@@ -1370,6 +1442,43 @@ export const CLAUDE_PAGE: PageAdapter = {
         optionSelector: '[role="menuitemradio"][data-effort-id]'
       }
     }
+  },
+  // Detected from the user's screenshot ("You are out of free messages until 3:10 AM")
+  // and standard Claude limit notices; excluded from messages/editors/nav to avoid false hits.
+  usageLimit: {
+    ignoreSelectors: [
+      '[data-testid="user-message"]',
+      '[data-testid="assistant-message"]',
+      '[class~="group/message-row"][class~="ms-auto"]',
+      '[contenteditable="true"]',
+      'textarea',
+      'input',
+      'pre',
+      'code',
+      'blockquote',
+      'nav',
+      'aside',
+      'header',
+      'a[href^="/chat/"]',
+      '[role="menu"]',
+      '[role="listbox"]',
+      'script',
+      'style'
+    ],
+    patterns: [
+      "\\byou(?:\\s+are|'re|\\u2019re)\\s+out\\s+of\\s+(?:free\\s+)?messages\\b",
+      "\\bout\\s+of\\s+free\\s+messages\\b",
+      "\\byou(?:\\s+are|'re|\\u2019re)\\s+out\\s+of\\s+extra\\s+usage\\b",
+      "\\byou(?:\\s+have|'ve|\\u2019ve)\\s+(?:reached|hit)\\s+(?:your|the)(?:\\s+(?:free|daily|hourly|5[- ]hour|session|weekly|monthly|message|usage|chat|claude|opus|sonnet|haiku)){0,3}\\s+limit\\b",
+      "\\b(?:message|usage)\\s+limit\\s+reached\\b",
+      "\\byour\\s+(?:(?:free|message|usage|daily|weekly|session|5[- ]hour)\\s+){0,2}limit\\s+(?:resets|will\\s+reset)\\s+(?:at|in|on)\\b",
+      '(?:您的|你的)?免费消息已用完',
+      '已达到(?:消息|使用|对话|会话|每周|每日)?(?:上限|限额)',
+      '超出使用限制'
+    ],
+    resetPattern:
+      "(?:\\b(?:until|resets?(?:\\s+(?:at|on))?|will\\s+reset(?:\\s+(?:at|on))?|available\\s+again(?:\\s+(?:at|on))?|try\\s+again(?:\\s+(?:at|after))?)\\s+|恢复时间[:：]\\s*|将于\\s*)([^\\n·|]{1,60}?)(?=(?:\\.\\s|\\s+(?:Upgrade|Keep\\s+chatting)\\b|\\s*(?:恢复|重置)|[·|]|$))",
+    maxTextLength: 260
   },
   // Not measured yet; DeepSeek is the platform the theme probe runs against first.
   theme: THEME_UNMEASURED
