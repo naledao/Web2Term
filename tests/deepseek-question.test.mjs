@@ -424,7 +424,8 @@ test(`${platformId} sidebar sends its Markdown once, preserves on folding and di
   const chat = new QuestionChat(parent, { id: platformId, label: fixtureLabels[platformId], homeUrl, partition: `synthetic-${platformId}`, page: {
     composerKind: platformId === 'deepseek' ? 'textarea' : 'contenteditable',
     composerSelectors: ['textarea'], sendButtonSelectors: ['.synthetic-send'], messageSelectors: ['.synthetic-message'], assistantSelectors: ['.synthetic-assistant']
-  } }, 'light', 'Synthetic Chrome', 'synthetic prompt', 'synthetic quote', state => states.push(state), `/synthetic-export/${platformId}-context.md`)
+  } }, 'light', 'Synthetic Chrome', 'synthetic prompt', 'synthetic quote', state => states.push(state), `/synthetic-export/${platformId}-context.md`,
+    async (...args) => { sent.push(args); return 'ok' })
   assert.equal(views.length, 1)
   assert.equal(added.length, 1)
   assert.equal(views[0].visible, false)
@@ -447,8 +448,9 @@ test(`${platformId} sidebar sends its Markdown once, preserves on folding and di
   readiness = { ...readiness, uploadReady: true, fileInputCount: 1 }
   await chat.checkReady(); await chat.checkReady()
   assert.equal(sent.length, 1)
-  assert.equal(sent[0][2], `/synthetic-export/${platformId}-context.md`)
-  assert.equal(sent[0][3], 'synthetic prompt')
+  assert.equal(sent[0][0], views[0].webContents)
+  assert.equal(sent[0][1], `/synthetic-export/${platformId}-context.md`)
+  assert.equal(sent[0][2], 'synthetic prompt')
   assert.equal(chat.getState().error, false)
   assert.equal(chat.getState().platformId, platformId)
   assert.equal(chat.getState().status, '', 'a successful send does not leave a redundant description')
@@ -465,7 +467,7 @@ test(`${platformId} sidebar sends its Markdown once, preserves on folding and di
   assert.equal(opened[0], chat.getState().contextPath)
   assert.equal(revealed[0], chat.getState().contextPath)
   chat.close(); chat.close()
-  assert.equal(sent[0][4].aborted, true)
+  assert.equal(sent[0][3].aborted, true)
   assert.equal(removed.length, 1)
   assert.equal(views[0].webContents.destroyed, true)
   assert.equal(states.at(-1), null)
@@ -567,10 +569,12 @@ function uploadFixture({ nextUrl = 'https://chat.deepseek.com/a/chat/s/new-synth
     if (method === 'attachmentDiagnostics') return attachmentDiagnostics ?? { rootFound: true, cards: 0, images: 0, inputFiles: 0 }
     if (method === 'openFileChooser') {
       const state = chooserState = chooserStates[Math.min(chooserReads++, chooserStates.length - 1)]
+      if (state === 'no-dialog') return { status: 'activated', kind: 'native', x: 10, y: 20, target: clickTarget }
       if (state === true && !background) openChooser()
       return nativeChooser && (state === true || state === 'waiting')
         ? { status: state === true ? 'activated' : 'waiting', kind: state === true ? 'native' : 'menu', x: 10, y: 20, ...(clickTarget ? { target: clickTarget } : {}) } : state
     }
+    if (method === 'hasExternalPicker') return false
     if (method === 'resetFileChooserAttempt') return true
     if (method === 'fileChooserDiagnostics') return chooserDiagnostics ?? { rootFound: true, menuCount: 0, localEntryCount: 0 }
     if (method === 'refreshFileInput' || method === 'fileSelectionApplied' || method === 'releaseFileSend') return true
@@ -1015,7 +1019,7 @@ test('Gemini readiness waits for its scoped upload toolbar without requiring a p
   const window = {}
   let entries = [], local = [], messages = []
   const root = { querySelectorAll: () => entries }
-  const editor = { tagName: 'DIV', isContentEditable: true, getClientRects: () => [{}], closest: () => root }
+  const editor = { tagName: 'DIV', isContentEditable: true, getClientRects: () => [{}], closest: selector => selector === '.synthetic-root' ? root : null }
   const upload = { getClientRects: () => [{}], closest: () => null, getAttribute: () => null, disabled: false,
     matches: () => false, click() { throw new Error('readiness must not click the uploader') } }
   const page = { composerKind: 'contenteditable', composerSelectors: ['.synthetic-composer'], messageSelectors: ['message-content'],
@@ -1079,7 +1083,8 @@ test('Gemini readiness prefers its measured composer over extra generic editable
 
 test('Gemini chooser timeouts log CDP errors, click targets, mid-loop menu snapshots and sanitized diagnostics', async () => {
   const fixture = uploadFixture({
-    platformId: 'gemini', nativeChooser: true, chooserStates: ['waiting'], background: true,
+    // The DOM fallback is scoped to the local file action, never the menu opener.
+    platformId: 'gemini', nativeChooser: true, chooserStates: ['waiting', 'no-dialog'], background: true,
     flattenedError: 'DOM agent is not enabled',
     clickTarget: { tag: 'button', ariaExpanded: 'false', ariaHaspopup: 'menu' },
     chooserDiagnostics: {
@@ -1097,6 +1102,11 @@ test('Gemini chooser timeouts log CDP errors, click targets, mid-loop menu snaps
   assert.equal(await fixture.send(), 'upload-failed')
   const events = fixture.logs.map(line => JSON.parse(line.slice(line.indexOf(' ') + 1)))
   assert.ok(events.some(entry => entry.event === 'cdp-error' && entry.method === 'DOM.getFlattenedDocument' && entry.message.includes('DOM agent')))
+  assert.equal(fixture.commands.filter(entry => entry.method === 'DOM.enable').length, 1)
+  assert.ok(
+    fixture.commands.findIndex(entry => entry.method === 'DOM.enable') <
+    fixture.commands.findIndex(entry => entry.method === 'DOM.getFlattenedDocument')
+  )
   assert.ok(events.some(entry => entry.event === 'chooser-native-click' && entry.background === true && entry.target?.tag === 'button'))
   assert.ok(events.some(entry => entry.event === 'chooser-progress' && entry.chooserMenus?.[0]?.items?.[0]?.dataTestId === 'synthetic-upload'))
   const finalDiag = events.find(entry => entry.event === 'chooser-diagnostics')

@@ -9,9 +9,8 @@ import ts from 'typescript'
 const source = ts.createSourceFile('WorkspaceApp.tsx', readFileSync(new URL('../src/renderer/src/WorkspaceApp.tsx', import.meta.url), 'utf8'), ts.ScriptTarget.ES2022, true, ts.ScriptKind.TSX)
 const component = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'WorkspaceApp')
 assert.ok(component)
-const blocker = component.body.statements.flatMap(node => ts.isVariableStatement(node) ? [...node.declarationList.declarations] : [])
-  .find(node => node.name.getText(source) === 'workspaceModalOpen')?.initializer
-assert.ok(blocker)
+const declarations = component.body.statements.flatMap(node => ts.isVariableStatement(node) ? [...node.declarationList.declarations] : [])
+const blocker = name => declarations.find(node => node.name.getText(source) === name).initializer
 
 function evaluate(node, context) {
   const code = ts.transpileModule(`(${node.getText(source)})`, {
@@ -51,7 +50,7 @@ function fixture() {
     updateNotice: null, projectEditor: null, movingSession: null, releaseNotesOpen: false, feedbackOpen: false,
     settingsOpen: false, loginRequest: null, logoutRequest: null, accountMenuOpen: false,
     noticedVersion: { current: '' }, updateLive: null,
-    pendingDelete: null, pendingProjectDelete: null,
+    pendingDelete: null, pendingProjectDelete: null, createGroupProjectId: undefined, pendingArchiveGroup: null, appearanceOpen: null,
     deleteSessionTrigger: { current: null }, removeProjectTrigger: { current: null },
     setPendingDelete(value) { context.pendingDelete = value },
     setPendingProjectDelete(value) { context.pendingProjectDelete = value },
@@ -60,7 +59,9 @@ function fixture() {
     setNavigationError() {},
     window: { api: { setEmbedVisible(value) { visibilityCalls.push(value) } } }
   }
-  return { context, visibilityCalls, blocked: () => evaluate(blocker, context) }
+  return { context, visibilityCalls, blocked: () => evaluate(blocker('workspaceModalOpen'), {
+    ...context, otherModalOpen: evaluate(blocker('otherModalOpen'), context)
+  }) }
 }
 
 for (const [action, state, trigger] of [
@@ -118,6 +119,7 @@ test('Mac update notices show only the version and deduplicate by build', () => 
 
 test('workspace surfaces that overlap the native chat still hide it', () => {
   for (const [name, value] of [
+    ['createGroupProjectId', null], ['pendingArchiveGroup', {}], ['appearanceOpen', 'palette'],
     ['transfersOpen', true], ['newSessionOpen', true], ['web2termDeviceDialogOpen', true],
     ['projectEditor', {}], ['movingSession', {}], ['releaseNotesOpen', true], ['feedbackOpen', true],
     ['settingsOpen', true], ['loginRequest', {}], ['logoutRequest', {}], ['accountMenuOpen', true]

@@ -109,6 +109,10 @@ function fixture() {
     extractCommand: () => null, PAGE: DEEPSEEK_PAGE,
     queryAll: () => [], isVisibleElement: () => true, focusSendFailureOf: () => null
   })
+  context.pendingSendCheck = null
+  context.lateReplyWatch = null
+  for (const name of ['geminiViewerCodeBlockOf', 'updateDsmlParamState', 'sortInDocumentOrder', 'fileUserTurnKey', 'snapshotUserTail',
+    'normalizeSyncHint', 'detectNewUserTurn', 'updatePendingSendCheck']) context[name] = arrow(name, context)
   context.confirmedInjectionPlans = new Set()
   context.fileApprovalState = arrow('fileApprovalState', context)
   context.userTextOf = arrow('userTextOf', context)
@@ -243,6 +247,8 @@ test('Gemini requires a fresh reply to a confirmed command result and keeps othe
 test('Gemini reads desktop JSON from the measured answer element without treating the user row as an answer', () => {
   const raw = '{"type":"computer","version":1,"action":"list_windows"}'
   const context = createContext({ PAGE: GEMINI_PAGE, normalizeDsmlToolCalls: text => text })
+  context.Node = { ELEMENT_NODE: 1 }
+  context.geminiViewerCodeBlockOf = arrow('geminiViewerCodeBlockOf', context)
   const read = arrow('readComputerText', context)
   const code = { nodeType: 1, tagName: 'PRE', matches: () => false, querySelector: () => ({ textContent: raw, matches: () => false }) }
   const answer = {
@@ -269,7 +275,8 @@ test('Gemini reads only a standalone project notes request, ignoring the JSON ca
       location: { pathname: '/app/0123456789abcdef' }, computerPageEpoch: 'doc', mailSourceSubmissionId: options.source ?? 'user:1',
       normalizeDsmlToolCalls: value => value, isVisibleElement: block => !block.hidden,
       setReplyWaiting: (since, reason) => { state.awaitingReplySince = since; state.reason = reason } })
-    for (const name of ['replyRootOf', 'readMailNotificationText']) context[name] = arrow(name, context)
+    context.Node = { ELEMENT_NODE: 1 }
+    for (const name of ['geminiViewerCodeBlockOf', 'replyRootOf', 'readMailNotificationText']) context[name] = arrow(name, context)
     const root = { ...element('MESSAGE-CONTENT', ...children), querySelectorAll: () => children.filter(node => node.tagName === 'PRE') }
     context.checkProjectNotesRead = arrow('checkProjectNotesRead', context)
     const scan = () => context.checkProjectNotesRead(root, 'reply', options.rendered ?? 'JSON\n\n' + raw)
@@ -324,7 +331,8 @@ test('ChatGPT reads a standalone project notes JSON card without treating prose 
       mailSourceSubmissionId: options.source ?? 'user:1', normalizeDsmlToolCalls: value => value,
       isVisibleElement: block => !block.hidden,
       setReplyWaiting: (since, reason) => { state.awaitingReplySince = since; state.reason = reason } })
-    for (const name of ['replyRootOf', 'readMailNotificationText']) context[name] = arrow(name, context)
+    context.Node = { ELEMENT_NODE: 1 }
+    for (const name of ['geminiViewerCodeBlockOf', 'replyRootOf', 'readMailNotificationText']) context[name] = arrow(name, context)
     const root = { ...element('DIV', ...children), querySelector: () => null,
       querySelectorAll: selector => selector === 'pre' ? collectPres(children) : [] }
     context.checkProjectNotesRead = arrow('checkProjectNotesRead', context)
@@ -1609,7 +1617,7 @@ function completionFixture() {
     computerPageEpoch: 'page-one', computerBaselineOf: () => ({}),
     queryAllAssistant: () => [reply], continueCutOffReply: () => false, replyIsGenerating: () => false,
     handleSafetyLeak: () => false, geminiRefusalAfterCommand: () => null, legacyTaskSource: () => ({}), snapshotReplyScan: () => ({}), replyScanSnapshot: {},
-    attachmentRoot: () => ({}), findAttachmentInput: () => ({ setAttribute() {} }),
+    attachmentRoot: () => ({}), findSendButton: () => ({}), findAttachmentInput: () => ({ setAttribute() {} }),
     fileSendStatus: () => ({ status: 'ready' }), discardUserImageCapture() {}, scheduleCheck() {},
     retryFailedReply: () => false,
     setTimeout(callback, delay) {
@@ -1745,6 +1753,10 @@ test('confirmed attachment upload reports one human message and never sent-raw',
   const turn = {}
   Object.assign(f.context, {
     FILE_CAPTION_PREFIX: arrow('FILE_CAPTION_PREFIX', f.context),
+    stripRenderedMarkup: arrow('stripRenderedMarkup', f.context),
+    markdownTableCells: arrow('markdownTableCells', f.context),
+    stripInlineMarkdown: arrow('stripInlineMarkdown', f.context),
+    stripMarkdownLines: arrow('stripMarkdownLines', f.context),
     confirmedFileSends: new Set(), lastDraftImageCapturedAt: 0, lastDraftImagePromise: Promise.resolve([]),
     fileUserTurns: () => [turn], isNewFileUserTurn: () => true, turnShowsFiles: () => true,
     fileTurnText: () => 'SYSTEM\n\n阅读附件', scheduleCheck: () => {}, scheduleScrollToBottom: () => {},
@@ -1768,7 +1780,9 @@ test('confirmed attachment upload reports one human message and never sent-raw',
 test('Claude focus snapshot captures live morphing thinking titles and deduplicates nested expanded panels', () => {
   const f = fixture()
   f.context.PAGE = CLAUDE_PAGE
-  f.context.replyRootOf = arrow('replyRootOf', f.context)
+  for (const name of ['DSML_MARKUP', 'hasGeminiViewerCodeBlock', 'replyRootOf', 'replySectionExclusions', 'replySectionsOf', 'readReplySectionText']) {
+    f.context[name] = arrow(name, f.context)
+  }
   f.context.location = { pathname: '/chat/claude-live', href: 'https://claude.ai/chat/claude-live' }
   const makeNode = (order, tag, attrs, children = []) => {
     const el = {

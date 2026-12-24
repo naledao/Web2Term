@@ -26,9 +26,10 @@ function load(relative, dependencies = {}) {
 const requests = load('../src/shared/file-requests.ts')
 const configBytes = Buffer.from('\ufeff{\r\n  // 保留注释、换行和尾逗号\r\n  "provider": { "example": {} },\r\n}\r\n')
 
-function fixture(files) {
+function fixture(files, { directories = [] } = {}) {
   const cwd = path.resolve(tmpdir(), 'web2term-file-access-fixture')
   const sources = new Map(Object.entries(files).map(([name, bytes]) => [path.join(cwd, name), Buffer.from(bytes)]))
+  const directoryPaths = new Set(directories.map(name => path.join(cwd, name)))
   const writes = new Map(), removals = [], reads = []
   const api = load('../src/main/file-access.ts', {
     '../shared/file-requests': requests,
@@ -36,6 +37,12 @@ function fixture(files) {
     'node:fs/promises': {
       async open(filename, mode) {
         assert.equal(mode, 'r')
+        if (directoryPaths.has(filename)) {
+          return {
+            async stat() { return { isFile: () => false, isDirectory: () => true } },
+            async close() {}
+          }
+        }
         const bytes = sources.get(filename)
         assert.ok(bytes, 'Only synthetic source files may be opened')
         reads.push(filename)
@@ -62,11 +69,21 @@ function fixture(files) {
   })
   const request = {
     type: 'read_files', description: '读取测试配置',
-    files: Object.keys(files).map(filename => ({ path: filename })),
+    files: [...Object.keys(files), ...directories].map(filename => ({ path: filename })),
     context: { scope: 'local', hostId: '', cwd }
   }
   return { api, request, sources, writes, removals, reads }
 }
+
+test('read_files guides directory requests to command without staging an attachment', async () => {
+  const f = fixture({}, { directories: ['src'] })
+  const result = await f.api.prepareFiles(f.request, new AbortController().signal)
+  assert.equal(result.failed, true)
+  assert.match(result.text, /读取失败: 路径是目录.*command JSON.*rg --files/)
+  assert.equal(result.attachments.length, 0)
+  assert.equal(f.writes.size, 0)
+  await result.cleanup()
+})
 
 test('DeepSeek uploads JSONC as a text snapshot while preserving BOM, comments, CRLF and original bytes', async () => {
   for (const filename of ['opencode.jsonc', 'OPENCODE.JSONC']) {

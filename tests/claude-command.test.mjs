@@ -52,7 +52,7 @@ class ElementFixture {
 
   matches(selector) {
     if (selector.includes(',')) return selector.split(',').some((part) => this.matches(part.trim()))
-    if (/^[a-z]+$/i.test(selector)) return this.tagName.toLowerCase() === selector.toLowerCase()
+    if (/^[a-z][a-z0-9]*$/i.test(selector)) return this.tagName.toLowerCase() === selector.toLowerCase()
     if (/^\.[\w-]+$/.test(selector)) return this.className.split(/\s+/).includes(selector.slice(1))
     const match = /^(\w+)?\[([\w-]+)(?:([*^$]?=)"([^"]*)")?\]$/.exec(selector)
     if (!match || (match[1] && this.tagName.toLowerCase() !== match[1])) return false
@@ -557,7 +557,9 @@ test('Claude saves only the completed full answer after thinking and web search 
   assert.equal(saved.length, 1)
   assert.equal(saved[0].text, fullAnswer)
   assert.equal(saved[0].messageId, app.controller.questionSourceMessageId(final))
-  assert.equal(saved[0].replyStreamingState, 'false')
+  const finished = app.events.find(event => event.event === 'task-finished')
+  assert.equal(finished.messageId, saved[0].messageId)
+  assert.equal(finished.replyStreamingState, 'false')
   assert.equal(app.controller.status().awaitingReplySince, 0)
   app.scan(); app.tick(250)
   assert.equal(app.events.filter(event => event.event === 'assistant-message').length, 1)
@@ -766,6 +768,25 @@ test('question options written as {label, description} objects become one line e
   const detected = app.events.find((event) => event.event === 'question')
   assert.deepEqual(detected.questions[0].options, ['A: 寻找新增信息：先证明信息增量', 'B: 结束本轮', '自定义'])
   assert.equal(detected.rawJson, question)
+})
+
+test('string items in questions are normalized to question objects while empty strings stay invalid', () => {
+  const question = JSON.stringify({ type: 'questions', questions: ['  是否授权初始化知识库？  ', { question: '下一步？', options: ['继续'] }] })
+  const app = fixture([element('div', { 'data-testid': 'assistant-message' }, question)])
+  app.controller.checkNow()
+  const detected = app.events.find((event) => event.event === 'question')
+  assert.equal(detected.live, true)
+  assert.deepEqual(detected.questions, [
+    { question: '是否授权初始化知识库？', placeholder: '', options: [] },
+    { question: '下一步？', placeholder: '', options: ['继续'] }
+  ])
+  assert.equal(detected.rawJson, question)
+  assert.equal(app.controller.replayQuestion('q-empty', '{"type":"questions","questions":["   "]}'), 'invalid')
+  app.controller.clearPendingQuestion?.()
+  assert.equal(app.controller.replayQuestion('q-str', '{"type":"questions","questions":["单条字符串问题"]}'), 'ok')
+  assert.deepEqual(JSON.parse(JSON.stringify(app.controller.status().pendingQuestion.questions)), [
+    { question: '单条字符串问题', placeholder: '', options: [] }
+  ])
 })
 
 test('a restored question is reported for history only and can be replayed as a live question', () => {
@@ -1150,8 +1171,7 @@ test('Claude auto-expands single and nested thinking toggles after settle while 
     element('div', { 'data-cds-row': '' }, [
       element('span', { 'data-morph-key': 'k1' }, 'Analyzing requirements'),
       element('span', { class: 'sr-only' }, 'running')
-    ]),
-    null
+    ])
   ])
   outerItem.childNodes[1] = makeToggle('outer-panel', () => {
     const innerPanel1 = element('div', { id: 'inner-panel-1', 'data-cds-row-panel': '' }, [
@@ -1188,7 +1208,8 @@ test('Claude auto-expands single and nested thinking toggles after settle while 
     footer
   ])
 
-  const app = fixture([reply], claudePage)
+  const row = element('div', { 'data-testid': 'transcript-row', 'data-rs-index': '2' }, [reply])
+  const app = fixture([row], claudePage)
   const streaming = app.controller.focusSnapshot()
   assert.equal(streaming.generating, 'active')
   assert.equal(streaming.reply.answer, '这是干净的最终答复。')
@@ -1198,8 +1219,7 @@ test('Claude auto-expands single and nested thinking toggles after settle while 
   app.controller.checkNow()
   reply.attributes['data-is-streaming'] = 'false'
   outerItem.attributes['data-state'] = 'done'
-  app.mutate()
-  app.tick(250)
+  app.scan()
   app.tick(250)
 
   const sentMessage = app.events.find(event => event.event === 'assistant-message')
@@ -1289,4 +1309,103 @@ test('Claude requests native main-process fallback click when synthetic toggle.c
   assert.equal(finished.outcome, 'done')
   assert.equal(app.events.filter(event => event.event === 'assistant-reasoning').length, 1)
   assert.ok(app.events.find(event => event.event === 'assistant-reasoning').parts[0].text.includes('Trusted native expand detail'))
+})
+
+test('Claude concatenates all visible answer sections across tool calls and excludes reasoning, quotes and hidden blocks', () => {
+  const intro = '代码现状已基本清楚。选型里有几项时效性强的外部事实需要先查证：ES 版本与 RRF 的许可限制、中文分词插件和 Embedding 模型。'
+  const hidden = element('div', { 'data-reply-words': '' }, 'hidden section')
+  hidden.rendered = false
+  const body = element('div', { 'data-reply-words': '' }, [
+    element('p', {}, '【任务完成】'),
+    element('p', {}, [
+      '建议方案：新增专用 MCP 工具，参考 ',
+      element('a', { href: 'https://www.elastic.co/subscriptions' }, 'Subscriptions'),
+      '。'
+    ]),
+    element('pre', {}, [element('code', { class: 'language-sql' }, 'SELECT 1;')]),
+    element('p', {}, '【交接】@任务协调员')
+  ])
+  const row = (index, node) => element('div', { 'data-testid': 'transcript-row', 'data-rs-index': String(index) }, [node])
+  const user = row(1, element('div', { 'data-testid': 'user-message' }, '设计方案'))
+  const reply = element('div', { 'data-testid': 'assistant-message', 'data-is-streaming': 'true' }, [
+    element('div', { 'data-reply-words': '' }, [element('p', {}, intro)]),
+    element('div', { 'data-cds-row-panel': '' }, [
+      element('div', { 'data-reply-words': '' }, 'reasoning leaked section')
+    ]),
+    element('blockquote', {}, [element('div', { 'data-reply-words': '' }, 'quoted section')]),
+    hidden,
+    element('div', {}, 'Searched the web'),
+    body
+  ])
+
+  const app = fixture([user, row(2, reply)], { ...CLAUDE_PAGE, computerUseRequests: true })
+  app.controller.checkNow()
+  assert.equal(app.events.filter(event => event.event === 'assistant-message').length, 0)
+
+  reply.attributes['data-is-streaming'] = 'false'
+  app.scan()
+  app.tick(250)
+
+  const messages = app.events.filter(event => event.event === 'assistant-message')
+  assert.equal(messages.length, 1)
+  assert.ok(messages[0].text.startsWith(intro))
+  assert.ok(messages[0].text.includes('【任务完成】'))
+  assert.ok(messages[0].text.includes('```sql\nSELECT 1;\n```'))
+  assert.ok(messages[0].text.endsWith('【交接】@任务协调员'))
+  assert.equal(messages[0].text.includes('reasoning leaked section'), false)
+  assert.equal(messages[0].text.includes('quoted section'), false)
+  assert.equal(messages[0].text.includes('hidden section'), false)
+  assert.equal(messages[0].text.includes('Searched the web'), false)
+
+  const finished = app.events.filter(event => event.event === 'task-finished')
+  assert.equal(finished.length, 1)
+  assert.equal(finished[0].completed, false)
+
+  const snapshot = app.controller.focusSnapshot()
+  assert.equal(snapshot.reply.answer, messages[0].text)
+  assert.equal(snapshot.reply.parts.some(part => part.kind === 'search'), false)
+
+  // Ensure code block inside a later section cannot be duplicated when reading markdown again.
+  const history = app.events.filter(event => event.event === 'assistant-history-markdown')
+  assert.equal(history.length, 0)
+})
+
+test('Claude multi-section matching deduplicates nested wrappers and falls back cleanly across marker priorities', () => {
+  const nested = element('div', { 'data-testid': 'assistant-message', 'data-is-streaming': 'false' }, [
+    element('div', { class: 'font-claude-response' }, [
+      element('div', { class: 'font-claude-response' }, '第一段正文')
+    ]),
+    element('div', { class: 'font-claude-response' }, '第二段正文')
+  ])
+  const nestedApp = fixture([nested])
+  nestedApp.controller.checkNow()
+  nestedApp.tick(250)
+  assert.equal(nestedApp.events.find(event => event.event === 'assistant-message')?.text, '第一段正文\n\n第二段正文')
+
+  const onlyExcluded = element('div', { 'data-testid': 'assistant-message', 'data-is-streaming': 'false' }, [
+    element('div', { 'data-cds-row-panel': '' }, [element('div', { 'data-reply-words': '' }, '仅推理')])
+  ])
+  const excludedApp = fixture([onlyExcluded])
+  excludedApp.controller.checkNow()
+  excludedApp.tick(250)
+  assert.equal(excludedApp.events.filter(event => event.event === 'assistant-message').length, 0)
+
+  const lowerPriority = element('div', { 'data-testid': 'assistant-message', 'data-is-streaming': 'false' }, [
+    element('blockquote', {}, [element('div', { 'data-reply-words': '' }, '被引用')]),
+    element('div', { 'data-perf-reply-text': '' }, '可见答复')
+  ])
+  const fallbackApp = fixture([lowerPriority])
+  fallbackApp.controller.checkNow()
+  fallbackApp.tick(250)
+  assert.equal(fallbackApp.events.find(event => event.event === 'assistant-message')?.text, '可见答复')
+
+  // Non-sectioned sites keep reading only the first matching answer root.
+  const chatgptTurn = element('div', { 'data-chatgpt-selection-message-id': 'msg-1' }, [
+    element('div', { 'data-markdown-text-style': 'assistant-message' }, '第一块'),
+    element('div', { 'data-markdown-text-style': 'assistant-message' }, '第二块')
+  ])
+  const chatgptApp = fixture([chatgptTurn], CHATGPT_PAGE)
+  chatgptApp.controller.checkNow()
+  chatgptApp.tick(250)
+  assert.equal(chatgptApp.events.find(event => event.event === 'assistant-message')?.text, '第一块')
 })

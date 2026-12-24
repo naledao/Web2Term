@@ -1,16 +1,25 @@
-import { useLayoutEffect, useRef, useState } from 'react'
-import type { JSX, ReactNode } from 'react'
+import { useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
+import type { JSX, ReactNode, Ref } from 'react'
 import { attachConversationScroll } from '../conversation-scroll'
 
-export default function ConversationTranscript({ scrollKey, ready, children }: {
+export interface ConversationTranscriptHandle {
+  scrollToMessage(messageId: string): boolean
+}
+
+export default function ConversationTranscript({ scrollKey, ready, ref, children }: {
   scrollKey: string
   ready: boolean
+  ref?: Ref<ConversationTranscriptHandle>
   children: ReactNode
 }): JSX.Element {
   const viewportRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<ReturnType<typeof attachConversationScroll> | null>(null)
   const [awayFromBottom, setAwayFromBottom] = useState(false)
+
+  useImperativeHandle(ref, () => ({
+    scrollToMessage: (messageId: string): boolean => scrollRef.current?.scrollToMessage(messageId) ?? false
+  }), [])
 
   useLayoutEffect(() => {
     if (!ready || !viewportRef.current || !contentRef.current) return

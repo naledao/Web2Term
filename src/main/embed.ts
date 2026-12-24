@@ -31,8 +31,10 @@ import type { QuestionChatAction, QuestionChatState, SelectionQuestionDraft } fr
 import type { SavedQuestionContextReader } from '../shared/deepseek-context-markdown'
 import { validFocusModelSettingDiagnostic, type FocusCancelDialogChoice, type FocusPageSnapshot, type FocusPart, type FocusSendOutcome, type FocusStopOutcome, type FocusAttachmentInfo, type FocusComposerModeId, type FocusEditDiagnostic, type FocusModelSettingsRequest, type FocusModelSettingsResult, type FocusTurn, type GeminiComposerMode } from '../shared/focus-chat'
 import { cleanAiStudioConversationTitle, cleanGeminiConversationTitle, focusInterceptorPage, supportsFocusView, validFocusCancelDialog, validFocusComposerModes, validFocusModelLabel, validFocusModelSettings, validFocusModelValue, validFocusParts, validFocusReplyRetry, validFocusSendFailure, validGeminiComposerMode, validGeminiFocusProgress } from '../shared/focus-chat'
+import type { GroupSyncSnapshot } from '../shared/group-chat'
 import type { DotReplyRecovery } from './focus-chat'
 import { sendPageFiles } from './page-files'
+import { DeepSeekRawCapture } from './deepseek-raw-capture'
 import { sendQuestionChatAttachment } from './question-chat-send'
 import { writeRawSendDiagnostic } from './raw-send-log'
 import { writeInjectionPlanDiagnostic, writePromptDiagnostic } from './prompt-log'
@@ -40,6 +42,7 @@ import type { InjectionPlan } from '../shared/prompt-injection'
 import { writeReplyDiagnostic } from './reply-log'
 import type { CompletionDisposition } from './reply-log'
 import { describeNavUrl, writeNavDiagnostic } from './nav-diag-log'
+import { roundBounds, sameBounds, writeEmbedVisibilityDiagnostic } from './embed-visibility-log'
 import { observeFocusEditRequest, observeFocusPageRequest } from './focus-edit-request'
 import { smartUiSubmission } from './focus-ui-request'
 import { dispatchFocusUiClick } from './focus-ui-click'
@@ -479,6 +482,10 @@ export interface EmbedHandlers {
   /** An assistant message that belongs in the app's conversation transcript. */
   onAssistantMessage(messageId: string, text: string, fallback?: boolean, dotReplyAnchor?: string, groupTurnId?: string): void
   onGroupReplySettled?(groupTurnId: string, messageId: string, text: string): void
+  onGroupSendAnchored?(groupTurnId: string, baselineReplyId: string | null): void
+  onReplyUnconfirmed?(groupTurnId: string | undefined, reason: 'send-unconfirmed' | 'reply-missing', baselineReplyId: string | null, error: string): void
+  onLateReplyAvailable?(groupTurnId: string | undefined, baselineReplyId: string | null, messageId: string): void
+  onPageFinishedLoad?(conversationId: string | null): void
   onReplyError?(groupTurnId?: string, error?: string): void
   onReplyRerun?(): void
   /** Expanded thinking/search parts captured after deferred disclosure expansion. */
@@ -498,6 +505,10 @@ export interface EmbedHandlers {
   onQuestionRecorded(messageId: string, rawJson: string): void
   onTaskQuestion?(question: TaskQuestion, source: TaskQuestionSource): void
   onTaskCompleted(messageId?: string, source?: import('../shared/types').TaskActionSource): boolean | void
+  /** Whether a settled non-completion reply explicitly ended a group member's turn via handoff. */
+  shouldEndGroupHandoffTask?(messageId: string): boolean
+  /** Cleanly close an idle passively recorded task right before finishing a group handoff turn. */
+  onGroupHandoffTaskEnded?(): void
   /**
    * This view finished loading its page for the first time since it was created.
    *
@@ -541,6 +552,7 @@ export class ChatGptEmbed {
   private idleBackgroundThrottled = false
   private interruptThrottleProbe?: (reason: string) => void
   private selectionQuestion: SelectionQuestion | null = null
+  private deepseekRawCapture: DeepSeekRawCapture | null = null
   private bounds: EmbedBounds = { x: 0, y: 0, width: 0, height: 0 }
   private visible = true
   /** Dedupe key of the last conversation handed to the store. */
@@ -581,6 +593,9 @@ export class ChatGptEmbed {
   private lastVisibleHistorySyncAt = 0
   /** Whether onReady has already been reported for this view. See EmbedHandlers.onReady. */
   private firstLoadDone = false
+  private visibilityDiagOwner: (() => { sessionId: string; groupId: string | null }) | null = null
+  private lastApplyBoundsDiagSig = ''
+  private lastSetVisibleDiagSig = ''
 
   /**
    * Terminal mode is ON by default: the first user send in each task carries
@@ -788,6 +803,10 @@ export class ChatGptEmbed {
           : sendQuestionChatAttachment(chatContents, this.platform, contextPath, prompt, signal, isCurrent, beforeSubmit))
       this.selectionQuestion.setVisible(this.visible)
     }
+    if (this.platform.id === 'deepseek') {
+      this.deepseekRawCapture = new DeepSeekRawCapture()
+      this.deepseekRawCapture.attach(contents)
+    }
 
     /*
      * Keep `navigator.userAgent` in step with the header on the Google auth hosts.
@@ -968,6 +987,7 @@ export class ChatGptEmbed {
     contents.on('did-fail-load', (_event, code, description, url, isMainFrame) => {
       // -3 is ERR_ABORTED: a navigation superseded by another, which is routine here.
       if (code === -3) return
+      this.recordVisibilityDiag('did-fail-load', { errorCode: code, isMainFrame, isLoading: contents.isLoading(), isLoadingMainFrame: contents.isLoadingMainFrame() })
       console.warn(
         `[embed:${this.platform.id}] load failed ${code} ${description} ` +
           `${isMainFrame ? 'main' : 'sub'} ${url}`
@@ -984,7 +1004,10 @@ export class ChatGptEmbed {
     // Re-inject on every full page load; client-side route changes keep the
     // document-level listeners installed by the previous run.
     contents.on('did-finish-load', () => {
-      void this.installInterceptor()
+      void this.installInterceptor().then(() => {
+        if (this.liveContents() !== contents || contents.isDestroyed()) return
+        this.handlers.onPageFinishedLoad?.(this.conversationIdAtUrl(contents.getURL()))
+      })
       void this.installTheme()
       void this.installSelectionQuestion()
       this.keepRenderingWhileHidden()
@@ -1012,6 +1035,7 @@ export class ChatGptEmbed {
         currentConv: this.conversationIdAtUrl(currentUrl),
         isLoading: contents.isLoading()
       })
+      this.recordVisibilityDiag('did-start-loading', { isLoading: contents.isLoading(), isLoadingMainFrame: contents.isLoadingMainFrame() })
       this.publishState()
     })
     contents.on('did-stop-loading', () => {
@@ -1021,6 +1045,7 @@ export class ChatGptEmbed {
         currentConv: this.conversationIdAtUrl(currentUrl),
         isLoading: contents.isLoading()
       })
+      this.recordVisibilityDiag('did-stop-loading', { isLoading: contents.isLoading(), isLoadingMainFrame: contents.isLoadingMainFrame(), firstLoadDone: this.firstLoadDone })
       this.publishState()
       this.captureCurrentConversation()
       this.autoSync()
@@ -1089,12 +1114,16 @@ export class ChatGptEmbed {
       // event that catches it. See `reportLanding`.
       void this.reportLanding()
     })
-    contents.on('render-process-gone', () => this.publishState())
+    contents.on('render-process-gone', (_event, details) => {
+      this.recordVisibilityDiag('render-process-gone', { reason: details.reason, exitCode: details.exitCode })
+      this.publishState()
+    })
     this.watchEphemeralChat(contents)
 
     // Allocate the real native content viewport while the new view is still blank,
     // then apply the requested visibility BEFORE any third-party page is loaded.
     // Loading first and setting bounds only after hiding leaves a lazy platform at 0x0.
+    this.recordVisibilityDiag('view-attached', { hasParent: !parent.isDestroyed() })
     this.applyBounds()
     void contents.loadURL(this.initialUrl || this.platform.homeUrl).catch(() => { /* did-fail-load records the error. */ })
   }
@@ -1222,19 +1251,93 @@ export class ChatGptEmbed {
   /** A still picture of the page as shown now, for its slot while a dialog hides it; null when not on screen. */
   async captureSnapshot(): Promise<string | null> {
     const view = this.view
-    if (!view || view.webContents.isDestroyed() || !this.visible || this.bounds.width < 1 || this.bounds.height < 1) return null
+    if (!view || view.webContents.isDestroyed() || !this.visible || this.bounds.width < 1 || this.bounds.height < 1) {
+      this.recordVisibilityDiag('capture-snapshot-skip', {
+        skipReason: !view ? 'no-view' : view.webContents.isDestroyed() ? 'destroyed' : !this.visible ? 'not-visible' : 'zero-bounds'
+      })
+      return null
+    }
+    const startedAt = Date.now()
     try {
       const image = await view.webContents.capturePage()
-      return image.isEmpty() ? null : 'data:image/jpeg;base64,' + image.toJPEG(85).toString('base64')
-    } catch { return null }
+      if (image.isEmpty()) {
+        this.recordVisibilityDiag('capture-snapshot-empty', { elapsedMs: Date.now() - startedAt })
+        return null
+      }
+      const dataUrl = 'data:image/jpeg;base64,' + image.toJPEG(85).toString('base64')
+      this.recordVisibilityDiag('capture-snapshot-ok', { elapsedMs: Date.now() - startedAt, bytes: dataUrl.length })
+      return dataUrl
+    } catch {
+      this.recordVisibilityDiag('capture-snapshot-error', { elapsedMs: Date.now() - startedAt })
+      return null
+    }
+  }
+
+  setVisibilityDiagOwner(reader: () => { sessionId: string; groupId: string | null }): void {
+    this.visibilityDiagOwner = reader
+  }
+
+  getVisibilityDiagState(): Record<string, unknown> {
+    const view = this.view
+    const hasView = Boolean(view)
+    let hasContents = false
+    let nativeVisible: boolean | null = null
+    let actualBounds: { x: number; y: number; width: number; height: number } | null = null
+    let isLoading: boolean | null = null
+    let isLoadingMainFrame: boolean | null = null
+    if (view) {
+      try {
+        hasContents = !view.webContents.isDestroyed()
+        nativeVisible = view.getVisible()
+        actualBounds = view.getBounds()
+        if (hasContents) {
+          isLoading = view.webContents.isLoading()
+          isLoadingMainFrame = view.webContents.isLoadingMainFrame()
+        }
+      } catch { /* View may be tearing down. */ }
+    }
+    return {
+      visible: this.visible,
+      nativeVisible,
+      hasView,
+      hasContents,
+      requestedBounds: {
+        x: Math.round(this.bounds.x),
+        y: Math.round(this.bounds.y),
+        width: Math.round(this.bounds.width),
+        height: Math.round(this.bounds.height)
+      },
+      actualBounds,
+      isLoading,
+      isLoadingMainFrame,
+      firstLoadDone: this.firstLoadDone
+    }
+  }
+
+  private recordVisibilityDiag(event: string, details: Record<string, unknown> = {}): void {
+    const owner = this.visibilityDiagOwner?.()
+    writeEmbedVisibilityDiagnostic(event, {
+      ...(owner ? { sessionId: owner.sessionId, groupId: owner.groupId } : {}),
+      platformId: this.platform.id,
+      ...this.getVisibilityDiagState(),
+      ...details
+    })
   }
 
   setVisible(visible: boolean): void {
+    const prevVisible = this.visible
     this.visible = visible
     this.selectionQuestion?.setVisible(visible)
     if (!visible) this.selectionQuestion?.cancel()
     if (!visible) this.dismissSelectionQuestion()
     this.applyBounds()
+    const state = this.getVisibilityDiagState?.()
+    const mismatch = Boolean(state && state.hasContents && state.nativeVisible !== visible)
+    const sig = `${prevVisible}>${visible}|${state?.nativeVisible}|${mismatch}|${state?.requestedBounds ? JSON.stringify(state.requestedBounds) : ''}`
+    if (prevVisible !== visible || mismatch || sig !== this.lastSetVisibleDiagSig) {
+      this.lastSetVisibleDiagSig = sig
+      this.recordVisibilityDiag?.('embed-set-visible', { prevVisible, nextVisible: visible, mismatch })
+    }
   }
 
   getQuestionChatState(): QuestionChatState | null { return this.selectionQuestion?.getState() ?? null }
@@ -1413,6 +1516,100 @@ export class ChatGptEmbed {
       const cleared: unknown = await contents.executeJavaScript('window.__cmdTerminalInterceptor?.clearGroupDraft?.() === true')
       return cleared === true
     } catch { return false }
+  }
+
+  async readSyncSnapshot(options: {
+    baselineReplyId?: string | null
+    expectedPromptHint?: string
+    maxTurns?: number
+  }): Promise<GroupSyncSnapshot | null> {
+    const contents = this.liveContents()
+    if (!contents) return null
+    try {
+      const raw: unknown = await contents.executeJavaScript(
+        `window.__cmdTerminalInterceptor?.readSyncSnapshot?.(${JSON.stringify(options)}) ?? null`
+      )
+      if (!raw || typeof raw !== 'object') return null
+      const data = raw as Record<string, unknown>
+      const origin = typeof data.origin === 'string' ? data.origin : ''
+      const path = typeof data.path === 'string' ? data.path : ''
+      if (!origin || !path) return null
+      let conversationId: string | null = null
+      try {
+        const url = new URL(path, origin)
+        if (this.platform.allowedOriginPattern.test(url.href)) {
+          conversationId = this.conversationIdAtPath(url.pathname)
+        }
+      } catch { conversationId = null }
+      const parseTurn = (item: unknown): GroupSyncSnapshot['recentTurns'][number] | null => {
+        if (!item || typeof item !== 'object') return null
+        const row = item as Record<string, unknown>
+        if (typeof row.assistantId !== 'string' || !row.assistantId || typeof row.assistantText !== 'string') return null
+        return {
+          assistantId: row.assistantId,
+          assistantText: row.assistantText.slice(0, 250_000),
+          userTextPreview: typeof row.userTextPreview === 'string' ? row.userTextPreview.slice(0, 200) : '',
+          isGenerating: row.isGenerating === true,
+          matchesPromptHint: row.matchesPromptHint === true
+        }
+      }
+      const parseTurns = (list: unknown): GroupSyncSnapshot['recentTurns'] =>
+        Array.isArray(list) ? list.map(parseTurn).filter((item): item is GroupSyncSnapshot['recentTurns'][number] => item !== null) : []
+      return {
+        origin,
+        path,
+        conversationId,
+        generating: data.generating === 'active' || data.generating === 'idle' ? data.generating : 'unknown',
+        composerHasDraft: data.composerHasDraft === true,
+        replyError: typeof data.replyError === 'string' && data.replyError ? data.replyError.slice(0, 500) : null,
+        baselineFound: data.baselineFound === true,
+        turnsAfterBaseline: parseTurns(data.turnsAfterBaseline),
+        recentTurns: parseTurns(data.recentTurns)
+      }
+    } catch { return null }
+  }
+
+  async attachLateReplyMonitor(baselineReplyId: string | null, groupTurnId?: string | null): Promise<boolean> {
+    const contents = this.liveContents()
+    if (!contents || !baselineReplyId) return false
+    try {
+      const ok: unknown = await contents.executeJavaScript(
+        `window.__cmdTerminalInterceptor?.attachLateReplyMonitor?.(${JSON.stringify(baselineReplyId)}, ${JSON.stringify(groupTurnId ?? null)}) === true`
+      )
+      return ok === true
+    } catch { return false }
+  }
+
+  async reloadAndWaitReady(timeoutMs = 15_000): Promise<boolean> {
+    const contents = this.liveContents()
+    if (!contents) return false
+    return new Promise<boolean>((resolve) => {
+      let settled = false
+      const finish = (ok: boolean): void => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        contents.removeListener('did-finish-load', onFinish)
+        contents.removeListener('did-fail-load', onFail)
+        resolve(ok)
+      }
+      const onFinish = (): void => {
+        void this.installInterceptor().then(() => {
+          finish(!contents.isDestroyed() && this.liveContents() === contents)
+        })
+      }
+      const onFail = (_event: unknown, _code: number, _desc: string, _url: string, isMainFrame: boolean): void => {
+        if (isMainFrame) finish(false)
+      }
+      const timer = setTimeout(() => finish(false), Math.max(1_000, timeoutMs))
+      contents.once('did-finish-load', onFinish)
+      contents.once('did-fail-load', onFail)
+      try {
+        contents.reload()
+      } catch {
+        finish(false)
+      }
+    })
   }
 
   navigate(input: string): boolean {
@@ -1766,7 +1963,7 @@ export class ChatGptEmbed {
       contextPrefixUsage: estimateContextText(prefix + '\u2063\u2063'),
       contextReminderUsage: estimateContextText(reminder + '\u2063\u2063'),
       replyProtocolPrefix: reminder,
-      replyProtocolOnToolResults: this.platform.id === 'gemini',
+      replyProtocolOnToolResults: this.platform.id === 'gemini' || this.platform.id === 'deepseek',
       replyProtocolVersion: REPLY_PROTOCOL_VERSION,
       prefixIncludesReplyProtocol: prefix.includes(REPLY_PROTOCOL_SECTION),
       replyProtocolFullLength: REPLY_PROTOCOL_SECTION.length,
@@ -1793,6 +1990,7 @@ export class ChatGptEmbed {
           `${responsePreferenceSource}\n;window.__cmdTerminalResponsePreference.configure(${JSON.stringify(page.responsePreference ?? null)});true` +
           diagnosticSource
       )
+      this.deepseekRawCapture?.syncToPage()
     } catch (error) {
       // A navigation during injection is normal; did-finish-load will retry.
       console.warn('[embed] interceptor injection failed:', (error as Error).message)
@@ -2075,6 +2273,10 @@ export class ChatGptEmbed {
     if (previous?.mode === mode && previous.path === path && previous.epoch === epoch) return
     this.geminiComposerMode = { mode, path, epoch }
     this.handlers.onGeminiComposerMode?.(mode, path)
+  }
+
+  hasChosenGeminiFocusHome(): boolean {
+    return this.geminiFocusHome.chosen
   }
 
   needsDefaultGeminiFocusMode(page: FocusPageSnapshot): boolean {
@@ -2635,6 +2837,7 @@ export class ChatGptEmbed {
       this.focusSendImages.set(token, images)
       const outcome = await sendPageFiles(contents, filePlatform.id, files, token, current, signal,
         { userText: text, userSkills, allowNewConversation: !this.interceptorOnDot, conversationIdAtPath: pathname => this.conversationIdAtPath(pathname),
+          sharedDebugger: this.deepseekRawCapture?.isAttached(contents) === true,
           ...(group ? { ...group, group: true, background: !this.visible } : {}) })
       if (outcome === 'ok') this.noteAttachmentTraffic(files)
       if (outcome === 'awaiting-conversation') return 'unknown'
@@ -2725,7 +2928,8 @@ export class ChatGptEmbed {
     try {
       const path = new URL(contents.getURL()).pathname
       outcome = await sendPageFiles(contents, filePlatform.id, attachments, 'computer-image:' + imageId, current, signal,
-        { caption: text, ...(this.interceptorOnDot && dotToolMessageId
+        { caption: text, sharedDebugger: this.deepseekRawCapture?.isAttached(contents) === true,
+          ...(this.interceptorOnDot && dotToolMessageId
           ? { dotResult: { path, generation, epoch: pageEpoch, messageId: dotToolMessageId, computer: true } }
           : { computerResult: { path, generation, ...(this.platform.id === 'gemini' ? { commandResult: true } : {}) } }) })
     }
@@ -2916,7 +3120,10 @@ export class ChatGptEmbed {
       files: result.attachments.filter(file => !file.mimeType.startsWith('image/')).length,
       estimatedTokens: result.attachments.reduce((sum, file) => sum + estimateAttachmentTokens(file), 0) })
     let outcome: FileSendOutcome = 'unknown'
-    const options = dotResult ? { dotResult, caption: result.text } : projectNotes ? { projectNotes: scope, caption: result.text } : {}
+    const options = {
+      ...(dotResult ? { dotResult, caption: result.text } : projectNotes ? { projectNotes: scope, caption: result.text } : {}),
+      ...(this.deepseekRawCapture?.isAttached(contents) === true ? { sharedDebugger: true } : {})
+    }
     try { outcome = await sendPageFiles(contents, platform.id, result.attachments, token, guard, signal,
       onFailureReason ? { ...options, onFailureReason } : options) }
     finally { this.contextUsage?.finish(usage, outcome) }
@@ -3144,6 +3351,8 @@ export class ChatGptEmbed {
     this.endBotCheckWait()
     this.stopEphemeralWatch()
     this.clearPendingConversationReports(false)
+    this.deepseekRawCapture?.detach()
+    this.deepseekRawCapture = null
     this.hiddenViewProbe?.stop()
     this.hiddenViewProbe = null
     this.aiStudioThinkingProbe?.stop()
@@ -3154,6 +3363,7 @@ export class ChatGptEmbed {
     const view = this.view
     if (!view) return
 
+    this.recordVisibilityDiag('view-destroyed')
     this.view = null
     if (!parent.isDestroyed()) parent.contentView.removeChildView(view)
     if (!view.webContents.isDestroyed()) view.webContents.close()
@@ -3514,6 +3724,13 @@ export class ChatGptEmbed {
           const reviewToken = typeof payload.reviewToken === 'string' && /^W2T_(?:REVIEW|RULES)_[0-9a-f]{32}$/.test(payload.reviewToken) ? payload.reviewToken : undefined
           const turnId = this.handlers.onUserStarted?.(text, files, editToken, submission, scheduledRunId, userSkills, ...(reviewToken ? [reviewToken] : []))
           if (editToken && !turnId) break
+          if (submission?.id.startsWith('user:group:') && payload.baselineReplyId !== undefined) {
+            const token = submission.id.slice('user:group:'.length)
+            const baselineId = typeof payload.baselineReplyId === 'string' && payload.baselineReplyId.trim()
+              ? payload.baselineReplyId.trim()
+              : null
+            if (/^[0-9a-f-]{36}$/i.test(token)) this.handlers.onGroupSendAnchored?.(token, baselineId)
+          }
           this.reviewSubmissionToken = reviewToken
           if (payload.contextUsage) this.contextUsage?.confirmedUsage(payload.contextUsage, 'injection', 'prefix:' + payload.contextUsage.id)
           if (submission) {
@@ -3672,6 +3889,10 @@ export class ChatGptEmbed {
               ? [{ question: payload.question, placeholder: payload.placeholder, options: payload.options }]
               : []
           const questions: PendingQuestionItem[] = candidates.map((item) => {
+            if (typeof item === 'string') {
+              const question = item.trim()
+              return question && question.length <= 16000 ? { question, placeholder: '', options: [] } : null
+            }
             if (!item || typeof item !== 'object') return null
             const value = item as { question?: unknown; placeholder?: unknown; options?: unknown }
             if (
@@ -3697,6 +3918,7 @@ export class ChatGptEmbed {
           )
           questionAccepted = validQuestion
           if (validQuestion) {
+            if (payload.questionReplay !== true) this.interceptor.commandRecovery = null
             if (typeof payload.rawJson === 'string' && payload.rawJson.length <= 1_000_000)
               this.contextUsage?.confirmed(payload.rawJson, 'tool-request', messageId!, messageId!)
             const isNewQuestion = this.interceptor.pendingQuestion?.messageId !== messageId
@@ -3735,6 +3957,41 @@ export class ChatGptEmbed {
           this.handlers.onQuestionRecorded(payload.messageId, payload.rawJson)
         }
         break
+      case 'reply-unconfirmed': {
+        if (payload.taskPromptGeneration !== this.taskPromptGeneration ||
+          payload.computerPageEpoch !== this.computerPageEpoch ||
+          (payload.reason !== 'send-unconfirmed' && payload.reason !== 'reply-missing')) break
+        try {
+          const contents = this.liveContents()
+          if (!contents) break
+          const url = new URL(contents.getURL())
+          if (!this.platform.allowedOriginPattern.test(url.href) || payload.pagePath !== url.pathname) break
+        } catch { break }
+        const baselineReplyId = typeof payload.baselineReplyId === 'string' && payload.baselineReplyId.trim()
+          ? payload.baselineReplyId.trim()
+          : null
+        const message = payload.reason === 'send-unconfirmed'
+          ? '发送后未在原网页确认到新消息（可能被网页回滚或丢弃）。未自动重发，请先点「核对/同步」或「打开视图」确认，必要时再重试。'
+          : '消息已出现在原网页，但长时间未收到回复。未自动重发，可稍后点「核对/同步」获取回复，或「刷新并核对」。'
+        this.handlers.onReplyUnconfirmed?.(groupTurnId, payload.reason, baselineReplyId, message)
+        this.completeTask(message)
+        break
+      }
+      case 'late-reply-available': {
+        if (payload.computerPageEpoch !== this.computerPageEpoch ||
+          typeof payload.messageId !== 'string' || !payload.messageId || payload.messageId.length > 512) break
+        try {
+          const contents = this.liveContents()
+          if (!contents) break
+          const url = new URL(contents.getURL())
+          if (!this.platform.allowedOriginPattern.test(url.href) || payload.pagePath !== url.pathname) break
+        } catch { break }
+        const baselineReplyId = typeof payload.baselineReplyId === 'string' && payload.baselineReplyId.trim()
+          ? payload.baselineReplyId.trim()
+          : null
+        this.handlers.onLateReplyAvailable?.(groupTurnId, baselineReplyId, payload.messageId)
+        break
+      }
       case 'reply-error':
       case 'reply-rerun': {
         if (!this.platform.page.replyError || payload.taskPromptGeneration !== this.taskPromptGeneration ||
@@ -3755,6 +4012,10 @@ export class ChatGptEmbed {
         }
         break
       }
+      case 'dsml-raw-mismatch': {
+        this.deepseekRawCapture?.logMismatch(payload as unknown as Record<string, unknown>)
+        break
+      }
       case 'task-finished': {
         /*
          * Logged, because this is a STATE TRANSITION with teeth: it is what clears
@@ -3764,7 +4025,7 @@ export class ChatGptEmbed {
          */
         console.info(
           `[embed:${this.platform.id}] task-finished completed=${payload.completed === true} ` +
-            `${payload.dsmlSuppressed === true ? 'dsmlSuppressed=true ' : ''}` +
+            `${payload.dsmlSuppressed === true ? `dsmlSuppressed=true${payload.dsmlSuppressedReason ? ` reason=${payload.dsmlSuppressedReason}` : ''}${Number.isSafeInteger(payload.dsmlRetryCount) ? ` retries=${payload.dsmlRetryCount}` : ''}${payload.dsmlCorruptedMarkdown === true ? ' corruptedMarkdown=true' : ''}${payload.dsmlRawStatus ? ` raw=${payload.dsmlRawStatus}` : ''}${payload.dsmlRawEndpoint ? ` endpoint=${payload.dsmlRawEndpoint}` : ''} ` : ''}` +
             `messageId=${payload.messageId ?? '?'}`
         )
         if (payload.dsmlSuppressed === true) {
@@ -3783,13 +4044,29 @@ export class ChatGptEmbed {
               break
             }
           } catch { completionDisposition = 'stale-page'; break }
-          const error = '模型输出了无法解析的 DSML 工具调用且未能自动重发，请切入原始网页点击「重新生成」后重试。'
+          const retryCount = Number.isSafeInteger(payload.dsmlRetryCount) && Number(payload.dsmlRetryCount) >= 0
+            ? Number(payload.dsmlRetryCount) : 0
+          const error = payload.dsmlSuppressedReason === 'limit'
+            ? payload.dsmlCorruptedMarkdown === true
+              ? `模型连续输出了包含会被网页 Markdown 改写内容（如成对 * 或 _）的 DSML 工具调用（已自动重发 ${retryCount} 次仍未恢复），请切入原始网页点击「重新生成」或要求改用 JSON 代码块后重试。`
+              : `模型连续输出了无法解析的 DSML 工具调用（已自动重发 ${retryCount} 次仍未恢复），请切入原始网页点击「重新生成」或要求改用 JSON 代码块后重试。`
+            : payload.dsmlSuppressedReason === 'disabled'
+              ? '模型输出了无法解析的 DSML 工具调用，请切入原始网页点击「重新生成」或要求改用 JSON 代码块后重试。'
+              : payload.dsmlCorruptedMarkdown === true
+                ? '模型输出的 DSML 工具调用包含会被网页 Markdown 改写的内容且未能自动重发，请切入原始网页点击「重新生成」或要求改用 JSON 代码块后重试。'
+                : '模型输出了无法解析的 DSML 工具调用且未能自动重发，请切入原始网页点击「重新生成」后重试。'
+          completionDisposition = 'accepted'
           this.handlers.onReplyError?.(groupTurnId, error)
           this.completeTask(error)
           break
         }
         const dotScheduledReply = dotReport && payload.completed === false && payload.sourceSubmissionId?.startsWith('user:scheduled:')
-        if (payload.completed === true || dotScheduledReply) {
+        const groupHandoffCandidate = !dotReport && payload.completed === false && payload.live === true &&
+          typeof payload.messageId === 'string' && payload.messageId.trim() !== '' && payload.messageId.length <= 512 &&
+          payload.taskPromptGeneration === this.taskPromptGeneration &&
+          payload.computerPageEpoch === this.computerPageEpoch &&
+          this.handlers.shouldEndGroupHandoffTask?.(payload.messageId) === true
+        if (payload.completed === true || dotScheduledReply || groupHandoffCandidate) {
           if (payload.live !== true || typeof payload.messageId !== 'string' || !payload.messageId.trim() || payload.messageId.length > 512) {
             completionDisposition = 'invalid-event'
             break
@@ -3816,6 +4093,18 @@ export class ChatGptEmbed {
             // Acknowledge their boundary without reopening its timer or notifying again.
             if (this.interceptor.taskStartedAt === null || this.interceptor.taskFinishedAt !== null) {
               completionDisposition = 'already-finished'
+              break
+            }
+            if (groupHandoffCandidate) {
+              completionDisposition = 'accepted'
+              this.handlers.onGroupHandoffTaskEnded?.()
+              const pageContents = this.liveContents()
+              if (pageContents && typeof pageContents.executeJavaScript === 'function') {
+                void pageContents.executeJavaScript(
+                  `window.__cmdTerminalInterceptor?.finishIdleTask?.(${generation}) ?? false`
+                ).catch(() => {})
+              }
+              if (this.taskPromptGeneration === generation) this.completeTask()
               break
             }
             const source = this.taskActionSource(payload)
@@ -4274,26 +4563,44 @@ export class ChatGptEmbed {
 
     if (this.visible) this.setIdleBackgroundThrottling(false)
     const { x, y, width, height } = this.bounds
+    const wasNativeVisible = typeof view.getVisible === 'function' ? (() => {
+      try { return view.getVisible() } catch { return undefined }
+    })() : undefined
     // A zero-sized or hidden slot must not keep a native rectangle on screen.
     if (width < 1 || height < 1) {
       view.setVisible(false)
       if (!this.idleBackgroundThrottled) this.keepRenderingWhileHidden()
       this.hiddenViewProbe?.note('zero-slot')
+      const state = this.getVisibilityDiagState?.()
+      const sig = `zero|${this.visible}|${state?.nativeVisible}|${Math.round(x)},${Math.round(y)},${Math.round(width)},${Math.round(height)}`
+      if (sig !== this.lastApplyBoundsDiagSig) {
+        this.lastApplyBoundsDiagSig = sig
+        this.recordVisibilityDiag?.('embed-apply-bounds', { zeroSlot: true, idleThrottled: this.idleBackgroundThrottled })
+      }
       return
     }
 
-    view.setBounds({
+    const rounded = {
       x: Math.round(x),
       y: Math.round(y),
       width: Math.round(width),
       height: Math.round(height)
-    })
+    }
+    view.setBounds(rounded)
     // A hidden chat still needs a real viewport for its composer and virtual list.
     view.setVisible(this.visible)
     // Native hiding/relayout can happen after dom-ready and navigation hooks.
     // Reassert hidden-but-painting AFTER hiding, with the real viewport already applied.
     if (!this.visible && !this.idleBackgroundThrottled) this.keepRenderingWhileHidden()
     this.hiddenViewProbe?.note(this.visible ? 'shown' : 'hidden')
+    const state = this.getVisibilityDiagState?.()
+    const nativeVisibleMismatch = Boolean(state && state.nativeVisible !== this.visible)
+    const boundsMismatch = Boolean(state && state.actualBounds && !sameBounds(roundBounds(state.actualBounds as { x: number; y: number; width: number; height: number }), rounded))
+    const sig = `${this.visible}|${state?.nativeVisible}|${rounded.x},${rounded.y},${rounded.width},${rounded.height}|${boundsMismatch}|${nativeVisibleMismatch}`
+    if (nativeVisibleMismatch || boundsMismatch || sig !== this.lastApplyBoundsDiagSig) {
+      this.lastApplyBoundsDiagSig = sig
+      this.recordVisibilityDiag?.('embed-apply-bounds', { zeroSlot: false, wasNativeVisible, nativeVisibleMismatch, boundsMismatch, idleThrottled: this.idleBackgroundThrottled })
+    }
   }
 
   recordNavDiag(event: string, details: Record<string, unknown> = {}, includeStack = false): void {

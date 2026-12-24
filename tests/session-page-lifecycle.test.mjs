@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { Script } from 'node:vm'
 import ts from 'typescript'
+import { roundBounds, sameBounds, sanitizeRendererEmbedVisibilityDiag, visibilitySessionId } from '../src/main/embed-visibility-log.ts'
 
 const platforms = {}
 const platformPath = '../src/shared/platforms.ts'
@@ -26,6 +27,7 @@ const path = '../src/main/session-runtime.ts'
 const source = ts.createSourceFile(path, readFileSync(new URL(path, import.meta.url), 'utf8'), ts.ScriptTarget.ES2022, true)
 const declaration = source.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'SessionRuntime')
 const methods = ['activeEmbed', 'loadEmbed', 'attach', 'setActive', 'reloadLoadedPage', 'summary', 'taskRunning', 'getAutonomousTask',
+  'applyVisibility', 'setEmbedBounds', 'setEmbedVisible', 'embedVisible', 'hasRealSlotBounds', 'embedSnapshotSerial', 'snapshotHideInFlight',
   'hasActiveRuntimeWork', 'activeBackgroundTasks', 'pendingWorkReasons', 'hasPendingWork', 'loadedPagesIdle', 'canUnloadChatPages', 'unloadChatPages', 'activateAccount', 'detachAccountPage', 'releaseAccount',
   'restoreBackgroundTasks', 'cancelBackgroundAccountNotifications', 'switchGroupIdentity', 'assertAccountSwitchIdle', 'interruptGroupTurn']
 const body = methods.map(name => declaration.members.find(node => node.name?.getText(source) === name).getText(source)).join('\n')
@@ -33,6 +35,7 @@ const Runtime = new Script(ts.transpileModule(`class Runtime { ${body} }; Runtim
   compilerOptions: { target: ts.ScriptTarget.ES2022 }
 }).outputText).runInNewContext({
   DEFAULT_PLATFORM_ACCOUNT_ID: 'default', IpcChannels: {}, parseStoredBackgroundTask: JSON.parse, formatTaskDuration,
+  roundBounds, sameBounds, writeEmbedVisibilityDiagnostic() {}, setTimeout,
   isEphemeralConversation: platforms.isEphemeralConversation,
   supportsPlatformAccounts: platformId => ['chatgpt', 'claude'].includes(platformId),
   listPlatformAccounts: () => [{ id: 'default' }, { id: 'isolated' }],
@@ -54,6 +57,10 @@ function fixture(platform = platforms.CHATGPT_PLATFORM) {
       const contents = { getURL: () => slot.url, isLoadingMainFrame: () => false }
       let loaded = false
       slot.embed = {
+        visible: false,
+        getVisibilityDiagState() { return { visible: this.visible, nativeVisible: this.visible } },
+        setBounds(bounds) { this.bounds = bounds },
+        setVisible(visible) { this.visible = visible },
         attach(parent) {
           assert.equal(parent, window)
           assert.ok(preparedPlatforms.delete(slot.platform), 'apply the notification policy before opening the page')
@@ -70,7 +77,7 @@ function fixture(platform = platforms.CHATGPT_PLATFORM) {
       }
       return slot
     },
-    probeEnvironment: async () => {}, syncWindowsHelperDemand() {}, applyVisibility() {}, flushTaskTools() {},
+    probeEnvironment: async () => {}, syncWindowsHelperDemand() {}, flushTaskTools() {},
     syncAutonomousTask: (platformId, conversationId) => ({ platformId, conversationId }),
     canRunConversationInBackground: () => true, pageQueues: new Map(), compactions: new Map(),
     aiOutboundQueue: { state: () => ({ pending: 0 }) }, backgroundTaskResults: { isSending: false },
@@ -273,4 +280,77 @@ test('restoration cancels saved notifications with a deleted account and replays
   f.runtime.restoreBackgroundTasks(new Map([['chatgpt', new Set(['default'])]]))
   assert.deepEqual(cancelled, [['queue', 'chatgpt', 'removed'], ['store', 'chatgpt', 'removed']])
   assert.deepEqual(queued, ['task-2', 'task-3'])
+})
+
+test('reselecting a session requires fresh bounds and visibility, and rejects a late dialog snapshot', async () => {
+  const { runtime, window, entry } = fixture()
+  runtime.attach(window)
+  runtime.setActive(true)
+  const bounds = { x: 20, y: 44, width: 900, height: 740 }
+  const snapshots = []
+  runtime.send = (_, snapshot) => snapshots.push(snapshot)
+  let finishCapture
+  entry.embed.captureSnapshot = () => new Promise(resolve => { finishCapture = resolve })
+  runtime.setEmbedVisible(true)
+  assert.equal(entry.embed.visible, false)
+  runtime.setEmbedBounds(bounds)
+  assert.equal(entry.embed.visible, true)
+  runtime.setEmbedVisible(false)
+  runtime.setActive(false)
+  assert.equal(entry.embed.visible, false)
+  runtime.setActive(true)
+  runtime.setEmbedBounds(bounds)
+  assert.equal(entry.embed.visible, false, 'the old request cannot show the reselected page')
+  runtime.setEmbedVisible(true)
+  finishCapture('previous view')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(snapshots, [])
+  assert.equal(entry.embed.visible, true)
+
+  // A layout collapse while a capture is pending must not restore the old native rectangle.
+  runtime.setEmbedVisible(false)
+  runtime.setEmbedBounds({ x: 0, y: 0, width: 0, height: 0 })
+  runtime.setEmbedVisible(true)
+  assert.equal(entry.embed.visible, false)
+  assert.deepEqual(runtime.lastBounds, bounds, 'preserve the background viewport')
+  runtime.setEmbedBounds(bounds)
+  finishCapture('cancelled hide')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(entry.embed.visible, true)
+  assert.deepEqual(snapshots, [])
+})
+
+test('only the current workspace session can position or reveal a native chat; global dialogs may hide it', () => {
+  const main = ts.createSourceFile('index.ts', readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.ES2022, true)
+  const registration = main.statements.find(node => ts.isFunctionDeclaration(node) && node.name.text === 'registerIpcHandlers')
+  const handlers = registration.body.statements.filter(node => ts.isExpressionStatement(node) &&
+    ts.isCallExpression(node.expression) && node.expression.expression.getText(main) === 'ipcMain.on' &&
+    ['IpcChannels.embedSetBounds', 'IpcChannels.embedSetVisible', 'IpcChannels.embedVisibilityDiag'].includes(node.expression.arguments[0].getText(main)))
+  const calls = [], logs = [], ipc = {}
+  const runtime = { id: 'new', setEmbedBounds: bounds => calls.push(['bounds', bounds.width]), setEmbedVisible: value => calls.push(['visible', value]) }
+  const code = ts.transpileModule(handlers.map(node => node.getText(main)).join('\n'), { compilerOptions: { target: ts.ScriptTarget.ES2022 } })
+  new Script(code.outputText).runInNewContext({
+    IpcChannels: { embedSetBounds: 'bounds', embedSetVisible: 'visible', embedVisibilityDiag: 'diag' },
+    ipcMain: { on(name, callback) { ipc[name] = callback } }, currentGroupId: null, currentSessionId: runtime.id,
+    runtimeForEvent: event => event === 'manager' ? runtime : null, isManagerEvent: event => event === 'manager',
+    visibilitySessionId, roundBounds, sanitizeRendererEmbedVisibilityDiag,
+    writeEmbedVisibilityDiagnostic(event, details) { logs.push({ event, ...details }) }
+  })
+  const bounds = { x: 1, y: 2, width: 800, height: 500 }
+  ipc.bounds('manager', bounds, 'new')
+  ipc.visible('manager', true, 'new')
+  for (const stale of ['old', '', null, 'https://private.invalid/']) {
+    ipc.bounds('manager', { ...bounds, width: 0 }, stale)
+    ipc.visible('manager', false, stale)
+  }
+  ipc.visible('manager', true)
+  ipc.bounds('manager', bounds)
+  ipc.bounds('manager', { ...bounds, width: NaN }, 'new')
+  ipc.visible('other', true, 'new')
+  ipc.visible('manager', false)
+  assert.deepEqual(calls, [['bounds', 800], ['visible', true], ['visible', false]])
+  assert.ok(logs.some(log => log.reason === 'session-mismatch' && log.callerSessionId === 'old'))
+  ipc.diag('manager', { event: 'renderer-bounds-report', sessionId: 'new', width: 800, text: 'private', platformId: 'private/path' })
+  assert.equal(logs.at(-1).width, 800)
+  assert.doesNotMatch(JSON.stringify(logs), /private/)
 })

@@ -184,7 +184,12 @@ export interface AdminOnlineMachinesPage {
   limit: number
   offset: number
 }
+export interface AdminOnlineUniqueDevicesQuery {
+  from?: number | null
+  to: number
+}
 export interface AdminOnlineUniqueDevicesResult {
+  from?: number
   to: number
   uniqueDeviceCount: number
   osCounts?: OnlineMachineOSCounts

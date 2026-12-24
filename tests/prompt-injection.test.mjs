@@ -38,23 +38,24 @@ const background = load('../src/shared/background-tasks.ts', { './autonomous-tas
 const types = load('../src/shared/types.ts', { './file-requests': files, './background-tasks': background })
 const { ConversationTools } = load('../src/main/conversation-tools.ts', {
   '../shared/conversation-tools': load('../src/shared/conversation-tools.ts'),
+  '../shared/platform-accounts': load('../src/shared/platform-accounts.ts'),
   './computer-use-settings': load('../src/main/computer-use-settings.ts'),
   '../shared/prompt-injection': injection
 })
 const Store = methods('../src/main/db.ts', 'ConversationStore', ['getSetting', 'setSetting', 'setSettings'])
 const { planInjection, commitInjection, addInjectionTraffic, noteInjectionViolation, parseInjectionLedger, splitPromptSections } = injection
 const EmbedPrefix = methods('../src/main/embed.ts', 'ChatGptEmbed', ['planPrefix'], {
-  randomUUID, withReplyProtocol: types.withReplyProtocol, conversationIdOf: () => 'chat-a'
+  randomUUID, withReplyProtocol: types.withReplyProtocol
 })
 const EmbedReports = methods('../src/main/embed.ts', 'ChatGptEmbed', ['handlePageReport', 'confirmInjection'], {
   REPLY_PROTOCOL_VERSION: types.REPLY_PROTOCOL_VERSION, replyProtocolReminderFor: types.replyProtocolReminderFor,
-  INTERCEPTOR_LOG_TAG: '[cmd-terminal] ', conversationIdOf: () => 'chat-a',
+  INTERCEPTOR_LOG_TAG: '[cmd-terminal] ',
   console: { info() {}, warn() {} }, writeReplyDiagnostic() {}, writePromptDiagnostic() {}
 })
 const EmbedResultInjection = methods('../src/main/embed.ts', 'ChatGptEmbed', ['planPrefix', 'confirmInjection', 'handlePageReport'], {
   randomUUID, URL, withReplyProtocol: types.withReplyProtocol,
   REPLY_PROTOCOL_VERSION: types.REPLY_PROTOCOL_VERSION, replyProtocolReminderFor: types.replyProtocolReminderFor,
-  INTERCEPTOR_LOG_TAG: '[cmd-terminal] ', conversationIdOf: (_platform, url) => new URL(url).pathname.split('/').at(-1) || null,
+  INTERCEPTOR_LOG_TAG: '[cmd-terminal] ',
   console: { info() {}, warn() {} }, writeReplyDiagnostic() {}, writePromptDiagnostic() {}
 })
 
@@ -68,6 +69,7 @@ function resultLedgerFixture() {
   let ledger = sent(null, planInjection(null, prefix(), 'deepseek')), conversationId = 'chat-a'
   const commits = [], usage = []
   const embed = Object.assign(new EmbedResultInjection(), {
+    conversationIdAtUrl: url => new URL(url).pathname.split('/').at(-1) || null,
     platform: { id: 'deepseek' }, taskPromptGeneration: 7, taskPromptInjected: true,
     interceptor: { prefix: prefix(), enabled: true, promptInjectionEnabled: true, injectedCount: 0, taskStartedAt: 100, taskFinishedAt: null },
     liveContents: () => ({ getURL: () => 'https://example.test/' + (conversationId ?? '') }), getInterceptorStatus: () => ({}),
@@ -170,13 +172,14 @@ test('the actual embed plan carries one reply contract and commits its exact tra
     planInjection(noteInjectionViolation(ledger), prefix(), 'deepseek')]
   assert.deepEqual(plans.map(plan => plan.mode), ['full', 'none', 'delta', 'reminder'])
   for (const plan of plans) {
-    const embed = Object.assign(new EmbedPrefix(), { platform: { id: 'deepseek' }, interceptor: { prefix: prefix() },
+    const embed = Object.assign(new EmbedPrefix(), { conversationIdAtUrl: () => 'chat-a', platform: { id: 'deepseek' }, interceptor: { prefix: prefix() },
       handlers: { planInjection: () => plan } })
     const actual = embed.planPrefix('unused')
     assert.equal(embed.injectionPlan.prefix, actual)
     const full = actual.includes(types.REPLY_PROTOCOL_SECTION)
-    assert.equal(actual.includes(types.REPLY_PROTOCOL_REMINDER), !full)
-    assert.equal(actual.split(full ? types.REPLY_PROTOCOL_SECTION : types.REPLY_PROTOCOL_REMINDER).length, 2)
+    const reminder = types.replyProtocolReminderFor('deepseek')
+    assert.equal(actual.includes(reminder), !full)
+    assert.equal(actual.split(full ? types.REPLY_PROTOCOL_SECTION : reminder).length, 2)
     if (plan.mode !== 'full') {
       assert.equal(sent(ledger, embed.injectionPlan).charsSinceFull - ledger.charsSinceFull, actual.length)
     }
@@ -198,7 +201,7 @@ test('Gemini gets its execution guidance in full prompts, saved-conversation upd
   assert.equal(updated.mode, 'delta')
   assert.ok(updated.prefix.includes(guidance))
   const ledger = sent(null, planInjection(null, full, 'gemini'))
-  const embed = Object.assign(new EmbedPrefix(), { platform: { id: 'gemini' }, interceptor: { prefix: full },
+  const embed = Object.assign(new EmbedPrefix(), { conversationIdAtUrl: () => 'chat-a', platform: { id: 'gemini' }, interceptor: { prefix: full },
     handlers: { planInjection: () => planInjection(ledger, full, 'gemini') } })
   const reminder = types.replyProtocolReminderFor('gemini')
   assert.ok(embed.planPrefix('unused').endsWith(reminder))
@@ -206,16 +209,28 @@ test('Gemini gets its execution guidance in full prompts, saved-conversation upd
   assert.ok(!types.replyProtocolReminderFor('deepseek').includes(guidance))
 })
 
+test('DeepSeek carries its own concise search and file guidance in prompt routing and reminders', () => {
+  const guidance = '「智能搜索」无法访问当前机器或本地仓库。排查本地代码、文件、配置或环境时，优先输出单个 command JSON（如 rg）核实，勿先联网搜索或猜测实现；read_files 仅传具体普通文件，不传目录。即使触发了搜索或读取失败，仍需核查时只输出 Web2Term JSON，不要改为手动命令清单或提前结束。'
+  const full = types.buildTerminalPromptParts(linux, tools, 'deepseek').prefix
+  const updated = planInjection(sent(null, planInjection(null, prefix(), 'deepseek')), full, 'deepseek')
+  assert.equal(updated.mode, 'delta')
+  assert.ok(updated.prefix.includes(guidance))
+  assert.ok(types.replyProtocolReminderFor('deepseek').includes(guidance))
+  assert.ok(!types.replyProtocolReminderFor('chatgpt').includes(guidance))
+  assert.ok(!types.replyProtocolReminderFor('gemini').includes(guidance))
+})
+
 test('confirmed short reminders count context once while planned prefixes commit their own full size', () => {
   const traffic = [], committed = []
   const ledger = sent(null, planInjection(null, prefix(), 'deepseek'))
   const plan = planInjection(ledger, prefix(), 'deepseek')
-  const actual = { ...plan, prefix: types.withReplyProtocol(plan.prefix) }
+  const actual = { ...plan, prefix: types.withReplyProtocol(plan.prefix, 'deepseek') }
+  const deepseekReminder = types.replyProtocolReminderFor('deepseek')
   const embed = Object.assign(new EmbedReports(), {
     platform: { id: 'deepseek' }, taskPromptGeneration: 1, taskPromptInjected: true,
     injectionPlan: actual, pushedPrefix: actual.prefix,
     interceptor: { enabled: true, promptInjectionEnabled: true, injectedCount: 0, taskStartedAt: 100, taskFinishedAt: null },
-    liveContents: () => ({ getURL: () => 'https://chat.deepseek.com/a/chat/s/chat-a' }),
+    conversationIdAtUrl: () => 'chat-a', liveContents: () => ({ getURL: () => 'https://chat.deepseek.com/a/chat/s/chat-a' }),
     getInterceptorStatus: () => ({}), handlers: {
       onContextTraffic: chars => traffic.push(chars), onInjectionSent: (_id, plan) => committed.push(plan),
       onPromptInjected() {}, onInterceptor() {}
@@ -223,22 +238,22 @@ test('confirmed short reminders count context once while planned prefixes commit
   })
   const report = payload => embed.handlePageReport('[cmd-terminal] ' + JSON.stringify({ taskPromptGeneration: 1, ...payload }))
   const reminder = { promptInjected: false, replyProtocolKind: 'short', replyProtocolVersion: types.REPLY_PROTOCOL_VERSION,
-    replyProtocolLength: types.REPLY_PROTOCOL_REMINDER.length }
-  report({ event: 'injected', prefixLength: types.REPLY_PROTOCOL_REMINDER.length, ...reminder })
+    replyProtocolLength: deepseekReminder.length }
+  report({ event: 'injected', prefixLength: deepseekReminder.length, ...reminder })
   report({ event: 'sent', ...reminder })
-  assert.deepEqual(traffic, [types.REPLY_PROTOCOL_REMINDER.length])
+  assert.deepEqual(traffic, [deepseekReminder.length])
   assert.equal(committed.length, 0)
   assert.equal(embed.taskPromptGeneration, 1)
   report({ event: 'injected', prefixLength: actual.prefix.length, ...reminder, promptInjected: true })
   report({ event: 'sent', ...reminder, promptInjected: true })
   assert.equal(committed[0].prefix, actual.prefix)
   assert.equal(sent(ledger, committed[0]).charsSinceFull - ledger.charsSinceFull, actual.prefix.length)
-  assert.deepEqual(traffic, [types.REPLY_PROTOCOL_REMINDER.length], 'the planned prefix already includes its short contract')
+  assert.deepEqual(traffic, [deepseekReminder.length], 'the planned prefix already includes its short contract')
 })
 
 test('Gemini counts the platform reminder on confirmed result sends without consuming the full refresh', () => {
   const traffic = [], rawSent = []
-  const embed = Object.assign(new EmbedReports(), { platform: { id: 'gemini' }, taskPromptGeneration: 1,
+  const embed = Object.assign(new EmbedReports(), { liveContents: () => null, platform: { id: 'gemini' }, taskPromptGeneration: 1,
     interceptor: { enabled: true, promptInjectionEnabled: true, taskStartedAt: 100, taskFinishedAt: null },
     handlers: { onContextTraffic: count => traffic.push(count), onRawSent: count => rawSent.push(count), onInterceptor() {} },
     getInterceptorStatus: () => ({}) })

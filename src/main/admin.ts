@@ -553,14 +553,31 @@ export class AdminService {
     }, '读取在线机器统计失败，请重试。')
   }
 
-  countOnlineUniqueDevices(to: unknown): Promise<AdminResult<AdminOnlineUniqueDevicesResult>> {
+  countOnlineUniqueDevices(input: unknown): Promise<AdminResult<AdminOnlineUniqueDevicesResult>> {
     return this.run(async () => {
-      if (!integer(to) || to > ONLINE_MACHINE_MAX_TIMESTAMP_MS) throw new AdminError('请选择有效的截止时间。')
-      const body = object(await this.send(`${ONLINE_MACHINES_API}/unique-devices?to=${to}`, { method: 'GET' }, 200))
+      if (!input || typeof input !== 'object' || Array.isArray(input)) throw new AdminError('请选择有效的统计时间范围。')
+      const query = input as Record<string, unknown>
+      const from = query.from ?? null
+      const to = query.to
+      if (from !== null && (!integer(from) || from > ONLINE_MACHINE_MAX_TIMESTAMP_MS)) throw new AdminError('请选择有效的开始时间。')
+      if (!integer(to) || to > ONLINE_MACHINE_MAX_TIMESTAMP_MS) throw new AdminError('请选择有效的结束时间。')
+      if (from !== null && from > to) throw new AdminError('开始时间不能晚于结束时间。')
+      const params = new URLSearchParams({ to: String(to) })
+      if (from !== null) params.set('from', String(from))
+      const body = object(await this.send(`${ONLINE_MACHINES_API}/unique-devices?${params}`, { method: 'GET' }, 200))
       const returnedTo = timestamp(body.to)
       if (returnedTo !== to) return invalid()
+      let returnedFrom: number | undefined
+      if (from !== null) {
+        if (body.from === undefined || body.from === null) {
+          throw new AdminError('当前后端版本暂不支持开始时间筛选，请先升级后端。')
+        }
+        returnedFrom = timestamp(body.from)
+        if (returnedFrom !== from) return invalid()
+      }
       const osCounts = onlineMachineOSCounts(body.osCounts)
       return {
+        ...(returnedFrom !== undefined ? { from: returnedFrom } : {}),
         to: returnedTo,
         uniqueDeviceCount: count(body.uniqueDeviceCount),
         ...(osCounts !== undefined ? { osCounts } : {})

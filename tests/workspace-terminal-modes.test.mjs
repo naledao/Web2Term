@@ -30,7 +30,7 @@ function backend({ existing = true, statuses = [], status = 'connected' } = {}) 
     store: { listWorkspaceProjects: () => [{ id: 'project', name: '项目', directory: '/directory-that-is-not-used-remotely', createdAt: 1 }] },
     runtimes: new Map(existing ? [['old', { id: 'old', web2term: { binding, alive: false, running: false, reconnect() { reconnected++ } } }]] : []),
     workspaceSessionOptions: helpers.workspaceSessionOptions,
-    platformById: () => ({ id: 'chatgpt' }), DEFAULT_PLATFORM_ID: 'chatgpt', CHATGPT_PLATFORM: { id: 'chatgpt' },
+    newChatPlatform: () => ({ id: 'chatgpt' }),
     createSession(...args) { created.push(args); return { id: 'new' } },
     selectSession(id) { selected.push(id); return true }
   }

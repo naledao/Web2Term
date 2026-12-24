@@ -37,7 +37,7 @@ const { supportsComputerUsePlatform } = load('../src/shared/computer-use.ts', {
 })
 const Runtime = methods('../src/main/session-runtime.ts', 'SessionRuntime', ['taskToolMachine', 'taskToolCurrent', 'routeTaskCommand', 'flushTaskTools', 'advanceComputerUse', 'noteAutonomousReply', 'keepDesktopLease', 'canRunConversationInBackground', 'completeComputerTaskFromModel'],
   { ...progressVmModules['../shared/task-presentation'], supportsComputerUsePlatform })
-const Embed = methods('../src/main/embed.ts', 'ChatGptEmbed', ['taskActionSource'])
+const Embed = methods('../src/main/embed.ts', 'ChatGptEmbed', ['conversationIdAtPath', 'taskActionSource'])
 const plain = value => JSON.parse(JSON.stringify(value))
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done }); return { promise, resolve } }
 function manualClock() {
@@ -558,7 +558,7 @@ test('resetting the terminal discards its saved delivery without rerunning or re
 
 test('main bridge validates task provenance separately from the original command JSON', () => {
   const embed = Object.assign(new Embed(), { computerUseRecognitionEnabled: true, taskPromptGeneration: 7,
-    platform: { id: 'deepseek', allowedOriginPattern: /^https:\/\/chat\.deepseek\.com\//, conversationIdFromPath: value => value === path ? 'chat-a' : null },
+    platform: { id: 'deepseek', page: { computerUseRequests: true }, allowedOriginPattern: /^https:\/\/chat\.deepseek\.com\//, conversationIdFromPath: value => value === path ? 'chat-a' : null },
     liveContents: () => ({ getURL: () => 'https://chat.deepseek.com' + path }) })
   const payload = { live: true, sourceSubmissionId: 'user:goal:1', taskPromptGeneration: 7, pagePath: path }
   assert.equal(embed.taskActionSource(payload).sourceSubmissionId, 'user:goal:1')
@@ -668,7 +668,7 @@ test('a reply tagged with a goal that never became a task runs as an ordinary co
   assert.equal(f.coordinator.current('deepseek'), null, 'running it creates no task')
 })
 
-test('a running or stopped task keeps rejecting replies tagged with an unknown goal', async t => {
+test('a running task rejects unknown goals and a failed ownership lookup after stop never permits execution', async t => {
   const f = fixture(t)
   const tagged = messageId => ({ messageId, command: 'Write-Output report', description: 'Prepare report',
     timeoutSeconds: 30, live: true, taskSource: { sourceSubmissionId: 'user:remote-goal:1', taskPromptGeneration: 7, pagePath: path } })
@@ -677,6 +677,8 @@ test('a running or stopped task keeps rejecting replies tagged with an unknown g
   assert.equal(f.runs.length, 0)
   assert.ok(f.diagnostics.some(item => item.reason === 'task-source-mismatch' && item.messageId === 'other-goal'))
   f.coordinator.stop('deepseek', 'stopped')
+  // Unlike the confirmed remote-only case above, we cannot establish this goal was never tracked.
+  f.store.autonomousTaskBySubmission = () => { throw new Error('lookup failed') }
   f.route(tagged('blocked-goal'))
   await f.settled()
   assert.equal(f.runs.length, 0)
@@ -718,4 +720,26 @@ test('leftover draft attachments halt task auto-retry and upload failure reasons
   await blocked.settled()
   assert.equal(blocked.records.get('entry-blocked').deliveryStatus, 'failed')
   assert.ok(blocked.terminalLines.some(line => line.includes('本地上传入口不可用或被页面状态拦截')))
+
+  const clickFailed = fixture(t, {
+    upload: (_result, _current, _signal, onFailureReason) => {
+      onFailureReason?.('native-click-dispatch-failed')
+      return 'upload-failed'
+    }
+  })
+  clickFailed.route(clickFailed.command('click-failed', { type: 'read_files', files: [{ path: 'README.md' }] }))
+  await clickFailed.settled()
+  assert.equal(clickFailed.records.get('click-failed').deliveryStatus, 'failed')
+  assert.ok(clickFailed.terminalLines.some(line => line.includes('未能向') && line.includes('派发附件入口点击')))
+
+  const pickerOpen = fixture(t, {
+    upload: (_result, _current, _signal, onFailureReason) => {
+      onFailureReason?.('external-picker-open')
+      return 'upload-failed'
+    }
+  })
+  pickerOpen.route(pickerOpen.command('picker-open', { type: 'read_files', files: [{ path: 'README.md' }] }))
+  await pickerOpen.settled()
+  assert.equal(pickerOpen.records.get('picker-open').deliveryStatus, 'failed')
+  assert.ok(pickerOpen.terminalLines.some(line => line.includes('云端硬盘/外部文件弹窗')))
 })

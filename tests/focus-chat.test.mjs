@@ -808,6 +808,9 @@ test('question transport JSON becomes readable clarification text across native 
     assert.equal(shared.cleanFocusUserText(text), text, 'user messages must never be rewritten as protocol')
   }
   assert.equal(shared.cleanFocusAnswer('{"type":"question","question":"监控多久？"}'), '1. 监控多久？')
+  assert.equal(shared.cleanFocusAnswer('{"type":"questions","questions":["问一",{"question":"问二"}]}'), '1. 问一\n2. 问二')
+  assert.equal(shared.cleanFocusAnswer('{"type":"questions","questions":["   "]}'), '')
+  assert.equal(shared.cleanFocusAnswer('{"type":"questions","questions":[123]}'), '')
 })
 
 test('execution and file-request protocols, including partial streamed blocks, stay out of focus answer text', () => {

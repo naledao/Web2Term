@@ -229,8 +229,8 @@ test('creation confirmation and final result are separate, ordered, and each sen
   assert.equal(f.sends.length, 1)
   assert.ok(f.sends[0].text.startsWith('【后台任务已创建】'))
   assert.match(f.sends[0].text, /不代表任务已完成/)
-  assert.match(f.sends[0].text, /请简短确认后等待/)
-  assert.match(f.sends[0].text, /不要发命令轮询/)
+  assert.match(f.sends[0].text, /一次性任务结束后回传【后台任务执行结果】/)
+  assert.match(f.sends[0].text, /不要轮询或重复启动/)
   assert.equal(f.statuses.filter(item => item.status === 'sent')[0].kind, 'created')
   f.setCanSend(false)
   await f.tick()
@@ -414,7 +414,7 @@ function pageFixture(patch = {}) {
   const state = { programmatic: false, awaitingReplySince: 1, replyActionDetected: false, pendingQuestion: null, taskPromptGeneration: 1, ...patch }
   const calls = [], composer = { value: '' }
   const action = new Script(`(function(${rawMethod.parameters.map(node => node.getText(page)).join(',')})${rawMethod.body.getText(page)})`).runInNewContext({
-    state, location: { pathname: '/c/original' }, getComposer: () => composer,
+    state, PAGE: {}, onDotSurface: () => false, location: { pathname: '/c/original' }, getComposer: () => composer,
     readComposer: element => element.value, collapse: text => text.trim(), report() {},
     findStopButton: () => null, hasDraftImageAttachment: () => false, attachmentSnapshot: () => ({}), draftAttachmentEvidence: () => false,
     normalizeLineEndings: text => text, composerMatches: (element, text) => element.value === text,
@@ -465,10 +465,13 @@ test('revocation aborts an in-flight send and still releases the session schedul
   assert.equal(f.queue.isSending, true); assert.equal(f.signals[0].aborted, false)
   f.setCurrent(false); f.queue.reconcile()
   assert.equal(f.signals[0].aborted, true)
+  assert.equal(f.statuses.at(-1).status, 'cancelled')
   resolve('ok'); await settle()
   assert.equal(f.queue.isSending, false); assert.equal(f.idleCount(), 1)
   assert.equal(f.delivered.length, 0)
-  assert.equal(f.statuses.some(s => s.status === 'sent'), false)
+  // A late positive receipt updates the old task's journal, not the delivery callback.
+  assert.equal(f.statuses.at(-1).status, 'sent')
+  assert.equal(f.statuses.at(-1).id, 'task-a')
 })
 
 
@@ -536,4 +539,30 @@ test('discardTask aborts in-flight notifications, drops queued ones, and blocks 
   assert.equal(f.sends.length, 1)
   assert.equal(f.statuses.length, statusCount)
   assert.equal(f.timers.size, 0)
+})
+
+test('hasPending matches owner while queued or sending and clears after delivery or discard', async t => {
+  const f = fixture(t)
+  let finish
+  f.setCanSend(false)
+  f.outcomes.push(() => new Promise(resolve => { finish = resolve }))
+  const scopedOwner = { ...owner, accountId: 'acc-1' }
+  assert.equal(f.queue.hasPending(scopedOwner), false)
+  f.queue.capture(scopedOwner)(task())
+  assert.equal(f.queue.hasPending(scopedOwner), true)
+  assert.equal(f.queue.hasPending({ ...scopedOwner, conversationId: 'chat-b' }), false)
+  assert.equal(f.queue.hasPending({ ...scopedOwner, accountId: 'acc-2' }), false)
+
+  f.setCanSend(true)
+  await f.tick()
+  assert.equal(f.queue.hasPending(scopedOwner), true, 'remains pending while send is in flight')
+  finish('ok')
+  await settle()
+  assert.equal(f.queue.hasPending(scopedOwner), false)
+
+  f.setCanSend(false)
+  f.queue.capture(scopedOwner)(task({ id: 'task-b' }))
+  assert.equal(f.queue.hasPending(scopedOwner), true)
+  f.queue.discardTask('task-b')
+  assert.equal(f.queue.hasPending(scopedOwner), false)
 })

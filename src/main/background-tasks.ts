@@ -16,6 +16,13 @@ export const BACKGROUND_LOG_BYTES = 64 * 1024
 const SAMPLE_MARKER = '__W2T_BACKGROUND_SAMPLE__'
 const STOP_MARKER = '__W2T_BACKGROUND_STOP__'
 const ended = (task: BackgroundTask): boolean => ['completed', 'failed', 'exited', 'stopped'].includes(task.status)
+const canDeliver = (status?: BackgroundTaskDeliveryStatus): boolean =>
+  status === undefined || status === 'pending' || status === 'sending'
+const hasPendingDeliveryStatus = (task: BackgroundTask): boolean =>
+  task.creationDeliveryStatus === 'pending' || task.creationDeliveryStatus === 'sending' ||
+  task.readinessDeliveryStatus === 'pending' || task.readinessDeliveryStatus === 'sending' ||
+  task.timeoutDeliveryStatus === 'pending' || task.timeoutDeliveryStatus === 'sending' ||
+  task.deliveryStatus === 'pending' || task.deliveryStatus === 'sending'
 
 /** Captured before the startup command runs; never follows a later host switch. */
 export interface BackgroundTaskTarget {
@@ -263,6 +270,33 @@ export class BackgroundTasks {
   sourceMessageId(id: string, owner: BackgroundTaskOwner): string | undefined {
     return [...this.entries.values()].find(entry => entry.task.id === id && entry.owner?.platformId === owner.platformId &&
       entry.owner.conversationId === owner.conversationId && entry.owner.accountId === owner.accountId)?.messageId
+  }
+
+  /** Whether this conversation still has background work expected to wake the model. */
+  hasPendingGroupContinuation(owner: BackgroundTaskOwner): boolean {
+    for (const entry of this.entries.values()) {
+      if (!entry.owner || !this.isCurrent(entry)) continue
+      if (entry.owner.platformId !== owner.platformId || entry.owner.conversationId !== owner.conversationId ||
+        entry.owner.accountId !== owner.accountId) continue
+      const task = entry.task
+      if (hasPendingDeliveryStatus(task)) return true
+      if (ended(task)) {
+        // Poll #1 marks an exited task ended before Poll #2 flushes logs and calls onSettled.
+        if (!entry.settled && canDeliver(task.deliveryStatus)) return true
+        continue
+      }
+      if (task.status === 'checking' && (canDeliver(task.deliveryStatus) || canDeliver(task.readinessDeliveryStatus) || canDeliver(task.timeoutDeliveryStatus))) {
+        return true
+      }
+      if (task.status === 'running') {
+        if (task.stopRequestedAt !== undefined && canDeliver(task.deliveryStatus)) return true
+        if (task.startup?.state === 'starting' && (canDeliver(task.readinessDeliveryStatus) || canDeliver(task.timeoutDeliveryStatus) || canDeliver(task.deliveryStatus))) {
+          return true
+        }
+        if (task.backgroundOptions?.kind === 'job' && canDeliver(task.deliveryStatus)) return true
+      }
+    }
+    return false
   }
 
   /** Serialize control and observation on the same target, including repeated clicks. */

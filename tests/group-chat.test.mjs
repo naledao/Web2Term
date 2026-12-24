@@ -52,11 +52,13 @@ function loadTs(relativePath, deps = {}, globals = {}) {
 }
 
 const groupChat = loadTs('../src/shared/group-chat.ts')
+const groupRoleSync = loadTs('../src/shared/group-role-sync.ts')
 const platformAccounts = loadTs('../src/shared/platform-accounts.ts')
 const coordinators = loadTs('../src/main/group-coordinators.ts')
 const groupStoreMod = loadTs('../src/main/group-store.ts', { '../shared/group-chat': groupChat })
 const groupManagerMod = loadTs('../src/main/group-manager.ts', {
   '../shared/group-chat': groupChat,
+  '../shared/group-role-sync': groupRoleSync,
   '../shared/platform-accounts': platformAccounts,
   './group-store': groupStoreMod
 })
@@ -78,7 +80,7 @@ const {
   suggestDuplicateAgentName
 } = groupChat
 const { AccountSendCoordinator, ResourceLeaseCoordinator, normalizeResourceKey } = coordinators
-const { GroupAccountConflictError, GroupStore } = groupStoreMod
+const { GroupStore } = groupStoreMod
 const { GroupManager } = groupManagerMod
 const tick = () => new Promise(resolve => setImmediate(resolve))
 
@@ -95,13 +97,14 @@ function createTestDb() {
   return db
 }
 
-function createFakeRuntime({ id, title, platformId = 'chatgpt', accountId = 'default', groupId = null, cwd = 'C:\\repo', onSend, onStop, onReset, onSetCwd, onSwitchIdentity }) {
+function createFakeRuntime({ id, title, platformId = 'chatgpt', accountId = 'default', groupId = null, cwd = 'C:\\repo', onSend, onStop, onReset, onSetCwd, onSwitchIdentity, onAnswerQuestion, onCancelQuestion }) {
   let currentGroupId = groupId
   let currentPlatformId = platformId
   let currentAccountId = accountId
   let loaded = false
   let running = false
   let currentCwd = cwd
+  let pendingQuestion = null
   return {
     id,
     getGroupId: () => currentGroupId,
@@ -132,6 +135,7 @@ function createFakeRuntime({ id, title, platformId = 'chatgpt', accountId = 'def
     isDisposed: () => false,
     listPendingExecutions: () => [],
     canApproveGroupExecution: () => false,
+    getPendingQuestion: () => pendingQuestion,
     ensureLoadedForGroup: () => { loaded = true },
     sendGroupTurn: async req => {
       running = true
@@ -144,10 +148,21 @@ function createFakeRuntime({ id, title, platformId = 'chatgpt', accountId = 'def
     },
     runExecutionFromGroup: async () => {},
     skipExecutionFromGroup: async () => {},
+    answerQuestionFromGroup: async (messageId, answer, owner) => {
+      if (onAnswerQuestion) await onAnswerQuestion(messageId, answer, owner)
+      pendingQuestion = null
+      return { pendingQuestion: null }
+    },
+    cancelQuestionFromGroup: async (messageId, owner) => {
+      if (onCancelQuestion) await onCancelQuestion(messageId, owner)
+      pendingQuestion = null
+      return { pendingQuestion: null }
+    },
     stopGroupGeneration: async turnId => { running = false; return onStop?.(turnId) ?? 'ok' },
     resetForGroup: async () => { running = false; await onReset?.() },
     unloadChatPages: async () => { loaded = false },
-    __markIdle: () => { running = false }
+    __markIdle: () => { running = false },
+    __setPendingQuestion: next => { pendingQuestion = next }
   }
 }
 
@@ -193,6 +208,12 @@ test('neutralizeForeignCodeBlocks folds executable JSON and DSML blocks without 
     '```',
     '```xml',
     '<｜DSML｜invoke name="shell">',
+    '```',
+    '```xml',
+    '< | | DSML | | calls>',
+    '< | | DSML | | parameter name="command" string="true">Get-Date</ | | DSML | | parameter>',
+    '</ | | DSML | | invoke>',
+    '</ | | DSML | | calls>',
     '```'
   ].join('\n')
   const out = neutralizeForeignCodeBlocks(input)
@@ -200,6 +221,7 @@ test('neutralizeForeignCodeBlocks folds executable JSON and DSML blocks without 
   assert.match(out, /const answer = 42/)
   assert.equal(out.includes('"command"'), false)
   assert.equal(out.includes('DSML｜invoke'), false)
+  assert.equal(out.includes('Get-Date'), false)
 })
 
 test('extractRelayTargets only triggers on a trailing 【交接】 line and ignores prose, code, muted members, and self', () => {
@@ -338,7 +360,7 @@ test('ResourceLeaseCoordinator handles Windows path normalization and abort whil
   p1.release()
 })
 
-test('GroupStore enforces UNIQUE(group_id, platform_id, account_id) and releases slot on removal', () => {
+test('GroupStore allows multiple agents per account in one group, preserves session/name uniqueness, and migrates legacy UNIQUE constraint', () => {
   const db = createTestDb()
   for (const id of ['s1', 's2', 's3', 's4']) {
     db.prepare('INSERT INTO managed_sessions (id, group_id, archived_at, updated_at) VALUES (?, NULL, NULL, 1)').run(id)
@@ -348,26 +370,27 @@ test('GroupStore enforces UNIQUE(group_id, platform_id, account_id) and releases
   const g2 = store.createGroup({ title: '评审群' })
 
   const a1 = store.addAgent({ groupId: g1.id, sessionId: 's1', name: '架构师', platformId: 'chatgpt', accountId: 'default' })
+  const aDup = store.addAgent({ groupId: g1.id, sessionId: 's2', name: '分身', platformId: 'chatgpt', accountId: 'default' })
+  assert.equal(aDup.accountId, 'default')
   assert.throws(
-    () => store.addAgent({ groupId: g1.id, sessionId: 's2', name: '分身', platformId: 'chatgpt', accountId: 'default' }),
-    GroupAccountConflictError
+    () => store.addAgent({ groupId: g1.id, sessionId: 's1', name: '重复会话', platformId: 'claude', accountId: 'default' }),
+    /该会话已在本群中|UNIQUE constraint failed/
   )
-  const a2 = store.addAgent({ groupId: g1.id, sessionId: 's2', name: '开发者', platformId: 'chatgpt', accountId: 'acc-2' })
-  store.addAgent({ groupId: g2.id, sessionId: 's3', name: '评审官', platformId: 'chatgpt', accountId: 'default' })
-  assert.deepEqual([...store.occupiedAccountsInGroup(g1.id, 'chatgpt', a1.id)], ['acc-2'])
-  assert.throws(() => store.updateAgentIdentity(a2.id, 'chatgpt', 'default'), GroupAccountConflictError)
-
-  store.updateAgent(a1.id, { muted: true })
   assert.throws(
-    () => store.addAgent({ groupId: g1.id, sessionId: 's4', name: '替补', platformId: 'chatgpt', accountId: 'default' }),
-    GroupAccountConflictError
+    () => store.addAgent({ groupId: g1.id, sessionId: 's3', name: '架构师', platformId: 'claude', accountId: 'default' }),
+    /同名/
   )
+  const a2 = store.addAgent({ groupId: g1.id, sessionId: 's3', name: '开发者', platformId: 'chatgpt', accountId: 'acc-2' })
+  store.addAgent({ groupId: g2.id, sessionId: 's4', name: '评审官', platformId: 'chatgpt', accountId: 'default' })
+  assert.deepEqual([...store.occupiedAccountsInGroup(g1.id, 'chatgpt', a1.id)].sort(), ['acc-2', 'default'])
+  const switched = store.updateAgentIdentity(a2.id, 'chatgpt', 'default')
+  assert.equal(switched.accountId, 'default')
 
   const removed = store.removeAgent(a1.id)
   assert.deepEqual({ ...removed }, { groupId: g1.id, sessionId: 's1' })
   assert.equal(db.prepare('SELECT group_id FROM managed_sessions WHERE id = ?').get('s1').group_id, null)
-  const replacement = store.addAgent({ groupId: g1.id, sessionId: 's4', name: '新架构师', platformId: 'chatgpt', accountId: 'default' })
-  assert.equal(replacement.accountId, 'default')
+  assert.equal(store.getAgent(aDup.id)?.accountId, 'default')
+  assert.equal(store.getAgent(a2.id)?.accountId, 'default')
 
   const m1 = store.appendMessage({ groupId: g1.id, senderKind: 'user', senderName: '我', text: '大家好' })
   store.appendMessage({ groupId: g1.id, senderKind: 'system', senderName: '系统', text: '提示' })
@@ -375,17 +398,71 @@ test('GroupStore enforces UNIQUE(group_id, platform_id, account_id) and releases
   const m4 = store.appendMessage({ groupId: g1.id, senderKind: 'agent', senderAgentId: a2.id, senderName: '开发者', text: '收到', status: 'done' })
   assert.equal(m1.seq, 1)
   assert.equal(m4.seq, 4)
-  assert.deepEqual(store.listUnreadMessages(g1.id, 0, replacement.id).map(item => item.seq), [1, 4])
+  assert.deepEqual(store.listUnreadMessages(g1.id, 0, aDup.id).map(item => item.seq), [1, 4])
   assert.deepEqual(store.listUnreadMessages(g1.id, 0, a2.id).map(item => item.seq), [1])
 
-  assert.deepEqual(store.archiveGroup(g1.id).sort(), ['s2', 's4'])
+  assert.deepEqual(store.archiveGroup(g1.id).sort(), ['s2', 's3'])
+  assert.deepEqual(store.archivedAgentsForAccount('chatgpt', 'default').map(item => item.name), ['分身', '开发者'])
   assert.notEqual(db.prepare('SELECT archived_at FROM managed_sessions WHERE id = ?').get('s2').archived_at, null)
   store.unarchiveGroup(g1.id)
   assert.equal(db.prepare('SELECT archived_at FROM managed_sessions WHERE id = ?').get('s2').archived_at, null)
   db.close()
+
+  // Verify migration drops legacy UNIQUE(group_id, platform_id, account_id) without losing rows or session_id uniqueness.
+  const legacyDb = createTestDb()
+  for (const id of ['ls1', 'ls2']) {
+    legacyDb.prepare('INSERT INTO managed_sessions (id, group_id, archived_at, updated_at) VALUES (?, NULL, NULL, 1)').run(id)
+  }
+  legacyDb.exec(`
+    CREATE TABLE agent_groups (
+      id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', workspace_project_id TEXT, default_agent_id TEXT,
+      dispatch_mode TEXT NOT NULL DEFAULT 'mention', all_order TEXT NOT NULL DEFAULT 'parallel',
+      max_relay_turns INTEGER NOT NULL DEFAULT 3, paused INTEGER NOT NULL DEFAULT 0,
+      local_cwd TEXT NOT NULL DEFAULT '', ssh_host_id TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, archived_at INTEGER
+    );
+    CREATE TABLE group_agents (
+      id TEXT PRIMARY KEY,
+      group_id TEXT NOT NULL REFERENCES agent_groups(id) ON DELETE CASCADE,
+      session_id TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      color TEXT NOT NULL DEFAULT '#2f81f7',
+      role_prompt TEXT NOT NULL DEFAULT '',
+      platform_id TEXT NOT NULL,
+      account_id TEXT NOT NULL DEFAULT 'default',
+      muted INTEGER NOT NULL DEFAULT 0,
+      sync_direct_messages INTEGER NOT NULL DEFAULT 0,
+      sync_task_results INTEGER NOT NULL DEFAULT 0,
+      last_seen_group_seq INTEGER NOT NULL DEFAULT 0,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      UNIQUE(group_id, platform_id, account_id)
+    );
+    INSERT INTO agent_groups (id, title, created_at, updated_at) VALUES ('lg1', '旧群', 1, 1);
+    INSERT INTO group_agents (id, group_id, session_id, name, role_prompt, platform_id, account_id, sort_order, created_at, updated_at)
+      VALUES ('la1', 'lg1', 'ls1', '旧成员', '原提示词', 'chatgpt', 'default', 5, 1, 1);
+  `)
+  const migratedStore = new GroupStore(legacyDb)
+  const migratedFirst = migratedStore.getAgent('la1')
+  assert.equal(migratedFirst?.rolePrompt, '原提示词')
+  assert.equal(migratedFirst?.sortOrder, 5)
+  assert.equal(migratedFirst?.worktreePath, '')
+  const migratedSecond = migratedStore.addAgent({
+    groupId: 'lg1', sessionId: 'ls2', name: '新成员', platformId: 'chatgpt', accountId: 'default'
+  })
+  assert.equal(migratedSecond.accountId, 'default')
+  assert.throws(
+    () => legacyDb.prepare(
+      "INSERT INTO group_agents (id, group_id, session_id, name, platform_id, account_id, created_at, updated_at) VALUES ('la3', 'lg1', 'ls1', '重会话', 'claude', 'default', 2, 2)"
+    ).run(),
+    /UNIQUE constraint failed/
+  )
+  legacyDb.close()
 })
 
 function createGroupFixture(onSend = () => 'ok', extraDeps = {}) {
+  const { onStop, ...deps } = extraDeps
   const db = createTestDb()
   const store = new GroupStore(db)
   const runtimes = new Map()
@@ -417,7 +494,7 @@ function createGroupFixture(onSend = () => 'ok', extraDeps = {}) {
           sentPrompts.push({ id, text: req.text, turnId: req.groupTurnId, attachments: capturedAttachments })
           return onSend(req)
         },
-        onStop: turnId => { stopped.push(turnId) }
+        onStop: turnId => { stopped.push(turnId); return onStop?.(turnId) ?? 'ok' }
       })
       runtimes.set(id, rt)
       return rt
@@ -429,7 +506,7 @@ function createGroupFixture(onSend = () => 'ok', extraDeps = {}) {
     onGroupsChanged: () => {},
     onGroupSnapshotChanged: () => {},
     onSessionsChanged: () => {},
-    ...extraDeps
+    ...deps
   })
 
   return { db, store, runtimes, sentPrompts, stopped, manager }
@@ -450,10 +527,11 @@ test('GroupManager serializes @全体, enforces auto-relay hop cap, and supports
   const group = manager.expandSessionToGroup('origin', '协作群')
   manager.updateGroup(group.id, { dispatchMode: 'auto_relay', maxRelayTurns: 1, allOrder: 'serial' })
 
-  assert.throws(() => manager.addAgent(group.id, { name: '冲突号', platformId: 'claude', accountId: 'default' }), GroupAccountConflictError)
+  const claudeTwin = manager.addAgent(group.id, { name: '同号助手', platformId: 'claude', accountId: 'default' })
+  assert.equal(claudeTwin.accountId, 'default')
+  assert.equal(await manager.removeAgent(claudeTwin.id), true)
   const dev = manager.addAgent(group.id, { name: '开发者', platformId: 'chatgpt', accountId: 'default' })
   assert.deepEqual([...manager.excludedAccountIdsForSession('origin', 'claude')], [])
-  assert.throws(() => manager.assertCanSwitchSessionPlatform(dev.sessionId, 'claude'), GroupAccountConflictError)
 
   // Send @全体 in serial mode: only 架构师 starts first.
   manager.sendUserMessage(group.id, { text: '@全体 请评审方案', targetAll: true })
@@ -461,15 +539,17 @@ test('GroupManager serializes @全体, enforces auto-relay hop cap, and supports
   assert.equal(sentPrompts.length, 1)
   assert.equal(sentPrompts[0].id, 'origin')
 
-  // Settling 架构师's reply with trailing 【交接】@开发者 triggers relay #1 (capped at 1) AND wakes next serial delivery.
+  // Settling 架构师's reply with trailing 【交接】@开发者 interrupts 开发者's queued serial delivery
+  // and dispatches relay #1 immediately (capped at 1) with the prior user message in context.
   originRt.__markIdle()
   manager.onAgentReplySettled('origin', '请落实方案。\n【交接】@开发者', sentPrompts[0].turnId)
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(sentPrompts.length, 2)
   assert.equal(sentPrompts[1].id, dev.sessionId)
   assert.equal(sentPrompts[1].attachments.length, 1)
+  assert.match(sentPrompts[1].text, /【交接】@开发者/)
   assert.match(sentPrompts[1].text, /见附件 `group-context-\d+\.md`/)
-  assert.match(sentPrompts[1].attachments[0].content, /【交接】@开发者/)
+  assert.match(sentPrompts[1].attachments[0].content, /@全体 请评审方案/)
 
   // Settling 开发者 handing off to @架构师 must NOT trigger relay #2 (cap reached = 1).
   runtimes.get(dev.sessionId).__markIdle()
@@ -504,12 +584,12 @@ test('the next serial recipient starts after a terminal send refusal', async () 
   db.close()
 })
 
-test('a parallel broadcast waits for the same agent and accepts only its matching reply', async () => {
+test('an unmentioned follow-up waits for the same agent and accepts only its matching reply', async () => {
   const { db, manager, sentPrompts, runtimes } = createGroupFixture()
   const group = manager.createGroup({ title: '并行群', allOrder: 'parallel' })
   const { a } = addTestMembers(manager, group.id)
   const first = manager.sendUserMessage(group.id, { text: '第一轮', targetAll: true })
-  const second = manager.sendUserMessage(group.id, { text: '第二轮', targetAll: true })
+  const second = manager.sendUserMessage(group.id, { text: '第二轮' })
   await tick()
   assert.equal(sentPrompts.length, 2)
   const firstTurn = sentPrompts.find(item => item.id === a.sessionId)
@@ -1097,7 +1177,11 @@ test('【汇总】 releases cleanly with an incomplete-sibling note when a peer 
 })
 
 test('a summary can target a sibling whose turn is still queued', async t => {
-  const { db, manager, sentPrompts, runtimes } = createGroupFixture()
+  let releaseStop
+  const stopDeferred = new Promise(resolve => { releaseStop = resolve })
+  const { db, manager, sentPrompts, runtimes } = createGroupFixture(undefined, {
+    onStop: () => stopDeferred.then(() => 'ok')
+  })
   t.after(() => db.close())
   const group = manager.createGroup({ title: '排队汇总', dispatchMode: 'auto_relay' })
   const { a, b } = addTestMembers(manager, group.id)
@@ -1105,12 +1189,13 @@ test('a summary can target a sibling whose turn is still queued', async t => {
   await tick()
   manager.sendUserMessage(group.id, { text: `@${a.name} @${b.name} 并行处理新任务` })
   await tick()
+  assert.equal(sentPrompts.length, 2)
+  assert.match(manager.getSnapshot(group.id).deliveries.find(item => item.agentId === b.id && item.status === 'queued').waitingReason, /正在打断上一轮/)
   runtimes.get(a.sessionId).__markIdle()
   manager.onAgentReplySettled(a.sessionId, `A 完成。\n【汇总】@${b.name}`, sentPrompts[1].turnId)
   await tick()
   assert.equal(sentPrompts.length, 2)
-  runtimes.get(b.sessionId).__markIdle()
-  manager.onAgentReplySettled(b.sessionId, 'B 的旧任务完成。', sentPrompts[0].turnId)
+  releaseStop()
   await tick()
   assert.equal(sentPrompts[2].id, b.sessionId)
   assert.match(sentPrompts[2].text, /并行处理新任务/)
@@ -1238,12 +1323,8 @@ test('normal parallel 【交接】 coalesces duplicate queued targets and safety
   runtimes.get(b.sessionId).__markIdle()
   manager.onAgentReplySettled(b.sessionId, 'B 结论。\n【交接】@C', turnB.turnId)
   await tick()
-  const queuedForC = manager.getSnapshot(group.id).deliveries.filter(item => item.agentId === c.id && item.status === 'queued')
-  assert.equal(queuedForC.length, 1, 'duplicate queued handoffs from same batch should coalesce')
-
-  runtimes.get(c.sessionId).__markIdle()
-  manager.onAgentReplySettled(c.sessionId, 'C 忙完了。', turnC.turnId)
-  await tick()
+  const activeForC = manager.getSnapshot(group.id).deliveries.filter(item => item.agentId === c.id && item.status === 'working')
+  assert.equal(activeForC.length, 1, 'duplicate handoffs from same batch should interrupt old work and coalesce into one active turn')
   const mergedTurn = sentPrompts.at(-1)
   assert.equal(mergedTurn.id, c.sessionId)
   assert.match(mergedTurn.text, /A 结论/)
@@ -1254,16 +1335,21 @@ test('normal parallel 【交接】 coalesces duplicate queued targets and safety
   const x = manager.addAgent(limitGroup.id, { name: 'X', platformId: 'chatgpt', accountId: 'default' })
   const y = manager.addAgent(limitGroup.id, { name: 'Y', platformId: 'claude', accountId: 'default' })
   const z = manager.addAgent(limitGroup.id, { name: 'Z', platformId: 'gemini', accountId: 'default' })
+  const w = manager.addAgent(limitGroup.id, { name: 'W', platformId: 'deepseek', accountId: 'default' })
+  const limitMembers = [x, y, z, w]
   manager.sendUserMessage(limitGroup.id, { text: '@X 启动' })
   await tick()
   const startLen = sentPrompts.length
   let cursor = startLen - 1
-  for (let i = 0; i < GROUP_MAX_RELAY_DISPATCHES_PER_TURN + 4 && cursor < sentPrompts.length; i++, cursor++) {
+  for (let i = 0; i < GROUP_MAX_RELAY_DISPATCHES_PER_TURN + 12 && cursor < sentPrompts.length; cursor++) {
     const cur = sentPrompts[cursor]
-    const speaker = [x, y, z].find(item => item.sessionId === cur.id)
-    const others = [x, y, z].filter(item => item.id !== speaker.id).map(item => '@' + item.name).join(' ')
+    const active = manager.getSnapshot(limitGroup.id).deliveries.find(item => item.id === cur.turnId && item.status === 'working')
+    if (!active) continue
+    const speaker = limitMembers.find(item => item.sessionId === cur.id)
+    const others = limitMembers.filter(item => item.id !== speaker.id).map(item => '@' + item.name).join(' ')
     runtimes.get(cur.id).__markIdle()
     manager.onAgentReplySettled(cur.id, `第 ${i} 次。\n【交接】${others}`, cur.turnId)
+    i++
     await tick()
   }
   assert.equal(
@@ -1451,13 +1537,17 @@ test('updateAgentAsync switches platform or account, enforces uniqueness/idle gu
   // Non-identity sync edit preserves lastSeenGroupSeq.
   const kept = await manager.updateAgentAsync(a.id, { rolePrompt: '专注后端' })
   assert.ok(kept.lastSeenGroupSeq > 0)
-  // Cleanup-pending account and occupied slot are rejected before touching runtime.
+  // Cleanup-pending account and duplicate name are rejected before touching runtime.
   await assert.rejects(() => manager.updateAgentAsync(a.id, { platformId: 'chatgpt', accountId: 'acc-pending' }), /不可用/)
-  await assert.rejects(() => manager.updateAgentAsync(a.id, { platformId: 'claude', accountId: 'default' }), /审查/)
-  // Reserved/duplicate name is rejected before switching runtime.
   await assert.rejects(() => manager.updateAgentAsync(a.id, { name: '审查', platformId: 'chatgpt', accountId: 'acc-2' }), /同名/)
   assert.equal(runtimes.get(a.sessionId).getPlatformId(), 'chatgpt')
   assert.equal(runtimes.get(a.sessionId).getAccountId(), 'default')
+
+  // Switching onto an account already used by another member in the same group is allowed.
+  const sharedSwitched = await manager.updateAgentAsync(a.id, { platformId: 'claude', accountId: 'default' })
+  assert.equal(sharedSwitched.platformId, 'claude')
+  assert.equal(sharedSwitched.accountId, 'default')
+  assert.equal(store.getAgent(b.id).accountId, 'default')
 
   // Same-platform switch to another account updates identity, name, prompt, resets cursor and logs system message.
   const sameSwitched = await manager.updateAgentAsync(a.id, {
@@ -1571,6 +1661,7 @@ function mountAgentDialog(props, api) {
         const index = useSlot(() => typeof initial === 'function' ? initial() : initial)
         return [slots[index], value => { slots[index] = typeof value === 'function' ? value(slots[index]) : value }]
       },
+      useId: () => 'agent-name',
       useRef(initial) { return slots[useSlot(() => ({ current: initial }))] },
       useMemo: calculate => calculate(),
       useEffect: effect => { accountEffect = effect },
@@ -1581,7 +1672,9 @@ function mountAgentDialog(props, api) {
     '@shared/platforms': { CHAT_PLATFORMS: ['chatgpt', 'claude'].map(id => ({ id, label: id })) },
     '@shared/platform-accounts': platformAccounts,
     '@shared/group-chat': groupChat,
+    '@shared/group-role-sync': groupRoleSync,
     './AppPopover': {},
+    './GroupAgentAssistantPanel': { default: () => null },
     './GroupDialogs.css': {}
   }, { window: { api } })
 
@@ -1605,6 +1698,71 @@ function mountAgentDialog(props, api) {
 const defaultAccount = { id: 'default', label: '默认账号', hasQuota: true }
 const originalAgent = { id: 'agent', name: '开发', platformId: 'chatgpt', accountId: 'default', color: '#ffffff' }
 const freeAccount = { id: 'free', label: '空闲账号', hasQuota: true }
+
+test('parallel dispatch for same-account agents serializes submit and clears waiting state once sending starts', async () => {
+  const coordinator = new AccountSendCoordinator()
+  const activeSends = []
+  let maxConcurrentSends = 0
+  const releaseSend = []
+  const { db, manager } = createGroupFixture(async req => {
+    const key = `${req.platformId}:${req.accountId}`
+    const permit = await coordinator.acquire(key, req.groupTurnId, req.groupTurnId, req.signal, req.onWaitingReason)
+    try {
+      req.onWaitingReason?.('')
+      activeSends.push(req.groupTurnId)
+      maxConcurrentSends = Math.max(maxConcurrentSends, activeSends.length)
+      await new Promise(resolve => releaseSend.push(resolve))
+      const idx = activeSends.indexOf(req.groupTurnId)
+      if (idx >= 0) activeSends.splice(idx, 1)
+      return 'ok'
+    } finally {
+      permit.release()
+    }
+  }, { accountSendCoordinator: coordinator })
+
+  const group = manager.createGroup({ title: '同号并行群', allOrder: 'parallel' })
+  const a = manager.addAgent(group.id, { name: '开发A', platformId: 'chatgpt', accountId: 'default' })
+  const b = manager.addAgent(group.id, { name: '开发B', platformId: 'chatgpt', accountId: 'default' })
+  manager.sendUserMessage(group.id, { text: '@全体 并行检查', targetAll: true })
+  await tick()
+
+  assert.equal(maxConcurrentSends, 1)
+  let deliveries = manager.getSnapshot(group.id).deliveries
+  assert.equal(deliveries.find(item => item.agentId === a.id).status, 'sending')
+  const bWaiting = deliveries.find(item => item.agentId === b.id)
+  assert.equal(bWaiting.status, 'waiting')
+  assert.match(bWaiting.waitingReason, /等待同账号/)
+
+  // Once A finishes submitting, B clears waitingReason and moves into sending.
+  releaseSend.shift()()
+  await tick()
+  deliveries = manager.getSnapshot(group.id).deliveries
+  assert.equal(deliveries.find(item => item.agentId === a.id).status, 'working')
+  assert.equal(deliveries.find(item => item.agentId === b.id).status, 'sending')
+  assert.equal(deliveries.find(item => item.agentId === b.id).waitingReason, '')
+
+  releaseSend.shift()()
+  await tick()
+  deliveries = manager.getSnapshot(group.id).deliveries
+  assert.equal(deliveries.find(item => item.agentId === b.id).status, 'working')
+  db.close()
+})
+
+test('GroupAgentDialog allows reusing accounts already in the group and lists all sharing members', async () => {
+  const peer = { id: 'peer', name: '评审', platformId: 'chatgpt', accountId: 'default', color: '#000000' }
+  const dialog = mountAgentDialog({ existingAgents: [originalAgent, peer] }, {
+    listPlatformAccounts: async () => [defaultAccount]
+  })
+  dialog.loadAccounts()
+  await tick()
+  const elements = dialog.render()
+  const accountSelect = elements.filter(node => node.type === 'select')[1]
+  assert.equal(accountSelect.props.value, 'default')
+  const defaultOption = elements.find(node => node.type === 'option' && node.props.value === 'default')
+  assert.equal(Boolean(defaultOption.props.disabled), false)
+  assert.match(defaultOption.props.children.join(''), /同群已有：开发、评审/)
+  assert.equal(elements.find(node => node.props.type === 'submit').props.disabled, false)
+})
 
 test('replaying the initial account effect still preselects an unused account for a role copy', async () => {
   const dialog = mountAgentDialog({ existingAgents: [originalAgent], cloneFromAgent: originalAgent }, {
@@ -1648,4 +1806,483 @@ test('editing an agent waits for account creation and never shows the old platfo
   dialog.loadAccounts()
   await tick()
   assert.equal(dialog.render().filter(node => node.type === 'select')[1].props.value, 'default')
+})
+
+test('group manager formats Gemini model switch failures clearly', async () => {
+  const db = createTestDb()
+  const store = new GroupStore(db)
+  const runtimes = new Map()
+  const manager = new GroupManager({
+    store,
+    accountSendCoordinator: new AccountSendCoordinator(),
+    resourceLeaseCoordinator: new ResourceLeaseCoordinator(),
+    listAccounts: () => [{ id: 'default', label: '默认账号', hasQuota: true }],
+    listProjectNames: () => new Map(),
+    getRuntime: id => runtimes.get(id),
+    createMemberRuntime: ({ name }) => {
+      const runtime = createFakeRuntime({
+        id: 'sess-' + randomUUID().slice(0, 8),
+        title: name,
+        platformId: 'gemini',
+        onSend: async () => 'model-switch-failed'
+      })
+      runtimes.set(runtime.id, runtime)
+      return runtime
+    },
+    getLastSlotBounds: () => null,
+    archiveMemberSession() {},
+    unarchiveMemberSession() {},
+    purgeArchivedMemberSession() {},
+    onGroupsChanged() {},
+    onGroupSnapshotChanged() {},
+    onSessionsChanged() {}
+  })
+  const group = manager.createGroup({ title: '测试群' })
+  manager.addAgent(group.id, { name: '任务协调员', platformId: 'gemini', accountId: 'default' })
+  manager.sendUserMessage(group.id, { text: '@任务协调员 测试' })
+  await tick()
+  await tick()
+  const reply = manager.getSnapshot(group.id).messages.filter(msg => msg.senderKind === 'agent').at(-1)
+  assert.equal(reply.status, 'failed')
+  assert.match(reply.error, /Gemini 自动切换模型失败/)
+  assert.match(reply.error, /打开视图/)
+  assert.doesNotMatch(reply.error, /已取消发送|model-switch-|后台视图/)
+})
+
+test('group manager exposes pending questions and delegates answers and cancellations', async () => {
+  const db = createTestDb()
+  const store = new GroupStore(db)
+  const runtimes = new Map()
+  const answered = []
+  const cancelled = []
+  let groupsChanged = 0
+  let snapshotChanged = 0
+  const manager = new GroupManager({
+    store,
+    accountSendCoordinator: new AccountSendCoordinator(),
+    resourceLeaseCoordinator: new ResourceLeaseCoordinator(),
+    listAccounts: () => [{ id: 'default', label: '默认账号', hasQuota: true }],
+    listProjectNames: () => new Map(),
+    getRuntime: id => runtimes.get(id),
+    createMemberRuntime: ({ name }) => {
+      const runtime = createFakeRuntime({
+        id: 'sess-' + randomUUID().slice(0, 8),
+        title: name,
+        platformId: 'gemini',
+        onAnswerQuestion: async (messageId, answer, owner) => { answered.push({ messageId, answer, owner }) },
+        onCancelQuestion: async (messageId, owner) => { cancelled.push({ messageId, owner }) }
+      })
+      runtimes.set(runtime.id, runtime)
+      return runtime
+    },
+    getLastSlotBounds: () => null,
+    archiveMemberSession() {},
+    unarchiveMemberSession() {},
+    purgeArchivedMemberSession() {},
+    onGroupsChanged() { groupsChanged++ },
+    onGroupSnapshotChanged() { snapshotChanged++ },
+    onSessionsChanged() {}
+  })
+  const group = manager.createGroup({ title: '问答群' })
+  const agent = manager.addAgent(group.id, { name: '任务协调员', platformId: 'gemini', accountId: 'default' })
+  const otherGroup = manager.createGroup({ title: '其他群' })
+  const runtime = runtimes.get(agent.sessionId)
+  const question = {
+    messageId: 'q-1',
+    questions: [{ question: '当前页面最不友好的地方是？', placeholder: '补充说明', options: ['布局混乱', '不够直观'] }],
+    taskContext: { sessionId: agent.sessionId, platformId: 'gemini', conversationId: 'conv-1', taskId: 'task-1', generation: 1, questionId: 'qid-1' }
+  }
+  runtime.__setPendingQuestion(question)
+  groupsChanged = 0
+  snapshotChanged = 0
+  manager.onAgentPendingQuestionChanged('missing-session')
+  assert.equal(groupsChanged, 0)
+  assert.equal(snapshotChanged, 0)
+  manager.onAgentPendingQuestionChanged(agent.sessionId)
+  assert.equal(groupsChanged, 1)
+  assert.equal(snapshotChanged, 1)
+
+  const summary = manager.listSummaries().find(item => item.id === group.id)
+  assert.equal(summary.pendingQuestionCount, 1)
+  const snapshot = manager.getSnapshot(group.id)
+  assert.deepEqual(snapshot.agentStates[0].pendingQuestion, question)
+
+  await assert.rejects(() => manager.answerQuestion(otherGroup.id, agent.sessionId, 'q-1', '布局混乱', question.taskContext), /已不可用/)
+  await manager.answerQuestion(group.id, agent.sessionId, 'q-1', '布局混乱', question.taskContext)
+  assert.deepEqual(answered, [{ messageId: 'q-1', answer: '布局混乱', owner: question.taskContext }])
+  assert.equal(manager.listSummaries().find(item => item.id === group.id).pendingQuestionCount, 0)
+  assert.equal(manager.getSnapshot(group.id).agentStates[0].pendingQuestion, null)
+
+  runtime.__setPendingQuestion({ messageId: 'q-2', questions: [{ question: '是否继续？', placeholder: '', options: ['继续'] }] })
+  await manager.cancelQuestion(group.id, agent.sessionId, 'q-2')
+  assert.deepEqual(cancelled, [{ messageId: 'q-2', owner: undefined }])
+  assert.equal(manager.listSummaries().find(item => item.id === group.id).pendingQuestionCount, 0)
+})
+
+test('shouldEndTaskForHandoff accepts valid trailing auto-relay markers and rejects non-handoff or non-auto-relay turns', () => {
+  const db = createTestDb()
+  const store = new GroupStore(db)
+  const runtimes = new Map()
+  const manager = new GroupManager({
+    store,
+    accountSendCoordinator: new AccountSendCoordinator(),
+    resourceLeaseCoordinator: new ResourceLeaseCoordinator(),
+    listAccounts: () => [
+      { id: 'default', label: '默认账号', hasQuota: true },
+      { id: 'acc-2', label: '账号2', hasQuota: true },
+      { id: 'acc-3', label: '账号3', hasQuota: true }
+    ],
+    listProjectNames: () => new Map(),
+    getRuntime: id => runtimes.get(id) ?? null,
+    createMemberRuntime: ({ name, platformId, accountId }) => {
+      const runtime = createFakeRuntime({ id: randomUUID(), title: name, platformId, accountId })
+      runtimes.set(runtime.id, runtime)
+      return runtime
+    },
+    getLastSlotBounds: () => null,
+    archiveMemberSession() {},
+    unarchiveMemberSession() {},
+    purgeArchivedMemberSession() {},
+    onGroupsChanged() {},
+    onGroupSnapshotChanged() {},
+    onSessionsChanged() {}
+  })
+  const group = manager.createGroup({ title: '开发', dispatchMode: 'auto_relay' })
+  const coordinator = manager.addAgent(group.id, { name: '任务协调员', platformId: 'gemini', accountId: 'default' })
+  const architect = manager.addAgent(group.id, { name: '架构师', platformId: 'gemini', accountId: 'acc-2' })
+  const muted = manager.updateAgent(
+    manager.addAgent(group.id, { name: '静音员', platformId: 'gemini', accountId: 'acc-3' }).id,
+    { muted: true }
+  )
+  assert.equal(muted.muted, true)
+
+  assert.equal(manager.shouldEndTaskForHandoff(coordinator.sessionId, '收到。\n【交接】@架构师'), true)
+  assert.equal(manager.shouldEndTaskForHandoff(coordinator.sessionId, '已完成。\n【汇总】@架构师'), true)
+  assert.equal(manager.shouldEndTaskForHandoff(coordinator.sessionId, '正文中提到 @架构师，尚未完成。'), false)
+  assert.equal(manager.shouldEndTaskForHandoff(coordinator.sessionId, '```md\n【交接】@架构师\n```'), false)
+  assert.equal(manager.shouldEndTaskForHandoff(coordinator.sessionId, '【交接】@任务协调员'), false)
+  assert.equal(manager.shouldEndTaskForHandoff(coordinator.sessionId, `【交接】@${muted.name}`), false)
+  assert.equal(manager.shouldEndTaskForHandoff('missing-session', '【交接】@架构师'), false)
+
+  // Paused groups still let the already-finished sender exit "working".
+  manager.updateGroup(group.id, { paused: true })
+  assert.equal(manager.shouldEndTaskForHandoff(coordinator.sessionId, '收到。\n【交接】@架构师'), true)
+
+  // Non-auto-relay groups do not treat 【交接】 as an end-of-turn protocol marker.
+  manager.updateGroup(group.id, { dispatchMode: 'mention' })
+  assert.equal(manager.shouldEndTaskForHandoff(coordinator.sessionId, '收到。\n【交接】@架构师'), false)
+
+  // Direct replies in member tabs must still not trigger auto-relay.
+  assert.equal(architect.muted, false)
+  manager.updateGroup(group.id, { dispatchMode: 'auto_relay', paused: false })
+  assert.equal(manager.onAgentReplySettled(coordinator.sessionId, '收到。\n【交接】@架构师'), undefined)
+  assert.equal(manager.getSnapshot(group.id).deliveries.length, 0)
+})
+
+test('trailing 【交接】/【汇总】 falls back to unique case-insensitive contains matching without loosening prose mentions', async t => {
+  const agents = [
+    { id: 'coord', name: '任务协调员', muted: false },
+    { id: 'rev', name: '代码评审', muted: false },
+    { id: 'dev', name: '开发工程师', muted: false },
+    { id: 'arch', name: '架构师', muted: false },
+    { id: 'muted', name: '静音审查', muted: true }
+  ]
+
+  // Unique contains match for 【交接】 and 【汇总】, with annotations and mixed exact/contains targets.
+  assert.deepEqual(JSON.parse(JSON.stringify(extractRelayAction('已完成开发。\n【交接】@协调员', 'dev', agents))), {
+    mode: 'handoff',
+    targetIds: ['coord']
+  })
+  assert.deepEqual(JSON.parse(JSON.stringify(extractRelayAction('并行已完成。\n【汇总】@协调员（gemini） @评审', 'dev', agents))), {
+    mode: 'join',
+    targetIds: ['coord', 'rev']
+  })
+  assert.deepEqual([...extractRelayTargets('【交接】@架构师 @协调员', 'dev', agents)], ['arch', 'coord'])
+
+  // Case-insensitive English contains match; reserved tokens never contains-match members.
+  const enAgents = [
+    { id: 'self', name: 'Developer', muted: false },
+    { id: 'tc', name: 'Task Coordinator', muted: false },
+    { id: 'ar', name: 'all-rounder', muted: false }
+  ]
+  assert.deepEqual([...extractRelayTargets('【交接】@coordinator', 'self', enAgents)], ['tc'])
+  assert.deepEqual([...extractRelayTargets('【交接】@all', 'self', enAgents)], [])
+  assert.deepEqual([...extractRelayTargets('【交接】@全体', 'self', enAgents)], [])
+
+  // Exact match wins over contains; prose mentions stay strict.
+  const overlap = [
+    { id: 'self', name: '架构师', muted: false },
+    { id: 'short', name: '全栈', muted: false },
+    { id: 'full', name: '全栈开发', muted: false }
+  ]
+  assert.deepEqual([...extractRelayTargets('【交接】@全栈', 'self', overlap)], ['short'])
+  assert.deepEqual([...extractRelayTargets('【交接】@全栈开发', 'self', overlap)], ['full'])
+  assert.deepEqual([...parseGroupMentions('@协调员 请看看', agents).agentIds], [])
+  assert.deepEqual([...extractRelayTargets('正文中提到 @协调员', 'dev', agents)], [])
+  assert.deepEqual([...extractRelayTargets('【交接】@协调员\n后面还有正文', 'dev', agents)], [])
+
+  // Unique contains match still enforces self and muted checks and diagnoses accurately.
+  assert.deepEqual(JSON.parse(JSON.stringify(diagnoseRelayMentions('【交接】@协调员', 'coord', agents))), {
+    targetIds: [],
+    skipped: [{ name: '任务协调员', reason: 'self' }]
+  })
+  assert.deepEqual(JSON.parse(JSON.stringify(diagnoseRelayMentions('【交接】@审查', 'dev', agents))), {
+    targetIds: [],
+    skipped: [{ name: '静音审查', reason: 'muted' }]
+  })
+
+  // Ambiguous contains match triggers no one and diagnoses every candidate.
+  const ambiguousAgents = [
+    { id: 'arch', name: '架构师', muted: false },
+    { id: 'fe', name: '前端开发', muted: false },
+    { id: 'be', name: '后端开发', muted: false }
+  ]
+  assert.deepEqual(JSON.parse(JSON.stringify(diagnoseRelayMentions('【交接】@开发', 'arch', ambiguousAgents))), {
+    targetIds: [],
+    skipped: [
+      { name: '前端开发', reason: 'ambiguous' },
+      { name: '后端开发', reason: 'ambiguous' }
+    ]
+  })
+
+  // End-to-end auto-relay via GroupManager triggers 任务协调员 from 【交接】@协调员.
+  const { db, manager, sentPrompts, runtimes } = createGroupFixture()
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '开发', dispatchMode: 'auto_relay' })
+  const dev = manager.addAgent(group.id, { name: '开发工程师', platformId: 'claude', accountId: 'default' })
+  const coord = manager.addAgent(group.id, { name: '任务协调员', platformId: 'gemini', accountId: 'default' })
+  assert.equal(manager.shouldEndTaskForHandoff(dev.sessionId, '已完成。\n【交接】@协调员'), true)
+  manager.sendUserMessage(group.id, { text: '@开发工程师 开始改造' })
+  await tick()
+  runtimes.get(dev.sessionId).__markIdle()
+  manager.onAgentReplySettled(dev.sessionId, '已完成。\n【交接】@协调员', sentPrompts[0].turnId)
+  await tick()
+  assert.equal(sentPrompts.length, 2)
+  assert.equal(sentPrompts[1].id, coord.sessionId)
+  assert.equal(
+    manager.getSnapshot(group.id).messages.some(msg => msg.text.includes('「开发工程师」已自动交接给 「任务协调员」')),
+    true
+  )
+})
+
+test('explicit @, @全体, forceAgentSpeak, and 【交接】@ interrupt active deliveries immediately instead of queuing', async t => {
+  const { db, manager, sentPrompts, stopped, runtimes } = createGroupFixture()
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '默认打断', dispatchMode: 'auto_relay', maxRelayTurns: 0 })
+  const coord = manager.addAgent(group.id, { name: '任务协调员', platformId: 'claude', accountId: 'default' })
+  const researcher = manager.addAgent(group.id, { name: '调研员', platformId: 'deepseek', accountId: 'default' })
+
+  // 1. User @调研员 interrupts working turn and ignores late reply from the interrupted turn.
+  const firstUser = manager.sendUserMessage(group.id, { text: '@调研员 第一轮调研' })
+  await tick()
+  const firstTurn = sentPrompts[0]
+  const secondUser = manager.sendUserMessage(group.id, { text: '@调研员 改为调研 Redis' })
+  await tick()
+  assert.deepEqual(stopped, [firstTurn.turnId])
+  assert.equal(sentPrompts.length, 2)
+  assert.equal(sentPrompts[1].id, researcher.sessionId)
+  assert.match(sentPrompts[1].text, /改为调研 Redis/)
+  const firstReply = manager.getSnapshot(group.id).messages.find(msg => msg.senderAgentId === researcher.id && msg.replyToSeq === firstUser.seq)
+  assert.equal(firstReply.status, 'stopped')
+  assert.equal(firstReply.error, '已被新的 @ 消息打断。')
+  manager.onAgentReplySettled(researcher.sessionId, '过期的第一轮回复。\n【交接】@任务协调员', firstTurn.turnId)
+  await tick()
+  assert.equal(sentPrompts.length, 2)
+
+  // 2. Auto-relay 【交接】@调研员 interrupts 调研员's active turn instead of leaving it queued.
+  manager.sendUserMessage(group.id, { text: '@任务协调员 安排部署' })
+  await tick()
+  const coordTurn = sentPrompts[2]
+  runtimes.get(coord.sessionId).__markIdle()
+  manager.onAgentReplySettled(coord.sessionId, '请部署 ES。\n【交接】@调研员', coordTurn.turnId)
+  await tick()
+  assert.equal(sentPrompts.length, 4)
+  assert.equal(sentPrompts[3].id, researcher.sessionId)
+  assert.match(sentPrompts[3].text, /请部署 ES/)
+  const secondReply = manager.getSnapshot(group.id).messages.find(msg => msg.senderAgentId === researcher.id && msg.replyToSeq === secondUser.seq)
+  assert.equal(secondReply.status, 'stopped')
+  assert.equal(secondReply.error, '已被新的 @ 交接打断。')
+  const activeResearcher = manager.getSnapshot(group.id).deliveries.filter(item => item.agentId === researcher.id && ['queued', 'waiting', 'sending', 'working'].includes(item.status))
+  assert.equal(activeResearcher.length, 1)
+  assert.equal(activeResearcher[0].status, 'working')
+
+  // 3. @全体 interrupts all currently working unmuted members immediately.
+  manager.sendUserMessage(group.id, { text: '@任务协调员 另一项任务' })
+  await tick()
+  manager.sendUserMessage(group.id, { text: '@全体 切换新目标', targetAll: true })
+  await tick()
+  assert.equal(sentPrompts.slice(-2).map(item => item.id).sort().join(','), [coord.sessionId, researcher.sessionId].sort().join(','))
+  assert.equal(manager.getSnapshot(group.id).deliveries.filter(item => ['queued', 'waiting', 'sending', 'working'].includes(item.status)).length, 2)
+
+  // 4. forceAgentSpeak interrupts a working member immediately.
+  const beforeForceTurn = sentPrompts.findLast(item => item.id === researcher.sessionId).turnId
+  manager.forceAgentSpeak(group.id, researcher.id, '立即汇报进展')
+  await tick()
+  assert.equal(stopped.includes(beforeForceTurn), true)
+  assert.equal(sentPrompts.at(-1).id, researcher.sessionId)
+  assert.match(sentPrompts.at(-1).text, /立即汇报进展/)
+})
+
+test('same-batch parallel 【交接】 arriving after target already started interrupts and merges both sources', async t => {
+  const { db, manager, sentPrompts, stopped, runtimes } = createGroupFixture()
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '同波合并打断', dispatchMode: 'auto_relay', maxRelayTurns: 3 })
+  const a = manager.addAgent(group.id, { name: 'A', platformId: 'chatgpt', accountId: 'default' })
+  const b = manager.addAgent(group.id, { name: 'B', platformId: 'claude', accountId: 'default' })
+  const c = manager.addAgent(group.id, { name: 'C', platformId: 'gemini', accountId: 'default' })
+
+  manager.sendUserMessage(group.id, { text: '@A @B 并行分析' })
+  await tick()
+  runtimes.get(a.sessionId).__markIdle()
+  manager.onAgentReplySettled(a.sessionId, 'A 的结论。\n【交接】@C', sentPrompts[0].turnId)
+  await tick()
+  const cFirstTurn = sentPrompts[2]
+  assert.equal(cFirstTurn.id, c.sessionId)
+
+  // B finishes after C is already working on A's handoff -> interrupts C and restarts with both A and B.
+  runtimes.get(b.sessionId).__markIdle()
+  manager.onAgentReplySettled(b.sessionId, 'B 的结论。\n【交接】@C', sentPrompts[1].turnId)
+  await tick()
+  assert.equal(stopped.includes(cFirstTurn.turnId), true)
+  assert.equal(sentPrompts.length, 4)
+  assert.equal(sentPrompts[3].id, c.sessionId)
+  assert.match(sentPrompts[3].text, /A 的结论/)
+  assert.match(sentPrompts[3].text, /B 的结论/)
+  assert.equal(manager.getSnapshot(group.id).deliveries.filter(item => item.agentId === c.id && ['queued', 'waiting', 'sending', 'working'].includes(item.status)).length, 1)
+})
+
+test('explicit @ proceeds even when stopping the previous turn cannot be confirmed, and cancels queued work cleanly', async t => {
+  const { db, manager, sentPrompts } = createGroupFixture(undefined, {
+    onStop: () => 'unavailable'
+  })
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '打断容错', allOrder: 'parallel' })
+  const { a, b } = addTestMembers(manager, group.id)
+
+  const first = manager.sendUserMessage(group.id, { text: '@架构师 旧任务' })
+  await tick()
+  manager.sendUserMessage(group.id, { text: '未点名排队' })
+  await tick()
+  assert.equal(sentPrompts.length, 1)
+  manager.sendUserMessage(group.id, { text: '@开发者 别受影响' })
+  await tick()
+  assert.equal(sentPrompts.length, 2)
+
+  // Interrupting 架构师 cancels its queued message, attempts stop on the working turn, and still dispatches the new @ turn.
+  manager.sendUserMessage(group.id, { text: '@架构师 全新任务' })
+  await tick()
+  const aMessages = manager.getSnapshot(group.id).messages.filter(msg => msg.senderAgentId === a.id)
+  assert.equal(aMessages.find(msg => msg.replyToSeq === first.seq).status, 'stopped')
+  assert.equal(aMessages.find(msg => msg.text === '' && msg.status === 'cancelled').error, '已被新的 @ 消息打断。')
+  assert.equal(sentPrompts.at(-1).id, a.sessionId)
+  assert.match(sentPrompts.at(-1).text, /全新任务/)
+  assert.equal(manager.getSnapshot(group.id).deliveries.find(item => item.agentId === b.id).status, 'working')
+})
+
+test('interrupting a sending delivery aborts it and waits for stop before starting the replacement @ turn', async t => {
+  let resolveSend
+  const { db, manager, sentPrompts } = createGroupFixture(req => {
+    if (sentPrompts.length === 1) {
+      return new Promise(resolve => {
+        resolveSend = resolve
+        req.signal.addEventListener('abort', () => resolve('cancelled'), { once: true })
+      })
+    }
+    return 'ok'
+  })
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '发送中打断' })
+  const { a } = addTestMembers(manager, group.id)
+
+  const first = manager.sendUserMessage(group.id, { text: '@架构师 正在发送' })
+  await tick()
+  manager.sendUserMessage(group.id, { text: '@架构师 立刻替换' })
+  await tick()
+  assert.equal(typeof resolveSend, 'function')
+  assert.equal(sentPrompts.length, 2)
+  assert.equal(sentPrompts[1].id, a.sessionId)
+  assert.match(sentPrompts[1].text, /立刻替换/)
+  assert.equal(manager.getSnapshot(group.id).messages.find(msg => msg.senderAgentId === a.id && msg.replyToSeq === first.seq).status, 'cancelled')
+})
+
+test('interim group reply keeps message working, blocks premature relay/join barrier, updates executions, and finalizes cleanly', async t => {
+  const { db, manager, sentPrompts } = createGroupFixture()
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '后台续接群', dispatchMode: 'auto_relay', maxRelayTurns: 3 })
+  const dev = manager.addAgent(group.id, { name: '开发工程师', platformId: 'chatgpt', accountId: 'default' })
+  const peer = manager.addAgent(group.id, { name: '测试工程师', platformId: 'claude', accountId: 'default' })
+  const coord = manager.addAgent(group.id, { name: '任务协调员', platformId: 'gemini', accountId: 'default' })
+
+  manager.sendUserMessage(group.id, { text: '@开发工程师 @测试工程师 并行联调' })
+  await tick()
+  const devTurn = sentPrompts.find(item => item.id === dev.sessionId)
+  const peerTurn = sentPrompts.find(item => item.id === peer.sessionId)
+  assert.ok(devTurn && peerTurn)
+
+  // Peer finishes first and asks to join at 任务协调员 -> must wait for dev.
+  manager.onAgentReplySettled(peer.sessionId, '测试端已就绪。\n【汇总】@任务协调员', peerTurn.turnId, 'peer-final', 'conv-' + peer.sessionId)
+  await tick()
+  assert.equal(sentPrompts.some(item => item.id === coord.sessionId), false)
+
+  // Dev emits an interim status reply while waiting for a background service.
+  manager.onAgentReplySettled(
+    dev.sessionId,
+    '等待第二个独立实例就绪后，继续验证 ES 故障降级。\n【交接】@任务协调员',
+    devTurn.turnId,
+    'dev-interim',
+    'conv-' + dev.sessionId,
+    { interim: true, waitingReason: '等待后台任务完成，继续处理中…' }
+  )
+  await tick()
+
+  let snap = manager.getSnapshot(group.id)
+  let devMsg = snap.messages.find(msg => msg.senderAgentId === dev.id)
+  assert.equal(devMsg.status, 'working')
+  assert.match(devMsg.text, /等待第二个独立实例就绪/)
+  assert.equal(devMsg.externalReplyId, null)
+  assert.equal(snap.deliveries.find(item => item.agentId === dev.id).waitingReason, '等待后台任务完成，继续处理中…')
+  assert.equal(sentPrompts.some(item => item.id === coord.sessionId), false, 'interim reply must not trigger handoff or release join barrier')
+
+  // When the background notification wakes dev, waitingReason clears and new executions keep updating.
+  manager.onAgentTurnResumed(dev.sessionId, devTurn.turnId)
+  snap = manager.getSnapshot(group.id)
+  assert.equal(snap.deliveries.find(item => item.agentId === dev.id).waitingReason, '')
+
+  manager.onAgentExecutionChanged(dev.sessionId, [
+    {
+      messageId: 'exec-13',
+      conversationId: 'conv-' + dev.sessionId,
+      kind: 'command',
+      command: 'echo cleanup',
+      description: '清理故障注入实例',
+      status: 'done',
+      exitCode: 0,
+      output: 'ok',
+      createdAt: Date.now()
+    }
+  ])
+  snap = manager.getSnapshot(group.id)
+  devMsg = snap.messages.find(msg => msg.senderAgentId === dev.id)
+  assert.equal(devMsg.executions.length, 1)
+  assert.equal(devMsg.executions[0].description, '清理故障注入实例')
+
+  // Final reply replaces interim text, stores externalReplyId, releases the join barrier, and hands off.
+  manager.onAgentReplySettled(
+    dev.sessionId,
+    '全部联调通过。\n【汇总】@任务协调员',
+    devTurn.turnId,
+    'dev-final',
+    'conv-' + dev.sessionId
+  )
+  await tick()
+
+  snap = manager.getSnapshot(group.id)
+  devMsg = snap.messages.find(msg => msg.senderAgentId === dev.id)
+  assert.equal(devMsg.status, 'done')
+  assert.match(devMsg.text, /全部联调通过/)
+  assert.equal(devMsg.externalReplyId, 'dev-final')
+  const coordPrompts = sentPrompts.filter(item => item.id === coord.sessionId)
+  assert.equal(coordPrompts.length, 1)
+  assert.match(coordPrompts[0].text, /全部联调通过/)
+  assert.match(coordPrompts[0].text, /测试端已就绪/)
 })

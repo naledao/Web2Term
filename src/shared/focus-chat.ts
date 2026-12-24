@@ -264,6 +264,21 @@ export function validFocusModelValue(value: unknown): value is string {
 export function validFocusModelLabel(label: unknown): label is string {
   return typeof label === 'string' && label.trim().length > 0 && label.length <= 100 && !/[\u0000-\u001f]/.test(label)
 }
+export function geminiModelLabelsDiffer(current: string, preferred: string): boolean {
+  const splitLabel = (label: string) => {
+    const trimmed = label.trim()
+    const prefix = /^(?:Gemini\s+)?(\d+(?:\.\d+)*)\s+/i.exec(trimmed)
+    return {
+      version: prefix?.[1],
+      name: trimmed.slice(prefix?.[0].length ?? 0).replace(/[\s-]+/g, '').toLowerCase()
+    }
+  }
+  const currentModel = splitLabel(current)
+  const preferredModel = splitLabel(preferred)
+  // A closed picker can omit the version shown in the menu.
+  return currentModel.name !== preferredModel.name ||
+    (currentModel.version !== undefined && preferredModel.version !== undefined && currentModel.version !== preferredModel.version)
+}
 export interface GeminiPreferredModel {
   value: string
   label: string
@@ -296,6 +311,8 @@ export function validFocusComposerModes(value: unknown): value is FocusComposerM
 export interface FocusModelOption { value: string; label: string }
 export interface FocusModelSettings {
   model: string | null
+  /** Visible Gemini picker label when the current model ID cannot be resolved. */
+  modelLabel?: string
   effort: string | null
   models: FocusModelOption[]
   efforts: FocusModelOption[]
@@ -430,6 +447,7 @@ export function validFocusModelSettings(value: unknown): value is FocusModelSett
     (settings.effortSupported === undefined || typeof settings.effortSupported === 'boolean') &&
     (settings.effortSupported !== false || (settings.effort === null && settings.efforts.length === 0)) &&
     (settings.model === null || settings.models.some(item => item.value === settings.model)) &&
+    (settings.modelLabel === undefined || (settings.model === null && validFocusModelLabel(settings.modelLabel))) &&
     (settings.effort === null || settings.efforts.some(item => item.value === settings.effort))
 }
 export function validFocusModelSettingsRequest(request: FocusModelSettingsRequest): boolean {
@@ -510,6 +528,7 @@ export interface FocusPageSnapshot {
   /** The current page has one rendered, enabled model trigger; independent of the composer. */
   modelSettingsReady?: boolean
 }
+export type FocusModelSettingsWaitReason = 'control' | 'unfocused'
 export interface FocusChatState extends FocusOwner {
   dotChoice?: import('./focus-smart-ui').FocusUiWidget
   projectRulesSupported?: boolean
@@ -537,6 +556,7 @@ export interface FocusChatState extends FocusOwner {
   composerMode?: GeminiComposerMode
   modelSettings?: FocusModelSettings
   modelSettingsReady?: boolean
+  modelSettingsWaitReason?: FocusModelSettingsWaitReason
   /** Display-only snapshot of the same planner that owns the next task's prefix. */
   promptInjection?: FocusPromptInjectionState
   contextUsage?: ContextUsageSummary
@@ -846,10 +866,15 @@ export function cleanFocusAnswer(text: string, platformId?: string): string {
     return ''
   }
   if (value.type !== 'question' && value.type !== 'questions') return answer
-  const questions = value.type === 'questions' ? value.questions : [{ question: value.question }]
-  if (!Array.isArray(questions) || questions.length < 1 || questions.length > 20 ||
-    questions.some(item => !item || typeof item.question !== 'string' || !item.question.trim() || item.question.length > 16000)) return ''
-  return questions.map((item, index) => `${index + 1}. ${item.question.trim()}`).join('\n')
+  const rawQuestions = value.type === 'questions' ? value.questions : [value.question]
+  if (!Array.isArray(rawQuestions) || rawQuestions.length < 1 || rawQuestions.length > 20) return ''
+  const texts = rawQuestions.map(item =>
+    typeof item === 'string' ? item
+      : item && typeof item === 'object' ? (item as { question?: unknown }).question
+        : null
+  )
+  if (texts.some(text => typeof text !== 'string' || !text.trim() || text.length > 16000)) return ''
+  return (texts as string[]).map((text, index) => `${index + 1}. ${text.trim()}`).join('\n')
 }
 export function cleanFocusUserText(text: string): string {
   const marker = '\u2063\u2063'
