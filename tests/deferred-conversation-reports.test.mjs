@@ -26,6 +26,7 @@ function embedClass(globals = {}) {
     'allowedPagePath',
     'conversationIdAtPath',
     'conversationIdAtUrl',
+    'taskActionSource',
     'captureCurrentConversation',
     'isDotPage',
     'resetTaskPrompt',
@@ -58,6 +59,8 @@ function createHarness(options = {}) {
     computer: [],
     conversations: [],
     completed: [],
+    taskCompleted: [],
+    handoffEnded: 0,
     interceptors: []
   }
   const Subject = embedClass({
@@ -136,6 +139,12 @@ function createHarness(options = {}) {
         events.computer.push(value)
         return options.acceptComputer ?? true
       },
+      onTaskCompleted: (messageId, source) => {
+        events.taskCompleted.push({ messageId, source })
+        return options.acceptTaskCompleted ?? true
+      },
+      shouldEndGroupHandoffTask: messageId => options.shouldEndGroupHandoffTask?.(messageId) ?? false,
+      onGroupHandoffTaskEnded: () => { events.handoffEnded++ },
       onConversation: value => events.conversations.push(value),
       onInterceptor: value => events.interceptors.push(value)
     }
@@ -311,6 +320,102 @@ test('replays when the URL switches from new_chat to a saved prompt while sample
   await settle()
   assert.equal(h.events.projectNotes.length, 1)
   assert.equal(h.events.projectNotes[0].conversationId, CONVERSATION_ID)
+})
+
+test('defers early new-chat task-finished with sourceSubmissionId until conversation id resolves', () => {
+  const h = createHarness()
+  h.report({
+    event: 'task-finished',
+    messageId: 'turn-done-1',
+    live: true,
+    completed: true,
+    taskPromptGeneration: 0,
+    computerPageEpoch: 'epoch-1',
+    sourceSubmissionId: 'user:group:1',
+    pagePath: '/prompts/new_chat'
+  })
+  assert.equal(h.events.taskCompleted.length, 0)
+  assert.equal(h.events.completed.length, 0)
+  assert.equal(h.embed.taskPromptGeneration, 0)
+  assert.equal(h.embed.interceptor.taskFinishedAt, null)
+  assert.equal(h.timers.size, 1)
+
+  h.setUrl(SAVED_CHAT_URL)
+  h.embed.captureCurrentConversation()
+  assert.equal(h.events.taskCompleted.length, 1)
+  assert.equal(h.events.taskCompleted[0].messageId, 'turn-done-1')
+  assert.deepEqual(h.events.taskCompleted[0].source, {
+    sourceSubmissionId: 'user:group:1',
+    taskPromptGeneration: 0,
+    pagePath: `/prompts/${CONVERSATION_ID}`
+  })
+  assert.equal(h.events.completed.length, 1)
+  assert.equal(h.embed.taskPromptGeneration, 1)
+  assert.equal(h.embed.interceptor.taskFinishedAt, 1_000)
+  assert.equal(h.timers.size, 0)
+})
+
+test('does not defer task-finished without sourceSubmissionId, and times out stalled new-chat task-finished', () => {
+  const missing = createHarness()
+  missing.report({
+    event: 'task-finished',
+    messageId: 'turn-no-source',
+    live: true,
+    completed: true,
+    taskPromptGeneration: 0,
+    computerPageEpoch: 'epoch-1',
+    pagePath: '/prompts/new_chat'
+  })
+  assert.equal(missing.timers.size, 0)
+  assert.equal(missing.events.taskCompleted.length, 0)
+  assert.equal(missing.embed.taskPromptGeneration, 1)
+  assert.equal(missing.embed.interceptor.taskFinishedAt, null)
+
+  const expired = createHarness()
+  expired.report({
+    event: 'task-finished',
+    messageId: 'turn-timeout',
+    live: true,
+    completed: true,
+    taskPromptGeneration: 0,
+    computerPageEpoch: 'epoch-1',
+    sourceSubmissionId: 'user:1',
+    pagePath: '/prompts/new_chat'
+  })
+  assert.equal(expired.timers.size, 1)
+  expired.advance(60_000)
+  expired.fireTimers()
+  assert.equal(expired.events.taskCompleted.length, 0)
+  assert.equal(expired.events.completed.length, 1)
+  assert.equal(expired.embed.interceptor.taskFinishedAt, 61_000)
+})
+
+test('finishes a new-chat group handoff reply immediately even when completed is true', () => {
+  let handoffId = 'turn-handoff-1'
+  const h = createHarness({
+    shouldEndGroupHandoffTask: messageId => {
+      if (messageId !== handoffId) return false
+      handoffId = null
+      return true
+    }
+  })
+  h.report({
+    event: 'task-finished',
+    messageId: 'turn-handoff-1',
+    live: true,
+    completed: true,
+    taskPromptGeneration: 0,
+    computerPageEpoch: 'epoch-1',
+    sourceSubmissionId: 'user:group:1',
+    pagePath: '/prompts/new_chat'
+  })
+  assert.equal(h.timers.size, 0)
+  assert.equal(h.events.handoffEnded, 1)
+  assert.equal(h.events.taskCompleted.length, 0)
+  assert.equal(h.events.completed.length, 1)
+  assert.equal(h.embed.taskPromptGeneration, 1)
+  assert.equal(h.embed.interceptor.taskFinishedAt, 1_000)
+  assert.deepEqual(h.scripts, ['window.__cmdTerminalInterceptor?.finishIdleTask?.(0) ?? false'])
 })
 
 function loadSendPageFiles(globals = {}, questionRoutes = {}) {

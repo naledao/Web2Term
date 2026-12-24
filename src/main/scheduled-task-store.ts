@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
 import { focusOwnerAccountId } from '../shared/focus-chat'
+import { DEFAULT_PLATFORM_ACCOUNT_ID } from '../shared/platform-accounts'
 import type { AccountPlatformId } from '../shared/platform-accounts'
 import type { ScheduledTask, ScheduledTaskRun, ScheduledTasksState, ScheduledRunStatus } from '../shared/scheduled-tasks'
 
@@ -50,7 +51,7 @@ export class ScheduledTaskStore {
   }
   platformAccountTasks(platformId: AccountPlatformId, accountId: string): ScheduledTask[] {
     return this.taskRows('SELECT payload FROM scheduled_tasks WHERE deleted=0 ORDER BY next_run_at, id')
-      .filter(task => task.owner.platformId === platformId && focusOwnerAccountId(task.owner) === accountId)
+      .filter(task => task.owner.platformId === platformId && (focusOwnerAccountId(task.owner) ?? DEFAULT_PLATFORM_ACCOUNT_ID) === accountId)
   }
   claudeAccountTasks(accountId: string): ScheduledTask[] {
     return this.platformAccountTasks('claude', accountId)

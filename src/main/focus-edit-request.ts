@@ -13,9 +13,81 @@ interface ExpectedEdit {
   prefix: string
 }
 type ObserveRequest = (details: OnBeforeRequestListenerDetails) => void
-const observers = new WeakMap<Session, Map<number, ObserveRequest>>()
+interface ObserverEntry {
+  origin: string
+  observe: ObserveRequest
+}
+interface SessionRequestState {
+  blockTrackers: boolean
+  partition: string
+  loggedHosts: Set<string>
+  observers: Map<number, ObserverEntry>
+}
+const sessionRequests = new WeakMap<Session, SessionRequestState>()
 const MAX_BODY = 512 * 1024
 const normalize = (text: string): string => text.replace(/[\u0000\u0001\u2063]/g, '').replace(/\s+/g, ' ').trim()
+
+/** Pure third-party analytics/ad hosts that can stall page load completion over degraded HTTP/2. */
+export const BLOCKED_TRACKER_HOSTS: ReadonlySet<string> = new Set([
+  'www.googletagmanager.com',
+  'www.google-analytics.com',
+  'analytics.google.com',
+  'googleads.g.doubleclick.net',
+  'ad.doubleclick.net',
+  'stats.g.doubleclick.net'
+])
+
+/** Returns the matched tracker host for non-main-frame HTTP(S) subresources, or null to allow. */
+export function shouldBlockTrackerRequest(
+  details: Pick<OnBeforeRequestListenerDetails, 'url' | 'resourceType'>
+): string | null {
+  if (details.resourceType === 'mainFrame') return null
+  try {
+    const parsed = new URL(details.url)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+    const host = parsed.hostname.toLowerCase()
+    return BLOCKED_TRACKER_HOSTS.has(host) ? host : null
+  } catch {
+    return null
+  }
+}
+
+/** Electron keeps a single onBeforeRequest slot per session; all callers share this dispatcher. */
+function ensureSessionBeforeRequest(ses: Session): SessionRequestState {
+  let state = sessionRequests.get(ses)
+  if (!state) {
+    state = { blockTrackers: false, partition: '', loggedHosts: new Set(), observers: new Map() }
+    sessionRequests.set(ses, state)
+    const active = state
+    ses.webRequest.onBeforeRequest({ urls: ['*://*/*'] }, (details, callback) => {
+      if (active.blockTrackers) {
+        const blockedHost = shouldBlockTrackerRequest(details)
+        if (blockedHost) {
+          callback({ cancel: true })
+          if (!active.loggedHosts.has(blockedHost)) {
+            active.loggedHosts.add(blockedHost)
+            console.info(`[embed] blocked tracker host on ${active.partition || 'session'}: ${blockedHost}`)
+          }
+          return
+        }
+      }
+      // Observation does not block, cancel or rewrite the request.
+      callback({})
+      if (details.webContentsId === undefined) return
+      const entry = active.observers.get(details.webContentsId)
+      if (!entry || !details.url.startsWith(entry.origin + '/backend-api/')) return
+      try { entry.observe(details) } catch { /* metadata only */ }
+    })
+  }
+  return state
+}
+
+/** Enable analytics/ad subresource blocking on a chat partition without overwriting passive observers. */
+export function installSessionTrackerFilter(ses: Session, partition: string): void {
+  const state = ensureSessionBeforeRequest(ses)
+  state.blockTrackers = true
+  if (partition) state.partition = partition
+}
 
 /** The measured text-only native request. Compare in memory; return metadata only. */
 export function summarizeFocusEditRequest(details: Pick<OnBeforeRequestListenerDetails, 'method' | 'url' | 'uploadData'>,
@@ -66,18 +138,7 @@ export function observeFocusEditRequest(contents: WebContents, expected: Expecte
 
 /** Shared slot for a user-initiated edit or smart-component action, never two listeners. */
 export function observeFocusPageRequest(contents: WebContents, origin: string, receive: ObserveRequest): () => void {
-  const ses = contents.session
-  let active = observers.get(ses)
-  if (!active) {
-    active = new Map()
-    observers.set(ses, active)
-    const dispatch = active
-    ses.webRequest.onBeforeRequest({ urls: [origin + '/backend-api/*'] }, (details, callback) => {
-      // Observation does not block, cancel or rewrite the request.
-      callback({})
-      try { if (details.webContentsId !== undefined) dispatch.get(details.webContentsId)?.(details) } catch { /* metadata only */ }
-    })
-  }
+  const active = ensureSessionBeforeRequest(contents.session)
   const observe: ObserveRequest = details => {
     if (contents.isDestroyed()) return
     const main = contents.mainFrame, frame = details.frame
@@ -88,6 +149,7 @@ export function observeFocusPageRequest(contents: WebContents, origin: string, r
     if (new URL(contents.getURL()).origin !== origin) return
     receive(details)
   }
-  active.set(contents.id, observe)
-  return () => { if (active.get(contents.id) === observe) active.delete(contents.id) }
+  const entry: ObserverEntry = { origin, observe }
+  active.observers.set(contents.id, entry)
+  return () => { if (active.observers.get(contents.id) === entry) active.observers.delete(contents.id) }
 }

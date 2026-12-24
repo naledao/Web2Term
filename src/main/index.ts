@@ -139,7 +139,7 @@ import { GroupAgentAssistantService } from './group-agent-assistant'
 import type { GroupAgentAssistantSendRequest, GroupAgentAssistantStartRequest } from '../shared/group-agent-assistant'
 import { createGitWorktree, getWorktreeStatus, isLocalDirectory, pathsEqual, removeGitWorktree } from './group-worktree'
 import type { AddGroupAgentDraft, CreateGroupDraft, GroupWorktreeOptions, GroupWorktreeRemoveOptions, SendGroupMessageDraft, UpdateGroupAgentDraft, UpdateGroupDraft } from '../shared/group-chat'
-import { ACCOUNT_PLATFORMS, DEFAULT_PLATFORM_ACCOUNT_ID, isPlatformAccountId, supportsPlatformAccounts } from '../shared/platform-accounts'
+import { ACCOUNT_PLATFORMS, canRemovePlatformAccount, DEFAULT_PLATFORM_ACCOUNT_ID, fallbackPlatformAccountId, isPlatformAccountId, supportsPlatformAccounts } from '../shared/platform-accounts'
 import type { AccountPlatformId } from '../shared/platform-accounts'
 import { ConversationStore } from './db'
 import { DEFAULT_APPEARANCE, MAX_THEME_BACKGROUND_HISTORY, PALETTES, THEME_BACKGROUND_SCHEME, defaultPalette, isAppearance, isPalette, isThemeBackground, isThemeBackgroundFileName, paletteTheme, readAppearance, readThemeBackground, resolvedPalette, themeBackgroundSettingKey, type Appearance, type Palette, type ThemeBackgroundHistoryItem, type WindowAppearance } from '../shared/appearance'
@@ -371,14 +371,43 @@ let currentSessionId: string | null = null
 type UnseenCompletionCount = { total: number; group?: { id: string; count: number } }
 const unseenCompletedTasks = new Map<string, UnseenCompletionCount>()
 const pendingQuestionsBySession = new Map<string, Map<string, number>>()
+const humanVerificationsBySession = new Map<string, Set<string>>()
 
 function refreshTaskbarCount(): void {
   if (process.platform !== 'win32' || !managerWindow || managerWindow.isDestroyed()) return
   const completedCount = [...unseenCompletedTasks.values()].reduce((sum, value) => sum + value.total, 0)
   const pendingCount = [...pendingQuestionsBySession.values()].reduce((sum, platforms) => sum + [...platforms.values()].reduce((total, value) => total + value, 0), 0)
-  const overlay = pendingCount > 0 ? taskbarCountIcon(pendingCount, 'orange') : completedCount > 0 ? taskbarCountIcon(completedCount) : null
-  const description = pendingCount > 0 ? `${pendingCount} 个问题等待处理` : completedCount > 0 ? `${completedCount} 个已完成任务尚未查看` : ''
+  const verificationCount = [...humanVerificationsBySession.values()].reduce((sum, platforms) => sum + platforms.size, 0)
+  const attentionCount = pendingCount + verificationCount
+  const overlay = attentionCount > 0 ? taskbarCountIcon(attentionCount, 'orange') : completedCount > 0 ? taskbarCountIcon(completedCount) : null
+  const description = verificationCount > 0 && pendingCount > 0
+    ? `${verificationCount} 个真人验证、${pendingCount} 个问题等待处理`
+    : verificationCount > 0
+      ? `${verificationCount} 个真人验证等待处理`
+      : pendingCount > 0
+        ? `${pendingCount} 个问题等待处理`
+        : completedCount > 0
+          ? `${completedCount} 个已完成任务尚未查看`
+          : ''
   managerWindow.setOverlayIcon(overlay, description)
+  if (verificationCount === 0) managerWindow.flashFrame(false)
+}
+
+function recordHumanVerification(id: string, platformId: string, active: boolean): void {
+  let platforms = humanVerificationsBySession.get(id)
+  if (!platforms && active) {
+    platforms = new Set()
+    humanVerificationsBySession.set(id, platforms)
+  }
+  if (!platforms) return
+  const had = platforms.has(platformId)
+  if (had === active) return
+  if (active) platforms.add(platformId)
+  else {
+    platforms.delete(platformId)
+    if (platforms.size === 0) humanVerificationsBySession.delete(id)
+  }
+  refreshTaskbarCount()
 }
 
 function recordPendingQuestions(id: string, platformId: string, count: number): void {
@@ -867,7 +896,9 @@ const EMPTY_EMBED_STATE: EmbedState = {
   canGoBack: false,
   canGoForward: false,
   conversationId: null,
-  botCheckSince: null
+  botCheckSince: null,
+  usageLimit: null,
+  humanVerification: null
 }
 
 const FALLBACK_INTERCEPTOR_STATE: InterceptorStatus = {
@@ -1122,6 +1153,8 @@ function asGroupAdapter(runtime: SessionRuntime): GroupRuntimeAdapter {
     listPendingExecutions: () => runtime.listPendingExecutions(),
     canApproveGroupExecution: messageId => runtime.canApproveGroupExecution(messageId),
     getPendingQuestion: () => runtime.getPendingQuestion(),
+    getUsageLimit: () => runtime.getUsageLimit(),
+    getHumanVerification: () => runtime.getHumanVerification(),
     ensureLoadedForGroup: (bounds) => runtime.ensureLoadedForGroup(bounds),
     sendGroupTurn: (request) => runtime.sendGroupTurn(request),
     runExecutionFromGroup: (messageId) => runtime.runExecutionFromGroup(messageId),
@@ -1580,6 +1613,8 @@ function createSession(
     onGroupDirectUserMessage: text => { if (runtime?.getGroupId()) groupManager?.onAgentDirectUserMessage(runtime.id, text) },
     onGroupExecutionChanged: records => { if (runtime?.getGroupId()) groupManager?.onAgentExecutionChanged(runtime.id, records) },
     onGroupPendingQuestionChanged: () => { if (runtime?.getGroupId()) groupManager?.onAgentPendingQuestionChanged(runtime.id) },
+    onGroupUsageLimitChanged: () => { if (runtime?.getGroupId()) groupManager?.onAgentUsageLimitChanged(runtime.id) },
+    onGroupHumanVerificationChanged: () => { if (runtime?.getGroupId()) groupManager?.onAgentHumanVerificationChanged(runtime.id) },
     onGroupBackgroundResult: summary => { if (runtime?.getGroupId()) groupManager?.onAgentBackgroundResult(runtime.id, summary) },
     onGroupAccountChanged: (platformId, accountId) => { if (runtime?.getGroupId()) groupManager?.syncAgentIdentityFromSession(runtime.id, platformId, accountId) },
     onCompactionTarget: createCompactionTarget,
@@ -1648,6 +1683,7 @@ function createSession(
       void terminalNoteSync.sync(terminalNotesOwnerKey(owner))
     },
     onPendingQuestionsChanged: recordPendingQuestions,
+    onHumanVerificationChanged: recordHumanVerification,
     onTaskCompleted: recordCompletedTask,
     onActivate: (id) => { selectSession(id) },
     /*
@@ -1723,7 +1759,7 @@ function archiveSession(id: string): boolean {
   }
 
   markSessionViewed(id)
-  if (pendingQuestionsBySession.delete(id)) refreshTaskbarCount()
+  if (pendingQuestionsBySession.delete(id) || humanVerificationsBySession.delete(id)) refreshTaskbarCount()
   if (managerWindow && !managerWindow.isDestroyed()) nacosViews.get(id)?.destroy(managerWindow)
   nacosViews.delete(id)
   runtimes.delete(id)
@@ -2763,15 +2799,10 @@ function registerIpcHandlers(): void {
       const caller = focusRuntime(event, owner)
       if (!caller || !store) throw new Error(`请先打开 ${label} 专注视图。`)
       if (!caller.ownsAccountFocus(owner, platformId)) throw new Error(`当前 ${label} 对话已切换。`)
-      if (accountId === DEFAULT_PLATFORM_ACCOUNT_ID) throw new Error('默认账号不能删除。')
       if (!isPlatformAccountId(accountId)) throw new Error(`${label} 账号不可用。`)
       const accounts = listPlatformAccounts(store, platformId)
-      const archivedAgents = store.groups.archivedAgentsForAccount(platformId, accountId)
-      if (archivedAgents.length > 0) {
-        const names = archivedAgents.map(agent => `「${agent.name}」`).join('、')
-        throw new Error(`此账号仍绑定已归档群聊的 Agent ${names}。请先恢复群聊并更换其账号。`)
-      }
       if (!accounts.some(item => item.id === accountId)) throw new Error(`${label} 账号不可用。`)
+      if (!canRemovePlatformAccount(accounts, accountId)) throw new Error('至少保留一个可用账号，请先添加其他账号后再删除。')
       if (scheduledTasks?.hasSendingPlatformAccount(platformId, accountId)) throw new Error(`该 ${label} 账号有定时任务正在投递，请稍后再试。`)
       for (const item of runtimes.values()) {
         item.assertAccountRemovableSync(platformId, accountId)
@@ -2925,19 +2956,23 @@ function registerIpcHandlers(): void {
     const runtime = runtimeForEvent(event)
     const requested = platformById(String(platformId ?? ''))
     const active = runtime?.chatPlatform
-    const platform = active && (!requested || requested.id === active.id) ? active : requested
+    const isActive = Boolean(active && (!requested || requested.id === active.id))
+    const platform = isActive ? active
+      : requested && store && supportsPlatformAccounts(requested.id)
+        ? platformForAccount(requested.id, fallbackPlatformAccountId(listPlatformAccounts(store, requested.id)))
+        : requested
     if (!platform) return { ok: false, message: '请求不是来自应用窗口。', signedIn: false }
     /*
      * The TARGET PLATFORM comes from the argument, not from whichever session is in front.
      *
      * For the visible platform, keep the same partition as its live page. Other
-     * platforms keep their default import target.
+     * platforms fall back to their surviving default/first usable account partition.
      *
      * The VIEW, separately, is only needed to confirm the result, so it is used when the session
      * in front happens to be showing the same platform and skipped otherwise. Writing is what
      * matters; verification is a bonus that must not decide the routing.
      */
-    const embed = runtime && platform === active ? runtime.embed : null
+    const embed = runtime && isActive ? runtime.embed : null
     if (embed && runtime?.hasModelPageWork()) return { ok: false, message: COOKIE_IMPORT_TASK_MESSAGE, signedIn: false }
     return importSessionToken(platform, draft, embed?.contents() ?? null, () => embed?.reloadAndWait() ?? Promise.resolve())
   })
@@ -2946,9 +2981,13 @@ function registerIpcHandlers(): void {
     const runtime = runtimeForEvent(event)
     const requested = platformById(String(platformId ?? ''))
     const active = runtime?.chatPlatform
-    const platform = active && (!requested || requested.id === active.id) ? active : requested
+    const isActive = Boolean(active && (!requested || requested.id === active.id))
+    const platform = isActive ? active
+      : requested && store && supportsPlatformAccounts(requested.id)
+        ? platformForAccount(requested.id, fallbackPlatformAccountId(listPlatformAccounts(store, requested.id)))
+        : requested
     if (!platform) return { ok: false, message: '请求不是来自应用窗口。', signedIn: false }
-    const embed = runtime && platform === active ? runtime.embed : null
+    const embed = runtime && isActive ? runtime.embed : null
     if (embed && runtime?.hasModelPageWork()) return { ok: false, message: COOKIE_IMPORT_TASK_MESSAGE, signedIn: false }
     return importCookieSet(platform, String(raw ?? ''), embed?.contents() ?? null, () => embed?.reloadAndWait() ?? Promise.resolve())
   })
@@ -3960,7 +3999,7 @@ async function initializeApplication(): Promise<void> {
     store = conversationStore
     if (portable) markPortableWorkspaceInitialized(portable)
     for (const { platformId, accountId } of conversationStore.deletedPlatformAccounts()) {
-      if (!supportsPlatformAccounts(platformId) || !isPlatformAccountId(accountId) || accountId === DEFAULT_PLATFORM_ACCOUNT_ID) continue
+      if (!supportsPlatformAccounts(platformId) || !isPlatformAccountId(accountId)) continue
       try {
         await clearPlatformAccountPartition(platformId, accountId)
         conversationStore.setSetting(`portableHost:accountCleared:${platformId}:${accountId}`, '1')

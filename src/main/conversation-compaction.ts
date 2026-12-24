@@ -77,6 +77,26 @@ export function savedCompactionUsesAccount(
   sessionId: string,
   scopeAccountId: string | undefined,
   platformId: AccountPlatformId,
+  targetAccountId: string,
+  excludeSelfOwner = false
+): boolean {
+  const raw = store.getSetting(compactionStorageKey(sessionId, scopeAccountId))
+  if (!raw) return false
+  try {
+    const job: StoredCompaction = JSON.parse(raw)
+    if (job?.version !== 1 || !COMPACTION_RESUMABLE.includes(job.state?.phase)) return false
+    const ownerAccountId = job.state?.owner ? (focusOwnerAccountId(job.state.owner) ?? DEFAULT_PLATFORM_ACCOUNT_ID) : undefined
+    const selfOwner = job.state?.owner?.platformId === platformId && ownerAccountId === targetAccountId
+    return (!excludeSelfOwner && selfOwner) ||
+      (job.state?.generationPlatformId === platformId && job.state?.generationAccountId === targetAccountId) ||
+      (job.state?.owner?.platformId === platformId && job.state?.targetAccountId === targetAccountId)
+  } catch { return false }
+}
+export function savedCompactionOwnedByAccount(
+  store: Pick<SettingsStore, 'getSetting'>,
+  sessionId: string,
+  scopeAccountId: string | undefined,
+  platformId: AccountPlatformId,
   targetAccountId: string
 ): boolean {
   const raw = store.getSetting(compactionStorageKey(sessionId, scopeAccountId))
@@ -84,11 +104,8 @@ export function savedCompactionUsesAccount(
   try {
     const job: StoredCompaction = JSON.parse(raw)
     return job?.version === 1 &&
-      COMPACTION_RESUMABLE.includes(job.state?.phase) && (
-        (job.state?.owner?.platformId === platformId && focusOwnerAccountId(job.state.owner) === targetAccountId) ||
-        (job.state?.generationPlatformId === platformId && job.state?.generationAccountId === targetAccountId) ||
-        (job.state?.owner?.platformId === platformId && job.state?.targetAccountId === targetAccountId)
-      )
+      job.state?.owner?.platformId === platformId &&
+      (focusOwnerAccountId(job.state.owner) ?? DEFAULT_PLATFORM_ACCOUNT_ID) === targetAccountId
   } catch { return false }
 }
 export function savedCompactionUsesClaudeAccount(
@@ -204,9 +221,14 @@ export class ConversationCompaction {
   get isAccountHandoff(): boolean { return this.job?.state.targetAccountId !== undefined }
   get inProgress(): boolean { return !!this.job && COMPACTION_ACTIVE.includes(this.job.state.phase) }
   get resumable(): boolean { return !!this.job && COMPACTION_RESUMABLE.includes(this.job.state.phase) }
+  ownedBy(platformId: AccountPlatformId, accountId: string): boolean {
+    if (!this.job) return false
+    return this.job.state.owner.platformId === platformId &&
+      (focusOwnerAccountId(this.job.state.owner) ?? DEFAULT_PLATFORM_ACCOUNT_ID) === accountId
+  }
   usesAccount(platformId: AccountPlatformId, accountId: string): boolean {
     return (this.scopeAccountId !== undefined && this.scopeAccountId === accountId && (!this.job || this.job.state.owner.platformId === platformId)) ||
-      (this.job?.state.owner.platformId === platformId && focusOwnerAccountId(this.job.state.owner) === accountId) ||
+      this.ownedBy(platformId, accountId) ||
       (this.job?.state.generationPlatformId === platformId && this.job.state.generationAccountId === accountId) ||
       (this.job?.state.owner.platformId === platformId && this.job.state.targetAccountId === accountId)
   }

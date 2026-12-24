@@ -774,6 +774,35 @@ test('unread group history is uploaded as a temporary markdown attachment, clean
   db.close()
 })
 
+test('upload-failed delivery errors explain the specific failure reason without blaming platform support', async () => {
+  let failureReason = ''
+  const { db, manager, sentPrompts, runtimes } = createGroupFixture(req => {
+    req.onFailureReason?.(failureReason)
+    return 'upload-failed'
+  })
+  const group = manager.createGroup({ title: '上传报错文案群', dispatchMode: 'mention' })
+  const { b } = addTestMembers(manager, group.id)
+
+  for (const [reason, expected] of [
+    ['file-input-refresh-failed', /页面上传控件尚未就绪或发生刷新/],
+    ['upload-network-error', /上传请求失败/],
+    ['', /群聊记录附件上传失败，请切入完整视图核对后重试/]
+  ]) {
+    failureReason = reason
+    manager.sendUserMessage(group.id, { text: '@开发者 检查 ' + (reason || 'fallback') })
+    await tick()
+    const failedMsg = manager.getSnapshot(group.id).messages
+      .filter(msg => msg.senderAgentId === b.id && msg.status === 'failed')
+      .at(-1)
+    assert.ok(failedMsg, reason || 'fallback')
+    assert.match(failedMsg.error, expected)
+    assert.doesNotMatch(failedMsg.error, /是否支持附件/)
+    runtimes.get(b.sessionId).__markIdle()
+  }
+  assert.equal(sentPrompts.length, 3)
+  db.close()
+})
+
 test('unmentioned message respects defaultAgentId modes: latest speaker (default), pinned agent, and first unmuted', async () => {
   const { db, manager, sentPrompts, runtimes } = createGroupFixture()
   const group = manager.createGroup({ title: '默认续聊群', dispatchMode: 'mention' })
@@ -2285,4 +2314,142 @@ test('interim group reply keeps message working, blocks premature relay/join bar
   assert.equal(coordPrompts.length, 1)
   assert.match(coordPrompts[0].text, /全部联调通过/)
   assert.match(coordPrompts[0].text, /测试端已就绪/)
+})
+
+test('explicit @ interrupts stale working auto-relay turns from earlier epochs while keeping other direct user turns intact', async t => {
+  const { db, manager, sentPrompts, stopped, runtimes } = createGroupFixture()
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '打断旧接力', dispatchMode: 'auto_relay', maxRelayTurns: 0 })
+  const dev = manager.addAgent(group.id, { name: '开发工程师', platformId: 'chatgpt', accountId: 'default' })
+  const researcher = manager.addAgent(group.id, { name: '调研员', platformId: 'deepseek', accountId: 'default' })
+  const coord = manager.addAgent(group.id, { name: '任务协调员', platformId: 'gemini', accountId: 'default' })
+  const architect = manager.addAgent(group.id, { name: '架构师', platformId: 'claude', accountId: 'default' })
+
+  // Start an auto-relay to 调研员 (epoch 0) and a separate direct user turn to 架构师.
+  manager.sendUserMessage(group.id, { text: '@开发工程师 开始排查' })
+  await tick()
+  const devFirstTurn = sentPrompts.find(item => item.id === dev.sessionId)
+  runtimes.get(dev.sessionId).__markIdle()
+  manager.onAgentReplySettled(dev.sessionId, '先让调研员查文档。\n【交接】@调研员', devFirstTurn.turnId)
+  await tick()
+  const researcherOldTurn = sentPrompts.find(item => item.id === researcher.sessionId)
+  assert.ok(researcherOldTurn)
+
+  // Typing alone does not stop an already-working relay.
+  manager.notifyComposerTyping(group.id)
+  await tick()
+  assert.equal(stopped.includes(researcherOldTurn.turnId), false)
+
+  // Sending a fresh direct @架构师 (bumping epoch even after typing) stops the stale working relay 调研员.
+  manager.sendUserMessage(group.id, { text: '@架构师 保持独立任务' })
+  await tick()
+  const archTurn = sentPrompts.find(item => item.id === architect.sessionId)
+  assert.equal(stopped.includes(researcherOldTurn.turnId), true)
+  const researcherOldMsg = manager.getSnapshot(group.id).messages.find(msg => msg.senderAgentId === researcher.id)
+  assert.equal(researcherOldMsg.status, 'stopped')
+  assert.equal(researcherOldMsg.error, '已被新的 @ 消息打断。')
+
+  // Late reply from the interrupted stale relay is ignored.
+  manager.onAgentReplySettled(researcher.sessionId, '旧调研结果。\n【交接】@任务协调员', researcherOldTurn.turnId)
+  await tick()
+  assert.equal(sentPrompts.some(item => item.id === coord.sessionId), false)
+
+  // A new @开发工程师 does not interrupt the unrelated direct user turn on 架构师, and its 【交接】@任务协调员 runs cleanly.
+  manager.sendUserMessage(group.id, { text: '@开发工程师 暂时不需要浏览器' })
+  await tick()
+  assert.equal(stopped.includes(archTurn.turnId), false)
+  assert.equal(manager.getSnapshot(group.id).deliveries.find(item => item.agentId === architect.id).status, 'working')
+  const devSecondTurn = sentPrompts.findLast(item => item.id === dev.sessionId)
+  runtimes.get(dev.sessionId).__markIdle()
+  manager.onAgentReplySettled(dev.sessionId, '无需修改代码。\n【交接】@任务协调员', devSecondTurn.turnId)
+  await tick()
+  assert.equal(sentPrompts.some(item => item.id === coord.sessionId), true)
+  assert.equal(manager.getSnapshot(group.id).deliveries.filter(item => item.agentId === researcher.id && ['queued', 'waiting', 'sending', 'working'].includes(item.status)).length, 0)
+})
+
+test('【交接】@ interrupts stale earlier-epoch working relays while keeping current-epoch parallel siblings running', async t => {
+  const { db, manager, sentPrompts, stopped, runtimes } = createGroupFixture()
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '交接打断旧轮次', dispatchMode: 'auto_relay', maxRelayTurns: 0 })
+  const dev = manager.addAgent(group.id, { name: '开发工程师', platformId: 'chatgpt', accountId: 'default' })
+  const peer = manager.addAgent(group.id, { name: '测试工程师', platformId: 'claude', accountId: 'default' })
+  const researcher = manager.addAgent(group.id, { name: '调研员', platformId: 'deepseek', accountId: 'default' })
+  const coord = manager.addAgent(group.id, { name: '任务协调员', platformId: 'gemini', accountId: 'default' })
+
+  // Round 1 (epoch 0): dev hands off to 调研员, then user pauses and resumes (epoch bumped, 调研员 still working).
+  manager.sendUserMessage(group.id, { text: '@开发工程师 启动第一轮' })
+  await tick()
+  const devRound1 = sentPrompts.find(item => item.id === dev.sessionId)
+  runtimes.get(dev.sessionId).__markIdle()
+  manager.onAgentReplySettled(dev.sessionId, '交接调研。\n【交接】@调研员', devRound1.turnId)
+  await tick()
+  const staleResearcherTurn = sentPrompts.find(item => item.id === researcher.sessionId)
+  manager.updateGroup(group.id, { paused: true })
+  assert.equal(stopped.includes(staleResearcherTurn.turnId), false)
+
+  // Unmentioned message resumes without interrupting 调研员; then a new parallel relay wave starts in the new epoch.
+  manager.updateGroup(group.id, { paused: false })
+  const unmentioned = manager.sendUserMessage(group.id, { text: '继续' })
+  assert.ok(unmentioned)
+  await tick()
+  assert.equal(stopped.includes(staleResearcherTurn.turnId), false)
+
+  const latestDev = sentPrompts.findLast(item => item.id === dev.sessionId)
+  runtimes.get(dev.sessionId).__markIdle()
+  manager.onAgentReplySettled(dev.sessionId, '并行推进。\n【交接】@测试工程师 @任务协调员', latestDev.turnId)
+  await tick()
+  assert.equal(stopped.includes(staleResearcherTurn.turnId), true)
+  const peerTurn = sentPrompts.find(item => item.id === peer.sessionId)
+  const coordTurn = sentPrompts.find(item => item.id === coord.sessionId)
+  assert.ok(peerTurn && coordTurn)
+
+  // Current-epoch parallel sibling (任务协调员) stays running when 测试工程师 hands off to 开发工程师.
+  runtimes.get(peer.sessionId).__markIdle()
+  manager.onAgentReplySettled(peer.sessionId, '测试已完成。\n【交接】@开发工程师', peerTurn.turnId)
+  await tick()
+  assert.equal(stopped.includes(coordTurn.turnId), false)
+  assert.equal(manager.getSnapshot(group.id).deliveries.find(item => item.agentId === coord.id).status, 'working')
+})
+
+test('explicit @all leaves stale working relay running when unmuted targets are absent', async t => {
+  const { db, manager, sentPrompts, stopped, runtimes } = createGroupFixture()
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '全体静音不误停', dispatchMode: 'auto_relay', maxRelayTurns: 0 })
+  const dev = manager.addAgent(group.id, { name: '开发工程师', platformId: 'chatgpt', accountId: 'default' })
+  const researcher = manager.addAgent(group.id, { name: '调研员', platformId: 'deepseek', accountId: 'default' })
+
+  manager.sendUserMessage(group.id, { text: '@开发工程师 启动' })
+  await tick()
+  runtimes.get(dev.sessionId).__markIdle()
+  manager.onAgentReplySettled(dev.sessionId, '交接。\n【交接】@调研员', sentPrompts[0].turnId)
+  await tick()
+  const researcherTurn = sentPrompts[1]
+
+  manager.updateAgent(dev.id, { muted: true })
+  manager.updateAgent(researcher.id, { muted: true })
+  manager.sendUserMessage(group.id, { text: '@全体 通知', targetAll: true })
+  await tick()
+  assert.equal(stopped.includes(researcherTurn.turnId), false)
+})
+
+test('unavailable group delivery formats page load and interceptor timeout reasons accurately', async t => {
+  const cases = [
+    { reason: 'page-load-timeout', expected: '目标页面加载超时（可能受网络或代理影响），请切入完整视图停止加载并刷新，或稍后重试。' },
+    { reason: 'interceptor-not-ready', expected: '目标页面已停止加载，但交互脚本尚未就绪，请切入完整视图刷新或检查登录状态。' },
+    { reason: '', expected: '当前 Agent 网页不可用，请打开其完整视图检查。' }
+  ]
+  for (const item of cases) {
+    const { db, manager } = createGroupFixture(req => {
+      if (item.reason) req.onFailureReason?.(item.reason)
+      return 'unavailable'
+    })
+    t.after(() => db.close())
+    const group = manager.createGroup({ title: '超时文案' })
+    const { a } = addTestMembers(manager, group.id)
+    manager.sendUserMessage(group.id, { text: '@架构师 测试超时' })
+    await tick()
+    const reply = manager.getSnapshot(group.id).messages.find(msg => msg.senderAgentId === a.id)
+    assert.equal(reply.status, 'failed')
+    assert.equal(reply.error, item.expected, item.reason || 'generic')
+  }
 })

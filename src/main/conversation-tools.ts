@@ -1,6 +1,6 @@
 import { normalizeConversationTools } from '../shared/conversation-tools'
 import type { ConversationToolPreferences, ConversationToolsUpdate } from '../shared/conversation-tools'
-import { supportsPlatformAccounts } from '../shared/platform-accounts'
+import { DEFAULT_PLATFORM_ACCOUNT_ID, supportsPlatformAccounts } from '../shared/platform-accounts'
 import type { AccountPlatformId } from '../shared/platform-accounts'
 import { parseComputerUsePreferencesPatch } from './computer-use-settings'
 import { parseInjectionLedger } from '../shared/prompt-injection'
@@ -85,7 +85,10 @@ export class ConversationTools {
   }
 
   clearPlatformAccountDraft(platformId: AccountPlatformId, accountId: string): void {
-    const draftKey = 'conversationTools:' + JSON.stringify(['draft', this.sessionId, platformId, accountId])
+    const scope = accountId === DEFAULT_PLATFORM_ACCOUNT_ID
+      ? ['draft', this.sessionId, platformId]
+      : ['draft', this.sessionId, platformId, accountId]
+    const draftKey = 'conversationTools:' + JSON.stringify(scope)
     this.draftLedgers.delete(draftKey)
     this.store.setSettings({ [draftKey]: '', [draftKey + ':submitted']: '', [draftKey + ':promptInjected']: '' })
   }

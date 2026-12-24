@@ -200,6 +200,11 @@ test('manual import works without a current conversation and non-main windows ca
   const context = {
     isManagerEvent: event => event === main, runtimeForEvent: () => null,
     platformById: id => id ? { id } : null,
+    store: null,
+    supportsPlatformAccounts: () => false,
+    fallbackPlatformAccountId: () => 'default',
+    listPlatformAccounts: () => [],
+    platformForAccount: (id) => ({ id }),
     previewSessionImport: () => { calls.push(['preview']); return result },
     importSessionToken: (platform, _draft, view) => { calls.push(['session', platform.id, view]); return result },
     importCookieSet: (platform, _draft, view) => { calls.push(['set', platform.id, view]); return result }
@@ -214,6 +219,19 @@ test('manual import works without a current conversation and non-main windows ca
     assert.equal((await handler(main, ...draft)).ok, true)
   }
   assert.deepEqual(calls, [['preview'], ['session', 'chatgpt', null], ['set', 'gemini', null]])
+
+  const fallbackCalls = []
+  const fallbackHandler = importHandler('embedImportSession', {
+    ...context,
+    store: {},
+    supportsPlatformAccounts: id => id === 'chatgpt',
+    listPlatformAccounts: () => [{ id: 'acc-2', label: '工作号', hasQuota: true }],
+    fallbackPlatformAccountId: accounts => accounts[0].id,
+    platformForAccount: (id, accountId) => ({ id, partition: `${id}-${accountId}` }),
+    importSessionToken: platform => { fallbackCalls.push(platform); return result }
+  })
+  assert.equal((await fallbackHandler(main, 'chatgpt', { name: 'test', value: 'placeholder' })).ok, true)
+  assert.deepEqual(fallbackCalls, [{ id: 'chatgpt', partition: 'chatgpt-acc-2' }])
 })
 
 test('an import that would reload the active model page is rejected during a task', async () => {

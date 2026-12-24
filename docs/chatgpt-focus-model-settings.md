@@ -122,6 +122,20 @@ ChatGPT 的模型选项来自当前网页菜单；DeepSeek 仍使用用户指定
 - 切换 `simple` / `advanced` 视图后存在面板过渡动画，立即按节点矩形中心点击可能命中失败（`hit-test-missed`），改为等待 `settleClickTarget` 命中通过后再派发原生点击。
 - 思考强度滑杆按模型变为 `0..3`（含 `xhigh`）和 `0..4`（含 `xhigh`、`max`），且内置 `[role="slider"]` 带有 `aria-hidden="true"`，切换视图时会把滑杆标记 `aria-disabled="true"`。现改为按 `aria-valuemax`（`2` / `3` / `4`）识别档位，对 `0` 档在首次观测 `aria-valuenow="0"` 或被动读取低档属性时动态绑定；点击时优先按 `[data-reasoning-slider]` 内可见刻度 `[data-selected]` 的中心坐标点击。
 
+## 2026-12-24：`simple` / `advanced` 改为互斥挂载导致 `model-options-missing`
+
+`chatgpt-focus-ui-2026-12-24T02-55-32-429Z-31528-3.log` 连续 11 次读取在 `stage: "locate"`、`target: "root-menu"` 报 `model-options-missing`；用户实测探针日志 `chatgpt-model-settings-2026-12-24T03-00-14-585Z-33488.log` 确认 ChatGPT 将两个视图改为了互斥挂载：
+
+- `data-model-picker-view="simple"`（`SNAP#3`、`#10`、`#13`、`#15`、`#19`、`#22`、`#23`、`#26`）：只挂载 `[data-model-picker-view-toggle]`（含 `[data-model-selection-label]`）、`[data-explicit-model]` 与 `[data-reasoning-slider]`，不再保留 `[data-model-picker-list]` 或 `[role="menuitemradio"]`。
+- `data-model-picker-view="advanced"`（`SNAP#11`、`#20`）：只挂载 `[data-model-picker-list]`、`[role="menuitemradio"]` 与 `旧版模型` 子菜单入口，卸载了 `[data-model-picker-view-toggle]`、`[data-model-selection-label]` 和 `[data-reasoning-slider]`。
+- 点选模型后会立即自动切回 `simple` 视图并卸载模型列表（`SNAP#13`、`#22`），因此同时影响 `read`、`model`、`effort` 三条链路以及选完模型后的回读确认。
+
+现按视图挂载状态做局部更新、互不清空，并保留对旧版双轨同时挂载结构的兼容：
+
+- `simple` 视图只更新滑块档位并缓存 `[data-model-selection-label]` 与 `[data-explicit-model]`，不清空已读模型列表；若简化标签能唯一匹配已缓存模型（或已知为当前内联默认预设 `data-explicit-model="false"`）则同步当前 `model`。
+- `advanced` 视图只更新模型列表与 `旧版模型` 子菜单，不清空已读滑块档位；若主列表无勾选且未开子菜单，可沿用切视图前缓存的简化标签匹配。
+- `read` / `model` 发现当前菜单未挂载模型列表时，先通过 `[data-model-picker-view-toggle]` 切换到 `advanced` 并等待首个可见 `[role="menuitemradio"]` 后再读取或选择；从显式模型切回未缓存的内联默认模型时，以菜单回到 `simple`、`data-explicit-model` 从 `true` 变为 `false` 且简化标签不再匹配其他显式模型作为确认依据。
+
 ## 用户验收
 
 智能体只完成静态检查和 `npm run build`，不执行测试、启动 Electron 或访问真实页面。

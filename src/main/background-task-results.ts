@@ -152,7 +152,7 @@ export class BackgroundTaskResults {
     kind: BackgroundTaskNotificationKind = 'finished'): (task: BackgroundTask) => void {
     const route = { ...owner }
     const key = ownerKey(route)
-    const account = route.accountId === undefined ? null : accountKey(route.platformId, route.accountId)
+    const account = accountKey(route.platformId, route.accountId ?? 'default')
     const generation = this.generations.get(key) ?? 0
     const cancellationEpoch = this.cancellationEpoch
     return task => {
@@ -197,7 +197,7 @@ export class BackgroundTaskResults {
   /** The task manager persists the cancellation for the removed account. */
   discardAccount(platformId: string, accountId: string): void {
     this.removedAccounts.add(accountKey(platformId, accountId))
-    this.discardPending(owner => owner.platformId === platformId && owner.accountId === accountId)
+    this.discardPending(owner => owner.platformId === platformId && (owner.accountId ?? 'default') === accountId)
   }
 
   private discardPending(matches: (owner: BackgroundTaskResultOwner) => boolean): [string, PendingResult][] {

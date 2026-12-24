@@ -25,7 +25,7 @@ const events = new Set([
   'installed', 'configured', 'sent', 'sent-raw', 'scan', 'reply-state', 'question',
   'question-cleared', 'command', 'read-files', 'tool-prompt-read', 'project-notes-read', 'project-rules-request', 'computer-request', 'parse-failed', 'task-finished', 'end-task', 'reply-watchdog',
   'continue-generation', 'command-recovery', 'native-edit', 'gemini-refusal', 'dot-send-failed', 'focus-review-reply',
-  'reply-unconfirmed', 'late-reply-available'
+  'reply-unconfirmed', 'late-reply-available', 'usage-limit', 'human-verification'
 ])
 const reasons = new Set([
   'no-turns', 'no-visible-turns', 'not-assistant-turn', 'no-key', 'already-handled', 'completed-reply-history', 'question-still-generating',
@@ -153,6 +153,12 @@ export function replyDiagnosticMetadata(
     for (const key of ['locationPath', 'waitPath', 'baselinePath']) {
       if (typeof live[key] === 'string' && /^[a-z0-9/:_-]{1,60}$/i.test(live[key] as string)) details[`live${key[0].toUpperCase()}${key.slice(1)}`] = live[key] as string
     }
+  }
+  if (payload.event === 'usage-limit' && typeof payload.usageLimitActive === 'boolean') {
+    details.usageLimitActive = payload.usageLimitActive
+  }
+  if (payload.event === 'human-verification' && typeof payload.humanVerificationActive === 'boolean') {
+    details.humanVerificationActive = payload.humanVerificationActive
   }
   if (typeof context.questionAccepted === 'boolean') details.questionAccepted = context.questionAccepted
   if (typeof context.computerAccepted === 'boolean') details.computerAccepted = context.computerAccepted

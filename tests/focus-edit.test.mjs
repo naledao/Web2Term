@@ -415,3 +415,73 @@ test('one outstanding runtime edit excludes a second; missing acknowledgement ca
   assert.equal(f.runtime.focusSending, false)
   assert.equal(f.runtime.focusRevision, null)
 })
+
+test('tracker filter blocks only non-main-frame analytics/ad hosts and never touches core or BotGuard origins', () => {
+  const match = requestExports.shouldBlockTrackerRequest
+  assert.equal(match({ url: 'https://www.googletagmanager.com/gtag/js?id=G-TEST', resourceType: 'script' }), 'www.googletagmanager.com')
+  assert.equal(match({ url: 'https://WWW.GOOGLE-ANALYTICS.COM/g/collect', resourceType: 'xhr' }), 'www.google-analytics.com')
+  assert.equal(match({ url: 'https://analytics.google.com/g/collect', resourceType: 'ping' }), 'analytics.google.com')
+  assert.equal(match({ url: 'https://googleads.g.doubleclick.net/pagead/viewthroughconversion/1/', resourceType: 'script' }), 'googleads.g.doubleclick.net')
+  assert.equal(match({ url: 'https://ad.doubleclick.net/ccm/s/collect', resourceType: 'xhr' }), 'ad.doubleclick.net')
+  assert.equal(match({ url: 'https://stats.g.doubleclick.net/g/collect', resourceType: 'xhr' }), 'stats.g.doubleclick.net')
+  assert.equal(match({ url: 'https://www.googletagmanager.com/', resourceType: 'mainFrame' }), null)
+  assert.equal(match({ url: 'chrome-extension://www.googletagmanager.com/a.js', resourceType: 'script' }), null)
+  for (const allowed of [
+    'https://aistudio.google.com/prompts/new_chat',
+    'https://www.google.com/js/bg/abc.js',
+    'https://waa-pa.clients6.google.com/$rpc/test',
+    'https://alkalimakersuite-pa.clients6.google.com/$rpc/test',
+    'https://apis.google.com/js/api.js',
+    'https://www.gstatic.com/foo.js',
+    'https://accounts.google.com/signin',
+    'https://challenges.cloudflare.com/turnstile'
+  ]) {
+    assert.equal(match({ url: allowed, resourceType: 'script' }), null, allowed)
+  }
+})
+
+test('shared session onBeforeRequest registers once and combines tracker blocking with passive backend-api observation', () => {
+  for (const observerFirst of [false, true]) {
+    const registrations = [], observed = [], logged = []
+    const ses = {
+      webRequest: {
+        onBeforeRequest(filter, listener) {
+          registrations.push({ filter, listener })
+        }
+      }
+    }
+    const sandboxExports = {}
+    new Script(ts.transpileModule(readFileSync(new URL('../src/main/focus-edit-request.ts', import.meta.url), 'utf8'), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+    }).outputText).runInNewContext({
+      exports: sandboxExports, Buffer, URL,
+      console: { info: message => logged.push(message) }
+    })
+    const frame = { processId: 1, routingId: 2 }
+    const contents = { id: 42, session: ses, mainFrame: frame, isDestroyed: () => false, getURL: () => 'https://chatgpt.com/c/one' }
+    let stop = () => {}
+    if (observerFirst) {
+      stop = sandboxExports.observeFocusPageRequest(contents, 'https://chatgpt.com', details => observed.push(details.url))
+      sandboxExports.installSessionTrackerFilter(ses, 'persist:chatgpt')
+    } else {
+      sandboxExports.installSessionTrackerFilter(ses, 'persist:chatgpt')
+      stop = sandboxExports.observeFocusPageRequest(contents, 'https://chatgpt.com', details => observed.push(details.url))
+    }
+    assert.equal(registrations.length, 1)
+    assert.deepEqual(Array.from(registrations[0].filter.urls), ['*://*/*'])
+    const dispatch = details => {
+      let answer
+      registrations[0].listener(details, result => { answer = result })
+      return answer
+    }
+    assert.equal(dispatch({ url: 'https://www.googletagmanager.com/gtag/js', resourceType: 'script', webContentsId: 42, frame }).cancel, true)
+    assert.equal(dispatch({ url: 'https://www.googletagmanager.com/gtm.js', resourceType: 'script', webContentsId: 42, frame }).cancel, true)
+    assert.equal(logged.length, 1, 'each blocked host logs once per session')
+    assert.deepEqual(Object.keys(dispatch({ url: 'https://chatgpt.com/backend-api/conversation', resourceType: 'xhr', webContentsId: 42, frame })), [])
+    assert.deepEqual(Object.keys(dispatch({ url: 'https://chatgpt.com/assets/app.js', resourceType: 'script', webContentsId: 42, frame })), [])
+    assert.deepEqual(observed, ['https://chatgpt.com/backend-api/conversation'])
+    stop()
+    assert.deepEqual(Object.keys(dispatch({ url: 'https://chatgpt.com/backend-api/conversation', resourceType: 'xhr', webContentsId: 42, frame })), [])
+    assert.equal(observed.length, 1, 'disposed observer no longer receives events')
+  }
+})

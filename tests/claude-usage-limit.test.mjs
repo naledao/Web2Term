@@ -1,0 +1,362 @@
+// Offline regression tests for Claude usage-limit detection, validation, and reply-log privacy.
+// No Electron, browser session, network or shell.
+// Run: node --test tests/claude-usage-limit.test.mjs
+import assert from 'node:assert/strict'
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { Script } from 'node:vm'
+import ts from 'typescript'
+
+const moduleCache = new Map()
+function loadTsModule(moduleUrl, mocks = {}) {
+  const filePath = typeof moduleUrl === 'string' && moduleUrl.startsWith('.')
+    ? fileURLToPath(new URL(moduleUrl, import.meta.url))
+    : moduleUrl
+  if (moduleCache.has(filePath)) return moduleCache.get(filePath)
+  const source = readFileSync(filePath, 'utf8')
+  const exports = {}
+  const module = { exports }
+  moduleCache.set(filePath, exports)
+  new Script(ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+  }).outputText).runInNewContext({
+    exports,
+    module,
+    require(name) {
+      if (Object.hasOwn(mocks, name)) return mocks[name]
+      if (name.startsWith('.')) {
+        const candidate = resolve(dirname(filePath), name + '.ts')
+        if (existsSync(candidate)) return loadTsModule(candidate, mocks)
+      }
+      throw new Error(`Unexpected require(${name}) in ${filePath}`)
+    },
+    process: { platform: 'win32', env: {} },
+    console,
+    Buffer
+  })
+  return module.exports
+}
+
+const typesExports = loadTsModule('../src/shared/types.ts')
+const { CLAUDE_PAGE } = loadTsModule('../src/shared/platforms.ts')
+const { replyDiagnosticMetadata } = loadTsModule('../src/main/reply-log.ts', {
+  'node:fs': { appendFileSync() {}, mkdirSync() {} },
+  'node:os': { tmpdir: () => '/tmp' },
+  'node:path': { join: (...parts) => parts.join('/') }
+})
+const interceptorSource = readFileSync(new URL('../src/main/injected/send-interceptor.js', import.meta.url), 'utf8')
+
+class ElementFixture {
+  nodeType = 1
+  isConnected = true
+  parentElement = null
+  position = 0
+  rendered = true
+  disabled = false
+
+  constructor(tag, attributes = {}, content = []) {
+    this.tagName = tag.toUpperCase()
+    this.attributes = attributes
+    this.childNodes = (Array.isArray(content) ? content : [content]).map(child =>
+      typeof child === 'string' ? { nodeType: 3, nodeValue: child, parentElement: this } : child
+    )
+    for (const child of this.childNodes) child.parentElement = this
+  }
+
+  get className() { return this.attributes.class || '' }
+  get children() { return this.childNodes.filter(child => child.nodeType === 1) }
+  get textContent() {
+    return this.childNodes.map(child => child.nodeType === 3 ? child.nodeValue : child.textContent).join('')
+  }
+  get innerText() {
+    const blocks = new Set(['DIV', 'P', 'SECTION', 'ARTICLE', 'LI', 'BR', 'BUTTON'])
+    const parts = []
+    for (const child of this.childNodes) {
+      if (child.nodeType === 3) parts.push(child.nodeValue)
+      else if (blocks.has(child.tagName)) parts.push('\n' + child.innerText + '\n')
+      else parts.push(child.innerText)
+    }
+    return parts.join('')
+  }
+  getAttribute(name) { return this.attributes[name] ?? null }
+  getClientRects() {
+    for (let node = this; node; node = node.parentElement) if (!node.rendered) return []
+    return [{}]
+  }
+  compareDocumentPosition(other) { return this.position < other.position ? 4 : this.position > other.position ? 2 : 0 }
+  descendants() {
+    return this.children.flatMap(child => [child, ...child.descendants()])
+  }
+  matches(selector) {
+    if (selector.includes(',')) return selector.split(',').some(part => this.matches(part.trim()))
+    const compound = selector.match(/(?:^[a-z]+|\.[a-z0-9_-]+|\[[^\]]+\])/gi)
+    if (!compound || compound.join('') !== selector.trim()) return false
+    return compound.every(part => {
+      if (/^[a-z]+$/i.test(part)) return this.tagName.toLowerCase() === part.toLowerCase()
+      if (part.startsWith('.')) return this.className.split(/\s+/).includes(part.slice(1))
+      const match = /^\[([\w-]+)(?:([*^$~]?=)"([^"]*)")?\]$/.exec(part)
+      if (!match) return false
+      const value = this.getAttribute(match[1])
+      if (value === null) return false
+      if (!match[2]) return true
+      if (match[2] === '~=') return value.split(/\s+/).includes(match[3])
+      if (match[2] === '*=') return value.includes(match[3])
+      if (match[2] === '^=') return value.startsWith(match[3])
+      if (match[2] === '$=') return value.endsWith(match[3])
+      return value === match[3]
+    })
+  }
+  querySelectorAll(selector) { return this.descendants().filter(node => node.matches(selector)) }
+  querySelector(selector) { return this.querySelectorAll(selector)[0] || null }
+  closest(selector) {
+    for (let node = this; node; node = node.parentElement) if (node.matches(selector)) return node
+    return null
+  }
+  contains(other) { return this === other || this.descendants().includes(other) }
+  focus() { if (this._doc) this._doc.activeElement = this }
+  dispatchEvent() {}
+}
+
+const el = (tag, attrs = {}, content = []) => new ElementFixture(tag, attrs, content)
+
+function createHarness(nodes = [], page = CLAUDE_PAGE) {
+  const events = []
+  const timers = new Map()
+  let timerSerial = 0
+  let notifyMutation = () => {}
+  let now = 1_700_000_000_000
+  const body = el('body', {}, nodes)
+  const location = { pathname: '/chat/0a0b0793-3885-3a9b-8a13-3faad6be5a40' }
+  const document = {
+    body,
+    activeElement: null,
+    addEventListener() {},
+    removeEventListener() {},
+    createRange() { return { selectNodeContents() {} } },
+    execCommand(cmd, _ui, value) {
+      if (cmd === 'insertText' && this.activeElement) {
+        this.activeElement.childNodes = [{ nodeType: 3, nodeValue: String(value ?? ''), parentElement: this.activeElement }]
+      }
+      return true
+    },
+    querySelectorAll(selector) {
+      ;[body, ...body.descendants()].forEach((node, index) => { node.position = index })
+      return body.querySelectorAll(selector)
+    },
+    querySelector(selector) { return this.querySelectorAll(selector)[0] || null }
+  }
+  for (const node of [body, ...body.descendants()]) node._doc = document
+  const window = { getSelection() { return { removeAllRanges() {}, addRange() {} } } }
+  const instrumented = interceptorSource.replace(
+    'window[STATE_KEY] = {',
+    'window.__usageLimitTest = { checkUsageLimit, readUsageLimitBanner, scheduleUsageLimitCheck };\nwindow[STATE_KEY] = {'
+  )
+  new Script(instrumented).runInNewContext({
+    window,
+    document,
+    location,
+    Date: Object.assign(function FakeDate() { return new Date(now) }, { now: () => now }),
+    Element: ElementFixture,
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3, DOCUMENT_POSITION_FOLLOWING: 4, DOCUMENT_POSITION_PRECEDING: 2 },
+    MutationObserver: class {
+      constructor(callback) { notifyMutation = callback }
+      observe() {}
+    },
+    getComputedStyle: () => ({ visibility: 'visible' }),
+    setTimeout(callback, delay) { const id = ++timerSerial; timers.set(id, { callback, delay }); return id },
+    clearTimeout(id) { timers.delete(id) },
+    console: { log(line) { if (line.startsWith('[cmd-terminal] ')) events.push(JSON.parse(line.slice('[cmd-terminal] '.length))) } }
+  })
+  const controller = window.__cmdTerminalInterceptor
+  controller.configure({ enabled: true, computerPageEpoch: 'epoch-1', page })
+  return {
+    controller,
+    events,
+    api: window.__usageLimitTest,
+    setNow(value) { now = value },
+    advance(ms) { now += ms },
+    navigate(path) { location.pathname = path },
+    replaceNodes(next) {
+      body.childNodes = next
+      for (const node of next) node.parentElement = body
+    },
+    mutate() { notifyMutation() },
+    flushTimers(delay) {
+      for (const [id, timer] of [...timers]) {
+        if (delay !== undefined && timer.delay !== delay) continue
+        timers.delete(id)
+        timer.callback()
+      }
+    },
+    limitEvents() {
+      return events.filter(event => event.event === 'usage-limit')
+    }
+  }
+}
+
+test('detects Claude screenshot banner with bold span and Pro upsell sibling', () => {
+  const h = createHarness([
+    el('header', {}, [el('span', {}, 'Free plan'), el('button', {}, 'Upgrade')]),
+    el('div', {}, [
+      el('div', {}, ['You are ', el('strong', {}, 'out of free messages'), ' until 3:10 AM']),
+      el('div', {}, [
+        el('p', {}, 'Keep chatting now with Pro'),
+        el('p', {}, '$20 billed monthly · Cancel anytime'),
+        el('button', {}, 'Upgrade')
+      ])
+    ])
+  ])
+
+  h.flushTimers(600)
+  const [event] = h.limitEvents()
+  assert.ok(event)
+  assert.equal(event.usageLimitActive, true)
+  assert.equal(event.usageLimitMessage, 'You are out of free messages until 3:10 AM')
+  assert.equal(event.usageLimitResetLabel, '3:10 AM')
+  assert.equal(event.pagePath, '/chat/0a0b0793-3885-3a9b-8a13-3faad6be5a40')
+  assert.equal(event.computerPageEpoch, 'epoch-1')
+
+  // Repeated scan does not duplicate the event.
+  h.mutate()
+  h.flushTimers(600)
+  assert.equal(h.limitEvents().length, 1)
+
+  // Focus snapshot surfaces the validated usageLimit object.
+  const snap = h.controller.focusSnapshot()
+  assert.ok(typesExports.validPageUsageLimit(snap.usageLimit))
+  assert.equal(snap.usageLimit.message, 'You are out of free messages until 3:10 AM')
+  assert.equal(snap.usageLimit.resetLabel, '3:10 AM')
+})
+
+test('merges sibling reset line and supports English/Chinese Claude limit variants', () => {
+  const cases = [
+    {
+      nodes: [el('div', {}, [el('div', {}, ['You are ', el('strong', {}, 'out of free messages')]), el('div', {}, 'until 3:10 AM')])],
+      resetLabel: '3:10 AM'
+    },
+    {
+      nodes: [el('p', {}, 'You’re out of free messages until 4:15 p.m.')],
+      resetLabel: '4:15 p.m.'
+    },
+    {
+      nodes: [el('p', {}, "You've reached your 5-hour limit. Resets at 6:00 PM.")],
+      resetLabel: '6:00 PM'
+    },
+    {
+      nodes: [el('p', {}, 'Your free message limit resets in 2 hours')],
+      resetLabel: 'in 2 hours'
+    },
+    {
+      nodes: [el('p', {}, "You've hit your weekly limit · resets Tue 9:00 AM")],
+      resetLabel: 'Tue 9:00 AM'
+    },
+    {
+      nodes: [el('p', {}, '您的免费消息已用完，将于 3:10 恢复')],
+      resetLabel: '3:10'
+    },
+    {
+      nodes: [el('p', {}, 'You are out of free messages. Try again after upgrading to Pro.')],
+      resetLabel: undefined
+    }
+  ]
+
+  for (const item of cases) {
+    const h = createHarness(item.nodes)
+    h.flushTimers(600)
+    const event = h.limitEvents().at(-1)
+    assert.ok(event && event.usageLimitActive === true)
+    assert.equal(event.usageLimitResetLabel, item.resetLabel)
+  }
+})
+
+test('ignores upsells, remaining counters, hidden nodes, messages, editors, code, and navigation', () => {
+  const hidden = el('div', {}, 'You are out of free messages until 3:10 AM')
+  hidden.rendered = false
+  const h = createHarness([
+    el('header', {}, 'You are out of free messages until 3:10 AM'),
+    el('nav', {}, [el('a', { href: '/chat/123' }, 'You are out of free messages until 3:10 AM')]),
+    el('aside', {}, 'You are out of free messages until 3:10 AM'),
+    el('div', { 'data-testid': 'assistant-message' }, 'You are out of free messages until 3:10 AM'),
+    el('div', { 'data-testid': 'user-message' }, 'You are out of free messages until 3:10 AM'),
+    el('div', { class: 'group/message-row ms-auto' }, 'You are out of free messages until 3:10 AM'),
+    el('div', { contenteditable: 'true', 'data-testid': 'chat-input' }, 'You are out of free messages until 3:10 AM'),
+    el('pre', {}, [el('code', {}, 'You are out of free messages until 3:10 AM')]),
+    el('blockquote', {}, 'You are out of free messages until 3:10 AM'),
+    el('div', { 'aria-hidden': 'true' }, 'You are out of free messages until 3:10 AM'),
+    hidden,
+    el('div', {}, 'Free plan · Upgrade'),
+    el('div', {}, 'Keep chatting now with Pro · $20 billed monthly · Cancel anytime'),
+    el('div', {}, '3 free messages remaining')
+  ])
+  h.flushTimers(600)
+  assert.equal(h.limitEvents().length, 0)
+  assert.equal(h.controller.focusSnapshot().usageLimit, null)
+})
+
+test('preserves detectedAt across SPA path change and emits clear event when banner disappears', () => {
+  const h = createHarness([el('p', {}, 'You are out of free messages until 3:10 AM')])
+  h.flushTimers(600)
+  const first = h.controller.focusSnapshot().usageLimit
+  assert.ok(first)
+
+  h.advance(10_000)
+  h.navigate('/new')
+  h.mutate()
+  h.flushTimers(600)
+  const second = h.controller.focusSnapshot().usageLimit
+  assert.equal(second.path, '/new')
+  assert.equal(second.detectedAt, first.detectedAt)
+  assert.equal(h.limitEvents().length, 2)
+
+  h.replaceNodes([])
+  h.mutate()
+  h.flushTimers(600)
+  const cleared = h.limitEvents().at(-1)
+  assert.equal(cleared.usageLimitActive, false)
+  assert.equal(h.controller.focusSnapshot().usageLimit, null)
+})
+
+test('sendRaw emits usage-limit before send-failed when send button stays disabled', async () => {
+  const sendButton = el('button', { 'data-testid': 'chat-input-send', 'aria-label': 'Send message' }, '↑')
+  sendButton.disabled = true
+  const composer = el('div', { contenteditable: 'true', 'data-testid': 'chat-input' }, '')
+  const h = createHarness([
+    el('p', {}, 'You are out of free messages until 3:10 AM'),
+    composer,
+    sendButton
+  ])
+  // Simulate immediate deadline expiry on the send loop before the 600ms debounce timer fires.
+  const pending = h.controller.sendRaw('command output')
+  h.advance(20_000)
+  h.flushTimers()
+  const outcome = await pending
+  assert.equal(outcome, 'stuck')
+  const limitIndex = h.events.findIndex(event => event.event === 'usage-limit' && event.usageLimitActive === true)
+  const failIndex = h.events.findIndex(event => event.event === 'send-failed')
+  assert.ok(limitIndex >= 0, 'expected usage-limit event')
+  assert.ok(failIndex > limitIndex, 'usage-limit must arrive before send-failed')
+})
+
+test('validPageUsageLimit, formatUsageLimitSummary, and replyDiagnosticMetadata stay clean', () => {
+  assert.equal(typesExports.formatUsageLimitSummary({ resetLabel: '3:10 AM' }), 'Claude 消息额度已用完（恢复时间：3:10 AM）')
+  assert.equal(typesExports.formatUsageLimitSummary({}), 'Claude 消息额度已用完')
+  assert.equal(typesExports.validPageUsageLimit({ message: '', path: '/chat/1', detectedAt: 1 }), false)
+  assert.equal(typesExports.validPageUsageLimit({ message: 'Out of free messages', path: 'bad', detectedAt: 1 }), false)
+
+  const meta = replyDiagnosticMetadata('claude', {
+    event: 'usage-limit',
+    usageLimitActive: true,
+    usageLimitMessage: 'You are out of free messages until 3:10 AM',
+    usageLimitResetLabel: '3:10 AM'
+  }, { viewId: 1, conversationId: '0a0b0793-3885-3a9b-8a13-3faad6be5a40', mainPendingQuestion: false })
+  assert.deepEqual(JSON.parse(JSON.stringify(meta)), {
+    platformId: 'claude',
+    event: 'usage-limit',
+    viewId: 1,
+    conversationId: '0a0b0793-3885-3a9b-8a13-3faad6be5a40',
+    mainPendingQuestion: false,
+    usageLimitActive: true
+  })
+})

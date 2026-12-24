@@ -56,7 +56,7 @@ import ConversationTranscript from './components/ConversationTranscript'
 import FocusChatView from './components/FocusChatView'
 import type { ChatView } from '@shared/focus-chat'
 import { DEFAULT_CHAT_VIEW, FOCUS_TOOL_LABELS, focusPlatformLabels, supportsFocusView } from '@shared/focus-chat'
-import { ACCOUNT_PLATFORM_IDS, DEFAULT_PLATFORM_ACCOUNT, DEFAULT_PLATFORM_ACCOUNT_ID, supportsPlatformAccounts } from '@shared/platform-accounts'
+import { ACCOUNT_PLATFORM_IDS, accountHasQuota, DEFAULT_PLATFORM_ACCOUNT, DEFAULT_PLATFORM_ACCOUNT_ID, supportsPlatformAccounts } from '@shared/platform-accounts'
 import type { AccountPlatformId, PlatformAccount } from '@shared/platform-accounts'
 import QuestionChatPanel from './components/QuestionChatPanel'
 import {
@@ -74,7 +74,7 @@ import { terminalCommandHistory } from './terminal-command-history'
 import brandIcon from './assets/brand-icon.png'
 import type { IApi as FilemanagerApi, IEntity as FilemanagerEntity } from '@svar-ui/react-filemanager'
 import type { CSSProperties, FormEvent, JSX, PointerEvent as ReactPointerEvent, ReactNode } from 'react'
-import { CHATGPT_DOT_HOME, CHATGPT_ORIGIN, isChatgptDotUrl, isQuestionPayload, canEditTerminalNotes, terminalNotesOwnerKey } from '@shared/types'
+import { CHATGPT_DOT_HOME, CHATGPT_ORIGIN, formatHumanVerificationSummary, formatUsageLimitSummary, isChatgptDotUrl, isQuestionPayload, canEditTerminalNotes, terminalNotesOwnerKey } from '@shared/types'
 import { sshWorkingDirectory } from '@shared/ssh-directory'
 import { isPdfPath } from '@shared/pdf-preview'
 import './components/CommandViewer.css'
@@ -114,7 +114,9 @@ const INITIAL_EMBED_STATE: EmbedState = {
   canGoBack: false,
   canGoForward: false,
   conversationId: null,
-  botCheckSince: null
+  botCheckSince: null,
+  usageLimit: null,
+  humanVerification: null
 }
 
 function isGoogleSignInRejected(url: string): boolean {
@@ -763,6 +765,21 @@ export default function App({ sessionId, windowVisible, sessionKind, project, po
   }), [embed.accountIds, embed.claudeAccountId])
   const accountId = supportsPlatformAccounts(platformId) ? accountIds[platformId] : DEFAULT_PLATFORM_ACCOUNT_ID
   const accountScope = supportsPlatformAccounts(platformId) && accountId !== DEFAULT_PLATFORM_ACCOUNT_ID ? accountId : undefined
+  const currentPlatformAccount = supportsPlatformAccounts(platformId)
+    ? platformAccounts[platformId]?.find(account => account.id === accountId)
+    : undefined
+  const usageLimit = embed.usageLimit ?? null
+  const usageLimitKey = usageLimit ? `${platformId}:${accountId}:${usageLimit.path}:${usageLimit.message}:${usageLimit.resetLabel ?? ''}` : ''
+  const [dismissedUsageLimitKey, setDismissedUsageLimitKey] = useState('')
+  useEffect(() => {
+    if (!usageLimitKey && dismissedUsageLimitKey) setDismissedUsageLimitKey('')
+  }, [usageLimitKey, dismissedUsageLimitKey])
+  const humanVerification = embed.humanVerification ?? null
+  const humanVerificationKey = humanVerification ? `${platformId}:${accountId}:${humanVerification.path}:${humanVerification.message}` : ''
+  const [dismissedHumanVerificationKey, setDismissedHumanVerificationKey] = useState('')
+  useEffect(() => {
+    if (!humanVerificationKey && dismissedHumanVerificationKey) setDismissedHumanVerificationKey('')
+  }, [humanVerificationKey, dismissedHumanVerificationKey])
   const conversationMessagesReady = conversationTranscript.ownerKey === transcriptScrollKey
   const conversationMessages = conversationMessagesReady ? conversationTranscript.messages : EMPTY_MESSAGES
   const isAuto = automation?.mode === 'auto'
@@ -1924,6 +1941,10 @@ export default function App({ sessionId, windowVisible, sessionKind, project, po
   const chatSurfaceVisible = !sshDialogOpen && !terminalModalOpen && !pdfPreview && !sshTextEditor && !imagePreview && !globalModalOpen && !promptOpen && !toolsOpen && !toolWindowOpen && !commandPreviewOpen && !remoteRipgrepVisible && !notesAccountDialog && !questionModalVisible
   const nativeEmbedVisible = !placeholderToggle && !isFocusView && !leavingView && chatSurfaceVisible
   const showGoogleSignInNotice = !showFocusView && !showLocalView && !switchingPlatform && isGoogleSignInRejected(embed.url)
+  const showUsageLimitNotice = !showFocusView && !showLocalView && !switchingPlatform && !!usageLimit && dismissedUsageLimitKey !== usageLimitKey
+  const usageLimitSummary = usageLimit ? formatUsageLimitSummary(usageLimit, activePlatformLabel || platformId) : ''
+  const showHumanVerificationNotice = !showFocusView && !showLocalView && !switchingPlatform && !!humanVerification && dismissedHumanVerificationKey !== humanVerificationKey
+  const humanVerificationSummary = humanVerification ? formatHumanVerificationSummary(activePlatformLabel || platformId) : ''
   const visibilityBlockers = [
     sshDialogOpen && 'sshDialogOpen',
     terminalModalOpen && 'terminalModalOpen',
@@ -2533,6 +2554,44 @@ export default function App({ sessionId, windowVisible, sessionKind, project, po
         </div>
         <OperationBlockNotice placement="stage" notice={scopedNotice(stageOperationNotice)}
           onDismiss={dismissStageOperation} onAction={operationNoticeAction} />
+        {showHumanVerificationNotice && humanVerification ? (
+          <div className="stage__usage-limit-notice stage__human-verification-notice" role="alert">
+            <div className="stage__usage-limit-text">
+              <strong>{humanVerificationSummary}</strong>
+              <span className="stage__usage-limit-detail" title={humanVerification.message}>{humanVerification.message}</span>
+            </div>
+            <div className="stage__usage-limit-actions">
+              <button type="button" className="stage__usage-limit-dismiss"
+                onClick={() => setDismissedHumanVerificationKey(humanVerificationKey)}>
+                收起
+              </button>
+            </div>
+          </div>
+        ) : null}
+        {showUsageLimitNotice && usageLimit ? (
+          <div className="stage__usage-limit-notice" role="alert">
+            <div className="stage__usage-limit-text">
+              <strong>{usageLimitSummary}</strong>
+              <span className="stage__usage-limit-detail" title={usageLimit.message}>{usageLimit.message}</span>
+            </div>
+            <div className="stage__usage-limit-actions">
+              {supportsPlatformAccounts(platformId) ? (
+                accountHasQuota(currentPlatformAccount) ? (
+                  <button type="button" className="stage__sign-in-retry"
+                    onClick={() => { void setPlatformAccountQuota(accountId, false).catch(() => {}) }}>
+                    标记无额度
+                  </button>
+                ) : (
+                  <span className="stage__usage-limit-tag">已标为无额度</span>
+                )
+              ) : null}
+              <button type="button" className="stage__usage-limit-dismiss"
+                onClick={() => setDismissedUsageLimitKey(usageLimitKey)}>
+                收起
+              </button>
+            </div>
+          </div>
+        ) : null}
         {/*
           The main process sizes the native chatgpt.com view to cover this box
           exactly, so nothing may overlap it — a native view always paints above
@@ -3501,6 +3560,28 @@ ${record.command}`
             正在通过安全校验（Cloudflare），页面加载后会自动继续
             {botCheckElapsed > 0 ? ` · 已等待 ${botCheckElapsed}s` : ''}
           </span>
+        ) : null}
+        {humanVerification ? (
+          <button type="button" className="usage-limit-pill human-verification-pill" role="alert"
+            title={`${humanVerificationSummary}\n${humanVerification.message}`}
+            onClick={() => {
+              setDismissedHumanVerificationKey('')
+              if (placeholderToggle) selectChatView('original')
+            }}>
+            <span className="dot dot--busy" aria-hidden="true" />
+            需真人验证
+          </button>
+        ) : null}
+        {usageLimit ? (
+          <button type="button" className="usage-limit-pill" role="status"
+            title={`${usageLimitSummary}\n${usageLimit.message}`}
+            onClick={() => {
+              setDismissedUsageLimitKey('')
+              if (placeholderToggle) selectChatView('original')
+            }}>
+            <span className="dot dot--busy" aria-hidden="true" />
+            {usageLimit.resetLabel ? `额度已用完 · ${usageLimit.resetLabel}` : '额度已用完'}
+          </button>
         ) : null}
         {embed.isLoading && <span className="dot dot--busy" role="status" aria-label="网页加载中" />}
         {isFocusView ? <span className="workbench-page-status">{embed.isLoading ? '网页加载中' : taskRunning ? automation?.paused ? '任务已暂停' : '任务进行中' : chatTargetLabel}</span> : executionBar}

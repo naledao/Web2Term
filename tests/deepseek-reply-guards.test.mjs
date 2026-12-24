@@ -1821,7 +1821,7 @@ test('ingested DeepSeek raw state defers while CDP read is pending and ignores s
   staleLiveApp.tick(250)
   assert.equal(staleLiveApp.commands().length, 0, 'stale history ignored on live wait')
 
-  // Pending CDP response read defers leak handling until the raw record arrives.
+  // Pending injected response read defers leak handling until the raw record arrives.
   const pendingApp = fixture([userTurn('1')], DEEPSEEK_PAGE, { origin: 'https://chat.deepseek.com' })
   pendingApp.confirmSend()
   pendingApp.controller.updateDeepSeekRawState({ attached: true, pending: 1, lastSeenEndpoint: 'completion', lastError: '' })

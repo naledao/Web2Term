@@ -33,8 +33,9 @@ import { validFocusModelSettingDiagnostic, type FocusCancelDialogChoice, type Fo
 import { cleanAiStudioConversationTitle, cleanGeminiConversationTitle, focusInterceptorPage, supportsFocusView, validFocusCancelDialog, validFocusComposerModes, validFocusModelLabel, validFocusModelSettings, validFocusModelValue, validFocusParts, validFocusReplyRetry, validFocusSendFailure, validGeminiComposerMode, validGeminiFocusProgress } from '../shared/focus-chat'
 import type { GroupSyncSnapshot } from '../shared/group-chat'
 import type { DotReplyRecovery } from './focus-chat'
+import deepSeekRawCaptureSource from './injected/deepseek-raw-capture.js?raw'
 import { sendPageFiles } from './page-files'
-import { DeepSeekRawCapture } from './deepseek-raw-capture'
+import { DeepSeekRawLog } from './deepseek-raw-capture'
 import { sendQuestionChatAttachment } from './question-chat-send'
 import { writeRawSendDiagnostic } from './raw-send-log'
 import { writeInjectionPlanDiagnostic, writePromptDiagnostic } from './prompt-log'
@@ -43,7 +44,7 @@ import { writeReplyDiagnostic } from './reply-log'
 import type { CompletionDisposition } from './reply-log'
 import { describeNavUrl, writeNavDiagnostic } from './nav-diag-log'
 import { roundBounds, sameBounds, writeEmbedVisibilityDiagnostic } from './embed-visibility-log'
-import { observeFocusEditRequest, observeFocusPageRequest } from './focus-edit-request'
+import { installSessionTrackerFilter, observeFocusEditRequest, observeFocusPageRequest } from './focus-edit-request'
 import { smartUiSubmission } from './focus-ui-request'
 import { dispatchFocusUiClick } from './focus-ui-click'
 import { readNativeFocusCitation } from './focus-citation-read'
@@ -62,8 +63,8 @@ import { validDotFocusChoice } from '../shared/focus-smart-ui'
 import { parseReadFilesRequest } from '../shared/file-requests'
 import type { FileSendOutcome } from '../shared/file-requests'
 import type { PreparedFileResult, PreparedAttachment } from './file-access'
-import { CHATGPT_DOT_HOME, CHATGPT_DOT_SURFACE, FALLBACK_ENVIRONMENT, buildTerminalPromptParts, fileReadingPlatform, isChatgptDotUrl, isConversationId,
-  REPLY_PROTOCOL_VERSION, REPLY_PROTOCOL_SECTION, TERMINAL_PROMPT_ROLE_SECTION, replyProtocolReminderFor, withReplyProtocol } from '../shared/types'
+import { CHATGPT_DOT_HOME, CHATGPT_DOT_SURFACE, FALLBACK_ENVIRONMENT, buildTerminalPromptParts, fileReadingPlatform, formatUsageLimitSummary, isChatgptDotUrl, isConversationId,
+  validPageHumanVerification, validPageUsageLimit, REPLY_PROTOCOL_VERSION, REPLY_PROTOCOL_SECTION, TERMINAL_PROMPT_ROLE_SECTION, replyProtocolReminderFor, withReplyProtocol } from '../shared/types'
 import { CHATGPT_DOT_PAGE } from '../shared/platforms'
 import type { ChatPlatform } from '../shared/platforms'
 import type {
@@ -75,6 +76,8 @@ import type {
   InterceptorPageEvent,
   InterceptorStatus,
   CommandRecoveryState,
+  PageHumanVerification,
+  PageUsageLimit,
   TerminalPromptParts,
   PendingQuestionItem,
   ParsedAction,
@@ -135,6 +138,7 @@ function chromeLikeUserAgent(): string {
 /** Also used by isolated chat workers that can be the first view in a partition. */
 export function prepareChatBrowserIdentity(partition: string): string {
   installChromeIdentity(partition)
+  installSessionTrackerFilter(session.fromPartition(partition), partition)
   return process.env.EMBED_USER_AGENT ?? chromeLikeUserAgent()
 }
 
@@ -489,6 +493,9 @@ export interface EmbedHandlers {
   onPageFinishedLoad?(conversationId: string | null): void
   onReplyError?(groupTurnId?: string, error?: string): void
   onReplyRerun?(): void
+  onUsageLimit?(limit: PageUsageLimit | null, groupTurnId?: string): void
+  onUsageLimitBlocked?(limit: PageUsageLimit, groupTurnId?: string): void
+  onHumanVerification?(verification: PageHumanVerification | null): void
   /** Expanded thinking/search parts captured after deferred disclosure expansion. */
   onAssistantReasoning?(messageId: string, parts: FocusPart[]): void
   onReviewReply?(messageId: string, text: string, token: string, pageCurrent: () => boolean, command?: ParsedCommand): void
@@ -553,7 +560,7 @@ export class ChatGptEmbed {
   private idleBackgroundThrottled = false
   private interruptThrottleProbe?: (reason: string) => void
   private selectionQuestion: SelectionQuestion | null = null
-  private deepseekRawCapture: DeepSeekRawCapture | null = null
+  private deepseekRawLog: DeepSeekRawLog | null = null
   private bounds: EmbedBounds = { x: 0, y: 0, width: 0, height: 0 }
   private visible = true
   /** Dedupe key of the last conversation handed to the store. */
@@ -571,6 +578,10 @@ export class ChatGptEmbed {
   private botCheckSince: number | null = null
   /** Poll watching a bot check resolve itself; see `beginBotCheckWait`. */
   private botCheckTimer: NodeJS.Timeout | null = null
+  /** Current visible message/usage limit banner reported by the injected script. */
+  private usageLimit: PageUsageLimit | null = null
+  /** Current visible human-verification / CAPTCHA popup reported by the injected script. */
+  private humanVerification: PageHumanVerification | null = null
   /** The current temporary chat's id (`ChatPlatform.ephemeralChat`), read from the page. */
   private static readonly DEFERRED_CONVERSATION_REPORT_TIMEOUT_MS = 60_000
   private static readonly MAX_DEFERRED_CONVERSATION_REPORTS = 8
@@ -807,8 +818,7 @@ export class ChatGptEmbed {
       this.selectionQuestion.setVisible(this.visible)
     }
     if (this.platform.id === 'deepseek') {
-      this.deepseekRawCapture = new DeepSeekRawCapture()
-      this.deepseekRawCapture.attach(contents)
+      this.deepseekRawLog = new DeepSeekRawLog()
     }
 
     /*
@@ -1003,6 +1013,7 @@ export class ChatGptEmbed {
     // The injected script reports through console.log, because the page has no
     // preload and therefore no IPC bridge. This is a one-way, parse-only channel.
     contents.on('console-message', (details) => {
+      if (this.deepseekRawLog?.consumeConsoleMessage(details.message)) return
       this.handlePageReport(details.message)
     })
 
@@ -1051,6 +1062,7 @@ export class ChatGptEmbed {
     contents.on('dom-ready', () => {
       this.geminiFocusHome = { chosen: false }
       this.keepRenderingWhileHidden()
+      if (this.platform.id === 'deepseek') void this.installDeepSeekRawCapture()
       void this.installTheme()
       void this.installSelectionQuestion()
     })
@@ -1774,6 +1786,7 @@ export class ChatGptEmbed {
     if (contents.isDestroyed() || contents.isCrashed()) return 'view-closed'
     if (this.visible || view.getVisible()) return 'view-visible'
     if (this.botCheckSince !== null) return 'bot-check'
+    if (this.humanVerification !== null) return 'human-verification'
     if (!this.firstLoadDone || contents.isLoadingMainFrame()) return 'main-frame-loading'
     return null
   }
@@ -1797,7 +1810,7 @@ export class ChatGptEmbed {
   async canUnloadPage(): Promise<boolean> {
     const contents = this.focusPage()
     if (!contents || !this.firstLoadDone || contents.isLoadingMainFrame() || this.botCheckSince !== null ||
-      this.selectionQuestion?.getState()) return false
+      this.humanVerification !== null || this.selectionQuestion?.getState()) return false
     const url = contents.getURL(), epoch = this.computerPageEpoch
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
@@ -1957,6 +1970,26 @@ export class ChatGptEmbed {
 
   getComputerUsePageEpoch(): string { return this.computerPageEpoch }
 
+  getUsageLimit(): PageUsageLimit | null { return this.usageLimit }
+
+  getHumanVerification(): PageHumanVerification | null { return this.humanVerification }
+
+  private clearUsageLimit(notify = true): void {
+    if (this.usageLimit === null) return
+    this.usageLimit = null
+    if (!notify) return
+    this.publishState()
+    this.handlers.onUsageLimit?.(null)
+  }
+
+  private clearHumanVerification(notify = true): void {
+    if (this.humanVerification === null) return
+    this.humanVerification = null
+    if (!notify) return
+    this.publishState()
+    this.handlers.onHumanVerification?.(null)
+  }
+
   private invalidateComputerDocument(): void {
     this.clearPendingConversationReports(false)
     this.computerPageEpoch = randomUUID()
@@ -1965,6 +1998,8 @@ export class ChatGptEmbed {
     this.taskQuestion = null
     this.taskQuestionBindings?.clear()
     this.taskQuestionContext = null
+    this.clearUsageLimit(true)
+    this.clearHumanVerification(true)
     this.handlers.onComputerDocumentChanged?.()
   }
 
@@ -2020,16 +2055,18 @@ export class ChatGptEmbed {
     })
 
     try {
+      if (this.platform.id === 'deepseek') await this.installDeepSeekRawCapture()
       const diagnosticSource = !app.isPackaged && process.env.WEB2TERM_RENDERER_DIAG === '1'
         ? '\n//# sourceURL=web2term-diagnostics://injected/chat-interceptor.js'
         : ''
       await contents.executeJavaScript(
         `window.__computerUseProtocol = (${createComputerUseProtocol.toString()})();\n${interceptorSource}\n;` +
           `window.__cmdTerminalInterceptor && window.__cmdTerminalInterceptor.configure(${config});\n` +
-          `${responsePreferenceSource}\n;window.__cmdTerminalResponsePreference.configure(${JSON.stringify(page.responsePreference ?? null)});true` +
+          `${responsePreferenceSource}\n;window.__cmdTerminalResponsePreference.configure(${JSON.stringify(page.responsePreference ?? null)});` +
+          (this.platform.id === 'deepseek' ? 'window.__cmdTerminalDeepSeekRawCapture?.sync?.();' : '') +
+          'true' +
           diagnosticSource
       )
-      this.deepseekRawCapture?.syncToPage()
     } catch (error) {
       // A navigation during injection is normal; did-finish-load will retry.
       console.warn('[embed] interceptor injection failed:', (error as Error).message)
@@ -2135,6 +2172,25 @@ export class ChatGptEmbed {
     })
   }
 
+  private async installDeepSeekRawCapture(): Promise<void> {
+    if (this.platform.id !== 'deepseek') return
+    const contents = this.liveContents()
+    if (!contents) return
+    try {
+      if (new URL(contents.getURL()).origin !== new URL(this.platform.homeUrl).origin) return
+      const config = JSON.stringify({
+        enabled: true,
+        reportTag: this.deepseekRawLog?.reportTag ?? ''
+      })
+      await contents.executeJavaScript(
+        `${deepSeekRawCaptureSource}\n;window.__cmdTerminalDeepSeekRawCapture?.configure(${config});true`
+      )
+    } catch (error) {
+      // A navigation during injection is normal; dom-ready / did-finish-load will retry.
+      console.warn(`[embed:${this.platform.id}] raw capture injection failed:`, (error as Error).message)
+    }
+  }
+
   /**
    * Inject the theme script independently of the command protocol and selection UI.
    * These source-text rules can be empty on platforms whose theme is unmeasured.
@@ -2234,6 +2290,8 @@ export class ChatGptEmbed {
       if (raw.replyActionDetected !== undefined && typeof raw.replyActionDetected !== 'boolean') return null
       if (raw.sendFailure != null && !validFocusSendFailure(raw.sendFailure)) return null
       if (raw.replyError != null && !validFocusSendFailure(raw.replyError)) return null
+      if (raw.usageLimit != null && !validPageUsageLimit(raw.usageLimit)) return null
+      if (raw.humanVerification != null && !validPageHumanVerification(raw.humanVerification)) return null
       if (raw.replyRetry != null && !validFocusReplyRetry(raw.replyRetry)) return null
       if (raw.cancelDialog != null && !validFocusCancelDialog(raw.cancelDialog)) return null
       if (this.deferredThinkingExpand && this.deferredThinkingExpand.path === raw.path &&
@@ -2876,7 +2934,6 @@ export class ChatGptEmbed {
       this.focusSendImages.set(token, images)
       const outcome = await sendPageFiles(contents, filePlatform.id, files, token, current, signal,
         { userText: text, userSkills, allowNewConversation: !this.interceptorOnDot, conversationIdAtPath: pathname => this.conversationIdAtPath(pathname),
-          sharedDebugger: this.deepseekRawCapture?.isAttached(contents) === true,
           ...(group ? { ...group, group: true, background: !this.visible } : {}) })
       if (outcome === 'ok') this.noteAttachmentTraffic(files)
       if (outcome === 'awaiting-conversation') return 'unknown'
@@ -2967,8 +3024,7 @@ export class ChatGptEmbed {
     try {
       const path = new URL(contents.getURL()).pathname
       outcome = await sendPageFiles(contents, filePlatform.id, attachments, 'computer-image:' + imageId, current, signal,
-        { caption: text, sharedDebugger: this.deepseekRawCapture?.isAttached(contents) === true,
-          ...(this.interceptorOnDot && dotToolMessageId
+        { caption: text, ...(this.interceptorOnDot && dotToolMessageId
           ? { dotResult: { path, generation, epoch: pageEpoch, messageId: dotToolMessageId, computer: true } }
           : { computerResult: { path, generation, ...(this.platform.id === 'gemini' ? { commandResult: true } : {}) } }) })
     }
@@ -3159,10 +3215,7 @@ export class ChatGptEmbed {
       files: result.attachments.filter(file => !file.mimeType.startsWith('image/')).length,
       estimatedTokens: result.attachments.reduce((sum, file) => sum + estimateAttachmentTokens(file), 0) })
     let outcome: FileSendOutcome = 'unknown'
-    const options = {
-      ...(dotResult ? { dotResult, caption: result.text } : projectNotes ? { projectNotes: scope, caption: result.text } : {}),
-      ...(this.deepseekRawCapture?.isAttached(contents) === true ? { sharedDebugger: true } : {})
-    }
+    const options = dotResult ? { dotResult, caption: result.text } : projectNotes ? { projectNotes: scope, caption: result.text } : {}
     try { outcome = await sendPageFiles(contents, platform.id, result.attachments, token, guard, signal,
       onFailureReason ? { ...options, onFailureReason } : options) }
     finally { this.contextUsage?.finish(usage, outcome) }
@@ -3364,7 +3417,9 @@ export class ChatGptEmbed {
         canGoBack: false,
         canGoForward: false,
         conversationId: null,
-        botCheckSince: null
+        botCheckSince: null,
+        usageLimit: null,
+        humanVerification: null
       }
     }
 
@@ -3378,7 +3433,9 @@ export class ChatGptEmbed {
       canGoBack: contents.navigationHistory.canGoBack(),
       canGoForward: contents.navigationHistory.canGoForward(),
       conversationId,
-      botCheckSince: this.botCheckSince
+      botCheckSince: this.botCheckSince,
+      usageLimit: this.usageLimit,
+      humanVerification: this.humanVerification
     }
   }
 
@@ -3388,10 +3445,11 @@ export class ChatGptEmbed {
     // Stop watching for a bot check before the page goes away: the timer holds the contents, and
     // a tick after teardown would read a destroyed webContents.
     this.endBotCheckWait()
+    this.clearUsageLimit(false)
+    this.clearHumanVerification(false)
     this.stopEphemeralWatch()
     this.clearPendingConversationReports(false)
-    this.deepseekRawCapture?.detach()
-    this.deepseekRawCapture = null
+    this.deepseekRawLog = null
     this.hiddenViewProbe?.stop()
     this.hiddenViewProbe = null
     this.aiStudioThinkingProbe?.stop()
@@ -4053,7 +4111,7 @@ export class ChatGptEmbed {
         break
       }
       case 'dsml-raw-mismatch': {
-        this.deepseekRawCapture?.logMismatch(payload as unknown as Record<string, unknown>)
+        this.deepseekRawLog?.logMismatch(payload as unknown as Record<string, unknown>)
         break
       }
       case 'task-finished': {
@@ -4101,37 +4159,53 @@ export class ChatGptEmbed {
           break
         }
         const dotScheduledReply = dotReport && payload.completed === false && payload.sourceSubmissionId?.startsWith('user:scheduled:')
-        const groupHandoffCandidate = !dotReport && payload.completed === false && payload.live === true &&
+        const mayCheckGroupHandoff = !dotReport && payload.live === true &&
           typeof payload.messageId === 'string' && payload.messageId.trim() !== '' && payload.messageId.length <= 512 &&
           payload.taskPromptGeneration === this.taskPromptGeneration &&
-          payload.computerPageEpoch === this.computerPageEpoch &&
-          this.handlers.shouldEndGroupHandoffTask?.(payload.messageId) === true
-        if (payload.completed === true || dotScheduledReply || groupHandoffCandidate) {
+          payload.computerPageEpoch === this.computerPageEpoch
+        if (payload.completed === true || dotScheduledReply || mayCheckGroupHandoff) {
+          const explicitCompletion = payload.completed === true || dotScheduledReply
           if (payload.live !== true || typeof payload.messageId !== 'string' || !payload.messageId.trim() || payload.messageId.length > 512) {
             completionDisposition = 'invalid-event'
             break
           }
           if (payload.taskPromptGeneration !== this.taskPromptGeneration) { completionDisposition = 'stale-generation'; break }
           if (payload.computerPageEpoch !== this.computerPageEpoch) { completionDisposition = 'stale-document'; break }
+          let pageUrl: URL
           try {
             const contents = this.liveContents()
-            if (!contents) { completionDisposition = 'stale-page'; break }
-            const url = new URL(contents.getURL())
-            if (!this.platform.allowedOriginPattern.test(url.href) || payload.pagePath !== url.pathname) {
-              completionDisposition = 'stale-page'
+            if (!contents) { if (explicitCompletion) completionDisposition = 'stale-page'; break }
+            pageUrl = new URL(contents.getURL())
+            if (!this.platform.allowedOriginPattern.test(pageUrl.href) || payload.pagePath !== pageUrl.pathname) {
+              if (explicitCompletion) completionDisposition = 'stale-page'
               break
             }
-          } catch { completionDisposition = 'stale-page'; break }
+          } catch { if (explicitCompletion) completionDisposition = 'stale-page'; break }
           const boundaryKey = JSON.stringify([this.computerPageEpoch, payload.messageId])
           const boundaries = this.completedReplyBoundaries ??= new Set<string>()
-          if (boundaries.has(boundaryKey)) { completionDisposition = 'duplicate'; break }
+          if (boundaries.has(boundaryKey)) {
+            if (explicitCompletion) completionDisposition = 'duplicate'
+            break
+          }
+          const taskOpen = this.interceptor.taskStartedAt !== null && this.interceptor.taskFinishedAt === null
+          const groupHandoffCandidate = mayCheckGroupHandoff && taskOpen &&
+            this.handlers.shouldEndGroupHandoffTask?.(payload.messageId) === true
+          if (!explicitCompletion && !groupHandoffCandidate) break
+          if (!groupHandoffCandidate && !dotReport && payload.completed === true && taskOpen &&
+            resolvedPagePath === undefined &&
+            this.computerUseRecognitionEnabled && this.platform.page.computerUseRequests === true &&
+            typeof payload.sourceSubmissionId === 'string' && /^user:[a-zA-Z0-9:-]{1,150}$/.test(payload.sourceSubmissionId) &&
+            !this.conversationIdAtPath(pageUrl.pathname) &&
+            this.deferConversationReport?.(message, payload, pageUrl, false)) {
+            break
+          }
           boundaries.add(boundaryKey)
           if (boundaries.size > 256) boundaries.delete(boundaries.values().next().value!)
           const generation = this.taskPromptGeneration
           try {
             // Auxiliary/background replies may finish after the original human task.
             // Acknowledge their boundary without reopening its timer or notifying again.
-            if (this.interceptor.taskStartedAt === null || this.interceptor.taskFinishedAt !== null) {
+            if (!taskOpen) {
               completionDisposition = 'already-finished'
               break
             }
@@ -4405,7 +4479,83 @@ export class ChatGptEmbed {
           console.info(`[embed:${this.platform.id}] theme ${JSON.stringify(payload)}`)
         }
         break
+      case 'usage-limit': {
+        if (!this.platform.page.usageLimit || payload.computerPageEpoch !== this.computerPageEpoch ||
+          typeof payload.usageLimitActive !== 'boolean') break
+        try {
+          const contents = this.liveContents()
+          if (!contents) break
+          const url = new URL(contents.getURL())
+          if (!this.platform.allowedOriginPattern.test(url.href) || payload.pagePath !== url.pathname) break
+        } catch { break }
+        if (!payload.usageLimitActive) {
+          this.clearUsageLimit(true)
+          break
+        }
+        const message = typeof payload.usageLimitMessage === 'string' ? payload.usageLimitMessage.trim().slice(0, 260) : ''
+        const resetLabel = typeof payload.usageLimitResetLabel === 'string' && payload.usageLimitResetLabel.trim()
+          ? payload.usageLimitResetLabel.trim().slice(0, 80) : undefined
+        if (!message) break
+        const sameEntry = this.usageLimit !== null &&
+          this.usageLimit.path === payload.pagePath &&
+          this.usageLimit.message === message &&
+          this.usageLimit.resetLabel === resetLabel
+        if (sameEntry) break
+        const sameText = this.usageLimit !== null &&
+          this.usageLimit.message === message &&
+          this.usageLimit.resetLabel === resetLabel
+        this.usageLimit = {
+          message,
+          ...(resetLabel ? { resetLabel } : {}),
+          path: payload.pagePath,
+          detectedAt: sameText ? this.usageLimit!.detectedAt : Date.now()
+        }
+        console.warn(`[embed:${this.platform.id}] usage-limit detected${resetLabel ? ` reset=${JSON.stringify(resetLabel)}` : ''}`)
+        this.publishState()
+        this.handlers.onUsageLimit?.(this.usageLimit, groupTurnId)
+        break
+      }
+      case 'human-verification': {
+        if (!this.platform.page.humanVerification || payload.computerPageEpoch !== this.computerPageEpoch ||
+          typeof payload.humanVerificationActive !== 'boolean') break
+        try {
+          const contents = this.liveContents()
+          if (!contents) break
+          const url = new URL(contents.getURL())
+          if (!this.platform.allowedOriginPattern.test(url.href) || payload.pagePath !== url.pathname) break
+        } catch { break }
+        if (!payload.humanVerificationActive) {
+          if (this.humanVerification !== null) console.info(`[embed:${this.platform.id}] human-verification cleared`)
+          this.clearHumanVerification(true)
+          break
+        }
+        const message = typeof payload.humanVerificationMessage === 'string'
+          ? payload.humanVerificationMessage.trim().slice(0, 160) : ''
+        if (!message) break
+        const sameEntry = this.humanVerification !== null &&
+          this.humanVerification.path === payload.pagePath &&
+          this.humanVerification.message === message
+        if (sameEntry) break
+        const sameText = this.humanVerification !== null && this.humanVerification.message === message
+        this.humanVerification = {
+          message,
+          path: payload.pagePath,
+          detectedAt: sameText ? this.humanVerification!.detectedAt : Date.now()
+        }
+        console.warn(`[embed:${this.platform.id}] human-verification detected`)
+        this.publishState()
+        this.handlers.onHumanVerification?.(this.humanVerification)
+        break
+      }
       case 'send-failed':
+        console.warn(`[embed:${this.platform.id}] interceptor ${JSON.stringify(payload)}`)
+        if (this.usageLimit && payload.computerPageEpoch === this.computerPageEpoch &&
+          ((this.interceptor.taskStartedAt !== null && this.interceptor.taskFinishedAt === null) || !!groupTurnId)) {
+          const summary = formatUsageLimitSummary(this.usageLimit, this.platform.label)
+          this.completeTask(summary)
+          this.handlers.onUsageLimitBlocked?.(this.usageLimit, groupTurnId)
+        }
+        break
       case 'send-recovery':
       case 'end-task':
       case 'inject-failed':

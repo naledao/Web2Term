@@ -520,7 +520,7 @@ export class BackgroundTasks {
   }
 
   cancelAccountNotifications(platformId: string, accountId: string): void {
-    this.cancelMatchingNotifications(owner => owner.platformId === platformId && owner.accountId === accountId, '原 AI 账号已删除')
+    this.cancelMatchingNotifications(owner => owner.platformId === platformId && (owner.accountId ?? 'default') === accountId, '原 AI 账号已删除')
   }
 
   private cancelMatchingNotifications(matches: (owner: BackgroundTaskOwner) => boolean, reason: string): void {

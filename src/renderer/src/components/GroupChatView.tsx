@@ -17,6 +17,7 @@ import type {
   GroupSyncMessageOptions,
   GroupSyncMessageResult
 } from '@shared/group-chat'
+import { formatHumanVerificationSummary, formatUsageLimitSummary } from '@shared/types'
 import type { AppTheme, ManagedSessionSummary, PendingQuestion, WorkspaceProject } from '@shared/types'
 import { useUpdateDraft } from '../update-drafts'
 import ConversationTranscript, { type ConversationTranscriptHandle } from './ConversationTranscript'
@@ -173,8 +174,12 @@ export function GroupTabStrip({ snapshot, activeAgentSessionId, onSelectView, on
         const state = stateByAgent.get(agent.id)
         const pending = state?.pendingExecutions.length ?? 0
         const hasQuestion = Boolean(state?.pendingQuestion)
+        const usageLimit = state?.usageLimit ?? null
+        const limitSummary = usageLimit ? formatUsageLimitSummary(usageLimit, platformById(agent.platformId)?.label ?? agent.platformId) : ''
+        const humanVerification = state?.humanVerification ?? null
+        const verifySummary = humanVerification ? formatHumanVerificationSummary(platformById(agent.platformId)?.label ?? agent.platformId) : ''
         return <button key={agent.id} type="button" role="tab" aria-selected={activeAgentSessionId === agent.sessionId}
-          title={agent.name + ' · ' + (platformById(agent.platformId)?.label ?? agent.platformId) + (state?.taskRunning ? '（工作中）' : '') + (hasQuestion ? '（待回答）' : '')}
+          title={agent.name + ' · ' + (platformById(agent.platformId)?.label ?? agent.platformId) + (state?.taskRunning ? '（工作中）' : '') + (verifySummary ? `（${verifySummary}）` : '') + (hasQuestion ? '（待回答）' : '') + (limitSummary ? `（${limitSummary}）` : '')}
           onClick={() => onSelectView(agent.sessionId)}>
           <span className="group-agent-dot" style={{ backgroundColor: agent.color }} aria-hidden="true" />
           <span className="group-tab-name">{agent.name}</span>
@@ -182,6 +187,8 @@ export function GroupTabStrip({ snapshot, activeAgentSessionId, onSelectView, on
             <span className="group-tab-live__spinner" aria-hidden="true" />
             <span>工作中</span>
           </span> : null}
+          {humanVerification ? <span className="group-tab-verify" role="alert" aria-label={verifySummary} title={`${verifySummary}\n${humanVerification.message}`}>需验证</span> : null}
+          {usageLimit ? <span className="group-tab-limit" aria-label={limitSummary} title={`${limitSummary}\n${usageLimit.message}`}>额度已满</span> : null}
           {hasQuestion ? <span className="group-tab-question" aria-label="等待回答" title="等待回答">?</span> : null}
           {pending > 0 ? <span className="group-tab-count" aria-label={pending + ' 条待确认请求'}>{pending}</span> : null}
         </button>
@@ -592,6 +599,11 @@ export default function GroupChatView({
 
   const stateByAgent = useMemo(() => new Map(agentStates.map(item => [item.agentId, item])), [agentStates])
   const agentById = useMemo(() => new Map(agents.map(item => [item.id, item])), [agents])
+  const verifyingAgents = useMemo(() => agentStates.flatMap(state => {
+    if (!state.humanVerification) return []
+    const agent = agentById.get(state.agentId)
+    return agent ? [{ agent, state, verification: state.humanVerification }] : []
+  }), [agentStates, agentById])
   const pendingRosterChanges = group.pendingRosterChanges ?? []
   const roleImpacts = useMemo(
     () => analyzeMemberRoleImpacts(agents, pendingRosterChanges),
@@ -857,6 +869,24 @@ export default function GroupChatView({
     <div className="group-chat">
       <div className="group-chat__main">
         <section className="focus-chat" aria-label="群聊对话" data-theme={theme}>
+          {verifyingAgents.map(({ agent, state, verification }) => (
+            <div key={agent.id} className="group-role-sync-bar is-broken" role="alert">
+              <span className="group-role-sync-bar__icon" aria-hidden="true">
+                <WorkspaceIcon name="AlertTriangle" size={17} />
+              </span>
+              <div className="group-role-sync-bar__content">
+                <strong className="group-role-sync-bar__title">
+                  {agent.name} · {formatHumanVerificationSummary(platformById(agent.platformId)?.label ?? agent.platformId)}
+                </strong>
+                <span>{verification.message}</span>
+              </div>
+              <div className="group-role-sync-bar__actions">
+                <button type="button" className="is-primary" onClick={() => onSelectView(state.sessionId)}>
+                  去完成验证
+                </button>
+              </div>
+            </div>
+          ))}
           {relayHelpOpen && group.dispatchMode === 'auto_relay' ? <div className="focus-chat__notice group-chat__relay-help" role="note">
             正文中普通的 @ 仅作引用；回复末行写「【交接】@成员名」会立即/并行交接，写「【汇总】@成员名」会等待同批并行成员全部完成后再汇总。开始打字或暂停接力，会停止尚未发出的交接。
             {group.maxRelayTurns === GROUP_MAX_RELAY_TURNS_UNLIMITED ? '当前未设接力次数上限。' : ''}
