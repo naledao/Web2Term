@@ -7465,6 +7465,10 @@ export class SessionRuntime {
         }
       },
       retryable: outcome => outcome === 'busy' || outcome === 'no-composer' || outcome === 'insert-failed',
+      // GroupChatView has no outbound-queue unblock banner, and GroupManager already serializes deliveries
+      // and surfaces unconfirmed outcomes for manual sync/retry. Blocking the shared lane here would silently
+      // deadlock follow-up terminal command results (and group retries) behind an invisible paused head.
+      blockOnFailure: () => false,
       describeFailure: () => '群聊消息发送结果未确认，请切入该 Agent 的原始网页核对。',
       cancelled: () => 'cancelled',
       aborted: result => result === 'ok' || result === 'unknown' || result === 'stuck' ? result : 'cancelled',

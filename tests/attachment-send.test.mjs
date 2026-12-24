@@ -3266,3 +3266,128 @@ test('sendPageFiles retries transient begin/file-input misses, fails fast on non
     assert.equal(diag?.refreshAttempts, refreshCalls)
   }
 })
+
+test('Claude group attachment confirms rich Markdown with bold, lists, smart quotes, links, and long punctuation rewrites safely', () => {
+  const mdFiles = [{ fileName: 'group-context-10-20.md', mimeType: 'text/markdown', sizeBytes: 17376 }]
+  const makeClaudeApp = (tok, reply) => {
+    const focusText = '【群聊上下文】群名：开发\n【群聊消息】\n\u2063\u2063' + reply
+    const app = fixture(mdFiles, platformExports.CLAUDE_PAGE, 'div', '', '/chat/36a13601-53fa-3a4d-a150-e0bfe31817cb')
+    app.send.setAttribute('aria-label', 'Send message')
+    app.controller.releaseFileSend(token)
+    app.controller.configure({ prefix: '【终端助手】\n\n' })
+    assert.equal(app.controller.beginFocusFileSend(tok, mdFiles, focusText, '/chat/36a13601-53fa-3a4d-a150-e0bfe31817cb', [], true), 'ok')
+    app.controller.fileSelectionApplied(tok)
+    app.cards.replaceChildren(element('div', { 'data-testid': 'file-thumbnail', 'aria-label': 'group-context-10-20.md' }, 'group-context-10-20.md'))
+    assert.equal(app.controller.prepareFocusFileSendCaption(tok), true)
+    return app
+  }
+  const renderClaudeRow = (app, children, includeFile = true) => {
+    app.composer.replaceChildren()
+    app.cards.replaceChildren()
+    const rowChildren = [
+      ...(includeFile ? [element('div', { 'data-testid': 'file-thumbnail', 'aria-label': 'group-context-10-20.md' }, 'group-context-10-20.md')] : []),
+      element('div', { 'data-testid': 'user-message' }, children),
+      element('button', {}, 'Show more')
+    ]
+    app.body.replaceChildren(
+      element('div', { 'data-testid': 'transcript-row', 'data-rs-index': '68' }, [
+        element('div', { class: 'group/message-row ms-auto' }, rowChildren)
+      ]),
+      app.root
+    )
+  }
+
+  // 1) Short Markdown caption with curly quotes and link target stripped by Claude confirms via md match.
+  {
+    const reply = '请设计 **导入进度** 功能，用户点击"导入历史题目"后可查看 [文档](https://example.test/doc) 进度…'
+    const app = makeClaudeApp('claude-rich-short', reply)
+    app.send.onClick = () => renderClaudeRow(app, [
+      element('p', {}, ['请设计 ', element('strong', {}, '导入进度'), ' 功能，用户点击“导入历史题目”后可查看 ', element('a', { href: 'https://example.test/doc' }, '文档'), ' 进度...'])
+    ])
+    assert.equal(app.controller.submitFileSend('claude-rich-short'), true)
+    assert.equal(app.controller.fileSendStatus('claude-rich-short').status, 'sent')
+    assert.equal(app.reports.filter(event => event.event === 'user-message').length, 1)
+  }
+
+  // 2) Long Markdown caption with <ol>/<ul>, **bold**, and minor punctuation rewrite (e.g. "->" rendered as "→")
+  // confirms once the attachment card is present on the new turn.
+  const longReply = [
+    '请基于当前代码（5466705），设计 **一套最小、可靠的前后端实时进度展示方案**，使用户在前端点击"导入历史题目"后（及刷新页面后）能够直观看到导入的总体进度与最终结果。',
+    '状态流转：idle -> queued -> running -> done，并说明服务重启与重复点击提交时的边界处理。',
+    '1. **后端进度状态与接口设计**：',
+    '   - 核查现有 POST /api/search/import-history、HybridIndexSyncService 与串行队列执行逻辑。',
+    '   - 定义进度查询接口与返回字段（状态、总数、已处理、成功/失败数、排队数、起止时间、简要错误提示等）。',
+    '2. **前端交互与轮询设计**：',
+    '   - 设计页面加载拉取现状、进行中轮询及按钮禁用和防重复提交策略。',
+    '完成后请交回 @任务协调员。'
+  ].join('\n')
+  const renderedLongNodes = (statusWord = 'done') => [
+    element('p', {}, ['请基于当前代码（5466705），设计 ', element('strong', {}, '一套最小、可靠的前后端实时进度展示方案'), '，使用户在前端点击“导入历史题目”后（及刷新页面后）能够直观看到导入的总体进度与最终结果。']),
+    element('p', {}, `状态流转：idle → queued → running → ${statusWord}，并说明服务重启与重复点击提交时的边界处理。`),
+    element('ol', {}, [
+      element('li', {}, [
+        element('p', {}, [element('strong', {}, '后端进度状态与接口设计'), '：']),
+        element('ul', {}, [
+          element('li', {}, '核查现有 POST /api/search/import-history、HybridIndexSyncService 与串行队列执行逻辑。'),
+          element('li', {}, '定义进度查询接口与返回字段（状态、总数、已处理、成功/失败数、排队数、起止时间、简要错误提示等）。')
+        ])
+      ]),
+      element('li', {}, [
+        element('p', {}, [element('strong', {}, '前端交互与轮询设计'), '：']),
+        element('ul', {}, [
+          element('li', {}, '设计页面加载拉取现状、进行中轮询及按钮禁用和防重复提交策略。')
+        ])
+      ])
+    ]),
+    element('p', {}, '完成后请交回 @任务协调员。')
+  ]
+  {
+    const app = makeClaudeApp('claude-rich-long-ok', longReply)
+    app.send.onClick = () => renderClaudeRow(app, renderedLongNodes('done'), false)
+    assert.equal(app.controller.submitFileSend('claude-rich-long-ok'), true)
+    // Without the attachment card on the new turn, mdWord fallback stays strict and does not confirm yet.
+    const pending = app.controller.fileSendStatus('claude-rich-long-ok')
+    assert.equal(pending.status, 'confirming')
+    assert.equal(pending.turnFilesSeen, false)
+    assert.equal(pending.captionSeen, false)
+    // Once the attachment card renders on the new turn, confirmation succeeds immediately.
+    renderClaudeRow(app, renderedLongNodes('done'), true)
+    assert.equal(app.controller.fileSendStatus('claude-rich-long-ok').status, 'sent')
+    assert.equal(app.reports.filter(event => event.event === 'user-message').length, 1)
+  }
+
+  // 3) Altered word/token on a long caption stays confirming and emits md + mdWord diagnostics safely allowlisted.
+  {
+    const app = makeClaudeApp('claude-rich-long-mismatch', longReply)
+    app.send.onClick = () => renderClaudeRow(app, renderedLongNodes('failed'), true)
+    assert.equal(app.controller.submitFileSend('claude-rich-long-mismatch'), true)
+    const status = app.controller.fileSendStatus('claude-rich-long-mismatch')
+    assert.equal(status.status, 'confirming')
+    assert.equal(status.captionSeen, false)
+    assert.equal(status.captionDiag.mdFullSeen, false)
+    assert.equal(status.captionDiag.mdWordFullSeen, false)
+    assert.equal(status.captionDiag.mdExpectedCharKind, 'dash')
+    assert.equal(status.captionDiag.mdActualCharKind, 'other')
+    assert.ok(status.captionDiag.mdWordMatchedPrefixLength > status.captionDiag.mdMatchedPrefixLength)
+    assert.equal(JSON.stringify(status.captionDiag).includes('导入历史题目'), false)
+
+    const pageFilesSource = readFileSync(new URL('../src/main/page-files.ts', import.meta.url), 'utf8')
+    const start = pageFilesSource.indexOf('function diagnosticSnapshot(')
+    const end = pageFilesSource.indexOf('\n/** Upload through', start)
+    const fnCode = ts.transpileModule(pageFilesSource.slice(start, end), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+    }).outputText
+    const sanitize = new Script(`${fnCode}\ndiagnosticSnapshot`).runInNewContext({
+      sanitizeChooserDiagnostics() {}
+    })
+    const sanitized = sanitize({
+      ...status,
+      captionDiag: { ...status.captionDiag, mdActualCharKind: 'invalid-secret', rawLeak: 'secret' }
+    })
+    assert.equal(sanitized.captionDiag.mdExpectedCharKind, 'dash')
+    assert.equal('mdActualCharKind' in sanitized.captionDiag, false)
+    assert.equal(sanitized.captionDiag.mdWordFullSeen, false)
+    assert.equal(sanitized.captionDiag.mdWordMatchedPrefixLength, status.captionDiag.mdWordMatchedPrefixLength)
+    assert.equal('rawLeak' in sanitized.captionDiag, false)
+  }
+})

@@ -10222,10 +10222,15 @@
     if (start < line.length) cells.push(line.slice(start))
     return cells
   }
-  const stripInlineMarkdown = (value) => stripRenderedMarkup(value).replace(/\*\*|__|~~/g, '')
+  const normalizeMarkdownTypography = (value) => String(value || '')
+    .replace(/[\u201c\u201d]/g, '"')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/\u2026/g, '...')
+  const stripCaptionWords = (value) => String(value || '').replace(/[^\p{L}\p{N}]+/gu, '')
+  const stripInlineMarkdown = (value) => normalizeMarkdownTypography(stripRenderedMarkup(value)).replace(/\*\*|__|~~/g, '')
   // Normalize Markdown syntax that chat UIs strip when rendering submitted user bubbles:
   // headings, blockquotes, list markers, thematic breaks, code fences/backticks, emphasis,
-  // strike markers, and delimiters of tables outside code fences.
+  // strike markers, link targets, smart typography, and delimiters of tables outside code fences.
   const stripMarkdownLines = (value) => {
     const lines = String(value || '').split(/\r?\n/)
     const normalized = []
@@ -10261,7 +10266,8 @@
             .replace(/^\s{0,3}#{1,6}\s+/, '')
             .replace(/^\s*>\s?/, '')
             .replace(/^\s*(?:[-*+•◦▪‣]|\d+[.)])\s+/, '')
-            .replace(/^\s*[-*_]{3,}\s*$/, ''))
+            .replace(/^\s*[-*_]{3,}\s*$/, '')
+            .replace(/\[([^\]\n]+)\]\((?:https?:\/\/|\/|#)[^)\s]*\)/g, '$1'))
         }
       }
     }
@@ -10452,18 +10458,20 @@
       const computerReceipt = dotResult?.computer ? dotComputerResultReceipt(dotResult.text) : ''
       if (!fileSend.captionMatch) {
         const expectedCaption = captionToMatch ? captionToMatch.replace(/\s+/g, '') : ''
+        const mdExpected = stripMarkdownLines(captionToMatch)
         fileSend.captionMatch = {
           expectedCaption,
           allowMarkdownMatch: !dot && !fileSend.computer && !computerReceipt,
           plainExpected: stripRenderedMarkup(expectedCaption),
-          mdExpected: stripMarkdownLines(captionToMatch)
+          mdExpected,
+          mdWordExpected: stripCaptionWords(mdExpected)
         }
       }
-      const { expectedCaption, allowMarkdownMatch, plainExpected, mdExpected } = fileSend.captionMatch
+      const { expectedCaption, allowMarkdownMatch, plainExpected, mdExpected, mdWordExpected } = fileSend.captionMatch
       // ChatGPT folds a long user message (… 显示更多) and keeps only its start in the DOM
       // (2026-10-27: an 11043-character result was sent but never confirmed). Its opening
       // characters, together with the new turn, its files and the cleared draft, still identify it.
-      const captionIn = (turn) => {
+      const captionIn = (turn, hasFiles = false) => {
         const dotBody = dot ? turn?.querySelector('.message-text') : null
         const text = (dot ? dotBody?.innerText ?? '' : turn ? fileTurnText(turn) : '').replace(/\s+/g, '')
         const exactSeen = text.includes(expectedCaption)
@@ -10474,9 +10482,19 @@
         const mdText = allowMarkdownMatch ? stripInlineMarkdown(text) : ''
         const mdExactSeen = allowMarkdownMatch && mdExpected.length > 0 && mdText.includes(mdExpected)
         const mdPrefix = allowMarkdownMatch && mdExpected.length > FILE_CAPTION_PREFIX && !mdExactSeen && mdText.includes(mdExpected.slice(0, FILE_CAPTION_PREFIX))
-        const prefix = exactPrefix || plainPrefix || mdPrefix
         const receiptSeen = Boolean(computerReceipt && dotComputerResultVisible(computerReceipt, text, dotBody?.textContent))
-        return { text, prefix, seen: !captionToMatch || (!!turn && (exactSeen || exactPrefix || plainExactSeen || plainPrefix || mdExactSeen || mdPrefix || receiptSeen)) }
+        const baseSeen = exactSeen || exactPrefix || plainExactSeen || plainPrefix || mdExactSeen || mdPrefix || receiptSeen
+        // When a rich-text user bubble (e.g. Claude) already shows the uploaded file(s) on a new turn,
+        // tolerate minor remaining punctuation rewrites across long Markdown captions while still requiring
+        // a contiguous sequence of >= 120 (or 300-char prefix) letters/digits/Han characters after stripping
+        // Markdown syntax (so <ol> list numbers and short operator-sensitive strings stay strict).
+        const mdWordText = !baseSeen && allowMarkdownMatch && !fileSend.projectNotes && hasFiles && mdWordExpected.length >= 120
+          ? stripCaptionWords(text) : ''
+        const mdWordExactSeen = mdWordText.length > 0 && mdWordText.includes(mdWordExpected)
+        const mdWordPrefix = mdWordText.length > 0 && mdWordExpected.length > FILE_CAPTION_PREFIX && !mdWordExactSeen &&
+          mdWordText.includes(mdWordExpected.slice(0, FILE_CAPTION_PREFIX))
+        const prefix = exactPrefix || plainPrefix || mdPrefix || mdWordPrefix
+        return { text, prefix, seen: !captionToMatch || (!!turn && (baseSeen || mdWordExactSeen || mdWordPrefix)) }
       }
       // Gemini can append a follow-up user query without assigning a row id. Correlate
       // the single new tail row against the previous tail, full caption and visible files.
@@ -10492,13 +10510,13 @@
       const grouped = PAGE.fileGroupedUserTurns && groupedFileConfirmation(baseline.grouped, fileSend.files, fileSend.captionMatch)
       // Prefer the new user row carrying the attachments and this caption, not a nested text node, an
       // assistant placeholder without an answer marker yet, or older history rendered after the send.
-      const newest = grouped ? grouped.turn : turns.find((turn) => isNew(turn) && turnShowsFiles(turn, fileSend.files) && captionIn(turn).seen) ||
+      const newest = grouped ? grouped.turn : turns.find((turn) => isNew(turn) && turnShowsFiles(turn, fileSend.files) && captionIn(turn, true).seen) ||
         turns.find((turn) => isNew(turn) && turnShowsFiles(turn, fileSend.files)) || turns.find(isNew) || turns.at(-1)
       fileSend.lastCheckedTurn = newest
       // Keep correlation in local state; never add a marker or status text to the message.
       const newTurnSeen = grouped ? grouped.newTurnSeen : isNew(newest)
       const turnFilesSeen = grouped ? grouped.turnFilesSeen : turnShowsFiles(newest, fileSend.files)
-      const { text: turnText, prefix: captionPrefixSeen, seen: captionSeen } = grouped || captionIn(newest)
+      const { text: turnText, prefix: captionPrefixSeen, seen: captionSeen } = grouped || captionIn(newest, turnFilesSeen)
       // ChatGPT may render a just-sent image only as a placeholder card while it re-uploads it for a newly
       // created conversation (2026-11-07: the turn, caption and cleared draft were all present, but the image
       // never rendered inside the 10 s window, so a sent message was reported as unconfirmed). Once the caption
@@ -10614,10 +10632,17 @@
         const matchAt = plainMatchedPrefixLength > 0
           ? compareHaystack.indexOf(plainExpected.slice(0, plainMatchedPrefixLength))
           : -1
-        const mdRoot = plainRoot.replace(/\*\*|__|~~/g, '')
+        const mdRoot = stripInlineMarkdown(rootText)
         const mdFullSeen = mdExpected.length > 0 && mdRoot.includes(mdExpected)
         const mdPrefixSeen = mdExpected.length > FILE_CAPTION_PREFIX && !mdFullSeen && mdRoot.includes(mdExpected.slice(0, FILE_CAPTION_PREFIX))
         const mdMatchedPrefixLength = longestPrefix(mdRoot, mdExpected)
+        const mdMatchAt = mdMatchedPrefixLength > 0
+          ? mdRoot.indexOf(mdExpected.slice(0, mdMatchedPrefixLength))
+          : -1
+        const mdWordRoot = stripCaptionWords(mdRoot)
+        const mdWordFullSeen = mdWordExpected.length > 0 && mdWordRoot.includes(mdWordExpected)
+        const mdWordPrefixSeen = mdWordExpected.length > FILE_CAPTION_PREFIX && !mdWordFullSeen && mdWordRoot.includes(mdWordExpected.slice(0, FILE_CAPTION_PREFIX))
+        const mdWordMatchedPrefixLength = longestPrefix(mdWordRoot, mdWordExpected)
         const wordExpected = wordsOnly(captionToMatch)
         const wordRoot = wordsOnly(rootText)
         const wordFullSeen = wordExpected.length > 0 && wordRoot.includes(wordExpected)
@@ -10635,14 +10660,18 @@
           plainTurnLength: plainTurn.length,
           plainRootLength: plainRoot.length,
           mdExpectedLength: mdExpected.length,
+          mdWordExpectedLength: mdWordExpected.length,
           wordExpectedLength: wordExpected.length,
           rawMatchedPrefixLength,
           plainMatchedPrefixLength,
           rootPlainMatchedPrefixLength,
           mdMatchedPrefixLength,
+          mdWordMatchedPrefixLength,
           wordMatchedPrefixLength,
           mdFullSeen,
           mdPrefixSeen,
+          mdWordFullSeen,
+          mdWordPrefixSeen,
           wordFullSeen,
           wordPrefixSeen,
           rootHead24Seen: plainExpected.length >= 24 && plainRoot.includes(plainExpected.slice(0, 24)),
@@ -10652,6 +10681,10 @@
           actualCharKind: matchAt >= 0 ? charKind(compareHaystack[matchAt + plainMatchedPrefixLength]) : 'none',
           expectedNextKind: charKind(plainExpected[plainMatchedPrefixLength + 1]),
           actualNextKind: matchAt >= 0 ? charKind(compareHaystack[matchAt + plainMatchedPrefixLength + 1]) : 'none',
+          mdExpectedCharKind: charKind(mdExpected[mdMatchedPrefixLength]),
+          mdActualCharKind: mdMatchAt >= 0 ? charKind(mdRoot[mdMatchAt + mdMatchedPrefixLength]) : 'none',
+          mdExpectedNextKind: charKind(mdExpected[mdMatchedPrefixLength + 1]),
+          mdActualNextKind: mdMatchAt >= 0 ? charKind(mdRoot[mdMatchAt + mdMatchedPrefixLength + 1]) : 'none',
           pCount: countTag('p'),
           ulCount: countTag('ul'),
           olCount: countTag('ol'),
