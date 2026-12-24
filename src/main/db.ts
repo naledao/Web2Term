@@ -28,7 +28,7 @@ import type { FocusTurn } from '../shared/focus-chat'
 import { cleanAiStudioConversationTitle, cleanGeminiConversationTitle, validGeminiFocusProgress } from '../shared/focus-chat'
 import { validReviewReport } from '../shared/focus-review'
 import { selectionQuestionConversation } from '../shared/deepseek-question'
-import { ACCOUNT_PLATFORMS } from '../shared/platform-accounts'
+import { ACCOUNT_PLATFORMS, canRemovePlatformAccount } from '../shared/platform-accounts'
 import type { AccountPlatformId, PlatformAccount } from '../shared/platform-accounts'
 import type {
   Conversation,
@@ -901,8 +901,8 @@ export class ConversationStore {
     const migrated = this.getSetting('platformAccountsMigrated') === '1'
     this.db.exec('BEGIN IMMEDIATE')
     try {
-      for (const platform of platforms) ensureDefault.run(platform.id, now, now)
       if (!migrated) {
+        for (const platform of platforms) ensureDefault.run(platform.id, now, now)
         const insert = this.db.prepare(
           `INSERT OR IGNORE INTO platform_accounts (platform_id, id, label, has_quota, sort_order, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?)`
@@ -924,6 +924,8 @@ export class ConversationStore {
           } catch { /* Ignore malformed legacy account entries; default remains available. */ }
         }
         this.setSetting('platformAccountsMigrated', '1')
+      } else {
+        for (const platform of platforms) this.ensurePlatformAccountSeeded(platform.id)
       }
       this.db.exec('COMMIT')
     } catch (error) {
@@ -2533,7 +2535,9 @@ export class ConversationStore {
     return ACCOUNT_PLATFORMS[platformId].label
   }
 
-  private ensureDefaultPlatformAccount(platformId: AccountPlatformId): void {
+  private ensurePlatformAccountSeeded(platformId: AccountPlatformId): void {
+    const exists = this.db.prepare('SELECT 1 AS ok FROM platform_accounts WHERE platform_id = ? LIMIT 1').get(platformId)
+    if (exists) return
     const now = Date.now()
     this.db.prepare(
       `INSERT OR IGNORE INTO platform_accounts (platform_id, id, label, has_quota, sort_order, created_at, updated_at)
@@ -2542,7 +2546,7 @@ export class ConversationStore {
   }
 
   listPlatformAccountRecords(platformId: AccountPlatformId): PlatformAccount[] {
-    this.ensureDefaultPlatformAccount(platformId)
+    this.ensurePlatformAccountSeeded(platformId)
     const rows = this.db.prepare(
       `SELECT a.id, a.label, a.has_quota, s.value AS cleanup_pending FROM platform_accounts a
        LEFT JOIN settings s ON s.key = 'cleanup.platformAccount.' || a.platform_id || '.' || a.id
@@ -2557,7 +2561,7 @@ export class ConversationStore {
   }
 
   savePlatformAccountRecord(platformId: AccountPlatformId, account: PlatformAccount): void {
-    this.ensureDefaultPlatformAccount(platformId)
+    this.ensurePlatformAccountSeeded(platformId)
     const now = Date.now()
     const nextOrder = (this.db.prepare(
       'SELECT COALESCE(MAX(sort_order), 0) + 1 AS next_order FROM platform_accounts WHERE platform_id = ?'
@@ -2573,15 +2577,28 @@ export class ConversationStore {
   }
 
   removePlatformAccountRecord(platformId: AccountPlatformId, accountId: string): PlatformAccount[] {
-    if (accountId === 'default') throw new Error('默认账号不能删除。')
-    const result = this.db.prepare('DELETE FROM platform_accounts WHERE platform_id = ? AND id = ?').run(platformId, accountId)
-    if (Number(result.changes) === 0) throw new Error(`${this.platformAccountLabel(platformId)} 账号不可用。`)
-    this.db.prepare('DELETE FROM settings WHERE key = ?').run(`cleanup.platformAccount.${platformId}.${accountId}`)
-    return this.listPlatformAccountRecords(platformId)
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const accounts = this.listPlatformAccountRecords(platformId)
+      if (!accounts.some(account => account.id === accountId)) {
+        throw new Error(`${this.platformAccountLabel(platformId)} 账号不可用。`)
+      }
+      if (!canRemovePlatformAccount(accounts, accountId)) {
+        throw new Error('至少保留一个可用账号，请先添加其他账号后再删除。')
+      }
+      this.db.prepare('DELETE FROM platform_accounts WHERE platform_id = ? AND id = ?').run(platformId, accountId)
+      this.db.prepare('DELETE FROM settings WHERE key = ?').run(`cleanup.platformAccount.${platformId}.${accountId}`)
+      const remaining = this.listPlatformAccountRecords(platformId)
+      this.db.exec('COMMIT')
+      return remaining
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
   }
 
   setPlatformAccountQuotaRecord(platformId: AccountPlatformId, accountId: string, hasQuota: boolean): PlatformAccount[] {
-    this.ensureDefaultPlatformAccount(platformId)
+    this.ensurePlatformAccountSeeded(platformId)
     const result = this.db.prepare(
       'UPDATE platform_accounts SET has_quota = ?, updated_at = ? WHERE platform_id = ? AND id = ?'
     ).run(hasQuota ? 1 : 0, Date.now(), platformId, accountId)

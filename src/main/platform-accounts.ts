@@ -2,8 +2,10 @@ import { randomUUID } from 'node:crypto'
 import { session } from 'electron'
 import {
   ACCOUNT_PLATFORMS,
+  canRemovePlatformAccount,
   DEFAULT_PLATFORM_ACCOUNT,
   DEFAULT_PLATFORM_ACCOUNT_ID,
+  fallbackPlatformAccountId,
   isPlatformAccountId
 } from '../shared/platform-accounts'
 import type { AccountPlatformId, PlatformAccount } from '../shared/platform-accounts'
@@ -41,22 +43,38 @@ const PLATFORM_CONFIG: Readonly<Record<AccountPlatformId, {
 }
 
 const defaultQuotaSettingKey = (settingsKey: string): string => `${settingsKey}DefaultQuota`
+const defaultRemovedSettingKey = (settingsKey: string): string => `${settingsKey}DefaultRemoved`
+const cleanupSettingKey = (platformId: AccountPlatformId, accountId: string): string =>
+  `cleanup.platformAccount.${platformId}.${accountId}`
+const defaultAccountEntry = (store: PlatformAccountReadStore, platformId: AccountPlatformId, settingsKey: string): PlatformAccount => {
+  const defaultHasQuota = store.getSetting(defaultQuotaSettingKey(settingsKey)) !== '0'
+  const cleanupPending = store.getSetting(cleanupSettingKey(platformId, DEFAULT_PLATFORM_ACCOUNT_ID)) === '1'
+  return {
+    ...DEFAULT_PLATFORM_ACCOUNT,
+    hasQuota: defaultHasQuota,
+    ...(cleanupPending && { cleanupPending: true })
+  }
+}
+const customAccountsOnly = (accounts: readonly PlatformAccount[]): PlatformAccount[] =>
+  accounts
+    .filter(account => account.id !== DEFAULT_PLATFORM_ACCOUNT_ID)
+    .map(({ cleanupPending: _cleanupPending, ...account }) => account)
 
 export function listPlatformAccounts(store: PlatformAccountReadStore, platformId: AccountPlatformId): PlatformAccount[] {
   if (typeof store.listPlatformAccountRecords === 'function') {
     return store.listPlatformAccountRecords(platformId)
   }
   const { settingsKey } = PLATFORM_CONFIG[platformId]
-  const defaultHasQuota = store.getSetting(defaultQuotaSettingKey(settingsKey)) !== '0'
-  const accounts = new Map<string, PlatformAccount>([
-    [DEFAULT_PLATFORM_ACCOUNT_ID, { ...DEFAULT_PLATFORM_ACCOUNT, hasQuota: defaultHasQuota }]
-  ])
+  const accounts = new Map<string, PlatformAccount>()
+  if (store.getSetting(defaultRemovedSettingKey(settingsKey)) !== '1') {
+    accounts.set(DEFAULT_PLATFORM_ACCOUNT_ID, defaultAccountEntry(store, platformId, settingsKey))
+  }
   try {
     const saved: unknown = JSON.parse(store.getSetting(settingsKey) ?? '[]')
     if (Array.isArray(saved)) for (const item of saved) {
-      if (isPlatformAccountId(item?.id) && !accounts.has(item.id) &&
+      if (isPlatformAccountId(item?.id) && item.id !== DEFAULT_PLATFORM_ACCOUNT_ID && !accounts.has(item.id) &&
           typeof item.label === 'string' && item.label.trim() && item.label.length <= 40) {
-        const cleanupPending = store.getSetting(`cleanup.platformAccount.${platformId}.${item.id}`) === '1'
+        const cleanupPending = store.getSetting(cleanupSettingKey(platformId, item.id)) === '1'
         accounts.set(item.id, {
           id: item.id,
           label: item.label,
@@ -65,7 +83,10 @@ export function listPlatformAccounts(store: PlatformAccountReadStore, platformId
         })
       }
     }
-  } catch { /* The default login stays available. */ }
+  } catch { /* Fall back to the default login below if no custom account remains. */ }
+  if (accounts.size === 0) {
+    accounts.set(DEFAULT_PLATFORM_ACCOUNT_ID, defaultAccountEntry(store, platformId, settingsKey))
+  }
   return [...accounts.values()]
 }
 
@@ -82,7 +103,13 @@ export function savePlatformAccount(store: PlatformAccountStore, platformId: Acc
     return
   }
   const { settingsKey } = PLATFORM_CONFIG[platformId]
-  store.setSetting(settingsKey, JSON.stringify([...listPlatformAccounts(store, platformId).slice(1), account]))
+  if (account.id === DEFAULT_PLATFORM_ACCOUNT_ID) {
+    store.setSetting(defaultRemovedSettingKey(settingsKey), '')
+    store.setSetting(defaultQuotaSettingKey(settingsKey), account.hasQuota === false ? '0' : '1')
+    return
+  }
+  const customs = customAccountsOnly(listPlatformAccounts(store, platformId)).filter(item => item.id !== account.id)
+  store.setSetting(settingsKey, JSON.stringify([...customs, { id: account.id, label: account.label, hasQuota: account.hasQuota !== false }]))
 }
 
 export function removePlatformAccount(
@@ -91,15 +118,23 @@ export function removePlatformAccount(
   accountId: unknown
 ): PlatformAccount[] {
   const { settingsKey, label } = PLATFORM_CONFIG[platformId]
-  if (accountId === DEFAULT_PLATFORM_ACCOUNT_ID) throw new Error('默认账号不能删除。')
   if (!isPlatformAccountId(accountId)) throw new Error(`${label} 账号不可用。`)
   if (typeof store.removePlatformAccountRecord === 'function') {
     return store.removePlatformAccountRecord(platformId, accountId)
   }
   const accounts = listPlatformAccounts(store, platformId)
   if (!accounts.some(account => account.id === accountId)) throw new Error(`${label} 账号不可用。`)
+  if (!canRemovePlatformAccount(accounts, accountId)) {
+    throw new Error('至少保留一个可用账号，请先添加其他账号后再删除。')
+  }
   const remaining = accounts.filter(account => account.id !== accountId)
-  store.setSetting(settingsKey, JSON.stringify(remaining.slice(1)))
+  if (accountId === DEFAULT_PLATFORM_ACCOUNT_ID) {
+    store.setSetting(defaultRemovedSettingKey(settingsKey), '1')
+    store.setSetting(defaultQuotaSettingKey(settingsKey), '')
+  } else {
+    store.setSetting(settingsKey, JSON.stringify(customAccountsOnly(remaining)))
+  }
+  store.setSetting(cleanupSettingKey(platformId, accountId), '')
   return remaining
 }
 
@@ -120,7 +155,7 @@ export function setPlatformAccountQuota(
     store.setSetting(defaultQuotaSettingKey(settingsKey), hasQuota ? '1' : '0')
     return listPlatformAccounts(store, platformId)
   }
-  const updated = accounts.slice(1).map(({ cleanupPending: _cleanupPending, ...account }) =>
+  const updated = customAccountsOnly(accounts).map(account =>
     account.id === accountId ? { ...account, hasQuota } : account
   )
   store.setSetting(settingsKey, JSON.stringify(updated))
@@ -134,7 +169,7 @@ export function platformForAccount(platformId: AccountPlatformId, accountId: str
 }
 
 export async function clearPlatformAccountPartition(platformId: AccountPlatformId, accountId: string): Promise<void> {
-  if (!isPlatformAccountId(accountId) || accountId === DEFAULT_PLATFORM_ACCOUNT_ID) return
+  if (!isPlatformAccountId(accountId)) return
   const browserSession = session.fromPartition(platformForAccount(platformId, accountId).partition)
   await browserSession.closeAllConnections()
   const results = await Promise.allSettled([
@@ -179,7 +214,7 @@ export function restorePlatformWorkspace(
   accounts: PlatformAccount[]
 ): { accountId: string; locations: Map<string, string> } {
   const locations = new Map<string, string>()
-  let accountId = DEFAULT_PLATFORM_ACCOUNT_ID
+  let accountId = fallbackPlatformAccountId(accounts)
   try {
     const saved = JSON.parse(raw ?? '{}')
     for (const account of accounts) {

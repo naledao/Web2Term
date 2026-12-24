@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import type { JSX } from 'react'
 import { SESSION_COOKIE_NAME } from '@shared/types'
 import type { EmbedState, ManagedSessionSummary, SessionImportResult } from '@shared/types'
-import { DEFAULT_PLATFORM_ACCOUNT_ID, supportsPlatformAccounts } from '@shared/platform-accounts'
+import { DEFAULT_PLATFORM_ACCOUNT_ID, fallbackPlatformAccountId, supportsPlatformAccounts } from '@shared/platform-accounts'
 import { COOKIE_IMPORT_TASK_MESSAGE } from '@shared/operation-block'
 import OperationBlockNotice from '../OperationBlockNotice'
 import SettingsIcon from './SettingsIcon'
@@ -23,6 +23,7 @@ export default function LoginImportSection({ report, session }: {
   const [revealed, setRevealed] = useState(false)
   const [busy, setBusy] = useState(false)
   const [ownerLabel, setOwnerLabel] = useState('当前会话账号')
+  const [fallbackLabel, setFallbackLabel] = useState('')
   const currentPlatform = session?.platformId === platform
   const taskRunning = currentPlatform && session.taskRunning
   const chatGptDraft = drafts.chatgpt
@@ -56,6 +57,17 @@ export default function LoginImportSection({ report, session }: {
     return () => { revision++; off() }
   }, [currentPlatform, platform, session?.id])
 
+  useEffect(() => {
+    if (currentPlatform || !supportsPlatformAccounts(platform)) { setFallbackLabel(''); return }
+    let cancelled = false
+    void window.api.listPlatformAccounts(platform).then(list => {
+      if (cancelled) return
+      const id = fallbackPlatformAccountId(list)
+      setFallbackLabel(id === DEFAULT_PLATFORM_ACCOUNT_ID ? '' : (list.find(item => item.id === id)?.label ?? ''))
+    }).catch(() => { if (!cancelled) setFallbackLabel('') })
+    return () => { cancelled = true }
+  }, [currentPlatform, platform])
+
   const submit = async (): Promise<void> => {
     if (busy || taskRunning || !drafts[platform].trim()) return
     setBusy(true)
@@ -84,7 +96,7 @@ export default function LoginImportSection({ report, session }: {
           {(Object.keys(platforms) as Platform[]).map(id => <option key={id} value={id}>{platforms[id]}</option>)}
         </select>
       </SettingsRow>
-      <SettingsRow title="目标账号" description={currentPlatform ? ownerLabel : `${platforms[platform]} 的默认账号。`} />
+      <SettingsRow title="目标账号" description={currentPlatform ? ownerLabel : fallbackLabel ? `${platforms[platform]} · ${fallbackLabel}。` : `${platforms[platform]} 的默认账号。`} />
     </SettingsGroup>
     <SettingsGroup title="登录凭据">
       <form className="preferences-import preferences-form" data-settings-target="cookie" tabIndex={-1} onSubmit={event => { event.preventDefault(); void submit() }}>

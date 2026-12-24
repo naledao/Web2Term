@@ -29,15 +29,22 @@ const methods = ['activeEmbed', 'loadEmbed', 'attach', 'setActive', 'reloadLoade
   'hasActiveRuntimeWork', 'activeBackgroundTasks', 'pendingWorkReasons', 'hasPendingWork', 'loadedPagesIdle', 'canUnloadChatPages', 'unloadChatPages', 'activateAccount', 'detachAccountPage', 'releaseAccount',
   'restoreBackgroundTasks', 'cancelBackgroundAccountNotifications', 'switchGroupIdentity', 'assertAccountSwitchIdle', 'interruptGroupTurn']
 const body = methods.map(name => declaration.members.find(node => node.name?.getText(source) === name).getText(source)).join('\n')
+const sharedPlatformAccounts = {}
+const sharedPlatformAccountsPath = '../src/shared/platform-accounts.ts'
+new Script(ts.transpileModule(readFileSync(new URL(sharedPlatformAccountsPath, import.meta.url), 'utf8'), {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS }
+}).outputText, { filename: sharedPlatformAccountsPath }).runInNewContext({ exports: sharedPlatformAccounts })
 const Runtime = new Script(ts.transpileModule(`class Runtime { ${body} }; Runtime`, {
   compilerOptions: { target: ts.ScriptTarget.ES2022 }
 }).outputText).runInNewContext({
   DEFAULT_PLATFORM_ACCOUNT_ID: 'default', IpcChannels: {}, parseStoredBackgroundTask: JSON.parse, formatTaskDuration,
   isEphemeralConversation: platforms.isEphemeralConversation,
   supportsPlatformAccounts: platformId => ['chatgpt', 'claude'].includes(platformId),
+  fallbackPlatformAccountId: sharedPlatformAccounts.fallbackPlatformAccountId,
   listPlatformAccounts: () => [{ id: 'default' }, { id: 'isolated' }],
   blockPlatformWebNotifications: platform => preparedPlatforms.add(platform),
-  compactionStorageKey: (sessionId, accountId) => `compaction:${sessionId}:${accountId}`
+  compactionStorageKey: (sessionId, accountId) => `compaction:${sessionId}:${accountId}`,
+  savedCompactionOwnedByAccount: () => false
 })
 
 function fixture(platform = platforms.CHATGPT_PLATFORM) {
@@ -224,7 +231,7 @@ test('deleting an account resets a cold workspace without opening its replacemen
       pendingConversationMessages: new Map(), pendingContextUsage: new Map(), lastSubmissions: new Map(), deferredCommands: new Map(),
       refreshComputerUseCapabilities() {}, getEmbedState: () => ({}), send() {}
     })
-    f.runtime.options.store = { setSetting() {} }
+    f.runtime.options.store = { getSetting: () => null, setSetting() {} }
     f.runtime.backgroundTaskResults.discardAccount = (...args) => cancellations.push(['queue', ...args])
     f.runtime.backgroundTasks.cancelAccountNotifications = (...args) => cancellations.push(['store', ...args])
     f.runtime.attach(f.window, previouslyLoaded)
@@ -258,4 +265,38 @@ test('restoration cancels saved notifications with a deleted account and replays
   f.runtime.restoreBackgroundTasks(new Map([['chatgpt', new Set(['default'])]]))
   assert.deepEqual(cancelled, [['queue', 'chatgpt', 'removed'], ['store', 'chatgpt', 'removed']])
   assert.deepEqual(queued, ['task-2', 'task-3'])
+
+  const cancelledAfterDefaultRemoved = [], queuedAfterDefaultRemoved = []
+  f.runtime.backgroundTasks.cancelAccountNotifications = (...args) => cancelledAfterDefaultRemoved.push(['store', ...args])
+  f.runtime.backgroundTaskResults.discardAccount = (...args) => cancelledAfterDefaultRemoved.push(['queue', ...args])
+  f.runtime.backgroundTaskResults.capture = () => task => queuedAfterDefaultRemoved.push(task.id)
+  f.runtime.restoreBackgroundTasks(new Map([['chatgpt', new Set(['isolated'])]]))
+  assert.deepEqual(cancelledAfterDefaultRemoved, [
+    ['queue', 'chatgpt', 'removed'], ['store', 'chatgpt', 'removed'],
+    ['queue', 'chatgpt', 'default'], ['store', 'chatgpt', 'default']
+  ])
+  assert.deepEqual(queuedAfterDefaultRemoved, [])
+})
+
+test('deleting the default account switches to the next usable account and keeps other platforms default compaction', () => {
+  const f = fixture()
+  const account = { accountId: 'default', locations: new Map([['default', f.entry.url]]) }
+  const replacement = { ...f.entry, url: 'https://chatgpt.com/c/isolated-chat', conversationId: 'isolated-chat' }
+  const disposed = []
+  Object.assign(f.runtime, {
+    accountWorkspace: () => account, accountLocations: () => account.locations,
+    accountIdFor: () => account.accountId, accountScope: () => undefined, accountEmbedEntry: () => replacement,
+    focusChat: { resetContext() {}, context() {} }, taskCoordinator: { ...f.runtime.taskCoordinator, clearContext() {} },
+    conversationTools: { setAccountScope() {}, clearPlatformAccountDraft() {} },
+    pendingConversationMessages: new Map(), pendingContextUsage: new Map(), lastSubmissions: new Map(), deferredCommands: new Map(),
+    refreshComputerUseCapabilities() {}, getEmbedState: () => ({}), send() {}
+  })
+  f.runtime.options.store = { getSetting: () => null, setSetting() {} }
+  f.runtime.backgroundTaskResults.discardAccount = () => {}
+  f.runtime.backgroundTasks.cancelAccountNotifications = () => {}
+  f.runtime.compactions.set('default', { ownedBy: (platformId, accountId) => platformId === 'claude' && accountId === 'default', dispose: () => disposed.push('claude-default') })
+  f.runtime.releaseAccount('chatgpt', 'default')
+  assert.equal(account.accountId, 'isolated')
+  assert.deepEqual(disposed, [])
+  assert.equal(f.runtime.compactions.has('default'), true)
 })

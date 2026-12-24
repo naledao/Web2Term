@@ -38,6 +38,25 @@ export function nextAvailablePlatformAccount(
   return null
 }
 
+export function fallbackPlatformAccountId(
+  accounts: readonly PlatformAccount[],
+  excludeAccountId?: string
+): string {
+  const usable = accounts.filter(account => !account.cleanupPending && account.id !== excludeAccountId)
+  return usable.find(account => account.id === DEFAULT_PLATFORM_ACCOUNT_ID)?.id
+    ?? usable[0]?.id
+    ?? DEFAULT_PLATFORM_ACCOUNT_ID
+}
+
+export function canRemovePlatformAccount(
+  accounts: readonly PlatformAccount[],
+  accountId: string
+): boolean {
+  const target = accounts.find(account => account.id === accountId)
+  if (!target) return false
+  return Boolean(target.cleanupPending) || accounts.some(account => account.id !== accountId && !account.cleanupPending)
+}
+
 export function supportsPlatformAccounts(platformId: string): platformId is AccountPlatformId {
   return Object.hasOwn(ACCOUNT_PLATFORMS, platformId)
 }

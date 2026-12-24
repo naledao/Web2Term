@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import { ConversationCompaction, compactionStorageKey, savedCompactionUsesAccount } from './conversation-compaction'
+import { ConversationCompaction, compactionStorageKey, savedCompactionOwnedByAccount, savedCompactionUsesAccount } from './conversation-compaction'
 import type { StoredCompaction } from './conversation-compaction'
 import { CompactionPage } from './compaction-page'
 import { ConversationReview } from './focus-review'
@@ -11,7 +11,7 @@ import type { MigrationAccess, ProjectRuleTarget, ProjectRuleTurn } from './proj
 import type { ReviewSourceLine, ReviewSourceRequest } from '../shared/focus-review'
 import { applyChatPartitionProxy, listPlatformAccounts, platformConversationLocation, platformForAccount, restorePlatformWorkspace, savePlatformAccount, setPlatformAccountQuota } from './platform-accounts'
 import { blockPlatformWebNotifications } from './embed-permissions'
-import { ACCOUNT_PLATFORMS, ACCOUNT_PLATFORM_IDS, DEFAULT_PLATFORM_ACCOUNT_ID, isPlatformAccountId, nextAvailablePlatformAccount, supportsPlatformAccounts } from '../shared/platform-accounts'
+import { ACCOUNT_PLATFORMS, ACCOUNT_PLATFORM_IDS, DEFAULT_PLATFORM_ACCOUNT_ID, fallbackPlatformAccountId, isPlatformAccountId, nextAvailablePlatformAccount, supportsPlatformAccounts } from '../shared/platform-accounts'
 import type { AccountPlatformId, PlatformAccount } from '../shared/platform-accounts'
 import { ConversationContinuity } from './conversation-continuity'
 import type { CompactionAction, CompactionRequest, CompactionState } from '../shared/conversation-compaction'
@@ -1271,8 +1271,9 @@ export class SessionRuntime {
     const removedAccounts = new Map<string, { platformId: string; accountId: string }>()
     for (const stored of items) {
       const { platformId, accountId } = stored.owner
-      if (accountId !== undefined && !savedAccountIds.get(platformId)?.has(accountId)) {
-        removedAccounts.set(JSON.stringify([platformId, accountId]), { platformId, accountId })
+      const ownerAccountId = supportsPlatformAccounts(platformId) ? (accountId ?? DEFAULT_PLATFORM_ACCOUNT_ID) : undefined
+      if (ownerAccountId !== undefined && !savedAccountIds.get(platformId)?.has(ownerAccountId)) {
+        removedAccounts.set(JSON.stringify([platformId, ownerAccountId]), { platformId, accountId: ownerAccountId })
         continue
       }
       const ready = (): boolean => this.backgroundTargetCurrent(targetFor(stored))
@@ -2374,12 +2375,12 @@ export class SessionRuntime {
 
   assertAccountRemovableSync(platformId: AccountPlatformId, accountId: string): void {
     const label = ACCOUNT_PLATFORMS[platformId].label
-    for (const [scope, compaction] of this.compactions) {
+    for (const compaction of this.compactions.values()) {
       if (!compaction.usesAccount(platformId, accountId)) continue
       if (compaction.busy || compaction.inProgress) {
         throw new Error(`该 ${label} 账号正在执行会话压缩或生成交接文档，请等待完成或取消任务后再删除。`)
       }
-      if (scope !== accountId && compaction.resumable) {
+      if (!compaction.ownedBy(platformId, accountId) && compaction.resumable) {
         throw new Error(`有尚未完成或待处理的任务交接正在使用该 ${label} 账号，请先完成或取消该任务后再删除。`)
       }
     }
@@ -2391,12 +2392,14 @@ export class SessionRuntime {
     }
     for (const scopeAccountId of savedScopes) {
       const mapKey = scopeAccountId ?? DEFAULT_PLATFORM_ACCOUNT_ID
-      if (mapKey === accountId || this.compactions.has(mapKey)) continue
-      if (savedCompactionUsesAccount(this.options.store, this.id, scopeAccountId, platformId, accountId)) {
+      if (this.compactions.has(mapKey)) continue
+      if (mapKey === accountId && accountId !== DEFAULT_PLATFORM_ACCOUNT_ID) continue
+      if (savedCompactionUsesAccount(this.options.store, this.id, scopeAccountId, platformId, accountId, mapKey === accountId)) {
         throw new Error(`有尚未完成或待处理的任务交接正在使用该 ${label} 账号，请先完成或取消该任务后再删除。`)
       }
     }
-    if (this.aiOutboundQueue.stateFor({ sessionId: this.id, platformId, conversationId: null, accountId }).pending > 0) {
+    const queueAccountId = accountId === DEFAULT_PLATFORM_ACCOUNT_ID ? undefined : accountId
+    if (this.aiOutboundQueue.stateFor({ sessionId: this.id, platformId, conversationId: null, accountId: queueAccountId }).pending > 0) {
       throw new Error(`该 ${label} 账号的发送队列中仍有待处理消息，请先处理后再删除。`)
     }
     if (this.accountIdFor(platformId) !== accountId) return
@@ -2479,7 +2482,8 @@ export class SessionRuntime {
   detachAccountPage(platformId: AccountPlatformId, accountId: string): void {
     if (this.accountIdFor(platformId) !== accountId) return
     const previous = this.embeds.get(platformId)
-    this.activateAccount(platformId, DEFAULT_PLATFORM_ACCOUNT_ID, this.activePlatformId === platformId, previous?.embed)
+    const nextAccountId = fallbackPlatformAccountId(listPlatformAccounts(this.options.store, platformId), accountId)
+    this.activateAccount(platformId, nextAccountId, this.activePlatformId === platformId, previous?.embed)
   }
 
   releaseAccount(platformId: AccountPlatformId, accountId: string): void {
@@ -2487,11 +2491,21 @@ export class SessionRuntime {
     const hadLocation = this.accountLocations(platformId).delete(accountId)
     this.conversationTools.clearPlatformAccountDraft(platformId, accountId)
     const accountCompaction = this.compactions.get(accountId)
-    if (accountCompaction) {
-      accountCompaction.dispose()
-      this.compactions.delete(accountId)
+    if (accountId !== DEFAULT_PLATFORM_ACCOUNT_ID) {
+      if (accountCompaction) {
+        accountCompaction.dispose()
+        this.compactions.delete(accountId)
+      }
+      this.options.store.setSetting(compactionStorageKey(this.id, accountId), '')
+    } else {
+      if (accountCompaction?.ownedBy(platformId, accountId)) {
+        accountCompaction.dispose()
+        this.compactions.delete(accountId)
+      }
+      if (savedCompactionOwnedByAccount(this.options.store, this.id, undefined, platformId, accountId)) {
+        this.options.store.setSetting(compactionStorageKey(this.id, undefined), '')
+      }
     }
-    this.options.store.setSetting(compactionStorageKey(this.id, accountId), '')
     if (this.accountIdFor(platformId) !== accountId) {
       if (hadLocation) this.options.onSummaryChanged()
       return
