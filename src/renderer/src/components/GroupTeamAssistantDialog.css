@@ -273,13 +273,13 @@
 }
 
 @media (max-width: 920px) {
-  .group-team__box {
+  .group-dialog__box.group-team__box {
     grid-template-columns: 1fr;
     height: calc(100dvh - 48px);
     overflow-y: auto;
   }
 
-  .group-team__box .group-dialog__main-pane {
+  .group-dialog__box.group-team__box .group-dialog__main-pane {
     overflow-y: visible;
   }
 }

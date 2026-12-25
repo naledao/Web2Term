@@ -94,6 +94,8 @@ function fixture(t, options = {}) {
   })
 
   const released = []
+  const remoteLines = []
+  let terminalLines = []
   const runner = new exports.CommandRunner({
     store: {
       getExecution: id => records.get(id) ?? null,
@@ -126,6 +128,7 @@ function fixture(t, options = {}) {
       remoteConnectionKey: () => connectionKey,
       remoteExecutionReady: () => !sshAttached || !!remote
     } : {}),
+    ...(options.executionAllowed ? { executionAllowed: options.executionAllowed } : {}),
     needsRemoteCommandAdmission: () => true,
     acquireRemoteCommand: async (record, signal, conditions) => {
       if (options.acquire) await options.acquire(record, signal, conditions)
@@ -133,8 +136,8 @@ function fixture(t, options = {}) {
     },
     onCommandDiagnostic: d => diagnostics.push(d),
     onExecutionChanged() {},
-    onTerminalChanged() {},
-    onRemoteLine() {},
+    onTerminalChanged(state) { if (state?.lines) terminalLines = state.lines },
+    onRemoteLine: line => remoteLines.push(line),
     onRemoteOutput() {},
     onTaskCompleted() {},
     async sendRawToPage(text, _ctx, convId, msgId) {
@@ -174,7 +177,7 @@ function fixture(t, options = {}) {
   }
 
   return {
-    runner, records, sent, diagnostics, runs, released, enqueue, settled,
+    runner, records, sent, diagnostics, runs, released, remoteLines, getTerminalLines: () => terminalLines, enqueue, settled,
     replaceRemote: next => { remote = next },
     setConnectionKey: next => { connectionKey = next },
     setSshAttached: next => { sshAttached = next },
@@ -325,6 +328,32 @@ test('group SSH with no exec channel still stores detected commands without exec
   assert.equal(f.runs.length, 0)
   assert.equal(f.sent.length, 0)
   assert.equal(f.runner.runRecentCommand('chat-a', 'cmd-reopen-window'), 'busy')
+})
+
+test('manual runExecution explains unavailable remote SSH channel and mirrors the error to the SSH transcript', async t => {
+  const f = fixture(t, { useConnectionKey: true, connectionKey: {} })
+  f.replaceRemote(null)
+  f.setSshAttached(true)
+  f.enqueue('cmd-ssh-not-ready')
+  await f.runner.runExecution('cmd-ssh-not-ready')
+  await f.settled()
+
+  assert.equal(f.records.get('cmd-ssh-not-ready').status, 'pending')
+  assert.equal(f.runs.length, 0)
+  assert.ok(f.remoteLines.some(line => line.kind === 'error' && /远端命令会话尚未就绪/.test(line.text)))
+
+  // Local terminal (SSH detached) reports stopping locally and never mirrors to SSH.
+  const local = fixture(t, { useConnectionKey: true, connectionKey: null, executionAllowed: () => false })
+  local.replaceRemote(null)
+  local.setSshAttached(false)
+  local.enqueue('cmd-stopping')
+  await local.runner.runExecution('cmd-stopping')
+  await local.settled()
+
+  assert.equal(local.records.get('cmd-stopping').status, 'pending')
+  assert.equal(local.runs.length, 0)
+  assert.equal(local.remoteLines.length, 0)
+  assert.ok(local.getTerminalLines().some(line => line.kind === 'notice' && /当前任务正在停止/.test(line.text)))
 })
 
 test('shared remote command logs conversation-changed instead of silently dropping delivery', async t => {

@@ -869,8 +869,230 @@ test('GroupAgentAssistantService parses <team_draft> responses in team_design mo
   assert.equal(assistantMsg.role, 'assistant')
   assert.equal(assistantMsg.displayText, '已为你设计 2 位协作角色：')
   assert.equal(assistantMsg.teamDraft.length, 2)
+  assert.equal(assistantMsg.teamDraftTruncated, undefined)
   assert.equal(assistantMsg.teamDraft[0].name, '架构师')
   assert.equal(assistantMsg.teamDraft[0].platformId, 'claude')
   assert.equal(assistantMsg.teamDraft[1].name, '开发')
   assert.equal(assistantMsg.teamDraft[1].platformId, 'chatgpt')
+
+  // Verify teamDraftTruncated is forwarded when >12 members are returned.
+  const oversized = Array.from({ length: 14 }, (_, i) =>
+    `<member name="角色${i + 1}"><role_prompt>职责${i + 1}</role_prompt></member>`
+  ).join('\n')
+  const origSnapshot = bridge.agentAssistantSnapshot
+  bridge.agentAssistantSnapshot = async (_o, p, marker) => ({
+    ...teamSnap, path: p, ...(marker && marker === teamSnap.userMarker ? { answer: `<team_draft>${oversized}</team_draft>` } : {})
+  })
+  const res2 = await svc.send(owner, { sessionId: id, text: '生成 14 个', context: serviceContext })
+  assert.equal(res2.ok, true)
+  const marker2 = /【(W2T_AGENT_[a-f0-9]{32})】/.exec(capturedPrompt)[1]
+  teamSnap = { ...teamSnap, hasHistory: true, userMarker: marker2 }
+  teamPoll()
+  await drain()
+  now += 1500
+  teamPoll()
+  await drain()
+  const truncatedMsg = teamState.messages.at(-1)
+  assert.equal(truncatedMsg.teamDraft.length, groupChat.GROUP_MAX_BATCH_ADD_AGENTS)
+  assert.equal(truncatedMsg.teamDraftTruncated, true)
+  bridge.agentAssistantSnapshot = origSnapshot
+})
+
+test('team_design helpers cover conjunctions, code masking, existing members, empty platforms, and slot fallbacks', () => {
+  // Invalid availablePlatforms falls back cleanly to default platform IDs.
+  const promptFallback = assistant.buildTeamDesignAssistantInitialPrompt('设计流程', {
+    groupId: 'g1',
+    groupTitle: '',
+    dispatchMode: 'mention',
+    mode: 'team_design',
+    existingAgents: [],
+    teamDesign: { expectedCount: 2, availablePlatforms: [{ id: 'unknown-site', label: 'Unknown' }] },
+    includeGroupContext: true
+  })
+  assert.match(promptFallback, /chatgpt \| claude \| gemini \| deepseek \| aistudio/)
+
+  // Conjunction stripping without breaking real member names ending in 和/及/与.
+  assert.deepEqual(
+    [...assistant.findRolePromptHandoffTargets('【交接】@开发和@测试')],
+    ['开发', '测试']
+  )
+  assert.deepEqual(
+    [...assistant.findRolePromptHandoffTargets('【交接】@开发及@审查 @部署与@监控')],
+    ['开发', '审查', '部署', '监控']
+  )
+  assert.deepEqual(
+    [...assistant.findRolePromptHandoffTargets('【交接】@总和@测试', ['总和', '测试'])],
+    ['总和', '测试']
+  )
+  // Code blocks and inline code examples are ignored.
+  const withCode = [
+    '正文示例：`【交接】@假目标`',
+    '```text',
+    '【交接】@代码块成员',
+    '```',
+    '    【交接】@缩进成员',
+    '真正交接：「【交接】@真目标」'
+  ].join('\n')
+  assert.deepEqual([...assistant.findRolePromptHandoffTargets(withCode)], ['真目标'])
+
+  // parseTeamDraftFromReply extra branches: unclosed block, trailing invalid block, <platform> child tag, length clamp, empty member.
+  assert.equal(assistant.parseTeamDraftFromReply('<team_draft><member name="A"><role_prompt>x</role_prompt>').teamDraft, null)
+  const fallbackValid = [
+    '<team_draft><member name="有效"><platform>deepseek</platform><role_prompt>' + '甲'.repeat(4500) + '</role_prompt></member></team_draft>',
+    '<team_draft><member></member></team_draft>'
+  ].join('\n')
+  const parsedFallback = assistant.parseTeamDraftFromReply(fallbackValid)
+  assert.equal(parsedFallback.teamDraft.length, 1)
+  assert.equal(parsedFallback.teamDraft[0].name, '有效')
+  assert.equal(parsedFallback.teamDraft[0].platformId, 'deepseek')
+  assert.equal(parsedFallback.teamDraft[0].rolePrompt.length, groupChat.GROUP_ROLE_PROMPT_MAX)
+
+  // validateTeamDraft accepts handoffs to existingAgents and case-insensitive targets, warns on unchecked target and >5 members.
+  const mixed = assistant.validateTeamDraft([
+    { key: 'a', selected: true, name: '开发', rolePrompt: '【交接】@既存成员 @qa', platformId: 'chatgpt', accountId: '1' },
+    { key: 'b', selected: true, name: 'QA', rolePrompt: '【交接】@已取消', platformId: 'claude', accountId: '2' },
+    { key: 'c', selected: false, name: '已取消', rolePrompt: '', platformId: 'gemini', accountId: '3' },
+    { key: 'd', selected: true, name: 'M3', rolePrompt: '', platformId: 'gemini', accountId: '3' },
+    { key: 'e', selected: true, name: 'M4', rolePrompt: '', platformId: 'deepseek', accountId: '4' },
+    { key: 'f', selected: true, name: 'M5', rolePrompt: '', platformId: 'aistudio', accountId: '5' },
+    { key: 'g', selected: true, name: 'M6', rolePrompt: '', platformId: 'chatgpt', accountId: '6' }
+  ], 6, 'auto_relay', [{ id: 'e1', name: '既存成员' }])
+  assert.equal(mixed.hasBlockingErrors, false)
+  assert.equal(mixed.warningsByKey.a, undefined)
+  assert.ok(mixed.warningsByKey.b.some(w => /@已取消/.test(w)))
+  assert.ok(mixed.teamWarnings.some(w => /超过 5 位/.test(w)))
+
+  const mentionMode = assistant.validateTeamDraft([
+    { key: 'a', selected: true, name: '开发', rolePrompt: '【交接】@不存在', platformId: 'chatgpt', accountId: '1' }
+  ], 1, 'mention', [])
+  assert.equal(mentionMode.warningsByKey.a, undefined)
+
+  // assignDefaultSlotsForTeam: existing occupied slot, Tier 3/4 reuse, unspecified platformId, empty map -> 'default'.
+  const reused = assistant.assignDefaultSlotsForTeam(
+    [{}, { platformId: 'claude' }, { platformId: 'gemini' }],
+    {
+      claude: [{ id: 'c1', label: 'C1', hasQuota: true }],
+      chatgpt: [{ id: 'g1', label: 'G1', hasQuota: true }]
+    },
+    [{ platformId: 'chatgpt', accountId: 'g1' }],
+    ['chatgpt', 'claude', 'gemini'],
+    { chatgpt: 'ChatGPT', claude: 'Claude', gemini: 'Gemini' }
+  )
+  assert.deepEqual(
+    reused.map(item => `${item.platformId}:${item.accountId}`),
+    ['claude:c1', 'claude:c1', 'chatgpt:g1']
+  )
+  assert.equal(reused[0].fallbackNote, null)
+  assert.equal(reused[1].fallbackNote, null)
+  assert.match(reused[2].fallbackNote, /Gemini.*ChatGPT/)
+
+  const emptyAccounts = assistant.assignDefaultSlotsForTeam([{ platformId: 'claude' }], {}, [], ['claude'])
+  assert.deepEqual(emptyAccounts.map(item => `${item.platformId}:${item.accountId}`), ['claude:default'])
+})
+
+test('team_design assistant panel drops stale externalSend while unavailable, gates actions when disabled, and skips applied badge when 0 added', async () => {
+  const sends = []
+  let onState = () => {}
+  let appliedCount = 0
+  let closed = 0
+  const slots = []
+  let cursor = 0, effects
+  const useSlot = initialize => {
+    const index = cursor++
+    if (!(index in slots)) slots[index] = initialize()
+    return index
+  }
+  const useEffect = (effect, deps) => {
+    const slot = slots[useSlot(() => ({}))]
+    if (slot.deps && deps.every((value, i) => Object.is(value, slot.deps[i]))) return
+    effects.push(() => {
+      slot.cleanup?.()
+      slot.deps = deps
+      slot.cleanup = effect()
+    })
+  }
+  const jsx = (type, props) => ({ type, props })
+  const { default: Panel } = loadModule('../src/renderer/src/components/GroupAgentAssistantPanel.tsx', {
+    react: {
+      useState(initial) {
+        const index = useSlot(() => typeof initial === 'function' ? initial() : initial)
+        return [slots[index], next => { slots[index] = typeof next === 'function' ? next(slots[index]) : next }]
+      },
+      useRef(initial) { return slots[useSlot(() => ({ current: initial }))] },
+      useCallback: callback => callback, useMemo: calculate => calculate(),
+      useEffect, useLayoutEffect: useEffect
+    },
+    'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'fragment' },
+    '@shared/platforms': { CHAT_PLATFORMS: [fakePlatform], platformById: () => fakePlatform },
+    '@shared/platform-accounts': { DEFAULT_PLATFORM_ACCOUNT_ID: 'default', supportsPlatformAccounts: () => false },
+    '@shared/group-chat': groupChat,
+    '@shared/group-agent-assistant': assistant,
+    './GroupAgentAssistantPanel.css': {}
+  }, {
+    window: {
+      api: {
+        async startGroupAgentAssistant() { return { id: 's1', status: 'loading', messages: [] } },
+        onGroupAgentAssistantState(listener) { onState = listener; return () => {} },
+        setGroupAgentAssistantViewport() {},
+        closeGroupAgentAssistant() {},
+        sendGroupAgentAssistantMessage(req) { sends.push(req); return Promise.resolve({ ok: true }) }
+      }
+    }
+  })
+  const props = {
+    groupId: 'g1', groupTitle: '群', groupDispatchMode: 'mention', mode: 'team_design',
+    targetPlatformId: '', existingAgents: [], editingAgentId: null, currentName: '', currentRolePrompt: '',
+    expectedTeamCount: 2, hasTeamDrafts: true, externalSend: null, actionsDisabled: false,
+    onApplyTeamDraft: () => appliedCount,
+    onClose: () => { closed++ }
+  }
+  const render = () => {
+    cursor = 0
+    effects = []
+    const tree = Panel(props)
+    effects.forEach(run => run())
+    const elements = []
+    const visit = item => {
+      if (Array.isArray(item)) item.forEach(visit)
+      else if (item?.props) { elements.push(item); visit(item.props.children) }
+    }
+    visit(tree)
+    return elements
+  }
+
+  render()
+  render()
+  await drain()
+  // Trigger externalSend while session is still loading -> must be dropped, not replayed on ready.
+  props.externalSend = { id: 1, text: '过早触发的任务' }
+  render()
+  onState({
+    id: 's1', status: 'ready', messages: [{
+      id: 'm1', role: 'assistant', text: '', displayText: '方案', draft: null,
+      teamDraft: [{ name: '架构师', rolePrompt: '设计', reason: '' }], teamDraftTruncated: true, createdAt: 1
+    }]
+  })
+  render()
+  await drain()
+  assert.equal(sends.length, 0)
+  // Truncation notice is rendered.
+  assert.ok(render().some(el => String(el.props?.children ?? '').includes('超过单批上限')))
+  // Returning 0 added items does not show an "已追加到左侧" badge.
+  render().find(el => el.type === 'button' && el.props.children === '追加未重名角色').props.onClick()
+  assert.equal(render().some(el => el.props?.children === '已追加到左侧'), false)
+  // actionsDisabled disables close & apply buttons and blocks click handler.
+  props.actionsDisabled = true
+  const disabledNodes = render()
+  assert.equal(disabledNodes.find(el => el.props?.['aria-label'] === '收起 AI 助手').props.disabled, true)
+  assert.equal(disabledNodes.find(el => el.type === 'button' && el.props.children === '替换左侧方案').props.disabled, true)
+  disabledNodes.find(el => el.type === 'button' && el.props.children === '替换左侧方案').props.onClick()
+  assert.equal(closed, 0)
+  assert.equal(render().some(el => el.props?.children === '已写入左侧方案'), false)
+  // Ready session receives a fresh externalSend id.
+  props.actionsDisabled = false
+  props.externalSend = { id: 2, text: '正式任务' }
+  render()
+  await drain()
+  assert.equal(sends.length, 1)
+  assert.equal(sends[0].text, '正式任务')
 })

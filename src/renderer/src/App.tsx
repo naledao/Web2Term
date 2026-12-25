@@ -116,7 +116,8 @@ const INITIAL_EMBED_STATE: EmbedState = {
   conversationId: null,
   botCheckSince: null,
   usageLimit: null,
-  humanVerification: null
+  humanVerification: null,
+  loginRequired: null
 }
 
 function isGoogleSignInRejected(url: string): boolean {

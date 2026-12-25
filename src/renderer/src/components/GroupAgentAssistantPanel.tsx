@@ -81,6 +81,7 @@ export default function GroupAgentAssistantPanel({
   expectedTeamCount,
   hasTeamDrafts = false,
   externalSend = null,
+  actionsDisabled = false,
   onStatusChange,
   onApplyDraft,
   onApplyRoleUpdates,
@@ -100,6 +101,7 @@ export default function GroupAgentAssistantPanel({
   expectedTeamCount?: number
   hasTeamDrafts?: boolean
   externalSend?: { id: number; text: string } | null
+  actionsDisabled?: boolean
   onStatusChange?(info: {
     status: GroupAgentAssistantStatus | 'starting'
     isBusy: boolean
@@ -110,7 +112,7 @@ export default function GroupAgentAssistantPanel({
   }): void
   onApplyDraft?(patch: { name?: string; rolePrompt?: string }): void
   onApplyRoleUpdates?(updates: GroupRoleUpdateSuggestion[]): void
-  onApplyTeamDraft?(members: GroupTeamMemberSuggestion[], mode: 'replace' | 'append'): void
+  onApplyTeamDraft?(members: GroupTeamMemberSuggestion[], mode: 'replace' | 'append'): number | void
   onClose(): void
 }): ReactElement {
   const [platformId, setPlatformId] = useState<string>(() => pickDefaultAssistantPlatformId(targetPlatformId))
@@ -292,6 +294,7 @@ export default function GroupAgentAssistantPanel({
     assistantState?.id &&
     !startError &&
     !isBusy &&
+    !actionsDisabled &&
     (effectiveStatus === 'ready' || effectiveStatus === 'error')
   )
   const canSend = canSubmitSession && input.trim().length > 0
@@ -393,10 +396,10 @@ export default function GroupAgentAssistantPanel({
 
   useEffect(() => {
     if (!externalSend || externalSend.id === lastExternalSendIdRef.current) return
-    if (!canSubmitSession) return
     lastExternalSendIdRef.current = externalSend.id
+    if (!canSubmitSession || actionsDisabled) return
     void sendText(externalSend.text, false)
-  }, [externalSend, canSubmitSession, sendText])
+  }, [externalSend, canSubmitSession, actionsDisabled, sendText])
 
   const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
     if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return
@@ -429,12 +432,14 @@ export default function GroupAgentAssistantPanel({
     applyMode: 'replace' | 'append',
     mark: 'replace' | 'append' | 'partial'
   ): void => {
-    if (!members.length || !onApplyTeamDraft) return
-    onApplyTeamDraft(members, applyMode)
+    if (actionsDisabled || !members.length || !onApplyTeamDraft) return
+    const addedCount = onApplyTeamDraft(members, applyMode)
+    if (typeof addedCount === 'number' && addedCount <= 0) return
     setAppliedTeamMarks(current => ({ ...current, [messageId]: mark }))
   }
 
   const resetConversation = (): void => {
+    lastExternalSendIdRef.current = externalSend?.id ?? lastExternalSendIdRef.current
     submissionRef.current = null
     setSubmitting(false)
     setShowWebView(false)
@@ -471,7 +476,7 @@ export default function GroupAgentAssistantPanel({
         <button
           type="button"
           className="group-agent-assistant__mini-btn"
-          disabled={!selection}
+          disabled={!selection || actionsDisabled}
           onClick={resetConversation}
         >
           新开对话
@@ -480,6 +485,7 @@ export default function GroupAgentAssistantPanel({
           type="button"
           className="group-dialog__close"
           aria-label="收起 AI 助手"
+          disabled={actionsDisabled}
           onClick={onClose}
         >
           ×
@@ -492,8 +498,9 @@ export default function GroupAgentAssistantPanel({
         <select
           aria-label="辅助模型平台"
           value={platformId}
-          disabled={isBusy}
+          disabled={isBusy || actionsDisabled}
           onChange={event => {
+            lastExternalSendIdRef.current = externalSend?.id ?? lastExternalSendIdRef.current
             setShowWebView(false)
             setAccountSelection(null)
             setPlatformId(event.target.value)
@@ -506,8 +513,9 @@ export default function GroupAgentAssistantPanel({
         <select
           aria-label="辅助平台账号"
           value={selectedAccountId}
-          disabled={isBusy || !selection}
+          disabled={isBusy || actionsDisabled || !selection}
           onChange={event => {
+            lastExternalSendIdRef.current = externalSend?.id ?? lastExternalSendIdRef.current
             const nextAccountId = event.target.value
             setShowWebView(false)
             setAccountSelection(current => current?.platformId === platformId ? { ...current, accountId: nextAccountId } : current)
@@ -623,6 +631,11 @@ export default function GroupAgentAssistantPanel({
                     </span>
                   ) : null}
                 </div>
+                {message.teamDraftTruncated ? (
+                  <p className="group-agent-assistant__draft-warn" role="status">
+                    模型返回角色超过单批上限，已截断保留前 {teamDraft.length} 位角色。
+                  </p>
+                ) : null}
                 {teamDraft.map((item, idx) => (
                   <div key={`${item.name || 'role'}:${idx}`} className="group-agent-assistant__draft-field">
                     <div className="group-agent-assistant__field-line">
@@ -633,6 +646,7 @@ export default function GroupAgentAssistantPanel({
                       <button
                         type="button"
                         className="group-agent-assistant__mini-btn"
+                        disabled={actionsDisabled}
                         onClick={() => applyTeamSuggestions(message.id, [item], 'append', 'partial')}
                       >
                         仅添加
@@ -647,6 +661,7 @@ export default function GroupAgentAssistantPanel({
                     <button
                       type="button"
                       className="group-agent-assistant__mini-btn"
+                      disabled={actionsDisabled}
                       onClick={() => applyTeamSuggestions(message.id, teamDraft, 'append', 'append')}
                     >
                       追加未重名角色
@@ -655,6 +670,7 @@ export default function GroupAgentAssistantPanel({
                   <button
                     type="button"
                     className="group-dialog__btn is-primary"
+                    disabled={actionsDisabled}
                     onClick={() => applyTeamSuggestions(message.id, teamDraft, 'replace', 'replace')}
                   >
                     {hasTeamDrafts ? '替换左侧方案' : '写入左侧方案'}

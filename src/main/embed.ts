@@ -65,7 +65,7 @@ import type { FileSendOutcome } from '../shared/file-requests'
 import type { PreparedFileResult, PreparedAttachment } from './file-access'
 import { CHATGPT_DOT_HOME, CHATGPT_DOT_SURFACE, FALLBACK_ENVIRONMENT, buildTerminalPromptParts, fileReadingPlatform, formatUsageLimitSummary, isChatgptDotUrl, isConversationId,
   validPageHumanVerification, validPageUsageLimit, REPLY_PROTOCOL_VERSION, REPLY_PROTOCOL_SECTION, TERMINAL_PROMPT_ROLE_SECTION, replyProtocolReminderFor, withReplyProtocol } from '../shared/types'
-import { CHATGPT_DOT_PAGE } from '../shared/platforms'
+import { CHATGPT_DOT_PAGE, classifyPageAuthUrl } from '../shared/platforms'
 import type { ChatPlatform } from '../shared/platforms'
 import type {
   AppTheme,
@@ -77,6 +77,7 @@ import type {
   InterceptorStatus,
   CommandRecoveryState,
   PageHumanVerification,
+  PageLoginRequired,
   PageUsageLimit,
   TerminalPromptParts,
   PendingQuestionItem,
@@ -1954,6 +1955,13 @@ export class ChatGptEmbed {
 
   getHumanVerification(): PageHumanVerification | null { return this.humanVerification }
 
+  getLoginRequired(): PageLoginRequired | null {
+    const contents = this.liveContents()
+    if (!contents || this.botCheckSince !== null) return null
+    const auth = classifyPageAuthUrl(contents.getURL(), this.platform.homeUrl)
+    return auth?.kind === 'login-required' ? { host: auth.host, path: auth.path } : null
+  }
+
   private clearUsageLimit(notify = true): void {
     if (this.usageLimit === null) return
     this.usageLimit = null
@@ -3399,7 +3407,8 @@ export class ChatGptEmbed {
         conversationId: null,
         botCheckSince: null,
         usageLimit: null,
-        humanVerification: null
+        humanVerification: null,
+        loginRequired: null
       }
     }
 
@@ -3415,7 +3424,8 @@ export class ChatGptEmbed {
       conversationId,
       botCheckSince: this.botCheckSince,
       usageLimit: this.usageLimit,
-      humanVerification: this.humanVerification
+      humanVerification: this.humanVerification,
+      loginRequired: this.getLoginRequired()
     }
   }
 

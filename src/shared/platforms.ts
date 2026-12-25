@@ -1968,6 +1968,61 @@ export function platformById(id: string): ChatPlatform | null {
   return CHAT_PLATFORMS.find((platform) => platform.id === id) ?? null
 }
 
+const AUTH_PATH_PATTERN = /^\/(log[-_]?in|log[-_]?out|sign[-_]?in|sign[-_]?up|register|auth|oauth|sso|magic-link)(\/|$)/i
+const AUTH_HOST_PREFIX_PATTERN = /^(?:auth|auth0|login|signin|sign-in|sso|accounts)\./i
+const KNOWN_AUTH_HOSTS = new Set([
+  'auth.openai.com',
+  'auth0.openai.com',
+  'accounts.google.com',
+  'accounts.youtube.com',
+  'login.microsoftonline.com',
+  'login.live.com',
+  'appleid.apple.com',
+  'open.weixin.qq.com'
+])
+
+export interface PageAuthDetection {
+  kind: 'login-required' | 'off-origin'
+  host: string
+  path: string
+}
+
+/** True when a URL pathname is a sign-in / sign-out / auth route (including hyphen & underscore forms such as `/sign_in` and `/log-in`). */
+export function isAuthPagePath(pathname: string): boolean {
+  return AUTH_PATH_PATTERN.test(pathname)
+}
+
+/**
+ * Classifies whether a loaded page URL is sitting on a login/auth route (same-origin such as
+ * `chat.deepseek.com/sign_in`, `claude.ai/login`, or off-origin such as `auth.openai.com/log-in`,
+ * `accounts.google.com/...`) or on an unexpected third-party host.
+ */
+export function classifyPageAuthUrl(rawUrl: string, homeUrl: string): PageAuthDetection | null {
+  if (!rawUrl || rawUrl === 'about:blank') return null
+  let url: URL
+  let home: URL
+  try {
+    url = new URL(rawUrl)
+    home = new URL(homeUrl)
+  } catch {
+    return null
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
+  if (/[?&]reauth=/.test(url.search)) {
+    return { kind: 'login-required', host: url.hostname, path: url.pathname }
+  }
+  if (url.origin === home.origin) {
+    return isAuthPagePath(url.pathname)
+      ? { kind: 'login-required', host: url.hostname, path: url.pathname }
+      : null
+  }
+  const host = url.hostname.toLowerCase()
+  if (KNOWN_AUTH_HOSTS.has(host) || AUTH_HOST_PREFIX_PATTERN.test(host) || isAuthPagePath(url.pathname)) {
+    return { kind: 'login-required', host: url.hostname, path: url.pathname }
+  }
+  return { kind: 'off-origin', host: url.hostname, path: url.pathname }
+}
+
 /**
  * The prompt describes the machine the terminal drives, so it is per-SESSION, not
  * per-platform — but the two sites' prompts differ in one respect worth stating: the

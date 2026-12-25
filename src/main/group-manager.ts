@@ -102,6 +102,7 @@ export interface GroupRuntimeAdapter {
   getPendingQuestion(): PendingQuestion | null
   getUsageLimit?(): import('../shared/types').PageUsageLimit | null
   getHumanVerification?(): import('../shared/types').PageHumanVerification | null
+  getLoginRequired?(): import('../shared/types').PageLoginRequired | null
   ensureLoadedForGroup(bounds?: EmbedBounds | null): void
   sendGroupTurn(request: GroupTurnRequest): Promise<FocusSendOutcome>
   runExecutionFromGroup(messageId: string): Promise<void>
@@ -248,6 +249,22 @@ const UNAVAILABLE_REASON_LABELS: Record<string, string> = {
   'interceptor-not-ready': '目标页面已停止加载，但交互脚本尚未就绪，请切入完整视图刷新或检查登录状态。'
 }
 
+const BUSY_REASON_ERROR_LABELS: Record<string, string> = {
+  'login-required': '目标页面需要登录，请切入该 Agent 原始网页完成登录后重试。',
+  'bot-check': '目标页面停留在安全检查页（如 Cloudflare），请切入该 Agent 原始网页处理后重试。',
+  'human-verification': '目标页面需要完成真人验证，请切入该 Agent 原始网页完成验证后重试。',
+  'off-origin': '目标页面当前不在预期平台站点，请切入该 Agent 原始网页检查登录或返回聊天页后重试。',
+  'text-draft': '目标输入框存在未发送草稿，请切入该 Agent 完整视图清空后重试。',
+  'draft-attachment-present': '目标输入框存在未发送附件，请切入该 Agent 完整视图处理后重试。',
+  'attachment-draft': '目标输入框存在未发送附件，请切入该 Agent 完整视图处理后重试。',
+  'image-draft': '目标输入框存在未发送附件，请切入该 Agent 完整视图处理后重试。',
+  'cancel-dialog-open': '目标页面有未关闭的确认弹窗，请切入该 Agent 完整视图处理后重试。',
+  'model-generating': '目标页面长时间仍在生成回复，请切入该 Agent 完整视图核对后重试。',
+  'awaiting-reply': '目标页面仍在等待上一轮回复或待回答问题，请切入该 Agent 完整视图核对后重试。',
+  'terminal-running': '目标成员终端命令长时间未结束，请切入该 Agent 完整视图检查终端后重试。',
+  'page-loading': '目标页面长时间处于加载状态，请切入该 Agent 完整视图刷新后重试。'
+}
+
 function formatDeliveryError(
   outcome: string,
   failureReason: string,
@@ -265,6 +282,9 @@ function formatDeliveryError(
   }
   if (outcome === 'unavailable' && failureReason && UNAVAILABLE_REASON_LABELS[failureReason]) {
     return UNAVAILABLE_REASON_LABELS[failureReason]
+  }
+  if ((outcome === 'busy' || outcome === 'no-composer') && failureReason && BUSY_REASON_ERROR_LABELS[failureReason]) {
+    return BUSY_REASON_ERROR_LABELS[failureReason]
   }
   return DELIVERY_ERROR_LABELS[outcome] || '发送失败：' + outcome
 }
@@ -302,6 +322,7 @@ export class GroupManager {
       let pendingExecutionCount = 0
       let pendingQuestionCount = 0
       let humanVerificationCount = 0
+      let loginRequiredCount = 0
       for (const agent of agents) {
         const runtime = this.deps.getRuntime(agent.sessionId)
         if (!runtime) continue
@@ -310,6 +331,7 @@ export class GroupManager {
         pendingExecutionCount += runtime.listPendingExecutions().length
         if (runtime.getPendingQuestion()) pendingQuestionCount++
         if (runtime.getHumanVerification?.()) humanVerificationCount++
+        if (runtime.getLoginRequired?.()) loginRequiredCount++
       }
       const hasActiveDelivery = (this.deliveries.get(group.id) ?? []).some(item =>
         item.status === 'queued' || item.status === 'waiting' || item.status === 'sending' || item.status === 'working'
@@ -330,6 +352,7 @@ export class GroupManager {
         pendingExecutionCount,
         pendingQuestionCount,
         humanVerificationCount,
+        loginRequiredCount,
         pendingRosterChangeCount,
         brokenRoleCount,
         dispatchMode: group.dispatchMode,
@@ -757,6 +780,9 @@ export class GroupManager {
       }
       const name = normalizeGroupAgentName(draft.name)
       if (!name) throw new Error(`第 ${i + 1} 位成员名称不能为空。`)
+      if (isReservedGroupAgentName(name)) {
+        throw new Error(`名称「${name}」保留用于 @全体，请使用其他名称。`)
+      }
       this.assertAgentNameNotReserved(groupId, name)
       const lower = name.toLowerCase()
       if (existingNamesLower.has(lower)) {
@@ -776,7 +802,10 @@ export class GroupManager {
         throw new Error(`第 ${i + 1} 位成员「${name}」所选账号已不可用，请重新选择。`)
       }
 
-      const requestedLocalCwd = draft.localCwd?.trim() || ''
+      if (draft.localCwd !== undefined && typeof draft.localCwd !== 'string') {
+        throw new Error(`第 ${i + 1} 位成员「${name}」的工作目录参数无效。`)
+      }
+      const requestedLocalCwd = typeof draft.localCwd === 'string' ? draft.localCwd.trim() : ''
       if (draft.localCwd !== undefined && !requestedLocalCwd) {
         throw new Error(`第 ${i + 1} 位成员「${name}」的工作目录不能为空。`)
       }
@@ -828,18 +857,21 @@ export class GroupManager {
           syncTaskResults: item.syncTaskResults
         })
         currentRuntimeId = null
-        if (runtime.getGroupId() !== groupId) runtime.setGroupId(groupId)
         created.push(agent)
+        if (runtime.getGroupId() !== groupId) runtime.setGroupId(groupId)
       }
     } catch (error) {
-      if (currentRuntimeId) this.deps.archiveMemberSession(currentRuntimeId)
+      if (currentRuntimeId) {
+        try { this.deps.archiveMemberSession(currentRuntimeId) } catch { /* Best-effort rollback. */ }
+      }
       for (let i = created.length - 1; i >= 0; i--) {
-        this.rollbackNewAgent(created[i].id)
+        try { this.rollbackNewAgent(created[i].id) } catch { /* Best-effort rollback. */ }
       }
       throw error
     }
 
     // Bootstrapping an empty group creates one coherent team, so don't flag members as unsynced.
+    // For non-empty groups, compare every member against the pre-batch peers so the batch is symmetric.
     if (existingAgentsBeforeBatch.length > 0) {
       const peersSnapshot = [...existingAgentsBeforeBatch]
       for (const agent of created) {
@@ -851,7 +883,6 @@ export class GroupManager {
           platformId: agent.platformId,
           createdAt: Date.now()
         }, peersSnapshot)
-        peersSnapshot.push(agent)
       }
     }
 
@@ -2562,6 +2593,13 @@ export class GroupManager {
     this.deps.onGroupSnapshotChanged(agent.groupId)
   }
 
+  onAgentLoginRequiredChanged(sessionId: string): void {
+    const agent = this.deps.store.getAgentBySessionId(sessionId)
+    if (!agent) return
+    this.deps.onGroupsChanged()
+    this.deps.onGroupSnapshotChanged(agent.groupId)
+  }
+
   onAgentBackgroundResult(sessionId: string, summary: string): void {
     const agent = this.deps.store.getAgentBySessionId(sessionId)
     if (!agent || !agent.syncTaskResults) return
@@ -3366,7 +3404,8 @@ export class GroupManager {
       })),
       pendingQuestion: runtime?.getPendingQuestion() ?? null,
       usageLimit: runtime?.getUsageLimit?.() ?? null,
-      humanVerification: runtime?.getHumanVerification?.() ?? null
+      humanVerification: runtime?.getHumanVerification?.() ?? null,
+      loginRequired: runtime?.getLoginRequired?.() ?? null
     }
   }
 

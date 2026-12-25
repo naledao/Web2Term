@@ -29,7 +29,7 @@ import type {
   GroupSyncMessageOptions,
   GroupSyncMessageResult
 } from '@shared/group-chat'
-import { formatHumanVerificationSummary, formatUsageLimitSummary } from '@shared/types'
+import { formatHumanVerificationSummary, formatLoginRequiredSummary, formatUsageLimitSummary } from '@shared/types'
 import type { AppTheme, ManagedSessionSummary, PendingQuestion, WorkspaceProject } from '@shared/types'
 import { useUpdateDraft } from '../update-drafts'
 import {
@@ -206,15 +206,18 @@ export function GroupTabStrip({ snapshot, activeAgentSessionId, onSelectView, on
         const limitSummary = usageLimit ? formatUsageLimitSummary(usageLimit, platformById(agent.platformId)?.label ?? agent.platformId) : ''
         const humanVerification = state?.humanVerification ?? null
         const verifySummary = humanVerification ? formatHumanVerificationSummary(platformById(agent.platformId)?.label ?? agent.platformId) : ''
+        const loginRequired = state?.loginRequired ?? null
+        const loginSummary = loginRequired ? formatLoginRequiredSummary(platformById(agent.platformId)?.label ?? agent.platformId) : ''
         return <button key={agent.id} type="button" role="tab" aria-selected={activeAgentSessionId === agent.sessionId}
-          title={agent.name + ' · ' + (platformById(agent.platformId)?.label ?? agent.platformId) + (state?.taskRunning ? '（工作中）' : '') + (verifySummary ? `（${verifySummary}）` : '') + (hasQuestion ? '（待回答）' : '') + (limitSummary ? `（${limitSummary}）` : '')}
+          title={agent.name + ' · ' + (platformById(agent.platformId)?.label ?? agent.platformId) + (loginSummary ? `（${loginSummary}）` : state?.taskRunning ? '（工作中）' : '') + (verifySummary ? `（${verifySummary}）` : '') + (hasQuestion ? '（待回答）' : '') + (limitSummary ? `（${limitSummary}）` : '')}
           onClick={() => onSelectView(agent.sessionId)}>
           <span className="group-agent-dot" style={{ backgroundColor: agent.color }} aria-hidden="true" />
           <span className="group-tab-name">{agent.name}</span>
-          {state?.taskRunning ? <span className="group-tab-live" aria-label="工作中">
+          {state?.taskRunning && !loginRequired ? <span className="group-tab-live" aria-label="工作中">
             <span className="group-tab-live__spinner" aria-hidden="true" />
             <span>工作中</span>
           </span> : null}
+          {loginRequired ? <span className="group-tab-verify" role="alert" aria-label={loginSummary} title={`${loginSummary}\n当前页面：${loginRequired.host}${loginRequired.path}`}>需登录</span> : null}
           {humanVerification ? <span className="group-tab-verify" role="alert" aria-label={verifySummary} title={`${verifySummary}\n${humanVerification.message}`}>需验证</span> : null}
           {usageLimit ? <span className="group-tab-limit" aria-label={limitSummary} title={`${limitSummary}\n${usageLimit.message}`}>额度已满</span> : null}
           {hasQuestion ? <span className="group-tab-question" aria-label="等待回答" title="等待回答">?</span> : null}
@@ -1065,6 +1068,11 @@ export default function GroupChatView({
     const agent = agentById.get(state.agentId)
     return agent ? [{ agent, state, verification: state.humanVerification }] : []
   }), [agentStates, agentById])
+  const loginRequiredAgents = useMemo(() => agentStates.flatMap(state => {
+    if (!state.loginRequired) return []
+    const agent = agentById.get(state.agentId)
+    return agent ? [{ agent, state, login: state.loginRequired }] : []
+  }), [agentStates, agentById])
   const [dismissedUsageLimitKeys, setDismissedUsageLimitKeys] = useState<string[]>([])
   const usageLimitEntries = useMemo(() => agentStates.flatMap(state => {
     const limit = state.usageLimit
@@ -1351,6 +1359,24 @@ export default function GroupChatView({
     <div className="group-chat">
       <div className="group-chat__main">
         <section className="focus-chat" aria-label="群聊对话" data-theme={theme}>
+          {loginRequiredAgents.map(({ agent, state, login }) => (
+            <div key={`login:${agent.id}`} className="group-role-sync-bar is-broken" role="alert">
+              <span className="group-role-sync-bar__icon" aria-hidden="true">
+                <WorkspaceIcon name="AlertTriangle" size={17} />
+              </span>
+              <div className="group-role-sync-bar__content">
+                <strong className="group-role-sync-bar__title">
+                  {agent.name} · {formatLoginRequiredSummary(platformById(agent.platformId)?.label ?? agent.platformId)}
+                </strong>
+                <span>当前页面位于登录页（{login.host}{login.path}），请前往原始网页完成登录。</span>
+              </div>
+              <div className="group-role-sync-bar__actions">
+                <button type="button" className="is-primary" onClick={() => onSelectView(state.sessionId)}>
+                  去登录
+                </button>
+              </div>
+            </div>
+          ))}
           {verifyingAgents.map(({ agent, state, verification }) => (
             <div key={agent.id} className="group-role-sync-bar is-broken" role="alert">
               <span className="group-role-sync-bar__icon" aria-hidden="true">
@@ -1499,15 +1525,27 @@ export default function GroupChatView({
                     </div>
                   </details> : null}
                   {answer ? <div className="focus-answer"><FocusMarkdownPreview text={answer} theme={theme} /></div> : null}
-                  {working ? <div className="group-chat__reply-status" role="status">
-                    <span className="focus-chat__pulse" aria-hidden="true" />
-                    {agentState?.pendingQuestion ? <>
-                      <span>等待你的回答…</span>
-                      <button type="button" className="group-chat__question-link" onClick={() => openQuestionFor(agentState.sessionId)}>回答问题</button>
-                    </> : activeDeliveryByMessage.get(message.id)?.waitingReason || (message.status === 'working' ? '正在处理…' : message.status === 'sending' ? '正在发送…' : '排队等待发送…')}
-                    {agent && message.status === 'working' ? <button type="button" className="group-chat__question-link" disabled={syncBusy}
-                      onClick={() => void syncMessage(message.id)}>{syncBusy ? '核对中…' : '核对/同步'}</button> : null}
-                  </div> : null}
+                  {working ? (() => {
+                    const activeDelivery = activeDeliveryByMessage.get(message.id)
+                    const statusText = activeDelivery?.waitingReason || (message.status === 'working' ? '正在处理…' : message.status === 'sending' ? '正在发送…' : '排队等待发送…')
+                    const actionLabel = agent && message.status !== 'working'
+                      ? (agentState?.loginRequired ? '去登录'
+                        : agentState?.humanVerification ? '去验证'
+                        : statusText.includes('切入成员视图') ? '打开视图' : '')
+                      : ''
+                    return <div className="group-chat__reply-status" role="status">
+                      <span className="focus-chat__pulse" aria-hidden="true" />
+                      {agentState?.pendingQuestion ? <>
+                        <span>等待你的回答…</span>
+                        <button type="button" className="group-chat__question-link" onClick={() => openQuestionFor(agentState.sessionId)}>回答问题</button>
+                      </> : <>
+                        <span>{statusText}</span>
+                        {agent && actionLabel ? <button type="button" className="group-chat__question-link" onClick={() => onSelectView(agent.sessionId)}>{actionLabel}</button> : null}
+                      </>}
+                      {agent && message.status === 'working' ? <button type="button" className="group-chat__question-link" disabled={syncBusy}
+                        onClick={() => void syncMessage(message.id)}>{syncBusy ? '核对中…' : '核对/同步'}</button> : null}
+                    </div>
+                  })() : null}
                   {syncNotice ? <div className="group-sync-notice" role="status">
                     <span>{syncNotice.message}</span>
                     {agent ? <button type="button" disabled={syncBusy} onClick={() => void syncMessage(message.id)}>
@@ -1655,8 +1693,9 @@ export default function GroupChatView({
                 独立分支 · {agent.worktreeBranch}
               </div> : null}
               <div className="group-agent-card__status">
-                {state?.taskRunning ? '运行中' : state?.loaded ? '已加载' : '未加载'}
+                {state?.loginRequired ? '需登录' : state?.taskRunning ? '运行中' : state?.loaded ? '已加载' : '未加载'}
                 {agent.muted ? ' · 已静音' : ''}
+                {state?.humanVerification ? ' · 需验证' : ''}
                 {state?.pendingQuestion ? ' · 待回答' : ''}
                 {state?.pendingExecutions.length ? ' · 待审批 ' + state.pendingExecutions.length : ''}
                 {state?.waitingReason ? ' · ' + state.waitingReason : ''}

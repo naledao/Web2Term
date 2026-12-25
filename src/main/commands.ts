@@ -903,6 +903,18 @@ export class CommandRunner {
       this.appendLine({ kind: 'notice', text: '这条命令已经不是待执行状态，不会重复运行。' })
       return
     }
+    if (approvalCurrent?.() === false) return
+    if (this.deps.executionAllowed?.() === false) {
+      this.appendLine({ kind: 'notice', text: '当前任务正在停止，指令保持待执行，请稍后再试。' })
+      return
+    }
+    if (this.deps.remoteExecutionReady?.() === false) {
+      this.appendLine({
+        kind: 'error',
+        text: '远端命令会话尚未就绪，指令保持待执行，避免误跑到本机；请在「终端操作 → 重新连接」后再点击运行。'
+      })
+      return
+    }
     await this.execute(messageId, true, approvalCurrent)
   }
 
@@ -1907,7 +1919,7 @@ export class CommandRunner {
    * commands actually ran.
    */
   private mirror(line: TerminalLine): void {
-    if (this.deps.remoteShell() === null) return
+    if (this.deps.remoteShell() === null && this.deps.remoteExecutionReady?.() !== false) return
     this.deps.onRemoteLine(line)
   }
 

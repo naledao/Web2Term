@@ -1,5 +1,5 @@
 import type { ChatPlatform } from './platforms'
-import type { ExecutionRecord, PageHumanVerification, PageUsageLimit, PendingQuestion } from './types'
+import type { ExecutionRecord, PageHumanVerification, PageLoginRequired, PageUsageLimit, PendingQuestion } from './types'
 
 export type GroupDispatchMode = 'mention' | 'round_robin' | 'auto_relay'
 export type GroupAllOrder = 'serial' | 'parallel'
@@ -357,6 +357,7 @@ export interface GroupAgentRuntimeState {
   pendingQuestion: PendingQuestion | null
   usageLimit?: PageUsageLimit | null
   humanVerification?: PageHumanVerification | null
+  loginRequired?: PageLoginRequired | null
 }
 
 export interface GroupMessage {
@@ -460,6 +461,7 @@ export interface GroupSummary {
   pendingExecutionCount: number
   pendingQuestionCount: number
   humanVerificationCount?: number
+  loginRequiredCount?: number
   pendingRosterChangeCount: number
   brokenRoleCount: number
   dispatchMode: GroupDispatchMode

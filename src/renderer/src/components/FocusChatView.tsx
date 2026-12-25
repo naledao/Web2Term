@@ -26,7 +26,7 @@ import type { AccountPlatformId, PlatformAccount } from '@shared/platform-accoun
 import { supportsCompaction } from '@shared/conversation-compaction'
 import type { SelectionQuestionPlatform } from '@shared/deepseek-question'
 import { CHAT_PLATFORMS, isEphemeralConversation, platformById } from '@shared/platforms'
-import { fileReadingPlatform, formatHumanVerificationSummary, formatUsageLimitSummary } from '@shared/types'
+import { fileReadingPlatform, formatHumanVerificationSummary, formatLoginRequiredSummary, formatUsageLimitSummary } from '@shared/types'
 import FocusSkillIcon from './FocusSkillIcon'
 import FocusMessageSkills from './FocusMessageSkills'
 import { DEFAULT_RULE_MIGRATION_TASK, isExclusiveFocusSkill, FOCUS_SKILLS, focusSkillQuery, validFocusToolSkills, focusSkillUnavailable, supportsDotFocusSkill } from '@shared/focus-skills'
@@ -1857,7 +1857,14 @@ function FocusChatView(props: Props): JSX.Element {
           </> : <button type="button" onClick={() => void window.api.resolveFocusOutboundQueue(owner, state.outboundQueue!.blocked!.id, 'acknowledge-skip')}>已核对，跳过队首</button>}
         </div>
       </div> : null}
-      {!ready ? <div className="focus-chat__notice">网页尚未就绪。<button type="button" onClick={props.onOriginal}>切回原始视图完成登录或检查页面</button></div> : null}
+      {!ready ? <div className="focus-chat__notice">
+        {state?.loginRequired
+          ? `${formatLoginRequiredSummary(platformById(owner.platformId)?.label ?? owner.platformId)}（${state.loginRequired.host}${state.loginRequired.path}）。`
+          : '网页尚未就绪。'}
+        <button type="button" onClick={props.onOriginal}>
+          {state?.loginRequired ? '前往原始视图完成登录' : '切回原始视图完成登录或检查页面'}
+        </button>
+      </div> : null}
       {state?.nativeDraft && !sending ? <div className="focus-chat__notice">原网页输入框中保留着内容，专注视图不会覆盖。<button type="button" onClick={props.onOriginal}>查看原始视图</button></div> : null}
       {state?.replyRetry && !sendFailure ? <div className="focus-chat__notice" role="status">
         网页拒绝了生成请求（权限遭拒，第 {state.replyRetry.refusals} 次），{state.replyRetry.delayMs > 0

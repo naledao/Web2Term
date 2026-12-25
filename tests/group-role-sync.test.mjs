@@ -502,12 +502,104 @@ test('GroupManager tracks pending roster changes, supports atomic rename sync, a
   db.close()
 })
 
-test('addAgentsBatch validates atomically, rolls back on failure, skips pendingRosterChanges on empty groups, and posts one summary', () => {
-  const { db, store, manager } = createFixture()
-  const group = manager.createGroup({ title: 'AI 组队测试群', dispatchMode: 'auto_relay' })
+test('addAgentsBatch validates atomically with zero side effects, rolls back on runtime/setGroupId errors, and keeps roster changes symmetric', () => {
+  const db = new DatabaseSync(':memory:')
+  db.exec(`
+    CREATE TABLE managed_sessions (
+      id TEXT PRIMARY KEY,
+      group_id TEXT,
+      archived_at INTEGER,
+      updated_at INTEGER
+    );
+  `)
+  const store = new groupStoreMod.GroupStore(db)
+  const runtimes = new Map()
+  let seq = 0
+  let createCalls = 0
+  let archiveCalls = 0
+  let failCreateOnCall = 0
+  let failSetGroupIdOnCall = 0
+  const accountsByPlatform = {
+    claude: [{ id: 'default', label: '默认账号', hasQuota: true }],
+    chatgpt: [{ id: 'default', label: '默认账号', hasQuota: true }],
+    gemini: [
+      { id: 'default', label: '默认账号', hasQuota: true },
+      { id: 'dead', label: '清理中', hasQuota: true, cleanupPending: true }
+    ]
+  }
+  const manager = new groupManagerMod.GroupManager({
+    store,
+    accountSendCoordinator: new coordinators.AccountSendCoordinator(),
+    resourceLeaseCoordinator: new coordinators.ResourceLeaseCoordinator(),
+    listAccounts: platformId => accountsByPlatform[platformId] ?? [],
+    listProjectNames: () => new Map(),
+    getRuntime: id => runtimes.get(id),
+    createMemberRuntime: ({ platformId, accountId, name }) => {
+      createCalls++
+      if (failCreateOnCall > 0 && createCalls === failCreateOnCall) {
+        throw new Error('模拟 runtime 创建失败')
+      }
+      const id = 'sess-' + (++seq)
+      db.prepare('INSERT INTO managed_sessions (id, group_id, archived_at, updated_at) VALUES (?, NULL, NULL, 1)').run(id)
+      let groupId = null
+      let setGroupCount = 0
+      const rt = {
+        id,
+        getGroupId: () => groupId,
+        setGroupId: next => {
+          setGroupCount++
+          if (next !== null && failSetGroupIdOnCall > 0 && seq === failSetGroupIdOnCall && setGroupCount === 1) {
+            throw new Error('模拟 setGroupId 失败')
+          }
+          groupId = next
+        },
+        getTitle: () => name,
+        getPlatformId: () => platformId,
+        getAccountId: () => accountId,
+        getConversationId: () => 'conv-' + id,
+        getKind: () => 'local',
+        getTarget: () => '本机',
+        getCwd: () => 'C:\\repo',
+        getLocalCwd: () => 'C:\\repo',
+        getSshHostId: () => '',
+        getProjectId: () => null,
+        isLoaded: () => false,
+        isBusy: () => false,
+        isTaskRunning: () => false,
+        isDisposed: () => false,
+        listPendingExecutions: () => [],
+        canApproveGroupExecution: () => false,
+        getPendingQuestion: () => null,
+        ensureLoadedForGroup() {},
+        sendGroupTurn: async () => 'ok',
+        runExecutionFromGroup: async () => {},
+        skipExecutionFromGroup: async () => {},
+        answerQuestionFromGroup: async () => ({ pendingQuestion: null }),
+        cancelQuestionFromGroup: async () => ({ pendingQuestion: null }),
+        stopGroupGeneration: async () => 'ok',
+        resetForGroup: async () => {},
+        unloadChatPages: async () => {}
+      }
+      runtimes.set(id, rt)
+      return rt
+    },
+    getLastSlotBounds: () => null,
+    archiveMemberSession() { archiveCalls++ },
+    unarchiveMemberSession() {},
+    purgeArchivedMemberSession() {},
+    onGroupsChanged() {},
+    onGroupSnapshotChanged() {},
+    onSessionsChanged() {}
+  })
 
-  // Validation errors prevent creating any member.
+  const group = manager.createGroup({ title: 'AI 组队测试群', dispatchMode: 'auto_relay' })
+  const sshGroup = manager.createGroup({ title: 'SSH 群', sshHostId: 'host-1' })
+
+  // All validation failures must happen BEFORE creating any runtime or archiving any session.
   assert.throws(() => manager.addAgentsBatch(group.id, []), /至少添加/)
+  assert.throws(() => manager.addAgentsBatch(group.id, Array.from({ length: 13 }, (_, i) => ({
+    name: `成员${i}`, rolePrompt: '', platformId: 'claude', accountId: 'default'
+  }))), /最多批量创建 12/)
   assert.throws(() => manager.addAgentsBatch(group.id, [
     { name: '架构师', rolePrompt: '设计方案', platformId: 'claude', accountId: 'default' },
     { name: '架构师', rolePrompt: '重复名', platformId: 'chatgpt', accountId: 'default' }
@@ -519,22 +611,56 @@ test('addAgentsBatch validates atomically, rolls back on failure, skips pendingR
   assert.throws(() => manager.addAgentsBatch(group.id, [
     { name: '开发', rolePrompt: '写代码', platformId: 'chatgpt', accountId: 'default', createWorktree: true }
   ]), /worktree/)
+  assert.throws(() => manager.addAgentsBatch(group.id, [
+    { name: '开发', rolePrompt: '写代码', platformId: 'unknown', accountId: 'default' }
+  ]), /平台不支持/)
+  assert.throws(() => manager.addAgentsBatch(group.id, [
+    { name: '开发', rolePrompt: '写代码', platformId: 'gemini', accountId: 'dead' }
+  ]), /不可用/)
+  assert.throws(() => manager.addAgentsBatch(group.id, [
+    { name: '开发', rolePrompt: '写代码', platformId: 'claude', accountId: 'default', localCwd: 123 }
+  ]), /工作目录参数无效/)
+  assert.throws(() => manager.addAgentsBatch(sshGroup.id, [
+    { name: '开发', rolePrompt: '写代码', platformId: 'claude', accountId: 'default', localCwd: 'C:\\repo' }
+  ]), /SSH/)
+  assert.equal(createCalls, 0)
+  assert.equal(archiveCalls, 0)
   assert.equal(store.listAgents(group.id).length, 0)
 
-  // Empty-group batch add skips pendingRosterChanges and writes a single summary system message.
+  // Empty-group batch add skips pendingRosterChanges, falls back on invalid color, and writes one summary message.
   const msgCountBefore = store.listMessages(group.id).length
   const created = manager.addAgentsBatch(group.id, [
-    { name: '架构师', rolePrompt: '负责设计，完成后「【交接】@开发」', platformId: 'claude', accountId: 'default' },
+    { name: '架构师', color: 'not-a-color', rolePrompt: '负责设计，完成后「【交接】@开发」', platformId: 'claude', accountId: 'default' },
     { name: '开发', rolePrompt: '负责实现，完成后「【交接】@评审」', platformId: 'chatgpt', accountId: 'default' },
     { name: '评审', rolePrompt: '负责审查', platformId: 'gemini', accountId: 'default' }
   ])
   assert.equal(created.length, 3)
+  assert.match(created[0].color, /^#[0-9a-f]{6}$/i)
   assert.equal(new Set(created.map(agent => agent.color)).size, 3)
   assert.deepEqual(store.getGroup(group.id).pendingRosterChanges ?? [], [])
   const addedMsgs = store.listMessages(group.id).slice(msgCountBefore)
   assert.equal(addedMsgs.length, 1)
   assert.match(addedMsgs[0].text, /已通过 AI 组队添加 3 位成员/)
   assert.match(addedMsgs[0].text, /架构师·Claude/)
+
+  // Non-empty group where existing member has empty rolePrompt skips roster changes symmetrically for the whole batch.
+  const emptyPeerGroup = manager.createGroup({ title: '空职责旧成员群' })
+  manager.addAgent(emptyPeerGroup.id, { name: '老成员', rolePrompt: '', platformId: 'claude', accountId: 'default' })
+  manager.addAgentsBatch(emptyPeerGroup.id, [
+    { name: '新甲', rolePrompt: '职责甲', platformId: 'claude', accountId: 'default' },
+    { name: '新乙', rolePrompt: '职责乙', platformId: 'chatgpt', accountId: 'default' }
+  ])
+  assert.deepEqual(store.getGroup(emptyPeerGroup.id).pendingRosterChanges ?? [], [])
+
+  // Non-empty group with rolePrompt records all batch members in pendingRosterChanges.
+  manager.addAgentsBatch(group.id, [
+    { name: '测试', rolePrompt: '负责测试', platformId: 'claude', accountId: 'default' },
+    { name: '运维', rolePrompt: '负责运维', platformId: 'chatgpt', accountId: 'default' }
+  ])
+  assert.deepEqual(
+    (store.getGroup(group.id).pendingRosterChanges ?? []).map(item => item.name),
+    ['测试', '运维']
+  )
 
   // Mid-batch persistence failure rolls back previously created members.
   const group2 = manager.createGroup({ title: '回滚测试群' })
@@ -551,6 +677,26 @@ test('addAgentsBatch validates atomically, rolls back on failure, skips pendingR
   ]), /模拟写入失败/)
   store.addAgent = originalAdd
   assert.equal(store.listAgents(group2.id).length, 0)
+
+  // Mid-batch createMemberRuntime error rolls back previously created members.
+  const group3 = manager.createGroup({ title: 'runtime 回滚测试群' })
+  failCreateOnCall = createCalls + 2
+  assert.throws(() => manager.addAgentsBatch(group3.id, [
+    { name: '丙', rolePrompt: '', platformId: 'claude', accountId: 'default' },
+    { name: '丁', rolePrompt: '', platformId: 'chatgpt', accountId: 'default' }
+  ]), /模拟 runtime 创建失败/)
+  failCreateOnCall = 0
+  assert.equal(store.listAgents(group3.id).length, 0)
+
+  // runtime.setGroupId error on the last member also rolls back that member.
+  const group4 = manager.createGroup({ title: 'setGroupId 回滚测试群' })
+  failSetGroupIdOnCall = seq + 2
+  assert.throws(() => manager.addAgentsBatch(group4.id, [
+    { name: '戊', rolePrompt: '', platformId: 'claude', accountId: 'default' },
+    { name: '己', rolePrompt: '', platformId: 'chatgpt', accountId: 'default' }
+  ]), /模拟 setGroupId 失败/)
+  failSetGroupIdOnCall = 0
+  assert.equal(store.listAgents(group4.id).length, 0)
 
   db.close()
 })

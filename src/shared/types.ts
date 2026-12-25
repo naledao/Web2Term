@@ -1043,6 +1043,17 @@ export function formatHumanVerificationSummary(platformLabel = 'DeepSeek'): stri
   return `${platformLabel} 需要完成真人验证`
 }
 
+export interface PageLoginRequired {
+  /** Hostname of the login/auth page (e.g. chat.deepseek.com, auth.openai.com). */
+  host: string
+  /** Pathname of the login/auth page (e.g. /sign_in, /login). */
+  path: string
+}
+
+export function formatLoginRequiredSummary(platformLabel: string): string {
+  return `${platformLabel} 需要登录`
+}
+
 export interface EmbedState {
   accountIds?: Partial<Record<AccountPlatformId, string>>
   claudeAccountId?: string
@@ -1074,6 +1085,8 @@ export interface EmbedState {
   usageLimit?: PageUsageLimit | null
   /** Present while the page visibly shows a human-verification / CAPTCHA popup requiring user action. */
   humanVerification?: PageHumanVerification | null
+  /** Present while the embedded view is parked on a login/auth page (e.g. `/sign_in`, `auth.openai.com`). */
+  loginRequired?: PageLoginRequired | null
 }
 
 /** The machine + working-directory project a conversation belongs to. */

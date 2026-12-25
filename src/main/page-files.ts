@@ -195,6 +195,9 @@ function diagnosticSnapshot(value: unknown): Record<string, unknown> {
     'composer-missing', 'composer-not-empty', 'root-missing', 'input-missing', 'input-incompatible', 'input-ambiguous', 'ok'].includes(String(snapshot.reason))) {
     result.reason = snapshot.reason
   }
+  if (typeof snapshot.lastBlockReason === 'string' && /^[a-z-]{1,40}$/.test(snapshot.lastBlockReason)) {
+    result.lastBlockReason = snapshot.lastBlockReason
+  }
   sanitizeChooserDiagnostics(snapshot, result)
   if (snapshot.composerVisibility && typeof snapshot.composerVisibility === 'object') {
     const source = snapshot.composerVisibility as Record<string, unknown>
@@ -839,10 +842,17 @@ export async function sendPageFiles(
         log('page-diagnostics', diag)
       } catch { log('page-diagnostics-unavailable') }
       if (begin === 'page-loading') return finish('busy', 'page-loading')
+      if (begin === 'busy' && diag?.composerFound === false) {
+        return finish('no-composer', 'no-composer')
+      }
       if (begin === 'busy' && (Number(diag?.cards) > 0 || Number(diag?.images) > 0 || Number(diag?.inputFiles) > 0)) {
         reason = 'draft-attachment-present'
       } else if (begin === 'busy' && diag?.draftEmpty === false) {
         reason = 'text-draft'
+      } else if (begin === 'busy' && diag?.stopFound === true) {
+        reason = 'model-generating'
+      } else if (begin === 'busy' && typeof diag?.lastBlockReason === 'string' && diag.lastBlockReason) {
+        reason = diag.lastBlockReason
       }
       return finish(begin === 'cancelled' || begin === 'busy' || begin === 'no-composer' || begin === 'insert-failed' || begin === 'unsupported-file-type' ||
         begin === 'attachment-approval-required' ? begin : 'upload-failed', reason)

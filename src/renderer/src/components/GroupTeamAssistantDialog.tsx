@@ -72,10 +72,30 @@ function cleanError(error: unknown): string {
   )
 }
 
-function buildFallbackAccountsMap(): GroupTeamPlatformAccountsMap {
+function buildDraftKnownNames(
+  items: ReadonlyArray<Pick<TeamDraftItem, 'name' | 'originalName'>>,
+  extraNames: ReadonlyArray<string> = []
+): string[] {
+  const names = new Set<string>()
+  for (const raw of extraNames) {
+    const cleaned = normalizeGroupAgentName(raw)
+    if (cleaned) names.add(cleaned)
+  }
+  for (const item of items) {
+    const current = normalizeGroupAgentName(item.name)
+    const original = normalizeGroupAgentName(item.originalName)
+    if (current) names.add(current)
+    if (original) names.add(original)
+  }
+  return [...names]
+}
+
+function buildInitialAccountsMap(): GroupTeamPlatformAccountsMap {
   const map: GroupTeamPlatformAccountsMap = {}
   for (const platform of CHAT_PLATFORMS) {
-    map[platform.id] = [{ id: DEFAULT_PLATFORM_ACCOUNT_ID, label: '默认账号', hasQuota: true }]
+    map[platform.id] = supportsPlatformAccounts(platform.id)
+      ? []
+      : [{ id: DEFAULT_PLATFORM_ACCOUNT_ID, label: '默认账号', hasQuota: true }]
   }
   return map
 }
@@ -95,11 +115,13 @@ export default function GroupTeamAssistantDialog({
   onClose(): void
   onCreated(): void
 }): ReactElement {
-  const [expectedCount, setExpectedCount] = useState(GROUP_TEAM_DESIGN_DEFAULT_COUNT)
+  const [expectedCountText, setExpectedCountText] = useState(String(GROUP_TEAM_DESIGN_DEFAULT_COUNT))
+  const expectedCount = useMemo(() => clampTeamDesignCount(expectedCountText), [expectedCountText])
   const [taskDescription, setTaskDescription] = useState('')
   const [items, setItems] = useState<TeamDraftItem[]>([])
-  const [accountsByPlatform, setAccountsByPlatform] = useState<GroupTeamPlatformAccountsMap>(buildFallbackAccountsMap)
+  const [accountsByPlatform, setAccountsByPlatform] = useState<GroupTeamPlatformAccountsMap>(buildInitialAccountsMap)
   const [accountsLoaded, setAccountsLoaded] = useState(false)
+  const [accountLoadIssues, setAccountLoadIssues] = useState<string[]>([])
   const [assistantStatus, setAssistantStatus] = useState<AssistantPanelStatus>({
     status: 'loading',
     isBusy: false,
@@ -133,33 +155,61 @@ export default function GroupTeamAssistantDialog({
     []
   )
 
+  const existingAgentsRef = useRef(existingAgents)
+  existingAgentsRef.current = existingAgents
+  const existingAgentSlotsKey = useMemo(
+    () => existingAgents.map(agent => `${agent.id}:${agent.platformId}:${agent.accountId}`).join('|'),
+    [existingAgents]
+  )
+
   useEffect(() => {
     let active = true
     void Promise.all(
       CHAT_PLATFORMS.map(async platform => {
         if (!supportsPlatformAccounts(platform.id)) {
-          return [platform.id, [{ id: DEFAULT_PLATFORM_ACCOUNT_ID, label: '默认账号', hasQuota: true }] as PlatformAccount[]] as const
+          return {
+            id: platform.id,
+            label: platform.label,
+            accounts: [{ id: DEFAULT_PLATFORM_ACCOUNT_ID, label: '默认账号', hasQuota: true }] as PlatformAccount[],
+            issue: null as string | null
+          }
         }
         try {
           const list = await window.api.listPlatformAccounts(platform.id)
           const valid = list.filter(item => !item.cleanupPending)
-          return [platform.id, valid.length > 0 ? valid : [{ id: DEFAULT_PLATFORM_ACCOUNT_ID, label: '默认账号', hasQuota: true }]] as const
+          return {
+            id: platform.id,
+            label: platform.label,
+            accounts: valid,
+            issue: valid.length > 0 ? null : `${platform.label} 暂无可用账号`
+          }
         } catch {
-          return [platform.id, [{ id: DEFAULT_PLATFORM_ACCOUNT_ID, label: '默认账号', hasQuota: true }]] as const
+          return {
+            id: platform.id,
+            label: platform.label,
+            accounts: [] as PlatformAccount[],
+            issue: `${platform.label} 账号列表读取失败`
+          }
         }
       })
     ).then(entries => {
       if (!active) return
       const next: GroupTeamPlatformAccountsMap = {}
-      for (const [id, list] of entries) next[id] = list
+      const issues: string[] = []
+      for (const entry of entries) {
+        next[entry.id] = entry.accounts
+        if (entry.issue) issues.push(entry.issue)
+      }
       setAccountsByPlatform(next)
+      setAccountLoadIssues(issues)
       setAccountsLoaded(true)
+      const latestExisting = existingAgentsRef.current
       setItems(current => {
         if (current.length === 0) return current
         const untouched = current.filter(item => !item.slotTouched)
         if (untouched.length === 0) return current
         const occupied = [
-          ...existingAgents.map(agent => ({ platformId: agent.platformId, accountId: agent.accountId })),
+          ...latestExisting.map(agent => ({ platformId: agent.platformId, accountId: agent.accountId })),
           ...current.filter(item => item.slotTouched).map(item => ({ platformId: item.platformId, accountId: item.accountId }))
         ]
         const assignments = assignDefaultSlotsForTeam(
@@ -173,17 +223,18 @@ export default function GroupTeamAssistantDialog({
         return current.map(item => {
           if (item.slotTouched) return item
           const slot = assignments[cursor++]
+          const accountExists = (next[slot.platformId] ?? []).some(acc => acc.id === slot.accountId)
           return {
             ...item,
             platformId: slot.platformId,
-            accountId: slot.accountId,
+            accountId: accountExists ? slot.accountId : '',
             fallbackNote: slot.fallbackNote
           }
         })
       })
     })
     return () => { active = false }
-  }, [existingAgents, platformOrder, platformLabels])
+  }, [existingAgentSlotsKey, platformOrder, platformLabels])
 
   const existingSlotOwners = useMemo(() => {
     const map = new Map<string, string[]>()
@@ -232,8 +283,13 @@ export default function GroupTeamAssistantDialog({
     expanded: true
   })
 
-  const handleApplyTeamDraft = (members: GroupTeamMemberSuggestion[], applyMode: 'replace' | 'append'): void => {
-    if (!members.length) return
+  const resolveSlotAccountId = (platformId: string, candidateAccountId: string): string => {
+    const list = accountsByPlatform[platformId] ?? []
+    return list.some(acc => acc.id === candidateAccountId) ? candidateAccountId : ''
+  }
+
+  const handleApplyTeamDraft = (members: GroupTeamMemberSuggestion[], applyMode: 'replace' | 'append'): number => {
+    if (!members.length || busy) return 0
     setError('')
     if (applyMode === 'replace') {
       const capped = members.slice(0, GROUP_TEAM_DESIGN_MAX_AGENTS_HARD)
@@ -248,14 +304,18 @@ export default function GroupTeamAssistantDialog({
       const nextItems = capped.map((member, index) => {
         const color = pickNextAgentColor(usedColors)
         usedColors.push(color)
-        return makeItem(member, color, slots[index])
+        const slot = slots[index]
+        return makeItem(member, color, {
+          ...slot,
+          accountId: resolveSlotAccountId(slot.platformId, slot.accountId)
+        })
       })
       setItems(nextItems)
       setNotice(
         `已写入 ${nextItems.length} 位角色到左侧，请核对名称、平台/账号与职责后点「一键创建」。`
         + (members.length > capped.length ? `（已按上限截断为 ${capped.length} 位）` : '')
       )
-      return
+      return nextItems.length
     }
 
     const existingNamesLower = new Set(items.map(item => normalizeGroupAgentName(item.name).toLowerCase()).filter(Boolean))
@@ -273,7 +333,7 @@ export default function GroupTeamAssistantDialog({
     }
     if (toAppend.length === 0) {
       setNotice(skippedDup > 0 ? `未追加：${skippedDup} 位角色与左侧方案重名。` : `已达到单批上限 ${GROUP_TEAM_DESIGN_MAX_AGENTS_HARD} 位角色。`)
-      return
+      return 0
     }
     const usedColors = [...existingAgents.map(agent => agent.color), ...items.map(item => item.color)]
     const occupied = [
@@ -290,7 +350,11 @@ export default function GroupTeamAssistantDialog({
     const appended = toAppend.map((member, index) => {
       const color = pickNextAgentColor(usedColors)
       usedColors.push(color)
-      return makeItem(member, color, slots[index])
+      const slot = slots[index]
+      return makeItem(member, color, {
+        ...slot,
+        accountId: resolveSlotAccountId(slot.platformId, slot.accountId)
+      })
     })
     setItems(current => [...current, ...appended])
     setNotice(
@@ -298,6 +362,7 @@ export default function GroupTeamAssistantDialog({
       + (skippedDup > 0 ? `（跳过 ${skippedDup} 位重名）` : '')
       + '。'
     )
+    return appended.length
   }
 
   const addManualDraft = (): void => {
@@ -311,7 +376,10 @@ export default function GroupTeamAssistantDialog({
     const [slot] = assignDefaultSlotsForTeam([{}], accountsByPlatform, occupied, platformOrder, platformLabels)
     setItems(current => [
       ...current,
-      makeItem({ name: '', rolePrompt: '', reason: '' }, color, slot)
+      makeItem({ name: '', rolePrompt: '', reason: '' }, color, {
+        ...slot,
+        accountId: resolveSlotAccountId(slot.platformId, slot.accountId)
+      })
     ])
   }
 
@@ -337,14 +405,9 @@ export default function GroupTeamAssistantDialog({
   const syncRenamedRefs = (sourceKey: string, fromName: string, toName: string): void => {
     const cleanedTo = normalizeGroupAgentName(toName)
     if (!fromName || !cleanedTo || fromName === cleanedTo) return
-    const knownNames = [
-      fromName,
-      cleanedTo,
-      ...items.map(item => normalizeGroupAgentName(item.name)).filter(Boolean),
-      ...items.map(item => normalizeGroupAgentName(item.originalName)).filter(Boolean)
-    ]
+    const knownNames = buildDraftKnownNames(items, [fromName, cleanedTo])
     let updatedPeers = 0
-    setItems(current => current.map(item => {
+    const nextItems = items.map(item => {
       if (item.key === sourceKey) {
         return { ...item, originalName: cleanedTo }
       }
@@ -352,26 +415,29 @@ export default function GroupTeamAssistantDialog({
       if (!res.changed) return item
       updatedPeers++
       return { ...item, rolePrompt: res.text }
-    }))
+    })
+    setItems(nextItems)
     setNotice(updatedPeers > 0 ? `已将 ${updatedPeers} 位成员职责中的「${fromName}」替换为「${cleanedTo}」。` : `未检测到其他角色引用「${fromName}」。`)
   }
 
   const triggerGenerate = (): void => {
+    const count = clampTeamDesignCount(expectedCountText)
+    setExpectedCountText(String(count))
     const task = taskDescription.trim()
     if (!task) {
       setError('请先填写当前群聊需要完成的任务。')
       return
     }
-    if (task.length > GROUP_AGENT_ASSISTANT_MAX_INPUT) {
-      setError(`任务描述过长，请控制在 ${GROUP_AGENT_ASSISTANT_MAX_INPUT} 字以内。`)
+    if (!assistantStatus.canSend || busy) return
+    const sendText = assistantStatus.messageCount > 0
+      ? `请按预期 ${count} 位成员重新设计团队角色方案，任务目标：\n${task}`
+      : task
+    if (sendText.length > GROUP_AGENT_ASSISTANT_MAX_INPUT) {
+      setError(`任务描述过长（含重生成提示共 ${sendText.length} 字），请精简至 ${GROUP_AGENT_ASSISTANT_MAX_INPUT} 字以内。`)
       return
     }
-    if (!assistantStatus.canSend || busy) return
     setError('')
     setNotice('')
-    const sendText = assistantStatus.messageCount > 0
-      ? `请按预期 ${expectedCount} 位成员重新设计团队角色方案，任务目标：\n${task}`
-      : task
     setExternalSend({ id: ++sendSeqRef.current, text: sendText })
   }
 
@@ -403,11 +469,13 @@ export default function GroupTeamAssistantDialog({
     ? '生成中…'
     : assistantStatus.status === 'needs-login'
       ? '请先在右侧登录'
-      : !assistantStatus.canSend
-        ? '等待右侧就绪…'
-        : assistantStatus.messageCount > 0
-          ? '重新生成方案'
-          : '生成角色方案'
+      : assistantStatus.status === 'error' && !assistantStatus.canSend
+        ? '右侧启动失败'
+        : !assistantStatus.canSend
+          ? '等待右侧就绪…'
+          : assistantStatus.messageCount > 0
+            ? '重新生成方案'
+            : '生成角色方案'
 
   return <>
     <span hidden ref={portalMarker} />
@@ -439,8 +507,9 @@ export default function GroupTeamAssistantDialog({
                       min={GROUP_TEAM_DESIGN_MIN_AGENTS}
                       max={GROUP_TEAM_DESIGN_MAX_AGENTS_UI}
                       disabled={busy}
-                      value={expectedCount}
-                      onChange={event => setExpectedCount(clampTeamDesignCount(event.target.value))}
+                      value={expectedCountText}
+                      onChange={event => setExpectedCountText(event.target.value)}
+                      onBlur={() => setExpectedCountText(String(clampTeamDesignCount(expectedCountText)))}
                     />
                   </label>
                   <div className="group-team__context-pills" aria-label="当前群聊背景">
@@ -479,6 +548,11 @@ export default function GroupTeamAssistantDialog({
                 </div>
               </div>
 
+              {accountLoadIssues.length > 0 ? (
+                <p className="group-team__card-warn" role="status">
+                  账号状态提醒：{accountLoadIssues.join('；')}。
+                </p>
+              ) : null}
               {notice ? <p className="group-role-sync__notice" role="status">{notice}</p> : null}
               {error ? <p className="group-dialog__error" role="alert">{error}</p> : null}
 
@@ -495,16 +569,16 @@ export default function GroupTeamAssistantDialog({
                   {items.map((item, index) => {
                     const blockingError = validation.blockingErrorsByKey[item.key]
                     const warnings = validation.warningsByKey[item.key] ?? []
-                    const platformAccounts = accountsByPlatform[item.platformId] ?? [{ id: DEFAULT_PLATFORM_ACCOUNT_ID, label: '默认账号', hasQuota: true }]
+                    const platformAccounts = accountsByPlatform[item.platformId] ?? []
                     const normalizedName = normalizeGroupAgentName(item.name)
+                    const roleLabel = normalizedName || `角色 ${index + 1}`
                     const renamedFrom = item.originalName && normalizedName && item.originalName !== normalizedName
                       ? item.originalName
                       : null
-                    const knownNames = [
-                      ...(renamedFrom ? [renamedFrom] : []),
-                      normalizedName,
-                      ...items.map(entry => normalizeGroupAgentName(entry.name)).filter(Boolean)
-                    ]
+                    const knownNames = buildDraftKnownNames(
+                      items,
+                      renamedFrom ? [renamedFrom, normalizedName] : [normalizedName]
+                    )
                     const renameHitCount = renamedFrom
                       ? items.filter(entry => entry.key !== item.key && findMemberNameReferences(entry.rolePrompt, renamedFrom, knownNames).count > 0).length
                       : 0
@@ -551,8 +625,8 @@ export default function GroupTeamAssistantDialog({
                           <span className="group-role-sync__tag is-possible">提醒</span>
                         ) : null}
                         <div className="group-team__card-actions">
-                          <button type="button" className="group-role-sync__link-btn" disabled={busy || index === 0} title="上移" aria-label="上移" onClick={() => moveItem(index, -1)}>↑</button>
-                          <button type="button" className="group-role-sync__link-btn" disabled={busy || index === items.length - 1} title="下移" aria-label="下移" onClick={() => moveItem(index, 1)}>↓</button>
+                          <button type="button" className="group-role-sync__link-btn" disabled={busy || index === 0} title="上移" aria-label={`上移 ${roleLabel}`} onClick={() => moveItem(index, -1)}>↑</button>
+                          <button type="button" className="group-role-sync__link-btn" disabled={busy || index === items.length - 1} title="下移" aria-label={`下移 ${roleLabel}`} onClick={() => moveItem(index, 1)}>↓</button>
                           <button
                             type="button"
                             className="group-role-sync__link-btn"
@@ -566,7 +640,7 @@ export default function GroupTeamAssistantDialog({
                             className="group-role-sync__link-btn"
                             disabled={busy}
                             title="移除该卡片"
-                            aria-label="移除该卡片"
+                            aria-label={`移除 ${roleLabel}`}
                             onClick={() => setItems(current => current.filter(entry => entry.key !== item.key))}
                           >
                             ×
@@ -597,7 +671,7 @@ export default function GroupTeamAssistantDialog({
                               disabled={busy}
                               onChange={event => {
                                 const nextPlatformId = event.target.value
-                                const list = accountsByPlatform[nextPlatformId] ?? [{ id: DEFAULT_PLATFORM_ACCOUNT_ID, label: '默认账号', hasQuota: true }]
+                                const list = accountsByPlatform[nextPlatformId] ?? []
                                 const usedSlots = new Set([
                                   ...existingAgents.map(agent => accountSlotKey(agent.platformId, agent.accountId)),
                                   ...items.filter(entry => entry.key !== item.key).map(entry => accountSlotKey(entry.platformId, entry.accountId))
@@ -608,7 +682,7 @@ export default function GroupTeamAssistantDialog({
                                 setItems(current => current.map(entry => entry.key === item.key ? {
                                   ...entry,
                                   platformId: nextPlatformId,
-                                  accountId: picked?.id ?? DEFAULT_PLATFORM_ACCOUNT_ID,
+                                  accountId: picked?.id ?? '',
                                   fallbackNote: null,
                                   slotTouched: true
                                 } : entry))
@@ -621,7 +695,7 @@ export default function GroupTeamAssistantDialog({
                             <span>绑定账号</span>
                             <select
                               value={item.accountId}
-                              disabled={busy}
+                              disabled={busy || platformAccounts.length === 0}
                               onChange={event => {
                                 const nextAccountId = event.target.value
                                 setItems(current => current.map(entry => entry.key === item.key ? {
@@ -632,7 +706,9 @@ export default function GroupTeamAssistantDialog({
                                 } : entry))
                               }}
                             >
-                              {platformAccounts.map(account => {
+                              {platformAccounts.length === 0 ? (
+                                <option value="">无可用账号</option>
+                              ) : platformAccounts.map(account => {
                                 const key = accountSlotKey(item.platformId, account.id)
                                 const groupOwners = existingSlotOwners.get(key) ?? []
                                 const batchOwners = items
@@ -721,9 +797,10 @@ export default function GroupTeamAssistantDialog({
               expectedTeamCount={expectedCount}
               hasTeamDrafts={items.length > 0}
               externalSend={externalSend}
+              actionsDisabled={busy}
               onStatusChange={setAssistantStatus}
               onApplyTeamDraft={handleApplyTeamDraft}
-              onClose={onClose}
+              onClose={() => { if (!busy) onClose() }}
             />
           </div>
         </Dialog.Popup>

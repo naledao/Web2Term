@@ -97,7 +97,7 @@ import {
   legacyDotVirtualBaseConversationId,
   resolveDotConversationPath
 } from '../shared/types'
-import { CHAT_PLATFORMS, isEphemeralConversation } from '../shared/platforms'
+import { CHAT_PLATFORMS, classifyPageAuthUrl, isAuthPagePath, isEphemeralConversation } from '../shared/platforms'
 import { selectionQuestionConversation } from '../shared/deepseek-question'
 import { computerUseCapabilityPrompt, computerUseSendBlock, resolveComputerUseCapability, supportsComputerUsePlatform } from '../shared/computer-use'
 import { normalizeComputerResultDelay } from '../shared/computer-progress'
@@ -123,6 +123,7 @@ import type {
   ExecutionRecord,
   InterceptorStatus,
   PageHumanVerification,
+  PageLoginRequired,
   PageUsageLimit,
   PendingQuestion,
   ManagedSessionSummary,
@@ -247,7 +248,7 @@ function isRestorableUrl(raw: string): boolean {
    * version of this test asserted on it and failed. Cheap to cover both; the alternative is
    * discovering the hyphen one host at a time.
    */
-  if (/^\/(log-?in|log-?out|sign-?in|sign-?up|register|auth)(\/|$)/i.test(url.pathname)) return false
+  if (isAuthPagePath(url.pathname)) return false
   return true
 }
 
@@ -280,6 +281,7 @@ interface PlatformEmbed {
   pendingNewChatResetTimer?: ReturnType<typeof setTimeout>
   groupTimelineReply?: { messageId: string; groupId: string }
   groupHandoffReply?: string
+  lastLoginRequiredKey?: string
 }
 
 export const EMPTY_SSH_STATE: SshState = {
@@ -350,6 +352,7 @@ export interface SessionRuntimeOptions {
   onGroupPendingQuestionChanged?: () => void
   onGroupUsageLimitChanged?: () => void
   onGroupHumanVerificationChanged?: () => void
+  onGroupLoginRequiredChanged?: () => void
   onGroupBackgroundResult?: (summary: string) => void
   onGroupAccountChanged?: (platformId: string, accountId: string) => void
   createdAt?: number
@@ -1427,6 +1430,11 @@ export class SessionRuntime {
             } else this.interruptGroupTurn(entry)
           }
           if (nextState.conversationId && nextState.title) entry.title = nextState.title
+          const loginKey = nextState.loginRequired ? `${nextState.loginRequired.host}${nextState.loginRequired.path}` : ''
+          if (loginKey !== (entry.lastLoginRequiredKey ?? '')) {
+            entry.lastLoginRequiredKey = loginKey
+            if (isActive() && this._groupId) this.options.onGroupLoginRequiredChanged?.()
+          }
           this.options.onSummaryChanged()
         }
 
@@ -2288,7 +2296,10 @@ export class SessionRuntime {
       this.options.onHumanVerificationChanged?.(this.id, previousPlatformId, false)
       this.options.onHumanVerificationChanged?.(this.id, platformId, Boolean(embed.getHumanVerification()))
     }
-    if (this._groupId) this.options.onGroupHumanVerificationChanged?.()
+    if (this._groupId) {
+      this.options.onGroupHumanVerificationChanged?.()
+      this.options.onGroupLoginRequiredChanged?.()
+    }
     this.options.onGroupAccountChanged?.(platformId, supportsPlatformAccounts(platformId) ? this.accountIdFor(platformId) : DEFAULT_PLATFORM_ACCOUNT_ID)
     this.options.onSummaryChanged()
     return true
@@ -2881,14 +2892,17 @@ export class SessionRuntime {
     this.pageLifecycleEpoch++
     for (const { entry, embed } of pages) {
       // Replace the entry first so late callbacks from the closed page lose ownership.
-      this.embeds.set(entry.platform.id, { ...entry, embed: null, terminalModeEnabled: embed.getInterceptorStatus().enabled })
+      this.embeds.set(entry.platform.id, { ...entry, embed: null, lastLoginRequiredKey: '', terminalModeEnabled: embed.getInterceptorStatus().enabled })
       embed.destroy(window)
       this.options.onHumanVerificationChanged?.(this.id, entry.platform.id, false)
     }
     this.activeHumanVerifications.clear()
     this.refreshChatGptBackgroundRendering?.()
     this.options.onSummaryChanged()
-    if (this._groupId) this.options.onGroupHumanVerificationChanged?.()
+    if (this._groupId) {
+      this.options.onGroupHumanVerificationChanged?.()
+      this.options.onGroupLoginRequiredChanged?.()
+    }
   }
 
   setEmbedBounds(bounds: EmbedBounds): void {
@@ -3781,6 +3795,7 @@ export class SessionRuntime {
       replyError: page?.replyError ?? null,
       usageLimit: page?.usageLimit ?? this.embed.getUsageLimit(),
       humanVerification: page?.humanVerification ?? this.embed.getHumanVerification(),
+      loginRequired: this.embed.getLoginRequired(),
       replyRetry: page?.replyRetry ?? null,
       cancelDialog: page?.cancelDialog ?? null,
       generating: page?.generating ?? 'unknown', waiting: page?.waiting === true,
@@ -7354,6 +7369,9 @@ export class SessionRuntime {
   getHumanVerification(): PageHumanVerification | null {
     return this.activeEmbed().embed?.getHumanVerification() ?? null
   }
+  getLoginRequired(): PageLoginRequired | null {
+    return this.activeEmbed().embed?.getLoginRequired() ?? null
+  }
   getPendingQuestion(): PendingQuestion | null {
     const question = this.activeEmbed().embed?.getInterceptorStatus().pendingQuestion ?? null
     return question ? structuredClone(question) : null
@@ -7422,11 +7440,48 @@ export class SessionRuntime {
           request.onFailureReason?.('')
           return 'unavailable'
         }
+        const platformLabel = entry.platform.label
+        const embedState = embed.getState()
+        const currentUrl = embedState.url || contents.getURL()
+        if (embedState.botCheckSince !== null) {
+          loadWaitStartedAt = null
+          interceptorWaitStartedAt = null
+          notifiedLoadWait = true
+          request.onFailureReason?.('bot-check')
+          request.onWaitingReason?.(`${platformLabel} 页面正在进行安全检查，请稍候或切入成员视图处理…`)
+          return 'busy'
+        }
+        const authState = classifyPageAuthUrl(currentUrl, entry.platform.homeUrl)
+        if (authState?.kind === 'login-required') {
+          loadWaitStartedAt = null
+          interceptorWaitStartedAt = null
+          notifiedLoadWait = true
+          request.onFailureReason?.('login-required')
+          request.onWaitingReason?.(`${platformLabel} 页面需要登录，请切入成员视图完成登录后自动继续…`)
+          return 'busy'
+        }
+        if (authState?.kind === 'off-origin') {
+          loadWaitStartedAt = null
+          interceptorWaitStartedAt = null
+          notifiedLoadWait = true
+          request.onFailureReason?.('off-origin')
+          request.onWaitingReason?.(`目标页面当前位于 ${authState.host}，请切入成员视图检查登录或返回 ${platformLabel}…`)
+          return 'busy'
+        }
+        if (embed.getHumanVerification()) {
+          loadWaitStartedAt = null
+          interceptorWaitStartedAt = null
+          notifiedLoadWait = true
+          request.onFailureReason?.('human-verification')
+          request.onWaitingReason?.(`${platformLabel} 需要完成真人验证，请切入成员视图验证后自动继续…`)
+          return 'busy'
+        }
         if (contents.isLoadingMainFrame()) {
           interceptorWaitStartedAt = null
           loadWaitStartedAt ??= Date.now()
           if (Date.now() - loadWaitStartedAt < 120_000) {
             notifiedLoadWait = true
+            request.onFailureReason?.('page-loading')
             request.onWaitingReason?.('等待目标页面加载完成…')
             return 'busy'
           }
@@ -7437,6 +7492,7 @@ export class SessionRuntime {
           interceptorWaitStartedAt ??= Date.now()
           if (Date.now() - interceptorWaitStartedAt < 30_000) {
             notifiedLoadWait = true
+            request.onFailureReason?.('interceptor-not-ready')
             request.onWaitingReason?.('等待页面脚本就绪…')
             return 'busy'
           }
@@ -7445,12 +7501,29 @@ export class SessionRuntime {
         }
         loadWaitStartedAt = null
         interceptorWaitStartedAt = null
+        if (!current()) return 'cancelled'
+        if (this.conversationReview.protected(owner)) {
+          notifiedLoadWait = true
+          request.onFailureReason?.('conversation-review')
+          request.onWaitingReason?.('目标成员正在处理会话复核，稍后自动继续…')
+          return 'busy'
+        }
+        if (this.stoppingTask) {
+          notifiedLoadWait = true
+          request.onFailureReason?.('stopping-task')
+          request.onWaitingReason?.('正在停止目标成员当前任务，稍后自动继续…')
+          return 'busy'
+        }
+        if (this.runner.hasInFlightWork()) {
+          notifiedLoadWait = true
+          request.onFailureReason?.('terminal-running')
+          request.onWaitingReason?.('等待目标成员当前终端命令执行完成…')
+          return 'busy'
+        }
         if (notifiedLoadWait) {
           notifiedLoadWait = false
           request.onWaitingReason?.('')
         }
-        if (!current()) return 'cancelled'
-        if (this.conversationReview.protected(owner) || this.stoppingTask || this.runner.hasInFlightWork()) return 'busy'
         const modeCheck = await this.ensureDefaultGeminiGroupTaskMode(
           embed, owner, signal, current, () => modeWaitDeadline, next => { modeWaitDeadline = next }, request.onWaitingReason
         )
@@ -7463,6 +7536,10 @@ export class SessionRuntime {
         let failureReason = ''
         request.onFailureReason?.('')
         const formatBusyReason = (reason: string): string => {
+          if (reason === 'login-required') return `${platformLabel} 页面需要登录，请切入成员视图完成登录后自动继续…`
+          if (reason === 'bot-check') return `${platformLabel} 页面正在进行安全检查，请稍候或切入成员视图处理…`
+          if (reason === 'human-verification') return `${platformLabel} 需要完成真人验证，请切入成员视图验证后自动继续…`
+          if (reason === 'off-origin') return `目标页面不在 ${platformLabel}，请切入成员视图检查登录或页面状态…`
           if (reason === 'text-draft') return '目标输入框有未发送草稿，请切入成员视图清空后自动继续…'
           if (reason === 'draft-attachment-present' || reason === 'image-draft' || reason === 'attachment-draft') {
             return '目标输入框有未发送附件，请切入成员视图处理后自动继续…'
@@ -7470,10 +7547,18 @@ export class SessionRuntime {
           if (reason === 'caption-draft-changed' || reason === 'draft-changed') {
             return '目标输入框内容正在变化，请切入成员视图处理后自动继续…'
           }
+          if (reason === 'cancel-dialog-open') return '目标页面有未关闭的确认弹窗，请切入成员视图处理后自动继续…'
+          if (reason === 'focus-editing') return '目标页面正在编辑消息，请稍候…'
+          if (reason === 'focus-mode-changing') return '等待目标页面模式切换完成…'
+          if (reason === 'conversation-changed') return '目标页面正在切换对话，正在重试…'
+          if (reason === 'prompt-prefix-not-ready') return '等待目标页面提示词配置就绪…'
+          if (reason === 'conversation-review') return '目标成员正在处理会话复核，稍后自动继续…'
+          if (reason === 'stopping-task') return '正在停止目标成员当前任务，稍后自动继续…'
+          if (reason === 'terminal-running') return '等待目标成员当前终端命令执行完成…'
           if (reason === 'model-generating' || reason === 'awaiting-reply' || reason === 'file-send' || reason === 'programmatic-send') {
             return '等待目标页面当前任务完成…'
           }
-          if (reason === 'no-composer') return '未找到网页输入框，请切入成员视图检查登录或加载状态…'
+          if (reason === 'no-composer') return `未找到 ${platformLabel} 网页输入框，请切入成员视图检查登录或加载状态…`
           if (reason === 'page-loading') return '等待目标页面加载完成…'
           if (reason === 'page-unresponsive') return '目标页面响应超时，正在重试…'
           if (reason === 'insert-failed') return '网页暂未接受输入，正在重试…'

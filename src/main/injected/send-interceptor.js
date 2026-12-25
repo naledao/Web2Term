@@ -10918,24 +10918,26 @@
     },
     beginFileSend(token, files) {
       if (!files.length) return 'no-files'
+      const block = (reason) => { lastUserSendBlock = reason; return 'busy' }
       const approval = fileApprovalState()
       if (approval === 'required') return 'attachment-approval-required'
       if (approval === 'pending') return 'attachment-approval-pending'
       const composer = getComposer()
-      if (!composer) return 'no-composer'
-      if (state.programmatic) return 'busy'
+      if (!composer) { lastUserSendBlock = 'no-composer'; return 'no-composer' }
+      if (state.programmatic) return block('programmatic-send')
       if (PAGE.filePlaceholderComposerSelectors?.some((selector) => composer.matches?.(selector))) return 'page-loading'
       if (fileSend?.token === token && !fileSend.submitted && composerMatches(composer, '')) {
-        if (fileSend.edited) return 'busy'
-        if (typeof focusCancelDialogBusy === 'function' && focusCancelDialogBusy()) return 'busy'
+        if (fileSend.edited) return block('draft-changed')
+        if (typeof focusCancelDialogBusy === 'function' && focusCancelDialogBusy()) return block('cancel-dialog-open')
         const snapshot = attachmentSnapshot()
         const namesMissing = !fileSend.files.length ||
           attachmentNameEvidence(snapshot.nameSources, fileSend.files, snapshot.cardTexts).every((name) => name.method === 'missing')
         const hasDraft = draftAttachmentEvidence(snapshot)
         if (!fileSend.selected) {
-          if (hasDraft || findStopButton()) return 'busy'
+          if (hasDraft) return block('attachment-draft')
+          if (findStopButton()) return block('model-generating')
         } else if (hasDraft && !snapshot.images && !snapshot.inputFiles && !snapshot.uploading && namesMissing) {
-          return 'busy'
+          return block('attachment-draft')
         }
         if (fileSend.files.length && !hasDraft && !snapshot.images && !snapshot.inputFiles && !snapshot.uploading && namesMissing) {
           fileSend.selected = false
@@ -10945,11 +10947,13 @@
         return fileSend.selected ? 'resume' : 'ok'
       }
       const root = attachmentRoot()
-      if (!root) return 'no-composer'
+      if (!root) { lastUserSendBlock = 'no-composer'; return 'no-composer' }
       if (!PAGE.fileLocalUploadSelector && !findSendButton() && !root.matches?.('form') &&
         !document.querySelector(PAGE.fileInputSelector || 'input[type="file"]')) return 'page-loading'
-      if ((typeof focusCancelDialogBusy === 'function' && focusCancelDialogBusy()) || findStopButton() ||
-        collapse(readComposer(composer)) !== '' || draftAttachmentEvidence()) return 'busy'
+      if (typeof focusCancelDialogBusy === 'function' && focusCancelDialogBusy()) return block('cancel-dialog-open')
+      if (findStopButton()) return block('model-generating')
+      if (collapse(readComposer(composer)) !== '') return block('text-draft')
+      if (draftAttachmentEvidence()) return block('attachment-draft')
       const input = PAGE.fileLocalUploadSelector ? null : files.length ? findAttachmentInput(files) : null
       if (files.length && !input && !PAGE.fileLocalUploadSelector) {
         const candidates = [...document.querySelectorAll('input[type="file"]')].filter((item) => !item.disabled && (files.length === 1 || item.multiple))
@@ -10990,13 +10994,22 @@
       return result
     },
     beginFocusFileSend(token, files, text, expectedPath, userSkills = [], group = false) {
+      lastUserSendBlock = null
+      const block = (reason) => { lastUserSendBlock = reason; return 'busy' }
       const dot = onDotSurface() || PAGE.dotChat
-      if (dot && (!dotThread() || dotSend || dotTyping() || dotReplacingActivity() || !dotSkillsReady(userSkills))) return 'busy'
-      if (location.pathname !== expectedPath || typeof text !== 'string' || text.length > 22000 ||
-        !Array.isArray(files) || files.length < 1 || files.length > 3 || state.pendingQuestion || focusGenerationState() !== 'idle' ||
-        (typeof focusCancelDialogBusy === 'function' && focusCancelDialogBusy()) ||
-        focusEditing || focusModeChanging || nativeEditRetry || safetyLeak.busy) return 'busy'
-      if (state.enabled && state.promptInjectionEnabled && !state.prefix) return 'busy'
+      if (dot && (!dotThread() || dotSend || dotTyping() || dotReplacingActivity() || !dotSkillsReady(userSkills))) return block('model-generating')
+      if (location.pathname !== expectedPath) return block('conversation-changed')
+      if (typeof text !== 'string' || text.length > 22000 || !Array.isArray(files) || files.length < 1 || files.length > 3) return 'busy'
+      // Check composer presence before focusGenerationState(): on pages using generatingIcon
+      // (such as DeepSeek), a login/error page has no composer so focusGenerationState() returns
+      // 'unknown', which must report 'no-composer' rather than misleadingly claiming the page is busy.
+      if (!dot && !getComposer()) { lastUserSendBlock = 'no-composer'; return 'no-composer' }
+      if (state.pendingQuestion) return block('awaiting-reply')
+      if (typeof focusCancelDialogBusy === 'function' && focusCancelDialogBusy()) return block('cancel-dialog-open')
+      if (focusEditing) return block('focus-editing')
+      if (focusModeChanging) return block('focus-mode-changing')
+      if (focusGenerationState() !== 'idle' || nativeEditRetry || safetyLeak.busy) return block('model-generating')
+      if (state.enabled && state.promptInjectionEnabled && !state.prefix) return block('prompt-prefix-not-ready')
       const result = this.beginFileSend(token, files)
       if (result === 'ok' || result === 'resume') {
         fileSend.focus = { text: normalizeLineEndings(text), userSkills, group: group === true, generation: state.taskPromptGeneration, prepared: false,
@@ -11398,6 +11411,7 @@
         nameSourceCount: snapshot.nameSources.length,
         sendFound: !!send, sendDisabled: send ? controlDisabled(send) : null,
         draftEmpty: composer ? collapse(readComposer(composer)) === '' : null, stopFound: !!findStopButton(),
+        lastBlockReason: lastUserSendBlock,
         // Counts only: diagnostics never return file-card or conversation text.
         attachmentAncestors: (() => {
           const ancestors = []
@@ -12170,7 +12184,10 @@
 
     sendScopedUser(text, expectedPath, token, allowNewConversation = false, group = false, canSubmit = null) {
       if (typeof token !== 'string' || !/^[\w-]{1,128}$/.test(token)) return Promise.resolve('invalid')
-      if (scopedUserSend || state.programmatic) return Promise.resolve('busy')
+      if (scopedUserSend || state.programmatic) {
+        lastUserSendBlock = 'programmatic-send'
+        return Promise.resolve('busy')
+      }
       const scope = { token, path: expectedPath, allowNewConversation, group, canSubmit, cancelled: false, attempted: false, payload: null }
       scopedUserSend = scope
       return this.sendUser(text, expectedPath, { scope, fromFocus: group }).finally(() => {

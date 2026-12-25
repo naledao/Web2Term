@@ -357,3 +357,112 @@ test('device reconnect retains output while reset clears it, including when offl
   assert.equal(handlers.get('reset')({}).lines.length, 0)
   assert.deepEqual(calls, ['invalidate', 'reconnect', 'clear', 'reset'])
 })
+
+test('exec channel retries refund established timeouts, reset after stability, avoid dead resurrection, and still stop rapid crashes', async t => {
+  let now = 1_000_000
+  const shells = []
+  const clients = []
+  const updates = []
+  class Channel extends EventEmitter {
+    stderr = new EventEmitter()
+    write() {}
+    close() { this.emit('close') }
+  }
+  class Client extends EventEmitter {
+    pty = new Channel()
+    constructor() { super(); clients.push(this) }
+    connect() {}
+    shell(_options, callback) { callback(null, this.pty) }
+    exec(_command, options, callback) {
+      if (typeof options === 'function') callback = options
+      callback(null, new Channel())
+    }
+    end() { this.emit('close') }
+  }
+  class FakeRemoteShell {
+    alive = true
+    cwd = '/work'
+    constructor(_stream, handlers) {
+      this.handlers = handlers
+      this.probe = new Promise(resolve => { this.resolveProbe = resolve })
+      shells.push(this)
+    }
+    run() { return this.probe }
+    noteCwd(cwd) { this.cwd = cwd }
+    close(interrupted, timedOut = false) {
+      this.alive = false
+      this.handlers.onClosed(interrupted, timedOut)
+    }
+    dispose() { this.alive = false }
+  }
+  const dependencies = {
+    ssh2: { Client }, 'node:crypto': crypto, 'node:path': path,
+    'node:string_decoder': stringDecoder,
+    'node:fs/promises': { stat: forbidden, unlink: forbidden },
+    'node:http': { request: forbidden }, 'node:https': { request: forbidden },
+    './remote-shell': { RemoteShell: FakeRemoteShell, REMOTE_SHELL_COMMAND: 'fixture-shell' },
+    './ssh-command-stop': { stopSshCommand: forbidden },
+    './git-diagnostic': { writeGitDiagnostic() {} },
+    './ssh-pdf-preview': { SshPdfPreviewReader: class { cancel() {} } },
+    './ssh-monitor': { SshMonitor: class { stop() {} } },
+    './ssh-pty-transcript': transcript,
+    './ssh-file-edit': {},
+    '../shared/ssh-directory': { sshWorkingDirectory: state => state.modelCwd || state.ptyCwd }
+  }
+  const exports = {}
+  const FakeDate = Object.assign(function (...args) { return new Date(...args) }, { now: () => now })
+  new Script(compile(source)).runInNewContext({
+    exports, Buffer, Error, URL, performance, AbortController, Date: FakeDate,
+    setTimeout, clearTimeout,
+    require(name) { assert.ok(name in dependencies, `unexpected dependency ${name}`); return dependencies[name] }
+  })
+  const manager = new exports.SshManager(state => updates.push(state), () => {}, () => {})
+  t.after(() => manager.dispose())
+  const settle = async () => { for (let i = 0; i < 6; i++) await Promise.resolve() }
+  const finishProbe = async (shell, output = '/home/tester\n') => { shell.resolveProbe({ output }); await settle() }
+
+  manager.connect(target)
+  clients.at(-1).emit('ready')
+  // A channel that dies during its initial $HOME probe must never overwrite the replacement.
+  const first = shells[0]
+  assert.equal(shells.length, 1)
+  first.close(false, true)
+  assert.equal(shells.length, 2, 'probe timeout consumes an attempt and opens a replacement')
+  await finishProbe(first)
+  assert.equal(manager.execShell(), null, 'dead channel must not be resurrected after replacement started')
+
+  const second = shells[1]
+  await finishProbe(second)
+  assert.equal(manager.execShell(), second)
+  // Repeated command timeouts on an established channel do not exhaust MAX_EXEC_ATTEMPTS.
+  for (let i = 0; i < 5; i++) {
+    now += 1_000
+    const current = shells.at(-1)
+    current.close(false, true)
+    assert.equal(shells.length, i + 3)
+    await finishProbe(shells.at(-1))
+    assert.equal(manager.execShell(), shells.at(-1))
+  }
+  assert.ok(manager.getState().lines.some(line => line.text === '命令超时，正在重开命令会话…'))
+
+  // Stability >= 30s resets retry budget after an unexpected close.
+  now += 30_000
+  shells.at(-1).close(false, false)
+  assert.equal(manager.execAttempts, 1)
+  await finishProbe(shells.at(-1))
+  assert.equal(manager.execShell(), shells.at(-1))
+
+  // Three consecutive rapid unexpected closes still stop retrying without a misleading "正在重开…".
+  for (let i = 0; i < 2; i++) {
+    now += 1_000
+    shells.at(-1).close(false, false)
+    await finishProbe(shells.at(-1))
+    assert.equal(manager.execShell(), shells.at(-1))
+  }
+  const lineCountBeforeGiveUp = manager.getState().lines.length
+  now += 1_000
+  shells.at(-1).close(false, false)
+  assert.equal(manager.execShell(), null)
+  const newLines = manager.getState().lines.slice(lineCountBeforeGiveUp).map(line => line.text)
+  assert.deepEqual(plain(newLines), ['命令会话反复断开，已放弃重开。请重新连接主机后再执行模型命令。'])
+})

@@ -703,6 +703,7 @@ class AssistantSession {
                 displayText: parsed.displayText,
                 draft: null,
                 teamDraft: parsed.teamDraft,
+                ...(parsed.truncated ? { teamDraftTruncated: true } : {}),
                 createdAt: Date.now()
               })
             } else {

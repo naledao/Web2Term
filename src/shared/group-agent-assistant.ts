@@ -47,6 +47,7 @@ export interface GroupAgentAssistantMessage {
   draft: GroupAgentDraftSuggestion | null
   roleUpdates?: GroupRoleUpdateSuggestion[] | null
   teamDraft?: GroupTeamMemberSuggestion[] | null
+  teamDraftTruncated?: boolean
   createdAt: number
 }
 
@@ -499,8 +500,9 @@ export function buildTeamDesignAssistantInitialPrompt(
 ): string {
   const task = String(userTask ?? '').trim()
   const expectedCount = clampTeamDesignCount(context.teamDesign?.expectedCount)
-  const platforms = context.teamDesign?.availablePlatforms?.length
-    ? context.teamDesign.availablePlatforms.filter(item => VALID_ASSISTANT_PLATFORM_IDS.has(item.id))
+  const filteredPlatforms = context.teamDesign?.availablePlatforms?.filter(item => VALID_ASSISTANT_PLATFORM_IDS.has(item.id)) ?? []
+  const platforms = filteredPlatforms.length > 0
+    ? filteredPlatforms
     : ASSISTANT_PLATFORM_PRIORITY.map(id => ({ id, label: id }))
   const platformIds = platforms.map(item => item.id).join(' | ')
   const platformHint = platforms.map(item => `${item.id}（${item.label}）`).join('、')
@@ -744,15 +746,46 @@ export interface GroupTeamDraftValidationResult {
   hasBlockingErrors: boolean
 }
 
+function maskRolePromptCode(text: string): string {
+  const placeholder = '\uFFFC'
+  let fence = ''
+  return text.split(/\r?\n/).map(line => {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
+    if (fence) {
+      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) fence = ''
+      return placeholder
+    }
+    if (marker && (marker[1][0] === '~' || !marker[2].includes('`'))) {
+      fence = marker[1]
+      return placeholder
+    }
+    if (line.trim() && /^(?: {4}|\t)/.test(line)) return placeholder
+    return line.replace(/`[^`\n]*`/g, placeholder)
+  }).join('\n')
+}
+
 /** Extract handoff targets referenced by `【交接】@X` / `【汇总】@X` rules inside a role prompt. */
-export function findRolePromptHandoffTargets(rolePrompt: string): string[] {
-  const source = String(rolePrompt ?? '')
+export function findRolePromptHandoffTargets(
+  rolePrompt: string,
+  knownNames: ReadonlyArray<string> = []
+): string[] {
+  const source = maskRolePromptCode(String(rolePrompt ?? ''))
   if (!source) return []
+  const knownLower = new Set(knownNames.map(name => name.trim().toLowerCase()).filter(Boolean))
   const targets = new Set<string>()
   for (const segment of source.matchAll(TEAM_HANDOFF_SEGMENT_RE)) {
     const body = segment[1] ?? ''
     for (const tokenMatch of body.matchAll(TEAM_HANDOFF_TOKEN_RE)) {
-      const token = (tokenMatch[1] ?? '').trim()
+      let token = (tokenMatch[1] ?? '').trim()
+      const afterToken = body.slice((tokenMatch.index ?? 0) + tokenMatch[0].length)
+      if (
+        token.length > 1 &&
+        /[和及与]$/.test(token) &&
+        afterToken.startsWith('@') &&
+        !knownLower.has(token.toLowerCase())
+      ) {
+        token = token.slice(0, -1).trim()
+      }
       if (!token) continue
       if (isReservedGroupAgentName(token)) continue
       if (TEAM_HANDOFF_PLACEHOLDERS.has(token.toLowerCase())) continue
@@ -798,11 +831,11 @@ export function validateTeamDraft(
     }
   }
 
-  const activeNamesLower = new Set(
-    selectedItems
-      .map(item => normalizeGroupAgentName(item.name).toLowerCase())
-      .filter(Boolean)
-  )
+  const activeNamesList = [
+    ...existingAgents.map(agent => agent.name),
+    ...selectedItems.map(item => normalizeGroupAgentName(item.name)).filter(Boolean)
+  ]
+  const activeNamesLower = new Set(activeNamesList.map(name => name.toLowerCase()))
 
   for (const item of selectedItems) {
     const normalized = normalizeGroupAgentName(item.name)
@@ -830,7 +863,7 @@ export function validateTeamDraft(
     }
 
     if (dispatchMode === 'auto_relay' && item.rolePrompt.trim()) {
-      const targets = findRolePromptHandoffTargets(item.rolePrompt)
+      const targets = findRolePromptHandoffTargets(item.rolePrompt, activeNamesList)
       const broken = targets.filter(target => !activeNamesLower.has(target.toLowerCase()))
       if (broken.length > 0) {
         addWarn(item.key, `交接引用未匹配到已选成员：${broken.map(name => `@${name}`).join('、')}`)
