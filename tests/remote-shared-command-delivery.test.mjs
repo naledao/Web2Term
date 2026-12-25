@@ -213,7 +213,7 @@ test('shared remote command delivers failed and timed-out results', async t => {
   }
 })
 
-test('shared remote command suppresses delivery when approvalCurrent or remoteShell changes mid-run', async t => {
+test('shared remote command delivers when approvalCurrent or remoteShell changes mid-run on the same conversation', async t => {
   const hold1 = deferred()
   const f1 = fixture(t, { run: () => hold1.promise })
   let approved = true
@@ -225,8 +225,10 @@ test('shared remote command suppresses delivery when approvalCurrent or remoteSh
   await p1
   await f1.settled()
   assert.equal(f1.records.get('cmd-revoked').status, 'done')
-  assert.equal(f1.sent.length, 0)
-  assert.ok(f1.diagnostics.some(d => d.event === 'delivery' && d.reason === 'ownership-changed'))
+  assert.equal(f1.sent.length, 1)
+  assert.equal(f1.sent[0].convId, 'chat-a')
+  assert.ok(f1.diagnostics.some(d => d.event === 'delivery' && d.deliveryOutcome === 'ok'))
+  assert.ok(!f1.diagnostics.some(d => d.event === 'delivery' && d.reason === 'ownership-changed'))
 
   const hold2 = deferred()
   const f2 = fixture(t, { run: () => hold2.promise })
@@ -238,8 +240,10 @@ test('shared remote command suppresses delivery when approvalCurrent or remoteSh
   await p2
   await f2.settled()
   assert.equal(f2.records.get('cmd-swapped').status, 'done')
-  assert.equal(f2.sent.length, 0)
-  assert.ok(f2.diagnostics.some(d => d.event === 'delivery' && d.reason === 'ownership-changed'))
+  assert.equal(f2.sent.length, 1)
+  assert.equal(f2.sent[0].convId, 'chat-a')
+  assert.ok(f2.diagnostics.some(d => d.event === 'delivery' && d.deliveryOutcome === 'ok'))
+  assert.ok(!f2.diagnostics.some(d => d.event === 'delivery' && d.reason === 'ownership-changed'))
 })
 
 test('shared remote timeout and sessionLost deliver when the same SSH connection reopens its exec channel', async t => {
@@ -267,7 +271,7 @@ test('shared remote timeout and sessionLost deliver when the same SSH connection
   }
 })
 
-test('shared remote timeout suppresses delivery when SSH connection key changes or disconnects', async t => {
+test('shared remote timeout delivers when SSH connection key changes or disconnects on the same conversation', async t => {
   for (const [id, nextKey] of [['cmd-disconnected', null], ['cmd-reconnected', {}]]) {
     const conn = {}
     const hold = deferred()
@@ -282,9 +286,32 @@ test('shared remote timeout suppresses delivery when SSH connection key changes 
     await f.settled()
 
     assert.equal(f.records.get(id).status, 'timeout')
-    assert.equal(f.sent.length, 0)
-    assert.ok(f.diagnostics.some(d => d.event === 'delivery' && d.reason === 'ownership-changed'))
+    assert.equal(f.sent.length, 1)
+    assert.equal(f.sent[0].convId, 'chat-a')
+    assert.ok(f.diagnostics.some(d => d.event === 'delivery' && d.deliveryOutcome === 'ok'))
+    assert.ok(!f.diagnostics.some(d => d.event === 'delivery' && d.reason === 'ownership-changed'))
   }
+})
+
+test('shared remote command delivers after transient conversation switch to null and back', async t => {
+  const hold = deferred()
+  const f = fixture(t, { useConnectionKey: true, connectionKey: {}, run: () => hold.promise })
+  f.enqueue('cmd-roundtrip')
+  const run = f.runner.runExecution('cmd-roundtrip')
+  await new Promise(setImmediate)
+  f.switchConversation(null)
+  f.runner.reconcileTaskTools()
+  f.switchConversation('chat-a')
+  hold.resolve({ output: 'downloaded', exitCode: 0, timedOut: false, interrupted: false, rejected: false, sessionLost: false, cwd: '/root' })
+  await run
+  await f.settled()
+
+  assert.equal(f.records.get('cmd-roundtrip').status, 'done')
+  assert.equal(f.sent.length, 1)
+  assert.match(f.sent[0].text, /downloaded/)
+  assert.equal(f.sent[0].convId, 'chat-a')
+  assert.ok(f.diagnostics.some(d => d.event === 'delivery' && d.deliveryOutcome === 'ok'))
+  assert.ok(!f.diagnostics.some(d => d.event === 'delivery' && d.reason === 'ownership-changed'))
 })
 
 test('group SSH with no exec channel still stores detected commands without executing locally', async t => {
@@ -301,18 +328,20 @@ test('group SSH with no exec channel still stores detected commands without exec
 })
 
 test('shared remote command logs conversation-changed instead of silently dropping delivery', async t => {
-  const hold = deferred()
-  const f = fixture(t, { run: () => hold.promise })
-  f.enqueue('cmd-conv')
-  const run = f.runner.runExecution('cmd-conv')
-  await new Promise(setImmediate)
-  f.switchConversation('chat-b')
-  hold.resolve({ output: 'wrong chat', exitCode: 0, timedOut: false, interrupted: false, rejected: false, sessionLost: false, cwd: '/root' })
-  await run
-  await f.settled()
+  for (const [id, nextConversation] of [['cmd-conv-other', 'chat-b'], ['cmd-conv-null', null]]) {
+    const hold = deferred()
+    const f = fixture(t, { run: () => hold.promise })
+    f.enqueue(id)
+    const run = f.runner.runExecution(id)
+    await new Promise(setImmediate)
+    f.switchConversation(nextConversation)
+    hold.resolve({ output: 'wrong chat', exitCode: 0, timedOut: false, interrupted: false, rejected: false, sessionLost: false, cwd: '/root' })
+    await run
+    await f.settled()
 
-  assert.equal(f.sent.length, 0)
-  assert.ok(f.diagnostics.some(d => d.event === 'delivery' && d.reason === 'conversation-changed'))
+    assert.equal(f.sent.length, 0)
+    assert.ok(f.diagnostics.some(d => d.event === 'delivery' && d.reason === 'conversation-changed'))
+  }
 })
 
 test('shared remote command still refuses to execute when skipped during admission', async t => {

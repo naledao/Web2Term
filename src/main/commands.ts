@@ -1006,17 +1006,14 @@ export class CommandRunner {
       const sharedRemote = remote && this.deps.needsRemoteCommandAdmission?.()
       const acquireCommand = sharedRemote ? this.deps.acquireRemoteCommand : remote ? undefined : this.deps.acquireLocalCommand
       let commandCurrent = approvalCurrent
-      let deliveryCurrent = approvalCurrent
       if (record.kind !== 'read_files' && acquireCommand) {
         const admission = { record, controller: new AbortController(), confirmed, started: false }
         this.commandAdmissions.set(messageId, admission)
         const sameRemoteConnection = (): boolean => this.deps.remoteConnectionKey
           ? this.deps.remoteConnectionKey() === remoteKey
           : this.deps.remoteShell() === remote
-        const deliveryOwnershipCurrent = (): boolean => !this.disposed && !admission.controller.signal.aborted &&
-          sameRemoteConnection() && approvalCurrent?.() !== false
-        const ownershipCurrent = (): boolean => deliveryOwnershipCurrent() &&
-          this.deps.remoteShell() === remote
+        const ownershipCurrent = (): boolean => !this.disposed && !admission.controller.signal.aborted &&
+          sameRemoteConnection() && this.deps.remoteShell() === remote && approvalCurrent?.() !== false
         const current = (): boolean => ownershipCurrent() && request === this.executionRequest && this.taskCurrent(record) &&
           this.deps.currentConversationId() === record.conversationId &&
           ['pending', 'blocked', 'running'].includes(this.deps.store.getExecution(messageId)?.status ?? '')
@@ -1034,15 +1031,10 @@ export class CommandRunner {
         }
         if (!current() || !eligible()) return
         admission.started = true
-        if (remote) {
-          commandCurrent = current
-          // After finishExecution() writes a terminal status (done/failed/timeout),
-          // delivery must still proceed when the same SSH connection reopens its exec channel.
-          deliveryCurrent = deliveryOwnershipCurrent
-        }
+        if (remote) commandCurrent = current
       }
       if (record.kind === 'read_files') await this.runFileRecord(record, request)
-      else await this.runRecord(record, request, shell => shells.add(shell), undefined, commandCurrent, deliveryCurrent)
+      else await this.runRecord(record, request, shell => shells.add(shell), undefined, commandCurrent, approvalCurrent)
     } catch (error) {
       this.taskEvent(record, { stage: 'uncertain', execution: 'unknown', message: '原工具执行或交付异常，请先核对实际状态，不自动重放。' })
       const stored = record.taskContext ? this.deps.store.getExecution(messageId) : null
@@ -1224,7 +1216,15 @@ export class CommandRunner {
     const messageId = record.messageId
     this.diagnostic({ event: 'preparing', messageId, ownerConversationId: conversationId, requestId: request })
     const current = (): boolean => review ? !review.signal.aborted && review.current() : this.taskCurrent(record) && commandCurrent?.() !== false
-    const canDeliver = (): boolean => review ? !review.signal.aborted && review.current() : this.taskCurrent(record) && deliveryCurrent?.() !== false
+    // Ordinary commands only guard result delivery by matching currentConversationId()
+    // against record.conversationId (plus the existing disposed/paused/terminal-mode/request checks),
+    // so mid-run reloads, aborted admissions, connection changes or revoked approval snapshots
+    // never strand a finished result when the page is still on (or back on) the same conversation.
+    const canDeliver = (): boolean => review
+      ? !review.signal.aborted && review.current()
+      : record.taskContext !== undefined
+        ? this.taskCurrent(record) && deliveryCurrent?.() !== false
+        : true
     if (!current()) return
     const shell = review ? null : await this.prepareExecutionShell()
     if (shell) observed?.(shell)
