@@ -45,7 +45,7 @@ export function parseReadFilesRequest(value: unknown): ReadFilesRequest | null {
     // is uploaded in full regardless of legacy mode/range/encoding fields.
     files.push({ path: item.path.trim() })
   }
-  const rawTerminal = request.terminal ?? request.terminalId
+  const rawTerminal = 'terminal' in request ? request.terminal : request.terminalId
   if (rawTerminal !== undefined && (typeof rawTerminal !== 'string' || !rawTerminal.trim() || rawTerminal.trim().length > 32 || /[\u0000-\u001f]/.test(rawTerminal))) return null
   const terminalId = typeof rawTerminal === 'string' ? rawTerminal.trim() : undefined
   return { type: 'read_files', files, description: request.description.trim(), ...(terminalId ? { terminalId } : {}) }

@@ -537,3 +537,335 @@ test('ConversationStore persists mounted terminals, primary role, and execution 
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('P0/P2: interrupting local t2 to run local t1 succeeds immediately and t1 interrupt does not kill t2', async () => {
+  const store = makeFakeStore()
+  const sent = []
+  let t2Interrupted = 0
+  let releaseT2
+  const t1Shell = makeFakeShell('windows', 'C:\\dev')
+  const t2Shell = makeFakeShell('windows', 'C:\\other', (command) => {
+    if (command === 'wait-forever') {
+      t2Shell.running = true
+      return new Promise(resolve => {
+        releaseT2 = () => {
+          t2Shell.running = false
+          resolve({ output: 'stopped', exitCode: null, cwd: t2Shell.cwd, rejected: false, interrupted: true, sessionLost: false, timedOut: false })
+        }
+      })
+    }
+    return Promise.resolve({ output: `t2:${command}`, exitCode: 0, cwd: t2Shell.cwd, rejected: false, interrupted: false, sessionLost: false, timedOut: false })
+  })
+  t2Shell.interrupt = async () => { t2Interrupted += 1; releaseT2?.(); return true }
+  const t1Lines = []
+  const t2Lines = []
+  const terminals = {
+    t1: {
+      id: 't1', role: '', label: '本机', transport: 'local', shellKind: 'windows', osCaption: 'Windows',
+      isPrimary: true, isLocal: true, isRemote: false, shell: t1Shell, connectionKey: t1Shell, ready: true, cwd: t1Shell.cwd,
+      canReadFiles: true, fileContext: () => ({ scope: 'local', hostId: '', cwd: t1Shell.cwd }),
+      sendDelaySeconds: 0, onLine: l => t1Lines.push(l), onOutput: () => {}
+    },
+    t2: {
+      id: 't2', role: '子项目', label: '本机 · PowerShell', transport: 'local', shellKind: 'windows', osCaption: 'Windows',
+      isPrimary: false, isLocal: true, isRemote: false, shell: t2Shell, connectionKey: t2Shell, ready: true, cwd: t2Shell.cwd,
+      canReadFiles: true, fileContext: () => ({ scope: 'local', hostId: '', cwd: t2Shell.cwd }),
+      sendDelaySeconds: 0, onLine: l => t2Lines.push(l), onOutput: () => {}
+    }
+  }
+  const runner = new CommandRunner({
+    store,
+    currentConversationId: () => 'conv-1',
+    sendRawToPage: async text => { sent.push(text); return 'ok' },
+    fileContext: () => ({ scope: 'local', hostId: '', cwd: 'C:\\dev' }),
+    filePlatform: () => ({ id: 'chatgpt', label: 'ChatGPT' }),
+    prepareFiles: async () => { throw new Error('unused') },
+    sendFilesToPage: async () => 'ok',
+    remoteShell: () => null,
+    onRemoteLine: () => {},
+    onRemoteOutput: () => {},
+    onExecutionChanged: () => {},
+    onTerminalChanged: () => {},
+    onTaskCompleted: () => {},
+    defaultTerminalId: () => 't1',
+    isMultiTerminal: () => true,
+    listTerminalIds: () => ['t1', 't2'],
+    resolveTerminal: id => terminals[id] ?? null
+  }, 'C:\\dev')
+  // Use injected fake localShell via t1's resolved shell: test preemption from t2 -> t1.
+  runner.localShell = t1Shell
+  runner.restoreMode('auto')
+  runner.restorePaused(false)
+
+  runner.handleDetected({ messageId: 'long-t2', terminalId: 't2', command: 'wait-forever', description: '长任务', timeoutSeconds: 30, live: true })
+  await new Promise(resolve => setTimeout(resolve, 25))
+  assert.equal(t2Shell.running, true)
+
+  // Interrupting t1 must NOT kill running t2.
+  const handledOnT1 = await runner.interruptTerminal(true, 't1')
+  assert.equal(handledOnT1, false)
+  assert.equal(t2Interrupted, 0)
+  assert.equal(t2Shell.running, true)
+
+  // Sending a command to t1 preempts local t2 WITHOUT waiting 10s for remote replacement.
+  const start = Date.now()
+  runner.handleDetected({ messageId: 'fast-t1', terminalId: 't1', command: 'echo hi', description: '切回 t1', timeoutSeconds: 30, live: true })
+  await new Promise(resolve => setTimeout(resolve, 80))
+  assert.ok(Date.now() - start < 2000)
+  assert.equal(t2Interrupted, 1)
+  assert.equal(t1Shell.calls.length, 1)
+  assert.equal(t1Shell.calls[0].command, 'echo hi')
+  assert.ok(!t1Lines.some(l => l.text?.includes('远端命令会话中断后没有及时重建')))
+  assert.ok(!t2Lines.some(l => l.text?.includes('正在确认远端命令')))
+  assert.match(sent.at(-1), /终端: t1/)
+
+  runner.disposeAll()
+})
+
+test('P1/P2: rejected read_files persists kind=read_files in SQLite (including taskContext) and notifies live chat', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'w2t-mt-rf-'))
+  const { ConversationStore } = loadStoreClass()
+  const store = new ConversationStore(join(dir, 'app.db'))
+  const sent = []
+  try {
+    const taskContext = {
+      sessionId: 'sess-1',
+      taskId: 'task-1',
+      generation: 1,
+      stepId: 'step-1',
+      sourceMessageId: 'rf-1',
+      platformId: 'chatgpt',
+      conversationId: 'conv-1',
+      tool: 'read_files',
+      machine: { id: 'm1', label: '本机', platform: 'win32', arch: 'x64', connection: 'local', workingDirectory: 'C:\\dev' }
+    }
+    const t1 = {
+      id: 't1', role: '', label: 'web2term', transport: 'web2term', shellKind: 'posix', osCaption: 'Linux',
+      isPrimary: true, isLocal: false, isRemote: true, shell: null, connectionKey: null, ready: true, cwd: '/app',
+      canReadFiles: false, fileContext: () => { throw new Error('web2term 不支持 read_files') },
+      sendDelaySeconds: 0, onLine: () => {}, onOutput: () => {}
+    }
+    const t2 = {
+      id: 't2', role: '本地', label: '本机', transport: 'local', shellKind: 'windows', osCaption: 'Windows',
+      isPrimary: false, isLocal: true, isRemote: false, shell: null, connectionKey: null, ready: true, cwd: 'C:\\dev',
+      canReadFiles: true, fileContext: () => ({ scope: 'local', hostId: '', cwd: 'C:\\dev' }),
+      sendDelaySeconds: 0, onLine: () => {}, onOutput: () => {}
+    }
+    const runner = new CommandRunner({
+      store,
+      currentConversationId: () => 'conv-1',
+      sendRawToPage: async text => { sent.push(text); return 'ok' },
+      fileContext: () => ({ scope: 'local', hostId: '', cwd: 'C:\\dev' }),
+      filePlatform: () => ({ id: 'chatgpt', label: 'ChatGPT' }),
+      prepareFiles: async () => { throw new Error('unused') },
+      sendFilesToPage: async () => 'ok',
+      remoteShell: () => null,
+      onRemoteLine: () => {},
+      onRemoteOutput: () => {},
+      onExecutionChanged: () => {},
+      onTerminalChanged: () => {},
+      onTaskCompleted: () => {},
+      defaultTerminalId: () => 't1',
+      isMultiTerminal: () => true,
+      listTerminalIds: () => ['t1', 't2'],
+      resolveTerminal: id => ({ t1, t2 }[id] ?? null)
+    }, 'C:\\dev')
+
+    // Missing terminal on autonomous task read_files must not throw in SQLite.
+    runner.handleDetected({ type: 'read_files', messageId: 'rf-1', files: [{ path: 'a.txt' }], description: '漏填终端', live: true }, 'conv-1', taskContext)
+    const row1 = store.getExecution('rf-1')
+    assert.equal(row1.kind, 'read_files')
+    assert.equal(row1.status, 'skipped')
+    assert.equal(row1.deliveryStatus, 'cancelled')
+
+    // Targeting unsupported web2term t1 while t2 supports files sends failure back to live chat.
+    runner.handleDetected({ type: 'read_files', terminalId: 't1', messageId: 'rf-2', files: [{ path: 'b.txt' }], description: '读不支持的终端', live: true }, 'conv-1')
+    await new Promise(resolve => setTimeout(resolve, 20))
+    const row2 = store.getExecution('rf-2')
+    assert.equal(row2.kind, 'read_files')
+    assert.equal(row2.status, 'skipped')
+    assert.match(sent.at(-1), /不支持 read_files/)
+    runner.disposeAll()
+  } finally {
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('P1/P2/P3: executionKeyOf, parseReadFilesRequest(null), structured multiTerminal flag, and send-interceptor Dot/lenient fixes', () => {
+  // executionKeyOf distinguishes t1 vs t2 when messageId is empty.
+  const { executionKeyOf } = load('../src/main/commands.ts', {
+    'node:crypto': nodeCrypto,
+    './shell': { IDLE_TIMEOUT_MS: 360000, MAX_RUNTIME_MS: 1800000, ConversationShell: class {} },
+    '../shared/file-requests': fileRequests,
+    '../shared/background-tasks': backgroundTasks,
+    '../shared/mounted-terminals': mounted,
+    './terminal-transcript-buffer': load('../src/main/terminal-transcript-buffer.ts', {
+      '../shared/terminal-limits': load('../src/shared/terminal-limits.ts')
+    })
+  })
+  const baseKey = executionKeyOf({ messageId: '', command: 'ls', description: '列出' }, 'c1')
+  const t1Key = executionKeyOf({ messageId: '', terminalId: 't1', command: 'ls', description: '列出' }, 'c1')
+  const t2Key = executionKeyOf({ messageId: '', terminalId: 't2', command: 'ls', description: '列出' }, 'c1')
+  assert.equal(t1Key, baseKey)
+  assert.notEqual(t2Key, baseKey)
+
+  // terminal: null must NOT fall back to terminalId.
+  assert.equal(fileRequests.parseReadFilesRequest({
+    type: 'read_files',
+    terminal: null,
+    terminalId: 't2',
+    files: [{ path: 'a.txt' }],
+    description: '测试'
+  }), null)
+
+  // Literal 【已挂载终端】 in single-terminal user notes must NOT enable multiTerminal flag.
+  const partsSingle = types.buildTerminalPromptParts({
+    ...types.FALLBACK_ENVIRONMENT,
+    extraNotes: '笔记里提到了【已挂载终端】这个词'
+  }, '', 'chatgpt')
+  assert.equal(partsSingle.multiTerminal, false)
+
+  // send-interceptor.js invariants verified directly from source.
+  const interceptor = readFileSync(new URL('../src/main/injected/send-interceptor.js', import.meta.url), 'utf8')
+  assert.match(interceptor, /const offset = lines\[1\]\?\.startsWith\('终端: '\) \? 2 : 1/)
+  assert.match(interceptor, /if \(hasTerminalKey && \(rawTerminal === null/)
+  assert.match(interceptor, /"terminal"\\s\*:\\s\*\\\?\.\*|(?:"\(?:terminal\|description\|timeout_seconds\)")|terminal\|description\|timeout_seconds/)
+  assert.match(interceptor, /'terminal' in request \? request\.terminal : request\.terminalId/)
+})
+
+test('P1 #5/#6/#7: MountedTerminals resourceKeyFor parity, addSsh rollback, addWeb2term reconnect + lowercase + close defer, and device rename scope', async () => {
+  const { normalizeResourceKey } = load('../src/main/group-coordinators.ts', {
+    '../shared/group-chat': load('../src/shared/group-chat.ts', { './types': types, './focus-chat': { cleanFocusUserText: s => s } })
+  })
+  assert.equal(normalizeResourceKey('local', 'M1', '/Users/alice/repo'), 'local:m1:/Users/alice/repo')
+  assert.equal(normalizeResourceKey('local', 'M1', 'C:\\'), 'local:m1:c:')
+  assert.equal(normalizeResourceKey('ssh', 'HOST-A', '/srv/app/'), 'ssh:host-a:/srv/app')
+  assert.equal(normalizeResourceKey('web2term', 'ABCDEF', ''), 'web2term:abcdef')
+
+  // Test MountedTerminals directly with lightweight fakes.
+  const persisted = []
+  const deleted = []
+  const upsertedHosts = []
+  let w2tReconnects = 0
+  let w2tClosed = 0
+  let w2tDisposed = 0
+  let w2tOnClosed = null
+  const createdShells = []
+  const fakeConnection = {
+    getState: () => ({ status: 'disconnected', agentId: '', auth: { status: 'signed-in', backendUrl: 'https://b', user: { publicId: 'u1' } } }),
+    terminals: { getState: () => ({ sessions: [] }) }
+  }
+  class FakeWeb2termShell {
+    constructor(binding) {
+      this.binding = binding
+      this.kind = binding.shellKind ?? 'posix'
+      this.cwd = binding.cwd ?? ''
+      this.alive = false
+      this.running = false
+      this.reconnectOnStartup = true
+      this.needsConnection = true
+      this.transport = { kind: 'web2term', deviceId: binding.agentId, deviceName: binding.deviceName, status: 'disconnected', canClose: true, message: '', logPath: null }
+      this.onOutput = () => {}
+      this.onChanged = () => {}
+      this.onReady = () => {}
+      this.onClosed = () => {}
+      createdShells.push(this)
+    }
+    activate() {}
+    reconnect() { w2tReconnects += 1 }
+    close() { w2tClosed += 1; w2tOnClosed = () => this.onClosed(false) }
+    dispose() { w2tDisposed += 1 }
+    sync() {}
+  }
+  class FakeSshManager {
+    constructor() { this.state = { status: 'disconnected', attached: false, hostId: '', connectionId: '', name: '', target: '', message: '', remoteExec: false, modelCwd: '', ptyCwd: '', lines: [] } }
+    getState() { return this.state }
+    execShell() { return null }
+    connect() { return { ...this.state, status: 'connecting', attached: true } }
+    dispose() {}
+  }
+  const { MountedTerminals } = load('../src/main/mounted-terminals.ts', {
+    'node:crypto': nodeCrypto,
+    'node:os': nodeOs,
+    electron: { safeStorage: { isEncryptionAvailable: () => true } },
+    './commands': { posixQuote: s => `'${s}'`, summariseResult: () => ({ kind: 'notice', text: 'ok' }) },
+    './environment': load('../src/main/environment.ts', {
+      'node:os': nodeOs,
+      './posix-shell': { localPosixShellPath: () => '/bin/sh' },
+      '../shared/types': types
+    }),
+    './group-coordinators': { normalizeResourceKey },
+    './shell': { ConversationShell: class { constructor(o) { this.cwd = o.initialCwd; this.kind = 'posix'; this.label = 'sh'; this.alive = true; this.running = false; this.probeCommand = 'true' } async run() { return { output: '', exitCode: 0, cwd: this.cwd, rejected: false, interrupted: false, sessionLost: false, timedOut: false } } dispose() {} }, resolvePowerShell: () => 'powershell.exe' },
+    './ssh': { SshManager: FakeSshManager },
+    './terminal-transcript-buffer': load('../src/main/terminal-transcript-buffer.ts', {
+      '../shared/terminal-limits': load('../src/shared/terminal-limits.ts')
+    }),
+    './web2term-shell': { parseWeb2termBinding: s => JSON.parse(s), Web2termShell: FakeWeb2termShell },
+    '../shared/mounted-terminals': mounted,
+    '../shared/types': types
+  })
+
+  const closedEvents = []
+  const manager = new MountedTerminals({
+    sessionId: 'sess-1',
+    store: {
+      upsertMountedTerminal: r => persisted.push(r),
+      removeMountedTerminal: (_s, id) => deleted.push(id),
+      upsertSshHost: h => upsertedHosts.push(h),
+      getSshSecret: () => '',
+      listSshHosts: () => []
+    },
+    localMachineId: 'MACHINE-1',
+    web2termConnection: fakeConnection,
+    defaultSshProxy: () => '',
+    normalizeProxy: s => s,
+    encryptSecret: s => s,
+    decryptSecret: s => s,
+    verifySshHost: async () => {},
+    checkWeb2termSlot: () => {},
+    onWeb2termClosed: (binding, unconfirmed) => closedEvents.push({ agentId: binding.agentId, unconfirmed }),
+    onChanged: () => {},
+    onPromptChanged: () => {}
+  })
+
+  // addSsh without password must throw, roll back, and NOT persist host or mounted terminal.
+  assert.throws(() => manager.addSsh({ id: null, name: 'prod', host: '10.0.0.1', port: 22, username: 'root', password: '', proxy: '' }))
+  assert.equal(manager.hasAny(), false)
+  assert.equal(persisted.length, 0)
+  assert.equal(upsertedHosts.length, 0)
+
+  // addLocal preserves POSIX cwd in resourceKeyFor matching normalizeResourceKey.
+  const localA = manager.addLocal('/srv/a', 'A')
+  const localB = manager.addLocal('/srv/b', 'B')
+  assert.equal(manager.resourceKeyFor(localA.id), 'local:machine-1:/srv/a')
+  assert.equal(manager.resourceKeyFor(localB.id), 'local:machine-1:/srv/b')
+  assert.notEqual(manager.resourceKeyFor(localA.id), manager.resourceKeyFor(localB.id))
+
+  // addWeb2term lowercases UUID and calls reconnect().
+  const w2t = manager.addWeb2term({
+    agentId: 'AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE',
+    deviceName: 'box-1',
+    backendUrl: 'https://backend-a',
+    userId: 'user-1'
+  }, 'linux-box')
+  assert.equal(w2tReconnects, 1)
+  assert.equal(createdShells[0].binding.agentId, 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee')
+
+  // syncWeb2termDeviceName must NOT overwrite a different backendUrl or userId.
+  manager.syncWeb2termDeviceName('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', 'WRONG', 'https://backend-other', 'user-1')
+  assert.equal(createdShells[0].binding.deviceName, 'box-1')
+  manager.syncWeb2termDeviceName('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', 'box-renamed', 'https://backend-a', 'user-1')
+  assert.equal(createdShells[0].binding.deviceName, 'box-renamed')
+
+  // remove() on web2term closes FIRST and defers dispose() until onClosed fires.
+  manager.remove(w2t.id)
+  assert.equal(w2tClosed, 1)
+  assert.equal(w2tDisposed, 0)
+  assert.equal(closedEvents.length, 0)
+  w2tOnClosed()
+  assert.equal(w2tDisposed, 1)
+  assert.equal(closedEvents.length, 1)
+  assert.ok(deleted.includes(w2t.id))
+  manager.disposeAll()
+})

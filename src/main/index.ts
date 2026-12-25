@@ -1636,7 +1636,10 @@ function createSession(
       }
       const activePtys = web2termConnection.terminals.getState().sessions
         .filter(item => ['opening', 'ready', 'closing'].includes(item.status)).length
-      if (activePtys >= 3) {
+      const totalWanted = [...runtimes.values()]
+        .flatMap(item => [...(item.web2term ? [item.web2term] : []), ...item.mountedTerminals.web2termShells()])
+        .filter(shell => shell.needsConnection && shell.binding.agentId === candidate.agentId).length
+      if (Math.max(activePtys, totalWanted) >= 3) {
         throw new Error('当前 Web2Term 设备已达到 3 个终端上限，请先关闭一个设备终端。')
       }
     },
@@ -1748,6 +1751,10 @@ function showWeb2termWorkspace(options: Web2termWorkspaceOptions = {}): boolean 
     && runtime.web2term.binding.userId === binding.userId
     && !runtime.web2term.alive && !runtime.web2term.running)
   if (existing) { existing.web2term!.reconnect(); return selectSession(existing.id) }
+  const otherActive = [...runtimes.values()]
+    .flatMap(item => [...(item.web2term ? [item.web2term] : []), ...item.mountedTerminals.web2termShells()])
+    .some(shell => shell.needsConnection && shell.binding.agentId !== binding.agentId)
+  if (otherActive) throw new Error('已有其他终端正在使用另一台 Web2Term 设备，暂不支持同时连接两台不同的 Web2Term 设备。')
   const active = web2termConnection!.terminals.getState().sessions.filter(item => ['opening', 'ready', 'closing'].includes(item.status))
   if (active.length >= 3) throw new Error('最多同时运行 3 个终端，请先关闭一个会话。')
   return createSession('web2term', true, undefined, newChatPlatform(), binding, creation) !== null
@@ -1771,10 +1778,21 @@ function archiveSession(id: string): boolean {
   if (managerWindow && !managerWindow.isDestroyed()) nacosViews.get(id)?.destroy(managerWindow)
   nacosViews.delete(id)
   runtimes.delete(id)
+  const archivedWeb2termBindings = [
+    ...(runtime.web2term ? [runtime.web2term.binding] : []),
+    ...runtime.mountedTerminals.web2termShells().map(shell => shell.binding)
+  ]
   store?.archiveManagedSession(id)
   runtime.dispose()
-  if (runtime.web2term && web2termConnection) disconnectUnusedWeb2term(web2termConnection,
-    [...runtimes.values()].flatMap(item => item.web2term ? [item.web2term] : []), runtime.web2term.binding, true)
+  if (web2termConnection && archivedWeb2termBindings.length > 0) {
+    const remainingShells = [...runtimes.values()].flatMap(item => [
+      ...(item.web2term ? [item.web2term] : []),
+      ...item.mountedTerminals.web2termShells()
+    ])
+    for (const archivedBinding of archivedWeb2termBindings) {
+      disconnectUnusedWeb2term(web2termConnection, remainingShells, archivedBinding, true)
+    }
+  }
   broadcastManagedSessions()
   broadcastArchivedSessions()
   broadcastSshTransfers()
@@ -3160,8 +3178,8 @@ function registerIpcHandlers(): void {
     if (auth.status !== 'signed-in' || !auth.user?.publicId) {
       throw new Error('请先登录 Web2Term 账号后再挂载设备终端。')
     }
-    const agentId = String(device?.agentId ?? '').trim()
-    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(agentId)) {
+    const agentId = String(device?.agentId ?? '').trim().toLowerCase()
+    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(agentId)) {
       throw new Error('Web2Term 设备 ID 无效。')
     }
     const binding: Web2termSessionBinding = {
@@ -3194,6 +3212,7 @@ function registerIpcHandlers(): void {
     const runtime = runtimeForEvent(event)
     if (!runtime) return emptyMountedState
     if (id === PRIMARY_TERMINAL_ID) {
+      runtime.runner.prepareTerminalReconnect()
       if (runtime.web2term) runtime.web2term.reconnect()
       else runtime.reconnectSsh()
     } else runtime.mountedTerminals.reconnect(String(id ?? ''))
@@ -3209,11 +3228,13 @@ function registerIpcHandlers(): void {
     } else runtime.mountedTerminals.reset(String(id ?? ''))
     return runtime.getMountedTerminalsState()
   })
-  ipcMain.handle(IpcChannels.mountedTerminalCloseWeb2term, (event, id: string): MountedTerminalsState => {
+  ipcMain.handle(IpcChannels.mountedTerminalCloseWeb2term, async (event, id: string): Promise<MountedTerminalsState> => {
     const runtime = runtimeForEvent(event)
     if (!runtime) return emptyMountedState
-    if (id === PRIMARY_TERMINAL_ID) runtime.web2term?.close()
-    else runtime.mountedTerminals.closeWeb2term(String(id ?? ''))
+    if (id === PRIMARY_TERMINAL_ID) {
+      runtime.web2term?.close()
+      await runtime.runner.endTask()
+    } else runtime.mountedTerminals.closeWeb2term(String(id ?? ''))
     return runtime.getMountedTerminalsState()
   })
   ipcMain.handle(IpcChannels.mountedTerminalRemove, (event, id: string): MountedTerminalsState => {
@@ -3800,7 +3821,7 @@ function registerIpcHandlers(): void {
       const auth = backendAuth.getState()
       // Only display metadata changes. Device PTYs and tasks keep running.
       for (const runtime of runtimes.values()) {
-        runtime.mountedTerminals.syncWeb2termDeviceName(result.value.deviceId, result.value.deviceName)
+        runtime.mountedTerminals.syncWeb2termDeviceName(result.value.deviceId, result.value.deviceName, auth.backendUrl, auth.user?.publicId)
         const binding = runtime.web2term?.binding
         if (!binding || binding.agentId !== result.value.deviceId || binding.backendUrl !== auth.backendUrl || binding.userId !== auth.user?.publicId) continue
         binding.deviceName = result.value.deviceName
@@ -4043,7 +4064,12 @@ async function initializeApplication(): Promise<void> {
       createSocket: createSoftwareSocket,
       changed(state) {
         if (managerWindow && !managerWindow.isDestroyed()) managerWindow.webContents.send(IpcChannels.web2termChanged, state)
-        for (const runtime of runtimes.values()) queueMicrotask(() => runtime.web2term?.sync())
+        for (const runtime of runtimes.values()) {
+          queueMicrotask(() => {
+            runtime.web2term?.sync()
+            for (const shell of runtime.mountedTerminals.web2termShells()) shell.sync()
+          })
+        }
       },
       terminalsChanged(state) {
         if (managerWindow && !managerWindow.isDestroyed()) managerWindow.webContents.send(IpcChannels.web2termTerminalsChanged, state)

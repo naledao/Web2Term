@@ -6082,8 +6082,9 @@
     const text = send?.injection?.prefix ? userTextOf(payload) : String(payload || '')
     const header = text.split('\n\n')[0] || ''
     const lines = header.split('\n')
+    const offset = lines[1]?.startsWith('终端: ') ? 2 : 1
     const isCommandHeader = ['【上一条命令执行结果】', '【历史指令重新执行结果】'].includes(lines[0]) &&
-      lines.length >= 4 && lines[1].startsWith('结果: ') && lines[2].startsWith('退出码: ') && lines[3].startsWith('目录: ')
+      lines.length >= offset + 3 && lines[offset].startsWith('结果: ') && lines[offset + 1].startsWith('退出码: ') && lines[offset + 2].startsWith('目录: ')
     const isFileHeader = lines[0] === '【read_files 结果】' && lines.length >= 2
     const isBackgroundHeader = lines[0] === '【后台任务执行结果】' &&
       lines.length >= 3 && lines[1].startsWith('退出码: ') && lines[2].startsWith('日志: ')
@@ -7450,8 +7451,10 @@
     const command = readJsonishString(candidate, 'command')
     if (command === null || invalidCommandControls(command)) return null
     const description = readJsonishString(candidate, 'description')
+    const hasTerminalKey = /"terminal"\s*:/.test(candidate)
     const rawTerminal = readJsonishString(candidate, 'terminal')
-    const terminalId = rawTerminal && rawTerminal.trim() && rawTerminal.trim().length <= 32 && !/[\u0000-\u001f]/.test(rawTerminal) ? rawTerminal.trim() : undefined
+    if (hasTerminalKey && (rawTerminal === null || !rawTerminal.trim() || rawTerminal.trim().length > 32 || /[\u0000-\u001f]/.test(rawTerminal))) return null
+    const terminalId = rawTerminal ? rawTerminal.trim() : undefined
     const timeoutMatch = candidate.match(/"timeout_seconds"\s*:\s*(\d+)/)
     return {
       command: command.trim(),
@@ -7630,7 +7633,7 @@
      * before `toCommand()` gets a candidate. The command field reader already handles this
      * common model mistake safely; give it the last command-shaped object as a fallback.
      */
-    const starts = [...cleaned.matchAll(/\{\s*"command"\s*:/g)].map((match) => match.index ?? -1).filter((index) => index >= 0)
+    const starts = [...cleaned.matchAll(/\{\s*(?:"(?:terminal|description|timeout_seconds)"\s*:\s*(?:"(?:\\.|[^"\\])*"|\d+)\s*,\s*)*"command"\s*:/g)].map((match) => match.index ?? -1).filter((index) => index >= 0)
     for (let i = starts.length - 1; i >= 0; i -= 1) {
       if (hasBackgroundField(cleaned.slice(starts[i]))) return commandIssue('invalid-json')
       const parsed = lenientCommand(cleaned.slice(starts[i]))
@@ -7726,7 +7729,7 @@
       // The transport always uploads the whole file; older range and encoding options are discarded.
       files.push({ path: item.path.trim() })
     }
-    const rawTerminal = request.terminal ?? request.terminalId
+    const rawTerminal = 'terminal' in request ? request.terminal : request.terminalId
     if (rawTerminal !== undefined && (typeof rawTerminal !== 'string' || !rawTerminal.trim() || rawTerminal.trim().length > 32 || /[\u0000-\u001f]/.test(rawTerminal))) return null
     const terminalId = typeof rawTerminal === 'string' ? rawTerminal.trim() : undefined
     return { files, description: request.description.trim(), ...(terminalId ? { terminalId } : {}) }

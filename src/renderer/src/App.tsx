@@ -1063,9 +1063,9 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
     const previous = previousPanelTabIdsRef.current
     previousPanelTabIdsRef.current = panelTabIds
     if (panelTabIds.includes(panelTab) || (extraTerminals === null && panelTab.startsWith('extra:'))) return
-    const next = panelTab.startsWith('extra:') && dual ? 'terminal' : adjacentPanelTab(previous, panelTab, panelTabIds)
+    const next = (panelTab.startsWith('extra:') || panelTab.startsWith('mounted:')) && dual ? 'terminal' : adjacentPanelTab(previous, panelTab, panelTabIds)
     setPanelTab(current => current === panelTab ? next : current)
-  }, [extraTerminals, panelTab, panelTabIds, dual])
+  }, [extraTerminals, mountedExtras, panelTab, panelTabIds, dual])
 
   const addExtraTerminal = useCallback(async (): Promise<void> => {
     if (creatingExtra || extraBlocked) return
@@ -3206,6 +3206,7 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
             sessionId={sessionId}
             terminal={item}
             visible={visible}
+            error={terminalActionError}
             pendingExecutions={pendingForTerminal}
             onRunExecution={messageId => void runExecution(messageId)}
             onSkipExecution={messageId => void skipExecution(messageId)}
@@ -3256,9 +3257,19 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
                     autoFocus
                     placeholder="t1 角色（发给 AI）"
                     onChange={event => setPrimaryRoleDraft(event.target.value)}
-                    onBlur={() => { setEditingPrimaryRole(false); setPrimaryRoleDraft(primaryMounted?.role ?? '') }}
+                    onKeyDown={event => {
+                      if (event.key === 'Escape') {
+                        setEditingPrimaryRole(false)
+                        setPrimaryRoleDraft(primaryMounted?.role ?? '')
+                      }
+                    }}
+                    onBlur={event => {
+                      if (event.currentTarget.form?.contains(event.relatedTarget as Node | null)) return
+                      setEditingPrimaryRole(false)
+                      setPrimaryRoleDraft(primaryMounted?.role ?? '')
+                    }}
                   />
-                  <button type="submit" className="panel__sync">保存</button>
+                  <button type="submit" className="panel__sync" onMouseDown={event => event.preventDefault()}>保存</button>
                 </form>
               ) : (
                 <button type="button" className="mounted-terminal-badge"
@@ -4024,9 +4035,12 @@ ${record.command}`
                 <div className="ssh-connect__foot">
                   <Dialog.Close type="button" className="ssh-connect__cancel" disabled={sshBusy}>取消</Dialog.Close>
                   <button type="submit" className="ssh-connect__submit" disabled={sshBusy || sshDraft.host.trim() === '' || sshDraft.username.trim() === ''}>
-                    {sshBusy ? '连接中…' : '连接'}
+                    {sshBusy ? '连接中…' : sshDialogMode === 'mount' ? '挂载' : '连接'}
                   </button>
                 </div>
+                {sshDialogMode === 'mount' && terminalActionError ? (
+                  <p className="terminal-actions__error" role="alert">{terminalActionError}</p>
+                ) : null}
               </form>
             </div>
           </div>

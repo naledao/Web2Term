@@ -2068,7 +2068,7 @@ export class ChatGptEmbed {
     const prefix = withReplyProtocol(
       this.injectionPlan ? this.injectionPlan.prefix : this.interceptor.prefix,
       this.platform.id,
-      this.interceptor.prefix.includes('【已挂载终端】')
+      this.interceptor.multiTerminal === true
     )
     this.recordNavDiag?.('plan-prefix', {
       rawUrl: url,

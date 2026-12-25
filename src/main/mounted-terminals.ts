@@ -10,6 +10,7 @@ import {
   parseRemoteWindowsEnvironment,
   parseWindowsEnvironment
 } from './environment'
+import { normalizeResourceKey } from './group-coordinators'
 import { ConversationShell, resolvePowerShell } from './shell'
 import type { ExecutionShell, ShellResult } from './shell'
 import { SshManager } from './ssh'
@@ -19,7 +20,6 @@ import { TerminalTranscriptBuffer } from './terminal-transcript-buffer'
 import { parseWeb2termBinding, Web2termShell } from './web2term-shell'
 import type { Web2termSessionBinding } from './web2term-shell'
 import type { Web2termConnection } from './web2term-connection'
-import { normalizeTerminalNotesDirectory } from './terminal-notes'
 import type { FileReadContext } from '../shared/file-requests'
 import {
   MAX_EXTRA_MOUNTED_TERMINALS,
@@ -297,15 +297,15 @@ export class MountedTerminals {
     const entry = this.entries.get(id)
     if (!entry) return null
     if (entry.kind === 'web2term' && entry.web2term) {
-      return `web2term:${entry.web2term.binding.agentId}`
+      return normalizeResourceKey('web2term', entry.web2term.binding.agentId, entry.web2term.cwd)
     }
     if (entry.kind === 'ssh' && entry.ssh) {
       const state = entry.ssh.getState()
-      const cwd = normalizeTerminalNotesDirectory('ssh', entry.remoteShell?.cwd || entry.sshCwd || '/', entry.environment.kind)
-      return `ssh:${state.hostId || state.target}:${cwd}`
+      const identity = (state.hostId || state.target).trim()
+      if (!identity) return null
+      return normalizeResourceKey('ssh', identity, entry.remoteShell?.cwd || entry.sshCwd || '/')
     }
-    const cwd = normalizeTerminalNotesDirectory('local', entry.localShell?.cwd || entry.localCwd || homedir())
-    return `local:${this.options.localMachineId}:${cwd}`
+    return normalizeResourceKey('local', this.options.localMachineId, entry.localShell?.cwd || entry.localCwd || homedir())
   }
 
   allResourceKeys(): string[] {
@@ -376,8 +376,8 @@ export class MountedTerminals {
     entry.environment = { ...FALLBACK_ENVIRONMENT, kind: 'posix', osCaption: 'Linux', powerShellExe: '', shellPath: '/bin/sh', workingDirectory: '' }
     this.attachSshManager(entry)
     this.entries.set(id, entry)
-    const state = this.connectSsh(id, draft)
-    if (state.status === 'error' && !state.attached) {
+    const state = this.connectSsh(id, draft, '', false, true)
+    if (state.status === 'error') {
       this.entries.delete(id)
       entry.ssh?.dispose()
       throw new Error(state.message || 'SSH 连接参数无效。')
@@ -390,27 +390,31 @@ export class MountedTerminals {
   addWeb2term(binding: Web2termSessionBinding, role = ''): MountedTerminalSummary {
     this.assertCapacity()
     if (!this.options.web2termConnection) throw new Error('设备连接通道尚未初始化。')
-    this.options.checkWeb2termSlot(binding)
+    const normalizedBinding: Web2termSessionBinding = {
+      ...binding,
+      agentId: binding.agentId.toLowerCase()
+    }
+    this.options.checkWeb2termSlot(normalizedBinding)
     const id = nextMountedTerminalId(this.entries.keys())
     const entry = this.createEntry(id, 'web2term', role, this.nextSortOrder(), Date.now())
     entry.environment = {
       ...FALLBACK_ENVIRONMENT,
-      kind: binding.shellKind ?? 'posix',
-      osCaption: binding.shellKind === 'windows' ? 'Windows' : 'Linux',
-      powerShellExe: binding.shellKind === 'windows' ? 'powershell.exe' : '',
-      shellPath: binding.shellKind === 'windows' ? '' : '/bin/sh',
-      workingDirectory: binding.cwd ?? '',
+      kind: normalizedBinding.shellKind ?? 'posix',
+      osCaption: normalizedBinding.shellKind === 'windows' ? 'Windows' : 'Linux',
+      powerShellExe: normalizedBinding.shellKind === 'windows' ? 'powershell.exe' : '',
+      shellPath: normalizedBinding.shellKind === 'windows' ? '' : '/bin/sh',
+      workingDirectory: normalizedBinding.cwd ?? '',
       detected: false
     }
-    this.attachWeb2termShell(entry, binding)
+    this.attachWeb2termShell(entry, normalizedBinding)
     this.entries.set(id, entry)
     this.persistEntry(entry)
-    entry.web2term?.activate()
+    entry.web2term?.reconnect()
     this.emitChanged(true)
     return this.summaryOf(entry)
   }
 
-  connectSsh(id: string, draft: SshHostDraft, resumeCwd = '', restoring = false): SshState {
+  connectSsh(id: string, draft: SshHostDraft, resumeCwd = '', restoring = false, skipPersistOnError = false): SshState {
     const entry = this.entries.get(id)
     if (!entry || entry.kind !== 'ssh' || !entry.ssh) throw new Error(`终端 ${id} 不是 SSH 终端。`)
     const host = String(draft?.host ?? '').trim()
@@ -431,16 +435,8 @@ export class MountedTerminals {
     }
     const hostId = typeof draft?.id === 'string' && draft.id !== '' ? draft.id : randomUUID()
     const previousState = entry.ssh.getState()
-    this.options.store.upsertSshHost({
-      id: hostId,
-      name,
-      host,
-      port,
-      username,
-      proxy: String(draft?.proxy ?? ''),
-      secret: this.options.encryptSecret(typed)
-    })
-    const password = typed !== '' ? typed : this.options.decryptSecret(this.options.store.getSshSecret(hostId))
+    const existingSecret = typed === '' ? this.options.decryptSecret(this.options.store.getSshSecret(hostId)) : ''
+    const password = typed !== '' ? typed : existingSecret
     if (password === '') {
       const message = safeStorage.isEncryptionAvailable()
         ? '请输入密码（这台主机还没有保存过密码）'
@@ -456,13 +452,24 @@ export class MountedTerminals {
         lines: [{ kind: 'error', text: message }]
       }
     }
+    this.options.store.upsertSshHost({
+      id: hostId,
+      name,
+      host,
+      port,
+      username,
+      proxy: String(draft?.proxy ?? ''),
+      secret: this.options.encryptSecret(typed)
+    })
     entry.sshHostId = hostId
     entry.sshReconnect = true
     const requestedCwd = resumeCwd.trim()
     const reconnectCwd = requestedCwd !== '' ? requestedCwd : previousState.hostId === hostId ? entry.sshCwd : ''
     const next = entry.ssh.connect({ hostId, name, host, port, username, password, proxy }, reconnectCwd, reconnectCwd, false, false, restoring)
-    this.persistEntry(entry)
-    this.emitChanged(true)
+    if (!skipPersistOnError || next.status !== 'error') {
+      this.persistEntry(entry)
+      this.emitChanged(true)
+    }
     return next
   }
 
@@ -563,10 +570,17 @@ export class MountedTerminals {
     const entry = this.entries.get(id)
     const target = path.trim()
     if (!entry || !target) return
+    while (entry.probing) await entry.probing.catch(() => {})
+    if (this.entries.get(id) !== entry) return
     if (entry.kind === 'ssh' && entry.ssh) {
       const shell = entry.remoteShell
       if (!shell) {
         this.appendLine(entry, { kind: 'error', text: 'SSH 终端尚未连接，无法切换目录。' })
+        return
+      }
+      if (shell.running) {
+        this.appendLine(entry, { kind: 'notice', text: '终端正在执行命令，请稍候或先中断后再切换目录。' })
+        this.emitChanged(false)
         return
       }
       const command = shell.kind === 'posix'
@@ -578,7 +592,7 @@ export class MountedTerminals {
         : summariseResult(result))
       if (result.exitCode === 0 && !result.rejected && !result.sessionLost) {
         entry.sshCwd = result.cwd || target
-        entry.ssh.setPtyCwd(entry.sshCwd)
+        void entry.ssh.setPtyCwd(entry.sshCwd).catch(() => {})
         entry.environment = { ...entry.environment, workingDirectory: entry.sshCwd }
         this.persistEntry(entry)
         this.emitChanged(true)
@@ -588,6 +602,11 @@ export class MountedTerminals {
     const shell = this.getShell(id)
     if (!shell) {
       this.appendLine(entry, { kind: 'error', text: '终端尚未连接，无法切换目录。' })
+      return
+    }
+    if (shell.running) {
+      this.appendLine(entry, { kind: 'notice', text: '终端正在执行命令，请稍候或先中断后再切换目录。' })
+      this.emitChanged(false)
       return
     }
     const command = shell.kind === 'posix'
@@ -616,9 +635,16 @@ export class MountedTerminals {
     }
     const command = text.trim()
     if (!command) return
+    while (entry.probing) await entry.probing.catch(() => {})
+    if (this.entries.get(id) !== entry) return
     const shell = this.getShell(id)
     if (!shell) {
       this.appendLine(entry, { kind: 'error', text: '终端尚未就绪。' })
+      return
+    }
+    if (shell.running) {
+      this.appendLine(entry, { kind: 'notice', text: '终端正在执行命令，请稍候或先中断。' })
+      this.emitChanged(false)
       return
     }
     this.appendLine(entry, { kind: 'command', text: command })
@@ -701,11 +727,14 @@ export class MountedTerminals {
     return true
   }
 
-  syncWeb2termDeviceName(agentId: string, deviceName: string): void {
+  syncWeb2termDeviceName(agentId: string, deviceName: string, backendUrl?: string, userId?: string): void {
     let changed = false
     for (const entry of this.entries.values()) {
-      if (entry.web2term?.binding.agentId !== agentId) continue
-      entry.web2term.binding.deviceName = deviceName
+      const binding = entry.web2term?.binding
+      if (!binding || binding.agentId !== agentId) continue
+      if (backendUrl !== undefined && binding.backendUrl !== backendUrl) continue
+      if (userId !== undefined && binding.userId !== userId) continue
+      binding.deviceName = deviceName
       this.persistEntry(entry)
       changed = true
     }
@@ -820,8 +849,11 @@ export class MountedTerminals {
       (state) => {
         if (this.disposed || this.entries.get(entry.id) !== entry) return
         const nextExec = ssh.execShell()
-        const holdForReset = entry.sshTerminalResetting && nextExec === null && state.attached
+        const holdForReset = entry.sshTerminalResetting && nextExec === null && state.attached && state.status !== 'error' && state.status !== 'disconnected'
         let promptChanged = false
+        if (state.status === 'error' || state.status === 'disconnected') {
+          entry.sshTerminalResetting = false
+        }
         if (!holdForReset && nextExec !== entry.remoteShell) {
           entry.remoteShell = nextExec
           promptChanged = true
@@ -986,9 +1018,29 @@ export class MountedTerminals {
     entry.localShell?.dispose()
     entry.localShell = null
     if (entry.web2term) {
-      if (closeWeb2term) entry.web2term.close()
-      entry.web2term.dispose()
+      const shell = entry.web2term
       entry.web2term = null
+      shell.onOutput = () => {}
+      shell.onChanged = () => {}
+      shell.onReady = () => {}
+      if (closeWeb2term) {
+        // Keep the subscription alive briefly until close ack fires so
+        // onMountedWeb2termClosed can release the shared relay cleanly.
+        let finished = false
+        const finish = (unconfirmed: boolean): void => {
+          if (finished) return
+          finished = true
+          clearTimeout(timer)
+          shell.dispose()
+          this.options.onWeb2termClosed?.(shell.binding, unconfirmed)
+        }
+        const timer = setTimeout(() => finish(true), 15_000)
+        timer.unref?.()
+        shell.onClosed = (unconfirmed) => finish(unconfirmed)
+        shell.close()
+      } else {
+        shell.dispose()
+      }
     }
     entry.remoteShell = null
     entry.ssh?.dispose()

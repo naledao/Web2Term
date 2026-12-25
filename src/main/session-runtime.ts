@@ -7504,7 +7504,7 @@ export class SessionRuntime {
       shellKind: terminal.shellKind,
       shellLabel: terminal.shellLabel,
       alive: this.web2term ? this.web2term.alive : usingSsh ? Boolean(this.remoteShell?.alive) : terminal.alive,
-      running: Boolean((this.web2term ?? this.remoteShell)?.running),
+      running: this.web2term ? this.web2term.alive && this.web2term.running : usingSsh ? Boolean(this.remoteShell?.running) : this.runner.isTerminalRunning(PRIMARY_TERMINAL_ID),
       status,
       message,
       ripgrep: this.environment.ripgrep ?? 'unknown',
@@ -8171,39 +8171,43 @@ export class SessionRuntime {
 
   /** Where the model's shell runs right now, captured before the startup command. */
   private backgroundTaskTarget(shell: ExecutionShell, terminalId?: string): BackgroundTaskTarget {
+    const multi = this.mountedTerminals.hasAny()
     if (terminalId && terminalId !== PRIMARY_TERMINAL_ID && this.mountedTerminals.hasId(terminalId)) {
       const kind = this.mountedTerminals.getKind(terminalId)!
       const role = this.mountedTerminals.getRole(terminalId)
-      const label = role ? `${terminalId} · ${role} · ${this.mountedTerminals.getDisplayLabel(terminalId)}` : `${terminalId} · ${this.mountedTerminals.getDisplayLabel(terminalId)}`
+      // Privacy boundary: background notifications are sent to third-party AI chats,
+      // so never include SSH nicknames/host:port or web2term deviceName/agentId here.
+      const safeLabel = role ? `${terminalId}（${role}）` : terminalId
       const summary = this.mountedTerminals.getSummary(terminalId)
       if (kind === 'web2term') {
         const w2t = this.mountedTerminals.web2termShells().find(item => item === shell)
         if (w2t) {
           const { agentId, deviceName, backendUrl, userId } = w2t.binding
-          return this.backgroundTargetFrom({ transport: 'web2term', key: w2t.hostId, label: role ? `${terminalId} · ${role} · ${deviceName || agentId}` : `${terminalId} · ${deviceName || agentId}`,
+          return this.backgroundTargetFrom({ transport: 'web2term', key: w2t.hostId, label: safeLabel,
             kind: shell.kind, cwd: shell.cwd, web2term: { agentId, deviceName, backendUrl, userId } })
         }
       }
       if (kind === 'ssh' && summary?.ssh) {
         return this.backgroundTargetFrom({ transport: 'ssh', key: `ssh:${summary.ssh.hostId}:${summary.ssh.target}`,
-          label, kind: shell.kind, cwd: shell.cwd,
+          label: safeLabel, kind: shell.kind, cwd: shell.cwd,
           ssh: { hostId: summary.ssh.hostId, address: summary.ssh.target } })
       }
-      return this.backgroundTargetFrom({ transport: 'local', key: 'local', label, kind: shell.kind, cwd: shell.cwd })
+      return this.backgroundTargetFrom({ transport: 'local', key: `local:${terminalId}`, label: safeLabel, kind: shell.kind, cwd: shell.cwd })
     }
+    const primarySafeLabel = this.primaryTerminalRole ? `${PRIMARY_TERMINAL_ID}（${this.primaryTerminalRole}）` : PRIMARY_TERMINAL_ID
     const web2term = this.web2term
     if (shell === web2term && this.options.web2term) {
       const { agentId, deviceName, backendUrl, userId } = web2term.binding
-      return this.backgroundTargetFrom({ transport: 'web2term', key: web2term.hostId, label: deviceName || agentId,
+      return this.backgroundTargetFrom({ transport: 'web2term', key: web2term.hostId, label: multi ? primarySafeLabel : (deviceName || agentId),
         kind: shell.kind, cwd: shell.cwd, web2term: { agentId, deviceName, backendUrl, userId } })
     }
     if (shell === this.remoteShell) {
       const state = this.ssh.getState()
       return this.backgroundTargetFrom({ transport: 'ssh', key: `ssh:${state.hostId}:${state.target}`,
-        label: state.name || state.target || 'SSH', kind: shell.kind, cwd: shell.cwd,
+        label: multi ? primarySafeLabel : (state.name || state.target || 'SSH'), kind: shell.kind, cwd: shell.cwd,
         ssh: { hostId: state.hostId, address: state.target } })
     }
-    return this.backgroundTargetFrom({ transport: 'local', key: 'local', label: '本机', kind: shell.kind, cwd: shell.cwd })
+    return this.backgroundTargetFrom({ transport: 'local', key: 'local', label: multi ? primarySafeLabel : '本机', kind: shell.kind, cwd: shell.cwd })
   }
 
   /**
@@ -8276,8 +8280,11 @@ export class SessionRuntime {
   private backgroundTargetCurrent(target: BackgroundTaskTarget): boolean {
     if (!target.available()) return false
     if (target.transport === 'local') {
-      return (!this.web2term && !this.ssh.getState().attached) ||
-        this.mountedTerminals.hasLiveTarget('local', target.key)
+      if (target.key.startsWith('local:')) {
+        const id = target.key.slice('local:'.length)
+        return this.mountedTerminals.getKind(id) === 'local'
+      }
+      return !this.web2term && !this.ssh.getState().attached
     }
     if (target.transport === 'web2term') {
       return Boolean(this.web2term?.alive && (!target.descriptor?.web2term || this.web2term.binding.agentId === target.descriptor.web2term.agentId)) ||

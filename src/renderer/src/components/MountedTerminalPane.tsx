@@ -20,6 +20,7 @@ export default function MountedTerminalPane({
   sessionId,
   terminal,
   visible,
+  error,
   pendingExecutions,
   onRunExecution,
   onSkipExecution,
@@ -28,6 +29,7 @@ export default function MountedTerminalPane({
   sessionId: string
   terminal: MountedTerminalSummary
   visible: boolean
+  error?: string
   pendingExecutions: ExecutionRecord[]
   onRunExecution(messageId: string): void
   onSkipExecution(messageId: string): void
@@ -140,9 +142,19 @@ export default function MountedTerminalPane({
                 autoFocus
                 placeholder="给 AI 看的角色说明，如：后端API"
                 onChange={event => setRoleDraft(event.target.value)}
-                onBlur={() => { setEditingRole(false); setRoleDraft(terminal.role) }}
+                onKeyDown={event => {
+                  if (event.key === 'Escape') {
+                    setEditingRole(false)
+                    setRoleDraft(terminal.role)
+                  }
+                }}
+                onBlur={event => {
+                  if (event.currentTarget.form?.contains(event.relatedTarget as Node | null)) return
+                  setEditingRole(false)
+                  setRoleDraft(terminal.role)
+                }}
               />
-              <button type="submit" className="panel__sync">保存</button>
+              <button type="submit" className="panel__sync" onMouseDown={event => event.preventDefault()}>保存</button>
             </form>
           ) : (
             <button type="button" className="mounted-terminal-pane__chip"
@@ -160,9 +172,19 @@ export default function MountedTerminalPane({
                 autoFocus
                 placeholder="工作目录"
                 onChange={event => setCwdDraft(event.target.value)}
-                onBlur={() => { setEditingCwd(false); setCwdDraft(terminal.cwd) }}
+                onKeyDown={event => {
+                  if (event.key === 'Escape') {
+                    setEditingCwd(false)
+                    setCwdDraft(terminal.cwd)
+                  }
+                }}
+                onBlur={event => {
+                  if (event.currentTarget.form?.contains(event.relatedTarget as Node | null)) return
+                  setEditingCwd(false)
+                  setCwdDraft(terminal.cwd)
+                }}
               />
-              <button type="submit" className="panel__sync">切换</button>
+              <button type="submit" className="panel__sync" onMouseDown={event => event.preventDefault()}>切换</button>
             </form>
           ) : (
             <button type="button" className="mounted-terminal-pane__chip mounted-terminal-pane__cwd"
@@ -173,6 +195,8 @@ export default function MountedTerminalPane({
           )}
         </div>
       </div>
+
+      {error ? <p className="terminal-actions__error" role="alert">{error}</p> : null}
 
       {pendingExecutions.length > 0 ? (
         <div className="pending">

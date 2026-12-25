@@ -415,7 +415,10 @@ export function executionKeyOf(parsed: ParsedCommand, conversationId: string): s
   const raw = parsed.messageId.trim()
   if (raw !== '') return raw
 
-  const material = `${conversationId}\u0000${parsed.command}\u0000${parsed.description}${parsed.background ? '\u0000background' : ''}${parsed.backgroundOptions ? '\u0000' + JSON.stringify(parsed.backgroundOptions) : ''}`
+  const terminalTag = parsed.terminalId && parsed.terminalId.trim() && parsed.terminalId.trim() !== PRIMARY_TERMINAL_ID
+    ? `\u0000${parsed.terminalId.trim()}`
+    : ''
+  const material = `${conversationId}${terminalTag}\u0000${parsed.command}\u0000${parsed.description}${parsed.background ? '\u0000background' : ''}${parsed.backgroundOptions ? '\u0000' + JSON.stringify(parsed.backgroundOptions) : ''}`
   let hash = 5381
   for (let i = 0; i < material.length; i += 1) {
     hash = ((hash << 5) + hash + material.charCodeAt(i)) | 0
@@ -455,6 +458,8 @@ export class CommandRunner {
   private readonly commandAdmissions = new Map<string, { record: ExecutionRecord; controller: AbortController; confirmed: boolean; started: boolean }>()
   /** The exact backend whose run() promise is currently in flight. */
   private activeShell: ExecutionShell | null = null
+  private activeTarget: ResolvedExecutionTerminal | null = null
+  private readonly runningShells = new Set<ExecutionShell>()
   /** Commands wait for this internal read instead of interrupting its persistent shell. */
   private environmentProbe: Promise<{ kind: EnvironmentKind; result: ShellResult }> | null = null
   private environmentProbeShell: ExecutionShell | null = null
@@ -1029,9 +1034,10 @@ export class CommandRunner {
       this.fileResults.delete(messageId)
       if (result) void result.cleanup().catch((error) => console.warn('[files] cleanup:', error.message))
     }
+    const target = this.targetFor(record.terminalId)
     this.taskEvent(record, { stage: 'skipped', message: '用户跳过了本步，未执行。' })
     this.deps.store.setExecutionStatus(messageId, 'skipped')
-    this.appendLine({ kind: 'notice', text: '已跳过该命令' })
+    this.appendTargetLine(target, { kind: 'notice', text: '已跳过该命令' })
     this.broadcastExecutions(record.conversationId)
   }
 
@@ -1056,7 +1062,7 @@ export class CommandRunner {
       return
     }
     if (!this.toolEnabled(record)) {
-      this.appendLine({ kind: 'notice', text: `当前对话已关闭${record.kind === 'read_files' ? '文件读取' : '后台任务'}工具，未执行。` })
+      this.appendTargetLine(this.targetFor(record.terminalId), { kind: 'notice', text: `当前对话已关闭${record.kind === 'read_files' ? '文件读取' : '后台任务'}工具，未执行。` })
       this.skipExecution(messageId)
       return
     }
@@ -1192,15 +1198,31 @@ export class CommandRunner {
     const validated = parseReadFilesRequest(parsed)
     if (!validated) { this.noteParseFailure('read_files 参数无效'); this.taskEvent({ taskContext }, { stage: 'skipped', message: '文件请求无效，未读取。' }); return true }
     const key = parsed.messageId.trim() || `files:${createHash('sha256').update(conversationId + JSON.stringify(validated)).digest('hex')}`
-    const routing = this.validateRequestedTerminal(validated.terminalId, 'read_files')
-    if (!routing.ok) {
-      const created = this.deps.store.createExecution({ messageId: key, conversationId, command: `读取文件：\n${validated.files.map((file) => file.path).join('\n')}`, description: validated.description, timeoutSeconds: 540, status: 'skipped', createdAt: Date.now(), ...(validated.terminalId ? { terminalId: validated.terminalId } : {}), ...(taskContext ? { taskContext } : {}) })
+    const routing = this.validateRequestedTerminal(validated.terminalId, 'read_files', true)
+    const rejectReadFiles = (reason: string, target: ResolvedExecutionTerminal | null): true => {
+      const created = this.deps.store.createExecution({
+        messageId: key,
+        conversationId,
+        kind: 'read_files',
+        command: `读取文件：\n${validated.files.map((file) => file.path).join('\n')}`,
+        description: validated.description,
+        timeoutSeconds: 540,
+        status: 'skipped',
+        createdAt: Date.now(),
+        ...(target ? {
+          terminalId: target.id,
+          ...(this.multiTerminalActive() || !target.isPrimary ? { targetLabel: formatUiTargetLabel(target) } : {}),
+          targetTransport: target.transport,
+          targetCwd: target.cwd
+        } : validated.terminalId ? { terminalId: validated.terminalId } : {}),
+        ...(taskContext ? { taskContext } : {})
+      })
       if (!created) return true
-      this.deps.store.finishExecution(key, { status: 'skipped', exitCode: null, output: routing.reason, finishedAt: Date.now() })
-      this.appendLine({ kind: 'error', text: `⚠ ${routing.reason}` })
+      this.deps.store.finishExecution(key, { status: 'skipped', exitCode: null, output: reason, finishedAt: Date.now() })
+      this.appendTargetLine(target, { kind: 'error', text: `⚠ ${reason}` })
       this.broadcastExecutions(conversationId)
       if (parsed.live && !this.automation.paused && this.deps.currentConversationId() === conversationId) {
-        const message = `【read_files 结果】\n未执行: ${routing.reason}`
+        const message = `【read_files 结果】\n未执行: ${reason}`
         if (taskContext) {
           const rec = this.deps.store.getExecution(key)
           if (rec) void this.deliverTaskText(rec, message).catch(() => {})
@@ -1208,18 +1230,17 @@ export class CommandRunner {
           void this.deps.sendRawToPage(message, undefined, conversationId, key).catch(() => {})
         }
       } else {
-        this.taskEvent({ taskContext }, { stage: 'skipped', message: routing.reason })
+        this.taskEvent({ taskContext }, { stage: 'skipped', message: reason })
       }
       return true
     }
+    if (!routing.ok) return rejectReadFiles(routing.reason, null)
     const target = routing.target
     let context: FileReadContext
     try {
       context = target ? target.fileContext() : this.deps.fileContext()
     } catch (error) {
-      this.appendTargetLine(target, { kind: 'error', text: (error as Error).message })
-      this.taskEvent({ taskContext }, { stage: 'skipped', message: '文件执行环境不可用，未读取。' })
-      return true
+      return rejectReadFiles((error as Error).message || '文件执行环境不可用，未读取。', target)
     }
     const created = this.deps.store.createExecution({
       messageId: key,
@@ -1258,6 +1279,12 @@ export class CommandRunner {
     this.fileAbort = controller
     this.fileTaskContext = record.taskContext ?? null
     const target = this.targetFor(record.terminalId)
+    if (this.deps.resolveTerminal && !target) {
+      this.deps.store.finishExecution(record.messageId, { status: 'skipped', exitCode: null, output: `未找到目标终端 "${record.terminalId || this.defaultTerminalId()}"，未读取。`, finishedAt: Date.now() })
+      this.deps.store.setFileDeliveryStatus(record.messageId, 'cancelled')
+      this.broadcastExecutions(record.conversationId)
+      return
+    }
     const isPrimary = !target || target.isPrimary
     const platform = this.deps.filePlatform()
     const current = (): boolean => {
@@ -1399,6 +1426,12 @@ export class CommandRunner {
         : true
     if (!current()) return
     const target = this.targetFor(record.terminalId)
+    if (this.deps.resolveTerminal && !target) {
+      this.deps.store.finishExecution(record.messageId, { status: 'skipped', exitCode: null, output: `未找到目标终端 "${record.terminalId || this.defaultTerminalId()}"，未读取。`, finishedAt: Date.now() })
+      this.deps.store.setFileDeliveryStatus(record.messageId, 'cancelled')
+      this.broadcastExecutions(record.conversationId)
+      return
+    }
     const isPrimary = !target || target.isPrimary
     const shell = review ? null : await this.prepareExecutionShell(target)
     if (shell) observed?.(shell)
@@ -1441,13 +1474,13 @@ export class CommandRunner {
     const startup = shell && record.background && this.deps.startBackgroundTask
       ? await this.deps.startBackgroundTask(record, shell, async command => {
         this.backgroundStartupOutput += 1
-        try { return await this.runOnShell(shell, command, Math.min(timeoutSeconds || 30, 30)) }
+        try { return await this.runOnShell(shell, command, Math.min(timeoutSeconds || 30, 30), false, target) }
         finally { this.backgroundStartupOutput -= 1 }
       }) : null
     const result: ShellResult = review ? await review.run() : startup?.result ?? (record.background
       ? { output: '软件后台任务启动器不可用，任务未启动。', exitCode: 1, cwd: shell!.cwd,
         rejected: true, interrupted: false, sessionLost: false, timedOut: false }
-      : await this.runOnShell(shell!, record.command, timeoutSeconds))
+      : await this.runOnShell(shell!, record.command, timeoutSeconds, false, target))
     if (result.cwd && !isPrimary && target) target.onCwdChanged?.(result.cwd)
     if (review && result.output) this.appendLine({ kind: 'output', text: result.output })
     this.diagnostic({
@@ -1662,6 +1695,12 @@ export class CommandRunner {
 
   /* ---------------- terminal ---------------- */
 
+  isTerminalRunning(terminalId: string): boolean {
+    if (!this.activeShell?.running) return false
+    const activeId = this.activeTarget?.id ?? PRIMARY_TERMINAL_ID
+    return activeId === terminalId
+  }
+
   getTerminalState(): TerminalState {
     const transport = this.deps.terminalTransport?.()
     const remote = transport ? this.deps.remoteShell() : null
@@ -1824,14 +1863,17 @@ export class CommandRunner {
     if (!confirmed || journalFailed) throw new Error('任务停止或记录未能完全确认；后续自动执行已撤销。')
   }
   /** Stop the current command without clearing the transcript. */
-  async interruptTerminal(silentWhenIdle = false): Promise<boolean> {
-    if (this.fileAbort) { this.fileAbort.abort(); return true }
-    const queued = [...this.commandAdmissions.values()].filter(entry => !entry.started)
-    if (!this.activeShell && queued.length) {
+  async interruptTerminal(silentWhenIdle = false, terminalId?: string): Promise<boolean> {
+    const scopeId = terminalId ?? (this.multiTerminalActive() ? PRIMARY_TERMINAL_ID : undefined)
+    if (this.fileAbort && (!scopeId || !this.activeTarget || this.activeTarget.id === scopeId)) { this.fileAbort.abort(); return true }
+    const queued = [...this.commandAdmissions.values()].filter(entry =>
+      !entry.started && (!scopeId || (entry.record.terminalId || PRIMARY_TERMINAL_ID) === scopeId))
+    if ((!this.activeShell || (scopeId && this.activeTarget?.id !== scopeId)) && queued.length) {
       for (const entry of queued) entry.controller.abort()
       this.appendLine({ kind: 'notice', text: '已取消等待桌面协调的命令；未启动本机命令。' }); this.flushTerminal(); return true
     }
-    const shell = this.activeShell
+    const shell = scopeId && this.activeTarget && this.activeTarget.id !== scopeId ? null : this.activeShell
+    const target = shell ? this.activeTarget : null
     // Returning true means this command handled the request, including a reported
     // stop failure. The caller must not send Ctrl+C to an unrelated manual PTY.
     if (!shell || !shell.running) {
@@ -1848,29 +1890,38 @@ export class CommandRunner {
     }
 
     console.info(`[cmd] interrupt: asking the ${shell.kind} backend to stop`)
-    const stopped = await this.interruptWithNotice(shell, '正在中断当前命令…')
+    const stopped = await this.interruptWithNotice(shell, '正在中断当前命令…', target)
     console.info(`[cmd] interrupt: backend reported ${String(stopped)}`)
     return true
   }
 
 
-  private invalidateTerminalWork(message: string): void {
-    for (const entry of this.commandAdmissions.values()) entry.controller.abort()
+  private invalidateTerminalWork(message: string, onlyPrimary = false): void {
+    for (const entry of this.commandAdmissions.values()) {
+      if (onlyPrimary && entry.record.terminalId && entry.record.terminalId !== PRIMARY_TERMINAL_ID) continue
+      entry.controller.abort()
+    }
     const pending = this.taskTextResult?.record ?? this.taskFileResult
-    if (pending) this.taskEvent(pending, { stage: 'cancelled', message })
-    this.clearTaskResults()
+    if (pending && (!onlyPrimary || !pending.terminalId || pending.terminalId === PRIMARY_TERMINAL_ID)) {
+      this.taskEvent(pending, { stage: 'cancelled', message })
+      this.clearTaskResults()
+    } else if (!onlyPrimary) {
+      this.clearTaskResults()
+    }
     // Manual recovery invalidates queued work. Late output from the discarded
     // command must not return to the model and trigger an automatic retry.
-    this.executionRequest += 1
-    this.fileAbort?.abort()
+    if (!onlyPrimary || !this.activeTarget || this.activeTarget.isPrimary) {
+      this.executionRequest += 1
+      this.fileAbort?.abort()
+    }
   }
 
   prepareTerminalReconnect(): void {
-    this.invalidateTerminalWork('终端正在重新连接，原结果停止自动交付，不重跑原工具。')
+    this.invalidateTerminalWork('终端正在重新连接，原结果停止自动交付，不重跑原工具。', this.multiTerminalActive())
   }
 
   resetTerminal(): void {
-    this.invalidateTerminalWork('终端已重置，原结果停止自动交付，不重跑原工具。')
+    this.invalidateTerminalWork('终端已重置，原结果停止自动交付，不重跑原工具。', this.multiTerminalActive())
     // dispose(), not kill(): dropping the reference without tearing the shell
     // down would leave a running command orphaned. Dropping it first also stops
     // the dying session's onExit from posting "会话已结束" over the reset notice.
@@ -1910,18 +1961,23 @@ export class CommandRunner {
   /* ---------------- internals ---------------- */
 
   /** Track the backend currently executing so it can be interrupted immediately. */
-  private async runOnShell(shell: ExecutionShell, command: string, timeoutSeconds?: number, probing = false): Promise<ShellResult> {
+  private async runOnShell(
+    shell: ExecutionShell,
+    command: string,
+    timeoutSeconds?: number,
+    probing = false,
+    target: ResolvedExecutionTerminal | null = null
+  ): Promise<ShellResult> {
     const request = this.executionRequest
-    if (!probing && this.environmentProbe) {
+    if (!probing && this.environmentProbe && (!target || target.isPrimary)) {
       while (this.environmentProbe) await this.environmentProbe.catch(() => {})
       if (this.disposed || request !== this.executionRequest) return {
         output: '等待环境探测期间任务已结束或终端已关闭，本条命令未执行。',
         exitCode: null, timedOut: false, interrupted: false, rejected: true, sessionLost: false, cwd: shell.cwd
       }
     }
-    // Never let a second helper call overwrite the identity of the command that
-    // is actually in flight; that would make the 中断 button lose its target.
-    if (this.activeShell) {
+    // Never let a second call on the same shell overwrite the command in flight.
+    if (this.runningShells.has(shell)) {
       return {
         output: '终端正忙，忽略了这条命令。',
         exitCode: null,
@@ -1934,18 +1990,27 @@ export class CommandRunner {
     }
 
     const runId = (this.activeRunId += 1)
-    this.activeShell = shell
+    this.runningShells.add(shell)
+    const ownsActiveSlot = !this.activeShell
+    if (ownsActiveSlot) {
+      this.activeShell = shell
+      this.activeTarget = target
+    }
     try {
       const timeoutMs = Number.isFinite(timeoutSeconds)
         ? Math.min(Math.max(Math.floor(Number(timeoutSeconds)) * 1000, 1000), MAX_RUNTIME_MS)
         : undefined
       return await shell.run(command, timeoutMs)
     } finally {
+      this.runningShells.delete(shell)
       if (shell === this.localShell) this.localCwd = shell.cwd
       // A local shell restart reuses the same ConversationShell object.
       // Compare the run id as well, otherwise the old interrupted run can clear
       // activeShell after its replacement has already started on that same object.
-      if (this.activeRunId === runId) this.activeShell = null
+      if (ownsActiveSlot && this.activeRunId === runId) {
+        this.activeShell = null
+        this.activeTarget = null
+      }
     }
   }
 
@@ -1955,12 +2020,12 @@ export class CommandRunner {
    * Remote interruption has a confirmation deadline. A failure leaves the original
    * command unresolved, rather than claiming it stopped or allowing a replacement.
    */
-  private async interruptWithNotice(shell: ExecutionShell, text: string): Promise<boolean> {
-    this.appendLine({ kind: 'notice', text })
-    const remote = shell !== this.localShell
+  private async interruptWithNotice(shell: ExecutionShell, text: string, target: ResolvedExecutionTerminal | null = this.activeTarget): Promise<boolean> {
+    this.appendTargetLine(target, { kind: 'notice', text })
+    const remote = target ? target.isRemote : shell !== this.localShell
     const reminder = setTimeout(() => {
       console.info(`[cmd] interrupt: still waiting after ${INTERRUPT_NOTICE_MS}ms (remote=${String(remote)})`)
-      this.appendLine({
+      this.appendTargetLine(target, {
         kind: 'notice',
         text: remote
           ? `正在确认远端命令及其子进程停止，已等待 ${INTERRUPT_NOTICE_MS / 1000} 秒；超时会提示重新连接。`
@@ -1970,7 +2035,7 @@ export class CommandRunner {
     try {
       return await shell.interrupt()
     } catch (error) {
-      this.appendLine({ kind: 'error', text: error instanceof Error ? error.message : String(error) })
+      this.appendTargetLine(target, { kind: 'error', text: error instanceof Error ? error.message : String(error) })
       this.flushTerminal()
       return false
     } finally {
@@ -1983,13 +2048,17 @@ export class CommandRunner {
     if (target && !target.isPrimary) {
       if (this.disposed) return null
       const active = this.activeShell
+      const activeTarget = this.activeTarget
       if (active?.running) {
-        const interrupted = await this.interruptWithNotice(active, '检测到新指令，正在中断当前命令…')
+        const interrupted = await this.interruptWithNotice(active, '检测到新指令，正在中断当前命令…', activeTarget)
         if (!interrupted && active.running) {
           this.appendTargetLine(target, { kind: 'error', text: '原命令尚未确认停止，新指令保持待执行；请检查原命令状态。' })
           return null
         }
-        if (this.activeShell === active) this.activeShell = null
+        if (this.activeShell === active) {
+          this.activeShell = null
+          this.activeTarget = null
+        }
       }
       const liveTarget = this.targetFor(target.id)
       if (!liveTarget || !liveTarget.shell || (!liveTarget.isLocal && !liveTarget.ready)) {
@@ -2001,6 +2070,7 @@ export class CommandRunner {
     while (this.environmentProbe) await this.environmentProbe.catch(() => {})
     if (this.disposed) return null
     const active = this.activeShell
+    const activeTarget = this.activeTarget
     if (!active || !active.running) {
       const remote = this.deps.remoteShell()
       // During a deliberate SSH interrupt main deliberately keeps the old, now
@@ -2022,22 +2092,27 @@ export class CommandRunner {
       return this.ensureShell()
     }
 
-    const wasRemote = active !== this.localShell
-    const interrupted = await this.interruptWithNotice(active, '检测到新指令，正在中断当前命令…')
+    const wasPrimaryRemote = activeTarget
+      ? (activeTarget.isPrimary && activeTarget.isRemote)
+      : active !== this.localShell
+    const interrupted = await this.interruptWithNotice(active, '检测到新指令，正在中断当前命令…', activeTarget)
     if (!interrupted) {
       if (!active.running) return this.ensureShell()
-      this.appendLine({ kind: 'error', text: '原命令尚未确认停止，新指令保持待执行；请重新连接并检查原命令状态。' })
+      this.appendTargetLine(activeTarget, { kind: 'error', text: '原命令尚未确认停止，新指令保持待执行；请重新连接并检查原命令状态。' })
       this.flushTerminal()
       return null
     }
     // interrupt() waits for the backend to close; it is safe to release the old
     // identity now even if its awaiting caller has not reached finally yet.
-    if (this.activeShell === active) this.activeShell = null
+    if (this.activeShell === active) {
+      this.activeShell = null
+      this.activeTarget = null
+    }
 
-    this.appendLine({ kind: 'notice', text: '检测到新指令，已中断当前命令' })
+    this.appendTargetLine(activeTarget, { kind: 'notice', text: '检测到新指令，已中断当前命令' })
     this.flushTerminal()
 
-    if (!wasRemote) return this.ensureShell()
+    if (!wasPrimaryRemote) return this.ensureShell()
 
     // Interrupting an SSH command closes only its exec channel. SshManager
     // immediately reopens that channel; wait for it so the replacement command
@@ -2109,7 +2184,8 @@ export class CommandRunner {
 
   private validateRequestedTerminal(
     requestedId: string | undefined,
-    actionLabel: string
+    actionLabel: string,
+    requireFileRead = false
   ): { ok: true; target: ResolvedExecutionTerminal | null; terminalId: string } | { ok: false; reason: string } {
     if (!this.deps.resolveTerminal) {
       return { ok: true, target: null, terminalId: requestedId || PRIMARY_TERMINAL_ID }
@@ -2128,6 +2204,12 @@ export class CommandRunner {
       return {
         ok: false,
         reason: `未找到目标终端 "${targetId}"（当前可用：${available.join('、')}），本次未执行。`
+      }
+    }
+    if (requireFileRead && !resolved.canReadFiles) {
+      return {
+        ok: false,
+        reason: `终端 "${resolved.id}" 不支持 read_files，本次未读取。`
       }
     }
     return { ok: true, target: resolved, terminalId: resolved.id }

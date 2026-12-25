@@ -1740,6 +1740,8 @@ export interface TerminalPromptParts {
   toolPrompt: string
   /** Complete injection; tool descriptions still precede the user notes. */
   prefix: string
+  /** True only when 2+ AI terminals are explicitly mounted (never inferred from user notes). */
+  multiTerminal?: boolean
 }
 
 export function buildTerminalPromptParts(env: EnvironmentInfo, toolPrompt = '', platformId?: string): TerminalPromptParts {
@@ -1747,7 +1749,8 @@ export function buildTerminalPromptParts(env: EnvironmentInfo, toolPrompt = '', 
   return {
     basePrompt: buildTerminalPrompt(env, '', platformId),
     toolPrompt: tools,
-    prefix: buildTerminalPrefix(env, tools, platformId)
+    prefix: buildTerminalPrefix(env, tools, platformId),
+    multiTerminal: (env.mountedTerminals?.length ?? 0) > 1
   }
 }
 

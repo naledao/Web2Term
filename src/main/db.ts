@@ -1273,6 +1273,7 @@ export class ConversationStore {
     messageId: string
     conversationId: string
     command: string
+    kind?: 'command' | 'read_files'
     background?: boolean
     backgroundOptions?: BackgroundCommandOptions
     fileRequest?: StoredFileReadRequest
@@ -1287,9 +1288,11 @@ export class ConversationStore {
     targetCwd?: string
   }): boolean {
     const discriminator = record as unknown as { kind?: unknown; type?: unknown }
-    if (discriminator.kind !== undefined && discriminator.kind !== (record.fileRequest ? 'read_files' : 'command') ||
-      discriminator.type !== undefined && (discriminator.type !== 'read_files' || !record.fileRequest)) throw new Error('invalid-execution-kind')
-    if (record.taskContext && (!parseTaskToolContext(record.taskContext) || record.taskContext.conversationId !== record.conversationId || record.taskContext.tool !== (record.fileRequest ? 'read_files' : 'command'))) throw new Error('Invalid task execution context')
+    const effectiveKind = record.kind ?? (record.fileRequest ? 'read_files' : 'command')
+    if (effectiveKind !== 'command' && effectiveKind !== 'read_files') throw new Error('invalid-execution-kind')
+    if (record.fileRequest && effectiveKind !== 'read_files') throw new Error('invalid-execution-kind')
+    if (discriminator.type !== undefined && (discriminator.type !== 'read_files' || !record.fileRequest)) throw new Error('invalid-execution-kind')
+    if (record.taskContext && (!parseTaskToolContext(record.taskContext) || record.taskContext.conversationId !== record.conversationId || record.taskContext.tool !== effectiveKind)) throw new Error('Invalid task execution context')
     const existing = this.db
       .prepare('SELECT 1 AS ok FROM executions WHERE message_id = ?')
       .get(record.messageId)
@@ -1309,9 +1312,9 @@ export class ConversationStore {
         record.timeoutSeconds,
         record.status,
         record.createdAt,
-        record.fileRequest ? 'read_files' : 'command',
+        effectiveKind,
         record.fileRequest ? JSON.stringify(record.fileRequest) : null,
-        record.fileRequest ? 'pending' : null,
+        record.fileRequest ? 'pending' : (effectiveKind === 'read_files' ? 'cancelled' : null),
         record.background === true ? 1 : 0,
         record.backgroundOptions ? JSON.stringify(record.backgroundOptions) : null,
         record.taskContext === undefined ? null : JSON.stringify(record.taskContext),
