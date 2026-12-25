@@ -60,7 +60,7 @@ import {
   type QuestionShortcut
 } from './QuestionModal'
 import './GroupChatView.css'
-import './MountedTerminalPane.css'
+import './AiTerminalPane.css'
 
 const MODE_LABELS: Record<GroupDispatchMode, string> = {
   mention: '仅 @点名',

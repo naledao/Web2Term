@@ -18,7 +18,6 @@ import { Filemanager, Willow } from '@svar-ui/react-filemanager'
 import MDEditor from '@uiw/react-md-editor'
 import { Menu } from '@base-ui/react/menu'
 import { Dialog } from '@base-ui/react/dialog'
-import SshTerminalLocation from './components/SshTerminalLocation'
 import SshPasswordField from './components/SshPasswordField'
 import { canEditSshTextFile } from '@shared/ssh-file-edit'
 import type { SshTextFileTarget } from '@shared/ssh-file-edit'
@@ -31,20 +30,17 @@ import type { PdfPreviewTarget } from './components/PdfPreviewDialog'
 import ToolPromptsDialog from './components/ToolPromptsDialog'
 import type { FocusToolSkill } from '@shared/focus-skills'
 import type { AutonomousTaskState } from '@shared/autonomous-task'
-import TerminalActionsMenu from './components/TerminalActionsMenu'
-import TerminalCommandInput from './components/TerminalCommandInput'
 import ToolboxPanel from './components/ToolboxPanel'
 import TerminalNotesPanel from './components/TerminalNotesPanel'
 import AccountTerminalNotesDialog from './components/AccountTerminalNotesDialog'
 import type { AccountTerminalNoteImport, AccountTerminalNotesResult } from '@shared/account-terminal-notes'
 import ExtraTerminalPane from './components/ExtraTerminalPane'
-import MountedTerminalPane, { MOUNTED_STATUS_LABELS } from './components/MountedTerminalPane'
-import CurrentExecutionCard, { RUNNABLE, canRetryFiles, executionLabel, selectCurrentExecution } from './components/CurrentExecutionCard'
+import AiTerminalPane, { MountedAiTerminalPane, formatAiTerminalDisplay } from './components/AiTerminalPane'
+import { RUNNABLE, canRetryFiles, selectCurrentExecution } from './components/CurrentExecutionCard'
 import Web2termDeviceDialog from './components/Web2termDeviceDialog'
 import { PRIMARY_TERMINAL_ID } from '@shared/mounted-terminals'
 import type { MountedTerminalsState } from '@shared/mounted-terminals'
 import type { Web2termDevice } from '@shared/types'
-import TerminalTranscript from './components/TerminalTranscript'
 import ExtraSshTerminalPane from './components/ExtraSshTerminalPane'
 import SshTaskManager from './components/SshTaskManager'
 import BackgroundTasksPane from './components/BackgroundTasksPane'
@@ -552,8 +548,6 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
   const [answeringQuestion, setAnsweringQuestion] = useState(false)
   const [cancelingQuestion, setCancelingQuestion] = useState(false)
   const [questionMinimized, setQuestionMinimized] = useState(false)
-  /** Non-null while the working directory is being edited inline. */
-  const [cwdDraft, setCwdDraft] = useState<string | null>(null)
   const [ssh, setSsh] = useState<SshState | null>(null)
   const [remoteRipgrep, setRemoteRipgrep] = useState<RemoteRipgrepState | null>(null)
   const [remoteRipgrepDeferred, setRemoteRipgrepDeferred] = useState<string | null>(null)
@@ -610,7 +604,6 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
   const [sshDirectoryLoading, setSshDirectoryLoading] = useState(false)
   const [sshFilesError, setSshFilesError] = useState('')
   const sshFilemanagerApiRef = useRef<FilemanagerApi | null>(null)
-  const [sshCwdEditing, setSshCwdEditing] = useState(false)
   const [sshFilePath, setSshFilePath] = useState('/')
   const [sshFilePathDraft, setSshFilePathDraft] = useState<string | null>(null)
   const sshFileBreadcrumbs = useMemo(() => sshDirectoryBreadcrumbs(sshFilePath), [sshFilePath])
@@ -650,8 +643,18 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
     ? `ssh:${ssh.hostId || ssh.target}`
     : web2termActive ? `web2term:${terminal?.transport?.deviceId ?? ''}` : 'local'
   const commandHistory = useMemo(() => terminalCommandHistory(sessionId, commandHistoryTarget), [sessionId, commandHistoryTarget])
-  const commandHistoryLines = sshActive ? ssh.lines : terminal?.lines
-  const posixTerminal = remoteTerminal || terminal?.shellKind === 'posix'
+  const primaryMode: 'local' | 'ssh' | 'web2term' = sshActive ? 'ssh' : web2termActive ? 'web2term' : 'local'
+  const primaryConnected = sshActive ? ssh.status === 'connected' : web2termActive ? Boolean(terminal?.alive) : true
+  const primaryPosix = sshActive || (terminal ? terminal.shellKind === 'posix' : web2termActive)
+  const primaryDisplay = formatAiTerminalDisplay({
+    mode: primaryMode,
+    connected: primaryConnected,
+    label: sshActive ? ssh.name : terminal?.transport?.deviceName,
+    shellLabel: terminal?.shellLabel,
+    target: sshActive ? ssh.target : undefined,
+    message: sshActive ? ssh.message : terminal?.transport?.message,
+    transport: web2termActive ? terminal?.transport : undefined
+  })
   /**
    * True while a host is actually in charge — as opposed to the pane merely still
    * showing a transcript after a disconnect or a failure. Deciding this in one
@@ -1880,37 +1883,12 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
    * is part of what the model is told — the prompt on screen would otherwise
    * describe a directory the terminal has already left.
    */
-  const submitCwd = useCallback(
-    async (event: FormEvent<HTMLFormElement>): Promise<void> => {
-      event.preventDefault()
-      const target = (cwdDraft ?? '').trim()
-      // Closed before awaiting: the input's blur handler must not race with it.
-      setCwdDraft(null)
-      if (target === '') return
-      try {
-        setTerminal(await window.api.setTerminalCwd(target))
-      } catch {
-        /* main leaves the previous directory in place */
-      }
-    },
-    [cwdDraft]
-  )
   /**
-   * Open the native folder picker and switch the terminal to the chosen
-   * directory. Cancelling leaves the current directory untouched.
+   * Switch the terminal to the chosen working directory.
    */
   const applyCwd = useCallback(async (path: string): Promise<void> => {
     try {
       setTerminal(await window.api.setTerminalCwd(path))
-    } catch {
-      /* main leaves the previous directory in place */
-    }
-  }, [])
-  const pickDirectory = useCallback(async (): Promise<void> => {
-    try {
-      const chosen = await window.api.selectDirectory()
-      if (!chosen) return
-      setTerminal(await window.api.setTerminalCwd(chosen))
     } catch {
       /* main leaves the previous directory in place */
     }
@@ -2402,12 +2380,6 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
         break
       case 'ssh': setSshDialogOpen(true); break
       case 'web2term': onOpenWeb2termConnection(terminalSwitchRef.current); break
-      case 'directory':
-        if (sshActive) setSshCwdEditing(true)
-        else if (web2termActive) setCwdDraft(terminal?.cwd ?? '')
-        else void pickDirectory()
-        break
-      case 'edit-directory': setCwdDraft(terminal?.cwd ?? ''); break
       case 'upload': void uploadSshFiles(); break
       case 'files': toggleSshFiles(); break
       case 'monitor': openSshMonitor(); break
@@ -3226,102 +3198,53 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
             })}
           </div>
         ) : null}
-        <div className="ai-terminal-body" hidden={effectiveAiTerminalId !== PRIMARY_TERMINAL_ID}>
-        <div className="terminal-pane__meta">
-          <div className="terminal-pane__location">
-            {(() => {
-              const primaryBadge = mountedMulti ? (
-                <span className="mounted-terminal-badge" title="当前对话的主终端 t1">t1 · AI</span>
-              ) : null
-              const primaryTrailing = mountedMulti && primaryMounted ? (
-                <>
-                  <span className={`mounted-terminal-status mounted-terminal-status--${primaryMounted.status}`}>
-                    {MOUNTED_STATUS_LABELS[primaryMounted.status]}
-                  </span>
-                  {primaryMounted.running ? <span className="badge">执行中</span> : null}
-                </>
-              ) : null
-              if (sshActive) {
-                return (
-                  <SshTerminalLocation
-                    name={ssh.name || 'SSH'}
-                    target={ssh.target}
-                    cwd={sshCwd}
-                    ptyCwd={ssh.ptyCwd}
-                    message={ssh.message}
-                    connected={ssh.status === 'connected'}
-                    canEdit={ssh.status === 'connected'}
-                    editing={sshCwdEditing}
-                    badge={primaryBadge}
-                    trailing={primaryTrailing}
-                    onEdit={setSshCwdEditing}
-                    onPick={(path) => void applyCwd(path)}
-                  />
-                )
-              }
-              const idLabel = (
-                <span className="terminal-pane__id" title={web2termActive
-                  ? [terminal?.transport?.deviceId, terminal?.transport?.message, terminal?.transport?.logPath && '日志：' + terminal.transport.logPath].filter(Boolean).join('\n')
-                  : undefined}>
-                  {web2termActive ? 'web2term · ' + (terminal?.transport?.deviceName || '设备')
-                    : '本机' + (terminal?.shellLabel ? ' · ' + terminal.shellLabel : '')}
-                </span>
-              )
-              return <>
-                {primaryBadge || primaryTrailing ? (
-                  <div className="terminal-pane__title-row">
-                    {primaryBadge}
-                    {idLabel}
-                    {primaryTrailing}
-                  </div>
-                ) : idLabel}
-                {cwdDraft !== null ? (
-                  <form className="terminal-pane__cwd-form" onSubmit={submitCwd}>
-                    <input
-                      className="terminal-pane__cwd-input"
-                      value={cwdDraft}
-                      spellCheck={false}
-                      autoFocus
-                      aria-label="终端目录"
-                      onFocus={(event) => event.currentTarget.select()}
-                      onChange={(event) => setCwdDraft(event.target.value)}
-                      onBlur={() => setCwdDraft(null)}
-                      onKeyDown={(event) => {
-                        if (event.key === 'Escape') setCwdDraft(null)
-                      }}
-                    />
-                  </form>
-                ) : (
-                  <span className={!web2termActive || terminal?.alive ? 'terminal-pane__directory terminal-pane__directory--editable' : 'terminal-pane__directory'}
-                    title={[terminal?.cwd, !web2termActive || terminal?.alive ? '双击编辑目录' : ''].filter(Boolean).join('\n')}
-                    onDoubleClick={() => {
-                      if (!web2termActive || terminal?.alive) setCwdDraft(terminal?.cwd ?? '')
-                    }}>
-                    {terminal?.cwd || '等待确定工作目录…'}
-                  </span>
-                )}
-              </>
-            })()}
-          </div>
-          <TerminalActionsMenu
-            containerRef={toolboxPaneRef}
-            triggerRef={terminalSwitchRef}
-            visible={terminalVisible && effectiveAiTerminalId === PRIMARY_TERMINAL_ID && chatSurfaceVisible}
-            mode={sshActive ? 'ssh' : web2termActive ? 'web2term' : 'local'}
-            connected={sshActive ? ssh?.status === 'connected' : web2termActive ? Boolean(terminal?.alive) : true}
-            reconnecting={sshActive ? ssh?.status === 'connecting' : terminal?.transport?.status === 'connecting'}
-            resetDisabled={web2termActive
-              ? terminal?.transport?.status === 'connecting' || terminal?.transport?.status === 'closing'
-              : sshActive && ssh?.status === 'connecting'}
-            closeDisabled={web2termActive && (!terminal?.transport?.canClose || terminal.transport.status === 'closing')}
-            closing={web2termActive && terminal?.transport?.status === 'closing'}
-            uploading={sshUploading}
-            sendDelaySeconds={terminal?.sendDelaySeconds ?? 0}
-            onAction={handleTerminalAction}
-            onSendDelayChange={updateSendDelay}
-          />
-        </div>
-        {terminalActionError ? <p className="terminal-actions__error" role="alert">{terminalActionError}</p> : null}
+        <AiTerminalPane
+          terminalId={PRIMARY_TERMINAL_ID}
+          isPrimary
+          showTerminalBadge={mountedMulti}
+          mode={primaryMode}
+          title={primaryDisplay.title}
+          titleTooltip={primaryDisplay.titleTooltip}
+          status={primaryMounted?.status}
+          running={primaryMounted?.running}
+          cwd={sshActive ? sshCwd : (terminal?.cwd ?? '')}
+          ptyCwd={sshActive ? ssh.ptyCwd : undefined}
+          message={sshActive ? ssh.message : terminal?.transport?.message}
+          connected={primaryConnected}
+          reconnecting={sshActive ? ssh.status === 'connecting' : terminal?.transport?.status === 'connecting'}
+          closing={web2termActive && terminal?.transport?.status === 'closing'}
+          resetDisabled={web2termActive
+            ? terminal?.transport?.status === 'connecting' || terminal?.transport?.status === 'closing'
+            : sshActive && ssh.status === 'connecting'}
+          closeDisabled={web2termActive && (!terminal?.transport?.canClose || terminal.transport.status === 'closing')}
+          uploading={sshUploading}
+          posix={primaryPosix}
+          remote={remoteTerminal}
+          active={effectiveAiTerminalId === PRIMARY_TERMINAL_ID}
+          visible={terminalVisible && effectiveAiTerminalId === PRIMARY_TERMINAL_ID}
+          actionsVisible={chatSurfaceVisible}
+          actionsContainerRef={toolboxPaneRef}
+          actionsTriggerRef={terminalSwitchRef}
+          error={terminalActionError}
+          useSshDirectoryPicker={sshActive}
+          showCommandInput={Boolean(ssh || web2termActive)}
+          sendDelaySeconds={terminal?.sendDelaySeconds ?? 0}
+          lines={sshActive ? ssh.lines : terminal?.lines}
+          emptyMessage={primaryDisplay.emptyMessage}
+          inputLabel={web2termActive ? 'web2term 命令' : sshActive ? 'SSH 命令' : '终端命令'}
+          inputPlaceholder={primaryDisplay.inputPlaceholder}
+          commandHistory={commandHistory}
+          currentExecution={primaryCurrentExecution}
+          pendingExecutions={waitingForPrimary}
+          onPreviewCommand={setCommandPreview}
+          onRunExecution={(messageId) => void runExecution(messageId)}
+          onSkipExecution={(messageId) => void skipExecution(messageId)}
+          onChangeCwd={(path) => void applyCwd(path)}
+          onSubmitCommand={(text) => void submitCommand(text)}
+          onInterrupt={() => void interruptTerminal()}
+          onAction={handleTerminalAction}
+          onSendDelayChange={updateSendDelay}
+        />
         {(terminalModalOpen || sshTextEditor) && appContainer ? (
           <Dialog.Root open={terminalModalOpen} modal onOpenChange={(open, details) => {
             if (open) return
@@ -3534,108 +3457,18 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
             onSaved={refreshSshFiles} onClose={() => setSshTextEditor(null)} /></Suspense> : null}
           </Dialog.Root>
         ) : null}
-          <>
-            {/*
-              The step the loop is on, on its own.
-
-              The description was already being stored on every command and shown
-              nowhere, and the command itself only existed as one line inside the
-              scrollback — so "what is it doing right now, and why" meant reading
-              back up through the terminal to find it.
-            */}
-            {primaryCurrentExecution ? (
-              <CurrentExecutionCard
-                record={primaryCurrentExecution}
-                language={posixTerminal ? 'shell' : 'powershell'}
-                onPreview={setCommandPreview}
-              />
-            ) : null}
-
-            {waitingForPrimary.length > 0 ? (
-              <div className="pending">
-                {waitingForPrimary.map((record) => (
-                  <div key={record.messageId} className="pending__item">
-                    <span className={record.status === 'blocked' ? 'badge badge--warn' : 'badge'}>
-                      {executionLabel(record)}
-                    </span>
-                    {record.targetLabel ? (
-                      <span className="mounted-terminal-badge" title={`执行目标：${record.targetLabel}`}>
-                        {record.targetLabel}
-                      </span>
-                    ) : null}
-                    <code
-                      className="pending__command"
-                      title={
-                        record.description
-                          ? `${record.description}
-
-${record.command}`
-                          : record.command
-                      }
-                    >
-                      {record.command || '(空命令)'}
-                    </code>
-                    <span className="panel__spacer" />
-                    <button
-                      type="button"
-                      className="panel__sync"
-                      onClick={() => void runExecution(record.messageId)}
-                    >
-                      {canRetryFiles(record) ? '重试回传' : record.kind === 'read_files' ? '读取' : '运行'}
-                    </button>
-                    <button
-                      type="button"
-                      className="panel__sync"
-                      onClick={() => void skipExecution(record.messageId)}
-                    >
-                      跳过
-                    </button>
-                  </div>
-                ))}
-              </div>
-            ) : null}
-
-            <TerminalTranscript
-              lines={sshActive ? ssh?.lines : terminal?.lines}
-              posix={posixTerminal}
-              visible={terminalVisible && effectiveAiTerminalId === PRIMARY_TERMINAL_ID}
-              emptyMessage={sshActive ? ssh?.message || '正在连接…'
-                : web2termActive ? terminal?.transport?.message || '正在连接设备…'
-                  : '还没有输出。在下面直接输入命令，或让模型在这里执行。'}
-            />
-
-            {(ssh || web2termActive) && <TerminalCommandInput
-              history={commandHistory}
-              historyLines={commandHistoryLines}
-              remote={remoteTerminal}
-              posix={posixTerminal}
-              placeholder={
-                web2termActive && !terminal?.alive
-                  ? terminal?.transport?.message || '正在连接设备…'
-                  : sshActive
-                  ? ssh?.status === 'connected'
-                    ? '输入或粘贴命令，回车发送，Shift+回车换行'
-                    : '尚未连接'
-                  : '输入或粘贴命令，回车执行，Shift+回车换行'
-              }
-              label={web2termActive ? 'web2term 命令' : sshActive ? 'SSH 命令' : '终端命令'}
-              disabled={web2termActive ? !terminal?.alive : sshActive ? ssh?.status !== 'connected' : false}
-              onSubmit={text => void submitCommand(text)}
-              onInterrupt={() => void interruptTerminal()}
-            />}
-          </>
-        </div>
         {mountedExtras.map((item) => {
-          const visible = terminalVisible && effectiveAiTerminalId === item.id
+          const active = effectiveAiTerminalId === item.id
+          const visible = terminalVisible && active
           const terminalExecutions = executions.filter(record => record.terminalId === item.id)
           const currentForTerminal = selectCurrentExecution(terminalExecutions)
           const pendingForTerminal = terminalExecutions.filter(record => RUNNABLE.has(record.status) || canRetryFiles(record))
-          return <MountedTerminalPane
+          return <MountedAiTerminalPane
             key={item.id}
             sessionId={sessionId}
             terminal={item}
+            active={active}
             visible={visible}
-            embedded
             actionsContainerRef={toolboxPaneRef}
             actionsVisible={chatSurfaceVisible}
             error={terminalActionError}

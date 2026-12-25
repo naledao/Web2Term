@@ -147,8 +147,7 @@
   border: 1px solid color-mix(in srgb, var(--busy) 36%, transparent);
 }
 
-.ai-terminal-body,
-.mounted-terminal-pane--embedded {
+.ai-terminal-body {
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -156,11 +155,10 @@
   min-height: 0;
 }
 
-.ai-terminal-body[hidden],
-.mounted-terminal-pane--embedded[hidden] {
+.ai-terminal-body[hidden] {
   display: none;
 }
 
-.panel[data-paired] [data-main-terminal] .mounted-terminal-pane__meta::before {
+.panel[data-paired] [data-main-terminal] .ai-terminal-body[data-terminal-secondary] .terminal-pane__meta::before {
   content: none;
 }
