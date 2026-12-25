@@ -2357,9 +2357,111 @@ function registerIpcHandlers(): void {
     const run = () => groupManager!.updateAgentAsync(String(agentId), patch)
     return needsAccountLock ? serializeAccountOperation(run) : run()
   })
+  const resolveGroupAgentRuntime = (event: Electron.IpcMainInvokeEvent, sessionId: string): SessionRuntime => {
+    if (!fromManager(event)) throw new Error('当前窗口无法管理群聊成员终端。')
+    const runtime = runtimes.get(String(sessionId ?? ''))
+    if (!runtime || runtime.isDisposed() || !runtime.getGroupId()) {
+      throw new Error('未找到该群聊成员的工作区。')
+    }
+    return runtime
+  }
+  const createWeb2termBinding = (device: { agentId: string; deviceName: string; shellKind?: 'windows' | 'posix' }): Web2termSessionBinding => {
+    if (!web2termConnection || !backendAuth) throw new Error('设备连接通道尚未初始化。')
+    const auth = backendAuth.getState()
+    if (auth.status !== 'signed-in' || !auth.user?.publicId) {
+      throw new Error('请先登录 Web2Term 账号后再挂载设备终端。')
+    }
+    const agentId = String(device?.agentId ?? '').trim().toLowerCase()
+    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(agentId)) {
+      throw new Error('Web2Term 设备 ID 无效。')
+    }
+    return {
+      agentId,
+      deviceName: String(device?.deviceName ?? '').trim() || agentId,
+      backendUrl: auth.backendUrl,
+      userId: auth.user.publicId,
+      reconnect: true,
+      shellKind: device?.shellKind === 'windows' ? 'windows' : 'posix',
+      cwd: ''
+    }
+  }
   ipcMain.handle(IpcChannels.groupSetAgentCwd, (event, agentId: string, cwd: string) => {
     if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
     return groupManager.setAgentWorkingDirectory(String(agentId), String(cwd ?? ''))
+  })
+  ipcMain.handle(IpcChannels.groupAgentTerminalsGet, (event, sessionId: string): MountedTerminalsState =>
+    resolveGroupAgentRuntime(event, sessionId).getMountedTerminalsState())
+  ipcMain.handle(IpcChannels.groupAgentTerminalAddLocal, (event, sessionId: string, cwd: string, role = ''): MountedTerminalsState => {
+    const runtime = resolveGroupAgentRuntime(event, sessionId)
+    runtime.mountedTerminals.addLocal(String(cwd ?? ''), String(role ?? ''))
+    return runtime.getMountedTerminalsState()
+  })
+  ipcMain.handle(IpcChannels.groupAgentTerminalAddSsh, (event, sessionId: string, draft: SshHostDraft, role = ''): MountedTerminalsState => {
+    const runtime = resolveGroupAgentRuntime(event, sessionId)
+    runtime.mountedTerminals.addSsh(draft, String(role ?? ''))
+    return runtime.getMountedTerminalsState()
+  })
+  ipcMain.handle(IpcChannels.groupAgentTerminalAddWeb2term, (event, sessionId: string, device: { agentId: string; deviceName: string; shellKind?: 'windows' | 'posix' }, role = ''): MountedTerminalsState => {
+    const runtime = resolveGroupAgentRuntime(event, sessionId)
+    runtime.mountedTerminals.addWeb2term(createWeb2termBinding(device), String(role ?? ''))
+    return runtime.getMountedTerminalsState()
+  })
+  ipcMain.handle(IpcChannels.groupAgentTerminalRemove, (event, sessionId: string, terminalId: string): MountedTerminalsState => {
+    const runtime = resolveGroupAgentRuntime(event, sessionId)
+    const id = String(terminalId ?? '')
+    if (id === PRIMARY_TERMINAL_ID) throw new Error('主终端 t1 不可移除。')
+    runtime.mountedTerminals.remove(id)
+    return runtime.getMountedTerminalsState()
+  })
+  ipcMain.handle(IpcChannels.groupAgentTerminalSetRole, (event, sessionId: string, terminalId: string, role: string): MountedTerminalsState => {
+    const runtime = resolveGroupAgentRuntime(event, sessionId)
+    const id = String(terminalId ?? '')
+    if (id === PRIMARY_TERMINAL_ID) return runtime.setPrimaryTerminalRole(String(role ?? ''))
+    runtime.mountedTerminals.setRole(id, String(role ?? ''))
+    return runtime.getMountedTerminalsState()
+  })
+  ipcMain.handle(IpcChannels.groupAgentTerminalSetCwd, async (event, sessionId: string, terminalId: string, path: string): Promise<MountedTerminalsState> => {
+    const runtime = resolveGroupAgentRuntime(event, sessionId)
+    const id = String(terminalId ?? '')
+    if (id === PRIMARY_TERMINAL_ID) await runtime.setTerminalCwd(String(path ?? ''))
+    else await runtime.mountedTerminals.setCwd(id, String(path ?? ''))
+    return runtime.getMountedTerminalsState()
+  })
+  ipcMain.handle(IpcChannels.groupAgentTerminalReconnect, (event, sessionId: string, terminalId: string): MountedTerminalsState => {
+    const runtime = resolveGroupAgentRuntime(event, sessionId)
+    const id = String(terminalId ?? '')
+    if (id === PRIMARY_TERMINAL_ID) {
+      runtime.runner.prepareTerminalReconnect()
+      if (runtime.web2term) runtime.web2term.reconnect()
+      else runtime.reconnectSsh()
+    } else runtime.mountedTerminals.reconnect(id)
+    return runtime.getMountedTerminalsState()
+  })
+  ipcMain.handle(IpcChannels.groupAgentTerminalReset, (event, sessionId: string, terminalId: string): MountedTerminalsState => {
+    const runtime = resolveGroupAgentRuntime(event, sessionId)
+    const id = String(terminalId ?? '')
+    if (id === PRIMARY_TERMINAL_ID) {
+      runtime.runner.resetTerminal()
+      if (runtime.ssh.getState().attached) runtime.resetSshTerminal()
+      runtime.web2term?.reset()
+    } else runtime.mountedTerminals.reset(id)
+    return runtime.getMountedTerminalsState()
+  })
+  ipcMain.handle(IpcChannels.groupAgentTerminalDisconnectSsh, (event, sessionId: string, terminalId: string): MountedTerminalsState => {
+    const runtime = resolveGroupAgentRuntime(event, sessionId)
+    const id = String(terminalId ?? '')
+    if (id === PRIMARY_TERMINAL_ID) runtime.ssh.disconnect()
+    else runtime.mountedTerminals.disconnectSsh(id)
+    return runtime.getMountedTerminalsState()
+  })
+  ipcMain.handle(IpcChannels.groupAgentTerminalCloseWeb2term, async (event, sessionId: string, terminalId: string): Promise<MountedTerminalsState> => {
+    const runtime = resolveGroupAgentRuntime(event, sessionId)
+    const id = String(terminalId ?? '')
+    if (id === PRIMARY_TERMINAL_ID) {
+      runtime.web2term?.close()
+      await runtime.runner.endTask()
+    } else runtime.mountedTerminals.closeWeb2term(id)
+    return runtime.getMountedTerminalsState()
   })
   ipcMain.handle(IpcChannels.groupCreateAgentWorktree, (event, agentId: string, options?: GroupWorktreeOptions) => {
     if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
@@ -3173,25 +3275,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IpcChannels.mountedTerminalAddWeb2term, (event, sessionId: string, device: { agentId: string; deviceName: string; shellKind?: 'windows' | 'posix' }, role = ''): MountedTerminalsState => {
     const runtime = runtimeForEvent(event)
     if (!runtime || runtime.id !== sessionId) throw new Error('当前工作区不可用。')
-    if (!web2termConnection || !backendAuth) throw new Error('设备连接通道尚未初始化。')
-    const auth = backendAuth.getState()
-    if (auth.status !== 'signed-in' || !auth.user?.publicId) {
-      throw new Error('请先登录 Web2Term 账号后再挂载设备终端。')
-    }
-    const agentId = String(device?.agentId ?? '').trim().toLowerCase()
-    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(agentId)) {
-      throw new Error('Web2Term 设备 ID 无效。')
-    }
-    const binding: Web2termSessionBinding = {
-      agentId,
-      deviceName: String(device?.deviceName ?? '').trim() || agentId,
-      backendUrl: auth.backendUrl,
-      userId: auth.user.publicId,
-      reconnect: true,
-      shellKind: device?.shellKind === 'windows' ? 'windows' : 'posix',
-      cwd: ''
-    }
-    runtime.mountedTerminals.addWeb2term(binding, String(role ?? ''))
+    runtime.mountedTerminals.addWeb2term(createWeb2termBinding(device), String(role ?? ''))
     return runtime.getMountedTerminalsState()
   })
   ipcMain.handle(IpcChannels.mountedTerminalConnectSsh, (event, id: string, draft: SshHostDraft): MountedTerminalsState => {

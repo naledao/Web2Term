@@ -1,13 +1,15 @@
-import { useEffect, useMemo, useState } from 'react'
-import type { FormEvent, JSX } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { FormEvent, JSX, RefObject } from 'react'
 import type { MountedTerminalSummary } from '@shared/mounted-terminals'
 import type { ExecutionRecord } from '@shared/types'
 import { terminalCommandHistory } from '../terminal-command-history'
+import TerminalActionsMenu from './TerminalActionsMenu'
+import type { TerminalActionId } from './TerminalActionsMenu'
 import TerminalTranscript from './TerminalTranscript'
 import TerminalCommandInput from './TerminalCommandInput'
 import './MountedTerminalPane.css'
 
-const STATUS_LABELS: Record<MountedTerminalSummary['status'], string> = {
+export const MOUNTED_STATUS_LABELS: Record<MountedTerminalSummary['status'], string> = {
   connecting: '连接中',
   connected: '已连接',
   ready: '已就绪',
@@ -20,6 +22,9 @@ export default function MountedTerminalPane({
   sessionId,
   terminal,
   visible,
+  embedded = false,
+  actionsContainerRef,
+  actionsVisible = true,
   error,
   pendingExecutions,
   onRunExecution,
@@ -29,16 +34,18 @@ export default function MountedTerminalPane({
   sessionId: string
   terminal: MountedTerminalSummary
   visible: boolean
+  embedded?: boolean
+  actionsContainerRef?: RefObject<HTMLElement | null>
+  actionsVisible?: boolean
   error?: string
   pendingExecutions: ExecutionRecord[]
   onRunExecution(messageId: string): void
   onSkipExecution(messageId: string): void
   onError(message: string): void
 }): JSX.Element {
+  const localContainerRef = useRef<HTMLElement>(null)
   const [cwdDraft, setCwdDraft] = useState(terminal.cwd)
   const [editingCwd, setEditingCwd] = useState(false)
-  const [roleDraft, setRoleDraft] = useState(terminal.role)
-  const [editingRole, setEditingRole] = useState(false)
   const [busy, setBusy] = useState(false)
   const history = useMemo(
     () => terminalCommandHistory(sessionId, `mounted:${terminal.id}:${terminal.kind}:${terminal.shellKind}`),
@@ -48,10 +55,6 @@ export default function MountedTerminalPane({
   useEffect(() => {
     if (!editingCwd) setCwdDraft(terminal.cwd)
   }, [terminal.cwd, editingCwd])
-
-  useEffect(() => {
-    if (!editingRole) setRoleDraft(terminal.role)
-  }, [terminal.role, editingRole])
 
   const runAction = async (fn: () => Promise<unknown>): Promise<void> => {
     if (busy) return
@@ -73,104 +76,64 @@ export default function MountedTerminalPane({
     await runAction(() => window.api.setMountedTerminalCwd(terminal.id, next))
   }
 
-  const submitRole = async (event: FormEvent): Promise<void> => {
-    event.preventDefault()
-    const next = roleDraft.trim()
-    setEditingRole(false)
-    if (next === terminal.role) return
-    await runAction(() => window.api.setMountedTerminalRole(terminal.id, next))
-  }
-
   const submitInput = async (command: string): Promise<void> => {
     if (!command.trim()) return
     await runAction(() => window.api.sendMountedTerminalInput(terminal.id, command))
   }
 
+  const connected = terminal.kind === 'local' || terminal.status === 'connected' || terminal.status === 'ready'
+
+  const handleAction = (action: TerminalActionId): void => {
+    if (action === 'interrupt') {
+      void runAction(() => window.api.interruptMountedTerminal(terminal.id))
+    } else if (action === 'reconnect') {
+      void runAction(() => window.api.reconnectMountedTerminal(terminal.id))
+    } else if (action === 'reset') {
+      void runAction(() => window.api.resetMountedTerminal(terminal.id))
+    } else if (action === 'close' && terminal.kind === 'web2term') {
+      void runAction(() => window.api.closeWeb2termMountedTerminal(terminal.id))
+    } else if (action === 'edit-directory' || action === 'directory') {
+      setCwdDraft(terminal.cwd)
+      setEditingCwd(true)
+    }
+  }
+
   const emptyMessage = terminal.kind === 'local'
     ? 'AI 可控本机终端已就绪；AI 通过 "terminal": "' + terminal.id + '" 在此处执行命令。'
-    : terminal.message || (terminal.status === 'connecting' ? '正在连接…' : '终端未连接，点击“重新连接”恢复会话。')
+    : terminal.message || (terminal.status === 'connecting' ? '正在连接…' : '终端未连接，请通过“终端操作 → 重新连接”恢复会话。')
 
   return (
-    <section className="terminal-pane panel__view mounted-terminal-pane" hidden={!visible} aria-label={`AI 终端 ${terminal.id}`}>
+    <section
+      ref={localContainerRef}
+      className={embedded ? 'mounted-terminal-pane mounted-terminal-pane--embedded' : 'terminal-pane panel__view mounted-terminal-pane'}
+      hidden={!visible}
+      aria-label={`AI 终端 ${terminal.id}`}
+    >
       <div className="terminal-pane__meta mounted-terminal-pane__meta">
-        <div className="mounted-terminal-pane__head">
-          <span className="mounted-terminal-badge" title="AI 可通过 JSON 中的 terminal 字段直接调度此终端">
-            {terminal.id} · AI
-          </span>
-          <span className="mounted-terminal-pane__label" title={terminal.target}>
-            {terminal.label}
-          </span>
-          <span className={`mounted-terminal-status mounted-terminal-status--${terminal.status}`}>
-            {STATUS_LABELS[terminal.status]}
-          </span>
-          {terminal.running ? <span className="badge">执行中</span> : null}
-          <span className="panel__spacer" />
-          {terminal.kind !== 'local' ? (
-            <button type="button" className="panel__sync" disabled={busy || terminal.status === 'connecting'}
-              onClick={() => void runAction(() => window.api.reconnectMountedTerminal(terminal.id))}>
-              重新连接
-            </button>
-          ) : null}
-          <button type="button" className="panel__sync" disabled={busy}
-            onClick={() => void runAction(() => window.api.interruptMountedTerminal(terminal.id))}>
-            中断
-          </button>
-          <button type="button" className="panel__sync" disabled={busy}
-            onClick={() => void runAction(() => window.api.resetMountedTerminal(terminal.id))}>
-            重置
-          </button>
-          {terminal.kind === 'web2term' ? (
-            <button type="button" className="panel__sync" disabled={busy}
-              onClick={() => void runAction(() => window.api.closeWeb2termMountedTerminal(terminal.id))}>
-              关闭设备
-            </button>
-          ) : null}
-          <button type="button" className="panel__sync" disabled={busy}
-            title="移除后 AI 将无法继续访问此终端"
-            onClick={() => void runAction(() => window.api.removeMountedTerminal(terminal.id))}>
-            移除
-          </button>
-        </div>
-
-        <div className="mounted-terminal-pane__sub">
-          {editingRole ? (
-            <form className="mounted-terminal-pane__inline-form" onSubmit={event => void submitRole(event)}>
-              <input
-                type="text"
-                value={roleDraft}
-                maxLength={64}
-                autoFocus
-                placeholder="给 AI 看的角色说明，如：后端API"
-                onChange={event => setRoleDraft(event.target.value)}
-                onKeyDown={event => {
-                  if (event.key === 'Escape') {
-                    setEditingRole(false)
-                    setRoleDraft(terminal.role)
-                  }
-                }}
-                onBlur={event => {
-                  if (event.currentTarget.form?.contains(event.relatedTarget as Node | null)) return
-                  setEditingRole(false)
-                  setRoleDraft(terminal.role)
-                }}
-              />
-              <button type="submit" className="panel__sync" onMouseDown={event => event.preventDefault()}>保存</button>
-            </form>
-          ) : (
-            <button type="button" className="mounted-terminal-pane__chip"
-              title="点击编辑发送给 AI 的角色说明（与 SSH 主机昵称相互独立，不泄露主机名和地址）"
-              onClick={() => setEditingRole(true)}>
-              角色：{terminal.role || '未设置（点击备注）'}
-            </button>
-          )}
-
+        <div className="terminal-pane__location">
+          <div className="terminal-pane__title-row">
+            <span className="mounted-terminal-badge" title="AI 可通过 JSON 中的 terminal 字段直接调度此终端">
+              {terminal.id} · AI
+            </span>
+            <span className="terminal-pane__id" title={terminal.target}>
+              {terminal.label}
+            </span>
+            <span className={`mounted-terminal-status mounted-terminal-status--${terminal.status}`}>
+              {MOUNTED_STATUS_LABELS[terminal.status]}
+            </span>
+            {terminal.running ? <span className="badge">执行中</span> : null}
+          </div>
           {editingCwd ? (
-            <form className="mounted-terminal-pane__inline-form mounted-terminal-pane__cwd-form" onSubmit={event => void submitCwd(event)}>
+            <form className="terminal-pane__cwd-form" onSubmit={event => void submitCwd(event)}>
               <input
+                className="terminal-pane__cwd-input"
                 type="text"
                 value={cwdDraft}
+                spellCheck={false}
                 autoFocus
+                aria-label="终端目录"
                 placeholder="工作目录"
+                onFocus={event => event.currentTarget.select()}
                 onChange={event => setCwdDraft(event.target.value)}
                 onKeyDown={event => {
                   if (event.key === 'Escape') {
@@ -184,16 +147,38 @@ export default function MountedTerminalPane({
                   setCwdDraft(terminal.cwd)
                 }}
               />
-              <button type="submit" className="panel__sync" onMouseDown={event => event.preventDefault()}>切换</button>
             </form>
           ) : (
-            <button type="button" className="mounted-terminal-pane__chip mounted-terminal-pane__cwd"
-              title={terminal.cwd || '点击切换目录'}
-              onClick={() => setEditingCwd(true)}>
-              目录：{terminal.cwd || '未知'}
-            </button>
+            <span
+              className="terminal-pane__directory terminal-pane__directory--editable"
+              title={[terminal.cwd, '双击编辑目录'].filter(Boolean).join('\n')}
+              onDoubleClick={() => {
+                setCwdDraft(terminal.cwd)
+                setEditingCwd(true)
+              }}
+            >
+              {terminal.cwd || '等待确定工作目录…'}
+            </span>
           )}
         </div>
+        <TerminalActionsMenu
+          containerRef={actionsContainerRef ?? localContainerRef}
+          visible={visible && actionsVisible}
+          mode={terminal.kind}
+          tabScoped
+          hideClose={terminal.kind !== 'web2term'}
+          hideDirectoryPicker
+          allowEditDirectory
+          connected={connected}
+          reconnecting={terminal.status === 'connecting'}
+          resetDisabled={busy || terminal.status === 'connecting'}
+          closeDisabled={busy || terminal.status === 'closing'}
+          closing={terminal.status === 'closing'}
+          uploading={false}
+          removeDisabled={busy}
+          onAction={handleAction}
+          onRemove={() => void runAction(() => window.api.removeMountedTerminal(terminal.id))}
+        />
       </div>
 
       {error ? <p className="terminal-actions__error" role="alert">{error}</p> : null}
@@ -232,9 +217,9 @@ export default function MountedTerminalPane({
         historyLines={terminal.lines}
         posix={terminal.shellKind === 'posix'}
         remote={terminal.kind !== 'local'}
-        disabled={terminal.kind !== 'local' && terminal.status !== 'connected' && terminal.status !== 'ready'}
+        disabled={!connected}
         label={`向 AI 终端 ${terminal.id} 输入命令`}
-        placeholder={terminal.kind === 'ssh' ? '向此 SSH 终端发送命令…' : '向此 AI 终端发送命令…'}
+        placeholder={!connected ? '尚未连接' : '输入或粘贴命令，回车发送，Shift+回车换行'}
         onSubmit={text => void submitInput(text)}
         onInterrupt={() => void runAction(() => window.api.interruptMountedTerminal(terminal.id))}
       />

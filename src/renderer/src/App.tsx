@@ -38,10 +38,10 @@ import TerminalNotesPanel from './components/TerminalNotesPanel'
 import AccountTerminalNotesDialog from './components/AccountTerminalNotesDialog'
 import type { AccountTerminalNoteImport, AccountTerminalNotesResult } from '@shared/account-terminal-notes'
 import ExtraTerminalPane from './components/ExtraTerminalPane'
-import MountedTerminalPane from './components/MountedTerminalPane'
+import MountedTerminalPane, { MOUNTED_STATUS_LABELS } from './components/MountedTerminalPane'
 import Web2termDeviceDialog from './components/Web2termDeviceDialog'
-import type { MountedTerminalsState } from '@shared/mounted-terminals'
 import { PRIMARY_TERMINAL_ID } from '@shared/mounted-terminals'
+import type { MountedTerminalsState } from '@shared/mounted-terminals'
 import type { Web2termDevice } from '@shared/types'
 import TerminalTranscript from './components/TerminalTranscript'
 import ExtraSshTerminalPane from './components/ExtraSshTerminalPane'
@@ -134,8 +134,8 @@ function isGoogleSignInRejected(url: string): boolean {
 const EMPTY_MESSAGES: ConversationMessage[] = []
 const PANEL_MIN_WIDTH = 320
 
-/** `extra:<id>` is a manual-only terminal; `mounted:<id>` is an AI-controlled terminal added from the + menu. */
-type PanelTab = 'control' | 'terminal' | 'toolbox' | 'question' | 'background' | 'scheduled' | 'github' | 'monitor' | `extra:${string}` | `mounted:${string}`
+/** `extra:<id>` is a manual-only terminal; all AI-controlled terminals share the `terminal` (AI终端) tab. */
+type PanelTab = 'control' | 'terminal' | 'toolbox' | 'question' | 'background' | 'scheduled' | 'github' | 'monitor' | `extra:${string}`
 
 interface ScopedOperationNotice extends OperationNotice {
   scope: object
@@ -507,13 +507,11 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
   const [creatingExtra, setCreatingExtra] = useState(false)
   const [extraError, setExtraError] = useState('')
   const [mountedTerminals, setMountedTerminals] = useState<MountedTerminalsState>({ terminals: [], multiTerminal: false })
+  const [activeAiTerminalId, setActiveAiTerminalId] = useState<string>(PRIMARY_TERMINAL_ID)
   const [mountWeb2termOpen, setMountWeb2termOpen] = useState(false)
   const [mountWeb2termAuth, setMountWeb2termAuth] = useState<BackendAuthState | null>(null)
   const [mountWeb2termAuthError, setMountWeb2termAuthError] = useState('')
   const [sshDialogMode, setSshDialogMode] = useState<'replace' | 'mount'>('replace')
-  const [mountRoleDraft, setMountRoleDraft] = useState('')
-  const [editingPrimaryRole, setEditingPrimaryRole] = useState(false)
-  const [primaryRoleDraft, setPrimaryRoleDraft] = useState('')
   const docked = layout !== 'split'
   const dual = layout === 'dual'
   const [dockHeight, setDockHeight] = useState(() => readStoredNumber(panelKey('layout.height', layout), 0))
@@ -963,9 +961,39 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
   const mountedExtras = useMemo(() => mountedTerminals.terminals.filter(item => !item.isPrimary), [mountedTerminals.terminals])
   const primaryMounted = useMemo(() => mountedTerminals.terminals.find(item => item.isPrimary) ?? null, [mountedTerminals.terminals])
   const mountedMulti = mountedTerminals.multiTerminal
+  const effectiveAiTerminalId = useMemo(() => {
+    if (!mountedMulti || activeAiTerminalId === PRIMARY_TERMINAL_ID) return PRIMARY_TERMINAL_ID
+    return mountedExtras.some(item => item.id === activeAiTerminalId) ? activeAiTerminalId : PRIMARY_TERMINAL_ID
+  }, [mountedMulti, activeAiTerminalId, mountedExtras])
   useEffect(() => {
-    if (!editingPrimaryRole) setPrimaryRoleDraft(primaryMounted?.role ?? '')
-  }, [primaryMounted?.role, editingPrimaryRole])
+    if (activeAiTerminalId === PRIMARY_TERMINAL_ID) return
+    if (!mountedExtras.some(item => item.id === activeAiTerminalId)) {
+      setActiveAiTerminalId(PRIMARY_TERMINAL_ID)
+    }
+  }, [activeAiTerminalId, mountedExtras])
+  const waitingCountByTerminal = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const record of waiting) {
+      const key = record.terminalId || PRIMARY_TERMINAL_ID
+      counts.set(key, (counts.get(key) ?? 0) + 1)
+    }
+    return counts
+  }, [waiting])
+  const primaryExecutions = useMemo(
+    () => (mountedMulti ? executions.filter(record => !record.terminalId || record.terminalId === PRIMARY_TERMINAL_ID) : executions),
+    [executions, mountedMulti]
+  )
+  const waitingForPrimary = useMemo(
+    () => (mountedMulti ? primaryExecutions.filter(record => RUNNABLE.has(record.status) || canRetryFiles(record)) : waiting),
+    [mountedMulti, primaryExecutions, waiting]
+  )
+  const primaryCurrentExecution = useMemo(() => {
+    if (!mountedMulti) return currentExecution
+    const running = primaryExecutions.find(record => record.status === 'running')
+    if (running) return running
+    if (waitingForPrimary.length > 0) return waitingForPrimary[waitingForPrimary.length - 1]
+    return primaryExecutions.length > 0 ? primaryExecutions[primaryExecutions.length - 1] : null
+  }, [mountedMulti, currentExecution, primaryExecutions, waitingForPrimary])
 
   // Observe registrations even while the background pane is closed. Open the tab
   // without expanding or switching to it, and remember the latest task so log/status
@@ -1027,17 +1055,9 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
   const panelTabs = useMemo<PanelTabItem<PanelTab>[]>(() => {
     const items: PanelTabItem<PanelTab>[] = [
       { id: 'control', title: '执行控制' },
-      { id: 'terminal', title: mountedMulti ? `t1 · ${primaryMounted?.role || primaryMounted?.label || '终端'}` : '终端' },
+      { id: 'terminal', title: 'AI终端' },
       { id: 'toolbox', title: '工具箱' }
     ]
-    for (const item of mountedExtras) {
-      items.push({
-        id: `mounted:${item.id}`,
-        title: `${item.id} · ${item.role || item.label}`,
-        closable: true,
-        closeTitle: '移除此 AI 终端（移除后 AI 将不再访问）'
-      })
-    }
     if (questionChatOpen) items.push({ id: 'question', title: '侧边聊天', closable: true, closeDisabled: questionChatCreating })
     if (monitorOpen) items.push({ id: 'monitor', title: '任务管理器', closable: true })
     if (backgroundTasksOpen) items.push({
@@ -1052,7 +1072,7 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
     if (githubRepositoriesOpen) items.push({ id: 'github', title: 'GitHub 仓库管理', closable: true })
     for (const item of extraTerminals ?? []) items.push({ id: `extra:${item.id}`, title: item.title, closable: true })
     return items
-  }, [questionChatOpen, questionChatCreating, monitorOpen, backgroundTasksOpen, activeBackgroundTaskCount, scheduledTasksOpen, githubRepositoriesOpen, extraTerminals, mountedMulti, primaryMounted, mountedExtras])
+  }, [questionChatOpen, questionChatCreating, monitorOpen, backgroundTasksOpen, activeBackgroundTaskCount, scheduledTasksOpen, githubRepositoriesOpen, extraTerminals])
   const panelTabIds = useMemo(() => panelTabs.map(item => item.id), [panelTabs])
   const panelTabIdsRef = useRef(panelTabIds)
   panelTabIdsRef.current = panelTabIds
@@ -1063,9 +1083,9 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
     const previous = previousPanelTabIdsRef.current
     previousPanelTabIdsRef.current = panelTabIds
     if (panelTabIds.includes(panelTab) || (extraTerminals === null && panelTab.startsWith('extra:'))) return
-    const next = (panelTab.startsWith('extra:') || panelTab.startsWith('mounted:')) && dual ? 'terminal' : adjacentPanelTab(previous, panelTab, panelTabIds)
+    const next = panelTab.startsWith('extra:') && dual ? 'terminal' : adjacentPanelTab(previous, panelTab, panelTabIds)
     setPanelTab(current => current === panelTab ? next : current)
-  }, [extraTerminals, mountedExtras, panelTab, panelTabIds, dual])
+  }, [extraTerminals, panelTab, panelTabIds, dual])
 
   const addExtraTerminal = useCallback(async (): Promise<void> => {
     if (creatingExtra || extraBlocked) return
@@ -1127,13 +1147,6 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
   }, [])
 
   const closePanelTab = (id: PanelTab): void => {
-    if (id.startsWith('mounted:')) {
-      const targetId = id.slice('mounted:'.length)
-      void window.api.removeMountedTerminal(targetId)
-        .then(state => setMountedTerminals(state))
-        .catch(error => setTerminalActionError(error instanceof Error ? error.message : '移除终端失败。'))
-      return
-    }
     if (id.startsWith('extra:')) {
       void closeExtraTerminal(id.slice('extra:'.length))
       return
@@ -1559,26 +1572,27 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
       const created = next.terminals.at(-1)
       if (created && !created.isPrimary) {
         setPanelCollapsed(false)
-        setPanelTab(`mounted:${created.id}`)
+        setPanelTab('terminal')
+        setActiveAiTerminalId(created.id)
       }
     } catch (error) {
       setTerminalActionError(error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') : '挂载本机 AI 终端失败。')
     }
   }, [sessionId, remoteTerminal, terminal?.cwd])
-  const addSshMountedTerminal = useCallback(async (draft: SshHostDraft, role = ''): Promise<void> => {
+  const addSshMountedTerminal = useCallback(async (draft: SshHostDraft): Promise<void> => {
     setTerminalActionError('')
     setSshBusy(true)
     try {
-      const next = await window.api.addSshMountedTerminal(sessionId, draft, role)
+      const next = await window.api.addSshMountedTerminal(sessionId, draft)
       setMountedTerminals(next)
       setSshHosts(await window.api.listSshHosts())
       setSshDialogOpen(false)
       setSshDialogMode('replace')
-      setMountRoleDraft('')
       const created = next.terminals.at(-1)
       if (created && !created.isPrimary) {
         setPanelCollapsed(false)
-        setPanelTab(`mounted:${created.id}`)
+        setPanelTab('terminal')
+        setActiveAiTerminalId(created.id)
       }
     } catch (error) {
       setTerminalActionError(error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') : '挂载 SSH AI 终端失败。')
@@ -1593,12 +1607,13 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
     const created = next.terminals.at(-1)
     if (created && !created.isPrimary) {
       setPanelCollapsed(false)
-      setPanelTab(`mounted:${created.id}`)
+      setPanelTab('terminal')
+      setActiveAiTerminalId(created.id)
     }
   }, [sessionId])
   const connectSsh = useCallback(async (draft: SshHostDraft): Promise<void> => {
     if (sshDialogMode === 'mount') {
-      await addSshMountedTerminal(draft, mountRoleDraft)
+      await addSshMountedTerminal(draft)
       return
     }
     setTerminalActionError('')
@@ -1613,7 +1628,7 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
     } finally {
       setSshBusy(false)
     }
-  }, [sshDialogMode, addSshMountedTerminal, mountRoleDraft])
+  }, [sshDialogMode, addSshMountedTerminal])
 
   /**
    * Jump straight to a saved host from the quick list.
@@ -2005,7 +2020,7 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
    * including the centered pending-question modal, hide it while they are open. The
    * recent-command popover is constrained to the terminal column so it leaves the chat page usable.
    */
-  const terminalModalOpen = terminalVisible && sshActive && sshFilesOpen
+  const terminalModalOpen = terminalVisible && effectiveAiTerminalId === PRIMARY_TERMINAL_ID && sshActive && sshFilesOpen
   const remoteRipgrepRetry = remoteRipgrep?.availability === 'missing' && remoteRipgrep.prompt === 'pending' && remoteRipgrepDeferred === remoteRipgrep.connectionId
   const remoteRipgrepVisible = remoteRipgrep?.availability === 'missing' && ['pending', 'sending', 'uncertain'].includes(remoteRipgrep.prompt) && remoteRipgrepDeferred !== remoteRipgrep.connectionId &&
     !sshDialogOpen && !terminalModalOpen && !pdfPreview && !sshTextEditor && !imagePreview && !globalModalOpen && !promptOpen && !toolsOpen && !toolWindowOpen && !commandPreviewOpen &&
@@ -2838,7 +2853,6 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
                 if (item === 'mounted-local') void addLocalMountedTerminal()
                 else if (item === 'mounted-ssh') {
                   setSshDialogMode('mount')
-                  setMountRoleDraft('')
                   setSshDialogOpen(true)
                   void window.api.listSshHosts().then(setSshHosts).catch(() => {})
                 } else if (item === 'mounted-web2term') {
@@ -3198,22 +3212,6 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
               : !interceptor?.installed || !interceptor.enabled || !interceptor.promptInjectionEnabled ? '请先启用当前对话的终端模式和提示词注入'
                 : taskRunning ? '请等待当前 AI 任务结束后再登录' : null} /> : null}
 
-        {mountedExtras.map((item) => {
-          const visible = !panelCollapsed && panelTab === `mounted:${item.id}`
-          const pendingForTerminal = waiting.filter(record => record.terminalId === item.id)
-          return <MountedTerminalPane
-            key={item.id}
-            sessionId={sessionId}
-            terminal={item}
-            visible={visible}
-            error={terminalActionError}
-            pendingExecutions={pendingForTerminal}
-            onRunExecution={messageId => void runExecution(messageId)}
-            onSkipExecution={messageId => void skipExecution(messageId)}
-            onError={setTerminalActionError}
-          />
-        })}
-
         {(extraTerminals ?? []).map((item) => {
           const visible = !panelCollapsed && (pairing ? paired?.id === item.id : panelTab === `extra:${item.id}`)
           const sameSshHost = item.sshHostId === ssh?.hostId
@@ -3238,98 +3236,123 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
         {extraTerminals === null ? !extraError && <span>正在读取终端…</span> : <button type="button" disabled={creatingExtra || !!extraBlocked} onClick={() => void addExtraTerminal()}>
           <WorkspaceIcon name="Plus" />{creatingExtra ? '正在创建…' : '新建附加终端'}</button>}
       </div>}
-      <section ref={toolboxPaneRef} className="terminal-pane panel__view" data-main-terminal={dual || undefined} hidden={panelTab !== 'terminal' && !pairing} aria-label="终端">
-        <div className="terminal-pane__meta">
-          <div className="terminal-pane__location">
-            {mountedMulti ? (
-              editingPrimaryRole ? (
-                <form className="mounted-terminal-pane__inline-form" onSubmit={(event) => {
-                  event.preventDefault()
-                  setEditingPrimaryRole(false)
-                  void window.api.setMountedTerminalRole(PRIMARY_TERMINAL_ID, primaryRoleDraft.trim())
-                    .then(state => setMountedTerminals(state))
-                    .catch(error => setTerminalActionError(error instanceof Error ? error.message : '更新角色说明失败。'))
-                }}>
-                  <input
-                    type="text"
-                    value={primaryRoleDraft}
-                    maxLength={64}
-                    autoFocus
-                    placeholder="t1 角色（发给 AI）"
-                    onChange={event => setPrimaryRoleDraft(event.target.value)}
-                    onKeyDown={event => {
-                      if (event.key === 'Escape') {
-                        setEditingPrimaryRole(false)
-                        setPrimaryRoleDraft(primaryMounted?.role ?? '')
-                      }
-                    }}
-                    onBlur={event => {
-                      if (event.currentTarget.form?.contains(event.relatedTarget as Node | null)) return
-                      setEditingPrimaryRole(false)
-                      setPrimaryRoleDraft(primaryMounted?.role ?? '')
-                    }}
-                  />
-                  <button type="submit" className="panel__sync" onMouseDown={event => event.preventDefault()}>保存</button>
-                </form>
-              ) : (
-                <button type="button" className="mounted-terminal-badge"
-                  title="点击编辑主终端 t1 发送给 AI 的角色说明（独立于 SSH 昵称）"
-                  onClick={() => setEditingPrimaryRole(true)}>
-                  t1 · AI{primaryMounted?.role ? ` · ${primaryMounted.role}` : ''}
+      <section ref={toolboxPaneRef} className="terminal-pane panel__view" data-main-terminal={dual || undefined} hidden={panelTab !== 'terminal' && !pairing} aria-label="AI终端">
+        {mountedMulti ? (
+          <div className="ai-terminal-switcher" role="tablist" aria-label="已挂载 AI 终端">
+            {mountedTerminals.terminals.map((item) => {
+              const selected = effectiveAiTerminalId === item.id
+              const pendingCount = waitingCountByTerminal.get(item.id) ?? 0
+              const dotTone = item.running ? 'running' : item.status
+              const displayLabel = item.label || (item.isPrimary
+                ? (sshActive ? ssh.name || 'SSH' : web2termActive ? terminal?.transport?.deviceName || '设备' : '本机')
+                : item.id)
+              const titleParts = [`${item.id} · ${displayLabel}`]
+              if (item.target && item.target !== displayLabel) titleParts.push(item.target)
+              if (item.running) titleParts.push('执行中')
+              if (pendingCount > 0) titleParts.push(`${pendingCount} 条待处理`)
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  title={titleParts.join(' · ')}
+                  className={`ai-terminal-switcher__item${selected ? ' ai-terminal-switcher__item--active' : ''}`}
+                  onClick={() => setActiveAiTerminalId(item.id)}
+                >
+                  <span className={`ai-terminal-switcher__dot ai-terminal-switcher__dot--${dotTone}`} aria-hidden="true" />
+                  <span className="ai-terminal-switcher__label">{item.id} · {displayLabel}</span>
+                  {pendingCount > 0 ? (
+                    <span className="ai-terminal-switcher__badge" aria-label={`${pendingCount} 条待处理`}>
+                      {pendingCount > 99 ? '99+' : pendingCount}
+                    </span>
+                  ) : null}
                 </button>
               )
-            ) : null}
-            {sshActive ? (
-              <SshTerminalLocation
-                name={ssh.name || 'SSH'}
-                target={ssh.target}
-                cwd={sshCwd}
-                ptyCwd={ssh.ptyCwd}
-                message={ssh.message}
-                connected={ssh.status === 'connected'}
-                canEdit={ssh.status === 'connected'}
-                editing={sshCwdEditing}
-                onEdit={setSshCwdEditing}
-                onPick={(path) => void applyCwd(path)}
-              />
-            ) : <>
-              <span className="terminal-pane__id" title={web2termActive
-                ? [terminal?.transport?.deviceId, terminal?.transport?.message, terminal?.transport?.logPath && '日志：' + terminal.transport.logPath].filter(Boolean).join('\n')
-                : undefined}>
-                {web2termActive ? 'web2term · ' + (terminal?.transport?.deviceName || '设备')
-                  : '本机' + (terminal?.shellLabel ? ' · ' + terminal.shellLabel : '')}
-              </span>
-              {cwdDraft !== null ? (
-                <form className="terminal-pane__cwd-form" onSubmit={submitCwd}>
-                  <input
-                    className="terminal-pane__cwd-input"
-                    value={cwdDraft}
-                    spellCheck={false}
-                    autoFocus
-                    aria-label="终端目录"
-                    onFocus={(event) => event.currentTarget.select()}
-                    onChange={(event) => setCwdDraft(event.target.value)}
-                    onBlur={() => setCwdDraft(null)}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Escape') setCwdDraft(null)
-                    }}
+            })}
+          </div>
+        ) : null}
+        <div className="ai-terminal-body" hidden={effectiveAiTerminalId !== PRIMARY_TERMINAL_ID}>
+        <div className="terminal-pane__meta">
+          <div className="terminal-pane__location">
+            {(() => {
+              const primaryBadge = mountedMulti ? (
+                <span className="mounted-terminal-badge" title="当前对话的主终端 t1">t1 · AI</span>
+              ) : null
+              const primaryTrailing = mountedMulti && primaryMounted ? (
+                <>
+                  <span className={`mounted-terminal-status mounted-terminal-status--${primaryMounted.status}`}>
+                    {MOUNTED_STATUS_LABELS[primaryMounted.status]}
+                  </span>
+                  {primaryMounted.running ? <span className="badge">执行中</span> : null}
+                </>
+              ) : null
+              if (sshActive) {
+                return (
+                  <SshTerminalLocation
+                    name={ssh.name || 'SSH'}
+                    target={ssh.target}
+                    cwd={sshCwd}
+                    ptyCwd={ssh.ptyCwd}
+                    message={ssh.message}
+                    connected={ssh.status === 'connected'}
+                    canEdit={ssh.status === 'connected'}
+                    editing={sshCwdEditing}
+                    badge={primaryBadge}
+                    trailing={primaryTrailing}
+                    onEdit={setSshCwdEditing}
+                    onPick={(path) => void applyCwd(path)}
                   />
-                </form>
-              ) : (
-                <span className={!web2termActive || terminal?.alive ? 'terminal-pane__directory terminal-pane__directory--editable' : 'terminal-pane__directory'}
-                  title={[terminal?.cwd, !web2termActive || terminal?.alive ? '双击编辑目录' : ''].filter(Boolean).join('\n')}
-                  onDoubleClick={() => {
-                    if (!web2termActive || terminal?.alive) setCwdDraft(terminal?.cwd ?? '')
-                  }}>
-                  {terminal?.cwd || '等待确定工作目录…'}
+                )
+              }
+              const idLabel = (
+                <span className="terminal-pane__id" title={web2termActive
+                  ? [terminal?.transport?.deviceId, terminal?.transport?.message, terminal?.transport?.logPath && '日志：' + terminal.transport.logPath].filter(Boolean).join('\n')
+                  : undefined}>
+                  {web2termActive ? 'web2term · ' + (terminal?.transport?.deviceName || '设备')
+                    : '本机' + (terminal?.shellLabel ? ' · ' + terminal.shellLabel : '')}
                 </span>
-              )}
-            </>}
+              )
+              return <>
+                {primaryBadge || primaryTrailing ? (
+                  <div className="terminal-pane__title-row">
+                    {primaryBadge}
+                    {idLabel}
+                    {primaryTrailing}
+                  </div>
+                ) : idLabel}
+                {cwdDraft !== null ? (
+                  <form className="terminal-pane__cwd-form" onSubmit={submitCwd}>
+                    <input
+                      className="terminal-pane__cwd-input"
+                      value={cwdDraft}
+                      spellCheck={false}
+                      autoFocus
+                      aria-label="终端目录"
+                      onFocus={(event) => event.currentTarget.select()}
+                      onChange={(event) => setCwdDraft(event.target.value)}
+                      onBlur={() => setCwdDraft(null)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Escape') setCwdDraft(null)
+                      }}
+                    />
+                  </form>
+                ) : (
+                  <span className={!web2termActive || terminal?.alive ? 'terminal-pane__directory terminal-pane__directory--editable' : 'terminal-pane__directory'}
+                    title={[terminal?.cwd, !web2termActive || terminal?.alive ? '双击编辑目录' : ''].filter(Boolean).join('\n')}
+                    onDoubleClick={() => {
+                      if (!web2termActive || terminal?.alive) setCwdDraft(terminal?.cwd ?? '')
+                    }}>
+                    {terminal?.cwd || '等待确定工作目录…'}
+                  </span>
+                )}
+              </>
+            })()}
           </div>
           <TerminalActionsMenu
             containerRef={toolboxPaneRef}
             triggerRef={terminalSwitchRef}
-            visible={terminalVisible && chatSurfaceVisible}
+            visible={terminalVisible && effectiveAiTerminalId === PRIMARY_TERMINAL_ID && chatSurfaceVisible}
             mode={sshActive ? 'ssh' : web2termActive ? 'web2term' : 'local'}
             connected={sshActive ? ssh?.status === 'connected' : web2termActive ? Boolean(terminal?.alive) : true}
             reconnecting={sshActive ? ssh?.status === 'connecting' : terminal?.transport?.status === 'connecting'}
@@ -3566,26 +3589,26 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
               scrollback — so "what is it doing right now, and why" meant reading
               back up through the terminal to find it.
             */}
-            {currentExecution ? (
+            {primaryCurrentExecution ? (
               <div className="current">
                 <div className="current__head">
-                  <span className={statusTone(currentExecution.status)}>
-                    {executionLabel(currentExecution)}
+                  <span className={statusTone(primaryCurrentExecution.status)}>
+                    {executionLabel(primaryCurrentExecution)}
                   </span>
-                  {currentExecution.targetLabel ? (
-                    <span className="mounted-terminal-badge" title={`执行目标：${currentExecution.targetLabel}`}>
-                      {currentExecution.targetLabel}
+                  {primaryCurrentExecution.targetLabel ? (
+                    <span className="mounted-terminal-badge" title={`执行目标：${primaryCurrentExecution.targetLabel}`}>
+                      {primaryCurrentExecution.targetLabel}
                     </span>
                   ) : null}
                   <span
                     className="current__desc"
-                    title={currentExecution.description || undefined}
+                    title={primaryCurrentExecution.description || undefined}
                   >
-                    {currentExecution.description || '（模型没有给出说明）'}
+                    {primaryCurrentExecution.description || '（模型没有给出说明）'}
                   </span>
-                  <span className="current__code">{currentExecution.kind === 'read_files' ? '文件读取' : currentExecution.background ? '后台任务 · 软件监控' : `超时 ${currentExecution.timeoutSeconds}s`}</span>
-                  {currentExecution.exitCode !== null ? (
-                    <span className="current__code">退出码 {currentExecution.exitCode}</span>
+                  <span className="current__code">{primaryCurrentExecution.kind === 'read_files' ? '文件读取' : primaryCurrentExecution.background ? '后台任务 · 软件监控' : `超时 ${primaryCurrentExecution.timeoutSeconds}s`}</span>
+                  {primaryCurrentExecution.exitCode !== null ? (
+                    <span className="current__code">退出码 {primaryCurrentExecution.exitCode}</span>
                   ) : null}
                 </div>
                 <div className="current__command-wrap">
@@ -3596,8 +3619,8 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
                     aria-label="查看完整指令"
                     aria-haspopup="dialog"
                     onClick={() => setCommandPreview({
-                      command: currentExecution.command,
-                      description: currentExecution.description,
+                      command: primaryCurrentExecution.command,
+                      description: primaryCurrentExecution.description,
                       language: posixTerminal ? 'shell' : 'powershell'
                     })}
                   >
@@ -3606,14 +3629,14 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
                       <path d="M2.5 7.5h15M5.5 5.5h.01M8 5.5h.01" />
                     </svg>
                   </button>
-                  <pre className="current__command">{currentExecution.command || '（空命令）'}</pre>
+                  <pre className="current__command">{primaryCurrentExecution.command || '（空命令）'}</pre>
                 </div>
               </div>
             ) : null}
 
-            {waiting.length > 0 ? (
+            {waitingForPrimary.length > 0 ? (
               <div className="pending">
-                {waiting.map((record) => (
+                {waitingForPrimary.map((record) => (
                   <div key={record.messageId} className="pending__item">
                     <span className={record.status === 'blocked' ? 'badge badge--warn' : 'badge'}>
                       {executionLabel(record)}
@@ -3658,7 +3681,7 @@ ${record.command}`
             <TerminalTranscript
               lines={sshActive ? ssh?.lines : terminal?.lines}
               posix={posixTerminal}
-              visible={terminalVisible}
+              visible={terminalVisible && effectiveAiTerminalId === PRIMARY_TERMINAL_ID}
               emptyMessage={sshActive ? ssh?.message || '正在连接…'
                 : web2termActive ? terminal?.transport?.message || '正在连接设备…'
                   : '还没有输出。在下面直接输入命令，或让模型在这里执行。'}
@@ -3684,6 +3707,25 @@ ${record.command}`
               onInterrupt={() => void interruptTerminal()}
             />}
           </>
+        </div>
+        {mountedExtras.map((item) => {
+          const visible = terminalVisible && effectiveAiTerminalId === item.id
+          const pendingForTerminal = waiting.filter(record => record.terminalId === item.id)
+          return <MountedTerminalPane
+            key={item.id}
+            sessionId={sessionId}
+            terminal={item}
+            visible={visible}
+            embedded
+            actionsContainerRef={toolboxPaneRef}
+            actionsVisible={chatSurfaceVisible}
+            error={terminalActionError}
+            pendingExecutions={pendingForTerminal}
+            onRunExecution={messageId => void runExecution(messageId)}
+            onSkipExecution={messageId => void skipExecution(messageId)}
+            onError={setTerminalActionError}
+          />
+        })}
       </section>
       </aside>
 
@@ -3725,8 +3767,14 @@ ${record.command}`
         ) : null}
         {embed.isLoading && <span className="dot dot--busy" role="status" aria-label="网页加载中" />}
         {isFocusView ? <span className="workbench-page-status">{embed.isLoading ? '网页加载中' : taskRunning ? automation?.paused ? '任务已暂停' : '任务进行中' : chatTargetLabel}</span> : executionBar}
-        {waiting.length > 0 && <button type="button" className="workbench-waiting" title="在主终端查看待处理指令"
-            onClick={() => { setPanelTab('terminal'); setPanelCollapsed(false) }}>待处理 · {waiting.length}</button>}
+        {waiting.length > 0 && <button type="button" className="workbench-waiting" title="在 AI终端 中查看待处理指令"
+            onClick={() => {
+              setPanelTab('terminal')
+              setPanelCollapsed(false)
+              if (mountedMulti && waiting.length > 0 && !waitingCountByTerminal.get(effectiveAiTerminalId)) {
+                setActiveAiTerminalId(waiting[0].terminalId || PRIMARY_TERMINAL_ID)
+              }
+            }}>待处理 · {waiting.length}</button>}
         <span className="statusbar__spacer" />
         <ToolWindowDock sessionId={sessionId} />
         {showQuestionShortcut ? (
@@ -3951,7 +3999,7 @@ ${record.command}`
                               setSshDraft({ id: saved.id, name: saved.name, host: saved.host, port: saved.port, username: saved.username, password: '', proxy: saved.proxy })
                               return
                             }
-                            void addSshMountedTerminal({ id: saved.id, name: saved.name, host: saved.host, port: saved.port, username: saved.username, password: '', proxy: saved.proxy }, mountRoleDraft)
+                            void addSshMountedTerminal({ id: saved.id, name: saved.name, host: saved.host, port: saved.port, username: saved.username, password: '', proxy: saved.proxy })
                             return
                           }
                           setSshDialogOpen(false)
@@ -3987,12 +4035,6 @@ ${record.command}`
                     <span>显示名称</span>
                     <input className="ssh-connect__input" value={sshDraft.name} placeholder="我的服务器" onChange={(event) => setSshDraft({ ...sshDraft, name: event.target.value })} />
                   </label>
-                  {sshDialogMode === 'mount' ? (
-                    <label className="ssh-connect__field">
-                      <span>角色说明（可选，发给 AI）</span>
-                      <input className="ssh-connect__input" value={mountRoleDraft} maxLength={64} placeholder="如：后端 API / 测试机（独立于主机昵称）" onChange={(event) => setMountRoleDraft(event.target.value)} />
-                    </label>
-                  ) : null}
 
                   <div className="ssh-connect__row">
                     <label className="ssh-connect__field ssh-connect__field--grow">

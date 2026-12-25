@@ -30,6 +30,7 @@ import type {
 import type { ManagedSessionSummary, WorkspaceProject } from '@shared/types'
 import AppPopover from './AppPopover'
 import GroupAgentAssistantPanel from './GroupAgentAssistantPanel'
+import GroupAgentTerminalsSection from './GroupAgentTerminalsSection'
 import './GroupDialogs.css'
 
 function cleanError(error: unknown): string {
@@ -790,6 +791,19 @@ export function GroupAgentDialog({ groupId, groupTitle = '', groupDispatchMode =
             </div> : null}
           </>}
         </div> : null}
+        {isEdit && editingAgent ? (
+          <GroupAgentTerminalsSection
+            sessionId={editingAgent.sessionId}
+            disabled={interactionBusy}
+            refreshKey={JSON.stringify([
+              editingState?.kind ?? '',
+              editingState?.target ?? '',
+              editingState?.cwd ?? '',
+              editingState?.terminalCount ?? 1,
+              editingState?.terminalTargets ?? []
+            ])}
+          />
+        ) : null}
         <SyncOptionCheck
           checked={syncDirectMessages}
           label="把该 Agent 自身单聊视图里直接发起的消息与回复同步到群时间线"

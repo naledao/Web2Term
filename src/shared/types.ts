@@ -356,6 +356,17 @@ export const IpcChannels = {
   groupAddPlatformAccount: 'group:add-platform-account',
   groupUpdateAgent: 'group:update-agent',
   groupSetAgentCwd: 'group:set-agent-cwd',
+  groupAgentTerminalsGet: 'group:agent-terminals-get',
+  groupAgentTerminalAddLocal: 'group:agent-terminal-add-local',
+  groupAgentTerminalAddSsh: 'group:agent-terminal-add-ssh',
+  groupAgentTerminalAddWeb2term: 'group:agent-terminal-add-web2term',
+  groupAgentTerminalRemove: 'group:agent-terminal-remove',
+  groupAgentTerminalSetRole: 'group:agent-terminal-set-role',
+  groupAgentTerminalSetCwd: 'group:agent-terminal-set-cwd',
+  groupAgentTerminalReconnect: 'group:agent-terminal-reconnect',
+  groupAgentTerminalReset: 'group:agent-terminal-reset',
+  groupAgentTerminalDisconnectSsh: 'group:agent-terminal-disconnect-ssh',
+  groupAgentTerminalCloseWeb2term: 'group:agent-terminal-close-web2term',
   groupCreateAgentWorktree: 'group:create-agent-worktree',
   groupRemoveAgentWorktree: 'group:remove-agent-worktree',
   groupGetAgentWorktreeStatus: 'group:get-agent-worktree-status',
@@ -3472,6 +3483,17 @@ export interface AppApi {
   addGroupPlatformAccount(platformId: AccountPlatformId, label: string): Promise<PlatformAccount>
   updateGroupAgent(agentId: string, patch: import('./group-chat').UpdateGroupAgentDraft): Promise<import('./group-chat').GroupAgent>
   setGroupAgentCwd(agentId: string, cwd: string): Promise<import('./group-chat').GroupAgent>
+  getGroupAgentTerminals(sessionId: string): Promise<MountedTerminalsState>
+  addGroupAgentLocalTerminal(sessionId: string, cwd: string, role?: string): Promise<MountedTerminalsState>
+  addGroupAgentSshTerminal(sessionId: string, draft: SshHostDraft, role?: string): Promise<MountedTerminalsState>
+  addGroupAgentWeb2termTerminal(sessionId: string, device: { agentId: string; deviceName: string; shellKind?: 'windows' | 'posix' }, role?: string): Promise<MountedTerminalsState>
+  removeGroupAgentTerminal(sessionId: string, terminalId: string): Promise<MountedTerminalsState>
+  setGroupAgentTerminalRole(sessionId: string, terminalId: string, role: string): Promise<MountedTerminalsState>
+  setGroupAgentTerminalCwd(sessionId: string, terminalId: string, path: string): Promise<MountedTerminalsState>
+  reconnectGroupAgentTerminal(sessionId: string, terminalId: string): Promise<MountedTerminalsState>
+  resetGroupAgentTerminal(sessionId: string, terminalId: string): Promise<MountedTerminalsState>
+  disconnectGroupAgentSshTerminal(sessionId: string, terminalId: string): Promise<MountedTerminalsState>
+  closeGroupAgentWeb2termTerminal(sessionId: string, terminalId: string): Promise<MountedTerminalsState>
   createGroupAgentWorktree(agentId: string, options?: import('./group-chat').GroupWorktreeOptions): Promise<import('./group-chat').GroupAgent>
   removeGroupAgentWorktree(agentId: string, options?: import('./group-chat').GroupWorktreeRemoveOptions): Promise<import('./group-chat').GroupAgent>
   getGroupAgentWorktreeStatus(agentId: string): Promise<import('./group-chat').GroupWorktreeStatus>

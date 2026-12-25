@@ -1,45 +1,47 @@
-.mounted-terminal-pane__meta {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.mounted-terminal-pane__head,
-.mounted-terminal-pane__sub {
+.terminal-pane__title-row {
   display: flex;
   align-items: center;
   gap: 6px;
-  flex-wrap: wrap;
+  min-width: 0;
+  flex-wrap: nowrap;
+}
+
+.terminal-pane__title-row > .terminal-pane__id {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.terminal-pane__title-row > .mounted-terminal-badge,
+.terminal-pane__title-row > .mounted-terminal-status,
+.terminal-pane__title-row > .badge {
+  flex: none;
+  white-space: nowrap;
 }
 
 .mounted-terminal-badge {
   display: inline-flex;
   align-items: center;
-  padding: 2px 7px;
+  padding: 1px 7px;
   border-radius: 999px;
   font-size: 11px;
   font-weight: 600;
+  line-height: 1.4;
   color: var(--accent);
   background: var(--accent-soft);
   border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
   white-space: nowrap;
 }
 
-.mounted-terminal-pane__label {
-  font-weight: 600;
-  font-size: 12px;
-  max-width: 240px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .mounted-terminal-status {
   font-size: 11px;
+  line-height: 1.4;
   padding: 1px 6px;
   border-radius: 999px;
   border: 1px solid var(--border);
   color: var(--text-muted);
+  white-space: nowrap;
 }
 
 .mounted-terminal-status--connected,
@@ -53,40 +55,112 @@
   border-color: color-mix(in srgb, var(--danger) 35%, transparent);
 }
 
-.mounted-terminal-pane__chip {
-  font-size: 11px;
-  padding: 2px 8px;
-  border-radius: 6px;
+.ai-terminal-switcher {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 13px;
+  border-bottom: 1px solid var(--border);
+  background: var(--workbench-paper);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  flex: none;
+}
+
+.ai-terminal-switcher__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  max-width: 220px;
+  padding: 4px 10px;
+  border-radius: 999px;
   border: 1px solid var(--border);
   background: transparent;
-  color: inherit;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.25;
   cursor: pointer;
-  max-width: 100%;
+  white-space: nowrap;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.ai-terminal-switcher__item:hover {
+  color: var(--text);
+  background: var(--accent-soft);
+}
+
+.ai-terminal-switcher__item--active {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  font-weight: 600;
+}
+
+.ai-terminal-switcher__label {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.mounted-terminal-pane__chip:hover {
-  background: var(--accent-soft);
+.ai-terminal-switcher__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex: none;
+  background: var(--text-muted);
+  opacity: 0.6;
 }
 
-.mounted-terminal-pane__inline-form {
+.ai-terminal-switcher__dot--connected,
+.ai-terminal-switcher__dot--ready {
+  background: var(--ok);
+  opacity: 1;
+}
+
+.ai-terminal-switcher__dot--connecting,
+.ai-terminal-switcher__dot--running {
+  background: var(--busy);
+  opacity: 1;
+}
+
+.ai-terminal-switcher__dot--error {
+  background: var(--danger);
+  opacity: 1;
+}
+
+.ai-terminal-switcher__badge {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  flex: none;
+  color: var(--busy);
+  background: color-mix(in srgb, var(--busy) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--busy) 36%, transparent);
 }
 
-.mounted-terminal-pane__inline-form input {
-  font-size: 11px;
-  padding: 2px 6px;
-  border-radius: 5px;
-  border: 1px solid var(--border);
-  background: var(--bg-elevated);
-  color: inherit;
-  min-width: 160px;
+.ai-terminal-body,
+.mounted-terminal-pane--embedded {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
 }
 
-.mounted-terminal-pane__cwd-form input {
-  min-width: 240px;
+.ai-terminal-body[hidden],
+.mounted-terminal-pane--embedded[hidden] {
+  display: none;
+}
+
+.panel[data-paired] [data-main-terminal] .mounted-terminal-pane__meta::before {
+  content: none;
 }
