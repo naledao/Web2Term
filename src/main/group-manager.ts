@@ -7,12 +7,14 @@ import {
   GROUP_DEFAULT_AGENT_FIRST,
   GROUP_HANDOFF_MARKER,
   GROUP_JOIN_MARKER,
+  GROUP_MAX_BATCH_ADD_AGENTS,
   GROUP_MAX_BATCH_BYTES,
   GROUP_MAX_FILES,
   GROUP_MAX_RELAY_DISPATCHES_PER_TURN,
   GROUP_USER_TEXT_MAX,
   extractGroupPromptHint,
   isGroupAllOrder,
+  isGroupColor,
   isReservedGroupAgentName,
   neutralizeForeignCodeBlocks,
   accountSlotKey,
@@ -23,6 +25,7 @@ import {
   normalizeGroupAgentName,
   normalizeGroupTitle,
   parseGroupMentions,
+  pickNextAgentColor,
   sanitizeGroupAttachmentFileName,
   toGroupExecutionSummary,
   validGroupFiles
@@ -66,7 +69,7 @@ import {
   replaceMemberNameReferences
 } from '../shared/group-role-sync'
 import type { AccountPlatformId, PlatformAccount } from '../shared/platform-accounts'
-import { DEFAULT_PLATFORM_ACCOUNT_ID, supportsPlatformAccounts } from '../shared/platform-accounts'
+import { ACCOUNT_PLATFORMS, DEFAULT_PLATFORM_ACCOUNT_ID, supportsPlatformAccounts } from '../shared/platform-accounts'
 import type { EmbedBounds, ExecutionRecord, InterceptorStatus, PendingQuestion } from '../shared/types'
 import type { TaskQuestionRequest } from '../shared/task-clarification'
 import type { FocusSendOutcome, FocusStopOutcome } from '../shared/focus-chat'
@@ -705,6 +708,166 @@ export class GroupManager {
     if (!removed) return
     this.deps.getRuntime(removed.sessionId)?.setGroupId(null)
     this.deps.archiveMemberSession(removed.sessionId)
+  }
+
+  addAgentsBatch(groupId: string, drafts: AddGroupAgentDraft[]): GroupAgent[] {
+    const group = this.deps.store.getGroup(groupId)
+    if (!group || group.archivedAt !== null || this.archiving.has(groupId) || this.resetting.has(groupId)) {
+      throw new Error('群聊不可用。')
+    }
+    if (!Array.isArray(drafts) || drafts.length === 0) {
+      throw new Error('请至少添加一个 Agent。')
+    }
+    if (drafts.length > GROUP_MAX_BATCH_ADD_AGENTS) {
+      throw new Error(`单次最多批量创建 ${GROUP_MAX_BATCH_ADD_AGENTS} 个 Agent。`)
+    }
+
+    const existingAgentsBeforeBatch = this.deps.store.listAgents(groupId)
+    const existingNamesLower = new Set(existingAgentsBeforeBatch.map(agent => agent.name.toLowerCase()))
+    const batchNamesLower = new Set<string>()
+    const accountsCache = new Map<AccountPlatformId, PlatformAccount[]>()
+    const getAccounts = (platformId: AccountPlatformId): PlatformAccount[] => {
+      let list = accountsCache.get(platformId)
+      if (!list) {
+        list = this.deps.listAccounts(platformId)
+        accountsCache.set(platformId, list)
+      }
+      return list
+    }
+
+    // Validate the entire batch before creating any runtime or database row.
+    const prepared: Array<{
+      name: string
+      color?: string
+      rolePrompt?: string
+      platformId: string
+      accountId: string
+      syncDirectMessages?: boolean
+      syncTaskResults?: boolean
+      requestedLocalCwd: string
+    }> = []
+
+    for (let i = 0; i < drafts.length; i++) {
+      const draft = drafts[i]
+      if (!draft || typeof draft !== 'object') {
+        throw new Error(`第 ${i + 1} 位成员配置无效。`)
+      }
+      if (draft.createWorktree) {
+        throw new Error('批量创建暂不支持同时创建 Git worktree，请在创建后进入单个成员编辑开启。')
+      }
+      const name = normalizeGroupAgentName(draft.name)
+      if (!name) throw new Error(`第 ${i + 1} 位成员名称不能为空。`)
+      this.assertAgentNameNotReserved(groupId, name)
+      const lower = name.toLowerCase()
+      if (existingNamesLower.has(lower)) {
+        throw new Error(`名称「${name}」与本群现有成员重名。`)
+      }
+      if (batchNamesLower.has(lower)) {
+        throw new Error(`本批方案中存在重名成员「${name}」。`)
+      }
+      batchNamesLower.add(lower)
+
+      const platformId = String(draft.platformId ?? '')
+      if (!supportsPlatformAccounts(platformId)) {
+        throw new Error(`第 ${i + 1} 位成员「${name}」所选平台不支持：${platformId || '（空）'}。`)
+      }
+      const accountId = draft.accountId || DEFAULT_PLATFORM_ACCOUNT_ID
+      if (!getAccounts(platformId).some(account => account.id === accountId && !account.cleanupPending)) {
+        throw new Error(`第 ${i + 1} 位成员「${name}」所选账号已不可用，请重新选择。`)
+      }
+
+      const requestedLocalCwd = draft.localCwd?.trim() || ''
+      if (draft.localCwd !== undefined && !requestedLocalCwd) {
+        throw new Error(`第 ${i + 1} 位成员「${name}」的工作目录不能为空。`)
+      }
+      if (requestedLocalCwd) {
+        if (group.sshHostId) {
+          throw new Error('SSH 群聊不支持为新成员指定本机目录。')
+        }
+        if (!this.deps.worktreeService?.isDirectory(requestedLocalCwd)) {
+          throw new Error(`指定的本机工作目录不存在：${requestedLocalCwd}`)
+        }
+      }
+
+      prepared.push({
+        name,
+        color: draft.color,
+        rolePrompt: draft.rolePrompt,
+        platformId,
+        accountId,
+        syncDirectMessages: draft.syncDirectMessages,
+        syncTaskResults: draft.syncTaskResults,
+        requestedLocalCwd
+      })
+    }
+
+    const usedColors = existingAgentsBeforeBatch.map(agent => agent.color)
+    const created: GroupAgent[] = []
+    let currentRuntimeId: string | null = null
+    try {
+      for (const item of prepared) {
+        const color = isGroupColor(item.color) ? item.color : pickNextAgentColor(usedColors)
+        usedColors.push(color)
+        const runtime = this.deps.createMemberRuntime({
+          group,
+          platformId: item.platformId,
+          accountId: item.accountId,
+          name: item.name,
+          ...(item.requestedLocalCwd ? { localCwd: item.requestedLocalCwd } : {})
+        })
+        currentRuntimeId = runtime.id
+        const agent = this.deps.store.addAgent({
+          groupId,
+          sessionId: runtime.id,
+          name: item.name,
+          color,
+          rolePrompt: item.rolePrompt,
+          platformId: item.platformId,
+          accountId: item.accountId,
+          syncDirectMessages: item.syncDirectMessages,
+          syncTaskResults: item.syncTaskResults
+        })
+        currentRuntimeId = null
+        if (runtime.getGroupId() !== groupId) runtime.setGroupId(groupId)
+        created.push(agent)
+      }
+    } catch (error) {
+      if (currentRuntimeId) this.deps.archiveMemberSession(currentRuntimeId)
+      for (let i = created.length - 1; i >= 0; i--) {
+        this.rollbackNewAgent(created[i].id)
+      }
+      throw error
+    }
+
+    // Bootstrapping an empty group creates one coherent team, so don't flag members as unsynced.
+    if (existingAgentsBeforeBatch.length > 0) {
+      const peersSnapshot = [...existingAgentsBeforeBatch]
+      for (const agent of created) {
+        this.recordRosterChange(groupId, {
+          id: randomUUID(),
+          kind: 'added',
+          agentId: agent.id,
+          name: agent.name,
+          platformId: agent.platformId,
+          createdAt: Date.now()
+        }, peersSnapshot)
+        peersSnapshot.push(agent)
+      }
+    }
+
+    const summaryList = created
+      .map(agent => `${agent.name}·${ACCOUNT_PLATFORMS[agent.platformId as AccountPlatformId]?.label ?? agent.platformId}`)
+      .join('、')
+    this.deps.store.appendMessage({
+      groupId,
+      senderKind: 'system',
+      senderName: '系统',
+      text: `已通过 AI 组队添加 ${created.length} 位成员（${summaryList}），继承当前群环境配置。`
+    })
+    this.deps.onSessionsChanged()
+    this.deps.onGroupsChanged()
+    this.deps.onGroupSnapshotChanged(groupId)
+    return created
   }
 
   addExistingSessionToGroup(

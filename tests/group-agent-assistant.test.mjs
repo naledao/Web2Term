@@ -599,3 +599,278 @@ test('a replaced assistant session ignores old success and error callbacks and p
   assert.equal(button('发送').disabled, false)
   assert.deepEqual(sends.map(send => send.sessionId), ['1', '2'])
 })
+
+test('buildTeamDesignAssistantInitialPrompt and follow-up include count, dispatch mode, and no private account info', () => {
+  const prompt = assistant.buildTeamDesignAssistantInitialPrompt('构建一个支持离线同步的桌面记账工具', {
+    groupId: 'g1',
+    groupTitle: '记账工具群',
+    dispatchMode: 'auto_relay',
+    mode: 'team_design',
+    existingAgents: [],
+    teamDesign: {
+      expectedCount: 4,
+      availablePlatforms: [
+        { id: 'claude', label: 'Claude' },
+        { id: 'chatgpt', label: 'ChatGPT' },
+        { id: 'gemini', label: 'Gemini' }
+      ]
+    },
+    includeGroupContext: true
+  })
+  assert.match(prompt, /<team_draft>/)
+  assert.match(prompt, /严格按预期输出 4 个角色/)
+  assert.match(prompt, /自动接力协作规则/)
+  assert.match(prompt, /【交接】@成员名/)
+  assert.match(prompt, /【汇总】@成员名/)
+  assert.match(prompt, /群名：记账工具群/)
+  assert.match(prompt, /claude \| chatgpt \| gemini/)
+  assert.match(prompt, /不要猜测或提及用户的账号或额度/)
+  assert.match(prompt, /【群聊任务目标】\n构建一个支持离线同步的桌面记账工具/)
+
+  const mentionPrompt = assistant.buildTeamDesignAssistantInitialPrompt('做一次方案讨论', {
+    groupId: 'g2',
+    groupTitle: '',
+    dispatchMode: 'mention',
+    mode: 'team_design',
+    existingAgents: [],
+    teamDesign: { expectedCount: 2 },
+    includeGroupContext: true
+  })
+  assert.doesNotMatch(mentionPrompt, /自动接力协作规则/)
+  assert.match(mentionPrompt, /仅 @点名/)
+
+  const followUp = assistant.buildTeamDesignAssistantFollowUpPrompt('把测试和评审合并成一个人', 3)
+  assert.match(followUp, /^把测试和评审合并成一个人/)
+  assert.match(followUp, /当前预期人数：3/)
+  assert.match(followUp, /不要只输出改动部分/)
+})
+
+test('parseTeamDraftFromReply handles fences, nested code, child tags, invalid platforms, duplicates, and truncation', () => {
+  const nestedPrompt = ['你是开发工程师。示例：', '```text', 'hello', '```'].join('\n')
+  const reply = [
+    '初版方案：',
+    '<team_draft><member name="旧角色"><role_prompt>旧职责</role_prompt></member></team_draft>',
+    '正式方案如下：',
+    '````xml',
+    '<team_draft>',
+    '<member name="@架构师\n" platform="CLAUDE">',
+    '<reason>负责整体方案</reason>',
+    '<role_prompt>你是架构师，不写业务代码。</role_prompt>',
+    '</member>',
+    '<member platform="invalid-site">',
+    '<name>开发工程师</name>',
+    '<reason>负责实现</reason>',
+    `<role_prompt>${nestedPrompt}</role_prompt>`,
+    '</member>',
+    '<member name="架构师" platform="gemini">',
+    '<reason>故意保留重名给 UI 告警</reason>',
+    '<role_prompt>你是重复名测试。</role_prompt>',
+    '</member>',
+    '</team_draft>',
+    '````',
+    '需要调整请继续说明。'
+  ].join('\n')
+
+  const parsed = assistant.parseTeamDraftFromReply(reply)
+  assert.equal(parsed.truncated, false)
+  assert.equal(parsed.teamDraft.length, 3)
+  assert.equal(parsed.teamDraft[0].name, '架构师')
+  assert.equal(parsed.teamDraft[0].platformId, 'claude')
+  assert.equal(parsed.teamDraft[0].reason, '负责整体方案')
+  assert.equal(parsed.teamDraft[1].name, '开发工程师')
+  assert.equal(parsed.teamDraft[1].platformId, undefined)
+  assert.equal(parsed.teamDraft[1].rolePrompt, nestedPrompt)
+  assert.equal(parsed.teamDraft[2].name, '架构师')
+  assert.equal(parsed.teamDraft[2].platformId, 'gemini')
+  assert.doesNotMatch(parsed.displayText, /你是架构师/)
+  assert.match(parsed.displayText, /正式方案如下：/)
+  assert.match(parsed.displayText, /需要调整请继续说明。/)
+
+  const clarifying = assistant.parseTeamDraftFromReply('你希望这个团队偏重调研，还是直接落地写代码？')
+  assert.equal(clarifying.teamDraft, null)
+  assert.equal(clarifying.displayText, '你希望这个团队偏重调研，还是直接落地写代码？')
+
+  const oversized = Array.from({ length: 15 }, (_, i) =>
+    `<member name="角色${i + 1}"><role_prompt>职责 ${i + 1}</role_prompt></member>`
+  ).join('\n')
+  const truncated = assistant.parseTeamDraftFromReply(`<team_draft>${oversized}</team_draft>`)
+  assert.equal(truncated.truncated, true)
+  assert.equal(truncated.teamDraft.length, groupChat.GROUP_MAX_BATCH_ADD_AGENTS)
+})
+
+test('assignDefaultSlotsForTeam prioritizes suggested free quota accounts and spreads across platforms', () => {
+  const accounts = {
+    claude: [{ id: 'c1', label: 'C1', hasQuota: true }],
+    chatgpt: [
+      { id: 'g1', label: 'G1', hasQuota: true },
+      { id: 'g2', label: 'G2', hasQuota: true }
+    ],
+    gemini: [{ id: 'm1', label: 'M1', hasQuota: false }],
+    deepseek: [{ id: 'd1', label: 'D1', hasQuota: true }],
+    aistudio: [{ id: 'a1', label: 'A1', hasQuota: true }]
+  }
+  const labels = { claude: 'Claude', chatgpt: 'ChatGPT', gemini: 'Gemini', deepseek: 'DeepSeek', aistudio: 'AI Studio' }
+  const assigned = assistant.assignDefaultSlotsForTeam(
+    [
+      { platformId: 'claude' },
+      { platformId: 'claude' },
+      { platformId: 'gemini' },
+      { platformId: 'chatgpt' }
+    ],
+    accounts,
+    [],
+    ['chatgpt', 'claude', 'gemini', 'deepseek', 'aistudio'],
+    labels
+  )
+  assert.deepEqual(
+    assigned.map(item => `${item.platformId}:${item.accountId}`),
+    ['claude:c1', 'chatgpt:g1', 'deepseek:d1', 'chatgpt:g2']
+  )
+  assert.equal(assigned[0].fallbackNote, null)
+  assert.match(assigned[1].fallbackNote, /Claude.*ChatGPT/)
+  assert.match(assigned[2].fallbackNote, /Gemini.*DeepSeek/)
+  assert.equal(assigned[3].fallbackNote, null)
+
+  // Single exhausted account still resolves without throwing.
+  const single = assistant.assignDefaultSlotsForTeam(
+    [{ platformId: 'gemini' }, { platformId: 'gemini' }],
+    { gemini: [{ id: 'only', label: '唯一账号', hasQuota: false }] },
+    [],
+    ['gemini'],
+    labels
+  )
+  assert.deepEqual(single.map(item => `${item.platformId}:${item.accountId}`), ['gemini:only', 'gemini:only'])
+})
+
+test('validateTeamDraft flags blocking name errors and auto_relay broken handoff references including Chinese quotes', () => {
+  const targets = assistant.findRolePromptHandoffTargets(
+    '完成代码后写「【交接】@代码评审」；并行完成后写「【汇总】@任务协调员 @测试员」；模板示例「【交接】@成员名」'
+  )
+  assert.deepEqual([...targets], ['代码评审', '任务协调员', '测试员'])
+
+  const result = assistant.validateTeamDraft([
+    {
+      key: 'k1', selected: true, name: '开发', rolePrompt: '完成后写「【交接】@不存在的角色」',
+      platformId: 'chatgpt', accountId: 'acc1', hasQuota: false
+    },
+    {
+      key: 'k2', selected: true, name: '开发', rolePrompt: '审查代码',
+      platformId: 'chatgpt', accountId: 'acc1', hasQuota: true
+    },
+    {
+      key: 'k3', selected: true, name: '全体', rolePrompt: '',
+      platformId: 'claude', accountId: 'c1', hasQuota: true
+    },
+    {
+      key: 'k4', selected: false, name: '', rolePrompt: '',
+      platformId: 'claude', accountId: 'c1', hasQuota: true
+    }
+  ], 4, 'auto_relay', [])
+
+  assert.equal(result.selectedCount, 3)
+  assert.equal(result.hasBlockingErrors, true)
+  assert.match(result.blockingErrorsByKey.k1, /重名/)
+  assert.match(result.blockingErrorsByKey.k2, /重名/)
+  assert.match(result.blockingErrorsByKey.k3, /保留/)
+  assert.equal(result.blockingErrorsByKey.k4, undefined)
+  assert.ok(result.warningsByKey.k1.some(w => /无额度/.test(w)))
+  assert.ok(result.warningsByKey.k1.some(w => /共用同一账号/.test(w)))
+  assert.ok(result.warningsByKey.k1.some(w => /@不存在的角色/.test(w)))
+  assert.ok(result.teamWarnings.some(w => /目标 4 位.*已选 3 位/.test(w)))
+})
+
+test('GroupAgentAssistantService parses <team_draft> responses in team_design mode', async () => {
+  let now = 0, teamPoll, teamSeq = 0, teamState, capturedPrompt = ''
+  let teamSnap = { path: '/prompts/new_chat', ready: true, nativeDraft: false, generating: 'idle', userMarker: '', hasHistory: false }
+  const teamReply = [
+    '已为你设计 2 位协作角色：',
+    '```xml',
+    '<team_draft>',
+    '<member name="架构师" platform="claude"><reason>方案设计</reason><role_prompt>你是架构师。完成后写「【交接】@开发」。</role_prompt></member>',
+    '<member name="开发" platform="chatgpt"><reason>代码实现</reason><role_prompt>你是开发工程师。</role_prompt></member>',
+    '</team_draft>',
+    '```'
+  ].join('\n')
+  class TeamContents extends EventEmitter {
+    location = new URL(fakePlatform.homeUrl)
+    setUserAgent() {}
+    setWindowOpenHandler() {}
+    setBackgroundThrottling() {}
+    isDestroyed() { return false }
+    getURL() { return this.location.href }
+    async loadURL(url) { this.location = new URL(url) }
+  }
+  const bridge = {
+    configure() {},
+    async agentAssistantSnapshot(_o, p, marker) {
+      return { ...teamSnap, path: p, ...(marker && marker === teamSnap.userMarker ? { answer: teamReply } : {}) }
+    },
+    clearAgentAssistantDraft() { return 'ok' },
+    userSendBlock() { return null },
+    sendAgentAssistant(text) { capturedPrompt = text; return 'ok' },
+    cancelScopedUser() {}
+  }
+  class TeamView {
+    webContents = new TeamContents()
+    setBackgroundColor() {}
+    setBounds() {}
+    setVisible() {}
+  }
+  const { GroupAgentAssistantService } = loadModule('../src/main/group-agent-assistant.ts', {
+    electron: { WebContentsView: TeamView },
+    'node:crypto': { randomUUID: () => (++teamSeq).toString(16).padStart(32, '0') },
+    '../shared/deepseek-question': {},
+    '../shared/focus-chat': { focusInterceptorPage: (_id, p) => p },
+    '../shared/group-agent-assistant': assistant,
+    '../shared/platform-accounts': { supportsPlatformAccounts: () => false, DEFAULT_PLATFORM_ACCOUNT_ID: 'default' },
+    '../shared/platforms': { platformById: () => fakePlatform },
+    './embed': { prepareChatBrowserIdentity() {} },
+    './embed-permissions': { blockPlatformWebNotifications() {} },
+    './platform-accounts': {},
+    './question-chat-page': {
+      async questionPageCall(p, source) {
+        return new Script(source).runInNewContext({ location: p.location, window: { __cmdTerminalInterceptor: bridge } })
+      }
+    },
+    './injected/send-interceptor.js?raw': { default: '' },
+    './injected/theme.js?raw': { default: '' }
+  }, { Date: { now: () => now }, setInterval(fn) { teamPoll = fn; return 1 }, clearInterval() { teamPoll = undefined }, setTimeout(fn) { queueMicrotask(fn); return 1 }, clearTimeout() {} })
+
+  const parent = Object.assign(new EventEmitter(), {
+    isDestroyed: () => false, getContentSize: () => [1440, 900], contentView: { addChildView() {}, removeChildView() {} }
+  })
+  const owner = new TeamContents()
+  const svc = new GroupAgentAssistantService({}, 'light', next => { teamState = next })
+  const { id } = svc.start(parent, owner, { groupId: 'g1', platformId: 'test', accountId: 'default', mode: 'team_design' })
+  teamPoll()
+  await drain()
+  const serviceContext = {
+    groupId: 'g1',
+    groupTitle: '新项目群',
+    dispatchMode: 'auto_relay',
+    mode: 'team_design',
+    existingAgents: [],
+    teamDesign: { expectedCount: 2, availablePlatforms: [{ id: 'claude', label: 'Claude' }, { id: 'chatgpt', label: 'ChatGPT' }] },
+    includeGroupContext: true
+  }
+  const res = await svc.send(owner, { sessionId: id, text: '构建桌面工具', context: serviceContext })
+  assert.equal(res.ok, true)
+  assert.match(capturedPrompt, /<team_draft>/)
+  assert.match(capturedPrompt, /自动接力协作规则/)
+  const marker = /【(W2T_AGENT_[a-f0-9]{32})】/.exec(capturedPrompt)[1]
+  teamSnap = { ...teamSnap, hasHistory: true, userMarker: marker }
+  teamPoll()
+  await drain()
+  now += 1500
+  teamPoll()
+  await drain()
+  assert.equal(teamState.status, 'ready')
+  const assistantMsg = teamState.messages.at(-1)
+  assert.equal(assistantMsg.role, 'assistant')
+  assert.equal(assistantMsg.displayText, '已为你设计 2 位协作角色：')
+  assert.equal(assistantMsg.teamDraft.length, 2)
+  assert.equal(assistantMsg.teamDraft[0].name, '架构师')
+  assert.equal(assistantMsg.teamDraft[0].platformId, 'claude')
+  assert.equal(assistantMsg.teamDraft[1].name, '开发')
+  assert.equal(assistantMsg.teamDraft[1].platformId, 'chatgpt')
+})

@@ -1,5 +1,6 @@
 import {
   GROUP_AGENT_NAME_MAX,
+  GROUP_MAX_BATCH_ADD_AGENTS,
   GROUP_ROLE_PROMPT_MAX,
   isReservedGroupAgentName,
   normalizeGroupAgentName,
@@ -8,7 +9,7 @@ import {
 import type { GroupDispatchMode, GroupRosterChange } from './group-chat'
 import type { ChatPlatform } from './platforms'
 
-export type GroupAgentAssistantMode = 'create' | 'edit' | 'sync_roles'
+export type GroupAgentAssistantMode = 'create' | 'edit' | 'sync_roles' | 'team_design'
 
 export type GroupAgentAssistantStatus =
   | 'idle'
@@ -31,6 +32,13 @@ export interface GroupRoleUpdateSuggestion {
   reason: string
 }
 
+export interface GroupTeamMemberSuggestion {
+  name: string
+  rolePrompt: string
+  reason: string
+  platformId?: ChatPlatform['id']
+}
+
 export interface GroupAgentAssistantMessage {
   id: string
   role: 'user' | 'assistant'
@@ -38,6 +46,7 @@ export interface GroupAgentAssistantMessage {
   displayText: string
   draft: GroupAgentDraftSuggestion | null
   roleUpdates?: GroupRoleUpdateSuggestion[] | null
+  teamDraft?: GroupTeamMemberSuggestion[] | null
   createdAt: number
 }
 
@@ -61,6 +70,10 @@ export interface GroupAgentAssistantContext {
     platformId: string
   }
   rosterChanges?: GroupRosterChange[]
+  teamDesign?: {
+    expectedCount: number
+    availablePlatforms?: Array<{ id: string; label: string }>
+  }
   includeGroupContext: boolean
 }
 
@@ -96,6 +109,10 @@ export type GroupAgentAssistantSendResult =
 export const GROUP_AGENT_ASSISTANT_MAX_INPUT = 6_000
 export const GROUP_AGENT_ASSISTANT_MAX_CONTEXT_AGENTS = 20
 export const GROUP_AGENT_ASSISTANT_CONTEXT_ROLE_CHARS = 200
+export const GROUP_TEAM_DESIGN_MIN_AGENTS = 1
+export const GROUP_TEAM_DESIGN_MAX_AGENTS_UI = 8
+export const GROUP_TEAM_DESIGN_MAX_AGENTS_HARD = GROUP_MAX_BATCH_ADD_AGENTS
+export const GROUP_TEAM_DESIGN_DEFAULT_COUNT = 3
 
 const ASSISTANT_PLATFORM_PRIORITY: readonly ChatPlatform['id'][] = [
   'chatgpt',
@@ -452,4 +469,387 @@ export function validateDraftNameForGroup(
     return `名称「${normalized}」与本群现有成员「${conflict.name}」重名，写入后请调整。`
   }
   return null
+}
+
+const VALID_ASSISTANT_PLATFORM_IDS = new Set<string>(ASSISTANT_PLATFORM_PRIORITY)
+const TEAM_PLATFORM_ATTR_RE = /\bplatform\s*=\s*["']([^"']+)["']/i
+const TEAM_PLATFORM_TAG_RE = /<platform>\s*([\s\S]*?)\s*<\/platform>/i
+const TEAM_DRAFT_BLOCK_RE = /<team_draft>\s*([\s\S]*?)\s*<\/team_draft>/gi
+const TEAM_HANDOFF_SEGMENT_RE = /(?:【交接】|【汇总】)[：:\s]*((?:@[^\s,，。.:：;；!！?？、()（）\[\]【】>"'”’`「」@/／\n\r]+(?:[ \t,，、/／和及与]+(?=@))?)+)/g
+const TEAM_HANDOFF_TOKEN_RE = /@([^\s,，。.:：;；!！?？、()（）\[\]【】>"'”’`「」@/／\n\r]+)/g
+const TEAM_HANDOFF_PLACEHOLDERS = new Set(['成员名', '某成员', '角色名', '其他成员', '对应成员', '目标成员', '下游成员', '上游成员', 'xxx', 'agent'])
+
+export function clampTeamDesignCount(value: unknown): number {
+  const num = Number(value)
+  if (!Number.isFinite(num)) return GROUP_TEAM_DESIGN_DEFAULT_COUNT
+  return Math.max(GROUP_TEAM_DESIGN_MIN_AGENTS, Math.min(GROUP_TEAM_DESIGN_MAX_AGENTS_UI, Math.round(num)))
+}
+
+function normalizeTeamPlatformId(raw: string): ChatPlatform['id'] | undefined {
+  const normalized = raw.trim().toLowerCase()
+  if (!normalized) return undefined
+  if (VALID_ASSISTANT_PLATFORM_IDS.has(normalized)) return normalized as ChatPlatform['id']
+  return undefined
+}
+
+/** Build the first-turn prompt for designing a brand-new multi-agent group team. */
+export function buildTeamDesignAssistantInitialPrompt(
+  userTask: string,
+  context: GroupAgentAssistantContext
+): string {
+  const task = String(userTask ?? '').trim()
+  const expectedCount = clampTeamDesignCount(context.teamDesign?.expectedCount)
+  const platforms = context.teamDesign?.availablePlatforms?.length
+    ? context.teamDesign.availablePlatforms.filter(item => VALID_ASSISTANT_PLATFORM_IDS.has(item.id))
+    : ASSISTANT_PLATFORM_PRIORITY.map(id => ({ id, label: id }))
+  const platformIds = platforms.map(item => item.id).join(' | ')
+  const platformHint = platforms.map(item => `${item.id}（${item.label}）`).join('、')
+
+  const lines: string[] = [
+    '你是一个多 Agent 群聊团队架构与角色设计助手。当前群聊还没有任何成员，请根据用户给出的「预期 Agent 数量」和「群聊任务」，从 0 到 N 设计一整套分工互补、边界清晰、可直接投入协作的团队角色方案。',
+    '',
+    '【团队与命名要求】',
+    `1. 角色数量：严格按预期输出 ${expectedCount} 个角色。若你认为该人数对当前任务明显过多或不足，仍请先按 ${expectedCount} 个给出最合理的拆分方案，再在代码块外用 1–2 句提出调整建议。`,
+    `2. Agent 名称：简短好 @ 点名，不超过 ${GROUP_AGENT_NAME_MAX} 个字符，不能包含 @ 符号或换行；不能使用保留词「全体」「所有人」「all」「everyone」；本批成员之间禁止重名。`,
+    `3. 职责提示词：使用第二人称（「你是……」），简洁具体（建议每个角色 200–700 字，硬上限 ${GROUP_ROLE_PROMPT_MAX} 字），写清「负责什么、不负责什么、关键边界、输出要求，以及需求不清/高风险操作先经用户确认」。`,
+    `4. 平台建议（可选）：可在 <member> 上用 platform 属性推荐适合该角色的平台，只能取以下 ID 之一：${platformIds}（对应：${platformHint}）。不要猜测或提及用户的账号或额度。`,
+    '5. 请勿输出可执行命令 JSON 或工具调用 JSON 代码块。',
+    ''
+  ]
+
+  if (context.dispatchMode === 'auto_relay') {
+    lines.push(
+      '【自动接力协作规则（重要）】',
+      '当前群聊处于「自动接力」模式：',
+      '- 正文中普通的 @成员 仅作引用，不会触发发言；只有回复末行写「【交接】@成员名」才会立即交给对方（多个空格分隔则并行），写「【汇总】@成员名」则会等待同批并行成员全部完成后再汇总。',
+      '- 请为每个角色写明末行交接规则，且交接对象名称必须与本次 <team_draft> 中其他 <member> 的 name 完全一致，避免出现悬空引用。',
+      '- 必须写明退出条件（例如：等用户回复、存在分歧交用户决定、或任务已完成时，不输出交接指令），避免无限循环。',
+      ''
+    )
+  }
+
+  lines.push(
+    '【输出格式要求】',
+    '可以在代码块外用 1–3 句简短说明团队分工思路。只要给出候选方案，请把完整团队放在一个带 xml 标记的 Markdown 代码块里：',
+    '```xml',
+    '<team_draft>',
+    '<member name="成员名称" platform="claude">',
+    '<reason>一句话说明该角色定位与分工理由</reason>',
+    '<role_prompt>',
+    '该成员完整职责提示词正文',
+    '</role_prompt>',
+    '</member>',
+    '</team_draft>',
+    '```',
+    '如果用户的任务描述过于模糊、确实需要先追问澄清，也可以先不输出 <team_draft> 标签，直接简短提问。',
+    '',
+    '【当前群聊背景】'
+  )
+  if (context.groupTitle.trim()) lines.push(`- 群名：${clipOneLine(context.groupTitle, 80)}`)
+  lines.push(`- 调度模式：${dispatchModeSummary(context.dispatchMode)}`)
+  lines.push(`- 预期 Agent 数量：${expectedCount}`)
+  lines.push('', '【群聊任务目标】', task)
+  return lines.join('\n')
+}
+
+/** Build a follow-up turn prompt asking the model to always emit the complete updated team draft. */
+export function buildTeamDesignAssistantFollowUpPrompt(
+  userInput: string,
+  expectedCount?: number
+): string {
+  const need = String(userInput ?? '').trim()
+  const countNote = expectedCount ? `（当前预期人数：${clampTeamDesignCount(expectedCount)}）` : ''
+  return `${need}\n\n（如果本轮给出修改后的团队方案${countNote}，请把完整的所有成员放进一个带 xml 标记的 \`<team_draft><member name="…" platform="…"><reason>…</reason><role_prompt>…</role_prompt></member></team_draft>\` 代码块里，不要只输出改动部分。）`
+}
+
+/**
+ * Extract the last structured `<team_draft>` batch from an assistant reply.
+ * Duplicate names are preserved intentionally so the UI can flag them instead of silently dropping roles.
+ */
+export function parseTeamDraftFromReply(replyText: string): {
+  displayText: string
+  teamDraft: GroupTeamMemberSuggestion[] | null
+  truncated: boolean
+} {
+  const raw = String(replyText ?? '').replace(/\r\n/g, '\n').trim()
+  if (!raw) return { displayText: '', teamDraft: null, truncated: false }
+
+  const matches = [...raw.matchAll(TEAM_DRAFT_BLOCK_RE)]
+  if (!matches.length) return { displayText: raw, teamDraft: null, truncated: false }
+
+  for (let i = matches.length - 1; i >= 0; i--) {
+    const match = matches[i]
+    const inner = match[1]
+    const memberMatches = [...inner.matchAll(MEMBER_BLOCK_RE)]
+    if (!memberMatches.length) continue
+
+    const members: GroupTeamMemberSuggestion[] = []
+    for (const memberMatch of memberMatches) {
+      const attrs = memberMatch[1] ?? ''
+      const body = memberMatch[2] ?? ''
+      const rawName = (ATTR_NAME_RE.exec(attrs)?.[1] ?? NAME_TAG_RE.exec(body)?.[1] ?? '').trim()
+      const name = normalizeGroupAgentName(rawName)
+      const roleMatch = ROLE_TAG_RE.exec(body)
+      const rolePrompt = roleMatch ? normalizeRolePrompt(roleMatch[1]) : ''
+      if (!name && !rolePrompt) continue
+      const rawPlatform = (TEAM_PLATFORM_ATTR_RE.exec(attrs)?.[1] ?? TEAM_PLATFORM_TAG_RE.exec(body)?.[1] ?? '').trim()
+      const platformId = normalizeTeamPlatformId(rawPlatform)
+      const reason = clipOneLine(REASON_TAG_RE.exec(body)?.[1] ?? '', 120)
+      members.push({
+        name,
+        rolePrompt,
+        reason,
+        ...(platformId ? { platformId } : {})
+      })
+    }
+
+    if (members.length > 0 && match.index !== undefined) {
+      const displayText = stripOuterFenceAroundSpan(raw, match.index, match.index + match[0].length)
+      const truncated = members.length > GROUP_TEAM_DESIGN_MAX_AGENTS_HARD
+      return {
+        displayText,
+        teamDraft: members.slice(0, GROUP_TEAM_DESIGN_MAX_AGENTS_HARD),
+        truncated
+      }
+    }
+  }
+
+  return { displayText: raw, teamDraft: null, truncated: false }
+}
+
+export interface GroupTeamPlatformAccountsMap {
+  [platformId: string]: ReadonlyArray<{ id: string; label: string; hasQuota: boolean }>
+}
+
+export interface GroupTeamSlotAssignment {
+  platformId: ChatPlatform['id']
+  accountId: string
+  fallbackNote: string | null
+}
+
+/**
+ * Assign sensible default `(platformId, accountId)` slots for a drafted team,
+ * prioritizing unoccupied quota-bearing accounts on the suggested platform and
+ * spreading roles across distinct platforms when possible.
+ */
+export function assignDefaultSlotsForTeam(
+  drafts: ReadonlyArray<{ platformId?: string }>,
+  accountsByPlatform: GroupTeamPlatformAccountsMap,
+  existingAgents: ReadonlyArray<{ platformId: string; accountId: string }> = [],
+  platformOrder: ReadonlyArray<ChatPlatform['id']> = ASSISTANT_PLATFORM_PRIORITY,
+  platformLabels?: Record<string, string>
+): GroupTeamSlotAssignment[] {
+  const validOrder = platformOrder.filter(id => VALID_ASSISTANT_PLATFORM_IDS.has(id))
+  const fallbackOrder: readonly ChatPlatform['id'][] = validOrder.length > 0 ? validOrder : ASSISTANT_PLATFORM_PRIORITY
+  const labelOf = (id: string): string => platformLabels?.[id] ?? id
+  const slotKey = (platformId: string, accountId: string): string => `${platformId}:${accountId || 'default'}`
+
+  const usedSlots = new Set(existingAgents.map(agent => slotKey(agent.platformId, agent.accountId)))
+  const usedPlatforms = new Set(existingAgents.map(agent => agent.platformId))
+
+  const getAccounts = (platformId: ChatPlatform['id']): ReadonlyArray<{ id: string; label: string; hasQuota: boolean }> => {
+    const list = accountsByPlatform[platformId]
+    if (list && list.length > 0) return list
+    return []
+  }
+
+  const hasQuota = (account: { hasQuota: boolean }): boolean => account.hasQuota !== false
+
+  return drafts.map(draft => {
+    const suggested = draft.platformId && VALID_ASSISTANT_PLATFORM_IDS.has(draft.platformId)
+      ? draft.platformId as ChatPlatform['id']
+      : undefined
+
+    const commit = (platformId: ChatPlatform['id'], accountId: string, fallbackNote: string | null): GroupTeamSlotAssignment => {
+      usedSlots.add(slotKey(platformId, accountId))
+      usedPlatforms.add(platformId)
+      return { platformId, accountId, fallbackNote }
+    }
+
+    // 1. Suggested platform: unoccupied + quota.
+    if (suggested) {
+      const hit = getAccounts(suggested).find(acc => hasQuota(acc) && !usedSlots.has(slotKey(suggested, acc.id)))
+      if (hit) return commit(suggested, hit.id, null)
+    }
+
+    // 2. Any platform: unoccupied + quota (prefer platforms not yet used in this team).
+    const orderedOthers = [
+      ...fallbackOrder.filter(id => id !== suggested && !usedPlatforms.has(id)),
+      ...fallbackOrder.filter(id => id !== suggested && usedPlatforms.has(id))
+    ]
+    for (const id of orderedOthers) {
+      const hit = getAccounts(id).find(acc => hasQuota(acc) && !usedSlots.has(slotKey(id, acc.id)))
+      if (hit) {
+        const note = suggested
+          ? `原建议 ${labelOf(suggested)} 无空闲有额度账号，已改配 ${labelOf(id)}`
+          : null
+        return commit(id, hit.id, note)
+      }
+    }
+
+    // 3. Suggested platform: any quota-bearing account.
+    if (suggested) {
+      const hit = getAccounts(suggested).find(acc => hasQuota(acc))
+      if (hit) return commit(suggested, hit.id, null)
+    }
+
+    // 4. Any platform: any quota-bearing account.
+    for (const id of orderedOthers) {
+      const hit = getAccounts(id).find(acc => hasQuota(acc))
+      if (hit) {
+        const note = suggested
+          ? `原建议 ${labelOf(suggested)} 无有额度账号，已改配 ${labelOf(id)}`
+          : null
+        return commit(id, hit.id, note)
+      }
+    }
+
+    // 5. Suggested platform: first valid account even if out of quota.
+    if (suggested) {
+      const first = getAccounts(suggested)[0]
+      if (first) return commit(suggested, first.id, null)
+    }
+
+    // 6. Any platform's first valid account, else default fallback.
+    for (const id of fallbackOrder) {
+      const first = getAccounts(id)[0]
+      if (first) {
+        const note = suggested && id !== suggested
+          ? `原建议 ${labelOf(suggested)} 无可用账号，已改配 ${labelOf(id)}`
+          : null
+        return commit(id, first.id, note)
+      }
+    }
+
+    const fallbackId = suggested ?? fallbackOrder[0]
+    return commit(fallbackId, 'default', null)
+  })
+}
+
+export interface GroupTeamDraftValidationItem {
+  key: string
+  selected: boolean
+  name: string
+  rolePrompt: string
+  platformId: string
+  accountId: string
+  hasQuota?: boolean
+}
+
+export interface GroupTeamDraftValidationResult {
+  blockingErrorsByKey: Record<string, string>
+  warningsByKey: Record<string, string[]>
+  teamWarnings: string[]
+  selectedCount: number
+  hasBlockingErrors: boolean
+}
+
+/** Extract handoff targets referenced by `【交接】@X` / `【汇总】@X` rules inside a role prompt. */
+export function findRolePromptHandoffTargets(rolePrompt: string): string[] {
+  const source = String(rolePrompt ?? '')
+  if (!source) return []
+  const targets = new Set<string>()
+  for (const segment of source.matchAll(TEAM_HANDOFF_SEGMENT_RE)) {
+    const body = segment[1] ?? ''
+    for (const tokenMatch of body.matchAll(TEAM_HANDOFF_TOKEN_RE)) {
+      const token = (tokenMatch[1] ?? '').trim()
+      if (!token) continue
+      if (isReservedGroupAgentName(token)) continue
+      if (TEAM_HANDOFF_PLACEHOLDERS.has(token.toLowerCase())) continue
+      targets.add(token)
+    }
+  }
+  return [...targets]
+}
+
+/** Validate a drafted team locally before invoking atomic batch creation. */
+export function validateTeamDraft(
+  items: ReadonlyArray<GroupTeamDraftValidationItem>,
+  expectedCount: number,
+  dispatchMode: GroupDispatchMode,
+  existingAgents: ReadonlyArray<{ id: string; name: string }> = []
+): GroupTeamDraftValidationResult {
+  const blockingErrorsByKey: Record<string, string> = {}
+  const warningsByKey: Record<string, string[]> = {}
+  const teamWarnings: string[] = []
+  const addWarn = (key: string, message: string): void => {
+    const list = warningsByKey[key]
+    if (list) list.push(message)
+    else warningsByKey[key] = [message]
+  }
+
+  const selectedItems = items.filter(item => item.selected)
+  const existingNames = new Set(existingAgents.map(agent => agent.name.toLowerCase()))
+  const nameCounts = new Map<string, number>()
+  const slotCounts = new Map<string, string[]>()
+
+  for (const item of selectedItems) {
+    const normalized = normalizeGroupAgentName(item.name)
+    if (normalized) {
+      const lower = normalized.toLowerCase()
+      nameCounts.set(lower, (nameCounts.get(lower) ?? 0) + 1)
+    }
+    if (item.platformId && item.accountId) {
+      const slot = `${item.platformId}:${item.accountId}`
+      const label = normalized || '未命名角色'
+      const owners = slotCounts.get(slot)
+      if (owners) owners.push(label)
+      else slotCounts.set(slot, [label])
+    }
+  }
+
+  const activeNamesLower = new Set(
+    selectedItems
+      .map(item => normalizeGroupAgentName(item.name).toLowerCase())
+      .filter(Boolean)
+  )
+
+  for (const item of selectedItems) {
+    const normalized = normalizeGroupAgentName(item.name)
+    if (!normalized) {
+      blockingErrorsByKey[item.key] = '名称不能为空。'
+    } else if (isReservedGroupAgentName(normalized)) {
+      blockingErrorsByKey[item.key] = `名称「${normalized}」保留用于 @全体，请修改。`
+    } else if (existingNames.has(normalized.toLowerCase())) {
+      blockingErrorsByKey[item.key] = `名称「${normalized}」与群内现有成员重名，请修改。`
+    } else if ((nameCounts.get(normalized.toLowerCase()) ?? 0) > 1) {
+      blockingErrorsByKey[item.key] = `本批方案中存在重名「${normalized}」，请调整。`
+    } else if (!item.platformId || !item.accountId) {
+      blockingErrorsByKey[item.key] = '请选择有效的平台与账号。'
+    }
+
+    if (item.hasQuota === false) {
+      addWarn(item.key, '所选账号当前无额度，建议切换账号或平台。')
+    }
+
+    if (item.platformId && item.accountId) {
+      const owners = slotCounts.get(`${item.platformId}:${item.accountId}`) ?? []
+      if (owners.length > 1) {
+        addWarn(item.key, '与本批其他成员共用同一账号，运行时将串行排队。')
+      }
+    }
+
+    if (dispatchMode === 'auto_relay' && item.rolePrompt.trim()) {
+      const targets = findRolePromptHandoffTargets(item.rolePrompt)
+      const broken = targets.filter(target => !activeNamesLower.has(target.toLowerCase()))
+      if (broken.length > 0) {
+        addWarn(item.key, `交接引用未匹配到已选成员：${broken.map(name => `@${name}`).join('、')}`)
+      }
+    }
+  }
+
+  if (selectedItems.length > 0 && selectedItems.length !== expectedCount) {
+    teamWarnings.push(`目标 ${expectedCount} 位成员，当前已选 ${selectedItems.length} 位（仍可按需创建）。`)
+  }
+  if (selectedItems.length > 5) {
+    teamWarnings.push('同时启用超过 5 位成员会占用较多内存与平台额度。')
+  }
+
+  return {
+    blockingErrorsByKey,
+    warningsByKey,
+    teamWarnings,
+    selectedCount: selectedItems.length,
+    hasBlockingErrors: Object.keys(blockingErrorsByKey).length > 0
+  }
 }

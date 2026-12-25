@@ -311,7 +311,7 @@ export function GroupSettingsDialog({ group, agents, projects, onClose, onSaved,
   </AppPopover>
 }
 
-export function GroupAgentDialog({ groupId, groupTitle = '', groupDispatchMode = 'mention', groupIsSsh = false, existingAgents, standaloneSessions, editingAgent, editingState = null, cloneFromAgent = null, onCloneRole, onClose, onSaved, onSavedAndSync }: {
+export function GroupAgentDialog({ groupId, groupTitle = '', groupDispatchMode = 'mention', groupIsSsh = false, existingAgents, standaloneSessions, editingAgent, editingState = null, cloneFromAgent = null, onCloneRole, onOpenTeamAssistant, onClose, onSaved, onSavedAndSync }: {
   groupId: string
   groupTitle?: string
   groupDispatchMode?: GroupDispatchMode
@@ -322,6 +322,7 @@ export function GroupAgentDialog({ groupId, groupTitle = '', groupDispatchMode =
   editingState?: GroupAgentRuntimeState | null
   cloneFromAgent?: GroupAgent | null
   onCloneRole?(agent: GroupAgent): void
+  onOpenTeamAssistant?(): void
   onClose(): void
   onSaved(): void
   onSavedAndSync?(): void
@@ -621,6 +622,19 @@ export function GroupAgentDialog({ groupId, groupTitle = '', groupDispatchMode =
       </div> : null}
 
       {tab === 'new' || isEdit ? <form onSubmit={event => void submit(event)} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+        {!isEdit && existingAgents.length === 0 && onOpenTeamAssistant ? (
+          <p className="group-dialog__hint" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', margin: 0 }}>
+            <span>想一次规划多个互补角色？</span>
+            <button
+              type="button"
+              className="group-dialog__ai-btn"
+              disabled={interactionBusy}
+              onClick={onOpenTeamAssistant}
+            >
+              试试 AI 自动组队
+            </button>
+          </p>
+        ) : null}
         {!isEdit ? <div className="group-dialog__presets" aria-label="角色预设">
           {GROUP_ROLE_PRESETS.map(preset => <button key={preset.id} type="button" className="group-dialog__preset"
             disabled={interactionBusy}

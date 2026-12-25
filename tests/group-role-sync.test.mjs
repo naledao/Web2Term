@@ -501,3 +501,56 @@ test('GroupManager tracks pending roster changes, supports atomic rename sync, a
 
   db.close()
 })
+
+test('addAgentsBatch validates atomically, rolls back on failure, skips pendingRosterChanges on empty groups, and posts one summary', () => {
+  const { db, store, manager } = createFixture()
+  const group = manager.createGroup({ title: 'AI 组队测试群', dispatchMode: 'auto_relay' })
+
+  // Validation errors prevent creating any member.
+  assert.throws(() => manager.addAgentsBatch(group.id, []), /至少添加/)
+  assert.throws(() => manager.addAgentsBatch(group.id, [
+    { name: '架构师', rolePrompt: '设计方案', platformId: 'claude', accountId: 'default' },
+    { name: '架构师', rolePrompt: '重复名', platformId: 'chatgpt', accountId: 'default' }
+  ]), /重名/)
+  assert.throws(() => manager.addAgentsBatch(group.id, [
+    { name: '开发', rolePrompt: '写代码', platformId: 'chatgpt', accountId: 'default' },
+    { name: '全体', rolePrompt: '保留词', platformId: 'claude', accountId: 'default' }
+  ]), /保留/)
+  assert.throws(() => manager.addAgentsBatch(group.id, [
+    { name: '开发', rolePrompt: '写代码', platformId: 'chatgpt', accountId: 'default', createWorktree: true }
+  ]), /worktree/)
+  assert.equal(store.listAgents(group.id).length, 0)
+
+  // Empty-group batch add skips pendingRosterChanges and writes a single summary system message.
+  const msgCountBefore = store.listMessages(group.id).length
+  const created = manager.addAgentsBatch(group.id, [
+    { name: '架构师', rolePrompt: '负责设计，完成后「【交接】@开发」', platformId: 'claude', accountId: 'default' },
+    { name: '开发', rolePrompt: '负责实现，完成后「【交接】@评审」', platformId: 'chatgpt', accountId: 'default' },
+    { name: '评审', rolePrompt: '负责审查', platformId: 'gemini', accountId: 'default' }
+  ])
+  assert.equal(created.length, 3)
+  assert.equal(new Set(created.map(agent => agent.color)).size, 3)
+  assert.deepEqual(store.getGroup(group.id).pendingRosterChanges ?? [], [])
+  const addedMsgs = store.listMessages(group.id).slice(msgCountBefore)
+  assert.equal(addedMsgs.length, 1)
+  assert.match(addedMsgs[0].text, /已通过 AI 组队添加 3 位成员/)
+  assert.match(addedMsgs[0].text, /架构师·Claude/)
+
+  // Mid-batch persistence failure rolls back previously created members.
+  const group2 = manager.createGroup({ title: '回滚测试群' })
+  const originalAdd = store.addAgent.bind(store)
+  let calls = 0
+  store.addAgent = input => {
+    calls++
+    if (calls === 2) throw new Error('模拟写入失败')
+    return originalAdd(input)
+  }
+  assert.throws(() => manager.addAgentsBatch(group2.id, [
+    { name: '甲', rolePrompt: '职责甲', platformId: 'claude', accountId: 'default' },
+    { name: '乙', rolePrompt: '职责乙', platformId: 'chatgpt', accountId: 'default' }
+  ]), /模拟写入失败/)
+  store.addAgent = originalAdd
+  assert.equal(store.listAgents(group2.id).length, 0)
+
+  db.close()
+})

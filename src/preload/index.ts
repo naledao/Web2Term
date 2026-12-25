@@ -918,6 +918,7 @@ removeConversation: (id: string): Promise<Conversation[]> =>
   unarchiveGroup: (groupId) => ipcRenderer.invoke(IpcChannels.groupUnarchive, groupId),
   deleteArchivedGroup: (groupId) => ipcRenderer.invoke(IpcChannels.groupDeletePermanently, groupId),
   addGroupAgent: (groupId, draft) => ipcRenderer.invoke(IpcChannels.groupAddAgent, groupId, draft),
+  addGroupAgentsBatch: (groupId, drafts) => ipcRenderer.invoke(IpcChannels.groupAddAgentsBatch, groupId, drafts),
   addExistingSessionToGroup: (groupId, sessionId, options) => ipcRenderer.invoke(IpcChannels.groupAddExistingSession, groupId, sessionId, options),
   addGroupPlatformAccount: (platformId, label) => ipcRenderer.invoke(IpcChannels.groupAddPlatformAccount, platformId, label),
   updateGroupAgent: (agentId, patch) => ipcRenderer.invoke(IpcChannels.groupUpdateAgent, agentId, patch),

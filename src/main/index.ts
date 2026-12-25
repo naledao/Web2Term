@@ -2278,6 +2278,10 @@ function registerIpcHandlers(): void {
     if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
     return groupManager.addAgentAsync(String(groupId), draft)
   })
+  ipcMain.handle(IpcChannels.groupAddAgentsBatch, (event, groupId: string, drafts: AddGroupAgentDraft[]) => {
+    if (!fromManager(event) || event.senderFrame !== event.sender.mainFrame || !groupManager) throw new Error('群聊服务不可用。')
+    return groupManager.addAgentsBatch(String(groupId), drafts)
+  })
   ipcMain.handle(IpcChannels.groupAddExistingSession, (event, groupId: string, sessionId: string, options?: { name?: string; color?: string; rolePrompt?: string }) => {
     if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
     return groupManager.addExistingSessionToGroup(String(groupId), String(sessionId), options)

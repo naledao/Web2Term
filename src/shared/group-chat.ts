@@ -24,6 +24,7 @@ export const GROUP_USER_TEXT_MAX = 20_000
 export const GROUP_PROMPT_TEXT_MAX = 22_000
 export const GROUP_DISPATCH_BOUNDARY = '\u2063\u2063'
 export const GROUP_MAX_FILES = 3
+export const GROUP_MAX_BATCH_ADD_AGENTS = 12
 export const GROUP_MAX_FILE_BYTES = 20 * 1024 * 1024
 export const GROUP_MAX_BATCH_BYTES = 25 * 1024 * 1024
 

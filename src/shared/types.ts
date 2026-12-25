@@ -334,6 +334,7 @@ export const IpcChannels = {
   groupUnarchive: 'group:unarchive',
   groupDeletePermanently: 'group:delete-permanently',
   groupAddAgent: 'group:add-agent',
+  groupAddAgentsBatch: 'group:add-agents-batch',
   groupAddExistingSession: 'group:add-existing-session',
   groupAddPlatformAccount: 'group:add-platform-account',
   groupUpdateAgent: 'group:update-agent',
@@ -3331,6 +3332,7 @@ export interface AppApi {
   unarchiveGroup(groupId: string): Promise<boolean>
   deleteArchivedGroup(groupId: string): Promise<boolean>
   addGroupAgent(groupId: string, draft: import('./group-chat').AddGroupAgentDraft): Promise<import('./group-chat').GroupAgent>
+  addGroupAgentsBatch(groupId: string, drafts: import('./group-chat').AddGroupAgentDraft[]): Promise<import('./group-chat').GroupAgent[]>
   addExistingSessionToGroup(groupId: string, sessionId: string, options?: { name?: string; color?: string; rolePrompt?: string }): Promise<import('./group-chat').GroupAgent>
   addGroupPlatformAccount(platformId: AccountPlatformId, label: string): Promise<PlatformAccount>
   updateGroupAgent(agentId: string, patch: import('./group-chat').UpdateGroupAgentDraft): Promise<import('./group-chat').GroupAgent>

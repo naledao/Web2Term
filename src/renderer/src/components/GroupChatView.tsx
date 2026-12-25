@@ -51,6 +51,7 @@ import { FOCUS_ICONS, FocusMarkdownPreview } from './FocusChatView'
 import WorkspaceIcon from './WorkspaceIcon'
 import { GroupAgentDialog, GroupSettingsDialog } from './GroupDialogs'
 import GroupRoleSyncDialog from './GroupRoleSyncDialog'
+import GroupTeamAssistantDialog from './GroupTeamAssistantDialog'
 import ImagePreviewDialog from './ImagePreviewDialog'
 import {
   QuestionModal,
@@ -1008,6 +1009,7 @@ export default function GroupChatView({
   const [agentDialog, setAgentDialog] = useState<{ open: boolean; editing: GroupAgent | null; cloneFrom: GroupAgent | null }>({ open: false, editing: null, cloneFrom: null })
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [roleSyncState, setRoleSyncState] = useState<{ assistantOpen: boolean } | null>(null)
+  const [teamAssistantOpen, setTeamAssistantOpen] = useState(false)
   const [relayHelpOpen, setRelayHelpOpen] = useState(false)
   const [copiedId, setCopiedId] = useState('')
   const [imagePreview, setImagePreview] = useState<{ source: string; name: string } | null>(null)
@@ -1174,7 +1176,7 @@ export default function GroupChatView({
   const activeQuestionBusy = Boolean(
     activeQuestionEntry && (answeringQuestionKey === activeQuestionEntry.key || cancelingQuestionKey === activeQuestionEntry.key)
   )
-  const questionCovered = coveredByModal || agentDialog.open || addAgentOpen || settingsOpen || Boolean(roleSyncState) || Boolean(imagePreview)
+  const questionCovered = coveredByModal || agentDialog.open || addAgentOpen || settingsOpen || Boolean(roleSyncState) || teamAssistantOpen || Boolean(imagePreview)
   const questionModalVisible = Boolean(
     activeQuestionEntry && activeQuestionState && !activeQuestionState.minimized && !questionCovered && dialogContainer?.current
   )
@@ -1443,9 +1445,14 @@ export default function GroupChatView({
                 <WorkspaceIcon name="MessageSquare" size={42} />
                 <h2>{agents.length ? '从一个目标开始' : '添加第一个 Agent'}</h2>
                 {agents.length ? <p>输入 @ 点名成员，或直接发消息开始讨论。</p> :
-                  <div className="focus-chat__actions"><button type="button" onClick={addAgent}>
-                    <WorkspaceIcon name="Plus" size={15} />添加 Agent
-                  </button></div>}
+                  <div className="focus-chat__actions">
+                    <button type="button" onClick={() => setTeamAssistantOpen(true)}>
+                      <WorkspaceIcon name="Blocks" size={15} />AI 自动组队
+                    </button>
+                    <button type="button" onClick={addAgent}>
+                      <WorkspaceIcon name="Plus" size={15} />添加 Agent
+                    </button>
+                  </div>}
               </div> : null}
               {visibleMessages.map(message => {
                 if (message.senderKind === 'system') return <p key={message.id} data-message-id={message.id}
@@ -1683,6 +1690,10 @@ export default function GroupChatView({
       editingState={editingAgent ? stateByAgent.get(editingAgent.id) ?? null : null}
       cloneFromAgent={cloneFromAgent}
       onCloneRole={agent => setAgentDialog({ open: true, editing: null, cloneFrom: agent })}
+      onOpenTeamAssistant={agents.length === 0 ? () => {
+        closeAgentDialog()
+        setTeamAssistantOpen(true)
+      } : undefined}
       onClose={closeAgentDialog}
       onSaved={closeAgentDialog}
       onSavedAndSync={() => {
@@ -1717,6 +1728,14 @@ export default function GroupChatView({
       defaultAssistantOpen={roleSyncState.assistantOpen}
       onClose={() => setRoleSyncState(null)}
       onApplied={() => setRoleSyncState(null)}
+    /> : null}
+    {teamAssistantOpen ? <GroupTeamAssistantDialog
+      groupId={group.id}
+      groupTitle={group.title}
+      groupDispatchMode={group.dispatchMode}
+      existingAgents={agents}
+      onClose={() => setTeamAssistantOpen(false)}
+      onCreated={() => setTeamAssistantOpen(false)}
     /> : null}
     {questionModalVisible && activeQuestionEntry && activeQuestionState && dialogContainer?.current ? (
       <QuestionModal
