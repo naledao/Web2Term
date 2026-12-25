@@ -415,7 +415,6 @@ export interface UpdateGroupMessageInput {
   error?: string
   syncCount?: number
   executions?: GroupExecutionSummary[]
-  attachments?: GroupAttachmentInput[]
   conversationId?: string | null
   baselineReplyId?: string | null
   externalReplyId?: string | null
@@ -1053,14 +1052,21 @@ export class GroupStore {
     }
   }
 
-  readAttachmentBytes(attachmentId: string): { meta: StoredGroupAttachmentRecord; bytes: Buffer } | null {
+  resolveExistingAttachmentFile(attachmentId: string): { meta: StoredGroupAttachmentRecord; absolutePath: string } | null {
     const meta = this.getAttachmentRecord(attachmentId)
-    if (!meta) return null
+    if (!meta || meta.sizeBytes > GROUP_MAX_FILE_BYTES) return null
     const absolutePath = this.resolveAttachmentPath(meta.storagePath)
     if (!absolutePath || !existsSync(absolutePath)) return null
+    return { meta, absolutePath }
+  }
+
+  readAttachmentBytes(attachmentId: string): { meta: StoredGroupAttachmentRecord; bytes: Buffer } | null {
+    const resolved = this.resolveExistingAttachmentFile(attachmentId)
+    if (!resolved) return null
     try {
-      const bytes = readFileSync(absolutePath)
-      return { meta, bytes }
+      const bytes = readFileSync(resolved.absolutePath)
+      if (bytes.length > GROUP_MAX_FILE_BYTES) return null
+      return { meta: resolved.meta, bytes }
     } catch {
       return null
     }

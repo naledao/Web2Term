@@ -32,6 +32,20 @@ import type {
 import { formatHumanVerificationSummary, formatUsageLimitSummary } from '@shared/types'
 import type { AppTheme, ManagedSessionSummary, PendingQuestion, WorkspaceProject } from '@shared/types'
 import { useUpdateDraft } from '../update-drafts'
+import {
+  clearGroupDraftAndCache,
+  consumeGroupSendError,
+  getCachedGroupImage,
+  getGroupDraftRevision,
+  groupComposerDrafts,
+  isGroupComposerSending,
+  loadGroupImage,
+  nextGroupDraftRevision,
+  setGroupComposerSending,
+  setGroupSendError,
+  subscribeGroupComposerSending,
+  type GroupDraftFile
+} from '../group-drafts'
 import ConversationTranscript, { type ConversationTranscriptHandle } from './ConversationTranscript'
 import { FOCUS_ICONS, FocusMarkdownPreview } from './FocusChatView'
 import WorkspaceIcon from './WorkspaceIcon'
@@ -263,33 +277,6 @@ interface RecipientOption {
   detail: string
 }
 
-interface GroupDraftFile {
-  id: string
-  file: File
-}
-
-interface GroupComposerDraftState {
-  text: string
-  files: GroupDraftFile[]
-  selectedIds: string[]
-  everyone: boolean
-  dispatchOrderOverride: GroupAllOrder | null
-}
-
-const groupComposerDrafts = new Map<string, GroupComposerDraftState>()
-const GROUP_IMAGE_CACHE_MAX = 40
-const groupImageCache = new Map<string, string>()
-
-function cacheGroupImage(id: string, dataUrl: string): void {
-  if (groupImageCache.has(id)) groupImageCache.delete(id)
-  groupImageCache.set(id, dataUrl)
-  while (groupImageCache.size > GROUP_IMAGE_CACHE_MAX) {
-    const oldest = groupImageCache.keys().next().value
-    if (oldest === undefined) break
-    groupImageCache.delete(oldest)
-  }
-}
-
 const GROUP_FALLBACK_MIME: Readonly<Record<string, string>> = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -300,19 +287,54 @@ const GROUP_FALLBACK_MIME: Readonly<Record<string, string>> = {
   '.avif': 'image/avif',
   '.svg': 'image/svg+xml',
   '.pdf': 'application/pdf',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  '.doc': 'application/msword',
+  '.xls': 'application/vnd.ms-excel',
+  '.ppt': 'application/vnd.ms-powerpoint',
+  '.rtf': 'application/rtf',
   '.txt': 'text/plain',
   '.md': 'text/markdown',
   '.markdown': 'text/markdown',
   '.csv': 'text/csv',
   '.tsv': 'text/tab-separated-values',
   '.json': 'application/json',
+  '.ipynb': 'application/json',
   '.xml': 'application/xml',
   '.html': 'text/html',
   '.htm': 'text/html',
   '.css': 'text/css',
   '.yaml': 'application/yaml',
   '.yml': 'application/yaml',
-  '.log': 'text/plain'
+  '.toml': 'text/plain',
+  '.ini': 'text/plain',
+  '.conf': 'text/plain',
+  '.env': 'text/plain',
+  '.log': 'text/plain',
+  '.ts': 'text/plain',
+  '.tsx': 'text/plain',
+  '.js': 'text/javascript',
+  '.jsx': 'text/javascript',
+  '.mjs': 'text/javascript',
+  '.cjs': 'text/javascript',
+  '.vue': 'text/plain',
+  '.svelte': 'text/plain',
+  '.py': 'text/x-python',
+  '.go': 'text/plain',
+  '.rs': 'text/plain',
+  '.java': 'text/plain',
+  '.kt': 'text/plain',
+  '.c': 'text/plain',
+  '.h': 'text/plain',
+  '.cpp': 'text/plain',
+  '.hpp': 'text/plain',
+  '.cs': 'text/plain',
+  '.rb': 'text/plain',
+  '.php': 'text/plain',
+  '.sh': 'text/plain',
+  '.ps1': 'text/plain',
+  '.sql': 'text/plain'
 }
 
 function inferGroupMimeType(file: File): string {
@@ -373,14 +395,15 @@ function GroupDraftFilePreview({ file, onPreview }: {
   </button>
 }
 
-function GroupImageAttachmentCard({ attachment, onPreview }: {
+function GroupImageAttachmentCard({ groupId, attachment, onPreview }: {
+  groupId: string
   attachment: GroupMessageAttachment
   onPreview(source: string, name: string): void
 }): ReactElement {
-  const [src, setSrc] = useState<string | null>(() => groupImageCache.get(attachment.id) ?? null)
+  const [src, setSrc] = useState<string | null>(() => getCachedGroupImage(attachment.id))
   const [missing, setMissing] = useState(false)
   useEffect(() => {
-    const cached = groupImageCache.get(attachment.id)
+    const cached = getCachedGroupImage(attachment.id)
     if (cached) {
       setSrc(cached)
       setMissing(false)
@@ -389,19 +412,15 @@ function GroupImageAttachmentCard({ attachment, onPreview }: {
     let cancelled = false
     setSrc(null)
     setMissing(false)
-    void window.api.readGroupAttachment(attachment.id).then(value => {
+    void loadGroupImage(groupId, attachment.id).then(value => {
       if (cancelled) return
-      if (value) {
-        cacheGroupImage(attachment.id, value)
-        setSrc(value)
-      } else {
-        setMissing(true)
-      }
+      if (value) setSrc(value)
+      else setMissing(true)
     }).catch(() => {
       if (!cancelled) setMissing(true)
     })
     return () => { cancelled = true }
-  }, [attachment.id])
+  }, [groupId, attachment.id])
 
   if (src) {
     return <button type="button" className="group-msg-image-btn" onClick={() => onPreview(src, attachment.fileName)}
@@ -415,30 +434,40 @@ function GroupImageAttachmentCard({ attachment, onPreview }: {
   </div>
 }
 
-function GroupMessageAttachmentList({ attachments, onPreview, onError }: {
+function GroupMessageAttachmentList({ groupId, attachments, onPreview }: {
+  groupId: string
   attachments: readonly GroupMessageAttachment[]
   onPreview(source: string, name: string): void
-  onError(message: string): void
 }): ReactElement | null {
-  const [savingId, setSavingId] = useState('')
+  const [savingIds, setSavingIds] = useState<ReadonlySet<string>>(() => new Set())
+  const [saveError, setSaveError] = useState('')
   if (!attachments.length) return null
   const images = attachments.filter(item => item.kind === 'image')
   const files = attachments.filter(item => item.kind !== 'image')
   const saveFile = async (attachment: GroupMessageAttachment): Promise<void> => {
-    setSavingId(attachment.id)
-    onError('')
+    setSavingIds(prev => {
+      const next = new Set(prev)
+      next.add(attachment.id)
+      return next
+    })
+    setSaveError('')
     try {
       const result = await window.api.saveGroupAttachment(attachment.id)
-      if (!result.ok && !result.cancelled) onError(result.error || '保存附件失败。')
+      if (!result.ok && !result.cancelled) setSaveError(result.error || '保存附件失败。')
     } catch (cause) {
-      onError(cleanError(cause) || '保存附件失败。')
+      setSaveError(cleanError(cause) || '保存附件失败。')
     } finally {
-      setSavingId(current => current === attachment.id ? '' : current)
+      setSavingIds(prev => {
+        if (!prev.has(attachment.id)) return prev
+        const next = new Set(prev)
+        next.delete(attachment.id)
+        return next
+      })
     }
   }
   return <div className="group-msg-attachments">
     {images.length > 0 ? <div className="group-msg-images" aria-label="图片附件">
-      {images.map(att => <GroupImageAttachmentCard key={att.id} attachment={att} onPreview={onPreview} />)}
+      {images.map(att => <GroupImageAttachmentCard key={att.id} groupId={groupId} attachment={att} onPreview={onPreview} />)}
     </div> : null}
     {files.length > 0 ? <div className="group-msg-files" aria-label="文件附件">
       {files.map(att => <div key={att.id} className="group-msg-file">
@@ -447,11 +476,15 @@ function GroupMessageAttachmentList({ attachments, onPreview, onError }: {
           <strong>{att.fileName}</strong>
           <small>{formatGroupAttachmentSize(att.sizeBytes)}</small>
         </span>
-        <button type="button" className="group-msg-file__save" disabled={savingId === att.id}
+        <button type="button" className="group-msg-file__save" disabled={savingIds.has(att.id)}
           onClick={() => void saveFile(att)}>
-          {savingId === att.id ? '保存中…' : '另存为'}
+          {savingIds.has(att.id) ? '保存中…' : '另存为'}
         </button>
       </div>)}
+    </div> : null}
+    {saveError ? <div className="group-msg-attachments__error" role="alert">
+      <span>{saveError}</span>
+      <button type="button" onClick={() => setSaveError('')}>关闭</button>
     </div> : null}
   </div>
 }
@@ -475,7 +508,7 @@ function GroupComposer({ group, agents, active, error, onError, onSelectDelivery
   const [dispatchOrderOverride, setDispatchOrderOverride] = useState<GroupAllOrder | null>(() => initialDraft?.dispatchOrderOverride ?? null)
   const [pickerOpen, setPickerOpen] = useState(false)
   const [mentionIndex, setMentionIndex] = useState(0)
-  const [sending, setSending] = useState(false)
+  const [sending, setSending] = useState(() => isGroupComposerSending(group.id))
   const [stopping, setStopping] = useState(false)
   const [dragOver, setDragOver] = useState(false)
   const composer = useRef<HTMLFormElement>(null)
@@ -483,17 +516,85 @@ function GroupComposer({ group, agents, active, error, onError, onSelectDelivery
   const fileInput = useRef<HTMLInputElement>(null)
   const filesRef = useRef<GroupDraftFile[]>(draftFiles)
   filesRef.current = draftFiles
+  const mountedRef = useRef(true)
+  const lastPersistedRef = useRef({
+    text: initialDraft?.text ?? '',
+    fileIds: (initialDraft?.files ?? []).map(item => item.id).join(','),
+    selectedIds: (initialDraft?.selectedIds ?? []).join(','),
+    everyone: initialDraft?.everyone ?? false,
+    dispatchOrderOverride: initialDraft?.dispatchOrderOverride ?? null
+  })
   const dragDepthRef = useRef(0)
   const mirror = useRef<HTMLDivElement>(null)
   const mirrorInner = useRef<HTMLDivElement>(null)
   const picker = useRef<HTMLDivElement>(null)
   const listId = useId()
   useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+  useEffect(() => {
+    const sync = (): void => {
+      const nextSending = isGroupComposerSending(group.id)
+      setSending(nextSending)
+      const persistedError = consumeGroupSendError(group.id)
+      if (persistedError) onError(persistedError)
+      if (!nextSending && !groupComposerDrafts.has(group.id)) {
+        lastPersistedRef.current = { text: '', fileIds: '', selectedIds: '', everyone: false, dispatchOrderOverride: null }
+        filesRef.current = []
+        setDraft('')
+        setDraftFiles([])
+        setCaret(-1)
+        setSelectedIds([])
+        setEveryone(false)
+        setDispatchOrderOverride(null)
+        setPickerOpen(false)
+      }
+    }
+    const unsubscribe = subscribeGroupComposerSending(group.id, sync)
+    sync()
+    return unsubscribe
+  }, [group.id, onError])
+  useEffect(() => {
+    const nextSignature = {
+      text: draft,
+      fileIds: draftFiles.map(item => item.id).join(','),
+      selectedIds: selectedIds.join(','),
+      everyone,
+      dispatchOrderOverride
+    }
+    const prev = lastPersistedRef.current
+    const changed = prev.text !== nextSignature.text ||
+      prev.fileIds !== nextSignature.fileIds ||
+      prev.selectedIds !== nextSignature.selectedIds ||
+      prev.everyone !== nextSignature.everyone ||
+      prev.dispatchOrderOverride !== nextSignature.dispatchOrderOverride
+    if (!changed) {
+      onDraftStateChange?.(Boolean(draft.trim() || draftFiles.length > 0))
+      return
+    }
+    lastPersistedRef.current = nextSignature
     const empty = !draft && !draftFiles.length && !selectedIds.length && !everyone && dispatchOrderOverride === null
+    nextGroupDraftRevision(group.id)
     if (empty) groupComposerDrafts.delete(group.id)
     else groupComposerDrafts.set(group.id, { text: draft, files: draftFiles, selectedIds, everyone, dispatchOrderOverride })
     onDraftStateChange?.(Boolean(draft.trim() || draftFiles.length > 0))
   }, [group.id, draft, draftFiles, selectedIds, everyone, dispatchOrderOverride, onDraftStateChange])
+  useEffect(() => {
+    if (!dragOver) return
+    const resetDrag = (): void => {
+      dragDepthRef.current = 0
+      setDragOver(false)
+    }
+    window.addEventListener('dragend', resetDrag)
+    window.addEventListener('drop', resetDrag)
+    window.addEventListener('blur', resetDrag)
+    return () => {
+      window.removeEventListener('dragend', resetDrag)
+      window.removeEventListener('drop', resetDrag)
+      window.removeEventListener('blur', resetDrag)
+    }
+  }, [dragOver])
   const syncMirror = (): void => {
     const field = input.current
     const frame = mirror.current
@@ -546,7 +647,10 @@ function GroupComposer({ group, agents, active, error, onError, onSelectDelivery
     setDraft(nextValue)
     const nextCaret = start + text.length
     setCaret(nextCaret)
-    requestAnimationFrame(() => field.setSelectionRange(nextCaret, nextCaret))
+    if (text && group.dispatchMode === 'auto_relay') window.api.notifyGroupComposerTyping(group.id)
+    requestAnimationFrame(() => {
+      if (field.isConnected) field.setSelectionRange(nextCaret, nextCaret)
+    })
   }
   const hasPayload = Boolean(draft.trim() || draftFiles.length > 0)
   const highlightedDraft = useMemo(() => renderMentionText(draft, agents, 'group-mention-mark'), [draft, agents])
@@ -611,36 +715,55 @@ function GroupComposer({ group, agents, active, error, onError, onSelectDelivery
     }
   }
   const send = async (): Promise<void> => {
-    if (sending || !agents.length || !hasPayload) return
+    if (sending || isGroupComposerSending(group.id) || !agents.length || !hasPayload) return
     if (!everyone && recipients.length !== selectedIds.length) {
       setSelectedIds(recipients.map(option => option.id))
       onError('部分点名成员已移出群聊，请重新确认收件成员。')
       return
     }
-    setSending(true)
+    const submittedGroupId = group.id
+    const submittedRevision = getGroupDraftRevision(submittedGroupId)
+    const submittedText = draft
+    const submittedFiles = draftFiles
+    const submittedEveryone = everyone
+    const submittedTargetIds = everyone ? [] : recipients.map(option => option.id)
+    const submittedOrder = multiTargetCount > 1 ? effectiveDispatchOrder : undefined
+    setGroupSendError(submittedGroupId, '')
+    setGroupComposerSending(submittedGroupId, true)
     onError('')
     try {
-      const files = draftFiles.length > 0
-        ? await Promise.all(draftFiles.map(item => encodeGroupFile(item.file)))
+      const files = submittedFiles.length > 0
+        ? await Promise.all(submittedFiles.map(item => encodeGroupFile(item.file)))
         : undefined
-      await window.api.sendGroupMessage(group.id, {
-        text: draft,
-        targetAll: everyone,
-        targetAgentIds: everyone ? [] : recipients.map(option => option.id),
-        ...(multiTargetCount > 1 ? { dispatchOrder: effectiveDispatchOrder } : {}),
+      await window.api.sendGroupMessage(submittedGroupId, {
+        text: submittedText,
+        targetAll: submittedEveryone,
+        targetAgentIds: submittedTargetIds,
+        ...(submittedOrder ? { dispatchOrder: submittedOrder } : {}),
         ...(files?.length ? { files } : {})
       })
-      groupComposerDrafts.delete(group.id)
-      filesRef.current = []
-      setDraft('')
-      setDraftFiles([])
-      setCaret(-1)
-      setSelectedIds([])
-      setEveryone(false)
-      setDispatchOrderOverride(null)
-      setPickerOpen(false)
-    } catch (cause) { onError(cleanError(cause)) }
-    finally { setSending(false) }
+      if (getGroupDraftRevision(submittedGroupId) === submittedRevision) {
+        groupComposerDrafts.delete(submittedGroupId)
+        nextGroupDraftRevision(submittedGroupId)
+        if (mountedRef.current) {
+          lastPersistedRef.current = { text: '', fileIds: '', selectedIds: '', everyone: false, dispatchOrderOverride: null }
+          filesRef.current = []
+          setDraft('')
+          setDraftFiles([])
+          setCaret(-1)
+          setSelectedIds([])
+          setEveryone(false)
+          setDispatchOrderOverride(null)
+          setPickerOpen(false)
+        }
+      }
+    } catch (cause) {
+      const message = cleanError(cause)
+      setGroupSendError(submittedGroupId, message)
+      if (mountedRef.current) onError(message)
+    } finally {
+      setGroupComposerSending(submittedGroupId, false)
+    }
   }
   const cancel = async (id?: string): Promise<void> => {
     onError('')
@@ -1292,9 +1415,8 @@ export default function GroupChatView({
                     {targets.length ? <ul className="focus-user__skills" aria-label="收件成员">
                       {targets.map((target, index) => <li key={index}>@{target}</li>)}
                     </ul> : null}
-                    {attachments.length > 0 ? <GroupMessageAttachmentList attachments={attachments}
-                      onPreview={(source, name) => setImagePreview({ source, name })}
-                      onError={setError} /> : null}
+                    {attachments.length > 0 ? <GroupMessageAttachmentList groupId={group.id} attachments={attachments}
+                      onPreview={(source, name) => setImagePreview({ source, name })} /> : null}
                     {message.text.trim() ? <div className="focus-user__bubble"><p>{renderMentionText(message.text, agents, 'group-mention-pill')}</p></div> : null}
                   </article>
                 }
@@ -1532,7 +1654,7 @@ export default function GroupChatView({
       onClose={() => setSettingsOpen(false)}
       onSaved={() => setSettingsOpen(false)}
       onArchived={() => {
-        groupComposerDrafts.delete(group.id)
+        clearGroupDraftAndCache(group.id)
         setSettingsOpen(false)
         onGroupArchived()
       }}

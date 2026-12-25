@@ -121,6 +121,7 @@ export interface GroupRuntimeAdapter {
 export interface GroupTurnRequest {
   groupId: string
   groupTurnId: string
+  sendAttemptToken?: string
   platformId: string
   accountId: string
   text: string
@@ -2589,18 +2590,28 @@ export class GroupManager {
     const sharedCwdPeers = parallelPeers.length > 0 ? this.findSharedCwdPeers(agent, allAgents, parallelPeers) : []
 
     const userFiles: Array<{ meta: { fileName: string; kind: 'image' | 'file'; mimeType: string; sizeBytes: number; sha256: string }; bytes: Buffer }> = []
+    const takenUserNames = new Set<string>()
     for (const attachmentId of delivery.userAttachmentIds) {
       const stored = this.deps.store.readAttachmentBytes(attachmentId)
       if (!stored) {
         this.finishDelivery(delivery, 'failed', 'failed', '消息附件文件已丢失或无法读取，请重新发送。')
         return
       }
-      userFiles.push(stored)
+      const stagedName = this.disambiguateStagedFileName(stored.meta.fileName, takenUserNames)
+      userFiles.push({ meta: { ...stored.meta, fileName: stagedName }, bytes: stored.bytes })
     }
     const userTotalBytes = userFiles.reduce((sum, item) => sum + item.bytes.byteLength, 0)
     const selfForPrompt = this.usesWorktree(agent, runtime) ? agent : { ...agent, worktreePath: '', worktreeBranch: '' }
+    let attemptIndex = 0
 
     const runSendAttempt = async (preferInlineHistory: boolean): Promise<{ outcome: FocusSendOutcome; failureReason: string; hasHistoryAttachment: boolean }> => {
+      attemptIndex += 1
+      const sendAttemptToken = `${delivery.id}:a${attemptIndex}`
+      if (attemptIndex > 1) {
+        delivery.status = 'sending'
+        delivery.waitingReason = ''
+        this.deps.onGroupSnapshotChanged(delivery.groupId)
+      }
       let formatted = formatGroupDeltaPrompt({
         group,
         self: selfForPrompt,
@@ -2638,6 +2649,31 @@ export class GroupManager {
           })
         }
       }
+      const wantHistoryFile = Boolean(formatted.historyMarkdown && formatted.historyFileName)
+      let safeHistoryFileName: string | undefined
+      if (wantHistoryFile && formatted.historyFileName) {
+        const reservedForHistory = new Set(takenUserNames)
+        safeHistoryFileName = this.disambiguateStagedFileName(formatted.historyFileName, reservedForHistory)
+        if (safeHistoryFileName !== formatted.historyFileName) {
+          formatted = formatGroupDeltaPrompt({
+            group,
+            self: selfForPrompt,
+            agents: allAgents,
+            unreadMessages: unread,
+            includeOwnHistory,
+            triggerText: delivery.triggerText,
+            triggerSenderName: delivery.triggerSenderName,
+            isAutoRelay: delivery.kind === 'relay',
+            relayDepth: delivery.relayDepth,
+            maxRelayTurns: group.maxRelayTurns,
+            parallelPeers,
+            sharedCwdPeers,
+            triggerAttachments: userFiles.map(item => item.meta),
+            inlineHistory: !formatted.historyMarkdown,
+            historyFileNameOverride: safeHistoryFileName
+          })
+        }
+      }
       delivery.coveredSeq = Math.max(formatted.coveredUpToSeq, delivery.sourceContextSeq)
       this.deps.store.updateMessage(delivery.replyMessageId, {
         syncCount: formatted.syncCount,
@@ -2648,8 +2684,8 @@ export class GroupManager {
       let tempDir: string | null = null
       let attachments: PreparedAttachment[] | undefined
       let hasHistoryAttachment = false
-      const wantHistoryFile = Boolean(formatted.historyMarkdown && formatted.historyFileName)
-      if (userFiles.length > 0 || wantHistoryFile) {
+      const finalWantHistoryFile = Boolean(formatted.historyMarkdown && formatted.historyFileName)
+      if (userFiles.length > 0 || finalWantHistoryFile) {
         const dir = join(tmpdir(), 'web2term-group-context', randomUUID())
         const staged: PreparedAttachment[] = []
         try {
@@ -2658,7 +2694,7 @@ export class GroupManager {
           userFiles.forEach((item, index) => {
             const folder = join(dir, String(index))
             mkdirSync(folder, { recursive: true })
-            const safeName = sanitizeGroupAttachmentFileName(item.meta.fileName)
+            const safeName = item.meta.fileName
             const filePath = join(folder, safeName)
             writeFileSync(filePath, item.bytes, { flag: 'wx', mode: 0o600 })
             staged.push({
@@ -2669,11 +2705,11 @@ export class GroupManager {
               sha256: item.meta.sha256
             })
           })
-          if (wantHistoryFile && formatted.historyMarkdown && formatted.historyFileName) {
+          if (finalWantHistoryFile && formatted.historyMarkdown && formatted.historyFileName) {
             const content = Buffer.from(formatted.historyMarkdown, 'utf8')
             const folder = userFiles.length > 0 ? join(dir, String(userFiles.length)) : dir
             if (userFiles.length > 0) mkdirSync(folder, { recursive: true })
-            const safeHistoryName = sanitizeGroupAttachmentFileName(formatted.historyFileName)
+            const safeHistoryName = safeHistoryFileName ?? formatted.historyFileName
             const filePath = join(folder, safeHistoryName)
             writeFileSync(filePath, content, { flag: 'wx', mode: 0o600 })
             staged.push({
@@ -2707,6 +2743,7 @@ export class GroupManager {
           text: formatted.prompt,
           attachments,
           groupTurnId: delivery.id,
+          sendAttemptToken,
           platformId: agent.platformId,
           accountId: agent.accountId,
           onWaitingReason: reason => {
@@ -2734,8 +2771,10 @@ export class GroupManager {
     let attemptResult: { outcome: FocusSendOutcome; failureReason: string; hasHistoryAttachment: boolean }
     try {
       attemptResult = await runSendAttempt(userFiles.length >= GROUP_MAX_FILES)
+      const shouldFallbackInline = attemptResult.outcome === 'unsupported-file-type' ||
+        (attemptResult.outcome === 'upload-failed' && attemptResult.failureReason === 'file-chooser-not-multiple' && userFiles.length === 1)
       if (
-        attemptResult.outcome === 'unsupported-file-type' &&
+        shouldFallbackInline &&
         userFiles.length > 0 &&
         attemptResult.hasHistoryAttachment &&
         !delivery.abort.signal.aborted &&
@@ -2744,6 +2783,8 @@ export class GroupManager {
         console.info('[group] mixed attachment upload rejected; retrying with inlined history', {
           groupId: group.id,
           agent: agent.name,
+          outcome: attemptResult.outcome,
+          reason: attemptResult.failureReason,
           userFileCount: userFiles.length
         })
         attemptResult = await runSendAttempt(true)
@@ -2887,10 +2928,33 @@ export class GroupManager {
     }
   }
 
+  private disambiguateStagedFileName(rawName: string, takenLower: Set<string>): string {
+    const base = sanitizeGroupAttachmentFileName(rawName)
+    if (!takenLower.has(base.toLowerCase())) {
+      takenLower.add(base.toLowerCase())
+      return base
+    }
+    const dot = base.lastIndexOf('.')
+    const stem = dot > 0 ? base.slice(0, dot) : base
+    const ext = dot > 0 ? base.slice(dot) : ''
+    for (let suffix = 2; suffix < 1000; suffix++) {
+      const tail = `-${suffix}${ext}`
+      const candidate = sanitizeGroupAttachmentFileName(stem.slice(0, Math.max(1, 240 - tail.length)) + tail)
+      if (!takenLower.has(candidate.toLowerCase())) {
+        takenLower.add(candidate.toLowerCase())
+        return candidate
+      }
+    }
+    const fallback = sanitizeGroupAttachmentFileName(`${randomUUID().slice(0, 8)}${ext}`)
+    takenLower.add(fallback.toLowerCase())
+    return fallback
+  }
+
   private resolveOriginUserAttachmentIds(groupId: string, startMessage: GroupMessage): string[] {
     let current: GroupMessage | null = startMessage
     const seen = new Set<number>()
-    for (let depth = 0; current && depth <= GROUP_MAX_RELAY_DISPATCHES_PER_TURN; depth++) {
+    const MAX_ORIGIN_WALK = 10_000
+    for (let depth = 0; current && depth < MAX_ORIGIN_WALK; depth++) {
       if (seen.has(current.seq)) break
       seen.add(current.seq)
       if (current.senderKind === 'user') {
@@ -2898,6 +2962,9 @@ export class GroupManager {
       }
       if (current.senderKind !== 'agent' || !current.replyToSeq) break
       current = this.deps.store.getMessageBySeq(groupId, current.replyToSeq)
+    }
+    if (current && current.senderKind === 'agent') {
+      console.warn('[group] origin attachment walk reached safety cap', { groupId, startSeq: startMessage.seq })
     }
     return []
   }

@@ -983,12 +983,43 @@
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent);
 }
 
+.group-chat .focus-history--user {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+
 .group-msg-attachments {
   display: grid;
   gap: 8px;
   justify-items: end;
+  max-width: 100%;
+}
+
+.group-msg-attachments:not(:last-child) {
   margin-bottom: 8px;
-  max-width: min(520px, 82%);
+}
+
+.group-msg-attachments__error {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 9px;
+  border: 1px solid var(--danger-border);
+  border-radius: 7px;
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 12px;
+}
+
+.group-msg-attachments__error button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  padding: 0;
 }
 
 .group-msg-images {

@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent, ReactElement } from 'react'
 import { Dialog } from '@base-ui/react/dialog'
+import { clearGroupDraftAndCache } from '../group-drafts'
 import { CHAT_PLATFORMS, platformById } from '@shared/platforms'
 import { DEFAULT_PLATFORM_ACCOUNT_ID, supportsPlatformAccounts } from '@shared/platform-accounts'
 import type { PlatformAccount } from '@shared/platform-accounts'
@@ -219,6 +220,7 @@ export function GroupSettingsDialog({ group, agents, projects, onClose, onSaved,
     setError('')
     try {
       await window.api.resetGroup(group.id)
+      clearGroupDraftAndCache(group.id)
       setConfirmReset(false)
       onClose()
     } catch (cause) {

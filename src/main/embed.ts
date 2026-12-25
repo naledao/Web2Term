@@ -31,7 +31,7 @@ import type { QuestionChatAction, QuestionChatState, SelectionQuestionDraft } fr
 import type { SavedQuestionContextReader } from '../shared/deepseek-context-markdown'
 import { validFocusModelSettingDiagnostic, type FocusCancelDialogChoice, type FocusPageSnapshot, type FocusPart, type FocusSendOutcome, type FocusStopOutcome, type FocusAttachmentInfo, type FocusComposerModeId, type FocusEditDiagnostic, type FocusModelSettingsRequest, type FocusModelSettingsResult, type FocusTurn, type GeminiComposerMode } from '../shared/focus-chat'
 import { cleanAiStudioConversationTitle, cleanGeminiConversationTitle, focusInterceptorPage, supportsFocusView, validFocusCancelDialog, validFocusComposerModes, validFocusModelLabel, validFocusModelSettings, validFocusModelValue, validFocusParts, validFocusReplyRetry, validFocusSendFailure, validGeminiComposerMode, validGeminiFocusProgress } from '../shared/focus-chat'
-import type { GroupSyncSnapshot } from '../shared/group-chat'
+import { normalizeGroupTurnToken, type GroupSyncSnapshot } from '../shared/group-chat'
 import type { DotReplyRecovery } from './focus-chat'
 import deepSeekRawCaptureSource from './injected/deepseek-raw-capture.js?raw'
 import { sendPageFiles } from './page-files'
@@ -3685,7 +3685,7 @@ export class ChatGptEmbed {
     let completionBoundarySynced: boolean | undefined
     // A confirmed send replans at once; the log line describes the plan the send carried.
     const injectionMode = (payload.injectionPlanToken ? this.injectionPlans?.get(payload.injectionPlanToken)?.plan?.mode : null) ?? this.injectionPlan?.mode ?? null
-    const groupTurnId = typeof payload.groupTurnId === 'string' && /^[0-9a-f-]{36}$/i.test(payload.groupTurnId) ? payload.groupTurnId : undefined
+    const groupTurnId = normalizeGroupTurnToken(payload.groupTurnId)
     switch (payload.event) {
       case 'installed':
         this.interceptor.installed = true
@@ -3783,11 +3783,11 @@ export class ChatGptEmbed {
           const turnId = this.handlers.onUserStarted?.(text, files, editToken, submission, scheduledRunId, userSkills, ...(reviewToken ? [reviewToken] : []))
           if (editToken && !turnId) break
           if (submission?.id.startsWith('user:group:') && payload.baselineReplyId !== undefined) {
-            const token = submission.id.slice('user:group:'.length)
+            const anchoredTurnId = normalizeGroupTurnToken(submission.id.slice('user:group:'.length))
             const baselineId = typeof payload.baselineReplyId === 'string' && payload.baselineReplyId.trim()
               ? payload.baselineReplyId.trim()
               : null
-            if (/^[0-9a-f-]{36}$/i.test(token)) this.handlers.onGroupSendAnchored?.(token, baselineId)
+            if (anchoredTurnId) this.handlers.onGroupSendAnchored?.(anchoredTurnId, baselineId)
           }
           this.reviewSubmissionToken = reviewToken
           if (payload.contextUsage) this.contextUsage?.confirmedUsage(payload.contextUsage, 'injection', 'prefix:' + payload.contextUsage.id)

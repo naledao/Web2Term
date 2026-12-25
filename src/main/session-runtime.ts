@@ -1506,8 +1506,14 @@ export class SessionRuntime {
         entry.groupHandoffReply = undefined
         const groupSend = this.groupSend
         const groupSubmission = submission?.id.startsWith('user:group:') === true
-        if (isActive() && groupSend?.entry === entry && submission?.id === 'user:group:' + groupSend.request.groupTurnId) {
-          this.groupTurn = { id: groupSend.request.groupTurnId, entry, conversationId: entry.conversationId }
+        const matchesGroupSend = Boolean(
+          groupSend && (
+            submission?.id === 'user:group:' + groupSend.request.groupTurnId ||
+            (groupSend.request.sendAttemptToken && submission?.id === 'user:group:' + groupSend.request.sendAttemptToken)
+          )
+        )
+        if (isActive() && groupSend?.entry === entry && matchesGroupSend) {
+          this.groupTurn = { id: groupSend!.request.groupTurnId, entry, conversationId: entry.conversationId }
         } else if (isActive() && !groupSubmission) {
           this.interruptGroupTurn(entry)
         }
@@ -7453,7 +7459,7 @@ export class SessionRuntime {
           // conversation guard before submission and allow its single transition during confirmation.
           const confirmationCurrent = (): boolean => entry.embed === embed && (owner.conversationId === null ? groupScopeCurrent() : current())
           const outcome = await this.withFocusSending(() => request.attachments?.length
-            ? embed.sendFocusFiles(request.text, request.attachments, request.groupTurnId, current, signal, [], [], { confirmationCurrent, onFailureReason })
+            ? embed.sendFocusFiles(request.text, request.attachments, request.sendAttemptToken ?? request.groupTurnId, current, signal, [], [], { confirmationCurrent, onFailureReason })
             : embed.sendScopedUserTask(request.text, signal, current, request.groupTurnId, onFailureReason))
           if (outcome === 'ok' || outcome === 'cancelled') request.onWaitingReason?.('')
           else if (outcome === 'busy' || outcome === 'no-composer' || outcome === 'insert-failed') {
@@ -7472,7 +7478,7 @@ export class SessionRuntime {
       describeFailure: () => '群聊消息发送结果未确认，请切入该 Agent 的原始网页核对。',
       cancelled: () => 'cancelled',
       aborted: result => result === 'ok' || result === 'unknown' || result === 'stuck' ? result : 'cancelled',
-      dedupeKey: ['group', this.id, request.groupTurnId].join(':')
+      dedupeKey: ['group', this.id, request.sendAttemptToken ?? request.groupTurnId].join(':')
     }).completion
   }
 

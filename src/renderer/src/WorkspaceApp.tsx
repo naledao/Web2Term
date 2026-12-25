@@ -1,5 +1,6 @@
 import AppPopover from './components/AppPopover'
 import { requestUpdateInstall } from './update-drafts'
+import { clearGroupDraftAndCache } from './group-drafts'
 import { clearImportedDrafts, noteDrafts } from './note-drafts'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactElement } from 'react'
@@ -905,7 +906,9 @@ export default function WorkspaceApp(): ReactElement {
         onConfirm={() => {
           const target = pendingArchiveGroup
           setPendingArchiveGroup(null)
-          if (target) void window.api.archiveGroup(target.id).catch(cause => {
+          if (target) void window.api.archiveGroup(target.id).then(ok => {
+            if (ok) clearGroupDraftAndCache(target.id)
+          }).catch(cause => {
             setNavigationError(cause instanceof Error ? cause.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') : '归档群聊失败。')
           })
         }}

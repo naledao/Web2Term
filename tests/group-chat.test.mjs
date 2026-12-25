@@ -1704,6 +1704,7 @@ function mountAgentDialog(props, api) {
     '@shared/group-role-sync': groupRoleSync,
     './AppPopover': {},
     './GroupAgentAssistantPanel': { default: () => null },
+    '../group-drafts': { clearGroupDraftAndCache() {} },
     './GroupDialogs.css': {}
   }, { window: { api } })
 

@@ -12,8 +12,9 @@ import type { StoredCompaction } from './conversation-compaction'
 import type { ToolboxInvocation, ToolboxMethod } from '../shared/toolbox'
 import type { AppApi } from '../shared/types'
 import type { BackgroundTasksState, BackgroundTaskStopResult, BackgroundTaskDeleteResult } from '../shared/background-tasks'
-import { join, posix } from 'node:path'
-import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { join, posix, resolve } from 'node:path'
+import { appendFileSync, existsSync, mkdirSync } from 'node:fs'
+import { copyFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerMonitor, protocol, safeStorage, screen, shell, Tray } from 'electron'
@@ -2344,34 +2345,44 @@ function registerIpcHandlers(): void {
     await groupManager.unloadAgentPages(String(agentId))
   })
   ipcMain.handle(IpcChannels.groupSendMessage, (event, groupId: string, draft: SendGroupMessageDraft) => {
-    if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
+    if (!fromManager(event) || event.senderFrame !== event.sender.mainFrame || !groupManager) throw new Error('群聊服务不可用。')
     return groupManager.sendUserMessage(String(groupId), draft)
   })
   ipcMain.handle(IpcChannels.groupAttachmentRead, (event, attachmentId: string): string | null => {
-    if (!fromManager(event) || !store || typeof attachmentId !== 'string') return null
+    if (!fromManager(event) || event.senderFrame !== event.sender.mainFrame || !store || typeof attachmentId !== 'string') return null
     const id = attachmentId.trim()
     if (!id || id.length > 128) return null
     return store.groups.readAttachmentDataUrl(id)
   })
   ipcMain.handle(IpcChannels.groupAttachmentSave, async (event, attachmentId: string): Promise<{ ok: boolean; cancelled?: boolean; error?: string }> => {
-    if (!fromManager(event) || !store || typeof attachmentId !== 'string') {
+    if (!fromManager(event) || event.senderFrame !== event.sender.mainFrame || !store || typeof attachmentId !== 'string') {
       return { ok: false, error: '当前会话不可用。' }
     }
     const id = attachmentId.trim()
     if (!id || id.length > 128) return { ok: false, error: '附件参数无效。' }
-    const record = store.groups.readAttachmentBytes(id)
-    if (!record) return { ok: false, error: '附件文件不存在或已被清理。' }
+    const existing = store.groups.resolveExistingAttachmentFile(id)
+    if (!existing) return { ok: false, error: '附件文件不存在或已被清理。' }
     const parent = BrowserWindow.fromWebContents(event.sender) ?? managerWindow ?? undefined
     const saveOptions = {
       title: '另存为附件',
-      defaultPath: sanitizeGroupAttachmentFileName(record.meta.fileName)
+      defaultPath: sanitizeGroupAttachmentFileName(existing.meta.fileName)
     }
     const result = parent && !parent.isDestroyed()
       ? await dialog.showSaveDialog(parent, saveOptions)
       : await dialog.showSaveDialog(saveOptions)
     if (result.canceled || !result.filePath) return { ok: false, cancelled: true }
+    const current = store.groups.resolveExistingAttachmentFile(id)
+    if (!current) return { ok: false, error: '附件文件不存在或已被清理。' }
+    const srcPath = resolve(current.absolutePath)
+    const destPath = resolve(result.filePath)
+    const samePath = process.platform === 'win32'
+      ? srcPath.toLowerCase() === destPath.toLowerCase()
+      : srcPath === destPath
+    if (samePath) {
+      return { ok: false, error: '不能覆盖应用内部附件缓存文件，请选择其他位置。' }
+    }
     try {
-      writeFileSync(result.filePath, record.bytes)
+      await copyFile(srcPath, destPath)
       return { ok: true }
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : '保存文件失败。' }
