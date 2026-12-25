@@ -110,6 +110,7 @@ function sanitizeChooserDiagnostics(snapshot: Record<string, unknown>, result: R
         if (token) safe[key] = token
       }
       if (typeof menu.childCount === 'number' && Number.isFinite(menu.childCount)) safe.childCount = menu.childCount
+      if (typeof menu.runningAnimationCount === 'number' && Number.isFinite(menu.runningAnimationCount)) safe.runningAnimationCount = menu.runningAnimationCount
       const classes = sanitizeTokens(menu.classes, 8)
       if (classes.length) safe.classes = classes
       const rect = safeDiagBox(menu.rect)
@@ -122,10 +123,14 @@ function sanitizeChooserDiagnostics(snapshot: Record<string, unknown>, result: R
             const token = safeDiagToken(item[key])
             if (token) row[key] = token
           }
-          for (const key of ['visible', 'disabled', 'hasButtonChild', 'hasFileInput', 'hitMatched']) {
+          for (const key of ['visible', 'disabled', 'hasButtonChild', 'hasFileInput', 'hitMatched', 'menuScaled']) {
             if (typeof item[key] === 'boolean') row[key] = item[key]
           }
           if (typeof item.textLength === 'number' && Number.isFinite(item.textLength)) row.textLength = item.textLength
+          for (const key of ['scaleX', 'scaleY']) {
+            if (typeof item[key] === 'number' && Number.isFinite(item[key])) row[key] = Math.round(item[key] * 1000) / 1000
+          }
+          if (['transform-scale', 'layout-scale-mismatch'].includes(String(item.scaleReason))) row.scaleReason = item.scaleReason
           const classes = sanitizeTokens(item.classes, 6)
           if (classes.length) row.classes = classes
           const icons = sanitizeTokens(item.icons, 4)
@@ -581,17 +586,42 @@ export async function sendPageFiles(
   }
   type ChooserClickDispatch =
     | { ok: true; method: 'cdp' | 'send-input'; ownerFocused?: boolean | null; fallback?: 'cdp-unfocused' }
-    | { ok: false }
-  const dispatchCdpClick = async (x: number, y: number): Promise<boolean> => {
+    | { ok: false; retry?: true; method?: 'cdp' | 'send-input'; verification?: Record<string, unknown> }
+  const sanitizeClickVerification = (raw: unknown): Record<string, unknown> | undefined => {
+    if (!raw || typeof raw !== 'object') return undefined
+    const v = raw as Record<string, unknown>
+    const safe: Record<string, unknown> = {}
+    if (['missing-file-send', 'missing-target', 'target-detached', 'menu-closed', 'target-scaled', 'invalid-coords', 'hit-mismatch', 'invalid-response'].includes(String(v.reason))) {
+      safe.reason = v.reason
+    }
+    const hitTag = safeDiagToken(v.hitTag)
+    if (hitTag) safe.hitTag = hitTag
+    for (const key of ['scaleX', 'scaleY']) {
+      if (typeof v[key] === 'number' && Number.isFinite(v[key])) safe[key] = Math.round(v[key] * 1000) / 1000
+    }
+    return Object.keys(safe).length ? safe : undefined
+  }
+  const verifyClickTarget = async (value: NativeChooserClick): Promise<{ ok: true } | { ok: false; verification?: Record<string, unknown> }> => {
+    const raw = await call('verifyChooserClickTarget', token, value.x, value.y)
+    if (raw && typeof raw === 'object' && (raw as Record<string, unknown>).ok === true) return { ok: true }
+    return {
+      ok: false,
+      verification: sanitizeClickVerification(raw && typeof raw === 'object' ? raw : { reason: 'invalid-response' })
+    }
+  }
+  const dispatchCdpClick = async (value: NativeChooserClick): Promise<{ ok: true } | { ok: false; retry?: true; verification?: Record<string, unknown> }> => {
+    if (!current() || signal.aborted || detached) return { ok: false }
+    await command('Input.dispatchMouseEvent', { type: 'mouseMoved', x: value.x, y: value.y })
+    const verified = await verifyClickTarget(value)
+    if (!verified.ok) return { ok: false, retry: true, verification: verified.verification }
     for (const event of [
-      { type: 'mouseMoved' },
       { type: 'mousePressed', button: 'left', buttons: 1, clickCount: 1 },
       { type: 'mouseReleased', button: 'left', buttons: 0, clickCount: 1 }
     ]) {
-      if (!current() || signal.aborted || detached) return false
-      await command('Input.dispatchMouseEvent', { ...event, x, y })
+      if (!current() || signal.aborted || detached) return { ok: false }
+      await command('Input.dispatchMouseEvent', { ...event, x: value.x, y: value.y })
     }
-    return true
+    return { ok: true }
   }
   const dispatchNativeChooserClick = async (value: NativeChooserClick): Promise<ChooserClickDispatch> => {
     if (contents.isDestroyed() || ![value.x, value.y].every((coordinate) => Number.isFinite(coordinate) && coordinate >= 0 && coordinate <= 100000)) {
@@ -601,7 +631,8 @@ export async function sendPageFiles(
     if (options.background) {
       // Target the background page through its existing debugger session. CDP
       // takes viewport CSS pixels and needs no top-level window activation.
-      return await dispatchCdpClick(value.x, value.y) ? { ok: true, method: 'cdp' } : { ok: false }
+      const res = await dispatchCdpClick(value)
+      return res.ok ? { ok: true, method: 'cdp' } : { ...res, method: 'cdp' }
     }
     let ownerFocused: boolean | null = null
     let pageFocused = false
@@ -615,9 +646,10 @@ export async function sendPageFiles(
     if (ownerFocused === false || !pageFocused) {
       // Avoid stealing OS foreground focus or failing synchronously when Electron
       // has not focused the embedded page; reuse the attached CDP session instead.
-      return await dispatchCdpClick(value.x, value.y)
+      const res = await dispatchCdpClick(value)
+      return res.ok
         ? { ok: true, method: 'cdp', ownerFocused, fallback: 'cdp-unfocused' }
-        : { ok: false }
+        : { ...res, method: 'cdp' }
     }
     const zoom = contents.getZoomFactor()
     if (!Number.isFinite(zoom) || zoom <= 0 || value.x * zoom > 100000 || value.y * zoom > 100000) {
@@ -627,6 +659,14 @@ export async function sendPageFiles(
     const position = { x: Math.round(value.x * zoom), y: Math.round(value.y * zoom) }
     try {
       contents.sendInputEvent({ type: 'mouseMove', ...position })
+    } catch (error) {
+      log('chooser-native-click-blocked', { reason: 'exception', message: (error as Error)?.message?.slice(0, 120) || 'error', background: false })
+      return { ok: false }
+    }
+    const verified = await verifyClickTarget(value)
+    if (!verified.ok) return { ok: false, retry: true, method: 'send-input', verification: verified.verification }
+    if (!current() || signal.aborted || contents.isDestroyed()) return { ok: false }
+    try {
       contents.sendInputEvent({ type: 'mouseDown', ...position, button: 'left', clickCount: 1 })
       contents.sendInputEvent({ type: 'mouseUp', ...position, button: 'left', clickCount: 1 })
       return { ok: true, method: 'send-input', ownerFocused }
@@ -832,6 +872,7 @@ export async function sendPageFiles(
         let lastNativeClickKind = ''
         let lastInputProbeAt = 0
         let chooserClickAttempts = 0
+        let targetShiftRetries = 0
         let lastEntryState = ''
         let chooserProgressAttempt = -1
         let lastChooserProgressAt = 0
@@ -852,6 +893,22 @@ export async function sendPageFiles(
               if (nativeClick) {
                 const click = await dispatchNativeChooserClick(nativeClick)
                 if (!click.ok) {
+                  if (click.retry && targetShiftRetries < 4) {
+                    targetShiftRetries += 1
+                    log('chooser-click-aborted', {
+                      kind: nativeClick.kind, attempt: targetShiftRetries,
+                      x: Math.round(nativeClick.x), y: Math.round(nativeClick.y),
+                      background: !!options.background,
+                      ...(click.method ? { method: click.method } : {}),
+                      ...(click.verification ? { verification: click.verification } : {})
+                    })
+                    try { await call('resetFileChooserAttempt', token) } catch { /* next poll retries safely */ }
+                    entryActivated = false
+                    lastNativeClickAt = 0
+                    lastNativeClickKind = ''
+                    await pause(50)
+                    continue
+                  }
                   try { log('chooser-diagnostics', diagnosticSnapshot(await call('fileChooserDiagnostics', token))) } catch { log('chooser-diagnostics-unavailable') }
                   return finish('upload-failed', 'native-click-dispatch-failed')
                 }

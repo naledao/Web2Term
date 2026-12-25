@@ -10751,6 +10751,129 @@
       scope.computer ? state.computerUseEnabled && dotReply.computerRequestId === scope.messageId :
       dotReply.toolMessageId === scope.messageId && dotReply.fileRequestId === scope.messageId)
 
+  const CHOOSER_MENU_HOST_SELECTOR = '[role="menu"], gem-menu, .mat-mdc-menu-panel'
+  const CHOOSER_OVERLAY_PANE_SELECTOR = '.cdk-overlay-pane'
+  const CHOOSER_SCALE_TOLERANCE = 0.02
+  const CHOOSER_LAYOUT_SCALE_RATIO_TOLERANCE = 0.03
+  const parseChooserTransformScale = (style) => {
+    let sx = 1, sy = 1
+    const transform = typeof style?.transform === 'string' ? style.transform.trim() : ''
+    if (transform && transform !== 'none') {
+      const matrix3d = /^matrix3d\(([^)]+)\)$/i.exec(transform)
+      const matrix2d = !matrix3d ? /^matrix\(([^)]+)\)$/i.exec(transform) : null
+      if (matrix3d) {
+        const values = matrix3d[1].split(',').map((part) => Number.parseFloat(part.trim()))
+        if (values.length >= 16 && values.slice(0, 16).every(Number.isFinite)) {
+          sx *= Math.hypot(values[0], values[1], values[2])
+          sy *= Math.hypot(values[4], values[5], values[6])
+        }
+      } else if (matrix2d) {
+        const values = matrix2d[1].split(',').map((part) => Number.parseFloat(part.trim()))
+        if (values.length >= 6 && values.slice(0, 6).every(Number.isFinite)) {
+          sx *= Math.hypot(values[0], values[1])
+          sy *= Math.hypot(values[2], values[3])
+        }
+      } else {
+        for (const match of transform.matchAll(/\bscale(3d|X|Y)?\(([^)]+)\)/gi)) {
+          const fn = (match[1] || '').toLowerCase()
+          const values = match[2].split(',').map((part) => Number.parseFloat(part.trim()))
+          if (!values.every(Number.isFinite)) continue
+          if (fn === 'x' && values.length >= 1) sx *= Math.abs(values[0])
+          else if (fn === 'y' && values.length >= 1) sy *= Math.abs(values[0])
+          else if (values.length >= 1) {
+            sx *= Math.abs(values[0])
+            sy *= Math.abs(values.length >= 2 ? values[1] : values[0])
+          }
+        }
+      }
+    }
+    const cssScale = typeof style?.scale === 'string' ? style.scale.trim() : ''
+    if (cssScale && cssScale !== 'none') {
+      const parts = cssScale.split(/\s+/).map((part) => Number.parseFloat(part))
+      if (parts.length >= 1 && parts.every(Number.isFinite)) {
+        sx *= Math.abs(parts[0])
+        sy *= Math.abs(parts.length >= 2 ? parts[1] : parts[0])
+      }
+    }
+    return { sx, sy }
+  }
+  const chooserScaleDeviates = (value) => Number.isFinite(value) && Math.abs(value - 1) > CHOOSER_SCALE_TOLERANCE
+  const chooserMenuScaleState = (node, menuHost) => {
+    const overlayPane = (menuHost || node)?.closest?.(CHOOSER_OVERLAY_PANE_SELECTOR) || null
+    const stopAt = overlayPane || menuHost || node
+    let scaleX = 1, scaleY = 1, transformScaled = false, layoutScaled = false
+    for (let el = node, depth = 0; el && el !== document.body && el !== document.documentElement && depth < 12; el = el.parentElement, depth++) {
+      if (typeof getComputedStyle === 'function') {
+        try {
+          const { sx, sy } = parseChooserTransformScale(getComputedStyle(el))
+          scaleX *= sx
+          scaleY *= sy
+          if (chooserScaleDeviates(sx) || chooserScaleDeviates(sy)) transformScaled = true
+        } catch (_) { /* ignore style probe failure */ }
+      }
+      if (el === stopAt) break
+    }
+    if (chooserScaleDeviates(scaleX) || chooserScaleDeviates(scaleY)) transformScaled = true
+    for (const el of new Set([node, menuHost].filter(Boolean))) {
+      const ow = el.offsetWidth, oh = el.offsetHeight
+      const rect = el.getBoundingClientRect?.()
+      if (typeof ow === 'number' && ow > 0 && typeof oh === 'number' && oh > 0 && rect &&
+        Number.isFinite(rect.width) && Number.isFinite(rect.height)) {
+        const rw = rect.width / ow, rh = rect.height / oh
+        const widthOff = Math.abs(rect.width - ow) > 2 && Math.abs(rw - 1) > CHOOSER_LAYOUT_SCALE_RATIO_TOLERANCE
+        const heightOff = Math.abs(rect.height - oh) > 2 && Math.abs(rh - 1) > CHOOSER_LAYOUT_SCALE_RATIO_TOLERANCE
+        if (widthOff || heightOff) {
+          layoutScaled = true
+          if (widthOff && !chooserScaleDeviates(scaleX)) scaleX = rw
+          if (heightOff && !chooserScaleDeviates(scaleY)) scaleY = rh
+        }
+      }
+    }
+    return {
+      scaled: transformScaled || layoutScaled, scaleX, scaleY,
+      reason: transformScaled ? 'transform-scale' : layoutScaled ? 'layout-scale-mismatch' : ''
+    }
+  }
+  const isFiniteChooserAnimation = (anim) => {
+    const timing = anim?.effect?.getTiming?.()
+    if (timing?.iterations === Infinity) return false
+    const computed = anim?.effect?.getComputedTiming?.()
+    if (computed && typeof computed.endTime === 'number') return Number.isFinite(computed.endTime)
+    if (typeof timing?.duration === 'number') return Number.isFinite(timing.duration)
+    return timing?.iterations !== undefined
+  }
+  const collectChooserMenuAnimations = (node, menuHost) => {
+    const overlayPane = (menuHost || node)?.closest?.(CHOOSER_OVERLAY_PANE_SELECTOR) || null
+    const safeOverlay = overlayPane && !attachmentHasMessages(overlayPane) &&
+      !overlayPane.querySelector?.('[contenteditable="true"], textarea') ? overlayPane : null
+    const roots = [...new Set([safeOverlay, menuHost, node].filter(Boolean))]
+    const seen = new Set()
+    const animations = []
+    for (const target of roots) {
+      if (typeof target.getAnimations !== 'function') continue
+      try {
+        for (const anim of target.getAnimations({ subtree: true })) {
+          if (!anim || seen.has(anim)) continue
+          seen.add(anim)
+          animations.push(anim)
+        }
+      } catch (_) { /* ignore animation probe failure */ }
+    }
+    return animations
+  }
+  const finishChooserMenuAnimations = (node, menuHost) => {
+    for (const anim of collectChooserMenuAnimations(node, menuHost)) {
+      if (!isFiniteChooserAnimation(anim)) continue
+      if (anim.playState !== 'running' && anim.playState !== 'paused' && anim.pending !== true) continue
+      if (typeof anim.playbackRate === 'number' && anim.playbackRate <= 0) continue
+      if (typeof anim.finish !== 'function') continue
+      try { anim.finish() } catch (_) { /* animation cannot be finished synchronously */ }
+    }
+  }
+  const runningChooserMenuAnimations = (node, menuHost) =>
+    collectChooserMenuAnimations(node, menuHost).filter((anim) =>
+      (anim.playState === 'running' || anim.playState === 'paused' || anim.pending === true) && isFiniteChooserAnimation(anim))
+
   window[STATE_KEY] = {
     updateDeepSeekRawState(meta) {
       const store = ensureDeepSeekRawStore()
@@ -10935,8 +11058,6 @@
           }
         }
       }
-      const local = [...document.querySelectorAll(PAGE.fileLocalUploadSelector)].filter(visibleControl)
-      if (local.length === 1 && !fileSend.chooserSteps.native && unused(local[0])) return clickOnce('native', local[0], 'activated')
       const labels = PAGE.fileLocalUploadLabels || []
       const menus = [...document.querySelectorAll('[role="menu"]')].filter((node) => node.getClientRects().length > 0 && !node.closest?.('[aria-hidden="true"]'))
       const candidates = [...new Set(menus.flatMap((menu) => [...menu.querySelectorAll(CONTROL_SELECTOR + ',[role="menuitem"]')]))].filter((node) => {
@@ -10962,21 +11083,20 @@
         ['left', 'top', 'width', 'height', 'menuLeft', 'menuTop', 'menuWidth', 'menuHeight'].every((key) =>
           (a[key] === null && b[key] === null) ||
           (typeof a[key] === 'number' && typeof b[key] === 'number' && Math.abs(a[key] - b[key]) <= 1))
-      const hasRunningMenuAnimation = (node, menuHost) => {
-        const target = menuHost || node
-        if (!target || typeof target.getAnimations !== 'function') return false
-        try {
-          return target.getAnimations({ subtree: true }).some((anim) =>
-            anim?.playState === 'running' && anim.effect?.getTiming?.().iterations !== Infinity)
-        } catch (_) {
-          return false
-        }
-      }
       const waitForStableMenuItem = (node) => {
         try { node.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }) } catch (_) { /* use the measured rect */ }
-        const menuHost = node.closest?.('[role="menu"], gem-menu, .mat-mdc-menu-panel')
+        const menuHost = node.closest?.(CHOOSER_MENU_HOST_SELECTOR)
+        // Snap finite opening/transition animations on occluded or unfocused views to
+        // their final 1.0x geometry before measuring; if finishing a closing animation
+        // hides the item, abort instead of clicking it.
+        finishChooserMenuAnimations(node, menuHost)
+        if (!visibleControl(node)) {
+          fileSend.chooserStabilization = null
+          return false
+        }
         const box = rectSnapshotOf(node, menuHost)
         if (!box) return false
+        const scale = chooserMenuScaleState(node, menuHost)
         const now = Date.now()
         const prev = fileSend.chooserStabilization
         if (!prev || prev.node !== node || !boxesClose(prev.box, box)) {
@@ -10984,15 +11104,29 @@
           return false
         }
         prev.box = box
-        if (now - prev.firstSeenAt < 800 && (now - prev.stableSince < 100 || hasRunningMenuAnimation(node, menuHost))) {
+        // Never fall through to clicking a menu item while it is still scaled down
+        // (e.g. Gemini's upward-opening menu at 0.5x shifts "上传文件" onto Drive at 1.0x).
+        if (scale.scaled) {
+          prev.stableSince = now
+          return false
+        }
+        if (now - prev.firstSeenAt < 800 && (now - prev.stableSince < 100 || runningChooserMenuAnimations(node, menuHost).length > 0)) {
           return false
         }
         return true
       }
+      const local = [...document.querySelectorAll(PAGE.fileLocalUploadSelector)].filter(visibleControl)
+      if (local.length === 1 && !fileSend.chooserSteps.native && unused(local[0])) {
+        if (local[0].closest?.(CHOOSER_MENU_HOST_SELECTOR) && !waitForStableMenuItem(local[0])) return 'waiting'
+        const click = clickOnce('native', local[0], 'activated')
+        if (click) fileSend.chooserStabilization = null
+        return click
+      }
       // Only the unique local upload entry in a visible menu qualifies. Drive/photos,
       // hidden helper buttons and filenames mentioned in history cannot qualify.
-      // Wait for upward-opening menu animations to settle before returning a point,
-      // otherwise the measured local-upload rect can shift onto Google Drive mid-click.
+      // Wait for upward-opening menu animations to finish and reach 1.0x scale before
+      // returning a point, otherwise the measured local-upload rect can shift onto
+      // Google Drive mid-click.
       if (candidates.length === 1 && !fileSend.chooserSteps.caption && unused(candidates[0])) {
         if (!waitForStableMenuItem(candidates[0])) return 'waiting'
         const click = clickOnce('caption', candidates[0], 'waiting')
@@ -11008,6 +11142,33 @@
         return clickOnce('menu', menu, 'waiting')
       }
       return 'waiting'
+    },
+    /** Re-verify right after mouseMoved (before mousePressed/mouseDown) that the pointer still hits the chosen control at 1.0x scale. */
+    verifyChooserClickTarget(token, x, y) {
+      if (!fileSend || fileSend.token !== token || fileSend.selected || fileSend.submitted || fileSend.edited) {
+        return { ok: false, reason: 'missing-file-send' }
+      }
+      const click = fileSend.lastChooserClick
+      if (!click?.node) return { ok: false, reason: 'missing-target' }
+      const { kind, node } = click
+      const visibleControl = (el) => el && el.isConnected !== false &&
+        (!document.body || typeof document.body.contains !== 'function' || document.body.contains(el)) &&
+        el.getClientRects().length > 0 && !el.closest?.('[aria-hidden="true"]') && !controlDisabled(el)
+      if (!visibleControl(node)) return { ok: false, reason: 'target-detached' }
+      const menuHost = node.closest?.(CHOOSER_MENU_HOST_SELECTOR) || null
+      if (kind === 'caption' && !menuHost) return { ok: false, reason: 'menu-closed' }
+      if (kind === 'caption' || (kind === 'native' && menuHost)) {
+        const scale = chooserMenuScaleState(node, menuHost)
+        if (scale.scaled) {
+          return { ok: false, reason: 'target-scaled', scaleX: Math.round(scale.scaleX * 1000) / 1000, scaleY: Math.round(scale.scaleY * 1000) / 1000 }
+        }
+      }
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return { ok: false, reason: 'invalid-coords' }
+      const hit = document.elementFromPoint?.(x, y)
+      if (!hit || (hit !== node && !node.contains?.(hit))) {
+        return { ok: false, reason: 'hit-mismatch', hitTag: hit?.tagName?.toLowerCase?.() || '' }
+      }
+      return { ok: true }
     },
     /** Allow one measured chooser control to be tried again after a lost native event. */
     resetFileChooserAttempt(token) {
@@ -11098,6 +11259,7 @@
           const labelNode = clone.querySelector('.label, [class*="label"], [class*="title"]')
           const itemRect = rectOf(item)
           const hit = hitOf(item, itemRect)
+          const scale = chooserMenuScaleState(item, menu)
           return {
             tag: item.tagName.toLowerCase(), role: safeToken(item.getAttribute('role') || ''),
             dataTestId: safeToken(item.getAttribute('data-test-id') || item.getAttribute('data-testid') || ''),
@@ -11111,6 +11273,12 @@
             keywords: keywordsOf(rawText + ' ' + (item.getAttribute('aria-label') || '')),
             hasButtonChild: !!item.querySelector('button, [role="button"]'),
             hasFileInput: !!item.querySelector('input[type="file"]'),
+            menuScaled: scale.scaled,
+            ...(scale.scaled ? {
+              scaleX: Math.round(scale.scaleX * 1000) / 1000,
+              scaleY: Math.round(scale.scaleY * 1000) / 1000,
+              scaleReason: scale.reason
+            } : {}),
             rect: itemRect?.box || null, ...hit
           }
         })
@@ -11118,7 +11286,8 @@
           tag: menu.tagName.toLowerCase(), role: safeToken(menu.getAttribute('role') || ''),
           dataTestId: safeToken(menu.getAttribute('data-test-id') || menu.getAttribute('data-testid') || ''),
           classes: safeClasses(menu), rect: measured?.box || null,
-          childCount: [...(menu.childNodes || [])].filter((child) => child.nodeType === 1).length, items
+          childCount: [...(menu.childNodes || [])].filter((child) => child.nodeType === 1).length,
+          runningAnimationCount: runningChooserMenuAnimations(menu, menu).length, items
         }
       })
       const chooserFileInputs = [...document.querySelectorAll('input[type="file"]')].slice(0, 8).map((input) => ({
