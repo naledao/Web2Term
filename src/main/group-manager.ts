@@ -7,6 +7,8 @@ import {
   GROUP_DEFAULT_AGENT_FIRST,
   GROUP_HANDOFF_MARKER,
   GROUP_JOIN_MARKER,
+  GROUP_MAX_BATCH_BYTES,
+  GROUP_MAX_FILES,
   GROUP_MAX_RELAY_DISPATCHES_PER_TURN,
   GROUP_USER_TEXT_MAX,
   extractGroupPromptHint,
@@ -21,7 +23,9 @@ import {
   normalizeGroupAgentName,
   normalizeGroupTitle,
   parseGroupMentions,
-  toGroupExecutionSummary
+  sanitizeGroupAttachmentFileName,
+  toGroupExecutionSummary,
+  validGroupFiles
 } from '../shared/group-chat'
 import type {
   AddGroupAgentDraft,
@@ -144,6 +148,7 @@ interface InternalDelivery extends GroupDeliveryItem {
   waitForBatchId: string | null
   peerAgentNames: string[]
   relaySources: RelaySourceNote[]
+  userAttachmentIds: string[]
   relayEpoch: number
   replyMessageId: string
   sending?: Promise<FocusSendOutcome>
@@ -239,9 +244,20 @@ const UNAVAILABLE_REASON_LABELS: Record<string, string> = {
   'interceptor-not-ready': '目标页面已停止加载，但交互脚本尚未就绪，请切入完整视图刷新或检查登录状态。'
 }
 
-function formatDeliveryError(outcome: string, failureReason: string): string {
-  if (outcome === 'upload-failed' && failureReason && UPLOAD_FAILED_REASON_LABELS[failureReason]) {
-    return UPLOAD_FAILED_REASON_LABELS[failureReason]
+function formatDeliveryError(
+  outcome: string,
+  failureReason: string,
+  context: { hasUserAttachments?: boolean } = {}
+): string {
+  const hasUserAttachments = context.hasUserAttachments === true
+  if (outcome === 'unsupported-file-type' && hasUserAttachments) {
+    return '当前平台不支持上传所选附件类型，请切入完整视图核对或移除不兼容的文件。'
+  }
+  if (outcome === 'upload-failed') {
+    const label = failureReason && UPLOAD_FAILED_REASON_LABELS[failureReason]
+      ? UPLOAD_FAILED_REASON_LABELS[failureReason]
+      : DELIVERY_ERROR_LABELS[outcome]
+    return hasUserAttachments ? label.replace(/^群聊记录附件上传失败/, '消息附件上传失败') : label
   }
   if (outcome === 'unavailable' && failureReason && UNAVAILABLE_REASON_LABELS[failureReason]) {
     return UNAVAILABLE_REASON_LABELS[failureReason]
@@ -1300,7 +1316,11 @@ export class GroupManager {
     const group = this.deps.store.getGroup(groupId)
     if (!group || group.archivedAt !== null || this.archiving.has(groupId) || this.resetting.has(groupId)) throw new Error('群聊不可用。')
     const text = String(draft.text ?? '').trim()
-    if (!text) throw new Error('请输入消息内容。')
+    const rawFiles = draft.files ?? []
+    if (!Array.isArray(rawFiles) || (rawFiles.length > 0 && !validGroupFiles(rawFiles))) {
+      throw new Error(`附件无效：每条消息最多 ${GROUP_MAX_FILES} 个，单个不超过 20 MB，合计不超过 25 MB。`)
+    }
+    if (!text && rawFiles.length === 0) throw new Error('请输入消息内容或添加附件。')
     if (text.length > GROUP_USER_TEXT_MAX) throw new Error(`消息长度不能超过 ${GROUP_USER_TEXT_MAX} 个字符。`)
 
     const agents = this.deps.store.listAgents(groupId)
@@ -1356,8 +1376,10 @@ export class GroupManager {
       targetAgentIds: targets.map(agent => agent.id),
       targetAll: mentionAll,
       text,
+      attachments: rawFiles.length > 0 ? rawFiles : undefined,
       status: 'done'
     })
+    const userAttachmentIds = (message.attachments ?? []).map(item => item.id).slice(0, GROUP_MAX_FILES)
 
     if (!targets.length) {
       this.deps.store.appendMessage({
@@ -1383,6 +1405,7 @@ export class GroupManager {
       mentionAll,
       order: effectiveOrder,
       parallel: isParallelBatch,
+      attachmentCount: userAttachmentIds.length,
       targets: targets.map(agent => agent.name)
     })
     const shouldInterruptTargets = mentionAll || explicitIds.size > 0
@@ -1405,7 +1428,8 @@ export class GroupManager {
         force: explicitIds.has(target.id) && !mentionAll,
         batchId,
         serialBatchId,
-        peerAgentNames: isParallelBatch ? targets.filter(item => item.id !== target.id).map(item => item.name) : []
+        peerAgentNames: isParallelBatch ? targets.filter(item => item.id !== target.id).map(item => item.name) : [],
+        userAttachmentIds
       }, false)
     }
     this.pump(groupId)
@@ -1469,7 +1493,8 @@ export class GroupManager {
       triggerSenderName: source.senderName || '用户',
       relayDepth: 0,
       force: true,
-      existingReplyMessageId: message.id
+      existingReplyMessageId: message.id,
+      userAttachmentIds: this.resolveOriginUserAttachmentIds(groupId, source)
     })
     this.deps.onGroupSnapshotChanged(groupId)
   }
@@ -1808,7 +1833,8 @@ export class GroupManager {
       serialBatchId: null,
       peerAgentNames: [],
       isRelayKind: false,
-      turnId: 'manual-sync-handoff'
+      turnId: 'manual-sync-handoff',
+      userAttachmentIds: this.resolveOriginUserAttachmentIds(group.id, message)
     })
     this.deps.onGroupsChanged()
     this.deps.onGroupSnapshotChanged(group.id)
@@ -1937,7 +1963,8 @@ export class GroupManager {
         peerAgentNames: active.peerAgentNames,
         isRelayKind: active.kind === 'relay',
         turnId: groupTurnId,
-        textOverride: text
+        textOverride: text,
+        userAttachmentIds: active.userAttachmentIds
       })
     }
 
@@ -1959,8 +1986,10 @@ export class GroupManager {
       isRelayKind: boolean
       turnId: string
       textOverride?: string
+      userAttachmentIds?: string[]
     }
   ): GroupSyncHandoffResult {
+    const relayUserAttachmentIds = [...new Set(origin.userAttachmentIds ?? [])].slice(0, GROUP_MAX_FILES)
     const text = origin.textOverride ?? replyMessage.text
     const currentEpoch = this.relayEpochs.get(group.id) ?? 0
     const currentMaxDepth = this.relayCounters.get(group.id) ?? 0
@@ -2005,7 +2034,7 @@ export class GroupManager {
           (item.status === 'queued' || (item.status === 'waiting' && item.waitForBatchId !== null))
         )
         if (existing) {
-          this.mergeRelaySource(existing, source, nextDepth)
+          this.mergeRelaySource(existing, source, nextDepth, relayUserAttachmentIds)
           mergedTargets.push(target)
           continue
         }
@@ -2056,12 +2085,14 @@ export class GroupManager {
           initialWaitingReason: activeSiblings.length > 0
             ? `等待并行成员（${activeSiblings.map(item => item.agentName).join('、')}）完成后汇总…`
             : '',
-          relaySources: [source]
+          relaySources: [source],
+          userAttachmentIds: relayUserAttachmentIds
         }, false)
       }
       for (const { target, previous } of restartingTargets) {
         this.interruptAgentDeliveries(group.id, target.id, '已被新的 @ 交接打断。', { skipBarriers: true })
         const relaySources = [...previous.relaySources, source]
+        const mergedAttachmentIds = [...new Set([...previous.userAttachmentIds, ...relayUserAttachmentIds])].slice(0, GROUP_MAX_FILES)
         const combined = this.formatRelaySources(relaySources)
         this.enqueueDelivery({
           groupId: group.id,
@@ -2079,7 +2110,8 @@ export class GroupManager {
           relayMode: 'handoff',
           waitForBatchId: null,
           peerAgentNames: isParallelFanOut ? dispatchedTargets.filter(item => item.id !== target.id).map(item => item.name) : [],
-          relaySources
+          relaySources,
+          userAttachmentIds: mergedAttachmentIds
         }, false)
       }
       if (spawnedTargets.length > 0 || restartingTargets.length > 0 || mergedTargets.length > 0) {
@@ -2383,6 +2415,7 @@ export class GroupManager {
       peerAgentNames?: string[]
       initialWaitingReason?: string
       relaySources?: RelaySourceNote[]
+      userAttachmentIds?: string[]
     },
     pumpNow = true
   ): InternalDelivery {
@@ -2423,6 +2456,7 @@ export class GroupManager {
       waitForBatchId,
       peerAgentNames: input.peerAgentNames ?? [],
       relaySources: input.relaySources ?? [],
+      userAttachmentIds: [...new Set(input.userAttachmentIds ?? [])].slice(0, GROUP_MAX_FILES),
       relayEpoch: this.relayEpochs.get(input.groupId) ?? 0,
       replyMessageId,
       coveredSeq: 0,
@@ -2553,89 +2587,178 @@ export class GroupManager {
       .filter(msg => msg.seq !== delivery.sourceSeq && !relaySourceSeqs.has(msg.seq))
     const parallelPeers = delivery.peerAgentNames
     const sharedCwdPeers = parallelPeers.length > 0 ? this.findSharedCwdPeers(agent, allAgents, parallelPeers) : []
-    const formatted = formatGroupDeltaPrompt({
-      group,
-      self: this.usesWorktree(agent, runtime) ? agent : { ...agent, worktreePath: '', worktreeBranch: '' },
-      agents: allAgents,
-      unreadMessages: unread,
-      includeOwnHistory,
-      triggerText: delivery.triggerText,
-      triggerSenderName: delivery.triggerSenderName,
-      isAutoRelay: delivery.kind === 'relay',
-      relayDepth: delivery.relayDepth,
-      maxRelayTurns: group.maxRelayTurns,
-      parallelPeers,
-      sharedCwdPeers
-    })
-    delivery.coveredSeq = Math.max(formatted.coveredUpToSeq, delivery.sourceContextSeq)
-    this.deps.store.updateMessage(delivery.replyMessageId, {
-      syncCount: formatted.syncCount,
-      conversationId: runtime.getConversationId(),
-      expectedPromptHint: extractGroupPromptHint(delivery.triggerText)
-    })
 
-    let tempDir: string | null = null
-    let attachments: PreparedAttachment[] | undefined
-    if (formatted.historyMarkdown && formatted.historyFileName) {
-      const content = Buffer.from(formatted.historyMarkdown, 'utf8')
-      const dir = join(tmpdir(), 'web2term-group-context', randomUUID())
-      const filePath = join(dir, formatted.historyFileName)
-      try {
-        mkdirSync(dir, { recursive: true })
-        writeFileSync(filePath, content, { flag: 'wx', mode: 0o600 })
-        tempDir = dir
-        attachments = [{
-          path: filePath,
-          fileName: formatted.historyFileName,
-          mimeType: 'text/markdown',
-          sizeBytes: content.byteLength,
-          sha256: createHash('sha256').update(content).digest('hex')
-        }]
-      } catch {
-        try { rmSync(dir, { recursive: true, force: true }) } catch { /* best-effort cleanup */ }
-        this.finishDelivery(delivery, 'failed', 'failed', '生成群聊记录附件失败，请检查本地磁盘后重试。')
+    const userFiles: Array<{ meta: { fileName: string; kind: 'image' | 'file'; mimeType: string; sizeBytes: number; sha256: string }; bytes: Buffer }> = []
+    for (const attachmentId of delivery.userAttachmentIds) {
+      const stored = this.deps.store.readAttachmentBytes(attachmentId)
+      if (!stored) {
+        this.finishDelivery(delivery, 'failed', 'failed', '消息附件文件已丢失或无法读取，请重新发送。')
         return
       }
+      userFiles.push(stored)
     }
+    const userTotalBytes = userFiles.reduce((sum, item) => sum + item.bytes.byteLength, 0)
+    const selfForPrompt = this.usesWorktree(agent, runtime) ? agent : { ...agent, worktreePath: '', worktreeBranch: '' }
 
-    const holder = this.deps.accountSendCoordinator.holder(accountSlotKey(agent.platformId, agent.accountId))
-    if (holder && holder.ownerId !== agent.sessionId) {
-      delivery.status = 'waiting'
-      delivery.waitingReason = '等待同账号「' + holder.ownerLabel + '」发送完成…'
-      this.deps.onGroupSnapshotChanged(delivery.groupId)
-    }
-    let outcome: FocusSendOutcome
-    let failureReason = ''
-    try {
-      delivery.sending = runtime.sendGroupTurn({
-        groupId: group.id,
-        text: formatted.prompt,
-        attachments,
-        groupTurnId: delivery.id,
-        platformId: agent.platformId,
-        accountId: agent.accountId,
-        onWaitingReason: reason => {
-          if (delivery.abort.signal.aborted || !this.isActive(delivery) || delivery.status === 'working') return
-          const nextStatus = reason.startsWith('等待同账号')
-            ? 'waiting'
-            : (delivery.status === 'waiting' && !delivery.waitForBatchId ? 'sending' : delivery.status)
-          if (delivery.waitingReason === reason && delivery.status === nextStatus) return
-          delivery.status = nextStatus
-          delivery.waitingReason = reason
-          this.deps.onGroupSnapshotChanged(delivery.groupId)
-        },
-        onFailureReason: reason => { failureReason = reason },
-        signal: delivery.abort.signal
-      }).catch(() => 'unknown')
-      outcome = await delivery.sending
-    } finally {
-      if (tempDir) {
-        try { rmSync(tempDir, { recursive: true, force: true }) } catch { /* best-effort cleanup */ }
+    const runSendAttempt = async (preferInlineHistory: boolean): Promise<{ outcome: FocusSendOutcome; failureReason: string; hasHistoryAttachment: boolean }> => {
+      let formatted = formatGroupDeltaPrompt({
+        group,
+        self: selfForPrompt,
+        agents: allAgents,
+        unreadMessages: unread,
+        includeOwnHistory,
+        triggerText: delivery.triggerText,
+        triggerSenderName: delivery.triggerSenderName,
+        isAutoRelay: delivery.kind === 'relay',
+        relayDepth: delivery.relayDepth,
+        maxRelayTurns: group.maxRelayTurns,
+        parallelPeers,
+        sharedCwdPeers,
+        triggerAttachments: userFiles.map(item => item.meta),
+        inlineHistory: preferInlineHistory
+      })
+      if (!preferInlineHistory && formatted.historyMarkdown && formatted.historyFileName) {
+        const historySize = Buffer.byteLength(formatted.historyMarkdown, 'utf8')
+        if (userFiles.length >= GROUP_MAX_FILES || userTotalBytes + historySize > GROUP_MAX_BATCH_BYTES) {
+          formatted = formatGroupDeltaPrompt({
+            group,
+            self: selfForPrompt,
+            agents: allAgents,
+            unreadMessages: unread,
+            includeOwnHistory,
+            triggerText: delivery.triggerText,
+            triggerSenderName: delivery.triggerSenderName,
+            isAutoRelay: delivery.kind === 'relay',
+            relayDepth: delivery.relayDepth,
+            maxRelayTurns: group.maxRelayTurns,
+            parallelPeers,
+            sharedCwdPeers,
+            triggerAttachments: userFiles.map(item => item.meta),
+            inlineHistory: true
+          })
+        }
+      }
+      delivery.coveredSeq = Math.max(formatted.coveredUpToSeq, delivery.sourceContextSeq)
+      this.deps.store.updateMessage(delivery.replyMessageId, {
+        syncCount: formatted.syncCount,
+        conversationId: runtime.getConversationId(),
+        expectedPromptHint: extractGroupPromptHint(delivery.triggerText)
+      })
+
+      let tempDir: string | null = null
+      let attachments: PreparedAttachment[] | undefined
+      let hasHistoryAttachment = false
+      const wantHistoryFile = Boolean(formatted.historyMarkdown && formatted.historyFileName)
+      if (userFiles.length > 0 || wantHistoryFile) {
+        const dir = join(tmpdir(), 'web2term-group-context', randomUUID())
+        const staged: PreparedAttachment[] = []
+        try {
+          mkdirSync(dir, { recursive: true })
+          tempDir = dir
+          userFiles.forEach((item, index) => {
+            const folder = join(dir, String(index))
+            mkdirSync(folder, { recursive: true })
+            const safeName = sanitizeGroupAttachmentFileName(item.meta.fileName)
+            const filePath = join(folder, safeName)
+            writeFileSync(filePath, item.bytes, { flag: 'wx', mode: 0o600 })
+            staged.push({
+              path: filePath,
+              fileName: safeName,
+              mimeType: item.meta.mimeType,
+              sizeBytes: item.bytes.byteLength,
+              sha256: item.meta.sha256
+            })
+          })
+          if (wantHistoryFile && formatted.historyMarkdown && formatted.historyFileName) {
+            const content = Buffer.from(formatted.historyMarkdown, 'utf8')
+            const folder = userFiles.length > 0 ? join(dir, String(userFiles.length)) : dir
+            if (userFiles.length > 0) mkdirSync(folder, { recursive: true })
+            const safeHistoryName = sanitizeGroupAttachmentFileName(formatted.historyFileName)
+            const filePath = join(folder, safeHistoryName)
+            writeFileSync(filePath, content, { flag: 'wx', mode: 0o600 })
+            staged.push({
+              path: filePath,
+              fileName: safeHistoryName,
+              mimeType: 'text/markdown',
+              sizeBytes: content.byteLength,
+              sha256: createHash('sha256').update(content).digest('hex')
+            })
+            hasHistoryAttachment = true
+          }
+          attachments = staged
+        } catch {
+          try { rmSync(dir, { recursive: true, force: true }) } catch { /* best-effort cleanup */ }
+          throw new Error(userFiles.length > 0
+            ? '准备消息附件临时文件失败，请检查本地磁盘后重试。'
+            : '生成群聊记录附件失败，请检查本地磁盘后重试。')
+        }
+      }
+
+      const holder = this.deps.accountSendCoordinator.holder(accountSlotKey(agent.platformId, agent.accountId))
+      if (holder && holder.ownerId !== agent.sessionId) {
+        delivery.status = 'waiting'
+        delivery.waitingReason = '等待同账号「' + holder.ownerLabel + '」发送完成…'
+        this.deps.onGroupSnapshotChanged(delivery.groupId)
+      }
+      let failureReason = ''
+      try {
+        delivery.sending = runtime.sendGroupTurn({
+          groupId: group.id,
+          text: formatted.prompt,
+          attachments,
+          groupTurnId: delivery.id,
+          platformId: agent.platformId,
+          accountId: agent.accountId,
+          onWaitingReason: reason => {
+            if (delivery.abort.signal.aborted || !this.isActive(delivery) || delivery.status === 'working') return
+            const nextStatus = reason.startsWith('等待同账号')
+              ? 'waiting'
+              : (delivery.status === 'waiting' && !delivery.waitForBatchId ? 'sending' : delivery.status)
+            if (delivery.waitingReason === reason && delivery.status === nextStatus) return
+            delivery.status = nextStatus
+            delivery.waitingReason = reason
+            this.deps.onGroupSnapshotChanged(delivery.groupId)
+          },
+          onFailureReason: reason => { failureReason = reason },
+          signal: delivery.abort.signal
+        }).catch(() => 'unknown')
+        const outcome = await delivery.sending
+        return { outcome, failureReason, hasHistoryAttachment }
+      } finally {
+        if (tempDir) {
+          try { rmSync(tempDir, { recursive: true, force: true }) } catch { /* best-effort cleanup */ }
+        }
       }
     }
+
+    let attemptResult: { outcome: FocusSendOutcome; failureReason: string; hasHistoryAttachment: boolean }
+    try {
+      attemptResult = await runSendAttempt(userFiles.length >= GROUP_MAX_FILES)
+      if (
+        attemptResult.outcome === 'unsupported-file-type' &&
+        userFiles.length > 0 &&
+        attemptResult.hasHistoryAttachment &&
+        !delivery.abort.signal.aborted &&
+        this.isActive(delivery)
+      ) {
+        console.info('[group] mixed attachment upload rejected; retrying with inlined history', {
+          groupId: group.id,
+          agent: agent.name,
+          userFileCount: userFiles.length
+        })
+        attemptResult = await runSendAttempt(true)
+      }
+    } catch (error) {
+      if (delivery.abort.signal.aborted || !this.isActive(delivery)) return
+      this.finishDelivery(delivery, 'failed', 'failed', error instanceof Error ? error.message : String(error))
+      return
+    }
+    const { outcome, failureReason } = attemptResult
     if (delivery.abort.signal.aborted || !this.isActive(delivery)) return
     if (outcome !== 'ok') {
-      this.finishDelivery(delivery, 'failed', 'failed', formatDeliveryError(outcome, failureReason))
+      this.finishDelivery(delivery, 'failed', 'failed', formatDeliveryError(outcome, failureReason, {
+        hasUserAttachments: userFiles.length > 0
+      }))
       return
     }
     this.deps.store.updateAgentLastSeen(agent.id, delivery.coveredSeq)
@@ -2764,12 +2887,31 @@ export class GroupManager {
     }
   }
 
+  private resolveOriginUserAttachmentIds(groupId: string, startMessage: GroupMessage): string[] {
+    let current: GroupMessage | null = startMessage
+    const seen = new Set<number>()
+    for (let depth = 0; current && depth <= GROUP_MAX_RELAY_DISPATCHES_PER_TURN; depth++) {
+      if (seen.has(current.seq)) break
+      seen.add(current.seq)
+      if (current.senderKind === 'user') {
+        return (current.attachments ?? []).map(item => item.id).slice(0, GROUP_MAX_FILES)
+      }
+      if (current.senderKind !== 'agent' || !current.replyToSeq) break
+      current = this.deps.store.getMessageBySeq(groupId, current.replyToSeq)
+    }
+    return []
+  }
+
   private mergeRelaySource(
     target: InternalDelivery,
     source: RelaySourceNote,
-    nextDepth: number
+    nextDepth: number,
+    userAttachmentIds: readonly string[] = []
   ): void {
     target.relaySources.push(source)
+    if (userAttachmentIds.length > 0) {
+      target.userAttachmentIds = [...new Set([...target.userAttachmentIds, ...userAttachmentIds])].slice(0, GROUP_MAX_FILES)
+    }
     target.relayDepth = Math.max(target.relayDepth, nextDepth)
     target.sourceContextSeq = Math.max(target.sourceContextSeq, source.sourceContextSeq)
     const combined = this.formatRelaySources(target.relaySources)

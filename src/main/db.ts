@@ -11,7 +11,7 @@ import { insertComputerAction, writeComputerAction } from './computer-action-sto
 import { recoverInterruptedComputerActions } from './computer-recovery'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
-import { dirname, extname, join } from 'node:path'
+import { dirname, extname, join, resolve } from 'node:path'
 import { nativeImage } from 'electron'
 import { parseReadFilesRequest } from '../shared/file-requests'
 import { parseBackgroundOptions } from '../shared/background-tasks'
@@ -725,7 +725,10 @@ export class ConversationStore {
     this.contextUsage = new ContextUsageStore(this.db)
     this.scheduledTasks = new ScheduledTaskStore(this.db)
     this.migrate()
-    this.groups = new GroupStore(this.db)
+    this.groups = new GroupStore(this.db, {
+      attachmentsDir: this.attachmentsDir,
+      onAttachmentsRemoved: (paths) => this.removeOrphanedAttachmentFiles(paths)
+    })
     const computerInterrupted = recoverInterruptedComputerActions(this.db)
     if (computerInterrupted > 0) console.info(`[db] recovered ${computerInterrupted} interrupted computer action(s) from the previous run`)
     const interrupted = recoverInterruptedExecutions(this.db)
@@ -948,6 +951,24 @@ export class ConversationStore {
     return rawHash
   }
 
+  private removeOrphanedAttachmentFiles(storagePaths: Iterable<string>): void {
+    const unique = [...new Set(storagePaths)].filter(Boolean)
+    if (!unique.length) return
+    const checkMessage = this.db.prepare('SELECT 1 AS ok FROM message_attachments WHERE storage_path = ? LIMIT 1')
+    const root = resolve(this.attachmentsDir)
+    for (const storagePath of unique) {
+      if (/[\\/\u0000-\u001f]/.test(storagePath) || storagePath === '.' || storagePath === '..') continue
+      if (checkMessage.get(storagePath) || this.groups.isStoragePathReferenced(storagePath)) continue
+      const absolutePath = resolve(join(root, storagePath))
+      if (dirname(absolutePath) !== root) continue
+      try {
+        if (existsSync(absolutePath)) unlinkSync(absolutePath)
+      } catch (error) {
+        console.warn('[db] failed to remove orphaned attachment:', (error as Error).message)
+      }
+    }
+  }
+
   /** Remove duplicate decoded images left by older capture builds. */
   private removeDuplicateMessageAttachments(): void {
     const rows = this.db
@@ -977,16 +998,7 @@ export class ConversationStore {
 
     const remove = this.db.prepare('DELETE FROM message_attachments WHERE id = ?')
     for (const duplicate of duplicates) remove.run(duplicate.id)
-    const stillReferenced = this.db.prepare('SELECT 1 FROM message_attachments WHERE storage_path = ? LIMIT 1')
-    for (const duplicate of duplicates) {
-      if (stillReferenced.get(duplicate.storagePath)) continue
-      const absolutePath = join(this.attachmentsDir, duplicate.storagePath)
-      try {
-        if (existsSync(absolutePath)) unlinkSync(absolutePath)
-      } catch (_) {
-        /* the row is gone; a later orphan sweep can remove an undeletable file */
-      }
-    }
+    this.removeOrphanedAttachmentFiles(duplicates.map(duplicate => duplicate.storagePath))
     console.info(`[db] removed ${duplicates.length} duplicate image attachment(s)`)
   }
 
@@ -1181,18 +1193,7 @@ export class ConversationStore {
     this.touchExecutions(id)
     this.contextUsage.invalidate(id)
 
-    for (const row of paths) {
-      const stillReferenced = this.db
-        .prepare('SELECT 1 AS ok FROM message_attachments WHERE storage_path = ? LIMIT 1')
-        .get(row.storage_path)
-      if (stillReferenced) continue
-      const absolutePath = join(this.attachmentsDir, row.storage_path)
-      try {
-        if (existsSync(absolutePath)) unlinkSync(absolutePath)
-      } catch (error) {
-        console.warn('[db] failed to remove orphaned attachment:', (error as Error).message)
-      }
-    }
+    this.removeOrphanedAttachmentFiles(paths.map(row => row.storage_path))
   }
 
   /**
@@ -2515,18 +2516,7 @@ export class ConversationStore {
 
     this.contextUsage.invalidate()
     for (const cid of purgedConversations) this.touchExecutions(cid)
-    for (const storagePath of attachmentPaths) {
-      const stillReferenced = this.db
-        .prepare('SELECT 1 AS ok FROM message_attachments WHERE storage_path = ? LIMIT 1')
-        .get(storagePath)
-      if (stillReferenced) continue
-      const absolutePath = join(this.attachmentsDir, storagePath)
-      try {
-        if (existsSync(absolutePath)) unlinkSync(absolutePath)
-      } catch (error) {
-        console.warn('[db] failed to remove orphaned attachment:', (error as Error).message)
-      }
-    }
+    this.removeOrphanedAttachmentFiles(attachmentPaths)
     return true
   }
   /* ---------------- platform accounts ---------------- */

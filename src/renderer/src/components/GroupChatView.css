@@ -977,6 +977,132 @@
   font-size: 11px;
 }
 
+.focus-composer.is-dragover {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent-soft) 65%, var(--fc-soft, var(--bg)));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+.group-msg-attachments {
+  display: grid;
+  gap: 8px;
+  justify-items: end;
+  margin-bottom: 8px;
+  max-width: min(520px, 82%);
+}
+
+.group-msg-images {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.group-msg-image-btn {
+  display: block;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  overflow: hidden;
+  cursor: zoom-in;
+  line-height: 0;
+}
+
+.group-msg-image-btn img {
+  display: block;
+  max-width: min(260px, 50vw);
+  max-height: 220px;
+  width: auto;
+  height: auto;
+  object-fit: cover;
+}
+
+.group-msg-image-btn:hover {
+  border-color: var(--accent-border);
+}
+
+.group-msg-image-missing {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.group-msg-files {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.group-msg-file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(320px, 100%);
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.group-msg-file__icon {
+  display: inline-flex;
+  flex: none;
+  color: var(--text-muted);
+}
+
+.group-msg-file__meta {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+  gap: 1px;
+}
+
+.group-msg-file__meta strong {
+  font-size: 12px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.group-msg-file__meta small {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.group-msg-file__save {
+  flex: none;
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.group-msg-file__save:hover:not(:disabled) {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.group-msg-file__save:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 @container group-chat (max-width: 680px) {
   .group-roster {
     position: absolute;

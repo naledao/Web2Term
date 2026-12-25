@@ -348,6 +348,8 @@ export const IpcChannels = {
   groupDismissRoleSyncUndo: 'group:dismiss-role-sync-undo',
   groupUnloadAgentPages: 'group:unload-agent-pages',
   groupSendMessage: 'group:send-message',
+  groupAttachmentRead: 'group:attachment-read',
+  groupAttachmentSave: 'group:attachment-save',
   groupComposerTyping: 'group:composer-typing',
   groupForceAgentSpeak: 'group:force-agent-speak',
   groupRetryMessage: 'group:retry-message',
@@ -3343,6 +3345,8 @@ export interface AppApi {
   dismissGroupRoleSyncUndo(groupId: string, expectedAt?: number): Promise<boolean>
   unloadGroupAgentPages(agentId: string): Promise<void>
   sendGroupMessage(groupId: string, draft: import('./group-chat').SendGroupMessageDraft): Promise<import('./group-chat').GroupMessage>
+  readGroupAttachment(attachmentId: string): Promise<string | null>
+  saveGroupAttachment(attachmentId: string): Promise<{ ok: boolean; cancelled?: boolean; error?: string }>
   notifyGroupComposerTyping(groupId: string): void
   forceGroupAgentSpeak(groupId: string, agentId: string, hint?: string): Promise<void>
   retryGroupMessage(groupId: string, messageId: string): Promise<void>

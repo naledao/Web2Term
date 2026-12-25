@@ -13,7 +13,7 @@ import type { ToolboxInvocation, ToolboxMethod } from '../shared/toolbox'
 import type { AppApi } from '../shared/types'
 import type { BackgroundTasksState, BackgroundTaskStopResult, BackgroundTaskDeleteResult } from '../shared/background-tasks'
 import { join, posix } from 'node:path'
-import { appendFileSync, existsSync, mkdirSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerMonitor, protocol, safeStorage, screen, shell, Tray } from 'electron'
@@ -131,6 +131,7 @@ import { GroupManager, type GroupRuntimeAdapter } from './group-manager'
 import { GroupAgentAssistantService } from './group-agent-assistant'
 import type { GroupAgentAssistantSendRequest, GroupAgentAssistantStartRequest } from '../shared/group-agent-assistant'
 import { createGitWorktree, getWorktreeStatus, isLocalDirectory, pathsEqual, removeGitWorktree } from './group-worktree'
+import { sanitizeGroupAttachmentFileName } from '../shared/group-chat'
 import type { AddGroupAgentDraft, CreateGroupDraft, GroupWorktreeOptions, GroupWorktreeRemoveOptions, SendGroupMessageDraft, UpdateGroupAgentDraft, UpdateGroupDraft } from '../shared/group-chat'
 import { ACCOUNT_PLATFORMS, canRemovePlatformAccount, DEFAULT_PLATFORM_ACCOUNT_ID, fallbackPlatformAccountId, isPlatformAccountId, supportsPlatformAccounts } from '../shared/platform-accounts'
 import type { AccountPlatformId } from '../shared/platform-accounts'
@@ -2345,6 +2346,36 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IpcChannels.groupSendMessage, (event, groupId: string, draft: SendGroupMessageDraft) => {
     if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
     return groupManager.sendUserMessage(String(groupId), draft)
+  })
+  ipcMain.handle(IpcChannels.groupAttachmentRead, (event, attachmentId: string): string | null => {
+    if (!fromManager(event) || !store || typeof attachmentId !== 'string') return null
+    const id = attachmentId.trim()
+    if (!id || id.length > 128) return null
+    return store.groups.readAttachmentDataUrl(id)
+  })
+  ipcMain.handle(IpcChannels.groupAttachmentSave, async (event, attachmentId: string): Promise<{ ok: boolean; cancelled?: boolean; error?: string }> => {
+    if (!fromManager(event) || !store || typeof attachmentId !== 'string') {
+      return { ok: false, error: '当前会话不可用。' }
+    }
+    const id = attachmentId.trim()
+    if (!id || id.length > 128) return { ok: false, error: '附件参数无效。' }
+    const record = store.groups.readAttachmentBytes(id)
+    if (!record) return { ok: false, error: '附件文件不存在或已被清理。' }
+    const parent = BrowserWindow.fromWebContents(event.sender) ?? managerWindow ?? undefined
+    const saveOptions = {
+      title: '另存为附件',
+      defaultPath: sanitizeGroupAttachmentFileName(record.meta.fileName)
+    }
+    const result = parent && !parent.isDestroyed()
+      ? await dialog.showSaveDialog(parent, saveOptions)
+      : await dialog.showSaveDialog(saveOptions)
+    if (result.canceled || !result.filePath) return { ok: false, cancelled: true }
+    try {
+      writeFileSync(result.filePath, record.bytes)
+      return { ok: true }
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : '保存文件失败。' }
+    }
   })
   ipcMain.on(IpcChannels.groupComposerTyping, (event, groupId: string) => {
     if (!fromManager(event) || typeof groupId !== 'string') return

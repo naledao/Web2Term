@@ -1,26 +1,34 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { dirname, extname, join, resolve } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import {
   GROUP_AGENT_NAME_MAX,
+  GROUP_MAX_FILE_BYTES,
   GROUP_MAX_RELAY_TURNS_DEFAULT,
   clampMaxRelayTurns,
   isGroupAllOrder,
   isGroupColor,
   isGroupDispatchMode,
+  isGroupImageMimeType,
   isReservedGroupAgentName,
   normalizeGroupAgentName,
   normalizeGroupTitle,
   normalizeRolePrompt,
-  pickNextAgentColor
+  pickNextAgentColor,
+  validGroupFiles
 } from '../shared/group-chat'
 import type {
   AgentGroup,
   ApplyGroupRoleSyncItem,
   GroupAgent,
   GroupAllOrder,
+  GroupAttachmentInput,
   GroupDispatchMode,
   GroupExecutionSummary,
   GroupMessage,
+  GroupMessageAttachment,
+  GroupMessageAttachmentKind,
   GroupMessageSenderKind,
   GroupMessageStatus,
   GroupRosterChange
@@ -98,6 +106,29 @@ CREATE TABLE IF NOT EXISTS group_messages (
 );
 CREATE INDEX IF NOT EXISTS idx_group_messages_group_seq
   ON group_messages (group_id, seq ASC);
+
+CREATE TABLE IF NOT EXISTS group_message_attachments (
+  id           TEXT PRIMARY KEY,
+  group_id     TEXT NOT NULL REFERENCES agent_groups(id) ON DELETE CASCADE,
+  message_id   TEXT NOT NULL REFERENCES group_messages(id) ON DELETE CASCADE,
+  kind         TEXT NOT NULL CHECK(kind IN ('image', 'file')),
+  mime_type    TEXT NOT NULL,
+  file_name    TEXT NOT NULL,
+  storage_path TEXT NOT NULL,
+  sha256       TEXT NOT NULL,
+  width        INTEGER,
+  height       INTEGER,
+  size_bytes   INTEGER NOT NULL,
+  ordinal      INTEGER NOT NULL,
+  created_at   INTEGER NOT NULL,
+  UNIQUE(message_id, ordinal)
+);
+CREATE INDEX IF NOT EXISTS idx_group_msg_attachments_message
+  ON group_message_attachments (message_id, ordinal ASC);
+CREATE INDEX IF NOT EXISTS idx_group_msg_attachments_group
+  ON group_message_attachments (group_id);
+CREATE INDEX IF NOT EXISTS idx_group_msg_attachments_sha256
+  ON group_message_attachments (sha256);
 `
 
 interface GroupRow {
@@ -163,6 +194,64 @@ interface GroupMessageRow {
   expected_prompt_hint?: string
   created_at: number
   updated_at: number
+}
+
+interface GroupMessageAttachmentRow {
+  id: string
+  group_id: string
+  message_id: string
+  kind: GroupMessageAttachmentKind
+  mime_type: string
+  file_name: string
+  storage_path: string
+  sha256: string
+  width: number | null
+  height: number | null
+  size_bytes: number
+  ordinal: number
+  created_at: number
+}
+
+export interface GroupStoreOptions {
+  attachmentsDir?: string
+  onAttachmentsRemoved?: (storagePaths: string[]) => void
+}
+
+export interface StoredGroupAttachmentRecord extends GroupMessageAttachment {
+  groupId: string
+  storagePath: string
+}
+
+const ATTACHMENT_MIME_EXT: Readonly<Record<string, string>> = {
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+  'image/avif': '.avif',
+  'image/bmp': '.bmp',
+  'image/svg+xml': '.svg',
+  'application/pdf': '.pdf',
+  'text/plain': '.txt',
+  'text/markdown': '.md',
+  'text/csv': '.csv',
+  'application/json': '.json',
+  'text/html': '.html',
+  'application/xml': '.xml'
+}
+
+function mapAttachment(row: GroupMessageAttachmentRow): GroupMessageAttachment {
+  return {
+    id: row.id,
+    messageId: row.message_id,
+    kind: row.kind === 'image' ? 'image' : 'file',
+    mimeType: row.mime_type,
+    fileName: row.file_name,
+    sha256: row.sha256,
+    width: row.width ?? null,
+    height: row.height ?? null,
+    sizeBytes: row.size_bytes,
+    ordinal: row.ordinal
+  }
 }
 
 function parseArray<T>(raw: string | null | undefined): T[] {
@@ -312,6 +401,7 @@ export interface AppendGroupMessageInput {
   error?: string
   syncCount?: number
   executions?: GroupExecutionSummary[]
+  attachments?: GroupAttachmentInput[]
   conversationId?: string | null
   baselineReplyId?: string | null
   externalReplyId?: string | null
@@ -325,6 +415,7 @@ export interface UpdateGroupMessageInput {
   error?: string
   syncCount?: number
   executions?: GroupExecutionSummary[]
+  attachments?: GroupAttachmentInput[]
   conversationId?: string | null
   baselineReplyId?: string | null
   externalReplyId?: string | null
@@ -334,9 +425,14 @@ export interface UpdateGroupMessageInput {
 /** SQLite persistence for multi-agent group chats. */
 export class GroupStore {
   private readonly db: DatabaseSync
+  private readonly attachmentsDir: string | null
+  private readonly onAttachmentsRemoved?: (storagePaths: string[]) => void
 
-  constructor(db: DatabaseSync) {
+  constructor(db: DatabaseSync, options: GroupStoreOptions = {}) {
     this.db = db
+    this.attachmentsDir = options.attachmentsDir ? resolve(options.attachmentsDir) : null
+    this.onAttachmentsRemoved = options.onAttachmentsRemoved
+    if (this.attachmentsDir) mkdirSync(this.attachmentsDir, { recursive: true })
     this.db.exec('PRAGMA foreign_keys = ON;')
     this.db.exec(GROUP_SCHEMA)
     const hasColumn = (table: string, column: string): boolean =>
@@ -513,6 +609,7 @@ export class GroupStore {
 
   /** Clears group messages, read cursors, and paused state while keeping group settings and all members. */
   resetGroup(id: string, now = Date.now()): AgentGroup | null {
+    let removedPaths: string[] = []
     this.db.exec('BEGIN IMMEDIATE')
     try {
       const group = this.getGroup(id)
@@ -520,10 +617,15 @@ export class GroupStore {
         this.db.exec('ROLLBACK')
         return null
       }
+      removedPaths = (
+        this.db.prepare('SELECT DISTINCT storage_path FROM group_message_attachments WHERE group_id = ?').all(id) as unknown as Array<{ storage_path: string }>
+      ).map(row => row.storage_path)
+      this.db.prepare('DELETE FROM group_message_attachments WHERE group_id = ?').run(id)
       this.db.prepare('DELETE FROM group_messages WHERE group_id = ?').run(id)
       this.db.prepare('UPDATE group_agents SET last_seen_group_seq = 0, updated_at = ? WHERE group_id = ?').run(now, id)
       this.db.prepare("UPDATE agent_groups SET paused = 0, pending_roster_changes_json = '[]', updated_at = ? WHERE id = ?").run(now, id)
       this.db.exec('COMMIT')
+      this.cleanupRemovedStoragePaths(removedPaths)
       return this.getGroup(id)
     } catch (error) {
       this.db.exec('ROLLBACK')
@@ -585,12 +687,29 @@ export class GroupStore {
 
   /** Returns member session IDs that must be purged via ConversationStore.purgeArchivedManagedSession. */
   deleteArchivedGroup(id: string): string[] {
-    const group = this.getGroup(id)
-    if (!group || group.archivedAt === null) return []
-    const memberSessionIds = (
-      this.db.prepare('SELECT session_id FROM group_agents WHERE group_id = ?').all(id) as unknown as Array<{ session_id: string }>
-    ).map(row => row.session_id)
-    this.db.prepare('DELETE FROM agent_groups WHERE id = ?').run(id)
+    let memberSessionIds: string[] = []
+    let removedPaths: string[] = []
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const group = this.getGroup(id)
+      if (!group || group.archivedAt === null) {
+        this.db.exec('ROLLBACK')
+        return []
+      }
+      memberSessionIds = (
+        this.db.prepare('SELECT session_id FROM group_agents WHERE group_id = ?').all(id) as unknown as Array<{ session_id: string }>
+      ).map(row => row.session_id)
+      removedPaths = (
+        this.db.prepare('SELECT DISTINCT storage_path FROM group_message_attachments WHERE group_id = ?').all(id) as unknown as Array<{ storage_path: string }>
+      ).map(row => row.storage_path)
+      this.db.prepare('DELETE FROM group_message_attachments WHERE group_id = ?').run(id)
+      this.db.prepare('DELETE FROM agent_groups WHERE id = ?').run(id)
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+    this.cleanupRemovedStoragePaths(removedPaths)
     return memberSessionIds
   }
 
@@ -854,19 +973,170 @@ export class GroupStore {
     return Math.max(row.seq, this.getLatestSeq(groupId))
   }
 
+  private resolveAttachmentPath(storagePath: string): string | null {
+    if (!this.attachmentsDir || !storagePath || /[\\/\u0000-\u001f]/.test(storagePath) || storagePath === '.' || storagePath === '..') {
+      return null
+    }
+    const absolutePath = resolve(join(this.attachmentsDir, storagePath))
+    return dirname(absolutePath) === this.attachmentsDir ? absolutePath : null
+  }
+
+  private storageExtension(fileName: string, mimeType: string): string {
+    const sourceExt = extname(fileName).toLowerCase()
+    if (/^\.[a-z0-9]{1,8}$/.test(sourceExt)) return sourceExt
+    return ATTACHMENT_MIME_EXT[mimeType.toLowerCase()] ?? '.bin'
+  }
+
+  private cleanupRemovedStoragePaths(storagePaths: readonly string[]): void {
+    const unique = [...new Set(storagePaths.filter(Boolean))]
+    if (!unique.length) return
+    if (this.onAttachmentsRemoved) {
+      this.onAttachmentsRemoved(unique)
+      return
+    }
+    if (!this.attachmentsDir) return
+    for (const storagePath of unique) {
+      if (this.isStoragePathReferenced(storagePath)) continue
+      const absolutePath = this.resolveAttachmentPath(storagePath)
+      if (!absolutePath) continue
+      try {
+        if (existsSync(absolutePath)) unlinkSync(absolutePath)
+      } catch (error) {
+        console.warn('[group-store] failed to remove orphaned attachment:', (error as Error).message)
+      }
+    }
+  }
+
+  isStoragePathReferenced(storagePath: string): boolean {
+    const row = this.db
+      .prepare('SELECT 1 AS ok FROM group_message_attachments WHERE storage_path = ? LIMIT 1')
+      .get(storagePath)
+    return Boolean(row)
+  }
+
+  private hydrateMessages(rows: GroupMessageRow[]): GroupMessage[] {
+    if (!rows.length) return []
+    const ids = rows.map(row => row.id)
+    const placeholders = ids.map(() => '?').join(', ')
+    const attachmentRows = this.db
+      .prepare(`SELECT * FROM group_message_attachments WHERE message_id IN (${placeholders}) ORDER BY message_id ASC, ordinal ASC`)
+      .all(...ids) as unknown as GroupMessageAttachmentRow[]
+    const byMessage = new Map<string, GroupMessageAttachment[]>()
+    for (const row of attachmentRows) {
+      const list = byMessage.get(row.message_id) ?? []
+      list.push(mapAttachment(row))
+      byMessage.set(row.message_id, list)
+    }
+    return rows.map(row => {
+      const message = mapMessage(row)
+      const attachments = byMessage.get(row.id)
+      if (attachments?.length) message.attachments = attachments
+      return message
+    })
+  }
+
   getMessageBySeq(groupId: string, seq: number): GroupMessage | null {
     const row = this.db.prepare('SELECT * FROM group_messages WHERE group_id = ? AND seq = ?').get(groupId, seq) as unknown as GroupMessageRow | undefined
-    return row ? mapMessage(row) : null
+    return row ? this.hydrateMessages([row])[0] : null
+  }
+
+  getAttachmentRecord(attachmentId: string): StoredGroupAttachmentRecord | null {
+    if (!attachmentId) return null
+    const row = this.db
+      .prepare('SELECT * FROM group_message_attachments WHERE id = ?')
+      .get(attachmentId) as unknown as GroupMessageAttachmentRow | undefined
+    if (!row) return null
+    return {
+      ...mapAttachment(row),
+      groupId: row.group_id,
+      storagePath: row.storage_path
+    }
+  }
+
+  readAttachmentBytes(attachmentId: string): { meta: StoredGroupAttachmentRecord; bytes: Buffer } | null {
+    const meta = this.getAttachmentRecord(attachmentId)
+    if (!meta) return null
+    const absolutePath = this.resolveAttachmentPath(meta.storagePath)
+    if (!absolutePath || !existsSync(absolutePath)) return null
+    try {
+      const bytes = readFileSync(absolutePath)
+      return { meta, bytes }
+    } catch {
+      return null
+    }
+  }
+
+  readAttachmentDataUrl(attachmentId: string): string | null {
+    const meta = this.getAttachmentRecord(attachmentId)
+    if (!meta || meta.kind !== 'image' || meta.sizeBytes > GROUP_MAX_FILE_BYTES) return null
+    const absolutePath = this.resolveAttachmentPath(meta.storagePath)
+    if (!absolutePath || !existsSync(absolutePath)) return null
+    try {
+      const bytes = readFileSync(absolutePath)
+      if (bytes.length > GROUP_MAX_FILE_BYTES) return null
+      return `data:${meta.mimeType};base64,${bytes.toString('base64')}`
+    } catch {
+      return null
+    }
   }
 
   appendMessage(input: AppendGroupMessageInput): GroupMessage {
+    const rawAttachments = input.attachments ?? []
+    const decodedAttachments: Array<{
+      kind: GroupMessageAttachmentKind
+      mimeType: string
+      fileName: string
+      storagePath: string
+      sha256: string
+      width: number | null
+      height: number | null
+      bytes: Buffer
+    }> = []
+    if (rawAttachments.length > 0) {
+      if (!this.attachmentsDir) throw new Error('群聊附件存储目录未初始化。')
+      if (!validGroupFiles(rawAttachments)) throw new Error('附件格式无效或超出数量/大小限制。')
+      for (const file of rawAttachments) {
+        const bytes = Buffer.from(file.dataBase64, 'base64')
+        if (bytes.length !== file.sizeBytes || bytes.toString('base64') !== file.dataBase64) {
+          throw new Error(`附件「${file.fileName}」内容损坏，请重新添加。`)
+        }
+        const sha256 = createHash('sha256').update(bytes).digest('hex')
+        const storagePath = `${sha256}${this.storageExtension(file.fileName, file.mimeType)}`
+        decodedAttachments.push({
+          kind: isGroupImageMimeType(file.mimeType) ? 'image' : 'file',
+          mimeType: file.mimeType,
+          fileName: file.fileName,
+          storagePath,
+          sha256,
+          width: file.width ?? null,
+          height: file.height ?? null,
+          bytes
+        })
+      }
+    }
+
+    const newlyWrittenPaths: string[] = []
+    try {
+      for (const attachment of decodedAttachments) {
+        const absolutePath = this.resolveAttachmentPath(attachment.storagePath)
+        if (!absolutePath) throw new Error('附件存储路径无效。')
+        if (!existsSync(absolutePath)) {
+          writeFileSync(absolutePath, attachment.bytes, { flag: 'wx' })
+          newlyWrittenPaths.push(attachment.storagePath)
+        }
+      }
+    } catch (error) {
+      this.cleanupRemovedStoragePaths(newlyWrittenPaths)
+      throw error
+    }
+
     this.db.exec('BEGIN IMMEDIATE')
     try {
       const id = input.id || randomUUID()
       const now = input.createdAt ?? Date.now()
       const seq = this.getLatestSeq(input.groupId) + 1
       const status = input.status ?? 'done'
-      const contextSeq = status === 'done' && input.senderKind !== 'system' && input.text.trim()
+      const contextSeq = status === 'done' && input.senderKind !== 'system' && (input.text.trim() || decodedAttachments.length > 0)
         ? this.getLatestContextSeq(input.groupId) + 1 : null
       this.db
         .prepare(
@@ -899,18 +1169,43 @@ export class GroupStore {
           now,
           now
         )
+      if (decodedAttachments.length > 0) {
+        const insertAttachment = this.db.prepare(
+          `INSERT INTO group_message_attachments
+           (id, group_id, message_id, kind, mime_type, file_name, storage_path, sha256, width, height, size_bytes, ordinal, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        decodedAttachments.forEach((attachment, ordinal) => {
+          insertAttachment.run(
+            randomUUID(),
+            input.groupId,
+            id,
+            attachment.kind,
+            attachment.mimeType,
+            attachment.fileName,
+            attachment.storagePath,
+            attachment.sha256,
+            attachment.width,
+            attachment.height,
+            attachment.bytes.length,
+            ordinal,
+            now
+          )
+        })
+      }
       this.db.prepare('UPDATE agent_groups SET updated_at = ? WHERE id = ?').run(now, input.groupId)
       this.db.exec('COMMIT')
       return this.getMessage(id)!
     } catch (error) {
       this.db.exec('ROLLBACK')
+      this.cleanupRemovedStoragePaths(newlyWrittenPaths)
       throw error
     }
   }
 
   getMessage(id: string): GroupMessage | null {
     const row = this.db.prepare('SELECT * FROM group_messages WHERE id = ?').get(id) as unknown as GroupMessageRow | undefined
-    return row ? mapMessage(row) : null
+    return row ? this.hydrateMessages([row])[0] : null
   }
 
   updateMessage(id: string, patch: UpdateGroupMessageInput): GroupMessage | null {
@@ -919,7 +1214,8 @@ export class GroupStore {
     const now = Date.now()
     const text = patch.text ?? current.text
     const status = patch.status ?? current.status
-    const contextSeq = current.contextSeq || (status === 'done' && current.senderKind !== 'system' && text.trim()
+    const hasAttachments = Boolean(current.attachments?.length)
+    const contextSeq = current.contextSeq || (status === 'done' && current.senderKind !== 'system' && (text.trim() || hasAttachments)
       ? this.getLatestContextSeq(current.groupId) + 1 : null)
     this.db
       .prepare(
@@ -968,7 +1264,7 @@ export class GroupStore {
           LIMIT 5`
       )
       .all(groupId, agentId, conversationId) as unknown as GroupMessageRow[]
-    return rows.map(mapMessage)
+    return this.hydrateMessages(rows)
   }
 
   listMessages(groupId: string, limit = 200): GroupMessage[] {
@@ -980,7 +1276,7 @@ export class GroupStore {
          ) ORDER BY seq ASC`
       )
       .all(groupId, safeLimit) as unknown as GroupMessageRow[]
-    return rows.map(mapMessage)
+    return this.hydrateMessages(rows)
   }
 
   latestUnmutedAgentSpeakerId(groupId: string): string | null {
@@ -1004,7 +1300,7 @@ export class GroupStore {
             WHERE group_id = ? AND context_seq > ? AND (sender_agent_id IS NULL OR sender_agent_id != ?)
               AND sender_kind != 'system'
               AND (sender_kind = 'user' OR status = 'done')
-              AND trim(text) != ''
+              AND (trim(text) != '' OR EXISTS (SELECT 1 FROM group_message_attachments a WHERE a.message_id = group_messages.id))
             ORDER BY context_seq ASC`
         )
         .all(groupId, afterSeq, excludeAgentId) as unknown as GroupMessageRow[]
@@ -1014,10 +1310,10 @@ export class GroupStore {
             WHERE group_id = ? AND context_seq > ?
               AND sender_kind != 'system'
               AND (sender_kind = 'user' OR status = 'done')
-              AND trim(text) != ''
+              AND (trim(text) != '' OR EXISTS (SELECT 1 FROM group_message_attachments a WHERE a.message_id = group_messages.id))
             ORDER BY context_seq ASC`
         )
         .all(groupId, afterSeq) as unknown as GroupMessageRow[]
-    return rows.map(mapMessage)
+    return this.hydrateMessages(rows)
   }
 }
