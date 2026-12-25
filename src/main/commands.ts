@@ -509,7 +509,7 @@ export class CommandRunner {
 
   /** Actual execution/delivery activity, independent of task completion and auto mode. */
   hasInFlightWork(): boolean {
-    return this.inFlight.size > 0 || this.activeShell !== null || this.fileAbort !== null || this.taskTextSending
+    return this.inFlight.size > 0 || this.activeShell !== null || this.runningShells.size > 0 || this.fileAbort !== null || this.taskTextSending
       || !!this.localShell?.running || !!this.deps.remoteShell()?.running
   }
 
@@ -919,7 +919,7 @@ export class CommandRunner {
     if (!this.canStartCommand()) return 'busy'
     if (this.automation.paused) return 'paused'
     // A replay must not interrupt other work, including manually entered terminal commands.
-    if (this.inFlight.size > 0 || this.activeShell || this.deps.remoteShell()?.running) return 'busy'
+    if (this.inFlight.size > 0 || this.activeShell || this.runningShells.size > 0 || this.deps.remoteShell()?.running) return 'busy'
     const selected = this.deps.store.listRecentCommandJson(conversationId).find((item) => item.messageId === messageId)
     if (!selected || (selected.tool && selected.tool !== 'read_files')) return 'unavailable'
     const original = this.deps.store.getExecution(selected.messageId)
@@ -1989,9 +1989,9 @@ export class CommandRunner {
       }
     }
 
-    const runId = (this.activeRunId += 1)
     this.runningShells.add(shell)
     const ownsActiveSlot = !this.activeShell
+    const slotRunId = ownsActiveSlot ? (this.activeRunId += 1) : 0
     if (ownsActiveSlot) {
       this.activeShell = shell
       this.activeTarget = target
@@ -2005,9 +2005,10 @@ export class CommandRunner {
       this.runningShells.delete(shell)
       if (shell === this.localShell) this.localCwd = shell.cwd
       // A local shell restart reuses the same ConversationShell object.
-      // Compare the run id as well, otherwise the old interrupted run can clear
-      // activeShell after its replacement has already started on that same object.
-      if (ownsActiveSlot && this.activeRunId === runId) {
+      // Compare the slot run id (incremented only when claiming the slot), so
+      // neither a concurrent run on another shell nor a replacement run on the
+      // same shell can leak or clobber activeShell.
+      if (ownsActiveSlot && this.activeRunId === slotRunId) {
         this.activeShell = null
         this.activeTarget = null
       }

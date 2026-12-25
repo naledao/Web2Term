@@ -869,3 +869,77 @@ test('P1 #5/#6/#7: MountedTerminals resourceKeyFor parity, addSsh rollback, addW
   assert.ok(deleted.includes(w2t.id))
   manager.disposeAll()
 })
+
+test('overlapping runOnShell calls across shells never leak activeShell or hasInFlightWork', async () => {
+  const store = makeFakeStore()
+  let resolveA, resolveB, resolveC
+  const shellA = makeFakeShell('posix', '/srv/a', () => new Promise(r => { resolveA = r }))
+  const shellB = makeFakeShell('posix', '/srv/b', () => new Promise(r => { resolveB = r }))
+  let currentRemote = shellA
+  const runner = new CommandRunner({
+    store,
+    currentConversationId: () => 'conv-1',
+    sendRawToPage: async () => 'ok',
+    fileContext: () => ({ scope: 'ssh', hostId: 'h1', cwd: '/srv/a' }),
+    filePlatform: () => null,
+    prepareFiles: async () => { throw new Error('unused') },
+    sendFilesToPage: async () => 'cancelled',
+    remoteShell: () => currentRemote,
+    onRemoteLine: () => {},
+    onRemoteOutput: () => {},
+    onExecutionChanged: () => {},
+    onTerminalChanged: () => {},
+    onTaskCompleted: () => {}
+  })
+
+  // Start run A on shellA (claims activeShell slot).
+  const runA = runner.sendTerminalInput('cmd-a')
+  await Promise.resolve()
+  assert.equal(runner.hasInFlightWork(), true)
+
+  // Before run A settles, remote switches to shellB and runEnvironmentProbe overlaps on shellB.
+  currentRemote = shellB
+  const runB = runner.runEnvironmentProbe()
+  await Promise.resolve()
+  assert.equal(runner.hasInFlightWork(), true)
+
+  // Run A finishes first: activeShell must clear, while runningShells keeps hasInFlightWork true for B.
+  resolveA({ output: 'done-a', exitCode: 0, cwd: '/srv/a', rejected: false, interrupted: false, sessionLost: false, timedOut: false })
+  await runA
+  assert.equal(runner.activeShell, null)
+  assert.equal(runner.activeTarget, null)
+  assert.equal(runner.hasInFlightWork(), true)
+  assert.equal(runner.runRecentCommand('conv-1', 'missing'), 'busy')
+
+  // Run B finishes second: activeShell stays null, runningShells empties, hasInFlightWork becomes false.
+  resolveB({ output: 'done-b', exitCode: 0, cwd: '/srv/b', rejected: false, interrupted: false, sessionLost: false, timedOut: false })
+  await runB
+  assert.equal(runner.activeShell, null)
+  assert.equal(runner.activeTarget, null)
+  assert.equal(runner.hasInFlightWork(), false)
+  // After all runs settle, runRecentCommand proceeds past the busy check.
+  assert.equal(runner.runRecentCommand('conv-1', 'missing'), 'unavailable')
+
+  // Same-slot replacement guard: a late finally from a superseded run must not clear the replacement owner.
+  const shellC = makeFakeShell('posix', '/srv/c', () => new Promise(r => { resolveC = r }))
+  const runOld = runner.runOnShell(shellA, 'old-cmd', undefined, true, { id: 't1', isPrimary: true, isRemote: true })
+  assert.equal(runner.activeShell, shellA)
+  runner.activeShell = null
+  runner.activeTarget = null
+  const targetC = { id: 't2', isPrimary: false, isRemote: true }
+  const runNew = runner.runOnShell(shellC, 'new-cmd', undefined, true, targetC)
+  assert.equal(runner.activeShell, shellC)
+  assert.equal(runner.activeTarget, targetC)
+  resolveA({ output: 'late-old', exitCode: 0, cwd: '/srv/a', rejected: false, interrupted: true, sessionLost: false, timedOut: false })
+  await runOld
+  assert.equal(runner.activeShell, shellC)
+  assert.equal(runner.activeTarget, targetC)
+  assert.equal(runner.hasInFlightWork(), true)
+  resolveC({ output: 'done-c', exitCode: 0, cwd: '/srv/c', rejected: false, interrupted: false, sessionLost: false, timedOut: false })
+  await runNew
+  assert.equal(runner.activeShell, null)
+  assert.equal(runner.activeTarget, null)
+  assert.equal(runner.hasInFlightWork(), false)
+
+  runner.disposeAll()
+})

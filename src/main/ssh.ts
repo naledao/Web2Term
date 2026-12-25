@@ -1144,6 +1144,7 @@ export class SshManager {
           if (stable) this.execAttempts = 0
           else if (expectedRecycle && this.execAttempts > 0) this.execAttempts -= 1
           if (wasActive) this.exec = null
+          const willReopen = this.client === client && this.state.status === 'connected' && this.execAttempts < MAX_EXEC_ATTEMPTS
           if (this.client === client && this.state.status === 'connected') {
             if (this.execAttempts < MAX_EXEC_ATTEMPTS) {
               this.pushLine(
@@ -1153,10 +1154,10 @@ export class SshManager {
             }
             this.openExecChannel(client, interrupted ? shell.cwd : '')
           }
-          // During a deliberate interrupt do not publish the transient null exec
-          // backend. Main would otherwise briefly route/probe against LOCAL while
-          // the SSH execution channel is being reopened.
-          if (!interrupted && this.execAttempts <= MAX_EXEC_ATTEMPTS) this.emit()
+          // During a deliberate interrupt or command-timeout recycle do not publish the
+          // transient null exec backend. Main would otherwise briefly route/probe against
+          // LOCAL while the SSH execution channel is being reopened.
+          if (!interrupted && !(expectedRecycle && willReopen) && this.execAttempts <= MAX_EXEC_ATTEMPTS) this.emit()
         }
       })
 

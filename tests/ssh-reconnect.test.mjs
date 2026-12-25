@@ -434,12 +434,19 @@ test('exec channel retries refund established timeouts, reset after stability, a
   const second = shells[1]
   await finishProbe(second)
   assert.equal(manager.execShell(), second)
-  // Repeated command timeouts on an established channel do not exhaust MAX_EXEC_ATTEMPTS.
+  // Repeated command timeouts on an established channel do not exhaust MAX_EXEC_ATTEMPTS
+  // and do not emit a transient remoteExec=false state while reopening.
   for (let i = 0; i < 5; i++) {
     now += 1_000
     const current = shells.at(-1)
+    const beforeUpdates = updates.length
     current.close(false, true)
     assert.equal(shells.length, i + 3)
+    assert.equal(
+      updates.slice(beforeUpdates).some(state => state.remoteExec === false),
+      false,
+      'timeout recycle must not publish a transient null exec backend'
+    )
     await finishProbe(shells.at(-1))
     assert.equal(manager.execShell(), shells.at(-1))
   }
