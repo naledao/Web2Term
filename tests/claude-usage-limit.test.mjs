@@ -40,7 +40,7 @@ function loadTsModule(moduleUrl, mocks = {}) {
 }
 
 const typesExports = loadTsModule('../src/shared/types.ts')
-const { CLAUDE_PAGE } = loadTsModule('../src/shared/platforms.ts')
+const { CLAUDE_PAGE, AISTUDIO_PAGE } = loadTsModule('../src/shared/platforms.ts')
 const { replyDiagnosticMetadata } = loadTsModule('../src/main/reply-log.ts', {
   'node:fs': { appendFileSync() {}, mkdirSync() {} },
   'node:os': { tmpdir: () => '/tmp' },
@@ -91,10 +91,10 @@ class ElementFixture {
   }
   matches(selector) {
     if (selector.includes(',')) return selector.split(',').some(part => this.matches(part.trim()))
-    const compound = selector.match(/(?:^[a-z]+|\.[a-z0-9_-]+|\[[^\]]+\])/gi)
+    const compound = selector.match(/(?:^[a-z][a-z0-9-]*|\.[a-z0-9_-]+|\[[^\]]+\])/gi)
     if (!compound || compound.join('') !== selector.trim()) return false
     return compound.every(part => {
-      if (/^[a-z]+$/i.test(part)) return this.tagName.toLowerCase() === part.toLowerCase()
+      if (/^[a-z][a-z0-9-]*$/i.test(part)) return this.tagName.toLowerCase() === part.toLowerCase()
       if (part.startsWith('.')) return this.className.split(/\s+/).includes(part.slice(1))
       const match = /^\[([\w-]+)(?:([*^$~]?=)"([^"]*)")?\]$/.exec(part)
       if (!match) return false
@@ -151,7 +151,7 @@ function createHarness(nodes = [], page = CLAUDE_PAGE) {
   const window = { getSelection() { return { removeAllRanges() {}, addRange() {} } } }
   const instrumented = interceptorSource.replace(
     'window[STATE_KEY] = {',
-    'window.__usageLimitTest = { checkUsageLimit, readUsageLimitBanner, scheduleUsageLimitCheck };\nwindow[STATE_KEY] = {'
+    'window.__usageLimitTest = { checkUsageLimit, readUsageLimitBanner, scheduleUsageLimitCheck, report, submitWithRetry };\nwindow[STATE_KEY] = {'
   )
   new Script(instrumented).runInNewContext({
     window,
@@ -337,6 +337,60 @@ test('sendRaw emits usage-limit before send-failed when send button stays disabl
   const failIndex = h.events.findIndex(event => event.event === 'send-failed')
   assert.ok(limitIndex >= 0, 'expected usage-limit event')
   assert.ok(failIndex > limitIndex, 'usage-limit must arrive before send-failed')
+
+  // Feed the actual page events into the main-process handler, including stale failures.
+  const src = ts.createSourceFile('embed.ts', readFileSync(new URL('../src/main/embed.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true)
+  const cls = src.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'ChatGptEmbed')
+  const methods = ['handlePageReport', 'allowedPagePath', 'focusPage', 'completeTask', 'resetTaskPrompt'].map(name =>
+    cls.members.find(member => member.name?.getText(src) === name).getText(src)).join('\n')
+  const Embed = new Script(ts.transpileModule(`class Embed { ${methods} }; Embed`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 }
+  }).outputText).runInNewContext({
+    URL, INTERCEPTOR_LOG_TAG: '[cmd-terminal] ', console: { warn() {} }, supportsFocusView: () => true,
+    normalizeGroupTurnToken: loadTsModule('../src/shared/group-chat.ts').normalizeGroupTurnToken,
+    formatUsageLimitSummary: typesExports.formatUsageLimitSummary, writeReplyDiagnostic() {}, writePromptDiagnostic() {}
+  })
+  const limit = h.events[limitIndex], failed = h.events[failIndex], blocked = []
+  let url = 'https://claude.ai' + limit.pagePath
+  const contents = { getURL: () => url, isDestroyed: () => false }
+  const embed = Object.assign(new Embed(), {
+    platform: loadTsModule('../src/shared/platforms.ts').CLAUDE_PLATFORM,
+    computerPageEpoch: 'epoch-1', taskPromptGeneration: 0, usageLimit: null,
+    interceptor: { taskStartedAt: 1, taskFinishedAt: null },
+    liveContents: () => contents, getInterceptorStatus: () => embed.interceptor, conversationIdAtUrl: () => null,
+    clearPendingConversationReports() {}, installInterceptor() {}, publishState() {},
+    handlers: { onInterceptor() {}, onUsageLimitBlocked: value => blocked.push(value) }
+  })
+  const report = event => embed.handlePageReport('[cmd-terminal] ' + JSON.stringify(event))
+  report(limit)
+  report({ ...failed, computerPageEpoch: 'old' })
+  report({ ...failed, taskPromptGeneration: -1 })
+  url = 'https://claude.ai/chat/other'
+  report(failed)
+  url = 'https://example.com' + limit.pagePath
+  report(failed)
+  assert.equal(embed.interceptor.taskFinishedAt, null)
+  url = 'https://claude.ai' + limit.pagePath
+  report(failed)
+  report(failed)
+  assert.notEqual(embed.interceptor.taskFinishedAt, null)
+  assert.match(embed.interceptor.taskError, /Claude.*额度/)
+  assert.deepEqual(blocked.map(value => value.resetLabel), ['3:10 AM'])
+})
+
+test('send-failed uses the new group scope, not the preceding group turn, except for raw results', () => {
+  const h = createHarness([el('p', {}, 'You are out of free messages until 3:10 AM')])
+  const path = '/chat/0a0b0793-3885-3a9b-8a13-3faad6be5a40'
+  h.api.report({ event: 'user-message', submissionId: 'user:group:previous' })
+  for (const [raw, scope, expected] of [
+    [false, { group: true, token: 'current', path }, 'current'],
+    [false, undefined, undefined],
+    [true, undefined, 'previous']
+  ]) {
+    h.api.submitWithRetry('failed', 0, raw, null, 0, 0, 0, null, { scope, taskPromptGeneration: 0 })
+    assert.equal(h.events.at(-1).event, 'send-failed')
+    assert.equal(h.events.at(-1).groupTurnId, expected)
+  }
 })
 
 test('validPageUsageLimit, formatUsageLimitSummary, and replyDiagnosticMetadata stay clean', () => {
@@ -359,4 +413,45 @@ test('validPageUsageLimit, formatUsageLimitSummary, and replyDiagnosticMetadata 
     mainPendingQuestion: false,
     usageLimitActive: true
   })
+})
+
+test('detects AI Studio daily limit upgrade banner and extracts reset window', () => {
+  const bannerText = "You've reached your Google AI Pro daily limit for this model (resets in 2 hours, 30 minutes). You can switch to another model, wait for it to reset, upgrade to Google AI Ultra, or link an API key to continue."
+  const h = createHarness([
+    el('div', { class: 'quota-banner' }, [
+      el('div', {}, 'Upgrade to go further with Gemini'),
+      el('p', {}, [el('span', { 'aria-hidden': 'true' }, 'error'), bannerText]),
+      el('div', {}, [el('button', {}, 'Continue to upgrade'), el('button', {}, 'Link API key')])
+    ])
+  ], AISTUDIO_PAGE)
+  h.navigate('/prompts/1217Bs8nUl7DbWG820h6PW5zuk19rF0Dr')
+  h.flushTimers(600)
+  const [event] = h.limitEvents()
+  assert.ok(event)
+  assert.equal(event.usageLimitActive, true)
+  assert.equal(event.usageLimitMessage, bannerText)
+  assert.equal(event.usageLimitResetLabel, 'in 2 hours, 30 minutes')
+  assert.equal(typesExports.validPageUsageLimit(h.controller.focusSnapshot().usageLimit), true)
+  assert.equal(
+    typesExports.formatUsageLimitSummary(h.controller.focusSnapshot().usageLimit, 'AI Studio'),
+    'AI Studio 消息额度已用完（恢复时间：in 2 hours, 30 minutes）'
+  )
+})
+
+test('AI Studio usage-limit ignores chat turns, composer drafts, history links, menus, and plain upsells', () => {
+  const h = createHarness([
+    el('ms-chat-turn', {}, [el('div', { class: 'model-error' }, "You've reached your rate limit. Please try again later.")]),
+    el('ms-prompt-media', {}, "You've reached your rate limit."),
+    el('ms-prompt-box-tools', {}, 'quota exceeded'),
+    el('ms-horizontal-scroll', {}, 'quota exceeded'),
+    el('ms-model-carousel', {}, 'quota exceeded'),
+    el('nav', {}, [el('a', { href: '/prompts/1217Bs8nUl7DbWG820h6PW5zuk19rF0Dr' }, "You've reached your Google AI Pro daily limit")]),
+    el('textarea', {}, "You've reached your rate limit."),
+    el('pre', {}, [el('code', {}, 'quota exceeded')]),
+    el('div', {}, 'Upgrade to go further with Gemini')
+  ], AISTUDIO_PAGE)
+  h.navigate('/prompts/1217Bs8nUl7DbWG820h6PW5zuk19rF0Dr')
+  h.flushTimers(600)
+  assert.equal(h.limitEvents().length, 0)
+  assert.equal(h.controller.focusSnapshot().usageLimit, null)
 })

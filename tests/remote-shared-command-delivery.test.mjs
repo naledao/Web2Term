@@ -27,6 +27,17 @@ new Script(
   }
 })
 
+const mountedProtocol = {}
+new Script(
+  ts.transpileModule(
+    readFileSync(new URL('../src/shared/mounted-terminals.ts', import.meta.url), 'utf8'),
+    { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }
+  ).outputText
+).runInNewContext({
+  exports: mountedProtocol,
+  require: id => assert.fail(`unexpected mounted-terminals dependency: ${id}`)
+})
+
 function deferred() {
   let resolve
   let reject
@@ -88,12 +99,15 @@ function fixture(t, options = {}) {
       if (id === './shell') return { ConversationShell: class {}, IDLE_TIMEOUT_MS: 300000, MAX_RUNTIME_MS: 1800000 }
       if (id === '../shared/file-requests') return { parseReadFilesRequest: () => assert.fail('unexpected file request') }
       if (id === '../shared/background-tasks') return backgroundProtocol
+      if (id === '../shared/mounted-terminals') return mountedProtocol
       if (id === './terminal-transcript-buffer') return terminalTranscriptModule
       assert.fail(`unexpected dependency: ${id}`)
     }
   })
 
   const released = []
+  const remoteLines = []
+  let terminalLines = []
   const runner = new exports.CommandRunner({
     store: {
       getExecution: id => records.get(id) ?? null,
@@ -126,6 +140,7 @@ function fixture(t, options = {}) {
       remoteConnectionKey: () => connectionKey,
       remoteExecutionReady: () => !sshAttached || !!remote
     } : {}),
+    ...(options.executionAllowed ? { executionAllowed: options.executionAllowed } : {}),
     needsRemoteCommandAdmission: () => true,
     acquireRemoteCommand: async (record, signal, conditions) => {
       if (options.acquire) await options.acquire(record, signal, conditions)
@@ -133,8 +148,8 @@ function fixture(t, options = {}) {
     },
     onCommandDiagnostic: d => diagnostics.push(d),
     onExecutionChanged() {},
-    onTerminalChanged() {},
-    onRemoteLine() {},
+    onTerminalChanged(state) { if (state?.lines) terminalLines = state.lines },
+    onRemoteLine: line => remoteLines.push(line),
     onRemoteOutput() {},
     onTaskCompleted() {},
     async sendRawToPage(text, _ctx, convId, msgId) {
@@ -174,7 +189,7 @@ function fixture(t, options = {}) {
   }
 
   return {
-    runner, records, sent, diagnostics, runs, released, enqueue, settled,
+    runner, records, sent, diagnostics, runs, released, remoteLines, getTerminalLines: () => terminalLines, enqueue, settled,
     replaceRemote: next => { remote = next },
     setConnectionKey: next => { connectionKey = next },
     setSshAttached: next => { sshAttached = next },
@@ -213,7 +228,7 @@ test('shared remote command delivers failed and timed-out results', async t => {
   }
 })
 
-test('shared remote command suppresses delivery when approvalCurrent or remoteShell changes mid-run', async t => {
+test('shared remote command delivers when approvalCurrent or remoteShell changes mid-run on the same conversation', async t => {
   const hold1 = deferred()
   const f1 = fixture(t, { run: () => hold1.promise })
   let approved = true
@@ -225,8 +240,10 @@ test('shared remote command suppresses delivery when approvalCurrent or remoteSh
   await p1
   await f1.settled()
   assert.equal(f1.records.get('cmd-revoked').status, 'done')
-  assert.equal(f1.sent.length, 0)
-  assert.ok(f1.diagnostics.some(d => d.event === 'delivery' && d.reason === 'ownership-changed'))
+  assert.equal(f1.sent.length, 1)
+  assert.equal(f1.sent[0].convId, 'chat-a')
+  assert.ok(f1.diagnostics.some(d => d.event === 'delivery' && d.deliveryOutcome === 'ok'))
+  assert.ok(!f1.diagnostics.some(d => d.event === 'delivery' && d.reason === 'ownership-changed'))
 
   const hold2 = deferred()
   const f2 = fixture(t, { run: () => hold2.promise })
@@ -238,8 +255,10 @@ test('shared remote command suppresses delivery when approvalCurrent or remoteSh
   await p2
   await f2.settled()
   assert.equal(f2.records.get('cmd-swapped').status, 'done')
-  assert.equal(f2.sent.length, 0)
-  assert.ok(f2.diagnostics.some(d => d.event === 'delivery' && d.reason === 'ownership-changed'))
+  assert.equal(f2.sent.length, 1)
+  assert.equal(f2.sent[0].convId, 'chat-a')
+  assert.ok(f2.diagnostics.some(d => d.event === 'delivery' && d.deliveryOutcome === 'ok'))
+  assert.ok(!f2.diagnostics.some(d => d.event === 'delivery' && d.reason === 'ownership-changed'))
 })
 
 test('shared remote timeout and sessionLost deliver when the same SSH connection reopens its exec channel', async t => {
@@ -267,7 +286,7 @@ test('shared remote timeout and sessionLost deliver when the same SSH connection
   }
 })
 
-test('shared remote timeout suppresses delivery when SSH connection key changes or disconnects', async t => {
+test('shared remote timeout delivers when SSH connection key changes or disconnects on the same conversation', async t => {
   for (const [id, nextKey] of [['cmd-disconnected', null], ['cmd-reconnected', {}]]) {
     const conn = {}
     const hold = deferred()
@@ -282,9 +301,32 @@ test('shared remote timeout suppresses delivery when SSH connection key changes 
     await f.settled()
 
     assert.equal(f.records.get(id).status, 'timeout')
-    assert.equal(f.sent.length, 0)
-    assert.ok(f.diagnostics.some(d => d.event === 'delivery' && d.reason === 'ownership-changed'))
+    assert.equal(f.sent.length, 1)
+    assert.equal(f.sent[0].convId, 'chat-a')
+    assert.ok(f.diagnostics.some(d => d.event === 'delivery' && d.deliveryOutcome === 'ok'))
+    assert.ok(!f.diagnostics.some(d => d.event === 'delivery' && d.reason === 'ownership-changed'))
   }
+})
+
+test('shared remote command delivers after transient conversation switch to null and back', async t => {
+  const hold = deferred()
+  const f = fixture(t, { useConnectionKey: true, connectionKey: {}, run: () => hold.promise })
+  f.enqueue('cmd-roundtrip')
+  const run = f.runner.runExecution('cmd-roundtrip')
+  await new Promise(setImmediate)
+  f.switchConversation(null)
+  f.runner.reconcileTaskTools()
+  f.switchConversation('chat-a')
+  hold.resolve({ output: 'downloaded', exitCode: 0, timedOut: false, interrupted: false, rejected: false, sessionLost: false, cwd: '/root' })
+  await run
+  await f.settled()
+
+  assert.equal(f.records.get('cmd-roundtrip').status, 'done')
+  assert.equal(f.sent.length, 1)
+  assert.match(f.sent[0].text, /downloaded/)
+  assert.equal(f.sent[0].convId, 'chat-a')
+  assert.ok(f.diagnostics.some(d => d.event === 'delivery' && d.deliveryOutcome === 'ok'))
+  assert.ok(!f.diagnostics.some(d => d.event === 'delivery' && d.reason === 'ownership-changed'))
 })
 
 test('group SSH with no exec channel still stores detected commands without executing locally', async t => {
@@ -300,19 +342,47 @@ test('group SSH with no exec channel still stores detected commands without exec
   assert.equal(f.runner.runRecentCommand('chat-a', 'cmd-reopen-window'), 'busy')
 })
 
-test('shared remote command logs conversation-changed instead of silently dropping delivery', async t => {
-  const hold = deferred()
-  const f = fixture(t, { run: () => hold.promise })
-  f.enqueue('cmd-conv')
-  const run = f.runner.runExecution('cmd-conv')
-  await new Promise(setImmediate)
-  f.switchConversation('chat-b')
-  hold.resolve({ output: 'wrong chat', exitCode: 0, timedOut: false, interrupted: false, rejected: false, sessionLost: false, cwd: '/root' })
-  await run
+test('manual runExecution explains unavailable remote SSH channel and mirrors the error to the SSH transcript', async t => {
+  const f = fixture(t, { useConnectionKey: true, connectionKey: {} })
+  f.replaceRemote(null)
+  f.setSshAttached(true)
+  f.enqueue('cmd-ssh-not-ready')
+  await f.runner.runExecution('cmd-ssh-not-ready')
   await f.settled()
 
-  assert.equal(f.sent.length, 0)
-  assert.ok(f.diagnostics.some(d => d.event === 'delivery' && d.reason === 'conversation-changed'))
+  assert.equal(f.records.get('cmd-ssh-not-ready').status, 'pending')
+  assert.equal(f.runs.length, 0)
+  assert.ok(f.remoteLines.some(line => line.kind === 'error' && /远端命令会话尚未就绪/.test(line.text)))
+
+  // Local terminal (SSH detached) reports stopping locally and never mirrors to SSH.
+  const local = fixture(t, { useConnectionKey: true, connectionKey: null, executionAllowed: () => false })
+  local.replaceRemote(null)
+  local.setSshAttached(false)
+  local.enqueue('cmd-stopping')
+  await local.runner.runExecution('cmd-stopping')
+  await local.settled()
+
+  assert.equal(local.records.get('cmd-stopping').status, 'pending')
+  assert.equal(local.runs.length, 0)
+  assert.equal(local.remoteLines.length, 0)
+  assert.ok(local.getTerminalLines().some(line => line.kind === 'notice' && /当前任务正在停止/.test(line.text)))
+})
+
+test('shared remote command logs conversation-changed instead of silently dropping delivery', async t => {
+  for (const [id, nextConversation] of [['cmd-conv-other', 'chat-b'], ['cmd-conv-null', null]]) {
+    const hold = deferred()
+    const f = fixture(t, { run: () => hold.promise })
+    f.enqueue(id)
+    const run = f.runner.runExecution(id)
+    await new Promise(setImmediate)
+    f.switchConversation(nextConversation)
+    hold.resolve({ output: 'wrong chat', exitCode: 0, timedOut: false, interrupted: false, rejected: false, sessionLost: false, cwd: '/root' })
+    await run
+    await f.settled()
+
+    assert.equal(f.sent.length, 0)
+    assert.ok(f.diagnostics.some(d => d.event === 'delivery' && d.reason === 'conversation-changed'))
+  }
 })
 
 test('shared remote command still refuses to execute when skipped during admission', async t => {

@@ -20,9 +20,10 @@ function load(file, dependencies = {}) {
 }
 
 const requests = load('shared/file-requests')
+const mounted = load('shared/mounted-terminals')
 const { portableSshEndpointKey } = load('main/portable-settings', { 'node:crypto': crypto })
 const { CommandRunner } = load('main/commands', { 'node:crypto': crypto, './shell': {}, '../shared/background-tasks': {},
-  '../shared/file-requests': requests, './terminal-transcript-buffer': terminalTranscriptModule })
+  '../shared/file-requests': requests, '../shared/mounted-terminals': mounted, './terminal-transcript-buffer': terminalTranscriptModule })
 
 const before = 'E:\\Web2Term'
 const after = 'H:\\Web2Term'

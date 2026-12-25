@@ -6,17 +6,8 @@
  */
 ;(() => {
   const CONTROLLER_KEY = '__cmdTerminalDeepSeekRawCapture'
-  if (typeof window === 'undefined' || window[CONTROLLER_KEY]) return
-
   const DEEPSEEK_ORIGIN = 'https://chat.deepseek.com'
-  const KNOWN_ENDPOINTS = new Set([
-    'completion',
-    'edit_message',
-    'regenerate',
-    'resume_stream',
-    'continue',
-    'history_messages'
-  ])
+  if (typeof window === 'undefined' || window.location.origin !== DEEPSEEK_ORIGIN || window[CONTROLLER_KEY]) return
   const CHAT_ENDPOINT_RE = /^\/api\/v0\/chat\/(completion|edit_message|regenerate|resume_stream|continue|history_messages)$/
   const CONTENT_PATH_RE = /^response\/(?:fragments\/(?:-1|\d+)\/content|content)$/
   const MAX_RECORDS = 24
@@ -31,6 +22,9 @@
   let lastSeenEndpoint = ''
   let lastError = ''
   let nextRequestSeq = 1
+  let epoch = 0
+  let path = window.location.pathname
+  let recipient = null
   const pendingRequests = new Map()
   const records = []
   const xhrMeta = typeof WeakMap === 'function' ? new WeakMap() : null
@@ -282,34 +276,57 @@
     }
   }
 
-  const currentPath = () => {
-    try { return String(window.location?.pathname || '') } catch { return '' }
+  const resetCapture = () => {
+    epoch++
+    for (const request of pendingRequests.values()) {
+      request.finalized = true
+      request.cancelRead?.()
+    }
+    pendingRequests.clear()
+    records.length = 0
+    recipient = null
+    lastSeenEndpoint = ''
+    lastError = ''
+  }
+
+  // A first send on / acquires a conversation id. Never carry that send on to a second chat.
+  const refreshPath = () => {
+    const next = window.location.origin === DEEPSEEK_ORIGIN ? window.location.pathname : ''
+    if (next !== path) {
+      if (path === '/' && next.startsWith('/a/chat/s/')) {
+        for (const item of [...pendingRequests.values(), ...records]) {
+          if (item.boundPath === '/') item.boundPath = next
+        }
+        recipient = null
+      } else resetCapture()
+      path = next
+    }
+    return path
+  }
+
+  const apiUrl = (value, base) => {
+    try {
+      const url = new URL(value, base)
+      if (url.origin !== DEEPSEEK_ORIGIN || !url.pathname.startsWith('/api/')) return null
+      // History can be prefetched for a different conversation, including after a same-origin redirect.
+      if (url.pathname === '/api/v0/chat/history_messages') {
+        const sessionId = url.searchParams.get('chat_session_id')
+        if (sessionId !== null && '/a/chat/s/' + sessionId !== path) return null
+      }
+      return url
+    } catch { return null }
   }
 
   const resolveTrackedTarget = (rawUrl) => {
-    if (!enabled || !rawUrl) return null
-    let url
-    try {
-      url = new URL(String(rawUrl), window.location?.href || DEEPSEEK_ORIGIN + '/')
-    } catch {
-      return null
-    }
-    if (url.origin !== DEEPSEEK_ORIGIN || !url.pathname.startsWith('/api/')) return null
+    if (!enabled || !rawUrl || !refreshPath()) return null
+    const url = apiUrl(rawUrl, window.location.href)
+    if (!url) return null
     const match = CHAT_ENDPOINT_RE.exec(url.pathname)
-    let endpoint = 'stream'
-    let boundPath = currentPath()
-    if (match) {
-      const candidate = match[1]
-      if (KNOWN_ENDPOINTS.has(candidate)) endpoint = candidate
-      if (endpoint === 'history_messages') {
-        const sessionId = url.searchParams.get('chat_session_id') || ''
-        if (/^[a-zA-Z0-9_-]{1,128}$/.test(sessionId)) boundPath = '/a/chat/s/' + sessionId
-      }
-    }
     return {
       id: nextRequestSeq++,
-      endpoint,
-      boundPath,
+      epoch,
+      endpoint: match ? match[1] : 'stream',
+      boundPath: path,
       startedAt: Date.now(),
       mimeType: '',
       streaming: false,
@@ -319,12 +336,11 @@
   }
 
   const pendingForCurrentPage = () => {
-    const path = currentPath()
     const now = Date.now()
     let count = 0
     for (const req of pendingRequests.values()) {
       if (!req.active || now - req.startedAt > PENDING_TTL_MS) continue
-      if (req.boundPath === path || (req.boundPath === '/' && path.startsWith('/a/chat/s/'))) count += 1
+      if (req.boundPath === path) count += 1
     }
     return count
   }
@@ -339,11 +355,13 @@
   }
 
   const pushState = () => {
+    if (!refreshPath()) return
     const interceptor = window.__cmdTerminalInterceptor
     if (!interceptor?.updateDeepSeekRawState) return
     try {
       interceptor.updateDeepSeekRawState({
         attached: enabled && installed,
+        path,
         pending: pendingForCurrentPage(),
         lastSeenEndpoint,
         lastError
@@ -354,27 +372,23 @@
   }
 
   const pushRecords = (batch) => {
-    if (!batch.length) return
+    if (!enabled || !refreshPath() || !batch.length) return
     const interceptor = window.__cmdTerminalInterceptor
     if (!interceptor?.ingestDeepSeekRawReplies) return
     try {
-      interceptor.ingestDeepSeekRawReplies(batch)
+      interceptor.ingestDeepSeekRawReplies((recipient === interceptor ? batch : records).filter(item => item.boundPath === path))
+      recipient = interceptor
     } catch {
       /* sync() replays after interceptor injection */
     }
   }
 
-  const resolveBoundPath = (tracked) => {
-    if (tracked.boundPath === '/') {
-      const path = currentPath()
-      if (path.startsWith('/a/chat/s/')) tracked.boundPath = path
-    }
-    return tracked.boundPath
-  }
+  const current = (tracked) => enabled && refreshPath() && tracked.epoch === epoch && !tracked.finalized
 
   const limitFor = (endpoint) => (endpoint === 'history_messages' ? MAX_HISTORY_BYTES : MAX_SSE_BYTES)
 
   const recordParsed = (tracked, parsed, byteLength) => {
+    if (tracked.boundPath !== path) return
     if (parsed.records.length > 0) {
       records.push(...parsed.records)
       if (records.length > MAX_RECORDS) records.splice(0, records.length - MAX_RECORDS)
@@ -396,7 +410,7 @@
   }
 
   const finishBody = (tracked, body) => {
-    if (tracked.finalized) return
+    if (!current(tracked)) return
     tracked.finalized = true
     pendingRequests.delete(tracked.id)
     try {
@@ -405,7 +419,7 @@
         lastError = !body ? 'empty-body' : 'size-limit'
         return
       }
-      const parsed = parseBody(body, tracked.mimeType, tracked.endpoint, resolveBoundPath(tracked), Date.now())
+      const parsed = parseBody(body, tracked.mimeType, tracked.endpoint, tracked.boundPath, Date.now())
       recordParsed(tracked, parsed, byteLength)
     } catch {
       lastError = 'body-unavailable'
@@ -450,6 +464,7 @@
     try {
       if (clone.body && typeof clone.body.getReader === 'function') {
         const reader = clone.body.getReader()
+        tracked.cancelRead = () => { void reader.cancel().catch(() => {}) }
         const decoder = typeof TextDecoder === 'function' ? new TextDecoder('utf-8') : null
         let totalBytes = 0
         let body = ''
@@ -457,12 +472,13 @@
         try {
           while (true) {
             const step = await reader.read()
+            if (!current(tracked)) return
             if (step.done) break
             const chunk = step.value
             const chunkBytes = chunk && typeof chunk.byteLength === 'number' ? chunk.byteLength : 0
             totalBytes += chunkBytes
             if (totalBytes > limit) {
-              try { void reader.cancel().catch(() => {}) } catch { /* ignore */ }
+              tracked.cancelRead()
               tracked.finalized = true
               pendingRequests.delete(tracked.id)
               lastError = 'size-limit'
@@ -479,9 +495,7 @@
               break
             }
           }
-          if (sawDone) {
-            try { void reader.cancel().catch(() => {}) } catch { /* ignore */ }
-          }
+          if (sawDone) tracked.cancelRead()
           if (decoder) body += decoder.decode()
         } catch {
           failTracked(tracked, 'body-unavailable')
@@ -517,7 +531,9 @@
       if (!tracked || !promise || typeof promise.then !== 'function') return promise
       promise.then((response) => {
         try {
-          if (!enabled || tracked.finalized) return
+          if (!current(tracked)) return
+          // The request URL is not the final URL after a redirect.
+          if (!apiUrl(response.url)) return failTracked(tracked, 'unexpected-origin')
           const status = typeof response?.status === 'number' ? response.status : null
           const mimeType = typeof response?.headers?.get === 'function' ? String(response.headers.get('content-type') || '') : ''
           tracked.mimeType = mimeType
@@ -571,7 +587,7 @@
 
     proto.send = function send() {
       const tracked = xhrMeta.get(this)
-      if (!tracked || !enabled) return origSend.apply(this, arguments)
+      if (!tracked || !current(tracked)) return origSend.apply(this, arguments)
       tracked.startedAt = Date.now()
       if (tracked.active) {
         pendingRequests.set(tracked.id, tracked)
@@ -580,7 +596,8 @@
       const xhr = this
       const onReadyState = () => {
         try {
-          if (!enabled || tracked.finalized || xhr.readyState < 2 || tracked.mimeType) return
+          if (!current(tracked) || xhr.readyState < 2 || tracked.mimeType) return
+          if (!apiUrl(xhr.responseURL)) return failTracked(tracked, 'unexpected-origin')
           const status = typeof xhr.status === 'number' ? xhr.status : null
           let mimeType = ''
           try { mimeType = String(xhr.getResponseHeader('content-type') || '') } catch { mimeType = '' }
@@ -682,7 +699,7 @@
         let totalBytes = 0
         let oversized = false
         const finalize = () => {
-          if (tracked.finalized) return
+          if (!current(tracked)) return
           tracked.finalized = true
           pendingRequests.delete(tracked.id)
           if (oversized) {
@@ -694,7 +711,7 @@
             const rawText = responseTextOf(acc.fragments, acc.content)
             const parsed = {
               records: rawText
-                ? [{ endpoint: tracked.endpoint, boundPath: resolveBoundPath(tracked), capturedAt: Date.now(), messageId: acc.messageId, rawText }]
+                ? [{ endpoint: tracked.endpoint, boundPath: tracked.boundPath, capturedAt: Date.now(), messageId: acc.messageId, rawText }]
                 : [],
               paths: acc.paths,
               fragmentTypes: acc.fragmentTypes,
@@ -708,7 +725,8 @@
           }
         }
         const onMessage = (event) => {
-          if (!enabled || tracked.finalized) return
+          if (!current(tracked)) return
+          if (event.origin !== DEEPSEEK_ORIGIN) return failTracked(tracked, 'unexpected-origin')
           const payload = typeof event?.data === 'string' ? event.data : ''
           if (!payload) return
           if (payload.trim() === '[DONE]') { finalize(); return }
@@ -754,8 +772,23 @@
 
   const sync = () => {
     pushState()
-    if (records.length > 0) pushRecords(records)
+    if (recipient !== window.__cmdTerminalInterceptor) pushRecords(records)
   }
+
+  // A document can be restored from the back/forward cache with its wrappers still installed.
+  let resumeOnRestore = false
+  window.addEventListener('pagehide', event => {
+    resumeOnRestore = event.persisted && enabled
+    resetCapture()
+    enabled = false
+    pushState()
+  })
+  window.addEventListener('pageshow', event => {
+    if (event.persisted && resumeOnRestore) {
+      enabled = true
+      sync()
+    }
+  })
 
   window[CONTROLLER_KEY] = {
     configure(config) {
@@ -764,8 +797,8 @@
         if (typeof config.enabled === 'boolean') enabled = config.enabled
       }
       if (enabled) installHooks()
-      pushState()
-      if (enabled && records.length > 0) pushRecords(records)
+      else resetCapture()
+      sync()
       return true
     },
     sync,

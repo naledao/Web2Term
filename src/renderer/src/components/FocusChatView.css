@@ -74,6 +74,24 @@
 .focus-user__skills li{display:inline-flex;align-items:center;gap:5px;padding:3px 7px;border:1px solid var(--fc-border);border-radius:6px;background:var(--fc-bg)}
 .focus-user__skills svg{display:block;flex:none;width:14px;height:14px}
 .focus-user p,.focus-history--user p{white-space:pre-wrap;margin:0}
+.focus-chat .focus-user__bubble .wmde-markdown{background:transparent;color:inherit;font-family:inherit;font-size:inherit;line-height:inherit;max-width:100%;overflow-x:auto}
+.focus-chat .focus-user__bubble .wmde-markdown>:first-child{margin-top:0}
+.focus-chat .focus-user__bubble .wmde-markdown>:last-child{margin-bottom:0}
+.focus-chat .focus-user__bubble .wmde-markdown p{white-space:pre-wrap;margin:0 0 10px}
+.focus-chat .focus-user__bubble .wmde-markdown p:last-child{margin-bottom:0}
+.focus-chat .focus-user__bubble .wmde-markdown :is(ul,ol,blockquote,table,pre){margin:0 0 10px}
+.focus-chat .focus-user__bubble .wmde-markdown li+li{margin-top:4px}
+.focus-chat .focus-user__bubble .wmde-markdown li>p{margin-bottom:4px}
+.focus-chat .focus-user__bubble .wmde-markdown li>p:last-child{margin-bottom:0}
+.focus-chat .focus-user__bubble .wmde-markdown :is(h1,h2,h3,h4,h5,h6){margin:16px 0 8px;line-height:1.4;font-weight:650}
+.focus-chat .focus-user__bubble .wmde-markdown h1{font-size:1.35em;padding-bottom:.25em;border-bottom-color:color-mix(in srgb,var(--fc-text) 14%,transparent)}
+.focus-chat .focus-user__bubble .wmde-markdown h2{font-size:1.2em;padding-bottom:.25em;border-bottom-color:color-mix(in srgb,var(--fc-text) 14%,transparent)}
+.focus-chat .focus-user__bubble .wmde-markdown h3{font-size:1.08em}
+.focus-chat .focus-user__bubble .wmde-markdown :is(h4,h5,h6){font-size:1em}
+.focus-chat .focus-user__bubble .wmde-markdown .anchor{display:none}
+.focus-chat .focus-user__bubble .wmde-markdown blockquote{color:color-mix(in srgb,var(--fc-text) 82%,transparent);border-left-color:color-mix(in srgb,var(--fc-accent) 45%,transparent)}
+.focus-chat .focus-user__bubble .wmde-markdown code:not(pre code){background:color-mix(in srgb,var(--fc-text) 8%,transparent);border-radius:5px;padding:.15em .35em}
+.focus-chat .focus-user__bubble .wmde-markdown .focus-code-block{margin:10px 0}
 .focus-user__bubble:empty{min-height:25px}
 .focus-user__actions{display:flex;justify-content:flex-end;margin-top:4px;opacity:0;pointer-events:none}
 .focus-user:hover>.focus-user__actions,.focus-history--user:hover>.focus-user__actions,

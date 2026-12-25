@@ -152,11 +152,14 @@ export default function WorkspaceNavigation({ sessions, groups = [], projects, a
     const isActive = group.id === activeGroupId
     return <div key={'group:' + group.id} className={'workspace-navigation__chat' + (isActive ? ' is-active' : '')}>
       <button type="button" className="workspace-navigation__chat-link" aria-current={isActive ? 'page' : undefined}
-        title={`${group.title}\n群聊（预览） · ${group.memberCount} 个 Agent${group.taskRunning ? ' · 运行中' : ''}${group.humanVerificationCount ? ` · ${group.humanVerificationCount} 个需真人验证` : ''}${group.pendingQuestionCount > 0 ? ` · ${group.pendingQuestionCount} 个待回答` : ''}${group.brokenRoleCount > 0 ? ` · ${group.brokenRoleCount} 位职责引用失效` : group.pendingRosterChangeCount > 0 ? ` · ${group.pendingRosterChangeCount} 项职责待同步` : ''}`}
+        title={`${group.title}\n群聊（预览） · ${group.memberCount} 个 Agent${group.taskRunning ? ' · 运行中' : ''}${group.loginRequiredCount ? ` · ${group.loginRequiredCount} 个需登录` : ''}${group.humanVerificationCount ? ` · ${group.humanVerificationCount} 个需真人验证` : ''}${group.pendingQuestionCount > 0 ? ` · ${group.pendingQuestionCount} 个待回答` : ''}${group.brokenRoleCount > 0 ? ` · ${group.brokenRoleCount} 位职责引用失效` : group.pendingRosterChangeCount > 0 ? ` · ${group.pendingRosterChangeCount} 项职责待同步` : ''}`}
         onClick={() => void run(async () => { if (!await window.api.openGroup(group.id)) throw new Error('群聊已关闭或已归档。') })}>
         <Icon kind="group" />
         <span className="workspace-navigation__title">{group.title || '群聊'}</span>
         <span className="workspace-navigation__background" title={`${group.memberCount} 个 Agent`}>{group.memberCount}</span>
+        {group.loginRequiredCount ? <span className="workspace-navigation__verify" role="alert"
+          title={`${group.loginRequiredCount} 个成员需要登录`}
+          aria-label={`${group.loginRequiredCount} 个成员需要登录`}>登录{group.loginRequiredCount > 1 ? group.loginRequiredCount : ''}</span> : null}
         {group.humanVerificationCount ? <span className="workspace-navigation__verify" role="alert"
           title={`${group.humanVerificationCount} 个成员需要完成真人验证`}
           aria-label={`${group.humanVerificationCount} 个成员需要完成真人验证`}>验证{group.humanVerificationCount > 1 ? group.humanVerificationCount : ''}</span> : null}

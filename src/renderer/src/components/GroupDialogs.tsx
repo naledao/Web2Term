@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent, ReactElement } from 'react'
 import { Dialog } from '@base-ui/react/dialog'
+import { clearGroupDraftAndCache } from '../group-drafts'
 import { CHAT_PLATFORMS, platformById } from '@shared/platforms'
 import { DEFAULT_PLATFORM_ACCOUNT_ID, supportsPlatformAccounts } from '@shared/platform-accounts'
 import type { PlatformAccount } from '@shared/platform-accounts'
@@ -29,6 +30,7 @@ import type {
 import type { ManagedSessionSummary, WorkspaceProject } from '@shared/types'
 import AppPopover from './AppPopover'
 import GroupAgentAssistantPanel from './GroupAgentAssistantPanel'
+import GroupAgentTerminalsSection from './GroupAgentTerminalsSection'
 import './GroupDialogs.css'
 
 function cleanError(error: unknown): string {
@@ -219,6 +221,7 @@ export function GroupSettingsDialog({ group, agents, projects, onClose, onSaved,
     setError('')
     try {
       await window.api.resetGroup(group.id)
+      clearGroupDraftAndCache(group.id)
       setConfirmReset(false)
       onClose()
     } catch (cause) {
@@ -309,7 +312,7 @@ export function GroupSettingsDialog({ group, agents, projects, onClose, onSaved,
   </AppPopover>
 }
 
-export function GroupAgentDialog({ groupId, groupTitle = '', groupDispatchMode = 'mention', groupIsSsh = false, existingAgents, standaloneSessions, editingAgent, editingState = null, cloneFromAgent = null, onCloneRole, onClose, onSaved, onSavedAndSync }: {
+export function GroupAgentDialog({ groupId, groupTitle = '', groupDispatchMode = 'mention', groupIsSsh = false, existingAgents, standaloneSessions, editingAgent, editingState = null, cloneFromAgent = null, onCloneRole, onOpenTeamAssistant, onClose, onSaved, onSavedAndSync }: {
   groupId: string
   groupTitle?: string
   groupDispatchMode?: GroupDispatchMode
@@ -320,6 +323,7 @@ export function GroupAgentDialog({ groupId, groupTitle = '', groupDispatchMode =
   editingState?: GroupAgentRuntimeState | null
   cloneFromAgent?: GroupAgent | null
   onCloneRole?(agent: GroupAgent): void
+  onOpenTeamAssistant?(): void
   onClose(): void
   onSaved(): void
   onSavedAndSync?(): void
@@ -619,9 +623,32 @@ export function GroupAgentDialog({ groupId, groupTitle = '', groupDispatchMode =
       </div> : null}
 
       {tab === 'new' || isEdit ? <form onSubmit={event => void submit(event)} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+        {!isEdit && existingAgents.length === 0 && onOpenTeamAssistant ? (
+          <p className="group-dialog__hint" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', margin: 0 }}>
+            <span>想一次规划多个互补角色？</span>
+            <button
+              type="button"
+              className="group-dialog__ai-btn"
+              disabled={interactionBusy}
+              onClick={onOpenTeamAssistant}
+            >
+              试试 AI 自动组队
+            </button>
+          </p>
+        ) : null}
         {!isEdit ? <div className="group-dialog__presets" aria-label="角色预设">
-          {GROUP_ROLE_PRESETS.map(preset => <button key={preset.id} type="button" className="group-dialog__preset" title={preset.summary}
-            onClick={() => { setName(preset.name); setColor(preset.color); setRolePrompt(preset.rolePrompt) }}>{preset.name}</button>)}
+          {GROUP_ROLE_PRESETS.map(preset => <button key={preset.id} type="button" className="group-dialog__preset"
+            disabled={interactionBusy}
+            title={`${preset.summary}（默认平台：${platformById(preset.platformId)?.label ?? preset.platformId}）`}
+            onClick={() => {
+              setName(preset.name)
+              setColor(preset.color)
+              setRolePrompt(preset.rolePrompt)
+              if (preset.platformId !== platformId) {
+                setAccountSelection(null)
+                setPlatformId(preset.platformId)
+              }
+            }}>{preset.name}</button>)}
         </div> : null}
         <div className="group-dialog__field">
           <div className="group-dialog__field-head">
@@ -764,6 +791,19 @@ export function GroupAgentDialog({ groupId, groupTitle = '', groupDispatchMode =
             </div> : null}
           </>}
         </div> : null}
+        {isEdit && editingAgent ? (
+          <GroupAgentTerminalsSection
+            sessionId={editingAgent.sessionId}
+            disabled={interactionBusy}
+            refreshKey={JSON.stringify([
+              editingState?.kind ?? '',
+              editingState?.target ?? '',
+              editingState?.cwd ?? '',
+              editingState?.terminalCount ?? 1,
+              editingState?.terminalTargets ?? []
+            ])}
+          />
+        ) : null}
         <SyncOptionCheck
           checked={syncDirectMessages}
           label="把该 Agent 自身单聊视图里直接发起的消息与回复同步到群时间线"

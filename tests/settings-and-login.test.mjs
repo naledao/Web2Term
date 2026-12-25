@@ -143,6 +143,41 @@ test('email submission advances to the code step, a wrong code preserves the ema
   assert.deepEqual(signedIn, ['signed-in'])
 })
 
+test('an unresolved target blocks import and a deletion broadcast wins over an older account query', async () => {
+  for (const failed of [false, true]) {
+    const hooks = localHooks()
+    const pending = Promise.withResolvers()
+    let changed
+    const { default: LoginImportSection } = load('../src/renderer/src/components/settings/LoginImportSection.tsx', {
+      react: hooks, 'react/jsx-runtime': jsxRuntime,
+      '@shared/types': { SESSION_COOKIE_NAME: 'test-cookie-name' },
+      '@shared/platform-accounts': load('../src/shared/platform-accounts.ts'),
+      './SettingsRow': { useSettingsActivity() {} },
+      '../OperationBlockNotice': { default: () => null }
+    }, { window: { api: {
+      listPlatformAccounts: () => pending.promise,
+      onPlatformAccountsChanged: callback => { changed = callback; return () => {} }
+    } } })
+    const render = () => { hooks.reset(); return LoginImportSection({ report() {} }) }
+    const target = () => find(render(), node => node.props.title === '目标账号').props.description
+    const blocked = () => find(render(), node => node.props.type === 'submit').props.disabled
+    hooks.useEffect = effect => effect()
+    const first = render()
+    hooks.useEffect = () => {}
+    find(first, node => node.type === 'textarea').props.onChange({ target: { value: 'placeholder' } })
+    assert.match(target(), /正在确认/)
+    assert.equal(blocked(), true)
+    if (failed) pending.reject(new Error('account query failed'))
+    else {
+      changed('chatgpt', [{ id: 'default', label: '默认账号', cleanupPending: true }, { id: 'other', label: '工作号' }])
+      pending.resolve([{ id: 'default', label: '默认账号' }])
+    }
+    await new Promise(resolve => setImmediate(resolve))
+    assert.match(target(), failed ? /无法确认可用账号/ : /工作号/)
+    assert.equal(blocked(), failed)
+  }
+})
+
 test('a rejected Cookie import retains the draft and a successful retry clears it', async () => {
   const hooks = localHooks()
   const calls = []
@@ -163,7 +198,7 @@ test('a rejected Cookie import retains the draft and a successful retry clears i
   })
   const render = () => {
     hooks.reset()
-    return LoginImportSection({ report() {} })
+    return LoginImportSection({ report() {}, session: { platformId: 'chatgpt', taskRunning: false } })
   }
   const form = () => find(render(), node => node.type === 'form')
   const input = () => find(render(), node => node.type === 'textarea')

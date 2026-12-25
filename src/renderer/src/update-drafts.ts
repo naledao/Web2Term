@@ -1,5 +1,6 @@
 import { useLayoutEffect } from 'react'
 import { noteDrafts } from './note-drafts'
+import { hasAnyGroupComposerDraft } from './group-drafts'
 
 const unsaved = new Set<symbol>()
 
@@ -13,5 +14,5 @@ export function useUpdateDraft(dirty: boolean): void {
 }
 
 export function requestUpdateInstall(): Promise<void> {
-  return window.api.installUpdate(unsaved.size > 0 || noteDrafts.size > 0)
+  return window.api.installUpdate(unsaved.size > 0 || noteDrafts.size > 0 || hasAnyGroupComposerDraft())
 }

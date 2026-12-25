@@ -291,6 +291,19 @@ test('detects DeepSeek modal heading and clears once dismissed', () => {
   assert.equal(h.humanVerificationEvents().at(-1).humanVerificationActive, false)
 })
 
+test('verification blocks unloading before the first poll and reconfiguration clears the previous rules', () => {
+  const h = createHarness({ children: [el('div', { class: 'captcha-modal', style: { position: 'fixed' } }, [
+    el('div', { class: 'captcha-title' }, ['请完成真人验证后继续'])
+  ])] })
+  assert.equal(h.interceptor.canUnloadPage(), false)
+  assert.equal(h.interceptor.rendererThrottleProbeState().idle, false)
+  h.interceptor.configure({ enabled: true, page: CLAUDE_PAGE, computerPageEpoch: 'epoch-2' })
+  h.runPoll()
+  h.flushTimeouts()
+  assert.deepEqual(h.humanVerificationEvents().map(e => e.humanVerificationActive), [true, false])
+  assert.ok(h.intervals.every(timer => timer.cancelled))
+})
+
 test('ignores verification phrases inside chat messages, markdown, composer, code, and sidebar links', () => {
   const h = createHarness({
     children: [

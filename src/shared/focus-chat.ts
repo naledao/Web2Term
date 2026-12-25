@@ -1,4 +1,4 @@
-import type { CommandRecoveryState, ExecutionRecord, PageHumanVerification, PageUsageLimit } from './types'
+import type { CommandRecoveryState, ExecutionRecord, PageHumanVerification, PageLoginRequired, PageUsageLimit } from './types'
 import type { FocusPromptInjectionState } from './focus-token-usage'
 import type { ContextUsageSummary } from './context-usage'
 import type { TaskToolStep } from './autonomous-task'
@@ -516,6 +516,7 @@ export interface FocusPageSnapshot {
   replyError?: FocusPageFailure | null
   usageLimit?: PageUsageLimit | null
   humanVerification?: PageHumanVerification | null
+  loginRequired?: PageLoginRequired | null
   replyRetry?: FocusReplyRetry | null
   cancelDialog?: FocusCancelDialog | null
   generating: 'active' | 'idle' | 'unknown'
@@ -549,6 +550,7 @@ export interface FocusChatState extends FocusOwner {
   replyError?: FocusPageFailure | null
   usageLimit?: PageUsageLimit | null
   humanVerification?: PageHumanVerification | null
+  loginRequired?: PageLoginRequired | null
   replyRetry?: FocusReplyRetry | null
   cancelDialog?: FocusCancelDialog | null
   turns: FocusTurn[]

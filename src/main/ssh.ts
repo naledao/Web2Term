@@ -27,6 +27,9 @@ const PROXY_TIMEOUT_MS = 15_000
 /** How many times a dying command channel is reopened before giving up. */
 const MAX_EXEC_ATTEMPTS = 3
 
+/** How long an established command channel must stay alive before a close resets retries. */
+const EXEC_STABLE_MS = 30_000
+
 /** Maximum consecutive attempts after an unexpected SSH disconnect. */
 const MAX_SSH_RECONNECT_ATTEMPTS = 3
 const SSH_RECONNECT_DELAY_MS = 2_000
@@ -1127,6 +1130,7 @@ export class SshManager {
         return
       }
 
+      let establishedAt = 0
       const shell = new RemoteShell(stream, {
         stopProcess: (identity, signal) => {
           if (this.client !== client) return Promise.reject(new Error('原 SSH 连接已断开，无法确认命令停止。'))
@@ -1138,20 +1142,30 @@ export class SshManager {
           // channel must not update a reconnected host or resurrect a dead one.
           if (this.client === client && this.exec === shell && shell.alive) this.emit()
         },
-        onClosed: (interrupted) => {
-          // Deliberate command interruption is not a flaky-channel retry.
-          // Cancel the attempt consumed by the channel we intentionally killed,
-          // so repeated interrupts can always reopen the remote execution shell.
-          if (interrupted && this.execAttempts > 0) this.execAttempts -= 1
-          if (this.exec === shell) this.exec = null
+        onClosed: (interrupted, timedOut = false) => {
+          const wasActive = this.exec === shell
+          // Deliberate interruption or a command timeout (killed by RemoteShell itself)
+          // on an established channel is not a flaky-channel retry. If an established
+          // channel stayed healthy long enough, treat a later close as a fresh incident.
+          const stable = wasActive && establishedAt > 0 && Date.now() - establishedAt >= EXEC_STABLE_MS
+          const expectedRecycle = interrupted || (timedOut && wasActive)
+          if (stable) this.execAttempts = 0
+          else if (expectedRecycle && this.execAttempts > 0) this.execAttempts -= 1
+          if (wasActive) this.exec = null
+          const willReopen = this.client === client && this.state.status === 'connected' && this.execAttempts < MAX_EXEC_ATTEMPTS
           if (this.client === client && this.state.status === 'connected') {
-            this.pushLine('notice', '命令会话已断开，正在重开…')
+            if (this.execAttempts < MAX_EXEC_ATTEMPTS) {
+              this.pushLine(
+                'notice',
+                !interrupted && timedOut && wasActive ? '命令超时，正在重开命令会话…' : '命令会话已断开，正在重开…'
+              )
+            }
             this.openExecChannel(client, interrupted ? shell.cwd : '')
           }
-          // During a deliberate interrupt do not publish the transient null exec
-          // backend. Main would otherwise briefly route/probe against LOCAL while
-          // the SSH execution channel is being reopened.
-          if (!interrupted) this.emit()
+          // During a deliberate interrupt or command-timeout recycle do not publish the
+          // transient null exec backend. Main would otherwise briefly route/probe against
+          // LOCAL while the SSH execution channel is being reopened.
+          if (!interrupted && !(expectedRecycle && willReopen) && this.execAttempts <= MAX_EXEC_ATTEMPTS) this.emit()
         }
       })
 
@@ -1175,10 +1189,11 @@ export class SshManager {
           }
         })
         .finally(() => {
-          // A dropped connection during the probe already tore this session
-          // down; do not resurrect a dead exec channel.
-          if (this.client !== client) return
+          // A dropped connection or closed channel during the probe already tore
+          // this session down or started reopening; do not resurrect a dead shell.
+          if (this.client !== client || !shell.alive) return
           this.exec = shell
+          establishedAt = Date.now()
           this.pushLine('notice', '已接管：模型命令将在这台主机上执行')
           this.emit()
         })
