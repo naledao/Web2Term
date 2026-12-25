@@ -622,8 +622,18 @@ export function GroupAgentDialog({ groupId, groupTitle = '', groupDispatchMode =
 
       {tab === 'new' || isEdit ? <form onSubmit={event => void submit(event)} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
         {!isEdit ? <div className="group-dialog__presets" aria-label="角色预设">
-          {GROUP_ROLE_PRESETS.map(preset => <button key={preset.id} type="button" className="group-dialog__preset" title={preset.summary}
-            onClick={() => { setName(preset.name); setColor(preset.color); setRolePrompt(preset.rolePrompt) }}>{preset.name}</button>)}
+          {GROUP_ROLE_PRESETS.map(preset => <button key={preset.id} type="button" className="group-dialog__preset"
+            disabled={interactionBusy}
+            title={`${preset.summary}（默认平台：${platformById(preset.platformId)?.label ?? preset.platformId}）`}
+            onClick={() => {
+              setName(preset.name)
+              setColor(preset.color)
+              setRolePrompt(preset.rolePrompt)
+              if (preset.platformId !== platformId) {
+                setAccountSelection(null)
+                setPlatformId(preset.platformId)
+              }
+            }}>{preset.name}</button>)}
         </div> : null}
         <div className="group-dialog__field">
           <div className="group-dialog__field-head">

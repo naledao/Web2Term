@@ -1698,7 +1698,16 @@ function mountAgentDialog(props, api) {
     },
     'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'fragment' },
     '@base-ui/react/dialog': { Dialog: { Root: 'root', Portal: 'portal', Popup: 'popup', Backdrop: 'backdrop', Title: 'title' } },
-    '@shared/platforms': { CHAT_PLATFORMS: ['chatgpt', 'claude'].map(id => ({ id, label: id })) },
+    '@shared/platforms': (() => {
+      const platforms = [
+        { id: 'chatgpt', label: 'ChatGPT' },
+        { id: 'deepseek', label: 'DeepSeek' },
+        { id: 'claude', label: 'Claude' },
+        { id: 'gemini', label: 'Gemini' },
+        { id: 'aistudio', label: 'AI Studio' }
+      ]
+      return { CHAT_PLATFORMS: platforms, platformById: id => platforms.find(item => item.id === id) }
+    })(),
     '@shared/platform-accounts': platformAccounts,
     '@shared/group-chat': groupChat,
     '@shared/group-role-sync': groupRoleSync,
@@ -2539,4 +2548,67 @@ test('leading 【汇总】 merges into the waiting summary and willReleaseJoinBa
   assert.equal(sentPrompts.length, 6)
   assert.equal(sentPrompts[5].id, coord.sessionId)
   assert.equal(manager.willReleaseJoinBarrier(support.sessionId, supportTurn), false)
+})
+
+test('GROUP_ROLE_PRESETS exposes the five default roles with valid platforms and handoff references', () => {
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(groupChat.GROUP_ROLE_PRESETS.map(preset => ({
+      id: preset.id,
+      name: preset.name,
+      color: preset.color,
+      platformId: preset.platformId
+    })))),
+    [
+      { id: 'developer', name: '开发工程师', color: '#10a37f', platformId: 'chatgpt' },
+      { id: 'coordinator', name: '任务协调员', color: '#d97706', platformId: 'aistudio' },
+      { id: 'architect', name: '架构师', color: '#e11d48', platformId: 'claude' },
+      { id: 'support', name: '技术支持', color: '#9333ea', platformId: 'deepseek' },
+      { id: 'reviewer', name: '代码评审', color: '#0891b2', platformId: 'gemini' }
+    ]
+  )
+  const names = new Set(groupChat.GROUP_ROLE_PRESETS.map(preset => preset.name))
+  for (const preset of groupChat.GROUP_ROLE_PRESETS) {
+    assert.ok(preset.summary.trim().length > 0)
+    assert.ok(preset.rolePrompt.trim().length > 0)
+    assert.equal(groupChat.GROUP_AGENT_COLORS.includes(preset.color), true)
+    assert.equal(preset.rolePrompt.includes('调研员'), false)
+    for (const match of preset.rolePrompt.matchAll(/@(?!成员名)([^\s；。，、」]+)/g)) {
+      assert.equal(names.has(match[1]), true, `${preset.name} references unknown role @${match[1]}`)
+    }
+  }
+})
+
+test('GroupAgentDialog preset clicks apply role details and platform without clearing same-platform accounts', async () => {
+  const requestedPlatforms = []
+  const dialog = mountAgentDialog({ existingAgents: [] }, {
+    listPlatformAccounts: async id => {
+      requestedPlatforms.push(id)
+      return [defaultAccount]
+    }
+  })
+  dialog.loadAccounts()
+  await tick()
+  let elements = dialog.render()
+  // Clicking 开发工程师 while already on chatgpt keeps the loaded account selection and submit enabled.
+  elements.find(node => node.props.className === 'group-dialog__preset' && node.props.children === '开发工程师').props.onClick()
+  elements = dialog.render()
+  assert.equal(elements.find(node => node.props.placeholder === '例如：架构师、后端开发、代码审查').props.value, '开发工程师')
+  assert.equal(elements.filter(node => node.type === 'select')[0].props.value, 'chatgpt')
+  assert.equal(elements.filter(node => node.type === 'select')[1].props.value, 'default')
+  assert.equal(elements.find(node => node.props.type === 'submit').props.disabled, false)
+  assert.equal(elements.find(node => node.type === 'textarea').props.value, groupChat.GROUP_ROLE_PRESETS[0].rolePrompt)
+
+  // Clicking 任务协调员 switches platform to aistudio, disables submit until accounts load, then selects default account.
+  elements.find(node => node.props.className === 'group-dialog__preset' && node.props.children === '任务协调员').props.onClick()
+  elements = dialog.render()
+  assert.equal(elements.find(node => node.props.placeholder === '例如：架构师、后端开发、代码审查').props.value, '任务协调员')
+  assert.equal(elements.filter(node => node.type === 'select')[0].props.value, 'aistudio')
+  assert.equal(elements.find(node => node.props.type === 'submit').props.disabled, true)
+  dialog.loadAccounts()
+  await tick()
+  elements = dialog.render()
+  assert.equal(elements.filter(node => node.type === 'select')[1].props.value, 'default')
+  assert.equal(elements.find(node => node.props.type === 'submit').props.disabled, false)
+  assert.equal(elements.find(node => node.type === 'textarea').props.value, groupChat.GROUP_ROLE_PRESETS[1].rolePrompt)
+  assert.deepEqual(requestedPlatforms, ['chatgpt', 'aistudio'])
 })
