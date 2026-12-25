@@ -754,6 +754,13 @@ removeConversation: (id: string): Promise<Conversation[]> =>
       ipcRenderer.removeListener(IpcChannels.mountedTerminalsChanged, handler)
     }
   },
+  onFocusTerminal: (listener: (terminalId: string) => void): (() => void) => {
+    const handler = (_event: IpcRendererEvent, terminalId: string): void => listener(terminalId)
+    ipcRenderer.on(IpcChannels.focusTerminal, handler)
+    return () => {
+      ipcRenderer.removeListener(IpcChannels.focusTerminal, handler)
+    }
+  },
 
   selectDirectory: (): Promise<string | null> =>
     ipcRenderer.invoke(IpcChannels.dialogSelectDirectory),

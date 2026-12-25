@@ -39,6 +39,7 @@ import AccountTerminalNotesDialog from './components/AccountTerminalNotesDialog'
 import type { AccountTerminalNoteImport, AccountTerminalNotesResult } from '@shared/account-terminal-notes'
 import ExtraTerminalPane from './components/ExtraTerminalPane'
 import MountedTerminalPane, { MOUNTED_STATUS_LABELS } from './components/MountedTerminalPane'
+import CurrentExecutionCard, { RUNNABLE, canRetryFiles, executionLabel, selectCurrentExecution } from './components/CurrentExecutionCard'
 import Web2termDeviceDialog from './components/Web2termDeviceDialog'
 import { PRIMARY_TERMINAL_ID } from '@shared/mounted-terminals'
 import type { MountedTerminalsState } from '@shared/mounted-terminals'
@@ -96,7 +97,6 @@ import type {
   ExecutionMode,
   ExecutionRecord,
   RecentCommandJson,
-  ExecutionStatus,
   InterceptorStatus,
   ManagedSessionSummary,
   SshHost,
@@ -240,51 +240,6 @@ function sshDirectoryBreadcrumbs(directory: string): Array<{ name: string; path:
     path += `/${name}`
     return { name, path }
   })
-}
-
-const STATUS_LABEL: Record<ExecutionStatus, string> = {
-  pending: '待执行',
-  blocked: '需确认',
-  running: '执行中',
-  interrupted: '已中断',
-  done: '完成',
-  failed: '失败',
-  timeout: '超时',
-  skipped: '已跳过'
-}
-
-/** Statuses where a click can still start the command. */
-const RUNNABLE: ReadonlySet<ExecutionStatus> = new Set<ExecutionStatus>(['pending', 'blocked'])
-
-function canRetryFiles(record: ExecutionRecord): boolean {
-  return record.kind === 'read_files' && (record.status === 'done' || record.status === 'failed') && (record.deliveryStatus === 'pending' || record.deliveryStatus === 'failed')
-}
-
-function executionLabel(record: ExecutionRecord): string {
-  if (record.kind !== 'read_files') return STATUS_LABEL[record.status]
-  if (record.status === 'running') return '读取中'
-  const delivery = record.deliveryStatus
-  if (delivery === 'uploading') return '发送中'
-  if (delivery === 'sent') return record.status === 'failed' ? '部分读取失败，已回传' : '已发送'
-  if (delivery === 'unknown') return '提交待确认'
-  if (delivery === 'cancelled') return '已取消回传'
-  if (canRetryFiles(record)) return delivery === 'failed' ? '回传失败' : '等待回传'
-  return STATUS_LABEL[record.status]
-}
-
-/**
- * Colour a status badge by what it means rather than by which status it is.
- *
- * `blocked` is amber like a warning because that is all it is in auto mode — the
- * audit list warns, it does not stop anything.
- */
-function statusTone(status: ExecutionStatus): string {
-  if (status === 'running') return 'badge badge--running'
-  if (status === 'done') return 'badge badge--ok'
-  if (status === 'failed' || status === 'timeout') return 'badge badge--bad'
-  if (status === 'interrupted') return 'badge badge--warn'
-  if (status === 'blocked') return 'badge badge--warn'
-  return 'badge'
 }
 
 function recentCommandCategory(payloadJson: string): 'question' | 'background' | 'command' {
@@ -903,12 +858,7 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
    * fall back to the last completed one, so the block does not go blank the moment
    * a command finishes.
    */
-  const currentExecution = useMemo(() => {
-    const running = executions.find((record) => record.status === 'running')
-    if (running) return running
-    if (waiting.length > 0) return waiting[waiting.length - 1]
-    return executions.length > 0 ? executions[executions.length - 1] : null
-  }, [executions, waiting])
+  const currentExecution = useMemo(() => selectCurrentExecution(executions), [executions])
 
   /**
    * What the USER asked for in this conversation.
@@ -971,6 +921,11 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
       setActiveAiTerminalId(PRIMARY_TERMINAL_ID)
     }
   }, [activeAiTerminalId, mountedExtras])
+  useEffect(() => window.api.onFocusTerminal((terminalId) => {
+    setPanelTab('terminal')
+    setPanelCollapsed(false)
+    setActiveAiTerminalId(terminalId)
+  }), [])
   const waitingCountByTerminal = useMemo(() => {
     const counts = new Map<string, number>()
     for (const record of waiting) {
@@ -987,13 +942,10 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
     () => (mountedMulti ? primaryExecutions.filter(record => RUNNABLE.has(record.status) || canRetryFiles(record)) : waiting),
     [mountedMulti, primaryExecutions, waiting]
   )
-  const primaryCurrentExecution = useMemo(() => {
-    if (!mountedMulti) return currentExecution
-    const running = primaryExecutions.find(record => record.status === 'running')
-    if (running) return running
-    if (waitingForPrimary.length > 0) return waitingForPrimary[waitingForPrimary.length - 1]
-    return primaryExecutions.length > 0 ? primaryExecutions[primaryExecutions.length - 1] : null
-  }, [mountedMulti, currentExecution, primaryExecutions, waitingForPrimary])
+  const primaryCurrentExecution = useMemo(
+    () => (mountedMulti ? selectCurrentExecution(primaryExecutions) : currentExecution),
+    [mountedMulti, currentExecution, primaryExecutions]
+  )
 
   // Observe registrations even while the background pane is closed. Open the tab
   // without expanding or switching to it, and remember the latest task so log/status
@@ -3592,48 +3544,11 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
               back up through the terminal to find it.
             */}
             {primaryCurrentExecution ? (
-              <div className="current">
-                <div className="current__head">
-                  <span className={statusTone(primaryCurrentExecution.status)}>
-                    {executionLabel(primaryCurrentExecution)}
-                  </span>
-                  {primaryCurrentExecution.targetLabel ? (
-                    <span className="mounted-terminal-badge" title={`执行目标：${primaryCurrentExecution.targetLabel}`}>
-                      {primaryCurrentExecution.targetLabel}
-                    </span>
-                  ) : null}
-                  <span
-                    className="current__desc"
-                    title={primaryCurrentExecution.description || undefined}
-                  >
-                    {primaryCurrentExecution.description || '（模型没有给出说明）'}
-                  </span>
-                  <span className="current__code">{primaryCurrentExecution.kind === 'read_files' ? '文件读取' : primaryCurrentExecution.background ? '后台任务 · 软件监控' : `超时 ${primaryCurrentExecution.timeoutSeconds}s`}</span>
-                  {primaryCurrentExecution.exitCode !== null ? (
-                    <span className="current__code">退出码 {primaryCurrentExecution.exitCode}</span>
-                  ) : null}
-                </div>
-                <div className="current__command-wrap">
-                  <button
-                    type="button"
-                    className="current__expand"
-                    title="查看完整指令"
-                    aria-label="查看完整指令"
-                    aria-haspopup="dialog"
-                    onClick={() => setCommandPreview({
-                      command: primaryCurrentExecution.command,
-                      description: primaryCurrentExecution.description,
-                      language: posixTerminal ? 'shell' : 'powershell'
-                    })}
-                  >
-                    <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <rect x="2.5" y="3.5" width="15" height="13" rx="2" />
-                      <path d="M2.5 7.5h15M5.5 5.5h.01M8 5.5h.01" />
-                    </svg>
-                  </button>
-                  <pre className="current__command">{primaryCurrentExecution.command || '（空命令）'}</pre>
-                </div>
-              </div>
+              <CurrentExecutionCard
+                record={primaryCurrentExecution}
+                language={posixTerminal ? 'shell' : 'powershell'}
+                onPreview={setCommandPreview}
+              />
             ) : null}
 
             {waitingForPrimary.length > 0 ? (
@@ -3712,7 +3627,9 @@ ${record.command}`
         </div>
         {mountedExtras.map((item) => {
           const visible = terminalVisible && effectiveAiTerminalId === item.id
-          const pendingForTerminal = waiting.filter(record => record.terminalId === item.id)
+          const terminalExecutions = executions.filter(record => record.terminalId === item.id)
+          const currentForTerminal = selectCurrentExecution(terminalExecutions)
+          const pendingForTerminal = terminalExecutions.filter(record => RUNNABLE.has(record.status) || canRetryFiles(record))
           return <MountedTerminalPane
             key={item.id}
             sessionId={sessionId}
@@ -3722,7 +3639,9 @@ ${record.command}`
             actionsContainerRef={toolboxPaneRef}
             actionsVisible={chatSurfaceVisible}
             error={terminalActionError}
+            currentExecution={currentForTerminal}
             pendingExecutions={pendingForTerminal}
+            onPreviewCommand={setCommandPreview}
             onRunExecution={messageId => void runExecution(messageId)}
             onSkipExecution={messageId => void skipExecution(messageId)}
             onError={setTerminalActionError}

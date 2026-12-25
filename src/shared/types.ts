@@ -276,6 +276,7 @@ export const IpcChannels = {
   mountedTerminalInput: 'mounted-terminals:input',
   mountedTerminalInterrupt: 'mounted-terminals:interrupt',
   mountedTerminalsChanged: 'mounted-terminals:changed',
+  focusTerminal: 'terminal:focus',
   backgroundTasksGet: 'background-tasks:get',
   backgroundTaskStop: 'background-tasks:stop',
   backgroundTaskDelete: 'background-tasks:delete',
@@ -3319,6 +3320,7 @@ export interface AppApi {
   sendMountedTerminalInput(id: string, text: string): Promise<void>
   interruptMountedTerminal(id: string): Promise<void>
   onMountedTerminalsChanged(listener: (state: MountedTerminalsState) => void): () => void
+  onFocusTerminal(listener: (terminalId: string) => void): () => void
   getBackgroundTasks(sessionId: string): Promise<BackgroundTasksState>
   getScheduledTasks(sessionId: string): Promise<ScheduledTasksState>
   saveScheduledTask(draft: ScheduledTaskDraft): Promise<ScheduledTasksState>

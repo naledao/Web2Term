@@ -165,6 +165,7 @@ import {
   PRIMARY_TERMINAL_ID,
   promptInfoFromEnvironment
 } from '../shared/mounted-terminals'
+import { buildActiveCommandBadges } from '../shared/active-command-badge'
 import type {
   MountedTerminalPromptInfo,
   MountedTerminalsState,
@@ -841,6 +842,7 @@ export class SessionRuntime {
       onChanged: () => {
         if (this.disposed) return
         this.send(IpcChannels.mountedTerminalsChanged, this.getMountedTerminalsState())
+        this.syncActiveCommandBadge()
         this.options.onSummaryChanged()
       },
       onPromptChanged: () => {
@@ -1132,6 +1134,7 @@ export class SessionRuntime {
         this.trackGroupExecutionOwners(records)
         this.refreshChatGptBackgroundRendering?.()
         this.send(IpcChannels.executionChanged, records)
+        this.syncActiveCommandBadge(records)
         this.options.onGroupExecutionChanged?.(records)
         this.reconcileDeferredGroupTurn()
       },
@@ -1168,6 +1171,7 @@ export class SessionRuntime {
       onTerminalChanged: (state) => {
         this.send(IpcChannels.terminalChanged, state)
         if (this.mountedTerminals.hasAny()) this.send(IpcChannels.mountedTerminalsChanged, this.getMountedTerminalsState())
+        this.syncActiveCommandBadge()
         this.refreshDirectoryNotes()
         if (state.cwd !== this.lastPersistedLocalCwd) {
           this.lastPersistedLocalCwd = state.cwd
@@ -1389,6 +1393,12 @@ export class SessionRuntime {
       onQuestionChat: state => {
         if (isActive()) this.send(IpcChannels.questionChatState, state)
       },
+      onFocusTerminal: terminalId => {
+        if (!isActive()) return
+        if (terminalId === PRIMARY_TERMINAL_ID || this.mountedTerminals.hasId(terminalId)) {
+          this.send(IpcChannels.focusTerminal, terminalId)
+        }
+      },
       sendQuestionChat: (chatPlatform, contents, contextPath, prompt, signal, current, beforeSubmit) =>
         // The side chat is its own page and conversation; enqueuePageFileMessage gives it its own lane.
         this.enqueuePageFileMessage({ sessionId: this.id, platformId: chatPlatform.id, conversationId: null }, contents,
@@ -1467,6 +1477,7 @@ export class SessionRuntime {
             this.conversationTools.bind(platform.id, previousConversationId, nextState.conversationId)
             entry.conversationId = nextState.conversationId
             this.syncAutonomousTask(platform.id, nextState.conversationId)
+            if (isActive()) this.syncActiveCommandBadge()
             if (supportsFocusView(platform.id)) this.focusChat.context(platform.id, nextState.conversationId)
             // The first send creates its conversation id; keep that task's injection.
             // A real conversation change starts with an unused prompt in every execution mode.
@@ -2193,6 +2204,9 @@ export class SessionRuntime {
      * the only way to notice would be to switch platform and look.
      */
     entry.embed.setTheme(this.options.settings().theme)
+    if (entry.platform.id === this.activePlatformId) {
+      this.syncActiveCommandBadge()
+    }
     return entry
   }
 
@@ -2356,6 +2370,7 @@ export class SessionRuntime {
     this.send(IpcChannels.interceptorEvent, nextStatus)
     this.send(IpcChannels.questionChatState, embed.getQuestionChatState())
     this.syncAutonomousTask(platformId, embed.getState().conversationId)
+    this.syncActiveCommandBadge()
     this.notifyGroupPendingQuestionChanged(nextStatus.pendingQuestion)
     if (!this.disposed) {
       this.options.onHumanVerificationChanged?.(this.id, previousPlatformId, false)
@@ -6558,6 +6573,7 @@ export class SessionRuntime {
     this.send(IpcChannels.terminalNotesChanged, notes)
     this.send(IpcChannels.environmentChanged, { ...this.environment })
     if (this.mountedTerminals.hasAny()) this.send(IpcChannels.mountedTerminalsChanged, this.getMountedTerminalsState())
+    this.syncActiveCommandBadge()
     if (inherited) this.options.onTerminalNotesSaved(notes)
   }
 
@@ -7463,7 +7479,26 @@ export class SessionRuntime {
     }
     const state = this.getMountedTerminalsState()
     this.send(IpcChannels.mountedTerminalsChanged, state)
+    this.syncActiveCommandBadge()
     return state
+  }
+  private syncActiveCommandBadge(recordsOverride?: ExecutionRecord[]): void {
+    if (this.disposed) return
+    const embed = this.activeEmbed()?.embed
+    if (!embed) return
+    const conversationId = embed.getState().conversationId
+    if (!conversationId) {
+      embed.setActiveCommandBadge({ items: [], extraCount: 0 })
+      return
+    }
+    let records: ExecutionRecord[]
+    if (recordsOverride && recordsOverride.length > 0) {
+      if (recordsOverride.some(record => record.conversationId !== conversationId)) return
+      records = recordsOverride
+    } else {
+      records = this.options.store.listExecutions(conversationId, false)
+    }
+    embed.setActiveCommandBadge(buildActiveCommandBadges(records, this.getMountedTerminalsState()))
   }
   private anyTerminalSupportsFiles(): boolean {
     if (!this.web2term) return true

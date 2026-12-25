@@ -22,6 +22,11 @@ import responsePreferenceSource from './injected/response-preference.js?raw'
 import themeSource from './injected/theme.js?raw'
 import selectionQuestionSource from './injected/selection-question.js?raw'
 import selectionQuestionCss from './injected/selection-question.css?raw'
+import activeCommandBadgeSource from './injected/active-command-badge.js?raw'
+import activeCommandBadgeCss from './injected/active-command-badge.css?raw'
+import { EMPTY_ACTIVE_COMMAND_BADGES } from '../shared/active-command-badge'
+import type { ActiveCommandBadgeState } from '../shared/active-command-badge'
+import { MOUNTED_TERMINAL_ID_RE } from '../shared/mounted-terminals'
 import { SelectionQuestion } from './deepseek-question'
 import { writeQuestionLog } from './question-chat-page'
 import { supportsSelectionQuestion } from '../shared/deepseek-question'
@@ -455,6 +460,7 @@ export interface EmbedHandlers {
   onContextUsage?(entry: ContextUsageEntry): void
   onState(state: EmbedState): void
   onQuestionChat?(state: QuestionChatState | null): void
+  onFocusTerminal?(terminalId: string): void
   sendQuestionChat?(platform: ChatPlatform, contents: Electron.WebContents, contextPath: string, prompt: string,
     signal: AbortSignal, isCurrent: () => boolean, beforeSubmit?: () => void): Promise<FileSendOutcome>
   readQuestionContext?: SavedQuestionContextReader
@@ -560,6 +566,10 @@ export class ChatGptEmbed {
   private idleBackgroundThrottled = false
   private interruptThrottleProbe?: (reason: string) => void
   private selectionQuestion: SelectionQuestion | null = null
+  private activeCommandBadge: ActiveCommandBadgeState = EMPTY_ACTIVE_COMMAND_BADGES
+  private activeCommandBadgeSig = JSON.stringify(EMPTY_ACTIVE_COMMAND_BADGES)
+  private activeCommandBadgeVisible = false
+  private readonly activeCommandBadgeTag = `[web2term-acb-${randomUUID()}] `
   private deepseekRawLog: DeepSeekRawLog | null = null
   private bounds: EmbedBounds = { x: 0, y: 0, width: 0, height: 0 }
   private visible = true
@@ -710,6 +720,19 @@ export class ChatGptEmbed {
     if (this.liveContents()) {
       void this.installTheme()
       void this.installSelectionQuestion()
+      if (this.activeCommandBadge.items.length > 0 || this.activeCommandBadgeVisible) {
+        void this.installActiveCommandBadge()
+      }
+    }
+  }
+
+  setActiveCommandBadge(state: ActiveCommandBadgeState): void {
+    const sig = JSON.stringify(state)
+    if (sig === this.activeCommandBadgeSig) return
+    this.activeCommandBadge = state
+    this.activeCommandBadgeSig = sig
+    if (this.liveContents() && (state.items.length > 0 || this.activeCommandBadgeVisible)) {
+      void this.installActiveCommandBadge()
     }
   }
 
@@ -986,6 +1009,10 @@ export class ChatGptEmbed {
     // The injected script reports through console.log, because the page has no
     // preload and therefore no IPC bridge. This is a one-way, parse-only channel.
     contents.on('console-message', (details) => {
+      if (details.frame === contents.mainFrame && details.message.startsWith(this.activeCommandBadgeTag)) {
+        this.handleActiveCommandBadgeMessage(details.message)
+        return
+      }
       if (this.deepseekRawLog && details.message.startsWith(this.deepseekRawLog.reportTag)) {
         if (this.focusPage() === contents) this.deepseekRawLog.consumeConsoleMessage(details.message)
         return
@@ -1026,6 +1053,9 @@ export class ChatGptEmbed {
       })
       void this.installTheme()
       void this.installSelectionQuestion()
+      if (this.activeCommandBadge.items.length > 0 || this.activeCommandBadgeVisible) {
+        void this.installActiveCommandBadge()
+      }
       this.keepRenderingWhileHidden()
     })
 
@@ -1041,6 +1071,9 @@ export class ChatGptEmbed {
       if (this.platform.id === 'deepseek') void this.installDeepSeekRawCapture()
       void this.installTheme()
       void this.installSelectionQuestion()
+      if (this.activeCommandBadge.items.length > 0 || this.activeCommandBadgeVisible) {
+        void this.installActiveCommandBadge()
+      }
     })
 
     // NOTE: `did-navigate-in-page` is the one that fires for ChatGPT's
@@ -1116,6 +1149,9 @@ export class ChatGptEmbed {
       this.flushPendingConversationReports()
       this.dismissSelectionQuestion()
       void this.installSelectionQuestion()
+      if (this.activeCommandBadge.items.length > 0 || this.activeCommandBadgeVisible) {
+        void this.installActiveCommandBadge()
+      }
       if (changedChatSurface) void this.installInterceptor(true)
     })
     contents.on('page-title-updated', () => {
@@ -2170,6 +2206,49 @@ export class ChatGptEmbed {
     void contents.executeJavaScript('window.__cmdTerminalSelectionQuestion?.dismiss();true').catch(() => {
       /* The view may be navigating or closing. Its old document no longer owns a popup. */
     })
+  }
+
+  private handleActiveCommandBadgeMessage(message: string): void {
+    try {
+      const payload = JSON.parse(message.slice(this.activeCommandBadgeTag.length)) as { event?: unknown; terminalId?: unknown }
+      if (payload?.event === 'focus-terminal' && typeof payload.terminalId === 'string' && MOUNTED_TERMINAL_ID_RE.test(payload.terminalId)) {
+        this.handlers.onFocusTerminal?.(payload.terminalId)
+      }
+    } catch {
+      /* Ignore malformed badge events. */
+    }
+  }
+
+  private async installActiveCommandBadge(): Promise<void> {
+    const contents = this.liveContents()
+    if (!contents) return
+    try {
+      const currentUrl = contents.getURL()
+      if (!currentUrl || new URL(currentUrl).origin !== new URL(this.platform.homeUrl).origin) {
+        this.activeCommandBadgeVisible = false
+        return
+      }
+      if (this.activeCommandBadge.items.length === 0) {
+        this.activeCommandBadgeVisible = false
+        await contents.executeJavaScriptInIsolatedWorld(1002, [{
+          code: 'window.__cmdTerminalActiveCommandBadge?.configure({ items: [], extraCount: 0 });true'
+        }])
+        return
+      }
+      this.activeCommandBadgeVisible = true
+      const config = JSON.stringify({
+        theme: this.theme,
+        css: activeCommandBadgeCss,
+        reportTag: this.activeCommandBadgeTag,
+        items: this.activeCommandBadge.items,
+        extraCount: this.activeCommandBadge.extraCount
+      })
+      await contents.executeJavaScriptInIsolatedWorld(1002, [{
+        code: `${activeCommandBadgeSource}\n;window.__cmdTerminalActiveCommandBadge?.configure(${config});true`
+      }])
+    } catch {
+      /* A navigation during injection is normal; dom-ready / did-finish-load will retry. */
+    }
   }
 
   private async installDeepSeekRawCapture(): Promise<void> {
@@ -3458,6 +3537,9 @@ export class ChatGptEmbed {
     this.aiStudioThinkingProbe = null
     this.selectionQuestion?.destroy()
     this.selectionQuestion = null
+    this.activeCommandBadgeVisible = false
+    this.activeCommandBadge = EMPTY_ACTIVE_COMMAND_BADGES
+    this.activeCommandBadgeSig = JSON.stringify(EMPTY_ACTIVE_COMMAND_BADGES)
 
     const view = this.view
     if (!view) return

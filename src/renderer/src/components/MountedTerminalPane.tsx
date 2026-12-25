@@ -7,6 +7,8 @@ import TerminalActionsMenu from './TerminalActionsMenu'
 import type { TerminalActionId } from './TerminalActionsMenu'
 import TerminalTranscript from './TerminalTranscript'
 import TerminalCommandInput from './TerminalCommandInput'
+import CurrentExecutionCard from './CurrentExecutionCard'
+import type { CommandPreviewTarget } from './CurrentExecutionCard'
 import './MountedTerminalPane.css'
 
 export const MOUNTED_STATUS_LABELS: Record<MountedTerminalSummary['status'], string> = {
@@ -26,7 +28,9 @@ export default function MountedTerminalPane({
   actionsContainerRef,
   actionsVisible = true,
   error,
+  currentExecution,
   pendingExecutions,
+  onPreviewCommand,
   onRunExecution,
   onSkipExecution,
   onError
@@ -38,7 +42,9 @@ export default function MountedTerminalPane({
   actionsContainerRef?: RefObject<HTMLElement | null>
   actionsVisible?: boolean
   error?: string
+  currentExecution: ExecutionRecord | null
   pendingExecutions: ExecutionRecord[]
+  onPreviewCommand(preview: CommandPreviewTarget): void
   onRunExecution(messageId: string): void
   onSkipExecution(messageId: string): void
   onError(message: string): void
@@ -182,6 +188,14 @@ export default function MountedTerminalPane({
       </div>
 
       {error ? <p className="terminal-actions__error" role="alert">{error}</p> : null}
+
+      {currentExecution ? (
+        <CurrentExecutionCard
+          record={currentExecution}
+          language={terminal.shellKind === 'posix' ? 'shell' : 'powershell'}
+          onPreview={onPreviewCommand}
+        />
+      ) : null}
 
       {pendingExecutions.length > 0 ? (
         <div className="pending">
