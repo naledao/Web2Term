@@ -1783,7 +1783,7 @@ test('ingested DeepSeek raw replies restore exact unrendered DSML command text i
   }
 })
 
-test('ingested DeepSeek raw state defers while CDP read is pending and ignores stale history on live turns', () => {
+test('ingested DeepSeek raw state defers while raw response capture is pending and ignores stale history on live turns', () => {
   const rawDsml = [
     '<｜DSML｜calls>',
     '<｜DSML｜invoke name="command">',
@@ -1823,13 +1823,13 @@ test('ingested DeepSeek raw state defers while CDP read is pending and ignores s
   staleLiveApp.tick(250)
   assert.equal(staleLiveApp.commands().length, 0, 'stale history ignored on live wait')
 
-  // Pending CDP response read defers leak handling until the raw record arrives.
+  // Pending injected response read defers leak handling until the raw record arrives.
   const pendingApp = fixture([userTurn('1')], DEEPSEEK_PAGE, { origin: 'https://chat.deepseek.com' })
   pendingApp.confirmSend()
   pendingApp.controller.updateDeepSeekRawState({ attached: true, pending: 1, lastSeenEndpoint: 'completion', lastError: '' })
   pendingApp.replaceNodes([userTurn('1'), domTurn()])
   pendingApp.scan()
-  assert.equal(pendingApp.events.some(event => event.reason === 'dsml-leak-detected'), false, 'waits while CDP read is pending')
+  assert.equal(pendingApp.events.some(event => event.reason === 'dsml-leak-detected'), false, 'waits while raw response capture is pending')
   pendingApp.controller.updateDeepSeekRawState({ attached: true, pending: 0, lastSeenEndpoint: 'completion', lastError: '' })
   pendingApp.controller.ingestDeepSeekRawReplies([{
     endpoint: 'completion', boundPath: '/a/chat/s/offline-fixture', capturedAt: 1_000_005, messageId: 3, rawText: rawDsml

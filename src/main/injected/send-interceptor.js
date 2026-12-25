@@ -253,13 +253,20 @@
     'installed', 'configured', 'sent', 'sent-raw', 'scan', 'reply-state', 'question',
     'question-cleared', 'command', 'read-files', 'project-notes-read', 'project-rules-request', 'computer-request', 'parse-failed', 'task-finished', 'end-task', 'reply-watchdog',
     'continue-generation', 'command-recovery', 'native-edit', 'gemini-refusal', 'dot-send-failed', 'focus-review-reply',
-    'reply-unconfirmed', 'late-reply-available'
+    'reply-unconfirmed', 'late-reply-available', 'usage-limit', 'human-verification'
   ])
   const replyScanEvents = new Set(['scan', 'question', 'command', 'read-files', 'project-notes-read', 'project-rules-request', 'computer-request', 'parse-failed', 'task-finished'])
   let replyScanSnapshot = {}
   let focusReplyError = null
   let focusReplyRerun = null
   let replyErrorWait = 0
+  let usageLimitState = null
+  let usageLimitTimer = null
+  let usageLimitRulesCache = null
+  let humanVerificationState = null
+  let humanVerificationTimer = null
+  let humanVerificationPollTimer = null
+  let humanVerificationRulesCache = null
   let focusReplyBaseline = null
   let focusBaselinePosition = null
   let focusReplyPosition = null
@@ -299,6 +306,8 @@
   // Object identity keeps cancelled dialog sends separate from any later user send.
   let scopedUserSend = null
   let groupDraft = null
+  const lastGroupTurnId = () => !PAGE.dotChat && !onDotSurface() && mailSourceSubmissionId?.startsWith('user:group:')
+    ? mailSourceSubmissionId.slice('user:group:'.length) : undefined
   const report = (payload) => {
     try {
       if (payload.event === 'user-message') computerResultToken = null
@@ -318,8 +327,8 @@
         pendingQuestionFound: state.pendingQuestion !== null,
         lastHandledMessageId: state.lastCommandMessageId
       } : {}
-      const groupTurnId = ['assistant-message', 'reply-error', 'task-finished', 'reply-unconfirmed', 'late-reply-available'].includes(payload.event) && !PAGE.dotChat && !onDotSurface() &&
-        mailSourceSubmissionId?.startsWith('user:group:') ? mailSourceSubmissionId.slice('user:group:'.length) : undefined
+      const groupTurnId = ['assistant-message', 'reply-error', 'task-finished', 'reply-unconfirmed', 'late-reply-available', 'usage-limit'].includes(payload.event)
+        ? lastGroupTurnId() : undefined
       const event = { ...diagnostic, ...submission, ...(groupTurnId ? { groupTurnId } : {}), ...payload }
       if (event.event === 'user-message') {
         groupDraft = null
@@ -934,12 +943,7 @@
     }
     return true
   }
-  const rawRecordMatchesCurrentPath = (rec) => {
-    const path = location?.pathname || ''
-    if (rec.boundPath === path) return true
-    return rec.boundPath === '/' && path.startsWith('/a/chat/s/') &&
-      (state.awaitingReplySince === 0 || (rec.capturedAt ?? 0) >= state.awaitingReplySince - 5000)
-  }
+  const rawRecordMatchesCurrentPath = (rec) => rec.boundPath === location.pathname
   const hasPendingRawDeepSeekReply = () => {
     const store = deepSeekRawStore()
     return !!store && store.pending > 0
@@ -3620,13 +3624,13 @@
     return { toggle, panel: validPanel }
   }
 
-  const focusChatgptSelectionLabelModel = (menu, rules, models) => {
+  const focusChatgptSelectionLabelModel = (menu, rules, models, fallbackLabel = null) => {
     if (!menu || !rules?.selectionLabelSelector || !models?.length) return null
     const toggles = [...(menu.querySelectorAll?.(rules.viewToggleSelector) || [])]
       .filter(node => isVisibleElement(node) && !node.closest?.('[aria-hidden="true"]'))
-    if (toggles.length !== 1) return null
-    const labelNode = toggles[0].querySelector?.(rules.selectionLabelSelector)
-    const raw = collapse(labelNode?.textContent || '')
+    const raw = toggles.length === 1
+      ? collapse(toggles[0].querySelector?.(rules.selectionLabelSelector)?.textContent || '')
+      : collapse(fallbackLabel || '')
     if (!raw) return null
     const lower = raw.toLowerCase()
     const exact = models.filter(option => option.label.toLowerCase() === lower)
@@ -4127,45 +4131,75 @@
       return { ...data, ...visibleLabel, models: data.models.slice(), efforts: data.efforts.slice() }
     }
     if (menu) {
-      // Both tracks stay mounted, and a legacy submenu can mount additional radios.
-      const main = focusChatgptModelOptions(menu, rules)
-      if (main === null) {
-        focusModelCache.chatgptMain = []
-        focusModelCache.chatgptMore = []
-        data.models = []
-        data.model = null
-        data.efforts = []
-        data.effort = null
-        return { ...data, models: [], efforts: [] }
+      // ChatGPT uses either dual-mounted tracks (legacy) or mutually exclusive simple/advanced views.
+      const pickerView = menu.querySelector?.('[data-model-picker-view]')?.getAttribute?.('data-model-picker-view')
+      const hasModelList = !!(menu.querySelector?.('[data-model-picker-list]') ||
+        (menu.querySelectorAll?.(rules.modelSelector) || []).length > 0)
+      const slider = menu.querySelector(rules.sliderSelector), input = slider?.querySelector('[role="slider"]')
+      const modelsMounted = hasModelList || pickerView === 'advanced'
+      const sliderMounted = !!slider || pickerView === 'simple'
+      const visibleToggles = [...(menu.querySelectorAll?.(rules.viewToggleSelector) || [])]
+        .filter(node => isVisibleElement(node) && !node.closest?.('[aria-hidden="true"]'))
+      if (visibleToggles.length === 1 && rules.selectionLabelSelector) {
+        const rawLabel = collapse(visibleToggles[0].querySelector?.(rules.selectionLabelSelector)?.textContent || '')
+        focusModelCache.chatgptSelectionLabel = rawLabel || null
+        const explicitAttr = menu.querySelector?.('[data-explicit-model]')?.getAttribute?.('data-explicit-model')
+        if (explicitAttr === 'true' || explicitAttr === 'false') focusModelCache.chatgptExplicitModel = explicitAttr
+        else delete focusModelCache.chatgptExplicitModel
       }
-      focusModelCache.chatgptMain = main.map(({ value, label }) => ({ value, label }))
-      const legacy = focusChatgptSubmenuParts(menu, rules)
-      let more = []
-      if (!legacy?.toggle) focusModelCache.chatgptMore = []
-      else if (legacy.panel) {
-        const parsedMore = focusChatgptModelOptions(legacy.panel, rules)
-        if (parsedMore === null) {
+      if (modelsMounted) {
+        const main = focusChatgptModelOptions(menu, rules)
+        if (main === null) {
+          focusModelCache.chatgptMain = []
           focusModelCache.chatgptMore = []
+          data.models = []
           data.model = null
-          return { ...data, models: data.models.slice(), efforts: data.efforts.slice() }
+          data.efforts = []
+          data.effort = null
+          return { ...data, models: [], efforts: [] }
         }
-        more = parsedMore
-        focusModelCache.chatgptMore = more.map(({ value, label }) => ({ value, label }))
+        focusModelCache.chatgptMain = main.map(({ value, label }) => ({ value, label }))
+        const legacy = focusChatgptSubmenuParts(menu, rules)
+        let more = []
+        if (!legacy?.toggle) focusModelCache.chatgptMore = []
+        else if (legacy.panel) {
+          const parsedMore = focusChatgptModelOptions(legacy.panel, rules)
+          if (parsedMore === null) {
+            focusModelCache.chatgptMore = []
+            data.model = null
+            return { ...data, models: data.models.slice(), efforts: data.efforts.slice() }
+          }
+          more = parsedMore
+          focusModelCache.chatgptMore = more.map(({ value, label }) => ({ value, label }))
+        }
+        const checked = [...main, ...more].filter(item => item.selected)
+        const merged = [], seen = new Set()
+        for (const option of [...(focusModelCache.chatgptMain || []), ...(focusModelCache.chatgptMore || [])]) {
+          if (seen.has(option.value) || merged.length >= 20) continue
+          seen.add(option.value)
+          merged.push(option)
+        }
+        if (checked.length === 1 && !merged.some(option => option.value === checked[0].value) && merged.length === 20) {
+          merged[19] = { value: checked[0].value, label: checked[0].label }
+        }
+        data.models = merged
+        if (checked.length === 1) data.model = checked[0].value
+        else if (checked.length > 1) data.model = null
+        else data.model = legacy?.toggle && !legacy.panel
+          ? focusChatgptSelectionLabelModel(menu, rules, merged, focusModelCache.chatgptSelectionLabel)
+          : null
+        if (data.model && focusModelCache.chatgptExplicitModel === 'false' && checked.length === 1 &&
+          main.some(item => item.value === data.model)) {
+          focusModelCache.chatgptInlineModel = data.model
+        }
+      } else if (visibleToggles.length === 1 && data.models.length) {
+        const labelModel = focusChatgptSelectionLabelModel(menu, rules, data.models)
+        if (labelModel) data.model = labelModel
+        else if (focusModelCache.chatgptExplicitModel === 'false' && focusModelCache.chatgptInlineModel &&
+          data.models.some(item => item.value === focusModelCache.chatgptInlineModel)) {
+          data.model = focusModelCache.chatgptInlineModel
+        }
       }
-      const checked = [...main, ...more].filter(item => item.selected)
-      const merged = [], seen = new Set()
-      for (const option of [...(focusModelCache.chatgptMain || []), ...(focusModelCache.chatgptMore || [])]) {
-        if (seen.has(option.value) || merged.length >= 20) continue
-        seen.add(option.value)
-        merged.push(option)
-      }
-      if (checked.length === 1 && !merged.some(option => option.value === checked[0].value) && merged.length === 20) {
-        merged[19] = { value: checked[0].value, label: checked[0].label }
-      }
-      data.models = merged
-      if (checked.length === 1) data.model = checked[0].value
-      else if (checked.length > 1) data.model = null
-      else data.model = legacy?.toggle && !legacy.panel ? focusChatgptSelectionLabelModel(menu, rules, merged) : null
       if (data.model && focusModelCache.chatgptSliderModel && focusModelCache.chatgptSliderModel !== data.model) {
         focusModelCache.chatgptPos0 = null
       }
@@ -4175,8 +4209,7 @@
         }
         focusModelCache.chatgptSliderModel = data.model
       }
-      const slider = menu.querySelector(rules.sliderSelector), input = slider?.querySelector('[role="slider"]')
-      const sliderActive = !slider || !slider.closest?.('[aria-hidden="true"]')
+      const sliderActive = sliderMounted && (!slider || !slider.closest?.('[aria-hidden="true"]'))
       if (sliderActive) {
         const rangeRules = focusChatgptSliderRange(slider, input, rules)
         if (rangeRules) {
@@ -4933,7 +4966,11 @@
         submissionKind: clarification ? 'clarification' : 'goal', ...(clarification ? {
           answeredQuestionId: sendContext.question.messageId, questionSource: sendContext.question.source,
           taskPromptGeneration: sendContext.taskPromptGeneration } : {}) })
-      if (!ok) discardUserImageCapture(attachmentToken)
+      if (!ok) {
+        discardUserImageCapture(attachmentToken)
+        checkUsageLimit(true)
+        checkHumanVerification(true)
+      }
       report(
         ok
           ? isRaw
@@ -4957,6 +4994,11 @@
               }
           : {
               event: 'send-failed',
+              computerPageEpoch,
+              pagePath: location.pathname,
+              taskPromptGeneration: sendContext.taskPromptGeneration,
+              // Only raw results belong to the last confirmed submission. A new user send owns its own scope.
+              groupTurnId: isRaw ? lastGroupTurnId() : sendContext.scope?.group ? sendContext.scope.token : undefined,
               text: text.slice(0, 200),
               ...diagnoseSendFailure(attempt, recoveryTried)
             }
@@ -8296,6 +8338,347 @@
     return true
   }
 
+  const USAGE_LIMIT_EMPHASIS_TAGS = new Set(['STRONG', 'B', 'EM', 'I', 'U', 'MARK', 'SMALL'])
+  const USAGE_LIMIT_TIME_HINT = /\d|\b(?:today|tonight|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri|sat|sun|midnight|noon|minute|hour|day|week)\b|明天|今天|今晚|后天|周[一二三四五六日天]|星期|分钟|小时|点/i
+  const compiledUsageLimitRules = () => {
+    const rules = PAGE.usageLimit
+    if (!rules || !Array.isArray(rules.patterns) || !rules.patterns.length) return null
+    if (usageLimitRulesCache?.rules === rules) return usageLimitRulesCache
+    try {
+      const patterns = rules.patterns.filter(source => typeof source === 'string' && source).map(source => new RegExp(source, 'i'))
+      if (!patterns.length) return null
+      const resetRegex = typeof rules.resetPattern === 'string' && rules.resetPattern ? new RegExp(rules.resetPattern, 'i') : null
+      const ignoreSelectors = Array.isArray(rules.ignoreSelectors) ? rules.ignoreSelectors.filter(s => typeof s === 'string' && s) : []
+      const ignoreSelector = [...ignoreSelectors, '[hidden]', '[inert]', '[aria-hidden="true"]'].join(', ')
+      const maxTextLength = Number.isFinite(rules.maxTextLength) && rules.maxTextLength > 0 ? Math.min(rules.maxTextLength, 500) : 260
+      usageLimitRulesCache = { rules, patterns, resetRegex, ignoreSelector, maxTextLength }
+      return usageLimitRulesCache
+    } catch (_) {
+      return null
+    }
+  }
+  const usageLimitResetOf = (text, compiled) => {
+    if (!compiled.resetRegex || !text) return ''
+    const match = compiled.resetRegex.exec(text)
+    if (!match || !match[1]) return ''
+    let label = collapse(match[1])
+    if (!/\b[ap]\.m\.$/i.test(label)) label = label.replace(/[\s.,;:!?。；，！？]+$/, '')
+    if (!label || label.length > 80 || !USAGE_LIMIT_TIME_HINT.test(label)) return ''
+    return label
+  }
+  const nextElementSiblingOf = (node) => {
+    if (node.nextElementSibling !== undefined) return node.nextElementSibling
+    const siblings = node.parentElement?.children
+    if (!Array.isArray(siblings)) return null
+    const index = siblings.indexOf(node)
+    return index >= 0 && index + 1 < siblings.length ? siblings[index + 1] : null
+  }
+  const readUsageLimitBanner = () => {
+    if (onDotSurface() || PAGE.dotChat || !document.body) return null
+    const compiled = compiledUsageLimitRules()
+    if (!compiled) return null
+    const matchesPattern = (text) => compiled.patterns.some(pattern => pattern.test(text))
+    const bannerTextOf = (node) => collapse(node.innerText || node.textContent || '')
+    const matchElement = (node) => {
+      if (!node || node.nodeType !== 1 || !isVisibleElement(node)) return null
+      try { if (compiled.ignoreSelector && node.matches(compiled.ignoreSelector)) return null } catch (_) { /* ignore bad selector */ }
+      const rawLength = String(node.textContent || '').trim().length
+      if (!rawLength) return null
+      const children = [...(node.children || [])]
+      if (rawLength <= compiled.maxTextLength * 2) {
+        const text = bannerTextOf(node)
+        if (text && text.length <= compiled.maxTextLength && matchesPattern(text)) {
+          const resetLabel = usageLimitResetOf(text, compiled)
+          for (const child of children) {
+            if (USAGE_LIMIT_EMPHASIS_TAGS.has(child.tagName)) continue
+            const nested = matchElement(child)
+            if (nested && (!resetLabel || nested.resetLabel)) return nested
+          }
+          return { node, message: text, resetLabel }
+        }
+      }
+      for (const child of children) {
+        const nested = matchElement(child)
+        if (nested) return nested
+      }
+      return null
+    }
+    const found = matchElement(document.body)
+    if (!found) return null
+    let message = found.message
+    let resetLabel = found.resetLabel
+    if (!resetLabel) {
+      const sibling = nextElementSiblingOf(found.node)
+      if (sibling && isVisibleElement(sibling)) {
+        let ignored = false
+        try { ignored = !!(compiled.ignoreSelector && sibling.matches(compiled.ignoreSelector)) } catch (_) { /* ignore */ }
+        if (!ignored) {
+          const siblingText = bannerTextOf(sibling)
+          if (siblingText && siblingText.length <= 80) {
+            const siblingReset = usageLimitResetOf(siblingText, compiled)
+            if (siblingReset) {
+              resetLabel = siblingReset
+              if (message.length + 1 + siblingText.length <= compiled.maxTextLength) {
+                message = `${message} ${siblingText}`
+              }
+            }
+          }
+        }
+      }
+    }
+    return {
+      message: message.slice(0, 260),
+      ...(resetLabel ? { resetLabel: resetLabel.slice(0, 80) } : {})
+    }
+  }
+  const checkUsageLimit = (force = false) => {
+    if (!PAGE.usageLimit || onDotSurface() || PAGE.dotChat) {
+      if (usageLimitState) {
+        usageLimitState = null
+        report({ event: 'usage-limit', usageLimitActive: false, pagePath: location.pathname, computerPageEpoch })
+      }
+      return null
+    }
+    const found = readUsageLimitBanner()
+    const path = location.pathname
+    if (!found) {
+      if (usageLimitState) {
+        usageLimitState = null
+        report({ event: 'usage-limit', usageLimitActive: false, pagePath: path, computerPageEpoch })
+      }
+      return null
+    }
+    const resetLabel = found.resetLabel || ''
+    const contentKey = JSON.stringify([found.message, resetLabel])
+    const signature = JSON.stringify([path, found.message, resetLabel])
+    const changed = usageLimitState?.signature !== signature
+    if (changed) {
+      const detectedAt = usageLimitState?.contentKey === contentKey ? usageLimitState.detectedAt : Date.now()
+      usageLimitState = { signature, contentKey, message: found.message, resetLabel, path, detectedAt }
+    }
+    if (changed || force) {
+      report({
+        event: 'usage-limit',
+        usageLimitActive: true,
+        usageLimitMessage: usageLimitState.message,
+        ...(usageLimitState.resetLabel ? { usageLimitResetLabel: usageLimitState.resetLabel } : {}),
+        pagePath: path,
+        computerPageEpoch
+      })
+    }
+    return {
+      message: usageLimitState.message,
+      ...(usageLimitState.resetLabel ? { resetLabel: usageLimitState.resetLabel } : {}),
+      path: usageLimitState.path,
+      detectedAt: usageLimitState.detectedAt
+    }
+  }
+  const scheduleUsageLimitCheck = () => {
+    if (!PAGE.usageLimit || usageLimitTimer !== null) return
+    usageLimitTimer = setTimeout(() => {
+      usageLimitTimer = null
+      checkUsageLimit(false)
+    }, 600)
+  }
+
+  const compiledHumanVerificationRules = () => {
+    const rules = PAGE.humanVerification
+    if (!rules) return null
+    if (humanVerificationRulesCache?.rules === rules) return humanVerificationRulesCache
+    try {
+      const patterns = Array.isArray(rules.patterns)
+        ? rules.patterns.filter(source => typeof source === 'string' && source).map(source => new RegExp(source, 'i'))
+        : []
+      const iframeSelectors = Array.isArray(rules.iframeSelectors)
+        ? rules.iframeSelectors.filter(s => typeof s === 'string' && s)
+        : []
+      if (!patterns.length && !iframeSelectors.length) return null
+      const ignoreSelectors = Array.isArray(rules.ignoreSelectors)
+        ? rules.ignoreSelectors.filter(s => typeof s === 'string' && s)
+        : []
+      const ignoreSelector = [...ignoreSelectors, '[hidden]', '[inert]', '[aria-hidden="true"]'].join(', ')
+      const defaultMessage = typeof rules.defaultMessage === 'string' && rules.defaultMessage.trim()
+        ? rules.defaultMessage.trim().slice(0, 160)
+        : '检测到人机验证，请在原始网页完成验证后继续'
+      const maxTextLength = Number.isFinite(rules.maxTextLength) && rules.maxTextLength > 0
+        ? Math.min(rules.maxTextLength, 160)
+        : 160
+      humanVerificationRulesCache = { rules, patterns, iframeSelectors, ignoreSelector, defaultMessage, maxTextLength }
+      return humanVerificationRulesCache
+    } catch (_) {
+      return null
+    }
+  }
+  const isNodeStyleHidden = (node) => {
+    if (!node || typeof getComputedStyle !== 'function') return false
+    const style = getComputedStyle(node)
+    if (!style) return false
+    if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return true
+    if (style.opacity !== undefined && style.opacity !== '') {
+      const opacity = Number(style.opacity)
+      if (Number.isFinite(opacity) && opacity <= 0.05) return true
+    }
+    return false
+  }
+  const isStrictlyVisibleNode = (element, requirePointerEvents = false) => {
+    if (!element || !element.isConnected || element.getClientRects().length === 0) return false
+    for (let current = element; current && current !== document; current = current.parentElement ?? current.parent) {
+      if (current.hasAttribute?.('hidden') || current.hasAttribute?.('inert')) return false
+      if (current.getAttribute?.('aria-hidden') === 'true') return false
+      if (isNodeStyleHidden(current)) return false
+      if (requirePointerEvents && typeof getComputedStyle === 'function') {
+        const style = getComputedStyle(current)
+        if (style?.pointerEvents === 'none') return false
+      }
+    }
+    return true
+  }
+  const isCaptchaIframeVisible = (iframe) => {
+    const src = String(iframe.getAttribute?.('src') || iframe.src || '')
+    if (/(?:size=invisible|checkbox-invisible)/i.test(src)) return false
+    if (!isStrictlyVisibleNode(iframe, true)) return false
+    const isCheckboxOnly = /frame=checkbox\b/i.test(src) && !/frame=challenge\b/i.test(src)
+    const inDialog = Boolean(iframe.closest?.('[role="dialog"], [aria-modal="true"]'))
+    if (typeof iframe.getBoundingClientRect === 'function') {
+      const rect = iframe.getBoundingClientRect()
+      if (!rect || rect.width <= 0 || rect.height <= 0) return false
+      const vw = typeof window !== 'undefined' && typeof window.innerWidth === 'number' ? window.innerWidth : 0
+      const vh = typeof window !== 'undefined' && typeof window.innerHeight === 'number' ? window.innerHeight : 0
+      const width = vw > 0 && vh > 0 ? Math.min(rect.right, vw) - Math.max(rect.left, 0) : rect.width
+      const height = vw > 0 && vh > 0 ? Math.min(rect.bottom, vh) - Math.max(rect.top, 0) : rect.height
+      if (!(vw > 0 && vh > 0) && (rect.left <= -1000 || rect.top <= -1000)) return false
+      if (inDialog) return width >= 120 && height >= 50
+      if (!isCheckboxOnly) return width >= 120 && height >= 120
+      return false
+    }
+    return !isCheckboxOnly || inDialog
+  }
+  const readHumanVerification = () => {
+    if (onDotSurface() || PAGE.dotChat || !document.body) return null
+    const compiled = compiledHumanVerificationRules()
+    if (!compiled) return null
+    const matchesPattern = (text) => compiled.patterns.some(pattern => pattern.test(text))
+    const blockTags = new Set(['DIV', 'P', 'SECTION', 'ARTICLE', 'LI', 'BR', 'BUTTON', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'HEADER', 'FOOTER'])
+    const collectVisibleText = (node) => {
+      if (!node) return ''
+      if (node.nodeType === 3) return node.nodeValue || ''
+      if (node.nodeType !== 1 || !node.isConnected || node.tagName === 'IFRAME') return ''
+      try { if (compiled.ignoreSelector && node.matches(compiled.ignoreSelector)) return '' } catch (_) { /* ignore bad selector */ }
+      if (isNodeStyleHidden(node)) return ''
+      const children = [...(node.childNodes || [])]
+      if (!children.length) return ''
+      const parts = []
+      for (const child of children) {
+        const chunk = collectVisibleText(child)
+        if (!chunk) continue
+        if (child.nodeType === 1 && blockTags.has(child.tagName)) parts.push(` ${chunk} `)
+        else parts.push(chunk)
+      }
+      return parts.join('')
+    }
+    const visibleTextOf = (node) => collapse(collectVisibleText(node))
+    const matchTextNode = (node) => {
+      if (!node || node.nodeType !== 1 || !node.isConnected || node.tagName === 'IFRAME') return null
+      try { if (compiled.ignoreSelector && node.matches(compiled.ignoreSelector)) return null } catch (_) { /* ignore bad selector */ }
+      if (isNodeStyleHidden(node)) return null
+      const rawLength = String(node.textContent || '').trim().length
+      if (!rawLength) return null
+      const children = [...(node.children || [])]
+      if (rawLength <= compiled.maxTextLength * 2) {
+        const text = visibleTextOf(node)
+        if (text && text.length <= compiled.maxTextLength && matchesPattern(text)) {
+          for (const child of children) {
+            const nested = matchTextNode(child)
+            if (nested) return nested
+          }
+          if (isStrictlyVisibleNode(node, false)) return { message: text.slice(0, 160) }
+        }
+      }
+      for (const child of children) {
+        const nested = matchTextNode(child)
+        if (nested) return nested
+      }
+      return null
+    }
+    if (compiled.patterns.length) {
+      const textHit = matchTextNode(document.body)
+      if (textHit) return textHit
+    }
+    if (compiled.iframeSelectors.length) {
+      const seen = new Set()
+      for (const selector of compiled.iframeSelectors) {
+        let frames = []
+        try { frames = [...document.querySelectorAll(selector)] } catch (_) { continue }
+        for (const frame of frames) {
+          if (seen.has(frame)) continue
+          seen.add(frame)
+          if (isCaptchaIframeVisible(frame)) return { message: compiled.defaultMessage }
+        }
+      }
+    }
+    return null
+  }
+  const checkHumanVerification = (force = false) => {
+    if (!PAGE.humanVerification || onDotSurface() || PAGE.dotChat) {
+      if (humanVerificationState) {
+        humanVerificationState = null
+        report({ event: 'human-verification', humanVerificationActive: false, pagePath: location.pathname, computerPageEpoch })
+      }
+      return null
+    }
+    if (!document.body) return null
+    const found = readHumanVerification()
+    const path = location.pathname
+    if (!found) {
+      if (humanVerificationState) {
+        humanVerificationState = null
+        report({ event: 'human-verification', humanVerificationActive: false, pagePath: path, computerPageEpoch })
+      }
+      return null
+    }
+    const contentKey = found.message
+    const signature = JSON.stringify([path, found.message])
+    const changed = humanVerificationState?.signature !== signature
+    if (changed) {
+      const detectedAt = humanVerificationState?.contentKey === contentKey ? humanVerificationState.detectedAt : Date.now()
+      humanVerificationState = { signature, contentKey, message: found.message, path, detectedAt }
+    }
+    if (changed || force) {
+      report({
+        event: 'human-verification',
+        humanVerificationActive: true,
+        humanVerificationMessage: humanVerificationState.message,
+        pagePath: path,
+        computerPageEpoch
+      })
+    }
+    return {
+      message: humanVerificationState.message,
+      path: humanVerificationState.path,
+      detectedAt: humanVerificationState.detectedAt
+    }
+  }
+  const scheduleHumanVerificationCheck = () => {
+    if (!PAGE.humanVerification || humanVerificationTimer !== null) return
+    humanVerificationTimer = setTimeout(() => {
+      humanVerificationTimer = null
+      checkHumanVerification(false)
+    }, 400)
+  }
+  const syncHumanVerificationPoll = () => {
+    if (typeof setInterval !== 'function' || typeof clearInterval !== 'function') return
+    if (PAGE.humanVerification) {
+      if (humanVerificationPollTimer === null) {
+        humanVerificationPollTimer = setInterval(() => {
+          checkHumanVerification(false)
+        }, 2000)
+      }
+    } else if (humanVerificationPollTimer !== null) {
+      clearInterval(humanVerificationPollTimer)
+      humanVerificationPollTimer = null
+    }
+  }
+
   let compactionReplyRetry = null
   const latestReplyError = () => {
     const rules = PAGE.replyError
@@ -8328,6 +8711,8 @@
     if (!failure || failure.id === focusReplyBaseline || failure.id === state.lastCommandMessageId) return false
     const { node, id } = failure
     if (!focusReviewToken && retryFailedReply(node)) return true
+    checkUsageLimit(true)
+    checkHumanVerification(true)
     focusReplyError = { path: location.pathname, id, allowRerun: !focusReviewToken }
     focusReviewToken = null
     state.lastCommandMessageId = id
@@ -9100,15 +9485,20 @@
       if (latest) focusDisclosureProgressOf(latest, PAGE.focus.thinkingDisclosure, focusGenerationState())
     }
     scheduleCheck()
+    scheduleUsageLimitCheck()
+    scheduleHumanVerificationCheck()
     scheduleVisibleHistorySync()
     if (location.pathname !== historyPath) {
       historyPath = location.pathname
+      if (PAGE.rawResponseCapture === 'deepseek') window.__cmdTerminalDeepSeekRawCapture?.sync()
       reportedHistoryMarkdown.clear()
       pendingNativeExpand = null
       activeNativeExpand = null
       expandedTurnKeyAliases.clear()
       focusDisclosureProgressOf._cache?.clear()
       scheduleRenderedAssistantHistory()
+      scheduleUsageLimitCheck()
+      scheduleHumanVerificationCheck()
     }
   })
   const observeReplyMutations = () => observer.observe(document.body, {
@@ -9247,6 +9637,130 @@
   const attachmentHasMessages = (node) => attachmentMessageSelectors()
     .some((selector) => node.matches(selector) || node.querySelector(selector))
   const attachmentNavigationSelector = 'nav, aside, [role="navigation"]'
+  const attachmentDraftNonContentSelector = 'script, style, noscript, template, svg'
+  const attachmentDraftChromeSelector = 'header, footer, [role="banner"], [role="contentinfo"]'
+  const attachmentDraftComposerSelector = 'textarea, [contenteditable]:not([contenteditable="false"])'
+  const attachmentExtensionPattern = /[^\s]+\.[a-z0-9]{1,10}(?:\s|$)/i
+  const attachmentEllipsisPattern = /\S{12,}(?:…+|\.{3,})(?:\s|$)/
+  const attachmentSafeTag = (node) => {
+    const tag = String(node?.tagName || '').toLowerCase()
+    return /^[a-z][a-z0-9-]{0,31}$/.test(tag) ? tag : undefined
+  }
+  const attachmentDraftExcludedNode = (node, root) => {
+    if (!node || node === root || node.nodeType !== 1) return false
+    if (node.matches?.('textarea, [contenteditable]:not([contenteditable="false"]), input, a[href], ' +
+      attachmentNavigationSelector + ', ' + attachmentDraftNonContentSelector)) return true
+    if (PAGE.fileDraftIgnoreSelector && node.matches?.(PAGE.fileDraftIgnoreSelector)) return true
+    if (node.matches?.(attachmentDraftChromeSelector) &&
+      !node.matches?.(attachmentDraftComposerSelector) && !node.querySelector?.(attachmentDraftComposerSelector)) return true
+    return false
+  }
+  const classifyDraftAttachmentMatch = (raw) => {
+    const value = collapse(raw || '')
+    if (!value) return null
+    const extMatch = attachmentExtensionPattern.exec(value)
+    if (extMatch) {
+      const token = extMatch[0].trim()
+      const dot = token.lastIndexOf('.')
+      const ext = dot >= 0 ? token.slice(dot + 1) : ''
+      return { kind: 'extension', textLength: value.length, tokenLength: token.length, hasExtensionLetters: /[a-z]/i.test(ext) }
+    }
+    const ellipsisMatch = attachmentEllipsisPattern.exec(value)
+    if (ellipsisMatch) {
+      const token = ellipsisMatch[0].trim()
+      return { kind: 'ellipsis', textLength: value.length, tokenLength: token.length }
+    }
+    return null
+  }
+  const attachmentDraftHiddenSubtree = (node, root) => {
+    if (!node || node === root || node.nodeType !== 1) return false
+    return !node.isConnected || (node.getClientRects?.().length ?? 0) === 0 || !!node.matches?.('[hidden], [inert], [aria-hidden="true"]')
+  }
+  const scanDraftAttachmentTree = (root, referenceAttribute, onSource) => {
+    let stopped = false
+    const visit = (node, level) => {
+      if (stopped || level > 128) return ''
+      if (attachmentDraftHiddenSubtree(node, root)) return ''
+      const nodeVisible = isVisibleElement(node)
+      const parts = []
+      for (const child of node.childNodes || []) {
+        if (child.nodeType === 3) {
+          if (nodeVisible) parts.push(child.nodeValue || '')
+          continue
+        }
+        if (child.nodeType !== 1 || attachmentDraftExcludedNode(child, root)) continue
+        parts.push(visit(child, level + 1))
+        if (stopped) return ''
+      }
+      if (nodeVisible) {
+        for (const attr of ['title', 'aria-label', 'alt']) {
+          const value = node.getAttribute?.(attr)
+          if (value && onSource(value, node, attr)) { stopped = true; return '' }
+        }
+      }
+      const text = parts.join('')
+      const collapsed = nodeVisible ? collapse(text) : ''
+      if (collapsed && onSource(collapsed, node, 'text')) { stopped = true; return '' }
+      return text
+    }
+    visit(root, 0)
+    if (stopped || !referenceAttribute) return
+    const refNodes = [root, ...root.querySelectorAll(`[${referenceAttribute}]`)].filter((node) => {
+      if (!isVisibleElement(node)) return false
+      for (let current = node; current && current !== root; current = current.parentElement) {
+        if (attachmentDraftExcludedNode(current, root) || attachmentDraftHiddenSubtree(current, root)) return false
+      }
+      return true
+    })
+    for (const refNode of refNodes) {
+      const ids = String(refNode.getAttribute?.(referenceAttribute) || '').split(/\s+/).filter(Boolean).slice(0, 8)
+      for (const id of ids) {
+        const target = document.getElementById?.(id)
+        if (target?.getAttribute?.('role') !== 'tooltip') continue
+        const value = String(target.textContent || '')
+        if (value && onSource(value, refNode, 'reference')) return
+      }
+    }
+  }
+  const attachmentDraftBlockDetails = (snapshot) => {
+    try {
+      if (!snapshot?.rootFound || snapshot.inputFiles > 0 || snapshot.images > 0 || snapshot.uploading || snapshot.cards > 0) return {}
+      const root = attachmentRoot()
+      if (!root) return {}
+      const details = {
+        attachmentRootTag: attachmentSafeTag(root),
+        attachmentRootControls: root.querySelectorAll(CONTROL_SELECTOR).length,
+        attachmentRootIsForm: !!root.matches?.('form'),
+        attachmentRootHasNavigation: !!(root.matches?.(attachmentNavigationSelector) || root.querySelector?.(attachmentNavigationSelector)),
+        attachmentRootHasLinks: (PAGE.conversationLinkSelectors || []).some((selector) => !!root.querySelector?.(selector))
+      }
+      const composer = getComposer()
+      let depth = 0
+      for (let node = composer?.parentElement; node && depth <= 32; node = node.parentElement, depth += 1) {
+        if (node === root) { details.attachmentRootDepth = depth; break }
+      }
+      if (PAGE.fileDraftCardSelector) return details
+      let hit = null
+      scanDraftAttachmentTree(root, PAGE.fileDraftNameReferenceAttribute, (value, node, source) => {
+        const match = classifyDraftAttachmentMatch(value)
+        if (!match) return false
+        hit = { ...match, node, source }
+        return true
+      })
+      details.attachmentMatchKind = hit ? hit.kind : 'none'
+      details.attachmentMatchSource = hit ? hit.source : 'none'
+      if (hit) {
+        details.attachmentMatchTag = attachmentSafeTag(hit.node)
+        details.attachmentMatchVisible = isVisibleElement(hit.node)
+        details.attachmentMatchAriaHidden = !!hit.node.closest?.('[aria-hidden="true"]')
+        details.attachmentMatchHiddenAttr = !!hit.node.closest?.('[hidden]')
+        details.attachmentMatchTextLength = hit.textLength
+        details.attachmentMatchTokenLength = hit.tokenLength
+        if (hit.kind === 'extension') details.attachmentMatchHasExtensionLetters = hit.hasExtensionLetters
+      }
+      return details
+    } catch { return {} }
+  }
   const attachmentRoot = () => {
     const composer = getComposer()
     if (!composer) return null
@@ -9272,9 +9786,20 @@
     return candidate
   }
   const attachmentNameSources = (root, referenceAttribute = '', withoutNavigation = false) => {
+    if (withoutNavigation) {
+      // Without a measured card scope, the widened empty-chat root can contain
+      // hidden app-shell nodes (2026-12-24 raw-send log: an invisible div at
+      // depth 10 matched extension-like text). Walk the live DOM so visibility
+      // is checked the same way attachmentDraftImages checks un-scoped images.
+      const collected = []
+      scanDraftAttachmentTree(root, referenceAttribute, (value) => {
+        collected.push(value)
+        return false
+      })
+      return [...new Set(collected.filter(Boolean))]
+    }
     const clone = root.cloneNode(true)
     clone.querySelectorAll('textarea, [contenteditable]:not([contenteditable="false"]), input').forEach((node) => node.remove())
-    if (withoutNavigation) clone.querySelectorAll('a[href], nav, aside, [role="navigation"]').forEach((node) => node.remove())
     if (PAGE.fileDraftIgnoreSelector) clone.querySelectorAll(PAGE.fileDraftIgnoreSelector).forEach((node) => node.remove())
     // Keep every filename node/label as its own source. A container's textContent
     // concatenates sibling cards without spaces ("first...second.mdthird...").
@@ -9474,7 +9999,7 @@
     // FileList resets. Toolbar text such as "Sonnet 5.5" is not file evidence.
     if (PAGE.fileAttachmentCardSelector) return false
     const text = snapshot.draftText ?? snapshot.text
-    return /[^\s]+\.[a-z0-9]{1,10}(?:\s|$)/i.test(text) || /\S{12,}(?:…+|\.{3,})(?:\s|$)/.test(text)
+    return attachmentExtensionPattern.test(text) || attachmentEllipsisPattern.test(text)
   }
   const acknowledgedCopyrightDialogs = new WeakMap()
   const copyrightAcknowledgeLabels = ['acknowledge', '确认', '確認', '知道了', '知悉']
@@ -9524,14 +10049,40 @@
     if (unrestricted.length === 1) return unrestricted[0]
     return candidates.length === 1 ? candidates[0] : null
   }
-  const findAttachmentInput = (files) => {
-    if (PAGE.fileInputSelector) return chooseAttachmentInput(files, [], [...document.querySelectorAll(PAGE.fileInputSelector)])
-    const root = attachmentRoot()
-    const nearby = root ? [...root.querySelectorAll('input[type="file"]')] : []
-    // A measured local input scope is authoritative, even when its controls
-    // are disabled or reject this type. Never borrow a hidden editor's input.
-    return chooseAttachmentInput(files, nearby, nearby.length ? nearby : [...document.querySelectorAll('input[type="file"]')])
+  const inspectAttachmentInput = (files) => {
+    const composer = getComposer()
+    const root = PAGE.fileInputSelector ? null : attachmentRoot()
+    const selectorInputs = PAGE.fileInputSelector ? [...document.querySelectorAll(PAGE.fileInputSelector)] : []
+    const nearbyInputs = !PAGE.fileInputSelector && root ? [...root.querySelectorAll('input[type="file"]')] : []
+    const allInputs = PAGE.fileInputSelector ? selectorInputs : [...document.querySelectorAll('input[type="file"]')]
+    const pool = PAGE.fileInputSelector ? selectorInputs : (nearbyInputs.length ? nearbyInputs : allInputs)
+    const rulesFor = (input) => String(input.accept || '').toLowerCase().split(',').map((item) => item.trim()).filter(Boolean)
+    const accepts = (input) => {
+      const rules = rulesFor(input)
+      return files.every((file) => !rules.length || rules.some((rule) => rule.startsWith('.') ? file.fileName.toLowerCase().endsWith(rule) : rule.endsWith('/*') ? file.mimeType.startsWith(rule.slice(0, -1)) : file.mimeType === rule))
+    }
+    const baseEligible = (input) => !input.disabled && (files.length === 1 || input.multiple)
+    const eligible = pool.filter((input) => baseEligible(input) && accepts(input))
+    const input = PAGE.fileInputSelector
+      ? chooseAttachmentInput(files, [], selectorInputs)
+      : chooseAttachmentInput(files, nearbyInputs, nearbyInputs.length ? nearbyInputs : allInputs)
+    let reason = 'ok'
+    if (!input) {
+      if (!composer) reason = 'composer-missing'
+      else if (!PAGE.fileInputSelector && !root) reason = 'root-missing'
+      else if (eligible.length > 1) reason = 'input-ambiguous'
+      else if (pool.some(baseEligible)) reason = 'input-incompatible'
+      else reason = 'input-missing'
+    }
+    return {
+      composer, root, input,
+      inputCount: allInputs.length,
+      nearbyInputCount: nearbyInputs.length,
+      eligibleInputCount: eligible.length,
+      reason
+    }
   }
+  const findAttachmentInput = (files) => inspectAttachmentInput(files).input
   const attachmentInputDiagnostics = (files, composer, root) => {
     const inputs = [...document.querySelectorAll('input[type="file"]')]
     const composers = [...new Set(PAGE.composerSelectors.flatMap((selector) => [...document.querySelectorAll(selector)]))]
@@ -9674,10 +10225,15 @@
     if (start < line.length) cells.push(line.slice(start))
     return cells
   }
-  const stripInlineMarkdown = (value) => stripRenderedMarkup(value).replace(/\*\*|__|~~/g, '')
+  const normalizeMarkdownTypography = (value) => String(value || '')
+    .replace(/[\u201c\u201d]/g, '"')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/\u2026/g, '...')
+  const stripCaptionWords = (value) => String(value || '').replace(/[^\p{L}\p{N}]+/gu, '')
+  const stripInlineMarkdown = (value) => normalizeMarkdownTypography(stripRenderedMarkup(value)).replace(/\*\*|__|~~/g, '')
   // Normalize Markdown syntax that chat UIs strip when rendering submitted user bubbles:
   // headings, blockquotes, list markers, thematic breaks, code fences/backticks, emphasis,
-  // strike markers, and delimiters of tables outside code fences.
+  // strike markers, link targets, smart typography, and delimiters of tables outside code fences.
   const stripMarkdownLines = (value) => {
     const lines = String(value || '').split(/\r?\n/)
     const normalized = []
@@ -9713,7 +10269,8 @@
             .replace(/^\s{0,3}#{1,6}\s+/, '')
             .replace(/^\s*>\s?/, '')
             .replace(/^\s*(?:[-*+•◦▪‣]|\d+[.)])\s+/, '')
-            .replace(/^\s*[-*_]{3,}\s*$/, ''))
+            .replace(/^\s*[-*_]{3,}\s*$/, '')
+            .replace(/\[([^\]\n]+)\]\((?:https?:\/\/|\/|#)[^)\s]*\)/g, '$1'))
         }
       }
     }
@@ -9904,18 +10461,20 @@
       const computerReceipt = dotResult?.computer ? dotComputerResultReceipt(dotResult.text) : ''
       if (!fileSend.captionMatch) {
         const expectedCaption = captionToMatch ? captionToMatch.replace(/\s+/g, '') : ''
+        const mdExpected = stripMarkdownLines(captionToMatch)
         fileSend.captionMatch = {
           expectedCaption,
           allowMarkdownMatch: !dot && !fileSend.computer && !computerReceipt,
           plainExpected: stripRenderedMarkup(expectedCaption),
-          mdExpected: stripMarkdownLines(captionToMatch)
+          mdExpected,
+          mdWordExpected: stripCaptionWords(mdExpected)
         }
       }
-      const { expectedCaption, allowMarkdownMatch, plainExpected, mdExpected } = fileSend.captionMatch
+      const { expectedCaption, allowMarkdownMatch, plainExpected, mdExpected, mdWordExpected } = fileSend.captionMatch
       // ChatGPT folds a long user message (… 显示更多) and keeps only its start in the DOM
       // (2026-10-27: an 11043-character result was sent but never confirmed). Its opening
       // characters, together with the new turn, its files and the cleared draft, still identify it.
-      const captionIn = (turn) => {
+      const captionIn = (turn, hasFiles = false) => {
         const dotBody = dot ? turn?.querySelector('.message-text') : null
         const text = (dot ? dotBody?.innerText ?? '' : turn ? fileTurnText(turn) : '').replace(/\s+/g, '')
         const exactSeen = text.includes(expectedCaption)
@@ -9926,9 +10485,19 @@
         const mdText = allowMarkdownMatch ? stripInlineMarkdown(text) : ''
         const mdExactSeen = allowMarkdownMatch && mdExpected.length > 0 && mdText.includes(mdExpected)
         const mdPrefix = allowMarkdownMatch && mdExpected.length > FILE_CAPTION_PREFIX && !mdExactSeen && mdText.includes(mdExpected.slice(0, FILE_CAPTION_PREFIX))
-        const prefix = exactPrefix || plainPrefix || mdPrefix
         const receiptSeen = Boolean(computerReceipt && dotComputerResultVisible(computerReceipt, text, dotBody?.textContent))
-        return { text, prefix, seen: !captionToMatch || (!!turn && (exactSeen || exactPrefix || plainExactSeen || plainPrefix || mdExactSeen || mdPrefix || receiptSeen)) }
+        const baseSeen = exactSeen || exactPrefix || plainExactSeen || plainPrefix || mdExactSeen || mdPrefix || receiptSeen
+        // When a rich-text user bubble (e.g. Claude) already shows the uploaded file(s) on a new turn,
+        // tolerate minor remaining punctuation rewrites across long Markdown captions while still requiring
+        // a contiguous sequence of >= 120 (or 300-char prefix) letters/digits/Han characters after stripping
+        // Markdown syntax (so <ol> list numbers and short operator-sensitive strings stay strict).
+        const mdWordText = !baseSeen && allowMarkdownMatch && !fileSend.projectNotes && hasFiles && mdWordExpected.length >= 120
+          ? stripCaptionWords(text) : ''
+        const mdWordExactSeen = mdWordText.length > 0 && mdWordText.includes(mdWordExpected)
+        const mdWordPrefix = mdWordText.length > 0 && mdWordExpected.length > FILE_CAPTION_PREFIX && !mdWordExactSeen &&
+          mdWordText.includes(mdWordExpected.slice(0, FILE_CAPTION_PREFIX))
+        const prefix = exactPrefix || plainPrefix || mdPrefix || mdWordPrefix
+        return { text, prefix, seen: !captionToMatch || (!!turn && (baseSeen || mdWordExactSeen || mdWordPrefix)) }
       }
       // Gemini can append a follow-up user query without assigning a row id. Correlate
       // the single new tail row against the previous tail, full caption and visible files.
@@ -9944,13 +10513,13 @@
       const grouped = PAGE.fileGroupedUserTurns && groupedFileConfirmation(baseline.grouped, fileSend.files, fileSend.captionMatch)
       // Prefer the new user row carrying the attachments and this caption, not a nested text node, an
       // assistant placeholder without an answer marker yet, or older history rendered after the send.
-      const newest = grouped ? grouped.turn : turns.find((turn) => isNew(turn) && turnShowsFiles(turn, fileSend.files) && captionIn(turn).seen) ||
+      const newest = grouped ? grouped.turn : turns.find((turn) => isNew(turn) && turnShowsFiles(turn, fileSend.files) && captionIn(turn, true).seen) ||
         turns.find((turn) => isNew(turn) && turnShowsFiles(turn, fileSend.files)) || turns.find(isNew) || turns.at(-1)
       fileSend.lastCheckedTurn = newest
       // Keep correlation in local state; never add a marker or status text to the message.
       const newTurnSeen = grouped ? grouped.newTurnSeen : isNew(newest)
       const turnFilesSeen = grouped ? grouped.turnFilesSeen : turnShowsFiles(newest, fileSend.files)
-      const { text: turnText, prefix: captionPrefixSeen, seen: captionSeen } = grouped || captionIn(newest)
+      const { text: turnText, prefix: captionPrefixSeen, seen: captionSeen } = grouped || captionIn(newest, turnFilesSeen)
       // ChatGPT may render a just-sent image only as a placeholder card while it re-uploads it for a newly
       // created conversation (2026-11-07: the turn, caption and cleared draft were all present, but the image
       // never rendered inside the 10 s window, so a sent message was reported as unconfirmed). Once the caption
@@ -10066,10 +10635,17 @@
         const matchAt = plainMatchedPrefixLength > 0
           ? compareHaystack.indexOf(plainExpected.slice(0, plainMatchedPrefixLength))
           : -1
-        const mdRoot = plainRoot.replace(/\*\*|__|~~/g, '')
+        const mdRoot = stripInlineMarkdown(rootText)
         const mdFullSeen = mdExpected.length > 0 && mdRoot.includes(mdExpected)
         const mdPrefixSeen = mdExpected.length > FILE_CAPTION_PREFIX && !mdFullSeen && mdRoot.includes(mdExpected.slice(0, FILE_CAPTION_PREFIX))
         const mdMatchedPrefixLength = longestPrefix(mdRoot, mdExpected)
+        const mdMatchAt = mdMatchedPrefixLength > 0
+          ? mdRoot.indexOf(mdExpected.slice(0, mdMatchedPrefixLength))
+          : -1
+        const mdWordRoot = stripCaptionWords(mdRoot)
+        const mdWordFullSeen = mdWordExpected.length > 0 && mdWordRoot.includes(mdWordExpected)
+        const mdWordPrefixSeen = mdWordExpected.length > FILE_CAPTION_PREFIX && !mdWordFullSeen && mdWordRoot.includes(mdWordExpected.slice(0, FILE_CAPTION_PREFIX))
+        const mdWordMatchedPrefixLength = longestPrefix(mdWordRoot, mdWordExpected)
         const wordExpected = wordsOnly(captionToMatch)
         const wordRoot = wordsOnly(rootText)
         const wordFullSeen = wordExpected.length > 0 && wordRoot.includes(wordExpected)
@@ -10087,14 +10663,18 @@
           plainTurnLength: plainTurn.length,
           plainRootLength: plainRoot.length,
           mdExpectedLength: mdExpected.length,
+          mdWordExpectedLength: mdWordExpected.length,
           wordExpectedLength: wordExpected.length,
           rawMatchedPrefixLength,
           plainMatchedPrefixLength,
           rootPlainMatchedPrefixLength,
           mdMatchedPrefixLength,
+          mdWordMatchedPrefixLength,
           wordMatchedPrefixLength,
           mdFullSeen,
           mdPrefixSeen,
+          mdWordFullSeen,
+          mdWordPrefixSeen,
           wordFullSeen,
           wordPrefixSeen,
           rootHead24Seen: plainExpected.length >= 24 && plainRoot.includes(plainExpected.slice(0, 24)),
@@ -10104,6 +10684,10 @@
           actualCharKind: matchAt >= 0 ? charKind(compareHaystack[matchAt + plainMatchedPrefixLength]) : 'none',
           expectedNextKind: charKind(plainExpected[plainMatchedPrefixLength + 1]),
           actualNextKind: matchAt >= 0 ? charKind(compareHaystack[matchAt + plainMatchedPrefixLength + 1]) : 'none',
+          mdExpectedCharKind: charKind(mdExpected[mdMatchedPrefixLength]),
+          mdActualCharKind: mdMatchAt >= 0 ? charKind(mdRoot[mdMatchAt + mdMatchedPrefixLength]) : 'none',
+          mdExpectedNextKind: charKind(mdExpected[mdMatchedPrefixLength + 1]),
+          mdActualNextKind: mdMatchAt >= 0 ? charKind(mdRoot[mdMatchAt + mdMatchedPrefixLength + 1]) : 'none',
           pCount: countTag('p'),
           ulCount: countTag('ul'),
           olCount: countTag('ol'),
@@ -10174,6 +10758,11 @@
     updateDeepSeekRawState(meta) {
       const store = ensureDeepSeekRawStore()
       if (!store || !meta || typeof meta !== 'object') return false
+      if (meta.attached === false) store.records.length = 0
+      else if (meta.path && meta.path !== store.path) {
+        store.path = meta.path
+        store.records = store.records.filter(rawRecordMatchesCurrentPath)
+      }
       if (typeof meta.attached === 'boolean') store.attached = meta.attached
       if (Number.isSafeInteger(meta.pending) && meta.pending >= 0) store.pending = meta.pending
       if (typeof meta.lastSeenEndpoint === 'string') store.lastSeenEndpoint = meta.lastSeenEndpoint
@@ -10571,13 +11160,52 @@
       if (fileSend?.token === token) fileSend.selected = true
     },
     refreshFileInput(token) {
-      if (!fileSend || fileSend.token !== token || fileSend.selected || !composerMatches(getComposer(), '')) return false
+      if (!fileSend || fileSend.token !== token || fileSend.selected || fileSend.edited) return false
+      const composer = getComposer()
+      if (!composer || !composerMatches(composer, '')) return false
       const input = findAttachmentInput(fileSend.files)
       if (!input) return false
       fileSend.input?.removeAttribute('data-codex-file-input')
       fileSend.input = input
       input.setAttribute('data-codex-file-input', token)
       return true
+    },
+    fileInputRefreshDiagnostics(token) {
+      const hasFileSend = !!fileSend
+      const fileSendMatches = hasFileSend && fileSend.token === token
+      const fileSendSelected = !!fileSend?.selected
+      const fileSendEdited = !!fileSend?.edited
+      const programmatic = !!state.programmatic
+      const previousInputConnected = !!fileSend?.input?.isConnected
+      const composer = getComposer()
+      const composerFound = !!composer
+      const composerEmpty = composerFound && composerMatches(composer, '')
+      const inspection = fileSendMatches ? inspectAttachmentInput(fileSend.files || []) : null
+      let reason = 'ok'
+      if (!hasFileSend) reason = 'missing-file-send'
+      else if (!fileSendMatches) reason = 'token-mismatch'
+      else if (fileSendSelected) reason = 'already-selected'
+      else if (fileSendEdited) reason = 'file-send-edited'
+      else if (!composerFound) reason = 'composer-missing'
+      else if (!composerEmpty) reason = 'composer-not-empty'
+      else reason = inspection.reason
+      return {
+        reason,
+        hasFileSend,
+        fileSendMatches,
+        fileSendSelected,
+        fileSendEdited,
+        programmatic,
+        composerFound,
+        composerEmpty,
+        rootFound: inspection ? !!inspection.root : !!attachmentRoot(),
+        previousInputConnected,
+        ...(inspection ? {
+          inputCount: inspection.inputCount,
+          nearbyInputCount: inspection.nearbyInputCount,
+          eligibleInputCount: inspection.eligibleInputCount
+        } : {})
+      }
     },
     attachmentDiagnostics: (files = fileSend?.files || []) => {
       const composer = getComposer()
@@ -11045,7 +11673,7 @@
           state.programmatic = false
           fileSend = null
         }
-        PAGE = { ...PAGE, dotChat: false, computerUseRequests: false, computerPositionUserBoundary: false, computerReplyIgnoreSelectors: [], computerReplyAllRoots: false, conversationPathPattern: '', newChatPathPattern: '', ignoreHiddenReplyNodes: false, assistantRoleSelectors: [], replyStreamingAttribute: '', messageIdAttrs: [], disabledControlSelectors: [], conversationLinkSelectors: [], syncVisibleConversationLinks: false, continueButtonLabels: [], stoppedReplyLabels: [], replyError: null, failedReplyRetry: null, focus: null, nativeEdit: null, rawResponseCapture: '', answerCharts: null, fileTurnPositionAttr: '', fileTurnPositionSelector: '', fileAssistantSelectors: [], fileUserTurnSelector: '', fileUserTurnFallbackSelector: '', fileUserTurnKeyAttr: '', fileUserTurnIdAttr: '', fileImagesMayUseNames: false, fileDuplicateNameSuffix: false, fileSplitNameCards: false, fileAttachmentCardSelector: '', fileDraftCardSelector: '', fileDraftIgnoreSelector: '', fileDraftImageSelector: '', fileSentImageSelector: '', fileDraftNameReferenceAttribute: '', fileUploadProgressSelector: '', fileComposerRootSelector: '', fileUploadMenuSelectors: [], fileLocalUploadSelector: '', fileLocalUploadLabels: [],
+        PAGE = { ...PAGE, dotChat: false, computerUseRequests: false, computerPositionUserBoundary: false, computerReplyIgnoreSelectors: [], computerReplyAllRoots: false, conversationPathPattern: '', newChatPathPattern: '', ignoreHiddenReplyNodes: false, assistantRoleSelectors: [], replyStreamingAttribute: '', messageIdAttrs: [], disabledControlSelectors: [], conversationLinkSelectors: [], syncVisibleConversationLinks: false, continueButtonLabels: [], stoppedReplyLabels: [], replyError: null, failedReplyRetry: null, usageLimit: null, humanVerification: null, focus: null, nativeEdit: null, rawResponseCapture: '', answerCharts: null, fileTurnPositionAttr: '', fileTurnPositionSelector: '', fileAssistantSelectors: [], fileUserTurnSelector: '', fileUserTurnFallbackSelector: '', fileUserTurnKeyAttr: '', fileUserTurnIdAttr: '', fileImagesMayUseNames: false, fileDuplicateNameSuffix: false, fileSplitNameCards: false, fileAttachmentCardSelector: '', fileDraftCardSelector: '', fileDraftIgnoreSelector: '', fileDraftImageSelector: '', fileSentImageSelector: '', fileDraftNameReferenceAttribute: '', fileUploadProgressSelector: '', fileComposerRootSelector: '', fileUploadMenuSelectors: [], fileLocalUploadSelector: '', fileLocalUploadLabels: [],
           answerImages: null, fileGroupedUserTurns: null, fileApprovalDialogSelector: '', fileInputSelector: '',
           assistantReplyHasSections: false, assistantReplyStatusSelector: '', assistantReplyAnnouncementPrefix: '', assistantThinkingPrefixPattern: '', assistantThinkingStatusPattern: '', ...selectors }
         assistantThinkingPrefix = selectors.assistantThinkingPrefixPattern ? new RegExp(selectors.assistantThinkingPrefixPattern) : null
@@ -11076,6 +11704,11 @@
       })
       if (PAGE.computerUseRequests && PAGE.focus?.composerModeChoice) sampleGeminiComputerMode()
       if (PAGE.syncVisibleConversationLinks) scheduleVisibleHistorySync()
+      if (PAGE.usageLimit) scheduleUsageLimitCheck()
+      else if (usageLimitState) checkUsageLimit()
+      syncHumanVerificationPoll()
+      if (PAGE.humanVerification) scheduleHumanVerificationCheck()
+      else if (humanVerificationState) checkHumanVerification()
       scheduleRenderedAssistantHistory()
       restoreChatgptHomeDraft()
       return { ...state }
@@ -11327,7 +11960,8 @@
       const attachments = attachmentSnapshot()
       if (draftAttachmentEvidence(attachments)) return busy('attachment-draft', {
         attachmentRootFound: attachments.rootFound, attachmentCards: attachments.cards,
-        attachmentInputFiles: attachments.inputFiles, attachmentImages: attachments.images, attachmentUploading: attachments.uploading
+        attachmentInputFiles: attachments.inputFiles, attachmentImages: attachments.images, attachmentUploading: attachments.uploading,
+        ...attachmentDraftBlockDetails(attachments)
       })
       if (hasDraftImageAttachment()) return busy('image-draft')
       const conversationPromptInjected = !!options?.scheduledRunId && options.conversationPromptInjected === true
@@ -11996,6 +12630,23 @@
               return activePanel
             }
             let data = focusModelSettingsOf()
+            const hasLiveModelList = () => {
+              const menu = focusModelPickerParts()?.menu
+              return !!(menu?.querySelector?.('[data-model-picker-list]') ||
+                (menu?.querySelectorAll?.(rules.modelSelector) || []).length > 0)
+            }
+            const firstVisibleModelOption = () => {
+              const menu = focusModelPickerParts()?.menu
+              return [...(menu?.querySelectorAll?.(rules.modelSelector) || [])]
+                .find(node => isVisibleElement(node) && !node.closest?.('[aria-hidden="true"]')) || null
+            }
+            if ((kind === 'read' || kind === 'model') && !hasLiveModelList()) {
+              if (!await ensureChatgptListVisible(firstVisibleModelOption, 'root-menu')) {
+                const missing = diag.detail === 'toggle-missing' || diag.detail === 'option-missing'
+                return [missing ? 'unavailable' : 'unknown', missing ? 'model-options-missing' : 'native-input-failed']
+              }
+              data = focusModelSettingsOf()
+            }
             if (kind === 'read') {
               if (!data.models.length) return fail('unavailable', 'model-options-missing', 'locate', 'root-menu', 'model-options-missing')
               if (chatgptSubmenu()?.toggle && !chatgptSubmenu()?.panel) {
@@ -12037,6 +12688,7 @@
                   matches.length !== 1 ? 'option-missing' : (settledOption.ready?.detail || 'target-not-ready'), settledOption.settleMs,
                   matches.length === 1 ? settledOption.ready?.diagInfo : null)
               }
+              const previousExplicit = focusModelCache.chatgptExplicitModel
               if (!await nativeInput(matches[0], { validate: () => {
                 const current = locate()
                 return current.length === 1 && current[0] === matches[0]
@@ -12046,8 +12698,17 @@
               return await confirmed(() => {
                 const liveMenu = focusModelPickerParts()?.menu
                 const liveSlider = liveMenu?.querySelector(rules.sliderSelector)
-                return !chatgptSubmenu()?.panel && (!liveSlider || !liveSlider.closest?.('[aria-hidden="true"]')) &&
-                  focusModelSettingsOf().model === value
+                if (chatgptSubmenu()?.panel || (liveSlider && liveSlider.closest?.('[aria-hidden="true"]'))) return false
+                const settings = focusModelSettingsOf()
+                if (settings.model === value) return true
+                if (!hasLiveModelList() && liveSlider && !inLegacy && previousExplicit === 'true' &&
+                  focusModelCache.chatgptExplicitModel === 'false' &&
+                  !focusChatgptSelectionLabelModel(liveMenu, rules, settings.models)) {
+                  focusModelCache.chatgptInlineModel = value
+                  focusModelCache.data.model = value
+                  return true
+                }
+                return false
               }) ? ['ok', 'selection-confirmed'] : fail('unknown', 'selection-unconfirmed', 'verify', 'model-option', 'selection-unconfirmed')
             }
             if (!data.efforts.some(item => item.value === value)) return fail('invalid', 'option-unavailable', 'locate', 'effort-option', 'option-missing')
@@ -12863,11 +13524,12 @@
       return insertText(element, '')
     },
     rendererThrottleProbeState() {
-      return { visibility: document.visibilityState, idle: !!getComposer() && !focusEditing && !focusModeChanging && !fileSend &&
+      return { visibility: document.visibilityState, idle: !humanVerificationState && !!getComposer() && !focusEditing && !focusModeChanging && !fileSend &&
         !(typeof focusCancelDialogBusy === 'function' && focusCancelDialogBusy()) &&
         !state.programmatic && !state.awaitingReplySince && !state.pendingQuestion && focusGenerationState() === 'idle' }
     },
     canUnloadPage() {
+      if (PAGE.humanVerification && checkHumanVerification()) return false
       const composer = getComposer()
       const editor = PAGE.focus?.edit?.editorSelector ?? PAGE.nativeEdit?.editorSelector
       return !!composer && !focusEditing && !focusModeChanging && !fileSend && !safetyLeak.busy &&
@@ -13058,6 +13720,8 @@
         generating, reply, smartReplies, geminiProgress, aiStudioReasoning, composerModes, composerMode, modelSettings, modelSettingsReady, sendFailure,
         ...(rules.cancelDialog ? { cancelDialog } : {}),
         ...(PAGE.replyError ? { replyError: focusReplyErrorOf() } : {}),
+        ...(PAGE.usageLimit ? { usageLimit: checkUsageLimit(false) } : {}),
+        ...(PAGE.humanVerification ? { humanVerification: checkHumanVerification(false) } : {}),
         replyRetry: PAGE.failedReplyRetry ? focusReplyRetryOf() : null }
     },
 
@@ -13211,7 +13875,8 @@
         attachmentCards: attachments.cards,
         attachmentInputFiles: attachments.inputFiles,
         attachmentImages: attachments.images,
-        attachmentUploading: attachments.uploading
+        attachmentUploading: attachments.uploading,
+        ...attachmentDraftBlockDetails(attachments)
       })
       // Never clobber something the user is in the middle of typing.
       const existing = readComposer(element)

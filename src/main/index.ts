@@ -132,7 +132,7 @@ import { GroupAgentAssistantService } from './group-agent-assistant'
 import type { GroupAgentAssistantSendRequest, GroupAgentAssistantStartRequest } from '../shared/group-agent-assistant'
 import { createGitWorktree, getWorktreeStatus, isLocalDirectory, pathsEqual, removeGitWorktree } from './group-worktree'
 import type { AddGroupAgentDraft, CreateGroupDraft, GroupWorktreeOptions, GroupWorktreeRemoveOptions, SendGroupMessageDraft, UpdateGroupAgentDraft, UpdateGroupDraft } from '../shared/group-chat'
-import { ACCOUNT_PLATFORMS, DEFAULT_PLATFORM_ACCOUNT_ID, isPlatformAccountId, supportsPlatformAccounts } from '../shared/platform-accounts'
+import { ACCOUNT_PLATFORMS, canRemovePlatformAccount, DEFAULT_PLATFORM_ACCOUNT_ID, fallbackPlatformAccountId, isPlatformAccountId, supportsPlatformAccounts } from '../shared/platform-accounts'
 import type { AccountPlatformId } from '../shared/platform-accounts'
 import { ConversationStore } from './db'
 import { readStartupTheme } from './startup-theme'
@@ -847,7 +847,9 @@ const EMPTY_EMBED_STATE: EmbedState = {
   canGoBack: false,
   canGoForward: false,
   conversationId: null,
-  botCheckSince: null
+  botCheckSince: null,
+  usageLimit: null,
+  humanVerification: null
 }
 
 const FALLBACK_INTERCEPTOR_STATE: InterceptorStatus = {
@@ -1103,6 +1105,8 @@ function asGroupAdapter(runtime: SessionRuntime): GroupRuntimeAdapter {
     listPendingExecutions: () => runtime.listPendingExecutions(),
     canApproveGroupExecution: messageId => runtime.canApproveGroupExecution(messageId),
     getPendingQuestion: () => runtime.getPendingQuestion(),
+    getUsageLimit: () => runtime.getUsageLimit(),
+    getHumanVerification: () => runtime.getHumanVerification(),
     ensureLoadedForGroup: (bounds) => runtime.ensureLoadedForGroup(bounds),
     sendGroupTurn: (request) => runtime.sendGroupTurn(request),
     runExecutionFromGroup: (messageId) => runtime.runExecutionFromGroup(messageId),
@@ -1536,6 +1540,8 @@ function createSession(
     onGroupDirectUserMessage: text => { if (runtime?.getGroupId()) groupManager?.onAgentDirectUserMessage(runtime.id, text) },
     onGroupExecutionChanged: records => { if (runtime?.getGroupId()) groupManager?.onAgentExecutionChanged(runtime.id, records) },
     onGroupPendingQuestionChanged: () => { if (runtime?.getGroupId()) groupManager?.onAgentPendingQuestionChanged(runtime.id) },
+    onGroupUsageLimitChanged: () => { if (runtime?.getGroupId()) groupManager?.onAgentUsageLimitChanged(runtime.id) },
+    onGroupHumanVerificationChanged: () => { if (runtime?.getGroupId()) groupManager?.onAgentHumanVerificationChanged(runtime.id) },
     onGroupBackgroundResult: summary => { if (runtime?.getGroupId()) groupManager?.onAgentBackgroundResult(runtime.id, summary) },
     onGroupAccountChanged: (platformId, accountId) => { if (runtime?.getGroupId()) groupManager?.syncAgentIdentityFromSession(runtime.id, platformId, accountId) },
     onCompactionTarget: createCompactionTarget,
@@ -2566,15 +2572,10 @@ function registerIpcHandlers(): void {
       const caller = focusRuntime(event, owner)
       if (!caller || !store) throw new Error(`请先打开 ${label} 专注视图。`)
       if (!caller.ownsAccountFocus(owner, platformId)) throw new Error(`当前 ${label} 对话已切换。`)
-      if (accountId === DEFAULT_PLATFORM_ACCOUNT_ID) throw new Error('默认账号不能删除。')
       if (!isPlatformAccountId(accountId)) throw new Error(`${label} 账号不可用。`)
       const accounts = listPlatformAccounts(store, platformId)
-      const archivedAgents = store.groups.archivedAgentsForAccount(platformId, accountId)
-      if (archivedAgents.length > 0) {
-        const names = archivedAgents.map(agent => `「${agent.name}」`).join('、')
-        throw new Error(`此账号仍绑定已归档群聊的 Agent ${names}。请先恢复群聊并更换其账号。`)
-      }
       if (!accounts.some(item => item.id === accountId)) throw new Error(`${label} 账号不可用。`)
+      if (!canRemovePlatformAccount(accounts, accountId)) throw new Error('至少保留一个可用账号，请先添加其他账号后再删除。')
       if (scheduledTasks?.hasSendingPlatformAccount(platformId, accountId)) throw new Error(`该 ${label} 账号有定时任务正在投递，请稍后再试。`)
       for (const item of runtimes.values()) {
         item.assertAccountRemovableSync(platformId, accountId)
@@ -2603,7 +2604,7 @@ function registerIpcHandlers(): void {
         // Close writers before clearing the partition. Keep drafts and task records until cleanup succeeds.
         for (const item of runtimes.values()) item.detachAccountPage(platformId, accountId)
         await clearPlatformAccountPartition(platformId, accountId)
-        // The caller may now be on the default account by design.
+        // The caller may now be on another usable account by design.
         for (const item of runtimes.values()) item.assertAccountRemovableSync(platformId, accountId)
         if (scheduledTasks.hasSendingPlatformAccount(platformId, accountId)) throw new Error('定时任务正在投递。')
         if (JSON.stringify(tasks) !== JSON.stringify(scheduledTasks.platformAccountTaskIds(platformId, accountId))) {
@@ -2736,19 +2737,23 @@ function registerIpcHandlers(): void {
     const runtime = runtimeForEvent(event)
     const requested = platformById(String(platformId ?? ''))
     const active = runtime?.chatPlatform
-    const platform = active && (!requested || requested.id === active.id) ? active : requested
+    const isActive = Boolean(active && (!requested || requested.id === active.id))
+    const platform = isActive ? active
+      : requested && store && supportsPlatformAccounts(requested.id)
+        ? platformForAccount(requested.id, fallbackPlatformAccountId(listPlatformAccounts(store, requested.id)))
+        : requested
     if (!platform) return { ok: false, message: '请求不是来自应用窗口。', signedIn: false }
     /*
      * The TARGET PLATFORM comes from the argument, not from whichever session is in front.
      *
      * For the visible platform, keep the same partition as its live page. Other
-     * platforms keep their default import target.
+     * platforms fall back to their surviving default/first usable account partition.
      *
      * The VIEW, separately, is only needed to confirm the result, so it is used when the session
      * in front happens to be showing the same platform and skipped otherwise. Writing is what
      * matters; verification is a bonus that must not decide the routing.
      */
-    const embed = runtime && platform === active ? runtime.embed : null
+    const embed = runtime && isActive ? runtime.embed : null
     if (embed && runtime?.hasModelPageWork()) return { ok: false, message: COOKIE_IMPORT_TASK_MESSAGE, signedIn: false }
     return importSessionToken(platform, draft, embed?.contents() ?? null, () => embed?.reloadAndWait() ?? Promise.resolve())
   })
@@ -2757,9 +2762,13 @@ function registerIpcHandlers(): void {
     const runtime = runtimeForEvent(event)
     const requested = platformById(String(platformId ?? ''))
     const active = runtime?.chatPlatform
-    const platform = active && (!requested || requested.id === active.id) ? active : requested
+    const isActive = Boolean(active && (!requested || requested.id === active.id))
+    const platform = isActive ? active
+      : requested && store && supportsPlatformAccounts(requested.id)
+        ? platformForAccount(requested.id, fallbackPlatformAccountId(listPlatformAccounts(store, requested.id)))
+        : requested
     if (!platform) return { ok: false, message: '请求不是来自应用窗口。', signedIn: false }
-    const embed = runtime && platform === active ? runtime.embed : null
+    const embed = runtime && isActive ? runtime.embed : null
     if (embed && runtime?.hasModelPageWork()) return { ok: false, message: COOKIE_IMPORT_TASK_MESSAGE, signedIn: false }
     return importCookieSet(platform, String(raw ?? ''), embed?.contents() ?? null, () => embed?.reloadAndWait() ?? Promise.resolve())
   })

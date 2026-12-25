@@ -14,7 +14,7 @@ function load(relative, dependencies = {}) {
   const exports = {}
   new Script(ts.transpileModule(readFileSync(new URL(relative, import.meta.url), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
-  }).outputText).runInNewContext({ exports, Buffer, process, require(name) {
+  }).outputText).runInNewContext({ exports, Buffer, process, URL, require(name) {
     return Object.hasOwn(dependencies, name) ? dependencies[name] : require(name)
   } })
   return exports
@@ -56,6 +56,7 @@ test('records distinguish ordinary chats, other platforms and unavailable routes
 })
 
 test('execution gates, shell outcome and result delivery preserve only recognized metadata', () => {
+  assert.equal(commandDiagnosticMetadata('chatgpt', { event: 'delivery', reason: 'ownership-changed' }, context).reason, 'ownership-changed')
   const value = commandDiagnosticMetadata('chatgpt', {
     event: 'stored', reason: 'paused', messageId: 'message-a', ownerConversationId: 'conversation-a',
     mode: 'auto', paused: true, enabled: true, autoRun: false, live: true, status: 'pending',

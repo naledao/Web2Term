@@ -397,6 +397,52 @@ test('group handoff replies finish the sender task cleanly without completion no
   assert.equal(handoffEnded, 1)
 })
 
+test('group handoff replies with completed=true finish via handoff without consuming marker on wrong-path or duplicate events', () => {
+  const f = fixture('aistudio')
+  const pageScripts = []
+  let handoffEnded = 0
+  let completedCalls = 0
+  f.embed.liveContents = () => ({
+    getURL: () => 'https://chat.example/c/chat-a',
+    executeJavaScript: async script => { pageScripts.push(script); return true }
+  })
+  f.embed.handlers.onTaskCompleted = () => { completedCalls++; return true }
+  let handoffId = 'handoff-done'
+  f.embed.handlers.shouldEndGroupHandoffTask = messageId => {
+    if (messageId !== handoffId) return false
+    handoffId = null
+    return true
+  }
+  f.embed.handlers.onGroupHandoffTaskEnded = () => { handoffEnded++ }
+
+  // Wrong page path must not consume the handoff marker.
+  f.report({ event: 'task-finished', messageId: 'handoff-done', completed: true, live: true, pagePath: '/c/other' })
+  assert.equal(handoffId, 'handoff-done')
+  assert.equal(f.embed.interceptor.taskFinishedAt, null)
+  assert.equal(f.embed.taskPromptGeneration, 3)
+  assert.equal(completedCalls, 0)
+  assert.equal(handoffEnded, 0)
+
+  // Matching live handoff with completed=true finishes cleanly without task-completed notification.
+  now = 2600
+  f.report({ event: 'task-finished', messageId: 'handoff-done', completed: true, live: true })
+  assert.equal(f.embed.interceptor.taskFinishedAt, 2600)
+  assert.equal(f.embed.taskPromptGeneration, 4)
+  assert.deepEqual(pageScripts, ['window.__cmdTerminalInterceptor?.finishIdleTask?.(3) ?? false'])
+  assert.equal(handoffEnded, 1)
+  assert.equal(completedCalls, 0)
+  assert.equal(f.notifications(), 0)
+  assert.equal(f.diagnostics().at(-1).context.completionDisposition, 'accepted')
+
+  // When shouldEndGroupHandoffTask refuses (e.g. active work), completed=true still runs onTaskCompleted.
+  f.embed.interceptor.taskStartedAt = 3000
+  f.embed.interceptor.taskFinishedAt = null
+  f.report({ event: 'task-finished', messageId: 'normal-done', completed: true, live: true })
+  assert.equal(completedCalls, 1)
+  assert.equal(handoffEnded, 1)
+  assert.equal(f.embed.interceptor.taskFinishedAt, 2600)
+})
+
 test('shouldEndGroupHandoffTask allows an idle recorded task and closes it on handoff, while blocking active steps', () => {
   const stopped = []
   let currentTask = { progress: { currentStep: null }, backgroundDependencies: [] }

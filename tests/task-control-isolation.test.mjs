@@ -19,15 +19,15 @@ function actualClass(path, name, names, globals = {}, helpers = []) {
     console: { info() {}, warn() {} }, ...presentation, ...globals })
 }
 const Runtime = actualClass('../src/main/session-runtime.ts', 'SessionRuntime', [
-  'stopAutonomousTask', 'interruptTaskControl', 'canRunConversationInBackground', 'setActive', 'switchPlatform', 'embedHandlers', 'refreshRemoteRipgrep'
-], { supportsFocusView: () => false, supportsPlatformAccounts: () => false, buildTerminalPromptParts: () => ({ prefix: 'unchanged', suffix: '' }),
+  'stopAutonomousTask', 'interruptTaskControl', 'canRunConversationInBackground', 'setActive', 'switchPlatform', 'activeEmbed', 'interruptGroupTurn', 'notifyGroupPendingQuestionChanged', 'embedHandlers', 'reviewOwner', 'refreshRemoteRipgrep'
+], { writeEmbedVisibilityDiagnostic() {}, roundBounds: bounds => bounds, supportsFocusView: () => false, supportsPlatformAccounts: () => false, buildTerminalPromptParts: () => ({ prefix: 'unchanged', suffix: '' }),
   DEEPSEEK_PLATFORM: { id: 'deepseek' }, IpcChannels: { embedState: 'embed', interceptorEvent: 'interceptor', questionChatState: 'question' },
   process: { platform: 'win32', arch: 'x64' } }, ['defaultTerminalSendDelaySeconds'])
 
 function runtime(f) {
   const calls = [], runtime = new Runtime(), mutable = { conversationId: 'chat-a' }
   const embed = { getState: () => ({ conversationId: mutable.conversationId }), getInterceptorStatus: () => ({}),
-    getComputerUsePageEpoch: () => 'document-a', getQuestionChatState: () => ({}), setPromptParts() {}, armCommandBaseline: async () => {},
+    getComputerUsePageEpoch: () => 'document-a', getQuestionChatState: () => ({}), refreshInjectionPlan() {}, setPromptParts() {}, armCommandBaseline: async () => {},
     completeTask: () => calls.push('revoke-page-generation'), resetTaskPrompt: () => { calls.push('reset-prompt'); return false } }
   const next = { ...embed, getState: () => ({ conversationId: 'chat-b' }) }
   const deepseek = { id: 'deepseek', label: 'DeepSeek' }, chatgpt = { id: 'chatgpt', label: 'ChatGPT' }
@@ -43,7 +43,7 @@ function runtime(f) {
     focusChat: { begin: () => 'original-history-turn' }, syncWindowsHelperDemand() {}, applyVisibility() {}, flushTaskTools() {}, send() {}, toolPrompt: () => 'original tools',
     syncAutonomousTask: (platform, conversation) => f.coordinator.context(platform, conversation), taskRunning: () => true,
     getComputerUseCapability: platform => ({ scopeSupported: true, computerUseEnabled: true, context: { sessionId: f.first.sessionId, platformId: platform } }),
-    decorateEmbedState: state => state, refreshComputerUseCapabilities() {}, aiOutboundQueue: { bindUnassigned() {} }, conversationTools: { bind() {} },
+    accountScope: () => undefined, getEmbedState: () => runtime.activeEmbed().embed.getState(), decorateEmbedState: state => state, refreshComputerUseCapabilities() {}, aiOutboundQueue: { bindUnassigned() {} }, conversationTools: { bind() {} },
     loadEmbed: platform => runtime.embeds.get(platform).embed })
   return { runtime, calls, mutable, embed, handlers: runtime.embedHandlers(runtime.embeds.get('deepseek')) }
 }
@@ -63,7 +63,7 @@ test('session handover cancels the owned queues, input bindings and page generat
 })
 
 for (const { mode, customized, seconds, expected } of [
-  { mode: 'automatic', customized: false, seconds: 6, expected: 3 },
+  { mode: 'automatic', customized: false, seconds: 9, expected: 3 },
   { mode: 'custom', customized: true, seconds: 4, expected: 4 }
 ]) {
   test(`a task-associated model switch interrupts the old task before selecting the new platform (${mode} wait)`, t => {
@@ -161,7 +161,7 @@ test('a late native result refines original journal facts after handover but can
   assert.equal(JSON.parse(f.payload()).status, 'interrupted')
 })
 
-const Embed = actualClass('../src/main/embed.ts', 'ChatGptEmbed', ['sendTaskResult', 'sendTaskObservation'])
+const Embed = actualClass('../src/main/embed.ts', 'ChatGptEmbed', ['sendTaskResult', 'conversationIdAtPath'])
 function textPage() {
   const held = deferred(), scripts = [], mutable = { url: 'https://chat.deepseek.com/a/chat/s/chat-a', current: true }
   const contents = { getURL: () => mutable.url, isDestroyed: () => false, executeJavaScript: script => { scripts.push(script); return held.promise } }
@@ -187,10 +187,10 @@ test('text receipt cannot authorize follow-up after task, document, generation o
 
 test('screenshot transfer current predicate is revoked by a same-conversation document replacement', async () => {
   let guard
-  const Subject = actualClass('../src/main/embed.ts', 'ChatGptEmbed', ['sendTaskObservation'], { sendPageFiles: async (...args) => { guard = args[4]; return 'busy' } })
+  const Subject = actualClass('../src/main/embed.ts', 'ChatGptEmbed', ['sendTaskObservation', 'conversationIdAtPath'], { fileReadingPlatform: id => ({ id }), sendPageFiles: async (...args) => { guard = args[4]; return 'busy' } })
   const contents = { getURL: () => 'https://chat.deepseek.com/a/chat/s/chat-a', isDestroyed: () => false }
   const embed = Object.assign(new Subject(), { taskPromptGeneration: 2, computerPageEpoch: 'document-a', liveContents: () => contents,
-    platform: { id: 'deepseek', homeUrl: 'https://chat.deepseek.com/', conversationIdFromPath: () => 'chat-a' } })
+    platform: { id: 'deepseek', page: { computerUseRequests: true }, homeUrl: 'https://chat.deepseek.com/', conversationIdFromPath: () => 'chat-a' } })
   await embed.sendTaskObservation('result', 'chat-a', new AbortController().signal, [{}], 'img-a', () => true)
   assert.equal(guard(), true); embed.computerPageEpoch = 'document-b'; assert.equal(guard(), false)
 })

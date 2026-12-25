@@ -2721,3 +2721,677 @@ test('page-files skips DOM fallback after menu click and aborts cleanly as exter
   assert.equal(blocked.flattenedCalls, 0)
   assert.equal(blocked.setFilesCalls, 0)
 })
+
+function freshDeepSeekController(shellBuilder, startPath = '/') {
+  const location = { pathname: startPath }
+  const composer = element('textarea', { placeholder: '给 DeepSeek 发送消息' })
+  const input = element('input', { type: 'file', multiple: '' })
+  const idlePath = element('path', { d: 'M8.3125 0.980206' })
+  const sendBtn = element('button', { 'aria-label': '发送', class: 'ds-button--primary ds-button--circle' }, [
+    element('svg', { 'aria-label': 'send.svg' }, [idlePath])
+  ])
+  // ElementFixture.matches() only handles single-element selectors, not descendant combinators like 'svg path'.
+  const origQuerySelector = sendBtn.querySelector.bind(sendBtn)
+  sendBtn.querySelector = (selector) => selector === 'svg path' ? idlePath : origQuerySelector(selector)
+  const toggle = element('button', { 'aria-label': '深度思考' }, '深度思考')
+  const body = element('body', {}, [shellBuilder({ composer, input, sendBtn, toggle })])
+  const reports = []
+  const document = {
+    body, activeElement: composer,
+    createRange: () => ({ selectNodeContents() {} }),
+    execCommand: (_command, _ui, text) => { if (text) composer.replaceChildren(text); else composer.replaceChildren(); return true },
+    addEventListener() {},
+    querySelectorAll: (selector) => body.querySelectorAll(selector),
+    querySelector: (selector) => body.querySelector(selector),
+    getElementById: (id) => body.descendants().find((node) => node.getAttribute('id') === id) || null
+  }
+  const window = { getSelection: () => ({ removeAllRanges() {}, addRange() {} }) }
+  new Script(interceptorSource).runInNewContext({
+    window, document, location, Date,
+    Element: ElementFixture, HTMLInputElement: ElementFixture, HTMLTextAreaElement: ElementFixture,
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3, DOCUMENT_POSITION_FOLLOWING: 4, DOCUMENT_POSITION_PRECEDING: 2 },
+    MouseEvent: class { constructor(type) { this.type = type } },
+    Event: class { constructor(type) { this.type = type } },
+    MutationObserver: class { observe() {} },
+    getComputedStyle: () => ({ visibility: 'visible' }),
+    setTimeout: () => 1, clearTimeout() {},
+    console: { log(line) { if (line.startsWith('[cmd-terminal] ')) reports.push(JSON.parse(line.slice('[cmd-terminal] '.length))) } }
+  })
+  const controller = window.__cmdTerminalInterceptor
+  controller.configure({
+    enabled: true,
+    prefix: 'SYSTEM\n\n',
+    page: { ...platformExports.DEEPSEEK_PAGE, sendButtonSelectors: ['button[aria-label="发送"]'] }
+  })
+  return { controller, composer, input, sendBtn, toggle, body, reports }
+}
+
+test('DeepSeek empty home ignores non-content tags and outer page chrome in draft attachment checks', () => {
+  const file = { fileName: 'deepseek-context.md', mimeType: 'text/markdown', sizeBytes: 100 }
+  const app = freshDeepSeekController(({ composer, input, sendBtn, toggle }) => {
+    const composerBox = element('div', {}, [composer, toggle, sendBtn, input])
+    return element('div', {}, [
+      element('header', {}, [element('span', {}, 'chat.deepseek.com')]),
+      element('div', { role: 'banner' }, [element('span', { title: 'banner.png' }, 'DeepSeek V4.1')]),
+      element('script', {}, 'window.boot = true'),
+      element('style', {}, '.ds-box { font-size: 1.5rem }'),
+      element('noscript', {}, 'fallback.html'),
+      element('template', {}, [element('span', {}, 'template.md')]),
+      element('svg', {}, [element('title', {}, 'logo.svg')]),
+      composerBox,
+      element('footer', {}, [element('span', {}, 'deepseek.com')]),
+      element('div', { role: 'contentinfo' }, [element('span', {}, 'longdisclaimertext...')])
+    ])
+  })
+
+  assert.equal(app.controller.beginFileSend(`${token}-empty-home`, [file]), 'ok')
+  app.controller.releaseFileSend(`${token}-empty-home`)
+  // Fresh instance with no active fileSend for sendUser guard verification.
+  const sendApp = freshDeepSeekController(({ composer, input, sendBtn, toggle }) => {
+    const composerBox = element('div', {}, [composer, toggle, sendBtn, input])
+    return element('div', {}, [
+      element('header', {}, [element('span', {}, 'chat.deepseek.com')]),
+      element('div', { role: 'banner' }, [element('span', { title: 'banner.png' }, 'DeepSeek V4.1')]),
+      element('script', {}, 'window.boot = true'),
+      element('style', {}, '.ds-box { font-size: 1.5rem }'),
+      element('noscript', {}, 'fallback.html'),
+      element('template', {}, [element('span', {}, 'template.md')]),
+      element('svg', {}, [element('title', {}, 'logo.svg')]),
+      composerBox,
+      element('footer', {}, [element('span', {}, 'deepseek.com')]),
+      element('div', { role: 'contentinfo' }, [element('span', {}, 'longdisclaimertext...')])
+    ])
+  })
+  void sendApp.controller.sendUser('你好', '/', { fromFocus: true })
+  const rawBusy = sendApp.reports.filter(report => report.event === 'raw-busy')
+  assert.deepEqual(rawBusy, [], 'non-content tags and page chrome must not trigger attachment-draft')
+})
+
+test('a footer landmark that wraps the composer still preserves draft attachment evidence', () => {
+  const file = { fileName: 'report.md', mimeType: 'text/markdown', sizeBytes: 100 }
+  const app = freshDeepSeekController(({ composer, input, sendBtn, toggle }) =>
+    element('footer', {}, [element('span', {}, 'report.md'), composer, toggle, sendBtn, input])
+  )
+
+  assert.equal(app.controller.beginFileSend(`${token}-footer-composer`, [file]), 'busy')
+})
+
+test('DeepSeek empty home ignores invisible app-shell divs while keeping visible draft checks', async () => {
+  const file = { fileName: 'group-context-266.md', mimeType: 'text/markdown', sizeBytes: 269 }
+  for (const mode of ['no-layout', 'visibility-hidden', 'aria-hidden', 'hidden-attr']) {
+    const hiddenDiv = element('div', mode === 'aria-hidden' ? { 'aria-hidden': 'true' } : mode === 'hidden-attr' ? { hidden: '' } : {},
+      'a'.repeat(27) + '.md')
+    if (mode === 'no-layout') hiddenDiv.getClientRects = () => []
+    if (mode === 'visibility-hidden') hiddenDiv.setAttribute('data-vis', 'hidden')
+    const app = freshDeepSeekController(({ composer, input, sendBtn, toggle }) => {
+      const composerBox = element('div', {}, [composer, toggle, sendBtn, input])
+      return element('div', {}, [hiddenDiv, composerBox])
+    })
+    if (mode === 'visibility-hidden') {
+      // Re-run with computed visibility hidden for this node.
+      const location = { pathname: '/' }
+      const composer = element('textarea', { placeholder: '给 DeepSeek 发送消息' })
+      const input = element('input', { type: 'file', multiple: '' })
+      const idlePath = element('path', { d: 'M8.3125 0.980206' })
+      const sendBtn = element('button', { 'aria-label': '发送', class: 'ds-button--primary ds-button--circle' }, [
+        element('svg', {}, [idlePath])
+      ])
+      const origQs = sendBtn.querySelector.bind(sendBtn)
+      sendBtn.querySelector = (selector) => selector === 'svg path' ? idlePath : origQs(selector)
+      const toggle = element('button', { 'aria-label': '深度思考' }, '深度思考')
+      const body = element('body', {}, [element('div', {}, [hiddenDiv, element('div', {}, [composer, toggle, sendBtn, input])])])
+      const reports = []
+      const document = {
+        body, activeElement: composer, createRange: () => ({ selectNodeContents() {} }),
+        execCommand: (_c, _u, text) => { composer.replaceChildren(text || ''); return true },
+        addEventListener() {},
+        querySelectorAll: (selector) => body.querySelectorAll(selector),
+        querySelector: (selector) => body.querySelector(selector),
+        getElementById: () => null
+      }
+      const window = { getSelection: () => ({ removeAllRanges() {}, addRange() {} }) }
+      new Script(interceptorSource).runInNewContext({
+        window, document, location, Date,
+        Element: ElementFixture, HTMLInputElement: ElementFixture, HTMLTextAreaElement: ElementFixture,
+        Node: { ELEMENT_NODE: 1, TEXT_NODE: 3, DOCUMENT_POSITION_FOLLOWING: 4, DOCUMENT_POSITION_PRECEDING: 2 },
+        MouseEvent: class { constructor(type) { this.type = type } },
+        Event: class { constructor(type) { this.type = type } },
+        MutationObserver: class { observe() {} },
+        getComputedStyle: (el) => ({ visibility: el === hiddenDiv ? 'hidden' : 'visible' }),
+        setTimeout: () => 1, clearTimeout() {},
+        console: { log(line) { if (line.startsWith('[cmd-terminal] ')) reports.push(JSON.parse(line.slice('[cmd-terminal] '.length))) } }
+      })
+      const controller = window.__cmdTerminalInterceptor
+      controller.configure({
+        enabled: true, prefix: 'SYSTEM\n\n',
+        page: { ...platformExports.DEEPSEEK_PAGE, sendButtonSelectors: ['button[aria-label="发送"]'] }
+      })
+      assert.equal(controller.beginFileSend(`${token}-${mode}`, [file]), 'ok', mode)
+      controller.releaseFileSend(`${token}-${mode}`)
+      continue
+    }
+    assert.equal(app.controller.beginFileSend(`${token}-${mode}`, [file]), 'ok', mode)
+    const sendApp = freshDeepSeekController(({ composer, input, sendBtn, toggle }) => {
+      const node = element('div', mode === 'aria-hidden' ? { 'aria-hidden': 'true' } : mode === 'hidden-attr' ? { hidden: '' } : {},
+        'a'.repeat(27) + '.md')
+      if (mode === 'no-layout') node.getClientRects = () => []
+      const composerBox = element('div', {}, [composer, toggle, sendBtn, input])
+      return element('div', {}, [node, composerBox])
+    })
+    void sendApp.controller.sendUser('你好', '/', { fromFocus: true })
+    assert.deepEqual(sendApp.reports.filter(report => report.event === 'raw-busy'), [], mode)
+  }
+})
+
+test('visibility-hidden parent still preserves a visibility-visible draft filename child', () => {
+  const file = { fileName: 'report.md', mimeType: 'text/markdown', sizeBytes: 100 }
+  const visibleChild = element('span', {}, 'report.md')
+  const hiddenParent = element('div', {}, [visibleChild])
+  const composer = element('textarea', { placeholder: '给 DeepSeek 发送消息' })
+  const input = element('input', { type: 'file', multiple: '' })
+  const sendBtn = element('button', { 'aria-label': '发送' })
+  const toggle = element('button', { 'aria-label': '深度思考' }, '深度思考')
+  const body = element('body', {}, [element('div', {}, [hiddenParent, element('div', {}, [composer, toggle, sendBtn, input])])])
+  const document = {
+    body, activeElement: composer, createRange: () => ({ selectNodeContents() {} }),
+    execCommand: () => true, addEventListener() {},
+    querySelectorAll: (selector) => body.querySelectorAll(selector),
+    querySelector: (selector) => body.querySelector(selector),
+    getElementById: () => null
+  }
+  const window = { getSelection: () => ({ removeAllRanges() {}, addRange() {} }) }
+  new Script(interceptorSource).runInNewContext({
+    window, document, location: { pathname: '/' }, Date,
+    Element: ElementFixture, HTMLInputElement: ElementFixture, HTMLTextAreaElement: ElementFixture,
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3, DOCUMENT_POSITION_FOLLOWING: 4, DOCUMENT_POSITION_PRECEDING: 2 },
+    MouseEvent: class { constructor(type) { this.type = type } },
+    Event: class { constructor(type) { this.type = type } },
+    MutationObserver: class { observe() {} },
+    getComputedStyle: (el) => ({ visibility: el === hiddenParent ? 'hidden' : 'visible' }),
+    setTimeout: () => 1, clearTimeout() {}, console: { log() {} }
+  })
+  const controller = window.__cmdTerminalInterceptor
+  controller.configure({
+    enabled: true, prefix: 'SYSTEM\n\n',
+    page: { ...platformExports.DEEPSEEK_PAGE, sendButtonSelectors: ['button[aria-label="发送"]'] }
+  })
+  assert.equal(controller.beginFileSend(`${token}-vis-child`, [file]), 'busy')
+})
+
+test('raw-busy attachment-draft reports safe match metadata without leaking text or filenames', async () => {
+  const secretName = 'private-roadmap.md'
+  const matchSpan = element('span', {}, secretName)
+  const app = freshDeepSeekController(({ composer, input, sendBtn, toggle }) => {
+    const composerBox = element('div', {}, [composer, toggle, sendBtn, input])
+    return element('div', {}, [element('div', {}, [matchSpan]), composerBox])
+  })
+
+  const outcome = await app.controller.sendUser('你好', '/', { fromFocus: true })
+  assert.equal(outcome, 'busy')
+  const rawBusy = app.reports.find(report => report.event === 'raw-busy')
+  assert.ok(rawBusy)
+  assert.equal(rawBusy.reason, 'attachment-draft')
+  assert.equal(rawBusy.attachmentRootFound, true)
+  assert.equal(rawBusy.attachmentRootTag, 'div')
+  assert.equal(rawBusy.attachmentRootDepth, 1)
+  assert.equal(rawBusy.attachmentRootControls, 2)
+  assert.equal(rawBusy.attachmentRootIsForm, false)
+  assert.equal(rawBusy.attachmentRootHasNavigation, false)
+  assert.equal(rawBusy.attachmentRootHasLinks, false)
+  assert.equal(rawBusy.attachmentMatchKind, 'extension')
+  assert.equal(rawBusy.attachmentMatchSource, 'text')
+  assert.equal(rawBusy.attachmentMatchTag, 'span')
+  assert.equal(rawBusy.attachmentMatchVisible, true)
+  assert.equal(rawBusy.attachmentMatchAriaHidden, false)
+  assert.equal(rawBusy.attachmentMatchHiddenAttr, false)
+  assert.equal(rawBusy.attachmentMatchTextLength, secretName.length)
+  assert.equal(rawBusy.attachmentMatchTokenLength, secretName.length)
+  assert.equal(rawBusy.attachmentMatchHasExtensionLetters, true)
+  assert.equal(JSON.stringify(rawBusy).includes('private-roadmap'), false, 'diagnostic payload must never contain text')
+
+  // Verify numeric-only extensions (such as version labels) are distinguished via attachmentMatchHasExtensionLetters=false.
+  matchSpan.replaceChildren('V4.1')
+  app.reports.length = 0
+  assert.equal(await app.controller.sendUser('你好', '/', { fromFocus: true }), 'busy')
+  const versionBusy = app.reports.find(report => report.event === 'raw-busy')
+  assert.equal(versionBusy.attachmentMatchKind, 'extension')
+  assert.equal(versionBusy.attachmentMatchHasExtensionLetters, false)
+  assert.equal(versionBusy.attachmentMatchVisible, true)
+})
+
+test('writeRawSendDiagnostic allowlists attachment-draft metadata and drops unsafe fields', () => {
+  const source = readFileSync(new URL('../src/main/raw-send-log.ts', import.meta.url), 'utf8')
+  const written = []
+  const modExports = {}
+  new Script(ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+  }).outputText).runInNewContext({
+    exports: modExports,
+    process: { pid: 42 },
+    Date, Number, JSON, Map,
+    require(id) {
+      if (id === 'node:fs') return {
+        mkdirSync() {},
+        appendFileSync(_path, line) { written.push(line) }
+      }
+      if (id === 'node:os') return { tmpdir: () => '/tmp' }
+      if (id === 'node:path') return { join: (...parts) => parts.join('/') }
+      throw new Error('Unexpected require: ' + id)
+    }
+  })
+
+  modExports.writeRawSendDiagnostic('deepseek', {
+    event: 'raw-busy',
+    reason: 'attachment-draft',
+    composerTextLength: 0,
+    attachmentRootFound: true,
+    attachmentCards: 0,
+    attachmentInputFiles: 0,
+    attachmentImages: 0,
+    attachmentUploading: false,
+    attachmentRootDepth: 4,
+    attachmentRootTag: 'div',
+    attachmentRootControls: 2,
+    attachmentRootIsForm: false,
+    attachmentRootHasNavigation: false,
+    attachmentRootHasLinks: false,
+    attachmentMatchKind: 'extension',
+    attachmentMatchSource: 'text',
+    attachmentMatchTag: 'span<bad>',
+    attachmentMatchVisible: true,
+    attachmentMatchAriaHidden: false,
+    attachmentMatchHiddenAttr: false,
+    attachmentMatchTextLength: 18,
+    attachmentMatchTokenLength: 18,
+    attachmentMatchHasExtensionLetters: false,
+    text: 'secret-never-logged'
+  })
+
+  assert.equal(written.length, 1)
+  const record = JSON.parse(written[0].slice(written[0].indexOf('{')))
+  assert.equal(record.reason, 'attachment-draft')
+  assert.equal(record.attachmentRootDepth, 4)
+  assert.equal(record.attachmentRootTag, 'div')
+  assert.equal(record.attachmentRootControls, 2)
+  assert.equal(record.attachmentMatchKind, 'extension')
+  assert.equal(record.attachmentMatchSource, 'text')
+  assert.equal(record.attachmentMatchHasExtensionLetters, false)
+  assert.equal(record.attachmentMatchTag, undefined, 'invalid tag name must be dropped')
+  assert.equal(record.text, undefined, 'raw text must never be persisted')
+})
+
+test('refreshFileInput refuses unmounted composer and fileInputRefreshDiagnostics reports exact reasons', () => {
+  const file = [{ fileName: 'group-context.md', mimeType: 'text/markdown', sizeBytes: 120 }]
+  const app = fixture(file, { ...platformExports.CLAUDE_PAGE, sendButtonSelectors: ['button[aria-label="发送"]'] }, 'div', '', '/chat/01234567-89ab-cdef-0123-456789abcdef')
+  app.controller.endTask()
+  assert.equal(app.controller.fileInputRefreshDiagnostics(token).reason, 'missing-file-send')
+  assert.equal(app.controller.beginFileSend(token, file), 'ok')
+  assert.equal(app.controller.fileInputRefreshDiagnostics('other-token').reason, 'token-mismatch')
+  assert.equal(app.controller.fileInputRefreshDiagnostics(token).reason, 'ok')
+
+  // Temporarily unmounting the composer must fail refresh rather than borrowing a stray global input.
+  app.composer.remove()
+  app.document.activeElement = app.body
+  const strayInput = element('input', { type: 'file', multiple: '' })
+  app.body.replaceChildren(strayInput)
+  assert.equal(app.controller.refreshFileInput(token), false)
+  const missingComposerDiag = app.controller.fileInputRefreshDiagnostics(token)
+  assert.equal(missingComposerDiag.reason, 'composer-missing')
+  assert.equal(missingComposerDiag.composerFound, false)
+
+  // Remounting composer + empty input recovers cleanly.
+  app.body.replaceChildren(app.root)
+  app.root.replaceChildren(app.cards, app.composer, app.send, app.input)
+  assert.equal(app.controller.refreshFileInput(token), true)
+  assert.equal(app.input.getAttribute('data-codex-file-input'), token)
+
+  // Non-empty composer blocks refresh immediately.
+  app.composer.replaceChildren('用户草稿')
+  assert.equal(app.controller.refreshFileInput(token), false)
+  assert.equal(app.controller.fileInputRefreshDiagnostics(token).reason, 'composer-not-empty')
+  app.composer.replaceChildren()
+
+  // Missing, ambiguous, and incompatible inputs are distinguished cleanly.
+  app.input.remove()
+  assert.equal(app.controller.refreshFileInput(token), false)
+  const missingInputDiag = app.controller.fileInputRefreshDiagnostics(token)
+  assert.equal(missingInputDiag.reason, 'input-missing')
+  assert.equal(missingInputDiag.inputCount, 0)
+
+  const inputA = element('input', { type: 'file', multiple: '' })
+  const inputB = element('input', { type: 'file', multiple: '' })
+  app.root.replaceChildren(app.cards, app.composer, app.send, inputA, inputB)
+  assert.equal(app.controller.refreshFileInput(token), false)
+  const ambiguousDiag = app.controller.fileInputRefreshDiagnostics(token)
+  assert.equal(ambiguousDiag.reason, 'input-ambiguous')
+  assert.equal(ambiguousDiag.eligibleInputCount, 2)
+
+  const imageOnlyInput = element('input', { type: 'file', multiple: '', accept: 'image/*' })
+  app.root.replaceChildren(app.cards, app.composer, app.send, imageOnlyInput)
+  assert.equal(app.controller.refreshFileInput(token), false)
+  const incompatibleDiag = app.controller.fileInputRefreshDiagnostics(token)
+  assert.equal(incompatibleDiag.reason, 'input-incompatible')
+  assert.equal(incompatibleDiag.inputCount, 1)
+
+  // Restoring the general input succeeds, and once selected it reports already-selected.
+  app.root.replaceChildren(app.cards, app.composer, app.send, app.input)
+  assert.equal(app.controller.refreshFileInput(token), true)
+  app.controller.fileSelectionApplied(token)
+  assert.equal(app.controller.refreshFileInput(token), false)
+  assert.equal(app.controller.fileInputRefreshDiagnostics(token).reason, 'already-selected')
+})
+
+test('sendPageFiles retries transient begin/file-input misses, fails fast on non-transient reasons, and logs diagnostics', async () => {
+  const pageFilesSource = readFileSync(new URL('../src/main/page-files.ts', import.meta.url), 'utf8')
+  const code = ts.transpileModule(pageFilesSource, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+  }).outputText
+  const loadPageFiles = () => {
+    const exports = {}
+    const logs = []
+    let now = 1_000
+    class FakeDate extends Date {
+      constructor(...args) { super(...(args.length ? args : [now])) }
+      static now() { return now }
+    }
+    const fakeSetTimeout = (fn, ms) => {
+      const entry = { cleared: false }
+      queueMicrotask(() => {
+        if (entry.cleared) return
+        if (ms > 0 && ms < 3000) now += ms
+        fn()
+      })
+      return entry
+    }
+    const fakeClearTimeout = (entry) => { if (entry) entry.cleared = true }
+    new Script(code).runInNewContext({
+      exports,
+      module: { exports },
+      require(id) {
+        if (id === 'electron') return { BrowserWindow: { fromWebContents: () => null } }
+        if (id === 'node:fs') return {
+          appendFileSync(_path, line) { logs.push(JSON.parse(line.slice(line.indexOf('{')))) },
+          mkdirSync() {}
+        }
+        if (id === 'node:os') return { tmpdir: () => 'C:\\tmp' }
+        if (id === 'node:path') return { join: (...parts) => parts.join('\\') }
+        if (id === '../shared/deepseek-question') return { isQuestionChatHome: () => false, selectionQuestionConversation: () => null }
+        if (id === '../shared/platforms') return { isEphemeralConversation: () => false, platformById: (pid) => pid === 'claude' ? platformExports.CLAUDE_PLATFORM : undefined }
+        throw new Error('Unexpected require: ' + id)
+      },
+      setTimeout: fakeSetTimeout,
+      clearTimeout: fakeClearTimeout,
+      process: { pid: 1234 },
+      Date: FakeDate, URL, JSON, Error, Promise, Set, Map, Number, String, Array, Object, Boolean, Math, RegExp, console: { warn() {} }
+    })
+    return { sendPageFiles: exports.sendPageFiles, logs }
+  }
+  const files = [{ path: 'C:\\tmp\\ctx.md', fileName: 'ctx.md', mimeType: 'text/markdown', sizeBytes: 120, sha256: 'abc' }]
+  const makeContents = (scriptHandler, commandHandler) => ({
+    isDestroyed: () => false,
+    getURL: () => 'https://claude.ai/chat/01234567-89ab-cdef-0123-456789abcdef',
+    executeJavaScript: scriptHandler,
+    debugger: {
+      isAttached: () => false, attach() {}, detach() {}, on() {}, removeListener() {},
+      sendCommand: commandHandler
+    }
+  })
+
+  // 1) Transient begin no-file-input + refreshFileInput false + DOM.querySelector 0 all recover before setFileInputFiles.
+  {
+    const { sendPageFiles, logs } = loadPageFiles()
+    let beginCalls = 0, refreshCalls = 0, queryCalls = 0, setFilesCalls = 0, submitted = false
+    const contents = makeContents(
+      async script => {
+        if (script.includes('beginFocusFileSend')) { beginCalls++; return beginCalls < 3 ? 'no-file-input' : 'ok' }
+        if (script.includes('refreshFileInput')) { refreshCalls++; return refreshCalls >= 3 }
+        if (script.includes('fileInputRefreshDiagnostics')) return { reason: refreshCalls === 1 ? 'input-missing' : 'input-ambiguous', inputCount: refreshCalls === 1 ? 0 : 2, composerFound: true, rootFound: true }
+        if (script.includes('attachmentDiagnostics')) return { composerFound: true, rootFound: true, fileInputs: [] }
+        if (script.includes('fileSelectionApplied')) return true
+        if (script.includes('fileSendStatus')) return { status: submitted ? 'sent' : 'ready' }
+        if (script.includes('prepareFocusFileSendCaption')) return true
+        if (script.includes('submitFileSend')) { submitted = true; return true }
+        if (script.includes('releaseFileSend')) return true
+        return null
+      },
+      async method => {
+        if (method === 'DOM.getDocument') return { root: { nodeId: 1 } }
+        if (method === 'DOM.querySelector') { queryCalls++; return { nodeId: queryCalls === 1 ? 0 : 42 } }
+        if (method === 'DOM.setFileInputFiles') { setFilesCalls++; return {} }
+        return {}
+      }
+    )
+    const outcome = await sendPageFiles(contents, 'claude', files, 'tok-recover', () => true, new AbortController().signal, { userText: 'hi', group: true })
+    assert.equal(outcome, 'ok')
+    assert.equal(beginCalls, 3)
+    assert.equal(refreshCalls, 4)
+    assert.equal(queryCalls, 2)
+    assert.equal(setFilesCalls, 1)
+    assert.ok(logs.some(entry => entry.event === 'begin-recovered'))
+    assert.ok(logs.some(entry => entry.event === 'file-input-retry' && entry.refreshReason === 'input-missing'))
+    assert.ok(logs.some(entry => entry.event === 'file-input-retry' && entry.refreshReason === 'input-ambiguous'))
+    assert.ok(logs.some(entry => entry.event === 'file-input-retry' && entry.reason === 'file-input-node-missing'))
+    assert.ok(logs.some(entry => entry.event === 'file-input-recovered'))
+  }
+
+  // 2) composer-not-empty stops immediately with busy/text-draft and logs page-diagnostics-file-input.
+  {
+    const { sendPageFiles, logs } = loadPageFiles()
+    const reasons = []
+    let refreshCalls = 0
+    const contents = makeContents(
+      async script => {
+        if (script.includes('beginFocusFileSend')) return 'ok'
+        if (script.includes('refreshFileInput')) { refreshCalls++; return false }
+        if (script.includes('fileInputRefreshDiagnostics')) return { reason: 'composer-not-empty', composerFound: true, composerEmpty: false }
+        if (script.includes('attachmentDiagnostics')) return { composerFound: true, rootFound: true, draftEmpty: false, fileInputs: [] }
+        if (script.includes('releaseFileSend')) return true
+        return null
+      },
+      async () => ({})
+    )
+    const outcome = await sendPageFiles(contents, 'claude', files, 'tok-draft', () => true, new AbortController().signal, { userText: 'hi', group: true, onFailureReason: r => reasons.push(r) })
+    assert.equal(outcome, 'busy')
+    assert.deepEqual(reasons, ['text-draft'])
+    assert.equal(refreshCalls, 1)
+    assert.equal(logs.find(entry => entry.event === 'page-diagnostics-file-input')?.refresh?.reason, 'composer-not-empty')
+  }
+
+  // 3) token-mismatch stops immediately with upload-failed/file-input-refresh-failed.
+  {
+    const { sendPageFiles, logs } = loadPageFiles()
+    const reasons = []
+    let refreshCalls = 0
+    const contents = makeContents(
+      async script => {
+        if (script.includes('beginFocusFileSend')) return 'ok'
+        if (script.includes('refreshFileInput')) { refreshCalls++; return false }
+        if (script.includes('fileInputRefreshDiagnostics')) return { reason: 'token-mismatch', hasFileSend: true, fileSendMatches: false }
+        if (script.includes('attachmentDiagnostics')) return { composerFound: true, rootFound: true, fileInputs: [] }
+        if (script.includes('releaseFileSend')) return true
+        return null
+      },
+      async () => ({})
+    )
+    const outcome = await sendPageFiles(contents, 'claude', files, 'tok-mismatch', () => true, new AbortController().signal, { userText: 'hi', group: true, onFailureReason: r => reasons.push(r) })
+    assert.equal(outcome, 'upload-failed')
+    assert.deepEqual(reasons, ['file-input-refresh-failed'])
+    assert.equal(refreshCalls, 1)
+    assert.equal(logs.find(entry => entry.event === 'page-diagnostics-file-input')?.refresh?.reason, 'token-mismatch')
+  }
+
+  // 4) Persistent input-incompatible retries until deadline then returns unsupported-file-type with diagnostics.
+  {
+    const { sendPageFiles, logs } = loadPageFiles()
+    const reasons = []
+    let refreshCalls = 0
+    const contents = makeContents(
+      async script => {
+        if (script.includes('beginFocusFileSend')) return 'ok'
+        if (script.includes('refreshFileInput')) { refreshCalls++; return false }
+        if (script.includes('fileInputRefreshDiagnostics')) return { reason: 'input-incompatible', inputCount: 1, nearbyInputCount: 1, eligibleInputCount: 0, composerFound: true, rootFound: true }
+        if (script.includes('attachmentDiagnostics')) return { composerFound: true, rootFound: true, fileInputs: [{ accept: 'image/*', multiple: true, disabled: false, nearComposer: true, compatible: false }] }
+        if (script.includes('releaseFileSend')) return true
+        return null
+      },
+      async () => ({})
+    )
+    const outcome = await sendPageFiles(contents, 'claude', files, 'tok-incompat', () => true, new AbortController().signal, { userText: 'hi', group: true, onFailureReason: r => reasons.push(r) })
+    assert.equal(outcome, 'unsupported-file-type')
+    assert.deepEqual(reasons, ['unsupported-file-type'])
+    assert.ok(refreshCalls > 1)
+    const diag = logs.find(entry => entry.event === 'page-diagnostics-file-input')
+    assert.equal(diag?.refresh?.reason, 'input-incompatible')
+    assert.equal(diag?.refreshAttempts, refreshCalls)
+  }
+
+  // 5) Persistent input-missing retries until deadline then returns upload-failed/file-input-refresh-failed with diagnostics.
+  {
+    const { sendPageFiles, logs } = loadPageFiles()
+    const reasons = []
+    let refreshCalls = 0
+    const contents = makeContents(
+      async script => {
+        if (script.includes('beginFocusFileSend')) return 'ok'
+        if (script.includes('refreshFileInput')) { refreshCalls++; return false }
+        if (script.includes('fileInputRefreshDiagnostics')) return { reason: 'input-missing', inputCount: 0, nearbyInputCount: 0, eligibleInputCount: 0, composerFound: true, rootFound: true }
+        if (script.includes('attachmentDiagnostics')) return { composerFound: true, rootFound: true, fileInputs: [] }
+        if (script.includes('releaseFileSend')) return true
+        return null
+      },
+      async () => ({})
+    )
+    const outcome = await sendPageFiles(contents, 'claude', files, 'tok-missing', () => true, new AbortController().signal, { userText: 'hi', group: true, onFailureReason: r => reasons.push(r) })
+    assert.equal(outcome, 'upload-failed')
+    assert.deepEqual(reasons, ['file-input-refresh-failed'])
+    assert.ok(refreshCalls > 1)
+    const diag = logs.find(entry => entry.event === 'page-diagnostics-file-input')
+    assert.equal(diag?.refresh?.reason, 'input-missing')
+    assert.equal(diag?.refreshAttempts, refreshCalls)
+  }
+})
+
+test('Claude group attachment confirms rich Markdown with bold, lists, smart quotes, links, and long punctuation rewrites safely', () => {
+  const mdFiles = [{ fileName: 'group-context-10-20.md', mimeType: 'text/markdown', sizeBytes: 17376 }]
+  const makeClaudeApp = (tok, reply) => {
+    const focusText = '【群聊上下文】群名：开发\n【群聊消息】\n\u2063\u2063' + reply
+    const app = fixture(mdFiles, platformExports.CLAUDE_PAGE, 'div', '', '/chat/36a13601-53fa-3a4d-a150-e0bfe31817cb')
+    app.send.setAttribute('aria-label', 'Send message')
+    app.controller.releaseFileSend(token)
+    app.controller.configure({ prefix: '【终端助手】\n\n' })
+    assert.equal(app.controller.beginFocusFileSend(tok, mdFiles, focusText, '/chat/36a13601-53fa-3a4d-a150-e0bfe31817cb', [], true), 'ok')
+    app.controller.fileSelectionApplied(tok)
+    app.cards.replaceChildren(element('div', { 'data-testid': 'file-thumbnail', 'aria-label': 'group-context-10-20.md' }, 'group-context-10-20.md'))
+    assert.equal(app.controller.prepareFocusFileSendCaption(tok), true)
+    return app
+  }
+  const renderClaudeRow = (app, children, includeFile = true) => {
+    app.composer.replaceChildren()
+    app.cards.replaceChildren()
+    const rowChildren = [
+      ...(includeFile ? [element('div', { 'data-testid': 'file-thumbnail', 'aria-label': 'group-context-10-20.md' }, 'group-context-10-20.md')] : []),
+      element('div', { 'data-testid': 'user-message' }, children),
+      element('button', {}, 'Show more')
+    ]
+    app.body.replaceChildren(
+      element('div', { 'data-testid': 'transcript-row', 'data-rs-index': '68' }, [
+        element('div', { class: 'group/message-row ms-auto' }, rowChildren)
+      ]),
+      app.root
+    )
+  }
+
+  // 1) Short Markdown caption with curly quotes and link target stripped by Claude confirms via md match.
+  {
+    const reply = '请设计 **导入进度** 功能，用户点击"导入历史题目"后可查看 [文档](https://example.test/doc) 进度…'
+    const app = makeClaudeApp('claude-rich-short', reply)
+    app.send.onClick = () => renderClaudeRow(app, [
+      element('p', {}, ['请设计 ', element('strong', {}, '导入进度'), ' 功能，用户点击“导入历史题目”后可查看 ', element('a', { href: 'https://example.test/doc' }, '文档'), ' 进度...'])
+    ])
+    assert.equal(app.controller.submitFileSend('claude-rich-short'), true)
+    assert.equal(app.controller.fileSendStatus('claude-rich-short').status, 'sent')
+    assert.equal(app.reports.filter(event => event.event === 'user-message').length, 1)
+  }
+
+  // 2) Long Markdown caption with <ol>/<ul>, **bold**, and minor punctuation rewrite (e.g. "->" rendered as "→")
+  // confirms once the attachment card is present on the new turn.
+  const longReply = [
+    '请基于当前代码（5466705），设计 **一套最小、可靠的前后端实时进度展示方案**，使用户在前端点击"导入历史题目"后（及刷新页面后）能够直观看到导入的总体进度与最终结果。',
+    '状态流转：idle -> queued -> running -> done，并说明服务重启与重复点击提交时的边界处理。',
+    '1. **后端进度状态与接口设计**：',
+    '   - 核查现有 POST /api/search/import-history、HybridIndexSyncService 与串行队列执行逻辑。',
+    '   - 定义进度查询接口与返回字段（状态、总数、已处理、成功/失败数、排队数、起止时间、简要错误提示等）。',
+    '2. **前端交互与轮询设计**：',
+    '   - 设计页面加载拉取现状、进行中轮询及按钮禁用和防重复提交策略。',
+    '完成后请交回 @任务协调员。'
+  ].join('\n')
+  const renderedLongNodes = (statusWord = 'done') => [
+    element('p', {}, ['请基于当前代码（5466705），设计 ', element('strong', {}, '一套最小、可靠的前后端实时进度展示方案'), '，使用户在前端点击“导入历史题目”后（及刷新页面后）能够直观看到导入的总体进度与最终结果。']),
+    element('p', {}, `状态流转：idle → queued → running → ${statusWord}，并说明服务重启与重复点击提交时的边界处理。`),
+    element('ol', {}, [
+      element('li', {}, [
+        element('p', {}, [element('strong', {}, '后端进度状态与接口设计'), '：']),
+        element('ul', {}, [
+          element('li', {}, '核查现有 POST /api/search/import-history、HybridIndexSyncService 与串行队列执行逻辑。'),
+          element('li', {}, '定义进度查询接口与返回字段（状态、总数、已处理、成功/失败数、排队数、起止时间、简要错误提示等）。')
+        ])
+      ]),
+      element('li', {}, [
+        element('p', {}, [element('strong', {}, '前端交互与轮询设计'), '：']),
+        element('ul', {}, [
+          element('li', {}, '设计页面加载拉取现状、进行中轮询及按钮禁用和防重复提交策略。')
+        ])
+      ])
+    ]),
+    element('p', {}, '完成后请交回 @任务协调员。')
+  ]
+  {
+    const app = makeClaudeApp('claude-rich-long-ok', longReply)
+    app.send.onClick = () => renderClaudeRow(app, renderedLongNodes('done'), false)
+    assert.equal(app.controller.submitFileSend('claude-rich-long-ok'), true)
+    // Without the attachment card on the new turn, mdWord fallback stays strict and does not confirm yet.
+    const pending = app.controller.fileSendStatus('claude-rich-long-ok')
+    assert.equal(pending.status, 'confirming')
+    assert.equal(pending.turnFilesSeen, false)
+    assert.equal(pending.captionSeen, false)
+    // Once the attachment card renders on the new turn, confirmation succeeds immediately.
+    renderClaudeRow(app, renderedLongNodes('done'), true)
+    assert.equal(app.controller.fileSendStatus('claude-rich-long-ok').status, 'sent')
+    assert.equal(app.reports.filter(event => event.event === 'user-message').length, 1)
+  }
+
+  // 3) Altered word/token on a long caption stays confirming and emits md + mdWord diagnostics safely allowlisted.
+  {
+    const app = makeClaudeApp('claude-rich-long-mismatch', longReply)
+    app.send.onClick = () => renderClaudeRow(app, renderedLongNodes('failed'), true)
+    assert.equal(app.controller.submitFileSend('claude-rich-long-mismatch'), true)
+    const status = app.controller.fileSendStatus('claude-rich-long-mismatch')
+    assert.equal(status.status, 'confirming')
+    assert.equal(status.captionSeen, false)
+    assert.equal(status.captionDiag.mdFullSeen, false)
+    assert.equal(status.captionDiag.mdWordFullSeen, false)
+    assert.equal(status.captionDiag.mdExpectedCharKind, 'dash')
+    assert.equal(status.captionDiag.mdActualCharKind, 'other')
+    assert.ok(status.captionDiag.mdWordMatchedPrefixLength > status.captionDiag.mdMatchedPrefixLength)
+    assert.equal(JSON.stringify(status.captionDiag).includes('导入历史题目'), false)
+
+    const pageFilesSource = readFileSync(new URL('../src/main/page-files.ts', import.meta.url), 'utf8')
+    const start = pageFilesSource.indexOf('function diagnosticSnapshot(')
+    const end = pageFilesSource.indexOf('\n/** Upload through', start)
+    const fnCode = ts.transpileModule(pageFilesSource.slice(start, end), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+    }).outputText
+    const sanitize = new Script(`${fnCode}\ndiagnosticSnapshot`).runInNewContext({
+      sanitizeChooserDiagnostics() {}
+    })
+    const sanitized = sanitize({
+      ...status,
+      captionDiag: { ...status.captionDiag, mdActualCharKind: 'invalid-secret', rawLeak: 'secret' }
+    })
+    assert.equal(sanitized.captionDiag.mdExpectedCharKind, 'dash')
+    assert.equal('mdActualCharKind' in sanitized.captionDiag, false)
+    assert.equal(sanitized.captionDiag.mdWordFullSeen, false)
+    assert.equal(sanitized.captionDiag.mdWordMatchedPrefixLength, status.captionDiag.mdWordMatchedPrefixLength)
+    assert.equal('rawLeak' in sanitized.captionDiag, false)
+  }
+})

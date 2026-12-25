@@ -2299,3 +2299,350 @@ test('validFocusModelSettingDiagnostic and clipped targets report structured non
   assert.equal(missedAncestor.diagInfo?.hitRelation, 'ancestor')
   assert.equal(missedAncestor.diagInfo?.hitRole, 'menu')
 })
+
+test('ChatGPT 2026-12-24 mutually exclusive simple/advanced views read, switch, preserve caches, and fail closed', async () => {
+  let open = false, view = 'simple', legacyOpen = false, model = '默认', effort = 'none', now = 0, step = 0
+  let sliderRange = '4', sliderNow = '0', declineModelClick = false, hideViewToggle = false, emptyAdvanced = false
+  const rules = CHATGPT_PAGE.focus.modelSettings
+  const composer = { draft: 'keep draft' }, clicks = []
+  const textLeaf = value => ({ nodeType: 3, nodeValue: value })
+  const makeNode = (attributes = {}, box = [0, 0, 0, 0], visible = () => true, children = []) => ({
+    nodeType: 1, id: attributes.id || '', isConnected: true, visible, childNodes: children,
+    get textContent() { return children.map(c => c.nodeType === 3 ? c.nodeValue : c.textContent).join('') },
+    getAttribute(key) { return attributes[key] ?? null },
+    contains(other) { return this === other || children.some(c => c.nodeType === 1 && c.contains(other)) },
+    closest(selector) {
+      if (selector.includes('aria-hidden') && !this.visible()) return {}
+      return null
+    },
+    matches(selector) { return selector === '.sr-only' && attributes.class === 'sr-only' },
+    querySelector(selector) {
+      if (selector === rules.modelLabelRootSelector) return children.find(c => c.nodeType === 1 && c.getAttribute('data-menu-row-content') !== null) || null
+      if (selector === rules.selectionLabelSelector) return children.find(c => c.nodeType === 1 && c.getAttribute('data-model-selection-label') !== null) || null
+      return null
+    },
+    querySelectorAll() { return [] },
+    getBoundingClientRect() { return { left: box[0], top: box[1], width: box[2], height: box[3], right: box[0] + box[2], bottom: box[1] + box[3] } }
+  })
+  const radioRow = (label, box, isVisible = () => open && view === 'advanced') => {
+    const labelSpan = makeNode({}, box, isVisible, [textLeaf(label)])
+    const rowContent = makeNode({ 'data-menu-row-content': '' }, box, isVisible, [labelSpan])
+    const row = makeNode({ role: 'menuitemradio' }, box, isVisible, [rowContent])
+    row.getAttribute = key => key === 'role' ? 'menuitemradio' : key === 'aria-checked' ? String(model === label) : null
+    return row
+  }
+  const trigger = makeNode({ id: 'chatgpt-trigger' }, [10, 10, 160, 32], () => true)
+  trigger.getAttribute = key => ({
+    'aria-haspopup': 'menu',
+    'aria-expanded': String(open),
+    'aria-controls': open ? 'chatgpt-root-menu' : null,
+    [rules.effortAttribute]: effort
+  })[key] ?? null
+  const selLabel = makeNode({ 'data-model-selection-label': '' }, [20, 75, 120, 20], () => open && view === 'simple', [])
+  Object.defineProperty(selLabel, 'textContent', {
+    // Non-explicit default preset displays an inline label that does not match "默认".
+    get: () => model === '默认' ? 'ChatGPT' : model.replace(/^GPT[- ]+/i, '')
+  })
+  const viewToggle = makeNode({}, [10, 70, 240, 32], () => open && view === 'simple', [selLabel])
+  const effortHeader = makeNode({}, [10, 66, 240, 36], () => open && view === 'simple')
+  effortHeader.getAttribute = key => key === 'data-explicit-model' ? String(model !== '默认') : null
+  const viewNode = makeNode({}, [10, 60, 250, 200], () => open)
+  viewNode.getAttribute = key => key === 'data-model-picker-view' ? view : null
+  const modelList = makeNode({}, [10, 66, 240, 180], () => open && view === 'advanced')
+  const mainRadios = [
+    radioRow('默认', [10, 70, 240, 30]),
+    radioRow('GPT-6.3 Astra', [10, 102, 240, 30]),
+    radioRow('GPT-6.2 Sol', [10, 134, 240, 30]),
+    radioRow('GPT-6.1 Terra', [10, 166, 240, 30])
+  ]
+  const legacyToggle = makeNode({ id: 'legacy-toggle' }, [10, 198, 240, 30], () => open && view === 'advanced', [textLeaf('旧版模型')])
+  legacyToggle.getAttribute = key => ({
+    id: 'legacy-toggle', role: 'menuitem', 'aria-haspopup': 'menu',
+    'aria-expanded': String(legacyOpen), 'aria-controls': legacyOpen ? 'legacy-menu' : null
+  })[key] ?? null
+  modelList.querySelectorAll = selector => selector === rules.submenuToggleSelector && view === 'advanced' && !emptyAdvanced ? [legacyToggle] : []
+  const legacyRadios = [radioRow('GPT-6.1 Sol', [260, 198, 220, 30], () => open && legacyOpen)]
+  const legacyMenu = makeNode({ id: 'legacy-menu', role: 'menu' }, [255, 190, 230, 50], () => open && legacyOpen)
+  legacyMenu.getAttribute = key => key === 'role' ? 'menu' : key === 'aria-labelledby' ? 'legacy-toggle' : null
+  legacyMenu.querySelectorAll = selector => selector === rules.modelSelector ? legacyRadios : []
+  const hiddenRange = makeNode({ role: 'slider', 'aria-hidden': 'true' }, [0, 0, 0, 0], () => false)
+  hiddenRange.getAttribute = key => ({ role: 'slider', 'aria-valuemin': '0', 'aria-valuemax': sliderRange, 'aria-valuenow': sliderNow, 'aria-hidden': 'true' })[key] ?? null
+  const makeTicks = count => Array.from({ length: count }, (_, i) => {
+    const tick = makeNode({ 'data-selected': String(i <= Number(sliderNow)) }, [30 + i * 40, 145, 20, 14], () => open && view === 'simple')
+    tick.getAttribute = key => key === 'data-selected' ? String(i <= Number(sliderNow)) : null
+    return tick
+  })
+  const slider = makeNode({}, [10, 135, 240, 32], () => open && view === 'simple', [hiddenRange])
+  slider.querySelector = selector => selector === '[role="slider"]' ? hiddenRange : null
+  slider.querySelectorAll = selector => selector === rules.sliderTickSelector ? makeTicks(Number(sliderRange) + 1) : []
+  const rootMenu = makeNode({ id: 'chatgpt-root-menu', role: 'menu' }, [10, 60, 250, 200], () => open)
+  rootMenu.getAttribute = key => key === 'role' ? 'menu' : key === 'aria-labelledby' ? 'chatgpt-trigger' : null
+  // Strictly unmount the inactive view from querySelector / querySelectorAll.
+  rootMenu.querySelector = selector => {
+    if (selector === '[data-model-picker-view]') return viewNode
+    if (selector === '[data-explicit-model]') return view === 'simple' ? effortHeader : null
+    if (selector === '[data-model-picker-list]') return view === 'advanced' ? modelList : null
+    if (selector === rules.sliderSelector) return view === 'simple' ? slider : null
+    return null
+  }
+  rootMenu.querySelectorAll = selector => {
+    if (selector === rules.viewToggleSelector) return view === 'simple' && !hideViewToggle ? [viewToggle] : []
+    if (selector === rules.modelSelector) return view === 'advanced' && !emptyAdvanced ? mainRadios : []
+    if (selector === rules.submenuToggleSelector) return view === 'advanced' && !emptyAdvanced ? [legacyToggle] : []
+    return []
+  }
+  let hit = null
+  const context = createContext({
+    PAGE: CHATGPT_PAGE, location: { pathname: '/' }, Date: { now: () => now },
+    focusModeChanging: null, focusModelCache: null, focusEditing: null, fileSend: null,
+    state: { taskPromptGeneration: 1, programmatic: false, awaitingReplySince: 0, pendingQuestion: false },
+    getComposer: () => composer, findStopButton: () => null,
+    queryAll: selectors => selectors.some(s => s.includes('button')) ? [trigger] : [],
+    isVisibleElement: el => !!el?.isConnected && el.visible(), controlDisabled: () => false,
+    collapse: value => String(value || '').replace(/\s+/g, ' ').trim(),
+    innerWidth: 1000, innerHeight: 800, getComputedStyle: () => ({ direction: 'ltr' }),
+    document: {
+      getElementById: id => id === 'chatgpt-root-menu' && open ? rootMenu : id === 'legacy-menu' && open && legacyOpen ? legacyMenu : null,
+      elementFromPoint(x, y) {
+        const candidates = view === 'simple'
+          ? [trigger, ...(hideViewToggle ? [] : [viewToggle]), slider]
+          : [trigger, ...(emptyAdvanced ? [] : mainRadios), ...(emptyAdvanced ? [] : [legacyToggle]), ...(legacyOpen ? legacyRadios : [])]
+        hit = candidates.find(item => {
+          const b = item.getBoundingClientRect()
+          return item.visible() && x >= b.left && x < b.right && y >= b.top && y < b.bottom
+        }) ?? null
+        return hit
+      }
+    },
+    setTimeout(callback, delay) { now += delay; queueMicrotask(callback) },
+    report(payload) {
+      if (payload.count !== step + 1) return
+      step = payload.count
+      queueMicrotask(() => { void dispatchFocusModelClick(contents, payload.focusModelToken, payload.count, () => true, () => true) })
+    }
+  })
+  for (const name of ['focusAsciiModelValue', 'focusChatgptModelLabel', 'focusChatgptModelOptions', 'focusChatgptSubmenuParts',
+    'focusChatgptSelectionLabelModel', 'focusChatgptEffortLabel', 'focusChatgptSliderRange',
+    'focusModelPickerParts', 'focusModelSettingsOf', 'clearFallbackMarkdown']) context[name] = actual(name, context)
+  const api = {}
+  context.focusModelClickPoint = actual('focusModelClickPoint', context)
+  for (const name of ['prepareFocusModelClick', 'finishFocusModelClick', 'updateModelSettings']) api[name] = actual(name, context, true)
+  context.window = { __cmdTerminalInterceptor: api }
+  const contents = {
+    getZoomFactor: () => 1,
+    executeJavaScript: source => Promise.resolve(new Script(source).runInContext(context)),
+    sendInputEvent(event) {
+      if (event.type === 'keyDown' && event.keyCode === 'Escape') { clicks.push('dismiss-legacy'); legacyOpen = false; return }
+      if (event.type === 'mouseMove' && hit === legacyToggle) { clicks.push('hover-legacy'); legacyOpen = true; return }
+      if (event.type !== 'mouseUp') return
+      if (hit === trigger) {
+        clicks.push(open ? 'close' : 'open')
+        open = !open; legacyOpen = false
+        if (open) view = 'simple'
+      } else if (hit === viewToggle) {
+        clicks.push('toggle-advanced')
+        view = 'advanced'
+      } else if (mainRadios.includes(hit)) {
+        const nextModel = hit.querySelector(rules.modelLabelRootSelector).textContent
+        clicks.push('pick:' + nextModel)
+        if (!declineModelClick) {
+          model = nextModel
+          sliderRange = model === 'GPT-6.2 Sol' ? '3' : '4'
+          sliderNow = model === 'GPT-6.2 Sol' ? '0' : '1'
+          effort = model === 'GPT-6.2 Sol' ? 'none' : 'medium'
+        }
+        view = 'simple'
+      } else if (legacyRadios.includes(hit)) {
+        const nextModel = context.focusChatgptModelLabel(hit, rules)
+        clicks.push('pick:' + nextModel)
+        model = nextModel
+        legacyOpen = false; view = 'simple'
+        sliderRange = '4'; sliderNow = '2'; effort = 'high'
+      } else if (hit === slider) {
+        const ticks = slider.querySelectorAll(rules.sliderTickSelector)
+        const idx = ticks.findIndex(t => { const b = t.getBoundingClientRect(); return event.x >= b.left && event.x <= b.right })
+        clicks.push('slider:' + idx)
+        if (idx >= 0) {
+          sliderNow = String(idx)
+          effort = idx === 0 ? (model === 'GPT-6.1 Terra' ? 'low' : 'none') : ['none', 'medium', 'high', 'xhigh', 'max'][idx]
+        }
+      }
+    }
+  }
+  const run = (kind, value = null) => { step = 0; return api.updateModelSettings(kind, value, '/', 'mut-ex-op') }
+  const defaultValue = 'u8:e9bb98e8aea4'
+
+  // 1. Read opens simple -> toggles to advanced -> reads main + legacy -> keeps 0..4 effort from simple.
+  const initial = await run('read')
+  assert.equal(initial.outcome, 'ok')
+  assert.equal(initial.settings.model, defaultValue)
+  assert.equal(initial.settings.effort, 'none')
+  assert.deepEqual(Array.from(initial.settings.models, m => m.label), ['默认', 'GPT-6.3 Astra', 'GPT-6.2 Sol', 'GPT-6.1 Terra', 'GPT-6.1 Sol'])
+  assert.deepEqual(Array.from(initial.settings.efforts, e => e.value), ['none', 'medium', 'high', 'xhigh', 'max'])
+  assert.deepEqual(clicks, ['open', 'toggle-advanced', 'hover-legacy', 'dismiss-legacy', 'close'])
+  assert.equal(open, false)
+  assert.equal(shared.validFocusModelSettings(initial.settings), true)
+
+  // 2. Switching effort in simple view preserves cached models and current default model.
+  clicks.length = 0
+  const med = await run('effort', 'medium')
+  assert.equal(med.outcome, 'ok')
+  assert.equal(med.settings.model, defaultValue)
+  assert.equal(med.settings.effort, 'medium')
+  assert.equal(med.settings.models.length, 5)
+  assert.deepEqual(clicks, ['open', 'slider:1', 'close'])
+
+  // 3. Switching to GPT-6.2 Sol toggles to advanced, flips back to simple (0..3, pos 0 = none), confirms via selection label.
+  clicks.length = 0
+  const sol = await run('model', 'GPT-6.2 Sol')
+  assert.equal(sol.outcome, 'ok')
+  assert.equal(sol.settings.model, 'GPT-6.2 Sol')
+  assert.equal(sol.settings.effort, 'none')
+  assert.deepEqual(Array.from(sol.settings.efforts, e => e.value), ['none', 'medium', 'high', 'xhigh'])
+  assert.deepEqual(clicks, ['open', 'toggle-advanced', 'pick:GPT-6.2 Sol', 'close'])
+
+  // 4. Switching to GPT-6.1 Terra resets pos0 to low on 0..4 slider and confirms selection.
+  const terra = await run('model', 'GPT-6.1 Terra')
+  assert.equal(terra.outcome, 'ok')
+  assert.equal(terra.settings.model, 'GPT-6.1 Terra')
+  assert.equal(terra.settings.effort, 'medium')
+  assert.deepEqual(Array.from(terra.settings.efforts, e => e.value), ['low', 'medium', 'high', 'xhigh', 'max'])
+  const terraLow = await run('effort', 'low')
+  assert.equal(terraLow.outcome, 'ok')
+  assert.equal(terraLow.settings.effort, 'low')
+
+  // 5. Rejected click on GPT-6.2 Sol that returns to simple with GPT-6.1 Terra still shown fails closed.
+  declineModelClick = true
+  const rejected = await run('model', 'GPT-6.2 Sol')
+  assert.equal(rejected.outcome, 'unknown')
+  assert.equal(rejected.reason, 'selection-unconfirmed')
+  declineModelClick = false
+
+  // 6. Switching back to 默认 (explicit flips true -> false with inline label "ChatGPT") confirms cleanly.
+  const backDefault = await run('model', defaultValue)
+  assert.equal(backDefault.outcome, 'ok')
+  assert.equal(backDefault.settings.model, defaultValue)
+  assert.equal(backDefault.settings.effort, 'medium')
+
+  // 7. Switching to legacy model GPT-6.1 Sol and refreshing keeps selection + efforts.
+  const legacyPick = await run('model', 'GPT-6.1 Sol')
+  assert.equal(legacyPick.outcome, 'ok')
+  assert.equal(legacyPick.settings.model, 'GPT-6.1 Sol')
+  assert.equal(legacyPick.settings.effort, 'high')
+  const legacyRefresh = await run('read')
+  assert.equal(legacyRefresh.outcome, 'ok')
+  assert.equal(legacyRefresh.settings.model, 'GPT-6.1 Sol')
+  assert.equal(legacyRefresh.settings.effort, 'high')
+
+  // 8. Missing view toggle fails closed with model-options-missing.
+  hideViewToggle = true
+  const noToggle = await run('read')
+  assert.equal(noToggle.outcome, 'unavailable')
+  assert.equal(noToggle.reason, 'model-options-missing')
+  hideViewToggle = false
+
+  // 9. Empty advanced list after toggling still reports model-options-missing.
+  emptyAdvanced = true
+  const emptyList = await run('read')
+  assert.equal(emptyList.outcome, 'unavailable')
+  assert.equal(emptyList.reason, 'model-options-missing')
+  emptyAdvanced = false
+  assert.equal(composer.draft, 'keep draft')
+})
+
+test('ChatGPT switching from explicit model to uncached inline default confirms the explicit true->false transition', async () => {
+  let open = false, view = 'simple', model = 'GPT-6.2 Sol', effort = 'medium', now = 0, step = 0
+  const rules = CHATGPT_PAGE.focus.modelSettings
+  const textLeaf = value => ({ nodeType: 3, nodeValue: value })
+  const makeNode = (attributes = {}, box = [0, 0, 0, 0], visible = () => true, children = []) => ({
+    nodeType: 1, id: attributes.id || '', isConnected: true, visible, childNodes: children,
+    get textContent() { return children.map(c => c.nodeType === 3 ? c.nodeValue : c.textContent).join('') },
+    getAttribute(key) { return attributes[key] ?? null },
+    contains(other) { return this === other || children.some(c => c.nodeType === 1 && c.contains(other)) },
+    closest(selector) { return selector.includes('aria-hidden') && !this.visible() ? {} : null },
+    matches() { return false },
+    querySelector(selector) {
+      if (selector === rules.modelLabelRootSelector) return children.find(c => c.nodeType === 1 && c.getAttribute('data-menu-row-content') !== null) || null
+      if (selector === rules.selectionLabelSelector) return children.find(c => c.nodeType === 1 && c.getAttribute('data-model-selection-label') !== null) || null
+      return null
+    },
+    querySelectorAll() { return [] },
+    getBoundingClientRect() { return { left: box[0], top: box[1], width: box[2], height: box[3], right: box[0] + box[2], bottom: box[1] + box[3] } }
+  })
+  const radioRow = (label, box) => {
+    const rowContent = makeNode({ 'data-menu-row-content': '' }, box, () => open && view === 'advanced', [makeNode({}, box, () => open && view === 'advanced', [textLeaf(label)])])
+    const row = makeNode({ role: 'menuitemradio' }, box, () => open && view === 'advanced', [rowContent])
+    row.getAttribute = key => key === 'role' ? 'menuitemradio' : key === 'aria-checked' ? String(model === label) : null
+    return row
+  }
+  const trigger = makeNode({ id: 't' }, [10, 10, 160, 32], () => true)
+  trigger.getAttribute = key => ({ 'aria-haspopup': 'menu', 'aria-expanded': String(open), 'aria-controls': open ? 'm' : null, [rules.effortAttribute]: effort })[key] ?? null
+  const selLabel = makeNode({ 'data-model-selection-label': '' }, [20, 75, 120, 20], () => open && view === 'simple', [])
+  Object.defineProperty(selLabel, 'textContent', { get: () => model === '默认' ? 'ChatGPT' : model.replace(/^GPT[- ]+/i, '') })
+  const viewToggle = makeNode({}, [10, 70, 240, 32], () => open && view === 'simple', [selLabel])
+  const effortHeader = makeNode({}, [10, 66, 240, 36], () => open && view === 'simple')
+  effortHeader.getAttribute = key => key === 'data-explicit-model' ? String(model !== '默认') : null
+  const viewNode = makeNode({}, [10, 60, 250, 200], () => open)
+  viewNode.getAttribute = key => key === 'data-model-picker-view' ? view : null
+  const modelList = makeNode({}, [10, 66, 240, 120], () => open && view === 'advanced')
+  const mainRadios = [radioRow('默认', [10, 70, 240, 30]), radioRow('GPT-6.2 Sol', [10, 102, 240, 30])]
+  const hiddenRange = makeNode({ role: 'slider', 'aria-hidden': 'true' }, [0, 0, 0, 0], () => false)
+  hiddenRange.getAttribute = key => ({ role: 'slider', 'aria-valuemin': '0', 'aria-valuemax': '4', 'aria-valuenow': '1', 'aria-hidden': 'true' })[key] ?? null
+  const slider = makeNode({}, [10, 135, 240, 32], () => open && view === 'simple', [hiddenRange])
+  slider.querySelector = selector => selector === '[role="slider"]' ? hiddenRange : null
+  const rootMenu = makeNode({ id: 'm', role: 'menu' }, [10, 60, 250, 200], () => open)
+  rootMenu.getAttribute = key => key === 'role' ? 'menu' : key === 'aria-labelledby' ? 't' : null
+  rootMenu.querySelector = selector => ({ '[data-model-picker-view]': viewNode, '[data-explicit-model]': view === 'simple' ? effortHeader : null,
+    '[data-model-picker-list]': view === 'advanced' ? modelList : null, [rules.sliderSelector]: view === 'simple' ? slider : null })[selector] ?? null
+  rootMenu.querySelectorAll = selector => selector === rules.viewToggleSelector && view === 'simple' ? [viewToggle] :
+    selector === rules.modelSelector && view === 'advanced' ? mainRadios : []
+  let hit = null
+  const context = createContext({
+    PAGE: CHATGPT_PAGE, location: { pathname: '/' }, Date: { now: () => now },
+    focusModeChanging: null, focusModelCache: null, focusEditing: null, fileSend: null,
+    state: { taskPromptGeneration: 1, programmatic: false, awaitingReplySince: 0, pendingQuestion: false },
+    getComposer: () => ({}), findStopButton: () => null,
+    queryAll: () => [trigger], isVisibleElement: el => !!el?.isConnected && el.visible(), controlDisabled: () => false,
+    collapse: value => String(value || '').replace(/\s+/g, ' ').trim(),
+    innerWidth: 1000, innerHeight: 800, getComputedStyle: () => ({ direction: 'ltr' }),
+    document: {
+      getElementById: id => id === 'm' && open ? rootMenu : null,
+      elementFromPoint(x, y) {
+        const candidates = view === 'simple' ? [trigger, viewToggle, slider] : [trigger, ...mainRadios]
+        hit = candidates.find(item => { const b = item.getBoundingClientRect(); return item.visible() && x >= b.left && x < b.right && y >= b.top && y < b.bottom }) ?? null
+        return hit
+      }
+    },
+    setTimeout(callback, delay) { now += delay; queueMicrotask(callback) },
+    report(payload) {
+      if (payload.count !== step + 1) return
+      step = payload.count
+      queueMicrotask(() => { void dispatchFocusModelClick(contents, payload.focusModelToken, payload.count, () => true, () => true) })
+    }
+  })
+  for (const name of ['focusAsciiModelValue', 'focusChatgptModelLabel', 'focusChatgptModelOptions', 'focusChatgptSubmenuParts',
+    'focusChatgptSelectionLabelModel', 'focusChatgptEffortLabel', 'focusChatgptSliderRange',
+    'focusModelPickerParts', 'focusModelSettingsOf', 'clearFallbackMarkdown']) context[name] = actual(name, context)
+  const api = {}
+  context.focusModelClickPoint = actual('focusModelClickPoint', context)
+  for (const name of ['prepareFocusModelClick', 'finishFocusModelClick', 'updateModelSettings']) api[name] = actual(name, context, true)
+  context.window = { __cmdTerminalInterceptor: api }
+  const contents = {
+    getZoomFactor: () => 1,
+    executeJavaScript: source => Promise.resolve(new Script(source).runInContext(context)),
+    sendInputEvent(event) {
+      if (event.type !== 'mouseUp') return
+      if (hit === trigger) { open = !open; if (open) view = 'simple' }
+      else if (hit === viewToggle) view = 'advanced'
+      else if (mainRadios.includes(hit)) { model = hit.querySelector(rules.modelLabelRootSelector).textContent; view = 'simple' }
+    }
+  }
+  const run = (kind, value = null) => { step = 0; return api.updateModelSettings(kind, value, '/', 'inline-op') }
+  const first = await run('read')
+  assert.equal(first.outcome, 'ok')
+  assert.equal(first.settings.model, 'GPT-6.2 Sol')
+  const switched = await run('model', 'u8:e9bb98e8aea4')
+  assert.equal(switched.outcome, 'ok')
+  assert.equal(switched.settings.model, 'u8:e9bb98e8aea4')
+  assert.equal(context.focusModelSettingsOf().model, 'u8:e9bb98e8aea4')
+})

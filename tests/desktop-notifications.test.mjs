@@ -231,20 +231,21 @@ test('the latest click during startup wins and a deleted session falls back with
 const runtimeAst = ts.createSourceFile('session-runtime.ts', readFileSync(new URL('../src/main/session-runtime.ts', import.meta.url), 'utf8'),
   ts.ScriptTarget.ES2022, true)
 const runtimeClass = runtimeAst.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'SessionRuntime')
-const methodNames = ['focusNotification', 'notificationTarget', 'notifyQuestion', 'notifyTaskCompleted']
+const methodNames = ['focusNotification', 'notificationTarget', 'notifyQuestion', 'notifyTaskCompleted', 'notifyUsageLimit', 'notifyHumanVerification']
 const methods = methodNames.map(name => runtimeClass.members.find(node => node.name?.getText(runtimeAst) === name).getText(runtimeAst)).join('\n')
 function runtime() {
   const notifications = [], calls = []
   const Subject = new Script(compile(`class Subject { ${methods} }\nmodule.exports = Subject`))
   const module = { exports: {} }
-  Subject.runInNewContext({ module, exports: module.exports, showDesktopNotification(value, title, body, callback) {
+  Subject.runInNewContext({ module, exports: module.exports, ...types, isEphemeralConversation: platforms.isEphemeralConversation,
+    showDesktopNotification(value, title, body, callback) {
     notifications.push({ value, title, body, callback })
   } })
   const state = { conversationId: target.conversationId }
   const subject = Object.assign(new module.exports(), {
     id: target.sessionId, disposed: false, active: false, taskEnded: false, activePlatformId: target.platformId,
     options: { onTaskCompleted() {} }, window: null,
-    embed: { getState: () => state }, completedTaskNotifications: new Set(),
+    embed: { getState: () => state }, getEmbedState: () => state, activeEmbed: () => ({}), completedTaskNotifications: new Set(),
     taskCoordinator: { hasError: () => false, completionNotificationAllowed: () => true, completedTaskId: () => 'task-one' },
     focus() { calls.push(['focus', this.id]); return true },
     switchPlatform(id) { calls.push(['platform', id]); this.activePlatformId = id; return true },
@@ -253,6 +254,19 @@ function runtime() {
   })
   return { subject, state, notifications, calls }
 }
+
+test('quota and verification notifications use the originating platform without flashing the Mac window', () => {
+  const f = runtime()
+  f.subject.window = { isDestroyed: () => false, isFocused: () => false, flashFrame: () => assert.fail('unexpected flash') }
+  f.subject.customTitle = '研究组'
+  f.subject.activePlatformId = 'deepseek'
+  f.subject.notifyHumanVerification('DeepSeek', { message: '请完成真人验证' })
+  f.subject.activePlatformId = 'claude'
+  f.subject.notifyUsageLimit('Claude', { message: '已达用量上限' })
+  assert.deepEqual(f.notifications.map(n => n.value.platformId), ['deepseek', 'claude'])
+  assert.match(f.notifications[0].body, /研究组.*请完成真人验证/)
+  assert.match(f.notifications[1].title, /Claude.*额度/)
+})
 
 test('question and completion notifications capture the original conversation before a later switch', () => {
   for (const notify of [subject => subject.notifyQuestion('问题?', 1), subject => subject.notifyTaskCompleted('任务完成')]) {

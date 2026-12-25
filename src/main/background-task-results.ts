@@ -152,7 +152,7 @@ export class BackgroundTaskResults {
     kind: BackgroundTaskNotificationKind = 'finished'): (task: BackgroundTask) => void {
     const route = { ...owner }
     const key = ownerKey(route)
-    const account = route.accountId === undefined ? null : accountKey(route.platformId, route.accountId)
+    const account = accountKey(route.platformId, route.accountId ?? 'default')
     const generation = this.generations.get(key) ?? 0
     const cancellationEpoch = this.cancellationEpoch
     return task => {
@@ -161,7 +161,7 @@ export class BackgroundTaskResults {
       const notificationId = `${kind}:${task.id}`
       if (this.disposed || this.known.has(notificationId)) return
       this.known.add(notificationId)
-      if (account !== null && this.removedAccounts.has(account)) {
+      if (this.removedAccounts.has(account)) {
         this.deps.onStatus(task.id, 'cancelled', '原 AI 账号已删除，自动回传已取消。后台进程和日志保留。', kind)
         return
       }
@@ -197,7 +197,7 @@ export class BackgroundTaskResults {
   /** The task manager persists the cancellation for the removed account. */
   discardAccount(platformId: string, accountId: string): void {
     this.removedAccounts.add(accountKey(platformId, accountId))
-    this.discardPending(owner => owner.platformId === platformId && owner.accountId === accountId)
+    this.discardPending(owner => owner.platformId === platformId && (owner.accountId ?? 'default') === accountId)
   }
 
   private discardPending(matches: (owner: BackgroundTaskResultOwner) => boolean): [string, PendingResult][] {

@@ -13,7 +13,7 @@ const source = readFileSync(new URL('../src/main/embed.ts', import.meta.url), 'u
 const ast = ts.createSourceFile('embed.ts', source, ts.ScriptTarget.Latest, true)
 const declaration = ast.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'ChatGptEmbed')
 const methods = ['applyBounds', 'setBounds', 'setVisible', 'keepRenderingWhileHidden', 'readFocusSnapshot',
-  'idleBackgroundThrottled', 'backgroundThrottleBlockReason', 'readBackgroundIdle', 'isIdleBackgroundThrottled',
+  'humanVerification', 'canUnloadPage', 'idleBackgroundThrottled', 'backgroundThrottleBlockReason', 'readBackgroundIdle', 'isIdleBackgroundThrottled',
   'setIdleBackgroundThrottling', 'startThrottleProbe', 'stopThrottleProbe']
 const code = compile('export class Embed {\n' +
   declaration.members.filter(node => methods.includes(node.name?.getText(ast))).map(node => node.getText(ast)).join('\n') + '}')
@@ -101,6 +101,19 @@ test('an idle hidden ChatGPT view stays throttled during layout and resumes befo
   f.embed.setVisible(true)
   assert.equal(f.embed.isIdleBackgroundThrottled(), false)
   assert.deepEqual(f.calls.slice(-3), [['throttle', false], ['bounds'], ['visible', true]])
+})
+
+test('verification appearing during the idle check prevents background unload', async () => {
+  const f = fixture()
+  Object.assign(f.embed, { platform: { id: 'deepseek' }, firstLoadDone: true, botCheckSince: null })
+  let resolve
+  f.contents.executeJavaScript = () => new Promise(done => { resolve = done })
+  const idle = f.embed.canUnloadPage()
+  f.embed.humanVerification = { message: '真人验证', path: f.raw.path, detectedAt: 1 }
+  resolve(true)
+  assert.equal(await idle, false)
+  f.contents.executeJavaScript = () => assert.fail('already blocked')
+  assert.equal(await f.embed.canUnloadPage(), false)
 })
 
 test('an idle result from before a same-URL reload cannot throttle the new document', async () => {

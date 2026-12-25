@@ -1,0 +1,332 @@
+// Offline regression: node --test tests/remote-shared-command-delivery.test.mjs
+// In-memory records and fake remote shells only; no Electron, SSH, database or network.
+import assert from 'node:assert/strict'
+import * as crypto from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { test } from 'node:test'
+import { Script } from 'node:vm'
+import ts from 'typescript'
+import { taskContextModule } from './fixtures/task-context-module.mjs'
+import { terminalTranscriptModule } from './fixtures/terminal-transcript-module.mjs'
+
+const commandsCompiled = ts.transpileModule(
+  readFileSync(new URL('../src/main/commands.ts', import.meta.url), 'utf8'),
+  { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }
+).outputText
+const backgroundProtocol = {}
+new Script(
+  ts.transpileModule(
+    readFileSync(new URL('../src/shared/background-tasks.ts', import.meta.url), 'utf8'),
+    { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }
+  ).outputText
+).runInNewContext({
+  exports: backgroundProtocol,
+  require(name) {
+    assert.equal(name, './autonomous-task')
+    return taskContextModule
+  }
+})
+
+function deferred() {
+  let resolve
+  let reject
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej })
+  return { promise, resolve, reject }
+}
+
+function makeShell(cwd = '/root', runImpl) {
+  return {
+    kind: 'posix',
+    label: 'Shell',
+    probeCommand: 'echo probe',
+    alive: true,
+    running: false,
+    cwd,
+    async run(command, timeoutMs) {
+      this.running = true
+      try {
+        const result = await runImpl(command, timeoutMs)
+        if (result.cwd) this.cwd = result.cwd
+        return result
+      } finally {
+        this.running = false
+      }
+    },
+    async interrupt() { this.running = false; return true },
+    async whenQuiescent() {},
+    dispose() {}
+  }
+}
+
+function fixture(t, options = {}) {
+  const records = new Map()
+  const sent = []
+  const diagnostics = []
+  const runs = []
+  let activeConversation = 'chat-a'
+  let sshAttached = true
+  let connectionKey = options.connectionKey
+  let remote = makeShell('/root', async (command, timeoutMs) => {
+    runs.push({ command, timeoutMs })
+    if (options.run) return options.run(command, timeoutMs)
+    return {
+      output: 'ok output',
+      exitCode: 0,
+      timedOut: false,
+      interrupted: false,
+      rejected: false,
+      sessionLost: false,
+      cwd: '/root'
+    }
+  })
+
+  const exports = {}
+  new Script(commandsCompiled, { filename: 'commands.cjs' }).runInNewContext({
+    exports, process, console, setTimeout, clearTimeout, AbortController,
+    require(id) {
+      if (id === 'node:crypto') return crypto
+      if (id === './shell') return { ConversationShell: class {}, IDLE_TIMEOUT_MS: 300000, MAX_RUNTIME_MS: 1800000 }
+      if (id === '../shared/file-requests') return { parseReadFilesRequest: () => assert.fail('unexpected file request') }
+      if (id === '../shared/background-tasks') return backgroundProtocol
+      if (id === './terminal-transcript-buffer') return terminalTranscriptModule
+      assert.fail(`unexpected dependency: ${id}`)
+    }
+  })
+
+  const released = []
+  const runner = new exports.CommandRunner({
+    store: {
+      getExecution: id => records.get(id) ?? null,
+      createExecution(record) {
+        if (records.has(record.messageId)) return false
+        records.set(record.messageId, {
+          ...record,
+          kind: 'command',
+          fileRequest: null,
+          deliveryStatus: null,
+          exitCode: null,
+          output: '',
+          startedAt: null,
+          finishedAt: null
+        })
+        return true
+      },
+      listExecutions: id => [...records.values()].filter(r => r.conversationId === id),
+      setExecutionStatus: (id, status) => { records.get(id).status = status },
+      finishExecution: (id, outcome) => Object.assign(records.get(id), outcome),
+      saveRecentCommandJson() {},
+      listRecentCommandJson: () => [],
+      appendConversationMessage() {},
+      interruptRunningCommands() {}
+    },
+    currentConversationId: () => activeConversation,
+    terminalModeEnabled: () => true,
+    remoteShell: () => remote,
+    ...(options.useConnectionKey ? {
+      remoteConnectionKey: () => connectionKey,
+      remoteExecutionReady: () => !sshAttached || !!remote
+    } : {}),
+    needsRemoteCommandAdmission: () => true,
+    acquireRemoteCommand: async (record, signal, conditions) => {
+      if (options.acquire) await options.acquire(record, signal, conditions)
+      return { release: () => released.push(record.messageId) }
+    },
+    onCommandDiagnostic: d => diagnostics.push(d),
+    onExecutionChanged() {},
+    onTerminalChanged() {},
+    onRemoteLine() {},
+    onRemoteOutput() {},
+    onTaskCompleted() {},
+    async sendRawToPage(text, _ctx, convId, msgId) {
+      sent.push({ text, convId, msgId })
+      return 'ok'
+    }
+  }, '/local')
+
+  runner.restoreMode(options.mode ?? 'auto')
+  t.after(() => runner.disposeAll())
+
+  const enqueue = (messageId, command = 'echo hi') => {
+    records.set(messageId, {
+      messageId,
+      conversationId: 'chat-a',
+      kind: 'command',
+      fileRequest: null,
+      deliveryStatus: null,
+      command,
+      description: 'test',
+      timeoutSeconds: 60,
+      status: 'pending',
+      exitCode: null,
+      output: '',
+      createdAt: Date.now(),
+      startedAt: null,
+      finishedAt: null
+    })
+  }
+
+  const settled = async () => {
+    for (let i = 0; i < 40; i++) {
+      await new Promise(setImmediate)
+      if (!runner.hasInFlightWork()) return
+    }
+    assert.fail('command runner stayed in flight')
+  }
+
+  return {
+    runner, records, sent, diagnostics, runs, released, enqueue, settled,
+    replaceRemote: next => { remote = next },
+    setConnectionKey: next => { connectionKey = next },
+    setSshAttached: next => { sshAttached = next },
+    switchConversation: id => { activeConversation = id }
+  }
+}
+
+test('shared remote command delivers output after finishExecution marks it done', async t => {
+  const f = fixture(t)
+  f.enqueue('cmd-done')
+  await f.runner.runExecution('cmd-done')
+  await f.settled()
+
+  assert.equal(f.records.get('cmd-done').status, 'done')
+  assert.equal(f.sent.length, 1)
+  assert.match(f.sent[0].text, /ok output/)
+  assert.equal(f.sent[0].convId, 'chat-a')
+  assert.equal(f.sent[0].msgId, 'cmd-done')
+  assert.ok(f.diagnostics.some(d => d.event === 'delivery' && d.deliveryOutcome === 'ok'))
+  assert.deepEqual(f.released, ['cmd-done'])
+})
+
+test('shared remote command delivers failed and timed-out results', async t => {
+  for (const [id, result, expectedStatus] of [
+    ['cmd-fail', { output: 'boom', exitCode: 2, timedOut: false, interrupted: false, rejected: false, sessionLost: false, cwd: '/root' }, 'failed'],
+    ['cmd-timeout', { output: 'partial', exitCode: null, timedOut: true, interrupted: false, rejected: false, sessionLost: false, cwd: '/root' }, 'timeout']
+  ]) {
+    const f = fixture(t, { run: async () => result })
+    f.enqueue(id)
+    await f.runner.runExecution(id)
+    await f.settled()
+
+    assert.equal(f.records.get(id).status, expectedStatus)
+    assert.equal(f.sent.length, 1)
+    assert.ok(f.diagnostics.some(d => d.event === 'delivery' && d.deliveryOutcome === 'ok'))
+  }
+})
+
+test('shared remote command suppresses delivery when approvalCurrent or remoteShell changes mid-run', async t => {
+  const hold1 = deferred()
+  const f1 = fixture(t, { run: () => hold1.promise })
+  let approved = true
+  f1.enqueue('cmd-revoked')
+  const p1 = f1.runner.runExecution('cmd-revoked', () => approved)
+  await new Promise(setImmediate)
+  approved = false
+  hold1.resolve({ output: 'late', exitCode: 0, timedOut: false, interrupted: false, rejected: false, sessionLost: false, cwd: '/root' })
+  await p1
+  await f1.settled()
+  assert.equal(f1.records.get('cmd-revoked').status, 'done')
+  assert.equal(f1.sent.length, 0)
+  assert.ok(f1.diagnostics.some(d => d.event === 'delivery' && d.reason === 'ownership-changed'))
+
+  const hold2 = deferred()
+  const f2 = fixture(t, { run: () => hold2.promise })
+  f2.enqueue('cmd-swapped')
+  const p2 = f2.runner.runExecution('cmd-swapped')
+  await new Promise(setImmediate)
+  f2.replaceRemote(makeShell('/other', async () => assert.fail('must not run on new shell')))
+  hold2.resolve({ output: 'old host', exitCode: 0, timedOut: false, interrupted: false, rejected: false, sessionLost: false, cwd: '/root' })
+  await p2
+  await f2.settled()
+  assert.equal(f2.records.get('cmd-swapped').status, 'done')
+  assert.equal(f2.sent.length, 0)
+  assert.ok(f2.diagnostics.some(d => d.event === 'delivery' && d.reason === 'ownership-changed'))
+})
+
+test('shared remote timeout and sessionLost deliver when the same SSH connection reopens its exec channel', async t => {
+  for (const [id, result, expectedStatus] of [
+    ['cmd-reopen-timeout', { output: '', exitCode: null, timedOut: 'ceiling', timeoutMs: 60000, interrupted: false, rejected: false, sessionLost: false, cwd: '/root' }, 'timeout'],
+    ['cmd-reopen-lost', { output: 'bye', exitCode: null, timedOut: false, interrupted: false, rejected: false, sessionLost: true, cwd: '/root' }, 'failed']
+  ]) {
+    const conn = {}
+    const hold = deferred()
+    const f = fixture(t, { useConnectionKey: true, connectionKey: conn, run: () => hold.promise })
+    f.enqueue(id)
+    const run = f.runner.runExecution(id)
+    await new Promise(setImmediate)
+    // Simulate SshManager.onClosed(false): exec becomes null while the SSH client stays the same.
+    f.replaceRemote(null)
+    hold.resolve(result)
+    await run
+    await f.settled()
+
+    assert.equal(f.records.get(id).status, expectedStatus)
+    assert.ok(f.diagnostics.some(d => d.event === 'finished' && d.enabled === true))
+    assert.equal(f.sent.length, 1)
+    assert.ok(f.diagnostics.some(d => d.event === 'delivery' && d.deliveryOutcome === 'ok'))
+    assert.deepEqual(f.released, [id])
+  }
+})
+
+test('shared remote timeout suppresses delivery when SSH connection key changes or disconnects', async t => {
+  for (const [id, nextKey] of [['cmd-disconnected', null], ['cmd-reconnected', {}]]) {
+    const conn = {}
+    const hold = deferred()
+    const f = fixture(t, { useConnectionKey: true, connectionKey: conn, run: () => hold.promise })
+    f.enqueue(id)
+    const run = f.runner.runExecution(id)
+    await new Promise(setImmediate)
+    f.replaceRemote(null)
+    f.setConnectionKey(nextKey)
+    hold.resolve({ output: '', exitCode: null, timedOut: 'ceiling', timeoutMs: 60000, interrupted: false, rejected: false, sessionLost: false, cwd: '/root' })
+    await run
+    await f.settled()
+
+    assert.equal(f.records.get(id).status, 'timeout')
+    assert.equal(f.sent.length, 0)
+    assert.ok(f.diagnostics.some(d => d.event === 'delivery' && d.reason === 'ownership-changed'))
+  }
+})
+
+test('group SSH with no exec channel still stores detected commands without executing locally', async t => {
+  const f = fixture(t, { useConnectionKey: true, connectionKey: {} })
+  f.replaceRemote(null)
+  f.setSshAttached(true)
+  assert.equal(f.runner.handleDetected({ command: 'echo test', description: 'reopen window', timeoutSeconds: 60, messageId: 'cmd-reopen-window', live: true }), true)
+  await f.settled()
+
+  assert.equal(f.records.get('cmd-reopen-window').status, 'pending')
+  assert.equal(f.runs.length, 0)
+  assert.equal(f.sent.length, 0)
+  assert.equal(f.runner.runRecentCommand('chat-a', 'cmd-reopen-window'), 'busy')
+})
+
+test('shared remote command logs conversation-changed instead of silently dropping delivery', async t => {
+  const hold = deferred()
+  const f = fixture(t, { run: () => hold.promise })
+  f.enqueue('cmd-conv')
+  const run = f.runner.runExecution('cmd-conv')
+  await new Promise(setImmediate)
+  f.switchConversation('chat-b')
+  hold.resolve({ output: 'wrong chat', exitCode: 0, timedOut: false, interrupted: false, rejected: false, sessionLost: false, cwd: '/root' })
+  await run
+  await f.settled()
+
+  assert.equal(f.sent.length, 0)
+  assert.ok(f.diagnostics.some(d => d.event === 'delivery' && d.reason === 'conversation-changed'))
+})
+
+test('shared remote command still refuses to execute when skipped during admission', async t => {
+  const gate = deferred()
+  const f = fixture(t, { acquire: () => gate.promise })
+  f.enqueue('cmd-skipped')
+  const run = f.runner.runExecution('cmd-skipped')
+  await new Promise(setImmediate)
+  f.records.get('cmd-skipped').status = 'skipped'
+  gate.resolve()
+  await run
+  await f.settled()
+
+  assert.equal(f.runs.length, 0)
+  assert.equal(f.sent.length, 0)
+  assert.deepEqual(f.released, ['cmd-skipped'])
+})

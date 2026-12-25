@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { focusOwnerAccountId } from '../shared/focus-chat'
+import { DEFAULT_PLATFORM_ACCOUNT_ID } from '../shared/platform-accounts'
 import type { AccountPlatformId } from '../shared/platform-accounts'
 import { parseScheduledTaskRequest, scheduleLabel } from '../shared/scheduled-tasks'
 import type { ScheduledTask, ScheduledTaskAction, ScheduledTaskDraft, ScheduledTaskManagementRequest, ScheduledTaskRequest, ScheduledTaskRun, ScheduledTaskTarget } from '../shared/scheduled-tasks'
@@ -177,7 +178,7 @@ export class ScheduledTasks {
     for (const runId of this.sending.keys()) {
       const run = this.store.run(runId)
       const task = run ? this.store.get(run.taskId) : undefined
-      if (task?.owner.platformId === platformId && focusOwnerAccountId(task.owner) === accountId) return true
+      if (task?.owner.platformId === platformId && (focusOwnerAccountId(task.owner) ?? DEFAULT_PLATFORM_ACCOUNT_ID) === accountId) return true
     }
     return false
   }

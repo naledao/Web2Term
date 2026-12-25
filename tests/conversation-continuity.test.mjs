@@ -226,7 +226,7 @@ function runtimeFixture() {
     { id: '22222222-2222-4222-8222-222222222222', label: '备用账号', hasQuota: true }
   ]
   let currentAccountId = DEFAULT_PLATFORM_ACCOUNT_ID
-  const exports = {}, names = ['adoptCompaction', 'readFocusExecutionOutput', 'getEmbedState']
+  const exports = {}, names = ['adoptCompaction', 'readFocusExecutionOutput', 'getEmbedState', 'decorateEmbedState']
   const methods = runtimeClass.members.filter(node => names.includes(node.name?.getText(ast)))
   new Script(ts.transpileModule('class Runtime {' + methods.map(node => node.getText(ast)).join('\n') + '} exports.Runtime = Runtime', {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }

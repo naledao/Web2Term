@@ -12,6 +12,8 @@ import { isEphemeralConversation, platformById } from '../shared/platforms'
 
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 const ATTACHMENT_UPLOAD_WAIT_TIMEOUT_MS = 300_000
+const FILE_INPUT_WAIT_TIMEOUT_MS = 3000
+const FILE_INPUT_RETRY_INTERVAL_MS = 200
 const PAGE_CALL_TIMEOUT_MS = 8000
 const CONFIRM_CALL_TIMEOUT_MS = 5000
 const RELEASE_CALL_TIMEOUT_MS = 3000
@@ -180,8 +182,13 @@ function diagnosticSnapshot(value: unknown): Record<string, unknown> {
   const result: Record<string, unknown> = {}
   for (const key of ['status', 'rootFound', 'rootIsForm', 'images', 'imagesExpected', 'cards', 'namesSeen', 'nameSourceCount', 'missingNameCount', 'uploading', 'error', 'inputFiles', 'composerFound', 'sendFound', 'sendDisabled', 'draftEmpty', 'stopFound', 'draftCleared', 'newTurnSeen', 'turnFilesSeen', 'captionSeen', 'captionPrefixSeen', 'turnTextLength', 'captionLength', 'edited',
     'turnIdPresent', 'turnIdKnown', 'turnVisible', 'hiddenUserTurnCount', 'newTurnCount', 'baselineTurnIdCount', 'turnPosition', 'baselinePosition', 'turnKeyPresent', 'turnKeyKnown', 'baselineKeyCount', 'userTurnCount', 'baselinePositionAvailable', 'menuCount', 'localEntryCount', 'captionEntryCount', 'entryAmbiguous', 'entryClicked', 'localSelectorAllCount', 'hasFocus', 'composerEmpty',
-    'draftCardCount', 'draftImageCount', 'draftInputFileCount', 'draftUploading', 'draftError', 'draftEvidence', 'programmatic', 'hasFileSend', 'fileSendMatches', 'fileSendSelected', 'fileSendEdited', 'fileSendSubmitted']) {
+    'draftCardCount', 'draftImageCount', 'draftInputFileCount', 'draftUploading', 'draftError', 'draftEvidence', 'programmatic', 'hasFileSend', 'fileSendMatches', 'fileSendSelected', 'fileSendEdited', 'fileSendSubmitted',
+    'previousInputConnected', 'inputCount', 'nearbyInputCount', 'eligibleInputCount', 'refreshAttempts', 'nodeLookupAttempts']) {
     if (typeof snapshot[key] === 'boolean' || typeof snapshot[key] === 'number' || (key === 'status' && typeof snapshot[key] === 'string')) result[key] = snapshot[key]
+  }
+  if (['missing-file-send', 'token-mismatch', 'already-selected', 'file-send-edited', 'not-programmatic',
+    'composer-missing', 'composer-not-empty', 'root-missing', 'input-missing', 'input-incompatible', 'input-ambiguous', 'ok'].includes(String(snapshot.reason))) {
+    result.reason = snapshot.reason
   }
   sanitizeChooserDiagnostics(snapshot, result)
   if (snapshot.composerVisibility && typeof snapshot.composerVisibility === 'object') {
@@ -346,16 +353,18 @@ function diagnosticSnapshot(value: unknown): Record<string, unknown> {
     const safe: Record<string, boolean | number | string> = {
       ...pick(raw, [
         'rootTextLength', 'rootInnerTextLength', 'userMessageTextLength', 'plainExpectedLength', 'plainTurnLength', 'plainRootLength',
-        'mdExpectedLength', 'wordExpectedLength', 'rawMatchedPrefixLength', 'plainMatchedPrefixLength', 'rootPlainMatchedPrefixLength',
-        'mdMatchedPrefixLength', 'wordMatchedPrefixLength', 'pCount', 'ulCount', 'olCount', 'liCount', 'codeCount', 'preCount',
-        'strongCount', 'emCount', 'blockquoteCount', 'tableCount', 'buttonCount', 'userMessageFound', 'mdFullSeen', 'mdPrefixSeen', 'wordFullSeen',
+        'mdExpectedLength', 'mdWordExpectedLength', 'wordExpectedLength', 'rawMatchedPrefixLength', 'plainMatchedPrefixLength', 'rootPlainMatchedPrefixLength',
+        'mdMatchedPrefixLength', 'mdWordMatchedPrefixLength', 'wordMatchedPrefixLength', 'pCount', 'ulCount', 'olCount', 'liCount', 'codeCount', 'preCount',
+        'strongCount', 'emCount', 'blockquoteCount', 'tableCount', 'buttonCount', 'userMessageFound', 'mdFullSeen', 'mdPrefixSeen',
+        'mdWordFullSeen', 'mdWordPrefixSeen', 'wordFullSeen',
         'wordPrefixSeen', 'rootHead24Seen', 'rootMid24Seen', 'rootTail24Seen', 'collapseToggleSeen', 'expectedHasBacktick',
         'expectedHasAsterisk', 'expectedHasListMarker', 'expectedHasNewline', 'expectedHasSentinel', 'turnHasSentinel'
       ])
     }
     const charKinds = ['end', 'none', 'backtick', 'tilde', 'asterisk', 'underscore', 'dash', 'plus', 'hash', 'gt', 'lt', 'amp',
       'bracket', 'paren', 'cjk-paren', 'colon', 'pipe', 'bullet', 'backslash', 'quote', 'invisible', 'han', 'alnum', 'other']
-    for (const key of ['expectedCharKind', 'actualCharKind', 'expectedNextKind', 'actualNextKind']) {
+    for (const key of ['expectedCharKind', 'actualCharKind', 'expectedNextKind', 'actualNextKind',
+      'mdExpectedCharKind', 'mdActualCharKind', 'mdExpectedNextKind', 'mdActualNextKind']) {
       if (charKinds.includes(String(raw[key]))) safe[key] = String(raw[key])
     }
     if (Object.keys(safe).length) result.captionDiag = safe
@@ -396,13 +405,10 @@ export async function sendPageFiles(
     confirmationCurrent?: () => boolean
     conversationIdAtPath?: (path: string) => string | null
     onFailureReason?: (reason: string) => void
-    /** Reuse an already-attached CDP debugger session (e.g. DeepSeek raw capture) without detaching it. */
-    sharedDebugger?: boolean
   } = {}
 ): Promise<FileSendOutcome> {
   const debuggerApi = contents.debugger
   let attached = false
-  let ownsDebugger = false
   let submitted = false
   let sendClicked = false
   let detached = false
@@ -732,7 +738,7 @@ export async function sendPageFiles(
   try {
     if (!current() || signal.aborted) return finish('cancelled', 'context-changed')
     if (!attachments.length) return finish('upload-failed', 'no-attachments')
-    if (attachments.length && !options.sharedDebugger && debuggerApi.isAttached()) return finish('upload-failed', 'debugger-already-attached')
+    if (attachments.length && debuggerApi.isAttached()) return finish('upload-failed', 'debugger-already-attached')
     const fileInfo = attachments.map(({ fileName, mimeType, sizeBytes }) => ({ fileName, mimeType, sizeBytes }))
     const beginUpload = async (): Promise<unknown> => options.dotResult
       ? call('beginDotFileSend', token, fileInfo, options.dotResult)
@@ -753,6 +759,37 @@ export async function sendPageFiles(
       }
       if (begin === 'attachment-approval-pending') begin = 'attachment-approval-required'
     }
+    if (begin === 'no-file-input') {
+      const inputDeadline = Date.now() + FILE_INPUT_WAIT_TIMEOUT_MS
+      let beginAttempts = 1
+      let lastBeginDiag = ''
+      while (begin === 'no-file-input' && Date.now() < inputDeadline) {
+        if (!current() || signal.aborted) return finish('cancelled', 'context-changed')
+        let diag: Record<string, unknown> | undefined
+        try {
+          diag = diagnosticSnapshot(await call('attachmentDiagnostics', fileInfo))
+        } catch {
+          if (!current() || signal.aborted) return finish('cancelled', 'context-changed')
+        }
+        const inputCount = Array.isArray(diag?.fileInputs) ? diag.fileInputs.length : null
+        const signature = JSON.stringify({ inputCount, composerFound: diag?.composerFound ?? null, rootFound: diag?.rootFound ?? null })
+        if (beginAttempts === 1 || signature !== lastBeginDiag) {
+          lastBeginDiag = signature
+          log('begin-retry', {
+            reason: begin,
+            attempt: beginAttempts,
+            ...(inputCount !== null ? { inputCount } : {}),
+            ...(diag?.composerFound !== undefined ? { composerFound: diag.composerFound } : {}),
+            ...(diag?.rootFound !== undefined ? { rootFound: diag.rootFound } : {})
+          })
+        }
+        await pause(Math.min(FILE_INPUT_RETRY_INTERVAL_MS, Math.max(0, inputDeadline - Date.now())))
+        if (!current() || signal.aborted) return finish('cancelled', 'context-changed')
+        beginAttempts += 1
+        begin = await beginUpload()
+      }
+      if (begin === 'ok' || begin === 'resume') log('begin-recovered', { attempts: beginAttempts, result: begin })
+    }
     log('begin-result', { result: begin ?? 'missing-handler' })
     if (begin !== 'ok' && begin !== 'resume') {
       let reason = typeof begin === 'string' ? begin : 'missing-handler'
@@ -772,21 +809,13 @@ export async function sendPageFiles(
     }
     if (attachments.length) {
       stage = 'debugger-attach'
-      if (options.sharedDebugger && debuggerApi.isAttached()) {
-        attached = true
-        ownsDebugger = false
-        debuggerApi.on('detach', onDetach)
-        debuggerApi.on('message', onMessage)
-      } else {
-        // Do not detach someone else's debugger or borrow their Network listeners.
-        if (debuggerApi.isAttached()) return finish('upload-failed', 'debugger-already-attached')
-        debuggerApi.attach('1.3')
-        attached = true
-        ownsDebugger = true
-        debuggerApi.on('detach', onDetach)
-        debuggerApi.on('message', onMessage)
-        await command('Network.enable')
-      }
+      // Do not detach someone else's debugger or borrow their Network listeners.
+      if (debuggerApi.isAttached()) return finish('upload-failed', 'debugger-already-attached')
+      debuggerApi.attach('1.3')
+      attached = true
+      debuggerApi.on('detach', onDetach)
+      debuggerApi.on('message', onMessage)
+      await command('Network.enable')
     }
     if (attachments.length && begin === 'ok') {
       stage = 'file-input'
@@ -917,14 +946,114 @@ export async function sendPageFiles(
         await command('Page.setInterceptFileChooserDialog', { enabled: false })
         chooserIntercepted = false
       } else {
-        if (await call('refreshFileInput', token) !== true) return finish('upload-failed', 'file-input-refresh-failed')
-        const document = await command('DOM.getDocument', { depth: 0 })
-        const root = document.root as { nodeId: number }
-        const input = await command('DOM.querySelector', { nodeId: root.nodeId, selector: `input[data-codex-file-input="${token}"]` })
-        if (!input.nodeId) return finish('upload-failed', 'file-input-node-missing')
+        const inputDeadline = Date.now() + FILE_INPUT_WAIT_TIMEOUT_MS
+        let refreshAttempts = 0
+        let nodeLookupAttempts = 0
+        let lastFailure: 'file-input-refresh-failed' | 'file-input-node-missing' = 'file-input-refresh-failed'
+        let lastRefreshReason = ''
+        let lastRefreshDiag: Record<string, unknown> | null = null
+        let lastRetrySignature = ''
+        let inputNodeId: number | null = null
+        const logFileInputDiagnostics = async (refreshDiag: Record<string, unknown> | null): Promise<void> => {
+          try {
+            const pageDiag = diagnosticSnapshot(await call('attachmentDiagnostics', fileInfo))
+            log('page-diagnostics-file-input', {
+              ...pageDiag,
+              ...(refreshDiag ? { refresh: refreshDiag } : {}),
+              refreshAttempts,
+              nodeLookupAttempts,
+              pageContext: pageContext()
+            })
+          } catch {
+            if (!current() || signal.aborted) return
+            log('page-diagnostics-unavailable', {
+              reason: lastFailure,
+              ...(lastRefreshReason ? { refreshReason: lastRefreshReason } : {}),
+              refreshAttempts,
+              nodeLookupAttempts,
+              pageContext: pageContext()
+            })
+          }
+        }
+        while (true) {
+          if (!current() || signal.aborted) return finish('cancelled', 'context-changed')
+          if (detached) return finish('upload-failed', 'debugger-detached')
+          refreshAttempts += 1
+          const refreshed = await call('refreshFileInput', token)
+          if (refreshed === true) {
+            nodeLookupAttempts += 1
+            const document = await command('DOM.getDocument', { depth: 0 })
+            const root = document.root as { nodeId: number }
+            const input = await command('DOM.querySelector', { nodeId: root.nodeId, selector: `input[data-codex-file-input="${token}"]` })
+            if (typeof input.nodeId === 'number' && input.nodeId > 0) {
+              inputNodeId = input.nodeId
+              break
+            }
+            lastFailure = 'file-input-node-missing'
+            lastRefreshReason = 'node-missing'
+            lastRefreshDiag = null
+          } else {
+            lastFailure = 'file-input-refresh-failed'
+            let refreshDiag: Record<string, unknown> | null = null
+            try {
+              const raw = await call('fileInputRefreshDiagnostics', token)
+              if (raw && typeof raw === 'object') refreshDiag = diagnosticSnapshot(raw)
+            } catch {
+              if (!current() || signal.aborted) return finish('cancelled', 'context-changed')
+            }
+            lastRefreshDiag = refreshDiag
+            lastRefreshReason = typeof refreshDiag?.reason === 'string' ? refreshDiag.reason : ''
+            if (lastRefreshReason === 'composer-not-empty') {
+              await logFileInputDiagnostics(refreshDiag)
+              if (!current() || signal.aborted) return finish('cancelled', 'context-changed')
+              return finish('busy', 'text-draft')
+            }
+            if (['missing-file-send', 'token-mismatch', 'already-selected', 'file-send-edited'].includes(lastRefreshReason)) {
+              await logFileInputDiagnostics(refreshDiag)
+              if (!current() || signal.aborted) return finish('cancelled', 'context-changed')
+              return finish('upload-failed', 'file-input-refresh-failed')
+            }
+          }
+          if (Date.now() >= inputDeadline) {
+            await logFileInputDiagnostics(lastRefreshDiag)
+            if (!current() || signal.aborted) return finish('cancelled', 'context-changed')
+            if (lastRefreshReason === 'input-incompatible') return finish('unsupported-file-type', 'unsupported-file-type')
+            return finish('upload-failed', lastFailure)
+          }
+          const retrySignature = JSON.stringify({
+            failure: lastFailure,
+            reason: lastRefreshReason || 'unknown',
+            inputCount: lastRefreshDiag?.inputCount ?? null,
+            nearbyInputCount: lastRefreshDiag?.nearbyInputCount ?? null,
+            eligibleInputCount: lastRefreshDiag?.eligibleInputCount ?? null,
+            composerFound: lastRefreshDiag?.composerFound ?? null,
+            rootFound: lastRefreshDiag?.rootFound ?? null
+          })
+          if (refreshAttempts === 1 || retrySignature !== lastRetrySignature) {
+            lastRetrySignature = retrySignature
+            log('file-input-retry', {
+              reason: lastFailure,
+              ...(lastRefreshReason ? { refreshReason: lastRefreshReason } : {}),
+              attempt: refreshAttempts,
+              nodeLookupAttempts,
+              ...(lastRefreshDiag ? {
+                inputCount: lastRefreshDiag.inputCount,
+                nearbyInputCount: lastRefreshDiag.nearbyInputCount,
+                eligibleInputCount: lastRefreshDiag.eligibleInputCount,
+                composerFound: lastRefreshDiag.composerFound,
+                rootFound: lastRefreshDiag.rootFound,
+                previousInputConnected: lastRefreshDiag.previousInputConnected
+              } : {})
+            })
+          }
+          await pause(Math.min(FILE_INPUT_RETRY_INTERVAL_MS, Math.max(0, inputDeadline - Date.now())))
+        }
+        if (refreshAttempts > 1 || nodeLookupAttempts > 1) {
+          log('file-input-recovered', { refreshAttempts, nodeLookupAttempts, ...(lastRefreshReason ? { lastRefreshReason } : {}) })
+        }
         if (!current() || signal.aborted) return finish('cancelled', 'context-changed')
         stage = 'file-selection'
-        await command('DOM.setFileInputFiles', { nodeId: input.nodeId, files: attachments.map((file) => file.path) })
+        await command('DOM.setFileInputFiles', { nodeId: inputNodeId, files: attachments.map((file) => file.path) })
       }
       await call('fileSelectionApplied', token)
       log('files-selected', { count: attachments.length })
@@ -1111,9 +1240,7 @@ export async function sendPageFiles(
       }
       debuggerApi.removeListener('message', onMessage)
       debuggerApi.removeListener('detach', onDetach)
-      if (ownsDebugger) {
-        try { if (!detached && debuggerApi.isAttached()) debuggerApi.detach() } catch { /* destroyed contents */ }
-      }
+      try { if (!detached && debuggerApi.isAttached()) debuggerApi.detach() } catch { /* destroyed contents */ }
     }
   }
 }

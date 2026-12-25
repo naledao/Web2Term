@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Dialog } from '@base-ui/react/dialog'
-import { ACCOUNT_PLATFORMS, accountHasQuota, DEFAULT_PLATFORM_ACCOUNT_ID } from '@shared/platform-accounts'
+import { ACCOUNT_PLATFORMS, accountHasQuota, canRemovePlatformAccount, DEFAULT_PLATFORM_ACCOUNT_ID, fallbackPlatformAccountId } from '@shared/platform-accounts'
 import type { AccountPlatformId, PlatformAccount } from '@shared/platform-accounts'
 import type { OperationBlock } from '@shared/operation-block'
 
@@ -26,7 +26,10 @@ export default function PlatformAccountPicker({ platformId, accounts, accountId,
   const [error, setError] = useState('')
   const current = accounts.find(account => account.id === accountId)
   const currentExhausted = current ? !accountHasQuota(current) : false
-  const confirmAccount = accounts.find(account => account.id === confirmDeleteId && account.id !== DEFAULT_PLATFORM_ACCOUNT_ID) ?? null
+  const confirmAccount = accounts.find(account => account.id === confirmDeleteId && canRemovePlatformAccount(accounts, account.id)) ?? null
+  const fallbackAccount = confirmAccount && confirmAccount.id === accountId
+    ? accounts.find(account => account.id === fallbackPlatformAccountId(accounts, confirmAccount.id)) ?? null
+    : null
   const updateOpen = (next: boolean): void => {
     if (pending) return
     setOpen(next)
@@ -71,8 +74,9 @@ export default function PlatformAccountPicker({ platformId, accounts, accountId,
                 {accounts.map(account => {
                   const isCurrent = account.id === accountId
                   const hasQuota = accountHasQuota(account)
-                  const removable = account.id !== DEFAULT_PLATFORM_ACCOUNT_ID
+                  const removable = canRemovePlatformAccount(accounts, account.id)
                   const confirming = confirmAccount?.id === account.id
+                  const removeTitle = removable ? `删除账号 ${account.label}` : '至少保留一个可用账号，请先添加其他账号后再删除。'
                   return (
                     <li key={account.id}>
                       <button type="button" className="focus-chat__account-select" aria-current={isCurrent ? 'true' : undefined}
@@ -88,14 +92,12 @@ export default function PlatformAccountPicker({ platformId, accounts, accountId,
                         onClick={() => void run(() => onSetQuota(account.id, !hasQuota))}>
                         {hasQuota ? '有额度' : '无额度'}
                       </button>
-                      {removable ? (
-                        <button type="button" className="focus-chat__account-delete"
-                          aria-label={`删除账号 ${account.label}`} aria-expanded={confirming}
-                          title={`删除账号 ${account.label}`} disabled={!!block || pending}
-                          onClick={() => { setError(''); setConfirmDeleteId(id => id === account.id ? null : account.id) }}>
-                          {account.cleanupPending ? '重试删除' : '删除'}
-                        </button>
-                      ) : null}
+                      <button type="button" className="focus-chat__account-delete"
+                        aria-label={`删除账号 ${account.label}`} aria-expanded={confirming}
+                        title={removeTitle} disabled={!!block || pending || !removable}
+                        onClick={() => { setError(''); setConfirmDeleteId(id => id === account.id ? null : account.id) }}>
+                        {account.cleanupPending ? '重试删除' : '删除'}
+                      </button>
                     </li>
                   )
                 })}
@@ -104,7 +106,7 @@ export default function PlatformAccountPicker({ platformId, accounts, accountId,
                 <div className="focus-chat__account-confirm" role="region" aria-label={`确认删除 ${platformLabel} 账号`}>
                   <p>
                     确定删除账号“{confirmAccount.label}”？将清除该账号的本地登录状态
-                    {confirmAccount.id === accountId ? '，并切回默认账号' : ''}。
+                    {fallbackAccount ? (fallbackAccount.id === DEFAULT_PLATFORM_ACCOUNT_ID ? '，并切回默认账号' : `，并切至“${fallbackAccount.label}”`) : ''}。
                   </p>
                   <div className="focus-chat__account-confirm-actions">
                     <button type="button" disabled={pending} onClick={() => { setConfirmDeleteId(null); setError('') }}>取消</button>

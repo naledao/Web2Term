@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react'
 import type { JSX } from 'react'
 import { SESSION_COOKIE_NAME } from '@shared/types'
 import type { EmbedState, ManagedSessionSummary, SessionImportResult } from '@shared/types'
-import { DEFAULT_PLATFORM_ACCOUNT_ID, supportsPlatformAccounts } from '@shared/platform-accounts'
+import { DEFAULT_PLATFORM_ACCOUNT_ID, fallbackPlatformAccountId, supportsPlatformAccounts } from '@shared/platform-accounts'
+import type { PlatformAccount } from '@shared/platform-accounts'
 import { COOKIE_IMPORT_TASK_MESSAGE } from '@shared/operation-block'
 import OperationBlockNotice from '../OperationBlockNotice'
 import SettingsIcon from './SettingsIcon'
@@ -23,8 +24,11 @@ export default function LoginImportSection({ report, session }: {
   const [revealed, setRevealed] = useState(false)
   const [busy, setBusy] = useState(false)
   const [ownerLabel, setOwnerLabel] = useState('当前会话账号')
+  const [fallbackTarget, setFallbackTarget] = useState<{ platform: Platform; label: string | null } | null>(null)
   const currentPlatform = session?.platformId === platform
   const taskRunning = currentPlatform && session.taskRunning
+  const target = fallbackTarget?.platform === platform ? fallbackTarget : null
+  const submitBlocked = busy || taskRunning || !drafts[platform].trim() || (!currentPlatform && !target?.label)
   const chatGptDraft = drafts.chatgpt
   const chatGptResult = results.chatgpt
   useSettingsActivity(report, Object.values(drafts).some(value => value.length > 0) || cookieName !== SESSION_COOKIE_NAME, busy)
@@ -56,8 +60,28 @@ export default function LoginImportSection({ report, session }: {
     return () => { revision++; off() }
   }, [currentPlatform, platform, session?.id])
 
+  useEffect(() => {
+    if (currentPlatform) { setFallbackTarget(null); return }
+    const apply = (list: PlatformAccount[]): void => {
+      const id = fallbackPlatformAccountId(list)
+      const account = list.find(item => item.id === id && !item.cleanupPending)
+      setFallbackTarget({ platform, label: account?.label ?? null })
+    }
+    // A deletion broadcast supersedes a list query that is still in flight.
+    let awaitingList = true
+    const off = window.api.onPlatformAccountsChanged((id, list) => {
+      if (id !== platform) return
+      awaitingList = false
+      apply(list)
+    })
+    void window.api.listPlatformAccounts(platform).then(list => {
+      if (awaitingList) apply(list)
+    }, () => { if (awaitingList) setFallbackTarget({ platform, label: null }) })
+    return () => { awaitingList = false; off() }
+  }, [currentPlatform, platform])
+
   const submit = async (): Promise<void> => {
-    if (busy || taskRunning || !drafts[platform].trim()) return
+    if (submitBlocked) return
     setBusy(true)
     setPreview(null)
     try {
@@ -84,7 +108,8 @@ export default function LoginImportSection({ report, session }: {
           {(Object.keys(platforms) as Platform[]).map(id => <option key={id} value={id}>{platforms[id]}</option>)}
         </select>
       </SettingsRow>
-      <SettingsRow title="目标账号" description={currentPlatform ? ownerLabel : `${platforms[platform]} 的默认账号。`} />
+      <SettingsRow title="目标账号" description={currentPlatform ? ownerLabel : !target ? '正在确认目标账号…'
+        : target.label ? `${platforms[platform]} · ${target.label}。` : '无法确认可用账号，请重新选择平台。'} />
     </SettingsGroup>
     <SettingsGroup title="登录凭据">
       <form className="preferences-import preferences-form" data-settings-target="cookie" tabIndex={-1} onSubmit={event => { event.preventDefault(); void submit() }}>
@@ -117,7 +142,7 @@ export default function LoginImportSection({ report, session }: {
         {message ? <p role="status" className={message.ok ? 'preferences-description' : 'preferences-error'}>{message.message}</p> : null}
         <div className="preferences-actions">
           <button type="button" aria-pressed={revealed} disabled={busy} onClick={() => setRevealed(!revealed)}>{revealed ? '隐藏内容' : '显示内容'}</button>
-          <button type="submit" className="preferences-primary" disabled={busy || taskRunning || !drafts[platform].trim()}>
+          <button type="submit" className="preferences-primary" disabled={submitBlocked}>
             {busy ? '正在导入…' : currentPlatform ? '导入并重新加载' : '导入 Cookie'}
           </button>
         </div>

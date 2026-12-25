@@ -88,14 +88,14 @@ function memoryStore() {
   }
 }
 
-test('removeClaudeAccount rejects default, invalid, or unknown ids and keeps remaining accounts', () => {
+test('removeClaudeAccount allows deleting default when another usable account remains and rejects invalid, unknown, or last usable ids', () => {
   const store = memoryStore()
+  assert.throws(() => mainAccounts.removeClaudeAccount(store, sharedAccounts.DEFAULT_CLAUDE_ACCOUNT_ID), /至少保留一个可用账号/)
   const work = mainAccounts.newClaudeAccount('工作账号')
   const personal = mainAccounts.newClaudeAccount('个人账号')
   mainAccounts.saveClaudeAccount(store, work)
   mainAccounts.saveClaudeAccount(store, personal)
 
-  assert.throws(() => mainAccounts.removeClaudeAccount(store, sharedAccounts.DEFAULT_CLAUDE_ACCOUNT_ID), /默认账号不能删除/)
   assert.throws(() => mainAccounts.removeClaudeAccount(store, 'not-a-uuid'), /Claude 账号不可用/)
   assert.throws(() => mainAccounts.removeClaudeAccount(store, '00000000-0000-4000-8000-000000000000'), /Claude 账号不可用/)
 
@@ -116,13 +116,61 @@ test('removeClaudeAccount rejects default, invalid, or unknown ids and keeps rem
   assert.equal(restored.accountId, sharedAccounts.DEFAULT_CLAUDE_ACCOUNT_ID)
   assert.equal(restored.locations.has(work.id), false)
   assert.equal(restored.locations.has(personal.id), true)
+
+  const afterRemovingDefault = mainAccounts.removeClaudeAccount(store, sharedAccounts.DEFAULT_CLAUDE_ACCOUNT_ID)
+  assert.deepEqual(accountIds(afterRemovingDefault), [personal.id])
+  assert.deepEqual(accountIds(mainAccounts.listClaudeAccounts(store)), [personal.id])
+  assert.throws(() => mainAccounts.removeClaudeAccount(store, personal.id), /至少保留一个可用账号/)
+  const restoredAfterDefault = mainAccounts.restoreClaudeWorkspace(
+    JSON.stringify({ accountId: sharedAccounts.DEFAULT_CLAUDE_ACCOUNT_ID }),
+    afterRemovingDefault
+  )
+  assert.equal(restoredAfterDefault.accountId, personal.id)
+  const quotaUpdated = platformAccounts.setPlatformAccountQuota(store, 'claude', personal.id, false)
+  assert.deepEqual(Array.from(quotaUpdated, item => [item.id, item.label, item.hasQuota]), [[personal.id, '个人账号', false]])
 })
 
-test('clearClaudeAccountPartition cleans only custom account partitions', async () => {
+test('Mac: legacy cleanup markers survive quota updates and deletion leaves a usable account', () => {
+  const store = memoryStore()
+  const other = platformAccounts.newPlatformAccount('另一个账号')
+  platformAccounts.savePlatformAccount(store, 'claude', other)
+  store.setSetting('mac.cleanup.claude.default', '1')
+  const accounts = platformAccounts.setPlatformAccountQuota(store, 'claude', other.id, false)
+  assert.equal(accounts[0].cleanupPending, true)
+  assert.equal(platformAccounts.restorePlatformWorkspace('claude', '{"accountId":"default"}', accounts).accountId, other.id)
+  assert.throws(() => platformAccounts.removePlatformAccount(store, 'claude', other.id), /至少保留一个可用账号/)
+  store.setSetting(`mac.cleanup.claude.${other.id}`, '1')
+  assert.throws(() => platformAccounts.removePlatformAccount(store, 'claude', 'default'), /至少保留一个可用账号/)
+  store.setSetting(`mac.cleanup.claude.${other.id}`, '')
+  assert.deepEqual(accountIds(platformAccounts.removePlatformAccount(store, 'claude', 'default')), [other.id])
+  assert.equal(store.getSetting('mac.cleanup.claude.default'), '')
+})
+
+test('Mac: legacy account queries propagate cleanup read errors instead of returning partial accounts', () => {
+  const store = memoryStore()
+  const other = platformAccounts.newPlatformAccount('保留的账号')
+  platformAccounts.savePlatformAccount(store, 'claude', other)
+  const read = store.getSetting
+  const failure = new Error('failed to read cleanup marker')
+  store.getSetting = key => {
+    if (key === `mac.cleanup.claude.${other.id}`) throw failure
+    return read(key)
+  }
+  assert.throws(() => platformAccounts.listPlatformAccounts(store, 'claude'), error => error === failure)
+})
+
+test('clearClaudeAccountPartition cleans both custom and default partitions and skips invalid ids', async () => {
   partitionCalls.clear()
-  await mainAccounts.clearClaudeAccountPartition(sharedAccounts.DEFAULT_CLAUDE_ACCOUNT_ID)
   await mainAccounts.clearClaudeAccountPartition('invalid')
   assert.equal(partitionCalls.size, 0)
+
+  await mainAccounts.clearClaudeAccountPartition(sharedAccounts.DEFAULT_CLAUDE_ACCOUNT_ID)
+  assert.deepEqual(partitionCalls.get('persist:claude'), {
+    closeAllConnections: 1,
+    clearStorageData: 1,
+    clearCache: 1,
+    clearAuthCache: 1
+  })
 
   const id = '11111111-1111-4111-8111-111111111111'
   await mainAccounts.clearClaudeAccountPartition(id)
@@ -166,6 +214,15 @@ test('ConversationTools.clearClaudeAccountDraft isolates and clears only the tar
   assert.equal(tools.read('claude', null).fileReadingEnabled, true)
   assert.equal(tools.hasInjectedPrompt('claude', null), false)
 
+  tools.claudeAccountId = accountB
+  assert.equal(tools.read('claude', null).fileReadingEnabled, false)
+
+  tools.claudeAccountId = undefined
+  tools.update('claude', null, { fileReadingEnabled: false })
+  tools.markPromptInjected('claude', null)
+  tools.clearClaudeAccountDraft(sharedAccounts.DEFAULT_CLAUDE_ACCOUNT_ID)
+  assert.equal(tools.read('claude', null).fileReadingEnabled, true)
+  assert.equal(tools.hasInjectedPrompt('claude', null), false)
   tools.claudeAccountId = accountB
   assert.equal(tools.read('claude', null).fileReadingEnabled, false)
 })
@@ -221,6 +278,12 @@ test('ScheduledTasks.removeClaudeAccount deletes only scheduled tasks owned by t
   assert.equal(store.tasks('s1')[0].owner.conversationId, 'chat-3')
   assert.equal(store.tasks('s2').length, 1)
   assert.ok(changed.includes('s1'))
+
+  assert.equal(store.claudeAccountTasks(sharedAccounts.DEFAULT_CLAUDE_ACCOUNT_ID).length, 1)
+  scheduler.removeClaudeAccount(sharedAccounts.DEFAULT_CLAUDE_ACCOUNT_ID)
+  assert.equal(store.claudeAccountTasks(sharedAccounts.DEFAULT_CLAUDE_ACCOUNT_ID).length, 0)
+  assert.equal(store.tasks('s1').length, 0)
+  assert.equal(store.tasks('s2').length, 1)
 })
 
 test('Gemini accounts are stored, restored, cleared, and isolated independently from Claude', async () => {
@@ -237,7 +300,6 @@ test('Gemini accounts are stored, restored, cleared, and isolated independently 
   assert.deepEqual(accountIds(platformAccounts.listPlatformAccounts(store, 'claude')),
     [sharedPlatformAccounts.DEFAULT_PLATFORM_ACCOUNT_ID, claudeWork.id])
 
-  assert.throws(() => platformAccounts.removePlatformAccount(store, 'gemini', sharedPlatformAccounts.DEFAULT_PLATFORM_ACCOUNT_ID), /默认账号不能删除/)
   assert.throws(() => platformAccounts.removePlatformAccount(store, 'gemini', claudeWork.id), /Gemini 账号不可用/)
 
   const remaining = platformAccounts.removePlatformAccount(store, 'gemini', geminiWork.id)
@@ -336,7 +398,6 @@ test('DeepSeek accounts are stored, restored, cleared, and isolated independentl
   assert.deepEqual(accountIds(platformAccounts.listPlatformAccounts(store, 'claude')),
     [sharedPlatformAccounts.DEFAULT_PLATFORM_ACCOUNT_ID, claudeWork.id])
 
-  assert.throws(() => platformAccounts.removePlatformAccount(store, 'deepseek', sharedPlatformAccounts.DEFAULT_PLATFORM_ACCOUNT_ID), /默认账号不能删除/)
   assert.throws(() => platformAccounts.removePlatformAccount(store, 'deepseek', claudeWork.id), /DeepSeek 账号不可用/)
 
   const remaining = platformAccounts.removePlatformAccount(store, 'deepseek', deepseekWork.id)
@@ -435,7 +496,6 @@ test('ChatGPT accounts are stored, restored, cleared, and isolated independently
   assert.deepEqual(accountIds(platformAccounts.listPlatformAccounts(store, 'claude')),
     [sharedPlatformAccounts.DEFAULT_PLATFORM_ACCOUNT_ID, claudeWork.id])
 
-  assert.throws(() => platformAccounts.removePlatformAccount(store, 'chatgpt', sharedPlatformAccounts.DEFAULT_PLATFORM_ACCOUNT_ID), /默认账号不能删除/)
   assert.throws(() => platformAccounts.removePlatformAccount(store, 'chatgpt', claudeWork.id), /ChatGPT 账号不可用/)
 
   const remaining = platformAccounts.removePlatformAccount(store, 'chatgpt', chatgptWork.id)
@@ -637,4 +697,21 @@ test('quota flags persist in SQLite platform_accounts and select the next availa
     state: { phase: 'paused', owner: { sessionId: 'session-1', platformId: 'chatgpt', conversationId: 'c1' }, targetAccountId: legacyB }
   }))
   assert.equal(compaction.savedCompactionUsesAccount(mem, 'session-1', undefined, 'chatgpt', legacyB), true)
+  assert.equal(compaction.savedCompactionUsesAccount(mem, 'session-1', undefined, 'chatgpt', sharedPlatformAccounts.DEFAULT_PLATFORM_ACCOUNT_ID), true)
+  assert.equal(compaction.savedCompactionUsesAccount(mem, 'session-1', undefined, 'chatgpt', sharedPlatformAccounts.DEFAULT_PLATFORM_ACCOUNT_ID, true), false)
+  assert.equal(compaction.savedCompactionOwnedByAccount(mem, 'session-1', undefined, 'chatgpt', sharedPlatformAccounts.DEFAULT_PLATFORM_ACCOUNT_ID), true)
+  assert.equal(compaction.savedCompactionOwnedByAccount(mem, 'session-1', undefined, 'claude', sharedPlatformAccounts.DEFAULT_PLATFORM_ACCOUNT_ID), false)
+
+  platformAccounts.removePlatformAccount(store, 'chatgpt', legacyA)
+  platformAccounts.setPlatformAccountQuota(store, 'chatgpt', legacyB, true)
+  store.setSetting(`mac.cleanup.chatgpt.${sharedPlatformAccounts.DEFAULT_PLATFORM_ACCOUNT_ID}`, '1')
+  assert.throws(() => platformAccounts.removePlatformAccount(store, 'chatgpt', legacyB), /至少保留一个可用账号/)
+  assert.deepEqual(accountIds(platformAccounts.removePlatformAccount(store, 'chatgpt', sharedPlatformAccounts.DEFAULT_PLATFORM_ACCOUNT_ID)), [legacyB])
+  assert.throws(() => platformAccounts.removePlatformAccount(store, 'chatgpt', legacyB), /至少保留一个可用账号/)
+  assert.equal(store.getSetting(`mac.cleanup.chatgpt.${sharedPlatformAccounts.DEFAULT_PLATFORM_ACCOUNT_ID}`), null)
+
+  store.close()
+  store = new ConversationStore(dbPath)
+  assert.deepEqual(accountIds(platformAccounts.listPlatformAccounts(store, 'chatgpt')), [legacyB])
+  assert.deepEqual(accountIds(platformAccounts.setPlatformAccountQuota(store, 'chatgpt', legacyB, false)), [legacyB])
 })

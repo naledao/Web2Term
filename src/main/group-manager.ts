@@ -93,6 +93,8 @@ export interface GroupRuntimeAdapter {
   listPendingExecutions(): ExecutionRecord[]
   canApproveGroupExecution(messageId: string): boolean
   getPendingQuestion(): PendingQuestion | null
+  getUsageLimit?(): import('../shared/types').PageUsageLimit | null
+  getHumanVerification?(): import('../shared/types').PageHumanVerification | null
   ensureLoadedForGroup(bounds?: EmbedBounds | null): void
   sendGroupTurn(request: GroupTurnRequest): Promise<FocusSendOutcome>
   runExecutionFromGroup(messageId: string): Promise<void>
@@ -120,6 +122,7 @@ export interface GroupTurnRequest {
   text: string
   attachments?: PreparedAttachment[]
   onWaitingReason?: (reason: string) => void
+  onFailureReason?: (reason: string) => void
   signal: AbortSignal
 }
 
@@ -207,9 +210,43 @@ const DELIVERY_ERROR_LABELS: Record<string, string> = {
   unknown: '发送结果未确认，请切入该 Agent 原始网页核对。',
   cancelled: '已取消发送。',
   invalid: '消息内容无效或过长。',
-  'upload-failed': '群聊记录附件上传失败，请检查当前平台是否支持附件或切入完整视图核对。',
+  'upload-failed': '群聊记录附件上传失败，请切入完整视图核对后重试。',
   'unsupported-file-type': '当前平台不支持上传 Markdown 附件。',
   'model-switch-failed': 'Gemini 自动切换模型失败。请点击「打开视图」，确认首选模型可用并选中后再重试。'
+}
+
+const UPLOAD_FAILED_REASON_LABELS: Record<string, string> = {
+  'file-input-refresh-failed': '群聊记录附件上传失败：页面上传控件尚未就绪或发生刷新，未发送消息，请重试或切入完整视图核对。',
+  'file-input-node-missing': '群聊记录附件上传失败：页面上传控件尚未就绪或发生刷新，未发送消息，请重试或切入完整视图核对。',
+  'no-file-input': '群聊记录附件上传失败：页面未找到可用的文件输入框，未发送消息，请重试或切入完整视图核对。',
+  'upload-network-error': '群聊记录附件上传失败：上传请求失败（连接中断或服务端报错），未发送消息，请检查网络或代理后重试。',
+  'upload-ready-timeout': '群聊记录附件上传失败：上传等待超时，未发送消息，请切入完整视图检查是否有残留草稿后再重试。',
+  'caption-ready-timeout': '群聊记录附件上传失败：附件已上传，但正文填入后未就绪，未发送消息，请切入完整视图核对。',
+  'submit-not-confirmed': '群聊记录附件上传失败：附件已就绪，但未能触发发送，请切入完整视图核对后再重试。',
+  'debugger-detached': '群聊记录附件上传失败：页面调试会话中断，未发送消息，请重试。',
+  'debugger-already-attached': '群聊记录附件上传失败：页面调试会话正被占用，未发送消息，请稍后重试。',
+  'local-upload-entry-missing': '群聊记录附件上传失败：未能找到页面本地文件上传入口，未发送消息，请切入完整视图核对。',
+  'local-upload-entry-blocked': '群聊记录附件上传失败：页面本地文件上传入口不可用或被拦截，未发送消息，请切入完整视图核对。',
+  'file-chooser-timeout': '群聊记录附件上传失败：等待页面文件选择器超时，未发送消息，请切入完整视图核对。',
+  'file-chooser-input-missing': '群聊记录附件上传失败：页面文件选择器未返回可用的上传控件，未发送消息，请切入完整视图核对。',
+  'file-chooser-not-multiple': '群聊记录附件上传失败：当前页面上传入口不支持多选附件，未发送消息，请切入完整视图核对。',
+  'native-click-dispatch-failed': '群聊记录附件上传失败：未能点击页面上传入口，未发送消息，请切入完整视图核对。',
+  'external-picker-open': '群聊记录附件上传失败：页面打开了外部/云端文件选择器，未发送消息，请关闭弹窗后重试。'
+}
+
+const UNAVAILABLE_REASON_LABELS: Record<string, string> = {
+  'page-load-timeout': '目标页面加载超时（可能受网络或代理影响），请切入完整视图停止加载并刷新，或稍后重试。',
+  'interceptor-not-ready': '目标页面已停止加载，但交互脚本尚未就绪，请切入完整视图刷新或检查登录状态。'
+}
+
+function formatDeliveryError(outcome: string, failureReason: string): string {
+  if (outcome === 'upload-failed' && failureReason && UPLOAD_FAILED_REASON_LABELS[failureReason]) {
+    return UPLOAD_FAILED_REASON_LABELS[failureReason]
+  }
+  if (outcome === 'unavailable' && failureReason && UNAVAILABLE_REASON_LABELS[failureReason]) {
+    return UNAVAILABLE_REASON_LABELS[failureReason]
+  }
+  return DELIVERY_ERROR_LABELS[outcome] || '发送失败：' + outcome
 }
 
 export class GroupManager {
@@ -244,6 +281,7 @@ export class GroupManager {
       let taskRunning = false
       let pendingExecutionCount = 0
       let pendingQuestionCount = 0
+      let humanVerificationCount = 0
       for (const agent of agents) {
         const runtime = this.deps.getRuntime(agent.sessionId)
         if (!runtime) continue
@@ -251,6 +289,7 @@ export class GroupManager {
         if (runtime.isTaskRunning()) taskRunning = true
         pendingExecutionCount += runtime.listPendingExecutions().length
         if (runtime.getPendingQuestion()) pendingQuestionCount++
+        if (runtime.getHumanVerification?.()) humanVerificationCount++
       }
       const hasActiveDelivery = (this.deliveries.get(group.id) ?? []).some(item =>
         item.status === 'queued' || item.status === 'waiting' || item.status === 'sending' || item.status === 'working'
@@ -270,6 +309,7 @@ export class GroupManager {
         taskRunning: taskRunning || hasActiveDelivery,
         pendingExecutionCount,
         pendingQuestionCount,
+        humanVerificationCount,
         pendingRosterChangeCount,
         brokenRoleCount,
         dispatchMode: group.dispatchMode,
@@ -1276,6 +1316,7 @@ export class GroupManager {
 
     // Safety interlock: a fresh user turn cancels stale auto-relay hops and resets the budget.
     this.haltPendingRelays(groupId, 'user-message')
+    const currentEpoch = this.relayEpochs.get(groupId) ?? 0
     this.relayCounters.set(groupId, 0)
     this.relayDispatches.set(groupId, 0)
     if (group.paused) this.deps.store.updateGroup(groupId, { paused: false })
@@ -1349,6 +1390,8 @@ export class GroupManager {
       for (const target of targets) {
         this.interruptAgentDeliveries(groupId, target.id, '已被新的 @ 消息打断。')
       }
+      // Stop stale auto-relay turns still running from earlier epochs while keeping other direct user turns intact.
+      this.interruptStaleRelays(groupId, currentEpoch, '已被新的 @ 消息打断。')
     }
     for (const target of targets) {
       this.enqueueDelivery({
@@ -1988,6 +2031,9 @@ export class GroupManager {
       }
       const dispatchedTargets = [...spawnedTargets, ...restartingTargets.map(entry => entry.target)]
       const isParallelFanOut = dispatchedTargets.length > 1
+      if (relayAction.mode === 'handoff' && (dispatchedTargets.length > 0 || mergedTargets.length > 0)) {
+        this.interruptStaleRelays(group.id, currentEpoch, '已被新的 @ 交接打断。')
+      }
       for (const target of spawnedTargets) {
         if (relayAction.mode === 'handoff') {
           this.interruptAgentDeliveries(group.id, target.id, '已被新的 @ 交接打断。', { skipBarriers: true })
@@ -2278,6 +2324,20 @@ export class GroupManager {
     this.deps.onGroupSnapshotChanged(agent.groupId)
   }
 
+  onAgentUsageLimitChanged(sessionId: string): void {
+    const agent = this.deps.store.getAgentBySessionId(sessionId)
+    if (!agent) return
+    this.deps.onGroupsChanged()
+    this.deps.onGroupSnapshotChanged(agent.groupId)
+  }
+
+  onAgentHumanVerificationChanged(sessionId: string): void {
+    const agent = this.deps.store.getAgentBySessionId(sessionId)
+    if (!agent) return
+    this.deps.onGroupsChanged()
+    this.deps.onGroupSnapshotChanged(agent.groupId)
+  }
+
   onAgentBackgroundResult(sessionId: string, summary: string): void {
     const agent = this.deps.store.getAgentBySessionId(sessionId)
     if (!agent || !agent.syncTaskResults) return
@@ -2545,6 +2605,7 @@ export class GroupManager {
       this.deps.onGroupSnapshotChanged(delivery.groupId)
     }
     let outcome: FocusSendOutcome
+    let failureReason = ''
     try {
       delivery.sending = runtime.sendGroupTurn({
         groupId: group.id,
@@ -2563,6 +2624,7 @@ export class GroupManager {
           delivery.waitingReason = reason
           this.deps.onGroupSnapshotChanged(delivery.groupId)
         },
+        onFailureReason: reason => { failureReason = reason },
         signal: delivery.abort.signal
       }).catch(() => 'unknown')
       outcome = await delivery.sending
@@ -2573,7 +2635,7 @@ export class GroupManager {
     }
     if (delivery.abort.signal.aborted || !this.isActive(delivery)) return
     if (outcome !== 'ok') {
-      this.finishDelivery(delivery, 'failed', 'failed', DELIVERY_ERROR_LABELS[outcome] || '发送失败：' + outcome)
+      this.finishDelivery(delivery, 'failed', 'failed', formatDeliveryError(outcome, failureReason))
       return
     }
     this.deps.store.updateAgentLastSeen(agent.id, delivery.coveredSeq)
@@ -2615,6 +2677,25 @@ export class GroupManager {
       !(options.skipBarriers && item.waitForBatchId !== null) &&
       !item.abort.signal.aborted
     )
+    return this.abortDeliveries(groupId, items, reason, { scope: 'agent', agentId })
+  }
+
+  private interruptStaleRelays(groupId: string, currentEpoch: number, reason: string): boolean {
+    const items = (this.deliveries.get(groupId) ?? []).filter(item =>
+      item.kind === 'relay' &&
+      this.isActive(item) &&
+      item.relayEpoch < currentEpoch &&
+      !item.abort.signal.aborted
+    )
+    return this.abortDeliveries(groupId, items, reason, { scope: 'stale-relay' })
+  }
+
+  private abortDeliveries(
+    groupId: string,
+    items: InternalDelivery[],
+    reason: string,
+    logContext: { scope: 'agent' | 'stale-relay'; agentId?: string }
+  ): boolean {
     if (!items.length) return false
     for (const item of items) {
       item.interruptReason = reason
@@ -2626,7 +2707,8 @@ export class GroupManager {
     for (const item of items) void this.stopDelivery(item).catch(() => {})
     console.info('[group] agent deliveries interrupted', {
       groupId,
-      agentId,
+      scope: logContext.scope,
+      ...(logContext.agentId ? { agentId: logContext.agentId } : { agentIds: items.map(item => item.agentId) }),
       reason,
       count: items.length,
       statuses: items.map(item => item.status)
@@ -2882,7 +2964,9 @@ export class GroupManager {
       pendingExecutions: (runtime?.listPendingExecutions() ?? []).map(record => ({
         ...toGroupExecutionSummary(record), canApprove: runtime?.canApproveGroupExecution(record.messageId) ?? false
       })),
-      pendingQuestion: runtime?.getPendingQuestion() ?? null
+      pendingQuestion: runtime?.getPendingQuestion() ?? null,
+      usageLimit: runtime?.getUsageLimit?.() ?? null,
+      humanVerification: runtime?.getHumanVerification?.() ?? null
     }
   }
 

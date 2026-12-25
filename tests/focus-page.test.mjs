@@ -107,7 +107,8 @@ function fixture() {
     focusModelSettingsOf: () => ({ model: null, effort: null, models: [], efforts: [] }),
     focusModelPickerParts: () => null,
     extractCommand: () => null, PAGE: DEEPSEEK_PAGE,
-    queryAll: () => [], isVisibleElement: () => true, focusSendFailureOf: () => null
+    queryAll: () => [], isVisibleElement: () => true, focusSendFailureOf: () => null,
+    checkUsageLimit: () => null, checkHumanVerification: () => null
   })
   context.pendingSendCheck = null
   context.lateReplyWatch = null
@@ -133,6 +134,7 @@ function resultInjectionFixture() {
     setTimeout(callback, delay) { const id = ++serial; timers.set(id, { callback, delay }); return id },
     clearTimeout(id) { timers.delete(id) },
     lastAssistantId: () => 'previous-command', computerBaselineOf: () => ({}),
+    mailSourceSubmissionId: null, lastGroupTurnId: arrow('lastGroupTurnId', f.context),
     findSendButton: () => ({}), controlDisabled: () => false,
     insertText(node, text) { if (!insert) return false; node.draft = text; return true },
     pressButton() { submitted.push(f.composer.draft); f.composer.draft = '' },
@@ -1754,6 +1756,8 @@ test('confirmed attachment upload reports one human message and never sent-raw',
   Object.assign(f.context, {
     FILE_CAPTION_PREFIX: arrow('FILE_CAPTION_PREFIX', f.context),
     stripRenderedMarkup: arrow('stripRenderedMarkup', f.context),
+    normalizeMarkdownTypography: arrow('normalizeMarkdownTypography', f.context),
+    stripCaptionWords: arrow('stripCaptionWords', f.context),
     markdownTableCells: arrow('markdownTableCells', f.context),
     stripInlineMarkdown: arrow('stripInlineMarkdown', f.context),
     stripMarkdownLines: arrow('stripMarkdownLines', f.context),

@@ -901,3 +901,62 @@ test('background group send switches a fresh Gemini home page to Tasks before ch
   assert.equal(h.embed.hasChosenGeminiFocusHome(), false)
   assert.equal(h.modeCalls.length, 1)
 })
+
+test('sendGroupTurn never blocks the shared outbound queue on unknown or stuck outcomes', async () => {
+  const queueSource = readFileSync(new URL('../src/main/ai-outbound-queue.ts', import.meta.url), 'utf8')
+  const queueExports = {}
+  new Script(ts.transpileModule(queueSource, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+  }).outputText).runInNewContext({
+    exports: queueExports,
+    require(id) {
+      if (id === 'node:crypto') return { randomUUID: (() => { let i = 0; return () => `id-${++i}` })() }
+      if (id === '../shared/focus-chat') return { focusOwnerAccountId: owner => owner.accountId ?? owner.claudeAccountId }
+      throw new Error('Unexpected require: ' + id)
+    },
+    setTimeout, clearTimeout, queueMicrotask, Promise, Map, Set, Math, String, AbortController
+  })
+
+  const h = makeRuntime({})
+  const realQueue = new queueExports.AiOutboundQueue()
+  const entry = { conversationId: 'conv-1', embed: h.embed }
+  let capturedOutcome = 'unknown'
+  Object.assign(h.runtime, {
+    _groupId: 'group-1', activeEmbed: () => entry, getAccountId: () => DEFAULT_PLATFORM_ACCOUNT_ID,
+    conversationReview: { protected: () => false }, withFocusSending: execute => execute(),
+    aiOutboundQueue: realQueue,
+    queueSend: request => realQueue.enqueue({
+      retryable: outcome => outcome === 'busy' || outcome === 'no-composer',
+      blockOnFailure: outcome => outcome === 'unknown' || outcome === 'stuck',
+      aborted: outcome => outcome === 'unknown' || outcome === 'stuck' ? outcome : request.cancelled(),
+      failed: () => 'unknown',
+      ...request
+    })
+  })
+  h.embed.contents = () => ({ isLoadingMainFrame: () => false })
+  h.embed.sendScopedUserTask = async () => capturedOutcome
+  h.setInterceptorStatus({ installed: true, taskStartedAt: null, taskFinishedAt: null, pendingQuestion: false })
+  h.setActive(false)
+
+  for (const [turnId, outcome] of [['turn-unknown', 'unknown'], ['turn-stuck', 'stuck']]) {
+    capturedOutcome = outcome
+    const result = await h.runtime.sendGroupTurn({
+      groupId: 'group-1', groupTurnId: turnId, platformId: 'gemini', accountId: DEFAULT_PLATFORM_ACCOUNT_ID,
+      text: 'handoff', signal: new AbortController().signal
+    })
+    assert.equal(result, outcome)
+    assert.equal(realQueue.state().blocked, null, `${outcome} group send must not block the lane`)
+    let rawRan = false
+    const followUp = realQueue.enqueue({
+      kind: 'auxiliary', owner: { sessionId: 's-1', platformId: 'gemini', conversationId: 'conv-1' },
+      sourceId: `raw-${turnId}`, text: 'command result',
+      execute: async () => { rawRan = true; return 'ok' },
+      retryable: () => false,
+      cancelled: () => 'stale',
+      failed: () => 'stuck'
+    })
+    assert.equal(await followUp.completion, 'ok')
+    assert.equal(rawRan, true)
+  }
+  realQueue.dispose()
+})

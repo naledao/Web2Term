@@ -114,6 +114,40 @@
   line-height: 1;
 }
 
+.group-tab-limit {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 17px;
+  padding: 0 5px;
+  box-sizing: border-box;
+  border: 1px solid var(--busy-border);
+  border-radius: 999px;
+  background: var(--busy-soft);
+  color: var(--busy);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.group-tab-verify {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 17px;
+  padding: 0 5px;
+  box-sizing: border-box;
+  border: 1px solid var(--danger-border, var(--danger));
+  border-radius: 999px;
+  background: var(--danger-soft, var(--busy-soft));
+  color: var(--danger);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+}
+
 .group-tab-sync {
   display: inline-flex;
   flex: none;

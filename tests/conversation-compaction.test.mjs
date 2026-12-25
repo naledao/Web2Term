@@ -300,14 +300,16 @@ const Runtime = new Script(ts.transpileModule(`class Runtime { ${runtimeMethods.
   ConversationCompaction: class { constructor(options) { this.options = options } } })
 function backgroundRuntime(f) {
   const selected = [], updates = [], state = { conversationId: f.owner.conversationId, blocked: false, executing: false }
-  const sourceEmbed = { getState: () => ({ conversationId: state.conversationId }), contents: () => ({}) }
+  const idlePage = { getInterceptorStatus: () => ({ taskStartedAt: null, taskFinishedAt: null }),
+    getHumanVerification: () => null, contents: () => ({}) }
+  const sourceEmbed = { ...idlePage, getState: () => ({ conversationId: state.conversationId }) }
   const otherPlatformId = f.owner.platformId === 'chatgpt' ? 'deepseek' : 'chatgpt'
   const runtime = Object.assign(new Runtime(), { id: f.owner.sessionId, active: true, disposed: false,
     activePlatformId: f.owner.platformId, customTitle: '来源聊天', createdAt: 1,
     compactions: new Map(), compactionScope: sharedPlatformAccounts.DEFAULT_PLATFORM_ACCOUNT_ID, accountScope: () => undefined,
     embeds: new Map([[f.owner.platformId, { platform: { id: f.owner.platformId }, embed: sourceEmbed }],
-      [otherPlatformId, { platform: { id: otherPlatformId }, embed: { getState: () => ({ conversationId: 'other-chat' }), contents: () => ({}) } }]]),
-    activeEmbed() { return this.embeds.get(this.activePlatformId) }, taskRunning: () => false,
+      [otherPlatformId, { platform: { id: otherPlatformId }, embed: { ...idlePage, getState: () => ({ conversationId: 'other-chat' }) } }]]),
+    activeEmbed() { return this.embeds.get(this.activePlatformId) }, taskRunning: () => false, activeBackgroundTasks: () => [],
     ssh: { getState: () => ({ attached: false }) },
     runner: { hasInFlightWork: () => state.executing }, options: { store: f.options.store,
       computerUseBlocked: () => state.blocked, onCompactionTargetOpen: id => selected.push(id),

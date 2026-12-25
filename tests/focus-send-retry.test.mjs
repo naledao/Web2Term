@@ -31,7 +31,7 @@ function classMethod(relative, name, dependencies) {
   const source = ts.createSourceFile('class.ts', readFileSync(new URL(relative, import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true)
   const node = find(source, node => ts.isMethodDeclaration(node) && node.name.getText(source) === name)
   assert.ok(node, name)
-  return new Script(compile('class Fixture {' + node.getText(source) + '}\nnew Fixture()')).runInNewContext(dependencies)
+  return new Script(compile('class Fixture {' + node.getText(source) + '}\nnew Fixture()')).runInNewContext({ URL, ...dependencies })
 }
 const errorText = '消息发送过于频繁，请稍后重试'
 const controlSelector = platformExports.DEEPSEEK_PAGE.focus.sendFailure.controlSelector
@@ -204,6 +204,8 @@ test('the runtime retries message delivery without calling a terminal execution 
   const calls = [], owner = { sessionId: 'one', platformId: 'deepseek', conversationId: 'chat' }
   const runtime = classMethod('../src/main/session-runtime.ts', 'retryFocusSend', { writeFocusDiagnostic() {} })
   Object.assign(runtime, {
+    performRetryFocusSend: classMethod('../src/main/session-runtime.ts', 'performRetryFocusSend', { writeFocusDiagnostic() {} }).performRetryFocusSend,
+    queueSend: request => ({ completion: request.execute() }),
     ownsFocus: value => value === owner,
     runner: new Proxy({}, { get(_target, property) {
       assert.equal(property, 'hasInFlightWork', 'retry must not execute or replay a shell command')

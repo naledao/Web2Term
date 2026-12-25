@@ -20,7 +20,7 @@ const settings = constructor.body.statements.filter(node => {
 }).map(node => node.getText(source))
 assert.equal(settings.length, 4, 'the runtime must restore its platform, delay mode and value, then apply it to the runner')
 const defaultDelay = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'defaultTerminalSendDelaySeconds')
-const methods = ['setTerminalSendDelay', 'switchPlatform', 'persistentState'].map(name =>
+const methods = ['setTerminalSendDelay', 'switchPlatform', 'persistentState', 'interruptGroupTurn', 'notifyGroupPendingQuestionChanged'].map(name =>
   runtimeClass.members.find(node => node.name?.getText(source) === name).getText(source)).join('\n')
 const compiled = ts.transpileModule(`${defaultDelay.getText(source)}
 class Runtime {
@@ -31,6 +31,7 @@ const Runtime = new Script(compiled).runInNewContext({
   DEEPSEEK_PLATFORM: { id: 'deepseek' },
   buildTerminalPromptParts: () => ({ prefix: '', suffix: '' }),
   IpcChannels: { embedState: 'embed', interceptorEvent: 'interceptor', questionChatState: 'question' },
+  writeEmbedVisibilityDiagnostic() {}, roundBounds: bounds => bounds,
   console: { info() {} }
 })
 
@@ -55,6 +56,8 @@ function fixture(platformId = 'deepseek', initialSendDelaySeconds, initialSendDe
     projectId: null, customTitle: '', promptInjectionEnabled: true, sshCwd: '', createdAt: 1,
     ssh: { getState: () => ({ attached: false, status: 'disconnected', hostId: '' }) },
     activeEmbed: () => embeds.get(runtime.activePlatformId),
+    getEmbedState: () => runtime.activeEmbed().embed.getState(),
+    accountLocations: () => new Map(), accountScope: () => undefined,
     environment: {}, options: { onSummaryChanged() { summaries++ } },
     taskRunning: () => false, interruptTaskControl() {}, syncWindowsHelperDemand() {},
     loadEmbed: id => embeds.get(id).embed, toolPrompt: () => '', applyVisibility() {},
@@ -66,10 +69,10 @@ function fixture(platformId = 'deepseek', initialSendDelaySeconds, initialSendDe
 test('new sessions use their platform default and follow every platform switch', () => {
   for (const startingPlatform of ['deepseek', 'chatgpt', 'claude', 'gemini']) {
     const f = fixture(startingPlatform)
-    assert.equal(f.state().sendDelaySeconds, startingPlatform === 'deepseek' ? 6 : 3)
+    assert.equal(f.state().sendDelaySeconds, startingPlatform === 'deepseek' ? 9 : 3)
     for (const platform of ['chatgpt', 'deepseek', 'claude', 'gemini', 'deepseek']) {
       f.runtime.switchPlatform(platform)
-      const expected = platform === 'deepseek' ? 6 : 3
+      const expected = platform === 'deepseek' ? 9 : 3
       assert.equal(f.state().sendDelaySeconds, expected, `${startingPlatform} -> ${platform}`)
       assert.equal(f.runtime.preferredSendDelaySeconds, expected)
       assert.equal(f.runtime.sendDelayCustomized, false)
@@ -79,7 +82,7 @@ test('new sessions use their platform default and follow every platform switch',
 
 test('restoring a custom wait applies the saved value, including zero and values matching defaults', () => {
   for (const platform of ['deepseek', 'chatgpt', 'claude', 'gemini']) {
-    for (const seconds of [0, 1, 3, 6, 17, 600]) {
+    for (const seconds of [0, 1, 3, 6, 9, 17, 600]) {
       const f = fixture(platform, seconds, true)
       assert.equal(f.state().sendDelaySeconds, seconds, `${platform} restore ${seconds}`)
       assert.equal(f.runtime.sendDelayCustomized, true)
@@ -91,16 +94,16 @@ test('legacy defaults carried from another platform are corrected and keep follo
   for (const platform of ['deepseek', 'chatgpt', 'claude', 'gemini']) {
     for (const seconds of [3, 6]) {
       const f = fixture(platform, seconds)
-      assert.equal(f.state().sendDelaySeconds, platform === 'deepseek' ? 6 : 3)
+      assert.equal(f.state().sendDelaySeconds, platform === 'deepseek' ? 9 : 3)
       f.runtime.switchPlatform(platform === 'deepseek' ? 'chatgpt' : 'deepseek')
-      assert.equal(f.state().sendDelaySeconds, platform === 'deepseek' ? 3 : 6)
+      assert.equal(f.state().sendDelaySeconds, platform === 'deepseek' ? 3 : 9)
       assert.equal(f.runtime.sendDelayCustomized, false)
     }
   }
 })
 
-test('legacy non-default waits remain custom, including immediate return', () => {
-  for (const seconds of [0, 1, 17, 600]) {
+test('legacy non-default waits remain custom, including immediate return and previous custom 9s', () => {
+  for (const seconds of [0, 1, 9, 17, 600]) {
     const f = fixture('deepseek', seconds)
     assert.equal(f.state().sendDelaySeconds, seconds)
     f.runtime.switchPlatform('chatgpt')
@@ -123,7 +126,7 @@ test('editing the wait updates both the real terminal value and the saved prefer
 })
 
 test('switching away from and back to DeepSeek preserves the configured wait', () => {
-  for (const seconds of [0, 1, 3, 6, 23, 600]) {
+  for (const seconds of [0, 1, 3, 6, 9, 23, 600]) {
     const f = fixture()
     f.runtime.setTerminalSendDelay(seconds)
     for (const platform of ['chatgpt', 'deepseek', 'claude', 'gemini', 'deepseek']) {
@@ -135,7 +138,7 @@ test('switching away from and back to DeepSeek preserves the configured wait', (
 })
 
 test('automatic mode and explicit custom waits survive persistence and restart', () => {
-  for (const customWait of [undefined, 0, 3, 6, 23]) {
+  for (const customWait of [undefined, 0, 3, 6, 9, 23]) {
     const f = fixture()
     if (customWait !== undefined) f.runtime.setTerminalSendDelay(customWait)
     f.runtime.switchPlatform('chatgpt')
@@ -145,7 +148,7 @@ test('automatic mode and explicit custom waits survive persistence and restart',
     const restored = fixture(saved.platformId, saved.sendDelaySeconds, saved.sendDelayCustomized)
     assert.equal(restored.state().sendDelaySeconds, saved.sendDelaySeconds)
     restored.runtime.switchPlatform('deepseek')
-    assert.equal(restored.state().sendDelaySeconds, customWait ?? 6)
+    assert.equal(restored.state().sendDelaySeconds, customWait ?? 9)
   }
 })
 
@@ -158,8 +161,8 @@ test('rejected, unknown and unchanged platform switches leave the delay and its 
   f.runtime.taskRunning = () => true
   f.runtime.taskCoordinator = { current: () => null }
   assert.equal(f.runtime.switchPlatform('chatgpt'), false)
-  assert.equal(f.state().sendDelaySeconds, 6)
-  assert.equal(f.runtime.preferredSendDelaySeconds, 6)
+  assert.equal(f.state().sendDelaySeconds, 9)
+  assert.equal(f.runtime.preferredSendDelaySeconds, 9)
   assert.equal(f.runtime.sendDelayCustomized, false)
   assert.equal(f.summaries(), 0)
 })
