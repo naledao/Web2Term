@@ -1810,6 +1810,45 @@ export const AISTUDIO_PAGE: PageAdapter = {
   fileApprovalDialogSelector: 'ms-copyright-acknowledgement-dialog, ms-auth-request-dialog',
   // 2026-12-02 AI Studio probe: `.model-error` starts with the icon ligature `error`.
   replyError: { errorSelector: '.model-error', errorIconPrefix: 'error' },
+  // 2026-12-25 screenshot: bottom upgrade banner ("You've reached your Google AI Pro daily limit
+  // for this model (resets in 2 hours, 30 minutes)…") and standard rate/quota limit notices.
+  // Exclude chat turns, composer drafts/controls, model menus, history links, editors, and code.
+  usageLimit: {
+    ignoreSelectors: [
+      'ms-chat-turn',
+      'ms-prompt-media',
+      'ms-prompt-box-tools',
+      'ms-horizontal-scroll',
+      'ms-model-carousel',
+      '[contenteditable="true"]',
+      'textarea',
+      'input',
+      'pre',
+      'code',
+      'blockquote',
+      'nav',
+      'aside',
+      'header',
+      'a[href^="/prompts/"]',
+      '[role="menu"]',
+      '[role="listbox"]',
+      'script',
+      'style'
+    ],
+    patterns: [
+      "\\byou(?:\\s+have|'ve|\\u2019ve)\\s+(?:reached|hit)\\s+(?:your|the)(?:\\s+(?:google|ai|pro|ultra|free|paid|tier|rate|daily|hourly|minute|weekly|monthly|message|request|token|usage|api|quota|model)){0,5}\\s+(?:limit|quota)\\b",
+      "\\byou(?:\\s+have|'ve|\\u2019ve)\\s+exceeded\\s+(?:your|the)(?:\\s+(?:google|ai|pro|ultra|free|paid|tier|rate|daily|hourly|minute|weekly|monthly|message|request|token|usage|api|quota|model)){0,5}\\s+(?:limit|quota)\\b",
+      "\\b(?:rate|daily|usage|quota)\\s+limit\\s+reached\\b",
+      "\\bquota\\s+exceeded\\b",
+      "\\byour\\s+(?:(?:google|ai|pro|ultra|free|daily|hourly|weekly|monthly|rate|usage|quota)\\s+){0,4}(?:limit|quota)\\s+(?:resets|will\\s+reset)\\s+(?:at|in|on)\\b",
+      '(?:您|你)?已达到(?:此模型的\\s*)?(?:Google\\s+AI\\s+(?:Pro|Ultra)\\s+)?(?:每日|每小时|每分钟|每周|每月|速率|请求|调用|使用|用量|免费|模型|当前)?(?:上限|限额|配额)',
+      '(?:您|你)?已超出(?:每日|速率|请求|使用|用量|配额)?(?:上限|限额|配额|限制)',
+      '暂时达到用量上限'
+    ],
+    resetPattern:
+      "(?:\\b(?:until|resets?(?:\\s+(?:at|on))?|will\\s+reset(?:\\s+(?:at|on))?|available\\s+again(?:\\s+(?:at|on))?|try\\s+again(?:\\s+(?:at|after))?)\\s+|恢复时间[:：]\\s*|将于\\s*)([^\\n·|()（）]{1,60}?)(?=(?:\\.\\s|\\s+(?:Upgrade|Keep\\s+chatting)\\b|\\s*(?:恢复|重置)|[·|()（）]|$))",
+    maxTextLength: 260
+  },
   /*
    * The intermittent attestation 403 (about two in three requests refused in the 2026-12-02 runs).
    * Rerun without a cap, 0.5 s, 1 s, 1.5 s, … apart (the user's choice). The error line reads in

@@ -4062,8 +4062,12 @@ export class ChatGptEmbed {
           if (!this.platform.allowedOriginPattern.test(url.href) || payload.pagePath !== url.pathname) break
         } catch { break }
         if (payload.event === 'reply-error') {
-          this.handlers.onReplyError?.(groupTurnId)
-          this.completeTask()
+          const detail = typeof payload.text === 'string' && payload.text.trim()
+            ? payload.text.trim().slice(0, 500)
+            : ''
+          const error = detail ? `回复生成失败：${detail}` : undefined
+          this.handlers.onReplyError?.(groupTurnId, error)
+          this.completeTask(error)
         } else {
           this.handlers.onReplyRerun?.()
           this.startTerminalTask()

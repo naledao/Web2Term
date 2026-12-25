@@ -8376,10 +8376,28 @@
     const compiled = compiledUsageLimitRules()
     if (!compiled) return null
     const matchesPattern = (text) => compiled.patterns.some(pattern => pattern.test(text))
-    const bannerTextOf = (node) => collapse(node.innerText || node.textContent || '')
+    const BANNER_BLOCK_TAGS = new Set(['DIV', 'P', 'SECTION', 'ARTICLE', 'LI', 'BR', 'BUTTON', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'TR', 'TD', 'TH'])
+    const isIgnoredElement = (node) => {
+      try { return !!(compiled.ignoreSelector && node.matches(compiled.ignoreSelector)) } catch (_) { return false }
+    }
+    const readNonIgnoredText = (node) => {
+      if (!node) return ''
+      if (node.nodeType === 3) return node.nodeValue || ''
+      if (node.nodeType !== 1 || !isVisibleElement(node) || isIgnoredElement(node)) return ''
+      let out = ''
+      for (const child of (node.childNodes || [])) {
+        if (child.nodeType === 1 && BANNER_BLOCK_TAGS.has(child.tagName)) out += ' ' + readNonIgnoredText(child) + ' '
+        else out += readNonIgnoredText(child)
+      }
+      return out
+    }
+    const bannerTextOf = (node) => {
+      let hasIgnored = false
+      try { hasIgnored = !!(compiled.ignoreSelector && node.querySelector?.(compiled.ignoreSelector)) } catch (_) { hasIgnored = false }
+      return collapse(hasIgnored ? readNonIgnoredText(node) : (node.innerText || node.textContent || ''))
+    }
     const matchElement = (node) => {
-      if (!node || node.nodeType !== 1 || !isVisibleElement(node)) return null
-      try { if (compiled.ignoreSelector && node.matches(compiled.ignoreSelector)) return null } catch (_) { /* ignore bad selector */ }
+      if (!node || node.nodeType !== 1 || !isVisibleElement(node) || isIgnoredElement(node)) return null
       const rawLength = String(node.textContent || '').trim().length
       if (!rawLength) return null
       const children = [...(node.children || [])]
@@ -8707,7 +8725,7 @@
     if (!since || replyErrorWait !== since || userStoppedAt >= since || state.pendingQuestion || state.programmatic) return false
     const failure = latestReplyError()
     if (!failure || failure.id === focusReplyBaseline || failure.id === state.lastCommandMessageId) return false
-    const { node, id } = failure
+    const { node, id, message } = failure
     if (!focusReviewToken && retryFailedReply(node)) return true
     checkUsageLimit(true)
     checkHumanVerification(true)
@@ -8717,7 +8735,7 @@
     setReplyWaiting(0, 'reply-error', id)
     state.taskActive = false
     waitForCompletionBoundary()
-    report({ event: 'reply-error', messageId: id, taskPromptGeneration: state.taskPromptGeneration,
+    report({ event: 'reply-error', messageId: id, text: message, taskPromptGeneration: state.taskPromptGeneration,
       pagePath: location.pathname, computerPageEpoch })
     return true
   }

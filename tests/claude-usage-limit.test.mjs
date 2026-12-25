@@ -40,7 +40,7 @@ function loadTsModule(moduleUrl, mocks = {}) {
 }
 
 const typesExports = loadTsModule('../src/shared/types.ts')
-const { CLAUDE_PAGE } = loadTsModule('../src/shared/platforms.ts')
+const { CLAUDE_PAGE, AISTUDIO_PAGE } = loadTsModule('../src/shared/platforms.ts')
 const { replyDiagnosticMetadata } = loadTsModule('../src/main/reply-log.ts', {
   'node:fs': { appendFileSync() {}, mkdirSync() {} },
   'node:os': { tmpdir: () => '/tmp' },
@@ -91,10 +91,10 @@ class ElementFixture {
   }
   matches(selector) {
     if (selector.includes(',')) return selector.split(',').some(part => this.matches(part.trim()))
-    const compound = selector.match(/(?:^[a-z]+|\.[a-z0-9_-]+|\[[^\]]+\])/gi)
+    const compound = selector.match(/(?:^[a-z][a-z0-9-]*|\.[a-z0-9_-]+|\[[^\]]+\])/gi)
     if (!compound || compound.join('') !== selector.trim()) return false
     return compound.every(part => {
-      if (/^[a-z]+$/i.test(part)) return this.tagName.toLowerCase() === part.toLowerCase()
+      if (/^[a-z][a-z0-9-]*$/i.test(part)) return this.tagName.toLowerCase() === part.toLowerCase()
       if (part.startsWith('.')) return this.className.split(/\s+/).includes(part.slice(1))
       const match = /^\[([\w-]+)(?:([*^$~]?=)"([^"]*)")?\]$/.exec(part)
       if (!match) return false
@@ -359,4 +359,45 @@ test('validPageUsageLimit, formatUsageLimitSummary, and replyDiagnosticMetadata 
     mainPendingQuestion: false,
     usageLimitActive: true
   })
+})
+
+test('detects AI Studio daily limit upgrade banner and extracts reset window', () => {
+  const bannerText = "You've reached your Google AI Pro daily limit for this model (resets in 2 hours, 30 minutes). You can switch to another model, wait for it to reset, upgrade to Google AI Ultra, or link an API key to continue."
+  const h = createHarness([
+    el('div', { class: 'quota-banner' }, [
+      el('div', {}, 'Upgrade to go further with Gemini'),
+      el('p', {}, [el('span', { 'aria-hidden': 'true' }, 'error'), bannerText]),
+      el('div', {}, [el('button', {}, 'Continue to upgrade'), el('button', {}, 'Link API key')])
+    ])
+  ], AISTUDIO_PAGE)
+  h.navigate('/prompts/1217Bs8nUl7DbWG820h6PW5zuk19rF0Dr')
+  h.flushTimers(600)
+  const [event] = h.limitEvents()
+  assert.ok(event)
+  assert.equal(event.usageLimitActive, true)
+  assert.equal(event.usageLimitMessage, bannerText)
+  assert.equal(event.usageLimitResetLabel, 'in 2 hours, 30 minutes')
+  assert.equal(typesExports.validPageUsageLimit(h.controller.focusSnapshot().usageLimit), true)
+  assert.equal(
+    typesExports.formatUsageLimitSummary(h.controller.focusSnapshot().usageLimit, 'AI Studio'),
+    'AI Studio 消息额度已用完（恢复时间：in 2 hours, 30 minutes）'
+  )
+})
+
+test('AI Studio usage-limit ignores chat turns, composer drafts, history links, menus, and plain upsells', () => {
+  const h = createHarness([
+    el('ms-chat-turn', {}, [el('div', { class: 'model-error' }, "You've reached your rate limit. Please try again later.")]),
+    el('ms-prompt-media', {}, "You've reached your rate limit."),
+    el('ms-prompt-box-tools', {}, 'quota exceeded'),
+    el('ms-horizontal-scroll', {}, 'quota exceeded'),
+    el('ms-model-carousel', {}, 'quota exceeded'),
+    el('nav', {}, [el('a', { href: '/prompts/1217Bs8nUl7DbWG820h6PW5zuk19rF0Dr' }, "You've reached your Google AI Pro daily limit")]),
+    el('textarea', {}, "You've reached your rate limit."),
+    el('pre', {}, [el('code', {}, 'quota exceeded')]),
+    el('div', {}, 'Upgrade to go further with Gemini')
+  ], AISTUDIO_PAGE)
+  h.navigate('/prompts/1217Bs8nUl7DbWG820h6PW5zuk19rF0Dr')
+  h.flushTimers(600)
+  assert.equal(h.limitEvents().length, 0)
+  assert.equal(h.controller.focusSnapshot().usageLimit, null)
 })

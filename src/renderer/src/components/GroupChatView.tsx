@@ -1063,6 +1063,27 @@ export default function GroupChatView({
     const agent = agentById.get(state.agentId)
     return agent ? [{ agent, state, verification: state.humanVerification }] : []
   }), [agentStates, agentById])
+  const [dismissedUsageLimitKeys, setDismissedUsageLimitKeys] = useState<string[]>([])
+  const usageLimitEntries = useMemo(() => agentStates.flatMap(state => {
+    const limit = state.usageLimit
+    if (!limit) return []
+    const agent = agentById.get(state.agentId)
+    if (!agent) return []
+    const key = `${agent.id}:${state.accountId}:${limit.message}:${limit.resetLabel ?? ''}`
+    return [{ agent, state, limit, key }]
+  }), [agentStates, agentById])
+  useEffect(() => {
+    setDismissedUsageLimitKeys(prev => {
+      if (!prev.length) return prev
+      const active = new Set(usageLimitEntries.map(entry => entry.key))
+      const next = prev.filter(key => active.has(key))
+      return next.length === prev.length ? prev : next
+    })
+  }, [usageLimitEntries])
+  const visibleUsageLimitAgents = useMemo(
+    () => usageLimitEntries.filter(entry => !dismissedUsageLimitKeys.includes(entry.key)),
+    [usageLimitEntries, dismissedUsageLimitKeys]
+  )
   const pendingRosterChanges = group.pendingRosterChanges ?? []
   const roleImpacts = useMemo(
     () => analyzeMemberRoleImpacts(agents, pendingRosterChanges),
@@ -1342,6 +1363,28 @@ export default function GroupChatView({
               <div className="group-role-sync-bar__actions">
                 <button type="button" className="is-primary" onClick={() => onSelectView(state.sessionId)}>
                   去完成验证
+                </button>
+              </div>
+            </div>
+          ))}
+          {visibleUsageLimitAgents.map(({ agent, state, limit, key }) => (
+            <div key={key} className="group-role-sync-bar is-pending" role="alert">
+              <span className="group-role-sync-bar__icon" aria-hidden="true">
+                <WorkspaceIcon name="AlertTriangle" size={17} />
+              </span>
+              <div className="group-role-sync-bar__content">
+                <strong className="group-role-sync-bar__title">
+                  {agent.name} · {formatUsageLimitSummary(limit, platformById(agent.platformId)?.label ?? agent.platformId)}
+                </strong>
+                <span>{limit.message}</span>
+              </div>
+              <div className="group-role-sync-bar__actions">
+                <button type="button" className="is-primary" onClick={() => onSelectView(state.sessionId)}>
+                  打开视图
+                </button>
+                <button type="button" className="is-ghost"
+                  onClick={() => setDismissedUsageLimitKeys(prev => prev.includes(key) ? prev : [...prev, key])}>
+                  收起
                 </button>
               </div>
             </div>
