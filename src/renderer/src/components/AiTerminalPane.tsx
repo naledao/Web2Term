@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent, JSX, RefObject } from 'react'
-import type { MountedTerminalSummary } from '@shared/mounted-terminals'
+import type { MountedTerminalSummary, MountedTerminalsState } from '@shared/mounted-terminals'
 import type { ExecutionRecord, TerminalLine, TerminalState } from '@shared/types'
 import { terminalCommandHistory } from '../terminal-command-history'
 import type { TerminalCommandHistory } from '../terminal-command-history'
@@ -32,18 +32,23 @@ export interface AiTerminalHeaderDisplay {
 export function formatAiTerminalDisplay(options: {
   mode: 'local' | 'ssh' | 'web2term'
   connected: boolean
+  reconnecting?: boolean
   label?: string
   shellLabel?: string
   target?: string
   message?: string
   transport?: TerminalState['transport']
 }): AiTerminalHeaderDisplay {
-  const { mode, connected, label, shellLabel, target, message, transport } = options
+  const { mode, connected, reconnecting = false, label, shellLabel, target, message, transport } = options
   if (mode === 'ssh') {
     return {
       title: label || 'SSH',
       titleTooltip: target || undefined,
-      emptyMessage: message || '正在连接…',
+      emptyMessage: message || (connected
+        ? '还没有输出。在下面直接输入命令，或让模型在这里执行。'
+        : reconnecting
+          ? '正在连接…'
+          : '终端未连接，请通过“终端操作 → 重新连接”恢复会话。'),
       inputPlaceholder: connected ? '输入或粘贴命令，回车发送，Shift+回车换行' : '尚未连接'
     }
   }
@@ -97,6 +102,8 @@ export interface AiTerminalPaneProps {
   /** Whether the terminal pane is currently visible on screen (scrolls transcript & manages popovers). */
   visible: boolean
   actionsVisible: boolean
+  panelId?: string
+  labelledBy?: string
   actionsContainerRef?: RefObject<HTMLElement | null>
   actionsTriggerRef?: RefObject<HTMLButtonElement | null>
   error?: string
@@ -152,6 +159,8 @@ export default function AiTerminalPane({
   active,
   visible,
   actionsVisible,
+  panelId,
+  labelledBy,
   actionsContainerRef,
   actionsTriggerRef,
   error,
@@ -179,14 +188,32 @@ export default function AiTerminalPane({
   onSendDelayChange
 }: AiTerminalPaneProps): JSX.Element {
   const localContainerRef = useRef<HTMLDivElement>(null)
+  const mountedRef = useRef(true)
   const [cwdDraft, setCwdDraft] = useState<string | null>(null)
   const [sshCwdEditing, setSshCwdEditing] = useState(false)
+  const canEditDirectory = mode === 'local' || connected
 
   useEffect(() => {
-    if (!visible || !actionsVisible || !connected || mode !== 'ssh' || !useSshDirectoryPicker) {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+
+  useEffect(() => {
+    if (!active || !visible || !actionsVisible || !connected || mode !== 'ssh' || !useSshDirectoryPicker) {
       setSshCwdEditing(false)
     }
-  }, [visible, actionsVisible, connected, mode, useSshDirectoryPicker])
+  }, [active, visible, actionsVisible, connected, mode, useSshDirectoryPicker, terminalId])
+
+  useEffect(() => {
+    if (!active || !visible || !actionsVisible || !canEditDirectory || (mode === 'ssh' && useSshDirectoryPicker)) {
+      setCwdDraft(null)
+    }
+  }, [active, visible, actionsVisible, canEditDirectory, mode, useSshDirectoryPicker, terminalId])
+
+  useEffect(() => {
+    setCwdDraft(null)
+    setSshCwdEditing(false)
+  }, [terminalId])
 
   const submitCwd = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault()
@@ -200,7 +227,7 @@ export default function AiTerminalPane({
   const pickLocalDirectory = async (): Promise<void> => {
     try {
       const chosen = await window.api.selectDirectory()
-      if (!chosen) return
+      if (!chosen || !mountedRef.current) return
       await onChangeCwd(chosen)
     } catch {
       /* leave the current directory untouched when selection fails */
@@ -210,15 +237,18 @@ export default function AiTerminalPane({
   const handleMenuAction = (action: TerminalActionId): void => {
     if (action === 'directory') {
       if (mode === 'ssh' && useSshDirectoryPicker) {
+        if (!canEditDirectory) return
         setSshCwdEditing(true)
       } else if (mode === 'local') {
         void pickLocalDirectory()
       } else {
+        if (!canEditDirectory) return
         setCwdDraft(cwd)
       }
       return
     }
     if (action === 'edit-directory') {
+      if (!canEditDirectory) return
       setCwdDraft(cwd)
       return
     }
@@ -243,7 +273,6 @@ export default function AiTerminalPane({
     </>
   ) : null
 
-  const canEditDirectory = mode === 'local' || connected
   const ptyHint = mode === 'ssh' && ptyCwd && ptyCwd !== cwd ? '手动交互终端目录：' + ptyCwd : ''
   const directoryText = mode === 'ssh' && !connected
     ? (message || '尚未连接')
@@ -257,11 +286,13 @@ export default function AiTerminalPane({
   return (
     <div
       ref={localContainerRef}
+      id={showTerminalBadge ? panelId : undefined}
       className="ai-terminal-body"
       data-terminal-id={terminalId}
       data-terminal-secondary={!isPrimary || undefined}
       role={showTerminalBadge ? 'tabpanel' : undefined}
-      aria-label={showTerminalBadge ? `AI 终端 ${terminalId}` : undefined}
+      aria-labelledby={showTerminalBadge ? labelledBy : undefined}
+      aria-label={showTerminalBadge && !labelledBy ? `AI 终端 ${terminalId}` : undefined}
       hidden={!active}
     >
       <div className="terminal-pane__meta">
@@ -439,6 +470,8 @@ export function MountedAiTerminalPane({
   terminal,
   active,
   visible,
+  panelId,
+  labelledBy,
   actionsContainerRef,
   actionsVisible,
   error,
@@ -447,12 +480,14 @@ export function MountedAiTerminalPane({
   onPreviewCommand,
   onRunExecution,
   onSkipExecution,
-  onError
+  onMountedTerminalsChanged
 }: {
   sessionId: string
   terminal: MountedTerminalSummary
   active: boolean
   visible: boolean
+  panelId?: string
+  labelledBy?: string
   actionsContainerRef?: RefObject<HTMLElement | null>
   actionsVisible: boolean
   error?: string
@@ -461,35 +496,52 @@ export function MountedAiTerminalPane({
   onPreviewCommand: (preview: CommandPreviewTarget) => void
   onRunExecution: (messageId: string) => void
   onSkipExecution: (messageId: string) => void
-  onError: (message: string) => void
+  onMountedTerminalsChanged?: (state: MountedTerminalsState) => void
 }): JSX.Element {
   const [busy, setBusy] = useState(false)
+  const [actionError, setActionError] = useState('')
+  const mountedRef = useRef(true)
   const history = useMemo(
     () => terminalCommandHistory(sessionId, `mounted:${terminal.id}:${terminal.kind}:${terminal.shellKind}`),
     [sessionId, terminal.id, terminal.kind, terminal.shellKind]
   )
 
-  const runLifecycleAction = async (fn: () => Promise<unknown>): Promise<void> => {
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+
+  const runLifecycleAction = async (fn: () => Promise<MountedTerminalsState | void>): Promise<void> => {
     if (busy) return
-    onError('')
+    setActionError('')
     setBusy(true)
     try {
-      await fn()
+      const next = await fn()
+      if (mountedRef.current && next) onMountedTerminalsChanged?.(next)
     } catch (err) {
-      onError(formatIpcError(err))
+      if (mountedRef.current) setActionError(formatIpcError(err))
     } finally {
-      setBusy(false)
+      if (mountedRef.current) setBusy(false)
     }
   }
 
-  const runDirectAction = async (fn: () => Promise<unknown>): Promise<void> => {
-    onError('')
+  const runDirectAction = async (fn: () => Promise<MountedTerminalsState | void>): Promise<void> => {
+    setActionError('')
     try {
-      await fn()
+      const next = await fn()
+      if (mountedRef.current && next) onMountedTerminalsChanged?.(next)
     } catch (err) {
-      onError(formatIpcError(err))
+      if (mountedRef.current) setActionError(formatIpcError(err))
     }
   }
+
+  const handleSendDelayChange = useCallback(async (seconds: number): Promise<void> => {
+    const next = await window.api.setMountedTerminalSendDelay(terminal.id, seconds)
+    if (!next.terminals.some(item => item.id === terminal.id)) {
+      throw new Error('保存失败，当前终端不可用。')
+    }
+    if (mountedRef.current) onMountedTerminalsChanged?.(next)
+  }, [terminal.id, onMountedTerminalsChanged])
 
   const connected = terminal.kind === 'local'
     ? true
@@ -509,6 +561,7 @@ export function MountedAiTerminalPane({
   const display = formatAiTerminalDisplay({
     mode: terminal.kind,
     connected,
+    reconnecting,
     label: terminal.kind === 'ssh' ? (terminal.ssh?.name || terminal.label) : terminal.label,
     shellLabel: terminal.shellLabel,
     target: terminal.ssh?.target || terminal.target,
@@ -551,9 +604,11 @@ export function MountedAiTerminalPane({
       remote={remote}
       active={active}
       visible={visible}
+      panelId={panelId}
+      labelledBy={labelledBy}
       actionsVisible={actionsVisible}
       actionsContainerRef={actionsContainerRef}
-      error={error}
+      error={actionError || error}
       hideClose={terminal.kind !== 'web2term'}
       hideDirectoryPicker={terminal.kind === 'ssh'}
       allowEditDirectory={terminal.kind === 'ssh'}
@@ -576,9 +631,7 @@ export function MountedAiTerminalPane({
       onInterrupt={() => void runDirectAction(() => window.api.interruptMountedTerminal(terminal.id))}
       onAction={handleAction}
       onRemove={() => void runLifecycleAction(() => window.api.removeMountedTerminal(terminal.id))}
-      onSendDelayChange={async (seconds) => {
-        await window.api.setMountedTerminalSendDelay(terminal.id, seconds)
-      }}
+      onSendDelayChange={handleSendDelayChange}
     />
   )
 }

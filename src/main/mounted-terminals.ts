@@ -57,6 +57,7 @@ export interface MountedTerminalsOptions {
   store: ConversationStore
   localMachineId: string
   web2termConnection: Web2termConnection | null
+  defaultSendDelaySeconds?: () => number
   defaultSshProxy: () => string
   normalizeProxy: (raw: string) => string
   encryptSecret: (plain: string) => string
@@ -88,6 +89,7 @@ interface MountedEntry {
   transcript: TerminalTranscriptBuffer
   environment: EnvironmentInfo
   sendDelaySeconds: number
+  sendDelayCustomized: boolean
   probing: Promise<void> | null
 }
 
@@ -110,10 +112,13 @@ export class MountedTerminals {
     const sorted = [...records].sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt - b.createdAt)
     for (const record of sorted.slice(0, MAX_EXTRA_MOUNTED_TERMINALS)) {
       if (this.entries.has(record.terminalId)) continue
+      const delayCustomized = record.sendDelayCustomized ?? record.sendDelaySeconds > 0
+      const resolvedDelay = delayCustomized ? clampDelay(record.sendDelaySeconds) : this.defaultSendDelay()
       if (record.kind === 'local') {
         const entry = this.createEntry(record.terminalId, 'local', record.role, record.sortOrder, record.createdAt)
         entry.localCwd = record.localCwd
-        entry.sendDelaySeconds = clampDelay(record.sendDelaySeconds)
+        entry.sendDelayCustomized = delayCustomized
+        entry.sendDelaySeconds = resolvedDelay
         entry.environment = { ...nodeFallback(), workingDirectory: record.localCwd || homedir() }
         this.attachLocalShell(entry)
         this.entries.set(entry.id, entry)
@@ -122,7 +127,8 @@ export class MountedTerminals {
         entry.sshHostId = record.sshHostId
         entry.sshReconnect = record.sshReconnect
         entry.sshCwd = record.sshCwd
-        entry.sendDelaySeconds = clampDelay(record.sendDelaySeconds)
+        entry.sendDelayCustomized = delayCustomized
+        entry.sendDelaySeconds = resolvedDelay
         entry.environment = { ...FALLBACK_ENVIRONMENT, kind: 'posix', osCaption: 'Linux', powerShellExe: '', shellPath: '/bin/sh', workingDirectory: record.sshCwd }
         this.attachSshManager(entry)
         this.entries.set(entry.id, entry)
@@ -146,7 +152,8 @@ export class MountedTerminals {
         const binding = parseWeb2termBinding(record.web2termBinding)
         if (!binding || !this.options.web2termConnection) continue
         const entry = this.createEntry(record.terminalId, 'web2term', record.role, record.sortOrder, record.createdAt)
-        entry.sendDelaySeconds = clampDelay(record.sendDelaySeconds)
+        entry.sendDelayCustomized = delayCustomized
+        entry.sendDelaySeconds = resolvedDelay
         entry.environment = {
           ...FALLBACK_ENVIRONMENT,
           kind: binding.shellKind ?? 'posix',
@@ -205,7 +212,13 @@ export class MountedTerminals {
   }
 
   getSendDelay(id: string): number {
-    return this.entries.get(id)?.sendDelaySeconds ?? 0
+    const entry = this.entries.get(id)
+    return entry ? this.effectiveSendDelay(entry) : this.defaultSendDelay()
+  }
+
+  notifyDefaultSendDelayChanged(): void {
+    if (this.entries.size === 0) return
+    this.emitChanged(false)
   }
 
   getKind(id: string): MountedTerminalKind | null {
@@ -561,6 +574,7 @@ export class MountedTerminals {
     const entry = this.entries.get(id)
     if (!entry) return null
     entry.sendDelaySeconds = clampDelay(seconds)
+    entry.sendDelayCustomized = true
     this.persistEntry(entry)
     this.emitChanged(false)
     return this.summaryOf(entry)
@@ -822,9 +836,18 @@ export class MountedTerminals {
       web2term: null,
       transcript: new TerminalTranscriptBuffer(),
       environment: { ...FALLBACK_ENVIRONMENT },
-      sendDelaySeconds: 0,
+      sendDelaySeconds: this.defaultSendDelay(),
+      sendDelayCustomized: false,
       probing: null
     }
+  }
+
+  private defaultSendDelay(): number {
+    return clampDelay(this.options.defaultSendDelaySeconds?.() ?? 0)
+  }
+
+  private effectiveSendDelay(entry: MountedEntry): number {
+    return entry.sendDelayCustomized ? entry.sendDelaySeconds : this.defaultSendDelay()
   }
 
   private attachLocalShell(entry: MountedEntry): void {
@@ -980,7 +1003,7 @@ export class MountedTerminals {
       message,
       ripgrep: entry.environment.ripgrep ?? 'unknown',
       canReadFiles: entry.kind !== 'web2term',
-      sendDelaySeconds: entry.sendDelaySeconds,
+      sendDelaySeconds: this.effectiveSendDelay(entry),
       lines: entry.kind === 'ssh' && ssh ? ssh.lines : entry.transcript.snapshot(),
       ...(ssh ? { ssh } : {}),
       ...(transport ? { transport } : {})
@@ -1008,7 +1031,8 @@ export class MountedTerminals {
       sshReconnect: entry.kind === 'ssh' ? entry.sshReconnect : false,
       sshCwd: entry.kind === 'ssh' ? (entry.remoteShell?.cwd || entry.sshCwd) : '',
       web2termBinding: binding,
-      sendDelaySeconds: entry.sendDelaySeconds,
+      sendDelaySeconds: this.effectiveSendDelay(entry),
+      sendDelayCustomized: entry.sendDelayCustomized,
       sortOrder: entry.sortOrder,
       createdAt: entry.createdAt
     })

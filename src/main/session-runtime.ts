@@ -818,6 +818,7 @@ export class SessionRuntime {
       store: options.store,
       localMachineId: options.localMachineId,
       web2termConnection: options.web2termConnection ?? options.web2term?.connection ?? null,
+      defaultSendDelaySeconds: () => this.preferredSendDelaySeconds,
       defaultSshProxy: () => options.settings().sshProxy,
       normalizeProxy,
       encryptSecret,
@@ -2330,6 +2331,7 @@ export class SessionRuntime {
     this.syncWindowsHelperDemand()
     if (!this.sendDelayCustomized) this.preferredSendDelaySeconds = defaultTerminalSendDelaySeconds(platformId)
     this.runner.setSendDelay(this.preferredSendDelaySeconds)
+    this.mountedTerminals.notifyDefaultSendDelayChanged()
     const embed = this.loadEmbed(platformId)
     writeEmbedVisibilityDiagnostic('runtime-switch-platform', {
       sessionId: this.id, groupId: this._groupId, platformId,
@@ -6493,6 +6495,7 @@ export class SessionRuntime {
     this.preferredSendDelaySeconds = value
     this.sendDelayCustomized = true
     const state = this.runner.setSendDelay(value)
+    this.mountedTerminals.notifyDefaultSendDelayChanged()
     this.options.onSummaryChanged()
     return state
   }

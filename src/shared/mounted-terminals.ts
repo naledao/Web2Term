@@ -70,6 +70,7 @@ export interface MountedTerminalRecord {
   sshCwd: string
   web2termBinding: string
   sendDelaySeconds: number
+  sendDelayCustomized?: boolean
   sortOrder: number
   createdAt: number
   updatedAt: number

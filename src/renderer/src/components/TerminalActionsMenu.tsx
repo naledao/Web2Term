@@ -164,7 +164,7 @@ export default function TerminalActionsMenu(props: TerminalActionsMenuProps): JS
             </ActionButton> : null}
             <div className="terminal-actions__separator" />
             {!hideDirectoryPicker ? <ActionButton icon={<ActionIcon name="folder" />} disabled={!connected || directoryDisabled} onClick={() => choose('directory')}>选择工作目录</ActionButton> : null}
-            {mode === 'local' || allowEditDirectory ? <ActionButton icon={<ActionIcon name="edit" />} onClick={() => choose('edit-directory')}>手动输入目录</ActionButton> : null}
+            {mode === 'local' || allowEditDirectory ? <ActionButton icon={<ActionIcon name="edit" />} disabled={mode !== 'local' && !connected} onClick={() => choose('edit-directory')}>手动输入目录</ActionButton> : null}
             {onRemove ? <>
               <div className="terminal-actions__separator" />
               <ActionButton icon={<ActionIcon name="close" />} danger disabled={removeDisabled} onClick={() => {

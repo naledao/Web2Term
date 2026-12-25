@@ -645,10 +645,12 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
   const commandHistory = useMemo(() => terminalCommandHistory(sessionId, commandHistoryTarget), [sessionId, commandHistoryTarget])
   const primaryMode: 'local' | 'ssh' | 'web2term' = sshActive ? 'ssh' : web2termActive ? 'web2term' : 'local'
   const primaryConnected = sshActive ? ssh.status === 'connected' : web2termActive ? Boolean(terminal?.alive) : true
+  const primaryReconnecting = sshActive ? ssh.status === 'connecting' : terminal?.transport?.status === 'connecting'
   const primaryPosix = sshActive || (terminal ? terminal.shellKind === 'posix' : web2termActive)
   const primaryDisplay = formatAiTerminalDisplay({
     mode: primaryMode,
     connected: primaryConnected,
+    reconnecting: primaryReconnecting,
     label: sshActive ? ssh.name : terminal?.transport?.deviceName,
     shellLabel: terminal?.shellLabel,
     target: sshActive ? ssh.target : undefined,
@@ -924,6 +926,9 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
       setActiveAiTerminalId(PRIMARY_TERMINAL_ID)
     }
   }, [activeAiTerminalId, mountedExtras])
+  useEffect(() => {
+    setTerminalActionError('')
+  }, [effectiveAiTerminalId])
   useEffect(() => window.api.onFocusTerminal((terminalId) => {
     setPanelTab('terminal')
     setPanelCollapsed(false)
@@ -3179,9 +3184,11 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
               return (
                 <button
                   key={item.id}
+                  id={`ai-terminal-tab-${sessionId}-${item.id}`}
                   type="button"
                   role="tab"
                   aria-selected={selected}
+                  aria-controls={`ai-terminal-panel-${sessionId}-${item.id}`}
                   title={titleParts.join(' · ')}
                   className={`ai-terminal-switcher__item${selected ? ' ai-terminal-switcher__item--active' : ''}`}
                   onClick={() => setActiveAiTerminalId(item.id)}
@@ -3211,7 +3218,7 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
           ptyCwd={sshActive ? ssh.ptyCwd : undefined}
           message={sshActive ? ssh.message : terminal?.transport?.message}
           connected={primaryConnected}
-          reconnecting={sshActive ? ssh.status === 'connecting' : terminal?.transport?.status === 'connecting'}
+          reconnecting={primaryReconnecting}
           closing={web2termActive && terminal?.transport?.status === 'closing'}
           resetDisabled={web2termActive
             ? terminal?.transport?.status === 'connecting' || terminal?.transport?.status === 'closing'
@@ -3222,6 +3229,8 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
           remote={remoteTerminal}
           active={effectiveAiTerminalId === PRIMARY_TERMINAL_ID}
           visible={terminalVisible && effectiveAiTerminalId === PRIMARY_TERMINAL_ID}
+          panelId={`ai-terminal-panel-${sessionId}-${PRIMARY_TERMINAL_ID}`}
+          labelledBy={`ai-terminal-tab-${sessionId}-${PRIMARY_TERMINAL_ID}`}
           actionsVisible={chatSurfaceVisible}
           actionsContainerRef={toolboxPaneRef}
           actionsTriggerRef={terminalSwitchRef}
@@ -3469,15 +3478,17 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
             terminal={item}
             active={active}
             visible={visible}
+            panelId={`ai-terminal-panel-${sessionId}-${item.id}`}
+            labelledBy={`ai-terminal-tab-${sessionId}-${item.id}`}
             actionsContainerRef={toolboxPaneRef}
             actionsVisible={chatSurfaceVisible}
-            error={terminalActionError}
+            error={active ? terminalActionError : ''}
             currentExecution={currentForTerminal}
             pendingExecutions={pendingForTerminal}
             onPreviewCommand={setCommandPreview}
             onRunExecution={messageId => void runExecution(messageId)}
             onSkipExecution={messageId => void skipExecution(messageId)}
-            onError={setTerminalActionError}
+            onMountedTerminalsChanged={setMountedTerminals}
           />
         })}
       </section>

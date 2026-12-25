@@ -943,3 +943,141 @@ test('overlapping runOnShell calls across shells never leak activeShell or hasIn
 
   runner.disposeAll()
 })
+
+test('mounted terminals inherit default sendDelaySeconds until customized and migrate legacy zero rows', () => {
+  const { MountedTerminals } = load('../src/main/mounted-terminals.ts', {
+    'node:crypto': nodeCrypto,
+    'node:os': nodeOs,
+    electron: { safeStorage: { isEncryptionAvailable: () => true } },
+    './commands': { posixQuote: s => `'${s}'`, summariseResult: () => ({ kind: 'notice', text: 'ok' }) },
+    './environment': {
+      nodeFallback: () => ({ ...types.FALLBACK_ENVIRONMENT, kind: 'windows', workingDirectory: 'C:\\repo', detected: true }),
+      parseLocalPosixEnvironment: () => types.FALLBACK_ENVIRONMENT,
+      parseRemoteEnvironment: () => types.FALLBACK_ENVIRONMENT,
+      parseRemoteWindowsEnvironment: () => types.FALLBACK_ENVIRONMENT,
+      parseWindowsEnvironment: () => types.FALLBACK_ENVIRONMENT
+    },
+    './group-coordinators': { normalizeResourceKey: (t, i, c) => `${t}:${i}:${c}` },
+    './shell': {
+      resolvePowerShell: () => 'powershell.exe',
+      ConversationShell: class {
+        kind = 'windows'
+        label = 'PowerShell'
+        alive = true
+        running = false
+        probeCommand = 'probe'
+        constructor(opts) { this.cwd = opts.initialCwd || 'C:\\repo' }
+        async run() { return { output: '', exitCode: 0, cwd: this.cwd, rejected: false, interrupted: false, timedOut: false, sessionLost: false } }
+        dispose() {}
+      }
+    },
+    './ssh': { SshManager: class { dispose() {} } },
+    './terminal-transcript-buffer': load('../src/main/terminal-transcript-buffer.ts', {
+      '../shared/terminal-limits': load('../src/shared/terminal-limits.ts')
+    }),
+    './web2term-shell': { parseWeb2termBinding: () => null, Web2termShell: class {} },
+    '../shared/mounted-terminals': mounted,
+    '../shared/types': types
+  })
+
+  const dir = mkdtempSync(join(tmpdir(), 'mounted-send-delay-'))
+  const { ConversationStore } = loadStoreClass()
+  const store = new ConversationStore(join(dir, 'data.db'))
+  try {
+    let defaultDelay = 9
+    let changeEvents = 0
+    const manager = new MountedTerminals({
+      sessionId: 'sess-delay',
+      store,
+      localMachineId: 'M1',
+      web2termConnection: null,
+      defaultSendDelaySeconds: () => defaultDelay,
+      defaultSshProxy: () => '',
+      normalizeProxy: s => s,
+      encryptSecret: s => s,
+      decryptSecret: s => s,
+      verifySshHost: async () => {},
+      checkWeb2termSlot: () => {},
+      onChanged: () => { changeEvents += 1 },
+      onPromptChanged: () => {}
+    })
+
+    // Newly mounted terminal inherits default delay (e.g. 9s on DeepSeek).
+    const t2 = manager.addLocal('C:\\repo')
+    assert.equal(t2.sendDelaySeconds, 9)
+    assert.equal(manager.getSendDelay('t2'), 9)
+
+    // Platform switch / default change propagates to uncustomized terminals.
+    defaultDelay = 3
+    changeEvents = 0
+    manager.notifyDefaultSendDelayChanged()
+    assert.equal(changeEvents, 1)
+    assert.equal(manager.getSendDelay('t2'), 3)
+    assert.equal(manager.getSummary('t2').sendDelaySeconds, 3)
+
+    // Explicit customization (including 0) sticks across default changes and reloads.
+    manager.setSendDelay('t2', 0)
+    assert.equal(manager.getSendDelay('t2'), 0)
+    defaultDelay = 9
+    manager.notifyDefaultSendDelayChanged()
+    assert.equal(manager.getSendDelay('t2'), 0)
+
+    // Legacy row (sendDelayCustomized undefined, sendDelaySeconds 0) inherits default on restore;
+    // legacy row with non-zero delay stays customized.
+    store.upsertMountedTerminal({
+      sessionId: 'sess-delay',
+      terminalId: 't3',
+      role: '',
+      kind: 'local',
+      localCwd: 'C:\\legacy-zero',
+      sshHostId: '',
+      sshAttached: false,
+      sshReconnect: false,
+      sshCwd: '',
+      web2termBinding: '',
+      sendDelaySeconds: 0,
+      sortOrder: 2,
+      createdAt: 300
+    })
+    store.upsertMountedTerminal({
+      sessionId: 'sess-delay',
+      terminalId: 't4',
+      role: '',
+      kind: 'local',
+      localCwd: 'C:\\legacy-custom',
+      sshHostId: '',
+      sshAttached: false,
+      sshReconnect: false,
+      sshCwd: '',
+      web2termBinding: '',
+      sendDelaySeconds: 15,
+      sortOrder: 3,
+      createdAt: 400
+    })
+    manager.disposeAll()
+
+    const restored = new MountedTerminals({
+      sessionId: 'sess-delay',
+      store,
+      localMachineId: 'M1',
+      web2termConnection: null,
+      defaultSendDelaySeconds: () => defaultDelay,
+      defaultSshProxy: () => '',
+      normalizeProxy: s => s,
+      encryptSecret: s => s,
+      decryptSecret: s => s,
+      verifySshHost: async () => {},
+      checkWeb2termSlot: () => {},
+      onChanged: () => {},
+      onPromptChanged: () => {}
+    })
+    restored.restore(store.listMountedTerminals('sess-delay'))
+    assert.equal(restored.getSendDelay('t2'), 0, 'explicitly customized 0 survives reload')
+    assert.equal(restored.getSendDelay('t3'), 9, 'legacy uncustomized 0 inherits platform default')
+    assert.equal(restored.getSendDelay('t4'), 15, 'legacy non-zero delay remains customized')
+    restored.disposeAll()
+  } finally {
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

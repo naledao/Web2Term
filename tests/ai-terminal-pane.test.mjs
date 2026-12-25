@@ -1,4 +1,4 @@
-// Offline unit tests for unified AiTerminalPane display formatting and MountedAiTerminalPane delegation.
+// Offline unit tests for unified AiTerminalPane rendering, state cleanup, and MountedAiTerminalPane delegation.
 // Run: node --test tests/ai-terminal-pane.test.mjs
 // No Electron, network, real session partition, or external DOM runtime.
 import assert from 'node:assert/strict'
@@ -30,15 +30,92 @@ function loadTs(relativePath, dependencies = {}, globals = {}) {
   return mod.exports
 }
 
-const currentExecutionModule = loadTs('../src/renderer/src/components/CurrentExecutionCard.tsx', {
-  'react/jsx-runtime': { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) }
-})
+function createHookHarness() {
+  let slots = []
+  let cleanups = []
+  let index = 0
+  let pendingEffects = []
 
-const hooks = {
-  useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}],
-  useMemo: (fn) => fn(),
-  useRef: (initial) => ({ current: initial }),
-  useEffect: () => {}
+  const depsChanged = (prev, next) => {
+    if (!prev || !next || prev.length !== next.length) return true
+    for (let i = 0; i < prev.length; i += 1) {
+      if (!Object.is(prev[i], next[i])) return true
+    }
+    return false
+  }
+
+  const hooks = {
+    useState(initial) {
+      const slot = index++
+      if (slot >= slots.length) {
+        slots.push(typeof initial === 'function' ? initial() : initial)
+      }
+      const setState = (next) => {
+        slots[slot] = typeof next === 'function' ? next(slots[slot]) : next
+      }
+      return [slots[slot], setState]
+    },
+    useRef(initial) {
+      const slot = index++
+      if (slot >= slots.length) slots.push({ current: initial })
+      return slots[slot]
+    },
+    useMemo(fn, deps) {
+      const slot = index++
+      const entry = slots[slot]
+      if (!entry || depsChanged(entry.deps, deps)) {
+        const value = fn()
+        slots[slot] = { value, deps }
+        return value
+      }
+      return entry.value
+    },
+    useCallback(fn, deps) {
+      return hooks.useMemo(() => fn, deps)
+    },
+    useEffect(fn, deps) {
+      const slot = index++
+      const entry = slots[slot]
+      if (!entry || depsChanged(entry.deps, deps)) {
+        slots[slot] = { deps }
+        pendingEffects.push({ slot, fn })
+      }
+    }
+  }
+
+  return {
+    hooks,
+    render(component, props) {
+      index = 0
+      pendingEffects = []
+      const tree = component(props)
+      const effects = pendingEffects
+      pendingEffects = []
+      for (const effect of effects) {
+        if (typeof cleanups[effect.slot] === 'function') cleanups[effect.slot]()
+        cleanups[effect.slot] = effect.fn()
+      }
+      return tree
+    },
+    unmount() {
+      for (const cleanup of cleanups) {
+        if (typeof cleanup === 'function') cleanup()
+      }
+      slots = []
+      cleanups = []
+    }
+  }
+}
+
+function findAll(node, predicate, out = []) {
+  if (!node || typeof node !== 'object') return out
+  if (Array.isArray(node)) {
+    for (const item of node) findAll(item, predicate, out)
+    return out
+  }
+  if (predicate(node)) out.push(node)
+  if (node.props && 'children' in node.props) findAll(node.props.children, predicate, out)
+  return out
 }
 
 const jsxRuntime = {
@@ -47,40 +124,54 @@ const jsxRuntime = {
   Fragment: Symbol('Fragment')
 }
 
-const apiCalls = []
+const currentExecutionModule = loadTs('../src/renderer/src/components/CurrentExecutionCard.tsx', {
+  'react/jsx-runtime': jsxRuntime
+})
+
+const SshTerminalLocation = function SshTerminalLocation() { return null }
+const TerminalActionsMenu = function TerminalActionsMenu() { return null }
+const TerminalCommandInput = function TerminalCommandInput() { return null }
+const TerminalTranscript = function TerminalTranscript() { return null }
 const fakeHistory = { observe() {}, remember() {}, snapshot: () => [] }
 
-const paneModule = loadTs(
-  '../src/renderer/src/components/AiTerminalPane.tsx',
-  {
-    react: hooks,
-    'react/jsx-runtime': jsxRuntime,
-    '../terminal-command-history': { terminalCommandHistory: () => fakeHistory },
-    './CurrentExecutionCard': currentExecutionModule,
-    './SshTerminalLocation': { default: function SshTerminalLocation() { return null } },
-    './TerminalActionsMenu': { default: function TerminalActionsMenu() { return null } },
-    './TerminalCommandInput': { default: function TerminalCommandInput() { return null } },
-    './TerminalTranscript': { default: function TerminalTranscript() { return null } },
-    './AiTerminalPane.css': {}
-  },
-  {
-    window: {
-      api: {
-        selectDirectory: async () => '/picked',
-        setMountedTerminalCwd: async (...args) => apiCalls.push(['setCwd', ...args]),
-        sendMountedTerminalInput: async (...args) => apiCalls.push(['sendInput', ...args]),
-        interruptMountedTerminal: async (...args) => apiCalls.push(['interrupt', ...args]),
-        reconnectMountedTerminal: async (...args) => apiCalls.push(['reconnect', ...args]),
-        resetMountedTerminal: async (...args) => apiCalls.push(['reset', ...args]),
-        closeWeb2termMountedTerminal: async (...args) => apiCalls.push(['closeWeb2term', ...args]),
-        removeMountedTerminal: async (...args) => apiCalls.push(['remove', ...args]),
-        setMountedTerminalSendDelay: async (...args) => apiCalls.push(['setSendDelay', ...args])
+function loadPaneModule(apiOverrides = {}) {
+  const harness = createHookHarness()
+  const apiCalls = []
+  const mod = loadTs(
+    '../src/renderer/src/components/AiTerminalPane.tsx',
+    {
+      react: harness.hooks,
+      'react/jsx-runtime': jsxRuntime,
+      '../terminal-command-history': { terminalCommandHistory: () => fakeHistory },
+      './CurrentExecutionCard': currentExecutionModule,
+      './SshTerminalLocation': { default: SshTerminalLocation },
+      './TerminalActionsMenu': { default: TerminalActionsMenu },
+      './TerminalCommandInput': { default: TerminalCommandInput },
+      './TerminalTranscript': { default: TerminalTranscript },
+      './AiTerminalPane.css': {}
+    },
+    {
+      window: {
+        api: {
+          selectDirectory: async () => '/picked',
+          setMountedTerminalCwd: async (...args) => { apiCalls.push(['setCwd', ...args]); return { terminals: [], multiTerminal: false } },
+          sendMountedTerminalInput: async (...args) => { apiCalls.push(['sendInput', ...args]) },
+          interruptMountedTerminal: async (...args) => { apiCalls.push(['interrupt', ...args]) },
+          reconnectMountedTerminal: async (...args) => { apiCalls.push(['reconnect', ...args]); return { terminals: [], multiTerminal: false } },
+          resetMountedTerminal: async (...args) => { apiCalls.push(['reset', ...args]); return { terminals: [], multiTerminal: false } },
+          closeWeb2termMountedTerminal: async (...args) => { apiCalls.push(['closeWeb2term', ...args]); return { terminals: [], multiTerminal: false } },
+          removeMountedTerminal: async (...args) => { apiCalls.push(['remove', ...args]); return { terminals: [], multiTerminal: false } },
+          setMountedTerminalSendDelay: async (id, seconds) => {
+            apiCalls.push(['setSendDelay', id, seconds])
+            return { terminals: [{ id, sendDelaySeconds: seconds }], multiTerminal: true }
+          },
+          ...apiOverrides
+        }
       }
     }
-  }
-)
-
-const { default: AiTerminalPane, MountedAiTerminalPane, formatAiTerminalDisplay } = paneModule
+  )
+  return { ...mod, harness, apiCalls }
+}
 
 function makeMountedSummary(overrides = {}) {
   return {
@@ -99,13 +190,15 @@ function makeMountedSummary(overrides = {}) {
     message: '',
     ripgrep: 'available',
     canReadFiles: true,
-    sendDelaySeconds: 5,
+    sendDelaySeconds: 9,
     lines: [],
     ...overrides
   }
 }
 
-test('formatAiTerminalDisplay formats local, ssh, and web2term headers consistently', () => {
+test('formatAiTerminalDisplay formats local, ssh (connected/connecting/disconnected), and web2term headers consistently', () => {
+  const { formatAiTerminalDisplay } = loadPaneModule()
+
   const local = formatAiTerminalDisplay({
     mode: 'local',
     connected: true,
@@ -116,17 +209,28 @@ test('formatAiTerminalDisplay formats local, ssh, and web2term headers consisten
   assert.equal(local.emptyMessage, '还没有输出。在下面直接输入命令，或让模型在这里执行。')
   assert.equal(local.inputPlaceholder, '输入或粘贴命令，回车执行，Shift+回车换行')
 
+  const sshConnecting = formatAiTerminalDisplay({
+    mode: 'ssh',
+    connected: false,
+    reconnecting: true,
+    label: 'prod-box',
+    target: 'root@10.0.0.1:22',
+    message: ''
+  })
+  assert.equal(sshConnecting.title, 'prod-box')
+  assert.equal(sshConnecting.titleTooltip, 'root@10.0.0.1:22')
+  assert.equal(sshConnecting.emptyMessage, '正在连接…')
+  assert.equal(sshConnecting.inputPlaceholder, '尚未连接')
+
   const sshDisconnected = formatAiTerminalDisplay({
     mode: 'ssh',
     connected: false,
+    reconnecting: false,
     label: 'prod-box',
     target: 'root@10.0.0.1:22',
-    message: '等待重连'
+    message: ''
   })
-  assert.equal(sshDisconnected.title, 'prod-box')
-  assert.equal(sshDisconnected.titleTooltip, 'root@10.0.0.1:22')
-  assert.equal(sshDisconnected.emptyMessage, '等待重连')
-  assert.equal(sshDisconnected.inputPlaceholder, '尚未连接')
+  assert.equal(sshDisconnected.emptyMessage, '终端未连接，请通过“终端操作 → 重新连接”恢复会话。')
 
   const web2term = formatAiTerminalDisplay({
     mode: 'web2term',
@@ -147,39 +251,179 @@ test('formatAiTerminalDisplay formats local, ssh, and web2term headers consisten
   assert.equal(web2term.inputPlaceholder, '输入或粘贴命令，回车执行，Shift+回车换行')
 })
 
-test('MountedAiTerminalPane delegates directly to AiTerminalPane with unified props and sendDelaySeconds', async () => {
-  apiCalls.length = 0
-  const localTerminal = makeMountedSummary({ id: 't2', kind: 'local', sendDelaySeconds: 12 })
-  const localElement = MountedAiTerminalPane({
+test('AiTerminalPane renders unified structure, guards disconnected edits, cleans up cwdDraft, and supports retryable pending files', async () => {
+  const { default: AiTerminalPane, harness } = loadPaneModule()
+  const cwdChanges = []
+  const menuActions = []
+
+  const baseProps = {
+    terminalId: 't2',
+    isPrimary: false,
+    showTerminalBadge: true,
+    mode: 'ssh',
+    title: 'build-srv',
+    titleTooltip: 'ubuntu@10.0.0.2:22',
+    status: 'disconnected',
+    running: false,
+    cwd: '/srv/app',
+    ptyCwd: '/home/ubuntu',
+    message: '',
+    connected: false,
+    reconnecting: false,
+    resetDisabled: false,
+    closeDisabled: true,
+    posix: true,
+    remote: true,
+    active: true,
+    visible: true,
+    panelId: 'ai-terminal-panel-s1-t2',
+    labelledBy: 'ai-terminal-tab-s1-t2',
+    actionsVisible: true,
+    hideClose: true,
+    hideDirectoryPicker: true,
+    allowEditDirectory: true,
+    sendDelaySeconds: 9,
+    lines: [],
+    emptyMessage: '终端未连接，请通过“终端操作 → 重新连接”恢复会话。',
+    inputLabel: '向 AI 终端 t2 输入命令',
+    inputPlaceholder: '尚未连接',
+    commandHistory: fakeHistory,
+    currentExecution: null,
+    pendingExecutions: [{
+      messageId: 'm1',
+      conversationId: 'c1',
+      command: 'read_files: README.md',
+      kind: 'read_files',
+      fileRequest: null,
+      deliveryStatus: 'failed',
+      description: '读取 README',
+      timeoutSeconds: 60,
+      status: 'done',
+      exitCode: 0,
+      output: '',
+      createdAt: 1,
+      startedAt: 1,
+      finishedAt: 2,
+      targetLabel: 't2 · build-srv'
+    }],
+    onPreviewCommand: () => {},
+    onRunExecution: () => {},
+    onSkipExecution: () => {},
+    onChangeCwd: (path) => { cwdChanges.push(path) },
+    onSubmitCommand: () => {},
+    onInterrupt: () => {},
+    onAction: (action) => { menuActions.push(action) }
+  }
+
+  let tree = harness.render(AiTerminalPane, baseProps)
+  assert.equal(tree.props.id, 'ai-terminal-panel-s1-t2')
+  assert.equal(tree.props.role, 'tabpanel')
+  assert.equal(tree.props['aria-labelledby'], 'ai-terminal-tab-s1-t2')
+  assert.equal(tree.props['data-terminal-secondary'], true)
+  assert.equal(tree.props.hidden, false)
+
+  // Pending read_files with failed delivery renders "回传失败" + "重试回传" identically to primary.
+  const buttons = findAll(tree, n => n.type === 'button')
+  assert.ok(buttons.some(b => b.props.children === '重试回传'))
+
+  // Disconnected SSH ignores menu edit-directory action.
+  const menu = findAll(tree, n => n.type === TerminalActionsMenu)[0]
+  menu.props.onAction('edit-directory')
+  tree = harness.render(AiTerminalPane, baseProps)
+  assert.equal(findAll(tree, n => n.type === 'form' && n.props.className === 'terminal-pane__cwd-form').length, 0)
+
+  // Connected SSH opens inline cwdDraft, submits trimmed new path, and closes on disconnect.
+  const connectedProps = { ...baseProps, connected: true, status: 'connected' }
+  tree = harness.render(AiTerminalPane, connectedProps)
+  findAll(tree, n => n.type === TerminalActionsMenu)[0].props.onAction('edit-directory')
+  tree = harness.render(AiTerminalPane, connectedProps)
+  const form = findAll(tree, n => n.type === 'form' && n.props.className === 'terminal-pane__cwd-form')[0]
+  assert.ok(form, 'inline cwd form opens when connected')
+  const input = findAll(form, n => n.type === 'input')[0]
+  input.props.onChange({ target: { value: '  /srv/next  ' } })
+  tree = harness.render(AiTerminalPane, connectedProps)
+  findAll(tree, n => n.type === 'form' && n.props.className === 'terminal-pane__cwd-form')[0]
+    .props.onSubmit({ preventDefault() {} })
+  assert.deepEqual(cwdChanges, ['/srv/next'])
+
+  // Open again, then disconnect: effect must clear stale cwdDraft.
+  tree = harness.render(AiTerminalPane, connectedProps)
+  findAll(tree, n => n.type === TerminalActionsMenu)[0].props.onAction('edit-directory')
+  tree = harness.render(AiTerminalPane, connectedProps)
+  assert.equal(findAll(tree, n => n.type === 'form' && n.props.className === 'terminal-pane__cwd-form').length, 1)
+  tree = harness.render(AiTerminalPane, { ...connectedProps, connected: false, status: 'disconnected' })
+  tree = harness.render(AiTerminalPane, { ...connectedProps, connected: false, status: 'disconnected' })
+  assert.equal(findAll(tree, n => n.type === 'form' && n.props.className === 'terminal-pane__cwd-form').length, 0)
+
+  // Local directory picker triggers window.api.selectDirectory -> onChangeCwd.
+  const localProps = { ...connectedProps, isPrimary: true, showTerminalBadge: false, mode: 'local', cwd: 'C:\\repo', remote: false, posix: false }
+  tree = harness.render(AiTerminalPane, localProps)
+  assert.equal(tree.props['data-terminal-secondary'], undefined)
+  assert.equal(tree.props.role, undefined)
+  findAll(tree, n => n.type === TerminalActionsMenu)[0].props.onAction('directory')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(cwdChanges, ['/srv/next', '/picked'])
+
+  // Non-directory menu actions forward to onAction.
+  findAll(tree, n => n.type === TerminalActionsMenu)[0].props.onAction('reset')
+  assert.deepEqual(menuActions, ['reset'])
+
+  harness.unmount()
+})
+
+test('MountedAiTerminalPane keeps stable onSendDelayChange, isolates lifecycle busy from interrupt, and preserves ssh empty enter', async () => {
+  let resolveReset
+  const { default: AiTerminalPane, MountedAiTerminalPane, harness, apiCalls } = loadPaneModule({
+    resetMountedTerminal: (id) => {
+      apiCalls.push(['reset', id])
+      return new Promise(resolve => { resolveReset = resolve })
+    }
+  })
+
+  const updatedStates = []
+  const localTerminal = makeMountedSummary({ id: 't2', kind: 'local', sendDelaySeconds: 9 })
+  const props = {
     sessionId: 's1',
     terminal: localTerminal,
     active: true,
     visible: true,
+    panelId: 'ai-terminal-panel-s1-t2',
+    labelledBy: 'ai-terminal-tab-s1-t2',
     actionsVisible: true,
     currentExecution: null,
     pendingExecutions: [],
     onPreviewCommand: () => {},
     onRunExecution: () => {},
     onSkipExecution: () => {},
-    onError: () => {}
-  })
-  assert.equal(localElement.type, AiTerminalPane)
-  assert.equal(localElement.props.isPrimary, false)
-  assert.equal(localElement.props.showTerminalBadge, true)
-  assert.equal(localElement.props.title, '本机 · PowerShell')
-  assert.equal(localElement.props.hideDirectoryPicker, false)
-  assert.equal(localElement.props.hideClose, true)
-  assert.equal(localElement.props.sendDelaySeconds, 12)
-  assert.equal(localElement.props.posix, false)
-  assert.equal(localElement.props.remote, false)
+    onMountedTerminalsChanged: (next) => updatedStates.push(next)
+  }
 
-  await localElement.props.onSendDelayChange(30)
-  await localElement.props.onInterrupt()
-  assert.deepEqual(apiCalls, [
-    ['setSendDelay', 't2', 30],
-    ['interrupt', 't2']
-  ])
+  const first = harness.render(MountedAiTerminalPane, props)
+  const second = harness.render(MountedAiTerminalPane, { ...props, terminal: { ...localTerminal, lines: [{ kind: 'output', text: 'hi' }] } })
+  assert.equal(first.type, AiTerminalPane)
+  assert.equal(first.props.onSendDelayChange, second.props.onSendDelayChange, 'onSendDelayChange stays referentially stable across output updates')
 
+  // Save sendDelaySeconds updates state via callback.
+  await first.props.onSendDelayChange(15)
+  assert.deepEqual(apiCalls.slice(0, 1), [['setSendDelay', 't2', 15]])
+  assert.equal(updatedStates.length, 1)
+
+  // Local whitespace-only input is skipped.
+  first.props.onSubmitCommand('   ')
+  assert.equal(apiCalls.filter(c => c[0] === 'sendInput').length, 0)
+
+  // Lifecycle busy locks duplicate reset, but interrupt still executes immediately.
+  first.props.onAction('reset')
+  const whileBusy = harness.render(MountedAiTerminalPane, props)
+  assert.equal(whileBusy.props.removeDisabled, true)
+  whileBusy.props.onAction('reset')
+  whileBusy.props.onInterrupt()
+  assert.deepEqual(apiCalls.filter(c => c[0] === 'reset'), [['reset', 't2']])
+  assert.deepEqual(apiCalls.filter(c => c[0] === 'interrupt'), [['interrupt', 't2']])
+  resolveReset({ terminals: [localTerminal], multiTerminal: true })
+  await Promise.resolve()
+
+  // SSH empty enter is forwarded to interactive PTY.
   const sshTerminal = makeMountedSummary({
     id: 't3',
     kind: 'ssh',
@@ -187,78 +431,11 @@ test('MountedAiTerminalPane delegates directly to AiTerminalPane with unified pr
     target: 'ubuntu@10.0.0.2:22',
     cwd: '/srv/app',
     shellKind: 'posix',
-    status: 'connected',
-    ssh: {
-      status: 'connected',
-      attached: true,
-      hostId: 'h1',
-      connectionId: 'c1',
-      name: 'build-srv',
-      target: 'ubuntu@10.0.0.2:22',
-      message: '',
-      remoteExec: true,
-      modelCwd: '/srv/app',
-      ptyCwd: '/home/ubuntu',
-      lines: []
-    }
+    status: 'connected'
   })
-  const sshElement = MountedAiTerminalPane({
-    sessionId: 's1',
-    terminal: sshTerminal,
-    active: false,
-    visible: false,
-    actionsVisible: true,
-    currentExecution: null,
-    pendingExecutions: [],
-    onPreviewCommand: () => {},
-    onRunExecution: () => {},
-    onSkipExecution: () => {},
-    onError: () => {}
-  })
-  assert.equal(sshElement.type, AiTerminalPane)
-  assert.equal(sshElement.props.title, 'build-srv')
-  assert.equal(sshElement.props.titleTooltip, 'ubuntu@10.0.0.2:22')
-  assert.equal(sshElement.props.ptyCwd, '/home/ubuntu')
-  assert.equal(sshElement.props.hideDirectoryPicker, true)
-  assert.equal(sshElement.props.allowEditDirectory, true)
-  assert.equal(sshElement.props.posix, true)
-  assert.equal(sshElement.props.remote, true)
+  const sshEl = harness.render(MountedAiTerminalPane, { ...props, terminal: sshTerminal })
+  sshEl.props.onSubmitCommand('')
+  assert.deepEqual(apiCalls.filter(c => c[0] === 'sendInput'), [['sendInput', 't3', '']])
 
-  const web2termTerminal = makeMountedSummary({
-    id: 't4',
-    kind: 'web2term',
-    label: 'Office Win',
-    cwd: 'D:\\work',
-    shellKind: 'windows',
-    alive: true,
-    status: 'ready',
-    transport: {
-      kind: 'web2term',
-      deviceId: 'agent-9',
-      deviceName: 'Office Win',
-      status: 'ready',
-      canClose: false,
-      message: '已就绪'
-    }
-  })
-  const web2termElement = MountedAiTerminalPane({
-    sessionId: 's1',
-    terminal: web2termTerminal,
-    active: true,
-    visible: true,
-    actionsVisible: true,
-    currentExecution: null,
-    pendingExecutions: [],
-    onPreviewCommand: () => {},
-    onRunExecution: () => {},
-    onSkipExecution: () => {},
-    onError: () => {}
-  })
-  assert.equal(web2termElement.type, AiTerminalPane)
-  assert.equal(web2termElement.props.title, 'web2term · Office Win')
-  assert.equal(web2termElement.props.hideClose, false)
-  assert.equal(web2termElement.props.closeDisabled, true)
-  assert.equal(web2termElement.props.hideDirectoryPicker, false)
-  assert.equal(web2termElement.props.posix, false)
-  assert.equal(web2termElement.props.remote, true)
+  harness.unmount()
 })

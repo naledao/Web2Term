@@ -365,6 +365,7 @@ CREATE TABLE IF NOT EXISTS session_mounted_terminals (
   ssh_cwd            TEXT NOT NULL DEFAULT '',
   web2term_binding   TEXT NOT NULL DEFAULT '',
   send_delay_seconds INTEGER NOT NULL DEFAULT 0,
+  send_delay_customized INTEGER,
   sort_order         INTEGER NOT NULL DEFAULT 0,
   created_at         INTEGER NOT NULL,
   updated_at         INTEGER NOT NULL,
@@ -868,6 +869,13 @@ export class ConversationStore {
     }
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_managed_sessions_archived_at ON managed_sessions (archived_at DESC)')
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_managed_sessions_group_id ON managed_sessions (group_id)')
+
+    const mountedTerminalColumns = this.db
+      .prepare('PRAGMA table_info(session_mounted_terminals)')
+      .all() as unknown as Array<{ name: string }>
+    if (!mountedTerminalColumns.some((column) => column.name === 'send_delay_customized')) {
+      this.db.exec('ALTER TABLE session_mounted_terminals ADD COLUMN send_delay_customized INTEGER')
+    }
 
     const executionColumns = this.db
       .prepare('PRAGMA table_info(executions)')
@@ -2336,7 +2344,7 @@ export class ConversationStore {
 
   listMountedTerminals(sessionId: string): MountedTerminalRecord[] {
     const rows = this.db.prepare(
-      `SELECT session_id, terminal_id, role, kind, local_cwd, ssh_host_id, ssh_attached, ssh_reconnect, ssh_cwd, web2term_binding, send_delay_seconds, sort_order, created_at, updated_at
+      `SELECT session_id, terminal_id, role, kind, local_cwd, ssh_host_id, ssh_attached, ssh_reconnect, ssh_cwd, web2term_binding, send_delay_seconds, send_delay_customized, sort_order, created_at, updated_at
          FROM session_mounted_terminals
         WHERE session_id = ?
         ORDER BY sort_order ASC, created_at ASC`
@@ -2352,6 +2360,7 @@ export class ConversationStore {
       ssh_cwd: string
       web2term_binding: string
       send_delay_seconds: number
+      send_delay_customized: number | null
       sort_order: number
       created_at: number
       updated_at: number
@@ -2370,6 +2379,7 @@ export class ConversationStore {
         sshCwd: row.ssh_cwd,
         web2termBinding: row.web2term_binding,
         sendDelaySeconds: row.send_delay_seconds,
+        sendDelayCustomized: row.send_delay_customized === null ? undefined : row.send_delay_customized !== 0,
         sortOrder: row.sort_order,
         createdAt: row.created_at,
         updatedAt: row.updated_at
@@ -2380,8 +2390,8 @@ export class ConversationStore {
     const now = Date.now()
     this.db.prepare(
       `INSERT INTO session_mounted_terminals
-         (session_id, terminal_id, role, kind, local_cwd, ssh_host_id, ssh_attached, ssh_reconnect, ssh_cwd, web2term_binding, send_delay_seconds, sort_order, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         (session_id, terminal_id, role, kind, local_cwd, ssh_host_id, ssh_attached, ssh_reconnect, ssh_cwd, web2term_binding, send_delay_seconds, send_delay_customized, sort_order, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(session_id, terminal_id) DO UPDATE SET
          role = excluded.role,
          kind = excluded.kind,
@@ -2392,6 +2402,7 @@ export class ConversationStore {
          ssh_cwd = excluded.ssh_cwd,
          web2term_binding = excluded.web2term_binding,
          send_delay_seconds = excluded.send_delay_seconds,
+         send_delay_customized = excluded.send_delay_customized,
          sort_order = excluded.sort_order,
          updated_at = excluded.updated_at`
     ).run(
@@ -2406,6 +2417,7 @@ export class ConversationStore {
       record.sshCwd,
       record.web2termBinding,
       Math.max(0, Math.min(600, Math.round(record.sendDelaySeconds || 0))),
+      record.sendDelayCustomized === undefined ? null : record.sendDelayCustomized ? 1 : 0,
       record.sortOrder,
       record.createdAt,
       now
