@@ -12,7 +12,11 @@ const flush = async (rounds = 16) => {
   for (let i = 0; i < rounds; i += 1) await Promise.resolve()
 }
 
-function makeFakeResponse({ status = 200, contentType = 'text/event-stream', chunks = [], bodyText = '' }) {
+const origin = 'https://chat.deepseek.com'
+const completion = origin + '/api/v0/chat/completion'
+const sampleStream = 'data: ' + JSON.stringify({ p: 'response/content', o: 'SET', v: 'scoped reply' }) + '\n\n'
+
+function makeFakeResponse({ url = completion, status = 200, contentType = 'text/event-stream', chunks = [], bodyText = '' }) {
   const makeReader = () => {
     const encoder = new TextEncoder()
     const list = chunks.map(chunk => encoder.encode(chunk))
@@ -28,11 +32,12 @@ function makeFakeResponse({ status = 200, contentType = 'text/event-stream', chu
     }
   }
   const response = {
+    url,
     status,
     headers: { get: (name) => (String(name).toLowerCase() === 'content-type' ? contentType : null) },
     body: chunks.length ? { getReader: makeReader } : null,
     async text() { return bodyText },
-    clone() { return makeFakeResponse({ status, contentType, chunks, bodyText }) }
+    clone() { return makeFakeResponse({ url, status, contentType, chunks, bodyText }) }
   }
   return response
 }
@@ -72,6 +77,7 @@ class FakeXMLHttpRequest {
   open(method, url) {
     this.method = method
     this.url = url
+    this.responseURL = new URL(url, origin).href
     this.readyState = 1
   }
   getResponseHeader(name) {
@@ -95,7 +101,7 @@ class FakeXMLHttpRequest {
 }
 FakeXMLHttpRequest.instances = []
 
-function createSandbox({ pathname = '/a/chat/s/live-chat', fetchImpl, withInterceptor = true } = {}) {
+function createSandbox({ pageOrigin = origin, pathname = '/a/chat/s/live-chat', fetchImpl, withInterceptor = true } = {}) {
   const states = []
   const ingested = []
   const logs = []
@@ -109,10 +115,12 @@ function createSandbox({ pathname = '/a/chat/s/live-chat', fetchImpl, withInterc
     }
   }
 
+  const listeners = new Map()
   const windowObj = {
-    location: { origin: 'https://chat.deepseek.com', href: `https://chat.deepseek.com${pathname}`, pathname },
+    location: { origin: pageOrigin, href: pageOrigin + pathname, pathname },
+    addEventListener(name, listener) { listeners.set(name, listener) },
     fetch: fetchImpl ?? (async () => makeFakeResponse({ status: 200, contentType: 'application/json', bodyText: '{}' })),
-    XMLHttpRequest: FakeXMLHttpRequest,
+    XMLHttpRequest: class extends FakeXMLHttpRequest {},
     EventSource: TrackedEventSource,
     __cmdTerminalInterceptor: withInterceptor ? {
       updateDeepSeekRawState(meta) { states.push(meta); return true },
@@ -143,6 +151,7 @@ function createSandbox({ pathname = '/a/chat/s/live-chat', fetchImpl, withInterc
   return {
     window: windowObj,
     controller: windowObj.__cmdTerminalDeepSeekRawCapture,
+    pageEvent: (name, persisted = false) => listeners.get(name)({ persisted }),
     states,
     ingested,
     logs,
@@ -293,9 +302,11 @@ test('XHR and EventSource hooks capture same-origin SSE responses without touchi
   const es = new sandbox.window.EventSource('https://chat.deepseek.com/api/v0/chat/completion')
   assert.equal(sandbox.states.at(-1).pending, 1)
   es.emit('message', {
+    origin,
     data: JSON.stringify({ p: 'response/fragments', o: 'APPEND', v: [{ id: 2, type: 'RESPONSE', content: 'from-es' }] })
   })
   es.emit('message', {
+    origin,
     data: JSON.stringify({ p: 'response', o: 'BATCH', v: [{ p: 'status', o: 'SET', v: 'FINISHED' }] })
   })
   es.close()
@@ -306,8 +317,109 @@ test('XHR and EventSource hooks capture same-origin SSE responses without touchi
   ])
 })
 
+test('raw capture rejects foreign documents, redirects and cross-origin stream events', async () => {
+  const other = 'https://example.com'
+  assert.equal(createSandbox({ pageOrigin: other }).controller, undefined)
+  const redirected = makeFakeResponse({ url: other + '/api/v0/chat/completion', chunks: [sampleStream] })
+  let cloned = false
+  redirected.clone = () => { cloned = true }
+  const s = createSandbox({ fetchImpl: async () => redirected })
+  s.controller.configure({ enabled: true })
+  assert.equal(await s.window.fetch(completion), redirected)
+  assert.equal(cloned, false)
+  const xhr = new s.window.XMLHttpRequest()
+  xhr.open('POST', completion)
+  xhr.send()
+  xhr.status = 200
+  xhr.readyState = 4
+  xhr.responseURL = other + '/api/v0/chat/completion'
+  xhr.responseText = sampleStream
+  xhr.emit('load')
+  const es = new s.window.EventSource(completion)
+  es.emit('message', { origin: other, data: sampleStream.slice(6) })
+  es.close()
+  assert.equal(s.states.at(-1).pending, 0)
+  assert.deepEqual(s.ingested, [])
+})
+
+test('history prefetches and redirects for another chat stay out of the current page', async () => {
+  const history = origin + '/api/v0/chat/history_messages?chat_session_id='
+  const active = history + 'live-chat', other = history + 'other-chat'
+  const bodyText = JSON.stringify({ data: { biz_data: { chat_messages: [{ role: 'ASSISTANT', content: 'history reply' }] } } })
+  let finalUrl = other
+  const s = createSandbox({ fetchImpl: async () => makeFakeResponse({ url: finalUrl, contentType: 'application/json', bodyText }) })
+  s.controller.configure({ enabled: true })
+  await s.window.fetch(other)
+  await s.window.fetch(active)
+  await flush()
+  assert.deepEqual(s.ingested, [])
+  assert.equal(s.states.at(-1).pending, 0)
+  finalUrl = active
+  await s.window.fetch(active)
+  await flush()
+  assert.deepEqual(s.ingested.map(r => [r.boundPath, r.rawText]), [['/a/chat/s/live-chat', 'history reply']])
+})
+
+test('only the first home-to-chat transition inherits a reply; sync never crosses pages or origins', async () => {
+  const s = createSandbox({ pathname: '/', withInterceptor: false, fetchImpl: async () => makeFakeResponse({ chunks: [sampleStream] }) })
+  s.controller.configure({ enabled: true })
+  await s.window.fetch(completion)
+  await flush()
+  s.attachInterceptor()
+  s.window.location.pathname = '/a/chat/s/first'
+  s.controller.sync()
+  s.controller.sync()
+  assert.deepEqual(s.ingested.map(r => [r.boundPath, r.rawText]), [['/a/chat/s/first', 'scoped reply']])
+  s.attachInterceptor()
+  s.window.location.pathname = '/a/chat/s/second'
+  s.controller.sync()
+  assert.equal(s.ingested.length, 1)
+  await s.window.fetch(completion)
+  await flush()
+  assert.equal(s.ingested.length, 2)
+  s.window.location.origin = 'https://example.com'
+  const states = s.states.length
+  s.attachInterceptor()
+  s.controller.sync()
+  assert.equal(s.states.length, states)
+  assert.equal(s.ingested.length, 2)
+})
+
+test('disabled, navigated and restored documents drop buffered replies and late fetch completions', async () => {
+  for (const transition of ['disable', 'switch', 'pagehide']) {
+    let resolveLate
+    const late = new Promise(resolve => { resolveLate = resolve })
+    const response = makeFakeResponse({ chunks: [sampleStream] })
+    const s = createSandbox({ withInterceptor: false, fetchImpl: async url => url === completion ? response : late })
+    s.controller.configure({ enabled: true })
+    await s.window.fetch(completion)
+    await flush()
+    const pending = s.window.fetch('/api/v0/chat/continue')
+    if (transition === 'pagehide') {
+      s.pageEvent('pagehide', true)
+      s.pageEvent('pageshow', true)
+    } else if (transition === 'switch') {
+      s.window.location.pathname = '/a/chat/s/other'
+      s.controller.sync()
+    } else {
+      s.controller.configure({ enabled: false })
+      s.controller.configure({ enabled: true })
+    }
+    s.attachInterceptor()
+    resolveLate(response)
+    await pending
+    await flush()
+    s.controller.sync()
+    assert.equal(s.states.at(-1).pending, 0, transition)
+    assert.equal(s.states.at(-1).attached, true, transition)
+    assert.deepEqual(s.ingested, [], transition)
+  }
+})
+
 test('DeepSeekRawLog filters console messages by per-view tag and allowlists metadata only', () => {
   const logger = new DeepSeekRawLog()
+  const written = []
+  logger.writeLog = entry => written.push(entry)
   assert.equal(logger.consumeConsoleMessage('[deepseek-raw:other] {"event":"captured"}'), false)
   assert.equal(logger.consumeConsoleMessage('plain console log'), false)
   assert.equal(
@@ -325,4 +437,6 @@ test('DeepSeekRawLog filters console messages by per-view tag and allowlists met
     })),
     true
   )
+  assert.deepEqual(written, [{ event: 'captured', endpoint: 'completion', mime: 'text/event-stream', bytes: 120,
+    events: 3, extracted: 1, chars: 42, fragments: ['RESPONSE'], paths: ['response/fragments'] }])
 })

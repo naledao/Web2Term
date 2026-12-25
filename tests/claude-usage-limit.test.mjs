@@ -151,7 +151,7 @@ function createHarness(nodes = [], page = CLAUDE_PAGE) {
   const window = { getSelection() { return { removeAllRanges() {}, addRange() {} } } }
   const instrumented = interceptorSource.replace(
     'window[STATE_KEY] = {',
-    'window.__usageLimitTest = { checkUsageLimit, readUsageLimitBanner, scheduleUsageLimitCheck };\nwindow[STATE_KEY] = {'
+    'window.__usageLimitTest = { checkUsageLimit, readUsageLimitBanner, scheduleUsageLimitCheck, report, submitWithRetry };\nwindow[STATE_KEY] = {'
   )
   new Script(instrumented).runInNewContext({
     window,
@@ -337,6 +337,60 @@ test('sendRaw emits usage-limit before send-failed when send button stays disabl
   const failIndex = h.events.findIndex(event => event.event === 'send-failed')
   assert.ok(limitIndex >= 0, 'expected usage-limit event')
   assert.ok(failIndex > limitIndex, 'usage-limit must arrive before send-failed')
+
+  // Feed the actual page events into the main-process handler, including stale failures.
+  const src = ts.createSourceFile('embed.ts', readFileSync(new URL('../src/main/embed.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true)
+  const cls = src.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'ChatGptEmbed')
+  const methods = ['handlePageReport', 'allowedPagePath', 'focusPage', 'completeTask', 'resetTaskPrompt'].map(name =>
+    cls.members.find(member => member.name?.getText(src) === name).getText(src)).join('\n')
+  const Embed = new Script(ts.transpileModule(`class Embed { ${methods} }; Embed`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 }
+  }).outputText).runInNewContext({
+    URL, INTERCEPTOR_LOG_TAG: '[cmd-terminal] ', console: { warn() {} }, supportsFocusView: () => true,
+    normalizeGroupTurnToken: loadTsModule('../src/shared/group-chat.ts').normalizeGroupTurnToken,
+    formatUsageLimitSummary: typesExports.formatUsageLimitSummary, writeReplyDiagnostic() {}, writePromptDiagnostic() {}
+  })
+  const limit = h.events[limitIndex], failed = h.events[failIndex], blocked = []
+  let url = 'https://claude.ai' + limit.pagePath
+  const contents = { getURL: () => url, isDestroyed: () => false }
+  const embed = Object.assign(new Embed(), {
+    platform: loadTsModule('../src/shared/platforms.ts').CLAUDE_PLATFORM,
+    computerPageEpoch: 'epoch-1', taskPromptGeneration: 0, usageLimit: null,
+    interceptor: { taskStartedAt: 1, taskFinishedAt: null },
+    liveContents: () => contents, getInterceptorStatus: () => embed.interceptor, conversationIdAtUrl: () => null,
+    clearPendingConversationReports() {}, installInterceptor() {}, publishState() {},
+    handlers: { onInterceptor() {}, onUsageLimitBlocked: value => blocked.push(value) }
+  })
+  const report = event => embed.handlePageReport('[cmd-terminal] ' + JSON.stringify(event))
+  report(limit)
+  report({ ...failed, computerPageEpoch: 'old' })
+  report({ ...failed, taskPromptGeneration: -1 })
+  url = 'https://claude.ai/chat/other'
+  report(failed)
+  url = 'https://example.com' + limit.pagePath
+  report(failed)
+  assert.equal(embed.interceptor.taskFinishedAt, null)
+  url = 'https://claude.ai' + limit.pagePath
+  report(failed)
+  report(failed)
+  assert.notEqual(embed.interceptor.taskFinishedAt, null)
+  assert.match(embed.interceptor.taskError, /Claude.*额度/)
+  assert.deepEqual(blocked.map(value => value.resetLabel), ['3:10 AM'])
+})
+
+test('send-failed uses the new group scope, not the preceding group turn, except for raw results', () => {
+  const h = createHarness([el('p', {}, 'You are out of free messages until 3:10 AM')])
+  const path = '/chat/0a0b0793-3885-3a9b-8a13-3faad6be5a40'
+  h.api.report({ event: 'user-message', submissionId: 'user:group:previous' })
+  for (const [raw, scope, expected] of [
+    [false, { group: true, token: 'current', path }, 'current'],
+    [false, undefined, undefined],
+    [true, undefined, 'previous']
+  ]) {
+    h.api.submitWithRetry('failed', 0, raw, null, 0, 0, 0, null, { scope, taskPromptGeneration: 0 })
+    assert.equal(h.events.at(-1).event, 'send-failed')
+    assert.equal(h.events.at(-1).groupTurnId, expected)
+  }
 })
 
 test('validPageUsageLimit, formatUsageLimitSummary, and replyDiagnosticMetadata stay clean', () => {

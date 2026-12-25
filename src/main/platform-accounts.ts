@@ -69,21 +69,22 @@ export function listPlatformAccounts(store: PlatformAccountReadStore, platformId
   if (store.getSetting(defaultRemovedSettingKey(settingsKey)) !== '1') {
     accounts.set(DEFAULT_PLATFORM_ACCOUNT_ID, defaultAccountEntry(store, platformId, settingsKey))
   }
-  try {
-    const saved: unknown = JSON.parse(store.getSetting(settingsKey) ?? '[]')
-    if (Array.isArray(saved)) for (const item of saved) {
-      if (isPlatformAccountId(item?.id) && item.id !== DEFAULT_PLATFORM_ACCOUNT_ID && !accounts.has(item.id) &&
-          typeof item.label === 'string' && item.label.trim() && item.label.length <= 40) {
-        const cleanupPending = store.getSetting(cleanupSettingKey(platformId, item.id)) === '1'
-        accounts.set(item.id, {
-          id: item.id,
-          label: item.label,
-          hasQuota: item.hasQuota !== false,
-          ...(cleanupPending && { cleanupPending: true })
-        })
-      }
+  const raw = store.getSetting(settingsKey)
+  let saved: unknown
+  try { saved = JSON.parse(raw ?? '[]') }
+  catch { /* Ignore malformed legacy JSON, not failures to read account settings. */ }
+  if (Array.isArray(saved)) for (const item of saved) {
+    if (isPlatformAccountId(item?.id) && item.id !== DEFAULT_PLATFORM_ACCOUNT_ID && !accounts.has(item.id) &&
+        typeof item.label === 'string' && item.label.trim() && item.label.length <= 40) {
+      const cleanupPending = store.getSetting(cleanupSettingKey(platformId, item.id)) === '1'
+      accounts.set(item.id, {
+        id: item.id,
+        label: item.label,
+        hasQuota: item.hasQuota !== false,
+        ...(cleanupPending && { cleanupPending: true })
+      })
     }
-  } catch { /* Fall back to the default login below if no custom account remains. */ }
+  }
   if (accounts.size === 0) {
     accounts.set(DEFAULT_PLATFORM_ACCOUNT_ID, defaultAccountEntry(store, platformId, settingsKey))
   }

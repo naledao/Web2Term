@@ -306,6 +306,8 @@
   // Object identity keeps cancelled dialog sends separate from any later user send.
   let scopedUserSend = null
   let groupDraft = null
+  const lastGroupTurnId = () => !PAGE.dotChat && !onDotSurface() && mailSourceSubmissionId?.startsWith('user:group:')
+    ? mailSourceSubmissionId.slice('user:group:'.length) : undefined
   const report = (payload) => {
     try {
       if (payload.event === 'user-message') computerResultToken = null
@@ -325,8 +327,8 @@
         pendingQuestionFound: state.pendingQuestion !== null,
         lastHandledMessageId: state.lastCommandMessageId
       } : {}
-      const groupTurnId = ['assistant-message', 'reply-error', 'task-finished', 'reply-unconfirmed', 'late-reply-available', 'usage-limit', 'send-failed'].includes(payload.event) && !PAGE.dotChat && !onDotSurface() &&
-        mailSourceSubmissionId?.startsWith('user:group:') ? mailSourceSubmissionId.slice('user:group:'.length) : undefined
+      const groupTurnId = ['assistant-message', 'reply-error', 'task-finished', 'reply-unconfirmed', 'late-reply-available', 'usage-limit'].includes(payload.event)
+        ? lastGroupTurnId() : undefined
       const event = { ...diagnostic, ...submission, ...(groupTurnId ? { groupTurnId } : {}), ...payload }
       if (event.event === 'user-message') {
         groupDraft = null
@@ -941,12 +943,7 @@
     }
     return true
   }
-  const rawRecordMatchesCurrentPath = (rec) => {
-    const path = location?.pathname || ''
-    if (rec.boundPath === path) return true
-    return rec.boundPath === '/' && path.startsWith('/a/chat/s/') &&
-      (state.awaitingReplySince === 0 || (rec.capturedAt ?? 0) >= state.awaitingReplySince - 5000)
-  }
+  const rawRecordMatchesCurrentPath = (rec) => rec.boundPath === location.pathname
   const hasPendingRawDeepSeekReply = () => {
     const store = deepSeekRawStore()
     return !!store && store.pending > 0
@@ -4997,6 +4994,11 @@
               }
           : {
               event: 'send-failed',
+              computerPageEpoch,
+              pagePath: location.pathname,
+              taskPromptGeneration: sendContext.taskPromptGeneration,
+              // Only raw results belong to the last confirmed submission. A new user send owns its own scope.
+              groupTurnId: isRaw ? lastGroupTurnId() : sendContext.scope?.group ? sendContext.scope.token : undefined,
               text: text.slice(0, 200),
               ...diagnoseSendFailure(attempt, recoveryTried)
             }
@@ -9520,6 +9522,7 @@
     scheduleVisibleHistorySync()
     if (location.pathname !== historyPath) {
       historyPath = location.pathname
+      if (PAGE.rawResponseCapture === 'deepseek') window.__cmdTerminalDeepSeekRawCapture?.sync()
       reportedHistoryMarkdown.clear()
       pendingNativeExpand = null
       activeNativeExpand = null
@@ -10910,6 +10913,11 @@
     updateDeepSeekRawState(meta) {
       const store = ensureDeepSeekRawStore()
       if (!store || !meta || typeof meta !== 'object') return false
+      if (meta.attached === false) store.records.length = 0
+      else if (meta.path && meta.path !== store.path) {
+        store.path = meta.path
+        store.records = store.records.filter(rawRecordMatchesCurrentPath)
+      }
       if (typeof meta.attached === 'boolean') store.attached = meta.attached
       if (Number.isSafeInteger(meta.pending) && meta.pending >= 0) store.pending = meta.pending
       if (typeof meta.lastSeenEndpoint === 'string') store.lastSeenEndpoint = meta.lastSeenEndpoint
@@ -11880,7 +11888,7 @@
           state.programmatic = false
           fileSend = null
         }
-        PAGE = { ...PAGE, dotChat: false, computerUseRequests: false, computerPositionUserBoundary: false, computerReplyIgnoreSelectors: [], computerReplyAllRoots: false, conversationPathPattern: '', newChatPathPattern: '', ignoreHiddenReplyNodes: false, assistantRoleSelectors: [], replyStreamingAttribute: '', messageIdAttrs: [], disabledControlSelectors: [], conversationLinkSelectors: [], syncVisibleConversationLinks: false, continueButtonLabels: [], stoppedReplyLabels: [], replyError: null, failedReplyRetry: null, usageLimit: null, focus: null, nativeEdit: null, rawResponseCapture: '', answerCharts: null, fileTurnPositionAttr: '', fileTurnPositionSelector: '', fileAssistantSelectors: [], fileUserTurnSelector: '', fileUserTurnFallbackSelector: '', fileUserTurnKeyAttr: '', fileUserTurnIdAttr: '', fileImagesMayUseNames: false, fileDuplicateNameSuffix: false, fileSplitNameCards: false, fileAttachmentCardSelector: '', fileDraftCardSelector: '', fileDraftIgnoreSelector: '', fileDraftImageSelector: '', fileSentImageSelector: '', fileDraftNameReferenceAttribute: '', fileUploadProgressSelector: '', fileComposerRootSelector: '', fileUploadMenuSelectors: [], fileLocalUploadSelector: '', fileLocalUploadLabels: [],
+        PAGE = { ...PAGE, dotChat: false, computerUseRequests: false, computerPositionUserBoundary: false, computerReplyIgnoreSelectors: [], computerReplyAllRoots: false, conversationPathPattern: '', newChatPathPattern: '', ignoreHiddenReplyNodes: false, assistantRoleSelectors: [], replyStreamingAttribute: '', messageIdAttrs: [], disabledControlSelectors: [], conversationLinkSelectors: [], syncVisibleConversationLinks: false, continueButtonLabels: [], stoppedReplyLabels: [], replyError: null, failedReplyRetry: null, usageLimit: null, humanVerification: null, focus: null, nativeEdit: null, rawResponseCapture: '', answerCharts: null, fileTurnPositionAttr: '', fileTurnPositionSelector: '', fileAssistantSelectors: [], fileUserTurnSelector: '', fileUserTurnFallbackSelector: '', fileUserTurnKeyAttr: '', fileUserTurnIdAttr: '', fileImagesMayUseNames: false, fileDuplicateNameSuffix: false, fileSplitNameCards: false, fileAttachmentCardSelector: '', fileDraftCardSelector: '', fileDraftIgnoreSelector: '', fileDraftImageSelector: '', fileSentImageSelector: '', fileDraftNameReferenceAttribute: '', fileUploadProgressSelector: '', fileComposerRootSelector: '', fileUploadMenuSelectors: [], fileLocalUploadSelector: '', fileLocalUploadLabels: [],
           answerImages: null, fileGroupedUserTurns: null, fileApprovalDialogSelector: '', fileInputSelector: '',
           assistantReplyHasSections: false, assistantReplyStatusSelector: '', assistantReplyAnnouncementPrefix: '', assistantThinkingPrefixPattern: '', assistantThinkingStatusPattern: '', ...selectors }
         assistantThinkingPrefix = selectors.assistantThinkingPrefixPattern ? new RegExp(selectors.assistantThinkingPrefixPattern) : null
@@ -11912,8 +11920,10 @@
       if (PAGE.computerUseRequests && PAGE.focus?.composerModeChoice) sampleGeminiComputerMode()
       if (PAGE.syncVisibleConversationLinks) scheduleVisibleHistorySync()
       if (PAGE.usageLimit) scheduleUsageLimitCheck()
+      else if (usageLimitState) checkUsageLimit()
       syncHumanVerificationPoll()
       if (PAGE.humanVerification) scheduleHumanVerificationCheck()
+      else if (humanVerificationState) checkHumanVerification()
       scheduleRenderedAssistantHistory()
       restoreChatgptHomeDraft()
       return { ...state }
@@ -13732,11 +13742,12 @@
       return insertText(element, '')
     },
     rendererThrottleProbeState() {
-      return { visibility: document.visibilityState, idle: !!getComposer() && !focusEditing && !focusModeChanging && !fileSend &&
+      return { visibility: document.visibilityState, idle: !humanVerificationState && !!getComposer() && !focusEditing && !focusModeChanging && !fileSend &&
         !(typeof focusCancelDialogBusy === 'function' && focusCancelDialogBusy()) &&
         !state.programmatic && !state.awaitingReplySince && !state.pendingQuestion && focusGenerationState() === 'idle' }
     },
     canUnloadPage() {
+      if (PAGE.humanVerification && checkHumanVerification()) return false
       const composer = getComposer()
       const editor = PAGE.focus?.edit?.editorSelector ?? PAGE.nativeEdit?.editorSelector
       return !!composer && !focusEditing && !focusModeChanging && !fileSend && !safetyLeak.busy &&

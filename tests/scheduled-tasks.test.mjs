@@ -24,8 +24,10 @@ const platforms = load('../src/shared/platforms.ts', { './types': {} })
 const time = load('../src/main/scheduled-task-time.ts')
 const targets = load('../src/main/scheduled-task-target.ts')
 const focusChat = load('../src/shared/focus-chat.ts')
-const storage = load('../src/main/scheduled-task-store.ts', { '../shared/focus-chat': focusChat })
+const accounts = load('../src/shared/platform-accounts.ts')
+const storage = load('../src/main/scheduled-task-store.ts', { '../shared/focus-chat': focusChat, '../shared/platform-accounts': accounts })
 const { ScheduledTasks } = load('../src/main/scheduled-tasks.ts', {
+  '../shared/platform-accounts': accounts,
   '../shared/focus-chat': focusChat, '../shared/scheduled-tasks': shared, './scheduled-task-time': time, './scheduled-task-store': storage
 })
 const { ScheduledTaskTools } = load('../src/main/scheduled-task-tools.ts')
@@ -36,6 +38,18 @@ const target = { machineId: 'machine-a', transport: 'local', key: 'machine-a', c
 const request = { type: 'scheduled_task', schedule: { kind: 'interval', minutes: 30 }, prompt: '检查服务状态。' }
 const begin = Date.parse('2026-10-27T00:00:00Z')
 const minute = 60_000
+
+test('removing a default account includes legacy schedules without touching other platforms or custom accounts', t => {
+  const f = fixture(t)
+  const legacy = f.create()
+  const other = f.scheduler.create({ ...owner, platformId: 'chatgpt' }, target, request, 'other-platform')
+  const custom = f.scheduler.create({ ...owner, accountId: '11111111-1111-4111-8111-111111111111' }, target, request, 'custom')
+  assert.deepEqual(plain(f.scheduler.platformAccountTaskIds('deepseek', 'default')), [legacy.id])
+  f.scheduler.removePlatformAccount('deepseek', 'default')
+  assert.deepEqual(plain(f.scheduler.platformAccountTaskIds('deepseek', 'default')), [])
+  assert.equal(f.store.get(other.id).deleted, false)
+  assert.equal(f.store.get(custom.id).deleted, false)
+})
 
 function fixture(t) {
   const db = new DatabaseSync(':memory:'), store = new storage.ScheduledTaskStore(db)
@@ -374,6 +388,7 @@ test('scheduled transport restores confirmed conversation prompt history without
     'runUserSendScript', 'USER_SEND_RPC_TIMEOUT_MS', 'conversationIdAtPath', 'conversationIdAtUrl', 'confirmInjection'], {
     setTimeout, clearTimeout,
     URL, INTERCEPTOR_LOG_TAG: '[cmd-terminal] ', writeReplyDiagnostic() {}, writePromptDiagnostic() {},
+    normalizeGroupTurnToken: load('../src/shared/group-chat.ts').normalizeGroupTurnToken,
     conversationIdOf: (platform, url) => platform.conversationIdFromPath(new URL(url).pathname)
   })
   const contents = { id: 1, isDestroyed: () => false, getURL: () => 'https://chat.deepseek.com/a/chat/s/chat-a',
@@ -441,7 +456,7 @@ test('runtime checks send availability and owner controls without waiting for AI
 
 test('a confirmed scheduled goal starts a fresh task without releasing human control; unowned acknowledgements are ignored', () => {
   let released = 0, submissions = 0
-  const Runtime = methods('../src/main/session-runtime.ts', 'SessionRuntime', ['embedHandlers', 'reviewOwner', 'refreshRemoteRipgrep'], {
+  const Runtime = methods('../src/main/session-runtime.ts', 'SessionRuntime', ['embedHandlers', 'interruptGroupTurn', 'reviewOwner', 'refreshRemoteRipgrep'], {
     process: { platform: 'win32', arch: 'x64' }, supportsFocusView: () => false, taskPausedByInput: () => false, cleanFocusUserText: text => text
   })
   const marker = { task: { ...request, owner, target }, runId: 'run-a', text: 'scheduled goal', autonomousTaskId: null }
@@ -619,7 +634,7 @@ test('a plan requested after the user answers a question carries that answer as 
   const page = readFileSync(new URL('../src/main/injected/send-interceptor.js', import.meta.url), 'utf8')
   const branch = page.slice(page.indexOf('if (looksLikeScheduledReply(text)) {'), page.indexOf("report({ event: 'scheduled-task'"))
   assert.match(branch, /const sourceSubmissionId = mailSourceSubmissionId\b/)
-  assert.match(page, /if \(event\.event === 'user-message'\) \{\s*mailSourceSubmissionId = event\.submissionId/)
+  assert.match(page, /if \(event\.event === 'user-message'\) \{[^}]*\bmailSourceSubmissionId = event\.submissionId/)
 })
 
 test('the page preserves user drafts and scheduled identities; automatic task sources remain compatible with tool provenance', async () => {

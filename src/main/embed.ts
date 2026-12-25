@@ -986,7 +986,10 @@ export class ChatGptEmbed {
     // The injected script reports through console.log, because the page has no
     // preload and therefore no IPC bridge. This is a one-way, parse-only channel.
     contents.on('console-message', (details) => {
-      if (this.deepseekRawLog?.consumeConsoleMessage(details.message)) return
+      if (this.deepseekRawLog && details.message.startsWith(this.deepseekRawLog.reportTag)) {
+        if (this.focusPage() === contents) this.deepseekRawLog.consumeConsoleMessage(details.message)
+        return
+      }
       this.handlePageReport(details.message)
     })
 
@@ -1799,7 +1802,7 @@ export class ChatGptEmbed {
         contents.executeJavaScript('window.__cmdTerminalInterceptor?.canUnloadPage?.() === true'),
         new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), 1600) })
       ])
-      return idle === true && this.focusPage() === contents && !contents.isLoadingMainFrame() &&
+      return idle === true && !this.humanVerification && this.focusPage() === contents && !contents.isLoadingMainFrame() &&
         contents.getURL() === url && this.computerPageEpoch === epoch
     } catch { return false }
     finally { clearTimeout(timer) }
@@ -2043,18 +2046,23 @@ export class ChatGptEmbed {
     })
 
     try {
-      if (this.platform.id === 'deepseek') await this.installDeepSeekRawCapture()
+      const deepseek = this.platform.id === 'deepseek'
+      if (deepseek) {
+        const epoch = this.computerPageEpoch
+        await this.installDeepSeekRawCapture()
+        if (epoch !== this.computerPageEpoch || this.focusPage() !== contents) return
+      }
       const diagnosticSource = !app.isPackaged && process.env.WEB2TERM_RENDERER_DIAG === '1'
         ? '\n//# sourceURL=web2term-diagnostics://injected/chat-interceptor.js'
         : ''
-      await contents.executeJavaScript(
-        `window.__computerUseProtocol = (${createComputerUseProtocol.toString()})();\n${interceptorSource}\n;` +
-          `window.__cmdTerminalInterceptor && window.__cmdTerminalInterceptor.configure(${config});\n` +
-          `${responsePreferenceSource}\n;window.__cmdTerminalResponsePreference.configure(${JSON.stringify(page.responsePreference ?? null)});` +
-          (this.platform.id === 'deepseek' ? 'window.__cmdTerminalDeepSeekRawCapture?.sync?.();' : '') +
-          'true' +
-          diagnosticSource
-      )
+      const script = `window.__computerUseProtocol = (${createComputerUseProtocol.toString()})();\n${interceptorSource}\n;` +
+        `window.__cmdTerminalInterceptor && window.__cmdTerminalInterceptor.configure(${config});\n` +
+        `${responsePreferenceSource}\n;window.__cmdTerminalResponsePreference.configure(${JSON.stringify(page.responsePreference ?? null)});`
+      // A redirect may commit after getURL() but before the script runs.
+      const scoped = deepseek
+        ? `if (location.origin === ${JSON.stringify(new URL(this.platform.homeUrl).origin)}) {${script}window.__cmdTerminalDeepSeekRawCapture?.sync?.();}`
+        : script
+      await contents.executeJavaScript(scoped + 'true' + diagnosticSource)
     } catch (error) {
       // A navigation during injection is normal; did-finish-load will retry.
       console.warn('[embed] interceptor injection failed:', (error as Error).message)
@@ -2165,17 +2173,17 @@ export class ChatGptEmbed {
   }
 
   private async installDeepSeekRawCapture(): Promise<void> {
-    if (this.platform.id !== 'deepseek') return
-    const contents = this.liveContents()
+    if (this.platform.id !== 'deepseek' || !this.deepseekRawLog) return
+    const contents = this.focusPage()
     if (!contents) return
     try {
-      if (new URL(contents.getURL()).origin !== new URL(this.platform.homeUrl).origin) return
+      const origin = JSON.stringify(new URL(this.platform.homeUrl).origin)
       const config = JSON.stringify({
         enabled: true,
-        reportTag: this.deepseekRawLog?.reportTag ?? ''
+        reportTag: this.deepseekRawLog.reportTag
       })
       await contents.executeJavaScript(
-        `${deepSeekRawCaptureSource}\n;window.__cmdTerminalDeepSeekRawCapture?.configure(${config});true`
+        `if (location.origin === ${origin}) {${deepSeekRawCaptureSource}\n;window.__cmdTerminalDeepSeekRawCapture?.configure(${config});}true`
       )
     } catch (error) {
       // A navigation during injection is normal; dom-ready / did-finish-load will retry.
@@ -4481,12 +4489,8 @@ export class ChatGptEmbed {
       case 'usage-limit': {
         if (!this.platform.page.usageLimit || payload.computerPageEpoch !== this.computerPageEpoch ||
           typeof payload.usageLimitActive !== 'boolean') break
-        try {
-          const contents = this.liveContents()
-          if (!contents) break
-          const url = new URL(contents.getURL())
-          if (!this.platform.allowedOriginPattern.test(url.href) || payload.pagePath !== url.pathname) break
-        } catch { break }
+        const page = this.allowedPagePath(this.focusPage())
+        if (!page || payload.pagePath !== page.pathname) break
         if (!payload.usageLimitActive) {
           this.clearUsageLimit(true)
           break
@@ -4517,12 +4521,8 @@ export class ChatGptEmbed {
       case 'human-verification': {
         if (!this.platform.page.humanVerification || payload.computerPageEpoch !== this.computerPageEpoch ||
           typeof payload.humanVerificationActive !== 'boolean') break
-        try {
-          const contents = this.liveContents()
-          if (!contents) break
-          const url = new URL(contents.getURL())
-          if (!this.platform.allowedOriginPattern.test(url.href) || payload.pagePath !== url.pathname) break
-        } catch { break }
+        const page = this.allowedPagePath(this.focusPage())
+        if (!page || payload.pagePath !== page.pathname) break
         if (!payload.humanVerificationActive) {
           if (this.humanVerification !== null) console.info(`[embed:${this.platform.id}] human-verification cleared`)
           this.clearHumanVerification(true)
@@ -4549,6 +4549,8 @@ export class ChatGptEmbed {
       case 'send-failed':
         console.warn(`[embed:${this.platform.id}] interceptor ${JSON.stringify(payload)}`)
         if (this.usageLimit && payload.computerPageEpoch === this.computerPageEpoch &&
+          payload.taskPromptGeneration === this.taskPromptGeneration && payload.pagePath === this.usageLimit.path &&
+          this.allowedPagePath(this.focusPage())?.pathname === payload.pagePath &&
           ((this.interceptor.taskStartedAt !== null && this.interceptor.taskFinishedAt === null) || !!groupTurnId)) {
           const summary = formatUsageLimitSummary(this.usageLimit, this.platform.label)
           this.completeTask(summary)

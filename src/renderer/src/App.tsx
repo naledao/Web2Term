@@ -2665,7 +2665,9 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
               {supportsPlatformAccounts(platformId) ? (
                 accountHasQuota(currentPlatformAccount) ? (
                   <button type="button" className="stage__sign-in-retry"
-                    onClick={() => { void setPlatformAccountQuota(accountId, false).catch(() => {}) }}>
+                    onClick={() => { void setPlatformAccountQuota(accountId, false).catch(error => {
+                      showOperationBlock({ message: `标记无额度失败：${error instanceof Error ? error.message : String(error)}`, action: null })
+                    }) }}>
                     标记无额度
                   </button>
                 ) : (

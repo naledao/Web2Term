@@ -2552,7 +2552,11 @@ export class SessionRuntime {
     this.pendingConversationMessages.delete(platformId)
     this.pendingContextUsage.delete(platformId)
     this.lastSubmissions.delete(platformId)
-    this.accountWorkspace(platformId).accountId = accountId
+    const workspace = this.accountWorkspace(platformId)
+    const previousKey = `${platformId}:${workspace.accountId}`
+    this.activeHumanVerifications.delete(previousKey)
+    this.usageLimitNotifications.delete(previousKey)
+    workspace.accountId = accountId
     this.conversationTools.setAccountScope(platformId, this.accountScope(platformId))
     const next = this.accountEmbedEntry(platformId, accountId)
     this.embeds.set(platformId, next)
@@ -2955,7 +2959,7 @@ export class SessionRuntime {
     if (epoch !== this.pageLifecycleEpoch || this.window !== window || window.isDestroyed() || !this.canUnloadChatPages() ||
       idle.some(canUnload => !canUnload) || pages.some(page => this.embeds.get(page.entry.platform.id) !== page.entry ||
         page.embed.contents() !== page.contents || page.contents.isLoadingMainFrame() || page.contents.getURL() !== page.url ||
-        page.embed.getComputerUsePageEpoch() !== page.epoch)) throw new Error(busy)
+        page.embed.getComputerUsePageEpoch() !== page.epoch || page.embed.getHumanVerification())) throw new Error(busy)
 
     this.pageLifecycleEpoch++
     for (const { entry, embed } of pages) {
@@ -2965,6 +2969,7 @@ export class SessionRuntime {
       this.options.onHumanVerificationChanged?.(this.id, entry.platform.id, false)
     }
     this.activeHumanVerifications.clear()
+    this.usageLimitNotifications.clear()
     this.refreshChatGptBackgroundRendering?.()
     this.options.onSummaryChanged()
     if (this._groupId) {

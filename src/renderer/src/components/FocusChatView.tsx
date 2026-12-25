@@ -1927,7 +1927,9 @@ function FocusChatView(props: Props): JSX.Element {
         <div className="focus-send-failure__actions">
           {supportsPlatformAccounts(owner.platformId) ? (
             accountHasQuota(currentAccount) ? (
-              <button type="button" onClick={() => { void props.onAccountSetQuota(currentAccountId, false).catch(() => {}) }}>标记无额度</button>
+              <button type="button" onClick={() => { void props.onAccountSetQuota(currentAccountId, false).catch(error => {
+                if (alive.current) setError(`标记无额度失败：${error instanceof Error ? error.message : String(error)}`)
+              }) }}>标记无额度</button>
             ) : (
               <span className="focus-send-failure__tag">已标为无额度</span>
             )

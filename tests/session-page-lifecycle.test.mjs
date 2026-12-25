@@ -21,6 +21,15 @@ const formatTaskDuration = new Script(ts.transpileModule(
   `${formatDurationDecl.getText(bgSource).replace(/^export\s+/, '')}; formatTaskDuration`,
   { compilerOptions: { target: ts.ScriptTarget.ES2022 } }
 ).outputText).runInNewContext({})
+const visSource = ts.createSourceFile('../src/main/embed-visibility-log.ts',
+  readFileSync(new URL('../src/main/embed-visibility-log.ts', import.meta.url), 'utf8'), ts.ScriptTarget.ES2022, true)
+const visDecls = ['roundBounds', 'sameBounds'].map(name =>
+  visSource.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name).getText(visSource).replace(/^export\s+/, '')
+).join('\n')
+const { roundBounds, sameBounds } = new Script(ts.transpileModule(
+  `${visDecls}; ({ roundBounds, sameBounds })`,
+  { compilerOptions: { target: ts.ScriptTarget.ES2022 } }
+).outputText).runInNewContext({})
 const preparedPlatforms = new WeakSet()
 const path = '../src/main/session-runtime.ts'
 const source = ts.createSourceFile(path, readFileSync(new URL(path, import.meta.url), 'utf8'), ts.ScriptTarget.ES2022, true)
@@ -38,6 +47,8 @@ const Runtime = new Script(ts.transpileModule(`class Runtime { ${body} }; Runtim
   compilerOptions: { target: ts.ScriptTarget.ES2022 }
 }).outputText).runInNewContext({
   DEFAULT_PLATFORM_ACCOUNT_ID: 'default', IpcChannels: {}, parseStoredBackgroundTask: JSON.parse, formatTaskDuration,
+  writeEmbedVisibilityDiagnostic() {},
+  roundBounds, sameBounds,
   isEphemeralConversation: platforms.isEphemeralConversation,
   supportsPlatformAccounts: platformId => ['chatgpt', 'claude'].includes(platformId),
   fallbackPlatformAccountId: sharedPlatformAccounts.fallbackPlatformAccountId,
@@ -54,6 +65,7 @@ function fixture(platform = platforms.CHATGPT_PLATFORM) {
   const entry = { platform, url: 'https://chatgpt.com/c/a', title: 'Saved conversation', conversationId: 'a', embed: null }
   const runtime = Object.assign(new Runtime(), {
     id: 'workspace', active: false, disposed: false, activePlatformId: entry.platform.id, pageLifecycleEpoch: 0,
+    activeHumanVerifications: new Set(), usageLimitNotifications: new Map(),
     embeds: new Map([[entry.platform.id, entry]]), runner, ssh, options: { onSummaryChanged() {} },
     ensureEmbed(id) {
       const slot = this.embeds.get(id)
@@ -69,6 +81,7 @@ function fixture(platform = platforms.CHATGPT_PLATFORM) {
         reload() { if (loaded) events.push(['reload']) },
         destroy(parent) { assert.equal(parent, window); events.push(['close']); loaded = false },
         contents: () => loaded ? contents : null,
+        getHumanVerification: () => null,
         getComputerUsePageEpoch: () => 'document',
         getInterceptorStatus: () => ({ taskStartedAt: null, taskFinishedAt: null, enabled: slot.terminalModeEnabled ?? true }),
         readFocusSnapshot: async () => ({ generating: 'idle', nativeDraft: false }),
@@ -82,7 +95,8 @@ function fixture(platform = platforms.CHATGPT_PLATFORM) {
     canRunConversationInBackground: () => true, pageQueues: new Map(), compactions: new Map(),
     aiOutboundQueue: { state: () => ({ pending: 0 }) }, backgroundTaskResults: { isSending: false },
     backgroundTasks: { getState: () => ({ tasks: [] }) }, taskCoordinator: { current: () => null },
-    mailNotifications: { busy: false }, toolPromptReads: { busy: false }, scheduledTaskTools: { busy: false }
+    mailNotifications: { busy: false }, toolPromptReads: { busy: false }, scheduledTaskTools: { busy: false },
+    mountedTerminals: { hasAny: () => false }
   })
   return { runtime, window, events, entry, runner, ssh }
 }
@@ -143,7 +157,9 @@ test('eager startup opens the restored page once, and unload closes only that pa
   const f = fixture()
   f.entry.terminalModeEnabled = false
   f.runtime.attach(f.window, true)
+  f.runtime.usageLimitNotifications.set('chatgpt:default', 'limit')
   await f.runtime.unloadChatPages()
+  assert.equal(f.runtime.usageLimitNotifications.size, 0)
   assert.equal(f.runtime.summary().hasLoadedChatPages, false)
   assert.equal(f.runtime.summary().conversationId, 'a')
   assert.equal(f.runtime.runner, f.runner)
@@ -173,6 +189,21 @@ test('a page with pending delivery, an unsafe draft state or a concurrent select
   await assert.rejects(unload, /网页尚未确认空闲/)
   assert.equal(f.runtime.summary().hasLoadedChatPages, true)
   assert.deepEqual(f.events, [['open', f.entry.url]])
+})
+
+test('a verification appearing while another page is still checking idle blocks the entire unload', async () => {
+  const f = fixture(platforms.DEEPSEEK_PLATFORM)
+  f.runtime.attach(f.window, true)
+  const claude = { platform: platforms.CLAUDE_PLATFORM, url: platforms.CLAUDE_PLATFORM.homeUrl, conversationId: null }
+  f.runtime.embeds.set('claude', claude)
+  f.runtime.loadEmbed('claude')
+  let confirmIdle
+  claude.embed.canUnloadPage = () => new Promise(resolve => { confirmIdle = resolve })
+  const unload = f.runtime.unloadChatPages()
+  f.entry.embed.getHumanVerification = () => ({ message: '请完成真人验证' })
+  confirmIdle(true)
+  await assert.rejects(unload, /网页尚未确认空闲/)
+  assert.deepEqual(f.events, [['open', f.entry.url], ['open', claude.url]])
 })
 
 test('group identity switches preserve drafts on both active and dormant pages', async () => {
@@ -237,8 +268,12 @@ test('deleting an account resets a cold workspace without opening its replacemen
     f.runtime.attach(f.window, previouslyLoaded)
     if (previouslyLoaded) await f.runtime.unloadChatPages()
     const beforeRemoval = f.events.slice()
+    f.runtime.activeHumanVerifications.add('chatgpt:removed').add('deepseek:default')
+    f.runtime.usageLimitNotifications.set('chatgpt:removed', 'old').set('claude:default', 'unrelated')
 
     f.runtime.releaseAccount('chatgpt', 'removed')
+    assert.deepEqual([...f.runtime.activeHumanVerifications], ['deepseek:default'])
+    assert.deepEqual([...f.runtime.usageLimitNotifications.keys()], ['claude:default'])
     assert.deepEqual(cancellations, [['queue', 'chatgpt', 'removed'], ['store', 'chatgpt', 'removed']])
     assert.equal(account.accountId, 'default')
     assert.equal(f.runtime.summary().conversationId, 'default-chat')
