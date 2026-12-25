@@ -333,6 +333,8 @@ export interface GroupExecutionSummary {
   status: ExecutionRecord['status']
   exitCode: number | null
   outputPreview: string
+  terminalId?: string
+  targetLabel?: string
   createdAt: number
 }
 
@@ -346,6 +348,10 @@ export interface GroupAgentRuntimeState {
   kind: 'local' | 'ssh' | 'web2term'
   target: string
   cwd: string
+  /** Number of AI-controlled terminals mounted on this agent (1 for single-terminal). */
+  terminalCount?: number
+  /** Compact summary labels of mounted terminals for multi-terminal agents. */
+  terminalTargets?: string[]
   sharesCwdWith: string[]
   usingWorktree: boolean
   loaded: boolean
@@ -647,7 +653,9 @@ export function toGroupExecutionSummary(record: ExecutionRecord): GroupExecution
     status: record.status,
     exitCode: record.exitCode,
     outputPreview,
-    createdAt: record.createdAt
+    createdAt: record.createdAt,
+    ...(record.terminalId ? { terminalId: record.terminalId } : {}),
+    ...(record.targetLabel ? { targetLabel: record.targetLabel } : {})
   }
 }
 

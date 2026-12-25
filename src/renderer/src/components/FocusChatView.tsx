@@ -1593,7 +1593,11 @@ function FocusChatView(props: Props): JSX.Element {
   }
   const renderExecution = (record: ExecutionRecord, delivery?: FocusDelivery, actionable = false): JSX.Element => (
     <div className={'focus-execution' + (executionNeedsAction(record, delivery) ? ' focus-execution--attention' : '')} key={record.messageId}>
-      <div className="focus-execution__head"><strong>{record.description || (record.kind === 'read_files' ? '读取文件' : '执行命令')}</strong><span>{labels[record.status] || record.status}</span></div>
+      <div className="focus-execution__head">
+        <strong>{record.description || (record.kind === 'read_files' ? '读取文件' : '执行命令')}</strong>
+        {record.targetLabel ? <span className="mounted-terminal-badge" title={`执行目标：${record.targetLabel}`}>{record.targetLabel}</span> : null}
+        <span>{labels[record.status] || record.status}</span>
+      </div>
       {actionable && ['pending', 'blocked'].includes(record.status) ? <pre>{record.command}</pre> : null}
       <FocusDetails ownerKey={viewOwnerKey} stateKey={'exec:' + record.messageId} summary={<>查看命令与输出{record.exitCode !== null ? ' · 退出码 ' + record.exitCode : ''}</>}>{() => <><pre>{record.command}</pre><FocusExecutionOutput owner={owner} record={record} />
         <div className="focus-execution__meta">{record.startedAt && record.finishedAt ? ((record.finishedAt - record.startedAt) / 1000).toFixed(1) + ' 秒 · ' : ''}{delivery === 'sent' ? '结果已回传' : delivery === 'background' ? '已交由后台任务处理，创建、就绪和结束结果单独回传' : delivery === 'pending' && record.status === 'done' ? '等待结果回传' : delivery === 'blocked' || delivery === 'failed' ? '结果尚未回传' : delivery === 'superseded' ? '结果未回传：已由后续执行接替' : ''}</div>

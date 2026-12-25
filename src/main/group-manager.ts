@@ -91,6 +91,8 @@ export interface GroupRuntimeAdapter {
   getSshHostId(): string
   getProjectId(): string | null
   getResourceKey?(): string
+  getAllResourceKeys?(): string[]
+  getTerminalTargets?(): string[]
   setWorkingDirectory?(cwd: string): Promise<string>
   switchIdentity?(platformId: string, accountId: string): Promise<void>
   isLoaded(): boolean
@@ -3360,22 +3362,31 @@ export class GroupManager {
     return cwd ? `local:${normalized}` : ''
   }
 
+  private computeAgentCwdKeys(agent: GroupAgent): string[] {
+    const runtime = this.deps.getRuntime(agent.sessionId)
+    if (!runtime) return []
+    if (runtime.getAllResourceKeys) return runtime.getAllResourceKeys().filter(Boolean)
+    const key = this.computeAgentCwdKey(agent)
+    return key ? [key] : []
+  }
+
   private findSharedCwdPeers(self: GroupAgent, allAgents: readonly GroupAgent[], candidateNames: readonly string[]): string[] {
-    const selfKey = this.computeAgentCwdKey(self)
-    if (!selfKey) return []
+    const selfKeys = new Set(this.computeAgentCwdKeys(self))
+    if (selfKeys.size === 0) return []
     const allowed = new Set(candidateNames)
     return allAgents
-      .filter(other => other.id !== self.id && allowed.has(other.name) && this.computeAgentCwdKey(other) === selfKey)
+      .filter(other => other.id !== self.id && allowed.has(other.name) && this.computeAgentCwdKeys(other).some(key => selfKeys.has(key)))
       .map(other => other.name)
   }
 
   private buildAgentState(agent: GroupAgent): GroupAgentRuntimeState {
     const runtime = this.deps.getRuntime(agent.sessionId)
     const allAgents = this.deps.store.listAgents(agent.groupId)
-    const selfKey = this.computeAgentCwdKey(agent)
-    const sharesCwdWith = selfKey
-      ? allAgents.filter(other => other.id !== agent.id && this.computeAgentCwdKey(other) === selfKey).map(other => other.name)
+    const selfKeys = new Set(this.computeAgentCwdKeys(agent))
+    const sharesCwdWith = selfKeys.size > 0
+      ? allAgents.filter(other => other.id !== agent.id && this.computeAgentCwdKeys(other).some(key => selfKeys.has(key))).map(other => other.name)
       : []
+    const terminalTargets = runtime?.getTerminalTargets?.()
     const accountLabel = supportsPlatformAccounts(agent.platformId)
       ? this.deps.listAccounts(agent.platformId).find(item => item.id === agent.accountId)?.label ?? (agent.accountId === DEFAULT_PLATFORM_ACCOUNT_ID ? '默认账号' : agent.accountId.slice(0, 8))
       : '默认账号'
@@ -3392,6 +3403,7 @@ export class GroupManager {
       kind: runtime?.getKind() ?? 'local',
       target: runtime?.getTarget() ?? '本机',
       cwd: runtime?.getCwd() ?? '',
+      ...(terminalTargets && terminalTargets.length > 1 ? { terminalCount: terminalTargets.length, terminalTargets } : {}),
       sharesCwdWith,
       usingWorktree: this.usesWorktree(agent, runtime),
       loaded: runtime?.isLoaded() ?? false,

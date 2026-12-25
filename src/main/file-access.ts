@@ -160,7 +160,13 @@ export async function prepareFiles(request: StoredFileReadRequest, signal: Abort
       }
     }
     signal.throwIfAborted()
-    return { text: `【read_files 结果】\n主机: ${request.context.scope === 'ssh' ? request.context.hostId : '本机'}\n目录: ${request.context.cwd}\n\n${sections.join('\n\n')}`, attachments, images, sources, summary: `AI 读取文件：\n${request.files.map((item) => item.path).join('\n')}`, failed, cleanup }
+    const terminalLine = request.context.multiTerminal && request.context.terminalId
+      ? `终端: ${request.context.terminalId}${request.context.terminalRole ? `（${request.context.terminalRole}）` : ''}\n`
+      : ''
+    const hostLine = request.context.multiTerminal
+      ? ''
+      : `主机: ${request.context.scope === 'ssh' ? request.context.hostId : '本机'}\n`
+    return { text: `【read_files 结果】\n${terminalLine}${hostLine}目录: ${request.context.cwd}\n\n${sections.join('\n\n')}`, attachments, images, sources, summary: `AI 读取文件：\n${request.files.map((item) => item.path).join('\n')}`, failed, cleanup }
   } catch (error) {
     await cleanup()
     throw error

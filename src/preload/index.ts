@@ -1,4 +1,5 @@
 import type { DesktopInputWarning, EmergencyStopState, EmergencyStopResetResult } from '../shared/emergency-stop'
+import type { MountedTerminalsState } from '../shared/mounted-terminals'
 import type { QqMailResult, QqMailSettings, QqMailSettingsDraft } from '../shared/qq-mail'
 import type { ToolboxInvocation } from '../shared/toolbox'
 import type { ComputerUseCapability } from '../shared/computer-use'
@@ -714,6 +715,43 @@ removeConversation: (id: string): Promise<Conversation[]> =>
     ipcRenderer.on(IpcChannels.extraTerminalsChanged, handler)
     return () => {
       ipcRenderer.removeListener(IpcChannels.extraTerminalsChanged, handler)
+    }
+  },
+  getMountedTerminals: (): Promise<MountedTerminalsState> =>
+    ipcRenderer.invoke(IpcChannels.mountedTerminalsGet),
+  addLocalMountedTerminal: (sessionId: string, cwd: string, role?: string): Promise<MountedTerminalsState> =>
+    ipcRenderer.invoke(IpcChannels.mountedTerminalAddLocal, sessionId, cwd, role ?? ''),
+  addSshMountedTerminal: (sessionId: string, draft: SshHostDraft, role?: string): Promise<MountedTerminalsState> =>
+    ipcRenderer.invoke(IpcChannels.mountedTerminalAddSsh, sessionId, draft, role ?? ''),
+  addWeb2termMountedTerminal: (sessionId: string, device: { agentId: string; deviceName: string; shellKind?: 'windows' | 'posix' }, role?: string): Promise<MountedTerminalsState> =>
+    ipcRenderer.invoke(IpcChannels.mountedTerminalAddWeb2term, sessionId, device, role ?? ''),
+  connectSshMountedTerminal: (id: string, draft: SshHostDraft): Promise<MountedTerminalsState> =>
+    ipcRenderer.invoke(IpcChannels.mountedTerminalConnectSsh, id, draft),
+  disconnectSshMountedTerminal: (id: string): Promise<MountedTerminalsState> =>
+    ipcRenderer.invoke(IpcChannels.mountedTerminalDisconnectSsh, id),
+  reconnectMountedTerminal: (id: string): Promise<MountedTerminalsState> =>
+    ipcRenderer.invoke(IpcChannels.mountedTerminalReconnect, id),
+  resetMountedTerminal: (id: string): Promise<MountedTerminalsState> =>
+    ipcRenderer.invoke(IpcChannels.mountedTerminalReset, id),
+  closeWeb2termMountedTerminal: (id: string): Promise<MountedTerminalsState> =>
+    ipcRenderer.invoke(IpcChannels.mountedTerminalCloseWeb2term, id),
+  removeMountedTerminal: (id: string): Promise<MountedTerminalsState> =>
+    ipcRenderer.invoke(IpcChannels.mountedTerminalRemove, id),
+  setMountedTerminalRole: (id: string, role: string): Promise<MountedTerminalsState> =>
+    ipcRenderer.invoke(IpcChannels.mountedTerminalSetRole, id, role),
+  setMountedTerminalCwd: (id: string, path: string): Promise<MountedTerminalsState> =>
+    ipcRenderer.invoke(IpcChannels.mountedTerminalSetCwd, id, path),
+  setMountedTerminalSendDelay: (id: string, seconds: number): Promise<MountedTerminalsState> =>
+    ipcRenderer.invoke(IpcChannels.mountedTerminalSetSendDelay, id, seconds),
+  sendMountedTerminalInput: (id: string, text: string): Promise<void> =>
+    ipcRenderer.invoke(IpcChannels.mountedTerminalInput, id, text),
+  interruptMountedTerminal: (id: string): Promise<void> =>
+    ipcRenderer.invoke(IpcChannels.mountedTerminalInterrupt, id),
+  onMountedTerminalsChanged: (listener: (state: MountedTerminalsState) => void): (() => void) => {
+    const handler = (_event: IpcRendererEvent, state: MountedTerminalsState): void => listener(state)
+    ipcRenderer.on(IpcChannels.mountedTerminalsChanged, handler)
+    return () => {
+      ipcRenderer.removeListener(IpcChannels.mountedTerminalsChanged, handler)
     }
   },
 

@@ -678,7 +678,7 @@
   const DSML_PARAM_CLOSE_RE = new RegExp(`(?:${DSML_CLOSE}|[|｜][\\s|｜]*DSML[\\s|｜]*)parameter\\s*>`, 'g')
   const DSML_COMPUTER_START = new RegExp(`${DSML_OPEN}(?:invoke|invocation)\\s+name\\s*=\\s*"\\s*computer\\s*"`)
   const DSML_TOOLS = ['read_files', 'questions', 'question', 'read_tool_prompt', 'read_project_notes', 'rules_list', 'rules_read', 'rules_save']
-  const DSML_COMMAND_KEYS = new Set(['command', 'description', 'timeout_seconds', 'background', 'background_kind', 'readiness'])
+  const DSML_COMMAND_KEYS = new Set(['command', 'description', 'timeout_seconds', 'background', 'background_kind', 'readiness', 'terminal'])
   const looksLikeJsonEnvelope = (text) => /^(?:```(?:json)?\s*)?(?:\{|\[)/i.test(String(text || '').trimStart())
   const looksLikeDsmlToolCall = (text) => {
     const raw = String(text || '')
@@ -7450,12 +7450,15 @@
     const command = readJsonishString(candidate, 'command')
     if (command === null || invalidCommandControls(command)) return null
     const description = readJsonishString(candidate, 'description')
+    const rawTerminal = readJsonishString(candidate, 'terminal')
+    const terminalId = rawTerminal && rawTerminal.trim() && rawTerminal.trim().length <= 32 && !/[\u0000-\u001f]/.test(rawTerminal) ? rawTerminal.trim() : undefined
     const timeoutMatch = candidate.match(/"timeout_seconds"\s*:\s*(\d+)/)
     return {
       command: command.trim(),
+      ...(terminalId ? { terminalId } : {}),
       description: (description ?? '').trim(),
       timeoutSeconds: normalizeTimeoutSeconds(timeoutMatch?.[1], command),
-      rawJson: JSON.stringify({ command: command.trim(), description: (description ?? '').trim(), timeout_seconds: normalizeTimeoutSeconds(timeoutMatch?.[1], command) })
+      rawJson: JSON.stringify({ ...(terminalId ? { terminal: terminalId } : {}), command: command.trim(), description: (description ?? '').trim(), timeout_seconds: normalizeTimeoutSeconds(timeoutMatch?.[1], command) })
     }
   }
 
@@ -7580,6 +7583,8 @@
       }
     }
     if (typeof parsed.command !== 'string') return commandIssue('invalid-command', 'command')
+    if ('terminal' in parsed && (typeof parsed.terminal !== 'string' || !parsed.terminal.trim() || parsed.terminal.trim().length > 32 || /[\u0000-\u001f]/.test(parsed.terminal))) return commandIssue('invalid-terminal', 'terminal')
+    const terminalId = typeof parsed.terminal === 'string' ? parsed.terminal.trim() : undefined
     if ('background' in parsed && typeof parsed.background !== 'boolean') return commandIssue('invalid-background', 'background')
     if (parsed.background === true && !parsed.command.trim()) return commandIssue('invalid-command', 'command')
     if (('background_kind' in parsed || 'readiness' in parsed) && (parsed.background !== true ||
@@ -7589,6 +7594,7 @@
     commandParseIssue = null
     return {
       command: parsed.command.trim(),
+      ...(terminalId ? { terminalId } : {}),
       ...(parsed.background === true ? { background: true } : {}),
       ...(parsed.background_kind ? { backgroundOptions: { kind: parsed.background_kind, ...(parsed.readiness ? { readiness: parsed.readiness } : {}) } } : {}),
       description: typeof parsed.description === 'string' ? parsed.description.trim() : '',
@@ -7720,7 +7726,10 @@
       // The transport always uploads the whole file; older range and encoding options are discarded.
       files.push({ path: item.path.trim() })
     }
-    return { files, description: request.description.trim() }
+    const rawTerminal = request.terminal ?? request.terminalId
+    if (rawTerminal !== undefined && (typeof rawTerminal !== 'string' || !rawTerminal.trim() || rawTerminal.trim().length > 32 || /[\u0000-\u001f]/.test(rawTerminal))) return null
+    const terminalId = typeof rawTerminal === 'string' ? rawTerminal.trim() : undefined
+    return { files, description: request.description.trim(), ...(terminalId ? { terminalId } : {}) }
   }
   const extractReadFiles = (text) => {
     const candidates = balancedObjects(String(text || '').replace(/```[a-zA-Z0-9_-]*/g, '\n'))
@@ -9351,6 +9360,7 @@
         lastLiveCommand.generation === state.taskPromptGeneration && lastLiveCommand.path === location.pathname &&
         (lastLiveCommand.node === node || (position && lastLiveCommand.position === position)) &&
         lastLiveCommand.command === parsed.command &&
+        (lastLiveCommand.terminalId ?? '') === (parsed.terminalId ?? '') &&
         lastLiveCommand.background === (parsed.background === true) && JSON.stringify(lastLiveCommand.backgroundOptions) === JSON.stringify(parsed.backgroundOptions)) {
       state.lastCommandMessageId = messageId
       noteScan(messageId, 'duplicate-command')
@@ -9359,7 +9369,7 @@
     if (live) {
       lastLiveCommand = {
         submission: userSubmissionSerial, generation: state.taskPromptGeneration, path: location.pathname,
-        node, position, command: parsed.command,
+        node, position, command: parsed.command, terminalId: parsed.terminalId ?? '',
         background: parsed.background === true, backgroundOptions: parsed.backgroundOptions
       }
     }
@@ -9372,6 +9382,7 @@
       event: 'command',
       messageId,
       command: parsed.command,
+      ...(parsed.terminalId ? { terminalId: parsed.terminalId } : {}),
       background: parsed.background === true,
       backgroundOptions: parsed.backgroundOptions,
       commandSource: commandInput.source,

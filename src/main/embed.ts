@@ -2065,7 +2065,11 @@ export class ChatGptEmbed {
   private planPrefix(url: string): string {
     const conversationId = this.conversationIdAtUrl(url)
     this.injectionPlan = this.handlers.planInjection?.(this.interceptor.prefix, conversationId) ?? null
-    const prefix = withReplyProtocol(this.injectionPlan ? this.injectionPlan.prefix : this.interceptor.prefix, this.platform.id)
+    const prefix = withReplyProtocol(
+      this.injectionPlan ? this.injectionPlan.prefix : this.interceptor.prefix,
+      this.platform.id,
+      this.interceptor.prefix.includes('【已挂载终端】')
+    )
     this.recordNavDiag?.('plan-prefix', {
       rawUrl: url,
       conv: conversationId,
@@ -4285,6 +4289,7 @@ export class ChatGptEmbed {
           this.handlers.onCommand({
             messageId: payload.messageId,
             command: payload.command,
+            ...(typeof payload.terminalId === 'string' && payload.terminalId.trim() ? { terminalId: payload.terminalId.trim() } : {}),
             background: payload.background === true,
             backgroundOptions: payload.backgroundOptions,
             description: payload.description ?? '',
@@ -4299,7 +4304,7 @@ export class ChatGptEmbed {
       case 'read-files': {
         const taskSource = this.taskActionSource(payload)
         if (!dotReport && payload.sourceSubmissionId !== undefined && !taskSource) break
-        const request = parseReadFilesRequest({ type: 'read_files', files: payload.files, description: payload.description })
+        const request = parseReadFilesRequest({ type: 'read_files', files: payload.files, description: payload.description, ...(payload.terminalId !== undefined ? { terminalId: payload.terminalId } : payload.terminal !== undefined ? { terminal: payload.terminal } : {}) })
         if (fileReadingPlatform(this.platform.id) && request && typeof payload.messageId === 'string' && payload.messageId) {
           if (payload.live === true) this.interceptor.commandRecovery = null
           if (payload.live === true) this.contextUsage?.confirmed(typeof payload.rawJson === 'string' ? payload.rawJson : JSON.stringify(request),

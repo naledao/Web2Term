@@ -79,7 +79,9 @@ import { Web2termConnection } from './web2term-connection'
 import { WindowsAgent } from './windows-agent'
 import { EMPTY_WINDOWS_AGENT, WINDOWS_AGENT_GET, WINDOWS_AGENT_SET_ENABLED, WINDOWS_AGENT_CHANGED } from '../shared/windows-agent'
 import { disconnectUnusedWeb2term, parseWeb2termBinding, restoreWeb2termSessions, web2termHostId } from './web2term-shell'
-import type { Web2termSessionBinding } from './web2term-shell'
+import type { Web2termSessionBinding, Web2termShell } from './web2term-shell'
+import { PRIMARY_TERMINAL_ID } from '../shared/mounted-terminals'
+import type { MountedTerminalsState } from '../shared/mounted-terminals'
 import { EMPTY_WEB2TERM_CONNECTION, EMPTY_WEB2TERM_TERMINALS } from '../shared/types'
 import { CHAT_PLATFORMS, CHATGPT_PLATFORM, DEFAULT_PLATFORM_ID, platformById } from '../shared/platforms'
 import type { ChatPlatform } from '../shared/platforms'
@@ -1140,6 +1142,8 @@ function asGroupAdapter(runtime: SessionRuntime): GroupRuntimeAdapter {
     getSshHostId: () => runtime.getSshHostId(),
     getProjectId: () => runtime.getProjectId(),
     getResourceKey: () => runtime.currentResourceKey(),
+    getAllResourceKeys: () => runtime.getAllResourceKeys(),
+    getTerminalTargets: () => runtime.getTerminalTargets(),
     setWorkingDirectory: async (cwd) => {
       const kind = runtime.getKind()
       const { state, ok } = await runtime.changeTerminalCwd(cwd)
@@ -1617,6 +1621,34 @@ function createSession(
       } catch (error) { unregisterApps(); throw error }
     },
     web2term: binding && web2termConnection ? { binding, connection: web2termConnection } : undefined,
+    web2termConnection,
+    checkWeb2termSlot: (candidate) => {
+      if (!web2termConnection) throw new Error('设备连接通道尚未初始化。')
+      const state = web2termConnection.getState()
+      if (['connecting', 'connected'].includes(state.status) && state.agentId && state.agentId !== candidate.agentId) {
+        throw new Error('当前设备中继已连接到另一台 Web2Term 设备，暂不支持同时连接两台不同的 Web2Term 设备。')
+      }
+      const otherActive = [...runtimes.values()]
+        .flatMap(item => [...(item.web2term ? [item.web2term] : []), ...item.mountedTerminals.web2termShells()])
+        .some(shell => shell.needsConnection && shell.binding.agentId !== candidate.agentId)
+      if (otherActive) {
+        throw new Error('已有其他终端正在使用另一台 Web2Term 设备，暂不支持同时连接两台不同的 Web2Term 设备。')
+      }
+      const activePtys = web2termConnection.terminals.getState().sessions
+        .filter(item => ['opening', 'ready', 'closing'].includes(item.status)).length
+      if (activePtys >= 3) {
+        throw new Error('当前 Web2Term 设备已达到 3 个终端上限，请先关闭一个设备终端。')
+      }
+    },
+    onMountedWeb2termClosed: (closedBinding, unconfirmed) => {
+      if (!web2termConnection) return
+      disconnectUnusedWeb2term(
+        web2termConnection,
+        [...runtimes.values()].flatMap(item => [...(item.web2term ? [item.web2term] : []), ...item.mountedTerminals.web2termShells()]),
+        closedBinding,
+        unconfirmed
+      )
+    },
     platform,
     id: restored?.id,
     createdAt: restored?.createdAt,
@@ -1638,6 +1670,7 @@ function createSession(
     initialSshCwd: restored?.sshCwd ?? creation?.sshCwd ?? '',
     initialSendDelaySeconds: restored?.sendDelaySeconds,
     initialSendDelayCustomized: restored?.sendDelayCustomized,
+    initialPrimaryTerminalRole: restored?.primaryTerminalRole,
     store,
     localMachineId,
     initialMode,
@@ -1675,7 +1708,7 @@ function createSession(
     const shell = runtime.web2term
     const connection = web2termConnection
     shell.onClosed = unconfirmed => disconnectUnusedWeb2term(connection,
-      [...runtimes.values()].flatMap(item => item.web2term ? [item.web2term] : []), shell.binding, unconfirmed)
+      [...runtimes.values()].flatMap(item => [...(item.web2term ? [item.web2term] : []), ...item.mountedTerminals.web2termShells()]), shell.binding, unconfirmed)
   }
   persistManagedSession(runtime)
   if (web2termBinding) runtime.web2term?.activate()
@@ -3104,6 +3137,129 @@ function registerIpcHandlers(): void {
     if (restart !== undefined && restart !== 'reconnect' && restart !== 'reset') return
     return runtimeForEvent(event)?.extraTerminals.openPty(String(id ?? ''), restart)
   })
+  const emptyMountedState: MountedTerminalsState = { terminals: [], multiTerminal: false }
+  ipcMain.handle(IpcChannels.mountedTerminalsGet, (event): MountedTerminalsState =>
+    runtimeForEvent(event)?.getMountedTerminalsState() ?? emptyMountedState)
+  ipcMain.handle(IpcChannels.mountedTerminalAddLocal, (event, sessionId: string, cwd: string, role = ''): MountedTerminalsState => {
+    const runtime = runtimeForEvent(event)
+    if (!runtime || runtime.id !== sessionId) throw new Error('当前工作区不可用。')
+    runtime.mountedTerminals.addLocal(String(cwd ?? ''), String(role ?? ''))
+    return runtime.getMountedTerminalsState()
+  })
+  ipcMain.handle(IpcChannels.mountedTerminalAddSsh, (event, sessionId: string, draft: SshHostDraft, role = ''): MountedTerminalsState => {
+    const runtime = runtimeForEvent(event)
+    if (!runtime || runtime.id !== sessionId) throw new Error('当前工作区不可用。')
+    runtime.mountedTerminals.addSsh(draft, String(role ?? ''))
+    return runtime.getMountedTerminalsState()
+  })
+  ipcMain.handle(IpcChannels.mountedTerminalAddWeb2term, (event, sessionId: string, device: { agentId: string; deviceName: string; shellKind?: 'windows' | 'posix' }, role = ''): MountedTerminalsState => {
+    const runtime = runtimeForEvent(event)
+    if (!runtime || runtime.id !== sessionId) throw new Error('当前工作区不可用。')
+    if (!web2termConnection || !backendAuth) throw new Error('设备连接通道尚未初始化。')
+    const auth = backendAuth.getState()
+    if (auth.status !== 'signed-in' || !auth.user?.publicId) {
+      throw new Error('请先登录 Web2Term 账号后再挂载设备终端。')
+    }
+    const agentId = String(device?.agentId ?? '').trim()
+    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(agentId)) {
+      throw new Error('Web2Term 设备 ID 无效。')
+    }
+    const binding: Web2termSessionBinding = {
+      agentId,
+      deviceName: String(device?.deviceName ?? '').trim() || agentId,
+      backendUrl: auth.backendUrl,
+      userId: auth.user.publicId,
+      reconnect: true,
+      shellKind: device?.shellKind === 'windows' ? 'windows' : 'posix',
+      cwd: ''
+    }
+    runtime.mountedTerminals.addWeb2term(binding, String(role ?? ''))
+    return runtime.getMountedTerminalsState()
+  })
+  ipcMain.handle(IpcChannels.mountedTerminalConnectSsh, (event, id: string, draft: SshHostDraft): MountedTerminalsState => {
+    const runtime = runtimeForEvent(event)
+    if (!runtime) return emptyMountedState
+    if (id === PRIMARY_TERMINAL_ID) runtime.connectSsh(draft)
+    else runtime.mountedTerminals.connectSsh(String(id ?? ''), draft)
+    return runtime.getMountedTerminalsState()
+  })
+  ipcMain.handle(IpcChannels.mountedTerminalDisconnectSsh, (event, id: string): MountedTerminalsState => {
+    const runtime = runtimeForEvent(event)
+    if (!runtime) return emptyMountedState
+    if (id === PRIMARY_TERMINAL_ID) runtime.ssh.disconnect()
+    else runtime.mountedTerminals.disconnectSsh(String(id ?? ''))
+    return runtime.getMountedTerminalsState()
+  })
+  ipcMain.handle(IpcChannels.mountedTerminalReconnect, (event, id: string): MountedTerminalsState => {
+    const runtime = runtimeForEvent(event)
+    if (!runtime) return emptyMountedState
+    if (id === PRIMARY_TERMINAL_ID) {
+      if (runtime.web2term) runtime.web2term.reconnect()
+      else runtime.reconnectSsh()
+    } else runtime.mountedTerminals.reconnect(String(id ?? ''))
+    return runtime.getMountedTerminalsState()
+  })
+  ipcMain.handle(IpcChannels.mountedTerminalReset, (event, id: string): MountedTerminalsState => {
+    const runtime = runtimeForEvent(event)
+    if (!runtime) return emptyMountedState
+    if (id === PRIMARY_TERMINAL_ID) {
+      runtime.runner.resetTerminal()
+      if (runtime.ssh.getState().attached) runtime.resetSshTerminal()
+      runtime.web2term?.reset()
+    } else runtime.mountedTerminals.reset(String(id ?? ''))
+    return runtime.getMountedTerminalsState()
+  })
+  ipcMain.handle(IpcChannels.mountedTerminalCloseWeb2term, (event, id: string): MountedTerminalsState => {
+    const runtime = runtimeForEvent(event)
+    if (!runtime) return emptyMountedState
+    if (id === PRIMARY_TERMINAL_ID) runtime.web2term?.close()
+    else runtime.mountedTerminals.closeWeb2term(String(id ?? ''))
+    return runtime.getMountedTerminalsState()
+  })
+  ipcMain.handle(IpcChannels.mountedTerminalRemove, (event, id: string): MountedTerminalsState => {
+    const runtime = runtimeForEvent(event)
+    if (!runtime) return emptyMountedState
+    if (id === PRIMARY_TERMINAL_ID) throw new Error('主终端 t1 不可移除。')
+    runtime.mountedTerminals.remove(String(id ?? ''))
+    return runtime.getMountedTerminalsState()
+  })
+  ipcMain.handle(IpcChannels.mountedTerminalSetRole, (event, id: string, role: string): MountedTerminalsState => {
+    const runtime = runtimeForEvent(event)
+    if (!runtime) return emptyMountedState
+    if (id === PRIMARY_TERMINAL_ID) return runtime.setPrimaryTerminalRole(String(role ?? ''))
+    runtime.mountedTerminals.setRole(String(id ?? ''), String(role ?? ''))
+    return runtime.getMountedTerminalsState()
+  })
+  ipcMain.handle(IpcChannels.mountedTerminalSetCwd, async (event, id: string, path: string): Promise<MountedTerminalsState> => {
+    const runtime = runtimeForEvent(event)
+    if (!runtime) return emptyMountedState
+    if (id === PRIMARY_TERMINAL_ID) await runtime.setTerminalCwd(String(path ?? ''))
+    else await runtime.mountedTerminals.setCwd(String(id ?? ''), String(path ?? ''))
+    return runtime.getMountedTerminalsState()
+  })
+  ipcMain.handle(IpcChannels.mountedTerminalSetSendDelay, (event, id: string, seconds: number): MountedTerminalsState => {
+    const runtime = runtimeForEvent(event)
+    if (!runtime) return emptyMountedState
+    if (id === PRIMARY_TERMINAL_ID) runtime.setTerminalSendDelay(Number(seconds ?? 0))
+    else runtime.mountedTerminals.setSendDelay(String(id ?? ''), Number(seconds ?? 0))
+    return runtime.getMountedTerminalsState()
+  })
+  ipcMain.handle(IpcChannels.mountedTerminalInput, async (event, id: string, text: string): Promise<void> => {
+    const runtime = runtimeForEvent(event)
+    if (!runtime) return
+    if (id === PRIMARY_TERMINAL_ID) {
+      if (runtime.ssh.getState().attached && !runtime.web2term) await runtime.ssh.write(String(text ?? ''))
+      else await runtime.runner.sendTerminalInput(String(text ?? ''))
+    } else await runtime.mountedTerminals.sendInput(String(id ?? ''), String(text ?? ''))
+  })
+  ipcMain.handle(IpcChannels.mountedTerminalInterrupt, async (event, id: string): Promise<void> => {
+    const runtime = runtimeForEvent(event)
+    if (!runtime) return
+    if (id === PRIMARY_TERMINAL_ID) {
+      const handled = await runtime.runner.interruptTerminal(true)
+      if (!handled && !runtime.web2term && runtime.ssh.getState().status === 'connected') runtime.ssh.interrupt()
+    } else await runtime.mountedTerminals.interrupt(String(id ?? ''))
+  })
   ipcMain.handle(IpcChannels.environmentGet, (event) =>({ ...(runtimeForEvent(event)?.environment ?? nodeFallback()) }))
   ipcMain.handle(IpcChannels.remoteRipgrepGet, (event, sessionId: string) => {
     const runtime = runtimeForEvent(event)
@@ -3644,6 +3800,7 @@ function registerIpcHandlers(): void {
       const auth = backendAuth.getState()
       // Only display metadata changes. Device PTYs and tasks keep running.
       for (const runtime of runtimes.values()) {
+        runtime.mountedTerminals.syncWeb2termDeviceName(result.value.deviceId, result.value.deviceName)
         const binding = runtime.web2term?.binding
         if (!binding || binding.agentId !== result.value.deviceId || binding.backendUrl !== auth.backendUrl || binding.userId !== auth.user?.publicId) continue
         binding.deviceName = result.value.deviceName
@@ -4012,8 +4169,12 @@ async function initializeApplication(): Promise<void> {
     scheduledTasks.start()
 
     if (web2termConnection) {
+      const allShells: Web2termShell[] = [...runtimes.values()].flatMap(runtime => [
+        ...(runtime.web2term ? [runtime.web2term] : []),
+        ...runtime.mountedTerminals.web2termShells()
+      ])
       const count = restoreWeb2termSessions(web2termConnection,
-        [...runtimes.values()].flatMap(runtime => runtime.web2term ? [runtime.web2term] : []),
+        allShells,
         currentSessionId ? runtimes.get(currentSessionId)?.web2term : null)
       if (count) console.info(`[web2term] restoring ${count} terminal workspace(s) after startup`)
     }

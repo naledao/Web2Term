@@ -12,6 +12,8 @@ interface Props {
   onLogin(trigger: HTMLElement): void
   onClose(): void
   onConnected(): Promise<void>
+  /** When supplied, attaches the chosen device to the current session instead of switching the global route. */
+  onSelectDevice?(device: Web2termDevice): Promise<void>
   children?: ReactNode
   covered?: boolean
 }
@@ -24,7 +26,7 @@ interface Catalog {
 }
 const EMPTY_CATALOG: Catalog = { identity: '', phase: 'idle', devices: [], error: '', logPath: null }
 
-export default function Web2termDeviceDialog({ auth, authError, onRetryAuth, onLogin, onClose, onConnected, children, covered }: Props): ReactElement {
+export default function Web2termDeviceDialog({ auth, authError, onRetryAuth, onLogin, onClose, onConnected, onSelectDevice, children, covered }: Props): ReactElement {
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
   const [catalog, setCatalog] = useState<Catalog>(EMPTY_CATALOG)
@@ -75,6 +77,10 @@ export default function Web2termDeviceDialog({ auth, authError, onRetryAuth, onL
     setPending(true)
     setError('')
     try {
+      if (onSelectDevice) {
+        await onSelectDevice(device)
+        return
+      }
       const next = await window.api.connectWeb2term({ agentId: device.deviceId, deviceName: device.deviceName })
       if (!alive.current) return
       if (next.status === 'connecting' || next.status === 'connected') await onConnected()

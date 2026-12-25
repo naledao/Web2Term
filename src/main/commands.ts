@@ -20,8 +20,34 @@ import type { ParsedAction, ParsedReadFiles } from '../shared/types'
 import type { CommandDiagnostic } from './command-log'
 import type { TaskToolContext, TaskToolEvent } from '../shared/autonomous-task'
 import { BACKGROUND_TASK_MARKER, parseBackgroundOptions } from '../shared/background-tasks'
+import { formatResultTerminalHeader, PRIMARY_TERMINAL_ID } from '../shared/mounted-terminals'
 import { TerminalTranscriptBuffer } from './terminal-transcript-buffer'
 import type { TaskResultSendOutcome } from './task-progression'
+
+/** Runtime binding for a single AI-controllable terminal (`t1`, `t2`, ...). */
+export interface ResolvedExecutionTerminal {
+  id: string
+  role: string
+  /** UI-only display label (never sent verbatim to the model). */
+  label: string
+  transport: 'local' | 'ssh' | 'web2term'
+  shellKind: EnvironmentKind
+  osCaption?: string
+  isPrimary: boolean
+  isLocal: boolean
+  isRemote: boolean
+  shell: ExecutionShell | null
+  connectionKey: unknown
+  ready: boolean
+  cwd: string
+  canReadFiles: boolean
+  fileContext: () => FileReadContext
+  prepareFiles?: (request: StoredFileReadRequest, signal: AbortSignal) => Promise<PreparedFileResult>
+  sendDelaySeconds: number
+  onLine: (line: TerminalLine) => void
+  onOutput: (chunk: string) => void
+  onCwdChanged?: (cwd: string) => void
+}
 
 interface ReviewCommandScope {
   signal: AbortSignal
@@ -202,8 +228,17 @@ export interface CommandRunnerDeps {
   executionAllowed?: () => boolean
   /** While reviewing a conversation, only its explicitly scoped command records may run. */
   reviewProtected?: (conversationId: string) => boolean
+  /** Multi-terminal routing hooks (optional for single-terminal callers and tests). */
+  defaultTerminalId?: () => string
+  isMultiTerminal?: () => boolean
+  listTerminalIds?: () => string[]
+  resolveTerminal?: (terminalId: string) => ResolvedExecutionTerminal | null
   /** Notify the host application when the model explicitly reports that the task is complete. */
   onTaskCompleted: (description: string) => void
+}
+
+function formatUiTargetLabel(target: ResolvedExecutionTerminal): string {
+  return target.role ? `${target.id} · ${target.role} · ${target.label}` : `${target.id} · ${target.label}`
 }
 
 function truncateOutput(text: string): string {
@@ -323,7 +358,12 @@ function describeOutcome(result: ShellResult): string {
  * current directory and output without echoing the command into the chat again.
  * A history replay includes its command, since it need not match the last reply.
  */
-function buildResultMessage(result: ShellResult, replayedCommand?: string, boundedOutput = false): string {
+function buildResultMessage(
+  result: ShellResult,
+  replayedCommand?: string,
+  boundedOutput = false,
+  terminalHeader = ''
+): string {
   // Interactive tools such as git write carriage returns and ANSI erase codes
   // to redraw progress in a terminal. They are not useful in a chat message and
   // can make a browser textarea normalize the text after insertion.
@@ -333,6 +373,7 @@ function buildResultMessage(result: ShellResult, replayedCommand?: string, bound
   const body = readableOutput.trim() === '' ? '(命令没有任何输出)' : boundedOutput ? readableOutput : truncateOutput(readableOutput)
   const header = [
     replayedCommand === undefined ? '【上一条命令执行结果】' : '【历史指令重新执行结果】',
+    ...(terminalHeader ? [terminalHeader] : []),
     `结果: ${describeOutcome(result)}`,
     `退出码: ${formatExitCode(result.exitCode)}`,
     `目录: ${result.cwd}`
@@ -662,6 +703,46 @@ export class CommandRunner {
     // Never the raw `parsed.messageId`: an empty key would make the primary key collide
     // with itself and drop every command after the first.
     const key = executionKeyOf(parsed, conversationId)
+    const routing = this.validateRequestedTerminal(parsed.terminalId, 'command')
+    if (!routing.ok) {
+      const created = this.deps.store.createExecution({
+        messageId: key,
+        conversationId,
+        command: parsed.command,
+        background: parsed.background === true,
+        backgroundOptions: parsed.backgroundOptions ? parseBackgroundOptions(parsed.backgroundOptions)! : undefined,
+        description: parsed.description,
+        timeoutSeconds: parsed.timeoutSeconds,
+        status: 'skipped',
+        createdAt: Date.now(),
+        ...(parsed.terminalId ? { terminalId: parsed.terminalId } : {}),
+        ...(taskContext ? { taskContext } : {})
+      })
+      if (!created) return true
+      this.deps.store.finishExecution(key, { status: 'skipped', exitCode: null, output: routing.reason, finishedAt: Date.now() })
+      this.appendLine({ kind: 'error', text: `⚠ ${routing.reason}` })
+      this.broadcastExecutions(conversationId)
+      if (parsed.live && !this.automation.paused && this.deps.currentConversationId() === conversationId) {
+        const message = `【上一条命令执行结果】\n结果: 未执行（目标终端无效）\n说明: ${routing.reason}`
+        if (taskContext) {
+          const rec = this.deps.store.getExecution(key)
+          if (rec) void this.deliverTaskText(rec, message).catch(() => {})
+        } else {
+          void this.deps.sendRawToPage(message, undefined, conversationId, key).catch(() => {})
+        }
+      } else {
+        this.taskEvent({ taskContext }, { stage: 'skipped', message: routing.reason })
+      }
+      return true
+    }
+    const resolved = routing.target
+    const includeTargetLabel = this.multiTerminalActive() || Boolean(resolved && !resolved.isPrimary)
+    const targetMeta = resolved ? {
+      terminalId: resolved.id,
+      ...(includeTargetLabel ? { targetLabel: formatUiTargetLabel(resolved) } : {}),
+      targetTransport: resolved.transport,
+      targetCwd: resolved.cwd
+    } : parsed.terminalId ? { terminalId: parsed.terminalId } : {}
     const created = this.deps.store.createExecution({
       messageId: key,
       conversationId,
@@ -672,6 +753,7 @@ export class CommandRunner {
       timeoutSeconds: parsed.timeoutSeconds,
       status: danger ? 'blocked' : 'pending',
       createdAt: Date.now(),
+      ...targetMeta,
       ...(taskContext ? { taskContext } : {})
     })
 
@@ -839,11 +921,14 @@ export class CommandRunner {
     if (!original || original.taskContext === null || original.conversationId !== conversationId ||
       original.kind !== (selected.tool === 'read_files' ? 'read_files' : 'command')) return 'unavailable'
     let fileRequest: StoredFileReadRequest | undefined
+    const replayTarget = this.targetFor(original.terminalId)
+    if (this.deps.resolveTerminal && original.terminalId && !replayTarget) return 'unavailable'
     if (original.kind === 'read_files') {
       if (!original.fileRequest) return 'invalid'
       if (!this.toolEnabled(original) || !this.deps.filePlatform()) return 'file-tool-unavailable'
+      if (replayTarget && !replayTarget.canReadFiles) return 'file-tool-unavailable'
       let current: FileReadContext
-      try { current = this.deps.fileContext() } catch { return 'file-tool-unavailable' }
+      try { current = replayTarget ? replayTarget.fileContext() : this.deps.fileContext() } catch { return 'file-tool-unavailable' }
       const source = original.fileRequest.context
       if (source.scope !== current.scope || source.hostId !== current.hostId) return 'file-host-changed'
       // Relative paths stay bound to the directory where the original request was recorded.
@@ -862,6 +947,10 @@ export class CommandRunner {
       timeoutSeconds: original.timeoutSeconds,
       status: 'pending',
       createdAt: Date.now(),
+      ...(original.terminalId ? { terminalId: original.terminalId } : {}),
+      ...(original.targetLabel ? { targetLabel: original.targetLabel } : {}),
+      ...(original.targetTransport ? { targetTransport: original.targetTransport } : {}),
+      ...(original.targetCwd ? { targetCwd: original.targetCwd } : {}),
       ...(fileRequest ? { fileRequest } : {})
     })
     if (!created) return 'unavailable'
@@ -908,7 +997,17 @@ export class CommandRunner {
       this.appendLine({ kind: 'notice', text: '当前任务正在停止，指令保持待执行，请稍后再试。' })
       return
     }
-    if (this.deps.remoteExecutionReady?.() === false) {
+    const target = this.targetFor(record.terminalId)
+    if (this.deps.resolveTerminal && !target) {
+      this.appendLine({ kind: 'error', text: `未找到目标终端 "${record.terminalId || this.defaultTerminalId()}"，指令保持待执行，请检查终端是否已移除。` })
+      return
+    }
+    if (target && !target.isPrimary) {
+      if (!target.ready) {
+        this.appendTargetLine(target, { kind: 'error', text: `终端 ${target.id} 尚未就绪，指令保持待执行；请先在该终端页签点击重新连接。` })
+        return
+      }
+    } else if (this.deps.remoteExecutionReady?.() === false) {
       this.appendLine({
         kind: 'error',
         text: '远端命令会话尚未就绪，指令保持待执行，避免误跑到本机；请在「终端操作 → 重新连接」后再点击运行。'
@@ -1013,26 +1112,41 @@ export class CommandRunner {
     let permit: import('./desktop-coordinator').DesktopPermit | undefined
     const shells = new Set<ExecutionShell>()
     try {
-      const remote = this.deps.remoteShell()
-      const remoteKey = this.deps.remoteConnectionKey?.()
-      const sharedRemote = remote && this.deps.needsRemoteCommandAdmission?.()
-      const acquireCommand = sharedRemote ? this.deps.acquireRemoteCommand : remote ? undefined : this.deps.acquireLocalCommand
+      const target = this.targetFor(record.terminalId)
+      if (this.deps.resolveTerminal && !target) {
+        this.deps.store.finishExecution(messageId, { status: 'skipped', exitCode: null, output: `未找到目标终端 "${record.terminalId || this.defaultTerminalId()}"，未执行。`, finishedAt: Date.now() })
+        this.broadcastExecutions(record.conversationId)
+        return
+      }
+      if (record.taskContext && target && (!target.isPrimary || !target.isLocal)) {
+        this.taskEvent(record, { stage: 'cancelled', execution: 'not_executed', message: '自主桌面任务中的命令仅允许在本机主终端执行。' })
+        if (['pending', 'blocked'].includes(this.deps.store.getExecution(messageId)?.status ?? '')) this.deps.store.setExecutionStatus(messageId, 'skipped')
+        this.broadcastExecutions(record.conversationId)
+        return
+      }
+      const isPrimary = !target || target.isPrimary
+      const remote = isPrimary ? this.deps.remoteShell() : (target.isRemote ? target.shell : null)
+      const remoteKey = isPrimary ? this.deps.remoteConnectionKey?.() : target.connectionKey
+      const isRemoteTarget = target ? target.isRemote : Boolean(remote)
+      const sharedRemote = isRemoteTarget && this.deps.needsRemoteCommandAdmission?.()
+      const acquireCommand = sharedRemote ? this.deps.acquireRemoteCommand : isRemoteTarget ? undefined : this.deps.acquireLocalCommand
       let commandCurrent = approvalCurrent
       if (record.kind !== 'read_files' && acquireCommand) {
         const admission = { record, controller: new AbortController(), confirmed, started: false }
         this.commandAdmissions.set(messageId, admission)
-        const sameRemoteConnection = (): boolean => this.deps.remoteConnectionKey
-          ? this.deps.remoteConnectionKey() === remoteKey
-          : this.deps.remoteShell() === remote
+        const sameConnection = (): boolean => isPrimary
+          ? (this.deps.remoteConnectionKey ? this.deps.remoteConnectionKey() === remoteKey : this.deps.remoteShell() === remote)
+          : this.targetFor(record.terminalId)?.connectionKey === remoteKey
         const ownershipCurrent = (): boolean => !this.disposed && !admission.controller.signal.aborted &&
-          sameRemoteConnection() && this.deps.remoteShell() === remote && approvalCurrent?.() !== false
+          sameConnection() && (!isPrimary || this.deps.remoteShell() === remote) && approvalCurrent?.() !== false
+        const targetReady = (): boolean => isPrimary ? this.deps.remoteExecutionReady?.() !== false : Boolean(this.targetFor(record.terminalId)?.ready)
         const current = (): boolean => ownershipCurrent() && request === this.executionRequest && this.taskCurrent(record) &&
           this.deps.currentConversationId() === record.conversationId &&
           ['pending', 'blocked', 'running'].includes(this.deps.store.getExecution(messageId)?.status ?? '')
-        const eligible = (): boolean => !this.automation.paused && this.terminalModeOn() && this.deps.remoteExecutionReady?.() !== false && (this.automation.mode === 'auto' || admission.confirmed)
+        const eligible = (): boolean => !this.automation.paused && this.terminalModeOn() && targetReady() && (this.automation.mode === 'auto' || admission.confirmed)
         try { permit = await acquireCommand(record, admission.controller.signal, { current, eligible, waiting: () => {
           const message = sharedRemote ? '等待共享远端终端放行，命令尚未执行。' : '等待全局桌面协调放行，本机命令尚未执行。'
-          this.appendLine({ kind: 'notice', text: message })
+          this.appendTargetLine(target, { kind: 'notice', text: message })
           if (!sharedRemote) this.taskEvent(record, { stage: 'waiting-desktop', execution: 'not_executed', message })
           this.broadcastExecutions(record.conversationId)
         } }) } catch {
@@ -1043,7 +1157,7 @@ export class CommandRunner {
         }
         if (!current() || !eligible()) return
         admission.started = true
-        if (remote) commandCurrent = current
+        if (isRemoteTarget) commandCurrent = current
       }
       if (record.kind === 'read_files') await this.runFileRecord(record, request)
       else await this.runRecord(record, request, shell => shells.add(shell), undefined, commandCurrent, approvalCurrent)
@@ -1077,16 +1191,55 @@ export class CommandRunner {
     }
     const validated = parseReadFilesRequest(parsed)
     if (!validated) { this.noteParseFailure('read_files 参数无效'); this.taskEvent({ taskContext }, { stage: 'skipped', message: '文件请求无效，未读取。' }); return true }
+    const key = parsed.messageId.trim() || `files:${createHash('sha256').update(conversationId + JSON.stringify(validated)).digest('hex')}`
+    const routing = this.validateRequestedTerminal(validated.terminalId, 'read_files')
+    if (!routing.ok) {
+      const created = this.deps.store.createExecution({ messageId: key, conversationId, command: `读取文件：\n${validated.files.map((file) => file.path).join('\n')}`, description: validated.description, timeoutSeconds: 540, status: 'skipped', createdAt: Date.now(), ...(validated.terminalId ? { terminalId: validated.terminalId } : {}), ...(taskContext ? { taskContext } : {}) })
+      if (!created) return true
+      this.deps.store.finishExecution(key, { status: 'skipped', exitCode: null, output: routing.reason, finishedAt: Date.now() })
+      this.appendLine({ kind: 'error', text: `⚠ ${routing.reason}` })
+      this.broadcastExecutions(conversationId)
+      if (parsed.live && !this.automation.paused && this.deps.currentConversationId() === conversationId) {
+        const message = `【read_files 结果】\n未执行: ${routing.reason}`
+        if (taskContext) {
+          const rec = this.deps.store.getExecution(key)
+          if (rec) void this.deliverTaskText(rec, message).catch(() => {})
+        } else {
+          void this.deps.sendRawToPage(message, undefined, conversationId, key).catch(() => {})
+        }
+      } else {
+        this.taskEvent({ taskContext }, { stage: 'skipped', message: routing.reason })
+      }
+      return true
+    }
+    const target = routing.target
     let context: FileReadContext
-    try { context = this.deps.fileContext() } catch (error) {
-      this.appendLine({ kind: 'error', text: (error as Error).message })
+    try {
+      context = target ? target.fileContext() : this.deps.fileContext()
+    } catch (error) {
+      this.appendTargetLine(target, { kind: 'error', text: (error as Error).message })
       this.taskEvent({ taskContext }, { stage: 'skipped', message: '文件执行环境不可用，未读取。' })
       return true
     }
-    const key = parsed.messageId.trim() || `files:${createHash('sha256').update(conversationId + JSON.stringify(validated)).digest('hex')}`
-    const created = this.deps.store.createExecution({ messageId: key, conversationId, command: `读取文件：\n${validated.files.map((file) => file.path).join('\n')}`, description: validated.description, timeoutSeconds: 540, status: 'pending', createdAt: Date.now(), fileRequest: { ...validated, context }, ...(taskContext ? { taskContext } : {}) })
+    const created = this.deps.store.createExecution({
+      messageId: key,
+      conversationId,
+      command: `读取文件：\n${validated.files.map((file) => file.path).join('\n')}`,
+      description: validated.description,
+      timeoutSeconds: 540,
+      status: 'pending',
+      createdAt: Date.now(),
+      fileRequest: { ...validated, context },
+      ...(target ? {
+        terminalId: target.id,
+        ...(this.multiTerminalActive() || !target.isPrimary ? { targetLabel: formatUiTargetLabel(target) } : {}),
+        targetTransport: target.transport,
+        targetCwd: context.cwd
+      } : validated.terminalId ? { terminalId: validated.terminalId } : {}),
+      ...(taskContext ? { taskContext } : {})
+    })
     if (!created) return true
-    this.appendLine({ kind: 'notice', text: `检测到文件读取请求（${validated.files.length} 个文件，${context.scope === 'ssh' ? 'SSH' : '本机'}）` })
+    this.appendTargetLine(target, { kind: 'notice', text: `检测到文件读取请求（${validated.files.length} 个文件，${context.scope === 'ssh' ? 'SSH' : '本机'}）` })
     this.broadcastExecutions(conversationId)
     // Restored history must never silently upload files to a third-party page.
     if (parsed.live && this.automation.mode === 'auto' && !this.automation.paused) void this.execute(key)
@@ -1104,11 +1257,15 @@ export class CommandRunner {
     const controller = new AbortController()
     this.fileAbort = controller
     this.fileTaskContext = record.taskContext ?? null
+    const target = this.targetFor(record.terminalId)
+    const isPrimary = !target || target.isPrimary
     const platform = this.deps.filePlatform()
     const current = (): boolean => {
       if (!this.taskCurrent(record) || !platform || this.deps.filePlatform()?.id !== platform.id || controller.signal.aborted || requestId !== this.executionRequest || this.deps.currentConversationId() !== record.conversationId || !this.terminalModeOn() || this.automation.paused) return false
       try {
-        const context = this.deps.fileContext()
+        const liveTarget = isPrimary ? null : this.targetFor(record.terminalId)
+        if (!isPrimary && (!liveTarget || !liveTarget.canReadFiles)) return false
+        const context = liveTarget ? liveTarget.fileContext() : this.deps.fileContext()
         return context.scope === stored.context.scope && context.hostId === stored.context.hostId
       } catch { return false }
     }
@@ -1119,7 +1276,7 @@ export class CommandRunner {
     const reused = !!result
     try {
       if (!platform || !current()) {
-        this.appendLine({ kind: 'error', text: '文件读取未执行：原会话／主机已切换，或任务已暂停。' })
+        this.appendTargetLine(target, { kind: 'error', text: '文件读取未执行：原会话／主机已切换，或任务已暂停。' })
         return
       }
       if (this.activeShell?.running) {
@@ -1129,16 +1286,18 @@ export class CommandRunner {
       if (!current()) return
       if (!this.taskEvent(record, { stage: 'executing' })) return
       if (!reused || !record.taskContext) this.deps.store.setExecutionStatus(record.messageId, 'running')
-      this.appendLine({ kind: 'notice', text: result ? '正在重试文件结果回传…' : record.command })
+      this.appendTargetLine(target, { kind: 'notice', text: result ? '正在重试文件结果回传…' : record.command })
       this.broadcastExecutions(record.conversationId)
       if (!result) {
-        result = await this.deps.prepareFiles(stored, controller.signal)
+        result = !isPrimary && target?.prepareFiles
+          ? await target.prepareFiles(stored, controller.signal)
+          : await this.deps.prepareFiles(stored, controller.signal)
         this.fileResults.set(record.messageId, result)
       }
       if (!reused || !record.taskContext) this.deps.store.finishExecution(record.messageId, { status: result.failed ? 'failed' : 'done', exitCode: null, output: result.text, finishedAt: Date.now() })
       if (!reused && record.taskContext && result.sources && current()) this.deps.taskTools?.files?.(record.taskContext, result.sources)
       this.taskEvent(record, { stage: 'result-ready', execution: 'executed', message: result.failed ? '文件读取存在失败，详见实际结果。' : '文件读取完成，等待回传。', resultText: result.text })
-      this.appendLine({ kind: 'output', text: result.text })
+      this.appendTargetLine(target, { kind: 'output', text: result.text })
       if (!result.attachments.length) {
         this.deps.store.setFileDeliveryStatus(record.messageId, 'cancelled')
         this.appendLine({ kind: 'error', text: '没有可发送的附件。读取错误已保留在本地执行记录。' })
@@ -1155,7 +1314,8 @@ export class CommandRunner {
       }
       this.deps.store.setFileDeliveryStatus(record.messageId, 'pending')
       this.broadcastExecutions(record.conversationId)
-      if (this.sendDelaySeconds) await new Promise<void>((resolve) => setTimeout(resolve, this.sendDelaySeconds * 1000))
+      const fileDelay = !isPrimary && target ? target.sendDelaySeconds : this.sendDelaySeconds
+      if (fileDelay) await new Promise<void>((resolve) => setTimeout(resolve, fileDelay * 1000))
       if (!current()) {
         if (record.taskContext && this.taskCurrent(record) && !controller.signal.aborted && requestId === this.executionRequest) {
           this.taskFileResult = structuredClone(record); this.scheduleTaskResults()
@@ -1238,7 +1398,9 @@ export class CommandRunner {
         ? this.taskCurrent(record) && deliveryCurrent?.() !== false
         : true
     if (!current()) return
-    const shell = review ? null : await this.prepareExecutionShell()
+    const target = this.targetFor(record.terminalId)
+    const isPrimary = !target || target.isPrimary
+    const shell = review ? null : await this.prepareExecutionShell(target)
     if (shell) observed?.(shell)
     if (this.disposed) {
       this.diagnostic({ event: 'skipped', reason: 'disposed', messageId, ownerConversationId: conversationId })
@@ -1272,7 +1434,7 @@ export class CommandRunner {
       event: 'started', messageId, ownerConversationId: conversationId, requestId: request,
       shellKind: shell?.kind, shellAlive: shell?.alive, shellRunning: shell?.running
     })
-    this.appendLine({ kind: 'command', text: record.command })
+    this.appendTargetLine(target, { kind: 'command', text: record.command })
     this.broadcastExecutions(conversationId)
 
     const registerBackgroundTasks = !shell || record.background ? undefined : this.deps.captureBackgroundTasks?.(record, shell)
@@ -1286,6 +1448,7 @@ export class CommandRunner {
       ? { output: '软件后台任务启动器不可用，任务未启动。', exitCode: 1, cwd: shell!.cwd,
         rejected: true, interrupted: false, sessionLost: false, timedOut: false }
       : await this.runOnShell(shell!, record.command, timeoutSeconds))
+    if (result.cwd && !isPrimary && target) target.onCwdChanged?.(result.cwd)
     if (review && result.output) this.appendLine({ kind: 'output', text: result.output })
     this.diagnostic({
       event: 'finished', messageId, ownerConversationId: conversationId, exitCode: result.exitCode,
@@ -1296,17 +1459,17 @@ export class CommandRunner {
     if (this.disposed) return
 
     let backgroundTaskCount = startup?.registered ?? 0
-    if (record.background) this.appendLine({ kind: backgroundTaskCount > 0 || startup?.reused ? 'notice' : 'error', text: result.output })
+    if (record.background) this.appendTargetLine(target, { kind: backgroundTaskCount > 0 || startup?.reused ? 'notice' : 'error', text: result.output })
     if (!result.rejected && registerBackgroundTasks) {
       try {
         const count = registerBackgroundTasks(result.output)
         backgroundTaskCount = count
-        if (count > 0) this.appendLine({ kind: 'notice', text: `已登记 ${count} 个后台任务；服务就绪或任务结束后，软件自动将结果发送给 AI。` })
+        if (count > 0) this.appendTargetLine(target, { kind: 'notice', text: `已登记 ${count} 个后台任务；服务就绪或任务结束后，软件自动将结果发送给 AI。` })
         else if (result.output.split(/\r?\n/).some(line => line.startsWith(BACKGROUND_TASK_MARKER))) {
-          this.appendLine({ kind: 'notice', text: '后台任务登记信息无效或已登记，请检查真实 PID、任务名和日志绝对路径。' })
+          this.appendTargetLine(target, { kind: 'notice', text: '后台任务登记信息无效或已登记，请检查真实 PID、任务名和日志绝对路径。' })
         }
       } catch (error) {
-        this.appendLine({ kind: 'error', text: `后台任务登记失败：${error instanceof Error ? error.message : String(error)}` })
+        this.appendTargetLine(target, { kind: 'error', text: `后台任务登记失败：${error instanceof Error ? error.message : String(error)}` })
       }
     }
 
@@ -1325,9 +1488,18 @@ export class CommandRunner {
       finishedAt: Date.now()
     })
 
-    this.appendLine(summariseResult(result))
+    this.appendTargetLine(target, summariseResult(result))
     this.flushTerminal()
     this.broadcastExecutions(conversationId)
+
+    const terminalHeader = formatResultTerminalHeader({
+      terminalId: record.terminalId || target?.id,
+      role: target?.role,
+      shellKind: target?.shellKind ?? shell?.kind,
+      osCaption: target?.osCaption,
+      multiTerminal: this.multiTerminalActive() || Boolean(record.terminalId && record.terminalId !== PRIMARY_TERMINAL_ID)
+    })
+    const formattedResult = buildResultMessage(result, undefined, false, terminalHeader)
 
     // Dedicated creation/final notifications replace the ordinary startup result.
     // They explicitly tell the model that software owns monitoring.
@@ -1338,11 +1510,11 @@ export class CommandRunner {
     }
     this.taskEvent(record, { stage: 'result-ready', timedOut: Boolean(result.timedOut),
       ...(!record.background ? { commandResult: { exitCode: result.exitCode, output: result.output, timedOut: !!result.timedOut, interrupted: !!result.interrupted, rejected: !!result.rejected, sessionLost: !!result.sessionLost } } : {}), execution: result.rejected || startup?.reused ? 'not_executed' : result.interrupted || result.sessionLost ? 'unknown' : 'executed',
-      message: '命令实际结果已记录，等待原对话回传。', resultText: buildResultMessage(result) })
+      message: '命令实际结果已记录，等待原对话回传。', resultText: formattedResult })
     if (!canDeliver()) {
       if (!this.disposed) {
         this.diagnostic({ event: 'delivery', reason: 'ownership-changed', messageId, ownerConversationId: conversationId })
-        this.appendLine({ kind: 'error', text: '命令已结束，但原连接、会话或授权已变化，结果未回传给模型。' })
+        this.appendTargetLine(target, { kind: 'error', text: '命令已结束，但原连接、会话或授权已变化，结果未回传给模型。' })
         this.flushTerminal()
       }
       return
@@ -1350,7 +1522,7 @@ export class CommandRunner {
 
     if (request !== this.executionRequest) {
       this.diagnostic({ event: 'delivery', reason: 'superseded', messageId, ownerConversationId: conversationId })
-      this.retainTaskResult(record, buildResultMessage(result))
+      this.retainTaskResult(record, formattedResult)
       return
     }
 
@@ -1370,7 +1542,7 @@ export class CommandRunner {
     // for a click instead of running on its own.
     if (this.automation.paused) {
       this.diagnostic({ event: 'delivery', reason: 'paused', messageId, ownerConversationId: conversationId })
-      this.retainTaskResult(record, buildResultMessage(result))
+      this.retainTaskResult(record, formattedResult)
       return
     }
 
@@ -1390,8 +1562,8 @@ export class CommandRunner {
     const owner = this.deps.currentConversationId()
     if (owner !== conversationId) {
       this.diagnostic({ event: 'delivery', reason: 'conversation-changed', messageId, ownerConversationId: conversationId })
-      this.retainTaskResult(record, buildResultMessage(result))
-      this.appendLine({
+      this.retainTaskResult(record, formattedResult)
+      this.appendTargetLine(target, {
         kind: 'error',
         text:
           `命令结果没有回传：对话已经切走了。这条属于 ${shortId(conversationId)}，` +
@@ -1412,22 +1584,23 @@ export class CommandRunner {
      * a delay is a window in which the user can end the task or switch
      * conversation, and a result sent after that would land in the wrong place.
      */
-    if (this.sendDelaySeconds > 0) {
-      this.appendLine({
+    const effectiveDelay = target && !isPrimary ? target.sendDelaySeconds : this.sendDelaySeconds
+    if (effectiveDelay > 0) {
+      this.appendTargetLine(target, {
         kind: 'notice',
-        text: `等待 ${this.sendDelaySeconds} 秒后再回传给模型`
+        text: `等待 ${effectiveDelay} 秒后再回传给模型`
       })
-      await new Promise<void>((resolve) => setTimeout(resolve, this.sendDelaySeconds * 1000))
+      await new Promise<void>((resolve) => setTimeout(resolve, effectiveDelay * 1000))
       if (this.disposed) return
       if (request !== this.executionRequest) {
         this.diagnostic({ event: 'delivery', reason: 'superseded', messageId, ownerConversationId: conversationId })
-        this.retainTaskResult(record, buildResultMessage(result))
+        this.retainTaskResult(record, formattedResult)
         return
       }
       if (this.deps.currentConversationId() !== conversationId) {
         this.diagnostic({ event: 'delivery', reason: 'conversation-changed', messageId, ownerConversationId: conversationId })
-        this.retainTaskResult(record, buildResultMessage(result))
-        this.appendLine({
+        this.retainTaskResult(record, formattedResult)
+        this.appendTargetLine(target, {
           kind: 'error',
           text: '等待期间对话已切走，结果未回传。'
         })
@@ -1439,50 +1612,50 @@ export class CommandRunner {
     // Pause/end can happen while waiting to return a result.
     if (this.automation.paused || request !== this.executionRequest) {
       this.diagnostic({ event: 'delivery', reason: this.automation.paused ? 'paused' : 'superseded', messageId, ownerConversationId: conversationId })
-      this.retainTaskResult(record, buildResultMessage(result))
+      this.retainTaskResult(record, formattedResult)
       return
     }
 
     // Terminal mode off: keep the output in the execution record but do not send it back to the model.
     if (!this.terminalModeOn()) {
-      this.appendLine({ kind: 'notice', text: '终端模式已关闭，结果未回传给模型' })
+      this.appendTargetLine(target, { kind: 'notice', text: '终端模式已关闭，结果未回传给模型' })
       this.diagnostic({ event: 'delivery', reason: 'terminal-mode-off', messageId, ownerConversationId: conversationId })
-      this.retainTaskResult(record, buildResultMessage(result))
+      this.retainTaskResult(record, formattedResult)
       this.flushTerminal()
       return
     }
     if (!canDeliver()) {
       if (!this.disposed) {
         this.diagnostic({ event: 'delivery', reason: 'ownership-changed', messageId, ownerConversationId: conversationId })
-        this.appendLine({ kind: 'error', text: '命令已结束，但原连接、会话或授权已变化，结果未回传给模型。' })
+        this.appendTargetLine(target, { kind: 'error', text: '命令已结束，但原连接、会话或授权已变化，结果未回传给模型。' })
         this.flushTerminal()
       }
       return
     }
     if (!review && !this.taskEvent(record, { stage: 'sending' })) return
-    const message = buildResultMessage(result, messageId.startsWith('rerun:') ? record.command : undefined, !!review)
-    this.appendLine({ kind: 'notice', text: '正在发送...' })
+    const message = buildResultMessage(result, messageId.startsWith('rerun:') ? record.command : undefined, !!review, terminalHeader)
+    this.appendTargetLine(target, { kind: 'notice', text: '正在发送...' })
     const outcome = review ? await review.send(message) : record.taskContext ? await this.deliverTaskText(record, message) :
       await this.deps.sendRawToPage(message, undefined, messageId.startsWith('rerun:') ? undefined : conversationId, messageId)
     if (review) review.outcome = outcome
     this.diagnostic({ event: 'delivery', messageId, ownerConversationId: conversationId, deliveryOutcome: outcome })
     if (this.disposed) return
     if (outcome === 'ok') {
-      this.appendLine({ kind: 'notice', text: '已把执行结果发回给模型' })
+      this.appendTargetLine(target, { kind: 'notice', text: '已把执行结果发回给模型' })
     } else if (outcome === 'busy') {
-      this.appendLine({
+      this.appendTargetLine(target, {
         kind: 'error',
         text: '网页正在生成、发送或存在草稿，结果暂未回传。待生成结束或处理草稿后，可在待处理条里重试；具体拦截原因记录在 %TEMP%\\gpt-login-diag\\<平台>-raw-send-*.log'
       })
     } else if (outcome === 'stuck') {
-      this.appendLine({
+      this.appendTargetLine(target, {
         kind: 'error',
         text: record.taskContext
           ? '结果提交状态未确认（可能已送达网页，或仍留在输入框中）。请先到原始视图核对，避免重复发送；具体原因记在 %TEMP%\\gpt-login-diag\\<平台>-reply-*.log（开启 DSH_APP_LOG=1 时也记在 <userData>/logs/）'
           : '结果提交状态未确认：请先检查原始对话是否已出现该结果（若仍在输入框中可手动发送）；具体原因记在 %TEMP%\\gpt-login-diag\\<平台>-reply-*.log（开启 DSH_APP_LOG=1 时也记在 <userData>/logs/）'
       })
     } else {
-      this.appendLine({ kind: 'error', text: `结果回传失败：${outcome}` })
+      this.appendTargetLine(target, { kind: 'error', text: `结果回传失败：${outcome}` })
     }
     this.flushTerminal()
   }
@@ -1806,7 +1979,25 @@ export class CommandRunner {
   }
 
   /** Give a newly requested stored command priority over the command in flight. */
-  private async prepareExecutionShell(): Promise<ExecutionShell | null> {
+  private async prepareExecutionShell(target: ResolvedExecutionTerminal | null = null): Promise<ExecutionShell | null> {
+    if (target && !target.isPrimary) {
+      if (this.disposed) return null
+      const active = this.activeShell
+      if (active?.running) {
+        const interrupted = await this.interruptWithNotice(active, '检测到新指令，正在中断当前命令…')
+        if (!interrupted && active.running) {
+          this.appendTargetLine(target, { kind: 'error', text: '原命令尚未确认停止，新指令保持待执行；请检查原命令状态。' })
+          return null
+        }
+        if (this.activeShell === active) this.activeShell = null
+      }
+      const liveTarget = this.targetFor(target.id)
+      if (!liveTarget || !liveTarget.shell || (!liveTarget.isLocal && !liveTarget.ready)) {
+        this.appendTargetLine(target, { kind: 'error', text: `终端 ${target.id} 尚未连接或已移除，指令保持待执行，避免误跑到其他终端。` })
+        return null
+      }
+      return liveTarget.shell
+    }
     while (this.environmentProbe) await this.environmentProbe.catch(() => {})
     if (this.disposed) return null
     const active = this.activeShell
@@ -1901,6 +2092,53 @@ export class CommandRunner {
     }
 
     return this.localShell
+  }
+
+  private defaultTerminalId(): string {
+    return this.deps.defaultTerminalId?.() || PRIMARY_TERMINAL_ID
+  }
+
+  private multiTerminalActive(): boolean {
+    return Boolean(this.deps.isMultiTerminal?.())
+  }
+
+  private targetFor(terminalId?: string): ResolvedExecutionTerminal | null {
+    if (!this.deps.resolveTerminal) return null
+    return this.deps.resolveTerminal(terminalId || this.defaultTerminalId())
+  }
+
+  private validateRequestedTerminal(
+    requestedId: string | undefined,
+    actionLabel: string
+  ): { ok: true; target: ResolvedExecutionTerminal | null; terminalId: string } | { ok: false; reason: string } {
+    if (!this.deps.resolveTerminal) {
+      return { ok: true, target: null, terminalId: requestedId || PRIMARY_TERMINAL_ID }
+    }
+    const available = this.deps.listTerminalIds?.() ?? [PRIMARY_TERMINAL_ID]
+    const clean = requestedId?.trim() || ''
+    if (this.multiTerminalActive() && !clean) {
+      return {
+        ok: false,
+        reason: `当前对话已挂载多个终端（${available.join('、')}），执行 ${actionLabel} 时必须在 JSON 顶层填写 "terminal" 字段指定目标终端；本次未执行。`
+      }
+    }
+    const targetId = clean || this.defaultTerminalId()
+    const resolved = this.deps.resolveTerminal(targetId)
+    if (!resolved) {
+      return {
+        ok: false,
+        reason: `未找到目标终端 "${targetId}"（当前可用：${available.join('、')}），本次未执行。`
+      }
+    }
+    return { ok: true, target: resolved, terminalId: resolved.id }
+  }
+
+  private appendTargetLine(target: ResolvedExecutionTerminal | null, line: TerminalLine): void {
+    if (target && !target.isPrimary) {
+      target.onLine(line)
+      return
+    }
+    this.appendLine(line)
   }
 
   private appendLine(line: TerminalLine): void {

@@ -157,7 +157,19 @@ import type {
   TerminalState
 } from '../shared/types'
 import { CommandRunner } from './commands'
+import type { ResolvedExecutionTerminal } from './commands'
 import { ExtraTerminals } from './extra-terminals'
+import { MountedTerminals } from './mounted-terminals'
+import {
+  normalizeTerminalRole,
+  PRIMARY_TERMINAL_ID,
+  promptInfoFromEnvironment
+} from '../shared/mounted-terminals'
+import type {
+  MountedTerminalPromptInfo,
+  MountedTerminalsState,
+  MountedTerminalSummary
+} from '../shared/mounted-terminals'
 import { sshWorkingDirectory } from '../shared/ssh-directory'
 import { BackgroundTasks } from './background-tasks'
 import { backgroundLaunchPlan, startManagedBackground } from './background-launch'
@@ -316,6 +328,10 @@ export interface SessionRuntimeOptions {
   desktopCoordinator?: DesktopCoordinator
   registerComputerUseTools?: (tool: ComputerUseTool) => () => void
   web2term?: { binding: Web2termSessionBinding; connection: Web2termConnection }
+  /** Shared desktop relay connection so non-web2term sessions can mount a web2term terminal too. */
+  web2termConnection?: Web2termConnection | null
+  checkWeb2termSlot?: (binding: Web2termSessionBinding) => void
+  onMountedWeb2termClosed?: (binding: Web2termSessionBinding, unconfirmed: boolean) => void
   /**
    * Which chat site this session starts on.
    *
@@ -374,6 +390,7 @@ export interface SessionRuntimeOptions {
   initialSshCwd?: string
   initialSendDelaySeconds?: number
   initialSendDelayCustomized?: boolean
+  initialPrimaryTerminalRole?: string
   store: ConversationStore
   localMachineId: string
   initialMode: ExecutionMode
@@ -588,6 +605,8 @@ export class SessionRuntime {
     sshHome: (hostId) => this.ssh.remoteHome(hostId),
     onChanged: (state) => this.send(IpcChannels.extraTerminalsChanged, state)
   })
+  readonly mountedTerminals: MountedTerminals
+  private primaryTerminalRole = ''
 
   window: BrowserWindow | null = null
   environment: EnvironmentInfo = nodeFallback()
@@ -792,6 +811,43 @@ export class SessionRuntime {
     }
     this.id = options.id ?? randomUUID()
     this._groupId = options.groupId ?? null
+    this.primaryTerminalRole = normalizeTerminalRole(options.initialPrimaryTerminalRole)
+    this.mountedTerminals = new MountedTerminals({
+      sessionId: this.id,
+      store: options.store,
+      localMachineId: options.localMachineId,
+      web2termConnection: options.web2termConnection ?? options.web2term?.connection ?? null,
+      defaultSshProxy: () => options.settings().sshProxy,
+      normalizeProxy,
+      encryptSecret,
+      decryptSecret,
+      verifySshHost: (target, key, automatic, signal) =>
+        verifySshHost(options.store, target.host, target.port, key, automatic, async (message, fingerprints) => {
+          if (!this.window || this.window.isDestroyed()) return false
+          return await options.appDialogs.show(this.window, {
+            tone: fingerprints.previous ? 'danger' : 'warning',
+            message,
+            fingerprints,
+            detail: '请通过独立的可信渠道与管理员核对指纹。指纹不一致时请取消连接。',
+            buttons: ['取消', '已核对，信任并连接']
+          }, signal) === 1
+        }, signal),
+      checkWeb2termSlot: (binding) => {
+        if (options.checkWeb2termSlot) options.checkWeb2termSlot(binding)
+      },
+      onWeb2termClosed: (binding, unconfirmed) => {
+        options.onMountedWeb2termClosed?.(binding, unconfirmed)
+      },
+      onChanged: () => {
+        if (this.disposed) return
+        this.send(IpcChannels.mountedTerminalsChanged, this.getMountedTerminalsState())
+        this.options.onSummaryChanged()
+      },
+      onPromptChanged: () => {
+        if (this.disposed) return
+        this.pushPromptPartsToEmbeds()
+      }
+    })
     this.continuity = new ConversationContinuity(this.id, options.store)
     this.conversationTools = new ConversationTools(this.id, options.store)
     const workspaceInputs: Record<AccountPlatformId, string | undefined> = {
@@ -967,9 +1023,10 @@ export class SessionRuntime {
       onAdmissionChanged: () => options.desktopCoordinator?.reconcile(),
       acquireLocalCommand: (options.desktopCoordinator || options.acquireSharedCommand) ? async (record, signal, conditions) => {
         const platformId = record.taskContext?.platformId ?? this.commandDiagnosticPlatforms.get(record.conversationId)?.id ?? this.activePlatformId
-        const resourceKey = this._groupId ? this.currentResourceKey() : null
+        const terminalId = record.terminalId || PRIMARY_TERMINAL_ID
+        const resourceKey = this._groupId ? this.resourceKeyForTerminal(terminalId) : null
         let releaseShared: (() => void) | null = null
-        const current = (): boolean => conditions.current() && (!resourceKey || resourceKey === this.currentResourceKey())
+        const current = (): boolean => conditions.current() && (!resourceKey || resourceKey === this.resourceKeyForTerminal(terminalId))
         try {
           if (resourceKey && options.acquireSharedCommand) {
             releaseShared = await options.acquireSharedCommand(record, resourceKey, signal, conditions.waiting)
@@ -996,9 +1053,10 @@ export class SessionRuntime {
       } : undefined,
       needsRemoteCommandAdmission: () => !!this._groupId,
       acquireRemoteCommand: options.acquireSharedCommand ? async (record, signal, conditions) => {
-        const resourceKey = this.currentResourceKey()
+        const terminalId = record.terminalId || PRIMARY_TERMINAL_ID
+        const resourceKey = this.resourceKeyForTerminal(terminalId)
         const release = await options.acquireSharedCommand!(record, resourceKey, signal, conditions.waiting)
-        if (signal.aborted || this.currentResourceKey() !== resourceKey || !conditions.current()) {
+        if (signal.aborted || this.resourceKeyForTerminal(terminalId) !== resourceKey || !conditions.current()) {
           release()
           throw new Error('远端命令的执行环境已变化。')
         }
@@ -1007,7 +1065,7 @@ export class SessionRuntime {
       currentConversationId: () => this.disposed ? null : this.embed.getState().conversationId,
       toolEnabled: (tool, conversationId) => {
         const preferences = this.conversationTools.read(this.activePlatformId, conversationId)
-        return tool === 'files' ? preferences.fileReadingEnabled && !this.web2term : preferences.backgroundTasksEnabled
+        return tool === 'files' ? preferences.fileReadingEnabled && this.anyTerminalSupportsFiles() : preferences.backgroundTasksEnabled
       },
       onCommandDiagnostic: (details) => {
         const owner = details.ownerConversationId
@@ -1058,7 +1116,7 @@ export class SessionRuntime {
       },
       onIdle: () => { options.desktopCoordinator?.reconcile(); this.flushTaskTools(); void this.taskProgression.wake(); this.refreshRemoteRipgrep(); this.reconcileDeferredGroupTurn() },
       fileContext: () => this.fileReadContext(),
-      filePlatform: () => this.web2term || !this.toolPreferences().fileReadingEnabled ? null : fileReadingPlatform(this.activePlatform.id),
+      filePlatform: () => !this.anyTerminalSupportsFiles() || !this.toolPreferences().fileReadingEnabled ? null : fileReadingPlatform(this.activePlatform.id),
       prepareFiles: (request, signal) => prepareFiles(request, signal, (path, limit, abort) => this.ssh.readFileForModel(path, request.context.hostId, limit, abort), fileReadingPlatform(this.activePlatform.id)?.id),
       sendFilesToPage: (result, token, current, signal, messageId, onFailureReason) => this.enqueueFileResult(result, token, current, signal, messageId, onFailureReason),
       executionAllowed: () => !this.stoppingTask,
@@ -1079,7 +1137,7 @@ export class SessionRuntime {
       },
       captureBackgroundTasks: (record, shell) => {
         if (!this.conversationTools.read(this.activePlatformId, record.conversationId).backgroundTasksEnabled) return () => 0
-        const target = this.backgroundTaskTarget(shell)
+        const target = this.backgroundTaskTarget(shell, record.terminalId)
         const owner = this.backgroundTaskOwner(record.conversationId)
         const ready = (): boolean => this.backgroundTargetCurrent(target)
         const settled = this.backgroundTaskResults.capture(owner, ready)
@@ -1096,7 +1154,7 @@ export class SessionRuntime {
               service_state: previous.startup?.state ?? null, log_path: previous.logPath }) + '\n依赖此任务时请等待原任务实际结果；手动停止的任务不得自动重启。',
             exitCode: 0, cwd: shell.cwd, rejected: false, interrupted: false, sessionLost: false, timedOut: false } }
         }
-        const target = this.backgroundTaskTarget(shell)
+        const target = this.backgroundTaskTarget(shell, record.terminalId)
         const owner = this.backgroundTaskOwner(record.conversationId)
         const ready = (): boolean => this.backgroundTargetCurrent(target)
         const settled = this.backgroundTaskResults.capture(owner, ready)
@@ -1109,12 +1167,17 @@ export class SessionRuntime {
       onTaskStarted: () => this.embed.startTerminalTask(),
       onTerminalChanged: (state) => {
         this.send(IpcChannels.terminalChanged, state)
+        if (this.mountedTerminals.hasAny()) this.send(IpcChannels.mountedTerminalsChanged, this.getMountedTerminalsState())
         this.refreshDirectoryNotes()
         if (state.cwd !== this.lastPersistedLocalCwd) {
           this.lastPersistedLocalCwd = state.cwd
           this.options.onSummaryChanged()
         }
       },
+      defaultTerminalId: () => PRIMARY_TERMINAL_ID,
+      isMultiTerminal: () => this.mountedTerminals.hasAny(),
+      listTerminalIds: () => [PRIMARY_TERMINAL_ID, ...this.mountedTerminals.ids()],
+      resolveTerminal: (terminalId) => this.resolveExecutionTerminal(terminalId),
       onTaskCompleted: (description) => {
         this.refreshRemoteRipgrep()
         if (!this.taskCoordinator.completionNotificationAllowed(this.activePlatformId, this.embed.getState().conversationId)) return
@@ -1218,6 +1281,8 @@ export class SessionRuntime {
     if (this.refreshChatGptBackgroundRendering) this.aiOutboundQueue.onChanged(this.refreshChatGptBackgroundRendering)
     const restoredConversation = this.activeEmbed().conversationId
     if (restoredConversation) this.syncAutonomousTask(this.activePlatformId, restoredConversation)
+    this.mountedTerminals.restore(options.store.listMountedTerminals(this.id))
+    this.syncEnvironmentWithMountedTerminals()
     this.restoreBackgroundTasks(savedAccountIds)
     this.unsubscribeWindowsHelper = options.windowsHelper?.subscribe(() => this.refreshComputerUseCapabilities()) ?? null
     this.unregisterComputerUseTools = options.registerComputerUseTools?.(this.computerUseTool) ?? null
@@ -2733,6 +2798,7 @@ export class SessionRuntime {
     sshCwd: string
     sendDelaySeconds: number
     sendDelayCustomized: boolean
+    primaryTerminalRole: string
     createdAt: number
   } {
     const automation = this.runner.getAutomation()
@@ -2774,6 +2840,7 @@ export class SessionRuntime {
       sshCwd: this.sshCwd,
       sendDelaySeconds: this.preferredSendDelaySeconds,
       sendDelayCustomized: this.sendDelayCustomized,
+      primaryTerminalRole: this.primaryTerminalRole,
       createdAt: this.createdAt
     }
   }
@@ -2809,6 +2876,7 @@ export class SessionRuntime {
       compacting: [...this.compactions.values()].some(task => task.inProgress && !task.isExport && !task.isAccountHandoff),
       generatingHandoff: [...this.compactions.values()].some(task => task.inProgress && task.isExport && !task.isAccountHandoff),
       handingOffAccount: [...this.compactions.values()].some(task => task.inProgress && task.isAccountHandoff),
+      ...(this.mountedTerminals.hasAny() ? { mountedTerminalCount: 1 + this.mountedTerminals.ids().length } : {}),
       createdAt: this.createdAt
     }
   }
@@ -5307,7 +5375,7 @@ export class SessionRuntime {
     if (this.taskEnded) return trace('skipped', 'task-ended')
     if (this.taskCoordinator.waitingForUser(this.activePlatformId)) return trace('skipped', 'waiting-user')
     const preferences = this.toolPreferences(this.activePlatformId, conversationIdOverride ?? this.embeds.get(this.activePlatformId)?.conversationId ?? null)
-    if ('type' in command ? !preferences.fileReadingEnabled || !!this.web2term : command.background === true && !preferences.backgroundTasksEnabled) return trace('skipped', 'tool-disabled')
+    if ('type' in command ? !preferences.fileReadingEnabled || !this.anyTerminalSupportsFiles() : command.background === true && !preferences.backgroundTasksEnabled) return trace('skipped', 'tool-disabled')
     if (!command.taskSource) return this.runner.handleDetected(command, conversationIdOverride)
     if (typeof command.messageId !== 'string' || !command.messageId.trim() || command.messageId.length > 512) return trace('skipped', 'invalid-message-id')
     const platformId = this.activePlatformId, entry = this.embeds.get(platformId), source = command.taskSource
@@ -6151,7 +6219,7 @@ export class SessionRuntime {
       ...(!preferences.mailNotificationsEnabled ? ['当前对话已关闭邮件通知工具，不要输出 send_email 请求。'] : []),
     ]
     const entries: ToolCatalogEntry[] = [
-      ...(!this.web2term && filesSupported && preferences.fileReadingEnabled ? [{ name: 'read_files' as const }] : []),
+      ...(this.anyTerminalSupportsFiles() && filesSupported && preferences.fileReadingEnabled ? [{ name: 'read_files' as const }] : []),
       ...(preferences.backgroundTasksEnabled ? [{ name: 'background_task' as const }] : []),
       ...(preferences.scheduledTasksEnabled ? [{ name: 'scheduled_task' as const }] : []),
       ...(preferences.mailNotificationsEnabled ? [{ name: 'send_email' as const, note: mail?.available ? ''
@@ -6167,7 +6235,7 @@ export class SessionRuntime {
     switch (name) {
       case 'read_files':
         if (!fileReadingPlatform(platformId)) return { unavailable: '当前平台不支持该工具。' }
-        if (this.web2term) return { unavailable: '当前远程设备不支持文件读取工具。' }
+        if (!this.anyTerminalSupportsFiles()) return { unavailable: '当前远程设备不支持文件读取工具。' }
         return preferences.fileReadingEnabled ? { prompt: readFilesToolPrompt } : { unavailable: '当前对话已关闭文件读取工具。' }
       case 'background_task':
         return preferences.backgroundTasksEnabled ? { prompt: backgroundTaskToolPrompt } : { unavailable: '当前对话已关闭后台任务工具。' }
@@ -6478,11 +6546,13 @@ export class SessionRuntime {
         ? projectNotesVersion(notes.projectId, notes.text)
         : undefined
     }
+    this.syncEnvironmentWithMountedTerminals()
     for (const entry of this.embeds.values()) {
       entry.embed?.setPromptParts(buildTerminalPromptParts(this.environment, this.toolPrompt(entry.platform.id), entry.platform.id))
     }
     this.send(IpcChannels.terminalNotesChanged, notes)
     this.send(IpcChannels.environmentChanged, { ...this.environment })
+    if (this.mountedTerminals.hasAny()) this.send(IpcChannels.mountedTerminalsChanged, this.getMountedTerminalsState())
     if (inherited) this.options.onTerminalNotesSaved(notes)
   }
 
@@ -7352,10 +7422,187 @@ export class SessionRuntime {
   isBusy(): boolean { return this.focusSending || this.aiOutboundQueue.state().pending > 0 || this.runner.hasInFlightWork() }
   isTaskRunning(): boolean { return this.summary().taskRunning }
   currentResourceKey(): string {
+    return this.resourceKeyForTerminal(PRIMARY_TERMINAL_ID)
+  }
+  resourceKeyForTerminal(terminalId: string): string {
+    if (terminalId && terminalId !== PRIMARY_TERMINAL_ID) {
+      const mountedKey = this.mountedTerminals.resourceKeyFor(terminalId)
+      if (mountedKey) return mountedKey
+    }
     if (this.web2term) return normalizeResourceKey('web2term', this.web2term.binding.agentId, this.web2term.cwd)
     const ssh = this.ssh.getState()
     if (ssh.attached) return normalizeResourceKey('ssh', ssh.hostId || ssh.target, this.sshCwd)
     return normalizeResourceKey('local', this.options.localMachineId, this.runner.getTerminalState().cwd)
+  }
+  getAllResourceKeys(): string[] {
+    return [this.currentResourceKey(), ...this.mountedTerminals.allResourceKeys()]
+  }
+  getTerminalTargets(): string[] {
+    if (!this.mountedTerminals.hasAny()) return [this.getTarget()]
+    return this.getMountedTerminalsState().terminals.map(item =>
+      item.role ? `${item.id} · ${item.role}` : `${item.id} · ${item.label}`
+    )
+  }
+  getMountedTerminalsState(): MountedTerminalsState {
+    return {
+      terminals: [this.primaryTerminalSummary(), ...this.mountedTerminals.listSummaries()],
+      multiTerminal: this.mountedTerminals.hasAny()
+    }
+  }
+  setPrimaryTerminalRole(role: string): MountedTerminalsState {
+    const normalized = normalizeTerminalRole(role)
+    if (this.primaryTerminalRole !== normalized) {
+      this.primaryTerminalRole = normalized
+      this.pushPromptPartsToEmbeds()
+      this.options.onSummaryChanged()
+    }
+    const state = this.getMountedTerminalsState()
+    this.send(IpcChannels.mountedTerminalsChanged, state)
+    return state
+  }
+  private anyTerminalSupportsFiles(): boolean {
+    if (!this.web2term) return true
+    return this.mountedTerminals.ids().some(id => this.mountedTerminals.canReadFiles(id))
+  }
+  private primaryTerminalPromptInfo(): MountedTerminalPromptInfo {
+    const ssh = this.ssh.getState()
+    const cwd = this.web2term ? this.web2term.cwd : ssh.attached ? (this.remoteShell?.cwd || this.sshCwd) : this.runner.getTerminalState().cwd
+    const env = cwd ? { ...this.environment, workingDirectory: cwd } : this.environment
+    const alive = this.web2term ? this.web2term.alive : ssh.attached ? Boolean(this.remoteShell?.alive) : true
+    return promptInfoFromEnvironment(PRIMARY_TERMINAL_ID, env, {
+      role: this.primaryTerminalRole,
+      isPrimary: true,
+      canReadFiles: !this.web2term,
+      alive
+    })
+  }
+  private primaryTerminalSummary(): MountedTerminalSummary {
+    const terminal = this.runner.getTerminalState()
+    const ssh = this.ssh.getState()
+    const usingSsh = !this.web2term && ssh.attached
+    const kind = this.web2term ? 'web2term' : usingSsh ? 'ssh' : 'local'
+    const label = this.web2term
+      ? (this.web2term.binding.deviceName || this.web2term.binding.agentId)
+      : usingSsh ? (ssh.name || ssh.target || 'SSH') : `本机 · ${terminal.shellLabel}`
+    const target = this.web2term
+      ? (this.web2term.binding.deviceName || this.web2term.binding.agentId)
+      : usingSsh ? (ssh.target || ssh.name || 'SSH') : terminal.shellLabel
+    const status: MountedTerminalSummary['status'] = this.web2term
+      ? this.web2term.transport.status
+      : usingSsh ? ssh.status : 'connected'
+    const message = this.web2term
+      ? this.web2term.transport.message
+      : usingSsh ? ssh.message : ''
+    return {
+      id: PRIMARY_TERMINAL_ID,
+      isPrimary: true,
+      role: this.primaryTerminalRole,
+      kind,
+      label,
+      target,
+      cwd: usingSsh ? (this.remoteShell?.cwd || this.sshCwd || terminal.cwd) : terminal.cwd,
+      shellKind: terminal.shellKind,
+      shellLabel: terminal.shellLabel,
+      alive: this.web2term ? this.web2term.alive : usingSsh ? Boolean(this.remoteShell?.alive) : terminal.alive,
+      running: Boolean((this.web2term ?? this.remoteShell)?.running),
+      status,
+      message,
+      ripgrep: this.environment.ripgrep ?? 'unknown',
+      canReadFiles: !this.web2term,
+      sendDelaySeconds: terminal.sendDelaySeconds,
+      lines: usingSsh ? ssh.lines : terminal.lines,
+      ...(usingSsh ? { ssh } : {}),
+      ...(terminal.transport ? { transport: terminal.transport } : {})
+    }
+  }
+  private syncEnvironmentWithMountedTerminals(): void {
+    if (!this.mountedTerminals.hasAny()) {
+      if (this.environment.mountedTerminals) {
+        const { mountedTerminals: _omit, ...rest } = this.environment
+        this.environment = rest
+      }
+      return
+    }
+    this.environment = {
+      ...this.environment,
+      mountedTerminals: [this.primaryTerminalPromptInfo(), ...this.mountedTerminals.listPromptInfos()]
+    }
+  }
+  private pushPromptPartsToEmbeds(): void {
+    this.syncEnvironmentWithMountedTerminals()
+    for (const entry of this.embeds.values()) {
+      entry.embed?.setPromptParts(buildTerminalPromptParts(this.environment, this.toolPrompt(entry.platform.id), entry.platform.id))
+    }
+    this.send(IpcChannels.environmentChanged, { ...this.environment })
+  }
+  private resolveExecutionTerminal(terminalId: string): ResolvedExecutionTerminal | null {
+    if (!terminalId || terminalId === PRIMARY_TERMINAL_ID) {
+      const terminal = this.runner.getTerminalState()
+      const ssh = this.ssh.getState()
+      const usingSsh = !this.web2term && ssh.attached
+      const kind = this.web2term ? 'web2term' : usingSsh ? 'ssh' : 'local'
+      const label = this.web2term
+        ? (this.web2term.binding.deviceName || this.web2term.binding.agentId)
+        : usingSsh ? (ssh.name || ssh.target || 'SSH') : `本机 · ${terminal.shellLabel}`
+      const remote = this.web2term ?? this.remoteShell
+      const cwd = usingSsh ? (this.remoteShell?.cwd || this.sshCwd || terminal.cwd) : terminal.cwd
+      return {
+        id: PRIMARY_TERMINAL_ID,
+        role: this.primaryTerminalRole,
+        label,
+        transport: kind,
+        shellKind: remote?.kind ?? terminal.shellKind,
+        osCaption: this.environment.osCaption,
+        isPrimary: true,
+        isLocal: !this.web2term && !usingSsh,
+        isRemote: Boolean(this.web2term || usingSsh),
+        shell: remote,
+        connectionKey: this.web2term ?? this.ssh.connectionKey,
+        ready: !this._groupId || !usingSsh || Boolean(this.remoteShell),
+        cwd,
+        canReadFiles: !this.web2term,
+        fileContext: () => {
+          const context = this.fileReadContext()
+          return this.mountedTerminals.hasAny()
+            ? { ...context, terminalId: PRIMARY_TERMINAL_ID, terminalRole: this.primaryTerminalRole || undefined, multiTerminal: true }
+            : context
+        },
+        sendDelaySeconds: terminal.sendDelaySeconds,
+        onLine: (line) => { if (!this.web2term) this.ssh.pushModelLine(line) },
+        onOutput: (chunk) => { if (!this.web2term) this.ssh.pushModelOutput(chunk) }
+      }
+    }
+    if (!this.mountedTerminals.hasId(terminalId)) return null
+    const kind = this.mountedTerminals.getKind(terminalId)!
+    const env = this.mountedTerminals.getEnvironment(terminalId)
+    const shell = this.mountedTerminals.getShell(terminalId)
+    return {
+      id: terminalId,
+      role: this.mountedTerminals.getRole(terminalId),
+      label: this.mountedTerminals.getDisplayLabel(terminalId),
+      transport: kind,
+      shellKind: shell?.kind ?? env?.kind ?? 'posix',
+      osCaption: env?.osCaption,
+      isPrimary: false,
+      isLocal: kind === 'local',
+      isRemote: kind !== 'local',
+      shell,
+      connectionKey: this.mountedTerminals.getConnectionKey(terminalId),
+      ready: this.mountedTerminals.isReady(terminalId),
+      cwd: this.mountedTerminals.getCwd(terminalId),
+      canReadFiles: this.mountedTerminals.canReadFiles(terminalId),
+      fileContext: () => this.mountedTerminals.getFileContext(terminalId),
+      prepareFiles: (request, signal) => prepareFiles(
+        request,
+        signal,
+        (path, limit, abort) => this.mountedTerminals.readFileForModel(terminalId, path, limit, abort),
+        fileReadingPlatform(this.activePlatform.id)?.id
+      ),
+      sendDelaySeconds: this.mountedTerminals.getSendDelay(terminalId),
+      onLine: (line) => this.mountedTerminals.pushModelLine(terminalId, line),
+      onOutput: (chunk) => this.mountedTerminals.pushModelOutput(terminalId, chunk),
+      onCwdChanged: (cwd) => this.mountedTerminals.updateCwdFromResult(terminalId, cwd)
+    }
   }
   listPendingExecutions(): ExecutionRecord[] {
     const conversationId = this.getConversationId()
@@ -7918,11 +8165,32 @@ export class SessionRuntime {
     this.window = null
     this.remoteShell = null
     this.runner.disposeAll()
+    this.mountedTerminals.disposeAll()
     this.extraTerminals.disposeAll()
   }
 
   /** Where the model's shell runs right now, captured before the startup command. */
-  private backgroundTaskTarget(shell: ExecutionShell): BackgroundTaskTarget {
+  private backgroundTaskTarget(shell: ExecutionShell, terminalId?: string): BackgroundTaskTarget {
+    if (terminalId && terminalId !== PRIMARY_TERMINAL_ID && this.mountedTerminals.hasId(terminalId)) {
+      const kind = this.mountedTerminals.getKind(terminalId)!
+      const role = this.mountedTerminals.getRole(terminalId)
+      const label = role ? `${terminalId} · ${role} · ${this.mountedTerminals.getDisplayLabel(terminalId)}` : `${terminalId} · ${this.mountedTerminals.getDisplayLabel(terminalId)}`
+      const summary = this.mountedTerminals.getSummary(terminalId)
+      if (kind === 'web2term') {
+        const w2t = this.mountedTerminals.web2termShells().find(item => item === shell)
+        if (w2t) {
+          const { agentId, deviceName, backendUrl, userId } = w2t.binding
+          return this.backgroundTargetFrom({ transport: 'web2term', key: w2t.hostId, label: role ? `${terminalId} · ${role} · ${deviceName || agentId}` : `${terminalId} · ${deviceName || agentId}`,
+            kind: shell.kind, cwd: shell.cwd, web2term: { agentId, deviceName, backendUrl, userId } })
+        }
+      }
+      if (kind === 'ssh' && summary?.ssh) {
+        return this.backgroundTargetFrom({ transport: 'ssh', key: `ssh:${summary.ssh.hostId}:${summary.ssh.target}`,
+          label, kind: shell.kind, cwd: shell.cwd,
+          ssh: { hostId: summary.ssh.hostId, address: summary.ssh.target } })
+      }
+      return this.backgroundTargetFrom({ transport: 'local', key: 'local', label, kind: shell.kind, cwd: shell.cwd })
+    }
     const web2term = this.web2term
     if (shell === web2term && this.options.web2term) {
       const { agentId, deviceName, backendUrl, userId } = web2term.binding
@@ -7948,11 +8216,11 @@ export class SessionRuntime {
       cwd: descriptor.cwd, descriptor }
     const device = descriptor.web2term
     if (descriptor.transport === 'web2term' && device) {
-      const web2termOptions = this.options.web2term
+      const connection = this.options.web2termConnection ?? this.options.web2term?.connection
       const binding = { ...device, reconnect: false, shellKind: descriptor.kind, cwd: descriptor.kind === 'windows' ? descriptor.cwd : '/' }
       const available = (): boolean => {
-        if (this.disposed || !web2termOptions) return false
-        const state = web2termOptions.connection.getState()
+        if (this.disposed || !connection) return false
+        const state = connection.getState()
         return state.status === 'connected' && state.agentId === binding.agentId
           && state.auth.status === 'signed-in' && state.auth.backendUrl === binding.backendUrl
           && state.auth.user?.publicId === binding.userId
@@ -7960,8 +8228,8 @@ export class SessionRuntime {
       return {
         ...base, available,
         open: signal => new Promise((resolve, reject) => {
-          if (!web2termOptions) { reject(new Error('任务所属的 Web2Term 设备不属于当前工作区。')); return }
-          const observer = new Web2termShell(binding, web2termOptions.connection)
+          if (!connection) { reject(new Error('任务所属的 Web2Term 设备不属于当前工作区。')); return }
+          const observer = new Web2termShell(binding, connection)
           let settled = false
           const finish = (error?: Error): void => {
             if (settled) return
@@ -7988,13 +8256,16 @@ export class SessionRuntime {
     }
     const host = descriptor.ssh
     if (descriptor.transport === 'ssh' && host) {
-      const available = (): boolean => !this.disposed && this.ssh.getState().status === 'connected'
+      const primaryAvailable = (): boolean => !this.disposed && this.ssh.getState().status === 'connected'
         && this.ssh.getState().hostId === host.hostId && this.ssh.getState().target === host.address
+      const available = (): boolean => primaryAvailable() || Boolean(this.mountedTerminals.matchesSshTarget(host.hostId, host.address))
       return {
         ...base, available,
         open: async () => {
-          if (!available()) throw new Error('任务所属的 SSH 主机已断开。')
-          return this.ssh.openExtraShell('', { onOutput: () => {}, onClosed: () => {} })
+          if (primaryAvailable()) return this.ssh.openExtraShell('', { onOutput: () => {}, onClosed: () => {} })
+          const mounted = this.mountedTerminals.matchesSshTarget(host.hostId, host.address)
+          if (mounted) return mounted.open()
+          throw new Error('任务所属的 SSH 主机已断开。')
         }
       }
     }
@@ -8004,8 +8275,17 @@ export class SessionRuntime {
   /** Whether the session is on the task's own host, so a notification about it may go out now. */
   private backgroundTargetCurrent(target: BackgroundTaskTarget): boolean {
     if (!target.available()) return false
-    if (target.transport === 'local') return !this.web2term && !this.ssh.getState().attached
-    return target.transport === 'web2term' ? Boolean(this.web2term?.alive) : Boolean(this.remoteShell?.alive)
+    if (target.transport === 'local') {
+      return (!this.web2term && !this.ssh.getState().attached) ||
+        this.mountedTerminals.hasLiveTarget('local', target.key)
+    }
+    if (target.transport === 'web2term') {
+      return Boolean(this.web2term?.alive && (!target.descriptor?.web2term || this.web2term.binding.agentId === target.descriptor.web2term.agentId)) ||
+        this.mountedTerminals.hasLiveTarget('web2term', target.key, undefined, target.descriptor?.web2term?.agentId)
+    }
+    return Boolean(this.remoteShell?.alive && target.descriptor?.ssh &&
+      this.ssh.getState().hostId === target.descriptor.ssh.hostId && this.ssh.getState().target === target.descriptor.ssh.address) ||
+      this.mountedTerminals.hasLiveTarget('ssh', target.key, target.descriptor?.ssh)
   }
 
   /** Same transport the session terminal pane is showing: web2term, an attached SSH host, or local. */

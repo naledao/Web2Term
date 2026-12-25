@@ -43,6 +43,7 @@ import type { BackgroundTasksState, BackgroundTaskStopResult, BackgroundTaskDele
  */
 
 import { MAX_READ_FILES } from './file-requests'
+import type { MountedTerminalPromptInfo, MountedTerminalsState } from './mounted-terminals'
 
 export const IpcChannels = {
   toolboxInvoke: 'toolbox:invoke',
@@ -259,6 +260,22 @@ export const IpcChannels = {
   extraTerminalClose: 'extra-terminals:close',
   extraTerminalsChanged: 'extra-terminals:changed',
   extraTerminalPtyOpen: 'extra-terminals:pty-open',
+  mountedTerminalsGet: 'mounted-terminals:get',
+  mountedTerminalAddLocal: 'mounted-terminals:add-local',
+  mountedTerminalAddSsh: 'mounted-terminals:add-ssh',
+  mountedTerminalAddWeb2term: 'mounted-terminals:add-web2term',
+  mountedTerminalConnectSsh: 'mounted-terminals:connect-ssh',
+  mountedTerminalDisconnectSsh: 'mounted-terminals:disconnect-ssh',
+  mountedTerminalReconnect: 'mounted-terminals:reconnect',
+  mountedTerminalReset: 'mounted-terminals:reset',
+  mountedTerminalCloseWeb2term: 'mounted-terminals:close-web2term',
+  mountedTerminalRemove: 'mounted-terminals:remove',
+  mountedTerminalSetRole: 'mounted-terminals:set-role',
+  mountedTerminalSetCwd: 'mounted-terminals:set-cwd',
+  mountedTerminalSetSendDelay: 'mounted-terminals:set-send-delay',
+  mountedTerminalInput: 'mounted-terminals:input',
+  mountedTerminalInterrupt: 'mounted-terminals:interrupt',
+  mountedTerminalsChanged: 'mounted-terminals:changed',
   backgroundTasksGet: 'background-tasks:get',
   backgroundTaskStop: 'background-tasks:stop',
   backgroundTaskDelete: 'background-tasks:delete',
@@ -498,6 +515,8 @@ export interface ManagedSessionSummary {
   unseenCompletedCount?: number
   /** True while the session's active embedded page shows a human-verification popup. */
   humanVerification?: boolean
+  /** Total AI-controlled terminals mounted in this session (1 when single-terminal). */
+  mountedTerminalCount?: number
   createdAt: number
 }
 
@@ -1241,6 +1260,8 @@ export interface EnvironmentInfo {
   extraNotes: string
   /** Sidebar project: only an opaque edition crosses the prompt boundary. */
   projectNotesVersion?: string
+  /** Optional privacy-safe list of mounted AI terminals when 2+ terminals are attached. */
+  mountedTerminals?: MountedTerminalPromptInfo[]
 }
 
 export const FALLBACK_ENVIRONMENT: EnvironmentInfo = {
@@ -1304,21 +1325,25 @@ export const REPLY_PROTOCOL_SECTION = [
 
 /** Carried before the message text when a full reply contract is unnecessary. */
 export const REPLY_PROTOCOL_REMINDER = '【回复约定】结合上下文判断目标。项目实现或修复默认直接动手，按用户本轮指定的范围处理。需要终端时只输出一个 command JSON 代码块，由 Web2Term 执行，收到回传后继续。目标达成且必要结果已核对时，首行原样写【任务完成】，下一行给出答案。普通问答也用完成格式。缺少关键信息或授权时按 questions 格式提问。\n\n'
+const MULTI_TERMINAL_REMINDER = '当前对话已挂载多个终端；调用 command、background: true 或 read_files 时，必须在 JSON 顶层填写 "terminal"（如 "terminal":"t2"）指定目标终端。\n'
 
 const GEMINI_EXECUTION_GUIDANCE = '通过普通回复中的 JSON 代码块提交 Web2Term 的 command 和当前已启用的 read_files 等请求。Web2Term 在网页外执行并回传。Gemini 网页的搜索或原生工具额度只适用于网页工具，额度用完时仍按 Web2Term 协议提交当前可用的请求。'
 const GEMINI_REPLY_PROTOCOL_REMINDER = REPLY_PROTOCOL_REMINDER.trimEnd() + '\n' + GEMINI_EXECUTION_GUIDANCE + '\n\n'
 const DEEPSEEK_EXECUTION_GUIDANCE = '「智能搜索」无法访问当前机器或本地仓库。排查本地代码、文件、配置或环境时，优先输出单个 command JSON（如 rg）核实，勿先联网搜索或猜测实现；read_files 仅传具体普通文件，不传目录。即使触发了搜索或读取失败，仍需核查时只输出 Web2Term JSON，不要改为手动命令清单或提前结束。'
 const DEEPSEEK_REPLY_PROTOCOL_REMINDER = REPLY_PROTOCOL_REMINDER.trimEnd() + '\n' + DEEPSEEK_EXECUTION_GUIDANCE + '\n\n'
 
-export function replyProtocolReminderFor(platformId?: string): string {
-  if (platformId === 'gemini') return GEMINI_REPLY_PROTOCOL_REMINDER
-  if (platformId === 'deepseek') return DEEPSEEK_REPLY_PROTOCOL_REMINDER
-  return REPLY_PROTOCOL_REMINDER
+export function replyProtocolReminderFor(platformId?: string, multiTerminal = false): string {
+  const base = platformId === 'gemini'
+    ? GEMINI_REPLY_PROTOCOL_REMINDER
+    : platformId === 'deepseek'
+      ? DEEPSEEK_REPLY_PROTOCOL_REMINDER
+      : REPLY_PROTOCOL_REMINDER
+  return multiTerminal ? base.trimEnd() + '\n' + MULTI_TERMINAL_REMINDER + '\n' : base
 }
 
 /** Environment/tool plans stay selective; the reply contract is present on every user turn. */
-export function withReplyProtocol(prefix: string, platformId?: string): string {
-  return prefix.includes(REPLY_PROTOCOL_SECTION) ? prefix : prefix + replyProtocolReminderFor(platformId)
+export function withReplyProtocol(prefix: string, platformId?: string, multiTerminal = false): string {
+  return prefix.includes(REPLY_PROTOCOL_SECTION) ? prefix : prefix + replyProtocolReminderFor(platformId, multiTerminal)
 }
 
 const OUTPUT_FORMAT_SECTION = [
@@ -1588,10 +1613,78 @@ export function fileSearchPrompt(env: EnvironmentInfo): string {
   ].join('\n')
 }
 
+function isMountedPowerShell51(info: Pick<MountedTerminalPromptInfo, 'shellKind' | 'shellLabel' | 'powerShellEdition' | 'powerShellVersion'>): boolean {
+  if (info.shellKind !== 'windows') return false
+  const major = Number.parseInt((info.powerShellVersion ?? '').split('.')[0] ?? '', 10)
+  if (Number.isFinite(major)) return major === 5
+  if ((info.powerShellEdition ?? '').trim().toLowerCase() === 'desktop') return true
+  return !/^pwsh/i.test(info.shellLabel.trim())
+}
+
+/**
+ * Single standalone heading so `prompt-injection.ts` produces compact delta
+ * updates whenever terminals are mounted, unmounted, reconnected or change cwd.
+ * Returns '' for single-terminal sessions so prompts stay byte-for-byte unchanged.
+ */
+export function buildMountedTerminalsPromptSection(terminals: ReadonlyArray<MountedTerminalPromptInfo>): string {
+  if (terminals.length <= 1) return ''
+  const hasWindows = terminals.some(t => t.shellKind === 'windows')
+  const hasPosix = terminals.some(t => t.shellKind === 'posix')
+  const hasPs51 = terminals.some(t => isMountedPowerShell51(t))
+  const hasMac = terminals.some(t => t.shellKind === 'posix' && /mac\s?os|darwin/i.test(t.osCaption))
+
+  const rows = terminals.map(item => {
+    const osDetail = [item.osVersion, item.architecture].filter(Boolean).join('，')
+    const osPart = `${item.osCaption}${osDetail ? `（${osDetail}）` : ''}`
+    const flags: string[] = []
+    if (item.isPrimary) flags.push('默认主终端')
+    if (item.role) flags.push(`角色：${item.role}`)
+    flags.push(item.alive ? '已连接' : '未连接/待重连')
+    flags.push(`read_files：${item.canReadFiles ? '支持' : '不支持'}`)
+    const rgText = item.ripgrep === 'available' ? '已就绪' : item.ripgrep === 'missing' ? '未安装' : '未知'
+    const cwdPart = item.workingDirectory ? `；目录：${item.workingDirectory}` : ''
+    return `- ${item.id}（${flags.join('，')}）：${osPart}；Shell：${item.shellLabel}${cwdPart}；rg：${rgText}`
+  })
+
+  const dialectHints: string[] = []
+  if (hasWindows && hasPosix) {
+    dialectHints.push('当前同时挂载了 Windows 与 POSIX 终端，命令语法必须严格匹配目标终端：')
+    dialectHints.push(
+      hasPs51
+        ? '- Windows 终端：直接写 PowerShell 命令，勿套 powershell/pwsh -Command；PowerShell 5.1 不支持 &&/||，顺序用 ;，成功后继续用 if ($?)。'
+        : '- Windows 终端：直接写 PowerShell 命令，勿套 powershell/pwsh -Command。'
+    )
+    dialectHints.push(
+      hasMac
+        ? '- POSIX 终端：直接写 shell 命令（可用 &&、||、;），禁用 PowerShell 语法；macOS 使用 BSD 工具参数并留意 zsh 通配符。'
+        : '- POSIX 终端：直接写 shell 命令（可用 &&、||、;），禁用 PowerShell 语法；路径用正斜杠。'
+    )
+  }
+
+  return [
+    '【已挂载终端】',
+    '当前对话同时挂载了以下多个终端，可在不同设备间联调：',
+    ...rows,
+    '',
+    '多终端调用约定：',
+    '- 调用 command、background: true 或 read_files 时，必须在 JSON 顶层填写 `"terminal": "<终端ID>"`（如 `"terminal": "t2"`）。',
+    '- 省略 `"terminal"` 或填写不存在的 ID 时，软件不会执行。',
+    '- 示例：',
+    '```json',
+    '{"terminal":"t2","command":"pwd","description":"查看 t2 当前目录","timeout_seconds":30}',
+    '```',
+    '- 每次只向一个目标终端发起一条请求；根据回传中的 `终端:` 标注区分不同设备的输出与状态。',
+    '- 未连接/待重连的终端无法执行命令，请提示用户先在该终端页签点击重新连接。',
+    ...(dialectHints.length > 0 ? ['', ...dialectHints] : [])
+  ].join('\n')
+}
+
 /** Rebuilt after machine/directory changes; the user's notes remain the final section. */
 export function buildTerminalPrompt(env: EnvironmentInfo, toolPrompt = '', platformId?: string): string {
+  const mountedSection = env.mountedTerminals ? buildMountedTerminalsPromptSection(env.mountedTerminals) : ''
   return [
     env.kind === 'posix' ? buildPosixPrompt(env, platformId) : buildWindowsPrompt(env, platformId),
+    ...(mountedSection ? ['', mountedSection] : []),
     '', fileSearchPrompt(env),
     ...(toolPrompt.trim() === '' ? [] : ['', toolPrompt.trim()]),
     ...(env.projectNotesVersion ? (platformId && fileReadingPlatform(platformId) ? ['', projectNotesHint(env.projectNotesVersion)] : []) : notesSection(env.extraNotes))
@@ -1729,6 +1822,9 @@ export interface InterceptorPageEvent {
   groupTurnId?: string
   /** Complete JSON payload of a detected command or question. */
   rawJson?: string
+  /** Optional target terminal id (`t1`, `t2`, ...) from a command or read_files reply. */
+  terminal?: string
+  terminalId?: string
   event:
     | 'installed'
     | 'configured'
@@ -2201,6 +2297,11 @@ export interface ExecutionRecord {
   finishedAt: number | null
   /** Durable provenance only. Null means execution requires a live review scope or its stored task provenance is invalid. */
   taskContext?: import('./autonomous-task').TaskToolContext | null
+  /** Target terminal metadata (`t1`, `t2`, ...) captured when the request was stored. */
+  terminalId?: string
+  targetLabel?: string
+  targetTransport?: 'local' | 'ssh' | 'web2term'
+  targetCwd?: string
 }
 
 /** A command the injected script found in the page but main has not stored yet. */
@@ -2209,6 +2310,8 @@ export interface ParsedCommand {
   command: string
   background?: boolean
   backgroundOptions?: BackgroundCommandOptions
+  /** Optional target terminal id (`t1`, `t2`, ...) when multiple AI terminals are mounted. */
+  terminalId?: string
   description: string
   /** Absolute runtime limit selected for this command, in seconds. */
   timeoutSeconds: number
@@ -3186,6 +3289,22 @@ export interface AppApi {
   closeExtraTerminal(id: string): Promise<ExtraTerminalsState>
   onExtraTerminalsChanged(listener: (state: ExtraTerminalsState) => void): () => void
   openExtraTerminalPty(id: string, restart?: ExtraTerminalPtyRestart): Promise<void>
+  getMountedTerminals(): Promise<MountedTerminalsState>
+  addLocalMountedTerminal(sessionId: string, cwd: string, role?: string): Promise<MountedTerminalsState>
+  addSshMountedTerminal(sessionId: string, draft: SshHostDraft, role?: string): Promise<MountedTerminalsState>
+  addWeb2termMountedTerminal(sessionId: string, device: { agentId: string; deviceName: string; shellKind?: 'windows' | 'posix' }, role?: string): Promise<MountedTerminalsState>
+  connectSshMountedTerminal(id: string, draft: SshHostDraft): Promise<MountedTerminalsState>
+  disconnectSshMountedTerminal(id: string): Promise<MountedTerminalsState>
+  reconnectMountedTerminal(id: string): Promise<MountedTerminalsState>
+  resetMountedTerminal(id: string): Promise<MountedTerminalsState>
+  closeWeb2termMountedTerminal(id: string): Promise<MountedTerminalsState>
+  removeMountedTerminal(id: string): Promise<MountedTerminalsState>
+  setMountedTerminalRole(id: string, role: string): Promise<MountedTerminalsState>
+  setMountedTerminalCwd(id: string, path: string): Promise<MountedTerminalsState>
+  setMountedTerminalSendDelay(id: string, seconds: number): Promise<MountedTerminalsState>
+  sendMountedTerminalInput(id: string, text: string): Promise<void>
+  interruptMountedTerminal(id: string): Promise<void>
+  onMountedTerminalsChanged(listener: (state: MountedTerminalsState) => void): () => void
   getBackgroundTasks(sessionId: string): Promise<BackgroundTasksState>
   getScheduledTasks(sessionId: string): Promise<ScheduledTasksState>
   saveScheduledTask(draft: ScheduledTaskDraft): Promise<ScheduledTasksState>

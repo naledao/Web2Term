@@ -60,6 +60,7 @@ import {
   type QuestionShortcut
 } from './QuestionModal'
 import './GroupChatView.css'
+import './MountedTerminalPane.css'
 
 const MODE_LABELS: Record<GroupDispatchMode, string> = {
   mention: '仅 @点名',
@@ -143,6 +144,7 @@ function ExecutionCard({ groupId, sessionId, exec, canApprove, onError }: {
   return <div className={'focus-execution' + (isPending ? ' focus-execution--attention' : '')}>
     <div className="focus-execution__head">
       <strong>{exec.description || (exec.kind === 'read_files' ? '读取文件' : '执行命令')}</strong>
+      {exec.targetLabel ? <span className="mounted-terminal-badge" title={`执行目标：${exec.targetLabel}`}>{exec.targetLabel}</span> : null}
       <span>{EXEC_STATUS_LABELS[exec.status] ?? exec.status}</span>
     </div>
     {isPending && exec.command ? <pre>{exec.command}</pre> : null}
@@ -1684,8 +1686,10 @@ export default function GroupChatView({
               <div className="group-agent-card__meta" title={platformLabel + ' · ' + (state?.accountLabel ?? agent.accountId)}>
                 {platformLabel} · {state?.accountLabel ?? agent.accountId}
               </div>
-              <div className="group-agent-card__meta" title={state?.cwd || state?.target || '本机'}>
-                {state?.target ?? '本机'}{state?.cwd ? ' · ' + state.cwd : ''}
+              <div className="group-agent-card__meta" title={(state?.terminalTargets?.length ? state.terminalTargets.join('\n') : state?.cwd || state?.target || '本机')}>
+                {state?.terminalCount && state.terminalCount > 1
+                  ? `${state.terminalCount} 个 AI 终端：${state.terminalTargets?.join('、') ?? state.target}`
+                  : <>{state?.target ?? '本机'}{state?.cwd ? ' · ' + state.cwd : ''}</>}
               </div>
               {state?.sharesCwdWith.length ? <div className="group-agent-card__badge is-shared" title={`与 ${state.sharesCwdWith.join('、')} 共享同一工作目录，终端命令将串行排队`}>
                 共享目录 · 命令排队
