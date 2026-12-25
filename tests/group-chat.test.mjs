@@ -2454,3 +2454,89 @@ test('unavailable group delivery formats page load and interceptor timeout reaso
     assert.equal(reply.error, item.expected, item.reason || 'generic')
   }
 })
+
+test('extractRelayAction accepts a standalone leading 【汇总】 line while keeping 【交接】 trailing-only', () => {
+  const agents = [
+    { id: 'a1', name: '技术支持', muted: false },
+    { id: 'a2', name: '任务协调员', muted: false },
+    { id: 'a3', name: '架构师', muted: false }
+  ]
+
+  assert.deepEqual(JSON.parse(JSON.stringify(extractRelayAction('【汇总】@任务协调员\n\nhy 本机 Redis 只读核查已完成。', 'a1', agents))), {
+    mode: 'join',
+    targetIds: ['a2']
+  })
+  assert.deepEqual(JSON.parse(JSON.stringify(extractRelayAction('【任务完成】\n**【汇总】@任务协调员**\n正文结果。', 'a1', agents))), {
+    mode: 'join',
+    targetIds: ['a2']
+  })
+  assert.deepEqual([...diagnoseRelayMentions('【汇总】@任务协调员\n正文。', 'a1', agents).targetIds], ['a2'])
+
+  // Trailing explicit handoff/join overrides a leading 【汇总】 line.
+  assert.deepEqual(JSON.parse(JSON.stringify(extractRelayAction('【汇总】@任务协调员\n正文。\n【交接】@架构师', 'a1', agents))), {
+    mode: 'handoff',
+    targetIds: ['a3']
+  })
+
+  // Leading 【交接】 and code/indented/quoted/mid-body 【汇总】 stay rejected.
+  assert.deepEqual(JSON.parse(JSON.stringify(extractRelayAction('【交接】@任务协调员\n补充说明。', 'a1', agents))), {
+    mode: 'handoff',
+    targetIds: []
+  })
+  for (const rejected of [
+    '```md\n【汇总】@任务协调员\n```\n正文。',
+    '    【汇总】@任务协调员\n正文。',
+    '> 【汇总】@任务协调员\n正文。',
+    '前文说明。\n【汇总】@任务协调员\n后文说明。',
+    '【汇总】@任务协调员（含 `code`）\n正文。'
+  ]) {
+    assert.deepEqual([...extractRelayTargets(rejected, 'a1', agents)], [], rejected)
+  }
+})
+
+test('leading 【汇总】 merges into the waiting summary and willReleaseJoinBarrier detects the last plain-text peer', async t => {
+  const { db, manager, sentPrompts, runtimes } = createGroupFixture()
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '并行汇总兜底', dispatchMode: 'auto_relay', maxRelayTurns: 3 })
+  const coord = manager.addAgent(group.id, { name: '任务协调员', platformId: 'aistudio', accountId: 'default' })
+  const arch = manager.addAgent(group.id, { name: '架构师', platformId: 'claude', accountId: 'default' })
+  const support = manager.addAgent(group.id, { name: '技术支持', platformId: 'deepseek', accountId: 'default' })
+
+  // Case 1: peer puts 【汇总】@任务协调员 on line 1 -> still coalesces BOTH replies and marks handoff end.
+  manager.sendUserMessage(group.id, { text: '@架构师 @技术支持 并行核查' })
+  await tick()
+  assert.match(sentPrompts[0].text, /请勿把「【汇总】」或「【交接】」写在首行/)
+  runtimes.get(arch.sessionId).__markIdle()
+  manager.onAgentReplySettled(arch.sessionId, '【任务完成】\n架构方案已完成。\n【汇总】@任务协调员', sentPrompts[0].turnId)
+  await tick()
+  assert.equal(sentPrompts.length, 2)
+  assert.equal(manager.shouldEndTaskForHandoff(support.sessionId, '【汇总】@任务协调员\nRedis 只读核查已完成。'), true)
+  runtimes.get(support.sessionId).__markIdle()
+  manager.onAgentReplySettled(support.sessionId, '【汇总】@任务协调员\nRedis 只读核查已完成。', sentPrompts[1].turnId)
+  await tick()
+  assert.equal(sentPrompts.length, 3)
+  assert.equal(sentPrompts[2].id, coord.sessionId)
+  assert.match(sentPrompts[2].text, /架构方案已完成/)
+  assert.match(sentPrompts[2].text, /Redis 只读核查已完成/)
+
+  // Case 2: last active peer finishes with plain text -> willReleaseJoinBarrier is true only for the last sibling and matching turn.
+  runtimes.get(coord.sessionId).__markIdle()
+  manager.onAgentReplySettled(coord.sessionId, '【任务完成】\n收尾完成。', sentPrompts[2].turnId)
+  await tick()
+  manager.sendUserMessage(group.id, { text: '@架构师 @技术支持 第二轮核查' })
+  await tick()
+  const archTurn = sentPrompts[3].turnId
+  const supportTurn = sentPrompts[4].turnId
+  assert.equal(manager.willReleaseJoinBarrier(arch.sessionId, archTurn), false)
+  runtimes.get(arch.sessionId).__markIdle()
+  manager.onAgentReplySettled(arch.sessionId, '【任务完成】\n第二轮架构完成。\n【汇总】@任务协调员', archTurn)
+  await tick()
+  assert.equal(manager.willReleaseJoinBarrier(support.sessionId, 'wrong-turn'), false)
+  assert.equal(manager.willReleaseJoinBarrier(support.sessionId, supportTurn), true)
+  runtimes.get(support.sessionId).__markIdle()
+  manager.onAgentReplySettled(support.sessionId, '纯文本核查结果，没有标记。', supportTurn)
+  await tick()
+  assert.equal(sentPrompts.length, 6)
+  assert.equal(sentPrompts[5].id, coord.sessionId)
+  assert.equal(manager.willReleaseJoinBarrier(support.sessionId, supportTurn), false)
+})

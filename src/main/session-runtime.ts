@@ -343,6 +343,7 @@ export interface SessionRuntimeOptions {
   onGroupLateReplyAvailable?: (groupTurnId: string | undefined, conversationId: string | null, baselineReplyId: string | null, externalReplyId: string) => void
   onGroupPageReloaded?: (conversationId: string | null) => void
   shouldEndGroupTaskOnReply?: (text: string) => boolean
+  willReleaseGroupJoinBarrier?: (groupTurnId: string) => boolean
   onGroupTurnStopped?: (groupTurnId: string, error?: string) => void
   onGroupDirectUserMessage?: (text: string) => void
   onGroupExecutionChanged?: (records: ExecutionRecord[]) => void
@@ -1890,8 +1891,14 @@ export class SessionRuntime {
       },
       shouldEndGroupHandoffTask: (messageId) => {
         if (!isActive() || !this._groupId || entry.groupHandoffReply !== messageId) return false
-        if (entry.embed?.getInterceptorStatus().pendingQuestion) return false
-        if (this.runner.hasInFlightWork() || this.listPendingExecutions().length > 0) return false
+        if (entry.embed?.getInterceptorStatus().pendingQuestion) {
+          console.info('[group] handoff end blocked: pending-question', { sessionId: this.id, groupId: this._groupId, messageId })
+          return false
+        }
+        if (this.runner.hasInFlightWork() || this.listPendingExecutions().length > 0) {
+          console.info('[group] handoff end blocked: in-flight-work', { sessionId: this.id, groupId: this._groupId, messageId })
+          return false
+        }
         const task = this.taskCoordinator.current(platform.id)
         if (task) {
           const step = task.progress?.currentStep
@@ -1900,7 +1907,10 @@ export class SessionRuntime {
             this.pendingTaskCommand?.lease.platformId === platform.id ||
             this.pendingTaskReply?.lease.platformId === platform.id
           if (hasActiveStep || hasPendingTaskTool || pendingTaskQuestion(task) ||
-            task.backgroundDependencies?.some(dep => dep.state === 'waiting')) return false
+            task.backgroundDependencies?.some(dep => dep.state === 'waiting')) {
+            console.info('[group] handoff end blocked: task-active', { sessionId: this.id, groupId: this._groupId, messageId })
+            return false
+          }
         }
         entry.groupHandoffReply = undefined
         return true
@@ -7514,6 +7524,7 @@ export class SessionRuntime {
     if (!turn || !deferred || turn.entry !== entry) return
     if (messageId !== undefined && deferred.messageId !== messageId) return
     this.groupTurn = null
+    const releasesBarrier = !entry.embed?.isDotPage?.() && this.options.willReleaseGroupJoinBarrier?.(turn.id) === true
     const groupId = this.options.onGroupAssistantSettled?.(
       deferred.text,
       turn.id,
@@ -7522,7 +7533,8 @@ export class SessionRuntime {
       { interim: false }
     )
     if (groupId) entry.groupTimelineReply = { messageId: deferred.messageId, groupId }
-    entry.groupHandoffReply = !entry.embed?.isDotPage?.() && this.options.shouldEndGroupTaskOnReply?.(deferred.text) === true
+    entry.groupHandoffReply = !entry.embed?.isDotPage?.() &&
+      (this.options.shouldEndGroupTaskOnReply?.(deferred.text) === true || releasesBarrier)
       ? deferred.messageId
       : undefined
   }
@@ -7539,6 +7551,7 @@ export class SessionRuntime {
   private reportGroupReply(entry: PlatformEmbed, messageId: string, text: string, groupTurnId?: string): void {
     if (!this._groupId) return
     let isHandoff: boolean | undefined
+    let releasesBarrier = false
     if (groupTurnId) {
       if (this.groupTurn?.id !== groupTurnId || this.groupTurn.entry !== entry) {
         console.info('[group] runtime reply dropped', {
@@ -7568,6 +7581,7 @@ export class SessionRuntime {
           entry.groupHandoffReply = undefined
           return
         }
+        releasesBarrier = !entry.embed?.isDotPage?.() && this.options.willReleaseGroupJoinBarrier?.(groupTurnId) === true
       }
       this.groupTurn = null
     } else if (this.groupTurn) {
@@ -7582,7 +7596,7 @@ export class SessionRuntime {
     }
     const groupId = this.options.onGroupAssistantSettled?.(text, groupTurnId, messageId || null, entry.conversationId)
     if (groupId) entry.groupTimelineReply = { messageId, groupId }
-    entry.groupHandoffReply = (isHandoff ?? (!entry.embed?.isDotPage?.() && this.options.shouldEndGroupTaskOnReply?.(text) === true))
+    entry.groupHandoffReply = ((isHandoff ?? (!entry.embed?.isDotPage?.() && this.options.shouldEndGroupTaskOnReply?.(text) === true)) || releasesBarrier)
       ? messageId
       : undefined
   }

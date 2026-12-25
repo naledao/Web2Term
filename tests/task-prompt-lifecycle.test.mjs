@@ -621,4 +621,25 @@ test('reportGroupReply holds groupTurn open during pending background continuati
   assert.equal(host.groupTurn, null)
   assert.equal(settled.at(-1).options, undefined)
   assert.equal(entry.groupHandoffReply, 'msg-4')
+
+  // Plain text releasing a waiting join barrier waits for pending background work, then marks groupHandoffReply on finalize.
+  isHandoff = false
+  let releasesBarrier = true
+  host.options.willReleaseGroupJoinBarrier = turnId => releasesBarrier && turnId === 'turn-4'
+  host.groupTurn = { id: 'turn-4', entry, conversationId: 'conv-1' }
+  host.reportGroupReply(entry, 'msg-5', '仍在等待后台任务', 'turn-4')
+  assert.equal(host.groupTurn?.id, 'turn-4', 'barrier-release fallback must not bypass pending continuation')
+  assert.equal(entry.groupHandoffReply, undefined)
+  bgPending = false
+  host.reconcileDeferredGroupTurn()
+  assert.equal(host.groupTurn, null)
+  assert.equal(entry.groupHandoffReply, 'msg-5')
+
+  // When nothing is pending, a plain-text reply releasing a barrier marks groupHandoffReply immediately.
+  host.options.willReleaseGroupJoinBarrier = turnId => releasesBarrier && turnId === 'turn-5'
+  host.groupTurn = { id: 'turn-5', entry, conversationId: 'conv-1' }
+  host.reportGroupReply(entry, 'msg-6', '纯文本汇总结果', 'turn-5')
+  assert.equal(host.groupTurn, null)
+  assert.equal(entry.groupHandoffReply, 'msg-6')
+  releasesBarrier = false
 })

@@ -793,19 +793,21 @@ function matchHandoffContainsRange(
   return { range: null, ambiguous: [] }
 }
 
-function parseTrailingHandoffLine(
-  cleanedText: string,
-  agents: ReadonlyArray<Pick<GroupAgent, 'id' | 'name' | 'muted'>>
-): { mode: GroupRelayActionMode; payload: string; ranges: GroupMentionRange[]; ambiguous: GroupMentionRange[] } | null {
-  const lines = cleanedText.split(/\r?\n/).map(line => line.trim())
-  while (lines.length && !lines[lines.length - 1]) lines.pop()
-  while (lines.length && HANDOFF_TRAILING_COMPLETION_RE.test(lines[lines.length - 1])) {
-    lines.pop()
-    while (lines.length && !lines[lines.length - 1]) lines.pop()
-  }
-  const lastLine = lines.length ? stripOuterEmphasis(lines[lines.length - 1]) : ''
-  const match = HANDOFF_LINE_RE.exec(lastLine)
+type ParsedHandoffLine = {
+  mode: GroupRelayActionMode
+  payload: string
+  ranges: GroupMentionRange[]
+  ambiguous: GroupMentionRange[]
+}
+
+function parseHandoffLine(
+  rawLine: string,
+  agents: ReadonlyArray<Pick<GroupAgent, 'id' | 'name' | 'muted'>>,
+  onlyMarker?: typeof GROUP_HANDOFF_MARKER | typeof GROUP_JOIN_MARKER
+): ParsedHandoffLine | null {
+  const match = HANDOFF_LINE_RE.exec(stripOuterEmphasis(rawLine))
   if (!match) return null
+  if (onlyMarker && match[1] !== onlyMarker) return null
   const mode: GroupRelayActionMode = match[1] === GROUP_JOIN_MARKER ? 'join' : 'handoff'
   const payload = match[2].trim()
   if (!payload.startsWith('@')) return null
@@ -833,13 +835,59 @@ function parseTrailingHandoffLine(
   return { mode, payload, ranges: leading, ambiguous }
 }
 
+function parseTrailingHandoffLine(
+  cleanedText: string,
+  agents: ReadonlyArray<Pick<GroupAgent, 'id' | 'name' | 'muted'>>
+): ParsedHandoffLine | null {
+  const lines = cleanedText.split(/\r?\n/).map(line => line.trim())
+  while (lines.length && !lines[lines.length - 1]) lines.pop()
+  while (lines.length && HANDOFF_TRAILING_COMPLETION_RE.test(lines[lines.length - 1])) {
+    lines.pop()
+    while (lines.length && !lines[lines.length - 1]) lines.pop()
+  }
+  const lastLine = lines.length ? lines[lines.length - 1] : ''
+  return parseHandoffLine(lastLine, agents)
+}
+
+/**
+ * Fallback for replies where a model puts 【汇总】@成员名 on the first standalone line
+ * (outside code blocks/quotes) instead of the trailing line. 【交接】 remains trailing-only.
+ */
+function parseLeadingJoinLine(
+  rawText: string,
+  cleanedText: string,
+  agents: ReadonlyArray<Pick<GroupAgent, 'id' | 'name' | 'muted'>>
+): ParsedHandoffLine | null {
+  const rawLines = rawText.split(/\r?\n/).map(line => line.trim())
+  const cleanedLines = cleanedText.split(/\r?\n/).map(line => line.trim())
+  let index = 0
+  while (index < rawLines.length && !rawLines[index]) index++
+  while (index < rawLines.length && HANDOFF_TRAILING_COMPLETION_RE.test(rawLines[index])) {
+    index++
+    while (index < rawLines.length && !rawLines[index]) index++
+  }
+  if (index >= rawLines.length || index >= cleanedLines.length) return null
+  // Reject lines masked out as code/indented blocks or modified by code masking.
+  if (!cleanedLines[index] || rawLines[index] !== cleanedLines[index]) return null
+  return parseHandoffLine(cleanedLines[index], agents, GROUP_JOIN_MARKER)
+}
+
+function parseRelayHandoffLine(
+  rawText: string,
+  cleanedText: string,
+  agents: ReadonlyArray<Pick<GroupAgent, 'id' | 'name' | 'muted'>>
+): ParsedHandoffLine | null {
+  return parseTrailingHandoffLine(cleanedText, agents) ?? parseLeadingJoinLine(rawText, cleanedText, agents)
+}
+
 export function extractRelayAction(
   replyText: string,
   selfAgentId: string,
   agents: ReadonlyArray<Pick<GroupAgent, 'id' | 'name' | 'muted'>>
 ): { mode: GroupRelayActionMode; targetIds: string[] } {
-  const cleaned = maskCode(replyText)
-  const handoff = parseTrailingHandoffLine(cleaned, agents)
+  const raw = String(replyText ?? '')
+  const cleaned = maskCode(raw)
+  const handoff = parseRelayHandoffLine(raw, cleaned, agents)
   if (!handoff || !handoff.ranges.length) return { mode: 'handoff', targetIds: [] }
   const byId = new Map(agents.map(agent => [agent.id, agent]))
   const seen = new Set<string>()
@@ -878,7 +926,7 @@ export function diagnoseRelayMentions(
 ): { targetIds: string[]; skipped: RelayMentionDiagnostic[] } {
   const raw = String(replyText ?? '')
   const cleaned = maskCode(raw)
-  const handoff = parseTrailingHandoffLine(cleaned, agents)
+  const handoff = parseRelayHandoffLine(raw, cleaned, agents)
   const byId = new Map(agents.map(agent => [agent.id, agent]))
   const skipped: RelayMentionDiagnostic[] = []
   const seenSkipped = new Set<string>()
@@ -1144,7 +1192,7 @@ export function formatGroupDeltaPrompt(options: FormatGroupDeltaOptions): Format
     const depth = options.relayDepth ?? 0
     const maxTurns = options.maxRelayTurns ?? GROUP_MAX_RELAY_TURNS_DEFAULT
     const limitLabel = maxTurns === GROUP_MAX_RELAY_TURNS_UNLIMITED ? '当前第 ' + depth + ' 棒，无上限' : '当前第 ' + depth + '/' + maxTurns + ' 棒'
-    headerLines.push('自动接力模式（' + limitLabel + '）：正文中 @对方仅作引用或说明后续计划，不会触发发言；只有现在就要立刻交接时，才在回复最后单独一行写「【交接】@对方名称」（并行交接多人时用空格分隔，例如「【交接】@A @B」；并行任务完成后需等待同批成员齐备再统一汇总时，用「【汇总】@汇总者名称」）。仍有可用工具可自行核实时不要提前交接。')
+    headerLines.push('自动接力模式（' + limitLabel + '）：正文中 @对方仅作引用或说明后续计划，不会触发发言；只有现在就要立刻交接时，才在回复最后单独一行写「【交接】@对方名称」（并行交接多人时用空格分隔，例如「【交接】@A @B」；并行任务完成后需等待同批成员齐备再统一汇总时，用「【汇总】@汇总者名称」）。请勿写在首行；需要结束本轮并交接/汇总时，首行写「【任务完成】」，正文结束后最后单独一行再写「【交接】@成员名」或「【汇总】@成员名」。仍有可用工具可自行核实时不要提前交接。')
   }
   if (options.isAutoRelay && options.triggerSenderName) {
     headerLines.push('【本轮触发】' + options.triggerSenderName + ' 在群聊中交接给了你。')
@@ -1162,7 +1210,7 @@ export function formatGroupDeltaPrompt(options: FormatGroupDeltaOptions): Format
   const parallelPeers = (options.parallelPeers ?? []).filter(Boolean)
   if (parallelPeers.length > 0) {
     const joinHint = options.group.dispatchMode === 'auto_relay'
-      ? '若需要等本批并行成员全部完成后再交给某人统一审查/汇总，请在回复末行改用「【汇总】@成员名」；否则正常用「【交接】@成员名」立即交接。'
+      ? '若需要等本批并行成员全部完成后再交给某人统一审查/汇总，请在回复末行改用「【汇总】@成员名」；否则正常用「【交接】@成员名」立即交接。请勿把「【汇总】」或「【交接】」写在首行；若需同时标记完成，首行写「【任务完成】」，末尾单独一行再写「【汇总】@成员名」或「【交接】@成员名」。'
       : '请专注自身分工，避免重复他人工作。'
     const peerList = parallelPeers.length > 10
       ? `${parallelPeers.slice(0, 10).join('、')} 等 ${parallelPeers.length} 人`

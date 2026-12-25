@@ -1600,6 +1600,32 @@ export class GroupManager {
     return extractRelayAction(text, agent.id, agents).targetIds.length > 0
   }
 
+  /** Whether finalizing this agent's active delivery will immediately release a waiting parallel 【汇总】 barrier. */
+  willReleaseJoinBarrier(sessionId: string, groupTurnId: string): boolean {
+    const agent = this.deps.store.getAgentBySessionId(sessionId)
+    if (!agent) return false
+    const group = this.deps.store.getGroup(agent.groupId)
+    if (!group || group.archivedAt !== null || this.resetting.has(group.id)) return false
+    if (group.dispatchMode !== 'auto_relay') return false
+    const active = this.activeReplyMessages.get(agent.id)
+    if (!active || active.id !== groupTurnId || active.groupId !== group.id || !active.batchId || active.abort.signal.aborted) {
+      return false
+    }
+    const list = this.deliveries.get(group.id) ?? []
+    const hasWaitingBarrier = list.some(item =>
+      item !== active &&
+      !item.abort.signal.aborted &&
+      item.status === 'waiting' &&
+      item.waitForBatchId === active.batchId
+    )
+    if (!hasWaitingBarrier) return false
+    return !list.some(other =>
+      other !== active &&
+      other.batchId === active.batchId &&
+      this.isActive(other)
+    )
+  }
+
   onAgentSendAnchored(sessionId: string, groupTurnId: string, conversationId: string | null, baselineReplyId: string | null): void {
     const agent = this.deps.store.getAgentBySessionId(sessionId)
     if (!agent) return

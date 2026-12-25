@@ -1580,6 +1580,8 @@ function createSession(
     },
     shouldEndGroupTaskOnReply: text =>
       runtime?.getGroupId() ? groupManager?.shouldEndTaskForHandoff(runtime.id, text) === true : false,
+    willReleaseGroupJoinBarrier: groupTurnId =>
+      runtime?.getGroupId() ? groupManager?.willReleaseJoinBarrier(runtime.id, groupTurnId) === true : false,
     onGroupTurnStopped: (groupTurnId, error) => {
       if (runtime?.getGroupId()) groupManager?.onAgentTurnStopped(runtime.id, groupTurnId, error)
     },
