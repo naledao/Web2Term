@@ -1593,10 +1593,11 @@ export class ChatGptEmbed {
     } catch { return false }
   }
 
-  async reloadAndWaitReady(timeoutMs = 15_000): Promise<boolean> {
+  async reloadAndWaitReady(timeoutMs = 20_000): Promise<boolean> {
     const contents = this.liveContents()
     if (!contents) return false
-    return new Promise<boolean>((resolve) => {
+    const deadline = Date.now() + Math.max(1_000, timeoutMs)
+    const loaded = await new Promise<boolean>((resolve) => {
       let settled = false
       const finish = (ok: boolean): void => {
         if (settled) return
@@ -1607,14 +1608,15 @@ export class ChatGptEmbed {
         resolve(ok)
       }
       const onFinish = (): void => {
-        void this.installInterceptor().then(() => {
-          finish(!contents.isDestroyed() && this.liveContents() === contents)
-        })
+        void this.installInterceptor().then(
+          () => finish(!contents.isDestroyed() && this.liveContents() === contents),
+          () => finish(false)
+        )
       }
       const onFail = (_event: unknown, _code: number, _desc: string, _url: string, isMainFrame: boolean): void => {
         if (isMainFrame) finish(false)
       }
-      const timer = setTimeout(() => finish(false), Math.max(1_000, timeoutMs))
+      const timer = setTimeout(() => finish(false), Math.max(1_000, deadline - Date.now()))
       contents.once('did-finish-load', onFinish)
       contents.once('did-fail-load', onFail)
       try {
@@ -1623,6 +1625,24 @@ export class ChatGptEmbed {
         finish(false)
       }
     })
+    if (!loaded || contents.isDestroyed() || this.liveContents() !== contents) return false
+    let onConversation = false
+    try {
+      onConversation = this.conversationIdAtUrl(contents.getURL()) !== null
+    } catch { onConversation = false }
+    if (!onConversation) return true
+    // SPAs such as ChatGPT emit did-finish-load before fetching and rendering conversation turns.
+    while (Date.now() < deadline) {
+      if (contents.isDestroyed() || this.liveContents() !== contents) return false
+      const snapshot = await this.readSyncSnapshot({ maxTurns: 1 })
+      if (snapshot && (snapshot.recentTurns.length > 0 || snapshot.generating === 'active' || Boolean(snapshot.replyError))) {
+        return true
+      }
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) break
+      await new Promise<void>(resolve => setTimeout(resolve, Math.min(350, remaining)))
+    }
+    return !contents.isDestroyed() && this.liveContents() === contents
   }
 
   navigate(input: string): boolean {

@@ -1824,7 +1824,9 @@ export class GroupManager {
       return {
         outcome: 'no-new-reply',
         baselineFound: false,
-        message: '原网页未找到锚点，也没有发现尚未同步的新回复。'
+        message: snapshot.recentTurns.length === 0
+          ? '原网页未找到锚点，也未读取到已渲染的回复（页面可能仍在加载，请稍后再点「核对/同步」）。'
+          : '原网页未找到锚点，也没有发现尚未同步的新回复。'
       }
     }
     return {

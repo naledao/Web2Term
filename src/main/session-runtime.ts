@@ -1516,7 +1516,12 @@ export class SessionRuntime {
         if (isActive() && groupSend?.entry === entry && matchesGroupSend) {
           this.groupTurn = { id: groupSend!.request.groupTurnId, entry, conversationId: entry.conversationId }
         } else if (isActive() && !groupSubmission) {
-          this.interruptGroupTurn(entry)
+          const reason = scheduledRunId !== undefined || submission?.id.startsWith('user:scheduled:') === true
+            ? '定时任务触发了新消息，已中断群聊监听。可点「核对/同步」查看原网页回复。'
+            : submission?.kind === 'clarification'
+              ? '已在原网页提交了问题回答，已中断群聊监听。可点「核对/同步」查看原网页回复。'
+              : '在原网页手动发送了新消息，已中断群聊监听。可点「核对/同步」查看原网页回复。'
+          this.interruptGroupTurn(entry, reason)
         }
         if (platform.id === 'chatgpt' && entry.conversationId?.startsWith('dot:') && !entry.embed?.getInterceptorStatus().enabled) {
           if (!groupSubmission && this._groupId) this.options.onGroupDirectUserMessage?.(cleanFocusUserText(text))
@@ -1640,12 +1645,16 @@ export class SessionRuntime {
         if (!current()) return
         const owner = this.reviewOwner(platform.id, call.conversationId)
         const observe = this.observeFocusTool('read_project_notes', call)
+        const failProjectNotes = (message: string): void => {
+          this.focusChat.stop(platform.id)
+          entry.embed?.completeTask(message)
+          if (this._groupId) this.interruptGroupTurn(entry, message)
+        }
         let request: unknown
         try { request = JSON.parse(call.rawJson) } catch {
           const message = '读取项目说明的 JSON 格式有误，未发送附件。请重新发送任务。'
           observe?.({ status: 'failed', result: message, delivery: 'failed' })
-          this.focusChat.stop(platform.id)
-          this.embed.completeTask(message)
+          failProjectNotes(message)
           return
         }
         const signal = new AbortController().signal
@@ -1654,11 +1663,15 @@ export class SessionRuntime {
           if (result.ok) {
             const version = (request as Record<string, unknown> | null)?.version
             if (typeof version === 'string') void this.noteProjectRulesNotesRead(owner, version)
-          } else this.runner.refreshTerminal(result.message)
+          } else {
+            this.runner.refreshTerminal(result.message)
+            if (current()) failProjectNotes(result.message)
+          }
         }).catch(error => {
           const message = `项目说明附件发送失败：${error instanceof Error ? error.message : String(error)}`
           observe?.({ status: 'failed', result: message, delivery: 'failed' })
           this.runner.refreshTerminal(message)
+          if (current()) failProjectNotes(message)
         })
       },
       onProjectRulesRequest: call => {
@@ -4259,6 +4272,7 @@ export class SessionRuntime {
     if (!notes.projectAttachment || !notes.projectId || projectNotesVersion(notes.projectId, notes.text) !== version) return stopped
     const caption = `【项目补充说明附件】版本 ${version}。请读取 project-notes.md 后继续当前任务。`
     const conversationId = owner.conversationId
+    let failureReason = ''
     const outcome = await this.queueSend<FileSendOutcome>({
       kind: 'tool-result',
       owner,
@@ -4278,7 +4292,7 @@ export class SessionRuntime {
             if (!owns() || queueSignal.aborted) return 'cancelled'
           }
           return await this.embed.sendFileResult({ text: caption, attachments: [staged.attachment] }, randomUUID(), owns,
-            queueSignal, messageId, { conversationId, reviewToken })
+            queueSignal, messageId, { conversationId, reviewToken }, reason => { failureReason = reason })
         } finally { await staged.cleanup() }
       },
       cancelled: () => 'cancelled',
@@ -4286,10 +4300,15 @@ export class SessionRuntime {
     }).completion
     if (outcome === 'cancelled') return stopped
     if (outcome === 'ok') return { ok: true, delivery: 'sent', message: '已发送 project-notes.md。' }
+    const detail = failureReason === 'upload-network-error'
+      ? '附件上传请求失败（连接中断或服务端报错），尚未发送。请检查网络或代理并确认网页未残留失败附件后再重试'
+      : failureReason === 'debugger-detached'
+        ? '页面调试会话中断，附件尚未发送'
+        : outcome
     return {
       ok: false,
       delivery: outcome === 'unknown' || outcome === 'stuck' ? 'unknown' : 'failed',
-      message: `项目说明附件未确认送达（${outcome}），请核对原始对话及附件状态。`
+      message: `项目说明附件未确认送达（${detail}），请核对原始对话及附件状态。`
     }
   }
 

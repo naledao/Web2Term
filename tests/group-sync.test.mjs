@@ -449,3 +449,160 @@ test('onAgentPageReloaded passively sets sync notice when a finished turn appear
   assert.equal(store.getMessage(msg.id).status, 'stopped')
   assert.equal(manager.getSnapshot(group.id).syncNotices?.[msg.id]?.assistantId, 'r_after_reload')
 })
+
+test('syncMessageFromPage distinguishes empty unrendered page from already-synced turns when baseline is missing', async () => {
+  const { manager, store, runtimes } = createHarness()
+  const group = manager.createGroup({ title: '空页提示群', dispatchMode: 'mention' })
+  const coord = manager.addAgent(group.id, { name: '任务协调员', platformId: 'chatgpt' })
+  const runtime = runtimes.get(coord.sessionId)
+
+  manager.sendUserMessage(group.id, { text: '@任务协调员 检查状态' })
+  await tick()
+  const turnId = runtime.calls.sent[0].groupTurnId
+  manager.onAgentSendAnchored(coord.sessionId, turnId, 'conv-1', 'r_old')
+  manager.onAgentTurnStopped(coord.sessionId, turnId, '中断')
+  const msg = store.listMessages(group.id).find(m => m.senderAgentId === coord.id)
+
+  runtime.setSnapshot({
+    origin: 'https://chatgpt.com',
+    path: '/c/conv-1',
+    conversationId: 'conv-1',
+    generating: 'idle',
+    composerHasDraft: false,
+    replyError: null,
+    baselineFound: false,
+    turnsAfterBaseline: [],
+    recentTurns: []
+  })
+  const emptyRes = await manager.syncMessageFromPage(group.id, msg.id)
+  assert.equal(emptyRes.outcome, 'no-new-reply')
+  assert.match(emptyRes.message, /未读取到已渲染的回复/)
+
+  // When a reply exists on page and is already recorded, keep the standard already-synced-style hint.
+  store.updateMessage(msg.id, { status: 'stopped', externalReplyId: null })
+  const otherMsg = store.appendMessage({
+    groupId: group.id,
+    senderKind: 'agent',
+    senderAgentId: coord.id,
+    senderName: coord.name,
+    text: '已同步过',
+    status: 'done',
+    conversationId: 'conv-1',
+    externalReplyId: 'r_done'
+  })
+  assert.ok(otherMsg.id)
+  runtime.setSnapshot({
+    origin: 'https://chatgpt.com',
+    path: '/c/conv-1',
+    conversationId: 'conv-1',
+    generating: 'idle',
+    composerHasDraft: false,
+    replyError: null,
+    baselineFound: false,
+    turnsAfterBaseline: [],
+    recentTurns: [{
+      assistantId: 'r_done',
+      assistantText: '已同步过',
+      userTextPreview: '检查状态',
+      isGenerating: false,
+      matchesPromptHint: false
+    }]
+  })
+  const syncedRes = await manager.syncMessageFromPage(group.id, msg.id)
+  assert.equal(syncedRes.outcome, 'no-new-reply')
+  assert.equal(syncedRes.message, '原网页未找到锚点，也没有发现尚未同步的新回复。')
+})
+
+test('embed reloadAndWaitReady waits for SPA turns on conversation pages and fails cleanly on install error', async () => {
+  const source = ts.createSourceFile('embed.ts', readFileSync(new URL('../src/main/embed.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true)
+  const method = source.statements
+    .find(node => ts.isClassDeclaration(node) && node.name?.text === 'ChatGptEmbed')
+    .members.find(node => node.name?.getText(source) === 'reloadAndWaitReady')
+  const code = compile(`class Embed { ${method.getText(source)} }; module.exports = Embed`)
+  const exports = {}
+  const module = { exports }
+  new Script(code, { filename: 'reloadAndWaitReady.ts' }).runInNewContext({
+    exports,
+    module,
+    Date,
+    Math,
+    Promise,
+    Boolean,
+    setTimeout: (fn) => setTimeout(fn, 0),
+    clearTimeout
+  })
+  const Embed = module.exports
+
+  const makeContents = (url, failOnReload = false) => {
+    const listeners = new Map()
+    return {
+      destroyed: false,
+      reloaded: 0,
+      isDestroyed() { return this.destroyed },
+      getURL() { return url },
+      once(event, fn) { listeners.set(event, fn) },
+      removeListener(event, fn) { if (listeners.get(event) === fn) listeners.delete(event) },
+      reload() {
+        this.reloaded++
+        queueMicrotask(() => {
+          const event = failOnReload ? 'did-fail-load' : 'did-finish-load'
+          const fn = listeners.get(event)
+          listeners.delete(event)
+          if (fn) fn({}, 0, '', url, true)
+        })
+      }
+    }
+  }
+
+  // 1) Conversation page polls until SPA renders turns.
+  let pollCount = 0
+  const convContents = makeContents('https://chatgpt.com/c/conv-1')
+  const convEmbed = Object.assign(new Embed(), {
+    liveContents: () => convContents,
+    installInterceptor: async () => {},
+    conversationIdAtUrl: url => url.includes('/c/') ? 'conv-1' : null,
+    readSyncSnapshot: async () => {
+      pollCount++
+      return {
+        recentTurns: pollCount >= 3 ? [{ assistantId: 'r_1' }] : [],
+        generating: 'idle',
+        replyError: null
+      }
+    }
+  })
+  assert.equal(await convEmbed.reloadAndWaitReady(2_000), true)
+  assert.equal(convContents.reloaded, 1)
+  assert.equal(pollCount, 3)
+
+  // 2) Non-conversation page returns immediately after did-finish-load + installInterceptor.
+  let homePolls = 0
+  const homeContents = makeContents('https://chatgpt.com/')
+  const homeEmbed = Object.assign(new Embed(), {
+    liveContents: () => homeContents,
+    installInterceptor: async () => {},
+    conversationIdAtUrl: () => null,
+    readSyncSnapshot: async () => { homePolls++; return { recentTurns: [], generating: 'idle', replyError: null } }
+  })
+  assert.equal(await homeEmbed.reloadAndWaitReady(2_000), true)
+  assert.equal(homePolls, 0)
+
+  // 3) Main-frame load failure returns false.
+  const failContents = makeContents('https://chatgpt.com/c/conv-1', true)
+  const failEmbed = Object.assign(new Embed(), {
+    liveContents: () => failContents,
+    installInterceptor: async () => {},
+    conversationIdAtUrl: () => 'conv-1',
+    readSyncSnapshot: async () => null
+  })
+  assert.equal(await failEmbed.reloadAndWaitReady(2_000), false)
+
+  // 4) installInterceptor rejection resolves false instead of hanging.
+  const rejectContents = makeContents('https://chatgpt.com/c/conv-1')
+  const rejectEmbed = Object.assign(new Embed(), {
+    liveContents: () => rejectContents,
+    installInterceptor: async () => { throw new Error('inject boom') },
+    conversationIdAtUrl: () => 'conv-1',
+    readSyncSnapshot: async () => null
+  })
+  assert.equal(await rejectEmbed.reloadAndWaitReady(2_000), false)
+})
