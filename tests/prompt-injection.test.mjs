@@ -38,6 +38,7 @@ const background = load('../src/shared/background-tasks.ts', { './autonomous-tas
 const types = load('../src/shared/types.ts', { './file-requests': files, './background-tasks': background })
 const { ConversationTools } = load('../src/main/conversation-tools.ts', {
   '../shared/conversation-tools': load('../src/shared/conversation-tools.ts'),
+  '../shared/platform-accounts': load('../src/shared/platform-accounts.ts'),
   './computer-use-settings': load('../src/main/computer-use-settings.ts'),
   '../shared/prompt-injection': injection
 })
@@ -206,8 +207,8 @@ test('Gemini gets its execution guidance in full prompts, saved-conversation upd
   assert.ok(!types.replyProtocolReminderFor('deepseek').includes(guidance))
 })
 
-test('DeepSeek carries its own concise search and file guidance in prompt routing and reminders', () => {
-  const guidance = '「智能搜索」无法访问当前机器或本地仓库。排查本地代码、文件、配置或环境时，优先输出单个 command JSON（如 rg）核实，勿先联网搜索或猜测实现；read_files 仅传具体普通文件，不传目录。即使触发了搜索或读取失败，仍需核查时只输出 Web2Term JSON，不要改为手动命令清单或提前结束。'
+test('DeepSeek carries its own concise search, anti-loop and file guidance in prompt routing and reminders', () => {
+  const guidance = '「智能搜索」无法访问当前机器或本地仓库。排查本地代码、文件、配置、环境，或遇到接口、参数、schema 报错时，优先输出单个 command JSON 现场核实或探测（如 rg、--help、GraphQL introspection、看报错回显），勿先联网搜索或猜测；确需联网搜索时单轮最多 2 次，拿到可执行线索或连续 2 次无新信息即停止。遇多待办或方案不定时，先推进最阻塞的一个最小只读步骤（不确定最优参数时先取最小可行值），不在多个等价方案或是否打包长脚本间反复权衡，也不再求证已确认不可用的字段或参数。read_files 仅传具体普通文件，不传目录。确定本轮第一条合法可执行请求后立即结束思考并输出 Web2Term JSON，不在思考中重复改写草稿；即使触发了搜索或读取失败，仍需核查时只输出 Web2Term JSON，不要改为手动命令清单或提前结束。'
   const full = types.buildTerminalPromptParts(linux, tools, 'deepseek').prefix
   const updated = planInjection(sent(null, planInjection(null, prefix(), 'deepseek')), full, 'deepseek')
   assert.equal(updated.mode, 'delta')
@@ -215,6 +216,8 @@ test('DeepSeek carries its own concise search and file guidance in prompt routin
   assert.ok(types.replyProtocolReminderFor('deepseek').includes(guidance))
   assert.ok(!types.replyProtocolReminderFor('chatgpt').includes(guidance))
   assert.ok(!types.replyProtocolReminderFor('gemini').includes(guidance))
+  assert.ok(!types.buildTerminalPromptParts(linux, tools, 'chatgpt').prefix.includes(guidance))
+  assert.ok(!types.buildTerminalPromptParts(linux, tools, 'gemini').prefix.includes(guidance))
 })
 
 test('confirmed short reminders count context once while planned prefixes commit their own full size', () => {

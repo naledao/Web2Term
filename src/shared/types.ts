@@ -1340,7 +1340,7 @@ const MULTI_TERMINAL_REMINDER = '当前对话已挂载多个终端；调用 comm
 
 const GEMINI_EXECUTION_GUIDANCE = '通过普通回复中的 JSON 代码块提交 Web2Term 的 command 和当前已启用的 read_files 等请求。Web2Term 在网页外执行并回传。Gemini 网页的搜索或原生工具额度只适用于网页工具，额度用完时仍按 Web2Term 协议提交当前可用的请求。'
 const GEMINI_REPLY_PROTOCOL_REMINDER = REPLY_PROTOCOL_REMINDER.trimEnd() + '\n' + GEMINI_EXECUTION_GUIDANCE + '\n\n'
-const DEEPSEEK_EXECUTION_GUIDANCE = '「智能搜索」无法访问当前机器或本地仓库。排查本地代码、文件、配置或环境时，优先输出单个 command JSON（如 rg）核实，勿先联网搜索或猜测实现；read_files 仅传具体普通文件，不传目录。即使触发了搜索或读取失败，仍需核查时只输出 Web2Term JSON，不要改为手动命令清单或提前结束。'
+const DEEPSEEK_EXECUTION_GUIDANCE = '「智能搜索」无法访问当前机器或本地仓库。排查本地代码、文件、配置、环境，或遇到接口、参数、schema 报错时，优先输出单个 command JSON 现场核实或探测（如 rg、--help、GraphQL introspection、看报错回显），勿先联网搜索或猜测；确需联网搜索时单轮最多 2 次，拿到可执行线索或连续 2 次无新信息即停止。遇多待办或方案不定时，先推进最阻塞的一个最小只读步骤（不确定最优参数时先取最小可行值），不在多个等价方案或是否打包长脚本间反复权衡，也不再求证已确认不可用的字段或参数。read_files 仅传具体普通文件，不传目录。确定本轮第一条合法可执行请求后立即结束思考并输出 Web2Term JSON，不在思考中重复改写草稿；即使触发了搜索或读取失败，仍需核查时只输出 Web2Term JSON，不要改为手动命令清单或提前结束。'
 const DEEPSEEK_REPLY_PROTOCOL_REMINDER = REPLY_PROTOCOL_REMINDER.trimEnd() + '\n' + DEEPSEEK_EXECUTION_GUIDANCE + '\n\n'
 
 export function replyProtocolReminderFor(platformId?: string, multiTerminal = false): string {
