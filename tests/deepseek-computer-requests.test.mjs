@@ -1,3 +1,4 @@
+import { normalizeGroupTurnToken } from '../src/shared/group-chat.ts'
 import { progressVmModules } from './fixtures/progress-vm-modules.mjs'
 // User-run only: node --test tests/deepseek-computer-requests.test.mjs
 // Actual injected scanner and main bridge/coordinator with synthetic DOM, timers and storage.
@@ -778,7 +779,7 @@ const Embed = actualClass('../src/main/embed.ts', 'ChatGptEmbed', ['handlePageRe
   'endTask', 'completeTask', 'resetTaskPrompt', 'clearPendingConversationReports', 'conversationIdAtPath', 'conversationIdAtUrl'], {
   randomUUID,
   setTimeout, clearTimeout,
-  INTERCEPTOR_LOG_TAG: '[cmd-terminal] ', console: { info() {}, warn() {} }, writeReplyDiagnostic() {}, writePromptDiagnostic() {},
+  normalizeGroupTurnToken, INTERCEPTOR_LOG_TAG: '[cmd-terminal] ', console: { info() {}, warn() {} }, writeReplyDiagnostic() {}, writePromptDiagnostic() {},
   conversationIdOf: (platform, url) => platform.conversationIdFromPath(new URL(url).pathname)
 })
 function mainFixture(conversationId = '0123456789abcdef') {

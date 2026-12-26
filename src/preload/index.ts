@@ -1,4 +1,5 @@
 import type { DesktopInputWarning, EmergencyStopState, EmergencyStopResetResult } from '../shared/emergency-stop'
+import type { MountedTerminalsState } from '../shared/mounted-terminals'
 import type { QqMailResult, QqMailSettings, QqMailSettingsDraft } from '../shared/qq-mail'
 import type { ToolboxInvocation } from '../shared/toolbox'
 import type { ComputerUseCapability } from '../shared/computer-use'
@@ -716,6 +717,50 @@ removeConversation: (id: string): Promise<Conversation[]> =>
       ipcRenderer.removeListener(IpcChannels.extraTerminalsChanged, handler)
     }
   },
+  getMountedTerminals: (): Promise<MountedTerminalsState> =>
+    ipcRenderer.invoke(IpcChannels.mountedTerminalsGet),
+  addLocalMountedTerminal: (sessionId: string, cwd: string, role?: string): Promise<MountedTerminalsState> =>
+    ipcRenderer.invoke(IpcChannels.mountedTerminalAddLocal, sessionId, cwd, role ?? ''),
+  addSshMountedTerminal: (sessionId: string, draft: SshHostDraft, role?: string): Promise<MountedTerminalsState> =>
+    ipcRenderer.invoke(IpcChannels.mountedTerminalAddSsh, sessionId, draft, role ?? ''),
+  addWeb2termMountedTerminal: (sessionId: string, device: { agentId: string; deviceName: string; shellKind?: 'windows' | 'posix' }, role?: string): Promise<MountedTerminalsState> =>
+    ipcRenderer.invoke(IpcChannels.mountedTerminalAddWeb2term, sessionId, device, role ?? ''),
+  connectSshMountedTerminal: (id: string, draft: SshHostDraft): Promise<MountedTerminalsState> =>
+    ipcRenderer.invoke(IpcChannels.mountedTerminalConnectSsh, id, draft),
+  disconnectSshMountedTerminal: (id: string): Promise<MountedTerminalsState> =>
+    ipcRenderer.invoke(IpcChannels.mountedTerminalDisconnectSsh, id),
+  reconnectMountedTerminal: (id: string): Promise<MountedTerminalsState> =>
+    ipcRenderer.invoke(IpcChannels.mountedTerminalReconnect, id),
+  resetMountedTerminal: (id: string): Promise<MountedTerminalsState> =>
+    ipcRenderer.invoke(IpcChannels.mountedTerminalReset, id),
+  closeWeb2termMountedTerminal: (id: string): Promise<MountedTerminalsState> =>
+    ipcRenderer.invoke(IpcChannels.mountedTerminalCloseWeb2term, id),
+  removeMountedTerminal: (id: string): Promise<MountedTerminalsState> =>
+    ipcRenderer.invoke(IpcChannels.mountedTerminalRemove, id),
+  setMountedTerminalRole: (id: string, role: string): Promise<MountedTerminalsState> =>
+    ipcRenderer.invoke(IpcChannels.mountedTerminalSetRole, id, role),
+  setMountedTerminalCwd: (id: string, path: string): Promise<MountedTerminalsState> =>
+    ipcRenderer.invoke(IpcChannels.mountedTerminalSetCwd, id, path),
+  setMountedTerminalSendDelay: (id: string, seconds: number): Promise<MountedTerminalsState> =>
+    ipcRenderer.invoke(IpcChannels.mountedTerminalSetSendDelay, id, seconds),
+  sendMountedTerminalInput: (id: string, text: string): Promise<void> =>
+    ipcRenderer.invoke(IpcChannels.mountedTerminalInput, id, text),
+  interruptMountedTerminal: (id: string): Promise<void> =>
+    ipcRenderer.invoke(IpcChannels.mountedTerminalInterrupt, id),
+  onMountedTerminalsChanged: (listener: (state: MountedTerminalsState) => void): (() => void) => {
+    const handler = (_event: IpcRendererEvent, state: MountedTerminalsState): void => listener(state)
+    ipcRenderer.on(IpcChannels.mountedTerminalsChanged, handler)
+    return () => {
+      ipcRenderer.removeListener(IpcChannels.mountedTerminalsChanged, handler)
+    }
+  },
+  onFocusTerminal: (listener: (terminalId: string) => void): (() => void) => {
+    const handler = (_event: IpcRendererEvent, terminalId: string): void => listener(terminalId)
+    ipcRenderer.on(IpcChannels.focusTerminal, handler)
+    return () => {
+      ipcRenderer.removeListener(IpcChannels.focusTerminal, handler)
+    }
+  },
 
   selectDirectory: (): Promise<string | null> =>
     ipcRenderer.invoke(IpcChannels.dialogSelectDirectory),
@@ -919,10 +964,22 @@ removeConversation: (id: string): Promise<Conversation[]> =>
   unarchiveGroup: (groupId) => ipcRenderer.invoke(IpcChannels.groupUnarchive, groupId),
   deleteArchivedGroup: (groupId) => ipcRenderer.invoke(IpcChannels.groupDeletePermanently, groupId),
   addGroupAgent: (groupId, draft) => ipcRenderer.invoke(IpcChannels.groupAddAgent, groupId, draft),
+  addGroupAgentsBatch: (groupId, drafts) => ipcRenderer.invoke(IpcChannels.groupAddAgentsBatch, groupId, drafts),
   addExistingSessionToGroup: (groupId, sessionId, options) => ipcRenderer.invoke(IpcChannels.groupAddExistingSession, groupId, sessionId, options),
   addGroupPlatformAccount: (platformId, label) => ipcRenderer.invoke(IpcChannels.groupAddPlatformAccount, platformId, label),
   updateGroupAgent: (agentId, patch) => ipcRenderer.invoke(IpcChannels.groupUpdateAgent, agentId, patch),
   setGroupAgentCwd: (agentId, cwd) => ipcRenderer.invoke(IpcChannels.groupSetAgentCwd, agentId, cwd),
+  getGroupAgentTerminals: (sessionId) => ipcRenderer.invoke(IpcChannels.groupAgentTerminalsGet, sessionId),
+  addGroupAgentLocalTerminal: (sessionId, cwd, role = '') => ipcRenderer.invoke(IpcChannels.groupAgentTerminalAddLocal, sessionId, cwd, role),
+  addGroupAgentSshTerminal: (sessionId, draft, role = '') => ipcRenderer.invoke(IpcChannels.groupAgentTerminalAddSsh, sessionId, draft, role),
+  addGroupAgentWeb2termTerminal: (sessionId, device, role = '') => ipcRenderer.invoke(IpcChannels.groupAgentTerminalAddWeb2term, sessionId, device, role),
+  removeGroupAgentTerminal: (sessionId, terminalId) => ipcRenderer.invoke(IpcChannels.groupAgentTerminalRemove, sessionId, terminalId),
+  setGroupAgentTerminalRole: (sessionId, terminalId, role) => ipcRenderer.invoke(IpcChannels.groupAgentTerminalSetRole, sessionId, terminalId, role),
+  setGroupAgentTerminalCwd: (sessionId, terminalId, path) => ipcRenderer.invoke(IpcChannels.groupAgentTerminalSetCwd, sessionId, terminalId, path),
+  reconnectGroupAgentTerminal: (sessionId, terminalId) => ipcRenderer.invoke(IpcChannels.groupAgentTerminalReconnect, sessionId, terminalId),
+  resetGroupAgentTerminal: (sessionId, terminalId) => ipcRenderer.invoke(IpcChannels.groupAgentTerminalReset, sessionId, terminalId),
+  disconnectGroupAgentSshTerminal: (sessionId, terminalId) => ipcRenderer.invoke(IpcChannels.groupAgentTerminalDisconnectSsh, sessionId, terminalId),
+  closeGroupAgentWeb2termTerminal: (sessionId, terminalId) => ipcRenderer.invoke(IpcChannels.groupAgentTerminalCloseWeb2term, sessionId, terminalId),
   createGroupAgentWorktree: (agentId, options) => ipcRenderer.invoke(IpcChannels.groupCreateAgentWorktree, agentId, options),
   removeGroupAgentWorktree: (agentId, options) => ipcRenderer.invoke(IpcChannels.groupRemoveAgentWorktree, agentId, options),
   getGroupAgentWorktreeStatus: (agentId) => ipcRenderer.invoke(IpcChannels.groupGetAgentWorktreeStatus, agentId),
@@ -933,6 +990,8 @@ removeConversation: (id: string): Promise<Conversation[]> =>
   dismissGroupRoleSyncUndo: (groupId, expectedAt) => ipcRenderer.invoke(IpcChannels.groupDismissRoleSyncUndo, groupId, expectedAt),
   unloadGroupAgentPages: (agentId) => ipcRenderer.invoke(IpcChannels.groupUnloadAgentPages, agentId),
   sendGroupMessage: (groupId, draft) => ipcRenderer.invoke(IpcChannels.groupSendMessage, groupId, draft),
+  readGroupAttachment: (attachmentId) => ipcRenderer.invoke(IpcChannels.groupAttachmentRead, attachmentId),
+  saveGroupAttachment: (attachmentId) => ipcRenderer.invoke(IpcChannels.groupAttachmentSave, attachmentId),
   notifyGroupComposerTyping: (groupId) => { ipcRenderer.send(IpcChannels.groupComposerTyping, groupId) },
   forceGroupAgentSpeak: (groupId, agentId, hint) => ipcRenderer.invoke(IpcChannels.groupForceAgentSpeak, groupId, agentId, hint),
   retryGroupMessage: (groupId, messageId) => ipcRenderer.invoke(IpcChannels.groupRetryMessage, groupId, messageId),

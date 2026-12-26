@@ -48,6 +48,7 @@ const { ScheduledTasks } = load('../src/main/scheduled-tasks.ts', {
   './scheduled-task-store': scheduledTaskStoreMod
 })
 const { ConversationStore } = load('../src/main/db.ts', {
+  '../shared/mounted-terminals': load('../src/shared/mounted-terminals.ts'),
   '../shared/focus-chat': focusChat,
   '../shared/focus-review': load('../src/shared/focus-review.ts'),
   '../shared/deepseek-question': deepseekQuestion,

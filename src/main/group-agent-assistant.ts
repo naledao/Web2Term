@@ -9,8 +9,11 @@ import {
   buildAgentAssistantInitialPrompt,
   buildRoleSyncAssistantFollowUpPrompt,
   buildRoleSyncAssistantInitialPrompt,
+  buildTeamDesignAssistantFollowUpPrompt,
+  buildTeamDesignAssistantInitialPrompt,
   parseAgentDraftFromReply,
-  parseRoleUpdatesFromReply
+  parseRoleUpdatesFromReply,
+  parseTeamDraftFromReply
 } from '../shared/group-agent-assistant'
 import type {
   GroupAgentAssistantContextMember,
@@ -355,10 +358,14 @@ class AssistantSession {
     const prompt = this.hasSentPrompt
       ? (mode === 'sync_roles'
         ? buildRoleSyncAssistantFollowUpPrompt(userText)
-        : buildAgentAssistantFollowUpPrompt(userText))
+        : mode === 'team_design'
+          ? buildTeamDesignAssistantFollowUpPrompt(userText, request.context.teamDesign?.expectedCount)
+          : buildAgentAssistantFollowUpPrompt(userText))
       : (mode === 'sync_roles'
         ? buildRoleSyncAssistantInitialPrompt(userText, request.context)
-        : buildAgentAssistantInitialPrompt(userText, request.context))
+        : mode === 'team_design'
+          ? buildTeamDesignAssistantInitialPrompt(userText, request.context)
+          : buildAgentAssistantInitialPrompt(userText, request.context))
     const roleMembers = mode === 'sync_roles'
       ? request.context.existingAgents.map(agent => ({
           id: agent.id,
@@ -685,6 +692,18 @@ class AssistantSession {
                 displayText: parsed.displayText,
                 draft: null,
                 roleUpdates: parsed.roleUpdates,
+                createdAt: Date.now()
+              })
+            } else if (pending.mode === 'team_design') {
+              const parsed = parseTeamDraftFromReply(pending.lastAnswer)
+              this.pushMessage({
+                id: randomUUID(),
+                role: 'assistant',
+                text: pending.lastAnswer,
+                displayText: parsed.displayText,
+                draft: null,
+                teamDraft: parsed.teamDraft,
+                ...(parsed.truncated ? { teamDraftTruncated: true } : {}),
                 createdAt: Date.now()
               })
             } else {

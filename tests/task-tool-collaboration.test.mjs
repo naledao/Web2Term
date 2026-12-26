@@ -35,7 +35,7 @@ const { supportsComputerUsePlatform } = load('../src/shared/computer-use.ts', {
   './computer-progress': progressVmModules['../shared/computer-progress'],
   './computer-use-protocol': load('../src/shared/computer-use-protocol.ts')
 })
-const Runtime = methods('../src/main/session-runtime.ts', 'SessionRuntime', ['taskToolMachine', 'taskToolCurrent', 'routeTaskCommand', 'flushTaskTools', 'advanceComputerUse', 'noteAutonomousReply', 'keepDesktopLease', 'canRunConversationInBackground', 'completeComputerTaskFromModel'],
+const Runtime = methods('../src/main/session-runtime.ts', 'SessionRuntime', ['anyTerminalSupportsFiles', 'taskToolMachine', 'taskToolCurrent', 'routeTaskCommand', 'flushTaskTools', 'advanceComputerUse', 'noteAutonomousReply', 'keepDesktopLease', 'canRunConversationInBackground', 'completeComputerTaskFromModel'],
   { ...progressVmModules['../shared/task-presentation'], supportsComputerUsePlatform })
 const Embed = methods('../src/main/embed.ts', 'ChatGptEmbed', ['conversationIdAtPath', 'taskActionSource'])
 const plain = value => JSON.parse(JSON.stringify(value))

@@ -38,6 +38,7 @@ const Runtime = new Script(compiled).runInNewContext({
 function fixture(platformId = 'deepseek', initialSendDelaySeconds, initialSendDelayCustomized) {
   let state = { sendDelaySeconds: 0 }
   let summaries = 0
+  const mountedDelays = []
   const runner = {
     setSendDelay(seconds) { state = { sendDelaySeconds: seconds }; return state },
     getTerminalState: () => ({ ...state, cwd: '' }), getAutomation: () => ({ paused: false })
@@ -61,9 +62,10 @@ function fixture(platformId = 'deepseek', initialSendDelaySeconds, initialSendDe
     environment: {}, options: { onSummaryChanged() { summaries++ } },
     taskRunning: () => false, interruptTaskControl() {}, syncWindowsHelperDemand() {},
     loadEmbed: id => embeds.get(id).embed, toolPrompt: () => '', applyVisibility() {},
-    send() {}, syncAutonomousTask() {}
+    mountedTerminals: { notifyDefaultSendDelayChanged() { mountedDelays.push(runtime.preferredSendDelaySeconds) } },
+    send() {}, syncAutonomousTask() {}, syncActiveCommandBadge() {}
   })
-  return { runtime, state: () => state, summaries: () => summaries }
+  return { runtime, mountedDelays, state: () => state, summaries: () => summaries }
 }
 
 test('new sessions use their platform default and follow every platform switch', () => {
@@ -71,10 +73,11 @@ test('new sessions use their platform default and follow every platform switch',
     const f = fixture(startingPlatform)
     assert.equal(f.state().sendDelaySeconds, startingPlatform === 'deepseek' ? 9 : 3)
     for (const platform of ['chatgpt', 'deepseek', 'claude', 'gemini', 'deepseek']) {
-      f.runtime.switchPlatform(platform)
+      const changed = f.runtime.switchPlatform(platform)
       const expected = platform === 'deepseek' ? 9 : 3
       assert.equal(f.state().sendDelaySeconds, expected, `${startingPlatform} -> ${platform}`)
       assert.equal(f.runtime.preferredSendDelaySeconds, expected)
+      if (changed) assert.equal(f.mountedDelays.at(-1), expected)
       assert.equal(f.runtime.sendDelayCustomized, false)
     }
   }
@@ -121,6 +124,7 @@ test('editing the wait updates both the real terminal value and the saved prefer
       assert.equal(f.runtime.preferredSendDelaySeconds, seconds)
       assert.equal(f.runtime.sendDelayCustomized, true)
     }
+    assert.deepEqual(f.mountedDelays, [0, 1, 23, 600])
     assert.equal(f.summaries(), 4)
   }
 })
@@ -164,6 +168,7 @@ test('rejected, unknown and unchanged platform switches leave the delay and its 
   assert.equal(f.state().sendDelaySeconds, 9)
   assert.equal(f.runtime.preferredSendDelaySeconds, 9)
   assert.equal(f.runtime.sendDelayCustomized, false)
+  assert.deepEqual(f.mountedDelays, [])
   assert.equal(f.summaries(), 0)
 })
 

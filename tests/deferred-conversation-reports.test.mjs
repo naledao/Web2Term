@@ -1,6 +1,7 @@
 // User-run only: node --test tests/deferred-conversation-reports.test.mjs
 // Actual ChatGptEmbed deferral/replay methods with synthetic page, timers and handlers.
 // No Electron, real page, shell, app profile or network.
+import { normalizeGroupTurnToken } from '../src/shared/group-chat.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
@@ -65,7 +66,7 @@ function createHarness(options = {}) {
     interceptors: []
   }
   const Subject = embedClass({
-    INTERCEPTOR_LOG_TAG: '[cmd-terminal] ',
+    normalizeGroupTurnToken, INTERCEPTOR_LOG_TAG: '[cmd-terminal] ',
     writeReplyDiagnostic: () => null,
     writePromptDiagnostic() {},
     cleanAiStudioConversationTitle: title => title,

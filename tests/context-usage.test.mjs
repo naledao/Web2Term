@@ -1,5 +1,6 @@
 // User-run only: node --test tests/context-usage.test.mjs tests/focus-token-usage.test.mjs
 // Real SQLite, recorder and extracted app/page methods. No Electron, UI, network or user database.
+import { normalizeGroupTurnToken } from '../src/shared/group-chat.ts'
 import assert from 'node:assert/strict'
 import * as crypto from 'node:crypto'
 import { readFileSync, mkdtempSync, rmSync } from 'node:fs'
@@ -152,7 +153,7 @@ function embedMethods(names, globals = {}) {
   const body = names.map(name => embedClass.members.find(node => node.name?.getText(embedSource) === name).getText(embedSource)).join('\n')
   return new Script(compile(`class Embed { ${body} }; Embed`)).runInNewContext({ URL, console: { info() {}, warn() {} }, ...globals })
 }
-const reportGlobals = { INTERCEPTOR_LOG_TAG: '[cmd-terminal] ', REPLY_PROTOCOL_VERSION: 1, REPLY_PROTOCOL_REMINDER: 'short',
+const reportGlobals = { normalizeGroupTurnToken, INTERCEPTOR_LOG_TAG: '[cmd-terminal] ', REPLY_PROTOCOL_VERSION: 1, REPLY_PROTOCOL_REMINDER: 'short',
   conversationIdOf: (_platform, url) => new URL(url).pathname.split('/').at(-1), writeReplyDiagnostic() {}, writePromptDiagnostic() {} }
 function embedFixture(fileSend = async () => 'ok') {
   const records = [], scripts = []

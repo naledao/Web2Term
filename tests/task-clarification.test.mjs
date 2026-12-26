@@ -1,5 +1,6 @@
 // User-run only. Actual task/SQLite/runtime/bridge code with synthetic page sends.
 // No Electron, real helper, desktop, shell, app profile or external network.
+import { normalizeGroupTurnToken } from '../src/shared/group-chat.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { Script } from 'node:vm'
@@ -273,7 +274,7 @@ test('question replies honor the injection switch and retain only their own fail
 
 test('actual main bridge binds live questions, excludes history/replay and preserves a newer question on a late answer', () => {
   const Embed = actualClass('../src/main/embed.ts', 'ChatGptEmbed', ['handlePageReport', 'taskActionSource'], {
-    INTERCEPTOR_LOG_TAG: '[cmd-terminal] ', writeReplyDiagnostic() {}, writePromptDiagnostic() {}, conversationIdOf: () => 'chat-a'
+    normalizeGroupTurnToken, INTERCEPTOR_LOG_TAG: '[cmd-terminal] ', writeReplyDiagnostic() {}, writePromptDiagnostic() {}, conversationIdOf: () => 'chat-a'
   })
   const recorded = [], received = [], source = { sourceSubmissionId: 'user:goal:1', taskPromptGeneration: 3, pagePath: '/a/chat/s/chat-a', pageEpoch: 'document-a' }
   const embed = Object.assign(new Embed(), { platform: { id: 'deepseek', allowedOriginPattern: /^https:\/\/chat\.deepseek\.com\//, conversationIdFromPath: () => 'chat-a' },

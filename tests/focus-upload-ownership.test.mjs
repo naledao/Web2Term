@@ -1,5 +1,6 @@
 // User-run only: node --test tests/focus-upload-ownership.test.mjs
 // Actual runtime/embed methods with synthetic collaborators; no Electron, disk writes or network.
+import { normalizeGroupTurnToken } from '../src/shared/group-chat.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
@@ -99,7 +100,7 @@ test('an existing conversation, platform replacement, disposal and cancellation 
 function embedFixture(images = [image]) {
   const started = [], captured = [], fallback = []
   const handle = actualMethod('../src/main/embed.ts', 'handlePageReport', {
-    INTERCEPTOR_LOG_TAG: '[cmd-terminal] ', console: { info() {}, warn() {} },
+    normalizeGroupTurnToken, INTERCEPTOR_LOG_TAG: '[cmd-terminal] ', console: { info() {}, warn() {} },
     validFocusToolSkills: skillExports.validFocusToolSkills,
     writeReplyDiagnostic: () => null, writePromptDiagnostic: () => null
   })

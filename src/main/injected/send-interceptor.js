@@ -680,7 +680,7 @@
   const DSML_PARAM_CLOSE_RE = new RegExp(`(?:${DSML_CLOSE}|[|｜][\\s|｜]*DSML[\\s|｜]*)parameter\\s*>`, 'g')
   const DSML_COMPUTER_START = new RegExp(`${DSML_OPEN}(?:invoke|invocation)\\s+name\\s*=\\s*"\\s*computer\\s*"`)
   const DSML_TOOLS = ['read_files', 'questions', 'question', 'read_tool_prompt', 'read_project_notes', 'rules_list', 'rules_read', 'rules_save']
-  const DSML_COMMAND_KEYS = new Set(['command', 'description', 'timeout_seconds', 'background', 'background_kind', 'readiness'])
+  const DSML_COMMAND_KEYS = new Set(['command', 'description', 'timeout_seconds', 'background', 'background_kind', 'readiness', 'terminal'])
   const looksLikeJsonEnvelope = (text) => /^(?:```(?:json)?\s*)?(?:\{|\[)/i.test(String(text || '').trimStart())
   const looksLikeDsmlToolCall = (text) => {
     const raw = String(text || '')
@@ -6084,8 +6084,9 @@
     const text = send?.injection?.prefix ? userTextOf(payload) : String(payload || '')
     const header = text.split('\n\n')[0] || ''
     const lines = header.split('\n')
+    const offset = lines[1]?.startsWith('终端: ') ? 2 : 1
     const isCommandHeader = ['【上一条命令执行结果】', '【历史指令重新执行结果】'].includes(lines[0]) &&
-      lines.length >= 4 && lines[1].startsWith('结果: ') && lines[2].startsWith('退出码: ') && lines[3].startsWith('目录: ')
+      lines.length >= offset + 3 && lines[offset].startsWith('结果: ') && lines[offset + 1].startsWith('退出码: ') && lines[offset + 2].startsWith('目录: ')
     const isFileHeader = lines[0] === '【read_files 结果】' && lines.length >= 2
     const isBackgroundHeader = lines[0] === '【后台任务执行结果】' &&
       lines.length >= 3 && lines[1].startsWith('退出码: ') && lines[2].startsWith('日志: ')
@@ -7452,12 +7453,17 @@
     const command = readJsonishString(candidate, 'command')
     if (command === null || invalidCommandControls(command)) return null
     const description = readJsonishString(candidate, 'description')
+    const hasTerminalKey = /"terminal"\s*:/.test(candidate)
+    const rawTerminal = readJsonishString(candidate, 'terminal')
+    if (hasTerminalKey && (rawTerminal === null || !rawTerminal.trim() || rawTerminal.trim().length > 32 || /[\u0000-\u001f]/.test(rawTerminal))) return null
+    const terminalId = rawTerminal ? rawTerminal.trim() : undefined
     const timeoutMatch = candidate.match(/"timeout_seconds"\s*:\s*(\d+)/)
     return {
       command: command.trim(),
+      ...(terminalId ? { terminalId } : {}),
       description: (description ?? '').trim(),
       timeoutSeconds: normalizeTimeoutSeconds(timeoutMatch?.[1], command),
-      rawJson: JSON.stringify({ command: command.trim(), description: (description ?? '').trim(), timeout_seconds: normalizeTimeoutSeconds(timeoutMatch?.[1], command) })
+      rawJson: JSON.stringify({ ...(terminalId ? { terminal: terminalId } : {}), command: command.trim(), description: (description ?? '').trim(), timeout_seconds: normalizeTimeoutSeconds(timeoutMatch?.[1], command) })
     }
   }
 
@@ -7582,6 +7588,8 @@
       }
     }
     if (typeof parsed.command !== 'string') return commandIssue('invalid-command', 'command')
+    if ('terminal' in parsed && (typeof parsed.terminal !== 'string' || !parsed.terminal.trim() || parsed.terminal.trim().length > 32 || /[\u0000-\u001f]/.test(parsed.terminal))) return commandIssue('invalid-terminal', 'terminal')
+    const terminalId = typeof parsed.terminal === 'string' ? parsed.terminal.trim() : undefined
     if ('background' in parsed && typeof parsed.background !== 'boolean') return commandIssue('invalid-background', 'background')
     if (parsed.background === true && !parsed.command.trim()) return commandIssue('invalid-command', 'command')
     if (('background_kind' in parsed || 'readiness' in parsed) && (parsed.background !== true ||
@@ -7591,6 +7599,7 @@
     commandParseIssue = null
     return {
       command: parsed.command.trim(),
+      ...(terminalId ? { terminalId } : {}),
       ...(parsed.background === true ? { background: true } : {}),
       ...(parsed.background_kind ? { backgroundOptions: { kind: parsed.background_kind, ...(parsed.readiness ? { readiness: parsed.readiness } : {}) } } : {}),
       description: typeof parsed.description === 'string' ? parsed.description.trim() : '',
@@ -7626,7 +7635,7 @@
      * before `toCommand()` gets a candidate. The command field reader already handles this
      * common model mistake safely; give it the last command-shaped object as a fallback.
      */
-    const starts = [...cleaned.matchAll(/\{\s*"command"\s*:/g)].map((match) => match.index ?? -1).filter((index) => index >= 0)
+    const starts = [...cleaned.matchAll(/\{\s*(?:"(?:terminal|description|timeout_seconds)"\s*:\s*(?:"(?:\\.|[^"\\])*"|\d+)\s*,\s*)*"command"\s*:/g)].map((match) => match.index ?? -1).filter((index) => index >= 0)
     for (let i = starts.length - 1; i >= 0; i -= 1) {
       if (hasBackgroundField(cleaned.slice(starts[i]))) return commandIssue('invalid-json')
       const parsed = lenientCommand(cleaned.slice(starts[i]))
@@ -7722,7 +7731,10 @@
       // The transport always uploads the whole file; older range and encoding options are discarded.
       files.push({ path: item.path.trim() })
     }
-    return { files, description: request.description.trim() }
+    const rawTerminal = 'terminal' in request ? request.terminal : request.terminalId
+    if (rawTerminal !== undefined && (typeof rawTerminal !== 'string' || !rawTerminal.trim() || rawTerminal.trim().length > 32 || /[\u0000-\u001f]/.test(rawTerminal))) return null
+    const terminalId = typeof rawTerminal === 'string' ? rawTerminal.trim() : undefined
+    return { files, description: request.description.trim(), ...(terminalId ? { terminalId } : {}) }
   }
   const extractReadFiles = (text) => {
     const candidates = balancedObjects(String(text || '').replace(/```[a-zA-Z0-9_-]*/g, '\n'))
@@ -8378,10 +8390,28 @@
     const compiled = compiledUsageLimitRules()
     if (!compiled) return null
     const matchesPattern = (text) => compiled.patterns.some(pattern => pattern.test(text))
-    const bannerTextOf = (node) => collapse(node.innerText || node.textContent || '')
+    const BANNER_BLOCK_TAGS = new Set(['DIV', 'P', 'SECTION', 'ARTICLE', 'LI', 'BR', 'BUTTON', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'TR', 'TD', 'TH'])
+    const isIgnoredElement = (node) => {
+      try { return !!(compiled.ignoreSelector && node.matches(compiled.ignoreSelector)) } catch (_) { return false }
+    }
+    const readNonIgnoredText = (node) => {
+      if (!node) return ''
+      if (node.nodeType === 3) return node.nodeValue || ''
+      if (node.nodeType !== 1 || !isVisibleElement(node) || isIgnoredElement(node)) return ''
+      let out = ''
+      for (const child of (node.childNodes || [])) {
+        if (child.nodeType === 1 && BANNER_BLOCK_TAGS.has(child.tagName)) out += ' ' + readNonIgnoredText(child) + ' '
+        else out += readNonIgnoredText(child)
+      }
+      return out
+    }
+    const bannerTextOf = (node) => {
+      let hasIgnored = false
+      try { hasIgnored = !!(compiled.ignoreSelector && node.querySelector?.(compiled.ignoreSelector)) } catch (_) { hasIgnored = false }
+      return collapse(hasIgnored ? readNonIgnoredText(node) : (node.innerText || node.textContent || ''))
+    }
     const matchElement = (node) => {
-      if (!node || node.nodeType !== 1 || !isVisibleElement(node)) return null
-      try { if (compiled.ignoreSelector && node.matches(compiled.ignoreSelector)) return null } catch (_) { /* ignore bad selector */ }
+      if (!node || node.nodeType !== 1 || !isVisibleElement(node) || isIgnoredElement(node)) return null
       const rawLength = String(node.textContent || '').trim().length
       if (!rawLength) return null
       const children = [...(node.children || [])]
@@ -8709,7 +8739,7 @@
     if (!since || replyErrorWait !== since || userStoppedAt >= since || state.pendingQuestion || state.programmatic) return false
     const failure = latestReplyError()
     if (!failure || failure.id === focusReplyBaseline || failure.id === state.lastCommandMessageId) return false
-    const { node, id } = failure
+    const { node, id, message } = failure
     if (!focusReviewToken && retryFailedReply(node)) return true
     checkUsageLimit(true)
     checkHumanVerification(true)
@@ -8719,7 +8749,7 @@
     setReplyWaiting(0, 'reply-error', id)
     state.taskActive = false
     waitForCompletionBoundary()
-    report({ event: 'reply-error', messageId: id, taskPromptGeneration: state.taskPromptGeneration,
+    report({ event: 'reply-error', messageId: id, text: message, taskPromptGeneration: state.taskPromptGeneration,
       pagePath: location.pathname, computerPageEpoch })
     return true
   }
@@ -9335,6 +9365,7 @@
         lastLiveCommand.generation === state.taskPromptGeneration && lastLiveCommand.path === location.pathname &&
         (lastLiveCommand.node === node || (position && lastLiveCommand.position === position)) &&
         lastLiveCommand.command === parsed.command &&
+        (lastLiveCommand.terminalId ?? '') === (parsed.terminalId ?? '') &&
         lastLiveCommand.background === (parsed.background === true) && JSON.stringify(lastLiveCommand.backgroundOptions) === JSON.stringify(parsed.backgroundOptions)) {
       state.lastCommandMessageId = messageId
       noteScan(messageId, 'duplicate-command')
@@ -9343,7 +9374,7 @@
     if (live) {
       lastLiveCommand = {
         submission: userSubmissionSerial, generation: state.taskPromptGeneration, path: location.pathname,
-        node, position, command: parsed.command,
+        node, position, command: parsed.command, terminalId: parsed.terminalId ?? '',
         background: parsed.background === true, backgroundOptions: parsed.backgroundOptions
       }
     }
@@ -9356,6 +9387,7 @@
       event: 'command',
       messageId,
       command: parsed.command,
+      ...(parsed.terminalId ? { terminalId: parsed.terminalId } : {}),
       background: parsed.background === true,
       backgroundOptions: parsed.backgroundOptions,
       commandSource: commandInput.source,
@@ -10754,6 +10786,129 @@
       scope.computer ? state.computerUseEnabled && dotReply.computerRequestId === scope.messageId :
       dotReply.toolMessageId === scope.messageId && dotReply.fileRequestId === scope.messageId)
 
+  const CHOOSER_MENU_HOST_SELECTOR = '[role="menu"], gem-menu, .mat-mdc-menu-panel'
+  const CHOOSER_OVERLAY_PANE_SELECTOR = '.cdk-overlay-pane'
+  const CHOOSER_SCALE_TOLERANCE = 0.02
+  const CHOOSER_LAYOUT_SCALE_RATIO_TOLERANCE = 0.03
+  const parseChooserTransformScale = (style) => {
+    let sx = 1, sy = 1
+    const transform = typeof style?.transform === 'string' ? style.transform.trim() : ''
+    if (transform && transform !== 'none') {
+      const matrix3d = /^matrix3d\(([^)]+)\)$/i.exec(transform)
+      const matrix2d = !matrix3d ? /^matrix\(([^)]+)\)$/i.exec(transform) : null
+      if (matrix3d) {
+        const values = matrix3d[1].split(',').map((part) => Number.parseFloat(part.trim()))
+        if (values.length >= 16 && values.slice(0, 16).every(Number.isFinite)) {
+          sx *= Math.hypot(values[0], values[1], values[2])
+          sy *= Math.hypot(values[4], values[5], values[6])
+        }
+      } else if (matrix2d) {
+        const values = matrix2d[1].split(',').map((part) => Number.parseFloat(part.trim()))
+        if (values.length >= 6 && values.slice(0, 6).every(Number.isFinite)) {
+          sx *= Math.hypot(values[0], values[1])
+          sy *= Math.hypot(values[2], values[3])
+        }
+      } else {
+        for (const match of transform.matchAll(/\bscale(3d|X|Y)?\(([^)]+)\)/gi)) {
+          const fn = (match[1] || '').toLowerCase()
+          const values = match[2].split(',').map((part) => Number.parseFloat(part.trim()))
+          if (!values.every(Number.isFinite)) continue
+          if (fn === 'x' && values.length >= 1) sx *= Math.abs(values[0])
+          else if (fn === 'y' && values.length >= 1) sy *= Math.abs(values[0])
+          else if (values.length >= 1) {
+            sx *= Math.abs(values[0])
+            sy *= Math.abs(values.length >= 2 ? values[1] : values[0])
+          }
+        }
+      }
+    }
+    const cssScale = typeof style?.scale === 'string' ? style.scale.trim() : ''
+    if (cssScale && cssScale !== 'none') {
+      const parts = cssScale.split(/\s+/).map((part) => Number.parseFloat(part))
+      if (parts.length >= 1 && parts.every(Number.isFinite)) {
+        sx *= Math.abs(parts[0])
+        sy *= Math.abs(parts.length >= 2 ? parts[1] : parts[0])
+      }
+    }
+    return { sx, sy }
+  }
+  const chooserScaleDeviates = (value) => Number.isFinite(value) && Math.abs(value - 1) > CHOOSER_SCALE_TOLERANCE
+  const chooserMenuScaleState = (node, menuHost) => {
+    const overlayPane = (menuHost || node)?.closest?.(CHOOSER_OVERLAY_PANE_SELECTOR) || null
+    const stopAt = overlayPane || menuHost || node
+    let scaleX = 1, scaleY = 1, transformScaled = false, layoutScaled = false
+    for (let el = node, depth = 0; el && el !== document.body && el !== document.documentElement && depth < 12; el = el.parentElement, depth++) {
+      if (typeof getComputedStyle === 'function') {
+        try {
+          const { sx, sy } = parseChooserTransformScale(getComputedStyle(el))
+          scaleX *= sx
+          scaleY *= sy
+          if (chooserScaleDeviates(sx) || chooserScaleDeviates(sy)) transformScaled = true
+        } catch (_) { /* ignore style probe failure */ }
+      }
+      if (el === stopAt) break
+    }
+    if (chooserScaleDeviates(scaleX) || chooserScaleDeviates(scaleY)) transformScaled = true
+    for (const el of new Set([node, menuHost].filter(Boolean))) {
+      const ow = el.offsetWidth, oh = el.offsetHeight
+      const rect = el.getBoundingClientRect?.()
+      if (typeof ow === 'number' && ow > 0 && typeof oh === 'number' && oh > 0 && rect &&
+        Number.isFinite(rect.width) && Number.isFinite(rect.height)) {
+        const rw = rect.width / ow, rh = rect.height / oh
+        const widthOff = Math.abs(rect.width - ow) > 2 && Math.abs(rw - 1) > CHOOSER_LAYOUT_SCALE_RATIO_TOLERANCE
+        const heightOff = Math.abs(rect.height - oh) > 2 && Math.abs(rh - 1) > CHOOSER_LAYOUT_SCALE_RATIO_TOLERANCE
+        if (widthOff || heightOff) {
+          layoutScaled = true
+          if (widthOff && !chooserScaleDeviates(scaleX)) scaleX = rw
+          if (heightOff && !chooserScaleDeviates(scaleY)) scaleY = rh
+        }
+      }
+    }
+    return {
+      scaled: transformScaled || layoutScaled, scaleX, scaleY,
+      reason: transformScaled ? 'transform-scale' : layoutScaled ? 'layout-scale-mismatch' : ''
+    }
+  }
+  const isFiniteChooserAnimation = (anim) => {
+    const timing = anim?.effect?.getTiming?.()
+    if (timing?.iterations === Infinity) return false
+    const computed = anim?.effect?.getComputedTiming?.()
+    if (computed && typeof computed.endTime === 'number') return Number.isFinite(computed.endTime)
+    if (typeof timing?.duration === 'number') return Number.isFinite(timing.duration)
+    return timing?.iterations !== undefined
+  }
+  const collectChooserMenuAnimations = (node, menuHost) => {
+    const overlayPane = (menuHost || node)?.closest?.(CHOOSER_OVERLAY_PANE_SELECTOR) || null
+    const safeOverlay = overlayPane && !attachmentHasMessages(overlayPane) &&
+      !overlayPane.querySelector?.('[contenteditable="true"], textarea') ? overlayPane : null
+    const roots = [...new Set([safeOverlay, menuHost, node].filter(Boolean))]
+    const seen = new Set()
+    const animations = []
+    for (const target of roots) {
+      if (typeof target.getAnimations !== 'function') continue
+      try {
+        for (const anim of target.getAnimations({ subtree: true })) {
+          if (!anim || seen.has(anim)) continue
+          seen.add(anim)
+          animations.push(anim)
+        }
+      } catch (_) { /* ignore animation probe failure */ }
+    }
+    return animations
+  }
+  const finishChooserMenuAnimations = (node, menuHost) => {
+    for (const anim of collectChooserMenuAnimations(node, menuHost)) {
+      if (!isFiniteChooserAnimation(anim)) continue
+      if (anim.playState !== 'running' && anim.playState !== 'paused' && anim.pending !== true) continue
+      if (typeof anim.playbackRate === 'number' && anim.playbackRate <= 0) continue
+      if (typeof anim.finish !== 'function') continue
+      try { anim.finish() } catch (_) { /* animation cannot be finished synchronously */ }
+    }
+  }
+  const runningChooserMenuAnimations = (node, menuHost) =>
+    collectChooserMenuAnimations(node, menuHost).filter((anim) =>
+      (anim.playState === 'running' || anim.playState === 'paused' || anim.pending === true) && isFiniteChooserAnimation(anim))
+
   window[STATE_KEY] = {
     updateDeepSeekRawState(meta) {
       const store = ensureDeepSeekRawStore()
@@ -10785,24 +10940,26 @@
     },
     beginFileSend(token, files) {
       if (!files.length) return 'no-files'
+      const block = (reason) => { lastUserSendBlock = reason; return 'busy' }
       const approval = fileApprovalState()
       if (approval === 'required') return 'attachment-approval-required'
       if (approval === 'pending') return 'attachment-approval-pending'
       const composer = getComposer()
-      if (!composer) return 'no-composer'
-      if (state.programmatic) return 'busy'
+      if (!composer) { lastUserSendBlock = 'no-composer'; return 'no-composer' }
+      if (state.programmatic) return block('programmatic-send')
       if (PAGE.filePlaceholderComposerSelectors?.some((selector) => composer.matches?.(selector))) return 'page-loading'
       if (fileSend?.token === token && !fileSend.submitted && composerMatches(composer, '')) {
-        if (fileSend.edited) return 'busy'
-        if (typeof focusCancelDialogBusy === 'function' && focusCancelDialogBusy()) return 'busy'
+        if (fileSend.edited) return block('draft-changed')
+        if (typeof focusCancelDialogBusy === 'function' && focusCancelDialogBusy()) return block('cancel-dialog-open')
         const snapshot = attachmentSnapshot()
         const namesMissing = !fileSend.files.length ||
           attachmentNameEvidence(snapshot.nameSources, fileSend.files, snapshot.cardTexts).every((name) => name.method === 'missing')
         const hasDraft = draftAttachmentEvidence(snapshot)
         if (!fileSend.selected) {
-          if (hasDraft || findStopButton()) return 'busy'
+          if (hasDraft) return block('attachment-draft')
+          if (findStopButton()) return block('model-generating')
         } else if (hasDraft && !snapshot.images && !snapshot.inputFiles && !snapshot.uploading && namesMissing) {
-          return 'busy'
+          return block('attachment-draft')
         }
         if (fileSend.files.length && !hasDraft && !snapshot.images && !snapshot.inputFiles && !snapshot.uploading && namesMissing) {
           fileSend.selected = false
@@ -10812,11 +10969,13 @@
         return fileSend.selected ? 'resume' : 'ok'
       }
       const root = attachmentRoot()
-      if (!root) return 'no-composer'
+      if (!root) { lastUserSendBlock = 'no-composer'; return 'no-composer' }
       if (!PAGE.fileLocalUploadSelector && !findSendButton() && !root.matches?.('form') &&
         !document.querySelector(PAGE.fileInputSelector || 'input[type="file"]')) return 'page-loading'
-      if ((typeof focusCancelDialogBusy === 'function' && focusCancelDialogBusy()) || findStopButton() ||
-        collapse(readComposer(composer)) !== '' || draftAttachmentEvidence()) return 'busy'
+      if (typeof focusCancelDialogBusy === 'function' && focusCancelDialogBusy()) return block('cancel-dialog-open')
+      if (findStopButton()) return block('model-generating')
+      if (collapse(readComposer(composer)) !== '') return block('text-draft')
+      if (draftAttachmentEvidence()) return block('attachment-draft')
       const input = PAGE.fileLocalUploadSelector ? null : files.length ? findAttachmentInput(files) : null
       if (files.length && !input && !PAGE.fileLocalUploadSelector) {
         const candidates = [...document.querySelectorAll('input[type="file"]')].filter((item) => !item.disabled && (files.length === 1 || item.multiple))
@@ -10857,13 +11016,22 @@
       return result
     },
     beginFocusFileSend(token, files, text, expectedPath, userSkills = [], group = false) {
+      lastUserSendBlock = null
+      const block = (reason) => { lastUserSendBlock = reason; return 'busy' }
       const dot = onDotSurface() || PAGE.dotChat
-      if (dot && (!dotThread() || dotSend || dotTyping() || dotReplacingActivity() || !dotSkillsReady(userSkills))) return 'busy'
-      if (location.pathname !== expectedPath || typeof text !== 'string' || text.length > 22000 ||
-        !Array.isArray(files) || files.length < 1 || files.length > 3 || state.pendingQuestion || focusGenerationState() !== 'idle' ||
-        (typeof focusCancelDialogBusy === 'function' && focusCancelDialogBusy()) ||
-        focusEditing || focusModeChanging || nativeEditRetry || safetyLeak.busy) return 'busy'
-      if (state.enabled && state.promptInjectionEnabled && !state.prefix) return 'busy'
+      if (dot && (!dotThread() || dotSend || dotTyping() || dotReplacingActivity() || !dotSkillsReady(userSkills))) return block('model-generating')
+      if (location.pathname !== expectedPath) return block('conversation-changed')
+      if (typeof text !== 'string' || text.length > 22000 || !Array.isArray(files) || files.length < 1 || files.length > 3) return 'busy'
+      // Check composer presence before focusGenerationState(): on pages using generatingIcon
+      // (such as DeepSeek), a login/error page has no composer so focusGenerationState() returns
+      // 'unknown', which must report 'no-composer' rather than misleadingly claiming the page is busy.
+      if (!dot && !getComposer()) { lastUserSendBlock = 'no-composer'; return 'no-composer' }
+      if (state.pendingQuestion) return block('awaiting-reply')
+      if (typeof focusCancelDialogBusy === 'function' && focusCancelDialogBusy()) return block('cancel-dialog-open')
+      if (focusEditing) return block('focus-editing')
+      if (focusModeChanging) return block('focus-mode-changing')
+      if (focusGenerationState() !== 'idle' || nativeEditRetry || safetyLeak.busy) return block('model-generating')
+      if (state.enabled && state.promptInjectionEnabled && !state.prefix) return block('prompt-prefix-not-ready')
       const result = this.beginFileSend(token, files)
       if (result === 'ok' || result === 'resume') {
         fileSend.focus = { text: normalizeLineEndings(text), userSkills, group: group === true, generation: state.taskPromptGeneration, prepared: false,
@@ -10943,8 +11111,6 @@
           }
         }
       }
-      const local = [...document.querySelectorAll(PAGE.fileLocalUploadSelector)].filter(visibleControl)
-      if (local.length === 1 && !fileSend.chooserSteps.native && unused(local[0])) return clickOnce('native', local[0], 'activated')
       const labels = PAGE.fileLocalUploadLabels || []
       const menus = [...document.querySelectorAll('[role="menu"]')].filter((node) => node.getClientRects().length > 0 && !node.closest?.('[aria-hidden="true"]'))
       const candidates = [...new Set(menus.flatMap((menu) => [...menu.querySelectorAll(CONTROL_SELECTOR + ',[role="menuitem"]')]))].filter((node) => {
@@ -10970,21 +11136,20 @@
         ['left', 'top', 'width', 'height', 'menuLeft', 'menuTop', 'menuWidth', 'menuHeight'].every((key) =>
           (a[key] === null && b[key] === null) ||
           (typeof a[key] === 'number' && typeof b[key] === 'number' && Math.abs(a[key] - b[key]) <= 1))
-      const hasRunningMenuAnimation = (node, menuHost) => {
-        const target = menuHost || node
-        if (!target || typeof target.getAnimations !== 'function') return false
-        try {
-          return target.getAnimations({ subtree: true }).some((anim) =>
-            anim?.playState === 'running' && anim.effect?.getTiming?.().iterations !== Infinity)
-        } catch (_) {
-          return false
-        }
-      }
       const waitForStableMenuItem = (node) => {
         try { node.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }) } catch (_) { /* use the measured rect */ }
-        const menuHost = node.closest?.('[role="menu"], gem-menu, .mat-mdc-menu-panel')
+        const menuHost = node.closest?.(CHOOSER_MENU_HOST_SELECTOR)
+        // Snap finite opening/transition animations on occluded or unfocused views to
+        // their final 1.0x geometry before measuring; if finishing a closing animation
+        // hides the item, abort instead of clicking it.
+        finishChooserMenuAnimations(node, menuHost)
+        if (!visibleControl(node)) {
+          fileSend.chooserStabilization = null
+          return false
+        }
         const box = rectSnapshotOf(node, menuHost)
         if (!box) return false
+        const scale = chooserMenuScaleState(node, menuHost)
         const now = Date.now()
         const prev = fileSend.chooserStabilization
         if (!prev || prev.node !== node || !boxesClose(prev.box, box)) {
@@ -10992,15 +11157,29 @@
           return false
         }
         prev.box = box
-        if (now - prev.firstSeenAt < 800 && (now - prev.stableSince < 100 || hasRunningMenuAnimation(node, menuHost))) {
+        // Never fall through to clicking a menu item while it is still scaled down
+        // (e.g. Gemini's upward-opening menu at 0.5x shifts "上传文件" onto Drive at 1.0x).
+        if (scale.scaled) {
+          prev.stableSince = now
+          return false
+        }
+        if (now - prev.firstSeenAt < 800 && (now - prev.stableSince < 100 || runningChooserMenuAnimations(node, menuHost).length > 0)) {
           return false
         }
         return true
       }
+      const local = [...document.querySelectorAll(PAGE.fileLocalUploadSelector)].filter(visibleControl)
+      if (local.length === 1 && !fileSend.chooserSteps.native && unused(local[0])) {
+        if (local[0].closest?.(CHOOSER_MENU_HOST_SELECTOR) && !waitForStableMenuItem(local[0])) return 'waiting'
+        const click = clickOnce('native', local[0], 'activated')
+        if (click) fileSend.chooserStabilization = null
+        return click
+      }
       // Only the unique local upload entry in a visible menu qualifies. Drive/photos,
       // hidden helper buttons and filenames mentioned in history cannot qualify.
-      // Wait for upward-opening menu animations to settle before returning a point,
-      // otherwise the measured local-upload rect can shift onto Google Drive mid-click.
+      // Wait for upward-opening menu animations to finish and reach 1.0x scale before
+      // returning a point, otherwise the measured local-upload rect can shift onto
+      // Google Drive mid-click.
       if (candidates.length === 1 && !fileSend.chooserSteps.caption && unused(candidates[0])) {
         if (!waitForStableMenuItem(candidates[0])) return 'waiting'
         const click = clickOnce('caption', candidates[0], 'waiting')
@@ -11016,6 +11195,33 @@
         return clickOnce('menu', menu, 'waiting')
       }
       return 'waiting'
+    },
+    /** Re-verify right after mouseMoved (before mousePressed/mouseDown) that the pointer still hits the chosen control at 1.0x scale. */
+    verifyChooserClickTarget(token, x, y) {
+      if (!fileSend || fileSend.token !== token || fileSend.selected || fileSend.submitted || fileSend.edited) {
+        return { ok: false, reason: 'missing-file-send' }
+      }
+      const click = fileSend.lastChooserClick
+      if (!click?.node) return { ok: false, reason: 'missing-target' }
+      const { kind, node } = click
+      const visibleControl = (el) => el && el.isConnected !== false &&
+        (!document.body || typeof document.body.contains !== 'function' || document.body.contains(el)) &&
+        el.getClientRects().length > 0 && !el.closest?.('[aria-hidden="true"]') && !controlDisabled(el)
+      if (!visibleControl(node)) return { ok: false, reason: 'target-detached' }
+      const menuHost = node.closest?.(CHOOSER_MENU_HOST_SELECTOR) || null
+      if (kind === 'caption' && !menuHost) return { ok: false, reason: 'menu-closed' }
+      if (kind === 'caption' || (kind === 'native' && menuHost)) {
+        const scale = chooserMenuScaleState(node, menuHost)
+        if (scale.scaled) {
+          return { ok: false, reason: 'target-scaled', scaleX: Math.round(scale.scaleX * 1000) / 1000, scaleY: Math.round(scale.scaleY * 1000) / 1000 }
+        }
+      }
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return { ok: false, reason: 'invalid-coords' }
+      const hit = document.elementFromPoint?.(x, y)
+      if (!hit || (hit !== node && !node.contains?.(hit))) {
+        return { ok: false, reason: 'hit-mismatch', hitTag: hit?.tagName?.toLowerCase?.() || '' }
+      }
+      return { ok: true }
     },
     /** Allow one measured chooser control to be tried again after a lost native event. */
     resetFileChooserAttempt(token) {
@@ -11106,6 +11312,7 @@
           const labelNode = clone.querySelector('.label, [class*="label"], [class*="title"]')
           const itemRect = rectOf(item)
           const hit = hitOf(item, itemRect)
+          const scale = chooserMenuScaleState(item, menu)
           return {
             tag: item.tagName.toLowerCase(), role: safeToken(item.getAttribute('role') || ''),
             dataTestId: safeToken(item.getAttribute('data-test-id') || item.getAttribute('data-testid') || ''),
@@ -11119,6 +11326,12 @@
             keywords: keywordsOf(rawText + ' ' + (item.getAttribute('aria-label') || '')),
             hasButtonChild: !!item.querySelector('button, [role="button"]'),
             hasFileInput: !!item.querySelector('input[type="file"]'),
+            menuScaled: scale.scaled,
+            ...(scale.scaled ? {
+              scaleX: Math.round(scale.scaleX * 1000) / 1000,
+              scaleY: Math.round(scale.scaleY * 1000) / 1000,
+              scaleReason: scale.reason
+            } : {}),
             rect: itemRect?.box || null, ...hit
           }
         })
@@ -11126,7 +11339,8 @@
           tag: menu.tagName.toLowerCase(), role: safeToken(menu.getAttribute('role') || ''),
           dataTestId: safeToken(menu.getAttribute('data-test-id') || menu.getAttribute('data-testid') || ''),
           classes: safeClasses(menu), rect: measured?.box || null,
-          childCount: [...(menu.childNodes || [])].filter((child) => child.nodeType === 1).length, items
+          childCount: [...(menu.childNodes || [])].filter((child) => child.nodeType === 1).length,
+          runningAnimationCount: runningChooserMenuAnimations(menu, menu).length, items
         }
       })
       const chooserFileInputs = [...document.querySelectorAll('input[type="file"]')].slice(0, 8).map((input) => ({
@@ -11219,6 +11433,7 @@
         nameSourceCount: snapshot.nameSources.length,
         sendFound: !!send, sendDisabled: send ? controlDisabled(send) : null,
         draftEmpty: composer ? collapse(readComposer(composer)) === '' : null, stopFound: !!findStopButton(),
+        lastBlockReason: lastUserSendBlock,
         // Counts only: diagnostics never return file-card or conversation text.
         attachmentAncestors: (() => {
           const ancestors = []
@@ -11993,7 +12208,10 @@
 
     sendScopedUser(text, expectedPath, token, allowNewConversation = false, group = false, canSubmit = null) {
       if (typeof token !== 'string' || !/^[\w-]{1,128}$/.test(token)) return Promise.resolve('invalid')
-      if (scopedUserSend || state.programmatic) return Promise.resolve('busy')
+      if (scopedUserSend || state.programmatic) {
+        lastUserSendBlock = 'programmatic-send'
+        return Promise.resolve('busy')
+      }
       const scope = { token, path: expectedPath, allowNewConversation, group, canSubmit, cancelled: false, attempted: false, payload: null }
       scopedUserSend = scope
       return this.sendUser(text, expectedPath, { scope, fromFocus: group }).finally(() => {

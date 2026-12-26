@@ -1,6 +1,7 @@
 // User-run only: node --test tests/task-prompt-lifecycle.test.mjs
 // Actual main-process report/reset methods, synthetic page events and a fixed clock.
 // No Electron, browser profile, desktop input, shell, network or application storage.
+import { normalizeGroupTurnToken } from '../src/shared/group-chat.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
@@ -20,9 +21,9 @@ class FixedDate extends Date { static now() { return now } }
 const Embed = new Script(ts.transpileModule(`class Actual { ${methods} }; Actual`, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
 }).outputText).runInNewContext({
-  URL, Date: FixedDate, INTERCEPTOR_LOG_TAG: '[cmd-terminal] ',
+  URL, Date: FixedDate, normalizeGroupTurnToken, INTERCEPTOR_LOG_TAG: '[cmd-terminal] ',
   console: { info() {}, warn() {} }, writeReplyDiagnostic(_platform, payload, context) { traces.push({ payload, context }) }, writePromptDiagnostic() {},
-  conversationIdOf: (_platform, url) => new URL(url).pathname
+  conversationIdOf: (_platform, url) => new URL(url).pathname,
 })
 const runtimeSource = ts.createSourceFile('session-runtime.ts', readFileSync(new URL('../src/main/session-runtime.ts', import.meta.url), 'utf8'),
   ts.ScriptTarget.ES2022, true)
@@ -42,6 +43,7 @@ const runtimeMethods = [
 const Runtime = new Script(ts.transpileModule(`class Actual { ${runtimeMethods} }; Actual`, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
 }).outputText).runInNewContext({
+  AbortController,
   pendingTaskQuestion: task => task?.question ?? null,
   supportsPlatformAccounts: () => true,
   console: { info() {}, warn() {} }
@@ -589,4 +591,122 @@ test('reportGroupReply holds groupTurn open during pending background continuati
   assert.equal(host.groupTurn, null)
   assert.equal(settled.at(-1).options, undefined)
   assert.equal(entry.groupHandoffReply, 'msg-4')
+
+  // Plain text releasing a waiting join barrier waits for pending background work, then marks groupHandoffReply on finalize.
+  isHandoff = false
+  let releasesBarrier = true
+  host.options.willReleaseGroupJoinBarrier = turnId => releasesBarrier && turnId === 'turn-4'
+  host.groupTurn = { id: 'turn-4', entry, conversationId: 'conv-1' }
+  host.reportGroupReply(entry, 'msg-5', '仍在等待后台任务', 'turn-4')
+  assert.equal(host.groupTurn?.id, 'turn-4', 'barrier-release fallback must not bypass pending continuation')
+  assert.equal(entry.groupHandoffReply, undefined)
+  bgPending = false
+  host.reconcileDeferredGroupTurn()
+  assert.equal(host.groupTurn, null)
+  assert.equal(entry.groupHandoffReply, 'msg-5')
+
+  // When nothing is pending, a plain-text reply releasing a barrier marks groupHandoffReply immediately.
+  host.options.willReleaseGroupJoinBarrier = turnId => releasesBarrier && turnId === 'turn-5'
+  host.groupTurn = { id: 'turn-5', entry, conversationId: 'conv-1' }
+  host.reportGroupReply(entry, 'msg-6', '纯文本汇总结果', 'turn-5')
+  assert.equal(host.groupTurn, null)
+  assert.equal(entry.groupHandoffReply, 'msg-6')
+  releasesBarrier = false
+})
+
+test('project notes upload failure stops waiting and interrupts group turn while stale failures do not clobber newer turns', async () => {
+  const f = fixture('chatgpt'), updates = [], stopped = [], refreshed = [], interrupted = []
+  const entry = { platform: f.embed.platform, embed: f.embed, conversationId: 'chat-a' }
+  let stillCurrent = true
+  let resolveReply
+  const runtime = Object.assign(new Runtime(), {
+    _groupId: 'group-1',
+    activePlatformId: 'chatgpt',
+    embeds: new Map([['chatgpt', entry]]),
+    embed: f.embed,
+    promptInjectionEnabled: true,
+    conversationReview: { protected: () => false },
+    reviewOwner: () => ({ conversationId: 'chat-a' }),
+    toolPromptReadCurrent: () => stillCurrent,
+    observeFocusTool: () => update => updates.push(update),
+    focusChat: { stop: platform => stopped.push(platform) },
+    runner: { refreshTerminal: msg => refreshed.push(msg) },
+    interruptGroupTurn: (targetEntry, error) => interrupted.push({ targetEntry, error }),
+    replyProjectNotes: () => new Promise(resolve => { resolveReply = resolve })
+  })
+  f.embed.userSubmissions.add('user:1')
+  f.embed.handlers.onProjectNotesRead = runtime.embedHandlers(entry).onProjectNotesRead
+
+  const failureMsg = '项目说明附件未确认送达（附件上传请求失败（连接中断或服务端报错），尚未发送。请检查网络或代理并确认网页未残留失败附件后再重试），请核对原始对话及附件状态。'
+  f.report({
+    event: 'project-notes-read',
+    live: true,
+    messageId: 'notes-1',
+    sourceSubmissionId: 'user:1',
+    taskPromptGeneration: 3,
+    rawJson: JSON.stringify({ type: 'read_project_notes', version: 'v1' })
+  })
+  resolveReply({ ok: false, delivery: 'failed', message: failureMsg })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.deepEqual(stopped, ['chatgpt'])
+  assert.equal(f.embed.interceptor.taskError, failureMsg)
+  assert.deepEqual(refreshed, [failureMsg])
+  assert.equal(interrupted.length, 1)
+  assert.equal(interrupted[0].targetEntry, entry)
+  assert.equal(interrupted[0].error, failureMsg)
+
+  // Stale failure after user already moved on must not stop or interrupt the replacement turn.
+  f.embed.resetTaskPrompt()
+  f.report({
+    event: 'project-notes-read',
+    live: true,
+    messageId: 'notes-2',
+    sourceSubmissionId: 'user:1',
+    taskPromptGeneration: 3,
+    rawJson: JSON.stringify({ type: 'read_project_notes', version: 'v1' })
+  })
+  stillCurrent = false
+  resolveReply({ ok: false, delivery: 'failed', message: '旧轮次失败' })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(stopped.length, 1)
+  assert.equal(interrupted.length, 1)
+  assert.equal(f.embed.interceptor.taskError, undefined)
+})
+
+test('onUserStarted reports explicit interruption reasons for manual and scheduled non-group sends', () => {
+  const f = fixture('chatgpt'), interrupted = []
+  const entry = { platform: f.embed.platform, embed: f.embed, conversationId: 'chat-a' }
+  const runtime = Object.assign(new Runtime(), {
+    disposed: false,
+    active: true,
+    taskEnded: true,
+    activePlatformId: 'chatgpt',
+    embeds: new Map([['chatgpt', entry]]),
+    embed: f.embed,
+    groupSend: null,
+    lastSubmissions: new Map(),
+    mailNotifications: { cancel() {} },
+    toolPromptReads: { cancel() {} },
+    scheduledTaskTools: { cancel() {} },
+    focusRevision: null,
+    conversationReview: { protected: () => false },
+    reviewOwner: () => ({ conversationId: 'chat-a' }),
+    taskCoordinator: { waitingForUser: () => false },
+    options: { desktopCoordinator: { canReleaseHumanControl: () => false } },
+    focusChat: { begin: () => 'turn-x' },
+    interruptGroupTurn: (targetEntry, error) => interrupted.push({ targetEntry, error })
+  })
+  const onUserStarted = runtime.embedHandlers(entry).onUserStarted
+
+  onUserStarted('继续', [], undefined, { id: 'user:1', kind: 'goal' })
+  assert.equal(interrupted.length, 1)
+  assert.equal(interrupted[0].targetEntry, entry)
+  assert.match(interrupted[0].error, /手动发送了新消息/)
+
+  onUserStarted('定时消息', [], undefined, { id: 'user:scheduled:r1', kind: 'goal' }, 'r1')
+  assert.equal(interrupted.length, 2)
+  assert.match(interrupted[1].error, /定时任务触发了新消息/)
+
+  onUserStarted('群消息', [], undefined, { id: 'user:group:00000000-0000-0000-0000-000000000001', kind: 'goal' })
+  assert.equal(interrupted.length, 2)
 })

@@ -283,6 +283,16 @@ test('project note requests check the version before queuing and before uploadin
   assert.ok(receipts.every(text => !text.includes(body)))
   runtime.queueSend = job => { runtime.environment.projectNotesVersion = projectNotesVersion('B', body); return { completion: job.execute(signal) } }
   assert.equal((await read({})).delivery, 'blocked')
+  runtime.environment.projectNotesVersion = version
+  runtime.queueSend = job => ({ completion: job.execute(signal) })
+  runtime.embed.sendFileResult = async (_result, _token, _owns, _signal, _messageId, _projectNotes, onFailureReason) => {
+    onFailureReason?.('upload-network-error')
+    return 'upload-failed'
+  }
+  const netFailure = await read({})
+  assert.equal(netFailure.ok, false)
+  assert.equal(netFailure.delivery, 'failed')
+  assert.match(netFailure.message, /附件上传请求失败（连接中断或服务端报错）/)
   assert.deepEqual(sent, [body])
 })
 

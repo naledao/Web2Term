@@ -2334,6 +2334,7 @@ test('page-files logs measured chooser clicks, flattened input lineage and page-
           measured: { rect: { x: 356, y: 735, width: 112, height: 19 }, hitTag: 'span', menuClasses: ['gem-menu', 'opening-upward'] }
         }
       }
+      if (script.includes('verifyChooserClickTarget')) return { ok: true }
       if (script.includes('fileSelectionApplied')) return true
       if (script.includes('fileSendStatus')) return { status: 'no-composer' }
       if (script.includes('attachmentDiagnostics')) {
@@ -2473,6 +2474,7 @@ test('page-files falls back to CDP click without stealing focus when window or p
       executeJavaScript: async (script) => {
         if (script.includes('beginFileSend')) return 'ok'
         if (script.includes('openFileChooser')) return { status: 'activated', kind: 'menu', x: 400, y: 760 }
+        if (script.includes('verifyChooserClickTarget')) return { ok: true }
         if (script.includes('fileSelectionApplied')) return true
         if (script.includes('prepareFileSendCaption')) return true
         if (script.includes('submitFileSend')) { submitted = true; return true }
@@ -2688,6 +2690,7 @@ test('page-files skips DOM fallback after menu click and aborts cleanly as exter
           if (openCalls === 8) return { status: 'waiting', kind: 'caption', x: 512, y: 644 }
           return 'waiting'
         }
+        if (script.includes('verifyChooserClickTarget')) return { ok: true }
         if (script.includes('hasExternalPicker')) return pickerOpen
         if (script.includes('fileChooserDiagnostics')) return { menuCount: 0 }
         if (script.includes('resetFileChooserAttempt')) return true
@@ -3394,4 +3397,311 @@ test('Claude group attachment confirms rich Markdown with bold, lists, smart quo
     assert.equal(sanitized.captionDiag.mdWordMatchedPrefixLength, status.captionDiag.mdWordMatchedPrefixLength)
     assert.equal('rawLeak' in sanitized.captionDiag, false)
   }
+})
+
+test('Gemini openFileChooser finishes finite menu animations to 1.0x, refuses scaled menus past 800ms, and verifyChooserClickTarget catches shifts', () => {
+  const mdFiles = [{ fileName: 'ctx.md', mimeType: 'text/markdown', sizeBytes: 120 }]
+  const makeScaledApp = ({ initialTransform = 'matrix(0.5, 0, 0, 0.5, 0, 0)', initialScale = 'none', finishMode = 'expand', offsetWidth = 224, offsetHeight = 37 } = {}) => {
+    const location = { pathname: '/app/0123456789abcdef' }
+    let now = 1_000_000
+    class Clock extends Date { static now() { return now } }
+    let transform = initialTransform
+    let cssScale = initialScale
+    let finished = false
+    let finishCalls = 0
+    let menuRect = { left: 352, top: 731, width: 120, height: 64 }
+    let itemRect = { left: 356, top: 735, width: 112, height: 19 }
+    let driveRect = { left: 356, top: 753, width: 112, height: 19 }
+    const label = element('span', { class: 'label' }, '上传文件')
+    const local = element('gem-menu-item', { role: 'menuitem', 'aria-haspopup': 'false', 'aria-label': '上传文件' }, [label])
+    const drive = element('gem-menu-item', { role: 'menuitem', 'aria-haspopup': 'false', 'aria-label': '从云端硬盘添加' }, '从云端硬盘添加')
+    local.offsetWidth = offsetWidth
+    local.offsetHeight = offsetHeight
+    local.getBoundingClientRect = () => itemRect
+    drive.getBoundingClientRect = () => driveRect
+    let visible = true
+    local.getClientRects = () => visible ? [itemRect] : []
+    const gemMenu = element('gem-menu', { role: 'menu', class: 'gem-menu ng-star-inserted opening-upward' }, [local, drive])
+    gemMenu.offsetWidth = 240
+    gemMenu.offsetHeight = 128
+    gemMenu.getBoundingClientRect = () => menuRect
+    const anim = {
+      playState: 'running',
+      pending: true,
+      playbackRate: 1,
+      effect: {
+        getTiming: () => ({ iterations: 1, duration: 200 }),
+        getComputedTiming: () => ({ endTime: 200 })
+      },
+      finish() {
+        finishCalls += 1
+        this.playState = 'finished'
+        this.pending = false
+        finished = true
+        if (finishMode === 'expand') {
+          transform = 'matrix(1, 0, 0, 1, 0, 0)'
+          cssScale = 'none'
+          menuRect = { left: 352, top: 667, width: 240, height: 128 }
+          itemRect = { left: 360, top: 675, width: 224, height: 37 }
+          driveRect = { left: 360, top: 712, width: 224, height: 37 }
+        } else if (finishMode === 'hide') {
+          visible = false
+          itemRect = { left: 0, top: 0, width: 0, height: 0 }
+        }
+      }
+    }
+    gemMenu.getAnimations = () => finishMode === 'none' ? [] : [anim]
+    const overlay = element('div', { class: 'cdk-overlay-pane' }, [gemMenu])
+    const composer = element('div', { contenteditable: 'true', role: 'textbox' })
+    const send = element('button', { 'aria-label': '发送' })
+    const root = element('fieldset', { class: 'input-area-fieldset' }, [composer, send])
+    const body = element('body', {}, [root, overlay])
+    let hitOverride = null
+    const document = {
+      body, activeElement: composer,
+      createRange: () => ({ selectNodeContents() {} }),
+      execCommand: () => true,
+      addEventListener() {},
+      querySelectorAll: (selector) => body.querySelectorAll(selector),
+      querySelector: (selector) => body.querySelector(selector),
+      getElementById: (id) => body.descendants().find((node) => node.getAttribute('id') === id) || null,
+      elementFromPoint: (x, y) => {
+        if (hitOverride) return hitOverride(x, y)
+        if (x >= itemRect.left && x <= itemRect.left + itemRect.width && y >= itemRect.top && y <= itemRect.top + itemRect.height) return label
+        if (x >= driveRect.left && x <= driveRect.left + driveRect.width && y >= driveRect.top && y <= driveRect.top + driveRect.height) return drive
+        return null
+      }
+    }
+    const window = { getSelection: () => ({ removeAllRanges() {}, addRange() {} }) }
+    new Script(interceptorSource).runInNewContext({
+      window, document, location, Date: Clock,
+      Element: ElementFixture, HTMLInputElement: ElementFixture, HTMLTextAreaElement: ElementFixture,
+      Node: { ELEMENT_NODE: 1, TEXT_NODE: 3, DOCUMENT_POSITION_FOLLOWING: 4, DOCUMENT_POSITION_PRECEDING: 2 },
+      MouseEvent: class { constructor(type) { this.type = type } },
+      Event: class { constructor(type) { this.type = type } },
+      MutationObserver: class { observe() {} },
+      getComputedStyle: (el) => el === gemMenu
+        ? { visibility: 'visible', transform, scale: cssScale }
+        : { visibility: 'visible', transform: 'none', scale: 'none' },
+      setTimeout: () => 1, clearTimeout() {}, console: { log() {} }
+    })
+    const controller = window.__cmdTerminalInterceptor
+    controller.configure({ enabled: true, page: platformExports.GEMINI_PAGE })
+    const tok = 'gemini-scale-guard'
+    assert.equal(controller.beginFileSend(tok, mdFiles), 'ok')
+    return {
+      controller, tok, drive, label, gemMenu, overlay,
+      advance: (ms) => { now += ms },
+      getFinishCalls: () => finishCalls,
+      isFinished: () => finished,
+      setTransform: (value) => { transform = value },
+      setScale: (value) => { cssScale = value },
+      setHitOverride: (fn) => { hitOverride = fn },
+      expandManually: () => {
+        transform = 'matrix(1, 0, 0, 1, 0, 0)'
+        cssScale = 'none'
+        menuRect = { left: 352, top: 667, width: 240, height: 128 }
+        itemRect = { left: 360, top: 675, width: 224, height: 37 }
+        driveRect = { left: 360, top: 712, width: 224, height: 37 }
+      }
+    }
+  }
+
+  // 1) Finite opening-upward animation at 0.5x is finished immediately, returning the 1.0x coordinate (never 412,744).
+  {
+    const app = makeScaledApp({ finishMode: 'expand' })
+    assert.equal(app.controller.openFileChooser(app.tok), 'waiting')
+    assert.equal(app.getFinishCalls(), 1)
+    assert.equal(app.isFinished(), true)
+    app.advance(100)
+    const click = app.controller.openFileChooser(app.tok)
+    assert.equal(click.kind, 'caption')
+    assert.equal(click.x, 472)
+    assert.equal(click.y, 693.5)
+    assert.deepEqual(JSON.parse(JSON.stringify(click.measured.rect)), { x: 360, y: 675, width: 224, height: 37 })
+    assert.deepEqual(JSON.parse(JSON.stringify(app.controller.verifyChooserClickTarget(app.tok, 472, 693.5))), { ok: true })
+    // Coordinates inside Google Drive item (old 0.5x center 412,744) must fail verification!
+    const badHit = JSON.parse(JSON.stringify(app.controller.verifyChooserClickTarget(app.tok, 412, 744)))
+    assert.equal(badHit.ok, false)
+    assert.equal(badHit.reason, 'hit-mismatch')
+    assert.equal(badHit.hitTag, 'gem-menu-item')
+  }
+
+  // 2) Finishing a closing animation that hides the menu item aborts cleanly without returning coordinates.
+  {
+    const app = makeScaledApp({ finishMode: 'hide' })
+    assert.equal(app.controller.openFileChooser(app.tok), 'waiting')
+    app.advance(1000)
+    assert.equal(app.controller.openFileChooser(app.tok), 'waiting')
+    assert.equal(app.getFinishCalls(), 1)
+  }
+
+  // 3) Menu stuck at 0.5x (transform matrix, standalone CSS scale, or layout mismatch) NEVER releases even past 800ms.
+  for (const config of [
+    { name: 'matrix-scale', initialTransform: 'matrix(0.5, 0, 0, 0.5, 0, 0)', initialScale: 'none', finishMode: 'none' },
+    { name: 'css-scale', initialTransform: 'none', initialScale: '0.5', finishMode: 'none' },
+    { name: 'layout-mismatch', initialTransform: 'none', initialScale: 'none', finishMode: 'none' }
+  ]) {
+    const app = makeScaledApp(config)
+    assert.equal(app.controller.openFileChooser(app.tok), 'waiting', config.name)
+    app.advance(1500)
+    assert.equal(app.controller.openFileChooser(app.tok), 'waiting', `${config.name} must never click while scaled`)
+    const diag = app.controller.fileChooserDiagnostics(app.tok)
+    assert.equal(diag.chooserMenus[0].items[0].menuScaled, true, config.name)
+    assert.equal(diag.chooserMenus[0].items[0].scaleReason, config.name === 'layout-mismatch' ? 'layout-scale-mismatch' : 'transform-scale', config.name)
+
+    // Once the menu actually expands to 1.0x and stabilizes, clicking succeeds at the 1.0x coordinate.
+    app.expandManually()
+    assert.equal(app.controller.openFileChooser(app.tok), 'waiting', config.name)
+    app.advance(100)
+    const click = app.controller.openFileChooser(app.tok)
+    assert.equal(click.kind, 'caption', config.name)
+    assert.equal(click.y, 693.5, config.name)
+
+    // If scale drops back to 0.5x before mousePressed, verifyChooserClickTarget rejects with target-scaled.
+    app.setTransform('matrix(0.5, 0, 0, 0.5, 0, 0)')
+    const scaledVerify = JSON.parse(JSON.stringify(app.controller.verifyChooserClickTarget(app.tok, click.x, click.y)))
+    assert.equal(scaledVerify.ok, false, config.name)
+    assert.equal(scaledVerify.reason, 'target-scaled', config.name)
+    assert.equal(scaledVerify.scaleX, 0.5, config.name)
+
+    // If menu disappears before mousePressed, verifyChooserClickTarget rejects with target-detached.
+    app.gemMenu.remove()
+    const detachedVerify = JSON.parse(JSON.stringify(app.controller.verifyChooserClickTarget(app.tok, click.x, click.y)))
+    assert.equal(detachedVerify.ok, false, config.name)
+    assert.equal(detachedVerify.reason, 'target-detached', config.name)
+  }
+})
+
+test('page-files aborts click before mousePressed/mouseDown on verifyChooserClickTarget failure, retries, and sanitizes scale diagnostics', async () => {
+  const pageFilesSource = readFileSync(new URL('../src/main/page-files.ts', import.meta.url), 'utf8')
+  const code = ts.transpileModule(pageFilesSource, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+  }).outputText
+  const files = [{ path: 'C:\\tmp\\ctx.md', fileName: 'ctx.md', mimeType: 'text/markdown', sizeBytes: 120, sha256: 'abc' }]
+
+  const runShiftScenario = async ({ focused }) => {
+    const logs = []
+    const mouseEvents = []
+    let openCount = 0
+    let verifyCount = 0
+    let resetCount = 0
+    let submitted = false
+    let fakeNow = Date.parse('2026-12-25T03:44:54.728Z')
+    const FakeDate = class extends Date {
+      constructor(...args) { super(...(args.length ? args : [fakeNow])) }
+      static now() { return fakeNow }
+    }
+    const listeners = new Map()
+    const exports = {}
+    new Script(code).runInNewContext({
+      exports,
+      module: { exports },
+      require(id) {
+        if (id === 'electron') return { BrowserWindow: { fromWebContents: () => ({ isFocused: () => focused, focus() {} }) } }
+        if (id === 'node:fs') return { appendFileSync: (_p, line) => logs.push(line), mkdirSync() {} }
+        if (id === 'node:os') return { tmpdir: () => 'C:\\tmp' }
+        if (id === 'node:path') return { join: (...parts) => parts.join('\\') }
+        if (id === '../shared/deepseek-question') return { isQuestionChatHome: () => false, selectionQuestionConversation: () => null }
+        if (id === '../shared/platforms') return { isEphemeralConversation: () => false, platformById: (pid) => pid === 'gemini' ? platformExports.GEMINI_PAGE : undefined }
+        throw new Error('Unexpected require: ' + id)
+      },
+      setTimeout: (fn, ms = 0) => {
+        const entry = { cleared: false }
+        if (ms < 1000) queueMicrotask(() => { if (!entry.cleared) { fakeNow += ms; fn() } })
+        return entry
+      },
+      clearTimeout: (entry) => { if (entry) entry.cleared = true },
+      Date: FakeDate, process: { pid: 202 }, URL, JSON, Error, Promise, Set, Map, Number, String, Array, Object, Boolean, Math, RegExp, console: { warn() {} }
+    })
+    const emitChooser = () => {
+      for (const listener of listeners.get('message') ?? []) {
+        listener({}, 'Page.fileChooserOpened', { backendNodeId: 77, mode: 'selectMultiple' })
+      }
+    }
+    const contents = {
+      isDestroyed: () => false,
+      getURL: () => 'https://gemini.google.com/app/f164ff3ea276d91b',
+      getZoomFactor: () => 1,
+      isFocused: () => focused,
+      sendInputEvent: (event) => {
+        mouseEvents.push([event.type, event.x, event.y])
+        if (event.type === 'mouseUp' && event.y === 694) emitChooser()
+      },
+      executeJavaScript: async (script) => {
+        if (script.includes('beginFileSend')) return 'ok'
+        if (script.includes('openFileChooser')) {
+          openCount += 1
+          return openCount === 1
+            ? { status: 'waiting', kind: 'caption', x: 412, y: 744 }
+            : { status: 'waiting', kind: 'caption', x: 472, y: 694 }
+        }
+        if (script.includes('verifyChooserClickTarget')) {
+          verifyCount += 1
+          return verifyCount === 1
+            ? { ok: false, reason: 'hit-mismatch', hitTag: 'gem-menu-item', scaleX: 0.5, scaleY: 0.5 }
+            : { ok: true }
+        }
+        if (script.includes('resetFileChooserAttempt')) { resetCount += 1; return true }
+        if (script.includes('fileSelectionApplied')) return true
+        if (script.includes('prepareFileSendCaption')) return true
+        if (script.includes('submitFileSend')) { submitted = true; return true }
+        if (script.includes('fileSendStatus')) return { status: submitted ? 'sent' : 'ready' }
+        if (script.includes('releaseFileSend')) return true
+        return {}
+      },
+      debugger: {
+        isAttached: () => false, attach() {}, detach() {},
+        on: (event, fn) => listeners.set(event, [...(listeners.get(event) ?? []), fn]),
+        removeListener: (event, fn) => listeners.set(event, (listeners.get(event) ?? []).filter((item) => item !== fn)),
+        sendCommand: async (method, params) => {
+          if (method === 'Input.dispatchMouseEvent') {
+            mouseEvents.push([params.type, params.x, params.y])
+            if (params.type === 'mouseReleased' && params.y === 694) emitChooser()
+          }
+          return {}
+        }
+      }
+    }
+    const outcome = await exports.sendPageFiles(
+      contents, 'gemini', files, `tok-shift-${focused}`, () => true, new AbortController().signal, { background: !focused }
+    )
+    const events = logs.map((line) => JSON.parse(line.slice(line.indexOf('{'))))
+    return { outcome, mouseEvents, resetCount, aborted: events.find((e) => e.event === 'chooser-click-aborted') }
+  }
+
+  for (const focused of [false, true]) {
+    const res = await runShiftScenario({ focused })
+    assert.equal(res.outcome, 'ok', `focused=${focused}`)
+    assert.equal(res.resetCount, 1, `focused=${focused}`)
+    assert.deepEqual(res.aborted?.verification, { reason: 'hit-mismatch', hitTag: 'gem-menu-item', scaleX: 0.5, scaleY: 0.5 })
+    assert.equal(res.aborted?.method, focused ? 'send-input' : 'cdp')
+    assert.deepEqual(res.mouseEvents, focused
+      ? [['mouseMove', 412, 744], ['mouseMove', 472, 694], ['mouseDown', 472, 694], ['mouseUp', 472, 694]]
+      : [['mouseMoved', 412, 744], ['mouseMoved', 472, 694], ['mousePressed', 472, 694], ['mouseReleased', 472, 694]])
+  }
+
+  // Diagnostic sanitizer allows scale telemetry and drops unknown scaleReason values.
+  const start = pageFilesSource.indexOf('function sanitizeChooserDiagnostics(')
+  const end = pageFilesSource.indexOf('\n/** Append only upload diagnostics', start)
+  const helperCode = ts.transpileModule(
+    pageFilesSource.slice(pageFilesSource.indexOf('const safeDiagToken ='), pageFilesSource.indexOf('const safeClickTarget =')) +
+    '\nconst CHOOSER_KEYWORDS = [];\n' +
+    pageFilesSource.slice(start, end),
+    { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }
+  ).outputText
+  const sanitizeChooser = new Script(`${helperCode}\nsanitizeChooserDiagnostics`).runInNewContext({})
+  const out = {}
+  sanitizeChooser({
+    chooserMenus: [{
+      tag: 'gem-menu', runningAnimationCount: 1,
+      items: [{ tag: 'gem-menu-item', menuScaled: true, scaleX: 0.5004, scaleY: 0.5, scaleReason: 'transform-scale' },
+        { tag: 'gem-menu-item', menuScaled: false, scaleReason: 'drop-secret' }]
+    }]
+  }, out)
+  assert.equal(out.chooserMenus[0].runningAnimationCount, 1)
+  assert.equal(out.chooserMenus[0].items[0].menuScaled, true)
+  assert.equal(out.chooserMenus[0].items[0].scaleX, 0.5)
+  assert.equal(out.chooserMenus[0].items[0].scaleReason, 'transform-scale')
+  assert.equal('scaleReason' in out.chooserMenus[0].items[1], false)
 })

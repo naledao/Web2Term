@@ -268,7 +268,7 @@ test('AI and manual commands wait for one shared environment probe without inter
       shell.running = true
       return new Promise(resolve => { finish = () => { shell.running = false; resolve(result('report')) } })
     } }
-    const runner = Object.assign(new Runner(), { activeShell: null, activeRunId: 0, localShell: null, disposed: false,
+    const runner = Object.assign(new Runner(), { activeShell: null, activeRunId: 0, runningShells: new Set(), localShell: null, disposed: false,
       ensureShell: () => shell, deps: { remoteShell: () => shell }, appendLine() {}, flushTerminal() {},
       interruptWithNotice() { assert.fail('background probe must not cause a shell reset') } })
     const probe = runner.runEnvironmentProbe(), duplicate = runner.runEnvironmentProbe()

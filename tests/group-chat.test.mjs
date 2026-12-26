@@ -1698,12 +1698,23 @@ function mountAgentDialog(props, api) {
     },
     'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'fragment' },
     '@base-ui/react/dialog': { Dialog: { Root: 'root', Portal: 'portal', Popup: 'popup', Backdrop: 'backdrop', Title: 'title' } },
-    '@shared/platforms': { CHAT_PLATFORMS: ['chatgpt', 'claude'].map(id => ({ id, label: id })) },
+    '@shared/platforms': (() => {
+      const platforms = [
+        { id: 'chatgpt', label: 'ChatGPT' },
+        { id: 'deepseek', label: 'DeepSeek' },
+        { id: 'claude', label: 'Claude' },
+        { id: 'gemini', label: 'Gemini' },
+        { id: 'aistudio', label: 'AI Studio' }
+      ]
+      return { CHAT_PLATFORMS: platforms, platformById: id => platforms.find(item => item.id === id) }
+    })(),
     '@shared/platform-accounts': platformAccounts,
     '@shared/group-chat': groupChat,
     '@shared/group-role-sync': groupRoleSync,
     './AppPopover': {},
     './GroupAgentAssistantPanel': { default: () => null },
+    './GroupAgentTerminalsSection': { default: () => null },
+    '../group-drafts': { clearGroupDraftAndCache() {} },
     './GroupDialogs.css': {}
   }, { window: { api } })
 
@@ -2452,4 +2463,153 @@ test('unavailable group delivery formats page load and interceptor timeout reaso
     assert.equal(reply.status, 'failed')
     assert.equal(reply.error, item.expected, item.reason || 'generic')
   }
+})
+
+test('extractRelayAction accepts a standalone leading 【汇总】 line while keeping 【交接】 trailing-only', () => {
+  const agents = [
+    { id: 'a1', name: '技术支持', muted: false },
+    { id: 'a2', name: '任务协调员', muted: false },
+    { id: 'a3', name: '架构师', muted: false }
+  ]
+
+  assert.deepEqual(JSON.parse(JSON.stringify(extractRelayAction('【汇总】@任务协调员\n\nhy 本机 Redis 只读核查已完成。', 'a1', agents))), {
+    mode: 'join',
+    targetIds: ['a2']
+  })
+  assert.deepEqual(JSON.parse(JSON.stringify(extractRelayAction('【任务完成】\n**【汇总】@任务协调员**\n正文结果。', 'a1', agents))), {
+    mode: 'join',
+    targetIds: ['a2']
+  })
+  assert.deepEqual([...diagnoseRelayMentions('【汇总】@任务协调员\n正文。', 'a1', agents).targetIds], ['a2'])
+
+  // Trailing explicit handoff/join overrides a leading 【汇总】 line.
+  assert.deepEqual(JSON.parse(JSON.stringify(extractRelayAction('【汇总】@任务协调员\n正文。\n【交接】@架构师', 'a1', agents))), {
+    mode: 'handoff',
+    targetIds: ['a3']
+  })
+
+  // Leading 【交接】 and code/indented/quoted/mid-body 【汇总】 stay rejected.
+  assert.deepEqual(JSON.parse(JSON.stringify(extractRelayAction('【交接】@任务协调员\n补充说明。', 'a1', agents))), {
+    mode: 'handoff',
+    targetIds: []
+  })
+  for (const rejected of [
+    '```md\n【汇总】@任务协调员\n```\n正文。',
+    '    【汇总】@任务协调员\n正文。',
+    '> 【汇总】@任务协调员\n正文。',
+    '前文说明。\n【汇总】@任务协调员\n后文说明。',
+    '【汇总】@任务协调员（含 `code`）\n正文。'
+  ]) {
+    assert.deepEqual([...extractRelayTargets(rejected, 'a1', agents)], [], rejected)
+  }
+})
+
+test('leading 【汇总】 merges into the waiting summary and willReleaseJoinBarrier detects the last plain-text peer', async t => {
+  const { db, manager, sentPrompts, runtimes } = createGroupFixture()
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '并行汇总兜底', dispatchMode: 'auto_relay', maxRelayTurns: 3 })
+  const coord = manager.addAgent(group.id, { name: '任务协调员', platformId: 'aistudio', accountId: 'default' })
+  const arch = manager.addAgent(group.id, { name: '架构师', platformId: 'claude', accountId: 'default' })
+  const support = manager.addAgent(group.id, { name: '技术支持', platformId: 'deepseek', accountId: 'default' })
+
+  // Case 1: peer puts 【汇总】@任务协调员 on line 1 -> still coalesces BOTH replies and marks handoff end.
+  manager.sendUserMessage(group.id, { text: '@架构师 @技术支持 并行核查' })
+  await tick()
+  assert.match(sentPrompts[0].text, /请勿把「【汇总】」或「【交接】」写在首行/)
+  runtimes.get(arch.sessionId).__markIdle()
+  manager.onAgentReplySettled(arch.sessionId, '【任务完成】\n架构方案已完成。\n【汇总】@任务协调员', sentPrompts[0].turnId)
+  await tick()
+  assert.equal(sentPrompts.length, 2)
+  assert.equal(manager.shouldEndTaskForHandoff(support.sessionId, '【汇总】@任务协调员\nRedis 只读核查已完成。'), true)
+  runtimes.get(support.sessionId).__markIdle()
+  manager.onAgentReplySettled(support.sessionId, '【汇总】@任务协调员\nRedis 只读核查已完成。', sentPrompts[1].turnId)
+  await tick()
+  assert.equal(sentPrompts.length, 3)
+  assert.equal(sentPrompts[2].id, coord.sessionId)
+  assert.match(sentPrompts[2].text, /架构方案已完成/)
+  assert.match(sentPrompts[2].text, /Redis 只读核查已完成/)
+
+  // Case 2: last active peer finishes with plain text -> willReleaseJoinBarrier is true only for the last sibling and matching turn.
+  runtimes.get(coord.sessionId).__markIdle()
+  manager.onAgentReplySettled(coord.sessionId, '【任务完成】\n收尾完成。', sentPrompts[2].turnId)
+  await tick()
+  manager.sendUserMessage(group.id, { text: '@架构师 @技术支持 第二轮核查' })
+  await tick()
+  const archTurn = sentPrompts[3].turnId
+  const supportTurn = sentPrompts[4].turnId
+  assert.equal(manager.willReleaseJoinBarrier(arch.sessionId, archTurn), false)
+  runtimes.get(arch.sessionId).__markIdle()
+  manager.onAgentReplySettled(arch.sessionId, '【任务完成】\n第二轮架构完成。\n【汇总】@任务协调员', archTurn)
+  await tick()
+  assert.equal(manager.willReleaseJoinBarrier(support.sessionId, 'wrong-turn'), false)
+  assert.equal(manager.willReleaseJoinBarrier(support.sessionId, supportTurn), true)
+  runtimes.get(support.sessionId).__markIdle()
+  manager.onAgentReplySettled(support.sessionId, '纯文本核查结果，没有标记。', supportTurn)
+  await tick()
+  assert.equal(sentPrompts.length, 6)
+  assert.equal(sentPrompts[5].id, coord.sessionId)
+  assert.equal(manager.willReleaseJoinBarrier(support.sessionId, supportTurn), false)
+})
+
+test('GROUP_ROLE_PRESETS exposes the five default roles with valid platforms and handoff references', () => {
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(groupChat.GROUP_ROLE_PRESETS.map(preset => ({
+      id: preset.id,
+      name: preset.name,
+      color: preset.color,
+      platformId: preset.platformId
+    })))),
+    [
+      { id: 'developer', name: '开发工程师', color: '#10a37f', platformId: 'chatgpt' },
+      { id: 'coordinator', name: '任务协调员', color: '#d97706', platformId: 'aistudio' },
+      { id: 'architect', name: '架构师', color: '#e11d48', platformId: 'claude' },
+      { id: 'support', name: '技术支持', color: '#9333ea', platformId: 'deepseek' },
+      { id: 'reviewer', name: '代码评审', color: '#0891b2', platformId: 'gemini' }
+    ]
+  )
+  const names = new Set(groupChat.GROUP_ROLE_PRESETS.map(preset => preset.name))
+  for (const preset of groupChat.GROUP_ROLE_PRESETS) {
+    assert.ok(preset.summary.trim().length > 0)
+    assert.ok(preset.rolePrompt.trim().length > 0)
+    assert.equal(groupChat.GROUP_AGENT_COLORS.includes(preset.color), true)
+    assert.equal(preset.rolePrompt.includes('调研员'), false)
+    for (const match of preset.rolePrompt.matchAll(/@(?!成员名)([^\s；。，、」]+)/g)) {
+      assert.equal(names.has(match[1]), true, `${preset.name} references unknown role @${match[1]}`)
+    }
+  }
+})
+
+test('GroupAgentDialog preset clicks apply role details and platform without clearing same-platform accounts', async () => {
+  const requestedPlatforms = []
+  const dialog = mountAgentDialog({ existingAgents: [] }, {
+    listPlatformAccounts: async id => {
+      requestedPlatforms.push(id)
+      return [defaultAccount]
+    }
+  })
+  dialog.loadAccounts()
+  await tick()
+  let elements = dialog.render()
+  // Clicking 开发工程师 while already on chatgpt keeps the loaded account selection and submit enabled.
+  elements.find(node => node.props.className === 'group-dialog__preset' && node.props.children === '开发工程师').props.onClick()
+  elements = dialog.render()
+  assert.equal(elements.find(node => node.props.placeholder === '例如：架构师、后端开发、代码审查').props.value, '开发工程师')
+  assert.equal(elements.filter(node => node.type === 'select')[0].props.value, 'chatgpt')
+  assert.equal(elements.filter(node => node.type === 'select')[1].props.value, 'default')
+  assert.equal(elements.find(node => node.props.type === 'submit').props.disabled, false)
+  assert.equal(elements.find(node => node.type === 'textarea').props.value, groupChat.GROUP_ROLE_PRESETS[0].rolePrompt)
+
+  // Clicking 任务协调员 switches platform to aistudio, disables submit until accounts load, then selects default account.
+  elements.find(node => node.props.className === 'group-dialog__preset' && node.props.children === '任务协调员').props.onClick()
+  elements = dialog.render()
+  assert.equal(elements.find(node => node.props.placeholder === '例如：架构师、后端开发、代码审查').props.value, '任务协调员')
+  assert.equal(elements.filter(node => node.type === 'select')[0].props.value, 'aistudio')
+  assert.equal(elements.find(node => node.props.type === 'submit').props.disabled, true)
+  dialog.loadAccounts()
+  await tick()
+  elements = dialog.render()
+  assert.equal(elements.filter(node => node.type === 'select')[1].props.value, 'default')
+  assert.equal(elements.find(node => node.props.type === 'submit').props.disabled, false)
+  assert.equal(elements.find(node => node.type === 'textarea').props.value, groupChat.GROUP_ROLE_PRESETS[1].rolePrompt)
+  assert.deepEqual(requestedPlatforms, ['chatgpt', 'aistudio'])
 })

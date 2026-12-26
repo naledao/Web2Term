@@ -1,4 +1,5 @@
 // User-run only. Synthetic page, SMTP connection, storage and timers; no Electron or network.
+import { normalizeGroupTurnToken } from '../src/shared/group-chat.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -157,7 +158,7 @@ test('mixed or malformed tool replies remain failures rather than sending a part
 })
 
 const Embed = methods('../src/main/embed.ts', 'ChatGptEmbed', ['handlePageReport'], {
-  INTERCEPTOR_LOG_TAG: 'test:', writeReplyDiagnostic: () => null, writePromptDiagnostic() {},
+  normalizeGroupTurnToken, INTERCEPTOR_LOG_TAG: 'test:', writeReplyDiagnostic: () => null, writePromptDiagnostic() {},
   conversationIdOf: (_platform, url) => new URL(url).pathname.slice(1)
 })
 function embed(handler) {

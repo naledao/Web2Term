@@ -11,7 +11,7 @@ import { insertComputerAction, writeComputerAction } from './computer-action-sto
 import { recoverInterruptedComputerActions } from './computer-recovery'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
-import { dirname, extname, join } from 'node:path'
+import { dirname, extname, join, resolve } from 'node:path'
 import { nativeImage } from 'electron'
 import { parseReadFilesRequest } from '../shared/file-requests'
 import { parseBackgroundOptions } from '../shared/background-tasks'
@@ -23,6 +23,8 @@ import { interruptRunningCommands, recoverInterruptedExecutions } from './execut
 import type { StoredFileReadRequest, FileDeliveryStatus } from '../shared/file-requests'
 import { isRecentCommandPayload, recentToolKind, terminalNotesOwnerKey } from '../shared/types'
 import type { TerminalNotesOwner } from '../shared/types'
+import { normalizeTerminalRole } from '../shared/mounted-terminals'
+import type { MountedTerminalKind, MountedTerminalRecord } from '../shared/mounted-terminals'
 import { isProjectRuleReceipt, standaloneReviewReportMarkdown } from '../shared/focus-chat'
 import type { FocusTurn } from '../shared/focus-chat'
 import { cleanAiStudioConversationTitle, cleanGeminiConversationTitle, validGeminiFocusProgress } from '../shared/focus-chat'
@@ -291,6 +293,10 @@ CREATE TABLE IF NOT EXISTS executions (
   status          TEXT NOT NULL,
   exit_code       INTEGER,
   output          TEXT NOT NULL DEFAULT '',
+  terminal_id     TEXT NOT NULL DEFAULT '',
+  target_label    TEXT NOT NULL DEFAULT '',
+  target_transport TEXT NOT NULL DEFAULT '',
+  target_cwd      TEXT NOT NULL DEFAULT '',
   created_at      INTEGER NOT NULL,
   started_at     INTEGER,
   finished_at     INTEGER
@@ -340,12 +346,33 @@ CREATE TABLE IF NOT EXISTS managed_sessions (
   ssh_cwd         TEXT NOT NULL DEFAULT '',
   send_delay_seconds INTEGER NOT NULL DEFAULT 0,
   send_delay_customized INTEGER,
+  primary_terminal_role TEXT NOT NULL DEFAULT '',
   archived_at     INTEGER,
   created_at      INTEGER NOT NULL,
   updated_at      INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_managed_sessions_created_at
   ON managed_sessions (created_at ASC);
+CREATE TABLE IF NOT EXISTS session_mounted_terminals (
+  session_id         TEXT NOT NULL,
+  terminal_id        TEXT NOT NULL,
+  role               TEXT NOT NULL DEFAULT '',
+  kind               TEXT NOT NULL,
+  local_cwd          TEXT NOT NULL DEFAULT '',
+  ssh_host_id        TEXT NOT NULL DEFAULT '',
+  ssh_attached       INTEGER NOT NULL DEFAULT 0,
+  ssh_reconnect      INTEGER NOT NULL DEFAULT 0,
+  ssh_cwd            TEXT NOT NULL DEFAULT '',
+  web2term_binding   TEXT NOT NULL DEFAULT '',
+  send_delay_seconds INTEGER NOT NULL DEFAULT 0,
+  send_delay_customized INTEGER,
+  sort_order         INTEGER NOT NULL DEFAULT 0,
+  created_at         INTEGER NOT NULL,
+  updated_at         INTEGER NOT NULL,
+  PRIMARY KEY (session_id, terminal_id)
+);
+CREATE INDEX IF NOT EXISTS idx_session_mounted_terminals_session
+  ON session_mounted_terminals (session_id, sort_order ASC, created_at ASC);
 -- Small key/value store for app settings that must survive a restart
 -- (currently just the execution mode).
 CREATE TABLE IF NOT EXISTS settings (
@@ -542,6 +569,10 @@ interface ExecutionRow {
   exit_code: number | null
   output: string
   output_deferred?: number
+  terminal_id?: string
+  target_label?: string
+  target_transport?: string
+  target_cwd?: string
   created_at: number
   started_at: number | null
   finished_at: number | null
@@ -570,6 +601,8 @@ export interface ManagedSessionRecord {
   sendDelaySeconds: number
   /** Undefined for legacy sessions whose saved wait predates this distinction. */
   sendDelayCustomized?: boolean
+  /** Optional user-written role for primary terminal `t1`, explicitly visible to the AI. */
+  primaryTerminalRole?: string
   archivedAt?: number | null
   createdAt: number
   updatedAt: number
@@ -597,12 +630,13 @@ interface ManagedSessionRow {
   ssh_cwd: string
   send_delay_seconds: number
   send_delay_customized: number | null
+  primary_terminal_role: string
   archived_at: number | null
   created_at: number
   updated_at: number
 }
 
-const MANAGED_SESSION_COLUMNS = 'id, title, url, conversation_id, platform_id, claude_workspace, gemini_workspace, deepseek_workspace, chatgpt_workspace, aistudio_workspace, workspace_project_id, group_id, paused, prompt_injection_enabled, local_cwd, ssh_host_id, ssh_attached, ssh_reconnect, ssh_cwd, send_delay_seconds, send_delay_customized, archived_at, created_at, updated_at'
+const MANAGED_SESSION_COLUMNS = 'id, title, url, conversation_id, platform_id, claude_workspace, gemini_workspace, deepseek_workspace, chatgpt_workspace, aistudio_workspace, workspace_project_id, group_id, paused, prompt_injection_enabled, local_cwd, ssh_host_id, ssh_attached, ssh_reconnect, ssh_cwd, send_delay_seconds, send_delay_customized, primary_terminal_role, archived_at, created_at, updated_at'
 
 function mapManagedSessionRow(row: ManagedSessionRow): ManagedSessionRecord {
   return {
@@ -627,6 +661,7 @@ function mapManagedSessionRow(row: ManagedSessionRow): ManagedSessionRecord {
     sshCwd: row.ssh_cwd,
     sendDelaySeconds: row.send_delay_seconds,
     sendDelayCustomized: row.send_delay_customized === null ? undefined : row.send_delay_customized !== 0,
+    primaryTerminalRole: row.primary_terminal_role ?? '',
     archivedAt: row.archived_at ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at
@@ -691,6 +726,10 @@ function toExecutionRecord(row: ExecutionRow): ExecutionRecord {
     exitCode: row.exit_code,
     output: row.output,
     ...(row.output_deferred ? { outputDeferred: true } : {}),
+    ...(row.terminal_id ? { terminalId: row.terminal_id } : {}),
+    ...(row.target_label ? { targetLabel: row.target_label } : {}),
+    ...(row.target_transport === 'local' || row.target_transport === 'ssh' || row.target_transport === 'web2term' ? { targetTransport: row.target_transport } : {}),
+    ...(row.target_cwd ? { targetCwd: row.target_cwd } : {}),
     createdAt: row.created_at,
     startedAt: row.started_at,
     finishedAt: row.finished_at,
@@ -725,7 +764,10 @@ export class ConversationStore {
     this.contextUsage = new ContextUsageStore(this.db)
     this.scheduledTasks = new ScheduledTaskStore(this.db)
     this.migrate()
-    this.groups = new GroupStore(this.db)
+    this.groups = new GroupStore(this.db, {
+      attachmentsDir: this.attachmentsDir,
+      onAttachmentsRemoved: (paths) => this.removeOrphanedAttachmentFiles(paths)
+    })
     const computerInterrupted = recoverInterruptedComputerActions(this.db)
     if (computerInterrupted > 0) console.info(`[db] recovered ${computerInterrupted} interrupted computer action(s) from the previous run`)
     const interrupted = recoverInterruptedExecutions(this.db)
@@ -812,6 +854,7 @@ export class ConversationStore {
       ['ssh_cwd', "TEXT NOT NULL DEFAULT ''"],
       ['send_delay_seconds', 'INTEGER NOT NULL DEFAULT 0'],
       ['send_delay_customized', 'INTEGER'],
+      ['primary_terminal_role', "TEXT NOT NULL DEFAULT ''"],
       ['claude_workspace', 'TEXT'],
       ['gemini_workspace', 'TEXT'],
       ['deepseek_workspace', 'TEXT'],
@@ -827,6 +870,13 @@ export class ConversationStore {
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_managed_sessions_archived_at ON managed_sessions (archived_at DESC)')
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_managed_sessions_group_id ON managed_sessions (group_id)')
 
+    const mountedTerminalColumns = this.db
+      .prepare('PRAGMA table_info(session_mounted_terminals)')
+      .all() as unknown as Array<{ name: string }>
+    if (!mountedTerminalColumns.some((column) => column.name === 'send_delay_customized')) {
+      this.db.exec('ALTER TABLE session_mounted_terminals ADD COLUMN send_delay_customized INTEGER')
+    }
+
     const executionColumns = this.db
       .prepare('PRAGMA table_info(executions)')
       .all() as unknown as Array<{ name: string }>
@@ -836,7 +886,7 @@ export class ConversationStore {
     if (!executionColumns.some((column) => column.name === 'timeout_seconds')) {
       this.db.exec('ALTER TABLE executions ADD COLUMN timeout_seconds INTEGER NOT NULL DEFAULT 120')
     }
-    for (const [name, definition] of [['kind', "TEXT NOT NULL DEFAULT 'command'"], ['file_request', 'TEXT'], ['delivery_status', 'TEXT'], ['background', 'INTEGER NOT NULL DEFAULT 0'], ['background_options', 'TEXT'], ['task_context', 'TEXT']]) {
+    for (const [name, definition] of [['kind', "TEXT NOT NULL DEFAULT 'command'"], ['file_request', 'TEXT'], ['delivery_status', 'TEXT'], ['background', 'INTEGER NOT NULL DEFAULT 0'], ['background_options', 'TEXT'], ['task_context', 'TEXT'], ['terminal_id', "TEXT NOT NULL DEFAULT ''"], ['target_label', "TEXT NOT NULL DEFAULT ''"], ['target_transport', "TEXT NOT NULL DEFAULT ''"], ['target_cwd', "TEXT NOT NULL DEFAULT ''"]]) {
       if (!executionColumns.some((column) => column.name === name)) this.db.exec(`ALTER TABLE executions ADD COLUMN ${name} ${definition}`)
     }
     const conversationColumns = this.db
@@ -948,6 +998,24 @@ export class ConversationStore {
     return rawHash
   }
 
+  private removeOrphanedAttachmentFiles(storagePaths: Iterable<string>): void {
+    const unique = [...new Set(storagePaths)].filter(Boolean)
+    if (!unique.length) return
+    const checkMessage = this.db.prepare('SELECT 1 AS ok FROM message_attachments WHERE storage_path = ? LIMIT 1')
+    const root = resolve(this.attachmentsDir)
+    for (const storagePath of unique) {
+      if (/[\\/\u0000-\u001f]/.test(storagePath) || storagePath === '.' || storagePath === '..') continue
+      if (checkMessage.get(storagePath) || this.groups.isStoragePathReferenced(storagePath)) continue
+      const absolutePath = resolve(join(root, storagePath))
+      if (dirname(absolutePath) !== root) continue
+      try {
+        if (existsSync(absolutePath)) unlinkSync(absolutePath)
+      } catch (error) {
+        console.warn('[db] failed to remove orphaned attachment:', (error as Error).message)
+      }
+    }
+  }
+
   /** Remove duplicate decoded images left by older capture builds. */
   private removeDuplicateMessageAttachments(): void {
     const rows = this.db
@@ -977,16 +1045,7 @@ export class ConversationStore {
 
     const remove = this.db.prepare('DELETE FROM message_attachments WHERE id = ?')
     for (const duplicate of duplicates) remove.run(duplicate.id)
-    const stillReferenced = this.db.prepare('SELECT 1 FROM message_attachments WHERE storage_path = ? LIMIT 1')
-    for (const duplicate of duplicates) {
-      if (stillReferenced.get(duplicate.storagePath)) continue
-      const absolutePath = join(this.attachmentsDir, duplicate.storagePath)
-      try {
-        if (existsSync(absolutePath)) unlinkSync(absolutePath)
-      } catch (_) {
-        /* the row is gone; a later orphan sweep can remove an undeletable file */
-      }
-    }
+    this.removeOrphanedAttachmentFiles(duplicates.map(duplicate => duplicate.storagePath))
     console.info(`[db] removed ${duplicates.length} duplicate image attachment(s)`)
   }
 
@@ -1181,18 +1240,7 @@ export class ConversationStore {
     this.touchExecutions(id)
     this.contextUsage.invalidate(id)
 
-    for (const row of paths) {
-      const stillReferenced = this.db
-        .prepare('SELECT 1 AS ok FROM message_attachments WHERE storage_path = ? LIMIT 1')
-        .get(row.storage_path)
-      if (stillReferenced) continue
-      const absolutePath = join(this.attachmentsDir, row.storage_path)
-      try {
-        if (existsSync(absolutePath)) unlinkSync(absolutePath)
-      } catch (error) {
-        console.warn('[db] failed to remove orphaned attachment:', (error as Error).message)
-      }
-    }
+    this.removeOrphanedAttachmentFiles(paths.map(row => row.storage_path))
   }
 
   /**
@@ -1233,6 +1281,7 @@ export class ConversationStore {
     messageId: string
     conversationId: string
     command: string
+    kind?: 'command' | 'read_files'
     background?: boolean
     backgroundOptions?: BackgroundCommandOptions
     fileRequest?: StoredFileReadRequest
@@ -1241,11 +1290,17 @@ export class ConversationStore {
     timeoutSeconds: number
     status: ExecutionStatus
     createdAt: number
+    terminalId?: string
+    targetLabel?: string
+    targetTransport?: MountedTerminalKind
+    targetCwd?: string
   }): boolean {
     const discriminator = record as unknown as { kind?: unknown; type?: unknown }
-    if (discriminator.kind !== undefined && discriminator.kind !== (record.fileRequest ? 'read_files' : 'command') ||
-      discriminator.type !== undefined && (discriminator.type !== 'read_files' || !record.fileRequest)) throw new Error('invalid-execution-kind')
-    if (record.taskContext && (!parseTaskToolContext(record.taskContext) || record.taskContext.conversationId !== record.conversationId || record.taskContext.tool !== (record.fileRequest ? 'read_files' : 'command'))) throw new Error('Invalid task execution context')
+    const effectiveKind = record.kind ?? (record.fileRequest ? 'read_files' : 'command')
+    if (effectiveKind !== 'command' && effectiveKind !== 'read_files') throw new Error('invalid-execution-kind')
+    if (record.fileRequest && effectiveKind !== 'read_files') throw new Error('invalid-execution-kind')
+    if (discriminator.type !== undefined && (discriminator.type !== 'read_files' || !record.fileRequest)) throw new Error('invalid-execution-kind')
+    if (record.taskContext && (!parseTaskToolContext(record.taskContext) || record.taskContext.conversationId !== record.conversationId || record.taskContext.tool !== effectiveKind)) throw new Error('Invalid task execution context')
     const existing = this.db
       .prepare('SELECT 1 AS ok FROM executions WHERE message_id = ?')
       .get(record.messageId)
@@ -1254,8 +1309,8 @@ export class ConversationStore {
     this.db
       .prepare(
         `INSERT INTO executions
-           (message_id, conversation_id, command, description, timeout_seconds, status, output, created_at, kind, file_request, delivery_status, background, background_options, task_context)
-         VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?)`
+           (message_id, conversation_id, command, description, timeout_seconds, status, output, created_at, kind, file_request, delivery_status, background, background_options, task_context, terminal_id, target_label, target_transport, target_cwd)
+         VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         record.messageId,
@@ -1265,12 +1320,16 @@ export class ConversationStore {
         record.timeoutSeconds,
         record.status,
         record.createdAt,
-        record.fileRequest ? 'read_files' : 'command',
+        effectiveKind,
         record.fileRequest ? JSON.stringify(record.fileRequest) : null,
-        record.fileRequest ? 'pending' : null,
+        record.fileRequest ? 'pending' : (effectiveKind === 'read_files' ? 'cancelled' : null),
         record.background === true ? 1 : 0,
         record.backgroundOptions ? JSON.stringify(record.backgroundOptions) : null,
-        record.taskContext === undefined ? null : JSON.stringify(record.taskContext)
+        record.taskContext === undefined ? null : JSON.stringify(record.taskContext),
+        record.terminalId ?? '',
+        record.targetLabel ?? '',
+        record.targetTransport ?? '',
+        record.targetCwd ?? ''
       )
     this.touchExecutions(record.conversationId)
     return true
@@ -1725,6 +1784,7 @@ export class ConversationStore {
     // A UI snapshot needs lifecycle metadata, not every historical command's output.
     const columns = includeOutput ? '*' : `message_id, conversation_id, command, background, background_options,
       kind, file_request, task_context, delivery_status, description, timeout_seconds, status, exit_code,
+      terminal_id, target_label, target_transport, target_cwd,
       '' AS output, 1 AS output_deferred, created_at, started_at, finished_at`
     const rows = this.db
       .prepare(`SELECT ${columns} FROM executions WHERE conversation_id = ? ORDER BY created_at ASC`)
@@ -2228,8 +2288,8 @@ export class ConversationStore {
     const now = Date.now()
     this.db
       .prepare(
-        `INSERT INTO managed_sessions (id, title, url, conversation_id, platform_id, claude_workspace, gemini_workspace, deepseek_workspace, chatgpt_workspace, aistudio_workspace, workspace_project_id, group_id, paused, prompt_injection_enabled, local_cwd, ssh_host_id, ssh_attached, ssh_reconnect, ssh_cwd, send_delay_seconds, send_delay_customized, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO managed_sessions (id, title, url, conversation_id, platform_id, claude_workspace, gemini_workspace, deepseek_workspace, chatgpt_workspace, aistudio_workspace, workspace_project_id, group_id, paused, prompt_injection_enabled, local_cwd, ssh_host_id, ssh_attached, ssh_reconnect, ssh_cwd, send_delay_seconds, send_delay_customized, primary_terminal_role, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            title = excluded.title,
            url = excluded.url,
@@ -2251,6 +2311,7 @@ export class ConversationStore {
            ssh_cwd = excluded.ssh_cwd,
            send_delay_seconds = excluded.send_delay_seconds,
            send_delay_customized = excluded.send_delay_customized,
+           primary_terminal_role = excluded.primary_terminal_role,
            updated_at = excluded.updated_at`
       )
       .run(
@@ -2275,9 +2336,100 @@ export class ConversationStore {
         record.sshCwd,
         record.sendDelaySeconds,
         record.sendDelayCustomized === undefined ? null : record.sendDelayCustomized ? 1 : 0,
+        normalizeTerminalRole(record.primaryTerminalRole),
         record.createdAt,
         now
       )
+  }
+
+  listMountedTerminals(sessionId: string): MountedTerminalRecord[] {
+    const rows = this.db.prepare(
+      `SELECT session_id, terminal_id, role, kind, local_cwd, ssh_host_id, ssh_attached, ssh_reconnect, ssh_cwd, web2term_binding, send_delay_seconds, send_delay_customized, sort_order, created_at, updated_at
+         FROM session_mounted_terminals
+        WHERE session_id = ?
+        ORDER BY sort_order ASC, created_at ASC`
+    ).all(sessionId) as unknown as Array<{
+      session_id: string
+      terminal_id: string
+      role: string
+      kind: string
+      local_cwd: string
+      ssh_host_id: string
+      ssh_attached: number
+      ssh_reconnect: number
+      ssh_cwd: string
+      web2term_binding: string
+      send_delay_seconds: number
+      send_delay_customized: number | null
+      sort_order: number
+      created_at: number
+      updated_at: number
+    }>
+    return rows
+      .filter((row): row is typeof row & { kind: MountedTerminalKind } => row.kind === 'local' || row.kind === 'ssh' || row.kind === 'web2term')
+      .map(row => ({
+        sessionId: row.session_id,
+        terminalId: row.terminal_id,
+        role: normalizeTerminalRole(row.role),
+        kind: row.kind,
+        localCwd: row.local_cwd,
+        sshHostId: row.ssh_host_id,
+        sshAttached: row.ssh_attached !== 0,
+        sshReconnect: row.ssh_reconnect !== 0,
+        sshCwd: row.ssh_cwd,
+        web2termBinding: row.web2term_binding,
+        sendDelaySeconds: row.send_delay_seconds,
+        sendDelayCustomized: row.send_delay_customized === null ? undefined : row.send_delay_customized !== 0,
+        sortOrder: row.sort_order,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at
+      }))
+  }
+
+  upsertMountedTerminal(record: Omit<MountedTerminalRecord, 'updatedAt'>): void {
+    const now = Date.now()
+    this.db.prepare(
+      `INSERT INTO session_mounted_terminals
+         (session_id, terminal_id, role, kind, local_cwd, ssh_host_id, ssh_attached, ssh_reconnect, ssh_cwd, web2term_binding, send_delay_seconds, send_delay_customized, sort_order, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(session_id, terminal_id) DO UPDATE SET
+         role = excluded.role,
+         kind = excluded.kind,
+         local_cwd = excluded.local_cwd,
+         ssh_host_id = excluded.ssh_host_id,
+         ssh_attached = excluded.ssh_attached,
+         ssh_reconnect = excluded.ssh_reconnect,
+         ssh_cwd = excluded.ssh_cwd,
+         web2term_binding = excluded.web2term_binding,
+         send_delay_seconds = excluded.send_delay_seconds,
+         send_delay_customized = excluded.send_delay_customized,
+         sort_order = excluded.sort_order,
+         updated_at = excluded.updated_at`
+    ).run(
+      record.sessionId,
+      record.terminalId,
+      normalizeTerminalRole(record.role),
+      record.kind,
+      record.localCwd,
+      record.sshHostId,
+      record.sshAttached ? 1 : 0,
+      record.sshReconnect ? 1 : 0,
+      record.sshCwd,
+      record.web2termBinding,
+      Math.max(0, Math.min(600, Math.round(record.sendDelaySeconds || 0))),
+      record.sendDelayCustomized === undefined ? null : record.sendDelayCustomized ? 1 : 0,
+      record.sortOrder,
+      record.createdAt,
+      now
+    )
+  }
+
+  removeMountedTerminal(sessionId: string, terminalId: string): void {
+    this.db.prepare('DELETE FROM session_mounted_terminals WHERE session_id = ? AND terminal_id = ?').run(sessionId, terminalId)
+  }
+
+  removeAllMountedTerminals(sessionId: string): void {
+    this.db.prepare('DELETE FROM session_mounted_terminals WHERE session_id = ?').run(sessionId)
   }
 
   archiveManagedSession(id: string, archivedAt = Date.now()): boolean {
@@ -2300,6 +2452,7 @@ export class ConversationStore {
     // Removing superseded turns re-includes their statistics in any conversation.
     this.contextUsage.invalidate()
     this.db.prepare('DELETE FROM background_tasks WHERE session_id = ?').run(id)
+    this.db.prepare('DELETE FROM session_mounted_terminals WHERE session_id = ?').run(id)
     this.db.prepare('DELETE FROM managed_sessions WHERE id = ?').run(id)
     this.db.prepare('DELETE FROM settings WHERE key = ?').run(`unseenCompletedCount:${id}`)
   }
@@ -2458,6 +2611,7 @@ export class ConversationStore {
       this.db.prepare('DELETE FROM computer_actions WHERE execution_id IN (SELECT execution_id FROM computer_action_claims WHERE session_id = ?)').run(id)
       this.db.prepare('DELETE FROM computer_action_claims WHERE session_id = ?').run(id)
       this.db.prepare('DELETE FROM autonomous_tasks WHERE session_id = ?').run(id)
+      this.db.prepare('DELETE FROM session_mounted_terminals WHERE session_id = ?').run(id)
       this.db.prepare('DELETE FROM managed_sessions WHERE id = ?').run(id)
 
       const deleteSetting = this.db.prepare('DELETE FROM settings WHERE key = ?')
@@ -2515,18 +2669,7 @@ export class ConversationStore {
 
     this.contextUsage.invalidate()
     for (const cid of purgedConversations) this.touchExecutions(cid)
-    for (const storagePath of attachmentPaths) {
-      const stillReferenced = this.db
-        .prepare('SELECT 1 AS ok FROM message_attachments WHERE storage_path = ? LIMIT 1')
-        .get(storagePath)
-      if (stillReferenced) continue
-      const absolutePath = join(this.attachmentsDir, storagePath)
-      try {
-        if (existsSync(absolutePath)) unlinkSync(absolutePath)
-      } catch (error) {
-        console.warn('[db] failed to remove orphaned attachment:', (error as Error).message)
-      }
-    }
+    this.removeOrphanedAttachmentFiles(attachmentPaths)
     return true
   }
   /* ---------------- platform accounts ---------------- */

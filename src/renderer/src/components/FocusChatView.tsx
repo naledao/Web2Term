@@ -26,7 +26,7 @@ import type { AccountPlatformId, PlatformAccount } from '@shared/platform-accoun
 import { supportsCompaction } from '@shared/conversation-compaction'
 import type { SelectionQuestionPlatform } from '@shared/deepseek-question'
 import { CHAT_PLATFORMS, isEphemeralConversation, platformById } from '@shared/platforms'
-import { fileReadingPlatform, formatHumanVerificationSummary, formatUsageLimitSummary } from '@shared/types'
+import { fileReadingPlatform, formatHumanVerificationSummary, formatLoginRequiredSummary, formatUsageLimitSummary } from '@shared/types'
 import FocusSkillIcon from './FocusSkillIcon'
 import FocusMessageSkills from './FocusMessageSkills'
 import { DEFAULT_RULE_MIGRATION_TASK, isExclusiveFocusSkill, FOCUS_SKILLS, focusSkillQuery, validFocusToolSkills, focusSkillUnavailable, supportsDotFocusSkill } from '@shared/focus-skills'
@@ -390,7 +390,9 @@ const markdownPreviewRehypePlugins: NonNullable<ComponentProps<typeof MDEditor.M
 function FocusMarkdownPreviewLink({ href, title, children }: ComponentProps<'a'>): JSX.Element {
   return <a href={href} title={title} target={href?.startsWith('#') ? undefined : '_blank'} rel="noopener noreferrer">{children}</a>
 }
-type MarkdownNode = { type: string; children?: MarkdownNode[] }
+type MarkdownNode = { type: string; value?: string; children?: MarkdownNode[] }
+
+const BLOCK_MARKDOWN_PARENTS = new Set(['root', 'blockquote', 'listItem', 'footnoteDefinition'])
 
 function stripMarkdownHtml() {
   return (tree: MarkdownNode): void => {
@@ -403,11 +405,55 @@ function stripMarkdownHtml() {
   }
 }
 
+function escapeMarkdownHtml() {
+  return (tree: MarkdownNode): void => {
+    const visit = (node: MarkdownNode): void => {
+      if (!node.children) return
+      const blockParent = BLOCK_MARKDOWN_PARENTS.has(node.type)
+      node.children = node.children.map(child => {
+        if (child.type === 'html') {
+          const textNode: MarkdownNode = { type: 'text', value: child.value ?? '' }
+          return blockParent ? { type: 'paragraph', children: [textNode] } : textNode
+        }
+        visit(child)
+        return child
+      })
+    }
+    visit(tree)
+  }
+}
+
+function safeMarkdownUrlTransform(url: string): string {
+  const trimmed = url.trim()
+  if (!trimmed) return ''
+  const compact = trimmed.replace(/[\u0000-\u001f\u007f\s]+/g, '')
+  if (/^[a-z][a-z0-9+.-]*:/i.test(compact)) {
+    return /^(?:https?:|mailto:|tel:)/i.test(compact) ? trimmed : ''
+  }
+  return trimmed
+}
+
+function FocusUserMarkdownLink({ href, title, children }: ComponentProps<'a'>): JSX.Element {
+  if (!href) return <span>{children}</span>
+  return <a href={href} title={title} target={href.startsWith('#') ? undefined : '_blank'} rel="noopener noreferrer">{children}</a>
+}
+
 const previewRemarkPlugins = [stripMarkdownHtml, ...mathRemarkPlugins]
+const userMarkdownRemarkPlugins: NonNullable<ComponentProps<typeof MDEditor.Markdown>['remarkPlugins']> = [
+  escapeMarkdownHtml,
+  [remarkMath, { singleDollarTextMath: false }]
+]
 function renderFocusMarkdownPreview(source: string, theme: AppTheme, stripHtml = false): ReactNode {
   return <MDEditor.Markdown source={normalizeMathDelimiters(source)} skipHtml disableCopy
     components={{ pre: FocusCodeBlock, a: FocusMarkdownPreviewLink }}
     remarkPlugins={stripHtml ? previewRemarkPlugins : mathRemarkPlugins} rehypePlugins={markdownPreviewRehypePlugins}
+    wrapperElement={{ 'data-color-mode': theme }} />
+}
+function renderUserMarkdown(source: string, theme: AppTheme): ReactNode {
+  return <MDEditor.Markdown source={source} skipHtml disableCopy
+    urlTransform={safeMarkdownUrlTransform}
+    components={{ pre: FocusCodeBlock, a: FocusUserMarkdownLink }}
+    remarkPlugins={userMarkdownRemarkPlugins} rehypePlugins={markdownPreviewRehypePlugins}
     wrapperElement={{ 'data-color-mode': theme }} />
 }
 const renderGroupMarkdown = (source: string, theme: AppTheme): ReactNode => renderFocusMarkdownPreview(source, theme, true)
@@ -419,6 +465,15 @@ export const FocusMarkdownPreview = memo(function FocusMarkdownPreview({ text, t
     </FocusMarkdownPreviewContext.Provider>
   </FocusCodeThemeContext.Provider>
 })
+
+const FocusUserMarkdown = memo(function FocusUserMarkdown({ text, theme }: { text: string; theme: AppTheme }): JSX.Element {
+  return <FocusCodeThemeContext.Provider value={theme}>
+    <FocusMarkdownPreviewContext.Provider value={renderUserMarkdown}>
+      {renderUserMarkdown(text, theme)}
+    </FocusMarkdownPreviewContext.Provider>
+  </FocusCodeThemeContext.Provider>
+})
+
 /** DeepSeek commonly emits LaTeX delimiters instead of Markdown math delimiters. */
 function normalizeMathDelimiters(markdown: string): string {
   return markdown.replace(/(```[\s\S]*?```|~~~[\s\S]*?~~~|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\))/g, token => {
@@ -668,8 +723,8 @@ function SelectionAsk({ owner, root }: { owner: FocusOwner; root: RefObject<HTML
 }
 
 /** Keep the inline draft local so typing does not rebuild every answer/process block. */
-function EditableUser({ text, children, editable, open, disabled, block, onBlocked, onOpen, onClose, onSend }: {
-  text: string; children?: ReactNode; editable: boolean; open: boolean; disabled: boolean
+function EditableUser({ text, theme, children, editable, open, disabled, block, onBlocked, onOpen, onClose, onSend }: {
+  text: string; theme: AppTheme; children?: ReactNode; editable: boolean; open: boolean; disabled: boolean
   block: OperationBlock | null
   onBlocked(block: OperationBlock): void
   onOpen(): void; onClose(): void; onSend(text: string): Promise<string | null>
@@ -723,7 +778,7 @@ function EditableUser({ text, children, editable, open, disabled, block, onBlock
       <button type="submit" disabled={pending || disabled || !!block || !value.trim()}>{pending ? '正在重新发送…' : '重新发送'}</button>
     </div>
   </form></div>
-  return <><div className="focus-user__bubble">{text ? <p>{text}</p> : null}{children}</div>{editable ? <div className="focus-user__actions">
+  return <><div className="focus-user__bubble">{text ? <FocusUserMarkdown text={text} theme={theme} /> : null}{children}</div>{editable ? <div className="focus-user__actions">
     <button ref={trigger} type="button" className="focus-user__edit" aria-label="编辑消息"
       title={block?.message ?? '编辑消息'} aria-disabled={block ? true : undefined} disabled={disabled}
       onClick={() => {
@@ -1491,7 +1546,7 @@ function FocusChatView(props: Props): JSX.Element {
     } finally { sendLock.current = false; if (alive.current) setSending(false) }
   }
   const userContent = (messageId: string | null, text: string, attachments: boolean, children?: ReactNode, archived = false, skills?: FocusSkillReference[]): JSX.Element =>
-    <><FocusMessageSkills skills={skills} /><EditableUser text={text} editable={!archived && supportsFocusEdit(owner.platformId) && !!owner.conversationId && !!messageId && !!text.trim() && !attachments &&
+    <><FocusMessageSkills skills={skills} /><EditableUser text={text} theme={theme} editable={!archived && supportsFocusEdit(owner.platformId) && !!owner.conversationId && !!messageId && !!text.trim() && !attachments &&
       !messagesById.get(messageId)?.sourceMessageId?.startsWith('compaction:')}
       open={!!messageId && editingId === messageId} disabled={editHardDisabled}
       block={editingId === messageId ? editResendBlock : editBlock} onBlocked={showEditBlock}
@@ -1544,7 +1599,11 @@ function FocusChatView(props: Props): JSX.Element {
   }
   const renderExecution = (record: ExecutionRecord, delivery?: FocusDelivery, actionable = false): JSX.Element => (
     <div className={'focus-execution' + (executionNeedsAction(record, delivery) ? ' focus-execution--attention' : '')} key={record.messageId}>
-      <div className="focus-execution__head"><strong>{record.description || (record.kind === 'read_files' ? '读取文件' : '执行命令')}</strong><span>{labels[record.status] || record.status}</span></div>
+      <div className="focus-execution__head">
+        <strong>{record.description || (record.kind === 'read_files' ? '读取文件' : '执行命令')}</strong>
+        {record.targetLabel ? <span className="mounted-terminal-badge" title={`执行目标：${record.targetLabel}`}>{record.targetLabel}</span> : null}
+        <span>{labels[record.status] || record.status}</span>
+      </div>
       {actionable && ['pending', 'blocked'].includes(record.status) ? <pre>{record.command}</pre> : null}
       <FocusDetails ownerKey={viewOwnerKey} stateKey={'exec:' + record.messageId} summary={<>查看命令与输出{record.exitCode !== null ? ' · 退出码 ' + record.exitCode : ''}</>}>{() => <><pre>{record.command}</pre><FocusExecutionOutput owner={owner} record={record} />
         <div className="focus-execution__meta">{record.startedAt && record.finishedAt ? ((record.finishedAt - record.startedAt) / 1000).toFixed(1) + ' 秒 · ' : ''}{delivery === 'sent' ? '结果已回传' : delivery === 'background' ? '已交由后台任务处理，创建、就绪和结束结果单独回传' : delivery === 'pending' && record.status === 'done' ? '等待结果回传' : delivery === 'blocked' || delivery === 'failed' ? '结果尚未回传' : delivery === 'superseded' ? '结果未回传：已由后续执行接替' : ''}</div>
@@ -1811,7 +1870,14 @@ function FocusChatView(props: Props): JSX.Element {
           </> : <button type="button" onClick={() => void window.api.resolveFocusOutboundQueue(owner, state.outboundQueue!.blocked!.id, 'acknowledge-skip')}>已核对，跳过队首</button>}
         </div>
       </div> : null}
-      {!ready ? <div className="focus-chat__notice">网页尚未就绪。<button type="button" onClick={props.onOriginal}>切回原始视图完成登录或检查页面</button></div> : null}
+      {!ready ? <div className="focus-chat__notice">
+        {state?.loginRequired
+          ? `${formatLoginRequiredSummary(platformById(owner.platformId)?.label ?? owner.platformId)}（${state.loginRequired.host}${state.loginRequired.path}）。`
+          : '网页尚未就绪。'}
+        <button type="button" onClick={props.onOriginal}>
+          {state?.loginRequired ? '前往原始视图完成登录' : '切回原始视图完成登录或检查页面'}
+        </button>
+      </div> : null}
       {state?.nativeDraft && !sending ? <div className="focus-chat__notice">原网页输入框中保留着内容，专注视图不会覆盖。<button type="button" onClick={props.onOriginal}>查看原始视图</button></div> : null}
       {state?.replyRetry && !sendFailure ? <div className="focus-chat__notice" role="status">
         网页拒绝了生成请求（权限遭拒，第 {state.replyRetry.refusals} 次），{state.replyRetry.delayMs > 0

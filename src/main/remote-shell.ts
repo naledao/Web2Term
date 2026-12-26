@@ -112,7 +112,7 @@ export class RemoteShell implements ExecutionShell {
       /** Called with decoded output as it arrives, for live display. */
       onOutput?: (chunk: string) => void
       /** Called when the channel goes away; the manager decides whether to reopen. */
-      onClosed?: (interrupted: boolean) => void
+      onClosed?: (interrupted: boolean, timedOut?: boolean) => void
       /** Confirmed by the completion marker, even for commands with no output. */
       onCwdChanged?: (cwd: string) => void
       /** Uses another channel on this same SSH connection, independent of the busy shell. */
@@ -351,6 +351,7 @@ export class RemoteShell implements ExecutionShell {
 
     const pending = this.pending
     const interrupted = pending?.interrupted ?? false
+    const timedOut = pending !== null && pending.timedOut !== false
     if (pending) {
       this.clearPending()
       pending.resolve({
@@ -367,7 +368,7 @@ export class RemoteShell implements ExecutionShell {
       })
     }
 
-    if (!this.disposed) this.options.onClosed?.(interrupted)
+    if (!this.disposed) this.options.onClosed?.(interrupted, timedOut)
   }
 
   /**

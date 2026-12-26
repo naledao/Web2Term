@@ -1,6 +1,7 @@
 // User-run only: node --test tests/tool-prompt-reads.test.mjs
 // Actual tool catalog, page recognition, bridge and delivery code with a synthetic page and timers.
 // No Electron, real page, shell, desktop helper or network.
+import { normalizeGroupTurnToken } from '../src/shared/group-chat.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
@@ -111,7 +112,7 @@ test('page recognition accepts a request inside a short explanation and ignores 
 })
 
 const Embed = methods('../src/main/embed.ts', 'ChatGptEmbed', ['handlePageReport'], {
-  INTERCEPTOR_LOG_TAG: 'test:', writeReplyDiagnostic: () => null, writePromptDiagnostic() {},
+  normalizeGroupTurnToken, INTERCEPTOR_LOG_TAG: 'test:', writeReplyDiagnostic: () => null, writePromptDiagnostic() {},
   conversationIdOf: (_platform, url) => new URL(url).pathname.slice(1)
 })
 function embed(handler) {

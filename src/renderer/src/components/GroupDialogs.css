@@ -255,9 +255,14 @@
   cursor: pointer;
 }
 
-.group-dialog__preset:hover {
+.group-dialog__preset:hover:not(:disabled) {
   border-color: var(--accent-border);
   background: var(--accent-soft);
+}
+
+.group-dialog__preset:disabled {
+  opacity: .5;
+  cursor: not-allowed;
 }
 
 .group-dialog__colors {

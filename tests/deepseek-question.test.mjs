@@ -575,6 +575,7 @@ function uploadFixture({ nextUrl = 'https://chat.deepseek.com/a/chat/s/new-synth
         ? { status: state === true ? 'activated' : 'waiting', kind: state === true ? 'native' : 'menu', x: 10, y: 20, ...(clickTarget ? { target: clickTarget } : {}) } : state
     }
     if (method === 'hasExternalPicker') return false
+    if (method === 'verifyChooserClickTarget') return { ok: true }
     if (method === 'resetFileChooserAttempt') return true
     if (method === 'fileChooserDiagnostics') return chooserDiagnostics ?? { rootFound: true, menuCount: 0, localEntryCount: 0 }
     if (method === 'refreshFileInput' || method === 'fileSelectionApplied' || method === 'releaseFileSend') return true

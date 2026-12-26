@@ -1,7 +1,17 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { CSSProperties, KeyboardEvent, ReactElement, ReactNode, RefObject } from 'react'
+import type { CSSProperties, DragEvent, KeyboardEvent, ReactElement, ReactNode, RefObject } from 'react'
 import { platformById } from '@shared/platforms'
-import { GROUP_MAX_RELAY_TURNS_UNLIMITED, findGroupMentionRanges, groupMentionQuery, parseGroupMentions } from '@shared/group-chat'
+import {
+  GROUP_MAX_BATCH_BYTES,
+  GROUP_MAX_FILES,
+  GROUP_MAX_FILE_BYTES,
+  GROUP_MAX_RELAY_TURNS_UNLIMITED,
+  findGroupMentionRanges,
+  formatGroupAttachmentSize,
+  groupMentionQuery,
+  isGroupImageMimeType,
+  parseGroupMentions
+} from '@shared/group-chat'
 import { analyzeMemberRoleImpacts } from '@shared/group-role-sync'
 import { cleanFocusAnswer } from '@shared/focus-chat'
 import type {
@@ -9,22 +19,40 @@ import type {
   GroupAgent,
   GroupAgentRuntimeState,
   GroupAllOrder,
+  GroupAttachmentInput,
   GroupDeliveryItem,
   GroupDispatchMode,
   GroupExecutionSummary,
+  GroupMessageAttachment,
   GroupRosterChange,
   GroupSnapshot,
   GroupSyncMessageOptions,
   GroupSyncMessageResult
 } from '@shared/group-chat'
-import { formatHumanVerificationSummary, formatUsageLimitSummary } from '@shared/types'
+import { formatHumanVerificationSummary, formatLoginRequiredSummary, formatUsageLimitSummary } from '@shared/types'
 import type { AppTheme, ManagedSessionSummary, PendingQuestion, WorkspaceProject } from '@shared/types'
 import { useUpdateDraft } from '../update-drafts'
+import {
+  clearGroupDraftAndCache,
+  consumeGroupSendError,
+  getCachedGroupImage,
+  getGroupDraftRevision,
+  groupComposerDrafts,
+  isGroupComposerSending,
+  loadGroupImage,
+  nextGroupDraftRevision,
+  setGroupComposerSending,
+  setGroupSendError,
+  subscribeGroupComposerSending,
+  type GroupDraftFile
+} from '../group-drafts'
 import ConversationTranscript, { type ConversationTranscriptHandle } from './ConversationTranscript'
 import { FOCUS_ICONS, FocusMarkdownPreview } from './FocusChatView'
 import MacIcon from './MacIcon'
 import { GroupAgentDialog, GroupSettingsDialog } from './GroupDialogs'
 import GroupRoleSyncDialog from './GroupRoleSyncDialog'
+import GroupTeamAssistantDialog from './GroupTeamAssistantDialog'
+import ImagePreviewDialog from './ImagePreviewDialog'
 import {
   QuestionModal,
   buildQuestionSubmission,
@@ -32,6 +60,7 @@ import {
   type QuestionShortcut
 } from './QuestionModal'
 import './GroupChatView.css'
+import './AiTerminalPane.css'
 
 const MODE_LABELS: Record<GroupDispatchMode, string> = {
   mention: '仅 @点名',
@@ -115,6 +144,7 @@ function ExecutionCard({ groupId, sessionId, exec, canApprove, onError }: {
   return <div className={'focus-execution' + (isPending ? ' focus-execution--attention' : '')}>
     <div className="focus-execution__head">
       <strong>{exec.description || (exec.kind === 'read_files' ? '读取文件' : '执行命令')}</strong>
+      {exec.targetLabel ? <span className="mounted-terminal-badge" title={`执行目标：${exec.targetLabel}`}>{exec.targetLabel}</span> : null}
       <span>{EXEC_STATUS_LABELS[exec.status] ?? exec.status}</span>
     </div>
     {isPending && exec.command ? <pre>{exec.command}</pre> : null}
@@ -178,15 +208,18 @@ export function GroupTabStrip({ snapshot, activeAgentSessionId, onSelectView, on
         const limitSummary = usageLimit ? formatUsageLimitSummary(usageLimit, platformById(agent.platformId)?.label ?? agent.platformId) : ''
         const humanVerification = state?.humanVerification ?? null
         const verifySummary = humanVerification ? formatHumanVerificationSummary(platformById(agent.platformId)?.label ?? agent.platformId) : ''
+        const loginRequired = state?.loginRequired ?? null
+        const loginSummary = loginRequired ? formatLoginRequiredSummary(platformById(agent.platformId)?.label ?? agent.platformId) : ''
         return <button key={agent.id} type="button" role="tab" aria-selected={activeAgentSessionId === agent.sessionId}
-          title={agent.name + ' · ' + (platformById(agent.platformId)?.label ?? agent.platformId) + (state?.taskRunning ? '（工作中）' : '') + (verifySummary ? `（${verifySummary}）` : '') + (hasQuestion ? '（待回答）' : '') + (limitSummary ? `（${limitSummary}）` : '')}
+          title={agent.name + ' · ' + (platformById(agent.platformId)?.label ?? agent.platformId) + (loginSummary ? `（${loginSummary}）` : state?.taskRunning ? '（工作中）' : '') + (verifySummary ? `（${verifySummary}）` : '') + (hasQuestion ? '（待回答）' : '') + (limitSummary ? `（${limitSummary}）` : '')}
           onClick={() => onSelectView(agent.sessionId)}>
           <span className="group-agent-dot" style={{ backgroundColor: agent.color }} aria-hidden="true" />
           <span className="group-tab-name">{agent.name}</span>
-          {state?.taskRunning ? <span className="group-tab-live" aria-label="工作中">
+          {state?.taskRunning && !loginRequired ? <span className="group-tab-live" aria-label="工作中">
             <span className="group-tab-live__spinner" aria-hidden="true" />
             <span>工作中</span>
           </span> : null}
+          {loginRequired ? <span className="group-tab-verify" role="alert" aria-label={loginSummary} title={`${loginSummary}\n当前页面：${loginRequired.host}${loginRequired.path}`}>需登录</span> : null}
           {humanVerification ? <span className="group-tab-verify" role="alert" aria-label={verifySummary} title={`${verifySummary}\n${humanVerification.message}`}>需验证</span> : null}
           {usageLimit ? <span className="group-tab-limit" aria-label={limitSummary} title={`${limitSummary}\n${usageLimit.message}`}>额度已满</span> : null}
           {hasQuestion ? <span className="group-tab-question" aria-label="等待回答" title="等待回答">?</span> : null}
@@ -250,29 +283,324 @@ interface RecipientOption {
   detail: string
 }
 
-function GroupComposer({ group, agents, active, error, onError, onSelectDelivery }: {
+const GROUP_FALLBACK_MIME: Readonly<Record<string, string>> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.bmp': 'image/bmp',
+  '.avif': 'image/avif',
+  '.svg': 'image/svg+xml',
+  '.pdf': 'application/pdf',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  '.doc': 'application/msword',
+  '.xls': 'application/vnd.ms-excel',
+  '.ppt': 'application/vnd.ms-powerpoint',
+  '.rtf': 'application/rtf',
+  '.txt': 'text/plain',
+  '.md': 'text/markdown',
+  '.markdown': 'text/markdown',
+  '.csv': 'text/csv',
+  '.tsv': 'text/tab-separated-values',
+  '.json': 'application/json',
+  '.ipynb': 'application/json',
+  '.xml': 'application/xml',
+  '.html': 'text/html',
+  '.htm': 'text/html',
+  '.css': 'text/css',
+  '.yaml': 'application/yaml',
+  '.yml': 'application/yaml',
+  '.toml': 'text/plain',
+  '.ini': 'text/plain',
+  '.conf': 'text/plain',
+  '.env': 'text/plain',
+  '.log': 'text/plain',
+  '.ts': 'text/plain',
+  '.tsx': 'text/plain',
+  '.js': 'text/javascript',
+  '.jsx': 'text/javascript',
+  '.mjs': 'text/javascript',
+  '.cjs': 'text/javascript',
+  '.vue': 'text/plain',
+  '.svelte': 'text/plain',
+  '.py': 'text/x-python',
+  '.go': 'text/plain',
+  '.rs': 'text/plain',
+  '.java': 'text/plain',
+  '.kt': 'text/plain',
+  '.c': 'text/plain',
+  '.h': 'text/plain',
+  '.cpp': 'text/plain',
+  '.hpp': 'text/plain',
+  '.cs': 'text/plain',
+  '.rb': 'text/plain',
+  '.php': 'text/plain',
+  '.sh': 'text/plain',
+  '.ps1': 'text/plain',
+  '.sql': 'text/plain'
+}
+
+function inferGroupMimeType(file: File): string {
+  if (file.type && /^[\w.+-]+\/[\w.+-]+$/.test(file.type)) return file.type
+  const match = /(\.[a-z0-9]{1,10})$/i.exec(file.name)
+  if (match) {
+    const mapped = GROUP_FALLBACK_MIME[match[1].toLowerCase()]
+    if (mapped) return mapped
+  }
+  return 'application/octet-stream'
+}
+
+function encodeGroupFile(file: File): Promise<GroupAttachmentInput> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onerror = () => reject(new Error(`读取附件「${file.name || '未命名'}」失败，请重新添加。`))
+    reader.onabort = () => reject(new Error(`读取附件「${file.name || '未命名'}」已取消。`))
+    reader.onload = () => {
+      const data = String(reader.result ?? '')
+      const index = data.indexOf(',')
+      if (index < 0) {
+        reject(new Error(`读取附件「${file.name || '未命名'}」失败，请重新添加。`))
+        return
+      }
+      const mimeType = inferGroupMimeType(file)
+      const extFromMime = mimeType.startsWith('image/') ? '.' + mimeType.split('/')[1].replace('+xml', '').replace('jpeg', 'jpg') : ''
+      const rawName = (file.name || (extFromMime ? `image${extFromMime}` : 'attachment')).replace(/[\\/\u0000-\u001f]/g, '_').trim()
+      const fileName = (rawName || 'attachment').slice(0, 240)
+      resolve({
+        fileName,
+        mimeType,
+        sizeBytes: file.size,
+        dataBase64: data.slice(index + 1)
+      })
+    }
+    reader.readAsDataURL(file)
+  })
+}
+
+function GroupDraftFilePreview({ file, onPreview }: {
+  file: File
+  onPreview(source: string, name: string): void
+}): ReactElement {
+  const [source, setSource] = useState('')
+  const image = isGroupImageMimeType(inferGroupMimeType(file))
+  useEffect(() => {
+    if (!image) return
+    const url = URL.createObjectURL(file)
+    setSource(url)
+    return () => URL.revokeObjectURL(url)
+  }, [file, image])
+  if (!image || !source) {
+    return <span className="focus-draft-file__icon" aria-hidden="true"><MacIcon name="FileText" size={20} /></span>
+  }
+  return <button type="button" className="focus-draft-file__thumb" onClick={() => onPreview(source, file.name)}
+    aria-label={'预览图片 ' + file.name} title="点击查看大图">
+    <img src={source} alt={file.name} />
+  </button>
+}
+
+function GroupImageAttachmentCard({ groupId, attachment, onPreview }: {
+  groupId: string
+  attachment: GroupMessageAttachment
+  onPreview(source: string, name: string): void
+}): ReactElement {
+  const [src, setSrc] = useState<string | null>(() => getCachedGroupImage(attachment.id))
+  const [missing, setMissing] = useState(false)
+  useEffect(() => {
+    const cached = getCachedGroupImage(attachment.id)
+    if (cached) {
+      setSrc(cached)
+      setMissing(false)
+      return
+    }
+    let cancelled = false
+    setSrc(null)
+    setMissing(false)
+    void loadGroupImage(groupId, attachment.id).then(value => {
+      if (cancelled) return
+      if (value) setSrc(value)
+      else setMissing(true)
+    }).catch(() => {
+      if (!cancelled) setMissing(true)
+    })
+    return () => { cancelled = true }
+  }, [groupId, attachment.id])
+
+  if (src) {
+    return <button type="button" className="group-msg-image-btn" onClick={() => onPreview(src, attachment.fileName)}
+      aria-label={'预览图片 ' + attachment.fileName} title={`${attachment.fileName} · 点击查看大图`}>
+      <img src={src} alt={attachment.fileName || '图片附件'} loading="lazy" />
+    </button>
+  }
+  return <div className="group-msg-image-missing" title={attachment.fileName}>
+    <MacIcon name="FileText" size={16} />
+    <span>{missing ? '图片已丢失' : '加载中…'}</span>
+  </div>
+}
+
+function GroupMessageAttachmentList({ groupId, attachments, onPreview }: {
+  groupId: string
+  attachments: readonly GroupMessageAttachment[]
+  onPreview(source: string, name: string): void
+}): ReactElement | null {
+  const [savingIds, setSavingIds] = useState<ReadonlySet<string>>(() => new Set())
+  const [saveError, setSaveError] = useState('')
+  if (!attachments.length) return null
+  const images = attachments.filter(item => item.kind === 'image')
+  const files = attachments.filter(item => item.kind !== 'image')
+  const saveFile = async (attachment: GroupMessageAttachment): Promise<void> => {
+    setSavingIds(prev => {
+      const next = new Set(prev)
+      next.add(attachment.id)
+      return next
+    })
+    setSaveError('')
+    try {
+      const result = await window.api.saveGroupAttachment(attachment.id)
+      if (!result.ok && !result.cancelled) setSaveError(result.error || '保存附件失败。')
+    } catch (cause) {
+      setSaveError(cleanError(cause) || '保存附件失败。')
+    } finally {
+      setSavingIds(prev => {
+        if (!prev.has(attachment.id)) return prev
+        const next = new Set(prev)
+        next.delete(attachment.id)
+        return next
+      })
+    }
+  }
+  return <div className="group-msg-attachments">
+    {images.length > 0 ? <div className="group-msg-images" aria-label="图片附件">
+      {images.map(att => <GroupImageAttachmentCard key={att.id} groupId={groupId} attachment={att} onPreview={onPreview} />)}
+    </div> : null}
+    {files.length > 0 ? <div className="group-msg-files" aria-label="文件附件">
+      {files.map(att => <div key={att.id} className="group-msg-file">
+        <span className="group-msg-file__icon" aria-hidden="true"><MacIcon name="FileText" size={16} /></span>
+        <span className="group-msg-file__meta" title={att.fileName}>
+          <strong>{att.fileName}</strong>
+          <small>{formatGroupAttachmentSize(att.sizeBytes)}</small>
+        </span>
+        <button type="button" className="group-msg-file__save" disabled={savingIds.has(att.id)}
+          onClick={() => void saveFile(att)}>
+          {savingIds.has(att.id) ? '保存中…' : '另存为'}
+        </button>
+      </div>)}
+    </div> : null}
+    {saveError ? <div className="group-msg-attachments__error" role="alert">
+      <span>{saveError}</span>
+      <button type="button" onClick={() => setSaveError('')}>关闭</button>
+    </div> : null}
+  </div>
+}
+
+function GroupComposer({ group, agents, active, error, onError, onSelectDelivery, onPreviewImage, onDraftStateChange }: {
   group: AgentGroup
   agents: GroupAgent[]
   active: GroupDeliveryItem[]
   error: string
   onError(message: string): void
   onSelectDelivery(messageId: string): void
+  onPreviewImage(source: string, name: string): void
+  onDraftStateChange?(hasDraft: boolean): void
 }): ReactElement {
-  const [draft, setDraft] = useState('')
+  const initialDraft = groupComposerDrafts.get(group.id)
+  const [draft, setDraft] = useState(() => initialDraft?.text ?? '')
+  const [draftFiles, setDraftFiles] = useState<GroupDraftFile[]>(() => initialDraft?.files ?? [])
   const [caret, setCaret] = useState(-1)
-  const [selectedIds, setSelectedIds] = useState<string[]>([])
-  const [everyone, setEveryone] = useState(false)
-  const [dispatchOrderOverride, setDispatchOrderOverride] = useState<GroupAllOrder | null>(null)
+  const [selectedIds, setSelectedIds] = useState<string[]>(() => initialDraft?.selectedIds ?? [])
+  const [everyone, setEveryone] = useState(() => initialDraft?.everyone ?? false)
+  const [dispatchOrderOverride, setDispatchOrderOverride] = useState<GroupAllOrder | null>(() => initialDraft?.dispatchOrderOverride ?? null)
   const [pickerOpen, setPickerOpen] = useState(false)
   const [mentionIndex, setMentionIndex] = useState(0)
-  const [sending, setSending] = useState(false)
+  const [sending, setSending] = useState(() => isGroupComposerSending(group.id))
   const [stopping, setStopping] = useState(false)
+  const [dragOver, setDragOver] = useState(false)
   const composer = useRef<HTMLFormElement>(null)
   const input = useRef<HTMLTextAreaElement>(null)
+  const fileInput = useRef<HTMLInputElement>(null)
+  const filesRef = useRef<GroupDraftFile[]>(draftFiles)
+  filesRef.current = draftFiles
+  const mountedRef = useRef(true)
+  const lastPersistedRef = useRef({
+    text: initialDraft?.text ?? '',
+    fileIds: (initialDraft?.files ?? []).map(item => item.id).join(','),
+    selectedIds: (initialDraft?.selectedIds ?? []).join(','),
+    everyone: initialDraft?.everyone ?? false,
+    dispatchOrderOverride: initialDraft?.dispatchOrderOverride ?? null
+  })
+  const dragDepthRef = useRef(0)
   const mirror = useRef<HTMLDivElement>(null)
   const mirrorInner = useRef<HTMLDivElement>(null)
   const picker = useRef<HTMLDivElement>(null)
   const listId = useId()
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+  useEffect(() => {
+    const sync = (): void => {
+      const nextSending = isGroupComposerSending(group.id)
+      setSending(nextSending)
+      const persistedError = consumeGroupSendError(group.id)
+      if (persistedError) onError(persistedError)
+      if (!nextSending && !groupComposerDrafts.has(group.id)) {
+        lastPersistedRef.current = { text: '', fileIds: '', selectedIds: '', everyone: false, dispatchOrderOverride: null }
+        filesRef.current = []
+        setDraft('')
+        setDraftFiles([])
+        setCaret(-1)
+        setSelectedIds([])
+        setEveryone(false)
+        setDispatchOrderOverride(null)
+        setPickerOpen(false)
+      }
+    }
+    const unsubscribe = subscribeGroupComposerSending(group.id, sync)
+    sync()
+    return unsubscribe
+  }, [group.id, onError])
+  useEffect(() => {
+    const nextSignature = {
+      text: draft,
+      fileIds: draftFiles.map(item => item.id).join(','),
+      selectedIds: selectedIds.join(','),
+      everyone,
+      dispatchOrderOverride
+    }
+    const prev = lastPersistedRef.current
+    const changed = prev.text !== nextSignature.text ||
+      prev.fileIds !== nextSignature.fileIds ||
+      prev.selectedIds !== nextSignature.selectedIds ||
+      prev.everyone !== nextSignature.everyone ||
+      prev.dispatchOrderOverride !== nextSignature.dispatchOrderOverride
+    if (!changed) {
+      onDraftStateChange?.(Boolean(draft.trim() || draftFiles.length > 0))
+      return
+    }
+    lastPersistedRef.current = nextSignature
+    const empty = !draft && !draftFiles.length && !selectedIds.length && !everyone && dispatchOrderOverride === null
+    nextGroupDraftRevision(group.id)
+    if (empty) groupComposerDrafts.delete(group.id)
+    else groupComposerDrafts.set(group.id, { text: draft, files: draftFiles, selectedIds, everyone, dispatchOrderOverride })
+    onDraftStateChange?.(Boolean(draft.trim() || draftFiles.length > 0))
+  }, [group.id, draft, draftFiles, selectedIds, everyone, dispatchOrderOverride, onDraftStateChange])
+  useEffect(() => {
+    if (!dragOver) return
+    const resetDrag = (): void => {
+      dragDepthRef.current = 0
+      setDragOver(false)
+    }
+    window.addEventListener('dragend', resetDrag)
+    window.addEventListener('drop', resetDrag)
+    window.addEventListener('blur', resetDrag)
+    return () => {
+      window.removeEventListener('dragend', resetDrag)
+      window.removeEventListener('drop', resetDrag)
+      window.removeEventListener('blur', resetDrag)
+    }
+  }, [dragOver])
   const syncMirror = (): void => {
     const field = input.current
     const frame = mirror.current
@@ -288,7 +616,49 @@ function GroupComposer({ group, agents, active, error, onError, onSelectDelivery
     const observer = new ResizeObserver(syncMirror)
     observer.observe(field)
     return () => observer.disconnect()
-  }, [draft, agents.length])
+  }, [draft, draftFiles.length, agents.length])
+  const addFiles = (incoming: File[]): void => {
+    if (!incoming.length || sending || !agents.length) return
+    const current = filesRef.current
+    if (current.length + incoming.length > GROUP_MAX_FILES) {
+      onError(`每条消息最多添加 ${GROUP_MAX_FILES} 个附件。`)
+      return
+    }
+    if (incoming.some(file => !file.size || file.size > GROUP_MAX_FILE_BYTES)) {
+      onError('附件不能为空，单个附件不能超过 20 MB。')
+      return
+    }
+    if ([...current.map(item => item.file), ...incoming].reduce((sum, file) => sum + file.size, 0) > GROUP_MAX_BATCH_BYTES) {
+      onError('本条消息的附件合计不能超过 25 MB。')
+      return
+    }
+    const added = incoming.map(file => ({ id: crypto.randomUUID(), file }))
+    const next = [...current, ...added]
+    filesRef.current = next
+    setDraftFiles(next)
+    onError('')
+  }
+  const removeFile = (id: string): void => {
+    if (sending) return
+    const next = filesRef.current.filter(item => item.id !== id)
+    filesRef.current = next
+    setDraftFiles(next)
+  }
+  const insertTextAtCursor = (field: HTMLTextAreaElement, text: string): void => {
+    field.focus()
+    if (document.execCommand?.('insertText', false, text)) return
+    const start = field.selectionStart ?? field.value.length
+    const end = field.selectionEnd ?? start
+    const nextValue = field.value.slice(0, start) + text + field.value.slice(end)
+    setDraft(nextValue)
+    const nextCaret = start + text.length
+    setCaret(nextCaret)
+    if (text && group.dispatchMode === 'auto_relay') window.api.notifyGroupComposerTyping(group.id)
+    requestAnimationFrame(() => {
+      if (field.isConnected) field.setSelectionRange(nextCaret, nextCaret)
+    })
+  }
+  const hasPayload = Boolean(draft.trim() || draftFiles.length > 0)
   const highlightedDraft = useMemo(() => renderMentionText(draft, agents, 'group-mention-mark'), [draft, agents])
   const parsedMentions = useMemo(() => parseGroupMentions(draft, agents), [draft, agents])
   const multiTargetCount = everyone || parsedMentions.mentionAll
@@ -351,29 +721,55 @@ function GroupComposer({ group, agents, active, error, onError, onSelectDelivery
     }
   }
   const send = async (): Promise<void> => {
-    if (sending || !agents.length || !draft.trim()) return
+    if (sending || isGroupComposerSending(group.id) || !agents.length || !hasPayload) return
     if (!everyone && recipients.length !== selectedIds.length) {
       setSelectedIds(recipients.map(option => option.id))
       onError('部分点名成员已移出群聊，请重新确认收件成员。')
       return
     }
-    setSending(true)
+    const submittedGroupId = group.id
+    const submittedRevision = getGroupDraftRevision(submittedGroupId)
+    const submittedText = draft
+    const submittedFiles = draftFiles
+    const submittedEveryone = everyone
+    const submittedTargetIds = everyone ? [] : recipients.map(option => option.id)
+    const submittedOrder = multiTargetCount > 1 ? effectiveDispatchOrder : undefined
+    setGroupSendError(submittedGroupId, '')
+    setGroupComposerSending(submittedGroupId, true)
     onError('')
     try {
-      await window.api.sendGroupMessage(group.id, {
-        text: draft,
-        targetAll: everyone,
-        targetAgentIds: everyone ? [] : recipients.map(option => option.id),
-        ...(multiTargetCount > 1 ? { dispatchOrder: effectiveDispatchOrder } : {})
+      const files = submittedFiles.length > 0
+        ? await Promise.all(submittedFiles.map(item => encodeGroupFile(item.file)))
+        : undefined
+      await window.api.sendGroupMessage(submittedGroupId, {
+        text: submittedText,
+        targetAll: submittedEveryone,
+        targetAgentIds: submittedTargetIds,
+        ...(submittedOrder ? { dispatchOrder: submittedOrder } : {}),
+        ...(files?.length ? { files } : {})
       })
-      setDraft('')
-      setCaret(-1)
-      setSelectedIds([])
-      setEveryone(false)
-      setDispatchOrderOverride(null)
-      setPickerOpen(false)
-    } catch (cause) { onError(cleanError(cause)) }
-    finally { setSending(false) }
+      if (getGroupDraftRevision(submittedGroupId) === submittedRevision) {
+        groupComposerDrafts.delete(submittedGroupId)
+        nextGroupDraftRevision(submittedGroupId)
+        if (mountedRef.current) {
+          lastPersistedRef.current = { text: '', fileIds: '', selectedIds: '', everyone: false, dispatchOrderOverride: null }
+          filesRef.current = []
+          setDraft('')
+          setDraftFiles([])
+          setCaret(-1)
+          setSelectedIds([])
+          setEveryone(false)
+          setDispatchOrderOverride(null)
+          setPickerOpen(false)
+        }
+      }
+    } catch (cause) {
+      const message = cleanError(cause)
+      setGroupSendError(submittedGroupId, message)
+      if (mountedRef.current) onError(message)
+    } finally {
+      setGroupComposerSending(submittedGroupId, false)
+    }
   }
   const cancel = async (id?: string): Promise<void> => {
     onError('')
@@ -408,11 +804,42 @@ function GroupComposer({ group, agents, active, error, onError, onSelectDelivery
       void send()
     }
   }
+  const hasDraggedFiles = (event: DragEvent<HTMLFormElement>): boolean =>
+    Array.from(event.dataTransfer?.types ?? []).includes('Files')
+  const handleDragEnter = (event: DragEvent<HTMLFormElement>): void => {
+    if (!agents.length || !hasDraggedFiles(event)) return
+    event.preventDefault()
+    dragDepthRef.current += 1
+    if (!dragOver) setDragOver(true)
+  }
+  const handleDragOver = (event: DragEvent<HTMLFormElement>): void => {
+    if (!agents.length || !hasDraggedFiles(event)) return
+    event.preventDefault()
+    event.dataTransfer.dropEffect = 'copy'
+  }
+  const handleDragLeave = (event: DragEvent<HTMLFormElement>): void => {
+    if (!hasDraggedFiles(event)) return
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1)
+    if (dragDepthRef.current === 0) setDragOver(false)
+  }
+  const handleDrop = (event: DragEvent<HTMLFormElement>): void => {
+    if (!hasDraggedFiles(event)) return
+    event.preventDefault()
+    dragDepthRef.current = 0
+    setDragOver(false)
+    if (!agents.length || sending) return
+    addFiles([...event.dataTransfer.files])
+  }
 
   return <div className="focus-chat__bottom">
     {error ? <div className="focus-chat__error" role="alert">{error}</div> : null}
     <GroupQueue active={active} onCancel={id => void cancel(id)} onSelect={onSelectDelivery} />
-    <form ref={composer} className={'focus-composer' + (active.length ? ' has-queue' : '')}
+    <form ref={composer}
+      className={'focus-composer' + (active.length ? ' has-queue' : '') + (dragOver ? ' is-dragover' : '')}
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
       onSubmit={event => { event.preventDefault(); void send() }}>
       {menuOpen ? <div ref={picker} popover="manual" className="focus-skills group-recipient-menu" id={listId}
         role={pickerOpen ? 'group' : 'listbox'} aria-label="点名成员"
@@ -438,6 +865,16 @@ function GroupComposer({ group, agents, active, error, onError, onSelectDelivery
           <button type="button" onClick={() => { setPickerOpen(false); input.current?.focus() }}>完成</button>
         </div> : null}
       </div> : null}
+      {draftFiles.length > 0 ? <div className="focus-composer__files" aria-label="待发送附件">{draftFiles.map(item =>
+        <div className="focus-draft-file" key={item.id}>
+          <GroupDraftFilePreview file={item.file} onPreview={onPreviewImage} />
+          <span className="focus-draft-file__name" title={item.file.name}>
+            {item.file.name}
+            <small>{formatGroupAttachmentSize(item.file.size)} · {sending ? '保存并发送中…' : '待发送'}</small>
+          </span>
+          <button type="button" disabled={sending} aria-label={'移除附件 ' + item.file.name} onClick={() => removeFile(item.id)}>×</button>
+        </div>
+      )}</div> : null}
       <div className="group-composer__input-wrap">
         <div ref={mirror} className="group-composer__mirror" aria-hidden="true">
           <div ref={mirrorInner} className="group-composer__mirror-inner">
@@ -448,7 +885,7 @@ function GroupComposer({ group, agents, active, error, onError, onSelectDelivery
           aria-controls={menuOpen && !pickerOpen ? listId : undefined}
           aria-activedescendant={menuOpen && !pickerOpen ? listId + '-' + activeIndex : undefined}
           value={draft} rows={2} disabled={!agents.length} readOnly={sending}
-          placeholder={agents.length ? '描述你想完成的任务… 输入 @ 点名' : '添加 Agent 后即可发送消息'}
+          placeholder={agents.length ? '描述你想完成的任务… 输入 @ 点名，可粘贴或拖拽图片/文件' : '添加 Agent 后即可发送消息'}
           onChange={event => {
             const value = event.target.value
             setDraft(value)
@@ -457,12 +894,35 @@ function GroupComposer({ group, agents, active, error, onError, onSelectDelivery
             setPickerOpen(false)
             if (value.length > draft.length && group.dispatchMode === 'auto_relay') window.api.notifyGroupComposerTyping(group.id)
           }}
+          onPaste={event => {
+            const files = [...event.clipboardData.files]
+            const pastedFiles = files.length
+              ? files
+              : [...event.clipboardData.items]
+                  .filter(item => item.kind === 'file')
+                  .flatMap(item => { const file = item.getAsFile(); return file ? [file] : [] })
+            if (!pastedFiles.length) return
+            event.preventDefault()
+            if (sending) {
+              onError('当前正在发送，请等待完成后再粘贴附件。')
+              return
+            }
+            addFiles(pastedFiles)
+            const text = event.clipboardData.getData('text/plain')
+            if (text) insertTextAtCursor(event.currentTarget, text)
+          }}
           onScroll={syncMirror}
           onSelect={event => { if (!pickerOpen) setCaret(event.currentTarget.selectionStart) }}
           onKeyDown={handleKeyDown} />
       </div>
+      <input ref={fileInput} type="file" multiple hidden
+        onChange={event => { addFiles([...event.currentTarget.files ?? []]); event.currentTarget.value = '' }} />
       <div className="focus-composer__tools">
         <div className="focus-composer__left">
+          <button type="button" className="focus-composer__attachment" disabled={!agents.length || sending}
+            onClick={() => fileInput.current?.click()} title={`添加图片或附件（最多 ${GROUP_MAX_FILES} 个，也可粘贴截图或拖拽上传）`}>
+            <MacIcon name="Paperclip" size={15} />附件
+          </button>
           <button type="button" className="focus-composer__attachment" aria-expanded={pickerOpen}
             aria-controls={pickerOpen ? listId : undefined} disabled={!agents.length || sending}
             onClick={() => { setCaret(-1); setPickerOpen(open => !open) }}>@ 点名</button>
@@ -486,8 +946,8 @@ function GroupComposer({ group, agents, active, error, onError, onSelectDelivery
             <rect x="3" y="3" width="10" height="10" rx="0.5" fill="currentColor" />
           </svg>}
         </button> : null}
-        {!active.length || draft.trim() ? <button type="submit" className="focus-composer__send"
-          disabled={!agents.length || !draft.trim() || sending} aria-label={sending ? '正在发送' : '发送消息'}
+        {!active.length || hasPayload ? <button type="submit" className="focus-composer__send"
+          disabled={!agents.length || !hasPayload || sending} aria-label={sending ? '正在发送' : '发送消息'}
           title="Enter 发送 · Shift+Enter 换行">{sending ? '…' : '↑'}</button> : null}
       </div>
     </form>
@@ -554,8 +1014,14 @@ export default function GroupChatView({
   const [agentDialog, setAgentDialog] = useState<{ open: boolean; editing: GroupAgent | null; cloneFrom: GroupAgent | null }>({ open: false, editing: null, cloneFrom: null })
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [roleSyncState, setRoleSyncState] = useState<{ assistantOpen: boolean } | null>(null)
+  const [teamAssistantOpen, setTeamAssistantOpen] = useState(false)
   const [relayHelpOpen, setRelayHelpOpen] = useState(false)
   const [copiedId, setCopiedId] = useState('')
+  const [imagePreview, setImagePreview] = useState<{ source: string; name: string } | null>(null)
+  const [hasComposerDraft, setHasComposerDraft] = useState(() => {
+    const saved = groupComposerDrafts.get(group.id)
+    return Boolean(saved && (saved.text.trim() || saved.files.length > 0))
+  })
   const [questionStates, setQuestionStates] = useState<Record<string, GroupQuestionDraftState>>({})
   const [selectedQuestionKey, setSelectedQuestionKey] = useState('')
   const [answeringQuestionKey, setAnsweringQuestionKey] = useState('')
@@ -604,6 +1070,32 @@ export default function GroupChatView({
     const agent = agentById.get(state.agentId)
     return agent ? [{ agent, state, verification: state.humanVerification }] : []
   }), [agentStates, agentById])
+  const loginRequiredAgents = useMemo(() => agentStates.flatMap(state => {
+    if (!state.loginRequired) return []
+    const agent = agentById.get(state.agentId)
+    return agent ? [{ agent, state, login: state.loginRequired }] : []
+  }), [agentStates, agentById])
+  const [dismissedUsageLimitKeys, setDismissedUsageLimitKeys] = useState<string[]>([])
+  const usageLimitEntries = useMemo(() => agentStates.flatMap(state => {
+    const limit = state.usageLimit
+    if (!limit) return []
+    const agent = agentById.get(state.agentId)
+    if (!agent) return []
+    const key = `${agent.id}:${state.accountId}:${limit.message}:${limit.resetLabel ?? ''}`
+    return [{ agent, state, limit, key }]
+  }), [agentStates, agentById])
+  useEffect(() => {
+    setDismissedUsageLimitKeys(prev => {
+      if (!prev.length) return prev
+      const active = new Set(usageLimitEntries.map(entry => entry.key))
+      const next = prev.filter(key => active.has(key))
+      return next.length === prev.length ? prev : next
+    })
+  }, [usageLimitEntries])
+  const visibleUsageLimitAgents = useMemo(
+    () => usageLimitEntries.filter(entry => !dismissedUsageLimitKeys.includes(entry.key)),
+    [usageLimitEntries, dismissedUsageLimitKeys]
+  )
   const pendingRosterChanges = group.pendingRosterChanges ?? []
   const roleImpacts = useMemo(
     () => analyzeMemberRoleImpacts(agents, pendingRosterChanges),
@@ -646,7 +1138,7 @@ export default function GroupChatView({
     ? (questionStates[activeQuestionEntry.key] ?? emptyQuestionState(activeQuestionEntry.question))
     : null
   const hasQuestionDraft = pendingQuestions.some(item => (questionStates[item.key]?.drafts ?? []).some(Boolean))
-  useUpdateDraft(hasQuestionDraft)
+  useUpdateDraft(hasQuestionDraft || hasComposerDraft)
 
   useEffect(() => {
     const liveKeys = new Set(pendingQuestions.map(item => item.key))
@@ -694,7 +1186,7 @@ export default function GroupChatView({
   const activeQuestionBusy = Boolean(
     activeQuestionEntry && (answeringQuestionKey === activeQuestionEntry.key || cancelingQuestionKey === activeQuestionEntry.key)
   )
-  const questionCovered = coveredByModal || agentDialog.open || addAgentOpen || settingsOpen || Boolean(roleSyncState)
+  const questionCovered = coveredByModal || agentDialog.open || addAgentOpen || settingsOpen || Boolean(roleSyncState) || teamAssistantOpen || Boolean(imagePreview)
   const questionModalVisible = Boolean(
     activeQuestionEntry && activeQuestionState && !activeQuestionState.minimized && !questionCovered && dialogContainer?.current
   )
@@ -869,6 +1361,24 @@ export default function GroupChatView({
     <div className="group-chat">
       <div className="group-chat__main">
         <section className="focus-chat" aria-label="群聊对话" data-theme={theme}>
+          {loginRequiredAgents.map(({ agent, state, login }) => (
+            <div key={`login:${agent.id}`} className="group-role-sync-bar is-broken" role="alert">
+              <span className="group-role-sync-bar__icon" aria-hidden="true">
+                <MacIcon name="AlertTriangle" size={17} />
+              </span>
+              <div className="group-role-sync-bar__content">
+                <strong className="group-role-sync-bar__title">
+                  {agent.name} · {formatLoginRequiredSummary(platformById(agent.platformId)?.label ?? agent.platformId)}
+                </strong>
+                <span>当前页面位于登录页（{login.host}{login.path}），请前往原始网页完成登录。</span>
+              </div>
+              <div className="group-role-sync-bar__actions">
+                <button type="button" className="is-primary" onClick={() => onSelectView(state.sessionId)}>
+                  去登录
+                </button>
+              </div>
+            </div>
+          ))}
           {verifyingAgents.map(({ agent, state, verification }) => (
             <div key={agent.id} className="group-role-sync-bar is-broken" role="alert">
               <span className="group-role-sync-bar__icon" aria-hidden="true">
@@ -883,6 +1393,28 @@ export default function GroupChatView({
               <div className="group-role-sync-bar__actions">
                 <button type="button" className="is-primary" onClick={() => onSelectView(state.sessionId)}>
                   去完成验证
+                </button>
+              </div>
+            </div>
+          ))}
+          {visibleUsageLimitAgents.map(({ agent, state, limit, key }) => (
+            <div key={key} className="group-role-sync-bar is-pending" role="alert">
+              <span className="group-role-sync-bar__icon" aria-hidden="true">
+                <MacIcon name="AlertTriangle" size={17} />
+              </span>
+              <div className="group-role-sync-bar__content">
+                <strong className="group-role-sync-bar__title">
+                  {agent.name} · {formatUsageLimitSummary(limit, platformById(agent.platformId)?.label ?? agent.platformId)}
+                </strong>
+                <span>{limit.message}</span>
+              </div>
+              <div className="group-role-sync-bar__actions">
+                <button type="button" className="is-primary" onClick={() => onSelectView(state.sessionId)}>
+                  打开视图
+                </button>
+                <button type="button" className="is-ghost"
+                  onClick={() => setDismissedUsageLimitKeys(prev => prev.includes(key) ? prev : [...prev, key])}>
+                  收起
                 </button>
               </div>
             </div>
@@ -941,21 +1473,29 @@ export default function GroupChatView({
                 <MacIcon name="MessageSquare" size={42} />
                 <h2>{agents.length ? '从一个目标开始' : '添加第一个 Agent'}</h2>
                 {agents.length ? <p>输入 @ 点名成员，或直接发消息开始讨论。</p> :
-                  <div className="focus-chat__actions"><button type="button" onClick={addAgent}>
-                    <MacIcon name="Plus" size={15} />添加 Agent
-                  </button></div>}
+                  <div className="focus-chat__actions">
+                    <button type="button" onClick={() => setTeamAssistantOpen(true)}>
+                      <MacIcon name="Blocks" size={15} />AI 自动组队
+                    </button>
+                    <button type="button" onClick={addAgent}>
+                      <MacIcon name="Plus" size={15} />添加 Agent
+                    </button>
+                  </div>}
               </div> : null}
               {visibleMessages.map(message => {
                 if (message.senderKind === 'system') return <p key={message.id} data-message-id={message.id}
                   className="focus-chat__compacted" role="note">{message.text}</p>
                 if (message.senderKind === 'user') {
                   const targets = message.targetAll ? ['全体'] : message.targetAgentIds.map(id => agentById.get(id)?.name ?? '已移出成员')
+                  const attachments = message.attachments ?? []
                   return <article key={message.id} data-message-id={message.id} className="focus-history focus-history--user">
                     {message.senderName !== '我' ? <div className="group-chat__user-source">{message.senderName}</div> : null}
                     {targets.length ? <ul className="focus-user__skills" aria-label="收件成员">
                       {targets.map((target, index) => <li key={index}>@{target}</li>)}
                     </ul> : null}
-                    <div className="focus-user__bubble"><p>{renderMentionText(message.text, agents, 'group-mention-pill')}</p></div>
+                    {attachments.length > 0 ? <GroupMessageAttachmentList groupId={group.id} attachments={attachments}
+                      onPreview={(source, name) => setImagePreview({ source, name })} /> : null}
+                    {message.text.trim() ? <div className="focus-user__bubble"><p>{renderMentionText(message.text, agents, 'group-mention-pill')}</p></div> : null}
                   </article>
                 }
                 const agent = message.senderAgentId ? agentById.get(message.senderAgentId) : undefined
@@ -987,15 +1527,27 @@ export default function GroupChatView({
                     </div>
                   </details> : null}
                   {answer ? <div className="focus-answer"><FocusMarkdownPreview text={answer} theme={theme} /></div> : null}
-                  {working ? <div className="group-chat__reply-status" role="status">
-                    <span className="focus-chat__pulse" aria-hidden="true" />
-                    {agentState?.pendingQuestion ? <>
-                      <span>等待你的回答…</span>
-                      <button type="button" className="group-chat__question-link" onClick={() => openQuestionFor(agentState.sessionId)}>回答问题</button>
-                    </> : activeDeliveryByMessage.get(message.id)?.waitingReason || (message.status === 'working' ? '正在处理…' : message.status === 'sending' ? '正在发送…' : '排队等待发送…')}
-                    {agent && message.status === 'working' ? <button type="button" className="group-chat__question-link" disabled={syncBusy}
-                      onClick={() => void syncMessage(message.id)}>{syncBusy ? '核对中…' : '核对/同步'}</button> : null}
-                  </div> : null}
+                  {working ? (() => {
+                    const activeDelivery = activeDeliveryByMessage.get(message.id)
+                    const statusText = activeDelivery?.waitingReason || (message.status === 'working' ? '正在处理…' : message.status === 'sending' ? '正在发送…' : '排队等待发送…')
+                    const actionLabel = agent && message.status !== 'working'
+                      ? (agentState?.loginRequired ? '去登录'
+                        : agentState?.humanVerification ? '去验证'
+                        : statusText.includes('切入成员视图') ? '打开视图' : '')
+                      : ''
+                    return <div className="group-chat__reply-status" role="status">
+                      <span className="focus-chat__pulse" aria-hidden="true" />
+                      {agentState?.pendingQuestion ? <>
+                        <span>等待你的回答…</span>
+                        <button type="button" className="group-chat__question-link" onClick={() => openQuestionFor(agentState.sessionId)}>回答问题</button>
+                      </> : <>
+                        <span>{statusText}</span>
+                        {agent && actionLabel ? <button type="button" className="group-chat__question-link" onClick={() => onSelectView(agent.sessionId)}>{actionLabel}</button> : null}
+                      </>}
+                      {agent && message.status === 'working' ? <button type="button" className="group-chat__question-link" disabled={syncBusy}
+                        onClick={() => void syncMessage(message.id)}>{syncBusy ? '核对中…' : '核对/同步'}</button> : null}
+                    </div>
+                  })() : null}
                   {syncNotice ? <div className="group-sync-notice" role="status">
                     <span>{syncNotice.message}</span>
                     {agent ? <button type="button" disabled={syncBusy} onClick={() => void syncMessage(message.id)}>
@@ -1082,7 +1634,10 @@ export default function GroupChatView({
               </section>)}
             </ConversationTranscript>
           </div>
-          <GroupComposer group={group} agents={agents} active={activeDeliveries} error={error} onError={setError} onSelectDelivery={jumpToMessage} />
+          <GroupComposer group={group} agents={agents} active={activeDeliveries} error={error} onError={setError}
+            onSelectDelivery={jumpToMessage}
+            onPreviewImage={(source, name) => setImagePreview({ source, name })}
+            onDraftStateChange={setHasComposerDraft} />
         </section>
       </div>
 
@@ -1131,8 +1686,10 @@ export default function GroupChatView({
               <div className="group-agent-card__meta" title={platformLabel + ' · ' + (state?.accountLabel ?? agent.accountId)}>
                 {platformLabel} · {state?.accountLabel ?? agent.accountId}
               </div>
-              <div className="group-agent-card__meta" title={state?.cwd || state?.target || '本机'}>
-                {state?.target ?? '本机'}{state?.cwd ? ' · ' + state.cwd : ''}
+              <div className="group-agent-card__meta" title={(state?.terminalTargets?.length ? state.terminalTargets.join('\n') : state?.cwd || state?.target || '本机')}>
+                {state?.terminalCount && state.terminalCount > 1
+                  ? `${state.terminalCount} 个 AI 终端：${state.terminalTargets?.join('、') ?? state.target}`
+                  : <>{state?.target ?? '本机'}{state?.cwd ? ' · ' + state.cwd : ''}</>}
               </div>
               {state?.sharesCwdWith.length ? <div className="group-agent-card__badge is-shared" title={`与 ${state.sharesCwdWith.join('、')} 共享同一工作目录，终端命令将串行排队`}>
                 共享目录 · 命令排队
@@ -1140,8 +1697,9 @@ export default function GroupChatView({
                 独立分支 · {agent.worktreeBranch}
               </div> : null}
               <div className="group-agent-card__status">
-                {state?.taskRunning ? '运行中' : state?.loaded ? '已加载' : '未加载'}
+                {state?.loginRequired ? '需登录' : state?.taskRunning ? '运行中' : state?.loaded ? '已加载' : '未加载'}
                 {agent.muted ? ' · 已静音' : ''}
+                {state?.humanVerification ? ' · 需验证' : ''}
                 {state?.pendingQuestion ? ' · 待回答' : ''}
                 {state?.pendingExecutions.length ? ' · 待审批 ' + state.pendingExecutions.length : ''}
                 {state?.waitingReason ? ' · ' + state.waitingReason : ''}
@@ -1175,6 +1733,10 @@ export default function GroupChatView({
       editingState={editingAgent ? stateByAgent.get(editingAgent.id) ?? null : null}
       cloneFromAgent={cloneFromAgent}
       onCloneRole={agent => setAgentDialog({ open: true, editing: null, cloneFrom: agent })}
+      onOpenTeamAssistant={agents.length === 0 ? () => {
+        closeAgentDialog()
+        setTeamAssistantOpen(true)
+      } : undefined}
       onClose={closeAgentDialog}
       onSaved={closeAgentDialog}
       onSavedAndSync={() => {
@@ -1188,7 +1750,17 @@ export default function GroupChatView({
       projects={projects}
       onClose={() => setSettingsOpen(false)}
       onSaved={() => setSettingsOpen(false)}
-      onArchived={() => { setSettingsOpen(false); onGroupArchived() }}
+      onArchived={() => {
+        clearGroupDraftAndCache(group.id)
+        setSettingsOpen(false)
+        onGroupArchived()
+      }}
+    /> : null}
+    {imagePreview && dialogContainer?.current ? <ImagePreviewDialog
+      container={dialogContainer.current}
+      source={imagePreview.source}
+      name={imagePreview.name}
+      onClose={() => setImagePreview(null)}
     /> : null}
     {roleSyncState ? <GroupRoleSyncDialog
       groupId={group.id}
@@ -1199,6 +1771,14 @@ export default function GroupChatView({
       defaultAssistantOpen={roleSyncState.assistantOpen}
       onClose={() => setRoleSyncState(null)}
       onApplied={() => setRoleSyncState(null)}
+    /> : null}
+    {teamAssistantOpen ? <GroupTeamAssistantDialog
+      groupId={group.id}
+      groupTitle={group.title}
+      groupDispatchMode={group.dispatchMode}
+      existingAgents={agents}
+      onClose={() => setTeamAssistantOpen(false)}
+      onCreated={() => setTeamAssistantOpen(false)}
     /> : null}
     {questionModalVisible && activeQuestionEntry && activeQuestionState && dialogContainer?.current ? (
       <QuestionModal

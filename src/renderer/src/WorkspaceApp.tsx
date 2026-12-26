@@ -4,6 +4,7 @@ import { readLayout, sessionLayoutKey } from './workspace-layout'
 import AppPopover from './components/AppPopover'
 import { requestUpdateInstall } from './update-drafts'
 import { clearImportedDrafts, macNoteDrafts } from './mac-note-drafts'
+import { clearGroupDraftAndCache } from './group-drafts'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactElement } from 'react'
 import type { AppInfo, AppSettings, AppSettingsPatch, ManagedSessionSummary, SshTransferTask, UpdateStatus, WorkspaceState, WorkspaceProject } from '../../shared/types'
@@ -922,7 +923,9 @@ export default function WorkspaceApp(): ReactElement {
         onConfirm={() => {
           const target = pendingArchiveGroup
           setPendingArchiveGroup(null)
-          if (target) void window.api.archiveGroup(target.id).catch(cause => {
+          if (target) void window.api.archiveGroup(target.id).then(ok => {
+            if (ok) clearGroupDraftAndCache(target.id)
+          }).catch(cause => {
             setNavigationError(cause instanceof Error ? cause.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') : '归档群聊失败。')
           })
         }}

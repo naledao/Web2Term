@@ -1810,6 +1810,45 @@ export const AISTUDIO_PAGE: PageAdapter = {
   fileApprovalDialogSelector: 'ms-copyright-acknowledgement-dialog, ms-auth-request-dialog',
   // 2026-12-02 AI Studio probe: `.model-error` starts with the icon ligature `error`.
   replyError: { errorSelector: '.model-error', errorIconPrefix: 'error' },
+  // 2026-12-25 screenshot: bottom upgrade banner ("You've reached your Google AI Pro daily limit
+  // for this model (resets in 2 hours, 30 minutes)…") and standard rate/quota limit notices.
+  // Exclude chat turns, composer drafts/controls, model menus, history links, editors, and code.
+  usageLimit: {
+    ignoreSelectors: [
+      'ms-chat-turn',
+      'ms-prompt-media',
+      'ms-prompt-box-tools',
+      'ms-horizontal-scroll',
+      'ms-model-carousel',
+      '[contenteditable="true"]',
+      'textarea',
+      'input',
+      'pre',
+      'code',
+      'blockquote',
+      'nav',
+      'aside',
+      'header',
+      'a[href^="/prompts/"]',
+      '[role="menu"]',
+      '[role="listbox"]',
+      'script',
+      'style'
+    ],
+    patterns: [
+      "\\byou(?:\\s+have|'ve|\\u2019ve)\\s+(?:reached|hit)\\s+(?:your|the)(?:\\s+(?:google|ai|pro|ultra|free|paid|tier|rate|daily|hourly|minute|weekly|monthly|message|request|token|usage|api|quota|model)){0,5}\\s+(?:limit|quota)\\b",
+      "\\byou(?:\\s+have|'ve|\\u2019ve)\\s+exceeded\\s+(?:your|the)(?:\\s+(?:google|ai|pro|ultra|free|paid|tier|rate|daily|hourly|minute|weekly|monthly|message|request|token|usage|api|quota|model)){0,5}\\s+(?:limit|quota)\\b",
+      "\\b(?:rate|daily|usage|quota)\\s+limit\\s+reached\\b",
+      "\\bquota\\s+exceeded\\b",
+      "\\byour\\s+(?:(?:google|ai|pro|ultra|free|daily|hourly|weekly|monthly|rate|usage|quota)\\s+){0,4}(?:limit|quota)\\s+(?:resets|will\\s+reset)\\s+(?:at|in|on)\\b",
+      '(?:您|你)?已达到(?:此模型的\\s*)?(?:Google\\s+AI\\s+(?:Pro|Ultra)\\s+)?(?:每日|每小时|每分钟|每周|每月|速率|请求|调用|使用|用量|免费|模型|当前)?(?:上限|限额|配额)',
+      '(?:您|你)?已超出(?:每日|速率|请求|使用|用量|配额)?(?:上限|限额|配额|限制)',
+      '暂时达到用量上限'
+    ],
+    resetPattern:
+      "(?:\\b(?:until|resets?(?:\\s+(?:at|on))?|will\\s+reset(?:\\s+(?:at|on))?|available\\s+again(?:\\s+(?:at|on))?|try\\s+again(?:\\s+(?:at|after))?)\\s+|恢复时间[:：]\\s*|将于\\s*)([^\\n·|()（）]{1,60}?)(?=(?:\\.\\s|\\s+(?:Upgrade|Keep\\s+chatting)\\b|\\s*(?:恢复|重置)|[·|()（）]|$))",
+    maxTextLength: 260
+  },
   /*
    * The intermittent attestation 403 (about two in three requests refused in the 2026-12-02 runs).
    * Rerun without a cap, 0.5 s, 1 s, 1.5 s, … apart (the user's choice). The error line reads in
@@ -1927,6 +1966,61 @@ export const DEFAULT_PLATFORM_ID: ChatPlatform['id'] = CHATGPT_PLATFORM.id
 
 export function platformById(id: string): ChatPlatform | null {
   return CHAT_PLATFORMS.find((platform) => platform.id === id) ?? null
+}
+
+const AUTH_PATH_PATTERN = /^\/(log[-_]?in|log[-_]?out|sign[-_]?in|sign[-_]?up|register|auth|oauth|sso|magic-link)(\/|$)/i
+const AUTH_HOST_PREFIX_PATTERN = /^(?:auth|auth0|login|signin|sign-in|sso|accounts)\./i
+const KNOWN_AUTH_HOSTS = new Set([
+  'auth.openai.com',
+  'auth0.openai.com',
+  'accounts.google.com',
+  'accounts.youtube.com',
+  'login.microsoftonline.com',
+  'login.live.com',
+  'appleid.apple.com',
+  'open.weixin.qq.com'
+])
+
+export interface PageAuthDetection {
+  kind: 'login-required' | 'off-origin'
+  host: string
+  path: string
+}
+
+/** True when a URL pathname is a sign-in / sign-out / auth route (including hyphen & underscore forms such as `/sign_in` and `/log-in`). */
+export function isAuthPagePath(pathname: string): boolean {
+  return AUTH_PATH_PATTERN.test(pathname)
+}
+
+/**
+ * Classifies whether a loaded page URL is sitting on a login/auth route (same-origin such as
+ * `chat.deepseek.com/sign_in`, `claude.ai/login`, or off-origin such as `auth.openai.com/log-in`,
+ * `accounts.google.com/...`) or on an unexpected third-party host.
+ */
+export function classifyPageAuthUrl(rawUrl: string, homeUrl: string): PageAuthDetection | null {
+  if (!rawUrl || rawUrl === 'about:blank') return null
+  let url: URL
+  let home: URL
+  try {
+    url = new URL(rawUrl)
+    home = new URL(homeUrl)
+  } catch {
+    return null
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
+  if (/[?&]reauth=/.test(url.search)) {
+    return { kind: 'login-required', host: url.hostname, path: url.pathname }
+  }
+  if (url.origin === home.origin) {
+    return isAuthPagePath(url.pathname)
+      ? { kind: 'login-required', host: url.hostname, path: url.pathname }
+      : null
+  }
+  const host = url.hostname.toLowerCase()
+  if (KNOWN_AUTH_HOSTS.has(host) || AUTH_HOST_PREFIX_PATTERN.test(host) || isAuthPagePath(url.pathname)) {
+    return { kind: 'login-required', host: url.hostname, path: url.pathname }
+  }
+  return { kind: 'off-origin', host: url.hostname, path: url.pathname }
 }
 
 /**

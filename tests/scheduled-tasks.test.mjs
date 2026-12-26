@@ -1,6 +1,7 @@
 // User-run only: node --test tests/scheduled-tasks.test.mjs
 // Real scheduler, SQLite, calendar arithmetic and app methods with fake clocks/views.
 // No Electron launch, user profile, desktop interaction, shell processes or network.
+import { normalizeGroupTurnToken } from '../src/shared/group-chat.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
@@ -387,7 +388,7 @@ test('scheduled transport restores confirmed conversation prompt history without
   const Embed = methods('../src/main/embed.ts', 'ChatGptEmbed', ['handlePageReport', 'sendScheduledUser',
     'runUserSendScript', 'USER_SEND_RPC_TIMEOUT_MS', 'conversationIdAtPath', 'conversationIdAtUrl', 'confirmInjection'], {
     setTimeout, clearTimeout,
-    URL, INTERCEPTOR_LOG_TAG: '[cmd-terminal] ', writeReplyDiagnostic() {}, writePromptDiagnostic() {},
+    URL, normalizeGroupTurnToken, INTERCEPTOR_LOG_TAG: '[cmd-terminal] ', writeReplyDiagnostic() {}, writePromptDiagnostic() {},
     conversationIdOf: (platform, url) => platform.conversationIdFromPath(new URL(url).pathname)
   })
   const contents = { id: 1, isDestroyed: () => false, getURL: () => 'https://chat.deepseek.com/a/chat/s/chat-a',

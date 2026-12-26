@@ -1,3 +1,4 @@
+import { normalizeGroupTurnToken } from '../src/shared/group-chat.ts'
 import { progressVmModules } from './fixtures/progress-vm-modules.mjs'
 // User-run only: node --test tests/autonomous-task-entry.test.mjs
 // Actual coordinator and SQLite persistence with synthetic submissions. No Electron, desktop, shell or network.
@@ -250,7 +251,7 @@ test('actual page-report and session handlers create goals only for current conf
   // Reporting status is independent from task intake in this bridge fixture.
   handlers.onInterceptor = () => {}
   const Embed = actualClass('../src/main/embed.ts', 'ChatGptEmbed', ['handlePageReport'], {
-    INTERCEPTOR_LOG_TAG: '[cmd-terminal] ', console: silent, writeReplyDiagnostic() {}, writePromptDiagnostic() {}
+    normalizeGroupTurnToken, INTERCEPTOR_LOG_TAG: '[cmd-terminal] ', console: silent, writeReplyDiagnostic() {}, writePromptDiagnostic() {}
   })
   const embed = Object.assign(new Embed(), {
     handlers, platform: { id: 'deepseek' }, taskPromptGeneration: 5, userSubmissions: new Set(),

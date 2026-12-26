@@ -13,6 +13,9 @@ interface TerminalActionsMenuProps {
   visible: boolean
   mode: 'local' | 'ssh' | 'web2term'
   tabScoped?: boolean
+  hideClose?: boolean
+  hideDirectoryPicker?: boolean
+  allowEditDirectory?: boolean
   connected: boolean
   directoryDisabled?: boolean
   reconnecting: boolean
@@ -20,8 +23,10 @@ interface TerminalActionsMenuProps {
   closeDisabled: boolean
   closing: boolean
   uploading: boolean
+  removeDisabled?: boolean
   sendDelaySeconds?: number
   onAction: (action: TerminalActionId) => void
+  onRemove?: () => void
   onSendDelayChange?: (seconds: number) => Promise<void>
 }
 
@@ -67,8 +72,9 @@ function ActionButton({ children, icon, disabled, danger, trailing, onClick }: {
 }
 
 export default function TerminalActionsMenu(props: TerminalActionsMenuProps): JSX.Element {
-  const { containerRef, triggerRef, visible, mode, tabScoped, connected, directoryDisabled, reconnecting, resetDisabled, closeDisabled,
-    closing, uploading, sendDelaySeconds, onAction, onSendDelayChange } = props
+  const { containerRef, triggerRef, visible, mode, tabScoped, hideClose, hideDirectoryPicker, allowEditDirectory,
+    connected, directoryDisabled, reconnecting, resetDisabled, closeDisabled,
+    closing, uploading, removeDisabled, sendDelaySeconds, onAction, onRemove, onSendDelayChange } = props
   const [open, setOpen] = useState(false)
   const [page, setPage] = useState<MenuPage>('main')
   const [delayDraft, setDelayDraft] = useState<string | null>(null)
@@ -145,7 +151,7 @@ export default function TerminalActionsMenu(props: TerminalActionsMenuProps): JS
         <Popover.Popup ref={popupRef} className="terminal-actions__popup" initialFocus={false} finalFocus={() => !suppressRestoreRef.current}>
           {page === 'main' ? <>
             <Popover.Title className="terminal-actions__heading">终端操作</Popover.Title>
-            <ActionButton icon={<ActionIcon name="stop" />} danger disabled={tabScoped && !connected} onClick={() => choose('interrupt')}>中断当前命令</ActionButton>
+            <ActionButton icon={<ActionIcon name="stop" />} danger disabled={tabScoped && !onRemove && !connected} onClick={() => choose('interrupt')}>中断当前命令</ActionButton>
             {mode !== 'local' ? <ActionButton icon={<ActionIcon name="reconnect" />} disabled={resetDisabled} onClick={() => choose('reconnect')}>
               {reconnecting ? '正在连接…' : '重新连接'}
             </ActionButton> : null}
@@ -153,12 +159,21 @@ export default function TerminalActionsMenu(props: TerminalActionsMenuProps): JS
               重置终端
             </ActionButton>
             {!tabScoped && mode !== 'web2term' ? <ActionButton icon={<ActionIcon name="connection" />} trailing={next} onClick={() => setPage('connection')}>切换连接</ActionButton> : null}
-            {mode !== 'local' ? <ActionButton icon={<ActionIcon name="close" />} disabled={closeDisabled} onClick={() => choose('close')}>
-              {closing ? '关闭中…' : tabScoped ? '关闭终端' : mode === 'ssh' ? '关闭 SSH 面板' : '关闭设备终端'}
+            {mode !== 'local' && !hideClose ? <ActionButton icon={<ActionIcon name="close" />} disabled={closeDisabled} onClick={() => choose('close')}>
+              {closing ? '关闭中…' : tabScoped ? (mode === 'web2term' ? '关闭设备' : '关闭终端') : mode === 'ssh' ? '关闭 SSH 面板' : '关闭设备终端'}
             </ActionButton> : null}
             <div className="terminal-actions__separator" />
-            <ActionButton icon={<ActionIcon name="folder" />} disabled={!connected || directoryDisabled} onClick={() => choose('directory')}>选择工作目录</ActionButton>
-            {mode === 'local' ? <ActionButton icon={<ActionIcon name="edit" />} onClick={() => choose('edit-directory')}>手动输入目录</ActionButton> : null}
+            {!hideDirectoryPicker ? <ActionButton icon={<ActionIcon name="folder" />} disabled={!connected || directoryDisabled} onClick={() => choose('directory')}>选择工作目录</ActionButton> : null}
+            {mode === 'local' || allowEditDirectory ? <ActionButton icon={<ActionIcon name="edit" />} disabled={mode !== 'local' && !connected} onClick={() => choose('edit-directory')}>手动输入目录</ActionButton> : null}
+            {onRemove ? <>
+              <div className="terminal-actions__separator" />
+              <ActionButton icon={<ActionIcon name="close" />} danger disabled={removeDisabled} onClick={() => {
+                suppressRestoreRef.current = true
+                commitDelay()
+                setOpen(false)
+                onRemove()
+              }}>移除此 AI 终端</ActionButton>
+            </> : null}
             {!tabScoped && mode === 'ssh' ? <>
               <ActionButton icon={<ActionIcon name="upload" />} disabled={!connected || uploading} onClick={() => choose('upload')}>{uploading ? '上传中…' : '上传文件'}</ActionButton>
               <ActionButton icon={<ActionIcon name="files" />} disabled={!connected} onClick={() => choose('files')}>浏览远程文件</ActionButton>

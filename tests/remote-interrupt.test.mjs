@@ -224,3 +224,33 @@ test('control-channel open failures and cancellation are reported without waitin
   const aborted = { exec() { assert.fail('an aborted stop must not request a channel') } }
   await assert.rejects(stop.stopSshCommand(aborted, identity, controller.signal), /取消/)
 })
+
+test('command timeouts notify onClosed with timedOut=true and interrupted=false', async t => {
+  for (const [label, expectedMs] of [['ceiling', 5000], ['idle', 60000]]) {
+    const timers = new Map()
+    const remote = load('../src/main/remote-shell.ts', {
+      'node:crypto': crypto, 'node:string_decoder': stringDecoder, 'node:util': util,
+      './powershell-terminal': {},
+      './shell': { IDLE_TIMEOUT_MS: 60000, MAX_RUNTIME_MS: 1800000 },
+      './environment': { REMOTE_DETECT_COMMAND: 'fixture only' }
+    }, {
+      setTimeout(fn, ms) { const timer = {}; timers.set(timer, { fn, ms }); return timer },
+      clearTimeout(timer) { timers.delete(timer) }
+    })
+    const channel = new Channel()
+    const events = []
+    const shell = new remote.RemoteShell(channel, {
+      onClosed: (interrupted, timedOut) => events.push({ interrupted, timedOut })
+    })
+    t.after(() => shell.dispose())
+    const running = shell.run('sleep 10', 5000)
+    const entry = [...timers.entries()].find(([, value]) => value.ms === expectedMs)
+    assert.ok(entry, `expected ${label} timer (${expectedMs}ms)`)
+    timers.delete(entry[0])
+    entry[1].fn()
+    const result = await running
+    assert.equal(result.timedOut, label)
+    assert.equal(result.interrupted, false)
+    assert.deepEqual(events, [{ interrupted: false, timedOut: true }])
+  }
+})
