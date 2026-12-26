@@ -4401,7 +4401,30 @@ export class ChatGptEmbed {
       }
       case 'command': {
         const taskSource = this.taskActionSource(payload)
-        if (!dotReport && payload.sourceSubmissionId !== undefined && !taskSource) break
+        if (!dotReport && payload.sourceSubmissionId !== undefined && !taskSource) {
+          if (resolvedPagePath === undefined &&
+            this.platform.page.computerUseRequests === true &&
+            this.computerUseRecognitionEnabled &&
+            payload.live === true &&
+            typeof payload.messageId === 'string' && payload.messageId.trim() && payload.messageId.length <= 512 &&
+            typeof payload.command === 'string' &&
+            payload.taskPromptGeneration === this.taskPromptGeneration &&
+            typeof payload.computerPageEpoch === 'string' && payload.computerPageEpoch === this.computerPageEpoch &&
+            typeof payload.sourceSubmissionId === 'string' && /^user:[a-zA-Z0-9:-]{1,150}$/.test(payload.sourceSubmissionId)) {
+            const contents = this.liveContents()
+            if (contents) {
+              try {
+                const url = new URL(contents.getURL())
+                if (this.platform.allowedOriginPattern.test(url.href) &&
+                  payload.pagePath === url.pathname &&
+                  !this.conversationIdAtPath(url.pathname)) {
+                  this.deferConversationReport?.(message, payload, url, false)
+                }
+              } catch { /* Navigation or unavailable page cannot supply task provenance. */ }
+            }
+          }
+          break
+        }
         if (payload.live === true) this.interceptor.commandRecovery = null
         console.info(
           `[embed:${this.platform.id}] command detected live=${payload.live === true} ` +
@@ -4433,8 +4456,32 @@ export class ChatGptEmbed {
       }
       case 'read-files': {
         const taskSource = this.taskActionSource(payload)
-        if (!dotReport && payload.sourceSubmissionId !== undefined && !taskSource) break
         const request = parseReadFilesRequest({ type: 'read_files', files: payload.files, description: payload.description, ...(payload.terminalId !== undefined ? { terminalId: payload.terminalId } : payload.terminal !== undefined ? { terminal: payload.terminal } : {}) })
+        if (!dotReport && payload.sourceSubmissionId !== undefined && !taskSource) {
+          if (resolvedPagePath === undefined &&
+            fileReadingPlatform(this.platform.id) &&
+            request &&
+            typeof payload.messageId === 'string' && payload.messageId.trim() && payload.messageId.length <= 512 &&
+            this.platform.page.computerUseRequests === true &&
+            this.computerUseRecognitionEnabled &&
+            payload.live === true &&
+            payload.taskPromptGeneration === this.taskPromptGeneration &&
+            typeof payload.computerPageEpoch === 'string' && payload.computerPageEpoch === this.computerPageEpoch &&
+            typeof payload.sourceSubmissionId === 'string' && /^user:[a-zA-Z0-9:-]{1,150}$/.test(payload.sourceSubmissionId)) {
+            const contents = this.liveContents()
+            if (contents) {
+              try {
+                const url = new URL(contents.getURL())
+                if (this.platform.allowedOriginPattern.test(url.href) &&
+                  payload.pagePath === url.pathname &&
+                  !this.conversationIdAtPath(url.pathname)) {
+                  this.deferConversationReport?.(message, payload, url, false)
+                }
+              } catch { /* Navigation or unavailable page cannot supply task provenance. */ }
+            }
+          }
+          break
+        }
         if (fileReadingPlatform(this.platform.id) && request && typeof payload.messageId === 'string' && payload.messageId) {
           if (payload.live === true) this.interceptor.commandRecovery = null
           if (payload.live === true) this.contextUsage?.confirmed(typeof payload.rawJson === 'string' ? payload.rawJson : JSON.stringify(request),
