@@ -91,7 +91,8 @@ function fixture(platform = platforms.CHATGPT_PLATFORM) {
     canRunConversationInBackground: () => true, pageQueues: new Map(), compactions: new Map(),
     aiOutboundQueue: { state: () => ({ pending: 0 }) }, backgroundTaskResults: { isSending: false },
     backgroundTasks: { getState: () => ({ tasks: [] }) }, taskCoordinator: { current: () => null },
-    mailNotifications: { busy: false }, toolPromptReads: { busy: false }, scheduledTaskTools: { busy: false }
+    mailNotifications: { busy: false }, toolPromptReads: { busy: false }, scheduledTaskTools: { busy: false },
+    mountedTerminals: { hasAny: () => false, ids: () => [] }
   })
   return { runtime, window, events, entry, runner, ssh }
 }
