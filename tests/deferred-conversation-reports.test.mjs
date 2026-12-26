@@ -52,6 +52,7 @@ function createHarness(options = {}) {
   let nextTimerId = 1
   const scripts = []
   const events = {
+    commands: [],
     projectNotes: [],
     toolPrompts: [],
     mail: [],
@@ -69,6 +70,12 @@ function createHarness(options = {}) {
     writePromptDiagnostic() {},
     cleanAiStudioConversationTitle: title => title,
     isChatgptDotUrl: () => false,
+    normalizeGroupTurnToken: () => undefined,
+    fileReadingPlatform: id => id !== 'aistudio',
+    parseReadFilesRequest: input => {
+      if (!input || input.type !== 'read_files' || !Array.isArray(input.files) || input.files.length === 0) return null
+      return { type: 'read_files', files: input.files, description: String(input.description ?? '') }
+    },
     Date: { now: () => now },
     setTimeout(callback, delay) {
       const handle = { id: nextTimerId++, callback, delay, cleared: false, unref() {} }
@@ -92,7 +99,7 @@ function createHarness(options = {}) {
   }
   const embed = Object.assign(new Subject(), {
     platform: {
-      id: 'aistudio',
+      id: options.platformId ?? 'aistudio',
       label: 'AI Studio',
       homeUrl: NEW_CHAT_URL,
       allowedOriginPattern: /^https:\/\/aistudio\.google\.com(\/|$)/i,
@@ -131,6 +138,7 @@ function createHarness(options = {}) {
       embed.handlers.onInterceptor(embed.getInterceptorStatus())
     },
     handlers: {
+      onCommand: value => events.commands.push(value),
       onProjectNotesRead: value => events.projectNotes.push(value),
       onToolPromptRead: value => events.toolPrompts.push(value),
       onMailNotification: value => events.mail.push(value),
@@ -416,6 +424,159 @@ test('finishes a new-chat group handoff reply immediately even when completed is
   assert.equal(h.embed.taskPromptGeneration, 1)
   assert.equal(h.embed.interceptor.taskFinishedAt, 1_000)
   assert.deepEqual(h.scripts, ['window.__cmdTerminalInterceptor?.finishIdleTask?.(0) ?? false'])
+})
+
+test('defers early new-chat command with sourceSubmissionId and replays it once saved', () => {
+  const h = createHarness()
+  h.report({
+    event: 'command',
+    messageId: 'turn-cmd-1',
+    command: 'Write-Output ok',
+    description: '检查环境',
+    timeoutSeconds: 30,
+    rawJson: JSON.stringify({ command: 'Write-Output ok', description: '检查环境', timeout_seconds: 30 }),
+    live: true,
+    taskPromptGeneration: 0,
+    computerPageEpoch: 'epoch-1',
+    sourceSubmissionId: 'user:1',
+    pagePath: '/prompts/new_chat'
+  })
+  assert.equal(h.events.commands.length, 0)
+  assert.equal(h.timers.size, 1)
+
+  h.setUrl(SAVED_CHAT_URL + '?save')
+  h.embed.captureCurrentConversation()
+  assert.equal(h.events.commands.length, 1)
+  assert.equal(h.events.commands[0].messageId, 'turn-cmd-1')
+  assert.equal(h.events.commands[0].command, 'Write-Output ok')
+  assert.equal(h.events.commands[0].description, '检查环境')
+  assert.equal(h.events.commands[0].timeoutSeconds, 30)
+  assert.equal(h.events.commands[0].live, true)
+  assert.deepEqual(h.events.commands[0].taskSource, {
+    sourceSubmissionId: 'user:1',
+    taskPromptGeneration: 0,
+    pagePath: `/prompts/${CONVERSATION_ID}`
+  })
+  assert.equal(h.timers.size, 0)
+
+  h.embed.flushPendingConversationReports()
+  assert.equal(h.events.commands.length, 1)
+})
+
+test('defers early new-chat command while sampleEphemeralChat leaves the URL on new_chat', async () => {
+  const h = createHarness({ sampleEphemeralChat: async () => {} })
+  h.report({
+    event: 'command',
+    messageId: 'turn-cmd-sample',
+    command: 'Get-Location',
+    description: '查看目录',
+    timeoutSeconds: 15,
+    live: true,
+    taskPromptGeneration: 0,
+    computerPageEpoch: 'epoch-1',
+    sourceSubmissionId: 'user:1',
+    pagePath: '/prompts/new_chat'
+  })
+  await settle()
+  assert.equal(h.events.commands.length, 0)
+  assert.equal(h.timers.size, 1)
+
+  h.setUrl(SAVED_CHAT_URL)
+  h.embed.captureCurrentConversation()
+  assert.equal(h.events.commands.length, 1)
+  assert.equal(h.events.commands[0].messageId, 'turn-cmd-sample')
+  assert.equal(h.events.commands[0].taskSource.pagePath, `/prompts/${CONVERSATION_ID}`)
+  assert.equal(h.timers.size, 0)
+})
+
+test('defers early new-chat read-files only on file-reading platforms and skips invalid commands', () => {
+  const supported = createHarness({ platformId: 'gemini' })
+  supported.report({
+    event: 'read-files',
+    messageId: 'turn-files-1',
+    files: [{ path: 'C:\\demo.txt' }],
+    description: '读取文件',
+    live: true,
+    taskPromptGeneration: 0,
+    computerPageEpoch: 'epoch-1',
+    sourceSubmissionId: 'user:1',
+    pagePath: '/prompts/new_chat'
+  })
+  assert.equal(supported.events.commands.length, 0)
+  assert.equal(supported.timers.size, 1)
+  supported.setUrl(SAVED_CHAT_URL)
+  supported.embed.captureCurrentConversation()
+  assert.equal(supported.events.commands.length, 1)
+  assert.equal(supported.events.commands[0].type, 'read_files')
+  assert.deepEqual(supported.events.commands[0].taskSource, {
+    sourceSubmissionId: 'user:1',
+    taskPromptGeneration: 0,
+    pagePath: `/prompts/${CONVERSATION_ID}`
+  })
+  assert.equal(supported.timers.size, 0)
+
+  const unsupported = createHarness({ platformId: 'aistudio' })
+  unsupported.report({
+    event: 'read-files',
+    messageId: 'turn-files-2',
+    files: [{ path: 'C:\\demo.txt' }],
+    description: '读取文件',
+    live: true,
+    taskPromptGeneration: 0,
+    computerPageEpoch: 'epoch-1',
+    sourceSubmissionId: 'user:1',
+    pagePath: '/prompts/new_chat'
+  })
+  assert.equal(unsupported.timers.size, 0)
+  assert.equal(unsupported.events.commands.length, 0)
+
+  const cases = [
+    { name: 'non-live', patch: { live: false } },
+    { name: 'missing-epoch', patch: { computerPageEpoch: undefined } },
+    { name: 'wrong-epoch', patch: { computerPageEpoch: 'epoch-2' } },
+    { name: 'wrong-generation', patch: { taskPromptGeneration: 1 } },
+    { name: 'wrong-path', patch: { pagePath: '/library' } },
+    { name: 'invalid-source', patch: { sourceSubmissionId: 'forged' } },
+    { name: 'blank-message-id', patch: { messageId: '   ' } },
+    { name: 'non-string-command', patch: { command: 123 } },
+    { name: 'recognition-off', patch: {}, setup: h => { h.embed.computerUseRecognitionEnabled = false } },
+    { name: 'not-new-chat', patch: { pagePath: '/library' }, url: LIBRARY_URL }
+  ]
+  for (const item of cases) {
+    const h = createHarness(item.url ? { url: item.url } : {})
+    item.setup?.(h)
+    h.report({
+      event: 'command',
+      messageId: 'turn-bad',
+      command: 'echo hi',
+      description: '',
+      timeoutSeconds: 10,
+      live: true,
+      taskPromptGeneration: 0,
+      computerPageEpoch: 'epoch-1',
+      sourceSubmissionId: 'user:1',
+      pagePath: '/prompts/new_chat',
+      ...item.patch
+    })
+    assert.equal(h.timers.size, 0, item.name)
+    assert.equal(h.events.commands.length, 0, item.name)
+  }
+
+  const replayed = createHarness()
+  replayed.embed.handlePageReport('[cmd-terminal] ' + JSON.stringify({
+    event: 'command',
+    messageId: 'turn-replayed-unresolved',
+    command: 'echo hi',
+    description: '',
+    timeoutSeconds: 10,
+    live: true,
+    taskPromptGeneration: 0,
+    computerPageEpoch: 'epoch-1',
+    sourceSubmissionId: 'user:1',
+    pagePath: '/prompts/new_chat'
+  }), true, '/prompts/new_chat')
+  assert.equal(replayed.timers.size, 0)
+  assert.equal(replayed.events.commands.length, 0)
 })
 
 function loadSendPageFiles(globals = {}, questionRoutes = {}) {
