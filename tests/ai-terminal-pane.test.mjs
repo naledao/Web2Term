@@ -322,6 +322,23 @@ test('AiTerminalPane renders unified structure, guards disconnected edits, clean
   assert.equal(tree.props['data-terminal-secondary'], true)
   assert.equal(tree.props.hidden, false)
 
+  // Multi-terminal header omits ID/title already shown in the switcher tab, keeping status text.
+  const metaHeader = findAll(tree, n => n.props?.className === 'terminal-pane__meta')[0]
+  assert.equal(findAll(metaHeader, n => n.props?.className === 'mounted-terminal-badge').length, 0)
+  assert.equal(findAll(metaHeader, n => n.props?.className === 'terminal-pane__id').length, 0)
+  assert.equal(findAll(metaHeader, n => typeof n.props?.className === 'string' && n.props.className.includes('mounted-terminal-status'))[0].props.children, '未连接')
+
+  // Multi-terminal running state shows the running badge alongside status.
+  const runningTree = harness.render(AiTerminalPane, { ...baseProps, connected: true, status: 'connected', running: true })
+  const runningMeta = findAll(runningTree, n => n.props?.className === 'terminal-pane__meta')[0]
+  assert.equal(findAll(runningMeta, n => n.props?.className === 'badge' && n.props.children === '执行中').length, 1)
+
+  // SSH directory picker hides duplicate title in multi-terminal mode and keeps it in single-terminal mode.
+  const sshMultiTree = harness.render(AiTerminalPane, { ...baseProps, useSshDirectoryPicker: true, showTerminalBadge: true })
+  assert.equal(findAll(sshMultiTree, n => n.type === SshTerminalLocation)[0].props.hideTitle, true)
+  const sshSingleTree = harness.render(AiTerminalPane, { ...baseProps, useSshDirectoryPicker: true, showTerminalBadge: false })
+  assert.equal(findAll(sshSingleTree, n => n.type === SshTerminalLocation)[0].props.hideTitle, false)
+
   // Pending read_files with failed delivery renders "回传失败" + "重试回传" identically to primary.
   const buttons = findAll(tree, n => n.type === 'button')
   assert.ok(buttons.some(b => b.props.children === '重试回传'))
@@ -360,6 +377,10 @@ test('AiTerminalPane renders unified structure, guards disconnected edits, clean
   tree = harness.render(AiTerminalPane, localProps)
   assert.equal(tree.props['data-terminal-secondary'], undefined)
   assert.equal(tree.props.role, undefined)
+  const singleMeta = findAll(tree, n => n.props?.className === 'terminal-pane__meta')[0]
+  assert.equal(findAll(singleMeta, n => n.props?.className === 'terminal-pane__id')[0].props.children, 'build-srv')
+  assert.equal(findAll(singleMeta, n => n.props?.className === 'terminal-pane__title-row').length, 0)
+  assert.equal(findAll(singleMeta, n => typeof n.props?.className === 'string' && n.props.className.includes('mounted-terminal-status')).length, 0)
   findAll(tree, n => n.type === TerminalActionsMenu)[0].props.onAction('directory')
   await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(cwdChanges, ['/srv/next', '/picked'])
@@ -438,4 +459,39 @@ test('MountedAiTerminalPane keeps stable onSendDelayChange, isolates lifecycle b
   assert.deepEqual(apiCalls.filter(c => c[0] === 'sendInput'), [['sendInput', 't3', '']])
 
   harness.unmount()
+})
+
+test('SshTerminalLocation omits title when hideTitle is true and keeps it by default', () => {
+  const SshDirectoryPicker = function SshDirectoryPicker() { return null }
+  const { default: RealSshTerminalLocation } = loadTs('../src/renderer/src/components/SshTerminalLocation.tsx', {
+    'react/jsx-runtime': jsxRuntime,
+    './SshDirectoryPicker': { default: SshDirectoryPicker }
+  })
+
+  const base = {
+    name: 'prod-box',
+    target: 'root@10.0.0.1:22',
+    cwd: '/root',
+    connected: true,
+    canEdit: true,
+    editing: false,
+    onEdit: () => {},
+    onPick: () => {}
+  }
+
+  const single = RealSshTerminalLocation(base)
+  assert.equal(findAll(single, n => n.props?.className === 'terminal-pane__id')[0].props.children, 'prod-box')
+  assert.equal(findAll(single, n => n.props?.className === 'terminal-pane__title-row').length, 0)
+
+  const multi = RealSshTerminalLocation({
+    ...base,
+    hideTitle: true,
+    trailing: jsxRuntime.jsx('span', { className: 'mounted-terminal-status', children: '已连接' })
+  })
+  assert.equal(findAll(multi, n => n.props?.className === 'terminal-pane__id').length, 0)
+  assert.equal(findAll(multi, n => n.props?.className === 'terminal-pane__title-row').length, 1)
+
+  const multiNoStatus = RealSshTerminalLocation({ ...base, hideTitle: true })
+  assert.equal(findAll(multiNoStatus, n => n.props?.className === 'terminal-pane__id').length, 0)
+  assert.equal(findAll(multiNoStatus, n => n.props?.className === 'terminal-pane__title-row').length, 0)
 })

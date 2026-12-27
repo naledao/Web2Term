@@ -61,6 +61,16 @@ interface PendingReviewCommand extends ReviewCommandScope {
   outcome?: TaskResultSendOutcome
 }
 
+type RequestCancellation = {
+  kind: 'end-task' | 'newer-command' | 'terminal-reset'
+  detail?: string
+}
+
+interface ActiveRequestState {
+  cancellation: RequestCancellation | null
+  wakeDelay: (() => void) | null
+}
+
 /**
  * Commands that get a loud warning line. They still RUN in auto mode — this is an
  * audit aid, not a gate (see handleDetected).
@@ -468,6 +478,7 @@ export class CommandRunner {
   private disposed = false
   /** Monotonic request id: if several commands arrive together, only the newest starts. */
   private executionRequest = 0
+  private readonly activeRequests = new Map<number, ActiveRequestState>()
   private fileAbort: AbortController | null = null
   private readonly fileResults = new Map<string, PreparedFileResult>()
   private fileTaskContext: TaskToolContext | null = null
@@ -1088,7 +1099,7 @@ export class CommandRunner {
         return
       }
       this.inFlight.add(messageId)
-      try { await this.runRecord(record, ++this.executionRequest, undefined, review) }
+      try { await this.runRecord(record, this.advanceExecutionRequest({ kind: 'newer-command' }), undefined, review) }
       catch {
         const latest = this.deps.store.getExecution(messageId)
         if (latest?.status === 'running') this.deps.store.finishExecution(messageId, {
@@ -1112,7 +1123,7 @@ export class CommandRunner {
       return
     }
 
-    const request = (this.executionRequest += 1)
+    const request = this.advanceExecutionRequest({ kind: 'newer-command' })
     this.fileAbort?.abort()
     this.inFlight.add(messageId)
     let permit: import('./desktop-coordinator').DesktopPermit | undefined
@@ -1409,7 +1420,85 @@ export class CommandRunner {
     }
   }
 
+  private advanceExecutionRequest(cancellation: RequestCancellation): number {
+    const previous = this.executionRequest
+    const next = (this.executionRequest += 1)
+    for (const [id, entry] of this.activeRequests) {
+      if (id <= previous) {
+        entry.cancellation ??= cancellation
+        entry.wakeDelay?.()
+      }
+    }
+    return next
+  }
+
+  private ensureSentenceEnd(text: string): string {
+    return /[。！？.!?]$/.test(text) ? text : `${text}。`
+  }
+
+  private formatSupersededNotice(cancellation: RequestCancellation | null, retained: boolean): string {
+    if (retained) return '等待期间有后续操作接管，结果已保存，稍后将仅重试回传（不重新执行）。'
+    if (cancellation?.kind === 'end-task') {
+      const detail = cancellation.detail ? this.ensureSentenceEnd(cancellation.detail) : '任务已结束。'
+      return `结果未回传给模型：${detail}`
+    }
+    if (cancellation?.kind === 'terminal-reset') {
+      const detail = cancellation.detail ? this.ensureSentenceEnd(cancellation.detail) : '终端已重置或重连。'
+      return `结果未回传给模型：${detail}`
+    }
+    return '结果未回传给模型：已被后续命令取代。'
+  }
+
+  private handleSupersededDelivery(
+    record: ExecutionRecord,
+    target: ResolvedExecutionTerminal | null,
+    formattedResult: string,
+    cancellation: RequestCancellation | null
+  ): void {
+    const retained = Boolean(record.taskContext && this.taskCurrent(record))
+    this.diagnostic({
+      event: 'delivery',
+      reason: 'superseded',
+      messageId: record.messageId,
+      ownerConversationId: record.conversationId,
+      ...(cancellation ? { supersededBy: cancellation.kind } : {})
+    })
+    this.retainTaskResult(record, formattedResult)
+    this.appendTargetLine(target, {
+      kind: 'notice',
+      text: this.formatSupersededNotice(cancellation, retained)
+    })
+    this.flushTerminal()
+  }
+
+  private handlePausedDelivery(
+    record: ExecutionRecord,
+    target: ResolvedExecutionTerminal | null,
+    formattedResult: string
+  ): void {
+    const retained = Boolean(record.taskContext && this.taskCurrent(record))
+    this.diagnostic({ event: 'delivery', reason: 'paused', messageId: record.messageId, ownerConversationId: record.conversationId })
+    this.retainTaskResult(record, formattedResult)
+    this.appendTargetLine(target, {
+      kind: 'notice',
+      text: retained ? '已暂停，结果已保存，恢复后将仅重试回传（不重新执行）。' : '已暂停，结果未回传给模型。'
+    })
+    this.flushTerminal()
+  }
+
   private async runRecord(record: ExecutionRecord, request: number, observed?: (shell: ExecutionShell) => void,
+    review?: PendingReviewCommand, commandCurrent?: () => boolean, deliveryCurrent: (() => boolean) | undefined = commandCurrent): Promise<void> {
+    const requestState: ActiveRequestState = { cancellation: null, wakeDelay: null }
+    this.activeRequests.set(request, requestState)
+    try {
+      await this.runRecordInner(record, request, requestState, observed, review, commandCurrent, deliveryCurrent)
+    } finally {
+      requestState.wakeDelay?.()
+      this.activeRequests.delete(request)
+    }
+  }
+
+  private async runRecordInner(record: ExecutionRecord, request: number, requestState: ActiveRequestState, observed?: (shell: ExecutionShell) => void,
     review?: PendingReviewCommand, commandCurrent?: () => boolean, deliveryCurrent: (() => boolean) | undefined = commandCurrent): Promise<void> {
     const conversationId = record.conversationId
     const messageId = record.messageId
@@ -1554,8 +1643,7 @@ export class CommandRunner {
     }
 
     if (request !== this.executionRequest) {
-      this.diagnostic({ event: 'delivery', reason: 'superseded', messageId, ownerConversationId: conversationId })
-      this.retainTaskResult(record, formattedResult)
+      this.handleSupersededDelivery(record, target, formattedResult, requestState.cancellation)
       return
     }
 
@@ -1574,8 +1662,7 @@ export class CommandRunner {
     // step-through — the next command arrives, is stored as pending, and waits
     // for a click instead of running on its own.
     if (this.automation.paused) {
-      this.diagnostic({ event: 'delivery', reason: 'paused', messageId, ownerConversationId: conversationId })
-      this.retainTaskResult(record, formattedResult)
+      this.handlePausedDelivery(record, target, formattedResult)
       return
     }
 
@@ -1623,11 +1710,22 @@ export class CommandRunner {
         kind: 'notice',
         text: `等待 ${effectiveDelay} 秒后再回传给模型`
       })
-      await new Promise<void>((resolve) => setTimeout(resolve, effectiveDelay * 1000))
+      await new Promise<void>((resolve) => {
+        let settled = false
+        const finish = (): void => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          if (requestState.wakeDelay === finish) requestState.wakeDelay = null
+          resolve()
+        }
+        const timer = setTimeout(finish, effectiveDelay * 1000)
+        requestState.wakeDelay = finish
+        if (this.disposed || request !== this.executionRequest) finish()
+      })
       if (this.disposed) return
       if (request !== this.executionRequest) {
-        this.diagnostic({ event: 'delivery', reason: 'superseded', messageId, ownerConversationId: conversationId })
-        this.retainTaskResult(record, formattedResult)
+        this.handleSupersededDelivery(record, target, formattedResult, requestState.cancellation)
         return
       }
       if (this.deps.currentConversationId() !== conversationId) {
@@ -1643,9 +1741,12 @@ export class CommandRunner {
     }
 
     // Pause/end can happen while waiting to return a result.
-    if (this.automation.paused || request !== this.executionRequest) {
-      this.diagnostic({ event: 'delivery', reason: this.automation.paused ? 'paused' : 'superseded', messageId, ownerConversationId: conversationId })
-      this.retainTaskResult(record, formattedResult)
+    if (this.automation.paused) {
+      this.handlePausedDelivery(record, target, formattedResult)
+      return
+    }
+    if (request !== this.executionRequest) {
+      this.handleSupersededDelivery(record, target, formattedResult, requestState.cancellation)
       return
     }
 
@@ -1829,10 +1930,11 @@ export class CommandRunner {
   }
 
   /** End the whole model-driven task: invalidate queued work and stop the active command. */
-  async endTask(): Promise<void> {
+  async endTask(reason?: string): Promise<void> {
     for (const entry of this.commandAdmissions.values()) entry.controller.abort()
     this.clearTaskResults()
-    this.executionRequest += 1
+    const detail = reason?.trim() || undefined
+    this.advanceExecutionRequest({ kind: 'end-task', detail })
     this.fileAbort?.abort()
     const shell = this.activeShell
     // Dispatch interruption before any journal/cleanup work can fail.
@@ -1858,7 +1960,8 @@ export class CommandRunner {
       }
     } catch { journalFailed = true }
     const confirmed = await stopping
-    this.appendLine({ kind: 'notice', text: confirmed ? '已结束任务的自动推进与回传；后台进程保持独立运行，已发生的操作没有回滚。' : '后续自动执行已撤销，但当前命令停止尚未确认，请查看终端实际状态。' })
+    const prefix = detail ? this.ensureSentenceEnd(detail) : ''
+    this.appendLine({ kind: 'notice', text: confirmed ? `${prefix}已结束任务的自动推进与回传；后台进程保持独立运行，已发生的操作没有回滚。` : `${prefix}后续自动执行已撤销，但当前命令停止尚未确认，请查看终端实际状态。` })
     this.flushTerminal()
     if (!confirmed || journalFailed) throw new Error('任务停止或记录未能完全确认；后续自动执行已撤销。')
   }
@@ -1911,7 +2014,7 @@ export class CommandRunner {
     // Manual recovery invalidates queued work. Late output from the discarded
     // command must not return to the model and trigger an automatic retry.
     if (!onlyPrimary || !this.activeTarget || this.activeTarget.isPrimary) {
-      this.executionRequest += 1
+      this.advanceExecutionRequest({ kind: 'terminal-reset', detail: message })
       this.fileAbort?.abort()
     }
   }
@@ -1938,6 +2041,7 @@ export class CommandRunner {
   disposeAll(): void {
     if (this.disposed) return
     this.disposed = true
+    for (const entry of this.activeRequests.values()) entry.wakeDelay?.()
     for (const entry of this.commandAdmissions.values()) entry.controller.abort()
     this.clearTaskResults()
     // runRecord intentionally ignores late shell results after disposal. Save the

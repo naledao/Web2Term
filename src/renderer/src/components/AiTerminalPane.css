@@ -3,10 +3,13 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
+  overflow: hidden;
   flex-wrap: nowrap;
 }
 
-.terminal-pane__title-row > .terminal-pane__id {
+.terminal-pane__title-row > .terminal-pane__id,
+.workspace:not(.workspace--manager) .terminal-pane__title-row > .terminal-pane__id {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;

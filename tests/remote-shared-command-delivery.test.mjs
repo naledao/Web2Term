@@ -9,6 +9,14 @@ import ts from 'typescript'
 import { taskContextModule } from './fixtures/task-context-module.mjs'
 import { terminalTranscriptModule } from './fixtures/terminal-transcript-module.mjs'
 
+const mountedTerminals = {}
+new Script(
+  ts.transpileModule(
+    readFileSync(new URL('../src/shared/mounted-terminals.ts', import.meta.url), 'utf8'),
+    { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }
+  ).outputText
+).runInNewContext({ exports: mountedTerminals })
+
 const commandsCompiled = ts.transpileModule(
   readFileSync(new URL('../src/main/commands.ts', import.meta.url), 'utf8'),
   { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }
@@ -88,6 +96,7 @@ function fixture(t, options = {}) {
       if (id === './shell') return { ConversationShell: class {}, IDLE_TIMEOUT_MS: 300000, MAX_RUNTIME_MS: 1800000 }
       if (id === '../shared/file-requests') return { parseReadFilesRequest: () => assert.fail('unexpected file request') }
       if (id === '../shared/background-tasks') return backgroundProtocol
+      if (id === '../shared/mounted-terminals') return mountedTerminals
       if (id === './terminal-transcript-buffer') return terminalTranscriptModule
       assert.fail(`unexpected dependency: ${id}`)
     }
@@ -129,6 +138,7 @@ function fixture(t, options = {}) {
       remoteExecutionReady: () => !sshAttached || !!remote
     } : {}),
     ...(options.executionAllowed ? { executionAllowed: options.executionAllowed } : {}),
+    ...(options.resolveTerminal ? { resolveTerminal: options.resolveTerminal, isMultiTerminal: () => true } : {}),
     needsRemoteCommandAdmission: () => true,
     acquireRemoteCommand: async (record, signal, conditions) => {
       if (options.acquire) await options.acquire(record, signal, conditions)
@@ -387,4 +397,83 @@ test('shared remote command still refuses to execute when skipped during admissi
   assert.equal(f.runs.length, 0)
   assert.equal(f.sent.length, 0)
   assert.deepEqual(f.released, ['cmd-skipped'])
+})
+
+test('endTask during send delay wakes immediately, records supersededBy end-task, and notifies the target terminal', async t => {
+  const f = fixture(t)
+  f.runner.setSendDelay(60)
+  f.enqueue('cmd-end-during-delay')
+  const run = f.runner.runExecution('cmd-end-during-delay')
+  for (let i = 0; i < 20 && f.records.get('cmd-end-during-delay').status !== 'done'; i++) {
+    await new Promise(setImmediate)
+  }
+  assert.equal(f.records.get('cmd-end-during-delay').status, 'done')
+
+  const startedAt = Date.now()
+  await f.runner.endTask('已被新的 @ 交接打断。')
+  await run
+  await f.settled()
+
+  assert.ok(Date.now() - startedAt < 2000)
+  assert.equal(f.sent.length, 0)
+  assert.ok(f.diagnostics.some(d => d.event === 'delivery' && d.reason === 'superseded' && d.supersededBy === 'end-task'))
+  assert.ok(f.remoteLines.some(line => line.kind === 'notice' && line.text === '结果未回传给模型：已被新的 @ 交接打断。'))
+  assert.ok(f.remoteLines.some(line => line.kind === 'notice' && /已被新的 @ 交接打断。已结束任务的自动推进与回传/.test(line.text)))
+})
+
+test('endTask during non-primary terminal send delay writes the cancellation notice to that terminal', async t => {
+  const t2Lines = []
+  const t2Shell = makeShell('C:\\repo', async () => ({
+    output: 't2 output', exitCode: 0, timedOut: false, interrupted: false, rejected: false, sessionLost: false, cwd: 'C:\\repo'
+  }))
+  t2Shell.kind = 'windows'
+  const f = fixture(t, {
+    resolveTerminal: id => id === 't2' ? {
+      id: 't2', role: '本地', label: 'PowerShell', transport: 'local', shellKind: 'windows',
+      isPrimary: false, isLocal: true, isRemote: false, shell: t2Shell, connectionKey: 'local',
+      ready: true, cwd: 'C:\\repo', canReadFiles: false, fileContext: () => ({}),
+      sendDelaySeconds: 60, onLine: line => t2Lines.push(line), onOutput() {}
+    } : null
+  })
+  f.enqueue('cmd-t2-delay')
+  f.records.get('cmd-t2-delay').terminalId = 't2'
+  const run = f.runner.runExecution('cmd-t2-delay')
+  for (let i = 0; i < 20 && f.records.get('cmd-t2-delay').status !== 'done'; i++) {
+    await new Promise(setImmediate)
+  }
+  await f.runner.endTask('已被新的 @ 交接打断。')
+  await run
+  await f.settled()
+
+  assert.equal(f.sent.length, 0)
+  assert.ok(t2Lines.some(line => line.kind === 'notice' && line.text === '结果未回传给模型：已被新的 @ 交接打断。'))
+})
+
+test('newer command and pause during send delay report clear terminal notices', async t => {
+  const f = fixture(t)
+  f.runner.setSendDelay(60)
+  f.enqueue('cmd-first')
+  const firstRun = f.runner.runExecution('cmd-first')
+  for (let i = 0; i < 20 && f.records.get('cmd-first').status !== 'done'; i++) {
+    await new Promise(setImmediate)
+  }
+  f.enqueue('cmd-second')
+  const secondRun = f.runner.runExecution('cmd-second')
+  await firstRun
+  assert.ok(f.diagnostics.some(d => d.event === 'delivery' && d.reason === 'superseded' && d.supersededBy === 'newer-command'))
+  assert.ok(f.remoteLines.some(line => line.kind === 'notice' && line.text === '结果未回传给模型：已被后续命令取代。'))
+  await f.runner.endTask()
+  await secondRun
+
+  const pausedHold = deferred()
+  const p2 = fixture(t, { run: () => pausedHold.promise })
+  p2.enqueue('cmd-paused-2')
+  const pausedRun = p2.runner.runExecution('cmd-paused-2')
+  await new Promise(setImmediate)
+  p2.runner.setPaused(true)
+  pausedHold.resolve({ output: 'ok', exitCode: 0, timedOut: false, interrupted: false, rejected: false, sessionLost: false, cwd: '/root' })
+  await pausedRun
+  await p2.settled()
+  assert.ok(p2.diagnostics.some(d => d.event === 'delivery' && d.reason === 'paused'))
+  assert.ok(p2.remoteLines.some(line => line.kind === 'notice' && line.text === '已暂停，结果未回传给模型。'))
 })

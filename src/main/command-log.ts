@@ -42,6 +42,7 @@ export interface CommandDiagnostic {
   timedOut?: boolean
   sessionLost?: boolean
   deliveryOutcome?: string
+  supersededBy?: 'end-task' | 'newer-command' | 'terminal-reset'
   errorType?: string
   taskSourcePresent?: boolean
   taskPhase?: string
@@ -96,6 +97,7 @@ export function commandDiagnosticMetadata(platformId: PlatformId, payload: Comma
   if (['windows', 'posix'].includes(payload.shellKind ?? '')) details.shellKind = payload.shellKind!
   if (['pending', 'blocked', 'running', 'done', 'failed', 'timeout', 'skipped', 'interrupted'].includes(payload.status ?? '')) details.status = payload.status!
   if (['ok', 'busy', 'stuck', 'no-composer', 'insert-failed'].includes(payload.deliveryOutcome ?? '')) details.deliveryOutcome = payload.deliveryOutcome!
+  if (['end-task', 'newer-command', 'terminal-reset'].includes(payload.supersededBy ?? '')) details.supersededBy = payload.supersededBy!
   if (payload.errorType !== undefined) details.errorType = ['Error', 'TypeError', 'RangeError', 'SyntaxError'].includes(payload.errorType) ? payload.errorType : 'Other'
   return details
 }
