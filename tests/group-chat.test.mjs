@@ -158,7 +158,7 @@ function createFakeRuntime({ id, title, platformId = 'chatgpt', accountId = 'def
       pendingQuestion = null
       return { pendingQuestion: null }
     },
-    stopGroupGeneration: async turnId => { running = false; return onStop?.(turnId) ?? 'ok' },
+    stopGroupGeneration: async (turnId, reason) => { running = false; return onStop?.(turnId, reason) ?? 'ok' },
     resetForGroup: async () => { running = false; await onReset?.() },
     unloadChatPages: async () => { loaded = false },
     __markIdle: () => { running = false },
@@ -469,6 +469,7 @@ function createGroupFixture(onSend = () => 'ok', extraDeps = {}) {
   const sentPrompts = []
   let seqId = 0
   const stopped = []
+  const stoppedReasons = new Map()
 
   const manager = new GroupManager({
     store,
@@ -494,7 +495,11 @@ function createGroupFixture(onSend = () => 'ok', extraDeps = {}) {
           sentPrompts.push({ id, text: req.text, turnId: req.groupTurnId, attachments: capturedAttachments })
           return onSend(req)
         },
-        onStop: turnId => { stopped.push(turnId); return onStop?.(turnId) ?? 'ok' }
+        onStop: (turnId, reason) => {
+          stopped.push(turnId)
+          if (reason !== undefined) stoppedReasons.set(turnId, reason)
+          return onStop?.(turnId, reason) ?? 'ok'
+        }
       })
       runtimes.set(id, rt)
       return rt
@@ -509,7 +514,7 @@ function createGroupFixture(onSend = () => 'ok', extraDeps = {}) {
     ...deps
   })
 
-  return { db, store, runtimes, sentPrompts, stopped, manager }
+  return { db, store, runtimes, sentPrompts, stopped, stoppedReasons, manager }
 }
 
 test('GroupManager serializes @全体, enforces auto-relay hop cap, and supports expand + remove', async () => {
@@ -2611,4 +2616,204 @@ test('GroupAgentDialog preset clicks apply role details and platform without cle
   assert.equal(elements.find(node => node.props.type === 'submit').props.disabled, false)
   assert.equal(elements.find(node => node.type === 'textarea').props.value, groupChat.GROUP_ROLE_PRESETS[1].rolePrompt)
   assert.deepEqual(requestedPlatforms, ['chatgpt', 'aistudio'])
+})
+
+test('notifyComposerTyping blocks old-turn relays without marking working relays stale for later handoffs, and forwards interrupt reasons', async t => {
+  const { db, store, manager, sentPrompts, stopped, stoppedReasons, runtimes } = createGroupFixture()
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '输入不误杀旧接力', dispatchMode: 'auto_relay', maxRelayTurns: 0 })
+  const dev = manager.addAgent(group.id, { name: '开发工程师', platformId: 'chatgpt', accountId: 'default' })
+  const researcher = manager.addAgent(group.id, { name: '调研员', platformId: 'deepseek', accountId: 'default' })
+  const architect = manager.addAgent(group.id, { name: '架构师', platformId: 'claude', accountId: 'default' })
+
+  manager.sendUserMessage(group.id, { text: '@开发工程师 启动排查' })
+  await tick()
+  const devFirstTurn = sentPrompts.find(item => item.id === dev.sessionId)
+  runtimes.get(dev.sessionId).__markIdle()
+  manager.onAgentReplySettled(dev.sessionId, '交给调研员。\n【交接】@调研员', devFirstTurn.turnId)
+  await tick()
+  const researcherTurn = sentPrompts.find(item => item.id === researcher.sessionId)
+  assert.ok(researcherTurn)
+
+  // Typing bumps typingEpoch only: it does not stop researcher or poison researcher's relayEpoch.
+  manager.notifyComposerTyping(group.id)
+  await tick()
+  assert.equal(stopped.includes(researcherTurn.turnId), false)
+
+  // A manual handoff within the same relayEpoch leaves the still-working researcher untouched.
+  const manualSource = store.appendMessage({
+    groupId: group.id,
+    senderKind: 'agent',
+    senderAgentId: dev.id,
+    senderName: dev.name,
+    senderColor: dev.color,
+    senderPlatformId: dev.platformId,
+    text: '补充交给架构师。\n【交接】@架构师',
+    status: 'done'
+  })
+  const manualResult = manager.triggerMessageHandoff(group.id, manualSource.id)
+  assert.equal(manualResult.outcome, 'dispatched')
+  await tick()
+  assert.equal(stopped.includes(researcherTurn.turnId), false)
+
+  // A real relayEpoch bump (user message) followed by @ interruption forwards the explicit reason to stopGroupGeneration.
+  manager.sendUserMessage(group.id, { text: '@架构师 改为直接处理' })
+  await tick()
+  assert.equal(stopped.includes(researcherTurn.turnId), true)
+  assert.equal(stoppedReasons.get(researcherTurn.turnId), '已被新的 @ 消息打断。')
+})
+
+test('stale-relay handoff forwards its interruption reason to stopGroupGeneration', async t => {
+  const { db, manager, sentPrompts, stopped, stoppedReasons, runtimes } = createGroupFixture()
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '交接打断原因透传', dispatchMode: 'auto_relay', maxRelayTurns: 0 })
+  const dev = manager.addAgent(group.id, { name: '开发工程师', platformId: 'chatgpt', accountId: 'default' })
+  const researcher = manager.addAgent(group.id, { name: '调研员', platformId: 'deepseek', accountId: 'default' })
+  const coord = manager.addAgent(group.id, { name: '任务协调员', platformId: 'gemini', accountId: 'default' })
+
+  manager.sendUserMessage(group.id, { text: '@开发工程师 第一轮' })
+  await tick()
+  runtimes.get(dev.sessionId).__markIdle()
+  manager.onAgentReplySettled(dev.sessionId, '先排查。\n【交接】@调研员', sentPrompts[0].turnId)
+  await tick()
+  const staleTurn = sentPrompts.find(item => item.id === researcher.sessionId)
+  assert.ok(staleTurn)
+
+  manager.updateGroup(group.id, { paused: true })
+  manager.updateGroup(group.id, { paused: false })
+  manager.sendUserMessage(group.id, { text: '继续' })
+  await tick()
+  const nextDevTurn = sentPrompts.findLast(item => item.id === dev.sessionId)
+  runtimes.get(dev.sessionId).__markIdle()
+  manager.onAgentReplySettled(dev.sessionId, '转交协调员。\n【交接】@任务协调员', nextDevTurn.turnId)
+  await tick()
+  assert.equal(sentPrompts.some(item => item.id === coord.sessionId), true)
+  assert.equal(stopped.includes(staleTurn.turnId), true)
+  assert.equal(stoppedReasons.get(staleTurn.turnId), '已被新的 @ 交接打断。')
+})
+
+test('auto-relay system handoff notice is recorded before the target placeholder reply message', async t => {
+  const { db, manager, sentPrompts, runtimes } = createGroupFixture()
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '交接提示顺序', dispatchMode: 'auto_relay', maxRelayTurns: 0 })
+  const coord = manager.addAgent(group.id, { name: '任务协调员', platformId: 'claude', accountId: 'default' })
+  const dev = manager.addAgent(group.id, { name: '开发工程师', platformId: 'gemini', accountId: 'default' })
+
+  manager.sendUserMessage(group.id, { text: '@任务协调员 排查问题' })
+  await tick()
+  runtimes.get(coord.sessionId).__markIdle()
+  manager.onAgentReplySettled(coord.sessionId, '请定位。\n【交接】@开发工程师', sentPrompts[0].turnId)
+  await tick()
+
+  const messages = manager.getSnapshot(group.id).messages
+  const handoffNotice = messages.find(msg => msg.senderKind === 'system' && msg.text.includes('「任务协调员」已自动交接给 「开发工程师」'))
+  const devReply = messages.find(msg => msg.senderAgentId === dev.id)
+  assert.ok(handoffNotice)
+  assert.ok(devReply)
+  assert.ok(handoffNotice.seq < devReply.seq, `expected handoff notice seq (${handoffNotice.seq}) < dev reply seq (${devReply.seq})`)
+})
+
+test('answering a group clarification question records answer, continues group turn, and auto-hands off', async t => {
+  const { db, manager, sentPrompts, runtimes } = createGroupFixture()
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '提问续接', dispatchMode: 'auto_relay', maxRelayTurns: 0 })
+  const dev = manager.addAgent(group.id, { name: '开发工程师', platformId: 'claude', accountId: 'default' })
+  const coord = manager.addAgent(group.id, { name: '任务协调员', platformId: 'gemini', accountId: 'default', syncDirectMessages: false })
+
+  // Direct-chat question without a group origin should not hijack into the group timeline.
+  assert.equal(manager.prepareQuestionTurn(coord.sessionId, 'direct-q-1', false), undefined)
+
+  // Step 1: dev hands off to coord (relay depth 1).
+  manager.sendUserMessage(group.id, { text: '@开发工程师 排查刷新问题' })
+  await tick()
+  runtimes.get(dev.sessionId).__markIdle()
+  manager.onAgentReplySettled(dev.sessionId, '发现根因，请确认方案。\n【交接】@任务协调员', sentPrompts[0].turnId)
+  await tick()
+  const coordTurnId = sentPrompts[1].turnId
+  const coordRuntime = runtimes.get(coord.sessionId)
+
+  // Step 2: coord raises a clarification question and emits its readable assistant message.
+  coordRuntime.__setPendingQuestion({
+    messageId: 'q-plan',
+    questions: [{ question: '请选择刷新行为', placeholder: '', options: ['方案 A', '方案 B'] }]
+  })
+  manager.onAgentPendingQuestionChanged(coord.sessionId)
+  manager.onAgentReplySettled(coord.sessionId, '1. 请选择刷新行为', coordTurnId, 'q-plan', 'conv-coord')
+  await tick()
+
+  // Step 3: user answers from either modal; prepareQuestionTurn allocates a continuation turn.
+  const cancelledToken = manager.prepareQuestionTurn(coord.sessionId, 'q-plan', false)
+  assert.ok(cancelledToken)
+  manager.onAgentQuestionTurnCancelled(coord.sessionId, cancelledToken)
+  assert.equal(manager.onAgentQuestionAnswered(coord.sessionId, cancelledToken, '方案 A', 'conv-coord'), false)
+
+  const continuationTurnId = manager.prepareQuestionTurn(coord.sessionId, 'q-plan', false)
+  assert.ok(continuationTurnId)
+  assert.equal(manager.onAgentQuestionAnswered(coord.sessionId, continuationTurnId, '方案 A（推荐）', 'conv-coord'), true)
+  manager.onAgentSendAnchored(coord.sessionId, continuationTurnId, 'conv-coord', 'q-plan')
+  coordRuntime.__setPendingQuestion(null)
+
+  // Step 4: coord replies and hands off to dev (relay depth 2 -> notice before dev reply).
+  manager.onAgentReplySettled(coord.sessionId, '已确认方案 A。\n【交接】@开发工程师', continuationTurnId, 'reply-after-q', 'conv-coord')
+  await tick()
+
+  const messages = manager.getSnapshot(group.id).messages
+  const answerMsg = messages.find(msg => msg.senderKind === 'user' && msg.text === '方案 A（推荐）')
+  assert.ok(answerMsg)
+  assert.equal(answerMsg.senderName, '我 → 任务协调员（回答提问）')
+
+  const afterReply = messages.find(msg => msg.senderAgentId === coord.id && msg.externalReplyId === 'reply-after-q')
+  assert.ok(afterReply)
+  assert.equal(afterReply.status, 'done')
+  assert.equal(afterReply.baselineReplyId, 'q-plan')
+  assert.ok(answerMsg.seq < afterReply.seq)
+
+  assert.equal(sentPrompts.length, 3)
+  assert.equal(sentPrompts[2].id, dev.sessionId)
+  const handoffToDev = messages.find(msg => msg.senderKind === 'system' && msg.text.includes('「任务协调员」已自动交接给 「开发工程师」（第 2 棒，无上限）'))
+  const nextDevReply = messages.filter(msg => msg.senderAgentId === dev.id).at(-1)
+  assert.ok(handoffToDev)
+  assert.ok(nextDevReply)
+  assert.ok(handoffToDev.seq < nextDevReply.seq)
+
+  // Answering a cancelled question origin from direct chat no longer creates a group turn.
+  coordRuntime.__setPendingQuestion({
+    messageId: 'q-cancelled',
+    questions: [{ question: '要继续吗？', placeholder: '', options: ['继续'] }]
+  })
+  manager.onAgentPendingQuestionChanged(coord.sessionId)
+  await manager.cancelQuestion(group.id, coord.sessionId, 'q-cancelled')
+  assert.equal(manager.prepareQuestionTurn(coord.sessionId, 'q-cancelled', false), undefined)
+})
+
+test('answering a dot-style still-active question turn finalizes the question message before continuing', async t => {
+  const { db, manager, sentPrompts, runtimes } = createGroupFixture()
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: 'Dot提问续接', dispatchMode: 'auto_relay', maxRelayTurns: 0 })
+  const coord = manager.addAgent(group.id, { name: '任务协调员', platformId: 'chatgpt', accountId: 'default' })
+  const dev = manager.addAgent(group.id, { name: '开发工程师', platformId: 'gemini', accountId: 'default' })
+
+  manager.sendUserMessage(group.id, { text: '@任务协调员 检查方案' })
+  await tick()
+  const coordRuntime = runtimes.get(coord.sessionId)
+  coordRuntime.__setPendingQuestion({
+    messageId: 'q-dot-1',
+    questions: [{ question: '是否采用方案 A？', placeholder: '', options: ['是', '否'] }]
+  })
+  manager.onAgentPendingQuestionChanged(coord.sessionId)
+
+  const continuationTurnId = manager.prepareQuestionTurn(coord.sessionId, 'q-dot-1', false)
+  assert.ok(continuationTurnId)
+  assert.equal(manager.onAgentQuestionAnswered(coord.sessionId, continuationTurnId, '是', 'conv-dot'), true)
+  coordRuntime.__setPendingQuestion(null)
+
+  const messagesBeforeReply = manager.getSnapshot(group.id).messages
+  const firstCoordMsg = messagesBeforeReply.find(msg => msg.senderAgentId === coord.id)
+  assert.equal(firstCoordMsg.status, 'done')
+  assert.equal(firstCoordMsg.text, '1. 是否采用方案 A？')
+
+  manager.onAgentReplySettled(coord.sessionId, '收到，转开发。\n【交接】@开发工程师', continuationTurnId, 'dot-reply-2', 'conv-dot')
+  await tick()
+  assert.equal(sentPrompts.length, 2)
+  assert.equal(sentPrompts[1].id, dev.sessionId)
 })

@@ -257,18 +257,12 @@ export default function AiTerminalPane({
     onAction(action)
   }
 
-  const terminalBadge = showTerminalBadge ? (
-    <span
-      className="mounted-terminal-badge"
-      title={isPrimary ? '当前对话的主终端 t1' : 'AI 可通过 JSON 中的 terminal 字段直接调度此终端'}
-    >
-      {terminalId} · AI
-    </span>
-  ) : null
-
   const statusTrailing = showTerminalBadge && status ? (
     <>
-      <span className={`mounted-terminal-status mounted-terminal-status--${status}`}>
+      <span
+        className={`mounted-terminal-status mounted-terminal-status--${status}`}
+        title={isPrimary ? '当前对话的主终端 t1' : 'AI 可通过 JSON 中的 terminal 字段直接调度此终端'}
+      >
         {MOUNTED_STATUS_LABELS[status]}
       </span>
       {running ? <span className="badge">执行中</span> : null}
@@ -309,19 +303,19 @@ export default function AiTerminalPane({
               connected={connected}
               canEdit={connected}
               editing={sshCwdEditing}
-              badge={terminalBadge}
+              hideTitle={showTerminalBadge}
               trailing={statusTrailing}
               onEdit={setSshCwdEditing}
               onPick={(path) => void onChangeCwd(path)}
             />
           ) : (
             <>
-              {terminalBadge || statusTrailing ? (
-                <div className="terminal-pane__title-row">
-                  {terminalBadge}
-                  {titleEl}
-                  {statusTrailing}
-                </div>
+              {showTerminalBadge ? (
+                statusTrailing ? (
+                  <div className="terminal-pane__title-row">
+                    {statusTrailing}
+                  </div>
+                ) : null
               ) : titleEl}
               {cwdDraft !== null ? (
                 <form className="terminal-pane__cwd-form" onSubmit={submitCwd}>

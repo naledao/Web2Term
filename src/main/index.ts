@@ -1168,7 +1168,7 @@ function asGroupAdapter(runtime: SessionRuntime): GroupRuntimeAdapter {
     skipExecutionFromGroup: (messageId) => runtime.skipExecutionFromGroup(messageId),
     answerQuestionFromGroup: (messageId, answer, owner) => runtime.answerQuestionFromGroup(messageId, answer, owner),
     cancelQuestionFromGroup: (messageId, owner) => runtime.cancelQuestionFromGroup(messageId, owner),
-    stopGroupGeneration: groupTurnId => runtime.stopGroupGeneration(groupTurnId),
+    stopGroupGeneration: (groupTurnId, reason) => runtime.stopGroupGeneration(groupTurnId, reason),
     detachGroupTurn: groupTurnId => runtime.detachGroupTurn(groupTurnId),
     readGroupSyncSnapshot: options => runtime.readGroupSyncSnapshot(options),
     reloadGroupPageAndWait: () => runtime.reloadGroupPageAndWait(),
@@ -1618,6 +1618,13 @@ function createSession(
       runtime?.getGroupId() ? groupManager?.willReleaseJoinBarrier(runtime.id, groupTurnId) === true : false,
     onGroupTurnStopped: (groupTurnId, error) => {
       if (runtime?.getGroupId()) groupManager?.onAgentTurnStopped(runtime.id, groupTurnId, error)
+    },
+    prepareGroupQuestionTurn: (questionMessageId, fromGroupModal) =>
+      runtime?.getGroupId() ? groupManager?.prepareQuestionTurn(runtime.id, questionMessageId, fromGroupModal) : undefined,
+    onGroupQuestionAnswered: (groupTurnId, answerText, conversationId) =>
+      runtime?.getGroupId() ? groupManager?.onAgentQuestionAnswered(runtime.id, groupTurnId, answerText, conversationId) === true : false,
+    onGroupQuestionTurnCancelled: groupTurnId => {
+      if (runtime?.getGroupId()) groupManager?.onAgentQuestionTurnCancelled(runtime.id, groupTurnId)
     },
     onGroupDirectUserMessage: text => { if (runtime?.getGroupId()) groupManager?.onAgentDirectUserMessage(runtime.id, text) },
     onGroupExecutionChanged: records => { if (runtime?.getGroupId()) groupManager?.onAgentExecutionChanged(runtime.id, records) },

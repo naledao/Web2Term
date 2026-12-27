@@ -214,6 +214,7 @@ function nativeQuestionApi(overrides = {}) {
   const window = { synthetic: { async sendRaw(...args) { calls.push(args); state.pendingQuestion = null; return 'ok' } } }
   const helperSource = [...helpers].map(([name, value]) => `const ${name} = ${value};`).join('\n')
   const api = new Script(`${helperSource}\n({${method}})`).runInNewContext({ state, window, STATE_KEY: 'synthetic', computerPageEpoch: 'document-a', location: { pathname: '/a/chat/s/chat-a' },
+    lastAssistantId: () => 'assistant-prev',
     normalizeLineEndings: value => value.replace(/\r\n?/g, '\n'), report: event => events.push(event), ...overrides })
   return { api, state, events, calls, window }
 }
@@ -223,6 +224,7 @@ test('actual page answer code captures provenance before the sender clears the p
   assert.equal(await f.api.answerQuestion('question:a', '不发送', source), 'ok')
   const message = f.events.find(event => event.event === 'user-message')
   assert.equal(message.answeredQuestionId, 'question:a'); assert.deepEqual(plain(message.questionSource), source)
+  assert.equal(message.submissionId, undefined)
   assert.equal(message.text, '不发送')
   assert.equal(f.calls[0][0], '不发送')
   assert.equal(f.calls[0][2].injection.prefix, 'SHORT\n\n')
@@ -231,6 +233,30 @@ test('actual page answer code captures provenance before the sender clears the p
   const stale = nativeQuestionApi()
   assert.equal(await stale.api.answerQuestion('question:a', '允许', { ...source, pageEpoch: 'old' }), 'stale')
   assert.equal(stale.calls.length, 0)
+})
+
+test('group clarification answers carry user:group submissionId and baselineReplyId on regular and Dot pages', async () => {
+  const turnId = '11111111-2222-3333-4444-555555555555'
+  const f = nativeQuestionApi()
+  assert.equal(await f.api.answerQuestion('question:a', '方案 A', f.state.pendingQuestion.taskSource, turnId), 'ok')
+  const message = f.events.find(event => event.event === 'user-message')
+  assert.equal(message.submissionId, 'user:group:' + turnId)
+  assert.equal(message.submissionKind, 'clarification')
+  assert.equal(message.baselineReplyId, 'assistant-prev')
+
+  const invalid = nativeQuestionApi()
+  assert.equal(await invalid.api.answerQuestion('question:a', '方案 B', invalid.state.pendingQuestion.taskSource, 'not-a-uuid'), 'ok')
+  assert.equal(invalid.events.find(event => event.event === 'user-message').submissionId, undefined)
+
+  const composer = {}, dotCalls = []
+  const dot = nativeQuestionApi({
+    getComposer: () => composer,
+    submitDotText: (element, text, options) => { dotCalls.push({ element, text, options }); return 'ok' }
+  })
+  dot.state.pendingQuestion.taskSource = null
+  dot.state.pendingQuestion.dot = { path: '/dots/example', epoch: 'document-a', generation: 3, userId: 'user-a' }
+  assert.equal(await dot.api.answerQuestion('question:a', '方案 A', null, turnId), 'ok')
+  assert.deepEqual(plain(dotCalls[0].options.scope), { group: true, token: turnId })
 })
 
 test('Dot answers use the confirmed-message sender with the original question', async () => {
