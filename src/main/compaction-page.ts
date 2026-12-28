@@ -152,7 +152,7 @@ export class CompactionPage {
     const url = this.url
     const submit = taskModeConfirmed ? () => {
       // If the pending worker reloaded, its Gemini mode must be confirmed again before a new send.
-      if (this.disposed || this.url !== url || this.configuredUrl !== url) throw new Error('Gemini 承接页面已变化。')
+      if (this.disposed || this.url !== url || this.configuredUrl !== url) throw new Error('Gemini 处理页面已变化。')
       beforeSubmit()
     } : beforeSubmit
     if (queuedSend) return queuedSend(this.view.webContents, this.platform, path, prompt, signal,
