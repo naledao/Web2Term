@@ -33,6 +33,22 @@ const { ScheduledTasks } = load('../src/main/scheduled-tasks.ts', {
 const { ScheduledTaskTools } = load('../src/main/scheduled-task-tools.ts')
 const plain = value => JSON.parse(JSON.stringify(value))
 const settleTools = () => new Promise(resolve => setImmediate(resolve))
+
+test('all scheduled_task prompt examples parse and their schedules have a next run', () => {
+  const actions = [], kinds = []
+  for (const json of shared.scheduledTaskToolPrompt.match(/\{.*\}/g)) {
+    const request = shared.parseScheduledTaskToolRequest(JSON.parse(json))
+    assert.ok(request, json)
+    actions.push(request.action ?? 'create')
+    if (request.schedule) {
+      kinds.push(request.schedule.kind)
+      const now = Date.UTC(2026, 0, 1)
+      assert.ok(time.nextScheduledTime(request.schedule, now) > now)
+    }
+  }
+  assert.deepEqual(actions, ['create', 'list', 'get', 'update', 'delete'])
+  assert.deepEqual(kinds, ['interval', 'cron'])
+})
 const owner = { sessionId: 'workspace-a', platformId: 'deepseek', conversationId: 'chat-a' }
 const target = { machineId: 'machine-a', transport: 'local', key: 'machine-a', cwd: 'C:\\project', label: '本机' }
 const request = { type: 'scheduled_task', schedule: { kind: 'interval', minutes: 30 }, prompt: '检查服务状态。' }
@@ -456,7 +472,7 @@ test('runtime checks send availability and owner controls without waiting for AI
 
 test('a confirmed scheduled goal starts a fresh task without releasing human control; unowned acknowledgements are ignored', () => {
   let released = 0, submissions = 0
-  const Runtime = methods('../src/main/session-runtime.ts', 'SessionRuntime', ['embedHandlers', 'interruptGroupTurn', 'reviewOwner', 'refreshRemoteRipgrep'], {
+  const Runtime = methods('../src/main/session-runtime.ts', 'SessionRuntime', ['embedHandlers', 'interruptGroupTurn', 'clearGroupTask', 'reviewOwner', 'refreshRemoteRipgrep'], {
     process: { platform: 'win32', arch: 'x64' }, supportsFocusView: () => false, taskPausedByInput: () => false, cleanFocusUserText: text => text
   })
   const marker = { task: { ...request, owner, target }, runId: 'run-a', text: 'scheduled goal', autonomousTaskId: null }

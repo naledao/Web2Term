@@ -14346,7 +14346,9 @@
       }
 
       const resultText = normalizeLineEndings(text)
-      const toolResult = options?.commandResult === true || (!!options?.computerResultToken && options?.computerResult !== true)
+      // Gemini desktop text needs the reminder without arming command refusal recovery.
+      const toolResult = options?.computerResult === true ? options.includeToolReminder === true
+        : options?.commandResult === true || !!options?.computerResultToken
       const injection = options?.reviewToken ? { prefix: '', metadata: { promptInjected: false } }
         : options?.injection || userPromptInjection(false, true, toolResult)
       const payload = injection.prefix ? injection.prefix + USER_TEXT_SENTINEL + resultText : resultText

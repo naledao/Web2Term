@@ -1619,6 +1619,11 @@ function isMountedPowerShell51(info: Pick<MountedTerminalPromptInfo, 'shellKind'
   return !/^pwsh/i.test(info.shellLabel.trim())
 }
 
+function mountedDialect(info: MountedTerminalPromptInfo) {
+  if (info.shellKind === 'windows') return isMountedPowerShell51(info) ? 'ps51' : 'pwsh'
+  return /mac\s?os|darwin/i.test(info.osCaption) ? 'mac' : 'posix'
+}
+
 /**
  * Single standalone heading so `prompt-injection.ts` produces compact delta
  * updates whenever terminals are mounted, unmounted, reconnected or change cwd.
@@ -1626,11 +1631,8 @@ function isMountedPowerShell51(info: Pick<MountedTerminalPromptInfo, 'shellKind'
  */
 export function buildMountedTerminalsPromptSection(terminals: ReadonlyArray<MountedTerminalPromptInfo>): string {
   if (terminals.length <= 1) return ''
-  const hasWindows = terminals.some(t => t.shellKind === 'windows')
-  const hasPosix = terminals.some(t => t.shellKind === 'posix')
-  const hasPs51 = terminals.some(t => isMountedPowerShell51(t))
-  const hasMac = terminals.some(t => t.shellKind === 'posix' && /mac\s?os|darwin/i.test(t.osCaption))
-  const primaryKind = terminals.find(t => t.isPrimary)?.shellKind
+  const primary = terminals.find(t => t.isPrimary)
+  const primaryDialect = primary && mountedDialect(primary)
   const example = terminals.find(t => !t.isPrimary && t.alive) ?? terminals.find(t => t.alive)
 
   const rows = terminals.map(item => {
@@ -1646,24 +1648,24 @@ export function buildMountedTerminalsPromptSection(terminals: ReadonlyArray<Moun
     return `- ${item.id}（${flags.join('，')}）：${osPart}；Shell：${item.shellLabel}${cwdPart}；rg：${rgText}`
   })
 
-  const dialectHints: string[] = []
-  if (hasWindows && hasPosix) {
-    dialectHints.push(primaryKind ? '命令语法须匹配目标终端（主终端沿用上方【命令规范】）：' : '命令语法须匹配目标终端：')
-    if (primaryKind !== 'windows') {
-      dialectHints.push(
-        hasPs51
-          ? '- Windows 终端：直接写 PowerShell 命令，勿套 powershell/pwsh -Command；PowerShell 5.1 不支持 &&/||，顺序用 ;，成功后继续用 if ($?)。'
-          : '- Windows 终端：直接写 PowerShell 命令，勿套 powershell/pwsh -Command。'
-      )
-    }
-    if (primaryKind !== 'posix') {
-      dialectHints.push(
-        hasMac
-          ? '- POSIX 终端：直接写 shell 命令（可用 &&、||、;），禁用 PowerShell 语法；macOS 用 BSD 参数并留意 zsh 通配符。'
-          : '- POSIX 终端：直接写 shell 命令（可用 &&、||、;），禁用 PowerShell 语法；路径用 /。'
-      )
-    }
+  // Only the primary dialect is covered by the base prompt. Scope exceptions to their terminal IDs.
+  const groups = new Map<ReturnType<typeof mountedDialect>, string[]>()
+  for (const terminal of terminals) {
+    const dialect = mountedDialect(terminal)
+    if (dialect === primaryDialect) continue
+    const ids = groups.get(dialect) ?? []
+    ids.push(terminal.id)
+    groups.set(dialect, ids)
   }
+  const dialectHints = Array.from(groups, ([dialect, ids]) => {
+    const target = ids.join('、')
+    if (dialect === 'ps51' || dialect === 'pwsh') {
+      return `- ${target}（Windows）：直接写 PowerShell 命令，勿套 powershell/pwsh -Command。` +
+        (dialect === 'ps51' ? 'PowerShell 5.1 不支持 &&/||，顺序用 ;，成功后继续用 if ($?)。' : '')
+    }
+    return `- ${target}（POSIX）：直接写 shell 命令（可用 &&、||、;），禁用 PowerShell 语法，路径用 /。` +
+      (dialect === 'mac' ? 'macOS 用 BSD 参数并留意 zsh 通配符。' : '')
+  })
 
   return [
     '【已挂载终端】',
@@ -1677,7 +1679,7 @@ export function buildMountedTerminalsPromptSection(terminals: ReadonlyArray<Moun
       '```'
     ] : []),
     '跨设备联调按回传的 `终端:` 区分输出和状态。终端断开时请用户先在对应页签重新连接。',
-    ...(dialectHints.length > 0 ? ['', ...dialectHints] : [])
+    ...(dialectHints.length > 0 ? ['', primary ? '以下终端按各自语法执行，其余沿用上方【命令规范】。' : '命令语法须匹配目标终端。', ...dialectHints] : [])
   ].join('\n')
 }
 

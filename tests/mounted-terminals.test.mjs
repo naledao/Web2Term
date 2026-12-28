@@ -252,7 +252,7 @@ test('multi-terminal prompt hides SSH nickname/target and emits delta updates', 
   assert.match(prompt, /t1（默认主终端，角色：前端开发机，已连接，read_files：支持）/)
   assert.match(prompt, /t2（角色：后端API，已连接，read_files：支持）/)
   assert.match(prompt, /PowerShell 5\.1 不支持 &&\/\|\|/)
-  assert.match(prompt, /POSIX 终端：直接写 shell 命令/)
+  assert.match(prompt, /t2（POSIX）：直接写 shell 命令/)
   // Privacy guard: NEVER leak SSH nickname, address, user or transport words.
   assert.equal(prompt.includes('SECRET-LADDER-HOST'), false)
   assert.equal(prompt.includes('203.0.113.99'), false)
@@ -266,15 +266,15 @@ test('multi-terminal prompt hides SSH nickname/target and emits delta updates', 
   const mountedSection = sections.find(s => s.heading === '【已挂载终端】')
   assert.ok(mountedSection)
   // Primary Windows dialect already lives in 【命令规范】, so 【已挂载终端】 only adds the secondary POSIX hint.
-  assert.doesNotMatch(mountedSection.text, /- Windows 终端：/)
-  assert.match(mountedSection.text, /- POSIX 终端：/)
+  assert.doesNotMatch(mountedSection.text, /（Windows）：/)
+  assert.match(mountedSection.text, /- t2（POSIX）：/)
   // Conversely, when POSIX is primary, 【已挂载终端】 only adds the secondary Windows hint.
   const posixPrimary = types.buildMountedTerminalsPromptSection([
     { ...t2, isPrimary: true },
     { ...t1, isPrimary: false }
   ])
-  assert.match(posixPrimary, /- Windows 终端：.*PowerShell 5\.1/)
-  assert.doesNotMatch(posixPrimary, /- POSIX 终端：/)
+  assert.match(posixPrimary, /- t1（Windows）：.*PowerShell 5\.1/)
+  assert.doesNotMatch(posixPrimary, /（POSIX）：/)
 
   // Changing t2's directory produces a compact delta update instead of a full resend.
   const initialPlan = injection.planInjection(null, prompt + '\n\n', 'chatgpt')
@@ -302,6 +302,31 @@ test('multi-terminal prompt hides SSH nickname/target and emits delta updates', 
 
   assert.match(types.withReplyProtocol('【终端助手】\n\n', 'chatgpt', true), /必须.*terminal/)
   assert.doesNotMatch(types.replyProtocolReminderFor('chatgpt', true), /"t2"/)
+})
+
+test('mounted dialect exceptions follow terminal IDs even within one shell family', () => {
+  const info = (id, env) => mounted.promptInfoFromEnvironment(id, { ...types.FALLBACK_ENVIRONMENT, ...env },
+    { canReadFiles: true, alive: true })
+  const core = info('t1', { kind: 'windows', powerShellExe: 'pwsh.exe', powerShellVersion: '7.4', powerShellEdition: 'Core' })
+  const desktop = info('t2', { kind: 'windows', powerShellVersion: '5.1', powerShellEdition: 'Desktop' })
+  const linux = info('t3', { kind: 'posix', osCaption: 'Ubuntu', shellPath: '/bin/bash' })
+  const mac = info('t4', { kind: 'posix', osCaption: 'macOS', shellPath: '/bin/zsh' })
+  const section = (primary, ...others) => types.buildMountedTerminalsPromptSection([{ ...primary, isPrimary: true }, ...others])
+  for (const extra of [[], [linux]]) {
+    assert.match(section(core, desktop, ...extra), /- t2（Windows）：.*PowerShell 5\.1 不支持 &&\/\|\|/)
+    assert.doesNotMatch(section(desktop, core, ...extra), /5\.1 不支持/)
+  }
+  for (const extra of [[], [core]]) {
+    assert.match(section(linux, mac, ...extra), /- t4（POSIX）：.*macOS 用 BSD 参数.*zsh/)
+    assert.doesNotMatch(section(mac, linux, ...extra), /BSD 参数/)
+  }
+  const grouped = section(core, desktop, { ...desktop, id: 't5' }, mac, linux)
+  assert.match(grouped, /- t2、t5（Windows）：.*5\.1 不支持/)
+  assert.doesNotMatch(grouped, /- t3（POSIX）：.*BSD 参数/)
+  assert.doesNotMatch(section(linux, { ...linux, id: 't5' }), /（POSIX）：/)
+  const fallback = types.buildMountedTerminalsPromptSection([desktop, mac])
+  assert.match(fallback, /5\.1 不支持/)
+  assert.match(fallback, /BSD 参数/)
 })
 
 test('parseReadFilesRequest preserves optional terminal field and rejects bad values', () => {

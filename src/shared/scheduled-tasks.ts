@@ -107,12 +107,12 @@ export const scheduledTaskToolPrompt = [
   '```json',
   '{"type":"scheduled_task","schedule":{"kind":"interval","minutes":30},"prompt":"检查当前项目的后台服务状态，发现异常时分析原因。"}',
   '```',
-  '- schedule：间隔用 {"kind":"interval","minutes":1–5256000整数}（保存满一周期首触）；日历用 {"kind":"cron","expression":"五段Cron(无秒/H)","timeZone":"有效IANA时区"}（例："0 9 * * 1-5" / "Asia/Shanghai"）。',
+  '- schedule：interval 的 minutes 为 1–5256000 整数，保存满一周期首触。cron 用五段表达式（无秒/H）和有效 IANA 时区，见下方更新示例。',
   '- prompt：非空自然语言任务（≤16000 字符），写清每次需完成的事。',
-  '管理已有计划（均带 "type":"scheduled_task"）：',
-  '- list：{"action":"list"}（每页 ≤10 条，有 nextOffset 时传 offset 翻页）。',
-  '- get：{"action":"get","id":"真实编号"}（列表 prompt 可能截断，改描述前先 get）。',
-  '- update：{"action":"update","id":"...","revision":1,"schedule":...,"prompt":"..."}（schedule/prompt 至少传其一，未传字段和暂停态保留，保存后重算下次时间）。',
-  '- delete：{"action":"delete","id":"...","revision":1}（停后续投递，不撤销已发消息或执行中任务）。',
-  '规则：id/revision 须用查询或回执真实值，版本冲突先重查勿猜；改删操作原编号勿删后重建，多匹配先澄清；应用运行时恢复原环境投递（忙/草稿/暂停排队，多次错过合并一次）；收到回执再确认，不确定先查勿重复变更；勿写等待/调度脚本。用户亦可在「定时任务」页管理。'
+  '管理已有计划（示例 id/revision 须替换为查询或回执真实值）：',
+  '- {"type":"scheduled_task","action":"list"} 每页 ≤10 条，有 nextOffset 时传 offset 翻页。',
+  '- {"type":"scheduled_task","action":"get","id":"task_123"} 列表 prompt 可能截断，改描述前先 get。',
+  '- {"type":"scheduled_task","action":"update","id":"task_123","revision":1,"schedule":{"kind":"cron","expression":"0 9 * * 1-5","timeZone":"Asia/Shanghai"}} schedule/prompt 至少传其一，未传字段和暂停态保留，保存后重算下次时间。',
+  '- {"type":"scheduled_task","action":"delete","id":"task_123","revision":1} 停后续投递，不撤销已发消息或执行中任务。',
+  '规则：版本冲突先重查勿猜；改删操作原编号勿删后重建，多匹配先澄清；应用运行时恢复原环境投递（忙/草稿/暂停排队，多次错过合并一次）；收到回执再确认，不确定先查勿重复变更；勿写等待/调度脚本。用户亦可在「定时任务」页管理。'
 ].join('\n')

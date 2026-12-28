@@ -3144,9 +3144,9 @@ export class ChatGptEmbed {
       const path = new URL(contents.getURL()).pathname
       if (!current()) return 'stale'
       const options = { path, generation, requireIdle: true, computerResultToken: token, reviewToken: resultOptions?.reviewToken,
-        ...(resultOptions?.computerResult ? { computerResult: true } : {}),
+        ...(resultOptions?.computerResult ? { computerResult: true, includeToolReminder: this.platform.id === 'gemini' } : {}),
         ...(this.interceptorOnDot ? { dotToolMessageId: resultOptions?.dotToolMessageId, dotBackgroundResult: resultOptions?.dotBackgroundResult } : {}),
-        ...(this.platform.id === 'gemini' && (resultOptions?.commandResult || resultOptions?.computerResult) ? { commandResult: true } : {}) }
+        ...(this.platform.id === 'gemini' && resultOptions?.commandResult && !resultOptions.computerResult ? { commandResult: true } : {}) }
       usageOutcome = 'unknown'
       const outcome: unknown = await contents.executeJavaScript(
         `window.__cmdTerminalInterceptor?.sendComputerResult

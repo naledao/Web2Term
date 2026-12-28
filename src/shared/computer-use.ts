@@ -376,7 +376,7 @@ export function computerUseCapabilityPrompt(capability: ComputerUseCapability, s
       ] : []),
       '【computer 规则】',
       '所有引用 ID（app_id/launch_reference_id/window_id/observation_id/element_id/background_id/cursor）须原样取自本任务最新有效回传，勿猜测、沿用过期引用或用 HWND/PID 代替；不操作 Web2Term 自身窗口。',
-      '图像坐标 x/y/path 均以原上传 PNG 左上角为 (0,0)，不用桌面或缩略图坐标；输入前核对窗口与焦点，窗口/焦点/布局变化后重新观察。',
+      'observe target=region 按缩放前的窗口或显示器原始像素裁剪。click/scroll/drag/validate_observation 的图像坐标 x/y/path 以对应上传 PNG 左上角为 (0,0)，不用桌面或缩略图坐标。输入前核对窗口与焦点，窗口/焦点/布局变化后重新观察。',
       '操作后依新观察继续；execution=not_executed 未执行、executed 已返回、unknown 未确认。单步回执不授予后续输入许可，ok 不代表业务完成；可能已生效时先核对，不盲目重放。',
       'human_paused 时停止 computer 调用并等用户新消息，恢复后先重观察核对上一步；human_input/external_input 后重观察。',
       '澄清遵循【判断与确认】，完成遵循【任务完成】；complete_task 为可选详细核对和产物交付。',

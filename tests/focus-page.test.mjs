@@ -567,7 +567,7 @@ test('Gemini command results use the short reply contract without using up a ful
   assert.equal(f.submitted[1], '继续', 'a raw recovery message is separate from a tool result')
 })
 
-test('DeepSeek skips shell/search reminders on computer results while keeping them on command results and Gemini desktop results', async () => {
+test('DeepSeek skips shell/search reminders on computer results while keeping them on command results', async () => {
   const f = resultInjectionFixture()
   Object.assign(f.context.state, { replyProtocolOnToolResults: true, injectionReason: 'budget' })
   const reminder = f.context.state.replyProtocolPrefix
@@ -581,11 +581,21 @@ test('DeepSeek skips shell/search reminders on computer results while keeping th
   const deepseekCommand = f.send('退出码 0', { computerResultToken: 'tok-2' }); f.confirm()
   assert.equal(await deepseekCommand, 'ok')
   assert.equal(f.submitted[1], reminder + USER_TEXT_SENTINEL + '退出码 0')
+})
 
+test('Gemini desktop text gets the reminder without enabling refusal recovery', async () => {
+  const f = geminiRefusalFixture()
+  Object.assign(f.context.state, { replyProtocolOnToolResults: true, injectionReason: 'budget' })
   f.context.computerResultToken = 'tok-3'
-  const geminiDesktop = f.send('{"type":"computer_result"}', { computerResultToken: 'tok-3', computerResult: true, commandResult: true }); f.confirm()
-  assert.equal(await geminiDesktop, 'ok')
-  assert.equal(f.submitted[2], reminder + USER_TEXT_SENTINEL + '{"type":"computer_result"}')
+  const body = '{"type":"computer_result"}'
+  const sent = f.send(body, { computerResultToken: 'tok-3', computerResult: true, includeToolReminder: true })
+  f.confirm()
+  assert.equal(await sent, 'ok')
+  assert.equal(f.submitted[0], f.context.state.replyProtocolPrefix + USER_TEXT_SENTINEL + body)
+  const id = f.reply(geminiRefusals[0])
+  assert.equal(f.matches().length, 0)
+  assert.equal(await f.recover(id), 'stale')
+  assert.equal(f.submitted.length, 1)
 })
 
 test('a changed prompt (terminal environment switch) travels with the next result once, mid-task', async () => {

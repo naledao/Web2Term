@@ -45,7 +45,7 @@ const { ConversationTools } = load('../src/main/conversation-tools.ts', {
 const Store = methods('../src/main/db.ts', 'ConversationStore', ['getSetting', 'setSetting', 'setSettings'])
 const { planInjection, commitInjection, addInjectionTraffic, noteInjectionViolation, parseInjectionLedger, splitPromptSections } = injection
 const Embed = methods('../src/main/embed.ts', 'ChatGptEmbed', [
-  'planPrefix', 'confirmInjection', 'handlePageReport', 'conversationIdAtUrl', 'conversationIdAtPath'
+  'planPrefix', 'confirmInjection', 'handlePageReport', 'conversationIdAtUrl', 'conversationIdAtPath', 'sendTaskResult'
 ], {
   randomUUID, URL, withReplyProtocol: types.withReplyProtocol,
   REPLY_PROTOCOL_VERSION: types.REPLY_PROTOCOL_VERSION, replyProtocolReminderFor: types.replyProtocolReminderFor,
@@ -80,6 +80,30 @@ function resultLedgerFixture() {
     report(payload) { embed.handlePageReport('[cmd-terminal] ' + JSON.stringify({ taskPromptGeneration: 7, ...payload })) }
   }
 }
+
+test('desktop text reminders and Gemini command recovery have separate send flags', async () => {
+  for (const id of ['gemini', 'deepseek', 'chatgpt']) {
+    const { embed } = resultLedgerFixture()
+    embed.contextUsage = undefined
+    const sends = []
+    Object.assign(embed.platform, { id, homeUrl: 'https://example.test' })
+    const contents = embed.liveContents()
+    embed.liveContents = () => ({
+      ...contents, isDestroyed: () => false,
+      executeJavaScript: script => new Script(script).runInNewContext({ window: { __cmdTerminalInterceptor: {
+        sendComputerResult(_text, options) { sends.push(options); return 'ok' }
+      } } })
+    })
+    for (const flags of [{ computerResult: true }, { commandResult: true }]) {
+      assert.equal(await embed.sendTaskResult('result', 'chat-a', new AbortController().signal, undefined, flags), 'ok')
+    }
+    assert.equal(sends[0].computerResult, true)
+    assert.equal(sends[0].includeToolReminder, id === 'gemini')
+    assert.equal(sends[0].commandResult, undefined)
+    assert.equal(sends[1].commandResult === true, id === 'gemini')
+    assert.ok(sends[1].computerResultToken)
+  }
+})
 
 test('mid-task result confirmation commits the full refresh before counting its result body', () => {
   const f = resultLedgerFixture(), due = f.due(), before = f.ledger()

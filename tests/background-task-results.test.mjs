@@ -229,8 +229,8 @@ test('creation confirmation and final result are separate, ordered, and each sen
   assert.equal(f.sends.length, 1)
   assert.ok(f.sends[0].text.startsWith('【后台任务已创建】'))
   assert.match(f.sends[0].text, /不代表任务已完成/)
-  assert.match(f.sends[0].text, /请简短确认后等待/)
-  assert.match(f.sends[0].text, /不要发命令轮询/)
+  assert.match(f.sends[0].text, /一次性任务结束后回传【后台任务执行结果】/)
+  assert.match(f.sends[0].text, /不要轮询或重复启动/)
   assert.equal(f.statuses.filter(item => item.status === 'sent')[0].kind, 'created')
   f.setCanSend(false)
   await f.tick()
@@ -414,7 +414,7 @@ function pageFixture(patch = {}) {
   const state = { programmatic: false, awaitingReplySince: 1, replyActionDetected: false, pendingQuestion: null, taskPromptGeneration: 1, ...patch }
   const calls = [], composer = { value: '' }
   const action = new Script(`(function(${rawMethod.parameters.map(node => node.getText(page)).join(',')})${rawMethod.body.getText(page)})`).runInNewContext({
-    state, location: { pathname: '/c/original' }, getComposer: () => composer,
+    state, location: { pathname: '/c/original' }, getComposer: () => composer, onDotSurface: () => false, PAGE: {},
     readComposer: element => element.value, collapse: text => text.trim(), report() {},
     findStopButton: () => null, hasDraftImageAttachment: () => false, attachmentSnapshot: () => ({}), draftAttachmentEvidence: () => false,
     normalizeLineEndings: text => text, composerMatches: (element, text) => element.value === text,
@@ -457,18 +457,22 @@ test('revoked task notifications are cancelled before sending and cannot feed a 
 })
 
 test('revocation aborts an in-flight send and still releases the session scheduling lock', async t => {
-  const f = fixture(t)
-  let resolve
-  f.outcomes.push(() => new Promise(done => { resolve = done }))
-  f.queue.capture(owner)(task())
-  await f.tick()
-  assert.equal(f.queue.isSending, true); assert.equal(f.signals[0].aborted, false)
-  f.setCurrent(false); f.queue.reconcile()
-  assert.equal(f.signals[0].aborted, true)
-  resolve('ok'); await settle()
-  assert.equal(f.queue.isSending, false); assert.equal(f.idleCount(), 1)
-  assert.equal(f.delivered.length, 0)
-  assert.equal(f.statuses.some(s => s.status === 'sent'), false)
+  for (const outcome of ['stale', 'ok']) {
+    const f = fixture(t)
+    let resolve
+    f.outcomes.push(() => new Promise(done => { resolve = done }))
+    f.queue.capture(owner)(task())
+    await f.tick()
+    assert.equal(f.queue.isSending, true); assert.equal(f.signals[0].aborted, false)
+    f.setCurrent(false); f.queue.reconcile()
+    assert.equal(f.signals[0].aborted, true)
+    assert.equal(f.statuses.at(-1).status, 'cancelled')
+    resolve(outcome); await settle()
+    assert.equal(f.queue.isSending, false); assert.equal(f.idleCount(), 1)
+    assert.equal(f.delivered.length, 0)
+    assert.equal(f.statuses.at(-1).status, outcome === 'ok' ? 'sent' : 'cancelled')
+    assert.equal(f.statuses.at(-1).id, 'task-a')
+  }
 })
 
 

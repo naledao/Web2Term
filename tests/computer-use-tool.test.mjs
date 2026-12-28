@@ -104,7 +104,8 @@ test('only registered actions become available and capability snapshots do not e
 
 test('disabled, remote, unsupported sites and unsupported hosts do not publish registered desktop actions', () => {
   const f = fixture()
-  for (const context of [{ connection: 'ssh' }, { connection: 'web2term' }, { platformId: 'claude' },
+  assert.equal(shared.resolveComputerUseCapability(preferences, { ...local, platformId: 'claude' }, f.tool.definitions()).available, true)
+  for (const context of [{ connection: 'ssh' }, { connection: 'web2term' }, { platformId: 'unsupported' },
     { hostPlatform: 'darwin' }, { hostArch: 'arm64' }, { sessionId: null, connection: 'none' }]) {
     const capability = shared.resolveComputerUseCapability(preferences, { ...local, ...context }, f.tool.definitions())
     assert.equal(capability.available, false)
@@ -141,6 +142,17 @@ test('tool descriptions include actual parameters, request fields without exampl
   assert.equal(current.toolPrompt, originalTools + '\n\n' + declaration)
   assert.equal(current.prefix, baseline.prefix.replace(originalTools, () => currentTools))
   assert.doesNotMatch(current.toolPrompt, /task_plan|重新定义.*角色|自主规划助手/)
+})
+
+test('observe prompt distinguishes source crops from uploaded pixels and discloses partial control trees', () => {
+  const { OBSERVE_DEFINITION } = load('../src/shared/windows-observation.ts')
+  const capability = shared.resolveComputerUseCapability(preferences, local, [OBSERVE_DEFINITION])
+  const prompt = shared.computerUseCapabilityPrompt(capability)
+  assert.match(prompt, /observe target=region.*缩放前.*窗口或显示器原始像素/)
+  assert.match(prompt, /region 左侧偏移.*x\/y\/width\/height.*region 顶部偏移/)
+  assert.match(prompt, /click\/scroll\/drag\/validate_observation.*上传 PNG 左上角/)
+  assert.match(prompt, /include_controls:boolean.*不限于裁剪区.*complete 和 limitations/)
+  assert.doesNotMatch(prompt, /完整控件树/)
 })
 
 test('unavailable backends publish purpose and status without an executable computer example', () => {
@@ -261,14 +273,14 @@ test('in-flight parameters are isolated and stale unregistration cannot remove a
 
 const source = ts.createSourceFile('session-runtime.ts', readFileSync(new URL('../src/main/session-runtime.ts', import.meta.url), 'utf8'), ts.ScriptTarget.ES2022, true)
 const runtimeClass = source.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'SessionRuntime')
-const runtimeMethods = ['getComputerUseCapability', 'invokeComputerUseTool', 'refreshComputerUseCapabilities', 'toolPrompt'].map(name => {
+const runtimeMethods = ['getComputerUseCapability', 'invokeComputerUseTool', 'refreshComputerUseCapabilities', 'toolPrompt', 'anyTerminalSupportsFiles'].map(name => {
   const method = runtimeClass.members.find(node => node.name?.getText(source) === name)
   assert.ok(method, name)
   return method.getText(source)
 }).join('\n')
 const Runtime = new Script(compile(`class Runtime { ${runtimeMethods} }; Runtime`)).runInNewContext({
   process: { platform: 'win32', arch: 'x64' }, ...shared, IpcChannels: types.IpcChannels,
-  toolCatalogPrompt: toolPrompts.toolCatalogPrompt, buildTerminalPromptParts: types.buildTerminalPromptParts
+  toolCatalogPrompt: toolPrompts.toolCatalogPrompt, buildTerminalPromptParts: types.buildTerminalPromptParts, fileReadingPlatform: types.fileReadingPlatform
 })
 
 test('actual runtime refreshes only tool descriptions and dispatches with its live session scope', async () => {
@@ -290,7 +302,7 @@ test('actual runtime refreshes only tool descriptions and dispatches with its li
   assert.doesNotMatch(prompts.get('deepseek').toolPrompt, /computer|step_token|桌面/)
   assert.doesNotMatch(prompts.get('deepseek').toolPrompt, /【computer 当前可调用动作与参数】/)
   assert.doesNotMatch(prompts.get('chatgpt').toolPrompt, /- computer：/)
-  assert.equal(prompts.get('deepseek').basePrompt, types.buildTerminalPromptParts(runtime.environment).basePrompt)
+  assert.equal(prompts.get('deepseek').basePrompt, types.buildTerminalPromptParts(runtime.environment, '', 'deepseek').basePrompt)
   assert.equal((await runtime.invokeComputerUseTool({ action: 'observe', parameters: { window_id: 'window:real' } })).ok, true)
   runtime.remoteShell = { alive: true }
   assert.equal((await runtime.invokeComputerUseTool({ action: 'observe', parameters: { window_id: 'window:real' } })).code, 'unavailable')
