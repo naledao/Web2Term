@@ -469,6 +469,8 @@ export interface GroupSummary {
   pendingExecutionCount: number
   pendingQuestionCount: number
   humanVerificationCount?: number
+  /** Subset of humanVerificationCount representing manual confirmation modals (e.g. terms dialogs). */
+  humanConfirmationCount?: number
   loginRequiredCount?: number
   pendingRosterChangeCount: number
   brokenRoleCount: number

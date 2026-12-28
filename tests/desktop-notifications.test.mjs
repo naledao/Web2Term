@@ -266,6 +266,9 @@ test('quota and verification notifications use the originating platform without 
   assert.deepEqual(f.notifications.map(n => n.value.platformId), ['deepseek', 'claude'])
   assert.match(f.notifications[0].body, /研究组.*请完成真人验证/)
   assert.match(f.notifications[1].title, /Claude.*额度/)
+  f.subject.activePlatformId = 'aistudio'
+  f.subject.notifyHumanVerification('AI Studio', { kind: 'confirmation', message: 'Welcome to AI Studio' })
+  assert.equal(f.notifications[2].title, 'AI Studio 需要手动确认弹窗')
 })
 
 test('question and completion notifications capture the original conversation before a later switch', () => {

@@ -373,6 +373,77 @@ test('ChatGPT reads a standalone project notes JSON card without treating prose 
   assert.equal(prose.state.taskActive, true)
 })
 
+test('trailing active-version project notes JSON card works after prose without accepting examples or mismatches', () => {
+  const version = 'c0aee4c0e9099bc844d7f50e'
+  const raw = JSON.stringify({ type: 'read_project_notes', version })
+  const text = nodeValue => ({ nodeType: 3, nodeValue })
+  const element = (tagName, ...childNodes) => ({ nodeType: 1, tagName, childNodes,
+    matches: selectors => selectors.split(',').map(part => part.trim()).includes(tagName.toLowerCase()) })
+  const makePre = body => ({ ...element('PRE'), querySelector: () => ({ textContent: body }), closest: () => null })
+  const pre = makePre(raw)
+  const header = element('DIV', element('SVG', text('</>')), element('SPAN', text('JSON')), element('BUTTON'), element('BUTTON'))
+  const card = element('DIV', header, pre)
+  const collectPres = nodes => nodes.flatMap(node => node.nodeType !== 1 ? []
+    : node.tagName === 'PRE' ? [node] : collectPres(node.childNodes || []))
+  const run = (children, options = {}) => {
+    const state = { enabled: true, promptInjectionEnabled: true, projectNotesVersion: version, awaitingReplySince: 1,
+      taskActive: true, taskPromptGeneration: 3, ...options.state }
+    const events = []
+    const context = createContext({ PAGE: options.page ?? CHATGPT_PAGE, state, report: event => events.push(event),
+      settleAssistantReply: () => { throw new Error('unexpected settleAssistantReply') },
+      location: { pathname: '/c/6b31f2a2-c03c-83e8-a416-ac95b06c3d7e' }, computerPageEpoch: 'doc',
+      mailSourceSubmissionId: options.source ?? 'user:1', normalizeDsmlToolCalls: value => value,
+      isVisibleElement: block => !block.hidden,
+      geminiViewerCodeBlockOf: () => null,
+      setReplyWaiting: (since, reason) => { state.awaitingReplySince = since; state.reason = reason } })
+    for (const name of ['replyRootOf', 'readMailNotificationText']) context[name] = arrow(name, context)
+    const root = { ...element('DIV', ...children), querySelector: () => null,
+      querySelectorAll: selector => selector === 'pre' ? collectPres(children) : [] }
+    context.checkProjectNotesRead = arrow('checkProjectNotesRead', context)
+    const scan = () => context.checkProjectNotesRead(root, 'reply', options.rendered ?? '继续前需要先读取当前版本的项目说明。\nJSON\n' + raw)
+    return { state, events, scan }
+  }
+  const intro = element('P', text('继续前需要先读取当前版本的项目说明，避免验收环境与项目约定冲突。'))
+  for (const page of [CHATGPT_PAGE, GEMINI_PAGE]) {
+    const f = run([intro, card], { page })
+    assert.equal(f.scan(), true)
+    assert.equal(f.scan(), false)
+    assert.equal(f.events.length, 1)
+    assert.equal(f.events[0].event, 'project-notes-read')
+    assert.equal(f.events[0].sourceSubmissionId, 'user:1')
+    assert.equal(f.events[0].rawJson, raw)
+    assert.equal(f.state.reason, 'project-notes-read')
+    assert.equal(f.state.taskActive, true)
+  }
+  const pretty = JSON.stringify({ type: 'read_project_notes', version }, null, 2)
+  const prettyMatch = run([intro, element('DIV', header, makePre(pretty))])
+  assert.equal(prettyMatch.scan(), true)
+  assert.equal(prettyMatch.events[0].rawJson, pretty)
+  const withTurn = JSON.stringify({ type: 'read_project_notes', version, turn: 'W2T_RULES_' + 'a'.repeat(32) })
+  const turnMatch = run([intro, element('DIV', header, makePre(withTurn))])
+  assert.equal(turnMatch.scan(), true)
+  assert.equal(turnMatch.events[0].rawJson, withTurn)
+  for (const f of [
+    run([intro, card], { state: { projectNotesVersion: null } }),
+    run([intro, element('DIV', header, makePre(JSON.stringify({ type: 'read_project_notes', version: '770af75a66a11d2a174c1b0b' })))]),
+    run([intro, card, element('P', text('以上仅为示例'))]),
+    run([intro, pre, card]),
+    run([intro, header, { ...pre, hidden: true }]),
+    run([intro, element('BLOCKQUOTE', element('DIV', header, { ...pre, closest: sel => sel.includes('blockquote') ? {} : null }))]),
+    run([intro, element('DIV', header, makePre(JSON.stringify({ type: 'read_project_notes', version, extra: true })))]),
+    run([intro, element('DIV', header, makePre(JSON.stringify({ type: 'read_project_notes', version, turn: 'W2T_REVIEW_' + 'a'.repeat(32) })))]),
+    run([intro, element('DIV', header, makePre(raw.slice(0, -1)))]),
+    run([intro, card], { state: { promptInjectionEnabled: false } }),
+    run([intro, card], { state: { enabled: false } }),
+    run([intro, card], { source: '' }),
+    run([intro, card], { state: { awaitingReplySince: 0 } })
+  ]) {
+    assert.equal(f.scan(), false)
+    assert.equal(f.events.length, 0)
+    assert.equal(f.state.taskActive, true)
+  }
+})
+
 test('AI Studio scans visible history flyout links without opening any page control', () => {
   const { AISTUDIO_PLATFORM } = platformExports
   const id = '1' + 'A'.repeat(32)

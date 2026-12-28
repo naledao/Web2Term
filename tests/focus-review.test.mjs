@@ -249,11 +249,14 @@ test('project notes use a versioned read request and a verbatim, disposable Mark
   assert.notEqual(version, projectNotesVersion('P', body + '!'))
   for (const platform of ['chatgpt', 'deepseek', 'claude', 'gemini', 'aistudio']) {
     const parts = types.buildTerminalPromptParts({ ...types.FALLBACK_ENVIRONMENT, extraNotes: body, projectNotesVersion: version }, '', platform)
+    assert.equal(parts.projectNotesVersion, version)
     for (const prompt of [parts.prefix, parts.basePrompt]) {
       assert.ok(prompt.includes(version) && prompt.includes('read_project_notes'))
       assert.ok(!prompt.includes('unique-note-marker'))
     }
   }
+  assert.equal(types.buildTerminalPromptParts({ ...types.FALLBACK_ENVIRONMENT, extraNotes: body, projectNotesVersion: version }).projectNotesVersion, undefined)
+  assert.equal(types.buildTerminalPromptParts({ ...types.FALLBACK_ENVIRONMENT, extraNotes: body, projectNotesVersion: undefined }, '', 'chatgpt').projectNotesVersion, undefined)
   const staged = await stageProjectNotes(body)
   try {
     assert.equal(staged.attachment.fileName, 'project-notes.md')

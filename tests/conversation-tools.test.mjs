@@ -193,7 +193,7 @@ test('prompt composition independently includes only enabled file, background an
 })
 
 const Runtime = methods('../src/main/session-runtime.ts', 'SessionRuntime', [
-  'toolPreferences', 'toolsOwner', 'getConversationTools', 'updateConversationTools', 'getComputerUseCapability', 'toolPrompt', 'fullToolPrompt', 'mailSettingsChanged'
+  'toolPreferences', 'toolsOwner', 'getConversationTools', 'updateConversationTools', 'getComputerUseCapability', 'anyTerminalSupportsFiles', 'toolPrompt', 'fullToolPrompt', 'mailSettingsChanged'
 ], { ...computer, ...shared, ...types, ...scheduled, ...mail, ...toolPrompts, ...platformAccounts, process: { platform: 'win32', arch: 'x64' }, taskPausedByInput: () => false })
 
 test('AI Studio exposes attachment, scheduled, mail and background tools and preserves the other four platform catalogs', () => {
@@ -307,6 +307,20 @@ test('mailSettingsChanged refreshes prompt parts only when the conversation cata
   runtime.mailSettingsChanged()
   assert.equal(updates.at(-1).reinject, false)
   assert.equal(notices.length, 3)
+})
+
+test('project note version changes refresh the page even when prompt text is unchanged', () => {
+  const Embed = methods('../src/main/embed.ts', 'ChatGptEmbed', ['setPromptParts'])
+  const parts = { basePrompt: 'base', toolPrompt: '', prefix: 'base' }
+  const updates = []
+  const embed = Object.assign(new Embed(), { interceptor: { ...parts }, handlers: { onInterceptor() {} },
+    getInterceptorStatus: () => ({}), liveContents: () => ({}),
+    installInterceptor() { updates.push(this.interceptor.projectNotesVersion) } })
+  const version = 'a'.repeat(24)
+  embed.setPromptParts({ ...parts, projectNotesVersion: version })
+  embed.setPromptParts({ ...parts, projectNotesVersion: version })
+  embed.setPromptParts(parts)
+  assert.deepEqual(updates, [version, undefined])
 })
 
 test('refreshing tool choices requests reinjection without clearing a live question or changing task generation', () => {

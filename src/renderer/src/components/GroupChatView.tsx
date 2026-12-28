@@ -29,7 +29,7 @@ import type {
   GroupSyncMessageOptions,
   GroupSyncMessageResult
 } from '@shared/group-chat'
-import { formatHumanVerificationSummary, formatLoginRequiredSummary, formatUsageLimitSummary } from '@shared/types'
+import { formatHumanVerificationSummary, formatLoginRequiredSummary, formatUsageLimitSummary, humanVerificationLabels } from '@shared/types'
 import type { AppTheme, ManagedSessionSummary, PendingQuestion, WorkspaceProject } from '@shared/types'
 import { useUpdateDraft } from '../update-drafts'
 import {
@@ -207,7 +207,7 @@ export function GroupTabStrip({ snapshot, activeAgentSessionId, onSelectView, on
         const usageLimit = state?.usageLimit ?? null
         const limitSummary = usageLimit ? formatUsageLimitSummary(usageLimit, platformById(agent.platformId)?.label ?? agent.platformId) : ''
         const humanVerification = state?.humanVerification ?? null
-        const verifySummary = humanVerification ? formatHumanVerificationSummary(platformById(agent.platformId)?.label ?? agent.platformId) : ''
+        const verifySummary = humanVerification ? formatHumanVerificationSummary(platformById(agent.platformId)?.label ?? agent.platformId, humanVerification) : ''
         const loginRequired = state?.loginRequired ?? null
         const loginSummary = loginRequired ? formatLoginRequiredSummary(platformById(agent.platformId)?.label ?? agent.platformId) : ''
         return <button key={agent.id} type="button" role="tab" aria-selected={activeAgentSessionId === agent.sessionId}
@@ -220,7 +220,7 @@ export function GroupTabStrip({ snapshot, activeAgentSessionId, onSelectView, on
             <span>工作中</span>
           </span> : null}
           {loginRequired ? <span className="group-tab-verify" role="alert" aria-label={loginSummary} title={`${loginSummary}\n当前页面：${loginRequired.host}${loginRequired.path}`}>需登录</span> : null}
-          {humanVerification ? <span className="group-tab-verify" role="alert" aria-label={verifySummary} title={`${verifySummary}\n${humanVerification.message}`}>需验证</span> : null}
+          {humanVerification ? <span className="group-tab-verify" role="alert" aria-label={verifySummary} title={`${verifySummary}\n${humanVerification.message}`}>{humanVerificationLabels(humanVerification).tab}</span> : null}
           {usageLimit ? <span className="group-tab-limit" aria-label={limitSummary} title={`${limitSummary}\n${usageLimit.message}`}>额度已满</span> : null}
           {hasQuestion ? <span className="group-tab-question" aria-label="等待回答" title="等待回答">?</span> : null}
           {pending > 0 ? <span className="group-tab-count" aria-label={pending + ' 条待确认请求'}>{pending}</span> : null}
@@ -1386,13 +1386,13 @@ export default function GroupChatView({
               </span>
               <div className="group-role-sync-bar__content">
                 <strong className="group-role-sync-bar__title">
-                  {agent.name} · {formatHumanVerificationSummary(platformById(agent.platformId)?.label ?? agent.platformId)}
+                  {agent.name} · {formatHumanVerificationSummary(platformById(agent.platformId)?.label ?? agent.platformId, verification)}
                 </strong>
                 <span>{verification.message}</span>
               </div>
               <div className="group-role-sync-bar__actions">
                 <button type="button" className="is-primary" onClick={() => onSelectView(state.sessionId)}>
-                  去完成验证
+                  {humanVerificationLabels(verification).groupAction}
                 </button>
               </div>
             </div>
@@ -1532,7 +1532,7 @@ export default function GroupChatView({
                     const statusText = activeDelivery?.waitingReason || (message.status === 'working' ? '正在处理…' : message.status === 'sending' ? '正在发送…' : '排队等待发送…')
                     const actionLabel = agent && message.status !== 'working'
                       ? (agentState?.loginRequired ? '去登录'
-                        : agentState?.humanVerification ? '去验证'
+                        : agentState?.humanVerification ? humanVerificationLabels(agentState.humanVerification).groupShort
                         : statusText.includes('切入成员视图') ? '打开视图' : '')
                       : ''
                     return <div className="group-chat__reply-status" role="status">
@@ -1699,7 +1699,7 @@ export default function GroupChatView({
               <div className="group-agent-card__status">
                 {state?.loginRequired ? '需登录' : state?.taskRunning ? '运行中' : state?.loaded ? '已加载' : '未加载'}
                 {agent.muted ? ' · 已静音' : ''}
-                {state?.humanVerification ? ' · 需验证' : ''}
+                {state?.humanVerification ? ` · ${humanVerificationLabels(state.humanVerification).tab}` : ''}
                 {state?.pendingQuestion ? ' · 待回答' : ''}
                 {state?.pendingExecutions.length ? ' · 待审批 ' + state.pendingExecutions.length : ''}
                 {state?.waitingReason ? ' · ' + state.waitingReason : ''}

@@ -82,6 +82,7 @@ import type {
   InterceptorStatus,
   CommandRecoveryState,
   PageHumanVerification,
+  PageHumanVerificationKind,
   PageLoginRequired,
   PageUsageLimit,
   TerminalPromptParts,
@@ -677,10 +678,12 @@ export class ChatGptEmbed {
   setPromptParts(parts: TerminalPromptParts, refreshTools = false): void {
     if (!refreshTools && this.interceptor.prefix === parts.prefix &&
         this.interceptor.basePrompt === parts.basePrompt &&
-        this.interceptor.toolPrompt === parts.toolPrompt) return
+        this.interceptor.toolPrompt === parts.toolPrompt &&
+        this.interceptor.projectNotesVersion === parts.projectNotesVersion) return
     // New tool choices apply to the next human send without invalidating a live step or question.
     if (refreshTools) { this.taskPromptInjected = false; this.toolPromptRevision += 1 }
     Object.assign(this.interceptor, parts)
+    this.interceptor.projectNotesVersion = parts.projectNotesVersion
     this.handlers.onInterceptor(this.getInterceptorStatus())
     // Machine/prompt changes keep the current conversation and pending answer alive.
     if (this.liveContents()) void this.installInterceptor(false)
@@ -2060,6 +2063,7 @@ export class ChatGptEmbed {
       computerProtocol: this.computerUseProtocolContext,
       sendBlock: this.sendBlock,
       prefix,
+      projectNotesVersion: this.interceptor.projectNotesVersion ?? null,
       injectionMode: this.injectionPlan?.mode ?? null,
       injectionReason: this.injectionPlan?.reason ?? null,
       injectionPlanToken: this.injectionPlanToken,
@@ -4610,15 +4614,21 @@ export class ChatGptEmbed {
         const message = typeof payload.humanVerificationMessage === 'string'
           ? payload.humanVerificationMessage.trim().slice(0, 160) : ''
         if (!message) break
+        const rawKind = payload.humanVerificationKind ?? this.platform.page.humanVerification.kind
+        const kind: PageHumanVerificationKind | undefined = rawKind === 'confirmation' ? 'confirmation' : undefined
         const sameEntry = this.humanVerification !== null &&
           this.humanVerification.path === payload.pagePath &&
-          this.humanVerification.message === message
+          this.humanVerification.message === message &&
+          this.humanVerification.kind === kind
         if (sameEntry) break
-        const sameText = this.humanVerification !== null && this.humanVerification.message === message
+        const sameText = this.humanVerification !== null &&
+          this.humanVerification.message === message &&
+          this.humanVerification.kind === kind
         this.humanVerification = {
           message,
           path: payload.pagePath,
-          detectedAt: sameText ? this.humanVerification!.detectedAt : Date.now()
+          detectedAt: sameText ? this.humanVerification!.detectedAt : Date.now(),
+          ...(kind ? { kind } : {})
         }
         console.warn(`[embed:${this.platform.id}] human-verification detected`)
         this.publishState()

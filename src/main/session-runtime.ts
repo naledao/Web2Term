@@ -2872,6 +2872,7 @@ export class SessionRuntime {
 
   summary(): ManagedSessionSummary {
     const entry = this.activeEmbed()
+    const verification = entry.embed?.getHumanVerification()
     const status = entry.embed?.getInterceptorStatus()
     const sshState = this.ssh.getState()
     const usingSsh = sshState.attached
@@ -2887,7 +2888,8 @@ export class SessionRuntime {
       taskRunning: !!status && status.taskStartedAt !== null && status.taskFinishedAt === null,
       activeBackgroundTaskCount: this.activeBackgroundTasks().length,
       hasLoadedChatPages: [...this.embeds.values()].some(page => !!page.embed?.contents()),
-      humanVerification: Boolean(entry.embed?.getHumanVerification()),
+      humanVerification: Boolean(verification),
+      ...(verification?.kind ? { humanVerificationKind: verification.kind } : {}),
       compacting: [...this.compactions.values()].some(task => task.inProgress && !task.isExport && !task.isAccountHandoff),
       generatingHandoff: [...this.compactions.values()].some(task => task.inProgress && task.isExport && !task.isAccountHandoff),
       handingOffAccount: [...this.compactions.values()].some(task => task.inProgress && task.isAccountHandoff),
@@ -7738,12 +7740,16 @@ export class SessionRuntime {
           request.onWaitingReason?.(`目标页面当前位于 ${authState.host}，请切入成员视图检查登录或返回 ${platformLabel}…`)
           return 'busy'
         }
-        if (embed.getHumanVerification()) {
+        const verification = embed.getHumanVerification()
+        if (verification) {
           loadWaitStartedAt = null
           interceptorWaitStartedAt = null
           notifiedLoadWait = true
-          request.onFailureReason?.('human-verification')
-          request.onWaitingReason?.(`${platformLabel} 需要完成真人验证，请切入成员视图验证后自动继续…`)
+          const confirmation = verification.kind === 'confirmation'
+          request.onFailureReason?.(confirmation ? 'human-confirmation' : 'human-verification')
+          request.onWaitingReason?.(confirmation
+            ? `${platformLabel} 需要手动确认弹窗，请切入成员视图确认后自动继续…`
+            : `${platformLabel} 需要完成真人验证，请切入成员视图验证后自动继续…`)
           return 'busy'
         }
         if (contents.isLoadingMainFrame()) {
@@ -8371,7 +8377,7 @@ export class SessionRuntime {
   }
   private notifyHumanVerification(platformLabel: string, verification: PageHumanVerification): void {
     if (this.disposed) return
-    const title = formatHumanVerificationSummary(platformLabel)
+    const title = formatHumanVerificationSummary(platformLabel, verification)
     const label = this.customTitle.trim()
     const body = `${label ? `「${label}」` : ''}${verification.message}，点击前往处理`
     const target = this.notificationTarget()

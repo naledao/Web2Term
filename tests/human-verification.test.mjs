@@ -40,7 +40,7 @@ function loadTsModule(moduleUrl, mocks = {}) {
 }
 
 const typesExports = loadTsModule('../src/shared/types.ts')
-const { DEEPSEEK_PAGE, CLAUDE_PAGE } = loadTsModule('../src/shared/platforms.ts')
+const { AISTUDIO_PAGE, DEEPSEEK_PAGE, CLAUDE_PAGE } = loadTsModule('../src/shared/platforms.ts')
 const { replyDiagnosticMetadata } = loadTsModule('../src/main/reply-log.ts', {
   'node:fs': { appendFileSync() {}, mkdirSync() {} },
   'node:os': { tmpdir: () => '/tmp' },
@@ -95,10 +95,10 @@ class ElementFixture {
   matches(selector) {
     if (selector.includes(',')) return selector.split(',').some(part => this.matches(part.trim()))
     const trimmed = selector.trim()
-    const compound = trimmed.match(/(?:^[a-z]+|\.[a-z0-9_-]+|\[[^\]]+\])/gi)
+    const compound = trimmed.match(/(?:^[a-z][a-z0-9-]*|\.[a-z0-9_-]+|\[[^\]]+\])/gi)
     if (!compound || compound.join('') !== trimmed) return false
     return compound.every(part => {
-      if (/^[a-z]+$/i.test(part)) return this.tagName.toLowerCase() === part.toLowerCase()
+      if (/^[a-z][a-z0-9-]*$/i.test(part)) return this.tagName.toLowerCase() === part.toLowerCase()
       if (part.startsWith('.')) return this.className.split(/\s+/).includes(part.slice(1))
       const match = /^\[([\w-]+)(?:([*^$~]?=)"([^"]*)"(?:\s+([iI]))?)?\]$/.exec(part)
       if (!match) return false
@@ -411,4 +411,99 @@ test('detects English modal heading even when chat messages contain the same phr
   assert.equal(h.humanVerificationEvents().length, 1)
   assert.equal(h.humanVerificationEvents()[0].humanVerificationActive, true)
   assert.equal(h.humanVerificationEvents()[0].humanVerificationMessage, 'Please complete the human verification to continue')
+})
+
+test('detects AI Studio Welcome terms confirmation modal as kind=confirmation and clears on dismiss', () => {
+  assert.equal(AISTUDIO_PAGE.humanVerification?.kind, 'confirmation')
+  assert.equal(typesExports.formatHumanVerificationSummary('AI Studio', { kind: 'confirmation' }), 'AI Studio 需要手动确认弹窗')
+  assert.equal(typesExports.humanVerificationLabels({ kind: 'confirmation' }).pill, '需确认弹窗')
+  assert.equal(typesExports.validPageHumanVerification({
+    message: AISTUDIO_PAGE.humanVerification.defaultMessage,
+    path: '/prompts/1w7jG4YDalGAk70uVyCi6U9CSd0dNLYzA',
+    detectedAt: Date.now(),
+    kind: 'confirmation'
+  }), true)
+  assert.equal(typesExports.validPageHumanVerification({
+    message: 'x',
+    path: '/prompts/1w7jG4YDalGAk70uVyCi6U9CSd0dNLYzA',
+    detectedAt: Date.now(),
+    kind: 'unknown'
+  }), false)
+
+  const modal = el('div', { class: 'welcome-modal' }, [
+    el('h2', {}, ['Welcome to AI Studio']),
+    el('p', {}, ['Your Google AI plan includes access to the latest models and features in AI Studio, with higher rate limits to build with Gemini and more.']),
+    el('p', {}, [
+      'By clicking "Continue" you agree to the ',
+      el('a', { href: 'https://ai.google.dev/gemini-api/terms' }, ['Gemini API Additional Terms of Service']),
+      ' and the ',
+      el('a', { href: 'https://policies.google.com/privacy' }, ['Google Privacy Policy']),
+      '.'
+    ]),
+    el('button', {}, ['Continue'])
+  ])
+  const h = createHarness({
+    page: AISTUDIO_PAGE,
+    pathname: '/prompts/1w7jG4YDalGAk70uVyCi6U9CSd0dNLYzA',
+    children: [modal]
+  })
+  h.flushTimeouts()
+  assert.equal(h.humanVerificationEvents().length, 1)
+  const event = h.humanVerificationEvents()[0]
+  assert.deepEqual({
+    event: event.event,
+    humanVerificationActive: event.humanVerificationActive,
+    humanVerificationMessage: event.humanVerificationMessage,
+    humanVerificationKind: event.humanVerificationKind,
+    pagePath: event.pagePath,
+    computerPageEpoch: event.computerPageEpoch
+  }, {
+    event: 'human-verification',
+    humanVerificationActive: true,
+    humanVerificationMessage: AISTUDIO_PAGE.humanVerification.defaultMessage,
+    humanVerificationKind: 'confirmation',
+    pagePath: '/prompts/1w7jG4YDalGAk70uVyCi6U9CSd0dNLYzA',
+    computerPageEpoch: 'epoch-1'
+  })
+  h.setBodyChildren([el('div', {}, ['normal workspace'])])
+  h.runPoll()
+  assert.equal(h.humanVerificationEvents().length, 2)
+  assert.equal(h.humanVerificationEvents()[1].humanVerificationActive, false)
+
+  // Heading alone triggers only inside a modal dialog container.
+  const headingDialog = createHarness({
+    page: AISTUDIO_PAGE,
+    pathname: '/prompts/1w7jG4YDalGAk70uVyCi6U9CSd0dNLYzA',
+    children: [el('mat-dialog-container', {}, [el('header', {}, [el('h2', {}, ['Welcome to AI Studio'])])])]
+  })
+  headingDialog.flushTimeouts()
+  assert.equal(headingDialog.humanVerificationEvents().length, 1)
+  assert.equal(headingDialog.humanVerificationEvents()[0].humanVerificationKind, 'confirmation')
+
+  // Chinese terms confirmation modal also triggers.
+  const zhTerms = createHarness({
+    page: AISTUDIO_PAGE,
+    pathname: '/prompts/1w7jG4YDalGAk70uVyCi6U9CSd0dNLYzA',
+    children: [el('div', {}, [el('p', {}, ['点击“继续”即表示您同意 Gemini API 附加服务条款和 Google 隐私权政策。'])])]
+  })
+  zhTerms.flushTimeouts()
+  assert.equal(zhTerms.humanVerificationEvents().length, 1)
+  assert.equal(zhTerms.humanVerificationEvents()[0].humanVerificationKind, 'confirmation')
+
+  // Never false-positive on chat messages, code blocks, editors, hidden elements, or plain non-dialog heading.
+  const ignored = createHarness({
+    page: AISTUDIO_PAGE,
+    pathname: '/prompts/1w7jG4YDalGAk70uVyCi6U9CSd0dNLYzA',
+    children: [
+      el('div', {}, [el('h2', {}, ['Welcome to AI Studio'])]),
+      el('ms-chat-turn', {}, [
+        el('p', {}, ['By clicking "Continue" you agree to the Gemini API Additional Terms of Service and the Google Privacy Policy.'])
+      ]),
+      el('pre', {}, [el('code', {}, ['By clicking "Continue" you agree to the Gemini API Additional Terms of Service'])]),
+      el('textarea', {}, ['By clicking "Continue" you agree to the Gemini API Additional Terms of Service']),
+      el('div', { 'aria-hidden': 'true' }, [el('p', {}, ['By clicking "Continue" you agree to the Gemini API Additional Terms of Service'])])
+    ]
+  })
+  ignored.flushTimeouts()
+  assert.equal(ignored.humanVerificationEvents().length, 0)
 })

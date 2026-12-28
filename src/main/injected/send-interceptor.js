@@ -165,6 +165,7 @@
   const state = {
     enabled: false,
     promptInjectionEnabled: true,
+    projectNotesVersion: null,
     prefix: '',
     injectionMode: null,
     injectionReason: null,
@@ -7873,7 +7874,7 @@
     let input = readMailNotificationText(node).replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1').trim()
     const gemini = PAGE.focus?.modelSettings?.kind === 'gemini'
     // Code cards (e.g. Gemini and ChatGPT) render a separate JSON label above <pre>.
-    // Only discard it when the entire remaining answer is exactly one visible, unquoted code block.
+    // Require a single visible, unquoted card; preceding prose needs the active-version check below.
     const rawBlocks = [...(replyRootOf(node)?.querySelectorAll?.('pre') || [])]
     const seenViewerBlocks = new Set()
     const blocks = []
@@ -7892,7 +7893,20 @@
       const entry = blocks[0]
       if (blocks.length !== 1 || !entry.visible || entry.quoted) return false
       const code = (entry.block.querySelector('code') || entry.block).textContent.trim()
-      if (input !== code && input.replace(/^json\s+/i, '') !== code) return false
+      if (input !== code && input.replace(/^json\s+/i, '') !== code) {
+        // Models sometimes emit brief narration before the JSON card.
+        // Only accept a single visible, unquoted trailing card matching the active version.
+        let request = null
+        if (state.projectNotesVersion && code && input.endsWith(code)) {
+          try { request = JSON.parse(code) } catch (_) { request = null }
+        }
+        const validTrailing = request && typeof request === 'object' && !Array.isArray(request) &&
+          request.type === 'read_project_notes' &&
+          request.version === state.projectNotesVersion &&
+          (request.turn === undefined || (typeof request.turn === 'string' && /^W2T_RULES_[a-f0-9]{32}$/.test(request.turn))) &&
+          Object.keys(request).every(key => key === 'type' || key === 'version' || key === 'turn')
+        if (!validTrailing) return false
+      }
       input = code
     }
 
@@ -8519,21 +8533,29 @@
       const patterns = Array.isArray(rules.patterns)
         ? rules.patterns.filter(source => typeof source === 'string' && source).map(source => new RegExp(source, 'i'))
         : []
+      const dialogPatterns = Array.isArray(rules.dialogPatterns)
+        ? rules.dialogPatterns.filter(source => typeof source === 'string' && source).map(source => new RegExp(source, 'i'))
+        : []
+      const dialogSelector = typeof rules.dialogSelector === 'string' && rules.dialogSelector.trim()
+        ? rules.dialogSelector.trim()
+        : '[role="dialog"], [aria-modal="true"], mat-dialog-container'
       const iframeSelectors = Array.isArray(rules.iframeSelectors)
         ? rules.iframeSelectors.filter(s => typeof s === 'string' && s)
         : []
-      if (!patterns.length && !iframeSelectors.length) return null
+      if (!patterns.length && !dialogPatterns.length && !iframeSelectors.length) return null
       const ignoreSelectors = Array.isArray(rules.ignoreSelectors)
         ? rules.ignoreSelectors.filter(s => typeof s === 'string' && s)
         : []
       const ignoreSelector = [...ignoreSelectors, '[hidden]', '[inert]', '[aria-hidden="true"]'].join(', ')
+      const kind = rules.kind === 'confirmation' ? 'confirmation' : undefined
+      const preferDefaultMessage = rules.preferDefaultMessage === true
       const defaultMessage = typeof rules.defaultMessage === 'string' && rules.defaultMessage.trim()
         ? rules.defaultMessage.trim().slice(0, 160)
         : '检测到人机验证，请在原始网页完成验证后继续'
       const maxTextLength = Number.isFinite(rules.maxTextLength) && rules.maxTextLength > 0
         ? Math.min(rules.maxTextLength, 160)
         : 160
-      humanVerificationRulesCache = { rules, patterns, iframeSelectors, ignoreSelector, defaultMessage, maxTextLength }
+      humanVerificationRulesCache = { rules, patterns, dialogPatterns, dialogSelector, iframeSelectors, ignoreSelector, kind, preferDefaultMessage, defaultMessage, maxTextLength }
       return humanVerificationRulesCache
     } catch (_) {
       return null
@@ -8587,7 +8609,16 @@
     if (onDotSurface() || PAGE.dotChat || !document.body) return null
     const compiled = compiledHumanVerificationRules()
     if (!compiled) return null
-    const matchesPattern = (text) => compiled.patterns.some(pattern => pattern.test(text))
+    const matchesPattern = (node, text) => {
+      if (compiled.patterns.some(pattern => pattern.test(text))) return true
+      if (!compiled.dialogPatterns.length) return false
+      try {
+        return Boolean(compiled.dialogSelector && node.closest?.(compiled.dialogSelector) &&
+          compiled.dialogPatterns.some(pattern => pattern.test(text)))
+      } catch (_) {
+        return false
+      }
+    }
     const blockTags = new Set(['DIV', 'P', 'SECTION', 'ARTICLE', 'LI', 'BR', 'BUTTON', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'HEADER', 'FOOTER'])
     const collectVisibleText = (node) => {
       if (!node) return ''
@@ -8616,12 +8647,17 @@
       const children = [...(node.children || [])]
       if (rawLength <= compiled.maxTextLength * 2) {
         const text = visibleTextOf(node)
-        if (text && text.length <= compiled.maxTextLength && matchesPattern(text)) {
+        if (text && text.length <= compiled.maxTextLength && matchesPattern(node, text)) {
           for (const child of children) {
             const nested = matchTextNode(child)
             if (nested) return nested
           }
-          if (isStrictlyVisibleNode(node, false)) return { message: text.slice(0, 160) }
+          if (isStrictlyVisibleNode(node, false)) {
+            return {
+              message: compiled.preferDefaultMessage ? compiled.defaultMessage : text.slice(0, 160),
+              ...(compiled.kind ? { kind: compiled.kind } : {})
+            }
+          }
         }
       }
       for (const child of children) {
@@ -8630,7 +8666,7 @@
       }
       return null
     }
-    if (compiled.patterns.length) {
+    if (compiled.patterns.length || compiled.dialogPatterns.length) {
       const textHit = matchTextNode(document.body)
       if (textHit) return textHit
     }
@@ -8642,7 +8678,12 @@
         for (const frame of frames) {
           if (seen.has(frame)) continue
           seen.add(frame)
-          if (isCaptchaIframeVisible(frame)) return { message: compiled.defaultMessage }
+          if (isCaptchaIframeVisible(frame)) {
+            return {
+              message: compiled.defaultMessage,
+              ...(compiled.kind ? { kind: compiled.kind } : {})
+            }
+          }
         }
       }
     }
@@ -8666,24 +8707,27 @@
       }
       return null
     }
-    const contentKey = found.message
-    const signature = JSON.stringify([path, found.message])
+    const kind = found.kind === 'confirmation' ? 'confirmation' : undefined
+    const contentKey = JSON.stringify([kind || '', found.message])
+    const signature = JSON.stringify([path, kind || '', found.message])
     const changed = humanVerificationState?.signature !== signature
     if (changed) {
       const detectedAt = humanVerificationState?.contentKey === contentKey ? humanVerificationState.detectedAt : Date.now()
-      humanVerificationState = { signature, contentKey, message: found.message, path, detectedAt }
+      humanVerificationState = { signature, contentKey, message: found.message, ...(kind ? { kind } : {}), path, detectedAt }
     }
     if (changed || force) {
       report({
         event: 'human-verification',
         humanVerificationActive: true,
         humanVerificationMessage: humanVerificationState.message,
+        ...(humanVerificationState.kind ? { humanVerificationKind: humanVerificationState.kind } : {}),
         pagePath: path,
         computerPageEpoch
       })
     }
     return {
       message: humanVerificationState.message,
+      ...(humanVerificationState.kind ? { kind: humanVerificationState.kind } : {}),
       path: humanVerificationState.path,
       detectedAt: humanVerificationState.detectedAt
     }
@@ -11826,6 +11870,11 @@
         state.sendBlock = block
       }
       if (typeof config.promptInjectionEnabled === 'boolean') state.promptInjectionEnabled = config.promptInjectionEnabled
+      if ('projectNotesVersion' in config) {
+        state.projectNotesVersion = typeof config.projectNotesVersion === 'string' && /^[a-f0-9]{24}$/.test(config.projectNotesVersion)
+          ? config.projectNotesVersion
+          : null
+      }
       if (typeof config.prefix === 'string') state.prefix = config.prefix
       if (typeof config.chatgptHomePromptStart === 'string') chatgptHomePromptStart = collapse(config.chatgptHomePromptStart)
       if (['full', 'delta', 'reminder', 'none', null].includes(config.injectionMode)) state.injectionMode = config.injectionMode

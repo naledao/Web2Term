@@ -31,43 +31,38 @@ const files = load('../src/shared/file-requests.ts')
 const tasks = load('../src/shared/background-tasks.ts', { './autonomous-task': taskContextModule })
 const types = load('../src/shared/types.ts', { './file-requests': files, './background-tasks': tasks })
 const platforms = load('../src/shared/platforms.ts', { './types': types })
-const protocol = load('../src/shared/computer-use-protocol.ts')
-const computerUse = load('../src/shared/computer-use.ts', { './computer-use-protocol': protocol })
 const autonomousTasks = load('../src/shared/autonomous-task.ts')
 const notes = load('../src/main/terminal-notes.ts', {
   '../shared/account-terminal-notes': load('../src/shared/account-terminal-notes.ts')
 })
 const { TerminalNoteSync } = load('../src/main/terminal-note-sync.ts', { '../shared/types': types })
-const { ConversationStore } = load('../src/main/db.ts', {
+const accountDependencies = {
   '../shared/focus-chat': load('../src/shared/focus-chat.ts'),
+  '../shared/platform-accounts': load('../src/shared/platform-accounts.ts')
+}
+const { ConversationStore } = load('../src/main/db.ts', {
+  ...accountDependencies,
+  '../shared/deepseek-question': load('../src/shared/deepseek-question.ts', { './types': types }),
+  '../shared/focus-review': load('../src/shared/focus-review.ts'),
+  './group-store': load('../src/main/group-store.ts', { '../shared/group-chat': load('../src/shared/group-chat.ts') }),
   './context-usage-store': load('../src/main/context-usage-store.ts', { '../shared/context-usage': load('../src/shared/context-usage.ts') }),
-  './scheduled-task-store': load('../src/main/scheduled-task-store.ts'),
+  './scheduled-task-store': load('../src/main/scheduled-task-store.ts', accountDependencies),
   './computer-action-storage': load('../src/main/computer-action-storage.ts'),
   './computer-recovery': load('../src/main/computer-recovery.ts', { '../shared/autonomous-task': load('../src/shared/autonomous-task.ts') }),
   '../shared/computer-actions': load('../src/shared/computer-actions.ts'),
-  '../shared/autonomous-task': autonomousTasks,
+  '../shared/autonomous-task': autonomousTasks, '../shared/background-tasks': tasks,
   electron: { nativeImage: {} }, '../shared/types': types,
   '../shared/file-requests': files, './terminal-notes': notes,
   './execution-recovery': { recoverInterruptedExecutions: () => 0, interruptRunningCommands: () => 0 }
 })
-const { SessionRuntime } = load('../src/main/session-runtime.ts', {
-  '../shared/focus-token-usage': {},
-  './scheduled-task-target': load('../src/main/scheduled-task-target.ts'),
-  '../shared/scheduled-tasks': load('../src/shared/scheduled-tasks.ts'),
-  './computer-recovery': {},
-  './task-coordinator': {},
-  './computer-use-tool': {},
-  './task-progression': {},
-    './task-background-wait': {},
-    './task-continuity': {},
-  '../shared/computer-use-protocol': protocol,
-  electron: {}, 'mysql2/promise': {}, './mysql-field-value': {}, './command-log': {},
-  '../shared/types': types, '../shared/platforms': platforms, '../shared/computer-use': computerUse, '../shared/deepseek-question': {},
-  './file-access': {}, './commands': {}, './extra-terminals': {}, './background-tasks': {}, './background-task-results': {}, '../shared/background-tasks': {}, './db': {},
-  './focus-chat': {}, './focus-attachments': {}, './focus-chat-log': {}, '../shared/focus-chat': {},
-  './nacos-view': {}, './mysql-table-rows': {}, './mysql-ddl-export': {}, './redis-reader': {},
-  './embed': {}, './environment': {}, './shell': {}, './ssh': {}, './web2term-shell': {}, './terminal-notes': notes
-})
+// Run the actual note and prompt methods without loading unrelated desktop services.
+const runtimeSource = ts.createSourceFile('session-runtime.ts', readFileSync(new URL('../src/main/session-runtime.ts', import.meta.url), 'utf8'), ts.ScriptTarget.ES2022, true)
+const runtimeClass = runtimeSource.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'SessionRuntime')
+const methods = ['notesTarget', 'currentNotes', 'refreshDirectoryNotes', 'refreshTerminalNotesForOwner',
+  'applyTerminalNotes', 'setProjectId', 'syncEnvironmentWithMountedTerminals']
+  .map(name => runtimeClass.members.find(member => member.name?.getText(runtimeSource) === name).getText(runtimeSource)).join('\n')
+const SessionRuntime = new Script(compile(`class SessionRuntime { ${methods} }; SessionRuntime`))
+  .runInNewContext({ ...types, ...notes, SETTING_LOCAL_NOTES: 'localTerminalNotes' })
 const web2term = load('../src/main/web2term-shell.ts', {
   './powershell-terminal': {},
   './remote-shell': {}, './environment': { REMOTE_DETECT_COMMAND: '' }
@@ -91,7 +86,7 @@ function runtime(store, projectId = null, transport = 'local', cwd = 'C:\\work\\
   const events = [], prompts = []
   const terminal = { cwd }
   Object.assign(instance, {
-    computerUseTool: { definitions: () => [] },
+    mountedTerminals: { hasAny: () => false }, syncActiveCommandBadge() {},
     projectId, disposed: false, lastDirectoryNotes: null, lastPersistedLocalCwd: cwd,
     options: { store, localMachineId: 'desktop', onSummaryChanged() {}, onTerminalNotesSaved() {} },
     web2term: transport === 'web2term' ? { alive: Boolean(cwd), cwd, hostId: 'device', binding: { deviceName: '设备', agentId: 'device' } } : null,
@@ -124,7 +119,10 @@ test('new project chats inherit saved notes across directories, terminal modes a
       assert.equal(prompts.length, platforms.CHAT_PLATFORMS.length)
       for (const [i, prompt] of prompts.entries()) {
         assert.equal(prompt.basePrompt.includes('统一使用中文回复'), process.platform !== 'darwin')
-        if (process.platform === 'darwin' && types.fileReadingPlatform(platforms.CHAT_PLATFORMS[i].id)) assert.match(prompt.basePrompt, /read_project_notes/)
+        if (process.platform === 'darwin' && types.fileReadingPlatform(platforms.CHAT_PLATFORMS[i].id)) {
+          assert.match(prompt.basePrompt, /read_project_notes/)
+          assert.equal(prompt.projectNotesVersion, notes.projectNotesVersion(project.id, '统一使用中文回复'))
+        } else assert.equal(prompt.projectNotesVersion, undefined)
       }
       assert.equal(instance.environment.workingDirectory, cwd)
     }
