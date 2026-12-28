@@ -7,10 +7,10 @@ export const TOOL_PROMPT_NAMES: readonly ToolPromptName[] = Object.freeze(['read
 
 /** Summaries for UI and the selected automatic catalog, not an automatic injection list. */
 export const TOOL_PROMPT_SUMMARIES: Readonly<Record<ToolPromptName, string>> = Object.freeze({
-  read_files: '将目标终端的普通文件（源码、图片、文档等）完整上传为会话附件，不支持目录。路径未知先用 command 定位。',
-  background_task: '在目标终端启动非交互后台任务或常驻服务，自动回传就绪或结束结果。',
-  scheduled_task: '按用户要求增删改查本对话的周期计划，到期向绑定的 AI 对话提交任务，创建时不执行。',
-  send_email: '向已配置的收件邮箱发送一封纯文本通知。',
+  read_files: '将目标终端的普通文件（源码、图片、文档等）完整上传为附件，不支持目录。路径未知先用 command 定位。',
+  background_task: '在目标终端启动非交互任务或常驻服务，自动回传就绪或结束结果。',
+  scheduled_task: '按要求增删改查本对话的周期计划，到期向绑定对话提交任务，创建时不执行。',
+  send_email: '向预设邮箱发一封纯文本通知。',
   computer: '发现、观察并操作本机桌面应用；命令、文件和后台任务使用对应工具。'
 })
 
@@ -56,11 +56,11 @@ export function toolCatalogPrompt(platformId: string, entries: ToolCatalogEntry[
       '【工具目录】',
       ...entries.map(entry => `- ${entry.name}：${TOOL_PROMPT_SUMMARIES[entry.name]}${entry.note ? entry.note : ''}`),
       '',
-      '以上仅为摘要。使用前单独发一个 JSON 代码块读取完整说明，等回传后按说明调用，勿猜格式。读取示例',
+      '勿凭摘要猜格式。先单独发一个 JSON 代码块读取完整说明，等回传后按说明调用。',
       '```json',
       `{"type":"read_tool_prompt","tools":["${entries[0].name}"]}`,
       '```',
-      `tools 填 1–${TOOL_PROMPT_NAMES.length} 个工具名，限以上工具或用户本次选中的技能工具。勿与 command、questions 或其他请求混发。同一任务内格式未变可复用已读说明，存疑则重读。新选技能必须先读最新说明，不沿用旧状态或步骤令牌。`
+      `tools 填 1–${TOOL_PROMPT_NAMES.length} 个上述工具或本次所选技能的工具名。勿与 command、questions 或其他请求混发。同一任务内格式未变可复用说明，存疑重读。新选技能必须先读最新说明，勿沿用旧状态或步骤令牌。`
     ].join('\n'),
     ...(tail ? [tail] : [])
   ].join('\n\n')

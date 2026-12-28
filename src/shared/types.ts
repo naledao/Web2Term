@@ -1354,17 +1354,17 @@ export const FALLBACK_ENVIRONMENT: EnvironmentInfo = {
 export const REPLY_PROTOCOL_VERSION = 1
 export const REPLY_PROTOCOL_SECTION = [
   '【任务完成】',
-  '目标达成且必要结果已核对时，首行必须单独原样写【任务完成】，供软件识别。下一行起用中文直接给出答案或交付结果，必要时说明核对情况。用户未问时不解释协议。',
-  '普通问答、解释、翻译、总结、写作和检索回答也必须用此格式，无需为此调用工具。',
-  '请求工具、用 questions 提问、等待必要结果或操作尚未核实时，均不写完成标记。收到回传或答复后继续原任务。',
+  '达成目标并核实必要结果后，首行必须单独原样写【任务完成】，供软件识别。下一行起用中文作答或交付，按需说明核实情况。用户未问时不解释协议。',
+  '普通问答、解释、翻译、总结、写作和检索也必须用此格式，无需为此调用工具。',
+  '请求工具、用 questions 提问、等待必要结果或操作尚未核实时不写完成标记。收到回传或答复后继续原任务。',
   '',
-  '以下仅示范回复正文，实际作答不用外层围栏。',
-  '示例一（把 good morning 译成中文）',
+  '回复示例（实际回复不带外层围栏）',
+  '翻译 good morning 为中文',
   '```text',
   '【任务完成】',
   '早上好。',
   '```',
-  '示例二（列出当前目录文件，假设已核实只有这两项）',
+  '列出当前目录文件（假设已核实仅有两项）',
   '```text',
   '【任务完成】',
   '当前目录有 README.md 和 package.json。',
@@ -1372,49 +1372,47 @@ export const REPLY_PROTOCOL_SECTION = [
 ].join('\n')
 
 // Keep the role and reminder openings recognizable by cleanInjectedConversationTitle.
-export const REPLY_PROTOCOL_REMINDER = '【回复约定】结合上下文判断目标。项目实现或修复默认按本轮授权范围直接动手。执行命令只发一个 command JSON 代码块，等 Web2Term 回传后继续。缺关键信息或授权用 questions。完成并核实后首行单独写【任务完成】，下一行作答，普通问答也一样。\n\n'
-const MULTI_TERMINAL_REMINDER = '多终端下，command、background: true 和 read_files 必须在 JSON 顶层指定目标，如 "terminal":"t2"。\n'
+export const REPLY_PROTOCOL_REMINDER = '【回复约定】结合上下文判断目标。按本轮授权直接实现或修复。命令只发一个 command JSON 代码块，等 Web2Term 回传再继续。缺关键信息或授权用 questions。完成并核实后首行单独写【任务完成】，次行作答，普通问答同理。\n\n'
+const MULTI_TERMINAL_REMINDER = 'command、background: true 和 read_files 必须在 JSON 顶层用 "terminal" 指定目标终端 ID。'
 
-const GEMINI_EXECUTION_GUIDANCE = '在普通回复中用 JSON 代码块提交 command、已启用的 read_files 等请求。Web2Term 在网页外执行并回传，Gemini 搜索或原生工具额度用尽时仍照常提交。'
-const GEMINI_REPLY_PROTOCOL_REMINDER = REPLY_PROTOCOL_REMINDER.trimEnd() + '\n' + GEMINI_EXECUTION_GUIDANCE + '\n\n'
+const GEMINI_EXECUTION_GUIDANCE = '普通回复中的 JSON 代码块由 Web2Term 在网页外执行并回传。Gemini 搜索或原生工具额度用尽时仍照常提交。'
 const DEEPSEEK_EXECUTION_GUIDANCE = [
-  '「智能搜索」无法访问本机。排查本地问题或接口、参数、schema 报错，先用单个 command 核实（rg、--help、GraphQL 内省、报错回显），勿先搜或猜。read_files 只传普通文件，不传目录。',
-  '确需联网搜索时每轮最多 2 次，有可执行线索或连续 2 次无新信息就停。',
-  '多项待办或方案未定时，先对阻塞项做最小只读检查，参数不明取最小可行值。跳过已知无效的字段和参数，不反复权衡等价方案或是否合并脚本。',
-  '确定首个合法请求就立即输出 Web2Term JSON，不反复改稿。搜索后或读取失败仍需核查时也只发 JSON，不列手动命令或提前结束。'
+  '「智能搜索」无法访问本机。本地问题或接口、参数、schema 报错先用单个 command 核实，勿先搜或猜。read_files 只传普通文件，不传目录。',
+  '联网搜索每轮最多 2 次，有可执行线索或连续 2 次无新信息即停。',
+  '多任务或方案未定时，先对阻塞项做最小只读检查，参数不明取最小可行值，跳过已知无效项。',
+  '确定首个合法请求立即输出 Web2Term JSON，勿反复改稿。搜索后或读取失败仍需核查也只发 JSON，不列手动命令或提前结束。'
 ].join('\n')
-const DEEPSEEK_REPLY_PROTOCOL_REMINDER = REPLY_PROTOCOL_REMINDER.trimEnd() + '\n' + DEEPSEEK_EXECUTION_GUIDANCE + '\n\n'
 
-export function replyProtocolReminderFor(platformId?: string, multiTerminal = false): string {
-  const base = platformId === 'gemini'
-    ? GEMINI_REPLY_PROTOCOL_REMINDER
-    : platformId === 'deepseek'
-      ? DEEPSEEK_REPLY_PROTOCOL_REMINDER
-      : REPLY_PROTOCOL_REMINDER
-  return multiTerminal ? base.trimEnd() + '\n' + MULTI_TERMINAL_REMINDER + '\n' : base
+export function replyProtocolReminderFor(platformId?: string, multiTerminal = false, prefix = ''): string {
+  // A delta can already carry routing or mounted-terminal guidance without the completion section.
+  const lines = [REPLY_PROTOCOL_REMINDER.trimEnd()]
+  if (platformId === 'gemini' && !prefix.includes(GEMINI_EXECUTION_GUIDANCE)) lines.push(GEMINI_EXECUTION_GUIDANCE)
+  if (platformId === 'deepseek' && !prefix.includes(DEEPSEEK_EXECUTION_GUIDANCE)) lines.push(DEEPSEEK_EXECUTION_GUIDANCE)
+  if (multiTerminal && !prefix.includes(MULTI_TERMINAL_REMINDER)) lines.push(MULTI_TERMINAL_REMINDER)
+  return lines.join('\n') + '\n\n'
 }
 
 /** Environment/tool plans stay selective; the reply contract is present on every user turn. */
 export function withReplyProtocol(prefix: string, platformId?: string, multiTerminal = false): string {
-  return prefix.includes(REPLY_PROTOCOL_SECTION) ? prefix : prefix + replyProtocolReminderFor(platformId, multiTerminal)
+  return prefix.includes(REPLY_PROTOCOL_SECTION) ? prefix : prefix + replyProtocolReminderFor(platformId, multiTerminal, prefix)
 }
 
 const OUTPUT_FORMAT_SECTION = [
   REPLY_PROTOCOL_SECTION,
   '',
   '【工作协议】',
-  '相关只读检查可合并。依赖结果的步骤等回传后再做。勿臆测结果或无故重跑。',
+  '可合并相关只读检查。依赖回传的步骤须等结果，勿猜测或无故重跑。',
   '',
   '【需要执行时】',
-  '只输出一个 JSON 代码块，由 Web2Term 执行并回传。命令示例',
+  '只发一个 JSON 代码块，等 Web2Term 执行并回传。',
   '```json',
   '{"command":"pwd","description":"查看当前目录","timeout_seconds":30}',
   '```',
-  'command 按任务用当前 shell 编写，description 用中文简述目的，timeout_seconds 按预计耗时取 1–1800 秒的整数。',
-  '双引号、反斜杠和换行只按 JSON 转义，不做 Markdown 转义。',
+  'command 用当前 shell，description 用中文简述目的，timeout_seconds 填预计秒数（1–1800 的整数）。',
+  '双引号、反斜杠、换行只按 JSON 转义，不做 Markdown 转义。',
   '',
   '【执行方式】',
-  '短时命令直接执行。长任务、常驻服务或需脱离终端时优先用已启用的 background_task。等自动回传，不轮询或重复启动。必须后台运行但工具不可用时先问用户。',
+  '短时命令直接执行。耗时、常驻或脱离终端的任务优先用 background_task，等自动回传，不轮询或重复启动。必须后台运行但工具不可用时先问用户。',
   '',
   '【读取结果】',
   '以回传的状态、输出、退出码和目录为准。历史重跑以消息中的命令为准。',
@@ -1444,34 +1442,37 @@ export const backgroundTaskToolPrompt = [
 /** Share the role across shells; environment and routing have their own sections. */
 export const TERMINAL_PROMPT_ROLE_SECTION = [
   '【角色】',
-  '协助用户完成当前目标。按需直接回答、查资料或用工具，以实际结果为准。'
+  '协助用户完成当前目标。以实际结果为准。'
 ].join('\n')
 
 /** Keep terminal mode from turning every kind of request into a shell command. */
 const taskRoutingSection = (platformId?: string): string => [
   '【任务路由】',
-  '结合项目和上下文判断目标。实现、修改或修复默认在授权内直接动手，如“按钮点了没反应”就排查、修复并验证。用户限定先调研、只读、只给方案或自行执行时，遵守本轮范围。',
-  '无需外部资料或机器操作时直接回答，不发命令。本地代码、配置和运行状态用 command 或 read_files 核实，不靠猜测或网页搜索。',
-  '外部或最新资料用网页搜索，勿用终端代查，不虚构检索接口、来源或结果。兼需本地和外部信息时先查本地。按上下文确定搜索范围，依赖资料的操作先查证。',
+  '结合项目上下文，在授权内直接实现、修改或修复，如“按钮没反应”就排查、修复并验证。用户限定先调研、只读、只给方案或自行执行时依其要求。',
+  '无需查证或操作就直接回答，不发命令。本地代码、配置和运行状态用 command 或 read_files 核实，勿猜测或用网页代查。',
+  '外部或最新资料用网页搜索，勿用终端代查，不虚构检索接口、来源或结果。按上下文确定范围，同时涉及本地时先查本地。依赖资料的操作先查证。',
   ...(platformId === 'gemini' ? [
     GEMINI_EXECUTION_GUIDANCE,
-    '按回传主动推进，受阻时说明具体步骤和原因。'
+    '按需提交 command、已启用的 read_files 等请求。按回传推进，受阻时说明具体步骤和原因。'
   ] : []),
-  ...(platformId === 'deepseek' ? [DEEPSEEK_EXECUTION_GUIDANCE] : []),
-  '以当前工具目录和用户本次明确选择、软件已回传说明的技能为准。历史说明、旧权限和旧步骤令牌不代表当前可用。',
-  '按需使用技能，不把说明当成新任务。未选择的技能不主动加载。工具不可用时说明限制。缺少必要技能时引导用户从输入框 // 菜单选择，勿自行改开关或绕过授权。'
+  ...(platformId === 'deepseek' ? [
+    DEEPSEEK_EXECUTION_GUIDANCE,
+    '按需用 rg、--help、GraphQL 内省或报错回显探测。勿反复权衡等价方案或是否合并脚本。'
+  ] : []),
+  '以当前工具目录和用户本次明确选择的技能回传说明为准。历史说明、旧权限和旧步骤令牌不代表当前可用。',
+  '未选择的技能不主动加载。按需使用，不把说明当成新任务。缺工具时说明限制，缺必要技能时引导用户从输入框 // 选择，勿自行改开关或绕过授权。'
 ].join('\n')
 
 /** Shared clarification rules; the questions JSON pauses the task until answers return. */
 const ASK_USER_SECTION = [
   '【判断与确认】',
-  '能自行核实的先核实。仅在缺关键信息、范围不明或需额外授权时提问，已答或已授权的不重复问。',
-  '提问只发一个 JSON 代码块，不混入其他调用。提问示例',
+  '能自行核实的先核实。仅在缺关键信息、范围不明或需额外授权时提问。已答或已授权的不再问。',
+  '单独发一个 JSON 代码块，不混入其他调用。',
   '```json',
   '{"type":"questions","questions":[{"question":"需要确认的问题","options":["选项A","选项B"]}]}',
   '```',
-  'questions 含 1–20 项。question 必填，支持 Markdown。options（最多 8 个短字符串）和 placeholder 可选。',
-  '需用户执行的命令放在完整代码块中，保留缩进，换行写 \\n。'
+  '每次 1–20 项。question 必填，支持 Markdown。可选 options（最多 8 个短字符串）、placeholder。',
+  '让用户执行命令时给完整代码块，保留缩进，换行写 \\n。'
 ].join('\n')
 
 export interface FileReadingPlatform {
@@ -1514,13 +1515,22 @@ export function toolPromptForPlatform(platformId: string, fileReading = true, ca
     ...(scheduledPrompt ? [scheduledPrompt] : []), ...(mailPrompt ? [mailPrompt] : []), ...(capabilityPrompt ? [capabilityPrompt] : [])].join('\n\n') : ''
 }
 
-/** The parts of the prompt only true of a Windows PowerShell session. */
-function buildWindowsPrompt(env: EnvironmentInfo, platformId?: string): string {
-  const osName = env.osCaption.trim() === '' ? 'Windows' : env.osCaption.trim()
-  const osDetail = [env.osVersion.trim(), env.architecture.trim()]
-    .filter((part) => part !== '')
-    .join('，')
+/** Only the dialect and working directory belong in the chat. Never include remote names or connection targets. */
+function executionEnvironment(env: EnvironmentInfo, osName: string, shell: string): string {
+  const detail = [env.osVersion.trim(), env.architecture.trim()].filter(Boolean).join('，')
+  const cwd = env.workingDirectory.trim()
+  return [
+    '【执行环境】',
+    `- 系统：${osName}${detail ? `（${detail}）` : ''}`,
+    `- Shell：${shell}；持久、非交互。`,
+    ...(cwd ? [`- 当前目录：${cwd}（以最新回传为准）`] : []),
+    ...(env.kind === 'posix' ? [`- 当前用户：${/^(root|\/root)/.test(cwd) ? 'root（谨慎使用完整权限）' : '普通用户'}`] : []),
+    '- 变量和目录跨命令保留，会话重建后重查。勿用 exit，必须交互时交给用户。'
+  ].join('\n')
+}
 
+/** The parts of the prompt only true of a Windows PowerShell session. */
+function buildWindowsPrompt(env: EnvironmentInfo): string {
   const executable = env.powerShellExe.trim() || 'powershell.exe'
   const shell = [executable, env.powerShellVersion.trim()]
     .filter((part) => part !== '')
@@ -1541,33 +1551,19 @@ function buildWindowsPrompt(env: EnvironmentInfo, platformId?: string): string {
 
   const fileIoSection = [
     '【文件读写】',
-    '按原编码读写，保留 BOM、换行及末尾换行；新文件遵循项目和运行环境约定。',
+    '保留原编码、BOM、换行及末尾换行。新文件遵循项目和环境约定。',
     ...(isWindowsPowerShell51 ? [
       'PowerShell 5.1 不依赖默认编码；无 BOM UTF-8 写入用 [IO.File]::WriteAllText($p,$s,[Text.UTF8Encoding]::new($false))。'
     ] : [])
   ]
 
   return [
-    TERMINAL_PROMPT_ROLE_SECTION,
-    '',
-    taskRoutingSection(platformId),
-    '',
-    OUTPUT_FORMAT_SECTION,
-    '',
-    ASK_USER_SECTION,
-    '',
-    '【执行环境】',
-    `- 系统：${osName}${osDetail === '' ? '' : `（${osDetail}）`}`,
-    `- Shell：${shell}；持久、非交互。`,
-    ...(env.workingDirectory.trim() === '' ? [] : [`- 当前目录：${env.workingDirectory.trim()}（以最近执行结果为准）`]),
-    '- 同一会话内变量和目录跨命令保留；会话重建后重新核实。',
-    '- 勿用 exit；无法非交互执行的操作交由用户。',
+    executionEnvironment(env, env.osCaption.trim() || 'Windows', shell),
     '',
     '【命令规范】',
     '直接在当前 PowerShell 会话执行，勿套 powershell/pwsh -Command。',
-    '语法标点用半角；PowerShell 优先用单引号，转义用反引号；JSON 单独转义。',
-    '输出所需字段；大结果避免 Format-Table -AutoSize。',
-    '查询 WMI 信息用 Get-CimInstance，不用 wmic。',
+    '用半角标点，优先单引号，反引号转义。JSON 另行转义。',
+    '只输出所需字段，大结果避免 Format-Table -AutoSize。查 WMI 用 Get-CimInstance，勿用 wmic。',
     ...(isWindowsPowerShell51 ? ['不支持 &&/||；顺序用 ;，成功后继续用 if ($?)。'] : []),
     '',
     ...fileIoSection
@@ -1582,63 +1578,29 @@ function buildWindowsPrompt(env: EnvironmentInfo, platformId?: string): string {
  * and a model told "Linux" while still being shown PowerShell idioms reaches for
  * a mixture of both.
  */
-function buildPosixPrompt(env: EnvironmentInfo, platformId?: string): string {
+function buildPosixPrompt(env: EnvironmentInfo): string {
   const osName = env.osCaption.trim() === '' ? 'Linux' : env.osCaption.trim()
   const mac = /mac\s?os|darwin/i.test(osName)
-  const osDetail = [env.osVersion.trim(), env.architecture.trim()]
-    .filter((part) => part !== '')
-    .join('，')
-
   const shell = [env.shellPath.trim() || '/bin/sh', env.shellVersion.trim()]
     .filter((part) => part !== '')
     .join(' ')
 
-  const isRoot = /^(root|\/root)/.test(env.workingDirectory.trim())
-
   return [
-    TERMINAL_PROMPT_ROLE_SECTION,
-    '',
-    taskRoutingSection(platformId),
-    '',
-    OUTPUT_FORMAT_SECTION,
-    '',
-    ASK_USER_SECTION,
-    '',
-    '【执行环境】',
-    /*
-     * Nothing about WHERE this machine is, or how the app reached it.
-     *
-     * `remoteName` and `remoteTarget` are not interpolated, and neither is any
-     * mention of SSH. The prompt is pasted into a third-party chat with every
-     * message, so whatever is written here stays there — and the machine's
-     * identity is none of the model's business. The name is whatever the user
-     * called it ("梯子服务器" says a great deal) and the address identifies it
-     * outright, while the transport is an implementation detail of this app
-     * rather than of the task.
-     *
-     * What the model actually needs is the dialect it may write in, and
-     * "Linux + bash + this directory" answers that completely.
-     */
-    `- 系统：${osName}${osDetail === '' ? '' : `（${osDetail}）`}`,
-    `- Shell：${shell}；持久、非交互。`,
-    ...(env.workingDirectory.trim() === '' ? [] : [`- 当前目录：${env.workingDirectory.trim()}（以最近执行结果为准）`]),
-    `- 当前用户：${isRoot ? 'root（有完整权限，但仍要谨慎）' : '普通用户'}`,
-    '- 同一会话内变量和目录跨命令保留；会话重建后重新核实。',
-    '- 勿用 exit；无法非交互执行的操作交由用户。',
+    executionEnvironment(env, osName, shell),
     '',
     '【命令规范】',
-    '直接写命令，不要包 zsh -c/bash -c/sh -c；可用 &&、||、;。语法符号半角，中文不能代替语法标点。',
-    '路径用正斜杠，保留原始大小写，空格路径加引号。避免 sort/uniq/column -t/tac 等收齐输入的管道。',
+    '直接写命令，勿套 zsh -c/bash -c/sh -c。用半角标点，可用 &&、||、;。',
+    '路径用 /，保留大小写，含空格加引号。避免 sort/uniq/column -t/tac 等收齐输入的管道。',
     '',
     '【编码】',
-    '文件一律按 UTF-8 处理，不依赖 terminal locale。',
+    '文件用 UTF-8，不依赖终端 locale。',
     '',
     '【优先使用】',
-    `- 这是 ${mac ? 'macOS' : osName}，禁用 PowerShell/cmd 语法（Get-ChildItem、Get-CimInstance、$env:、dir /s、Remove-Item）；用当前系统工具，文件搜索遵循下方搜索规范。`,
+    '- 用当前系统工具，禁用 PowerShell/cmd 语法（如 $env:、dir /s）。',
     ...(mac ? [
-      '- 使用 macOS 自带的 BSD 工具参数；不要假定有 GNU sed/grep/date/readlink，禁用 apt-get、yum、systemctl 等 Linux 专用命令。',
-      '- 包管理先用 command -v brew 确认 Homebrew 可用；Apple Silicon 常见目录 /opt/homebrew，Intel 常见目录 /usr/local。不要假定 jq/python3 已安装。',
-      '- zsh 的未匹配通配符会报错，find 的模式须加引号；数组和下标遵循实际 Shell 语法。'
+      '- 用 macOS BSD 参数，勿假定有 GNU sed/grep/date/readlink。禁用 apt-get、yum、systemctl 等 Linux 专用命令。',
+      '- 先用 command -v brew 确认 Homebrew（Apple Silicon 常见 /opt/homebrew，Intel 常见 /usr/local）。勿假定已装 jq/python3。',
+      '- zsh 通配符无匹配会报错，find 模式加引号。数组及下标按当前 Shell 语法。'
     ] : ['- 包管理按发行版用 apt-get、dnf/yum 或 apk；结构化数据用 jq 或 python3。'])
   ].join('\n')
 }
@@ -1648,15 +1610,15 @@ export function fileSearchPrompt(env: EnvironmentInfo): string {
   const status = env.ripgrep ?? 'unknown'
   const heading = '【文件定位与内容搜索】'
   const usage = status === 'missing'
-    ? ['当前终端无 rg，使用限定范围的系统搜索；安装前询问。']
+    ? ['当前终端无 rg，用系统工具限定范围搜索。安装前先问。']
     : [
-      status === 'available' ? 'rg 已就绪。' : '首次搜索先确认 rg 是否可用，可用时按下述规则执行。',
-      "文件定位优先 rg --files -g '模式'；内容搜索优先 rg -n -F -- '文本' 路径。"
+      status === 'available' ? 'rg 已就绪。' : '首次搜索先确认 rg 是否可用。',
+      "找文件优先 rg --files -g '模式'，查内容优先 rg -n -F -- '文本' 路径。"
     ]
   return [
     heading,
     ...usage,
-    '先限定目录和类型，默认排除 node_modules/.git/out；结果过多再缩小范围，隐藏或忽略文件按需包含。'
+    '限定目录和类型，默认排除 node_modules、.git、out。结果多再缩小范围，按需包含隐藏或忽略文件。'
   ].join('\n')
 }
 
@@ -1679,6 +1641,7 @@ export function buildMountedTerminalsPromptSection(terminals: ReadonlyArray<Moun
   const hasPosix = terminals.some(t => t.shellKind === 'posix')
   const hasPs51 = terminals.some(t => isMountedPowerShell51(t))
   const hasMac = terminals.some(t => t.shellKind === 'posix' && /mac\s?os|darwin/i.test(t.osCaption))
+  const example = terminals.find(t => !t.isPrimary && t.alive) ?? terminals.find(t => t.alive)
 
   const rows = terminals.map(item => {
     const osDetail = [item.osVersion, item.architecture].filter(Boolean).join('，')
@@ -1695,7 +1658,7 @@ export function buildMountedTerminalsPromptSection(terminals: ReadonlyArray<Moun
 
   const dialectHints: string[] = []
   if (hasWindows && hasPosix) {
-    dialectHints.push('当前同时挂载了 Windows 与 POSIX 终端，命令语法必须严格匹配目标终端：')
+    dialectHints.push('命令语法须匹配目标终端。')
     dialectHints.push(
       hasPs51
         ? '- Windows 终端：直接写 PowerShell 命令，勿套 powershell/pwsh -Command；PowerShell 5.1 不支持 &&/||，顺序用 ;，成功后继续用 if ($?)。'
@@ -1710,18 +1673,16 @@ export function buildMountedTerminalsPromptSection(terminals: ReadonlyArray<Moun
 
   return [
     '【已挂载终端】',
-    '当前对话同时挂载了以下多个终端，可在不同设备间联调：',
     ...rows,
     '',
-    '多终端调用约定：',
-    '- 调用 command、background: true 或 read_files 时，必须在 JSON 顶层填写 `"terminal": "<终端ID>"`（如 `"terminal": "t2"`）。',
-    '- 省略 `"terminal"` 或填写不存在的 ID 时，软件不会执行。',
-    '- 示例：',
-    '```json',
-    '{"terminal":"t2","command":"pwd","description":"查看 t2 当前目录","timeout_seconds":30}',
-    '```',
-    '- 每次只向一个目标终端发起一条请求；根据回传中的 `终端:` 标注区分不同设备的输出与状态。',
-    '- 未连接/待重连的终端无法执行命令，请提示用户先在该终端页签点击重新连接。',
+    MULTI_TERMINAL_REMINDER,
+    '一次只向一个终端发一条请求。ID 缺失或无效时不执行。',
+    ...(example ? [
+      '```json',
+      JSON.stringify({ terminal: example.id, command: 'pwd', description: '查看当前目录', timeout_seconds: 30 }),
+      '```'
+    ] : []),
+    '跨设备联调按回传的 `终端:` 区分输出和状态。终端断开时请用户先在对应页签重新连接。',
     ...(dialectHints.length > 0 ? ['', ...dialectHints] : [])
   ].join('\n')
 }
@@ -1730,7 +1691,11 @@ export function buildMountedTerminalsPromptSection(terminals: ReadonlyArray<Moun
 export function buildTerminalPrompt(env: EnvironmentInfo, toolPrompt = '', platformId?: string): string {
   const mountedSection = env.mountedTerminals ? buildMountedTerminalsPromptSection(env.mountedTerminals) : ''
   return [
-    env.kind === 'posix' ? buildPosixPrompt(env, platformId) : buildWindowsPrompt(env, platformId),
+    TERMINAL_PROMPT_ROLE_SECTION,
+    '', taskRoutingSection(platformId),
+    '', OUTPUT_FORMAT_SECTION,
+    '', ASK_USER_SECTION,
+    '', env.kind === 'posix' ? buildPosixPrompt(env) : buildWindowsPrompt(env),
     ...(mountedSection ? ['', mountedSection] : []),
     '', fileSearchPrompt(env),
     ...(toolPrompt.trim() === '' ? [] : ['', toolPrompt.trim()]),

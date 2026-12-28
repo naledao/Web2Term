@@ -274,8 +274,23 @@ test('multi-terminal prompt hides SSH nickname/target and emits delta updates', 
   const deltaPlan = injection.planInjection(ledger, updatedPrompt + '\n\n', 'chatgpt')
   assert.equal(deltaPlan.mode, 'delta')
   assert.deepEqual([...deltaPlan.changed], ['【已挂载终端】'])
+  const transmitted = types.withReplyProtocol(deltaPlan.prefix, 'chatgpt', true)
+  assert.equal(transmitted.split('JSON 顶层用 "terminal"').length, 2)
+  assert.ok(transmitted.endsWith(types.REPLY_PROTOCOL_REMINDER))
+
+  // A removed terminal ID must not survive in a copyable command example.
+  const t3 = { ...t2, id: 't3' }
+  const disconnected = { ...t3, alive: false }
+  for (const [terminals, target] of [[[t1, t3], 't3'], [[t1, disconnected], 't1'], [[{ ...t1, alive: false }, disconnected], null]]) {
+    const section = types.buildMountedTerminalsPromptSection(terminals)
+    const example = section.match(/```json\n(.+)\n```/)
+    assert.equal(example && JSON.parse(example[1]).terminal, target)
+    assert.doesNotMatch(section, /"t2"/)
+    assert.match(section, /重新连接/)
+  }
 
   assert.match(types.withReplyProtocol('【终端助手】\n\n', 'chatgpt', true), /必须.*terminal/)
+  assert.doesNotMatch(types.replyProtocolReminderFor('chatgpt', true), /"t2"/)
 })
 
 test('parseReadFilesRequest preserves optional terminal field and rejects bad values', () => {

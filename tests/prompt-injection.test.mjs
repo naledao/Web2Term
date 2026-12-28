@@ -162,6 +162,47 @@ test('truncated role and reminder prefixes are still recognized as injected conv
   }
 })
 
+test('routing updates include platform guidance once and retain the short reply contract', () => {
+  for (const [platform, marker] of [['deepseek', '「智能搜索」'], ['gemini', 'Gemini 搜索']]) {
+    const full = types.buildTerminalPrefix(linux, tools, platform)
+    const ledger = sent(null, planInjection(null, prefix(), platform))
+    const delta = planInjection(ledger, full, platform)
+    assert.deepEqual(plain(delta.changed), ['【任务路由】'])
+    const transmitted = types.withReplyProtocol(delta.prefix, platform)
+    assert.equal(transmitted.split(marker).length, 2)
+    assert.ok(transmitted.endsWith(types.REPLY_PROTOCOL_REMINDER))
+    const next = sent(ledger, { ...delta, prefix: transmitted })
+    assert.equal(next.charsSinceFull, transmitted.length)
+    const anchor = planInjection(next, full, platform)
+    assert.equal(anchor.mode, 'none')
+    assert.ok(types.withReplyProtocol(anchor.prefix, platform).endsWith(types.replyProtocolReminderFor(platform)))
+  }
+})
+
+test('full prompts keep shell-specific rules, private connection data and user notes separate', () => {
+  const notes = '本项目只读。\n保留此行。'
+  const prompt = env => types.buildTerminalPrompt({ ...env, extraNotes: notes, remoteName: 'private-name', remoteTarget: 'private-target' }, tools)
+  const win51 = prompt({ ...types.FALLBACK_ENVIRONMENT, powerShellVersion: '5.1' })
+  const win7 = prompt({ ...types.FALLBACK_ENVIRONMENT, powerShellExe: 'pwsh.exe', powerShellVersion: '7.4' })
+  const ubuntu = prompt(linux)
+  const mac = prompt({ ...linux, osCaption: 'macOS', shellPath: '/bin/zsh' })
+  for (const text of [win51, win7, ubuntu, mac]) {
+    assert.doesNotMatch(text, /private-name|private-target/)
+    assert.ok(text.endsWith(notes))
+    assert.match(text, /持久、非交互/)
+    assert.match(text, /勿用 exit/)
+    assert.equal(splitPromptSections(text).filter(s => s.heading === '【执行环境】').length, 1)
+  }
+  assert.match(win51, /不支持 &&\/\|\|/)
+  assert.match(win51, /WriteAllText.*UTF8Encoding/)
+  assert.doesNotMatch(win7, /不支持 &&|PowerShell 5\.1/)
+  for (const text of [win51, win7]) assert.match(text, /保留原编码、BOM、换行及末尾换行/)
+  assert.match(ubuntu, /包管理按发行版/)
+  assert.doesNotMatch(ubuntu, /Homebrew|WriteAllText/)
+  assert.match(mac, /BSD[\s\S]*command -v brew[\s\S]*zsh 通配符/)
+  assert.doesNotMatch(mac, /包管理按发行版|WriteAllText/)
+})
+
 test('fenced examples keep headings through nested, shorter and mismatched fence lines', () => {
   for (const fence of ['````', '~~~~']) {
     const text = ['【任务完成】', fence + 'text', '【角色】', fence.slice(0, 3), '【任务完成】',
