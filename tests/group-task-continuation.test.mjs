@@ -76,6 +76,7 @@ const wantedMethods = [
   'wakeGroupTask',
   'finalizeDeferredGroupTurn',
   'reconcileDeferredGroupTurn',
+  'reportGroupCommandProse',
   'reportGroupReply',
   'interruptGroupTurn',
   'pendingGroupContinuationReason'
@@ -477,4 +478,34 @@ test('scheduled tasks, conversation switches, and onTaskCompleted clear open gro
 test('send-interceptor emits completed:true on assistant-message only for completed replies', () => {
   const interceptorSource = readFileSync(new URL('../src/main/injected/send-interceptor.js', import.meta.url), 'utf8')
   assert.match(interceptorSource, /event:\s*'assistant-message',\s*messageId,\s*text:\s*markdown,\s*\.\.\.\(fallback \? \{ fallback: true \} : \{\}\),\s*\.\.\.\(completed \? \{ completed: true \} : \{\}\)/)
+})
+
+test('mixed command prose posts to group chat without being overwritten by the subsequent 【任务完成】', async t => {
+  const { group, support, manager, runtimes } = createFixture(t)
+  const rt = runtimes.get(support.sessionId)
+
+  manager.sendUserMessage(group.id, { text: '@技术支持 继续验收' })
+  await tick()
+  const originTurnId = rt.groupTurn.id
+
+  const tableProse = '目前已完成第一轮真实 Chrome 验收。\n\n| 验收项 | 结果 |\n| --- | --- |\n| 首页静默刷新 | 通过 |'
+  rt.reportGroupCommandProse(rt.__entry, 'msg-cmd-prose', tableProse)
+  assert.equal(rt.groupTurn, null)
+  assert.ok(rt.groupTask)
+
+  // Command finishes and sends result back -> wakes a fresh message slot for 【任务完成】.
+  rt.wakeGroupTask(rt.__entry, 'conv-1')
+  assert.ok(rt.groupTurn)
+  rt.__handlers.onAssistantMessage('msg-final', '【任务完成】\n全部验收完成。', false, undefined, originTurnId, true)
+  await tick()
+
+  const snap = manager.getSnapshot(group.id)
+  const proseMsg = snap.messages.find(msg => msg.externalReplyId === 'msg-cmd-prose')
+  const finalMsg = snap.messages.find(msg => msg.externalReplyId === 'msg-final')
+  assert.ok(proseMsg)
+  assert.ok(finalMsg)
+  assert.notEqual(proseMsg.id, finalMsg.id)
+  assert.equal(proseMsg.text, tableProse)
+  assert.match(finalMsg.text, /【任务完成】/)
+  assert.equal(rt.groupTask, null)
 })

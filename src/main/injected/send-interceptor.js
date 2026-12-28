@@ -7823,6 +7823,149 @@
     /"type"\s*:\s*"(?:review_tools|review_report|repair_patch|rules_list|rules_read|rules_save)"/.test(text) &&
     /"turn"\s*:\s*"W2T_(?:REVIEW|RULES)_[a-f0-9]{32}"/.test(text)
   const looksLikeCommandReply = (text) => /\{\s*["']command["']\s*:\s*["']/s.test(String(text || '')) || looksLikeReadFilesReply(text) || looksLikeScheduledReply(text) || looksLikeMailReply(text) || looksLikeToolPromptReadReply(text)
+  const isNonCommandProtocolReply = (text, node = null) =>
+    looksLikeReadFilesReply(text) ||
+    looksLikeScheduledReply(text) ||
+    looksLikeMailReply(text) ||
+    looksLikeToolPromptReadReply(text) ||
+    looksLikeQuestionReply(text) ||
+    looksLikeComputerReply(text) ||
+    looksLikeReviewReply(text) ||
+    looksLikeStandaloneProjectRulesReply(text) ||
+    (node ? dsmlInProse(text, node) : looksLikeDsmlToolCall(text))
+
+  // Return top-level balanced `{...}` spans outside fenced code blocks and `>` blockquotes.
+  const topLevelObjectSpans = (text) => {
+    const spans = []
+    let i = 0
+    let activeFence = null
+    let lineStart = true
+    while (i < text.length) {
+      if (lineStart) {
+        const lineEnd = text.indexOf('\n', i)
+        const slice = lineEnd === -1 ? text.slice(i) : text.slice(i, lineEnd)
+        const fenceMatch = slice.match(/^[ \t]{0,3}(`{3,}|~{3,})([^\r\n]*)$/)
+        if (fenceMatch) {
+          const marker = fenceMatch[1]
+          if (!activeFence) {
+            activeFence = { ch: marker[0], len: marker.length }
+          } else if (marker[0] === activeFence.ch && marker.length >= activeFence.len && !fenceMatch[2].trim()) {
+            activeFence = null
+          }
+          i = lineEnd === -1 ? text.length : lineEnd + 1
+          lineStart = true
+          continue
+        }
+        if (activeFence || /^[ \t]*>/.test(slice)) {
+          i = lineEnd === -1 ? text.length : lineEnd + 1
+          lineStart = true
+          continue
+        }
+        lineStart = false
+      }
+      const ch = text[i]
+      if (ch === '\n') {
+        lineStart = true
+        i += 1
+        continue
+      }
+      if (ch === '{') {
+        let depth = 0
+        let inString = false
+        let escaped = false
+        let j = i
+        while (j < text.length) {
+          const c = text[j]
+          if (inString) {
+            if (escaped) escaped = false
+            else if (c === '\\') escaped = true
+            else if (c === '"') inString = false
+          } else if (c === '"') {
+            inString = true
+          } else if (c === '{') {
+            depth += 1
+          } else if (c === '}') {
+            depth -= 1
+            if (depth === 0) {
+              spans.push({ start: i, end: j + 1, text: text.slice(i, j + 1) })
+              i = j + 1
+              break
+            }
+          }
+          j += 1
+        }
+        if (depth !== 0) break
+        continue
+      }
+      i += 1
+    }
+    return spans
+  }
+
+  // Strip the trailing executable command JSON block from a mixed prose+command Markdown reply.
+  // Returns '' if there is no remaining prose or if anything command-shaped remains afterwards.
+  const stripCommandMarkdown = (markdown, parsedCommand = null) => {
+    const raw = String(markdown || '')
+    const originalTrimmed = raw.trim()
+    if (!originalTrimmed || isNonCommandProtocolReply(raw)) return ''
+    const savedIssue = commandParseIssue
+    const safeExtract = (candidate) => {
+      try { return extractCommand(candidate) } finally { commandParseIssue = savedIssue }
+    }
+    const matchesTarget = (cmd) => !!cmd && (!parsedCommand || cmd.command === parsedCommand.command)
+
+    const lines = raw.split(/\r?\n/)
+    const blocks = []
+    let fence = null
+    for (let idx = 0; idx < lines.length; idx += 1) {
+      const line = lines[idx]
+      const fenceMatch = line.match(/^[ \t]{0,3}(`{3,}|~{3,})([^\r\n]*)$/)
+      if (fenceMatch) {
+        const marker = fenceMatch[1]
+        if (!fence) {
+          fence = { start: idx, ch: marker[0], len: marker.length, lang: fenceMatch[2].trim().toLowerCase() }
+        } else if (marker[0] === fence.ch && marker.length >= fence.len && !fenceMatch[2].trim()) {
+          blocks.push({ ...fence, end: idx })
+          fence = null
+        }
+      }
+    }
+
+    let stripped = null
+    for (let i = blocks.length - 1; i >= 0; i -= 1) {
+      const block = blocks[i]
+      if (block.lang && block.lang !== 'json' && block.lang !== 'jsonc') continue
+      const body = lines.slice(block.start + 1, block.end).join('\n').trim()
+      if (!body.startsWith('{') || !body.endsWith('}')) continue
+      const cmd = safeExtract(body)
+      if (!matchesTarget(cmd)) continue
+      let removeStart = block.start
+      let prev = removeStart - 1
+      while (prev >= 0 && !lines[prev].trim()) prev -= 1
+      if (prev >= 0 && /^[ \t]*JSON[ \t]*$/i.test(lines[prev])) removeStart = prev
+      const nextLines = [...lines.slice(0, removeStart), ...lines.slice(block.end + 1)]
+      stripped = nextLines.join('\n')
+      break
+    }
+
+    if (stripped === null) {
+      const spans = topLevelObjectSpans(raw)
+      for (let i = spans.length - 1; i >= 0; i -= 1) {
+        const span = spans[i]
+        if (!/"command"\s*:/.test(span.text)) continue
+        const cmd = safeExtract(span.text)
+        if (!matchesTarget(cmd)) continue
+        stripped = raw.slice(0, span.start) + raw.slice(span.end)
+        break
+      }
+    }
+
+    if (stripped === null) return ''
+    const cleaned = stripped.replace(/\n{3,}/g, '\n\n').trim()
+    if (!cleaned || cleaned === originalTrimmed) return ''
+    if (isNonCommandProtocolReply(cleaned) || looksLikeCommandReply(cleaned) || safeExtract(cleaned)) return ''
+    return cleaned
+  }
 
   // Reading a tool definition has no side effect, so a request inside a short explanation is
   // still honoured. Malformed requests go to main, which answers with the expected format.
@@ -8014,12 +8157,26 @@
       if (!messageId) continue
       const imageReply = PAGE.answerImages && messageId.startsWith('image-turn:')
       if (imageReply && (node !== latest || state.awaitingReplySince || state.programmatic || !hasCurrentAnswerImage(node))) continue
-      const text = readReplyMarkdown(node)
-      if (!text || looksLikeCommandReply(text) || looksLikeQuestionReply(text) || looksLikeComputerReply(text) ||
-        looksLikeReviewReply(text) || looksLikeStandaloneProjectRulesReply(text) ||
-        looksLikeDsmlToolCall(text) || reportedHistoryMarkdown.get(messageId) === text) continue
-      reportedHistoryMarkdown.set(messageId, text)
+      const rawText = readReplyMarkdown(node)
+      if (!rawText) continue
+      let text = rawText
+      let commandProse = false
+      if (looksLikeCommandReply(rawText)) {
+        if (isNonCommandProtocolReply(rawText, node)) continue
+        const stripped = stripCommandMarkdown(rawText)
+        if (!stripped) continue
+        text = stripped
+        commandProse = true
+      } else if (looksLikeQuestionReply(rawText) || looksLikeComputerReply(rawText) ||
+        looksLikeReviewReply(rawText) || looksLikeStandaloneProjectRulesReply(rawText) ||
+        looksLikeDsmlToolCall(rawText)) {
+        continue
+      }
+      const cacheKey = commandProse ? 'cmd:' + text : text
+      if (reportedHistoryMarkdown.get(messageId) === cacheKey) continue
+      reportedHistoryMarkdown.set(messageId, cacheKey)
       report({ event: 'assistant-history-markdown', messageId, text,
+        ...(commandProse ? { commandProse: true } : {}),
         ...(imageReply ? { imageReply: true, pagePath: location.pathname, computerPageEpoch } : {}),
         ...(replyStatusTitle ? { replyStatusTitle, pagePath: location.pathname, computerPageEpoch } : {}) })
     }
@@ -9433,6 +9590,8 @@
     state.failedCommand = null
     state.commandRecoveryUsed = false
 
+    const markdown = readReplyMarkdown(node)
+    const prose = markdown ? stripCommandMarkdown(markdown, parsed) : ''
     report({
       event: 'command',
       messageId,
@@ -9445,6 +9604,7 @@
       description: parsed.description,
       timeoutSeconds: parsed.timeoutSeconds,
       rawJson: parsed.rawJson,
+      ...(prose ? { prose: prose.slice(0, 250000) } : {}),
       live,
       ...(live ? legacyTaskSource(node) : {})
     })
@@ -13865,6 +14025,13 @@
       const protocolReply = (raw, node) => looksLikeCommandReply(raw) || looksLikeQuestionReply(raw) || looksLikeReviewReply(raw) || looksLikeStandaloneProjectRulesReply(raw) || extractCommand(raw) || dsmlInProse(raw, node) ||
         (state.enabled && state.awaitingReplySince !== 0 &&
           (raw.trim().startsWith('{') || raw.trim().startsWith(String.fromCharCode(96).repeat(3) + 'json')))
+      const commandProseOf = (raw, node) => {
+        if (!raw || isNonCommandProtocolReply(raw, node)) return ''
+        const parsed = extractCommand(raw)
+        if (!parsed) return ''
+        const md = markdownOf(node)
+        return md ? stripCommandMarkdown(md, parsed) : ''
+      }
       const smartReplies = rules.smartUi ? queryAllAssistant().filter(node => isVisibleElement(node) &&
         (node.matches?.(rules.smartUi.rootSelector) || node.querySelector?.(rules.smartUi.rootSelector) ||
           node.querySelector?.('svg[id^="chatgpt-mermaid-"], svg[id^="mermaid-"], svg[aria-roledescription]') ||
@@ -13873,7 +14040,11 @@
           // Rich-content refreshes obey the same protocol filter as the live answer.
           // Otherwise a saved command segment or a readable clarification can be
           // overwritten with its protocol JSON. DIL wrappers also contain ordinary code blocks.
-          if (protocolReply(readReplyText(node), node)) return []
+          const rawReply = readReplyText(node)
+          if (protocolReply(rawReply, node)) {
+            const prose = commandProseOf(rawReply, node)
+            return prose && prose.length <= 250000 ? [{ sourceMessageId: messageIdOf(node), answer: prose, commandProse: true }] : []
+          }
           const answer = markdownOf(node)
           if (looksLikeCommandReply(answer) || looksLikeQuestionReply(answer)) return []
           // Never replace a complete saved answer with a truncated live copy or cut
@@ -13957,11 +14128,26 @@
         // Claude's streaming turn can hold only thinking/search status before its answer mounts.
         // Once settled, the whole-turn fallback also covers replies consisting only of code.
         const answerReady = answer && (answer !== node || !PAGE.replyStreamingAttribute || generating !== 'active')
-        const answerMarkdown = answerReady && !protocolReply(readReplyText(node), node) &&
-          !(typeof hasUnrenderedProtocolCodeBlock === 'function' && hasUnrenderedProtocolCodeBlock(node))
-          ? markdownOf(node) : ''
+        const rawReplyText = readReplyText(node)
+        const isProtocol = protocolReply(rawReplyText, node)
+        const hasUnrendered = typeof hasUnrenderedProtocolCodeBlock === 'function' && hasUnrenderedProtocolCodeBlock(node)
+        let answerMarkdown = ''
+        let answerCommandProse = false
+        if (answerReady && !hasUnrendered) {
+          if (!isProtocol) {
+            const candidate = markdownOf(node)
+            if (candidate && !protocolReply(candidate, node)) answerMarkdown = candidate
+          } else {
+            const stripped = commandProseOf(rawReplyText, node)
+            if (stripped) {
+              answerMarkdown = stripped
+              answerCommandProse = true
+            }
+          }
+        }
         reply = { sourceMessageId: node ? turnKeyOf(node) : '', parts,
-          answer: answerMarkdown && !protocolReply(answerMarkdown, node) ? answerMarkdown.slice(0, 250000) : '' }
+          answer: answerMarkdown ? answerMarkdown.slice(0, 250000) : '',
+          ...(answerCommandProse ? { commandProse: true } : {}) }
         if (generating === 'idle' && node && !pending && typeof scheduleAutoExpandThinking === 'function') {
           scheduleAutoExpandThinking(node, 150)
         }

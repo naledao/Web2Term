@@ -238,8 +238,12 @@ export class FocusChat {
       return undefined
     }
     const next = { sourceMessageId: page.reply.sourceMessageId, parts, answer: cleanFocusAnswer(page.reply.answer, platformId) }
-    if (JSON.stringify([segment.sourceMessageId, segment.parts, segment.answer]) === JSON.stringify([next.sourceMessageId, next.parts, next.answer])) return undefined
+    const nextCommandProse = page.reply.commandProse === true && next.answer.trim().length > 0
+    if (JSON.stringify([segment.sourceMessageId, segment.parts, segment.answer, Boolean(segment.commandProse)]) ===
+      JSON.stringify([next.sourceMessageId, next.parts, next.answer, nextCommandProse])) return undefined
     Object.assign(segment, next)
+    if (nextCommandProse) segment.commandProse = true
+    else delete segment.commandProse
     turn.updatedAt = Date.now()
     this.changed(entry, turn)
     this.persist(platformId, entry)
@@ -305,6 +309,7 @@ export class FocusChat {
     else delete segment.reviewReport
     if (options?.fallback) segment.fallback = true
     else delete segment.fallback
+    delete segment.commandProse
     delete turn.notice
     delete turn.commandRecovery
     turn.status = 'answered'
@@ -333,7 +338,7 @@ export class FocusChat {
    * before charts were understood). Only a settled prose answer is replaced; a command
    * segment's empty answer stays empty, and nothing else about the turn changes.
    */
-  refreshAnswer(platformId: string, conversationId: string, messageId: string, text: string): void {
+  refreshAnswer(platformId: string, conversationId: string, messageId: string, text: string, options?: { commandProse?: boolean }): void {
     const entry = this.context(platformId, conversationId)
     const answer = cleanFocusAnswer(text, platformId)
     if (!answer.trim()) return
@@ -341,16 +346,22 @@ export class FocusChat {
     for (const turn of entry.turns) {
       for (const segment of turn.segments) {
         if (segment.sourceMessageId !== messageId || !segment.settled || segment.reviewReport || isProjectRuleReceipt(turn, segment)) continue
+        const isCommandSegment = turn.executionIds.includes(messageId)
+        if (options?.commandProse && !isCommandSegment) continue
+        const fillCommandProse = options?.commandProse === true && isCommandSegment
         const fillEmpty = !segment.answer && turn.status === 'answered' &&
-          !turn.executionIds.includes(messageId) &&
+          !isCommandSegment &&
           !turn.toolCalls?.some(call => call.sourceMessageId === messageId) &&
           !turn.parseFailures?.some(failure => failure.messageId === messageId) &&
           (isGeneratedImageAnswer(answer) || !!standaloneReviewReportMarkdown(text, platformId))
-        if (!segment.answer && !fillEmpty) continue
+        if (!fillCommandProse && !segment.answer && !fillEmpty) continue
         const parts = focusReplyParts(text, platformId, segment.parts)
-        if (segment.answer === answer && !segment.fallback && JSON.stringify(segment.parts) === JSON.stringify(parts)) continue
+        if (segment.answer === answer && !segment.fallback &&
+          (!fillCommandProse || segment.commandProse === true) &&
+          JSON.stringify(segment.parts) === JSON.stringify(parts)) continue
         segment.answer = answer
         segment.parts = parts
+        if (fillCommandProse) segment.commandProse = true
         delete segment.fallback
         this.changed(entry, turn)
         changed = true
@@ -386,7 +397,7 @@ export class FocusChat {
     }
     if (changed) this.persist(platformId, entry, true)
   }
-  command(platformId: string, messageId: string, live: boolean, appendReply = false): void {
+  command(platformId: string, messageId: string, live: boolean, appendReply = false, prose?: string): void {
     const current = live ? this.live(platformId) : null
     if (!current || current.turn.status === 'stopped') return
     const { entry, turn } = current
@@ -398,11 +409,17 @@ export class FocusChat {
       turn.executionCycles[messageId] = entry.cycle
       turn.deliveries[messageId] = 'pending'
     }
-    // A protocol response is represented by its execution, never rendered as prose.
+    // A protocol response is represented by its execution; keep verified stripped prose when present.
     const segment = (appendReply ? turn.segments.find(item => item.cycle === turn.executionCycles[messageId]) : undefined)
       ?? this.segment(entry, turn)
     segment.sourceMessageId = messageId
-    segment.answer = ''
+    const cleanedProse = prose?.trim() ? cleanFocusAnswer(prose, platformId) : ''
+    if (cleanedProse.trim()) {
+      segment.answer = cleanedProse
+      segment.commandProse = true
+    } else if (!segment.commandProse) {
+      segment.answer = ''
+    }
     segment.settled = true
     delete turn.notice
     delete turn.commandRecovery

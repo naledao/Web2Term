@@ -2188,6 +2188,8 @@ export interface InterceptorPageEvent {
   objectCount?: number
   lastObject?: string | null
   commandSource?: 'code' | 'rendered'
+  prose?: string
+  commandProse?: boolean
   parseErrorCode?: string
   parseErrorField?: string
   parseErrorOffset?: number
@@ -2381,6 +2383,8 @@ export interface ParsedCommand {
   timeoutSeconds: number
   /** Complete command JSON object from the assistant reply. */
   rawJson?: string
+  /** Optional prose/table accompanying a command reply, with the executable JSON block stripped. */
+  prose?: string
   /**
    * The only thing that matters for safety: is this reply an answer to a message
    * the app just sent, or is it history that happened to be on screen?

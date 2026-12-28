@@ -129,6 +129,8 @@ export interface FocusSegment {
   reviewReport?: ReviewReport
   /** True when settled from plain-text fallback because readReplyMarkdown was temporarily empty. */
   fallback?: boolean
+  /** True when answer holds verified prose/table stripped from a command turn. */
+  commandProse?: boolean
 }
 export type FocusToolKind = 'read_project_notes' | 'read_tool_prompt' | 'scheduled_task' | 'send_email' | 'computer' | 'git_review' | 'project_rules'
 export type FocusToolStatus = 'running' | 'done' | 'failed' | 'blocked' | 'cancelled' | 'unknown'
@@ -520,8 +522,8 @@ export interface FocusPageSnapshot {
   replyRetry?: FocusReplyRetry | null
   cancelDialog?: FocusCancelDialog | null
   generating: 'active' | 'idle' | 'unknown'
-  reply: { sourceMessageId: string; parts: FocusPart[]; answer: string } | null
-  smartReplies?: { sourceMessageId: string; answer: string }[]
+  reply: { sourceMessageId: string; parts: FocusPart[]; answer: string; commandProse?: boolean } | null
+  smartReplies?: { sourceMessageId: string; answer: string; commandProse?: boolean }[]
   geminiProgress?: GeminiFocusProgressReply[]
   aiStudioReasoning?: { sourceMessageId: string; text: string }[]
   composerModes?: FocusComposerMode[]

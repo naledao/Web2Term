@@ -508,7 +508,7 @@ export interface EmbedHandlers {
   onReviewReply?(messageId: string, text: string, token: string, pageCurrent: () => boolean, command?: ParsedCommand): void
   onDotReplySettled?(messageId: string): void
   /** Re-read Markdown for an already stored assistant turn in restored history. */
-  onAssistantHistoryMarkdown(messageId: string, text: string, replyStatusTitle?: string, imageReply?: boolean): void
+  onAssistantHistoryMarkdown(messageId: string, text: string, replyStatusTitle?: string, imageReply?: boolean, commandProse?: boolean): void
   /** The model's reply contained a command. */
   onCommand(command: ParsedAction): void
   /** Raw desktop envelope recognition, kept separate from all executable command types. */
@@ -4014,7 +4014,7 @@ export class ChatGptEmbed {
             payload.pagePath !== location.pathname || typeof title !== 'string' || !title.trim() || title.length > 500) break
         }
         if (typeof payload.messageId === 'string' && payload.messageId && typeof payload.text === 'string' && payload.text.trim() !== '') {
-          this.handlers.onAssistantHistoryMarkdown(payload.messageId, payload.text, title)
+          this.handlers.onAssistantHistoryMarkdown(payload.messageId, payload.text, title, undefined, payload.commandProse === true)
         }
         break
       }
@@ -4413,6 +4413,7 @@ export class ChatGptEmbed {
             description: payload.description ?? '',
             timeoutSeconds: Number(payload.timeoutSeconds ?? 120),
             rawJson: typeof payload.rawJson === 'string' ? payload.rawJson : undefined,
+            ...(typeof payload.prose === 'string' && payload.prose.trim() ? { prose: payload.prose.slice(0, 250000) } : {}),
             live: payload.live === true,
             ...(taskSource ? { taskSource } : {})
           })

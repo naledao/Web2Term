@@ -1979,13 +1979,19 @@ export class SessionRuntime {
           }
         }, command)
       },
-      onAssistantHistoryMarkdown: (messageId, text, replyStatusTitle, imageReply) => {
+      onAssistantHistoryMarkdown: (messageId, text, replyStatusTitle, imageReply, commandProse) => {
         if (!isCurrent()) return
         const conversationId = entry.conversationId
         if (!conversationId) return
         const savedId = platform.id === 'claude' && replyStatusTitle
           ? this.focusChat.claudeHistoryAnswerId(conversationId, messageId, text, replyStatusTitle)
           : messageId
+        if (commandProse) {
+          if (supportsFocusView(platform.id)) {
+            this.focusChat.refreshAnswer(platform.id, conversationId, savedId, text, { commandProse: true })
+          }
+          return
+        }
         const refreshed = this.options.store.refreshAssistantMessageMarkdown(conversationId, savedId, text)
         if (imageReply && !refreshed) {
           this.options.store.appendConversationMessage(conversationId, 'assistant', text, savedId, Date.now())
@@ -2144,8 +2150,12 @@ export class SessionRuntime {
           })}`
         )
         this.handleDetectedCommand(command)
-        this.focusChat.command(platform.id, command.messageId, command.live,
-          platform.id === 'chatgpt' && entry.conversationId?.startsWith('dot:') === true)
+        const isDot = platform.id === 'chatgpt' && entry.conversationId?.startsWith('dot:') === true
+        const commandProse = !('type' in command) ? command.prose : undefined
+        this.focusChat.command(platform.id, command.messageId, command.live, isDot, commandProse)
+        if (isActive() && command.live && commandProse && !isDot) {
+          this.reportGroupCommandProse(entry, command.messageId, commandProse)
+        }
       },
       onComputerRequest: request => {
         if (!isCurrent()) return false
@@ -8114,6 +8124,39 @@ export class SessionRuntime {
     if (turn.entry.embed?.getInterceptorStatus().pendingQuestion) return
     if (this.pendingGroupContinuationReason(turn.entry)) return
     this.finalizeDeferredGroupTurn(turn.entry)
+  }
+
+  private reportGroupCommandProse(entry: PlatformEmbed, messageId: string, prose: string): void {
+    if (!this._groupId || this.taskEnded || entry.embed?.isDotPage?.()) return
+    const activeTurn = this.groupTurn
+    if (activeTurn && activeTurn.entry === entry && !activeTurn.deferredReply) {
+      const turnId = activeTurn.id
+      this.groupTurn = null
+      const groupId = this.options.onGroupAssistantSettled?.(prose, turnId, messageId || null, entry.conversationId, {
+        keepTaskOpen: true,
+        endTask: false,
+        taskCompleted: false
+      })
+      this.groupTask = {
+        entry,
+        conversationId: entry.conversationId,
+        originTurnId: activeTurn.matchOriginTurnId ?? turnId,
+        lastExternalReplyId: messageId || null
+      }
+      if (groupId) entry.groupTimelineReply = { messageId, groupId }
+      return
+    }
+    if (!activeTurn && this.groupTask && this.groupTask.entry === entry && this.groupTask.conversationId === entry.conversationId) {
+      if (messageId && messageId === this.groupTask.lastExternalReplyId) return
+      const groupId = this.options.onGroupAssistantSettled?.(prose, undefined, messageId || null, entry.conversationId, {
+        continueTask: true,
+        keepTaskOpen: true,
+        endTask: false,
+        taskCompleted: false
+      })
+      if (messageId) this.groupTask.lastExternalReplyId = messageId
+      if (groupId) entry.groupTimelineReply = { messageId, groupId }
+    }
   }
 
   private reportGroupReply(entry: PlatformEmbed, messageId: string, text: string, groupTurnId?: string, taskCompleted = false): void {
