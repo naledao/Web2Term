@@ -76,7 +76,7 @@ import { terminalCommandHistory } from './terminal-command-history'
 import brandIcon from './assets/brand-icon.png'
 import type { IApi as FilemanagerApi, IEntity as FilemanagerEntity } from '@svar-ui/react-filemanager'
 import type { CSSProperties, FormEvent, JSX, PointerEvent as ReactPointerEvent, ReactNode } from 'react'
-import { CHATGPT_DOT_HOME, CHATGPT_ORIGIN, formatHumanVerificationSummary, formatUsageLimitSummary, isChatgptDotUrl, isQuestionPayload, canEditTerminalNotes, terminalNotesOwnerKey } from '@shared/types'
+import { CHATGPT_DOT_HOME, CHATGPT_ORIGIN, formatHumanVerificationSummary, formatUsageLimitSummary, humanVerificationLabels, isChatgptDotUrl, isQuestionPayload, canEditTerminalNotes, terminalNotesOwnerKey } from '@shared/types'
 import { sshWorkingDirectory } from '@shared/ssh-directory'
 import { isPdfPath } from '@shared/pdf-preview'
 import './components/CommandViewer.css'
@@ -747,7 +747,7 @@ export default function App({ sessionId, windowVisible, sessionKind, project, po
     if (!usageLimitKey && dismissedUsageLimitKey) setDismissedUsageLimitKey('')
   }, [usageLimitKey, dismissedUsageLimitKey])
   const humanVerification = embed.humanVerification ?? null
-  const humanVerificationKey = humanVerification ? `${platformId}:${accountId}:${humanVerification.path}:${humanVerification.message}` : ''
+  const humanVerificationKey = humanVerification ? `${platformId}:${accountId}:${humanVerification.path}:${humanVerification.kind ?? 'verification'}:${humanVerification.message}` : ''
   const [dismissedHumanVerificationKey, setDismissedHumanVerificationKey] = useState('')
   useEffect(() => {
     if (!humanVerificationKey && dismissedHumanVerificationKey) setDismissedHumanVerificationKey('')
@@ -1989,7 +1989,8 @@ export default function App({ sessionId, windowVisible, sessionKind, project, po
   const showUsageLimitNotice = !showFocusView && !showLocalView && !switchingPlatform && !!usageLimit && dismissedUsageLimitKey !== usageLimitKey
   const usageLimitSummary = usageLimit ? formatUsageLimitSummary(usageLimit, activePlatformLabel || platformId) : ''
   const showHumanVerificationNotice = !showFocusView && !showLocalView && !switchingPlatform && !!humanVerification && dismissedHumanVerificationKey !== humanVerificationKey
-  const humanVerificationSummary = humanVerification ? formatHumanVerificationSummary(activePlatformLabel || platformId) : ''
+  const humanVerificationSummary = humanVerification ? formatHumanVerificationSummary(activePlatformLabel || platformId, humanVerification) : ''
+  const humanVerificationText = humanVerificationLabels(humanVerification)
   const visibilityBlockers = [
     sshDialogOpen && 'sshDialogOpen',
     terminalModalOpen && 'terminalModalOpen',
@@ -3551,7 +3552,7 @@ export default function App({ sessionId, windowVisible, sessionKind, project, po
               if (placeholderToggle) selectChatView('original')
             }}>
             <span className="dot dot--busy" aria-hidden="true" />
-            需真人验证
+            {humanVerificationText.pill}
           </button>
         ) : null}
         {usageLimit ? (

@@ -26,7 +26,7 @@ import type { AccountPlatformId, PlatformAccount } from '@shared/platform-accoun
 import { supportsCompaction } from '@shared/conversation-compaction'
 import type { SelectionQuestionPlatform } from '@shared/deepseek-question'
 import { CHAT_PLATFORMS, isEphemeralConversation, platformById } from '@shared/platforms'
-import { fileReadingPlatform, formatHumanVerificationSummary, formatLoginRequiredSummary, formatUsageLimitSummary } from '@shared/types'
+import { fileReadingPlatform, formatHumanVerificationSummary, formatLoginRequiredSummary, formatUsageLimitSummary, humanVerificationLabels } from '@shared/types'
 import FocusSkillIcon from './FocusSkillIcon'
 import FocusMessageSkills from './FocusMessageSkills'
 import { DEFAULT_RULE_MIGRATION_TASK, isExclusiveFocusSkill, FOCUS_SKILLS, focusSkillQuery, validFocusToolSkills, focusSkillUnavailable, supportsDotFocusSkill } from '@shared/focus-skills'
@@ -1915,11 +1915,11 @@ function FocusChatView(props: Props): JSX.Element {
       </div> : null}
       {humanVerification ? <div className="focus-send-failure focus-send-failure--warn" role="alert">
         <div className="focus-send-failure__text">
-          <strong>{formatHumanVerificationSummary(platformById(owner.platformId)?.label ?? owner.platformId)}</strong>
+          <strong>{formatHumanVerificationSummary(platformById(owner.platformId)?.label ?? owner.platformId, humanVerification)}</strong>
           <p>{humanVerification.message}</p>
         </div>
         <div className="focus-send-failure__actions">
-          <button type="button" onClick={props.onOriginal}>前往原始网页完成验证</button>
+          <button type="button" onClick={props.onOriginal}>{humanVerificationLabels(humanVerification).focusAction}</button>
         </div>
       </div> : null}
       {usageLimit ? <div className="focus-send-failure focus-send-failure--warn" role="alert">

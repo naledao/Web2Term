@@ -307,7 +307,7 @@ function createHarness(page, nodes) {
   const api = win.__geminiTreeFixture
   api.state.taskPromptGeneration = 4
   api.setReplyWaiting(Date.now(), 'user-sent', '')
-  return { api, reports }
+  return { api, reports, controller: win.__cmdTerminalInterceptor }
 }
 
 test('Tree mode questions card (S9) is read and reported as a live question', () => {
@@ -444,4 +444,27 @@ test('checkProjectNotesRead deduplicates both <pre> elements inside a Tree mode 
   const evt = reports.find((event) => event.event === 'project-notes-read')
   assert.ok(evt, 'expected project-notes-read event from Tree mode card')
   assert.equal(evt.rawJson, notesJson)
+})
+
+test('interceptor configure syncs and clears projectNotesVersion for trailing notes cards', () => {
+  const version = 'c0aee4c0e9099bc844d7f50e'
+  const notesJson = JSON.stringify({ type: 'read_project_notes', version })
+  const msg = el('message-content', { id: 'message-content-id-r_notes_prose' }, [
+    el('p', {}, ['继续前先读取项目说明。']),
+    buildTreeCard(notesJson, { treeText: 'JSON\nTree\n代码\n{\n  type : "read_project_notes"\n}\nCopy path' })
+  ])
+  const { api, controller, reports } = createHarness(GEMINI_PAGE, [msg])
+  api.report({ event: 'user-message', text: '继续验收', submissionKind: 'user', submissionId: 'sub-1' })
+  assert.equal(api.checkProjectNotesRead(msg, 'message-content-id-r_notes_prose', api.readReplyText(msg)), false)
+  controller.configure({ projectNotesVersion: version })
+  assert.equal(api.state.projectNotesVersion, version)
+  controller.configure({ enabled: true })
+  assert.equal(api.state.projectNotesVersion, version)
+  assert.equal(api.checkProjectNotesRead(msg, 'message-content-id-r_notes_prose', api.readReplyText(msg)), true)
+  assert.equal(reports.find((event) => event.event === 'project-notes-read')?.rawJson, notesJson)
+  controller.configure({ projectNotesVersion: 'not-a-hash' })
+  assert.equal(api.state.projectNotesVersion, null)
+  controller.configure({ projectNotesVersion: version })
+  controller.configure({ projectNotesVersion: null })
+  assert.equal(api.state.projectNotesVersion, null)
 })

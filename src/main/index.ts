@@ -110,6 +110,7 @@ import type {
   ExecutionRecord,
   RecentCommandRunResult,
   InterceptorStatus,
+  PageHumanVerificationKind,
   ArchivedManagedSessionSummary,
   ManagedSessionSummary,
   WorkspaceState,
@@ -375,40 +376,47 @@ let currentSessionId: string | null = null
 type UnseenCompletionCount = { total: number; group?: { id: string; count: number } }
 const unseenCompletedTasks = new Map<string, UnseenCompletionCount>()
 const pendingQuestionsBySession = new Map<string, Map<string, number>>()
-const humanVerificationsBySession = new Map<string, Set<string>>()
+const humanVerificationsBySession = new Map<string, Map<string, PageHumanVerificationKind>>()
 
 function refreshTaskbarCount(): void {
   if (process.platform !== 'win32' || !managerWindow || managerWindow.isDestroyed()) return
   const completedCount = [...unseenCompletedTasks.values()].reduce((sum, value) => sum + value.total, 0)
   const pendingCount = [...pendingQuestionsBySession.values()].reduce((sum, platforms) => sum + [...platforms.values()].reduce((total, value) => total + value, 0), 0)
-  const verificationCount = [...humanVerificationsBySession.values()].reduce((sum, platforms) => sum + platforms.size, 0)
-  const attentionCount = pendingCount + verificationCount
+  let verificationCount = 0
+  let confirmationCount = 0
+  for (const platforms of humanVerificationsBySession.values()) {
+    for (const kind of platforms.values()) {
+      if (kind === 'confirmation') confirmationCount++
+      else verificationCount++
+    }
+  }
+  const attentionCount = pendingCount + verificationCount + confirmationCount
   const overlay = attentionCount > 0 ? taskbarCountIcon(attentionCount, 'orange') : completedCount > 0 ? taskbarCountIcon(completedCount) : null
-  const description = verificationCount > 0 && pendingCount > 0
-    ? `${verificationCount} 个真人验证、${pendingCount} 个问题等待处理`
-    : verificationCount > 0
-      ? `${verificationCount} 个真人验证等待处理`
-      : pendingCount > 0
-        ? `${pendingCount} 个问题等待处理`
-        : completedCount > 0
-          ? `${completedCount} 个已完成任务尚未查看`
-          : ''
+  const parts: string[] = []
+  if (verificationCount > 0) parts.push(`${verificationCount} 个真人验证`)
+  if (confirmationCount > 0) parts.push(`${confirmationCount} 个页面确认`)
+  if (pendingCount > 0) parts.push(`${pendingCount} 个问题`)
+  const description = parts.length > 0
+    ? `${parts.join('、')}等待处理`
+    : completedCount > 0
+      ? `${completedCount} 个已完成任务尚未查看`
+      : ''
   managerWindow.setOverlayIcon(overlay, description)
-  if (verificationCount === 0) managerWindow.flashFrame(false)
+  if (verificationCount === 0 && confirmationCount === 0) managerWindow.flashFrame(false)
 }
 
-function recordHumanVerification(id: string, platformId: string, active: boolean): void {
+function recordHumanVerification(id: string, platformId: string, active: boolean, kind: PageHumanVerificationKind = 'verification'): void {
   let platforms = humanVerificationsBySession.get(id)
   if (!platforms && active) {
-    platforms = new Set()
+    platforms = new Map()
     humanVerificationsBySession.set(id, platforms)
   }
   if (!platforms) return
-  const had = platforms.has(platformId)
-  if (had === active) return
-  if (active) platforms.add(platformId)
-  else {
-    platforms.delete(platformId)
+  if (active) {
+    if (platforms.get(platformId) === kind) return
+    platforms.set(platformId, kind)
+  } else {
+    if (!platforms.delete(platformId)) return
     if (platforms.size === 0) humanVerificationsBySession.delete(id)
   }
   refreshTaskbarCount()

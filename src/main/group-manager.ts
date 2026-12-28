@@ -355,6 +355,7 @@ export class GroupManager {
       let pendingExecutionCount = 0
       let pendingQuestionCount = 0
       let humanVerificationCount = 0
+      let humanConfirmationCount = 0
       let loginRequiredCount = 0
       for (const agent of agents) {
         const runtime = this.deps.getRuntime(agent.sessionId)
@@ -363,7 +364,11 @@ export class GroupManager {
         if (runtime.isTaskRunning()) taskRunning = true
         pendingExecutionCount += runtime.listPendingExecutions().length
         if (runtime.getPendingQuestion()) pendingQuestionCount++
-        if (runtime.getHumanVerification?.()) humanVerificationCount++
+        const verification = runtime.getHumanVerification?.()
+        if (verification) {
+          humanVerificationCount++
+          if (verification.kind === 'confirmation') humanConfirmationCount++
+        }
         if (runtime.getLoginRequired?.()) loginRequiredCount++
       }
       const hasActiveDelivery = (this.deliveries.get(group.id) ?? []).some(item =>
@@ -385,6 +390,7 @@ export class GroupManager {
         pendingExecutionCount,
         pendingQuestionCount,
         humanVerificationCount,
+        humanConfirmationCount,
         loginRequiredCount,
         pendingRosterChangeCount,
         brokenRoleCount,

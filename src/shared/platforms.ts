@@ -105,14 +105,22 @@ export interface PageUsageLimitRules {
 }
 
 export interface PageHumanVerificationRules {
+  /** Distinguishes manual confirmation modals (e.g. welcome/terms dialogs) from CAPTCHAs; defaults to 'verification'. */
+  kind?: 'verification' | 'confirmation'
   /** Selectors whose subtrees are never inspected for verification-modal text (chat turns, composer, etc.). */
   ignoreSelectors: string[]
-  /** Case-insensitive regex sources matching a visible verification modal heading/prompt. */
+  /** Case-insensitive regex sources matching a visible verification or confirmation modal prompt anywhere outside ignoreSelectors. */
   patterns: string[]
+  /** Case-insensitive regex sources matched only inside dialogSelector containers (e.g. modal headings). */
+  dialogPatterns?: string[]
+  /** Modal container selector for dialogPatterns. Defaults to `[role="dialog"], [aria-modal="true"], mat-dialog-container`. */
+  dialogSelector?: string
   /** CSS selectors for embedded CAPTCHA iframes checked strictly for visibility and on-screen size. */
   iframeSelectors: string[]
-  /** Fallback message when a visible CAPTCHA iframe is detected without matching modal text. */
+  /** Fallback (or preferred) message shown to the user when the popup is detected. */
   defaultMessage: string
+  /** When true, always report defaultMessage instead of raw matched modal copy. */
+  preferDefaultMessage?: boolean
   /** Maximum collapsed character length of a matched text element (defaults to 160). */
   maxTextLength?: number
 }
@@ -1848,6 +1856,47 @@ export const AISTUDIO_PAGE: PageAdapter = {
     resetPattern:
       "(?:\\b(?:until|resets?(?:\\s+(?:at|on))?|will\\s+reset(?:\\s+(?:at|on))?|available\\s+again(?:\\s+(?:at|on))?|try\\s+again(?:\\s+(?:at|after))?)\\s+|恢复时间[:：]\\s*|将于\\s*)([^\\n·|()（）]{1,60}?)(?=(?:\\.\\s|\\s+(?:Upgrade|Keep\\s+chatting)\\b|\\s*(?:恢复|重置)|[·|()（）]|$))",
     maxTextLength: 260
+  },
+  // 2026-12-28 screenshot: blocking "Welcome to AI Studio" terms confirmation modal
+  // ("By clicking \"Continue\" you agree to the Gemini API Additional Terms of Service...").
+  // Alert only — never auto-accept terms on the user's behalf.
+  humanVerification: {
+    kind: 'confirmation',
+    preferDefaultMessage: true,
+    ignoreSelectors: [
+      'ms-chat-turn',
+      'ms-prompt-media',
+      'ms-prompt-box-tools',
+      'ms-horizontal-scroll',
+      'ms-model-carousel',
+      '[contenteditable="true"]',
+      'textarea',
+      'input',
+      'pre',
+      'code',
+      'blockquote',
+      'nav',
+      'aside',
+      'a[href^="/prompts/"]',
+      '[role="menu"]',
+      '[role="listbox"]',
+      'script',
+      'style',
+      'noscript',
+      'svg'
+    ],
+    patterns: [
+      'by\\s+clicking\\s*["“”\']?continue["“”\']?,?\\s*you\\s+agree\\s+to\\s+(?:the|our)\\s+gemini\\s+api\\s+(?:additional\\s+)?terms\\s+of\\s+service',
+      '(?:点击|點擊)\\s*[「『"“”\']?(?:继续|繼續)[」』"“”\']?[，,]?\\s*即表示(?:您|你)同意\\s*gemini\\s*api\\s*(?:附加)?(?:服务|服務)(?:条款|條款)'
+    ],
+    dialogPatterns: [
+      '^welcome\\s+to\\s+(?:google\\s+)?ai\\s+studio$',
+      '^(?:欢迎使用|歡迎使用)\\s*(?:google\\s+)?ai\\s+studio$'
+    ],
+    dialogSelector: '[role="dialog"], [aria-modal="true"], mat-dialog-container',
+    iframeSelectors: [],
+    defaultMessage: 'AI Studio 弹出「Welcome to AI Studio」条款确认窗口，请切入原始网页查看并点击「Continue」后继续',
+    maxTextLength: 160
   },
   /*
    * The intermittent attestation 403 (about two in three requests refused in the 2026-12-02 runs).
