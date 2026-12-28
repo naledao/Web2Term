@@ -252,7 +252,7 @@
   let lastDraftImageCapturedAt = 0
   let lastDraftImagePromise = Promise.resolve([])
   const replyDiagnosticEvents = new Set([
-    'installed', 'configured', 'sent', 'sent-raw', 'scan', 'reply-state', 'question',
+    'installed', 'configured', 'sent', 'sent-raw', 'send-failed', 'scan', 'reply-state', 'question',
     'question-cleared', 'command', 'read-files', 'project-notes-read', 'project-rules-request', 'computer-request', 'parse-failed', 'task-finished', 'end-task', 'reply-watchdog',
     'continue-generation', 'command-recovery', 'native-edit', 'gemini-refusal', 'dot-send-failed', 'focus-review-reply',
     'reply-unconfirmed', 'late-reply-available', 'usage-limit', 'human-verification'
@@ -4978,6 +4978,15 @@
         checkUsageLimit(true)
         checkHumanVerification(true)
       }
+      const failureDetails = ok ? null : diagnoseSendFailure(attempt, recoveryTried)
+      const usageLimitDiag = !ok && PAGE.usageLimit
+        ? {
+            usageLimitActive: Boolean(usageLimitState),
+            ...(!usageLimitState && failureDetails?.sendButtonDisabled === true
+              ? { usageLimitMissReason: diagnoseUsageLimitMiss() }
+              : {})
+          }
+        : {}
       report(
         ok
           ? isRaw
@@ -5007,7 +5016,8 @@
               // Only raw results belong to the last confirmed submission. A new user send owns its own scope.
               groupTurnId: isRaw ? lastGroupTurnId() : sendContext.scope?.group ? sendContext.scope.token : undefined,
               text: text.slice(0, 200),
-              ...diagnoseSendFailure(attempt, recoveryTried)
+              ...failureDetails,
+              ...usageLimitDiag
             }
       )
       if (done) done(ok ? 'ok' : 'stuck')
@@ -5071,6 +5081,12 @@
     if (Date.now() >= deadline) {
       finish(false)
       return
+    }
+    if (button && !generating && controlDisabled(button) && Date.now() >= graceUntil && PAGE.usageLimit) {
+      if (readUsageLimitBanner()) {
+        finish(false)
+        return
+      }
     }
 
     const fallbackDue =
@@ -8529,6 +8545,7 @@
 
   const USAGE_LIMIT_EMPHASIS_TAGS = new Set(['STRONG', 'B', 'EM', 'I', 'U', 'MARK', 'SMALL'])
   const USAGE_LIMIT_TIME_HINT = /\d|\b(?:today|tonight|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri|sat|sun|midnight|noon|minute|hour|day|week)\b|明天|今天|今晚|后天|周[一二三四五六日天]|星期|分钟|小时|点/i
+  const USAGE_LIMIT_ZERO_WIDTH = /[\u200B-\u200D\u2060\uFEFF]/g
   const compiledUsageLimitRules = () => {
     const rules = PAGE.usageLimit
     if (!rules || !Array.isArray(rules.patterns) || !rules.patterns.length) return null
@@ -8538,9 +8555,17 @@
       if (!patterns.length) return null
       const resetRegex = typeof rules.resetPattern === 'string' && rules.resetPattern ? new RegExp(rules.resetPattern, 'i') : null
       const ignoreSelectors = Array.isArray(rules.ignoreSelectors) ? rules.ignoreSelectors.filter(s => typeof s === 'string' && s) : []
-      const ignoreSelector = [...ignoreSelectors, '[hidden]', '[inert]', '[aria-hidden="true"]'].join(', ')
+      const hiddenSelectors = ['[hidden]', '[inert]', '[aria-hidden="true"]']
+      const ignoreSelector = [...ignoreSelectors, ...hiddenSelectors].join(', ')
+      const nonLandmarkIgnoreSelector = [
+        ...ignoreSelectors.filter(s => {
+          const trimmed = s.trim().toLowerCase()
+          return trimmed !== 'header' && trimmed !== 'aside'
+        }),
+        ...hiddenSelectors
+      ].join(', ')
       const maxTextLength = Number.isFinite(rules.maxTextLength) && rules.maxTextLength > 0 ? Math.min(rules.maxTextLength, 500) : 260
-      usageLimitRulesCache = { rules, patterns, resetRegex, ignoreSelector, maxTextLength }
+      usageLimitRulesCache = { rules, patterns, resetRegex, ignoreSelector, nonLandmarkIgnoreSelector, maxTextLength }
       return usageLimitRulesCache
     } catch (_) {
       return null
@@ -8562,37 +8587,115 @@
     const index = siblings.indexOf(node)
     return index >= 0 && index + 1 < siblings.length ? siblings[index + 1] : null
   }
+  const usageLimitStyleOf = (node) => {
+    if (!node || typeof getComputedStyle !== 'function') return null
+    try { return getComputedStyle(node) } catch (_) { return null }
+  }
+  const usageLimitOpacityHidden = (style) => {
+    if (!style || style.opacity === undefined || style.opacity === '') return false
+    const opacity = Number(style.opacity)
+    return Number.isFinite(opacity) && opacity <= 0.05
+  }
+  // Prune traversal only when no descendant can ever be visibly rendered.
+  // Do NOT prune on `getClientRects().length === 0` (Tailwind/Radix `display: contents`
+  // wrappers have zero rects while their children render visibly) or `visibility: hidden`
+  // (a descendant may override `visibility: visible`).
+  const isUsageLimitSubtreeHidden = (node) => {
+    if (!node || node.nodeType !== 1 || !node.isConnected) return true
+    if (node.hasAttribute?.('hidden') || node.hasAttribute?.('inert') || node.getAttribute?.('aria-hidden') === 'true') return true
+    const style = usageLimitStyleOf(node)
+    return !!(style && (style.display === 'none' || usageLimitOpacityHidden(style)))
+  }
+  const isUsageLimitOwnVisibilityHidden = (node) => {
+    const style = usageLimitStyleOf(node)
+    return !!(style && (style.visibility === 'hidden' || style.visibility === 'collapse'))
+  }
   const readUsageLimitBanner = () => {
     if (onDotSurface() || PAGE.dotChat || !document.body) return null
     const compiled = compiledUsageLimitRules()
     if (!compiled) return null
     const matchesPattern = (text) => compiled.patterns.some(pattern => pattern.test(text))
+    const cleanText = (value) => collapse(String(value || '').replace(USAGE_LIMIT_ZERO_WIDTH, ''))
     const BANNER_BLOCK_TAGS = new Set(['DIV', 'P', 'SECTION', 'ARTICLE', 'LI', 'BR', 'BUTTON', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'TR', 'TD', 'TH'])
+    const composerFieldset = getComposer()?.closest?.('fieldset') || null
+    const isComposerBannerChrome = (node) =>
+      (node.tagName === 'ASIDE' || node.tagName === 'HEADER') && !!composerFieldset && composerFieldset.contains(node)
     const isIgnoredElement = (node) => {
-      try { return !!(compiled.ignoreSelector && node.matches(compiled.ignoreSelector)) } catch (_) { return false }
+      try {
+        const selector = isComposerBannerChrome(node) ? compiled.nonLandmarkIgnoreSelector : compiled.ignoreSelector
+        return !!(selector && node.matches(selector))
+      } catch (_) {
+        return false
+      }
+    }
+    const hasVisibleRect = (node, depth = 0) => {
+      if (!node || node.nodeType !== 1 || depth > 8 || isUsageLimitSubtreeHidden(node) || isIgnoredElement(node)) return false
+      if (!isUsageLimitOwnVisibilityHidden(node) && typeof node.getClientRects === 'function' && node.getClientRects().length > 0) return true
+      const style = usageLimitStyleOf(node)
+      if (style?.display !== 'contents') return false
+      if (typeof document.createRange === 'function') {
+        for (const child of (node.childNodes || [])) {
+          if (child.nodeType === 3 && child.nodeValue && child.nodeValue.trim()) {
+            try {
+              const range = document.createRange()
+              range.selectNodeContents(child)
+              if (typeof range.getClientRects === 'function' && range.getClientRects().length > 0) return true
+            } catch (_) { /* ignore range errors in mock DOM */ }
+          }
+        }
+      }
+      for (const child of (node.children || [])) {
+        if (hasVisibleRect(child, depth + 1)) return true
+      }
+      return false
+    }
+    const isCandidateVisible = (node) => {
+      if (!node || node.nodeType !== 1 || !node.isConnected) return false
+      for (let current = node; current && current !== document; current = current.parentElement ?? current.parent) {
+        if (isUsageLimitSubtreeHidden(current)) return false
+      }
+      if (isUsageLimitOwnVisibilityHidden(node)) return false
+      return hasVisibleRect(node)
     }
     const readNonIgnoredText = (node) => {
       if (!node) return ''
       if (node.nodeType === 3) return node.nodeValue || ''
-      if (node.nodeType !== 1 || !isVisibleElement(node) || isIgnoredElement(node)) return ''
+      if (node.nodeType !== 1 || isUsageLimitSubtreeHidden(node) || isIgnoredElement(node)) return ''
+      const style = usageLimitStyleOf(node)
+      const ownHidden = !!(style && (style.visibility === 'hidden' || style.visibility === 'collapse'))
+      const spacedChildren = /^(?:inline-)?(?:flex|grid)$/.test(style?.display || '')
       let out = ''
       for (const child of (node.childNodes || [])) {
-        if (child.nodeType === 1 && BANNER_BLOCK_TAGS.has(child.tagName)) out += ' ' + readNonIgnoredText(child) + ' '
-        else out += readNonIgnoredText(child)
+        if (child.nodeType === 3) {
+          if (!ownHidden) out += child.nodeValue || ''
+        } else if (child.nodeType === 1) {
+          const piece = readNonIgnoredText(child)
+          if (!piece) continue
+          if (spacedChildren || BANNER_BLOCK_TAGS.has(child.tagName)) out += ' ' + piece + ' '
+          else out += piece
+        }
       }
       return out
     }
-    const bannerTextOf = (node) => {
-      let hasIgnored = false
-      try { hasIgnored = !!(compiled.ignoreSelector && node.querySelector?.(compiled.ignoreSelector)) } catch (_) { hasIgnored = false }
-      return collapse(hasIgnored ? readNonIgnoredText(node) : (node.innerText || node.textContent || ''))
+    const bannerTextOf = (node) => cleanText(readNonIgnoredText(node))
+    const childElementsOf = (node) => [
+      ...(node.children || []),
+      ...(node.shadowRoot ? [...(node.shadowRoot.children || [])] : [])
+    ]
+    const directTextLengthOf = (node) => {
+      let total = 0
+      for (const child of (node.childNodes || [])) {
+        if (child.nodeType === 3 && child.nodeValue) total += child.nodeValue.trim().length
+      }
+      return total
     }
     const matchElement = (node) => {
-      if (!node || node.nodeType !== 1 || !isVisibleElement(node) || isIgnoredElement(node)) return null
+      if (!node || node.nodeType !== 1 || node.tagName === 'IFRAME' || isUsageLimitSubtreeHidden(node) || isIgnoredElement(node)) return null
       const rawLength = String(node.textContent || '').trim().length
-      if (!rawLength) return null
-      const children = [...(node.children || [])]
-      if (rawLength <= compiled.maxTextLength * 2) {
+      if (!rawLength && !node.shadowRoot) return null
+      const children = childElementsOf(node)
+      const directLen = rawLength > compiled.maxTextLength * 2 ? directTextLengthOf(node) : 0
+      if ((rawLength > 0 && rawLength <= compiled.maxTextLength * 2) || (directLen > 0 && directLen <= compiled.maxTextLength)) {
         const text = bannerTextOf(node)
         if (text && text.length <= compiled.maxTextLength && matchesPattern(text)) {
           const resetLabel = usageLimitResetOf(text, compiled)
@@ -8601,7 +8704,7 @@
             const nested = matchElement(child)
             if (nested && (!resetLabel || nested.resetLabel)) return nested
           }
-          return { node, message: text, resetLabel }
+          if (isCandidateVisible(node)) return { node, message: text, resetLabel }
         }
       }
       for (const child of children) {
@@ -8616,18 +8719,14 @@
     let resetLabel = found.resetLabel
     if (!resetLabel) {
       const sibling = nextElementSiblingOf(found.node)
-      if (sibling && isVisibleElement(sibling)) {
-        let ignored = false
-        try { ignored = !!(compiled.ignoreSelector && sibling.matches(compiled.ignoreSelector)) } catch (_) { /* ignore */ }
-        if (!ignored) {
-          const siblingText = bannerTextOf(sibling)
-          if (siblingText && siblingText.length <= 80) {
-            const siblingReset = usageLimitResetOf(siblingText, compiled)
-            if (siblingReset) {
-              resetLabel = siblingReset
-              if (message.length + 1 + siblingText.length <= compiled.maxTextLength) {
-                message = `${message} ${siblingText}`
-              }
+      if (sibling && !isIgnoredElement(sibling) && isCandidateVisible(sibling)) {
+        const siblingText = bannerTextOf(sibling)
+        if (siblingText && siblingText.length <= 80) {
+          const siblingReset = usageLimitResetOf(siblingText, compiled)
+          if (siblingReset) {
+            resetLabel = siblingReset
+            if (message.length + 1 + siblingText.length <= compiled.maxTextLength) {
+              message = `${message} ${siblingText}`
             }
           }
         }
@@ -8637,6 +8736,54 @@
       message: message.slice(0, 260),
       ...(resetLabel ? { resetLabel: resetLabel.slice(0, 80) } : {})
     }
+  }
+  // Content-free diagnostic explaining why a disabled-button send failure did not detect a usage limit.
+  const diagnoseUsageLimitMiss = () => {
+    if (onDotSurface() || PAGE.dotChat || !document.body) return 'no-match'
+    const compiled = compiledUsageLimitRules()
+    if (!compiled) return 'no-match'
+    const contentOnlySelector = '[data-testid="user-message"], [data-testid="assistant-message"], [class~="group/message-row"][class~="ms-auto"], ms-chat-turn, [contenteditable="true"], textarea, input, pre, code, blockquote, script, style'
+    const cleanText = (value) => collapse(String(value || '').replace(USAGE_LIMIT_ZERO_WIDTH, ''))
+    const matchesPattern = (text) => compiled.patterns.some(pattern => pattern.test(text))
+    let fallbackReason = 'no-match'
+    const walk = (node, hiddenAncestor, ignoredBucket) => {
+      if (!node || node.nodeType !== 1 || node.tagName === 'IFRAME') return null
+      try { if (node.matches(contentOnlySelector)) return null } catch (_) { /* ignore */ }
+      let nextIgnored = ignoredBucket
+      if (!nextIgnored) {
+        try {
+          if (compiled.ignoreSelector && node.matches(compiled.ignoreSelector)) {
+            nextIgnored = node.tagName === 'HEADER' ? 'ignored-header'
+              : node.tagName === 'ASIDE' ? 'ignored-aside'
+                : node.tagName === 'NAV' || node.tagName === 'A' ? 'ignored-nav'
+                  : 'ignored-other'
+          }
+        } catch (_) { /* ignore */ }
+      }
+      const nextHidden = hiddenAncestor || isUsageLimitSubtreeHidden(node) || isUsageLimitOwnVisibilityHidden(node)
+      const rawLength = String(node.textContent || '').trim().length
+      if (!rawLength && !node.shadowRoot) return null
+      const children = [...(node.children || []), ...(node.shadowRoot ? [...(node.shadowRoot.children || [])] : [])]
+      if (rawLength > 0 && rawLength <= compiled.maxTextLength * 4) {
+        const text = cleanText(node.innerText || node.textContent || '')
+        if (text && matchesPattern(text)) {
+          for (const child of children) {
+            const nested = walk(child, nextHidden, nextIgnored)
+            if (nested) return nested
+          }
+          if (nextIgnored) return nextIgnored
+          if (nextHidden || (typeof node.getClientRects === 'function' && node.getClientRects().length === 0)) return 'hidden'
+          if (text.length > compiled.maxTextLength) fallbackReason = 'too-long'
+          return null
+        }
+      }
+      for (const child of children) {
+        const nested = walk(child, nextHidden, nextIgnored)
+        if (nested) return nested
+      }
+      return null
+    }
+    return walk(document.body, false, '') || fallbackReason
   }
   const checkUsageLimit = (force = false) => {
     if (!PAGE.usageLimit || onDotSurface() || PAGE.dotChat) {
@@ -9768,6 +9915,9 @@
     scheduleCheck()
     if (!state.awaitingReplySince) scheduleRenderedAssistantHistory()
   }, true)
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && PAGE.usageLimit) scheduleUsageLimitCheck()
+  })
 
   /**
    * Last resort for 结束任务: click the composer's primary action, when nothing else found a
@@ -14710,6 +14860,9 @@
   // They never parse, accept or execute a command, and stop recording when the task is idle.
   const replyWatchdog = () => {
     try {
+      if (PAGE.usageLimit && (state.awaitingReplySince !== 0 || state.taskActive || usageLimitState !== null)) {
+        checkUsageLimit(false)
+      }
       if (state.awaitingReplySince !== 0 || state.taskActive) {
         const nodes = queryAllAssistant()
         const node = latestReplyNode(nodes)

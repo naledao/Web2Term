@@ -298,7 +298,8 @@ const UPLOAD_FAILED_REASON_LABELS: Record<string, string> = {
 
 const UNAVAILABLE_REASON_LABELS: Record<string, string> = {
   'page-load-timeout': '目标页面加载超时（可能受网络或代理影响），请切入完整视图停止加载并刷新，或稍后重试。',
-  'interceptor-not-ready': '目标页面已停止加载，但交互脚本尚未就绪，请切入完整视图刷新或检查登录状态。'
+  'interceptor-not-ready': '目标页面已停止加载，但交互脚本尚未就绪，请切入完整视图刷新或检查登录状态。',
+  'usage-limit': '目标平台消息额度已用完，请切入该 Agent 视图查看恢复时间、切换账号或升级后重试。'
 }
 
 const BUSY_REASON_ERROR_LABELS: Record<string, string> = {
@@ -381,6 +382,7 @@ export class GroupManager {
       let humanVerificationCount = 0
       let humanConfirmationCount = 0
       let loginRequiredCount = 0
+      let usageLimitCount = 0
       for (const agent of agents) {
         const runtime = this.deps.getRuntime(agent.sessionId)
         if (!runtime) continue
@@ -394,6 +396,7 @@ export class GroupManager {
           if (verification.kind === 'confirmation') humanConfirmationCount++
         }
         if (runtime.getLoginRequired?.()) loginRequiredCount++
+        if (runtime.getUsageLimit?.()) usageLimitCount++
       }
       const hasActiveDelivery = (this.deliveries.get(group.id) ?? []).some(item =>
         item.status === 'queued' || item.status === 'waiting' || item.status === 'sending' || item.status === 'working'
@@ -416,6 +419,7 @@ export class GroupManager {
         humanVerificationCount,
         humanConfirmationCount,
         loginRequiredCount,
+        usageLimitCount,
         pendingRosterChangeCount,
         brokenRoleCount,
         dispatchMode: group.dispatchMode,
@@ -3530,9 +3534,13 @@ export class GroupManager {
     const { outcome, failureReason } = attemptResult
     if (delivery.abort.signal.aborted || !this.isActive(delivery)) return
     if (outcome !== 'ok') {
-      this.finishDelivery(delivery, 'failed', 'failed', formatDeliveryError(outcome, failureReason, {
-        hasUserAttachments: userFiles.length > 0
-      }))
+      const activeLimit = (failureReason === 'usage-limit' || outcome === 'stuck') ? runtime.getUsageLimit?.() : null
+      const errorText = activeLimit
+        ? `${activeLimit.resetLabel?.trim() ? `当前平台消息额度已用完（恢复时间：${activeLimit.resetLabel.trim()}）` : '当前平台消息额度已用完'}，请切入该 Agent 视图查看、切换账号或升级后重试。`
+        : formatDeliveryError(outcome, failureReason, {
+            hasUserAttachments: userFiles.length > 0
+          })
+      this.finishDelivery(delivery, 'failed', 'failed', errorText)
       return
     }
     this.deps.store.updateAgentLastSeen(agent.id, delivery.coveredSeq)

@@ -2483,6 +2483,29 @@ test('group human-verification blocked send keeps the verification error label',
   assert.match(reply.error, /真人验证.*原始网页/)
 })
 
+test('group summary counts usage limits and blocked sends include reset window', async t => {
+  const { db, manager, runtimes } = createGroupFixture(req => {
+    req.onFailureReason?.('usage-limit')
+    return 'unavailable'
+  })
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '额度提示' })
+  const architect = manager.addAgent(group.id, { name: '架构师', platformId: 'claude', accountId: 'default' })
+  runtimes.get(architect.sessionId).getUsageLimit = () => ({
+    message: 'You are out of free messages until tomorrow at 12:20 AM',
+    resetLabel: 'tomorrow at 12:20 AM',
+    path: '/chat/1',
+    detectedAt: 1
+  })
+  const summary = manager.listSummaries().find(item => item.id === group.id)
+  assert.equal(summary.usageLimitCount, 1)
+  manager.sendUserMessage(group.id, { text: '@架构师 检查接口' })
+  await tick()
+  const reply = manager.getSnapshot(group.id).messages.find(msg => msg.senderAgentId === architect.id)
+  assert.match(reply.error, /消息额度已用完/)
+  assert.match(reply.error, /tomorrow at 12:20 AM/)
+})
+
 test('unavailable group delivery formats page load and interceptor timeout reasons accurately', async t => {
   const cases = [
     { reason: 'page-load-timeout', expected: '目标页面加载超时（可能受网络或代理影响），请切入完整视图停止加载并刷新，或稍后重试。' },

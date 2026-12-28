@@ -355,6 +355,7 @@ type UnseenCompletionCount = { total: number; group?: { id: string; count: numbe
 const unseenCompletedTasks = new Map<string, UnseenCompletionCount>()
 const pendingQuestionsBySession = new Map<string, Map<string, number>>()
 const humanVerificationsBySession = new Map<string, Map<string, PageHumanVerificationKind>>()
+const usageLimitsBySession = new Map<string, Set<string>>()
 
 function refreshTaskbarCount(): void {
   if (process.platform !== 'win32' || !managerWindow || managerWindow.isDestroyed()) return
@@ -368,11 +369,14 @@ function refreshTaskbarCount(): void {
       else verificationCount++
     }
   }
-  const attentionCount = pendingCount + verificationCount + confirmationCount
+  let usageLimitCount = 0
+  for (const platforms of usageLimitsBySession.values()) usageLimitCount += platforms.size
+  const attentionCount = pendingCount + verificationCount + confirmationCount + usageLimitCount
   const overlay = attentionCount > 0 ? taskbarCountIcon(attentionCount, 'orange') : completedCount > 0 ? taskbarCountIcon(completedCount) : null
   const parts: string[] = []
   if (verificationCount > 0) parts.push(`${verificationCount} 个真人验证`)
   if (confirmationCount > 0) parts.push(`${confirmationCount} 个页面确认`)
+  if (usageLimitCount > 0) parts.push(`${usageLimitCount} 个额度已用完`)
   if (pendingCount > 0) parts.push(`${pendingCount} 个问题`)
   const description = parts.length > 0
     ? `${parts.join('、')}等待处理`
@@ -380,7 +384,24 @@ function refreshTaskbarCount(): void {
       ? `${completedCount} 个已完成任务尚未查看`
       : ''
   managerWindow.setOverlayIcon(overlay, description)
-  if (verificationCount === 0 && confirmationCount === 0) managerWindow.flashFrame(false)
+  if (verificationCount === 0 && confirmationCount === 0 && usageLimitCount === 0) managerWindow.flashFrame(false)
+}
+
+function recordUsageLimit(id: string, platformId: string, active: boolean): void {
+  let platforms = usageLimitsBySession.get(id)
+  if (!platforms && active) {
+    platforms = new Set()
+    usageLimitsBySession.set(id, platforms)
+  }
+  if (!platforms) return
+  if (active) {
+    if (platforms.has(platformId)) return
+    platforms.add(platformId)
+  } else {
+    if (!platforms.delete(platformId)) return
+    if (platforms.size === 0) usageLimitsBySession.delete(id)
+  }
+  refreshTaskbarCount()
 }
 
 function recordHumanVerification(id: string, platformId: string, active: boolean, kind: PageHumanVerificationKind = 'verification'): void {
@@ -1721,6 +1742,7 @@ function createSession(
     },
     onPendingQuestionsChanged: recordPendingQuestions,
     onHumanVerificationChanged: recordHumanVerification,
+    onUsageLimitChanged: recordUsageLimit,
     onTaskCompleted: recordCompletedTask,
     onActivate: (id) => { selectSession(id) },
     /*
@@ -1800,7 +1822,10 @@ function archiveSession(id: string): boolean {
   }
 
   markSessionViewed(id)
-  if (pendingQuestionsBySession.delete(id) || humanVerificationsBySession.delete(id)) refreshTaskbarCount()
+  const removedPending = pendingQuestionsBySession.delete(id)
+  const removedHv = humanVerificationsBySession.delete(id)
+  const removedLimit = usageLimitsBySession.delete(id)
+  if (removedPending || removedHv || removedLimit) refreshTaskbarCount()
   if (managerWindow && !managerWindow.isDestroyed()) nacosViews.get(id)?.destroy(managerWindow)
   nacosViews.delete(id)
   runtimes.delete(id)

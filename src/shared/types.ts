@@ -529,6 +529,10 @@ export interface ManagedSessionSummary {
   humanVerification?: boolean
   /** Distinguishes manual confirmation modals (e.g. AI Studio welcome/terms dialog) from CAPTCHAs. */
   humanVerificationKind?: PageHumanVerificationKind
+  /** True while the session's active embedded page shows a message/usage limit banner. */
+  usageLimit?: boolean
+  /** Optional reset window text extracted from the active usage-limit banner. */
+  usageLimitResetLabel?: string
   /** Total AI-controlled terminals mounted in this session (1 when single-terminal). */
   mountedTerminalCount?: number
   createdAt: number
@@ -2024,6 +2028,8 @@ export interface InterceptorPageEvent {
   usageLimitActive?: boolean
   usageLimitMessage?: string
   usageLimitResetLabel?: string
+  /** Content-free `send-failed` diagnostic when a disabled send button saw no usage-limit banner. */
+  usageLimitMissReason?: 'no-match' | 'ignored-header' | 'ignored-aside' | 'ignored-nav' | 'ignored-other' | 'hidden' | 'too-long'
   /** Present on `human-verification` events; true while a verification or confirmation popup is visible. */
   humanVerificationActive?: boolean
   humanVerificationMessage?: string

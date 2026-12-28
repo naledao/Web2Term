@@ -426,6 +426,7 @@ export interface SessionRuntimeOptions {
   onTerminalNotesSaved: (owner: TerminalNotesOwner) => void
   onPendingQuestionsChanged: (id: string, platformId: string, count: number) => void
   onHumanVerificationChanged?: (id: string, platformId: string, active: boolean, kind?: PageHumanVerificationKind) => void
+  onUsageLimitChanged?: (id: string, platformId: string, active: boolean) => void
   onTaskCompleted: (id: string, groupId?: string) => boolean | void
   onActivate: (id: string) => void
   /**
@@ -1126,6 +1127,10 @@ export class SessionRuntime {
         try { return await this.enqueueTaskResult(text, context, operation.abort.signal, () => this.taskToolCurrent(context),
           context.stepId + ':' + context.sourceMessageId, { commandResult: context.tool === 'command', dotToolMessageId: context.sourceMessageId }, context) }
         finally { if (this.legacyToolSend === operation) this.legacyToolSend = null }
+      },
+      usageLimitSummary: () => {
+        const limit = this.activeEmbed().embed?.getUsageLimit?.()
+        return limit ? formatUsageLimitSummary(limit, this.activePlatform.label) : null
       },
       taskTools: {
         current: context => this.taskToolCurrent(context),
@@ -1897,7 +1902,11 @@ export class SessionRuntime {
             this.notifyUsageLimit(platform.label, limit)
           }
         }
-        if (isActive() && this._groupId) this.options.onGroupUsageLimitChanged?.()
+        if (isActive()) {
+          if (!this.disposed) this.options.onUsageLimitChanged?.(this.id, platform.id, Boolean(limit))
+          this.options.onSummaryChanged()
+          if (this._groupId) this.options.onGroupUsageLimitChanged?.()
+        }
       },
       onUsageLimitBlocked: (limit, groupTurnId) => {
         if (!isCurrent()) return
@@ -1905,6 +1914,8 @@ export class SessionRuntime {
         this.focusChat.stop(platform.id)
         if (this.matchesActiveGroupTurn(entry, groupTurnId)) {
           this.interruptGroupTurn(entry, formatUsageLimitSummary(limit, platform.label))
+        } else if (this.groupTask?.entry === entry && (!groupTurnId || groupTurnId === this.groupTask.originTurnId)) {
+          this.clearGroupTask(entry)
         }
       },
       onHumanVerification: verification => {
@@ -2462,8 +2473,11 @@ export class SessionRuntime {
       this.options.onHumanVerificationChanged?.(this.id, previousPlatformId, false)
       const activeVerification = embed.getHumanVerification()
       this.options.onHumanVerificationChanged?.(this.id, platformId, Boolean(activeVerification), activeVerification?.kind)
+      this.options.onUsageLimitChanged?.(this.id, previousPlatformId, false)
+      this.options.onUsageLimitChanged?.(this.id, platformId, Boolean(embed.getUsageLimit?.()))
     }
     if (this._groupId) {
+      this.options.onGroupUsageLimitChanged?.()
       this.options.onGroupHumanVerificationChanged?.()
       this.options.onGroupLoginRequiredChanged?.()
     }
@@ -2980,6 +2994,8 @@ export class SessionRuntime {
       hasLoadedChatPages: [...this.embeds.values()].some(page => !!page.embed?.contents()),
       humanVerification: Boolean(entry.embed?.getHumanVerification()),
       ...(entry.embed?.getHumanVerification()?.kind ? { humanVerificationKind: entry.embed.getHumanVerification()!.kind } : {}),
+      usageLimit: Boolean(entry.embed?.getUsageLimit?.()),
+      ...(entry.embed?.getUsageLimit?.()?.resetLabel ? { usageLimitResetLabel: entry.embed.getUsageLimit()!.resetLabel } : {}),
       compacting: [...this.compactions.values()].some(task => task.inProgress && !task.isExport && !task.isAccountHandoff),
       generatingHandoff: [...this.compactions.values()].some(task => task.inProgress && task.isExport && !task.isAccountHandoff),
       handingOffAccount: [...this.compactions.values()].some(task => task.inProgress && task.isAccountHandoff),
@@ -3070,12 +3086,14 @@ export class SessionRuntime {
       this.embeds.set(entry.platform.id, { ...entry, embed: null, lastLoginRequiredKey: '', terminalModeEnabled: embed.getInterceptorStatus().enabled })
       embed.destroy(window)
       this.options.onHumanVerificationChanged?.(this.id, entry.platform.id, false)
+      this.options.onUsageLimitChanged?.(this.id, entry.platform.id, false)
     }
     this.activeHumanVerifications.clear()
     this.usageLimitNotifications.clear()
     this.refreshChatGptBackgroundRendering?.()
     this.options.onSummaryChanged()
     if (this._groupId) {
+      this.options.onGroupUsageLimitChanged?.()
       this.options.onGroupHumanVerificationChanged?.()
       this.options.onGroupLoginRequiredChanged?.()
     }
@@ -7882,6 +7900,11 @@ export class SessionRuntime {
             : `${platformLabel} 需要完成真人验证，请切入成员视图验证后自动继续…`)
           return 'busy'
         }
+        const usageLimit = embed.getUsageLimit?.()
+        if (usageLimit) {
+          request.onFailureReason?.('usage-limit')
+          return 'unavailable'
+        }
         if (contents.isLoadingMainFrame()) {
           interceptorWaitStartedAt = null
           loadWaitStartedAt ??= Date.now()
@@ -8435,6 +8458,7 @@ export class SessionRuntime {
     this.disposed = true
     this.activeHumanVerifications.clear()
     this.options.onHumanVerificationChanged?.(this.id, this.activePlatformId, false)
+    this.options.onUsageLimitChanged?.(this.id, this.activePlatformId, false)
     this.refreshChatGptBackgroundRendering?.()
     this.remoteRipgrep.observe(null)
     this.options.desktopCoordinator?.releaseSession(this.id)
@@ -8645,10 +8669,15 @@ export class SessionRuntime {
   }
 
   private notifyUsageLimit(platformLabel: string, limit: PageUsageLimit): void {
+    if (this.disposed) return
     const window = this.window
     if (this.active && window && !window.isDestroyed() && window.isFocused()) return
+    if (window && !window.isDestroyed() && (!this.active || !window.isFocused()) && typeof window.flashFrame === 'function') {
+      window.flashFrame(true)
+    }
     const title = formatUsageLimitSummary(limit, platformLabel)
-    const body = limit.message
+    const label = this.customTitle.trim()
+    const body = `${label ? `「${label}」` : ''}${limit.message}，点击前往查看`
     const target = this.notificationTarget()
     showDesktopNotification(target, title, body, () => { this.focusNotification(target) })
   }

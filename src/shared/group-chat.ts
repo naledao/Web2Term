@@ -472,6 +472,7 @@ export interface GroupSummary {
   /** Subset of humanVerificationCount representing manual confirmation modals (e.g. terms dialogs). */
   humanConfirmationCount?: number
   loginRequiredCount?: number
+  usageLimitCount?: number
   pendingRosterChangeCount: number
   brokenRoleCount: number
   dispatchMode: GroupDispatchMode

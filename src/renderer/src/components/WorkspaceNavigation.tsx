@@ -110,6 +110,10 @@ export default function WorkspaceNavigation({ sessions, groups = [], projects, a
     const hvSuffix = item.humanVerification ? (isConfirmation ? ' · 需手动确认' : ' · 需真人验证') : ''
     const hvLabel = isConfirmation ? '需要手动确认弹窗' : '需要完成真人验证'
     const hvBadge = isConfirmation ? '确认' : '验证'
+    const limitLabel = item.usageLimitResetLabel
+      ? `消息额度已用完（恢复时间：${item.usageLimitResetLabel}）`
+      : '消息额度已用完'
+    const limitSuffix = item.usageLimit ? ` · ${limitLabel}` : ''
     return <div key={item.id}
     className={'workspace-navigation__chat' + (item.id === activeId ? ' is-active' : '')}
     draggable={renaming !== item.id}
@@ -122,12 +126,14 @@ export default function WorkspaceNavigation({ sessions, groups = [], projects, a
         if (event.key === 'Escape') { saving.current = true; setRenaming(null) }
       }} /> : <>
       <button type="button" className="workspace-navigation__chat-link" aria-current={item.id === activeId ? 'page' : undefined}
-        title={`${item.title}\n${platformById(item.platformId)?.label ?? item.platformId} · ${item.target}${badge?.suffix ?? ''}${hvSuffix}${item.taskRunning ? ' · 执行中' : ''}${item.activeBackgroundTaskCount ? ` · ${item.activeBackgroundTaskCount} 个后台任务运行中` : ''}`}
+        title={`${item.title}\n${platformById(item.platformId)?.label ?? item.platformId} · ${item.target}${badge?.suffix ?? ''}${hvSuffix}${limitSuffix}${item.taskRunning ? ' · 执行中' : ''}${item.activeBackgroundTaskCount ? ` · ${item.activeBackgroundTaskCount} 个后台任务运行中` : ''}`}
         onClick={() => void run(async () => { if (!await window.api.openManagedSession(item.id)) throw new Error('对话已关闭，请重新选择。') })}
         onDoubleClick={() => rename(item)}>
         <span className="workspace-navigation__title">{item.title || '本地'}</span>
         {item.humanVerification ? <span className="workspace-navigation__verify" role="alert"
           aria-label={hvLabel} title={hvLabel}>{hvBadge}</span> : null}
+        {item.usageLimit ? <span className="workspace-navigation__limit" role="alert"
+          aria-label={limitLabel} title={limitLabel}>额度</span> : null}
         {badge ? <span className="workspace-navigation__compacting" role="status"
           aria-label={badge.status} title={badge.status}>
           <span className="workspace-navigation__compacting-spinner" aria-hidden="true" />{badge.label}
@@ -161,9 +167,10 @@ export default function WorkspaceNavigation({ sessions, groups = [], projects, a
         ? '需要手动确认弹窗'
         : '需要完成真人验证或手动确认弹窗'
     const groupHvBadge = confirmHv <= 0 ? '验证' : confirmHv >= totalHv ? '确认' : '待处理'
+    const totalLimit = group.usageLimitCount ?? 0
     return <div key={'group:' + group.id} className={'workspace-navigation__chat' + (isActive ? ' is-active' : '')}>
       <button type="button" className="workspace-navigation__chat-link" aria-current={isActive ? 'page' : undefined}
-        title={`${group.title}\n群聊（预览） · ${group.memberCount} 个 Agent${group.taskRunning ? ' · 运行中' : ''}${group.loginRequiredCount ? ` · ${group.loginRequiredCount} 个需登录` : ''}${totalHv ? ` · ${totalHv} 个${groupHvTitle}` : ''}${group.pendingQuestionCount > 0 ? ` · ${group.pendingQuestionCount} 个待回答` : ''}${group.brokenRoleCount > 0 ? ` · ${group.brokenRoleCount} 位职责引用失效` : group.pendingRosterChangeCount > 0 ? ` · ${group.pendingRosterChangeCount} 项职责待同步` : ''}`}
+        title={`${group.title}\n群聊（预览） · ${group.memberCount} 个 Agent${group.taskRunning ? ' · 运行中' : ''}${group.loginRequiredCount ? ` · ${group.loginRequiredCount} 个需登录` : ''}${totalHv ? ` · ${totalHv} 个${groupHvTitle}` : ''}${totalLimit ? ` · ${totalLimit} 个消息额度已用完` : ''}${group.pendingQuestionCount > 0 ? ` · ${group.pendingQuestionCount} 个待回答` : ''}${group.brokenRoleCount > 0 ? ` · ${group.brokenRoleCount} 位职责引用失效` : group.pendingRosterChangeCount > 0 ? ` · ${group.pendingRosterChangeCount} 项职责待同步` : ''}`}
         onClick={() => void run(async () => { if (!await window.api.openGroup(group.id)) throw new Error('群聊已关闭或已归档。') })}>
         <Icon kind="group" />
         <span className="workspace-navigation__title">{group.title || '群聊'}</span>
@@ -174,6 +181,9 @@ export default function WorkspaceNavigation({ sessions, groups = [], projects, a
         {totalHv ? <span className="workspace-navigation__verify" role="alert"
           title={`${totalHv} 个成员${groupHvTitle}`}
           aria-label={`${totalHv} 个成员${groupHvTitle}`}>{groupHvBadge}{totalHv > 1 ? totalHv : ''}</span> : null}
+        {totalLimit ? <span className="workspace-navigation__limit" role="alert"
+          title={`${totalLimit} 个成员消息额度已用完`}
+          aria-label={`${totalLimit} 个成员消息额度已用完`}>额度{totalLimit > 1 ? totalLimit : ''}</span> : null}
         {group.pendingQuestionCount > 0 ? <span className="workspace-navigation__question" title={`${group.pendingQuestionCount} 个待回答问题`} aria-label={`${group.pendingQuestionCount} 个待回答问题`}>?{group.pendingQuestionCount > 1 ? group.pendingQuestionCount : ''}</span> : null}
         {group.pendingExecutionCount > 0 ? <span className="workspace-navigation__unseen" title={`${group.pendingExecutionCount} 个待审批请求`}>{group.pendingExecutionCount}</span> : null}
         {group.brokenRoleCount > 0 ? <span className="workspace-navigation__role-sync is-broken" title={`${group.brokenRoleCount} 位成员职责引用已失效`} aria-label={`${group.brokenRoleCount} 位成员职责引用已失效`}>!{group.brokenRoleCount > 1 ? group.brokenRoleCount : ''}</span>
