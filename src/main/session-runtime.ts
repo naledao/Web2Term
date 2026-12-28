@@ -368,6 +368,7 @@ export interface SessionRuntimeOptions {
   prepareGroupQuestionTurn?: (questionMessageId: string, fromGroupModal: boolean) => string | undefined
   onGroupQuestionAnswered?: (groupTurnId: string, answerText: string, conversationId: string | null) => boolean
   onGroupQuestionTurnCancelled?: (groupTurnId: string) => void
+  onGroupQuestionDismissed?: (questionMessageId: string) => void
   onGroupDirectUserMessage?: (text: string) => void
   onGroupExecutionChanged?: (records: ExecutionRecord[]) => void
   onGroupPendingQuestionChanged?: () => void
@@ -5808,6 +5809,7 @@ export class SessionRuntime {
     const status = await this.embed.cancelQuestion(messageId)
     if (task?.conversationId && question?.messageId === messageId) this.taskCoordinator.questionState({ sessionId: this.id,
       platformId: task.platformId, conversationId: task.conversationId, taskId: task.id, generation: task.generation }, messageId, 'dismissed')
+    if (this._groupId) this.options.onGroupQuestionDismissed?.(messageId)
     return status
   }
 

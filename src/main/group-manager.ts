@@ -1824,9 +1824,18 @@ export class GroupManager {
     const runtime = this.deps.getRuntime(sessionId)
     if (!runtime || runtime.isDisposed()) throw new Error('Agent 会话不可用。')
     await runtime.cancelQuestionFromGroup(messageId, owner)
-    this.questionOrigins.delete(this.questionOriginKey(sessionId, messageId))
+    this.clearQuestionState(sessionId, messageId)
     this.deps.onGroupsChanged()
     this.deps.onGroupSnapshotChanged(groupId)
+  }
+
+  clearQuestionState(sessionId: string, messageId: string): void {
+    this.questionOrigins.delete(this.questionOriginKey(sessionId, messageId))
+    for (const [turnId, pending] of this.pendingQuestionTurns) {
+      if (pending.sessionId === sessionId && pending.questionMessageId === messageId) {
+        this.pendingQuestionTurns.delete(turnId)
+      }
+    }
   }
 
   prepareQuestionTurn(sessionId: string, questionMessageId: string, fromGroupModal = false): string | undefined {
@@ -1864,8 +1873,7 @@ export class GroupManager {
   ): boolean {
     const pending = this.pendingQuestionTurns.get(groupTurnId)
     if (!pending || pending.sessionId !== sessionId) return false
-    this.pendingQuestionTurns.delete(groupTurnId)
-    this.questionOrigins.delete(this.questionOriginKey(sessionId, pending.questionMessageId))
+    this.clearQuestionState(sessionId, pending.questionMessageId)
     const group = this.deps.store.getGroup(pending.groupId)
     const agent = this.deps.store.getAgent(pending.agentId)
     if (!group || group.archivedAt !== null || this.archiving.has(group.id) || this.resetting.has(group.id) ||
