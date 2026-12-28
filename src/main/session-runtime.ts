@@ -355,9 +355,19 @@ export interface SessionRuntimeOptions {
     groupTurnId?: string,
     externalReplyId?: string | null,
     conversationId?: string | null,
-    options?: { interim?: boolean; waitingReason?: string }
+    options?: {
+      interim?: boolean
+      waitingReason?: string
+      keepTaskOpen?: boolean
+      continueTask?: boolean
+      endTask?: boolean
+      taskCompleted?: boolean
+    }
   ) => string | undefined
   onGroupTurnResumed?: (groupTurnId: string) => void
+  onGroupTaskContinued?: (text: string, conversationId: string | null, reason: 'user' | 'clarification' | 'auto') => string | undefined
+  onGroupTaskConversationBound?: (conversationId: string) => void
+  onGroupTaskCleared?: () => void
   onGroupSendAnchored?: (groupTurnId: string, conversationId: string | null, baselineReplyId: string | null) => void
   onGroupTurnConversationBound?: (groupTurnId: string, conversationId: string) => void
   onGroupLateReplyAvailable?: (groupTurnId: string | undefined, conversationId: string | null, baselineReplyId: string | null, externalReplyId: string) => void
@@ -658,12 +668,21 @@ export class SessionRuntime {
     id: string
     entry: PlatformEmbed
     conversationId: string | null
+    acceptUnscopedReply?: boolean
+    matchOriginTurnId?: string
     deferredReply?: {
       messageId: string
       text: string
       externalReplyId: string | null
       conversationId: string | null
+      completed?: boolean
     } | null
+  } | null = null
+  private groupTask: {
+    entry: PlatformEmbed
+    conversationId: string | null
+    originTurnId: string
+    lastExternalReplyId: string | null
   } | null = null
   private readonly groupExecutionOwners = new Map<string, string>()
   private groupExecutionStartedAt = Date.now()
@@ -1511,6 +1530,13 @@ export class SessionRuntime {
               this.options.onGroupTurnConversationBound?.(turn.id, nextState.conversationId)
             } else this.interruptGroupTurn(entry)
           }
+          const task = this.groupTask
+          if (task?.entry === entry && task.conversationId !== nextState.conversationId) {
+            if (task.conversationId === null && nextState.conversationId) {
+              task.conversationId = nextState.conversationId
+              this.options.onGroupTaskConversationBound?.(nextState.conversationId)
+            } else this.clearGroupTask(entry)
+          }
           if (nextState.conversationId && nextState.title) entry.title = nextState.title
           const loginKey = nextState.loginRequired ? `${nextState.loginRequired.host}${nextState.loginRequired.path}` : ''
           if (loginKey !== (entry.lastLoginRequiredKey ?? '')) {
@@ -1606,8 +1632,19 @@ export class SessionRuntime {
             (groupSend.request.sendAttemptToken && submission?.id === 'user:group:' + groupSend.request.sendAttemptToken)
           )
         )
+        let continuedGroupTask = false
         if (isActive() && groupSend?.entry === entry && matchesGroupSend) {
           this.groupTurn = { id: groupSend!.request.groupTurnId, entry, conversationId: entry.conversationId }
+          if (!entry.embed?.isDotPage?.()) {
+            this.groupTask = {
+              entry,
+              conversationId: entry.conversationId,
+              originTurnId: groupSend!.request.groupTurnId,
+              lastExternalReplyId: null
+            }
+          } else {
+            this.clearGroupTask(entry)
+          }
         } else if (isActive() && groupClarificationTurnId) {
           const claimed = this.options.onGroupQuestionAnswered?.(
             groupClarificationTurnId,
@@ -1616,16 +1653,33 @@ export class SessionRuntime {
           ) === true
           if (claimed) {
             this.groupTurn = { id: groupClarificationTurnId, entry, conversationId: entry.conversationId }
+            if (!entry.embed?.isDotPage?.()) {
+              const previousReplyId = this.groupTask && this.groupTask.entry === entry && this.groupTask.conversationId === entry.conversationId
+                ? this.groupTask.lastExternalReplyId
+                : null
+              this.groupTask = {
+                entry,
+                conversationId: entry.conversationId,
+                originTurnId: groupClarificationTurnId,
+                lastExternalReplyId: previousReplyId
+              }
+            }
           } else {
             this.interruptGroupTurn(entry, '已在原网页提交了问题回答，已中断群聊监听。可点「核对/同步」查看原网页回复。')
           }
         } else if (isActive() && !groupSubmission) {
-          const reason = scheduledRunId !== undefined || submission?.id.startsWith('user:scheduled:') === true
-            ? '定时任务触发了新消息，已中断群聊监听。可点「核对/同步」查看原网页回复。'
-            : submission?.kind === 'clarification'
-              ? '已在原网页提交了问题回答，已中断群聊监听。可点「核对/同步」查看原网页回复。'
-              : '在原网页手动发送了新消息，已中断群聊监听。可点「核对/同步」查看原网页回复。'
-          this.interruptGroupTurn(entry, reason)
+          const isScheduled = scheduledRunId !== undefined || submission?.id.startsWith('user:scheduled:') === true
+          if (!isScheduled && !editToken && !reviewToken &&
+            this.continueGroupTaskFromUser(entry, cleanFocusUserText(text), submission?.kind === 'clarification' ? 'clarification' : 'user')) {
+            continuedGroupTask = true
+          } else {
+            const reason = isScheduled
+              ? '定时任务触发了新消息，已中断群聊监听。可点「核对/同步」查看原网页回复。'
+              : submission?.kind === 'clarification'
+                ? '已在原网页提交了问题回答，已中断群聊监听。可点「核对/同步」查看原网页回复。'
+                : '在原网页手动发送了新消息，已中断群聊监听。可点「核对/同步」查看原网页回复。'
+            this.interruptGroupTurn(entry, reason)
+          }
         }
         if (platform.id === 'chatgpt' && entry.conversationId?.startsWith('dot:') && !entry.embed?.getInterceptorStatus().enabled) {
           if (!groupSubmission && this._groupId) this.options.onGroupDirectUserMessage?.(cleanFocusUserText(text))
@@ -1659,7 +1713,7 @@ export class SessionRuntime {
         const turnId = editToken && revision
           ? this.focusChat.revise(platform.id, revision.conversationId, text, revision.turnIds, revision.messageIds, referencedSkills)
           : this.focusChat.begin(platform.id, entry.conversationId, text, files, referencedSkills, ...(reviewToken ? [true as const] : []))
-        if (isActive() && !editToken && !automatic && !groupSubmission && this._groupId) {
+        if (isActive() && !editToken && !automatic && !groupSubmission && !continuedGroupTask && this._groupId) {
           this.options.onGroupDirectUserMessage?.(cleanFocusUserText(text))
         }
         if (editToken && revision) revision.acknowledged = true
@@ -1788,7 +1842,7 @@ export class SessionRuntime {
         this.recordRecentToolInstruction('read_tool_prompt', call.conversationId, call.messageId, call.rawJson)
         this.toolPromptReads.receive(call)
       },
-      onAssistantMessage: (messageId, text, fallback, dotReplyAnchor, groupTurnId) => {
+      onAssistantMessage: (messageId, text, fallback, dotReplyAnchor, groupTurnId, taskCompleted) => {
         if (!isCurrent()) return
         if (platform.id === 'chatgpt' && entry.conversationId?.startsWith('dot:')) {
           if (this.focusChat.settled(platform.id, messageId, text, { appendReply: true, anchorMessageId: dotReplyAnchor })) {
@@ -1799,7 +1853,7 @@ export class SessionRuntime {
         }
         this.captureConversationMessage(platform.id, 'assistant', text, messageId)
         this.focusChat.settled(platform.id, messageId, text, fallback ? { fallback: true } : undefined)
-        if (isActive()) this.reportGroupReply(entry, messageId, text, groupTurnId)
+        if (isActive()) this.reportGroupReply(entry, messageId, text, groupTurnId, taskCompleted === true)
         this.noteAutonomousReply(platform.id, messageId, 'response')
       },
       onGroupReplySettled: (groupTurnId, messageId, text) => { if (isActive()) this.reportGroupReply(entry, messageId, text, groupTurnId) },
@@ -1810,7 +1864,7 @@ export class SessionRuntime {
         if (!isCurrent()) return
         this.conversationReview?.stop(this.reviewOwner(platform.id, entry.conversationId))
         this.focusChat.stop(platform.id)
-        if (groupTurnId && groupTurnId === this.groupTurn?.id) this.interruptGroupTurn(entry, error)
+        if (this.matchesActiveGroupTurn(entry, groupTurnId)) this.interruptGroupTurn(entry, error)
       },
       onLateReplyAvailable: (groupTurnId, baselineReplyId, messageId) => {
         if (isActive() && this._groupId) this.options.onGroupLateReplyAvailable?.(groupTurnId, entry.conversationId, baselineReplyId, messageId)
@@ -1825,7 +1879,7 @@ export class SessionRuntime {
         if (!isCurrent()) return
         this.conversationReview?.stop(this.reviewOwner(platform.id, entry.conversationId))
         this.focusChat.stop(platform.id)
-        if (groupTurnId === this.groupTurn?.id) this.interruptGroupTurn(entry, error)
+        if (this.matchesActiveGroupTurn(entry, groupTurnId)) this.interruptGroupTurn(entry, error)
       },
       onReplyRerun: () => {
         if (isCurrent()) this.focusChat.rerunReply(platform.id)
@@ -1849,7 +1903,7 @@ export class SessionRuntime {
         if (!isCurrent()) return
         this.conversationReview?.stop(this.reviewOwner(platform.id, entry.conversationId))
         this.focusChat.stop(platform.id)
-        if (groupTurnId && groupTurnId === this.groupTurn?.id) {
+        if (this.matchesActiveGroupTurn(entry, groupTurnId)) {
           this.interruptGroupTurn(entry, formatUsageLimitSummary(limit, platform.label))
         }
       },
@@ -2000,6 +2054,7 @@ export class SessionRuntime {
       onTaskCompleted: (messageId, source) => {
         if (!isActive()) return
         this.finalizeDeferredGroupTurn(entry, messageId)
+        this.clearGroupTask(entry)
         this.refreshRemoteRipgrep()
         const capability = this.getComputerUseCapability(platform.id)
         if (capability.scopeSupported && capability.computerUseEnabled) {
@@ -4260,6 +4315,10 @@ export class SessionRuntime {
         }
         const dotScope = !resultOptions?.dotBackgroundResult && resultOptions?.dotToolMessageId ? embed.getDotDeliveryScope() : null
         const outcome = await embed.sendTaskResult(text, item.owner.conversationId ?? '', queueSignal, current, resultOptions)
+        if (outcome === 'ok') {
+          const entry = this.embeds.get(item.owner.platformId)
+          if (entry) this.wakeGroupTask(entry, item.owner.conversationId)
+        }
         if (outcome === 'stuck' && dotScope && resultOptions?.dotToolMessageId) {
           this.blockedDotDeliveries.set(item.id, {
             owner: { ...item.owner }, dotToolMessageId: resultOptions.dotToolMessageId,
@@ -4344,6 +4403,10 @@ export class SessionRuntime {
         }
         const dotScope = rawOptions?.dotToolMessageId ? embed.getDotDeliveryScope() : null
         const outcome = await embed.sendRaw(text, rawOptions && { ...rawOptions })
+        if (outcome === 'ok') {
+          const entry = this.embeds.get(item.owner.platformId)
+          if (entry) this.wakeGroupTask(entry, rawOptions?.conversationId ?? item.owner.conversationId)
+        }
         if (outcome === 'stuck' && dotScope && rawOptions?.dotToolMessageId) {
           this.blockedDotDeliveries.set(item.id, {
             owner: { ...item.owner }, dotToolMessageId: rawOptions.dotToolMessageId,
@@ -4371,7 +4434,12 @@ export class SessionRuntime {
           await this.tryRestoreGeminiPreferredModel(embed, item.owner, queueSignal, current, { trigger: 'result' })
           if (!current() || queueSignal.aborted) return 'stale'
         }
-        return embed.sendTaskObservation(text, item.owner.conversationId ?? '', queueSignal, attachments, imageId, current, dotToolMessageId)
+        const outcome = await embed.sendTaskObservation(text, item.owner.conversationId ?? '', queueSignal, attachments, imageId, current, dotToolMessageId)
+        if (outcome === 'ok') {
+          const entry = this.embeds.get(item.owner.platformId)
+          if (entry) this.wakeGroupTask(entry, item.owner.conversationId)
+        }
+        return outcome
       },
       describeFailure: () => '截图结果可能已经提交，请先核对原始对话。', cancelled: () => 'stale', signal,
       ...(sourceId ? { dedupeKey: `observation:${owner.sessionId}:${owner.platformId}:${owner.conversationId}:${sourceId}` } : {})
@@ -4451,7 +4519,12 @@ export class SessionRuntime {
           await this.tryRestoreGeminiPreferredModel(embed, item.owner, queueSignal, current, { trigger: 'result' })
           if (queueSignal.aborted || !current()) return 'cancelled'
         }
-        return embed.sendFileResult(result, token, current, queueSignal, messageId, undefined, onFailureReason)
+        const outcome = await embed.sendFileResult(result, token, current, queueSignal, messageId, undefined, onFailureReason)
+        if (outcome === 'ok') {
+          const entry = this.embeds.get(item.owner.platformId)
+          if (entry) this.wakeGroupTask(entry, item.owner.conversationId)
+        }
+        return outcome
       },
       describeFailure: () => '文件结果可能已经提交，请先核对原始对话，再决定是否跳过队首消息。',
       cancelled: () => 'cancelled', aborted: result => result === 'unknown' || result === 'stuck' || result === 'upload-failed' ? result : 'cancelled', signal,
@@ -7945,25 +8018,93 @@ export class SessionRuntime {
     this.options.onGroupTurnResumed?.(turn.id)
   }
 
+  private isCompletedGroupReplyText(text: string): boolean {
+    return /^(?:#{1,6}\s*)?(?:\*\*)?(?:【任务完成】|任务完成(?=$|[\s。！!：:]))/.test(text.trimStart())
+  }
+
+  private matchesActiveGroupTurn(entry: PlatformEmbed, groupTurnId?: string): boolean {
+    const turn = this.groupTurn
+    if (!turn || turn.entry !== entry) return false
+    if (!groupTurnId) return turn.acceptUnscopedReply === true
+    return turn.id === groupTurnId || (turn.matchOriginTurnId !== undefined && turn.matchOriginTurnId === groupTurnId)
+  }
+
+  private clearGroupTask(entry?: PlatformEmbed): void {
+    if (!this.groupTask) return
+    if (entry && this.groupTask.entry !== entry) return
+    this.groupTask = null
+    this.options.onGroupTaskCleared?.()
+  }
+
+  private continueGroupTaskFromUser(
+    entry: PlatformEmbed,
+    text: string,
+    reason: 'user' | 'clarification'
+  ): boolean {
+    if (this.disposed || !this._groupId || this.taskEnded || entry.embed?.isDotPage?.()) return false
+    const task = this.groupTask
+    if (!task || task.entry !== entry || task.conversationId !== entry.conversationId) return false
+    const continuationTurnId = this.options.onGroupTaskContinued?.(text, entry.conversationId, reason)
+    if (!continuationTurnId) return false
+    this.groupTurn = {
+      id: continuationTurnId,
+      entry,
+      conversationId: entry.conversationId,
+      acceptUnscopedReply: true
+    }
+    this.groupTask = {
+      ...task,
+      originTurnId: continuationTurnId
+    }
+    return true
+  }
+
+  private wakeGroupTask(entry: PlatformEmbed, conversationId: string | null): void {
+    if (this.disposed || !this._groupId || this.taskEnded || this.groupTurn) return
+    if (entry !== this.activeEmbed() || entry.embed?.isDotPage?.()) return
+    const task = this.groupTask
+    if (!task || task.entry !== entry || task.conversationId !== conversationId || task.conversationId !== entry.conversationId) return
+    const continuationTurnId = this.options.onGroupTaskContinued?.('', entry.conversationId, 'auto')
+    if (!continuationTurnId) return
+    this.groupTurn = {
+      id: continuationTurnId,
+      entry,
+      conversationId: entry.conversationId,
+      acceptUnscopedReply: true,
+      matchOriginTurnId: task.originTurnId
+    }
+  }
+
   private finalizeDeferredGroupTurn(entry: PlatformEmbed, messageId?: string): void {
     const turn = this.groupTurn
     const deferred = turn?.deferredReply
     if (!turn || !deferred || turn.entry !== entry) return
     if (messageId !== undefined && deferred.messageId !== messageId) return
+    const isDot = entry.embed?.isDotPage?.() === true
+    const isCompleted = deferred.completed === true || this.isCompletedGroupReplyText(deferred.text)
+    const isHandoff = !isDot && this.options.shouldEndGroupTaskOnReply?.(deferred.text) === true
+    const releasesBarrier = !isDot && this.options.willReleaseGroupJoinBarrier?.(turn.id) === true
+    const shouldEndTask = isDot || isCompleted || isHandoff || releasesBarrier
     this.groupTurn = null
-    const releasesBarrier = !entry.embed?.isDotPage?.() && this.options.willReleaseGroupJoinBarrier?.(turn.id) === true
     const groupId = this.options.onGroupAssistantSettled?.(
       deferred.text,
       turn.id,
       deferred.externalReplyId,
       deferred.conversationId,
-      { interim: false }
+      { interim: false, keepTaskOpen: !shouldEndTask, endTask: shouldEndTask, taskCompleted: isCompleted }
     )
+    if (shouldEndTask) {
+      if (this.groupTask?.entry === entry) this.groupTask = null
+    } else {
+      this.groupTask = {
+        entry,
+        conversationId: deferred.conversationId ?? entry.conversationId,
+        originTurnId: turn.matchOriginTurnId ?? turn.id,
+        lastExternalReplyId: deferred.externalReplyId ?? deferred.messageId
+      }
+    }
     if (groupId) entry.groupTimelineReply = { messageId: deferred.messageId, groupId }
-    entry.groupHandoffReply = !entry.embed?.isDotPage?.() &&
-      (this.options.shouldEndGroupTaskOnReply?.(deferred.text) === true || releasesBarrier)
-      ? deferred.messageId
-      : undefined
+    entry.groupHandoffReply = (isHandoff || releasesBarrier) ? deferred.messageId : undefined
   }
 
   private reconcileDeferredGroupTurn(): void {
@@ -7975,32 +8116,25 @@ export class SessionRuntime {
     this.finalizeDeferredGroupTurn(turn.entry)
   }
 
-  private reportGroupReply(entry: PlatformEmbed, messageId: string, text: string, groupTurnId?: string): void {
+  private reportGroupReply(entry: PlatformEmbed, messageId: string, text: string, groupTurnId?: string, taskCompleted = false): void {
     if (!this._groupId) return
-    let isHandoff: boolean | undefined
-    let releasesBarrier = false
-    if (groupTurnId) {
-      if (this.groupTurn?.id !== groupTurnId || this.groupTurn.entry !== entry) {
-        console.info('[group] runtime reply dropped', {
-          sessionId: this.id,
-          groupId: this._groupId,
-          groupTurnId,
-          activeTurnId: this.groupTurn?.id ?? null,
-          sameEntry: this.groupTurn?.entry === entry
-        })
-        return
-      }
-      isHandoff = !entry.embed?.isDotPage?.() && this.options.shouldEndGroupTaskOnReply?.(text) === true
-      if (!isHandoff) {
+    const isDot = entry.embed?.isDotPage?.() === true
+    const isCompleted = taskCompleted || this.isCompletedGroupReplyText(text)
+    const activeTurn = this.groupTurn
+    if (activeTurn && activeTurn.entry === entry && this.matchesActiveGroupTurn(entry, groupTurnId)) {
+      const turnId = activeTurn.id
+      const isHandoff = !isDot && this.options.shouldEndGroupTaskOnReply?.(text) === true
+      if (!isHandoff && !isCompleted) {
         const waitingReason = this.pendingGroupContinuationReason(entry)
         if (waitingReason) {
-          this.groupTurn.deferredReply = {
+          activeTurn.deferredReply = {
             messageId,
             text,
             externalReplyId: messageId || null,
-            conversationId: entry.conversationId
+            conversationId: entry.conversationId,
+            completed: false
           }
-          const groupId = this.options.onGroupAssistantSettled?.(text, groupTurnId, messageId || null, entry.conversationId, {
+          const groupId = this.options.onGroupAssistantSettled?.(text, turnId, messageId || null, entry.conversationId, {
             interim: true,
             waitingReason
           })
@@ -8008,22 +8142,73 @@ export class SessionRuntime {
           entry.groupHandoffReply = undefined
           return
         }
-        releasesBarrier = !entry.embed?.isDotPage?.() && this.options.willReleaseGroupJoinBarrier?.(groupTurnId) === true
       }
+      const releasesBarrier = !isDot && !isHandoff && this.options.willReleaseGroupJoinBarrier?.(turnId) === true
+      const shouldEndTask = isDot || isCompleted || isHandoff || releasesBarrier
       this.groupTurn = null
-    } else if (this.groupTurn) {
+      const groupId = this.options.onGroupAssistantSettled?.(text, turnId, messageId || null, entry.conversationId, {
+        keepTaskOpen: !shouldEndTask,
+        endTask: shouldEndTask,
+        taskCompleted: isCompleted
+      })
+      if (shouldEndTask) {
+        if (this.groupTask?.entry === entry) this.groupTask = null
+      } else {
+        this.groupTask = {
+          entry,
+          conversationId: entry.conversationId,
+          originTurnId: activeTurn.matchOriginTurnId ?? turnId,
+          lastExternalReplyId: messageId || null
+        }
+      }
+      if (groupId) entry.groupTimelineReply = { messageId, groupId }
+      entry.groupHandoffReply = (isHandoff || releasesBarrier) ? messageId : undefined
+      return
+    }
+    if (!activeTurn && !isDot && !this.taskEnded && this.groupTask &&
+      this.groupTask.entry === entry && this.groupTask.conversationId === entry.conversationId &&
+      (!groupTurnId || groupTurnId === this.groupTask.originTurnId)) {
+      if (messageId && messageId === this.groupTask.lastExternalReplyId) return
+      const isHandoff = this.options.shouldEndGroupTaskOnReply?.(text) === true
+      const shouldEndTask = isCompleted || isHandoff
+      const groupId = this.options.onGroupAssistantSettled?.(text, undefined, messageId || null, entry.conversationId, {
+        continueTask: true,
+        keepTaskOpen: !shouldEndTask,
+        endTask: shouldEndTask,
+        taskCompleted: isCompleted
+      })
+      if (shouldEndTask) {
+        this.groupTask = null
+      } else if (messageId) {
+        this.groupTask.lastExternalReplyId = messageId
+      }
+      if (groupId) entry.groupTimelineReply = { messageId, groupId }
+      entry.groupHandoffReply = isHandoff ? messageId : undefined
+      return
+    }
+    if (groupTurnId) {
+      console.info('[group] runtime reply dropped', {
+        sessionId: this.id,
+        groupId: this._groupId,
+        groupTurnId,
+        activeTurnId: activeTurn?.id ?? null,
+        sameEntry: activeTurn?.entry === entry
+      })
+      return
+    }
+    if (activeTurn) {
       if (text.includes('@')) {
         console.info('[group] runtime reply dropped: missing groupTurnId while turn active', {
           sessionId: this.id,
           groupId: this._groupId,
-          activeTurnId: this.groupTurn.id
+          activeTurnId: activeTurn.id
         })
       }
       return
     }
-    const groupId = this.options.onGroupAssistantSettled?.(text, groupTurnId, messageId || null, entry.conversationId)
+    const groupId = this.options.onGroupAssistantSettled?.(text, undefined, messageId || null, entry.conversationId)
     if (groupId) entry.groupTimelineReply = { messageId, groupId }
-    entry.groupHandoffReply = ((isHandoff ?? (!entry.embed?.isDotPage?.() && this.options.shouldEndGroupTaskOnReply?.(text) === true)) || releasesBarrier)
+    entry.groupHandoffReply = (!isDot && this.options.shouldEndGroupTaskOnReply?.(text) === true)
       ? messageId
       : undefined
   }
@@ -8063,6 +8248,7 @@ export class SessionRuntime {
   }
 
   private interruptGroupTurn(entry: PlatformEmbed, error?: string): void {
+    this.clearGroupTask(entry)
     const turn = this.groupTurn
     if (turn?.entry !== entry) return
     this.groupTurn = null
@@ -8137,6 +8323,7 @@ export class SessionRuntime {
     if (this.focusUiRecoveredTurn?.platformId === entry.platform.id) this.focusUiRecoveredTurn = null
     this.groupSend = null
     this.groupTurn = null
+    this.clearGroupTask()
     this.groupExecutionOwners.clear()
     this.groupExecutionStartedAt = Date.now()
 

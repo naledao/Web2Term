@@ -9043,7 +9043,13 @@
       }
       // A resend that gave up still ends the task, but its raw DSML never enters the transcript.
       if (!dsmlSuppressed) {
-        report({ event: 'assistant-message', messageId, text: markdown, ...(fallback ? { fallback: true } : {}) })
+        report({
+          event: 'assistant-message',
+          messageId,
+          text: markdown,
+          ...(fallback ? { fallback: true } : {}),
+          ...(completed ? { completed: true } : {})
+        })
         if (PAGE.focus?.reasoningTurnSelector) reportAiStudioReasoning(latest, messageId)
         if (fallback) watchFallbackMarkdown(latest, messageId, completion.path)
       }

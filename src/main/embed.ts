@@ -492,7 +492,7 @@ export interface EmbedHandlers {
   /** Attachments the page sent, as an estimate of the context they take, in characters. */
   onContextTraffic?(chars: number): void
   /** An assistant message that belongs in the app's conversation transcript. */
-  onAssistantMessage(messageId: string, text: string, fallback?: boolean, dotReplyAnchor?: string, groupTurnId?: string): void
+  onAssistantMessage(messageId: string, text: string, fallback?: boolean, dotReplyAnchor?: string, groupTurnId?: string, taskCompleted?: boolean): void
   onGroupReplySettled?(groupTurnId: string, messageId: string, text: string): void
   onGroupSendAnchored?(groupTurnId: string, baselineReplyId: string | null): void
   onReplyUnconfirmed?(groupTurnId: string | undefined, reason: 'send-unconfirmed' | 'reply-missing', baselineReplyId: string | null, error: string): void
@@ -3943,7 +3943,7 @@ export class ChatGptEmbed {
         if (payload.dotReplyAnchor !== undefined && (!this.interceptorOnDot || typeof payload.dotReplyAnchor !== 'string' ||
           !payload.dotReplyAnchor || payload.dotReplyAnchor.length > 512)) break
         if (payload.messageId && typeof payload.text === 'string' && payload.text.trim() !== '') {
-          this.handlers.onAssistantMessage(payload.messageId, payload.text, payload.fallback === true, payload.dotReplyAnchor, groupTurnId)
+          this.handlers.onAssistantMessage(payload.messageId, payload.text, payload.fallback === true, payload.dotReplyAnchor, groupTurnId, payload.completed === true)
         }
         break
       case 'group-reply-settled':
