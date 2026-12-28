@@ -14206,7 +14206,7 @@
       return 'ok'
     },
 
-    async answerQuestion(messageId, answer, expectedSource = null) {
+    async answerQuestion(messageId, answer, expectedSource = null, groupTurnId = null) {
       // Answers belong to the conversation; terminal mode and execution flags do not expire them.
       if (!state.pendingQuestion || state.pendingQuestion.messageId !== messageId) return 'stale'
       if (typeof answer !== 'string' || !answer.trim() || answer.length > 20000) return 'invalid-answer'
@@ -14214,12 +14214,21 @@
       const source = pending.taskSource || null
       if (expectedSource && (!source || ['sourceSubmissionId', 'taskPromptGeneration', 'pagePath', 'pageEpoch'].some(key => source[key] !== expectedSource[key]) ||
         source.pageEpoch !== computerPageEpoch || source.pagePath !== location.pathname || source.taskPromptGeneration !== state.taskPromptGeneration)) return 'stale'
+      const validGroupTurnId = typeof groupTurnId === 'string' && /^[0-9a-f-]{36}$/i.test(groupTurnId)
+        ? groupTurnId
+        : null
       if (pending.dot) {
         const composer = getComposer()
-        return composer ? submitDotText(composer, normalizeLineEndings(answer), { question: pending }) : 'no-composer'
+        return composer
+          ? submitDotText(composer, normalizeLineEndings(answer), {
+              question: pending,
+              ...(validGroupTurnId ? { scope: { group: true, token: validGroupTurnId } } : {})
+            })
+          : 'no-composer'
       }
       const ownedDraft = state.answerDraft?.messageId === messageId ? state.answerDraft.text : null
       const taskPromptGeneration = state.taskPromptGeneration
+      const replyBaselineId = lastAssistantId()
       // Keep the question's raw delivery/ownership flow. Let sendRaw acknowledge this
       // exact contract once, separately from the answer body; do not emit a second sent event.
       const injection = userPromptInjection(true)
@@ -14227,8 +14236,16 @@
       const payload = injection.prefix ? injection.prefix + USER_TEXT_SENTINEL + text : text
       const outcome = await window[STATE_KEY].sendRaw(text, ownedDraft, { injection, generation: taskPromptGeneration, path: location.pathname, question: { messageId, source } })
       if (outcome === 'ok') {
-        report({ event: 'user-message', text: answer, submissionKind: 'clarification', taskPromptGeneration, contextUsage: injection.metadata.contextUsage,
-          answeredQuestionId: messageId, questionSource: source })
+        report({
+          event: 'user-message',
+          text: answer,
+          submissionKind: 'clarification',
+          ...(validGroupTurnId ? { submissionId: 'user:group:' + validGroupTurnId, baselineReplyId: replyBaselineId || null } : {}),
+          taskPromptGeneration,
+          contextUsage: injection.metadata.contextUsage,
+          answeredQuestionId: messageId,
+          questionSource: source
+        })
       } else if (outcome === 'stuck' || outcome === 'insert-failed') {
         // A retry may replace only the text that this submission left in the composer.
         const element = getComposer()

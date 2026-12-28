@@ -111,7 +111,7 @@ export interface GroupRuntimeAdapter {
   skipExecutionFromGroup(messageId: string): Promise<void>
   answerQuestionFromGroup(messageId: string, answer: string, owner?: TaskQuestionRequest): Promise<InterceptorStatus>
   cancelQuestionFromGroup(messageId: string, owner?: TaskQuestionRequest): Promise<InterceptorStatus>
-  stopGroupGeneration(groupTurnId: string): Promise<FocusStopOutcome>
+  stopGroupGeneration(groupTurnId: string, reason?: string): Promise<FocusStopOutcome>
   detachGroupTurn?(groupTurnId: string): void
   readGroupSyncSnapshot?(options: {
     baselineReplyId?: string | null
@@ -137,6 +137,33 @@ export interface GroupTurnRequest {
   signal: AbortSignal
 }
 
+interface GroupQuestionOrigin {
+  groupId: string
+  agentId: string
+  sessionId: string
+  questionMessageId: string
+  questionSummaryText: string
+  relayDepth: number
+  batchId: string
+  serialBatchId: string | null
+  originBatchId: string | null
+  relayMode: GroupRelayActionMode | null
+  peerAgentNames: string[]
+  isRelayKind: boolean
+  userAttachmentIds: string[]
+  relayEpoch: number
+  sourceDeliveryId: string
+  sourceReplyMessageId: string
+}
+
+interface PendingQuestionTurn {
+  groupId: string
+  agentId: string
+  sessionId: string
+  questionMessageId: string
+  origin: GroupQuestionOrigin | null
+}
+
 interface RelaySourceNote {
   agentName: string
   sourceSeq: number
@@ -157,6 +184,7 @@ interface InternalDelivery extends GroupDeliveryItem {
   relaySources: RelaySourceNote[]
   userAttachmentIds: string[]
   relayEpoch: number
+  typingEpoch: number
   replyMessageId: string
   sending?: Promise<FocusSendOutcome>
   stopping?: Promise<void>
@@ -298,6 +326,7 @@ export class GroupManager {
   private readonly relayCounters = new Map<string, number>()
   private readonly relayDispatches = new Map<string, number>()
   private readonly relayEpochs = new Map<string, number>()
+  private readonly typingEpochs = new Map<string, number>()
   private readonly batchOutcomes = new Map<string, Array<{ agentName: string; status: 'done' | 'failed' | 'cancelled' }>>()
   private readonly activeReplyMessages = new Map<string, InternalDelivery>()
   private readonly archiving = new Set<string>()
@@ -308,6 +337,8 @@ export class GroupManager {
   private readonly commandWaitingReasons = new Map<string, string>()
   private readonly agentErrors = new Map<string, string>()
   private readonly syncNotices = new Map<string, Map<string, GroupSyncNotice>>()
+  private readonly questionOrigins = new Map<string, GroupQuestionOrigin>()
+  private readonly pendingQuestionTurns = new Map<string, PendingQuestionTurn>()
   private readonly roleSyncUndos = new Map<string, {
     info: GroupRoleSyncUndoInfo
     items: Array<{ agentId: string; name: string; previousPrompt: string; appliedPrompt: string }>
@@ -532,9 +563,11 @@ export class GroupManager {
       this.relayCounters.delete(groupId)
       this.relayDispatches.delete(groupId)
       this.relayEpochs.set(groupId, (this.relayEpochs.get(groupId) ?? 0) + 1)
+      this.typingEpochs.set(groupId, (this.typingEpochs.get(groupId) ?? 0) + 1)
       this.lastRoundRobinSpeaker.delete(groupId)
       this.roleSyncUndos.delete(groupId)
       this.syncNotices.delete(groupId)
+      this.clearQuestionStateForGroup(groupId)
       this.cleanupBatchOutcomes(groupId)
       for (const agent of agents) {
         this.activeReplyMessages.delete(agent.id)
@@ -577,9 +610,11 @@ export class GroupManager {
       this.relayCounters.delete(groupId)
       this.relayDispatches.delete(groupId)
       this.relayEpochs.delete(groupId)
+      this.typingEpochs.delete(groupId)
       this.lastRoundRobinSpeaker.delete(groupId)
       this.roleSyncUndos.delete(groupId)
       this.syncNotices.delete(groupId)
+      this.clearQuestionStateForGroup(groupId)
       this.cleanupBatchOutcomes(groupId)
       this.deps.onSessionsChanged()
       this.deps.onGroupsChanged()
@@ -1095,6 +1130,7 @@ export class GroupManager {
     runtime?.setGroupId(null)
     this.deps.resourceLeaseCoordinator.releaseOwner(removed.sessionId)
     this.agentErrors.delete(agentId)
+    this.clearQuestionStateForSession(removed.sessionId)
     const remainingAgents = this.deps.store.listAgents(removed.groupId)
     const knownNames = collectKnownMemberNames(remainingAgents, [
       { id: '', kind: 'removed', agentId: current.id, name: current.name, platformId: current.platformId, createdAt: 0 }
@@ -1504,7 +1540,7 @@ export class GroupManager {
   notifyComposerTyping(groupId: string): void {
     const group = this.deps.store.getGroup(groupId)
     if (!group || group.dispatchMode !== 'auto_relay') return
-    if (this.haltPendingRelays(groupId, 'composer-typing')) {
+    if (this.haltPendingRelays(groupId, 'composer-typing', { bumpRelayEpoch: false, bumpTypingEpoch: true })) {
       this.deps.onGroupSnapshotChanged(groupId)
     }
   }
@@ -1726,7 +1762,7 @@ export class GroupManager {
     let stopped: FocusStopOutcome | undefined
     try {
       if (runtime && (wasWorking || outcome === 'ok' || outcome === 'unknown' || outcome === 'stuck')) {
-        stopped = await runtime.stopGroupGeneration(item.id)
+        stopped = await runtime.stopGroupGeneration(item.id, item.interruptReason)
       }
       if ((stopped && stopped !== 'ok') || (!wasWorking && (outcome === 'unknown' || outcome === 'stuck'))) {
         throw new Error('消息可能已提交或生成尚未停止，请切入成员原始视图核对。')
@@ -1783,6 +1819,117 @@ export class GroupManager {
     await runtime.cancelQuestionFromGroup(messageId, owner)
     this.deps.onGroupsChanged()
     this.deps.onGroupSnapshotChanged(groupId)
+  }
+
+  prepareQuestionTurn(sessionId: string, questionMessageId: string, fromGroupModal = false): string | undefined {
+    const agent = this.deps.store.getAgentBySessionId(sessionId)
+    if (!agent || this.removingAgents.has(agent.id)) return undefined
+    const group = this.deps.store.getGroup(agent.groupId)
+    if (!group || group.archivedAt !== null || this.archiving.has(group.id) || this.resetting.has(group.id)) {
+      return undefined
+    }
+    const origin = this.questionOrigins.get(this.questionOriginKey(sessionId, questionMessageId)) ?? null
+    if (!origin && !fromGroupModal) return undefined
+    const turnId = randomUUID()
+    this.pendingQuestionTurns.set(turnId, {
+      groupId: group.id,
+      agentId: agent.id,
+      sessionId,
+      questionMessageId,
+      origin
+    })
+    return turnId
+  }
+
+  onAgentQuestionTurnCancelled(sessionId: string, groupTurnId: string): void {
+    const pending = this.pendingQuestionTurns.get(groupTurnId)
+    if (pending && pending.sessionId === sessionId) {
+      this.pendingQuestionTurns.delete(groupTurnId)
+    }
+  }
+
+  onAgentQuestionAnswered(
+    sessionId: string,
+    groupTurnId: string,
+    answerText: string,
+    conversationId: string | null
+  ): boolean {
+    const pending = this.pendingQuestionTurns.get(groupTurnId)
+    if (!pending || pending.sessionId !== sessionId) return false
+    this.clearQuestionState(sessionId, pending.questionMessageId)
+    const group = this.deps.store.getGroup(pending.groupId)
+    const agent = this.deps.store.getAgent(pending.agentId)
+    if (!group || group.archivedAt !== null || this.archiving.has(group.id) || this.resetting.has(group.id) ||
+      !agent || agent.groupId !== group.id || this.removingAgents.has(agent.id)) {
+      return false
+    }
+    const previousActive = this.activeReplyMessages.get(agent.id)
+    if (previousActive && !previousActive.abort.signal.aborted) {
+      if (pending.origin && previousActive.id === pending.origin.sourceDeliveryId) {
+        previousActive.abort.abort()
+        const existingReply = this.deps.store.getMessage(previousActive.replyMessageId)
+        const preservedText = existingReply?.text.trim()
+          ? existingReply.text
+          : (pending.origin.questionSummaryText || '（已向你发起提问）')
+        this.deps.store.updateMessage(previousActive.replyMessageId, {
+          text: preservedText,
+          status: 'done',
+          error: '',
+          ...(conversationId ? { conversationId } : {})
+        })
+        this.clearSyncNotice(group.id, previousActive.replyMessageId)
+        previousActive.status = 'done'
+        previousActive.waitingReason = ''
+        this.recordBatchOutcome(previousActive, 'done')
+        this.activeReplyMessages.delete(agent.id)
+        this.pruneDeliveries(group.id)
+      } else {
+        previousActive.abort.abort()
+        this.finishDelivery(previousActive, 'failed', 'stopped', '已提交问题回答，原群聊等待已结束。')
+      }
+    }
+
+    const trimmedAnswer = answerText.trim() || '（已提交回答）'
+    const userMessage = this.deps.store.appendMessage({
+      groupId: group.id,
+      senderKind: 'user',
+      senderName: `我 → ${agent.name}（回答提问）`,
+      targetAgentIds: [agent.id],
+      text: trimmedAnswer,
+      status: 'done'
+    })
+    const currentEpoch = this.relayEpochs.get(group.id) ?? 0
+    const origin = pending.origin
+    const sameEpoch = origin !== null && origin.relayEpoch === currentEpoch
+    const delivery = this.enqueueDelivery({
+      groupId: group.id,
+      agent,
+      sourceMessage: userMessage,
+      kind: sameEpoch && origin.isRelayKind ? 'relay' : 'user',
+      triggerText: trimmedAnswer,
+      triggerSenderName: '用户',
+      relayDepth: sameEpoch ? origin.relayDepth : 0,
+      force: true,
+      deliveryId: groupTurnId,
+      initialStatus: 'working',
+      batchId: sameEpoch ? origin.batchId : randomUUID(),
+      serialBatchId: sameEpoch ? origin.serialBatchId : null,
+      originBatchId: sameEpoch ? origin.originBatchId : null,
+      relayMode: sameEpoch && origin.relayMode ? origin.relayMode : undefined,
+      peerAgentNames: sameEpoch ? origin.peerAgentNames : [],
+      userAttachmentIds: sameEpoch ? origin.userAttachmentIds : []
+    }, false)
+    delivery.attempt = 1
+    delivery.coveredSeq = Math.max(agent.lastSeenGroupSeq, userMessage.contextSeq ?? userMessage.seq)
+    this.agentErrors.delete(agent.id)
+    this.activeReplyMessages.set(agent.id, delivery)
+    this.deps.store.updateMessage(delivery.replyMessageId, {
+      ...(conversationId ? { conversationId } : {}),
+      expectedPromptHint: extractGroupPromptHint(trimmedAnswer)
+    })
+    this.deps.onGroupsChanged()
+    this.deps.onGroupSnapshotChanged(group.id)
+    return true
   }
 
   /** Whether a settled reply explicitly ended this agent's turn with a valid auto-relay marker. */
@@ -2114,6 +2261,10 @@ export class GroupManager {
 
     let replyMessage: GroupMessage | null = null
     if (active && groupTurnId) {
+      const pendingQuestion = this.deps.getRuntime(sessionId)?.getPendingQuestion() ?? null
+      if (pendingQuestion && (!externalReplyId || pendingQuestion.messageId === externalReplyId)) {
+        this.recordQuestionOrigin(agent, pendingQuestion, active)
+      }
       replyMessage = this.deps.store.updateMessage(active.replyMessageId, {
         text: text.trim() || '（无文字回复）',
         status: 'done',
@@ -2145,6 +2296,7 @@ export class GroupManager {
     }
 
     const currentEpoch = this.relayEpochs.get(group.id) ?? 0
+    const currentTypingEpoch = this.typingEpochs.get(group.id) ?? 0
     if (!active || !groupTurnId || !replyMessage) {
       if (text.includes('@')) {
         console.info('[group] relay skipped: non-group-turn', {
@@ -2155,13 +2307,15 @@ export class GroupManager {
           hasReplyMessage: Boolean(replyMessage)
         })
       }
-    } else if (active.relayEpoch !== currentEpoch) {
+    } else if (active.relayEpoch !== currentEpoch || active.typingEpoch !== currentTypingEpoch) {
       console.info('[group] relay skipped: epoch-changed', {
         groupId: group.id,
         from: agent.name,
         turnId: groupTurnId,
         deliveryEpoch: active.relayEpoch,
         currentEpoch,
+        deliveryTypingEpoch: active.typingEpoch,
+        currentTypingEpoch,
         hasAt: text.includes('@')
       })
     } else if (group.dispatchMode !== 'auto_relay') {
@@ -2285,8 +2439,50 @@ export class GroupManager {
       }
       const dispatchedTargets = [...spawnedTargets, ...restartingTargets.map(entry => entry.target)]
       const isParallelFanOut = dispatchedTargets.length > 1
+      if (spawnedTargets.length > 0 || restartingTargets.length > 0 || mergedTargets.length > 0) {
+        this.relayCounters.set(group.id, Math.max(currentMaxDepth, nextDepth))
+        this.relayDispatches.set(group.id, currentDispatches + spawnedTargets.length)
+      }
+      const stepLabel = unlimited ? `第 ${nextDepth} 棒，无上限` : `第 ${nextDepth}/${group.maxRelayTurns} 棒`
+      console.info('[group] relay triggered', {
+        groupId: group.id,
+        from: agent.name,
+        turnId: origin.turnId,
+        mode: relayAction.mode,
+        depth: nextDepth,
+        maxRelayTurns: group.maxRelayTurns,
+        waitForBatchId,
+        spawned: spawnedTargets.map(item => item.name),
+        restarted: restartingTargets.map(entry => entry.target.name),
+        merged: mergedTargets.map(item => item.name),
+        parallel: isParallelFanOut
+      })
+      const parts: string[] = []
+      if (spawnedTargets.length > 0) {
+        const actionLabel = relayAction.mode === 'join'
+          ? (activeSiblings.length > 0 ? `已登记汇总交接（等待 ${activeSiblings.map(item => item.agentName).join('、')} 完成后触发）` : '已触发汇总交接')
+          : (isParallelFanOut ? '已并行自动交接' : '已自动交接')
+        parts.push(`「${agent.name}」${actionLabel}给 ${spawnedTargets.map(item => `「${item.name}」`).join('、')}（${stepLabel}）。`)
+      }
+      if (restartingTargets.length > 0) {
+        parts.push(`「${agent.name}」的接力内容已打断并合并到 ${restartingTargets.map(entry => `「${entry.target.name}」`).join('、')} 的进行中交接（${stepLabel}）。`)
+      }
+      if (mergedTargets.length > 0) {
+        parts.push(`「${agent.name}」的接力内容已合并到 ${mergedTargets.map(item => `「${item.name}」`).join('、')} 的待发${relayAction.mode === 'join' ? '汇总' : '交接'}中。`)
+      }
+      if (skippedForBudget.length > 0) {
+        parts.push(`已达本轮总接力派发保护上限（${GROUP_MAX_RELAY_DISPATCHES_PER_TURN} 次），已跳过：${skippedForBudget.map(item => `「${item.name}」`).join('、')}。`)
+      }
       if (relayAction.mode === 'handoff' && (dispatchedTargets.length > 0 || mergedTargets.length > 0)) {
         this.interruptStaleRelays(group.id, currentEpoch, '已被新的 @ 交接打断。')
+      }
+      if (parts.length > 0) {
+        this.deps.store.appendMessage({
+          groupId: group.id,
+          senderKind: 'system',
+          senderName: '系统',
+          text: parts.join('')
+        })
       }
       for (const target of spawnedTargets) {
         if (relayAction.mode === 'handoff') {
@@ -2338,48 +2534,6 @@ export class GroupManager {
           relaySources,
           userAttachmentIds: mergedAttachmentIds
         }, false)
-      }
-      if (spawnedTargets.length > 0 || restartingTargets.length > 0 || mergedTargets.length > 0) {
-        this.relayCounters.set(group.id, Math.max(currentMaxDepth, nextDepth))
-        this.relayDispatches.set(group.id, currentDispatches + spawnedTargets.length)
-      }
-      const stepLabel = unlimited ? `第 ${nextDepth} 棒，无上限` : `第 ${nextDepth}/${group.maxRelayTurns} 棒`
-      console.info('[group] relay triggered', {
-        groupId: group.id,
-        from: agent.name,
-        turnId: origin.turnId,
-        mode: relayAction.mode,
-        depth: nextDepth,
-        maxRelayTurns: group.maxRelayTurns,
-        waitForBatchId,
-        spawned: spawnedTargets.map(item => item.name),
-        restarted: restartingTargets.map(entry => entry.target.name),
-        merged: mergedTargets.map(item => item.name),
-        parallel: isParallelFanOut
-      })
-      const parts: string[] = []
-      if (spawnedTargets.length > 0) {
-        const actionLabel = relayAction.mode === 'join'
-          ? (activeSiblings.length > 0 ? `已登记汇总交接（等待 ${activeSiblings.map(item => item.agentName).join('、')} 完成后触发）` : '已触发汇总交接')
-          : (isParallelFanOut ? '已并行自动交接' : '已自动交接')
-        parts.push(`「${agent.name}」${actionLabel}给 ${spawnedTargets.map(item => `「${item.name}」`).join('、')}（${stepLabel}）。`)
-      }
-      if (restartingTargets.length > 0) {
-        parts.push(`「${agent.name}」的接力内容已打断并合并到 ${restartingTargets.map(entry => `「${entry.target.name}」`).join('、')} 的进行中交接（${stepLabel}）。`)
-      }
-      if (mergedTargets.length > 0) {
-        parts.push(`「${agent.name}」的接力内容已合并到 ${mergedTargets.map(item => `「${item.name}」`).join('、')} 的待发${relayAction.mode === 'join' ? '汇总' : '交接'}中。`)
-      }
-      if (skippedForBudget.length > 0) {
-        parts.push(`已达本轮总接力派发保护上限（${GROUP_MAX_RELAY_DISPATCHES_PER_TURN} 次），已跳过：${skippedForBudget.map(item => `「${item.name}」`).join('、')}。`)
-      }
-      if (parts.length > 0) {
-        this.deps.store.appendMessage({
-          groupId: group.id,
-          senderKind: 'system',
-          senderName: '系统',
-          text: parts.join('')
-        })
       }
       return {
         outcome: dispatchedTargets.length > 0 || mergedTargets.length > 0 ? 'dispatched' : 'limit-reached',
@@ -2577,8 +2731,68 @@ export class GroupManager {
   onAgentPendingQuestionChanged(sessionId: string): void {
     const agent = this.deps.store.getAgentBySessionId(sessionId)
     if (!agent) return
+    const question = this.deps.getRuntime(sessionId)?.getPendingQuestion() ?? null
+    const active = this.activeReplyMessages.get(agent.id)
+    if (question && active && !active.abort.signal.aborted) {
+      this.recordQuestionOrigin(agent, question, active)
+    }
     this.deps.onGroupsChanged()
     this.deps.onGroupSnapshotChanged(agent.groupId)
+  }
+
+  private questionOriginKey(sessionId: string, questionMessageId: string): string {
+    return `${sessionId}\0${questionMessageId}`
+  }
+
+  private recordQuestionOrigin(agent: GroupAgent, question: PendingQuestion, active: InternalDelivery): void {
+    const questionSummaryText = question.questions
+      .map((item, index) => `${index + 1}. ${item.question}`)
+      .join('\n')
+    this.questionOrigins.set(this.questionOriginKey(agent.sessionId, question.messageId), {
+      groupId: agent.groupId,
+      agentId: agent.id,
+      sessionId: agent.sessionId,
+      questionMessageId: question.messageId,
+      questionSummaryText,
+      relayDepth: active.relayDepth,
+      batchId: active.batchId,
+      serialBatchId: active.serialBatchId,
+      originBatchId: active.originBatchId,
+      relayMode: active.relayMode,
+      peerAgentNames: [...active.peerAgentNames],
+      isRelayKind: active.kind === 'relay',
+      userAttachmentIds: [...active.userAttachmentIds],
+      relayEpoch: active.relayEpoch,
+      sourceDeliveryId: active.id,
+      sourceReplyMessageId: active.replyMessageId
+    })
+  }
+
+  clearQuestionState(sessionId: string, messageId: string): void {
+    this.questionOrigins.delete(this.questionOriginKey(sessionId, messageId))
+    for (const [turnId, pending] of this.pendingQuestionTurns) {
+      if (pending.sessionId === sessionId && pending.questionMessageId === messageId) {
+        this.pendingQuestionTurns.delete(turnId)
+      }
+    }
+  }
+
+  private clearQuestionStateForGroup(groupId: string): void {
+    for (const [key, origin] of this.questionOrigins) {
+      if (origin.groupId === groupId) this.questionOrigins.delete(key)
+    }
+    for (const [turnId, pending] of this.pendingQuestionTurns) {
+      if (pending.groupId === groupId) this.pendingQuestionTurns.delete(turnId)
+    }
+  }
+
+  private clearQuestionStateForSession(sessionId: string): void {
+    for (const [key, origin] of this.questionOrigins) {
+      if (origin.sessionId === sessionId) this.questionOrigins.delete(key)
+    }
+    for (const [turnId, pending] of this.pendingQuestionTurns) {
+      if (pending.sessionId === sessionId) this.pendingQuestionTurns.delete(turnId)
+    }
   }
 
   onAgentUsageLimitChanged(sessionId: string): void {
@@ -2648,9 +2862,13 @@ export class GroupManager {
       initialWaitingReason?: string
       relaySources?: RelaySourceNote[]
       userAttachmentIds?: string[]
+      deliveryId?: string
+      initialStatus?: 'queued' | 'waiting' | 'working'
     },
     pumpNow = true
   ): InternalDelivery {
+    const waitForBatchId = input.waitForBatchId ?? null
+    const initialStatus = input.initialStatus ?? (waitForBatchId ? 'waiting' : 'queued')
     const replyMessageId = input.existingReplyMessageId ?? this.deps.store.appendMessage({
       groupId: input.groupId,
       senderKind: 'agent',
@@ -2660,19 +2878,18 @@ export class GroupManager {
       senderPlatformId: input.agent.platformId,
       replyToSeq: input.sourceMessage.seq,
       text: '',
-      status: 'queued'
+      status: initialStatus === 'working' ? 'working' : 'queued'
     }).id
 
-    const waitForBatchId = input.waitForBatchId ?? null
     const delivery: InternalDelivery = {
-      id: randomUUID(),
+      id: input.deliveryId ?? randomUUID(),
       groupId: input.groupId,
       agentId: input.agent.id,
       agentName: input.agent.name,
       messageId: replyMessageId,
       sourceSeq: input.sourceMessage.seq,
       kind: input.kind,
-      status: waitForBatchId ? 'waiting' : 'queued',
+      status: initialStatus,
       waitingReason: waitForBatchId ? (input.initialWaitingReason || '等待并行成员完成后汇总…') : '',
       error: '',
       attempt: 0,
@@ -2690,6 +2907,7 @@ export class GroupManager {
       relaySources: input.relaySources ?? [],
       userAttachmentIds: [...new Set(input.userAttachmentIds ?? [])].slice(0, GROUP_MAX_FILES),
       relayEpoch: this.relayEpochs.get(input.groupId) ?? 0,
+      typingEpoch: this.typingEpochs.get(input.groupId) ?? 0,
       replyMessageId,
       coveredSeq: 0,
       abort: new AbortController(),
@@ -3111,15 +3329,31 @@ export class GroupManager {
     return true
   }
 
-  private haltPendingRelays(groupId: string, reason: string): boolean {
-    const nextEpoch = (this.relayEpochs.get(groupId) ?? 0) + 1
-    this.relayEpochs.set(groupId, nextEpoch)
+  private haltPendingRelays(
+    groupId: string,
+    reason: string,
+    options: { bumpRelayEpoch?: boolean; bumpTypingEpoch?: boolean } = {}
+  ): boolean {
+    const bumpRelayEpoch = options.bumpRelayEpoch ?? true
+    const nextEpoch = bumpRelayEpoch
+      ? (this.relayEpochs.get(groupId) ?? 0) + 1
+      : (this.relayEpochs.get(groupId) ?? 0)
+    if (bumpRelayEpoch) this.relayEpochs.set(groupId, nextEpoch)
+    if (options.bumpTypingEpoch) {
+      this.typingEpochs.set(groupId, (this.typingEpochs.get(groupId) ?? 0) + 1)
+    }
     const items = (this.deliveries.get(groupId) ?? []).filter(item => item.kind === 'relay' &&
       this.isActive(item) && item.status !== 'working' && !item.abort.signal.aborted)
     for (const item of items) item.abort.abort()
     for (const item of items) void this.stopDelivery(item).catch(() => {})
     if (reason !== 'user-message' || items.length > 0) {
-      console.info('[group] relay epoch bumped', { groupId, reason, epoch: nextEpoch, cancelledPending: items.length })
+      console.info('[group] relay epoch bumped', {
+        groupId,
+        reason,
+        epoch: nextEpoch,
+        typingEpoch: this.typingEpochs.get(groupId) ?? 0,
+        cancelledPending: items.length
+      })
     }
     return items.length > 0
   }

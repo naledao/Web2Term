@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import SshDirectoryPicker from './SshDirectoryPicker'
 
 export default function SshTerminalLocation({
-  name, target, cwd, ptyCwd, message, connected, canEdit, editing, badge, trailing, onEdit, onPick
+  name, target, cwd, ptyCwd, message, connected, canEdit, editing, badge, trailing, hideTitle = false, onEdit, onPick
 }: {
   name: string
   target?: string
@@ -14,11 +14,12 @@ export default function SshTerminalLocation({
   editing: boolean
   badge?: ReactNode
   trailing?: ReactNode
+  hideTitle?: boolean
   onEdit: (editing: boolean) => void
   onPick: (path: string) => void
 }) {
   const ptyHint = ptyCwd && ptyCwd !== cwd ? '手动交互终端目录：' + ptyCwd : ''
-  const titleEl = <span className="terminal-pane__id" title={target}>{name}</span>
+  const titleEl = hideTitle ? null : <span className="terminal-pane__id" title={target}>{name}</span>
   return (
     <>
       {badge || trailing ? (

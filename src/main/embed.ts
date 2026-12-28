@@ -1710,7 +1710,7 @@ export class ChatGptEmbed {
   }
 
   /** The page validates the question id again before touching the composer. */
-  async answerQuestion(messageId: string, answer: string, source?: TaskQuestionSource): Promise<InterceptorStatus> {
+  async answerQuestion(messageId: string, answer: string, source?: TaskQuestionSource, groupTurnId?: string): Promise<InterceptorStatus> {
     const rejection = (message: string, outcome: string): Error => Object.assign(new Error(message), { questionOutcome: outcome })
     if (this.interceptor.pendingQuestion?.messageId !== messageId) {
       throw rejection('这个问题已失效，请查看当前会话。', 'stale')
@@ -1722,8 +1722,9 @@ export class ChatGptEmbed {
     if (!contents) throw rejection('模型页面尚未就绪，请稍后重试。', 'no-composer')
     if (source && (!this.taskQuestion || messageId !== this.taskQuestion.messageId || !sameQuestionSource(source, this.taskQuestion.source) ||
       source.pageEpoch !== this.computerPageEpoch || source.taskPromptGeneration !== this.taskPromptGeneration)) throw rejection('这个问题的页面上下文已失效，请查看原任务。', 'stale')
+    const validGroupTurnId = normalizeGroupTurnToken(groupTurnId) ?? null
     const outcome: unknown = await contents.executeJavaScript(
-      `window.__cmdTerminalInterceptor ? window.__cmdTerminalInterceptor.answerQuestion(${JSON.stringify(messageId)}, ${JSON.stringify(answer)}, ${JSON.stringify(source ?? null)}) : 'no-composer'`
+      `window.__cmdTerminalInterceptor ? window.__cmdTerminalInterceptor.answerQuestion(${JSON.stringify(messageId)}, ${JSON.stringify(answer)}, ${JSON.stringify(source ?? null)}, ${JSON.stringify(validGroupTurnId)}) : 'no-composer'`
     )
     console.info(`[embed:${this.platform.id}] question answer outcome=${String(outcome)} messageId=${messageId}`)
     if (outcome !== 'ok') {

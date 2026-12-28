@@ -209,7 +209,7 @@ import type { TerminalNoteAccount } from './terminal-notes'
 import type { AccountTerminalNote } from '../shared/account-terminal-notes'
 import { AiOutboundQueue, queuePreview } from './ai-outbound-queue'
 import type { AiOutboundEnqueue, AiOutboundKind, AiOutboundOwner, AiOutboundTicket } from './ai-outbound-queue'
-import { accountSlotKey } from '../shared/group-chat'
+import { accountSlotKey, normalizeGroupTurnToken } from '../shared/group-chat'
 import { normalizeResourceKey } from './group-coordinators'
 import type { AccountSendCoordinator } from './group-coordinators'
 import type { GroupTurnRequest } from './group-manager'
@@ -361,6 +361,10 @@ export interface SessionRuntimeOptions {
   shouldEndGroupTaskOnReply?: (text: string) => boolean
   willReleaseGroupJoinBarrier?: (groupTurnId: string) => boolean
   onGroupTurnStopped?: (groupTurnId: string, error?: string) => void
+  prepareGroupQuestionTurn?: (questionMessageId: string, fromGroupModal: boolean) => string | undefined
+  onGroupQuestionAnswered?: (groupTurnId: string, answerText: string, conversationId: string | null) => boolean
+  onGroupQuestionTurnCancelled?: (groupTurnId: string) => void
+  onGroupQuestionDismissed?: (messageId: string) => void
   onGroupDirectUserMessage?: (text: string) => void
   onGroupExecutionChanged?: (records: ExecutionRecord[]) => void
   onGroupPendingQuestionChanged?: () => void
@@ -1577,6 +1581,9 @@ export class SessionRuntime {
         entry.groupHandoffReply = undefined
         const groupSend = this.groupSend
         const groupSubmission = submission?.id.startsWith('user:group:') === true
+        const groupClarificationTurnId = groupSubmission && submission?.kind === 'clarification'
+          ? normalizeGroupTurnToken(submission!.id.slice('user:group:'.length))
+          : undefined
         const matchesGroupSend = Boolean(
           groupSend && (
             submission?.id === 'user:group:' + groupSend.request.groupTurnId ||
@@ -1585,6 +1592,17 @@ export class SessionRuntime {
         )
         if (isActive() && groupSend?.entry === entry && matchesGroupSend) {
           this.groupTurn = { id: groupSend!.request.groupTurnId, entry, conversationId: entry.conversationId }
+        } else if (isActive() && groupClarificationTurnId) {
+          const claimed = this.options.onGroupQuestionAnswered?.(
+            groupClarificationTurnId,
+            cleanFocusUserText(text),
+            entry.conversationId
+          ) === true
+          if (claimed) {
+            this.groupTurn = { id: groupClarificationTurnId, entry, conversationId: entry.conversationId }
+          } else {
+            this.interruptGroupTurn(entry, '已在原网页提交了问题回答，已中断群聊监听。可点「核对/同步」查看原网页回复。')
+          }
         } else if (isActive() && !groupSubmission) {
           const reason = scheduledRunId !== undefined || submission?.id.startsWith('user:scheduled:') === true
             ? '定时任务触发了新消息，已中断群聊监听。可点「核对/同步」查看原网页回复。'
@@ -5197,7 +5215,7 @@ export class SessionRuntime {
     }).completion
   }
 
-  endTask(): Promise<InterceptorStatus> { return this.stopAutomation('user-ended', false) }
+  endTask(detail?: string): Promise<InterceptorStatus> { return this.stopAutomation('user-ended', false, detail) }
 
   /**
    * The user's own input paused computer use. The task stays as it is; the user's next message continues it.
@@ -5248,7 +5266,7 @@ export class SessionRuntime {
   releaseEmergencyStop(): void {
     this.refreshComputerUseCapabilities()
   }
-  private stopAutomation(reason: TaskStopReason, allPlatforms: boolean): Promise<InterceptorStatus> {
+  private stopAutomation(reason: TaskStopReason, allPlatforms: boolean, detail?: string): Promise<InterceptorStatus> {
     this.conversationReview?.stop()
     this.remoteRipgrepSend?.controller.abort()
     this.mailNotifications?.cancel()
@@ -5271,7 +5289,7 @@ export class SessionRuntime {
     attempt(() => this.taskProgression.cancel())
     attempt(() => this.taskBackgroundWait.reconcile())
     // Dispatch every executor/page cancellation before notification journaling can fail.
-    if (!previousStop) try { operations.push(this.runner.endTask()) } catch (error) { operations.push(Promise.reject(error)) }
+    if (!previousStop) try { operations.push(this.runner.endTask(detail)) } catch (error) { operations.push(Promise.reject(error)) }
     for (const [platformId, entry] of this.embeds) {
       if (!allPlatforms && platformId !== this.activePlatformId) continue
       if (entry.embed && (!previousStop || platformId !== this.activePlatformId)) {
@@ -5657,13 +5675,13 @@ export class SessionRuntime {
 
   /** `beforeSubmit` runs right before the answer reaches the page; earlier throws are pre-send validation. */
   private async performAnswerQuestion(messageId: string, answer: string, owner?: TaskQuestionRequest, alreadySending = false,
-    beforeSubmit: () => void = () => {}, allowBackground = false): Promise<InterceptorStatus> {
+    beforeSubmit: () => void = () => {}, allowBackground = false, groupTurnId?: string): Promise<InterceptorStatus> {
     const task = this.taskCoordinator.current(this.activePlatformId), question = task && pendingTaskQuestion(task)
     if (!task || !question) {
       if (owner !== undefined) throw new Error('原任务的问题已失效，请查看当前会话。')
       if (task && this.getComputerUseCapability().computerUseEnabled) throw new Error('此问题未关联当前任务，历史回放不能作为当前任务的授权；请关闭它并查看当前任务。')
       beforeSubmit()
-      return this.embed.answerQuestion(messageId, answer)
+      return this.embed.answerQuestion(messageId, answer, undefined, groupTurnId)
     }
     if (!validTaskQuestionRequest(owner) || !this.taskCoordinator.owns(owner) || owner.questionId !== question.id) throw new Error('弹窗所属任务或问题已变化，请重新打开当前任务的问题。')
     if (typeof answer !== 'string' || !answer.trim() || answer.length > 20000) throw new Error('请输入回答（最多 20000 个字符）。')
@@ -5680,7 +5698,7 @@ export class SessionRuntime {
     const answered = (): boolean => this.taskCoordinator.owns(lease) && this.taskCoordinator.current(lease.platformId)?.clarifications?.items.some(q => q.id === question.id && q.state === 'answered') === true
     try {
       beforeSubmit()
-      const status = await this.embed.answerQuestion(messageId, answer, question.source)
+      const status = await this.embed.answerQuestion(messageId, answer, question.source, groupTurnId)
       if (answered()) return status
       if (this.taskCoordinator.owns(lease)) this.taskCoordinator.questionState(lease, messageId, 'uncertain')
       throw new Error('未取得原任务中回答的真实发送确认，请核对原对话；不会自动重发或视为授权。')
@@ -5705,31 +5723,38 @@ export class SessionRuntime {
       claimed = this.taskCoordinator.questionState(claimLease, messageId, 'sending')
       if (!claimed) throw new Error('回答正在提交或上次发送尚未确认，请先核对原对话；不会重复发送。')
     }
+    const groupTurnId = this._groupId ? this.options.prepareGroupQuestionTurn?.(messageId, allowBackground) : undefined
     // `submitted` is false when performAnswerQuestion threw during validation, before the page saw the answer.
     type AnswerResult = { status?: InterceptorStatus; error?: unknown; submitted?: boolean }
     const outcomeOf = (result: AnswerResult): string =>
       result.error && typeof result.error === 'object' && 'questionOutcome' in result.error ? String(result.error.questionOutcome) : ''
     let attempts = 0
-    const result = await this.aiOutboundQueue.enqueue<AnswerResult>({ kind: 'question', owner: queueOwner, sourceId: messageId, text: answer,
-      execute: async () => {
-        let submitted = false
-        // Only the first attempt rides on the claim made above. A failed attempt hands the question back
-        // to 'pending', so a retry has to claim 'sending' again rather than send from 'pending'.
-        const alreadySending = claimed && attempts++ === 0
-        try { return { status: await this.performAnswerQuestion(messageId, answer, owner, alreadySending, () => { submitted = true }, allowBackground) } }
-        catch (error) { return { error, submitted } }
-      },
-      retryable: result => ['busy', 'insert-failed', 'no-composer'].includes(outcomeOf(result)),
-      blockOnFailure: result => !!result.error && result.submitted === true &&
-        !['busy', 'insert-failed', 'no-composer', 'unavailable', 'invalid-answer', 'stale'].includes(outcomeOf(result)),
-      describeFailure: () => '回答的发送结果未确认，请先核对原始对话；不会自动重发或视为授权。',
-      cancelled: () => ({ error: Object.assign(new Error('回答发送已取消。'), { questionOutcome: 'stale' }) }),
-      failed: error => ({ error }), dedupeKey: key
-    }).completion
-    // Dropped before it ever ran (e.g. the session closed): release the claim so the question is not stuck in 'sending'.
-    if (claimed && attempts === 0 && claimLease && this.taskCoordinator.owns(claimLease)) this.taskCoordinator.questionState(claimLease, messageId, 'pending')
-    if (result.error) throw result.error
-    return result.status!
+    let committed = false
+    try {
+      const result = await this.aiOutboundQueue.enqueue<AnswerResult>({ kind: 'question', owner: queueOwner, sourceId: messageId, text: answer,
+        execute: async () => {
+          let submitted = false
+          // Only the first attempt rides on the claim made above. A failed attempt hands the question back
+          // to 'pending', so a retry has to claim 'sending' again rather than send from 'pending'.
+          const alreadySending = claimed && attempts++ === 0
+          try { return { status: await this.performAnswerQuestion(messageId, answer, owner, alreadySending, () => { submitted = true }, allowBackground, groupTurnId) } }
+          catch (error) { return { error, submitted } }
+        },
+        retryable: result => ['busy', 'insert-failed', 'no-composer'].includes(outcomeOf(result)),
+        blockOnFailure: result => !!result.error && result.submitted === true &&
+          !['busy', 'insert-failed', 'no-composer', 'unavailable', 'invalid-answer', 'stale'].includes(outcomeOf(result)),
+        describeFailure: () => '回答的发送结果未确认，请先核对原始对话；不会自动重发或视为授权。',
+        cancelled: () => ({ error: Object.assign(new Error('回答发送已取消。'), { questionOutcome: 'stale' }) }),
+        failed: error => ({ error }), dedupeKey: key
+      }).completion
+      // Dropped before it ever ran (e.g. the session closed): release the claim so the question is not stuck in 'sending'.
+      if (claimed && attempts === 0 && claimLease && this.taskCoordinator.owns(claimLease)) this.taskCoordinator.questionState(claimLease, messageId, 'pending')
+      if (result.error) throw result.error
+      committed = true
+      return result.status!
+    } finally {
+      if (groupTurnId && !committed) this.options.onGroupQuestionTurnCancelled?.(groupTurnId)
+    }
   }
 
   async cancelQuestion(messageId: string, owner?: TaskQuestionRequest): Promise<InterceptorStatus> {
@@ -5737,6 +5762,7 @@ export class SessionRuntime {
     if (owner !== undefined && (!validTaskQuestionRequest(owner) || !this.taskCoordinator.owns(owner) || question?.id !== owner.questionId) ||
       question?.messageId === messageId && owner === undefined) throw new Error('弹窗所属任务或问题已变化，未关闭当前问题。')
     const status = await this.embed.cancelQuestion(messageId)
+    if (this._groupId) this.options.onGroupQuestionDismissed?.(messageId)
     if (task?.conversationId && question?.messageId === messageId) this.taskCoordinator.questionState({ sessionId: this.id,
       platformId: task.platformId, conversationId: task.conversationId, taskId: task.id, generation: task.generation }, messageId, 'dismissed')
     return status
@@ -8027,10 +8053,10 @@ export class SessionRuntime {
     this.runner.skipExecution(messageId)
   }
 
-  async stopGroupGeneration(groupTurnId: string): Promise<FocusStopOutcome> {
+  async stopGroupGeneration(groupTurnId: string, reason?: string): Promise<FocusStopOutcome> {
     const turn = this.groupTurn
     if (turn?.id !== groupTurnId || turn.entry !== this.activeEmbed()) return 'unavailable'
-    await this.stopAutomation('user-ended', false)
+    await this.stopAutomation('user-ended', false, reason)
     return 'ok'
   }
 

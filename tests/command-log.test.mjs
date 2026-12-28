@@ -183,3 +183,13 @@ test('PowerShell metadata drops raw error fields, rejects malformed values and b
     event: 'finished', powerShellExit: { ...diagnostic, errorCount: -1 }
   }, context).powerShellExit, undefined)
 })
+
+test('supersededBy only accepts fixed cancellation kinds', () => {
+  for (const kind of ['end-task', 'newer-command', 'terminal-reset']) {
+    const value = commandDiagnosticMetadata('deepseek', { event: 'delivery', reason: 'superseded', supersededBy: kind }, context)
+    assert.equal(value.reason, 'superseded')
+    assert.equal(value.supersededBy, kind)
+  }
+  const invalid = commandDiagnosticMetadata('deepseek', { event: 'delivery', reason: 'superseded', supersededBy: 'secret-text' }, context)
+  assert.equal(invalid.supersededBy, undefined)
+})

@@ -3188,6 +3188,12 @@ export default function App({ sessionId, windowVisible, sessionKind, project, in
                 : item.id)
               const titleParts = [`${item.id} · ${displayLabel}`]
               if (item.target && item.target !== displayLabel) titleParts.push(item.target)
+              if (item.kind === 'web2term' && item.transport?.deviceId && !titleParts.includes(item.transport.deviceId)) {
+                titleParts.push(item.transport.deviceId)
+              }
+              if (item.kind === 'web2term' && item.transport?.logPath) {
+                titleParts.push(`日志：${item.transport.logPath}`)
+              }
               if (item.running) titleParts.push('执行中')
               if (pendingCount > 0) titleParts.push(`${pendingCount} 条待处理`)
               return (
