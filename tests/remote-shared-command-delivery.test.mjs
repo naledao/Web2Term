@@ -424,6 +424,26 @@ test('endTask during send delay wakes immediately, records supersededBy end-task
   assert.ok(f.remoteLines.some(line => line.kind === 'notice' && /已被新的 @ 交接打断。已结束任务的自动推进与回传/.test(line.text)))
 })
 
+test('terminal reset wakes delayed delivery and reports the reset on the target terminal', async t => {
+  const f = fixture(t)
+  f.runner.setSendDelay(60)
+  f.enqueue('cmd-reset')
+  const run = f.runner.runExecution('cmd-reset')
+  for (let i = 0; i < 20 && f.records.get('cmd-reset').status !== 'done'; i++) {
+    await new Promise(setImmediate)
+  }
+  assert.equal(f.records.get('cmd-reset').status, 'done')
+
+  const startedAt = Date.now()
+  f.runner.resetTerminal()
+  await run
+  await f.settled()
+  assert.ok(Date.now() - startedAt < 2000)
+  assert.equal(f.sent.length, 0)
+  assert.ok(f.diagnostics.some(d => d.event === 'delivery' && d.reason === 'superseded' && d.supersededBy === 'terminal-reset'))
+  assert.ok(f.remoteLines.some(line => line.kind === 'notice' && line.text.startsWith('结果未回传给模型：终端已重置')))
+})
+
 test('endTask during non-primary terminal send delay writes the cancellation notice to that terminal', async t => {
   const t2Lines = []
   const t2Shell = makeShell('C:\\repo', async () => ({

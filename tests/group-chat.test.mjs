@@ -495,6 +495,7 @@ function createGroupFixture(onSend = () => 'ok', extraDeps = {}) {
           sentPrompts.push({ id, text: req.text, turnId: req.groupTurnId, attachments: capturedAttachments })
           return onSend(req)
         },
+        onCancelQuestion: messageId => manager.clearQuestionState(id, messageId),
         onStop: (turnId, reason) => {
           stopped.push(turnId)
           if (reason !== undefined) stoppedReasons.set(turnId, reason)
@@ -2447,6 +2448,41 @@ test('explicit @all leaves stale working relay running when unmuted targets are 
   assert.equal(stopped.includes(researcherTurn.turnId), false)
 })
 
+test('group summary counts confirmations separately and a blocked send points to the original page', async t => {
+  const { db, manager, runtimes } = createGroupFixture(req => {
+    req.onFailureReason?.('human-confirmation')
+    return 'busy'
+  })
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '弹窗提示' })
+  const a = manager.addAgent(group.id, { name: '设计师', platformId: 'aistudio', accountId: 'default' })
+  const b = manager.addAgent(group.id, { name: '开发', platformId: 'deepseek', accountId: 'default' })
+  runtimes.get(a.sessionId).getHumanVerification = () => ({ kind: 'confirmation', message: 'Welcome to AI Studio' })
+  runtimes.get(b.sessionId).getHumanVerification = () => ({ message: '请完成真人验证' })
+  const summary = manager.listSummaries().find(item => item.id === group.id)
+  assert.equal(summary.humanVerificationCount, 2)
+  assert.equal(summary.humanConfirmationCount, 1)
+  manager.sendUserMessage(group.id, { text: '@设计师 开始' })
+  await tick()
+  const reply = manager.getSnapshot(group.id).messages.find(msg => msg.senderAgentId === a.id)
+  assert.match(reply.error, /手动确认弹窗.*原始网页/)
+  assert.doesNotMatch(reply.error, /真人验证/)
+})
+
+test('group human-verification blocked send keeps the verification error label', async t => {
+  const { db, manager } = createGroupFixture(req => {
+    req.onFailureReason?.('human-verification')
+    return 'busy'
+  })
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '验证提示' })
+  const b = manager.addAgent(group.id, { name: '开发', platformId: 'deepseek', accountId: 'default' })
+  manager.sendUserMessage(group.id, { text: '@开发 开始' })
+  await tick()
+  const reply = manager.getSnapshot(group.id).messages.find(msg => msg.senderAgentId === b.id)
+  assert.match(reply.error, /真人验证.*原始网页/)
+})
+
 test('unavailable group delivery formats page load and interceptor timeout reasons accurately', async t => {
   const cases = [
     { reason: 'page-load-timeout', expected: '目标页面加载超时（可能受网络或代理影响），请切入完整视图停止加载并刷新，或稍后重试。' },
@@ -2816,4 +2852,67 @@ test('answering a dot-style still-active question turn finalizes the question me
   await tick()
   assert.equal(sentPrompts.length, 2)
   assert.equal(sentPrompts[1].id, dev.sessionId)
+})
+
+test('cancelling a question clears all pending turns for that question without affecting other questions or sessions', async t => {
+  const { db, manager, sentPrompts, runtimes } = createGroupFixture()
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '取消提问拦截迟到回答', dispatchMode: 'auto_relay', maxRelayTurns: 0 })
+  const coord = manager.addAgent(group.id, { name: '任务协调员', platformId: 'claude', accountId: 'default' })
+  const dev = manager.addAgent(group.id, { name: '开发工程师', platformId: 'gemini', accountId: 'default' })
+  const coordRt = runtimes.get(coord.sessionId)
+  const devRt = runtimes.get(dev.sessionId)
+
+  manager.sendUserMessage(group.id, { text: '@任务协调员 排查问题' })
+  manager.sendUserMessage(group.id, { text: '@开发工程师 协助排查' })
+  await tick()
+  const coordTurnId = sentPrompts.find(item => item.id === coord.sessionId).turnId
+  coordRt.__setPendingQuestion({
+    messageId: 'q-cancel-me',
+    questions: [{ question: '要执行方案 A 吗？', placeholder: '', options: ['是', '否'] }]
+  })
+  manager.onAgentPendingQuestionChanged(coord.sessionId)
+  // Register a second question on the same session while its delivery is still active,
+  // and a question on another session.
+  coordRt.__setPendingQuestion({
+    messageId: 'q-other-same-session',
+    questions: [{ question: '保留这个同会话问题吗？', placeholder: '', options: ['保留'] }]
+  })
+  manager.onAgentPendingQuestionChanged(coord.sessionId)
+  manager.onAgentReplySettled(coord.sessionId, '1. 要执行方案 A 吗？', coordTurnId, 'q-cancel-me', 'conv-coord')
+  await tick()
+  devRt.__setPendingQuestion({
+    messageId: 'q-other-session',
+    questions: [{ question: '保留另一个会话的问题吗？', placeholder: '', options: ['保留'] }]
+  })
+  manager.onAgentPendingQuestionChanged(dev.sessionId)
+
+  const staleCancelToken1 = manager.prepareQuestionTurn(coord.sessionId, 'q-cancel-me', false)
+  const staleCancelToken2 = manager.prepareQuestionTurn(coord.sessionId, 'q-cancel-me', false)
+  const keptSameSessionToken1 = manager.prepareQuestionTurn(coord.sessionId, 'q-other-same-session', false)
+  const keptSameSessionToken2 = manager.prepareQuestionTurn(coord.sessionId, 'q-other-same-session', false)
+  const failedDevToken = manager.prepareQuestionTurn(dev.sessionId, 'q-other-session', false)
+  assert.ok(staleCancelToken1 && staleCancelToken2 && keptSameSessionToken1 && keptSameSessionToken2 && failedDevToken)
+
+  // Cancel q-cancel-me (simulating confirmed group or member-view cancellation).
+  const beforeMessages = manager.getSnapshot(group.id).messages.length
+  const beforeSends = sentPrompts.length
+  await manager.cancelQuestion(group.id, coord.sessionId, 'q-cancel-me')
+
+  assert.equal(manager.onAgentQuestionAnswered(coord.sessionId, staleCancelToken1, '是', 'conv-coord'), false)
+  assert.equal(manager.onAgentQuestionAnswered(coord.sessionId, staleCancelToken2, '是', 'conv-coord'), false)
+  assert.equal(manager.prepareQuestionTurn(coord.sessionId, 'q-cancel-me', false), undefined)
+  assert.equal(manager.getSnapshot(group.id).messages.length, beforeMessages)
+  assert.equal(sentPrompts.length, beforeSends)
+
+  // Another question on the same session remains answerable once; claiming it invalidates its duplicate token.
+  assert.equal(manager.onAgentQuestionAnswered(coord.sessionId, keptSameSessionToken1, '保留', 'conv-coord'), true)
+  assert.equal(manager.onAgentQuestionAnswered(coord.sessionId, keptSameSessionToken2, '重复回答', 'conv-coord'), false)
+
+  // Releasing one failed token on another session leaves its question origin intact for retry.
+  manager.onAgentQuestionTurnCancelled(dev.sessionId, failedDevToken)
+  assert.equal(manager.onAgentQuestionAnswered(dev.sessionId, failedDevToken, '旧重试', 'conv-dev'), false)
+  const retryDevToken = manager.prepareQuestionTurn(dev.sessionId, 'q-other-session', false)
+  assert.ok(retryDevToken)
+  assert.equal(manager.onAgentQuestionAnswered(dev.sessionId, retryDevToken, '保留', 'conv-dev'), true)
 })

@@ -1634,6 +1634,9 @@ function createSession(
     onGroupQuestionTurnCancelled: groupTurnId => {
       if (runtime?.getGroupId()) groupManager?.onAgentQuestionTurnCancelled(runtime.id, groupTurnId)
     },
+    onGroupQuestionDismissed: messageId => {
+      if (runtime?.getGroupId()) groupManager?.clearQuestionState(runtime.id, messageId)
+    },
     onGroupDirectUserMessage: text => { if (runtime?.getGroupId()) groupManager?.onAgentDirectUserMessage(runtime.id, text) },
     onGroupExecutionChanged: records => { if (runtime?.getGroupId()) groupManager?.onAgentExecutionChanged(runtime.id, records) },
     onGroupPendingQuestionChanged: () => { if (runtime?.getGroupId()) groupManager?.onAgentPendingQuestionChanged(runtime.id) },

@@ -283,6 +283,7 @@ const BUSY_REASON_ERROR_LABELS: Record<string, string> = {
   'login-required': '目标页面需要登录，请切入该 Agent 原始网页完成登录后重试。',
   'bot-check': '目标页面停留在安全检查页（如 Cloudflare），请切入该 Agent 原始网页处理后重试。',
   'human-verification': '目标页面需要完成真人验证，请切入该 Agent 原始网页完成验证后重试。',
+  'human-confirmation': '目标页面需要手动确认弹窗，请切入该 Agent 原始网页确认后重试。',
   'off-origin': '目标页面当前不在预期平台站点，请切入该 Agent 原始网页检查登录或返回聊天页后重试。',
   'text-draft': '目标输入框存在未发送草稿，请切入该 Agent 完整视图清空后重试。',
   'draft-attachment-present': '目标输入框存在未发送附件，请切入该 Agent 完整视图处理后重试。',
@@ -1823,9 +1824,18 @@ export class GroupManager {
     const runtime = this.deps.getRuntime(sessionId)
     if (!runtime || runtime.isDisposed()) throw new Error('Agent 会话不可用。')
     await runtime.cancelQuestionFromGroup(messageId, owner)
-    this.questionOrigins.delete(this.questionOriginKey(sessionId, messageId))
+    this.clearQuestionState(sessionId, messageId)
     this.deps.onGroupsChanged()
     this.deps.onGroupSnapshotChanged(groupId)
+  }
+
+  clearQuestionState(sessionId: string, messageId: string): void {
+    this.questionOrigins.delete(this.questionOriginKey(sessionId, messageId))
+    for (const [turnId, pending] of this.pendingQuestionTurns) {
+      if (pending.sessionId === sessionId && pending.questionMessageId === messageId) {
+        this.pendingQuestionTurns.delete(turnId)
+      }
+    }
   }
 
   prepareQuestionTurn(sessionId: string, questionMessageId: string, fromGroupModal = false): string | undefined {
@@ -1863,8 +1873,7 @@ export class GroupManager {
   ): boolean {
     const pending = this.pendingQuestionTurns.get(groupTurnId)
     if (!pending || pending.sessionId !== sessionId) return false
-    this.pendingQuestionTurns.delete(groupTurnId)
-    this.questionOrigins.delete(this.questionOriginKey(sessionId, pending.questionMessageId))
+    this.clearQuestionState(sessionId, pending.questionMessageId)
     const group = this.deps.store.getGroup(pending.groupId)
     const agent = this.deps.store.getAgent(pending.agentId)
     if (!group || group.archivedAt !== null || this.archiving.has(group.id) || this.resetting.has(group.id) ||

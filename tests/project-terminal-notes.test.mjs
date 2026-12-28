@@ -43,12 +43,17 @@ const notes = load('../src/main/terminal-notes.ts', {
 })
 const { TerminalNoteSync } = load('../src/main/terminal-note-sync.ts', { '../shared/types': types })
 const { ConversationStore } = load('../src/main/db.ts', {
+  './group-store': load('../src/main/group-store.ts', { '../shared/group-chat': load('../src/shared/group-chat.ts') }),
+  '../shared/deepseek-question': load('../src/shared/deepseek-question.ts', { './types': types }),
+  '../shared/mounted-terminals': load('../src/shared/mounted-terminals.ts'),
+  '../shared/platform-accounts': load('../src/shared/platform-accounts.ts'),
   '../shared/focus-chat': load('../src/shared/focus-chat.ts'),
   '../shared/focus-review': load('../src/shared/focus-review.ts'),
   '../shared/platform-accounts': load('../src/shared/platform-accounts.ts'),
   './context-usage-store': load('../src/main/context-usage-store.ts', { '../shared/context-usage': load('../src/shared/context-usage.ts') }),
   './scheduled-task-store': load('../src/main/scheduled-task-store.ts', {
-    '../shared/focus-chat': load('../src/shared/focus-chat.ts')
+    '../shared/focus-chat': load('../src/shared/focus-chat.ts'),
+    '../shared/platform-accounts': load('../src/shared/platform-accounts.ts')
   }),
   './computer-action-storage': load('../src/main/computer-action-storage.ts'),
   './computer-recovery': load('../src/main/computer-recovery.ts', { '../shared/autonomous-task': load('../src/shared/autonomous-task.ts') }),
@@ -110,6 +115,21 @@ const { SessionRuntime } = load('../src/main/session-runtime.ts', {
   './focus-chat': {}, './focus-attachments': {}, './focus-chat-log': {}, '../shared/focus-chat': {},
   './project-rule-migration': {},
   './nacos-view': {}, './mysql-table-rows': {}, './mysql-ddl-export': {}, './redis-reader': {},
+  './embed-visibility-log': {},
+  './task-completion': {},
+  '../shared/task-presentation': {},
+  '../shared/task-completion': {},
+  '../shared/task-clarification': {},
+  '../shared/focus-citations': {},
+  '../shared/focus-image-download': {},
+  '../shared/computer-actions': {},
+  '../shared/mounted-terminals': {},
+  './mounted-terminals': {},
+  '../shared/active-command-badge': {},
+  './remote-ripgrep': {},
+  '../shared/remote-ripgrep': {},
+  '../shared/group-chat': {},
+  './group-coordinators': {},
   './embed': {}, './environment': {}, './shell': {}, './ssh': {}, './web2term-shell': {}, './terminal-notes': notes
 })
 const web2term = load('../src/main/web2term-shell.ts', {
@@ -136,6 +156,7 @@ function runtime(store, projectId = null, transport = 'local', cwd = 'C:\\work\\
   const terminal = { cwd }
   Object.assign(instance, {
     computerUseTool: { definitions: () => [] },
+    mountedTerminals: { hasAny: () => false }, syncActiveCommandBadge() {},
     projectId, disposed: false, lastDirectoryNotes: null, lastPersistedLocalCwd: cwd,
     options: { store, localMachineId: 'desktop', onSummaryChanged() {}, onTerminalNotesSaved() {} },
     web2term: transport === 'web2term' ? { alive: Boolean(cwd), cwd, hostId: 'device', binding: { deviceName: '设备', agentId: 'device' } } : null,
@@ -168,7 +189,10 @@ test('new project chats inherit saved notes across directories, terminal modes a
       assert.equal(prompts.length, platforms.CHAT_PLATFORMS.length)
       for (const [i, prompt] of prompts.entries()) {
         assert.equal(prompt.basePrompt.includes('统一使用中文回复'), false)
-        if (types.fileReadingPlatform(platforms.CHAT_PLATFORMS[i].id)) assert.match(prompt.basePrompt, /read_project_notes/)
+        if (types.fileReadingPlatform(platforms.CHAT_PLATFORMS[i].id)) {
+          assert.match(prompt.basePrompt, /read_project_notes/)
+          assert.equal(prompt.projectNotesVersion, notes.projectNotesVersion(project.id, '统一使用中文回复'))
+        } else assert.equal(prompt.projectNotesVersion, undefined)
       }
       assert.equal(instance.environment.workingDirectory, cwd)
     }

@@ -121,15 +121,20 @@ test('restart turns an in-flight answer into unknown history and does not restor
   assert.ok(shared.parseAutonomousTask(f.payload()))
 })
 
-const Runtime = actualClass('../src/main/session-runtime.ts', 'SessionRuntime', ['answerQuestion', 'cancelQuestion', 'reopenTaskQuestion'])
+const groupChat = {}
+new Script(compile(readFileSync(new URL('../src/shared/group-chat.ts', import.meta.url), 'utf8'))).runInNewContext({ exports: groupChat })
+const { normalizeGroupTurnToken } = groupChat
+const Runtime = actualClass('../src/main/session-runtime.ts', 'SessionRuntime', ['answerQuestion', 'performAnswerQuestion', 'cancelQuestion', 'reopenTaskQuestion'])
 function runtime(f, send) {
   ask(f)
   const calls = [], settings = { mode: 'manual', paused: true }, pending = questionFor()
-  const embed = { getInterceptorStatus: () => ({ pendingQuestion: pending }), getComputerUsePageEpoch: () => 'document-a',
-    async answerQuestion(id, text, source) { calls.push(['answer', id, text, source]); return send ? send(id, text, source) : (answer(f, text), { pendingQuestion: null }) },
+  const embed = { getState: () => ({ conversationId: 'chat-a' }), getInterceptorStatus: () => ({ pendingQuestion: pending }), getComputerUsePageEpoch: () => 'document-a',
+    async answerQuestion(id, text, source, groupTurnId) { calls.push(['answer', id, text, source, groupTurnId]); return send ? send(id, text, source) : (answer(f, text), { pendingQuestion: null }) },
     async cancelQuestion(id) { calls.push(['cancel', id]); return { pendingQuestion: null } },
     async replayQuestion(...args) { calls.push(['reopen', ...args]); return 'ok' } }
   const subject = Object.assign(new Runtime(), { id: f.first.sessionId, active: true, disposed: false, activePlatformId: 'deepseek', taskCoordinator: f.coordinator,
+    // Execute one queue attempt so each test controls retry and acknowledgement separately.
+    aiOutboundQueue: { enqueue: request => ({ completion: request.execute() }) },
     embed, getComputerUseCapability: () => ({ computerUseEnabled: true, desktopControlEnabled: false }), runner: { getAutomation: () => settings },
     ownsFocus: value => value.sessionId === f.first.sessionId && value.platformId === 'deepseek' && value.conversationId === 'chat-a' })
   return { subject, calls, settings, request: () => ({ ...f.lease(), questionId: metadata.pendingTaskQuestion(task(f)).id }) }
@@ -142,6 +147,25 @@ test('runtime records confirmed refusal/limits without changing paused mode or d
   assert.deepEqual(r.settings, { mode: 'manual', paused: true })
   assert.equal(r.subject.getComputerUseCapability().desktopControlEnabled, false)
   assert.equal(Object.hasOwn(task(f).clarifications.items[0], 'approved'), false)
+})
+
+test('runtime releases only the failed group answer token and passes a fresh token on retry', async t => {
+  const f = fixture(t), cancelled = [], prepared = []
+  const r = runtime(f, async (_id, text) => {
+    if (prepared.length === 1) throw Object.assign(new Error('busy'), { questionOutcome: 'busy' })
+    answer(f, text)
+    return { pendingQuestion: null }
+  })
+  r.subject._groupId = 'group-a'
+  r.subject.options = {
+    prepareGroupQuestionTurn: (id, fromGroup) => `turn-${prepared.push([id, fromGroup])}`,
+    onGroupQuestionTurnCancelled: token => cancelled.push(token)
+  }
+  await assert.rejects(r.subject.answerQuestion('question:a', '只保存', r.request(), true), /busy/)
+  await r.subject.answerQuestion('question:a', '只保存', r.request(), true)
+  assert.deepEqual(prepared, [['question:a', true], ['question:a', true]])
+  assert.deepEqual(r.calls.map(call => call[4]), ['turn-1', 'turn-2'])
+  assert.deepEqual(cancelled, ['turn-1'])
 })
 
 test('known pre-submit rejection permits retry; unknown submission prevents duplicate sends', async t => {
@@ -159,6 +183,19 @@ test('a page ok result without the matching human-send event is not task authori
   const f = fixture(t), r = runtime(f, async () => ({ pendingQuestion: null }))
   await assert.rejects(r.subject.answerQuestion('question:a', '允许', r.request()), /真实发送确认/)
   assert.equal(metadata.pendingTaskQuestion(task(f)).state, 'uncertain'); assert.equal(task(f).inputs.length, 1)
+})
+
+test('a member dismisses the group question only after confirmed page cancellation', async t => {
+  const f = fixture(t), r = runtime(f), dismissed = []
+  r.subject._groupId = 'group-a'
+  r.subject.options = { onGroupQuestionDismissed: id => dismissed.push(id) }
+  const cancel = r.subject.embed.cancelQuestion
+  r.subject.embed.cancelQuestion = async () => { throw new Error('busy') }
+  await assert.rejects(r.subject.cancelQuestion('question:a', r.request()), /busy/)
+  assert.deepEqual(dismissed, [])
+  r.subject.embed.cancelQuestion = cancel
+  await r.subject.cancelQuestion('question:a', r.request())
+  assert.deepEqual(dismissed, ['question:a'])
 })
 
 test('local close keeps the task waiting; reopening is scoped and sends no answer or new model task', async t => {
@@ -298,11 +335,11 @@ test('question replies honor the injection switch and retain only their own fail
 })
 
 test('actual main bridge binds live questions, excludes history/replay and preserves a newer question on a late answer', () => {
-  const Embed = actualClass('../src/main/embed.ts', 'ChatGptEmbed', ['handlePageReport', 'taskActionSource'], {
-    INTERCEPTOR_LOG_TAG: '[cmd-terminal] ', writeReplyDiagnostic() {}, writePromptDiagnostic() {}, conversationIdOf: () => 'chat-a'
+  const Embed = actualClass('../src/main/embed.ts', 'ChatGptEmbed', ['handlePageReport', 'taskActionSource', 'conversationIdAtUrl', 'conversationIdAtPath'], {
+    normalizeGroupTurnToken, INTERCEPTOR_LOG_TAG: '[cmd-terminal] ', writeReplyDiagnostic() {}, writePromptDiagnostic() {}
   })
   const recorded = [], received = [], source = { sourceSubmissionId: 'user:goal:1', taskPromptGeneration: 3, pagePath: '/a/chat/s/chat-a', pageEpoch: 'document-a' }
-  const embed = Object.assign(new Embed(), { platform: { id: 'deepseek', allowedOriginPattern: /^https:\/\/chat\.deepseek\.com\//, conversationIdFromPath: () => 'chat-a' },
+  const embed = Object.assign(new Embed(), { platform: { id: 'deepseek', page: { computerUseRequests: true }, allowedOriginPattern: /^https:\/\/chat\.deepseek\.com\//, conversationIdFromPath: () => 'chat-a' },
     computerUseRecognitionEnabled: true, taskPromptGeneration: 3, computerPageEpoch: 'document-a', interceptor: { pendingQuestion: null },
     userSubmissions: new Set(), focusSendImages: new Map(), taskQuestionBindings: new Map(),
     liveContents: () => ({ getURL: () => 'https://chat.deepseek.com/a/chat/s/chat-a' }), getInterceptorStatus: () => ({}), deliverUserMessage() {},
