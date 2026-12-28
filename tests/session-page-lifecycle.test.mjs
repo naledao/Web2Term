@@ -11,7 +11,7 @@ const platformPath = '../src/shared/platforms.ts'
 new Script(ts.transpileModule(readFileSync(new URL(platformPath, import.meta.url), 'utf8'), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS }
 }).outputText, { filename: platformPath }).runInNewContext({
-  exports: platforms,
+  exports: platforms, URL,
   require(name) { assert.equal(name, './types'); return {} }
 })
 const bgSource = ts.createSourceFile('../src/shared/background-tasks.ts',
@@ -34,7 +34,7 @@ const preparedPlatforms = new WeakSet()
 const path = '../src/main/session-runtime.ts'
 const source = ts.createSourceFile(path, readFileSync(new URL(path, import.meta.url), 'utf8'), ts.ScriptTarget.ES2022, true)
 const declaration = source.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'SessionRuntime')
-const methods = ['activeEmbed', 'loadEmbed', 'attach', 'setActive', 'reloadLoadedPage', 'summary', 'taskRunning', 'getAutonomousTask',
+const methods = ['activeEmbed', 'loadEmbed', 'attach', 'setActive', 'reloadLoadedPage', 'summary', 'sendGroupTurn', 'taskRunning', 'getAutonomousTask',
   'hasActiveRuntimeWork', 'activeBackgroundTasks', 'pendingWorkReasons', 'hasPendingWork', 'loadedPagesIdle', 'canUnloadChatPages', 'unloadChatPages', 'activateAccount', 'detachAccountPage', 'releaseAccount',
   'restoreBackgroundTasks', 'cancelBackgroundAccountNotifications', 'switchGroupIdentity', 'assertAccountSwitchIdle', 'interruptGroupTurn']
 const body = methods.map(name => declaration.members.find(node => node.name?.getText(source) === name).getText(source)).join('\n')
@@ -49,7 +49,7 @@ const Runtime = new Script(ts.transpileModule(`class Runtime { ${body} }; Runtim
   DEFAULT_PLATFORM_ACCOUNT_ID: 'default', IpcChannels: {}, parseStoredBackgroundTask: JSON.parse, formatTaskDuration,
   writeEmbedVisibilityDiagnostic() {},
   roundBounds, sameBounds,
-  isEphemeralConversation: platforms.isEphemeralConversation,
+  isEphemeralConversation: platforms.isEphemeralConversation, classifyPageAuthUrl: platforms.classifyPageAuthUrl,
   supportsPlatformAccounts: platformId => ['chatgpt', 'claude'].includes(platformId),
   fallbackPlatformAccountId: sharedPlatformAccounts.fallbackPlatformAccountId,
   listPlatformAccounts: () => [{ id: 'default' }, { id: 'isolated' }],
@@ -189,6 +189,42 @@ test('a page with pending delivery, an unsafe draft state or a concurrent select
   await assert.rejects(unload, /网页尚未确认空闲/)
   assert.equal(f.runtime.summary().hasLoadedChatPages, true)
   assert.deepEqual(f.events, [['open', f.entry.url]])
+})
+
+test('group send waits for AI Studio terms without labelling them as a CAPTCHA', async () => {
+  const { runtime, entry, window } = fixture(platforms.AISTUDIO_PLATFORM)
+  entry.url = entry.platform.homeUrl
+  runtime.attach(window, true)
+  const signal = new AbortController().signal
+  Object.assign(runtime, {
+    _groupId: 'group', getAccountId: () => 'default', accountScope: () => 'default',
+    queueSend: request => ({ completion: request.execute(signal) })
+  })
+  entry.embed.getState = () => ({ botCheckSince: null, url: entry.url })
+  entry.embed.getHumanVerification = () => ({ kind: 'confirmation', message: 'Welcome to AI Studio' })
+  const waiting = [], reasons = []
+  assert.equal(await runtime.sendGroupTurn({ groupId: 'group', platformId: 'aistudio', accountId: 'default',
+    groupTurnId: 'turn', signal, text: '测试', onWaitingReason: value => waiting.push(value),
+    onFailureReason: reason => reasons.push(reason) }), 'busy')
+  assert.deepEqual(reasons, ['human-confirmation'])
+  assert.match(waiting[0], /AI Studio 需要手动确认弹窗/)
+  assert.doesNotMatch(waiting[0], /真人验证/)
+  assert.equal(runtime.summary().humanVerification, true)
+  assert.equal(runtime.summary().humanVerificationKind, 'confirmation')
+  entry.embed.getHumanVerification = () => null
+  assert.equal(runtime.summary().humanVerification, false)
+  assert.equal(runtime.summary().humanVerificationKind, undefined)
+
+  // Verification without kind keeps the existing human-verification path.
+  entry.embed.getHumanVerification = () => ({ message: '请完成真人验证' })
+  const verifyWaiting = [], verifyReasons = []
+  assert.equal(await runtime.sendGroupTurn({ groupId: 'group', platformId: 'aistudio', accountId: 'default',
+    groupTurnId: 'turn-verify', signal, text: '测试', onWaitingReason: value => verifyWaiting.push(value),
+    onFailureReason: reason => verifyReasons.push(reason) }), 'busy')
+  assert.deepEqual(verifyReasons, ['human-verification'])
+  assert.match(verifyWaiting[0], /AI Studio 需要完成真人验证/)
+  assert.equal(runtime.summary().humanVerification, true)
+  assert.equal(runtime.summary().humanVerificationKind, undefined)
 })
 
 test('a verification appearing while another page is still checking idle blocks the entire unload', async () => {

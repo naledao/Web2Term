@@ -7785,12 +7785,16 @@ export class SessionRuntime {
           request.onWaitingReason?.(`目标页面当前位于 ${authState.host}，请切入成员视图检查登录或返回 ${platformLabel}…`)
           return 'busy'
         }
-        if (embed.getHumanVerification()) {
+        const verification = embed.getHumanVerification()
+        if (verification) {
           loadWaitStartedAt = null
           interceptorWaitStartedAt = null
           notifiedLoadWait = true
-          request.onFailureReason?.('human-verification')
-          request.onWaitingReason?.(`${platformLabel} 需要完成真人验证，请切入成员视图验证后自动继续…`)
+          const confirmation = verification.kind === 'confirmation'
+          request.onFailureReason?.(confirmation ? 'human-confirmation' : 'human-verification')
+          request.onWaitingReason?.(confirmation
+            ? `${platformLabel} 需要手动确认弹窗，请切入成员视图确认后自动继续…`
+            : `${platformLabel} 需要完成真人验证，请切入成员视图验证后自动继续…`)
           return 'busy'
         }
         if (contents.isLoadingMainFrame()) {

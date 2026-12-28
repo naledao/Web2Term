@@ -2447,6 +2447,41 @@ test('explicit @all leaves stale working relay running when unmuted targets are 
   assert.equal(stopped.includes(researcherTurn.turnId), false)
 })
 
+test('group summary counts confirmations separately and a blocked send points to the original page', async t => {
+  const { db, manager, runtimes } = createGroupFixture(req => {
+    req.onFailureReason?.('human-confirmation')
+    return 'busy'
+  })
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '弹窗提示' })
+  const a = manager.addAgent(group.id, { name: '设计师', platformId: 'aistudio', accountId: 'default' })
+  const b = manager.addAgent(group.id, { name: '开发', platformId: 'deepseek', accountId: 'default' })
+  runtimes.get(a.sessionId).getHumanVerification = () => ({ kind: 'confirmation', message: 'Welcome to AI Studio' })
+  runtimes.get(b.sessionId).getHumanVerification = () => ({ message: '请完成真人验证' })
+  const summary = manager.listSummaries().find(item => item.id === group.id)
+  assert.equal(summary.humanVerificationCount, 2)
+  assert.equal(summary.humanConfirmationCount, 1)
+  manager.sendUserMessage(group.id, { text: '@设计师 开始' })
+  await tick()
+  const reply = manager.getSnapshot(group.id).messages.find(msg => msg.senderAgentId === a.id)
+  assert.match(reply.error, /手动确认弹窗.*原始网页/)
+  assert.doesNotMatch(reply.error, /真人验证/)
+})
+
+test('group human-verification blocked send keeps the verification error label', async t => {
+  const { db, manager } = createGroupFixture(req => {
+    req.onFailureReason?.('human-verification')
+    return 'busy'
+  })
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '验证提示' })
+  const b = manager.addAgent(group.id, { name: '开发', platformId: 'deepseek', accountId: 'default' })
+  manager.sendUserMessage(group.id, { text: '@开发 开始' })
+  await tick()
+  const reply = manager.getSnapshot(group.id).messages.find(msg => msg.senderAgentId === b.id)
+  assert.match(reply.error, /真人验证.*原始网页/)
+})
+
 test('unavailable group delivery formats page load and interceptor timeout reasons accurately', async t => {
   const cases = [
     { reason: 'page-load-timeout', expected: '目标页面加载超时（可能受网络或代理影响），请切入完整视图停止加载并刷新，或稍后重试。' },

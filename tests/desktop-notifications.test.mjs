@@ -231,28 +231,73 @@ test('the latest click during startup wins and a deleted session falls back with
 const runtimeAst = ts.createSourceFile('session-runtime.ts', readFileSync(new URL('../src/main/session-runtime.ts', import.meta.url), 'utf8'),
   ts.ScriptTarget.ES2022, true)
 const runtimeClass = runtimeAst.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'SessionRuntime')
-const methodNames = ['focusNotification', 'notificationTarget', 'notifyQuestion', 'notifyTaskCompleted']
+const methodNames = ['focusNotification', 'notificationTarget', 'notifyHumanVerification', 'notifyQuestion', 'notifyTaskCompleted']
 const methods = methodNames.map(name => runtimeClass.members.find(node => node.name?.getText(runtimeAst) === name).getText(runtimeAst)).join('\n')
 function runtime() {
   const notifications = [], calls = []
   const Subject = new Script(compile(`class Subject { ${methods} }\nmodule.exports = Subject`))
   const module = { exports: {} }
-  Subject.runInNewContext({ module, exports: module.exports, showDesktopNotification(value, title, body, callback) {
-    notifications.push({ value, title, body, callback })
-  } })
+  Subject.runInNewContext({
+    module, exports: module.exports,
+    IpcChannels: types.IpcChannels,
+    formatHumanVerificationSummary: types.formatHumanVerificationSummary,
+    isEphemeralConversation: platforms.isEphemeralConversation,
+    showDesktopNotification(value, title, body, callback) {
+      notifications.push({ value, title, body, callback })
+    }
+  })
   const state = { conversationId: target.conversationId }
+  const platformMap = {
+    chatgpt: platforms.CHATGPT_PLATFORM,
+    aistudio: platforms.AISTUDIO_PLATFORM,
+    deepseek: platforms.DEEPSEEK_PLATFORM
+  }
   const subject = Object.assign(new module.exports(), {
-    id: target.sessionId, disposed: false, active: false, taskEnded: false, activePlatformId: target.platformId,
+    id: target.sessionId, customTitle: '', disposed: false, active: false, taskEnded: false, activePlatformId: target.platformId,
     options: { onTaskCompleted() {} }, window: null,
-    embed: { getState: () => state }, completedTaskNotifications: new Set(),
+    embed: { getState: () => state }, getEmbedState: () => state, activeEmbed: () => ({ groupTimelineReply: null }),
+    completedTaskNotifications: new Set(),
     taskCoordinator: { hasError: () => false, completionNotificationAllowed: () => true, completedTaskId: () => 'task-one' },
     focus() { calls.push(['focus', this.id]); return true },
-    switchPlatform(id) { calls.push(['platform', id]); this.activePlatformId = id; return true },
-    activePlatform: { conversationUrl: id => `https://chatgpt.com/c/${id}` },
+    switchPlatform(id) {
+      calls.push(['platform', id])
+      this.activePlatformId = id
+      this.activePlatform = platformMap[id] ?? this.activePlatform
+      return true
+    },
+    activePlatform: platforms.CHATGPT_PLATFORM,
     taskRunning: () => false, navigateEmbed(value) { calls.push(['navigate', value]) }
   })
   return { subject, state, notifications, calls }
 }
+
+test('AI Studio confirmation and DeepSeek verification notifications keep distinct titles and original navigation', () => {
+  const f = runtime()
+  const aiStudioId = '1' + 'a'.repeat(32)
+  f.subject.activePlatformId = 'aistudio'
+  f.subject.activePlatform = platforms.AISTUDIO_PLATFORM
+  f.state.conversationId = aiStudioId
+  f.subject.notifyHumanVerification('AI Studio', { kind: 'confirmation', message: 'Welcome to AI Studio', path: '/', detectedAt: 0 })
+  f.subject.activePlatformId = 'deepseek'
+  f.subject.activePlatform = platforms.DEEPSEEK_PLATFORM
+  f.state.conversationId = target.conversationId
+  f.subject.notifyHumanVerification('DeepSeek', { message: '请完成真人验证', path: '/', detectedAt: 0 })
+  assert.equal(f.notifications[0].title, 'AI Studio 需要手动确认弹窗')
+  assert.equal(f.notifications[0].value.platformId, 'aistudio')
+  assert.equal(f.notifications[0].value.conversationId, aiStudioId)
+  assert.equal(f.notifications[1].title, 'DeepSeek 需要完成真人验证')
+  assert.equal(f.notifications[1].value.platformId, 'deepseek')
+  assert.match(f.notifications[1].body, /请完成真人验证/)
+  f.subject.activePlatformId = 'chatgpt'
+  f.subject.activePlatform = platforms.CHATGPT_PLATFORM
+  f.state.conversationId = 'bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+  f.notifications[0].callback()
+  assert.deepEqual(f.calls, [
+    ['focus', target.sessionId],
+    ['platform', 'aistudio'],
+    ['navigate', platforms.AISTUDIO_PLATFORM.conversationUrl(aiStudioId)]
+  ])
+})
 
 test('question and completion notifications capture the original conversation before a later switch', () => {
   for (const notify of [subject => subject.notifyQuestion('问题?', 1), subject => subject.notifyTaskCompleted('任务完成')]) {

@@ -283,6 +283,7 @@ const BUSY_REASON_ERROR_LABELS: Record<string, string> = {
   'login-required': '目标页面需要登录，请切入该 Agent 原始网页完成登录后重试。',
   'bot-check': '目标页面停留在安全检查页（如 Cloudflare），请切入该 Agent 原始网页处理后重试。',
   'human-verification': '目标页面需要完成真人验证，请切入该 Agent 原始网页完成验证后重试。',
+  'human-confirmation': '目标页面需要手动确认弹窗，请切入该 Agent 原始网页确认后重试。',
   'off-origin': '目标页面当前不在预期平台站点，请切入该 Agent 原始网页检查登录或返回聊天页后重试。',
   'text-draft': '目标输入框存在未发送草稿，请切入该 Agent 完整视图清空后重试。',
   'draft-attachment-present': '目标输入框存在未发送附件，请切入该 Agent 完整视图处理后重试。',
