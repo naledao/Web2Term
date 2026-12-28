@@ -84,7 +84,7 @@ function fixture() {
     Date, URL, Promise, Node: { ELEMENT_NODE: 1, TEXT_NODE: 3, DOCUMENT_POSITION_FOLLOWING: 4 },
     location: { pathname: '/a/chat/s/one', href: 'https://chat.deepseek.com/a/chat/s/one' },
     state: { enabled: true, promptInjectionEnabled: true, prefix: 'SYSTEM\n\n', taskPromptInjected: false,
-      replyProtocolPrefix: 'SHORT\n\n', replyProtocolVersion: 1, prefixIncludesReplyProtocol: true, replyProtocolFullLength: 6,
+      replyProtocolPrefix: 'SHORT\n\n', replyProtocolVersion: 1, prefixIncludesReplyProtocol: true, prefixReplyProtocolLength: 0, replyProtocolFullLength: 6,
       injectedCount: 0, taskPromptGeneration: 1, programmatic: false, awaitingReplySince: 0, pendingQuestion: null },
     USER_TEXT_SENTINEL, SEND_TIMEOUT_MS: 6000, SEND_BUTTON_GRACE_MS: 500,
     fileSend: null, computerResultToken: null, scopedUserSend: null, userTurns: () => [], focusEditing: null, focusModeChanging: null, focusReviewToken: null,
@@ -621,6 +621,29 @@ test('a human send during a running task also carries a changed prompt, not only
   const injection = f.context.userPromptInjection()
   assert.equal(injection.metadata.promptInjected, true)
   assert.equal(injection.prefix, f.context.state.prefix)
+})
+
+test('deduplicated delta injections report their exact appended reminder length without affecting fallback reminders', () => {
+  const f = resultInjectionFixture()
+  const fullReminder = '【回复约定】完整短提醒\n平台补充规则\n\n'
+  const dedupedReminder = '【回复约定】完整短提醒\n\n'
+  Object.assign(f.context.state, {
+    injectionMode: 'delta', injectionReason: 'changed',
+    prefix: '【提示词更新】\n平台补充规则\n\n' + dedupedReminder,
+    prefixIncludesReplyProtocol: false,
+    prefixReplyProtocolLength: dedupedReminder.length,
+    replyProtocolPrefix: fullReminder
+  })
+  const delta = f.context.userPromptInjection()
+  assert.equal(delta.metadata.promptInjected, true)
+  assert.equal(delta.metadata.replyProtocolKind, 'short')
+  assert.equal(delta.metadata.replyProtocolLength, dedupedReminder.length)
+
+  f.context.confirmPromptInjection(delta.metadata)
+  const nextHuman = f.context.userPromptInjection()
+  assert.equal(nextHuman.metadata.promptInjected, false)
+  assert.equal(nextHuman.metadata.replyProtocolKind, 'short')
+  assert.equal(nextHuman.metadata.replyProtocolLength, fullReminder.length)
 })
 
 test('disabled, short or due plans all leave automatic results unprefixed', async () => {

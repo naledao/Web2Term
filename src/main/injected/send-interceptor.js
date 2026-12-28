@@ -174,6 +174,7 @@
     replyProtocolOnToolResults: false,
     replyProtocolVersion: 0,
     prefixIncludesReplyProtocol: false,
+    prefixReplyProtocolLength: 0,
     replyProtocolFullLength: 0,
     injectedCount: 0,
     /** True while we own the composer or await the prompt configuration after completion. */
@@ -3308,13 +3309,18 @@
     const remind = !result || (toolResult && state.replyProtocolOnToolResults)
     const prefix = active ? (promptInjected ? state.prefix : remind ? state.replyProtocolPrefix : '') : ''
     const full = promptInjected && state.prefixIncludesReplyProtocol
+    const replyProtocolLength = full
+      ? state.replyProtocolFullLength
+      : promptInjected && state.prefixReplyProtocolLength > 0
+        ? state.prefixReplyProtocolLength
+        : state.replyProtocolPrefix.length
     // Snapshot the counts configured WITH this exact prefix. A send can outlive a
     // reconfiguration; its acknowledgement must not estimate the next task's prompt.
     const usage = promptInjected ? state.contextPrefixUsage : state.contextReminderUsage
     return { prefix, metadata: { promptInjected, ...(promptInjected && state.injectionPlanToken ? { injectionPlanToken: state.injectionPlanToken } : {}), ...(prefix && state.replyProtocolVersion ? {
       replyProtocolVersion: state.replyProtocolVersion,
       replyProtocolKind: full ? 'full' : 'short',
-      replyProtocolLength: full ? state.replyProtocolFullLength : state.replyProtocolPrefix.length
+      replyProtocolLength
     } : {}), ...(prefix && usage ? { contextUsage: { ...usage, id: Date.now().toString(36) + ':' + Math.random().toString(36).slice(2) } } : {}) } }
   }
 
@@ -12054,6 +12060,11 @@
       state.contextReminderUsage = config.contextReminderUsage
       if (Number.isSafeInteger(config.replyProtocolVersion) && config.replyProtocolVersion > 0) state.replyProtocolVersion = config.replyProtocolVersion
       if (typeof config.prefixIncludesReplyProtocol === 'boolean') state.prefixIncludesReplyProtocol = config.prefixIncludesReplyProtocol
+      if (Number.isSafeInteger(config.prefixReplyProtocolLength) && config.prefixReplyProtocolLength >= 0) {
+        state.prefixReplyProtocolLength = config.prefixReplyProtocolLength
+      } else if (typeof config.prefix === 'string') {
+        state.prefixReplyProtocolLength = 0
+      }
       if (Number.isSafeInteger(config.replyProtocolFullLength) && config.replyProtocolFullLength > 0) state.replyProtocolFullLength = config.replyProtocolFullLength
       // Restore main's snapshot after a full reload, or accept a NEW task boundary.
       // Reconfiguring the same task (environment probe, mode toggle) must not undo a

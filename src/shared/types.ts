@@ -1372,10 +1372,12 @@ export const REPLY_PROTOCOL_SECTION = [
 ].join('\n')
 
 // Keep the role and reminder openings recognizable by cleanInjectedConversationTitle.
-export const REPLY_PROTOCOL_REMINDER = '【回复约定】结合上下文判断目标。按本轮授权直接实现或修复。执行只发一个 command JSON 代码块并等 Web2Term 回传。缺关键信息或授权用 questions。完成并核实后首行单独写【任务完成】，次行作答，普通问答同理。\n\n'
-const MULTI_TERMINAL_REMINDER = 'command、background: true 和 read_files 必须在 JSON 顶层用 "terminal" 指定目标终端 ID。'
+export const REPLY_PROTOCOL_REMINDER = '【回复约定】结合上下文判断目标。涉及实现或修复时按本轮授权直接动手。执行只发一个 command JSON 代码块并等 Web2Term 回传。缺关键信息或授权用 questions。完成并核实后首行单独写【任务完成】，次行作答，普通问答同理。\n\n'
+const MULTI_TERMINAL_MARKER = 'JSON 顶层用 "terminal" 指定目标终端'
+const MULTI_TERMINAL_REMINDER = `command、background: true 和 read_files 必须在 ${MULTI_TERMINAL_MARKER} ID。`
 
-const GEMINI_EXECUTION_GUIDANCE = '普通回复中的 JSON 代码块由 Web2Term 在网页外执行并回传。Gemini 搜索或原生工具额度用尽时仍照常提交。'
+const GEMINI_GUIDANCE_MARKER = 'Gemini 搜索或原生工具额度用尽时仍照常提交'
+const GEMINI_EXECUTION_GUIDANCE = `普通回复中的 JSON 代码块由 Web2Term 在网页外执行并回传。${GEMINI_GUIDANCE_MARKER}。`
 const DEEPSEEK_LOCAL_MARKER = '「智能搜索」无法访问本机'
 const DEEPSEEK_ROUTING_GUIDANCE = [
   '联网搜索每轮最多 2 次，有可执行线索或连续 2 次无新信息即停。',
@@ -1384,21 +1386,27 @@ const DEEPSEEK_ROUTING_GUIDANCE = [
 ].join('\n')
 const DEEPSEEK_REMINDER_GUIDANCE = [
   `${DEEPSEEK_LOCAL_MARKER}；本地或接口/参数/schema 报错先发单个 command 核实，勿先搜或猜；read_files 只传普通文件。`,
-  '联网每轮最多 2 次（有线索或连 2 次无新信息即停）；遇多任务先对阻塞项做最小只读检查，参数取最小可行值、跳过无效项；定下首个合法请求即发 Web2Term JSON，搜索或读取失败仍需核查也只发 JSON，不列手动命令或提前结束。'
+  '联网每轮最多 2 次（有线索或连 2 次无新信息即停）；遇多任务先对阻塞项做最小只读检查，参数取最小可行值、跳过无效项，勿反复权衡等价方案或是否合并脚本；定下首个合法请求即发 Web2Term JSON，搜索或读取失败仍需核查也只发 JSON，不列手动命令或提前结束。'
 ].join('\n')
 
 export function replyProtocolReminderFor(platformId?: string, multiTerminal = false, prefix = ''): string {
   // A delta can already carry routing or mounted-terminal guidance without the completion section.
   const lines = [REPLY_PROTOCOL_REMINDER.trimEnd()]
-  if (platformId === 'gemini' && !prefix.includes(GEMINI_EXECUTION_GUIDANCE)) lines.push(GEMINI_EXECUTION_GUIDANCE)
+  if (platformId === 'gemini' && !prefix.includes(GEMINI_GUIDANCE_MARKER)) lines.push(GEMINI_EXECUTION_GUIDANCE)
   if (platformId === 'deepseek' && !prefix.includes(DEEPSEEK_LOCAL_MARKER)) lines.push(DEEPSEEK_REMINDER_GUIDANCE)
-  if (multiTerminal && !prefix.includes(MULTI_TERMINAL_REMINDER)) lines.push(MULTI_TERMINAL_REMINDER)
+  if (multiTerminal && !prefix.includes(MULTI_TERMINAL_MARKER)) lines.push(MULTI_TERMINAL_REMINDER)
   return lines.join('\n') + '\n\n'
 }
 
 /** Environment/tool plans stay selective; the reply contract is present on every user turn. */
 export function withReplyProtocol(prefix: string, platformId?: string, multiTerminal = false): string {
-  return prefix.includes(REPLY_PROTOCOL_SECTION) ? prefix : prefix + replyProtocolReminderFor(platformId, multiTerminal, prefix)
+  if (prefix.includes(REPLY_PROTOCOL_SECTION)) {
+    if (multiTerminal && !prefix.includes(MULTI_TERMINAL_MARKER)) {
+      return (prefix.endsWith('\n\n') ? prefix : prefix.trimEnd() + '\n\n') + MULTI_TERMINAL_REMINDER + '\n\n'
+    }
+    return prefix
+  }
+  return prefix + replyProtocolReminderFor(platformId, multiTerminal, prefix)
 }
 
 const OUTPUT_FORMAT_SECTION = [
@@ -1462,12 +1470,12 @@ const taskRoutingSection = (platformId?: string): string => [
 const ASK_USER_SECTION = [
   '【判断与确认】',
   '能自行核实的先核实。仅在缺关键信息、范围不明或需额外授权时提问。已答或已授权的不再问。',
-  '单独发一个 JSON 代码块，不混入其他调用。',
+  '提问时单独发一个 JSON 代码块，不混入其他调用：',
   '```json',
   '{"type":"questions","questions":[{"question":"需要确认的问题","options":["选项A","选项B"]}]}',
   '```',
-  '每次 1–20 项。question 必填，支持 Markdown。可选 options（最多 8 个短字符串）、placeholder。',
-  '让用户执行命令时给完整代码块，保留缩进，换行写 \\n。'
+  'questions 含 1–20 项；question 必填，支持 Markdown；可选 options（最多 8 个短字符串）、placeholder。',
+  '让用户执行命令时给完整代码块，保留缩进，JSON 中换行写 \\n。'
 ].join('\n')
 
 export interface FileReadingPlatform {

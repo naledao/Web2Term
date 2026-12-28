@@ -203,9 +203,9 @@ test('AI Studio exposes attachment, scheduled, mail and background tools and pre
   assert.deepEqual([...defaultCatalog.matchAll(/^- (\w+)：/gm)].map(match => match[1]),
     ['read_files', 'background_task', 'scheduled_task', 'send_email'])
   assert.match(defaultCatalog, /read_files：.*完整上传.*不支持目录.*command/)
-  assert.match(defaultCatalog, /background_task：.*非交互.*自动回传/)
-  assert.match(defaultCatalog, /scheduled_task：.*周期计划.*创建时不执行/)
-  assert.match(defaultCatalog, /send_email：.*纯文本.*当前邮箱尚未配置完成.*SMTP 授权码/)
+  assert.match(defaultCatalog, /background_task：.*非交互后台任务.*自动回传/)
+  assert.match(defaultCatalog, /scheduled_task：.*按用户要求.*周期计划.*创建时不执行/)
+  assert.match(defaultCatalog, /send_email：.*已配置的收件邮箱.*纯文本.*当前邮箱尚未配置完成.*SMTP 授权码/)
   assert.match(defaultCatalog, /单独发一个 JSON 代码块.*等回传后按说明调用/)
   assert.match(defaultCatalog, /1–5 .*勿与 command、questions 或其他请求混发/)
   assert.match(defaultCatalog, /同任务格式未变.*新选技能须先读最新说明.*旧状态或步骤令牌/)

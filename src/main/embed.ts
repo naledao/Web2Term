@@ -650,6 +650,7 @@ export class ChatGptEmbed {
   private injectionPlanToken: string | null = null
   private injectionPlans = new Map<string, { plan: InjectionPlan | null; prefix: string; conversationId: string | null; generation: number }>()
   private pushedPrefix: string | null = null
+  private prefixReplyProtocolLength = 0
   private pushedInjectionPlanToken: string | null = null
   private injectedPrefixLength: number | null = null
   private toolPromptRevision = 0
@@ -2072,6 +2073,7 @@ export class ChatGptEmbed {
       replyProtocolOnToolResults: this.platform.id === 'gemini' || this.platform.id === 'deepseek',
       replyProtocolVersion: REPLY_PROTOCOL_VERSION,
       prefixIncludesReplyProtocol: prefix.includes(REPLY_PROTOCOL_SECTION),
+      prefixReplyProtocolLength: this.prefixReplyProtocolLength,
       replyProtocolFullLength: REPLY_PROTOCOL_SECTION.length,
       taskPromptInjected: this.taskPromptInjected,
       toolPromptRevision: this.toolPromptRevision,
@@ -2114,11 +2116,13 @@ export class ChatGptEmbed {
   private planPrefix(url: string): string {
     const conversationId = this.conversationIdAtUrl(url)
     this.injectionPlan = this.handlers.planInjection?.(this.interceptor.prefix, conversationId) ?? null
+    const basePrefix = this.injectionPlan ? this.injectionPlan.prefix : this.interceptor.prefix
     const prefix = withReplyProtocol(
-      this.injectionPlan ? this.injectionPlan.prefix : this.interceptor.prefix,
+      basePrefix,
       this.platform.id,
       this.interceptor.multiTerminal === true
     )
+    this.prefixReplyProtocolLength = prefix.length - basePrefix.length
     this.recordNavDiag?.('plan-prefix', {
       rawUrl: url,
       conv: conversationId,

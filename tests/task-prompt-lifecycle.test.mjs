@@ -617,6 +617,18 @@ test('reportGroupReply holds groupTurn open during pending background continuati
   assert.deepEqual({ ...settled.at(-1).options }, { keepTaskOpen: false, endTask: true, taskCompleted: true })
   assert.equal(settled.at(-1).externalReplyId, 'msg-3')
 
+  // finalizeDeferredGroupTurn(entry, messageId) ignores mismatched message IDs and finalizes the matching deferred reply.
+  bgPending = true
+  host.groupTurn = { id: 'turn-2b', entry, conversationId: 'conv-1' }
+  host.reportGroupReply(entry, 'msg-3b', '稍候核对中', 'turn-2b')
+  assert.equal(host.groupTurn?.deferredReply?.messageId, 'msg-3b')
+  host.finalizeDeferredGroupTurn(entry, 'msg-other')
+  assert.equal(host.groupTurn?.id, 'turn-2b')
+  host.finalizeDeferredGroupTurn(entry, 'msg-3b')
+  assert.equal(host.groupTurn, null)
+  assert.deepEqual({ ...settled.at(-1).options }, { interim: false, keepTaskOpen: true, endTask: false, taskCompleted: false })
+  assert.equal(settled.at(-1).externalReplyId, 'msg-3b')
+
   // Explicit 【交接】 bypasses background hold immediately.
   bgPending = true
   isHandoff = true

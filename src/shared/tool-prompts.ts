@@ -8,9 +8,9 @@ export const TOOL_PROMPT_NAMES: readonly ToolPromptName[] = Object.freeze(['read
 /** Summaries for UI and the selected automatic catalog, not an automatic injection list. */
 export const TOOL_PROMPT_SUMMARIES: Readonly<Record<ToolPromptName, string>> = Object.freeze({
   read_files: '将目标终端的普通文件（源码、图片、文档等）完整上传为附件，不支持目录。路径未知先用 command 定位。',
-  background_task: '在目标终端启动非交互任务或常驻服务，自动回传就绪或结束结果。',
-  scheduled_task: '按要求增删改查本对话的周期计划，到期向绑定对话提交任务，创建时不执行。',
-  send_email: '向预设邮箱发一封纯文本通知。',
+  background_task: '在目标终端启动非交互后台任务或常驻服务，自动回传就绪或结束结果。',
+  scheduled_task: '按用户要求增删改查本对话的周期计划，到期向绑定对话提交任务，创建时不执行。',
+  send_email: '向已配置的收件邮箱发送一封纯文本通知。',
   computer: '发现、观察并操作本机桌面应用；命令、文件和后台任务使用对应工具。'
 })
 

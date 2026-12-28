@@ -329,6 +329,64 @@ test('mounted dialect exceptions follow terminal IDs even within one shell famil
   assert.match(fallback, /BSD 参数/)
 })
 
+test('multi-terminal violation reminders retain terminal targeting and cross-platform deltas deduplicate independently', () => {
+  const winEnv = { ...types.FALLBACK_ENVIRONMENT, kind: 'windows', osCaption: 'Microsoft Windows 11',
+    powerShellExe: 'powershell.exe', powerShellVersion: '5.1', powerShellEdition: 'Desktop', workingDirectory: 'C:\\workspace', detected: true }
+  const linuxEnv = { ...types.FALLBACK_ENVIRONMENT, kind: 'posix', osCaption: 'Ubuntu 22.04',
+    shellPath: '/bin/bash', workingDirectory: '/srv/api', detected: true }
+  const t1 = mounted.promptInfoFromEnvironment('t1', winEnv, { isPrimary: true, canReadFiles: true, alive: true })
+  const t2 = mounted.promptInfoFromEnvironment('t2', linuxEnv, { isPrimary: false, canReadFiles: true, alive: true })
+  const t2Moved = mounted.promptInfoFromEnvironment('t2', { ...linuxEnv, workingDirectory: '/srv/api/next' }, { isPrimary: false, canReadFiles: true, alive: true })
+
+  for (const [platform, marker] of [['deepseek', '「智能搜索」'], ['gemini', 'Gemini 搜索']]) {
+    const full = types.buildTerminalPrefix({ ...winEnv, mountedTerminals: [t1, t2] }, '', platform)
+    const ledger = injection.commitInjection(null, injection.planInjection(null, full, platform), 1000)
+
+    // 1. Protocol violation reminder must still include 【已挂载终端】 and an online "terminal" example.
+    const reminderPlan = injection.planInjection(injection.noteInjectionViolation(ledger), full, platform)
+    assert.equal(reminderPlan.mode, 'reminder')
+    assert.match(reminderPlan.prefix, /【已挂载终端】/)
+    assert.match(reminderPlan.prefix, /"terminal":"t2"/)
+    const reminderSent = types.withReplyProtocol(reminderPlan.prefix, platform, true)
+    assert.equal(reminderSent.split('JSON 顶层用 "terminal"').length, 2)
+    assert.equal(reminderSent.split(marker).length, 2)
+
+    // Even a synthetic prefix carrying REPLY_PROTOCOL_SECTION without 【已挂载终端】 keeps multi-terminal targeting.
+    const completionOnly = types.REPLY_PROTOCOL_SECTION + '\n\n'
+    const guarded = types.withReplyProtocol(completionOnly, platform, true)
+    assert.equal(guarded.split('JSON 顶层用 "terminal"').length, 2)
+    assert.ok(guarded.endsWith('\n\n'))
+
+    // 2. Mounted-only delta deduplicates MULTI_TERMINAL_REMINDER while keeping platform guidance once.
+    const movedFull = types.buildTerminalPrefix({ ...winEnv, mountedTerminals: [t1, t2Moved] }, '', platform)
+    const mountedDelta = injection.planInjection(ledger, movedFull, platform)
+    assert.equal(mountedDelta.mode, 'delta')
+    assert.deepEqual([...mountedDelta.changed], ['【已挂载终端】'])
+    const mountedSent = types.withReplyProtocol(mountedDelta.prefix, platform, true)
+    assert.equal(mountedSent.split('JSON 顶层用 "terminal"').length, 2)
+    assert.equal(mountedSent.split(marker).length, 2)
+
+    // 3. Routing-only delta deduplicates platform guidance while keeping MULTI_TERMINAL_REMINDER once.
+    const genericLedger = injection.commitInjection(null, injection.planInjection(null,
+      types.buildTerminalPrefix({ ...winEnv, mountedTerminals: [t1, t2] }, '', 'chatgpt'), platform), 1000)
+    const routingDelta = injection.planInjection(genericLedger, full, platform)
+    assert.equal(routingDelta.mode, 'delta')
+    assert.deepEqual([...routingDelta.changed], ['【任务路由】'])
+    const routingSent = types.withReplyProtocol(routingDelta.prefix, platform, true)
+    assert.equal(routingSent.split(marker).length, 2)
+    assert.equal(routingSent.split('JSON 顶层用 "terminal"').length, 2)
+
+    // 4. Combined routing + mounted delta deduplicates both and appends only REPLY_PROTOCOL_REMINDER.
+    const bothDelta = injection.planInjection(genericLedger, movedFull, platform)
+    assert.equal(bothDelta.mode, 'delta')
+    assert.deepEqual([...bothDelta.changed], ['【任务路由】', '【已挂载终端】'])
+    const bothSent = types.withReplyProtocol(bothDelta.prefix, platform, true)
+    assert.equal(bothSent.split(marker).length, 2)
+    assert.equal(bothSent.split('JSON 顶层用 "terminal"').length, 2)
+    assert.ok(bothSent.endsWith(types.REPLY_PROTOCOL_REMINDER))
+  }
+})
+
 test('parseReadFilesRequest preserves optional terminal field and rejects bad values', () => {
   const ok = fileRequests.parseReadFilesRequest({
     type: 'read_files',

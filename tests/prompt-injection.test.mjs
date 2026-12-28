@@ -176,6 +176,11 @@ test('the real prompt splits into its headed sections and keeps inline markers i
     { command: 'pwd', description: '查看当前目录', timeout_seconds: 30 },
     { type: 'questions', questions: [{ question: '需要确认的问题', options: ['选项A', '选项B'] }] }
   ])
+  const askSection = sections.find(section => section.heading === '【判断与确认】').text
+  assert.match(askSection, /提问时单独发一个 JSON 代码块/)
+  assert.match(askSection, /questions 含 1–20 项/)
+  assert.match(askSection, /JSON 中换行写 \\n/)
+  assert.match(types.REPLY_PROTOCOL_REMINDER, /^【回复约定】结合上下文判断目标。涉及实现或修复时按本轮授权直接动手。/)
 })
 
 test('truncated role and reminder prefixes are still recognized as injected conversation titles', () => {
@@ -195,11 +200,19 @@ test('routing updates include platform guidance once and retain the short reply 
     const transmitted = types.withReplyProtocol(delta.prefix, platform)
     assert.equal(transmitted.split(marker).length, 2)
     assert.ok(transmitted.endsWith(types.REPLY_PROTOCOL_REMINDER))
+    const embed = Object.assign(new Embed(), { platform: { id: platform }, interceptor: { prefix: full },
+      handlers: { planInjection: () => delta } })
+    assert.equal(embed.planPrefix('unused'), transmitted)
+    assert.equal(embed.prefixReplyProtocolLength, types.REPLY_PROTOCOL_REMINDER.length)
     const next = sent(ledger, { ...delta, prefix: transmitted })
     assert.equal(next.charsSinceFull, transmitted.length)
     const anchor = planInjection(next, full, platform)
     assert.equal(anchor.mode, 'none')
-    assert.ok(types.withReplyProtocol(anchor.prefix, platform).endsWith(types.replyProtocolReminderFor(platform)))
+    const anchorEmbed = Object.assign(new Embed(), { platform: { id: platform }, interceptor: { prefix: full },
+      handlers: { planInjection: () => anchor } })
+    const anchorTransmitted = anchorEmbed.planPrefix('unused')
+    assert.ok(anchorTransmitted.endsWith(types.replyProtocolReminderFor(platform)))
+    assert.equal(anchorEmbed.prefixReplyProtocolLength, types.replyProtocolReminderFor(platform).length)
   }
 })
 
@@ -298,6 +311,7 @@ test('DeepSeek carries its own concise search, anti-loop and file guidance in pr
     assert.match(text, /schema 报错.*单个 command.*核实/)
     assert.match(text, /每轮最多 2 次.*(?:可执行线索|有线索).*(?:连续|连) 2 次无新信息/)
     assert.match(text, /最小只读检查.*最小可行值/)
+    assert.match(text, /勿反复权衡等价方案或是否合并脚本/)
     assert.match(text, /read_files.*普通文件/)
     assert.match(text, /首个合法请求.*(?:立即输出|即发) Web2Term JSON.*读取失败.*不列手动命令/)
   }
