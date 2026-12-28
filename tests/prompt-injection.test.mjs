@@ -156,7 +156,7 @@ test('the real prompt splits into its headed sections and keeps inline markers i
 
 test('truncated role and reminder prefixes are still recognized as injected conversation titles', () => {
   const focus = load('../src/shared/focus-chat.ts')
-  for (const text of [types.TERMINAL_PROMPT_ROLE_SECTION, types.REPLY_PROTOCOL_REMINDER]) {
+  for (const text of [types.TERMINAL_PROMPT_ROLE_SECTION, types.REPLY_PROTOCOL_REMINDER, '本对话此前注入的环境与工具约定继续有效。']) {
     assert.equal(focus.cleanGeminiConversationTitle(text.slice(0, 26) + ' - Google Gemini'), '')
     assert.equal(focus.cleanAiStudioConversationTitle(text.slice(0, 26) + ' | Google AI Studio'), '')
   }
@@ -266,18 +266,35 @@ test('DeepSeek carries its own concise search, anti-loop and file guidance in pr
   const full = types.buildTerminalPromptParts(linux, tools, 'deepseek').prefix
   const updated = planInjection(sent(null, planInjection(null, prefix(), 'deepseek')), full, 'deepseek')
   assert.equal(updated.mode, 'delta')
-  for (const text of [full, updated.prefix, types.replyProtocolReminderFor('deepseek')]) {
+  const reminder = types.replyProtocolReminderFor('deepseek')
+  const routingSection = splitPromptSections(full).find(section => section.heading === '【任务路由】').text
+  assert.ok(reminder.length < routingSection.length, 'per-turn reminder stays shorter than full routing')
+  for (const text of [full, updated.prefix, reminder]) {
     assert.ok(text.includes(guidance))
     assert.match(text, /schema 报错.*单个 command.*核实/)
-    assert.match(text, /每轮最多 2 次.*可执行线索.*连续 2 次无新信息/)
+    assert.match(text, /每轮最多 2 次.*(?:可执行线索|有线索).*(?:连续|连) 2 次无新信息/)
     assert.match(text, /最小只读检查.*最小可行值/)
-    assert.match(text, /read_files.*普通文件.*不传目录/)
-    assert.match(text, /首个合法请求.*立即输出 Web2Term JSON.*读取失败.*不列手动命令/)
+    assert.match(text, /read_files.*普通文件/)
+    assert.match(text, /首个合法请求.*(?:立即输出|即发) Web2Term JSON.*读取失败.*不列手动命令/)
   }
   assert.ok(!types.replyProtocolReminderFor('chatgpt').includes(guidance))
   assert.ok(!types.replyProtocolReminderFor('gemini').includes(guidance))
   assert.ok(!types.buildTerminalPromptParts(linux, tools, 'chatgpt').prefix.includes(guidance))
   assert.ok(!types.buildTerminalPromptParts(linux, tools, 'gemini').prefix.includes(guidance))
+})
+
+test('multi-terminal short reminders are counted accurately by confirmed sent reports', () => {
+  const traffic = []
+  const multiReminder = types.replyProtocolReminderFor('deepseek', true)
+  const embed = Object.assign(new Embed(), {
+    platform: { id: 'deepseek', conversationIdFromPath: path => path.split('/').at(-1) }, taskPromptGeneration: 1, taskPromptInjected: true,
+    interceptor: { enabled: true, promptInjectionEnabled: true, multiTerminal: true, injectedCount: 0, taskStartedAt: 100, taskFinishedAt: null },
+    liveContents: () => ({ getURL: () => 'https://chat.deepseek.com/a/chat/s/chat-a' }),
+    getInterceptorStatus: () => ({}), handlers: { onContextTraffic: chars => traffic.push(chars), onPromptInjected() {}, onInterceptor() {} }
+  })
+  embed.handlePageReport('[cmd-terminal] ' + JSON.stringify({ event: 'sent', taskPromptGeneration: 1, promptInjected: false,
+    replyProtocolKind: 'short', replyProtocolVersion: types.REPLY_PROTOCOL_VERSION, replyProtocolLength: multiReminder.length }))
+  assert.deepEqual(traffic, [multiReminder.length])
 })
 
 test('confirmed short reminders count context once while planned prefixes commit their own full size', () => {
@@ -332,6 +349,7 @@ test('a new conversation gets the full prompt, an unchanged one only the anchor,
   const next = planInjection(ledger, prefix(), 'chatgpt')
   assert.equal(next.mode, 'none'); assert.equal(next.reason, 'unchanged')
   assert.ok(next.prefix.length < 60 && next.prefix.endsWith('\n\n'), 'the anchor is one short line before the separator')
+  assert.ok(!next.prefix.includes('【终端助手】'), 'anchor stays neutral for both ordinary Q&A and terminal tasks')
   const after = sent(ledger, next)
   assert.deepEqual(plain(after.sections), plain(ledger.sections))
   assert.equal(after.charsSinceFull, next.prefix.length); assert.equal(after.sendsSinceFull, 1)
@@ -358,6 +376,7 @@ test('a different machine resends its machine sections but not the shared reply 
   assert.ok(['delta', 'full'].includes(plan.mode))
   if (plan.mode === 'delta') {
     assert.ok(plan.changed.includes('【执行环境】'))
+    assert.deepEqual(plain(plan.removed), [], 'Windows and POSIX share aligned section headings')
     assert.ok(!plan.changed.includes('【角色】') && !plan.prefix.includes('【角色】'))
     assert.ok(!plan.changed.includes('【工作协议】') && !plan.prefix.includes('【工作协议】'))
   } else assert.equal(plan.reason, 'mostly-changed')

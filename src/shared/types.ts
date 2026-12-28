@@ -1372,22 +1372,26 @@ export const REPLY_PROTOCOL_SECTION = [
 ].join('\n')
 
 // Keep the role and reminder openings recognizable by cleanInjectedConversationTitle.
-export const REPLY_PROTOCOL_REMINDER = '【回复约定】结合上下文判断目标。按本轮授权直接实现或修复。命令只发一个 command JSON 代码块，等 Web2Term 回传再继续。缺关键信息或授权用 questions。完成并核实后首行单独写【任务完成】，次行作答，普通问答同理。\n\n'
+export const REPLY_PROTOCOL_REMINDER = '【回复约定】结合上下文判断目标。按本轮授权直接实现或修复。执行只发一个 command JSON 代码块并等 Web2Term 回传。缺关键信息或授权用 questions。完成并核实后首行单独写【任务完成】，次行作答，普通问答同理。\n\n'
 const MULTI_TERMINAL_REMINDER = 'command、background: true 和 read_files 必须在 JSON 顶层用 "terminal" 指定目标终端 ID。'
 
 const GEMINI_EXECUTION_GUIDANCE = '普通回复中的 JSON 代码块由 Web2Term 在网页外执行并回传。Gemini 搜索或原生工具额度用尽时仍照常提交。'
-const DEEPSEEK_EXECUTION_GUIDANCE = [
-  '「智能搜索」无法访问本机。本地问题或接口、参数、schema 报错先用单个 command 核实，勿先搜或猜。read_files 只传普通文件，不传目录。',
+const DEEPSEEK_LOCAL_MARKER = '「智能搜索」无法访问本机'
+const DEEPSEEK_ROUTING_GUIDANCE = [
   '联网搜索每轮最多 2 次，有可执行线索或连续 2 次无新信息即停。',
-  '多任务或方案未定时，先对阻塞项做最小只读检查，参数不明取最小可行值，跳过已知无效项。',
-  '确定首个合法请求立即输出 Web2Term JSON，勿反复改稿。搜索后或读取失败仍需核查也只发 JSON，不列手动命令或提前结束。'
+  '多任务或方案未定时，先对阻塞项做最小只读检查，参数不明取最小可行值，跳过已知无效项，勿反复权衡等价方案或是否合并脚本。',
+  '定下首个合法请求立即输出 Web2Term JSON，勿反复改稿；搜索后或读取失败仍需核查也只发 JSON，不列手动命令或提前结束。'
+].join('\n')
+const DEEPSEEK_REMINDER_GUIDANCE = [
+  `${DEEPSEEK_LOCAL_MARKER}；本地或接口/参数/schema 报错先发单个 command 核实，勿先搜或猜；read_files 只传普通文件。`,
+  '联网每轮最多 2 次（有线索或连 2 次无新信息即停）；遇多任务先对阻塞项做最小只读检查，参数取最小可行值、跳过无效项；定下首个合法请求即发 Web2Term JSON，搜索或读取失败仍需核查也只发 JSON，不列手动命令或提前结束。'
 ].join('\n')
 
 export function replyProtocolReminderFor(platformId?: string, multiTerminal = false, prefix = ''): string {
   // A delta can already carry routing or mounted-terminal guidance without the completion section.
   const lines = [REPLY_PROTOCOL_REMINDER.trimEnd()]
   if (platformId === 'gemini' && !prefix.includes(GEMINI_EXECUTION_GUIDANCE)) lines.push(GEMINI_EXECUTION_GUIDANCE)
-  if (platformId === 'deepseek' && !prefix.includes(DEEPSEEK_EXECUTION_GUIDANCE)) lines.push(DEEPSEEK_EXECUTION_GUIDANCE)
+  if (platformId === 'deepseek' && !prefix.includes(DEEPSEEK_LOCAL_MARKER)) lines.push(DEEPSEEK_REMINDER_GUIDANCE)
   if (multiTerminal && !prefix.includes(MULTI_TERMINAL_REMINDER)) lines.push(MULTI_TERMINAL_REMINDER)
   return lines.join('\n') + '\n\n'
 }
@@ -1401,23 +1405,19 @@ const OUTPUT_FORMAT_SECTION = [
   REPLY_PROTOCOL_SECTION,
   '',
   '【工作协议】',
-  '可合并相关只读检查。依赖回传的步骤须等结果，勿猜测或无故重跑。',
+  '相关只读检查可合并；依赖回传的步骤须等结果，勿猜测或无故重跑。',
+  '短时命令直接执行；耗时、常驻或脱离终端的任务优先用 background_task 并等自动回传，不轮询或重复启动；必须后台运行但工具不可用时先问用户。',
   '',
   '【需要执行时】',
   '只发一个 JSON 代码块，等 Web2Term 执行并回传。',
   '```json',
   '{"command":"pwd","description":"查看当前目录","timeout_seconds":30}',
   '```',
-  'command 用当前 shell，description 用中文简述目的，timeout_seconds 填预计秒数（1–1800 的整数）。',
-  '双引号、反斜杠、换行只按 JSON 转义，不做 Markdown 转义。',
-  '',
-  '【执行方式】',
-  '短时命令直接执行。耗时、常驻或脱离终端的任务优先用 background_task，等自动回传，不轮询或重复启动。必须后台运行但工具不可用时先问用户。',
+  'command 用当前 shell，description 用中文简述目的，timeout_seconds 为 1–1800 的整数秒；双引号、反斜杠、换行只按 JSON 转义，不做 Markdown 转义。',
   '',
   '【读取结果】',
-  '以回传的状态、输出、退出码和目录为准。历史重跑以消息中的命令为准。',
-  '按工具语义判断，rg 返回 1 仅表示未命中，2 表示错误，勿因通用失败标签重复执行。',
-  '空输出不等于失败，退出码未知不判成功。超时、中断或断线先核实状态。'
+  '以回传的状态、输出、退出码和目录为准（历史重跑以消息中命令为准）。',
+  '按工具语义判断：rg 返回 1 仅表示未命中、2 为错误，勿因通用失败标签重跑；空输出不等于失败，退出码未知不判成功，超时、中断或断线先核实状态。'
 ].join('\n')
 
 /**
@@ -1426,17 +1426,14 @@ const OUTPUT_FORMAT_SECTION = [
  */
 export const backgroundTaskToolPrompt = [
   '【工具：background_task】',
-  '在当前机器和目录启动独立非交互进程（无 stdin/TTY），软件负责启动、登记、日志和监控。command 写工作命令，勿自行后台化或登记；不依赖前台临时变量/函数，POSIX 用 sh 语法。',
-  '',
-  '仅输出一个 JSON 代码块，示例命令按实际任务填写：',
+  '在目标终端启动独立非交互进程（无 stdin/TTY），软件负责启动、登记、日志和监控。command 直接写工作命令，勿自行后台化或依赖前台临时变量/函数（POSIX 用 sh 语法）。',
+  '单独发一个 JSON 代码块：',
   '```json',
   '{"command":"npm run dev","description":"启动开发服务","background":true,"background_kind":"service","readiness":{"type":"auto"},"timeout_seconds":30}',
   '```',
-  '',
-  'background_kind：一次性任务用 "job"，常驻服务用 "service"；readiness 仅用于 service。',
-  'service 的 readiness 默认 auto（ASP.NET Core/Vite）；tcp 填实际 port，http 填已有健康接口 url（目标机回环地址），勿臆造。',
-  '外层 timeout_seconds 只限启动，最多 30 秒；readiness.timeout_seconds 为 10–600 秒整数，默认 120 秒，超时保留进程。任务运行不限时。',
-  '创建不代表完成。job 等【后台任务执行结果】；service 等【后台服务已就绪】后继续原任务。不轮询等待或重复启动，异常按回传诊断。'
+  'background_kind：一次性任务用 "job"，常驻服务用 "service"；readiness 仅用于 service，默认 auto（ASP.NET Core/Vite），tcp 填实际 port，http 填已有目标机回环健康 url（勿臆造）。',
+  '外层 timeout_seconds 仅限启动（≤30 秒）；readiness.timeout_seconds 为 10–600 秒整数（默认 120 秒，超时保留进程）；任务运行不限时。',
+  '创建不代表完成：job 等【后台任务执行结果】，service 等【后台服务已就绪】后继续原任务；勿轮询或重复启动，异常按回传诊断。'
 ].join('\n')
 
 /** Share the role across shells; environment and routing have their own sections. */
@@ -1449,18 +1446,16 @@ export const TERMINAL_PROMPT_ROLE_SECTION = [
 const taskRoutingSection = (platformId?: string): string => [
   '【任务路由】',
   '结合项目上下文，在授权内直接实现、修改或修复，如“按钮没反应”就排查、修复并验证。用户限定先调研、只读、只给方案或自行执行时依其要求。',
-  '无需查证或操作就直接回答，不发命令。本地代码、配置和运行状态用 command 或 read_files 核实，勿猜测或用网页代查。',
-  '外部或最新资料用网页搜索，勿用终端代查，不虚构检索接口、来源或结果。按上下文确定范围，同时涉及本地时先查本地。依赖资料的操作先查证。',
+  platformId === 'deepseek'
+    ? `无需查证或操作直接回答，不发命令。${DEEPSEEK_LOCAL_MARKER}；本地代码、配置、状态及接口、参数、schema 报错先发单个 command 核实（如 rg、--help、GraphQL 内省、报错回显）或用 read_files（仅普通文件），勿先搜或猜。`
+    : '无需查证或操作直接回答，不发命令。本地代码、配置和运行状态用 command 或 read_files 核实，勿猜测或用网页代查。',
+  '外部或最新资料用网页搜索，勿用终端代查，不虚构检索接口、来源或结果；按上下文定范围，兼涉本地时先查本地，依赖资料的操作先查证。',
   ...(platformId === 'gemini' ? [
     GEMINI_EXECUTION_GUIDANCE,
-    '按需提交 command、已启用的 read_files 等请求。按回传推进，受阻时说明具体步骤和原因。'
+    '按需提交 command、已启用的 read_files 等请求；按回传推进，受阻时说明具体步骤和原因。'
   ] : []),
-  ...(platformId === 'deepseek' ? [
-    DEEPSEEK_EXECUTION_GUIDANCE,
-    '按需用 rg、--help、GraphQL 内省或报错回显探测。勿反复权衡等价方案或是否合并脚本。'
-  ] : []),
-  '以当前工具目录和用户本次明确选择的技能回传说明为准。历史说明、旧权限和旧步骤令牌不代表当前可用。',
-  '未选择的技能不主动加载。按需使用，不把说明当成新任务。缺工具时说明限制，缺必要技能时引导用户从输入框 // 选择，勿自行改开关或绕过授权。'
+  ...(platformId === 'deepseek' ? [DEEPSEEK_ROUTING_GUIDANCE] : []),
+  '能力以当前工具目录及本次所选技能的回传说明为准，未选不主动加载，历史说明与旧权限无效。缺工具说明限制，缺必要技能引导从输入框 // 选择，勿改开关或绕过授权。'
 ].join('\n')
 
 /** Shared clarification rules; the questions JSON pauses the task until answers return. */
@@ -1497,16 +1492,13 @@ export function supportsToolPrompts(platformId: string): boolean {
 /** Tool descriptions live alongside the system prompt, with a separate preview. */
 export const readFilesToolPrompt = [
   '【工具：read_files】',
-  '将当前终端对应机器上的完整原文件上传为当前会话附件，供读取源码、图片和文档；不截取、转码或修改源文件。',
-  '',
-  '调用时仅输出一个 JSON 代码块，不混入其他调用。示例路径按实际任务填写：',
+  '将目标终端的非空普通文件（源码、图片、文档等）完整上传为会话附件；不截取、转码或修改源文件，不支持目录。',
+  '单独发一个 JSON 代码块，不混入其他调用：',
   '```json',
   '{"type":"read_files","files":[{"path":"README.md"}],"description":"读取项目说明"}',
   '```',
-  '',
-  `files 为 1–${MAX_READ_FILES} 项，每项仅含 path；支持绝对路径或相对当前终端工作目录的路径，SSH 会话读取远端文件。description 用中文简述目的，不能为空。`,
-  '',
-  '每批仅支持非空普通文件：单个最多 20 MiB，合计最多 25 MiB；同名文件分批，文件类型以当前平台支持为准。'
+  `files 为 1–${MAX_READ_FILES} 项，每项仅含 path（绝对路径或相对终端工作目录，SSH 读远端）；description 用中文简述目的且非空。`,
+  '限制：单文件 ≤20 MiB、单批合计 ≤25 MiB，同名文件分批，类型以平台支持为准。'
 ].join('\n')
 
 /** Only expose tools that the selected platform can execute. */
@@ -1562,9 +1554,9 @@ function buildWindowsPrompt(env: EnvironmentInfo): string {
     '',
     '【命令规范】',
     '直接在当前 PowerShell 会话执行，勿套 powershell/pwsh -Command。',
-    '用半角标点，优先单引号，反引号转义。JSON 另行转义。',
-    '只输出所需字段，大结果避免 Format-Table -AutoSize。查 WMI 用 Get-CimInstance，勿用 wmic。',
-    ...(isWindowsPowerShell51 ? ['不支持 &&/||；顺序用 ;，成功后继续用 if ($?)。'] : []),
+    '用半角标点，优先单引号，反引号转义；JSON 另行转义。',
+    '只输出所需字段，大结果避免 Format-Table -AutoSize；查 WMI 用 Get-CimInstance，勿用 wmic。',
+    ...(isWindowsPowerShell51 ? ['PowerShell 5.1 不支持 &&/||；顺序用 ;，成功后继续用 if ($?)。'] : []),
     '',
     ...fileIoSection
   ].join('\n')
@@ -1589,19 +1581,16 @@ function buildPosixPrompt(env: EnvironmentInfo): string {
     executionEnvironment(env, osName, shell),
     '',
     '【命令规范】',
-    '直接写命令，勿套 zsh -c/bash -c/sh -c。用半角标点，可用 &&、||、;。',
-    '路径用 /，保留大小写，含空格加引号。避免 sort/uniq/column -t/tac 等收齐输入的管道。',
-    '',
-    '【编码】',
-    '文件用 UTF-8，不依赖终端 locale。',
-    '',
-    '【优先使用】',
-    '- 用当前系统工具，禁用 PowerShell/cmd 语法（如 $env:、dir /s）。',
+    '直接写 shell 命令，勿套 zsh/bash/sh -c，禁用 PowerShell/cmd 语法（如 $env:、dir /s）。',
+    '用半角标点，可用 &&、||、;；路径用 /，保留大小写，含空格加引号；避免 sort/uniq/column -t/tac 等收齐输入的管道。',
     ...(mac ? [
-      '- 用 macOS BSD 参数，勿假定有 GNU sed/grep/date/readlink。禁用 apt-get、yum、systemctl 等 Linux 专用命令。',
-      '- 先用 command -v brew 确认 Homebrew（Apple Silicon 常见 /opt/homebrew，Intel 常见 /usr/local）。勿假定已装 jq/python3。',
-      '- zsh 通配符无匹配会报错，find 模式加引号。数组及下标按当前 Shell 语法。'
-    ] : ['- 包管理按发行版用 apt-get、dnf/yum 或 apk；结构化数据用 jq 或 python3。'])
+      'macOS 用 BSD 参数，勿假定有 GNU sed/grep/date/readlink，禁用 apt-get/yum/systemctl。',
+      '先用 command -v brew 确认 Homebrew（Apple Silicon 常见 /opt/homebrew，Intel 常见 /usr/local），勿假定已装 jq/python3。',
+      'zsh 通配符无匹配会报错，find 模式加引号；数组与下标按当前 Shell 语法。'
+    ] : ['包管理按发行版用 apt-get、dnf/yum 或 apk；结构化数据用 jq 或 python3。']),
+    '',
+    '【文件读写】',
+    '文件用 UTF-8，不依赖终端 locale；修改已有文件时保留原编码与换行。'
   ].join('\n')
 }
 
@@ -1641,6 +1630,7 @@ export function buildMountedTerminalsPromptSection(terminals: ReadonlyArray<Moun
   const hasPosix = terminals.some(t => t.shellKind === 'posix')
   const hasPs51 = terminals.some(t => isMountedPowerShell51(t))
   const hasMac = terminals.some(t => t.shellKind === 'posix' && /mac\s?os|darwin/i.test(t.osCaption))
+  const primaryKind = terminals.find(t => t.isPrimary)?.shellKind
   const example = terminals.find(t => !t.isPrimary && t.alive) ?? terminals.find(t => t.alive)
 
   const rows = terminals.map(item => {
@@ -1658,17 +1648,21 @@ export function buildMountedTerminalsPromptSection(terminals: ReadonlyArray<Moun
 
   const dialectHints: string[] = []
   if (hasWindows && hasPosix) {
-    dialectHints.push('命令语法须匹配目标终端。')
-    dialectHints.push(
-      hasPs51
-        ? '- Windows 终端：直接写 PowerShell 命令，勿套 powershell/pwsh -Command；PowerShell 5.1 不支持 &&/||，顺序用 ;，成功后继续用 if ($?)。'
-        : '- Windows 终端：直接写 PowerShell 命令，勿套 powershell/pwsh -Command。'
-    )
-    dialectHints.push(
-      hasMac
-        ? '- POSIX 终端：直接写 shell 命令（可用 &&、||、;），禁用 PowerShell 语法；macOS 使用 BSD 工具参数并留意 zsh 通配符。'
-        : '- POSIX 终端：直接写 shell 命令（可用 &&、||、;），禁用 PowerShell 语法；路径用正斜杠。'
-    )
+    dialectHints.push(primaryKind ? '命令语法须匹配目标终端（主终端沿用上方【命令规范】）：' : '命令语法须匹配目标终端：')
+    if (primaryKind !== 'windows') {
+      dialectHints.push(
+        hasPs51
+          ? '- Windows 终端：直接写 PowerShell 命令，勿套 powershell/pwsh -Command；PowerShell 5.1 不支持 &&/||，顺序用 ;，成功后继续用 if ($?)。'
+          : '- Windows 终端：直接写 PowerShell 命令，勿套 powershell/pwsh -Command。'
+      )
+    }
+    if (primaryKind !== 'posix') {
+      dialectHints.push(
+        hasMac
+          ? '- POSIX 终端：直接写 shell 命令（可用 &&、||、;），禁用 PowerShell 语法；macOS 用 BSD 参数并留意 zsh 通配符。'
+          : '- POSIX 终端：直接写 shell 命令（可用 &&、||、;），禁用 PowerShell 语法；路径用 /。'
+      )
+    }
   }
 
   return [

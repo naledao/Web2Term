@@ -2050,7 +2050,7 @@ export class ChatGptEmbed {
     this.interceptorOnDot = dot
     const page = dot ? CHATGPT_DOT_PAGE : this.platform.page
     const prefix = this.planPrefix(contents.getURL())
-    const reminder = replyProtocolReminderFor(this.platform.id)
+    const reminder = replyProtocolReminderFor(this.platform.id, this.interceptor.multiTerminal === true)
     if (prefix !== this.pushedPrefix) writeInjectionPlanDiagnostic(this.platform.id, this.injectionPlan, prefix.length)
     this.pushedPrefix = prefix
     this.pushedInjectionPlanToken = this.injectionPlanToken
@@ -3120,7 +3120,7 @@ export class ChatGptEmbed {
   }
 
   async sendTaskResult(text: string, conversationId: string, signal: AbortSignal, isCurrent: () => boolean = () => true,
-    resultOptions?: { reviewToken?: string; commandResult?: boolean; dotToolMessageId?: string; dotBackgroundResult?: boolean }): Promise<Exclude<TaskResultSendOutcome, 'failed'>> {
+    resultOptions?: { reviewToken?: string; commandResult?: boolean; computerResult?: boolean; dotToolMessageId?: string; dotBackgroundResult?: boolean }): Promise<Exclude<TaskResultSendOutcome, 'failed'>> {
     const contents = this.liveContents()
     if (!contents) return 'no-composer'
     const generation = this.taskPromptGeneration, pageEpoch = this.computerPageEpoch
@@ -3144,8 +3144,9 @@ export class ChatGptEmbed {
       const path = new URL(contents.getURL()).pathname
       if (!current()) return 'stale'
       const options = { path, generation, requireIdle: true, computerResultToken: token, reviewToken: resultOptions?.reviewToken,
+        ...(resultOptions?.computerResult ? { computerResult: true } : {}),
         ...(this.interceptorOnDot ? { dotToolMessageId: resultOptions?.dotToolMessageId, dotBackgroundResult: resultOptions?.dotBackgroundResult } : {}),
-        ...(this.platform.id === 'gemini' && resultOptions?.commandResult ? { commandResult: true } : {}) }
+        ...(this.platform.id === 'gemini' && (resultOptions?.commandResult || resultOptions?.computerResult) ? { commandResult: true } : {}) }
       usageOutcome = 'unknown'
       const outcome: unknown = await contents.executeJavaScript(
         `window.__cmdTerminalInterceptor?.sendComputerResult
@@ -4035,7 +4036,9 @@ export class ChatGptEmbed {
         if (payload.contextUsage) this.contextUsage?.confirmedUsage(payload.contextUsage, 'injection', 'prefix:' + payload.contextUsage.id)
         if (payload.promptInjected === true) this.confirmInjection(payload)
         if (payload.promptInjected === false && payload.replyProtocolKind === 'short' &&
-          payload.replyProtocolVersion === REPLY_PROTOCOL_VERSION && payload.replyProtocolLength === replyProtocolReminderFor(this.platform.id).length) {
+          payload.replyProtocolVersion === REPLY_PROTOCOL_VERSION &&
+          (payload.replyProtocolLength === replyProtocolReminderFor(this.platform.id, this.interceptor.multiTerminal === true).length ||
+            payload.replyProtocolLength === replyProtocolReminderFor(this.platform.id).length)) {
           this.handlers.onContextTraffic?.(payload.replyProtocolLength)
         }
         // A computer observation's screenshot counts as a fixed amount of context, like noteAttachmentTraffic's images.
@@ -4047,7 +4050,9 @@ export class ChatGptEmbed {
         if (payload.taskPromptGeneration !== this.taskPromptGeneration) break
         if (payload.contextUsage) this.contextUsage?.confirmedUsage(payload.contextUsage, 'injection', 'prefix:' + payload.contextUsage.id)
         if (payload.promptInjected === false && payload.replyProtocolKind === 'short' &&
-          payload.replyProtocolVersion === REPLY_PROTOCOL_VERSION && payload.replyProtocolLength === replyProtocolReminderFor(this.platform.id).length) {
+          payload.replyProtocolVersion === REPLY_PROTOCOL_VERSION &&
+          (payload.replyProtocolLength === replyProtocolReminderFor(this.platform.id, this.interceptor.multiTerminal === true).length ||
+            payload.replyProtocolLength === replyProtocolReminderFor(this.platform.id).length)) {
           this.handlers.onContextTraffic?.(payload.replyProtocolLength)
         }
         if (payload.promptInjected === true) this.confirmInjection(payload)

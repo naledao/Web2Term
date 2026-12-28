@@ -56,11 +56,11 @@ export function toolCatalogPrompt(platformId: string, entries: ToolCatalogEntry[
       '【工具目录】',
       ...entries.map(entry => `- ${entry.name}：${TOOL_PROMPT_SUMMARIES[entry.name]}${entry.note ? entry.note : ''}`),
       '',
-      '勿凭摘要猜格式。先单独发一个 JSON 代码块读取完整说明，等回传后按说明调用。',
+      '勿凭摘要猜格式；先单独发一个 JSON 代码块读取完整说明，等回传后按说明调用：',
       '```json',
       `{"type":"read_tool_prompt","tools":["${entries[0].name}"]}`,
       '```',
-      `tools 填 1–${TOOL_PROMPT_NAMES.length} 个上述工具或本次所选技能的工具名。勿与 command、questions 或其他请求混发。同一任务内格式未变可复用说明，存疑重读。新选技能必须先读最新说明，勿沿用旧状态或步骤令牌。`
+      `tools 填 1–${TOOL_PROMPT_NAMES.length} 个上述工具或本次所选技能名，勿与 command、questions 或其他请求混发。同任务格式未变可复用，存疑重读；新选技能须先读最新说明，勿沿用旧状态或步骤令牌。`
     ].join('\n'),
     ...(tail ? [tail] : [])
   ].join('\n\n')

@@ -208,7 +208,7 @@ test('AI Studio exposes attachment, scheduled, mail and background tools and pre
   assert.match(defaultCatalog, /send_email：.*纯文本.*当前邮箱尚未配置完成.*SMTP 授权码/)
   assert.match(defaultCatalog, /单独发一个 JSON 代码块.*等回传后按说明调用/)
   assert.match(defaultCatalog, /1–5 .*勿与 command、questions 或其他请求混发/)
-  assert.match(defaultCatalog, /同一任务内格式未变.*新选技能必须先读最新说明.*旧状态或步骤令牌/)
+  assert.match(defaultCatalog, /同任务格式未变.*新选技能须先读最新说明.*旧状态或步骤令牌/)
   const example = defaultCatalog.match(/```json\n(.+)\n```/)[1]
   assert.deepEqual(JSON.parse(example), { type: 'read_tool_prompt', tools: ['read_files'] })
   for (const id of ['chatgpt', 'deepseek', 'gemini', 'claude']) {

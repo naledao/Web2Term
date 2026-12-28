@@ -983,7 +983,7 @@ export class SessionRuntime {
         if (dot && step?.id !== stepId) return 'stale'
         const dotToolMessageId = step?.sourceMessageId
         const sourceId = lease.taskId + ':' + lease.generation + ':' + stepId
-        if (!references?.length) return this.enqueueTaskResult(text, lease, signal, current, sourceId, { dotToolMessageId })
+        if (!references?.length) return this.enqueueTaskResult(text, lease, signal, current, sourceId, { dotToolMessageId, computerResult: true })
         if (!options.computerUseObservations) return 'failed'
         let attachments: Awaited<ReturnType<NonNullable<typeof options.computerUseObservations>['prepare']>>
         try { attachments = await options.computerUseObservations.prepare(references, lease) }
@@ -4312,7 +4312,7 @@ export class SessionRuntime {
   }
 
   private enqueueTaskResult(text: string, owner: AiOutboundOwner, signal: AbortSignal, current: () => boolean,
-    sourceId?: string, resultOptions?: { reviewToken?: string; commandResult?: boolean; dotToolMessageId?: string; dotBackgroundResult?: boolean },
+    sourceId?: string, resultOptions?: { reviewToken?: string; commandResult?: boolean; computerResult?: boolean; dotToolMessageId?: string; dotBackgroundResult?: boolean },
     taskContext?: TaskToolContext): Promise<Exclude<TaskResultSendOutcome, 'failed'>> {
     return this.queueSend<Exclude<TaskResultSendOutcome, 'failed'>>({
       kind: 'tool-result', owner, sourceId, text,

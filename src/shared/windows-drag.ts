@@ -5,10 +5,10 @@ export const DRAG_DEFINITION: ComputerUseActionDefinition = {
   action: 'drag',
   description: '在最近业务窗口截图内拖拽或作基础画布输入。path 必填，为 2—33 个原 PNG 像素点 {x,y}，首点按下、末点释放；两个点为直线，更多点为折线，不接受桌面／缩略图坐标、控件编号或跨窗轨迹。button 默认 left，可选 right/middle；duration_ms 默认 600，范围 100—3000，为轨迹计划时长，检查耗时可使实际时间更长。软件按最多每轴 16 个物理像素一段细分，最多 256 段，超限需由 AI 重新规划有界轨迹。先严格核对原观察、整条可见客户端路径、窗口／DPI／遮挡及输入占用，移动到起点后复核，再按下并逐段移动。持有期间允许目标内部正常焦点／内容变化及鼠标捕获，每段核对窗口身份、前台、几何、DPI、捕获与鼠标位置；取消、干扰或异常停止后续移动，并尝试释放本次按钮。不跨轮按住、不自动重拖、不回滚；系统拒绝或进程被强制结束时不能保证释放。完整输入不等于拖放、选区或画布内容成功，依据自动返回的新观察判断。',
   parameters: [
-    { name: 'observation_id', type: 'string', required: true, minLength: 36, maxLength: 36, description: '当前任务最近一组业务窗口图像观察，不能使用显示器概览或纯控件观察。' },
-    { name: 'path', type: 'array', required: true, maxItems: 33, description: '2—33 个仅含整数 x/y 的原上传 PNG 像素点，首点为起点、末点为终点；相邻点不能相同，整条轨迹必须位于本窗口可见客户端及显示器内。' },
-    { name: 'button', type: 'string', required: false, enum: ['left', 'right', 'middle'], description: '默认 left；一次仅按住一个鼠标按钮，不接受修饰键、压力、触摸或跨请求持续按住。' },
-    { name: 'duration_ms', type: 'integer', required: false, minimum: 100, maximum: 3000, description: '默认 600；有界计划时长，分段间可取消。实际时长包含检查和鼠标到达确认。' }
+    { name: 'observation_id', type: 'string', required: true, minLength: 36, maxLength: 36, description: '最新业务窗口图像观察编号（显示器概览或纯控件观察不可）。' },
+    { name: 'path', type: 'array', required: true, maxItems: 33, description: '2—33 个仅含整数 x/y 的原 PNG 像素点（首点按、末点放，相邻点不同，整段在窗口可见客户端内）。' },
+    { name: 'button', type: 'string', required: false, enum: ['left', 'right', 'middle'], description: '默认 left，单次按住一个键。' },
+    { name: 'duration_ms', type: 'integer', required: false, minimum: 100, maximum: 3000, description: '计划轨迹时长毫秒（默认 600）。' }
   ],
   example: { observation_id: 'obs_' + '0'.repeat(32), path: [{ x: 100, y: 100 }, { x: 300, y: 200 }], button: 'left', duration_ms: 600 }
 }

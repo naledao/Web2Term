@@ -567,6 +567,27 @@ test('Gemini command results use the short reply contract without using up a ful
   assert.equal(f.submitted[1], '继续', 'a raw recovery message is separate from a tool result')
 })
 
+test('DeepSeek skips shell/search reminders on computer results while keeping them on command results and Gemini desktop results', async () => {
+  const f = resultInjectionFixture()
+  Object.assign(f.context.state, { replyProtocolOnToolResults: true, injectionReason: 'budget' })
+  const reminder = f.context.state.replyProtocolPrefix
+
+  f.context.computerResultToken = 'tok-1'
+  const deepseekDesktop = f.send('{"type":"computer_result"}', { computerResultToken: 'tok-1', computerResult: true }); f.confirm()
+  assert.equal(await deepseekDesktop, 'ok')
+  assert.equal(f.submitted[0], '{"type":"computer_result"}', 'DeepSeek computer_result stays free of shell/search reminders')
+
+  f.context.computerResultToken = 'tok-2'
+  const deepseekCommand = f.send('退出码 0', { computerResultToken: 'tok-2' }); f.confirm()
+  assert.equal(await deepseekCommand, 'ok')
+  assert.equal(f.submitted[1], reminder + USER_TEXT_SENTINEL + '退出码 0')
+
+  f.context.computerResultToken = 'tok-3'
+  const geminiDesktop = f.send('{"type":"computer_result"}', { computerResultToken: 'tok-3', computerResult: true, commandResult: true }); f.confirm()
+  assert.equal(await geminiDesktop, 'ok')
+  assert.equal(f.submitted[2], reminder + USER_TEXT_SENTINEL + '{"type":"computer_result"}')
+})
+
 test('a changed prompt (terminal environment switch) travels with the next result once, mid-task', async () => {
   for (const [injectionMode, injectionReason] of [['delta', 'changed'], ['full', 'mostly-changed']]) {
     const f = resultInjectionFixture()

@@ -11891,7 +11891,9 @@
       // A rendered prompt can lose Markdown fence delimiters. Match the result itself on the sent turn.
       if (fileSend.computer) fileSend.computer.caption = text
       if (fileSend.dotResult) fileSend.dotResult.text = text
-      const injection = fileSend.projectNotes?.reviewToken || fileSend.dotResult?.reviewToken ? { prefix: '', metadata: { promptInjected: false } } : userPromptInjection(false, true, true)
+      const isComputerResult = Boolean(fileSend.computer || fileSend.dotResult?.computer)
+      const toolResult = !isComputerResult || fileSend.computer?.commandResult === true
+      const injection = fileSend.projectNotes?.reviewToken || fileSend.dotResult?.reviewToken ? { prefix: '', metadata: { promptInjected: false } } : userPromptInjection(false, true, toolResult)
       fileSend.resultInjection = injection
       fileSend.resultScope = { generation: state.taskPromptGeneration, path: location.pathname }
       fileSend.resultTextLength = text.length
@@ -14344,7 +14346,7 @@
       }
 
       const resultText = normalizeLineEndings(text)
-      const toolResult = options?.commandResult === true || !!options?.computerResultToken
+      const toolResult = options?.commandResult === true || (!!options?.computerResultToken && options?.computerResult !== true)
       const injection = options?.reviewToken ? { prefix: '', metadata: { promptInjected: false } }
         : options?.injection || userPromptInjection(false, true, toolResult)
       const payload = injection.prefix ? injection.prefix + USER_TEXT_SENTINEL + resultText : resultText

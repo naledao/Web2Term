@@ -263,7 +263,18 @@ test('multi-terminal prompt hides SSH nickname/target and emits delta updates', 
 
   // Standalone fenced block must parse cleanly under prompt-injection section splitter.
   const sections = injection.splitPromptSections(prompt)
-  assert.ok(sections.some(s => s.heading === '【已挂载终端】'))
+  const mountedSection = sections.find(s => s.heading === '【已挂载终端】')
+  assert.ok(mountedSection)
+  // Primary Windows dialect already lives in 【命令规范】, so 【已挂载终端】 only adds the secondary POSIX hint.
+  assert.doesNotMatch(mountedSection.text, /- Windows 终端：/)
+  assert.match(mountedSection.text, /- POSIX 终端：/)
+  // Conversely, when POSIX is primary, 【已挂载终端】 only adds the secondary Windows hint.
+  const posixPrimary = types.buildMountedTerminalsPromptSection([
+    { ...t2, isPrimary: true },
+    { ...t1, isPrimary: false }
+  ])
+  assert.match(posixPrimary, /- Windows 终端：.*PowerShell 5\.1/)
+  assert.doesNotMatch(posixPrimary, /- POSIX 终端：/)
 
   // Changing t2's directory produces a compact delta update instead of a full resend.
   const initialPlan = injection.planInjection(null, prompt + '\n\n', 'chatgpt')

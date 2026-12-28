@@ -58,7 +58,7 @@ const SEPARATOR = '\n\n'
 /** Sections that carry the reply contract the app parses. */
 const REMINDER_HEADINGS = ['【角色】', '【任务路由】', '【工作协议】', '【需要执行时】', '【任务完成】']
 
-const ANCHOR = '【终端助手】本对话此前注入的约定继续有效。'
+const ANCHOR = '本对话此前注入的环境与工具约定继续有效。'
 
 /**
  * Re-send the full prompt once the conversation since the last copy reaches this many characters.
