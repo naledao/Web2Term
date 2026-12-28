@@ -123,6 +123,7 @@ import type {
   ExecutionRecord,
   InterceptorStatus,
   PageHumanVerification,
+  PageHumanVerificationKind,
   PageLoginRequired,
   PageUsageLimit,
   PendingQuestion,
@@ -413,7 +414,7 @@ export interface SessionRuntimeOptions {
   terminalNoteHasConflict?: (ownerKey: string, account: TerminalNoteAccount, noteId: string, remoteRevision: number | null) => boolean
   onTerminalNotesSaved: (owner: TerminalNotesOwner) => void
   onPendingQuestionsChanged: (id: string, platformId: string, count: number) => void
-  onHumanVerificationChanged?: (id: string, platformId: string, active: boolean) => void
+  onHumanVerificationChanged?: (id: string, platformId: string, active: boolean, kind?: PageHumanVerificationKind) => void
   onTaskCompleted: (id: string, groupId?: string) => boolean | void
   onActivate: (id: string) => void
   /**
@@ -1868,7 +1869,7 @@ export class SessionRuntime {
           }
         }
         if (isActive()) {
-          if (!this.disposed) this.options.onHumanVerificationChanged?.(this.id, platform.id, Boolean(verification))
+          if (!this.disposed) this.options.onHumanVerificationChanged?.(this.id, platform.id, Boolean(verification), verification?.kind)
           this.options.onSummaryChanged()
           if (this._groupId) this.options.onGroupHumanVerificationChanged?.()
         }
@@ -2393,7 +2394,8 @@ export class SessionRuntime {
     this.notifyGroupPendingQuestionChanged(nextStatus.pendingQuestion)
     if (!this.disposed) {
       this.options.onHumanVerificationChanged?.(this.id, previousPlatformId, false)
-      this.options.onHumanVerificationChanged?.(this.id, platformId, Boolean(embed.getHumanVerification()))
+      const activeVerification = embed.getHumanVerification()
+      this.options.onHumanVerificationChanged?.(this.id, platformId, Boolean(activeVerification), activeVerification?.kind)
     }
     if (this._groupId) {
       this.options.onGroupHumanVerificationChanged?.()
@@ -2911,6 +2913,7 @@ export class SessionRuntime {
       activeBackgroundTaskCount: this.activeBackgroundTasks().length,
       hasLoadedChatPages: [...this.embeds.values()].some(page => !!page.embed?.contents()),
       humanVerification: Boolean(entry.embed?.getHumanVerification()),
+      ...(entry.embed?.getHumanVerification()?.kind ? { humanVerificationKind: entry.embed.getHumanVerification()!.kind } : {}),
       compacting: [...this.compactions.values()].some(task => task.inProgress && !task.isExport && !task.isAccountHandoff),
       generatingHandoff: [...this.compactions.values()].some(task => task.inProgress && task.isExport && !task.isAccountHandoff),
       handingOffAccount: [...this.compactions.values()].some(task => task.inProgress && task.isAccountHandoff),
@@ -8419,7 +8422,7 @@ export class SessionRuntime {
     if (window && !window.isDestroyed() && (!this.active || !window.isFocused()) && typeof window.flashFrame === 'function') {
       window.flashFrame(true)
     }
-    const title = formatHumanVerificationSummary(platformLabel)
+    const title = formatHumanVerificationSummary(platformLabel, verification)
     const label = this.customTitle.trim()
     const body = `${label ? `「${label}」` : ''}${verification.message}，点击前往处理`
     const target = this.notificationTarget()

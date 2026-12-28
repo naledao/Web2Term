@@ -525,8 +525,10 @@ export interface ManagedSessionSummary {
   handingOffAccount?: boolean
   /** Number of completed tasks not yet viewed in this session. */
   unseenCompletedCount?: number
-  /** True while the session's active embedded page shows a human-verification popup. */
+  /** True while the session's active embedded page shows a human-verification or manual confirmation popup. */
   humanVerification?: boolean
+  /** Distinguishes manual confirmation modals (e.g. AI Studio welcome/terms dialog) from CAPTCHAs. */
+  humanVerificationKind?: PageHumanVerificationKind
   /** Total AI-controlled terminals mounted in this session (1 when single-terminal). */
   mountedTerminalCount?: number
   createdAt: number
@@ -1053,13 +1055,17 @@ export function formatUsageLimitSummary(limit: Pick<PageUsageLimit, 'resetLabel'
     : `${platformLabel} 消息额度已用完`
 }
 
+export type PageHumanVerificationKind = 'verification' | 'confirmation'
+
 export interface PageHumanVerification {
-  /** Concise visible prompt shown by the verification dialog or a safe fallback label. */
+  /** Concise visible prompt shown by the verification or confirmation dialog. */
   message: string
-  /** Page pathname where the verification popup was observed. */
+  /** Page pathname where the popup was observed. */
   path: string
   /** Epoch milliseconds when this popup appearance was first observed. */
   detectedAt: number
+  /** Distinguishes manual confirmation modals (e.g. terms dialogs) from CAPTCHAs; omitted means 'verification'. */
+  kind?: PageHumanVerificationKind
 }
 
 export function validPageHumanVerification(value: unknown): value is PageHumanVerification {
@@ -1067,11 +1073,48 @@ export function validPageHumanVerification(value: unknown): value is PageHumanVe
   const item = value as PageHumanVerification
   return typeof item.message === 'string' && item.message.trim().length > 0 && item.message.length <= 160 &&
     typeof item.path === 'string' && item.path.startsWith('/') && item.path.length <= 1000 &&
-    typeof item.detectedAt === 'number' && Number.isFinite(item.detectedAt) && item.detectedAt >= 0
+    typeof item.detectedAt === 'number' && Number.isFinite(item.detectedAt) && item.detectedAt >= 0 &&
+    (item.kind === undefined || item.kind === 'verification' || item.kind === 'confirmation')
 }
 
-export function formatHumanVerificationSummary(platformLabel = 'DeepSeek'): string {
-  return `${platformLabel} 需要完成真人验证`
+export function formatHumanVerificationSummary(
+  platformLabel = 'DeepSeek',
+  verification?: Pick<PageHumanVerification, 'kind'> | null
+): string {
+  return verification?.kind === 'confirmation'
+    ? `${platformLabel} 需要手动确认弹窗`
+    : `${platformLabel} 需要完成真人验证`
+}
+
+export function humanVerificationLabels(verification?: Pick<PageHumanVerification, 'kind'> | null): {
+  pill: string
+  tab: string
+  nav: string
+  navTitle: string
+  groupAction: string
+  groupShort: string
+  focusAction: string
+} {
+  if (verification?.kind === 'confirmation') {
+    return {
+      pill: '需确认弹窗',
+      tab: '需确认',
+      nav: '确认',
+      navTitle: '需要手动确认弹窗',
+      groupAction: '前往原始网页确认',
+      groupShort: '去确认',
+      focusAction: '前往原始网页确认'
+    }
+  }
+  return {
+    pill: '需真人验证',
+    tab: '需验证',
+    nav: '验证',
+    navTitle: '需要完成真人验证',
+    groupAction: '去完成验证',
+    groupShort: '去验证',
+    focusAction: '前往原始网页完成验证'
+  }
 }
 
 export interface PageLoginRequired {
@@ -1754,6 +1797,8 @@ export interface TerminalPromptParts {
   prefix: string
   /** True only when 2+ AI terminals are explicitly mounted (never inferred from user notes). */
   multiTerminal?: boolean
+  /** Active project notes attachment version injected for file-reading platforms. */
+  projectNotesVersion?: string
 }
 
 export function buildTerminalPromptParts(env: EnvironmentInfo, toolPrompt = '', platformId?: string): TerminalPromptParts {
@@ -1762,7 +1807,10 @@ export function buildTerminalPromptParts(env: EnvironmentInfo, toolPrompt = '', 
     basePrompt: buildTerminalPrompt(env, '', platformId),
     toolPrompt: tools,
     prefix: buildTerminalPrefix(env, tools, platformId),
-    multiTerminal: (env.mountedTerminals?.length ?? 0) > 1
+    multiTerminal: (env.mountedTerminals?.length ?? 0) > 1,
+    projectNotesVersion: env.projectNotesVersion && platformId && fileReadingPlatform(platformId)
+      ? env.projectNotesVersion
+      : undefined
   }
 }
 
@@ -2015,9 +2063,10 @@ export interface InterceptorPageEvent {
   usageLimitActive?: boolean
   usageLimitMessage?: string
   usageLimitResetLabel?: string
-  /** Present on `human-verification` events; true while a verification popup is visible. */
+  /** Present on `human-verification` events; true while a verification or confirmation popup is visible. */
   humanVerificationActive?: boolean
   humanVerificationMessage?: string
+  humanVerificationKind?: PageHumanVerificationKind
   /** Present on `command` events: true when it answers a message we just sent. */
   live?: boolean
   /** Present on `task-finished`: true for a live model declaration of task completion. */
