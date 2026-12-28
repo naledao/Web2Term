@@ -436,7 +436,7 @@ export class ConversationCompaction {
     const deliveryKey = handoff ? 'handoffDelivery' : 'sourceDelivery'
     const urlKey = handoff ? 'handoffUrl' : 'sourceUrl'
     const name = handoff ? 'summary.md' : 'source.md'
-    const needsTaskMode = handoff && platform === 'gemini'
+    const needsTaskMode = platform === 'gemini'
     const page = this.ensurePage(handoff)
     this.update(handoff ? 'importing' : 'opening', handoff
       ? (this.isAccountHandoff ? '正在新账号中创建承接会话…' : '正在压缩对话…')
@@ -478,7 +478,9 @@ export class ConversationCompaction {
               if (outcome !== 'ok') {
                 // These outcomes guarantee no native click happened. An ambiguous click is never retried here.
                 if ((outcome === 'busy' || outcome === 'unavailable') && ++modeAttempts < 8) { await this.pause(); continue }
-                throw new Error('未确认 Gemini 任务模式，交接摘要还未发送。请点“处理问题”，在新会话选择“任务”，再点“继续检查”。')
+                throw new Error(handoff
+                  ? '未确认 Gemini 任务模式，交接摘要还未发送。请点“处理问题”，在新会话选择“任务”，再点“继续检查”。'
+                  : '未确认 Gemini 任务模式，会话快照还未发送。请点“处理问题”，在新会话选择“任务”，再点“继续检查”。')
               }
             }
             this.update(handoff ? 'importing' : 'uploading', handoff
@@ -490,7 +492,7 @@ export class ConversationCompaction {
               () => this.canContinue(job), () => {
                 this.current(signal)
                 if (!this.canContinue(job)) throw new Error('原会话当前不可操作。')
-                if (needsTaskMode) job.handoffComposerMode = 'task'
+                if (handoff && needsTaskMode) job.handoffComposerMode = 'task'
                 job[deliveryKey] = 'uncertain'; this.save()
               }, this.options.sendPageMessage
                 ? (contents, chatPlatform, path, prompt, sendSignal, current, beforeSubmit) => this.options.sendPageMessage!(job.state.owner,

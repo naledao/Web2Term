@@ -105,7 +105,7 @@ test('a hidden worker can send while retaining its dispatch ownership check', as
   f.page.close()
 })
 
-test('Gemini selects Task mode on the configured home before submitting a handoff', async () => {
+test('Gemini selects Task mode on the configured home before submitting a worker prompt', async () => {
   const f = fixture('gemini'), signal = new AbortController().signal
   assert.equal(await f.page.selectGeminiTaskMode(), 'unavailable')
   await f.page.read('handoff-marker', 'summary.md')
@@ -115,7 +115,7 @@ test('Gemini selects Task mode on the configured home before submitting a handof
   assert.equal(await f.page.send('summary.md', 'prompt', signal, () => true, () => submitted++, undefined, true), 'ok')
   assert.equal(submitted, 1)
   f.host.webContents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
-  await assert.rejects(f.page.send('summary.md', 'prompt', signal, () => true, () => submitted++, undefined, true), /承接页面已变化/)
+  await assert.rejects(f.page.send('summary.md', 'prompt', signal, () => true, () => submitted++, undefined, true), /处理页面已变化/)
   assert.equal(submitted, 1)
   f.page.close()
 })

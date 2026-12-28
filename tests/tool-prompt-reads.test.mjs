@@ -110,9 +110,9 @@ test('page recognition accepts a request inside a short explanation and ignores 
   assert.equal(prompts.parseReadToolPromptRequest(JSON.parse(events[1].rawJson)), null)
 })
 
-const Embed = methods('../src/main/embed.ts', 'ChatGptEmbed', ['handlePageReport'], {
+const Embed = methods('../src/main/embed.ts', 'ChatGptEmbed', ['handlePageReport', 'conversationIdAtPath', 'conversationIdAtUrl'], {
   INTERCEPTOR_LOG_TAG: 'test:', writeReplyDiagnostic: () => null, writePromptDiagnostic() {},
-  conversationIdOf: (_platform, url) => new URL(url).pathname.slice(1)
+  normalizeGroupTurnToken: load('../src/shared/group-chat.ts').normalizeGroupTurnToken
 })
 function embed(handler) {
   return Object.assign(new Embed(), {

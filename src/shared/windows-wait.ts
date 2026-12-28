@@ -7,15 +7,15 @@ export const WAIT_FOR_DEFINITION: ComputerUseActionDefinition = {
   action: 'wait_for',
   description: '只读、有界等待。后台条件 background_ready／background_finished 只接受本目标真实 background_id，由主进程订阅既有后台监控，默认等待 600000 毫秒，最多 3600000 毫秒；不接受桌面筛选字段或 observation，不调用原生 helper，不采集截图，不启动或停止进程。等待开始前持久化启动步骤、依赖步骤和机器关联；就绪仅依据原服务就绪证据，成功结束需最终日志回读及退出码 0。失败、未知退出码、手动停止和超时返回真实状态；产物和整体业务目标仍需后续验证。无依赖的工作可以先继续，依赖步骤用此工具等待，禁止重复启动或高频模型轮询。桌面固定条件：window_present 按 query 子串和可选 pid 发现唯一可见普通窗口；text_present 在已知 window_id 的 UIA 可见非密码控件名称中查找 text 子串（区分大小写，不是 OCR／文档全文）；control_available按完整树确认唯一可见启用控件；control_present使用同样的selector只确认有可用匹配，部分树可提供存在证据，不证明唯一或授权点击。条件字段互斥，不接受脚本、正则、原生句柄或固定休眠。桌面timeout_ms默认10000，范围100—3600000，实际受任务剩余时间和等待预算约束；本地异步检查并退避，不反复请求模型或上传截图。多窗口／多控件不任意选第一个；部分读取、提供方错误及超时不当作完成。桌面等待结束时最多补取一次新观察，observation 默认 controls，可选 window（截图加控件），该采集有独立期限。返回 condition_met、最后检查、耗时及最新观察或采集失败。condition_observed_at记录采样命中时刻；后观察是否仍支持条件以post_condition_met单独返回，null表示无法判断。后采失败不抹掉已验证的采样事实，输入前仍需当前观察。窗口发现保留原引用，wait_for 返回的窗口引用可继续 observe/focus_window；后续输入仍需新观察及原生复核。事件修订只用于退避和检查变化，不把稳定、等待结束或一次条件满足当成业务成功。取消／换任务／helper 更换停止后续检查及回传，不点击、不聚焦、不输入，不自动无界重试。',
   parameters: [
-    { name: 'condition', type: 'string', required: true, enum: ['window_present', 'text_present', 'control_available', 'control_present', 'background_ready', 'background_finished'], description: 'control_present只确认有可见启用匹配，允许部分树，不证明唯一或授权点击；control_available要求唯一。后台条件仅订阅现有任务。' },
-    { name: 'background_id', type: 'string', required: false, minLength: 36, maxLength: 36, description: 'background_ready／background_finished 必填，取自本任务真实后台登记结果的 background_id，不接受 PID、任务名或任意日志路径。服务就绪不等于业务成功；结束条件仅在最终日志回读且退出码为 0 时满足。' },
-    { name: 'query', type: 'string', required: false, minLength: 1, maxLength: 200, description: '仅 window_present 必填，按真实标题／进程名／路径／AppUserModelID 子串匹配，忽略大小写，不接受空白查询。' },
-    { name: 'pid', type: 'integer', required: false, minimum: 1, maximum: 4294967295, description: '仅 window_present 可选的进程筛选，不能代替真实窗口身份。' },
-    { name: 'window_id', type: 'string', required: false, minLength: 36, maxLength: 36, description: 'text_present／control_available／control_present必填，使用本任务真实窗口引用，不把旧控件编号当等待目标。' },
-    { name: 'text', type: 'string', required: false, minLength: 1, maxLength: 200, description: '仅 text_present 必填，非空可见文字子串；名称被截断或树不完整时不把未匹配说成确定不存在。' },
-    { name: 'selector', type: 'object', required: false, description: 'control_available／control_present必填，仅含 name（1—256 字符完整精确名称）及可选 role（现有 UIA 角色）；多个同名匹配需进一步观察定位。' },
-    { name: 'timeout_ms', type: 'integer', required: false, minimum: 100, maximum: 3600000, description: '桌面条件默认10000，后台默认600000，两者最多3600000；实际受任务剩余时间及配置的等待预算约束。后台等待由现有监控事件唤醒；超时只返回当前事实，不终止或重复启动进程。' },
-    { name: 'observation', type: 'string', required: false, enum: ['controls', 'window'], description: '默认 controls；window 返回一张截图及控件。无唯一窗口时返回最后发现状态，不猜测窗口或截取整个桌面。' }
+    { name: 'condition', type: 'string', required: true, enum: ['window_present', 'text_present', 'control_available', 'control_present', 'background_ready', 'background_finished'], description: 'control_present 仅确认存在可见启用匹配（允许部分树，不证唯一）；control_available 要求完整树唯一；后台条件仅订阅现有任务。' },
+    { name: 'background_id', type: 'string', required: false, minLength: 36, maxLength: 36, description: 'background_ready／background_finished 必填（取自后台登记回传；finished 须退出码 0 且日志回读）。' },
+    { name: 'query', type: 'string', required: false, minLength: 1, maxLength: 200, description: '仅 window_present 必填，标题/进程名/路径/AUMID 非空子串（忽略大小写）。' },
+    { name: 'pid', type: 'integer', required: false, minimum: 1, maximum: 4294967295, description: '仅 window_present 可选进程筛选。' },
+    { name: 'window_id', type: 'string', required: false, minLength: 36, maxLength: 36, description: 'text_present／control_available／control_present 必填。' },
+    { name: 'text', type: 'string', required: false, minLength: 1, maxLength: 200, description: '仅 text_present 必填，区分大小写的可见非密码控件名称子串。' },
+    { name: 'selector', type: 'object', required: false, description: 'control_available／control_present 必填，含精确 name(1–256) 及可选 UIA role。' },
+    { name: 'timeout_ms', type: 'integer', required: false, minimum: 100, maximum: 3600000, description: '默认桌面 10000 / 后台 600000（受任务剩余时间约束）；超时只返回当前事实。' },
+    { name: 'observation', type: 'string', required: false, enum: ['controls', 'window'], description: '桌面等待后附采类型，默认 controls；window 附截图与控件。' }
   ],
   example: { condition: 'text_present', window_id: 'win_' + '0'.repeat(32), text: '完成', timeout_ms: 10000 }
 }

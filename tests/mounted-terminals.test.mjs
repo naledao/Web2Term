@@ -256,7 +256,7 @@ test('multi-terminal prompt hides SSH nickname/target and emits delta updates', 
   assert.match(prompt, /t1（默认主终端，角色：前端开发机，已连接，read_files：支持）/)
   assert.match(prompt, /t2（角色：后端API，已连接，read_files：支持）/)
   assert.match(prompt, /PowerShell 5\.1 不支持 &&\/\|\|/)
-  assert.match(prompt, /POSIX 终端：直接写 shell 命令/)
+  assert.match(prompt, /t2（POSIX）：直接写 shell 命令/)
   // Privacy guard: NEVER leak SSH nickname, address, user or transport words.
   assert.equal(prompt.includes('SECRET-LADDER-HOST'), false)
   assert.equal(prompt.includes('203.0.113.99'), false)
@@ -267,7 +267,18 @@ test('multi-terminal prompt hides SSH nickname/target and emits delta updates', 
 
   // Standalone fenced block must parse cleanly under prompt-injection section splitter.
   const sections = injection.splitPromptSections(prompt)
-  assert.ok(sections.some(s => s.heading === '【已挂载终端】'))
+  const mountedSection = sections.find(s => s.heading === '【已挂载终端】')
+  assert.ok(mountedSection)
+  // Primary Windows dialect already lives in 【命令规范】, so 【已挂载终端】 only adds the secondary POSIX hint.
+  assert.doesNotMatch(mountedSection.text, /（Windows）：/)
+  assert.match(mountedSection.text, /- t2（POSIX）：/)
+  // Conversely, when POSIX is primary, 【已挂载终端】 only adds the secondary Windows hint.
+  const posixPrimary = types.buildMountedTerminalsPromptSection([
+    { ...t2, isPrimary: true },
+    { ...t1, isPrimary: false }
+  ])
+  assert.match(posixPrimary, /- t1（Windows）：.*PowerShell 5\.1/)
+  assert.doesNotMatch(posixPrimary, /（POSIX）：/)
 
   // Changing t2's directory produces a compact delta update instead of a full resend.
   const initialPlan = injection.planInjection(null, prompt + '\n\n', 'chatgpt')
@@ -278,8 +289,106 @@ test('multi-terminal prompt hides SSH nickname/target and emits delta updates', 
   const deltaPlan = injection.planInjection(ledger, updatedPrompt + '\n\n', 'chatgpt')
   assert.equal(deltaPlan.mode, 'delta')
   assert.deepEqual([...deltaPlan.changed], ['【已挂载终端】'])
+  const transmitted = types.withReplyProtocol(deltaPlan.prefix, 'chatgpt', true)
+  assert.equal(transmitted.split('JSON 顶层用 "terminal"').length, 2)
+  assert.ok(transmitted.endsWith(types.REPLY_PROTOCOL_REMINDER))
+
+  // A removed terminal ID must not survive in a copyable command example.
+  const t3 = { ...t2, id: 't3' }
+  const disconnected = { ...t3, alive: false }
+  for (const [terminals, target] of [[[t1, t3], 't3'], [[t1, disconnected], 't1'], [[{ ...t1, alive: false }, disconnected], null]]) {
+    const section = types.buildMountedTerminalsPromptSection(terminals)
+    const example = section.match(/```json\n(.+)\n```/)
+    assert.equal(example && JSON.parse(example[1]).terminal, target)
+    assert.doesNotMatch(section, /"t2"/)
+    assert.match(section, /重新连接/)
+  }
 
   assert.match(types.withReplyProtocol('【终端助手】\n\n', 'chatgpt', true), /必须.*terminal/)
+  assert.doesNotMatch(types.replyProtocolReminderFor('chatgpt', true), /"t2"/)
+})
+
+test('mounted dialect exceptions follow terminal IDs even within one shell family', () => {
+  const info = (id, env) => mounted.promptInfoFromEnvironment(id, { ...types.FALLBACK_ENVIRONMENT, ...env },
+    { canReadFiles: true, alive: true })
+  const core = info('t1', { kind: 'windows', powerShellExe: 'pwsh.exe', powerShellVersion: '7.4', powerShellEdition: 'Core' })
+  const desktop = info('t2', { kind: 'windows', powerShellVersion: '5.1', powerShellEdition: 'Desktop' })
+  const linux = info('t3', { kind: 'posix', osCaption: 'Ubuntu', shellPath: '/bin/bash' })
+  const mac = info('t4', { kind: 'posix', osCaption: 'macOS', shellPath: '/bin/zsh' })
+  const section = (primary, ...others) => types.buildMountedTerminalsPromptSection([{ ...primary, isPrimary: true }, ...others])
+  for (const extra of [[], [linux]]) {
+    assert.match(section(core, desktop, ...extra), /- t2（Windows）：.*PowerShell 5\.1 不支持 &&\/\|\|/)
+    assert.doesNotMatch(section(desktop, core, ...extra), /5\.1 不支持/)
+  }
+  for (const extra of [[], [core]]) {
+    assert.match(section(linux, mac, ...extra), /- t4（POSIX）：.*macOS 用 BSD 参数.*zsh/)
+    assert.doesNotMatch(section(mac, linux, ...extra), /BSD 参数/)
+  }
+  const grouped = section(core, desktop, { ...desktop, id: 't5' }, mac, linux)
+  assert.match(grouped, /- t2、t5（Windows）：.*5\.1 不支持/)
+  assert.doesNotMatch(grouped, /- t3（POSIX）：.*BSD 参数/)
+  assert.doesNotMatch(section(linux, { ...linux, id: 't5' }), /（POSIX）：/)
+  const fallback = types.buildMountedTerminalsPromptSection([desktop, mac])
+  assert.match(fallback, /5\.1 不支持/)
+  assert.match(fallback, /BSD 参数/)
+})
+
+test('multi-terminal violation reminders retain terminal targeting and cross-platform deltas deduplicate independently', () => {
+  const winEnv = { ...types.FALLBACK_ENVIRONMENT, kind: 'windows', osCaption: 'Microsoft Windows 11',
+    powerShellExe: 'powershell.exe', powerShellVersion: '5.1', powerShellEdition: 'Desktop', workingDirectory: 'C:\\workspace', detected: true }
+  const linuxEnv = { ...types.FALLBACK_ENVIRONMENT, kind: 'posix', osCaption: 'Ubuntu 22.04',
+    shellPath: '/bin/bash', workingDirectory: '/srv/api', detected: true }
+  const t1 = mounted.promptInfoFromEnvironment('t1', winEnv, { isPrimary: true, canReadFiles: true, alive: true })
+  const t2 = mounted.promptInfoFromEnvironment('t2', linuxEnv, { isPrimary: false, canReadFiles: true, alive: true })
+  const t2Moved = mounted.promptInfoFromEnvironment('t2', { ...linuxEnv, workingDirectory: '/srv/api/next' }, { isPrimary: false, canReadFiles: true, alive: true })
+
+  for (const [platform, marker] of [['deepseek', '「智能搜索」'], ['gemini', 'Gemini 搜索']]) {
+    const full = types.buildTerminalPrefix({ ...winEnv, mountedTerminals: [t1, t2] }, '', platform)
+    const ledger = injection.commitInjection(null, injection.planInjection(null, full, platform), 1000)
+
+    // 1. Protocol violation reminder must still include 【已挂载终端】 and an online "terminal" example.
+    const reminderPlan = injection.planInjection(injection.noteInjectionViolation(ledger), full, platform)
+    assert.equal(reminderPlan.mode, 'reminder')
+    assert.match(reminderPlan.prefix, /【已挂载终端】/)
+    assert.match(reminderPlan.prefix, /"terminal":"t2"/)
+    const reminderSent = types.withReplyProtocol(reminderPlan.prefix, platform, true)
+    assert.equal(reminderSent.split('JSON 顶层用 "terminal"').length, 2)
+    assert.equal(reminderSent.split(marker).length, 2)
+
+    // Even a synthetic prefix carrying REPLY_PROTOCOL_SECTION without 【已挂载终端】 keeps multi-terminal targeting.
+    const completionOnly = types.REPLY_PROTOCOL_SECTION + '\n\n'
+    const guarded = types.withReplyProtocol(completionOnly, platform, true)
+    assert.equal(guarded.split('JSON 顶层用 "terminal"').length, 2)
+    assert.ok(guarded.endsWith('\n\n'))
+
+    // 2. Mounted-only delta deduplicates MULTI_TERMINAL_REMINDER while keeping platform guidance once.
+    const movedFull = types.buildTerminalPrefix({ ...winEnv, mountedTerminals: [t1, t2Moved] }, '', platform)
+    const mountedDelta = injection.planInjection(ledger, movedFull, platform)
+    assert.equal(mountedDelta.mode, 'delta')
+    assert.deepEqual([...mountedDelta.changed], ['【已挂载终端】'])
+    const mountedSent = types.withReplyProtocol(mountedDelta.prefix, platform, true)
+    assert.equal(mountedSent.split('JSON 顶层用 "terminal"').length, 2)
+    assert.equal(mountedSent.split(marker).length, 2)
+
+    // 3. Routing-only delta deduplicates platform guidance while keeping MULTI_TERMINAL_REMINDER once.
+    const genericLedger = injection.commitInjection(null, injection.planInjection(null,
+      types.buildTerminalPrefix({ ...winEnv, mountedTerminals: [t1, t2] }, '', 'chatgpt'), platform), 1000)
+    const routingDelta = injection.planInjection(genericLedger, full, platform)
+    assert.equal(routingDelta.mode, 'delta')
+    assert.deepEqual([...routingDelta.changed], ['【任务路由】'])
+    const routingSent = types.withReplyProtocol(routingDelta.prefix, platform, true)
+    assert.equal(routingSent.split(marker).length, 2)
+    assert.equal(routingSent.split('JSON 顶层用 "terminal"').length, 2)
+
+    // 4. Combined routing + mounted delta deduplicates both and appends only REPLY_PROTOCOL_REMINDER.
+    const bothDelta = injection.planInjection(genericLedger, movedFull, platform)
+    assert.equal(bothDelta.mode, 'delta')
+    assert.deepEqual([...bothDelta.changed], ['【任务路由】', '【已挂载终端】'])
+    const bothSent = types.withReplyProtocol(bothDelta.prefix, platform, true)
+    assert.equal(bothSent.split(marker).length, 2)
+    assert.equal(bothSent.split('JSON 顶层用 "terminal"').length, 2)
+    assert.ok(bothSent.endsWith(types.REPLY_PROTOCOL_REMINDER))
+  }
 })
 
 test('parseReadFilesRequest preserves optional terminal field and rejects bad values', () => {

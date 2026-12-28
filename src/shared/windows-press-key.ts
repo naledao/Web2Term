@@ -42,9 +42,9 @@ export const PRESS_KEY_DEFINITION: ComputerUseActionDefinition = {
   action: 'press_key',
   description: '在最近观察的前台业务窗口中按一次键或组合键，例如 Tab、Escape、Control+S、Control+Shift+S、Alt+F4。key 是按键名称，不是文字：字母大小写不隐含 Shift，正文用 type_text。支持导航／编辑键、A-Z、0-9、F1-F24、命名数字小键盘、Minus/Equal/LeftBracket/RightBracket/Slash/Backslash/Backquote/Quote/Semicolon/Comma/Period及Control/Alt/Shift/Win；OEM标点为物理键，字符含义依键盘布局，Shift须显式指定；修饰键也可单独按一次。每次只派发一个完整组合，不提供跨轮按住、任意 VK/扫描码、脚本、重复次数或延时。必须绑定最新窗口观察；element_id 可选，指定时须为本组实际焦点控件，未指定时核对窗口的 Win32 焦点路由，可用于 UIA 不可读时的键盘导航。需要窗口已前台且无菜单／捕获／移动占用，不操作本软件控制窗口，不绕过 UAC 或安全桌面；Control+Alt+Delete 不受支持。仅在目标键和修饰键当前未按下时派发；记录实际接收数，异常／取消只尝试释放本次可能按下的键，不补按、不重放。操作后返回新观察或明确观察失败，完整事件接收不等于保存、确认或业务成功。',
   parameters: [
-    { name: 'observation_id', type: 'string', required: true, minLength: 36, maxLength: 36, description: '本任务最近一组业务窗口观察；显示器概览不能直接授权按键。' },
-    { name: 'element_id', type: 'string', required: false, minLength: 35, maxLength: 35, description: '可选，本组实际获得焦点的控件；省略时针对已核对焦点路由的窗口。' },
-    { name: 'key', type: 'string', required: true, minLength: 1, maxLength: 80, description: '一个按键或组合：Tab、Enter、Escape、Space、Backspace、Delete、Insert、Home/End、PageUp/PageDown、方向键、Control+Shift+S 等；Ctrl/Esc/Return 等别名会规范化。' }
+    { name: 'observation_id', type: 'string', required: true, minLength: 36, maxLength: 36, description: '最新业务窗口观察编号（显示器概览不可）。' },
+    { name: 'element_id', type: 'string', required: false, minLength: 35, maxLength: 35, description: '可选焦点控件；省略则按窗口焦点路由发送。' },
+    { name: 'key', type: 'string', required: true, minLength: 1, maxLength: 80, description: '单个键或组合（如 Tab、Enter、Escape、方向键、Control+Shift+S、OEM 标点键；支持 Ctrl/Esc/Return 等别名，大小写不隐含 Shift）。' }
   ],
   example: { observation_id: 'obs_' + '0'.repeat(32), key: 'Control+S' }
 }

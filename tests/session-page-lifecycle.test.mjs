@@ -225,6 +225,19 @@ test('group send waits for AI Studio terms without labelling them as a CAPTCHA',
   assert.match(verifyWaiting[0], /AI Studio 需要完成真人验证/)
   assert.equal(runtime.summary().humanVerification, true)
   assert.equal(runtime.summary().humanVerificationKind, undefined)
+
+  // Active usage-limit fails fast on group send and surfaces in session summary.
+  entry.embed.getHumanVerification = () => null
+  entry.embed.getUsageLimit = () => ({ message: 'You are out of free messages until tomorrow at 12:20 AM', resetLabel: 'tomorrow at 12:20 AM' })
+  const limitReasons = []
+  assert.equal(await runtime.sendGroupTurn({ groupId: 'group', platformId: 'aistudio', accountId: 'default',
+    groupTurnId: 'turn-limit', signal, text: '测试', onFailureReason: reason => limitReasons.push(reason) }), 'unavailable')
+  assert.deepEqual(limitReasons, ['usage-limit'])
+  assert.equal(runtime.summary().usageLimit, true)
+  assert.equal(runtime.summary().usageLimitResetLabel, 'tomorrow at 12:20 AM')
+  entry.embed.getUsageLimit = () => null
+  assert.equal(runtime.summary().usageLimit, false)
+  assert.equal(runtime.summary().usageLimitResetLabel, undefined)
 })
 
 test('a verification appearing while another page is still checking idle blocks the entire unload', async () => {

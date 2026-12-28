@@ -22,7 +22,7 @@ export interface ReplyDiagnosticContext {
 }
 
 const events = new Set([
-  'installed', 'configured', 'sent', 'sent-raw', 'scan', 'reply-state', 'question',
+  'installed', 'configured', 'sent', 'sent-raw', 'send-failed', 'scan', 'reply-state', 'question',
   'question-cleared', 'command', 'read-files', 'tool-prompt-read', 'project-notes-read', 'project-rules-request', 'computer-request', 'parse-failed', 'task-finished', 'end-task', 'reply-watchdog',
   'continue-generation', 'command-recovery', 'native-edit', 'gemini-refusal', 'dot-send-failed', 'focus-review-reply',
   'reply-unconfirmed', 'late-reply-available', 'usage-limit', 'human-verification'
@@ -154,8 +154,15 @@ export function replyDiagnosticMetadata(
       if (typeof live[key] === 'string' && /^[a-z0-9/:_-]{1,60}$/i.test(live[key] as string)) details[`live${key[0].toUpperCase()}${key.slice(1)}`] = live[key] as string
     }
   }
-  if (payload.event === 'usage-limit' && typeof payload.usageLimitActive === 'boolean') {
+  if ((payload.event === 'usage-limit' || payload.event === 'send-failed') && typeof payload.usageLimitActive === 'boolean') {
     details.usageLimitActive = payload.usageLimitActive
+  }
+  if (payload.event === 'send-failed') {
+    if (typeof payload.sendButtonFound === 'boolean') details.sendButtonFound = payload.sendButtonFound
+    if (typeof payload.sendButtonDisabled === 'boolean') details.sendButtonDisabled = payload.sendButtonDisabled
+    if (['no-match', 'ignored-header', 'ignored-aside', 'ignored-nav', 'ignored-other', 'hidden', 'too-long'].includes(payload.usageLimitMissReason ?? '')) {
+      details.usageLimitMissReason = payload.usageLimitMissReason!
+    }
   }
   if (payload.event === 'human-verification' && typeof payload.humanVerificationActive === 'boolean') {
     details.humanVerificationActive = payload.humanVerificationActive

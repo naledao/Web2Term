@@ -229,8 +229,8 @@ test('creation confirmation and final result are separate, ordered, and each sen
   assert.equal(f.sends.length, 1)
   assert.ok(f.sends[0].text.startsWith('【后台任务已创建】'))
   assert.match(f.sends[0].text, /不代表任务已完成/)
-  assert.match(f.sends[0].text, /请简短确认后等待/)
-  assert.match(f.sends[0].text, /不要发命令轮询/)
+  assert.match(f.sends[0].text, /一次性任务结束后回传【后台任务执行结果】/)
+  assert.match(f.sends[0].text, /不要轮询或重复启动/)
   assert.equal(f.statuses.filter(item => item.status === 'sent')[0].kind, 'created')
   f.setCanSend(false)
   await f.tick()
@@ -363,10 +363,10 @@ test('background task protocol lives in tool prompts, including web2term without
   const types = load('../src/shared/types.ts', { './file-requests': files, './background-tasks': protocol })
   for (const kind of ['windows', 'posix']) {
     const parts = types.buildTerminalPromptParts({ ...types.FALLBACK_ENVIRONMENT, kind }, types.toolPromptForPlatform('deepseek'))
-    assert.ok(parts.basePrompt.includes('【执行方式】'))
-    assert.ok(parts.basePrompt.includes('长时任务、常驻服务或需脱离终端运行时，优先使用当前可用的 background_task'))
-    assert.ok(parts.basePrompt.includes('必须后台运行但工具不可用时，先询问用户'))
-    assert.ok(parts.basePrompt.includes('不自行轮询或重复启动'))
+    assert.ok(parts.basePrompt.includes('【工作协议】'))
+    assert.ok(parts.basePrompt.includes('耗时、常驻或脱离终端的任务优先用 background_task'))
+    assert.ok(parts.basePrompt.includes('必须后台运行但工具不可用时先问用户'))
+    assert.ok(parts.basePrompt.includes('不轮询或重复启动'))
     assert.ok(!parts.basePrompt.includes('【工具：background_task】'))
     assert.ok(!parts.basePrompt.includes('__W2T_BACKGROUND_TASK__'))
     assert.ok(!parts.basePrompt.includes('exit_code_path'))
@@ -391,11 +391,11 @@ test('background task protocol lives in tool prompts, including web2term without
     assert.ok(protocol.parseBackgroundOptions({ kind: example.background_kind, readiness: example.readiness }), 'the example must match the executable protocol')
     assert.match(backgroundPrompt, /一次性任务用 "job"，常驻服务用 "service"/)
     assert.match(backgroundPrompt, /无 stdin\/TTY/)
-    assert.match(backgroundPrompt, /外层 timeout_seconds 只限启动，最多 30 秒/)
+    assert.match(backgroundPrompt, /外层 timeout_seconds 仅限启动（≤30 秒）/)
     assert.match(backgroundPrompt, /超时保留进程/)
-    assert.match(backgroundPrompt, /不轮询等待或重复启动/)
-    assert.match(backgroundPrompt, /目标机回环地址.*勿臆造/)
-    assert.match(backgroundPrompt, /job 等【后台任务执行结果】；service 等【后台服务已就绪】后继续原任务/)
+    assert.match(backgroundPrompt, /勿轮询或重复启动/)
+    assert.match(backgroundPrompt, /目标机回环健康 url（勿臆造）/)
+    assert.match(backgroundPrompt, /job 等【后台任务执行结果】，service 等【后台服务已就绪】后继续原任务/)
     assert.ok(parts.prefix.includes(parts.toolPrompt))
   }
   const remote = types.toolPromptForPlatform('deepseek', false)
@@ -414,7 +414,7 @@ function pageFixture(patch = {}) {
   const state = { programmatic: false, awaitingReplySince: 1, replyActionDetected: false, pendingQuestion: null, taskPromptGeneration: 1, ...patch }
   const calls = [], composer = { value: '' }
   const action = new Script(`(function(${rawMethod.parameters.map(node => node.getText(page)).join(',')})${rawMethod.body.getText(page)})`).runInNewContext({
-    state, location: { pathname: '/c/original' }, getComposer: () => composer,
+    state, location: { pathname: '/c/original' }, getComposer: () => composer, onDotSurface: () => false, PAGE: {},
     readComposer: element => element.value, collapse: text => text.trim(), report() {},
     findStopButton: () => null, hasDraftImageAttachment: () => false, attachmentSnapshot: () => ({}), draftAttachmentEvidence: () => false,
     normalizeLineEndings: text => text, composerMatches: (element, text) => element.value === text,
@@ -457,18 +457,22 @@ test('revoked task notifications are cancelled before sending and cannot feed a 
 })
 
 test('revocation aborts an in-flight send and still releases the session scheduling lock', async t => {
-  const f = fixture(t)
-  let resolve
-  f.outcomes.push(() => new Promise(done => { resolve = done }))
-  f.queue.capture(owner)(task())
-  await f.tick()
-  assert.equal(f.queue.isSending, true); assert.equal(f.signals[0].aborted, false)
-  f.setCurrent(false); f.queue.reconcile()
-  assert.equal(f.signals[0].aborted, true)
-  resolve('ok'); await settle()
-  assert.equal(f.queue.isSending, false); assert.equal(f.idleCount(), 1)
-  assert.equal(f.delivered.length, 0)
-  assert.equal(f.statuses.some(s => s.status === 'sent'), false)
+  for (const outcome of ['stale', 'ok']) {
+    const f = fixture(t)
+    let resolve
+    f.outcomes.push(() => new Promise(done => { resolve = done }))
+    f.queue.capture(owner)(task())
+    await f.tick()
+    assert.equal(f.queue.isSending, true); assert.equal(f.signals[0].aborted, false)
+    f.setCurrent(false); f.queue.reconcile()
+    assert.equal(f.signals[0].aborted, true)
+    assert.equal(f.statuses.at(-1).status, 'cancelled')
+    resolve(outcome); await settle()
+    assert.equal(f.queue.isSending, false); assert.equal(f.idleCount(), 1)
+    assert.equal(f.delivered.length, 0)
+    assert.equal(f.statuses.at(-1).status, outcome === 'ok' ? 'sent' : 'cancelled')
+    assert.equal(f.statuses.at(-1).id, 'task-a')
+  }
 })
 
 

@@ -103,7 +103,7 @@ function runtimeClass(names, globals = {}) {
 }
 
 test('automatic prefixes include scheduled/mail tools and exclude computer skill details', () => {
-  const Runtime = runtimeClass(['toolPrompt'], { fileReadingPlatform: types.fileReadingPlatform, toolCatalogPrompt: prompts.toolCatalogPrompt })
+  const Runtime = runtimeClass(['toolPrompt', 'anyTerminalSupportsFiles'], { fileReadingPlatform: types.fileReadingPlatform, toolCatalogPrompt: prompts.toolCatalogPrompt })
   const runtime = new Runtime()
   for (const enabled of [true, false]) {
     runtime.toolPreferences = () => ({ fileReadingEnabled: true, backgroundTasksEnabled: true, scheduledTasksEnabled: enabled,
@@ -130,11 +130,11 @@ test('system routing uses current skill selection and preserves shell/question/c
     { ...types.FALLBACK_ENVIRONMENT, kind: 'posix', osCaption: 'Ubuntu', shellPath: '/bin/bash' },
     { ...types.FALLBACK_ENVIRONMENT, kind: 'posix', osCaption: 'macOS', shellPath: '/bin/zsh' }]) {
     const base = types.buildTerminalPromptParts(environment).basePrompt
-    assert.match(base, /用户本次明确选择/)
-    assert.match(base, /未选择的技能不主动加载/)
-    assert.match(base, /旧权限和旧步骤令牌不代表当前可用/)
+    assert.match(base, /本次所选技能/)
+    assert.match(base, /未选不主动加载/)
+    assert.match(base, /历史说明与旧权限无效/)
     assert.match(base, /不虚构检索接口、来源或结果/)
-    assert.match(base, /不把说明当成新任务/)
+    assert.match(base, /输入框 \/\/ 选择/)
     assert.ok(base.includes(types.REPLY_PROTOCOL_SECTION))
     assert.match(base, /"command":"pwd"|"type":"questions"/)
     assert.doesNotMatch(base, /scheduled_task|send_email|computer use|【computer use 状态】/)
