@@ -30,6 +30,9 @@ const runtimeSource = ts.createSourceFile('session-runtime.ts', readFileSync(new
 const runtimeClass = runtimeSource.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'SessionRuntime')
 const runtimeMethods = [
   'embedHandlers',
+  'continueGroupTaskFromUser',
+  'isCompletedGroupReplyText',
+  'matchesActiveGroupTurn',
   'pendingGroupContinuationReason',
   'resumeDeferredGroupTurn',
   'finalizeDeferredGroupTurn',
@@ -44,6 +47,7 @@ const Runtime = new Script(ts.transpileModule(`class Actual { ${runtimeMethods} 
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
 }).outputText).runInNewContext({
   AbortController,
+  cleanFocusUserText: text => sharedFocus.cleanFocusUserText(text),
   pendingTaskQuestion: task => task?.question ?? null,
   supportsPlatformAccounts: () => true,
   console: { info() {}, warn() {} }
@@ -602,17 +606,15 @@ test('reportGroupReply holds groupTurn open during pending background continuati
   bgPending = false
   host.reconcileDeferredGroupTurn()
   assert.equal(host.groupTurn, null)
-  assert.deepEqual({ ...settled.at(-1).options }, { interim: false })
+  assert.deepEqual({ ...settled.at(-1).options }, { interim: false, keepTaskOpen: true, endTask: false, taskCompleted: false })
   assert.equal(settled.at(-1).externalReplyId, 'msg-2')
 
-  // Explicit 【任务完成】 finalizes deferred reply immediately even while a background job is still running.
+  // The completion marker ends the turn without waiting for another background notification.
   bgPending = true
   host.groupTurn = { id: 'turn-2', entry, conversationId: 'conv-1' }
   host.reportGroupReply(entry, 'msg-3', '【任务完成】\n已完成。', 'turn-2')
-  assert.equal(host.groupTurn?.id, 'turn-2')
-  host.finalizeDeferredGroupTurn(entry, 'msg-3')
   assert.equal(host.groupTurn, null)
-  assert.deepEqual({ ...settled.at(-1).options }, { interim: false })
+  assert.deepEqual({ ...settled.at(-1).options }, { keepTaskOpen: false, endTask: true, taskCompleted: true })
   assert.equal(settled.at(-1).externalReplyId, 'msg-3')
 
   // Explicit 【交接】 bypasses background hold immediately.
@@ -621,7 +623,7 @@ test('reportGroupReply holds groupTurn open during pending background continuati
   host.groupTurn = { id: 'turn-3', entry, conversationId: 'conv-1' }
   host.reportGroupReply(entry, 'msg-4', '先交接。\n【交接】@任务协调员', 'turn-3')
   assert.equal(host.groupTurn, null)
-  assert.equal(settled.at(-1).options, undefined)
+  assert.deepEqual({ ...settled.at(-1).options }, { keepTaskOpen: false, endTask: true, taskCompleted: false })
   assert.equal(entry.groupHandoffReply, 'msg-4')
 
   // Plain text releasing a waiting join barrier waits for pending background work, then marks groupHandoffReply on finalize.

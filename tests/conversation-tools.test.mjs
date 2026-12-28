@@ -198,26 +198,23 @@ const Runtime = methods('../src/main/session-runtime.ts', 'SessionRuntime', [
 
 test('AI Studio exposes attachment, scheduled, mail and background tools and preserves the other four platform catalogs', () => {
   const runtime = Object.assign(new Runtime(), { toolPreferences: () => shared.DEFAULT_CONVERSATION_TOOLS, options: {} })
-  const defaultCatalog = [
-    '【工具目录】',
-    '以下只列出当前对话可用工具的摘要，不含调用格式：',
-    '- read_files：将当前终端对应机器上的具体普通文件（不支持目录）完整上传为会话附件，供查看源码、图片和文档；未知路径先用 command（如 rg）定位。',
-    '- background_task：在当前终端对应机器启动非交互后台任务或常驻服务，自动回传就绪或结束结果。',
-    '- scheduled_task：按用户要求创建、查询、修改和删除当前对话的周期计划，到期向绑定的 AI 对话提交任务；创建时不立即执行。',
-    '- send_email：需要邮件通知时，向已配置的收件邮箱发送一封纯文本邮件。当前邮箱尚未配置完成：请在「设置 → 邮件通知」配置收发邮箱和 SMTP 授权码。',
-    '',
-    '需要使用某个工具时，先单独输出一个 JSON 代码块读取它的完整说明，软件会把说明作为下一条消息发回，读完后严格按说明调用：',
-    '```json',
-    '{"type":"read_tool_prompt","tools":["read_files"]}',
-    '```',
-    'tools 为 1–5 个当前目录或用户本次明确选择的技能工具名，可一次读取多个；该请求与 command、questions 及其他工具请求互斥。不要凭摘要猜测调用格式。本次新选择的技能先读取最新说明，不沿用历史状态或步骤令牌；同一任务内已读过且格式未变时可继续使用，不确定时重新读取。'
-  ].join('\n')
+  const defaultCatalog = runtime.toolPrompt('aistudio')
+  assert.match(defaultCatalog, /^【工具目录】/)
+  assert.deepEqual([...defaultCatalog.matchAll(/^- (\w+)：/gm)].map(match => match[1]),
+    ['read_files', 'background_task', 'scheduled_task', 'send_email'])
+  assert.match(defaultCatalog, /read_files：.*完整上传.*不支持目录.*command/)
+  assert.match(defaultCatalog, /background_task：.*非交互.*自动回传/)
+  assert.match(defaultCatalog, /scheduled_task：.*周期计划.*创建时不执行/)
+  assert.match(defaultCatalog, /send_email：.*纯文本.*当前邮箱尚未配置完成.*SMTP 授权码/)
+  assert.match(defaultCatalog, /单独发一个 JSON 代码块.*等回传后按说明调用/)
+  assert.match(defaultCatalog, /1–5 .*勿与 command、questions 或其他请求混发/)
+  assert.match(defaultCatalog, /同一任务内格式未变.*新选技能必须先读最新说明.*旧状态或步骤令牌/)
+  const example = defaultCatalog.match(/```json\n(.+)\n```/)[1]
+  assert.deepEqual(JSON.parse(example), { type: 'read_tool_prompt', tools: ['read_files'] })
   for (const id of ['chatgpt', 'deepseek', 'gemini', 'claude']) {
     assert.equal(runtime.toolPrompt(id), defaultCatalog)
     assert.equal(types.toolPromptForPlatform(id), `${types.readFilesToolPrompt}\n\n${types.backgroundTaskToolPrompt}`)
   }
-  assert.match(runtime.toolPrompt('aistudio'), /- background_task：/)
-  assert.equal(runtime.toolPrompt('aistudio'), defaultCatalog)
   assert.equal(types.toolPromptForPlatform('aistudio'), `${types.readFilesToolPrompt}\n\n${types.backgroundTaskToolPrompt}`)
   assert.equal(runtime.fullToolPrompt('scheduled_task', 'aistudio').prompt, scheduled.scheduledTaskToolPrompt)
   assert.match(runtime.fullToolPrompt('send_email', 'aistudio').prompt, /【工具：send_email】/)

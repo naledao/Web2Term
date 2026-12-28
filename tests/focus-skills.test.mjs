@@ -103,7 +103,7 @@ function runtimeClass(names, globals = {}) {
 }
 
 test('automatic prefixes include scheduled/mail tools and exclude computer skill details', () => {
-  const Runtime = runtimeClass(['toolPrompt'], { fileReadingPlatform: types.fileReadingPlatform, toolCatalogPrompt: prompts.toolCatalogPrompt })
+  const Runtime = runtimeClass(['toolPrompt', 'anyTerminalSupportsFiles'], { fileReadingPlatform: types.fileReadingPlatform, toolCatalogPrompt: prompts.toolCatalogPrompt })
   const runtime = new Runtime()
   for (const enabled of [true, false]) {
     runtime.toolPreferences = () => ({ fileReadingEnabled: true, backgroundTasksEnabled: true, scheduledTasksEnabled: enabled,

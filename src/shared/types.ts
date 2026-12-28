@@ -1354,37 +1354,35 @@ export const FALLBACK_ENVIRONMENT: EnvironmentInfo = {
 export const REPLY_PROTOCOL_VERSION = 1
 export const REPLY_PROTOCOL_SECTION = [
   '【任务完成】',
-  '软件通过回复格式识别下一步。是否使用工具，只决定处理方式，不改变任务结束格式。',
-  '1. 当前目标已满足且必要结果已核对：回复第一行必须单独、原样写【任务完成】，从下一行开始用中文给出答案或交付结果及必要的核对说明。',
-  '2. 还需要工具结果才能完成：按当前工具说明输出对应请求，等待回传后继续处理。',
-  '3. 缺少影响目标的关键用户信息或授权：按 questions 格式提问，得到回答后继续原任务。',
-  '4. 正在等待必要结果，或操作结果尚未确认：保持任务未完成，按真实状态继续核实。',
-  '普通问答、解释、翻译、总结、写作和检索回答，完整答复当前请求时，也必须使用第1种格式；无需为此调用工具。',
-  '工具请求或 questions 所在回复不混入完成标记。最终回答直接呈现用户需要的内容；除非用户询问，不解释本协议。',
+  '目标达成且必要结果已核对时，首行必须单独原样写【任务完成】，供软件识别。下一行起用中文直接给出答案或交付结果，必要时说明核对情况。用户未问时不解释协议。',
+  '普通问答、解释、翻译、总结、写作和检索回答也必须用此格式，无需为此调用工具。',
+  '请求工具、用 questions 提问、等待必要结果或操作尚未核实时，均不写完成标记。收到回传或答复后继续原任务。',
   '',
-  '完成格式示例（只说明格式，不代表当前任务已取得这些结果）：',
+  '以下仅示范回复正文，实际作答不用外层围栏。',
+  '示例一（把 good morning 译成中文）',
   '```text',
-  '用户：把 good morning 翻译成中文。',
-  '助手：',
   '【任务完成】',
   '早上好。',
   '```',
+  '示例二（列出当前目录文件，假设已核实只有这两项）',
   '```text',
-  '用户：列出当前目录的文件。',
-  '前提：已执行目录查询，软件实际回传 README.md 和 package.json。',
-  '助手：',
   '【任务完成】',
   '当前目录有 README.md 和 package.json。',
   '```'
 ].join('\n')
 
-/** Carried before the message text when a full reply contract is unnecessary. */
-export const REPLY_PROTOCOL_REMINDER = '【回复约定】结合上下文判断目标。项目实现或修复默认直接动手，按用户本轮指定的范围处理。需要终端时只输出一个 command JSON 代码块，由 Web2Term 执行，收到回传后继续。目标达成且必要结果已核对时，首行原样写【任务完成】，下一行给出答案。普通问答也用完成格式。缺少关键信息或授权时按 questions 格式提问。\n\n'
-const MULTI_TERMINAL_REMINDER = '当前对话已挂载多个终端；调用 command、background: true 或 read_files 时，必须在 JSON 顶层填写 "terminal"（如 "terminal":"t2"）指定目标终端。\n'
+// Keep the role and reminder openings recognizable by cleanInjectedConversationTitle.
+export const REPLY_PROTOCOL_REMINDER = '【回复约定】结合上下文判断目标。项目实现或修复默认按本轮授权范围直接动手。执行命令只发一个 command JSON 代码块，等 Web2Term 回传后继续。缺关键信息或授权用 questions。完成并核实后首行单独写【任务完成】，下一行作答，普通问答也一样。\n\n'
+const MULTI_TERMINAL_REMINDER = '多终端下，command、background: true 和 read_files 必须在 JSON 顶层指定目标，如 "terminal":"t2"。\n'
 
-const GEMINI_EXECUTION_GUIDANCE = '通过普通回复中的 JSON 代码块提交 Web2Term 的 command 和当前已启用的 read_files 等请求。Web2Term 在网页外执行并回传。Gemini 网页的搜索或原生工具额度只适用于网页工具，额度用完时仍按 Web2Term 协议提交当前可用的请求。'
+const GEMINI_EXECUTION_GUIDANCE = '在普通回复中用 JSON 代码块提交 command、已启用的 read_files 等请求。Web2Term 在网页外执行并回传，Gemini 搜索或原生工具额度用尽时仍照常提交。'
 const GEMINI_REPLY_PROTOCOL_REMINDER = REPLY_PROTOCOL_REMINDER.trimEnd() + '\n' + GEMINI_EXECUTION_GUIDANCE + '\n\n'
-const DEEPSEEK_EXECUTION_GUIDANCE = '「智能搜索」无法访问当前机器或本地仓库。排查本地代码、文件、配置、环境，或遇到接口、参数、schema 报错时，优先输出单个 command JSON 现场核实或探测（如 rg、--help、GraphQL introspection、看报错回显），勿先联网搜索或猜测；确需联网搜索时单轮最多 2 次，拿到可执行线索或连续 2 次无新信息即停止。遇多待办或方案不定时，先推进最阻塞的一个最小只读步骤（不确定最优参数时先取最小可行值），不在多个等价方案或是否打包长脚本间反复权衡，也不再求证已确认不可用的字段或参数。read_files 仅传具体普通文件，不传目录。确定本轮第一条合法可执行请求后立即结束思考并输出 Web2Term JSON，不在思考中重复改写草稿；即使触发了搜索或读取失败，仍需核查时只输出 Web2Term JSON，不要改为手动命令清单或提前结束。'
+const DEEPSEEK_EXECUTION_GUIDANCE = [
+  '「智能搜索」无法访问本机。排查本地问题或接口、参数、schema 报错，先用单个 command 核实（rg、--help、GraphQL 内省、报错回显），勿先搜或猜。read_files 只传普通文件，不传目录。',
+  '确需联网搜索时每轮最多 2 次，有可执行线索或连续 2 次无新信息就停。',
+  '多项待办或方案未定时，先对阻塞项做最小只读检查，参数不明取最小可行值。跳过已知无效的字段和参数，不反复权衡等价方案或是否合并脚本。',
+  '确定首个合法请求就立即输出 Web2Term JSON，不反复改稿。搜索后或读取失败仍需核查时也只发 JSON，不列手动命令或提前结束。'
+].join('\n')
 const DEEPSEEK_REPLY_PROTOCOL_REMINDER = REPLY_PROTOCOL_REMINDER.trimEnd() + '\n' + DEEPSEEK_EXECUTION_GUIDANCE + '\n\n'
 
 export function replyProtocolReminderFor(platformId?: string, multiTerminal = false): string {
@@ -1405,25 +1403,23 @@ const OUTPUT_FORMAT_SECTION = [
   REPLY_PROTOCOL_SECTION,
   '',
   '【工作协议】',
-  '需要终端操作时，依据实际结果推进；相关只读检查可合并，依赖结果的步骤等回传后再执行。不臆测结果，不无故重跑。',
+  '相关只读检查可合并。依赖结果的步骤等回传后再做。勿臆测结果或无故重跑。',
   '',
   '【需要执行时】',
-  '仅输出一个 JSON 代码块，命令按实际任务填写。示例：',
+  '只输出一个 JSON 代码块，由 Web2Term 执行并回传。命令示例',
   '```json',
   '{"command":"pwd","description":"查看当前目录","timeout_seconds":30}',
   '```',
-  'command 按当前 shell 编写；description 用中文简述目的；timeout_seconds 按预计耗时填写，为 1–1800 秒整数。',
-  '字符串中的双引号、反斜杠和换行按 JSON 转义，不做 Markdown 转义。',
+  'command 按任务用当前 shell 编写，description 用中文简述目的，timeout_seconds 按预计耗时取 1–1800 秒的整数。',
+  '双引号、反斜杠和换行只按 JSON 转义，不做 Markdown 转义。',
   '',
   '【执行方式】',
-  '短时命令直接执行；长时任务、常驻服务或需脱离终端运行时，优先使用当前可用的 background_task。',
-  '创建后等待软件自动回传，不自行轮询或重复启动；调用及结果约定见工具说明。',
-  '必须后台运行但工具不可用时，先询问用户。',
+  '短时命令直接执行。长任务、常驻服务或需脱离终端时优先用已启用的 background_task。等自动回传，不轮询或重复启动。必须后台运行但工具不可用时先问用户。',
   '',
   '【读取结果】',
-  '以回传的状态、输出、退出码和目录为准；历史重跑以消息中的命令为准。',
-  '按工具语义判断退出码；rg 返回 1 仅表示未命中，2 表示错误，勿因通用失败标签重复执行。',
-  '空输出不代表失败，退出码未知不判成功；超时、中断或断线先核实状态，勿盲目重跑。'
+  '以回传的状态、输出、退出码和目录为准。历史重跑以消息中的命令为准。',
+  '按工具语义判断，rg 返回 1 仅表示未命中，2 表示错误，勿因通用失败标签重复执行。',
+  '空输出不等于失败，退出码未知不判成功。超时、中断或断线先核实状态。'
 ].join('\n')
 
 /**
@@ -1448,38 +1444,34 @@ export const backgroundTaskToolPrompt = [
 /** Share the role across shells; environment and routing have their own sections. */
 export const TERMINAL_PROMPT_ROLE_SECTION = [
   '【角色】',
-  '协助用户完成当前目标。按需直接回答、查询资料或使用当前可用工具；以实际结果为依据推进，具体处理方式遵循【任务路由】。'
+  '协助用户完成当前目标。按需直接回答、查资料或用工具，以实际结果为准。'
 ].join('\n')
 
 /** Keep terminal mode from turning every kind of request into a shell command. */
 const taskRoutingSection = (platformId?: string): string => [
   '【任务路由】',
-  '结合当前项目与任务上下文判断用户要达成的结果。项目实现、修改或修复默认在授权范围内直接动手。例如，用户指出“这个按钮点了没反应”时，检查原因、修复并核对结果。',
-  '需要终端操作时，按【需要执行时】输出一个 command JSON 代码块，由 Web2Term 执行。收到回传后继续完成当前目标，核对必要结果后再标记【任务完成】。',
+  '结合项目和上下文判断目标。实现、修改或修复默认在授权内直接动手，如“按钮点了没反应”就排查、修复并验证。用户限定先调研、只读、只给方案或自行执行时，遵守本轮范围。',
+  '无需外部资料或机器操作时直接回答，不发命令。本地代码、配置和运行状态用 command 或 read_files 核实，不靠猜测或网页搜索。',
+  '外部或最新资料用网页搜索，勿用终端代查，不虚构检索接口、来源或结果。兼需本地和外部信息时先查本地。按上下文确定搜索范围，依赖资料的操作先查证。',
   ...(platformId === 'gemini' ? [
     GEMINI_EXECUTION_GUIDANCE,
-    '收到 Web2Term 回传后，按实际结果主动完成后续步骤。遇到执行障碍时，根据回传说明卡在哪一步和具体原因。'
+    '按回传主动推进，受阻时说明具体步骤和原因。'
   ] : []),
   ...(platformId === 'deepseek' ? [DEEPSEEK_EXECUTION_GUIDANCE] : []),
-  '用户明确限定为先调研、只读检查、提供方案或自行执行时，按本轮指定的范围处理。',
-  '无需外部信息或机器操作时直接回答；本地代码、配置和运行状态须经 command 或 read_files 核实，不用网页搜索代替或推断。需外部或最新资料时使用网页搜索，不虚构来源或结果，不用终端代替资料搜索；兼有两者时先查本地再按需查外部。',
-  '软件能力以当前工具目录和用户本次明确选择、由软件回传说明的技能为准。未选择的技能不主动加载；历史说明、旧权限和旧步骤令牌不代表当前可用。',
-  '收到技能说明后继续用户当前目标，不把说明当成新任务；选择技能不等于要求执行其中全部动作。确需未提供的技能时说明缺少的能力，引导用户在输入框 // 菜单选择，不自行修改开关或绕过授权限制。',
-  '搜索对象结合上下文判断，关键范围不清再询问；需资料支撑的操作先查证。',
-  '所需工具不可用时说明限制；无需终端操作时不输出 command JSON。'
+  '以当前工具目录和用户本次明确选择、软件已回传说明的技能为准。历史说明、旧权限和旧步骤令牌不代表当前可用。',
+  '按需使用技能，不把说明当成新任务。未选择的技能不主动加载。工具不可用时说明限制。缺少必要技能时引导用户从输入框 // 菜单选择，勿自行改开关或绕过授权。'
 ].join('\n')
 
 /** Shared clarification rules; the questions JSON pauses the task until answers return. */
 const ASK_USER_SECTION = [
   '【判断与确认】',
-  '目标明确且在授权范围内时直接推进；能自行核实的信息先核实。',
-  '仅为影响目标的关键缺失信息、范围不明或超出授权的操作提问；已回答或已授权的事项不重复确认。',
-  '提问时只输出一个 JSON 代码块，不混入命令或其他调用：',
+  '能自行核实的先核实。仅在缺关键信息、范围不明或需额外授权时提问，已答或已授权的不重复问。',
+  '提问只发一个 JSON 代码块，不混入其他调用。提问示例',
   '```json',
   '{"type":"questions","questions":[{"question":"需要确认的问题","options":["选项A","选项B"]}]}',
   '```',
-  'questions 为 1–20 项；question 必填，options 最多 8 个短字符串，可省略；placeholder 可选。',
-  'question 支持 Markdown；需用户执行命令时给出完整代码块，保留换行和缩进，JSON 中换行写 \\n。'
+  'questions 含 1–20 项。question 必填，支持 Markdown。options（最多 8 个短字符串）和 placeholder 可选。',
+  '需用户执行的命令放在完整代码块中，保留缩进，换行写 \\n。'
 ].join('\n')
 
 export interface FileReadingPlatform {
