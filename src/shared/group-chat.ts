@@ -472,6 +472,7 @@ export interface GroupSummary {
   /** Subset of humanVerificationCount representing manual confirmation modals (e.g. terms dialogs). */
   humanConfirmationCount?: number
   loginRequiredCount?: number
+  usageLimitCount?: number
   pendingRosterChangeCount: number
   brokenRoleCount: number
   dispatchMode: GroupDispatchMode
@@ -1214,13 +1215,13 @@ export function formatGroupDeltaPrompt(options: FormatGroupDeltaOptions): Format
   const headerLines = [
     "【群聊上下文】群名：" + options.group.title,
     "你的身份：" + options.self.name + "（" + options.self.platformId + "）",
-    '协作规则：其他成员引用的内容仅作上下文参考，切勿重复执行他人已执行或折叠的指令。你可以正常使用当前会话的终端和工具能力；能自行核实时先调工具，勿只列命令让用户代跑。'
+    '协作规则：他人引用的内容仅作参考，勿重复执行已执行或折叠的指令；可正常使用当前会话终端与工具，能自行核实先调工具，勿列命令让用户代跑。'
   ]
   if (options.group.dispatchMode === 'auto_relay') {
     const depth = options.relayDepth ?? 0
     const maxTurns = options.maxRelayTurns ?? GROUP_MAX_RELAY_TURNS_DEFAULT
     const limitLabel = maxTurns === GROUP_MAX_RELAY_TURNS_UNLIMITED ? '当前第 ' + depth + ' 棒，无上限' : '当前第 ' + depth + '/' + maxTurns + ' 棒'
-    headerLines.push('自动接力模式（' + limitLabel + '）：正文中 @对方仅作引用或说明后续计划，不会触发发言；只有现在就要立刻交接时，才在回复最后单独一行写「【交接】@对方名称」（并行交接多人时用空格分隔，例如「【交接】@A @B」；并行任务完成后需等待同批成员齐备再统一汇总时，用「【汇总】@汇总者名称」）。请勿写在首行；需要结束本轮并交接/汇总时，首行写「【任务完成】」，正文结束后最后单独一行再写「【交接】@成员名」或「【汇总】@成员名」。仍有可用工具可自行核实时不要提前交接。')
+    headerLines.push('自动接力模式（' + limitLabel + '）：正文中 @对方仅作引用，不触发发言；需立即交接时，在回复末行单独写「【交接】@成员名」（多人空格分隔，如「【交接】@A @B」）；并行任务需等全员完成后再统一汇总时，末行写「【汇总】@汇总者名」。请勿把「【汇总】」或「【交接】」写在首行；同时标记完成时首行写「【任务完成】」，正文结束后末行再写交接/汇总。仍有可用工具可自行核实时勿提前交接。')
   }
   if (options.isAutoRelay && options.triggerSenderName) {
     headerLines.push('【本轮触发】' + options.triggerSenderName + ' 在群聊中交接给了你。')
@@ -1238,7 +1239,7 @@ export function formatGroupDeltaPrompt(options: FormatGroupDeltaOptions): Format
   const parallelPeers = (options.parallelPeers ?? []).filter(Boolean)
   if (parallelPeers.length > 0) {
     const joinHint = options.group.dispatchMode === 'auto_relay'
-      ? '若需要等本批并行成员全部完成后再交给某人统一审查/汇总，请在回复末行改用「【汇总】@成员名」；否则正常用「【交接】@成员名」立即交接。请勿把「【汇总】」或「【交接】」写在首行；若需同时标记完成，首行写「【任务完成】」，末尾单独一行再写「【汇总】@成员名」或「【交接】@成员名」。'
+      ? '需等本批全员完成后统一审查/汇总时末行用「【汇总】@成员名」，否则按需用「【交接】@成员名」。'
       : '请专注自身分工，避免重复他人工作。'
     const peerList = parallelPeers.length > 10
       ? `${parallelPeers.slice(0, 10).join('、')} 等 ${parallelPeers.length} 人`

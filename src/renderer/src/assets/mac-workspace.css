@@ -91,6 +91,7 @@
 .workspace[data-palette] .mac-model-host .focus-chat__model-controls { gap: 5px 10px; margin: 0; }
 .workspace[data-palette] .mac-model-host .focus-chat__model-select select { min-height: 29px; padding-block: 4px; }
 .workspace[data-palette] .mac-model-host .focus-chat__account { max-width: min(155px,16cqw); }
+.workspace[data-palette] .mac-model-host .focus-chat__account.is-exhausted { max-width: min(210px,max(112px,19cqw)); }
 .workspace[data-palette] .mac-model-host .focus-chat__model-info { display: flex; gap: 7px; align-items: center; }
 .workspace[data-palette] .mac-model-host .focus-chat__model-info dt { position: absolute; clip-path: inset(50%); }
 .workspace[data-palette] .mac-model-host .focus-chat__model-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

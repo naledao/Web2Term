@@ -2469,6 +2469,29 @@ test('group summary counts confirmations separately and a blocked send points to
   assert.match(reply.error, /手动确认弹窗.*原始网页/)
 })
 
+test('group summary counts usage limits and blocked sends include reset window', async t => {
+  const { db, manager, runtimes } = createGroupFixture(req => {
+    req.onFailureReason?.('usage-limit')
+    return 'unavailable'
+  })
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '额度提示' })
+  const architect = manager.addAgent(group.id, { name: '架构师', platformId: 'claude', accountId: 'default' })
+  runtimes.get(architect.sessionId).getUsageLimit = () => ({
+    message: 'You are out of free messages until tomorrow at 12:20 AM',
+    resetLabel: 'tomorrow at 12:20 AM',
+    path: '/chat/1',
+    detectedAt: 1
+  })
+  const summary = manager.listSummaries().find(item => item.id === group.id)
+  assert.equal(summary.usageLimitCount, 1)
+  manager.sendUserMessage(group.id, { text: '@架构师 检查接口' })
+  await tick()
+  const reply = manager.getSnapshot(group.id).messages.find(msg => msg.senderAgentId === architect.id)
+  assert.match(reply.error, /消息额度已用完/)
+  assert.match(reply.error, /tomorrow at 12:20 AM/)
+})
+
 test('unavailable group delivery formats page load and interceptor timeout reasons accurately', async t => {
   const cases = [
     { reason: 'page-load-timeout', expected: '目标页面加载超时（可能受网络或代理影响），请切入完整视图停止加载并刷新，或稍后重试。' },
@@ -2842,4 +2865,213 @@ test('answering a dot-style still-active question turn finalizes the question me
   await tick()
   assert.equal(sentPrompts.length, 2)
   assert.equal(sentPrompts[1].id, dev.sessionId)
+})
+
+test('group task continuation keeps unfinished tasks synced without staying taskRunning and isolates direct chat', async t => {
+  const { db, manager, sentPrompts, runtimes } = createGroupFixture()
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '跨轮任务续接', dispatchMode: 'auto_relay', maxRelayTurns: 0 })
+  const support = manager.addAgent(group.id, { name: '技术支持', platformId: 'chatgpt', accountId: 'default', syncDirectMessages: false })
+  const coord = manager.addAgent(group.id, { name: '任务协调员', platformId: 'claude', accountId: 'default' })
+
+  // Step 1: initial group turn settles with plain-text confirmation request (keepTaskOpen: true).
+  manager.sendUserMessage(group.id, { text: '@技术支持 验证环境' })
+  await tick()
+  const firstTurnId = sentPrompts[0].turnId
+  const supportRt = runtimes.get(support.sessionId)
+  supportRt.__markIdle()
+  manager.onAgentReplySettled(
+    support.sessionId,
+    '已确认后端使用 Spring Boot。\n请确认：接下来是要启动前后端服务并验证项目能否正常访问吗？',
+    firstTurnId,
+    'reply-1',
+    `conv-${support.sessionId}`,
+    { keepTaskOpen: true, endTask: false, taskCompleted: false }
+  )
+  await tick()
+
+  let snap = manager.getSnapshot(group.id)
+  const firstMsg = snap.messages.find(msg => msg.externalReplyId === 'reply-1')
+  assert.ok(firstMsg)
+  assert.equal(firstMsg.status, 'done')
+  assert.equal(snap.agentStates.find(s => s.agentId === support.id).taskRunning, false)
+  assert.equal(manager.listSummaries().find(s => s.id === group.id).taskRunning, false)
+
+  // Unflagged direct reply still obeys syncDirectMessages: false.
+  manager.onAgentReplySettled(support.sessionId, '不应同步的直聊')
+  assert.equal(manager.getSnapshot(group.id).messages.some(msg => msg.text === '不应同步的直聊'), false)
+
+  // Step 2: user continues inside the same unfinished task on original webpage.
+  const userContTurnId = manager.onAgentTaskContinued(support.sessionId, '是，启动并检查', `conv-${support.sessionId}`, 'user')
+  assert.ok(userContTurnId)
+  assert.equal(manager.onAgentTaskContinued(support.sessionId, '', `conv-${support.sessionId}`, 'auto'), undefined)
+
+  // Command executions during the continuation attach to the NEW reply message only.
+  manager.onAgentExecutionChanged(support.sessionId, [{
+    messageId: 'exec-t2',
+    conversationId: `conv-${support.sessionId}`,
+    kind: 'command',
+    command: 'Test-NetConnection 127.0.0.1 -Port 3306',
+    description: 'MySQL connectivity check',
+    status: 'done',
+    exitCode: 0,
+    output: 'False\nMySQL connectivity check finished',
+    createdAt: Date.now()
+  }])
+  manager.onAgentReplySettled(
+    support.sessionId,
+    '【任务完成】\n环境阻塞：MySQL 127.0.0.1:3306 无法连接。\n【交接】@任务协调员',
+    userContTurnId,
+    'reply-2',
+    `conv-${support.sessionId}`,
+    { keepTaskOpen: false, endTask: true, taskCompleted: true }
+  )
+  await tick()
+
+  snap = manager.getSnapshot(group.id)
+  const contUserMsg = snap.messages.find(msg => msg.senderKind === 'user' && msg.text === '是，启动并检查')
+  const secondMsg = snap.messages.find(msg => msg.externalReplyId === 'reply-2')
+  assert.ok(contUserMsg)
+  assert.equal(contUserMsg.senderName, '我 → 技术支持（继续任务）')
+  assert.ok(secondMsg)
+  assert.equal(secondMsg.status, 'done')
+  assert.equal(secondMsg.executions.length, 1)
+  assert.equal(secondMsg.executions[0].messageId, 'exec-t2')
+  assert.equal(snap.messages.find(msg => msg.externalReplyId === 'reply-1').executions.length, 0)
+  // Auto-relay still fired to @任务协调员 because relayEpoch stayed intact.
+  assert.equal(sentPrompts.length, 2)
+  assert.equal(sentPrompts[1].id, coord.sessionId)
+  // Once completed, further continuations are ignored.
+  assert.equal(manager.onAgentTaskContinued(support.sessionId, '结束后再发', `conv-${support.sessionId}`, 'user'), undefined)
+
+  // Step 3: auto continuation without a user bubble + fallback dedup + stale relayEpoch safety.
+  manager.sendUserMessage(group.id, { text: '@技术支持 再查一次' })
+  await tick()
+  const thirdTurnId = sentPrompts[2].turnId
+  supportRt.__markIdle()
+  manager.onAgentReplySettled(
+    support.sessionId,
+    '正在等待后台结果。',
+    thirdTurnId,
+    'reply-3',
+    `conv-${support.sessionId}`,
+    { keepTaskOpen: true, endTask: false, taskCompleted: false }
+  )
+  await tick()
+
+  // Another group message to a different agent bumps relayEpoch without killing support's task.
+  manager.sendUserMessage(group.id, { text: '@任务协调员 另开一件事' })
+  await tick()
+
+  const autoTurnId = manager.onAgentTaskContinued(support.sessionId, '', `conv-${support.sessionId}`, 'auto')
+  assert.ok(autoTurnId)
+  const beforeAutoCount = manager.getSnapshot(group.id).messages.filter(msg => msg.senderKind === 'user').length
+  manager.onAgentReplySettled(
+    support.sessionId,
+    '中间补充结果。',
+    autoTurnId,
+    'reply-4',
+    `conv-${support.sessionId}`,
+    { keepTaskOpen: true, endTask: false, taskCompleted: false }
+  )
+  // Fallback continueTask deduplicates an already-recorded externalReplyId.
+  manager.onAgentReplySettled(
+    support.sessionId,
+    '中间补充结果。',
+    undefined,
+    'reply-4',
+    `conv-${support.sessionId}`,
+    { continueTask: true, keepTaskOpen: true, endTask: false, taskCompleted: false }
+  )
+  // New reply via fallback appends and completes, but stale relayEpoch prevents auto-relay hijack.
+  const sendsBeforeStale = sentPrompts.length
+  manager.onAgentReplySettled(
+    support.sessionId,
+    '【任务完成】\n收尾完成。\n【交接】@任务协调员',
+    undefined,
+    'reply-5',
+    `conv-${support.sessionId}`,
+    { continueTask: true, keepTaskOpen: false, endTask: true, taskCompleted: true }
+  )
+  await tick()
+
+  snap = manager.getSnapshot(group.id)
+  assert.equal(snap.messages.filter(msg => msg.senderKind === 'user').length, beforeAutoCount)
+  assert.equal(snap.messages.filter(msg => msg.externalReplyId === 'reply-4').length, 1)
+  assert.equal(snap.messages.filter(msg => msg.externalReplyId === 'reply-5').length, 1)
+  assert.equal(sentPrompts.length, sendsBeforeStale)
+})
+
+test('group task continuation clears on targeting agent, force, remove, reset, archive, and clearAgentTask', async t => {
+  const { db, manager, sentPrompts, runtimes } = createGroupFixture()
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '任务归属清理', dispatchMode: 'auto_relay', maxRelayTurns: 0 })
+  const a = manager.addAgent(group.id, { name: '技术支持', platformId: 'chatgpt', accountId: 'default' })
+  const b = manager.addAgent(group.id, { name: '开发工程师', platformId: 'claude', accountId: 'default' })
+
+  const openTask = async agent => {
+    manager.sendUserMessage(group.id, { text: `@${agent.name} 开始` })
+    await tick()
+    const turn = sentPrompts.findLast(item => item.id === agent.sessionId)
+    runtimes.get(agent.sessionId).__markIdle()
+    manager.onAgentReplySettled(agent.sessionId, '等待确认', turn.turnId, 'r-' + randomUUID(), `conv-${agent.sessionId}`, { keepTaskOpen: true })
+    await tick()
+  }
+
+  await openTask(a)
+  manager.clearAgentTask(a.sessionId)
+  assert.equal(manager.onAgentTaskContinued(a.sessionId, 'x', `conv-${a.sessionId}`, 'user'), undefined)
+
+  await openTask(a)
+  manager.sendUserMessage(group.id, { text: '@技术支持 换个任务' })
+  await tick()
+  assert.equal(manager.onAgentTaskContinued(a.sessionId, 'x', `conv-${a.sessionId}`, 'auto'), undefined)
+  runtimes.get(a.sessionId).__markIdle()
+  manager.onAgentReplySettled(a.sessionId, '等待确认 2', sentPrompts.at(-1).turnId, 'r2', `conv-${a.sessionId}`, { keepTaskOpen: true })
+
+  manager.forceAgentSpeak(group.id, a.id, '强制发言')
+  await tick()
+  assert.equal(manager.onAgentTaskContinued(a.sessionId, 'x', `conv-${a.sessionId}`, 'auto'), undefined)
+
+  await openTask(b)
+  await manager.removeAgent(b.id)
+  assert.equal(manager.onAgentTaskContinued(b.sessionId, 'x', `conv-${b.sessionId}`, 'user'), undefined)
+
+  await openTask(a)
+  await manager.resetGroup(group.id)
+  assert.equal(manager.onAgentTaskContinued(a.sessionId, 'x', `conv-${a.sessionId}`, 'user'), undefined)
+
+  await openTask(a)
+  await manager.archiveGroup(group.id)
+  assert.equal(manager.onAgentTaskContinued(a.sessionId, 'x', `conv-${a.sessionId}`, 'user'), undefined)
+})
+
+test('user continuing in original webpage cleanly closes an active interim group reply before appending new turn', async t => {
+  const { db, manager, sentPrompts } = createGroupFixture()
+  t.after(() => db.close())
+  const group = manager.createGroup({ title: '进行中转原网页确认', dispatchMode: 'auto_relay', maxRelayTurns: 0 })
+  const a = manager.addAgent(group.id, { name: '技术支持', platformId: 'chatgpt', accountId: 'default' })
+
+  manager.sendUserMessage(group.id, { text: '@技术支持 开始排查' })
+  await tick()
+  const turn1 = sentPrompts[0].turnId
+  manager.onAgentReplySettled(a.sessionId, '已确认配置，等待后台任务…', turn1, 'interim-1', `conv-${a.sessionId}`, {
+    interim: true,
+    waitingReason: '等待后台任务完成，继续处理中…'
+  })
+  // Simulate groupTask already open from an earlier turn, then refreshed via continuation.
+  manager.onAgentReplySettled(a.sessionId, '已确认配置，请确认下一步。', turn1, 'plain-1', `conv-${a.sessionId}`, { keepTaskOpen: true })
+  const turn2 = manager.onAgentTaskContinued(a.sessionId, '先继续检查', `conv-${a.sessionId}`, 'user')
+  assert.ok(turn2)
+  manager.onAgentReplySettled(a.sessionId, '正在执行…', turn2, 'interim-2', `conv-${a.sessionId}`, {
+    interim: true,
+    waitingReason: '等待终端命令执行完成，继续处理中…'
+  })
+  const turn3 = manager.onAgentTaskContinued(a.sessionId, '跳过直接总结', `conv-${a.sessionId}`, 'user')
+  assert.ok(turn3)
+  assert.notEqual(turn3, turn2)
+  const msgs = manager.getSnapshot(group.id).messages
+  assert.equal(msgs.find(msg => msg.text === '正在执行…').status, 'done')
+  manager.onAgentReplySettled(a.sessionId, '【任务完成】\n已完成。', turn3, 'done-3', `conv-${a.sessionId}`, { endTask: true, taskCompleted: true })
+  assert.equal(manager.getSnapshot(group.id).messages.find(msg => msg.externalReplyId === 'done-3').status, 'done')
 })

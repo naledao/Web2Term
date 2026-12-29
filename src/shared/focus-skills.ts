@@ -62,10 +62,9 @@ export function focusSkillPrefix(skills: readonly FocusToolSkill[]): string {
   skills = skills.filter(skill => !isExclusiveFocusSkill(skill))
   if (!skills.length) return ''
   return ['【本次按需技能】',
-    '用户为本次任务选择：' + skills.map(id => FOCUS_SKILLS.find(skill => skill.id === id)!.name).join('、') + '。',
-    '先单独输出以下 JSON 代码块，读取本次技能的最新完整说明；收到软件回传后再处理用户任务，不凭历史猜测格式或桌面步骤令牌：',
+    '本次已选技能：' + skills.map(id => FOCUS_SKILLS.find(skill => skill.id === id)!.name).join('、') + '。先单独发 JSON 读取最新完整说明，收到回传后再处理（勿沿用旧格式或步骤令牌）：',
     '```json', JSON.stringify({ type: 'read_tool_prompt', tools: skills }), '```',
-    '选择技能仅提供本次可用能力，不等于要求执行其中全部动作；不修改技能设置，不扩大授权。任务范围以用户正文为准；缺少操作目标等关键信息时先澄清，不自行补造。',
+    '技能仅按需使用，任务范围以用户正文为准，缺关键目标先澄清，勿改设置或扩大授权。',
     '【用户任务】', ''].join('\n')
 }
 export function focusSkillMessage(text: string, skills: readonly FocusToolSkill[]): string {

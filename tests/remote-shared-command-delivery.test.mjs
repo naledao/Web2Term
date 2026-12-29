@@ -143,9 +143,10 @@ function fixture(t, options = {}) {
     onRemoteLine: line => remoteLines.push(line),
     onRemoteOutput() {},
     onTaskCompleted() {},
+    usageLimitSummary: () => options.usageLimit ?? null,
     async sendRawToPage(text, _ctx, convId, msgId) {
       sent.push({ text, convId, msgId })
-      return 'ok'
+      return options.deliveryOutcome ?? 'ok'
     }
   }, '/local')
 
@@ -201,6 +202,23 @@ test('shared remote command delivers output after finishExecution marks it done'
   assert.equal(f.sent[0].msgId, 'cmd-done')
   assert.ok(f.diagnostics.some(d => d.event === 'delivery' && d.deliveryOutcome === 'ok'))
   assert.deepEqual(f.released, ['cmd-done'])
+})
+
+test('command delivery distinguishes macOS diagnostics from quota exhaustion', async t => {
+  const limit = 'Claude 消息额度已用完（恢复时间：3:10 AM）'
+  for (const [deliveryOutcome, usageLimit, expected] of [
+    ['busy', null, /网页正在生成.*系统临时目录下的 gpt-login-diag\/<平台>-raw-send-\*\.log/],
+    ['stuck', null, /结果提交状态未确认.*系统临时目录下的 gpt-login-diag\/<平台>-reply-\*\.log/],
+    ['stuck', limit, /Claude 消息额度已用完（恢复时间：3:10 AM），执行结果未能回传给模型/]
+  ]) {
+    const f = fixture(t, { deliveryOutcome, usageLimit })
+    f.enqueue('cmd-delivery')
+    await f.runner.runExecution('cmd-delivery')
+    await f.settled()
+    const error = f.remoteLines.find(line => line.kind === 'error')
+    assert.match(error.text, expected)
+    assert.doesNotMatch(error.text, /%TEMP%/)
+  }
 })
 
 test('shared remote command delivers failed and timed-out results', async t => {

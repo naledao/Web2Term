@@ -195,6 +195,8 @@ export interface CommandRunnerDeps {
   sendRawToPage: (
     text: string, task?: TaskToolContext, commandResultConversationId?: string, commandMessageId?: string
   ) => Promise<'ok' | 'busy' | 'stuck' | 'no-composer' | 'insert-failed' | 'unknown' | 'stale'>
+  /** Active page usage-limit summary, when the target platform is visibly out of quota. */
+  usageLimitSummary?: () => string | null
   taskTools?: {
     current(context: TaskToolContext): boolean
     event(context: TaskToolContext, event: TaskToolEvent): boolean
@@ -1776,17 +1778,20 @@ export class CommandRunner {
     if (this.disposed) return
     if (outcome === 'ok') {
       this.appendTargetLine(target, { kind: 'notice', text: '已把执行结果发回给模型' })
+    } else if (outcome === 'stuck') {
+      const usageLimit = this.deps.usageLimitSummary?.()
+      this.appendTargetLine(target, {
+        kind: 'error',
+        text: usageLimit
+          ? `${usageLimit}，执行结果未能回传给模型。请等待额度恢复、切换账号或升级后再继续。`
+          : record.taskContext
+            ? '结果提交状态未确认（可能已送达网页，或仍留在输入框中）。请先到原始视图核对，避免重复发送；具体原因记在系统临时目录下的 gpt-login-diag/<平台>-reply-*.log（开启 DSH_APP_LOG=1 时也记在 <userData>/logs/）'
+            : '结果提交状态未确认：请先检查原始对话是否已出现该结果（若仍在输入框中可手动发送）；具体原因记在系统临时目录下的 gpt-login-diag/<平台>-reply-*.log（开启 DSH_APP_LOG=1 时也记在 <userData>/logs/）'
+      })
     } else if (outcome === 'busy') {
       this.appendTargetLine(target, {
         kind: 'error',
-        text: '网页正在生成、发送或存在草稿，结果暂未回传。待生成结束或处理草稿后，可在待处理条里重试；具体拦截原因记录在 系统临时目录下的 gpt-login-diag/<平台>-raw-send-*.log'
-      })
-    } else if (outcome === 'stuck') {
-      this.appendTargetLine(target, {
-        kind: 'error',
-        text: record.taskContext
-          ? '结果提交状态未确认（可能已送达网页，或仍留在输入框中）。请先到原始视图核对，避免重复发送；具体原因记在系统临时目录下的 gpt-login-diag/<平台>-reply-*.log（开启 DSH_APP_LOG=1 时也记在 <userData>/logs/）'
-          : '结果提交状态未确认：请先检查原始对话是否已出现该结果（若仍在输入框中可手动发送）；具体原因记在系统临时目录下的 gpt-login-diag/<平台>-reply-*.log（开启 DSH_APP_LOG=1 时也记在 <userData>/logs/）'
+        text: '网页正在生成、发送或存在草稿，结果暂未回传。待生成结束或处理草稿后，可在待处理条里重试；具体拦截原因记录在系统临时目录下的 gpt-login-diag/<平台>-raw-send-*.log'
       })
     } else {
       this.appendTargetLine(target, { kind: 'error', text: `结果回传失败：${outcome}` })

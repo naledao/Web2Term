@@ -29,7 +29,7 @@ const declaration = source.statements.find(node => ts.isClassDeclaration(node) &
 const methods = ['activeEmbed', 'loadEmbed', 'attach', 'setActive', 'reloadLoadedPage', 'summary', 'sendGroupTurn', 'taskRunning', 'getAutonomousTask',
   'applyVisibility', 'setEmbedBounds', 'setEmbedVisible', 'embedVisible', 'hasRealSlotBounds', 'embedSnapshotSerial', 'snapshotHideInFlight',
   'hasActiveRuntimeWork', 'activeBackgroundTasks', 'pendingWorkReasons', 'hasPendingWork', 'loadedPagesIdle', 'canUnloadChatPages', 'unloadChatPages', 'activateAccount', 'detachAccountPage', 'releaseAccount',
-  'restoreBackgroundTasks', 'cancelBackgroundAccountNotifications', 'switchGroupIdentity', 'assertAccountSwitchIdle', 'interruptGroupTurn']
+  'restoreBackgroundTasks', 'cancelBackgroundAccountNotifications', 'switchGroupIdentity', 'assertAccountSwitchIdle', 'interruptGroupTurn', 'clearGroupTask']
 const body = methods.map(name => declaration.members.find(node => node.name?.getText(source) === name).getText(source)).join('\n')
 const sharedPlatformAccounts = {}
 const sharedPlatformAccountsPath = '../src/shared/platform-accounts.ts'
@@ -78,6 +78,7 @@ function fixture(platform = platforms.CHATGPT_PLATFORM) {
         destroy(parent) { assert.equal(parent, window); events.push(['close']); loaded = false },
         contents: () => loaded ? contents : null,
         getHumanVerification: () => null,
+        getUsageLimit: () => null,
         getComputerUsePageEpoch: () => 'document',
         getInterceptorStatus: () => ({ taskStartedAt: null, taskFinishedAt: null, enabled: slot.terminalModeEnabled ?? true }),
         readFocusSnapshot: async () => ({ generating: 'idle', nativeDraft: false }),
@@ -221,6 +222,30 @@ test('group send waits for AI Studio terms without labelling them as a CAPTCHA',
   entry.embed.getHumanVerification = () => null
   assert.equal(runtime.summary().humanVerification, false)
   assert.equal(runtime.summary().humanVerificationKind, undefined)
+
+  // Verification without kind keeps the existing human-verification path.
+  entry.embed.getHumanVerification = () => ({ message: '请完成真人验证' })
+  const verifyWaiting = [], verifyReasons = []
+  assert.equal(await runtime.sendGroupTurn({ groupId: 'group', platformId: 'aistudio', accountId: 'default',
+    groupTurnId: 'turn-verify', signal, text: '测试', onWaitingReason: value => verifyWaiting.push(value),
+    onFailureReason: reason => verifyReasons.push(reason) }), 'busy')
+  assert.deepEqual(verifyReasons, ['human-verification'])
+  assert.match(verifyWaiting[0], /AI Studio 需要完成真人验证/)
+  assert.equal(runtime.summary().humanVerification, true)
+  assert.equal(runtime.summary().humanVerificationKind, undefined)
+
+  // Active usage-limit fails fast on group send and surfaces in session summary.
+  entry.embed.getHumanVerification = () => null
+  entry.embed.getUsageLimit = () => ({ message: 'You are out of free messages until tomorrow at 12:20 AM', resetLabel: 'tomorrow at 12:20 AM' })
+  const limitReasons = []
+  assert.equal(await runtime.sendGroupTurn({ groupId: 'group', platformId: 'aistudio', accountId: 'default',
+    groupTurnId: 'turn-limit', signal, text: '测试', onFailureReason: reason => limitReasons.push(reason) }), 'unavailable')
+  assert.deepEqual(limitReasons, ['usage-limit'])
+  assert.equal(runtime.summary().usageLimit, true)
+  assert.equal(runtime.summary().usageLimitResetLabel, 'tomorrow at 12:20 AM')
+  entry.embed.getUsageLimit = () => null
+  assert.equal(runtime.summary().usageLimit, false)
+  assert.equal(runtime.summary().usageLimitResetLabel, undefined)
 })
 
 test('a verification appearing while another page is still checking idle blocks the entire unload', async () => {

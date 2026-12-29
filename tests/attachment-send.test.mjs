@@ -424,6 +424,25 @@ test('Gemini file results carry the short reply contract only with prompt inject
   }
 })
 
+test('DeepSeek screenshot observations skip shell/search reminders while Gemini desktop screenshots retain them', () => {
+  const image = { fileName: 'obs.png', mimeType: 'image/png', sizeBytes: 100 }
+  const reminder = '【回复约定】DeepSeek 终端提醒\n\n'
+  const computerToken = 'computer-image:img_obs'
+  for (const [commandResult, expectedPrefix] of [[false, ''], [true, reminder + '\u2063\u2063']]) {
+    const app = fixture([image], { ...platformExports.GEMINI_PAGE, fileComposerRootSelector: 'form' })
+    app.controller.releaseFileSend(token)
+    app.controller.configure({ enabled: true, promptInjectionEnabled: true, computerUseEnabled: true,
+      replyProtocolPrefix: reminder, replyProtocolOnToolResults: true, replyProtocolVersion: 1 })
+    assert.equal(app.controller.beginComputerFileSend(computerToken, [image], {
+      path: '/c/offline-fixture', generation: 0, ...(commandResult ? { commandResult: true } : {})
+    }), 'ok')
+    app.controller.fileSelectionApplied(computerToken)
+    app.cards.replaceChildren(element('uploader-file-preview', {}, image.fileName))
+    assert.equal(app.controller.prepareFileSendCaption(computerToken, '{"type":"computer_result"}'), true)
+    assert.equal(app.composer.textContent, expectedPrefix + '{"type":"computer_result"}')
+  }
+})
+
 test('attachment result captions cannot confirm an injection after the task changes', () => {
   const app = fixture()
   app.render(requestedFiles.map(file => file.fileName))

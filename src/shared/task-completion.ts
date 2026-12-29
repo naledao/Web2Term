@@ -99,12 +99,12 @@ export function parseTaskCompletionState(v: unknown): TaskCompletionState | null
 export const COMPLETE_TASK_ACTION: ComputerUseActionDefinition = {
   action: 'complete_task', description: '可选的详细结果核对和产物交付。逐项对应 task_completion_context.inputs 中的所有原始／补充要求，引用主进程证据编号。文件须先 read_files 回读内容；界面须观察真实后状态；纯终端任务可引用实际输出及校验结果，不能只依据退出码。模型负责语义核对，主进程检查本报告的事实、文件快照、归属和未决依赖。也可直接以“【任务完成】”开头回复来结束任务，无需先调用本动作。',
   parameters: [
-    { name: 'summary', type: 'string', required: true, minLength: 1, maxLength: 2000, description: '具体完成结果，不能只写已完成。' },
-    { name: 'requirements', type: 'array', required: true, maxItems: 64, description: '每项 {input_id,checks:[{criterion,evidence_ids,status,assessment}]}；status 为 passed／failed／unconfirmed，每条检查引用 1～8 个实际证据编号并说明如何满足要求。覆盖全部输入，不能遗漏约束。' },
-    { name: 'artifacts', type: 'array', required: true, maxItems: 32, description: '实际文件交付 [{evidence_id,label}]，仅引用文件回读证据，路径由主进程填写；不得用截图上传地址代替产物。' },
-    { name: 'no_artifact_reason', type: 'string', required: true, maxLength: 1000, description: '无文件交付时说明目标为何无需文件；有产物时可为空。' },
-    { name: 'superseded_backgrounds', type: 'array', required: false, maxItems: 32, description: '换路径后不再需要的已结束失败后台作业：[{background_id,evidence_ids,reason}]，引用当前已交付的替代成功证据并说明目标如何满足；不能忽略仍在运行、退出未知或交付未确认的任务。' },
-    { name: 'unconfirmed', type: 'array', required: true, maxItems: 32, description: '未确认事项字符串数组；存在未确认事项时保存部分结果并返回待处理原因，不标记成功。' }
+    { name: 'summary', type: 'string', required: true, minLength: 1, maxLength: 2000, description: '具体交付结果（勿只写已完成）。' },
+    { name: 'requirements', type: 'array', required: true, maxItems: 64, description: '覆盖全部输入的检查列表：[{input_id,checks:[{criterion,evidence_ids,status,assessment}]}]，status 为 passed/failed/unconfirmed，每条引用 1–8 个实际证据编号。' },
+    { name: 'artifacts', type: 'array', required: true, maxItems: 32, description: '文件产物 [{evidence_id,label}]，仅引用 read_files 文件回读证据（勿用截图代替）。' },
+    { name: 'no_artifact_reason', type: 'string', required: true, maxLength: 1000, description: '无文件产物时说明原因，有产物可空。' },
+    { name: 'superseded_backgrounds', type: 'array', required: false, maxItems: 32, description: '已被替代的失败已结束后台任务 [{background_id,evidence_ids,reason}]（不含运行中或结果未知任务）。' },
+    { name: 'unconfirmed', type: 'array', required: true, maxItems: 32, description: '未确认事项数组；非空时只保存部分结果，不标记成功。' }
   ],
   example: { summary: '报告已保存并回读核对内容。', requirements: [{ input_id: '原输入编号', checks: [{ criterion: '报告内容和保存位置满足用户要求', evidence_ids: ['ev_' + '1'.repeat(32)], status: 'passed', assessment: '已核对回读附件中的标题与正文。' }] }], artifacts: [{ evidence_id: 'ev_' + '1'.repeat(32), label: '最终报告' }], no_artifact_reason: '', unconfirmed: [] }
 }

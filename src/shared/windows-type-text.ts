@@ -4,10 +4,10 @@ export const TYPE_TEXT_DEFINITION: ComputerUseActionDefinition = {
   action: 'type_text',
   description: '向最新窗口观察中的键盘目标输入字面文字。优先指定真实焦点编辑控件；自绘/UIA不可读时可省略 element_id，仅支持 insert，实时核对窗口键盘路由且不回读内容。mode=insert（默认）以分段 Unicode 文本事件替换当前选区／在光标插入，不清空全文；mode=replace 明确替换整个控件内容，仅使用可写 UIA Value，不模拟全选或自动回退。支持中文、非 BMP 字符、制表与逻辑换行，CRLF/CR/LF 在插入时统一为一个 Unicode CR 字符，不生成 Enter、Tab 或组合键；应用仍决定如何处理字符。文本按字面输入，不解释脚本或快捷键。每段复核窗口和实际焦点；取消、部分输入或未知结果不重输。操作后自动返回新观察；只有有界回读与预期全文一致才报告 content_verified=true，输入流接收不等于内容正确或业务完成。',
   parameters: [
-    { name: 'observation_id', type: 'string', required: true, minLength: 36, maxLength: 36, description: '本任务最近一组业务窗口观察编号；指定 element_id 时需包含相应控件。' },
-    { name: 'element_id', type: 'string', required: false, minLength: 35, maxLength: 35, description: '优先使用本组真实焦点编辑控件；自绘/UIA不可读时可省略，仅以 insert 向最近窗口的已核对键盘路由输入，不回读或声称内容已验证。' },
-    { name: 'text', type: 'string', required: true, minLength: 0, maxLength: 8192, description: '最多 8192 个 UTF-16 单元；保留空格，支持中文、emoji、换行和制表；拒绝无效代理项及其他控制字符。仅 replace 允许空串清空。' },
-    { name: 'mode', type: 'string', required: false, enum: ['insert', 'replace'], description: '默认 insert，输入到当前光标／选区；replace 替换整个控件值，不得用于只想插入一段文字的情况。' }
+    { name: 'observation_id', type: 'string', required: true, minLength: 36, maxLength: 36, description: '最新业务窗口观察编号（传 element_id 时须含该控件）。' },
+    { name: 'element_id', type: 'string', required: false, minLength: 35, maxLength: 35, description: '优先传焦点编辑控件；UIA 不可读时可省，仅支持 insert（不回读校验）。' },
+    { name: 'text', type: 'string', required: true, minLength: 0, maxLength: 8192, description: '字面文字（≤8192 UTF-16，支持中文/emoji/换行/制表，仅 replace 允许空串清空）。' },
+    { name: 'mode', type: 'string', required: false, enum: ['insert', 'replace'], description: '默认 insert（光标/选区插入）；replace 替换整个可写 Value 控件内容。' }
   ],
   example: { observation_id: 'obs_' + '0'.repeat(32), element_id: 'el_' + '0'.repeat(32), text: '你好，世界。', mode: 'insert' }
 }

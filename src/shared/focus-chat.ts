@@ -129,6 +129,8 @@ export interface FocusSegment {
   reviewReport?: ReviewReport
   /** True when settled from plain-text fallback because readReplyMarkdown was temporarily empty. */
   fallback?: boolean
+  /** True when answer holds verified prose/table stripped from a command turn. */
+  commandProse?: boolean
 }
 export type FocusToolKind = 'read_project_notes' | 'read_tool_prompt' | 'scheduled_task' | 'send_email' | 'computer' | 'git_review' | 'project_rules'
 export type FocusToolStatus = 'running' | 'done' | 'failed' | 'blocked' | 'cancelled' | 'unknown'
@@ -520,8 +522,8 @@ export interface FocusPageSnapshot {
   replyRetry?: FocusReplyRetry | null
   cancelDialog?: FocusCancelDialog | null
   generating: 'active' | 'idle' | 'unknown'
-  reply: { sourceMessageId: string; parts: FocusPart[]; answer: string } | null
-  smartReplies?: { sourceMessageId: string; answer: string }[]
+  reply: { sourceMessageId: string; parts: FocusPart[]; answer: string; commandProse?: boolean } | null
+  smartReplies?: { sourceMessageId: string; answer: string; commandProse?: boolean }[]
   geminiProgress?: GeminiFocusProgressReply[]
   aiStudioReasoning?: { sourceMessageId: string; text: string }[]
   composerModes?: FocusComposerMode[]
@@ -899,7 +901,8 @@ function cleanInjectedConversationTitle(title: string, suffix: RegExp): string {
   const start = title.trimStart()
   if (/^【角色】\s*(?:协助用户完成当前目标。|你是[^\n]{0,50}终端助手[。！])/.test(start) ||
       /^【回复约定】\s*结合上下文判断目标。/.test(start) ||
-      /^【提示词更新】\s*以下分段替换本对话此前注入的同名分段/.test(start)) return ''
+      /^【提示词更新】\s*以下分段替换本对话此前注入的同名分段/.test(start) ||
+      /^本对话此前注入的环境与工具约定继续有效。/.test(start)) return ''
   return title
 }
 

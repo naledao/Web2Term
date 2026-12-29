@@ -138,7 +138,7 @@ export function buildFocusTurnTimeline(
     const baseParts = focusReplyParts(segment.answer, platformId, segment.parts)
     const parts = rawAnswer === segment.answer ? baseParts : focusReplyParts(rawAnswer, platformId, baseParts)
     const protocolOwned = !!segment.sourceMessageId && (executionIds.has(segment.sourceMessageId) || toolSources.has(segment.sourceMessageId))
-    const cleaned = !segment.answer.trim() || (protocolOwned && !localReceipt) ? '' : cleanFocusAnswer(rawAnswer, platformId)
+    const cleaned = !segment.answer.trim() || (protocolOwned && !localReceipt && !segment.commandProse) ? '' : cleanFocusAnswer(rawAnswer, platformId)
     segmentsByCycle.set(segment.cycle, {
       cycle: segment.cycle,
       sourceMessageId: segment.sourceMessageId,

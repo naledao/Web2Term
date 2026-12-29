@@ -1533,6 +1533,7 @@ export default function GroupChatView({
                     const actionLabel = agent && message.status !== 'working'
                       ? (agentState?.loginRequired ? '去登录'
                         : agentState?.humanVerification ? humanVerificationLabels(agentState.humanVerification).groupShort
+                        : agentState?.usageLimit ? '查看额度'
                         : statusText.includes('切入成员视图') ? '打开视图' : '')
                       : ''
                     return <div className="group-chat__reply-status" role="status">
@@ -1700,6 +1701,7 @@ export default function GroupChatView({
                 {state?.loginRequired ? '需登录' : state?.taskRunning ? '运行中' : state?.loaded ? '已加载' : '未加载'}
                 {agent.muted ? ' · 已静音' : ''}
                 {state?.humanVerification ? ` · ${humanVerificationLabels(state.humanVerification).tab}` : ''}
+                {state?.usageLimit ? ' · 额度已满' : ''}
                 {state?.pendingQuestion ? ' · 待回答' : ''}
                 {state?.pendingExecutions.length ? ' · 待审批 ' + state.pendingExecutions.length : ''}
                 {state?.waitingReason ? ' · ' + state.waitingReason : ''}

@@ -202,9 +202,10 @@ function fixture(t, settings = new Map(), settingsOptions = {}) {
             requestFound: record?.marker === marker, answer: pendingUrl ? '' : record?.answer ?? '', replyId: record ? this.url : '',
             cutOff: !!record?.cutOff, sendFailure: false, oversized: false, geminiRefusal: !!record?.geminiRefusal,
             temporaryChat: platform === 'aistudio' && !!settingsOptions.temporaryChat }
-        }, async send(path, prompt, signal, current, beforeSubmit) {
+        }, async send(path, prompt, signal, current, beforeSubmit, _queuedSend, taskModeConfirmed) {
           assert.equal(this.draft, false, 'a leftover composer draft is never sent with the request')
           const handoff = path.endsWith('summary.md')
+          assert.equal(taskModeConfirmed, platform === 'gemini')
           const content = await readFile(path, 'utf8')
           await settingsOptions.beforeSend?.({ handoff, signal, current, page: this })
           if (signal.aborted || !current()) return 'cancelled'
@@ -212,10 +213,10 @@ function fixture(t, settings = new Map(), settingsOptions = {}) {
           const stored = JSON.parse(settings.get(settingsKey))
           const delivery = handoff ? stored.handoffDelivery : stored.sourceDelivery
           assert.equal(delivery, 'uncertain', 'dispatch intent is durable before a page submit')
-          if (platform === 'gemini' && handoff) {
+          if (platform === 'gemini') {
             assert.equal(modeSelections.at(-1).page, this)
             assert.equal(modeSelections.at(-1).result, 'ok')
-            assert.equal(stored.handoffComposerMode, 'task')
+            assert.equal(stored.handoffComposerMode, handoff ? 'task' : undefined)
           }
           calls.push({ handoff, content, prompt })
           const base = { deepseek: 'https://chat.deepseek.com/a/chat/s/', chatgpt: 'https://chatgpt.com/c/',
@@ -301,7 +302,7 @@ const Runtime = new Script(ts.transpileModule(`class Runtime { ${runtimeMethods.
 function backgroundRuntime(f) {
   const selected = [], updates = [], state = { conversationId: f.owner.conversationId, blocked: false, executing: false }
   const idlePage = { getInterceptorStatus: () => ({ taskStartedAt: null, taskFinishedAt: null }),
-    getHumanVerification: () => null, contents: () => ({}) }
+    getHumanVerification: () => null, getUsageLimit: () => null, contents: () => ({}) }
   const sourceEmbed = { ...idlePage, getState: () => ({ conversationId: state.conversationId }) }
   const otherPlatformId = f.owner.platformId === 'chatgpt' ? 'deepseek' : 'chatgpt'
   const runtime = Object.assign(new Runtime(), { id: f.owner.sessionId, active: true, disposed: false,
@@ -310,6 +311,7 @@ function backgroundRuntime(f) {
     embeds: new Map([[f.owner.platformId, { platform: { id: f.owner.platformId }, embed: sourceEmbed }],
       [otherPlatformId, { platform: { id: otherPlatformId }, embed: { ...idlePage, getState: () => ({ conversationId: 'other-chat' }) } }]]),
     activeEmbed() { return this.embeds.get(this.activePlatformId) }, taskRunning: () => false, activeBackgroundTasks: () => [],
+    mountedTerminals: { hasAny: () => false },
     ssh: { getState: () => ({ attached: false }) },
     runner: { hasInFlightWork: () => state.executing }, options: { store: f.options.store,
       computerUseBlocked: () => state.blocked, onCompactionTargetOpen: id => selected.push(id),
@@ -661,7 +663,8 @@ test('Gemini compaction waits through late chat routes and their temporary unrea
   await f.start()
   assert.equal((await settled(f)).phase, 'completed')
   assert.deepEqual(f.calls.map(call => call.handoff), [false, true])
-  assert.equal(f.modeSelections.length, 1, 'only the continuation uses Task mode')
+  assert.equal(f.modeSelections.length, 2, 'both summary generation and continuation use Task mode')
+  assert.notEqual(f.modeSelections[0].page, f.modeSelections[1].page)
   assert.ok(f.options.now() - started > 90_000, 'each new chat URL arrived more than 30 seconds after submit')
   const stored = JSON.parse(f.settings.get('conversationCompaction:' + f.owner.sessionId))
   assert.equal(stored.sourceUrl, 'https://gemini.google.com/app/1111111111111111')
@@ -671,13 +674,13 @@ test('Gemini compaction waits through late chat routes and their temporary unrea
 
 test('Gemini handoff waits for native mode controls and keeps the saved summary if selection is unconfirmed', async t => {
   const f = fixture(t, new Map(), { platformId: 'gemini', conversationId: 'fedcba9876543210',
-    modeOutcome: index => ['unavailable', 'unknown', 'ok'][index] })
+    modeOutcome: index => ['ok', 'unavailable', 'unknown', 'ok'][index] })
   await f.start()
   const failure = await settled(f)
   assert.equal(failure.phase, 'failed')
   assert.equal(failure.hasSummary, true)
-  assert.match(failure.message, /未确认 Gemini 任务模式/)
-  assert.deepEqual(f.modeSelections.map(selection => selection.result), ['unavailable', 'unknown'])
+  assert.match(failure.message, /未确认 Gemini 任务模式，交接摘要还未发送/)
+  assert.deepEqual(f.modeSelections.map(selection => selection.result), ['ok', 'unavailable', 'unknown'])
   assert.deepEqual(f.calls.map(call => call.handoff), [false])
   const stored = JSON.parse(f.settings.get('conversationCompaction:' + f.owner.sessionId))
   assert.equal(stored.handoffDelivery, 'none')
@@ -685,6 +688,34 @@ test('Gemini handoff waits for native mode controls and keeps the saved summary 
   await f.service.resume(f.owner)
   assert.equal((await settled(f)).phase, 'completed')
   assert.deepEqual(f.calls.map(call => call.handoff), [false, true])
+})
+
+test('Gemini handoff-document export requires Task mode before sending source.md and resumes across restart', async t => {
+  const f = fixture(t, new Map(), { platformId: 'claude', conversationId: 'fa4e73a6-92b9-4b7b-832c-2de7b09e48bd',
+    contextTokens: 300, unknown: true, modeOutcome: index => ['unavailable', 'unknown', 'ok'][index] })
+  await f.start('gemini')
+  const failure = await settled(f)
+  assert.equal(failure.phase, 'failed')
+  assert.equal(failure.hasSummary, false)
+  assert.match(failure.message, /未确认 Gemini 任务模式，会话快照还未发送/)
+  assert.deepEqual(f.modeSelections.map(selection => selection.result), ['unavailable', 'unknown'])
+  assert.equal(f.calls.length, 0)
+  const beforeSend = JSON.parse(f.settings.get('conversationCompaction:' + f.owner.sessionId))
+  assert.equal(beforeSend.sourceDelivery, 'none')
+  assert.equal(beforeSend.handoffComposerMode, undefined)
+
+  await f.service.resume(f.owner)
+  assert.equal((await settled(f)).phase, 'uncertain')
+  assert.equal(f.calls.length, 1)
+  assert.equal(f.modeSelections.length, 3)
+  assert.equal(f.modeSelections[2].result, 'ok')
+  f.restart()
+  assert.equal(f.service.state(f.owner)?.phase, 'uncertain')
+  await f.service.resume(f.owner)
+  assert.equal((await settled(f)).phase, 'ready-to-export')
+  assert.equal(f.calls.length, 1)
+  const stored = JSON.parse(f.settings.get('conversationCompaction:' + f.owner.sessionId))
+  assert.equal(stored.handoffComposerMode, undefined)
 })
 
 test('Gemini refusals wait for a corrected reply in the same phase without submitting again', async t => {
@@ -826,6 +857,7 @@ test('Gemini handoff resumes on the selected generation account while keeping th
   await f.service.resume(f.owner)
   assert.equal((await settled(f)).phase, 'ready-to-export')
   assert.deepEqual(f.openings.map(page => page.accountId), [accountB, accountB])
+  assert.equal(f.modeSelections.length, 1)
   assert.equal(f.calls.length, 1)
 })
 

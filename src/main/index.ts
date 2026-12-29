@@ -1527,6 +1527,14 @@ function createSession(
     onGroupTurnResumed: groupTurnId => {
       if (runtime?.getGroupId()) groupManager?.onAgentTurnResumed(runtime.id, groupTurnId)
     },
+    onGroupTaskContinued: (text, conversationId, reason) =>
+      runtime?.getGroupId() ? groupManager?.onAgentTaskContinued(runtime.id, text, conversationId, reason) : undefined,
+    onGroupTaskConversationBound: conversationId => {
+      if (runtime?.getGroupId()) groupManager?.bindAgentTaskConversation(runtime.id, conversationId)
+    },
+    onGroupTaskCleared: () => {
+      if (runtime?.getGroupId()) groupManager?.clearAgentTask(runtime.id)
+    },
     onGroupSendAnchored: (groupTurnId, conversationId, baselineReplyId) => {
       if (runtime?.getGroupId()) groupManager?.onAgentSendAnchored(runtime.id, groupTurnId, conversationId, baselineReplyId)
     },

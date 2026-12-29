@@ -56,6 +56,7 @@ class ElementFixture {
   position = 0
   rendered = true
   disabled = false
+  computedStyle = null
 
   constructor(tag, attributes = {}, content = []) {
     this.tagName = tag.toUpperCase()
@@ -83,7 +84,10 @@ class ElementFixture {
   }
   getAttribute(name) { return this.attributes[name] ?? null }
   getClientRects() {
-    for (let node = this; node; node = node.parentElement) if (!node.rendered) return []
+    if (this.computedStyle?.display === 'contents') return []
+    for (let node = this; node; node = node.parentElement) {
+      if (!node.rendered || node.computedStyle?.display === 'none') return []
+    }
     return [{}]
   }
   compareDocumentPosition(other) { return this.position < other.position ? 4 : this.position > other.position ? 2 : 0 }
@@ -165,7 +169,7 @@ function createHarness(nodes = [], page = CLAUDE_PAGE) {
       constructor(callback) { notifyMutation = callback }
       observe() {}
     },
-    getComputedStyle: () => ({ visibility: 'visible' }),
+    getComputedStyle: (node) => ({ visibility: 'visible', ...(node?.computedStyle || {}) }),
     setTimeout(callback, delay) { const id = ++timerSerial; timers.set(id, { callback, delay }); return id },
     clearTimeout(id) { timers.delete(id) },
     console: { log(line) { if (line.startsWith('[cmd-terminal] ')) events.push(JSON.parse(line.slice('[cmd-terminal] '.length))) } }
@@ -454,4 +458,106 @@ test('AI Studio usage-limit ignores chat turns, composer drafts, history links, 
   h.flushTimers(600)
   assert.equal(h.limitEvents().length, 0)
   assert.equal(h.controller.focusSnapshot().usageLimit, null)
+})
+
+test('detects Claude banner inside display:contents wrappers, inline tooltip button, zero-width chars, and composer fieldset chrome', () => {
+  // 1. Ancestor with Tailwind `display: contents` (getClientRects() === []) + inline tooltip button on `messages`
+  //    with no surrounding whitespace, matching the live "You are out of free messages until tomorrow at 12:20 AM" banner.
+  const contentsAncestor = el('div', { class: 'contents' }, [
+    el('div', { class: 'banner' }, [
+      el('p', {}, [
+        el('span', {}, 'You are out of free'),
+        el('button', {}, 'messages'),
+        el('span', {}, 'until\u200B tomorrow at 12:20 AM')
+      ]),
+      el('button', {}, 'Upgrade')
+    ])
+  ])
+  contentsAncestor.computedStyle = { display: 'contents' }
+  const h1 = createHarness([contentsAncestor])
+  h1.flushTimers(600)
+  const [e1] = h1.limitEvents()
+  assert.ok(e1 && e1.usageLimitActive === true, 'expected banner under display:contents ancestor to be detected')
+  assert.equal(e1.usageLimitResetLabel, 'tomorrow at 12:20 AM')
+  assert.equal(
+    typesExports.formatUsageLimitSummary({ resetLabel: e1.usageLimitResetLabel }, 'Claude'),
+    'Claude 消息额度已用完（恢复时间：tomorrow at 12:20 AM）'
+  )
+
+  // 2. Banner element itself has display: contents while wrapping visible children.
+  const contentsBanner = el('div', { class: 'contents' }, [
+    'You are out of free ',
+    el('button', {}, 'messages'),
+    ' until tomorrow at 12:20 AM'
+  ])
+  contentsBanner.computedStyle = { display: 'contents' }
+  const h2 = createHarness([contentsBanner])
+  h2.flushTimers(600)
+  const [e2] = h2.limitEvents()
+  assert.ok(e2 && e2.usageLimitActive === true, 'expected display:contents banner node itself to be detected')
+  assert.equal(e2.usageLimitResetLabel, 'tomorrow at 12:20 AM')
+
+  // 3. Semantic <aside>/<header> inside the composer <fieldset> is detected, while top-level <aside>/<header> stay ignored.
+  const composerFieldset = el('fieldset', {}, [
+    el('aside', {}, [
+      el('span', {}, 'You are out of free messages until tomorrow at 12:20 AM'),
+      el('button', {}, 'Upgrade')
+    ]),
+    el('div', { contenteditable: 'true', 'data-testid': 'chat-input' }, '')
+  ])
+  const h3 = createHarness([composerFieldset])
+  h3.flushTimers(600)
+  const [e3] = h3.limitEvents()
+  assert.ok(e3 && e3.usageLimitActive === true, 'expected composer-fieldset aside banner to be detected')
+  assert.equal(e3.usageLimitResetLabel, 'tomorrow at 12:20 AM')
+
+  // 4. Hidden display:none ancestor still suppresses detection.
+  const hiddenAncestor = el('div', {}, [el('p', {}, 'You are out of free messages until tomorrow at 12:20 AM')])
+  hiddenAncestor.computedStyle = { display: 'none' }
+  const h4 = createHarness([hiddenAncestor])
+  h4.flushTimers(600)
+  assert.equal(h4.limitEvents().length, 0)
+})
+
+test('sendRaw fails fast after graceUntil when usage-limit banner is visible and send button stays disabled', async () => {
+  const sendButton = el('button', { 'data-testid': 'chat-input-send', 'aria-label': 'Send message' }, '↑')
+  sendButton.disabled = true
+  const composer = el('div', { contenteditable: 'true', 'data-testid': 'chat-input' }, '')
+  const wrapper = el('div', { class: 'contents' }, [
+    el('div', {}, 'You are out of free messages until tomorrow at 12:20 AM'),
+    composer,
+    sendButton
+  ])
+  wrapper.computedStyle = { display: 'contents' }
+  const h = createHarness([wrapper])
+  const pending = h.controller.sendRaw('command output')
+  // Advance past SEND_BUTTON_GRACE_MS (700ms) but well below SEND_TIMEOUT_MS (10,000ms).
+  h.advance(800)
+  h.flushTimers(80)
+  const outcome = await pending
+  assert.equal(outcome, 'stuck')
+  const limitIndex = h.events.findIndex(event => event.event === 'usage-limit' && event.usageLimitActive === true)
+  const failIndex = h.events.findIndex(event => event.event === 'send-failed')
+  assert.ok(limitIndex >= 0, 'expected usage-limit event on fast-fail')
+  assert.ok(failIndex > limitIndex, 'usage-limit must arrive before send-failed')
+  assert.equal(h.events[failIndex].usageLimitActive, true)
+})
+
+test('replyDiagnosticMetadata logs send-failed usage-limit metadata without leaking DOM or composer text', () => {
+  const meta = replyDiagnosticMetadata('claude', {
+    event: 'send-failed',
+    text: 'secret command output that must never be logged',
+    composerLeft: 'secret composer draft',
+    sendButtonFound: true,
+    sendButtonDisabled: true,
+    usageLimitActive: false,
+    usageLimitMissReason: 'ignored-aside'
+  }, { viewId: 5, conversationId: '8fc78ccc-8efd-3a36-b66f-ddd8dca1ad8a', mainPendingQuestion: false })
+  const serialized = JSON.stringify(meta)
+  assert.equal(meta.sendButtonFound, true)
+  assert.equal(meta.sendButtonDisabled, true)
+  assert.equal(meta.usageLimitActive, false)
+  assert.equal(meta.usageLimitMissReason, 'ignored-aside')
+  assert.doesNotMatch(serialized, /secret/)
+  assert.equal('composerLeft' in meta, false)
 })

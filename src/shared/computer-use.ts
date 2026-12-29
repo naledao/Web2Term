@@ -291,12 +291,15 @@ function compactParameter(parameter: ComputerUseParameter): string {
   // Names such as target/text/window_id have different meanings per action. Keep
   // registered conditions and nested structures rather than truncating their contract.
   const summary = parameter.description
+  const sameLen = parameter.minLength !== undefined && parameter.minLength === parameter.maxLength
   const limits = [
     ...(parameter.enum ? [`{${parameter.enum.join('|')}}`] : []),
     ...(parameter.minimum !== undefined ? [`≥${parameter.minimum}`] : []),
     ...(parameter.maximum !== undefined ? [`≤${parameter.maximum}`] : []),
-    ...(parameter.minLength !== undefined ? [`len≥${parameter.minLength}`] : []),
-    ...(parameter.maxLength !== undefined ? [`len≤${parameter.maxLength}`] : []),
+    ...(sameLen ? [`len=${parameter.minLength}`] : [
+      ...(parameter.minLength !== undefined ? [`len≥${parameter.minLength}`] : []),
+      ...(parameter.maxLength !== undefined ? [`len≤${parameter.maxLength}`] : [])
+    ]),
     ...(parameter.maxItems !== undefined ? [`items≤${parameter.maxItems}`] : [])
   ]
   return `${name}=${summary}${limits.length ? ` [${limits.join(',')}]` : ''}`
@@ -372,18 +375,17 @@ export function computerUseCapabilityPrompt(capability: ComputerUseCapability, s
         '仅业务窗口外可用：先 observe target=desktop/region，再用同一 observation_id 的 x/y click；业务窗口内优先使用 window/controls 观察。'
       ] : []),
       '【computer 规则】',
-      '输入前确认目标窗口与焦点，使用当前任务最新有效观察；窗口、焦点或布局变化后重新观察。引用来自真实回传，坐标依据实际上传 PNG。',
-      '操作后依据新观察继续；execution=not_executed 表示未执行，executed 表示执行器已返回，unknown 表示结果未确认。可能已生效时先核对，不盲目重试；ok 不代表业务目标完成。',
-      'human_paused 时停止 computer 调用并等待用户新消息；恢复后先重新观察并核对上一步。human_input/external_input 后重新观察。',
-      '澄清与授权遵循【判断与确认】，完成回复遵循【任务完成】；complete_task 用于可选的详细核对和产物交付。',
+      '所有引用 ID（app_id/launch_reference_id/window_id/observation_id/element_id/background_id/cursor）须原样取自本任务最新有效回传，勿猜测、沿用过期引用或用 HWND/PID 代替；不操作 Web2Term 自身窗口。',
+      'observe target=region 按缩放前的窗口或显示器原始像素裁剪。click/scroll/drag/validate_observation 的图像坐标 x/y/path 以对应上传 PNG 左上角为 (0,0)，不用桌面或缩略图坐标。输入前核对窗口与焦点，窗口/焦点/布局变化后重新观察。',
+      '操作后依新观察继续；execution=not_executed 未执行、executed 已返回、unknown 未确认。单步回执不授予后续输入许可，ok 不代表业务完成；可能已生效时先核对，不盲目重放。',
+      'human_paused 时停止 computer 调用并等用户新消息，恢复后先重观察核对上一步；human_input/external_input 后重观察。',
+      '澄清遵循【判断与确认】，完成遵循【任务完成】；complete_task 为可选详细核对和产物交付。',
       '【computer 调用格式】',
-      `每次仅输出一个 JSON 代码块，包含 type="computer"、version=${COMPUTER_USE_PROTOCOL_VERSION}、action、step_token、description；action 使用当前可调用动作名，动作参数放同一顶层，不混入其他调用。`,
-      'description 为 1–160 字单行中文，说明本步对象、动作和目的，不含思考过程、敏感原文或尚未执行的完成断言。',
-      'step_token 使用最新状态或 computer_result.next_step_token，等待结果后再继续，不复用旧令牌；无令牌时等待结果。',
+      `单独发一个 JSON 代码块，含 type="computer"、version=${COMPUTER_USE_PROTOCOL_VERSION}、action、step_token、description（1–160 字单行中文说明对象/动作/目的，不含思考、敏感原文或未执行断言），动作参数放顶层，勿混发其他调用。`,
+      'step_token 用最新状态或 computer_result.next_step_token，等结果再继续，勿复用旧令牌；无令牌时等回传。按 code/message/data 核对结果，未执行的协议/参数错误按回传修正。',
       ...(stepToken === null ? ['当前步骤正在处理或令牌尚未就绪，等待 computer_result 返回 next_step_token 后再发起下一请求。']
         : stepToken ? [`当前 step_token：${stepToken}`] : []),
-      ...computerDiscoveryExample(capability, stepToken),
-      '按 code/message/data 核对结果；未执行的协议或参数错误按回传修正，不重放未知动作。'
+      ...computerDiscoveryExample(capability, stepToken)
     ])
   ].join('\n')
 }

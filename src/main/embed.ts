@@ -492,7 +492,7 @@ export interface EmbedHandlers {
   /** Attachments the page sent, as an estimate of the context they take, in characters. */
   onContextTraffic?(chars: number): void
   /** An assistant message that belongs in the app's conversation transcript. */
-  onAssistantMessage(messageId: string, text: string, fallback?: boolean, dotReplyAnchor?: string, groupTurnId?: string): void
+  onAssistantMessage(messageId: string, text: string, fallback?: boolean, dotReplyAnchor?: string, groupTurnId?: string, taskCompleted?: boolean): void
   onGroupReplySettled?(groupTurnId: string, messageId: string, text: string): void
   onGroupSendAnchored?(groupTurnId: string, baselineReplyId: string | null): void
   onReplyUnconfirmed?(groupTurnId: string | undefined, reason: 'send-unconfirmed' | 'reply-missing', baselineReplyId: string | null, error: string): void
@@ -508,7 +508,7 @@ export interface EmbedHandlers {
   onReviewReply?(messageId: string, text: string, token: string, pageCurrent: () => boolean, command?: ParsedCommand): void
   onDotReplySettled?(messageId: string): void
   /** Re-read Markdown for an already stored assistant turn in restored history. */
-  onAssistantHistoryMarkdown(messageId: string, text: string, replyStatusTitle?: string, imageReply?: boolean): void
+  onAssistantHistoryMarkdown(messageId: string, text: string, replyStatusTitle?: string, imageReply?: boolean, commandProse?: boolean): void
   /** The model's reply contained a command. */
   onCommand(command: ParsedAction): void
   /** Raw desktop envelope recognition, kept separate from all executable command types. */
@@ -649,6 +649,7 @@ export class ChatGptEmbed {
   private injectionPlanToken: string | null = null
   private injectionPlans = new Map<string, { plan: InjectionPlan | null; prefix: string; conversationId: string | null; generation: number }>()
   private pushedPrefix: string | null = null
+  private prefixReplyProtocolLength = 0
   private pushedInjectionPlanToken: string | null = null
   private injectedPrefixLength: number | null = null
   private toolPromptRevision = 0
@@ -2051,7 +2052,7 @@ export class ChatGptEmbed {
     this.interceptorOnDot = dot
     const page = dot ? CHATGPT_DOT_PAGE : this.platform.page
     const prefix = this.planPrefix(contents.getURL())
-    const reminder = replyProtocolReminderFor(this.platform.id)
+    const reminder = replyProtocolReminderFor(this.platform.id, this.interceptor.multiTerminal === true)
     if (prefix !== this.pushedPrefix) writeInjectionPlanDiagnostic(this.platform.id, this.injectionPlan, prefix.length)
     this.pushedPrefix = prefix
     this.pushedInjectionPlanToken = this.injectionPlanToken
@@ -2073,6 +2074,7 @@ export class ChatGptEmbed {
       replyProtocolOnToolResults: this.platform.id === 'gemini' || this.platform.id === 'deepseek',
       replyProtocolVersion: REPLY_PROTOCOL_VERSION,
       prefixIncludesReplyProtocol: prefix.includes(REPLY_PROTOCOL_SECTION),
+      prefixReplyProtocolLength: this.prefixReplyProtocolLength,
       replyProtocolFullLength: REPLY_PROTOCOL_SECTION.length,
       taskPromptInjected: this.taskPromptInjected,
       toolPromptRevision: this.toolPromptRevision,
@@ -2115,11 +2117,13 @@ export class ChatGptEmbed {
   private planPrefix(url: string): string {
     const conversationId = this.conversationIdAtUrl(url)
     this.injectionPlan = this.handlers.planInjection?.(this.interceptor.prefix, conversationId) ?? null
+    const basePrefix = this.injectionPlan ? this.injectionPlan.prefix : this.interceptor.prefix
     const prefix = withReplyProtocol(
-      this.injectionPlan ? this.injectionPlan.prefix : this.interceptor.prefix,
+      basePrefix,
       this.platform.id,
       this.interceptor.multiTerminal === true
     )
+    this.prefixReplyProtocolLength = prefix.length - basePrefix.length
     this.recordNavDiag?.('plan-prefix', {
       rawUrl: url,
       conv: conversationId,
@@ -3117,7 +3121,7 @@ export class ChatGptEmbed {
   }
 
   async sendTaskResult(text: string, conversationId: string, signal: AbortSignal, isCurrent: () => boolean = () => true,
-    resultOptions?: { reviewToken?: string; commandResult?: boolean; dotToolMessageId?: string; dotBackgroundResult?: boolean }): Promise<Exclude<TaskResultSendOutcome, 'failed'>> {
+    resultOptions?: { reviewToken?: string; commandResult?: boolean; computerResult?: boolean; dotToolMessageId?: string; dotBackgroundResult?: boolean }): Promise<Exclude<TaskResultSendOutcome, 'failed'>> {
     const contents = this.liveContents()
     if (!contents) return 'no-composer'
     const generation = this.taskPromptGeneration, pageEpoch = this.computerPageEpoch
@@ -3141,8 +3145,9 @@ export class ChatGptEmbed {
       const path = new URL(contents.getURL()).pathname
       if (!current()) return 'stale'
       const options = { path, generation, requireIdle: true, computerResultToken: token, reviewToken: resultOptions?.reviewToken,
+        ...(resultOptions?.computerResult ? { computerResult: true, includeToolReminder: this.platform.id === 'gemini' } : {}),
         ...(this.interceptorOnDot ? { dotToolMessageId: resultOptions?.dotToolMessageId, dotBackgroundResult: resultOptions?.dotBackgroundResult } : {}),
-        ...(this.platform.id === 'gemini' && resultOptions?.commandResult ? { commandResult: true } : {}) }
+        ...(this.platform.id === 'gemini' && resultOptions?.commandResult && !resultOptions.computerResult ? { commandResult: true } : {}) }
       usageOutcome = 'unknown'
       const outcome: unknown = await contents.executeJavaScript(
         `window.__cmdTerminalInterceptor?.sendComputerResult
@@ -3939,7 +3944,7 @@ export class ChatGptEmbed {
         if (payload.dotReplyAnchor !== undefined && (!this.interceptorOnDot || typeof payload.dotReplyAnchor !== 'string' ||
           !payload.dotReplyAnchor || payload.dotReplyAnchor.length > 512)) break
         if (payload.messageId && typeof payload.text === 'string' && payload.text.trim() !== '') {
-          this.handlers.onAssistantMessage(payload.messageId, payload.text, payload.fallback === true, payload.dotReplyAnchor, groupTurnId)
+          this.handlers.onAssistantMessage(payload.messageId, payload.text, payload.fallback === true, payload.dotReplyAnchor, groupTurnId, payload.completed === true)
         }
         break
       case 'group-reply-settled':
@@ -4010,7 +4015,7 @@ export class ChatGptEmbed {
             payload.pagePath !== location.pathname || typeof title !== 'string' || !title.trim() || title.length > 500) break
         }
         if (typeof payload.messageId === 'string' && payload.messageId && typeof payload.text === 'string' && payload.text.trim() !== '') {
-          this.handlers.onAssistantHistoryMarkdown(payload.messageId, payload.text, title)
+          this.handlers.onAssistantHistoryMarkdown(payload.messageId, payload.text, title, undefined, payload.commandProse === true)
         }
         break
       }
@@ -4031,7 +4036,9 @@ export class ChatGptEmbed {
         if (payload.contextUsage) this.contextUsage?.confirmedUsage(payload.contextUsage, 'injection', 'prefix:' + payload.contextUsage.id)
         if (payload.promptInjected === true) this.confirmInjection(payload)
         if (payload.promptInjected === false && payload.replyProtocolKind === 'short' &&
-          payload.replyProtocolVersion === REPLY_PROTOCOL_VERSION && payload.replyProtocolLength === replyProtocolReminderFor(this.platform.id).length) {
+          payload.replyProtocolVersion === REPLY_PROTOCOL_VERSION &&
+          (payload.replyProtocolLength === replyProtocolReminderFor(this.platform.id, this.interceptor.multiTerminal === true).length ||
+            payload.replyProtocolLength === replyProtocolReminderFor(this.platform.id).length)) {
           this.handlers.onContextTraffic?.(payload.replyProtocolLength)
         }
         // A computer observation's screenshot counts as a fixed amount of context, like noteAttachmentTraffic's images.
@@ -4043,7 +4050,9 @@ export class ChatGptEmbed {
         if (payload.taskPromptGeneration !== this.taskPromptGeneration) break
         if (payload.contextUsage) this.contextUsage?.confirmedUsage(payload.contextUsage, 'injection', 'prefix:' + payload.contextUsage.id)
         if (payload.promptInjected === false && payload.replyProtocolKind === 'short' &&
-          payload.replyProtocolVersion === REPLY_PROTOCOL_VERSION && payload.replyProtocolLength === replyProtocolReminderFor(this.platform.id).length) {
+          payload.replyProtocolVersion === REPLY_PROTOCOL_VERSION &&
+          (payload.replyProtocolLength === replyProtocolReminderFor(this.platform.id, this.interceptor.multiTerminal === true).length ||
+            payload.replyProtocolLength === replyProtocolReminderFor(this.platform.id).length)) {
           this.handlers.onContextTraffic?.(payload.replyProtocolLength)
         }
         if (payload.promptInjected === true) this.confirmInjection(payload)
@@ -4386,6 +4395,7 @@ export class ChatGptEmbed {
             description: payload.description ?? '',
             timeoutSeconds: Number(payload.timeoutSeconds ?? 120),
             rawJson: typeof payload.rawJson === 'string' ? payload.rawJson : undefined,
+            ...(typeof payload.prose === 'string' && payload.prose.trim() ? { prose: payload.prose.slice(0, 250000) } : {}),
             live: payload.live === true,
             ...(taskSource ? { taskSource } : {})
           })

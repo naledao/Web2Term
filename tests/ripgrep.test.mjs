@@ -101,7 +101,7 @@ test('search guidance is always inline, capability-aware, and updates existing c
   const available = subject.buildTerminalPrompt(env)
   assert.ok(available.includes('rg 已就绪'))
   assert.ok(available.includes('rg --files') && available.includes('rg -n -F'))
-  assert.ok(available.includes('rg 返回 1 仅表示未命中，2 表示错误，勿因通用失败标签重复执行'))
+  assert.ok(available.includes('rg 返回 1 仅表示未命中、2 为错误，勿因通用失败标签重跑'))
   assert.ok(!available.includes('你是 PowerShell 终端助手'))
   const missingPrompt = subject.fileSearchPrompt({ ...env, ripgrep: 'missing' })
   assert.ok(missingPrompt.includes('当前终端无 rg') && !missingPrompt.includes('rg --files'))
