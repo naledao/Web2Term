@@ -1001,6 +1001,11 @@ function FocusChatView(props: Props): JSX.Element {
   const sendFailure = state?.sendFailure
   const replyError = state?.replyError
   const usageLimit = state?.usageLimit ?? null
+  const usageLimitKey = usageLimit ? `${owner.platformId}:${currentAccountId}:${usageLimit.path}:${usageLimit.message}:${usageLimit.resetLabel ?? ''}` : ''
+  const [dismissedUsageLimitKey, setDismissedUsageLimitKey] = useState('')
+  useEffect(() => {
+    if (!usageLimitKey && dismissedUsageLimitKey) setDismissedUsageLimitKey('')
+  }, [usageLimitKey, dismissedUsageLimitKey])
   const humanVerification = state?.humanVerification ?? null
   const working = !sendFailure && (props.needsAnswer || state?.waiting === true || state?.generating === 'active' || lastTurn?.status === 'working')
   const nativeGenerating = !dotChat && state?.generating === 'active'
@@ -1922,7 +1927,7 @@ function FocusChatView(props: Props): JSX.Element {
           <button type="button" onClick={props.onOriginal}>{humanVerificationLabels(humanVerification).focusAction}</button>
         </div>
       </div> : null}
-      {usageLimit ? <div className="focus-send-failure focus-send-failure--warn" role="alert">
+      {usageLimit && dismissedUsageLimitKey !== usageLimitKey ? <div className="focus-send-failure focus-send-failure--warn" role="alert">
         <div className="focus-send-failure__text">
           <strong>{formatUsageLimitSummary(usageLimit, platformById(owner.platformId)?.label ?? owner.platformId)}</strong>
           <p>{usageLimit.message}</p>
@@ -1938,6 +1943,7 @@ function FocusChatView(props: Props): JSX.Element {
             )
           ) : null}
           <button type="button" onClick={props.onOriginal}>查看原始视图</button>
+          <button type="button" onClick={() => setDismissedUsageLimitKey(usageLimitKey)}>收起</button>
         </div>
       </div> : null}
       {modelSettingsKind && settingError ? <div className="focus-chat__error" role="alert">{MODEL_SETTING_ERRORS[settingError]}

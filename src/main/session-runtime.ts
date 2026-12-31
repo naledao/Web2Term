@@ -368,6 +368,7 @@ export interface SessionRuntimeOptions {
     }
   ) => string | undefined
   onGroupTurnResumed?: (groupTurnId: string) => void
+  onGroupTurnRerun?: (groupTurnId: string) => boolean | void
   onGroupTaskContinued?: (text: string, conversationId: string | null, reason: 'user' | 'clarification' | 'auto') => string | undefined
   onGroupTaskConversationBound?: (conversationId: string) => void
   onGroupTaskCleared?: () => void
@@ -1933,8 +1934,18 @@ export class SessionRuntime {
         this.focusChat.stop(platform.id)
         if (this.matchesActiveGroupTurn(entry, groupTurnId)) this.interruptGroupTurn(entry, error)
       },
-      onReplyRerun: () => {
-        if (isCurrent()) this.focusChat.rerunReply(platform.id)
+      onReplyRerun: groupTurnId => {
+        if (!isCurrent()) return
+        this.focusChat.rerunReply(platform.id)
+        if (isActive() && this._groupId && groupTurnId && !this.groupTurn &&
+            this.options.onGroupTurnRerun?.(groupTurnId) === true) {
+          this.groupTurn = {
+            id: groupTurnId,
+            entry,
+            conversationId: entry.conversationId,
+            acceptUnscopedReply: true
+          }
+        }
       },
       onUsageLimit: limit => {
         if (!isCurrent()) return

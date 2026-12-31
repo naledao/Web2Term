@@ -3720,3 +3720,99 @@ test('page-files aborts click before mousePressed/mouseDown on verifyChooserClic
   assert.equal(out.chooserMenus[0].items[0].scaleReason, 'transform-scale')
   assert.equal('scaleReason' in out.chooserMenus[0].items[1], false)
 })
+
+test('read_files attachment result resets replyActionDetected so a following malformed command stays live', () => {
+  const mdFiles = [{ fileName: 'Demo.java', mimeType: 'text/x-java', sizeBytes: 128 }]
+  const timers = new Map()
+  let timerSerial = 0
+  let now = 1_000_000
+  class Clock extends Date { static now() { return now } }
+  const reports = []
+  const composer = element('div', { contenteditable: 'true', role: 'textbox' })
+  const cards = element('div')
+  const send = element('button', { 'aria-label': '发送' })
+  const input = element('input', { type: 'file', multiple: '' })
+  const root = element('form', {}, [cards, composer, send, input])
+  const readFilesTurn = element('div', { 'data-testid': 'assistant-message', id: 'turn-rf-1' }, [
+    element('pre', {}, [element('code', {}, JSON.stringify({
+      type: 'read_files',
+      files: [{ path: 'C:\\codes\\demo\\Demo.java' }],
+      description: '读取示例文件'
+    }))])
+  ])
+  const body = element('body', {}, [readFilesTurn, root])
+  const document = {
+    body, activeElement: composer,
+    createRange: () => ({ selectNodeContents() {} }),
+    execCommand: (_command, _ui, text) => { if (text) composer.replaceChildren(text); else composer.replaceChildren(); return true },
+    addEventListener() {},
+    querySelectorAll: (selector) => body.querySelectorAll(selector),
+    querySelector: (selector) => body.querySelector(selector),
+    getElementById: (id) => body.descendants().find((node) => node.getAttribute('id') === id) || null
+  }
+  const window = { getSelection: () => ({ removeAllRanges() {}, addRange() {} }) }
+  const instrumented = interceptorSource.replace('window[STATE_KEY] = {',
+    'window.__rfFixture = { setReplyWaiting, state };\nwindow[STATE_KEY] = {')
+  new Script(instrumented).runInNewContext({
+    window, document, location: { pathname: '/app/60848b04e4dc1e6b' }, Date: Clock,
+    Element: ElementFixture, HTMLInputElement: ElementFixture, HTMLTextAreaElement: ElementFixture,
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3, DOCUMENT_POSITION_FOLLOWING: 4, DOCUMENT_POSITION_PRECEDING: 2 },
+    MouseEvent: class { constructor(type) { this.type = type } },
+    Event: class { constructor(type) { this.type = type } },
+    MutationObserver: class { observe() {} },
+    getComputedStyle: () => ({ visibility: 'visible' }),
+    setTimeout(callback, delay) { const id = ++timerSerial; timers.set(id, { callback, delay }); return id },
+    clearTimeout(id) { timers.delete(id) },
+    console: { log(line) { if (line.startsWith('[cmd-terminal] ')) reports.push(JSON.parse(line.slice('[cmd-terminal] '.length))) } }
+  })
+  const controller = window.__cmdTerminalInterceptor
+  controller.configure({ enabled: true, page: {
+    composerKind: 'contenteditable',
+    composerSelectors: ['div[contenteditable="true"]'],
+    sendButtonSelectors: ['button[aria-label="发送"]'],
+    stopButtonSelectors: [],
+    assistantSelectors: ['[data-testid="assistant-message"]'],
+    assistantReplySelectors: [],
+    messageSelectors: ['[data-testid="assistant-message"]'],
+    messageIdAttr: 'id',
+    fileUserTurnSelector: '[data-user-turn]',
+    fileAttachmentCardSelector: '[data-fixture-card]'
+  } })
+  window.__rfFixture.state.taskActive = true
+  window.__rfFixture.setReplyWaiting(++now, 'user-sent')
+  controller.checkNow()
+  assert.equal(reports.some(event => event.event === 'read-files'), true)
+  assert.equal(controller.focusSnapshot().replyActionDetected, true)
+
+  const rfToken = 'rf-send-token'
+  assert.equal(controller.beginFileSend(rfToken, mdFiles), 'ok')
+  controller.fileSelectionApplied(rfToken)
+  cards.replaceChildren(element('div', { 'data-fixture-card': '' }, [element('span', {}, 'Demo.java')]))
+  assert.equal(controller.fileSendStatus(rfToken).status, 'ready')
+  const caption = '已读取 Demo.java。'
+  assert.equal(controller.prepareFileSendCaption(rfToken, caption), true)
+  send.onClick = () => {
+    composer.replaceChildren()
+    const selectedCards = [...cards.childNodes]
+    cards.replaceChildren()
+    const userTurn = element('div', { 'data-user-turn': '' }, [element('div', {}, selectedCards), element('p', {}, caption)])
+    body.replaceChildren(readFilesTurn, userTurn, root)
+  }
+  assert.equal(controller.submitFileSend(rfToken), true)
+  assert.equal(controller.fileSendStatus(rfToken).status, 'sent')
+  assert.equal(controller.focusSnapshot().replyActionDetected, undefined)
+
+  const badCmdTurn = element('div', { 'data-testid': 'assistant-message', id: 'turn-bad-cmd-2' }, [
+    element('pre', {}, [element('code', {}, '{"command":"Write-Output \'a\'","description":invalid}')])
+  ])
+  body.replaceChildren(readFilesTurn, badCmdTurn, root)
+  controller.checkNow()
+  const entry = [...timers.entries()].find(([, timer]) => timer.delay === 1000)
+  assert.ok(entry, 'expected 1000ms parse-failed confirmation timer')
+  timers.delete(entry[0])
+  entry[1].callback()
+  const parseFailed = reports.find(event => event.event === 'parse-failed')
+  assert.ok(parseFailed, 'expected parse-failed event')
+  assert.equal(parseFailed.live, true)
+  assert.equal(controller.status().awaitingReplySince, 0)
+})

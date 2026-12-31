@@ -1629,6 +1629,8 @@ function createSession(
     onGroupTurnResumed: groupTurnId => {
       if (runtime?.getGroupId()) groupManager?.onAgentTurnResumed(runtime.id, groupTurnId)
     },
+    onGroupTurnRerun: groupTurnId =>
+      runtime?.getGroupId() ? groupManager?.onAgentTurnRerun(runtime.id, groupTurnId) === true : false,
     onGroupTaskContinued: (text, conversationId, reason) =>
       runtime?.getGroupId() ? groupManager?.onAgentTaskContinued(runtime.id, text, conversationId, reason) : undefined,
     onGroupTaskConversationBound: conversationId => {

@@ -110,7 +110,7 @@ function fixture(nodes, page = CLAUDE_PAGE) {
     querySelector(selector) { return this.querySelectorAll(selector)[0] || null }
   }
   const instrumented = interceptorSource.replace('window[STATE_KEY] = {',
-    'window.__readComputer = { readComputerText, computerBaselineOf, computerTurnIsNew, extractComputerRequest };\nwindow[STATE_KEY] = {')
+    'window.__readComputer = { readComputerText, computerBaselineOf, computerTurnIsNew, extractComputerRequest, readMailNotificationText, hasUnrenderedProtocolCodeBlock, report };\nwindow[STATE_KEY] = {')
   new Script(instrumented).runInNewContext({
     window, document,
     location,
@@ -1407,4 +1407,109 @@ test('Claude multi-section matching deduplicates nested wrappers and falls back 
   chatgptApp.controller.checkNow()
   chatgptApp.tick(250)
   assert.equal(chatgptApp.events.find(event => event.event === 'assistant-message')?.text, '第一块')
+})
+
+test('Claude detects read_project_notes in a later reply-words section after narration and tool disclosure', () => {
+  const version = 'c0aee4c0e9099bc844d7f50e'
+  const notesJson = JSON.stringify({ type: 'read_project_notes', version })
+  const codeCard = (raw) => element('div', {}, [
+    element('div', {}, [element('span', {}, 'json'), element('button', {}, [element('svg', {}, '')])]),
+    element('pre', {}, [element('code', {}, raw)])
+  ])
+  const run = (replyChildren, options = {}) => {
+    const user = element('div', { 'data-testid': 'user-message' }, '继续方案设计')
+    const reply = element('div', { 'data-testid': 'assistant-message', 'data-is-streaming': 'false' }, replyChildren)
+    const app = fixture([user, reply], CLAUDE_PAGE)
+    app.controller.configure({
+      enabled: true,
+      promptInjectionEnabled: true,
+      projectNotesVersion: options.projectNotesVersion === undefined ? version : options.projectNotesVersion
+    })
+    app.computer.report({ event: 'user-message', text: '继续方案设计', submissionKind: 'user', submissionId: 'sub-claude-notes' })
+    app.controller.checkNow()
+    app.tick(250)
+    return app
+  }
+
+  // Exact shape from the live screenshot: narration section, tool panel, then JSON card section.
+  const hit = run([
+    element('div', { 'data-reply-words': '' }, [element('p', {}, '先看一下群消息附件里的上下文。')]),
+    element('div', { 'data-cds-row-panel': '' }, [
+      element('div', { 'data-reply-words': '' }, [codeCard(JSON.stringify({ type: 'read_project_notes', version: '770af75a66a11d2a174c1b0b' }))])
+    ]),
+    element('div', { 'data-reply-words': '' }, [codeCard(notesJson)])
+  ])
+  const events = hit.events.filter(event => event.event === 'project-notes-read')
+  assert.equal(events.length, 1)
+  assert.equal(events[0].rawJson, notesJson)
+  assert.equal(events[0].sourceSubmissionId, 'sub-claude-notes')
+  assert.equal(hit.events.some(event => event.event === 'task-finished'), false)
+
+  // Safety checks: mismatch, trailing prose, extra code block in earlier section, quoted/reasoning only.
+  for (const children of [
+    [
+      element('div', { 'data-reply-words': '' }, [element('p', {}, '先看一下群消息附件里的上下文。')]),
+      element('div', { 'data-reply-words': '' }, [codeCard(JSON.stringify({ type: 'read_project_notes', version: '770af75a66a11d2a174c1b0b' }))])
+    ],
+    [
+      element('div', { 'data-reply-words': '' }, [codeCard(notesJson)]),
+      element('div', { 'data-reply-words': '' }, [element('p', {}, '以上仅为示例。')])
+    ],
+    [
+      element('div', { 'data-reply-words': '' }, [element('pre', {}, [element('code', {}, 'const x = 1')])]),
+      element('div', { 'data-reply-words': '' }, [codeCard(notesJson)])
+    ],
+    [
+      element('div', { 'data-cds-row-panel': '' }, [element('div', { 'data-reply-words': '' }, [codeCard(notesJson)])]),
+      element('blockquote', {}, [element('div', { 'data-reply-words': '' }, [codeCard(notesJson)])])
+    ]
+  ]) {
+    const miss = run(children)
+    assert.equal(miss.events.filter(event => event.event === 'project-notes-read').length, 0)
+  }
+
+  // Unrendered <pre> in a later section must still trigger the unrendered-protocol guard.
+  const pre = element('pre', {}, [element('code', {}, notesJson)])
+  Object.defineProperty(pre, 'innerText', { get: () => '' })
+  const unrendered = element('div', { 'data-testid': 'assistant-message', 'data-is-streaming': 'false' }, [
+    element('div', { 'data-reply-words': '' }, [element('p', {}, '先看一下群消息附件里的上下文。')]),
+    element('div', { 'data-reply-words': '' }, [pre])
+  ])
+  assert.equal(hit.computer.hasUnrenderedProtocolCodeBlock(unrendered), true)
+})
+
+test('Claude multi-section mail and project-rules checks honor later sections consistently', () => {
+  const emailJson = JSON.stringify({ type: 'send_email', subject: '完成', body: '已处理。' })
+  const rulesJson = JSON.stringify({ type: 'rules_save', mode: 'replace', content: '# 规则\n- A' })
+  const hidden = element('div', { 'data-reply-words': '' }, 'hidden intro')
+  hidden.rendered = false
+  const codeCard = (raw) => element('div', {}, [element('pre', {}, [element('code', {}, raw)])])
+  const run = (replyChildren) => {
+    const user = element('div', { 'data-testid': 'user-message' }, '执行')
+    const reply = element('div', { 'data-testid': 'assistant-message', 'data-is-streaming': 'false' }, replyChildren)
+    const app = fixture([user, reply], CLAUDE_PAGE)
+    app.controller.configure({ enabled: true, promptInjectionEnabled: true })
+    app.computer.report({ event: 'user-message', text: '执行', submissionKind: 'user', submissionId: 'sub-claude-multi' })
+    app.controller.checkNow()
+    app.tick(250)
+    return app
+  }
+
+  const emailInSecond = run([hidden, element('div', { 'data-reply-words': '' }, [codeCard(emailJson)])])
+  assert.equal(emailInSecond.events.find(event => event.event === 'mail-notification')?.rawJson, emailJson)
+
+  const emailFollowedByProse = run([
+    element('div', { 'data-reply-words': '' }, [codeCard(emailJson)]),
+    element('div', { 'data-reply-words': '' }, [element('p', {}, '以上只是示例。')])
+  ])
+  assert.equal(emailFollowedByProse.events.find(event => event.event === 'mail-notification')?.rawJson, '{"type":"send_email","invalid":true}')
+
+  const rulesInSecond = run([hidden, element('div', { 'data-reply-words': '' }, [codeCard(rulesJson)])])
+  assert.equal(rulesInSecond.events.find(event => event.event === 'project-rules-request')?.rawJson, rulesJson)
+
+  const rulesFollowedByProse = run([
+    element('div', { 'data-reply-words': '' }, [codeCard(rulesJson)]),
+    element('div', { 'data-reply-words': '' }, [element('p', {}, '以上只是示例。')])
+  ])
+  assert.equal(rulesFollowedByProse.events.filter(event => event.event === 'project-rules-request').length, 0)
 })

@@ -1215,9 +1215,9 @@ export async function sendPageFiles(
     sendClicked = true
     stage = 'confirm'
     confirmDiagnosticsActive = true
-    // Creating a new chat alone has taken ~4 s, and the page may then wait out an attachment
-    // preview grace period before it confirms; 10 s timed out on messages that were sent.
-    const confirmDeadline = Date.now() + 20000
+    // Creating a new chat with attachments can take >20 s (e.g. a ~5.7 s POST upload followed by
+    // slow SPA navigation before the user turn mounts), so keep a 40 s confirmation window.
+    const confirmDeadline = Date.now() + 40000
     let previousConfirmation = ''
     let previousNavigation = ''
     let lastConfirmDiagnosticsAt = 0

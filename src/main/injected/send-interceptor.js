@@ -329,7 +329,7 @@
         pendingQuestionFound: state.pendingQuestion !== null,
         lastHandledMessageId: state.lastCommandMessageId
       } : {}
-      const groupTurnId = ['assistant-message', 'reply-error', 'task-finished', 'reply-unconfirmed', 'late-reply-available', 'usage-limit'].includes(payload.event)
+      const groupTurnId = ['assistant-message', 'reply-error', 'reply-rerun', 'task-finished', 'reply-unconfirmed', 'late-reply-available', 'usage-limit'].includes(payload.event)
         ? lastGroupTurnId() : undefined
       const event = { ...diagnostic, ...submission, ...(groupTurnId ? { groupTurnId } : {}), ...payload }
       if (event.event === 'user-message') {
@@ -853,6 +853,24 @@
     return [...(root.querySelectorAll?.('code-block') || [])].some(block => !!geminiViewerCodeBlockOf(block))
   }
 
+  // AI Studio collapses `<> JSON` code cards (`<mat-expansion-panel>`), hiding `<pre>`
+  // (`!isVisibleElement(pre)` and empty `innerText`) while keeping the full payload in
+  // `<pre><code>.textContent`. Unlike a delayed mount where `<pre>` is still visible,
+  // a collapsed card stays hidden until clicked and stalls the task indefinitely.
+  const aiStudioCollapsedProtocolCodeOf = (pre) => {
+    if (PAGE.focus?.modelSettings?.kind !== 'aistudio' || !pre || pre.nodeType !== Node.ELEMENT_NODE) return null
+    if (String(pre.tagName || '').toLowerCase() !== 'pre') return null
+    if (isVisibleElement(pre) || isExcludedCodeElement(pre)) return null
+    const codeText = String((pre.querySelector?.('code') || pre).textContent || '')
+    if (!codeText.trim() || !looksLikeProtocolCode(codeText, false)) return null
+    return codeText
+  }
+  const hasCollapsedAiStudioProtocolCode = (root) => {
+    if (PAGE.focus?.modelSettings?.kind !== 'aistudio' || !root) return false
+    if (aiStudioCollapsedProtocolCodeOf(root) !== null) return true
+    return [...(root.querySelectorAll?.('pre') || [])].some(pre => aiStudioCollapsedProtocolCodeOf(pre) !== null)
+  }
+
   let assistantThinkingPrefix = null
   let assistantThinkingStatus = null
   const isAsciiWord = (ch) => !!ch && /[A-Za-z0-9]/.test(ch)
@@ -1040,7 +1058,8 @@
         return '\n'
       }
       if (tag === 'pre') {
-        const out = '\n' + String(current.innerText || '') + '\n'
+        const collapsed = aiStudioCollapsedProtocolCodeOf(current)
+        const out = '\n' + (collapsed !== null ? collapsed : String(current.innerText || '')) + '\n'
         noteChar(out, active)
         return out
       }
@@ -1128,7 +1147,7 @@
     const hasMath = !!root.querySelector?.('.katex-display, .katex, math')
     const hasDsmlInline = DSML_MARKUP.test(String(root.textContent || '')) && !!root.querySelector?.(DSML_INLINE_MARKDOWN_SELECTOR)
     const dsmlState = hasDsmlInline ? { inParam: false, ambiguous: false, lastChar: '' } : null
-    const text = (root.querySelector?.(skip) || hasMath || hasDsmlInline || hasGeminiViewerCodeBlock(root)) && root.childNodes
+    const text = (root.querySelector?.(skip) || hasMath || hasDsmlInline || hasGeminiViewerCodeBlock(root) || hasCollapsedAiStudioProtocolCode(root)) && root.childNodes
       ? readVisibleReplyText(root, skip, dsmlState)
       : String(root.innerText || '')
     const leadingText = PAGE.assistantReplyAnnouncementPrefix ? text.trimStart() : text
@@ -1182,11 +1201,12 @@
     const viewerHost = PAGE.focus?.modelSettings?.kind === 'gemini' ? block?.closest?.('code-block') : null
     const viewer = viewerHost ? geminiViewerCodeBlockOf(viewerHost) : null
     const sourceBlock = viewer ? viewer.pre : block
-    const visible = viewer ? viewer.text.trim() : String(block?.innerText || '')
+    const collapsed = aiStudioCollapsedProtocolCodeOf(block)
+    const visible = collapsed !== null ? collapsed.trim() : viewer ? viewer.text.trim() : String(block?.innerText || '')
     const position = visible ? rendered.lastIndexOf(visible) : -1
     // Do not let an earlier code block hide a later malformed prose request.
     return sourceBlock && position >= 0 && !/"(?:command|background)"/.test(rendered.slice(position + visible.length))
-      ? { text: normalizeDsmlToolCalls(String((sourceBlock.querySelector('code') || sourceBlock).textContent || '')), source: 'code' }
+      ? { text: normalizeDsmlToolCalls(collapsed !== null ? collapsed : String((sourceBlock.querySelector('code') || sourceBlock).textContent || '')), source: 'code' }
       : { text: rendered, source: 'rendered' }
   }
 
@@ -1232,7 +1252,7 @@
     const excluded = element => element.matches('blockquote, q, cite, script, style, button, [role="button"], svg') ||
       ignored.some(selector => element.matches(selector)) ||
       element.matches(sectionExclusions) ||
-      ((PAGE.assistantReplyHasSections || PAGE.computerReplyAllRoots) && !isVisibleElement(element)) ||
+      ((PAGE.assistantReplyHasSections || PAGE.computerReplyAllRoots) && !isVisibleElement(element) && !hasCollapsedAiStudioProtocolCode(element)) ||
       (PAGE.focus?.reasoningSelectors || []).some(selector => element.matches(selector))
     const visit = element => {
       if (element.nodeType === 3) {
@@ -1242,6 +1262,8 @@
       if (element.nodeType !== 1 || excluded(element)) return ''
       const viewer = geminiViewerCodeBlockOf(element)
       if (viewer) return '\n' + viewer.text + '\n'
+      const collapsed = aiStudioCollapsedProtocolCodeOf(element)
+      if (collapsed !== null) return '\n' + collapsed + '\n'
       if (element.tagName === 'PRE') {
         const code = element.querySelector('code')
         if (code && excluded(code)) return ''
@@ -8014,7 +8036,7 @@
   // can alter JSON escapes. Only measured code chrome and interactive controls are
   // omitted; prose and quotations still reach the strict envelope check below.
   const readMailNotificationText = (node) => {
-    const root = replyRootOf(node)
+    const roots = replySectionsOf(node)
     const visit = element => {
       if (!element) return ''
       if (element.nodeType === 3) return element.nodeValue || ''
@@ -8029,18 +8051,19 @@
       if (element.matches('blockquote, q, cite')) return '\n> ' + content + '\n'
       return element.matches('p, div, section, article, li, br') ? '\n' + content + '\n' : content
     }
-    return normalizeDsmlToolCalls(visit(root).trim())
+    return normalizeDsmlToolCalls(roots.map(root => visit(root).trim()).filter(Boolean).join('\n\n'))
   }
 
   const checkProjectNotesRead = (node, messageId, text, settled = false) => {
     if (!state.enabled || !state.promptInjectionEnabled || !state.awaitingReplySince || !mailSourceSubmissionId ||
       !/"type"\s*:\s*"read_project_notes"/.test(text)) return false
 
+    const roots = replySectionsOf(node)
     let input = readMailNotificationText(node).replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1').trim()
     const gemini = PAGE.focus?.modelSettings?.kind === 'gemini'
     // Code cards (e.g. Gemini and ChatGPT) render a separate JSON label above <pre>.
     // Only discard it when the entire remaining answer is exactly one visible, unquoted code block.
-    const rawBlocks = [...(replyRootOf(node)?.querySelectorAll?.('pre') || [])]
+    const rawBlocks = roots.flatMap(root => [...(root?.querySelectorAll?.('pre') || [])])
     const seenViewerBlocks = new Set()
     const blocks = []
     for (const item of rawBlocks) {
@@ -8051,7 +8074,7 @@
         seenViewerBlocks.add(host)
         blocks.push({ block: viewer.pre, visible: isVisibleElement(host), quoted: !!host.closest('blockquote, q, cite, .sr-only') })
       } else {
-        blocks.push({ block: item, visible: isVisibleElement(item), quoted: !!item.closest('blockquote, q, cite, .sr-only') })
+        blocks.push({ block: item, visible: isVisibleElement(item) || aiStudioCollapsedProtocolCodeOf(item) !== null, quoted: !!item.closest('blockquote, q, cite, .sr-only') })
       }
     }
     if (blocks.length) {
@@ -8248,14 +8271,15 @@
   // reports empty `innerText`, making `readReplyText()` non-empty (`code JSON ...`) even
   // though its `<pre><code>` `textContent` already holds a protocol request.
   const hasUnrenderedProtocolCodeBlock = (node, includePartial = true) => {
-    const root = replyRootOf(node)
-    if (!root?.querySelectorAll) return false
-    return [...root.querySelectorAll('pre')].some((pre) => {
-      if (isExcludedCodeElement(pre)) return false
-      const codeText = String((pre.querySelector?.('code') || pre).textContent || '')
-      if (!codeText.trim() || !looksLikeProtocolCode(codeText, includePartial)) return false
-      const preText = String(pre.innerText || '')
-      return !preText.trim() || (!looksLikeProtocolCode(preText) && looksLikeProtocolCode(codeText))
+    return replySectionsOf(node).some((root) => {
+      if (!root?.querySelectorAll) return false
+      return [...root.querySelectorAll('pre')].some((pre) => {
+        if (isExcludedCodeElement(pre) || aiStudioCollapsedProtocolCodeOf(pre) !== null) return false
+        const codeText = String((pre.querySelector?.('code') || pre).textContent || '')
+        if (!codeText.trim() || !looksLikeProtocolCode(codeText, includePartial)) return false
+        const preText = String(pre.innerText || '')
+        return !preText.trim() || (!looksLikeProtocolCode(preText) && looksLikeProtocolCode(codeText))
+      })
     })
   }
 
@@ -8268,8 +8292,7 @@
   // while `innerText` momentarily reads empty and then recovers with no matched DOM mutation.
   const scheduleEmptyTextRetry = (node, messageId) => {
     if (state.awaitingReplySince === 0 || !messageId) return false
-    const root = replyRootOf(node)
-    if (!String(root?.textContent || '').trim()) return false
+    if (!replySectionsOf(node).some(root => String(root?.textContent || '').trim())) return false
     const key = emptyTextRetryKey(messageId)
     const count = emptyTextRetry?.key === key ? emptyTextRetry.count : 0
     if (count >= EMPTY_TEXT_RETRY_DELAYS_MS.length) return false
@@ -10971,6 +10994,7 @@
             ...focus.injection.metadata, taskPromptGeneration: focus.generation })
         } else {
           if (resultInjection) confirmPromptInjection(resultInjection.metadata)
+          state.replyActionDetected = false
           report({ event: 'sent-raw', textLength: resultTextLength, ...(resultInjection?.metadata || {}),
             taskPromptGeneration: resultScope?.generation ?? computer?.generation ?? state.taskPromptGeneration,
             pagePath: resultScope?.path ?? computer?.path,
@@ -12119,7 +12143,7 @@
       // App-owned uploads retain the original image bytes in main, bound to this send token.
       // The acknowledgement records those bytes, without scraping a thumbnail from the page.
       // Mark the reply before clicking: a synchronous new assistant turn must not be baselined.
-      if (fileSend.computer || fileSend.projectNotes) state.replyActionDetected = false
+      if (!fileSend.focus) state.replyActionDetected = false
       const fileSendMeta = fileSend.focus ? {
         baselineReplyId: fileSend.baselineAssistant || null,
         groupTurnId: fileSend.focus.group ? fileSend.token : null,

@@ -11,7 +11,7 @@ const interceptorSource = readFileSync(new URL('../src/main/injected/send-interc
 const fixtureHook = 'window[STATE_KEY] = {'
 assert.equal(interceptorSource.split(fixtureHook).length, 2)
 const instrumentedInterceptor = interceptorSource.replace(fixtureHook,
-  'window.__rescanFixture = { report, setReplyWaiting, state };\n' + fixtureHook)
+  'window.__rescanFixture = { report, setReplyWaiting, state, readComputerText };\n' + fixtureHook)
 
 const platformSource = readFileSync(new URL('../src/shared/platforms.ts', import.meta.url), 'utf8')
 const platformExports = {}
@@ -296,12 +296,24 @@ function createFixture(nodes) {
     },
     pendingRescans,
     fireNextRescan,
+    fireDelay(delay) {
+      const entry = [...timers.entries()].find(([, timer]) => isRescanTimer(timer) && timer.delay === delay && !/checkUsageLimit|checkHumanVerification/.test(String(timer.callback)))
+      assert.ok(entry, `expected a pending ${delay}ms timer`)
+      const [id, timer] = entry
+      timers.delete(id)
+      now += timer.delay
+      timer.callback()
+      return timer.delay
+    },
+    pendingRetryTimers: () => pendingRescans().filter((timer) => !/checkUsageLimit|checkHumanVerification/.test(String(timer.callback))),
     scans: () => events.filter((event) => event.event === 'scan'),
     readFilesEvents: () => events.filter((event) => event.event === 'read-files'),
     toolPromptReadEvents: () => events.filter((event) => event.event === 'tool-prompt-read'),
     assistantMessages: () => events.filter((event) => event.event === 'assistant-message'),
     taskFinishedEvents: () => events.filter((event) => event.event === 'task-finished'),
-    commandEvents: () => events.filter((event) => event.event === 'command')
+    commandEvents: () => events.filter((event) => event.event === 'command'),
+    parseFailedEvents: () => events.filter((event) => event.event === 'parse-failed'),
+    readComputerText: (node) => window.__rescanFixture.readComputerText(node)
   }
 }
 
@@ -511,4 +523,114 @@ test('normal prose with quoted or non-protocol collapsed pre settles without wai
   assert.match(f.assistantMessages()[0].text, /这是普通说明正文。/)
   assert.equal(f.taskFinishedEvents().length, 1)
   assert.equal(f.taskFinishedEvents()[0].completed, false)
+})
+
+function aiStudioCollapsedCodeCardTurn(id, jsonText, header = 'code JSON download content_copy expand_more', wrapAttrs = {}) {
+  const code = el('code', {}, jsonText)
+  const pre = el('pre', {}, [code])
+  pre.overrideInnerText = ''
+  pre.rendered = false
+  const bodyWrap = el('div', wrapAttrs, [pre])
+  bodyWrap.rendered = false
+  const textChunk = el('ms-text-chunk', {}, [
+    el('mat-expansion-panel-header', { role: 'button' }, header),
+    bodyWrap
+  ])
+  const turn = el('ms-chat-turn', { id }, [
+    el('div', { 'data-turn-role': 'Model' }, [
+      el('div', {}, 'Model'),
+      el('ms-prompt-chunk', {}, [textChunk])
+    ])
+  ])
+  return { turn, pre, bodyWrap, textChunk }
+}
+
+test('dispatches valid command inside a collapsed AI Studio JSON code card without stalling', () => {
+  const payload = JSON.stringify({ command: 'git status -s', description: '检查工作区', timeout_seconds: 30 })
+  const { turn } = aiStudioCollapsedCodeCardTurn('turn-collapsed-cmd-1', payload)
+  const f = createFixture([turn])
+  f.confirmGoal()
+
+  f.triggerMutationAndSettle()
+  assert.equal(f.commandEvents().length, 1)
+  assert.equal(f.commandEvents()[0].command, 'git status -s')
+  assert.equal(f.commandEvents()[0].commandSource, 'code')
+  assert.equal(f.assistantMessages().length, 0)
+  assert.equal(f.pendingRetryTimers().length, 0)
+})
+
+test('reports parse-failed for malformed command JSON inside a collapsed AI Studio code card', () => {
+  const broken = '{"command":"Write-Output \'a\'","description":invalid}'
+  const { turn } = aiStudioCollapsedCodeCardTurn('turn-collapsed-bad-cmd-1', broken)
+  const f = createFixture([turn])
+  f.confirmGoal()
+
+  f.triggerMutationAndSettle()
+  assert.equal(f.commandEvents().length, 0)
+  assert.equal(f.parseFailedEvents().length, 0)
+  assert.equal(f.fireDelay(1000), 1000)
+  assert.equal(f.parseFailedEvents().length, 1)
+  assert.equal(f.parseFailedEvents()[0].commandSource, 'code')
+  assert.equal(f.parseFailedEvents()[0].parseErrorCode, 'invalid-json')
+  assert.equal(f.assistantMessages().length, 0)
+})
+
+test('dispatches read_tool_prompt and reads computer requests from collapsed AI Studio code cards', () => {
+  const toolPayload = JSON.stringify({ type: 'read_tool_prompt', tools: ['read_files'] })
+  const { turn: toolTurn } = aiStudioCollapsedCodeCardTurn('turn-collapsed-tool-1', toolPayload)
+  const f = createFixture([toolTurn])
+  f.confirmGoal()
+  f.triggerMutationAndSettle()
+  assert.equal(f.toolPromptReadEvents().length, 1)
+  assert.equal(f.toolPromptReadEvents()[0].rawJson, toolPayload)
+
+  const computerPayload = JSON.stringify({ type: 'computer', version: 1, action: 'list_windows' })
+  const { turn: computerTurn } = aiStudioCollapsedCodeCardTurn('turn-collapsed-computer-1', computerPayload)
+  const f2 = createFixture([computerTurn])
+  assert.equal(f2.readComputerText(computerTurn), computerPayload)
+})
+
+test('ignores excluded collapsed pre elements and keeps waiting for partial stubs', () => {
+  const payload = JSON.stringify({ command: 'git status', description: 'should not run' })
+  for (const [label, turn, expectsProse] of [
+    ['hidden', aiStudioCollapsedCodeCardTurn('turn-hidden-1', payload, undefined, { hidden: '' }).turn, false],
+    ['aria-hidden', aiStudioCollapsedCodeCardTurn('turn-aria-1', payload, undefined, { 'aria-hidden': 'true' }).turn, false],
+    ['blockquote', (() => {
+      const pre = el('pre', {}, [el('code', {}, payload)])
+      pre.overrideInnerText = ''
+      pre.rendered = false
+      return el('ms-chat-turn', { id: 'turn-quote-1' }, [
+        el('div', { 'data-turn-role': 'Model' }, [
+          el('ms-prompt-chunk', {}, [el('ms-text-chunk', {}, [el('p', {}, '说明'), el('blockquote', {}, [pre])])])
+        ])
+      ])
+    })(), true],
+    ['thought', (() => {
+      const pre = el('pre', {}, [el('code', {}, payload)])
+      pre.overrideInnerText = ''
+      pre.rendered = false
+      return el('ms-chat-turn', { id: 'turn-thought-1' }, [
+        el('div', { 'data-turn-role': 'Model' }, [
+          el('ms-thought-chunk', {}, [el('div', { class: 'thought-content' }, [pre])]),
+          el('ms-prompt-chunk', {}, [el('ms-text-chunk', {}, [el('p', {}, '说明')])])
+        ])
+      ])
+    })(), true]
+  ]) {
+    const f = createFixture([turn])
+    f.confirmGoal()
+    f.triggerMutationAndSettle()
+    assert.equal(f.commandEvents().length, 0, label + ' must not dispatch')
+    assert.equal(f.parseFailedEvents().length, 0, label + ' must not report parse-failed')
+    assert.equal(f.fireDelay(250), 250, label + ' must settle normally')
+    if (expectsProse) assert.equal(f.assistantMessages().length, 1, label + ' should settle as prose')
+  }
+
+  const { turn: partialTurn } = aiStudioCollapsedCodeCardTurn('turn-collapsed-partial-1', '{"comm')
+  const fPartial = createFixture([partialTurn])
+  fPartial.confirmGoal()
+  fPartial.triggerMutationAndSettle()
+  assert.equal(fPartial.commandEvents().length, 0)
+  assert.equal(fPartial.parseFailedEvents().length, 0)
+  assert.deepEqual(fPartial.pendingRetryTimers().map((timer) => timer.delay), [400])
 })

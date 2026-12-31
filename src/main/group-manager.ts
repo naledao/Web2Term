@@ -2996,6 +2996,43 @@ export class GroupManager {
     this.deps.onGroupSnapshotChanged(agent.groupId)
   }
 
+  onAgentTurnRerun(sessionId: string, groupTurnId: string): boolean {
+    const agent = this.deps.store.getAgentBySessionId(sessionId)
+    if (!agent || !groupTurnId) return false
+    const group = this.deps.store.getGroup(agent.groupId)
+    if (!group || group.archivedAt !== null || this.resetting.has(group.id)) return false
+    if (this.activeReplyMessages.has(agent.id)) return false
+    const delivery = (this.deliveries.get(group.id) ?? []).find(item =>
+      item.id === groupTurnId && item.agentId === agent.id && item.status === 'failed' && !item.abort.signal.aborted
+    )
+    if (!delivery) return false
+    if (delivery.relayEpoch !== (this.relayEpochs.get(group.id) ?? 0) ||
+        delivery.typingEpoch !== (this.typingEpochs.get(group.id) ?? 0)) return false
+    const message = this.deps.store.getMessage(delivery.replyMessageId)
+    if (!message || message.groupId !== group.id || (message.status !== 'stopped' && message.status !== 'failed')) return false
+    if (delivery.batchId) {
+      const outcomes = this.batchOutcomes.get(delivery.batchId)
+      if (outcomes) {
+        for (let i = outcomes.length - 1; i >= 0; i -= 1) {
+          if (outcomes[i].agentName === delivery.agentName && outcomes[i].status === 'failed') {
+            outcomes.splice(i, 1)
+            break
+          }
+        }
+      }
+    }
+    if (this.agentErrors.get(agent.id) === delivery.error) this.agentErrors.delete(agent.id)
+    this.clearSyncNotice(group.id, delivery.replyMessageId)
+    delivery.status = 'working'
+    delivery.waitingReason = ''
+    delivery.error = ''
+    this.activeReplyMessages.set(agent.id, delivery)
+    this.deps.store.updateMessage(delivery.replyMessageId, { status: 'working', error: '' })
+    this.deps.onGroupsChanged()
+    this.deps.onGroupSnapshotChanged(group.id)
+    return true
+  }
+
   onAgentDirectUserMessage(sessionId: string, text: string): void {
     const agent = this.deps.store.getAgentBySessionId(sessionId)
     if (!agent || !agent.syncDirectMessages) return

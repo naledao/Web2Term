@@ -269,7 +269,7 @@ test('Gemini reads only a standalone project notes request, ignoring the JSON ca
       location: { pathname: '/app/0123456789abcdef' }, computerPageEpoch: 'doc', mailSourceSubmissionId: options.source ?? 'user:1',
       normalizeDsmlToolCalls: value => value, isVisibleElement: block => !block.hidden,
       setReplyWaiting: (since, reason) => { state.awaitingReplySince = since; state.reason = reason } })
-    for (const name of ['replyRootOf', 'readMailNotificationText']) context[name] = arrow(name, context)
+    for (const name of ['replyRootOf', 'replySectionsOf', 'readMailNotificationText']) context[name] = arrow(name, context)
     const root = { ...element('MESSAGE-CONTENT', ...children), querySelectorAll: () => children.filter(node => node.tagName === 'PRE') }
     context.checkProjectNotesRead = arrow('checkProjectNotesRead', context)
     const scan = () => context.checkProjectNotesRead(root, 'reply', options.rendered ?? 'JSON\n\n' + raw)
@@ -324,7 +324,7 @@ test('ChatGPT reads a standalone project notes JSON card without treating prose 
       mailSourceSubmissionId: options.source ?? 'user:1', normalizeDsmlToolCalls: value => value,
       isVisibleElement: block => !block.hidden,
       setReplyWaiting: (since, reason) => { state.awaitingReplySince = since; state.reason = reason } })
-    for (const name of ['replyRootOf', 'readMailNotificationText']) context[name] = arrow(name, context)
+    for (const name of ['replyRootOf', 'replySectionsOf', 'readMailNotificationText']) context[name] = arrow(name, context)
     const root = { ...element('DIV', ...children), querySelector: () => null,
       querySelectorAll: selector => selector === 'pre' ? collectPres(children) : [] }
     context.checkProjectNotesRead = arrow('checkProjectNotesRead', context)
@@ -386,7 +386,7 @@ test('trailing active-version project notes JSON card works after prose without 
       isVisibleElement: block => !block.hidden,
       geminiViewerCodeBlockOf: () => null,
       setReplyWaiting: (since, reason) => { state.awaitingReplySince = since; state.reason = reason } })
-    for (const name of ['replyRootOf', 'readMailNotificationText']) context[name] = arrow(name, context)
+    for (const name of ['replyRootOf', 'replySectionsOf', 'readMailNotificationText']) context[name] = arrow(name, context)
     const root = { ...element('DIV', ...children), querySelector: () => null,
       querySelectorAll: selector => selector === 'pre' ? collectPres(children) : [] }
     context.checkProjectNotesRead = arrow('checkProjectNotesRead', context)
