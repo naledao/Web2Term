@@ -10994,6 +10994,7 @@
             ...focus.injection.metadata, taskPromptGeneration: focus.generation })
         } else {
           if (resultInjection) confirmPromptInjection(resultInjection.metadata)
+          state.replyActionDetected = false
           report({ event: 'sent-raw', textLength: resultTextLength, ...(resultInjection?.metadata || {}),
             taskPromptGeneration: resultScope?.generation ?? computer?.generation ?? state.taskPromptGeneration,
             pagePath: resultScope?.path ?? computer?.path,
@@ -12142,7 +12143,7 @@
       // App-owned uploads retain the original image bytes in main, bound to this send token.
       // The acknowledgement records those bytes, without scraping a thumbnail from the page.
       // Mark the reply before clicking: a synchronous new assistant turn must not be baselined.
-      if (fileSend.computer || fileSend.projectNotes) state.replyActionDetected = false
+      if (!fileSend.focus) state.replyActionDetected = false
       const fileSendMeta = fileSend.focus ? {
         baselineReplyId: fileSend.baselineAssistant || null,
         groupTurnId: fileSend.focus.group ? fileSend.token : null,
