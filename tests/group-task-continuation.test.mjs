@@ -231,6 +231,7 @@ function createRuntimeHarness(id, platformId, accountId, name, manager, sent) {
       revise: () => 'focus-turn',
       settled() {},
       stop() {},
+      rerunReply() {},
       context() {},
       turns: () => []
     },
@@ -261,6 +262,7 @@ function createRuntimeHarness(id, platformId, accountId, name, manager, sent) {
       onGroupAssistantSettled: (text, groupTurnId, externalReplyId, conversationId, opts) =>
         groupId ? manager.onAgentReplySettled(id, text, groupTurnId, externalReplyId, conversationId, opts) : undefined,
       onGroupTurnResumed: groupTurnId => { if (groupId) manager.onAgentTurnResumed(id, groupTurnId) },
+      onGroupTurnRerun: groupTurnId => groupId ? manager.onAgentTurnRerun(id, groupTurnId) : false,
       onGroupTaskContinued: (text, conversationId, reason) =>
         groupId ? manager.onAgentTaskContinued(id, text, conversationId, reason) : undefined,
       onGroupTaskConversationBound: conversationId => { if (groupId) manager.bindAgentTaskConversation(id, conversationId) },
@@ -508,4 +510,73 @@ test('mixed command prose posts to group chat without being overwritten by the s
   assert.equal(proseMsg.text, tableProse)
   assert.match(finalMsg.text, /【任务完成】/)
   assert.equal(rt.groupTask, null)
+})
+
+test('reply-rerun revives a failed group turn across repeated errors, updates it in place, and auto-hands off', async t => {
+  const { group, support, coord, manager, runtimes } = createFixture(t)
+  const rt = runtimes.get(support.sessionId)
+  const coordRt = runtimes.get(coord.sessionId)
+  manager.updateGroup(group.id, { dispatchMode: 'auto_relay' })
+
+  manager.sendUserMessage(group.id, { text: '@技术支持 提交修复并交接' })
+  await tick()
+  const turnId = rt.groupTurn.id
+  const failedMsgId = manager.getSnapshot(group.id).messages.find(msg => msg.senderAgentId === support.id).id
+
+  // First transient rate-limit error -> rerun -> second rate-limit error -> rerun succeeds.
+  rt.__handlers.onReplyError(turnId, "回复生成失败：You've reached your rate limit. Please try again later.")
+  assert.equal(rt.groupTurn, null)
+  assert.equal(manager.getSnapshot(group.id).messages.find(msg => msg.id === failedMsgId).status, 'stopped')
+
+  rt.__handlers.onReplyRerun(turnId)
+  assert.equal(rt.groupTurn?.id, turnId)
+  assert.equal(manager.getSnapshot(group.id).messages.find(msg => msg.id === failedMsgId).status, 'working')
+  assert.equal(manager.getSnapshot(group.id).messages.find(msg => msg.id === failedMsgId).error, '')
+
+  rt.__handlers.onReplyError(turnId, "回复生成失败：You've reached your rate limit. Please try again later.")
+  assert.equal(rt.groupTurn, null)
+  assert.equal(manager.getSnapshot(group.id).messages.find(msg => msg.id === failedMsgId).status, 'stopped')
+
+  rt.__handlers.onReplyRerun(turnId)
+  assert.equal(rt.groupTurn?.id, turnId)
+  assert.equal(manager.getSnapshot(group.id).messages.find(msg => msg.id === failedMsgId).status, 'working')
+
+  // Subsequent completion arrives without groupTurnId after taskPromptGeneration bumped.
+  rt.__handlers.onAssistantMessage('msg-final-after-rerun', '【任务完成】\n已提交 90a2c8b。\n\n【交接】@任务协调员', false, undefined, undefined, true)
+  await tick()
+
+  const snap = manager.getSnapshot(group.id)
+  const updated = snap.messages.find(msg => msg.id === failedMsgId)
+  assert.equal(updated.status, 'done')
+  assert.equal(updated.error, '')
+  assert.match(updated.text, /已提交 90a2c8b/)
+  assert.equal(updated.externalReplyId, 'msg-final-after-rerun')
+  assert.ok(coordRt.groupTurn, 'expected automatic handoff to @任务协调员 after rerun finished')
+})
+
+test('onAgentTurnRerun refuses to revive aborted turns or turns from an older typing epoch', async t => {
+  const { group, support, manager, runtimes } = createFixture(t)
+  const rt = runtimes.get(support.sessionId)
+
+  manager.sendUserMessage(group.id, { text: '@技术支持 第一次任务' })
+  await tick()
+  const turnId = rt.groupTurn.id
+  rt.__handlers.onReplyError(turnId, '回复生成失败：rate limit')
+  assert.equal(rt.groupTurn, null)
+
+  // New user message advances typingEpoch and starts a fresh turn; stale rerun must not revive the old failed turn.
+  manager.sendUserMessage(group.id, { text: '@技术支持 第二次任务' })
+  await tick()
+  const newTurnId = rt.groupTurn.id
+  assert.notEqual(newTurnId, turnId)
+  assert.equal(manager.onAgentTurnRerun(support.sessionId, turnId), false)
+
+  // An explicitly aborted delivery must never revive either.
+  rt.__handlers.onReplyError(newTurnId, '回复生成失败：rate limit')
+  const delivery = manager.deliveries.get(group.id).find(item => item.id === newTurnId)
+  delivery.abort.abort()
+  assert.equal(manager.onAgentTurnRerun(support.sessionId, newTurnId), false)
+
+  const interceptorSource = readFileSync(new URL('../src/main/injected/send-interceptor.js', import.meta.url), 'utf8')
+  assert.match(interceptorSource, /'reply-error',\s*'reply-rerun',\s*'task-finished'/)
 })

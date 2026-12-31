@@ -499,7 +499,7 @@ export interface EmbedHandlers {
   onLateReplyAvailable?(groupTurnId: string | undefined, baselineReplyId: string | null, messageId: string): void
   onPageFinishedLoad?(conversationId: string | null): void
   onReplyError?(groupTurnId?: string, error?: string): void
-  onReplyRerun?(): void
+  onReplyRerun?(groupTurnId?: string): void
   onUsageLimit?(limit: PageUsageLimit | null, groupTurnId?: string): void
   onUsageLimitBlocked?(limit: PageUsageLimit, groupTurnId?: string): void
   onHumanVerification?(verification: PageHumanVerification | null): void
@@ -640,6 +640,9 @@ export class ChatGptEmbed {
   }
   /** Kept per view so a full page reload preserves the current task's injection. */
   private taskPromptInjected = false
+  /** Tracks a failed group turn across reply-error -> completeTask (generation bump) -> reply-rerun. */
+  private lastFailedGroupTurn: { messageId: string; groupTurnId: string; pagePath: string } | null = null
+  private activeRerunGroupTurn: { messageId: string; groupTurnId: string; pagePath: string } | null = null
   private readonly contextUsage = new ContextUsageRecorder(() => {
     const contents = this.liveContents()
     const conversationId = contents ? this.conversationIdAtUrl(contents.getURL()) : null
@@ -1940,6 +1943,8 @@ export class ChatGptEmbed {
     this.taskQuestion = null
     this.taskQuestionBindings?.clear()
     this.taskQuestionContext = null
+    this.lastFailedGroupTurn = null
+    this.activeRerunGroupTurn = null
     this.interceptor.commandRecovery = null
     if (this.interceptorOnDot) {
       this.dotTerminalSubmissionId = null
@@ -2030,6 +2035,8 @@ export class ChatGptEmbed {
     this.taskQuestion = null
     this.taskQuestionBindings?.clear()
     this.taskQuestionContext = null
+    this.lastFailedGroupTurn = null
+    this.activeRerunGroupTurn = null
     this.clearUsageLimit(true)
     this.clearHumanVerification(true)
     this.handlers.onComputerDocumentChanged?.()
@@ -3906,6 +3913,8 @@ export class ChatGptEmbed {
             `attachmentToken=${attachmentToken ? 'yes' : 'no'}`
         )
         if (text.trim() !== '' || attachmentToken || providedImages) {
+          this.lastFailedGroupTurn = null
+          this.activeRerunGroupTurn = null
           if (dotReport) this.dotTerminalSubmissionId = submission && this.interceptor.enabled && payload.dotTerminal === true ? submission.id : null
           if (submission?.kind === 'goal') { this.taskQuestion = null; this.taskQuestionBindings?.clear(); this.taskQuestionContext = null }
           const files = Array.isArray(payload.focusFiles) ? payload.focusFiles.slice(0, 3).filter(file =>
@@ -4193,21 +4202,41 @@ export class ChatGptEmbed {
         if (!this.platform.page.replyError || payload.taskPromptGeneration !== this.taskPromptGeneration ||
           payload.computerPageEpoch !== this.computerPageEpoch || typeof payload.messageId !== 'string' ||
           !payload.messageId || payload.messageId.length > 512) break
+        let pagePath = ''
         try {
           const contents = this.liveContents()
           if (!contents) break
           const url = new URL(contents.getURL())
           if (!this.platform.allowedOriginPattern.test(url.href) || payload.pagePath !== url.pathname) break
+          pagePath = url.pathname
         } catch { break }
         if (payload.event === 'reply-error') {
           const detail = typeof payload.text === 'string' && payload.text.trim()
             ? payload.text.trim().slice(0, 500)
             : ''
           const error = detail ? `回复生成失败：${detail}` : undefined
-          this.handlers.onReplyError?.(groupTurnId, error)
+          const errorGroupTurnId = groupTurnId ?? (
+            this.activeRerunGroupTurn?.messageId === payload.messageId && this.activeRerunGroupTurn.pagePath === pagePath
+              ? this.activeRerunGroupTurn.groupTurnId
+              : undefined
+          )
+          this.activeRerunGroupTurn = null
+          this.lastFailedGroupTurn = errorGroupTurnId
+            ? { messageId: payload.messageId, groupTurnId: errorGroupTurnId, pagePath }
+            : null
+          this.handlers.onReplyError?.(errorGroupTurnId, error)
           this.completeTask(error)
         } else {
-          this.handlers.onReplyRerun?.()
+          const rerunGroupTurnId = groupTurnId ?? (
+            this.lastFailedGroupTurn?.messageId === payload.messageId && this.lastFailedGroupTurn.pagePath === pagePath
+              ? this.lastFailedGroupTurn.groupTurnId
+              : undefined
+          )
+          this.lastFailedGroupTurn = null
+          this.activeRerunGroupTurn = rerunGroupTurnId
+            ? { messageId: payload.messageId, groupTurnId: rerunGroupTurnId, pagePath }
+            : null
+          this.handlers.onReplyRerun?.(rerunGroupTurnId)
           this.startTerminalTask()
         }
         break

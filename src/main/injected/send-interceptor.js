@@ -329,7 +329,7 @@
         pendingQuestionFound: state.pendingQuestion !== null,
         lastHandledMessageId: state.lastCommandMessageId
       } : {}
-      const groupTurnId = ['assistant-message', 'reply-error', 'task-finished', 'reply-unconfirmed', 'late-reply-available', 'usage-limit'].includes(payload.event)
+      const groupTurnId = ['assistant-message', 'reply-error', 'reply-rerun', 'task-finished', 'reply-unconfirmed', 'late-reply-available', 'usage-limit'].includes(payload.event)
         ? lastGroupTurnId() : undefined
       const event = { ...diagnostic, ...submission, ...(groupTurnId ? { groupTurnId } : {}), ...payload }
       if (event.event === 'user-message') {
