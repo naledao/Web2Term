@@ -853,6 +853,24 @@
     return [...(root.querySelectorAll?.('code-block') || [])].some(block => !!geminiViewerCodeBlockOf(block))
   }
 
+  // AI Studio collapses `<> JSON` code cards (`<mat-expansion-panel>`), hiding `<pre>`
+  // (`!isVisibleElement(pre)` and empty `innerText`) while keeping the full payload in
+  // `<pre><code>.textContent`. Unlike a delayed mount where `<pre>` is still visible,
+  // a collapsed card stays hidden until clicked and stalls the task indefinitely.
+  const aiStudioCollapsedProtocolCodeOf = (pre) => {
+    if (PAGE.focus?.modelSettings?.kind !== 'aistudio' || !pre || pre.nodeType !== Node.ELEMENT_NODE) return null
+    if (String(pre.tagName || '').toLowerCase() !== 'pre') return null
+    if (isVisibleElement(pre) || isExcludedCodeElement(pre)) return null
+    const codeText = String((pre.querySelector?.('code') || pre).textContent || '')
+    if (!codeText.trim() || !looksLikeProtocolCode(codeText, false)) return null
+    return codeText
+  }
+  const hasCollapsedAiStudioProtocolCode = (root) => {
+    if (PAGE.focus?.modelSettings?.kind !== 'aistudio' || !root) return false
+    if (aiStudioCollapsedProtocolCodeOf(root) !== null) return true
+    return [...(root.querySelectorAll?.('pre') || [])].some(pre => aiStudioCollapsedProtocolCodeOf(pre) !== null)
+  }
+
   let assistantThinkingPrefix = null
   let assistantThinkingStatus = null
   const isAsciiWord = (ch) => !!ch && /[A-Za-z0-9]/.test(ch)
@@ -1040,7 +1058,8 @@
         return '\n'
       }
       if (tag === 'pre') {
-        const out = '\n' + String(current.innerText || '') + '\n'
+        const collapsed = aiStudioCollapsedProtocolCodeOf(current)
+        const out = '\n' + (collapsed !== null ? collapsed : String(current.innerText || '')) + '\n'
         noteChar(out, active)
         return out
       }
@@ -1128,7 +1147,7 @@
     const hasMath = !!root.querySelector?.('.katex-display, .katex, math')
     const hasDsmlInline = DSML_MARKUP.test(String(root.textContent || '')) && !!root.querySelector?.(DSML_INLINE_MARKDOWN_SELECTOR)
     const dsmlState = hasDsmlInline ? { inParam: false, ambiguous: false, lastChar: '' } : null
-    const text = (root.querySelector?.(skip) || hasMath || hasDsmlInline || hasGeminiViewerCodeBlock(root)) && root.childNodes
+    const text = (root.querySelector?.(skip) || hasMath || hasDsmlInline || hasGeminiViewerCodeBlock(root) || hasCollapsedAiStudioProtocolCode(root)) && root.childNodes
       ? readVisibleReplyText(root, skip, dsmlState)
       : String(root.innerText || '')
     const leadingText = PAGE.assistantReplyAnnouncementPrefix ? text.trimStart() : text
@@ -1182,11 +1201,12 @@
     const viewerHost = PAGE.focus?.modelSettings?.kind === 'gemini' ? block?.closest?.('code-block') : null
     const viewer = viewerHost ? geminiViewerCodeBlockOf(viewerHost) : null
     const sourceBlock = viewer ? viewer.pre : block
-    const visible = viewer ? viewer.text.trim() : String(block?.innerText || '')
+    const collapsed = aiStudioCollapsedProtocolCodeOf(block)
+    const visible = collapsed !== null ? collapsed.trim() : viewer ? viewer.text.trim() : String(block?.innerText || '')
     const position = visible ? rendered.lastIndexOf(visible) : -1
     // Do not let an earlier code block hide a later malformed prose request.
     return sourceBlock && position >= 0 && !/"(?:command|background)"/.test(rendered.slice(position + visible.length))
-      ? { text: normalizeDsmlToolCalls(String((sourceBlock.querySelector('code') || sourceBlock).textContent || '')), source: 'code' }
+      ? { text: normalizeDsmlToolCalls(collapsed !== null ? collapsed : String((sourceBlock.querySelector('code') || sourceBlock).textContent || '')), source: 'code' }
       : { text: rendered, source: 'rendered' }
   }
 
@@ -1232,7 +1252,7 @@
     const excluded = element => element.matches('blockquote, q, cite, script, style, button, [role="button"], svg') ||
       ignored.some(selector => element.matches(selector)) ||
       element.matches(sectionExclusions) ||
-      ((PAGE.assistantReplyHasSections || PAGE.computerReplyAllRoots) && !isVisibleElement(element)) ||
+      ((PAGE.assistantReplyHasSections || PAGE.computerReplyAllRoots) && !isVisibleElement(element) && !hasCollapsedAiStudioProtocolCode(element)) ||
       (PAGE.focus?.reasoningSelectors || []).some(selector => element.matches(selector))
     const visit = element => {
       if (element.nodeType === 3) {
@@ -1242,6 +1262,8 @@
       if (element.nodeType !== 1 || excluded(element)) return ''
       const viewer = geminiViewerCodeBlockOf(element)
       if (viewer) return '\n' + viewer.text + '\n'
+      const collapsed = aiStudioCollapsedProtocolCodeOf(element)
+      if (collapsed !== null) return '\n' + collapsed + '\n'
       if (element.tagName === 'PRE') {
         const code = element.querySelector('code')
         if (code && excluded(code)) return ''
@@ -8052,7 +8074,7 @@
         seenViewerBlocks.add(host)
         blocks.push({ block: viewer.pre, visible: isVisibleElement(host), quoted: !!host.closest('blockquote, q, cite, .sr-only') })
       } else {
-        blocks.push({ block: item, visible: isVisibleElement(item), quoted: !!item.closest('blockquote, q, cite, .sr-only') })
+        blocks.push({ block: item, visible: isVisibleElement(item) || aiStudioCollapsedProtocolCodeOf(item) !== null, quoted: !!item.closest('blockquote, q, cite, .sr-only') })
       }
     }
     if (blocks.length) {
@@ -8252,7 +8274,7 @@
     return replySectionsOf(node).some((root) => {
       if (!root?.querySelectorAll) return false
       return [...root.querySelectorAll('pre')].some((pre) => {
-        if (isExcludedCodeElement(pre)) return false
+        if (isExcludedCodeElement(pre) || aiStudioCollapsedProtocolCodeOf(pre) !== null) return false
         const codeText = String((pre.querySelector?.('code') || pre).textContent || '')
         if (!codeText.trim() || !looksLikeProtocolCode(codeText, includePartial)) return false
         const preText = String(pre.innerText || '')
