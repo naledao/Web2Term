@@ -46,7 +46,11 @@ function page(report, overrides = {}) {
     location: { pathname: '/chat-a' }, report,
     looksLikeMailReply: pageFunction('looksLikeMailReply'), balancedObjects: pageFunction('balancedObjects'),
     readMailNotificationText: pageFunction('readMailNotificationText', {
-      replyRootOf: node => node.answerRoot || node, normalizeDsmlToolCalls: text => text
+      replySectionsOf: pageFunction('replySectionsOf', {
+        PAGE: {},
+        replyRootOf: node => node.answerRoot || node
+      }),
+      normalizeDsmlToolCalls: text => text
     }),
     setReplyWaiting: value => { state.awaitingReplySince = value }
   })

@@ -8014,7 +8014,7 @@
   // can alter JSON escapes. Only measured code chrome and interactive controls are
   // omitted; prose and quotations still reach the strict envelope check below.
   const readMailNotificationText = (node) => {
-    const root = replyRootOf(node)
+    const roots = replySectionsOf(node)
     const visit = element => {
       if (!element) return ''
       if (element.nodeType === 3) return element.nodeValue || ''
@@ -8029,18 +8029,19 @@
       if (element.matches('blockquote, q, cite')) return '\n> ' + content + '\n'
       return element.matches('p, div, section, article, li, br') ? '\n' + content + '\n' : content
     }
-    return normalizeDsmlToolCalls(visit(root).trim())
+    return normalizeDsmlToolCalls(roots.map(root => visit(root).trim()).filter(Boolean).join('\n\n'))
   }
 
   const checkProjectNotesRead = (node, messageId, text, settled = false) => {
     if (!state.enabled || !state.promptInjectionEnabled || !state.awaitingReplySince || !mailSourceSubmissionId ||
       !/"type"\s*:\s*"read_project_notes"/.test(text)) return false
 
+    const roots = replySectionsOf(node)
     let input = readMailNotificationText(node).replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1').trim()
     const gemini = PAGE.focus?.modelSettings?.kind === 'gemini'
     // Code cards (e.g. Gemini and ChatGPT) render a separate JSON label above <pre>.
     // Only discard it when the entire remaining answer is exactly one visible, unquoted code block.
-    const rawBlocks = [...(replyRootOf(node)?.querySelectorAll?.('pre') || [])]
+    const rawBlocks = roots.flatMap(root => [...(root?.querySelectorAll?.('pre') || [])])
     const seenViewerBlocks = new Set()
     const blocks = []
     for (const item of rawBlocks) {
@@ -8248,14 +8249,15 @@
   // reports empty `innerText`, making `readReplyText()` non-empty (`code JSON ...`) even
   // though its `<pre><code>` `textContent` already holds a protocol request.
   const hasUnrenderedProtocolCodeBlock = (node, includePartial = true) => {
-    const root = replyRootOf(node)
-    if (!root?.querySelectorAll) return false
-    return [...root.querySelectorAll('pre')].some((pre) => {
-      if (isExcludedCodeElement(pre)) return false
-      const codeText = String((pre.querySelector?.('code') || pre).textContent || '')
-      if (!codeText.trim() || !looksLikeProtocolCode(codeText, includePartial)) return false
-      const preText = String(pre.innerText || '')
-      return !preText.trim() || (!looksLikeProtocolCode(preText) && looksLikeProtocolCode(codeText))
+    return replySectionsOf(node).some((root) => {
+      if (!root?.querySelectorAll) return false
+      return [...root.querySelectorAll('pre')].some((pre) => {
+        if (isExcludedCodeElement(pre)) return false
+        const codeText = String((pre.querySelector?.('code') || pre).textContent || '')
+        if (!codeText.trim() || !looksLikeProtocolCode(codeText, includePartial)) return false
+        const preText = String(pre.innerText || '')
+        return !preText.trim() || (!looksLikeProtocolCode(preText) && looksLikeProtocolCode(codeText))
+      })
     })
   }
 
@@ -8268,8 +8270,7 @@
   // while `innerText` momentarily reads empty and then recovers with no matched DOM mutation.
   const scheduleEmptyTextRetry = (node, messageId) => {
     if (state.awaitingReplySince === 0 || !messageId) return false
-    const root = replyRootOf(node)
-    if (!String(root?.textContent || '').trim()) return false
+    if (!replySectionsOf(node).some(root => String(root?.textContent || '').trim())) return false
     const key = emptyTextRetryKey(messageId)
     const count = emptyTextRetry?.key === key ? emptyTextRetry.count : 0
     if (count >= EMPTY_TEXT_RETRY_DELAYS_MS.length) return false
