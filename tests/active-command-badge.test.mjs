@@ -34,7 +34,8 @@ const mounted = loadTs('../src/shared/mounted-terminals.ts')
 const { buildActiveCommandBadges, MAX_ACTIVE_COMMAND_BADGES } = loadTs('../src/shared/active-command-badge.ts', {
   './mounted-terminals': mounted
 })
-const { selectCurrentExecution, executionLabel } = loadTs('../src/renderer/src/components/CurrentExecutionCard.tsx', {
+const { selectCurrentExecution, executionLabel, executionTimeoutLabel } = loadTs('../src/renderer/src/components/CurrentExecutionCard.tsx', {
+  react: { useEffect: () => {}, useState: init => [typeof init === 'function' ? init() : init, () => {}] },
   'react/jsx-runtime': { jsx: () => null, jsxs: () => null }
 })
 
@@ -254,4 +255,33 @@ test('active-command-badge.js avoids innerHTML, uses closed shadow root + popove
   assert.equal(host.hidden, true)
   assert.equal(host.popoverOpen, false)
   assert.equal(list.children.length, 0)
+})
+
+test('executionTimeoutLabel shows countdown while running foreground commands', () => {
+  const start = 1_000_000
+  const running = makeRecord({ status: 'running', startedAt: start, finishedAt: null, exitCode: null, timeoutSeconds: 120 })
+  assert.deepEqual(JSON.parse(JSON.stringify(executionTimeoutLabel(running, start))), {
+    text: '120s 后超时',
+    title: '总超时 120s，剩余 120s'
+  })
+  assert.deepEqual(JSON.parse(JSON.stringify(executionTimeoutLabel(running, start + 42_100))), {
+    text: '78s 后超时',
+    title: '总超时 120s，剩余 78s'
+  })
+  assert.deepEqual(JSON.parse(JSON.stringify(executionTimeoutLabel(running, start + 120_500))), {
+    text: '即将超时',
+    title: '已达到超时阈值 120s，等待命令终止'
+  })
+  assert.deepEqual(JSON.parse(JSON.stringify(executionTimeoutLabel({ ...running, startedAt: null }, start))), {
+    text: '超时 120s'
+  })
+  assert.deepEqual(JSON.parse(JSON.stringify(executionTimeoutLabel({ ...running, status: 'done' }, start + 5000))), {
+    text: '超时 120s'
+  })
+  assert.deepEqual(JSON.parse(JSON.stringify(executionTimeoutLabel({ ...running, background: true }, start))), {
+    text: '后台任务 · 软件监控'
+  })
+  assert.deepEqual(JSON.parse(JSON.stringify(executionTimeoutLabel({ ...running, kind: 'read_files' }, start))), {
+    text: '文件读取'
+  })
 })

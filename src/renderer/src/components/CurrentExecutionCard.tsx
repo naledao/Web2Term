@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react'
 import type { JSX } from 'react'
 import type { ExecutionRecord, ExecutionStatus } from '@shared/types'
 import type { CommandLanguage } from './CommandViewer'
@@ -68,6 +69,18 @@ export interface CommandPreviewTarget {
   language: CommandLanguage
 }
 
+export function executionTimeoutLabel(record: ExecutionRecord, now: number): { text: string; title?: string } {
+  if (record.kind === 'read_files') return { text: '文件读取' }
+  if (record.background) return { text: '后台任务 · 软件监控' }
+  if (record.status === 'running' && record.startedAt !== null && record.timeoutSeconds > 0) {
+    const remaining = Math.max(0, Math.ceil((record.startedAt + record.timeoutSeconds * 1000 - now) / 1000))
+    return remaining > 0
+      ? { text: `${remaining}s 后超时`, title: `总超时 ${record.timeoutSeconds}s，剩余 ${remaining}s` }
+      : { text: '即将超时', title: `已达到超时阈值 ${record.timeoutSeconds}s，等待命令终止` }
+  }
+  return { text: `超时 ${record.timeoutSeconds}s` }
+}
+
 export default function CurrentExecutionCard({
   record,
   language,
@@ -77,6 +90,17 @@ export default function CurrentExecutionCard({
   language: CommandLanguage
   onPreview(preview: CommandPreviewTarget): void
 }): JSX.Element {
+  const showCountdown = record.kind !== 'read_files' && !record.background &&
+    record.status === 'running' && record.startedAt !== null && record.timeoutSeconds > 0
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!showCountdown) return
+    setNow(Date.now())
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [showCountdown, record.messageId, record.startedAt, record.timeoutSeconds])
+  const timeoutInfo = executionTimeoutLabel(record, now)
+
   return (
     <div className="current">
       <div className="current__head">
@@ -94,8 +118,8 @@ export default function CurrentExecutionCard({
         >
           {record.description || '（模型没有给出说明）'}
         </span>
-        <span className="current__code">
-          {record.kind === 'read_files' ? '文件读取' : record.background ? '后台任务 · 软件监控' : `超时 ${record.timeoutSeconds}s`}
+        <span className="current__code" title={timeoutInfo.title}>
+          {timeoutInfo.text}
         </span>
         {record.exitCode !== null ? (
           <span className="current__code">退出码 {record.exitCode}</span>

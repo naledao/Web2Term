@@ -125,6 +125,7 @@ const jsxRuntime = {
 }
 
 const currentExecutionModule = loadTs('../src/renderer/src/components/CurrentExecutionCard.tsx', {
+  react: createHookHarness().hooks,
   'react/jsx-runtime': jsxRuntime
 })
 
