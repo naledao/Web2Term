@@ -55,3 +55,54 @@ func TestRejectsWeakSecretAndPlaintextMail(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestFileServiceEnvironmentAndValidation(t *testing.T) {
+	t.Setenv("WEB2TERM_JWT_SECRET", strings.Repeat("x", 32))
+	t.Setenv("FILE_SERVICE_UPLOAD_URL", "")
+	t.Setenv("FILE_SERVICE_AUTH_TOKEN", "")
+	t.Setenv("API_AUTH_TOKEN", "fallback-token")
+	t.Setenv("FILE_SERVICE_BUCKET", "web2term-uploads")
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.FileService.UploadURL != DefaultFileServiceUploadURL {
+		t.Fatalf("expected default upload URL, got %q", c.FileService.UploadURL)
+	}
+	if c.FileService.AuthToken != "fallback-token" || !c.FileService.Enabled() {
+		t.Fatalf("expected API_AUTH_TOKEN fallback, got %q", c.FileService.AuthToken)
+	}
+	if c.FileService.Bucket != "web2term-uploads" {
+		t.Fatalf("expected bucket to be applied, got %q", c.FileService.Bucket)
+	}
+
+	t.Setenv("FILE_SERVICE_AUTH_TOKEN", "primary-token")
+	t.Setenv("FILE_SERVICE_UPLOAD_URL", "http://127.0.0.1:8088/api/files/upload")
+	c, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.FileService.AuthToken != "primary-token" {
+		t.Fatalf("expected FILE_SERVICE_AUTH_TOKEN to take precedence, got %q", c.FileService.AuthToken)
+	}
+	if c.FileService.UploadURL != "http://127.0.0.1:8088/api/files/upload" {
+		t.Fatalf("expected custom upload URL, got %q", c.FileService.UploadURL)
+	}
+
+	for _, invalid := range []FileService{
+		{UploadURL: DefaultFileServiceUploadURL, AuthToken: " token"},
+		{UploadURL: DefaultFileServiceUploadURL, AuthToken: "tok\nen"},
+		{UploadURL: "", AuthToken: "valid-token"},
+		{UploadURL: "ftp://example.invalid/upload", AuthToken: "valid-token"},
+		{UploadURL: "https://user:pass@example.invalid/upload", AuthToken: "valid-token"},
+		{UploadURL: "https://example.invalid/upload?a=1", AuthToken: "valid-token"},
+		{UploadURL: DefaultFileServiceUploadURL, AuthToken: "valid-token", Bucket: "ab"},
+		{UploadURL: DefaultFileServiceUploadURL, AuthToken: "valid-token", Bucket: "BadBucket"},
+		{UploadURL: DefaultFileServiceUploadURL, AuthToken: "valid-token", Bucket: "-bad"},
+		{UploadURL: DefaultFileServiceUploadURL, AuthToken: "valid-token", Bucket: "bad..bucket"},
+	} {
+		if err := invalid.Validate(); err == nil {
+			t.Fatalf("expected FileService %+v to fail validation", invalid)
+		}
+	}
+}

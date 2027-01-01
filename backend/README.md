@@ -36,6 +36,9 @@ $env:SMTP_FROM = $env:SMTP_USERNAME
 | `SMTP_USERNAME` | 空 | SMTP 登录账号 |
 | `SMTP_PASSWORD` | 空 | SMTP 授权码 |
 | `SMTP_FROM` | 同 `SMTP_USERNAME` | 发件邮箱地址 |
+| `FILE_SERVICE_UPLOAD_URL` | `https://frp.kangnasi.xyz:51493/file-service/api/files/upload` | 外部 `file-service` 文件上传地址（同机部署可改为 `http://127.0.0.1:8088/api/files/upload`） |
+| `FILE_SERVICE_AUTH_TOKEN` | 空 | `file-service` 上传鉴权令牌（未设置时兼容读取 `API_AUTH_TOKEN`）；空值表示不启用上传客户端 |
+| `FILE_SERVICE_BUCKET` | 空（由上游默认 `file-service`） | 默认 MinIO 存储桶名称，须符合 S3 桶命名规则 |
 
 未配置 SMTP 时服务可以启动，但验证码请求返回 `503 LOGIN_CODE_SEND_FAILED`，不会在日志或接口中暴露验证码。SMTP 只填写部分参数时启动失败。
 

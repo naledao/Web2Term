@@ -14,6 +14,7 @@ import (
 	"web2term/backend/internal/auth"
 	"web2term/backend/internal/config"
 	"web2term/backend/internal/feedbacknotify"
+	"web2term/backend/internal/fileservice"
 	"web2term/backend/internal/httpapi"
 	"web2term/backend/internal/store"
 )
@@ -59,6 +60,13 @@ func run(log *slog.Logger) error {
 	}
 	if cfg.SMTP.Host != "" {
 		options = append(options, httpapi.WithFeedbackNotifier(feedbacknotify.New(db, auth.SMTPMailer{Config: cfg.SMTP})))
+	}
+	if cfg.FileService.Enabled() {
+		uploader, err := fileservice.New(cfg.FileService)
+		if err != nil {
+			return err
+		}
+		options = append(options, httpapi.WithFileUploader(uploader))
 	}
 	api := httpapi.New(db, accounts, log, options...)
 	server := &http.Server{

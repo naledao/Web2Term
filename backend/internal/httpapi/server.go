@@ -15,9 +15,15 @@ import (
 	"unicode/utf8"
 
 	"web2term/backend/internal/auth"
+	"web2term/backend/internal/fileservice"
 	"web2term/backend/internal/releasenotes"
 	"web2term/backend/internal/store"
 )
+
+type FileUploader interface {
+	Upload(context.Context, []fileservice.File, fileservice.UploadOptions) ([]string, error)
+	UploadOne(context.Context, fileservice.File, fileservice.UploadOptions) (string, error)
+}
 
 type DeviceStore interface {
 	Auth(context.Context, string) (store.AuthState, bool, error)
@@ -47,6 +53,7 @@ type Server struct {
 	admin          *adminAPI
 	deepSeekModel  *deepSeekModelAPI
 	onlineMachines *onlineMachinesAPI
+	fileUploader   FileUploader
 	// Background feedback emails; Shutdown waits for them before the database closes.
 	feedbackNotifier FeedbackNotifier
 	notifications    sync.WaitGroup
@@ -55,6 +62,11 @@ type Server struct {
 }
 
 type Option func(*Server)
+
+// WithFileUploader attaches the external file-service upload client for backend features.
+func WithFileUploader(uploader FileUploader) Option {
+	return func(s *Server) { s.fileUploader = uploader }
+}
 
 // Mount the release-note API on the same listener and use the caller's database.
 // Administration accepts the static token or an administrator account's login token.
