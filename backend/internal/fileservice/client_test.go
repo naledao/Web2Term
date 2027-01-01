@@ -6,10 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"web2term/backend/internal/config"
 )
@@ -141,6 +144,38 @@ func TestUploadOneUsesConfiguredDefaultBucket(t *testing.T) {
 	if u != "https://example.invalid/minio/web2term/2027/01/01/id.txt" {
 		t.Fatalf("unexpected url: %q", u)
 	}
+}
+
+type slowUploadSink struct{}
+
+func (slowUploadSink) Write(p []byte) (int, error) {
+	time.Sleep(100 * time.Millisecond) // virtual time inside synctest
+	return len(p), nil
+}
+
+func TestUploadReportsProgress(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		files, total, err := prepareFiles([]File{
+			NewBytesFile("a.bin", "", []byte("abc")),
+			NewBytesFile("b.bin", "", []byte("defgh")),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mw := multipart.NewWriter(slowUploadSink{})
+		last := int64(-1)
+		var intermediate bool
+		err = writeMultipart(mw, "bucket", "chat", files, total, func(loaded, size int64) {
+			if size != 8 || loaded <= last || loaded > size {
+				t.Fatalf("unexpected progress %d/%d after %d bytes", loaded, size, last)
+			}
+			intermediate = intermediate || (loaded > 0 && loaded < size)
+			last = loaded
+		})
+		if err != nil || !intermediate || last != 8 {
+			t.Fatalf("expected intermediate progress and 8 final bytes, got %d, %v", last, err)
+		}
+	})
 }
 
 func TestUploadValidationRejectsBeforeNetworkCall(t *testing.T) {

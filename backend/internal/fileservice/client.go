@@ -88,6 +88,9 @@ func NewBytesFile(name, contentType string, data []byte) File {
 type UploadOptions struct {
 	Bucket string // Optional bucket override; falls back to Client default, or omitted for upstream default.
 	Prefix string // Optional directory prefix; leading/trailing '/' are trimmed and '..' is rejected.
+	// Called serially before Upload returns. Counts file bytes written to the request
+	// stream, excluding multipart framing. Total is zero until EOF for unsized files.
+	OnProgress func(loaded, total int64)
 }
 
 // Client uploads batches of 1-6 files to file-service.
@@ -192,7 +195,7 @@ func (c *Client) Upload(ctx context.Context, files []File, opts UploadOptions) (
 		return nil, err
 	}
 
-	prepared, err := prepareFiles(files)
+	prepared, expectedTotal, err := prepareFiles(files)
 	if err != nil {
 		return nil, err
 	}
@@ -205,7 +208,7 @@ func (c *Client) Upload(ctx context.Context, files []File, opts UploadOptions) (
 	var writeErr error
 	go func() {
 		defer close(writerDone)
-		writeErr = writeMultipart(mw, bucket, prefix, prepared)
+		writeErr = writeMultipart(mw, bucket, prefix, prepared, expectedTotal, opts.OnProgress)
 		if closeErr := mw.Close(); closeErr != nil && writeErr == nil {
 			writeErr = closeErr
 		}
@@ -268,34 +271,38 @@ func (c *Client) Upload(ctx context.Context, files []File, opts UploadOptions) (
 	return payload.URLs, nil
 }
 
-func prepareFiles(files []File) ([]preparedFile, error) {
+func prepareFiles(files []File) ([]preparedFile, int64, error) {
 	prepared := make([]preparedFile, 0, len(files))
 	var knownTotal int64
+	allSized := true
 	for i, f := range files {
 		name, err := sanitizeFilename(f.Name)
 		if err != nil {
-			return nil, fmt.Errorf("%w: file[%d]: %v", ErrInvalidInput, i, err)
+			return nil, 0, fmt.Errorf("%w: file[%d]: %v", ErrInvalidInput, i, err)
 		}
 		if f.Body == nil {
-			return nil, fmt.Errorf("%w: file[%d] body is nil", ErrInvalidInput, i)
+			return nil, 0, fmt.Errorf("%w: file[%d] body is nil", ErrInvalidInput, i)
 		}
 		if f.Size < 0 {
-			return nil, fmt.Errorf("%w: file[%d] size is negative", ErrInvalidInput, i)
+			return nil, 0, fmt.Errorf("%w: file[%d] size is negative", ErrInvalidInput, i)
 		}
 		if f.Size > MaxFileBytes {
-			return nil, fmt.Errorf("%w: file %q exceeds %d bytes", ErrPayloadTooLarge, name, MaxFileBytes)
+			return nil, 0, fmt.Errorf("%w: file %q exceeds %d bytes", ErrPayloadTooLarge, name, MaxFileBytes)
+		}
+		if f.Size == 0 {
+			allSized = false
 		}
 		knownTotal += f.Size
 		if knownTotal > MaxTotalBytes {
-			return nil, fmt.Errorf("%w: batch exceeds %d bytes", ErrPayloadTooLarge, MaxTotalBytes)
+			return nil, 0, fmt.Errorf("%w: batch exceeds %d bytes", ErrPayloadTooLarge, MaxTotalBytes)
 		}
 		var first [1]byte
 		n, err := io.ReadFull(f.Body, first[:])
 		if errors.Is(err, io.EOF) || n == 0 {
-			return nil, fmt.Errorf("%w: file %q is empty", ErrInvalidInput, name)
+			return nil, 0, fmt.Errorf("%w: file %q is empty", ErrInvalidInput, name)
 		}
 		if err != nil {
-			return nil, fmt.Errorf("read file %q: %w", name, err)
+			return nil, 0, fmt.Errorf("read file %q: %w", name, err)
 		}
 		prepared = append(prepared, preparedFile{
 			name:        name,
@@ -303,10 +310,30 @@ func prepareFiles(files []File) ([]preparedFile, error) {
 			body:        io.MultiReader(bytes.NewReader(first[:n]), f.Body),
 		})
 	}
-	return prepared, nil
+	if !allSized {
+		knownTotal = 0
+	}
+	return prepared, knownTotal, nil
 }
 
-func writeMultipart(mw *multipart.Writer, bucket, prefix string, files []preparedFile) error {
+type progressWriter struct {
+	total      int64
+	written    int64
+	lastReport time.Time
+	onProgress func(loaded, total int64)
+}
+
+// io.MultiWriter calls this only after the multipart part accepted the bytes.
+func (pw *progressWriter) Write(p []byte) (int, error) {
+	pw.written += int64(len(p))
+	if (pw.total == 0 || pw.written < pw.total) && time.Since(pw.lastReport) >= 80*time.Millisecond {
+		pw.lastReport = time.Now()
+		pw.onProgress(pw.written, pw.total)
+	}
+	return len(p), nil
+}
+
+func writeMultipart(mw *multipart.Writer, bucket, prefix string, files []preparedFile, expectedTotal int64, onProgress func(loaded, total int64)) error {
 	if bucket != "" {
 		if err := mw.WriteField("bucket", bucket); err != nil {
 			return err
@@ -318,6 +345,11 @@ func writeMultipart(mw *multipart.Writer, bucket, prefix string, files []prepare
 		}
 	}
 	var totalBytes int64
+	progress := progressWriter{total: expectedTotal, onProgress: onProgress}
+	if onProgress != nil {
+		onProgress(0, expectedTotal)
+		progress.lastReport = time.Now()
+	}
 	for _, f := range files {
 		h := make(textproto.MIMEHeader)
 		h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="files"; filename="%s"`, escapeQuotes(f.name)))
@@ -328,14 +360,20 @@ func writeMultipart(mw *multipart.Writer, bucket, prefix string, files []prepare
 		}
 		remainingTotal := MaxTotalBytes - totalBytes
 		limit := min(MaxFileBytes, remainingTotal)
+		if onProgress != nil {
+			part = io.MultiWriter(part, &progress)
+		}
 		written, err := io.Copy(part, io.LimitReader(f.body, limit+1))
 		if err != nil {
 			return err
 		}
-		if written > MaxFileBytes || totalBytes+written > MaxTotalBytes {
+		totalBytes += written
+		if written > MaxFileBytes || totalBytes > MaxTotalBytes {
 			return fmt.Errorf("%w: file %q exceeds size limit", ErrPayloadTooLarge, f.name)
 		}
-		totalBytes += written
+	}
+	if onProgress != nil {
+		onProgress(totalBytes, totalBytes)
 	}
 	return nil
 }

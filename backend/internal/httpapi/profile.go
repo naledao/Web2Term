@@ -219,26 +219,28 @@ func (s *Server) uploadMyAvatar(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	out := newUploadResponse(w, r)
 	uploadedURL, err := s.fileUploader.UploadOne(r.Context(), fileservice.File{
 		Name:        "avatar" + ext,
 		ContentType: contentType,
 		Size:        int64(len(data)),
 		Body:        bytes.NewReader(data),
 	}, fileservice.UploadOptions{
-		Prefix: "avatars/" + user.PublicID,
+		Prefix:     "avatars/" + user.PublicID,
+		OnProgress: out.progress,
 	})
 	if err != nil {
 		s.log.Error("avatar upload failed", "error", err)
-		feedbackFailure(w, http.StatusBadGateway, "AVATAR_UPLOAD_FAILED", "头像上传失败，请稍后重试")
+		out.fail(http.StatusBadGateway, "AVATAR_UPLOAD_FAILED", "头像上传失败，请稍后重试")
 		return
 	}
 
 	updated, err := s.profile.store.UpdateUserProfile(r.Context(), user.ID, nil, &uploadedURL, false)
 	if err != nil {
 		s.log.Error("avatar url save failed")
-		feedbackFailure(w, http.StatusInternalServerError, "INTERNAL_ERROR", "头像保存失败，请稍后重试")
+		out.fail(http.StatusInternalServerError, "INTERNAL_ERROR", "头像保存失败，请稍后重试")
 		return
 	}
-	writeJSON(w, http.StatusOK, updated)
+	out.done("user", updated)
 	s.broadcastChatProfileUpdate(updated)
 }

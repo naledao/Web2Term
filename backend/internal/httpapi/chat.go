@@ -480,18 +480,19 @@ func (s *Server) chatUploadAttachments(w http.ResponseWriter, r *http.Request) {
 	}
 
 	prefix := "chat/" + now.UTC().Format("2006/01/02")
-	urls, err := s.fileUploader.Upload(r.Context(), uploadFiles, fileservice.UploadOptions{Prefix: prefix})
+	out := newUploadResponse(w, r)
+	urls, err := s.fileUploader.Upload(r.Context(), uploadFiles, fileservice.UploadOptions{Prefix: prefix, OnProgress: out.progress})
 	if err != nil {
 		switch {
 		case errors.Is(err, fileservice.ErrPayloadTooLarge):
-			chatFailure(w, http.StatusRequestEntityTooLarge, "FILE_TOO_LARGE", "上传文件超过大小限制")
+			out.fail(http.StatusRequestEntityTooLarge, "FILE_TOO_LARGE", "上传文件超过大小限制")
 		case errors.Is(err, fileservice.ErrInvalidInput):
-			chatFailure(w, http.StatusBadRequest, "INVALID_UPLOAD", "文件参数未通过校验")
+			out.fail(http.StatusBadRequest, "INVALID_UPLOAD", "文件参数未通过校验")
 		case errors.Is(err, fileservice.ErrNotConfigured):
-			chatFailure(w, http.StatusServiceUnavailable, "CHAT_UPLOAD_DISABLED", "后端尚未配置文件上传服务")
+			out.fail(http.StatusServiceUnavailable, "CHAT_UPLOAD_DISABLED", "后端尚未配置文件上传服务")
 		default:
 			s.log.Error("chat attachment upload failed", "error", err)
-			chatFailure(w, http.StatusBadGateway, "CHAT_UPLOAD_FAILED", "文件上传服务暂时不可用，请稍后重试")
+			out.fail(http.StatusBadGateway, "CHAT_UPLOAD_FAILED", "文件上传服务暂时不可用，请稍后重试")
 		}
 		return
 	}
@@ -506,7 +507,7 @@ func (s *Server) chatUploadAttachments(w http.ResponseWriter, r *http.Request) {
 			Kind:     metas[i].kind,
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"attachments": attachments})
+	out.done("attachments", attachments)
 }
 
 func detectChatUploadMIME(headerValue, filename string) string {
