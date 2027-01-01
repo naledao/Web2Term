@@ -53,6 +53,7 @@ type Server struct {
 	admin          *adminAPI
 	deepSeekModel  *deepSeekModelAPI
 	onlineMachines *onlineMachinesAPI
+	chat           *chatAPI
 	fileUploader   FileUploader
 	// Background feedback emails; Shutdown waits for them before the database closes.
 	feedbackNotifier FeedbackNotifier
@@ -145,6 +146,16 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("POST /api/v1/admin/online-machines/snapshot", s.adminCreateOnlineMachineSnapshot)
 		mux.HandleFunc("DELETE /api/v1/admin/online-machines/{id}", s.adminDeleteOnlineMachineSnapshot)
 	}
+	if s.chat != nil {
+		mux.HandleFunc("GET /api/v1/chat/rooms/{roomId}", s.chatGetRoom)
+		mux.HandleFunc("GET /api/v1/chat/rooms/{roomId}/messages", s.chatListMessages)
+		mux.HandleFunc("GET /api/v1/chat/rooms/{roomId}/sync", s.chatSyncMessages)
+		mux.HandleFunc("POST /api/v1/chat/rooms/{roomId}/messages", s.chatSendMessage)
+		mux.HandleFunc("POST /api/v1/chat/rooms/{roomId}/attachments", s.chatUploadAttachments)
+		mux.HandleFunc("POST /api/v1/chat/rooms/{roomId}/read", s.chatUpdateReadState)
+		mux.HandleFunc("DELETE /api/v1/chat/messages/{id}", s.chatDeleteMessage)
+		mux.HandleFunc("GET /ws/chat", s.chatSocket)
+	}
 	mux.HandleFunc("POST /api/user/login/code", s.loginCode)
 	mux.HandleFunc("POST /api/user/login", s.login)
 	mux.HandleFunc("GET /api/user/devices", s.listDevices)
@@ -162,6 +173,9 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) Shutdown() {
 	if s.onlineMachines != nil {
 		s.onlineMachines.stop()
+	}
+	if s.chat != nil {
+		s.chat.hub.shutdown()
 	}
 	s.hub.shutdown()
 	s.notifyMu.Lock()

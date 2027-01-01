@@ -50,6 +50,9 @@ var deepSeekModelSchema string
 //go:embed online_machine_stats_schema.sql
 var onlineMachineStatsSchema string
 
+//go:embed chat_schema.sql
+var chatSchema string
+
 const nowSQL = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
 
 type Store struct{ db *sql.DB }
@@ -201,6 +204,9 @@ func initialize(ctx context.Context, db *sql.DB) error {
 	}
 	if _, err := tx.ExecContext(ctx, onlineMachineStatsSchema); err != nil {
 		return fmt.Errorf("cannot initialize online machine stats schema: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, chatSchema); err != nil {
+		return fmt.Errorf("cannot initialize community chat schema: %w", err)
 	}
 	var hasSnapshotDeviceIDs bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (

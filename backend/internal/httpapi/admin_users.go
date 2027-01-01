@@ -121,6 +121,9 @@ func (s *Server) adminUpdateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	if !user.Enabled {
 		s.hub.disconnectUser(user.ID)
+		if s.chat != nil {
+			s.chat.hub.disconnectUser(user.ID)
+		}
 	}
 	writeJSON(w, http.StatusOK, user)
 }
@@ -140,6 +143,9 @@ func (s *Server) adminRevokeUserSessions(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	disconnected := s.hub.disconnectUser(user.ID)
+	if s.chat != nil {
+		disconnected += s.chat.hub.disconnectUser(user.ID)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"user": user, "disconnectedConnections": disconnected, "self": user.ID == actor.ID})
 }
 
