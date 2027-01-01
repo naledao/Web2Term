@@ -51,6 +51,7 @@ type Server struct {
 	feedback      *feedbackAPI
 	terminalNotes *store.Store
 	admin          *adminAPI
+	profile        *profileAPI
 	deepSeekModel  *deepSeekModelAPI
 	onlineMachines *onlineMachinesAPI
 	chat           *chatAPI
@@ -130,6 +131,10 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("POST /api/v1/admin/users/{publicId}/revoke-sessions", s.adminRevokeUserSessions)
 		mux.HandleFunc("GET /api/v1/admin/stats", s.adminStats)
 		mux.HandleFunc("GET /api/v1/admin/machines", s.adminListMachines)
+	}
+	if s.profile != nil {
+		mux.HandleFunc("PATCH /api/user/me", s.updateMe)
+		mux.HandleFunc("POST /api/user/me/avatar", s.uploadMyAvatar)
 	}
 	if s.deepSeekModel != nil {
 		mux.HandleFunc("GET /api/v1/deepseek-model", s.getDeepSeekModel)

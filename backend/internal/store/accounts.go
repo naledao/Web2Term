@@ -173,3 +173,54 @@ func (s *Store) SetUserRole(ctx context.Context, id int64, role string) error {
 	}
 	return nil
 }
+
+// UpdateUserProfile updates the signed-in account's display nickname and/or avatar URL.
+func (s *Store) UpdateUserProfile(ctx context.Context, userID int64, nickname *string, avatarURL *string, clearAvatar bool) (User, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return User{}, err
+	}
+	defer tx.Rollback()
+
+	current, err := scanUser(tx.QueryRowContext(ctx, "SELECT "+userColumns+" FROM user_account WHERE id = ?", userID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return User{}, ErrNotFound
+	}
+	if err != nil {
+		return User{}, err
+	}
+	if !current.Enabled {
+		return User{}, ErrUserDisabled
+	}
+
+	nextNickname := current.Nickname
+	if nickname != nil {
+		nextNickname = *nickname
+	}
+	nextAvatar := current.AvatarURL
+	if clearAvatar {
+		nextAvatar = nil
+	} else if avatarURL != nil {
+		v := *avatarURL
+		nextAvatar = &v
+	}
+
+	var avatarArg any
+	if nextAvatar != nil {
+		avatarArg = *nextAvatar
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE user_account SET nickname = ?, avatar_url = ?, updated_at = `+nowSQL+` WHERE id = ? AND enabled = 1`,
+		nextNickname, avatarArg, userID,
+	); err != nil {
+		return User{}, err
+	}
+	updated, err := scanUser(tx.QueryRowContext(ctx, "SELECT "+userColumns+" FROM user_account WHERE id = ?", userID))
+	if err != nil {
+		return User{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return User{}, err
+	}
+	return updated, nil
+}

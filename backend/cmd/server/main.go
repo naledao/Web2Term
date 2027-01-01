@@ -54,6 +54,7 @@ func run(log *slog.Logger) error {
 		httpapi.WithReleaseNotes(db, cfg.ReleaseNotesAdminToken),
 		httpapi.WithFeedback(db),
 		httpapi.WithAdmin(db),
+		httpapi.WithProfile(db),
 		httpapi.WithOnlineMachineStats(db),
 		httpapi.WithTerminalNotes(db),
 		httpapi.WithDeepSeekModel(db),
