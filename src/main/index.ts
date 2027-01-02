@@ -19,7 +19,8 @@ import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerMonitor, protocol, safeStorage, screen, shell, Tray } from 'electron'
 import { APP_NAME, configureAppIdentity } from './app-identity'
-import { registerDesktopNotifications } from './desktop-notifications'
+import { registerDesktopNotifications, showDesktopNotification } from './desktop-notifications'
+import { messageMentionsUser } from '../shared/community-chat'
 import { validSshTextFileTarget } from '../shared/ssh-file-edit'
 import type { SshTextFileTarget, SshTextFileSaveRequest } from '../shared/ssh-file-edit'
 import type { SshMonitorRequest, SshMonitorResult } from '../shared/ssh-monitor'
@@ -268,7 +269,13 @@ let localMachineId = ''
 let settings: AppSettings = { ...DEFAULT_COMPUTER_USE_PREFERENCES, appearance: DEFAULT_APPEARANCE, theme: 'light', backendUrl: DEFAULT_BACKEND_URL, forceDefaultBackendUrl: true, softwareProxy: DEFAULT_SOFTWARE_PROXY, embedProxy: {}, sshProxy: '', updateProxy: '', userAvatarDataUrl: '', userAvatarSourceDataUrl: '', userAvatarPositionX: 50, userAvatarPositionY: 50, userAvatarScale: 1, defaultPlatformId: DEFAULT_PLATFORM_ID, defaultChatView: DEFAULT_CHAT_VIEW, loadAllSessionPagesOnStartup: false }
 const runtimes = new Map<string, SessionRuntime>()
 const notificationActivations = new NotificationActivationRouter(notificationProtocol(app.isPackaged),
-  target => runtimes.get(target.sessionId)?.focusNotification(target) ?? false,
+  target => {
+    if ('kind' in target) {
+      openCommunityChatWindow(target.messageId)
+      return true
+    }
+    return runtimes.get(target.sessionId)?.focusNotification(target) ?? false
+  },
   () => createManagerWindow())
 const releaseNotes = new ReleaseNotesService(() => ({ backendUrl: settings.backendUrl, machineId: localMachineId }), softwareFetch)
 const deepSeekModel = new DeepSeekModelService(() => ({ backendUrl: settings.backendUrl }), softwareFetch)
@@ -2003,12 +2010,18 @@ function isCommunityChatEvent(event: IpcMainEvent | IpcMainInvokeEvent): boolean
   return Boolean(communityChatWindow && !communityChatWindow.isDestroyed() && event.sender === communityChatWindow.webContents && event.senderFrame === event.sender.mainFrame)
 }
 
-function openCommunityChatWindow(): void {
+function openCommunityChatWindow(focusMessageId?: number): void {
+  const validFocusId = typeof focusMessageId === 'number' && Number.isSafeInteger(focusMessageId) && focusMessageId > 0
+    ? focusMessageId
+    : undefined
   if (communityChatWindow && !communityChatWindow.isDestroyed()) {
     if (communityChatWindow.isMinimized()) communityChatWindow.restore()
     communityChatWindow.show()
     communityChatWindow.focus()
-    communityChatWindow.webContents.send(IpcChannels.communityChatEvent, { type: 'window.activated' })
+    communityChatWindow.webContents.send(IpcChannels.communityChatEvent, {
+      type: 'window.activated',
+      ...(validFocusId ? { focusMessageId: validFocusId } : {})
+    })
     return
   }
   const theme = settings.theme === 'dark' ? 'dark' : 'light'
@@ -2046,7 +2059,13 @@ function openCommunityChatWindow(): void {
     }
   })
   const { palette, largeText, transparency } = windowAppearance()
-  const query = { theme, palette, largeText: String(largeText), transparency: String(transparency) }
+  const query: Record<string, string> = {
+    theme,
+    palette,
+    largeText: String(largeText),
+    transparency: String(transparency),
+    ...(validFocusId ? { focusMessageId: String(validFocusId) } : {})
+  }
   window.webContents.on('did-finish-load', syncAuxiliaryAppearance)
   if (rendererDevServerUrl) void window.loadURL(`${rendererDevServerUrl.replace(/\/$/u, '')}/chat.html?${new URLSearchParams(query)}`)
   else void window.loadFile(join(__dirname, '../renderer/chat.html'), { query })
@@ -3829,7 +3848,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IpcChannels.feedbackSubmit, (event, draft: unknown) => isManagerEvent(event) ? feedback.submit(draft) : deniedFeedback)
   ipcMain.handle(IpcChannels.feedbackList, (event, request) => isManagerEvent(event) ? feedback.list(request) : deniedFeedback)
   const deniedChat = { ok: false as const, message: '群聊接口仅供群聊窗口使用。' }
-  const emptyBadge = { unreadCount: 0, onlineUsers: 0, connectionStatus: 'disconnected' as const }
+  const emptyBadge = { unreadCount: 0, unreadMentionCount: 0, onlineUsers: 0, connectionStatus: 'disconnected' as const }
   ipcMain.handle(IpcChannels.communityChatOpen, (event) => {
     if (!isManagerEvent(event)) return
     openCommunityChatWindow()
@@ -3838,6 +3857,8 @@ function registerIpcHandlers(): void {
     isManagerEvent(event) || isCommunityChatEvent(event) ? communityChat?.getBadgeState() ?? emptyBadge : emptyBadge)
   ipcMain.handle(IpcChannels.communityChatRoom, (event) =>
     isCommunityChatEvent(event) || isManagerEvent(event) ? communityChat?.getRoomOverview() ?? deniedChat : deniedChat)
+  ipcMain.handle(IpcChannels.communityChatMembers, (event, query) =>
+    isCommunityChatEvent(event) ? communityChat?.listMembers(query) ?? deniedChat : deniedChat)
   ipcMain.handle(IpcChannels.communityChatMessages, (event, query) =>
     isCommunityChatEvent(event) ? communityChat?.listMessages(query) ?? deniedChat : deniedChat)
   ipcMain.handle(IpcChannels.communityChatSync, (event, query) =>
@@ -4479,6 +4500,28 @@ async function initializeApplication(): Promise<void> {
         }
         if (event.type === 'badge.updated' && managerWindow && !managerWindow.isDestroyed()) {
           managerWindow.webContents.send(IpcChannels.communityChatEvent, event)
+        }
+        if (event.type === 'message.created') {
+          const currentUserId = backendAuth?.getState().user?.publicId
+          const chatFocused = Boolean(
+            communityChatWindow && !communityChatWindow.isDestroyed() &&
+            communityChatWindow.isVisible() && communityChatWindow.isFocused()
+          )
+          if (!chatFocused && messageMentionsUser(event.message, currentUserId)) {
+            const title = event.message.mentionAll
+              ? `${event.message.sender.nickname} @了所有人`
+              : `${event.message.sender.nickname} @了你`
+            const rawBody = event.message.content.replace(/\s+/g, ' ').trim()
+            const body = rawBody
+              ? ([...rawBody].length > 100 ? `${[...rawBody].slice(0, 100).join('')}…` : rawBody)
+              : (event.message.attachments.length > 0 ? `[${event.message.attachments.length} 个附件]` : '在 Web2Term 交流群提到了你')
+            showDesktopNotification(
+              { kind: 'community-chat', messageId: event.message.id },
+              title,
+              body,
+              () => openCommunityChatWindow(event.message.id)
+            )
+          }
         }
       },
       softwareFetch,

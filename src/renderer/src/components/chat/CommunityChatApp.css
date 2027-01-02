@@ -563,6 +563,11 @@ html, body, #root {
   border-color: color-mix(in srgb, var(--accent) 32%, var(--line));
 }
 
+.cchat__row--mention-me .cchat__bubble {
+  border-color: color-mix(in srgb, var(--accent) 52%, var(--line));
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
 .cchat__bubble--deleted {
   background: var(--quiet) !important;
   border-style: dashed !important;
@@ -626,6 +631,34 @@ html, body, #root {
   text-underline-offset: 2px;
 }
 
+.cchat__mention {
+  display: inline;
+  padding: 0 5px;
+  margin: 0 1px;
+  border: 0;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  font-weight: 560;
+  line-height: 1.45;
+  vertical-align: baseline;
+  transition: background-color 0.12s ease;
+}
+
+.cchat__mention:hover {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.cchat__mention--me {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.cchat__mention--me:hover {
+  filter: brightness(1.06);
+  background: var(--accent);
+}
+
 .cchat__attachments {
   margin-top: 8px;
   display: flex;
@@ -685,10 +718,57 @@ html, body, #root {
   color: var(--muted);
 }
 
-.cchat__jump-bottom {
+.cchat__floating-jumps {
   position: absolute;
   right: 22px;
   bottom: 14px;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.cchat__jump-mention {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--line));
+  background: var(--panel);
+  color: var(--accent);
+  box-shadow: 0 4px 14px var(--dialog-shadow);
+  overflow: hidden;
+}
+
+.cchat__jump-mention-btn {
+  padding: 6px 10px 6px 14px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: var(--small);
+  font-weight: 600;
+}
+
+.cchat__jump-mention-btn:hover:not(:disabled) {
+  background: var(--accent-soft);
+}
+
+.cchat__jump-mention-close {
+  padding: 6px 10px 6px 6px;
+  border: 0;
+  border-left: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1;
+}
+
+.cchat__jump-mention-close:hover {
+  color: var(--text);
+  background: var(--quiet);
+}
+
+.cchat__jump-bottom {
   padding: 6px 14px;
   border-radius: 999px;
   border: 1px solid var(--accent);
@@ -697,6 +777,160 @@ html, body, #root {
   font-size: var(--small);
   font-weight: 550;
   box-shadow: 0 4px 14px var(--dialog-shadow);
+}
+
+/* Mention picker popover */
+.cchat__mention-picker {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: calc(100% + 8px);
+  max-width: 400px;
+  z-index: 45;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: 0 10px 28px var(--dialog-shadow);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  user-select: none;
+}
+
+.cchat__mention-picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 11px;
+  border-bottom: 1px solid var(--line);
+  background: var(--soft);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.cchat__mention-picker-hint {
+  flex: none;
+  opacity: 0.85;
+}
+
+.cchat__mention-picker-list {
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  scrollbar-width: thin;
+}
+
+.cchat__mention-picker-empty {
+  padding: 16px 12px;
+  text-align: center;
+  font-size: var(--small);
+  color: var(--muted);
+}
+
+.cchat__mention-option {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+}
+
+.cchat__mention-option--active,
+.cchat__mention-option:hover {
+  background: var(--accent-soft);
+}
+
+.cchat__mention-avatar-wrap {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+}
+
+.cchat__mention-avatar {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 640;
+  overflow: hidden;
+  flex: none;
+}
+
+.cchat__mention-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.cchat__mention-avatar--all {
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 13px;
+}
+
+.cchat__mention-online-dot {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ok);
+  border: 1.5px solid var(--panel);
+}
+
+.cchat__mention-option-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.cchat__mention-option-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.cchat__mention-option-name {
+  font-size: 13px;
+  font-weight: 560;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cchat__mention-option-sub {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.cchat__menu-at {
+  display: inline-grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--accent);
 }
 
 /* Composer */

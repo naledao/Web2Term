@@ -121,7 +121,7 @@ export default function WorkspaceApp(): ReactElement {
   const appVersion = appInfo?.version ?? ''
   const [releaseNotesOpen, setReleaseNotesOpen] = useState(false)
   const [feedbackOpen, setFeedbackOpen] = useState(false)
-  const [chatBadge, setChatBadge] = useState<CommunityChatBadgeState>({ unreadCount: 0, onlineUsers: 0, connectionStatus: 'disconnected' })
+  const [chatBadge, setChatBadge] = useState<CommunityChatBadgeState>({ unreadCount: 0, unreadMentionCount: 0, onlineUsers: 0, connectionStatus: 'disconnected' })
   const { auth, error: authError, refresh: refreshAuth } = useBackendAccount()
   useEffect(() => {
     let alive = true
@@ -630,13 +630,23 @@ export default function WorkspaceApp(): ReactElement {
           <button
             type="button"
             className="workspace__release-notes-button workspace__community-chat-button"
-            title={chatBadge.onlineUsers > 0 ? `交流群（Beta · ${chatBadge.onlineUsers} 人在线）` : '打开 Web2Term 交流群（Beta）'}
-            aria-label={`交流群 Beta${chatBadge.unreadCount > 0 ? `，${chatBadge.unreadCount} 条未读` : ''}`}
+            title={
+              chatBadge.unreadMentionCount > 0
+                ? `交流群（Beta · 有人 @ 了你 ${chatBadge.unreadMentionCount} 条${chatBadge.onlineUsers > 0 ? ` · ${chatBadge.onlineUsers} 人在线` : ''}）`
+                : chatBadge.onlineUsers > 0
+                  ? `交流群（Beta · ${chatBadge.onlineUsers} 人在线）`
+                  : '打开 Web2Term 交流群（Beta）'
+            }
+            aria-label={`交流群 Beta${chatBadge.unreadMentionCount > 0 ? `，有人提及你 ${chatBadge.unreadMentionCount} 条` : ''}${chatBadge.unreadCount > 0 ? `，${chatBadge.unreadCount} 条未读` : ''}`}
             onClick={() => void window.api.openCommunityChatWindow()}
           >
             <WorkspaceIcon name="Users" />
             <span className="workspace__beta-badge" aria-hidden="true">Beta</span>
-            {chatBadge.unreadCount > 0 ? (
+            {chatBadge.unreadMentionCount > 0 ? (
+              <span className="release-notes-badge workspace__mention-badge" aria-hidden="true">
+                @{chatBadge.unreadMentionCount > 99 ? '99+' : chatBadge.unreadMentionCount}
+              </span>
+            ) : chatBadge.unreadCount > 0 ? (
               <span className="release-notes-badge" aria-hidden="true">
                 {chatBadge.unreadCount > 99 ? '99+' : chatBadge.unreadCount}
               </span>

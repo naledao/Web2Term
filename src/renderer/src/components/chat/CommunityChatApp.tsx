@@ -1,15 +1,17 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, ClipboardEvent, CSSProperties, DragEvent, JSX, KeyboardEvent, MouseEvent, PointerEvent } from 'react'
 import type { WindowAppearance } from '@shared/appearance'
 import {
   COMMUNITY_CHAT_MAX_ATTACHMENTS,
   COMMUNITY_CHAT_MAX_CHARS,
   COMMUNITY_CHAT_MAX_DELETE_REASON,
-  COMMUNITY_CHAT_MAX_FILE_BYTES
+  COMMUNITY_CHAT_MAX_FILE_BYTES,
+  messageMentionsUser
 } from '@shared/community-chat'
 import type {
   CommunityChatAttachment,
   CommunityChatConnectionStatus,
+  CommunityChatMember,
   CommunityChatMessage,
   CommunityChatRoom,
   CommunityChatUploadDraft
@@ -18,6 +20,8 @@ import WorkspaceIcon from '../WorkspaceIcon'
 import BackendLoginForm from '../BackendLoginForm'
 import { useBackendAccount } from '../account/useBackendAccount'
 import EmojiPicker from './EmojiPicker'
+import MentionPicker from './MentionPicker'
+import type { MentionPickerOption } from './MentionPicker'
 import {
   COMPOSER_AUTO_MAX_HEIGHT,
   COMPOSER_MIN_HEIGHT,
@@ -26,12 +30,22 @@ import {
   resolveComposerHeight,
   shouldResetManualComposerHeight
 } from './composerResize'
+import {
+  MENTION_ALL_TOKEN,
+  buildDraftMentionToken,
+  extractDraftMentions,
+  findActiveMentionTrigger,
+  insertMentionIntoDraft,
+  matchesMentionAllQuery,
+  mergeMentionCandidates,
+  segmentMessageContent
+} from './mention'
+import type { ActiveMentionTrigger, DraftMentionEntry } from './mention'
 import { applyModeration } from './messageModeration'
 import { formatShortUserId } from './userId'
 import './CommunityChatApp.css'
 
 const PAGE_LIMIT = 50
-const URL_PATTERN = /(https?:\/\/[^\s<>"'`]+)/gi
 
 interface StagedFile {
   id: string
@@ -82,19 +96,6 @@ function mergeMessages(prev: CommunityChatMessage[], incoming: CommunityChatMess
   for (const item of prev) map.set(item.id, item)
   for (const item of incoming) map.set(item.id, item)
   return [...map.values()].sort((a, b) => a.id - b.id)
-}
-
-function renderLinkifiedText(content: string): JSX.Element {
-  const parts = content.split(URL_PATTERN)
-  return (
-    <p className="cchat__text">
-      {parts.map((part, index) =>
-        /^https?:\/\//i.test(part)
-          ? <a key={index} href={part} target="_blank" rel="noreferrer">{part}</a>
-          : <span key={index}>{part}</span>
-      )}
-    </p>
-  )
 }
 
 function Avatar({
@@ -158,8 +159,14 @@ export default function CommunityChatApp({
   const [loadingOlder, setLoadingOlder] = useState(false)
   const [error, setError] = useState('')
   const [unreadBelow, setUnreadBelow] = useState(0)
+  const [unreadMentionIds, setUnreadMentionIds] = useState<number[]>([])
 
   const [draft, setDraft] = useState('')
+  const [trackedMentions, setTrackedMentions] = useState<DraftMentionEntry[]>([])
+  const [mentionTrigger, setMentionTrigger] = useState<ActiveMentionTrigger | null>(null)
+  const [mentionMembers, setMentionMembers] = useState<CommunityChatMember[]>([])
+  const [mentionLoading, setMentionLoading] = useState(false)
+  const [mentionActiveIndex, setMentionActiveIndex] = useState(0)
   const [stagedFiles, setStagedFiles] = useState<StagedFile[]>([])
   const [reply, setReply] = useState<{ id: number; nickname: string } | null>(null)
   const replyTarget = reply && messages.find(item => item.id === reply.id)
@@ -211,6 +218,14 @@ export default function CommunityChatApp({
   const nextBeforeIdRef = useRef<number | null>(null)
   const stagedFilesRef = useRef<StagedFile[]>([])
   const uploadEpochRef = useRef(0)
+  const mentionFetchSeqRef = useRef(0)
+  const handleJumpToMessageRef = useRef<(targetId: number) => Promise<void>>(async () => {})
+  const initialFocusMessageIdRef = useRef<number | null>((() => {
+    const raw = new URLSearchParams(window.location.search).get('focusMessageId')
+    if (!raw || !/^[1-9]\d{0,15}$/.test(raw)) return null
+    const id = Number(raw)
+    return Number.isSafeInteger(id) && id > 0 ? id : null
+  })())
 
   messagesRef.current = messages
   hasMoreRef.current = hasMore
@@ -303,9 +318,24 @@ export default function CommunityChatApp({
       setHasMore(pageRes.value.hasMore)
       setNextBeforeId(pageRes.value.nextBeforeId)
       setUnreadBelow(0)
-      stickToBottomRef.current = true
-      shouldScrollToBottomRef.current = true
-      markLatestRead(pageRes.value.items)
+      const pendingFocus = initialFocusMessageIdRef.current
+      if (pendingFocus !== null) {
+        initialFocusMessageIdRef.current = null
+        setUnreadMentionIds(overviewRes.value.unreadMentionMessageIds.filter(id => id !== pendingFocus))
+        stickToBottomRef.current = false
+        shouldScrollToBottomRef.current = false
+        markLatestRead(pageRes.value.items)
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            void handleJumpToMessageRef.current(pendingFocus)
+          })
+        })
+      } else {
+        setUnreadMentionIds(overviewRes.value.unreadMentionMessageIds)
+        stickToBottomRef.current = true
+        shouldScrollToBottomRef.current = true
+        markLatestRead(pageRes.value.items)
+      }
     } catch {
       setError('加载群聊失败，请重试。')
     } finally {
@@ -363,6 +393,10 @@ export default function CommunityChatApp({
     }
     const stick = stickToBottomRef.current || isNearBottom()
     setMessages(prev => applyModeration(mergeMessages(prev, res.value.items), res.value))
+    if (res.value.deletedIds.length > 0) {
+      const deletedSet = new Set(res.value.deletedIds)
+      setUnreadMentionIds(prev => prev.filter(id => !deletedSet.has(id)))
+    }
     if (res.value.items.length > 0) {
       if (stick) {
         stickToBottomRef.current = true
@@ -370,9 +404,15 @@ export default function CommunityChatApp({
         markLatestRead(res.value.items)
       } else {
         setUnreadBelow(n => n + res.value.items.length)
+        const mentioned = res.value.items
+          .filter(item => messageMentionsUser(item, currentUser?.publicId))
+          .map(item => item.id)
+        if (mentioned.length > 0) {
+          setUnreadMentionIds(prev => [...new Set([...prev, ...mentioned])].sort((a, b) => a - b))
+        }
       }
     }
-  }, [signedIn, loadInitial, handleAuthFailure, isNearBottom, markLatestRead])
+  }, [signedIn, currentUser?.publicId, loadInitial, handleAuthFailure, isNearBottom, markLatestRead])
 
   // Clear local forceLogin once auth state becomes signed-in again.
   useEffect(() => {
@@ -389,6 +429,10 @@ export default function CommunityChatApp({
     setReply(null)
     setContextMenu(null)
     setPendingAction(null)
+    setUnreadMentionIds([])
+    setTrackedMentions([])
+    setMentionTrigger(null)
+    setMentionMembers([])
     if (!signedIn) {
       setMessages([])
       setRoom(null)
@@ -416,20 +460,27 @@ export default function CommunityChatApp({
         case 'message.created': {
           const stick = stickToBottomRef.current || isNearBottom()
           const fromSelf = event.message.sender.publicId === currentUser?.publicId
+          const mentionsMe = messageMentionsUser(event.message, currentUser?.publicId)
           setMessages(prev => mergeMessages(prev, [event.message]))
           if (stick || fromSelf) {
             stickToBottomRef.current = true
             shouldScrollToBottomRef.current = true
             if (document.hasFocus()) {
               void window.api.markCommunityChatRead(event.message.id)
+            } else if (mentionsMe) {
+              setUnreadMentionIds(prev => (prev.includes(event.message.id) ? prev : [...prev, event.message.id]))
             }
           } else {
             setUnreadBelow(n => n + 1)
+            if (mentionsMe) {
+              setUnreadMentionIds(prev => (prev.includes(event.message.id) ? prev : [...prev, event.message.id]))
+            }
           }
           break
         }
         case 'message.deleted':
           setMessages(prev => applyModeration(prev, { deletedIds: [event.messageId], deletedAt: event.deletedAt }))
+          setUnreadMentionIds(prev => prev.filter(id => id !== event.messageId))
           break
         case 'message.restored':
           setMessages(prev => applyModeration(prev, { restored: [event.message] }))
@@ -474,9 +525,14 @@ export default function CommunityChatApp({
           setConnectionStatus(event.badge.connectionStatus)
           break
         case 'window.activated':
-          stickToBottomRef.current = true
-          pinToBottom()
-          markLatestRead(messagesRef.current)
+          if (event.focusMessageId) {
+            setUnreadMentionIds(prev => prev.filter(id => id !== event.focusMessageId))
+            void handleJumpToMessageRef.current(event.focusMessageId)
+          } else {
+            stickToBottomRef.current = true
+            pinToBottom()
+            markLatestRead(messagesRef.current)
+          }
           break
       }
     })
@@ -633,6 +689,7 @@ export default function CommunityChatApp({
       setJumpingMessageId(null)
     }
   }, [jumpingMessageId, scrollAndHighlightMessage, handleAuthFailure])
+  handleJumpToMessageRef.current = handleJumpToMessage
 
   const handleListScroll = (): void => {
     const el = listRef.current
@@ -823,10 +880,13 @@ export default function CommunityChatApp({
     setSending(true)
     setError('')
     try {
+      const { mentionPublicIds, mentionAll } = extractDraftMentions(draft, trackedMentions, isAdmin)
       const sendRes = await window.api.sendCommunityChatMessage({
         content: draft,
         attachments: uploadedAttachments,
-        replyToId: reply?.id ?? null
+        replyToId: reply?.id ?? null,
+        ...(mentionPublicIds.length > 0 ? { mentionPublicIds } : {}),
+        ...(mentionAll ? { mentionAll: true } : {})
       })
       if (!sendRes.ok) {
         if (sendRes.loginRequired) handleAuthFailure(sendRes.message)
@@ -834,6 +894,8 @@ export default function CommunityChatApp({
         return
       }
       setDraft('')
+      setTrackedMentions([])
+      setMentionTrigger(null)
       setReply(null)
       for (const item of stagedFiles) {
         if (item.previewUrl) {
@@ -864,7 +926,128 @@ export default function CommunityChatApp({
     setDraft(input.value)
   }
 
+  const mentionOptions = useMemo<MentionPickerOption[]>(() => {
+    if (!mentionTrigger) return []
+    const items: MentionPickerOption[] = []
+    if (isAdmin && matchesMentionAllQuery(mentionTrigger.query)) {
+      items.push({ kind: 'all' })
+    }
+    const candidates = mergeMentionCandidates(
+      mentionMembers,
+      messages,
+      mentionTrigger.query,
+      currentUser?.publicId,
+      20
+    )
+    for (const member of candidates) {
+      items.push({ kind: 'member', member })
+    }
+    return items
+  }, [mentionTrigger, isAdmin, mentionMembers, messages, currentUser?.publicId])
+
+  useEffect(() => {
+    if (!signedIn || !mentionTrigger) return
+    const query = mentionTrigger.query
+    const seq = ++mentionFetchSeqRef.current
+    setMentionLoading(true)
+    const delay = query ? 140 : 0
+    const timer = setTimeout(() => {
+      void window.api.listCommunityChatMembers({ query, limit: 20 }).then(res => {
+        if (mentionFetchSeqRef.current !== seq) return
+        setMentionLoading(false)
+        if (res.ok) setMentionMembers(res.value.items)
+      }).catch(() => {
+        if (mentionFetchSeqRef.current === seq) setMentionLoading(false)
+      })
+    }, delay)
+    return () => clearTimeout(timer)
+  }, [signedIn, mentionTrigger?.query, Boolean(mentionTrigger)])
+
+  useEffect(() => {
+    setMentionActiveIndex(prev => {
+      if (mentionOptions.length === 0) return 0
+      return Math.min(prev, mentionOptions.length - 1)
+    })
+  }, [mentionOptions.length])
+
+  const updateMentionTriggerFromInput = useCallback((value: string, caret: number | null): void => {
+    if (caret === null) {
+      setMentionTrigger(null)
+      return
+    }
+    const next = findActiveMentionTrigger(value, caret)
+    setMentionTrigger(prev => {
+      if (!next) return prev ? null : prev
+      if (prev && prev.start === next.start && prev.end === next.end && prev.query === next.query) return prev
+      return next
+    })
+    if (next) setMentionActiveIndex(0)
+  }, [])
+
+  const applyMentionInsertion = useCallback((
+    publicId: string | null,
+    nickname: string,
+    replaceRange?: { start: number; end: number }
+  ): void => {
+    const input = textareaRef.current
+    const currentDraft = input ? input.value : draft
+    const start = replaceRange ? replaceRange.start : (input?.selectionStart ?? currentDraft.length)
+    const end = replaceRange ? replaceRange.end : (input?.selectionEnd ?? currentDraft.length)
+    const token = publicId === null
+      ? MENTION_ALL_TOKEN
+      : buildDraftMentionToken(publicId, nickname, trackedMentions)
+    const { nextDraft, nextCaret } = insertMentionIntoDraft(currentDraft, start, end, token)
+    setDraft(nextDraft)
+    if (publicId !== null) {
+      setTrackedMentions(prev => {
+        if (prev.some(item => item.publicId === publicId && item.token === token)) return prev
+        return [...prev, { publicId, token }]
+      })
+    }
+    setMentionTrigger(null)
+    requestAnimationFrame(() => {
+      const el = textareaRef.current
+      if (!el) return
+      el.focus()
+      el.setSelectionRange(nextCaret, nextCaret)
+    })
+  }, [draft, trackedMentions])
+
+  const selectMentionOption = useCallback((option: MentionPickerOption): void => {
+    const range = mentionTrigger ? { start: mentionTrigger.start, end: mentionTrigger.end } : undefined
+    if (option.kind === 'all') {
+      applyMentionInsertion(null, '所有人', range)
+    } else {
+      applyMentionInsertion(option.member.publicId, option.member.nickname, range)
+    }
+  }, [mentionTrigger, applyMentionInsertion])
+
   const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
+    if (mentionTrigger && !event.nativeEvent.isComposing) {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        setMentionTrigger(null)
+        return
+      }
+      if (mentionOptions.length > 0) {
+        if (event.key === 'ArrowDown') {
+          event.preventDefault()
+          setMentionActiveIndex(prev => (prev + 1) % mentionOptions.length)
+          return
+        }
+        if (event.key === 'ArrowUp') {
+          event.preventDefault()
+          setMentionActiveIndex(prev => (prev - 1 + mentionOptions.length) % mentionOptions.length)
+          return
+        }
+        if ((event.key === 'Enter' && !event.shiftKey) || event.key === 'Tab') {
+          event.preventDefault()
+          const chosen = mentionOptions[mentionActiveIndex] ?? mentionOptions[0]
+          if (chosen) selectMentionOption(chosen)
+          return
+        }
+      }
+    }
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault()
       void handleSend()
@@ -999,7 +1182,7 @@ export default function CommunityChatApp({
   const handleMessageContextMenu = (event: MouseEvent<HTMLElement>, message: CommunityChatMessage): void => {
     event.preventDefault()
     const menuWidth = 168
-    const menuHeight = isAdmin ? 136 : 88
+    const menuHeight = isAdmin ? 172 : 124
     const x = Math.min(event.clientX, window.innerWidth - menuWidth - 8)
     const y = Math.min(event.clientY, window.innerHeight - menuHeight - 8)
     setContextMenu({ x: Math.max(8, x), y: Math.max(8, y), messageId: message.id })
@@ -1269,14 +1452,18 @@ export default function CommunityChatApp({
                 messages.map(msg => {
                   const isSelf = msg.sender.publicId === currentUser?.publicId
                   const senderIsAdmin = msg.sender.role === 'ADMIN'
+                  const mentionsMe = messageMentionsUser(msg, currentUser?.publicId)
                   const shortUserId = formatShortUserId(msg.sender.publicId)
                   const copyKey = `msg-${msg.id}`
                   const idCopied = copiedIdKey === copyKey
+                  const segments = msg.content
+                    ? segmentMessageContent(msg.content, msg.mentions, msg.mentionAll, currentUser?.publicId)
+                    : []
                   return (
                     <div
                       key={msg.id}
                       data-message-id={msg.id}
-                      className={`cchat__row${isSelf ? ' cchat__row--self' : ''}${highlightedMessageId === msg.id ? ' cchat__row--highlight' : ''}`}
+                      className={`cchat__row${isSelf ? ' cchat__row--self' : ''}${mentionsMe ? ' cchat__row--mention-me' : ''}${highlightedMessageId === msg.id ? ' cchat__row--highlight' : ''}`}
                     >
                       <Avatar
                         nickname={msg.sender.nickname}
@@ -1327,7 +1514,43 @@ export default function CommunityChatApp({
                                   </span>
                                 </button>
                               ) : null}
-                              {msg.content ? renderLinkifiedText(msg.content) : null}
+                              {segments.length > 0 ? (
+                                <p className="cchat__text">
+                                  {segments.map((seg, index) => {
+                                    if (seg.type === 'link') {
+                                      return <a key={index} href={seg.text} target="_blank" rel="noreferrer">{seg.text}</a>
+                                    }
+                                    if (seg.type === 'mention') {
+                                      const targetNick = msg.mentions?.find(item => item.publicId === seg.publicId)?.nickname
+                                      const canMentionBack = Boolean(seg.publicId && seg.publicId !== currentUser?.publicId && targetNick)
+                                      const title = seg.isAll
+                                        ? '提及了群内所有人'
+                                        : canMentionBack
+                                          ? `用户 ID：${seg.publicId}（点击 @ TA）`
+                                          : `用户 ID：${seg.publicId}（点击复制）`
+                                      return (
+                                        <button
+                                          key={index}
+                                          type="button"
+                                          className={`cchat__mention${seg.isSelf ? ' cchat__mention--me' : ''}`}
+                                          title={title}
+                                          onClick={() => {
+                                            if (seg.isAll) return
+                                            if (canMentionBack && seg.publicId && targetNick) {
+                                              applyMentionInsertion(seg.publicId, targetNick)
+                                            } else if (seg.publicId) {
+                                              void copyUserId(seg.publicId, `mention-${msg.id}-${index}`)
+                                            }
+                                          }}
+                                        >
+                                          {seg.text}
+                                        </button>
+                                      )
+                                    }
+                                    return <span key={index}>{seg.text}</span>
+                                  })}
+                                </p>
+                              ) : null}
                               {msg.attachments.length > 0 ? (
                                 <div className="cchat__attachments">
                                   {msg.attachments.map((att, index) =>
@@ -1369,17 +1592,46 @@ export default function CommunityChatApp({
               </div>
             </div>
 
-            {unreadBelow > 0 ? (
-              <button
-                type="button"
-                className="cchat__jump-bottom"
-                onClick={() => {
-                  scrollToBottom(true)
-                  markLatestRead(messagesRef.current)
-                }}
-              >
-                ↓ {unreadBelow} 条新消息
-              </button>
+            {unreadMentionIds.length > 0 || unreadBelow > 0 ? (
+              <div className="cchat__floating-jumps">
+                {unreadMentionIds.length > 0 ? (
+                  <div className="cchat__jump-mention">
+                    <button
+                      type="button"
+                      className="cchat__jump-mention-btn"
+                      disabled={jumpingMessageId !== null}
+                      onClick={() => {
+                        const [targetId, ...rest] = unreadMentionIds
+                        setUnreadMentionIds(rest)
+                        if (targetId !== undefined) void handleJumpToMessage(targetId)
+                      }}
+                    >
+                      @ 有人提到了你{unreadMentionIds.length > 1 ? ` (${unreadMentionIds.length})` : ''}
+                    </button>
+                    <button
+                      type="button"
+                      className="cchat__jump-mention-close"
+                      title="忽略提醒"
+                      aria-label="忽略提及提醒"
+                      onClick={() => setUnreadMentionIds([])}
+                    >
+                      ×
+                    </button>
+                  </div>
+                ) : null}
+                {unreadBelow > 0 ? (
+                  <button
+                    type="button"
+                    className="cchat__jump-bottom"
+                    onClick={() => {
+                      scrollToBottom(true)
+                      markLatestRead(messagesRef.current)
+                    }}
+                  >
+                    ↓ {unreadBelow} 条新消息
+                  </button>
+                ) : null}
+              </div>
             ) : null}
           </div>
 
@@ -1389,6 +1641,16 @@ export default function CommunityChatApp({
             onDragOver={event => event.preventDefault()}
             onDrop={handleDrop}
           >
+            {mentionTrigger ? (
+              <MentionPicker
+                options={mentionOptions}
+                activeIndex={mentionActiveIndex}
+                loading={mentionLoading}
+                query={mentionTrigger.query}
+                onHover={setMentionActiveIndex}
+                onSelect={selectMentionOption}
+              />
+            ) : null}
             <div
               className="cchat__composer-resizer"
               role="separator"
@@ -1514,8 +1776,19 @@ export default function CommunityChatApp({
                 rows={1}
                 disabled={sending}
                 value={draft}
-                placeholder={uploadsEnabled ? '发条消息吧…（Enter 发送，Shift+Enter 换行，支持粘贴或拖入图片/文件）' : '发条消息吧…（Enter 发送，Shift+Enter 换行）'}
-                onChange={event => setDraft(event.target.value)}
+                placeholder={uploadsEnabled ? '发条消息吧…（输入 @ 可提及成员，Enter 发送，Shift+Enter 换行）' : '发条消息吧…（输入 @ 可提及成员，Enter 发送，Shift+Enter 换行）'}
+                onChange={event => {
+                  const nextVal = event.target.value
+                  setDraft(nextVal)
+                  updateMentionTriggerFromInput(nextVal, event.target.selectionStart)
+                }}
+                onClick={event => updateMentionTriggerFromInput(event.currentTarget.value, event.currentTarget.selectionStart)}
+                onKeyUp={event => {
+                  if (event.key === 'ArrowLeft' || event.key === 'ArrowRight' || event.key === 'Home' || event.key === 'End') {
+                    updateMentionTriggerFromInput(event.currentTarget.value, event.currentTarget.selectionStart)
+                  }
+                }}
+                onBlur={() => setMentionTrigger(null)}
                 onKeyDown={handleComposerKeyDown}
                 onPaste={handlePaste}
               />
@@ -1572,6 +1845,20 @@ export default function CommunityChatApp({
             <WorkspaceIcon name="MessageSquare" size={14} />
             回复消息
           </button>
+          {menuMessage.sender.publicId !== currentUser?.publicId ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="cchat__menu-item"
+              onClick={() => {
+                setContextMenu(null)
+                applyMentionInsertion(menuMessage.sender.publicId, menuMessage.sender.nickname)
+              }}
+            >
+              <span className="cchat__menu-at" aria-hidden="true">@</span>
+              @ TA
+            </button>
+          ) : null}
           {isAdmin ? (
             <>
               <div className="cchat__menu-sep" />

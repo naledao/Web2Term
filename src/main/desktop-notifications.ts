@@ -3,7 +3,7 @@ import { APP_ID } from './app-identity'
 import { repairWindowsNotificationShortcuts } from './windows-notification-shortcuts'
 import { registerWindowsDevelopmentNotificationIdentity } from './windows-notification-identity'
 import { notificationProtocol, notificationTargetUrl, notificationToastXml } from './notification-target'
-import type { NotificationTarget } from './notification-target'
+import type { DesktopNotificationTarget } from './notification-target'
 
 let protocolRegistered = false
 let notificationSound = 'ms-winsoundevent:Notification.Default'
@@ -28,7 +28,7 @@ export async function registerDesktopNotifications(sound?: string): Promise<void
 }
 
 export function showDesktopNotification(
-  target: NotificationTarget, title: string, body: string, onClick: () => void
+  target: DesktopNotificationTarget, title: string, body: string, onClick: () => void
 ): void {
   const windows = process.platform === 'win32'
   if (windows && !protocolRegistered) return

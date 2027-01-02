@@ -135,6 +135,7 @@ const api: AppApi = {
   openCommunityChatWindow: () => ipcRenderer.invoke(IpcChannels.communityChatOpen),
   getCommunityChatBadge: () => ipcRenderer.invoke(IpcChannels.communityChatBadge),
   getCommunityChatRoom: () => ipcRenderer.invoke(IpcChannels.communityChatRoom),
+  listCommunityChatMembers: query => ipcRenderer.invoke(IpcChannels.communityChatMembers, query),
   listCommunityChatMessages: query => ipcRenderer.invoke(IpcChannels.communityChatMessages, query),
   syncCommunityChatMessages: query => ipcRenderer.invoke(IpcChannels.communityChatSync, query),
   uploadCommunityChatAttachments: files => ipcRenderer.invoke(IpcChannels.communityChatUpload, files),

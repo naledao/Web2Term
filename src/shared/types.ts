@@ -4,6 +4,7 @@ import type { DeepSeekModelConfig, DeepSeekModelInput, DeepSeekModelResult } fro
 import type { FeedbackDraft, FeedbackItem, FeedbackPage, FeedbackPageRequest, FeedbackResult } from './feedback'
 import type {
   CommunityChatAttachment, CommunityChatBadgeState, CommunityChatDeleteRequest, CommunityChatDeleteResponse,
+  CommunityChatMembersQuery, CommunityChatMembersResponse,
   CommunityChatMessage, CommunityChatMessagesPage, CommunityChatMessagesQuery, CommunityChatPushEvent,
   CommunityChatResult, CommunityChatRoomOverview, CommunityChatSendDraft, CommunityChatSyncQuery,
   CommunityChatSyncResponse, CommunityChatUploadDraft
@@ -66,6 +67,7 @@ export const IpcChannels = {
   communityChatOpen: 'community-chat:open',
   communityChatBadge: 'community-chat:badge',
   communityChatRoom: 'community-chat:room',
+  communityChatMembers: 'community-chat:members',
   communityChatMessages: 'community-chat:messages',
   communityChatSync: 'community-chat:sync',
   communityChatSend: 'community-chat:send',
@@ -3018,6 +3020,7 @@ export interface AppApi {
   openCommunityChatWindow(): Promise<void>
   getCommunityChatBadge(): Promise<CommunityChatBadgeState>
   getCommunityChatRoom(): Promise<CommunityChatResult<CommunityChatRoomOverview>>
+  listCommunityChatMembers(query?: CommunityChatMembersQuery): Promise<CommunityChatResult<CommunityChatMembersResponse>>
   listCommunityChatMessages(query?: CommunityChatMessagesQuery): Promise<CommunityChatResult<CommunityChatMessagesPage>>
   syncCommunityChatMessages(query: CommunityChatSyncQuery): Promise<CommunityChatResult<CommunityChatSyncResponse>>
   uploadCommunityChatAttachments(files: CommunityChatUploadDraft[]): Promise<CommunityChatResult<CommunityChatAttachment[]>>

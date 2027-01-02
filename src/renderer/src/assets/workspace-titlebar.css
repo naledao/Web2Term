@@ -60,6 +60,11 @@
   gap: 4px;
 }
 
+.workspace__mention-badge {
+  background: var(--accent) !important;
+  color: var(--on-accent, #fff) !important;
+}
+
 .workspace__beta-badge {
   display: inline-flex;
   flex: none;
