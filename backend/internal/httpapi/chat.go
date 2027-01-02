@@ -5,10 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"mime"
 	"net/http"
 	"net/url"
-	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,22 +30,27 @@ type ChatStore interface {
 	ListRestoredChatMessages(context.Context, string, int64, int64, int) ([]store.ChatMessage, bool, error)
 	GetChatReadState(context.Context, int64, string) (int64, int, error)
 	UpdateChatReadState(context.Context, int64, string, int64, int64) (int64, error)
+	ListUnreadChatMentions(context.Context, int64, string, int64, int) (int, []int64, error)
+	ListChatMembers(context.Context, string, []int64, string, int) ([]store.ChatMember, error)
 }
 
 const (
-	chatMaxContentRunes       = 2000
-	chatMaxDeleteReasonRunes  = 200
-	chatMaxBodyBytes          = 64 << 10
-	chatMaxAttachments        = fileservice.MaxFiles // 6
-	chatMaxAttachmentBytes    = 20 << 20             // 20 MiB per chat file
-	chatMaxUploadRequestBytes = 64 << 20             // 64 MiB per batch upload request
-	chatUploadMemoryBytes     = 8 << 20
-	chatDefaultPageLimit      = 50
-	chatMaxPageLimit          = 100
-	chatSendWindow            = 10 * time.Second
-	chatSendMaxPerWindow      = 8
-	chatUploadWindow          = time.Minute
-	chatUploadMaxPerWindow    = 10
+	chatMaxContentRunes      = 2000
+	chatMaxDeleteReasonRunes = 200
+	chatMaxBodyBytes         = 64 << 10
+	chatMaxAttachments       = fileservice.MaxFiles // 6
+	chatDefaultPageLimit     = 50
+	chatMaxPageLimit         = 100
+	chatMaxMentions          = 10
+	chatDefaultMemberLimit   = 20
+	chatMaxMemberLimit       = 50
+	chatMaxMemberQueryRunes  = 64
+	chatSendWindow           = 10 * time.Second
+	chatSendMaxPerWindow     = 8
+	chatMembersWindow        = 10 * time.Second
+	chatMembersMaxPerWindow  = 30
+	chatUploadWindow         = time.Minute
+	chatUploadMaxPerWindow   = 10
 )
 
 type chatAPI struct {
@@ -178,7 +181,7 @@ func validateChatAttachments(list []store.ChatAttachment) ([]store.ChatAttachmen
 		}
 		kind := strings.TrimSpace(a.Kind)
 		if kind != "image" && kind != "file" {
-			kind = chatAttachmentKind(mimeType)
+			kind = attachmentKind(mimeType)
 		}
 		cleaned = append(cleaned, store.ChatAttachment{
 			URL:      rawURL,
@@ -191,12 +194,27 @@ func validateChatAttachments(list []store.ChatAttachment) ([]store.ChatAttachmen
 	return cleaned, true
 }
 
-func chatAttachmentKind(mimeType string) string {
-	lower := strings.ToLower(strings.TrimSpace(mimeType))
-	if strings.HasPrefix(lower, "image/") && lower != "image/svg+xml" {
-		return "image"
+func validateChatMentionPublicIDs(list []string) ([]string, bool) {
+	if len(list) == 0 {
+		return nil, true
 	}
-	return "file"
+	seen := make(map[string]struct{}, len(list))
+	cleaned := make([]string, 0, len(list))
+	for _, raw := range list {
+		id := strings.TrimSpace(raw)
+		if !publicIDPattern.MatchString(id) {
+			return nil, false
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		cleaned = append(cleaned, id)
+		if len(cleaned) > chatMaxMentions {
+			return nil, false
+		}
+	}
+	return cleaned, true
 }
 
 func (s *Server) chatGetRoom(w http.ResponseWriter, r *http.Request) {
@@ -225,13 +243,62 @@ func (s *Server) chatGetRoom(w http.ResponseWriter, r *http.Request) {
 		chatFailure(w, http.StatusInternalServerError, "INTERNAL_ERROR", "读取未读状态失败，请稍后重试")
 		return
 	}
+	unreadMentionCount, unreadMentionIDs, err := s.chat.store.ListUnreadChatMentions(r.Context(), user.ID, roomID, lastReadID, 50)
+	if err != nil {
+		s.log.Error("chat unread mentions lookup failed")
+		chatFailure(w, http.StatusInternalServerError, "INTERNAL_ERROR", "读取未读提醒失败，请稍后重试")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"room":              room,
-		"onlineUsers":       s.chat.hub.onlineUsers(roomID),
-		"lastReadMessageId": lastReadID,
-		"unreadCount":       unreadCount,
-		"uploadsEnabled":    s.fileUploader != nil,
-		"serverTime":        s.chat.now().UnixMilli(),
+		"room":                    room,
+		"onlineUsers":             s.chat.hub.onlineUsers(roomID),
+		"lastReadMessageId":       lastReadID,
+		"unreadCount":             unreadCount,
+		"unreadMentionCount":      unreadMentionCount,
+		"unreadMentionMessageIds": unreadMentionIDs,
+		"uploadsEnabled":          s.fileUploader != nil,
+		"serverTime":              s.chat.now().UnixMilli(),
+	})
+}
+
+func (s *Server) chatListMembers(w http.ResponseWriter, r *http.Request) {
+	user, ok := s.currentUser(w, r)
+	if !ok {
+		return
+	}
+	roomID := normalizeChatRoomID(r.PathValue("roomId"))
+	if roomID == "" {
+		chatFailure(w, http.StatusNotFound, "CHAT_ROOM_NOT_FOUND", "群聊房间不存在")
+		return
+	}
+	if !s.chat.limits.allow("members", user.ID, s.chat.now(), chatMembersWindow, chatMembersMaxPerWindow) {
+		chatFailure(w, http.StatusTooManyRequests, "CHAT_MEMBERS_RATE_LIMITED", "查询成员过于频繁，请稍后再试")
+		return
+	}
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	if !utf8.ValidString(q) || utf8.RuneCountInString(q) > chatMaxMemberQueryRunes || strings.IndexFunc(q, unicode.IsControl) != -1 {
+		chatFailure(w, http.StatusBadRequest, "INVALID_MEMBER_QUERY", "搜索关键字无效")
+		return
+	}
+	limit, okLimit := queryInt(r, "limit", chatDefaultMemberLimit, 1, chatMaxMemberLimit)
+	if !okLimit {
+		chatFailure(w, http.StatusBadRequest, "INVALID_PAGINATION", "分页参数无效")
+		return
+	}
+	members, err := s.chat.store.ListChatMembers(r.Context(), roomID, s.chat.hub.onlineUserIDs(roomID), q, limit)
+	if errors.Is(err, store.ErrNotFound) {
+		chatFailure(w, http.StatusNotFound, "CHAT_ROOM_NOT_FOUND", "群聊房间不存在")
+		return
+	}
+	if err != nil {
+		s.log.Error("chat member list failed")
+		chatFailure(w, http.StatusInternalServerError, "INTERNAL_ERROR", "读取群成员失败，请稍后重试")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items":       members,
+		"onlineUsers": s.chat.hub.onlineUsers(roomID),
+		"serverTime":  s.chat.now().UnixMilli(),
 	})
 }
 
@@ -332,9 +399,11 @@ func (s *Server) chatSendMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var payload struct {
-		Content     string                 `json:"content"`
-		Attachments []store.ChatAttachment `json:"attachments"`
-		ReplyToID   *int64                 `json:"replyToId"`
+		Content          string                 `json:"content"`
+		Attachments      []store.ChatAttachment `json:"attachments"`
+		ReplyToID        *int64                 `json:"replyToId"`
+		MentionPublicIDs []string               `json:"mentionPublicIds"`
+		MentionAll       bool                   `json:"mentionAll"`
 	}
 	if !decodeLimited(w, r, &payload, chatMaxBodyBytes) {
 		return
@@ -357,10 +426,21 @@ func (s *Server) chatSendMessage(w http.ResponseWriter, r *http.Request) {
 		chatFailure(w, http.StatusBadRequest, "INVALID_REPLY_TARGET", "引用的消息无效")
 		return
 	}
+	if payload.MentionAll && user.Role != "ADMIN" {
+		chatFailure(w, http.StatusForbidden, "MENTION_ALL_FORBIDDEN", "仅管理员可以 @所有人")
+		return
+	}
+	mentionPublicIDs, okMentions := validateChatMentionPublicIDs(payload.MentionPublicIDs)
+	if !okMentions {
+		chatFailure(w, http.StatusBadRequest, "INVALID_MENTIONS", "提及的用户无效或超过单条上限")
+		return
+	}
 	msg, err := s.chat.store.CreateChatMessage(r.Context(), roomID, user.ID, store.ChatMessageInput{
-		Content:     content,
-		Attachments: attachments,
-		ReplyToID:   payload.ReplyToID,
+		Content:          content,
+		Attachments:      attachments,
+		ReplyToID:        payload.ReplyToID,
+		MentionPublicIDs: mentionPublicIDs,
+		MentionAll:       payload.MentionAll,
 	}, now.UnixMilli())
 	switch {
 	case errors.Is(err, store.ErrNotFound):
@@ -410,129 +490,10 @@ func (s *Server) chatUploadAttachments(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Extend deadlines for this upload handler without weakening other endpoints.
-	rc := http.NewResponseController(w)
-	_ = rc.SetReadDeadline(time.Now().Add(2 * time.Minute))
-	_ = rc.SetWriteDeadline(time.Now().Add(2 * time.Minute))
-
-	r.Body = http.MaxBytesReader(w, r.Body, chatMaxUploadRequestBytes)
-	if err := r.ParseMultipartForm(chatUploadMemoryBytes); err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			chatFailure(w, http.StatusRequestEntityTooLarge, "CHAT_UPLOAD_TOO_LARGE", "单次上传文件总大小超过限制（64MB）")
-			return
-		}
-		chatFailure(w, http.StatusBadRequest, "INVALID_MULTIPART", "请使用 multipart/form-data 上传文件")
-		return
+	out, attachments := s.uploadAttachments(w, r, "chat", now, chatMaxAttachments)
+	if out != nil {
+		out.done("attachments", attachments)
 	}
-	defer func() {
-		if r.MultipartForm != nil {
-			_ = r.MultipartForm.RemoveAll()
-		}
-	}()
-
-	headers := r.MultipartForm.File["files"]
-	if len(headers) < fileservice.MinFiles || len(headers) > chatMaxAttachments {
-		chatFailure(w, http.StatusBadRequest, "INVALID_FILE_COUNT", "单次可上传 1～6 个文件")
-		return
-	}
-
-	type fileMeta struct {
-		name     string
-		mimeType string
-		size     int64
-		kind     string
-	}
-	opened := make([]io.Closer, 0, len(headers))
-	defer func() {
-		for _, f := range opened {
-			_ = f.Close()
-		}
-	}()
-
-	uploadFiles := make([]fileservice.File, 0, len(headers))
-	metas := make([]fileMeta, 0, len(headers))
-	for _, fh := range headers {
-		if fh.Size <= 0 {
-			chatFailure(w, http.StatusBadRequest, "EMPTY_FILE", "不能上传空文件")
-			return
-		}
-		if fh.Size > chatMaxAttachmentBytes {
-			chatFailure(w, http.StatusRequestEntityTooLarge, "FILE_TOO_LARGE", "单个文件不能超过 20MB")
-			return
-		}
-		baseName := strings.TrimSpace(path.Base(strings.ReplaceAll(fh.Filename, `\`, "/")))
-		if baseName == "" || baseName == "." || baseName == ".." || len(baseName) > 255 || strings.IndexFunc(baseName, unicode.IsControl) != -1 {
-			chatFailure(w, http.StatusBadRequest, "INVALID_FILENAME", "文件名无效")
-			return
-		}
-		file, err := fh.Open()
-		if err != nil {
-			chatFailure(w, http.StatusBadRequest, "FILE_OPEN_FAILED", "读取上传文件失败")
-			return
-		}
-		opened = append(opened, file)
-
-		mimeType := detectChatUploadMIME(fh.Header.Get("Content-Type"), baseName)
-		uploadFiles = append(uploadFiles, fileservice.File{
-			Name:        baseName,
-			ContentType: mimeType,
-			Size:        fh.Size,
-			Body:        file,
-		})
-		metas = append(metas, fileMeta{
-			name:     baseName,
-			mimeType: mimeType,
-			size:     fh.Size,
-			kind:     chatAttachmentKind(mimeType),
-		})
-	}
-
-	prefix := "chat/" + now.UTC().Format("2006/01/02")
-	out := newUploadResponse(w, r)
-	urls, err := s.fileUploader.Upload(r.Context(), uploadFiles, fileservice.UploadOptions{Prefix: prefix, OnProgress: out.progress})
-	if err != nil {
-		switch {
-		case errors.Is(err, fileservice.ErrPayloadTooLarge):
-			out.fail(http.StatusRequestEntityTooLarge, "FILE_TOO_LARGE", "上传文件超过大小限制")
-		case errors.Is(err, fileservice.ErrInvalidInput):
-			out.fail(http.StatusBadRequest, "INVALID_UPLOAD", "文件参数未通过校验")
-		case errors.Is(err, fileservice.ErrNotConfigured):
-			out.fail(http.StatusServiceUnavailable, "CHAT_UPLOAD_DISABLED", "后端尚未配置文件上传服务")
-		default:
-			s.log.Error("chat attachment upload failed", "error", err)
-			out.fail(http.StatusBadGateway, "CHAT_UPLOAD_FAILED", "文件上传服务暂时不可用，请稍后重试")
-		}
-		return
-	}
-
-	attachments := make([]store.ChatAttachment, len(urls))
-	for i, u := range urls {
-		attachments[i] = store.ChatAttachment{
-			URL:      u,
-			Name:     metas[i].name,
-			MimeType: metas[i].mimeType,
-			Size:     metas[i].size,
-			Kind:     metas[i].kind,
-		}
-	}
-	out.done("attachments", attachments)
-}
-
-func detectChatUploadMIME(headerValue, filename string) string {
-	if raw := strings.TrimSpace(headerValue); raw != "" {
-		if mt, _, err := mime.ParseMediaType(raw); err == nil && mt != "" && mt != "application/octet-stream" {
-			return mt
-		}
-	}
-	if ext := strings.ToLower(path.Ext(filename)); ext != "" {
-		if guessed := mime.TypeByExtension(ext); guessed != "" {
-			if mt, _, err := mime.ParseMediaType(guessed); err == nil && mt != "" {
-				return mt
-			}
-		}
-	}
-	return "application/octet-stream"
 }
 
 func (s *Server) chatUpdateReadState(w http.ResponseWriter, r *http.Request) {

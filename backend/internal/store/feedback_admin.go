@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strings"
 )
@@ -36,17 +37,21 @@ type AdminFeedbackUpdate struct {
 	AdminNote *string
 }
 
-const adminFeedbackColumns = `f.id, f.category, f.content, f.email, f.app_version, f.platform, f.status, f.created_at, f.updated_at,
+const adminFeedbackColumns = `f.id, f.category, f.content, f.email, f.app_version, f.platform, f.status, f.created_at, f.updated_at, f.attachments_json,
 	f.machine_id, f.admin_note, u.public_id, u.email, u.nickname`
 
 const adminFeedbackFrom = " FROM app_feedback f JOIN user_account u ON u.id = f.user_id"
 
 func scanAdminFeedback(row scanner) (AdminFeedback, error) {
 	var item AdminFeedback
+	var attachments string
 	err := row.Scan(&item.ID, &item.Category, &item.Content, &item.Email, &item.AppVersion, &item.Platform, &item.Status,
-		&item.CreatedAt, &item.UpdatedAt, &item.MachineID, &item.AdminNote, &item.User.PublicID, &item.User.Email, &item.User.Nickname)
+		&item.CreatedAt, &item.UpdatedAt, &attachments, &item.MachineID, &item.AdminNote, &item.User.PublicID, &item.User.Email, &item.User.Nickname)
 	if errors.Is(err, sql.ErrNoRows) {
 		return item, ErrNotFound
+	}
+	if err == nil {
+		err = json.Unmarshal([]byte(attachments), &item.Attachments)
 	}
 	return item, err
 }

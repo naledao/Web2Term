@@ -434,6 +434,8 @@ button:disabled { cursor: default; opacity: 0.55; }
 .admin-feedback__detail.is-empty-state, .admin-notes__editor.is-empty-state { display: grid; }
 .admin-feedback__detail > .admin-empty, .admin-notes__editor > .admin-empty { margin: auto; }
 .admin-detail__head { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; font-size: 12px; }
+.admin-feedback__attachments { display: grid; gap: 6px; margin-bottom: 16px; }
+.admin-feedback__attachments a { color: var(--accent); overflow-wrap: anywhere; }
 .admin-detail__content { margin: 14px 0 16px; max-width: 80ch; font-size: calc(var(--body) + 1px); line-height: 1.75; white-space: pre-wrap; overflow-wrap: anywhere; }
 .admin-detail__meta {
   display: grid;

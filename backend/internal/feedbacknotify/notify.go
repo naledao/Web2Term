@@ -78,6 +78,9 @@ func message(item store.Feedback, account, accountEmail string) (string, string)
 		fmt.Fprintf(&b, "客户端：%s\n", client)
 	}
 	fmt.Fprintf(&b, "提交时间：%s（UTC+8）\n", time.UnixMilli(item.CreatedAt).In(displayZone).Format("2006-01-02 15:04:05"))
+	if len(item.Attachments) > 0 {
+		fmt.Fprintf(&b, "附件：%d 个，请在管理后台查看。\n", len(item.Attachments))
+	}
 	b.WriteString("\n---------- 反馈内容 ----------\n")
 	b.WriteString(item.Content)
 	b.WriteString("\n------------------------------\n\n请在 Web2Term 管理后台的「反馈」中查看和处理。\n")

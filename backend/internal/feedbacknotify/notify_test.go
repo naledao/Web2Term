@@ -90,3 +90,12 @@ func TestNotifyWithoutAdministratorsSendsNothing(t *testing.T) {
 		t.Fatalf("lookup failure: %v %d", err, len(sender.messages))
 	}
 }
+
+func TestNotifyOnlyIncludesAttachmentCount(t *testing.T) {
+	feedback := item
+	feedback.Attachments = []store.Attachment{{Name: "private.log", URL: "https://example.invalid/private"}}
+	_, body := message(feedback, "", "")
+	if !strings.Contains(body, "附件：1 个") || strings.Contains(body, "private") {
+		t.Fatal(body)
+	}
+}

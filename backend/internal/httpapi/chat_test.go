@@ -311,3 +311,124 @@ func TestChatAPILivePushPaginationAndAdminSoftDelete(t *testing.T) {
 		t.Fatalf("deleted message leaked content/attachments: %+v", listBody.Items[0])
 	}
 }
+
+func TestChatMentionsAPIAndMembersEndpoint(t *testing.T) {
+	_, db := fixture(t)
+	mailer := &releaseNotesMail{}
+	accounts, err := auth.New(db, mailer, strings.Repeat("chat-mention-", 4))
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := New(db, accounts, slog.New(slog.NewTextHandler(io.Discard, nil)), WithChat(db))
+	defer api.Shutdown()
+
+	srv := httptest.NewServer(api.Handler())
+	defer srv.Close()
+
+	doJSON := func(method, path, body, token string) *http.Response {
+		t.Helper()
+		req, err := http.NewRequest(method, srv.URL+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+
+	login := func(email string) (string, int64, store.User) {
+		t.Helper()
+		resp := doJSON("POST", "/api/user/login/code", `{"email":"`+email+`"}`, "")
+		resp.Body.Close()
+		resp = doJSON("POST", "/api/user/login", `{"email":"`+email+`","code":"`+mailer.code+`"}`, "")
+		defer resp.Body.Close()
+		var out auth.LoginResponse
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || resp.StatusCode != 200 {
+			t.Fatalf("login failed: %d %v", resp.StatusCode, err)
+		}
+		uid, err := accounts.Introspect(context.Background(), "Bearer "+out.AccessToken)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out.AccessToken, uid, out.User
+	}
+
+	memberToken, _, memberUser := login("member@example.invalid")
+	adminToken, adminID, adminUser := login("admin@example.invalid")
+	if err := db.SetUserRole(context.Background(), adminID, "ADMIN"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Non-admin cannot send @all.
+	forbidAll := doJSON("POST", "/api/v1/chat/rooms/lobby/messages", `{"content":"@所有人 test","mentionAll":true}`, memberToken)
+	forbidAll.Body.Close()
+	if forbidAll.StatusCode != 403 {
+		t.Fatalf("expected 403 for non-admin mentionAll, got %d", forbidAll.StatusCode)
+	}
+
+	// Admin mentions member and @all.
+	sendBody := fmt.Sprintf(`{"content":"@所有人 @%s 大家好","mentionPublicIds":[%q],"mentionAll":true}`, memberUser.Nickname, memberUser.PublicID)
+	sendResp := doJSON("POST", "/api/v1/chat/rooms/lobby/messages", sendBody, adminToken)
+	defer sendResp.Body.Close()
+	if sendResp.StatusCode != 201 {
+		b, _ := io.ReadAll(sendResp.Body)
+		t.Fatalf("expected 201, got %d %s", sendResp.StatusCode, b)
+	}
+	var created store.ChatMessage
+	if err := json.NewDecoder(sendResp.Body).Decode(&created); err != nil {
+		t.Fatal(err)
+	}
+	if !created.MentionAll || len(created.Mentions) != 1 || created.Mentions[0].PublicID != memberUser.PublicID {
+		t.Fatalf("unexpected created mentions: %+v", created)
+	}
+
+	// Room overview reports unread mention for member.
+	ovResp := doJSON("GET", "/api/v1/chat/rooms/lobby", "", memberToken)
+	defer ovResp.Body.Close()
+	var ov struct {
+		UnreadCount             int     `json:"unreadCount"`
+		UnreadMentionCount      int     `json:"unreadMentionCount"`
+		UnreadMentionMessageIDs []int64 `json:"unreadMentionMessageIds"`
+	}
+	if err := json.NewDecoder(ovResp.Body).Decode(&ov); err != nil || ovResp.StatusCode != 200 {
+		t.Fatalf("overview failed: %d %v", ovResp.StatusCode, err)
+	}
+	if ov.UnreadCount != 1 || ov.UnreadMentionCount != 1 || len(ov.UnreadMentionMessageIDs) != 1 || ov.UnreadMentionMessageIDs[0] != created.ID {
+		t.Fatalf("unexpected overview mentions: %+v", ov)
+	}
+
+	// Members endpoint lists speakers cleanly.
+	memResp := doJSON("GET", "/api/v1/chat/rooms/lobby/members?limit=20", "", memberToken)
+	defer memResp.Body.Close()
+	var memBody struct {
+		Items []store.ChatMember `json:"items"`
+	}
+	if err := json.NewDecoder(memResp.Body).Decode(&memBody); err != nil || memResp.StatusCode != 200 {
+		t.Fatalf("members failed: %d %v", memResp.StatusCode, err)
+	}
+	if len(memBody.Items) != 1 || memBody.Items[0].PublicID != adminUser.PublicID {
+		t.Fatalf("unexpected members response: %+v", memBody.Items)
+	}
+
+	// Members endpoint enforces per-user rate limit.
+	var limited int
+	for i := 0; i < chatMembersMaxPerWindow+5; i++ {
+		r := doJSON("GET", "/api/v1/chat/rooms/lobby/members?limit=20", "", memberToken)
+		status := r.StatusCode
+		r.Body.Close()
+		if status == http.StatusTooManyRequests {
+			limited++
+		}
+	}
+	if limited == 0 {
+		t.Fatalf("expected members endpoint to rate-limit bursts")
+	}
+}

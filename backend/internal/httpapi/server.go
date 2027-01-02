@@ -110,6 +110,7 @@ func (s *Server) Handler() http.Handler {
 		mux.Handle("/api/v1/admin/release-notes/", s.releaseNotes)
 	}
 	if s.feedback != nil {
+		mux.HandleFunc("POST /api/v1/feedback/attachments", s.uploadFeedbackAttachment)
 		mux.HandleFunc("POST /api/v1/feedback", s.createFeedback)
 		mux.HandleFunc("GET /api/v1/feedback", s.listFeedback)
 	}
@@ -153,6 +154,7 @@ func (s *Server) Handler() http.Handler {
 	}
 	if s.chat != nil {
 		mux.HandleFunc("GET /api/v1/chat/rooms/{roomId}", s.chatGetRoom)
+		mux.HandleFunc("GET /api/v1/chat/rooms/{roomId}/members", s.chatListMembers)
 		mux.HandleFunc("GET /api/v1/chat/rooms/{roomId}/messages", s.chatListMessages)
 		mux.HandleFunc("GET /api/v1/chat/rooms/{roomId}/sync", s.chatSyncMessages)
 		mux.HandleFunc("POST /api/v1/chat/rooms/{roomId}/messages", s.chatSendMessage)

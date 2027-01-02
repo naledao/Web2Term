@@ -127,6 +127,20 @@ func (h *chatHub) onlineUsers(roomID string) int {
 	return len(h.userCounts[roomID])
 }
 
+func (h *chatHub) onlineUserIDs(roomID string) []int64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	users := h.userCounts[roomID]
+	if len(users) == 0 {
+		return nil
+	}
+	ids := make([]int64, 0, len(users))
+	for id := range users {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
 // broadcast serializes event once and fans it out non-blockingly to every client in roomID.
 // Slow clients whose send buffer is full are disconnected outside the lock so they never stall others.
 func (h *chatHub) broadcast(roomID string, event any) {

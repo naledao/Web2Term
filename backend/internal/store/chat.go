@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 )
 
 const DefaultChatRoomID = "lobby"
@@ -20,12 +21,19 @@ type ChatRoom struct {
 	CreatedAt   int64  `json:"createdAt"`
 }
 
-type ChatAttachment struct {
-	URL      string `json:"url"`
-	Name     string `json:"name"`
-	MimeType string `json:"mimeType"`
-	Size     int64  `json:"size"`
-	Kind     string `json:"kind"` // "image" or "file"
+type ChatAttachment = Attachment
+
+type ChatMention struct {
+	PublicID string `json:"publicId"`
+	Nickname string `json:"nickname"`
+}
+
+type ChatMember struct {
+	PublicID  string  `json:"publicId"`
+	Nickname  string  `json:"nickname"`
+	AvatarURL *string `json:"avatarUrl"`
+	Role      string  `json:"role"`
+	Online    bool    `json:"online"`
 }
 
 type ChatSender struct {
@@ -49,6 +57,8 @@ type ChatMessage struct {
 	Sender      ChatSender        `json:"sender"`
 	Content     string            `json:"content"`
 	Attachments []ChatAttachment  `json:"attachments"`
+	Mentions    []ChatMention     `json:"mentions,omitempty"`
+	MentionAll  bool              `json:"mentionAll,omitempty"`
 	ReplyTo     *ChatReplyPreview `json:"replyTo,omitempty"`
 	CreatedAt   int64             `json:"createdAt"`
 	Deleted     bool              `json:"deleted"`
@@ -56,9 +66,11 @@ type ChatMessage struct {
 }
 
 type ChatMessageInput struct {
-	Content     string
-	Attachments []ChatAttachment
-	ReplyToID   *int64
+	Content          string
+	Attachments      []ChatAttachment
+	ReplyToID        *int64
+	MentionPublicIDs []string
+	MentionAll       bool
 }
 
 type ChatDeleteResult struct {
@@ -160,6 +172,53 @@ func (s *Store) CreateChatMessage(ctx context.Context, roomID string, userID int
 		return ChatMessage{}, err
 	}
 
+	if input.MentionAll && containsChatMentionToken(input.Content, "@所有人") {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT OR IGNORE INTO chat_message_mention (message_id, target_user_id, display_nickname)
+			VALUES (?, NULL, '所有人')`, id); err != nil {
+			return ChatMessage{}, err
+		}
+	}
+	if len(input.MentionPublicIDs) > 0 {
+		seen := make(map[string]struct{}, len(input.MentionPublicIDs))
+		for _, rawPubID := range input.MentionPublicIDs {
+			pubID := strings.TrimSpace(rawPubID)
+			if pubID == "" {
+				continue
+			}
+			if _, dup := seen[pubID]; dup {
+				continue
+			}
+			seen[pubID] = struct{}{}
+			var targetID int64
+			var targetEmail, targetNick string
+			err := tx.QueryRowContext(ctx,
+				`SELECT id, email, nickname FROM user_account WHERE public_id = ? AND enabled = 1`,
+				pubID,
+			).Scan(&targetID, &targetEmail, &targetNick)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return ChatMessage{}, err
+			}
+			if targetID == userID {
+				continue
+			}
+			displayName := chatDisplayName(targetNick, targetEmail)
+			if !contentMentionsTarget(input.Content, displayName, targetNick, pubID) {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, `
+				INSERT OR IGNORE INTO chat_message_mention (message_id, target_user_id, display_nickname)
+				VALUES (?, ?, ?)`,
+				id, targetID, displayName,
+			); err != nil {
+				return ChatMessage{}, err
+			}
+		}
+	}
+
 	// Sender has implicitly read up to their own newly posted message.
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO chat_read_state (user_id, room_id, last_read_message_id, updated_at)
@@ -176,6 +235,11 @@ func (s *Store) CreateChatMessage(ctx context.Context, roomID string, userID int
 	if err != nil {
 		return ChatMessage{}, err
 	}
+	msgs := []ChatMessage{msg}
+	if err := attachChatMentions(ctx, tx, msgs); err != nil {
+		return ChatMessage{}, err
+	}
+	msg = msgs[0]
 	if err := tx.Commit(); err != nil {
 		return ChatMessage{}, err
 	}
@@ -223,6 +287,9 @@ func (s *Store) ListChatMessages(ctx context.Context, roomID string, beforeID in
 		items = items[:limit]
 	}
 	slices.Reverse(items)
+	if err := attachChatMentions(ctx, s.db, items); err != nil {
+		return nil, false, err
+	}
 	return items, hasMore, nil
 }
 
@@ -291,6 +358,9 @@ func (s *Store) SyncChatMessages(ctx context.Context, roomID string, afterID, de
 		if err != nil {
 			return nil, nil, false, err
 		}
+	}
+	if err := attachChatMentions(ctx, s.db, items); err != nil {
+		return nil, nil, false, err
 	}
 	return items, deletedIDs, hasMore, nil
 }
@@ -378,6 +448,11 @@ func (s *Store) RestoreChatMessage(ctx context.Context, messageID, adminUserID, 
 	if err != nil {
 		return ChatMessage{}, false, err
 	}
+	msgs := []ChatMessage{msg}
+	if err := attachChatMentions(ctx, tx, msgs); err != nil {
+		return ChatMessage{}, false, err
+	}
+	msg = msgs[0]
 	if err := tx.Commit(); err != nil {
 		return ChatMessage{}, false, err
 	}
@@ -399,9 +474,11 @@ func (s *Store) ListRestoredChatMessages(ctx context.Context, roomID string, thr
 		return nil, false, err
 	}
 	defer rows.Close()
+	hasMore := false
 	for rows.Next() {
 		if len(items) == limit {
-			return items, true, nil
+			hasMore = true
+			break
 		}
 		msg, err := scanChatMessage(rows)
 		if err != nil {
@@ -409,7 +486,14 @@ func (s *Store) ListRestoredChatMessages(ctx context.Context, roomID string, thr
 		}
 		items = append(items, msg)
 	}
-	return items, false, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	rows.Close()
+	if err := attachChatMentions(ctx, s.db, items); err != nil {
+		return nil, false, err
+	}
+	return items, hasMore, nil
 }
 
 func (s *Store) GetChatReadState(ctx context.Context, userID int64, roomID string) (int64, int, error) {
@@ -448,6 +532,371 @@ func (s *Store) UpdateChatReadState(ctx context.Context, userID int64, roomID st
 		userID, roomID, lastReadMessageID, now,
 	).Scan(&saved)
 	return saved, err
+}
+
+// ListUnreadChatMentions returns the count and oldest message IDs (up to limit) of
+// unread messages in roomID that mention userID directly or via @所有人.
+func (s *Store) ListUnreadChatMentions(ctx context.Context, userID int64, roomID string, afterMessageID int64, limit int) (int, []int64, error) {
+	if _, err := s.GetChatRoom(ctx, roomID); err != nil {
+		return 0, nil, err
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	// When the user has never read this room (afterMessageID == 0), do not flood them
+	// with historical @所有人 announcements posted before their account existed.
+	var mentionAllFloorMs int64
+	if afterMessageID == 0 {
+		var createdAtRaw string
+		err := s.db.QueryRowContext(ctx, `SELECT created_at FROM user_account WHERE id = ?`, userID).Scan(&createdAtRaw)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return 0, nil, err
+		}
+		if parsed, ok := parseSQLiteTimestampMillis(createdAtRaw); ok {
+			mentionAllFloorMs = parsed
+		}
+	}
+	var total int
+	err := s.db.QueryRowContext(ctx, `
+		SELECT COUNT(DISTINCT m.id)
+		FROM chat_message m
+		JOIN chat_message_mention mm ON mm.message_id = m.id
+		WHERE m.room_id = ?
+		  AND m.id > ?
+		  AND m.deleted_at IS NULL
+		  AND m.user_id != ?
+		  AND (mm.target_user_id = ? OR (mm.target_user_id IS NULL AND (? > 0 OR m.created_at >= ?)))`,
+		roomID, afterMessageID, userID, userID, afterMessageID, mentionAllFloorMs,
+	).Scan(&total)
+	if err != nil {
+		return 0, nil, err
+	}
+	if total == 0 {
+		return 0, []int64{}, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT DISTINCT m.id
+		FROM chat_message m
+		JOIN chat_message_mention mm ON mm.message_id = m.id
+		WHERE m.room_id = ?
+		  AND m.id > ?
+		  AND m.deleted_at IS NULL
+		  AND m.user_id != ?
+		  AND (mm.target_user_id = ? OR (mm.target_user_id IS NULL AND (? > 0 OR m.created_at >= ?)))
+		ORDER BY m.id ASC
+		LIMIT ?`,
+		roomID, afterMessageID, userID, userID, afterMessageID, mentionAllFloorMs, limit,
+	)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer rows.Close()
+	ids := make([]int64, 0, min(total, limit))
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return 0, nil, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, nil, err
+	}
+	return total, ids, nil
+}
+
+// ListChatMembers returns currently online members and recent speakers in roomID.
+// Search matches only the public display name (never raw unmasked emails) or publicId.
+func (s *Store) ListChatMembers(ctx context.Context, roomID string, onlineUserIDs []int64, query string, limit int) ([]ChatMember, error) {
+	if _, err := s.GetChatRoom(ctx, roomID); err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = 20
+	}
+
+	type memberEntry struct {
+		member    ChatMember
+		lastMsgID int64
+	}
+	entries := make(map[int64]*memberEntry)
+
+	needle := strings.ToLower(strings.TrimSpace(query))
+	speakerLimit := 200
+	if needle != "" {
+		speakerLimit = 2000
+	}
+
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT u.id, u.public_id, u.email, u.nickname, u.avatar_url, u.role, MAX(m.id) AS last_msg_id
+		FROM chat_message m
+		JOIN user_account u ON u.id = m.user_id
+		WHERE m.room_id = ? AND m.deleted_at IS NULL AND u.enabled = 1
+		GROUP BY u.id
+		ORDER BY last_msg_id DESC
+		LIMIT ?`,
+		roomID, speakerLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var (
+			uid       int64
+			pubID     string
+			email     string
+			nick      string
+			avatarURL *string
+			role      string
+			lastMsgID int64
+		)
+		if err := rows.Scan(&uid, &pubID, &email, &nick, &avatarURL, &role, &lastMsgID); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		entries[uid] = &memberEntry{
+			member: ChatMember{
+				PublicID:  pubID,
+				Nickname:  chatDisplayName(nick, email),
+				AvatarURL: avatarURL,
+				Role:      role,
+			},
+			lastMsgID: lastMsgID,
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+
+	if len(onlineUserIDs) > 0 {
+		onlineSet := make(map[int64]struct{}, len(onlineUserIDs))
+		missing := make([]int64, 0, len(onlineUserIDs))
+		for _, uid := range onlineUserIDs {
+			if uid <= 0 {
+				continue
+			}
+			if _, seen := onlineSet[uid]; seen {
+				continue
+			}
+			onlineSet[uid] = struct{}{}
+			if entry, ok := entries[uid]; ok {
+				entry.member.Online = true
+			} else {
+				missing = append(missing, uid)
+			}
+		}
+		const batchSize = 500
+		for start := 0; start < len(missing); start += batchSize {
+			end := min(start+batchSize, len(missing))
+			batch := missing[start:end]
+			args := make([]any, len(batch))
+			placeholders := make([]string, len(batch))
+			for i, uid := range batch {
+				args[i] = uid
+				placeholders[i] = "?"
+			}
+			onlineRows, err := s.db.QueryContext(ctx,
+				`SELECT id, public_id, email, nickname, avatar_url, role FROM user_account WHERE enabled = 1 AND id IN (`+strings.Join(placeholders, ",")+`)`,
+				args...,
+			)
+			if err != nil {
+				return nil, err
+			}
+			for onlineRows.Next() {
+				var (
+					uid       int64
+					pubID     string
+					email     string
+					nick      string
+					avatarURL *string
+					role      string
+				)
+				if err := onlineRows.Scan(&uid, &pubID, &email, &nick, &avatarURL, &role); err != nil {
+					onlineRows.Close()
+					return nil, err
+				}
+				entries[uid] = &memberEntry{
+					member: ChatMember{
+						PublicID:  pubID,
+						Nickname:  chatDisplayName(nick, email),
+						AvatarURL: avatarURL,
+						Role:      role,
+						Online:    true,
+					},
+				}
+			}
+			if err := onlineRows.Err(); err != nil {
+				onlineRows.Close()
+				return nil, err
+			}
+			onlineRows.Close()
+		}
+	}
+
+	list := make([]*memberEntry, 0, len(entries))
+	for _, entry := range entries {
+		if needle != "" {
+			if !strings.Contains(strings.ToLower(entry.member.Nickname), needle) &&
+				!strings.Contains(strings.ToLower(entry.member.PublicID), needle) {
+				continue
+			}
+		}
+		list = append(list, entry)
+	}
+
+	slices.SortFunc(list, func(a, b *memberEntry) int {
+		if a.member.Online != b.member.Online {
+			if a.member.Online {
+				return -1
+			}
+			return 1
+		}
+		if a.lastMsgID != b.lastMsgID {
+			if a.lastMsgID > b.lastMsgID {
+				return -1
+			}
+			return 1
+		}
+		if c := strings.Compare(strings.ToLower(a.member.Nickname), strings.ToLower(b.member.Nickname)); c != 0 {
+			return c
+		}
+		return strings.Compare(a.member.PublicID, b.member.PublicID)
+	})
+
+	if len(list) > limit {
+		list = list[:limit]
+	}
+	out := make([]ChatMember, len(list))
+	for i, entry := range list {
+		out[i] = entry.member
+	}
+	return out, nil
+}
+
+func isWordByteBeforeAt(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '.' || b == '-'
+}
+
+// containsChatMentionToken checks that token (e.g. "@nickname" or "@所有人") appears in
+// content at a valid @ boundary, preventing ghost mentions with empty or unrelated text.
+func containsChatMentionToken(content, token string) bool {
+	if token == "" || content == "" {
+		return false
+	}
+	offset := 0
+	for {
+		idx := strings.Index(content[offset:], token)
+		if idx < 0 {
+			return false
+		}
+		pos := offset + idx
+		if pos == 0 || !isWordByteBeforeAt(content[pos-1]) {
+			return true
+		}
+		offset = pos + 1
+	}
+}
+
+func contentMentionsTarget(content, displayName, rawNick, publicID string) bool {
+	if containsChatMentionToken(content, "@"+displayName) {
+		return true
+	}
+	trimmedNick := strings.TrimSpace(rawNick)
+	if trimmedNick != "" && trimmedNick != displayName && containsChatMentionToken(content, "@"+trimmedNick) {
+		return true
+	}
+	shortID := strings.TrimSpace(publicID)
+	if len(shortID) > 10 {
+		shortID = shortID[:10]
+	}
+	if shortID != "" && strings.Contains(content, "("+shortID+")") && strings.Contains(content, "@") {
+		return true
+	}
+	return false
+}
+
+func parseSQLiteTimestampMillis(raw string) (int64, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, false
+	}
+	for _, layout := range []string{time.RFC3339Nano, "2006-01-02 15:04:05.999", "2006-01-02 15:04:05"} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.UnixMilli(), true
+		}
+	}
+	return 0, false
+}
+
+type chatQueryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+func attachChatMentions(ctx context.Context, q chatQueryer, items []ChatMessage) error {
+	if len(items) == 0 {
+		return nil
+	}
+	byID := make(map[int64]*ChatMessage, len(items))
+	args := make([]any, 0, len(items))
+	placeholders := make([]string, 0, len(items))
+	for i := range items {
+		if items[i].Deleted {
+			continue
+		}
+		byID[items[i].ID] = &items[i]
+		args = append(args, items[i].ID)
+		placeholders = append(placeholders, "?")
+	}
+	if len(args) == 0 {
+		return nil
+	}
+	rows, err := q.QueryContext(ctx, `
+		SELECT mm.message_id, mm.target_user_id, COALESCE(u.public_id, ''), mm.display_nickname, COALESCE(u.nickname, ''), COALESCE(u.email, '')
+		FROM chat_message_mention mm
+		LEFT JOIN user_account u ON u.id = mm.target_user_id
+		WHERE mm.message_id IN (`+strings.Join(placeholders, ",")+`)
+		ORDER BY mm.id ASC`,
+		args...,
+	)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			messageID   int64
+			targetID    sql.NullInt64
+			publicID    string
+			displayNick string
+			userNick    string
+			userEmail   string
+		)
+		if err := rows.Scan(&messageID, &targetID, &publicID, &displayNick, &userNick, &userEmail); err != nil {
+			return err
+		}
+		msg := byID[messageID]
+		if msg == nil {
+			continue
+		}
+		if !targetID.Valid {
+			msg.MentionAll = true
+			continue
+		}
+		if publicID == "" {
+			continue
+		}
+		nick := strings.TrimSpace(displayNick)
+		if nick == "" {
+			nick = chatDisplayName(userNick, userEmail)
+		}
+		msg.Mentions = append(msg.Mentions, ChatMention{
+			PublicID: publicID,
+			Nickname: nick,
+		})
+	}
+	return rows.Err()
 }
 
 type chatRowScanner interface {

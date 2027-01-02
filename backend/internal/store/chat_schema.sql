@@ -30,6 +30,9 @@ CREATE TABLE IF NOT EXISTS chat_message (
 CREATE INDEX IF NOT EXISTS idx_chat_message_room_id
     ON chat_message (room_id, id DESC);
 
+CREATE INDEX IF NOT EXISTS idx_chat_message_room_user_id
+    ON chat_message (room_id, user_id, id DESC);
+
 CREATE INDEX IF NOT EXISTS idx_chat_message_room_deleted
     ON chat_message (room_id, deleted_at)
     WHERE deleted_at IS NOT NULL;
@@ -57,3 +60,17 @@ CREATE TABLE IF NOT EXISTS chat_read_state (
     FOREIGN KEY (user_id) REFERENCES user_account (id) ON DELETE CASCADE,
     FOREIGN KEY (room_id) REFERENCES chat_room (id) ON DELETE CASCADE
 );
+
+-- Structured @mentions (target_user_id IS NULL denotes @所有人).
+CREATE TABLE IF NOT EXISTS chat_message_mention (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_id       INTEGER NOT NULL REFERENCES chat_message (id) ON DELETE CASCADE,
+    target_user_id   INTEGER REFERENCES user_account (id) ON DELETE CASCADE,
+    display_nickname TEXT NOT NULL DEFAULT ''
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_mention_msg_user
+    ON chat_message_mention (message_id, COALESCE(target_user_id, 0));
+
+CREATE INDEX IF NOT EXISTS idx_chat_mention_target
+    ON chat_message_mention (target_user_id, message_id DESC);

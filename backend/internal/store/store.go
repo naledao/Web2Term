@@ -199,6 +199,26 @@ func initialize(ctx context.Context, db *sql.DB) error {
 			return fmt.Errorf("cannot migrate release note platforms: %w", err)
 		}
 	}
+	// Allow older binaries to keep inserting text-only feedback during rollback.
+	var hasFeedbackAttachments bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM pragma_table_info('app_feedback') WHERE name = 'attachments_json')`).Scan(&hasFeedbackAttachments); err != nil {
+		return fmt.Errorf("cannot inspect feedback attachments: %w", err)
+	}
+	if !hasFeedbackAttachments {
+		if _, err := tx.ExecContext(ctx, "ALTER TABLE app_feedback ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]'"); err != nil {
+			return fmt.Errorf("cannot migrate feedback attachments: %w", err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS feedback_upload (
+		id TEXT PRIMARY KEY,
+		user_id INTEGER NOT NULL REFERENCES user_account(id) ON DELETE CASCADE,
+		attachment_json TEXT NOT NULL,
+		created_at INTEGER NOT NULL
+	);
+	CREATE INDEX IF NOT EXISTS idx_feedback_upload_created ON feedback_upload(created_at);`); err != nil {
+		return fmt.Errorf("cannot initialize pending feedback uploads: %w", err)
+	}
 	if _, err := tx.ExecContext(ctx, deepSeekModelSchema); err != nil {
 		return fmt.Errorf("cannot initialize DeepSeek model config schema: %w", err)
 	}

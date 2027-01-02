@@ -205,3 +205,145 @@ func TestChatStoreLifecycleAndSoftDelete(t *testing.T) {
 		t.Fatalf("expected audit fields preserved in DB, got content=%q deletedBy=%d reason=%q", storedContent, deletedBy, reason)
 	}
 }
+
+func TestChatMentionsAndMembers(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(ctx, filepath.Join(t.TempDir(), "chat-mentions.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	if _, err := db.db.ExecContext(ctx, `INSERT INTO user_account (id, public_id, email, nickname, role, enabled) VALUES
+		(1, 'usr_11111111111111111111111111111111', 'secret12345@qq.com', 'secret12345@qq.com', 'USER', 1),
+		(2, 'usr_22222222222222222222222222222222', 'niba@example.invalid', '泥巴', 'ADMIN', 1),
+		(3, 'usr_33333333333333333333333333333333', 'lurker@example.invalid', '潜水员', 'USER', 1),
+		(4, 'usr_44444444444444444444444444444444', 'disabled@example.invalid', '禁用号', 'USER', 0)`); err != nil {
+		t.Fatal(err)
+	}
+
+	const room = DefaultChatRoomID
+	m1, err := db.CreateChatMessage(ctx, room, 2, ChatMessageInput{
+		Content:          "@se***@qq.com 晚上好",
+		MentionPublicIDs: []string{"usr_11111111111111111111111111111111", "usr_11111111111111111111111111111111", "usr_44444444444444444444444444444444"},
+	}, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m1.Mentions) != 1 || m1.Mentions[0].PublicID != "usr_11111111111111111111111111111111" || m1.Mentions[0].Nickname != "se***@qq.com" || m1.MentionAll {
+		t.Fatalf("unexpected m1 mentions: %+v", m1)
+	}
+
+	m2, err := db.CreateChatMessage(ctx, room, 2, ChatMessageInput{
+		Content:          "@所有人 @se***@qq.com 发版啦",
+		MentionPublicIDs: []string{"usr_11111111111111111111111111111111"},
+		MentionAll:       true,
+	}, 2000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !m2.MentionAll || len(m2.Mentions) != 1 {
+		t.Fatalf("unexpected m2 mentions: %+v", m2)
+	}
+
+	// User 1 has 2 unread mentions (m2 counted once despite both @all and direct mention).
+	total, ids, err := db.ListUnreadChatMentions(ctx, 1, room, 0, 50)
+	if err != nil || total != 2 || len(ids) != 2 || ids[0] != m1.ID || ids[1] != m2.ID {
+		t.Fatalf("unexpected unread mentions for user 1: total=%d ids=%v err=%v", total, ids, err)
+	}
+	// Sender (user 2) does not get self-mention unread count even on @all.
+	totalSelf, idsSelf, err := db.ListUnreadChatMentions(ctx, 2, room, 0, 50)
+	if err != nil || totalSelf != 0 || len(idsSelf) != 0 {
+		t.Fatalf("sender should not count own mentions: total=%d ids=%v err=%v", totalSelf, idsSelf, err)
+	}
+
+	// Soft-deleting m1 hides its mentions and drops it from unread mentions; restoring brings them back.
+	if _, err := db.SoftDeleteChatMessage(ctx, m1.ID, 2, "cleanup", 3000); err != nil {
+		t.Fatal(err)
+	}
+	total, ids, err = db.ListUnreadChatMentions(ctx, 1, room, 0, 50)
+	if err != nil || total != 1 || len(ids) != 1 || ids[0] != m2.ID {
+		t.Fatalf("deleted mention still counted: total=%d ids=%v err=%v", total, ids, err)
+	}
+	listed, _, err := db.ListChatMessages(ctx, room, 0, 10)
+	if err != nil || len(listed) != 2 || len(listed[0].Mentions) != 0 || listed[0].MentionAll || !listed[1].MentionAll {
+		t.Fatalf("unexpected listed mentions after soft delete: %+v %v", listed, err)
+	}
+	restored, changed, err := db.RestoreChatMessage(ctx, m1.ID, 2, 4000)
+	if err != nil || !changed || len(restored.Mentions) != 1 {
+		t.Fatalf("restored message lost mentions: %+v changed=%v err=%v", restored, changed, err)
+	}
+	total, ids, err = db.ListUnreadChatMentions(ctx, 1, room, 0, 50)
+	if err != nil || total != 2 || len(ids) != 2 {
+		t.Fatalf("restored mention not recounted: total=%d ids=%v err=%v", total, ids, err)
+	}
+
+	// Members list: online user 1 + speaker user 2; offline non-speaker user 3 excluded; raw email cannot be probed.
+	members, err := db.ListChatMembers(ctx, room, []int64{1}, "", 20)
+	if err != nil || len(members) != 2 || members[0].PublicID != "usr_11111111111111111111111111111111" || !members[0].Online || members[1].PublicID != "usr_22222222222222222222222222222222" || members[1].Online {
+		t.Fatalf("unexpected members ordering: %+v %v", members, err)
+	}
+	probed, err := db.ListChatMembers(ctx, room, []int64{1}, "secret12345", 20)
+	if err != nil || len(probed) != 0 {
+		t.Fatalf("raw unmasked email must not be searchable: %+v %v", probed, err)
+	}
+	byID, err := db.ListChatMembers(ctx, room, []int64{1}, "usr_111111", 20)
+	if err != nil || len(byID) != 1 || byID[0].Nickname != "se***@qq.com" {
+		t.Fatalf("expected publicId search hit: %+v %v", byID, err)
+	}
+
+	// Ghost mentions (text missing @token) and self-mentions are ignored.
+	mGhost, err := db.CreateChatMessage(ctx, room, 2, ChatMessageInput{
+		Content:          "普通文本没有提及任何人",
+		MentionPublicIDs: []string{"usr_11111111111111111111111111111111", "usr_22222222222222222222222222222222"},
+		MentionAll:       true,
+	}, 5000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mGhost.Mentions) != 0 || mGhost.MentionAll {
+		t.Fatalf("ghost mentions must not be persisted: %+v", mGhost)
+	}
+	mSelf, err := db.CreateChatMessage(ctx, room, 2, ChatMessageInput{
+		Content:          "@泥巴 自言自语",
+		MentionPublicIDs: []string{"usr_22222222222222222222222222222222"},
+	}, 6000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mSelf.Mentions) != 0 {
+		t.Fatalf("self mention must not be persisted: %+v", mSelf)
+	}
+
+	// Newcomer (user 3, never read room) does not get unread @all count from announcements posted before account creation.
+	totalNewcomerOld, idsNewcomerOld, err := db.ListUnreadChatMentions(ctx, 3, room, 0, 50)
+	if err != nil || totalNewcomerOld != 0 || len(idsNewcomerOld) != 0 {
+		t.Fatalf("newcomer should not receive pre-signup @all mentions: total=%d ids=%v err=%v", totalNewcomerOld, idsNewcomerOld, err)
+	}
+	// Announcements posted after account creation DO count for the newcomer.
+	futureMs := int64(4_000_000_000_000)
+	mFutureAll, err := db.CreateChatMessage(ctx, room, 2, ChatMessageInput{
+		Content:    "@所有人 新公告",
+		MentionAll: true,
+	}, futureMs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	totalNewcomerNew, idsNewcomerNew, err := db.ListUnreadChatMentions(ctx, 3, room, 0, 50)
+	if err != nil || totalNewcomerNew != 1 || len(idsNewcomerNew) != 1 || idsNewcomerNew[0] != mFutureAll.ID {
+		t.Fatalf("newcomer should receive post-signup @all mentions: total=%d ids=%v err=%v", totalNewcomerNew, idsNewcomerNew, err)
+	}
+
+	// Speaker whose only message is soft-deleted does not show up in offline speakers list.
+	mLurker, err := db.CreateChatMessage(ctx, room, 3, ChatMessageInput{Content: "冒泡"}, futureMs+1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SoftDeleteChatMessage(ctx, mLurker.ID, 2, "spam", futureMs+2000); err != nil {
+		t.Fatal(err)
+	}
+	afterDelMembers, err := db.ListChatMembers(ctx, room, nil, "潜水员", 20)
+	if err != nil || len(afterDelMembers) != 0 {
+		t.Fatalf("speaker with only deleted messages should not appear offline: %+v %v", afterDelMembers, err)
+	}
+}

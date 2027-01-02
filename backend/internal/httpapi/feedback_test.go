@@ -1,11 +1,14 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
+	"mime/multipart"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -171,5 +174,86 @@ func TestStoredFeedbackNotifiesAdministratorsAfterResponding(t *testing.T) {
 	user, err := db.UserByID(t.Context(), <-notifier.users)
 	if err != nil || user.Email != "owner@example.invalid" {
 		t.Fatalf("notified user: %+v %v", user, err)
+	}
+}
+
+func TestFeedbackPreuploadAndSubmit(t *testing.T) {
+	f := newAdminFixture(t)
+	owner, _ := f.login("owner@example.invalid")
+	admin, adminID := f.login("admin@example.invalid")
+	if err := f.db.SetUserRole(t.Context(), adminID, "ADMIN"); err != nil {
+		t.Fatal(err)
+	}
+	const path = "/api/v1/feedback"
+	upload := func(token string, data ...string) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		form := multipart.NewWriter(&buf)
+		for _, content := range data {
+			part, err := form.CreateFormFile("files", "截图.png")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _ = io.WriteString(part, content)
+		}
+		_ = form.Close()
+		req := httptest.NewRequest("POST", path+"/attachments?stream=1", &buf)
+		req.Header.Set("Content-Type", form.FormDataContentType())
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		w := httptest.NewRecorder()
+		f.api.Handler().ServeHTTP(w, req)
+		return w
+	}
+	if w := upload("", "x"); w.Code != 401 {
+		t.Fatalf("anonymous: %d", w.Code)
+	}
+	if w := upload(owner, "x"); w.Code != 503 {
+		t.Fatalf("disabled: %d", w.Code)
+	}
+	uploader := &stubFileUploader{}
+	WithFileUploader(uploader)(f.api)
+	for _, files := range [][]string{{}, {""}, {"x", "y"}} {
+		if w := upload(owner, files...); w.Code != 400 {
+			t.Fatalf("invalid files: %d %s", w.Code, w.Body)
+		}
+	}
+	w := upload(owner, "bytes")
+	var done struct {
+		Type        string
+		Attachments []struct{ ID string }
+	}
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &done) != nil || done.Type != "done" ||
+		len(done.Attachments) != 1 || done.Attachments[0].ID == "" || len(uploader.names) != 1 ||
+		!strings.HasPrefix(uploader.prefix, "feedback/") {
+		t.Fatalf("preupload: %d %s", w.Code, w.Body)
+	}
+	if w := f.call("GET", path, "", owner); !strings.Contains(w.Body.String(), `"total":0`) {
+		t.Fatalf("preupload created feedback: %s", w.Body)
+	}
+	id := done.Attachments[0].ID
+	body := `{"category":"bug","content":"说明","attachmentIds":["` + id + `"]}`
+	if w := f.call("POST", path, body, admin); w.Code != 400 || !strings.Contains(w.Body.String(), "INVALID_FEEDBACK_ATTACHMENT") {
+		t.Fatalf("foreign ID: %d %s", w.Code, w.Body)
+	}
+	w = f.call("POST", path, body, owner)
+	var item store.Feedback
+	if w.Code != 201 || json.Unmarshal(w.Body.Bytes(), &item) != nil || len(item.Attachments) != 1 ||
+		item.Attachments[0].Name != "截图.png" || item.Attachments[0].Size != 5 || item.Attachments[0].Kind != "image" ||
+		strings.Contains(w.Body.String(), id) {
+		t.Fatalf("submit: %d %s", w.Code, w.Body)
+	}
+	if w := f.call("POST", path, body, owner); w.Code != 400 {
+		t.Fatalf("replay: %d", w.Code)
+	}
+	for _, url := range []string{path, "/api/v1/admin/feedback", "/api/v1/admin/feedback/" + strconv.FormatInt(item.ID, 10)} {
+		token := admin
+		if url == path {
+			token = owner
+		}
+		w := f.call("GET", url, "", token)
+		if w.Code != 200 || !strings.Contains(w.Body.String(), item.Attachments[0].URL) {
+			t.Fatalf("read %s: %d %s", url, w.Code, w.Body)
+		}
 	}
 }

@@ -106,6 +106,7 @@
           h('span', { className: 'admin-row__meta' },
             h('span', { className: 'admin-tag' }, FEEDBACK_CATEGORY_LABELS[item.category] || item.category),
             h('span', { className: `admin-status admin-status--${item.status}` }, FEEDBACK_STATUS_LABELS[item.status] || '未知'),
+            item.attachments?.length ? h('span', { className: 'admin-row__noted' }, `${item.attachments.length} 个附件`) : null,
             item.adminNote ? h('span', { className: 'admin-row__noted', title: '有内部备注' }, '备注') : null,
             h('time', { dateTime: new Date(item.createdAt).toISOString() }, fmtLocalDateTime(item.createdAt))
           ),
@@ -149,6 +150,19 @@
     } else if (page.total) {
       listPane.appendChild(h('div', { className: 'admin-pager' }, h('span', null, `共 ${page.total} 条`)));
     }
+  }
+
+  function attachmentLinks(files) {
+    if (!Array.isArray(files) || !files.length) return null;
+    return h('div', { className: 'admin-feedback__attachments' }, files.map(file => {
+      try {
+        const url = new URL(file.url);
+        if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return null;
+        const size = file.size < 1024 ? `${file.size} B` : file.size < 1048576
+          ? `${(file.size / 1024).toFixed(1)} KB` : `${(file.size / 1048576).toFixed(1)} MB`;
+        return h('a', { href: url.href, target: '_blank', rel: 'noopener noreferrer' }, `${file.name}（${size}）`);
+      } catch { return null; }
+    }));
   }
 
   function renderDetail() {
@@ -251,6 +265,7 @@
         h('time', { className: 'admin-muted', dateTime: new Date(sel.createdAt).toISOString() }, fmtLocalDateTime(sel.createdAt))
       ),
       h('p', { className: 'admin-detail__content' }, sel.content),
+      attachmentLinks(sel.attachments),
       h('dl', { className: 'admin-detail__meta' },
         h('dt', null, '提交账号'), h('dd', null, submitter),
         h('dt', null, '联系邮箱'), h('dd', null, sel.email),

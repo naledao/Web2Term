@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"path/filepath"
 	"testing"
 )
 
@@ -110,5 +111,59 @@ func TestAdminEmailsListsOnlyEnabledAdministrators(t *testing.T) {
 	emails, err := s.AdminEmails(ctx)
 	if err != nil || len(emails) != 2 || emails[0] != first.Email || emails[1] != second.Email {
 		t.Fatalf("admin emails: %v %v", emails, err)
+	}
+}
+
+func TestFeedbackUploadsExpireAndRollback(t *testing.T) {
+	s := openTestStore(t)
+	ctx := t.Context()
+	user := feedbackUser(t, s, "files@example.invalid", 1000)
+	stage := func(name string) string {
+		id, err := s.StageFeedbackUpload(ctx, user.ID, Attachment{Name: name, Size: 1}, 2000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	create := func(now int64, ids ...string) (Feedback, error) {
+		return s.CreateFeedback(ctx, user.ID, FeedbackInput{Category: "bug", Content: "details", AttachmentIDs: ids}, now)
+	}
+	a, b, c := stage("a"), stage("b"), stage("c")
+	for _, ids := range [][]string{{a, a}, {a, "invalid"}, {a, b, c, a, b, c, a}} {
+		if _, err := create(3000, ids...); !errors.Is(err, ErrFeedbackAttachment) {
+			t.Fatalf("accepted invalid IDs: %v", err)
+		}
+	}
+	item, err := create(3001, b, a)
+	if err != nil || len(item.Attachments) != 2 || item.Attachments[0].Name != "b" || item.Attachments[1].Name != "a" {
+		t.Fatalf("retry order: %+v %v", item, err)
+	}
+	if _, err := create(2000+feedbackDayMillis, c); !errors.Is(err, ErrFeedbackAttachment) {
+		t.Fatalf("expired: %v", err)
+	}
+}
+
+func TestFeedbackAttachmentMigrationPreservesTextOnlyRows(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "feedback.db")
+	old := legacyV2(t, path)
+	t.Cleanup(func() { old.Close() })
+	if _, err := old.db.ExecContext(ctx, releaseNotesSchema+feedbackSchema+`PRAGMA user_version = 4;
+		INSERT INTO user_account (public_id, email, nickname) VALUES ('usr_legacy', 'legacy@example.invalid', 'Legacy');
+		INSERT INTO app_feedback (user_id, category, content, email, created_at, updated_at)
+			SELECT id, 'bug', 'old feedback', email, 1000, 1000 FROM user_account;`); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	items, total, _, err := db.ListAdminFeedback(ctx, AdminFeedbackFilter{}, 20, 0)
+	if err != nil || total != 1 || len(items) != 1 || items[0].Content != "old feedback" || len(items[0].Attachments) != 0 {
+		t.Fatalf("migrated feedback: %+v %v", items, err)
 	}
 }
