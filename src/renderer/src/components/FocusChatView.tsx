@@ -63,6 +63,7 @@ import type { FocusChatState, FocusChatUpdate, FocusOwner, FocusTurn, FocusDeliv
 import { cleanFocusAnswer, cleanFocusUserText, focusOwnerKey, focusDelivery, focusPlatformLabel, focusReplyParts, supportsFocusEdit } from '@shared/focus-chat'
 import { FOCUS_MAX_FILES, FOCUS_MAX_FILE_BYTES, FOCUS_MAX_BATCH_BYTES } from '@shared/focus-chat'
 import type { FocusAttachmentInput } from '@shared/focus-chat'
+import { COMPOSER_EXEC_INSERT_MAX, COMPOSER_TEXT_MAX, insertTextareaText, planLargeTextPaste, trimPastedLines } from '../composer-paste'
 import './FocusChatView.css'
 
 interface Props {
@@ -326,14 +327,6 @@ function FilePreview({ file, onPreview }: { file: File; onPreview(source: string
       <img src={source} alt={file.name} />
     </button>
 }
-/**
- * Clipboard text without its leading and trailing blank lines. Web selections spanning
- * blocks, code-block copy buttons and terminal output all add line breaks around the text,
- * which landed as empty lines in the composer. Inner lines and the first line's indent stay.
- */
-function trimPastedLines(text: string): string {
-  return text.replace(/^(?:[ \t]*\r?\n)+/, '').replace(/(?:\r?\n[ \t]*)+$/, '')
-}
 const fileSize = (size: number): string => size < 1024 * 1024 ? Math.max(1, Math.ceil(size / 1024)) + ' KB' : (size / 1024 / 1024).toFixed(1) + ' MB'
 function encodeFile(file: File): Promise<FocusAttachmentInput> {
   return new Promise((resolve, reject) => {
@@ -359,7 +352,7 @@ function saveSkillDraft(key: string, skills: FocusToolSkill[]): void {
   catch { /* Keep the current input's selection in memory. */ }
 }
 function readDraft(owner: FocusOwner): string {
-  try { return (localStorage.getItem(draftKey(owner)) || '').slice(0, 20000) } catch { return '' }
+  try { return (localStorage.getItem(draftKey(owner)) || '').slice(0, COMPOSER_TEXT_MAX) } catch { return '' }
 }
 function executionNeedsAction(record: ExecutionRecord, delivery?: FocusDelivery): boolean {
   return ['pending', 'blocked', 'failed', 'timeout', 'interrupted'].includes(record.status) ||
@@ -861,11 +854,27 @@ function FocusChatView(props: Props): JSX.Element {
    */
   const queuePullbacks = useRef(new Map<string, 'restored' | 'restore' | 'discard'>())
   const [error, setError] = useState('')
+  const [pasteNotice, setPasteNotice] = useState('')
   const [actionId, setActionId] = useState<string | null>(null)
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const alive = useRef(true)
   const composing = useRef(false)
   const draftRef = useRef(draft)
+  const draftPersistTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const pendingDraftStorage = useRef<{ key: string; text: string } | null>(null)
+  const flushDraftStorage = useCallback((): void => {
+    if (draftPersistTimer.current) {
+      clearTimeout(draftPersistTimer.current)
+      draftPersistTimer.current = null
+    }
+    const pending = pendingDraftStorage.current
+    if (!pending) return
+    pendingDraftStorage.current = null
+    try {
+      if (pending.text) localStorage.setItem(pending.key, pending.text)
+      else localStorage.removeItem(pending.key)
+    } catch { /* Keep the in-memory draft. */ }
+  }, [])
   const snapshotRef = useRef<FocusChatState | null>(null)
   const applySnapshot = (update: FocusChatUpdate): void => {
     const next = mergeFocusChatUpdate(snapshotRef.current, update)
@@ -878,7 +887,9 @@ function FocusChatView(props: Props): JSX.Element {
   const citationRoot = useRef<HTMLElement>(null)
   useEffect(() => { alive.current = true; return () => {
     alive.current = false
-  } }, [])
+    flushDraftStorage()
+  } }, [flushDraftStorage])
+  useEffect(() => { setPasteNotice('') }, [viewOwnerKey])
   useEffect(() => { setSkillIndex(null) }, [skillQuery?.query, skillQuery?.start])
   // The composer scrolls on small split panes. Keep the list in the top layer,
   // anchored to this composer, without moving focus away from the textarea.
@@ -1226,14 +1237,22 @@ function FocusChatView(props: Props): JSX.Element {
   const citationContext = useMemo(() => ({ owner, ownerKey, visible, containerRef: citationRoot, onOriginal: props.onOriginal }),
     [ownerKey, visible, props.onOriginal])
   const setDraftText = (text: string): void => {
-    draftRef.current = text
-    setDraft(text)
-    try { localStorage.setItem(draftKey(viewOwner), text) } catch { /* Keep the in-memory draft. */ }
+    const bounded = text.length > COMPOSER_TEXT_MAX ? text.slice(0, COMPOSER_TEXT_MAX) : text
+    draftRef.current = bounded
+    setDraft(bounded)
+    const key = draftKey(viewOwner)
+    pendingDraftStorage.current = { key, text: bounded }
+    if (!bounded) {
+      flushDraftStorage()
+      return
+    }
+    if (draftPersistTimer.current) clearTimeout(draftPersistTimer.current)
+    draftPersistTimer.current = setTimeout(flushDraftStorage, 250)
   }
   /** Hands an unsent queued message back to the composer, after anything the user typed since. */
   const restoreQueuedDraft = (text: string, skills: FocusToolSkill[], files: DraftFile[]): void => {
     const current = draftRef.current
-    if (text) setDraftText((current.trim() ? current + '\n\n' + text : text).slice(0, 20000))
+    if (text) setDraftText((current.trim() ? current + '\n\n' + text : text).slice(0, COMPOSER_TEXT_MAX))
     if (skills.length) setSelectedSkills(previous => {
       const next = [...new Set([...previous, ...skills])]
       saveSkillDraft(viewOwnerKey, next)
@@ -1431,12 +1450,13 @@ function FocusChatView(props: Props): JSX.Element {
     setDraftText(next); setSkillCaret(caret); setSkillsDismissed(true)
     requestAnimationFrame(() => { composerInput.current?.focus(); composerInput.current?.setSelectionRange(caret, caret) })
   }
-  // Through the editing pipeline, so Ctrl+Z still undoes the paste; a direct write is the fallback.
   const insertPastedText = (input: HTMLTextAreaElement, text: string): void => {
-    input.focus()
-    if (document.execCommand('insertText', false, text)) return
-    const start = input.selectionStart, end = input.selectionEnd
-    setDraftText((draftRef.current.slice(0, start) + text + draftRef.current.slice(end)).slice(0, 20000))
+    insertTextareaText(input, text, (nextValue, nextCaret) => {
+      setDraftText(nextValue)
+      setSkillCaret(nextCaret)
+      setSkillsFromButton(false)
+      setSkillsDismissed(false)
+    }, COMPOSER_TEXT_MAX)
   }
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault()
@@ -1454,6 +1474,7 @@ function FocusChatView(props: Props): JSX.Element {
     sendCancelled.current = false
     setSending(true)
     setError('')
+    setPasteNotice('')
     try {
       const files = await Promise.all(sourceFiles.map(item => encodeFile(item.file)))
       // Reading files can finish after a conversation change; never send an abandoned draft.
@@ -1827,6 +1848,7 @@ function FocusChatView(props: Props): JSX.Element {
         onDismiss={dismissBottomBlock} onAction={props.onOperationNoticeAction} />
       {props.needsAnswer ? <div className="focus-chat__notice" role="status">{modelLabel} 需要你的回答，任务正在等待。<button type="button" onClick={props.onQuestion}>回答问题</button></div> : null}
       {ready && sendBlock ? <div className="focus-chat__notice" role="status"><span className="focus-chat__pulse" aria-hidden="true" />{sendBlock} 可以先输入，草稿会保留。</div> : null}
+      {pasteNotice ? <div className="focus-chat__notice" role="status">{pasteNotice}<button type="button" onClick={() => setPasteNotice('')}>知道了</button></div> : null}
       {promptQueueFailures.map(failure => {
         const local = queuedDrafts.has(failure.sourceId)
         return <div key={failure.id} className="focus-send-failure" role="alert">
@@ -2057,7 +2079,7 @@ function FocusChatView(props: Props): JSX.Element {
             <span className="focus-draft-file__name" title={item.file.name}>{item.file.name}<small>{fileSize(item.file.size)} · {sending ? '上传并发送中…' : '待发送'}</small></span>
             <button type="button" disabled={sending} aria-label={'移除附件 ' + item.file.name} onClick={() => removeFile(item.id)}>×</button>
           </div>)}</div> : null}
-        <textarea ref={composerInput} value={draft} disabled={!!editingId || compaction.blocked} maxLength={20000} rows={2} aria-label="消息"
+        <textarea ref={composerInput} value={draft} disabled={!!editingId || compaction.blocked} maxLength={COMPOSER_TEXT_MAX} rows={2} aria-label="消息"
           placeholder={migrating
             ? (projectRulesCanReadFiles ? '可直接发送，或指定要整理的约束、对话内容、文件或整理要求…' : '可直接发送，或指定要整理的约束、对话内容或整理要求…')
             : reviewSelected ? '输入一个或多个 Git 提交 SHA…' :
@@ -2074,17 +2096,42 @@ function FocusChatView(props: Props): JSX.Element {
             const raw = event.clipboardData.getData('text/plain')
             const text = trimPastedLines(raw)
             const input = event.currentTarget
-            if (!pastedFiles.length) {
-              // Plain text keeps the browser's own paste (and its undo) unless there is blank-line padding to drop.
-              if (text === raw) return
-              event.preventDefault()
-              insertPastedText(input, text)
+            const currentFiles = filesRef.current
+            const pastedBytes = pastedFiles.reduce((sum, file) => sum + file.size, 0)
+            const currentBytes = currentFiles.reduce((sum, item) => sum + item.file.size, 0)
+            const canAttachText = !attachmentRestriction && !sendLock.current && !state?.cancelDialog && !migrating && !reviewSelected
+            const attachReason = attachmentRestriction || (migrating ? '整理项目约束技能暂不支持附件' : reviewSelected ? 'Git 审查请只发送提交修订号' : sendLock.current ? '当前正在发送，暂不可添加附件' : undefined)
+            const plan = text
+              ? planLargeTextPaste({
+                  currentValue: input.value,
+                  selectionStart: input.selectionStart ?? input.value.length,
+                  selectionEnd: input.selectionEnd ?? input.value.length,
+                  pastedText: text,
+                  maxLength: COMPOSER_TEXT_MAX,
+                  canAttachFile: canAttachText,
+                  attachUnavailableReason: attachReason,
+                  remainingFileSlots: FOCUS_MAX_FILES - currentFiles.length - pastedFiles.length,
+                  remainingFileBytes: FOCUS_MAX_BATCH_BYTES - currentBytes - pastedBytes,
+                  maxFileBytes: FOCUS_MAX_FILE_BYTES,
+                  existingFileNames: [...currentFiles.map(item => item.file.name), ...pastedFiles.map(file => file.name)]
+                })
+              : null
+
+            if (!pastedFiles.length && plan?.kind === 'insert' && plan.text === raw && raw.length <= COMPOSER_EXEC_INSERT_MAX) {
+              // Short plain text with no blank-line padding keeps browser native paste & undo.
               return
             }
             event.preventDefault()
-            if (sendLock.current) { setError('当前正在发送，请等待完成后再粘贴附件。'); return }
-            addFiles(pastedFiles)
-            if (text) insertPastedText(input, text)
+            if (pastedFiles.length && sendLock.current) { setError('当前正在发送，请等待完成后再粘贴附件。'); return }
+            if (plan?.kind === 'attach') {
+              const textFile = new File([plan.text], plan.fileName, { type: 'text/plain' })
+              addFiles([...pastedFiles, textFile])
+              setPasteNotice(plan.notice)
+              return
+            }
+            if (pastedFiles.length) addFiles(pastedFiles)
+            if (plan && plan.text) insertPastedText(input, plan.text)
+            if (plan?.notice) setPasteNotice(plan.notice)
           }}
           onCompositionStart={() => { composing.current = true }} onCompositionEnd={() => { composing.current = false }}
           onKeyDown={event => {
